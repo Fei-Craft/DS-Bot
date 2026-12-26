@@ -10,7 +10,7 @@
 //   dead-letter replay, and read-only host enforcement.
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { writeFileFlushedSync } from '../files.js'
 import { within } from '../folders.js'
@@ -23,6 +23,50 @@ import {
   formatEventEnvelope,
 } from './envelope.js'
 import { TERMINAL_DECISION_OUTCOMES, monthKey, prevMonthKey } from './ledger.js'
+
+const nativeRealpathSync = realpathSync.native ?? realpathSync
+
+export function foldHostPath(p, platform = process.platform) {
+  return platform === 'win32' ? String(p).toLowerCase() : String(p)
+}
+
+export function sameHostPath(a, b, platform = process.platform) {
+  return foldHostPath(a, platform) === foldHostPath(b, platform)
+}
+
+export function resolveRealOrAncestor(p, realpathFn = nativeRealpathSync) {
+  const abs = resolve(String(p))
+  // Only genuine absence (ENOENT) or a non-directory ancestor segment (ENOTDIR)
+  // justifies climbing toward an existing ancestor. Permission errors (EACCES/EPERM),
+  // symlink loops (ELOOP), and every other failure must stop the climb immediately so
+  // they surface as the unresolved input instead of being silently masked as "missing".
+  const missing = err => err?.code === 'ENOENT' || err?.code === 'ENOTDIR'
+  try { return realpathFn(abs) } catch (err) {
+    if (!missing(err)) return abs
+  }
+  const tail = []
+  for (let at = abs; ;) {
+    const parent = dirname(at)
+    if (parent === at) return abs
+    tail.unshift(basename(at))
+    at = parent
+    try { return join(realpathFn(at), ...tail) } catch (err) {
+      if (!missing(err)) return abs
+    }
+  }
+}
+
+export function realOrResolve(p) {
+  return resolveRealOrAncestor(p, nativeRealpathSync)
+}
+
+export function pathsOverlap(a, b) {
+  const ra = realOrResolve(a)
+  const rb = realOrResolve(b)
+  const aa = resolve(String(a))
+  const ab = resolve(String(b))
+  return within(ra, rb) || within(rb, ra) || within(aa, ab) || within(ab, aa)
+}
 
 export const WATCH_KINDS = Object.freeze([
   'session',
@@ -232,6 +276,42 @@ function migrateLegacySub(sub) {
     createdAt: sub.createdAt ?? Date.now(),
     updatedAt: sub.updatedAt ?? Date.now(),
   })
+}
+
+/**
+ * Normalize one or more alert dismissal targets (`ref` string or `{ ref, at? }`)
+ * into a `Map<string, number | null>`, where `null` means unconditional dismissal
+ * of all items with that `ref`, and a finite number `maxAt` dismisses only items
+ * with `item.at <= maxAt`.
+ */
+export function normalizeAlertTargets(input) {
+  const list = Array.isArray(input) ? input : [input]
+  const targets = new Map()
+  for (const entry of list) {
+    const ref = typeof entry === 'string'
+      ? entry.trim()
+      : typeof entry?.ref === 'string'
+        ? entry.ref.trim()
+        : ''
+    if (ref === '') continue
+    const at = typeof entry === 'object' && entry !== null && typeof entry.at === 'number' && Number.isFinite(entry.at)
+      ? entry.at
+      : null
+    if (!targets.has(ref)) {
+      targets.set(ref, at)
+    } else {
+      const prev = targets.get(ref)
+      targets.set(ref, prev === null || at === null ? null : Math.max(prev, at))
+    }
+  }
+  return targets
+}
+
+export function shouldDismissAlertItem(item, targets) {
+  if (!item || !targets.has(item.ref)) return false
+  const maxAt = targets.get(item.ref)
+  if (maxAt === null) return true
+  return !(Number.isFinite(item.at) && item.at > maxAt)
 }
 
 export function createEventRouter(rt, eventLedger, {
@@ -818,19 +898,6 @@ export function createEventRouter(rt, eventLedger, {
     return watch?.config?.fastPath ?? watch?.fastPath ?? { maxPerHour: DEFAULT_MAX_PER_HOUR, coalesceMs: DEFAULT_COALESCE_MS }
   }
 
-  function realOrResolve(p) {
-    const abs = resolve(String(p))
-    try { return realpathSync(abs) } catch { return abs }
-  }
-
-  function pathsOverlap(a, b) {
-    const ra = realOrResolve(a)
-    const rb = realOrResolve(b)
-    const aa = resolve(String(a))
-    const ab = resolve(String(b))
-    return within(ra, rb) || within(rb, ra) || within(aa, ab) || within(ab, aa)
-  }
-
   function unwrapWorkRecord(raw, fallbackId) {
     if (!raw || typeof raw !== 'object') return null
     const inner = raw.dbWork ?? raw.work ?? raw
@@ -937,7 +1004,7 @@ export function createEventRouter(rt, eventLedger, {
         if (roomDir) rawAllowed.push(roomDir)
       }
     }
-    const allowed = rawAllowed.filter(Boolean).map(realOrResolve)
+    const allowed = rawAllowed.filter(Boolean).map(dir => realOrResolve(dir))
     if (allowed.length === 0) return false
     const candidateReal = realOrResolve(folderPath)
     return allowed.some(root => within(candidateReal, root))
@@ -1771,6 +1838,17 @@ export function createEventRouter(rt, eventLedger, {
       saveWatches(token)
       onWatchChanged?.(null, 'pruned')
     }
+    let alertsChanged = false
+    const nextAlerts = notifyAlerts.filter((item) => {
+      const gone = (kind === 'bot' && item.botId === id && item.roomId === undefined)
+        || (kind === 'room' && item.roomId === id)
+      if (gone) alertsChanged = true
+      return !gone
+    })
+    if (alertsChanged && saveNotifyAlerts(token, { items: nextAlerts, receivedKeys: notifyReceivedKeys })) {
+      notifyAlerts = nextAlerts
+      rt.inboxChanged?.()
+    }
   }
 
   // Legacy subscription wrappers for full backward compatibility (e.g. external-api.test.js)
@@ -2593,6 +2671,36 @@ export function createEventRouter(rt, eventLedger, {
   function inboxItems() {
     reloadIfReadOnly()
     return notifyAlerts.map(item => ({ ...item }))
+  }
+
+  function dismissAlerts(input, { token: explicitToken } = {}) {
+    const token = captureToken(explicitToken)
+    const targets = normalizeAlertTargets(input)
+    if (targets.size === 0) return { dismissed: [] }
+    const dismissedSet = new Set()
+    const nextAlerts = []
+    for (const item of notifyAlerts) {
+      if (shouldDismissAlertItem(item, targets)) {
+        dismissedSet.add(item.ref)
+      } else {
+        nextAlerts.push(item)
+      }
+    }
+    if (dismissedSet.size === 0) return { dismissed: [] }
+    // Persist before mutating memory, preserving `notifyReceivedKeys` so dismissed
+    // alerts are never re-emitted by pending recovery or duplicate replays.
+    if (!saveNotifyAlerts(token, { items: nextAlerts, receivedKeys: notifyReceivedKeys })) {
+      throw Object.assign(new Error(rt.readOnly?.() || 'Notify alerts write rejected (host not writable)'), {
+        code: rt.readOnly?.() !== undefined ? 'bot/read-only' : 'ELOCKLOST',
+      })
+    }
+    notifyAlerts = nextAlerts
+    rt.inboxChanged?.()
+    return { dismissed: [...dismissedSet] }
+  }
+
+  function dismissAlert(ref, opts) {
+    return dismissAlerts(ref, opts)
   }
 
   function liveSessionIdForTarget(target) {
@@ -5204,6 +5312,8 @@ export function createEventRouter(rt, eventLedger, {
     reloadForLease,
     stopForLostLease,
     inboxItems,
+    dismissAlert,
+    dismissAlerts,
     routeEvent,
     deliverToWatch,
     deliverToVirtual,

@@ -12,7 +12,7 @@ import { createSession } from '../src/host/browser/session.js'
 import { appBrowserEndpoint } from '../src/host/browser-plugins.js'
 import { mountBrowserPlugin } from '../src/host/browser/mount.js'
 import { systemPrompt as refsPrompt, toolDefs as refsTools } from '../src/host/browser/refs.js'
-import { fakeApproval, fakeContext } from './fake-ctx.js'
+import { fakeApproval, fakeContext, fakePiAiImageRequestTarget } from './fake-ctx.js'
 
 const TEAM = {
   version: 1,
@@ -613,6 +613,8 @@ test('browser_task uses the Bot session model route when no test completion is i
   t.after(stop)
   const requests = []
   ctx.llm = {
+    listConfigurableProviders: () => [{ provider: 'mock-provider', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'mock-provider'], declared: true }],
+    imageRequestTarget: fakePiAiImageRequestTarget(['mock-provider']),
     async *stream(request) {
       requests.push(request)
       yield { type: 'text-delta', index: 0, text: 'Session-routed response.' }
@@ -1526,7 +1528,6 @@ test('browser guard proxy terminates downstream HTTP response when upstream disc
       headers: { host: `truncated.example:${upstreamPort}` },
     }, res => {
       res.on('error', () => { clearTimeout(timer); done('res-aborted') })
-      res.on('aborted', () => { clearTimeout(timer); done('res-aborted') })
       res.on('close', () => { clearTimeout(timer); done(res.complete ? 'complete' : 'res-aborted') })
       res.resume()
     })

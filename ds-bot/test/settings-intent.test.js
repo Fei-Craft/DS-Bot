@@ -1,7 +1,30 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
+import { build } from 'esbuild'
+import React from 'react'
+import ReactDOM from 'react-dom'
+import { stableCacheKey } from '../src/host/cache-key.js'
 import { INTENT_TEXT_MAX, acceptValue, cleanSpecs, readPlan } from '../src/shared/settings-intent.js'
 import { INTENT_SYSTEM, planSettings } from '../src/host/settings-intent.js'
+import { redactor } from '../src/host/secrets.js'
+
+const pluginDir = dirname(dirname(fileURLToPath(import.meta.url)))
+const req = createRequire(import.meta.url)
+const { outputFiles: clientFiles } = await build({
+  stdin: {
+    contents: `export { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, evalCssLength, pagesBox, raceWith, readCssLength } from './src/client/settings-intent.js'`,
+    resolveDir: pluginDir,
+  },
+  bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
+  external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+})
+const clientMod = { exports: {} }
+new Function('module', 'exports', 'require', clientFiles[0].text)(clientMod, clientMod.exports, id => (
+  id === 'react' ? React : id === 'react-dom' ? ReactDOM : id === '@deepseek-ai/dsh-client-ui-primitives' ? { IconSettingsOutlineMedium: () => null } : req(id)))
+const { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, evalCssLength, pagesBox, raceWith } = clientMod.exports
 
 const SPECS = [
   { id: 'color-mode', kind: 'choice', name: 'Color mode', value: 'light', options: [['light', 'Light'], ['dark', 'Dark']] },
@@ -77,6 +100,14 @@ test('the host asks the default model once, counts it as Settings and saves noth
   const sent = JSON.parse(call.messages[0].content[0].text)
   assert.equal(sent.request, 'go dark')
   assert.deepEqual(sent.settings.map(spec => spec.id), SPECS.map(spec => spec.id))
+  assert.equal(call.sessionId, undefined, 'non-pi-ai routes omit synthetic settings sessionId')
+
+  const piAi = host({
+    answer: '{"items":[{"id":"color-mode","value":"dark"}],"note":""}',
+    isPiAiProvider: provider => provider === 'deepseek',
+  })
+  await planSettings(piAi, { text: 'go dark', settings: SPECS, models: MODELS }, signal)
+  assert.equal(piAi.calls[1].sessionId, stableCacheKey('settings', 'deepseek/chat'), 'active llm-pi-ai routes keep isolated settings cache key')
 })
 
 test('the host refuses what it cannot plan, before any model call where it can', async () => {
@@ -100,4 +131,308 @@ test('the host refuses what it cannot plan, before any model call where it can',
   await assert.rejects(planSettings(host({ finish: { kind: 'length' } }), body), /did not finish/)
   await assert.rejects(planSettings(host({ finish: { kind: 'error', failure: { message: 'Out of quota' } } }), body), /Out of quota/)
   await assert.rejects(planSettings(host({ answer: 'Done!' }), body), /cannot read/)
+})
+
+test('short saved secrets matching static catalog options or bounds do not lock out planSettings, while user text, values, dynamic entities, and models stay blocked', async () => {
+  const shortRedact = redactor([
+    { name: 'MODE_PIN', value: 'dark' },
+    { name: 'AUTO_KEY', value: 'auto' },
+    { name: 'CODE_KEY', value: 'code' },
+    { name: 'PIN_1000', value: '1000' },
+    { name: 'PASS', value: 'hunter2' },
+  ])
+  const richSpecs = [
+    ...SPECS.map(spec => (spec.id === 'color-mode' ? { ...spec, value: 'dark' }
+      : spec.id === 'default-model' ? { ...spec, value: 'deepseek/chat' }
+        : spec)),
+    { id: 'theme-picker', kind: 'choice', name: 'Appearance: Theme', value: 'deepseek', options: [['deepseek', 'DeepSeek'], ['mono', 'Mono'], ['paper', 'Paper']] },
+    { id: 'auto-update', kind: 'switch', name: 'Updates: Automatic updates', value: true },
+    { id: 'code-font', kind: 'text', name: 'Appearance: Code font', value: null, nullable: true },
+    { id: 'memory-limit-team', kind: 'number', name: 'Memory: Team memory size', value: 4000, min: 1000, max: 200000, step: 1000 },
+    { id: 'network-proxy-address', kind: 'text', name: 'Network: Proxy address', value: 'http://127.0.0.1:7890', nullable: true },
+    { id: 'bot:chief:name', kind: 'text', name: 'Chief: Name', value: 'Chief' },
+    { id: 'bot:chief:model', kind: 'model', name: 'Chief: Model (模型)', value: 'deepseek/chat' },
+    { id: 'room:r1:mode', kind: 'choice', name: 'Launch: Who answers', value: 'admin', options: [['admin', 'Admin leads'], ['everyone', 'Everyone']] },
+    { id: 'go:bot:chief', kind: 'open', name: 'Bot: Chief, all settings' },
+    { id: 'go:app:mail', kind: 'open', name: 'Connector: Mailbox, connect or disconnect' },
+    { id: 'dsh:agent-presets', kind: 'open', name: 'Agent presets' },
+    { id: 'dsh-item:transcript-view', kind: 'open', name: 'Transcript view' },
+  ]
+  const rt = host({
+    redactSecrets: shortRedact,
+    answer: '{"items":[{"id":"font-size","value":16}],"note":""}',
+  })
+  assert.deepEqual(
+    await planSettings(rt, { text: 'make font bigger', settings: richSpecs, models: MODELS }),
+    { items: [{ id: 'font-size', value: 16 }], note: '' },
+  )
+  assert.equal(rt.calls.length, 2)
+
+  // A saved secret matching a static bot/room control label (e.g. "Model" or "Hide") still does not
+  // false-positive when the trailing control label suffix is stripped cleanly.
+  const labelRedact = redactor([
+    { name: 'LBL_MODEL', value: 'Model' },
+    { name: 'LBL_HIDE', value: 'Hide' },
+  ])
+  const labelRt = host({
+    redactSecrets: labelRedact,
+    answer: '{"items":[{"id":"font-size","value":16}],"note":""}',
+  })
+  assert.deepEqual(
+    await planSettings(labelRt, {
+      text: 'make font bigger',
+      settings: [
+        ...richSpecs,
+        { id: 'bot:chief:hidden', kind: 'switch', name: 'Chief: Hide from sidebar (从侧边栏隐藏)', value: false },
+      ],
+      models: MODELS,
+    }),
+    { items: [{ id: 'font-size', value: 16 }], note: '' },
+  )
+
+  const longBotName = `${'A'.repeat(150)} hunter2`
+  const clippedColonBotName = `${'A'.repeat(151)}: hunter2`
+  const clippedColonRoomName = `${'R'.repeat(151)}: hunter2`
+  // Saved secrets in user input, free-text values, dynamic entity names (including clipped >160-char
+  // Bot/Group names containing ": ", dsh:*/dsh-item:*, plugins, connectors, providers), custom/unknown
+  // choice options, or models are refused.
+  for (const badBody of [
+    { text: 'set password to hunter2', settings: richSpecs, models: MODELS },
+    { text: 'switch to dark mode', settings: richSpecs, models: MODELS },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs.filter(s => s.id !== 'network-proxy-address'), { id: 'network-proxy-address', kind: 'text', name: 'Network: Proxy address', value: 'http://proxy.internal/hunter2', nullable: true }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'bot:b2:role', kind: 'text', name: 'Ops: Label', value: 'uses hunter2', nullable: true }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'go:bot:b3', kind: 'open', name: 'Bot: hunter2, all settings' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'go:bot:long', kind: 'open', name: `Bot: ${'x'.repeat(135)} hunter2, all settings` }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'bot:long:model', kind: 'model', name: `${longBotName}: Model`, value: 'deepseek/chat' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'bot:clipped:model', kind: 'model', name: `${clippedColonBotName}: Model`, value: 'deepseek/chat' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'room:clipped:mode', kind: 'choice', name: `${clippedColonRoomName}: Who answers`, value: 'admin', options: [['admin', 'Admin leads'], ['everyone', 'Everyone']] }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'bot:b4:model', kind: 'model', name: 'hunter2: Model', value: 'deepseek/chat' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'go:plugin:custom-1', kind: 'open', name: 'Plugin: https://corp.example/hunter2.git, install, turn on or off' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'go:plugin:dsh:/tmp/hunter2-plugin', kind: 'open', name: 'Plugin: Tools, install, turn on or off' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'go:provider:corp-hunter2', kind: 'open', name: 'Model provider: Custom Gateway, API key and models' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'go:app:mcp-hunter2', kind: 'open', name: 'Connector: Internal Docs, connect or disconnect' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs.filter(s => s.id !== 'go:app:mail'), { id: 'go:app:mail', kind: 'open', name: 'Connector: hunter2, connect or disconnect' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'dsh:custom-sec', kind: 'open', name: 'Custom hunter2 Panel' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'dsh:corp-hunter2', kind: 'open', name: 'Custom Panel' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'dsh-item:foo', kind: 'open', name: 'Foo hunter2 Item' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'dsh-item:sync-hunter2', kind: 'open', name: 'Sync Item' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'bot:hunter2:model', kind: 'model', name: 'Ops: Model', value: 'deepseek/chat' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'go:app:mcp-1', kind: 'open', name: 'Connector: corp-hunter2-mcp, connect or disconnect' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'go:provider:p-1', kind: 'open', name: 'Model provider: corp-hunter2, API key and models' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [
+        ...richSpecs.filter(s => s.id !== 'theme-picker'),
+        { id: 'theme-picker', kind: 'choice', name: 'Appearance: Theme', value: 'my-custom', options: [['deepseek', 'DeepSeek'], ['my-custom', 'My hunter2 theme']] },
+      ],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [
+        ...richSpecs.filter(s => s.id !== 'color-mode'),
+        { id: 'color-mode', kind: 'choice', name: 'Color mode', value: 'hunter2', options: [['light', 'Light'], ['hunter2', 'Custom']] },
+      ],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'custom-choice', kind: 'choice', name: 'Custom choice', value: 'opt1', options: [['opt1', 'Uses hunter2']] }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: richSpecs,
+      models: [...MODELS, { ref: 'custom/hunter2-7b', name: 'Custom Model' }],
+    },
+  ]) {
+    const blocked = host({ redactSecrets: shortRedact })
+    await assert.rejects(planSettings(blocked, badBody), /saved secret/)
+    assert.equal(blocked.calls.length, 0)
+  }
+
+  // Structured credentials (e.g. credentialed git URL in a custom plugin name or token in a custom model)
+  // are still blocked across the entire serialized payload via detectSecrets(input).
+  for (const secretBody of [
+    {
+      text: 'open plugins',
+      settings: [...richSpecs, { id: 'go:plugin:priv', kind: 'open', name: `Plugin: https://alice:${`ghp_${'1234567890abcdef'.repeat(2)}1234`}@github.com/org/repo.git, install, turn on or off` }],
+      models: MODELS,
+    },
+    {
+      text: 'open providers',
+      settings: richSpecs,
+      models: [...MODELS, { ref: `custom/sk-${'a1B2'.repeat(10)}`, name: 'Leaked Key Model' }],
+    },
+  ]) {
+    const blocked = host()
+    await assert.rejects(planSettings(blocked, secretBody), /contains a secret/)
+    assert.equal(blocked.calls.length, 0)
+  }
+})
+
+test('pagesBox resolves calc() and var() CSS custom properties for Electron titlebar clearance', () => {
+  const prevDoc = globalThis.document
+  const prevGcs = globalThis.getComputedStyle
+  let vars = {}
+  const makeStyle = () => ({
+    fontSize: '16px',
+    getPropertyValue: name => vars[name] ?? '',
+  })
+  globalThis.document = { body: {}, documentElement: {} }
+  globalThis.getComputedStyle = makeStyle
+  try {
+    // Unresolved calc() string as Chromium returns for unregistered custom properties.
+    vars = { '--bt-overlay-top': 'calc(52px + 8px)', '--bt-chrome-top': '0px' }
+    const box800 = pagesBox({ width: 1200, height: 800 })
+    assert.deepEqual(box800, { width: 1100, height: 680, y: 60, radius: 26 })
+    assert.ok(box800.y >= 60 && box800.y + box800.height <= 800)
+
+    // Nested var() + calc() matching app/ui/src/app.css `:root`.
+    vars = { '--dsb-band': '52px', '--bt-overlay-top': 'calc(var(--dsb-band) + 8px)', '--bt-chrome-top': '0px' }
+    const box900 = pagesBox({ width: 1440, height: 900 })
+    assert.deepEqual(box900, { width: 1100, height: 780, y: 60, radius: 26 })
+    assert.ok(box900.y >= 60 && box900.y + box900.height <= 900)
+
+    // Desktop and mobile both resolve calc() --bt-chrome-top cleanly; mobile stays full-screen from y = 0.
+    vars = { '--dsb-band': '52px', '--bt-overlay-top': 'calc(var(--dsb-band) + 8px)', '--bt-chrome-top': 'calc(20px + 12px)' }
+    assert.deepEqual(pagesBox({ width: 1200, height: 800 }), { width: 1100, height: 648, y: 60, radius: 26 })
+    assert.deepEqual(pagesBox({ width: 390, height: 844 }), { width: 390, height: 812, y: 0, radius: 0 })
+
+    // CSS expression edge cases: max/min/clamp, rem/vh, env fallback, cyclic var guard, div-by-zero.
+    const style = makeStyle()
+    const screen = { width: 1200, height: 800 }
+    assert.equal(evalCssLength('max(32px, calc(var(--dsb-band) + 8px))', style, screen), 60)
+    assert.equal(evalCssLength('min(80px, clamp(40px, 4rem, 70px))', style, screen), 64)
+    assert.equal(evalCssLength('calc(10vh - 20px)', style, screen), 60)
+    assert.equal(evalCssLength('calc(40px + env(safe-area-inset-top, 12px))', style, screen), 52)
+    assert.ok(Number.isNaN(evalCssLength('calc(60px / 0)', style, screen)))
+    vars = { '--a': 'var(--b)', '--b': 'var(--a)' }
+    assert.ok(Number.isNaN(evalCssLength('var(--a)', makeStyle(), screen)))
+    assert.match(INTENT_PROPERTY_CSS, /@property --bt-overlay-top\{syntax:"<length>";inherits:true;initial-value:32px\}/)
+    assert.match(INTENT_PROPERTY_CSS, /@property --bt-chrome-top\{syntax:"<length>";inherits:true;initial-value:0px\}/)
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document
+    else globalThis.document = prevDoc
+    if (prevGcs === undefined) delete globalThis.getComputedStyle
+    else globalThis.getComputedStyle = prevGcs
+  }
+})
+
+test('raceWith bounds hung promises and clears timers cleanly on settlement and abort', async () => {
+  assert.ok(DEVICE_SETTLE_TIMEOUT_MS >= 350 && DEVICE_SETTLE_TIMEOUT_MS <= 500)
+  const active = new Set()
+  const origSetTimeout = globalThis.setTimeout
+  const origClearTimeout = globalThis.clearTimeout
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    const id = origSetTimeout(() => { active.delete(id); fn(...args) }, ms)
+    if (ms === 40 || ms === 5_000) active.add(id)
+    return id
+  }
+  globalThis.clearTimeout = (id) => { active.delete(id); return origClearTimeout(id) }
+  try {
+    // 1. Hung promise resolves after bounded timeout and leaves zero active timers.
+    const start = Date.now()
+    const ctrl1 = new AbortController()
+    await raceWith(new Promise(() => {}), ctrl1.signal, 40)
+    const elapsed = Date.now() - start
+    assert.ok(elapsed >= 20 && elapsed < 2_000, `waits until bounded timeout elapses (took ${elapsed}ms)`)
+    assert.equal(active.size, 0, 'timeout cleans up after firing')
+
+    // 2. Fast promise clears long timeout immediately.
+    const ctrl2 = new AbortController()
+    await raceWith(Promise.resolve('ok'), ctrl2.signal, 5_000)
+    assert.equal(active.size, 0, 'settled promise clears pending timeout')
+
+    // 3. Aborting clears pending timeout synchronously with zero dangling timers.
+    const ctrl3 = new AbortController()
+    const pending = raceWith(new Promise(() => {}), ctrl3.signal, 5_000)
+    assert.equal(active.size, 1)
+    ctrl3.abort()
+    assert.equal(active.size, 0, 'abort clears pending timeout synchronously')
+    await pending
+  } finally {
+    globalThis.setTimeout = origSetTimeout
+    globalThis.clearTimeout = origClearTimeout
+  }
 })

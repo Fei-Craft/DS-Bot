@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
 import { createServer as createHttpServer } from 'node:http'
+import { createServer as createHttpsServer } from 'node:https'
+import { connect as connectTcp } from 'node:net'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { createRuntime, defineBotPlugin, defineBrowserProvider } from '../index.js'
+import { selfSigned } from './fixtures/self-signed.mjs'
 import {
   createCatalogManager,
   parsePluginRegistry,
@@ -4329,6 +4332,118 @@ test('resolveProxyForUrl respects HTTPS_PROXY, NO_PROXY, and routes registry fet
   assert.equal(seenConnects.length, 1, 'private-IP DNS target must never reach proxy CONNECT')
   assert.ok(privateSnap.errors.some(e => /private IP/i.test(e.message)))
 
+  // RFC 2544 (198.18.0.0/15) & IPv6 transition-address & Desktop public-bridge alignment:
+  // literal URL and direct DNS reject 198.18.0.0/15, Azure metadata 168.63.129.16, multi-dot
+  // local/private hosts, and IPv6 NAT64/SIIT/6to4 encodings, while explicit HTTPS_PROXY
+  // tolerates TUN fake-IP local DNS and routes via CONNECT (upgrading to DS_BOT_PUBLIC_HTTPS_PROXY).
+  assert.throws(() => validateRegistryUrl('https://198.18.0.1/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://168.63.129.16/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://192.0.0.1/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://192.0.2.1/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://198.51.100.1/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://203.0.113.1/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://localhost../registry.json'), /local or private/i)
+  assert.throws(() => validateRegistryUrl('https://10.0.0.1../registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://[64:ff9b::198.18.0.1]/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://[64:ff9b::168.63.129.16]/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://[::ffff:0:198.18.0.1]/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://[2002:c612:0001::1]/registry.json'), /private IP/i)
+
+  // Shared proxy env resolver parity with resolveProbeProxyUrl & im/platforms/socket.js:
+  // scheme-less host:port, whitespace + *. NO_PROXY rules, standalone DS_BOT_PUBLIC_HTTPS_PROXY
+  // precedence over HTTP_PROXY, and ALL_PROXY ignored.
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      HTTPS_PROXY: '127.0.0.1:7890',
+    })?.href,
+    'http://127.0.0.1:7890/',
+  )
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+      NO_PROXY: '*.githubusercontent.com   example.org',
+    }),
+    null,
+  )
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      HTTP_PROXY: 'http://127.0.0.1:7890',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pub@127.0.0.1:43210',
+    })?.href,
+    'http://dsbot-public:pub@127.0.0.1:43210/',
+  )
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      ALL_PROXY: 'http://127.0.0.1:7890',
+    }),
+    null,
+  )
+
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      HTTPS_PROXY: 'http://dsbot:main@127.0.0.1:43210',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pub@127.0.0.1:43210',
+    })?.href,
+    'http://dsbot-public:pub@127.0.0.1:43210/',
+  )
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      https_proxy: '',
+      HTTPS_PROXY: 'http://dsbot:main@127.0.0.1:43210',
+      HTTP_PROXY: 'http://dsbot:main@127.0.0.1:43210',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pub@127.0.0.1:43210',
+    })?.href,
+    'http://dsbot-public:pub@127.0.0.1:43210/',
+  )
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      https_proxy: '',
+      HTTPS_PROXY: 'http://dsbot:main@127.0.0.1:43210',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pub@127.0.0.1:43210',
+    }),
+    null,
+    'blank lowercase https_proxy shadows uppercase HTTPS_PROXY (undici/ssrf parity)',
+  )
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      https_proxy: 'http://corp-proxy.example:3128',
+      HTTPS_PROXY: 'http://dsbot:main@127.0.0.1:43210',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pub@127.0.0.1:43210',
+    })?.href,
+    'http://corp-proxy.example:3128/',
+  )
+
+  const directFakeIpMgr = createCatalogManager({
+    cachePath: join(home, 'cache-direct-fakeip.json'),
+    dnsLookup: async () => [{ address: '198.18.7.6', family: 4 }],
+    env: { DS_BOT_PLUGIN_REGISTRY: 'https://fakeip-direct.example.com/registry.json' },
+  })
+  const directFakeIpSnap = await directFakeIpMgr.load({ force: true })
+  assert.ok(directFakeIpSnap.errors.some(e => /private IP/i.test(e.message)), 'direct catalog DNS via httpsGetPinned must reject RFC 2544 198.18.0.0/15')
+
+  const servfailProxyMgr = createCatalogManager({
+    cachePath: join(home, 'cache-proxy-servfail.json'),
+    dnsLookup: async () => { throw Object.assign(new Error('SERVFAIL'), { code: 'SERVFAIL' }) },
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: 'https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json',
+      HTTPS_PROXY: `http://127.0.0.1:${port}`,
+    },
+  })
+  const servfailSnap = await servfailProxyMgr.load({ force: true })
+  assert.equal(seenConnects.length, 1, 'non-fallback DNS error (SERVFAIL) must fail closed before proxy CONNECT')
+  assert.ok(servfailSnap.errors.some(e => /SERVFAIL/.test(e.message)))
+
+  const proxiedFakeIpMgr = createCatalogManager({
+    cachePath: join(home, 'cache-proxy-fakeip.json'),
+    dnsLookup: async () => [{ address: '198.18.7.6', family: 4 }],
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: 'https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json',
+      HTTPS_PROXY: `http://127.0.0.1:${port}`,
+    },
+  })
+  await proxiedFakeIpMgr.load({ force: true })
+  assert.equal(seenConnects.length, 2, 'explicit HTTPS_PROXY tolerates TUN fake-IP DNS and proceeds to CONNECT')
+
   // End-to-end CONNECT tunnel proof: when proxy replies 200 Connection Established for an
   // unresolvable host, TLS ClientHello MUST flow over the established tunnel socket (not bypass).
   const tunneledChunks = []
@@ -4604,4 +4719,938 @@ test('catalog enforces official-only featured/verified trust boundary, case-inse
     'dsh:dsh-enhance',
     'dsh:dsh-reflex',
   ])
+})
+
+test('catalog httpsGetViaProxy completes end-to-end TLS secureConnect, redirects, hanging DNS timeout, and HTTPS proxy cert verification', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-catalog-e2e-proxy-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+
+  const regCert = selfSigned('registry.example')
+  const wrongCert = selfSigned('other-host.example')
+  const registryPayload = JSON.stringify({
+    schemaVersion: 1,
+    plugins: [{
+      id: 'dsh:proxied-e2e-plugin',
+      name: 'Proxied E2E Plugin',
+      description: 'Fetched over real TLS CONNECT tunnel',
+      category: 'tools',
+      kind: 'dsh',
+      install: { packageName: 'proxied-e2e-plugin', spec: 'proxied-e2e-plugin@1.0.0' },
+    }],
+  })
+
+  const regServer = createHttpsServer({ key: regCert.key, cert: regCert.cert }, (req, res) => {
+    if (req.url === '/redirect.json') {
+      res.writeHead(302, { Location: '/registry.json' })
+      res.end()
+      return
+    }
+    if (req.url === '/oversized.json') {
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': String(9 * 1024 * 1024) })
+      res.end('{}')
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(registryPayload)
+  })
+  const regPort = await new Promise((resolve, reject) => {
+    regServer.once('error', reject)
+    regServer.listen(0, '127.0.0.1', () => resolve(regServer.address().port))
+  })
+  t.after(() => { regServer.closeAllConnections?.(); return new Promise(done => regServer.close(() => done())) })
+
+  let wrongServerReqs = 0
+  const wrongServer = createHttpsServer({ key: wrongCert.key, cert: wrongCert.cert }, (_req, res) => {
+    wrongServerReqs += 1
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(registryPayload)
+  })
+  const wrongPort = await new Promise((resolve, reject) => {
+    wrongServer.once('error', reject)
+    wrongServer.listen(0, '127.0.0.1', () => resolve(wrongServer.address().port))
+  })
+  t.after(() => { wrongServer.closeAllConnections?.(); return new Promise(done => wrongServer.close(() => done())) })
+
+  const routes = new Map([
+    [`registry.example:${regPort}`, regPort],
+    [`registry.example:${wrongPort}`, wrongPort],
+  ])
+  const openSockets = new Set()
+  const attachTunnel = (server) => {
+    const seen = []
+    server.on('connect', (req, clientSocket, head) => {
+      seen.push(req.url)
+      openSockets.add(clientSocket)
+      clientSocket.once('close', () => openSockets.delete(clientSocket))
+      clientSocket.on('error', () => clientSocket.destroy())
+      const targetPort = routes.get(req.url)
+      if (!targetPort) {
+        clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n')
+        return
+      }
+      const upstream = connectTcp({ host: '127.0.0.1', port: targetPort }, () => {
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+        if (head?.length) upstream.write(head)
+        clientSocket.pipe(upstream)
+        upstream.pipe(clientSocket)
+      })
+      openSockets.add(upstream)
+      upstream.once('close', () => openSockets.delete(upstream))
+      upstream.on('error', () => clientSocket.destroy())
+      upstream.on('close', () => clientSocket.destroy())
+      clientSocket.on('close', () => upstream.destroy())
+    })
+    return seen
+  }
+
+  const httpProxy = createHttpServer((_req, res) => { res.writeHead(405); res.end() })
+  const httpProxySeen = attachTunnel(httpProxy)
+  const httpProxyPort = await new Promise((resolve, reject) => {
+    httpProxy.once('error', reject)
+    httpProxy.listen(0, '127.0.0.1', () => resolve(httpProxy.address().port))
+  })
+  t.after(() => {
+    for (const sock of openSockets) sock.destroy()
+    httpProxy.closeAllConnections?.()
+    return new Promise(done => httpProxy.close(() => done()))
+  })
+
+  const ipProxyCert = selfSigned('127.0.0.1')
+  const httpsProxy = createHttpsServer({ key: ipProxyCert.key, cert: ipProxyCert.cert }, (_req, res) => { res.writeHead(405); res.end() })
+  const httpsProxySeen = attachTunnel(httpsProxy)
+  const httpsProxyPort = await new Promise((resolve, reject) => {
+    httpsProxy.once('error', reject)
+    httpsProxy.listen(0, '127.0.0.1', () => resolve(httpsProxy.address().port))
+  })
+  t.after(() => {
+    httpsProxy.closeAllConnections?.()
+    return new Promise(done => httpsProxy.close(() => done()))
+  })
+
+  const fakeIpLookup = async () => [{ address: '198.18.7.6', family: 4 }]
+
+  // 1) Real 200 JSON fetch + 302 redirect over HTTP CONNECT proxy completing secureConnect & socket teardown
+  const okMgr = createCatalogManager({
+    cachePath: join(home, 'cache-ok.json'),
+    dnsLookup: fakeIpLookup,
+    tlsOptions: { ca: [regCert.cert] },
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: `https://registry.example:${regPort}/redirect.json`,
+      HTTPS_PROXY: `http://127.0.0.1:${httpProxyPort}`,
+    },
+  })
+  const okSnap = await okMgr.load({ force: true })
+  assert.deepEqual(okSnap.errors, [])
+  assert.ok(okSnap.entries.some(e => e.id === 'dsh:proxied-e2e-plugin'))
+  assert.deepEqual(httpProxySeen, [`registry.example:${regPort}`, `registry.example:${regPort}`])
+  for (let i = 0; i < 20 && openSockets.size > 0; i += 1) await delay(25)
+  assert.equal(openSockets.size, 0, 'completed proxied catalog fetch must tear down tunnel sockets')
+
+  // 2) Oversized proxied response (> 8 MB Content-Length) fails closed
+  const bigMgr = createCatalogManager({
+    cachePath: join(home, 'cache-big.json'),
+    dnsLookup: fakeIpLookup,
+    tlsOptions: { ca: [regCert.cert] },
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: `https://registry.example:${regPort}/oversized.json`,
+      HTTPS_PROXY: `http://127.0.0.1:${httpProxyPort}`,
+    },
+  })
+  const bigSnap = await bigMgr.load({ force: true })
+  assert.ok(bigSnap.errors.some(e => /exceeds 8 MB/i.test(e.message)))
+
+  // 3) Target TLS hostname mismatch over proxy rejects BEFORE sending inner HTTP GET
+  const badHostMgr = createCatalogManager({
+    cachePath: join(home, 'cache-badhost.json'),
+    dnsLookup: fakeIpLookup,
+    tlsOptions: { ca: [wrongCert.cert] },
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: `https://registry.example:${wrongPort}/registry.json`,
+      HTTPS_PROXY: `http://127.0.0.1:${httpProxyPort}`,
+    },
+  })
+  const badHostSnap = await badHostMgr.load({ force: true })
+  assert.ok(badHostSnap.errors.length > 0)
+  assert.equal(wrongServerReqs, 0, 'TLS hostname mismatch must reject before HTTP GET reaches target')
+
+  // 4) Hanging local DNS (>1s) bounds at ~1s and succeeds over proxy
+  const t0 = Date.now()
+  const hangDnsMgr = createCatalogManager({
+    cachePath: join(home, 'cache-hangdns.json'),
+    dnsLookup: () => new Promise(() => {}),
+    tlsOptions: { ca: [regCert.cert] },
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: `https://registry.example:${regPort}/registry.json`,
+      HTTPS_PROXY: `http://127.0.0.1:${httpProxyPort}`,
+    },
+  })
+  const hangSnap = await hangDnsMgr.load({ force: true })
+  assert.deepEqual(hangSnap.errors, [])
+  assert.ok(hangSnap.entries.some(e => e.id === 'dsh:proxied-e2e-plugin'))
+  assert.ok(Date.now() - t0 < 4_000, 'bounded local DNS pre-check must not starve proxied catalog fetch')
+
+  // 5) IP-literal HTTPS proxy succeeds with trusted CA and fails closed before CONNECT when untrusted
+  const untrustedHttpsProxyMgr = createCatalogManager({
+    cachePath: join(home, 'cache-untrusted-proxy.json'),
+    dnsLookup: fakeIpLookup,
+    tlsOptions: { ca: [regCert.cert] },
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: `https://registry.example:${regPort}/registry.json`,
+      HTTPS_PROXY: `https://127.0.0.1:${httpsProxyPort}`,
+    },
+  })
+  const untrustedSnap = await untrustedHttpsProxyMgr.load({ force: true })
+  assert.ok(untrustedSnap.errors.length > 0)
+  assert.deepEqual(httpsProxySeen, [], 'untrusted HTTPS proxy must fail TLS handshake before CONNECT')
+
+  const trustedHttpsProxyMgr = createCatalogManager({
+    cachePath: join(home, 'cache-trusted-proxy.json'),
+    dnsLookup: fakeIpLookup,
+    tlsOptions: { ca: [regCert.cert, ipProxyCert.cert] },
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: `https://registry.example:${regPort}/registry.json`,
+      HTTPS_PROXY: `https://127.0.0.1:${httpsProxyPort}`,
+    },
+  })
+  const trustedSnap = await trustedHttpsProxyMgr.load({ force: true })
+  assert.deepEqual(trustedSnap.errors, [])
+  assert.ok(trustedSnap.entries.some(e => e.id === 'dsh:proxied-e2e-plugin'))
+  assert.deepEqual(httpsProxySeen, [`registry.example:${regPort}`])
+})
+
+test('saved MCP browser slot reconciles automatically across cold startup and in-place HMR reload (#2730)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-2730-hmr-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+
+  const mcpSnapshot = {
+    id: 'mcp:chrome-devtools-mcp',
+    name: 'Chrome DevTools MCP',
+    description: 'Chrome DevTools browser automation',
+    category: 'browser',
+    slot: 'browser',
+    kind: 'mcp',
+    install: {
+      mcp: {
+        transport: 'streamable-http',
+        url: 'https://devtools.example.com/mcp',
+      },
+    },
+  }
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    bots: {},
+    rooms: {},
+    plugins: {
+      slots: { browser: 'mcp:chrome-devtools-mcp' },
+      snapshots: { 'mcp:chrome-devtools-mcp': mcpSnapshot },
+    },
+  }))
+
+  let mountCount = 0
+  let disposeCount = 0
+  const fakeLoader = {
+    async import() {
+      return { apply() {} }
+    },
+  }
+  const bootOverHome = () => {
+    const ctx = fakeContext({ services: { loader: fakeLoader } })
+    let route
+    const register = ctx.connection.fetch.register
+    ctx.connection.fetch.register = (options) => {
+      route = options
+      return register(options)
+    }
+    ctx.plugin = () => {
+      mountCount += 1
+      return {
+        async await() {},
+        async dispose() { disposeCount += 1 },
+      }
+    }
+    const rt = createRuntime(ctx, {
+      home,
+      pluginFetch: async () => { throw new Error('offline in test') },
+      browserExecutablePath: process.execPath,
+    })
+    const call = async (endpoint, payload) => {
+      const response = await route.fetch(new Request('http://localhost/api/bot', {
+        method: 'POST',
+        body: JSON.stringify({ endpoint, payload }),
+      }))
+      return response.json()
+    }
+    return { ctx, rt, call }
+  }
+
+  const waitUntil = async (fn, ms = 3000) => {
+    const until = Date.now() + ms
+    while (!fn() && Date.now() < until) await delay(10)
+    assert.ok(fn(), 'timed out waiting for expected runtime state')
+  }
+
+  // 1. Cold startup: `createRuntime` replays `onPluginsStoreSync` after all modules install.
+  const first = bootOverHome()
+  let second = null
+  t.after(async () => {
+    await second?.ctx.dispose().catch(() => {})
+    await first.ctx.dispose().catch(() => {})
+  })
+  await waitUntil(() => first.rt.plugins.getSlotActiveId('browser') === 'mcp:chrome-devtools-mcp')
+  assert.equal(mountCount, 1)
+  assert.equal(first.rt.plugins.summaryView().slots.browser.status, 'ready')
+
+  // 2. Simulate mid-session in-place DSH HMR reload: old fiber disposes cleanly, new runtime boots on same home.
+  await first.ctx.dispose()
+  assert.equal(disposeCount, 1, 'disposing old runtime unmounts the MCP browser fiber cleanly')
+  const persisted = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(persisted.plugins.slots.browser, 'mcp:chrome-devtools-mcp', 'state.json slot config survives reload')
+
+  second = bootOverHome()
+  await waitUntil(() => second.rt.plugins.getSlotActiveId('browser') === 'mcp:chrome-devtools-mcp')
+  assert.equal(mountCount, 2, 'reloaded runtime automatically remounts saved MCP browser slot')
+  const listed = await second.call('plugins-list', {})
+  assert.equal(listed.ok, true)
+  assert.equal(listed.value.slots.browser.active, 'mcp:chrome-devtools-mcp')
+  assert.equal(listed.value.slots.browser.desired, 'mcp:chrome-devtools-mcp')
+  assert.equal(listed.value.slots.browser.status, 'ready')
+  const item = listed.value.plugins.find(p => p.id === 'mcp:chrome-devtools-mcp')
+  assert.equal(item?.active, true)
+  assert.equal(item?.status, 'ready')
+})
+
+test('transient isReadOnly during reconcileAll and mid-pass readOnly-to-writable flip never lock out remount (#2730)', async (t) => {
+  let roReason
+  let browserGate = null
+  let browserMounts = 0
+  let browserDisposes = 0
+  let generalMounts = 0
+  const fakeLoader = {
+    async import() {
+      return { apply() {} }
+    },
+  }
+  const browserMcp = {
+    id: 'mcp:chrome-devtools-mcp',
+    name: 'Chrome DevTools MCP',
+    category: 'browser',
+    slot: 'browser',
+    kind: 'mcp',
+    install: { mcp: { transport: 'streamable-http', url: 'https://devtools.example.com/mcp' } },
+  }
+  const generalMcp = {
+    id: 'mcp:general-helper',
+    name: 'General Helper MCP',
+    category: 'tools',
+    slot: null,
+    kind: 'mcp',
+    install: { mcp: { transport: 'streamable-http', url: 'https://helper.example.com/mcp' } },
+  }
+
+  const { ctx, rt, stop } = startRuntime({
+    services: { loader: fakeLoader },
+    state: {
+      version: 1,
+      bots: {},
+      rooms: {},
+      plugins: {
+        slots: { browser: 'mcp:chrome-devtools-mcp' },
+        enabled: { 'mcp:general-helper': true },
+        snapshots: {
+          'mcp:chrome-devtools-mcp': browserMcp,
+          'mcp:general-helper': generalMcp,
+        },
+      },
+    },
+  })
+  t.after(stop)
+  const warnings = []
+  rt.warn = (tpl, ...args) => {
+    let i = 0
+    warnings.push(String(tpl).replace(/%s/g, () => String(args[i++])))
+  }
+  const origReadOnly = rt.readOnly
+  rt.readOnly = () => roReason ?? origReadOnly()
+
+  let flipReadOnlyDuringNextBrowserMount = true
+  ctx.plugin = (_plugin, cfg) => {
+    const isBrowser = cfg?.url === 'https://devtools.example.com/mcp'
+    if (isBrowser) browserMounts += 1
+    else generalMounts += 1
+    return {
+      async await() {
+        if (isBrowser && flipReadOnlyDuringNextBrowserMount) {
+          flipReadOnlyDuringNextBrowserMount = false
+          roReason = 'locked by another dsh'
+          if (browserGate) await browserGate.promise
+        }
+      },
+      async dispose() {
+        if (isBrowser) browserDisposes += 1
+      },
+    }
+  }
+
+  // Wait for the initial reconcile pass to abort on transient readOnly.
+  await rt.load()
+  await rt.plugins.reconcileAll()
+  assert.equal(browserDisposes >= 1, true, 'aborted MCP fiber is disposed when host flips read-only mid-mount')
+  assert.equal(rt.plugins.getActiveMount('slot:browser'), null)
+  assert.equal(rt.plugins.getActiveMount('plugin:mcp:general-helper'), null)
+  assert.deepEqual(
+    warnings.filter(line => line.includes('fell back from mcp:chrome-devtools-mcp')),
+    [],
+    'read-only abort must not emit a misleading fallback warning',
+  )
+
+  // Recover write access: onPluginsStoreSync must NOT short-circuit on a stale writable signature.
+  roReason = undefined
+  await rt.onPluginsStoreSync()
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'mcp:chrome-devtools-mcp', 'MCP browser slot remounts after read-only clears')
+  assert.ok(rt.plugins.getActiveMount('plugin:mcp:general-helper'), 'general MCP plugin also remounts after read-only clears')
+  assert.ok(browserMounts >= 2 && generalMounts >= 1)
+
+  // Part B: pass-internal readOnly -> writable flip race with and without mid-pass onPluginsStoreSync.
+  let nativeMode = 'idle'
+  let nativeMidSyncRun = null
+  const unregister = rt.plugins.registerNative(defineBrowserProvider({
+    id: 'flip-browser',
+    name: 'Flip Browser',
+    async mount() {
+      if (nativeMode === 'flip-with-mid-sync') {
+        nativeMode = 'idle'
+        roReason = 'transient lock'
+        queueMicrotask(() => {
+          roReason = undefined
+          nativeMidSyncRun = rt.onPluginsStoreSync()
+        })
+      } else if (nativeMode === 'flip-without-mid-sync') {
+        nativeMode = 'idle'
+        roReason = 'transient lock'
+        queueMicrotask(() => {
+          roReason = undefined
+        })
+      }
+      return { dispose() {} }
+    },
+  }))
+  t.after(unregister)
+
+  // Flip with mid-pass onPluginsStoreSync: pending dedup must not drop the recovery pass.
+  rt.state.plugins.slots.browser = 'flip-browser'
+  nativeMode = 'flip-with-mid-sync'
+  const pass1 = rt.onPluginsStoreSync()
+  await pass1
+  if (nativeMidSyncRun) await nativeMidSyncRun
+  assert.equal(
+    rt.plugins.getSlotActiveId('browser'),
+    'flip-browser',
+    'mid-pass readOnly -> writable flip with notifyStoreSync still queues recovery and mounts',
+  )
+
+  // Flip without mid-pass onPluginsStoreSync: pass must keep signature readonly so next sync recovers.
+  await rt.plugins.reconcileAll()
+  // Force a fresh mount by switching back through a second provider id.
+  const unregister2 = rt.plugins.registerNative(defineBrowserProvider({
+    id: 'flip-browser-2',
+    name: 'Flip Browser 2',
+    async mount() {
+      if (nativeMode === 'flip-without-mid-sync') {
+        nativeMode = 'idle'
+        roReason = 'transient lock'
+        // Wait one tick after abort before restoring write access, with no mid-pass sync call.
+        setTimeout(() => { roReason = undefined }, 0)
+      }
+      return { dispose() {} }
+    },
+  }))
+  t.after(unregister2)
+  rt.state.plugins.slots.browser = 'flip-browser-2'
+  nativeMode = 'flip-without-mid-sync'
+  await rt.onPluginsStoreSync()
+  await delay(10)
+  assert.equal(roReason, undefined)
+  await rt.onPluginsStoreSync()
+  assert.equal(
+    rt.plugins.getSlotActiveId('browser'),
+    'flip-browser-2',
+    'post-pass onPluginsStoreSync recovers even when readOnly flipped back before the aborted pass exited',
+  )
+})
+
+test('reconcileAll unexpected error clears lastSyncSignature so next store sync retries (#2730)', async (t) => {
+  const fakeLoader = {
+    async import() { return { apply() {} } },
+  }
+  const retryBrowserMcp = {
+    id: 'mcp:retry-browser',
+    name: 'Retry Browser MCP',
+    category: 'browser',
+    slot: 'browser',
+    kind: 'mcp',
+    install: { mcp: { transport: 'streamable-http', url: 'https://retry-browser.example.com/mcp' } },
+  }
+  const generalMcp = {
+    id: 'mcp:retry-general',
+    name: 'Retry General MCP',
+    category: 'tools',
+    slot: null,
+    kind: 'mcp',
+    install: { mcp: { transport: 'streamable-http', url: 'https://retry.example.com/mcp' } },
+  }
+  const { ctx, rt, stop } = startRuntime({
+    services: { loader: fakeLoader },
+    state: {
+      version: 1,
+      bots: {},
+      rooms: {},
+      plugins: {
+        slots: { browser: 'mcp:retry-browser' },
+        enabled: { 'mcp:retry-general': true },
+        snapshots: {
+          'mcp:retry-browser': retryBrowserMcp,
+          'mcp:retry-general': generalMcp,
+        },
+      },
+    },
+  })
+  t.after(stop)
+  ctx.plugin = () => ({
+    async await() {},
+    async dispose() {},
+  })
+  const origReapply = rt.reapplyToolMasks
+  let failOnce = true
+  rt.reapplyToolMasks = (...args) => {
+    if (failOnce) {
+      failOnce = false
+      throw new Error('transient reapply boom')
+    }
+    return origReapply?.(...args)
+  }
+  const warnings = []
+  rt.warn = (tpl, ...args) => {
+    let i = 0
+    warnings.push(String(tpl).replace(/%s/g, () => String(args[i++])))
+  }
+
+  await rt.load()
+  // Let the initial startup reconcile fail mid-pass inside reconcileSlotInner before general plugins run.
+  await delay(50)
+  assert.equal(failOnce, false, 'first reconcileAll pass hit the injected failure')
+  assert.equal(rt.plugins.getActiveMount('plugin:mcp:retry-general'), null, 'general plugin did not mount on the failed pass')
+  assert.ok(warnings.some(line => line.includes('plugin reconcile failed: transient reapply boom')))
+
+  // Next store sync with the exact same store must retry (lastSyncSignature was cleared, not locked).
+  await rt.onPluginsStoreSync()
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'mcp:retry-browser', 'retry pass kept the saved browser slot mounted')
+  assert.ok(rt.plugins.getActiveMount('plugin:mcp:retry-general'), 'retry pass mounted the general plugin')
+})
+
+test('no-op startup reconcile skips redundant reapplyToolMasks while external offFor sync still reapplies (#2730, #3000)', async (t) => {
+  const { rt, stop } = startRuntime({
+    state: {
+      version: 1,
+      bots: { a: { id: 'a', name: 'Chief', role: 'Boss', sessionId: 'a', createdAt: 1 } },
+      rooms: {},
+      plugins: {
+        slots: { browser: 'builtin:bot-browser' },
+        enabled: {},
+        offFor: {},
+        snapshots: {
+          'mcp:notes': {
+            id: 'mcp:notes',
+            name: 'Notes MCP',
+            category: 'tools',
+            slot: null,
+            kind: 'mcp',
+            toolPrefixes: ['mcp__notes__'],
+            install: { mcp: { transport: 'streamable-http', url: 'https://notes.example.com/mcp' } },
+          },
+        },
+      },
+    },
+  })
+  t.after(stop)
+  let reapplyCalls = 0
+  const origReapply = rt.reapplyToolMasks
+  rt.reapplyToolMasks = (...args) => {
+    reapplyCalls += 1
+    return origReapply?.(...args)
+  }
+
+  // Startup builtin slot was synchronously pre-mounted; initial no-op reconcileAll must not
+  // trigger redundant reapplyToolMasks() calls across live Bots.
+  await rt.load()
+  await delay(50)
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'builtin:bot-browser')
+  assert.equal(reapplyCalls, 0, 'no-op initial reconcile must not invoke reapplyToolMasks')
+
+  // Another no-op reconcileAll also skips reapplyToolMasks.
+  await rt.plugins.reconcileAll()
+  assert.equal(reapplyCalls, 0, 'subsequent no-op reconcileAll must not invoke reapplyToolMasks')
+
+  // External offFor change with unchanged slots/enabled still triggers reapplyToolMasks once.
+  rt.state.plugins.offFor['mcp:notes'] = ['a']
+  await rt.onPluginsStoreSync()
+  assert.equal(reapplyCalls, 1, 'external offFor change must reapply tool masks once even when slot and general mounts are unchanged')
+
+  // Re-running with unchanged offFor does not reapply again.
+  await rt.plugins.reconcileAll()
+  assert.equal(reapplyCalls, 1, 'steady state after offFor change must not redundantly reapply tool masks')
+
+  // Clearing offFor externally triggers reapplyToolMasks once more to lift the denial.
+  delete rt.state.plugins.offFor['mcp:notes']
+  await rt.onPluginsStoreSync()
+  assert.equal(reapplyCalls, 2, 'clearing offFor externally must reapply tool masks once')
+})
+
+test('activateFallback logs redacted diagnostics and buildPluginsView propagates unavailable error across MCP, DSH, bare DSH, and provider alias entries (#2730)', async (t) => {
+  // 1. MCP mount error with secret -> activateFallback logs redacted rt.warn.
+  const fakeLoader = {
+    async import() { return { apply() {} } },
+  }
+  const mcpHost = startRuntime({
+    services: { loader: fakeLoader },
+    state: {
+      version: 1,
+      bots: {},
+      rooms: {},
+      plugins: {
+        slots: { browser: 'mcp:chrome-devtools-mcp' },
+        snapshots: {
+          'mcp:chrome-devtools-mcp': {
+            id: 'mcp:chrome-devtools-mcp',
+            name: 'Chrome DevTools MCP',
+            category: 'browser',
+            slot: 'browser',
+            kind: 'mcp',
+            install: { mcp: { transport: 'streamable-http', url: 'https://devtools.example.com/mcp' } },
+          },
+        },
+      },
+    },
+  })
+  t.after(mcpHost.stop)
+  const mcpWarnings = []
+  mcpHost.rt.warn = (tpl, ...args) => {
+    let i = 0
+    mcpWarnings.push(String(tpl).replace(/%s/g, () => String(args[i++])))
+  }
+  mcpHost.rt.redactSecrets = text => String(text).replaceAll('SECRET-TOKEN-999', '[REDACTED]')
+  mcpHost.ctx.plugin = () => ({
+    async await() { throw new Error('handshake failed with SECRET-TOKEN-999') },
+    async dispose() {},
+  })
+  await mcpHost.rt.load()
+  await mcpHost.rt.plugins.reconcileAll()
+  const fallbackWarn = mcpWarnings.find(line => line.includes('fell back from mcp:chrome-devtools-mcp to builtin:readonly'))
+  assert.ok(fallbackWarn, 'activateFallback emits a diagnostic warning on fallback to builtin:readonly')
+  assert.match(fallbackWarn, /\[REDACTED\]/, 'warning redacts secrets')
+  assert.doesNotMatch(fallbackWarn, /SECRET-TOKEN-999/, 'raw secret must never appear in fallback warning')
+
+  const mcpView = await mcpHost.call('plugins-list', {})
+  assert.equal(mcpView.ok, true)
+  assert.equal(mcpView.value.slots.browser.active, 'builtin:readonly')
+  assert.equal(mcpView.value.slots.browser.desired, 'mcp:chrome-devtools-mcp')
+  const mcpItem = mcpView.value.plugins.find(p => p.id === 'mcp:chrome-devtools-mcp')
+  assert.equal(mcpItem?.status, 'error')
+  assert.match(mcpItem?.error ?? '', /\[REDACTED\]/)
+  assert.doesNotMatch(mcpItem?.error ?? '', /SECRET-TOKEN-999/)
+
+  // 2. Disabled catalog/snapshot DSH entry -> unavailable status + error propagated to item.
+  const catDshHost = startRuntime({
+    services: {
+      pluginManager: {
+        async listBundles() {
+          return [{
+            name: 'disabled-cat-browser',
+            availability: 'profile',
+            installed: true,
+            enabled: false,
+            version: '1.0.0',
+          }]
+        },
+      },
+    },
+    state: {
+      version: 1,
+      bots: {},
+      rooms: {},
+      plugins: {
+        slots: { browser: 'dsh:disabled-cat-browser' },
+        snapshots: {
+          'dsh:disabled-cat-browser': {
+            id: 'dsh:disabled-cat-browser',
+            name: 'Disabled Cat Browser',
+            category: 'browser',
+            slot: 'browser',
+            kind: 'dsh',
+            install: { packageName: 'disabled-cat-browser' },
+          },
+        },
+      },
+    },
+  })
+  t.after(catDshHost.stop)
+  const catWarnings = []
+  catDshHost.rt.warn = (tpl, ...args) => {
+    let i = 0
+    catWarnings.push(String(tpl).replace(/%s/g, () => String(args[i++])))
+  }
+  await catDshHost.rt.load()
+  await catDshHost.rt.plugins.reconcileAll()
+  assert.ok(
+    catWarnings.some(line => line.includes('fell back from dsh:disabled-cat-browser to builtin:readonly (unavailable)') && line.includes('disabled in Engine plugins')),
+    'disabled DSH slot fallback logs unavailable reason',
+  )
+  const catView = await catDshHost.call('plugins-list', {})
+  assert.equal(catView.ok, true)
+  assert.equal(catView.value.slots.browser.active, 'builtin:readonly')
+  assert.equal(catView.value.slots.browser.status, 'unavailable')
+  const catItem = catView.value.plugins.find(p => p.id === 'dsh:disabled-cat-browser')
+  assert.equal(catItem?.status, 'unavailable')
+  assert.match(catItem?.error ?? '', /disabled in Engine plugins/)
+
+  // 3. Disabled bare user-installed DSH bundle (Section D, no catalog/custom/snapshot entry).
+  const bareDshHost = startRuntime({
+    services: {
+      pluginManager: {
+        async listBundles() {
+          return [{
+            name: 'bare-disabled-browser',
+            availability: 'profile',
+            installed: true,
+            enabled: false,
+            version: '1.0.0',
+          }]
+        },
+      },
+    },
+    state: {
+      version: 1,
+      bots: {},
+      rooms: {},
+      plugins: {
+        slots: { browser: 'dsh:bare-disabled-browser' },
+      },
+    },
+  })
+  t.after(bareDshHost.stop)
+  await bareDshHost.rt.load()
+  await bareDshHost.rt.plugins.reconcileAll()
+  const bareView = await bareDshHost.call('plugins-list', {})
+  assert.equal(bareView.ok, true)
+  const bareItem = bareView.value.plugins.find(p => p.id === 'dsh:bare-disabled-browser')
+  assert.equal(bareItem?.status, 'unavailable')
+  assert.match(bareItem?.error ?? '', /disabled in Engine plugins/)
+
+  // 4. Native provider saved with `provider:<id>` alias (Section C).
+  const providerHost = startRuntime({
+    services: {
+      pluginManager: {
+        async listBundles() {
+          return [{
+            name: 'alias-browser-pkg',
+            availability: 'profile',
+            installed: true,
+            enabled: false,
+            version: '1.0.0',
+          }]
+        },
+      },
+    },
+    state: {
+      version: 1,
+      bots: {},
+      rooms: {},
+      plugins: {
+        slots: { browser: 'provider:alias-browser' },
+      },
+    },
+  })
+  t.after(providerHost.stop)
+  const unregisterAlias = providerHost.rt.plugins.registerNative(defineBrowserProvider({
+    id: 'alias-browser',
+    name: 'Alias Browser',
+    packageName: 'alias-browser-pkg',
+    mount() { return { dispose() {} } },
+  }))
+  t.after(unregisterAlias)
+  await providerHost.rt.load()
+  await providerHost.rt.plugins.reconcileAll()
+  const providerView = await providerHost.call('plugins-list', {})
+  assert.equal(providerView.ok, true)
+  const providerItem = providerView.value.plugins.find(p => p.id === 'alias-browser')
+  assert.equal(providerItem?.status, 'unavailable')
+  assert.match(providerItem?.error ?? '', /disabled in Engine plugins/)
+})
+
+test('onPluginsStoreSync handles in-flight A->B->A reverts, mid-pass B->C edits, pre-startup partial helpers, and enforceBundleGateAlignment read-only aborts (#2730)', async (t) => {
+  // 1. A -> B -> A revert while B is in flight + B -> C external edit mid-pass.
+  let bGate = null
+  const { rt, stop } = startRuntime({
+    state: {
+      version: 1,
+      bots: {},
+      rooms: {},
+      plugins: {
+        slots: { browser: 'builtin:bot-browser' },
+      },
+    },
+  })
+  t.after(stop)
+  t.after(rt.plugins.registerNative(defineBrowserProvider({
+    id: 'provider-b',
+    name: 'Provider B',
+    async mount() {
+      if (bGate) await bGate.promise
+      return { dispose() {} }
+    },
+  })))
+  t.after(rt.plugins.registerNative(defineBrowserProvider({
+    id: 'provider-c',
+    name: 'Provider C',
+    mount() { return { dispose() {} } },
+  })))
+
+  await rt.load()
+  await rt.plugins.reconcileAll()
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'builtin:bot-browser')
+
+  // Transition A -> B, pause mid-pass, then revert B -> A while B is still in flight.
+  bGate = Promise.withResolvers()
+  rt.state.plugins.slots.browser = 'provider-b'
+  const runB = rt.onPluginsStoreSync()
+  assert.ok(runB, 'A -> B schedules reconcileAll')
+  await delay(20)
+  rt.state.plugins.slots.browser = 'builtin:bot-browser'
+  const runBackToA = rt.onPluginsStoreSync()
+  assert.ok(runBackToA, 'in-flight A -> B -> A revert must not short-circuit on lastSyncSignature')
+  bGate.resolve()
+  bGate = null
+  await runB
+  await runBackToA
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'builtin:bot-browser', 'revert back to A converged')
+
+  // Transition A -> B, mutate store to C mid-pass WITHOUT calling onPluginsStoreSync until runB finishes.
+  bGate = Promise.withResolvers()
+  rt.state.plugins.slots.browser = 'provider-b'
+  const runB2 = rt.onPluginsStoreSync()
+  await delay(20)
+  rt.state.plugins.slots.browser = 'provider-c'
+  bGate.resolve()
+  bGate = null
+  await runB2
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'provider-b', 'runB2 reconciled B, not C')
+  const runC = rt.onPluginsStoreSync()
+  assert.ok(runC, 'runB2 must not commit C as reconciled; subsequent sync for C must run')
+  await runC
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'provider-c', 'subsequent sync reconciled C')
+
+  // 2. Partial helper (reconcileSlot -> enforceBundleGateAlignment -> recordConsentBaseline)
+  // before initial reconcileAll must not suppress startup general-plugin reconciliation,
+  // and transient readOnly inside enforceBundleGateAlignment must call markReadOnlyAbort().
+  let roReason2
+  let flipRoInEnforce = false
+  let disableCalls = 0
+  const fakeLoader2 = { async import() { return { apply() {} } } }
+  const generalMcp = {
+    id: 'mcp:startup-general-guard',
+    name: 'Startup General Guard MCP',
+    category: 'tools',
+    slot: null,
+    kind: 'mcp',
+    install: { mcp: { transport: 'streamable-http', url: 'https://guard.example.com/mcp' } },
+  }
+  const host2 = startRuntime({
+    config: { ownWindow: true },
+    services: {
+      loader: fakeLoader2,
+      pluginManager: {
+        async listBundles() {
+          return [{
+            name: 'enforce-ro-pkg',
+            availability: 'profile',
+            installed: true,
+            enabled: true,
+            version: '1.0.0',
+          }]
+        },
+        async setBundleEnabled(name, enabled) {
+          disableCalls += 1
+          if (flipRoInEnforce) {
+            flipRoInEnforce = false
+            roReason2 = 'transient enforce lock'
+            // Stay read-only across `withReconcilePmMutation` / `enforceBundleGateAlignment`
+            // resumption, then flip back to writable before the outer pass completes.
+            queueMicrotask(() => queueMicrotask(() => { roReason2 = undefined }))
+          }
+          return { changed: true, application: 'applied', target: name, enabled }
+        },
+      },
+    },
+    state: {
+      version: 1,
+      bots: {},
+      rooms: {},
+      plugins: {
+        slots: { browser: 'builtin:bot-browser' },
+        enabled: { 'mcp:startup-general-guard': true },
+        snapshots: { 'mcp:startup-general-guard': generalMcp },
+      },
+    },
+  })
+  t.after(host2.stop)
+  host2.ctx.plugin = () => ({
+    async await() {},
+    async dispose() {},
+  })
+  const origRo2 = host2.rt.readOnly
+  host2.rt.readOnly = () => roReason2 ?? origRo2()
+  // Run a partial slot reconcile immediately before rt.load() settles.
+  void host2.rt.plugins.reconcileSlot('browser', { refresh: true })
+  await host2.rt.load()
+  for (let i = 0; i < 100 && !host2.rt.plugins.getActiveMount('plugin:mcp:startup-general-guard'); i += 1) {
+    await delay(10)
+  }
+  assert.ok(
+    host2.rt.plugins.getActiveMount('plugin:mcp:startup-general-guard'),
+    'partial reconcileSlot/recordConsentBaseline before startup sync must not suppress initial reconcileAll',
+  )
+
+  // Now induce a consent mismatch on `enforce-ro-pkg` and trigger transient readOnly inside
+  // enforceBundleGateAlignment()'s pm.setBundleEnabled call.
+  host2.rt.state.plugins.consent['dsh:enforce-ro-pkg'] = {
+    fingerprint: 'stale-mismatch-fp',
+    grantedAt: new Date().toISOString(),
+    packageName: 'enforce-ro-pkg',
+  }
+  flipRoInEnforce = true
+  await host2.rt.onPluginsStoreSync()
+  await delay(10)
+  assert.equal(roReason2, undefined)
+  assert.ok(disableCalls >= 1)
+  // Because enforceBundleGateAlignment marked a read-only abort, lastSyncSignature was
+  // cleared (not committed as writable), so the next onPluginsStoreSync() must run.
+  const retryRun = host2.rt.onPluginsStoreSync()
+  assert.ok(retryRun, 'transient readOnly inside enforceBundleGateAlignment must not commit writable lastSyncSignature')
+  await retryRun
+
+  // 3. Partial read-only abort in reconcileSlot must NOT pre-commit 'readonly' and skip
+  // unmountAll() for active non-slot plugins when onPluginsStoreSync() runs in read-only mode.
+  assert.ok(host2.rt.plugins.getActiveMount('plugin:mcp:startup-general-guard'), 'general plugin is mounted before read-only')
+  roReason2 = 'locked by another dsh'
+  await host2.rt.plugins.reconcileSlot('browser')
+  assert.ok(host2.rt.plugins.getActiveMount('plugin:mcp:startup-general-guard'), 'reconcileSlot only touched slot:browser')
+  const roSync = host2.rt.onPluginsStoreSync()
+  assert.ok(roSync, 'partial reconcileSlot read-only abort must not short-circuit read-only onPluginsStoreSync')
+  await roSync
+  assert.equal(host2.rt.plugins.getActiveMount('plugin:mcp:startup-general-guard'), null, 'read-only onPluginsStoreSync ran unmountAll and tore down general plugins')
+  assert.equal(host2.rt.onPluginsStoreSync(), undefined, 'subsequent read-only sync dedupes once unmountAll converged')
+  roReason2 = undefined
+  const recoverSync = host2.rt.onPluginsStoreSync()
+  assert.ok(recoverSync, 'returning to writable schedules recovery reconcileAll')
+  await recoverSync
+  assert.ok(host2.rt.plugins.getActiveMount('plugin:mcp:startup-general-guard'), 'general plugin remounts after write access returns')
 })

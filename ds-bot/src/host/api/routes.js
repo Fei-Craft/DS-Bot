@@ -242,8 +242,8 @@ export function createRequestAbortSignal(req, res) {
   const abort = () => {
     if (!controller.signal.aborted) controller.abort()
   }
-  const socket = res?.socket ?? res?.connection ?? req?.socket ?? req?.connection ?? null
-  if (res?.destroyed || socket?.destroyed === true || req?.aborted === true
+  const socket = res?.socket ?? req?.socket ?? null
+  if (res?.destroyed || socket?.destroyed === true
     || (req?.destroyed === true && req?.readableEnded !== true && req?.complete !== true)) {
     abort()
     return { signal: controller.signal, cleanup: () => {} }
@@ -252,7 +252,6 @@ export function createRequestAbortSignal(req, res) {
     if (!res?.writableEnded) abort()
   }
   res?.on?.('close', onResClose)
-  req?.on?.('aborted', abort)
   // The shared connection socket is the one disconnect signal that exists for
   // every response shape — including pipelined responses that never emit their
   // own close on some Node versions — so dispatch aborts on real disconnects
@@ -262,7 +261,6 @@ export function createRequestAbortSignal(req, res) {
     signal: controller.signal,
     cleanup: () => {
       res?.removeListener?.('close', onResClose)
-      req?.removeListener?.('aborted', abort)
       socket?.removeListener?.('close', abort)
     },
   }
@@ -1393,6 +1391,32 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
       }
 
       if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(book)
+      if (disposed) throw httpError(503, 'api/shutting-down', 'API server is shutting down')
+      if (rt.ledger?.isDisposed?.() === true) throw httpError(503, 'ledger/disposed', 'Host ledger is disposed')
+      if (!writes()) throw httpError(503, 'bot/read-only', 'Host is read-only')
+      assertPrincipalCurrent(principal)
+      if (privateBotId !== undefined) {
+        const livePrivateBot = rt.botOf?.(privateBotId)
+        if (livePrivateBot === undefined) throw httpError(404, 'bot/not-found', 'Bot not found')
+        if (typeof principal.assertBotAccess === 'function') assertBotAccess(principal, privateBotId)
+        if (livePrivateBot.private !== true) {
+          throw httpError(409, 'bot/privacy-changed', 'Bot privacy changed while opening event ledger; please retry')
+        }
+      }
+      if (target?.kind === 'bot') {
+        const liveBot = rt.botOf?.(target.id)
+        if (liveBot === undefined) throw httpError(404, 'bot/not-found', 'Bot not found')
+        if (typeof principal.assertBotAccess === 'function') assertBotAccess(principal, target.id)
+        if ((liveBot.private === true) !== (privateBotId !== undefined)) {
+          throw httpError(409, 'bot/privacy-changed', 'Bot privacy changed while opening event ledger; please retry')
+        }
+      }
+      if (target?.kind === 'group') {
+        if (rt.roomOf?.(target.id) === undefined || rt.deletingRooms?.has(target.id)) {
+          throw httpError(404, 'group/not-found', 'Group not found')
+        }
+        if (typeof principal.assertRoomAccess === 'function') assertRoomAccess(principal, target.id)
+      }
 
       if (dedupeKey !== '') {
         const prior = rt.ledger.records(book).find(r => r?.recordKind === 'event' && r.dedupeKey === dedupeKey)
@@ -1427,6 +1451,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
         ...(privateBotId ? { privateBotId } : {}),
         dryRun,
       }
+      if (rt.ledger?.isDisposed?.() === true) throw httpError(503, 'ledger/disposed', 'Host ledger is disposed')
       rt.ledger.append(book, record)
       await rt.ledger.written(book)
       if (dedupeKey !== '') {
