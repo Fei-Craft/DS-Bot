@@ -986,6 +986,7 @@ export function install(rt) {
     previewPending = undefined
     catalogPreview = undefined
     reasoningCache.clear()
+    syncedKey = undefined
   }
   // A key set or a sign-in may be the user's fix for a Bot's failed turn (turns.js); a
   // key removed or a sign-out is not. A provider added or removed changes whether a
@@ -1454,7 +1455,8 @@ export function install(rt) {
   }
 
   async function needsEffortReset(sessionId, ref, modelScope) {
-    if (!isLocal(ref)) return false
+    const isChatGPT = splitRef(ref)?.provider === 'openai-chatgpt'
+    if (!isLocal(ref) && !isChatGPT) return false
     const agent = serviceOf(ctx, 'agents')?.get?.(sessionId)
     let current = agent?.model?.current?.()
     if (current === undefined) {
@@ -1465,6 +1467,7 @@ export function install(rt) {
     }
     if (current?.reasoningEffort === undefined) return false
     const reasoning = await reasoningOf(ref, modelScope)
+    if (isChatGPT && (!Array.isArray(reasoning?.efforts) || reasoning.efforts.length === 0)) return false
     return !reasoning?.efforts?.some(effort => effort.id === current.reasoningEffort)
   }
 
@@ -1823,9 +1826,12 @@ export function install(rt) {
         const picked = sessionId === currentChat ? foreground : await botSessionRoute(bot, ref, sessionId, fallback, destination, fixedFolder)
         if (!passCurrent()) return undefined
         if (picked === undefined) continue
-        sessionForced ||= await needsEffortReset(sessionId, ref, picked.modelScope)
+        const needsWrite = owesWrite(sessionId, picked.route)
+        if (!sessionForced && (!needsWrite || state.sessionModelSelections?.[sessionId] !== undefined)) {
+          sessionForced = await needsEffortReset(sessionId, ref, picked.modelScope)
+        }
         if (!passCurrent()) return undefined
-        if (!sessionForced && !owesWrite(sessionId, picked.route)) continue
+        if (!sessionForced && !needsWrite) continue
         await selectSessionModel(sessionId, picked.route, { force: sessionForced, modelScope: picked.modelScope, guard: passCurrent })
         if (!passCurrent()) return undefined
         settleSessionRetry(sessionId, sessionForced)
@@ -1864,10 +1870,13 @@ export function install(rt) {
         const picked = await botSessionRoute(bot, ref, sessionId, fallback, destination)
         if (!passCurrent()) return undefined
         if (picked === undefined) continue
-        sessionForced ||= await needsEffortReset(sessionId, ref, picked.modelScope)
-        if (!passCurrent()) return undefined
         const applied = sessionSelections.get(sessionId)
-        if (!sessionForced && applied !== undefined && sameSelection(applied, picked.route)) { settleSessionRetry(sessionId, false); continue }
+        const needsWrite = applied === undefined || !sameSelection(applied, picked.route)
+        if (!sessionForced && (!needsWrite || state.sessionModelSelections?.[sessionId] !== undefined)) {
+          sessionForced = await needsEffortReset(sessionId, ref, picked.modelScope)
+        }
+        if (!passCurrent()) return undefined
+        if (!sessionForced && !needsWrite) { settleSessionRetry(sessionId, false); continue }
         await selectSessionModel(sessionId, picked.route, { force: sessionForced, modelScope: picked.modelScope, guard: passCurrent })
         if (!passCurrent()) return undefined
         settleSessionRetry(sessionId, sessionForced)

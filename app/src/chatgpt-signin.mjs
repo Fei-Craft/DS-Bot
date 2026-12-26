@@ -16,11 +16,12 @@ const REASONING_LEVELS = {
   max: ['max', 'max'],
 }
 const INPUT_MODALITIES = new Set(['text', 'image'])
+const MAX_UNSUPPORTED_EFFORT_MODELS = 256
 const random = () => randomBytes(32).toString('base64url')
 const equal = (a, b) => typeof a === 'string' && typeof b === 'string'
   && Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b))
 
-function reasoningEffortsOf(model) {
+function reasoningEffortsOf(model, unsupportedSet) {
   const raw = Array.isArray(model?.supported_reasoning_levels)
     ? model.supported_reasoning_levels
     : Array.isArray(model?.supported_reasoning_efforts)
@@ -40,9 +41,11 @@ function reasoningEffortsOf(model) {
   const efforts = {}
   for (const item of raw) {
     const value = typeof item === 'string' ? item : item?.effort
-    const mapped = typeof value === 'string' ? REASONING_LEVELS[value.trim().toLowerCase()] : undefined
+    const normalized = typeof value === 'string' ? value.trim().toLowerCase() : ''
+    const mapped = normalized ? REASONING_LEVELS[normalized] : undefined
     if (!mapped) continue
     recognized += 1
+    if (unsupportedSet?.has(normalized) || unsupportedSet?.has(mapped[1])) continue
     if (mapped[0] === 'off' && defaultLevel !== 'none') continue
     efforts[mapped[0]] = mapped[1]
   }
@@ -50,18 +53,36 @@ function reasoningEffortsOf(model) {
   return recognized > 0 ? false : undefined
 }
 
-function modelSummary(model) {
+// Learned unsupported efforts are non-secret capability data: bounded model slugs mapped
+// to the reasoning levels that account rejected. Invalid entries are ignored.
+function persistedUnsupportedEfforts(value) {
+  const entries = []
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return entries
+  for (const [slug, levels] of Object.entries(value).slice(0, MAX_UNSUPPORTED_EFFORT_MODELS)) {
+    const id = typeof slug === 'string' ? slug.trim().toLowerCase() : ''
+    if (!id || id.length > 128 || !Array.isArray(levels)) continue
+    const valid = [...new Set(levels
+      .filter(level => typeof level === 'string' && Object.prototype.hasOwnProperty.call(REASONING_LEVELS, level.trim().toLowerCase()))
+      .map(level => level.trim().toLowerCase()))]
+    if (valid.length > 0) entries.push([id, valid])
+  }
+  return entries
+}
+
+function modelSummary(model, unsupportedSet) {
   const contextWindow = Number.isInteger(model.context_window) && model.context_window > 0 ? model.context_window : undefined
   const inputModalities = Array.isArray(model.input_modalities)
     ? [...new Set(model.input_modalities.filter(kind => INPUT_MODALITIES.has(kind)))]
     : []
-  const reasoningEfforts = reasoningEffortsOf(model)
+  const reasoningEfforts = reasoningEffortsOf(model, unsupportedSet)
+  const unsupportedOff = Boolean(unsupportedSet?.has('none'))
   return {
     id: model.slug,
     name: model.display_name,
     ...(contextWindow ? { contextWindow } : {}),
     ...(inputModalities.length > 0 ? { inputModalities } : {}),
     ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
+    ...(unsupportedOff ? { unsupportedOff: true } : {}),
   }
 }
 
@@ -97,6 +118,26 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform 
   // capture it and must not apply state transitions or cache updates once it moved on.
   let authEpoch = 0
   const modelReasoning = new Map()
+  const unsupportedEfforts = new Map()
+  const bumpAuthEpoch = () => {
+    authEpoch += 1
+    unsupportedEfforts.clear()
+  }
+  const serializeEfforts = () => {
+    if (unsupportedEfforts.size === 0) return undefined
+    const out = {}
+    for (const [slug, levels] of unsupportedEfforts) {
+      const list = [...levels].filter(level => Object.prototype.hasOwnProperty.call(REASONING_LEVELS, level))
+      if (list.length > 0) out[slug] = list
+    }
+    return Object.keys(out).length > 0 ? out : undefined
+  }
+  // A restarted process reloads what the account already taught us, so the model menu
+  // does not re-offer Off and the first request does not repeat the 400.
+  const syncEffortsFromRecord = () => {
+    unsupportedEfforts.clear()
+    for (const [slug, levels] of persistedUnsupportedEfforts(record?.unsupportedEfforts)) unsupportedEfforts.set(slug, new Set(levels))
+  }
   let queue = Promise.resolve()
   const exclusive = work => {
     const result = queue.then(work)
@@ -110,7 +151,7 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform 
   // Entering sign-in, a lockout or a sign-out invalidates every operation still holding
   // credentials or catalog data minted before it.
   const applyState = next => {
-    if ((next === 'needs-sign-in' || next === 'signed-out' || next === 'signing-in') && state !== next) authEpoch += 1
+    if ((next === 'needs-sign-in' || next === 'signed-out' || next === 'signing-in') && state !== next) bumpAuthEpoch()
     setState(next)
   }
   const checkSupported = () => {
@@ -147,6 +188,7 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform 
   const connectionState = () => record?.tokens ? (record.tokens.scopes.includes(PLAN_SCOPE) ? 'connected' : 'plan-usage-off')
     : record?.needsSignIn ? 'needs-sign-in' : 'signed-out'
   if (record) state = connectionState()
+  syncEffortsFromRecord()
   const save = async next => {
     supported()
     try { await store.write(next) } catch {
@@ -327,19 +369,32 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform 
         const tokens = tokenSet(body)
         if (!tokens.refreshToken) throw fail('needs-sign-in', 'missing-refresh-token')
         combined.throwIfAborted()
-        await save({ ...record, clientId, issuer: config.issuer, subject: claims.sub,
+        // A different account starts with no learned unsupported efforts; the same
+        // account keeps them across a re-login.
+        const sameAccount = record.subject !== undefined && record.subject === claims.sub
+        const { unsupportedEfforts: _previousEfforts, ...recordWithoutEfforts } = record
+        await save({ ...(sameAccount ? record : recordWithoutEfforts), clientId, issuer: config.issuer, subject: claims.sub,
           account: { ...(typeof claims.email === 'string' ? { email: claims.email } : {}), ...(typeof claims.name === 'string' ? { name: claims.name } : {}) }, tokens, needsSignIn: false })
-        authEpoch += 1
+        bumpAuthEpoch()
+        syncEffortsFromRecord()
         setState(connectionState())
         return status()
       } catch (error) {
         if (combined.aborted) {
-          applyState(connectionState())
-          throw fail(connectionState(), 'sign-in-cancelled')
+          const fallback = connectionState()
+          applyState(fallback)
+          if (fallback === 'connected') syncEffortsFromRecord()
+          throw fail(fallback, 'sign-in-cancelled')
         }
-        if (error instanceof ChatGPTSignInError) { applyState(error.state); throw error }
-        applyState(connectionState())
-        throw fail(connectionState(), 'sign-in-failed')
+        if (error instanceof ChatGPTSignInError) {
+          applyState(error.state)
+          if (error.state === 'connected') syncEffortsFromRecord()
+          throw error
+        }
+        const fallback = connectionState()
+        applyState(fallback)
+        if (fallback === 'connected') syncEffortsFromRecord()
+        throw fail(fallback, 'sign-in-failed')
       } finally {
         removeAbort()
         if (server) { server.close(); server.closeAllConnections() }
@@ -423,7 +478,14 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform 
         }
       } catch {}
       await clearTokens(false)
+      // A signed-out account keeps no learned capabilities: a later account must not
+      // inherit them from the store.
+      if (record && Object.prototype.hasOwnProperty.call(record, 'unsupportedEfforts')) {
+        const { unsupportedEfforts: _droppedEfforts, ...restRecord } = record
+        await save(restRecord)
+      }
       modelReasoning.clear()
+      unsupportedEfforts.clear()
       applyState('signed-out')
       return { ...status(), remoteRevocationConfirmed: revoked }
     }).finally(() => { signingOutCount -= 1 })
@@ -445,13 +507,13 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform 
         for (const model of body.models) {
           const slug = typeof model?.slug === 'string' ? model.slug.trim().toLowerCase() : ''
           if (!slug) continue
-          const efforts = reasoningEffortsOf(model)
+          const efforts = reasoningEffortsOf(model, unsupportedEfforts.get(slug))
           if (efforts === false) modelReasoning.set(slug, false)
           else if (efforts !== undefined) modelReasoning.set(slug, true)
         }
       }
       return body.models.filter(model => model?.visibility === 'list' && typeof model.slug === 'string' && typeof model.display_name === 'string')
-        .map(modelSummary)
+        .map(model => modelSummary(model, epoch === authEpoch ? unsupportedEfforts.get(model.slug.trim().toLowerCase()) : undefined))
     } catch (error) {
       // The caller still receives the failure; only the global state transition is
       // suppressed when the credentials this request ran under were since invalidated.
@@ -460,5 +522,44 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform 
     }
   }
   const isReasoningModel = id => (typeof id === 'string' ? modelReasoning.get(id.trim().toLowerCase()) : undefined)
-  return { signIn, refresh, signOut, getAccessToken, listModels, isReasoningModel, status }
+  const isEffortUnsupported = (id, effort) => {
+    const slug = typeof id === 'string' ? id.trim().toLowerCase() : ''
+    const level = typeof effort === 'string' ? effort.trim().toLowerCase() : ''
+    return Boolean(slug && level && unsupportedEfforts.get(slug)?.has(level))
+  }
+  const recordUnsupportedEffort = (id, effort, { epoch } = {}) => {
+    if (signingOutCount > 0 || state !== 'connected') return false
+    if (epoch !== undefined && epoch !== authEpoch) return false
+    const slug = typeof id === 'string' ? id.trim().toLowerCase() : ''
+    const level = typeof effort === 'string' ? effort.trim().toLowerCase() : ''
+    if (!slug || slug.length > 128 || !level || !Object.prototype.hasOwnProperty.call(REASONING_LEVELS, level)) return false
+    let levels = unsupportedEfforts.get(slug)
+    if (levels?.has(level)) return false
+    if (!levels) {
+      if (unsupportedEfforts.size >= MAX_UNSUPPORTED_EFFORT_MODELS) {
+        const oldest = unsupportedEfforts.keys().next().value
+        if (oldest !== undefined) unsupportedEfforts.delete(oldest)
+      }
+      levels = new Set()
+      unsupportedEfforts.set(slug, levels)
+    }
+    levels.add(level)
+    // Persist the learned capability beside the account's credentials (encrypted store,
+    // bounded non-secret data). Failure to persist must not break the live request.
+    const capturedEpoch = authEpoch
+    const snapshot = serializeEfforts()
+    void exclusive(async () => {
+      if (capturedEpoch !== authEpoch || signingOutCount > 0 || state !== 'connected' || !record) return
+      const next = { ...record }
+      if (snapshot === undefined) delete next.unsupportedEfforts
+      else next.unsupportedEfforts = snapshot
+      try {
+        await store.write(next)
+        record = next
+      } catch {}
+    }).catch(() => {})
+    try { onChange({ ...status(), unsupportedEffort: { model: slug, effort: level } }) } catch {}
+    return true
+  }
+  return { signIn, refresh, signOut, getAccessToken, listModels, isReasoningModel, isEffortUnsupported, recordUnsupportedEffort, authEpoch: () => authEpoch, status }
 }
