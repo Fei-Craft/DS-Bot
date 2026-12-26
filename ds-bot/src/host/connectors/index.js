@@ -1261,7 +1261,7 @@ export function install(rt) {
         const clientVia = via ?? (saved.client?.clientId ? 'manual' : 'cimd')
         if (via === undefined && clientId !== undefined) path = `inferred/${clientVia}`
         if (clientId === undefined) {
-          if (retryOf(id) !== retry || (isOauth && credentialDigest(id) !== digest)) return false
+          if (epochOf(id) !== epoch || retryOf(id) !== retry || (isOauth && credentialDigest(id) !== digest)) return false
           statuses.set(id, { state: 'needs-sign-in', owner: 'refresh', ...terminalFields() })
           rt.warn('ds-bot: connector %s token refresh failed (client: %s; no OAuth client)', id, path)
           return false
@@ -1338,10 +1338,10 @@ export function install(rt) {
           return false
         }
         if (error?.code === 'oauth-lock') {
-          if (retryOf(id) !== retry || (isOauth && credentialDigest(id) !== digest)) return false
+          if (epochOf(id) !== epoch || retryOf(id) !== retry || (isOauth && credentialDigest(id) !== digest)) return false
           statuses.set(id, { state: 'needs-sign-in', error: reason(error), owner: 'refresh', ...terminalFields(), oauthLock: true })
         } else if (oauth.invalidGrant(error)) {
-          if (retryOf(id) !== retry || (isOauth && credentialDigest(id) !== digest)) return false
+          if (epochOf(id) !== epoch || retryOf(id) !== retry || (isOauth && credentialDigest(id) !== digest)) return false
           statuses.set(id, { state: 'needs-sign-in', error: 'Sign in again', owner: 'refresh', ...terminalFields() })
         } else {
           statuses.set(id, { state: 'error', error: reason(error), owner: 'refresh' })
