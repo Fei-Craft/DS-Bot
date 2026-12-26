@@ -11,7 +11,7 @@ import { useTeam } from '../team/context.tsx'
 import { useAppUpdate } from '../team/app-update-store.ts'
 import { useLiveActivitySync } from '../team/live-activity-bridge.ts'
 import { clearChatNotifications, deliverSystemNotice } from '../team/notification-bridge.ts'
-import { ALL_NOTICE_KINDS, readNotifyPrefsFromRecord, type NoticeEntry, type OpenChatLink } from '../team/notifications.ts'
+import { ALL_NOTICE_KINDS, readNotifyPrefsFromRecord, shouldShowInAppBanner, type NoticeEntry, type NotifyPrefs, type OpenChatLink } from '../team/notifications.ts'
 import { bannerNotice, dismissNotice, noticeAccessibilityLabel, noticeSender, noticeTarget, type BannerNotice } from './notice-banner.ts'
 import { ErrorBoundary } from '../ui/error-boundary.tsx'
 import { t } from '../ui/i18n.ts'
@@ -411,18 +411,22 @@ function NoticeBanner() {
     noticeTimers.current.clear()
   }, [])
   const banners = useRef(true)
+  const notifyPrefsRef = useRef<NotifyPrefs>(readNotifyPrefsFromRecord({}))
   const fallbackRef = useRef<string | undefined>(undefined)
   const hostIdRef = useRef<string>('')
   const hostNameRef = useRef<string | undefined>(undefined)
   const bootRef = useRef<string | undefined>(undefined)
+  const supportsChatDoneRef = useRef<boolean | undefined>(undefined)
   const fallbackId = (team?.bots?.find(b => b.id === team?.mainBotId) ?? team?.bots?.[0])?.id
   fallbackRef.current = fallbackId
   hostIdRef.current = computer?.hostDeviceId ?? ''
   hostNameRef.current = computer?.name
   bootRef.current = hello?.boot
+  supportsChatDoneRef.current = hello ? hello.capabilities.includes('chat-done') : undefined
   useEffect(() => {
     const read = () => void readPrefs().then(prefs => {
       const parsed = readNotifyPrefsFromRecord(prefs)
+      notifyPrefsRef.current = parsed
       banners.current = Platform.OS === 'android' ? parsed.enabled && parsed.banners : parsed.banners
     })
     read()
@@ -458,10 +462,12 @@ function NoticeBanner() {
           activeChat: active,
           appActive: false,
           dedupe: true,
+          supportsChatDone: supportsChatDoneRef.current,
         })
         return
       }
       if (!banners.current) return
+      if (!shouldShowInAppBanner(entry, notifyPrefsRef.current, supportsChatDoneRef.current)) return
       // The chat on screen already shows its own messages and cards.
       if (active?.kind === target.kind && active.id === target.id) return
       const mine = ++noticeSeq.current

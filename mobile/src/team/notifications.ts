@@ -23,6 +23,7 @@ export interface NotifyPrefs {
   liveActivity: boolean
   needsYou: boolean
   replies: boolean
+  finalResultOnly: boolean
   groups: boolean
   preview: boolean
   banners: boolean
@@ -97,6 +98,7 @@ export function readNotifyPrefsFromRecord(prefs: Record<string, string>): Notify
     liveActivity: prefs.notifyLiveActivity !== 'off',
     needsYou: prefs.notifyNeedsYou !== 'off',
     replies: prefs.notifyReplies !== 'off',
+    finalResultOnly: prefs.notifyFinalResultOnly === 'on',
     groups: prefs.notifyGroups !== 'off',
     preview: prefs.notifyPreview !== 'off',
     banners: prefs.banners !== 'off',
@@ -144,10 +146,43 @@ export function shouldPostSystemNotification(
   if (info.category === 'needs_you' && !prefs.needsYou) return null
   if (info.category === 'replies' && !prefs.replies) return null
   if (info.category === 'groups' && !prefs.groups) return null
+  // 1:1 turn-end `done` duplicates the final `message` alert unless final-result-only
+  // mode silenced intermediate messages; group `done` notices stay enabled either way.
+  if (notice.kind === 'done' && info.target.kind === 'bot' && !prefs.finalResultOnly) return null
   // While the app is active in foreground, in-app banners handle other chats and
   // the open chat already displays its own live stream and cards.
   if (ctx.appActive) return null
   return info
+}
+
+export function effectiveNotifyPrefs(prefs: NotifyPrefs, supportsChatDone?: boolean): NotifyPrefs {
+  if (supportsChatDone === false && prefs.finalResultOnly) {
+    return { ...prefs, finalResultOnly: false }
+  }
+  return prefs
+}
+
+export function isSilentSystemNotification(notice: NoticeEntry, prefs: NotifyPrefs): boolean {
+  const isRoom = typeof notice.roomId === 'string' && notice.roomId !== ''
+  return prefs.finalResultOnly && notice.kind === 'message' && !isRoom
+}
+
+export function shouldShowInAppBanner(notice: NoticeEntry, prefs: NotifyPrefs, supportsChatDone?: boolean): boolean {
+  const effective = effectiveNotifyPrefs(prefs, supportsChatDone)
+  const isRoom = typeof notice.roomId === 'string' && notice.roomId !== ''
+  if (isRoom) return true
+  if (notice.kind === 'done') return effective.finalResultOnly
+  if (notice.kind === 'message') return !effective.finalResultOnly
+  return true
+}
+
+export function iosNotificationId(classified: ClassifiedNotice, notice: NoticeEntry, prefs: NotifyPrefs): string {
+  // Reuse the chat tag in final-result-only mode so the turn-end `done` alert replaces
+  // any silent intermediate `message` banner in place (including single-message turns).
+  if (prefs.finalResultOnly && classified.target.kind === 'bot' && (notice.kind === 'message' || notice.kind === 'done')) {
+    return classified.tag
+  }
+  return `${classified.tag}:${typeof notice.seq === 'number' ? notice.seq : Date.now()}`
 }
 
 export function formatNoticeNotification(
@@ -195,7 +230,7 @@ export function formatNoticeNotification(
     case 'alert':
       return { title, body: show ? snippet : t('Waiting for you') }
     case 'done':
-      return { title, body: t('Finished') }
+      return { title, body: show ? snippet : t('Finished') }
     case 'group':
       return { title, body: show ? snippet : t('New group message') }
     default:

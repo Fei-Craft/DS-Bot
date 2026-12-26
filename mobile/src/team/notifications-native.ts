@@ -60,7 +60,7 @@ interface NativeNotifications {
 interface NativeIosNotifications {
   getNotificationPermission?(): Promise<string>
   requestNotificationPermission?(): Promise<boolean>
-  notifyLocal?(id: string, title: string, body: string, publicBody: string, deepLink: string, urgent: boolean): Promise<boolean>
+  notifyLocal?(id: string, title: string, body: string, publicBody: string, deepLink: string, urgent: boolean, silent: boolean): Promise<boolean>
   cancelLocalNotifications?(prefix: string): Promise<boolean>
   clearBadge?(): Promise<boolean>
 }
@@ -202,10 +202,11 @@ export async function postIosLocalNotification(params: {
   publicBody: string
   deepLink: string
   urgent: boolean
+  silent?: boolean
 }): Promise<boolean> {
   const m = iosMod()
   if (m === null || typeof m.notifyLocal !== 'function') return false
-  return m.notifyLocal(params.id, params.title, params.body, params.publicBody, params.deepLink, params.urgent).catch(() => false)
+  return m.notifyLocal(params.id, params.title, params.body, params.publicBody, params.deepLink, params.urgent, params.silent === true).catch(() => false)
 }
 
 export async function cancelIosLocalNotifications(prefix: string): Promise<void> {

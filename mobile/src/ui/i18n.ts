@@ -217,6 +217,8 @@ const MOBILE_ZH: Record<string, string> = {
   'Allowed': '已允许', 'Off': '关闭', 'On': '开启',
   'Needs you channel': '“等你处理”通知通道', 'Replies channel': '“回复与完成”通知通道',
   'Alerts': '提醒类型', 'Replies & completions': '回复与任务完成',
+  'Final result only': '仅最终结果提醒',
+  'Deliver intermediate 1:1 messages silently and only alert when the Bot finishes.': '私聊过程消息静默送达，仅在 Bot 完成回复时响铃或震动。',
   'Group messages': '群聊消息', 'Show message preview': '显示消息预览',
   'Background delivery': '后台与离线送达', 'Background mode': '后台模式',
   'Periodic': '定时同步', 'Instant': '实时保活', 'Unrestricted battery': '电池无限制',

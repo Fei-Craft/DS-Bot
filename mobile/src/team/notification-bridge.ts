@@ -6,6 +6,9 @@ import {
   buildOpenChatUrl,
   formatNoticeNotification,
   formatNoticePublicBody,
+  effectiveNotifyPrefs,
+  iosNotificationId,
+  isSilentSystemNotification,
   notificationTagFor,
   readNotifyPrefsFromRecord,
   shouldPostSystemNotification,
@@ -95,13 +98,14 @@ export async function deliverSystemNotice(
     activeChat?: ChatTarget | null
     appActive?: boolean
     dedupe?: boolean
+    supportsChatDone?: boolean
   },
 ): Promise<boolean> {
   const isAndroid = Platform.OS === 'android' && isAndroidNotificationsAvailable()
   const isIos = Platform.OS === 'ios' && isIosNotificationsAvailable()
   if (!isAndroid && !isIos) return false
   return enqueueHostDelivery(options.hostId, async () => {
-    const prefs = readNotifyPrefsFromRecord(await readPrefs())
+    const prefs = effectiveNotifyPrefs(readNotifyPrefsFromRecord(await readPrefs()), options.supportsChatDone)
     const appActive = options.appActive ?? (AppState.currentState === 'active')
     const classified = shouldPostSystemNotification(notice, prefs, {
       appActive,
@@ -127,6 +131,7 @@ export async function deliverSystemNotice(
       preview: prefs.preview,
       hostName: multiHost ? options.hostName : undefined,
     })
+    const silent = isSilentSystemNotification(notice, prefs)
     if (isIos) {
       const targetKind = classified.target.kind === 'room' ? 'room' : 'bot'
       const deepLink = buildOpenChatUrl({
@@ -135,7 +140,7 @@ export async function deliverSystemNotice(
         ...(options.hostId ? { hostId: options.hostId } : {}),
       })
       const publicBody = formatNoticePublicBody(notice)
-      const id = `${classified.tag}:${typeof notice.seq === 'number' ? notice.seq : Date.now()}`
+      const id = iosNotificationId(classified, notice, prefs)
       return postIosLocalNotification({
         id,
         title: copy.title,
@@ -143,6 +148,7 @@ export async function deliverSystemNotice(
         publicBody,
         deepLink,
         urgent: classified.channel === 'needs_you',
+        silent,
       })
     }
     return postNativeNotification({
@@ -153,6 +159,7 @@ export async function deliverSystemNotice(
       targetKind: classified.target.kind === 'room' ? 'room' : 'bot',
       targetId: classified.target.id,
       hostId: options.hostId,
+      silent,
     })
   })
 }

@@ -5,12 +5,16 @@ import {
   androidNotificationStatus,
   buildOpenChatUrl,
   classifyNotice,
+  effectiveNotifyPrefs,
   formatNoticeNotification,
   formatNoticePublicBody,
+  iosNotificationId,
   iosNotificationStatus,
+  isSilentSystemNotification,
   parseOpenChatUrl,
   readNotifyPrefsFromRecord,
   shouldPostSystemNotification,
+  shouldShowInAppBanner,
 } from './notifications.ts'
 
 test('androidNotificationStatus reports runtime state on API 33+, system disabled below API 33, and avoids misreporting', () => {
@@ -156,5 +160,64 @@ test('buildOpenChatUrl round-trips with parseOpenChatUrl and formatNoticePublicB
   setLang('en')
   assert.equal(formatNoticePublicBody({ kind: 'secret', name: 'Chief', text: 'TOP_SECRET_KEY' }), 'Waiting for a secret')
   assert.equal(formatNoticePublicBody({ kind: 'message', name: 'Chief', text: 'Private reply body' }), 'New reply')
+  assert.equal(formatNoticePublicBody({ kind: 'done', name: 'Chief', text: 'Private final answer' }), 'Finished')
+  setLang('system')
+})
+
+test('finalResultOnly silences intermediate 1:1 messages, alerts on 1:1 done with preview, and deduplicates single-message turns', () => {
+  const off = readNotifyPrefsFromRecord({})
+  const on = readNotifyPrefsFromRecord({ notifyFinalResultOnly: 'on' })
+  assert.equal(off.finalResultOnly, false)
+  assert.equal(on.finalResultOnly, true)
+
+  const dmMsg = { seq: 10, kind: 'message', botId: 'b1', name: 'Chief', text: 'Checking logs…' }
+  const dmDone = { seq: 11, kind: 'done', botId: 'b1', name: 'Chief', text: 'All tests passed.' }
+  const groupMsg = { seq: 12, kind: 'group', botId: 'b1', roomId: 'r1', title: 'Core', name: 'Chief', text: 'Merged' }
+  const groupDone = { seq: 13, kind: 'done', botId: 'b1', roomId: 'r1', title: 'Core', name: 'Chief', text: '' }
+  const approval = { seq: 14, kind: 'approval', botId: 'b1', name: 'Chief', text: 'run_shell' }
+
+  // Default mode (finalResultOnly = false): 1:1 message alerts loudly, 1:1 done is suppressed to avoid duplicate alerts.
+  const msgDefault = shouldPostSystemNotification(dmMsg, off, { appActive: false, activeChat: null, hostId: 'h1' })
+  assert.ok(msgDefault)
+  assert.equal(isSilentSystemNotification(dmMsg, off), false)
+  assert.equal(shouldPostSystemNotification(dmDone, off, { appActive: false, activeChat: null, hostId: 'h1' }), null)
+  assert.ok(shouldPostSystemNotification(groupDone, off, { appActive: false, activeChat: null, hostId: 'h1' }))
+
+  // Final-result-only mode: 1:1 message is delivered silently; 1:1 done alerts loudly with the same tag/iOS id.
+  const msgSilent = shouldPostSystemNotification(dmMsg, on, { appActive: false, activeChat: null, hostId: 'h1' })
+  const doneAudible = shouldPostSystemNotification(dmDone, on, { appActive: false, activeChat: null, hostId: 'h1' })
+  assert.ok(msgSilent)
+  assert.ok(doneAudible)
+  assert.equal(msgSilent.tag, doneAudible.tag)
+  assert.equal(isSilentSystemNotification(dmMsg, on), true)
+  assert.equal(isSilentSystemNotification(dmDone, on), false)
+  assert.equal(isSilentSystemNotification(groupMsg, on), false)
+  assert.equal(isSilentSystemNotification(approval, on), false)
+  assert.equal(iosNotificationId(msgSilent, dmMsg, on), 'h1:bot:b1')
+  assert.equal(iosNotificationId(doneAudible, dmDone, on), 'h1:bot:b1')
+  assert.equal(iosNotificationId(msgDefault, dmMsg, off), 'h1:bot:b1:10')
+
+  // In-app banners mirror deduplication so single-message turns never flash twice.
+  assert.equal(shouldShowInAppBanner(dmMsg, off), true)
+  assert.equal(shouldShowInAppBanner(dmDone, off), false)
+  assert.equal(shouldShowInAppBanner(dmMsg, on), false)
+  assert.equal(shouldShowInAppBanner(dmDone, on), true)
+  assert.equal(shouldShowInAppBanner(groupMsg, on), true)
+  assert.equal(shouldShowInAppBanner(groupDone, off), true)
+  assert.equal(shouldShowInAppBanner(approval, on), true)
+
+  // Older hosts without the chat-done capability fall back to normal audible replies and banners.
+  const olderHostPrefs = effectiveNotifyPrefs(on, false)
+  assert.equal(olderHostPrefs.finalResultOnly, false)
+  assert.equal(isSilentSystemNotification(dmMsg, olderHostPrefs), false)
+  assert.equal(shouldShowInAppBanner(dmMsg, on, false), true)
+  assert.equal(shouldShowInAppBanner(dmDone, on, false), false)
+  assert.equal(effectiveNotifyPrefs(on, true).finalResultOnly, true)
+
+  // Done notice carries final reply text when preview is enabled, falling back to Finished when empty or hidden.
+  setLang('en')
+  assert.deepEqual(formatNoticeNotification(dmDone, { preview: true }), { title: 'Chief', body: 'All tests passed.' })
+  assert.deepEqual(formatNoticeNotification(dmDone, { preview: false }), { title: 'Chief', body: 'Finished' })
+  assert.deepEqual(formatNoticeNotification(groupDone, { preview: true }), { title: 'Core · Chief', body: 'Finished' })
   setLang('system')
 })
