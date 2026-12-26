@@ -1,12 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { resolveCssColors } from "../css-color.js";
 import { AskButton } from "./ask.jsx";
+import { MAP_ORIGIN, mapTransformRequest } from "./map-source.js";
 import { english, useDvuiColorScheme } from "./ui.jsx";
-const MAP_STYLE_LIGHT = "https://tiles.openfreemap.org/styles/liberty";
-const MAP_STYLE_DARK = "https://tiles.openfreemap.org/styles/dark";
+const MAP_STYLE_LIGHT = `${MAP_ORIGIN}/styles/liberty`;
+const MAP_STYLE_DARK = `${MAP_ORIGIN}/styles/dark`;
 const DEFAULT_MAP_STYLE = MAP_STYLE_LIGHT;
-const MAP_ATTRIBUTION = "\xA9 OpenStreetMap contributors";
-const MAP_ATTRIBUTION_URL = "https://www.openstreetmap.org/copyright";
+const MAP_ATTRIBUTION = [
+  ["OpenFreeMap", "https://openfreemap.org"],
+  ["\xA9 OpenMapTiles", "https://www.openmaptiles.org/"],
+  ["\xA9 OpenStreetMap contributors", "https://www.openstreetmap.org/copyright"]
+];
 function mapStyleFor(scheme) {
   return scheme === "dark" ? MAP_STYLE_DARK : MAP_STYLE_LIGHT;
 }
@@ -168,14 +172,15 @@ function MapView({ node, lookup, setInput, t = english, editable = true, ask }) 
           style: mapStyleFor(mapColorScheme(host)),
           ...data.center !== void 0 ? { center: data.center } : {},
           zoom: data.zoom,
-          attributionControl: { compact: true, customAttribution: MAP_ATTRIBUTION },
+          attributionControl: false,
           locale: {
             "Map.Title": t("Map"),
             "Marker.Title": t("Map marker"),
             "NavigationControl.ZoomIn": t("Zoom in"),
             "NavigationControl.ZoomOut": t("Zoom out"),
             "NavigationControl.ResetBearing": t("Reset bearing to north")
-          }
+          },
+          transformRequest: mapTransformRequest
         });
       } catch {
         if (!cancelled) setFailure("init");
@@ -189,18 +194,29 @@ function MapView({ node, lookup, setInput, t = english, editable = true, ask }) 
         return;
       }
       mapRef.current = map;
+      const fail = () => {
+        failureRef.current = "style";
+        setFailure("style");
+      };
+      let tilesDrawn = 0;
+      let tilesFailed = 0;
       subscriptions.push(
-        // Before 'load' an error means the style (or WebGL) failed: the tiles
-        // themselves cannot exist yet. After load, tile-level errors are
-        // logged by the browser and must not blank a working map.
-        map.on("error", () => {
-          if (!cancelled && !readyRef.current) {
-            failureRef.current = "style";
-            setFailure("style");
-          }
+        // 'load' waits for the first tiles. Until then an error without a tile means
+        // the style or a source failed; one lost tile must not hide the others.
+        map.on("error", (event) => {
+          if (cancelled || readyRef.current) return;
+          if (event.tile === void 0) fail();
+          else tilesFailed += 1;
+        }),
+        map.on("data", (event) => {
+          if (event.tile?.state === "loaded") tilesDrawn += 1;
         }),
         map.on("load", () => {
           if (cancelled) return;
+          if (tilesFailed > 0 && tilesDrawn === 0) {
+            fail();
+            return;
+          }
           readyRef.current = true;
           try {
             map?.addControl(new lib.NavigationControl({ showCompass: false }), "top-right");
@@ -274,7 +290,7 @@ function MapView({ node, lookup, setInput, t = english, editable = true, ask }) 
     {
     /* The attribution is a licence requirement, so it is literal text and stays visible even when the map fails. */
   }
-    <div className="dvui-map-attribution"><a href={MAP_ATTRIBUTION_URL} target="_blank" rel="noopener noreferrer">{MAP_ATTRIBUTION}</a></div>
+    <div className="dvui-map-attribution">{MAP_ATTRIBUTION.map(([name, url]) => <a key={url} href={url} target="_blank" rel="noopener noreferrer">{name}</a>)}</div>
     {selectedLocation !== null ? <div className="dvui-map-detail">
       <span role="status">
         <span>{selectedLocation.label}</span>
@@ -300,7 +316,6 @@ function MapView({ node, lookup, setInput, t = english, editable = true, ask }) 
 export {
   DEFAULT_MAP_STYLE,
   MAP_ATTRIBUTION,
-  MAP_ATTRIBUTION_URL,
   MAP_ROUTE_LAYER,
   MAP_ROUTE_SOURCE,
   MAP_STYLE_DARK,

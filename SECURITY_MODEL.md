@@ -30,6 +30,7 @@ Trust boundaries:
 - **remote, im & local API** — encrypted phone/browser link over Relay or direct LAN/Tailscale/SSH transports (`link/`, `mobile/`, `ds-bot/src/host/phone.js`, `phone-transports.js`, `mobile.js`), IM bridges (`ds-bot/src/host/im/`), and unified Local API & MCP gateway (`ds-bot/src/host/api/`).
 - **desktop-app** — Electron app: `app/src/` (main, start-window, preload, IPC, cookie import, `proxy-bridge.mjs`, `updates.mjs`, `mac-updater.mjs`, import from `~/.dsh`, move-data) and `app/engine/`.
 - **web-search & web-fetch** — `ds-bot/web-search.js` and `ds-bot/web-fetch.js` (SSRF-checked redirects + ephemeral browser fallback).
+- **map tiles** — `ds-bot/src/host/map-tiles.js`: authenticated `GET /api/bot/map` that fetches the Deep View map's basemap from one fixed server (`tiles.openfreemap.org`), without redirects, so the page keeps `connect-src 'self'`. The server sees the host's IP and which tiles are viewed.
 - **telemetry** — `ds-bot/src/host/telemetry.js` and `telemetry/` (Cloudflare Worker + D1 allowlisted collector).
 - **docker** — `docker/Dockerfile`, `entrypoint.sh`, `docker.patch.yml`, `docker-compose.yml`, `docker/compose.yml`.
 
