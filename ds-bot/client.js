@@ -65940,12 +65940,12 @@ var HTML_SHELL_PATH = "/api/bot/deep-view-html-frame.html";
 var STYLE = "html,body{margin:0;height:100%;overflow:hidden;background:transparent}iframe{display:block;width:100%;height:100%;border:0}";
 var THEME_EVENTS = [CANVAS_THEME_EVENT, "dv-view-theme"];
 function followCardLinks() {
-  addEventListener("click", (event) => {
-    if (event.defaultPrevented) return;
-    const link = event.target.closest?.("a,area");
+  const hashOf = (event) => {
+    const link = event.composedPath().find((node) => node.matches?.("a,area"));
     const hash = (link?.getAttribute("href") ?? link?.getAttribute("xlink:href") ?? "").trim();
-    if (!hash.startsWith("#")) return;
-    event.preventDefault();
+    return hash.startsWith("#") ? hash : void 0;
+  };
+  const go = (hash) => {
     const before = location.hash;
     location.hash = hash;
     if (location.hash !== before) return;
@@ -65957,6 +65957,30 @@ function followCardLinks() {
     const target = document.getElementById(name) ?? document.getElementsByName(name)[0];
     if (target) target.scrollIntoView();
     else if (name === "" || name.toLowerCase() === "top") scrollTo(0, 0);
+  };
+  addEventListener("click", (event) => {
+    const hash = hashOf(event);
+    if (hash === void 0) return;
+    for (const name of ["stopPropagation", "stopImmediatePropagation"]) {
+      event[name] = () => {
+        Event.prototype[name].call(event);
+        if (event.defaultPrevented) return;
+        let cancelled = false;
+        event.preventDefault();
+        event.preventDefault = () => {
+          cancelled = true;
+        };
+        setTimeout(() => {
+          if (!cancelled) go(hash);
+        });
+      };
+    }
+  }, true);
+  addEventListener("click", (event) => {
+    const hash = event.defaultPrevented ? void 0 : hashOf(event);
+    if (hash === void 0) return;
+    event.preventDefault();
+    go(hash);
   });
 }
 var CARD_LINKS = `(${followCardLinks})();`;
@@ -65977,7 +66001,7 @@ function runShell({ html, nonce, colorScheme, hashSlot, loadEvent, themeEvents }
         follow(typeof data.declarations === "string" ? /(?:^|;)\s*color-scheme:([^;]+)/.exec(data.declarations)?.[1] : data.vars?.["color-scheme"]);
       }
       frame3.contentWindow?.postMessage(data, "*");
-    } else if (source !== null && source === frame3.contentWindow) parent.postMessage(data, "*");
+    } else if (source !== null && source === frame3.contentWindow && data?.type !== loadEvent) parent.postMessage(data, "*");
   });
   frame3.addEventListener("load", () => {
     loads += 1;

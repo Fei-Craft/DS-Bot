@@ -16,12 +16,12 @@ const THEME_EVENTS = [CANVAS_THEME_EVENT, 'dv-view-theme']
 // Runs in the card. `#name` in a srcdoc document means the page around it, so a link within the
 // card would leave the card. This goes there instead, unless the page handles the click itself.
 function followCardLinks() {
-  addEventListener('click', (event) => {
-    if (event.defaultPrevented) return
-    const link = event.target.closest?.('a,area')
+  const hashOf = (event) => {
+    const link = event.composedPath().find(node => node.matches?.('a,area'))
     const hash = (link?.getAttribute('href') ?? link?.getAttribute('xlink:href') ?? '').trim()
-    if (!hash.startsWith('#')) return
-    event.preventDefault()
+    return hash.startsWith('#') ? hash : undefined
+  }
+  const go = (hash) => {
     const before = location.hash
     location.hash = hash
     if (location.hash !== before) return
@@ -31,6 +31,28 @@ function followCardLinks() {
     const target = document.getElementById(name) ?? document.getElementsByName(name)[0]
     if (target) target.scrollIntoView()
     else if (name === '' || name.toLowerCase() === 'top') scrollTo(0, 0)
+  }
+  // A page that stops the click keeps it from the listener below, so its link is followed from
+  // here, once the page is done with the click and has not cancelled it.
+  addEventListener('click', (event) => {
+    const hash = hashOf(event)
+    if (hash === undefined) return
+    for (const name of ['stopPropagation', 'stopImmediatePropagation']) {
+      event[name] = () => {
+        Event.prototype[name].call(event)
+        if (event.defaultPrevented) return
+        let cancelled = false
+        event.preventDefault()
+        event.preventDefault = () => { cancelled = true }
+        setTimeout(() => { if (!cancelled) go(hash) })
+      }
+    }
+  }, true)
+  addEventListener('click', (event) => {
+    const hash = event.defaultPrevented ? undefined : hashOf(event)
+    if (hash === undefined) return
+    event.preventDefault()
+    go(hash)
   })
 }
 export const CARD_LINKS = `(${followCardLinks})();`
@@ -57,7 +79,7 @@ function runShell({ html, nonce, colorScheme, hashSlot, loadEvent, themeEvents }
           : data.vars?.['color-scheme'])
       }
       frame.contentWindow?.postMessage(data, '*')
-    } else if (source !== null && source === frame.contentWindow) parent.postMessage(data, '*')
+    } else if (source !== null && source === frame.contentWindow && data?.type !== loadEvent) parent.postMessage(data, '*')
   })
   // Any load after the first is the card leaving its document; the page decides what to do.
   frame.addEventListener('load', () => {
