@@ -27,6 +27,11 @@ export function outboxWindow(head: Head, read: number, cursor: unknown, singleSe
   return { head, read, part: roomHeadPart(cursor), singleSession, beforeSeq: typeof beforeSeq === 'number' ? beforeSeq : undefined }
 }
 
+// Private chat rows can identify an IM relay. Room posts and round replies omit via.
+function isUserEcho(item: ChatItem) {
+  return item.kind === 'user' && !item.via
+}
+
 // Unlike list keys, an echo's identity includes the part that owns its sequence.
 // Room ledger rows supply their own session and carry the sequence in id.
 function userRows(items: ChatItem[], window: OutboxWindow) {
@@ -37,8 +42,7 @@ function userRows(items: ChatItem[], window: OutboxWindow) {
   // carries the newest sessionId. Standalone agents always use their sessionId.
   const part = window.singleSession || !window.part ? window.head : window.part
   for (const item of items) {
-    // Private chat rows can identify an IM relay. Room posts and round replies omit via.
-    if (item.kind !== 'user' || item.via) continue
+    if (!isUserEcho(item)) continue
     const source = typeof window.head === 'number' ? item.sessionId ?? part : part
     const base = JSON.stringify([source, item.seq ?? item.id ?? item.time])
     const count = counts.get(base) ?? 0
@@ -84,11 +88,19 @@ function sameMessage(item: ChatItem, sent: ChatItem): boolean {
     && files.every((file, index) => file.name === sentFiles[index]?.name)
 }
 
-export function reconcileOutbox(pending: Outgoing[], items: ChatItem[], window: OutboxWindow, archived = false): Outgoing[] {
+export function reconcileOutbox(pending: Outgoing[], items: ChatItem[], window: OutboxWindow,
+  archived = false, older: ChatItem[] = []): Outgoing[] {
   const rows = userRows(items, window)
   const byRequest = new Map(pending.map(entry => [entry.item.localId, entry]))
   const identified = new Set(rows.map(({ item }) => item.requestId))
   const remaining = new Set(pending)
+  // Loaded history can span several parts without their original read windows.
+  // Only exact IDs are safe there, and they take priority over text matches below.
+  for (const item of older) {
+    if (!item.requestId || !isUserEcho(item)) continue
+    const entry = byRequest.get(item.requestId)
+    if (entry !== undefined) remaining.delete(entry)
+  }
   const consumed: string[] = []
   for (const { item, key } of rows) {
     const seq = journalSeq(item, window.head)
@@ -123,7 +135,8 @@ export function reconcileOutbox(pending: Outgoing[], items: ChatItem[], window: 
       consumed.push(key)
     }
   }
-  if (consumed.length === 0) return pending
+  if (remaining.size === pending.length) return pending
+  if (consumed.length === 0) return [...remaining]
   // An unmatched row from a stale read may still confirm a send on a fresh read.
   return Array.from(remaining, entry => entry.attempt === undefined ? entry : {
     ...entry, attempt: { ...entry.attempt, known: new Set([...entry.attempt.known, ...consumed]) },
