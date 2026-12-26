@@ -16,6 +16,7 @@ import {
   chmodSync,
   closeSync,
   constants as fsConstants,
+  existsSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -28,20 +29,24 @@ import {
   realpathSync,
   rmdirSync,
   rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { lstat, readlink, realpath } from 'node:fs/promises'
-import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
-import { dirname, isAbsolute, join, resolve, win32 } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { dirname, isAbsolute, join, posix, resolve, win32 } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { promisify } from 'node:util'
 import { satisfies } from 'semver'
 import { createWinProcessTimeProbe, procStatStart, psLstart } from '../home-lock.js'
+import { loadKoffiModule } from '../koffi.js'
 import { readFileWithinRoot } from '../safe-file.js'
 import {
+  CODEX_CONFIG_MAX_BYTES,
   PROBE_FORCE_KILL_AFTER_MS,
+  hasCodexTrustedProjectConfig,
+  inspectCodexProviderConfig,
   launchOf,
   probeEnv,
   runProbeCommand,
@@ -51,6 +56,281 @@ import {
 const execFileAsync = promisify(execFile)
 
 export const QUOTA_TTL_MS = 60_000
+// Official subscription endpoints whose quota meters (`account/rateLimits`, Claude
+// `get_usage` / `rate_limit_event`) describe the route. Any other host or auth mode
+// serves its own limits (#3926, #4081).
+const OPENAI_QUOTA_HOSTS = new Set(['api.openai.com', 'chatgpt.com', 'chat.openai.com'])
+const officialOpenAiHost = hostname => OPENAI_QUOTA_HOSTS.has(hostname) || /\.openai\.com$/i.test(hostname)
+const ANTHROPIC_QUOTA_HOSTS = new Set(['api.anthropic.com'])
+const officialAnthropicHost = hostname => ANTHROPIC_QUOTA_HOSTS.has(hostname) || /\.anthropic\.com$/i.test(hostname)
+
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const isAbsoluteFor = (value, platform) => (platform === 'win32' ? win32.isAbsolute(value) : (posix.isAbsolute(value) || isAbsolute(value)))
+
+// Environment keys follow the platform's own rule: Windows ignores case, POSIX does
+// not, so a lower-case `openai_base_url` must never mask an upper-case OPENAI_BASE_URL.
+const envEntry = (env, key, platform) => {
+  if (!isRecord(env)) return undefined
+  const name = platform === 'win32'
+    ? Object.keys(env).find(candidate => candidate.toUpperCase() === key)
+    : (Object.hasOwn(env, key) ? key : undefined)
+  if (name === undefined) return undefined
+  return { declared: true, value: typeof env[name] === 'string' ? env[name] : '' }
+}
+const envString = (env, key, platform) => {
+  const entry = envEntry(env, key, platform)
+  if (entry === undefined) return undefined
+  const trimmed = entry.value.trim()
+  return trimmed === '' ? undefined : trimmed
+}
+
+const isCustomEndpointUrl = (value, isOfficialHost) => {
+  if (typeof value !== 'string' || value.trim() === '') return false
+  try {
+    const parsed = new URL(value.trim())
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return true
+    return !isOfficialHost(parsed.hostname.toLowerCase().replace(/\.+$/u, ''))
+  } catch {
+    return true
+  }
+}
+const isCustomOpenAiUrl = value => isCustomEndpointUrl(value, officialOpenAiHost)
+const isCustomAnthropicUrl = value => isCustomEndpointUrl(value, officialAnthropicHost)
+
+const CLAUDE_SETTINGS_CACHE = new Map()
+const CLAUDE_SETTINGS_CACHE_MAX = 16
+function readClaudeSettingsJson(file) {
+  try {
+    const info = statSync(file, { bigint: true, throwIfNoEntry: false })
+    if (info === undefined || !info.isFile() || Number(info.size) > CODEX_CONFIG_MAX_BYTES) {
+      CLAUDE_SETTINGS_CACHE.delete(file)
+      return undefined
+    }
+    const stamp = `${info.mtimeNs}:${info.ctimeNs}:${info.size}:${info.ino}`
+    const cached = CLAUDE_SETTINGS_CACHE.get(file)
+    if (cached?.stamp === stamp) return cached.settings
+    let text = readFileSync(file, 'utf8')
+    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1)
+    const parsed = JSON.parse(text)
+    const settings = isRecord(parsed) ? parsed : { malformed: true }
+    CLAUDE_SETTINGS_CACHE.delete(file)
+    CLAUDE_SETTINGS_CACHE.set(file, { stamp, settings })
+    if (CLAUDE_SETTINGS_CACHE.size > CLAUDE_SETTINGS_CACHE_MAX) {
+      CLAUDE_SETTINGS_CACHE.delete(CLAUDE_SETTINGS_CACHE.keys().next().value)
+    }
+    return settings
+  } catch {
+    CLAUDE_SETTINGS_CACHE.delete(file)
+    return undefined
+  }
+}
+
+function resolveEnvConfigDir(spec, specEnv, env, envKey, platform) {
+  if (spec.profile === true && typeof spec.profileDir === 'string' && spec.profileDir.trim() !== '') {
+    return spec.profileDir.trim()
+  }
+  const fromSpec = envEntry(specEnv, envKey, platform)
+  if (fromSpec !== undefined) return fromSpec.value.trim()
+  if (spec.profile === true) return ''
+  return envString(env, envKey, platform) ?? ''
+}
+
+function resolveEffectiveEnvValue(specEnv, env, key, platform) {
+  // An explicit spec.env key wins even when empty (it clears the host's value for
+  // the spawned CLI); only an absent key falls back to the host environment.
+  const fromSpec = envEntry(specEnv, key, platform)
+  if (fromSpec !== undefined) {
+    const trimmed = fromSpec.value.trim()
+    return trimmed === '' ? undefined : trimmed
+  }
+  return envString(env, key, platform)
+}
+
+/**
+ * Whether `cwd` contains a trusted project `.codex/config.toml` whose provider-routing
+ * keys depend on the Codex CLI version (`< 0.129.0` vs `>= 0.129.0` denylist).
+ */
+export function needsCodexVersionForProjectConfig(spec, { env = process.env, home = homedir(), platform = process.platform, cwd } = {}) {
+  try {
+    if (spec?.kind !== 'codex' || typeof cwd !== 'string' || cwd.trim() === '') return false
+    const specEnv = isRecord(spec.env) ? spec.env : {}
+    const isolated = spec.profile === true
+    const codexHome = resolveEnvConfigDir(spec, specEnv, env, 'CODEX_HOME', platform)
+    const fileEnv = codexHome === '' ? {} : { CODEX_HOME: codexHome }
+    return hasCodexTrustedProjectConfig(home, platform, fileEnv, isolated, { cwd })
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Whether a Codex CLI route runs outside official OpenAI/ChatGPT subscription quota —
+ * a custom `model_provider` (without OpenAI auth, or with a non-OpenAI `base_url`),
+ * `[model_providers.openai]` with `requires_openai_auth = false`, or a non-OpenAI
+ * `OPENAI_BASE_URL` / `openai_base_url`. Shares `inspectCodexProviderConfig` with
+ * `discover.js` (#4080) so sign-in probing and quota gating never drift.
+ */
+export function isCodexCustomProvider(spec, { env = process.env, home = homedir(), platform = process.platform, cwd, version } = {}) {
+  try {
+    if (spec?.kind !== 'codex') return false
+    const specEnv = isRecord(spec.env) ? spec.env : {}
+    const isolated = spec.profile === true
+    const codexHome = resolveEnvConfigDir(spec, specEnv, env, 'CODEX_HOME', platform)
+    const fileEnv = codexHome === '' ? {} : { CODEX_HOME: codexHome }
+    const info = inspectCodexProviderConfig(home, platform, fileEnv, isolated, { cwd, version })
+    // Fail closed to official quota protection when config.toml cannot be parsed, cannot
+    // be read (directory / >256 KiB / EACCES), or CODEX_HOME is relative: Codex rejects
+    // broken config.toml on startup, and when config.toml is unreadable or CODEX_HOME is
+    // relative we cannot inspect overrides that may govern OPENAI_BASE_URL or provider auth.
+    // Matches discover.js (#4080) fail-closed semantics.
+    if (info.status === 'malformed' || info.status === 'relative-override' || info.status === 'unreadable') return false
+
+    // Codex loads `$CODEX_HOME/.env` after spawning, overriding inherited env values.
+    const envBaseUrl = info.dotEnvOpenAiBaseUrl !== undefined
+      ? (info.dotEnvOpenAiBaseUrl.value.trim() === '' ? undefined : info.dotEnvOpenAiBaseUrl.value.trim())
+      : resolveEffectiveEnvValue(specEnv, env, 'OPENAI_BASE_URL', platform)
+    if (info.status === 'missing') {
+      return envBaseUrl !== undefined ? isCustomOpenAiUrl(envBaseUrl) : false
+    }
+
+    if (info.isOpenAiProvider) {
+      if (info.requiresOpenAiAuth === false) return true
+      if (envBaseUrl !== undefined) return isCustomOpenAiUrl(envBaseUrl)
+      return isCustomOpenAiUrl(info.profileOpenAiBaseUrl ?? info.providerBaseUrl ?? info.topOpenAiBaseUrl)
+    }
+
+    // Custom provider name: when `requires_openai_auth = true`, ChatGPT quota only
+    // describes it if the resolved endpoint stays on an official OpenAI/ChatGPT host.
+    if (info.requiresOpenAiAuth === true) {
+      if (info.providerBaseUrl !== undefined && info.providerBaseUrl.trim() !== '') {
+        return isCustomOpenAiUrl(info.providerBaseUrl)
+      }
+      return envBaseUrl !== undefined ? isCustomOpenAiUrl(envBaseUrl) : false
+    }
+    // Without `requires_openai_auth = true`, built-in non-OpenAI providers and declared
+    // custom provider tables use their own auth/limits, not ChatGPT subscription quota.
+    // Unknown provider table names fail closed (`skipsOpenAiAuth === false`).
+    return info.skipsOpenAiAuth === true
+  } catch {
+    return false
+  }
+}
+
+const CLAUDE_CLOUD_PROVIDER_ENV_KEYS = [
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_USE_FOUNDRY',
+]
+const CLAUDE_SETTINGS_ENV_KEYS = [
+  'ANTHROPIC_BASE_URL',
+  'ANTHROPIC_AUTH_TOKEN',
+  'ANTHROPIC_API_KEY',
+  ...CLAUDE_CLOUD_PROVIDER_ENV_KEYS,
+]
+
+const isTruthyEnvFlag = (value) => {
+  if (typeof value !== 'string') return false
+  const normalized = value.trim().toLowerCase()
+  return normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'on'
+}
+
+const normPathForCompare = (filePath, platform) => {
+  const abs = platform === 'win32' ? win32.resolve(filePath) : resolve(filePath)
+  return platform === 'win32' ? abs.toLowerCase() : abs
+}
+
+function collectClaudeProjectSettingsDirs(cwd, home, platform) {
+  if (typeof cwd !== 'string' || cwd.trim() === '' || !isAbsoluteFor(cwd, platform)) return []
+  const dirs = []
+  const homeNorm = typeof home === 'string' && home !== '' ? normPathForCompare(home, platform) : undefined
+  let cursor = platform === 'win32' ? win32.resolve(cwd) : resolve(cwd)
+  for (;;) {
+    if (homeNorm !== undefined && normPathForCompare(cursor, platform) === homeNorm) {
+      if (dirs.length === 0) dirs.push(cursor)
+      break
+    }
+    dirs.push(cursor)
+    if (existsSync(join(cursor, '.git'))) break
+    const parent = platform === 'win32' ? win32.dirname(cursor) : dirname(cursor)
+    if (parent === cursor) break
+    cursor = parent
+  }
+  return dirs.reverse()
+}
+
+function applyClaudeSettings(target, settings) {
+  if (settings === undefined || settings.malformed === true) return
+  if (Object.hasOwn(settings, 'apiKeyHelper') && typeof settings.apiKeyHelper === 'string') {
+    target.apiKeyHelper = settings.apiKeyHelper.trim()
+  }
+  if (!isRecord(settings.env)) return
+  for (const key of CLAUDE_SETTINGS_ENV_KEYS) {
+    if (Object.hasOwn(settings.env, key) && typeof settings.env[key] === 'string') {
+      target[key] = settings.env[key].trim()
+    }
+  }
+}
+
+/**
+ * Whether a Claude Code route targets a third-party/cloud/API-key endpoint rather than an
+ * official Claude subscription. Host `process.env.ANTHROPIC_*` variables are stripped by
+ * `discover.js` `cleanEnv()` before spawn and are intentionally NOT read here; cloud
+ * backend flags (`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`,
+ * `CLAUDE_CODE_USE_FOUNDRY`) survive `cleanEnv()` so they are read from effective env
+ * (`spec.env` over host `env`) as well as `$CLAUDE_CONFIG_DIR/settings.json` and (when
+ * `cwd` is supplied) project `.claude/settings.json` / `.claude/settings.local.json`.
+ */
+export function isClaudeCustomProvider(spec, { env = process.env, home = homedir(), platform = process.platform, cwd } = {}) {
+  try {
+    if (spec?.kind !== 'claude') return false
+    const specEnv = isRecord(spec.env) ? spec.env : {}
+    const effective = {
+      ANTHROPIC_BASE_URL: envString(specEnv, 'ANTHROPIC_BASE_URL', platform) ?? '',
+      ANTHROPIC_AUTH_TOKEN: envString(specEnv, 'ANTHROPIC_AUTH_TOKEN', platform) ?? '',
+      ANTHROPIC_API_KEY: envString(specEnv, 'ANTHROPIC_API_KEY', platform) ?? '',
+      CLAUDE_CODE_USE_BEDROCK: resolveEffectiveEnvValue(specEnv, env, 'CLAUDE_CODE_USE_BEDROCK', platform) ?? '',
+      CLAUDE_CODE_USE_VERTEX: resolveEffectiveEnvValue(specEnv, env, 'CLAUDE_CODE_USE_VERTEX', platform) ?? '',
+      CLAUDE_CODE_USE_FOUNDRY: resolveEffectiveEnvValue(specEnv, env, 'CLAUDE_CODE_USE_FOUNDRY', platform) ?? '',
+      apiKeyHelper: '',
+    }
+
+    const isolated = spec.profile === true
+    const configDirRaw = resolveEnvConfigDir(spec, specEnv, env, 'CLAUDE_CONFIG_DIR', platform)
+    let userSettingsFile
+    if (configDirRaw !== '') {
+      if (isAbsoluteFor(configDirRaw, platform)) userSettingsFile = join(configDirRaw, 'settings.json')
+    } else if (!isolated && typeof home === 'string' && home !== '') {
+      userSettingsFile = join(home, '.claude', 'settings.json')
+    }
+    if (userSettingsFile !== undefined) {
+      applyClaudeSettings(effective, readClaudeSettingsJson(userSettingsFile))
+    }
+
+    const userSettingsNorm = userSettingsFile === undefined ? undefined : normPathForCompare(userSettingsFile, platform)
+    for (const dir of collectClaudeProjectSettingsDirs(cwd, home, platform)) {
+      const shared = join(dir, '.claude', 'settings.json')
+      if (userSettingsNorm === undefined || normPathForCompare(shared, platform) !== userSettingsNorm) {
+        applyClaudeSettings(effective, readClaudeSettingsJson(shared))
+      }
+      applyClaudeSettings(effective, readClaudeSettingsJson(join(dir, '.claude', 'settings.local.json')))
+    }
+
+    if (effective.apiKeyHelper !== '') return true
+    if (effective.ANTHROPIC_AUTH_TOKEN !== '') return true
+    if (effective.ANTHROPIC_API_KEY !== '') return true
+    if (CLAUDE_CLOUD_PROVIDER_ENV_KEYS.some(key => isTruthyEnvFlag(effective[key]))) return true
+    if (effective.ANTHROPIC_BASE_URL !== '') return isCustomAnthropicUrl(effective.ANTHROPIC_BASE_URL)
+    return false
+  } catch {
+    return false
+  }
+}
+
+export function isCustomProviderRoute(spec, options) {
+  if (spec?.kind === 'codex') return isCodexCustomProvider(spec, options)
+  if (spec?.kind === 'claude') return isClaudeCustomProvider(spec, options)
+  return false
+}
 const UNSUPPORTED_TTL_MS = 5 * 60_000
 const ERROR_BACKOFF_BASE_MS = 60_000
 const ERROR_BACKOFF_MAX_MS = 10 * 60_000
@@ -78,7 +358,6 @@ export function resetQuotaLatches() {
   latchedUnsupportedAgy.clear()
   latchedUnsupportedGrok.clear()
   cachedWindowsPrincipal = undefined
-  cachedKoffi = undefined
   cachedWinSystemDirProbe = undefined
   cachedWinSystemDir = undefined
   cachedWinProcessTimeProbe = undefined
@@ -251,7 +530,6 @@ const privateFallbackStagingRoots = new Map()
 const lastOrphanSweepAt = new Map()
 let exitCleanupRegistered = false
 let cachedWindowsPrincipal
-let cachedKoffi
 let cachedWinSystemDirProbe
 let cachedWinSystemDir
 let cachedWinProcessTimeProbe
@@ -450,32 +728,6 @@ export function createWinSystemDirectoryProbe(koffi) {
     const dir = Buffer.from(buf.buffer, buf.byteOffset, len * 2).toString('utf16le')
     return isValidWindowsSystemDir(dir) ? dir.replace(/[\\/]+$/, '') : null
   }
-}
-
-// Loads `koffi` from ds-bot's own declared optionalDependencies first, falling
-// back only to the trusted host entrypoint (`process.argv[1]` when absolute,
-// e.g. DS Bot Desktop / DSH CLI when ds-bot is loaded via a dev symlink or
-// `--omit=optional`). Never consults `process.cwd()`, which can be untrusted.
-export function loadKoffiModule(options) {
-  const isDefault = options === undefined
-  if (isDefault && cachedKoffi !== undefined) return cachedKoffi
-  const requirePrimary = options?.requirePrimary ?? (() => createRequire(import.meta.url)('koffi'))
-  const hostEntry = options !== undefined && Object.hasOwn(options, 'hostEntry') ? options.hostEntry : process.argv[1]
-  const requireFromHost = options?.requireFromHost ?? ((entry) => createRequire(entry)('koffi'))
-  try {
-    const mod = requirePrimary()
-    if (isDefault) cachedKoffi = mod
-    return mod
-  } catch {}
-  if (typeof hostEntry === 'string' && isAbsolute(hostEntry)) {
-    try {
-      const mod = requireFromHost(hostEntry)
-      if (isDefault) cachedKoffi = mod
-      return mod
-    } catch {}
-  }
-  if (isDefault) cachedKoffi = null
-  return null
 }
 
 function nativeWinSystemDir({ loadKoffi } = {}) {
@@ -1916,10 +2168,15 @@ export async function probeAntigravityQuota(path, {
       // of those variables is gone: POSIX children can carry `home` and `HOME`
       // side by side (Node copies the env object verbatim), and Windows'
       // case-insensitive block merges duplicates unpredictably. Strip every
-      // case variant first, then write exactly one canonical key.
+      // case variant first, then write exactly one canonical key. On Windows libuv
+      // copies HOMEDRIVE and HOMEPATH from the host whenever they are missing, so
+      // they must point at the staged HOME instead of being left out.
       if (platform === 'win32') {
-        dropEnvCaseInsensitive(agyEnv, 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH')
+        dropEnvCaseInsensitive(agyEnv, 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH')
+        const drive = win32.parse(tmpHome).root.replace(/[\\/]+$/, '')
         agyEnv.USERPROFILE = tmpHome
+        agyEnv.HOMEDRIVE = drive
+        agyEnv.HOMEPATH = tmpHome.slice(drive.length)
       } else {
         dropEnvCaseInsensitive(agyEnv, 'HOME')
         agyEnv.HOME = tmpHome

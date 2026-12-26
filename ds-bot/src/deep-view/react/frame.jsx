@@ -4,23 +4,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { CARD_LINKS, createShellDocument } from './canvas/card-shell.js'
 import { CANVAS_FRAME_LOAD_EVENT } from './canvas/capture.js'
 import { INLINE_HTML_RESTORE_GRACE_MS, InlineHtmlCard } from './canvas/InlineHtmlCard.jsx'
+import { VIEW_THEME_VARS } from './canvas/theme-bridge.js'
 import { useViewUi } from './ui.jsx'
-
-const THEME_VARS = [
-  ['--view-ink', '--bt-ink', '--dv-ink'],
-  ['--view-ink-2', '--bt-ink-2', '--dv-ink-2'],
-  ['--view-ink-3', '--bt-ink-3', '--dv-ink-3'],
-  ['--view-line', '--bt-line', '--dv-line'],
-  ['--view-line-2', '--bt-line-2', '--dv-line-2'],
-  ['--view-card', '--bt-card', '--dv-card'],
-  ['--view-main', '--bt-main', '--dv-main'],
-  ['--view-hover', '--bt-hover', '--dv-hover'],
-  ['--view-accent', '--bt-accent', '--dv-accent'],
-  ['--view-accent-ink', '--bt-accent-ink', '--dv-accent-ink'],
-  ['--view-green', '--bt-green', '--dv-green'],
-  ['--view-star', '--bt-star', '--dv-star'],
-  ['--view-danger', '--bt-danger', '--dv-danger'],
-]
 
 export const FRAME_POLICY = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"
 const HEIGHT = 'dv-view-height'
@@ -51,7 +36,7 @@ export function themeVars() {
   if (typeof getComputedStyle !== 'function' || typeof document === 'undefined' || !document.body) return {}
   const style = getComputedStyle(document.body)
   const vars = {}
-  for (const [view, legacy, source] of THEME_VARS) {
+  for (const [view, legacy, source] of VIEW_THEME_VARS) {
     const value = style.getPropertyValue(source).trim() || style.getPropertyValue(legacy).trim()
     if (value === '') continue
     vars[view] = value
@@ -79,10 +64,10 @@ export function frameDocument(html, vars = {}, nonce = '') {
     + `<script>${report}</script></head><body>${safeHtml}</body></html>`
 }
 
-function SrcDocHtmlFrame({ node, tr }) {
+function SrcDocHtmlFrame({ node, tr, initialHeight, onHeight }) {
   const frame = useRef(null)
   const loads = useRef(0)
-  const [height, setHeight] = useState(() => clampFrameHeight(node.height))
+  const [height, setHeight] = useState(initialHeight)
   const [stopped, setStopped] = useState(false)
   const frameNonce = useMemo(() => `dvf-${Math.random().toString(36).slice(2)}`, [])
   const doc = useMemo(() => {
@@ -105,7 +90,9 @@ function SrcDocHtmlFrame({ node, tr }) {
       if (event.data.type !== HEIGHT) return
       clearTimeout(leaving)
       const next = Number(event.data.height)
-      if (Number.isFinite(next)) setHeight(clampFrameHeight(next))
+      if (!Number.isFinite(next)) return
+      setHeight(clampFrameHeight(next))
+      onHeight(clampFrameHeight(next))
     }
     window.addEventListener('message', onMessage)
     const observer = typeof MutationObserver === 'function' && typeof document !== 'undefined'
@@ -142,17 +129,28 @@ function SrcDocHtmlFrame({ node, tr }) {
 export function HtmlFrame({ node, t }) {
   const ui = useViewUi()
   const tr = t ?? ui.t
+  const html = String(node.html ?? '')
+  // A frame takes one page and runs its scripts once, so an updated page gets a new frame.
+  // It opens at the height the last one had.
+  const page = useRef({ html, count: 0, height: undefined })
+  if (page.current.html !== html) page.current = { ...page.current, html, count: page.current.count + 1 }
+  const size = {
+    initialHeight: page.current.height ?? clampFrameHeight(node.height),
+    onHeight: (height) => { page.current.height = height },
+  }
   if (canUseHostHtmlFrame()) {
     return (
       <InlineHtmlCard
-        html={String(node.html ?? '')}
+        key={page.current.count}
+        html={html}
         streaming={false}
-        initialHeight={clampFrameHeight(node.height)}
+        {...size}
+        title={String(node.summary ?? '')}
         t={tr}
       />
     )
   }
-  return <SrcDocHtmlFrame node={node} tr={tr} />
+  return <SrcDocHtmlFrame key={page.current.count} node={node} tr={tr} {...size} />
 }
 
 export const HTML_CSS = `
