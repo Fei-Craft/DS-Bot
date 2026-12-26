@@ -631,7 +631,7 @@ export function install(rt, {
       }
     }
     if (view !== null) {
-      if (quotaFailover.observeQuota(route, view) || (view.status === 'ok' && (freshCreditsTrue || view.stale !== true) && view.creditsAvailable === true && quotaFailover.cooldownOf(route) === null)) {
+      if (quotaFailover.observeQuota(route, view) || (view.status === 'ok' && freshCreditsTrue && quotaFailover.cooldownOf(route) === null)) {
         pruneProjectOfficialCooldown(route, view)
         unblockSameEngineBots(route)
       } else if (routeLevelCustom && hasActiveCooldownNonMutating(route, view)) {

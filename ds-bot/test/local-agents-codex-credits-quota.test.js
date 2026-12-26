@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import { ENGINES } from '../src/host/local-agents/engines.js'
 import { DEFAULT_COOLDOWN_MS, QuotaFailoverPool, parseQuotaCooldownMs, quotaViewProvesHealthy } from '../src/host/local-agents/failover.js'
 import { install as installLocalAgents } from '../src/host/local-agents/index.js'
-import { QuotaProbes, parseCodexRateLimits } from '../src/host/local-agents/quota.js'
+import { QuotaProbes, parseClaudeRateLimitEvent, parseClaudeUsageResponse, parseCodexRateLimits } from '../src/host/local-agents/quota.js'
 
 const ROUTE = 'local-codex-cli'
 const BASE_NOW_MS = Date.parse('2026-12-12T06:00:00.000Z')
@@ -14,6 +14,7 @@ const FUTURE_RESET_EPOCH_S = Math.floor((BASE_NOW_MS + 3 * 3_600_000) / 1_000)
 
 function codexPayload({
   usedPercent = 100,
+  resetsAtSec = FUTURE_RESET_EPOCH_S,
   secondary = null,
   planType = 'plus',
   credits,
@@ -22,7 +23,7 @@ function codexPayload({
   const snapshot = {
     limitId: 'codex',
     planType,
-    primary: { usedPercent, windowDurationMins: 300, resetsAt: FUTURE_RESET_EPOCH_S },
+    primary: { usedPercent, windowDurationMins: 300, resetsAt: resetsAtSec },
     secondary,
     ...(credits !== undefined ? { credits } : {}),
     ...(spendControlReached !== undefined ? { spendControlReached } : {}),
@@ -111,6 +112,8 @@ test('unavailable, depleted, invalid, or spend-capped credits keep passive coold
   const pool = new QuotaFailoverPool({ now: () => clock })
 
   const blockedPayloads = [
+    codexPayload({ spendControlReached: false }),
+    codexPayload({ credits: 'invalid' }),
     codexPayload({ credits: { hasCredits: false, unlimited: false, balance: '12.50' }, spendControlReached: false }),
     codexPayload({ credits: { hasCredits: true, unlimited: false, balance: '0' }, spendControlReached: false }),
     codexPayload({ credits: { hasCredits: true, unlimited: false, balance: 0 }, spendControlReached: false }),
@@ -781,7 +784,16 @@ test('#3754 Margo 1: stale readRouteQuota with old creditsAvailable: true does n
   assert.equal(polled.stale, true)
   assert.equal(rt.state.bots.b1.blocked?.code, 'LOCAL_AGENT_QUOTA', 'stale creditsAvailable: true must not unblock bot')
 
-  // A genuine live creditsAvailable: true notification lifts the block even while windows remain stale.
+  engine.onNotice('account/rateLimits/updated', codexPayload({ usedPercent: 100 }))
+  assert.equal(rt.state.bots.b1.blocked?.code, 'LOCAL_AGENT_QUOTA', 'a window alone cannot confirm stale credits')
+  const windowsOnly = await rt.localAgentsEndpoint('local-agent-quota', { route: ROUTE })
+  assert.equal(windowsOnly.creditsAvailable, undefined)
+  assert.equal(rt.state.bots.b1.blocked?.code, 'LOCAL_AGENT_QUOTA')
+
+  // A genuine credit signal can still lift the block with stale, depleted windows.
+  const failedAgain = await rt.localAgentsEndpoint('local-agent-quota', { route: ROUTE, refresh: true })
+  assert.equal(failedAgain.stale, true)
+  assert.equal(rt.state.bots.b1.blocked?.code, 'LOCAL_AGENT_QUOTA')
   engine.onNotice('account/rateLimits/updated', {
     rateLimits: {
       limitId: 'codex',
@@ -806,6 +818,7 @@ test('#3754 Margo 2: windowless ingestLive preserves stale flag, staleError, sou
   })
   assert.equal(initial.stale, undefined)
   assert.equal(initial.source, 'rpc')
+  assert.equal(initial.groups[0].windows[0].resetAt, 4_600_000)
 
   clock = 1_070_000
   const stale = await probes.read(ROUTE, { refresh: true, probe: async () => ({ status: 'error', error: 'timeout' }) })
@@ -820,11 +833,24 @@ test('#3754 Margo 2: windowless ingestLive preserves stale flag, staleError, sou
   assert.equal(merged.fetchedAt, 1_000_000)
   assert.equal(merged.creditsAvailable, false)
 
-  const pool = new QuotaFailoverPool(() => clock)
+  const pool = new QuotaFailoverPool({ now: () => clock })
   assert.equal(pool.cooldownOf(ROUTE, { quotaView: merged }), null, 'stale reused windows must not arm passive cooldown')
 
+  // The failed probe set a 60s backoff. A later credit must not restart it.
+  let attempts = 0
+  const probe = () => {
+    attempts++
+    return { status: 'error', error: 'timeout' }
+  }
+  clock = 1_129_999
+  await probes.read(ROUTE, { probe })
+  assert.equal(attempts, 0)
+  clock++
+  await probes.read(ROUTE, { probe })
+  assert.equal(attempts, 1)
+
   // Real windows arriving later clear stale and update source/fetchedAt.
-  clock = 1_072_000
+  clock = 1_131_000
   const refreshed = probes.ingestLive(
     ROUTE,
     parseCodexRateLimits(codexPayload({ usedPercent: 100, credits: { hasCredits: false, unlimited: false, balance: '0' } }), { source: 'live' }).groups[0].windows,
@@ -832,7 +858,7 @@ test('#3754 Margo 2: windowless ingestLive preserves stale flag, staleError, sou
   )
   assert.equal(refreshed.stale, undefined)
   assert.equal(refreshed.source, 'live')
-  assert.equal(refreshed.fetchedAt, 1_072_000)
+  assert.equal(refreshed.fetchedAt, 1_131_000)
 })
 
 test('#3754 Margo 3: an older in-flight RPC probe resolving after ingestLive never overwrites newer creditsAvailable or fetchedAt', async () => {
@@ -858,4 +884,98 @@ test('#3754 Margo 3: an older in-flight RPC probe resolving after ingestLive nev
 
   const cached = await probes.read(ROUTE, { refresh: false, probe: async () => { throw new Error('must serve newer cached view') } })
   assert.equal(cached.creditsAvailable, false)
+})
+
+test('an exhausted window cannot restore credits from an invalidated or failed reading', async () => {
+  for (const failed of [true, false]) {
+    const probes = new QuotaProbes(() => BASE_NOW_MS)
+    const pool = new QuotaFailoverPool({ now: () => BASE_NOW_MS })
+    const windows = parseCodexRateLimits(codexPayload()).groups[0].windows
+    probes.ingestLive(ROUTE, windows, { creditsAvailable: true })
+    probes.invalidate(ROUTE, { dropLastGood: false })
+    if (failed) await probes.read(ROUTE, { probe: () => ({ status: 'error', error: 'timeout' }) })
+    const view = probes.ingestLive(ROUTE, windows)
+    assert.equal(pool.cooldownOf(ROUTE, { quotaView: view })?.source, 'quota-probe')
+    assert.equal(view.creditsAvailable, undefined)
+  }
+})
+
+test('credit-only updates after invalidation keep old windows stale and eligible for immediate refresh', async () => {
+  let clock = BASE_NOW_MS
+  const probes = new QuotaProbes(() => clock)
+  const initial = await probes.read(ROUTE, { probe: () => parseCodexRateLimits(codexPayload()) })
+  probes.invalidate(ROUTE, { dropLastGood: false })
+  clock++
+  const view = probes.ingestLive(ROUTE, [], { creditsAvailable: true })
+  assert.equal(view.stale, true)
+  assert.equal(view.fetchedAt, initial.fetchedAt)
+  const fresh = await probes.read(ROUTE, { probe: () => parseCodexRateLimits(codexPayload({ usedPercent: 40 })) })
+  assert.equal(fresh.groups[0].windows[0].remainingFraction, 0.6)
+  assert.equal(fresh.stale, undefined)
+})
+
+for (const outcome of ['success', 'timeout']) {
+  test('a credit-only update preserves an in-flight post-429 window refresh: ' + outcome, async () => {
+    let clock = BASE_NOW_MS
+    const probes = new QuotaProbes(() => clock)
+    await probes.read(ROUTE, { probe: () => parseCodexRateLimits(codexPayload()) })
+    probes.invalidate(ROUTE, { dropLastGood: false })
+    const rpc = Promise.withResolvers()
+    const pending = probes.read(ROUTE, { refresh: true, probe: () => rpc.promise })
+    await Promise.resolve()
+    clock += 100
+    probes.ingestLive(ROUTE, [], { creditsAvailable: false })
+    clock += 100
+    rpc.resolve(outcome === 'success'
+      ? parseCodexRateLimits(codexPayload({ usedPercent: 40, credits: { hasCredits: true, unlimited: true } }))
+      : { status: 'error', error: 'timeout' })
+    const view = await pending
+    assert.equal(view, probes.peek(ROUTE))
+    assert.equal(view.creditsAvailable, false)
+    if (outcome === 'success') {
+      assert.equal(view.groups[0].windows[0].remainingFraction, 0.6)
+      assert.equal(view.stale, undefined)
+    } else {
+      assert.equal(view.staleError, 'timeout')
+      assert.equal(view.stale, true)
+      assert.equal(view.fetchedAt, BASE_NOW_MS)
+    }
+  })
+}
+
+test('a partial Claude event wins only its own window while the probe fills missing meters', async () => {
+  const route = 'local-claude-code'
+  const probes = new QuotaProbes()
+  const rpc = Promise.withResolvers()
+  const pending = probes.read(route, { probe: () => rpc.promise })
+  await Promise.resolve()
+  probes.ingestLive(route, parseClaudeRateLimitEvent({ rateLimitType: 'five_hour', utilization: 0.75 }))
+  rpc.resolve(parseClaudeUsageResponse({ rate_limits: {
+    five_hour: { utilization: 10 }, seven_day: { utilization: 50 }, seven_day_opus: { utilization: 25 },
+  } }))
+  const view = await pending
+  assert.equal(view, probes.peek(route))
+  assert.deepEqual(view.groups[0].windows.map(w => [w.window, w.label, w.remainingFraction]), [
+    ['5h', undefined, 0.25], ['weekly', undefined, 0.5], ['weekly', 'Opus', 0.75],
+  ])
+})
+
+test('an aborted probe returns the newer live view without marking it stale', async () => {
+  const probes = new QuotaProbes()
+  const rpc = Promise.withResolvers()
+  const pending = probes.read(ROUTE, { probe: () => rpc.promise })
+  await Promise.resolve()
+  probes.invalidate(ROUTE)
+  const live = probes.ingestLive(ROUTE, parseCodexRateLimits(codexPayload()).groups[0].windows, { creditsAvailable: false })
+  rpc.resolve({ status: 'error', error: 'timeout' })
+  assert.deepEqual(await pending, live)
+  assert.equal(probes.peek(ROUTE), live)
+})
+
+test('a stale non-credit meter keeps the upstream runtime reset fallback', () => {
+  const view = parseClaudeUsageResponse({ rate_limits: {
+    five_hour: { utilization: 100, resets_at: FUTURE_RESET_EPOCH_S },
+  } })
+  const result = parseQuotaCooldownMs({ status: 429 }, { now: BASE_NOW_MS, quotaView: { ...view, stale: true } })
+  assert.equal(result.cooldownUntil, FUTURE_RESET_EPOCH_S * 1_000)
 })
