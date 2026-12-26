@@ -1195,15 +1195,18 @@ export function install(rt) {
 
       let publish
       const renamedRooms = []
-      // The store snapshots this draft synchronously and calls revert before any I/O.
+      const sections = state.sections
+      const policies = state.approvalPolicies
+      const rooms = state.rooms
+      let revertDraft
+      // The store reverts before I/O. A wrapper may leave the draft installed.
       const stage = () => {
+        revertDraft?.()
         validate()
-        const sections = state.sections
-        const policies = state.approvalPolicies
-        const rooms = state.rooms
         const draft = { ...bot }
-        const revert = () => {
-          state.bots[id] = bot
+        revertDraft = () => {
+          revertDraft = undefined
+          if (state.bots[id] === draft) state.bots[id] = bot
           state.rooms = rooms
           state.sections = sections
           state.approvalPolicies = policies
@@ -1227,7 +1230,19 @@ export function install(rt) {
           }
           // Publish only edited fields. New turns and other Session metadata
           // can arrive while the snapshot is being flushed.
-          publish = () => {
+          publish = undo => {
+            if (undo) {
+              const before = { ...bot }
+              undo.push(() => {
+                for (const key of changes) {
+                  if (bot[key] !== draft[key]) continue
+                  if (Object.hasOwn(before, key)) bot[key] = before[key]
+                  else delete bot[key]
+                }
+                const index = created ? state.sections?.indexOf(created) : -1
+                if (index >= 0) state.sections.splice(index, 1)
+              })
+            }
             for (const key of changes) {
               if (Object.hasOwn(draft, key)) bot[key] = draft[key]
               else delete bot[key]
@@ -1236,53 +1251,80 @@ export function install(rt) {
             for (const { id, name } of renamed) {
               const room = state.rooms[id]
               if (room && !room.named) {
+                const previous = room.name
+                undo?.push(() => { if (room.name === name) room.name = previous })
                 room.name = name
                 renamedRooms.push(room)
               }
             }
-            renamedSession = undefined
             permissionRestarts = permission?.apply(plan)
           }
-          return revert
+          return revertDraft
         } catch (error) {
-          revert()
+          revertDraft()
           throw error
         }
       }
       let committed = false
+      let savedUncommitted = false
+      let restoreDisk = false
+      let undo
       try {
         await rt.save({
           required: true, lease, stage, beforeCommit: validate, beforeReplace: plan?.write,
           commit: () => {
             committed = true
+            renamedSession = undefined
             publish()
           },
         })
         if (!committed) {
-          // A save wrapper may drop the callbacks. Ordinary edits can still
-          // publish after it resolves, but permissions require an atomic commit.
+          // A wrapper may have flushed the old profile, the previewed model
+          // or even an unreverted draft. Permissions require an atomic commit.
+          savedUncommitted = true
+          restoreDisk = revertDraft !== undefined
+          revertDraft?.()
           if (plan) {
             throw Object.assign(new Error('The Bot permission save did not run its transaction commit'), { code: 'roster/no-transaction-commit' })
           }
           const revert = stage()
           revert()
-          publish()
+          undo = []
+          publish(undo)
+          await rt.save({ required: true, lease })
+          committed = true
+          renamedSession = undefined
         }
       } catch (error) {
+        revertDraft?.()
+        for (const rollback of undo ?? []) rollback()
         // Undo only the route this edit exposed to retryModel.
         if (!committed && modelChanged && rt.botOf(id) === bot) {
-          if (moved && bot.workDir === workDir) setFolder(bot, workDirBefore)
+          if (moved && bot.workDir === workDir) {
+            setFolder(bot, workDirBefore)
+            restoreDisk = true
+          }
           if (patch.model !== undefined && bot.model === (modelRef ?? undefined)) {
+            restoreDisk ||= bot.model !== oldModel
             if (oldModel === undefined) delete bot.model
             else bot.model = oldModel
             if (bot.blocked === undefined && oldBlock !== undefined) bot.blocked = oldBlock
           }
           if (patch.effort !== undefined && bot.effort === (effortId ?? undefined)) {
+            restoreDisk ||= bot.effort !== oldEffort
             if (oldEffort === undefined) delete bot.effort
             else bot.effort = oldEffort
             if (refusal && state.effortRefusals?.[effortRef] === undefined) {
+              restoreDisk = true
               (state.effortRefusals ??= {})[effortRef] = refusal
             }
+          }
+        }
+        if (savedUncommitted && restoreDisk) {
+          try {
+            await rt.save({ required: true, lease })
+          } catch (saveError) {
+            rt.warn('ds-bot: failed to save the restored profile for %s: %s', bot.name, saveError)
           }
         }
         throw error

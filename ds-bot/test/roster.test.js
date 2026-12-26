@@ -3269,8 +3269,8 @@ test('issue #3496 R2 a failed save restores a workspace model and its folder tog
   assert.equal(modes.get('b'), 'workspace-write')
 })
 
-test('issue #3496 R2b a save wrapper without callbacks still applies folder and profile edits', async t => {
-  const { rt, ctx } = await permissionEditHost(t)
+test('issue #3496 R2c a save wrapper without callbacks still applies folder and profile edits', async t => {
+  const { rt, ctx, home, savedBot } = await permissionEditHost(t)
   const folder = mkdtempSync(join(tmpdir(), 'ds-bot-edit-project-'))
   t.after(() => rmSync(folder, { recursive: true, force: true }))
   const save = rt.save
@@ -3280,7 +3280,13 @@ test('issue #3496 R2b a save wrapper without callbacks still applies folder and 
   try {
     await rt.updateBot('b', { workDir: folder })
     assert.equal(rt.botOf('b').workDir, await rt.cleanWorkDir(folder))
-    await rt.updateBot('b', { name: 'Editor', role: 'Review' })
+    assert.equal(savedBot().workDir, rt.botOf('b').workDir)
+    await rt.updateBot('b', { name: 'Editor', role: 'Review', section: 'Ops' })
+    const disk = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+    assert.equal(disk.bots.b.name, 'Editor')
+    assert.equal(disk.bots.b.role, 'Review')
+    assert.equal(disk.bots.b.sectionId, rt.botOf('b').sectionId)
+    assert.deepEqual(disk.sections, [{ id: disk.bots.b.sectionId, name: 'Ops' }])
     assert.equal(rt.botOf('b').name, 'Editor')
     assert.equal(rt.botOf('b').role, 'Review')
     assert.deepEqual(titles, ['Editor'])
@@ -3289,14 +3295,15 @@ test('issue #3496 R2b a save wrapper without callbacks still applies folder and 
   }
 })
 
-test('issue #3496 R2b a permission edit without a transaction commit fails and restores the title', async t => {
+test('issue #3496 R2c a permission edit without a transaction commit fails and restores the title', async t => {
   const { rt, ctx, modes, savedBot } = await permissionEditHost(t)
   const save = rt.save
   const titles = []
   ctx.sessionTitle.rename = async (session, name) => { if (session.id === 'b') titles.push(name) }
   rt.save = () => save()
   try {
-    await assert.rejects(rt.updateBot('b', { name: 'Editor', permission: 'danger-full-access' }),
+    rt.resolveModel = async ref => ref
+    await assert.rejects(rt.updateBot('b', { name: 'Editor', model: 'deepseek/v4-pro', permission: 'danger-full-access' }),
       { code: 'roster/no-transaction-commit' })
   } finally {
     rt.save = save
@@ -3305,7 +3312,63 @@ test('issue #3496 R2b a permission edit without a transaction commit fails and r
   assert.equal(rt.botOf('b').name, 'Writer')
   assert.equal(rt.botOf('b').permission, 'workspace-write')
   assert.equal(savedBot().permission, 'workspace-write')
+  assert.equal(rt.botOf('b').model, undefined)
+  assert.equal(savedBot().model, undefined)
   assert.equal(modes.get('b'), 'workspace-write')
+})
+
+test('issue #3496 R2c a wrapper that leaves the draft staged still retitles the original room once', async t => {
+  const { rt, ctx, home } = await permissionEditHost(t)
+  const room = { id: 'r', members: ['b'], name: 'You, Writer', sessions: {} }
+  rt.state.rooms.r = room
+  const titles = []
+  ctx.sessionTitle.rename = async (session, name) => { if (session.id === 'r') titles.push(name) }
+  const save = rt.save
+  let stages = 0
+  rt.save = options => {
+    if (options?.stage) {
+      assert.equal(++stages, 1, 'the draft must not trigger another transaction')
+      options.stage()
+    }
+    return save()
+  }
+  try {
+    await rt.updateBot('b', { name: 'Editor', section: 'Ops' })
+  } finally {
+    rt.save = save
+  }
+  assert.equal(rt.state.rooms.r, room)
+  assert.equal(room.name, 'You, Editor')
+  assert.deepEqual(titles, ['You, Editor'])
+  const disk = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(disk.rooms.r.name, room.name)
+  assert.deepEqual(disk.sections, [{ id: rt.botOf('b').sectionId, name: 'Ops' }])
+})
+
+test('issue #3496 R2c a failed follow-up save rolls back the profile, section, room and Session title', async t => {
+  const { rt, ctx, savedBot } = await permissionEditHost(t)
+  const room = { id: 'r', members: ['b'], name: 'You, Writer', sessions: {} }
+  rt.state.rooms.r = room
+  const titles = []
+  ctx.sessionTitle.rename = async (session, name) => { titles.push([session.id, name]) }
+  const before = { ...rt.botOf('b') }
+  const save = rt.save
+  let calls = 0
+  rt.save = async () => {
+    if (++calls === 2) throw new Error('follow-up write failed')
+    return save()
+  }
+  try {
+    await assert.rejects(rt.updateBot('b', { name: 'Editor', role: 'Review', section: 'Ops' }), /follow-up write failed/)
+  } finally {
+    rt.save = save
+  }
+  assert.deepEqual(rt.botOf('b'), before)
+  assert.deepEqual(rt.state.sections, [])
+  assert.equal(rt.state.rooms.r, room)
+  assert.equal(room.name, 'You, Writer')
+  assert.equal(savedBot().name, 'Writer')
+  assert.deepEqual(titles, [['b', 'Editor'], ['b', 'Writer']])
 })
 
 test('issue #3496 an ordinary permission edit does not reload the Bot', async t => {
