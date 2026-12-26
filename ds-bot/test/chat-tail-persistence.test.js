@@ -163,7 +163,7 @@ function makeHost({ home, bots, history, readOnly = false, failPage = false, pro
       }
     },
     triggerAdopted: () => {
-      for (const hook of [...adoptHooks]) hook()
+      for (const hook of Array.from(adoptHooks)) hook()
     },
     onBotDelete: (hook) => {
       deleteHooks.push(hook)
@@ -173,7 +173,7 @@ function makeHost({ home, bots, history, readOnly = false, failPage = false, pro
       }
     },
     deleteBot: async (botId) => {
-      for (const hook of [...deleteHooks]) await hook(botId)
+      for (const hook of Array.from(deleteHooks)) await hook(botId)
       delete state.bots[botId]
     },
     load: loadImpl ?? (async () => {}),

@@ -826,7 +826,7 @@ export function install(rt) {
       }
       return item.name
     })
-    for (const hook of [...capabilityDeleteHooks]) await hook(deletedName)
+    for (const hook of Array.from(capabilityDeleteHooks)) await hook(deletedName)
     return true
   }
   // Atomically verifies the proposed skill's instance identity and content hash,

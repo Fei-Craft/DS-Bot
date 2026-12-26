@@ -68,7 +68,7 @@ export function snapshotStore(initial) {
     subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener) },
     set: (next) => {
       value = typeof next === 'function' ? next(value) : next
-      for (const listener of [...listeners]) listener()
+      for (const listener of Array.from(listeners)) listener()
     },
   }
 }
@@ -665,7 +665,7 @@ export function installSettingsShell(ctx, { face, actions, ui, held }) {
       } catch (error) {
         mirror.dispose()
         dshOwnsShell = true
-        for (const cleanup of [...companionCleanups]) cleanup()
+        for (const cleanup of Array.from(companionCleanups)) cleanup()
         console.warn('[ds-bot] DSH settings shell is on; DS Bot settings show its own pages only', error)
         return () => {}
       }

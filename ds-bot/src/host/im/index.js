@@ -2730,7 +2730,7 @@ export function install(rt) {
               rt.warn('ds-bot: im presented image %s skipped: Image over the IM platform\'s %d-byte limit', rawPath, maxImageBytes)
               continue
             }
-            const safeName = basename(rawPath.replace(/\\/g, '/')).replace(/[\r\n\0/\\]/g, '') || `image-${outImages.length + 1}.png`
+            const safeName = basename(rawPath.replace(/\\/g, '/')).replaceAll('\0', '').replace(/[\r\n/\\]/g, '') || `image-${outImages.length + 1}.png`
             outImages.push({ data, mediaType, name: safeName, alt })
           } catch (error) {
             rt.warn('ds-bot: im presented image %s skipped: %s', rawPath, String(error?.message ?? error))
@@ -2764,7 +2764,7 @@ export function install(rt) {
           }
           const safeName = typeof got?.name === 'string' && got.name !== ''
             ? got.name
-            : (basename(rawPath.replace(/\\/g, '/')).replace(/[\r\n\0/\\]/g, '') || `file-${outFiles.length + 1}`)
+            : (basename(rawPath.replace(/\\/g, '/')).replaceAll('\0', '').replace(/[\r\n/\\]/g, '') || `file-${outFiles.length + 1}`)
           outFiles.push({ data, mediaType: typeof got?.mime === 'string' ? got.mime : undefined, name: safeName, alt })
           totalFileBytes += data.byteLength
         } catch (error) {
@@ -4374,7 +4374,7 @@ export function install(rt) {
       let pruned = false
       for (const [cardKey, entries] of Object.entries(data.cards)) {
         if (openCard(cardKey)) continue
-        const droppable = entries.length === 0 || entries.every(entry => entry.answer !== undefined
+        const droppable = entries.every(entry => entry.answer !== undefined
           && !inFlightCards.has(inFlightCardKey(conn.id, cardKey, entry.chatKey))
           && !inFlightEdits.has(inFlightEditKey(conn.id, cardKey, entry.chatKey, entry.messageId))
           && (entry.edited === true || (editAttempts.get(entry) ?? 0) >= SETTLED_EDIT_MAX_ATTEMPTS || entry.messageId === undefined || !editable || conn.chats?.[entry.chatKey] === undefined))
@@ -4950,8 +4950,8 @@ export function install(rt) {
           }
         }
       }
-      for (const id of [...runners.keys()]) if (conns[id] === undefined) await stop(id)
-      for (const id of [...statuses.keys()]) if (conns[id] === undefined) { statuses.delete(id); sendStatuses.delete(id) }
+      for (const id of Array.from(runners.keys())) if (conns[id] === undefined) await stop(id)
+      for (const id of Array.from(statuses.keys())) if (conns[id] === undefined) { statuses.delete(id); sendStatuses.delete(id) }
       for (const conn of Object.values(conns)) {
         if (conn.enabled === false || !runners.has(conn.id)) {
           if (statuses.get(conn.id)?.state !== 'error') setStatus(conn.id, { state: 'off', at: Date.now() })
@@ -7025,7 +7025,7 @@ export function install(rt) {
         timer = setTimeout(resolve, left)
         timer.unref?.()
       })
-      await Promise.race([Promise.allSettled([...outboundWork]), timeout])
+      await Promise.race([Promise.allSettled(Array.from(outboundWork)), timeout])
       clearTimeout(timer)
     }
   }
@@ -7069,7 +7069,7 @@ export function install(rt) {
       }
       for (;;) {
         const snapshot = new Map([...runtimes.values()].map(held => [held, held.write]))
-        const chainSnapshot = new Map([...runtimeWriteChains.entries()])
+        const chainSnapshot = new Map(runtimeWriteChains.entries())
         const pending = [...snapshot.values(), ...chainSnapshot.values()].filter(Boolean)
         if (pending.length === 0) break
         await Promise.allSettled(pending)

@@ -41,7 +41,7 @@ export function computeTableWidths(
   const max = opts.max ?? 260
   const charWidth = opts.charWidth ?? 8.5
   const padding = opts.padding ?? 22
-  const widths = new Array<number>(cols).fill(min)
+  const widths = Array.from<number>({ length: cols }).fill(min)
 
   for (let c = 0; c < cols; c++) {
     let longest = visualLength(headers[c] ?? '')

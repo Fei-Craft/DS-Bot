@@ -38,7 +38,7 @@ const REPLAY_RIPPLE_JS = "document.body.classList.remove('fade');{const r=docume
  *   log?: Pick<Console, 'warn'>,
  * }} options
  */
-export function createComputerCursor({ BrowserWindow, screen, platform, ownPid = process.pid, spawn = realSpawn, env = process.env, idleMs = CHECKER_IDLE_MS, maxChecks, log = console }) {
+export function createComputerCursor({ BrowserWindow, platform, ownPid = process.pid, spawn = realSpawn, env = process.env, idleMs = CHECKER_IDLE_MS, maxChecks, log = console }) {
   const windows = new Map()
   const checker = createPointChecker({ platform, ownPid, spawn, env, idleMs, maxChecks, log })
   let disposed = false
@@ -127,13 +127,13 @@ export function createComputerCursor({ BrowserWindow, screen, platform, ownPid =
     pause() {
       pauseGen += 1
       checker.pause?.()
-      for (const botId of [...windows.keys()]) destroy(botId)
+      for (const botId of Array.from(windows.keys())) destroy(botId)
     },
     dispose() {
       disposed = true
       pauseGen += 1
       checker.dispose?.()
-      for (const botId of [...windows.keys()]) destroy(botId)
+      for (const botId of Array.from(windows.keys())) destroy(botId)
     },
   }
 }

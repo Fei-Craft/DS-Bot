@@ -1,6 +1,6 @@
 // Classic Agent DSH `ask_user_question` and `exit_plan_mode` review cards in the conversation tail.
 // Composes DS Bot's DeepView + declarative block primitives so Bot and Classic prompts share one UI.
-import { createElement as h, Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { createElement as h, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { MarkdownText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { isImeComposing, sendsOnEnter } from '../../../ds-bot/src/client/enter-key.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'

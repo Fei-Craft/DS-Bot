@@ -614,7 +614,7 @@ test('pending/error UI updates only notify onCloudAuthUiChange and never tear do
   const offSession = client.onCloudAuthChange(() => { sessionEvents += 1 })
   const offUi = client.onCloudAuthUiChange(() => { uiEvents += 1 })
   try {
-    const startUrl = await client.beginCloudSignIn({
+    await client.beginCloudSignIn({
       provider: 'github',
       issuer: ISSUER,
       isWeb: false,

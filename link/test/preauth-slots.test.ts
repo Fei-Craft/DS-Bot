@@ -149,7 +149,7 @@ async function closeAll(sockets: WsClient[]): Promise<void> {
   }
 }
 
-test('direct half-open Noise floods cannot consume ready slots or block the paired phone', async (t) => {
+test('direct half-open Noise floods cannot consume ready slots or block the paired phone', async () => {
   const host = identity()
   const victim = identity()
   const registry = new DeviceRegistry([paired(victim)])

@@ -624,7 +624,7 @@ function makeStore(initial) {
     getSnapshot: () => snap,
     set: (next) => {
       snap = typeof next === 'function' ? next(snap) : next
-      for (const listener of [...listeners]) listener()
+      for (const listener of Array.from(listeners)) listener()
     },
     use: (selector = v => v) => useSyncExternalStore(
       (listener) => { listeners.add(listener); return () => listeners.delete(listener) },

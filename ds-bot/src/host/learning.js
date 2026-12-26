@@ -527,7 +527,7 @@ export async function scanAgentsHygiene(folder, content, { nowMs = Date.now(), t
 
 export function install(rt) {
   const { ctx, config, home, state } = rt
-  const settings = { ...LEARNING, ...(config.learningTimes ?? {}) }
+  const settings = { ...LEARNING, ...config.learningTimes }
   const available = config.learning !== false && config.memory !== false
   const enabled = () => available && state.prefs?.learning !== false
   const view = () => ({})

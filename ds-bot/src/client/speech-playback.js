@@ -177,7 +177,7 @@ export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
         if (isLastPiece && endsSentence && piece.length < minChars && !overLimit) continue
         // Also hold a single trailing '.' when the stream might still be typing a
         // decimal or version (e.g. "v0." before "4") unless trailing whitespace arrived.
-        if (isLastPiece && /\.$/.test(piece) && !/\.\.$/.test(piece) && !hasTrailingSpace) continue
+        if (isLastPiece && piece.endsWith('.') && !piece.endsWith('..') && !hasTrailingSpace) continue
         const chunks = splitSpeech(piece, limit)
         // When an unpunctuated tail crosses `limit`, emit only the already-full
         // leading chunk(s) and keep the unfinished trailing chunk buffered so
@@ -372,7 +372,7 @@ export const createSpeechPlayer = (synthesize, { prefetch = 0, limit = 800 } = {
     const chunks = splitSpeech(text, limit)
     if (chunks.length === 0) return 'done'
     const lookahead = Math.max(0, Math.min(2, Math.floor(prefetch)))
-    const jobs = new Array(chunks.length)
+    const jobs = Array.from({ length: chunks.length })
     const ensureJob = (index) => {
       if (index >= chunks.length || jobs[index] !== undefined || own !== generation) return
       jobs[index] = startSynth(chunks[index], voice)

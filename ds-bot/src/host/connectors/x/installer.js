@@ -25,7 +25,7 @@ const VERSION_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._]+)?$/
 const ALLOWED_AUTH_HOSTS = new Set(['accounts.x.ai', 'auth.x.ai'])
 const AUTH_URL_RE = /https:\/\/(?:accounts|auth)\.x\.ai\/[^\s"'<>]+/i
 const DEVICE_CODE_LINE_RE = /^\s*([A-Z0-9]{4,8}-[A-Z0-9]{4,8})\s*$/m
-const ANSI_ESCAPE_RE = /\x1B\[[0-9;?]*[ -/]*[@-~]/g
+const ANSI_ESCAPE_RE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;?]*[ -/]*[@-~]`, 'g')
 
 const FETCH_META_TIMEOUT_MS = 15_000
 const DOWNLOAD_TIMEOUT_MS = 5 * 60_000

@@ -228,7 +228,7 @@ export function install(rt) {
     if (entry === undefined || !hasCredential(id)) return undefined
     let url = entry.custom?.url ?? entry.remote?.url
     if (url === undefined) return undefined
-    const headers = { ...(entry.headers ?? {}) }
+    const headers = { ...entry.headers }
     // An added server keeps the headers the user typed; its sign-in token goes on top.
     for (const [name, raw] of Object.entries(entry.custom?.headers ?? {})) {
       headers[name] = String(raw).replace(SECRET_REF, (_m, n) => rt.secretValue(n) ?? '')
@@ -667,7 +667,7 @@ export function install(rt) {
     }
   }
   const saveState = async (id, patch) => {
-    state.connectors = { ...(state.connectors ?? {}), [id]: { ...state.connectors?.[id], ...patch } }
+    state.connectors = { ...state.connectors, [id]: { ...state.connectors?.[id], ...patch } }
     await rt.save()
   }
 
@@ -716,8 +716,8 @@ export function install(rt) {
         // have been restored cleanly.
         if (needsWalMarker) {
           state.connectors = {
-            ...(state.connectors ?? {}),
-            [id]: { ...(prevConnector ?? {}), credentialsTainted: true },
+            ...state.connectors,
+            [id]: { ...prevConnector, credentialsTainted: true },
           }
         }
         await restoreSecret(tokenSecretOf(id), prevSecrets.access)
@@ -727,13 +727,13 @@ export function install(rt) {
           try {
             if (prevConnector === undefined) {
               if (state.connectors?.[id] !== undefined) {
-                const next = { ...(state.connectors ?? {}) }
+                const next = { ...state.connectors }
                 delete next[id]
                 state.connectors = next
                 await rt.save()
               }
             } else {
-              state.connectors = { ...(state.connectors ?? {}), [id]: prevConnector }
+              state.connectors = { ...state.connectors, [id]: prevConnector }
               await rt.save()
             }
           } catch {
@@ -744,7 +744,7 @@ export function install(rt) {
           taintedCredentials.add(id)
           if (state.connectors?.[id] !== undefined) {
             state.connectors = {
-              ...(state.connectors ?? {}),
+              ...state.connectors,
               [id]: { ...(prevConnector ?? state.connectors[id]), credentialsTainted: true },
             }
             await rt.save().catch(() => {})
@@ -762,7 +762,7 @@ export function install(rt) {
         } catch (walError) {
           if (prevConnector === undefined) {
             if (state.connectors?.[id] !== undefined) {
-              const next = { ...(state.connectors ?? {}) }
+              const next = { ...state.connectors }
               delete next[id]
               state.connectors = next
             }
@@ -770,7 +770,7 @@ export function install(rt) {
             const restored = { ...state.connectors[id] }
             if (prevConnector.credentialsTainted === true) restored.credentialsTainted = true
             else delete restored.credentialsTainted
-            state.connectors = { ...(state.connectors ?? {}), [id]: restored }
+            state.connectors = { ...state.connectors, [id]: restored }
           }
           throw walError
         }
@@ -809,7 +809,7 @@ export function install(rt) {
           ...(clientPatch !== undefined ? { client: clientPatch } : {}),
         }
         delete nextRow.credentialsTainted
-        state.connectors = { ...(state.connectors ?? {}), [id]: nextRow }
+        state.connectors = { ...state.connectors, [id]: nextRow }
         await rt.save()
         taintedCredentials.delete(id)
         return true

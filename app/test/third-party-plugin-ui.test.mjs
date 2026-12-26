@@ -495,7 +495,7 @@ test('third-party dsh-ui markdown fence renders inside MarkdownText and falls ba
                 name: 'conversation.chat.markdown.fence',
                 key: 'dsh-ui',
                 id: 'genui-card',
-                component: ({ lang, code, streaming, meta, sessionId, children }) => {
+                component: ({ lang, code, streaming, meta, sessionId }) => {
                   const parsed = JSON.parse(code)
                   if (parsed.crash) throw new Error('broken card payload')
                   return React.createElement('section', {

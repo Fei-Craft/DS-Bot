@@ -14,7 +14,7 @@ export const ALLOWED_AUTH_METHODS = Object.freeze([
 
 const CLIENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/
 const SHA256_HASH_RE = /^(?:sha256:)?([a-f0-9]{64})$/i
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
+const CONTROL_CHAR_RE = new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}\x7f]`)
 const MIN_SECRET_LENGTH = 16
 
 export function isValidClientId(value) {

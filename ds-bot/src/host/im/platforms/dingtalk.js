@@ -55,7 +55,7 @@ const computeCrc32 = (bytes) => {
 
 const sanitizeZipEntryName = (rawName) => {
   const leaf = String(rawName ?? '').split(/[\\/]/).pop()?.trim() ?? ''
-  const cleaned = leaf.replace(/[\0:*?"<>|]/g, '_').replace(/^\.+/, '')
+  const cleaned = leaf.replaceAll('\0', '_').replace(/[:*?"<>|]/g, '_').replace(/^\.+/, '')
   return cleaned !== '' ? cleaned : 'file'
 }
 

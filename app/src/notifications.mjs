@@ -17,7 +17,7 @@ const LIVE_TTL_MS = 10 * 60_000
  *   log?: Pick<Console, 'warn'>,
  * }} options the shell's Electron surface, injectable for tests
  */
-export function createNotifications({ Notification, systemPreferences, platform = process.platform, isSupported, maxLive = MAX_LIVE, ttlMs = LIVE_TTL_MS, log = console }) {
+export function createNotifications({ Notification, systemPreferences, isSupported, maxLive = MAX_LIVE, ttlMs = LIVE_TTL_MS, log = console }) {
   const live = new Map()
   const supported = () => (typeof isSupported === 'function' ? isSupported() : Notification.isSupported?.() !== false)
   const drop = (notification) => {
@@ -88,7 +88,7 @@ export function createNotifications({ Notification, systemPreferences, platform 
 
   /** Close every banner this shell put up (the window came to the front). */
   function clear() {
-    for (const [notification, timer] of [...live]) {
+    for (const [notification, timer] of Array.from(live)) {
       if (timer !== undefined) clearTimeout(timer)
       live.delete(notification)
       try { notification.close?.() } catch { /* already gone */ }

@@ -47,7 +47,7 @@ export function MarkdownText({ text }) {
       out.push(h(`h${level}`, { key: `h-${key++}` }, inline(heading[2], `h-i-${key}`)))
       continue
     }
-    if (/^```/.test(line)) {
+    if (line.startsWith('```')) {
       flush()
       continue
     }

@@ -123,7 +123,7 @@ export function makeStatefulReact() {
     const seen = new Set()
     const effects = []
     const tree = renderNode(element, 'root', seen, effects)
-    for (const [key, inst] of [...instances.entries()]) {
+    for (const [key, inst] of Array.from(instances.entries())) {
       if (!seen.has(key)) {
         for (const hook of inst.hooks) {
           if (hook && typeof hook.cleanup === 'function') hook.cleanup()

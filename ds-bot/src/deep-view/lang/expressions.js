@@ -249,11 +249,11 @@ function parseExpressionChecked(tokens) {
     }
     if (tok.t === T.Question) {
       adv();
-      const then = parseExpr(0);
+      const consequent = parseExpr(0);
       if (cur().t === T.Colon) adv();
       else fail('expected ":" in the conditional expression');
       const els = parseExpr(0);
-      return { k: "Ternary", cond: left, then, else: els };
+      return { k: "Ternary", cond: left, consequent, else: els };
     }
     return left;
   }

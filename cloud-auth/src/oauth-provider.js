@@ -41,7 +41,7 @@ const LOGIN_TX_NONCE_RE = /^[A-Za-z0-9_-]{24,64}$/
 const OAUTH_ACCESS_TOKEN_TTL_SEC = 3600
 const OAUTH_ID_TOKEN_TTL_SEC = 3600
 const PKCE_CHALLENGE_RE = /^[A-Za-z0-9_-]{43,128}$/
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
+const CONTROL_CHAR_RE = new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}\x7f]`)
 const ALLOWED_PROMPTS = new Set(['login', 'consent', 'none'])
 
 const BASE_SECURITY_HEADERS = {

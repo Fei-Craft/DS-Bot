@@ -166,7 +166,7 @@ export function parseIPv6Groups(raw) {
     return [...left, ...v4Groups]
   }
   if (totalProvided > 8) return undefined
-  const zeros = new Array(8 - totalProvided).fill(0)
+  const zeros = Array.from({ length: 8 - totalProvided }, () => 0)
   return [...left, ...zeros, ...right, ...v4Groups]
 }
 

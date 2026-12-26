@@ -4,7 +4,7 @@
 // selected text, inputs, links, and images get the native system menu (including
 // macOS Look Up, Speech, spellcheck, Copy/Cut/Paste, link and image actions).
 
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/u
+const CONTROL_CHAR_RE = new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}\x7f]`, 'u')
 const SAFE_IMAGE_URL_RE = /^(?:https?:\/\/|blob:|data:image\/)/iu
 
 function isSafeExternalUrl(raw) {

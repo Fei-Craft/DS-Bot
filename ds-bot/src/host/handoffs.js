@@ -197,7 +197,7 @@ export function mergeDuplicateRevision(db, {
       bodyPreview: headOf(body.replace(/\s+/g, ' '), 400),
       ...(preserveNoWake ? { wake: false } : {}),
       payload: {
-        ...(extraPayload ?? {}),
+        ...extraPayload,
         role: 'revise',
         text: body,
         renderedText: `[Update from ${senderName ?? 'a teammate'}${where} to work${tag} already in progress · added information, not a new task · do not restart; continue your current execution with this in mind]\n${body}`,
@@ -562,7 +562,7 @@ export function install(rt) {
       } else if (!syncedDirs.has(homeDir)) {
         pendingSyncDirs.add(homeDir)
       }
-      for (const dir of [...pendingSyncDirs]) {
+      for (const dir of Array.from(pendingSyncDirs)) {
         if (!pendingSyncDirs.has(dir)) continue
         try {
           const proven = await syncDir(dir)
@@ -843,8 +843,8 @@ export function install(rt) {
 
   async function waitForResultPrunes() {
     while (activeResultWrites.size > 0 || activePrunes.size > 0) {
-      if (activeResultWrites.size > 0) await Promise.allSettled([...activeResultWrites])
-      if (activePrunes.size > 0) await Promise.allSettled([...activePrunes])
+      if (activeResultWrites.size > 0) await Promise.allSettled(activeResultWrites)
+      if (activePrunes.size > 0) await Promise.allSettled(activePrunes)
     }
   }
 
@@ -1106,7 +1106,7 @@ export function install(rt) {
   const foregroundInputTexts = (botId) => {
     const texts = []
     const bot = rt.botOf(botId)
-    for (const sessionId of [...new Set(bot === undefined ? [rt.chatOf?.(botId)] : ownChatSessions(bot))]) {
+    for (const sessionId of Array.from(new Set(bot === undefined ? [rt.chatOf?.(botId)] : ownChatSessions(bot)))) {
       if (typeof sessionId !== 'string' || sessionId === '') continue
       const agent = rt.ctx?.get?.('agents')?.get?.(sessionId)
       const events = agent?.session?.snapshotEvents?.() ?? agent?.session?.events ?? []
@@ -1526,7 +1526,7 @@ export function install(rt) {
         workspaceDir: workspaceDir ?? calleeBot?.workDir ?? rt.teamFolder?.(),
         workspaceMode: workspaceMode ?? ((workspaceDir ?? calleeBot?.workDir ?? rt.teamFolder?.()) ? 'write' : 'isolated'),
         meta: {
-          ...(meta ?? {}),
+          ...meta,
           ...(deferSessionBind ? { pendingSessionBind: true } : {}),
           callerBotId,
           returnAddress: effectiveReturn,
@@ -1561,7 +1561,7 @@ export function install(rt) {
                 ...(initPayload.renderedText === undefined && defaultRendered !== undefined ? { renderedText: defaultRendered } : {}),
                 source: {
                   senderName: callerDisplayName,
-                  ...(initPayload.source ?? {}),
+                  ...initPayload.source,
                 },
                 workId: childWork.workId,
                 callId: cId,
@@ -1708,14 +1708,14 @@ export function install(rt) {
             askWork: work.workId,
             senderName: workerName,
             ...(work.workRef ? { workRef: work.workRef } : {}),
-            ...(payload?.source ?? {}),
+            ...payload?.source,
           },
-          ...(payload ?? {}),
+          ...payload,
         },
         meta: {
           question: boundedQuestion,
           ...(call ? { callId: call.callId, callerBotId: call.callerBotId } : {}),
-          ...(meta ?? {}),
+          ...meta,
         },
       })
       return {
@@ -1771,9 +1771,9 @@ export function install(rt) {
             work: work.workId,
             senderName: callerName,
             ...(work.workRef ? { workRef: work.workRef } : {}),
-            ...(payload?.source ?? {}),
+            ...payload?.source,
           },
-          ...(payload ?? {}),
+          ...payload,
         },
       },
     })
@@ -3027,7 +3027,7 @@ export function install(rt) {
           senderBotId,
           bodyPreview,
           payload: {
-            ...(payload ?? {}),
+            ...payload,
             ...(goalKey !== undefined ? { goalKey } : {}),
             ...(claimKeys.length > 0 ? { claimKeys } : {}),
           },

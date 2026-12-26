@@ -63,7 +63,7 @@ function plainTextPreview(text) {
   }
 }
 
-function cleanInlineStyle(element, view) {
+function cleanInlineStyle(element) {
   const original = element.getAttribute('style')
   if (original === null) return false
   if (!themeCssLoadsRemoteFiles(original, previewCssUrl)) return false
@@ -104,7 +104,7 @@ function cleanStyleElement(element, view) {
 
 function stripUrls(element) {
   let blocked = false
-  for (const attribute of [...element.attributes]) {
+  for (const attribute of Array.from(element.attributes)) {
     const name = attribute.name.toLowerCase()
     if (name.startsWith('on') || name === 'srcdoc' || name === 'ping' || name === 'attributionsrc' || LIST_ATTRIBUTES.has(name)) {
       element.removeAttribute(attribute.name)
@@ -147,7 +147,7 @@ function ownCspMeta(element) {
 
 function sanitizeDocument(document) {
   let blocked = false
-  for (const element of [...document.querySelectorAll('*')]) {
+  for (const element of Array.from(document.querySelectorAll('*'))) {
     const tag = element.tagName.toLowerCase()
     if (DROP_ELEMENTS.has(tag)) {
       if (tag !== 'meta') blocked = true
@@ -169,7 +169,7 @@ function sanitizeDocument(document) {
 }
 
 function sanitizeInteractiveDocument(document) {
-  for (const element of [...document.querySelectorAll('base, meta')]) {
+  for (const element of Array.from(document.querySelectorAll('base, meta'))) {
     const tag = element.tagName.toLowerCase()
     if (tag === 'base') {
       element.remove()

@@ -1575,7 +1575,7 @@ export function install(rt, {
   const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const redactTruncatedCustomPrefix = (text, candidates) => {
     if (!text.includes('…') || candidates.length === 0) return text
-    return text.replace(/([A-Za-z0-9_.:/\[\]%-]{4,})…/g, (match, token) => {
+    return text.replace(/([A-Za-z0-9_.:/[\]%-]{4,})…/g, (match, token) => {
       const lower = token.toLowerCase()
       for (const candidate of candidates) {
         if (candidate.startsWith(lower)) return '[custom-relay]…'

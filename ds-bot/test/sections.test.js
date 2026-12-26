@@ -771,8 +771,8 @@ test('ContextMenu collapses section moves into a secondary Move to section subme
   const { ContextMenu: StatefulMenu } = subMod.exports
   const pressEscape = () => {
     const event = { key: 'Escape', defaultPrevented: false, preventDefault() { this.defaultPrevented = true }, stopPropagation() {} }
-    for (const fn of [...(docListeners.get('keydown') ?? [])]) fn(event)
-    for (const fn of [...(winListeners.get('keydown') ?? [])]) fn(event)
+    for (const fn of Array.from((docListeners.get('keydown') ?? []))) fn(event)
+    for (const fn of Array.from((winListeners.get('keydown') ?? []))) fn(event)
   }
 
   const walk = (node, pred, out = []) => {
@@ -939,7 +939,7 @@ test('ContextMenu collapses section moves into a secondary Move to section subme
       lTrigger.props.ref.current = fakeTriggerEl
       const sendKey = (key) => {
         const ev = { key, defaultPrevented: false, preventDefault() { this.defaultPrevented = true }, stopPropagation() {} }
-        for (const fn of [...(leftWinListeners.get('keydown') ?? [])]) fn(ev)
+        for (const fn of Array.from((leftWinListeners.get('keydown') ?? []))) fn(ev)
         return ev
       }
 
@@ -962,7 +962,7 @@ test('ContextMenu collapses section moves into a secondary Move to section subme
       assert.equal(subFocusCount, 0, 'must not focus submenu item while submenu is visibility: hidden')
       lMenusOpen[1].props.ref.current = fakeSubEl
       // Trigger visualViewport resize so useLayoutEffect measures populated refs and commits place state
-      for (const fn of [...(leftVpListeners.get('resize') ?? [])]) fn()
+      for (const fn of Array.from((leftVpListeners.get('resize') ?? []))) fn()
       leftStateful.render(lh(LeftMenu, { menu: rightEdgeMenu, roster, actions }))
       lTree = leftStateful.render(lh(LeftMenu, { menu: rightEdgeMenu, roster, actions }))
       const lMenusPos = walk(lTree, n => n.type === 'div' && n.props?.role === 'menu')

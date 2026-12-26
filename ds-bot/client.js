@@ -29645,6 +29645,11 @@ function readPage(limits) {
   const BLOCK_DISPLAY = /^(block|flex|grid|list-item|table|flow-root|table-caption|table-row-group|table-header-group|table-footer-group|table-row|-webkit-box)$/;
   const INLINE_BLOCK = /^(inline-block|inline-flex|inline-grid|inline-table|table-cell|-webkit-inline-box)$/;
   const SEMANTIC = /^(ul|ol|table|pre|blockquote|h[1-6]|code|details)$/;
+  const STASH_TOKEN_RE = new RegExp(`${String.fromCharCode(1)}(\\d+)[${String.fromCharCode(2)}${String.fromCharCode(3)}]`, "g");
+  const PRE_LINE_BREAK_RE = new RegExp(`${String.fromCharCode(3)}
+
+(?=${String.fromCharCode(1)}\\d+${String.fromCharCode(3)})`, "g");
+  const TEXT_CONTROL_RE = new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(8)}${String.fromCharCode(11)}${String.fromCharCode(12)}${String.fromCharCode(14)}-${String.fromCharCode(31)}]`, "g");
   const items = [];
   const stash = [];
   const stats = { nodes: 0, frames: 0 };
@@ -29665,8 +29670,8 @@ function readPage(limits) {
 
 `;
   };
-  const expand = (text2) => text2.replace(/\u0001(\d+)[\u0002\u0003]/g, (_, index) => expand(stash[Number(index)]));
-  const flow = (text2) => text2.split("\n").map((line) => line.replace(/[ \t\f\v\u00a0\u2028\u2029]+/g, " ").trim().replace(/^· /, "")).join("\n").replace(/\n{3,}/g, "\n\n").replace(/\u0003\n\n(?=\u0001\d+\u0003)/g, "\n").trim();
+  const expand = (text2) => text2.replace(STASH_TOKEN_RE, (_, index) => expand(stash[Number(index)]));
+  const flow = (text2) => text2.split("\n").map((line) => line.replace(/[ \t\f\v\u00a0\u2028\u2029]+/g, " ").trim().replace(/^· /, "")).join("\n").replace(/\n{3,}/g, "\n\n").replace(PRE_LINE_BREAK_RE, "\n").trim();
   const block = (text2) => expand(flow(text2));
   const oneLine = (text2) => block(text2).replace(/\s*\n+\s*/g, " ").trim();
   const styleOf = (el) => (el.ownerDocument.defaultView || window).getComputedStyle(el);
@@ -29841,7 +29846,7 @@ ${body2 || "(no text)"}
     stats.nodes += 1;
     if (node.nodeType === 3) {
       if (!ctx.shown) return "";
-      const data = node.data.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "");
+      const data = node.data.replace(TEXT_CONTROL_RE, "");
       const text2 = ctx.pre ? data : data.replace(/[\t\n\r ]+/g, " ");
       chars += text2.length;
       return text2;
@@ -31180,12 +31185,12 @@ function shareByIdList(nextList, prevList, prevById) {
   if (!Array.isArray(nextList)) return [];
   if (!Array.isArray(prevList) || !prevById) return nextList;
   let allSame = nextList.length === prevList.length;
-  const out = new Array(nextList.length);
+  const out = [];
   for (let i = 0; i < nextList.length; i += 1) {
     const item = nextList[i];
     const prev = item?.id !== void 0 ? prevById[item.id] : void 0;
     const kept = prev !== void 0 && deepEqual(item, prev) ? prev : item;
-    out[i] = kept;
+    out.push(kept);
     if (allSame && kept !== prevList[i]) allSame = false;
   }
   return allSame ? prevList : out;
@@ -31437,7 +31442,7 @@ sync();
 var notify = () => {
   version += 1;
   sync();
-  for (const fn2 of [...listeners]) fn2();
+  for (const fn2 of Array.from(listeners)) fn2();
 };
 var subscribeSideApps = (fn2) => {
   if (typeof fn2 !== "function") return () => {
@@ -34122,7 +34127,7 @@ function createTeamStore({
     inbox: false,
     chatCovered: false,
     messageJump: null,
-    ...extraUi ?? {}
+    ...extraUi
   });
   {
     let last = ui.getSnapshot().fileTabs;
@@ -38917,14 +38922,18 @@ ${text}`, seq });
       for (const id of keys) if (keep(id)) next[id] = state[id];
       return next;
     });
-    for (const id of turnFactsBySession.keys()) if (!keep(id)) turnFactsBySession.delete(id);
-    for (const id of closingRepliesBySession.keys()) if (!keep(id)) closingRepliesBySession.delete(id);
-    for (const id of lastFeedMessageCursor.keys()) if (!keep(id)) lastFeedMessageCursor.delete(id);
-    for (const id of confirmedUsersBySession.keys()) if (!keep(id)) confirmedUsersBySession.delete(id);
-    for (const id of [...evictedConfirmedSeqBySession.keys()]) if (!keep(id)) evictedConfirmedSeqBySession.delete(id);
-    for (const id of [...maxConfirmedUserSeqBySession.keys()]) if (!keep(id)) maxConfirmedUserSeqBySession.delete(id);
-    for (const id of [...lastFeedReplySeq.keys()]) if (!keep(id)) lastFeedReplySeq.delete(id);
-    for (const id of [...lastGroupNoticeSeq.keys()]) if (!keep(id)) lastGroupNoticeSeq.delete(id);
+    for (const map of [
+      turnFactsBySession,
+      closingRepliesBySession,
+      lastFeedMessageCursor,
+      confirmedUsersBySession,
+      evictedConfirmedSeqBySession,
+      maxConfirmedUserSeqBySession,
+      lastFeedReplySeq,
+      lastGroupNoticeSeq
+    ]) {
+      for (const id of map.keys()) if (!keep(id)) map.delete(id);
+    }
     for (const id of liveRunning) if (!keep(id)) liveRunning.delete(id);
     for (const id of liveToolParts) {
       if (!keep(id)) {
@@ -38932,7 +38941,7 @@ ${text}`, seq });
         onNoteLive?.(id, "tool", null);
       }
     }
-    for (const id of [...streamingReply]) {
+    for (const id of Array.from(streamingReply)) {
       if (!keep(id)) {
         streamingReply.delete(id);
         onNoteLive?.(id, "reply", null);
@@ -41184,7 +41193,7 @@ function rememberSession(key, session) {
 }
 function dropSession(tabKey, sessionId) {
   const own = (key) => key.endsWith(`${KEY_SEP}${tabKey}`) && (sessionId === void 0 || key.startsWith(`${sessionId}${KEY_SEP}`));
-  for (const key of [...sessions.keys()]) {
+  for (const key of Array.from(sessions.keys())) {
     if (own(key)) {
       sessions.get(key)?.stop();
       sessions.delete(key);
@@ -50703,7 +50712,7 @@ function Dialog({
   if (width !== void 0) dims.width = width;
   if (height !== void 0) dims.height = height;
   if (maxHeight !== void 0) dims.maxHeight = maxHeight;
-  const nodeStyle = { ...dataAttrs?.style ?? {}, ...anchorStyle(anchor) ?? {}, ...style ?? {}, ...dims };
+  const nodeStyle = { ...dataAttrs?.style, ...anchorStyle(anchor), ...style, ...dims };
   if (!hasMask && typeof effectiveLayer === "number") nodeStyle.zIndex = effectiveLayer;
   const dialogNode = (0, import_react15.createElement)(
     as,
@@ -53113,7 +53122,7 @@ function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
         const overLimit = billedLength(piece) >= limit;
         if (isLastPiece && !endsSentence && !overLimit) continue;
         if (isLastPiece && endsSentence && piece.length < minChars && !overLimit) continue;
-        if (isLastPiece && /\.$/.test(piece) && !/\.\.$/.test(piece) && !hasTrailingSpace) continue;
+        if (isLastPiece && piece.endsWith(".") && !piece.endsWith("..") && !hasTrailingSpace) continue;
         const chunks = splitSpeech(piece, limit);
         const emitChunks = isLastPiece && !endsSentence && overLimit ? chunks.slice(0, -1) : chunks;
         for (const chunk of emitChunks) {
@@ -53292,7 +53301,7 @@ var createSpeechPlayer = (synthesize, { prefetch = 0, limit = 800 } = {}) => {
     const chunks = splitSpeech(text, limit);
     if (chunks.length === 0) return "done";
     const lookahead = Math.max(0, Math.min(2, Math.floor(prefetch)));
-    const jobs2 = new Array(chunks.length);
+    const jobs2 = Array.from({ length: chunks.length });
     const ensureJob = (index) => {
       if (index >= chunks.length || jobs2[index] !== void 0 || own !== generation) return;
       jobs2[index] = startSynth(chunks[index], voice);
@@ -60171,7 +60180,7 @@ var SUMMARY_PART = 40;
 var SUMMARY_COUNT = 8;
 var TRUSTED_IMAGE = /^https:\/\/[^\s]+$/i;
 var isTrustedImage = (value) => typeof value === "string" && TRUSTED_IMAGE.test(value);
-var WORKSPACE_IMAGE = /^(?![/\\])(?!.*(?:^|\/)\.\.(?:\/|$))[\p{L}\p{N}._-][\p{L}\p{N}._\/-]*\.(?:png|jpe?g|gif|webp|avif)$/iu;
+var WORKSPACE_IMAGE = /^(?![/\\])(?!.*(?:^|\/)\.\.(?:\/|$))[\p{L}\p{N}._-][\p{L}\p{N}._/-]*\.(?:png|jpe?g|gif|webp|avif)$/iu;
 var isWorkspaceImage = (value) => typeof value === "string" && value.length <= 200 && !value.includes("\\") && !value.includes("\0") && WORKSPACE_IMAGE.test(value);
 var isImageSource = (value) => isTrustedImage(value) || isWorkspaceImage(value);
 var RESERVED = /* @__PURE__ */ new Set(["true", "false"]);
@@ -60336,7 +60345,7 @@ function autoLayoutFlow(nodes, edges, direction, groups) {
   const ids = nodes.map((item) => typeof item.id === "string" ? item.id : "");
   const indexById = new Map(ids.map((id, index) => [id, index]));
   const outgoing = Array.from({ length: nodes.length }, () => []);
-  const indegree = new Array(nodes.length).fill(0);
+  const indegree = Array.from({ length: nodes.length }, () => 0);
   const links = [];
   for (const edge of Array.isArray(edges) ? edges : []) {
     if (!isRecord(edge)) continue;
@@ -60347,9 +60356,9 @@ function autoLayoutFlow(nodes, edges, direction, groups) {
     indegree[v] += 1;
     links.push([edge.source, edge.target]);
   }
-  const rank = new Array(nodes.length).fill(0);
+  const rank = Array.from({ length: nodes.length }, () => 0);
   const remaining = [...indegree];
-  const settled = new Array(nodes.length).fill(false);
+  const settled = Array.from({ length: nodes.length }, () => false);
   let processed = 0;
   while (processed < nodes.length) {
     const queue2 = [];
@@ -61860,7 +61869,7 @@ function walkAST(node, visit) {
         stack.push(current2.operand);
         break;
       case "Ternary":
-        stack.push(current2.else, current2.then, current2.cond);
+        stack.push(current2.else, current2.consequent, current2.cond);
         break;
     }
   }
@@ -61935,7 +61944,7 @@ function print(node, root) {
     }
     case "Ternary": {
       const cond = print(node.cond, false);
-      const yes = print(node.then, false);
+      const yes = print(node.consequent, false);
       const no = print(node.else, false);
       if (cond === void 0 || yes === void 0 || no === void 0) return void 0;
       return wrap(`${cond} ? ${yes} : ${no}`, root);
@@ -62111,7 +62120,7 @@ function mapAst(node, fn2) {
     case "UnaryOp":
       return { ...mapped, operand: mapAst(mapped.operand, fn2) };
     case "Ternary":
-      return { ...mapped, cond: mapAst(mapped.cond, fn2), then: mapAst(mapped.then, fn2), else: mapAst(mapped.else, fn2) };
+      return { ...mapped, cond: mapAst(mapped.cond, fn2), consequent: mapAst(mapped.consequent, fn2), else: mapAst(mapped.else, fn2) };
     case "Comp":
     case "Call":
       return { ...mapped, args: mapped.args.map((arg) => mapAst(arg, fn2)) };
@@ -63017,11 +63026,11 @@ function parseExpressionChecked(tokens) {
     }
     if (tok.t === T2.Question) {
       adv();
-      const then = parseExpr(0);
+      const consequent = parseExpr(0);
       if (cur().t === T2.Colon) adv();
       else fail2('expected ":" in the conditional expression');
       const els = parseExpr(0);
-      return { k: "Ternary", cond: left, then, else: els };
+      return { k: "Ternary", cond: left, consequent, else: els };
     }
     return left;
   }
@@ -63791,7 +63800,7 @@ function gcUnreachable(order, merged, asts, roots) {
       }
     }
   }
-  for (const id of [...order]) {
+  for (const id of Array.from(order)) {
     if (reachable.has(id)) continue;
     merged.delete(id);
     order.splice(order.indexOf(id), 1);
@@ -64295,7 +64304,7 @@ function legacyAnswer(card, text) {
 setDagre(dagre_esm_exports);
 
 // src/deep-view/workspace-image.js
-var WORKSPACE_IMAGE_PATH = /^(?![/\\])(?!.*(?:^|\/)\.\.(?:\/|$))[\p{L}\p{N}._-][\p{L}\p{N}._\/-]*\.(?:png|jpe?g|gif|webp|avif)$/iu;
+var WORKSPACE_IMAGE_PATH = /^(?![/\\])(?!.*(?:^|\/)\.\.(?:\/|$))[\p{L}\p{N}._-][\p{L}\p{N}._/-]*\.(?:png|jpe?g|gif|webp|avif)$/iu;
 var IMAGE_TYPES2 = {
   png: "image/png",
   jpg: "image/jpeg",
@@ -64312,11 +64321,11 @@ var currentRead;
 var listeners2 = /* @__PURE__ */ new Set();
 var live = /* @__PURE__ */ new Set();
 function disposeWorkspaceImageResolvers() {
-  for (const resolver of [...live]) resolver.dispose();
+  for (const resolver of Array.from(live)) resolver.dispose();
 }
 function setWorkspaceImageReader(read) {
   currentRead = read;
-  for (const listener of [...listeners2]) listener();
+  for (const listener of Array.from(listeners2)) listener();
 }
 function getWorkspaceImageReader() {
   return currentRead;
@@ -64623,7 +64632,7 @@ function subscribeDocumentColorScheme(doc, listener) {
       const next = readDocumentColorScheme(doc);
       if (next === store.scheme) return;
       store.scheme = next;
-      for (const fn2 of [...store.listeners]) {
+      for (const fn2 of Array.from(store.listeners)) {
         try {
           fn2();
         } catch {
@@ -67175,12 +67184,14 @@ function createStreamingHtmlDocument(options) {
     INLINE_SELF_CONTAINED_CSP,
     "<script>",
     MORPHDOM_SOURCE,
+    // oxlint-disable-next-line no-useless-escape -- keep <\/script> escaped for inline HTML safety
     "<\/script>",
     capture,
     '<body><div id="',
     INLINE_HTML_ROOT_ID,
     '"></div><script>',
     streamRuntime(options.nonce, hostNonce),
+    // oxlint-disable-next-line no-useless-escape -- keep <\/script> escaped for inline HTML safety
     "<\/script>"
   ].join("");
 }
@@ -67195,6 +67206,7 @@ function createStaticStreamingHtmlDocument(hashExpr = "location.hash") {
     INLINE_SELF_CONTAINED_CSP,
     "<script>",
     MORPHDOM_SOURCE,
+    // oxlint-disable-next-line no-useless-escape -- keep <\/script> escaped for inline HTML safety
     "<\/script>",
     '<body><div id="',
     INLINE_HTML_ROOT_ID,
@@ -67206,6 +67218,7 @@ function createStaticStreamingHtmlDocument(hashExpr = "location.hash") {
     "if(!__dvNonce||!__dvHostNonce)return;",
     captureCode,
     streamRuntime("__dvNonce", "__dvHostNonce", true),
+    // oxlint-disable-next-line no-useless-escape -- keep <\/script> escaped for inline HTML safety
     "})();<\/script>"
   ].join("");
 }
@@ -68024,7 +68037,7 @@ var parseNumericCell = (value) => {
   return Number.isFinite(parsed) ? parsed : null;
 };
 var sameDefault = (left, right) => JSON.stringify(left) === JSON.stringify(right);
-var RICH_MARKDOWN_CELL = /[*`\[_~]/;
+var RICH_MARKDOWN_CELL = /[*`[_~]/;
 function hasType(node, types) {
   return types.has(node.type) || Array.isArray(node.children) && node.children.some((child) => hasType(child, types));
 }
@@ -78232,7 +78245,7 @@ function AvatarEditor({ bot, room: room2, actions, run: run2, onClose, leaving =
   const [over2, setOver] = (0, import_react62.useState)(false);
   const ref = (0, import_react62.useRef)(null);
   const fileRef = (0, import_react62.useRef)(null);
-  const savePhoto = (image) => room2 ? actions.updateRoom(room2.id, { avatar: { image } }) : actions.updateBot(bot.id, { avatar: { ...bot.avatar ?? {}, image } });
+  const savePhoto = (image) => room2 ? actions.updateRoom(room2.id, { avatar: { image } }) : actions.updateBot(bot.id, { avatar: { ...bot.avatar, image } });
   const reset = () => room2 ? actions.updateRoom(room2.id, { avatar: null }) : actions.updateBot(bot.id, { avatar: null, color: null });
   const upload = (file) => {
     if (file) void run2(avatarImage(file).then(savePhoto));
@@ -90550,7 +90563,7 @@ var quotaInFlight = /* @__PURE__ */ new Map();
 var quotaListeners = /* @__PURE__ */ new Set();
 var minSeqFor = (route) => Math.max(globalMinSeq, routeMinSeq.get(route) ?? 0);
 var notifyQuotaListeners = () => {
-  for (const listener of [...quotaListeners]) listener();
+  for (const listener of Array.from(quotaListeners)) listener();
 };
 var SILENT_UNSUPPORTED = /* @__PURE__ */ new Set(["not-signed-in", "api-key", "custom-provider"]);
 var quotaSilent = (result) => result?.status === "unsupported" && SILENT_UNSUPPORTED.has(result.unsupportedReason);
@@ -98914,8 +98927,8 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   const readOnly = Boolean(roster?.readOnly);
   const phone = roster.phone ?? OFF2;
   const mode = effectiveMode(phone);
-  const ts = { ...DEFAULT_TS, ...phone.tailscale ?? {} };
-  const ssh = { ...DEFAULT_SSH, ...phone.ssh ?? {}, commands: { ...DEFAULT_SSH.commands, ...phone.ssh?.commands ?? {} } };
+  const ts = { ...DEFAULT_TS, ...phone.tailscale };
+  const ssh = { ...DEFAULT_SSH, ...phone.ssh, commands: { ...DEFAULT_SSH.commands, ...phone.ssh?.commands } };
   const cloudAuth = roster.cloudAuth ?? null;
   const cloudSignedIn = Boolean(cloudAuth?.signedIn && cloudAuth?.user);
   const showCloudRow = Boolean(actions.openSettings) && (mode === "official" || mode === "custom-relay" && (cloudSignedIn || phone.authRequired));
@@ -113524,7 +113537,7 @@ function planRows(items, catalog) {
   return rows2;
 }
 var plain = (text) => String(text ?? "").toLowerCase().trim();
-var LATIN = /^[\x00-\x7f]+$/;
+var LATIN = /^[^\u0080-\uffff]+$/;
 var ASK = /^(?:please\s+)?(?:turn\s+(?:on|off)|switch\s+(?:on|off|to)|enable|disable|set|change|make|use|show|hide|open|add)\s+(?:(?:the|my)\s+)?/i;
 var FIGURE = /\s*\d[\d.]*\s*(?:%|px|像素|号|倍)?$/;
 var COMMON = /* @__PURE__ */ new Set(["system", "standard", "normal", "full", "off", "custom", "stable"]);
@@ -116302,7 +116315,7 @@ function snapshotStore(initial) {
     },
     set: (next) => {
       value = typeof next === "function" ? next(value) : next;
-      for (const listener of [...listeners6]) listener();
+      for (const listener of Array.from(listeners6)) listener();
     }
   };
 }
@@ -116955,7 +116968,7 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
       } catch (error) {
         mirror2.dispose();
         dshOwnsShell = true;
-        for (const cleanup of [...companionCleanups]) cleanup();
+        for (const cleanup of Array.from(companionCleanups)) cleanup();
         console.warn("[ds-bot] DSH settings shell is on; DS Bot settings show its own pages only", error);
         return () => {
         };
@@ -117787,7 +117800,7 @@ function lineDiff(before, after) {
   if (midA.length * midB.length > DIFF_CELLS) {
     rows2.push(...midA.map((line) => ({ kind: "removed", line })), ...midB.map((_, j) => added(j)));
   } else {
-    const keep = Array.from({ length: midA.length + 1 }, () => new Array(midB.length + 1).fill(0));
+    const keep = Array.from({ length: midA.length + 1 }, () => Array.from({ length: midB.length + 1 }, () => 0));
     for (let i2 = midA.length - 1; i2 >= 0; i2--) {
       for (let j2 = midB.length - 1; j2 >= 0; j2--) {
         keep[i2][j2] = midA[i2] === midB[j2] ? keep[i2 + 1][j2 + 1] + 1 : Math.max(keep[i2 + 1][j2], keep[i2][j2 + 1]);
@@ -118744,7 +118757,7 @@ function normalizeTodoItems(todos) {
 }
 function hasActiveTodos(todos) {
   const items = normalizeTodoItems(todos);
-  return items.length > 0 && items.some((item) => item.status !== "completed");
+  return items.some((item) => item.status !== "completed");
 }
 function TodoIslandPod({ todos, open = false, onToggle }) {
   const items = normalizeTodoItems(todos);

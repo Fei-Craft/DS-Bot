@@ -13,7 +13,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const SHA_RE = /^[0-9a-f]{40}$/i
-const UNSAFE_REF_RE = /[\s\x00-\x1f\x7f~^:?*[\\]|\.\./
+const UNSAFE_REF_RE = new RegExp(`[\\s${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}\x7f~^:?*[\\\\]|\\.\\.`)
 // Git for Windows rejects Node's `\\.\nul` (`os.devNull`) as GIT_CONFIG_GLOBAL with EINVAL,
 // while `/dev/null` is accepted portably by POSIX Git and Git for Windows alike.
 const GIT_NULL_CONFIG = '/dev/null'

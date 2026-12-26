@@ -9,7 +9,7 @@ let activeDraftSnapshot = EMPTY_DRAFT
 const actionListeners = new Set()
 const draftListeners = new Set()
 
-const notify = (listeners) => { for (const fn of [...listeners]) fn() }
+const notify = (listeners) => { for (const fn of Array.from(listeners)) fn() }
 const subscribeActions = (fn) => { actionListeners.add(fn); return () => actionListeners.delete(fn) }
 const subscribeDraft = (fn) => { draftListeners.add(fn); return () => draftListeners.delete(fn) }
 

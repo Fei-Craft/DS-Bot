@@ -71,7 +71,7 @@ function loadUi() {
   const docBubbleListeners = new Map()
   const portalTargets = []
   let active = null
-  const createElement = (type, props, ...children) => ({ type, props: { ...(props ?? {}), children: children.flat(Infinity) } })
+  const createElement = (type, props, ...children) => ({ type, props: { ...props, children: children.flat(Infinity) } })
   const reactStub = {
     createElement,
     Fragment: ({ children }) => ({ type: 'fragment', props: { children } }),
@@ -170,7 +170,7 @@ function loadUi() {
         effects.push({ st, queued })
         return expanded
       }
-      return { ...node, props: { ...(node.props ?? {}), children: runNode(node.props?.children ?? [], `${path}:c`, seen, effects) } }
+      return { ...node, props: { ...node.props, children: runNode(node.props?.children ?? [], `${path}:c`, seen, effects) } }
     }
     return {
       render(nextProps = props) {
@@ -178,7 +178,7 @@ function loadUi() {
         const seen = new Set()
         const effects = []
         const tree = runNode(createElement(Comp, props), 'root', seen, effects)
-        for (const [key, st] of [...states.entries()]) {
+        for (const [key, st] of Array.from(states.entries())) {
           if (!seen.has(key)) {
             for (const slot of st.s) if (typeof slot?.cleanup === 'function') slot.cleanup()
             states.delete(key)
@@ -371,13 +371,13 @@ test('ShortcutsDialog and ShortcutsPage filter by capability, honor IME/conflict
     assert.match(textOf(tree), /Press keys…/)
 
     // IME composition Backspace during recording must NOT unbind the shortcut.
-    for (const fn of [...(winListeners.get('keydown') ?? [])]) {
+    for (const fn of Array.from((winListeners.get('keydown') ?? []))) {
       fn({ key: 'Backspace', isComposing: true, preventDefault() {}, stopPropagation() {} })
     }
     assert.equal(store.bindingOf('inbox')?.code, 'KeyI')
 
     // Press Cmd+J (currently held by browser) -> shows inline conflict alert with Replace.
-    for (const fn of [...(winListeners.get('keydown') ?? [])]) {
+    for (const fn of Array.from((winListeners.get('keydown') ?? []))) {
       fn({ metaKey: true, code: 'KeyJ', key: 'j', preventDefault() {}, stopPropagation() {} })
     }
     tree = pageInst.render()
@@ -385,7 +385,7 @@ test('ShortcutsDialog and ShortcutsPage filter by capability, honor IME/conflict
 
     // While conflict alert is open, Tab/Enter must pass through to operate Cancel / Replace buttons.
     let tabPrevented = false
-    for (const fn of [...(winListeners.get('keydown') ?? [])]) {
+    for (const fn of Array.from((winListeners.get('keydown') ?? []))) {
       fn({ key: 'Tab', preventDefault() { tabPrevented = true }, stopPropagation() {} })
     }
     assert.equal(tabPrevented, false)
@@ -487,9 +487,9 @@ test('Shared Escape stack closes ShortcutsDialog before SettingsTour and Setting
   })
   const fireEsc = () => {
     const evt = { key: 'Escape', isComposing: false, keyCode: 27, defaultPrevented: false, preventDefault() { this.defaultPrevented = true }, stopPropagation() {} }
-    for (const fn of [...(docCaptureListeners.get('keydown') ?? [])]) fn(evt)
-    for (const fn of [...(docBubbleListeners.get('keydown') ?? [])]) fn(evt)
-    for (const fn of [...(winListeners.get('keydown') ?? [])]) fn(evt)
+    for (const fn of Array.from((docCaptureListeners.get('keydown') ?? []))) fn(evt)
+    for (const fn of Array.from((docBubbleListeners.get('keydown') ?? []))) fn(evt)
+    for (const fn of Array.from((winListeners.get('keydown') ?? []))) fn(evt)
     hostInst.render()
     scInst.render({
       open: openState.shortcuts,
@@ -826,13 +826,13 @@ test('ShortcutsPage records mouse side buttons (bare, modified, and IPC), handle
     let downPrevented = false
     let upPrevented = false
     let auxPrevented = false
-    for (const fn of [...(winListeners.get('mousedown') ?? [])]) {
+    for (const fn of Array.from((winListeners.get('mousedown') ?? []))) {
       fn({ button: 3, target: {}, preventDefault() { downPrevented = true }, stopPropagation() {} })
     }
-    for (const fn of [...(winListeners.get('mouseup') ?? [])]) {
+    for (const fn of Array.from((winListeners.get('mouseup') ?? []))) {
       fn({ button: 3, target: {}, preventDefault() { upPrevented = true }, stopPropagation() {} })
     }
-    for (const fn of [...(winListeners.get('auxclick') ?? [])]) {
+    for (const fn of Array.from((winListeners.get('auxclick') ?? []))) {
       fn({ button: 3, target: {}, preventDefault() { auxPrevented = true }, stopPropagation() {} })
     }
     assert.equal(downPrevented, true)
@@ -851,7 +851,7 @@ test('ShortcutsPage records mouse side buttons (bare, modified, and IPC), handle
     const backBtn2 = all(backRow2, n => n.type === 'button' && n.props?.className === 'bt-sc-keybtn')[0]
     backBtn2.props.onClick()
     tree = pageInst.render()
-    for (const fn of [...(winListeners.get('mouseup') ?? [])]) {
+    for (const fn of Array.from((winListeners.get('mouseup') ?? []))) {
       fn({ button: 4, shiftKey: true, target: {}, preventDefault() {}, stopPropagation() {} })
     }
     tree = pageInst.render()
@@ -861,7 +861,7 @@ test('ShortcutsPage records mouse side buttons (bare, modified, and IPC), handle
     const backBtn3 = all(all(tree, n => n.props?.['data-shortcut-row'] === 'history-back')[0], n => n.type === 'button' && n.props?.className === 'bt-sc-keybtn')[0]
     backBtn3.props.onClick()
     tree = pageInst.render()
-    for (const fn of [...(winListeners.get('keydown') ?? [])]) {
+    for (const fn of Array.from((winListeners.get('keydown') ?? []))) {
       fn({ key: 'Backspace', preventDefault() {}, stopPropagation() {} })
     }
     tree = pageInst.render()

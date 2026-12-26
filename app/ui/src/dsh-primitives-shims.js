@@ -24,7 +24,7 @@ export default function clsx(...inputs) {
   return out
 }
 
-const ANSI_ESCAPE_RE = /\u001b\[[0-?]*[ -/]*[@-~]/g
+const ANSI_ESCAPE_RE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-?]*[ -/]*[@-~]`, 'g')
 
 export const Anser = {
   ansiToJson(text) {

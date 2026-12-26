@@ -352,7 +352,7 @@ async function createDesktopHarness({ callHandler, storageData = {}, dshUpdates 
     },
     removeEventListener: (name, fn) => { winListeners.get(name)?.delete(fn) },
     dispatchEvent: (event) => {
-      for (const fn of [...(winListeners.get(event.type) ?? [])]) fn(event)
+      for (const fn of Array.from((winListeners.get(event.type) ?? []))) fn(event)
     },
   }
   const sandbox = {

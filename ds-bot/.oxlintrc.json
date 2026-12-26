@@ -23,6 +23,12 @@
       "rules": {
         "no-empty": "error"
       }
+    },
+    {
+      "files": ["scripts/composer-slot-guard.mjs"],
+      "rules": {
+        "unicorn/prefer-string-starts-ends-with": "off"
+      }
     }
   ]
 }

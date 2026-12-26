@@ -315,7 +315,7 @@ test('errors.js and i18n.js map SESSION_QUERY_ABORTED cleanly to bot/unavailable
     addLanguage: () => {},
     register: (ns, lang, dict) => {
       const key = `${String(lang).toLowerCase()}:${ns}`
-      registered.set(key, { ...(registered.get(key) ?? {}), ...dict })
+      registered.set(key, { ...registered.get(key), ...dict })
     },
     bind: (ns) => (key) => {
       const dict = registered.get(`${active.toLowerCase()}:${ns}`)

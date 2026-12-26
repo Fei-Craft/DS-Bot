@@ -66,7 +66,7 @@ function createRuntime(rootDir, { dshHome, workspaceChanges, subprocess, bots, l
     pastOwners: new Map(),
     publishFeed: (event, data) => sharedFeedEvents.push({ event, data }),
     publishLocalFeed: (event, data) => localFeedEvents.push({ event, data }),
-    ...(extraRt ?? {}),
+    ...extraRt,
   }
   installFolders(rt)
   if (withPrivacy) installPrivacy(rt)

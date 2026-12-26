@@ -54,7 +54,7 @@ for (let i = 0; i < extraArgs.length; i += 1) {
 if (!appOnly) {
   const result = spawnSync(
     process.execPath,
-    [bin, '-c', '.oxlintrc.json', ...extraArgs, 'plugin.js', 'index.js', 'web-search.js', 'web-fetch.js', 'code-mode.js', 'bin', 'src', 'dev', 'scripts', 'test'],
+    [bin, '-c', '.oxlintrc.json', '--deny-warnings', ...extraArgs, 'plugin.js', 'index.js', 'web-search.js', 'web-fetch.js', 'code-mode.js', 'bin', 'src', 'dev', 'scripts', 'test'],
     { cwd: plugin, stdio: 'inherit' },
   )
   if (result.error) console.error(`lint: ${result.error.message}`)

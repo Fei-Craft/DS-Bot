@@ -71,7 +71,7 @@ function makeMinimalCtx({ agentsMap = new Map(), flushImpl = async () => {} } = 
       return undefined
     },
     emit(event, ...args) {
-      for (const fn of [...(listeners.get(event) ?? [])]) fn(...args)
+      for (const fn of Array.from(listeners.get(event) ?? [])) fn(...args)
     },
     async disposeAll() {
       for (const cleanup of cleanups.splice(0).reverse()) await cleanup()

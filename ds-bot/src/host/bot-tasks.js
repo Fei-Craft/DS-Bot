@@ -174,7 +174,7 @@ export function install(rt) {
 
   ctx.effect?.(() => () => {
     disposed = true
-    for (const finish of [...activeAdmissionWaiters]) finish()
+    for (const finish of Array.from(activeAdmissionWaiters)) finish()
     stopRetiringTasks()
     admittedRpcIds.clear()
     admittedLogicalRpcIds.clear()

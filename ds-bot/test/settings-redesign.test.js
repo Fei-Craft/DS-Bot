@@ -107,7 +107,7 @@ function makeStatefulReact() {
   }
 
   const runEffects = () => {
-    for (const [key, cleanup] of [...activeCleanups.entries()]) {
+    for (const [key, cleanup] of Array.from(activeCleanups.entries())) {
       if (!effects.has(key)) {
         cleanup()
         activeCleanups.delete(key)

@@ -1060,7 +1060,7 @@ export function install(rt) {
   const waitsForApproval = (sessionId) => {
     if ([...pending.values()].some(entry => entry.sessionId === sessionId || entry.lineageSessionIds?.includes(sessionId))) return true
     if (rt.readOnly?.() !== undefined && readOnlyCoordApprovals().some(entry => entry.sessionId === sessionId || entry.lineageSessionIds?.includes(sessionId))) return true
-    for (const source of [...approvalSources]) {
+    for (const source of Array.from(approvalSources)) {
       if (source.waitsForApproval?.(sessionId) === true) return true
     }
     return false
@@ -1217,7 +1217,7 @@ export function install(rt) {
       entry.cancel()
       cancelled = true
     }
-    for (const source of [...approvalSources]) {
+    for (const source of Array.from(approvalSources)) {
       if (source.cancelApprovals?.(sessionId, turnOrOptions) === true) cancelled = true
     }
     return cancelled

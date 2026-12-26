@@ -1391,7 +1391,7 @@ export class CodeModeExecutor {
     try {
       return await this.#executeBatch(input, close)
     } finally {
-      for (const id of [...open]) close(id)
+      for (const id of Array.from(open)) close(id)
     }
   }
 

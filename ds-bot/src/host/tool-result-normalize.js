@@ -29,14 +29,16 @@ const EXACT_TEXT_TOOLS = new Set([
   'show_view',
 ])
 
-const ANSI_ESCAPE_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g
+const ESC = String.fromCharCode(0x1b)
+const BEL = String.fromCharCode(0x07)
+const ANSI_ESCAPE_RE = new RegExp(`${ESC}(?:\\[[0-?]*[ -/]*[@-~]|\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)|[@-Z\\\\-_])`, 'g')
 // GNU `grep --color=always` emits `\x1b[K` immediately after every SGR escape
 // (`\x1b[01;31m\x1b[K` / `\x1b[m\x1b[K`) to avoid background-color bleed across
 // line wraps. Ignore SGR-coupled `\x1b[K` and require line-erase / cursor-column
 // overwrite controls (`\x1b[K`, `\x1b[2K`, `\x1b[J`, `\x1b[G`) to be adjacent to
 // a `\r` frame boundary so colored non-progress bare-CR records stay intact.
-const SGR_COUPLED_EL_RE = /\x1b\[[0-9;]*m\x1b\[K/g
-const ANSI_PROGRESS_CTRL_RE = /\r[ \t]*\x1b\[\d*[KJG]|\x1b\[\d*[KJG][ \t]*\r/
+const SGR_COUPLED_EL_RE = new RegExp(`${ESC}\\[[0-9;]*m${ESC}\\[K`, 'g')
+const ANSI_PROGRESS_CTRL_RE = new RegExp(`\\r[ \\t]*${ESC}\\[\\d*[KJG]|${ESC}\\[\\d*[KJG][ \\t]*\\r`)
 // Only treat bare `\r` sequences as terminal progress bars when frames share a
 // coherent progress template (cycling single-glyph Braille spinners, animated
 // bracketed progress bars, monotonic percentages, or whole-line tqdm counters).

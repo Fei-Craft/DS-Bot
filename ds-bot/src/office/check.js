@@ -265,11 +265,11 @@ export function fixPackage(pkg) {
   // below 0x80000000, deterministically.
   const paraIds = new Set()
   for (const name of pkg.parts.keys()) {
-    if (!/^word\//.test(name) || !name.endsWith('.xml')) continue
+    if (!name.startsWith('word/') || !name.endsWith('.xml')) continue
     try { for (const p of elementsOf(parseXml(pkg.get(name)).documentElement, 'w:p')) paraIds.add(p.getAttribute('w14:paraId')) } catch { /* malformed stays */ }
   }
   for (const name of pkg.parts.keys()) {
-    if (!/^word\//.test(name) || !name.endsWith('.xml')) continue
+    if (!name.startsWith('word/') || !name.endsWith('.xml')) continue
     let doc
     try { doc = parseXml(pkg.get(name)) } catch { continue }
     const seen = new Set(); let dirty = false
@@ -301,7 +301,7 @@ export function fixPackage(pkg) {
     }
   }
   // Content types: drop Overrides for absent parts, add Overrides for known types.
-  for (const part of [...pkg.overrides.keys()]) {
+  for (const part of Array.from(pkg.overrides.keys())) {
     if (!pkg.parts.has(part)) { pkg.overrides.delete(part); fixed.push(`-${part}`) }
   }
   for (const name of pkg.parts.keys()) {
@@ -311,7 +311,7 @@ export function fixPackage(pkg) {
   }
   // Dangling internal relationships to absent parts.
   for (const [owner, map] of pkg.rels) {
-    for (const [id, rel] of [...map]) {
+    for (const [id, rel] of Array.from(map)) {
       if (rel.mode !== 'External' && !pkg.parts.has(pkg.targetOf(owner, rel.target))) { map.delete(id); fixed.push(`${owner || '/'}#${id}`) }
     }
   }

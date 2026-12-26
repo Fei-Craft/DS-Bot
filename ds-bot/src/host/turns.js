@@ -902,7 +902,7 @@ export function install(rt) {
       const existing = db.getWork?.(workId)
       if (!existing || existing.kind === 'foreground' || ['done', 'failed', 'stopped'].includes(existing.status)) return
       db.updateWorkMeta(workId, (meta) => {
-        const next = { ...(meta ?? {}) }
+        const next = { ...meta }
         if (items.length > 0) next.dispatchedSessions = items
         else delete next.dispatchedSessions
         return next
@@ -940,7 +940,7 @@ export function install(rt) {
     if (childIds.size === 0 && messageIds.size === 0) return false
     let removed = false
     for (const list of [parentAgent.inbox.nextStep ?? [], parentAgent.inbox.nextTurn ?? []]) {
-      for (const msg of [...list]) {
+      for (const msg of Array.from(list)) {
         const senderSid = extractReceiptSenderId(msg?.source)
         const matchSender = senderSid !== undefined && childIds.has(senderSid)
         const matchMsgId = typeof msg?.id === 'string' && messageIds.has(msg.id)
@@ -970,7 +970,7 @@ export function install(rt) {
       if (childAgent.inbox !== undefined && typeof childAgent.inbox.remove === 'function') {
         let clearedInbox = false
         for (const list of [childAgent.inbox.nextStep ?? [], childAgent.inbox.nextTurn ?? []]) {
-          for (const msg of [...list]) {
+          for (const msg of Array.from(list)) {
             if (typeof msg?.id === 'string' && childAgent.inbox.remove(msg.id) !== false) {
               clearedInbox = true
             }
@@ -1312,7 +1312,7 @@ export function install(rt) {
         }
         if (!db.readonly && surviving.length !== list.length && typeof db.updateWorkMeta === 'function') {
           db.updateWorkMeta(work.workId, (meta) => {
-            const next = { ...(meta ?? {}) }
+            const next = { ...meta }
             if (surviving.length > 0) next.dispatchedSessions = surviving
             else delete next.dispatchedSessions
             return next
@@ -1996,7 +1996,7 @@ export function install(rt) {
           queue.push(childId)
         }
       }
-      for (const [childId, recordedParent] of [...subagentJobParents.entries()]) {
+      for (const [childId, recordedParent] of Array.from(subagentJobParents.entries())) {
         if ((rt.runningJobs?.(childId)?.length ?? 0) === 0) {
           subagentJobParents.delete(childId)
           continue
@@ -5491,9 +5491,13 @@ export function install(rt) {
             if (callerKey !== undefined) notifiedFailureCallers.add(callerKey)
             tellSender(id, source, failureText, undefined, { failure })
           } else if (reply !== '' || reason?.kind === 'aborted') {
-            tellSender(id, source, reply !== '' ? reply : `${name} was stopped before it could answer your message.`, undefined, {
-              ...(reason?.kind === 'aborted' ? { aborted: true } : { worked: workToolCount > 0 }),
-            })
+            tellSender(
+              id,
+              source,
+              reply !== '' ? reply : `${name} was stopped before it could answer your message.`,
+              undefined,
+              reason?.kind === 'aborted' ? { aborted: true } : { worked: workToolCount > 0 },
+            )
           }
         }
         const finish = (source, reply) => {

@@ -654,7 +654,7 @@ export function install(rt) {
         : rt.sessionTokens?.(session)
       if (!Number.isFinite(tokens)) return false
       const lines = await rt.contextRuntime.linesForSession(session, {
-        ...(routeOpt ?? {}),
+        ...routeOpt,
         checkRatio: config.checkRatio,
         checkTokens: config.checkTokens,
       })

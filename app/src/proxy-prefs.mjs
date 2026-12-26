@@ -11,8 +11,8 @@ const ALLOWED_PROTOCOLS = new Set(['http:', 'https:', 'socks:', 'socks4:', 'sock
 const DEFAULT_PORTS = { 'http:': 80, 'https:': 443, 'socks:': 1080, 'socks4:': 1080, 'socks4a:': 1080, 'socks5:': 1080, 'socks5h:': 1080 }
 const MAX_URL_LENGTH = 2048
 const MAX_BYPASS_LENGTH = 4096
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u
-const WHITESPACE_OR_CONTROL = /[\s\u0000-\u001f\u007f]/u
+const CONTROL_CHARS = new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}\x7f]`, 'u')
+const WHITESPACE_OR_CONTROL = new RegExp(`[\\s${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}\x7f]`, 'u')
 
 export function stripBrackets(host) {
   const value = String(host ?? '').trim().toLowerCase().replace(/\.$/u, '')

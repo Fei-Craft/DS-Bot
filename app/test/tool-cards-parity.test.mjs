@@ -64,7 +64,7 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 15))
 function createHarness() {
   let active = null
   const winListeners = new Map()
-  const createElement = (type, props, ...children) => ({ type, props: { ...(props ?? {}), children: children.flat(Infinity) } })
+  const createElement = (type, props, ...children) => ({ type, props: { ...props, children: children.flat(Infinity) } })
   class MiniComponent {
     constructor(props) { this.props = props; this.state = {} }
     setState(next) { this.state = { ...this.state, ...(typeof next === 'function' ? next(this.state, this.props) : next) } }
@@ -85,7 +85,6 @@ function createHarness() {
       if (!(i in active.s)) active.s[i] = { current: init }
       return active.s[i]
     },
-    useId: () => 'id-1',
     useMemo(fn, deps) {
       const i = active.i++
       const prev = active.s[i]
@@ -181,7 +180,7 @@ function createHarness() {
         }
         return renderNode(out, `${key}:r`)
       }
-      return { ...node, props: { ...(node.props ?? {}), children: renderNode(node.props?.children ?? [], `${path}:c`) } }
+      return { ...node, props: { ...node.props, children: renderNode(node.props?.children ?? [], `${path}:c`) } }
     }
     return {
       render(nextProps = props) {

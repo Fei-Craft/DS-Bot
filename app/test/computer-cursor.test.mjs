@@ -19,7 +19,7 @@ function fakeWindow() {
   win.showInactive = () => { win.shown = true }
   win.isVisible = () => win.shown
   win.setAlwaysOnTop = (on, level) => { win.alwaysOnTopLevel = level }
-  win.setIgnoreMouseEvents = (on, opts) => { win.ignored = on }
+  win.setIgnoreMouseEvents = (on) => { win.ignored = on }
   win.setContentProtection = (on) => { win.protected = on }
   win.setVisibleOnAllWorkspaces = (on, options) => { win.workspaces = { on, ...options } }
   win.close = () => { win.closed = true; win.emit('closed') }
@@ -35,7 +35,7 @@ function fakeElectron() {
 function fakeSpawn(answers = ['y']) {
   return () => {
     const child = new EventEmitter()
-    child.stdin = { write: (line) => { const a = answers.length > 1 ? answers.shift() : answers[0]; queueMicrotask(() => child.stdout.emit('data', a + '\n')) } }
+    child.stdin = { write: () => { const a = answers.length > 1 ? answers.shift() : answers[0]; queueMicrotask(() => child.stdout.emit('data', a + '\n')) } }
     child.stdout = new EventEmitter()
     child.kill = () => { child.killed = true; child.emit('exit') }
     return child

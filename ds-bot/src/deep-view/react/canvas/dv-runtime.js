@@ -86,6 +86,7 @@ function createDvRuntimeCode(nonce, options) {
   ].join("");
 }
 function createDvRuntimeScript(nonce, options) {
+  // oxlint-disable-next-line no-useless-escape -- keep </script> escaped for inline HTML safety
   return `<script>${createDvRuntimeCode(nonce, options)}<\/script>`;
 }
 export {

@@ -1292,7 +1292,7 @@ export function install(rt) {
     if (!hasPending) return base
     return (async () => {
       await base
-      for (const entry of [...loadHooks]) {
+      for (const entry of Array.from(loadHooks)) {
         if (!loadHooks.has(entry) || entry.done) continue
         await runLoadHook(entry)
       }
@@ -1421,7 +1421,7 @@ export function install(rt) {
     await refreshCore()
     const isWritable = readOnlyState() === undefined
     const tookOver = !wasWritable && isWritable
-    for (const hook of [...refreshHooks]) {
+    for (const hook of Array.from(refreshHooks)) {
       await hook({ wasWritable, writable: isWritable, tookOver })
     }
   }

@@ -277,7 +277,7 @@ test('React DeepViewFence, DeepViewHtmlFence, and new WidgetView nodes render cl
     external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
   })
   const Fragment = Symbol('Fragment')
-  const h = (type, props, ...children) => ({ type, props: { ...(props ?? {}), children } })
+  const h = (type, props, ...children) => ({ type, props: { ...props, children } })
   const react = {
     createElement: h,
     Fragment,
@@ -322,7 +322,7 @@ test('React DeepViewFence, DeepViewHtmlFence, and new WidgetView nodes render cl
     if (node === null || node === undefined || typeof node !== 'object') return node
     if (Array.isArray(node)) return node.map(expand)
     if (typeof node.type === 'function') return expand(node.type(node.props ?? {}))
-    return { ...node, props: { ...(node.props ?? {}), children: expand(node.props?.children) } }
+    return { ...node, props: { ...node.props, children: expand(node.props?.children) } }
   }
   const findAll = (node, pred, out = []) => {
     if (node === null || node === undefined || typeof node !== 'object') return out
@@ -403,7 +403,7 @@ test('HtmlFrame enforces strict frame nonce and clamps reported height to 1600px
   let lastHeight = null
   const contentWindow = {}
   let effectFn = null
-  const h = (type, props, ...children) => ({ type, props: { ...(props ?? {}), children } })
+  const h = (type, props, ...children) => ({ type, props: { ...props, children } })
   const react = {
     createElement: h,
     createContext: (initial) => ({ value: initial }),
@@ -689,7 +689,7 @@ test('an updated HTML page gets a new frame, at the height the last one had', as
   // Only HtmlFrame itself runs here, so one kept ref stands for the mounted component.
   let kept
   const react = {
-    createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children } }),
+    createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
     createContext: initial => ({ value: initial }),
     useContext: ctx => ctx.value,
     useRef: (current) => { kept ??= { current }; return kept },

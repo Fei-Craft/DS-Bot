@@ -637,7 +637,7 @@ export function install(rt) {
     }
   }
   const secretsChanged = () => {
-    for (const listener of [...secretsChangedListeners]) {
+    for (const listener of Array.from(secretsChangedListeners)) {
       try {
         listener()
       } catch (error) {

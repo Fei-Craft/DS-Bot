@@ -1,9 +1,7 @@
 // The first run asks where the app keeps its data, on the start page. A quit while it asks
 // ends the app even when the page never answers it (#401).
-import assert from 'node:assert/strict'
-import { join } from 'node:path'
 import { after, before, test } from 'node:test'
-import { app, paths, state } from './helpers/fake-electron.mjs'
+import { app, state } from './helpers/fake-electron.mjs'
 import { startApp, waitFor } from './helpers/app-harness.mjs'
 import { installHooks } from './helpers/register.mjs'
 

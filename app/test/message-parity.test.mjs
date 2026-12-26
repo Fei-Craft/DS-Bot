@@ -14,8 +14,7 @@ import { installMiniDom } from './mini-dom.mjs'
 const entryCode = `
   export {
     MarkdownText,
-    markdownUrlTransform,
-    projectUserText,
+      projectUserText,
     FileTypeIcon,
     JsonBlock,
   } from './ui/src/primitives.js'
@@ -93,7 +92,7 @@ window.removeEventListener = (type, fn) => {
   windowListeners.get(type)?.delete(fn)
 }
 window.dispatchEvent = (ev) => {
-  for (const fn of [...(windowListeners.get(ev.type) ?? [])]) fn(ev)
+  for (const fn of Array.from((windowListeners.get(ev.type) ?? []))) fn(ev)
   return !ev.defaultPrevented
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -140,7 +139,6 @@ runInNewContext(outputFiles[0].text, sandbox)
 
 const {
   MarkdownText,
-  markdownUrlTransform,
   projectUserText,
   FileTypeIcon,
   JsonBlock,

@@ -202,7 +202,7 @@ const KNOWN_HTTP_HEADER_NAMES = new Set([
 const ALREADY_REDACTED_VALUE_RE = /^(?:\[hidden\]|(?:Bearer|Basic)(?:[ \t\u00A0]|%20|\+)+\[hidden\])$/i
 // Exclude `[` from dynamic `secret:`/`redacted:` labels so nested unclosed brackets
 // (e.g. `[secret:[secret:...`) scan disjoint spans in strictly O(n) linear time.
-const ATOMIC_PLACEHOLDER_RE = /\[(?:private Bot|private group|bot workspace|group workspace|extra folder|private archive|dsh-home|bot-home|dsh-profile|workspace|plugin|cwd|path|hidden|custom-relay|secret:[^\s\[\]"'=\r\n]+|redacted:[^\s\[\]"'=\r\n]+)\]/g
+const ATOMIC_PLACEHOLDER_RE = /\[(?:private Bot|private group|bot workspace|group workspace|extra folder|private archive|dsh-home|bot-home|dsh-profile|workspace|plugin|cwd|path|hidden|custom-relay|secret:[^\s[\]"'=\r\n]+|redacted:[^\s[\]"'=\r\n]+)\]/g
 
 function startsWithNextHeader(slice: string): boolean {
   const match = HEADER_NAME_START_RE.exec(slice)

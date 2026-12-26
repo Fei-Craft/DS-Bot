@@ -297,14 +297,14 @@ export function createCloudAuthClient(deps: {
   }
 
   const notifyUi = () => {
-    for (const listener of [...uiListeners]) listener()
+    for (const listener of Array.from(uiListeners)) listener()
   }
 
   // Only fire session listeners when the persisted account session actually changes
   // (sign-in committed, sign-out, or 401 expiry). useTeamLink tears down live sockets
   // on onCloudAuthChange, so pending/error UI updates must stay on notifyUi().
   const notifySession = () => {
-    for (const listener of [...sessionListeners]) listener()
+    for (const listener of Array.from(sessionListeners)) listener()
     notifyUi()
   }
 

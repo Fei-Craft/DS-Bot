@@ -5781,7 +5781,7 @@ test('R14-P1-1: push watch fan-out enforces mail offFor and external target/user
 
   // Enable mail offFor for b2
   h.rt.state.connectors = h.rt.state.connectors || {}
-  h.rt.state.connectors.mail = { ...(h.rt.state.connectors.mail || {}), offFor: ['b2'] }
+  h.rt.state.connectors.mail = { ...h.rt.state.connectors.mail, offFor: ['b2'] }
 
   const userMailWatch = await h.rt.events.saveWatch({
     name: 'User mail watch',

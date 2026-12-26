@@ -2,7 +2,7 @@
 // Loads summaries and line-by-line hunks via `workspace-changes` (ctx.workspaceChanges),
 // supporting Unified / Split view, syntax highlighting, line wrap, explicit status banners,
 // and direct file jump via `initialFileIndex` / `initialPath`.
-import { createElement as h, Fragment, useEffect, useMemo, useState } from 'react'
+import { createElement as h, useEffect, useMemo, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
 import { DiffIcon, FileIcon } from '../../../ds-bot/src/client/icons.js'

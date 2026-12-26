@@ -285,7 +285,7 @@ export function planRows(items, catalog) {
 }
 
 const plain = text => String(text ?? '').toLowerCase().trim()
-const LATIN = /^[\x00-\x7f]+$/
+const LATIN = /^[^\u0080-\uffff]+$/
 // "Turn off animations": what to do is the model's to read; the rest says where.
 const ASK = /^(?:please\s+)?(?:turn\s+(?:on|off)|switch\s+(?:on|off|to)|enable|disable|set|change|make|use|show|hide|open|add)\s+(?:(?:the|my)\s+)?/i
 const FIGURE = /\s*\d[\d.]*\s*(?:%|px|像素|号|倍)?$/

@@ -129,7 +129,7 @@ export class Package {
    * differs from the load baseline, so malformed or empty-but-valid .rels keep
    * their bytes instead of being dropped. */
   flush() {
-    for (const name of [...this.parts.keys()]) {
+    for (const name of Array.from(this.parts.keys())) {
       if (!name.endsWith('.rels')) continue
       const owner = this.#relsOwner(name)
       if (owner !== '' && !this.parts.has(owner)) this.parts.delete(name)

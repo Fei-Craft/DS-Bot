@@ -32,7 +32,7 @@ function pruneEntry(chatKey: string): void {
 function notify(chatKey: string, snapshot: DraftSnapshot, expectedText?: string): void {
   const set = listeners.get(chatKey)
   if (set === undefined) return
-  for (const listener of [...set]) listener(snapshot, expectedText)
+  for (const listener of Array.from(set)) listener(snapshot, expectedText)
 }
 
 export function draftTextOf(chatKey: string): string {

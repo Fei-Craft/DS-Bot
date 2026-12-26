@@ -42,7 +42,7 @@ const parseNumericCell = (value) => {
   return Number.isFinite(parsed) ? parsed : null
 }
 const sameDefault = (left, right) => JSON.stringify(left) === JSON.stringify(right)
-const RICH_MARKDOWN_CELL = /[*`\[_~]/
+const RICH_MARKDOWN_CELL = /[*`[_~]/
 function hasType(node, types) {
   return types.has(node.type) || (Array.isArray(node.children) && node.children.some(child => hasType(child, types)))
 }

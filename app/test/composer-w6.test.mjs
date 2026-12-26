@@ -353,7 +353,7 @@ test('W6 PR C: mid-upload send failure restores retryable attachment (never stuc
       rejectUploads.push(reject)
     }),
     stageFile: async () => ({ id: 'f-1' }),
-    sessionFiles: async (sid, query) => {
+    sessionFiles: async (sid) => {
       if (sid === 'b1') {
         return new Promise((resolve) => {
           resolveSlowFiles = () => resolve({ files: [{ path: 'secret-b1.js', kind: 'file' }] })

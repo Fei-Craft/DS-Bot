@@ -42,7 +42,7 @@ const quotaListeners = new Set()
 const minSeqFor = route => Math.max(globalMinSeq, routeMinSeq.get(route) ?? 0)
 
 const notifyQuotaListeners = () => {
-  for (const listener of [...quotaListeners]) listener()
+  for (const listener of Array.from(quotaListeners)) listener()
 }
 
 // Reasons a quota meter stays silent: signed out, API-key billed, or pointed at a

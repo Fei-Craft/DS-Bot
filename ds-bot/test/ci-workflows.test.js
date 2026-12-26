@@ -201,7 +201,7 @@ function runResultCheck({ results = {}, outputs = {} } = {}) {
     const match = /^\$\{\{\s*needs\.([\w-]+)\.(result|outputs\.[\w-]+)\s*\}\}$/u.exec(expr)
     assert.ok(match, `unexpected result env expression for ${key}: ${expr}`)
     if (match[2] === 'result') {
-      env[key] = results[match[1]] ?? (match[1] === 'changes' || match[1] === 'scan' ? 'success' : 'skipped')
+      env[key] = results[match[1]] ?? (match[1] === 'changes' || match[1] === 'lint' || match[1] === 'scan' ? 'success' : 'skipped')
     } else {
       env[key] = String(outputs[match[2].slice('outputs.'.length)] ?? 'false')
     }
@@ -437,8 +437,21 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(linuxSteps.some((s) => String(s.run || '').trim() === 'npm run build'), false)
     assert.equal(linuxSteps.some((s) => String(s.run || '').trim() === 'npm run dist'), true)
 
-    // scan must depend on changes so schedule/dispatch runs pin every job to one immutable SHA.
+    // scan and lint must depend on changes so schedule/dispatch runs pin every job to one immutable SHA.
     assert.equal(testWf.jobs.scan.needs, 'changes')
+    assert.ok(testWf.jobs.lint, 'test.yml must define a dedicated repository-wide lint job')
+    assert.equal(testWf.jobs.lint.needs, 'changes')
+    assert.equal(testWf.jobs.lint.if, undefined, 'lint job must run on all PRs and pushes without path-filter skipping')
+    const lintRestoreHarness = testWf.jobs.lint.steps.find((s) => s.name === 'Restore DSH test harness')
+    assert.equal(lintRestoreHarness?.with?.path, 'ds-bot/dev/harness/node_modules')
+    const lintSaveHarness = testWf.jobs.lint.steps.find((s) => s.name === 'Save DSH test harness')
+    assert.match(String(lintSaveHarness?.if || ''), /needs\.changes\.outputs\.ds_bot != 'true'/)
+    assert.match(String(lintSaveHarness?.if || ''), /needs\.changes\.outputs\.ds_bot_browser != 'true'/)
+    const lintRun = testWf.jobs.lint.steps.map((s) => s.run || '').join('\n')
+    assert.match(lintRun, /node scripts\/lint\.mjs/u)
+    const resultStep = testWf.jobs.result.steps.find((s) => s.name === 'Verify required checks')
+    assert.equal(resultStep?.env?.LINT_RESULT, '${{ needs.lint.result }}')
+    assert.match(String(resultStep?.run || ''), /check "lint" "true" "\$LINT_RESULT"/u)
     for (const [name, wf] of [['test.yml', testWf], ['package.yml', pkgWf]]) {
       const changesCheckout = wf.jobs.changes.steps.find((s) => String(s.uses || '').startsWith('actions/checkout@'))
       assert.match(
@@ -1923,7 +1936,7 @@ describe('draft pull request light mode and manual draft full runs', () => {
     assert.doesNotMatch(String(wf.jobs.result.name), /github\.event_name == 'workflow_call'/)
 
     const heavyJobs = Object.keys(wf.jobs)
-      .filter((jobId) => !['changes', 'scan', 'result', 'publish-docker', 'warm-windows-harness'].includes(jobId))
+      .filter((jobId) => !['changes', 'lint', 'scan', 'result', 'publish-docker', 'warm-windows-harness'].includes(jobId))
       .sort()
     assert.equal(heavyJobs.length, 12)
     for (const jobId of heavyJobs) {
@@ -1942,6 +1955,7 @@ describe('draft pull request light mode and manual draft full runs', () => {
     const resultRun = String(wf.jobs.result.steps[0].run)
     assert.match(resultRun, /DRAFT_LIGHT.*draft light/isu)
     assert.ok(resultRun.indexOf('check "changes" "true" "$CHANGES_RESULT"') < resultRun.indexOf('if [ "$DRAFT_LIGHT" = "true" ]'))
+    assert.ok(resultRun.indexOf('check "lint" "true" "$LINT_RESULT"') < resultRun.indexOf('if [ "$DRAFT_LIGHT" = "true" ]'))
     assert.ok(resultRun.indexOf('check "scan" "true" "$SCAN_RESULT"') < resultRun.indexOf('if [ "$DRAFT_LIGHT" = "true" ]'))
 
     const installChromium = wf.jobs['test-browser'].steps.find((s) => s.name === 'Install Chromium for the browser tests')

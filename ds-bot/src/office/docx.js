@@ -18,7 +18,7 @@ function blockText(el, changes = false) {
     const tag = node.tagName
     if (tag in RUN_MARKS) { if (node.parentNode?.tagName === 'w:r') out += RUN_MARKS[tag]; return }
     if (!changes) {
-      for (const child of [...node.childNodes]) {
+      for (const child of Array.from(node.childNodes)) {
         if (tag === 'w:del' || tag === 'w:moveFrom') continue
         walk(child, inside)
       }
@@ -36,7 +36,7 @@ function blockText(el, changes = false) {
     else if (tag === 'w:moveToRangeStart') { out += `{>move ${node.getAttribute('w:name') ?? ''}>`; return }
     else if (tag === 'w:moveFromRangeEnd' || tag === 'w:moveToRangeEnd') { out += '{end}'; return }
     out += pre
-    for (const child of [...node.childNodes]) walk(child, mark)
+    for (const child of Array.from(node.childNodes)) walk(child, mark)
     out += post
   }
   walk(el, { del: false })
@@ -422,7 +422,7 @@ function setCellText(doc, tc, text) {
 function setFieldResult(doc, fld, value) {
   // One run with the value, carrying the first run's rPr.
   const rPr = elementsOf(fld, 'w:r')[0] && childrenOf(elementsOf(fld, 'w:r')[0], 'w:rPr')[0]
-  for (const child of [...fld.childNodes]) fld.removeChild(child)
+  for (const child of Array.from(fld.childNodes)) fld.removeChild(child)
   const r = doc.createElement('w:r')
   if (rPr) r.appendChild(rPr.cloneNode(true))
   const t = doc.createElement('w:t'); t.setAttribute('xml:space', 'preserve')
@@ -559,7 +559,7 @@ export function resolveChanges(doc, accept) {
     if (!next || next.tagName !== 'w:p') return false
     const nextPPr = childrenOf(next, 'w:pPr')[0]
     const anchor = nextPPr ? nextPPr.nextSibling : next.firstChild
-    for (const node of [...p.childNodes]) {
+    for (const node of Array.from(p.childNodes)) {
       if (node === pPr) continue
       next.insertBefore(node, anchor)
     }
@@ -621,7 +621,7 @@ export function resolveChanges(doc, accept) {
         const keep = new Set()
         if (parent.tagName === 'w:pPr') { keep.add('w:rPr'); keep.add('w:sectPr') }
         if (parent.tagName === 'w:sectPr') { keep.add('w:headerReference'); keep.add('w:footerReference') }
-        for (const c of [...parent.childNodes]) if (!keep.has(c.tagName) && c !== el) parent.removeChild(c)
+        for (const c of Array.from(parent.childNodes)) if (!keep.has(c.tagName) && c !== el) parent.removeChild(c)
         if (stored) {
           // pPr keeps its mark rPr/sectPr at the end; a sectPr's header/footer
           // references come first, so restored children go after them (the
@@ -630,7 +630,7 @@ export function resolveChanges(doc, accept) {
           const anchor = parent.tagName === 'w:sectPr'
             ? (kept.length > 0 ? kept.at(-1).nextSibling : parent.firstChild === el ? null : parent.firstChild)
             : (kept[0] ?? el)
-          for (const s of [...stored.childNodes]) parent.insertBefore(s, anchor)
+          for (const s of Array.from(stored.childNodes)) parent.insertBefore(s, anchor)
         }
         parent.removeChild(el)
         dirty = true

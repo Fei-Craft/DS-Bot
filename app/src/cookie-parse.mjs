@@ -21,8 +21,8 @@ import { isIP } from 'node:net';
 
 export const FORMATS = ['netscape', 'cookie-editor', 'playwright', 'curl', 'header-string'];
 
-const CTL_ANY = /[\x00-\x1f\x7f]/;
-const CTL_EXCEPT_TAB = /[\x00-\x08\x0a-\x1f\x7f]/;
+const CTL_ANY = new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}\x7f]`);
+const CTL_EXCEPT_TAB = new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(8)}${String.fromCharCode(10)}-${String.fromCharCode(0x1f)}\x7f]`);
 const MAX_NAME_VALUE_BYTES = 4096; // Chrome limit for name + value
 const MAX_ATTR_BYTES = 1024;       // Chrome limit for an attribute value (path, domain)
 const DAY = 86400;

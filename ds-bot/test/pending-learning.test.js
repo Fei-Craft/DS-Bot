@@ -18,7 +18,7 @@ function createHarness() {
   }
   const removeListener = (type, fn) => listeners.get(type)?.delete(fn)
   const dispatch = (type, event) => {
-    for (const fn of [...(listeners.get(type) ?? [])]) fn(event)
+    for (const fn of Array.from((listeners.get(type) ?? []))) fn(event)
   }
   const timers = new Map()
   let nextTimer = 1
@@ -139,7 +139,7 @@ function createHarness() {
   function render(element) {
     const seen = new Set()
     const tree = mount(element, 'root', seen)
-    for (const [key, inst] of [...instances.entries()]) {
+    for (const [key, inst] of Array.from(instances.entries())) {
       if (seen.has(key)) continue
       for (const slot of inst.hooks) {
         if (slot && typeof slot.cleanup === 'function') slot.cleanup()

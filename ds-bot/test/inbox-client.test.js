@@ -494,7 +494,7 @@ test('Inbox suppresses bare option letter shortcuts across mixed question/view c
 
   // While Inbox is open with mixed question + view + covered chat card, pressing bare 'a' answers none and does not preventDefault.
   const letterA = { key: 'a', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, target: null, defaultPrevented: false, preventDefault() { this.defaultPrevented = true } }
-  for (const fn of [...keyListeners]) fn(letterA)
+  for (const fn of Array.from(keyListeners)) fn(letterA)
   assert.equal(letterA.defaultPrevented, false)
   assert.deepEqual(answered, [])
 
@@ -511,7 +511,7 @@ test('Inbox suppresses bare option letter shortcuts across mixed question/view c
   // Unmounting Inbox releases the guard so the lone revealed chat question answers 'a' again.
   draw(false)
   const aloneA = { key: 'a', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, target: null, defaultPrevented: false, preventDefault() { this.defaultPrevented = true } }
-  for (const fn of [...keyListeners]) fn(aloneA)
+  for (const fn of Array.from(keyListeners)) fn(aloneA)
   await sleep(0)
   assert.equal(aloneA.defaultPrevented, true)
   assert.equal(answered.length, 1)
@@ -582,7 +582,7 @@ test('Escape closes the inbox on the first press, and filtering holds steady dur
 
   // A single Escape closes the inbox immediately.
   const esc = { key: 'Escape', isComposing: false, keyCode: 27, defaultPrevented: false, preventDefault() { this.defaultPrevented = true }, stopPropagation() {} }
-  for (const fn of [...keyListeners]) fn(esc)
+  for (const fn of Array.from(keyListeners)) fn(esc)
   assert.equal(closed, 1, 'single Escape closes inbox')
 })
 
@@ -594,7 +594,7 @@ test('watchBotCompletions marks replies on a covered active chat unread until it
     return {
       getSnapshot: () => value,
       subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) },
-      set: next => { value = typeof next === 'function' ? next(value) : next; for (const fn of [...listeners]) fn() },
+      set: next => { value = typeof next === 'function' ? next(value) : next; for (const fn of Array.from(listeners)) fn() },
     }
   }
   const roster = makeStore({

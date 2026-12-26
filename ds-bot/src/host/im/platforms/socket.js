@@ -187,7 +187,7 @@ const parseIpv6BigInt = (ip) => {
     if (right === undefined) return undefined
     const missing = 8 - left.length - right.length
     if (missing < 1) return undefined
-    groups = [...left, ...new Array(missing).fill(0), ...right]
+    groups = [...left, ...Array.from({ length: missing }, () => 0), ...right]
   } else {
     if (left.length !== 8) return undefined
     groups = left

@@ -1163,7 +1163,8 @@ export function install(rt) {
         if (Array.isArray(livePlugins) && livePlugins.length > 0) {
           standalonePluginPkgs = new Set()
           for (const r of livePlugins) {
-            const rEntryId = typeof (r?.entryId ?? r?.id) === 'string' ? (r?.entryId ?? r?.id).trim() : ''
+            const rawEntryId = r?.entryId ?? r?.id
+            const rEntryId = typeof rawEntryId === 'string' ? rawEntryId.trim() : ''
             if (!rEntryId) continue
             const owner = resolveOwnerBundleFromPluginRow(rEntryId, r).pkgName
             if (owner) standalonePluginPkgs.add(owner)
@@ -2218,8 +2219,14 @@ export function install(rt) {
     return null
   }
 
+  function readTarCString(header, start, end, encoding) {
+    const raw = header.subarray(start, end)
+    const nul = raw.indexOf(0)
+    return (nul >= 0 ? raw.subarray(0, nul) : raw).toString(encoding)
+  }
+
   function validTarHeaderChecksum(header) {
-    const rawCheck = header.subarray(148, 156).toString('ascii').replace(/\0.*$/, '').trim()
+    const rawCheck = readTarCString(header, 148, 156, 'ascii').trim()
     if (!/^[0-7]+$/.test(rawCheck)) return false
     const expected = Number.parseInt(rawCheck, 8)
     let unsignedSum = 0
@@ -2256,9 +2263,9 @@ export function install(rt) {
         ambiguous = true
         break
       }
-      const rawName = header.subarray(0, 100).toString('utf8').replace(/\0.*$/, '')
-      const rawPrefix = header.subarray(345, 500).toString('utf8').replace(/\0.*$/, '')
-      const rawSize = header.subarray(124, 136).toString('ascii').replace(/\0.*$/, '').trim()
+      const rawName = readTarCString(header, 0, 100, 'utf8')
+      const rawPrefix = readTarCString(header, 345, 500, 'utf8')
+      const rawSize = readTarCString(header, 124, 136, 'ascii').trim()
       if ((header[124] & 0x80) !== 0 || (rawSize && !/^[0-7]+$/.test(rawSize))) {
         ambiguous = true
         break
@@ -4740,7 +4747,8 @@ function oversizedConsentMessage(hashError) {
         let standaloneCleared = false
         for (const pkg of standaloneMaskedPkgs) {
           const rows = livePlugins.filter((r) => {
-            const rEntryId = typeof (r?.entryId ?? r?.id) === 'string' ? (r?.entryId ?? r?.id).trim() : ''
+            const rawEntryId = r?.entryId ?? r?.id
+            const rEntryId = typeof rawEntryId === 'string' ? rawEntryId.trim() : ''
             return Boolean(rEntryId) && resolveOwnerBundleFromPluginRow(rEntryId, r).pkgName === pkg
           })
           if (rows.length === 0 || !rows.every(r => r?.enabled === true)) continue
@@ -7579,7 +7587,7 @@ function oversizedConsentMessage(hashError) {
     } else if (preDisableRestartRequired) {
       const prev = pendingRestartPackages.get(bundle.name)
       pendingRestartPackages.set(bundle.name, {
-        ...(prev ?? {}),
+        ...prev,
         action: 'update',
         reason: prev?.reason ?? 'no-hmr',
       })

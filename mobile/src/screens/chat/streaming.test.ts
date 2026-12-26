@@ -361,7 +361,7 @@ test('render-vs-commit hello and stream replacement never orphans a streamingSto
 
   // Further streamed chunks must notify the subscribed handle cleanly.
   feedStreamingStores('stream', { sessionId: 's-race', attemptId: 'a1', text: ' + more' })
-  for (const [id, cb] of [...rafQueue.entries()]) {
+  for (const [id, cb] of Array.from(rafQueue.entries())) {
     rafQueue.delete(id)
     cb(16)
   }

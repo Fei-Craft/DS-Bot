@@ -6564,7 +6564,7 @@ function stripPrettyWhitespace(doc) {
       if (node.data.trim() === "" && !preserved(node.parentNode) && !TEXT_TAGS.has(node.parentNode?.tagName)) drop.push(node);
       return;
     }
-    for (const child2 of [...node.childNodes]) walk(child2);
+    for (const child2 of Array.from(node.childNodes)) walk(child2);
   };
   walk(doc.documentElement);
   for (const node of drop) node.parentNode.removeChild(node);
@@ -6599,7 +6599,7 @@ function textOf(node, { skipDeleted = true } = {}) {
     }
     if (el.nodeType !== 1) return;
     const gone = deleted || skipDeleted && (el.tagName === "w:del" || el.tagName === "w:moveFrom");
-    for (const child2 of [...el.childNodes]) walk(child2, gone);
+    for (const child2 of Array.from(el.childNodes)) walk(child2, gone);
   };
   walk(node, false);
   return out;
@@ -6865,7 +6865,7 @@ var Package = class _Package {
    * differs from the load baseline, so malformed or empty-but-valid .rels keep
    * their bytes instead of being dropped. */
   flush() {
-    for (const name of [...this.parts.keys()]) {
+    for (const name of Array.from(this.parts.keys())) {
       if (!name.endsWith(".rels")) continue;
       const owner = this.#relsOwner(name);
       if (owner !== "" && !this.parts.has(owner)) this.parts.delete(name);
@@ -7222,14 +7222,14 @@ function fixPackage(pkg) {
   }
   const paraIds = /* @__PURE__ */ new Set();
   for (const name of pkg.parts.keys()) {
-    if (!/^word\//.test(name) || !name.endsWith(".xml")) continue;
+    if (!name.startsWith("word/") || !name.endsWith(".xml")) continue;
     try {
       for (const p of elementsOf(parseXml(pkg.get(name)).documentElement, "w:p")) paraIds.add(p.getAttribute("w14:paraId"));
     } catch {
     }
   }
   for (const name of pkg.parts.keys()) {
-    if (!/^word\//.test(name) || !name.endsWith(".xml")) continue;
+    if (!name.startsWith("word/") || !name.endsWith(".xml")) continue;
     let doc;
     try {
       doc = parseXml(pkg.get(name));
@@ -7268,7 +7268,7 @@ function fixPackage(pkg) {
       }
     }
   }
-  for (const part of [...pkg.overrides.keys()]) {
+  for (const part of Array.from(pkg.overrides.keys())) {
     if (!pkg.parts.has(part)) {
       pkg.overrides.delete(part);
       fixed.push(`-${part}`);
@@ -7283,7 +7283,7 @@ function fixPackage(pkg) {
     }
   }
   for (const [owner, map] of pkg.rels) {
-    for (const [id, rel] of [...map]) {
+    for (const [id, rel] of Array.from(map)) {
       if (rel.mode !== "External" && !pkg.parts.has(pkg.targetOf(owner, rel.target))) {
         map.delete(id);
         fixed.push(`${owner || "/"}#${id}`);
@@ -7317,7 +7317,7 @@ function blockText(el, changes = false) {
       return;
     }
     if (!changes) {
-      for (const child2 of [...node.childNodes]) {
+      for (const child2 of Array.from(node.childNodes)) {
         if (tag === "w:del" || tag === "w:moveFrom") continue;
         walk(child2, inside);
       }
@@ -7356,7 +7356,7 @@ function blockText(el, changes = false) {
       return;
     }
     out += pre;
-    for (const child2 of [...node.childNodes]) walk(child2, mark);
+    for (const child2 of Array.from(node.childNodes)) walk(child2, mark);
     out += post;
   };
   walk(el, { del: false });
@@ -7728,7 +7728,7 @@ function setCellText(doc, tc, text) {
 }
 function setFieldResult(doc, fld, value) {
   const rPr = elementsOf(fld, "w:r")[0] && childrenOf(elementsOf(fld, "w:r")[0], "w:rPr")[0];
-  for (const child2 of [...fld.childNodes]) fld.removeChild(child2);
+  for (const child2 of Array.from(fld.childNodes)) fld.removeChild(child2);
   const r = doc.createElement("w:r");
   if (rPr) r.appendChild(rPr.cloneNode(true));
   const t = doc.createElement("w:t");
@@ -7873,7 +7873,7 @@ function resolveChanges(doc, accept) {
     if (!next || next.tagName !== "w:p") return false;
     const nextPPr = childrenOf(next, "w:pPr")[0];
     const anchor = nextPPr ? nextPPr.nextSibling : next.firstChild;
-    for (const node of [...p.childNodes]) {
+    for (const node of Array.from(p.childNodes)) {
       if (node === pPr) continue;
       next.insertBefore(node, anchor);
     }
@@ -7952,11 +7952,11 @@ function resolveChanges(doc, accept) {
           keep.add("w:headerReference");
           keep.add("w:footerReference");
         }
-        for (const c of [...parent.childNodes]) if (!keep.has(c.tagName) && c !== el) parent.removeChild(c);
+        for (const c of Array.from(parent.childNodes)) if (!keep.has(c.tagName) && c !== el) parent.removeChild(c);
         if (stored) {
           const kept = [...parent.childNodes].filter((c) => keep.has(c.tagName));
           const anchor = parent.tagName === "w:sectPr" ? kept.length > 0 ? kept.at(-1).nextSibling : parent.firstChild === el ? null : parent.firstChild : kept[0] ?? el;
-          for (const s of [...stored.childNodes]) parent.insertBefore(s, anchor);
+          for (const s of Array.from(stored.childNodes)) parent.insertBefore(s, anchor);
         }
         parent.removeChild(el);
         dirty = true;
@@ -8266,7 +8266,7 @@ function pptxSlides(pkg, order) {
     el.setAttribute("r:id", entry.rid);
     lst.appendChild(el);
   }
-  for (const [rid, rel] of [...presRels]) {
+  for (const [rid, rel] of Array.from(presRels)) {
     if (rel.type.endsWith("/slide") && !newEntries.some((e) => e.rid === rid)) presRels.delete(rid);
   }
   const kept = new Set(newEntries.map((e) => e.part));
@@ -8307,10 +8307,10 @@ function copyPart(pkg, part, mapped = /* @__PURE__ */ new Map()) {
 var CONTENT_REL = /\/(image|media|video|audio|chart|oleObject|package|diagramData|diagramLayout|diagramColors|diagramQuickStyle|drawing|hyperlink)$/;
 function pptxClean(pkg, { dryRun = false } = {}) {
   const removed = [];
-  for (const [owner, map] of [...pkg.rels]) {
+  for (const [owner, map] of Array.from(pkg.rels)) {
     if (!pkg.parts.has(owner)) continue;
     const xml = pkg.get(owner) ?? Buffer.alloc(0);
-    for (const [id, rel] of [...map]) {
+    for (const [id, rel] of Array.from(map)) {
       if (rel.mode !== "Internal" || !CONTENT_REL.test(rel.type)) continue;
       if (!xml.includes(`"${id}"`) && !xml.includes(`'${id}'`)) map.delete(id);
     }
@@ -8335,7 +8335,7 @@ function pptxClean(pkg, { dryRun = false } = {}) {
       }
     }
   }
-  for (const name of [...pkg.parts.keys()]) {
+  for (const name of Array.from(pkg.parts.keys())) {
     if (name.endsWith(".rels")) continue;
     if (!reachable.has(name)) {
       removed.push(name);
@@ -8343,19 +8343,19 @@ function pptxClean(pkg, { dryRun = false } = {}) {
     }
   }
   if (!dryRun) {
-    for (const [owner, map] of [...pkg.rels]) {
+    for (const [owner, map] of Array.from(pkg.rels)) {
       if (owner !== "" && !pkg.parts.has(owner)) {
         pkg.rels.delete(owner);
         continue;
       }
-      for (const [id, rel] of [...map]) {
+      for (const [id, rel] of Array.from(map)) {
         if (rel.mode !== "External" && !pkg.parts.has(pkg.targetOf(owner, rel.target))) map.delete(id);
       }
     }
-    for (const part of [...pkg.overrides.keys()]) if (!pkg.parts.has(part)) pkg.overrides.delete(part);
+    for (const part of Array.from(pkg.overrides.keys())) if (!pkg.parts.has(part)) pkg.overrides.delete(part);
     const used = /* @__PURE__ */ new Set();
     for (const [owner] of pkg.rels) for (const rel of pkg.relList(owner)) used.add(pkg.targetOf(owner, rel.target));
-    for (const name of [...pkg.parts.keys()]) {
+    for (const name of Array.from(pkg.parts.keys())) {
       if (/^(ppt|word|xl)\/media\//.test(name) && !used.has(name)) {
         removed.push(name);
         pkg.remove(name);
@@ -8420,8 +8420,8 @@ function cellValue(c, shared, fmt, epoch = 25569) {
   if (t === "s" && value !== void 0) value = shared[Number(value)] ?? `#SST${value}`;
   else if (t === "b") value = value === "1";
   else if (t === "str" || t === "inlineStr") value = t === "inlineStr" ? textOf(firstOf(c, "is") ?? c) : value;
-  else if (t === "e") value = value;
-  else if (value !== void 0 && (fmt.get(Number(c.getAttribute("s") ?? 0)) === "date" || dateLike(fmt.get(Number(c.getAttribute("s") ?? 0)), Number(value))) && !Number.isNaN(Number(value))) {
+  else if (t === "e") {
+  } else if (value !== void 0 && (fmt.get(Number(c.getAttribute("s") ?? 0)) === "date" || dateLike(fmt.get(Number(c.getAttribute("s") ?? 0)), Number(value))) && !Number.isNaN(Number(value))) {
     const days = Number(value) - epoch;
     value = new Date(days * 864e5).toISOString().slice(0, value.includes(".") ? 19 : 10);
   }

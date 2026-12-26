@@ -20,7 +20,7 @@ export function isAppHost(url, origin) {
   const host = new URL(origin)
   if (url.port !== host.port) return false
   const name = url.hostname.replace(/\.$/u, '')
-  return name === host.hostname || LOOPBACK.has(name) || name.endsWith('.localhost') || /^127\./u.test(name)
+  return name === host.hostname || LOOPBACK.has(name) || name.endsWith('.localhost') || name.startsWith('127.')
 }
 
 const credentialFree = url => url.username === '' && url.password === ''
