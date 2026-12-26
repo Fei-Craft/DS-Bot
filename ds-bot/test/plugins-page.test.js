@@ -942,6 +942,231 @@ test('PluginsPage shares the unified engine blocklist, uses ownWindow prop, and 
   assert.match(desktopText, /Auto review/, 'desktop keeps host-backed engine bundles')
 })
 
+test('PluginsPage hides empty cards on initial load failure, offers Retry, and recovers on retry', async () => {
+  let attempts = 0
+  let shouldFail = true
+  const run = mountPluginsPage({
+    actions: {
+      pluginsList: (refresh) => {
+        attempts += 1
+        assert.equal(refresh, false)
+        if (shouldFail) return Promise.reject(new Error('Could not load the plugin catalog.'))
+        return Promise.resolve(SAMPLE_VIEW)
+      },
+    },
+  })
+  try {
+    run.draw()
+    await flush()
+    const failedTree = run.draw()
+    const failedText = textOf(failedTree)
+    assert.match(failedText, /Could not load the plugin catalog\./)
+    assert.doesNotMatch(failedText, /No matching plugins/, 'initial failure must not render empty notice')
+    assert.equal(findAll(failedTree, n => n.props?.className === 'bt-plg-empty').length, 0, 'initial failure must not render empty state element')
+    assert.equal(findAll(failedTree, n => n.type === 'section').length, 0, 'initial failure must not render plugin sections')
+    assert.equal(findAll(failedTree, n => n.props?.className === 'bt-x').length, 0, 'initial failure must not render a dismissible error banner')
+    const customBtn = findAll(failedTree, n => n.type === 'button' && textOf(n) === 'Custom')[0]
+    assert.ok(customBtn, 'Custom button remains present in the bar')
+    assert.equal(customBtn.props.disabled, true, 'Custom button must be disabled on initial load failure')
+    const loadErrorCard = findAll(failedTree, n => n.props?.className?.includes('bt-plg-load-error'))[0]
+    assert.ok(loadErrorCard, 'initial failure must render the error card')
+    const retryBtn = findAll(loadErrorCard, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+    assert.ok(retryBtn, 'initial failure must offer a Retry button')
+
+    shouldFail = false
+    retryBtn.props.onClick()
+    await flush()
+    const recoveredTree = run.draw()
+    assert.equal(attempts, 2)
+    assert.match(textOf(recoveredTree), /Browser control/)
+    assert.equal(findAll(recoveredTree, n => n.props?.className?.includes('bt-plg-load-error')).length, 0)
+  } finally {
+    run.unmount()
+  }
+})
+
+test('PluginsPage keeps rendering existing plugins when a subsequent refresh fails', async () => {
+  const run = mountPluginsPage({
+    actions: {
+      pluginsList: () => Promise.resolve(SAMPLE_VIEW),
+      pluginsCatalogRefresh: () => Promise.reject(new Error('Catalog refresh failed')),
+    },
+  })
+  try {
+    run.draw()
+    await flush()
+    const loadedTree = run.draw()
+    const refreshBtn = findAll(loadedTree, n => n.type === 'button' && n.props?.className?.includes('bt-plg-refresh'))[0]
+    assert.ok(refreshBtn)
+    refreshBtn.props.onClick()
+    await flush()
+    const afterRefreshFail = run.draw()
+    const text = textOf(afterRefreshFail)
+    assert.match(text, /Catalog refresh failed/)
+    assert.match(text, /Browser control/, 'existing plugin list must remain visible under the error banner')
+    assert.equal(findAll(afterRefreshFail, n => n.props?.className?.includes('bt-plg-load-error')).length, 0)
+  } finally {
+    run.unmount()
+  }
+})
+
+test('PluginsPage renders DelayedLoading skeleton instead of plain Loading… text while initial catalog loads', async () => {
+  const run = mountPluginsPage({
+    actions: {
+      pluginsList: () => new Promise(() => {}),
+    },
+  })
+  try {
+    const immediate = run.draw()
+    assert.equal(findAll(immediate, n => n.props?.className === 'bt-plg-skeleton').length, 0, 'skeleton must stay hidden before 150ms')
+    assert.doesNotMatch(textOf(immediate), /Loading…/)
+    assert.doesNotMatch(textOf(immediate), /No matching plugins/)
+    assert.equal(findAll(immediate, n => n.props?.className === 'bt-plg-empty').length, 0)
+    assert.equal(findAll(immediate, n => n.type === 'section').length, 0)
+
+    await new Promise(r => setTimeout(r, 180))
+    const delayed = run.draw()
+    const skeleton = findAll(delayed, n => n.props?.className === 'bt-plg-skeleton')[0]
+    assert.ok(skeleton, 'DelayedLoading must render PluginsSkeleton after 150ms')
+    assert.equal(skeleton.props['aria-busy'], true)
+    assert.doesNotMatch(textOf(delayed), /Loading…/, 'skeleton must replace plain Loading… text')
+  } finally {
+    run.unmount()
+  }
+})
+
+test('PluginsPage keeps non-dismissible Retry when initial load fails inside Custom subview', async () => {
+  let rejectFirst
+  let calls = 0
+  const run = mountPluginsPage({
+    actions: {
+      pluginsList: () => {
+        calls += 1
+        if (calls === 1) return new Promise((_, reject) => { rejectFirst = reject })
+        return Promise.resolve(SAMPLE_VIEW)
+      },
+    },
+  })
+  try {
+    const pendingTree = run.draw()
+    // User enters Custom subview while initial catalog fetch is still pending.
+    const customBtn = findAll(pendingTree, n => n.type === 'button' && textOf(n) === 'Custom')[0]
+    assert.ok(customBtn)
+    assert.equal(customBtn.props.disabled, false)
+    customBtn.props.onClick()
+
+    // Initial catalog load fails while user is in Custom subview.
+    rejectFirst(new Error('Catalog offline'))
+    await flush()
+    const customFailedTree = run.draw()
+    assert.match(textOf(customFailedTree), /Catalog offline/)
+    assert.equal(findAll(customFailedTree, n => n.props?.className === 'bt-x').length, 0, 'Custom subview must not render a dismissible error banner on initial load failure')
+    const subviewRetryBtn = findAll(customFailedTree, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+    assert.ok(subviewRetryBtn, 'Custom subview must render a non-dismissible Retry button on initial load failure')
+
+    // Navigating back to the main view still preserves the Retry card (error was not dismissible).
+    const backBtn = findAll(customFailedTree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back')[0]
+    assert.ok(backBtn)
+    backBtn.props.onClick()
+    const mainFailedTree = run.draw()
+    assert.match(textOf(mainFailedTree), /Catalog offline/)
+    const mainRetryBtn = findAll(mainFailedTree, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+    assert.ok(mainRetryBtn, 'main view must still render Retry after returning from Custom')
+
+    // Clicking Retry recovers cleanly.
+    mainRetryBtn.props.onClick()
+    await flush()
+    const recoveredTree = run.draw()
+    assert.equal(calls, 2)
+    assert.match(textOf(recoveredTree), /Browser control/)
+  } finally {
+    run.unmount()
+  }
+})
+
+test('PluginsPage renders DelayedLoading skeleton when footer Refresh is clicked after initial load failure', async () => {
+  let resolveRefresh
+  const run = mountPluginsPage({
+    actions: {
+      pluginsList: () => Promise.reject(new Error('Initial catalog failed')),
+      pluginsCatalogRefresh: () => new Promise((resolve) => { resolveRefresh = resolve }),
+    },
+  })
+  try {
+    run.draw()
+    await flush()
+    const failedTree = run.draw()
+    assert.match(textOf(failedTree), /Initial catalog failed/)
+    const refreshBtn = findAll(failedTree, n => n.type === 'button' && n.props?.className?.includes('bt-plg-refresh'))[0]
+    assert.ok(refreshBtn)
+
+    refreshBtn.props.onClick()
+    const refreshingImmediate = run.draw()
+    assert.equal(refreshingImmediate.props['aria-busy'], true, 'page must mark aria-busy while refreshing with view === null')
+    assert.equal(findAll(refreshingImmediate, n => n.props?.className === 'bt-plg-empty').length, 0)
+
+    await new Promise(r => setTimeout(r, 180))
+    const refreshingDelayed = run.draw()
+    const skeleton = findAll(refreshingDelayed, n => n.props?.className === 'bt-plg-skeleton')[0]
+    assert.ok(skeleton, 'DelayedLoading must render PluginsSkeleton while refreshing with view === null')
+
+    resolveRefresh(SAMPLE_VIEW)
+    await flush()
+    const recovered = run.draw()
+    assert.match(textOf(recovered), /Browser control/)
+  } finally {
+    run.unmount()
+  }
+})
+
+test('PluginsPage still shows No matching plugins when a catalog is loaded and a refresh error banner is active', async () => {
+  const largeView = {
+    ...SAMPLE_VIEW,
+    plugins: [
+      ...SAMPLE_VIEW.plugins,
+      ...Array.from({ length: 12 }, (_, i) => ({
+        id: `dsh:@vendor/plugin-${i}`,
+        name: `Plugin ${i}`,
+        description: `Helper plugin ${i}`,
+        category: 'other',
+        slot: null,
+        kind: 'dsh',
+        installed: false,
+        enabled: false,
+        active: false,
+        status: 'available',
+      })),
+    ],
+  }
+  const run = mountPluginsPage({
+    actions: {
+      pluginsList: () => Promise.resolve(largeView),
+      pluginsCatalogRefresh: () => Promise.reject(new Error('Refresh error banner')),
+    },
+  })
+  try {
+    run.draw()
+    await flush()
+    const loadedTree = run.draw()
+    const refreshBtn = findAll(loadedTree, n => n.type === 'button' && n.props?.className?.includes('bt-plg-refresh'))[0]
+    assert.ok(refreshBtn)
+    refreshBtn.props.onClick()
+    await flush()
+    const afterRefreshFail = run.draw()
+    assert.match(textOf(afterRefreshFail), /Refresh error banner/)
+
+    // Filter with a query that matches no plugins while the error banner is still visible.
+    const searchInput = findAll(afterRefreshFail, n => n.type === 'input' && n.props?.type === 'search')[0]
+    assert.ok(searchInput, 'search input must be rendered')
+    searchInput.props.onChange({ target: { value: 'zzzz-no-such-plugin' } })
+    const filteredTree = run.draw()
+    assert.match(textOf(filteredTree), /Refresh error banner/)
+    assert.match(textOf(filteredTree), /No matching plugins/, 'No matching plugins must still render when view !== null even if an error banner is shown')
+  } finally {
+    run.unmount()
+  }
+})
+
 test('PluginsPage hides @deepseek-ai/dsh-cua-bundle, renders unsupported installed plugins cleanly without raw code, attaches browser error to stage, and uses full-width list for installed plugins', async () => {
   const linuxSandboxView = {
     managerAvailable: true,

@@ -5,7 +5,10 @@ import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 
 const bundle = await build({
-  entryPoints: [fileURLToPath(new URL('../src/client/feedback.js', import.meta.url))],
+  stdin: {
+    contents: "export { FeedbackPage } from './src/client/feedback.js'; export { noteClientError } from './src/client/diagnostics.js'",
+    resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+  },
   bundle: true, format: 'cjs', platform: 'node', write: false,
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
@@ -101,4 +104,333 @@ test('in an embedded host that denies about:blank on reserve, go() still calls w
   assert.equal(opened.length, 2)
   assert.equal(opened[0], '')
   assert.ok(opened[1].startsWith(`${ISSUES}?template=bug.yml`))
+})
+
+function mountFeedbackPage({ diagnostics, diagnosticsLog = async () => '', initialClientError = null }) {
+  const states = new Map()
+  const effects = new Map()
+  let path = ''
+  let idx = 0
+  let seenStateSlots = new Set()
+  let seenEffectSlots = new Set()
+  const slot = () => `${path}#${idx++}`
+  const sameDeps = (a, b) => a && b && a.length === b.length && a.every((v, i) => Object.is(v, b[i]))
+
+  const react = {
+    Fragment: Symbol('Fragment'),
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+    useState(init) {
+      const k = slot()
+      seenStateSlots.add(k)
+      if (!states.has(k)) states.set(k, typeof init === 'function' ? init() : init)
+      return [states.get(k), next => states.set(k, typeof next === 'function' ? next(states.get(k)) : next)]
+    },
+    useRef(init) {
+      const k = slot()
+      seenStateSlots.add(k)
+      if (!states.has(k)) states.set(k, { current: init })
+      return states.get(k)
+    },
+    useEffect(fn, deps) {
+      const k = slot()
+      seenEffectSlots.add(k)
+      const prev = effects.get(k)
+      if (!prev || !sameDeps(prev.deps, deps)) {
+        prev?.cleanup?.()
+        const cleanup = fn()
+        effects.set(k, { deps, cleanup: typeof cleanup === 'function' ? cleanup : null })
+      }
+    },
+    useLayoutEffect(fn, deps) { return react.useEffect(fn, deps) },
+    useMemo: fn => fn(),
+    useCallback: fn => fn,
+    useId: () => 'fb-id',
+  }
+
+  function render(node, prefix = 'r') {
+    if (node === null || node === undefined || typeof node === 'boolean') return null
+    if (typeof node !== 'object') return node
+    if (Array.isArray(node)) return node.map((child, i) => render(child, `${prefix}.${i}`))
+    if (typeof node.type === 'function') {
+      const prevPath = path
+      const prevIdx = idx
+      path = prefix
+      idx = 0
+      const out = node.type({ ...node.props, children: node.children })
+      path = prevPath
+      idx = prevIdx
+      return render(out, `${prefix}>`)
+    }
+    return { ...node, children: (node.children ?? []).map((child, i) => render(child, `${prefix}.${child?.props?.key ?? i}`)).filter(c => c !== null) }
+  }
+
+  const module = { exports: {} }
+  const window = { open: () => null, addEventListener: () => {}, removeEventListener: () => {} }
+  runInNewContext(bundle.outputFiles[0].text, {
+    module, exports: module.exports, window, URL, URLSearchParams, setTimeout, clearTimeout,
+    navigator: { clipboard: { writeText: () => Promise.resolve() } },
+    require: (name) => {
+      if (name === 'react') return react
+      if (name === 'react-dom' || name === '@deepseek-ai/dsh-client-ui-primitives') return {}
+      throw new Error(`no platform module ${name}`)
+    },
+  })
+  if (initialClientError) {
+    module.exports.noteClientError('window', initialClientError)
+  }
+  const actions = { diagnostics, diagnosticsLog, diagnosticsClear: async () => {} }
+  const runErrors = []
+  let outerError = ''
+  const run = promise => Promise.resolve(promise)
+    .then(() => { outerError = ''; return true })
+    .catch((failure) => { outerError = failure?.message ?? String(failure); runErrors.push(failure); return false })
+  const Section = ({ title, children }) => react.createElement('section', null, react.createElement('h3', null, title), ...(children ?? []))
+  const Row = ({ label, hint, children }) => react.createElement('div', { className: 'bt-set-row' }, react.createElement('span', null, label), hint ? react.createElement('span', null, hint) : null, ...(children ?? []))
+  const draw = () => {
+    seenStateSlots = new Set()
+    seenEffectSlots = new Set()
+    const tree = render(react.createElement(module.exports.FeedbackPage, { actions, run, Section, Row }))
+    for (const [k, effect] of [...effects.entries()]) {
+      if (!seenEffectSlots.has(k)) {
+        effect.cleanup?.()
+        effects.delete(k)
+      }
+    }
+    for (const k of [...states.keys()]) {
+      if (!seenStateSlots.has(k)) states.delete(k)
+    }
+    return tree
+  }
+  const unmount = () => {
+    for (const effect of effects.values()) effect.cleanup?.()
+    effects.clear()
+    states.clear()
+  }
+  return { draw, unmount, runErrors, getOuterError: () => outerError }
+}
+
+function findNodes(node, pred, out = []) {
+  if (!node || typeof node !== 'object') return out
+  if (Array.isArray(node)) { for (const c of node) findNodes(c, pred, out); return out }
+  if (pred(node)) out.push(node)
+  for (const c of node.children ?? []) findNodes(c, pred, out)
+  return out
+}
+
+function nodeText(node) {
+  if (node === null || node === undefined || typeof node === 'boolean') return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(nodeText).join('')
+  return (node.children ?? []).map(nodeText).join('')
+}
+
+test('FeedbackPage hides "No errors recorded." while diagnostics load and renders DelayedLoading skeleton', async () => {
+  let resolveDiagnostics
+  const mounted = mountFeedbackPage({
+    diagnostics: () => new Promise((resolve) => { resolveDiagnostics = resolve }),
+  })
+  try {
+    const immediate = mounted.draw()
+    assert.doesNotMatch(nodeText(immediate), /No errors recorded\./, 'must not show empty state while loading')
+    assert.equal(findNodes(immediate, n => n.props?.className?.includes('bt-fb-skel-row')).length, 0, 'skeleton stays hidden before 150ms')
+
+    await new Promise(r => setTimeout(r, 180))
+    const delayed = mounted.draw()
+    assert.doesNotMatch(nodeText(delayed), /No errors recorded\./)
+    const skel = findNodes(delayed, n => n.props?.className?.includes('bt-fb-skel-row'))[0]
+    assert.ok(skel, 'DelayedLoading must render skeleton row after 150ms')
+    assert.equal(skel.props['aria-busy'], true)
+
+    resolveDiagnostics({ markdown: '| DS Bot | 0.1.6 |', issuesUrl: ISSUES, entries: [], total: 0 })
+    await new Promise(r => setTimeout(r, 0))
+    const loaded = mounted.draw()
+    assert.match(nodeText(loaded), /No errors recorded\./, 'empty state shows once report resolves with zero errors')
+  } finally {
+    mounted.unmount()
+  }
+})
+
+test('FeedbackPage renders a retryable error row when initial diagnostics fetch fails and recovers on Retry', async () => {
+  let fail = true
+  let calls = 0
+  const mounted = mountFeedbackPage({
+    diagnostics: async () => {
+      calls += 1
+      if (fail) throw new Error('Diagnostics endpoint unavailable')
+      return { markdown: '| DS Bot | 0.1.6 |', issuesUrl: ISSUES, entries: [], total: 0 }
+    },
+  })
+  try {
+    mounted.draw()
+    await new Promise(r => setTimeout(r, 0))
+    const failed = mounted.draw()
+    const failedText = nodeText(failed)
+    assert.match(failedText, /Diagnostics endpoint unavailable/)
+    assert.doesNotMatch(failedText, /No errors recorded\./)
+    const retryBtn = findNodes(failed, n => n.type === 'button' && nodeText(n) === 'Retry')[0]
+    assert.ok(retryBtn, 'failed diagnostics load must offer a Retry button')
+
+    fail = false
+    retryBtn.props.onClick()
+    await new Promise(r => setTimeout(r, 0))
+    const recovered = mounted.draw()
+    assert.equal(calls, 2)
+    assert.match(nodeText(recovered), /No errors recorded\./)
+  } finally {
+    mounted.unmount()
+  }
+})
+
+test('FeedbackPage displays browserErrors immediately even while diagnostics are pending or failed', async () => {
+  let rejectDiagnostics
+  const mounted = mountFeedbackPage({
+    initialClientError: 'Uncaught TypeError: boom',
+    diagnostics: () => new Promise((_, reject) => { rejectDiagnostics = reject }),
+  })
+  try {
+    const pendingTree = mounted.draw()
+    assert.match(nodeText(pendingTree), /Uncaught TypeError: boom/, 'browserErrors must render immediately while pending')
+    assert.doesNotMatch(nodeText(pendingTree), /No errors recorded\./)
+
+    rejectDiagnostics(new Error('Diagnostics offline'))
+    await new Promise(r => setTimeout(r, 0))
+    const failedTree = mounted.draw()
+    const failedText = nodeText(failedTree)
+    assert.match(failedText, /Uncaught TypeError: boom/, 'browserErrors must remain visible when diagnostics fail')
+    assert.match(failedText, /Diagnostics offline/)
+    assert.doesNotMatch(failedText, /No errors recorded\./)
+  } finally {
+    mounted.unmount()
+  }
+})
+
+test('FeedbackPage ignores stale diagnostics responses and errors from superseded requests', async () => {
+  const deferred = []
+  const mounted = mountFeedbackPage({
+    diagnostics: () => new Promise((resolve, reject) => { deferred.push({ resolve, reject }) }),
+  })
+  try {
+    const initial = mounted.draw()
+    assert.equal(deferred.length, 1)
+
+    // Trigger a newer diagnostics fetch (via Copy) while the initial fetch is still pending.
+    const copyBtn = findNodes(initial, n => n.type === 'button' && nodeText(n) === 'Copy')[0]
+    assert.ok(copyBtn)
+    copyBtn.props.onClick()
+    assert.equal(deferred.length, 2)
+
+    // Resolve the newer request first.
+    deferred[1].resolve({ markdown: '| DS Bot | 0.1.6 |', issuesUrl: ISSUES, entries: [], total: 0 })
+    await new Promise(r => setTimeout(r, 0))
+    const afterNewer = mounted.draw()
+    assert.match(nodeText(afterNewer), /No errors recorded\./)
+
+    // Reject the older superseded initial request; it must not overwrite the loaded state or show an error.
+    deferred[0].reject(new Error('Stale initial timeout'))
+    await new Promise(r => setTimeout(r, 0))
+    const afterStale = mounted.draw()
+    const afterStaleText = nodeText(afterStale)
+    assert.doesNotMatch(afterStaleText, /Stale initial timeout/)
+    assert.match(afterStaleText, /No errors recorded\./)
+  } finally {
+    mounted.unmount()
+  }
+})
+
+test('FeedbackPage surfaces loadError and Retry when Copy fails while initial diagnostics are still pending without duplicating outer run error', async () => {
+  const deferred = []
+  const mounted = mountFeedbackPage({
+    diagnostics: () => new Promise((resolve, reject) => { deferred.push({ resolve, reject }) }),
+    diagnosticsLog: () => Promise.reject(new Error('Log download failed')),
+  })
+  try {
+    const initial = mounted.draw()
+    assert.equal(deferred.length, 1)
+
+    // User clicks Copy while initial diagnostics fetch is still pending.
+    const copyBtn = findNodes(initial, n => n.type === 'button' && nodeText(n) === 'Copy')[0]
+    assert.ok(copyBtn)
+    copyBtn.props.onClick()
+    assert.equal(deferred.length, 2)
+
+    // The Copy-triggered diagnostics request fails while report is still null.
+    deferred[1].reject(new Error('Copy diagnostics failed'))
+    await new Promise(r => setTimeout(r, 0))
+    const afterCopyFail = mounted.draw()
+    const failText = nodeText(afterCopyFail)
+    assert.match(failText, /Copy diagnostics failed/, 'Recent errors must surface the latest failure when report is still null')
+    assert.equal(mounted.getOuterError(), '', 'must not duplicate diagnostics failure into outer Settings run banner while report is null')
+    assert.equal(mounted.runErrors.length, 0)
+    assert.doesNotMatch(failText, /No errors recorded\./)
+    assert.equal(findNodes(afterCopyFail, n => n.props?.className?.includes('bt-fb-skel-row')).length, 0, 'must not remain stuck on skeleton')
+    const retryBtn = findNodes(afterCopyFail, n => n.type === 'button' && nodeText(n) === 'Retry')[0]
+    assert.ok(retryBtn, 'must offer a Retry button when report is still null after Copy failure')
+    assert.equal(retryBtn.props.disabled, false, 'Retry button must be enabled once loading finishes')
+
+    // Even if the superseded initial request rejects later, the error + Retry stays intact and outer run stays clean.
+    deferred[0].reject(new Error('Superseded initial failure'))
+    await new Promise(r => setTimeout(r, 0))
+    const afterSuperseded = mounted.draw()
+    assert.match(nodeText(afterSuperseded), /Copy diagnostics failed/)
+    assert.doesNotMatch(nodeText(afterSuperseded), /Superseded initial failure/)
+    assert.equal(mounted.getOuterError(), '')
+
+    // Trigger an outer error via Download, then verify clicking Retry clears both local loadError and outer error on success.
+    const downloadBtn = findNodes(afterSuperseded, n => n.type === 'button' && nodeText(n) === 'Download')[0]
+    assert.ok(downloadBtn)
+    downloadBtn.props.onClick()
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(mounted.getOuterError(), 'Log download failed')
+
+    // Clicking Retry recovers cleanly and clears the outer error banner.
+    retryBtn.props.onClick()
+    assert.equal(deferred.length, 3)
+    deferred[2].resolve({ markdown: '| DS Bot | 0.1.6 |', issuesUrl: ISSUES, entries: [], total: 0 })
+    await new Promise(r => setTimeout(r, 0))
+    const recovered = mounted.draw()
+    assert.match(nodeText(recovered), /No errors recorded\./)
+    assert.equal(mounted.getOuterError(), '', 'successful Retry must clear stale outer run error banner')
+
+    // Once report is loaded, a subsequent Copy failure reports via outer run (single exit) while keeping loaded report visible,
+    // and a superseded Copy failure does not overwrite the outer error banner.
+    const copyAfterLoad = findNodes(recovered, n => n.type === 'button' && nodeText(n) === 'Copy')[0]
+    copyAfterLoad.props.onClick()
+    copyAfterLoad.props.onClick()
+    assert.equal(deferred.length, 5)
+    deferred[4].resolve({ markdown: '| DS Bot | 0.1.6 |', issuesUrl: ISSUES, entries: [], total: 0 })
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(mounted.getOuterError(), '')
+    deferred[3].reject(new Error('Superseded Copy failure'))
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(mounted.getOuterError(), '', 'superseded Copy failure must not pop up stale outer error banner')
+
+    copyAfterLoad.props.onClick()
+    assert.equal(deferred.length, 6)
+    deferred[5].reject(new Error('Latest Copy failure'))
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(mounted.getOuterError(), 'Latest Copy failure', 'latest Copy failure after report loaded must surface via outer run')
+  } finally {
+    mounted.unmount()
+  }
+})
+
+test('FeedbackPage ignores late diagnostics settlement after unmount', async () => {
+  const deferred = []
+  const mounted = mountFeedbackPage({
+    diagnostics: () => new Promise((resolve, reject) => { deferred.push({ resolve, reject }) }),
+  })
+  const initial = mounted.draw()
+  assert.equal(deferred.length, 1)
+  const copyBtn = findNodes(initial, n => n.type === 'button' && nodeText(n) === 'Copy')[0]
+  copyBtn.props.onClick()
+  assert.equal(deferred.length, 2)
+
+  mounted.unmount()
+
+  // Settling in-flight requests after unmount must not throw or populate outer errors.
+  deferred[0].resolve({ markdown: '| DS Bot | 0.1.6 |', issuesUrl: ISSUES, entries: [], total: 0 })
+  deferred[1].reject(new Error('Post-unmount failure'))
+  await new Promise(r => setTimeout(r, 0))
+  assert.equal(mounted.getOuterError(), '')
+  assert.equal(mounted.runErrors.length, 0)
 })
