@@ -52,7 +52,7 @@ export const TEAM_ENDPOINTS = new Set([
   'state', 'stop-agent', 'stop-chat', 'stop-member-work',
   'stop-room-work', 'stop-subagent', 'task-cancel', 'task-note', 'team-workspace',
   'thinking', 'update-bot', 'update-check', 'update-install',
-  'update-room', 'usage', 'usage-summary', 'view-reply',
+  'update-room', 'usage', 'usage-summary', 'vault-signup-answer', 'view-reply',
   'xai-plan', 'xai-plan-cancel', 'xai-plan-models', 'xai-plan-sign-out',
 ])
 
@@ -107,6 +107,23 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   // Live Realtime voice mints short-lived tokens for local computer audio sessions.
   'live-realtime-status',
   'live-realtime-session',
+  // Account Vault management, credential reveal, password generation, and persistent
+  // signup rule removal stay on this computer (only `vault-signup-answer` is exposed
+  // to paired phones for one-time allow/deny).
+  'vault-accounts-list',
+  'vault-account-create',
+  'vault-account-update',
+  'vault-account-delete',
+  'vault-account-reveal',
+  'vault-account-generate-password',
+  'vault-signup-rule-delete',
+  // Shared User Profile management currently has no phone authorization surface;
+  // stay refused fail-closed from paired devices rather than widening by default.
+  'user-profile-list',
+  'user-profile-set',
+  'user-profile-delete',
+  'user-profile-history',
+  'user-profile-undo',
 ])
 
 // The only computer-prefixed endpoints a paired phone may use. Every other computer-*
@@ -169,6 +186,8 @@ export function computerOnlyError(endpoint) {
   if (endpoint.startsWith('events-')) return { code: 'bot/refused', message: 'Event watches and probes are managed on the computer', details: {} }
   if (endpoint === 'im-proactive-list' || endpoint === 'im-proactive-set') return { code: 'bot/refused', message: 'Proactive IM push settings are managed on the computer', details: {} }
   if (endpoint === 'connector-import-scan' || endpoint === 'connector-import') return { code: 'bot/refused', message: 'Connector imports read apps on this computer', details: {} }
+  if (endpoint.startsWith('vault-')) return { code: 'bot/refused', message: 'Account Vault is managed on the computer', details: {} }
+  if (endpoint.startsWith('user-profile-')) return { code: 'bot/refused', message: 'User Profile is managed on the computer', details: {} }
   return { code: 'bot/refused', message: 'This action is available in the window on the computer', details: {} }
 }
 

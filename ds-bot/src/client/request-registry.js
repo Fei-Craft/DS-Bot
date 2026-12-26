@@ -198,6 +198,7 @@ export const TAIL_ORDER = Object.freeze({
   ASK_USER: 30,
   SHOW_VIEW: 40,
   REQUEST_SECRET: 50,
+  VAULT_SIGNUP: 51,
   REQUEST_CONNECTOR: 60,
   MAIL_SEND: 61,
   BROWSER_HANDOFF: 70,
@@ -237,6 +238,16 @@ export function probeSecret(roster, sessionId) {
   if (!bot || currentPart(bot) !== sessionId) return false
   const list = roster.secretRequests?.[bot.id]
   return Array.isArray(list) && list.some(entry => entry.roomId === undefined && entry.status === 'pending')
+}
+
+export function probeVaultSignup(roster, sessionId) {
+  const bot = roster?.byId?.[sessionId]
+  if (!bot) return false
+  const raw = roster.vaultSignupAsks
+  const list = Array.isArray(raw) ? raw : Object.values(raw ?? {})
+  const onCurrentPart = currentPart(bot) === sessionId
+  return list.some(item => item && item.botId === bot.id && item.roomId === undefined
+    && (item.sessionId === undefined || item.sessionId === sessionId || onCurrentPart))
 }
 
 export function probeConnector(roster, sessionId) {

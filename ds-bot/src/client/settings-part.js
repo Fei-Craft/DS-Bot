@@ -20,11 +20,11 @@ import { PREFERENCE_ITEMS, SettingsPreferences } from './settings-preferences.js
 import {
   AboutPage, ApiPage, AppearancePage, BotModelsPage, BotSettingsForm, BrowserPage, CapabilitiesPage, CloudAccountPage, ComputerPage, ConnectorsPage,
   CreateBot, DeepSeekServicesPage, FeedbackPage, GroupSettingsForm, ImPage, KeptPrivateSection, LocalAgentsPage, NewGroupForm, PhonePage, PluginsPage,
-  PrivacyPage, ProviderPage, ProvidersPage, SchedulesPage, SecretsPage, ShortcutsPage, UsagePage,
+  PrivacyPage, ProviderPage, ProvidersPage, SchedulesPage, SecretsPage, ShortcutsPage, UsagePage, UserProfilePage,
 } from './settings-pages.js'
 
 // Every page with a place of its own, beside the engine's sections (`dsh`).
-const PAGES = new Set(['overview', 'account', 'general', 'shortcuts', 'appearance', 'models', 'local-agents', 'bot-models', 'deepseek-services', 'bots', 'groups', 'schedules', 'connectors', 'plugins', 'im', 'phone', 'api', 'computer', 'browser', 'web-search', 'capabilities', 'secrets', 'usage', 'about', 'privacy', 'feedback'])
+const PAGES = new Set(['overview', 'account', 'user-profile', 'general', 'shortcuts', 'appearance', 'models', 'local-agents', 'bot-models', 'deepseek-services', 'bots', 'groups', 'schedules', 'connectors', 'plugins', 'im', 'phone', 'api', 'computer', 'browser', 'web-search', 'capabilities', 'secrets', 'usage', 'about', 'privacy', 'feedback'])
 // A domain's name opens its first page. `guide` was the landing page before Overview.
 const ALIASES = { team: 'bots', extensions: 'plugins', connect: 'im', tools: 'computer', guide: 'overview' }
 // DSH sections DS Bot's own pages already hold.
@@ -46,6 +46,7 @@ export function settingsPageAvailable({ actions, dsh }) {
   return key => (key !== 'models' || actions.providers !== undefined)
     && (key !== 'deepseek-services' || actions.deepseekServices !== undefined)
     && (key !== 'account' || hasSection(dsh, 'account') || typeof actions.cloudAuthStatus === 'function')
+    && (key !== 'user-profile' || typeof actions.userProfileList === 'function')
     && (key !== 'web-search' || hasSection(dsh, 'web-search'))
     && (key !== 'shortcuts' || ownWindow)
 }
@@ -525,6 +526,7 @@ export function settingsPage(page, id, env) {
       typeof actions.cloudAuthStatus === 'function' ? h(CloudAccountPage, { key: 'cloud', roster, actions, ...parts }) : null,
       hasSection(dsh, 'account') ? h('div', { key: 'engine', className: 'bt-dsh-section' }, dsh.renderSlot('settings.section', { close, openModels: () => actions.openSettings('models') }, { only: 'account' })) : null,
     ]
+    case 'user-profile': return h(UserProfilePage, { roster, actions, run, ...parts })
     case 'general': return h(GeneralPage, { roster, actions, run, dsh, openAdvanced: env.openAdvanced, deviceSaves })
     case 'shortcuts': return h(ShortcutsPage, { roster, actions, surfaceMode: dsh?.surfaceMode ?? 'bot', ...parts, resetFilterToken: env.resetShortcuts })
     case 'appearance': return h(AppearancePage, { roster, actions, run, ...parts, Choice, Switch, ownWindow: dsh?.ownWindow ?? (dsh === undefined), dshRows: lookRows(dsh), openMoreColors: env.openMoreColors })

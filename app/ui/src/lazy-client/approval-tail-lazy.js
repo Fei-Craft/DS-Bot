@@ -1,5 +1,6 @@
 import { createElement as h, Suspense } from 'react'
 import { foregroundApprovalsOf, isApprovalDrawnInAny } from '../../../../ds-bot/src/client/approval-match.js'
+import { probeVaultSignup } from '../../../../ds-bot/src/client/request-registry.js'
 import { createChunkLoader, createLazyGate, createRetryableLazy } from '../retryable-lazy.js'
 
 const EMPTY_BUCKET = Object.freeze({})
@@ -41,6 +42,12 @@ export const ApprovalTail = createLazyGate(
     if (sessionIds.length === 0) return candidates.length > 0
     return candidates.some(entry => !isApprovalDrawnInAny(cardsForSessions, sessionIds, entry))
   },
+)
+
+export const AccountSignupTail = createLazyGate(
+  loadMod,
+  'AccountSignupTail',
+  ({ ctx }) => ctx.use.roster(v => probeVaultSignup(v, ctx.sessionId)),
 )
 
 const LazyInlineToolApprovals = createRetryableLazy(loadMod, m => m.InlineToolApprovals)

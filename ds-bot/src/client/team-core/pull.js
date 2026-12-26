@@ -29,6 +29,7 @@ export const LIVE_ROSTER_FIELDS = [
   { key: 'readOnly', mode: 'nullable', fallback: null },
   { key: 'secretStore', mode: 'json', fallback: {} },
   { key: 'secrets', mode: 'json', fallback: [] },
+  { key: 'vaultSignupAsks', mode: 'json', fallback: {} },
   { key: 'connectors', mode: 'json', fallback: [] },
   { key: 'capabilityStatuses', mode: 'json', fallback: {} },
   { key: 'phone', mode: 'json', fallback: null },
