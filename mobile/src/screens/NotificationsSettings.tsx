@@ -43,6 +43,12 @@ import {
   SettingsScreen as Screen,
   SettingsSection as Section,
 } from './settings-primitives.tsx'
+import {
+  deriveUnifiedPushView,
+  evaluateAndroidRefreshSync,
+  requestOrOpenNotificationPermission,
+  selectBackgroundDeliveryMode,
+} from './notifications-settings-controller.ts'
 
 export function NotificationsSettings({ navigation }: any) {
   const { p } = useTheme()
@@ -77,11 +83,16 @@ export function NotificationsSettings({ navigation }: any) {
         if (nextGranted !== undefined) setGranted(nextGranted)
         setBgStatus(nextBg)
         setLiveStatus(nextLive)
-        const nowAllowed = nextGranted === true && nextBg?.notificationsEnabled !== false
-        if (syncIfGranted && prevAllowedRef.current === false && nowAllowed) {
+        const { shouldSync, nextPrevAllowed } = evaluateAndroidRefreshSync(
+          syncIfGranted,
+          prevAllowedRef.current,
+          nextGranted,
+          nextBg?.notificationsEnabled,
+        )
+        if (shouldSync) {
           void applyBackgroundDeliveryPrefs(computer?.name)
         }
-        if (nextGranted !== undefined) prevAllowedRef.current = nowAllowed
+        prevAllowedRef.current = nextPrevAllowed
       })
       return
     }
@@ -119,33 +130,20 @@ export function NotificationsSettings({ navigation }: any) {
   }
 
   const requestOrOpenPermission = async () => {
-    if (isAndroid) {
-      if (androidSdk >= 33 && granted !== true) {
-        const result = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS).catch(() => null)
-        if (result === PermissionsAndroid.RESULTS.GRANTED) {
-          setGranted(true)
-          await applyBackgroundDeliveryPrefs(computer?.name)
-          refreshStatus(false, true)
-          return
-        }
-        if (result === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN) {
-          await openNotificationChannelSettings(null)
-          return
-        }
-        refreshStatus(false, true)
-        return
-      }
-      await openNotificationChannelSettings(null).catch(() => Linking.openSettings())
-      return
-    }
-    if (isIos) {
-      if (iosPerm === 'undetermined') {
-        await requestIosNotificationPermission()
-        refreshStatus(false, true)
-        return
-      }
-      await Linking.openSettings().catch(() => {})
-    }
+    await requestOrOpenNotificationPermission(
+      { isAndroid, isIos, androidSdk, granted, iosPerm, computerName: computer?.name },
+      {
+        requestAndroidPostNotifications: () => PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS),
+        grantedResult: PermissionsAndroid.RESULTS.GRANTED,
+        neverAskAgainResult: PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN,
+        setGranted,
+        applyBackgroundDeliveryPrefs,
+        refreshStatus,
+        openNotificationChannelSettings,
+        openSystemSettings: () => Linking.openSettings(),
+        requestIosNotificationPermission,
+      },
+    )
   }
 
   const openLiveSettings = async () => {
@@ -160,12 +158,11 @@ export function NotificationsSettings({ navigation }: any) {
   }
 
   const pickBgMode = (mode: BackgroundDeliveryMode) => {
-    void (async () => {
-      if ((mode === 'periodic' || mode === 'instant') && (granted === false || bgStatus?.notificationsEnabled === false)) {
-        await requestOrOpenPermission()
-      }
-      await updatePref({ notifyBgMode: mode }, true)
-    })()
+    void selectBackgroundDeliveryMode(
+      mode,
+      { granted, notificationsEnabled: bgStatus?.notificationsEnabled },
+      { requestOrOpenPermission, updatePref },
+    )
   }
 
   const pickDistributor = async (pkg: string) => {
@@ -205,25 +202,12 @@ export function NotificationsSettings({ navigation }: any) {
   const liveToneColor = liveDesc.tone === 'ok' ? p.green : liveDesc.tone === 'warn' ? p.star : p.ink2
   const showLiveAction = liveStatus !== null && (liveStatus.canOpenSettings || liveStatus.channelBlocked === true) && liveDesc.actionLabel !== undefined
 
-  const distributors = bgStatus?.unifiedPushDistributors ?? []
-  const activeDist = distributors.find(d => d.packageName === bgStatus?.unifiedPushDistributor)
-  const pushSupportedByHost = hello?.capabilities?.includes('push-register') === true
   const hostSyncState = getHostPushSyncState(computer?.hostDeviceId)
-  const upSynced = Boolean(bgStatus?.unifiedPushEndpoint) && online && pushSupportedByHost && hostSyncState === 'synced'
-
-  const upStatusText = bgStatus?.unifiedPushEndpoint
-    ? (hostSyncState === 'failed'
-        ? t('Failed')
-        : upSynced
-          ? (activeDist?.label ?? t('Active'))
-          : t('Pending sync'))
-    : bgStatus?.unifiedPushError
-      ? t('Failed')
-      : bgStatus?.unifiedPushDistributor
-        ? t('Connecting…')
-        : distributors.length === 0
-          ? t('Not installed')
-          : t('Off')
+  const upView = deriveUnifiedPushView(
+    { bgStatus, online, hostCapabilities: hello?.capabilities, hostSyncState },
+    t,
+  )
+  const { distributors, upSynced, statusText: upStatusText, canPickDistributor, showUpdateHostNote } = upView
 
   return (
     <Screen>
@@ -352,8 +336,8 @@ export function NotificationsSettings({ navigation }: any) {
             <Row
               label={t('Offline push (UnifiedPush)')}
               value={upStatusText}
-              valueColor={upSynced ? p.green : (bgStatus?.unifiedPushError || hostSyncState === 'failed') ? p.danger : p.ink2}
-              onPress={distributors.length > 0 || bgStatus?.unifiedPushDistributor ? () => setPickingDistributor(open => !open) : undefined}
+              valueColor={upView.statusTone === 'ok' ? p.green : upView.statusTone === 'danger' ? p.danger : p.ink2}
+              onPress={canPickDistributor ? () => setPickingDistributor(open => !open) : undefined}
             />
             {pickingDistributor ? (
               <View style={styles.distBox}>
@@ -379,7 +363,7 @@ export function NotificationsSettings({ navigation }: any) {
                 ) : null}
               </View>
             ) : null}
-            {!pushSupportedByHost && bgStatus?.unifiedPushEndpoint ? (
+            {showUpdateHostNote ? (
               <View style={styles.noteRow}>
                 <Text style={[typeScale.small, { color: p.star }]}>{t('Update DS Bot on the computer to enable offline push.')}</Text>
               </View>

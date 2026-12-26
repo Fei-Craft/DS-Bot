@@ -10,6 +10,7 @@ import { setLang } from './src/ui/i18n.ts'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { listComputers, loadComputer, loadIdentityWithMeta, onPrefsChange, readPrefs, setActiveComputer, type PhoneIdentity, type SavedComputer } from './src/store.ts'
 import { ComputersCtx, type ComputerActions } from './src/nav/computers.ts'
+import { isReleaseNotesShellReady, resolveBootDeepLink, runReleaseNotesCheck, shouldApplyAndroidBackgroundDelivery, syncAndroidAppState } from './src/app-boot.ts'
 import { startAppUpdateMonitor } from './src/team/app-update-store.ts'
 import { currentAppVersion } from './src/team/app-version.ts'
 import { checkMobileReleaseNotes, openMobileReleaseNotes, seedFreshInstallReleaseNotes } from './src/team/release-notes.ts'
@@ -146,14 +147,11 @@ function Boot({ lang }: { lang?: string }) {
     if (Platform.OS === 'android') {
       stopHeadlessKeepalive()
       stopBackgroundSync()
-      const syncUiState = (state: string | null | undefined) => {
-        const foreground = state !== 'background' && state !== 'inactive'
-        if (foreground) {
-          stopHeadlessKeepalive()
-          stopBackgroundSync()
-        }
-        return setNativeUiState(true, foreground).catch(() => {})
-      }
+      const syncUiState = (state: string | null | undefined) => syncAndroidAppState(state, {
+        stopHeadlessKeepalive,
+        stopBackgroundSync,
+        setNativeUiState,
+      })
       uiReadyRef.current = syncUiState(AppState.currentState)
       appSub = AppState.addEventListener('change', next => { void syncUiState(next) })
     } else if (Platform.OS === 'ios') {
@@ -164,44 +162,29 @@ function Boot({ lang }: { lang?: string }) {
     }
     const stopUpdater = startAppUpdateMonitor()
     const applyDeepLink = async (url?: string | null) => {
-      if (!url) return false
-      if (url.startsWith('dsbot://pair')) {
-        if (active) { setOffer(url); setAdding(true) }
-        return true
-      }
-      const authCb = parseMobileAuthCallbackUrl(url)
-      if (authCb !== null) {
-        const finished = await completeCloudSignIn(authCb, { isWeb: false }).catch(() => null)
-        if (active && finished?.ok && finished.pendingOffer) {
-          setOffer(finished.pendingOffer)
-          setAdding(true)
-        }
-        return true
-      }
-      const target = parseOpenChatUrl(url)
-      if (target === null) return false
-      if (!DEMO && target.hostId) {
-        const { computers } = await listComputers()
-        const matched = computers.find(item => item.hostDeviceId === target.hostId)
-        if (matched === undefined) {
-          if (target.kind !== 'needs') return false
-          if (active) {
-            setAdding(false)
-            setOpenLink({ kind: 'needs' })
-          }
-          return true
-        }
-        await setActiveComputer(matched.hostDeviceId)
-        if (active) {
-          setAdding(false)
-          setComputer(matched)
-          setOpenLink(target)
-        }
-        return true
-      }
+      const result = await resolveBootDeepLink(url, {
+        demo: DEMO,
+        parseMobileAuthCallbackUrl,
+        completeCloudSignIn,
+        parseOpenChatUrl,
+        listComputers,
+        setActiveComputer,
+      })
+      if (!result.handled) return false
       if (active) {
-        setAdding(false)
-        setOpenLink(target)
+        if (result.kind === 'pair') {
+          setOffer(result.offer)
+          setAdding(true)
+        } else if (result.kind === 'auth') {
+          if (result.pendingOffer) {
+            setOffer(result.pendingOffer)
+            setAdding(true)
+          }
+        } else {
+          setAdding(false)
+          if (result.computer !== undefined) setComputer(result.computer)
+          setOpenLink(result.target)
+        }
       }
       return true
     }
@@ -261,25 +244,28 @@ function Boot({ lang }: { lang?: string }) {
     }
   }, [])
 
-  const shellMounted = !DEMO && identity !== null && hadExistingIdentity !== null && computer !== null && computer !== undefined && !adding && lang !== undefined && seenReady
+  const shellMounted = isReleaseNotesShellReady({
+    demo: DEMO,
+    hasIdentity: identity !== null,
+    hadExistingIdentity,
+    computer,
+    adding,
+    lang,
+    seenReady,
+  })
   useEffect(() => {
-    if (!shellMounted || releaseNotesCheckedRef.current) return
+    if (!shellMounted || releaseNotesCheckedRef.current || hadExistingIdentity === null) return
     releaseNotesCheckedRef.current = true
     let active = true
-    void checkMobileReleaseNotes({
-      currentVersion: currentAppVersion(),
-      hadExistingIdentity,
-    }).then((result) => {
-      if (active && result.show) {
-        openMobileReleaseNotes({ mode: 'auto', current: result.current })
-      }
-    }).catch(() => {})
+    void runReleaseNotesCheck(
+      { currentVersion: currentAppVersion(), hadExistingIdentity },
+      { checkMobileReleaseNotes, openMobileReleaseNotes, isActive: () => active },
+    )
     return () => { active = false }
   }, [shellMounted, hadExistingIdentity])
 
   useEffect(() => {
-    if (Platform.OS !== 'android') return
-    if (DEMO || computer !== undefined) {
+    if (shouldApplyAndroidBackgroundDelivery(Platform.OS, DEMO, computer)) {
       void uiReadyRef.current.then(() => applyBackgroundDeliveryPrefs(computer?.name))
     }
   }, [computer])

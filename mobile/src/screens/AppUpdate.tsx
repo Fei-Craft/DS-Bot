@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native'
 import { readPrefs, writePrefs } from '../store.ts'
-import { defaultUpdateChannel, formatMegabytes, LATEST_RELEASE_URL, normalizeUpdateChannel, type UpdateChannel } from '../team/app-update.ts'
+import { defaultUpdateChannel, LATEST_RELEASE_URL, normalizeUpdateChannel, type UpdateChannel } from '../team/app-update.ts'
 import { saveUpdateChannel, saveUpdateMirror, useAppUpdate } from '../team/app-update-store.ts'
+import { clearUpdateMirror, commitUpdateMirror, deriveAppUpdateView, selectUpdateChannel } from './app-update-controller.ts'
 import { t } from '../ui/i18n.ts'
 import { radius, type as typeScale, useTheme } from '../ui/tokens.ts'
 import {
@@ -37,87 +38,50 @@ export function AppUpdate({ navigation }: any) {
     void writePrefs({ autoUpdate: on ? 'on' : 'off' })
   }
 
-  const pickChannel = async (next: UpdateChannel) => {
-    if (next === channel) return
-    setChannel(next)
-    await saveUpdateChannel(next)
-    void update.check()
-  }
+  const pickChannel = (next: UpdateChannel) => selectUpdateChannel(channel, next, {
+    setChannel,
+    saveUpdateChannel,
+    check: update.check,
+  })
 
-  const commitMirror = async () => {
-    setMirrorError(null)
-    const res = await saveUpdateMirror(mirrorDraft)
-    if (!res.ok) {
-      setMirrorError(t('Mirror address must start with https://'))
-      return
-    }
-    setMirror(res.value ?? '')
-    setMirrorDraft(res.value ?? '')
-    setEditingMirror(false)
-    void update.check()
-  }
+  const commitMirror = () => commitUpdateMirror(mirrorDraft, {
+    setMirrorError,
+    saveUpdateMirror,
+    setMirror,
+    setMirrorDraft,
+    setEditingMirror,
+    check: update.check,
+  }, t)
 
-  const clearMirror = async () => {
-    setMirrorError(null)
-    await saveUpdateMirror('')
-    setMirror('')
-    setMirrorDraft('')
-    setEditingMirror(false)
-    void update.check()
-  }
+  const clearMirror = () => clearUpdateMirror({
+    setMirrorError,
+    saveUpdateMirror,
+    setMirror,
+    setMirrorDraft,
+    setEditingMirror,
+    check: update.check,
+  })
 
-  const pct = update.progress >= 0 ? Math.round(update.progress * 100) : null
-  const statusLabel = (() => {
-    switch (update.phase) {
-      case 'checking': return t('Checking for updates…')
-      case 'up-to-date': return t('Up to date')
-      case 'available': return t('{version} available', { version: update.release?.version ?? '' })
-      case 'downloading': return pct !== null ? t('Downloading {pct}%', { pct }) : t('Downloading…')
-      case 'ready': return t('Ready to install')
-      case 'installing': return t('Opening installer…')
-      case 'error': return t('Update failed')
-      default: return t('Not checked yet')
-    }
-  })()
-
-  const statusColor = update.phase === 'error'
+  const view = deriveAppUpdateView(update, t)
+  const { pct, statusLabel, writtenLabel, totalLabel, shortSha, showSha } = view
+  const statusColor = view.statusTone === 'danger'
     ? p.danger
-    : update.phase === 'available' || update.phase === 'ready'
+    : view.statusTone === 'accent'
       ? p.accent
       : p.ink2
 
-  const releaseSize = update.release?.size ? formatMegabytes(update.release.size) : ''
-  const writtenLabel = update.bytesWritten > 0 ? formatMegabytes(update.bytesWritten) : ''
-  const totalLabel = update.totalBytes > 0 ? formatMegabytes(update.totalBytes) : releaseSize
-  const shortSha = update.cached?.sha256 ? `${update.cached.sha256.slice(0, 12)}…` : update.release?.sha256 ? `${update.release.sha256.slice(0, 12)}…` : undefined
-
-  const primaryAction = (() => {
-    if (update.phase === 'checking') {
-      return { label: t('Checking for updates…'), disabled: true, onPress: () => {} }
-    }
-    if (update.phase === 'downloading') {
-      return { label: t('Cancel download'), secondary: true, disabled: false, onPress: () => void update.cancel() }
-    }
-    if (update.phase === 'ready' && update.release !== null) {
-      return {
-        label: update.canInstall
-          ? t('Install {version}', { version: update.release.version })
-          : t('Allow installing updates'),
-        disabled: false,
-        onPress: () => void update.install(),
+  const primaryAction = {
+    ...view.primaryAction,
+    onPress: () => {
+      switch (view.primaryAction.kind) {
+        case 'cancel': void update.cancel(); break
+        case 'install': void update.install(); break
+        case 'download': void update.download(); break
+        case 'check': void update.check(); break
+        default: break
       }
-    }
-    if (update.phase === 'installing') {
-      return { label: t('Opening installer…'), disabled: true, onPress: () => {} }
-    }
-    if (update.hasUpdate && update.release !== null) {
-      const label = releaseSize
-        ? t('Download {version} ({size})', { version: update.release.version, size: releaseSize })
-        : t('Download {version}', { version: update.release.version })
-      return { label, disabled: false, onPress: () => void update.download() }
-    }
-    return { label: t('Check for updates'), disabled: false, onPress: () => void update.check() }
-  })()
+    },
+  }
 
   const openReleasePage = () => {
     void Linking.openURL(update.release?.releasePageUrl ?? LATEST_RELEASE_URL)
@@ -156,7 +120,7 @@ export function AppUpdate({ navigation }: any) {
               )}
             </View>
           ) : null}
-          {shortSha !== undefined && (update.hasUpdate || update.phase === 'ready') ? (
+          {showSha ? (
             <Row label="SHA-256" value={update.cached !== null ? `${t('Verified')} · ${shortSha}` : shortSha} valueColor={update.cached !== null ? p.green : p.ink2} />
           ) : null}
           {update.error !== null ? (
