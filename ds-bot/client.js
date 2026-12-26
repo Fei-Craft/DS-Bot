@@ -34477,15 +34477,22 @@ function createTeamPull({
     const order = ++pulls;
     const known = roster.getSnapshot();
     const since = avatarIncomplete ? -1 : known.revision;
-    const value = await call2("state", {
+    const baseTails = known.ready && appliedRosterLiveKey !== void 0 ? known.botTails : void 0;
+    let value = await call2("state", {
       since,
       models: known.modelsKey ?? "",
       live: appliedRosterLiveKey,
+      ...baseTails ? { patchTails: true } : {},
       locale: language(),
       avatars: "ref"
     });
     if (order < applied) return false;
     applied = order;
+    if (baseTails && value.unchanged && value.tailPatch) {
+      const patch = value.tailPatch;
+      const botTails = Object.keys(patch).length ? { ...baseTails, ...patch } : baseTails;
+      value = { ...value, botTails };
+    }
     const applyLive = () => {
       const liveSame = liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
       if (value.liveKey !== void 0) liveKey = value.liveKey;

@@ -3114,3 +3114,40 @@ test('group Session modelSelection stays aligned across createRoom, member model
   // Already on workbuddy/hy4flash-free -> zero redundant write.
   assert.deepEqual(roomSelections(), [])
 })
+
+test('live tails patch only the matching snapshot; stale clients and removals get all tails (#4595)', async t => {
+  const { call, stop, rt } = start(undefined, { models: ['deepseek-v4-flash'] })
+  t.after(stop)
+  const first = (await call('state', {})).value
+  const bot = first.bots[0]
+  const tail = { lastAt: 10, lastBotAt: 7, preview: 'first' }
+  rt.chatTail = () => tail
+  let turn = 2
+  rt.latestTurnOf = () => turn
+  const read = async (live, patchTails = true) => (await call('state', {
+    since: first.revision, models: first.modelsKey, live, patchTails,
+  })).value
+  const baseline = await read('stale')
+  assert.equal(baseline.botTails[bot.id].preview, 'first')
+  const quiet = await read(baseline.liveKey)
+  assert.equal(quiet.liveKey, baseline.liveKey)
+  assert.equal(quiet.botTails, undefined)
+  tail.preview = 'second'
+  const next = await read(baseline.liveKey)
+  assert.equal(next.botTails, undefined)
+  assert.equal(next.tailPatch[bot.id].preview, 'second')
+  assert.deepEqual((await read(baseline.liveKey)).tailPatch, next.tailPatch)
+  assert.equal((await read(baseline.liveKey, false)).botTails[bot.id].preview, 'second')
+  turn++
+  const third = await read(next.liveKey)
+  assert.equal(third.tailPatch[bot.id].latestTurn, 3)
+  assert.equal((await read(baseline.liveKey)).botTails[bot.id].latestTurn, 3)
+  tail.lastBotAt++
+  const fourth = await read(third.liveKey)
+  assert.equal(fourth.tailPatch[bot.id].lastBotAt, 8)
+  rt.latestTurnOf = () => undefined
+  rt.chatTail = () => undefined
+  const cleared = await read(fourth.liveKey)
+  assert.deepEqual(cleared.botTails, {})
+  assert.equal(cleared.tailPatch, undefined)
+})
