@@ -644,7 +644,7 @@ export function install(rt) {
   })
 
   // What a Bot said last in a turn it started by itself. One that comes to nothing is hidden as a
-  // whole when it ends (turns.js), so it is no news before that.
+  // whole when it ends (turns.js), and one that is tried again says it then, so it is no news before.
   const heldNotices = new Map()
   ctx.on('session/event', (session, event) => {
     const id = session?.id
@@ -653,7 +653,7 @@ export function install(rt) {
       const held = heldNotices.get(id)
       heldNotices.delete(id)
       const { turn, reason } = event.data ?? {}
-      if (held !== undefined && !['error', 'aborted'].includes(reason?.kind) && !(state.exchangeTurns[id] ?? []).includes(turn)) botNotice(...held)
+      if (held !== undefined && !['error', 'aborted'].includes(reason?.kind) && rt.live?.get(id)?.retrying !== true && !(state.exchangeTurns[id] ?? []).includes(turn)) botNotice(...held)
       return
     }
     const room = rt.roomOf(id)

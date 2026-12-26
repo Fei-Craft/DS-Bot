@@ -313,8 +313,8 @@ export function install(rt) {
     if (pace.look?.held === true) {
       delete pace.look.held
       pace.look.at ??= now
-      // Saves this as well.
       void rt.dutyWatches?.(bot, 'on')
+      save()
     }
     if (pace.turn === undefined || pace.turn.joined === true) return
     pace.turn.joined = true
