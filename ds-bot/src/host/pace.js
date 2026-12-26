@@ -28,7 +28,7 @@ export function cleanPace(value) {
   const turnOf = (entry) => {
     if (!record(entry) || ![OWN_TIME, COME_BACK].includes(entry.kind) || !word(entry.exchangeId) || !time(entry.at)) return undefined
     const back = returnOf(entry.back)
-    if (entry.kind === COME_BACK && back === undefined) return undefined
+    if (entry.kind === COME_BACK && back === undefined && entry.joined !== true) return undefined
     return { kind: entry.kind, exchangeId: entry.exchangeId, at: entry.at, ...(entry.joined === true ? { joined: true } : {}), ...(back ? { back } : {}) }
   }
   const next = returnOf(value.next)

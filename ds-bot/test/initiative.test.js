@@ -609,6 +609,14 @@ test('a watch set for a new duty goes with it, also when that turn is cut in two
   host.open('b2', host.userWrites('b2', 'Tell me when Chief is done'))
   await watches('b2'); host.end('b2')
   assert.equal(duties.at(-1), undefined)
+  // Also when that goes on in a new part before the old one has ended.
+  host.open('b2', host.userWrites('b2', 'Take care of the checks'))
+  await host.call('update_bot', { duty: DUTY }, 'b2'); host.end('b2')
+  host.open('b2', host.userWrites('b2', 'Tell me when Chief is done'))
+  host.bot().sessionId = 'b3'; host.rt.chatOwners.set('b3', 'b')
+  host.open('b3', { content: textBlock('What was said so far'), source: { kind: SOURCE_KIND, role: 'handoff', handoff: true, resume: true, exchangeId: 'over', handoffFrom: 'b2', byUser: true } })
+  await watches('b3'); host.end('b3')
+  assert.equal(duties.at(-1), undefined)
 })
 
 test('what a watch wakes the Bot for stays its own once the user approved a secret for it', async (t) => {
@@ -2075,6 +2083,7 @@ test('what is saved is read back, and what cannot be read is dropped', () => {
   assert.deepEqual(cleanPace(structuredClone(pace)), pace)
   const turn = { kind: 'come-back', exchangeId: 'x', at: 3, back: { at: 9, for: 'x', setAt: 2 } }
   assert.deepEqual(cleanPace({ turn }), { turn })
+  assert.deepEqual(cleanPace({ turn: { kind: 'come-back', exchangeId: 'x', at: 3, joined: true } }).turn.joined, true, 'the user is in it: nothing to give back')
   assert.deepEqual(cleanPace({ look: { soon: true } }), { look: {} }, 'soon says nothing without a time')
   for (const broken of [{ exchangeId: 1 }, { at: 'x' }, { back: { at: 9, for: '' } }, { back: null }]) assert.deepEqual(cleanPace({ turn: { ...turn, ...broken } }), {}, JSON.stringify(broken))
 })

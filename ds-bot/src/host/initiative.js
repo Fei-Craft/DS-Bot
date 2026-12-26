@@ -236,6 +236,8 @@ export function install(rt) {
       if (data?.owner === id) launches(id, `job:${data.jobId}`)
     } else if (type === 'user/message') {
       const { source } = data ?? {}
+      // The next thing the user writes is another matter.
+      if ((source?.kind === 'user' || source?.kind === REPLY_KIND) && givenIn.get(id) !== rt.live?.get(id)?.turn) givenIn.delete(id)
       // Tried again, gone on with after a failure or in a new part, it is still the same turn.
       // A note or a reading of the time can come into the chat before that message.
       const from = source?.byUser === true ? [id, source.handoffFrom].find(part => givenIn.has(part)) : undefined
@@ -311,6 +313,7 @@ export function install(rt) {
     if (pace.look?.held === true) {
       delete pace.look.held
       pace.look.at ??= now
+      // Saves this as well.
       void rt.dutyWatches?.(bot, 'on')
     }
     if (pace.turn === undefined || pace.turn.joined === true) return
