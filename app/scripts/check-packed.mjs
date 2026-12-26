@@ -75,6 +75,15 @@ if (!existsSync(executable)) {
     join('office-skills', 'office', 'SKILL.md'),
     join(unpacked, 'node_modules', '@deepseek-ai', 'libreoffice-kit', 'lib', 'cli.js'),
     join(unpacked, 'node_modules', 'ds-bot', 'office.js'),
+    join(unpacked, 'node_modules', 'ds-bot', 'package.json'),
+    join(unpacked, 'node_modules', 'ds-bot', 'src', 'host', 'sandbox-permission.js'),
+    join(unpacked, 'node_modules', 'ds-bot', 'src', 'host', 'browser', 'script-child.js'),
+    join(unpacked, 'node_modules', 'ds-bot', 'src', 'host', 'code-mode', 'sandbox-worker.mjs'),
+    join(unpacked, 'node_modules', 'ds-bot', 'src', 'host', 'code-mode', 'protocol.js'),
+    join(unpacked, 'node_modules', 'ds-bot', 'src', 'host', 'code-mode', 'quickjs-memory.js'),
+    join(unpacked, 'node_modules', 'quickjs-emscripten-core', 'package.json'),
+    join(unpacked, 'node_modules', '@jitl', 'quickjs-ng-wasmfile-release-sync', 'package.json'),
+    join(unpacked, 'node_modules', '@jitl', 'quickjs-ffi-types', 'package.json'),
   ]
   const missing = required.filter((entry) => !existsSync(join(resources, entry)))
   // macOS carries the signed "DSH Computer Use" helper outside the asar, in a
@@ -423,6 +432,57 @@ function checkComputerUse(app) {
       assert.ok(tools.length > 0, 'the Cua Driver lists no tools')
       await driver.shutdown?.()
       console.log('check-packed: the Cua Driver loads from ' + sdk + ' and lists ' + tools.length + ' tools')
+    })().then(() => process.exit(process.exitCode ?? 0), error => { console.error(error); process.exit(1) })
+  `, 60_000)
+}
+
+// QuickJS WASM sandbox children (`browser_exec` and `run_code`) spawn under Node `--permission`.
+// In asar-packaged macOS/Windows builds, Node 24 refuses ESM package resolution inside `app.asar`
+// under `--permission`, so both workers must launch from `app.asar.unpacked` with `ds-bot/package.json`
+// and `@jitl/quickjs-ffi-types` unpacked beside them.
+function checkQuickJsSandboxes(app) {
+  runInHost(app, 'QuickJS sandboxes', `
+    const { existsSync } = require('node:fs')
+    const { dirname, join } = require('node:path')
+    const { pathToFileURL } = require('node:url')
+    ;(async () => {
+      const dsBotDir = dirname(appRequire.resolve('ds-bot/package.json'))
+      const { resolveChildScriptPath, runIsolatedScript } = await import(
+        pathToFileURL(join(dsBotDir, 'src', 'host', 'browser', 'script-runner.js')).href
+      )
+      const { ScriptWorkerPool, probePermissionFlag, resolveWorkerScriptPath } = await import(
+        pathToFileURL(join(dsBotDir, 'src', 'host', 'code-mode', 'sandbox-host.js')).href
+      )
+      assert.equal(probePermissionFlag(), true, 'packaged host runtime must support Node --permission')
+      const childPath = resolveChildScriptPath()
+      const workerPath = resolveWorkerScriptPath()
+      assert.ok(existsSync(childPath), 'unpacked script-child.js must exist: ' + childPath)
+      assert.ok(existsSync(workerPath), 'unpacked sandbox-worker.mjs must exist: ' + workerPath)
+      if (process.platform !== 'linux') {
+        assert.ok(!/[\\\\/]app\\.asar[\\\\/]/u.test(childPath), 'script-child.js must resolve outside app.asar: ' + childPath)
+        assert.ok(!/[\\\\/]app\\.asar[\\\\/]/u.test(workerPath), 'sandbox-worker.mjs must resolve outside app.asar: ' + workerPath)
+        assert.ok(/[\\\\/]app\\.asar\\.unpacked[\\\\/]/u.test(childPath), 'script-child.js must resolve inside app.asar.unpacked: ' + childPath)
+        assert.ok(/[\\\\/]app\\.asar\\.unpacked[\\\\/]/u.test(workerPath), 'sandbox-worker.mjs must resolve inside app.asar.unpacked: ' + workerPath)
+      }
+      const browserAnswer = await runIsolatedScript(
+        'const sum = await add(20, 22); done(String(sum))',
+        { add: async (a, b) => a + b },
+        { timeout: 15_000 },
+      )
+      assert.equal(browserAnswer, '42')
+      const pool = new ScriptWorkerPool({ idleTtlMs: 5_000, graceMs: 400 })
+      try {
+        const res = await pool.run({
+          code: 'const v = await tools.double({ n: 21 }); return { v }',
+          bindings: [{ path: ['double'], toolName: 'double' }],
+          onToolCall: async ({ input }) => input.n * 2,
+        }).result
+        assert.equal(res.status, 'completed', JSON.stringify(res.error ?? res))
+        assert.deepEqual(res.returnValue, { v: 42 })
+      } finally {
+        pool.dispose()
+      }
+      console.log('check-packed: QuickJS --permission sandboxes passed (browser_exec + run_code)')
     })().then(() => process.exit(process.exitCode ?? 0), error => { console.error(error); process.exit(1) })
   `, 60_000)
 }
@@ -1143,6 +1203,7 @@ try {
   checkSharp(packedApp)
   checkOffice(packedApp)
   checkPlaywright(packedApp)
+  checkQuickJsSandboxes(packedApp)
   verifyPrimaryRuntimeSeal(packedApp, { cwd: work })
   if (process.platform === 'win32') checkComputerUse(packedApp)
   const modelUrl = await startMock()

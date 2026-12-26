@@ -2350,6 +2350,7 @@ test('R8 P1 (migrateOwnChatTail race): an in-flight cold fillTail started during
   t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
 
   let freshRevision = 'r0'
+  let s1Missing = false
   let releaseColdPage
   const coldPageStarted = new Promise(resolve => {
     const releasePromise = new Promise(res => { releaseColdPage = res })
@@ -2367,7 +2368,9 @@ test('R8 P1 (migrateOwnChatTail race): an in-flight cold fillTail started during
       ],
       's-fresh': [],
     },
-    statImpl: async (id) => ({ revision: id === 's-fresh' ? freshRevision : 'r-old' }),
+    statImpl: async (id) => (id === 's-fresh'
+      ? { revision: freshRevision }
+      : (s1Missing ? undefined : { revision: 'r-old' })),
     pageImpl: async (args) => {
       const id = args.address.sessionId
       if (id === 's-fresh') {
@@ -2403,6 +2406,7 @@ test('R8 P1 (migrateOwnChatTail race): an in-flight cold fillTail started during
     return origSave(...args)
   }
 
+  s1Missing = true
   host.rt.resolveAgent = async () => { throw Object.assign(new Error('Session not found'), { code: 'session/not-found' }) }
   host.rt.desiredModel = async () => undefined
   host.rt.resolveModel = async () => undefined

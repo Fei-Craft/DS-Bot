@@ -1321,3 +1321,19 @@ test('single-app only mode keeps local server form in local state and Cancel ret
   assert.equal(has('bt-apps').length, 0, 'Cancel does not expand into the full catalog')
   assert.deepEqual(nav, [], 'Cancel from single-app view never opens the Connectors catalog route')
 })
+
+test('Recommended grid features Feishu in place of Slack', () => {
+  const feishu = { id: 'feishu', name: 'Feishu', category: 'work', about: 'Docs, messages, and calendars', state: 'off', auth: { kind: 'oauth' }, offFor: [], tools: 0 }
+  const slack = { id: 'slack', name: 'Slack', category: 'work', about: 'Channels and messages', state: 'off', auth: { kind: 'oauth' }, offFor: [], tools: 0 }
+  slots.length = 0
+  renderPage({
+    roster: { connectors: { connectors: [github(), feishu, slack], mail: { accounts: [] } } },
+    actions: {},
+  })
+  const sections = collect(n => n.type === 'section' && n.props?.className === 'bt-app-section')
+  const recommended = sections.find(s => flatten(s).includes('Recommended'))
+  assert.ok(recommended, 'Recommended group renders')
+  const text = flatten(recommended)
+  assert.ok(text.includes('Feishu'), 'Feishu appears in Recommended')
+  assert.ok(!text.includes('Slack'), 'Slack is no longer in Recommended')
+})

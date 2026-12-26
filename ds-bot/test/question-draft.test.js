@@ -322,7 +322,7 @@ test('a withheld IM question shows one notice as it moves between dock and trans
           actions,
           hooks: {
             useRoster: pick => pick(roster),
-            useCards: pick => pick(drawn ? { [sessionId]: { [callId]: 1 } } : {}),
+            useCards: pick => pick(drawn ? { [sessionId]: { [question.id]: 1 } } : {}),
           },
         }),
       }).render()
