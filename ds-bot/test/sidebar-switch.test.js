@@ -940,6 +940,7 @@ test('slide spring keeps open .bt-pane pinned before first frame, settles cleanl
     const readyForDrag = render('open', 300)
     readyForDrag.props.onGrip({ button: 0, pointerId: 2, currentTarget: grip, preventDefault() {} })
     grip.dispatchEvent(new dom.window.MouseEvent('pointermove', { clientX: 380 }))
+    stepFrame(16)
     assert.equal(col.style.width, '380px')
     render('hidden', 0)
     assert.equal(col.style.width, '300px', 'aborted drag must reconcile DOM width to React width before sliding')
@@ -1107,20 +1108,49 @@ async function edgeDrag({ start, reduced = false }, run) {
     }
     return find(render()).props
   }
-  const globals = { document, performance, setTimeout, clearTimeout, requestAnimationFrame: next => setTimeout(next, 0), cancelAnimationFrame: clearTimeout, CSS: { escape: value => value } }
+  let rafId = 1
+  const pendingRafs = new Map()
+  const runRaf = (id) => {
+    const entry = pendingRafs.get(id)
+    if (!entry) return
+    pendingRafs.delete(id)
+    clearTimeout(entry.timer)
+    entry.cb(performance.now())
+  }
+  const flushFrame = () => {
+    for (const id of [...pendingRafs.keys()]) runRaf(id)
+  }
+  const globals = {
+    document, performance, setTimeout, clearTimeout,
+    requestAnimationFrame: (cb) => {
+      const id = rafId++
+      const timer = setTimeout(() => runRaf(id), 0)
+      pendingRafs.set(id, { cb, timer })
+      return id
+    },
+    cancelAnimationFrame: (id) => {
+      const entry = pendingRafs.get(id)
+      if (!entry) return
+      pendingRafs.delete(id)
+      clearTimeout(entry.timer)
+    },
+    CSS: { escape: value => value },
+  }
   Object.assign(sandbox, globals)
   viewport.innerWidth = 1280
   if (reduced) viewport.matchMedia = () => ({ matches: true })
   const pointer = (type, clientX) => grip.dispatchEvent(new dom.window.MouseEvent(type, { clientX }))
   try {
     return await run({
-      column, center, leftColumn,
+      column, center, leftColumn, flushFrame,
       press: () => leftColumn().onGrip({ button: 0, pointerId: 1, currentTarget: grip, preventDefault() {} }),
       move: clientX => pointer('pointermove', clientX),
       release: clientX => pointer('pointerup', clientX),
       settle: ms => new Promise(resolve => setTimeout(resolve, ms)),
     })
   } finally {
+    for (const entry of pendingRafs.values()) clearTimeout(entry.timer)
+    pendingRafs.clear()
     document.head.replaceChildren() // Detach cached style owners with this fixture.
     for (const name of Object.keys(globals)) delete sandbox[name]
     delete viewport.matchMedia
@@ -1157,15 +1187,17 @@ test('a reduced-motion drag that unfolds the rail lands at the dragged width', a
 // The spring rides the snap switch only: after it settles the same drag follows the cursor
 // frame by frame, and the chat's margin takes no transition of its own.
 test('after a snap the spring stops and the drag follows the cursor', async () => {
-  await edgeDrag({ start: { pref: 'rail', width: 280 } }, async ({ column, center, leftColumn, press, move, release, settle }) => {
+  await edgeDrag({ start: { pref: 'rail', width: 280 } }, async ({ column, center, leftColumn, press, move, flushFrame, release, settle }) => {
     press()
     move(200)
+    flushFrame()
     assert.equal(column.dataset.folding, '')
     await settle(800)
     assert.equal(column.hasAttribute('data-folding'), false)
     assert.equal(center.style.getPropertyValue('transition'), 'none')
     for (const x of [280, 300, 330]) {
       move(x)
+      flushFrame()
       assert.equal(column.style.width, `${x}px`)
     }
     release(330)
@@ -1572,12 +1604,14 @@ test('TitleToggle exposes data-left for each sidebar mode', () => {
 })
 
 test('continuing to drag width right after unfolding from rail clears spring lag immediately', async () => {
-  await edgeDrag({ start: { pref: 'rail', width: 280 } }, async ({ column, center, leftColumn, press, move, release, settle }) => {
+  await edgeDrag({ start: { pref: 'rail', width: 280 } }, async ({ column, center, leftColumn, press, move, flushFrame, release, settle }) => {
     press()
     move(200)
+    flushFrame()
     assert.equal(column.dataset.folding, '')
     // Keep dragging width right away without waiting for SPRING_SHAPE to expire.
     move(310)
+    flushFrame()
     assert.equal(column.hasAttribute('data-folding'), false)
     assert.equal(center.style.getPropertyValue('transition'), 'none')
     assert.equal(column.style.width, '310px')
@@ -1773,7 +1807,34 @@ test('aborting an active drag on hide ignores pointerup, and panelYield during s
     if (!node || typeof node !== 'object') return undefined
     return node.type?.name === 'LeftColumn' ? node : findLeft(node.props?.children)
   }
-  const globals = { document, performance, setTimeout, clearTimeout, requestAnimationFrame: next => setTimeout(next, 0), cancelAnimationFrame: clearTimeout, CSS: { escape: value => value } }
+  let rafId = 1
+  const pendingRafs = new Map()
+  const runRaf = (id) => {
+    const entry = pendingRafs.get(id)
+    if (!entry) return
+    pendingRafs.delete(id)
+    clearTimeout(entry.timer)
+    entry.cb(performance.now())
+  }
+  const flushFrame = () => {
+    for (const id of [...pendingRafs.keys()]) runRaf(id)
+  }
+  const globals = {
+    document, performance, setTimeout, clearTimeout,
+    requestAnimationFrame: (cb) => {
+      const id = rafId++
+      const timer = setTimeout(() => runRaf(id), 0)
+      pendingRafs.set(id, { cb, timer })
+      return id
+    },
+    cancelAnimationFrame: (id) => {
+      const entry = pendingRafs.get(id)
+      if (!entry) return
+      pendingRafs.delete(id)
+      clearTimeout(entry.timer)
+    },
+    CSS: { escape: value => value },
+  }
   Object.assign(sandbox, globals)
   viewport.innerWidth = 1000
   try {
@@ -1782,6 +1843,7 @@ test('aborting an active drag on hide ignores pointerup, and panelYield during s
     const start1 = findLeft(render())
     start1.props.onGrip({ button: 0, pointerId: 1, currentTarget: grip, preventDefault() {} })
     grip.dispatchEvent(new dom.window.MouseEvent('pointermove', { clientX: 220 }))
+    flushFrame()
     // Commit React state so `drag` is non-null ({ left: 'open', width: 264 }).
     assert.equal(findLeft(render()).props.mode, 'open')
     stored.pref = 'hidden'
@@ -1812,6 +1874,8 @@ test('aborting an active drag on hide ignores pointerup, and panelYield during s
     const chatRoomSheet = [...document.head.querySelectorAll('style')].map(el => el.sheet?.cssRules?.[0]?.style?.marginLeft ?? '').find(Boolean)
     assert.equal(chatRoomSheet, '88px', 'stale settle timer must not overwrite yielded rail margin with 264px')
   } finally {
+    for (const entry of pendingRafs.values()) clearTimeout(entry.timer)
+    pendingRafs.clear()
     document.head.replaceChildren()
     for (const name of Object.keys(globals)) delete sandbox[name]
   }

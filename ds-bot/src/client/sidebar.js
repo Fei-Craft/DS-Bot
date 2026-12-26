@@ -679,11 +679,13 @@ function topInList(row, list) {
   return node === list ? top : row.offsetTop
 }
 
-function useListGlide(listRef, layout, key) {
+function useListGlide(listRef, layout, key, pausedRef, resumeRef) {
   const tops = useRef({ layout, map: new Map() })
   useLayoutEffect(() => {
     const list = listRef.current
     if (!list) return undefined
+    let dirtyWhilePaused = false
+    let resumeFrame = 0
     const measure = (animate) => {
       const next = new Map()
       const secDeltas = animate ? new Map() : null
@@ -723,11 +725,34 @@ function useListGlide(listRef, layout, key) {
     // Keep baseline coordinates synced whenever height transitions (section fold,
     // DSH Agent drawer, preview wrap) shift rows without changing `key`.
     let observer = null
+    const canMeasureBaseline = () => tops.current.layout === layout && tops.current.map.size > 0 && !reducedMotion()
+    const syncAfterPause = () => {
+      if (!dirtyWhilePaused || pausedRef?.current === true || !canMeasureBaseline()) return
+      dirtyWhilePaused = false
+      if (typeof requestAnimationFrame === 'function') {
+        if (resumeFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(resumeFrame)
+        resumeFrame = requestAnimationFrame(() => {
+          resumeFrame = 0
+          if (pausedRef?.current === true || !canMeasureBaseline()) {
+            dirtyWhilePaused = true
+            return
+          }
+          measure(false)
+        })
+      } else {
+        measure(false)
+      }
+    }
+    if (resumeRef) resumeRef.current = syncAfterPause
     const observe = () => {
       if (typeof ResizeObserver !== 'function') return
       observer?.disconnect()
       observer = new ResizeObserver(() => {
-        if (tops.current.layout === layout && tops.current.map.size > 0 && !reducedMotion()) {
+        if (pausedRef?.current === true) {
+          dirtyWhilePaused = true
+          return
+        }
+        if (canMeasureBaseline()) {
           measure(false)
         }
       })
@@ -735,8 +760,14 @@ function useListGlide(listRef, layout, key) {
       for (const child of list.children ?? []) observer.observe(child)
     }
     const onTransitionEnd = (event) => {
-      if (event.propertyName === 'grid-template-rows' && tops.current.layout === layout && tops.current.map.size > 0 && !reducedMotion()) {
-        measure(false)
+      if (event.propertyName === 'grid-template-rows') {
+        if (pausedRef?.current === true) {
+          dirtyWhilePaused = true
+          return
+        }
+        if (canMeasureBaseline()) {
+          measure(false)
+        }
       }
     }
     list.addEventListener?.('transitionend', onTransitionEnd)
@@ -758,6 +789,8 @@ function useListGlide(listRef, layout, key) {
     }
     return () => {
       if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
+      if (resumeFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(resumeFrame)
+      if (resumeRef && resumeRef.current === syncAfterPause) resumeRef.current = null
       observer?.disconnect()
       list.removeEventListener?.('transitionend', onTransitionEnd)
     }
@@ -876,7 +909,9 @@ export function TeamSidebar(props) {
     () => `${sections.map(s => (wideContent ? s.id : `${s.id}:${s.collapsed ? 1 : 0}`)).join(',')}|${order.map(entry => `${entry.item.id}:${entry.item.sectionId ?? ''}`).join(',')}`,
     [sections, order, wideContent],
   )
-  useListGlide(listRef, wideContent, glideKey)
+  const glidePausedRef = useRef(false)
+  const glideResumeRef = useRef(null)
+  useListGlide(listRef, wideContent, glideKey, glidePausedRef, glideResumeRef)
   // The rail has no name field: a rename asked for there (section menu, palette) opens the full sidebar,
   // and one left open when the sidebar settles into the rail ends, so a later request starts fresh.
   // (A resize drag previews the rail before it commits, so it is left alone until it lands.)
@@ -1391,7 +1426,24 @@ export function TeamSidebar(props) {
       }
       write(last)
     }
-    const onMove = (move) => track(move.clientX)
+    let moveRaf = 0
+    let pendingX = null
+    const cancelMoveRaf = () => {
+      if (moveRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(moveRaf)
+      moveRaf = 0
+      pendingX = null
+    }
+    const flushMove = () => {
+      moveRaf = 0
+      const x = pendingX
+      pendingX = null
+      if (!done && x !== null) track(x)
+    }
+    const onMove = (move) => {
+      if (typeof requestAnimationFrame !== 'function') { track(move.clientX); return }
+      pendingX = move.clientX
+      if (!moveRaf) moveRaf = requestAnimationFrame(flushMove)
+    }
     const ends = ['pointerup', 'pointercancel', 'lostpointercapture']
     // The rules and props take the landed geometry back over; while the fold's
     // spring still runs this waits it out so the landing does not snap. The
@@ -1403,6 +1455,7 @@ export function TeamSidebar(props) {
       landedMode: null,
       landedPushed: null,
       cancel(commitLanded) {
+        cancelMoveRaf()
         if (!done) {
           done = true
           grip.removeEventListener('pointermove', onMove)
@@ -1411,7 +1464,8 @@ export function TeamSidebar(props) {
         }
         if (settleTimer.current) { clearTimeout(settleTimer.current); settleTimer.current = 0 }
         if (springTimer.current) { clearTimeout(springTimer.current); springTimer.current = 0 }
-        if (activeDrag.current === dragState) activeDrag.current = null
+        const wasActive = activeDrag.current === dragState
+        if (wasActive) activeDrag.current = null
         const ownsLeft = chatRoom.isLeftOwner(roomOwner.current)
         if (commitLanded && ownsLeft && column.isConnected && !column.hasAttribute('data-leaving') && modeRef.current !== 'hidden' && dragState.landedPushed !== null) {
           chatRoom.setLeft(Math.max(0, dragState.landedPushed - collapsedWidthRef.current), roomOwner.current)
@@ -1424,12 +1478,18 @@ export function TeamSidebar(props) {
         column.style.removeProperty('--bt-lc-w')
         delete column.dataset.folding
         chatRoom.hold(false, roomOwner.current)
+        if (wasActive) {
+          glidePausedRef.current = false
+          glideResumeRef.current?.()
+        }
       },
     }
     activeDrag.current = dragState
+    glidePausedRef.current = true
     const onEnd = (end) => {
       if (done) return
       done = true
+      cancelMoveRaf()
       if (end.type === 'pointerup') track(end.clientX)
       grip.removeEventListener('pointermove', onMove)
       for (const name of ends) grip.removeEventListener(name, onEnd)
