@@ -110392,7 +110392,7 @@ function MainBotsSection({ roster, actions, run: run2 }) {
       if (ok === false || !turningOn) return;
       clearTimeout(confirmTimer.current);
       setConfirmed(bot.id);
-      confirmTimer.current = setTimeout(() => setConfirmed((cur) => cur === bot.id ? null : cur), 380);
+      confirmTimer.current = setTimeout(() => setConfirmed((cur) => cur === bot.id ? null : cur), SPRING_POP.duration);
     });
   };
   return (0, import_react111.createElement)(

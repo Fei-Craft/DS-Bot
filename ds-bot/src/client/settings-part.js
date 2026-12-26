@@ -15,6 +15,7 @@ import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { isLocalRoute } from '../shared/agent-routes.js'
 import { noteClientError } from './diagnostics.js'
 import { t } from './i18n.js'
+import { SPRING_POP } from './springs.js'
 import { runningEnterMode } from './enter-key.js'
 import { PREFERENCE_ITEMS, SettingsPreferences } from './settings-preferences.js'
 import {
@@ -374,7 +375,7 @@ function MainBotsSection({ roster, actions, run }) {
       if (ok === false || !turningOn) return
       clearTimeout(confirmTimer.current)
       setConfirmed(bot.id)
-      confirmTimer.current = setTimeout(() => setConfirmed(cur => (cur === bot.id ? null : cur)), 380)
+      confirmTimer.current = setTimeout(() => setConfirmed(cur => (cur === bot.id ? null : cur)), SPRING_POP.duration)
     })
   }
   return h(SetSection, { title: t('Main Bots'), tour: 'main-bot', settingId: 'main-bots' },
