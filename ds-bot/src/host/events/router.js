@@ -161,8 +161,8 @@ export function writeJsonAtomic(rt, path, data, { leaseFence, token } = {}) {
   const parentDir = dirname(path)
   mkdirSync(parentDir, { recursive: true })
   const temp = `${path}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`
-  writeFileFlushedSync(temp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
   try {
+    writeFileFlushedSync(temp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
     replaceFileSync(temp, path, verifyLease)
   } catch (error) {
     try { unlinkSync(temp) } catch { /* best-effort */ }
@@ -761,6 +761,19 @@ export function createEventRouter(rt, eventLedger, {
     if (!targetAccepted || typeof targetAccepted !== 'object' || !targetAccepted.outcome) return null
     if (targetAccepted.deliveryKey && targetAccepted.deliveryKey !== deliveryKey) return null
     return targetAccepted
+  }
+
+  function hasDeliveryAttemptOrReceipt(item) {
+    const dKey = item?.deliveryKey
+    if (!dKey) return false
+    return Boolean(
+      matchingTargetAccepted(item.targetAccepted, dKey)
+      || (Array.isArray(item.attemptedSessionIds) && item.attemptedSessionIds.length > 0)
+      || contextQueue.some(q => q.deliveryKey === dKey)
+      || contextConsumedKeys.has(dKey)
+      || notifyAlerts.some(a => a.deliveryKey === dKey)
+      || notifyReceivedKeys.has(dKey),
+    )
   }
 
   function mergePendingEntry(list, item) {
@@ -1759,11 +1772,17 @@ export function createEventRouter(rt, eventLedger, {
     for (const item of pendingDeliveries) {
       if (item.watchId !== nextWatch.id) continue
       if (
-        matchingTargetAccepted(item.targetAccepted, item.deliveryKey)
+        hasDeliveryAttemptOrReceipt(item)
         || inFlightDeliveries.has(item.deliveryKey)
         || flushingCoalescedKeys.has(item.deliveryKey)
       ) {
         effectiveKeepKeys.add(item.deliveryKey)
+      }
+    }
+    for (const [dKey, entry] of coalesceRetryMap.entries()) {
+      if (entry.watchId !== nextWatch.id) continue
+      if (hasDeliveryAttemptOrReceipt({ deliveryKey: dKey })) {
+        effectiveKeepKeys.add(dKey)
       }
     }
     const isExcluded = dKey => Boolean(dKey && effectiveKeepKeys.has(dKey))
@@ -2104,7 +2123,7 @@ export function createEventRouter(rt, eventLedger, {
         next.push(item)
         continue
       }
-      const hasAccepted = preserveAccepted && Boolean(matchingTargetAccepted(item.targetAccepted, item.deliveryKey))
+      const hasAccepted = preserveAccepted && hasDeliveryAttemptOrReceipt(item)
       if (isKeptKey(item.deliveryKey) || hasAccepted) {
         if (hasAccepted) keptAcceptedKeys.add(item.deliveryKey)
         if ((promoteKeptToImmediate || hasAccepted) && item.kind !== 'immediate') {
@@ -4142,7 +4161,7 @@ export function createEventRouter(rt, eventLedger, {
           const dKey = item?.deliveryKey
           if (liveWatch && isClaimedForDelivery(liveWatch, dKey)) continue
           const pendingRec = dKey ? pendingDeliveries.find(p => p.deliveryKey === dKey) : null
-          if (dKey && matchingTargetAccepted(pendingRec?.targetAccepted, dKey)) continue
+          if (dKey && hasDeliveryAttemptOrReceipt(pendingRec)) continue
           if (
             isCircuitBroken
             && (item.watchVersion == null || liveWatch.version === item.watchVersion + 1)
@@ -4522,47 +4541,76 @@ export function createEventRouter(rt, eventLedger, {
       try {
       const existingPending = dKey ? pendingDeliveries.find(p => p.deliveryKey === dKey) : null
       const acceptedReceipt = dKey ? matchingTargetAccepted(existingPending?.targetAccepted, dKey) : null
+      const hasPriorAttemptOrReceipt = Boolean(existingPending && hasDeliveryAttemptOrReceipt(existingPending))
       const liveWatch = watches.find(w => w.id === entry.watchId)
-      if (!liveWatch && acceptedReceipt) {
-        const reconciledRes = {
-          outcome: acceptedReceipt.outcome,
-          deduplicated: true,
-          ...(acceptedReceipt.sessionId ? { sessionId: acceptedReceipt.sessionId } : {}),
-        }
-        const entryFoldedKeys = (entry.folded ?? []).map(f => f?.deliveryKey).filter(Boolean)
-        try {
-          await eventLedger.recordDecision({
-            eventId: entry.latestEvent.id,
-            deliveryKey: dKey,
-            watchId: entry.watchId,
-            subId: entry.watchId,
-            outcome: acceptedReceipt.outcome,
-            deduplicated: true,
-            ...(acceptedReceipt.sessionId ? { sessionId: acceptedReceipt.sessionId } : {}),
-            ...(entryFoldedKeys.length > 0 ? { foldedDeliveryKeys: entryFoldedKeys } : {}),
-          }, { privateBotId: entry.privateBotId, nowMs })
-          await recordFoldedTerminalOutcomes(entry.folded, reconciledRes, {
-            watchId: entry.watchId,
-            deliveryKey: dKey,
-            target: existingPending?.target ?? null,
-            nowMs,
-          })
-          removePendingKeys(coalesceEntryKeys(entry), token)
-          return reconciledRes
-        } catch (err) {
-          if (err?.code === 'ELOCKLOST' || err?.code === 'bot/read-only' || !isTokenValid(token)) {
-            return { outcome: 'aborted_lease_lost', skipped: true }
+      if (!liveWatch && hasPriorAttemptOrReceipt) {
+        const fallbackTarget = existingPending?.target ?? (existingPending?.targetKey?.startsWith('room:')
+          ? { kind: 'room', roomId: existingPending.targetKey.slice(5) }
+          : (existingPending?.targetKey?.startsWith('bot:') ? { kind: 'bot', botId: existingPending.targetKey.slice(4) } : null))
+        let reconciled = acceptedReceipt
+        if (!reconciled && (contextQueue.some(q => q.deliveryKey === dKey) || contextConsumedKeys.has(dKey))) {
+          reconciled = { outcome: 'context_queued' }
+        } else if (!reconciled && (notifyAlerts.some(a => a.deliveryKey === dKey) || notifyReceivedKeys.has(dKey))) {
+          reconciled = { outcome: 'notified' }
+        } else if (!reconciled && fallbackTarget) {
+          try {
+            reconciled = await checkTargetAlreadyAccepted(
+              { id: entry.watchId, mode: existingPending?.mode ?? 'wake', target: fallbackTarget },
+              dKey,
+              { attemptedSessionIds: existingPending?.attemptedSessionIds },
+            )
+          } catch (queryErr) {
+            if (queryErr?.code === 'ELOCKLOST' || queryErr?.code === 'bot/read-only' || !isTokenValid(token)) {
+              return { outcome: 'aborted_lease_lost', skipped: true }
+            }
+            reconciled = { uncertain: true, status: 'query_error' }
           }
-          rt.warn?.('ds-bot: failed to reconcile accepted coalesced delivery %s after watch delete: %s', dKey, err?.message ?? err)
+        }
+        if (reconciled?.uncertain === true) {
           requeueCoalescedForStatusRetry(entry, token)
-          return { ...reconciledRes, bookkeepingComplete: false }
+          return { outcome: 'deferred_status_unknown', skipped: true }
+        }
+        if (reconciled) {
+          const reconciledRes = {
+            outcome: reconciled.outcome,
+            deduplicated: true,
+            ...(reconciled.sessionId ? { sessionId: reconciled.sessionId } : {}),
+          }
+          const entryFoldedKeys = (entry.folded ?? []).map(f => f?.deliveryKey).filter(Boolean)
+          try {
+            await eventLedger.recordDecision({
+              eventId: entry.latestEvent.id,
+              deliveryKey: dKey,
+              watchId: entry.watchId,
+              subId: entry.watchId,
+              outcome: reconciled.outcome,
+              deduplicated: true,
+              ...(reconciled.sessionId ? { sessionId: reconciled.sessionId } : {}),
+              ...(entryFoldedKeys.length > 0 ? { foldedDeliveryKeys: entryFoldedKeys } : {}),
+            }, { privateBotId: entry.privateBotId, nowMs })
+            await recordFoldedTerminalOutcomes(entry.folded, reconciledRes, {
+              watchId: entry.watchId,
+              deliveryKey: dKey,
+              target: fallbackTarget,
+              nowMs,
+            })
+            removePendingKeys(coalesceEntryKeys(entry), token)
+            return reconciledRes
+          } catch (err) {
+            if (err?.code === 'ELOCKLOST' || err?.code === 'bot/read-only' || !isTokenValid(token)) {
+              return { outcome: 'aborted_lease_lost', skipped: true }
+            }
+            rt.warn?.('ds-bot: failed to reconcile accepted coalesced delivery %s after watch delete: %s', dKey, err?.message ?? err)
+            requeueCoalescedForStatusRetry(entry, token)
+            return { ...reconciledRes, bookkeepingComplete: false }
+          }
         }
       }
       const eligible = liveWatch && (
         (liveWatch.enabled && liveWatch.status === 'active')
         || isClaimedForDelivery(liveWatch, dKey)
       )
-      if (!acceptedReceipt && (!eligible || (entry.watchVersion != null && liveWatch.version !== entry.watchVersion))) {
+      if (!hasPriorAttemptOrReceipt && (!eligible || (entry.watchVersion != null && liveWatch.version !== entry.watchVersion))) {
         if (
           liveWatch
           && liveWatch.status === 'paused'
@@ -4629,7 +4677,7 @@ export function createEventRouter(rt, eventLedger, {
         return { outcome: 'skipped_stale_watch', skipped: true }
       }
       const recoveryAccess = createRecoveryAccessChecker(entry.latestEvent)
-      if (!acceptedReceipt && typeof recoveryAccess === 'function' && !recoveryAccess(liveWatch.target)) {
+      if (!hasPriorAttemptOrReceipt && typeof recoveryAccess === 'function' && !recoveryAccess(liveWatch.target)) {
         const deniedFoldedKeys = (entry.folded ?? []).map(f => f?.deliveryKey).filter(Boolean)
         await eventLedger.recordDecision({
           eventId: entry.latestEvent.id,
@@ -4688,6 +4736,8 @@ export function createEventRouter(rt, eventLedger, {
         privateBotId: entry.privateBotId,
         expectedVersion: entry.watchVersion ?? liveWatch.version,
         deliveryKey: entry.deliveryKey,
+        attemptedSessionIds: existingPending?.attemptedSessionIds,
+        targetAccepted: existingPending?.targetAccepted,
         keepPendingKeys,
         deferPendingRemoval: true,
         foldedDeliveryKeys: entryFoldedKeys,
@@ -5507,6 +5557,9 @@ export function createEventRouter(rt, eventLedger, {
         reason: 'Principal is not authorized to deliver to this target',
         target: liveWatch.target,
       }, { privateBotId: priv, nowMs })
+      if (claimedForThisKey) {
+        completeWatch(liveWatch.id, { nowMs, token: activeToken })
+      }
       removePending(dKey, activeToken)
       return { watchId: entry.watchId, ...(entry.isPrimaryWatch ? {} : { subId: entry.watchId }), outcome: 'denied_source_scope', denied: true, targetKey: tKey }
     }
@@ -6233,12 +6286,27 @@ export function createEventRouter(rt, eventLedger, {
           : (w.createdBy && w.createdBy !== 'user' && rt.botOf?.(w.createdBy)?.private === true
             ? w.createdBy
             : (w.config?.botId && rt.botOf?.(w.config.botId)?.private === true ? w.config.botId : undefined))
-        if (eventLedger.hasTerminalDecision?.(w.claimedDeliveryKey, {
+        let hasTerminal = Boolean(eventLedger.hasTerminalDecision?.(w.claimedDeliveryKey, {
           watchId: w.id,
           targetKey: tKey,
           privateBotId: privId,
           nowMs,
-        })) {
+        }))
+        if (!hasTerminal && privId === undefined) {
+          for (const bot of Object.values(rt.state?.bots ?? {})) {
+            if (bot?.private !== true || !bot.id) continue
+            if (eventLedger.hasTerminalDecision?.(w.claimedDeliveryKey, {
+              watchId: w.id,
+              targetKey: tKey,
+              privateBotId: bot.id,
+              nowMs,
+            })) {
+              hasTerminal = true
+              break
+            }
+          }
+        }
+        if (hasTerminal) {
           try {
             completeWatch(w.id, { nowMs, token: activeToken })
             pruned += 1

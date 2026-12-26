@@ -4224,23 +4224,61 @@ test('PR4697-R8-5: internal part_switch try/finally, roomOwners pruning, GitHub 
   h.ctx.get = origCtxGet
 
   // --- 3) probes.js: GitHub non-array 200 & overflow detail check must not bump trackedAt ahead of page-1 PRs ---
-  const ghWatch = (await h.call('events-watch-save', {
+  let ghMode = '304-with-overflow-update'
+  let detailHits = 0
+  let nonArrayHits = 0
+  const { baseUrl: ghR8Url } = await startHttpServer(t, (req, res) => {
+    const s = req.url ?? ''
+    if (s.includes('/pulls?state=open')) {
+      if (ghMode === 'non-array-200') {
+        nonArrayHits += 1
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ message: 'unexpected object payload' }))
+        return
+      }
+      res.writeHead(304, { ETag: '"etag-open-v1"' })
+      res.end()
+      return
+    }
+    if (s.includes('/pulls/3')) {
+      detailHits += 1
+      res.writeHead(200, { 'Content-Type': 'application/json', ETag: '"pr3-v2"' })
+      res.end(JSON.stringify({
+        number: 3,
+        title: 'Overflow C updated title',
+        state: 'open',
+        merged: false,
+        draft: false,
+        head: { sha: 'c2' },
+        html_url: 'https://github.com/acme/r8-repo/pull/3',
+        user: { login: 'carol' },
+      }))
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end('[]')
+  })
+  const hGh = createHost(t, { eventsConfig: { allowLoopbackHttp: true } })
+  await hGh.rt.load()
+  const ghWatch = (await hGh.call('events-watch-save', {
     watch: {
       name: 'GH R8 overflow & non-array watch',
       kind: 'github',
       target: { kind: 'bot', botId: 'b1' },
       config: {
         repo: 'acme/r8-repo',
-        signals: ['pr_state'],
+        apiBase: ghR8Url,
+        watch: ['pr_state'],
         maxPrs: 2,
+        tokenSecret: '',
         fastPath: { coalesceMs: 0 },
       },
     },
   })).value.watch
   // Seed legacy pre-openPageTracked runtime state: PR 1 & 2 on page 1 (trackedAt 2000/1900),
   // PR 3 as overflow (trackedAt 1000, onOpenPage: false).
-  const rtStatePath = join(h.home, 'events', 'runtime', `${ghWatch.id}.json`)
-  mkdirSync(join(h.home, 'events', 'runtime'), { recursive: true })
+  const rtStatePath = join(hGh.home, 'events', 'runtime', `${ghWatch.id}.json`)
+  mkdirSync(join(hGh.home, 'events', 'runtime'), { recursive: true })
   writeFileSync(rtStatePath, JSON.stringify({
     baselined: true,
     etags: { pulls: '"etag-open-v1"' },
@@ -4250,46 +4288,21 @@ test('PR4697-R8-5: internal part_switch try/finally, roomOwners pruning, GitHub 
       '3': { number: 3, title: 'Overflow C', state: 'open', merged: false, draft: false, headSha: 'c1', url: 'https://github.com/acme/r8-repo/pull/3', author: 'carol', actor: 'carol', trackedAt: 1000, onOpenPage: false },
     },
   }, null, 2))
-  const origFetch = globalThis.fetch
-  let mode = '304-with-overflow-update'
-  globalThis.fetch = async (url) => {
-    const s = String(url)
-    if (s.includes('/pulls?state=open')) {
-      if (mode === 'non-array-200') {
-        return new Response(JSON.stringify({ message: 'unexpected object payload' }), { status: 200, headers: { 'content-type': 'application/json' } })
-      }
-      return new Response(null, { status: 304, headers: { etag: '"etag-open-v1"' } })
-    }
-    if (s.includes('/pulls/3')) {
-      return new Response(JSON.stringify({
-        number: 3,
-        title: 'Overflow C updated title',
-        state: 'open',
-        merged: false,
-        draft: false,
-        head: { sha: 'c2' },
-        html_url: 'https://github.com/acme/r8-repo/pull/3',
-        user: { login: 'carol' },
-      }), { status: 200, headers: { 'content-type': 'application/json', etag: '"pr3-v2"' } })
-    }
-    return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } })
-  }
-  try {
-    // Poll 1: 304 on open-list + 200 on overflow PR #3 -> PR #3 trackedAt MUST stay 1000 (not bumped to nowMs!)
-    await h.rt.events.probes.pollWatch(ghWatch.id, { nowMs: 50_000 })
-    const afterPoll1 = JSON.parse(readFileSync(rtStatePath, 'utf8'))
-    assert.equal(afterPoll1.trackedPrs['3'].trackedAt, 1000, 'overflow detail check must preserve prior trackedAt instead of overtaking page-1 PRs')
-    assert.equal(afterPoll1.trackedPrs['3'].onOpenPage, false)
+  // Poll 1: 304 on open-list + 200 on overflow PR #3 -> PR #3 updates title & preserves trackedAt=1000!
+  await hGh.rt.events.probes.pollWatch(ghWatch.id, { nowMs: 50_000 })
+  assert.equal(detailHits, 1, 'overflow PR #3 detail endpoint must have been fetched on 304')
+  const afterPoll1 = JSON.parse(readFileSync(rtStatePath, 'utf8'))
+  assert.equal(afterPoll1.trackedPrs['3'].title, 'Overflow C updated title')
+  assert.equal(afterPoll1.trackedPrs['3'].trackedAt, 1000, 'overflow detail check must preserve prior trackedAt instead of overtaking page-1 PRs')
+  assert.equal(afterPoll1.trackedPrs['3'].onOpenPage, false)
 
-    // Poll 2: unexpected non-array 200 payload -> MUST preserve all 3 trackedPrs without false-closing!
-    mode = 'non-array-200'
-    const resNonArr = await h.rt.events.probes.pollWatch(ghWatch.id, { nowMs: 60_000 })
-    assert.equal(resNonArr.emitted, 0, 'non-array 200 response must not emit false closed/merged events')
-    const afterPoll2 = JSON.parse(readFileSync(rtStatePath, 'utf8'))
-    assert.deepEqual(Object.keys(afterPoll2.trackedPrs).sort(), ['1', '2', '3'])
-  } finally {
-    globalThis.fetch = origFetch
-  }
+  // Poll 2: unexpected non-array 200 payload -> MUST preserve all 3 trackedPrs without false-closing!
+  ghMode = 'non-array-200'
+  const resNonArr = await hGh.rt.events.probes.pollWatch(ghWatch.id, { nowMs: 60_000 })
+  assert.equal(nonArrayHits, 1)
+  assert.equal(resNonArr.emitted, 0, 'non-array 200 response must not emit false closed/merged events')
+  const afterPoll2 = JSON.parse(readFileSync(rtStatePath, 'utf8'))
+  assert.deepEqual(Object.keys(afterPoll2.trackedPrs).sort(), ['1', '2', '3'])
 
   // --- 4) index.js: stuck gen-N recoveryInFlight cannot permanently wedge gen N+1 takeover ---
   const h2 = createHost(t, { eventsConfig: { staleRecoveryUnwindMs: 30 } })
@@ -4356,4 +4369,339 @@ test('PR4697-R8-5: internal part_switch try/finally, roomOwners pruning, GitHub 
   assert.ok(elapsed < 2_000, `gen-2 recovery must not hang behind stuck gen-1 (took ${elapsed}ms)`)
   assert.equal(h2.followups.length, 1, 'gen-2 recovery must deliver pending event despite stuck gen-1')
   assert.equal(h2.rt.events.router.listPendingDeliveries().length, 0)
+})
+
+// =============================================================================
+// PR #4697 R9-1 (P1): pauseWatch circuit-break keeps already-attempted and
+// contextQueue/notifyAlerts deliveries out of DLQ so recovery reconciles them
+// via Step 0 checkTargetAlreadyAccepted without double-delivery
+// =============================================================================
+test('PR4697-R9-1: pauseWatch circuit-break keeps attemptedSessionIds and contextQueue/notifyAlerts deliveries out of DLQ for idempotent Step 0 reconciliation', async (t) => {
+  const h = createHost(t, { eventsConfig: { statusRetryMs: 60_000 } })
+  await h.rt.load()
+
+  // --- Subcase A: pending entry with attemptedSessionIds (unsettled wake attempt) ---
+  const wWake = (await h.call('events-watch-save', {
+    watch: {
+      name: 'R9 attempted wake watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r9-attempt' }, fastPath: { coalesceMs: 0, maxPerHour: 1 } },
+    },
+  })).value.watch
+  const evAttempt = await h.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'r9-attempt', name: 'R9Attempt' },
+    trust: 'external_untrusted',
+    eventType: 'alert',
+    entityKey: 'ent-attempt',
+    summary: 'Wake event already handed to target before crash',
+    dedupeKey: 'pr4697-r9-attempt-1',
+  })
+  const kAttempt = h.rt.events.router.deliveryKeyOf(evAttempt.id, wWake.id, 'bot:b1')
+  writeFileSync(join(h.home, 'events', 'pending-deliveries.json'), JSON.stringify([{
+    deliveryKey: kAttempt,
+    kind: 'immediate',
+    eventId: evAttempt.id,
+    event: evAttempt,
+    watchId: wWake.id,
+    watchVersion: wWake.version,
+    mode: 'wake',
+    target: { kind: 'bot', botId: 'b1' },
+    targetKey: 'bot:b1',
+    isVirtual: false,
+    coalescedCount: 1,
+    attemptedSessionIds: ['b1'],
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  }], null, 2))
+  h.rt.events.router.reloadForLease(h.rt.events.leaseFence.sync())
+
+  // Circuit-break wWake via pauseWatch -> MUST keep kAttempt out of DLQ!
+  h.rt.events.router.pauseWatch(wWake.id, 'rate_limit', { lastError: 'Rate limit exceeded' })
+  await delay(20)
+  assert.equal(
+    h.rt.events.router.listDeadLetters({ limit: 50 }).some(d => d.deliveryKey === kAttempt),
+    false,
+    'pending entry with attemptedSessionIds must NOT be swept into DLQ on circuit-break pauseWatch',
+  )
+  assert.equal(
+    h.rt.events.ledger.readEvent(evAttempt.id).decisions.some(d => d.outcome === 'paused_rate_limit'),
+    false,
+    'pending entry with attemptedSessionIds must NOT record paused_rate_limit before Step 0 reconciliation',
+  )
+  assert.equal(
+    h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === kAttempt),
+    true,
+    'pending entry with attemptedSessionIds must remain in pendingDeliveries for Step 0 reconciliation',
+  )
+
+  // Recovery queries target status -> target confirms delivered -> reconciles without double-delivery!
+  const origQuery = h.rt.queryDeliveryStatus
+  h.rt.queryDeliveryStatus = async (_sid, q) => (
+    q?.idempotencyKey === kAttempt
+      ? { status: 'delivered', consumed: true }
+      : { status: 'not_found', consumed: false }
+  )
+  const recWake = await h.rt.events.router.recoverPendingDeliveries()
+  h.rt.queryDeliveryStatus = origQuery
+  assert.equal(recWake.deferred, 0)
+  assert.equal(h.followups.length, 0, 'Step 0 reconciliation must NOT double-deliver kAttempt')
+  assert.equal(h.rt.events.router.listDeadLetters({ limit: 50 }).some(d => d.deliveryKey === kAttempt), false)
+  assert.ok(
+    h.rt.events.ledger.readEvent(evAttempt.id).decisions.some(d => d.deliveryKey === kAttempt && d.outcome === 'delivered' && d.deduplicated === true),
+    'kAttempt must reconcile as delivered (deduplicated) instead of DLQ',
+  )
+  assert.equal(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === kAttempt), false)
+
+  // --- Subcase B: pending entries already durable in contextQueue or notifyAlerts (without targetAccepted) ---
+  const wCtx = (await h.call('events-watch-save', {
+    watch: {
+      name: 'R9 context queued watch',
+      kind: 'push',
+      mode: 'context',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'r9-ctx-rec' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  const wNotif = (await h.call('events-watch-save', {
+    watch: {
+      name: 'R9 notify alert watch',
+      kind: 'push',
+      mode: 'notify',
+      target: null,
+      config: { match: { sourceId: 'r9-notif-rec' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  // Fail recordDecision right after delivery to contextQueue / notifyAlerts so items are durable
+  // in context-queue.json & notify-alerts.json, then clear targetAccepted on disk to simulate
+  // a crash between target write and markPendingTargetAccepted!
+  const origRecordDecision = h.rt.events.ledger.recordDecision
+  h.rt.events.ledger.recordDecision = async (rec, opts) => {
+    if (rec?.outcome === 'context_queued' || rec?.outcome === 'notified') {
+      throw new Error('Simulated crash before ledger decision')
+    }
+    return await origRecordDecision(rec, opts)
+  }
+  const eCtx = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r9-ctx-rec', name: 'R9CtxRec' },
+    eventType: 'note',
+    summary: 'Context event durable before markPendingTargetAccepted',
+    dedupeKey: 'pr4697-r9-ctx-1',
+  })
+  const eNotif = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r9-notif-rec', name: 'R9NotifRec' },
+    eventType: 'note',
+    summary: 'Notify event durable before markPendingTargetAccepted',
+    dedupeKey: 'pr4697-r9-notif-1',
+  })
+  h.rt.events.ledger.recordDecision = origRecordDecision
+
+  const kCtx = h.rt.events.router.deliveryKeyOf(eCtx.event.id, wCtx.id, 'bot:b2')
+  const kNotif = h.rt.events.router.deliveryKeyOf(eNotif.event.id, wNotif.id, 'user')
+  // Strip targetAccepted from pending-deliveries.json to simulate crash BEFORE markPendingTargetAccepted
+  const pendingPath = join(h.home, 'events', 'pending-deliveries.json')
+  const stripped = JSON.parse(readFileSync(pendingPath, 'utf8')).map((item) => {
+    const copy = { ...item }
+    delete copy.targetAccepted
+    return copy
+  })
+  writeFileSync(pendingPath, JSON.stringify(stripped, null, 2))
+  h.rt.events.router.reloadForLease(h.rt.events.leaseFence.sync())
+
+  h.rt.events.router.pauseWatch(wCtx.id, 'context_queue_full', { lastError: 'Context queue full' })
+  h.rt.events.router.pauseWatch(wNotif.id, 'rate_limit', { lastError: 'Rate limit exceeded' })
+  await delay(20)
+
+  const dlqKeys = new Set(h.rt.events.router.listDeadLetters({ limit: 50 }).map(d => d.deliveryKey))
+  assert.equal(dlqKeys.has(kCtx), false, 'contextQueue-durable delivery must NOT be dead-lettered by pauseWatch')
+  assert.equal(dlqKeys.has(kNotif), false, 'notifyAlerts-durable delivery must NOT be dead-lettered by pauseWatch')
+  const keptPendingKeys = new Set(h.rt.events.router.listPendingDeliveries().map(p => p.deliveryKey))
+  assert.ok(keptPendingKeys.has(kCtx), 'kCtx must stay pending for Step 0 reconciliation')
+  assert.ok(keptPendingKeys.has(kNotif), 'kNotif must stay pending for Step 0 reconciliation')
+
+  const recBoth = await h.rt.events.router.recoverPendingDeliveries()
+  assert.equal(recBoth.deferred, 0)
+  assert.ok(h.rt.events.ledger.readEvent(eCtx.event.id).decisions.some(d => d.deliveryKey === kCtx && d.outcome === 'context_queued' && d.deduplicated === true))
+  assert.ok(h.rt.events.ledger.readEvent(eNotif.event.id).decisions.some(d => d.deliveryKey === kNotif && d.outcome === 'notified' && d.deduplicated === true))
+  assert.equal(h.rt.events.router.listPendingDeliveries().length, 0)
+})
+
+// =============================================================================
+// PR #4697 R9-2 (P2s): dispatchPlanEntry principal-denial one-shot completion,
+// claimed one-shot recovery sweep across private Bot shard, and
+// onPausedTrailingEvent fan-out to non-paused matching push watches
+// =============================================================================
+test('PR4697-R9-2: dispatchPlanEntry principal-denial completes claimed one-shot, private-shard claimed one-shot sweep finalizes, and onPausedTrailingEvent fans out to matching push watches', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  // --- 1) dispatchPlanEntry principal-denial completes claimed one-shot watch ---
+  const wOnceDenied = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Claimed one-shot principal denied',
+      kind: 'push',
+      once: true,
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r9-once-deny' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  const evDeny = await h.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'r9-once-deny', name: 'R9OnceDeny' },
+    trust: 'external_untrusted',
+    eventType: 'ping',
+    summary: 'Revoked principal planned event',
+    dedupeKey: 'pr4697-r9-deny-1',
+    meta: { principalScoped: true, keyId: 'revoked_key_r9' },
+  })
+  const kDeny = h.rt.events.router.deliveryKeyOf(evDeny.id, wOnceDenied.id, 'bot:b1')
+  const watchesPath = join(h.home, 'events', 'watches.json')
+  const wList1 = JSON.parse(readFileSync(watchesPath, 'utf8'))
+  const denyRec = wList1.find(w => w.id === wOnceDenied.id)
+  denyRec.enabled = false
+  denyRec.status = 'claimed'
+  denyRec.claimedDeliveryKey = kDeny
+  writeFileSync(watchesPath, JSON.stringify(wList1, null, 2))
+  writeFileSync(join(h.home, 'events', 'pending-deliveries.json'), JSON.stringify([{
+    deliveryKey: kDeny,
+    kind: 'planned',
+    eventId: evDeny.id,
+    event: evDeny,
+    watchId: wOnceDenied.id,
+    watchVersion: denyRec.version,
+    mode: 'wake',
+    target: { kind: 'bot', botId: 'b1' },
+    targetKey: 'bot:b1',
+    isVirtual: false,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  }], null, 2))
+  h.rt.apiPrincipalByKeyId = () => null
+  h.rt.events.router.reloadForLease(h.rt.events.leaseFence.sync())
+  await h.rt.events.router.recoverPendingDeliveries()
+  assert.equal(h.rt.events.router.getWatch(wOnceDenied.id).status, 'completed', 'claimed one-shot denied by principal in dispatchPlanEntry must finalize to completed')
+  assert.ok(h.rt.events.ledger.readEvent(evDeny.id).decisions.some(d => d.deliveryKey === kDeny && d.outcome === 'denied_source_scope'))
+  delete h.rt.apiPrincipalByKeyId
+
+  // --- 2) claimed one-shot recovery sweep finds terminal decision in private Bot shard when target=user & createdBy=user ---
+  h.rt.state.bots.bPriv = {
+    id: 'bPriv',
+    name: 'PrivateBot',
+    sessionId: 'bPriv',
+    private: true,
+    workspace: h.workRoot,
+  }
+  const wPrivSweep = (await h.call('events-watch-save', {
+    watch: {
+      name: 'User one-shot with private shard decision',
+      kind: 'push',
+      once: true,
+      mode: 'notify',
+      target: null,
+      config: { match: { sourceId: 'r9-priv-sweep' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  const evPriv = await h.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'r9-priv-sweep', name: 'R9PrivSweep' },
+    trust: 'external_untrusted',
+    eventType: 'ping',
+    summary: 'Private shard event for user one-shot watch',
+    dedupeKey: 'pr4697-r9-priv-sweep-1',
+    privateBotId: 'bPriv',
+  }, { privateBotId: 'bPriv' })
+  const kPriv = h.rt.events.router.deliveryKeyOf(evPriv.id, wPrivSweep.id, 'user')
+  await h.rt.events.ledger.recordDecision({
+    eventId: evPriv.id,
+    deliveryKey: kPriv,
+    watchId: wPrivSweep.id,
+    subId: wPrivSweep.id,
+    outcome: 'notified',
+    target: { kind: 'user' },
+  }, { privateBotId: 'bPriv' })
+  const wList2 = JSON.parse(readFileSync(watchesPath, 'utf8'))
+  const privRec = wList2.find(w => w.id === wPrivSweep.id)
+  privRec.enabled = false
+  privRec.status = 'claimed'
+  privRec.claimedDeliveryKey = kPriv
+  writeFileSync(watchesPath, JSON.stringify(wList2, null, 2))
+  writeFileSync(join(h.home, 'events', 'pending-deliveries.json'), '[]\n')
+  h.rt.events.router.reloadForLease(h.rt.events.leaseFence.sync())
+  await h.rt.events.router.recoverPendingDeliveries()
+  assert.equal(h.rt.events.router.getWatch(wPrivSweep.id).status, 'completed', 'claimed one-shot recovery sweep must check private Bot shards when privId is undefined')
+
+  // --- 3) onPausedTrailingEvent fans out trailing polled events to independent enabled push watches ---
+  const { baseUrl: ghR9Url } = await startHttpServer(t, (req, res) => {
+    const s = req.url ?? ''
+    if (s.includes('/pulls?state=open')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end('[]')
+      return
+    }
+    const m = /\/pulls\/(\d+)$/.exec(s)
+    if (m) {
+      const n = Number(m[1])
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({
+        number: n,
+        title: `PR ${n}`,
+        state: 'closed',
+        merged: true,
+        merged_at: '2026-12-26T10:00:00Z',
+        draft: false,
+        head: { sha: `s${n}` },
+        html_url: `https://github.com/acme/r9-fanout/pull/${n}`,
+        user: { login: 'dev' },
+        merged_by: { login: 'dev' },
+      }))
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end('[]')
+  })
+  const hFan = createHost(t, { eventsConfig: { allowLoopbackHttp: true } })
+  await hFan.rt.load()
+  const wGhSrc = (await hFan.call('events-watch-save', {
+    watch: {
+      name: 'GH source watch (maxPerHour=1)',
+      kind: 'github',
+      target: { kind: 'bot', botId: 'b1' },
+      config: {
+        repo: 'acme/r9-fanout',
+        apiBase: ghR9Url,
+        watch: ['pr_state'],
+        maxPrs: 10,
+        tokenSecret: '',
+        fastPath: { coalesceMs: 0, maxPerHour: 1 },
+      },
+    },
+  })).value.watch
+  await hFan.call('events-watch-save', {
+    watch: {
+      name: 'Independent push fan-out watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceKind: 'github', sourceId: wGhSrc.id }, fastPath: { coalesceMs: 0 } },
+    },
+  })
+
+  // Seed baseline with 3 open PRs; next poll closes all 3 in one batch!
+  const rtStatePath = join(hFan.home, 'events', 'runtime', `${wGhSrc.id}.json`)
+  mkdirSync(join(hFan.home, 'events', 'runtime'), { recursive: true })
+  writeFileSync(rtStatePath, JSON.stringify({
+    baselined: true,
+    openPageTracked: true,
+    etags: {},
+    trackedPrs: {
+      '10': { number: 10, title: 'PR 10', state: 'open', merged: false, draft: false, headSha: 's10', url: 'https://github.com/acme/r9-fanout/pull/10', author: 'alice', actor: 'alice', trackedAt: 1000, onOpenPage: true },
+      '11': { number: 11, title: 'PR 11', state: 'open', merged: false, draft: false, headSha: 's11', url: 'https://github.com/acme/r9-fanout/pull/11', author: 'bob', actor: 'bob', trackedAt: 1000, onOpenPage: true },
+      '12': { number: 12, title: 'PR 12', state: 'open', merged: false, draft: false, headSha: 's12', url: 'https://github.com/acme/r9-fanout/pull/12', author: 'carol', actor: 'carol', trackedAt: 1000, onOpenPage: true },
+    },
+  }, null, 2))
+  const b2Before = hFan.followups.filter(f => f.sessionId === 'b2').length
+  await hFan.rt.events.probes.pollWatch(wGhSrc.id, { nowMs: Date.now() })
+  assert.equal(hFan.rt.events.router.getWatch(wGhSrc.id).status, 'paused', 'source watch must pause on rate_limit after PR 10 & PR 11')
+  const ghDlq = hFan.rt.events.router.listDeadLetters({ limit: 50 }).filter(d => d.watchId === wGhSrc.id)
+  assert.equal(ghDlq.length, 2, 'PR 11 (trigger) and PR 12 (trailing) must both be in source watch DLQ')
+  const b2After = hFan.followups.filter(f => f.sessionId === 'b2').length
+  assert.equal(b2After - b2Before, 3, 'independent push watch must receive ALL 3 PR events including trailing PR 12 after source watch paused')
 })

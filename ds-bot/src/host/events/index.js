@@ -747,11 +747,33 @@ export function install(rt) {
         ? 'blocked_causal_loop'
         : (pauseReason === 'context_queue_full' ? 'paused_context_queue_full' : 'paused_rate_limit')
       return await eventLedger.withDedupeGuard(ev.dedupeKey, { privateBotId, nowMs }, async () => {
+        const eventId = ev.id || eventLedger.newEventId()
+        const eventPreview = {
+          ...ev,
+          id: eventId,
+          watchId: ev.watchId ?? watchObj?.id ?? null,
+          source: {
+            kind: sourceKind,
+            id: String(ev.source?.id ?? ''),
+            name: String(ev.source?.name ?? ev.source?.id ?? sourceKind),
+            actor: ev.source?.actor ? String(ev.source.actor) : '',
+            actorTrusted: Boolean(ev.source?.actorTrusted),
+          },
+          trust,
+          target,
+          ...(privateBotId ? { privateBotId } : {}),
+        }
+        const fanoutPlan = router.planEventDeliveries(eventPreview, {
+          privateBotId,
+        }).filter(entry => entry.watchId !== watchObj?.id)
+
         const record = await eventLedger.recordEvent({
           ...ev,
+          id: eventId,
           watchId: ev.watchId ?? watchObj?.id ?? null,
           trust,
           target,
+          ...(fanoutPlan.length > 0 ? { deliveryPlan: fanoutPlan } : {}),
         }, { privateBotId, nowMs })
         const dlqEntry = router.recordDeadLetter(record, watchObj, {
           privateBotId,
@@ -771,7 +793,16 @@ export function install(rt) {
           reason,
           target,
         }, { privateBotId, nowMs })
-        return { eventId: record.id, record, dlqEntry, outcome }
+        let fanoutDecisions = []
+        if (fanoutPlan.length > 0) {
+          fanoutDecisions = await router.executeDeliveryPlan(record, fanoutPlan, {
+            nowMs,
+            token,
+            privateBotId,
+            recordNoMatchIfEmpty: false,
+          })
+        }
+        return { eventId: record.id, record, dlqEntry, outcome, decisions: fanoutDecisions }
       })
     },
     onPauseAlert: async (watchObj, reason) => {
