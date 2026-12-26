@@ -105766,6 +105766,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   };
   const fields = detail.fields ?? [];
   const customFields = kind === "custom";
+  const showEndpoint = customFields || fields.includes("baseURL");
   const effectiveListable = customFields ? true : Boolean(detail.models?.listable) || draft.baseURL.trim() !== "" && detail.family === "pi-ai" && !isPlan;
   const probePayload = (extra = {}) => {
     const keyPayload = draft.key === null ? { key: null } : typeof draft.key === "string" && draft.key.trim() !== "" ? { key: draft.key } : {};
@@ -105796,7 +105797,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const runTest = async (modelId, { asConnection = false } = {}) => {
     if (!canTest) return;
     const targetModel = typeof modelId === "string" ? modelId.trim() : "";
-    const missingUrl = (customFields || detail.declared && !detail.baseURL?.placeholder) && draft.baseURL.trim() === "";
+    const missingUrl = showEndpoint && (customFields || detail.declared && !detail.baseURL?.placeholder) && draft.baseURL.trim() === "";
     if (missingUrl) {
       const err = { status: "error", mode: targetModel ? "model" : "models", model: targetModel || void 0, message: t("Enter the endpoint first") };
       if (asConnection) setConnTest(err);
@@ -105885,7 +105886,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
       return false;
     }
   );
-  const showConnection = customFields || detail.key !== null || fields.includes("baseURL") || fields.includes("displayName") || fields.includes("api");
+  const showConnection = showEndpoint || detail.key !== null || fields.includes("displayName") || fields.includes("api");
   const connLatency = connTest?.status === "ok" ? formatLatency(connTest.latencyMs) : "";
   const connText = connTest?.status === "ok" ? connTest.mode === "models" ? connLatency ? t("Connected · {count} models · {latency}", { count: connTest.count ?? 0, latency: connLatency }) : t("Connected · {count} models", { count: connTest.count ?? 0 }) : connTest.model && connLatency ? t("Connected · {model} · {latency}", { model: connTest.model, latency: connLatency }) : connLatency ? t("Connected · {latency}", { latency: connLatency }) : t("Connected") : connTest?.status === "error" ? connTest.model ? `${connTest.model} · ${connTest.message}` : connTest.message : "";
   const safeKeyUrl = typeof detail.keyUrl === "string" && /^https:\/\//i.test(detail.keyUrl) ? detail.keyUrl : "";
@@ -105955,7 +105956,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
           (0, import_react105.createElement)("input", { className: "bt-input", value: draft.displayName, placeholder: customFields ? t("Optional") : detail.displayName?.placeholder, "aria-label": t("Name"), disabled: !writable, onChange: (event) => setDraft({ displayName: event.target.value }) })
         ) : null,
         customFields || isPresetNew ? null : keyField,
-        customFields || fields.includes("baseURL") ? (0, import_react105.createElement)(
+        showEndpoint ? (0, import_react105.createElement)(
           Field2,
           { label: t("Endpoint"), hint: !draft.baseURL && !detail.baseURL?.placeholder && detail.baseURL?.env?.length ? t("Set by {names} in the environment", { names: detail.baseURL.env.join(", ") }) : "" },
           (0, import_react105.createElement)("input", {
