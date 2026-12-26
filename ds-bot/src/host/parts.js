@@ -3066,10 +3066,17 @@ export function install(rt) {
     return rt.readSegmentNote?.(segment)
   }
 
-  // The note a part opened with, as the fresh part shows it. A note DS Bot put
-  // together without the model carries the last note the model wrote.
-  function noteText(segment) {
-    const note = segmentNoteOf(segment)
+  const segmentNoteOfAsync = async (segment, options) => {
+    if (segment === undefined || segment === null) return undefined
+    if (Number.isInteger(segment.throughSeq)) return undefined
+    if (typeof segment.note === 'string') return segment.note
+    if (typeof rt.readSegmentNoteAsync === 'function') {
+      return await rt.readSegmentNoteAsync(segment, options)
+    }
+    return rt.readSegmentNote?.(segment)
+  }
+
+  function formatNoteText(segment, note) {
     if (segment?.fallback === undefined) return note
     if (segment.fallback === 'whole') {
       const head = '(No new note: every message of the part was carried over word for word.'
@@ -3088,6 +3095,16 @@ export function install(rt) {
     return note === undefined
       ? `${head} There was no earlier note to carry over. Go by the messages below, and look up anything else.)`
       : `${head} It is the note written at the end of part ${segment.noteFrom}, carried over unchanged; anything newer is in the messages below, and read_own_chat finds the rest.)\n\n${note}`
+  }
+
+  // The note a part opened with, as the fresh part shows it. A note DS Bot put
+  // together without the model carries the last note the model wrote.
+  function noteText(segment) {
+    return formatNoteText(segment, segmentNoteOf(segment))
+  }
+
+  async function noteTextAsync(segment, options) {
+    return formatNoteText(segment, await segmentNoteOfAsync(segment, options))
   }
 
   const handoffHeading = number => `[Handoff · part ${number}]`
@@ -10769,7 +10786,7 @@ export function install(rt) {
     }
   }
 
-  Object.assign(rt, { clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, hasHeldPartSwitchingSource, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, removeInboxMessageForMove: removeMessageForMove, cancelIdleCompaction, isSwitchingPart: id => switches.has(id), isSamePartStalledSwitch, hasPendingPartSwitch, isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearPartSwitchBackoff, retryStalledPartSwitches, clearToolHistoryRecovery })
+  Object.assign(rt, { clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, noteTextAsync, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, hasHeldPartSwitchingSource, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, removeInboxMessageForMove: removeMessageForMove, cancelIdleCompaction, isSwitchingPart: id => switches.has(id), isSamePartStalledSwitch, hasPendingPartSwitch, isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearPartSwitchBackoff, retryStalledPartSwitches, clearToolHistoryRecovery })
 }
 
 export function partsRoutes(rt) {

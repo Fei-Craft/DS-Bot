@@ -10,7 +10,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
+import { install as installChatIndex } from '../src/host/chat-index.js'
 import { CATALOG_PACK_TOOLS, LAZY_MCP_TOOLS, VAULT_SHELL_TOOL } from '../src/host/constants.js'
+import { install as installContextRuntime } from '../src/host/context-runtime.js'
+import { install as installParts } from '../src/host/parts.js'
 import {
   MAX_NOTE_CACHE_BYTES,
   MAX_NOTE_CACHE_ENTRIES,
@@ -906,5 +909,166 @@ test('W2-7: full preloadSegmentNotes caps reads at MAX_NOTE_CACHE_ENTRIES priori
   } finally {
     unblock?.()
     restoreRace()
+  }
+})
+
+test('W2-7: repeated overviewOwnChat across >260 completed parts with external notes uses bounded async reads with zero readFileSync and preserves hot recent noteCache entries', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-cw-overview-async-notes-'))
+  mkdirSync(join(home, 'segment-notes'), { recursive: true })
+
+  const COMPLETED_PARTS = MAX_NOTE_CACHE_ENTRIES + 14 // 270 > 256
+  const segments = []
+  const expectedNotes = new Map()
+  for (let i = 0; i < COMPLETED_PARTS; i += 1) {
+    const sid = `b0-part-${i}`
+    const body = `Summary for part ${i}: finished milestone M-${i}`
+    expectedNotes.set(sid, body)
+    writeFileSync(join(home, 'segment-notes', segmentNoteFile(sid)), body)
+    segments.push({ sessionId: sid, startedAt: (i + 1) * 1000, endedAt: (i + 1) * 1000 + 500, hasNote: true })
+  }
+
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    revision: 1,
+    mainBotIds: ['b0'],
+    bots: {
+      b0: {
+        id: 'b0',
+        sessionId: 'b0-live',
+        name: 'Archivist',
+        role: 'Lead',
+        createdAt: 1,
+        segments,
+      },
+    },
+    rooms: {},
+    agents: {},
+    sections: [],
+    capabilities: { items: {} },
+    exchanges: [],
+    exchangeTurns: {},
+    prefs: {},
+  }))
+
+  const ctx = fakeContext()
+  ctx.sessionController = {
+    page: async () => ({ records: [], hasMore: false }),
+  }
+  const rt = {
+    ctx,
+    home,
+    statePath: join(home, 'state.json'),
+    config: {},
+    teamTools: [],
+    roomProgress: new Map(),
+    warn: (...args) => assert.fail(`unexpected warn: ${args.join(' ')}`),
+  }
+  installStore(rt)
+  installContextRuntime(rt)
+  installChatIndex(rt)
+  installParts(rt)
+
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  await rt.load()
+  await rt.preloadSegmentNotes({ recentOnly: true })
+
+  const hotRecentIds = [`b0-part-${COMPLETED_PARTS - 1}`, `b0-part-${COMPLETED_PARTS - 2}`]
+  const notesPrefix = join(home, 'segment-notes')
+  const syncReads = []
+  let asyncReads = 0
+  let inFlight = 0
+  let maxInFlight = 0
+
+  const restoreSync = patchFsSync(['readFileSync'], (_method, target) => {
+    const p = String(target ?? '')
+    if (p.startsWith(notesPrefix)) syncReads.push(p)
+  })
+  const restoreAsync = patchFsp('readFile', original => async (path, ...args) => {
+    const p = String(path ?? '')
+    const isNote = p.startsWith(notesPrefix)
+    if (isNote) {
+      asyncReads += 1
+      inFlight += 1
+      if (inFlight > maxInFlight) maxInFlight = inFlight
+    }
+    try {
+      return await original(path, ...args)
+    } finally {
+      if (isNote) inFlight -= 1
+    }
+  })
+
+  try {
+    // Request the full overview TWICE over 270 completed parts (> MAX_NOTE_CACHE_ENTRIES).
+    const first = await rt.overviewOwnChat('b0')
+    const second = await rt.overviewOwnChat('b0')
+
+    assert.equal(syncReads.length, 0, `neither overview may read segment notes synchronously, saw ${syncReads.length}`)
+    assert.ok(asyncReads > 0, 'uncached historical notes should be read asynchronously')
+    assert.ok(maxInFlight <= 8, `overview note read concurrency must stay bounded (<= 8), observed ${maxInFlight}`)
+
+    for (const summary of [first, second]) {
+      assert.equal(summary.parts.length, COMPLETED_PARTS + 1)
+      for (let i = 0; i < COMPLETED_PARTS; i += 1) {
+        const part = summary.parts[i]
+        assert.equal(part.hasNote, true, `part ${i + 1} must report hasNote: true`)
+        assert.equal(part.notePreview, `Summary for part ${i}: finished milestone M-${i}`)
+      }
+      assert.equal(summary.parts[COMPLETED_PARTS].endedAt, undefined)
+      assert.equal(summary.parts[COMPLETED_PARTS].hasNote, false)
+    }
+
+    // Hot recent notes preloaded before the overviews MUST remain resident in noteCache
+    // (0 synchronous disk reads) — bulk overview scans must not evict hotter recent entries!
+    for (const hotSid of hotRecentIds) {
+      assert.equal(rt.readSegmentNote(hotSid), expectedNotes.get(hotSid))
+    }
+    assert.equal(syncReads.length, 0, 'hot recent notes must remain cached after repeated >256-part overviews')
+  } finally {
+    restoreAsync()
+    restoreSync()
+  }
+
+  // Joining an in-flight { populateCache: false } read with a normal { populateCache: true }
+  // read upgrades the shared read so the cache is populated cleanly without duplicating I/O.
+  const upgradeSid = 'b0-part-5'
+  const upgradePath = join(home, 'segment-notes', segmentNoteFile(upgradeSid))
+  let readStarted
+  let releaseRead
+  const startedPromise = new Promise(resolve => { readStarted = resolve })
+  const gatePromise = new Promise(resolve => { releaseRead = resolve })
+  let upgradeReadCount = 0
+  const restoreUpgradeAsync = patchFsp('readFile', original => async (path, ...args) => {
+    if (String(path) === upgradePath) {
+      upgradeReadCount += 1
+      readStarted()
+      await gatePromise
+    }
+    return original(path, ...args)
+  })
+  const syncAfterUpgrade = []
+  const restoreUpgradeSync = patchFsSync(['readFileSync'], (_method, target) => {
+    const p = String(target ?? '')
+    if (p.startsWith(notesPrefix)) syncAfterUpgrade.push(p)
+  })
+  try {
+    const bypassRead = rt.readSegmentNoteAsync(upgradeSid, { populateCache: false })
+    await startedPromise
+    const cachingRead = rt.readSegmentNoteAsync(upgradeSid)
+    releaseRead()
+    const [a, b] = await Promise.all([bypassRead, cachingRead])
+    assert.equal(a, expectedNotes.get(upgradeSid))
+    assert.equal(b, expectedNotes.get(upgradeSid))
+    assert.equal(upgradeReadCount, 1, 'concurrent reads share a single disk read')
+    assert.equal(rt.readSegmentNote(upgradeSid), expectedNotes.get(upgradeSid))
+    assert.deepEqual(syncAfterUpgrade, [], 'upgraded concurrent read populates noteCache')
+  } finally {
+    releaseRead?.()
+    restoreUpgradeAsync()
+    restoreUpgradeSync()
   }
 })

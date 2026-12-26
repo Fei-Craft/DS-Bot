@@ -152,6 +152,8 @@ export function install(rt) {
   }
   /** @type {Map<string, Promise<string | undefined>>} */
   const noteReads = new Map()
+  /** @type {WeakMap<Promise<string | undefined>, () => void>} */
+  const noteReadUpgrades = new WeakMap()
   /** @type {Set<Promise<unknown>>} */
   const activePreloads = new Set()
   let noteWarming
@@ -209,42 +211,47 @@ export function install(rt) {
     if (cached !== undefined) return cached
     return loadSegmentNoteFromDisk(sid)
   }
-  const readSegmentNoteAsync = async (segmentOrId) => {
+  const readSegmentNoteAsync = async (segmentOrId, { populateCache = true } = {}) => {
     if (segmentOrId === undefined || segmentOrId === null) return undefined
+    const readCached = (id) => (populateCache ? getCachedNote(id) : noteCache.get(id)?.text)
     let sid
     if (typeof segmentOrId === 'object') {
       if (Number.isInteger(segmentOrId.throughSeq)) return undefined
       if (typeof segmentOrId.note === 'string') return segmentOrId.note
       sid = sessionIdOf(segmentOrId.sessionId)
       if (sid === undefined) return undefined
-      const cached = getCachedNote(sid)
+      const cached = readCached(sid)
       if (cached !== undefined) return cached
       if (segmentOrId.hasNote !== true) return undefined
     } else {
       sid = sessionIdOf(segmentOrId)
       if (sid === undefined) return undefined
-      const cached = getCachedNote(sid)
+      const cached = readCached(sid)
       if (cached !== undefined) return cached
     }
     const pendingOp = noteOps.get(sid)
     if (pendingOp !== undefined) {
       await pendingOp
-      const cached = getCachedNote(sid)
+      const cached = readCached(sid)
       if (cached !== undefined) return cached
       if (isNoteMissing(sid)) return undefined
     }
     if (isNoteMissing(sid)) return undefined
     const existing = noteReads.get(sid)
-    if (existing !== undefined) return existing
+    if (existing !== undefined) {
+      if (populateCache) noteReadUpgrades.get(existing)?.()
+      return existing
+    }
     const epoch = lockEpoch
     const seq = noteSeq.get(sid) ?? 0
+    let shouldPopulate = populateCache
     const job = (async () => {
       try {
         const text = await readFile(join(notesDir, segmentNoteFile(sid)), 'utf8')
         if ((noteSeq.get(sid) ?? 0) !== seq) {
           const op = noteOps.get(sid)
           if (op !== undefined) await op
-          const cached = getCachedNote(sid)
+          const cached = shouldPopulate ? getCachedNote(sid) : noteCache.get(sid)?.text
           if (cached !== undefined) return cached
           if (isNoteMissing(sid)) return undefined
           if (stopped || lockEpoch !== epoch) return undefined
@@ -258,7 +265,7 @@ export function install(rt) {
         if (lockEpoch !== epoch) return noteCache.get(sid)?.text ?? text
         if (!stopped && !noteOps.has(sid)) {
           noteMissing.delete(sid)
-          setCachedNote(sid, text)
+          if (shouldPopulate) setCachedNote(sid, text)
         }
         return text
       } catch (error) {
@@ -277,6 +284,7 @@ export function install(rt) {
         cleanupNoteSeq(sid)
       }
     })
+    noteReadUpgrades.set(job, () => { shouldPopulate = true })
     noteReads.set(sid, job)
     return job
   }
