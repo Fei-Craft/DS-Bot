@@ -8,14 +8,6 @@ import { createHoverGroup, HOVER_TIMING, TIP_EXIT_MS, useHoverIntent } from './u
 const FADE_MS = TIP_EXIT_MS
 const EDGE = 8
 const CARD_WIDTH = 250
-const PREVIEW_CHARS = 100
-
-function previewText(text) {
-  if (!text || text.length <= PREVIEW_CHARS) return text
-  const chars = Array.from(text)
-  return chars.length <= PREVIEW_CHARS ? text : chars.slice(0, PREVIEW_CHARS).join('').trimEnd() + '…'
-}
-
 export function SidebarRailPreview({ columnRef }) {
   const [active, setActive] = React.useState(null)
   const [shown, leaving] = useLinger(active, FADE_MS)
@@ -52,13 +44,13 @@ export function SidebarRailPreview({ columnRef }) {
       observer.disconnect()
       const data = visible?.getAttribute('data-rail-preview')
       if (data) {
-        const [name, , , , , title] = JSON.parse(data)
+        const { name, title } = JSON.parse(data)
         visible.title = title ?? name
       }
     }
     const hide = () => {
       restoreTitle()
-      modalObserver.disconnect()
+      overlayObserver.disconnect()
       anchor = null
       input = null
       if (visible) setActive(null)
@@ -68,11 +60,13 @@ export function SidebarRailPreview({ columnRef }) {
       hover.closeNow('dismiss')
       hide()
     }
-    const modalOpen = () => !settingsOwnsKeyboard(null, column.ownerDocument)
-    // A dialog can mount without moving focus. Observe only while a rail hover
+    const overlayOpen = () => !settingsOwnsKeyboard(null, column.ownerDocument)
+      || Array.from(column.ownerDocument.querySelectorAll('[role="menu"]')).some(menu =>
+        !menu.closest('[data-leaving],[hidden]') && menu.getClientRects().length > 0)
+    // A dialog or context menu can mount without moving focus. Observe only while a rail hover
     // or focus preview is pending or visible, and cancel any delayed open.
-    const modalObserver = new view.MutationObserver(() => {
-      if (modalOpen()) close()
+    const overlayObserver = new view.MutationObserver(() => {
+      if (overlayOpen()) close()
     })
     const refresh = () => {
       const row = anchor
@@ -85,7 +79,7 @@ export function SidebarRailPreview({ columnRef }) {
     }
     const observer = new view.MutationObserver(refresh)
     const open = () => {
-      if (!anchor || !column.contains(anchor) || modalOpen()) { close(); return }
+      if (!anchor || !column.contains(anchor) || overlayOpen()) { close(); return }
       restoreTitle()
       visible = anchor
       // Only the displayed row needs live updates; the column observation detects its removal.
@@ -95,7 +89,7 @@ export function SidebarRailPreview({ columnRef }) {
     }
     handlers.current = { open, hide }
     const choose = (row, source) => {
-      if (modalOpen()) { close(); return }
+      if (overlayOpen()) { close(); return }
       if (row === anchor && (source === input || source === 'pointer')) {
         hover.cancelClose()
         return
@@ -103,16 +97,16 @@ export function SidebarRailPreview({ columnRef }) {
       hover.closeNow('switch')
       anchor = row
       input = source
-      modalObserver.observe(column.ownerDocument.body, {
+      overlayObserver.observe(column.ownerDocument.body, {
         childList: true, subtree: true, attributes: true,
-        attributeFilter: ['aria-modal', 'role', 'data-leaving'],
+        attributeFilter: ['aria-modal', 'role', 'data-leaving', 'hidden'],
       })
       if (source === 'keyboard') hover.openNow('pin')
       else hover.scheduleOpen()
     }
     const enter = (event) => {
       const row = rowAt(event.target)
-      if (event.pointerType !== 'touch' && row && row !== rowAt(event.relatedTarget)) choose(row, 'pointer')
+      if (!noHover() && event.pointerType !== 'touch' && row && row !== rowAt(event.relatedTarget)) choose(row, 'pointer')
     }
     const leave = (event) => {
       if (input !== 'pointer' || rowAt(event.target) !== anchor || rowAt(event.relatedTarget)) return
@@ -122,7 +116,7 @@ export function SidebarRailPreview({ columnRef }) {
       } else close()
     }
     const focus = (event) => {
-      if (modalOpen()) { close(); return }
+      if (overlayOpen()) { close(); return }
       const row = rowAt(event.target)
       if (row?.matches(':focus-visible')) choose(row, 'keyboard')
       else if (input === 'keyboard') close()
@@ -133,7 +127,7 @@ export function SidebarRailPreview({ columnRef }) {
     }
     const cancelPending = (event) => {
       if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return
-      if (!visible) { close(); return }
+      if (!visible || overlayOpen()) { close(); return }
       // A focus handler can open the preview before the Escape stack commits.
       if (!escapeRegistered.current) {
         event.preventDefault()
@@ -171,7 +165,7 @@ export function SidebarRailPreview({ columnRef }) {
       controller.abort()
       hover.closeNow('unmount')
       restoreTitle()
-      modalObserver.disconnect()
+      overlayObserver.disconnect()
       handlers.current = null
       group.reset()
       dismiss.current = null
@@ -200,7 +194,7 @@ export function SidebarRailPreview({ columnRef }) {
   }, [shown, columnRef])
 
   if (!shown) return null
-  const [name, detail, text, tone, labelled, , engine] = JSON.parse(shown.data)
+  const { name, detail, text, tone, labelled, engine } = JSON.parse(shown.data)
   const h = React.createElement
   return ReactDOM.createPortal(h('div', {
     ref: card, id, role: 'tooltip', className: 'bt-rail-preview', 'data-tone': tone,
@@ -211,7 +205,7 @@ export function SidebarRailPreview({ columnRef }) {
     h('strong', { 'aria-hidden': true }, name),
     engine ? h(AgentBadge, { engine }) : null),
   detail ? h('div', { className: 'bt-rail-preview-detail' }, detail) : null,
-  text ? h('div', { className: 'bt-rail-preview-text', 'aria-hidden': labelled || undefined }, previewText(text)) : null), document.body)
+  text ? h('div', { className: 'bt-rail-preview-text', 'aria-hidden': labelled || undefined }, text) : null), document.body)
 }
 
 export const SIDEBAR_RAIL_PREVIEW_CSS = `

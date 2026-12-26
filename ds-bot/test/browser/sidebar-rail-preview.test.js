@@ -10,6 +10,8 @@ const { outputFiles } = await build({
     contents: `
       import { createElement as h, useEffect, useState } from 'react'
       import { createRoot } from 'react-dom/client'
+      import { createPortal } from 'react-dom'
+      import { ContextMenu } from './src/client/context-menu.js'
       import { TeamSidebar, SIDEBAR_CSS } from './src/client/sidebar.js'
       import { SHELL_CSS, botOwnCss } from './src/client/styles.js'
       import { LAYER_CSS } from './src/client/ui/layers.js'
@@ -32,14 +34,15 @@ const { outputFiles } = await build({
       }
 
       window.opened = []
-      const actions = { openSession: id => window.opened.push(id) }
       function Fixture() {
         const [pref, setPref] = useState('rail')
         const [approved, setApproved] = useState(false)
         const [roomData, setRoomData] = useState(room)
         const [work, setWork] = useState({ rooms: {} })
         const [dialog, setDialog] = useState(null)
-        const [longReply, setLongReply] = useState(false)
+        const [reply, setReply] = useState(null)
+        const [menu, setMenu] = useState(null)
+        const actions = { openSession: id => window.opened.push(id), openMenu: setMenu, closeMenu: () => setMenu(null) }
         useEffect(() => {
           const onKeyDown = event => {
             if (!event.ctrlKey && !event.metaKey) return
@@ -49,13 +52,13 @@ const { outputFiles } = await build({
           document.addEventListener('keydown', onKeyDown)
           return () => document.removeEventListener('keydown', onKeyDown)
         }, [])
-        window.longRailReplyFixture = () => setLongReply(true)
+        window.longRailReplyFixture = (text = 'Beginning of reply ' + '🚀Long synthetic text '.repeat(200) + 'END OF REPLY') => setReply(text)
         window.expandRailFixture = () => setPref('open')
         window.approveRailFixture = () => setApproved(true)
         window.renameRailFixture = () => setRoomData({ ...room, name: 'Project Sync (renamed)' })
         window.startGroupWorkFixture = () => setWork({ rooms: { project: [{ botId: 'alpha', said: 'Checking the group' }] } })
         const snapshot = { ...roster, rooms: [roomData], roomsById: { project: roomData }, inbox: approved ? { items: [] } : inbox,
-          botTails: longReply ? { beta: { preview: 'Beginning of reply ' + '🚀Long synthetic text '.repeat(200) + 'END OF REPLY' } } : roster.botTails,
+          botTails: reply !== null ? { beta: { preview: reply } } : roster.botTails,
         }
         return h('div', null, h(TeamSidebar, {
           actions, hideTitleToggle: true, useRoster: pick => pick(snapshot), useUi: pick => pick(ui),
@@ -67,7 +70,8 @@ const { outputFiles } = await build({
           // rather than relying on a scrim causing pointerout.
           scrimStyle: { pointerEvents: 'none' }, style: { pointerEvents: 'auto' },
           autoFocus: dialog === 'console' },
-          h('input', { 'aria-label': 'Inside dialog', autoFocus: dialog === 'console' })) : null)
+          h('input', { 'aria-label': 'Inside dialog', autoFocus: dialog === 'console' })) : null,
+          menu ? createPortal(h(ContextMenu, { menu, roster: snapshot, actions }), document.body) : null)
       }
       const sheet = document.createElement('style')
       sheet.textContent = botOwnCss(LAYER_CSS + SHELL_CSS + DIALOG_CSS) + SIDEBAR_CSS + themeCss(allThemes().deepseek)
@@ -99,7 +103,8 @@ test('collapsed Bot and group rows share a live pointer and keyboard preview', a
     const errors = []
     page.on('pageerror', error => errors.push(error.message))
     page.setDefaultTimeout(3000)
-    await page.setContent('<div id="root"></div><button style="position:fixed;right:20px;bottom:20px">Outside</button>')
+    await page.route('https://rail.test/', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div><button style="position:fixed;right:20px;bottom:20px">Outside</button>' }))
+    await page.goto('https://rail.test/')
     await page.addScriptTag({ content: outputFiles[0].text })
     await page.locator('.bt-leftcol[data-left="rail"]').waitFor().catch(error => {
       assert.deepEqual(errors, [])
@@ -280,6 +285,75 @@ test('collapsed Bot and group rows share a live pointer and keyboard preview', a
     assert.match(description, /…$/)
     assert.doesNotMatch(description, /END OF REPLY/)
     assert.doesNotMatch(description, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/u)
+  })
+
+  await t.test('a context menu opened without moving keyboard focus dismisses the preview', async () => {
+    const page = await openRail()
+    const beta = page.getByRole('button', { name: /Beta Bot/ })
+    await tabTo(page, beta)
+    const card = page.getByRole('tooltip')
+    await card.waitFor()
+    // Keyboard contextmenu events have no preceding pointerdown. Dispatch the
+    // DOM event directly because Shift+F10 delivery differs by browser OS.
+    await beta.dispatchEvent('contextmenu', { button: 0, clientX: 80, clientY: 160 })
+    const menu = page.getByRole('menu')
+    await menu.waitFor()
+    await card.waitFor({ state: 'hidden', timeout: 600 })
+    assert.equal(await beta.getAttribute('aria-describedby'), null)
+    assert.equal(await beta.getAttribute('title'), 'Beta Bot')
+    await page.keyboard.press('Escape')
+    await menu.waitFor({ state: 'hidden' })
+    assert.deepEqual(await page.evaluate(() => window.opened), [])
+  })
+
+  await t.test('streaming long previews keep only bounded complete graphemes in the row payload', async () => {
+    const page = await openRail()
+    const beta = page.getByRole('button', { name: /Beta Bot/ })
+    const flagReply = 'x'.repeat(99) + '🇺🇸' + 'y'.repeat(200000)
+    await page.evaluate(text => window.longRailReplyFixture(text), flagReply)
+    await page.waitForFunction(() => document.querySelector('[data-bot-id="beta"]')?.getAttribute('data-rail-preview')?.includes('xxxxx'))
+    const before = await beta.getAttribute('data-rail-preview')
+    assert.ok(before.length < 400, 'row payload must not copy the entire streaming reply')
+    assert.doesNotMatch(before, /yyyyy/)
+    await tabTo(page, beta)
+    const card = page.getByRole('tooltip')
+    await card.getByText('x'.repeat(99) + '…', { exact: true }).waitFor()
+    await page.evaluate(text => window.longRailReplyFixture(text + ' more streamed text'), flagReply)
+    // Flush React's update with a browser task boundary; prefix is unchanged.
+    await page.waitForTimeout(100)
+    assert.equal(await beta.getAttribute('data-rail-preview'), before)
+    for (const [index, cluster] of ['👨‍👩‍👧‍👦', 'é', '👍🏽'].entries()) {
+      const prefix = String(index).repeat(99)
+      await page.evaluate(text => window.longRailReplyFixture(text), prefix + cluster + 'continued')
+      await card.getByText(prefix + '…', { exact: true }).waitFor()
+    }
+  })
+
+  await t.test('real pointer clicks open only one conversation and touch does not hover', async () => {
+    const page = await openRail()
+    const beta = page.getByRole('button', { name: /Beta Bot/ })
+    const card = page.getByRole('tooltip')
+    await beta.hover()
+    await card.waitFor()
+    await beta.click({ button: 'right' })
+    await page.getByRole('menu').waitFor()
+    await card.waitFor({ state: 'hidden' })
+    await page.keyboard.press('Escape')
+    await page.getByRole('menu').waitFor({ state: 'hidden' })
+    await page.mouse.move(400, 400)
+    await beta.hover()
+    await card.waitFor()
+    await beta.click()
+    await card.waitFor({ state: 'hidden' })
+    assert.deepEqual(await page.evaluate(() => window.opened), ['beta'])
+
+    const touch = await openRail({ hasTouch: true, isMobile: true })
+    const touchBeta = touch.getByRole('button', { name: /Beta Bot/ })
+    assert.equal(await touch.evaluate(() => matchMedia('(hover: none)').matches), true)
+    await touchBeta.tap()
+    await touch.waitForTimeout(500)
+    assert.equal(await touch.getByRole('tooltip').count(), 0)
+    assert.deepEqual(await touch.evaluate(() => window.opened), ['beta'])
   })
 
   await t.test('the preview fits a narrow viewport and closes on scroll or expanding the sidebar', async () => {

@@ -86,8 +86,26 @@ const rowPreview = (text, tone, time) => {
     : h('span', { className: cls + ' bt-row-line' }, h('span', { className: 'bt-row-text' }, content), time ? h('span', { className: 'bt-row-time' }, time) : null)
 }
 const withTime = (text, time) => (time ? `${text} · ${time}` : text)
-// The lazy preview decodes this compact row payload in the same field order.
-const railData = (name, detail, text, tone, labelled, title = name, engine) => ({ title, 'data-rail-preview': JSON.stringify([name, detail, text, tone, labelled, title, engine]) })
+// A streaming reply may be very large. Segment a bounded prefix before it
+// reaches either the DOM or the lazy preview; keep complete graphemes, within
+// the same 100-code-point budget plus the ellipsis.
+const PREVIEW_CHARS = 100
+let previewSegmenter
+function railPreviewText(text) {
+  if (!text || text.length <= PREVIEW_CHARS) return text
+  previewSegmenter ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  let result = ''
+  let remaining = PREVIEW_CHARS
+  for (const { segment } of previewSegmenter.segment(text.slice(0, PREVIEW_CHARS * 2 + 2))) {
+    remaining -= Array.from(segment).length
+    if (remaining < 0) break
+    result += segment
+  }
+  return result.length === text.length ? text : result.trimEnd() + '…'
+}
+const railData = (name, detail, text, tone, labelled, title = name, engine) => ({
+  title, 'data-rail-preview': JSON.stringify({ name, detail, text: railPreviewText(text), tone, labelled, title, engine }),
+})
 
 const rowMenu = (actions, kind, id) => event => {
   event.preventDefault()
