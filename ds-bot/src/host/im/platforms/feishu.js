@@ -6,6 +6,7 @@
 // access token: interactive cards with a markdown element and buttons, edited
 // by PATCH. The tiny protobuf codec below implements only this frame shape.
 // Protocol ported from @larksuiteoapi/node-sdk (MIT, see NOTICE).
+import { isSessionObservationAbort } from '../../errors.js'
 import { chunkMarkdown } from '../format.js'
 import {
   createChatQueue, detectImageMediaType, discardBody, fetchTimeoutOf, fetchWithDeadline,
@@ -23,6 +24,7 @@ const FILE_MAX_BYTES = 20 * 1024 * 1024
 const SOCKET_TIMEOUT = 30_000
 const PARTS_TTL_MS = 30_000
 const PARTS_MAX = 500
+const MAX_ADMISSION_RETRIES = 3
 const PARTS_MAX_SUM = 128
 const PARTS_MAX_BYTES = 4 * 1024 * 1024
 const PARTS_MAX_TOTAL_BYTES = 16 * 1024 * 1024
@@ -365,6 +367,28 @@ export default {
     // queueing so only one chat serializes.
     const inboundKey = payload => String(payload?.event?.context?.open_chat_id ?? payload?.event?.message?.chat_id ?? '')
 
+    // The socket already ACKed this event. Keep its place in the chat queue
+    // while the host rechecks the same receipt. A click needs its event ID:
+    // multiple distinct answers can share the same card message ID.
+    const deliver = async (event, id, handle) => {
+      let retriedScan = false
+      for (let attempt = 0; !stopped; attempt += 1) {
+        try {
+          await handle(event)
+          return
+        } catch (error) {
+          if (stopped || error?.stopped || error?.staleRunner || error?.permanent) throw error
+          if (!id?.trim() || !event.chat.key.trim() || attempt >= MAX_ADMISSION_RETRIES) throw error
+          if (isSessionObservationAbort(error)) {
+            // A single scan can already take the full history deadline.
+            if (retriedScan) throw error
+            retriedScan = true
+          } else if (error?.durable !== false) throw error
+          await retryWait(retryDelay(attempt), stopping.signal)
+        }
+      }
+    }
+
     const dispatch = async (type, payload) => {
       if (stopped) return
       if (type === 'event' && payload.header?.event_type === 'im.message.receive_v1') {
@@ -426,12 +450,13 @@ export default {
         }
         const sender = event.sender?.sender_id?.open_id ?? event.sender?.user_id ?? ''
         if (stopped) return
-        await handlers.onMessage({
+        const incoming = {
           chat: { key: chatId, kind, title: chatId },
           sender: { id: String(sender), name: String(sender) },
           text, images, files,
           mentioned, messageId: String(message.message_id ?? ''),
-        })
+        }
+        await deliver(incoming, incoming.messageId, handlers.onMessage)
       }
       if (type === 'card' || payload.header?.event_type === 'card.action.trigger') {
         const event = payload.event ?? {}
@@ -442,13 +467,15 @@ export default {
         const kind = chatKinds.get(chatId)
           ?? (rawChatType === 'p2p' ? 'direct' : rawChatType !== undefined && rawChatType !== '' ? 'group' : 'direct')
         if (stopped) return
-        await handlers.onAction({
-          id: String(payload.header?.event_id ?? event.token ?? ''),
+        const id = typeof payload.header?.event_id === 'string' ? payload.header.event_id.trim() : ''
+        const click = {
+          ...(id ? { id } : {}),
           chat: { key: chatId, kind, title: '' },
           sender: { id: String(event.operator?.open_id ?? event.user_id ?? ''), name: '' },
           data: String(typeof data === 'object' ? (data.v ?? JSON.stringify(data)) : data),
           messageId: String(event.message_id ?? event.context?.open_message_id ?? ''),
-        })
+        }
+        await deliver(click, id, handlers.onAction)
       }
     }
 

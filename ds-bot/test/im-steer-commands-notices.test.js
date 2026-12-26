@@ -756,7 +756,11 @@ test('IM default steer recomputes after async awaits to prevent TOCTOU hijacks w
   await startU1Turn('race-seed-5', 7)
   let sendUserScanHit = false
   s.rt.findAdmittedForSend = async (args) => {
-    if (!sendUserScanHit && args?.targetOnly !== true && typeof args?.requestId === 'string' && args.requestId.endsWith(':race-inside-senduser')) {
+    // Both receipt scans are scoped to the binding now. Observe the actual
+    // sendUser boundary rather than inferring it from the breadth of a scan.
+    if (!sendUserScanHit && typeof args?.requestId === 'string' && args.requestId.endsWith(':race-inside-senduser')
+      && sendUserCalls.some(call => call.requestId === args.requestId)) {
+      assert.equal(args.targetOnly, true)
       sendUserScanHit = true
       s.emitEvent(activeSid, 'turn/end', { turn: 7, reason: { kind: 'completed' } })
       s.emitEvent(activeSid, 'turn/start', { turn: 8 })

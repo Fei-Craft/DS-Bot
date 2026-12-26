@@ -3349,6 +3349,9 @@ export function install(rt) {
   // must await that attempt and inherit its failure instead of being treated as
   // either a fresh message or a confirmed one.
   const inboundInFlight = new Map()
+  // The Feishu adapter retries the same prepared object in its chat queue.
+  // Receipts are session-local. Never share them across accounts or parts.
+  const preparedUploads = new WeakMap()
   // Session log corruption can never heal by redelivering the same message:
   // mark it permanent so a polling adapter acks the poisoned update instead of
   // re-reading it forever and blocking every message behind it.
@@ -3470,6 +3473,7 @@ export function install(rt) {
     const releaseInboundSeen = () => {
       if (inboundKey !== '') seenInboundIds.delete(inboundKey)
     }
+    let imAdmissionRefs
     const checkPriorImAdmission = async () => {
       if (inboundKey === '' || typeof rt.findAdmittedForSend !== 'function') return false
       const targetRef = target?.botId ?? target?.roomId
@@ -3576,6 +3580,9 @@ export function install(rt) {
         if (await confirmCandidate(priorRequestId)) return true
       }
       if (deferredError !== undefined) throw deferredError
+      // The final check in sendUser must cover the same current and former
+      // bindings. Without these refs it falls back to every Bot and room.
+      imAdmissionRefs = relevantRefs
       return false
     }
     try {
@@ -3783,24 +3790,34 @@ export function install(rt) {
         const said = quoted === undefined ? effectiveBody : composeQuoted(effectiveBody, quoted)
         if (said !== '') content.push({ type: 'text', text: said })
         for (const image of msg.images ?? []) content.push({ type: 'image', mediaType: image.mediaType, data: image.data })
-        const env = await envFor(liveConnNow)
-        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
-        for (const file of msg.files ?? []) {
+        if (msg.files?.length) {
+          const env = await envFor(liveConnNow)
           assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
-          try {
-            // The receipt has to sit on the Session that takes the message. A group's own
-            // Session moves on to a fresh part (`room.sessionId`) while `room.id` stays the
-            // first one, so uploading under the id leaves the receipt on a Session the
-            // message never reaches and DSH drops the file (#1121). Resolve freshly before
-            // each upload so part rotation during earlier awaits does not leave a stale id.
+          let prepared = preparedUploads.get(msg)
+          if (!prepared || prepared.inboundKey !== inboundKey) {
+            prepared = { inboundKey, files: new Map() }
+            if (inboundKey !== '') preparedUploads.set(msg, prepared)
+          }
+          for (const file of msg.files) {
+            assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+            // A receipt belongs to the exact receiving Session. Resolve it
+            // again after every await, including a retry across a part switch.
             const uploadTo = liveTarget.botId !== undefined
               ? rt.chatOf(liveTarget.botId)
               : rt.sessionOfRoom(rt.roomOf(liveTarget.roomId))
-            const receiptId = await env.uploadFile(uploadTo, file)
-            content.push({ type: 'file', receiptId })
-          } catch {
-            assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
-            await sendText(conn, msg.chat, text('noFile'))
+            try {
+              let receipt = prepared.files.get(file)
+              if (receipt?.failed && receipt.uploadTo === uploadTo) continue
+              if (!receipt || receipt.uploadTo !== uploadTo) {
+                receipt = { uploadTo, id: await env.uploadFile(uploadTo, file) }
+                prepared.files.set(file, receipt)
+              }
+              content.push({ type: 'file', receiptId: receipt.id })
+            } catch {
+              assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+              prepared.files.set(file, { uploadTo, failed: true })
+              await sendText(liveConnNow, msg.chat, text('noFile'))
+            }
           }
         }
         if (content.length === 0) {
@@ -3855,6 +3872,8 @@ export function install(rt) {
           sessionId,
           content,
           requestId,
+          imAdmissionRefs,
+          callerSupplied: inboundKey !== '',
           mode: promptMode,
           ...(canSteer === undefined ? {} : { canSteer }),
           beforePrompt: () => assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner),

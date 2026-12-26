@@ -3098,7 +3098,7 @@ export function install(rt) {
     }
   }
 
-  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, callerSupplied = providedRequestId !== undefined, freshAttempt = false, mode = 'queue', canSteer, ownerComposer = false, timeZone: providedTimeZone, checkFileDispatch, beforePrompt, dispatchSignal, fileReceipts }) {
+  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, imAdmissionRefs, callerSupplied = providedRequestId !== undefined, freshAttempt = false, mode = 'queue', canSteer, ownerComposer = false, timeZone: providedTimeZone, checkFileDispatch, beforePrompt, dispatchSignal, fileReceipts }) {
     const requestId = providedRequestId ?? randomUUID()
     const beforeGroupPrompt = rt.prepareApiGroupPrompt?.(requestId)
     const resolveTarget = () => resolveSendTarget(ref)
@@ -3112,7 +3112,10 @@ export function install(rt) {
       else if (skipColdRecovery) return
       await rt.recoverPendingRoomLedgerDispatches?.(roomId, liveRoomAgent)
     }
-    const admittedBefore = await rt.findAdmittedForSend?.({ ref, sessionId, requestId, callerSupplied, freshAttempt })
+    const admittedBefore = await rt.findAdmittedForSend?.({
+      ref, sessionId, requestId, callerSupplied, freshAttempt,
+      ...(imAdmissionRefs === undefined ? {} : { refs: imAdmissionRefs, targetOnly: true }),
+    })
     if (admittedBefore?.admitted === true) {
       await reconcileCommittedRoomRetry(admittedBefore.sessionId ?? sessionId)
       return {
