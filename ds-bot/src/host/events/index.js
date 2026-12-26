@@ -997,7 +997,7 @@ export function install(rt) {
       rt.warn?.('ds-bot: state watch diff failed: %s', err)
     })
   })
-  rt.onBotDelete?.(id => router.handleTargetRemoved('bot', id))
+  rt.onBotDelete?.(id => router.handleTargetRemoved('bot', id), { after: true })
   rt.onRoomDelete?.(id => router.handleTargetRemoved('room', id))
   rt.addInboxSource?.(() => [...pauseAlerts, ...router.inboxItems()])
 

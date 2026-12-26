@@ -9090,12 +9090,9 @@ export function install(rt) {
     }
   }
   const dropBotTail = async (botId) => {
-    // Capture the write lease BEFORE awaiting any queued writes so a lock takeover
-    // while draining cannot delete files written by the new owner.
-    const lease = captureTailLease()
-    // Keep botId marked as deleting for the rest of this runtime's lifetime: roster.js
-    // still stops turns and releases sessions after delete hooks return, so late events
-    // must never recreate the deleted Bot's plaintext preview file.
+    // Keep botId marked as deleting while roster.js stops turns and releases sessions so
+    // late events never recreate the deleted Bot's plaintext preview file. Disk removal
+    // runs in the post-commit hook so pre-commit aborts leave persisted previews intact.
     deletingBots.add(botId)
     pendingTailSnapshots.delete(botId)
     tailWriteSeq.delete(botId)
@@ -9106,6 +9103,13 @@ export function install(rt) {
       ...(bot?.segments ?? []).map(seg => seg?.sessionId),
     ].filter(Boolean))
     for (const id of ids) clearTailState(id)
+    const pending = tailWrites.get(botId)
+    if (pending !== undefined) await pending
+  }
+  const removeBotTailDisk = async (botId) => {
+    // Capture the write lease BEFORE awaiting any queued writes so a lock takeover
+    // while draining cannot delete files written by the new owner.
+    const lease = captureTailLease()
     const pending = tailWrites.get(botId)
     if (pending !== undefined) await pending
     if (lease === undefined) return
@@ -9127,6 +9131,7 @@ export function install(rt) {
     }
   }
   const offBotDelete = rt.onBotDelete?.(dropBotTail)
+  const offBotAfterDelete = rt.onBotDelete?.(removeBotTailDisk, { after: true })
   const offBotRestore = rt.onBotRestore?.(restoreBotTail)
   const offTailAdopted = rt.onAdopted?.(() => {
     tails.clear()
@@ -9189,6 +9194,7 @@ export function install(rt) {
     // before store.js flips `stopped = true` during parallel Cordis disposal.
     tailsAcceptingWrites = false
     offBotDelete?.()
+    offBotAfterDelete?.()
     offBotRestore?.()
     offTailAdopted?.()
     clearAllPendingVerifies()
@@ -10671,17 +10677,20 @@ export function install(rt) {
         }
         return { sessionId: lostId, recovered: false }
       }
-      // Fast path: if the session is already live in memory, clear any stale missing marker
-      // without calling `unarchiveSession` or creating a replacement session.
-      if (rt.liveAgent?.(lostId) !== undefined) {
-        return await finishRestoredExisting()
-      }
       let resolveFailed = false
       let resolveError
-      try {
-        await rt.resolveAgent(lostId)
-      } catch (error) {
-        if (mode !== 'fresh' && error?.archived === true && typeof ctx.workspaceRegistry?.unarchiveSession === 'function') {
+      // Fast path when the session is already live in memory: verify workspace archive state
+      // first so a live handle whose session is still archived in `workspaceRegistry` is
+      // explicitly unarchived (or replaced when `mode === 'fresh'`) instead of silently
+      // clearing `sessionMissing` while remaining archived.
+      if (rt.liveAgent?.(lostId) !== undefined) {
+        if (!isArchivedInWorkspace(lostId)) {
+          return await finishRestoredExisting()
+        }
+        if (mode === 'fresh' || typeof ctx.workspaceRegistry?.unarchiveSession !== 'function') {
+          resolveFailed = true
+          resolveError = Object.assign(new Error(`session "${lostId}" is no longer resumable`), { code: 'session/not-found', archived: true })
+        } else {
           try {
             await ctx.workspaceRegistry.unarchiveSession(lostId)
             unarchiveSucceeded = true
@@ -10690,17 +10699,36 @@ export function install(rt) {
             resolveFailed = true
             resolveError = unarchiveError
           }
-          if (!resolveFailed) {
-            try {
-              await rt.resolveAgent(lostId)
-            } catch (retryError) {
-              resolveFailed = true
-              resolveError = retryError
-            }
+          if (!resolveFailed && rt.liveAgent?.(lostId) !== undefined && !isArchivedInWorkspace(lostId)) {
+            return await finishRestoredExisting()
           }
-        } else {
-          resolveFailed = true
-          resolveError = error
+        }
+      }
+      if (!resolveFailed) {
+        try {
+          await rt.resolveAgent(lostId)
+        } catch (error) {
+          if (mode !== 'fresh' && !unarchiveSucceeded && error?.archived === true && typeof ctx.workspaceRegistry?.unarchiveSession === 'function') {
+            try {
+              await ctx.workspaceRegistry.unarchiveSession(lostId)
+              unarchiveSucceeded = true
+            } catch (unarchiveError) {
+              if (!isMissingSessionError(unarchiveError)) throw unarchiveError
+              resolveFailed = true
+              resolveError = unarchiveError
+            }
+            if (!resolveFailed) {
+              try {
+                await rt.resolveAgent(lostId)
+              } catch (retryError) {
+                resolveFailed = true
+                resolveError = retryError
+              }
+            }
+          } else {
+            resolveFailed = true
+            resolveError = error
+          }
         }
       }
       if (!resolveFailed) {

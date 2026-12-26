@@ -1941,11 +1941,12 @@ export function install(rt) {
     }
   }
 
-  async function dropBot(botId) {
-    const bot = rt.botOf(botId)
+  async function dropBot(botId, deletedBot) {
+    const bot = rt.botOf(botId) ?? deletedBot ?? (rt.state?.deletedBots ?? []).find(entry => entry?.id === botId)
     const sessions = new Set([
       botId,
       rt.chatOf?.(botId),
+      bot?.sessionId,
       ...(bot?.segments ?? []).map(segment => segment?.sessionId),
       ...(bot?.tasks ?? []).flatMap(task => [task?.sessionId, ...(task?.segments ?? []).map(segment => segment?.sessionId)]),
     ].filter(Boolean))
@@ -2019,7 +2020,7 @@ export function install(rt) {
       rt.inboxChanged?.()
     }
   }
-  offBotDelete = rt.onBotDelete?.(dropBot)
+  offBotDelete = rt.onBotDelete?.(dropBot, { after: true })
   offCapabilityDelete = rt.onCapabilityDelete?.(name => removeLearned(name))
 
   // Per Bot, its proposals waiting for the user.

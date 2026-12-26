@@ -2405,7 +2405,7 @@ export function install(rt) {
               .catch(error => rt.warn('ds-bot: Bot %s not archived: %s', bot.name, error))
             rt.releaseSession?.(part, { reason: 'bot-deleted' })
           }
-          for (const entry of [...botAfterDeleteHooks]) await entry.hook(id)
+          for (const entry of [...botAfterDeleteHooks]) await entry.hook(id, bot)
         }
         if (failed !== undefined) throw failed
         return cleanupWarnings.length > 0 ? { warnings: cleanupWarnings } : undefined

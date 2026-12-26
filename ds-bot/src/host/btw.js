@@ -499,6 +499,7 @@ export function install(rt) {
     offLoad?.()
     offRefresh?.()
     offBotDelete?.()
+    offBotAfterDelete?.()
     offBotRestore?.()
     await deleting
     await writing
@@ -508,18 +509,23 @@ export function install(rt) {
     writingParts.clear()
   }
 
-  // Clears the Bot's cards before the roster save.
+  // Clears the Bot's in-memory cards before the roster save; disk removal is deferred
+  // to the post-commit hook so pre-commit aborts leave persisted cards intact.
   async function dropBot(botId) {
     dropped.add(botId)
     cards.delete(botId)
     const histPrefix = `${botId}\0`
     for (const key of historicalParts) if (key.startsWith(histPrefix)) historicalParts.delete(key)
     for (const key of reading.keys()) if (key.startsWith(`${botId}/`)) reading.delete(key)
+  }
+
+  async function purgeBotDisk(botId) {
     if (cardsDir !== undefined && writes()) await rm(join(cardsDir, botId), { recursive: true, force: true }).catch(error => rt.warn('ds-bot: btw cards of %s not removed: %s', botId, error))
   }
 
   // Channel can be installed without the roster (the thinking route test).
   const offBotDelete = rt.onBotDelete?.(dropBot)
+  const offBotAfterDelete = rt.onBotDelete?.(purgeBotDisk, { after: true })
   const offBotRestore = rt.onBotRestore?.((botId) => { dropped.delete(botId) })
 
   Object.assign(rt, { btwDelete, btwDispose, btwView, btwPartCards: readPart, btwCachedParts: () => [...cards.values()].reduce((sum, map) => sum + map.size, 0) })

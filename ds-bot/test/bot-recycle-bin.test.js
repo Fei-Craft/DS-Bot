@@ -3614,6 +3614,102 @@ test('drainPendingPurges distinguishes archivePath-less generations by deletedAt
   assert.equal(host.rt.state.deletedBots.some(e => e.id === 'ghost' && e.deletedAt === gen2At), true, 'gen2 deletedBot entry must remain intact')
 })
 
+test('recoverMissingSession checks workspaceRegistry archive state even when rt.liveAgent is present', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      helper: { id: 'helper', name: 'Helper', role: '', instructions: '', sessionMissing: 'helper', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  // Mark session as live in memory AND still archived in workspaceRegistry.
+  host.rt.liveAgent = sid => (sid === 'helper' ? { session: { id: 'helper' } } : undefined)
+  host.archivedIds.add('helper')
+
+  // 1. Transient unarchive failure must rethrow without taking the live-session fast path or clearing sessionMissing.
+  const origUnarchive = host.ctx.workspaceRegistry.unarchiveSession
+  host.ctx.workspaceRegistry.unarchiveSession = async () => { throw new Error('registry busy') }
+  await assert.rejects(() => host.rt.recoverMissingSession('helper'), /registry busy/)
+  assert.equal(host.rt.state.bots.helper.sessionMissing, 'helper', 'failed unarchive must keep sessionMissing intact')
+  assert.equal(host.archivedIds.has('helper'), true, 'session must remain archived after failed unarchive')
+
+  // 2. When unarchive succeeds, recoverMissingSession explicitly unarchives before clearing sessionMissing.
+  let unarchiveCalls = 0
+  host.ctx.workspaceRegistry.unarchiveSession = async (sid) => {
+    unarchiveCalls += 1
+    await origUnarchive(sid)
+  }
+  const recovered = await host.rt.recoverMissingSession('helper')
+  assert.equal(recovered.sessionId, 'helper')
+  assert.equal(recovered.recovered, false)
+  assert.equal(unarchiveCalls, 1, 'live agent that is still archived in workspaceRegistry must be explicitly unarchived')
+  assert.equal(host.archivedIds.has('helper'), false, 'session must be unarchived in workspaceRegistry')
+  assert.equal(host.rt.state.bots.helper.sessionMissing, undefined, 'sessionMissing should clear once unarchived')
+
+  // 3. mode='fresh' on a live-but-archived session skips unarchive and creates a fresh replacement session.
+  host.archivedIds.add('helper')
+  host.rt.state.bots.helper.sessionMissing = 'helper'
+  unarchiveCalls = 0
+  let created = 0
+  host.rt.createSession = async () => { created += 1; return `fresh-live-archived-${created}` }
+  const fresh = await host.rt.recoverMissingSession('helper', { mode: 'fresh' })
+  assert.equal(fresh.sessionId, 'fresh-live-archived-1')
+  assert.equal(fresh.recovered, true)
+  assert.equal(unarchiveCalls, 0, 'mode=fresh must not unarchive')
+})
+
+test('deleteBot defers disk-deleting and state-persisting delete hooks until after saveForDelete commits', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      helper: { id: 'helper', name: 'Helper', role: '', instructions: 'Keep files until commit', capabilities: [], packs: [] },
+    },
+  }, { memory: false })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  // Seed persisted artifacts for side chats, btw cards, and chat tails.
+  const sideDir = join(host.home, 'side')
+  const btwDir = join(host.home, 'btw', 'helper')
+  const tailDir = join(host.home, 'chat-tails')
+  mkdirSync(sideDir, { recursive: true })
+  mkdirSync(btwDir, { recursive: true })
+  mkdirSync(tailDir, { recursive: true })
+  const sideFile = join(sideDir, 'helper.json')
+  const btwFile = join(btwDir, 'helper.json')
+  const tailFile = join(tailDir, 'helper.json')
+  writeFileSync(sideFile, JSON.stringify([{ id: 'sc-1', entries: [] }]))
+  writeFileSync(btwFile, JSON.stringify([{ id: 'b-1', status: 'done', question: 'q', answer: 'a' }]))
+  writeFileSync(tailFile, JSON.stringify({ version: 1, sessionId: 'helper', tail: { lastAt: 1, preview: 'hi' } }))
+
+  // Force saveForDelete to fail with ELOCKLOST (pre-commit abort).
+  const origSave = host.rt.save
+  host.rt.save = async () => {
+    throw Object.assign(new Error('lock lost during delete'), { code: 'ELOCKLOST' })
+  }
+  await assert.rejects(() => host.rt.deleteBot('helper'), /lock lost during delete/)
+
+  // All disk artifacts must survive a pre-commit abort.
+  assert.equal(existsSync(sideFile), true, 'side chat file must not be deleted when deleteBot aborts before commit')
+  assert.equal(existsSync(btwFile), true, 'btw cards must not be deleted when deleteBot aborts before commit')
+  assert.equal(existsSync(tailFile), true, 'chat tail file must not be deleted when deleteBot aborts before commit')
+  assert.ok(host.rt.state.bots.helper, 'Bot must remain active in state.bots after pre-commit abort')
+
+  // Restore save and commit deleteBot: post-commit hooks must now clean up disk artifacts.
+  host.rt.save = origSave
+  await host.rt.deleteBot('helper')
+  assert.equal(existsSync(sideFile), false, 'side chat file must be removed after deleteBot commits')
+  assert.equal(existsSync(btwDir), false, 'btw cards directory must be removed after deleteBot commits')
+  assert.equal(existsSync(tailFile), false, 'chat tail file must be removed after deleteBot commits')
+})
+
+
 
 
 
