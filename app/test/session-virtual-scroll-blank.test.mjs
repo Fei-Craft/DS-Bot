@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -8,11 +7,11 @@ import { fileURLToPath } from 'node:url'
 import { build as viteBuild } from 'vite'
 import baseConfig, { toVitePath } from '../vite.config.js'
 import { pageByMessageBudget } from './helpers/page-by-message-budget.mjs'
+import { launchTestBrowser, NO_TEST_BROWSER } from './helpers/test-browser.mjs'
 
 const appDir = fileURLToPath(new URL('..', import.meta.url))
 const uiSrcDir = toVitePath(join(appDir, 'ui/src'))
 const pageBudgetHelper = toVitePath(join(appDir, 'test/helpers/page-by-message-budget.mjs'))
-const req = createRequire(join(appDir, 'package.json'))
 
 const LONG_REPLY = [
   'Batch alignment run v1 completed with an initial summary at 75% strict accuracy, one step below the 80% target.',
@@ -147,37 +146,9 @@ function buildEarlierItems(count = 40) {
   }))
 }
 
-async function launchBrowserOrSkip(t) {
-  const requireBrowser = process.env.DSB_REQUIRE_BROWSER === '1'
-  let playwright
-  try {
-    playwright = req('playwright-core')
-  } catch (err) {
-    if (requireBrowser) throw err
-    t.skip(`playwright-core unavailable: ${err.message}`)
-    return null
-  }
-  try {
-    return await playwright.chromium.launch({ headless: true })
-  } catch (err) {
-    if (/not found|doesn't exist|not installed/i.test(err.message)) {
-      try {
-        return await playwright.chromium.launch({ headless: true, channel: 'chrome' })
-      } catch (chromeErr) {
-        if (requireBrowser) throw chromeErr
-        t.skip(`Chromium binary unavailable: ${chromeErr.message}`)
-        return null
-      }
-    }
-    if (requireBrowser) throw err
-    t.skip(`Chromium binary unavailable: ${err.message}`)
-    return null
-  }
-}
-
 test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, EarlierParts offsets, trailing hidden rows, and leading part-start unmounts', async (t) => {
-  const browser = await launchBrowserOrSkip(t)
-  if (!browser) return
+  const browser = await launchTestBrowser()
+  if (!browser) return t.skip(NO_TEST_BROWSER)
 
   let scratch = null
   try {

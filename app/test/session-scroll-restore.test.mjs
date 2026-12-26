@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
-import { chromium } from 'playwright-core'
 import { build } from 'vite'
 import config from '../vite.config.js'
+import { launchTestBrowser, NO_TEST_BROWSER } from './helpers/test-browser.mjs'
 
 // Use the desktop renderer, including its CSS, virtual window, session log and scroll cache.
 // Only the host is simulated. Hold the next snapshot to distinguish a cached mount from
@@ -191,24 +191,10 @@ const entry = `
 
 // Serve Vite's in-memory output via Playwright, without a dev server or app/dist.
 let browser
-let browserSkipReason = null
 const files = new Map()
 before(async () => {
-  const executablePath = process.env.BROWSER_EXECUTABLE_PATH
-  try {
-    try {
-      browser = await chromium.launch({ executablePath })
-    } catch (error) {
-      if (executablePath || !/not found|doesn't exist|not installed/i.test(error.message)) throw error
-      browser = await chromium.launch({ channel: 'chrome' })
-    }
-  } catch (error) {
-    if (!process.env.CI && !executablePath && /not found|doesn't exist|not installed/i.test(error.message)) {
-      browserSkipReason = 'Chromium or Chrome is required for session scroll restore browser tests'
-      return
-    }
-    throw error
-  }
+  browser = await launchTestBrowser()
+  if (!browser) return
   const input = join(config.root, 'src', 'scroll-fixture.js').replaceAll('\\', '/')
   const bundle = await build({
     ...config,
@@ -230,8 +216,8 @@ before(async () => {
 after(() => browser?.close())
 
 async function fixture(t) {
-  if (browserSkipReason) {
-    t.skip(browserSkipReason)
+  if (!browser) {
+    t.skip(NO_TEST_BROWSER)
     return null
   }
   const page = await browser.newPage({ viewport: { width: 900, height: 600 } })

@@ -174,7 +174,9 @@ npm run lint                           # oxlint
 
 ```sh
 # app/
-ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci && npm run build && npm test
+ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci && npm run build
+npx playwright-core install --only-shell chromium   # 装一次即可；缺浏览器时，浏览器测试在本地跳过，在 CI 报错
+npm test
 node ../scripts/check-desktop-selectors.mjs
 
 # link/

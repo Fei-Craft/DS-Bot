@@ -58,7 +58,11 @@ test('a Settings page change keeps the old page up until the new one lands (#261
         await page.setContent(`<style>${css}</style>${dialog}`)
         await page.addScriptTag({ content: moduleScript })
         const supported = await page.evaluate(() => typeof document.startViewTransition === 'function')
-        if (!supported) { t.skip('this Chromium has no view transitions'); return }
+        if (!supported) {
+          assert.ok(!process.env.CI, 'the CI Chromium must support view transitions')
+          t.skip('this Chromium has no view transitions')
+          return
+        }
         const held = await page.evaluate(async () => {
           window.moves = window.pageTransition(document)
           const main = document.querySelector('.bt-settings-main')
