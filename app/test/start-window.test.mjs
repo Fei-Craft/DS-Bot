@@ -299,11 +299,12 @@ function startWindow(t, { effects = 'full' } = {}) {
   const fake = fakeElectron()
   const main = new fake.electron.BrowserWindow({ show: false })
   main.focused = false
-  const calls = { retry: 0, reload: 0, close: 0, pick: [], answer: [], update: [], saveAs: [], saveTo: undefined }
+  const calls = { retry: 0, reload: 0, close: 0, revealed: 0, pick: [], answer: [], update: [], saveAs: [], saveTo: undefined }
   const start = new StartWindow({
     electron: fake.electron, page: join(tmpdir(), 'start', 'start.html'), preload: 'preload.cjs', icon: 'icon.ico', devTools: false,
     lang: () => 'en', motion: 'normal', effects, version: '0.0.0', program: [], log: { dir: 'logs', tail: () => ['a log line'] },
     mainWindow: () => main,
+    onRevealed: () => { calls.revealed += 1 },
     onRetry: () => { calls.retry += 1 }, onReload: () => { calls.reload += 1 }, onClose: () => { calls.close += 1 },
     onPick: (value) => { calls.pick.push(value) }, onAnswer: (value) => { calls.answer.push(value) }, onUpdate: (name) => { calls.update.push(name) },
     saveAs: (win, name) => { calls.saveAs.push(name); return Promise.resolve(calls.saveTo) },
@@ -866,6 +867,49 @@ function handingOver(t, { focused = true, effects = 'full' } = {}) {
   return s
 }
 
+for (const focused of [true, false]) {
+  test(`closing the start window during a ${focused ? 'focused' : 'background'} hand-off leaves an opaque team window (#4458)`, (t) => {
+    const s = handingOver(t, { focused })
+    s.act('handoffShow')
+    if (!focused) s.tick(CROSSFADE.duration / 2)
+    assert.ok(s.main.opacity < 1)
+    assert.equal(s.calls.revealed, 0)
+    s.win().destroy()
+    s.tick(CROSSFADE.duration)
+    assert.equal(s.main.opacity, 1)
+    assert.equal(s.main.isVisible(), true)
+    assert.equal(s.main.calls.filter(call => call.startsWith('skipTaskbar')).at(-1), 'skipTaskbar false')
+    assert.equal(s.main.calls.includes('focus'), focused)
+    assert.equal(s.main.calls.includes('flash true'), !focused)
+    assert.equal(s.start.boundsReady, true)
+    assert.equal(s.calls.close, 0)
+    assert.equal(s.calls.revealed, 1)
+  })
+}
+
+test('closing both windows during the fade does not bring the team window back from the tray (#4458)', (t) => {
+  const s = handingOver(t)
+  s.act('handoffShow')
+  s.main.hide()
+  s.win().destroy()
+  s.tick(CROSSFADE.duration)
+  assert.equal(s.main.opacity, 1)
+  assert.equal(s.main.isVisible(), false)
+  assert.equal(s.main.calls.includes('focus'), false)
+  assert.equal(s.calls.revealed, 1)
+})
+
+test('closing the start window cannot finish a fade for a destroyed team window', (t) => {
+  const s = handingOver(t)
+  s.act('handoffShow')
+  s.main.destroy()
+  const before = [...s.main.calls]
+  s.win().destroy()
+  s.tick(CROSSFADE.duration)
+  assert.deepEqual(s.main.calls, before)
+  assert.equal(s.calls.revealed, 0)
+})
+
 test('the team window waits see-through under the start window from ready() on', (t) => {
   const s = handingOver(t)
   assert.deepEqual(s.main.calls.slice(-3), ['skipTaskbar true', 'opacity 0', 'showInactive'])
@@ -894,6 +938,7 @@ test('at handoffShow the team page gets the whale, and the windows cross-fade on
   assert.equal(s.main.opacity, 1)
   assert.equal(start.destroyed, true)
   assert.equal(s.main.calls.at(-1), 'focus')
+  assert.equal(s.calls.revealed, 1)
   // It never resized.
   assert.equal(start.calls.includes('setBounds'), false)
   assert.equal(s.calls.close, 0)
@@ -1142,6 +1187,7 @@ test('a failure mid-crossfade restores mainWindow opacity to 1 and skipTaskbar t
   assert.deepEqual(s.main.calls.slice(-3), ['hide', 'opacity 1', 'skipTaskbar false'])
   assert.equal(s.state().view, 'failed')
   assert.equal(s.state().failure.running, true)
+  assert.equal(s.calls.revealed, 0)
 })
 
 test('the place line, its picker and its cards, and a start over in another folder', (t) => {
