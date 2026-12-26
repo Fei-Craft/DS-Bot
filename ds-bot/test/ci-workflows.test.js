@@ -844,17 +844,19 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(alphaMobileRe.test(file), false, `alpha-release.yml must not rebuild Android APK for ${file}`)
     }
 
-    // test.yml narrows locale triggers to zh only so non-Chinese desktop copy edits skip mobile CI.
-    for (const file of ['ds-bot/src/client/locales/zh.js', 'ds-bot/src/client/locales/zh/chat.json']) {
-      assert.equal(testMobileRe.test(file), true, `test.yml mobile filter must trigger on ${file}`)
-    }
-    for (const lang of ['de', 'es', 'fr', 'ja', 'ko']) {
-      for (const file of [`ds-bot/src/client/locales/${lang}.js`, `ds-bot/src/client/locales/${lang}/chat.json`]) {
-        assert.equal(testMobileRe.test(file), false, `test.yml mobile filter must skip non-zh locale file ${file}`)
+    // test.yml, release.yml, and alpha-release.yml narrow locale triggers to zh only so non-Chinese desktop copy edits skip mobile CI/APK rebuilds.
+    for (const [label, re] of [['test.yml', testMobileRe], ['release.yml', releaseMobileRe], ['alpha-release.yml', alphaMobileRe]]) {
+      for (const file of ['ds-bot/src/client/locales/zh.js', 'ds-bot/src/client/locales/zh/chat.json']) {
+        assert.equal(re.test(file), true, `${label} mobile filter must trigger on ${file}`)
       }
+      for (const lang of ['de', 'es', 'fr', 'ja', 'ko']) {
+        for (const file of [`ds-bot/src/client/locales/${lang}.js`, `ds-bot/src/client/locales/${lang}/chat.json`]) {
+          assert.equal(re.test(file), false, `${label} mobile filter must skip non-zh locale file ${file}`)
+        }
+      }
+      assert.equal(re.test('ds-bot/src/client/locales/zh-tw.js'), false, `${label} mobile filter must skip zh-tw.js`)
+      assert.equal(re.test('ds-bot/src/client/locales/all.js'), false, `${label} mobile filter must skip all.js`)
     }
-    assert.equal(testMobileRe.test('ds-bot/src/client/locales/zh-tw.js'), false, 'test.yml mobile filter must skip zh-tw.js')
-    assert.equal(testMobileRe.test('ds-bot/src/client/locales/all.js'), false, 'test.yml mobile filter must skip all.js')
   })
 
   it('executes the cut-release.yml branch-creation step verbatim in temp repos: cross-mode reuse rejected both directions, same-mode rerun allowed', () => {

@@ -3,9 +3,11 @@
 //   node scripts/check-locales.mjs           exits 1 on unsorted, unformatted, duplicate, or misaligned shards
 //   node scripts/check-locales.mjs --check   same as above
 //   node scripts/check-locales.mjs --write   sorts and formats every domain JSON file in place
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 export const LOCALE_IDS = ['zh', 'ja', 'ko', 'es', 'fr', 'de']
 
@@ -140,7 +142,13 @@ export function checkLocales({ localesDir = DEFAULT_LOCALES_DIR, locales = LOCAL
     for (const file of entries) {
       const filePath = join(langDir, file)
       const relPath = `${lang}/${file}`
-      const raw = readFileSync(filePath, 'utf8')
+      let raw
+      try {
+        raw = utf8Decoder.decode(readFileSync(filePath))
+      } catch (err) {
+        errors.push(`${relPath}: invalid UTF-8 (${err.message})`)
+        continue
+      }
 
       let parsed
       try {
@@ -162,8 +170,10 @@ export function checkLocales({ localesDir = DEFAULT_LOCALES_DIR, locales = LOCAL
       const keys = Object.keys(parsed)
       shardKeysMap.set(file, new Set(keys))
 
+      let hasNonStringValue = false
       for (const key of keys) {
         if (typeof parsed[key] !== 'string') {
+          hasNonStringValue = true
           errors.push(`${relPath}: value for ${JSON.stringify(key)} must be a string`)
         }
         const prevShard = seenInLocale.get(key)
@@ -179,7 +189,7 @@ export function checkLocales({ localesDir = DEFAULT_LOCALES_DIR, locales = LOCAL
       const normalizedRaw = raw.replaceAll('\r\n', '\n')
       if (normalizedRaw !== formatted) {
         if (write) {
-          if (inlineDupes.length === 0) {
+          if (inlineDupes.length === 0 && !hasNonStringValue) {
             writeFileSync(filePath, formatted, 'utf8')
             updated.push(relPath)
           }
@@ -245,7 +255,17 @@ export function checkLocales({ localesDir = DEFAULT_LOCALES_DIR, locales = LOCAL
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+// import.meta.url is the realpath Node loaded; argv keeps the caller's spelling, a
+// symlink, or a Windows short path. Compare both after native realpath.
+export function canonicalPath(target) {
+  try { return realpathSync.native(target) } catch { return resolve(target) }
+}
+
+export function invokedDirectly(argv1 = process.argv[1], moduleUrl = import.meta.url) {
+  return argv1 !== undefined && canonicalPath(argv1) === canonicalPath(fileURLToPath(moduleUrl))
+}
+
+if (invokedDirectly()) {
   const write = process.argv.includes('--write') || process.argv.includes('--format')
   const result = checkLocales({ write })
   if (write && result.updated.length > 0) {

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { test } from 'node:test'
-import { checkLocales, LOCALE_IDS } from '../scripts/check-locales.mjs'
+import { fileURLToPath } from 'node:url'
+import { canonicalPath, checkLocales, invokedDirectly, LOCALE_IDS } from '../scripts/check-locales.mjs'
 import { DICTIONARY, LANGUAGES, dateLocale, ensureLocale, hostText, installLocale, isLocaleLoaded, language, loadAllLocales, localAgentHostText, t } from '../src/client/i18n.js'
 import * as i18nMod from '../src/client/i18n.js'
 import { HOST_ERRORS } from '../src/client/locales/zh.js'
@@ -301,6 +303,48 @@ test('checkLocales rejects unsorted keys, duplicate keys within or across shards
     assert.equal(numericUnformatted.ok, false)
     assert.ok(numericUnformatted.errors.some(e => e.includes('formatting does not match canonical JSON')))
     assert.equal(numericUnformatted.errors.some(e => e.includes('not in alphabetical order')), false)
+
+    // 6. Non-string values are rejected and --write refuses to rewrite the invalid shard.
+    const invalidValContent = '{\n  "Bad": { "nested": 1 }\n}\n'
+    writeFileSync(join(dir, 'zh', 'a.json'), invalidValContent)
+    const nonStringWrite = checkLocales({ localesDir: dir, locales: ['zh', 'ja'], write: true })
+    assert.equal(nonStringWrite.ok, false)
+    assert.ok(nonStringWrite.errors.some(e => e.includes('must be a string')))
+    assert.equal(nonStringWrite.updated.includes('zh/a.json'), false)
+    assert.equal(readFileSync(join(dir, 'zh', 'a.json'), 'utf8'), invalidValContent)
+
+    // 7. Invalid UTF-8 byte sequences are rejected instead of silently replaced with U+FFFD.
+    writeFileSync(join(dir, 'zh', 'a.json'), Buffer.from([0x7b, 0x22, 0x41, 0x22, 0x3a, 0x22, 0xff, 0xfe, 0x22, 0x7d]))
+    const badUtf8 = checkLocales({ localesDir: dir, locales: ['zh', 'ja'] })
+    assert.equal(badUtf8.ok, false)
+    assert.ok(badUtf8.errors.some(e => e.includes('invalid UTF-8')))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('check-locales CLI guard matches real path and symlinks instead of exiting silently', (t) => {
+  const scriptUrl = new URL('../scripts/check-locales.mjs', import.meta.url)
+  const real = fileURLToPath(scriptUrl)
+  const missing = join(tmpdir(), 'dsb-check-locales-missing', 'nope.mjs')
+  assert.equal(canonicalPath(missing), resolve(missing))
+  assert.equal(invokedDirectly(real, scriptUrl), true)
+  assert.equal(invokedDirectly(undefined, scriptUrl), false)
+  assert.equal(invokedDirectly(join(tmpdir(), 'other.mjs'), scriptUrl), false)
+
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-check-locales-link-'))
+  try {
+    const link = join(dir, 'check-locales.mjs')
+    try {
+      symlinkSync(real, link)
+    } catch {
+      t.skip('symlinks unavailable on this Windows host')
+      return
+    }
+    assert.equal(invokedDirectly(link, scriptUrl), true)
+    const result = spawnSync(process.execPath, [link, '--check'], { encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /^OK: 6 locales × \d+ domain shards \(\d+ keys each\)/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
