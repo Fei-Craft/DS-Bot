@@ -2084,6 +2084,46 @@ test('sanitizeSocketDiagnosticText redacts nested quoted assignments without swa
     ['{"Basic Ym9iOnNlY3JldDE=":502,"msg":"Bad Gateway"}', ['Ym9iOnNlY3JldDE='], '{"Basic [hidden]":502,"msg":"Bad Gateway"}'],
     ["['Basic Ym9iOnNlY3JldDE=', 502, 'Bad Gateway']", ['Ym9iOnNlY3JldDE='], "['Basic [hidden]', 502, 'Bad Gateway']"],
     ["[b'Basic Ym9iOnNlY3JldDE=', 502, b'Bad Gateway']", ['Ym9iOnNlY3JldDE='], "[b'Basic [hidden]', 502, b'Bad Gateway']"],
+    ["[rb'Basic Ym9iOnNlY3JldDE=', 502, rb'Bad Gateway']", ['Ym9iOnNlY3JldDE='], "[rb'Basic [hidden]', 502, rb'Bad Gateway']"],
+    ["[br'Basic Ym9iOnNlY3JldDE=', 502, fr'Bad Gateway']", ['Ym9iOnNlY3JldDE='], "[br'Basic [hidden]', 502, fr'Bad Gateway']"],
+    ["[RF'Bearer AbCdEfGh1234567=', 502, RB'Bad Gateway']", ['AbCdEfGh1234567='], "[RF'Bearer [hidden]', 502, RB'Bad Gateway']"],
+    ["herb's error: password: token=' SECRET'", ['SECRET'], "herb's error: password: [hidden]"],
+    ['Authorization: Bearer id="k1", sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer id="123", signature="secret_sig"', ['123', 'secret_sig'], 'Authorization: Bearer [hidden]'],
+    ['Proxy-Authorization: Basic u="alice", response="deadbeef"', ['alice', 'deadbeef'], 'Proxy-Authorization: Basic [hidden]'],
+    ['Authorization: Bearer token="k1", sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer id="k1", sig=MY_SECRET', ['k1', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['https://example.com/ws?authorization=Bearer+id="k1",+sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'https://example.com/ws?authorization=[hidden]'],
+    ['https://example.com/ws?authorization=Bearer+id="k1",+sig="MY_SECRET"&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/ws?authorization=[hidden]&ok=1'],
+    ['https://example.test/?Authorization=Bearer%20id="123",key="secret_key"', ['123', 'secret_key'], 'https://example.test/?Authorization=[hidden]'],
+    ['next=https%3A%2F%2Fexample.test%2F%3FAuthorization%3DBearer%20id%3D%22123%22%2Ckey%3D%22secret_key%22%26ok%3D1', ['123', 'secret_key'], 'next=https%3A%2F%2Fexample.test%2F%3FAuthorization%3D[hidden]%26ok%3D1'],
+    ['Bearer id="k1", sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Bearer [hidden]'],
+    ['password: bearer token="SECRET", status=500', ['SECRET'], 'password: bearer [hidden], status=500'],
+    ['Bearer foo="bar", status=500', ['bar'], 'Bearer [hidden], status=500'],
+    [
+      JSON.stringify({ outer: JSON.stringify({ inner: JSON.stringify({ url: 'https://x/?token=SECRET' }), header: 'Cookie: a=', api_key: 'COOKIE_SECRET' }) }),
+      ['SECRET', 'COOKIE_SECRET'],
+      JSON.stringify({ outer: JSON.stringify({ inner: JSON.stringify({ url: 'https://x/?token=[hidden]' }), header: 'Cookie: [hidden]', api_key: '[hidden]' }) }),
+    ],
+    [
+      JSON.stringify({ outer: JSON.stringify({ inner: JSON.stringify({ url: 'https://x/?token=' }), header: 'Cookie: a=', api_key: 'COOKIE_SECRET' }) }),
+      ['COOKIE_SECRET'],
+      JSON.stringify({ outer: JSON.stringify({ inner: JSON.stringify({ url: 'https://x/?token=' }), header: 'Cookie: [hidden]', api_key: '[hidden]' }) }),
+    ],
+    [
+      JSON.stringify({ outer: JSON.stringify({ inner: JSON.stringify({ msg: 'password=SECRET' }), header: 'Cookie: a=', api_key: 'COOKIE_SECRET' }) }),
+      ['SECRET', 'COOKIE_SECRET'],
+      JSON.stringify({ outer: JSON.stringify({ inner: JSON.stringify({ msg: 'password=[hidden]' }), header: 'Cookie: [hidden]', api_key: '[hidden]' }) }),
+    ],
+    ['...https://x/?token=\\",\\"api_key\\":\\"SUPER_SECRET\\"}', ['SUPER_SECRET'], '...https://x/?token=\\",\\"api_key\\":\\"[hidden]\\"}'],
+    ['...Cookie: a=\\",\\"api_key\\":\\"COOKIE_SECRET\\"}', ['COOKIE_SECRET'], '...Cookie: [hidden]\\",\\"api_key\\":\\"[hidden]\\"}'],
+    ['...https://x/?token=\\\\\\",\\\\\\"api_key\\\\\\":\\\\\\"SUPER_SECRET\\\\\\"}', ['SUPER_SECRET'], '...https://x/?token=\\\\\\",\\\\\\"api_key\\\\\\":\\\\\\"[hidden]\\\\\\"}'],
+    ['...Cookie: a=\\\\\\",\\\\\\"api_key\\\\\\":\\\\\\"COOKIE_SECRET\\\\\\"}', ['COOKIE_SECRET'], '...Cookie: [hidden]\\\\\\",\\\\\\"api_key\\\\\\":\\\\\\"[hidden]\\\\\\"}'],
+    ['%3Fauthorization%3DDigest%20realm%3D%22,%20%22status%22:%20502', [], '%3Fauthorization%3D[hidden]%22,%20%22status%22:%20502'],
+    ['%3Fauthorization%3DDigest%20realm%3D%22%2C502%2C%22Bad%20Gateway%22', [], '%3Fauthorization%3D[hidden]%22%2C502%2C%22Bad%20Gateway%22'],
+    ['...%3Fauthorization%3DDigest%20username%3D%22alice%22%2C%20realm%3D%22,%20%22status%22:%20502', ['alice'], '...%3Fauthorization%3D[hidden]%22,%20%22status%22:%20502'],
+    ['next=https%3A%2F%2Fx%2F%3Fauthorization%3DDigest%20realm%3D%22%20corp%22%2C%20response%3D%22deadbeef%22%26ok%3D1', ['corp', 'deadbeef'], 'next=https%3A%2F%2Fx%2F%3Fauthorization%3D[hidden]%26ok%3D1'],
+    ['...%3Ftoken%3D%22%2C%20api_key="SUPER_SECRET"', ['SUPER_SECRET'], '...%3Ftoken%3D%22%2C%20api_key="[hidden]"'],
     [
       JSON.stringify({ outer: JSON.stringify(['Basic Ym9iOnNlY3JldDE=', 502, 'Bad Gateway']) }),
       ['Ym9iOnNlY3JldDE='],
@@ -2165,6 +2205,7 @@ test('sanitizeSocketDiagnosticText redacts nested quoted assignments without swa
   sanitizeSocketDiagnosticText(`password: a="`.repeat(5_000), 1024)
   sanitizeSocketDiagnosticText(`Authorization: key="${'x\\" '.repeat(5_000)}`, 1024)
   sanitizeSocketDiagnosticText(`["Basic a=",502,"`.repeat(5_000), 1024)
+  sanitizeSocketDiagnosticText(`Authorization: Bearer ${'a="1", '.repeat(5_000)}`, 1024)
   const elapsed = performance.now() - started
   assert.ok(elapsed < 500, `nested quoted assignment redaction must run in linear time (<500ms), took ${elapsed.toFixed(1)}ms`)
 })
