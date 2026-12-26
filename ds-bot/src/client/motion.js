@@ -322,10 +322,10 @@ export function restoreFocus(el) {
   if (el && el.isConnected !== false) el.focus?.({ preventScroll: true })
 }
 
-// Moves keyboard focus through enabled menu items on ArrowDown, ArrowUp, Home and End.
-export function stepMenuFocus(menu, event, trigger) {
+// Moves keyboard focus through enabled menu items, or the rows `rows` selects, on ArrowDown, ArrowUp, Home and End.
+export function stepMenuFocus(menu, event, trigger, rows = MENU_ITEM_SELECTOR) {
   if (!menu || event.isComposing || event.keyCode === 229 || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return false
-  const items = Array.from(menu.querySelectorAll(MENU_ITEM_SELECTOR))
+  const items = Array.from(menu.querySelectorAll(rows))
   if (items.length === 0) return false
   const target = document.activeElement
   const current = items.indexOf(target)
