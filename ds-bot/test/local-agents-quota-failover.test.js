@@ -10347,3 +10347,137 @@ test('ACP interruptAcpSwitch parking under concurrent claim cancels old ACP turn
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('parkBeforeOpen never falls into drain() when an unopened pinned live dies between liveFor() and parkBeforeOpen', async () => {
+  for (const withCloseFailure of [false, true]) {
+    const home = mkdtempSync(join(tmpdir(), `dsb-r13-p1-dead-park-${withCloseFailure ? 'fail' : 'clean'}-`))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const healthyCalls = []
+    let drainCallsOnDeadLive = 0
+    const openEntered = Promise.withResolvers()
+    const releaseOpen = Promise.withResolvers()
+    const sid = `r13-p1-dead-park-${withCloseFailure ? 'fail' : 'clean'}-sess`
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      idleCloseMs: 60_000,
+      idleSessionCloseMs: 60_000,
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/claude',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session, blocks) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          const text = Array.isArray(blocks) ? blocks.map(b => b.text ?? '').join('\n') : String(blocks ?? '')
+          session.push({ type: 'text', text: `ok:${model}:${text.includes('turn2') ? 't2' : 't1'}` })
+          session.push({ type: 'done' })
+        })
+        const origOpen = eng.open.bind(eng)
+        let pausedFirst = false
+        eng.open = async (sessionId, opts) => {
+          if (!pausedFirst && opts.model === 'claude-haiku-4-5') {
+            pausedFirst = true
+            openEntered.resolve()
+            await releaseOpen.promise
+            throw new Error('stream 1 open aborted')
+          }
+          return origOpen(sessionId, opts)
+        }
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-claude-code'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => {
+        healthyCalls.push({ route, model })
+        pool.markHealthy(route, { model, generation })
+      },
+      onQuotaFailover: () => {},
+      record: id => records.get(id),
+      saveRecord: (id, rec) => records.set(id, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const m1 = { id: 'dp1', role: 'user', content: [{ type: 'text', text: 'turn1' }] }
+      const s1Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-haiku-4-5',
+        messages: [m1],
+      }))
+      await openEntered.promise
+      const live1 = adapter.live.get(sid)
+      assert.equal(live1?.model, 'claude-haiku-4-5')
+      assert.equal(live1?.engineSession, undefined)
+      assert.equal(live1?.state, 'idle')
+
+      // Intercept Stream 2's liveFor() return: right as liveFor() returns live1 (before parkBeforeOpen runs),
+      // close live1 synchronously (setting live1.dead = true while activeStreams === 2 and openingCount >= 1)
+      // and release Stream 1's open so closeLive completes cleanly.
+      const origLiveFor = adapter.liveFor.bind(adapter)
+      let killedOnce = false
+      let closePromise
+      adapter.liveFor = async (opts, preset, extra) => {
+        const target = await origLiveFor(opts, preset, extra)
+        if (!killedOnce && opts.model === 'claude-opus-4-6' && target === live1) {
+          killedOnce = true
+          closePromise = withCloseFailure
+            ? adapter.closeLive(live1, { error: Object.assign(new Error('process crashed during open'), { code: 'LOCAL_AGENT_EXIT' }) })
+            : adapter.closeLive(live1, { idle: true })
+          assert.equal(live1.dead, true)
+          releaseOpen.resolve()
+        }
+        return target
+      }
+      const origDrain = adapter.drain.bind(adapter)
+      adapter.drain = function wrappedDrain(target, ...rest) {
+        if (target === live1) drainCallsOnDeadLive += 1
+        return origDrain(target, ...rest)
+      }
+
+      const m2 = { id: 'dp2', role: 'user', content: [{ type: 'text', text: 'turn2' }] }
+      const s2Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-opus-4-6',
+        messages: [m1, m2],
+      }))
+
+      if (withCloseFailure) {
+        await assert.rejects(() => s2Promise, err => err?.code === 'LOCAL_AGENT_EXIT' && /process crashed during open/.test(err.message))
+        assert.equal(drainCallsOnDeadLive, 0, 'Stream 2 must NEVER enter drain() on dead live1 with closeFailure')
+        assert.deepEqual(healthyCalls, [], 'Stream 2 must NOT call onQuotaHealthy on dead live1')
+      } else {
+        const chunks2 = await Promise.race([
+          s2Promise,
+          sleep(2_000).then(() => { throw new Error('Stream 2 hung instead of recycling dead pinned live1') }),
+        ])
+        assert.equal(chunks2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'ok:claude-opus-4-6:t2')
+        assert.equal(drainCallsOnDeadLive, 0, 'Stream 2 must NEVER enter drain() on dead live1')
+        assert.equal(
+          healthyCalls.some(c => c.model === 'claude-haiku-4-5'),
+          false,
+          'Stream 2 must NEVER report onQuotaHealthy for dead old model claude-haiku-4-5',
+        )
+        assert.ok(healthyCalls.some(c => c.model === 'claude-opus-4-6'))
+      }
+
+      await closePromise
+      await assert.rejects(() => s1Promise)
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+})

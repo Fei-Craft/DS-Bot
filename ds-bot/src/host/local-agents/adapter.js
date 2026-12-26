@@ -3071,13 +3071,29 @@ export class LocalAgentAdapter extends LlmAdapter {
     let handedFlushedContext = false
     let switchOnResumeLost = false
     let needsReplay = false
-    const parkBeforeOpen = (live.activeStreams > 1 || live.openingSession !== undefined || (live.openingCount ?? 0) > 0)
+    const canRecycleDeadPinnedLive = () => live.dead
+      && (live.recycledForSwitch === true || (pinnedBusyLive === live && (needsSwitchNow() || routeNeedsQuotaReResolve())))
+      && live.closeFailure === undefined
+      && !this.closingRoutes.has(effectiveRoute)
+      && canRetryModelMismatch(options, live)
+      && !options.signal?.aborted
+    const parkBeforeOpen = !live.dead
+      && (live.activeStreams > 1 || live.openingSession !== undefined || (live.openingCount ?? 0) > 0)
       && !resumedSuspendedTurn
       && live.state === 'idle'
       && live.engineSession === undefined
       && (needsSwitchNow() || (pinnedBusyLive !== undefined && routeNeedsQuotaReResolve()))
     try {
-      if (parkBeforeOpen) {
+      if (canRecycleDeadPinnedLive()) {
+        queuedRouteSwitchRetry = {
+          nextIndex: options[STREAM_START_INDEX] ?? 0,
+          usage: options[STREAM_PRIOR_USAGE],
+          retriedLive: live,
+        }
+      } else if (live.dead) {
+        if (options.signal?.aborted) options.signal.throwIfAborted()
+        throw toLlmError(live.closeFailure?.error ?? new LlmError(`the ${live.spec.name} session closed before its prompt was sent`, 'LOCAL_AGENT_EXIT'), live)
+      } else if (parkBeforeOpen) {
         if (options.signal?.aborted) options.signal.throwIfAborted()
         await this.sendInput(live, [], options.signal, options.reasoningEffort, undefined, undefined, {
           targetModel: requestedModel,
@@ -3089,6 +3105,28 @@ export class LocalAgentAdapter extends LlmAdapter {
         })
         attemptQueuedEntry = queuedFromSendInput
         waitingForOtherDrain = queuedFromSendInput?.handoff !== undefined
+        if (!waitingForOtherDrain) {
+          if (options.signal?.aborted) options.signal.throwIfAborted()
+          if (live.dead) {
+            if (canRecycleDeadPinnedLive()) {
+              queuedRouteSwitchRetry = {
+                nextIndex: options[STREAM_START_INDEX] ?? 0,
+                usage: options[STREAM_PRIOR_USAGE],
+                retriedLive: live,
+              }
+            } else {
+              throw toLlmError(live.closeFailure?.error ?? new LlmError(`the ${live.spec.name} session closed before its prompt was sent`, 'LOCAL_AGENT_EXIT'), live)
+            }
+          } else if (canRetryModelMismatch(options, live)) {
+            queuedRouteSwitchRetry = {
+              nextIndex: options[STREAM_START_INDEX] ?? 0,
+              usage: options[STREAM_PRIOR_USAGE],
+              recordLive: false,
+            }
+          } else {
+            throw new LlmError('model switch handoff exceeded retry limit', 'LOCAL_AGENT_ERROR')
+          }
+        }
       } else {
       const opened = await this.openLiveSession(live, sessionId, effectiveOptions, {
         allowFork: true,
@@ -4964,6 +5002,8 @@ export class LocalAgentAdapter extends LlmAdapter {
                   }
                   throw new LlmError('model switch handoff exceeded retry limit', 'LOCAL_AGENT_ERROR')
                 }
+                yield* closeBlocks()
+                if (event.usage !== undefined) yield addUsage(event.usage)
                 live.recycledForSwitch = true
                 await this.closeLive(live, live.secretsStale ? { idle: true, releaseMcp: true, retainOnUnloadFailure: false } : { idle: true }).catch(() => {})
                 onModelSwitchRetry({ nextIndex: index, usage, carryPending: true, followups: foreignHandoffs, retriedLive: live })
