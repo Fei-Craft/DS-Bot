@@ -1959,6 +1959,7 @@ var connectors_default;
 var init_connectors = __esm({
   "src/client/locales/zh/connectors.json"() {
     connectors_default = {
+      "AWS documentation and regional availability": "AWS 官方文档与区域可用性",
       Accounts: "账号",
       "Add an IM bot": "添加 IM 机器人",
       "Add another": "再添加一个",
@@ -1971,6 +1972,7 @@ var init_connectors = __esm({
       "Attachments: {names}": "附件：{names}",
       "Authorization code": "授权码",
       "Auto-installs Grok CLI and signs in with SpaceXSI": "自动安装 Grok CLI 并登录 SpaceXSI 账号",
+      "Availability, bookings, and event types": "空闲时段、预约和日程类型",
       "Bases, tables, and records": "Bases、表和记录",
       Bcc: "密送",
       "Boards and whiteboard items": "白板和白板条目",
@@ -2025,6 +2027,7 @@ var init_connectors = __esm({
       Discarded: "已丢弃",
       Disconnect: "断开",
       "Docs & files": "文档与文件",
+      "Docs, messages, and calendars": "文档、消息和日历",
       "Documentation for public code repositories": "公开代码仓库的文档",
       "Downloading Grok CLI…": "正在下载 Grok CLI…",
       "Downloading Grok CLI… {percent}%": "正在下载 Grok CLI… {percent}%",
@@ -2085,6 +2088,7 @@ var init_connectors = __esm({
       "Make an app-level token with connections:write.": "生成带 connections:write 的 App-Level Token。",
       "Manage rules": "管理规则",
       "Maps, places, and routes in China": "中国地图、地点和路线",
+      "Meeting notes and transcripts": "会议纪要和文字转录",
       "Microsoft product documentation": "微软产品文档",
       "Models, datasets, and Spaces": "模型、数据集和 Space",
       "Name the connector": "请填写连接器名称",
@@ -2127,6 +2131,9 @@ var init_connectors = __esm({
       "Payments, invoices, and customers": "支付、发票和客户",
       "Payments, orders, and catalog": "支付、订单和商品目录",
       "Postgres databases and branches": "Postgres 数据库和分支",
+      "Postgres databases and schemas": "Postgres 数据库和 Schema",
+      "Presentations, decks, and documents": "演示文稿、幻灯片和文档",
+      "Product analytics, flags, and errors": "产品分析、功能开关和错误追踪",
       "Projects, deployments, and logs": "项目、部署和日志",
       Provider: "服务商",
       "QQ, 163, 126, Gmail, iCloud, and other IMAP mail": "QQ、163、126、Gmail、iCloud 等 IMAP 邮箱",
@@ -2136,8 +2143,10 @@ var init_connectors = __esm({
       "Remove IM bot": "移除 IM 机器人",
       "Remove this IM bot? Its accounts and chats are removed too.": "确认移除这个 IM 机器人？它的账号和聊天也会一起移除。",
       "Remove?": "确认移除？",
+      "Repositories, issues, and merge requests": "代码仓库、Issue 和合并请求",
       "Repositories, issues, and pull requests": "仓库、issue 和 PR",
       "SMTP host": "SMTP 服务器",
+      "Saved articles, highlights, and notes": "收藏文章、划线高亮和笔记",
       "Scan the code with WeChat on your phone and confirm.": "用手机微信扫码并确认。",
       "Scan with WeChat": "用微信扫码",
       "Scanned — confirm on the phone": "已扫码，请在手机上确认",
@@ -2186,6 +2195,7 @@ var init_connectors = __esm({
       "Turn on Message Content Intent, then reset and copy the token.": "打开 Message Content Intent，再重置并复制 token。",
       "Turn on the MCP features and scopes the app needs.": "打开应用需要的 MCP 功能和权限范围。",
       "Turn on the POP3/IMAP/SMTP service, then click Generate authorization code and verify yourself.": "开启 POP3/IMAP/SMTP 服务，再点「生成授权码」，按提示验证身份。",
+      "URL reading, web search, and academic papers": "网页阅读、搜索和学术论文检索",
       "Under Events & callbacks, receive events through a long connection, add the receive message event, and publish a version.": "在「事件与回调」里选择长连接接收事件，添加「接收消息」事件，然后发布版本。",
       "Until the bot is published, add your QQ account to its sandbox.": "机器人上线前，先把你的 QQ 号加进沙箱。",
       "Use Bearer Token instead": "改用 Bearer Token",
@@ -2197,6 +2207,8 @@ var init_connectors = __esm({
       "Verifying…": "正在验证…",
       "Waiting for approval": "等你允许",
       "Wants to talk through {bot}": "想通过 {bot} 对话",
+      "Web scraping, crawling, and parsing": "网页抓取、爬取和内容解析",
+      "Web search and research for agents": "面向 Agent 的网络搜索与研究",
       "Web search for agents": "面向 Agent 的网络搜索",
       "Work and school accounts cannot use app passwords.": "工作和学校账号不能用应用专用密码。",
       "Workers, DNS, and account resources": "Workers、DNS 和账户资源",
@@ -6356,6 +6368,7 @@ var connectors_default2;
 var init_connectors2 = __esm({
   "src/client/locales/ja/connectors.json"() {
     connectors_default2 = {
+      "AWS documentation and regional availability": "AWS ドキュメントとリージョン対応状況",
       Accounts: "アカウント",
       "Add an IM bot": "IM ボットを追加",
       "Add another": "さらに追加",
@@ -6368,6 +6381,7 @@ var init_connectors2 = __esm({
       "Attachments: {names}": "添付ファイル: {names}",
       "Authorization code": "認証コード",
       "Auto-installs Grok CLI and signs in with SpaceXSI": "Grok CLI を自動インストールして SpaceXSI でサインイン",
+      "Availability, bookings, and event types": "空き時間、予約、イベントタイプ",
       "Bases, tables, and records": "Base、テーブル、レコード",
       Bcc: "Bcc",
       "Boards and whiteboard items": "ボードとホワイトボード要素",
@@ -6422,6 +6436,7 @@ var init_connectors2 = __esm({
       Discarded: "破棄済み",
       Disconnect: "切断",
       "Docs & files": "ドキュメント・ファイル",
+      "Docs, messages, and calendars": "ドキュメント、メッセージ、カレンダー",
       "Documentation for public code repositories": "公開コードリポジトリのドキュメント",
       "Downloading Grok CLI…": "Grok CLI をダウンロード中…",
       "Downloading Grok CLI… {percent}%": "Grok CLI をダウンロード中… {percent}%",
@@ -6482,6 +6497,7 @@ var init_connectors2 = __esm({
       "Make an app-level token with connections:write.": "connections:write 権限を持つ App-Level Token を作成します。",
       "Manage rules": "ルールを管理",
       "Maps, places, and routes in China": "中国国内の地図、スポット、ルート検索",
+      "Meeting notes and transcripts": "議事録と文字起こし",
       "Microsoft product documentation": "Microsoft 製品ドキュメント",
       "Models, datasets, and Spaces": "モデル、データセット、Space",
       "Name the connector": "コネクタ名を入力してください",
@@ -6524,6 +6540,9 @@ var init_connectors2 = __esm({
       "Payments, invoices, and customers": "決済、請求書、顧客情報",
       "Payments, orders, and catalog": "決済、注文、商品カタログ",
       "Postgres databases and branches": "Postgres データベースとブランチ",
+      "Postgres databases and schemas": "Postgres データベースとスキーマ",
+      "Presentations, decks, and documents": "プレゼン資料、スライド、ドキュメント",
+      "Product analytics, flags, and errors": "プロダクト分析、機能フラグ、エラー追跡",
       "Projects, deployments, and logs": "プロジェクト、デプロイ、ログ",
       Provider: "プロバイダー",
       "QQ, 163, 126, Gmail, iCloud, and other IMAP mail": "QQ、163、126、Gmail、iCloud などの IMAP メール",
@@ -6533,8 +6552,10 @@ var init_connectors2 = __esm({
       "Remove IM bot": "IM ボットを削除",
       "Remove this IM bot? Its accounts and chats are removed too.": "この IM ボットを削除しますか？関連するアカウントとチャットも削除されます。",
       "Remove?": "削除しますか？",
+      "Repositories, issues, and merge requests": "リポジトリ、Issue、マージリクエスト",
       "Repositories, issues, and pull requests": "リポジトリ、Issue、プルリクエスト",
       "SMTP host": "SMTP サーバー",
+      "Saved articles, highlights, and notes": "保存した記事、ハイライト、メモ",
       "Scan the code with WeChat on your phone and confirm.": "スマートフォンの WeChat で QR コードをスキャンして確認します。",
       "Scan with WeChat": "WeChat でスキャン",
       "Scanned — confirm on the phone": "スキャン完了 — スマートフォンで確認してください",
@@ -6583,6 +6604,7 @@ var init_connectors2 = __esm({
       "Turn on Message Content Intent, then reset and copy the token.": "Message Content Intent をオンにし、トークンをリセットしてコピーします。",
       "Turn on the MCP features and scopes the app needs.": "アプリに必要な MCP 機能とスコープを有効にしてください。",
       "Turn on the POP3/IMAP/SMTP service, then click Generate authorization code and verify yourself.": "POP3/IMAP/SMTP サービスを有効にし、「認証コードを生成」をクリックして本人確認を行います。",
+      "URL reading, web search, and academic papers": "URL 読み取り、Web 検索、学術論文",
       "Under Events & callbacks, receive events through a long connection, add the receive message event, and publish a version.": "「イベントとコールバック」でロングコネクションによるイベント受信を選択し、メッセージ受信イベントを追加してバージョンを公開します。",
       "Until the bot is published, add your QQ account to its sandbox.": "ボットが公開されるまでは、自分の QQ アカウントをサンドボックスに追加してください。",
       "Use Bearer Token instead": "代わりに Bearer トークンを使う",
@@ -6594,6 +6616,8 @@ var init_connectors2 = __esm({
       "Verifying…": "確認中…",
       "Waiting for approval": "承認待ち",
       "Wants to talk through {bot}": "{bot} 経由での会話をリクエスト中",
+      "Web scraping, crawling, and parsing": "Web スクレイピング、クロール、解析",
+      "Web search and research for agents": "エージェント向け Web 検索とリサーチ",
       "Web search for agents": "エージェント向け Web 検索",
       "Work and school accounts cannot use app passwords.": "職場や学校のアカウントではアプリパスワードを使用できません。",
       "Workers, DNS, and account resources": "Workers、DNS、アカウントリソース",
@@ -11210,6 +11234,7 @@ var connectors_default3;
 var init_connectors3 = __esm({
   "src/client/locales/ko/connectors.json"() {
     connectors_default3 = {
+      "AWS documentation and regional availability": "AWS 문서 및 리전별 지원 현황",
       Accounts: "계정",
       "Add an IM bot": "IM 봇 추가",
       "Add another": "추가 연결",
@@ -11222,6 +11247,7 @@ var init_connectors3 = __esm({
       "Attachments: {names}": "첨부파일: {names}",
       "Authorization code": "인증 코드",
       "Auto-installs Grok CLI and signs in with SpaceXSI": "Grok CLI를 자동 설치하고 SpaceXSI 계정으로 로그인",
+      "Availability, bookings, and event types": "예약 가능 시간, 일정 예약 및 이벤트 유형",
       "Bases, tables, and records": "베이스, 테이블 및 레코드",
       Bcc: "숨은 참조",
       "Boards and whiteboard items": "보드 및 화이트보드 항목",
@@ -11276,6 +11302,7 @@ var init_connectors3 = __esm({
       Discarded: "삭제됨",
       Disconnect: "연결 해제",
       "Docs & files": "문서 및 파일",
+      "Docs, messages, and calendars": "문서, 메시지 및 캘린더",
       "Documentation for public code repositories": "공개 코드 저장소 문서",
       "Downloading Grok CLI…": "Grok CLI 다운로드 중…",
       "Downloading Grok CLI… {percent}%": "Grok CLI 다운로드 중… {percent}%",
@@ -11336,6 +11363,7 @@ var init_connectors3 = __esm({
       "Make an app-level token with connections:write.": "connections:write 권한이 있는 App-Level Token을 생성합니다.",
       "Manage rules": "규칙 관리",
       "Maps, places, and routes in China": "중국 지도, 장소 및 경로",
+      "Meeting notes and transcripts": "회의록 및 녹취록",
       "Microsoft product documentation": "Microsoft 제품 문서",
       "Models, datasets, and Spaces": "모델, 데이터셋 및 Space",
       "Name the connector": "커넥터 이름을 입력하세요",
@@ -11378,6 +11406,9 @@ var init_connectors3 = __esm({
       "Payments, invoices, and customers": "결제, 청구서 및 고객",
       "Payments, orders, and catalog": "결제, 주문 및 상품 카탈로그",
       "Postgres databases and branches": "Postgres 데이터베이스 및 브랜치",
+      "Postgres databases and schemas": "Postgres 데이터베이스 및 스키마",
+      "Presentations, decks, and documents": "프레젠테이션, 슬라이드 및 문서",
+      "Product analytics, flags, and errors": "제품 분석, 기능 플래그 및 오류 추적",
       "Projects, deployments, and logs": "프로젝트, 배포 및 로그",
       Provider: "제공자",
       "QQ, 163, 126, Gmail, iCloud, and other IMAP mail": "QQ, 163, 126, Gmail, iCloud 및 기타 IMAP 메일",
@@ -11387,8 +11418,10 @@ var init_connectors3 = __esm({
       "Remove IM bot": "IM 봇 제거",
       "Remove this IM bot? Its accounts and chats are removed too.": "이 IM 봇을 제거하시겠습니까? 연결된 계정과 대화도 함께 제거됩니다.",
       "Remove?": "제거하시겠습니까?",
+      "Repositories, issues, and merge requests": "저장소, 이슈 및 병합 요청",
       "Repositories, issues, and pull requests": "저장소, 이슈 및 PR",
       "SMTP host": "SMTP 서버",
+      "Saved articles, highlights, and notes": "저장된 기사, 하이라이트 및 메모",
       "Scan the code with WeChat on your phone and confirm.": "휴대폰의 WeChat으로 QR 코드를 스캔하고 확인합니다.",
       "Scan with WeChat": "WeChat으로 스캔",
       "Scanned — confirm on the phone": "스캔 완료 — 휴대폰에서 확인하세요",
@@ -11437,6 +11470,7 @@ var init_connectors3 = __esm({
       "Turn on Message Content Intent, then reset and copy the token.": "Message Content Intent를 켜고 토큰을 재설정한 뒤 복사합니다.",
       "Turn on the MCP features and scopes the app needs.": "앱에 필요한 MCP 기능과 범위를 켜세요.",
       "Turn on the POP3/IMAP/SMTP service, then click Generate authorization code and verify yourself.": "POP3/IMAP/SMTP 서비스를 켜고 인증 코드 생성을 클릭한 뒤 본인 인증을 완료합니다.",
+      "URL reading, web search, and academic papers": "URL 읽기, 웹 검색 및 학술 논문",
       "Under Events & callbacks, receive events through a long connection, add the receive message event, and publish a version.": "이벤트 및 콜백에서 롱 커넥션으로 이벤트 수신을 선택하고, 메시지 수신 이벤트를 추가한 뒤 버전을 배포합니다.",
       "Until the bot is published, add your QQ account to its sandbox.": "봇이 정식 배포되기 전까지 내 QQ 계정을 샌드박스에 추가합니다.",
       "Use Bearer Token instead": "대신 Bearer 토큰 사용",
@@ -11448,6 +11482,8 @@ var init_connectors3 = __esm({
       "Verifying…": "확인 중…",
       "Waiting for approval": "승인 대기 중",
       "Wants to talk through {bot}": "{bot}을(를) 통해 대화 요청",
+      "Web scraping, crawling, and parsing": "웹 스크래핑, 크롤링 및 파싱",
+      "Web search and research for agents": "에이전트용 웹 검색 및 리서치",
       "Web search for agents": "Agent용 웹 검색",
       "Work and school accounts cannot use app passwords.": "직장 및 학교 계정에서는 앱 비밀번호를 사용할 수 없습니다.",
       "Workers, DNS, and account resources": "Workers, DNS 및 계정 리소스",
@@ -16065,6 +16101,7 @@ var connectors_default4;
 var init_connectors4 = __esm({
   "src/client/locales/es/connectors.json"() {
     connectors_default4 = {
+      "AWS documentation and regional availability": "Documentación de AWS y disponibilidad regional",
       Accounts: "Cuentas",
       "Add an IM bot": "Añadir un bot de IM",
       "Add another": "Añadir otro",
@@ -16077,6 +16114,7 @@ var init_connectors4 = __esm({
       "Attachments: {names}": "Adjuntos: {names}",
       "Authorization code": "Código de autorización",
       "Auto-installs Grok CLI and signs in with SpaceXSI": "Instala Grok CLI automáticamente e inicia sesión con SpaceXSI",
+      "Availability, bookings, and event types": "Disponibilidad, reservas y tipos de evento",
       "Bases, tables, and records": "Bases, tablas y registros",
       Bcc: "Cco",
       "Boards and whiteboard items": "Tableros y elementos de pizarra",
@@ -16131,6 +16169,7 @@ var init_connectors4 = __esm({
       Discarded: "Descartado",
       Disconnect: "Desconectar",
       "Docs & files": "Documentos y archivos",
+      "Docs, messages, and calendars": "Documentos, mensajes y calendarios",
       "Documentation for public code repositories": "Documentación de repositorios de código públicos",
       "Downloading Grok CLI…": "Descargando Grok CLI…",
       "Downloading Grok CLI… {percent}%": "Descargando Grok CLI… {percent}%",
@@ -16191,6 +16230,7 @@ var init_connectors4 = __esm({
       "Make an app-level token with connections:write.": "Crea un token de nivel de aplicación con connections:write.",
       "Manage rules": "Gestionar reglas",
       "Maps, places, and routes in China": "Mapas, lugares y rutas en China",
+      "Meeting notes and transcripts": "Notas de reuniones y transcripciones",
       "Microsoft product documentation": "Documentación de productos de Microsoft",
       "Models, datasets, and Spaces": "Modelos, conjuntos de datos y Spaces",
       "Name the connector": "Ponle un nombre al conector",
@@ -16233,6 +16273,9 @@ var init_connectors4 = __esm({
       "Payments, invoices, and customers": "Pagos, facturas y clientes",
       "Payments, orders, and catalog": "Pagos, pedidos y catálogo",
       "Postgres databases and branches": "Bases de datos Postgres y ramas",
+      "Postgres databases and schemas": "Bases de datos Postgres y esquemas",
+      "Presentations, decks, and documents": "Presentaciones, diapositivas y documentos",
+      "Product analytics, flags, and errors": "Analítica de producto, flags y errores",
       "Projects, deployments, and logs": "Proyectos, despliegues y registros",
       Provider: "Proveedor",
       "QQ, 163, 126, Gmail, iCloud, and other IMAP mail": "QQ, 163, 126, Gmail, iCloud y otros correos IMAP",
@@ -16242,8 +16285,10 @@ var init_connectors4 = __esm({
       "Remove IM bot": "Quitar bot de IM",
       "Remove this IM bot? Its accounts and chats are removed too.": "¿Quitar este bot de IM? Sus cuentas y chats también se eliminarán.",
       "Remove?": "¿Quitar?",
+      "Repositories, issues, and merge requests": "Repositorios, incidencias y solicitudes de fusión",
       "Repositories, issues, and pull requests": "Repositorios, issues y pull requests",
       "SMTP host": "Servidor SMTP",
+      "Saved articles, highlights, and notes": "Artículos guardados, destacados y notas",
       "Scan the code with WeChat on your phone and confirm.": "Escanea el código con WeChat en tu teléfono y confirma.",
       "Scan with WeChat": "Escanear con WeChat",
       "Scanned — confirm on the phone": "Escaneado: confirma en el teléfono",
@@ -16292,6 +16337,7 @@ var init_connectors4 = __esm({
       "Turn on Message Content Intent, then reset and copy the token.": "Activa Message Content Intent, luego restablece y copia el token.",
       "Turn on the MCP features and scopes the app needs.": "Activa las funciones y los permisos de MCP que necesita la app.",
       "Turn on the POP3/IMAP/SMTP service, then click Generate authorization code and verify yourself.": "Activa el servicio POP3/IMAP/SMTP, luego haz clic en Generar código de autorización y verifica tu identidad.",
+      "URL reading, web search, and academic papers": "Lectura de URLs, búsqueda web y artículos académicos",
       "Under Events & callbacks, receive events through a long connection, add the receive message event, and publish a version.": "En Eventos y callbacks, recibe eventos mediante conexión larga, añade el evento de recepción de mensajes y publica una versión.",
       "Until the bot is published, add your QQ account to its sandbox.": "Hasta que el bot se publique, añade tu cuenta de QQ a su entorno de pruebas.",
       "Use Bearer Token instead": "Usar Bearer Token en su lugar",
@@ -16303,6 +16349,8 @@ var init_connectors4 = __esm({
       "Verifying…": "Verificando…",
       "Waiting for approval": "Esperando aprobación",
       "Wants to talk through {bot}": "Quiere hablar a través de {bot}",
+      "Web scraping, crawling, and parsing": "Extracción, rastreo y análisis web",
+      "Web search and research for agents": "Búsqueda web e investigación para agentes",
       "Web search for agents": "Búsqueda web para agentes",
       "Work and school accounts cannot use app passwords.": "Las cuentas de trabajo y de centros educativos no pueden usar contraseñas de aplicación.",
       "Workers, DNS, and account resources": "Workers, DNS y recursos de la cuenta",
@@ -20920,6 +20968,7 @@ var connectors_default5;
 var init_connectors5 = __esm({
   "src/client/locales/fr/connectors.json"() {
     connectors_default5 = {
+      "AWS documentation and regional availability": "Documentation AWS et disponibilité régionale",
       Accounts: "Comptes",
       "Add an IM bot": "Ajouter un bot IM",
       "Add another": "En ajouter un autre",
@@ -20932,6 +20981,7 @@ var init_connectors5 = __esm({
       "Attachments: {names}": "Pièces jointes : {names}",
       "Authorization code": "Code d’autorisation",
       "Auto-installs Grok CLI and signs in with SpaceXSI": "Installe Grok CLI automatiquement et se connecte avec SpaceXSI",
+      "Availability, bookings, and event types": "Disponibilités, réservations et types d'événements",
       "Bases, tables, and records": "Bases, tables et enregistrements",
       Bcc: "Cci",
       "Boards and whiteboard items": "Tableaux et éléments de tableau blanc",
@@ -20986,6 +21036,7 @@ var init_connectors5 = __esm({
       Discarded: "Abandonné",
       Disconnect: "Déconnecter",
       "Docs & files": "Documents et fichiers",
+      "Docs, messages, and calendars": "Documents, messages et calendriers",
       "Documentation for public code repositories": "Documentation des dépôts de code publics",
       "Downloading Grok CLI…": "Téléchargement de Grok CLI…",
       "Downloading Grok CLI… {percent}%": "Téléchargement de Grok CLI… {percent}%",
@@ -21046,6 +21097,7 @@ var init_connectors5 = __esm({
       "Make an app-level token with connections:write.": "Créez un jeton au niveau de l’application avec connections:write.",
       "Manage rules": "Gérer les règles",
       "Maps, places, and routes in China": "Cartes, lieux et itinéraires en Chine",
+      "Meeting notes and transcripts": "Notes de réunion et transcriptions",
       "Microsoft product documentation": "Documentation des produits Microsoft",
       "Models, datasets, and Spaces": "Modèles, jeux de données et Spaces",
       "Name the connector": "Nommez le connecteur",
@@ -21088,6 +21140,9 @@ var init_connectors5 = __esm({
       "Payments, invoices, and customers": "Paiements, factures et clients",
       "Payments, orders, and catalog": "Paiements, commandes et catalogue",
       "Postgres databases and branches": "Bases de données Postgres et branches",
+      "Postgres databases and schemas": "Bases de données Postgres et schémas",
+      "Presentations, decks, and documents": "Présentations, diaporamas et documents",
+      "Product analytics, flags, and errors": "Analytique produit, flags et erreurs",
       "Projects, deployments, and logs": "Projets, déploiements et journaux",
       Provider: "Fournisseur",
       "QQ, 163, 126, Gmail, iCloud, and other IMAP mail": "QQ, 163, 126, Gmail, iCloud et autres messageries IMAP",
@@ -21097,8 +21152,10 @@ var init_connectors5 = __esm({
       "Remove IM bot": "Supprimer le bot IM",
       "Remove this IM bot? Its accounts and chats are removed too.": "Supprimer ce bot IM ? Ses comptes et ses discussions seront également supprimés.",
       "Remove?": "Supprimer ?",
+      "Repositories, issues, and merge requests": "Dépôts, tickets et demandes de fusion",
       "Repositories, issues, and pull requests": "Dépôts, tickets et pull requests",
       "SMTP host": "Serveur SMTP",
+      "Saved articles, highlights, and notes": "Articles enregistrés, surlignages et notes",
       "Scan the code with WeChat on your phone and confirm.": "Scannez le code avec WeChat sur votre téléphone et confirmez.",
       "Scan with WeChat": "Scanner avec WeChat",
       "Scanned — confirm on the phone": "Scanné — confirmez sur le téléphone",
@@ -21147,6 +21204,7 @@ var init_connectors5 = __esm({
       "Turn on Message Content Intent, then reset and copy the token.": "Activez Message Content Intent, puis réinitialisez et copiez le jeton.",
       "Turn on the MCP features and scopes the app needs.": "Activez les fonctions et les portées MCP dont l’app a besoin.",
       "Turn on the POP3/IMAP/SMTP service, then click Generate authorization code and verify yourself.": "Activez le service POP3/IMAP/SMTP, puis cliquez sur Générer un code d’autorisation et validez votre identité.",
+      "URL reading, web search, and academic papers": "Lecture d'URL, recherche web et articles scientifiques",
       "Under Events & callbacks, receive events through a long connection, add the receive message event, and publish a version.": "Sous Événements et rappels, recevez les événements via une connexion longue, ajoutez l’événement de réception de message et publiez une version.",
       "Until the bot is published, add your QQ account to its sandbox.": "Tant que le bot n’est pas publié, ajoutez votre compte QQ à son bac à sable.",
       "Use Bearer Token instead": "Utiliser un jeton Bearer",
@@ -21158,6 +21216,8 @@ var init_connectors5 = __esm({
       "Verifying…": "Vérification…",
       "Waiting for approval": "En attente d’approbation",
       "Wants to talk through {bot}": "Souhaite discuter via {bot}",
+      "Web scraping, crawling, and parsing": "Extraction, exploration et analyse web",
+      "Web search and research for agents": "Recherche web et veille pour les agents",
       "Web search for agents": "Recherche web pour les agents",
       "Work and school accounts cannot use app passwords.": "Les comptes professionnels et scolaires ne peuvent pas utiliser les mots de passe d’application.",
       "Workers, DNS, and account resources": "Workers, DNS et ressources du compte",
@@ -25774,6 +25834,7 @@ var connectors_default6;
 var init_connectors6 = __esm({
   "src/client/locales/de/connectors.json"() {
     connectors_default6 = {
+      "AWS documentation and regional availability": "AWS-Dokumentation und regionale Verfügbarkeit",
       Accounts: "Konten",
       "Add an IM bot": "IM-Bot hinzufügen",
       "Add another": "Weiteres hinzufügen",
@@ -25786,6 +25847,7 @@ var init_connectors6 = __esm({
       "Attachments: {names}": "Anhänge: {names}",
       "Authorization code": "Autorisierungscode",
       "Auto-installs Grok CLI and signs in with SpaceXSI": "Installiert Grok CLI automatisch und meldet sich bei SpaceXSI an",
+      "Availability, bookings, and event types": "Verfügbarkeit, Buchungen und Termintypen",
       "Bases, tables, and records": "Bases, Tabellen und Datensätze",
       Bcc: "Bcc",
       "Boards and whiteboard items": "Boards und Whiteboard-Elemente",
@@ -25840,6 +25902,7 @@ var init_connectors6 = __esm({
       Discarded: "Verworfen",
       Disconnect: "Trennen",
       "Docs & files": "Dokumente & Dateien",
+      "Docs, messages, and calendars": "Dokumente, Nachrichten und Kalender",
       "Documentation for public code repositories": "Dokumentation für öffentliche Code-Repositories",
       "Downloading Grok CLI…": "Grok CLI wird heruntergeladen…",
       "Downloading Grok CLI… {percent}%": "Grok CLI wird heruntergeladen… {percent}%",
@@ -25900,6 +25963,7 @@ var init_connectors6 = __esm({
       "Make an app-level token with connections:write.": "Erstelle ein App-Level-Token mit der Berechtigung connections:write.",
       "Manage rules": "Regeln verwalten",
       "Maps, places, and routes in China": "Karten, Orte und Routen in China",
+      "Meeting notes and transcripts": "Besprechungsnotizen und Transkripte",
       "Microsoft product documentation": "Microsoft-Produktdokumentation",
       "Models, datasets, and Spaces": "Modelle, Datensätze und Spaces",
       "Name the connector": "Gib dem Connector einen Namen",
@@ -25942,6 +26006,9 @@ var init_connectors6 = __esm({
       "Payments, invoices, and customers": "Zahlungen, Rechnungen und Kunden",
       "Payments, orders, and catalog": "Zahlungen, Bestellungen und Artikelkatalog",
       "Postgres databases and branches": "Postgres-Datenbanken und Branches",
+      "Postgres databases and schemas": "Postgres-Datenbanken und Schemas",
+      "Presentations, decks, and documents": "Präsentationen, Foliensätze und Dokumente",
+      "Product analytics, flags, and errors": "Produktanalysen, Feature-Flags und Fehler",
       "Projects, deployments, and logs": "Projekte, Deployments und Logs",
       Provider: "Anbieter",
       "QQ, 163, 126, Gmail, iCloud, and other IMAP mail": "QQ, 163, 126, Gmail, iCloud und andere IMAP-Postfächer",
@@ -25951,8 +26018,10 @@ var init_connectors6 = __esm({
       "Remove IM bot": "IM-Bot entfernen",
       "Remove this IM bot? Its accounts and chats are removed too.": "Diesen IM-Bot entfernen? Seine Konten und Chats werden ebenfalls entfernt.",
       "Remove?": "Entfernen?",
+      "Repositories, issues, and merge requests": "Repositories, Issues und Merge Requests",
       "Repositories, issues, and pull requests": "Repositories, Issues und Pull Requests",
       "SMTP host": "SMTP-Server",
+      "Saved articles, highlights, and notes": "Gespeicherte Artikel, Markierungen und Notizen",
       "Scan the code with WeChat on your phone and confirm.": "Scanne den QR-Code mit WeChat auf deinem Telefon und bestätige.",
       "Scan with WeChat": "Mit WeChat scannen",
       "Scanned — confirm on the phone": "Gescannt – bitte auf dem Telefon bestätigen",
@@ -26001,6 +26070,7 @@ var init_connectors6 = __esm({
       "Turn on Message Content Intent, then reset and copy the token.": "Aktiviere „Message Content Intent“ und setze anschließend das Token zurück und kopiere es.",
       "Turn on the MCP features and scopes the app needs.": "Aktiviere die MCP-Funktionen und Berechtigungen, die die App braucht.",
       "Turn on the POP3/IMAP/SMTP service, then click Generate authorization code and verify yourself.": "Aktiviere den Dienst POP3/IMAP/SMTP, klicke auf „Autorisierungscode generieren“ und bestätige deine Identität.",
+      "URL reading, web search, and academic papers": "URL-Abruf, Websuche und wissenschaftliche Artikel",
       "Under Events & callbacks, receive events through a long connection, add the receive message event, and publish a version.": "Wähle unter „Events & Callbacks“ den Empfang über eine lange Verbindung, füge das Ereignis zum Nachrichtenempfang hinzu und veröffentliche eine Version.",
       "Until the bot is published, add your QQ account to its sandbox.": "Füge dein QQ-Konto zur Sandbox hinzu, solange der Bot noch nicht veröffentlicht ist.",
       "Use Bearer Token instead": "Stattdessen Bearer-Token verwenden",
@@ -26012,6 +26082,8 @@ var init_connectors6 = __esm({
       "Verifying…": "Wird überprüft…",
       "Waiting for approval": "Wartet auf Freigabe",
       "Wants to talk through {bot}": "Möchte über {bot} schreiben",
+      "Web scraping, crawling, and parsing": "Web-Scraping, Crawling und Parsing",
+      "Web search and research for agents": "Websuche und Recherche für Agents",
       "Web search for agents": "Websuche für Agenten",
       "Work and school accounts cannot use app passwords.": "Arbeits- und Schulkonten unterstützen keine App-Passwörter.",
       "Workers, DNS, and account resources": "Workers, DNS und Konto-Ressourcen",
@@ -78881,6 +78953,7 @@ var GithubBrandMark = () => (0, import_react62.createElement)(
   (0, import_react62.createElement)("path", { d: GITHUB_D })
 );
 var SI = {
+  gitlab: ["m23.6004 9.5927-.0337-.0862L20.3.9814a.851.851 0 0 0-.3362-.405.8748.8748 0 0 0-.9997.0539.8748.8748 0 0 0-.29.4399l-2.2055 6.748H7.5375l-2.2057-6.748a.8573.8573 0 0 0-.29-.4412.8748.8748 0 0 0-.9997-.0537.8585.8585 0 0 0-.3362.4049L.4332 9.5015l-.0325.0862a6.0657 6.0657 0 0 0 2.0119 7.0105l.0113.0087.03.0213 4.976 3.7264 2.462 1.8633 1.4995 1.1321a1.0085 1.0085 0 0 0 1.2197 0l1.4995-1.1321 2.4619-1.8633 5.006-3.7489.0125-.01a6.0682 6.0682 0 0 0 2.0094-7.003z", "#FC6D26"],
   notion: ["M4.459 4.208c.746.606 1.026.56 2.428.466l13.215-.793c.28 0 .047-.28-.046-.326L17.86 1.968c-.42-.326-.981-.7-2.055-.607L3.01 2.295c-.466.046-.56.28-.374.466zm.793 3.08v13.904c0 .747.373 1.027 1.214.98l14.523-.84c.841-.046.935-.56.935-1.167V6.354c0-.606-.233-.933-.748-.887l-15.177.887c-.56.047-.747.327-.747.933zm14.337.745c.093.42 0 .84-.42.888l-.7.14v10.264c-.608.327-1.168.514-1.635.514-.748 0-.935-.234-1.495-.933l-4.577-7.186v6.952L12.21 19s0 .84-1.168.84l-3.222.186c-.093-.186 0-.653.327-.746l.84-.233V9.854L7.822 9.76c-.094-.42.14-1.026.793-1.073l3.456-.233 4.764 7.279v-6.44l-1.215-.139c-.093-.514.28-.887.747-.933zM1.936 1.035l13.31-.98c1.634-.14 2.055-.047 3.082.7l4.249 2.986c.7.513.934.653.934 1.213v16.378c0 1.026-.373 1.634-1.68 1.726l-15.458.934c-.98.047-1.448-.093-1.962-.747l-3.129-4.06c-.56-.747-.793-1.306-.793-1.96V2.667c0-.839.374-1.54 1.447-1.632z", "var(--bt-mark-ink)"],
   linear: ["M2.886 4.18A11.982 11.982 0 0 1 11.99 0C18.624 0 24 5.376 24 12.009c0 3.64-1.62 6.903-4.18 9.105L2.887 4.18ZM1.817 5.626l16.556 16.556c-.524.33-1.075.62-1.65.866L.951 7.277c.247-.575.537-1.126.866-1.65ZM.322 9.163l14.515 14.515c-.71.172-1.443.282-2.195.322L0 11.358a12 12 0 0 1 .322-2.195Zm-.17 4.862 9.823 9.824a12.02 12.02 0 0 1-9.824-9.824Z", "#5E6AD2"],
   sentry: ["M13.91 2.505c-.873-1.448-2.972-1.448-3.844 0L6.904 7.92a15.478 15.478 0 0 1 8.53 12.811h-2.221A13.301 13.301 0 0 0 5.784 9.814l-2.926 5.06a7.65 7.65 0 0 1 4.435 5.848H2.194a.365.365 0 0 1-.298-.534l1.413-2.402a5.16 5.16 0 0 0-1.614-.913L.296 19.275a2.182 2.182 0 0 0 .812 2.999 2.24 2.24 0 0 0 1.086.288h6.983a9.322 9.322 0 0 0-3.845-8.318l1.11-1.922a11.47 11.47 0 0 1 4.95 10.24h5.915a17.242 17.242 0 0 0-7.885-15.28l2.244-3.845a.37.37 0 0 1 .504-.13c.255.14 9.75 16.708 9.928 16.9a.365.365 0 0 1-.327.543h-2.287c.029.612.029 1.223 0 1.831h2.297a2.206 2.206 0 0 0 1.922-3.31z", "#6C5FC7"],
@@ -78889,6 +78962,8 @@ var SI = {
   vercel: ["m12 1.608 12 20.784H0Z", "var(--bt-mark-ink)"],
   supabase: ["M11.9 1.036c-.015-.986-1.26-1.41-1.874-.637L.764 12.05C-.33 13.427.65 15.455 2.409 15.455h9.579l.113 7.51c.014.985 1.259 1.408 1.873.636l9.262-11.653c1.093-1.375.113-3.403-1.645-3.403h-9.642z", "#3ECF8E"],
   neon: ["M24 0V24l-9.365-8.045V24H0V0ZM2.942 21.087h8.751V9.563l9.365 8.204V2.919L2.942 2.914Z", "#00C885"],
+  prisma: ["M21.8068 18.2848L13.5528.7565c-.207-.4382-.639-.7273-1.1286-.7541-.5023-.0293-.9523.213-1.2062.6253L2.266 15.1271c-.2773.4518-.2718 1.0091.0158 1.4555l4.3759 6.7786c.2608.4046.7127.6388 1.1823.6388.1332 0 .267-.0188.3987-.0577l12.7019-3.7568c.3891-.1151.7072-.3904.8737-.7553s.1633-.7828-.0075-1.1454zm-1.8481.7519L9.1814 22.2242c-.3292.0975-.6448-.1873-.5756-.5194l3.8501-18.4386c.072-.3448.5486-.3996.699-.0803l7.1288 15.138c.1344.2856-.019.6224-.325.7128z", "var(--bt-mark-ink)"],
+  posthog: ["M9.854 14.5 5 9.647.854 5.5A.5.5 0 0 0 0 5.854V8.44a.5.5 0 0 0 .146.353L5 13.647l.147.146L9.854 18.5l.146.147v-.049c.065.03.134.049.207.049h2.586a.5.5 0 0 0 .353-.854L9.854 14.5zm0-5-4-4a.487.487 0 0 0-.409-.144.515.515 0 0 0-.356.21.493.493 0 0 0-.089.288V8.44a.5.5 0 0 0 .147.353l9 9a.5.5 0 0 0 .853-.354v-2.585a.5.5 0 0 0-.146-.354l-5-5zm1-4a.5.5 0 0 0-.854.354V8.44a.5.5 0 0 0 .147.353l4 4a.5.5 0 0 0 .853-.354V9.854a.5.5 0 0 0-.146-.354l-4-4zm12.647 11.515a3.863 3.863 0 0 1-2.232-1.1l-4.708-4.707a.5.5 0 0 0-.854.354v6.585a.5.5 0 0 0 .5.5H23.5a.5.5 0 0 0 .5-.5v-.6c0-.276-.225-.497-.499-.532zm-5.394.032a.8.8 0 1 1 0-1.6.8.8 0 0 1 0 1.6zM.854 15.5a.5.5 0 0 0-.854.354v2.293a.5.5 0 0 0 .5.5h2.293c.222 0 .39-.135.462-.309a.493.493 0 0 0-.109-.545L.854 15.501zM5 14.647.854 10.5a.5.5 0 0 0-.854.353v2.586a.5.5 0 0 0 .146.353L4.854 18.5l.146.147h2.793a.5.5 0 0 0 .353-.854L5 14.647z", "#4C7EFF"],
   intercom: ["M21 0H3C1.343 0 0 1.343 0 3v18c0 1.658 1.343 3 3 3h18c1.658 0 3-1.342 3-3V3c0-1.657-1.342-3-3-3zm-5.801 4.399c0-.44.36-.8.802-.8.44 0 .8.36.8.8v10.688c0 .442-.36.801-.8.801-.443 0-.802-.359-.802-.801V4.399zM11.2 3.994c0-.44.357-.799.8-.799s.8.359.8.799v11.602c0 .44-.357.8-.8.8s-.8-.36-.8-.8V3.994zm-4 .405c0-.44.359-.8.799-.8.443 0 .802.36.802.8v10.688c0 .442-.36.801-.802.801-.44 0-.799-.359-.799-.801V4.399zM3.199 6c0-.442.36-.8.802-.8.44 0 .799.358.799.8v7.195c0 .441-.359.8-.799.8-.443 0-.802-.36-.802-.8V6zM20.52 18.202c-.123.105-3.086 2.593-8.52 2.593-5.433 0-8.397-2.486-8.521-2.593-.335-.288-.375-.792-.086-1.128.285-.334.79-.375 1.125-.09.047.041 2.693 2.211 7.481 2.211 4.848 0 7.456-2.186 7.479-2.207.334-.289.839-.25 1.128.086.289.336.25.84-.086 1.128zm.281-5.007c0 .441-.36.8-.801.8-.441 0-.801-.36-.801-.8V6c0-.442.361-.8.801-.8.441 0 .801.357.801.8v7.195z", "#0057FF"],
   webflow: ["m24 4.515-7.658 14.97H9.149l3.205-6.204h-.144C9.566 16.713 5.621 18.973 0 19.485v-6.118s3.596-.213 5.71-2.435H0V4.515h6.417v5.278l.144-.001 2.622-5.277h4.854v5.244h.144l2.72-5.244H24Z", "#146EF5"],
   wix: ["m0 7.354 2.113 9.292h.801a1.54 1.54 0 0 0 1.506-1.218l1.351-6.34a.171.171 0 0 1 .167-.137c.08 0 .15.058.167.137l1.352 6.34a1.54 1.54 0 0 0 1.506 1.218h.805l2.113-9.292h-.565c-.62 0-1.159.43-1.296 1.035l-1.26 5.545-1.106-5.176a1.76 1.76 0 0 0-2.19-1.324c-.639.176-1.113.716-1.251 1.365l-1.094 5.127-1.26-5.537A1.33 1.33 0 0 0 .563 7.354H0zm13.992 0a.951.951 0 0 0-.951.95v8.342h.635a.952.952 0 0 0 .951-.95V7.353h-.635zm1.778 0 3.158 4.66-3.14 4.632h1.325c.368 0 .712-.181.918-.486l1.756-2.59a.12.12 0 0 1 .197 0l1.754 2.59c.206.305.55.486.918.486h1.326l-3.14-4.632L24 7.354h-1.326c-.368 0-.712.181-.918.486l-1.772 2.617a.12.12 0 0 1-.197 0L18.014 7.84a1.108 1.108 0 0 0-.918-.486H15.77z", "#0C6EFC"],
@@ -78898,9 +78973,7 @@ var SI = {
   todoist: ["M21 0H3C1.35 0 0 1.35 0 3v3.858s3.854 2.24 4.098 2.38c.31.18.694.177 1.004 0 .26-.147 8.02-4.608 8.136-4.675.279-.161.58-.107.748-.01.164.097.606.348.84.48.232.134.221.502.013.622l-9.712 5.59c-.346.2-.69.204-1.048.002C3.478 10.907.998 9.463 0 8.882v2.02l4.098 2.38c.31.18.694.177 1.004 0 .26-.147 8.02-4.609 8.136-4.676.279-.16.58-.106.748-.008.164.096.606.347.84.48.232.133.221.5.013.62-.208.121-9.288 5.346-9.712 5.59-.346.2-.69.205-1.048.002C3.478 14.951.998 13.506 0 12.926v2.02l4.098 2.38c.31.18.694.177 1.004 0 .26-.147 8.02-4.609 8.136-4.676.279-.16.58-.106.748-.009.164.097.606.348.84.48.232.133.221.502.013.622l-9.712 5.59c-.346.199-.69.204-1.048.001C3.478 18.994.998 17.55 0 16.97V21c0 1.65 1.35 3 3 3h18c1.65 0 3-1.35 3-3V3c0-1.65-1.35-3-3-3z", "#E44332"],
   miro: ["M17.392 0H13.9L17 4.808 10.444 0H6.949l3.102 6.3L3.494 0H0l3.05 8.131L0 24h3.494L10.05 6.985 6.949 24h3.494L17 5.494 13.899 24h3.493L24 3.672 17.392 0z", "#F59E0B"],
   postman: ["M13.527.099C6.955-.744.942 3.9.099 10.473c-.843 6.572 3.8 12.584 10.373 13.428 6.573.843 12.587-3.801 13.428-10.374C24.744 6.955 20.101.943 13.527.099zm2.471 7.485a.855.855 0 0 0-.593.25l-4.453 4.453-.307-.307-.643-.643c4.389-4.376 5.18-4.418 5.996-3.753zm-4.863 4.861l4.44-4.44a.62.62 0 1 1 .847.903l-4.699 4.125-.588-.588zm.33.694l-1.1.238a.06.06 0 0 1-.067-.032.06.06 0 0 1 .01-.073l.645-.645.512.512zm-2.803-.459l1.172-1.172.879.878-1.979.426a.074.074 0 0 1-.085-.039.072.072 0 0 1 .013-.093zm-3.646 6.058a.076.076 0 0 1-.069-.083.077.077 0 0 1 .022-.046h.002l.946-.946 1.222 1.222-2.123-.147zm2.425-1.256a.228.228 0 0 0-.117.256l.203.865a.125.125 0 0 1-.211.117h-.003l-.934-.934-.294-.295 3.762-3.758 1.82-.393.874.874c-1.255 1.102-2.971 2.201-5.1 3.268zm5.279-3.428h-.002l-.839-.839 4.699-4.125a.952.952 0 0 0 .119-.127c-.148 1.345-2.029 3.245-3.977 5.091zm3.657-6.46l-.003-.002a1.822 1.822 0 0 1 2.459-2.684l-1.61 1.613a.119.119 0 0 0 0 .169l1.247 1.247a1.817 1.817 0 0 1-2.093-.343zm2.578 0a1.714 1.714 0 0 1-.271.218h-.001l-1.207-1.207 1.533-1.533c.661.72.637 1.832-.054 2.522zM18.855 6.05a.143.143 0 0 0-.053.157.416.416 0 0 1-.053.45.14.14 0 0 0 .023.197.141.141 0 0 0 .084.03.14.14 0 0 0 .106-.05.691.691 0 0 0 .087-.751.138.138 0 0 0-.194-.033z", "#FF6C37"],
-  asana: ["M18.78 12.653c-2.882 0-5.22 2.336-5.22 5.22s2.338 5.22 5.22 5.22 5.22-2.34 5.22-5.22-2.336-5.22-5.22-5.22zm-13.56 0c-2.88 0-5.22 2.337-5.22 5.22s2.338 5.22 5.22 5.22 5.22-2.338 5.22-5.22-2.336-5.22-5.22-5.22zm12-6.525c0 2.883-2.337 5.22-5.22 5.22-2.882 0-5.22-2.337-5.22-5.22 0-2.88 2.338-5.22 5.22-5.22 2.883 0 5.22 2.34 5.22 5.22z", "#F06A6A"],
-  box: ["M.959 5.523c-.54 0-.959.42-.959.899v7.549a4.59 4.59 0 004.613 4.494 4.717 4.717 0 004.135-2.457c.779 1.438 2.337 2.457 4.074 2.457 2.577 0 4.674-2.037 4.674-4.613.06-2.457-2.037-4.495-4.613-4.495-1.738 0-3.295.959-4.074 2.397-.78-1.438-2.338-2.397-4.135-2.397-1.079 0-2.038.36-2.817.899V6.422a.92.92 0 00-.898-.899zM17.602 9.26a.95.95 0 00-.704.158c-.36.3-.479.899-.18 1.318l2.397 3.116-2.396 3.115c-.3.42-.24.96.18 1.26.419.3 1.016.298 1.316-.122l2.039-2.636 2.096 2.697c.3.36.899.419 1.318.12.36-.3.42-.84.121-1.259l-2.338-3.115 2.338-3.057c.3-.419.298-1.018-.121-1.318-.48-.3-1.019-.24-1.318.18l-2.096 2.576-2.04-2.695c-.149-.18-.373-.3-.612-.338zM4.613 11.154c1.558 0 2.817 1.26 2.817 2.758 0 1.558-1.259 2.756-2.817 2.756-1.558 0-2.816-1.198-2.816-2.756 0-1.498 1.258-2.758 2.816-2.758zm8.27 0c1.558 0 2.816 1.26 2.816 2.758-.06 1.558-1.318 2.756-2.816 2.756-1.558 0-2.817-1.198-2.817-2.756 0-1.498 1.259-2.758 2.817-2.758Z", "#0061D5"],
-  hubspot: ["M18.164 7.93V5.084a2.198 2.198 0 001.267-1.978v-.067A2.2 2.2 0 0017.238.845h-.067a2.2 2.2 0 00-2.193 2.193v.067a2.196 2.196 0 001.252 1.973l.013.006v2.852a6.22 6.22 0 00-2.969 1.31l.012-.01-7.828-6.095A2.497 2.497 0 104.3 4.656l-.012.006 7.697 5.991a6.176 6.176 0 00-1.038 3.446c0 1.343.425 2.588 1.147 3.607l-.013-.02-2.342 2.343a1.968 1.968 0 00-.58-.095h-.002a2.033 2.033 0 102.033 2.033 1.978 1.978 0 00-.1-.595l.005.014 2.317-2.317a6.247 6.247 0 104.782-11.134l-.036-.005zm-.964 9.378a3.206 3.206 0 113.215-3.207v.002a3.206 3.206 0 01-3.207 3.207z", "#FF7A59"],
+  calcom: ["M2.408 14.488C1.035 14.488 0 13.4 0 12.058c0-1.346.982-2.443 2.408-2.443.758 0 1.282.233 1.691.765l-.66.55a1.343 1.343 0 0 0-1.03-.442c-.93 0-1.44.711-1.44 1.57 0 .86.559 1.557 1.44 1.557.413 0 .765-.147 1.043-.443l.651.573c-.391.51-.929.743-1.695.743zM6.948 10.913h.89v3.49h-.89v-.51c-.185.362-.493.604-1.083.604-.943 0-1.695-.82-1.695-1.826 0-1.007.752-1.825 1.695-1.825.585 0 .898.241 1.083.604zm.026 1.758c0-.546-.374-.998-.964-.998-.568 0-.938.457-.938.998 0 .528.37.998.938.998.586 0 .964-.456.964-.998zM8.467 9.503h.89v4.895h-.89zM9.752 13.937a.53.53 0 0 1 .542-.528c.313 0 .533.242.533.528a.527.527 0 0 1-.533.537.534.534 0 0 1-.542-.537zM14.23 13.839c-.33.403-.832.658-1.426.658a1.806 1.806 0 0 1-1.84-1.826c0-1.007.778-1.825 1.84-1.825.572 0 1.07.241 1.4.622l-.687.577c-.172-.215-.396-.376-.713-.376-.568 0-.938.456-.938.998 0 .541.37.997.938.997.343 0 .58-.179.757-.42zM14.305 12.671c0-1.007.78-1.825 1.84-1.825 1.061 0 1.84.818 1.84 1.825 0 1.007-.779 1.826-1.84 1.826-1.06-.005-1.84-.82-1.84-1.826zm2.778 0c0-.546-.37-.998-.938-.998-.568-.004-.937.452-.937.998 0 .542.37.998.937.998.568 0 .938-.456.938-.998zM24 12.269v2.13h-.89v-1.911c0-.604-.281-.864-.704-.864-.396 0-.678.197-.678.864v1.91h-.89v-1.91c0-.604-.285-.864-.704-.864-.396 0-.744.197-.744.864v1.91h-.89v-3.49h.89v.484c.185-.376.52-.564 1.035-.564.489 0 .898.241 1.123.649.224-.417.554-.65 1.153-.65.731.005 1.299.56 1.299 1.442z", "var(--bt-mark-ink)"],
   huggingface: ["M12.025 1.13c-5.77 0-10.449 4.647-10.449 10.378 0 1.112.178 2.181.503 3.185.064-.222.203-.444.416-.577a.96.96 0 0 1 .524-.15c.293 0 .584.124.84.284.278.173.48.408.71.694.226.282.458.611.684.951v-.014c.017-.324.106-.622.264-.874s.403-.487.762-.543c.3-.047.596.06.787.203s.31.313.4.467c.15.257.212.468.233.542.01.026.653 1.552 1.657 2.54.616.605 1.01 1.223 1.082 1.912.055.537-.096 1.059-.38 1.572.637.121 1.294.187 1.967.187.657 0 1.298-.063 1.921-.178-.287-.517-.44-1.041-.384-1.581.07-.69.465-1.307 1.081-1.913 1.004-.987 1.647-2.513 1.657-2.539.021-.074.083-.285.233-.542.09-.154.208-.323.4-.467a1.08 1.08 0 0 1 .787-.203c.359.056.604.29.762.543s.247.55.265.874v.015c.225-.34.457-.67.683-.952.23-.286.432-.52.71-.694.257-.16.547-.284.84-.285a.97.97 0 0 1 .524.151c.228.143.373.388.43.625l.006.04a10.3 10.3 0 0 0 .534-3.273c0-5.731-4.678-10.378-10.449-10.378M8.327 6.583a1.5 1.5 0 0 1 .713.174 1.487 1.487 0 0 1 .617 2.013c-.183.343-.762-.214-1.102-.094-.38.134-.532.914-.917.71a1.487 1.487 0 0 1 .69-2.803m7.486 0a1.487 1.487 0 0 1 .689 2.803c-.385.204-.536-.576-.916-.71-.34-.12-.92.437-1.103.094a1.487 1.487 0 0 1 .617-2.013 1.5 1.5 0 0 1 .713-.174m-10.68 1.55a.96.96 0 1 1 0 1.921.96.96 0 0 1 0-1.92m13.838 0a.96.96 0 1 1 0 1.92.96.96 0 0 1 0-1.92M8.489 11.458c.588.01 1.965 1.157 3.572 1.164 1.607-.007 2.984-1.155 3.572-1.164.196-.003.305.12.305.454 0 .886-.424 2.328-1.563 3.202-.22-.756-1.396-1.366-1.63-1.32q-.011.001-.02.006l-.044.026-.01.008-.03.024q-.018.017-.035.036l-.032.04a1 1 0 0 0-.058.09l-.014.025q-.049.088-.11.19a1 1 0 0 1-.083.116 1.2 1.2 0 0 1-.173.18q-.035.029-.075.058a1.3 1.3 0 0 1-.251-.243 1 1 0 0 1-.076-.107c-.124-.193-.177-.363-.337-.444-.034-.016-.104-.008-.2.022q-.094.03-.216.087-.06.028-.125.063l-.13.074q-.067.04-.136.086a3 3 0 0 0-.135.096 3 3 0 0 0-.26.219 2 2 0 0 0-.12.121 2 2 0 0 0-.106.128l-.002.002a2 2 0 0 0-.09.132l-.001.001a1.2 1.2 0 0 0-.105.212q-.013.036-.024.073c-1.139-.875-1.563-2.317-1.563-3.203 0-.334.109-.457.305-.454m.836 10.354c.824-1.19.766-2.082-.365-3.194-1.13-1.112-1.789-2.738-1.789-2.738s-.246-.945-.806-.858-.97 1.499.202 2.362c1.173.864-.233 1.45-.685.64-.45-.812-1.683-2.896-2.322-3.295s-1.089-.175-.938.647 2.822 2.813 2.562 3.244-1.176-.506-1.176-.506-2.866-2.567-3.49-1.898.473 1.23 2.037 2.16c1.564.932 1.686 1.178 1.464 1.53s-3.675-2.511-4-1.297c-.323 1.214 3.524 1.567 3.287 2.405-.238.839-2.71-1.587-3.216-.642-.506.946 3.49 2.056 3.522 2.064 1.29.33 4.568 1.028 5.713-.624m5.349 0c-.824-1.19-.766-2.082.365-3.194 1.13-1.112 1.789-2.738 1.789-2.738s.246-.945.806-.858.97 1.499-.202 2.362c-1.173.864.233 1.45.685.64.451-.812 1.683-2.896 2.322-3.295s1.089-.175.938.647-2.822 2.813-2.562 3.244 1.176-.506 1.176-.506 2.866-2.567 3.49-1.898-.473 1.23-2.037 2.16c-1.564.932-1.686 1.178-1.464 1.53s3.675-2.511 4-1.297c.323 1.214-3.524 1.567-3.287 2.405.238.839 2.71-1.587 3.216-.642.506.946-3.49 2.056-3.522 2.064-1.29.33-4.568 1.028-5.713-.624", "#F59E0B"],
   icloud: ["M13.762 4.29a6.51 6.51 0 0 0-5.669 3.332 3.571 3.571 0 0 0-1.558-.36 3.571 3.571 0 0 0-3.516 3A4.918 4.918 0 0 0 0 14.796a4.918 4.918 0 0 0 4.92 4.914 4.93 4.93 0 0 0 .617-.045h14.42c2.305-.272 4.041-2.258 4.043-4.589v-.009a4.594 4.594 0 0 0-3.727-4.508 6.51 6.51 0 0 0-6.511-6.27z", "#3693F3"],
   telegram: ["M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.056 0zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.48.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z", "#26A5E4"],
@@ -78932,19 +79005,51 @@ var ClickupMark = mark(
   path("M2 18.439l3.69-2.828c1.961 2.56 4.044 3.739 6.363 3.739 2.307 0 4.33-1.166 6.203-3.704L22 18.405C19.298 22.065 15.941 24 12.053 24 8.178 24 4.788 22.078 2 18.439z", "#49CCF9"),
   path("M12.04 6.15l-6.568 5.66-3.036-3.52L12.055 0l9.543 8.296-3.05 3.509z", "#7B68EE")
 );
-var FigmaMark = mark(
-  path("M8.4 1.2h3.6v7.2H8.4a3.6 3.6 0 1 1 0-7.2Z", "#F24E1E"),
-  path("M12 1.2h3.6a3.6 3.6 0 1 1 0 7.2H12V1.2Z", "#FF7262"),
-  path("M8.4 8.4h3.6v7.2H8.4a3.6 3.6 0 1 1 0-7.2Z", "#A259FF"),
-  (0, import_react62.createElement)("circle", { cx: 15.6, cy: 12, r: 3.6, fill: "#1ABCFE" }),
-  path("M8.4 15.6h3.6v3.6a3.6 3.6 0 1 1-3.6-3.6Z", "#0ACF83")
-);
 var GmailMark = mark(
   path("M0 5.457v13.909c0 .904.732 1.636 1.636 1.636h3.819V11.73L0 7.64V5.457Z", "#4285F4"),
   path("M24 5.457v13.909c0 .904-.732 1.636-1.636 1.636h-3.819V11.73L24 7.64V5.457Z", "#34A853"),
   path("M18.545 4.64v7.09L24 7.64V5.457c0-2.023-2.31-3.177-3.927-1.964L18.545 4.64Z", "#FBBC04"),
   path("M5.455 4.64v7.09L12 16.64l6.545-4.91V4.64L12 9.548 5.455 4.64Z", "#EA4335"),
   path("M0 5.457v2.183l5.455 4.09V4.64L3.927 3.493C2.309 2.28 0 3.434 0 5.457Z", "#C5221F")
+);
+var FeishuMark = mark(
+  path("M5.2 3.4 20.6 9.8c.7.3.7 1.3 0 1.6l-6.4 2.7-9-10.7Z", "#00D6B9"),
+  path("M4.2 5.4v10.2c0 1.5.9 2.8 2.3 3.4l8.6 3.2-2.6-7.6L4.2 5.4Z", "#3370FF"),
+  path("M14.2 14.1 8.4 16.4l6.7 5.8 3.9-6.6-4.8-1.5Z", "#1456F0")
+);
+var GammaMark = mark(
+  path("M4.5 5.2a2.2 2.2 0 0 1 2.2-2.2h11.6a1.4 1.4 0 0 1 1 2.4l-4.2 4.1a2 2 0 0 1-1.4.6H8.9v9.5a1.4 1.4 0 0 1-2.4 1L4.5 18.6V5.2Z", "#4F46E5"),
+  path("M8.9 10.1h7.6a1.4 1.4 0 0 1 1 2.4l-3.4 3.4a2 2 0 0 1-1.4.6H8.9v-6.4Z", "#9333EA"),
+  (0, import_react62.createElement)("circle", { cx: 18.2, cy: 17.8, r: 2.1, fill: "#F59E0B" })
+);
+var GranolaMark = mark(
+  path("M12 20.5c-4.7 0-8.2-3.4-8.2-8.1 0-4.9 3.6-8.6 8.6-8.6 2.8 0 5.1 1.1 6.7 3l-2.6 2.4c-1-1.2-2.4-1.9-4.1-1.9-2.9 0-5 2.1-5 5.1 0 3 2 4.8 4.8 4.8 2.1 0 3.7-1.1 4.2-2.8h-4.4v-3h7.9v1.6c0 4.5-3.1 7.5-7.9 7.5Z", "#16A34A"),
+  (0, import_react62.createElement)("circle", { cx: 18.6, cy: 5.4, r: 2.1, fill: "#4ADE80" })
+);
+var ReadwiseMark = mark(
+  path("M2.6 6.2c0-.9.7-1.6 1.6-1.6 2.8 0 5.5 1 7.8 2.7 2.3-1.7 5-2.7 7.8-2.7.9 0 1.6.7 1.6 1.6v11.5c0 .9-.7 1.6-1.6 1.6-2.5 0-5 .8-7.1 2.2a1.2 1.2 0 0 1-1.4 0c-2.1-1.4-4.6-2.2-7.1-2.2-.9 0-1.6-.7-1.6-1.6V6.2Z", "#2563EB"),
+  path("M5.4 7.7c1.9.2 3.8.9 5.4 2v7.6c-1.7-.8-3.5-1.3-5.4-1.5V7.7Zm13.2 0v8.1c-1.9.2-3.7.7-5.4 1.5V9.7c1.6-1.1 3.5-1.8 5.4-2Z", "#EFF6FF"),
+  path("M14.4 5.4h3v6.2l-1.5-1.1-1.5 1.1V5.4Z", "#F59E0B")
+);
+var TavilyMark = () => svg(
+  (0, import_react62.createElement)("path", { d: "M12 3.2v6.6m0-6.6 2.8 2.8M12 3.2 9.2 6", stroke: "#2563EB", strokeWidth: 2.2, strokeLinecap: "round", strokeLinejoin: "round" }),
+  (0, import_react62.createElement)("path", { d: "M20.8 12h-6.6m6.6 0-2.8-2.8m2.8 2.8-2.8 2.8", stroke: "#EF4444", strokeWidth: 2.2, strokeLinecap: "round", strokeLinejoin: "round" }),
+  (0, import_react62.createElement)("path", { d: "M12 20.8v-6.6m0 6.6-2.8-2.8m2.8 2.8 2.8-2.8", stroke: "#F59E0B", strokeWidth: 2.2, strokeLinecap: "round", strokeLinejoin: "round" }),
+  (0, import_react62.createElement)("path", { d: "M3.2 12h6.6M3.2 12 6 9.2M3.2 12 6 14.8", stroke: "#0EA5E9", strokeWidth: 2.2, strokeLinecap: "round", strokeLinejoin: "round" })
+);
+var FirecrawlMark = mark(
+  path("M12.6 2.4c.5 3.2-1.8 5.2-3.1 6.7-1.5 1.7-2.7 3.2-2.7 5.6 0 3.7 2.8 6.9 6.6 6.9 4.2 0 7.2-3.2 7.2-7.6 0-4.1-2.5-7.6-5.2-9.6-.4-.3-1 0-.9.5.3 1.5-.2 2.7-1.1 3.5.7-2 .5-4.4-.8-6Z", "#FF4C00"),
+  path("M13.1 11.8c.3 1.6-.9 2.6-1.5 3.4-.6.8-1 1.6-1 2.5 0 1.6 1.2 2.8 2.8 2.8 1.8 0 3.1-1.3 3.1-3.2 0-2-1.3-3.9-2.8-5.1-.3-.2-.7 0-.6.4Z", "#FFAA33")
+);
+var JinaMark = () => svg(
+  (0, import_react62.createElement)("circle", { cx: 5.4, cy: 16.4, r: 2.7, fill: "#EB6161" }),
+  (0, import_react62.createElement)("path", { d: "M13.6 5.6v9.8a3.7 3.7 0 0 1-3.7 3.7h-.5", stroke: "#009191", strokeWidth: 4.2, strokeLinecap: "round" }),
+  (0, import_react62.createElement)("circle", { cx: 18.6, cy: 7.4, r: 2.7, fill: "#FBCB67" })
+);
+var AwsKnowledgeMark = () => svg(
+  path("M8.2 13.6h8.2a3.3 3.3 0 0 0 .5-6.5 4.7 4.7 0 0 0-9.1-1.1A3.6 3.6 0 0 0 8.2 13.6Z", "var(--bt-mark-ink)"),
+  (0, import_react62.createElement)("path", { d: "M4.2 16.6c4.4 2.7 10.6 2.9 15.2.3", stroke: "#FF9900", strokeWidth: 2.2, strokeLinecap: "round" }),
+  (0, import_react62.createElement)("path", { d: "M17.2 15.6l3 .4-.8 2.9", stroke: "#FF9900", strokeWidth: 2.1, strokeLinecap: "round", strokeLinejoin: "round" })
 );
 var SLACK_QUAD = [[0, "#36C5F0"], [90, "#2EB67D"], [180, "#ECB22E"], [270, "#E01E5A"]];
 var SlackMark = () => svg(
@@ -79014,14 +79119,21 @@ var MARKS = {
   paypal: PaypalMark,
   airtable: AirtableMark,
   clickup: ClickupMark,
-  figma: FigmaMark,
   slack: SlackMark,
+  feishu: FeishuMark,
   canva: CanvaMark,
+  gamma: GammaMark,
   monday: MondayMark,
+  granola: GranolaMark,
   attio: AttioMark,
+  readwise: ReadwiseMark,
   exa: ExaMark,
+  tavily: TavilyMark,
+  firecrawl: FirecrawlMark,
+  jina: JinaMark,
   deepwiki: DeepwikiMark,
   context7: Context7Mark,
+  "aws-knowledge": AwsKnowledgeMark,
   mslearn: MslearnMark,
   amap: AmapMark,
   mail: EnvelopeBlue,
@@ -94193,7 +94305,7 @@ function peekRouteState(routeStateRef, route) {
   return nav;
 }
 var CATEGORIES = [["dev", "Developer"], ["docs", "Docs & files"], ["work", "Work"], ["design", "Design"], ["data", "Data"], ["commerce", "Commerce"], ["search", "Search"]];
-var FEATURED = ["github", "mail", "notion", "linear", "slack", "context7"];
+var FEATURED = ["github", "mail", "notion", "linear", "feishu", "context7"];
 var PREVIEW = 6;
 function useJustConnected(state) {
   const last = (0, import_react87.useRef)(state);
@@ -112842,7 +112954,7 @@ var SEARCH_ENTRIES = [
   { id: "groups", label: "Group chats", group: "Team", page: "groups", icon: "groups", isPage: true, keywords: "room members admin group create 群聊 群组 成员 管理员" },
   { id: "schedules", label: "Scheduled tasks", group: "Team", page: "schedules", icon: "schedules", isPage: true, keywords: "cron timer automation schedule task 定时任务 计划任务 周期 自动执行" },
   // Connect
-  { id: "connectors", label: "Connectors", group: "Extensions", page: "connectors", icon: "connectors", isPage: true, keywords: "github mail email mailbox notion figma linear slack mcp 连接器 邮箱 应用 集成" },
+  { id: "connectors", label: "Connectors", group: "Extensions", page: "connectors", icon: "connectors", isPage: true, keywords: "github gitlab mail email mailbox notion linear feishu posthog tavily firecrawl mcp 连接器 飞书 邮箱 应用 集成" },
   { id: "im", label: "IM", group: "Connect", page: "im", icon: "im", isPage: true, keywords: "wechat weixin feishu dingtalk wecom qq telegram discord slack 微信 飞书 钉钉 企微 企业微信 聊天软件 即时通讯" },
   { id: "phone", label: "Phone", group: "Connect", page: "phone", icon: "phone", isPage: true, keywords: "mobile app qr relay tailscale ssh android ios remote 手机 二维码 远控 配对 移动端" },
   { id: "phone-access", label: "Phone access", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-access", keywords: "phone access remote enable mobile 手机访问 开启手机远控 远程访问" },
