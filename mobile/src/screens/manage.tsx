@@ -300,8 +300,11 @@ export function BotEdit({ route, navigation }: any) {
   // What is still being typed goes with the Bot, not after it.
   const deleting = useRef(false)
   const bot = botOf(team, route.params?.botId ?? '')
+  // Deleted from another device: the fields leave with it and have nothing left to save to.
+  const gone = useRef(false)
+  gone.current = Boolean(team) && bot === undefined
   if (bot === undefined) return <Page><TopBar title="" onBack={() => navigation.goBack()} /></Page>
-  const save = async (patch: Record<string, unknown>) => !deleting.current && await run('update-bot', { id: bot.id, ...patch })
+  const save = async (patch: Record<string, unknown>) => !deleting.current && !gone.current && await run('update-bot', { id: bot.id, ...patch })
   const remove = () => {
     deleting.current = true
     void run('delete-bot', { id: bot.id }, () => openChat(navigation)).then(done => { deleting.current = done })
@@ -504,6 +507,8 @@ export function GroupSettings({ route, navigation }: any) {
   readOnlyNow.current = Boolean(team?.readOnly)
   const deleting = useRef(false)
   const room = roomOf(team, route.params?.roomId ?? '')
+  const gone = useRef(false)
+  gone.current = Boolean(team) && room === undefined
   if (room === undefined) return <Page><TopBar title="" onBack={() => navigation.goBack()} /></Page>
   const bots = team?.bots ?? []
   const permissions = team?.permissions
@@ -517,7 +522,7 @@ export function GroupSettings({ route, navigation }: any) {
   // group cannot keep ('auto'); fall back to the first choice the group may take.
   const defaultPreset = permissionOptions?.some(option => option.value === permissions?.defaultPreset) ? permissions?.defaultPreset : undefined
   // A read-only host keeps every edit off, as the desktop group settings do.
-  const update = async (patch: Record<string, unknown>) => !readOnlyNow.current && !deleting.current && await run('update-room', { id: room.id, ...patch })
+  const update = async (patch: Record<string, unknown>) => !readOnlyNow.current && !deleting.current && !gone.current && await run('update-room', { id: room.id, ...patch })
   const remove = () => {
     if (readOnlyNow.current) return
     deleting.current = true

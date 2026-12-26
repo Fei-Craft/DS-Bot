@@ -75,7 +75,7 @@ export function BottomSheet({ visible, onClose, onWindow, title, locked = false,
     const sub = AppState.addEventListener('blur', () => {
       sub.remove()
       // The change of window puts the keyboard away itself, just after it is told of.
-      turn = setTimeout(() => { if (wanted.current) entered.current?.() }, 150)
+      turn = setTimeout(() => { if (wanted.current && AppState.currentState === 'active') entered.current?.() }, 150)
     })
     return () => { sub.remove(); clearTimeout(turn) }
   }, [mounted])
