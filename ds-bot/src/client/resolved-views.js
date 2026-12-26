@@ -101,12 +101,29 @@ function evictColdEntries(bucket, protectKey = undefined) {
   }
 }
 
+function epochTimestamp(ep) {
+  if (typeof ep !== 'string') return null
+  const match = /^(\d+)-/.exec(ep)
+  return match === null ? null : Number(match[1])
+}
+
+function retireEpoch(bucket, ep) {
+  if (typeof ep !== 'string' || ep === '') return
+  bucket.retiredEpochs.add(ep)
+  if (bucket.retiredEpochs.size > MAX_RETIRED_EPOCHS) {
+    const oldest = bucket.retiredEpochs.values().next().value
+    if (oldest !== undefined) bucket.retiredEpochs.delete(oldest)
+  }
+}
+
 // Transitions a bucket to a new host boot epoch, retiring the old epoch so late
 // in-flight responses or not-yet-polled state frames from the old boot cannot win.
 // Initial `null -> epoch` assignment only binds the epoch without wiping entries or
-// doneTokens. With `keepVisible: true`, existing entries remain readable at rev -1
-// so mounted cards do not blank out or flash duplicates before fresh values arrive.
-function switchEpoch(bucket, nextEpoch, { keepVisible = false } = {}) {
+// doneTokens. Monotonic `<ms>-<id>` timestamps and `dispatchedEpoch === ''` checks
+// ensure an unanchored delayed RPC from an earlier boot never retires a newer live epoch.
+// With `keepVisible: true`, existing entries remain readable at rev -1 so mounted cards
+// do not blank out or flash duplicates before fresh values arrive.
+function switchEpoch(bucket, nextEpoch, { keepVisible = false, dispatchedEpoch = undefined } = {}) {
   if (typeof nextEpoch !== 'string' || nextEpoch === '') return true
   if (bucket.epoch === nextEpoch) return true
   if (bucket.retiredEpochs.has(nextEpoch)) return false
@@ -114,11 +131,17 @@ function switchEpoch(bucket, nextEpoch, { keepVisible = false } = {}) {
     bucket.epoch = nextEpoch
     return true
   }
-  bucket.retiredEpochs.add(bucket.epoch)
-  if (bucket.retiredEpochs.size > MAX_RETIRED_EPOCHS) {
-    const oldest = bucket.retiredEpochs.values().next().value
-    if (oldest !== undefined) bucket.retiredEpochs.delete(oldest)
+  const curTs = epochTimestamp(bucket.epoch)
+  const nextTs = epochTimestamp(nextEpoch)
+  if (curTs !== null && nextTs !== null && nextTs < curTs) {
+    retireEpoch(bucket, nextEpoch)
+    return false
   }
+  if (dispatchedEpoch === '' && !(curTs !== null && nextTs !== null && nextTs > curTs)) {
+    retireEpoch(bucket, nextEpoch)
+    return false
+  }
+  retireEpoch(bucket, bucket.epoch)
   bucket.epoch = nextEpoch
   if (keepVisible) {
     bucket.rev = 0
@@ -255,6 +278,7 @@ function scheduleFetch(sessionId, fetcher, { keys = [], prefixes = [], doneToken
         }
         tokenTrackers.set(token, tracker)
       }
+      const dispatchedEpoch = pending.hostEpoch || bucket.epoch || ''
       const runBatch = (batchKeys, batchPrefixes, ownedDoneTokens) => {
         const tokens = [...batchKeys, ...batchPrefixes.map(prefix => `p:${prefix}`)]
         for (const token of tokens) incInFlight(bucket, token)
@@ -267,7 +291,14 @@ function scheduleFetch(sessionId, fetcher, { keys = [], prefixes = [], doneToken
         request
           .then((result) => {
             const serverEpoch = typeof result?.epoch === 'string' ? result.epoch : ''
-            if (!switchEpoch(bucket, serverEpoch, { keepVisible: true })) return
+            if (!switchEpoch(bucket, serverEpoch, { keepVisible: true, dispatchedEpoch })) {
+              // Discard stale-epoch response; only release doneTokens whose keys are not yet
+              // cached under the live epoch so we never undo a fresher batch's completion.
+              if (batchKeys.some(key => !bucket.entries.has(key)) || batchPrefixes.some(prefix => !bucket.prefixes.has(prefix))) {
+                for (const token of ownedDoneTokens) bucket.doneTokens.delete(token)
+              }
+              return
+            }
             // Re-record only doneTokens whose entire split batch coverage succeeded without failure.
             for (const token of ownedDoneTokens) {
               const tracker = tokenTrackers.get(token)
@@ -287,9 +318,10 @@ function scheduleFetch(sessionId, fetcher, { keys = [], prefixes = [], doneToken
             }
             for (const prefix of batchPrefixes) {
               bucket.failed.delete(`p:${prefix}`)
-              // Drop any pre-restart placeholder entries under this prefix before writing fresh matches.
+              // Drop pre-restart placeholder entries and older server-trimmed entries under this prefix.
               for (const [entryKey, entryRecord] of bucket.entries) {
-                if (entryRecord.rev < 0 && !entryKey.startsWith('@') && entryKey.startsWith(prefix)) {
+                if (!entryKey.startsWith('@') && entryKey.startsWith(prefix)
+                  && (entryRecord.rev < 0 || (entryRecord.rev < serverRev && !Object.hasOwn(records, entryKey)))) {
                   bucket.entries.delete(entryKey)
                 }
               }
@@ -346,7 +378,13 @@ function scheduleFetch(sessionId, fetcher, { keys = [], prefixes = [], doneToken
 function isArchivedSession(roster, sessionId) {
   if (!roster || typeof roster !== 'object' || !sessionId) return false
   const bot = roster.byId?.[sessionId]
-  if (bot !== undefined && bot.sessionId !== undefined && bot.sessionId !== sessionId) return true
+  if (bot !== undefined && bot.sessionId !== undefined && bot.sessionId !== sessionId) {
+    const activeTask = Array.isArray(bot.tasks) && bot.tasks.some(task =>
+      task?.sessionId === sessionId
+      && task.status !== 'done' && task.status !== 'failed' && task.status !== 'cancelled'
+    )
+    return !activeTask
+  }
   const room = roster.roomsById?.[sessionId]
   if (room !== undefined && room.sessionId !== undefined && room.sessionId !== sessionId) return true
   return false
@@ -472,6 +510,15 @@ export function useResolvedViews({ sessionId, query, roster, actions, done, refr
     const target = getBucket(sessionId)
     const onUpdate = () => setTick(value => value + 1)
     target.listeners.add(onUpdate)
+    // If a prior RPC failed while unmounted or listeners unmounted before retryTimer fired,
+    // re-arm the retry timer immediately on remount so recovery never stalls after cooldown.
+    if (target.retryTimer === null && target.failed.size > 0) {
+      let earliest = Infinity
+      for (const record of target.failed.values()) {
+        if (record.retryAfter < earliest) earliest = record.retryAfter
+      }
+      if (earliest < Infinity) scheduleRetryNotify(sessionId, target, Math.max(1, earliest - Date.now()))
+    }
     return () => {
       target.listeners.delete(onUpdate)
       if (target.listeners.size === 0) clearRetryTimer(target)
@@ -522,8 +569,8 @@ export function useResolvedViews({ sessionId, query, roster, actions, done, refr
       }
       return
     }
-    if (!shouldFetch) return
     if (hostEpoch !== '' && !switchEpoch(target, hostEpoch, { keepVisible: true })) return
+    if (!shouldFetch) return
     const keysToFetch = needsDoneRefresh ? queryKeys : missingKeys
     const prefixesToFetch = needsDoneRefresh ? queryPrefixes : missingPrefixes
     if (keysToFetch.length === 0 && prefixesToFetch.length === 0) return

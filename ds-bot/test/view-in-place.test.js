@@ -742,9 +742,19 @@ test('read-only secondary host revalidates resolved-views disk stamps and concur
   mkdirSync(errRvFile, { recursive: true })
   const errCtx = fakeContext()
   errCtx.workspaceRegistry = { get: () => undefined, list: () => [], archiveSession: async () => {} }
+  let errRoute
+  const errOrigRegister = errCtx.connection.fetch.register
+  errCtx.connection.fetch.register = (r) => { errRoute = r; return errOrigRegister(r) }
   const errRt = createRuntime(errCtx, { home: errHome, github: false })
   t.after(async () => { await errCtx.dispose() })
   await errRt.load()
+  // queryResolvedViews on an unreadable uncached file must fail with bot/io instead of returning an empty cache-poisoning 200.
+  const errRpc = await (await errRoute.fetch(new Request('http://localhost/api/bot', {
+    method: 'POST',
+    body: JSON.stringify({ endpoint: 'resolved-views', payload: { sessionId: 's1', keys: ['@1:old'] } }),
+  }))).json()
+  assert.equal(errRpc.ok, false, 'transient disk read error rejects RPC instead of returning empty 200')
+  assert.equal(errRpc.error.code, 'bot/io')
   // loadResolvedViews hit EISDIR -> must refuse to clobber disk while unreadable.
   const writeDuringErr = await errRt.setResolvedViews('s1', { '@2:new': { callId: 'n1', base: 0, step: 1, revision: 1, title: '', view: metric(22), interactive: false } })
   assert.equal(writeDuringErr, false, 'setResolvedViews refuses to overwrite disk while prior read error persists')
@@ -1172,6 +1182,106 @@ test('WidgetCell coalesces on-demand resolved-views fetches, refreshes in place 
     await new Promise(resolve => setImmediate(resolve))
   } finally {
     Date.now = splitOrigNow
+    unmount()
+  }
+
+  // 10. Unanchored delayed RPC from an older boot epoch must NOT retire a newer live epoch,
+  //     and remounting after unmount during failure cooldown re-arms retryTimer.
+  resetResolvedViewsCache()
+  requests.length = 0
+  resolvers.length = 0
+  const unanchoredCalls = [{ turn: 1, step: 1, callTime: 30_001, revision: 1, callId: 'u1', done: true, args: { view_id: 'ua', view: metric('raw') } }]
+  const archivedUnanchored = { ready: true, bots: [], byId: { s1: { id: 'b1', sessionId: 's2' } }, roomsById: {}, views: {}, resolvedViewsRev: {} }
+  draw({ roster: archivedUnanchored, calls: unanchoredCalls })
+  await Promise.resolve()
+  assert.equal(requests.length, 1)
+  const delayedOldBoot = resolvers.shift()
+
+  // Before delayedOldBoot returns, live poll binds the newer host boot epoch '2000-newboot'.
+  const liveNewBootRoster = { ready: true, bots: [], byId: { s1: { id: 'b1', sessionId: 's1' } }, roomsById: {}, views: {}, resolvedViewsRev: { s1: '2000-newboot:1' } }
+  draw({ roster: liveNewBootRoster, calls: unanchoredCalls })
+
+  // Delayed unanchored RPC from earlier boot '1000-oldboot' finally arrives: must be discarded,
+  // NOT retire '2000-newboot', and once inFlight clears the cell automatically refetches under '2000-newboot'.
+  delayedOldBoot.resolve({
+    epoch: '1000-oldboot',
+    rev: 5,
+    entries: { '@1:ua': { callId: 'u1', base: 0, step: 1, callTime: 30_001, revision: 1, title: '', view: metric('staleE1'), interactive: false } },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  tree = draw({ roster: liveNewBootRoster, calls: unanchoredCalls })
+  assert.deepEqual(metricValues(tree), [], 'discarded stale-epoch RPC does not poison cache with staleE1')
+  await Promise.resolve()
+  assert.equal(requests.length, 2, 'cell automatically refetches under live epoch after stale-epoch RPC is discarded')
+  resolvers.shift().resolve({
+    epoch: '2000-newboot',
+    rev: 1,
+    entries: { '@1:ua': { callId: 'u1', base: 0, step: 1, callTime: 30_001, revision: 1, title: '', view: metric('liveE2'), interactive: false } },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  tree = draw({ roster: liveNewBootRoster, calls: unanchoredCalls })
+  assert.deepEqual(metricValues(tree), ['liveE2'], 'live epoch snapshot renders cleanly')
+  // Subsequent update on '2000-newboot:2' still works (proving '2000-newboot' was NOT retired).
+  const liveNewBootRev2 = { ...liveNewBootRoster, resolvedViewsRev: { s1: '2000-newboot:2' } }
+  draw({ roster: liveNewBootRev2, calls: unanchoredCalls })
+  await Promise.resolve()
+  assert.equal(requests.length, 3)
+  resolvers.shift().resolve({
+    epoch: '2000-newboot',
+    rev: 2,
+    entries: { '@1:ua': { callId: 'u1', base: 0, step: 1, callTime: 30_001, revision: 1, title: '', view: metric('liveE2r2'), interactive: false } },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  tree = draw({ roster: liveNewBootRev2, calls: unanchoredCalls })
+  assert.deepEqual(metricValues(tree), ['liveE2r2'])
+
+  // 11. Active background task session is NOT misclassified as archived (waitingForInitial stays false at hostSeq 0).
+  unmount()
+  resetResolvedViewsCache()
+  requests.length = 0
+  resolvers.length = 0
+  const activeTaskRoster = {
+    ready: true,
+    bots: [],
+    byId: { s1: { id: 'b1', sessionId: 'fg-s2', tasks: [{ id: 't1', sessionId: 's1', status: 'running' }] } },
+    roomsById: {},
+    views: {},
+    resolvedViewsRev: {},
+  }
+  const taskInFlightCall = [{ turn: 1, step: 1, callTime: 40_001, revision: 1, callId: 'tk1', done: false, args: { view_id: 'tk', view: metric('liveTask') } }]
+  tree = draw({ roster: activeTaskRoster, calls: taskInFlightCall })
+  assert.deepEqual(metricValues(tree), ['liveTask'], 'active background task session is treated as active, not archived')
+
+  // 12. Unmount during failure cooldown -> remount within cooldown re-arms retryTimer cleanly.
+  unmount()
+  resetResolvedViewsCache()
+  requests.length = 0
+  resolvers.length = 0
+  const origSetTimeout = globalThis.setTimeout
+  const origClearTimeout = globalThis.clearTimeout
+  const scheduledTimers = new Map()
+  let nextTimerId = 1
+  globalThis.setTimeout = (fn, ms) => {
+    const id = nextTimerId++
+    scheduledTimers.set(id, { fn, ms })
+    return id
+  }
+  globalThis.clearTimeout = (id) => { scheduledTimers.delete(id) }
+  try {
+    const remountCalls = [{ turn: 1, step: 1, callTime: 50_001, revision: 1, callId: 'rm1', done: true, args: { view_id: 'rm', view: metric('rawRm') } }]
+    draw({ roster: archivedUnanchored, calls: remountCalls })
+    await Promise.resolve()
+    resolvers.shift().reject(new Error('offline'))
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(scheduledTimers.size, 1, 'failure schedules retry timer')
+    unmount()
+    assert.equal(scheduledTimers.size, 0, 'unmounting last listener clears retry timer')
+    // Remount within cooldown -> listener effect must re-arm retryTimer!
+    draw({ roster: archivedUnanchored, calls: remountCalls })
+    assert.equal(scheduledTimers.size, 1, 'remounting within failure cooldown re-arms retry timer')
+  } finally {
+    globalThis.setTimeout = origSetTimeout
+    globalThis.clearTimeout = origClearTimeout
     unmount()
   }
 })

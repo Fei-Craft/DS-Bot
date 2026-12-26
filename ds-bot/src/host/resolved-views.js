@@ -52,7 +52,7 @@ function sanitizeMap(raw) {
 export function install(rt) {
   const { ctx, home, state, warn } = rt
   const dir = typeof home === 'string' && home !== '' ? join(home, 'resolved-views') : undefined
-  const epoch = randomUUID().slice(0, 12)
+  const epoch = `${Date.now()}-${randomUUID().slice(0, 8)}`
 
   /** @type {Map<string, Record<string, any> | null>} */
   const cache = new Map()
@@ -555,7 +555,12 @@ export function install(rt) {
     if (keys.length === 0 && prefixes.length === 0) return { epoch, rev: revSeqOf(sid), entries: {} }
     const saved = await loadResolvedViews(sid)
     const rev = revSeqOf(sid)
-    if (!isPlainObject(saved)) return { epoch, rev, entries: {} }
+    if (!isPlainObject(saved)) {
+      if (readErrors.has(sid)) {
+        throw Object.assign(new Error('Resolved views could not be read from disk'), { code: 'bot/io' })
+      }
+      return { epoch, rev, entries: {} }
+    }
     const entries = {}
     for (const key of keys) {
       if (Object.hasOwn(saved, key)) entries[key] = saved[key]
