@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import vm from 'node:vm'
 import {
   computeCropRect,
   createScreenCapture,
@@ -688,4 +689,258 @@ test('dispose() during quit tears down cleanly without re-showing, focusing, or 
   assert.equal(activeEnv.windows[0].destroyed, true, 'dispose must destroy open overlays')
   assert.equal(activeEnv.mainWin.shows, 0, 'dispose must not re-show hidden main window on quit')
   assert.equal(activeEnv.mainWin.focuses, 0, 'dispose must not re-focus main window on quit')
+})
+
+test('overlay reload re-delivers init payload and blocks reload shortcuts', async () => {
+  const env = makeFakeEnv({
+    platform: 'darwin',
+    shouldUseDarkColors: true,
+  })
+  const promise = env.controller.capture({
+    labels: { instruction: 'Drag area', cancel: 'No', confirm: 'Yes' },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+
+  const win = env.windows[0]
+  const emitReady = () => env.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: win.webContents,
+    senderFrame: win.webContents.mainFrame,
+  })
+
+  // Initial ready sends init once; duplicate ready in the same load is ignored
+  emitReady()
+  emitReady()
+  assert.equal(win.sent.length, 1)
+  assert.equal(win.sent[0][0], 'ds-bot:screen-capture:init')
+  const initialPayload = win.sent[0][1]
+
+  // Subframe navigation must not reset initialized state
+  for (const fn of win.wcListeners.get('did-start-navigation') ?? []) {
+    fn({ isMainFrame: false }, 'about:blank', false, false)
+  }
+  emitReady()
+  assert.equal(win.sent.length, 1, 'subframe navigation must not re-trigger init')
+
+  // Reloading the overlay (e.g. macOS menu Reload / forceReload) resets initialized and re-sends init
+  for (const fn of win.wcListeners.get('did-start-loading') ?? []) fn()
+  emitReady()
+  assert.equal(win.sent.length, 2, 'did-start-loading must allow reloaded overlay to receive init again')
+  assert.deepEqual(win.sent[1][1], initialPayload)
+
+  // Main-frame did-start-navigation also resets initialized state
+  for (const fn of win.wcListeners.get('did-start-navigation') ?? []) {
+    fn({ isMainFrame: true }, win.url, false, true)
+  }
+  emitReady()
+  assert.equal(win.sent.length, 3, 'main-frame did-start-navigation must allow re-init')
+  assert.deepEqual(win.sent[2][1], initialPayload)
+
+  // Reload shortcuts (Cmd+R, Ctrl+R, F5) are prevented on overlay webContents, while Escape is allowed
+  const dispatchInput = (input) => {
+    let prevented = false
+    for (const fn of win.wcListeners.get('before-input-event') ?? []) {
+      fn({ preventDefault: () => { prevented = true } }, input)
+    }
+    return prevented
+  }
+  assert.equal(dispatchInput({ type: 'keyDown', key: 'r', meta: true }), true, 'Cmd+R must be prevented')
+  assert.equal(dispatchInput({ type: 'keyDown', key: 'R', control: true }), true, 'Ctrl+R must be prevented')
+  assert.equal(dispatchInput({ type: 'keyDown', key: 'F5' }), true, 'F5 must be prevented')
+  assert.equal(dispatchInput({ type: 'keyDown', key: 'Escape' }), false, 'Escape must not be prevented')
+
+  env.ipcListeners.get('ds-bot:screen-capture:cancel')({
+    sender: win.webContents,
+    senderFrame: win.webContents.mainFrame,
+  })
+  await promise
+})
+
+function runOverlayScriptHarness({ width = 1280, height = 800, scaleFactor = 2 } = {}) {
+  const html = overlayHtml()
+  const match = html.match(/<script>([\s\S]*?)<\/script>/)
+  assert.ok(match, 'overlayHtml must contain inline script')
+
+  const makeEl = (id, { dataset = {} } = {}) => {
+    const classes = new Set()
+    const listeners = new Map()
+    const el = {
+      id,
+      dataset,
+      style: {},
+      src: '',
+      textContent: '',
+      offsetWidth: id === 'actionBar' ? 200 : 92,
+      offsetHeight: id === 'actionBar' ? 42 : 24,
+      classList: {
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+        contains: (c) => classes.has(c),
+      },
+      addEventListener: (type, fn) => {
+        const list = listeners.get(type) ?? []
+        list.push(fn)
+        listeners.set(type, list)
+      },
+      dispatch: (type, event = {}) => {
+        const ev = {
+          preventDefault: () => {},
+          stopPropagation: () => {},
+          target: el,
+          ...event,
+        }
+        for (const fn of listeners.get(type) ?? []) fn(ev)
+      },
+      closest: (selector) => {
+        if (selector === '#actionBar' && (id === 'actionBar' || id === 'btnCancel' || id === 'btnConfirm')) return el
+        if (selector === '[data-handle]' && dataset.handle) return el
+        return null
+      },
+    }
+    return el
+  }
+
+  const elements = new Map([
+    ['stage', makeEl('stage')],
+    ['backdrop', makeEl('backdrop')],
+    ['veil', makeEl('veil')],
+    ['guideTop', makeEl('guideTop')],
+    ['guideBottom', makeEl('guideBottom')],
+    ['guideLeft', makeEl('guideLeft')],
+    ['guideRight', makeEl('guideRight')],
+    ['instruction', makeEl('instruction')],
+    ['frame', makeEl('frame')],
+    ['badge', makeEl('badge')],
+    ['actionBar', makeEl('actionBar')],
+    ['btnCancel', makeEl('btnCancel')],
+    ['btnConfirm', makeEl('btnConfirm')],
+    ['labelCancel', makeEl('labelCancel')],
+    ['labelConfirm', makeEl('labelConfirm')],
+  ])
+  const handleBr = makeEl('handleBr', { dataset: { handle: 'br' } })
+
+  const windowListeners = new Map()
+  const confirmed = []
+  let canceled = 0
+  let readyCalls = 0
+  let focusCalls = 0
+  let onInitCb = null
+  let onClearCb = null
+
+  const winObj = {
+    innerWidth: width,
+    innerHeight: height,
+    devicePixelRatio: scaleFactor,
+    addEventListener: (type, fn) => {
+      const list = windowListeners.get(type) ?? []
+      list.push(fn)
+      windowListeners.set(type, list)
+    },
+    screenCaptureOverlay: {
+      onInit: (cb) => { onInitCb = cb },
+      onClear: (cb) => { onClearCb = cb },
+      ready: () => { readyCalls += 1 },
+      focusDisplay: () => { focusCalls += 1 },
+      confirm: (payload) => { confirmed.push({ ...payload }) },
+      cancel: () => { canceled += 1 },
+    },
+  }
+
+  const docObj = {
+    documentElement: { clientWidth: width, clientHeight: height, dataset: {} },
+    getElementById: (id) => elements.get(id) ?? null,
+  }
+
+  vm.runInNewContext(match[1], {
+    window: winObj,
+    document: docObj,
+    Math,
+  })
+
+  const dispatchWindow = (type, event = {}) => {
+    const ev = { preventDefault: () => {}, stopPropagation: () => {}, ...event }
+    for (const fn of windowListeners.get(type) ?? []) fn(ev)
+  }
+
+  return {
+    elements,
+    handleBr,
+    confirmed,
+    getCanceled: () => canceled,
+    getReadyCalls: () => readyCalls,
+    getFocusCalls: () => focusCalls,
+    triggerInit: (payload) => onInitCb?.(payload),
+    triggerClear: () => onClearCb?.(),
+    dispatchStage: (type, event) => elements.get('stage').dispatch(type, event),
+    dispatchWindow,
+  }
+}
+
+test('overlay drag-selection preserves dragMode across <2px intermediate mousemove frames and confirms on mouseup', () => {
+  const h = runOverlayScriptHarness({ width: 1280, height: 800, scaleFactor: 2 })
+  assert.equal(h.getReadyCalls(), 1)
+  h.triggerInit({ dataUrl: 'data:image/jpeg;base64,abc', scaleFactor: 2 })
+
+  // 1. Create drag starting horizontally (height = 0 on first mousemove), then diagonally
+  h.dispatchStage('mousedown', { button: 0, clientX: 200, clientY: 150, target: h.elements.get('stage') })
+  h.dispatchWindow('mousemove', { clientX: 260, clientY: 150 }) // height === 0 (< 2px)
+  assert.equal(h.elements.get('frame').style.display, 'none', 'sub-2px frame hides selection visuals while dragging')
+
+  h.dispatchWindow('mousemove', { clientX: 400, clientY: 310 })
+  assert.equal(h.elements.get('frame').style.display, 'block', 'selection resumes rendering once >= 2x2')
+  assert.equal(h.elements.get('badge').textContent, '400 \u00d7 320')
+
+  h.dispatchWindow('mouseup')
+  assert.equal(h.confirmed.length, 1, 'mouseup must still confirm after an intermediate 0-height mousemove')
+  assert.deepEqual(h.confirmed[0], {
+    x: 200,
+    y: 150,
+    width: 200,
+    height: 160,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+  })
+
+  // 2. Create drag starting vertically (width = 0 on first mousemove), then diagonally
+  h.triggerClear()
+  h.dispatchStage('mousedown', { button: 0, clientX: 100, clientY: 100, target: h.elements.get('stage') })
+  h.dispatchWindow('mousemove', { clientX: 100, clientY: 180 }) // width === 0 (< 2px)
+  h.dispatchWindow('mousemove', { clientX: 220, clientY: 200 })
+  h.dispatchWindow('mouseup')
+  assert.equal(h.confirmed.length, 2, 'mouseup must confirm after an intermediate 0-width mousemove')
+  assert.deepEqual(h.confirmed[1], {
+    x: 100,
+    y: 100,
+    width: 120,
+    height: 100,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+  })
+
+  // 3. Resize drag crossing opposite edge (intermediate width = 0) preserves dragMode and shows actionBar on mouseup
+  // Use the active selection { x: 100, y: 100, width: 120, height: 100 } from step 2
+  h.dispatchStage('mousedown', { button: 0, clientX: 220, clientY: 200, target: h.handleBr })
+  h.dispatchWindow('mousemove', { clientX: 100, clientY: 180 }) // width === 0 across left edge
+  assert.equal(h.elements.get('frame').style.display, 'none')
+  h.dispatchWindow('mousemove', { clientX: 40, clientY: 260 }) // inverted past left edge: x=40..100 (w=60), y=100..260 (h=160)
+  assert.equal(h.elements.get('frame').style.display, 'block')
+  h.dispatchWindow('mouseup')
+  assert.equal(h.elements.get('actionBar').classList.contains('visible'), true, 'action bar must appear after resize crosses opposite edge')
+  h.elements.get('btnConfirm').dispatch('click')
+  assert.equal(h.confirmed.length, 3)
+  assert.deepEqual(h.confirmed[2], {
+    x: 40,
+    y: 100,
+    width: 60,
+    height: 160,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+  })
+
+  // 4. Tiny < 4x4 click-release clears selection without confirming
+  h.triggerClear()
+  h.dispatchStage('mousedown', { button: 0, clientX: 50, clientY: 50, target: h.elements.get('stage') })
+  h.dispatchWindow('mousemove', { clientX: 51, clientY: 51 })
+  h.dispatchWindow('mouseup')
+  assert.equal(h.confirmed.length, 3, 'sub-4px drag must not confirm')
+  assert.equal(h.elements.get('frame').style.display, 'none')
 })

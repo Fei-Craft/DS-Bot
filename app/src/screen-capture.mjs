@@ -537,13 +537,32 @@ export function createScreenCapture({
         try { win.setAlwaysOnTop?.(true, 'screen-saver') } catch {}
         try { win.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true, skipTransformProcessType: true }) } catch {}
 
-        // Lock down overlay webContents against popups and top-level navigations/redirects.
+        // Lock down overlay webContents against popups, top-level navigations/redirects, and reload shortcuts.
         try { win.webContents?.setWindowOpenHandler?.(() => ({ action: 'deny' })) } catch {}
         try { win.webContents?.on?.('will-navigate', (event) => { event?.preventDefault?.() }) } catch {}
         try { win.webContents?.on?.('will-redirect', (event) => { event?.preventDefault?.() }) } catch {}
+        try {
+          win.webContents?.on?.('before-input-event', (event, input) => {
+            if (input?.type !== 'keyDown') return
+            const key = typeof input.key === 'string' ? input.key.toLowerCase() : ''
+            if (key === 'f5' || (key === 'r' && (input.meta || input.control))) {
+              event?.preventDefault?.()
+            }
+          })
+        } catch {}
 
         const entry = { ...item, win, initialized: false }
         session.overlays.push(entry)
+
+        // If the overlay is reloaded (e.g. via macOS app menu Reload / Cmd+R),
+        // allow the fresh page to re-request its frozen backdrop and metadata.
+        try { win.webContents?.on?.('did-start-loading', () => { entry.initialized = false }) } catch {}
+        try {
+          win.webContents?.on?.('did-start-navigation', (event, _url, _isInPlace, isMainFrame) => {
+            if (event?.isMainFrame === false || isMainFrame === false) return
+            entry.initialized = false
+          })
+        } catch {}
 
         win.on?.('closed', () => {
           if (!settled && active === session) session.finish({ ok: false, canceled: true })
@@ -852,9 +871,7 @@ export function overlayHtml(rawLabels = {}, { theme } = {}) {
         return { x: left, y: top, width: right - left, height: bottom - top };
       }
 
-      function clearSelection() {
-        selection = null;
-        dragMode = null;
+      function hideSelectionVisuals() {
         veil.style.clipPath = 'none';
         frame.style.display = 'none';
         badge.style.display = 'none';
@@ -865,9 +882,20 @@ export function overlayHtml(rawLabels = {}, { theme } = {}) {
         guideRight.style.display = 'none';
       }
 
+      function clearSelection() {
+        selection = null;
+        dragMode = null;
+        originRect = null;
+        hideSelectionVisuals();
+      }
+
       function renderSelection(showActions) {
         if (!selection || selection.width < 2 || selection.height < 2) {
-          clearSelection();
+          if (dragMode) {
+            hideSelectionVisuals();
+          } else {
+            clearSelection();
+          }
           return;
         }
         const { x, y, width, height } = selection;
