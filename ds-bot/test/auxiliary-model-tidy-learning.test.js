@@ -1180,3 +1180,56 @@ test('learning fitsAuxiliaryWindow respects oneShot 16,384 output cap so high-de
   ], 'reviews fitting inside oneShot-capped 47,616 auxiliary window must route to auxiliary, while truly >85% oversized reviews still bypass to primary')
   assert.equal(env.warnings.some(line => /auxiliary model/.test(line)), false)
 })
+
+test('resolveWindow preserves learned default-route gateway ceiling when maxOutputTokens cap does not reduce defaultMaxTokens', async (t) => {
+  // Auxiliary model advertises 64,000 window and 4,000 defaultMaxTokens (<= 16,384 SUMMARY_MAX_TOKENS),
+  // but its gateway reserves 48,000 output tokens -> learned defaultInputCeiling = 16,000.
+  const makeCjkAgents = (lineCount, lineLen) => [
+    '# 项目规则',
+    ...Array.from({ length: lineCount }, (_, idx) => `- 规则${idx + 1}：${'验'.repeat(lineLen)}`),
+  ].join('\n')
+  const mediumFolder = makeProjectDir(t, makeCjkAgents(230, 92))
+  const seed = makeTeam()
+  seed.bots.b2.workDir = mediumFolder
+
+  const env = start({
+    seed,
+    replies: [
+      JSON.stringify({ action: 'none', reason: 'agents bypassed to primary' }),
+      JSON.stringify({ action: 'none', reason: 'skill bypassed to primary' }),
+    ],
+    history: { b2: [...DEFAULT_CHAT] },
+    modelInfo: (provider, model) => (
+      provider === 'openai' && model === 'gpt-mini'
+        ? { context: { contextWindow: 64_000 }, defaultMaxTokens: 4_000 }
+        : { context: { contextWindow: 128_000 }, defaultMaxTokens: 64_000 }
+    ),
+  })
+  t.after(() => env.stop())
+  await env.call('state')
+  assert.equal((await env.call('set-prefs', { auxiliaryModel: 'openai/gpt-mini' })).ok, true)
+
+  const b2 = env.rt.botOf('b2')
+  // Prime lastDeclared / lastDeclaredMaxTokens before teaching the gateway ceiling.
+  assert.equal(await env.rt.usableWindowFor(b2, { includeAuxiliary: true }), 60_000)
+
+  env.rt.contextRuntime.learnWindowCeiling(
+    { provider: 'openai', model: 'gpt-mini' },
+    { message: 'This model\'s maximum context length is 64000 tokens. However, you requested 65000 tokens (17000 in the messages, 48000 in the completion).' },
+  )
+
+  // Capped lookup (SUMMARY_MAX_TOKENS = 16,384 >= 4,000 defaultMaxTokens) MUST still respect
+  // the learned 16,000 default-route gateway ceiling instead of reverting to 60,000!
+  assert.equal(await env.rt.usableWindowFor(b2, { includeAuxiliary: true }), 16_000)
+
+  await finishTurn(env.ctx, 'b2')
+  await env.rt.learningRun()
+
+  assert.equal(env.requests.length, 2)
+  assert.deepEqual(
+    env.requests.map(routeOf),
+    ['deepseek/v4', 'deepseek/v4'],
+    'oversized ~25k review must bypass auxiliary directly to primary once gateway 16k ceiling is learned',
+  )
+  assert.equal(env.warnings.some(line => /auxiliary model/.test(line)), false)
+})

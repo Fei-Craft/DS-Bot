@@ -1044,8 +1044,13 @@ export function install(rt) {
         )
       }
     }
+    // When `outputCap` does not tighten below an unoverridden model's declared default
+    // output budget, keep `effectiveMaxTokens` undefined so learned default-route
+    // gateway ceilings still apply to capped one-shot reviews.
     const effectiveMaxTokens = outputCap !== undefined
-      ? (validReserve > 0 ? validReserve : outputCap)
+      ? (explicitRouteMaxTokens !== undefined
+          ? Math.min(explicitRouteMaxTokens, outputCap)
+          : (declaredMaxTokens !== null && declaredMaxTokens <= outputCap ? undefined : outputCap))
       : explicitRouteMaxTokens
     return applyLearned(baseResolved, validDeclared, declaredMaxTokens, effectiveMaxTokens)
   }
