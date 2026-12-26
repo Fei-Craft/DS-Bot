@@ -1549,12 +1549,12 @@ export class LocalAgentAdapter extends LlmAdapter {
   // The approval tool reports its outcome through this in-process channel too:
   // under PTC the model-facing run_code text is a rendering (and may carry
   // sandbox hints), never the structured value the decision belongs to.
-  recordApprovalDecision(sessionId, callId, decision) {
-    if (sessionId === undefined || callId === undefined || decision !== 'allow') return
+  recordApprovalDecision(sessionId, callId, decision, reason) {
+    if (sessionId === undefined || callId === undefined || (decision !== 'allow' && decision !== 'deny')) return
     const sid = String(sessionId)
     let byCall = this.approvalDecisions.get(sid)
     if (byCall === undefined) this.approvalDecisions.set(sid, byCall = new Map())
-    byCall.set(String(callId), decision)
+    byCall.set(String(callId), { decision, ...(typeof reason === 'string' && reason !== '' ? { reason } : {}) })
   }
 
   consumeApprovalDecision(sessionId, callId) {
@@ -1565,9 +1565,9 @@ export class LocalAgentAdapter extends LlmAdapter {
     return decision
   }
 
-  clearCancelledEvents(live) {
+  clearCancelledEvents(live, refusal) {
     for (const event of live.events.splice(0)) {
-      if (event?.type === 'permission') event.reply?.(null)
+      if (event?.type === 'permission') event.reply?.(null, refusal === undefined ? undefined : { message: refusal })
     }
   }
 
@@ -1594,14 +1594,16 @@ export class LocalAgentAdapter extends LlmAdapter {
     // anything the CLI posts in between belongs to the dead turn, never the
     // next one. The gate lifts when the next prompt is dispatched.
     this.gateLoopbackCalls(live, reason)
-    this.clearCancelledEvents(live)
+    this.clearCancelledEvents(live, STOPPED_REFUSAL)
     const stopped = live.engineSession === undefined ? undefined : live.engine.cancel?.(live.engineSession)
     // A stopped turn may hold the longer running-tool deadline; idle again starts
     // the idle one (staying on the shorter idleCloseMs while an ACP cancel is
     // unacknowledged, then extending to idleSessionCloseMs in arm() once settled).
     live.scheduleIdle?.()
     live.mcp?.failAll(new Error(reason))
-    for (const pending of live.pending.values()) pending.resolve({ text: reason, isError: true })
+    // An approval card waiting here was stopped, not denied: only approvals carry the reason,
+    // the other bridged calls keep the result shape their callers read.
+    for (const pending of live.pending.values()) pending.resolve({ text: reason, isError: true, ...(pending.name === APPROVE_TOOL ? { refusal: 'stopped' } : {}) })
     live.pending.clear()
     // Approval decisions of the stopped turn have no resolve left to consume
     // them; keeping them would only ever leak memory.
@@ -2854,12 +2856,12 @@ export class LocalAgentAdapter extends LlmAdapter {
           // timeout recovery path.
           this.gateLoopbackCalls(live, 'interrupted by user')
           if (live.sessionId !== undefined) this.approvalDecisions.delete(String(live.sessionId))
-          this.clearCancelledEvents(live)
+          this.clearCancelledEvents(live, INTERRUPTED_REFUSAL)
           live.engine.cancel?.(live.engineSession)
           // Settle the suspended calls only after session/cancel is on the wire.
           live.mcp?.failAll(new Error('interrupted by user'))
           if (live.pending.size > 0) {
-            for (const pending of live.pending.values()) pending.resolve({ text: 'interrupted by user', isError: true })
+            for (const pending of live.pending.values()) pending.resolve({ text: 'interrupted by user', isError: true, ...(pending.name === APPROVE_TOOL ? { refusal: 'interrupted' } : {}) })
             live.pending.clear()
           }
           onInterruptPending?.('interrupted by user')
@@ -2985,7 +2987,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     const hadDeferred = onInterruptPending?.('interrupted by user') === true
     if (hadDeferred) {
       live.continuation = undefined
-      this.clearCancelledEvents(live)
+      this.clearCancelledEvents(live, INTERRUPTED_REFUSAL)
     }
     if (flushedContext !== undefined && flushedContext.length > 0) live.flushedContext = flushedContext
     return this.startTurn(live, hadDeferred ? body : blocks, signal, effort, { onDispatch, fromDrain, delivery, recoveryBlocks })
@@ -3572,7 +3574,8 @@ export class LocalAgentAdapter extends LlmAdapter {
           const preset = this.deps.presetFor(live.sessionId)
           const answer = this.deps.reviewFor?.(live.sessionId) && preset !== 'read-only' ? undefined : presetAnswer(preset, event)
           if (answer !== undefined) {
-            if (preset === 'read-only' && event.changes === true) {
+            const refusedByPreset = preset === 'read-only' && event.changes === true
+            if (refusedByPreset) {
               const action = String(event.action || event.detail || 'action').trim()
               const note = `▸ Blocked in read-only mode: ${action}`
               report({ type: 'activity', text: note, failed: true })
@@ -3593,7 +3596,7 @@ export class LocalAgentAdapter extends LlmAdapter {
               if (!live.autoRefused.includes(action)) live.autoRefused.push(action)
               live.textAfterAutoRefusal = false
             }
-            event.reply(answer)
+            event.reply(answer, refusedByPreset ? { message: PRESET_REFUSAL } : undefined)
             break
           }
           // Without a single-use grant, Allow once would be reported to the user but
@@ -3614,8 +3617,16 @@ export class LocalAgentAdapter extends LlmAdapter {
             // A refusal is null when the CLI lists no reject option; only undefined defers to the answer.
             resolve: (result) => {
               const refusal = presetAnswer(this.deps.presetFor(live.sessionId) === 'read-only' ? 'read-only' : undefined, event)
-              const decision = this.consumeApprovalDecision(live.sessionId, event.id)
-              event.reply(refusal !== undefined ? refusal : pickAllowOption(event.options, result, decision))
+              const recorded = this.consumeApprovalDecision(live.sessionId, event.id)
+              const outcome = approvalOutcome(event.options, result, recorded)
+              const option = refusal !== undefined ? refusal : outcome.option
+              // Only the adapter knows why a deny happened: the preset, the user, no channel that
+              // could answer, or a turn stopped or interrupted first. The CLI would otherwise call
+              // every deny a user denial, so the agent retried what nobody had decided (#3700).
+              const message = refusal !== undefined
+                ? PRESET_REFUSAL
+                : option === null ? outcome.message : undefined
+              event.reply(option, message === undefined ? undefined : { message })
             },
           })
           for (const chunk of emitCalls([call])) yield chunk
@@ -4571,6 +4582,11 @@ export class LocalAgentAdapter extends LlmAdapter {
         requiredPreset: () => this.deps.requiredPresetFor?.(sessionId),
         review: effectiveReview,
       })
+      // The team tools this Session is actually granted, read through the live
+      // getter so a capability attached or detached between turns is respected
+      // without reopening the CLI. An engine approves its own server by these
+      // exact names, never by a prefix a look-alike server could also match (#3700).
+      openArgs.teamTools = () => live.tools?.() ?? []
       if (supportsSecretEnv(live.spec) && live.spec.kind !== 'codex' && hasSecretEnv(live.secrets)) {
         openArgs.env = live.secrets
       }
@@ -4811,7 +4827,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             pending?.resolve({ text: NO_TOOLS, isError: true })
             break
           }
-          case 'permission': event.reply(null); break
+          case 'permission': event.reply(null, { message: NO_CHANNEL_REFUSAL }); break
           case 'compaction':
             if (event.status === 'started') started = true
             else if (event.status === 'completed') condensed = true
@@ -5055,17 +5071,49 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 }
 
-// The result DSH gives approve_agent_action decides the agent's option: only
-// the structured {"decision":"allow"} the tool returns on approval counts;
-// free text, a parse failure, an error or a denial rejects the action.
-function pickAllowOption(options, result, structuredDecision) {
-  if (result.isError === true) return null
-  let decision = structuredDecision
-  if (decision === undefined) {
-    try { decision = JSON.parse(result.text ?? '')?.decision } catch { decision = undefined }
+// A refusal reaches the agent as words it can act on. Only the adapter knows
+// which of them it is — the preset decided, the user refused, the approval
+// channel never answered, or the turn was stopped, interrupted or the request
+// cancelled before an answer — and the engine's one deny path would otherwise
+// call all of them a user denial, so the agent retried what nobody had decided (#3700).
+// The preset may be the Session's, a Bot's or a room's: the wording names the Session and the
+// room, not a Bot, because a room's permission overrides the Bot's own and a plain Session has
+// no Bot at all.
+const PRESET_REFUSAL = 'This Session runs with the read-only permission preset, which refuses this action; the user did not decide it. Do not retry it. Switch the Session\'s or room\'s permission preset to workspace-write if this is needed.'
+const NO_CHANNEL_REFUSAL = 'No approval channel answered this request, so it was not granted; the user did not deny it. The request expired or no approver is connected.'
+// The turn ended before anyone answered the approval card: stopping the turn, steering the
+// conversation or a changed secret env is not the user pressing Deny.
+const STOPPED_REFUSAL = 'The turn was stopped before the user answered this request, so it was not granted; the user did not deny it.'
+const INTERRUPTED_REFUSAL = 'The turn was interrupted before the user answered this request, so it was not granted; the user did not deny it.'
+const CANCELLED_REFUSAL = 'The approval request was cancelled before the user answered it, so it was not granted; the user did not deny it.'
+// Why approve_agent_action denied: a reason the tool returns (and records in-process, because
+// under PTC the text DSH hands back is a rendering, not the structured value).
+const REFUSAL_BY_REASON = {
+  cancelled: CANCELLED_REFUSAL,
+  aborted: CANCELLED_REFUSAL,
+  unavailable: NO_CHANNEL_REFUSAL,
+  stopped: STOPPED_REFUSAL,
+  interrupted: INTERRUPTED_REFUSAL,
+}
+
+// The result DSH gives approve_agent_action decides the agent's option and, for a deny, why.
+// Only the structured {"decision":"allow"} the tool returns on approval counts; free text, a
+// parse failure, an error or a denial rejects the action. A failed result without a structured
+// answer is the approval tool never answering (no approval channel), unless the adapter itself
+// stopped or interrupted the turn, which marks the pending resolution with its own reason.
+function approvalOutcome(options, result, recorded) {
+  const allow = () => (options ?? []).find(entry => entry.kind === 'allow_once')?.optionId ?? null
+  if (recorded !== undefined) {
+    return recorded.decision === 'allow'
+      ? { option: allow(), message: undefined }
+      : { option: null, message: REFUSAL_BY_REASON[recorded.reason] }
   }
-  if (decision !== 'allow') return null
-  return (options ?? []).find(entry => entry.kind === 'allow_once')?.optionId ?? null
+  let parsed
+  try { parsed = JSON.parse(result.text ?? '') } catch { parsed = undefined }
+  if (parsed?.decision === 'allow') return { option: allow(), message: undefined }
+  if (parsed?.decision === 'deny') return { option: null, message: REFUSAL_BY_REASON[parsed.reason] }
+  if (result.isError === true) return { option: null, message: REFUSAL_BY_REASON[result.refusal] ?? NO_CHANNEL_REFUSAL }
+  return { option: null, message: undefined }
 }
 
 // The agent's one-time option of a kind ('allow' or 'reject'), else any of it.
