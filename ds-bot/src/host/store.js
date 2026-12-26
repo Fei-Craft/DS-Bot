@@ -1348,14 +1348,23 @@ export function install(rt) {
       const next = await prepareReadStateAsync(await readFileStateAsync())
       seen = next.seen
       stuck = next.stuck
-      adopt(next.state)
+      const { foldedOpenParts } = adopt(next.state)
       notifyStoreSync()
       if (!stopped) queueMicrotask(() => { if (!stopped) void preloadSegmentNotes() })
+      const storageMigrated = !stopped && stuck === undefined && readOnly() === undefined ? await runStorageMigrations() : false
+      return foldedOpenParts || storageMigrated
     })
     writing = run.catch(() => {})
     queued = undefined
-    const tracked = run.finally(() => {
+    const tracked = run.then((needsSave) => {
       if (adopting === tracked) adopting = undefined
+      void retireParts()
+      if (needsSave && !(state.retiredParts?.length > 0) && stuck === undefined && !stopped && readOnly() === undefined) {
+        void save().catch(error => warn('ds-bot: saving the migrated Bot team failed: %s', error))
+      }
+    }, (error) => {
+      if (adopting === tracked) adopting = undefined
+      throw error
     })
     adopting = tracked
     return await tracked

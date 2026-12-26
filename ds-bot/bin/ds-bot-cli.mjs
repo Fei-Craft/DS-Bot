@@ -490,19 +490,19 @@ export async function main(argv) {
     const asJson = flags.json === true
     const legacyProductName = (await import('../src/host/legacy.mjs').catch(() => ({}))).LEGACY_PRODUCT_NAME || ''
     const resolveBotHome = () => {
+      const envDsh = process.env.DSH_HOME?.trim() || ''
+      const resolvedEnvDsh = envDsh ? resolve(expandHomePath(envDsh)) : ''
       const explicitBot = typeof flags.home === 'string' && flags.home.trim() !== ''
         ? flags.home.trim()
         : (process.env.DS_BOT_HOME?.trim() || '')
       if (explicitBot) {
         const resolved = resolve(expandHomePath(explicitBot))
-        if (existsSync(join(resolved, 'state.json'))) return { home: resolved, dshHome: dirname(resolved) }
-        if (existsSync(join(resolved, 'bot', 'state.json'))) return { home: join(resolved, 'bot'), dshHome: resolved }
+        if (existsSync(join(resolved, 'state.json'))) return { home: resolved, dshHome: resolvedEnvDsh || dirname(resolved) }
+        if (existsSync(join(resolved, 'bot', 'state.json'))) return { home: join(resolved, 'bot'), dshHome: resolvedEnvDsh || resolved }
         return basename(resolved) === 'bot'
-          ? { home: resolved, dshHome: dirname(resolved) }
-          : { home: join(resolved, 'bot'), dshHome: resolved }
+          ? { home: resolved, dshHome: resolvedEnvDsh || dirname(resolved) }
+          : { home: join(resolved, 'bot'), dshHome: resolvedEnvDsh || resolved }
       }
-      const envDsh = process.env.DSH_HOME?.trim() || ''
-      const resolvedEnvDsh = envDsh ? resolve(expandHomePath(envDsh)) : ''
       const appData = desktopDataDir(legacyProductName)
       const candidates = [
         ...(resolvedEnvDsh ? [resolvedEnvDsh, join(resolvedEnvDsh, 'bot')] : []),
@@ -696,7 +696,9 @@ export async function main(argv) {
         const { restoreBackupArchive } = await import('../src/host/backup.js')
         const archivePath = positional[0] || (typeof flags.in === 'string' ? flags.in : '')
         if (!archivePath) {
-          console.error('ds-bot restore: specify an archive path (e.g. ds-bot restore backup.zip [--mode merge|replace])')
+          const message = 'specify an archive path (e.g. ds-bot restore backup.zip [--mode merge|replace])'
+          if (asJson) console.log(JSON.stringify({ ok: false, error: message }, null, 2))
+          else console.error(`ds-bot restore: ${message}`)
           return 2
         }
         const { home, dshHome } = resolveBotHome()

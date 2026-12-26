@@ -2052,6 +2052,8 @@ export interface HostRuntime {
   withRoomImText: any
   /** @owner src/host/groups.js */
   withRoomSteps: any
+  /** @owner src/host/secrets.js */
+  withSecretsWriteLock: any
   /** @owner src/host/session-pool.js */
   withSessionLease: any
   /** @owner src/host/models.js */

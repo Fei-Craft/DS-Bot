@@ -485,4 +485,77 @@ test('exportConversation passes deliverables:true, resolves whole.file text with
   ])
 })
 
+test('chat export resolves top-level item.file with Infinity max, passes strictHistory to room-chat, and dedupes cross-page requestId', async () => {
+  const fileTextCalls = []
+  let roomChatCalls = []
+  const rt = {
+    state: {
+      bots: { 'bot-1': { id: 'bot-1', name: 'Helper' } },
+      rooms: { 'room-1': { id: 'room-1', name: 'Design', members: ['bot-1'] } },
+    },
+    botOf: id => rt.state.bots[id],
+    roomOf: id => rt.state.rooms[id],
+    chatPage: (_botId, cursor) => {
+      if (!cursor) {
+        return {
+          items: [
+            { kind: 'user', id: 'inbox:req-1', requestId: 'req-1', text: 'Pending duplicate', time: 1736935201000 },
+            { kind: 'post', text: 'Short preview', file: { name: 'post-long.txt', path: '/tmp/post-long.txt' }, time: 1736935202000 },
+          ],
+          cursor: 'cursor-1',
+        }
+      }
+      return {
+        items: [
+          { kind: 'user', id: 'durable:1', requestId: 'req-1', text: 'Durable user prompt', time: 1736935200500 },
+        ],
+        cursor: null,
+      }
+    },
+    roomFileTextMask: () => (s => s),
+    fileText: async (file, max, mask) => {
+      fileTextCalls.push({ file, max })
+      return { text: mask('Complete untruncated post body'), whole: true }
+    },
+    mobileEndpoint: async (name, body) => {
+      if (name === 'room-chat') {
+        roomChatCalls.push(body)
+        if (!body.cursor) {
+          return {
+            items: [
+              { kind: 'user', id: 'inbox:g-1', requestId: 'g-1', text: 'Pending group msg', time: 1736935301000 },
+            ],
+            cursor: 'g-cursor-1',
+          }
+        }
+        return {
+          items: [
+            { kind: 'user', id: 'seq:1', requestId: 'g-1', text: 'Durable group msg', time: 1736935300000 },
+          ],
+          cursor: null,
+        }
+      }
+      return null
+    },
+  }
+
+  const botExport = await exportConversation(rt, { targetId: 'bot-1', kind: 'bot', format: 'json' })
+  const botPayload = JSON.parse(botExport.bytes.toString('utf8'))
+  assert.equal(fileTextCalls.length, 1)
+  assert.equal(fileTextCalls[0].max, Infinity, 'fileText must be called with Infinity to avoid 200k truncation')
+  assert.equal(fileTextCalls[0].file.name, 'post-long.txt')
+  assert.deepEqual(
+    botPayload.messages.map(m => m.text),
+    ['Durable user prompt', 'Complete untruncated post body'],
+  )
+
+  const groupTranscript = await collectGroupTranscript(rt, 'room-1')
+  assert.ok(roomChatCalls.length === 2)
+  assert.ok(roomChatCalls.every(c => c.strictHistory === true), 'room-chat must receive strictHistory: true')
+  assert.deepEqual(
+    groupTranscript.messages.map(m => m.text),
+    ['Durable group msg'],
+  )
+})
+
 

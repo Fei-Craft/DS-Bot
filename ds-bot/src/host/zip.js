@@ -571,7 +571,7 @@ export async function readZipFile(
         if (z64.localOffset !== null) localOffset = z64.localOffset
       }
 
-      if (rawName.endsWith('/')) continue
+      if (rawName.endsWith('/') || rawName.endsWith('\\')) continue
       const name = normalizeZipPath(rawName, { strictWindows })
       if (seen.has(name)) {
         throw new Error(`Duplicate ZIP entry: ${name}`)
@@ -893,8 +893,8 @@ export function readZipBuffer(
     const rawName = decodeZipEntryName(rawNameBytes, flags, extraBuf)
     cursor += 46 + nameLen + extraLen + commentLen
 
-    // Skip explicit directory markers (trailing `/`).
-    if (rawName.endsWith('/')) continue
+    // Skip explicit directory markers (trailing `/` or `\`).
+    if (rawName.endsWith('/') || rawName.endsWith('\\')) continue
     const name = normalizeZipPath(rawName, { strictWindows })
     if (files.has(name)) {
       throw new Error(`Duplicate ZIP entry: ${name}`)

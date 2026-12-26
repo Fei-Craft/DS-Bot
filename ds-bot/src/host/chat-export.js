@@ -45,16 +45,24 @@ function extractAnswerText(item) {
 }
 
 async function resolveLongTextAndAttachments(rt, item, fallbackText, baseAttachments) {
-  const longFile = item?.whole?.file ?? (item?.whole && item?.file ? item.file : null)
+  const longFile = item?.whole?.file
+    ?? (item?.file && typeof item.file === 'object' ? item.file : null)
+    ?? (item?.whole && typeof item.whole === 'object' && (item.whole.attachmentId || item.whole.path || item.whole.name) ? item.whole : null)
   if (!longFile || typeof longFile !== 'object') {
     return { text: fallbackText, attachments: baseAttachments }
   }
+  let resolvedText = fallbackText
+  let isWhole = false
   if (typeof rt?.fileText === 'function') {
     try {
-      const full = await rt.fileText(longFile, undefined, rt.roomFileTextMask?.())
+      const full = await rt.fileText(longFile, Infinity, rt.roomFileTextMask?.())
       const fullText = typeof full === 'string' ? full : (typeof full?.text === 'string' ? full.text : '')
       if (fullText.length > 0) {
-        return { text: fullText, attachments: baseAttachments }
+        resolvedText = fullText
+        isWhole = typeof full === 'string' || full?.whole !== false
+        if (isWhole) {
+          return { text: resolvedText, attachments: baseAttachments }
+        }
       }
     } catch { /* fall back to preview + attachment */ }
   }
@@ -74,7 +82,33 @@ async function resolveLongTextAndAttachments(rt, item, fallbackText, baseAttachm
           ...(longFile.attachmentId ? { attachmentId: String(longFile.attachmentId) } : {}),
         },
       ]
-  return { text: fallbackText, attachments }
+  return { text: resolvedText, attachments }
+}
+
+function dedupeUserItemsByRequestId(items) {
+  const indexByRequestId = new Map()
+  const out = []
+  const isPendingInbox = item => typeof item?.id === 'string' && item.id.startsWith('inbox:')
+  for (const item of items) {
+    const rid = item?.kind === 'user' && typeof item.requestId === 'string' ? item.requestId.trim() : ''
+    if (rid === '') {
+      out.push(item)
+      continue
+    }
+    const existingIdx = indexByRequestId.get(rid)
+    if (existingIdx === undefined) {
+      indexByRequestId.set(rid, out.length)
+      out.push(item)
+      continue
+    }
+    const existing = out[existingIdx]
+    const preferIncoming = (isPendingInbox(existing) && !isPendingInbox(item))
+      || (existing?.durable !== true && item?.durable === true)
+    if (preferIncoming) {
+      out[existingIdx] = item
+    }
+  }
+  return out
 }
 
 async function normalizeBotItem(rt, item, botName) {
@@ -210,7 +244,7 @@ export async function collectBotTranscript(rt, botId, { maxPages = DEFAULT_MAX_P
   }
   pages.reverse()
   const messages = []
-  for (const item of pages.flat()) {
+  for (const item of dedupeUserItemsByRequestId(pages.flat())) {
     const msg = await normalizeBotItem(rt, item, bot.name || bot.id)
     if (msg) messages.push(msg)
   }
@@ -238,7 +272,9 @@ export async function collectGroupTranscript(rt, roomId, { maxPages = DEFAULT_MA
     const seenCursors = new Set()
     let exhausted = false
     for (let i = 0; i < maxPages; i += 1) {
-      const body = cursor === undefined ? { roomId: room.id } : { roomId: room.id, cursor }
+      const body = cursor === undefined
+        ? { roomId: room.id, strictHistory: true }
+        : { roomId: room.id, cursor, strictHistory: true }
       const page = await rt.mobileEndpoint('room-chat', body)
       if (!page) break
       const items = Array.isArray(page.items) ? page.items : []
@@ -254,7 +290,7 @@ export async function collectGroupTranscript(rt, roomId, { maxPages = DEFAULT_MA
       throw new Error(`Group "${room.name || room.id}" export exceeded pagination safety limit (${maxPages} pages); refusing to return a truncated transcript.`)
     }
     pages.reverse()
-    rawItems = pages.flat()
+    rawItems = dedupeUserItemsByRequestId(pages.flat())
   } else if (Array.isArray(room.log)) {
     rawItems = room.log
   } else {

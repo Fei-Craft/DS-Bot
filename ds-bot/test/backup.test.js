@@ -14,6 +14,7 @@ import {
   createBackupArchive,
   restoreBackupArchive,
   checkBackupDeferral,
+  formatBackupFilename,
   sanitizeStateForBackup,
   selectPortableManifestEntries,
 } from '../src/host/backup.js'
@@ -2212,6 +2213,203 @@ test('restore enforces canonical DSH session layout/headers and atomically swaps
     assert.equal(existsSync(join(dshRoot, 'sessions', '_no-cwd', 'stale-sess')), false, 'stale session must be removed in replace mode')
   } finally {
     rmSync(dshRoot, { recursive: true, force: true })
+  }
+})
+
+test('readZipFile and readZipBuffer skip Windows backslash-terminated directory entries', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-zip-bs-'))
+  try {
+    // Use same-length placeholder chars then patch raw ZIP entry names to Windows backslash dirs
+    // (ZIP CRC32 covers file payload only, not filename bytes).
+    const rawZip = Buffer.from(createZipBuffer([
+      { name: 'folderX', data: Buffer.alloc(0) },
+      { name: 'folder/nestedX', data: Buffer.alloc(0) },
+      { name: 'folder/nested/note.txt', data: Buffer.from('hello') },
+    ]))
+    const patchBytes = (buf, fromStr, toStr) => {
+      const from = Buffer.from(fromStr, 'utf8')
+      const to = Buffer.from(toStr, 'utf8')
+      let idx = 0
+      while ((idx = buf.indexOf(from, idx)) !== -1) {
+        to.copy(buf, idx)
+        idx += to.length
+      }
+    }
+    patchBytes(rawZip, 'folder/nestedX', 'folder\\nested\\')
+    patchBytes(rawZip, 'folderX', 'folder\\')
+    const zipPath = join(dir, 'win-dirs.zip')
+    writeFileSync(zipPath, rawZip)
+
+    const fromBuf = readZipBuffer(rawZip)
+    assert.deepEqual([...fromBuf.keys()], ['folder/nested/note.txt'])
+    assert.equal(fromBuf.get('folder/nested/note.txt').toString('utf8'), 'hello')
+
+    const seen = []
+    await readZipFile(zipPath, async (entry) => {
+      const bufs = []
+      for await (const c of entry.chunks) bufs.push(c)
+      seen.push({ name: entry.name, text: Buffer.concat(bufs).toString('utf8') })
+    })
+    assert.deepEqual(seen, [{ name: 'folder/nested/note.txt', text: 'hello' }])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('backup excludes non-canonical session repair artifacts and OS junk, and formatBackupFilename avoids collisions', async () => {
+  const dshRoot = mkdtempSync(join(tmpdir(), 'ds-bot-sess-junk-'))
+  const srcHome = join(dshRoot, 'bot')
+  const dstDsh = mkdtempSync(join(tmpdir(), 'ds-bot-sess-junk-dst-'))
+  const dstHome = join(dstDsh, 'bot')
+  try {
+    mkdirSync(srcHome, { recursive: true })
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+    const sessDir = join(dshRoot, 'sessions', '_no-cwd', 'sess-ok')
+    mkdirSync(sessDir, { recursive: true })
+    writeFileSync(join(sessDir, 'session.v4.jsonl'), `${JSON.stringify({ type: 'session', version: 4, id: 'sess-ok' })}\n`)
+    writeFileSync(join(sessDir, 'session.v4.jsonl.corrupt-1700000000.bak'), 'corrupt-tail')
+    writeFileSync(join(sessDir, '.DS_Store'), 'mac-junk')
+    writeFileSync(join(dshRoot, 'sessions', '.DS_Store'), 'mac-junk-root')
+    writeFileSync(join(dshRoot, 'sessions', '_no-cwd', 'Thumbs.db'), 'win-junk')
+
+    const archive = await createBackupArchive({ home: srcHome, dshHome: dshRoot, skipDeferralCheck: true })
+    const entries = readZipBuffer(archive.buffer)
+    assert.ok(entries.has('dsh-home/sessions/_no-cwd/sess-ok/session.v4.jsonl'))
+    assert.ok(!entries.has('dsh-home/sessions/_no-cwd/sess-ok/session.v4.jsonl.corrupt-1700000000.bak'))
+    assert.ok(!entries.has('dsh-home/sessions/_no-cwd/sess-ok/.DS_Store'))
+    assert.ok(!entries.has('dsh-home/sessions/.DS_Store'))
+    assert.ok(!entries.has('dsh-home/sessions/_no-cwd/Thumbs.db'))
+
+    const restored = await restoreBackupArchive({ home: dstHome, dshHome: dstDsh, archiveBuffer: archive.buffer, mode: 'replace' })
+    assert.equal(restored.ok, true)
+    assert.ok(existsSync(join(dstDsh, 'sessions', '_no-cwd', 'sess-ok', 'session.v4.jsonl')))
+
+    const sameTime = new Date('2026-04-05T12:34:56.789Z')
+    const f1 = formatBackupFilename(sameTime)
+    const f2 = formatBackupFilename(sameTime)
+    assert.notEqual(f1, f2, 'consecutive filenames at identical timestamp must not collide')
+    assert.match(f1, /^ds-bot-2026-04-05-123456-789(?:-\d+)?\.zip$/)
+  } finally {
+    rmSync(dshRoot, { recursive: true, force: true })
+    rmSync(dstDsh, { recursive: true, force: true })
+  }
+})
+
+test('restoreBackupArchive serializes secrets merge+reload under withSecretsLock and rolls back cleanly on dsh-home conflict', async () => {
+  const srcHome = makeTempHome()
+  const dstHome = makeTempHome()
+  rmSync(join(dstHome, 'state.lock'), { force: true })
+  try {
+    const archive = await createBackupArchive({
+      home: srcHome,
+      dshHome: srcHome,
+      includeSecrets: true,
+      passphrase: 'lock-passphrase-123',
+      skipDeferralCheck: true,
+    })
+
+    const events = []
+    const res = await restoreBackupArchive({
+      home: dstHome,
+      dshHome: dstHome,
+      archiveBuffer: archive.buffer,
+      mode: 'merge',
+      passphrase: 'lock-passphrase-123',
+      withSecretsLock: async (fn) => {
+        events.push('lock-enter')
+        try {
+          return await fn()
+        } finally {
+          events.push('lock-exit')
+        }
+      },
+      reloadHost: async () => {
+        events.push('reload')
+      },
+    })
+    assert.equal(res.ok, true)
+    assert.deepEqual(events, ['lock-enter', 'reload', 'lock-exit'])
+
+    const rbDsh = mkdtempSync(join(tmpdir(), 'ds-bot-rb-dsh-'))
+    const rbHome = join(rbDsh, 'bot')
+    mkdirSync(join(rbHome, 'memory'), { recursive: true })
+    writeFileSync(join(rbHome, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+    writeFileSync(join(rbHome, 'memory', 'MEMORY.md'), '# Shared Memory\n- Prefer atomic restores.\n')
+    try {
+      const rbZip = createZipBuffer([
+        { name: 'manifest.json', data: JSON.stringify({ format: 'ds-bot-backup-v1', version: 1 }) },
+        { name: 'bot-home/state.json', data: JSON.stringify({ version: 1, bots: {}, rooms: {} }) },
+        { name: 'bot-home/memory/MEMORY.md', data: '# updated\n' },
+        { name: 'dsh-home/sessions/_no-cwd/s1/session.v4.jsonl', data: `${JSON.stringify({ type: 'session', version: 4, id: 's1' })}\n` },
+      ])
+      writeFileSync(join(rbDsh, 'sessions'), 'not-a-directory')
+
+      await assert.rejects(
+        () => restoreBackupArchive({ home: rbHome, dshHome: rbDsh, archiveBuffer: rbZip, mode: 'merge' }),
+        /not a directory|ENOTDIR|EEXIST|EISDIR/i,
+      )
+      assert.equal(readFileSync(join(rbHome, 'memory', 'MEMORY.md'), 'utf8'), '# Shared Memory\n- Prefer atomic restores.\n')
+    } finally {
+      rmSync(rbDsh, { recursive: true, force: true })
+    }
+  } finally {
+    rmSync(srcHome, { recursive: true, force: true })
+    rmSync(dstHome, { recursive: true, force: true })
+  }
+})
+
+test('backup scheduler snapshots secrets alongside config and cancels pending queued work on dispose()', async () => {
+  const home = makeTempHome()
+  rmSync(join(home, 'state.lock'), { force: true })
+  try {
+    writeFileSync(join(home, 'backup-config.json'), JSON.stringify({
+      version: 1,
+      target: 'webdav',
+      webdav: { url: 'https://dav.example.test/backups/', username: 'alice' },
+      includeSessions: false,
+      schedule: { enabled: false, retention: 0 },
+    }))
+    let currentPass = 'initial-pass'
+    let releaseUpload = null
+    const authHeaders = []
+    const sched = createBackupScheduler({
+      home,
+      dshHome: home,
+      readSecrets: () => ({ webdavPassword: currentPass }),
+      fetchImpl: async (_url, opts) => {
+        if (opts?.method === 'PUT') {
+          authHeaders.push(opts.headers?.Authorization ?? opts.headers?.authorization ?? '')
+          currentPass = 'mutated-pass'
+          await new Promise(resolve => { releaseUpload = resolve })
+          return { ok: true, status: 201, text: async () => '' }
+        }
+        return { ok: true, status: 207, text: async () => '<d:multistatus/>' }
+      },
+    })
+
+    const p1 = sched.runBackup({ manual: true })
+    while (!releaseUpload) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    // Queue a restore behind the in-flight backup on opQueue, then dispose().
+    const pQueuedRestore = sched.restore({ archiveBuffer: Buffer.from('unused'), mode: 'merge' })
+    const disposePromise = sched.dispose()
+    // Any new saveConfig after dispose() must also reject immediately.
+    const pSaveAfterDispose = sched.saveConfig({ target: 'local', local: { dir: join(home, 'backups') } })
+
+    releaseUpload()
+    const [r1, rRestore, rSave] = await Promise.allSettled([p1, pQueuedRestore, pSaveAfterDispose])
+    await disposePromise
+
+    assert.equal(r1.status, 'fulfilled')
+    assert.equal(authHeaders.length, 1)
+    assert.equal(authHeaders[0], `Basic ${Buffer.from('alice:initial-pass').toString('base64')}`)
+    assert.equal(rRestore.status, 'rejected')
+    assert.match(rRestore.reason?.message ?? '', /disposed/i)
+    assert.equal(rSave.status, 'rejected')
+    assert.match(rSave.reason?.message ?? '', /disposed/i)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
   }
 })
 

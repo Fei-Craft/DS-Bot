@@ -163,6 +163,7 @@ export function createBackupScheduler({
   ownLockToken = () => null,
   ensureWorkspace = null,
   reloadHost = null,
+  withSecretsLock = null,
   liveHost = false,
   fetchImpl = fetch,
   retryDelaysMs = DEFAULT_RETRY_DELAYS_MS,
@@ -313,8 +314,18 @@ export function createBackupScheduler({
 
   let saveQueue = Promise.resolve()
 
+  function assertNotDisposed() {
+    if (disposed) {
+      throw Object.assign(new Error('Backup scheduler has been disposed'), { code: 'bot/disposed' })
+    }
+  }
+
   async function saveConfig(patch = {}) {
-    const run = saveQueue.catch(() => {}).then(() => saveConfigUnlocked(patch))
+    assertNotDisposed()
+    const run = saveQueue.catch(() => {}).then(() => {
+      assertNotDisposed()
+      return saveConfigUnlocked(patch)
+    })
     saveQueue = run.catch(() => {})
     return run
   }
@@ -407,12 +418,25 @@ export function createBackupScheduler({
   }
 
   async function runBackup({ trigger = 'manual', passphrase = '', overrideTarget = null } = {}) {
+    if (disposed) {
+      if (trigger === 'scheduled') {
+        return { ok: false, cancelled: true, reason: 'disposed' }
+      }
+      assertNotDisposed()
+    }
     if (running !== null) {
       if (trigger === 'scheduled') pendingScheduledReschedule = true
       return running
     }
     const job = opQueue.catch(() => {}).then(async () => {
+      if (disposed) {
+        if (trigger === 'scheduled') {
+          return { ok: false, cancelled: true, reason: 'disposed' }
+        }
+        assertNotDisposed()
+      }
       const effectiveConfig = overrideTarget ? normalizeConfig({ ...config, target: overrideTarget }, home) : config
+      const effectiveSecrets = resolvedSecrets()
       const nowDate = new Date(nowFn())
 
       let includeSecretsEffective = false
@@ -458,7 +482,13 @@ export function createBackupScheduler({
       let pruned = []
       let pruneWarning = ''
       try {
-        target = buildBackupTarget(effectiveConfig, resolvedSecrets(), { fetchImpl })
+        if (disposed) {
+          if (trigger === 'scheduled') {
+            return { ok: false, cancelled: true, reason: 'disposed' }
+          }
+          assertNotDisposed()
+        }
+        target = buildBackupTarget(effectiveConfig, effectiveSecrets, { fetchImpl })
         uploaded = typeof target.uploadFile === 'function' && archive.archivePath
           ? await target.uploadFile(archive.filename, archive.archivePath)
           : await target.upload(archive.filename, archive.buffer ?? await readFile(archive.archivePath))
@@ -497,6 +527,7 @@ export function createBackupScheduler({
 
       consecutiveFailures = 0
       const recordRun = saveQueue.catch(() => {}).then(async () => {
+        if (disposed) return
         const nextConfig = normalizeConfig({
           ...config,
           lastBackup: { ...entry, status: archive.verified ? 'verified' : 'unverified' },
@@ -558,6 +589,7 @@ export function createBackupScheduler({
   }
 
   async function restore(opts = {}) {
+    assertNotDisposed()
     if (restoringCount === 0 && timer !== null && (pendingTimerKind === 'retry' || pendingTimerKind === 'defer') && nextRunAt !== null) {
       pendingRetryDelayMs = Math.max(1, nextRunAt - nowFn())
       pendingRetryKind = pendingTimerKind
@@ -566,6 +598,7 @@ export function createBackupScheduler({
     clearTimer()
     let succeeded = false
     const run = opQueue.catch(() => {}).then(async () => {
+      assertNotDisposed()
       const res = await restoreUnlocked(opts)
       succeeded = true
       return res
@@ -692,12 +725,14 @@ export function createBackupScheduler({
         ownLockToken: ownLockToken(),
         ensureWorkspace,
         reloadHost,
+        withSecretsLock,
         beforeSwapHook: () => {
           assertCanRestore()
         },
       })
       // Reload backup-config.json via saveQueue so it cannot race with concurrent saveConfig calls.
       const reloadCfg = saveQueue.catch(() => {}).then(() => {
+        if (disposed) return
         config = loadConfigSync()
         consecutiveFailures = 0
       })
@@ -785,6 +820,7 @@ export function install(rt) {
         await rt.reloadSecretsFromDisk({ passphrase })
       }
     },
+    withSecretsLock: fn => (typeof rt.withSecretsWriteLock === 'function' ? rt.withSecretsWriteLock(fn) : fn()),
     liveHost: true,
     warn: (...args) => rt.warn?.(...args),
   })

@@ -635,29 +635,42 @@ export function install(rt) {
     readSecretsSync({ declare: true })
     await ensureRestoredSecretFiles()
   }
-  const reloadSecretsFromDisk = async ({ passphrase = '' } = {}) => {
+  let inSecretsLock = false
+  const withSecretsWriteLock = (run) => mutate(async () => {
     await writing.catch(() => {})
-    loaded = null
-    readSecretsSync({ declare: true })
-    if (store.mode === 'encrypted' && store.locked && typeof passphrase === 'string' && passphrase.trim() !== '') {
-      try {
-        const clean = cleanPassphrase(passphrase)
-        const payload = decryptSecrets(readEnvelope(), clean)
-        store.mode = 'encrypted'
-        store.locked = false
-        store.reason = null
-        store.source = 'user'
-        store.passphrase = clean
-        blocked = undefined
-        fillSecrets(payload)
-        notify({ declare: true })
-      } catch (error) {
-        rt.warn('ds-bot: restored secrets file could not be unlocked with the provided passphrase: %s', error?.message ?? error)
-      }
+    inSecretsLock = true
+    try {
+      return await run()
+    } finally {
+      inSecretsLock = false
     }
-    await ensureRestoredSecretFiles()
-    loaded = Promise.resolve()
-    return secretStoreStatus()
+  })
+  const reloadSecretsFromDisk = async ({ passphrase = '' } = {}) => {
+    const doReload = async () => {
+      await writing.catch(() => {})
+      loaded = null
+      readSecretsSync({ declare: true })
+      if (store.mode === 'encrypted' && store.locked && typeof passphrase === 'string' && passphrase.trim() !== '') {
+        try {
+          const clean = cleanPassphrase(passphrase)
+          const payload = decryptSecrets(readEnvelope(), clean)
+          store.mode = 'encrypted'
+          store.locked = false
+          store.reason = null
+          store.source = 'user'
+          store.passphrase = clean
+          blocked = undefined
+          fillSecrets(payload)
+          notify({ declare: true })
+        } catch (error) {
+          rt.warn('ds-bot: restored secrets file could not be unlocked with the provided passphrase: %s', error?.message ?? error)
+        }
+      }
+      await ensureRestoredSecretFiles()
+      loaded = Promise.resolve()
+      return secretStoreStatus()
+    }
+    return inSecretsLock ? await doReload() : await mutate(doReload)
   }
 
   // Resolves once secrets.json holds the current map; rejects when the write failed.
@@ -2702,6 +2715,7 @@ export function install(rt) {
     forgetBotSecrets,
     loadSecrets,
     reloadSecretsFromDisk,
+    withSecretsWriteLock,
     secretsChanged,
     onSecretsChanged,
     resolveExternalForBot,

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -463,6 +463,45 @@ test('ds-bot CLI supports --flag=true|false, rejects corrupt backup-config.json,
     assert.equal(botExport.messages[1].attachments?.[0]?.name, 'report.pdf')
   } finally {
     rmSync(dshRoot, { recursive: true, force: true })
+    rmSync(outDir, { recursive: true, force: true })
+  }
+})
+
+test('ds-bot CLI honors DSH_HOME alongside --home and outputs JSON error for restore missing archive path', () => {
+  const { dshRoot, home } = makeCliHome()
+  const customDsh = mkdtempSync(join(tmpdir(), 'ds-bot-cli-dsh-env-'))
+  const outDir = mkdtempSync(join(tmpdir(), 'ds-bot-cli-dsh-out-'))
+  try {
+    // Place a session only under customDsh (not under dirname(home)) and pass --home + DSH_HOME.
+    const sessDir = join(customDsh, 'sessions', '_no-cwd', 'part-cli')
+    mkdirSync(sessDir, { recursive: true })
+    const header = { type: 'session', version: 4, id: 'part-cli', createdAt: 1736931600000 }
+    const events = [
+      { seq: 1, type: 'turn/start', time: 1736931600000, data: { turn: 1 } },
+      { seq: 2, type: 'user/message', time: 1736931601000, data: { source: { kind: 'user' }, content: 'From DSH_HOME' } },
+    ]
+    writeFileSync(join(sessDir, 'session.v4.jsonl'), serializeSessionLogBuffer(header, events, { compressed: false }))
+    // Remove session from default dshRoot to prove customDsh was used.
+    rmSync(join(dshRoot, 'sessions'), { recursive: true, force: true })
+
+    const exportOut = join(outDir, 'from-dsh-home.json')
+    runCli(['export', '--home', home, '--bot', 'bot-cli', '--format', 'json', '--out', exportOut, '--json'], {
+      DSH_HOME: customDsh,
+    })
+    const exported = JSON.parse(readFileSync(exportOut, 'utf8'))
+    assert.deepEqual(exported.messages.map(m => m.text), ['From DSH_HOME'])
+
+    // restore --json with missing archive path must exit 2 and emit valid JSON to stdout.
+    const res = spawnSync(process.execPath, [CLI_PATH, 'restore', '--home', home, '--json'], {
+      encoding: 'utf8',
+    })
+    assert.equal(res.status, 2)
+    const errPayload = JSON.parse(res.stdout)
+    assert.equal(errPayload.ok, false)
+    assert.match(errPayload.error, /specify an archive path/i)
+  } finally {
+    rmSync(dshRoot, { recursive: true, force: true })
+    rmSync(customDsh, { recursive: true, force: true })
     rmSync(outDir, { recursive: true, force: true })
   }
 })
