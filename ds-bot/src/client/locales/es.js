@@ -966,6 +966,7 @@ export const ES = {
   'Copy of its cookies': 'Copia de sus cookies',
   'No browsers found': 'No se encontraron navegadores',
   'The Bot controls this browser': 'El Bot controla este navegador',
+  'The Bot is controlling this browser (read-only)': 'El Bot está controlando este navegador (solo lectura)',
   'waits for the computer': 'esperando el ordenador',
   'You control this browser': 'Tú controlas este navegador',
   'The Bot handed this browser to you: {reason}': 'El Bot te cedió este navegador: {reason}',

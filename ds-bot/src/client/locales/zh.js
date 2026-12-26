@@ -826,6 +826,7 @@ export const ZH = {
   'Copy of its cookies': '复制它的 cookie',
   'No browsers found': '没有找到浏览器',
   'The Bot controls this browser': 'Bot 正在控制此浏览器',
+  'The Bot is controlling this browser (read-only)': 'Bot 正在控制此浏览器（只读观察）',
   'waits for the computer': '等你停手',
   'You control this browser': '你正在控制此浏览器',
   'The Bot handed this browser to you: {reason}': 'Bot 已将此浏览器交给你：{reason}',

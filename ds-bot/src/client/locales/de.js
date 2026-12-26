@@ -966,6 +966,7 @@ export const DE = {
   'Copy of its cookies': 'Cookies kopieren',
   'No browsers found': 'Keine Browser gefunden',
   'The Bot controls this browser': 'Der Bot steuert diesen Browser',
+  'The Bot is controlling this browser (read-only)': 'Der Bot steuert diesen Browser (schreibgeschützt)',
   'waits for the computer': 'wartet, bis du fertig bist',
   'You control this browser': 'Du steuerst diesen Browser',
   'The Bot handed this browser to you: {reason}': 'Der Bot hat dir diesen Browser übergeben: {reason}',

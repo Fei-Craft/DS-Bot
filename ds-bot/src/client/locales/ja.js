@@ -951,6 +951,7 @@ export const JA = {
   "Copy of its cookies": "Cookie をコピー",
   "No browsers found": "ブラウザが見つかりません",
   "The Bot controls this browser": "Bot がこのブラウザを操作中",
+  "The Bot is controlling this browser (read-only)": "Bot がこのブラウザを操作中（読み取り専用）",
   "waits for the computer": "あなたの操作完了待ち",
   "You control this browser": "あなたがこのブラウザを操作中",
   "The Bot handed this browser to you: {reason}": "Bot がこのブラウザをあなたに引き継ぎました: {reason}",

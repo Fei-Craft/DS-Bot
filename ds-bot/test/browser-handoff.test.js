@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { handoffHold } from '../src/host/browser-plugins.js'
 import { mountBrowserPlugin } from '../src/host/browser/mount.js'
+import { createBrowserChannel } from '../src/host/browser.js'
 import { createSession } from '../src/host/browser/session.js'
 import { toolDefs as refsTools } from '../src/host/browser/refs.js'
 import { toolDefs as scriptTools } from '../src/host/browser/script.js'
@@ -434,4 +435,223 @@ test('browser handoff preserves PTC rootCallId only on card-allowed holds and ca
   assert.equal(sent.length, 1)
   assert.equal(sent[0].message.source.callId, 'dsbot-mcp-1:ptc:1')
   assert.equal(sent[0].message.source.rootCallId, 'dsbot-mcp-1')
+})
+
+test('mountBrowserPlugin tracks busy leases and clears them on completion, error, hold, and dispose', async (t) => {
+  const tools = new Map()
+  const leases = []
+  const channelRef = createBrowserChannel()
+  let currentHold = null
+  const holdListeners = new Set()
+  const deferreds = []
+  const api = {}
+  mountBrowserPlugin({
+    effect() {},
+    tools: { register(tool) { tools.set(tool.name, tool) } },
+  }, {
+    api,
+    toolDefs: [{
+      name: 'browser_probe',
+      needsBrowser: true,
+      parameters: {},
+      async execute(args) {
+        if (args.fail) throw new Error('boom')
+        return new Promise((resolve) => { deferreds.push(resolve) })
+      },
+    }],
+    defineTool: value => value,
+    keyOf: async () => 'b2',
+    profileRoot: '/profiles',
+    headless: true,
+    getHold: () => currentHold,
+    setControlling: (botId, active) => {
+      leases.push([botId, active])
+      channelRef.setControlling(botId, active)
+    },
+    subscribeHolds: listener => { holdListeners.add(listener); return () => holdListeners.delete(listener) },
+    openSession: async () => ({ async close() {} }),
+  })
+  t.after(() => channelRef.dispose())
+
+  const first = tools.get('browser_probe').execute({}, { agent: { id: 'b2' } })
+  const second = tools.get('browser_probe').execute({ fail: true }, { agent: { id: 'b2' } })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(leases, [['b2', true]], 'entering or queuing marks controlling once')
+  assert.deepEqual(channelRef.controllingSnapshot(), { b2: true })
+
+  await new Promise(resolve => setTimeout(resolve, 10))
+  while (deferreds.length < 1) await new Promise(resolve => setTimeout(resolve, 5))
+  deferreds.shift()('done')
+  assert.deepEqual(await first, 'done')
+  await assert.rejects(() => second, /boom/)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(leases.at(-1)[1], false, 'all calls settled clears controlling')
+  assert.deepEqual(channelRef.controllingSnapshot(), {})
+
+  // A queued call that is still inFlight when a hold arrives drops controlling immediately.
+  const pending = tools.get('browser_probe').execute({}, { agent: { id: 'b2' } })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(channelRef.controllingSnapshot(), { b2: true })
+  currentHold = { by: 'bot', reason: 'login', note: '' }
+  for (const listener of holdListeners) listener('b2', currentHold)
+  assert.deepEqual(leases.at(-1), ['b2', false])
+  assert.deepEqual(channelRef.controllingSnapshot(), {})
+
+  // Releasing the hold while the tool is still busy restores controlling immediately.
+  currentHold = null
+  for (const listener of holdListeners) listener('b2', null)
+  assert.deepEqual(leases.at(-1), ['b2', true])
+  assert.deepEqual(channelRef.controllingSnapshot(), { b2: true })
+  while (deferreds.length < 1) await new Promise(resolve => setTimeout(resolve, 5))
+  deferreds.shift()('done')
+  await pending
+  assert.equal(leases.at(-1)[1], false)
+  // A hold release when nothing is running stays idle.
+  for (const listener of holdListeners) listener('b2', null)
+  assert.deepEqual(channelRef.controllingSnapshot(), {})
+
+  // dispose while a tool is still running clears its lease in the finally path and on closeAll.
+  const running = tools.get('browser_probe').execute({}, { agent: { id: 'b2' } })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(channelRef.controllingSnapshot(), { b2: true })
+  await api.dispose()
+  assert.deepEqual(channelRef.controllingSnapshot(), {})
+  while (deferreds.length < 1) await new Promise(resolve => setTimeout(resolve, 5))
+  deferreds.shift()('done')
+  await running.catch(() => {})
+  assert.equal(leases.filter(([, active]) => active).length >= 3, true)
+})
+
+test('controlling lease spans model thinking between browser tools of a turn and ends on turn/end or takeover', async (t) => {
+  const tools = new Map()
+  const channelRef = createBrowserChannel()
+  const holdListeners = new Set()
+  const sessionListeners = new Set()
+  const agentDisposedListeners = new Set()
+  let currentHold = null
+  let releaseDeferred = null
+  let deferredMode = false
+  const ctx = {
+    get: name => name === 'agents'
+      ? { turnBoundaryOf: session => ({ openTurnStartSeq: session.openTurn ? 10 : null }) }
+      : undefined,
+    on(name, listener) {
+      if (name === 'session/event') sessionListeners.add(listener)
+      if (name === 'agent/disposed') agentDisposedListeners.add(listener)
+      return () => {}
+    },
+    effect(fn) { fn() },
+    tools: { register(tool) { tools.set(tool.name, tool) } },
+  }
+  mountBrowserPlugin(ctx, {
+    toolDefs: [{
+      name: 'browser_probe',
+      needsBrowser: true,
+      parameters: {},
+      async execute() {
+        if (deferredMode) return new Promise(resolve => { releaseDeferred = resolve })
+        return 'ok'
+      },
+    }],
+    defineTool: value => value,
+    keyOf: async exec => exec.agent?.session?.botId ?? 'b2',
+    profileRoot: '/profiles',
+    headless: true,
+    getHold: () => currentHold,
+    setControlling: (botId, active) => channelRef.setControlling(botId, active),
+    subscribeHolds: listener => { holdListeners.add(listener); return () => holdListeners.delete(listener) },
+    openSession: async () => ({ async close() {} }),
+  })
+  t.after(() => channelRef.dispose())
+
+  const sessionA = { header: { id: 'sess-a' }, openTurn: true }
+  const sessionB = { header: { id: 'sess-b' }, openTurn: true }
+  const fireTurnEnd = session => { for (const fn of sessionListeners) fn(session, { type: 'turn/end' }) }
+
+  await tools.get('browser_probe').execute({}, { agent: { session: sessionA } })
+  assert.deepEqual(channelRef.controllingSnapshot(), { b2: true }, 'first tool ending keeps turn lease across model thinking')
+
+  // Standalone call with no open turn does not create a lease.
+  const idleSession = { header: { id: 'sess-idle' }, openTurn: false }
+  await tools.get('browser_probe').execute({}, { agent: { session: idleSession } })
+  assert.deepEqual(channelRef.controllingSnapshot(), { b2: true })
+
+  await tools.get('browser_probe').execute({}, { agent: { session: sessionB } })
+  fireTurnEnd(sessionA)
+  assert.deepEqual(channelRef.controllingSnapshot(), { b2: true }, 'second session lease on same Bot still holds lock')
+  fireTurnEnd(sessionB)
+  assert.deepEqual(channelRef.controllingSnapshot(), {}, 'turn/end of last leasing session releases lock')
+
+  // A subsequent open turn re-acquires the lease, and user takeover clears it so
+  // finishing the interrupted tool after Give back does not leave a stale lock.
+  sessionA.openTurn = true
+  deferredMode = true
+  const running = tools.get('browser_probe').execute({}, { agent: { session: sessionA } })
+  while (!releaseDeferred) await new Promise(resolve => setTimeout(resolve, 5))
+  assert.deepEqual(channelRef.controllingSnapshot(), { b2: true })
+  currentHold = { by: 'user', reason: 'takeover', note: '' }
+  for (const listener of holdListeners) listener('b2', currentHold)
+  assert.deepEqual(channelRef.controllingSnapshot(), {})
+  currentHold = null
+  for (const listener of holdListeners) listener('b2', null)
+  releaseDeferred('done')
+  await running
+  assert.deepEqual(channelRef.controllingSnapshot(), {}, 'takeover dropped the turn lease while tool drained')
+
+  // agent/disposed without turn/end also releases the session lease.
+  deferredMode = false
+  await tools.get('browser_probe').execute({}, { agent: { session: sessionB } })
+  assert.deepEqual(channelRef.controllingSnapshot(), { b2: true })
+  for (const fn of agentDisposedListeners) fn({ agent: { id: 'sess-b' } })
+  assert.deepEqual(channelRef.controllingSnapshot(), {}, 'agent/disposed releases session lease')
+})
+
+test('browser-wait exposes controlling and takeover, stop, and give-back reset it to the contract states', async (t) => {
+  const { rt, call, stop } = start()
+  t.after(stop)
+  await rt.load()
+  assert.equal(rt.browserChannel.setControlling('b2', true), true)
+  // First poll from a clientId syncs and returns at once; the next one long-polls.
+  assert.deepEqual((await call('browser-wait', { clientId: 'mutex-window', open: {} })).value.controlling, { b2: true })
+  const poll = call('browser-wait', { clientId: 'mutex-window', open: {} })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  rt.browserChannel.setControlling('b2', true) // already true: must not prematurely resolve
+  rt.browserChannel.setControlling('m1', true)
+  const first = (await poll).value
+  assert.deepEqual(first.controlling, { b2: true, m1: true })
+  assert.deepEqual(first.holds, {})
+
+  // An open long poll wakes immediately when controlling changes.
+  const waking = call('browser-wait', { clientId: 'mutex-window', open: {} })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  rt.browserChannel.setControlling('m1', false)
+  assert.deepEqual((await waking).value.controlling, { b2: true })
+
+  // Takeover clears controlling and sets a user hold; give-back returns to idle (no lock).
+  assert.equal((await call('browser-takeover', { botId: 'b2' })).value, true)
+  rt.browserChannel.setControlling('b2', true) // ignored while held
+  const afterTakeover = (await call('browser-wait', { clientId: 'mutex-window', open: {} })).value
+  assert.deepEqual(afterTakeover.controlling, {})
+  assert.equal(afterTakeover.holds.b2.by, 'user')
+  // If mount reports remaining busy work when hold clears, give-back keeps it controlling.
+  const offBusyHold = rt.browserChannel.subscribeHolds((id, hold) => {
+    if (id === 'b2' && hold === null) rt.browserChannel.setControlling('b2', true)
+  })
+  assert.equal((await call('browser-give-back', { botId: 'b2' })).value, true)
+  assert.deepEqual((await call('browser-wait', { clientId: 'mutex-window', open: {} })).value.controlling, { b2: true })
+  offBusyHold()
+  rt.browserChannel.setControlling('b2', false)
+
+  // With no remaining work, give-back returns to idle.
+  assert.equal((await call('browser-takeover', { botId: 'b2' })).value, true)
+  assert.equal((await call('browser-give-back', { botId: 'b2' })).value, true)
+  const afterGiveBack = (await call('browser-wait', { clientId: 'mutex-window', open: {} })).value
+  assert.deepEqual(afterGiveBack.controlling, {})
+  assert.deepEqual(afterGiveBack.holds, {})
+
+  // Stop clears controlling too.
+  rt.browserChannel.setControlling('b2', true)
+  rt.stopMemberWork = async () => {}
+  assert.equal((await call('browser-stop', { botId: 'b2' })).value, true)
+  assert.deepEqual((await call('browser-wait', { clientId: 'mutex-window', open: {} })).value.controlling, {})
 })

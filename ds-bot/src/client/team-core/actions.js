@@ -1000,6 +1000,7 @@ export function createBrowserController({
   const { roster, ui, surface } = store
   const hasBrowser = Boolean(bridge)
   const browserHolds = createSource({})
+  const browserControlling = createSource({})
   const browserPages = createSource({})
   const browserTabs = createSource({})
   let currentBrowsers = null
@@ -1035,7 +1036,10 @@ export function createBrowserController({
     const offTabs = next.tabs.subscribe(() => { if (currentBrowsers === next) browserTabs.set(next.tabs.getSnapshot()) })
     const offPages = next.pages.subscribe(() => { if (currentBrowsers === next) browserPages.set(next.pages.getSnapshot()) })
     const offHolds = next.holds.subscribe(() => { if (currentBrowsers === next) browserHolds.set(next.holds.getSnapshot()) })
-    detachMirrors = () => { offTabs(); offPages(); offHolds() }
+    const ctrl = next.controlling
+    browserControlling.set(ctrl?.getSnapshot?.() ?? {})
+    const offControlling = ctrl?.subscribe?.(() => { if (currentBrowsers === next) browserControlling.set(ctrl.getSnapshot()) })
+    detachMirrors = () => { offTabs(); offPages(); offHolds(); offControlling?.() }
     return next
   }
   if (hasBrowser) ensureBrowsers()
@@ -1045,6 +1049,12 @@ export function createBrowserController({
     return bot ? { ownerId: bot.id, detailsId: id, isClassic: false } : null
   }
   const ownerOf = resolveOwner ?? defaultResolveOwner
+  // Bot-controlled lock blocks user tab/address/navigation mutations; host automation
+  // drives instances directly and is never routed through these UI actions.
+  const botIdLocked = (botId) => {
+    const inst = currentBrowsers
+    return Boolean(botId && inst && inst.controlling?.getSnapshot?.()[botId] && !inst.holds?.getSnapshot?.()[botId]?.by)
+  }
 
   const actions = {}
   if (hasBrowser) {
@@ -1179,22 +1189,31 @@ export function createBrowserController({
         }
         actions.openBrowser(target.toggleId ?? target.ownerId)
       },
-      browserNewTab: (id) => openBrowserWhenReady(id, (browsers) => {
+      browserNewTab: (id) => {
         const target = ownerOf(id)
-        if (!target) return null
-        browsers.ensureTabs(target.ownerId)
-        return browsers.openTab(target.ownerId)
-      }),
+        if (target && botIdLocked(target.ownerId)) return null
+        return openBrowserWhenReady(id, (browsers) => {
+          const owner = ownerOf(id)
+          if (!owner) return null
+          browsers.ensureTabs(owner.ownerId)
+          return browsers.openTab(owner.ownerId)
+        })
+      },
       browserPick: (id, tabId) => {
+        const target = ownerOf(id)
+        // Observing the already-active tab changes no Bot browser state: allow while locked.
+        const alreadyActive = Boolean(target && (currentBrowsers ?? ensureBrowsers())?.tabs.getSnapshot()[target.ownerId]?.active === tabId)
+        if (target && botIdLocked(target.ownerId) && !alreadyActive) return undefined
         openBrowserWhenReady(id, (browsers) => {
-          const target = ownerOf(id)
-          if (!target) return
-          browsers.activate(target.ownerId, tabId)
+          const owner = ownerOf(id)
+          if (!owner) return
+          browsers.activate(owner.ownerId, tabId)
         })
       },
       browserEnsure: botId => ensureBrowsers()?.ensureTabs(botId),
       browserCloseTab: onTabsEmptied
         ? async (botId, tabId) => {
+            if (botIdLocked(botId)) return
             const inst = ensureBrowsers()
             if (!inst) return
             await inst.closeTab(botId, tabId)
@@ -1202,14 +1221,22 @@ export function createBrowserController({
             if (remaining && remaining.ids.length > 0) return
             onTabsEmptied(botId)
           }
-        : (botId, tabId) => ensureBrowsers()?.closeTab(botId, tabId),
-      browserActivate: (botId, tabId) => ensureBrowsers()?.activate(botId, tabId),
+        : (botId, tabId) => { if (!botIdLocked(botId)) return ensureBrowsers()?.closeTab(botId, tabId) },
+      browserActivate: (botId, tabId) => { if (!botIdLocked(botId)) return ensureBrowsers()?.activate(botId, tabId) },
       browserShow: (tabId, box) => ensureBrowsers()?.show(tabId, box),
-      browserNavigate: (tabId, input) => ensureBrowsers()?.navigate(tabId, input),
-      // `open_browser` (host) and a clicked local-preview link both land here: a fresh
-      // tab for that Bot, in its own strip, and the right panel switches to the browser.
-      browserOpenUrl: (botId, url) => openBrowserUrlResult(botId, url).then(result => result.ok),
-      browserCommand: (tabId, name) => ensureBrowsers()?.command(tabId, name),
+      browserNavigate: (tabId, input) => {
+        const inst = ensureBrowsers()
+        if (botIdLocked(inst?.botIdOfTab?.(tabId))) return Promise.resolve(false)
+        return inst?.navigate(tabId, input)
+      },
+      // User-clicked chat preview links call browserOpenUrl (locked while Bot controls);
+      // host `open_browser` reaches openBrowserUrlResult via serveBrowserReads without the user gate.
+      browserOpenUrl: (botId, url) => openBrowserUrlResult(botId, url, true).then(result => result.ok),
+      browserCommand: (tabId, name) => {
+        const inst = ensureBrowsers()
+        if (botIdLocked(inst?.botIdOfTab?.(tabId))) return
+        return inst?.command(tabId, name)
+      },
       browserFocus: tabId => ensureBrowsers()?.focus(tabId),
       browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
       browserPreview: (tabId, options) => ensureBrowsers()?.setPreview(tabId, options),
@@ -1217,17 +1244,28 @@ export function createBrowserController({
       browserTakeover: bridge.views ? async (botId) => {
         const result = await call('browser-takeover', { botId })
         await bridge.views.hold(botId, true)
+        ensureBrowsers()?.unlockBot?.(botId)
         return result
       } : undefined,
       browserStop: bridge.views ? async (botId) => {
         const result = await call('browser-stop', { botId })
         await bridge.views.hold(botId, true)
+        ensureBrowsers()?.unlockBot?.(botId)
         return result
       } : undefined,
       // `answer` is a handoff card's { callId, outcome }; the panel's Give back sends none.
       browserGiveBack: bridge.views ? async (botId, answer = {}) => {
         const result = await call('browser-give-back', { botId, ...answer })
         await bridge.views.hold(botId, false)
+        const browsers = ensureBrowsers()
+        if (browsers) {
+          // Drop the local hold only after the host released its own: syncLocks then
+          // re-locks immediately from last-known controlling while still busy, and a
+          // stale idle false is deduped by sentLocks instead of forced onto the native lock.
+          const { [botId]: _released, ...rest } = browsers.holds.getSnapshot()
+          browsers.setHolds(rest)
+          browsers.reconcileLocks?.(botId)
+        }
         return result
       } : undefined,
       // Cookie imports, only where the bridge offers them (the desktop app): an installed
@@ -1251,13 +1289,16 @@ export function createBrowserController({
     })
   }
 
-  async function openBrowserUrlResult(botId, url) {
+  async function openBrowserUrlResult(botId, url, fromUser = false) {
     const inst = ensureBrowsers()
     if (!inst || typeof botId !== 'string' || botId === '') return { ok: false, error: 'This Bot has no browser panel here.' }
     // Callers may hold a Session id (a chat row) rather than the Bot id.
     const resolveTarget = () => ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id)
     const target = resolveTarget()
     if (!target) return { ok: false, error: 'This Bot has no browser panel here.' }
+    const userLocked = () => fromUser && botIdLocked(target.ownerId)
+    const userLockedResult = () => ({ ok: false, error: 'The Bot is controlling this browser right now.' })
+    if (userLocked()) return userLockedResult()
     const resolved = browserAddress(url)
     if (resolved === null || blockedAddress(resolved)) {
       return { ok: false, error: resolved === null ? 'Only http and https addresses open here.' : 'Cloud metadata addresses do not open here.' }
@@ -1287,6 +1328,7 @@ export function createBrowserController({
       }
     }
     if (!browsers || !targetHolds()) return { ok: false, error: 'This Bot has no browser panel here.' }
+    if (userLocked()) return userLockedResult()
     browsers.ensureTabs(target.ownerId)
     const prevActive = browsers.tabs.getSnapshot()[target.ownerId]?.active ?? null
     const tabId = browsers.openTab(target.ownerId)
@@ -1299,12 +1341,12 @@ export function createBrowserController({
     } catch (error) {
       navError = error instanceof Error ? error.message : String(error)
     }
-    if (!opened) {
+    if (!opened || userLocked()) {
       await browsers.closeTab(target.ownerId, tabId).catch(() => {})
       if (prevActive && browsers.tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
         browsers.activate(target.ownerId, prevActive)
       }
-      return { ok: false, error: navError || 'Could not open that page.' }
+      return userLocked() ? userLockedResult() : { ok: false, error: navError || 'Could not open that page.' }
     }
     if (!targetHolds()) return { ok: false, error: 'This Bot has no browser panel here.' }
     if (!panelIntentHolds()) return { ok: true }
@@ -1352,6 +1394,7 @@ export function createBrowserController({
       offRoster()
       stopReads?.()
       stopReads = null
+      inst.releaseLocks?.()
       if (activeRun === run) {
         activeStop = null
         if (currentBrowsers === inst) {
@@ -1369,6 +1412,7 @@ export function createBrowserController({
     get browsers() { return currentBrowsers },
     hasBrowser,
     browserHolds,
+    browserControlling,
     browserPages,
     browserTabs,
     cancelPendingOpen: clearPendingOpen,

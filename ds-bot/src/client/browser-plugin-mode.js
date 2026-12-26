@@ -26,6 +26,16 @@ export function isExternalBrowserPlugin(plugin) {
   return !plugin.builtin && plugin.controlsPane !== true
 }
 
+/**
+ * Browser authority for the status strip and pane lock:
+ * 'user' (user hold), 'bot' (handoff hold), 'locked' (Bot controlling, no hold), 'idle'.
+ */
+export function browserControlState(hold, controlling) {
+  if (hold?.by === 'bot') return 'bot'
+  if (hold?.by) return 'user'
+  return controlling ? 'locked' : 'idle'
+}
+
 /** Resolve active browser-slot surface mode, takeover visibility, and localized label. */
 export function browserPaneMode(browserSlot, hold = null) {
   const active = browserSlot?.active ?? 'builtin:bot-browser'

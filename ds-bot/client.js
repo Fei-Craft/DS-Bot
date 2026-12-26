@@ -870,6 +870,7 @@ var init_zh = __esm({
       "Copy of its cookies": "复制它的 cookie",
       "No browsers found": "没有找到浏览器",
       "The Bot controls this browser": "Bot 正在控制此浏览器",
+      "The Bot is controlling this browser (read-only)": "Bot 正在控制此浏览器（只读观察）",
       "waits for the computer": "等你停手",
       "You control this browser": "你正在控制此浏览器",
       "The Bot handed this browser to you: {reason}": "Bot 已将此浏览器交给你：{reason}",
@@ -5341,6 +5342,7 @@ var init_ja = __esm({
       "Copy of its cookies": "Cookie をコピー",
       "No browsers found": "ブラウザが見つかりません",
       "The Bot controls this browser": "Bot がこのブラウザを操作中",
+      "The Bot is controlling this browser (read-only)": "Bot がこのブラウザを操作中（読み取り専用）",
       "waits for the computer": "あなたの操作完了待ち",
       "You control this browser": "あなたがこのブラウザを操作中",
       "The Bot handed this browser to you: {reason}": "Bot がこのブラウザをあなたに引き継ぎました: {reason}",
@@ -10092,6 +10094,7 @@ var init_ko = __esm({
       "Copy of its cookies": "브라우저 쿠키 복사",
       "No browsers found": "브라우저를 찾을 수 없음",
       "The Bot controls this browser": "Bot이 이 브라우저를 제어하고 있습니다",
+      "The Bot is controlling this browser (read-only)": "Bot이 이 브라우저를 제어하고 있습니다 (읽기 전용)",
       "waits for the computer": "사용자 조작 대기 중",
       "You control this browser": "사용자가 이 브라우저를 제어하고 있습니다",
       "The Bot handed this browser to you: {reason}": "Bot이 이 브라우저의 제어권을 넘겼습니다: {reason}",
@@ -14878,6 +14881,7 @@ var init_es = __esm({
       "Copy of its cookies": "Copia de sus cookies",
       "No browsers found": "No se encontraron navegadores",
       "The Bot controls this browser": "El Bot controla este navegador",
+      "The Bot is controlling this browser (read-only)": "El Bot está controlando este navegador (solo lectura)",
       "waits for the computer": "esperando el ordenador",
       "You control this browser": "Tú controlas este navegador",
       "The Bot handed this browser to you: {reason}": "El Bot te cedió este navegador: {reason}",
@@ -19654,6 +19658,7 @@ var init_fr = __esm({
       "Copy of its cookies": "Copie de ses cookies",
       "No browsers found": "Aucun navigateur trouvé",
       "The Bot controls this browser": "Le Bot contrôle ce navigateur",
+      "The Bot is controlling this browser (read-only)": "Le Bot contrôle ce navigateur (lecture seule)",
       "waits for the computer": "attend que l’ordinateur soit libre",
       "You control this browser": "Vous contrôlez ce navigateur",
       "The Bot handed this browser to you: {reason}": "Le Bot vous a confié ce navigateur : {reason}",
@@ -24405,6 +24410,7 @@ var init_de = __esm({
       "Copy of its cookies": "Cookies kopieren",
       "No browsers found": "Keine Browser gefunden",
       "The Bot controls this browser": "Der Bot steuert diesen Browser",
+      "The Bot is controlling this browser (read-only)": "Der Bot steuert diesen Browser (schreibgeschützt)",
       "waits for the computer": "wartet, bis du fertig bist",
       "You control this browser": "Du steuerst diesen Browser",
       "The Bot handed this browser to you: {reason}": "Der Bot hat dir diesen Browser übergeben: {reason}",
@@ -40374,6 +40380,16 @@ function browserAddress(input) {
   if (looksLikeHost && URL.canParse(`http://${text}`)) return new URL(`${local ? "http" : "https"}://${text}`).href;
   return `${SEARCH_URL}${encodeURIComponent(text)}`;
 }
+var EMPTY_CONTROLLING = {};
+var normalizeRecord = (value) => value && typeof value === "object" ? value : EMPTY_CONTROLLING;
+var sharedControlling = createSource(EMPTY_CONTROLLING);
+var sharedOwner = null;
+function setControlling(value) {
+  sharedControlling.set(normalizeRecord(value));
+}
+function getControllingSnapshot() {
+  return sharedControlling.getSnapshot();
+}
 function createBotBrowsers({ bridge: bridge3, createSource: createSource2, storage = globalThis.localStorage, document: doc = globalThis.document, guestFactory }) {
   const views = /* @__PURE__ */ new Map();
   const owner = /* @__PURE__ */ new Map();
@@ -40381,6 +40397,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
   const tabs = createSource2({});
   const pages = createSource2({});
   const holds = createSource2({});
+  const controlling = createSource2({});
   const store = sharedMap(STORE_KEY, storage);
   let saved = store.read();
   const seen = /* @__PURE__ */ new Set();
@@ -40391,6 +40408,50 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
   let resizeLater = 0;
   let disposed = false;
   let serial2 = 0;
+  const instanceToken = {};
+  const sentLocks = /* @__PURE__ */ new Map();
+  const lockSeq = /* @__PURE__ */ new Map();
+  const sendLock = (botId, locked, force = false) => {
+    if (!botId || !force && sentLocks.get(botId) === locked) return;
+    const seq = (lockSeq.get(botId) ?? 0) + 1;
+    lockSeq.set(botId, seq);
+    sentLocks.set(botId, locked);
+    const failed = () => {
+      if (lockSeq.get(botId) === seq) sentLocks.delete(botId);
+    };
+    const settled = (result) => {
+      if (result === false) failed();
+    };
+    try {
+      const pending = bridge3.setLocked?.(botId, locked);
+      if (pending && typeof pending.then === "function") pending.then(settled, failed);
+      else settled(pending);
+    } catch {
+      failed();
+    }
+  };
+  const lockFor = (botId) => Boolean(controlling.getSnapshot()[botId] && !holds.getSnapshot()[botId]?.by);
+  const syncLocks = () => {
+    if (disposed) return;
+    const holdMap = holds.getSnapshot();
+    const ctrlMap = controlling.getSnapshot();
+    for (const botId of /* @__PURE__ */ new Set([...Object.keys(ctrlMap), ...Object.keys(holdMap), ...sentLocks.keys()])) {
+      sendLock(botId, Boolean(ctrlMap[botId] && !holdMap[botId]?.by));
+    }
+  };
+  const releaseLocks = () => {
+    for (const botId of /* @__PURE__ */ new Set([...sentLocks.keys(), ...Object.keys(controlling.getSnapshot())])) sendLock(botId, false, true);
+  };
+  const offHoldLocks = holds.subscribe(syncLocks);
+  const offControllingLocks = controlling.subscribe(syncLocks);
+  globalThis.window?.addEventListener?.("pagehide", releaseLocks);
+  const publishControlling = (next) => {
+    if (disposed) return;
+    const map = normalizeRecord(next);
+    controlling.set(map);
+    sharedOwner = instanceToken;
+    if (sharedControlling.getSnapshot() !== map) sharedControlling.set(map);
+  };
   const makeGuest = guestFactory ?? (bridge3.views ? ({ botId, tabId }) => ({ element: createAppViewProxy(bridge3, botId, tabId), appView: true }) : ({ document: document2 }) => ({ element: document2.createElement("webview"), appView: false }));
   const appViewEvents = bridge3.views?.subscribe?.((change) => {
     const { botId, tabId } = change ?? {};
@@ -40859,15 +40920,42 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     });
     save(botId, void 0);
     seen.delete(botId);
+    sendLock(botId, false);
+    if (controlling.getSnapshot()[botId]) {
+      const next = { ...controlling.getSnapshot() };
+      delete next[botId];
+      publishControlling(next);
+    }
     await bridge3.forget?.(`bot:${botId}`)?.catch((error) => console.warn("[ds-bot] browser forget", error));
   }
   return {
     tabs,
     pages,
     holds,
+    controlling,
     setHolds(value) {
-      holds.set(value && typeof value === "object" ? value : {});
+      if (disposed) return;
+      holds.set(normalizeRecord(value));
     },
+    setControlling: publishControlling,
+    setLocked(botId, locked) {
+      if (!disposed) sendLock(botId, Boolean(locked), true);
+    },
+    /** Recompute a Bot's lock from latest controlling and holds (never force-sends false). */
+    reconcileLocks(botId) {
+      if (disposed) return;
+      if (botId) sendLock(botId, lockFor(botId));
+      else syncLocks();
+    },
+    /** Immediate native unlock on Take over / Stop; keep last-known controlling so Give back can re-lock at once. */
+    unlockBot(botId) {
+      if (disposed) return;
+      sendLock(botId, false, true);
+      const current2 = holds.getSnapshot();
+      if (current2[botId]?.by !== "user") holds.set({ ...current2, [botId]: { by: "user" } });
+    },
+    releaseLocks,
+    botIdOfTab: (tabId) => owner.get(tabId),
     /** Restore a Bot's saved strip (or an empty one) so the panel can render it. */
     ensureTabs,
     openTab,
@@ -40975,6 +41063,14 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     },
     dispose() {
       disposed = true;
+      offHoldLocks();
+      offControllingLocks();
+      releaseLocks();
+      globalThis.window?.removeEventListener?.("pagehide", releaseLocks);
+      if (sharedOwner === instanceToken) {
+        sharedOwner = null;
+        if (Object.keys(sharedControlling.getSnapshot()).length > 0) sharedControlling.set(EMPTY_CONTROLLING);
+      }
       clearTimeout(resizeLater);
       for (const entry of views.values()) {
         if (entry.appView) void bridge3.views.place(entry.tabId, rect ?? { left: 0, top: 0, width: 800, height: 600 }, false);
@@ -41028,7 +41124,9 @@ function serveBrowserReads({ browsers, post, clientId = globalThis.crypto.random
       }, POLL_TIMEOUT_MS);
       try {
         const response = await post("browser-wait", { clientId, open }, current2.signal);
+        if (stopped || current2.signal.aborted) return;
         browsers.setHolds?.(response?.holds);
+        browsers.setControlling?.(response?.controlling);
         failures = 0;
         const requests = Array.isArray(response) ? response : response?.requests;
         for (const request2 of Array.isArray(requests) ? requests : []) void answer(request2);
@@ -41063,6 +41161,7 @@ function serveBrowserReads({ browsers, post, clientId = globalThis.crypto.random
     offTabs();
     poll?.abort();
     stopBackoff?.();
+    browsers.releaseLocks?.();
   };
 }
 
@@ -42150,6 +42249,7 @@ function createBrowserController({
   const { roster, ui, surface } = store;
   const hasBrowser = Boolean(bridge3);
   const browserHolds = createSource({});
+  const browserControlling = createSource({});
   const browserPages = createSource({});
   const browserTabs = createSource({});
   let currentBrowsers = null;
@@ -42189,10 +42289,16 @@ function createBrowserController({
     const offHolds = next.holds.subscribe(() => {
       if (currentBrowsers === next) browserHolds.set(next.holds.getSnapshot());
     });
+    const ctrl = next.controlling;
+    browserControlling.set(ctrl?.getSnapshot?.() ?? {});
+    const offControlling = ctrl?.subscribe?.(() => {
+      if (currentBrowsers === next) browserControlling.set(ctrl.getSnapshot());
+    });
     detachMirrors = () => {
       offTabs();
       offPages();
       offHolds();
+      offControlling?.();
     };
     return next;
   };
@@ -42202,6 +42308,10 @@ function createBrowserController({
     return bot ? { ownerId: bot.id, detailsId: id, isClassic: false } : null;
   };
   const ownerOf = resolveOwner ?? defaultResolveOwner;
+  const botIdLocked = (botId) => {
+    const inst = currentBrowsers;
+    return Boolean(botId && inst && inst.controlling?.getSnapshot?.()[botId] && !inst.holds?.getSnapshot?.()[botId]?.by);
+  };
   const actions = {};
   if (hasBrowser) {
     const openBrowserWhenReady = (id, prepareTabs) => {
@@ -42319,35 +42429,55 @@ function createBrowserController({
         }
         actions.openBrowser(target.toggleId ?? target.ownerId);
       },
-      browserNewTab: (id) => openBrowserWhenReady(id, (browsers) => {
+      browserNewTab: (id) => {
         const target = ownerOf(id);
-        if (!target) return null;
-        browsers.ensureTabs(target.ownerId);
-        return browsers.openTab(target.ownerId);
-      }),
+        if (target && botIdLocked(target.ownerId)) return null;
+        return openBrowserWhenReady(id, (browsers) => {
+          const owner = ownerOf(id);
+          if (!owner) return null;
+          browsers.ensureTabs(owner.ownerId);
+          return browsers.openTab(owner.ownerId);
+        });
+      },
       browserPick: (id, tabId) => {
+        const target = ownerOf(id);
+        const alreadyActive = Boolean(target && (currentBrowsers ?? ensureBrowsers())?.tabs.getSnapshot()[target.ownerId]?.active === tabId);
+        if (target && botIdLocked(target.ownerId) && !alreadyActive) return void 0;
         openBrowserWhenReady(id, (browsers) => {
-          const target = ownerOf(id);
-          if (!target) return;
-          browsers.activate(target.ownerId, tabId);
+          const owner = ownerOf(id);
+          if (!owner) return;
+          browsers.activate(owner.ownerId, tabId);
         });
       },
       browserEnsure: (botId) => ensureBrowsers()?.ensureTabs(botId),
       browserCloseTab: onTabsEmptied ? async (botId, tabId) => {
+        if (botIdLocked(botId)) return;
         const inst = ensureBrowsers();
         if (!inst) return;
         await inst.closeTab(botId, tabId);
         const remaining = inst.tabs.getSnapshot()[botId];
         if (remaining && remaining.ids.length > 0) return;
         onTabsEmptied(botId);
-      } : (botId, tabId) => ensureBrowsers()?.closeTab(botId, tabId),
-      browserActivate: (botId, tabId) => ensureBrowsers()?.activate(botId, tabId),
+      } : (botId, tabId) => {
+        if (!botIdLocked(botId)) return ensureBrowsers()?.closeTab(botId, tabId);
+      },
+      browserActivate: (botId, tabId) => {
+        if (!botIdLocked(botId)) return ensureBrowsers()?.activate(botId, tabId);
+      },
       browserShow: (tabId, box) => ensureBrowsers()?.show(tabId, box),
-      browserNavigate: (tabId, input) => ensureBrowsers()?.navigate(tabId, input),
-      // `open_browser` (host) and a clicked local-preview link both land here: a fresh
-      // tab for that Bot, in its own strip, and the right panel switches to the browser.
-      browserOpenUrl: (botId, url) => openBrowserUrlResult(botId, url).then((result) => result.ok),
-      browserCommand: (tabId, name) => ensureBrowsers()?.command(tabId, name),
+      browserNavigate: (tabId, input) => {
+        const inst = ensureBrowsers();
+        if (botIdLocked(inst?.botIdOfTab?.(tabId))) return Promise.resolve(false);
+        return inst?.navigate(tabId, input);
+      },
+      // User-clicked chat preview links call browserOpenUrl (locked while Bot controls);
+      // host `open_browser` reaches openBrowserUrlResult via serveBrowserReads without the user gate.
+      browserOpenUrl: (botId, url) => openBrowserUrlResult(botId, url, true).then((result) => result.ok),
+      browserCommand: (tabId, name) => {
+        const inst = ensureBrowsers();
+        if (botIdLocked(inst?.botIdOfTab?.(tabId))) return;
+        return inst?.command(tabId, name);
+      },
       browserFocus: (tabId) => ensureBrowsers()?.focus(tabId),
       browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
       browserPreview: (tabId, options) => ensureBrowsers()?.setPreview(tabId, options),
@@ -42355,17 +42485,25 @@ function createBrowserController({
       browserTakeover: bridge3.views ? async (botId) => {
         const result = await call2("browser-takeover", { botId });
         await bridge3.views.hold(botId, true);
+        ensureBrowsers()?.unlockBot?.(botId);
         return result;
       } : void 0,
       browserStop: bridge3.views ? async (botId) => {
         const result = await call2("browser-stop", { botId });
         await bridge3.views.hold(botId, true);
+        ensureBrowsers()?.unlockBot?.(botId);
         return result;
       } : void 0,
       // `answer` is a handoff card's { callId, outcome }; the panel's Give back sends none.
       browserGiveBack: bridge3.views ? async (botId, answer = {}) => {
         const result = await call2("browser-give-back", { botId, ...answer });
         await bridge3.views.hold(botId, false);
+        const browsers = ensureBrowsers();
+        if (browsers) {
+          const { [botId]: _released, ...rest } = browsers.holds.getSnapshot();
+          browsers.setHolds(rest);
+          browsers.reconcileLocks?.(botId);
+        }
         return result;
       } : void 0,
       // Cookie imports, only where the bridge offers them (the desktop app): an installed
@@ -42388,12 +42526,15 @@ function createBrowserController({
       } : null
     });
   }
-  async function openBrowserUrlResult(botId, url) {
+  async function openBrowserUrlResult(botId, url, fromUser = false) {
     const inst = ensureBrowsers();
     if (!inst || typeof botId !== "string" || botId === "") return { ok: false, error: "This Bot has no browser panel here." };
     const resolveTarget = () => ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id);
     const target = resolveTarget();
     if (!target) return { ok: false, error: "This Bot has no browser panel here." };
+    const userLocked = () => fromUser && botIdLocked(target.ownerId);
+    const userLockedResult = () => ({ ok: false, error: "The Bot is controlling this browser right now." });
+    if (userLocked()) return userLockedResult();
     const resolved = browserAddress(url);
     if (resolved === null || blockedAddress(resolved)) {
       return { ok: false, error: resolved === null ? "Only http and https addresses open here." : "Cloud metadata addresses do not open here." };
@@ -42416,6 +42557,7 @@ function createBrowserController({
       }
     }
     if (!browsers || !targetHolds()) return { ok: false, error: "This Bot has no browser panel here." };
+    if (userLocked()) return userLockedResult();
     browsers.ensureTabs(target.ownerId);
     const prevActive = browsers.tabs.getSnapshot()[target.ownerId]?.active ?? null;
     const tabId = browsers.openTab(target.ownerId);
@@ -42428,13 +42570,13 @@ function createBrowserController({
     } catch (error) {
       navError = error instanceof Error ? error.message : String(error);
     }
-    if (!opened) {
+    if (!opened || userLocked()) {
       await browsers.closeTab(target.ownerId, tabId).catch(() => {
       });
       if (prevActive && browsers.tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
         browsers.activate(target.ownerId, prevActive);
       }
-      return { ok: false, error: navError || "Could not open that page." };
+      return userLocked() ? userLockedResult() : { ok: false, error: navError || "Could not open that page." };
     }
     if (!targetHolds()) return { ok: false, error: "This Bot has no browser panel here." };
     if (!panelIntentHolds()) return { ok: true };
@@ -42486,6 +42628,7 @@ function createBrowserController({
       offRoster();
       stopReads?.();
       stopReads = null;
+      inst.releaseLocks?.();
       if (activeRun === run2) {
         activeStop = null;
         if (currentBrowsers === inst) {
@@ -42504,6 +42647,7 @@ function createBrowserController({
     },
     hasBrowser,
     browserHolds,
+    browserControlling,
     browserPages,
     browserTabs,
     cancelPendingOpen: clearPendingOpen,
@@ -93043,6 +93187,11 @@ function isExternalBrowserPlugin(plugin) {
   if (plugin.windowMode === "pane" || plugin.windowMode === "readonly") return false;
   return !plugin.builtin && plugin.controlsPane !== true;
 }
+function browserControlState(hold, controlling) {
+  if (hold?.by === "bot") return "bot";
+  if (hold?.by) return "user";
+  return controlling ? "locked" : "idle";
+}
 function browserPaneMode(browserSlot, hold = null) {
   const active = browserSlot?.active ?? "builtin:bot-browser";
   const controlsPane = typeof browserSlot?.controlsPane === "boolean" ? browserSlot.controlsPane : browserSlot?.windowMode === "pane" || browserSlot?.windowMode == null && /^builtin:(bot-browser|refs|script|task|injected)$/.test(active);
@@ -127568,7 +127717,7 @@ function RunStats({ bot, part, running, actions }) {
     ))
   );
 }
-function BrowserCards({ bot, sessionId, roster, actions, useBrowserTabs, useBrowserPages }) {
+function BrowserCards({ bot, sessionId, roster, actions, useBrowserTabs, useBrowserPages, browserLocked = false }) {
   const state = useBrowserTabs((map) => map[bot.id] ?? EMPTY_TABS);
   const pages = useBrowserPages((map) => map);
   (0, import_react145.useEffect)(() => {
@@ -127594,12 +127743,15 @@ function BrowserCards({ bot, sessionId, roster, actions, useBrowserTabs, useBrow
     state.ids.map((tabId, index) => {
       const page = pages[tabId] ?? {};
       const label = page.title || shortUrl(page.url) || t("New tab");
+      const cardLocked = browserLocked && tabId !== state.active;
       return (0, import_react145.createElement)(
         "div",
         { key: tabId, className: "bt-bcard", "data-active": state.active === tabId || void 0, style: { animationDelay: `${index * 30}ms` } },
         (0, import_react145.createElement)(
           "button",
-          { type: "button", className: "bt-bcard-shot", "aria-label": t("Open {title}", { title: label }), title: page.url, onClick: () => actions.browserPick(sessionId, tabId) },
+          { type: "button", className: "bt-bcard-shot", "aria-label": t("Open {title}", { title: label }), title: page.url, disabled: cardLocked, onClick: () => {
+            if (!cardLocked) actions.browserPick(sessionId, tabId);
+          } },
           page.excerpt ? (0, import_react145.createElement)(
             "span",
             { className: "bt-bcard-preview" },
@@ -127612,8 +127764,9 @@ function BrowserCards({ bot, sessionId, roster, actions, useBrowserTabs, useBrow
           className: "bt-bcard-x",
           "aria-label": t("Close tab"),
           title: t("Close tab"),
+          disabled: browserLocked,
           onClick: () => {
-            void actions.browserCloseTab(bot.id, tabId);
+            if (!browserLocked) void actions.browserCloseTab(bot.id, tabId);
           }
         }, "×"),
         (0, import_react145.createElement)(
@@ -127625,7 +127778,9 @@ function BrowserCards({ bot, sessionId, roster, actions, useBrowserTabs, useBrow
         )
       );
     }),
-    (0, import_react145.createElement)("button", { type: "button", className: "bt-bcard-new", style: { animationDelay: `${state.ids.length * 30}ms` }, onClick: () => actions.browserNewTab(sessionId) }, (0, import_react145.createElement)(PlusIcon), t("New tab"))
+    (0, import_react145.createElement)("button", { type: "button", className: "bt-bcard-new", style: { animationDelay: `${state.ids.length * 30}ms` }, disabled: browserLocked, onClick: () => {
+      if (!browserLocked) actions.browserNewTab(sessionId);
+    } }, (0, import_react145.createElement)(PlusIcon), t("New tab"))
   );
 }
 function useSaved(value, save) {
@@ -127799,7 +127954,7 @@ function GroupOverview({ room: room2, roster, actions, usage, useWork, useComput
     ) : null
   ];
 }
-function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenuItems = [], onSelectSideApp = null, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer }) {
+function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenuItems = [], onSelectSideApp = null, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer, browserLocked = false }) {
   (0, import_react145.useSyncExternalStore)(subscribeSideApps, sideAppsVersion, sideAppsVersion);
   const owner = roster.byId[sessionId];
   const part = owner ? currentPart(owner) : sessionId;
@@ -128000,7 +128155,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
         ) : null,
         (0, import_react145.createElement)(ScheduleSummary, { key: "routines", bot, actions })
       ] : null,
-      bot && activeTab === "browser" ? (0, import_react145.createElement)(BrowserCards, { bot, sessionId, roster, actions, useBrowserTabs, useBrowserPages }) : null
+      bot && activeTab === "browser" ? (0, import_react145.createElement)(BrowserCards, { bot, sessionId, roster, actions, useBrowserTabs, useBrowserPages, browserLocked }) : null
     )
   ];
 }
@@ -129877,6 +130032,11 @@ attachSideAppView("reader", {
   label: ({ tab }) => t("Reader: {path}", { path: tab.displayPath }),
   render: ({ tab, mode, onMode, visible, actions, openFile }) => (0, import_react150.createElement)(ReaderView, { key: `reader:${tab.key}`, tab, mode, onMode, visible, actions, openFile })
 });
+var identity = (value) => value;
+function useBrowserControlling(selector = identity) {
+  const read = () => selector(sharedControlling.getSnapshot());
+  return (0, import_react150.useSyncExternalStore)(sharedControlling.subscribe, read, read);
+}
 var PANEL_LINGER_MS = 300;
 var WIDTH_KEY = STORAGE.browserWidth;
 var DETAILS_WIDTH = 320;
@@ -129937,7 +130097,7 @@ var measureTabSpot = (box, node, isStickyBot) => {
   const left = isStickyBot ? 0 : node.offsetLeft;
   return { left, right: box.offsetWidth - left - node.offsetWidth, boxWidth: box.offsetWidth };
 };
-function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active, sides, side: side2, workspace, files = [], fileKey = null, customApp = void 0, pinnedApps = [], onCloseSideApp = null, hasSubjectDetails = true, canBrowse, reading, onView, actions, useBrowserPages }) {
+function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active, sides, side: side2, workspace, files = [], fileKey = null, customApp = void 0, pinnedApps = [], onCloseSideApp = null, hasSubjectDetails = true, canBrowse, reading, onView, actions, useBrowserPages, browserLocked = false }) {
   const browserId = browserOwner ?? bot?.id ?? subject;
   (0, import_react150.useSyncExternalStore)(subscribeSideApps, sideAppsVersion, sideAppsVersion);
   const pages = useBrowserPages((map) => map);
@@ -130074,7 +130234,7 @@ function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active
     };
   }, []);
   const baseItems = stripMenuKeys({
-    canBrowse,
+    canBrowse: canBrowse && !browserLocked,
     canSide: Boolean(bot),
     canTerminal: actions.canOpenTerminal?.() === true,
     canFiles: actions.canOpenFiles?.() === true
@@ -130103,6 +130263,7 @@ function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active
       ids.map((tabId) => {
         const page = pages[tabId] ?? EMPTY_PAGE;
         const on2 = view === "browser" && tabId === active;
+        const switchLocked = browserLocked && tabId !== active;
         return (0, import_react150.createElement)(
           "div",
           {
@@ -130120,14 +130281,16 @@ function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active
               "aria-selected": on2,
               className: "bt-ptab bt-ptab-btn",
               title: visibleUrl(page.url) || t("New tab"),
+              disabled: switchLocked,
               onClick: () => {
-                actions.browserActivate(browserId, tabId);
+                if (switchLocked) return;
+                if (!browserLocked) actions.browserActivate(browserId, tabId);
                 onView("browser");
               },
               onAuxClick: (event) => {
                 if (event.button === 1) {
                   event.preventDefault();
-                  void actions.browserCloseTab(browserId, tabId);
+                  if (!browserLocked) void actions.browserCloseTab(browserId, tabId);
                 }
               }
             },
@@ -130139,7 +130302,9 @@ function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids, active
             className: "bt-ptab-x",
             "aria-label": t("Close tab"),
             title: t("Close tab"),
+            disabled: browserLocked,
             onClick: () => {
+              if (browserLocked) return;
               void actions.browserCloseTab(browserId, tabId);
             }
           }, "×")
@@ -130420,11 +130585,15 @@ function shouldCheckBrowserCover(records) {
     return hasOverlayNode(record.addedNodes) || hasOverlayNode(record.removedNodes);
   });
 }
-function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions, useBrowserPages, hold, browserSlot }) {
+function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions, useBrowserPages, hold, browserSlot, controlling, useBrowserControlling: useControllingProp }) {
   const browserId = ownerId ?? bot?.id ?? "";
   const targetSessionId = sessionId ?? bot?.id ?? ownerId ?? "";
   const page = useBrowserPages((pages) => pages[tabId ?? ""]) ?? EMPTY_PAGE;
   const pageUrl = visibleUrl(page.url);
+  const useControlling = useControllingProp ?? useBrowserControlling;
+  const storeControlling = useControlling((map) => bot ? Boolean(map[bot.id]) : false);
+  const isControlling = typeof controlling === "boolean" ? controlling : controlling ? Boolean(controlling[bot?.id]) : Boolean(storeControlling);
+  const botLocked = Boolean(bot && isControlling && !hold?.by);
   const isLocalPreview = isLocalPreviewUrl(pageUrl);
   const consoleErrors = Array.isArray(page.consoleErrors) ? page.consoleErrors : [];
   const frame3 = (0, import_react150.useRef)(null);
@@ -130471,15 +130640,17 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
     pageUrl,
     resetKey: tabId,
     idleFlow: null,
-    onReload: () => actions.browserCommand(tabId, "reload")
+    onReload: () => {
+      if (!botLocked) actions.browserCommand(tabId, "reload");
+    }
   });
   const importStageKey = flow === null ? null : flow === "menu" ? "menu" : flow.stage;
   useMorph(importBoxRef, importStageKey);
-  const canPickElement = typeof actions.browserExecute === "function" && Boolean(pageUrl) && !page.error && !page.loading && flow === null;
-  const canPreviewControl = Boolean(pageUrl) && !page.error && flow === null;
+  const canPickElement = !botLocked && typeof actions.browserExecute === "function" && Boolean(pageUrl) && !page.error && !page.loading && flow === null;
+  const canPreviewControl = !botLocked && Boolean(pageUrl) && !page.error && flow === null;
   const previewOpen = previewOverride !== null ? previewOverride : isLocalPreview;
   const showPreviewBar = canPreviewControl && previewOpen;
-  const showPickedBar = Boolean(picked) && flow === null && !page.error && Boolean(pageUrl);
+  const showPickedBar = !botLocked && Boolean(picked) && flow === null && !page.error && Boolean(pageUrl);
   const showErrorsBar = errorsOpen && consoleErrors.length > 0 && flow === null && !page.error && Boolean(pageUrl);
   const viewportWidth = PREVIEW_VIEWPORTS.find(([id]) => id === viewport2)?.[1] ?? null;
   const cancelPick = () => {
@@ -130497,7 +130668,7 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
     }
   };
   const startPick = () => {
-    if (!canPickElement || !tabId) return;
+    if (!canPickElement || !tabId || botLocked) return;
     if (pickingRef.current) {
       cancelPick();
       return;
@@ -130607,10 +130778,13 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
       window.removeEventListener("resize", schedule);
     };
   }, [tabId, showGuest, leaving, viewport2, showPreviewBar, showPickedBar, showErrorsBar]);
+  const autoFocusedTabs = (0, import_react150.useRef)(/* @__PURE__ */ new Set());
   (0, import_react150.useEffect)(() => {
     setDraft(null);
-    if (landed && !pageUrl) input.current?.focus();
-  }, [tabId, landed]);
+    if (!landed || autoFocusedTabs.current.has(tabId)) return;
+    autoFocusedTabs.current.add(tabId);
+    if (!pageUrl && !botLocked) input.current?.focus();
+  }, [tabId, landed, botLocked]);
   (0, import_react150.useEffect)(() => {
     setLocalPreview({});
     setPicked(null);
@@ -130650,8 +130824,16 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
   (0, import_react150.useEffect)(() => {
     if (consoleErrors.length === 0 && errorsOpen) setErrorsOpen(false);
   }, [consoleErrors.length, errorsOpen]);
+  (0, import_react150.useEffect)(() => {
+    if (!botLocked) return;
+    cancelPick();
+    setDraft(null);
+    input.current?.blur?.();
+    if (flow !== null) cancelImport();
+  }, [botLocked]);
   const go = (event) => {
     event.preventDefault();
+    if (botLocked) return;
     const text = draft ?? "";
     if (text.trim() === "") return;
     cancelPick();
@@ -130714,15 +130896,21 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
   const viewportLabel = (id) => id === "fit" ? t("Fit") : id === "desktop" ? t("Desktop") : id === "tablet" ? t("Tablet") : t("Phone");
   const secure = /^https:/i.test(pageUrl);
   const paneMode = browserPaneMode(browserSlot, hold);
+  const controlState = browserControlState(hold, botLocked);
   const viewLabel = bot ? t("{name}'s browser", { name: bot.name }) : t("Browser");
   return (0, import_react150.createElement)(
     "div",
-    { className: "bt-panel-view bt-panel-browser", "aria-label": viewLabel, "data-preview": isLocalPreview || void 0 },
-    bot && actions.browserTakeover && paneMode.showTakeover ? (0, import_react150.createElement)(
+    { className: "bt-panel-view bt-panel-browser", "aria-label": viewLabel, "data-preview": isLocalPreview || void 0, "data-bot-locked": botLocked || void 0 },
+    bot && actions.browserTakeover && controlState !== "idle" ? (0, import_react150.createElement)(
       "div",
-      { className: "bt-browser-takeover", "data-held": hold?.by === "user" || void 0 },
-      (0, import_react150.createElement)("span", null, hold?.by === "user" ? t("You control this browser") : hold?.by === "bot" ? t("The Bot handed this browser to you: {reason}", { reason: hold.reason }) : t("The Bot controls this browser")),
-      hold?.by ? (0, import_react150.createElement)("button", { type: "button", onClick: () => void actions.browserGiveBack(bot.id) }, t("Give back")) : (0, import_react150.createElement)(
+      {
+        className: "bt-browser-takeover",
+        "data-held": controlState === "user" || void 0,
+        "data-locked": controlState === "locked" ? "" : void 0,
+        role: "status"
+      },
+      (0, import_react150.createElement)("span", null, controlState === "user" ? t("You control this browser") : controlState === "bot" ? t("The Bot handed this browser to you: {reason}", { reason: hold.reason }) : t("The Bot is controlling this browser (read-only)")),
+      controlState === "user" || controlState === "bot" ? (0, import_react150.createElement)("button", { type: "button", onClick: () => void actions.browserGiveBack(bot.id) }, t("Give back")) : (0, import_react150.createElement)(
         "span",
         { className: "bt-browser-takeover-actions" },
         (0, import_react150.createElement)("button", { type: "button", onClick: () => void actions.browserTakeover(bot.id) }, t("Take over")),
@@ -130737,21 +130925,24 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
     (0, import_react150.createElement)(
       "div",
       { className: "bt-browser-bar" },
-      (0, import_react150.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), title: t("Back"), disabled: !page.canGoBack, onClick: () => {
+      (0, import_react150.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), title: t("Back"), disabled: botLocked || !page.canGoBack, onClick: () => {
+        if (botLocked) return;
         cancelPick();
         actions.browserCommand(tabId, "back");
       } }, (0, import_react150.createElement)(BackIcon)),
-      (0, import_react150.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Forward"), title: t("Forward"), disabled: !page.canGoForward, onClick: () => {
+      (0, import_react150.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Forward"), title: t("Forward"), disabled: botLocked || !page.canGoForward, onClick: () => {
+        if (botLocked) return;
         cancelPick();
         actions.browserCommand(tabId, "forward");
       } }, (0, import_react150.createElement)(ForwardIcon)),
       (0, import_react150.createElement)("button", {
         type: "button",
         className: "bt-icon-btn",
-        disabled: !pageUrl,
+        disabled: botLocked || !pageUrl,
         "aria-label": page.loading ? t("Stop") : t("Reload"),
         title: page.loading ? t("Stop") : t("Reload"),
         onClick: () => {
+          if (botLocked) return;
           cancelPick();
           actions.browserCommand(tabId, page.loading ? "stop" : "reload");
         }
@@ -130767,14 +130958,18 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
           autoComplete: "off",
           "aria-label": t("Address"),
           placeholder: t("Search or enter address"),
-          value: editing ? draft : shortAddress(pageUrl),
+          disabled: botLocked,
+          value: editing && !botLocked ? draft : shortAddress(pageUrl),
           onFocus: (event) => {
+            if (botLocked) return;
             setDraft(pageUrl);
             const target = event.target;
             requestAnimationFrame(() => target.select());
           },
           onBlur: () => setDraft(null),
-          onChange: (event) => setDraft(event.target.value),
+          onChange: (event) => {
+            if (!botLocked) setDraft(event.target.value);
+          },
           onKeyDown: (event) => {
             if (event.key === "Escape" && !event.nativeEvent?.isComposing && event.keyCode !== 229) {
               if (event.defaultPrevented || topEscapePriority() > ESCAPE_PRIORITY.INLINE_ACTION) return;
@@ -130831,7 +131026,10 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
         className: "bt-icon-btn",
         "aria-label": t("New browser tab"),
         title: t("New browser tab"),
-        onClick: () => actions.browserNewTab(browserId)
+        disabled: botLocked,
+        onClick: () => {
+          if (!botLocked) actions.browserNewTab(browserId);
+        }
       }, (0, import_react150.createElement)(PlusTabIcon)),
       imports ? (0, import_react150.createElement)("button", {
         type: "button",
@@ -130840,8 +131038,9 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
         title: t("Import cookies"),
         "aria-expanded": flow !== null,
         "data-open": flow !== null || void 0,
-        disabled: busy,
+        disabled: botLocked || busy,
         onClick: () => {
+          if (botLocked) return;
           if (flow !== null) cancelImport();
           else openImport();
         }
@@ -131098,7 +131297,9 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
             onFile: pickFile,
             onSubmitPaste: submitPaste,
             onDone: doneImport,
-            onReload: () => actions.browserCommand(tabId, "reload")
+            onReload: () => {
+              if (!botLocked) actions.browserCommand(tabId, "reload");
+            }
           })
         )
       ) : null,
@@ -131107,8 +131308,8 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
         { className: "bt-browser-empty" },
         (0, import_react150.createElement)("div", { className: "bt-browser-empty-title" }, t("This page didn’t load")),
         (0, import_react150.createElement)("div", { className: "bt-browser-empty-text" }, t(page.error)),
-        pageUrl ? (0, import_react150.createElement)("button", { type: "button", className: "bt-browser-retry", onClick: () => {
-          void actions.browserNavigate(tabId, pageUrl);
+        pageUrl ? (0, import_react150.createElement)("button", { type: "button", className: "bt-browser-retry", disabled: botLocked, onClick: () => {
+          if (!botLocked) void actions.browserNavigate(tabId, pageUrl);
         } }, t("Try again")) : null
       ) : flow === null && !pageUrl ? (0, import_react150.createElement)(
         "div",
@@ -131116,12 +131317,14 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
         bot ? (0, import_react150.createElement)(BotMark, { bot, size: 48, state: "idle", live: true }) : (0, import_react150.createElement)("span", { className: "bt-browser-empty-icon", "aria-hidden": true }, (0, import_react150.createElement)(GlobeIcon2)),
         (0, import_react150.createElement)("div", { className: "bt-browser-empty-title" }, bot ? t("{name}'s browser", { name: bot.name }) : t("Browser")),
         (0, import_react150.createElement)("div", { className: "bt-browser-empty-text" }, bot ? paneMode.isExternal ? t("{plugin} runs in an external window, so {name} does not use pages opened here. Switch to a built-in browser plugin to browse in this sidebar.", { plugin: paneMode.activeLabel, name: bot.name }) : t("Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.", { name: bot.name }) : t("Open a page beside your session. Enter an address above to get started.")),
-        bot && paneMode.isExternal ? actions.openSettings ? (0, import_react150.createElement)("button", { type: "button", className: "bt-browser-retry", onClick: () => actions.openSettings("plugins", "browser") }, t("Switch browser plugin")) : null : bot && imports ? (0, import_react150.createElement)("button", { type: "button", className: "bt-browser-retry", onClick: openImport }, t("Import cookies")) : null
+        bot && paneMode.isExternal ? actions.openSettings ? (0, import_react150.createElement)("button", { type: "button", className: "bt-browser-retry", onClick: () => actions.openSettings("plugins", "browser") }, t("Switch browser plugin")) : null : bot && imports ? (0, import_react150.createElement)("button", { type: "button", className: "bt-browser-retry", disabled: botLocked, onClick: () => {
+          if (!botLocked) openImport();
+        } }, t("Import cookies")) : null
       ) : null
     )
   );
 }
-function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer, workspace, fileTabs = [] }) {
+function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useBrowserControlling: useControllingProp, useComputer, workspace, fileTabs = [] }) {
   (0, import_react150.useSyncExternalStore)(subscribeSideApps, sideAppsVersion, sideAppsVersion);
   const bot = roster.byId[pane.id];
   const roomSubject = roster.roomsById?.[pane.id];
@@ -131156,6 +131359,9 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
   const active = tabState.active;
   const page = useBrowserPages((pages) => (active ? pages[active] : null) ?? EMPTY_PAGE);
   const hold = useBrowserHolds?.((map) => bot ? map[bot.id] ?? null : null) ?? null;
+  const useControlling = useControllingProp ?? useBrowserControlling;
+  const botControlling = useControlling((map) => bot ? Boolean(map[bot.id]) : false);
+  const botLocked = Boolean(bot && botControlling && !hold?.by);
   const root = (0, import_react150.useRef)(null);
   useInert(root, covered);
   const [flight] = (0, import_react150.useState)(() => createFlight({ shape: SPRING_SHAPE }));
@@ -131446,14 +131652,15 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
       reading,
       onView: switchView,
       actions: panelActions,
-      useBrowserPages
+      useBrowserPages,
+      browserLocked: botLocked
     }) : null,
     hasWs ? (0, import_react150.createElement)(
       "div",
       { key: "workspace", className: "bt-panel-view bt-panel-workspace", hidden: view !== "workspace" },
       workspace.render(workspace.active, view === "workspace")
     ) : null,
-    view === "workspace" ? !hasWs ? (0, import_react150.createElement)("div", { key: "workspace-empty", className: "bt-panel-view bt-panel-workspace" }) : null : view === "browser" && browserOwner ? (0, import_react150.createElement)(BrowserView, { key: `browser:${active}`, bot, ownerId: browserOwner, sessionId: pane.id, tabId: active, leaving, landed: landed && !settling, actions, useBrowserPages, hold, browserSlot: roster.plugins?.slots?.browser }) : fileTab && typeof activeFileApp?.render === "function" ? activeFileApp.render({ tab: fileTab, mode: fileTab.mode, onMode: setMode, visible: !leaving, actions: panelActions, openFile, roster, subject: pane.id }) : customSideApp ? (0, import_react150.createElement)("div", { key: `side-app:${customSideApp.id}`, className: "bt-panel-view" }, customSideApp.render({ subject: pane.id, roster, actions: panelActions, visible: !leaving, useSessions, useSessionStatus })) : view === "side" && sideChat ? (0, import_react150.createElement)("div", { key: `side:${sideChat.id}`, className: "bt-panel-view" }, (0, import_react150.createElement)(SideChatView, { subject: pane.id, chat: sideChat, roster, actions: panelActions })) : hasSubjectDetails || workspace === void 0 ? (0, import_react150.createElement)(
+    view === "workspace" ? !hasWs ? (0, import_react150.createElement)("div", { key: "workspace-empty", className: "bt-panel-view bt-panel-workspace" }) : null : view === "browser" && browserOwner ? (0, import_react150.createElement)(BrowserView, { key: `browser:${active}`, bot, ownerId: browserOwner, sessionId: pane.id, tabId: active, leaving, landed: landed && !settling, actions, useBrowserPages, hold, browserSlot: roster.plugins?.slots?.browser, controlling: botControlling }) : fileTab && typeof activeFileApp?.render === "function" ? activeFileApp.render({ tab: fileTab, mode: fileTab.mode, onMode: setMode, visible: !leaving, actions: panelActions, openFile, roster, subject: pane.id }) : customSideApp ? (0, import_react150.createElement)("div", { key: `side-app:${customSideApp.id}`, className: "bt-panel-view" }, customSideApp.render({ subject: pane.id, roster, actions: panelActions, visible: !leaving, useSessions, useSessionStatus })) : view === "side" && sideChat ? (0, import_react150.createElement)("div", { key: `side:${sideChat.id}`, className: "bt-panel-view" }, (0, import_react150.createElement)(SideChatView, { subject: pane.id, chat: sideChat, roster, actions: panelActions })) : hasSubjectDetails || workspace === void 0 ? (0, import_react150.createElement)(
       "div",
       { key: `details:${subjectId}:${pane.renaming ? "rename" : ""}:${pane.tab ?? ""}`, className: "bt-panel-view" },
       (0, import_react150.createElement)(DetailsDrawer, {
@@ -131472,7 +131679,8 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
         useBrowserTabs,
         useBrowserPages,
         useBrowserHolds,
-        useComputer
+        useComputer,
+        browserLocked: botLocked
       })
     ) : null
   );
@@ -131492,6 +131700,7 @@ var BROWSER_CSS = `
 .bt-ptab-btn{max-width:none;min-width:0;flex:1 1 auto;padding:0 4px 0 8px}
 .bt-ptab-fixed .bt-ptab-btn{padding:0 8px}
 .bt-ptab:hover,.bt-ptab-wrap:hover .bt-ptab{color:var(--bt-ink)}
+.bt-ptab:disabled,.bt-ptab:disabled:hover{opacity:.55;cursor:default;color:var(--bt-ink-2)}
 .bt-ptab[aria-selected=true]{color:var(--bt-ink)}
 .bt-ptab:focus-visible,.bt-ptab-x:focus-visible,.bt-ptab-new:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-ptab-bot{padding:0 7px}
@@ -131541,6 +131750,7 @@ var BROWSER_CSS = `
 .bt-browser-scheme svg{width:14px;height:14px}
 .bt-browser-address input{flex:1;min-width:0;border:0;background:none;outline:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;padding:0;text-overflow:ellipsis}
 .bt-browser-address input::placeholder{color:var(--bt-ink-3)}
+.bt-browser-address input:disabled{cursor:default;color:var(--bt-ink-3)}
 .bt-browser-progress{position:absolute;left:0;right:0;bottom:-1px;height:2px;overflow:hidden;pointer-events:none}
 .bt-browser-progress::after{content:"";position:absolute;inset:0;width:40%;background:var(--bt-accent);border-radius:2px;animation:bt-browser-load 1.1s cubic-bezier(.4,0,.2,1) infinite}
 @keyframes bt-browser-load{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
@@ -131993,7 +132203,7 @@ var useDefaultSidebarPref = () => "open";
 var useDefaultFalse = () => false;
 var useDefaultNull = () => null;
 var coversConversation = (ui) => Boolean(ui.newChat) || ui.inbox === true;
-function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity, useWork, useComputer, useRegistry, useBrowserPages, useBrowserTabs, useBrowserHolds, useBotCompletions, useUpdate, useFrame, useSidebarPref, useSettingsShellHeld, dsh, actions, workspace }) {
+function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity, useWork, useComputer, useRegistry, useBrowserPages, useBrowserTabs, useBrowserHolds, useBrowserControlling: useBrowserControlling2, useBotCompletions, useUpdate, useFrame, useSidebarPref, useSettingsShellHeld, dsh, actions, workspace }) {
   const roster = useRoster((value) => value);
   const ui = useUi((value) => value);
   const groupActivity = ui.groupActivity;
@@ -132170,7 +132380,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
       reset: `${roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id}:${pane.view}:${pane.tab ?? ""}:${pane.side ?? ""}:${pane.task?.botId ?? ""}:${pane.task?.taskId ?? ""}:${pane.fileTab ?? ""}:${workspace?.active ?? ""}`,
       onDismiss: () => actions.closePanel?.(),
       actions
-    }, (0, import_react_dom26.createPortal)((0, import_react153.createElement)(BotPanel, { pane, leaving: shown === null, covered: coversConversation(ui), room: layout.room, overlay: layout.panel === "overlay", roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace, fileTabs: ui.fileTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS }), document.body)) : null,
+    }, (0, import_react_dom26.createPortal)((0, import_react153.createElement)(BotPanel, { pane, leaving: shown === null, covered: coversConversation(ui), room: layout.room, overlay: layout.panel === "overlay", roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, useBrowserControlling: useBrowserControlling2, workspace, fileTabs: ui.fileTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS }), document.body)) : null,
     ui.newChat ? (0, import_react153.createElement)(OverlayBoundary, {
       name: "new-chat",
       reset: `${ui.newChat}:${ui.newChatSection ?? ""}`,
@@ -134480,7 +134690,7 @@ function apply(ctx) {
     yieldBrowser,
     onClosePanel: () => actions.closePanel()
   });
-  const { browserPages, browserTabs, browserHolds } = browserCtrl;
+  const { browserPages, browserTabs, browserHolds, browserControlling } = browserCtrl;
   if (browserCtrl.hasBrowser) {
     ctx.effect(() => browserCtrl.start(), "ds-bot: Bot browsers");
   }
@@ -135223,7 +135433,7 @@ ${rules.join("\n")}` : rules.join("\n");
     onStop: (botId, all) => actions.computerStop(botId, all),
     onAllowForeground: (botId) => actions.computerAllowForeground(botId)
   }), "ds-bot: computer bridge");
-  const face2 = () => ({ actions, hooks: { roster, ui, activity, work, memoryNews, registry: registry2, turnClock, live: live2, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, botCompletions, surface, update, frame: frame3, sidebarPref, settingsShellHeld, pendingInteractions: sessionStatus.pendingInteractions, mergedSessionStatus: sessionStatus.source } });
+  const face2 = () => ({ actions, hooks: { roster, ui, activity, work, memoryNews, registry: registry2, turnClock, live: live2, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, browserControlling, botCompletions, surface, update, frame: frame3, sidebarPref, settingsShellHeld, pendingInteractions: sessionStatus.pendingInteractions, mergedSessionStatus: sessionStatus.source } });
   const hostDrawsUserText = typeof ctx.uiConversation.userText?.register === "function";
   ctx.effect(() => installCommandActions(ctx, { roster, actions }), "ds-bot: bot command actions");
   ctx.inject(["shortcuts"], (scope) => {

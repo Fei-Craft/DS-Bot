@@ -15,6 +15,13 @@ const MAX_TABS_PER_BOT = 12
 const MAX_CONSOLE_ERRORS = 20
 const CONSOLE_PUBLISH_DEBOUNCE_MS = 120
 const PERSIST_DEBOUNCE_MS = 400
+// Transparent input shield over a locked Bot tab: native WebContentsView stacking
+// intercepts OS mouse/wheel/context-menu/keyboard (including IME) without touching
+// Playwright/CDP commands on the underlying tab, which hooks could not tell apart.
+const SHIELD_URL = `data:text/html;charset=utf-8,${encodeURIComponent(
+  '<!doctype html><meta charset="utf-8"><style>html,body{background:transparent;margin:0;padding:0;width:100%;height:100%;overflow:hidden;cursor:not-allowed;user-select:none;-webkit-user-select:none}</style>'
+  + '<script>for(const t of ["wheel","contextmenu","mousedown","mouseup","click","auxclick","dblclick","keydown","keyup","keypress"])addEventListener(t,e=>{e.preventDefault();e.stopPropagation()},{capture:true,passive:false})</script>',
+)}`
 const rectOf = (rect, zoom = 1) => ({
   x: Math.max(0, Math.round((rect?.left ?? 0) * zoom)),
   y: Math.max(0, Math.round((rect?.top ?? 0) * zoom)),
@@ -108,6 +115,16 @@ export class BotViews {
   #saved = {}
   #active = new Map()
   #held = new Set()
+  #locked = new Set()
+  #shieldView = null
+  #shieldAttached = false
+  #shieldWindow = null
+  #shieldTabId = null
+  #shieldBounds = null
+  #shieldVisible = false
+  #shieldZDirty = false
+  #focusWindow = null
+  #onWindowFocus = () => this.#focusShieldIfNeeded()
   #covered = false
   #windowHidden = false
   #systemPaused = false
@@ -244,7 +261,10 @@ export class BotViews {
     }
     this.#views.set(tabId, entry)
     const owner = this.#window()
-    if (owner !== undefined && owner !== null) owner.contentView.addChildView(view)
+    if (owner !== undefined && owner !== null) {
+      owner.contentView.addChildView(view)
+      this.#shieldZDirty = true
+    }
     // Without a window the view waits for the next one.
     else this.#waiting.add(tabId)
     view.setBounds(rectOf(null))
@@ -371,6 +391,9 @@ export class BotViews {
       if (creds) callback(creds.username, creds.password)
       else callback()
     })
+    contents.on('focus', () => {
+      if (this.#isBotLocked(entry.botId)) this.#focusShield()
+    })
     this.#guests.setDownloadHandler(`bot:${botId}`, (event, item, source) => {
       const target = [...this.#views.values()].find(value => value.botId === botId && value.view?.webContents === source)
       if (!target) { event.preventDefault(); return }
@@ -395,6 +418,7 @@ export class BotViews {
     this.#onChange({ type: wasDormant ? 'changed' : 'created', ...this.#state(entry) })
     this.#persist()
     this.#evictOverflow(tabId)
+    this.#syncShield()
     return entry
   }
 
@@ -497,6 +521,7 @@ export class BotViews {
         this.#persist()
       }
     }
+    this.#syncShield()
     return true
   }
 
@@ -546,7 +571,8 @@ export class BotViews {
           else if (payload.command === 'stop') contents.stop()
           return true
         case 'focus':
-          if (this.#isVisible(entry)) contents.focus()
+          if (this.#isBotLocked(botId)) this.#focusShield()
+          else if (this.#isVisible(entry)) contents.focus()
           return true
         case 'read': return await contents.executeJavaScript(String(payload.script))
         case 'preview': {
@@ -628,7 +654,8 @@ export class BotViews {
     entry.previewEmulationGen += 1
     this.#releaseDebugger(entry)
     this.#liveContents(entry)?.close({ waitForBeforeUnload: false })
-    if (wasVisible && wasFocused) this.#returnFocusToWindow()
+    if (wasVisible && wasFocused && !this.#isBotLocked(botId)) this.#returnFocusToWindow()
+    this.#syncShield()
     this.#onChange({ type: 'closed', botId, tabId })
     return true
   }
@@ -656,6 +683,8 @@ export class BotViews {
     this.#downloadPaths.delete(botId)
     this.#downloadRoots.delete(botId)
     this.#held.delete(botId)
+    this.#locked.delete(botId)
+    this.#syncShield()
     this.#active.delete(botId)
     delete this.#saved[botId]
     this.#persist()
@@ -716,6 +745,8 @@ export class BotViews {
    * ones that are still alive wait for the window that comes next.
    */
   release() {
+    this.#detachShield()
+    this.#unbindFocusWindow()
     for (const [tabId, entry] of [...this.#views]) {
       if (this.#liveContents(entry)) {
         entry.visibleNow = false
@@ -747,6 +778,8 @@ export class BotViews {
       this.#waiting.delete(tabId)
       this.#applyVisibility(entry)
     }
+    this.#shieldZDirty = true
+    this.#syncShield()
   }
 
   diagnosticViews(now = Date.now()) {
@@ -787,7 +820,13 @@ export class BotViews {
   }
 
   hasFocusedView() {
+    // A focused shield stands in for its locked Bot tab: menu reload/close actions
+    // must carry fromBrowserView:true so the renderer's lock gate swallows them.
+    if (this.#shieldAttached && this.#shieldVisible && this.#shieldView?.webContents?.isFocused?.() === true) {
+      return true
+    }
     for (const entry of this.#views.values()) {
+      if (this.#isBotLocked(entry.botId)) continue
       const contents = this.#liveContents(entry)
       if (entry.visibleNow && contents?.isFocused?.()) {
         return true
@@ -809,6 +848,9 @@ export class BotViews {
     if (direction !== 'back' && direction !== 'forward') return false
     const entry = this.#findVisibleViewAt(point) ?? this.#findFocusedView()
     if (!entry) return false
+    // Swallow mouse back/forward side buttons over a locked tab (and never fall
+    // through to conversation history navigation in main.mjs).
+    if (this.#isBotLocked(entry.botId)) return true
     const contents = this.#liveContents(entry)
     if (!contents) return false
     if (direction === 'back' && contents.canGoBack()) contents.goBack()
@@ -818,6 +860,7 @@ export class BotViews {
 
   #findFocusedView() {
     for (const entry of this.#views.values()) {
+      if (this.#isBotLocked(entry.botId)) continue
       const contents = this.#liveContents(entry)
       if (entry.visibleNow && contents?.isFocused?.()) {
         return entry
@@ -842,6 +885,13 @@ export class BotViews {
 
   dispose() {
     this.#disposed = true
+    this.#detachShield()
+    this.#unbindFocusWindow()
+    this.#locked.clear()
+    if (this.#shieldView) {
+      try { this.#shieldView.webContents?.close?.({ waitForBeforeUnload: false }) } catch {}
+      this.#shieldView = null
+    }
     if (this.#idleTimer !== null) { clearInterval(this.#idleTimer); this.#idleTimer = null }
     if (this.#persistTimer !== null) { clearTimeout(this.#persistTimer); this.#persistTimer = null }
     this.#persistSync()
@@ -877,12 +927,35 @@ export class BotViews {
     this.#server.close()
   }
 
+  setLocked(botId, locked) {
+    if (this.#disposed || typeof botId !== 'string' || botId === '') return false
+    if (locked === true) {
+      // A held browser belongs to the user right now: report that the lock was not applied.
+      if (this.#held.has(botId)) return false
+      this.#locked.add(botId)
+    } else {
+      this.#locked.delete(botId)
+    }
+    this.#syncShield()
+    return true
+  }
+
+  /** A fresh or recovering renderer starts with no lock knowledge; drop stale renderer-owned locks. */
+  resetLocks() {
+    if (this.#locked.size === 0) return
+    this.#locked.clear()
+    this.#syncShield()
+  }
+
   async hold(botId, held) {
     if (!held) {
       this.#held.delete(botId)
+      this.#syncShield()
       return true
     }
     this.#held.add(botId)
+    this.#locked.delete(botId)
+    this.#syncShield()
     for (const [token, id] of this.#tokens) if (id === botId) this.#tokens.delete(token)
     const clients = [...(this.#clients.get(botId) ?? [])]
     const endings = []
@@ -919,6 +992,145 @@ export class BotViews {
     return entry.shown === true && !this.#covered && !this.#windowHidden && !this.#systemPaused
   }
 
+  #isBotLocked(botId) {
+    return this.#locked.has(botId) && !this.#held.has(botId)
+  }
+
+  #ensureShield() {
+    if (this.#shieldView && !this.#shieldView.webContents?.isDestroyed?.()) return this.#shieldView
+    if (this.#shieldView) this.#detachShield()
+    const view = new this.#WebContentsView({
+      webPreferences: {
+        nodeIntegration: false, nodeIntegrationInWorker: false, nodeIntegrationInSubFrames: false,
+        contextIsolation: true, sandbox: true, webSecurity: true, allowRunningInsecureContent: false,
+        webviewTag: false, plugins: false, navigateOnDragDrop: false, disableDialogs: true, devTools: false,
+      },
+    })
+    view.setBackgroundColor?.('#00000000')
+    view.setBounds(rectOf(null))
+    view.setVisible(false)
+    const contents = view.webContents
+    contents.setAudioMuted?.(true)
+    contents.setWindowOpenHandler?.(() => ({ action: 'deny' }))
+    contents.on?.('will-navigate', event => event.preventDefault?.())
+    contents.on?.('context-menu', event => event.preventDefault?.())
+    contents.on?.('render-process-gone', () => {
+      // A crashed shield's webContents may report isDestroyed() === false; rebuild it
+      // from scratch rather than reattaching a view with dead input handlers.
+      if (this.#shieldView !== view || this.#disposed) return
+      this.#detachShield()
+      try { contents.close?.({ waitForBeforeUnload: false }) } catch {}
+      if (this.#shieldView === view) this.#shieldView = null
+      this.#syncShield()
+    })
+    contents.on?.('before-input-event', (event, input) => {
+      // Tab escapes the child view back to the main window so keyboard users can
+      // reach the toolbar's Take over / Stop controls outside the shield.
+      if (input?.type === 'keyDown' && (input.key === 'Tab' || input.code === 'Tab')) {
+        event.preventDefault?.()
+        this.#returnFocusToWindow()
+        return
+      }
+      // Keep app-level shortcuts (Ctrl+K, etc.) working through main's shortcut bridge.
+      if (this.#onInputShortcut(input) === true) {
+        event.preventDefault?.()
+        return
+      }
+      event.preventDefault?.()
+    })
+    try { Promise.resolve(contents.loadURL(SHIELD_URL)).catch(() => {}) } catch {}
+    this.#shieldView = view
+    this.#shieldAttached = false
+    this.#shieldVisible = false
+    this.#shieldBounds = null
+    return view
+  }
+
+  #detachShield() {
+    const hadFocus = (this.#shieldAttached || this.#shieldVisible) && this.#shieldView?.webContents?.isFocused?.() === true
+    if (this.#shieldView && this.#shieldWindow) {
+      try { this.#shieldWindow.contentView?.removeChildView(this.#shieldView) } catch {}
+    }
+    try { this.#shieldView?.setVisible(false) } catch {}
+    this.#shieldAttached = false
+    this.#shieldWindow = null
+    this.#shieldTabId = null
+    this.#shieldBounds = null
+    this.#shieldVisible = false
+    if (hadFocus) this.#returnFocusToWindow()
+  }
+
+  #unbindFocusWindow() {
+    if (!this.#focusWindow) return
+    try { this.#focusWindow.off?.('focus', this.#onWindowFocus) } catch {}
+    try { this.#focusWindow.removeListener?.('focus', this.#onWindowFocus) } catch {}
+    this.#focusWindow = null
+  }
+
+  #focusShield() {
+    if (!this.#shieldAttached || !this.#shieldVisible) return
+    const contents = this.#shieldView?.webContents
+    if (!contents || contents.isDestroyed()) return
+    const win = this.#shieldWindow
+    if (typeof win?.isFocused === 'function' && !win.isFocused()) return
+    try { contents.focus?.() } catch {}
+  }
+
+  #focusShieldIfNeeded() {
+    if (!this.#shieldAttached || !this.#shieldVisible) return
+    const entry = this.#shieldTabId !== null ? this.#views.get(this.#shieldTabId) : null
+    // Window re-activation must not pull focus off the composer: only follow the target tab.
+    if (this.#liveContents(entry)?.isFocused?.() !== true) return
+    this.#focusShield()
+  }
+
+  #syncShield() {
+    let target = null
+    const win = this.#disposed ? null : this.#window()
+    if (win && !win.isDestroyed?.() && win.contentView && this.#locked.size > 0) {
+      for (const entry of this.#views.values()) {
+        if (entry.shown !== true || !entry.visibleNow || !this.#isBotLocked(entry.botId)) continue
+        if (!this.#liveContents(entry)) continue
+        if (target === null || entry.lastUsedSeq > target.lastUsedSeq) target = entry
+      }
+    }
+    if (!win || !target) {
+      if (this.#shieldAttached || this.#shieldVisible) this.#detachShield()
+      if (this.#locked.size === 0) this.#unbindFocusWindow()
+      return
+    }
+    if (this.#focusWindow !== win) {
+      this.#unbindFocusWindow()
+      this.#focusWindow = win
+      try { win.on?.('focus', this.#onWindowFocus) } catch {}
+    }
+    const view = this.#ensureShield()
+    if (!this.#shieldAttached || this.#shieldWindow !== win || this.#shieldTabId !== target.tabId || this.#shieldZDirty) {
+      if (this.#shieldAttached && this.#shieldWindow && this.#shieldWindow !== win) {
+        try { this.#shieldWindow.contentView?.removeChildView(view) } catch {}
+      }
+      try { win.contentView.removeChildView(view) } catch {}
+      win.contentView.addChildView(view)
+      this.#shieldAttached = true
+      this.#shieldWindow = win
+      this.#shieldTabId = target.tabId
+      this.#shieldZDirty = false
+    }
+    const bounds = target.bounds
+    const prev = this.#shieldBounds
+    if (!prev || prev.x !== bounds.x || prev.y !== bounds.y || prev.width !== bounds.width || prev.height !== bounds.height) {
+      view.setBounds({ ...bounds })
+      this.#shieldBounds = { ...bounds }
+    }
+    if (!this.#shieldVisible) {
+      view.setVisible(true)
+      this.#shieldVisible = true
+    }
+    // Focus moves to the shield only if the target tab itself holds native focus (or via an
+    // explicit focus request / target focus event), never away from the main composer.
+    if (this.#liveContents(target)?.isFocused?.()) this.#focusShield()
+  }
+
   #returnFocusToWindow() {
     if (this.#windowHidden || this.#systemPaused) return
     const win = this.#window()
@@ -944,6 +1156,7 @@ export class BotViews {
 
   #syncVisibility() {
     for (const entry of this.#views.values()) this.#applyVisibility(entry)
+    this.#syncShield()
   }
 
   #evictable(entry) {
@@ -981,6 +1194,7 @@ export class BotViews {
     this.#views.delete(entry.tabId)
     this.#waiting.delete(entry.tabId)
     this.#window()?.contentView.removeChildView(entry.view)
+    this.#syncShield()
     entry.previewEmulating = false
     entry.previewEmulationGen += 1
     this.#releaseDebugger(entry)

@@ -82,6 +82,7 @@ const IPC = {
   browserViewFocus: 'ds-bot:browser-view-focus', browserViewRead: 'ds-bot:browser-view-read',
   browserViewPreview: 'ds-bot:browser-view-preview',
   browserViewClose: 'ds-bot:browser-view-close', browserViewHold: 'ds-bot:browser-view-hold',
+  browserLock: 'ds-bot:browser-lock',
   browserImportSources: 'ds-bot:browser-import-sources', browserImportProbe: 'ds-bot:browser-import-probe',
   browserImportPick: 'ds-bot:browser-import-pick',
   browserImportPaste: 'ds-bot:browser-import-paste', browserImportLaunch: 'ds-bot:browser-import-launch',
@@ -1428,6 +1429,7 @@ function handleIpc() {
     mainHadRenderer = true
     clearRecoveryState?.()
     startWindow.ready(report)
+    botViews?.resetLocks?.()
     if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()) {
       botViews?.setWindowHidden(false)
     }
@@ -1516,6 +1518,7 @@ function handleIpc() {
   ipcMain.handle(IPC.browserViewPreview, (event, botId, tabId, options) => { assertWindow(event); return botViews.operate(String(botId), 'preview', { tabId: String(tabId), options }) })
   ipcMain.handle(IPC.browserViewClose, (event, botId, tabId) => { assertWindow(event); return botViews.operate(String(botId), 'close', { tabId: String(tabId) }) })
   ipcMain.handle(IPC.browserViewHold, (event, botId, held) => { assertWindow(event); return botViews.hold(String(botId), held === true) })
+  ipcMain.handle(IPC.browserLock, (event, botId, locked) => { assertWindow(event); return botViews.setLocked(String(botId), locked === true) })
   // Cookie imports: a file, pasted payload, or installed browser profile is parsed or
   // harvested into a pending set first; only apply (the user's confirm) writes into the
   // Bot's partition.
@@ -2634,6 +2637,7 @@ function createWindow() {
     clearPendingMenuActions(win)
     dropTrayReloadAsk()
     if (mainHadRenderer) {
+      botViews?.resetLocks?.()
       botViews?.setWindowHidden(true)
       console.log('DS Bot: main renderer navigation started')
     }
@@ -2711,6 +2715,7 @@ function createWindow() {
   }
   contents.on('render-process-gone', (_event, details) => {
     if (mainWindow !== win) return
+    botViews?.resetLocks?.()
     const wasReady = mainReady
     const uptimeMs = recovery.uptimeMs(wasReady)
     if (mainReady) { recoveryFailure = undefined; recoveryCause = undefined }

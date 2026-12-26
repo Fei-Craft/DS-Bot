@@ -69,14 +69,18 @@ const DEFAULT_CAP_RECLAIM_DELAY_MS = 30_000
 
 /**
  * @param {any} ctx
- * @param {{ toolDefs: any[], defineTool: Function, keyOf: (exec: any) => Promise<string|undefined>, profileRoot: string, downloadRoot?: string, downloadRoots?: (botId: string) => Promise<string[]>, uploadRoots?: (botId: string) => Promise<string[]>, headless: boolean, playwrightUrl?: string, executablePath?: string, actionTimeout?: number, downloadGraceMs?: number, idleTimeoutMs?: number, maxSessions?: number, capReclaimDelayMs?: number, authorize?: (exec: any, botId: string, action: any) => Promise<void>, canHandoff?: (exec: any) => boolean, completeFor?: (exec: any) => Function, connect?: (botId: string, downloadRoots?: string[]) => Promise<string>, getHold?: (botId: string) => any, onHold?: (botId: string, hold: any) => void, subscribeHolds?: (listener: (botId: string, hold: any) => void) => (() => void) | undefined, onPreStep?: (fn: (payload: { agent: any, signal?: AbortSignal }) => Promise<void>) => (() => void) | undefined, openSession?: typeof openIsolatedBotBrowser, api?: object, register?: (tool: any) => void }} options
+ * @param {{ toolDefs: any[], defineTool: Function, keyOf: (exec: any) => Promise<string|undefined>, profileRoot: string, downloadRoot?: string, downloadRoots?: (botId: string) => Promise<string[]>, uploadRoots?: (botId: string) => Promise<string[]>, headless: boolean, playwrightUrl?: string, executablePath?: string, actionTimeout?: number, downloadGraceMs?: number, idleTimeoutMs?: number, maxSessions?: number, capReclaimDelayMs?: number, authorize?: (exec: any, botId: string, action: any) => Promise<void>, canHandoff?: (exec: any) => boolean, completeFor?: (exec: any) => Function, connect?: (botId: string, downloadRoots?: string[]) => Promise<string>, getHold?: (botId: string) => any, onHold?: (botId: string, hold: any) => void, subscribeHolds?: (listener: (botId: string, hold: any) => void) => (() => void) | undefined, setControlling?: (botId: string, active: boolean) => void, onPreStep?: (fn: (payload: { agent: any, signal?: AbortSignal }) => Promise<void>) => (() => void) | undefined, openSession?: typeof openIsolatedBotBrowser, api?: object, register?: (tool: any) => void }} options
  */
-export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRoot, downloadRoot, downloadRoots, uploadRoots, headless, playwrightUrl, executablePath, actionTimeout, downloadGraceMs, idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS, maxSessions = DEFAULT_MAX_SESSIONS, capReclaimDelayMs = Math.min(idleTimeoutMs || DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_CAP_RECLAIM_DELAY_MS), authorize, canHandoff, completeFor, connect, getHold, onHold, subscribeHolds, onPreStep, openSession = openIsolatedBotBrowser, api, register }) {
+export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRoot, downloadRoot, downloadRoots, uploadRoots, headless, playwrightUrl, executablePath, actionTimeout, downloadGraceMs, idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS, maxSessions = DEFAULT_MAX_SESSIONS, capReclaimDelayMs = Math.min(idleTimeoutMs || DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_CAP_RECLAIM_DELAY_MS), authorize, canHandoff, completeFor, connect, getHold, onHold, subscribeHolds, setControlling, onPreStep, openSession = openIsolatedBotBrowser, api, register }) {
   const sessions = new Map()
   const closingSessions = new Map()
   const openedSessions = new Map()
   const pendingCalls = new Map()
   const inFlight = new Map()
+  // A Bot's turn can think for a while between browser tool calls; keep the pane
+  // locked for every Session with an open turn that used this Bot's browser.
+  const turnLeases = new Map()
+  const controllingBots = new Set()
   const idleTimers = new Map()
   const lastUsed = new Map()
   const lastActiveAt = new Map()
@@ -86,7 +90,57 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
   let disposed = false
   const names = new Set(toolDefs.map(tool => tool.name))
   const isBusy = botId => (inFlight.get(botId) ?? 0) > 0 || pendingCalls.has(botId)
+  const isLeased = botId => (turnLeases.get(botId)?.size ?? 0) > 0
   const isHeld = botId => Boolean(getHold ? getHold(botId) : openedSessions.get(botId)?.hold)
+  const hasOpenTurn = (session) => {
+    if (!session) return false
+    const agents = ctx.get?.('agents')
+    if (typeof agents?.turnBoundaryOf === 'function') {
+      try {
+        const boundary = agents.turnBoundaryOf(session)
+        return boundary?.openTurnStartSeq !== null && boundary?.openTurnStartSeq !== undefined
+      } catch {
+        return false
+      }
+    }
+    if (typeof session.eventAt === 'function' && Number.isInteger(session.seq) && session.seq > 0) {
+      for (let seq = session.seq - 1; seq >= 0; seq -= 1) {
+        const event = session.eventAt(seq)
+        if (event?.type === 'turn/start') return true
+        if (event?.type === 'turn/end') return false
+      }
+    }
+    return false
+  }
+  const sessionIdOf = session => session?.header?.id ?? session?.id
+  const endSessionLease = (sessionId) => {
+    if (sessionId === undefined || sessionId === null) return
+    for (const [botId, sessionIds] of [...turnLeases]) {
+      if (!sessionIds.delete(sessionId)) continue
+      if (sessionIds.size === 0) turnLeases.delete(botId)
+      syncControlling(botId)
+    }
+  }
+  const acquireTurnLease = (botId, exec) => {
+    const session = exec?.agent?.session
+    if (!hasOpenTurn(session)) return
+    const sessionId = sessionIdOf(session)
+    if (sessionId === undefined || sessionId === null) return
+    let sessionIds = turnLeases.get(botId)
+    if (!sessionIds) { sessionIds = new Set(); turnLeases.set(botId, sessionIds) }
+    sessionIds.add(sessionId)
+  }
+  const syncControlling = (botId, forceIdle = false) => {
+    const active = !forceIdle && !disposed && (isBusy(botId) || isLeased(botId)) && !getHold?.(botId)
+    if (active) {
+      if (!controllingBots.has(botId)) {
+        controllingBots.add(botId)
+        try { setControlling?.(botId, true) } catch { /* ignore */ }
+      }
+    } else if (controllingBots.delete(botId)) {
+      try { setControlling?.(botId, false) } catch { /* ignore */ }
+    }
+  }
   const clearIdle = botId => {
     const timer = idleTimers.get(botId)
     if (timer !== undefined) {
@@ -323,7 +377,23 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
       await repairLegacyScreenshots({ agent, signal })
       return next()
     }, { prepend: true })
+  let offSessionEvent = null
+  let offAgentDisposed = null
+  try {
+    offSessionEvent = ctx.on?.('session/event', (session, event) => {
+      if (event?.type === 'turn/end') endSessionLease(sessionIdOf(session))
+    }) ?? null
+    offAgentDisposed = ctx.on?.('agent/disposed', (payload) => {
+      const agent = payload?.agent ?? payload
+      endSessionLease(sessionIdOf(agent?.session) ?? agent?.id)
+    }) ?? null
+  } catch { /* listener registration is best-effort in minimal test contexts */ }
   const unsubscribeHolds = subscribeHolds?.((botId, hold) => {
+    // A released hold resumes controlling right away if tools or the turn lease are still active.
+    if (hold != null) {
+      if (hold.by === 'user') turnLeases.delete(botId)
+      syncControlling(botId, true)
+    } else syncControlling(botId)
     if (hold?.by === 'user') {
       // CDP relay detaches Playwright while leaving the desktop webview open, and headless
       // sessions (including headless-shell fallback when headed was requested) have no
@@ -342,6 +412,8 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
   const closeAll = () => {
     if (closing) return closing
     disposed = true
+    turnLeases.clear()
+    for (const botId of [...controllingBots]) syncControlling(botId)
     clearAllIdle()
     lastUsed.clear()
     lastActiveAt.clear()
@@ -349,6 +421,8 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
     openedSessions.clear()
     closing = (async () => {
       try { offPreStep?.() } catch { /* ignore */ }
+      try { offSessionEvent?.() } catch { /* ignore */ }
+      try { offAgentDisposed?.() } catch { /* ignore */ }
       try { unsubscribeHolds?.() } catch { /* ignore */ }
       const open = [...sessions.entries()]
       sessions.clear()
@@ -361,6 +435,8 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
 
   // Closes a Bot's browser and removes its profile directory; used when the Bot is deleted.
   async function drop(botId) {
+    turnLeases.delete(botId)
+    syncControlling(botId, true)
     clearIdle(botId)
     lastUsed.delete(botId)
     lastActiveAt.delete(botId)
@@ -388,6 +464,8 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
           if (disposed) throw new Error('The browser plugin is closed.')
           if (getHold?.(botId)?.by === 'user') throw new Error('The user has taken over this browser. Wait for them to give it back.')
           inFlight.set(botId, (inFlight.get(botId) ?? 0) + 1)
+          acquireTurnLease(botId, exec)
+          syncControlling(botId)
           clearIdle(botId)
           lastUsed.set(botId, ++useSeq)
           lastActiveAt.set(botId, Date.now())
@@ -528,6 +606,7 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
             const remaining = (inFlight.get(botId) ?? 1) - 1
             if (remaining <= 0) inFlight.delete(botId)
             else inFlight.set(botId, remaining)
+            syncControlling(botId)
             if (sessions.has(botId)) touch(botId)
             if (!isBusy(botId) && sessions.size > maxSessions) {
               if (capReclaimDelayMs > 0) overflowProtectedUntil.set(botId, Date.now() + capReclaimDelayMs)

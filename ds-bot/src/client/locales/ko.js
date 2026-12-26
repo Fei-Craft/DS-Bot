@@ -966,6 +966,7 @@ export const KO = {
   'Copy of its cookies': '브라우저 쿠키 복사',
   'No browsers found': '브라우저를 찾을 수 없음',
   'The Bot controls this browser': 'Bot이 이 브라우저를 제어하고 있습니다',
+  'The Bot is controlling this browser (read-only)': 'Bot이 이 브라우저를 제어하고 있습니다 (읽기 전용)',
   'waits for the computer': '사용자 조작 대기 중',
   'You control this browser': '사용자가 이 브라우저를 제어하고 있습니다',
   'The Bot handed this browser to you: {reason}': 'Bot이 이 브라우저의 제어권을 넘겼습니다: {reason}',

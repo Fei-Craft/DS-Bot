@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { apply, createRuntime } from '../index.js'
 import { defaultBrowserHeadless } from '../src/host/browser-plugins.js'
+import { defineBrowserProvider } from '../src/host/plugins/sdk.js'
 import { gateScope } from '../src/host/browser/gate.js'
 import { createSession } from '../src/host/browser/session.js'
 import { appBrowserEndpoint } from '../src/host/browser-plugins.js'
@@ -3906,4 +3907,108 @@ test('browser guard proxy releases allowHalfOpen sockets after steady-state upst
   assert.equal(upgSilentResp, 'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
   assert.equal(await waitForZeroSockets(guard), 0, 'proxy must release Upgrade 403 socket FD even without client FIN')
   upgSilentClient.destroy()
+})
+
+test('controlling lease is published only when the mount controls the app pane, and survives busy give-back', async (t) => {
+  let releaseCall
+  let calls = 0
+  const probeTool = {
+    name: 'browser_side_probe',
+    description: 'Probe sidebar browser lease.',
+    parameters: {},
+    needsBrowser: false,
+    execute: () => new Promise((resolve) => { calls += 1; releaseCall = () => resolve('done') }),
+  }
+  const fakeIpc = { send() {}, on() {}, off() {} }
+
+  // External standalone browser plugin (does not control the app pane): never locks sidebar.
+  const external = start({
+    browser: true,
+    browserPaneEnv: { DS_BOT_APP: '0' },
+    browserPaneIpc: fakeIpc,
+    browserPluginApi: { tools: [probeTool] },
+  })
+  t.after(external.stop)
+  await external.rt.load()
+  const externalTool = external.rt.teamTools.find(tool => tool.name === 'browser_side_probe')
+  assert.ok(externalTool, 'injected browser plugin tool registered')
+  const externalRun = externalTool.execute({}, { agent: { id: 'b2' } })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(calls, 1)
+  assert.deepEqual(external.rt.browserChannel.controllingSnapshot(), {})
+  releaseCall()
+  await externalRun
+  assert.deepEqual(external.rt.browserChannel.controllingSnapshot(), {})
+
+  // App-pane controlling mount: locks during tool execution, yields to hold, and give-back
+  // restores the lease while the tool is still running.
+  const pane = start({
+    browser: true,
+    browserPaneEnv: { DS_BOT_APP: '1' },
+    browserPaneIpc: fakeIpc,
+    browserPluginApi: { tools: [{ ...probeTool, name: 'browser_pane_probe' }] },
+  })
+  t.after(pane.stop)
+  await pane.rt.load()
+  const paneTool = pane.rt.teamTools.find(tool => tool.name === 'browser_pane_probe')
+  assert.ok(paneTool, 'app-pane browser plugin tool registered')
+  const paneRun = paneTool.execute({}, { agent: { id: 'b2' } })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.deepEqual(pane.rt.browserChannel.controllingSnapshot(), { b2: true })
+
+  pane.rt.browserChannel.setHold('b2', { by: 'user', reason: 'takeover', note: 'The user is controlling this browser.' })
+  assert.deepEqual(pane.rt.browserChannel.controllingSnapshot(), {}, 'user hold suspends controlling')
+  assert.equal((await pane.call('browser-give-back', { botId: 'b2' })).value, true)
+  assert.deepEqual(pane.rt.browserChannel.holdSnapshot(), {})
+  assert.deepEqual(pane.rt.browserChannel.controllingSnapshot(), { b2: true }, 'give-back restores lease for still-running tool')
+
+  releaseCall()
+  await paneRun
+  assert.deepEqual(pane.rt.browserChannel.controllingSnapshot(), {}, 'tool completion clears restored lease')
+})
+
+test('third-party mountBrowserTools with controlsPane:false or external windowMode never locks the sidebar pane', async (t) => {
+  let releaseCall
+  const fakeIpc = { send() {}, on() {}, off() {} }
+  const external = start({
+    browser: true,
+    browserPaneEnv: { DS_BOT_APP: '1' },
+    browserPaneIpc: fakeIpc,
+  })
+  t.after(external.stop)
+  await external.rt.load()
+
+  for (const [id, extra] of [
+    ['ext:controls-false', { controlsPane: false }],
+    ['ext:window-external', { controlsPane: false, windowMode: 'external' }],
+  ]) {
+    const unregister = external.rt.plugins.registerNative(defineBrowserProvider({
+      id,
+      name: id,
+      ...extra,
+      toolDefs: [{
+        name: `browser_probe_${id.replace(/[^a-z0-9]/g, '_')}`,
+        description: 'External browser window probe',
+        parameters: {},
+        needsBrowser: false,
+        execute: () => new Promise(resolve => { releaseCall = () => resolve('done') }),
+      }],
+      openSession: async () => ({ async close() {} }),
+    }))
+    try {
+      const activated = await external.call('plugins-slot-set', { slot: 'browser', id })
+      assert.equal(activated.ok, true, JSON.stringify(activated))
+      const tool = external.rt.teamTools.find(entry => entry.name.startsWith('browser_probe_'))
+      assert.ok(tool, `${id} tool mounted`)
+      const running = tool.execute({}, { agent: { id: 'b2' } })
+      await new Promise(resolve => setTimeout(resolve, 20))
+      assert.equal(typeof releaseCall, 'function', `${id} probe started`)
+      assert.deepEqual(external.rt.browserChannel.controllingSnapshot(), {}, `${id} must not lock sidebar`)
+      releaseCall()
+      releaseCall = undefined
+      await running
+    } finally {
+      unregister()
+    }
+  }
 })

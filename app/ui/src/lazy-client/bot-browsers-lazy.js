@@ -56,6 +56,7 @@ export function createBotBrowsers(options) {
   const tabs = createSource({})
   const pages = createSource({})
   const holds = createSource({})
+  const controlling = createSource({})
   let real = null
   let initPromise = null
   let disposed = false
@@ -137,10 +138,12 @@ export function createBotBrowsers(options) {
           tabs.set(next.tabs.getSnapshot())
           pages.set(next.pages.getSnapshot())
           holds.set(next.holds.getSnapshot())
+          controlling.set(next.controlling.getSnapshot())
           const offTabs = next.tabs.subscribe(() => { if (real === next) tabs.set(next.tabs.getSnapshot()) })
           const offPages = next.pages.subscribe(() => { if (real === next) pages.set(next.pages.getSnapshot()) })
           const offHolds = next.holds.subscribe(() => { if (real === next) holds.set(next.holds.getSnapshot()) })
-          detachMirrors = () => { offTabs(); offPages(); offHolds() }
+          const offControlling = next.controlling.subscribe(() => { if (real === next) controlling.set(next.controlling.getSnapshot()) })
+          detachMirrors = () => { offTabs(); offPages(); offHolds(); offControlling() }
           // Native events buffered during cold start go first, so nothing that runs
           // later (retain, deferred ops, onReady listeners) sees a pre-replay state.
           deferredReplay?.()
@@ -230,6 +233,7 @@ export function createBotBrowsers(options) {
     tabs,
     pages,
     holds,
+    controlling,
     ready: ensureReal,
     whenReady,
     ensureReal,
@@ -264,6 +268,25 @@ export function createBotBrowsers(options) {
       if (real !== null) real.setHolds(next)
       else holds.set(next && typeof next === 'object' ? next : {})
     },
+    setControlling: (next) => {
+      if (real !== null) real.setControlling(next)
+      else controlling.set(next && typeof next === 'object' ? next : {})
+    },
+    reconcileLocks: (botId) => {
+      if (real !== null) real.reconcileLocks?.(botId)
+      else runVoid(inst => inst.reconcileLocks?.(botId))
+    },
+    unlockBot: (botId) => {
+      if (real !== null) real.unlockBot?.(botId)
+      else runVoid(inst => inst.unlockBot?.(botId))
+    },
+    setLocked: (botId, locked) => {
+      if (real !== null) real.setLocked?.(botId, locked)
+    },
+    releaseLocks: () => {
+      if (real !== null) real.releaseLocks?.()
+    },
+    botIdOfTab: tabId => (real !== null ? real.botIdOfTab?.(tabId) : undefined),
     retain: (ids) => {
       retainSeq += 1
       if (real !== null) return real.retain(ids)

@@ -261,3 +261,42 @@ test('channel.open reaches only the newest window and ignores repeat answers', a
   channel.dispose()
   await oldPoll
 })
+
+test('controlling lease is in-memory, wakes browser-wait polls, and yields to holds and dispose', async () => {
+  const channel = createBrowserChannel({ waitMs: 60_000 })
+  assert.deepEqual(channel.controllingSnapshot(), {})
+  assert.equal(channel.setControlling('bot-a', true), true)
+  assert.deepEqual(channel.controllingSnapshot(), { 'bot-a': true })
+  // An unchanged lease is a no-op: a poll started after syncing must not wake on a repeated true.
+  await channel.wait('w-idle', {})
+  const idlePoll = channel.wait('w-idle', {})
+  let woken = false
+  void idlePoll.then(() => { woken = true })
+  channel.setControlling('bot-a', true)
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(woken, false, 'repeated setControlling(true) does not bump holdVersion')
+
+  // Changing the lease wakes the open long poll at once.
+  channel.setControlling('bot-b', true)
+  assert.deepEqual(await idlePoll, [])
+  assert.deepEqual(channel.controllingSnapshot(), { 'bot-a': true, 'bot-b': true })
+
+  // A hold (takeover, stop, or bot handoff) supersedes controlling and refuses a new lease until cleared.
+  const heldPoll = channel.wait('w-held', {})
+  channel.setHold('bot-a', { by: 'user', reason: 'takeover', note: 'user' })
+  assert.deepEqual(await heldPoll, [])
+  assert.deepEqual(channel.controllingSnapshot(), { 'bot-b': true })
+  assert.equal(channel.setControlling('bot-a', true), false)
+  assert.deepEqual(channel.controllingSnapshot(), { 'bot-b': true })
+
+  // Give-back returns to idle rather than resurrecting a lease.
+  channel.setHold('bot-a', null)
+  assert.deepEqual(channel.controllingSnapshot(), { 'bot-b': true })
+  channel.setHold('bot-b', { by: 'bot', reason: 'login', note: 'sign in' })
+  assert.deepEqual(channel.controllingSnapshot(), {})
+
+  channel.setControlling('bot-c', true)
+  assert.deepEqual(channel.controllingSnapshot(), { 'bot-c': true })
+  channel.dispose()
+  assert.deepEqual(channel.controllingSnapshot(), {})
+})
