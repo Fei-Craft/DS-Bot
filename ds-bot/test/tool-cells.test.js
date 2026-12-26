@@ -1336,7 +1336,9 @@ test('a view works its formulas out, draws a chart, and keeps html in a sandboxe
   const frame = find(cell({ type: 'html', html: '<b>hi</b>', summary: 'A greeting' }), item => item.type === 'iframe')
   assert.equal(frame.props.sandbox, 'allow-scripts')
   assert.match(frame.props.srcDoc, /Content-Security-Policy" content="default-src 'none'/)
-  assert.ok(frame.props.srcDoc.indexOf('Content-Security-Policy') < frame.props.srcDoc.indexOf('<b>hi</b>'), 'the policy comes before the markup')
+  const written = frame.props.srcDoc.indexOf('b>hi')
+  assert.ok(written > frame.props.srcDoc.lastIndexOf('Content-Security-Policy'), 'both policies come before the markup')
+  assert.doesNotMatch(frame.props.srcDoc, /<b>hi/, 'the markup is text to the shell')
   assert.equal(frame.props.title, 'A greeting')
 })
 
