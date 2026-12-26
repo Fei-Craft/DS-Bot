@@ -142,6 +142,105 @@ test('settled lexed cache enforces true LRU eviction at LEXED_KEPT', () => {
   assert.equal(lexedCacheHas('msg-overflow'), true)
 })
 
+test('display math following a list item preserves ordered list numbering parity with marked.lexer', () => {
+  const cases = [
+    // Unindented display math right after a list item: `marked` keeps it inside item 1,
+    // so the following `1.` continues numbering as item 2 in one ordered list.
+    '1. First step\n$$\nx^2 + y^2 = z^2\n$$\n\n1. Second step',
+    '1. First step\n$$\nx = 1\n$$\n\n2. Second step\n\n3. Third step',
+    'Intro paragraph.\n\n1. First step\n$$\nE = mc^2\n$$\n\n1. Second step\n\nOutro paragraph.',
+    '1. First step\n$$a + b = c$$\n\n1. Second step',
+    '1. First step\n\\[\nx = 1\n\\]\n\n1. Second step',
+    '1. First step\n\n   $$\n   x = 1\n   $$\n\n1. Second step',
+    // Blank line before unindented display math terminates the list in `marked`; must still match.
+    '1. First step\n\n$$\nx = 1\n$$\n\n1. Second step',
+    // Link definition inside `$$` is still a real link definition in vanilla `marked`.
+    'See [ref].\n\n$$\n[ref]: https://example.com\n$$',
+  ]
+
+  for (const sample of cases) {
+    clearLexedCache()
+    const streamingTokens = blockTokensOf(sample, true)
+    const wholeTokens = lexer(sample).filter(token => token.type !== 'space')
+    assert.deepEqual(normalizeTokens(streamingTokens), normalizeTokens(wholeTokens), `parity mismatch for: ${JSON.stringify(sample)}`)
+
+    // Also verify every line-by-line streaming prefix matches whole-document `marked.lexer`.
+    const lines = sample.split('\n')
+    let prefix = ''
+    for (let i = 0; i < lines.length; i += 1) {
+      prefix += (i > 0 ? '\n' : '') + lines[i]
+      const prefixStreaming = blockTokensOf(prefix, true)
+      const prefixWhole = lexer(prefix).filter(token => token.type !== 'space')
+      assert.deepEqual(normalizeTokens(prefixStreaming), normalizeTokens(prefixWhole), `prefix mismatch at line ${i}: ${JSON.stringify(prefix)}`)
+    }
+  }
+
+  // Confirm ordered list stayed a single list token (numbering 1., 2., not restarted at 1.).
+  clearLexedCache()
+  const singleList = blockTokensOf('1. First step\n$$\nx = 1\n$$\n\n1. Second step', true)
+  assert.equal(singleList.length, 1)
+  assert.equal(singleList[0].type, 'list')
+  assert.equal((singleList[0] as { items: unknown[] }).items.length, 2)
+})
+
+test('unclosed inline HTML anchors and raw tags do not split across paragraphs and match marked.lexer', () => {
+  const cases = [
+    // Unclosed inline `<a ...>` spanning paragraphs: bare URL must NOT turn into a tappable link.
+    'Read <a href="https://a.example">this\n\nhttps://b.example',
+    'Intro paragraph.\n\nRead <a href="https://a.example">this\n\nhttps://b.example\n\nend</a>\n\nTrailing paragraph.',
+    'Read <A HREF="https://a.example">upper\n\nhttps://b.example',
+    // Quoted `</a>` inside attribute must not prematurely close anchor state.
+    'Read <a title="</a>" href="https://a.example">this\n\nhttps://b.example',
+    // Closing `</a>` inside codespan, comment, escape, link label, or spaced `</a >` must not close anchor state.
+    'Read <a href="https://a.example">see `</a>` still open\n\nhttps://b.example',
+    'Read <a href="https://a.example">see \\</a> still open\n\nhttps://b.example',
+    'Read <a href="https://a.example">see <!-- </a> --> still open\n\nhttps://b.example',
+    'Read <a href="https://a.example">see [x</a>](https://c.example)\n\nhttps://b.example',
+    'Read <a href="https://a.example">see </a >\n\nhttps://b.example',
+    // Stray unclosed backtick or unclosed comment before `<a ...>` must not hide open anchor.
+    'Wait ` <a href="https://a.example">here\n\nhttps://b.example',
+    'Wait <!-- <a href="https://a.example">here\n\nhttps://b.example',
+    // Open anchor persists across fenced code blocks and 4-space indented code blocks in `marked`.
+    'Read <a href="https://a.example">here\n\n```js\nconst x = 1\n```\n\nhttps://b.example',
+    'Read <a href="https://a.example">here\n\n    </a>\n\nhttps://b.example',
+    // Open anchor inside an ATX heading persists to subsequent paragraphs in `marked`.
+    '# Heading <a href="https://a.example">open\n\nhttps://b.example',
+    // Unclosed inline `<code>` / `<pre>` / `<kbd>` / `<script>` sets `inRawBlock` across paragraphs in `marked`.
+    'Intro <code>a < b\n\nc & d</code>\n\nAfter code.',
+    // Self-contained inline anchor and codespan containing `<a ...>` still split cleanly.
+    'Read <a href="https://a.example">docs</a> now.\n\nhttps://b.example',
+    'Use `<a href="https://a.example">` for links.\n\nhttps://b.example',
+  ]
+
+  for (const sample of cases) {
+    clearLexedCache()
+    const streamingTokens = blockTokensOf(sample, true)
+    const wholeTokens = lexer(sample).filter(token => token.type !== 'space')
+    assert.deepEqual(normalizeTokens(streamingTokens), normalizeTokens(wholeTokens), `parity mismatch for: ${JSON.stringify(sample)}`)
+  }
+
+  // Verify the bare URL stays plain text (not a link token) while `<a>` is open.
+  clearLexedCache()
+  const openAnchorText = 'Read <a href="https://a.example">this\n\nhttps://b.example'
+  assert.deepEqual(splitMarkdownBlocks(openAnchorText), [openAnchorText])
+  const tokens = blockTokensOf(openAnchorText, true)
+  const secondPara = tokens[1] as { type: string; tokens?: { type: string }[] }
+  assert.equal(secondPara.type, 'paragraph')
+  assert.equal(secondPara.tokens?.some(tok => tok.type === 'link'), false)
+
+  // Verify preceding and trailing paragraphs outside `<a ...>...</a>` still split cleanly.
+  const wrapped = 'Intro paragraph.\n\nRead <a href="https://a.example">this\n\nhttps://b.example\n\nend</a>\n\nTrailing paragraph.'
+  assert.deepEqual(splitMarkdownBlocks(wrapped), [
+    'Intro paragraph.\n\n',
+    'Read <a href="https://a.example">this\n\nhttps://b.example\n\nend</a>\n\n',
+    'Trailing paragraph.',
+  ])
+
+  // Self-contained `<a ...>...</a>` and codespan `` `<a ...>` `` still split into 2 blocks.
+  assert.equal(splitMarkdownBlocks('Read <a href="https://a.example">docs</a> now.\n\nhttps://b.example')?.length, 2)
+  assert.equal(splitMarkdownBlocks('Use `<a href="https://a.example">` for links.\n\nhttps://b.example')?.length, 2)
+})
+
 test('markdown.tsx, items.tsx, and Chat.tsx wire incremental streaming, React.memo(Block), and memoized ink', () => {
   const markdownSrc = readFileSync(new URL('./markdown.tsx', import.meta.url), 'utf8')
   const itemsSrc = readFileSync(new URL('./items.tsx', import.meta.url), 'utf8')

@@ -2241,3 +2241,59 @@ test('useTeamLink clears photoCache on host switch and ignores stale avatar repl
   const teamBAfterStale = h.render(hostB).team as TeamState
   assert.equal(teamBAfterStale.bots[0].avatar?.image, 'img-from-host-b')
 })
+
+test('useTeamLink fetches each avatar at most once when active team photos exceed MAX_PHOTO_CACHE_CHARS', async (t) => {
+  const host = { server: 's-big', hostDeviceId: 'host-big-avatars', hostKey: 'kbig', name: 'Mac Big' }
+  // 3 active bots × 1.8 MiB = 5.4 MiB (> 4 MiB MAX_PHOTO_CACHE_CHARS) plus 1 oversized 4.2 MiB bot.
+  const payloadByBot: Record<string, { ref: string; image: string }> = {
+    b0: { ref: 'big-ref-0', image: '0'.repeat(1_800_000) },
+    b1: { ref: 'big-ref-1', image: '1'.repeat(1_800_000) },
+    b2: { ref: 'big-ref-2', image: '2'.repeat(1_800_000) },
+    bHuge: { ref: 'huge-ref', image: 'H'.repeat(4_300_000) },
+  }
+  const fetchCounts = new Map<string, number>()
+  let revision = 1
+
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      return {
+        revision,
+        bots: Object.entries(payloadByBot).map(([id, { ref }]) => ({
+          id,
+          name: id,
+          avatar: { imageRef: ref },
+        })),
+      } as TeamState
+    },
+    async onRawCallBot(endpoint, payload) {
+      if (endpoint !== 'avatar') return {}
+      const botId = (payload as { botId?: string }).botId ?? ''
+      fetchCounts.set(botId, (fetchCounts.get(botId) ?? 0) + 1)
+      // Stagger resolutions slightly so evictions happen across separate setTeam flushes.
+      await new Promise(resolve => setTimeout(resolve, botId === 'bHuge' ? 10 : 2))
+      return payloadByBot[botId] ?? {}
+    },
+  })
+  t.after(h.cleanup)
+
+  h.render(host)
+  await new Promise(resolve => setTimeout(resolve, 60))
+  const teamAfterLoad = h.render(host).team as TeamState
+  for (const [id, { image }] of Object.entries(payloadByBot)) {
+    const bot = teamAfterLoad.bots.find(entry => entry.id === id)
+    assert.equal(bot?.avatar?.image?.length, image.length, `expected ${id} avatar hydrated`)
+    assert.equal(fetchCounts.get(id), 1, `expected ${id} fetched exactly once`)
+  }
+
+  // Trigger a fresh state poll at a higher revision (carrying only imageRef): zero refetches.
+  revision = 2
+  h.render(host).refresh()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  const teamAfterPoll = h.render(host).team as TeamState
+  assert.equal(teamAfterPoll.revision, 2)
+  for (const [id, { image }] of Object.entries(payloadByBot)) {
+    const bot = teamAfterPoll.bots.find(entry => entry.id === id)
+    assert.equal(bot?.avatar?.image?.length, image.length, `expected ${id} avatar retained after poll`)
+    assert.equal(fetchCounts.get(id), 1, `expected ${id} not refetched after cache eviction`)
+  }
+})

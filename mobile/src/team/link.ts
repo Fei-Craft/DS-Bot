@@ -192,9 +192,16 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     void callBot<{ ref?: string | null; image?: string | null }>(client, 'avatar', group ? { roomId: id } : { botId: id })
       .then(answer => {
         if (hostRef.current !== fetchHost || clientRef.current !== client) return
-        if (typeof answer.image === 'string') photoCache.set(typeof answer.ref === 'string' ? answer.ref : ref, answer.image)
-        // Re-fill the current team now that this photo is cached.
-        setTeam(prev => (prev === null ? prev : fillPhotos(prev, prev)))
+        if (typeof answer.image !== 'string') return
+        const resolvedRef = typeof answer.ref === 'string' ? answer.ref : ref
+        const image = answer.image
+        photoCache.set(resolvedRef, image)
+        // Read-through overlay delivers the fetched image directly into team state even
+        // when `photoCache` skipped an oversized entry or evicted `resolvedRef` in a
+        // concurrent batch, and passes a no-op fetch so hydrating one avatar can never
+        // trigger a self-sustaining refetch loop for other evicted refs.
+        const overlay = { get: (key: string) => (key === resolvedRef ? image : photoCache.get(key)) }
+        setTeam(prev => (prev === null ? prev : fillPhotos(prev, prev, overlay, () => {})))
       })
       .catch(() => {})
       .finally(() => {
@@ -202,9 +209,14 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       })
   }
 
-  function fillPhotos(team: TeamState, prev: TeamState | null): TeamState {
+  function fillPhotos(
+    team: TeamState,
+    prev: TeamState | null,
+    cache: Pick<Map<string, string>, 'get'> = photoCache,
+    fetch: (id: string, ref: string, group: boolean) => void = fetchPhoto,
+  ): TeamState {
     if (!Array.isArray(team.bots)) return team
-    return fillTeamPhotos(team, prev, photoCache, fetchPhoto)
+    return fillTeamPhotos(team, prev, cache, fetch)
   }
 
   // One place every state answer goes through. An older in-flight poll must
