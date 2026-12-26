@@ -1294,7 +1294,7 @@ body[data-bt-layout=flat] .bt-tools{top:100%;bottom:auto;right:0;left:auto;margi
 .bt-react:hover{background:var(--bt-hover)}
 .bt-react:active{scale:.92}
 @keyframes bt-react-pop{from{transform:scale(.6);opacity:0}}
-.bt-bubble a[href^="${MENTION_ORIGIN}"] svg{display:none}
+:is(.bt-bubble,.bt-ububble) a[href^="${MENTION_ORIGIN}"] svg{display:none}
 .bt-you{width:36px;height:36px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-sidebar));color:var(--bt-ink-2);box-shadow:inset 0 0 0 1px var(--bt-line);transition:background-color .12s ease}
 button:hover .bt-you{background:color-mix(in srgb,var(--bt-ink) 9%,var(--bt-sidebar))}
 .bt-you-wrap{display:inline-flex;padding:0}
@@ -2106,9 +2106,10 @@ body[data-bt-effects=off] :is([data-bt-enter="new"],[data-bt-enter="after-collap
 // -------------------------------------------------------------------------
 
 // The part of a style sheet that only reaches DS Bot's own elements: selectors on a
-// `.bt-` class, the `--bt-*` variables on the page root, and the keyframes they run.
-// Rules that re-skin the shell's own elements (the `[class*=…]` overrides) drop out, so
-// Settings can show in Agent mode without dressing DSH's page in Bot mode.
+// `.bt-` class or `[data-status-ind]`, the `--bt-*` variables on the page root, and the
+// keyframes they run. Rules that re-skin the shell's own elements (the `[class*=…]`
+// overrides) drop out, so Settings can show in Agent mode without dressing DSH's page
+// in Bot mode.
 const ROOT_SELECTOR = /^(?:html\s+)?(?:body|:root)(?:\[[^\]]*\])*$/
 const ownSelector = selector => (selector.includes('.bt-') || selector.includes('[data-status-ind]')) && !/\[class[*^$]?=/.test(selector)
 function splitTopLevel(text, separator) {

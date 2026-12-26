@@ -46675,7 +46675,7 @@ body[data-bt-layout=flat] .bt-tools{top:100%;bottom:auto;right:0;left:auto;margi
 .bt-react:hover{background:var(--bt-hover)}
 .bt-react:active{scale:.92}
 @keyframes bt-react-pop{from{transform:scale(.6);opacity:0}}
-.bt-bubble a[href^="${MENTION_ORIGIN}"] svg{display:none}
+:is(.bt-bubble,.bt-ububble) a[href^="${MENTION_ORIGIN}"] svg{display:none}
 .bt-you{width:36px;height:36px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-sidebar));color:var(--bt-ink-2);box-shadow:inset 0 0 0 1px var(--bt-line);transition:background-color .12s ease}
 button:hover .bt-you{background:color-mix(in srgb,var(--bt-ink) 9%,var(--bt-sidebar))}
 .bt-you-wrap{display:inline-flex;padding:0}
@@ -134581,7 +134581,7 @@ function apply(ctx) {
       };
       const defaultMaskRef = maskRef(DEFAULT_MASK);
       const rules = bots.map((bot) => {
-        const anchor = `.bt-bubble a[href="${MENTION_ORIGIN}${bot.id}"]`;
+        const anchor = `:is(.bt-bubble,.bt-ububble) a[href="${MENTION_ORIGIN}${bot.id}"]`;
         const chip = /\s/.test(bot.name) ? "" : `:is([class*="_userRow"],.bt-uhost) [data-ref-chip="file"][title="@${bot.name.replace(/["\\]/g, "\\$&")}" i]`;
         const look = lookOf(bot);
         const marks2 = chip ? `${anchor}::before,${chip}::before` : `${anchor}::before`;
