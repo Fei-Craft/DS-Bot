@@ -261,27 +261,31 @@ test('pre-commit hook strictly checks staged snapshot for format and leak-scan v
 
   // 9. Typechange (T): symlink replaced by regular file is checked by both --staged format and leak scan;
   //    regular file replaced by a dangling symlink does not crash sparse scan.mjs.
+  //    Stage 100644 explicitly via --cacheinfo so Windows (core.symlinks=false) records a real 120000->100644 typechange.
+  const stageRegularFile = (relPath, content) => {
+    const sha = gitOk(repo, ['hash-object', '-w', '--stdin'], content).trim()
+    gitOk(repo, ['update-index', '--replace', '--cacheinfo', `100644,${sha},${relPath}`])
+  }
+
   const targetSha = gitOk(repo, ['hash-object', '-w', '--stdin'], 'nonexistent-target\n').trim()
   gitOk(repo, ['update-index', '--add', '--cacheinfo', `120000,${targetSha},scripts/run`])
   const addLinkCommit = runGit(repo, ['commit', '-m', 'add symlink entry'])
   assert.equal(addLinkCommit.status, 0, `commit adding symlink failed: ${addLinkCommit.stderr}\n${addLinkCommit.stdout}`)
 
-  writeFileSync(join(repo, 'scripts', 'run'), 'export const ok = 1   \n')
-  gitOk(repo, ['add', 'scripts/run'])
+  stageRegularFile('scripts/run', 'export const ok = 1   \n')
   const typechangeWsCommit = runGit(repo, ['commit', '-m', 'typechange with trailing ws'])
   assert.notEqual(typechangeWsCommit.status, 0, 'typechange symlink->file with trailing whitespace must fail')
   assert.match(`${typechangeWsCommit.stdout}\n${typechangeWsCommit.stderr}`, /trim_trailing_whitespace/)
 
-  writeFileSync(join(repo, 'scripts', 'run'), `export const k = '${syntheticToken()}'\n`)
-  gitOk(repo, ['add', 'scripts/run'])
+  stageRegularFile('scripts/run', `export const k = '${syntheticToken()}'\n`)
   const typechangeLeakCommit = runGit(repo, ['commit', '-m', 'typechange with secret'])
   assert.notEqual(typechangeLeakCommit.status, 0, 'typechange symlink->file with secret must fail')
   assert.match(`${typechangeLeakCommit.stdout}\n${typechangeLeakCommit.stderr}`, /secret-github/)
 
-  writeFileSync(join(repo, 'scripts', 'run'), 'export const ok = 1\n')
-  gitOk(repo, ['add', 'scripts/run'])
+  stageRegularFile('scripts/run', 'export const ok = 1\n')
   const typechangeCleanCommit = runGit(repo, ['commit', '-m', 'typechange clean regular file'])
   assert.equal(typechangeCleanCommit.status, 0, `clean typechange commit failed: ${typechangeCleanCommit.stderr}\n${typechangeCleanCommit.stdout}`)
+  assert.match(gitOk(repo, ['ls-tree', 'HEAD', 'scripts/run']), /^100644 blob /)
 
   gitOk(repo, ['update-index', '--replace', '--cacheinfo', `120000,${targetSha},scripts/run`])
   const reverseTypechangeCommit = runGit(repo, ['commit', '-m', 'typechange regular file back to dangling symlink'])
