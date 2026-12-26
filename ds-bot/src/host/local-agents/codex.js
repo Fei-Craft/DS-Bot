@@ -76,6 +76,7 @@ export class CodexEngine {
         awaitingFirstPrompt: false,
         activeTools: new Map(),
         nativeToolItems: new Map(),
+        completedNativeToolItems: new Set(),
         completedMessages: new Set(),
         anonymousTools: 0,
         cancelledTurns: new Set(),
@@ -152,10 +153,11 @@ export class CodexEngine {
   }
 
   noteToolStarted(thread, item, turnId) {
-    if (turnId !== undefined && turnId === thread.completedTurnId) return
+    if (turnId !== undefined && turnId === thread.completedTurnId) return false
     const id = toolItemId(item)
     if (id !== undefined) thread.activeTools.set(id, turnId)
     else thread.anonymousTools += 1
+    return true
   }
 
   noteToolCompleted(thread, item) {
@@ -315,10 +317,12 @@ export class CodexEngine {
           const thought = (item.content ?? []).join('') || item.text || ''
           if (thought !== '') thread.push({ type: 'thought', text: thought, turnId })
         } else if (method === 'item/started' && item.type !== undefined && !NON_ACTIVITY_ITEMS.has(item.type)) {
-          this.noteToolStarted(thread, item, turnId)
+          const accepted = this.noteToolStarted(thread, item, turnId)
           const team = isCodexTeamItem(item)
           const id = toolItemId(item)
-          if (id !== undefined) {
+          const owner = turnId ?? thread.turnId
+          const completedKey = id !== undefined && owner !== undefined ? JSON.stringify([owner, id]) : undefined
+          if (accepted && id !== undefined && (completedKey === undefined || !thread.completedNativeToolItems?.has(completedKey))) {
             thread.nativeToolItems ??= new Map()
             thread.nativeToolItems.set(id, { item: { ...item }, turnId })
             if (thread.nativeToolItems.size > 200) thread.nativeToolItems.delete(thread.nativeToolItems.keys().next().value)
@@ -329,6 +333,16 @@ export class CodexEngine {
           thread.push({ type: meta ? 'status' : 'activity', text: meta ? 'Working…' : `▸ ${activityOf(item)}`, turnId, ...(team ? { team: true } : {}) })
         } else if (method === 'item/completed' && !NON_ACTIVITY_ITEMS.has(item.type)) {
           const id = toolItemId(item)
+          const owner = turnId ?? thread.turnId
+          if (id !== undefined && owner !== undefined) {
+            thread.completedNativeToolItems ??= new Set()
+            const completedKey = JSON.stringify([owner, id])
+            thread.completedNativeToolItems.delete(completedKey)
+            thread.completedNativeToolItems.add(completedKey)
+            if (thread.completedNativeToolItems.size > 256) {
+              thread.completedNativeToolItems.delete(thread.completedNativeToolItems.values().next().value)
+            }
+          }
           const startedEntry = id === undefined ? undefined : thread.nativeToolItems?.get(id)
           const started = startedEntry?.item ?? startedEntry
           if (id !== undefined) thread.nativeToolItems?.delete(id)

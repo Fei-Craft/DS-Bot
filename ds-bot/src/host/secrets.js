@@ -2917,7 +2917,9 @@ export function install(rt) {
     onSecretsChanged,
     resolveExternalForBot,
     onSecretPrefsChanged: onPrefsChanged,
-    redactSecrets: text => redact(text),
+    redactSecrets: Object.assign(text => redact(text), {
+      pendingAt: text => (typeof redact.pendingAt === 'function' ? redact.pendingAt(text) : text.length),
+    }),
     groupVaultMask,
     groupVaultUnavailable: () => store.locked || blocked !== undefined,
     roomFileTextMask: () => vaultProjectionMask(undefined),

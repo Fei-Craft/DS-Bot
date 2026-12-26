@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -13,6 +13,7 @@ import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { ClaudeEngine } from '../src/host/local-agents/claude.js'
 import { CodexEngine } from '../src/host/local-agents/codex.js'
 import { install as installParts } from '../src/host/parts.js'
+import { redactor } from '../src/host/secrets.js'
 import { install as installStore } from '../src/host/store.js'
 
 function makeMockCtx() {
@@ -1392,4 +1393,340 @@ test('recordLocalAgentTool pre-truncates oversized string and structured outputs
     assert.equal(entry.text.includes('tok-boundary-secret'), false, `${entry.callId} must not leak truncated prefix of cross-boundary secret`)
     assert.match(entry.text, /\[REDACTED\]/, `${entry.callId} must redact secret across 64k boundary`)
   }
+})
+
+test('Claude subagent native tools pair with parent_tool_use_id tool_result without evicting top-level Agent calls (#3821)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-claude-sub-'))
+  const records = []
+  const engine = new ClaudeEngine('local-claude-code', { id: 'claude-code', name: 'Claude Code', kind: 'claude', cmd: process.execPath, args: ['-e', 'process.stdin.resume()'] }, {
+    findExecutable: () => process.execPath,
+    onToolRecord: (_sid, rec) => records.push(rec),
+  })
+  t.after(async () => {
+    await engine.close().catch(() => {})
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
+  const session = await engine.open('dm-claude-sub', { cwd: home, system: 'test' })
+  session.cancelledPrompts = 0
+  // Open a top-level Agent call, then run 205 subagent tools (exceeding the 200-item cap).
+  session.onLine(JSON.stringify({
+    type: 'assistant',
+    message: { id: 'm-top', content: [{ type: 'tool_use', id: 'toolu_parent_agent', name: 'Agent', input: { task: 'audit' } }] },
+  }))
+  for (let i = 0; i < 205; i += 1) {
+    const id = `toolu_sub_${i}`
+    session.onLine(JSON.stringify({
+      type: 'assistant',
+      parent_tool_use_id: 'toolu_parent_agent',
+      message: { id: `m-sub-${i}`, content: [{ type: 'tool_use', id, name: 'Read', input: { file_path: `f${i}.js` } }] },
+    }))
+    session.onLine(JSON.stringify({
+      type: 'user',
+      parent_tool_use_id: 'toolu_parent_agent',
+      message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: i === 7, content: i === 7 ? 'permission denied' : `content-${i}` }] },
+    }))
+  }
+  assert.equal(session.nativeToolUses.has('toolu_parent_agent'), true, 'subagent calls must never evict open top-level Agent tool_use')
+  session.onLine(JSON.stringify({
+    type: 'user',
+    message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_parent_agent', is_error: false, content: 'agent finished' }] },
+  }))
+  session.onLine(JSON.stringify({ type: 'result', is_error: false, result: 'done' }))
+
+  assert.equal(records.length, 206)
+  const sub0 = records.find(r => r.callId === 'toolu_sub_0')
+  assert.equal(sub0?.ok, true)
+  assert.equal(sub0?.output, 'content-0')
+  const sub7 = records.find(r => r.callId === 'toolu_sub_7')
+  assert.equal(sub7?.ok, false)
+  assert.equal(sub7?.output, 'permission denied')
+  const parent = records.find(r => r.callId === 'toolu_parent_agent')
+  assert.equal(parent?.ok, true)
+  assert.equal(parent?.output, 'agent finished')
+  assert.equal(records.some(r => String(r.output).includes('Interrupted before completion')), false)
+})
+
+test('recordLocalAgentTool withholds >1,024-char secrets straddling the pre-redaction boundary via pendingAt (#3821)', async (t) => {
+  const sid = 'dm-long-pem-secret'
+  const longPem = `-----BEGIN PRIVATE KEY-----\n${'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7'.repeat(60)}\n-----END PRIVATE KEY-----`
+  assert.ok(longPem.length > 3_000)
+  const mask = redactor([{ name: 'DEPLOY_KEY', value: longPem }])
+  const sessionEvents = new Map([[sid, [
+    { seq: 0, time: 8000, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, time: 8001, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'check key' }] } },
+  ]]])
+  const { home, rt } = await makeArchiveEnv(t, {
+    bots: { b1: { id: 'b1', name: 'PemBot', sessionId: sid, createdAt: 1, segments: [], tasks: [] } },
+    sessionEvents,
+    redactSecrets: mask,
+  })
+  // Secret starts at 63,000 and ends past 65,024 (pre-redaction cap).
+  const payload = `${'A'.repeat(63_000)}${longPem}${'B'.repeat(40_000)}`
+  rt.recordLocalAgentTool(sid, {
+    callId: 'pem-1',
+    seq: 1,
+    time: 8010,
+    name: 'run_command',
+    arguments: { CommandLine: 'cat key.pem' },
+    ok: true,
+    output: payload,
+  })
+  const sidecarDir = join(home, 'local-agent-tools')
+  const [file] = readdirSync(sidecarDir)
+  const entry = JSON.parse(readFileSync(join(sidecarDir, file), 'utf8').trim())
+  assert.equal(entry.text.includes('BEGIN PRIVATE KEY'), false, 'must not persist unredacted prefix of >1,024-char secret straddling 65,024')
+  assert.equal(entry.text.includes('MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7'), false)
+  assert.ok(entry.text.length <= 63_000)
+})
+
+test('mergeToolText preserves new error text when existing output already hits 64,000 chars (#3821)', async (t) => {
+  const sid = 'dm-merge-64k'
+  const sessionEvents = new Map([[sid, [
+    { seq: 0, time: 9000, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, time: 9001, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'build' }] } },
+  ]]])
+  const fullOut = 'L'.repeat(64_000)
+  for (const blockSqlite of [false, true]) {
+    const { rt, readOwnChat } = await makeArchiveEnv(t, {
+      bots: { b1: { id: 'b1', name: 'MergeBot', sessionId: sid, createdAt: 1, segments: [], tasks: [] } },
+      sessionEvents,
+      blockSqlite,
+    })
+    rt.recordLocalAgentTool(sid, { callId: 'build-1', seq: 1, time: 9010, name: 'run_command', ok: true, output: fullOut })
+    rt.recordLocalAgentTool(sid, { callId: 'build-1', seq: 1, time: 9011, name: 'run_command', ok: false, output: 'Cancelled before completion' })
+    const searched = await readOwnChat.execute({ view: 'tools', query: 'Cancelled before completion', only_errors: true }, { agent: { id: sid } })
+    assert.match(searched, /Cancelled before completion/, `blockSqlite=${blockSqlite} must keep new error text`)
+    const errors = await readOwnChat.execute({ view: 'tools', only_errors: true }, { agent: { id: sid } })
+    assert.match(errors, /cli-build-1/, `blockSqlite=${blockSqlite} must mark merged call as error`)
+  }
+})
+
+test('sidecar separates torn trailing line, detects delete/recreate/truncate-and-regrow, and caps fallback reads (#3821)', async (t) => {
+  const sid = 'dm-sidecar-recover'
+  const sessionEvents = new Map([[sid, [
+    { seq: 0, time: 10_000, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, time: 10_001, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'run' }] } },
+  ]]])
+  const { home, rt, readOwnChat } = await makeArchiveEnv(t, {
+    bots: { b1: { id: 'b1', name: 'SidecarBot', sessionId: sid, createdAt: 1, segments: [], tasks: [] } },
+    sessionEvents,
+  })
+  const sidecarDir = join(home, 'local-agent-tools')
+  mkdirSync(sidecarDir, { recursive: true })
+  const sidecarPath = join(sidecarDir, `${sid}.jsonl`)
+
+  // 1) Torn trailing line without newline must not swallow the next valid record.
+  writeFileSync(sidecarPath, '{"callId":"cli-torn","seq":1,"name":"run_command"', 'utf8')
+  rt.recordLocalAgentTool(sid, { callId: 'after-torn', seq: 1, time: 10_010, name: 'run_command', ok: false, output: 'survived-torn-tail' })
+  const afterTorn = await readOwnChat.execute({ view: 'tools', only_errors: true }, { agent: { id: sid } })
+  assert.match(afterTorn, /cli-after-torn/)
+  assert.match(afterTorn, /survived-torn-tail/)
+
+  // 2) Delete and recreate with size > saved offset must rewind to 0 and index both new records.
+  unlinkSync(sidecarPath)
+  const pad = 'P'.repeat(400)
+  writeFileSync(
+    sidecarPath,
+    `${JSON.stringify({ callId: 'cli-new-1', seq: 1, time: 10_020, name: 'read_file', ok: 1, args: '', files: '', text: pad })}\n`
+    + `${JSON.stringify({ callId: 'cli-new-2', seq: 1, time: 10_021, name: 'read_file', ok: 0, args: '', files: '', text: `reborn-err-${pad}` })}\n`,
+    'utf8',
+  )
+  const afterRecreate = await readOwnChat.execute({ view: 'tools', only_errors: true }, { agent: { id: sid } })
+  assert.match(afterRecreate, /cli-new-2/)
+  const firstNew = await readOwnChat.execute({ call_id: 'cli-new-1' }, { agent: { id: sid } })
+  assert.match(firstNew, /read_file/)
+
+  // 3) In-place truncate and rewrite (reusing inode) with new content must rewind and index.
+  truncateSync(sidecarPath, 0)
+  writeFileSync(
+    sidecarPath,
+    `${JSON.stringify({ callId: 'cli-trunc-1', seq: 1, time: 10_030, name: 'edit_file', ok: 0, args: '', files: '', text: `trunc-err-${pad}${pad}` })}\n`
+    + `${JSON.stringify({ callId: 'cli-trunc-2', seq: 1, time: 10_031, name: 'edit_file', ok: 0, args: '', files: '', text: `trunc-err2-${pad}${pad}` })}\n`,
+    'utf8',
+  )
+  const afterTrunc = await readOwnChat.execute({ call_id: 'cli-trunc-1' }, { agent: { id: sid } })
+  assert.match(afterTrunc, /trunc-err-/)
+
+  // 4) Fallback read caps oversized (>4 MB) sidecars while keeping newest tail entries.
+  const fbSid = 'dm-sidecar-big'
+  const fbEnv = await makeArchiveEnv(t, {
+    bots: { b1: { id: 'b1', name: 'BigFbBot', sessionId: fbSid, createdAt: 1, segments: [], tasks: [] } },
+    sessionEvents: new Map([[fbSid, [{ seq: 0, time: 1, type: 'turn/start', data: { turn: 1 } }]]]),
+    blockSqlite: true,
+  })
+  const fbDir = join(fbEnv.home, 'local-agent-tools')
+  mkdirSync(fbDir, { recursive: true })
+  const bigLine = `${JSON.stringify({ callId: 'cli-old', seq: 0, time: 2, name: 'run_command', ok: 1, args: '', files: '', text: 'Q'.repeat(60_000) })}\n`
+  const tailLine = `${JSON.stringify({ callId: 'cli-tail-latest', seq: 0, time: 99, name: 'run_command', ok: 0, args: '', files: '', text: 'tail-visible-marker' })}\n`
+  writeFileSync(join(fbDir, `${fbSid}.jsonl`), `${bigLine.repeat(85)}${tailLine}`, 'utf8')
+  const browsed = await fbEnv.rt.browseOwnChat('b1', { includeTools: true, limit: 5 })
+  assert.equal(browsed.capped, true, 'oversized fallback sidecar read must report capped: true')
+  assert.match(browsed.lines.join('\n'), /cli-tail-latest/)
+})
+
+test('cross-seq native tool records coalesce into one row anchored to earliest seq in SQLite and fallback (#3821)', async (t) => {
+  const sid = 'dm-cross-seq'
+  const sessionEvents = new Map([[sid, [
+    { seq: 0, time: 11_000, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, time: 11_001, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'do both' }] } },
+    { seq: 2, time: 11_002, type: 'tool/call', data: { callId: 'dsbot-1', name: 'list_bots', arguments: '{}' } },
+    { seq: 3, time: 11_003, type: 'tool/result', data: { callId: 'dsbot-1', isError: false, output: 'ok' } },
+  ]]])
+  for (const blockSqlite of [false, true]) {
+    const { rt, readOwnChat } = await makeArchiveEnv(t, {
+      bots: { b1: { id: 'b1', name: 'DupBot', sessionId: sid, createdAt: 1, segments: [], tasks: [] } },
+      sessionEvents,
+      blockSqlite,
+    })
+    rt.recordLocalAgentTool(sid, { callId: 'same-cx', seq: 1, time: 11_001, name: 'run_command', ok: false, output: 'permission denied' })
+    rt.recordLocalAgentTool(sid, { callId: 'same-cx', seq: 3, time: 11_005, name: 'run_command', ok: false, output: 'exit code 1' })
+    const tools = await readOwnChat.execute({ view: 'tools', only_errors: true }, { agent: { id: sid } })
+    const hits = tools.match(/cli-same-cx/g) ?? []
+    assert.equal(hits.length, 1, `blockSqlite=${blockSqlite} must coalesce cross-seq native call into 1 row, got:\n${tools}`)
+    assert.match(tools, /#1\b/, `blockSqlite=${blockSqlite} must keep earliest anchor seq`)
+    assert.match(tools, /permission denied/)
+    assert.match(tools, /exit code 1/)
+  }
+})
+
+test('browseOwnChat keeps all same-seq native tool rows in chronological order without stranding overflow (#3821)', async (t) => {
+  const sid = 'dm-same-seq-page'
+  const sessionEvents = new Map([[sid, [
+    { seq: 0, time: 12_000, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, time: 12_001, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'before msg' }] } },
+    { seq: 2, time: 12_005, type: 'turn/start', data: { turn: 2 } },
+    { seq: 3, time: 12_050, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'after msg' }] } },
+  ]]])
+  for (const blockSqlite of [false, true]) {
+    const { rt } = await makeArchiveEnv(t, {
+      bots: { b1: { id: 'b1', name: 'PageBot', sessionId: sid, createdAt: 1, segments: [], tasks: [] } },
+      sessionEvents,
+      blockSqlite,
+    })
+    for (let i = 0; i < 25; i += 1) {
+      rt.recordLocalAgentTool(sid, { callId: `t-${String(i).padStart(2, '0')}`, seq: 2, time: 12_010 + i, name: 'read_file', ok: true, output: `out-${i}` })
+    }
+    const page1 = await rt.browseOwnChat('b1', { includeTools: true, beforeSeq: 3, limit: 20 })
+    assert.equal(page1.firstSeq, 2)
+    assert.equal(page1.lastSeq, 2)
+    const seq2Tools = page1.lines.filter(l => l.includes('cli-t-'))
+    assert.equal(seq2Tools.length, 25, `blockSqlite=${blockSqlite} must return all 25 same-seq tools instead of dropping 5`)
+    assert.ok(seq2Tools[0].includes('cli-t-00') && seq2Tools.at(-1).includes('cli-t-24'), `blockSqlite=${blockSqlite} must order chronologically`)
+    assert.equal(page1.hasEarlier, true)
+    assert.equal(page1.hasLater, true)
+    const prevPage = await rt.browseOwnChat('b1', { includeTools: true, beforeSeq: 2, limit: 20 })
+    assert.equal(prevPage.lines.some(l => l.includes('cli-t-')), false)
+    assert.ok(prevPage.lines.some(l => l.includes('before msg')))
+    const nextPage = await rt.browseOwnChat('b1', { includeTools: true, afterSeq: 2, limit: 20 })
+    assert.ok(nextPage.lines.some(l => l.includes('after msg')))
+  }
+})
+
+test('forgetChatIndexSession during in-flight catchUpToolOutputs retries catch-up for the new generation (#3821)', async (t) => {
+  const sid = 'dm-forget-race'
+  let releaseScan
+  const scanGate = new Promise((resolve) => { releaseScan = resolve })
+  let enteredScan
+  const scanStarted = new Promise((resolve) => { enteredScan = resolve })
+  let calls = 0
+  const sessionEvents = new Map([[sid, [
+    { seq: 0, time: 13_000, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, time: 13_001, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'race' }] } },
+  ]]])
+  const { ctx, rt, readOwnChat } = await makeArchiveEnv(t, {
+    bots: { b1: { id: 'b1', name: 'RaceBot', sessionId: sid, createdAt: 1, segments: [], tasks: [] } },
+    sessionEvents,
+  })
+  const origPage = ctx.sessionController.page
+  ctx.sessionController.page = async (params, signal) => {
+    calls += 1
+    if (calls === 2) {
+      enteredScan()
+      await scanGate
+    }
+    return origPage(params, signal)
+  }
+  rt.recordLocalAgentTool(sid, { callId: 'race-native', seq: 1, time: 13_010, name: 'run_command', ok: false, output: 'must-appear-after-forget' })
+  const p1 = readOwnChat.execute({ view: 'tools' }, { agent: { id: sid } })
+  await scanStarted
+  rt.forgetChatIndexSession(sid)
+  const p2 = readOwnChat.execute({ view: 'tools' }, { agent: { id: sid } })
+  releaseScan()
+  const [, res2] = await Promise.all([p1, p2])
+  assert.match(res2, /cli-race-native/, 'concurrent reader after forgetChatIndexSession must re-run catchUp and return sidecar tool')
+  assert.match(res2, /must-appear-after-forget/)
+})
+
+test('non-SQLite fallback still reads intact sidecar records when DSH log reads fail or return session/not-found (#3821)', async (t) => {
+  const sid = 'dm-dsh-fail'
+  const { ctx, rt, readOwnChat } = await makeArchiveEnv(t, {
+    bots: { b1: { id: 'b1', name: 'FallbackBot', sessionId: sid, createdAt: 1, segments: [], tasks: [] } },
+    sessionEvents: new Map(),
+    blockSqlite: true,
+  })
+  rt.recordLocalAgentTool(sid, { callId: 'survive-1', seq: 1, time: 14_010, name: 'run_command', ok: false, output: 'sidecar-survived-dsh-failure' })
+  ctx.sessionController.page = async () => {
+    throw Object.assign(new Error('session missing'), { code: 'session/not-found' })
+  }
+  const tools = await readOwnChat.execute({ view: 'tools', only_errors: true }, { agent: { id: sid } })
+  assert.match(tools, /cli-survive-1/)
+  assert.match(tools, /sidecar-survived-dsh-failure/)
+  const recalled = await readOwnChat.execute({ call_id: 'cli-survive-1' }, { agent: { id: sid } })
+  assert.match(recalled, /sidecar-survived-dsh-failure/)
+  const browsed = await rt.browseOwnChat('b1', { includeTools: true, beforeSeq: 5, limit: 10 })
+  assert.ok(browsed.lines.some(l => l.includes('cli-survive-1')), 'browse with beforeSeq on session/not-found must still return sidecar')
+
+  ctx.sessionController.page = async () => { throw new Error('boom') }
+  const browsedErr = await rt.browseOwnChat('b1', { includeTools: true, limit: 10 })
+  assert.equal(browsedErr.failed, true)
+  assert.ok(browsedErr.lines.some(l => l.includes('cli-survive-1')), 'browse on DSH read error must still return sidecar')
+})
+
+test('ACP post-terminal non-terminal tool_call_update does not resurrect completed call for flush on cancel (#3821)', async () => {
+  const records = []
+  const engine = new AcpEngine('local-antigravity', { id: 'antigravity', name: 'Antigravity' }, {
+    findExecutable: () => process.execPath,
+    onToolRecord: (_sid, rec) => records.push(rec),
+  })
+  const session = engine.sessionFor('dm-acp-late')
+  session.acpSessionId = 'acp-late-1'
+  session.promptTurn = { cancelled: false, sawStepWork: false, openToolCalls: new Set(), closedToolCalls: new Set(), asyncSubagents: new Map() }
+  engine.onNotice('session/update', {
+    sessionId: 'acp-late-1',
+    update: { sessionUpdate: 'tool_call', toolCallId: 'c-done', title: 'run_command', status: 'in_progress', rawInput: { cmd: 'echo ok' } },
+  })
+  engine.onNotice('session/update', {
+    sessionId: 'acp-late-1',
+    update: { sessionUpdate: 'tool_call_update', toolCallId: 'c-done', status: 'completed', content: [{ type: 'text', text: 'ok' }] },
+  })
+  engine.onNotice('session/update', {
+    sessionId: 'acp-late-1',
+    update: { sessionUpdate: 'tool_call_update', toolCallId: 'c-done', content: [{ type: 'text', text: 'late chunk' }] },
+  })
+  engine.cancel(session)
+  assert.equal(records.length, 1, 'late non-terminal update must not resurrect completed call into toolCalls')
+  assert.equal(records[0].ok, true)
+  assert.equal(records[0].callId, 'c-done')
+})
+
+test('Codex late item/started for completed turn or item does not re-queue native tool (#3821)', async () => {
+  const records = []
+  const engine = new CodexEngine('local-codex-cli', { id: 'codex-cli', name: 'Codex' }, {
+    findExecutable: () => process.execPath,
+    onToolRecord: (_sid, rec) => records.push(rec),
+  })
+  const thread = engine.threadFor('dm-codex-late')
+  thread.threadId = 'thr-1'
+  thread.turnId = 't-1'
+  engine.onNotice('item/started', { threadId: 'thr-1', turnId: 't-1', item: { id: 'cx-1', type: 'commandExecution', command: 'npm test' } })
+  engine.onNotice('item/completed', { threadId: 'thr-1', turnId: 't-1', item: { id: 'cx-1', type: 'commandExecution', status: 'completed', aggregatedOutput: 'pass' } })
+  engine.onNotice('turn/completed', { threadId: 'thr-1', turn: { id: 't-1', status: 'completed' } })
+  // Late replay of t-1 item/started after t-1 finished.
+  engine.onNotice('item/started', { threadId: 'thr-1', turnId: 't-1', item: { id: 'cx-1', type: 'commandExecution', command: 'npm test' } })
+  // Next turn starts and finishes cleanly.
+  thread.turnId = 't-2'
+  engine.onNotice('turn/completed', { threadId: 'thr-1', turn: { id: 't-2', status: 'completed' } })
+  assert.equal(records.length, 1, 'late item/started for completed turn must not be flushed as failure in next turn')
+  assert.equal(records[0].ok, true)
+  assert.equal(records[0].callId, 'cx-1')
 })

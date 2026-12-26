@@ -884,6 +884,7 @@ export class AcpEngine {
       thoughtGenerationsByModel: new Map(),
       toolCalls: new Map(),
       reportedToolCalls: new Set(),
+      completedToolCalls: new Set(),
       failedToolCalls: new Set(),
       push: event => queue.push(event),
       next: () => queue.next(),
@@ -908,8 +909,9 @@ export class AcpEngine {
     if (session?.toolCalls === undefined || session.toolCalls.size === 0) return
     const pending = [...session.toolCalls.values()]
     session.toolCalls.clear()
+    const ownOpts = this.ownToolOptions(session)
     for (const pendingCall of pending) {
-      if (ownToolCall(pendingCall) || isAnonymousMcpPlaceholder(pendingCall)) continue
+      if (ownToolCall(pendingCall, ownOpts) || isAnonymousMcpPlaceholder(pendingCall, ownOpts)) continue
       if (failed) {
         const callWithReason = {
           ...pendingCall,
@@ -978,12 +980,22 @@ export class AcpEngine {
               if (session.failedToolCalls.size > REPORTED_TOOL_CALLS_MAX) {
                 session.failedToolCalls.delete(session.failedToolCalls.values().next().value)
               }
+            } else {
+              session.completedToolCalls.delete(id)
+              session.completedToolCalls.add(id)
+              if (session.completedToolCalls.size > REPORTED_TOOL_CALLS_MAX) {
+                session.completedToolCalls.delete(session.completedToolCalls.values().next().value)
+              }
             }
           } else {
-            session.toolCalls.delete(id)
-            session.toolCalls.set(id, call)
-            if (session.toolCalls.size > TOOL_CALL_CACHE_MAX) {
-              session.toolCalls.delete(session.toolCalls.keys().next().value)
+            const alreadyTerminalInTurn = session.promptTurn?.closedToolCalls?.has(id) === true
+              || (update.sessionUpdate === 'tool_call_update' && (session.completedToolCalls.has(id) || session.failedToolCalls.has(id)))
+            if (!alreadyTerminalInTurn) {
+              session.toolCalls.delete(id)
+              session.toolCalls.set(id, call)
+              if (session.toolCalls.size > TOOL_CALL_CACHE_MAX) {
+                session.toolCalls.delete(session.toolCalls.keys().next().value)
+              }
             }
           }
         }

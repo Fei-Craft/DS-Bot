@@ -205,6 +205,7 @@ class ClaudeSession {
     this.turnCalls = new Set()
     this.pendingToolUses = new Set()
     this.nativeToolUses = new Map()
+    this.subagentNativeToolUses = new Map()
     this.pendingPermissions = new Set()
     this.pendingHooks = new Set()
     this.awaitingToolResult = false
@@ -587,12 +588,15 @@ class ClaudeSession {
             if (!CWD_PRESERVING_TOOLS.has(block.name)) this.cwd = undefined
             const team = String(block.name ?? '').startsWith('mcp__dsbot__')
             if (!team && typeof block.id === 'string' && block.id !== '') {
-              this.nativeToolUses.set(block.id, {
+              // Keep subagent calls in their own bounded map so a busy subagent cannot
+              // evict an open top-level Agent/Task tool_use before its tool_result arrives.
+              const target = topLevel ? this.nativeToolUses : this.subagentNativeToolUses
+              target.set(block.id, {
                 callId: block.id,
                 name: String(block.name ?? 'tool'),
                 arguments: block.input ?? {},
               })
-              if (this.nativeToolUses.size > 200) this.nativeToolUses.delete(this.nativeToolUses.keys().next().value)
+              if (target.size > 200) target.delete(target.keys().next().value)
             }
             // The CLI's own discovery plumbing (search_tool/use_tool and friends) is
             // noise in the user's chat: a transient status, not an activity line.
@@ -607,9 +611,26 @@ class ClaudeSession {
         break
       }
       case 'user': {
-        if (event.parent_tool_use_id != null) break
         const content = event.message?.content
         if (!Array.isArray(content)) break
+        if (event.parent_tool_use_id != null) {
+          for (const block of content) {
+            if (block?.type === 'tool_result' && typeof block.tool_use_id === 'string') {
+              const started = this.subagentNativeToolUses.get(block.tool_use_id)
+              if (started !== undefined) {
+                this.subagentNativeToolUses.delete(block.tool_use_id)
+                this.engine.onToolRecord?.(this.dshSessionId, {
+                  callId: started.callId,
+                  name: started.name,
+                  arguments: started.arguments,
+                  ok: block.is_error !== true,
+                  output: claudeToolResultText(block.content),
+                })
+              }
+            }
+          }
+          break
+        }
         const hadOpenTool = this.pendingToolUses.size > 0 || this.awaitingToolResult
         let sawToolResult = false
         for (const block of content) {
@@ -885,9 +906,10 @@ class ClaudeSession {
   }
 
   flushPendingNativeTools(reason = 'Interrupted before completion') {
-    if (this.nativeToolUses.size === 0) return
-    const pending = [...this.nativeToolUses.values()]
+    if (this.nativeToolUses.size === 0 && this.subagentNativeToolUses.size === 0) return
+    const pending = [...this.nativeToolUses.values(), ...this.subagentNativeToolUses.values()]
     this.nativeToolUses.clear()
+    this.subagentNativeToolUses.clear()
     for (const started of pending) {
       this.engine.onToolRecord?.(this.dshSessionId, {
         callId: started.callId,
@@ -904,6 +926,7 @@ class ClaudeSession {
     this.turnCalls.clear()
     this.pendingToolUses.clear()
     this.nativeToolUses.clear()
+    this.subagentNativeToolUses.clear()
     this.pendingHooks.clear()
     this.awaitingToolResult = false
     this.retryingApi = false
