@@ -1579,6 +1579,42 @@ test('a new background reply in a previously read turn lights the desktop DM dot
   assert.equal(unread(), undefined, 'replaying the second reply after reading it stays read')
 })
 
+test('a feed reconnect replaying a closed reply already synced via noteTurnFacts does not relight the DM unread dot', async t => {
+  const bots = [{ id: 'a', sessionId: 'dm-a', name: 'Alpha' }, { id: 'b', sessionId: 'dm-b', name: 'Beta' }]
+  const { team, emitFeed } = await createDesktopHarness({
+    callHandler: async endpoint => endpoint === 'state' ? { revision: 1, bots, rooms: [] } : {},
+  })
+  t.after(team.start())
+  await new Promise(resolve => setImmediate(resolve))
+  const unread = () => team.hooks.useBotCompletions(dots => dots['dm-a'])
+
+  // User is viewing dm-a; feed saw the user prompt at seq 11 before disconnecting briefly.
+  team.actions.openSession('a')
+  emitFeed('message', { sessionId: 'dm-a', item: { kind: 'user', turn: 1, seq: 11, text: 'Run checks' } })
+  // While /feed is reconnecting, SessionTranscript delivers the closed turn via noteTurnFacts.
+  team.actions.noteTurnFacts('dm-a', {
+    turns: new Map([[1, { turn: 1, status: 'closed', start: { seq: 10 }, end: { seq: 21 } }]]),
+    closingReplies: new Map([[1, 'Done']]),
+  })
+  assert.equal(unread(), undefined)
+  // User switches to dm-b, unmounting SessionTranscript (which clears noteTurnFacts).
+  team.actions.noteTurnFacts('dm-a', null)
+  team.actions.openSession('b')
+  assert.equal(unread(), undefined)
+
+  // /feed reconnects and replays the numbered reply (seq 20 <= end seq 21): must NOT relight the unread dot.
+  emitFeed('message', { sessionId: 'dm-a', item: { kind: 'bot', turn: 1, seq: 20, block: 0, text: 'Done' } })
+  assert.equal(unread(), undefined, 'replayed numbered reply already closed in noteTurnFacts must stay read')
+
+  // Unnumbered replay at seq <= 21 after noteTurnFacts unmount also stays read.
+  emitFeed('message', { sessionId: 'dm-a', item: { kind: 'bot', seq: 21, text: 'Done' } })
+  assert.equal(unread(), undefined, 'replayed unnumbered reply at or before closed end seq must stay read')
+
+  // A genuinely newer background reply after seq 21 still lights the unread dot even if text repeats.
+  emitFeed('message', { sessionId: 'dm-a', item: { kind: 'bot', turn: 1, seq: 25, text: 'Done' } })
+  assert.equal(unread(), true, 'new reply past the closed turn end seq must light the unread dot')
+})
+
 test('desktop createTeam().hooks.useFrame and useSidebarPref reactively track resize, leftDrawer, and Classic mode', async () => {
   const { team, resizeViewport } = await createDesktopHarness()
   const stop = team.start()

@@ -24,6 +24,7 @@ import {
   startComputerBridge,
   teamActions,
 } from '../src/client/team-core/index.js'
+import { watchBotCompletions } from '../src/client/bot-completions.js'
 import { sectionFoldWrites } from '../src/client/team-actions.js'
 import { readRescuedForChat } from '../src/client/question-draft.js'
 import { legacyKeys, STORAGE } from '../src/client/storage.js'
@@ -1187,4 +1188,55 @@ test('team-core send resolves on host confirmation without waiting on a slow bac
   failSend = true
   await assert.rejects(() => actions.send('bot-a', 'hello'), /offline/)
   assert.equal(pullCalls, 1)
+})
+
+test('team-core feed reconnect replaying a closed reply already synced via noteTurnFacts stays read', (t) => {
+  const storage = makeStorage()
+  const store = createTeamStore({ storage })
+  store.roster.set(indexRoster({
+    revision: 1,
+    bots: [
+      { id: 'a', sessionId: 'dm-a', name: 'Alpha' },
+      { id: 'b', sessionId: 'dm-b', name: 'Beta' },
+    ],
+    rooms: [],
+  }))
+  const sessionStore = createSessionStore({ store })
+  const feed = createFeedController({
+    store,
+    sessionStore,
+    openFeed: () => () => {},
+  })
+  t.after(watchBotCompletions({
+    roster: store.roster,
+    sessions: sessionStore.sessions,
+    statuses: sessionStore.status,
+    unread: store.botCompletions,
+    ui: store.ui,
+    onReconcile: sessionStore.onOutlineReconcile,
+  }))
+
+  // User views dm-a; feed saw the prompt at seq 11 before briefly disconnecting.
+  sessionStore.show('dm-a')
+  feed.onFeed('message', { sessionId: 'dm-a', item: { kind: 'user', turn: 1, seq: 11, text: 'Run checks' } })
+  // SessionTranscript delivers the closed turn while /feed is reconnecting.
+  sessionStore.noteTurnFacts('dm-a', {
+    turns: new Map([[1, { turn: 1, status: 'closed', start: { seq: 10 }, end: { seq: 21 } }]]),
+    closingReplies: new Map([[1, 'Done']]),
+  })
+  assert.equal(store.botCompletions.getSnapshot()['dm-a'], undefined)
+  // Switching to dm-b unmounts SessionTranscript and clears live turnFacts.
+  sessionStore.noteTurnFacts('dm-a', null)
+  sessionStore.show('dm-b')
+  assert.equal(store.botCompletions.getSnapshot()['dm-a'], undefined)
+
+  // /feed reconnects and replays numbered (turn 1, seq 20) and unnumbered (seq 21) frames.
+  feed.onFeed('message', { sessionId: 'dm-a', item: { kind: 'bot', turn: 1, seq: 20, block: 0, text: 'Done' } })
+  assert.equal(store.botCompletions.getSnapshot()['dm-a'], undefined)
+  feed.onFeed('message', { sessionId: 'dm-a', item: { kind: 'bot', seq: 21, text: 'Done' } })
+  assert.equal(store.botCompletions.getSnapshot()['dm-a'], undefined)
+
+  // A genuinely newer background reply past end.seq still lights the unread dot.
+  feed.onFeed('message', { sessionId: 'dm-a', item: { kind: 'bot', turn: 1, seq: 25, text: 'Done' } })
+  assert.equal(store.botCompletions.getSnapshot()['dm-a'], true)
 })

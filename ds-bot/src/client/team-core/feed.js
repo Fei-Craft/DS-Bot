@@ -30,6 +30,7 @@ export function createFeedController({
     recordClosingReply,
     advanceFeedMessageCursor,
     maxCoveredSeqOf,
+    isReplyCoveredByFacts,
     confirmUserMessage,
   } = sessionStore
 
@@ -45,11 +46,13 @@ export function createFeedController({
       const text = item.kind === 'bot' || item.kind === 'user' ? item.text : ''
       const hasSeq = Number.isInteger(item.seq)
       const isReplay = Boolean(hasSeq && advanceFeedMessageCursor(sessionId, item.seq, item.block))
+      const hasTurn = Number.isInteger(item.turn) && item.turn >= 0
       const coveredByFacts = Boolean(
         text
         && hasSeq
-        && !(Number.isInteger(item.turn) && item.turn >= 0)
-        && item.seq <= maxCoveredSeqOf(sessionId),
+        && (hasTurn
+          ? (item.kind === 'bot' && isReplyCoveredByFacts?.(sessionId, item.turn, item.seq))
+          : item.seq <= maxCoveredSeqOf(sessionId)),
       )
       if (item.kind === 'user') {
         confirmUserMessage(sessionId, item, { source: 'feed' })

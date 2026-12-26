@@ -53,7 +53,7 @@ export function watchBotCompletions({ roster, sessions, statuses, unread, ui, on
       }
       if (!seen.has(id)) {
         const unreadLatest = status?.completionUnread === true
-          && end === outline.length - 1 && !hidden.includes(latest.turn)
+          && end >= 0 && !hidden.includes(latest.turn)
         markRead(id, unreadLatest ? (outline[end - 1] ?? noReply) : latest)
       }
       // DSH clears its flag when any new turn starts. Keep the read boundary

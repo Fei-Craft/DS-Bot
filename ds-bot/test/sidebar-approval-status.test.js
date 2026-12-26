@@ -264,6 +264,56 @@ test('only new feed replies in a previously read DM turn restore the unread dot'
   assert.deepEqual(unread.getSnapshot(), {})
 })
 
+test('cold start preserves an unread reply even when the turn outline ends with an empty-response turn', (t) => {
+  const id = 'writer'
+  const roster = createSource({ bots: [{ id }], exchangeTurns: { [id]: [4] } })
+  const sessions = createSource({
+    byId: {
+      [id]: {
+        retainedBy: { mainView: 0 },
+        projectionValues: { turnOutline: [{ turn: 1, response: 'Unread reply' }, { turn: 2, response: '' }] },
+      },
+    },
+  })
+  const statuses = createSource(new Map([[id, { running: false, completionUnread: true }]]))
+  const unread = createSource({})
+  t.after(watchBotCompletions({ roster, sessions, statuses, unread }))
+  assert.deepEqual(unread.getSnapshot(), { [id]: true })
+
+  // Viewing the DM clears the dot and keeps it cleared when switching away.
+  sessions.set({
+    byId: {
+      [id]: {
+        retainedBy: { mainView: 1 },
+        projectionValues: { turnOutline: [{ turn: 1, response: 'Unread reply' }, { turn: 2, response: '' }] },
+      },
+    },
+  })
+  assert.deepEqual(unread.getSnapshot(), {})
+  sessions.set({
+    byId: {
+      [id]: {
+        retainedBy: { mainView: 0 },
+        projectionValues: { turnOutline: [{ turn: 1, response: 'Unread reply' }, { turn: 2, response: '' }] },
+      },
+    },
+  })
+  assert.deepEqual(unread.getSnapshot(), {})
+
+  // Cold start where the latest replied turn is hidden must still stay read.
+  const hiddenUnread = createSource({})
+  const hiddenSessions = createSource({
+    byId: {
+      [id]: {
+        retainedBy: { mainView: 0 },
+        projectionValues: { turnOutline: [{ turn: 1, response: 'Earlier' }, { turn: 4, response: 'Private' }, { turn: 5, response: '' }] },
+      },
+    },
+  })
+  t.after(watchBotCompletions({ roster, sessions: hiddenSessions, statuses, unread: hiddenUnread }))
+  assert.deepEqual(hiddenUnread.getSnapshot(), {})
+})
+
 test('a hidden exchange preserves a preceding unread reply in the Bot row and collapsed section until viewed', (t) => {
   const id = 'writer'
   const bot = { id, name: 'Writer', createdAt: 1 }

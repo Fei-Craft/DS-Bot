@@ -38118,6 +38118,8 @@ function createSessionStore({
   const connection = createSource({ status: "connected", error: null, code: null });
   const chat = createBus();
   const turnFactsBySession = /* @__PURE__ */ new Map();
+  const factsClosedEndSeqBySession = /* @__PURE__ */ new Map();
+  const maxFactsEndSeqBySession = /* @__PURE__ */ new Map();
   const turnWatchers = /* @__PURE__ */ new Map();
   const closingRepliesBySession = /* @__PURE__ */ new Map();
   const outlineReconcileListeners = /* @__PURE__ */ new Set();
@@ -38259,14 +38261,19 @@ ${text}`, seq });
     return false;
   };
   const maxCoveredSeqOf = (sessionId) => {
+    let maxSeq = maxFactsEndSeqBySession.get(sessionId) ?? -1;
     const facts2 = turnFactsBySession.get(sessionId);
-    if (!facts2?.turns || facts2.turns.size === 0) return -1;
-    let maxSeq = -1;
+    if (!facts2?.turns || facts2.turns.size === 0) return maxSeq;
     for (const entry of facts2.turns.values()) {
       if (Number.isInteger(entry?.end?.seq) && entry.end.seq > maxSeq) maxSeq = entry.end.seq;
       if (Number.isInteger(entry?.start?.seq) && entry.start.seq > maxSeq) maxSeq = entry.start.seq;
     }
     return maxSeq;
+  };
+  const isReplyCoveredByFacts = (sessionId, turn, seq) => {
+    if (!sessionId || !Number.isInteger(turn) || turn < 0 || !Number.isInteger(seq)) return false;
+    const endSeq = factsClosedEndSeqBySession.get(sessionId)?.get(turn);
+    return Number.isInteger(endSeq) && seq <= endSeq;
   };
   const recordConfirmedUser = (sessionId, msg) => {
     const key = confirmedUserKey(msg);
@@ -38353,6 +38360,17 @@ ${text}`, seq });
     const closedReplies = facts2.closingReplies;
     const ordered = [...facts2.turns.values()].filter((entry) => Number.isInteger(entry.turn) && entry.turn >= 0).sort((a, b2) => a.turn - b2.turn);
     if (ordered.length === 0) return;
+    for (const entry of ordered) {
+      if (entry.status !== "closed" || !closedReplies?.has(entry.turn) || !Number.isInteger(entry.end?.seq)) continue;
+      const endSeq = entry.end.seq;
+      let byTurnEnd = factsClosedEndSeqBySession.get(sessionId);
+      if (!byTurnEnd) {
+        byTurnEnd = /* @__PURE__ */ new Map();
+        factsClosedEndSeqBySession.set(sessionId, byTurnEnd);
+      }
+      if (endSeq > (byTurnEnd.get(entry.turn) ?? -1)) byTurnEnd.set(entry.turn, endSeq);
+      if (endSeq > (maxFactsEndSeqBySession.get(sessionId) ?? -1)) maxFactsEndSeqBySession.set(sessionId, endSeq);
+    }
     let prunedSynthetic = false;
     let reconciledMaxTurn = ordered[ordered.length - 1].turn;
     sessions2.set((list) => {
@@ -38560,6 +38578,8 @@ ${text}`, seq });
       return next;
     });
     for (const id of turnFactsBySession.keys()) if (!keep(id)) turnFactsBySession.delete(id);
+    for (const id of factsClosedEndSeqBySession.keys()) if (!keep(id)) factsClosedEndSeqBySession.delete(id);
+    for (const id of maxFactsEndSeqBySession.keys()) if (!keep(id)) maxFactsEndSeqBySession.delete(id);
     for (const id of closingRepliesBySession.keys()) if (!keep(id)) closingRepliesBySession.delete(id);
     for (const id of lastFeedMessageCursor.keys()) if (!keep(id)) lastFeedMessageCursor.delete(id);
     for (const id of confirmedUsersBySession.keys()) if (!keep(id)) confirmedUsersBySession.delete(id);
@@ -38597,6 +38617,7 @@ ${text}`, seq });
     recordClosingReply,
     advanceFeedMessageCursor,
     maxCoveredSeqOf,
+    isReplyCoveredByFacts,
     confirmUserMessage,
     noteTurnFacts,
     closingReply,
@@ -39713,6 +39734,7 @@ function createFeedController({
     recordClosingReply,
     advanceFeedMessageCursor,
     maxCoveredSeqOf,
+    isReplyCoveredByFacts,
     confirmUserMessage
   } = sessionStore;
   const onFeed = (event, data) => {
@@ -39726,8 +39748,9 @@ function createFeedController({
       const text = item.kind === "bot" || item.kind === "user" ? item.text : "";
       const hasSeq = Number.isInteger(item.seq);
       const isReplay = Boolean(hasSeq && advanceFeedMessageCursor(sessionId, item.seq, item.block));
+      const hasTurn = Number.isInteger(item.turn) && item.turn >= 0;
       const coveredByFacts = Boolean(
-        text && hasSeq && !(Number.isInteger(item.turn) && item.turn >= 0) && item.seq <= maxCoveredSeqOf(sessionId)
+        text && hasSeq && (hasTurn ? item.kind === "bot" && isReplyCoveredByFacts?.(sessionId, item.turn, item.seq) : item.seq <= maxCoveredSeqOf(sessionId))
       );
       if (item.kind === "user") {
         confirmUserMessage(sessionId, item, { source: "feed" });
@@ -132449,7 +132472,7 @@ function watchBotCompletions({ roster, sessions: sessions2, statuses, unread, ui
         continue;
       }
       if (!seen.has(id)) {
-        const unreadLatest = status?.completionUnread === true && end === outline2.length - 1 && !hidden.includes(latest.turn);
+        const unreadLatest = status?.completionUnread === true && end >= 0 && !hidden.includes(latest.turn);
         markRead(id, unreadLatest ? outline2[end - 1] ?? noReply : latest);
       }
       const read = seen.get(id);
