@@ -22,7 +22,9 @@ test('a browser that is present but cannot start fails everywhere', async () => 
 test('the headless shell comes first, then full Playwright Chromium, then an installed browser', async () => {
   const full = chromium.executablePath()
   const shell = path => path.includes('chromium_headless_shell-')
-  const pick = async exists => (await launchTestBrowser({ env: { CI: 'true' }, exists, launch })).executablePath
+  // Windows looks for installed browsers under PROGRAMFILES and LOCALAPPDATA, so keep the real environment.
+  const env = { ...process.env, CI: 'true', BROWSER_EXECUTABLE_PATH: '' }
+  const pick = async exists => (await launchTestBrowser({ env, exists, launch })).executablePath
   assert.equal(await pick(path => shell(path) || path === full), undefined)
   assert.equal(await pick(path => path === full), full)
   const installed = await pick(path => path !== full && !shell(path))
