@@ -581,10 +581,44 @@ export function install(rt) {
     return changed
   }
 
+  let ruleRevision = 0
+  let cachedBaseRules = null
+  let cachedBaseMeta = null
+  const cachedBotRules = new Map()
+  const invalidatePluginDeniedRules = () => {
+    ruleRevision += 1
+    cachedBaseRules = null
+    cachedBaseMeta = null
+    cachedBotRules.clear()
+  }
+  const createTrackedMap = (onMutate) => {
+    const map = new Map()
+    const origSet = map.set.bind(map)
+    const origDelete = map.delete.bind(map)
+    const origClear = map.clear.bind(map)
+    map.set = (key, value) => {
+      const result = origSet(key, value)
+      onMutate()
+      return result
+    }
+    map.delete = (key) => {
+      const removed = origDelete(key)
+      if (removed) onMutate()
+      return removed
+    }
+    map.clear = () => {
+      if (map.size > 0) {
+        origClear()
+        onMutate()
+      }
+    }
+    return map
+  }
+
   /** @type {Map<string, any>} */
   const builtinPlugins = new Map()
   /** @type {Map<string, any>} */
-  const nativePlugins = new Map()
+  const nativePlugins = createTrackedMap(invalidatePluginDeniedRules)
   // Retain the backing DSH package name of registered native providers even after
   // HMR hot-unload calls `unregisterNativePlugin`, so Engine disable still fails closed.
   /** @type {Map<string, string>} */
@@ -604,9 +638,9 @@ export function install(rt) {
   }
   // Active runtime mounts keyed by `slot:<slot>` or `plugin:<id>`.
   /** @type {Map<string, { id: string, slotTargetId?: string, kind: string, packageName?: string, configHash?: string, dispose: () => Promise<void>, handle?: any, ownedTools: Set<string> }>} */
-  const activeMounts = new Map()
+  const activeMounts = createTrackedMap(invalidatePluginDeniedRules)
   /** @type {Map<string, { status: string, activeId?: string, desiredId?: string, error?: string, restartReason?: string }>} */
-  const runtimeStatus = new Map()
+  const runtimeStatus = createTrackedMap(invalidatePluginDeniedRules)
   // Only read `pluginManager` through `ctx.get(...)`: real Cordis throws when accessing
   // an uninjected service property directly on `ctx`.
   const pluginManager = () => (typeof ctx.get === 'function' ? ctx.get('pluginManager') : null) ?? null
@@ -619,6 +653,8 @@ export function install(rt) {
   const pendingRestartEntriesByPm = (globalThis[PENDING_RESTART_ENTRIES_BY_PM_SYM] ??= new WeakMap())
   const PENDING_RESTART_ENTRY_MASKS_BY_PM_SYM = Symbol.for('ds-bot.plugins.pendingRestartEntryMasksByPm')
   const pendingRestartEntryMasksByPm = (globalThis[PENDING_RESTART_ENTRY_MASKS_BY_PM_SYM] ??= new WeakMap())
+  const PENDING_RESTART_REV_BY_PM_SYM = Symbol.for('ds-bot.plugins.pendingRestartRevByPm')
+  const pendingRestartRevByPm = (globalThis[PENDING_RESTART_REV_BY_PM_SYM] ??= new WeakMap())
   const STALE_CODE_RESTART_BY_PM_SYM = Symbol.for('ds-bot.plugins.staleCodeRestartByPm')
   const staleCodeRestartByPm = (globalThis[STALE_CODE_RESTART_BY_PM_SYM] ??= new WeakMap())
   /** @type {Map<string, { action: string, reason: string, spec?: string, bundleWide?: boolean }>} */
@@ -627,8 +663,22 @@ export function install(rt) {
   const localPendingRestartEntries = new Map()
   /** @type {Map<string, Map<string, { prefixes: string[], tools: string[] }>>} */
   const localPendingRestartEntryMasks = new Map()
+  let localPendingRestartRev = 0
   /** @type {Set<string>} */
   const localStaleCodeRestartPackages = new Set()
+  function getPendingRestartRevision(pm = pluginManager()) {
+    if (!pm || typeof pm !== 'object') return localPendingRestartRev
+    return pendingRestartRevByPm.get(pm) ?? 0
+  }
+  function bumpPendingRestartRevision(pm = pluginManager()) {
+    if (!pm || typeof pm !== 'object') {
+      localPendingRestartRev += 1
+      return localPendingRestartRev
+    }
+    const next = (pendingRestartRevByPm.get(pm) ?? 0) + 1
+    pendingRestartRevByPm.set(pm, next)
+    return next
+  }
   function pendingRestartMapFor(pm = pluginManager()) {
     if (!pm || typeof pm !== 'object') return localPendingRestartPackages
     let map = pendingRestartByPm.get(pm)
@@ -677,13 +727,59 @@ export function install(rt) {
     }
     pendingRestartPackages.set(pkgName, { action: 'enable', reason: reason ?? 'no-hmr' })
   }
+  function setPendingRestartEntryMask(pkgName, entryId, surface, pm = pluginManager()) {
+    const entryMasksMap = pendingRestartEntryMasksMapFor(pm)
+    let maskMap = entryMasksMap.get(pkgName)
+    if (!maskMap) {
+      maskMap = new Map()
+      entryMasksMap.set(pkgName, maskMap)
+    }
+    maskMap.set(entryId, surface)
+    bumpPendingRestartRevision(pm)
+    invalidatePluginDeniedRules()
+  }
+  function deletePendingRestartEntryMask(pkgName, entryId, pm = pluginManager()) {
+    const entryMasksMap = pendingRestartEntryMasksMapFor(pm)
+    const pkgEntryMasks = entryMasksMap.get(pkgName)
+    if (!pkgEntryMasks?.delete(entryId)) return false
+    if (pkgEntryMasks.size === 0) entryMasksMap.delete(pkgName)
+    bumpPendingRestartRevision(pm)
+    invalidatePluginDeniedRules()
+    return true
+  }
+  function clearPendingRestartEntryMasks(pkgName, pm = pluginManager()) {
+    if (!pkgName) return false
+    if (!pendingRestartEntryMasksMapFor(pm).delete(pkgName)) return false
+    bumpPendingRestartRevision(pm)
+    invalidatePluginDeniedRules()
+    return true
+  }
   const pendingRestartPackages = {
     get size() { return pendingRestartMapFor().size },
     has(key) { return pendingRestartMapFor().has(key) },
     get(key) { return pendingRestartMapFor().get(key) },
-    set(key, value) { pendingRestartMapFor().set(key, value); return this },
-    delete(key) { return pendingRestartMapFor().delete(key) },
-    clear() { pendingRestartMapFor().clear() },
+    set(key, value) {
+      pendingRestartMapFor().set(key, value)
+      bumpPendingRestartRevision()
+      invalidatePluginDeniedRules()
+      return this
+    },
+    delete(key) {
+      const removed = pendingRestartMapFor().delete(key)
+      if (removed) {
+        bumpPendingRestartRevision()
+        invalidatePluginDeniedRules()
+      }
+      return removed
+    },
+    clear() {
+      const map = pendingRestartMapFor()
+      if (map.size > 0) {
+        map.clear()
+        bumpPendingRestartRevision()
+        invalidatePluginDeniedRules()
+      }
+    },
     keys() { return pendingRestartMapFor().keys() },
     values() { return pendingRestartMapFor().values() },
     entries() { return pendingRestartMapFor().entries() },
@@ -730,6 +826,7 @@ export function install(rt) {
     slotsSuspended: store.slotsSuspended === true,
   })
   const syncSignatureAfterStoreWrite = (store = pluginStore()) => {
+    invalidatePluginDeniedRules()
     if (isReadOnly()) return
     if (activeReconcileAllDepth > 0) {
       if (
@@ -1054,6 +1151,7 @@ export function install(rt) {
     const changed = merged.length !== prev.length || merged.some((v, i) => v !== prev[i])
     if (changed) {
       store.bundleTools[pkgName] = merged
+      invalidatePluginDeniedRules()
       if (reapply) reapplyPluginToolMasks()
     }
     return changed
@@ -1063,6 +1161,7 @@ export function install(rt) {
     const pm = pluginManager()
     if (!pm || typeof pm.listBundles !== 'function') {
       cachedBundles = new Map()
+      invalidatePluginDeniedRules()
       return cachedBundles
     }
     try {
@@ -1078,6 +1177,7 @@ export function install(rt) {
         }
       }
       cachedBundles = next
+      invalidatePluginDeniedRules()
       // Sync explicit DSH per-bundle tool ownership metadata into `bundleTools` for enabled
       // bundles so unprefixed plugins activated via restart-required gain per-Bot controls
       // and verified tool-surface masks without heuristic global diffs.
@@ -1155,6 +1255,7 @@ export function install(rt) {
           maskPruned = true
         }
       }
+      if (maskPruned) invalidatePluginDeniedRules()
       const orphanBundleToolPkgs = Object.keys(store.bundleTools)
         .filter(pkg => !next.has(pkg) && !pendingRestartPackages.has(pkg))
       let standalonePluginPkgs = null
@@ -1170,11 +1271,14 @@ export function install(rt) {
           }
         }
       }
+      let orphanDeleted = false
       for (const pkg of orphanBundleToolPkgs) {
         if (standalonePluginPkgs?.has(pkg)) continue
         delete store.bundleTools[pkg]
         pruned = true
+        orphanDeleted = true
       }
+      if (orphanDeleted) invalidatePluginDeniedRules()
       for (const pkg of Object.keys(store.trustedOfficialBundles)) {
         const bundle = next.get(pkg)
         const pendingAction = pendingRestartPackages.get(pkg)?.action
@@ -2640,8 +2744,12 @@ function oversizedConsentMessage(hashError) {
     }
   }
 
-  function findCatalogEntry(id, catalogEntries = peekCatalog().entries) {
-    return catalogEntries.find(e => e.id === id)
+  function findCatalogEntry(id, catalog = peekCatalog()) {
+    if (catalog && !Array.isArray(catalog) && catalog.byId instanceof Map) {
+      return catalog.byId.get(id)
+    }
+    const entries = Array.isArray(catalog) ? catalog : catalog?.entries
+    return Array.isArray(entries) ? entries.find(e => e.id === id) : undefined
   }
 
   function findCustomEntry(id) {
@@ -2652,8 +2760,8 @@ function oversizedConsentMessage(hashError) {
     return own(pluginStore().snapshots, id)
   }
 
-  function findKnownEntry(id, catalogEntries = peekCatalog().entries) {
-    const entry = findCustomEntry(id) ?? findCatalogEntry(id, catalogEntries) ?? findSnapshotEntry(id)
+  function findKnownEntry(id, catalog = peekCatalog()) {
+    const entry = findCustomEntry(id) ?? findCatalogEntry(id, catalog) ?? findSnapshotEntry(id)
     return normalizeRetiredSlotEntry(entry)
   }
 
@@ -2689,6 +2797,7 @@ function oversizedConsentMessage(hashError) {
       ...(entry.sourceName ? { sourceName: entry.sourceName } : {}),
     }
     store.snapshots[entry.id] = snap
+    invalidatePluginDeniedRules()
   }
 
   function boundInstalledPackageOf(targetId, entry = null) {
@@ -4012,7 +4121,7 @@ function oversizedConsentMessage(hashError) {
     const store = pluginStore()
     let changed = pendingRestartPackages.delete(pkgName)
     pendingRestartEntriesMapFor().delete(pkgName)
-    if (pendingRestartEntryMasksMapFor().delete(pkgName)) changed = true
+    if (clearPendingRestartEntryMasks(pkgName)) changed = true
     if (store.knownPrefixes[pkgName]) {
       delete store.knownPrefixes[pkgName]
       changed = true
@@ -4021,6 +4130,7 @@ function oversizedConsentMessage(hashError) {
       delete store.knownTools[pkgName]
       changed = true
     }
+    if (changed) invalidatePluginDeniedRules()
     return changed
   }
 
@@ -4064,7 +4174,7 @@ function oversizedConsentMessage(hashError) {
     })
     if (bundleWide !== false) {
       pendingRestartEntriesMapFor().delete(pkgName)
-      pendingRestartEntryMasksMapFor().delete(pkgName)
+      clearPendingRestartEntryMasks(pkgName)
     }
     if (mergedPrefixes.length > 0 && JSON.stringify(store.knownPrefixes[pkgName] ?? null) !== JSON.stringify(mergedPrefixes)) {
       store.knownPrefixes[pkgName] = mergedPrefixes
@@ -4074,6 +4184,7 @@ function oversizedConsentMessage(hashError) {
       store.knownTools[pkgName] = mergedTools
       storeMutated = true
     }
+    invalidatePluginDeniedRules()
     return { storeMutated, hasKnownSurface }
   }
 
@@ -5149,6 +5260,7 @@ function oversizedConsentMessage(hashError) {
     const sig = ro ? 'readonly' : fingerprint(pluginStore())
     if (pendingSyncSignature === null && sig === lastSyncSignature) return undefined
     if (sig === pendingSyncSignature && pendingAbortEpoch === readOnlyAbortEpoch) return undefined
+    invalidatePluginDeniedRules()
     const token = ++syncScheduleSeq
     pendingSyncSignature = sig
     pendingAbortEpoch = readOnlyAbortEpoch
@@ -5162,16 +5274,28 @@ function oversizedConsentMessage(hashError) {
 
   const canUseAppPane = hostCanControlAppPane(rt)
 
-  // Compute tool denial rules for a Bot:
-  // - `prefixes` / `exact`: global inherited tools masked via `agent.ctx.tools.restrict()`
-  // - `scopedDenied`: Agent-scoped team tools (`read_browser` and per-Bot disabled native plugin tools)
-  // - `protectedTools`: DS Bot core team tools that plugin prefixes can never mask
-  function pluginDeniedRules(botId) {
+  function getBasePluginDeniedRules() {
     const store = pluginStore()
-    const prefixes = new Set()
-    const exact = new Set()
-    const scopedDenied = new Set()
-    const catalogEntries = peekCatalog().entries
+    const catalogSnapshot = peekCatalog()
+    const teamToolsLength = Array.isArray(rt.teamTools) ? rt.teamTools.length : 0
+    const pendingRestartRev = getPendingRestartRevision()
+    if (
+      cachedBaseRules
+      && cachedBaseMeta
+      && cachedBaseMeta.revision === ruleRevision
+      && cachedBaseMeta.pendingRestartRev === pendingRestartRev
+      && cachedBaseMeta.catalogSnapshot === catalogSnapshot
+      && cachedBaseMeta.store === store
+      && cachedBaseMeta.teamToolsLength === teamToolsLength
+    ) {
+      return cachedBaseRules
+    }
+
+    cachedBotRules.clear()
+    const catalogEntries = catalogSnapshot.entries
+    const basePrefixes = new Set()
+    const baseExact = new Set()
+    const baseScopedDenied = new Set()
     const activeBrowserMount = activeMounts.get('slot:browser')
     const activeBrowserId = activeBrowserMount?.slotTargetId ?? 'builtin:readonly'
 
@@ -5181,10 +5305,10 @@ function oversizedConsentMessage(hashError) {
     if (activeBrowserId !== 'builtin:readonly' && activeBrowserMount) {
       const surface = browserSurfaceFor(activeBrowserId, Boolean(activeBrowserMount.descriptor?.controlsPane))
       if (!surface.controlsPane) {
-        exact.add('read_browser')
-        scopedDenied.add('read_browser')
-        exact.add('open_browser')
-        scopedDenied.add('open_browser')
+        baseExact.add('read_browser')
+        baseScopedDenied.add('read_browser')
+        baseExact.add('open_browser')
+        baseScopedDenied.add('open_browser')
       }
     }
 
@@ -5203,12 +5327,22 @@ function oversizedConsentMessage(hashError) {
         activeSlotPackages.add(mount.packageName)
       }
     }
-    const slotEntries = [
-      ...catalogEntries,
-      ...Object.values(store.custom),
-      ...Object.values(store.snapshots),
-      ...RETIRED_CATALOG_SLOT_BUNDLES,
-    ].filter(e => e?.slot && e.kind === 'dsh')
+    const catalogSlotEntries = Array.isArray(catalogSnapshot.dshSlotEntries)
+      ? catalogSnapshot.dshSlotEntries
+      : catalogEntries.filter(e => e?.slot && e.kind === 'dsh')
+    const slotEntriesWithBundles = []
+    const pushSlotEntry = (entry) => {
+      if (!entry?.slot || entry.kind !== 'dsh') return
+      const matched = installedBundlesForEntry(entry)
+      const fallbackPkg = entry.install?.packageName ?? entry.packageName
+      if (matched.length === 0 && !(fallbackPkg && pendingRestartPackages.has(fallbackPkg))) return
+      slotEntriesWithBundles.push({ entry, matched, fallbackPkg })
+    }
+    for (const entry of catalogSlotEntries) pushSlotEntry(entry)
+    for (const entry of Object.values(store.custom)) pushSlotEntry(entry)
+    for (const entry of Object.values(store.snapshots)) pushSlotEntry(entry)
+    for (const entry of RETIRED_CATALOG_SLOT_BUNDLES) pushSlotEntry(entry)
+
     // Prefixes belonging to an active plain DSH slot bundle or any healthy enabled DSH
     // bundle (not pending restart or blocked) must never be masked by an inactive, disabled,
     // or removed sibling alias sharing the same prefixes. Track owning bundle names per
@@ -5234,36 +5368,35 @@ function oversizedConsentMessage(hashError) {
       }
       return false
     }
-    for (const entry of slotEntries) {
-      const matched = installedBundlesForEntry(entry)
+    for (const { entry, matched } of slotEntriesWithBundles) {
       const activeMatched = matched.filter(b => activeSlotPackages.has(b.name) && !pendingRestartPackages.has(b.name))
       for (const b of activeMatched) {
         for (const p of cleanPrefixes(entry.toolPrefixes)) recordActiveDshPrefix(p, b.name)
       }
     }
-    const nonSlotDshEntries = [
-      ...catalogEntries,
-      ...Object.values(store.custom),
-      ...Object.values(store.snapshots),
-    ].filter(e => e?.kind === 'dsh' && !e.slot)
-    for (const entry of nonSlotDshEntries) {
-      const matched = installedBundlesForEntry(entry)
-      const healthyMatched = matched.filter(b =>
-        b.enabled === true
-        && isBundleResolvable(b)
-        && !pendingRestartPackages.has(b.name)
-        && !hasBlockedRuntimeStatus(b.name, catalogEntries)
-        && own(store.knownPrefixes, b.name) === undefined
-        && own(store.knownTools, b.name) === undefined,
-      )
-      for (const b of healthyMatched) {
-        for (const p of cleanPrefixes(entry.toolPrefixes)) recordActiveDshPrefix(p, b.name)
+    if (cachedBundles.size > 0) {
+      const nonSlotDshEntries = [
+        ...catalogEntries,
+        ...Object.values(store.custom),
+        ...Object.values(store.snapshots),
+      ].filter(e => e?.kind === 'dsh' && !e.slot)
+      for (const entry of nonSlotDshEntries) {
+        const matched = installedBundlesForEntry(entry)
+        const healthyMatched = matched.filter(b =>
+          b.enabled === true
+          && isBundleResolvable(b)
+          && !pendingRestartPackages.has(b.name)
+          && !hasBlockedRuntimeStatus(b.name, catalogEntries)
+          && own(store.knownPrefixes, b.name) === undefined
+          && own(store.knownTools, b.name) === undefined,
+        )
+        for (const b of healthyMatched) {
+          for (const p of cleanPrefixes(entry.toolPrefixes)) recordActiveDshPrefix(p, b.name)
+        }
       }
     }
     const inactiveSlotPackages = new Set()
-    for (const entry of slotEntries) {
-      const matched = installedBundlesForEntry(entry)
-      const fallbackPkg = entry.install?.packageName ?? entry.packageName
+    for (const { entry, matched, fallbackPkg } of slotEntriesWithBundles) {
       const pkgs = matched.length > 0
         ? matched.map(b => b.name)
         : (fallbackPkg && pendingRestartPackages.has(fallbackPkg) ? [fallbackPkg] : [])
@@ -5274,7 +5407,7 @@ function oversizedConsentMessage(hashError) {
             inactiveSlotPackages.add(pkg)
           }
           for (const p of cleanPrefixes(entry.toolPrefixes)) {
-            if (!activeDshPrefixes.has(p)) prefixes.add(p)
+            if (!activeDshPrefixes.has(p)) basePrefixes.add(p)
           }
         }
       }
@@ -5282,26 +5415,14 @@ function oversizedConsentMessage(hashError) {
 
     // 3. Mask knownPrefixes and exact knownTools of removed or disabled DSH bundles waiting for restart.
     const protectedCore = coreToolsSnapshot()
-    const disabledPluginIds = new Set()
-    const activeOwnedTools = new Set()
-    if (botId) {
-      for (const [pluginId, offBots] of Object.entries(store.offFor)) {
-        if (!Array.isArray(offBots) || !offBots.includes(botId)) continue
-        const entry = resolveIsolatedNativeDescriptor(pluginId)
-          ?? findKnownEntry(pluginId, catalogEntries)
-          ?? resolveBoundNativeDescriptor(pluginId)
-        if (entry?.slot || (!entry && (pluginId.startsWith('dsh:') || pluginId.startsWith('dsh-pkg:')) && findRetiredSlotBundle(pluginId.replace(/^dsh(?:-pkg)?:/, ''))?.slot)) continue
-        disabledPluginIds.add(pluginId)
-      }
-    }
-    for (const [mountKey, mount] of activeMounts.entries()) {
+    const allActiveOwnedTools = new Set()
+    for (const mount of activeMounts.values()) {
       const mountPkg = mount?.packageName ?? mount?.descriptor?.packageName ?? null
       if (mountPkg && pendingRestartPackages.has(mountPkg)) {
-        for (const toolName of mount.ownedTools) scopedDenied.add(toolName)
+        for (const toolName of mount.ownedTools) baseScopedDenied.add(toolName)
         continue
       }
-      if (mountKey.startsWith('plugin:') && disabledPluginIds.has(mountKey.slice('plugin:'.length))) continue
-      for (const toolName of mount.ownedTools) activeOwnedTools.add(toolName)
+      for (const toolName of mount.ownedTools) allActiveOwnedTools.add(toolName)
     }
     const activeDshTools = new Set()
     const collectActiveDshTools = (pkg, bundle) => {
@@ -5335,19 +5456,20 @@ function oversizedConsentMessage(hashError) {
         collectActiveDshTools(pkg, bundle)
       }
     }
+    const candidateExactTools = new Set()
     for (const pkg of inactiveSlotPackages) {
       const list = store.bundleTools[pkg]
       if (!Array.isArray(list)) continue
       for (const toolName of list) {
         const clean = typeof toolName === 'string' ? toolName.trim() : ''
-        if (clean && !protectedCore.has(clean) && !activeOwnedTools.has(clean) && !activeDshTools.has(clean)) exact.add(clean)
+        if (clean && !protectedCore.has(clean) && !activeDshTools.has(clean)) candidateExactTools.add(clean)
       }
     }
 
     for (const [pkg, list] of Object.entries(store.knownPrefixes)) {
       if (!activeSlotPackages.has(pkg)) {
         for (const p of cleanPrefixes(list)) {
-          if (!activeDshPrefixes.has(p)) prefixes.add(p)
+          if (!activeDshPrefixes.has(p)) basePrefixes.add(p)
         }
       }
     }
@@ -5355,19 +5477,19 @@ function oversizedConsentMessage(hashError) {
       if (!activeSlotPackages.has(pkg) && Array.isArray(list)) {
         for (const toolName of list) {
           const clean = typeof toolName === 'string' ? toolName.trim() : ''
-          if (clean && !protectedCore.has(clean) && !activeOwnedTools.has(clean) && !activeDshTools.has(clean)) exact.add(clean)
+          if (clean && !protectedCore.has(clean) && !activeDshTools.has(clean)) candidateExactTools.add(clean)
         }
       }
     }
     for (const [pkg, entryMasks] of pendingRestartEntryMasksMapFor().entries()) {
       for (const surface of entryMasks.values()) {
         for (const p of cleanPrefixes(surface?.prefixes)) {
-          if (!isPrefixOwnedByOtherActiveBundle(p, pkg)) prefixes.add(p)
+          if (!isPrefixOwnedByOtherActiveBundle(p, pkg)) basePrefixes.add(p)
         }
         if (Array.isArray(surface?.tools)) {
           for (const toolName of surface.tools) {
             const clean = typeof toolName === 'string' ? toolName.trim() : ''
-            if (clean && !protectedCore.has(clean) && !activeOwnedTools.has(clean)) exact.add(clean)
+            if (clean && !protectedCore.has(clean)) candidateExactTools.add(clean)
           }
         }
       }
@@ -5376,20 +5498,94 @@ function oversizedConsentMessage(hashError) {
       if (bundle?.enabled !== true || activeSlotPackages.has(pkg) || !hasBlockedRuntimeStatus(pkg, catalogEntries)) continue
       const { prefixes: blockedPrefixes, tools: blockedTools } = knownToolSurfaceForBundle(pkg, catalogEntries, store)
       for (const p of blockedPrefixes) {
-        if (!activeDshPrefixes.has(p)) prefixes.add(p)
+        if (!activeDshPrefixes.has(p)) basePrefixes.add(p)
       }
       for (const toolName of blockedTools) {
         const clean = typeof toolName === 'string' ? toolName.trim() : ''
-        if (clean && !protectedCore.has(clean) && !activeOwnedTools.has(clean) && !activeDshTools.has(clean)) exact.add(clean)
+        if (clean && !protectedCore.has(clean) && !activeDshTools.has(clean)) candidateExactTools.add(clean)
       }
     }
 
+    // Pre-index non-slot per-Bot off switches once per revision using O(1) catalog byId lookup.
+    const offEntriesByBot = new Map()
+    for (const [pluginId, offBots] of Object.entries(store.offFor)) {
+      if (!Array.isArray(offBots) || offBots.length === 0) continue
+      const entry = resolveIsolatedNativeDescriptor(pluginId)
+        ?? findKnownEntry(pluginId, catalogSnapshot)
+        ?? resolveBoundNativeDescriptor(pluginId)
+      if (entry?.slot || (!entry && (pluginId.startsWith('dsh:') || pluginId.startsWith('dsh-pkg:')) && findRetiredSlotBundle(pluginId.replace(/^dsh(?:-pkg)?:/, ''))?.slot)) continue
+      const record = { pluginId, entry }
+      const seenBots = offBots.length > 1 ? new Set() : null
+      for (const targetBotId of offBots) {
+        if (!targetBotId) continue
+        if (seenBots) {
+          if (seenBots.has(targetBotId)) continue
+          seenBots.add(targetBotId)
+        }
+        let list = offEntriesByBot.get(targetBotId)
+        if (!list) {
+          list = []
+          offEntriesByBot.set(targetBotId, list)
+        }
+        list.push(record)
+      }
+    }
+
+    cachedBaseMeta = { revision: ruleRevision, pendingRestartRev, catalogSnapshot, store, teamToolsLength }
+    cachedBaseRules = {
+      store,
+      basePrefixes,
+      baseExact,
+      baseScopedDenied,
+      protectedCore,
+      allActiveOwnedTools,
+      candidateExactTools,
+      offEntriesByBot,
+    }
+    return cachedBaseRules
+  }
+
+  function getCompiledPluginDeniedRules(botId) {
+    const base = getBasePluginDeniedRules()
+    const cacheKey = botId ? String(botId) : ''
+    const existing = cachedBotRules.get(cacheKey)
+    if (existing) return existing
+
+    const disabledEntries = botId ? (base.offEntriesByBot.get(botId) ?? null) : null
+    const prefixes = new Set(base.basePrefixes)
+    const exactSet = new Set(base.baseExact)
+    const scopedDenied = new Set(base.baseScopedDenied)
+    const protectedCore = base.protectedCore
+
+    let activeOwnedTools = base.allActiveOwnedTools
+    if (disabledEntries && disabledEntries.length > 0) {
+      let hasDisabledMount = false
+      for (const { pluginId } of disabledEntries) {
+        if (activeMounts.has(`plugin:${pluginId}`)) {
+          hasDisabledMount = true
+          break
+        }
+      }
+      if (hasDisabledMount) {
+        const disabledIds = new Set(disabledEntries.map(item => item.pluginId))
+        activeOwnedTools = new Set()
+        for (const [mountKey, mount] of activeMounts.entries()) {
+          const mountPkg = mount?.packageName ?? mount?.descriptor?.packageName ?? null
+          if (mountPkg && pendingRestartPackages.has(mountPkg)) continue
+          if (mountKey.startsWith('plugin:') && disabledIds.has(mountKey.slice('plugin:'.length))) continue
+          for (const toolName of mount.ownedTools) activeOwnedTools.add(toolName)
+        }
+      }
+    }
+
+    for (const clean of base.candidateExactTools) {
+      if (!activeOwnedTools.has(clean)) exactSet.add(clean)
+    }
+
     // 4. Per-Bot off switches (`state.plugins.offFor[pluginId]`) for non-slot plugins.
-    if (botId) {
-      for (const pluginId of disabledPluginIds) {
-        const entry = resolveIsolatedNativeDescriptor(pluginId)
-          ?? findKnownEntry(pluginId, catalogEntries)
-          ?? resolveBoundNativeDescriptor(pluginId)
+    if (disabledEntries) {
+      const store = base.store
+      for (const { pluginId, entry } of disabledEntries) {
         // For native plugins whose tools are registered in Agent scope, record exact owned tool names.
         const nativeMount = activeMounts.get(`plugin:${pluginId}`)
         if (nativeMount) {
@@ -5405,34 +5601,58 @@ function oversizedConsentMessage(hashError) {
         const discovered = pkgForEntry && Array.isArray(store.bundleTools[pkgForEntry]) ? store.bundleTools[pkgForEntry] : []
         for (const toolName of discovered) {
           const clean = typeof toolName === 'string' ? toolName.trim() : ''
-          if (clean && !protectedCore.has(clean) && !activeOwnedTools.has(clean)) exact.add(clean)
+          if (clean && !protectedCore.has(clean) && !activeOwnedTools.has(clean)) exactSet.add(clean)
         }
       }
     }
 
-    return {
-      prefixes: [...prefixes],
-      exact: [...exact],
+    const compiled = {
+      prefixes: Object.freeze([...prefixes]),
+      exact: Object.freeze([...exactSet]),
+      exactSet,
       scopedDenied,
       activeOwnedTools,
       protectedTools: protectedCore,
     }
+    cachedBotRules.set(cacheKey, compiled)
+    return compiled
+  }
+
+  // Compute tool denial rules for a Bot:
+  // - `prefixes` / `exact`: global inherited tools masked via `agent.ctx.tools.restrict()`
+  // - `scopedDenied`: Agent-scoped team tools (`read_browser` and per-Bot disabled native plugin tools)
+  // - `protectedTools`: DS Bot core team tools that plugin prefixes can never mask
+  function pluginDeniedRules(botId) {
+    const compiled = getCompiledPluginDeniedRules(botId)
+    return {
+      prefixes: [...compiled.prefixes],
+      exact: [...compiled.exact],
+      scopedDenied: new Set(compiled.scopedDenied),
+      activeOwnedTools: new Set(compiled.activeOwnedTools),
+      protectedTools: new Set(compiled.protectedTools),
+    }
+  }
+
+  function matchPluginDeniedRules(rules, toolName) {
+    if (!toolName) return false
+    if (rules.scopedDenied.has(toolName) || rules.exactSet.has(toolName)) return true
+    if (rules.protectedTools.has(toolName) || rules.activeOwnedTools.has(toolName)) return false
+    for (let i = 0; i < rules.prefixes.length; i += 1) {
+      const prefix = rules.prefixes[i]
+      if (prefix && toolName.startsWith(prefix)) return true
+    }
+    return false
   }
 
   // For a whole list of tools: working out the rules is what costs time.
   function pluginToolBlockerFor(botId) {
-    const rules = pluginDeniedRules(botId)
-    const exact = new Set(rules.exact)
-    return toolName => {
-      if (!toolName) return false
-      if (rules.scopedDenied.has(toolName) || exact.has(toolName)) return true
-      if (rules.protectedTools.has(toolName) || rules.activeOwnedTools.has(toolName)) return false
-      return rules.prefixes.some(prefix => prefix && toolName.startsWith(prefix))
-    }
+    const rules = getCompiledPluginDeniedRules(botId)
+    return toolName => matchPluginDeniedRules(rules, toolName)
   }
 
   function isPluginToolBlockedForBot(botId, toolName) {
-    return toolName ? pluginToolBlockerFor(botId)(toolName) : false
+    if (!toolName) return false
+    return matchPluginDeniedRules(getCompiledPluginDeniedRules(botId), toolName)
   }
 
   function browserSurfaceFor(id, controlsPane) {
@@ -6236,6 +6456,7 @@ function oversizedConsentMessage(hashError) {
           if (prevConsentRecord === undefined) delete store.consent[pendingSlotConsentUpgrade.key]
           else store.consent[pendingSlotConsentUpgrade.key] = prevConsentRecord
         }
+        invalidatePluginDeniedRules()
         if (lastSyncSignature !== null && lastSyncSignature !== 'readonly') lastSyncSignature = prevSig
         throw saveError
       }
@@ -6315,6 +6536,7 @@ function oversizedConsentMessage(hashError) {
         runtimeStatus.set(mountKey, { ...stat, desiredId: bareKey })
       }
     }
+    if (mutated) invalidatePluginDeniedRules()
     return mutated
   }
 
@@ -6429,6 +6651,7 @@ function oversizedConsentMessage(hashError) {
         if (demoteBareBundleId(store, pkg, catalogEntries)) mutated = true
       }
     }
+    if (mutated) invalidatePluginDeniedRules()
     return mutated
   }
 
@@ -6474,6 +6697,7 @@ function oversizedConsentMessage(hashError) {
       runtimeStatus.delete(`plugin:${nativeId}`)
       moved = true
     }
+    if (moved) invalidatePluginDeniedRules()
     return moved
   }
 
@@ -6527,6 +6751,9 @@ function oversizedConsentMessage(hashError) {
     if (isolatedStat) {
       if (!runtimeStatus.has(`plugin:${nativeId}`)) runtimeStatus.set(`plugin:${nativeId}`, isolatedStat)
       runtimeStatus.delete(`plugin:${isolatedKey}`)
+    }
+    if (isolatedEnabled !== undefined || isolatedOffFor !== undefined) {
+      invalidatePluginDeniedRules()
     }
   }
 
@@ -6820,6 +7047,7 @@ function oversizedConsentMessage(hashError) {
       } else {
         promoteIsolatedBundleId(store, actualPkg, catalogEntries)
       }
+      invalidatePluginDeniedRules()
     } else if (customMeta && typeof customMeta === 'object') {
       const nextId = `dsh:${actualPkg}`
       const priorNextBound = boundInstalledPackageOf(nextId)
@@ -6854,6 +7082,7 @@ function oversizedConsentMessage(hashError) {
       }
       activeTargetId = nextId
       if (metaSlot) desiredSlot = metaSlot
+      invalidatePluginDeniedRules()
     }
 
     const snapshotTarget = existingEntry ?? (!customMeta ? catalogInstallMatch : null)
@@ -6876,8 +7105,11 @@ function oversizedConsentMessage(hashError) {
         allowHostTrustedRemovable: true,
       })
       if (!pendingRestartPackages.has(remappedOldPkg)) {
+        const clearedRemapped = own(store.knownPrefixes, remappedOldPkg) !== undefined
+          || own(store.knownTools, remappedOldPkg) !== undefined
         delete store.knownPrefixes[remappedOldPkg]
         delete store.knownTools[remappedOldPkg]
+        if (clearedRemapped) invalidatePluginDeniedRules()
       }
     }
     const installedBundleNow = cachedBundles.get(actualPkg)
@@ -6897,6 +7129,7 @@ function oversizedConsentMessage(hashError) {
       }
       store.slots[desiredSlot] = activeTargetId
       store.slotPackages[desiredSlot] = { id: activeTargetId, packageName: actualPkg }
+      invalidatePluginDeniedRules()
     }
     const currentProfileDir = typeof ctx.get === 'function' ? (ctx.get('profileContext')?.dir ?? null) : null
     const installUntrusted = await installedFromUntrustedRegistry(effectiveRegistry, result, pm, { packageName: actualPkg, profileDir: currentProfileDir })
@@ -8322,6 +8555,7 @@ function oversizedConsentMessage(hashError) {
       const apply = value => {
         if (value === undefined) delete store.slotsSuspended
         else store.slotsSuspended = value
+        invalidatePluginDeniedRules()
       }
       suspendingSlots = suspend
       try {
@@ -8749,6 +8983,7 @@ function oversizedConsentMessage(hashError) {
 
         const beforeTools = snapshotHostToolNames()
         const res = await withReconcilePmMutation(() => pm.setBundleEnabled(cleanPkg, true))
+        if (stopped) return res
         if (res?.application === 'applied' || res?.application === 'overridden' || res?.application === 'restart-required') {
           const shouldRecordOwnership = !hostTrusted && !reservedEngineCua && (manage === true || isDsBotManagedBundle(bundle, catalogEntries))
           if (multiGate && shouldRecordOwnership && !multiGate.hasExistingConsentRecord) {
@@ -8770,6 +9005,7 @@ function oversizedConsentMessage(hashError) {
             }
           } else if (res.application === 'applied') {
             const current = (await refreshBundles()).get(cleanPkg)
+            if (stopped) return res
             if (current?.enabled === true) {
               if (!deferUnmask) {
                 enforcementDisabled.delete(cleanPkg)
@@ -8999,6 +9235,7 @@ function oversizedConsentMessage(hashError) {
 
         const beforeTools = pkgName ? snapshotHostToolNames() : null
         const res = await withReconcilePmMutation(() => pm.setPluginEnabled(cleanEntryId, true), { selfReasons: SELF_PLUGIN_PM_REASONS })
+        if (stopped) return res
         const app = res?.application ?? res?.outcome
         if (app === 'applied' || app === 'overridden' || app === 'restart-required') {
           clearBlockedStatusForKeys([targetId, ...(pkgName ? consentKeysForBundle(pkgName, peekCatalog().entries) : [])])
@@ -9012,10 +9249,7 @@ function oversizedConsentMessage(hashError) {
                   if (pendingEntries?.delete(cleanEntryId)) {
                     if (pendingEntries.size === 0) entriesMap.delete(pkgName)
                   }
-                  const entryMasksMap = pendingRestartEntryMasksMapFor(pm)
-                  const pkgEntryMasks = entryMasksMap.get(pkgName)
-                  if (pkgEntryMasks?.delete(cleanEntryId)) {
-                    if (pkgEntryMasks.size === 0) entryMasksMap.delete(pkgName)
+                  if (deletePendingRestartEntryMask(pkgName, cleanEntryId, pm)) {
                     reapplyPluginToolMasks()
                   }
                 }
@@ -9023,6 +9257,7 @@ function oversizedConsentMessage(hashError) {
                 const afterPlugins = typeof pm.listPlugins === 'function'
                   ? await Promise.resolve(pm.listPlugins()).catch(() => [])
                   : []
+                if (stopped) return res
                 const { hasEnabledSibling } = inspectBundlePluginRows(pkgName, cleanEntryId, current, afterPlugins)
                 if (!hasEnabledSibling || pendingRestartPackages.has(pkgName)) {
                   enforcementDisabled.delete(pkgName)
@@ -9031,6 +9266,7 @@ function oversizedConsentMessage(hashError) {
               }
             } else if (app === 'applied') {
               const current = (await refreshBundles()).get(pkgName)
+              if (stopped) return res
               if (!current || current.enabled === true) {
                 let maskCleared = false
                 if (!deferUnmask) {
@@ -9041,16 +9277,14 @@ function oversizedConsentMessage(hashError) {
                       pendingEntries.delete(cleanEntryId)
                       if (pendingEntries.size === 0) entriesMap.delete(pkgName)
                     }
-                    const entryMasksMap = pendingRestartEntryMasksMapFor(pm)
-                    const pkgEntryMasks = entryMasksMap.get(pkgName)
-                    if (pkgEntryMasks?.delete(cleanEntryId)) {
-                      if (pkgEntryMasks.size === 0) entryMasksMap.delete(pkgName)
+                    if (deletePendingRestartEntryMask(pkgName, cleanEntryId, pm)) {
                       maskCleared = true
                     }
                   }
                   const afterPlugins = typeof pm.listPlugins === 'function'
                     ? await Promise.resolve(pm.listPlugins()).catch(() => [])
                     : []
+                  if (stopped) return res
                   const { hasDisabledSibling } = inspectBundlePluginRows(pkgName, cleanEntryId, current, afterPlugins)
                   const remainingPending = pendingRestartEntriesMapFor(pm).get(pkgName)?.size ?? 0
                   const pendingPkg = pendingRestartPackages.get(pkgName)
@@ -9257,7 +9491,7 @@ function oversizedConsentMessage(hashError) {
             return { masked: true }
           }
           pendingRestartEntriesMapFor().delete(cleanPkg)
-          pendingRestartEntryMasksMapFor().delete(cleanPkg)
+          clearPendingRestartEntryMasks(cleanPkg)
           if (app === 'applied' && !pendingRestartPackages.has(cleanPkg) && !hasLiveMaskedToolFor(cleanPkg, store)) {
             const pm = pluginManager()
             if (pm) seenEnabledSetFor(pm).delete(cleanPkg)
@@ -9417,6 +9651,7 @@ function oversizedConsentMessage(hashError) {
       if (!cleanPkg) return { maskCleared: false, discoveredChanged: false }
       await rt.load()
       const current = (await refreshBundles()).get(cleanPkg) ?? null
+      if (stopped || isReadOnly()) return { maskCleared: false, discoveredChanged: false }
       if (SYSTEM_BUNDLES.has(cleanPkg) || (current && isSystemBundle(current, peekCatalog().entries))) {
         return { maskCleared: false, discoveredChanged: false }
       }
@@ -9530,6 +9765,7 @@ function oversizedConsentMessage(hashError) {
       const livePlugins = typeof pm?.listPlugins === 'function'
         ? await Promise.resolve(pm.listPlugins()).catch(() => [])
         : []
+      if (stopped || isReadOnly()) return { maskCleared: false, discoveredChanged: false }
       const cleanStr = v => (typeof v === 'string' && v.trim() ? v.trim() : null)
       const targetLiveRow = Array.isArray(livePlugins)
         ? livePlugins.find(r => cleanStr(r?.entryId ?? r?.id) === cleanEntryId) ?? null
@@ -9547,7 +9783,6 @@ function oversizedConsentMessage(hashError) {
       const { siblingRows, hasEnabledSibling, hasDisabledSibling } = inspectBundlePluginRows(resolvedPkg, cleanEntryId, current, livePlugins)
       const app = res?.application ?? res?.outcome
       const entriesMap = pendingRestartEntriesMapFor(pm)
-      const entryMasksMap = pendingRestartEntryMasksMapFor(pm)
       const pendingEntries = entriesMap.get(resolvedPkg)
 
       if (enabled === false) {
@@ -9561,12 +9796,7 @@ function oversizedConsentMessage(hashError) {
           if (hasEnabledSibling) {
             const entrySurface = extractExplicitEntryToolSurface(cleanEntryId, targetLiveRow, current, livePlugins, siblingRows)
             if (entrySurface.prefixes.length > 0 || entrySurface.tools.length > 0) {
-              let maskMap = entryMasksMap.get(resolvedPkg)
-              if (!maskMap) {
-                maskMap = new Map()
-                entryMasksMap.set(resolvedPkg, maskMap)
-              }
-              maskMap.set(cleanEntryId, entrySurface)
+              setPendingRestartEntryMask(resolvedPkg, cleanEntryId, entrySurface, pm)
               reapplyPluginToolMasks()
               return { maskCleared: false, discoveredChanged: false }
             }
@@ -9578,9 +9808,7 @@ function oversizedConsentMessage(hashError) {
             pendingEntries.delete(cleanEntryId)
             if (pendingEntries.size === 0) entriesMap.delete(resolvedPkg)
           }
-          const pkgEntryMasks = entryMasksMap.get(resolvedPkg)
-          if (pkgEntryMasks?.delete(cleanEntryId)) {
-            if (pkgEntryMasks.size === 0) entryMasksMap.delete(resolvedPkg)
+          if (deletePendingRestartEntryMask(resolvedPkg, cleanEntryId, pm)) {
             reapplyPluginToolMasks()
           }
           if (!hasEnabledSibling) {
@@ -9611,9 +9839,7 @@ function oversizedConsentMessage(hashError) {
               pendingEntries.delete(cleanEntryId)
               if (pendingEntries.size === 0) entriesMap.delete(resolvedPkg)
             }
-            const pkgEntryMasks = entryMasksMap.get(resolvedPkg)
-            if (pkgEntryMasks?.delete(cleanEntryId)) {
-              if (pkgEntryMasks.size === 0) entryMasksMap.delete(resolvedPkg)
+            if (deletePendingRestartEntryMask(resolvedPkg, cleanEntryId, pm)) {
               entryMaskRemoved = true
             }
           }
@@ -9643,9 +9869,7 @@ function oversizedConsentMessage(hashError) {
             if (pendingEntries?.delete(cleanEntryId)) {
               if (pendingEntries.size === 0) entriesMap.delete(resolvedPkg)
             }
-            const pkgEntryMasks = entryMasksMap.get(resolvedPkg)
-            if (pkgEntryMasks?.delete(cleanEntryId)) {
-              if (pkgEntryMasks.size === 0) entryMasksMap.delete(resolvedPkg)
+            if (deletePendingRestartEntryMask(resolvedPkg, cleanEntryId, pm)) {
               entryMaskRemoved = true
               reapplyPluginToolMasks()
             }
@@ -9686,6 +9910,7 @@ function oversizedConsentMessage(hashError) {
     buildPluginsView,
     hasToolMaskFor,
     setSlot,
+    invalidateDeniedRules: invalidatePluginDeniedRules,
   }
   rt.pluginEndpoint = pluginEndpoint
   rt.pluginsSummary = summaryView

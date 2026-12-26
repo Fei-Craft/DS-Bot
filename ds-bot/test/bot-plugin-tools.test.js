@@ -1076,6 +1076,634 @@ test('install_bundle manual fallback quotes &path: specs and suppresses CLI hint
   }
 })
 
+test('pluginDeniedRules cache invalidates immediately on offFor, slot, pendingRestartPackages, cachedBundles, catalog, onPluginsStoreSync, and teamTools mutations', async (t) => {
+  let catalogVersion = 1
+  const catalogFetch = async () => {
+    const plugins = catalogVersion === 1
+      ? [
+          {
+            id: 'dsh:slot-alpha',
+            name: 'Slot Alpha',
+            category: 'browser',
+            slot: 'browser',
+            kind: 'dsh',
+            toolPrefixes: ['alpha_'],
+            install: { spec: 'slot-alpha@1.0.0', packageName: 'slot-alpha' },
+          },
+          {
+            id: 'dsh:tool-beta',
+            name: 'Tool Beta',
+            category: 'tools',
+            kind: 'dsh',
+            toolPrefixes: ['beta_'],
+            install: { spec: 'tool-beta@1.0.0', packageName: 'tool-beta' },
+          },
+        ]
+      : [
+          {
+            id: 'dsh:slot-alpha',
+            name: 'Slot Alpha',
+            category: 'browser',
+            slot: 'browser',
+            kind: 'dsh',
+            toolPrefixes: ['alpha_'],
+            install: { spec: 'slot-alpha@1.0.0', packageName: 'slot-alpha' },
+          },
+          {
+            id: 'dsh:tool-beta',
+            name: 'Tool Beta',
+            category: 'tools',
+            kind: 'dsh',
+            toolPrefixes: ['beta_', 'v2beta_'],
+            install: { spec: 'tool-beta@2.0.0', packageName: 'tool-beta' },
+          },
+        ]
+    return new Response(JSON.stringify({ schemaVersion: 1, updatedAt: new Date().toISOString(), plugins }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }
+
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-plugin-cache-inval-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', sessionId: 'sess-chief', createdAt: 1 },
+      agy1: { id: 'agy1', name: 'agy1', sessionId: 'sess-agy1', createdAt: 2 },
+    },
+    rooms: {},
+    plugins: { slots: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, consent: {} },
+  }))
+
+  let restartNextDisable = false
+  const pm = makeFakePluginManager([], {
+    setBundleEnabled(name, enabled, bundles) {
+      const b = bundles.find(item => item.name === name)
+      if (!b) return { changed: false, application: 'failed', error: { code: 'unknown-plugin' } }
+      if (!enabled && restartNextDisable) {
+        return { changed: true, application: 'restart-required', restartReason: 'no-hmr', stage: 'enable', target: name }
+      }
+      b.enabled = Boolean(enabled)
+      return { changed: true, application: 'applied', stage: 'enable', target: name }
+    },
+  })
+  const ctx = fakeContext({ services: { pluginManager: pm } })
+  const rt = createRuntime(ctx, { home, pluginFetch: catalogFetch })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  await rt.load()
+  await rt.plugins.buildPluginsView({ refreshCatalog: true })
+
+  // Warm cache: beta_run is allowed initially.
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'beta_run'), false)
+  assert.equal(rt.isPluginToolBlockedForBot('agy1', 'beta_run'), false)
+
+  // Defensive isolation: mutating returned arrays/Sets must never corrupt internal cache.
+  const leaked = rt.pluginDeniedRules('chief')
+  leaked.prefixes.push('leaked_')
+  leaked.exact.push('leaked_exact')
+  leaked.scopedDenied.add('leaked_scoped')
+  leaked.protectedTools.add('beta_run')
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'leaked_tool'), false)
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'leaked_exact'), false)
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'leaked_scoped'), false)
+
+  // 1. offFor mutation via pluginEndpoint immediately invalidates cache.
+  await rt.pluginEndpoint('bot-toggle', { id: 'dsh:tool-beta', botId: 'chief', enabled: false })
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'beta_run'), true)
+  assert.equal(rt.isPluginToolBlockedForBot('agy1', 'beta_run'), false)
+
+  // 2. Catalog update immediately invalidates cache and picks up new toolPrefixes.
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'v2beta_run'), false)
+  catalogVersion = 2
+  await rt.plugins.buildPluginsView({ refreshCatalog: true })
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'v2beta_run'), true)
+
+  // 3. addTeamTool / removeTeamTool immediately refresh protectedCore in cached rules.
+  const coreTool = { name: 'beta_core_guard', description: 'core', parameters: { type: 'object', properties: {} }, execute: async () => 'ok' }
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'beta_core_guard'), true)
+  rt.addTeamTool(coreTool)
+  assert.equal(rt.pluginDeniedRules('chief').protectedTools.has('beta_core_guard'), true)
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'beta_core_guard'), false)
+  rt.removeTeamTool('beta_core_guard')
+  assert.equal(rt.pluginDeniedRules('chief').protectedTools.has('beta_core_guard'), false)
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'beta_core_guard'), true)
+
+  // 4. cachedBundles refresh immediately invalidates cache (installed inactive slot bundle masks alpha_).
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'alpha_open'), false)
+  pm.bundles.push({
+    name: 'slot-alpha',
+    official: false,
+    availability: 'profile',
+    installed: true,
+    optional: false,
+    version: '1.0.0',
+    enabled: false,
+    removable: true,
+    updatable: true,
+    rows: [],
+    overrides: [],
+  })
+  await rt.reconcilePlugins()
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'alpha_open'), true)
+
+  // 5. Slot switch + pendingRestartPackages update immediately invalidate cache.
+  await rt.plugins.setSlot('browser', 'dsh:slot-alpha')
+  // Activate slot-alpha (bundle is now enabled and active slot target).
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'alpha_open'), false)
+  // Switching back with restart-required puts slot-alpha in pendingRestartPackages and masks alpha_ immediately.
+  restartNextDisable = true
+  await rt.plugins.setSlot('browser', 'builtin:readonly')
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'alpha_open'), true)
+
+  // 6. onPluginsStoreSync immediately invalidates cache after external state.plugins mutation.
+  rt.state.plugins.offFor['dsh:tool-beta'] = ['agy1']
+  await rt.onPluginsStoreSync()
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'beta_run'), false)
+  assert.equal(rt.isPluginToolBlockedForBot('agy1', 'beta_run'), true)
+})
+
+test('isPluginToolBlockedForBot uses cached indexed lookup without linearly scanning catalogEntries on repeated calls', async (t) => {
+  const catalogCount = 5000
+  const disabledCount = 50
+  const catalog = Array.from({ length: catalogCount }, (_, i) => ({
+    id: `dsh:scale-plugin-${i}`,
+    name: `Scale Plugin ${i}`,
+    category: 'tools',
+    kind: 'dsh',
+    toolPrefixes: [`scale${i}_`],
+    install: { spec: `scale-plugin-${i}@1.0.0`, packageName: `scale-plugin-${i}` },
+  }))
+  const offFor = {}
+  for (let i = 0; i < disabledCount; i += 1) {
+    offFor[`dsh:scale-plugin-${catalogCount - 1 - i}`] = ['chief']
+  }
+
+  const env = startEnv({
+    catalog,
+    state: {
+      version: 1,
+      mainBotIds: ['chief'],
+      bots: { chief: { id: 'chief', name: 'Chief', sessionId: 'sess-chief', createdAt: 1 } },
+      rooms: {},
+      plugins: { slots: {}, enabled: {}, offFor, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, consent: {} },
+    },
+  })
+  t.after(env.stop)
+  await env.rt.load()
+  await env.rt.plugins.buildPluginsView({ refreshCatalog: true })
+
+  // Prime the cache once, then spy on both Array.prototype.find (indexed lookup)
+  // and Object.entries(store.offFor) (base rule recomputation).
+  const blockedTool = `scale${catalogCount - 1}_exec`
+  assert.equal(env.rt.isPluginToolBlockedForBot('chief', blockedTool), true)
+  assert.equal(env.rt.isPluginToolBlockedForBot('chief', 'regular_tool'), false)
+
+  let largeArrayFinds = 0
+  let offForEntriesReads = 0
+  const origFind = Array.prototype.find
+  const origObjectEntries = Object.entries
+  // eslint-disable-next-line no-extend-native
+  Array.prototype.find = function findSpy(...args) {
+    if (this.length >= catalogCount) largeArrayFinds += 1
+    return origFind.apply(this, args)
+  }
+  Object.entries = function entriesSpy(target) {
+    if (target === env.rt.state.plugins.offFor) offForEntriesReads += 1
+    return origObjectEntries(target)
+  }
+  try {
+    for (let i = 0; i < 1000; i += 1) {
+      assert.equal(env.rt.isPluginToolBlockedForBot('chief', blockedTool), true)
+      assert.equal(env.rt.isPluginToolBlockedForBot('chief', 'regular_tool'), false)
+    }
+    assert.equal(largeArrayFinds, 0, 'steady-state isPluginToolBlockedForBot must not linearly scan catalogEntries')
+    assert.equal(offForEntriesReads, 0, 'steady-state isPluginToolBlockedForBot must hit the compiled rule cache without recomputing base rules')
+
+    // Verify the spy observes real base-rule recomputation after explicit invalidation,
+    // while still avoiding linear catalog scans via catalog.byId.
+    env.rt.plugins.invalidateDeniedRules()
+    assert.equal(env.rt.isPluginToolBlockedForBot('chief', blockedTool), true)
+    assert.equal(offForEntriesReads, 1, 'recomputation after invalidation must read store.offFor once')
+    assert.equal(largeArrayFinds, 0, 'recomputation after invalidation must still use catalog.byId instead of linear find')
+  } finally {
+    // eslint-disable-next-line no-extend-native
+    Array.prototype.find = origFind
+    Object.entries = origObjectEntries
+  }
+})
+
+test('addTeamTool looks up pluginDeniedRules at most once per unique botId across multiple held sessions', async (t) => {
+  const env = startEnv()
+  t.after(env.stop)
+  await env.rt.load()
+
+  const origRules = env.rt.pluginDeniedRules
+  const callsByBot = new Map()
+  env.rt.pluginDeniedRules = (botId) => {
+    callsByBot.set(botId, (callsByBot.get(botId) ?? 0) + 1)
+    return origRules(botId)
+  }
+
+  // Attach two genuinely held sessions for the same Bot (`chief`) and one for `agy1`.
+  const registeredSessions = new Set()
+  const makeAgent = (id) => ({
+    id,
+    session: { id },
+    ctx: {
+      tools: {
+        register: (tool) => {
+          if (tool?.name === 'dynamic_team_tool_test') registeredSessions.add(id)
+          return () => {}
+        },
+        restrict: () => () => {},
+        definitions: () => [],
+      },
+    },
+  })
+  env.rt.chatOwners.set('sess-chief-2', 'chief')
+
+  env.rt.hideBotUnusedTools(makeAgent('sess-chief'))
+  env.rt.hideBotUnusedTools(makeAgent('sess-chief-2'))
+  env.rt.hideBotUnusedTools(makeAgent('sess-agy1'))
+  callsByBot.clear()
+
+  env.rt.addTeamTool({
+    name: 'dynamic_team_tool_test',
+    description: 'test tool',
+    parameters: { type: 'object', properties: {} },
+    execute: async () => 'ok',
+  })
+
+  assert.deepEqual(
+    [...registeredSessions].sort(),
+    ['sess-agy1', 'sess-chief', 'sess-chief-2'],
+    'addTeamTool must register the new team tool on both held sessions of chief and on agy1',
+  )
+  assert.equal(callsByBot.get('chief'), 1, 'addTeamTool should query pluginDeniedRules once per unique botId')
+  assert.equal(callsByBot.get('agy1'), 1, 'addTeamTool should query pluginDeniedRules once for agy1')
+})
+
+test('pluginDeniedRules cache invalidates synchronously on knownPrefixes/knownTools deletion before pending await windows resolve', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-plugin-cache-await-window-'))
+  // Simulate post-restart persisted knownPrefixes/knownTools while in-memory pendingRestartPackages is empty.
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', sessionId: 'sess-chief', createdAt: 1 },
+    },
+    rooms: {},
+    plugins: {
+      slots: {},
+      enabled: {},
+      offFor: {},
+      custom: {},
+      snapshots: {},
+      sources: [],
+      knownPrefixes: {
+        'tool-gamma': ['gamma_'],
+        'stale-pkg': ['stale_'],
+      },
+      knownTools: {
+        'tool-gamma': ['gamma_exact'],
+        'stale-pkg': ['stale_exact'],
+      },
+      bundleTools: {
+        'orphan-pkg': ['orphan_tool'],
+      },
+      consent: {},
+    },
+  }))
+
+  let releaseListPlugins = null
+  let listPluginsPending = null
+  let pauseNextListPlugins = false
+
+  const pm = makeFakePluginManager([
+    {
+      name: 'tool-gamma',
+      official: false,
+      availability: 'profile',
+      installed: true,
+      optional: false,
+      version: '1.0.0',
+      enabled: false,
+      removable: true,
+      updatable: true,
+      rows: [],
+      overrides: [],
+    },
+  ])
+  const origListPlugins = pm.listPlugins
+  pm.listPlugins = () => {
+    if (!pauseNextListPlugins) return origListPlugins()
+    pauseNextListPlugins = false
+    return new Promise((resolve) => {
+      releaseListPlugins = () => resolve([])
+      listPluginsPending?.()
+    })
+  }
+
+  const catalogFetch = async () => new Response(JSON.stringify({
+    schemaVersion: 1,
+    updatedAt: new Date().toISOString(),
+    plugins: [
+      {
+        id: 'dsh:tool-gamma',
+        name: 'Tool Gamma',
+        category: 'tools',
+        kind: 'dsh',
+        toolPrefixes: ['gamma_'],
+        install: { spec: 'tool-gamma@1.0.0', packageName: 'tool-gamma' },
+      },
+    ],
+  }), { status: 200, headers: { 'content-type': 'application/json' } })
+
+  const ctx = fakeContext({ services: { pluginManager: pm } })
+  // Keep tool-gamma's tools live on the host so refreshBundles() preserves its persisted masks until live enable.
+  ctx.tools.schemas = () => [{ name: 'gamma_run' }, { name: 'gamma_exact' }]
+  const rt = createRuntime(ctx, { home, pluginFetch: catalogFetch })
+  t.after(async () => {
+    releaseListPlugins?.()
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  await rt.load()
+
+  // Warm the cache while persisted knownPrefixes/knownTools are present and pendingRestartPackages is empty.
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'gamma_run'), true)
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'gamma_exact'), true)
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'stale_run'), true)
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'stale_exact'), true)
+
+  // 1. During refreshBundles(), stale-pkg masks are pruned before awaiting pm.listPlugins().
+  // Cache must reflect the deletion immediately while pm.listPlugins() is still pending.
+  pauseNextListPlugins = true
+  const reachedListPlugins = new Promise((resolve) => { listPluginsPending = resolve })
+  const reconcilePromise = rt.reconcilePlugins()
+  await reachedListPlugins
+  assert.equal(rt.state.plugins.knownPrefixes['stale-pkg'], undefined)
+  assert.equal(rt.state.plugins.knownTools['stale-pkg'], undefined)
+  assert.equal(
+    rt.isPluginToolBlockedForBot('chief', 'stale_run'),
+    false,
+    'isPluginToolBlockedForBot must reflect deleted knownPrefixes before pm.listPlugins() resolves',
+  )
+  assert.equal(
+    rt.isPluginToolBlockedForBot('chief', 'stale_exact'),
+    false,
+    'isPluginToolBlockedForBot must reflect deleted knownTools before pm.listPlugins() resolves',
+  )
+  releaseListPlugins()
+  await reconcilePromise
+
+  // 2. Live-enabling tool-gamma with empty pendingRestartPackages deletes knownPrefixes/knownTools
+  // in clearLiveEnableMaskState() before awaiting rt.save(). Cache must reflect the deletion
+  // immediately while rt.save() is still pending.
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'gamma_run'), true)
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'gamma_exact'), true)
+  const origSave = rt.save
+  let releaseSave = null
+  let reachedSaveResolve = null
+  const reachedSave = new Promise((resolve) => { reachedSaveResolve = resolve })
+  let pausedMaskSave = false
+  rt.save = async (...args) => {
+    if (!pausedMaskSave && rt.state.plugins.knownPrefixes['tool-gamma'] === undefined) {
+      pausedMaskSave = true
+      reachedSaveResolve()
+      await new Promise((resolve) => { releaseSave = resolve })
+    }
+    return origSave.apply(rt, args)
+  }
+  try {
+    const togglePromise = rt.pluginEndpoint('toggle', { id: 'dsh:tool-gamma', enabled: true })
+    await reachedSave
+    assert.equal(
+      rt.isPluginToolBlockedForBot('chief', 'gamma_run'),
+      false,
+      'isPluginToolBlockedForBot must reflect deleted knownPrefixes before rt.save() resolves',
+    )
+    assert.equal(
+      rt.isPluginToolBlockedForBot('chief', 'gamma_exact'),
+      false,
+      'isPluginToolBlockedForBot must reflect deleted knownTools before rt.save() resolves',
+    )
+    releaseSave()
+    await togglePromise
+  } finally {
+    releaseSave?.()
+    rt.save = origSave
+  }
+})
+
+test('external tools/change invalidates cached denial rules even while slotsSuspended is true', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-plugin-cache-tools-change-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', sessionId: 'sess-chief', createdAt: 1 },
+    },
+    rooms: {},
+    plugins: {
+      slots: {},
+      enabled: {},
+      offFor: {},
+      custom: {},
+      snapshots: {},
+      sources: [],
+      knownPrefixes: {},
+      knownTools: {
+        'pkg-inactive': ['shared_tool'],
+      },
+      slotsSuspended: true,
+      consent: {},
+    },
+  }))
+
+  const pm = makeFakePluginManager([
+    {
+      name: 'pkg-live',
+      official: false,
+      availability: 'profile',
+      installed: true,
+      optional: false,
+      version: '1.0.0',
+      enabled: true,
+      removable: true,
+      updatable: true,
+      rows: [],
+      overrides: [],
+    },
+  ])
+  let liveDefs = [{ name: 'shared_tool' }]
+  const ctx = fakeContext({ services: { pluginManager: pm } })
+  ctx.tools.definitions = () => liveDefs
+  ctx.tools.schemas = () => liveDefs
+  const rt = createRuntime(ctx, { home })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  await rt.load()
+  await rt.plugins.buildPluginsView({ refresh: true })
+
+  // Initially shared_tool is not owned by pkg-live, so pkg-inactive's knownTools blocks it.
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'shared_tool'), true)
+
+  // External tools/change registers shared_tool owned by active pkg-live while slotsSuspended is true.
+  liveDefs = [{ name: 'shared_tool', packageName: 'pkg-live' }]
+  ctx.emit('tools/change')
+  assert.equal(
+    rt.isPluginToolBlockedForBot('chief', 'shared_tool'),
+    false,
+    'external tools/change must invalidate denial rules cache when an active bundle registers shared_tool',
+  )
+
+  // External tools/change drops pkg-live ownership of shared_tool -> must re-block immediately.
+  liveDefs = [{ name: 'shared_tool' }]
+  ctx.emit('tools/change')
+  assert.equal(
+    rt.isPluginToolBlockedForBot('chief', 'shared_tool'),
+    true,
+    'external tools/change must invalidate denial rules cache when shared_tool is unregistered',
+  )
+})
+
+test('shared pending-restart state across reload invalidates new instance cache and stopped instances do not mutate it', async (t) => {
+  const makeHome = (suffix) => {
+    const dir = mkdtempSync(join(tmpdir(), `ds-bot-plugin-cache-reload-${suffix}-`))
+    writeFileSync(join(dir, 'state.json'), JSON.stringify({
+      version: 1,
+      mainBotIds: ['chief'],
+      bots: {
+        chief: { id: 'chief', name: 'Chief', sessionId: 'sess-chief', createdAt: 1 },
+      },
+      rooms: {},
+      plugins: {
+        slots: {},
+        enabled: { 'native:pkg-x': true },
+        offFor: {},
+        custom: {},
+        snapshots: {},
+        sources: [],
+        knownPrefixes: {},
+        consent: {},
+      },
+    }))
+    return dir
+  }
+  const homeA = makeHome('a')
+  const homeB = makeHome('b')
+  const homeC = makeHome('c')
+
+  let pauseNextListBundles = false
+  let releaseListBundles = null
+  let reachedListBundlesResolve = null
+  const pm = makeFakePluginManager([
+    {
+      name: 'pkg-x',
+      official: true,
+      availability: 'installation',
+      installed: true,
+      optional: false,
+      version: '1.0.0',
+      enabled: true,
+      removable: true,
+      updatable: true,
+      rows: [],
+      overrides: [],
+    },
+  ])
+  const origListBundles = pm.listBundles
+  pm.listBundles = () => {
+    if (!pauseNextListBundles) return origListBundles()
+    pauseNextListBundles = false
+    return new Promise((resolve) => {
+      releaseListBundles = () => resolve(origListBundles())
+      reachedListBundlesResolve?.()
+    })
+  }
+
+  const ctxA = fakeContext({ services: { pluginManager: pm } })
+  const rtA = createRuntime(ctxA, { home: homeA })
+  const ctxB = fakeContext({ services: { pluginManager: pm } })
+  const rtB = createRuntime(ctxB, { home: homeB })
+  const ctxC = fakeContext({ services: { pluginManager: pm } })
+  const rtC = createRuntime(ctxC, { home: homeC })
+  t.after(async () => {
+    releaseListBundles?.()
+    await ctxA.dispose()
+    await ctxB.dispose()
+    await ctxC.dispose()
+    rmSync(homeA, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(homeB, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(homeC, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  await rtA.load()
+  await rtB.load()
+  await rtC.load()
+
+  // Mount a native plugin backed by pkg-x on instance B and warm B's denial rules cache.
+  rtB.plugins.registerNative({
+    id: 'native:pkg-x',
+    name: 'Native X',
+    category: 'tools',
+    packageName: 'pkg-x',
+    mount: (host) => {
+      const disposeTool = host.registerTool({
+        name: 'tool_x',
+        description: 'native tool x',
+        parameters: { type: 'object', properties: {} },
+        execute: async () => 'ok',
+      })
+      return {
+        dispose: async () => { disposeTool() },
+      }
+    },
+  })
+  await rtB.plugins.reconcileAll()
+  assert.equal(rtB.isPluginToolBlockedForBot('chief', 'tool_x'), false)
+
+  // 1. Instance A starts syncExternalBundleToggle and pauses at refreshBundles().
+  //    A is then disposed before the await resumes; A's late resumption must not mutate shared state.
+  pauseNextListBundles = true
+  const reachedListBundles = new Promise((resolve) => { reachedListBundlesResolve = resolve })
+  const lateToggleA = rtA.plugins.syncExternalBundleToggle('pkg-x', false, {
+    application: 'restart-required',
+    restartReason: 'no-hmr',
+  })
+  await reachedListBundles
+  await ctxA.dispose()
+  releaseListBundles()
+  await lateToggleA
+  assert.equal(
+    rtB.isPluginToolBlockedForBot('chief', 'tool_x'),
+    false,
+    'disposed instance A must not mutate shared pending-restart state after await',
+  )
+
+  // 2. Active sibling instance C sharing the same pluginManager writes to the shared pending-restart map.
+  //    Instance B's cache must invalidate via the shared per-pm pending-restart revision counter.
+  await rtC.plugins.syncExternalBundleToggle('pkg-x', false, {
+    application: 'restart-required',
+    restartReason: 'no-hmr',
+  })
+  assert.equal(
+    rtB.isPluginToolBlockedForBot('chief', 'tool_x'),
+    true,
+    'shared pending-restart mutation from another instance on the same pluginManager must invalidate B cache immediately',
+  )
+})
+
 test('bridge set_bundle and set_plugin point at restarting/updating the desktop app for unverifiable non-removable bundles and keep remove-and-reinstall for removable ones (#4064)', async (t) => {
   const missingProfileDir = mkdtempSync(join(tmpdir(), 'ds-bot-bridge-profile-'))
   writeFileSync(join(missingProfileDir, 'index.js'), 'export {}\n')
