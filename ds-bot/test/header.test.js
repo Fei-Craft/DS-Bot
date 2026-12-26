@@ -968,7 +968,7 @@ test('HeaderSpendPill flags mixed priced/unpriced calls with +/warn and HeaderSp
       { key: 'anthropic/claude-sonnet-4', provider: 'anthropic', model: 'claude-sonnet-4', name: 'Claude Sonnet 4', calls: 2, tokens: 100000, cost: 1.42, avoidedCost: 0, priced: true, local: false, source: 'default', updatedAt: '2026-06-01' },
       { key: 'acme/custom-x', provider: 'acme', model: 'custom-x', name: 'Custom X', calls: 1, tokens: 50000, cost: null, avoidedCost: 0, priced: false, local: false, source: 'unpriced', updatedAt: null },
     ],
-    dailyBudget: { enabled: false, unit: 'usd', limit: 0, warnAt: 80, used: 1.42, pct: 0, warned: false, exceeded: false },
+    dailyBudget: { enabled: true, unit: 'usd', limit: 10, warnAt: 80, used: 1.42, usedUsd: 1.42, unpricedTokens: 50000, pct: 14, warned: false, exceeded: false },
   }
   const actions = { sessionUsage: async () => sessionData, openSettings: () => {} }
   const draw = () => harness.render(harness.React.createElement(HeaderSpendPill, { sessionId: 's-mix', roster: { prefs: {} }, actions }))
@@ -982,11 +982,12 @@ test('HeaderSpendPill flags mixed priced/unpriced calls with +/warn and HeaderSp
   assert.equal(textOf(findAll(pillBtn, n => n.props?.className === 'bt-spend-text')[0]), '$1.42+')
   assert.equal(findAll(pillBtn, n => n.props?.className === 'bt-spend-dot')[0].props['data-tone'], 'warn')
 
-  // Opening popover shows pricing source and updated date in footer.
+  // Opening popover shows pricing source, updated date, and '+' on daily budget used when unpriced tokens exist.
   pillBtn.props.onClick()
   tree = draw()
   const foot = findAll(tree, n => n.props?.className === 'bt-spend-foot')[0]
   assert.ok(foot)
+  assert.match(textOf(foot), /Daily budget: \$1\.42\+ \/ \$10\.00 \(14%\)/)
   assert.match(textOf(foot), /Estimated from model pricing · Default \(2026-06-01\)/)
 
   // Clicking the spend pill again closes the popover cleanly.

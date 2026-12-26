@@ -17,7 +17,7 @@ import { availableParallelism, cpus } from 'node:os'
 import { join } from 'node:path'
 import { openSessions, taskSessionIds } from './threads.js'
 import { isLocalAgentRoute } from './local-agents/engines.js'
-import { PROVIDER_DIRECTORY_META } from './provider-presets.js'
+import { isOfficialPresetRoute, presetOf, providerMeta } from './provider-presets.js'
 import { serviceOf } from './services.js'
 import { defaultPrefixTracker } from './cache-prefix.js'
 import { calculateTokenCost, isLocalBaseUrl, resolveModelPricing } from '../shared/usage-pricing.js'
@@ -135,6 +135,9 @@ const tokensOf = (usage, calls) => ({
 // the cut drops the rows before it (`reset`).
 export function foldCalls(events, from = {}) {
   const state = { provider: from.provider ?? '', model: from.model ?? '', retry: from.retry ?? null }
+  if (count(from.turns) > 0) state.turns = count(from.turns)
+  if (count(from.durationMs) > 0) state.durationMs = count(from.durationMs)
+  if (Number.isFinite(from.openTurnStart)) state.openTurnStart = from.openTurnStart
   const rows = new Map()
   let reset = false
   for (const event of events) {
@@ -153,9 +156,27 @@ export function foldCalls(events, from = {}) {
           ? { ...state.retry, count: state.retry.count + 1 }
           : { turn: data.turn, step: data.step, count: 1 }
         break
+      case 'turn/start':
+        state.turns = (state.turns ?? 0) + 1
+        if (Number.isFinite(event.time)) state.openTurnStart = event.time
+        else delete state.openTurnStart
+        break
+      case 'turn/end': {
+        const dur = Number.isFinite(data.durationMs) && data.durationMs >= 0
+          ? Math.round(data.durationMs)
+          : (Number.isFinite(state.openTurnStart) && Number.isFinite(event.time) && event.time >= state.openTurnStart
+            ? Math.round(event.time - state.openTurnStart)
+            : 0)
+        if (dur > 0) state.durationMs = (state.durationMs ?? 0) + dur
+        delete state.openTurnStart
+        break
+      }
       case 'session/end-seed':
         if (data.inherited === true) {
           rows.clear()
+          delete state.turns
+          delete state.durationMs
+          delete state.openTurnStart
           reset = true
         }
         break
@@ -902,6 +923,8 @@ export function install(rt) {
   const sendOwner = Symbol('ds-bot:usage-sends')
   const prefixTracker = rt.prefixTracker ?? defaultPrefixTracker
   const idleUnloadedSessions = new Set()
+  const deletedSessions = new Set()
+  const formerRoomSessions = new Map()
   const trackBounded = (set, id) => {
     if (set.has(id)) return
     if (set.size >= TRACKED_SESSION_IDS_MAX) {
@@ -949,6 +972,9 @@ export function install(rt) {
       sessionCommitGen.clear()
       prefixTracker.clearPendingSentRequestsByOwner(sendOwner)
       idleUnloadedSessions.clear()
+      deletedSessions.clear()
+      formerRoomSessions.clear()
+      offRoomMemberDropped?.()
       return pending?.then(() => {
         ledger?.close()
         ledger = undefined
@@ -976,6 +1002,8 @@ export function install(rt) {
     const seenIncoming = new Set()
     for (const item of items) {
       if (!item?.sessionId || !item?.parentSessionId || seenIncoming.has(item.sessionId)) continue
+      if (item.agentAvailable === true) deletedSessions.delete(item.sessionId)
+      else if (deletedSessions.has(item.sessionId)) continue
       seenIncoming.add(item.sessionId)
       incoming.push({ sessionId: item.sessionId, parentSessionId: item.parentSessionId })
     }
@@ -1518,6 +1546,7 @@ export function install(rt) {
         if (batch.length > 0) {
           book.commitBatch(batch)
           for (const entry of batch) bumpSessionGen(entry.session)
+          if (batch.some(entry => entry.rows?.length > 0)) scheduleBudgetEvaluation()
         }
         lastFlushAt = performance.now()
       }
@@ -1676,7 +1705,7 @@ export function install(rt) {
           ...(entry?.providerName ? { providerName: entry.providerName } : {}),
           ...(pMeta.billing ? { billing: pMeta.billing } : {}),
           ...(pMeta.isLocalAgent ? { isLocalAgent: true } : {}),
-          ...(pMeta.baseURL ? { baseURL: pMeta.baseURL } : {}),
+          ...(pMeta.customRoute ? { customRoute: true } : {}),
           ...(pMeta.local ? { local: true } : {}),
         })
       }
@@ -1849,8 +1878,9 @@ export function install(rt) {
           ]
           const envUrl = envNames.map(readEnv).find(Boolean)
           const defaultUrl = nonEmptyUrl(entry.defaultBaseURL) ?? nonEmptyUrl(entry.defaultBaseUrl)
-          const url = profileUrl ?? envUrl ?? defaultUrl
-          if (url !== undefined) urls.set(entry.provider, url)
+          const declaredUrl = profileUrl ?? envUrl
+          if (declaredUrl !== undefined) urls.set(entry.provider, { baseURL: declaredUrl, declared: true })
+          else if (defaultUrl !== undefined) urls.set(entry.provider, { baseURL: defaultUrl, declared: false })
         }
       } catch { /* llm catalog unavailable */ }
     }
@@ -1860,24 +1890,24 @@ export function install(rt) {
         for (const [id, profile] of Object.entries(piProviders)) {
           if (urls.has(id)) continue
           const url = nonEmptyUrl(profile?.baseURL) ?? nonEmptyUrl(profile?.baseUrl)
-          if (url !== undefined) urls.set(id, url)
+          if (url !== undefined) urls.set(id, { baseURL: url, declared: true })
         }
       }
       const deepseekUrl = nonEmptyUrl(sectionMap.get('llm-deepseek')?.value?.baseURL)
         ?? nonEmptyUrl(sectionMap.get('llm-deepseek')?.value?.baseUrl)
       if (!urls.has('deepseek') && deepseekUrl !== undefined) {
-        urls.set('deepseek', deepseekUrl)
+        urls.set('deepseek', { baseURL: deepseekUrl, declared: true })
       }
       const deepseekOfficialUrl = nonEmptyUrl(sectionMap.get('llm-deepseek-api-key')?.value?.baseURL)
         ?? nonEmptyUrl(sectionMap.get('llm-deepseek-api-key')?.value?.baseUrl)
       if (!urls.has('deepseek-official') && deepseekOfficialUrl !== undefined) {
-        urls.set('deepseek-official', deepseekOfficialUrl)
+        urls.set('deepseek-official', { baseURL: deepseekOfficialUrl, declared: true })
       }
     }
     const deepseekEnvUrl = readEnv('DEEPSEEK_BASE_URL')
     if (deepseekEnvUrl !== undefined) {
-      if (!urls.has('deepseek')) urls.set('deepseek', deepseekEnvUrl)
-      if (!urls.has('deepseek-official')) urls.set('deepseek-official', deepseekEnvUrl)
+      if (!urls.has('deepseek')) urls.set('deepseek', { baseURL: deepseekEnvUrl, declared: true })
+      if (!urls.has('deepseek-official')) urls.set('deepseek-official', { baseURL: deepseekEnvUrl, declared: true })
     }
     try {
       const legacyProviders = ctx.config?.get?.('llm')?.providers
@@ -1885,7 +1915,7 @@ export function install(rt) {
         for (const [id, profile] of Object.entries(legacyProviders)) {
           if (urls.has(id)) continue
           const url = nonEmptyUrl(profile?.baseURL) ?? nonEmptyUrl(profile?.baseUrl)
-          if (url !== undefined) urls.set(id, url)
+          if (url !== undefined) urls.set(id, { baseURL: url, declared: true })
         }
       }
     } catch { /* config unavailable */ }
@@ -1895,13 +1925,18 @@ export function install(rt) {
   const providerMetaOf = (provider, baseUrls) => {
     if (typeof provider !== 'string' || provider === '') return {}
     const isLocalAgent = rt.isLocalAgentRoute?.(provider) === true || isLocalAgentRoute(provider)
-    const preset = PROVIDER_DIRECTORY_META[provider]
-    const baseURL = baseUrls instanceof Map ? baseUrls.get(provider) : providerBaseUrls().get(provider)
+    const entry = baseUrls instanceof Map ? baseUrls.get(provider) : providerBaseUrls().get(provider)
+    const baseURL = typeof entry === 'string' ? entry : entry?.baseURL
+    const declared = typeof entry === 'string' ? true : entry?.declared === true
     const local = isLocalBaseUrl(baseURL)
+    const preset = presetOf(provider)
+    const officialPreset = preset ? isOfficialPresetRoute(provider, { declared, baseURL }) : false
+    const customRoute = Boolean(declared && baseURL && (preset ? !officialPreset : true))
+    const meta = providerMeta(provider, { declared, baseURL })
     return {
       ...(isLocalAgent ? { isLocalAgent: true } : {}),
-      ...(preset?.billing ? { billing: preset.billing } : {}),
-      ...(baseURL ? { baseURL } : {}),
+      ...(meta?.billing ? { billing: meta.billing } : {}),
+      ...(customRoute ? { customRoute: true } : {}),
       ...(local ? { local: true } : {}),
     }
   }
@@ -1921,18 +1956,33 @@ export function install(rt) {
   }
 
   const currentBudgetAlert = () => {
-    if (!lastBudgetAlert) return null
-    const tz = typeof state.prefs?.usageBudget?.timeZone === 'string' ? state.prefs.usageBudget.timeZone : undefined
+    const budget = state.prefs?.usageBudget
+    if (budget?.enabled !== true) return null
+    const tz = typeof budget?.timeZone === 'string' && budget.timeZone !== '' ? budget.timeZone : undefined
     const todayKey = hourKeys(tz)(Date.now()).slice(0, 10)
-    return lastBudgetAlert.day === todayKey ? lastBudgetAlert : null
+    const candidate = lastBudgetAlert ?? storedBudgetAlertState()
+    if (!candidate || candidate.day !== todayKey) return null
+    if (typeof candidate.unit === 'string' && Number.isFinite(candidate.limit)) return candidate
+    return {
+      day: candidate.day,
+      level: candidate.level,
+      unit: budget.unit === 'tokens' ? 'tokens' : 'usd',
+      used: Number.isFinite(candidate.used) ? candidate.used : 0,
+      limit: Number.isFinite(budget.limit) ? budget.limit : 0,
+      warnAt: Number.isInteger(budget.warnAt) ? budget.warnAt : 80,
+      pct: Number.isFinite(candidate.pct) ? candidate.pct : (candidate.level === 'exceeded' ? 100 : (budget.warnAt ?? 80)),
+      usedUsd: Number.isFinite(candidate.usedUsd) ? candidate.usedUsd : 0,
+      usedTokens: Number.isFinite(candidate.usedTokens) ? candidate.usedTokens : 0,
+      at: Number.isFinite(candidate.at) ? candidate.at : 0,
+    }
   }
 
   function computeDailyBudget(book, { timeZone, emit = false, baseUrls } = {}) {
     const budget = state.prefs?.usageBudget
     const nowMs = Date.now()
-    const effectiveTz = typeof timeZone === 'string' && timeZone !== ''
-      ? timeZone
-      : (typeof budget?.timeZone === 'string' && budget.timeZone !== '' ? budget.timeZone : undefined)
+    const effectiveTz = typeof budget?.timeZone === 'string' && budget.timeZone !== ''
+      ? budget.timeZone
+      : (typeof timeZone === 'string' && timeZone !== '' ? timeZone : undefined)
     const hourOf = hourKeys(effectiveTz)
     const todayKey = hourOf(nowMs).slice(0, 10)
     const enabled = budget?.enabled === true && Number.isFinite(budget?.limit) && budget.limit > 0
@@ -1970,22 +2020,17 @@ export function install(rt) {
       }
     }
     const used = unit === 'usd' ? usedUsd : usedTokens
-    const pct = limit > 0 ? Math.round((used / limit) * 100) : 0
-    const warned = enabled && pct >= warnAt
-    const exceeded = enabled && used >= limit
+    const rawPct = limit > 0 ? (used / limit) * 100 : 0
+    const pct = limit > 0 ? Math.floor(rawPct + 1e-9) : 0
+    const warned = enabled && limit > 0 && rawPct + 1e-9 >= warnAt
+    const exceeded = enabled && limit > 0 && (unit === 'tokens' ? used >= limit : used + 1e-9 >= limit)
     const level = exceeded ? 'exceeded' : warned ? 'warn' : null
     const prev = storedBudgetAlertState()
     const prevSameDay = prev?.day === todayKey
     const prevLevel = prevSameDay ? prev.level : null
     const shouldEmit = emit && level !== null && (!prevSameDay || (level === 'exceeded' && prevLevel !== 'exceeded'))
     if (shouldEmit) {
-      const nextState = { day: todayKey, level }
-      lastBudgetAlertState = nextState
-      if (state.prefs && typeof state.prefs === 'object') {
-        state.prefs.usageBudgetAlert = nextState
-        try { void Promise.resolve(rt.save?.()).catch(() => {}) } catch { /* non-blocking */ }
-      }
-      lastBudgetAlert = {
+      const alertPayload = {
         day: todayKey,
         level,
         unit,
@@ -1997,7 +2042,13 @@ export function install(rt) {
         usedTokens,
         at: nowMs,
       }
-      try { rt.publishFeed?.('usage-budget-alert', lastBudgetAlert) } catch { /* non-blocking */ }
+      lastBudgetAlertState = alertPayload
+      lastBudgetAlert = alertPayload
+      if (state.prefs && typeof state.prefs === 'object') {
+        state.prefs.usageBudgetAlert = alertPayload
+        try { void Promise.resolve(rt.save?.()).catch(() => {}) } catch { /* non-blocking */ }
+      }
+      try { rt.publishFeed?.('usage-budget-alert', alertPayload) } catch { /* non-blocking */ }
     }
     const activeAlert = storedBudgetAlertState()
     const alertedToday = activeAlert?.day === todayKey
@@ -2036,9 +2087,8 @@ export function install(rt) {
     usageUpdatedTimers.set(sessionId, timer)
   }
 
-  function scheduleBudgetCheck(sessionId) {
+  function scheduleBudgetEvaluation() {
     if (disposed) return
-    scheduleUsageUpdated(sessionId)
     if (state.prefs?.usageBudget?.enabled !== true) return
     if (budgetCheckPending) return
     budgetCheckPending = true
@@ -2056,6 +2106,12 @@ export function install(rt) {
         }, () => {})
       } catch { /* never block or abort active model turns */ }
     })
+  }
+
+  function scheduleBudgetCheck(sessionId) {
+    if (disposed) return
+    scheduleUsageUpdated(sessionId)
+    scheduleBudgetEvaluation()
   }
 
   // Resolve every session id that belongs to an active conversation (foreground direct chat + parts,
@@ -2089,6 +2145,7 @@ export function install(rt) {
         ...(room.parts ?? []).map(segment => segment.sessionId),
         ...Object.values(room.sessions ?? {}),
         ...Object.values(room.segments ?? {}).flat().map(segment => segment.sessionId),
+        ...(formerRoomSessions.get(room.id) ?? []),
       ].filter(Boolean)
       if (roomIds.includes(sessionId)) {
         for (const id of roomIds) ids.add(id)
@@ -2128,7 +2185,8 @@ export function install(rt) {
   }
 
   async function runSyncConversationSessions(book, sessionId, signal) {
-    if (disposed || book !== ledger || signal.aborted) return
+    if (disposed || book !== ledger) return false
+    if (signal.aborted) return true
     const itemById = new Map()
     const persistedRevisions = new Map()
     const persistedHeaders = new Map()
@@ -2182,7 +2240,8 @@ export function install(rt) {
         items = [...byId.values()]
         listSucceeded = true
       } catch {
-        if (disposed || book !== ledger || signal.aborted) return
+        if (disposed || book !== ledger) return false
+        if (signal.aborted) return true
         if (typeof ctx.sessionController?.list === 'function') {
           try {
             startPublishSeq = listPublishSeq
@@ -2204,17 +2263,18 @@ export function install(rt) {
         : Promise.resolve()
       await Promise.all([listTask, persistenceTask])
     }
-    if (disposed || book !== ledger || signal.aborted) return
+    if (disposed || book !== ledger) return false
+    if (signal.aborted) return true
     if (listSucceeded) {
       publishListed(items, startPublishSeq)
       for (const item of items) {
         if (item?.sessionId) itemById.set(item.sessionId, item)
       }
     }
-    if (rt.readOnly?.() !== undefined) return
+    if (rt.readOnly?.() !== undefined) return false
     const hasReader = typeof optionalService('sessionQuery')?.observeSession === 'function'
       || (typeof ctx.sessionController?.projections === 'function' && typeof ctx.sessionController?.page === 'function')
-    if (!hasReader) return
+    if (!hasReader) return false
 
     const ended = endedSegments()
     const isLive = (item, id) => item?.agentAvailable === true
@@ -2259,7 +2319,6 @@ export function install(rt) {
     }
 
     const sessionIds = conversationSessionsOf(sessionId)
-    const existingMarks = book.marks()
     const backfill = []
     const pendingCommits = []
     const targetsById = new Map()
@@ -2292,6 +2351,7 @@ export function install(rt) {
       if (batch.length > 0) {
         book.commitBatch(batch)
         for (const entry of batch) bumpSessionGen(entry.session)
+        if (batch.some(entry => entry.rows?.length > 0)) scheduleBudgetEvaluation()
       }
       return conflictedIds
     }
@@ -2330,25 +2390,31 @@ export function install(rt) {
         const seal = sealOf(id, item)
         const target = { id, address, asOfSeq, seal }
         targetsById.set(id, target)
-        await scanTarget(target, existingMarks.get(id))
+        await scanTarget(target, book.mark(id))
       }
       const conflictedIds = flushPending()
       if (conflictedIds.length > 0 && !disposed && book === ledger && !signal.aborted) {
         for (const id of conflictedIds) {
           if (disposed || book !== ledger || signal.aborted) break
           const target = targetsById.get(id)
-          if (target) await scanTarget(target, book.mark(id))
+          if (target) await scanTarget({ ...target, asOfSeq: undefined, seal: undefined }, book.mark(id))
         }
         flushPending()
       }
     } finally {
       flushPending()
     }
+    return signal.aborted
   }
 
   async function syncConversationSessions(book, sessionId, externalSignal) {
-    if (disposed || book !== ledger || externalSignal?.aborted) return
+    if (disposed || book !== ledger) return false
+    if (externalSignal?.aborted) return true
     let entry = inFlightSessionSyncs.get(sessionId)
+    if (entry && (entry.done || entry.abort.signal.aborted)) {
+      if (inFlightSessionSyncs.get(sessionId) === entry) inFlightSessionSyncs.delete(sessionId)
+      entry = undefined
+    }
     if (!entry) {
       const controller = new AbortController()
       const syncSignal = AbortSignal.any([AbortSignal.timeout(viewWaitMs), controller.signal])
@@ -2365,32 +2431,35 @@ export function install(rt) {
       if (released) return
       released = true
       entry.waiters -= 1
-      if (!entry.done && entry.waiters <= 0) entry.abort.abort()
+      if (!entry.done && entry.waiters <= 0) {
+        if (inFlightSessionSyncs.get(sessionId) === entry) inFlightSessionSyncs.delete(sessionId)
+        entry.abort.abort()
+      }
     }
     if (!(externalSignal instanceof AbortSignal)) {
       try {
-        await entry.promise
+        return Boolean(await entry.promise)
       } finally {
         release()
       }
-      return
     }
     if (externalSignal.aborted) {
       release()
-      return
+      return true
     }
     let onAbort
     try {
-      await Promise.race([
-        entry.promise,
+      const incomplete = await Promise.race([
+        entry.promise.then(result => Boolean(result)),
         new Promise((resolve) => {
           onAbort = () => {
             release()
-            resolve()
+            resolve(true)
           }
           externalSignal.addEventListener('abort', onAbort, { once: true })
         }),
       ])
+      return Boolean(incomplete || externalSignal.aborted)
     } finally {
       if (onAbort) externalSignal.removeEventListener('abort', onAbort)
       release()
@@ -2402,6 +2471,8 @@ export function install(rt) {
     const emptySummary = () => ({
       sessionId: sessionId ?? '',
       calls: 0,
+      turns: 0,
+      durationMs: 0,
       totalTokens: 0,
       localTokens: 0,
       localShare: 0,
@@ -2438,7 +2509,7 @@ export function install(rt) {
     const opened = ledger !== undefined ? ledger : await openLedger().catch(() => memoryLedger())
     if (disposed || signal?.aborted) return emptySummary()
     const book = (disposed || opened !== ledger) ? memoryLedger() : opened
-    await syncConversationSessions(book, sessionId, signal)
+    const syncIncomplete = await syncConversationSessions(book, sessionId, signal)
     if (disposed || signal?.aborted) return emptySummary()
     const sessionIds = conversationSessionsOf(sessionId)
     const catalog = rt.cachedCatalog()
@@ -2520,9 +2591,23 @@ export function install(rt) {
       return b.tokens - a.tokens
     })
     const localShare = totalTokens > 0 ? Math.round((localTokens / totalTokens) * 100) : 0
+    let turns = 0
+    let durationMs = 0
+    const nowMs = Date.now()
+    for (const id of sessionIds) {
+      const fold = book.mark(id)?.fold
+      if (!fold || typeof fold !== 'object') continue
+      turns += count(fold.turns)
+      durationMs += count(fold.durationMs)
+      if (Number.isFinite(fold.openTurnStart) && nowMs >= fold.openTurnStart) {
+        durationMs += Math.round(nowMs - fold.openTurnStart)
+      }
+    }
     return {
       sessionId,
       calls,
+      turns,
+      durationMs,
       totalTokens,
       localTokens,
       localShare,
@@ -2532,6 +2617,7 @@ export function install(rt) {
       unpricedTokens,
       models,
       dailyBudget: computeDailyBudget(book, { timeZone, emit: false, baseUrls }),
+      ...(syncIncomplete ? { incomplete: true } : {}),
     }
   }
 
@@ -2723,12 +2809,17 @@ export function install(rt) {
         try { journal(book, sessionId) } catch { /* best-effort owner journaling */ }
         const signal = AbortSignal.any([AbortSignal.timeout(PAGE_TIMEOUT_MS), turnSyncAbort.signal])
         const gen = sessionGenOf(sessionId)
+        let conflicted = false
         await scanSession(book, { kind: 'session', sessionId }, undefined, undefined, signal, undefined, (entry) => {
           if (disposed || book !== ledger) return
-          if (sessionGenOf(entry.session) !== gen) return
+          if (sessionGenOf(entry.session) !== gen) {
+            conflicted = true
+            return
+          }
           book.commit(entry.session, entry)
           bumpSessionGen(entry.session)
         })
+        if (conflicted && !disposed) turnSyncPending.add(sessionId)
         scheduleBudgetCheck(sessionId)
       } catch {
         // Transient read/lock race while the session flushes; the next turn or full scan catches up.
@@ -2743,6 +2834,7 @@ export function install(rt) {
   }
   ctx.on?.('session/event', (session, event) => {
     if (typeof session?.id !== 'string' || session.id === '') return
+    deletedSessions.delete(session.id)
     // When a step or turn ends, every request it sent has either logged its answer
     // (the answer consumed its noted send) or settled without one; reclaim the
     // pending prefix digests of those failed requests at once instead of letting
@@ -2751,10 +2843,22 @@ export function install(rt) {
     // clock cannot strand a send stamped in the future.
     if (event?.type === 'step/end' || event?.type === 'turn/end') {
       prefixTracker.settleSentRequests(session.id, event.time)
+      if (session.origin !== 'subagent' && session.header?.origin !== 'subagent') {
+        scheduleTurnSync(session.id)
+      }
     }
-    if (event?.type !== 'turn/end') return
-    if (session.origin === 'subagent' || session.header?.origin === 'subagent') return
-    scheduleTurnSync(session.id)
+  })
+
+  const offRoomMemberDropped = rt.onRoomMemberDropped?.(({ roomId, sessionIds } = {}) => {
+    if (typeof roomId !== 'string' || roomId === '' || !Array.isArray(sessionIds) || sessionIds.length === 0) return
+    let set = formerRoomSessions.get(roomId)
+    if (!set) {
+      set = new Set()
+      formerRoomSessions.set(roomId, set)
+    }
+    for (const id of sessionIds) {
+      if (typeof id === 'string' && id !== '') trackBounded(set, id)
+    }
   })
 
   // Pending request digests leave with a Session that no longer answers in memory.
@@ -2773,6 +2877,16 @@ export function install(rt) {
     }
   })
   ctx.on?.('session-manager/session-deleted', ({ sessionId } = {}) => {
+    if (typeof sessionId === 'string' && sessionId !== '') {
+      trackBounded(deletedSessions, sessionId)
+      const nextListed = listed.filter(item => item.sessionId !== sessionId)
+      if (nextListed.length !== listed.length) {
+        listed = nextListed
+        listPublishSeq += 1
+        listedVersion += 1
+        ownershipCache = undefined
+      }
+    }
     idleUnloadedSessions.delete(sessionId)
     prefixTracker.releaseSentRequests(sessionId)
   })

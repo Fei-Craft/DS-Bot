@@ -393,7 +393,7 @@ test('PricingModelRow rejects blank rates, PricingDrawer preserves local host me
     owners: [{ kind: 'bot', id: 'b1', name: 'Ops' }],
     models: [
       { key: 'acme/unpriced-model', provider: 'acme', model: 'unpriced-model', name: 'Unpriced Model' },
-      { key: 'openai/gpt-4o', provider: 'openai', model: 'gpt-4o', name: 'GPT-4o', local: true, baseURL: 'http://127.0.0.1:11434/v1' },
+      { key: 'openai/gpt-4o', provider: 'openai', model: 'gpt-4o', name: 'GPT-4o', local: true },
     ],
     kinds: ['chat'],
     rows: [
@@ -591,4 +591,63 @@ test('UsagePage pairs loaded view with focusId during focus switch/error and pre
   assert.equal(tree.props?.['aria-busy'], undefined)
   assert.equal(findAll(tree, n => n.props?.className === 'bt-us-profile').length, 0)
   assert.equal(activeHeatCells(tree), 2)
+})
+
+test('DailyBudgetCard disables cleanly with invalid draft warnAt and flags unpriced USD spend with +', async (t) => {
+  const prevWindow = globalThis.window
+  if (globalThis.window === undefined) {
+    globalThis.window = { addEventListener() {}, removeEventListener() {} }
+    t.after(() => {
+      if (prevWindow === undefined) delete globalThis.window
+      else globalThis.window = prevWindow
+    })
+  }
+  const { harness, UsagePage } = await load()
+  t.after(() => harness.unmount())
+  const view = {
+    now: '2026-12-19 10',
+    owners: [{ kind: 'bot', id: 'b1', name: 'Ops' }],
+    models: [{ key: 'acme/unpriced-model', provider: 'acme', model: 'unpriced-model', name: 'Unpriced Model' }],
+    kinds: ['chat'],
+    rows: [['2026-12-19 09', 0, 0, 0, 100_000, 0, 0, 20_000, 1]],
+    dailyBudget: { enabled: true, unit: 'usd', limit: 10, warnAt: 80, used: 7.95, usedUsd: 7.95, usedTokens: 120_000, unpricedTokens: 120_000, pct: 79, warned: false, exceeded: false },
+  }
+  const savedPatches = []
+  const roster = {
+    byId: { b1: { id: 'b1', name: 'Ops' } },
+    roomsById: {},
+    prefs: {
+      usagePricing: null,
+      usageBudget: { enabled: true, unit: 'usd', limit: 10, warnAt: 80 },
+    },
+  }
+  const actions = {
+    usage: async () => view,
+    setPrefs: async (patch) => { savedPatches.push(patch) },
+  }
+  const draw = () => harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true }))
+  draw()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  let tree = draw()
+
+  findAll(tree, n => n.type === 'button' && textOf(n) === 'Cost')[0].props.onClick()
+  tree = draw()
+
+  const budgetCard = findAll(tree, n => String(n.props?.className ?? '').includes('bt-us-budget'))[0]
+  assert.ok(budgetCard)
+  // 7.95 / 10 floors to 79% (not 80% warn) and unpriced tokens append '+'.
+  assert.match(textOf(budgetCard), /\$7\.95\+ \/ \$10\.00 \(79%\)/)
+  const meter = findAll(budgetCard, n => n.props?.className === 'bt-us-budget-meter')[0]
+  assert.equal(meter.props['data-tone'], 'ok')
+
+  // Enter an invalid warnAt draft ('999') then toggle budget OFF: disabling must still succeed with fallback warnAt 80.
+  const warnInput = findAll(budgetCard, n => n.type === 'input' && n.props?.max === 100)[0]
+  warnInput.props.onChange({ target: { value: '999' } })
+  tree = draw()
+  const switchBtn = findAll(tree, n => String(n.props?.className ?? '').includes('bt-us-budget'))[0]
+  findAll(switchBtn, n => n.props?.role === 'switch')[0].props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(savedPatches.length, 1)
+  assert.equal(savedPatches[0].usageBudget.enabled, false)
+  assert.equal(savedPatches[0].usageBudget.warnAt, 80)
 })

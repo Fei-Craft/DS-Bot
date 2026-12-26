@@ -45,6 +45,26 @@ export function HeaderSpendPill({ sessionId, running = false, roster, actions })
   useEffect(() => onUsageUpdated(() => setRev(n => n + 1)), [])
 
   useEffect(() => {
+    let timer
+    let stopped = false
+    const scheduleMidnight = () => {
+      const now = new Date()
+      const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1)
+      const delay = Math.max(1000, nextMidnight.getTime() - now.getTime())
+      timer = setTimeout(() => {
+        if (stopped) return
+        setRev(n => n + 1)
+        scheduleMidnight()
+      }, delay)
+    }
+    scheduleMidnight()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
+  }, [])
+
+  useEffect(() => {
     if (!sessionId || typeof actionsRef.current?.sessionUsage !== 'function') return undefined
     let cancelled = false
     void Promise.resolve(actionsRef.current.sessionUsage(sessionId)).then((result) => {
@@ -98,7 +118,9 @@ export function HeaderSpendPill({ sessionId, running = false, roster, actions })
 
 export function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, callsLabel, actions, anchorRef, onClose }) {
   const modelsRef = useRef(null)
-  const budgetUsedText = budget?.unit === 'tokens' ? compact(budget.used ?? 0) : formatUsd(budget?.used ?? 0)
+  const hasUnpricedBudget = budget?.unit !== 'tokens' && (budget?.unpricedTokens ?? 0) > 0
+  const budgetUsedRaw = budget?.unit === 'tokens' ? compact(budget.used ?? 0) : formatUsd(budget?.used ?? 0)
+  const budgetUsedText = hasUnpricedBudget ? `${budgetUsedRaw}+` : budgetUsedRaw
   const budgetLimitText = budget?.unit === 'tokens' ? compact(budget.limit ?? 0) : formatUsd(budget?.limit ?? 0)
   const models = data.models ?? []
   useScrollFade(modelsRef, { axis: 'y', active: models.length > 0, syncKey: models.length })

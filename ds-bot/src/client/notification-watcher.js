@@ -92,10 +92,17 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
     const day = typeof alert.day === 'string' && alert.day !== '' ? alert.day : null
     if (!day) return
     const level = alert.level === 'exceeded' ? 'exceeded' : 'warn'
-    const key = `${day}:${level}`
+    const rev = Number.isFinite(alert.at) ? String(alert.at) : ''
+    const key = rev !== '' ? `${day}:${level}:${rev}` : `${day}:${level}`
     if (lastBudgetKey.current === undefined) lastBudgetKey.current = readBudgetSeen()
-    if (lastBudgetKey.current === key) return
-    if (lastBudgetKey.current === `${day}:exceeded` && level === 'warn') return
+    const seen = lastBudgetKey.current
+    if (seen === key) return
+    if (typeof seen === 'string') {
+      const [seenDay, seenLevel, seenRev] = seen.split(':')
+      if (seenDay === day && seenLevel === 'exceeded' && level === 'warn') {
+        if (rev === '' || seenRev === undefined || Number(seenRev) >= Number(rev)) return
+      }
+    }
     if (enabledRef.current !== true) return
     lastBudgetKey.current = key
     try { if (typeof localStorage !== 'undefined') localStorage.setItem(BUDGET_SEEN_KEY, key) } catch { /* storage unavailable */ }

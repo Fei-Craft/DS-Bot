@@ -107171,6 +107171,16 @@ function isPrivateIpv4(host) {
   if (a === 172 && b2 >= 16 && b2 <= 31) return true;
   return false;
 }
+function extractIpv4Mapped(host) {
+  const hexMatch = /^(?:(?:0{1,4}:){5}|::)ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(host);
+  if (hexMatch) {
+    const hi = parseInt(hexMatch[1], 16);
+    const lo = parseInt(hexMatch[2], 16);
+    return `${hi >> 8 & 255}.${hi & 255}.${lo >> 8 & 255}.${lo & 255}`;
+  }
+  const dottedMatch = /^(?:(?:0{1,4}:){5}|::)ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i.exec(host);
+  return dottedMatch ? dottedMatch[1] : null;
+}
 function isLocalBaseUrl(baseUrl) {
   if (typeof baseUrl !== "string" || baseUrl.trim() === "") return false;
   let url;
@@ -107182,7 +107192,9 @@ function isLocalBaseUrl(baseUrl) {
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
   if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true;
   if (isPrivateIpv4(host)) return true;
-  if (host === "::1" || host === "0:0:0:0:0:0:0:1") return true;
+  const mappedV4 = extractIpv4Mapped(host);
+  if (mappedV4 !== null && isPrivateIpv4(mappedV4)) return true;
+  if (host === "::1" || host === "0:0:0:0:0:0:0:1" || host === "::" || host === "0:0:0:0:0:0:0:0") return true;
   if (/^(?:fc|fd)[0-9a-f]{2}:/i.test(host) || /^fe[89ab][0-9a-f]:/i.test(host)) return true;
   return false;
 }
@@ -107196,6 +107208,7 @@ function isLocalAgentProvider(provider, meta = {}) {
 }
 function isSubscriptionProvider(provider, meta = {}) {
   if (meta?.billing === "subscription" || meta?.billing === "token-plan") return true;
+  if (meta?.customRoute === true) return false;
   if (typeof provider !== "string" || provider.trim() === "") return false;
   const clean = provider.trim().toLowerCase();
   const base = clean.includes("@") ? clean.slice(0, clean.indexOf("@")) : clean;
@@ -107465,7 +107478,8 @@ function normalizeUsageBudget(raw) {
   if (!Number.isFinite(limitNum) || limitNum < 0 || limitNum > 1e12) {
     throw new Error("Daily budget limit must be a valid non-negative number");
   }
-  if (enabled && !(limitNum > 0)) {
+  const normalizedLimit = unit === "tokens" ? Math.round(limitNum) : Math.round(limitNum * 1e4) / 1e4;
+  if (enabled && !(normalizedLimit > 0)) {
     throw new Error("Daily budget limit must be greater than zero when enabled");
   }
   const warnRaw = raw.warnAt === void 0 ? DEFAULT_BUDGET_WARN_AT : Number(raw.warnAt);
@@ -107487,7 +107501,7 @@ function normalizeUsageBudget(raw) {
   return {
     enabled,
     unit,
-    limit: unit === "tokens" ? Math.round(limitNum) : Math.round(limitNum * 1e4) / 1e4,
+    limit: normalizedLimit,
     warnAt,
     ...timeZone ? { timeZone } : {}
   };
@@ -109109,6 +109123,25 @@ function HeaderSpendPill({ sessionId, running = false, roster, actions }) {
   }, [running]);
   (0, import_react109.useEffect)(() => onUsageUpdated(() => setRev((n) => n + 1)), []);
   (0, import_react109.useEffect)(() => {
+    let timer3;
+    let stopped = false;
+    const scheduleMidnight = () => {
+      const now3 = /* @__PURE__ */ new Date();
+      const nextMidnight = new Date(now3.getFullYear(), now3.getMonth(), now3.getDate() + 1, 0, 0, 1);
+      const delay = Math.max(1e3, nextMidnight.getTime() - now3.getTime());
+      timer3 = setTimeout(() => {
+        if (stopped) return;
+        setRev((n) => n + 1);
+        scheduleMidnight();
+      }, delay);
+    };
+    scheduleMidnight();
+    return () => {
+      stopped = true;
+      clearTimeout(timer3);
+    };
+  }, []);
+  (0, import_react109.useEffect)(() => {
     if (!sessionId || typeof actionsRef.current?.sessionUsage !== "function") return void 0;
     let cancelled = false;
     void Promise.resolve(actionsRef.current.sessionUsage(sessionId)).then((result) => {
@@ -109164,7 +109197,9 @@ function HeaderSpendPill({ sessionId, running = false, roster, actions }) {
 }
 function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, callsLabel, actions, anchorRef, onClose }) {
   const modelsRef = (0, import_react109.useRef)(null);
-  const budgetUsedText = budget?.unit === "tokens" ? compact(budget.used ?? 0) : formatUsd(budget?.used ?? 0);
+  const hasUnpricedBudget = budget?.unit !== "tokens" && (budget?.unpricedTokens ?? 0) > 0;
+  const budgetUsedRaw = budget?.unit === "tokens" ? compact(budget.used ?? 0) : formatUsd(budget?.used ?? 0);
+  const budgetUsedText = hasUnpricedBudget ? `${budgetUsedRaw}+` : budgetUsedRaw;
   const budgetLimitText = budget?.unit === "tokens" ? compact(budget.limit ?? 0) : formatUsd(budget?.limit ?? 0);
   const models2 = data.models ?? [];
   useScrollFade(modelsRef, { axis: "y", active: models2.length > 0, syncKey: models2.length });
@@ -110212,10 +110247,13 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
   const savedLimit = savedBudget?.enabled === true && Number.isFinite(savedBudget?.limit) && savedBudget.limit > 0 ? savedBudget.limit : status?.enabled && status.limit > 0 ? status.limit : 0;
   const savedWarn = savedBudget?.warnAt ?? status?.warnAt ?? DEFAULT_BUDGET_WARN_AT;
   const used = savedUnit === "tokens" ? status?.usedTokens ?? 0 : status?.usedUsd ?? 0;
-  const pct = savedLimit > 0 ? Math.round(used / savedLimit * 100) : 0;
+  const rawPct = savedLimit > 0 ? used / savedLimit * 100 : 0;
+  const pct = savedLimit > 0 ? Math.floor(rawPct + 1e-9) : 0;
   const clampedPct = Math.min(100, Math.max(0, pct));
-  const tone = pct >= 100 ? "danger" : pct >= savedWarn ? "warn" : "ok";
+  const tone = (savedUnit === "tokens" ? used >= savedLimit : used + 1e-9 >= savedLimit) && savedLimit > 0 ? "danger" : savedLimit > 0 && rawPct + 1e-9 >= savedWarn ? "warn" : "ok";
+  const hasUnpricedBudget = savedUnit !== "tokens" && (status?.unpricedTokens ?? 0) > 0;
   const formatAmount = (value) => savedUnit === "tokens" ? compact(value) : formatUsd(value);
+  const usedDisplay = hasUnpricedBudget ? `${formatAmount(used)}+` : formatAmount(used);
   const browserTimeZone = () => {
     try {
       return Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -110226,16 +110264,21 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
   const persist = async (nextEnabled = enabled, nextUnit = unit, nextLimit = limitText, nextWarn = warnText, onFailure) => {
     setErr("");
     const limitVal = Number(nextLimit);
+    const roundedLimit = Number.isFinite(limitVal) ? nextUnit === "tokens" ? Math.round(limitVal) : Math.round(limitVal * 1e4) / 1e4 : NaN;
     const warnVal = Math.round(Number(nextWarn));
-    if (nextEnabled && (!Number.isFinite(limitVal) || limitVal <= 0)) {
+    const validWarn = Number.isInteger(warnVal) && warnVal >= 1 && warnVal <= 100;
+    if (nextEnabled && (!Number.isFinite(roundedLimit) || roundedLimit <= 0)) {
+      onFailure?.();
       setErr(t("Daily budget limit must be greater than zero."));
       return;
     }
-    if (!Number.isInteger(warnVal) || warnVal < 1 || warnVal > 100) {
+    if (nextEnabled && !validWarn) {
+      onFailure?.();
       setErr(t("Warning threshold must be between 1% and 100%."));
       return;
     }
-    const persistedLimit = Number.isFinite(limitVal) && limitVal > 0 ? limitVal : Number.isFinite(savedBudget?.limit) && savedBudget.limit > 0 ? savedBudget.limit : defaultLimitFor(nextUnit);
+    const persistedLimit = Number.isFinite(roundedLimit) && roundedLimit > 0 ? roundedLimit : Number.isFinite(savedBudget?.limit) && savedBudget.limit > 0 ? savedBudget.limit : defaultLimitFor(nextUnit);
+    const persistedWarn = validWarn ? warnVal : savedWarn;
     setSaving(true);
     try {
       const tz = browserTimeZone();
@@ -110243,7 +110286,7 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
         enabled: nextEnabled,
         unit: nextUnit,
         limit: persistedLimit,
-        warnAt: warnVal,
+        warnAt: persistedWarn,
         ...tz ? { timeZone: tz } : {}
       });
     } catch (failure) {
@@ -110268,7 +110311,7 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
         "h3",
         null,
         t("Daily budget"),
-        savedBudget?.enabled === true && savedLimit > 0 ? (0, import_react110.createElement)("span", { className: "bt-us-budget-summary" }, `${formatAmount(used)} / ${formatAmount(savedLimit)} (${pct}%)`) : (0, import_react110.createElement)("span", null, t("Notify once per day when usage crosses threshold"))
+        savedBudget?.enabled === true && savedLimit > 0 ? (0, import_react110.createElement)("span", { className: "bt-us-budget-summary" }, `${usedDisplay} / ${formatAmount(savedLimit)} (${pct}%)`) : (0, import_react110.createElement)("span", null, t("Notify once per day when usage crosses threshold"))
       ),
       (0, import_react110.createElement)(Switch, { label: t("Daily budget"), on: enabled, disabled: readOnly || saving, onChange: toggle })
     ),
@@ -110511,11 +110554,24 @@ ${normalizedFocusId ?? ""}`;
     }
     let stopped = false;
     let timer3;
+    let midnightTimer;
     const isHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
     const schedule = (ms) => {
       clearTimeout(timer3);
       if (stopped || isHidden()) return;
       timer3 = setTimeout(load, ms);
+    };
+    const scheduleMidnight = () => {
+      clearTimeout(midnightTimer);
+      if (stopped) return;
+      const now3 = /* @__PURE__ */ new Date();
+      const nextMidnight = new Date(now3.getFullYear(), now3.getMonth(), now3.getDate() + 1, 0, 0, 1);
+      const delay = Math.max(1e3, nextMidnight.getTime() - now3.getTime());
+      midnightTimer = setTimeout(() => {
+        if (stopped) return;
+        if (!isHidden()) void load();
+        scheduleMidnight();
+      }, delay);
     };
     const queryRangeId = rangeId;
     const querySpan = span ? { from: span.from, to: span.to } : null;
@@ -110541,10 +110597,12 @@ ${normalizedFocusId ?? ""}`;
       else if (!stopped) void load();
     };
     if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility3);
+    scheduleMidnight();
     if (!isHidden()) void load();
     return () => {
       stopped = true;
       clearTimeout(timer3);
+      clearTimeout(midnightTimer);
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility3);
     };
   }, [active, rangeId, span?.from, span?.to, normalizedFocusId]);
@@ -110589,7 +110647,7 @@ ${normalizedFocusId ?? ""}`;
         paint,
         ...model.billing ? { billing: model.billing } : {},
         ...model.isLocalAgent ? { isLocalAgent: true } : {},
-        ...model.baseURL ? { baseURL: model.baseURL } : {},
+        ...model.customRoute ? { customRoute: true } : {},
         ...model.local ? { local: true } : {},
         pricing: resolveModelPricing(model.key, pricing, model),
         glyph: (size) => (0, import_react110.createElement)(ModelGlyph, { name, model: model.model, provider: model.provider, providerName: model.providerName, paint, size })
@@ -113846,10 +113904,17 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
     const day = typeof alert.day === "string" && alert.day !== "" ? alert.day : null;
     if (!day) return;
     const level = alert.level === "exceeded" ? "exceeded" : "warn";
-    const key = `${day}:${level}`;
+    const rev = Number.isFinite(alert.at) ? String(alert.at) : "";
+    const key = rev !== "" ? `${day}:${level}:${rev}` : `${day}:${level}`;
     if (lastBudgetKey.current === void 0) lastBudgetKey.current = readBudgetSeen();
-    if (lastBudgetKey.current === key) return;
-    if (lastBudgetKey.current === `${day}:exceeded` && level === "warn") return;
+    const seen = lastBudgetKey.current;
+    if (seen === key) return;
+    if (typeof seen === "string") {
+      const [seenDay, seenLevel, seenRev] = seen.split(":");
+      if (seenDay === day && seenLevel === "exceeded" && level === "warn") {
+        if (rev === "" || seenRev === void 0 || Number(seenRev) >= Number(rev)) return;
+      }
+    }
     if (enabledRef.current !== true) return;
     lastBudgetKey.current = key;
     try {

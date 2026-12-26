@@ -1767,7 +1767,7 @@ test('providerMetaOf reads local baseURL from DSH settings service so custom loc
   const view = await host.rt.usageView({ timeZone: 'UTC' })
   const model = view.models.find(m => m.key === 'openai/gpt-4o')
   assert.equal(model?.local, true)
-  assert.equal(model?.baseURL, 'http://127.0.0.1:11434/v1')
+  assert.equal(model?.baseURL, undefined)
   await host.ctx.dispose()
 })
 
@@ -1833,9 +1833,9 @@ test('providerMetaOf detects local endpoints configured via launchEnvironment ba
 
   const view = await host.rt.usageView({ timeZone: 'UTC' })
   assert.equal(view.models.find(m => m.key === 'openai/gpt-4o')?.local, true)
-  assert.equal(view.models.find(m => m.key === 'openai/gpt-4o')?.baseURL, 'http://127.0.0.1:11434/v1')
+  assert.equal(view.models.find(m => m.key === 'openai/gpt-4o')?.baseURL, undefined)
   assert.equal(view.models.find(m => m.key === 'deepseek/deepseek-chat')?.local, true)
-  assert.equal(view.models.find(m => m.key === 'deepseek/deepseek-chat')?.baseURL, 'http://localhost:8000/v1')
+  assert.equal(view.models.find(m => m.key === 'deepseek/deepseek-chat')?.baseURL, undefined)
 
   await host.ctx.dispose()
 })
@@ -2976,5 +2976,169 @@ test('usageView scopes includeMeta (firstHour, modelTotals, dailyTotals, activeD
   assert.deepEqual(usedModel.modelTotals, { 'deepseek/v4-flash': 390, 'deepseek/v4-pro': 330 })
   assert.deepEqual(usedModel.activeDays, ['1970-01-01'])
 })
+
+test('usageView never leaks sensitive baseURL and marks custom gateways on subscription presets as non-subscription', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-sec-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  const sessions = {
+    'bot-sec': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('stepfun-plan', 'step-3.5-flash'),
+        message(1, 0, usage(1_000_000, 100_000), now - 30_000),
+      ],
+    },
+  }
+  const host = startWithPersistence(home, { sessions })
+  t.after(() => host.ctx.dispose())
+  const origGet = host.ctx.get.bind(host.ctx)
+  host.ctx.get = (name) => {
+    if (name === 'settings') {
+      return {
+        describe: () => [
+          {
+            ns: 'llm-pi-ai',
+            value: {
+              providers: {
+                'stepfun-plan': { baseURL: 'https://user:supersecret@proxy.internal.corp/v1?api_key=leakme' },
+              },
+            },
+          },
+        ],
+      }
+    }
+    return origGet(name)
+  }
+
+  const view = await host.rt.usageView({ timeZone: 'UTC' })
+  assert.equal(JSON.stringify(view).includes('supersecret'), false)
+  assert.equal(JSON.stringify(view).includes('leakme'), false)
+  const model = view.models.find(m => m.key === 'stepfun-plan/step-3.5-flash')
+  assert.equal(model?.baseURL, undefined)
+  assert.equal(model?.billing, undefined)
+  assert.equal(model?.customRoute, true)
+
+  const summary = await host.rt.sessionUsage('bot-sec', { timeZone: 'UTC' })
+  assert.notEqual(summary.models[0]?.source, 'subscription')
+})
+
+test('currentBudgetAlert replays persisted alert across restart, respects saved timezone, and avoids premature 79.5% warn', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-budget-edge-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  // anthropic/claude-sonnet-4: $3/M input, $15/M output -> 2,650,000 input = $7.95 (79.5% of $10)
+  const sessions = {
+    'bot-b': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('anthropic', 'claude-sonnet-4'),
+        { type: 'turn/start', time: now - 10_000, data: {} },
+        message(1, 0, usage(2_650_000, 0), now - 5_000),
+        { type: 'turn/end', time: now - 4_000, data: { durationMs: 6_000 } },
+      ],
+    },
+  }
+  const host = startWithPersistence(home, { sessions })
+  t.after(() => host.ctx.dispose())
+  host.rt.state.prefs = { usageBudget: { enabled: true, unit: 'usd', limit: 10, warnAt: 80, timeZone: 'UTC' } }
+
+  const summary = await host.rt.sessionUsage('bot-b', { timeZone: 'Pacific/Honolulu' })
+  // Saved budget timezone ('UTC') takes precedence over request timezone.
+  assert.equal(summary.dailyBudget.timeZone, 'UTC')
+  // $7.95 of $10 is 79.5%: must floor to 79% and NOT trigger 80% warn prematurely.
+  assert.equal(summary.dailyBudget.pct, 79)
+  assert.equal(summary.dailyBudget.warned, false)
+  // sessionUsage reports turn count and cumulative turn duration from fold state.
+  assert.equal(summary.turns, 1)
+  assert.equal(summary.durationMs, 6_000)
+
+  // Simulate persisted alert from before restart: currentBudgetAlert() must replay it.
+  const todayUtc = new Date(now).toISOString().slice(0, 10)
+  host.rt.state.prefs.usageBudgetAlert = {
+    day: todayUtc,
+    level: 'warn',
+    unit: 'usd',
+    used: 8.5,
+    limit: 10,
+    warnAt: 80,
+    pct: 85,
+    usedUsd: 8.5,
+    usedTokens: 1_000_000,
+    at: now - 1_000,
+  }
+  const replayed = host.rt.currentBudgetAlert()
+  assert.equal(replayed?.day, todayUtc)
+  assert.equal(replayed?.level, 'warn')
+  assert.equal(replayed?.pct, 85)
+})
+
+test('scan batch commits trigger budget alert evaluation and deleted subagent is not resurrected by overlapping listing', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-scan-alert-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  const sessions = {
+    'bot-1': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('anthropic', 'claude-sonnet-4'),
+        message(1, 0, usage(3_000_000, 0), now - 5_000), // $9.00 >= 80% of $10
+      ],
+    },
+    'sub-del': {
+      parentSessionId: 'bot-1',
+      origin: 'subagent',
+      revision: '1:2:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('anthropic', 'claude-sonnet-4'),
+        message(1, 0, usage(100_000, 0), now - 4_000),
+      ],
+    },
+  }
+  const alerts = []
+  const host = startWithPersistence(home, { sessions })
+  t.after(() => host.ctx.dispose())
+  host.rt.state.prefs = { usageBudget: { enabled: true, unit: 'usd', limit: 10, warnAt: 80, timeZone: 'UTC' } }
+  host.rt.publishFeed = (event, payload) => {
+    if (event === 'usage-budget-alert') alerts.push(payload)
+  }
+
+  // Triggering usageView runs scan() -> flushCommits() -> scheduleBudgetEvaluation().
+  await host.rt.usageView({ timeZone: 'UTC' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(alerts.length, 1)
+  assert.equal(alerts[0].level, 'warn')
+
+  // Delete subagent session: subsequent stale listing snapshot must not resurrect it in sessionUsage.
+  host.ctx.emit('session-manager/session-deleted', { sessionId: 'sub-del' })
+  const summary = await host.rt.sessionUsage('bot-1', { timeZone: 'UTC' })
+  assert.equal(summary.calls, 1)
+  assert.equal(summary.totalTokens, 3_000_000)
+})
+
+test('setPrefs rollback on invalid sibling pref does not wipe currentBudgetAlert', async (t) => {
+  const { call, stop } = start()
+  t.after(stop)
+
+  const okSet = await call('set-prefs', { usageBudget: { enabled: true, unit: 'usd', limit: 10, warnAt: 80, timeZone: 'UTC' } })
+  assert.equal(okSet.ok, true)
+
+  // Combined set-prefs with valid usageBudget AND invalid secretShellMode must fail and roll back cleanly.
+  const bad = await call('set-prefs', {
+    usageBudget: { enabled: true, unit: 'usd', limit: 25, warnAt: 90, timeZone: 'UTC' },
+    secretShellMode: 'totally-invalid-mode',
+  })
+  assert.equal(bad.ok, false)
+
+  const view = await call('usage', { timeZone: 'UTC' })
+  assert.equal(view.ok, true)
+  assert.equal(view.value.dailyBudget.limit, 10)
+  assert.equal(view.value.dailyBudget.warnAt, 80)
+})
+
 
 

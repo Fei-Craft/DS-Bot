@@ -239,19 +239,28 @@ test('resolveModelPricing exempts local agent CLIs, subscription plans, and cust
   assert.equal(xaiPlan.subscription, true)
   assert.equal(xaiPlan.source, 'subscription')
 
-  // Custom-named local providers & LAN/loopback baseURL
+  // Custom-named local providers & LAN/loopback baseURL (including IPv4-mapped IPv6)
   assert.equal(isLocalProvider('home-ollama'), true)
   assert.equal(isLocalProvider('my-mac', { baseURL: 'http://192.168.1.42:11434/v1' }), true)
   assert.equal(isLocalProvider('my-mac', { baseURL: 'http://127.0.0.1:8080/v1' }), true)
+  assert.equal(isLocalProvider('my-mac', { baseURL: 'http://[::ffff:127.0.0.1]:8686/v1' }), true)
+  assert.equal(isLocalProvider('my-mac', { baseURL: 'http://[::ffff:192.168.1.5]:11434/v1' }), true)
+  assert.equal(isLocalProvider('my-cloud', { baseURL: 'http://[::ffff:8.8.8.8]/v1' }), false)
   assert.equal(isLocalProvider('my-cloud', { baseURL: 'https://api.example.com/v1' }), false)
+
+  // Custom gateway on a subscription preset must not be silently billed as $0.00 subscription
+  const customSub = resolveModelPricing('stepfun-plan/step-3.5-flash', {}, { customRoute: true })
+  assert.notEqual(customSub.source, 'subscription')
 
   const lanModel = resolveModelPricing('my-mac/qwen3-32b', {}, { baseURL: 'http://192.168.1.42:11434/v1' })
   assert.equal(lanModel.local, true)
   assert.equal(lanModel.source, 'local')
 
-  // Budget timezone validation
+  // Budget timezone validation & tiny-limit rounding rejection
   const budgetWithTz = normalizeUsageBudget({ enabled: true, unit: 'usd', limit: 10, warnAt: 80, timeZone: 'Asia/Shanghai' })
   assert.equal(budgetWithTz.timeZone, 'Asia/Shanghai')
   const budgetBadTz = normalizeUsageBudget({ enabled: true, unit: 'usd', limit: 10, warnAt: 80, timeZone: 'Not/A_Zone' })
   assert.equal(budgetBadTz.timeZone, undefined)
+  assert.throws(() => normalizeUsageBudget({ enabled: true, unit: 'usd', limit: 0.00001, warnAt: 80 }), /greater than zero/)
+  assert.throws(() => normalizeUsageBudget({ enabled: true, unit: 'tokens', limit: 0.1, warnAt: 80 }), /greater than zero/)
 })

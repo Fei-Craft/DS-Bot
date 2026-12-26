@@ -162,14 +162,20 @@ test('NotificationWatcher respects runtime notification toggle changes for budge
   // Enable notifications at runtime without remounting: subsequent alert is delivered.
   changeNotify({ enabled: true })
   draw()
-  emitAlert({ day: '2026-06-01', unit: 'usd', used: 8.5, limit: 10, pct: 85 })
+  emitAlert({ day: '2026-06-01', level: 'warn', unit: 'usd', used: 8.5, limit: 10, pct: 85, at: 1000 })
   assert.equal(notices.length, 1)
   assert.match(notices[0].text, /Daily budget alert/)
+
+  // Duplicate same-revision alert is deduplicated, but a new budget-reset revision (`at: 2000`) re-alerts.
+  emitAlert({ day: '2026-06-01', level: 'warn', unit: 'usd', used: 8.5, limit: 10, pct: 85, at: 1000 })
+  assert.equal(notices.length, 1)
+  emitAlert({ day: '2026-06-01', level: 'warn', unit: 'usd', used: 4.5, limit: 5, pct: 90, at: 2000 })
+  assert.equal(notices.length, 2)
 
   // Disable notifications at runtime without remounting: next day's alert is suppressed.
   changeNotify({ enabled: false })
   draw()
-  emitAlert({ day: '2026-06-02', unit: 'usd', used: 9.0, limit: 10, pct: 90 })
-  assert.equal(notices.length, 1)
+  emitAlert({ day: '2026-06-02', unit: 'usd', used: 9.0, limit: 10, pct: 90, at: 3000 })
+  assert.equal(notices.length, 2)
 })
 

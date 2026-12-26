@@ -859,28 +859,40 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
     : (status?.enabled && status.limit > 0 ? status.limit : 0)
   const savedWarn = savedBudget?.warnAt ?? status?.warnAt ?? DEFAULT_BUDGET_WARN_AT
   const used = savedUnit === 'tokens' ? (status?.usedTokens ?? 0) : (status?.usedUsd ?? 0)
-  const pct = savedLimit > 0 ? Math.round((used / savedLimit) * 100) : 0
+  const rawPct = savedLimit > 0 ? (used / savedLimit) * 100 : 0
+  const pct = savedLimit > 0 ? Math.floor(rawPct + 1e-9) : 0
   const clampedPct = Math.min(100, Math.max(0, pct))
-  const tone = pct >= 100 ? 'danger' : pct >= savedWarn ? 'warn' : 'ok'
+  const tone = (savedUnit === 'tokens' ? used >= savedLimit : used + 1e-9 >= savedLimit) && savedLimit > 0
+    ? 'danger'
+    : (savedLimit > 0 && rawPct + 1e-9 >= savedWarn ? 'warn' : 'ok')
+  const hasUnpricedBudget = savedUnit !== 'tokens' && (status?.unpricedTokens ?? 0) > 0
   const formatAmount = value => (savedUnit === 'tokens' ? compact(value) : formatUsd(value))
+  const usedDisplay = hasUnpricedBudget ? `${formatAmount(used)}+` : formatAmount(used)
   const browserTimeZone = () => {
     try { return Intl.DateTimeFormat().resolvedOptions().timeZone } catch { return undefined }
   }
   const persist = async (nextEnabled = enabled, nextUnit = unit, nextLimit = limitText, nextWarn = warnText, onFailure) => {
     setErr('')
     const limitVal = Number(nextLimit)
+    const roundedLimit = Number.isFinite(limitVal)
+      ? (nextUnit === 'tokens' ? Math.round(limitVal) : Math.round(limitVal * 10_000) / 10_000)
+      : NaN
     const warnVal = Math.round(Number(nextWarn))
-    if (nextEnabled && (!Number.isFinite(limitVal) || limitVal <= 0)) {
+    const validWarn = Number.isInteger(warnVal) && warnVal >= 1 && warnVal <= 100
+    if (nextEnabled && (!Number.isFinite(roundedLimit) || roundedLimit <= 0)) {
+      onFailure?.()
       setErr(t('Daily budget limit must be greater than zero.'))
       return
     }
-    if (!Number.isInteger(warnVal) || warnVal < 1 || warnVal > 100) {
+    if (nextEnabled && !validWarn) {
+      onFailure?.()
       setErr(t('Warning threshold must be between 1% and 100%.'))
       return
     }
-    const persistedLimit = Number.isFinite(limitVal) && limitVal > 0
-      ? limitVal
+    const persistedLimit = Number.isFinite(roundedLimit) && roundedLimit > 0
+      ? roundedLimit
       : (Number.isFinite(savedBudget?.limit) && savedBudget.limit > 0 ? savedBudget.limit : defaultLimitFor(nextUnit))
+    const persistedWarn = validWarn ? warnVal : savedWarn
     setSaving(true)
     try {
       const tz = browserTimeZone()
@@ -888,7 +900,7 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
         enabled: nextEnabled,
         unit: nextUnit,
         limit: persistedLimit,
-        warnAt: warnVal,
+        warnAt: persistedWarn,
         ...(tz ? { timeZone: tz } : {}),
       })
     } catch (failure) {
@@ -907,7 +919,7 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
     h('div', { className: 'bt-us-card-head' },
       h('h3', null, t('Daily budget'),
         savedBudget?.enabled === true && savedLimit > 0
-          ? h('span', { className: 'bt-us-budget-summary' }, `${formatAmount(used)} / ${formatAmount(savedLimit)} (${pct}%)`)
+          ? h('span', { className: 'bt-us-budget-summary' }, `${usedDisplay} / ${formatAmount(savedLimit)} (${pct}%)`)
           : h('span', null, t('Notify once per day when usage crosses threshold'))),
       h(Switch, { label: t('Daily budget'), on: enabled, disabled: readOnly || saving, onChange: toggle })),
     savedBudget?.enabled === true && savedLimit > 0
@@ -1136,11 +1148,24 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
     }
     let stopped = false
     let timer
+    let midnightTimer
     const isHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
     const schedule = (ms) => {
       clearTimeout(timer)
       if (stopped || isHidden()) return
       timer = setTimeout(load, ms)
+    }
+    const scheduleMidnight = () => {
+      clearTimeout(midnightTimer)
+      if (stopped) return
+      const now = new Date()
+      const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1)
+      const delay = Math.max(1000, nextMidnight.getTime() - now.getTime())
+      midnightTimer = setTimeout(() => {
+        if (stopped) return
+        if (!isHidden()) void load()
+        scheduleMidnight()
+      }, delay)
     }
     const queryRangeId = rangeId
     const querySpan = span ? { from: span.from, to: span.to } : null
@@ -1168,10 +1193,12 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
       else if (!stopped) void load()
     }
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
+    scheduleMidnight()
     if (!isHidden()) void load()
     return () => {
       stopped = true
       clearTimeout(timer)
+      clearTimeout(midnightTimer)
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [active, rangeId, span?.from, span?.to, normalizedFocusId])
@@ -1230,7 +1257,7 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
         paint,
         ...(model.billing ? { billing: model.billing } : {}),
         ...(model.isLocalAgent ? { isLocalAgent: true } : {}),
-        ...(model.baseURL ? { baseURL: model.baseURL } : {}),
+        ...(model.customRoute ? { customRoute: true } : {}),
         ...(model.local ? { local: true } : {}),
         pricing: resolveModelPricing(model.key, pricing, model),
         glyph: size => h(ModelGlyph, { name, model: model.model, provider: model.provider, providerName: model.providerName, paint, size }),

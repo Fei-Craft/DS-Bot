@@ -126,6 +126,17 @@ function isPrivateIpv4(host) {
   return false
 }
 
+function extractIpv4Mapped(host) {
+  const hexMatch = /^(?:(?:0{1,4}:){5}|::)ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(host)
+  if (hexMatch) {
+    const hi = parseInt(hexMatch[1], 16)
+    const lo = parseInt(hexMatch[2], 16)
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`
+  }
+  const dottedMatch = /^(?:(?:0{1,4}:){5}|::)ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i.exec(host)
+  return dottedMatch ? dottedMatch[1] : null
+}
+
 export function isLocalBaseUrl(baseUrl) {
   if (typeof baseUrl !== 'string' || baseUrl.trim() === '') return false
   let url
@@ -133,7 +144,9 @@ export function isLocalBaseUrl(baseUrl) {
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '')
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true
   if (isPrivateIpv4(host)) return true
-  if (host === '::1' || host === '0:0:0:0:0:0:0:1') return true
+  const mappedV4 = extractIpv4Mapped(host)
+  if (mappedV4 !== null && isPrivateIpv4(mappedV4)) return true
+  if (host === '::1' || host === '0:0:0:0:0:0:0:1' || host === '::' || host === '0:0:0:0:0:0:0:0') return true
   if (/^(?:fc|fd)[0-9a-f]{2}:/i.test(host) || /^fe[89ab][0-9a-f]:/i.test(host)) return true
   return false
 }
@@ -149,6 +162,7 @@ export function isLocalAgentProvider(provider, meta = {}) {
 
 export function isSubscriptionProvider(provider, meta = {}) {
   if (meta?.billing === 'subscription' || meta?.billing === 'token-plan') return true
+  if (meta?.customRoute === true) return false
   if (typeof provider !== 'string' || provider.trim() === '') return false
   const clean = provider.trim().toLowerCase()
   const base = clean.includes('@') ? clean.slice(0, clean.indexOf('@')) : clean
@@ -442,7 +456,8 @@ export function normalizeUsageBudget(raw) {
   if (!Number.isFinite(limitNum) || limitNum < 0 || limitNum > 1e12) {
     throw new Error('Daily budget limit must be a valid non-negative number')
   }
-  if (enabled && !(limitNum > 0)) {
+  const normalizedLimit = unit === 'tokens' ? Math.round(limitNum) : Math.round(limitNum * 10000) / 10000
+  if (enabled && !(normalizedLimit > 0)) {
     throw new Error('Daily budget limit must be greater than zero when enabled')
   }
   const warnRaw = raw.warnAt === undefined ? DEFAULT_BUDGET_WARN_AT : Number(raw.warnAt)
@@ -463,7 +478,7 @@ export function normalizeUsageBudget(raw) {
   return {
     enabled,
     unit,
-    limit: unit === 'tokens' ? Math.round(limitNum) : Math.round(limitNum * 10000) / 10000,
+    limit: normalizedLimit,
     warnAt,
     ...(timeZone ? { timeZone } : {}),
   }

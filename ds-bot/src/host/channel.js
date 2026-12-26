@@ -887,6 +887,7 @@ export function install(rt) {
     }
     if (before.memoryReview !== state.prefs.memoryReview) rt.memoryReviewChanged?.()
     if (before.learning !== state.prefs.learning) rt.learningChanged?.()
+    if (secretChanges.usageBudgetChanged) rt.resetBudgetAlert?.()
     // The appearance and the user themes (appearance.js); a picture a change stops using is removed later.
     await rt.save()
     if (secretChanges.secretShellModeChanged || secretChanges.secretProvidersChanged) {
@@ -1066,6 +1067,7 @@ export function install(rt) {
       if (merged === null) delete state.prefs.usagePricing
       else state.prefs.usagePricing = merged
     }
+    let usageBudgetChanged = false
     if (body.usageBudget !== undefined) {
       let cleaned
       try {
@@ -1075,7 +1077,7 @@ export function install(rt) {
       }
       if (cleaned === null) delete state.prefs.usageBudget
       else state.prefs.usageBudget = cleaned
-      rt.resetBudgetAlert?.()
+      usageBudgetChanged = true
     }
     let secretShellModeChanged = false
     let secretProvidersChanged = false
@@ -1119,7 +1121,7 @@ export function install(rt) {
       else delete state.prefs.approvalModel
     }
     rt.appearancePrefs(body)
-    return { secretShellModeChanged, secretProvidersChanged }
+    return { secretShellModeChanged, secretProvidersChanged, usageBudgetChanged }
   }
 
   const handle = async (endpoint, payload, signal, metaOrRemote = false) => {
