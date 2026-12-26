@@ -364,7 +364,7 @@ export function install(rt, deps = {}) {
   }
 
   // Reconcile on startup and whenever state.lock ownership changes (read-only takeover).
-  rt.onApiStoreSync = () => { void reconcile() }
+  const offStoreSync = rt.onStoreSync?.(() => { void reconcile() })
   rt.apiView = apiView
   rt.apiViaView = () => runs.apiViaView()
   rt.apiEndpoint = apiEndpoint
@@ -377,6 +377,7 @@ export function install(rt, deps = {}) {
   ctx.effect(() => {
     void rt.load().then(() => reconcile(), () => {})
     return async () => {
+      offStoreSync?.()
       process.removeListener('exit', onProcessExit)
       runs.dispose()
       // Stop accepting/serving first so closing SSE streams emit their final
