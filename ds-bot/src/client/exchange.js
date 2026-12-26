@@ -24,9 +24,21 @@ export function ExchangeDialog({ pair, paneLeft, roster, actions }) {
   const [entries, setEntries] = useState(null)
   const [leaving, setLeaving] = useState(false)
   const log = useRef(null)
+  const content = useRef(null)
   const atEnd = useRef(true)
   useLayoutEffect(() => {
     if (entries !== null && atEnd.current && log.current) log.current.scrollTop = log.current.scrollHeight
+  }, [entries])
+  useEffect(() => {
+    const node = log.current
+    const body = content.current
+    if (!node || !body) return undefined
+    const stick = () => { if (atEnd.current) node.scrollTop = node.scrollHeight }
+    stick()
+    if (typeof ResizeObserver !== 'function') return undefined
+    const observer = new ResizeObserver(stick)
+    observer.observe(body)
+    return () => observer.disconnect()
   }, [entries])
   // The sheet slides back down before it unmounts.
   const close = () => {
@@ -54,6 +66,9 @@ export function ExchangeDialog({ pair, paneLeft, roster, actions }) {
   const right = roster.byId[pair[1]]
   const flat = layoutOf(roster.prefs) === 'flat'
   let lastDay = 0
+  const lastBubbleIndex = entries ? entries.reduce((last, entry, index) => (
+    entry.role === 'cancelled' || entry.role === 'stopped' ? last : index
+  ), -1) : -1
   return h('div', { className: 'bt-pane bt-exchange', style: { left: paneLeft }, 'data-leaving': leaving || undefined },
     h(Dialog, { variant: 'sheet', label: t('Bot exchange'), onClose: close, className: 'bt-dialog' },
       h('div', { className: 'bt-head' }, h('span', { className: 'bt-pill', style: { cursor: 'default' } },
@@ -66,7 +81,7 @@ export function ExchangeDialog({ pair, paneLeft, roster, actions }) {
       } },
         entries === null ? h('div', { className: 'bt-hint' }, t('Loading…'))
           : entries.length === 0 ? h('div', { className: 'bt-hint' }, t('No messages yet'))
-            : entries.map((entry) => {
+            : h('div', { ref: content, className: 'bt-exchange-body' }, entries.map((entry, index) => {
                 const bot = roster.byId[entry.from] ?? { id: entry.from, name: t('You'), color: 'gray' }
                 const showDay = entry.time - lastDay > 30 * 60 * 1000
                 lastDay = entry.time
@@ -97,7 +112,7 @@ export function ExchangeDialog({ pair, paneLeft, roster, actions }) {
                       bot.name,
                       entry.workRef ? h('span', { className: 'bt-tag', style: { marginLeft: '6px' } }, `#${entry.workRef}`) : null,
                       tag ? h('span', { className: 'bt-tag', style: { marginLeft: '4px' } }, tag) : null),
-                    h(Bubbles, { texts: [stripLongNote(entry.text)], roster, selfId: bot.id, actions, ...(exchangeSessionId ? { sessionId: exchangeSessionId } : {}), whole, lead: flat ? null : lead })))
-              })),
+                    h(Bubbles, { texts: [stripLongNote(entry.text)], roster, selfId: bot.id, actions, ...(exchangeSessionId ? { sessionId: exchangeSessionId } : {}), whole, lead: flat ? null : lead, eager: index === lastBubbleIndex })))
+              }))),
       h('div', { className: 'bt-dialog-foot' }, h('button', { type: 'button', className: 'bt-soft', onClick: close }, t('Close Chat')))))
 }

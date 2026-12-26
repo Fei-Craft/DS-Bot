@@ -1,9 +1,10 @@
 import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import { MarkdownText, writeClipboard } from './dsh-primitives.js'
 import { inkText } from '../shared/inks.js'
 import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunFromIndex, commRunIndex, toolName, toolArgs, reminderPrompts, isScheduleChangeText, elapsedLabel, clockLabel } from './text.js'
 import { messageAnchor, sessionEventMessageId } from './message-jump.js'
+import { estimateBubbleSize, lazyFallbackText, rememberLazyText } from './lazy-render.js'
 import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon, StopIcon, VolumeIcon } from './icons.js'
 import { speechController } from './speech.js'
 import { detectSecrets, projectSecretsToSlice } from '../shared/secret-mask.js'
@@ -109,6 +110,7 @@ const sameBubbles = (a, b) => sameStringList(a.texts, b.texts)
   && sameStringList(a.mentionTimesByText, b.mentionTimesByText)
   && a.mentionRefsByText === b.mentionRefsByText
   && a.textInteractionSource === b.textInteractionSource
+  && a.eager === b.eager
   && sameMentionBots(a.roster?.bots, b.roster?.bots)
   && a.roster?.byId?.[a.selfId]?.name === b.roster?.byId?.[b.selfId]?.name
   && a.roster?.prefs?.deepseekServices === b.roster?.prefs?.deepseekServices
@@ -119,7 +121,7 @@ const sameBubbles = (a, b) => sameStringList(a.texts, b.texts)
 // of its message (see useFold). `time` is the reply's exact time: its tooltip rides the
 // visible bubble and the empty strip under the stack keeps the hover corridor; a caller
 // whose own head already carries the time (the flat speaker line, the group name row) leaves it unset.
-export const Bubbles = memo(function Bubbles({ texts, roster, selfId, actions, streaming, sessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole, time, tooltipTime = time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
+export const Bubbles = memo(function Bubbles({ texts, roster, selfId, actions, streaming, sessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole, time, tooltipTime = time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource, eager = false }) {
   const onClick = (event) => {
     const target = mentionTarget(event)
     if (target === null) return
@@ -154,6 +156,7 @@ export const Bubbles = memo(function Bubbles({ texts, roster, selfId, actions, s
         mentionRefs: mentionRefsByText?.[sourceIndex] ?? undefined,
         picked: msgKey ? reactions?.[index] ?? EMPTY_PICKED : EMPTY_PICKED,
         live: streaming && last,
+        eager,
         lead: lead && last ? lead : null,
         whole: last ? whole : undefined,
       })
@@ -218,6 +221,7 @@ const sameBubble = (a, b) => a.text === b.text
   && a.fold === b.fold
   && sameStringList(a.picked, b.picked)
   && a.live === b.live
+  && a.eager === b.eager
   && a.lead === b.lead
   && a.whole === b.whole
   && a.textInteractionSource === b.textInteractionSource
@@ -227,14 +231,21 @@ const sameBubble = (a, b) => a.text === b.text
 
 // `lang` is compared in `sameBubble` to invalidate memoization on language switches;
 // `mdLabels()` is already content-addressed per language so Bubble reads it directly.
-const Bubble = memo(function Bubble({ text, index, first = true, last = true, roster, selfId, actions, sessionId, imageSessionId, msgKey, legacyMsgKeys, mentions, fold, picked, live, lead, whole, time, mentionTime, mentionRefs, textInteractionSource }) {
+const Bubble = memo(function Bubble({ text, index, first = true, last = true, roster, selfId, actions, sessionId, imageSessionId, msgKey, legacyMsgKeys, mentions, fold, picked, live, lead, whole, time, mentionTime, mentionRefs, textInteractionSource, eager = false }) {
   const { shown, folded, fade = true, uiPlaceholder, control, code, codeHead, shownMentionRefs } = useFold(text, { limit: fold, whole, live, mentionRefs })
   const key = msgKey ? `${msgKey}:${index}` : undefined
   // `mdLabels()` is already content-addressed per language; reading it directly avoids
   // freezing labels at mount time for callers that do not pass `lang`, while `sameBubble`
   // still invalidates memoization when `lang` changes.
   const labels = mdLabels()
-  const linked = useMemo(() => normalizeFileLinks(linkMentions(shown, roster.bots, selfId, mentionTime, shownMentionRefs)), [shown, roster.bots, selfId, mentionTime, shownMentionRefs])
+  const row = useRef(null)
+  const bubble = useRef(null)
+  const { mounted, visible } = useNearViewport(row, { eager: live || eager })
+  const lazy = !mounted
+  const linked = useMemo(
+    () => (lazy ? '' : normalizeFileLinks(linkMentions(shown, roster.bots, selfId, mentionTime, shownMentionRefs))),
+    [lazy, shown, roster.bots, selfId, mentionTime, shownMentionRefs],
+  )
   const openFile = useMemo(() => (typeof actions?.openFile === 'function'
     ? target => actions.openFile(typeof target === 'string'
       ? { path: target, sessionId, ...(selfId ? { botId: selfId } : {}) }
@@ -250,7 +261,7 @@ const Bubble = memo(function Bubble({ text, index, first = true, last = true, ro
     : undefined), [actions, sessionId])
   const mediaSessionId = imageSessionId ?? sessionId
   const body = useMemo(
-    () => (linked === '' ? null : h(MarkdownText, {
+    () => (lazy || linked === '' ? null : h(MarkdownText, {
       text: linked,
       streaming: live,
       labels,
@@ -262,18 +273,25 @@ const Bubble = memo(function Bubble({ text, index, first = true, last = true, ro
       ...(revealFolder ? { onRevealFolder: revealFolder } : {}),
       ...(openPreviewUrl ? { onOpenPreview: openPreviewUrl } : {}),
     })),
-    [linked, live, labels, mentions, mediaSessionId, selfId, openFile, revealFolder, openPreviewUrl],
+    [lazy, linked, live, labels, mentions, mediaSessionId, selfId, openFile, revealFolder, openPreviewUrl],
   )
-  const row = useRef(null)
+  const size = useMemo(() => (lazy ? estimateBubbleSize(shown, { folded, codeHead }) : null), [lazy, shown, folded, codeHead])
+  const fallbackText = useMemo(
+    () => (lazy ? [lazyFallbackText(shown), codeHead].filter(Boolean).join('\n') : ''),
+    [lazy, shown, codeHead],
+  )
+  useLayoutEffect(() => {
+    rememberLazyText(bubble.current, folded ? text : shown)
+  }, [text, folded, shown])
   // Touch has no hover: a tap on the bubble opens its tools, a tap elsewhere
   // closes them. Interactive targets keep their own meaning.
   const [toolsOpen, setToolsOpen] = useState(false)
   useDismiss(toolsOpen, () => setToolsOpen(false), [row])
   const tapTools = (event) => {
+    if (lazy) return
     if (!noHover() || event.target instanceof Element && event.target.closest('a,button,input,textarea,select,pre,code,[role=button],[role=link]')) return
     setToolsOpen(value => !value)
   }
-  const bubble = useRef(null)
   const area = foldArea(body, code, codeHead, actions, uiPlaceholder)
   return h('div', {
     ref: row,
@@ -286,11 +304,21 @@ const Bubble = memo(function Bubble({ text, index, first = true, last = true, ro
   },
     h('div', { className: 'bt-msg-line' },
       lead,
-      h('div', { ref: bubble, className: 'bt-bubble', title: Number.isFinite(time) ? clockLabel(time) : undefined, 'data-folded': folded || undefined, 'data-text-interaction-source': textInteractionSource ? '' : undefined },
-        control && fade ? h('div', { className: 'bt-fold-body' }, area) : area,
-        control),
-      h(ReplyGuide, { box: bubble, active: !live && !folded }),
-      live ? null : h(MessageTools, { text: folded ? text : shown, fullText: text, msgKey: key ?? `${sessionId ?? ''}:${index}`, name: roster.byId[selfId]?.name ?? t('Bot'), sessionId, roster, react: key ? emoji => actions.toggleReaction(msgKey, index, emoji, legacyMsgKeys) : undefined, actions, open: toolsOpen })),
+      h('div', {
+        ref: bubble,
+        className: 'bt-bubble',
+        title: Number.isFinite(time) ? clockLabel(time) : undefined,
+        'data-folded': folded || undefined,
+        'data-bt-lazy': lazy ? '' : undefined,
+        'data-bt-rendered': visible ? '' : undefined,
+        'data-text-interaction-source': textInteractionSource ? '' : undefined,
+        style: lazy ? { '--bt-lazy-height': `${size.height}px`, '--bt-lazy-width': `${size.width}px` } : undefined,
+      },
+        lazy ? h('span', { className: 'bt-sr bt-lazy-fallback' }, fallbackText) : null,
+        mounted ? (control && fade ? h('div', { className: 'bt-fold-body' }, area) : area) : null,
+        mounted ? control : null),
+      mounted ? h(ReplyGuide, { box: bubble, active: !live && !folded }) : null,
+      mounted && !live ? h(MessageTools, { text: folded ? text : shown, fullText: text, msgKey: key ?? `${sessionId ?? ''}:${index}`, name: roster.byId[selfId]?.name ?? t('Bot'), sessionId, roster, react: key ? emoji => actions.toggleReaction(msgKey, index, emoji, legacyMsgKeys) : undefined, actions, open: toolsOpen }) : null),
     picked.length ? h('div', { className: 'bt-reacts' }, picked.map(emoji => h('button', {
       key: emoji, type: 'button', className: 'bt-react', 'aria-label': t('Remove reaction {emoji}', { emoji }), onClick: () => actions.toggleReaction(msgKey, index, emoji, legacyMsgKeys),
     }, emoji))) : null)
@@ -807,11 +835,269 @@ export function PartLine({ time }) {
   return h('div', { className: 'bt-part-line', role: 'separator' }, Number.isFinite(time) ? h('span', null, dayLabel(time)) : null)
 }
 
-const scrollParent = (node) => {
+const lazyRootOverflow = (root, verified) => {
+  if (verified === undefined) return getComputedStyle(root).overflowY
+  let overflow = verified.get(root)
+  if (overflow === undefined) {
+    overflow = getComputedStyle(root).overflowY
+    verified.set(root, overflow)
+  }
+  return overflow
+}
+
+const scrollParent = (node, verified) => {
   for (let at = node.parentElement; at; at = at.parentElement) {
-    if (/(auto|scroll)/.test(getComputedStyle(at).overflowY)) return at
+    if (/(auto|scroll)/.test(lazyRootOverflow(at, verified))) return at
   }
   return null
+}
+
+// Viewport-gated bubble rendering: a bubble outside the scroll root's viewport (plus
+// a margin) keeps its outer row and a plain-text fallback, mounts its Markdown once it
+// comes near, and stays mounted after that so scrolling back is instant and heights
+// stay stable. A separate visible flag keeps content-visibility:auto for offscreen
+// mounted bubbles.
+
+const lazyScrollRoots = new WeakMap()
+const lazyObservers = new WeakMap()
+const lazyCheckQueue = new Set()
+const lazyBindings = new Set()
+const lazyForceListeners = new Set()
+const lazyMountAllListeners = new Set()
+const lazyForced = new WeakSet()
+let lazyCheckScheduled = false
+let lazyRootCheckScheduled = false
+let lazyRootListenersBound = false
+let lazyGlobalListenersBound = false
+let lazyPrinting = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+  && window.matchMedia('print').matches
+
+const lazyRootUsable = (root, node, verified) => root.isConnected !== false
+  && (typeof root.contains !== 'function' || root.contains(node))
+  && /(auto|scroll)/.test(lazyRootOverflow(root, verified))
+
+const lazyScrollRootOf = (node, verified) => {
+  if (!node) return null
+  const cached = lazyScrollRoots.get(node)
+  if (cached !== undefined && cached.parent === node.parentElement
+    && cached.root !== null && lazyRootUsable(cached.root, node, verified)) return cached.root
+  const root = scrollParent(node, verified)
+  lazyScrollRoots.set(node, { root, parent: node.parentElement })
+  return root
+}
+
+const lazyIsLastMessageRow = (node, lastByFlow) => {
+  const anchor = node?.closest?.('[data-bt-message-session]')
+  if (!anchor) return false
+  const flow = anchor.closest('[data-bt-flow]')
+  if (!flow) return false
+  if (!lastByFlow.has(flow)) {
+    const rows = flow.querySelectorAll('[data-bt-message-session]')
+    lastByFlow.set(flow, rows.length > 0 ? rows[rows.length - 1] : null)
+  }
+  return lastByFlow.get(flow) === anchor
+}
+
+const lazyWithinMargin = (node, margin, rootRects) => {
+  if (typeof node?.getBoundingClientRect !== 'function') return true
+  const rect = node.getBoundingClientRect()
+  const root = lazyScrollRootOf(node)
+  if (root) {
+    let bounds = rootRects.get(root)
+    if (bounds === undefined) {
+      bounds = root.getBoundingClientRect()
+      rootRects.set(root, bounds)
+    }
+    return rect.bottom >= bounds.top - margin && rect.top <= bounds.bottom + margin
+  }
+  const height = typeof window !== 'undefined' ? window.innerHeight : 0
+  return rect.bottom >= -margin && rect.top <= height + margin
+}
+
+const lazyReleaseObserver = (node, callback, current) => {
+  if (!current) return
+  const { key, margin, entry } = current
+  if (entry.callbacks.get(node) === callback) {
+    entry.callbacks.delete(node)
+    entry.observer.unobserve(node)
+  }
+  if (entry.callbacks.size === 0) {
+    entry.observer.disconnect()
+    const entries = lazyObservers.get(key)
+    if (entries?.get(margin) === entry) {
+      entries.delete(margin)
+      if (entries.size === 0) lazyObservers.delete(key)
+    }
+  }
+}
+
+const lazyObserve = (node, margin, callback) => {
+  let current = null
+  const bind = () => {
+    const root = lazyScrollRootOf(node)
+    const key = root ?? (typeof document !== 'undefined' ? document : null)
+    if (key === null) return
+    let entries = lazyObservers.get(key)
+    if (!entries) { entries = new Map(); lazyObservers.set(key, entries) }
+    let entry = entries.get(margin)
+    if (!entry) {
+      const callbacks = new Map()
+      const observer = new IntersectionObserver((items) => {
+        for (const item of items) {
+          const notify = callbacks.get(item.target)
+          if (notify) notify(item.isIntersecting)
+        }
+      }, { root, rootMargin: `${margin}px 0px`, threshold: 0 })
+      entry = { observer, callbacks }
+      entries.set(margin, entry)
+    }
+    entry.callbacks.set(node, callback)
+    entry.observer.observe(node)
+    current = { key, margin, entry }
+  }
+  const unbind = () => {
+    if (!current) return
+    lazyReleaseObserver(node, callback, current)
+    current = null
+  }
+  bind()
+  const binding = {
+    checkRoot: (verified) => {
+      const root = lazyScrollRootOf(node, verified)
+      const nextKey = root ?? (typeof document !== 'undefined' ? document : null)
+      if (current && nextKey === current.key) return
+      unbind()
+      if (nextKey !== null) bind()
+    },
+    dispose: () => { unbind(); lazyBindings.delete(binding) },
+  }
+  lazyBindings.add(binding)
+  lazyBindRootListeners()
+  return binding.dispose
+}
+
+const lazyRunChecks = (tasks) => {
+  const lastByFlow = new Map()
+  const rootRects = new Map()
+  for (const task of tasks) task(lastByFlow, rootRects)
+}
+
+const scheduleLazyCheck = (task) => {
+  lazyCheckQueue.add(task)
+  if (lazyCheckScheduled) return
+  if (typeof requestAnimationFrame !== 'function') {
+    const tasks = [...lazyCheckQueue]
+    lazyCheckQueue.clear()
+    lazyRunChecks(tasks)
+    return
+  }
+  lazyCheckScheduled = true
+  requestAnimationFrame(() => {
+    lazyCheckScheduled = false
+    const tasks = [...lazyCheckQueue]
+    lazyCheckQueue.clear()
+    lazyRunChecks(tasks)
+  })
+}
+
+const lazyCheckRoots = () => {
+  const verified = new Map()
+  for (const binding of lazyBindings) binding.checkRoot(verified)
+}
+
+const scheduleLazyRootCheck = () => {
+  if (lazyRootCheckScheduled) return
+  if (typeof requestAnimationFrame !== 'function') { lazyCheckRoots(); return }
+  lazyRootCheckScheduled = true
+  requestAnimationFrame(() => { lazyRootCheckScheduled = false; lazyCheckRoots() })
+}
+
+const lazyBindRootListeners = () => {
+  if (lazyRootListenersBound || typeof document === 'undefined') return
+  lazyRootListenersBound = true
+  document.addEventListener('scroll', scheduleLazyRootCheck, true)
+  if (typeof window !== 'undefined') window.addEventListener('resize', scheduleLazyRootCheck)
+}
+
+const lazyForceRow = (row) => {
+  if (!row || lazyForced.has(row)) return
+  lazyForced.add(row)
+  for (const listener of lazyForceListeners) listener(row)
+}
+
+const lazyMountAll = () => {
+  for (const listener of lazyMountAllListeners) listener()
+}
+
+const lazyBindGlobalListeners = () => {
+  if (lazyGlobalListenersBound || typeof document === 'undefined') return
+  lazyGlobalListenersBound = true
+  document.addEventListener('focusin', (event) => {
+    const row = event.target?.closest?.('[data-bt-message-session]')
+    if (row?.querySelector?.('[data-bt-lazy]')) lazyForceRow(row)
+  }, true)
+  if (typeof window !== 'undefined') {
+    window.addEventListener('beforeprint', () => { lazyPrinting = true; flushSync(lazyMountAll) })
+    window.addEventListener('afterprint', () => { lazyPrinting = false })
+    if (typeof window.matchMedia === 'function') {
+      const media = window.matchMedia('print')
+      if (media?.matches) lazyPrinting = true
+      media?.addEventListener?.('change', (event) => {
+        lazyPrinting = event.matches
+        if (event.matches) flushSync(lazyMountAll)
+      })
+    }
+  }
+}
+
+function useNearViewport(ref, { eager = false, margin = 800 } = {}) {
+  // Without a layout engine (JSDOM, hidden documents) there is no viewport to gate on;
+  // DS Bot Desktop keeps its own virtualizer, so it never measures lazy placeholders.
+  const ungated = eager || typeof IntersectionObserver !== 'function'
+    || typeof document === 'undefined' || (document.documentElement?.clientHeight ?? 0) === 0
+    || document.documentElement?.dataset?.dsbDesktop !== undefined
+  const [state, setState] = useState(() => ({ mounted: ungated || lazyPrinting, visible: false }))
+  useLayoutEffect(() => {
+    const node = ref.current
+    if (!node) return undefined
+    const rowNode = node.closest?.('[data-bt-message-session]') ?? node
+    if (ungated) {
+      setState(prev => (prev.mounted && !prev.visible ? prev : { mounted: true, visible: false }))
+      return undefined
+    }
+    let cancelled = false
+    let stopObserve = null
+    const mountVisible = () => {
+      if (!cancelled) setState(prev => (prev.mounted && prev.visible ? prev : { mounted: true, visible: true }))
+    }
+    const mountOnly = () => {
+      if (!cancelled) setState(prev => (prev.mounted ? prev : { ...prev, mounted: true }))
+    }
+    const onForce = (row) => { if (row === rowNode) mountVisible() }
+    const onIntersect = (isIntersecting) => {
+      if (cancelled) return
+      if (isIntersecting) { mountVisible(); return }
+      setState(prev => (prev.visible ? { ...prev, visible: false } : prev))
+    }
+    const task = (lastByFlow, rootRects) => {
+      if (cancelled) return
+      if (!stopObserve) stopObserve = lazyObserve(node, margin, onIntersect)
+      if (lazyForced.has(rowNode) || lazyIsLastMessageRow(node, lastByFlow) || lazyWithinMargin(node, margin, rootRects)) mountVisible()
+    }
+    lazyForceListeners.add(onForce)
+    lazyMountAllListeners.add(mountOnly)
+    lazyBindGlobalListeners()
+    if (lazyForced.has(rowNode)) mountVisible()
+    scheduleLazyCheck(task)
+    return () => {
+      cancelled = true
+      lazyCheckQueue.delete(task)
+      lazyForceListeners.delete(onForce)
+      lazyMountAllListeners.delete(mountOnly)
+      stopObserve?.()
+    }
+  }, [ungated, margin])
+  return state
 }
 
 function MaskedUserInline({ text, spans, revealed: controlledRevealed = null, onToggle = null }) {
@@ -861,7 +1147,17 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   const customRender = typeof renderUserText === 'function'
     ? renderUserText
     : (typeof actions?.renderUserText === 'function' ? actions.renderUserText : null)
+  const hasRich = typeof renderUserAttachments === 'function' && ((row.imageRefs?.length ?? 0) > 0 || (row.fileRefs?.length ?? 0) > 0)
+  const fileNames = !hasRich && Array.isArray(row.fileRefs) && row.fileRefs.length > 0
+    ? row.fileRefs.map(file => file.name).filter(Boolean).join(', ')
+    : ''
   const fullSecrets = useMemo(() => detectSecrets(fullText), [fullText])
+  const rowRef = useRef(null)
+  const bubbleRef = useRef(null)
+  const { mounted, visible } = useNearViewport(rowRef, {
+    eager: hasRich || Boolean(row.images) || fileNames !== '' || fullSecrets.length > 0,
+  })
+  const lazy = !mounted
   // Disable markdown code-fence folding whenever credentials are present or the own-window
   // user renderer handles the bubble, so folded fenced code can never bypass masking.
   const { shown, folded, fade = true, uiPlaceholder, control, code, codeHead, shownMentionRefs } = useFold(fullText, {
@@ -883,10 +1179,11 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
     })
   }
   const secretSpans = useMemo(
-    () => (fullSecrets.length > 0 ? projectSecretsToSlice(fullText, shown, fullSecrets) : []),
-    [fullText, shown, fullSecrets],
+    () => (!lazy && fullSecrets.length > 0 ? projectSecretsToSlice(fullText, shown, fullSecrets) : []),
+    [lazy, fullText, shown, fullSecrets],
   )
-  const body = fullText && shown !== ''
+  const hasBody = Boolean(fullText && shown !== '')
+  const body = !lazy && hasBody
     ? (customRender !== null
       ? h('div', { className: 'bt-umasked', style: { whiteSpace: 'pre-wrap' } },
         customRender({
@@ -910,19 +1207,32 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
         } }, h(MarkdownText, { text: linkMentions(shown, roster.bots, undefined, row.time, shownMentionRefs), labels: mdLabels(), variant: 'compact' })))
     : null
   const area = foldArea(body, code, codeHead, actions, uiPlaceholder)
-  const hasRich = typeof renderUserAttachments === 'function' && ((row.imageRefs?.length ?? 0) > 0 || (row.fileRefs?.length ?? 0) > 0)
   const attachments = hasRich ? renderUserAttachments(row) : null
-  const fileNames = !hasRich && Array.isArray(row.fileRefs) && row.fileRefs.length > 0
-    ? row.fileRefs.map(file => file.name).filter(Boolean).join(', ')
-    : ''
-  const showBubble = Boolean(body || code !== undefined || uiPlaceholder !== undefined || (!hasRich && (row.images || fileNames)))
-  return h('div', { className: 'bt-urow', title: Number.isFinite(row.time) ? clockLabel(row.time) : undefined, ...messageAnchor(row.sessionId ?? sessionId, row.turn, 'prompt', sessionEventMessageId(row.seq)) },
+  const showBubble = Boolean(hasBody || code !== undefined || uiPlaceholder !== undefined || (!hasRich && (row.images || fileNames)))
+  const size = useMemo(() => (lazy ? estimateBubbleSize(shown, { folded, codeHead }) : null), [lazy, shown, folded, codeHead])
+  const fallbackText = useMemo(
+    () => (lazy && (hasBody || code !== undefined) ? [lazyFallbackText(shown), codeHead].filter(Boolean).join('\n') : ''),
+    [lazy, hasBody, code, shown, codeHead],
+  )
+  useLayoutEffect(() => {
+    rememberLazyText(bubbleRef.current, fullText)
+  }, [fullText])
+  return h('div', { ref: rowRef, className: 'bt-urow', title: Number.isFinite(row.time) ? clockLabel(row.time) : undefined, ...messageAnchor(row.sessionId ?? sessionId, row.turn, 'prompt', sessionEventMessageId(row.seq)) },
     attachments,
-    showBubble ? h('div', { className: 'bt-ububble', 'data-folded': folded || undefined, 'data-text-interaction-source': body || code !== undefined ? '' : undefined },
-      control && fade ? h('div', { className: 'bt-fold-body' }, area) : area,
-      control,
-      !hasRich && row.images ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, row.images === 1 ? t('1 image') : t('{count} images', { count: row.images })) : null,
-      fileNames ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, fileNames) : null) : null,
+    showBubble ? h('div', {
+      ref: bubbleRef,
+      className: 'bt-ububble',
+      'data-folded': folded || undefined,
+      'data-bt-lazy': lazy ? '' : undefined,
+      'data-bt-rendered': visible ? '' : undefined,
+      'data-text-interaction-source': hasBody || code !== undefined ? '' : undefined,
+      style: lazy ? { '--bt-lazy-height': `${size.height}px`, '--bt-lazy-width': `${size.width}px` } : undefined,
+    },
+      lazy && fallbackText ? h('span', { className: 'bt-sr bt-lazy-fallback' }, fallbackText) : null,
+      mounted ? (control && fade ? h('div', { className: 'bt-fold-body' }, area) : area) : null,
+      mounted ? control : null,
+      mounted && !hasRich && row.images ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, row.images === 1 ? t('1 image') : t('{count} images', { count: row.images })) : null,
+      mounted && fileNames ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, fileNames) : null) : null,
     row.via !== undefined ? h('div', { className: 'bt-utime' }, h(ViaTag, { via: row.via })) : null)
 }
 

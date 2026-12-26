@@ -39,6 +39,23 @@ test('a response hit matches text across adjacent DOM paragraphs', () => {
   assert.equal(findMessageRow(root, { ...target, synthetic: true }), reply)
 })
 
+test('a snippet spanning two bubbles of a mounted row does not match across the boundary', () => {
+  const bubble = text => ({ textContent: text })
+  const row = {
+    textContent: 'alphabeta',
+    querySelectorAll: selector => (selector === '.bt-bubble, .bt-ububble' ? [bubble('alpha'), bubble('beta')] : []),
+    getAttribute: name => ({
+      'data-bt-message-session': 'session',
+      'data-bt-message-role': 'response',
+    })[name],
+  }
+  const root = { querySelectorAll: () => [row] }
+  const spanning = messageJumpTarget('session', { turn: 6, snippet: 'alphabeta', role: 'response' })
+  assert.equal(findMessageRow(root, spanning, false), undefined)
+  const within = messageJumpTarget('session', { turn: 6, snippet: 'alpha', role: 'response' })
+  assert.equal(findMessageRow(root, within, false), row)
+})
+
 test('a synthetic DM hit finds a unique response even when its guessed turn differs', () => {
   const reply = (sessionId, turn) => ({
     textContent: 'Background work is done.',
