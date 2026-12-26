@@ -265,16 +265,29 @@ test('runNodeTests delegates cleanly to spawnImpl, forwards signals, cleans up l
   })
   assert.equal(ok.status, 0, `${ok.stdout}\n${ok.stderr}`)
 
-  // Space-separated `--test-random-seed` and `--experimental-test-isolation` passed AFTER the file path
-  // must stay paired with their values so Node actually executes the selected test instead of aborting.
+  // Space-separated `--test-name-pattern`, `--experimental-test-isolation`, and (on Node >= 24)
+  // `--test-random-seed` passed AFTER the file path must stay paired with their values so Node
+  // actually executes the selected test instead of aborting.
   writeFileSync(markerFile, '')
-  const withSeed = spawnSync(
+  const withNamePattern = spawnSync(
     process.execPath,
-    [LAUNCHER, '--test', '--test-timeout=30000', passFile, '--test-random-seed', '12345'],
+    [LAUNCHER, '--test', '--test-timeout=30000', passFile, '--test-name-pattern', '^passes$'],
     { encoding: 'utf8', env: { ...childEnv, DSB_TEST_CONCURRENCY: '2' } },
   )
-  assert.equal(withSeed.status, 0, `expected --test-random-seed 12345 to pass:\n${withSeed.stdout}\n${withSeed.stderr}`)
+  assert.equal(withNamePattern.status, 0, `expected --test-name-pattern ^passes$ to pass:\n${withNamePattern.stdout}\n${withNamePattern.stderr}`)
   assert.equal(readFileSync(markerFile, 'utf8').trim(), 'ok')
+
+  const nodeHelp = spawnSync(process.execPath, ['--help'], { encoding: 'utf8' })
+  if (`${nodeHelp.stdout}${nodeHelp.stderr}`.includes('--test-random-seed')) {
+    writeFileSync(markerFile, '')
+    const withSeed = spawnSync(
+      process.execPath,
+      [LAUNCHER, '--test', '--test-timeout=30000', passFile, '--test-random-seed', '12345'],
+      { encoding: 'utf8', env: { ...childEnv, DSB_TEST_CONCURRENCY: '2' } },
+    )
+    assert.equal(withSeed.status, 0, `expected --test-random-seed 12345 to pass:\n${withSeed.stdout}\n${withSeed.stderr}`)
+    assert.equal(readFileSync(markerFile, 'utf8').trim(), 'ok')
+  }
 
   writeFileSync(markerFile, '')
   const withIsolation = spawnSync(
