@@ -37,12 +37,12 @@ const flushStream = (stream, done) => {
     stream.off('close', finish)
     done()
   }
-  while (stream.writableCorked > 0) stream.uncork()
   // Keep a persistent error listener while exiting so an async EPIPE on one stream cannot crash
   // before the other stream finishes flushing.
   stream.on('error', finish)
   stream.once('close', finish)
   try {
+    while (stream.writableCorked > 0) stream.uncork()
     stream.write('', finish)
   } catch {
     finish()

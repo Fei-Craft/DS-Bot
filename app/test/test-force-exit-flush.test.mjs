@@ -161,7 +161,17 @@ test('child-v8 process.exit terminates within flush timeout when stdout is backp
       '--input-type=module',
       '-e',
       `
-        process.stdout.write('X'.repeat(1024 * 1024))
+        const originalWrite = process.stdout.write.bind(process.stdout)
+        process.stdout.write = (chunk, encoding, cb) => {
+          if (chunk === '') {
+            // Simulate a backpressured/stalled stdout stream whose flush callback never fires
+            // without blocking Windows's synchronous pipe writes before process.exit() runs.
+            process.stderr.write('stalled-flush\\n')
+            return false
+          }
+          return originalWrite(chunk, encoding, cb)
+        }
+        setInterval(() => {}, 1000)
         process.exit(7)
       `,
     ], {
@@ -169,13 +179,31 @@ test('child-v8 process.exit terminates within flush timeout when stdout is backp
       env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
-    // Intentionally do not drain child.stdout so the pipe fills and flush cannot complete.
-    child.stdout.pause()
+    let exited = false
+    let exitInfo = null
+    let stderrDone = false
+    let stderr = ''
+    const maybeResolve = () => {
+      if (!exited || !stderrDone) return
+      child.stdout.destroy()
+      child.stderr.destroy()
+      resolveRun({ ...exitInfo, stderr })
+    }
+    child.stdout.resume()
+    child.stderr.on('data', chunk => { stderr += chunk.toString('utf8') })
+    child.stderr.once('end', () => { stderrDone = true; maybeResolve() })
+    child.stderr.once('close', () => { stderrDone = true; maybeResolve() })
     child.on('error', rejectRun)
-    child.on('close', (code, signal) => resolveRun({ code, signal }))
+    child.on('exit', (code, signal) => {
+      exited = true
+      exitInfo = { code, signal }
+      child.stdout.destroy()
+      maybeResolve()
+    })
   })
   const elapsedMs = Date.now() - start
   assert.equal(res.code, 7)
   assert.equal(res.signal, null)
+  assert.ok(res.stderr.includes('stalled-flush'), `expected stalled stdout flush, got stderr=${JSON.stringify(res.stderr)}`)
   assert.ok(elapsedMs < 5_000, `expected bounded flush exit, took ${String(elapsedMs)}ms`)
 })
