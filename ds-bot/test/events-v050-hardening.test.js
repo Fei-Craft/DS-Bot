@@ -3298,3 +3298,388 @@ test('PR4697-R6-2: drainDeferred records terminal skipped_stale_watch decision b
     'drainDeferred must record terminal skipped_stale_watch ledger decision before removing pending',
   )
 })
+
+// =============================================================================
+// PR #4697 R7-1 (P1-1): Circuit-broken watches preserve sibling immediate,
+// planned, orphan, and concurrent in-flight deliveries to DLQ (never skipped_stale_watch)
+// =============================================================================
+test('PR4697-R7-1: circuit-break rate_limit preserves sibling immediate, planned, orphan, and concurrent in-flight deliveries to DLQ without skipped_stale_watch', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  // --- Subcase A: Recovery with immediate + planned + orphan siblings when first hits rate_limit ---
+  const w = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Rate-limit sibling preservation watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r7-cb-sib' }, fastPath: { coalesceMs: 0, maxPerHour: 1 } },
+    },
+  })).value.watch
+
+  // Consume the 1/hour quota first
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r7-cb-sib', name: 'R7CbSib' },
+    eventType: 'alert',
+    summary: 'Quota consumer #1',
+    dedupeKey: 'pr4697-r7-e1',
+  })
+  assert.equal(h.followups.length, 1)
+
+  const recordPlannedEv = async (label, dedupeKey) => {
+    const id = h.rt.events.ledger.newEventId()
+    const dKey = h.rt.events.router.deliveryKeyOf(id, w.id, 'bot:b1')
+    const ev = await h.rt.events.ledger.recordEvent({
+      id,
+      source: { kind: 'api', id: 'r7-cb-sib', name: 'R7CbSib' },
+      trust: 'external_untrusted',
+      eventType: 'alert',
+      summary: label,
+      dedupeKey,
+      deliveryPlan: [{
+        deliveryKey: dKey,
+        watchId: w.id,
+        watchVersion: w.version,
+        target: { kind: 'bot', botId: 'b1' },
+        targetKey: 'bot:b1',
+        mode: 'wake',
+        isVirtual: false,
+      }],
+    })
+    return { ev, dKey }
+  }
+
+  // e2 (immediate trigger), e3 (immediate sibling), e4 (planned sibling), e5 (ledger orphan with no pending row)
+  const { ev: e2, dKey: k2 } = await recordPlannedEv('Immediate trigger E2', 'pr4697-r7-e2')
+  const { ev: e3, dKey: k3 } = await recordPlannedEv('Immediate sibling E3', 'pr4697-r7-e3')
+  const { ev: e4, dKey: k4 } = await recordPlannedEv('Planned sibling E4', 'pr4697-r7-e4')
+  const { ev: e5, dKey: k5 } = await recordPlannedEv('Orphan planned E5', 'pr4697-r7-e5')
+
+  const pendingPath = join(h.home, 'events', 'pending-deliveries.json')
+  const now = Date.now()
+  writeFileSync(pendingPath, JSON.stringify([
+    {
+      deliveryKey: k2,
+      kind: 'immediate',
+      eventId: e2.id,
+      event: e2,
+      watchId: w.id,
+      watchVersion: w.version,
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      targetKey: 'bot:b1',
+      isVirtual: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      deliveryKey: k3,
+      kind: 'immediate',
+      eventId: e3.id,
+      event: e3,
+      watchId: w.id,
+      watchVersion: w.version,
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      targetKey: 'bot:b1',
+      isVirtual: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      deliveryKey: k4,
+      kind: 'planned',
+      eventId: e4.id,
+      event: e4,
+      watchId: w.id,
+      watchVersion: w.version,
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      targetKey: 'bot:b1',
+      isVirtual: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+  ], null, 2))
+  h.rt.events.router.reloadForLease(h.rt.events.leaseFence.sync())
+
+  const rec = await h.rt.events.router.recoverPendingDeliveries()
+  assert.equal(rec.deferred, 0)
+  assert.equal(h.rt.events.router.getWatch(w.id).status, 'paused')
+  assert.equal(h.rt.events.router.getWatch(w.id).pauseReason, 'rate_limit')
+  assert.equal(h.followups.length, 1, 'rate-limited recovery must not deliver any extra events')
+  assert.equal(h.rt.events.router.listPendingDeliveries().length, 0)
+
+  const dlqIds = new Set(h.rt.events.router.listDeadLetters({ limit: 50 }).map(d => d.eventId))
+  for (const [label, evObj, dKey] of [
+    ['E2 immediate trigger', e2, k2],
+    ['E3 immediate sibling', e3, k3],
+    ['E4 planned sibling', e4, k4],
+    ['E5 orphan planned', e5, k5],
+  ]) {
+    assert.ok(dlqIds.has(evObj.id), `${label} must be preserved in DLQ`)
+    const decisions = h.rt.events.ledger.readEvent(evObj.id).decisions
+    assert.ok(
+      decisions.some(d => d.deliveryKey === dKey && d.outcome === 'paused_rate_limit'),
+      `${label} must record paused_rate_limit in ledger`,
+    )
+    assert.equal(
+      decisions.some(d => d.deliveryKey === dKey && d.outcome === 'skipped_stale_watch'),
+      false,
+      `${label} must NEVER be dropped as skipped_stale_watch`,
+    )
+  }
+
+  // --- Subcase B: Concurrent in-flight deliverNow protected during pauseWatch & preserved in Step 1 ---
+  const wConc = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Concurrent in-flight circuit-break watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'r7-cb-conc' }, fastPath: { coalesceMs: 0, maxPerHour: 1 } },
+    },
+  })).value.watch
+
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r7-cb-conc', name: 'R7CbConc' },
+    eventType: 'alert',
+    summary: 'Concurrent quota consumer',
+    dedupeKey: 'pr4697-r7-conc-1',
+  })
+
+  const origQuery = h.rt.queryDeliveryStatus
+  let concEntered = null
+  const concReady = new Promise((resolve) => { concEntered = resolve })
+  let releaseConc = null
+  let gateArmed = true
+  let gatedKey = null
+  h.rt.queryDeliveryStatus = async (_sid, q) => {
+    if (gateArmed && q?.idempotencyKey?.includes(wConc.id)) {
+      gateArmed = false
+      gatedKey = q.idempotencyKey
+      concEntered()
+      await new Promise((resolve) => { releaseConc = resolve })
+    }
+    return { status: 'not_found', consumed: false }
+  }
+
+  // Launch concurrent delivery (suspends inside deliverNow Step 0 before Step 1 while in inFlightDeliveries!)
+  const concPromise = h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r7-cb-conc', name: 'R7CbConc' },
+    eventType: 'alert',
+    summary: 'Concurrent in-flight event',
+    dedupeKey: 'pr4697-r7-conc-2',
+  })
+  await concReady
+  assert.ok(gatedKey)
+
+  // Trigger rate_limit pause on the same watch while concPromise is still in-flight!
+  const trigRes = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r7-cb-conc', name: 'R7CbConc' },
+    eventType: 'alert',
+    summary: 'Concurrent rate-limit trigger',
+    dedupeKey: 'pr4697-r7-conc-3',
+  })
+  assert.equal(h.rt.events.router.getWatch(wConc.id).status, 'paused')
+  assert.ok(
+    h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === gatedKey),
+    'pauseWatch must preserve in-flight delivery pending record via effectiveKeepKeys',
+  )
+
+  // Unblock concPromise -> deliverNow Step 1 must preserve it to DLQ (`paused_rate_limit`) instead of skipped_stale_watch!
+  releaseConc()
+  const concRes = await concPromise
+  h.rt.queryDeliveryStatus = origQuery
+
+  const dlqIdsB = new Set(h.rt.events.router.listDeadLetters({ limit: 50 }).map(d => d.eventId))
+  assert.ok(dlqIdsB.has(trigRes.event.id), 'trigger event must be in DLQ')
+  assert.ok(dlqIdsB.has(concRes.event.id), 'concurrent in-flight event must be preserved in DLQ by deliverNow Step 1')
+  const concDecisions = h.rt.events.ledger.readEvent(concRes.event.id).decisions
+  assert.ok(concDecisions.some(d => d.deliveryKey === gatedKey && d.outcome === 'paused_rate_limit'))
+  assert.equal(concDecisions.some(d => d.deliveryKey === gatedKey && d.outcome === 'skipped_stale_watch'), false)
+  assert.equal(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === gatedKey), false)
+})
+
+// =============================================================================
+// PR #4697 R7-2 (P1-2): onAdopted while rt.hasLoaded() === false defers
+// forceReload until onLoad so 1ms overdue coalesce timers never fire pre-load
+// =============================================================================
+test('PR4697-R7-2: onAdopted while rt.hasLoaded() is false does not arm overdue coalesce timers before onLoad completes', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-pr4697-r7-adopted-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-pr4697-r7-adopted-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  // Seed watch + OVERDUE coalescing pending entry on disk
+  const h1 = createHost(t, { home: sharedHome, workRoot, seed: team })
+  await h1.rt.load()
+  const w = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Overdue coalesced watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r7-adopted' }, fastPath: { coalesceMs: 50 } },
+    },
+  })).value.watch
+  const ev = await h1.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'r7-adopted', name: 'R7Adopted' },
+    trust: 'external_untrusted',
+    eventType: 'alert',
+    entityKey: 'ent-overdue',
+    summary: 'Overdue coalesced event across cold start',
+    dedupeKey: 'pr4697-r7-overdue-1',
+  })
+  const dKey = h1.rt.events.router.deliveryKeyOf(ev.id, w.id, 'bot:b1')
+  const pastMs = Date.now() - 60_000
+  writeFileSync(join(sharedHome, 'events', 'pending-deliveries.json'), JSON.stringify([{
+    deliveryKey: dKey,
+    kind: 'coalescing',
+    coalesceKey: `${w.id}\u0000ent-overdue`,
+    eventId: ev.id,
+    event: ev,
+    watchId: w.id,
+    watchVersion: w.version,
+    mode: 'wake',
+    target: { kind: 'bot', botId: 'b1' },
+    targetKey: 'bot:b1',
+    isVirtual: false,
+    coalescedCount: 1,
+    folded: [],
+    foldedDeliveryKeys: [],
+    dueAt: pastMs,
+    createdAt: pastMs,
+    updatedAt: pastMs,
+  }], null, 2))
+  await h1.dispose()
+
+  // Boot a controlled cold host where onAdopted fires BEFORE state is loaded (`hasLoaded() === false`,
+  // `botOf()` returns undefined until load completes!)
+  const ctx = fakeContext()
+  const delivered = []
+  let loaded = false
+  const adoptedListeners = []
+  const loadListeners = []
+  const rt = {
+    ctx,
+    home: sharedHome,
+    statePath: join(sharedHome, 'state.json'),
+    config: { home: sharedHome },
+    teamTools: [],
+    warn: () => {},
+    readOnly: () => undefined,
+    teamWriteLease: () => ({ access: 'locked', epoch: 1, serial: 1 }),
+    hasLoaded: () => loaded,
+    onAdopted: (fn) => { adoptedListeners.push(fn); return () => {} },
+    onLoad: (fn) => { loadListeners.push(fn); return () => {} },
+    botOf: id => (loaded ? team.bots[id] : undefined),
+    chatOf: id => (loaded ? team.bots[id]?.sessionId : undefined),
+    roomOf: id => (loaded ? team.rooms[id] : undefined),
+    deliver: async (opts) => { delivered.push(opts); return { ok: true } },
+    queryDeliveryStatus: async () => ({ status: 'not_found', consumed: false }),
+  }
+  ledgerMod.install(rt)
+  eventsMod.install(rt)
+  t.after(async () => {
+    await rt.ledger?.flush?.()
+    await ctx.dispose()
+  })
+
+  // Fire onAdopted while hasLoaded() is STILL false and wait 60ms (far longer than 1ms overdue timer!)
+  for (const fn of adoptedListeners) fn()
+  await delay(60)
+  assert.equal(rt.events.router.bufferStats().coalesceSize, 0, 'onAdopted pre-load must NOT arm 1ms coalesce timers before state loads')
+  assert.equal(delivered.length, 0, 'must not attempt delivery before state is loaded')
+  assert.equal(rt.events.router.listDeadLetters({ limit: 20 }).length, 0, 'overdue coalesced event must NOT fail into DLQ while botOf() is undefined')
+  assert.equal(rt.events.router.listPendingDeliveries().length, 1, 'overdue coalesced pending entry must remain untouched until load')
+
+  // Complete load -> onLoad triggers deferred forceReload + recovery and delivers cleanly!
+  loaded = true
+  for (const fn of loadListeners) fn()
+  await rt.events.waitForRecovery()
+  assert.equal(delivered.length, 1, 'overdue coalesced event must deliver cleanly once onLoad runs')
+  assert.equal(rt.events.router.listDeadLetters({ limit: 20 }).length, 0)
+  assert.equal(rt.events.router.listPendingDeliveries().length, 0)
+})
+
+// =============================================================================
+// PR #4697 R7-3 (P1-3): Lease loss right before persistDeadLetters inside
+// preserveEventsOnCircuitBreak writes ZERO phantom paused_* decisions & keeps buffers
+// =============================================================================
+test('PR4697-R7-3: lease loss before persistDeadLetters in preserveEventsOnCircuitBreak writes zero phantom ledger decisions and retains pending buffers', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const w = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Circuit break lease loss guard watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r7-cb-lease' }, fastPath: { coalesceMs: 60_000, maxPerHour: 1 } },
+    },
+  })).value.watch
+
+  const eBuf = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r7-cb-lease', name: 'R7CbLease' },
+    eventType: 'alert',
+    entityKey: 'ent-lease-cb',
+    summary: 'Buffered event during lease loss on DLQ write',
+    dedupeKey: 'pr4697-r7-lease-cb-1',
+  })
+  const kBuf = h.rt.events.router.deliveryKeyOf(eBuf.event.id, w.id, 'bot:b1')
+  assert.equal(h.rt.events.router.bufferStats().coalesceSize, 1)
+
+  // Drop lease right AFTER saveWatches finishes (calls 1-4), so preserveEventsOnCircuitBreak
+  // sees lease loss before/during persistDeadLetters (call 5)!
+  const origTeamLease = h.rt.teamWriteLease
+  const baseLease = origTeamLease()
+  const liveToken = h.rt.events.leaseFence.sync({ forceReload: true })
+  let leaseChecks = 0
+  h.rt.teamWriteLease = () => {
+    leaseChecks += 1
+    if (leaseChecks >= 5) {
+      return Object.freeze({ ...baseLease, serial: baseLease.serial + 77 })
+    }
+    return baseLease
+  }
+
+  h.rt.events.router.pauseWatch(w.id, 'rate_limit', { lastError: 'Rate limit exceeded', token: liveToken })
+  h.rt.teamWriteLease = origTeamLease
+  await delay(20)
+
+  // ZERO DLQ entries, ZERO phantom paused_rate_limit decisions, AND pending/coalesce buffers stay intact!
+  assert.equal(
+    h.rt.events.router.listDeadLetters({ limit: 50 }).some(d => d.deliveryKey === kBuf),
+    false,
+    'lost lease must NOT write DLQ entry',
+  )
+  assert.equal(
+    h.rt.events.ledger.readEvent(eBuf.event.id).decisions.some(d => d.outcome === 'paused_rate_limit'),
+    false,
+    'lost lease in preserveEventsOnCircuitBreak must NOT write phantom paused_rate_limit decision',
+  )
+  assert.equal(h.rt.events.router.bufferStats().coalesceSize, 1, 'coalesceMap must retain entry when DLQ preservation aborts on lease loss')
+  assert.equal(
+    h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === kBuf),
+    true,
+    'pendingDeliveries must retain entry when DLQ preservation aborts on lease loss',
+  )
+
+  // Re-sync lease and recover -> now cleanly preserves to DLQ & records paused_rate_limit!
+  h.rt.events.leaseFence.sync({ forceReload: true })
+  await h.rt.events.router.flushCoalesced(`${w.id}\u0000ent-lease-cb`)
+  assert.equal(
+    h.rt.events.router.listDeadLetters({ limit: 50 }).some(d => d.deliveryKey === kBuf),
+    true,
+    're-acquired lease must preserve buffered event to DLQ cleanly',
+  )
+  assert.ok(
+    h.rt.events.ledger.readEvent(eBuf.event.id).decisions.some(d => d.deliveryKey === kBuf && d.outcome === 'paused_rate_limit'),
+  )
+  assert.equal(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === kBuf), false)
+})

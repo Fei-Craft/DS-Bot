@@ -1407,9 +1407,12 @@ export function install(rt) {
   // --- Host lock lifecycle effect ---
   ctx.effect(() => {
     effectDisposed = false
+    let pendingForceReload = false
     const sync = () => {
       if (effectDisposed || rt.hasLoaded?.() === false) return
-      const token = leaseFence.sync()
+      const forceReload = pendingForceReload
+      pendingForceReload = false
+      const token = leaseFence.sync(forceReload ? { forceReload: true } : undefined)
       if (token) {
         probes.reconcile(token)
         internal.reconcile(token)
@@ -1420,12 +1423,15 @@ export function install(rt) {
     }
     const offAdopted = rt.onAdopted?.(() => {
       if (effectDisposed) return
-      const token = leaseFence.sync({ forceReload: true })
-      if (token && rt.hasLoaded?.() === false) {
+      if (rt.hasLoaded?.() === false) {
+        pendingForceReload = true
         queueMicrotask(() => {
           if (!effectDisposed) sync()
         })
+        return
       }
+      pendingForceReload = false
+      leaseFence.sync({ forceReload: true })
     })
     const offLoad = rt.onLoad?.(() => {
       if (!effectDisposed) sync()
