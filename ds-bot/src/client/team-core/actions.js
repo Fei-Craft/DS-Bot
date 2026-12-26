@@ -451,7 +451,21 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     deleteBot: id => after(call('delete-bot', { id })),
     releasePrivate: id => after(call('private-release', { id })),
     duplicateBot: id => after(call('duplicate-bot', { id })),
-    setPrefs: prefs => after(call('set-prefs', prefs)),
+    setPrefs: (prefs) => after(Promise.resolve(call('set-prefs', prefs)).then((res) => {
+      if (prefs !== null && typeof prefs === 'object' && ('settingsExpanded' in prefs || 'enterToSend' in prefs || 'memoryAutoRecall' in prefs)) {
+        roster.set((state) => {
+          const nextPrefs = { ...state.prefs }
+          if (prefs.settingsExpanded === true) nextPrefs.settingsExpanded = true
+          else if (prefs.settingsExpanded === false || prefs.settingsExpanded === null) delete nextPrefs.settingsExpanded
+          if (prefs.enterToSend === false) nextPrefs.enterToSend = false
+          else if (prefs.enterToSend === true || prefs.enterToSend === null) delete nextPrefs.enterToSend
+          if (prefs.memoryAutoRecall === false) nextPrefs.memoryAutoRecall = false
+          else if (prefs.memoryAutoRecall === true || prefs.memoryAutoRecall === null) delete nextPrefs.memoryAutoRecall
+          return { ...state, prefs: nextPrefs }
+        })
+      }
+      return res
+    })),
     // Plans only: what it returns is shown first and saved through the actions above.
     planSettings: (request, signal) => call('settings-intent', request, signal),
     // Background pictures and a chat's own background (docs/plans/2026-11-21-appearance.md).
@@ -978,7 +992,15 @@ export function createUpdateController({
     openOwnApp: async () => { await getOwnAppUpdates()?.open?.() },
     downloadOwnApp: async () => { await getOwnAppUpdates()?.download?.() },
     setOwnAppAutoUpdate: async (enabled) => { await getOwnAppUpdates()?.setAutoUpdate?.(enabled === true) },
-    setOwnAppUpdateChannel: async (channel) => { await getOwnAppUpdates()?.setChannel?.(channel) },
+    setOwnAppUpdateChannel: async (channel) => {
+      const own = getOwnAppUpdates()
+      if (typeof own?.setChannel !== 'function') throw new Error('Update channel unavailable')
+      const next = await own.setChannel(channel)
+      if (!next || typeof next !== 'object') throw new Error('Update channel unavailable')
+      update.set(previous => ({ ...previous, ownApp: next }))
+      if (next.channel !== channel) throw new Error('Update channel unchanged')
+      return next
+    },
   }
 
   return { actions, start }

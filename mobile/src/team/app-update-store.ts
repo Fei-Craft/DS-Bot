@@ -83,6 +83,8 @@ let bootChecked = false
 let checkGen = 0
 let activeCheckGen = 0
 let downloadGen = 0
+let channelGen = 0
+let channelWriteTail: Promise<void> = Promise.resolve()
 const listeners = new Set<() => void>()
 
 function emit(patch: Partial<AppUpdateState>): void {
@@ -97,6 +99,8 @@ export function resetAppUpdateStoreForTest(overrides: Partial<AppUpdateState> = 
   checkGen = 0
   activeCheckGen = 0
   downloadGen = 0
+  channelGen = 0
+  channelWriteTail = Promise.resolve()
   const version = overrides.currentVersion ?? currentAppVersion()
   state = {
     supported: Platform.OS === 'android' && isAndroidUpdaterAvailable(),
@@ -385,19 +389,32 @@ export async function saveUpdateMirror(raw: string): Promise<{ ok: boolean; valu
 export async function saveUpdateChannel(next: UpdateChannel): Promise<{ ok: boolean; value?: UpdateChannel }> {
   const normalized = normalizeUpdateChannel(next)
   if (normalized === null) return { ok: false }
+  const gen = ++channelGen
+  const write = channelWriteTail.then(async () => {
+    if (gen !== channelGen) return false
+    await writePrefs({ updateChannel: normalized })
+    return gen === channelGen
+  })
+  channelWriteTail = write.then(() => undefined, () => undefined)
+  const committed = await write
+  if (!committed) return { ok: false }
+  // Commit-then-invalidate: only after writePrefs durably persists the latest channel do we
+  // invalidate in-flight checks, cancel active downloads, and reset cached update state so a
+  // storage failure can never orphan an in-flight check in 'checking' or abort an active download.
   checkGen += 1
   activeCheckGen = 0
-  if (state.phase === 'downloading') {
-    downloadGen += 1
-    await cancelApkDownload().catch(() => {})
-  }
-  await writePrefs({ updateChannel: normalized })
+  const wasDownloading = state.phase === 'downloading'
+  if (wasDownloading) downloadGen += 1
   lastEtag = undefined
   persistSnapshot(null)
   if (state.phase !== 'installing') {
     emit({ channel: normalized, phase: 'idle', release: null, cached: null, error: null, checkedAt: null, bytesWritten: 0, totalBytes: 0, progress: -1 })
   } else {
     emit({ channel: normalized })
+  }
+  if (wasDownloading) {
+    await cancelApkDownload().catch(() => {})
+    if (gen !== channelGen) return { ok: false }
   }
   return { ok: true, value: normalized }
 }

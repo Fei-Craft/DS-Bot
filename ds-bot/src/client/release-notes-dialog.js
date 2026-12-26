@@ -11,8 +11,10 @@ import { BotMark } from './mark.js'
 import { matchProviderId, ProviderLogo } from './provider-logos.js'
 import { ESCAPE_PRIORITY } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
+import { ReleaseNotesCardCarousel } from './release-notes-cards.js'
 import {
   cleanSemver,
+  filterReleaseCards,
   getReleaseEntry,
   RELEASE_NOTES,
   safeHttpsUrl,
@@ -32,6 +34,41 @@ function localizeSponsor(sponsor) {
   }
 }
 
+function localizeCardAction(action) {
+  if (!action) return undefined
+  if (action.type === 'choice') {
+    return {
+      ...action,
+      options: action.options.map(opt => ({
+        ...opt,
+        label: toTraditional(opt.label),
+        ...(opt.statusLabel ? { statusLabel: toTraditional(opt.statusLabel) } : {}),
+      })),
+    }
+  }
+  if (action.type === 'toggle') {
+    return {
+      ...action,
+      ...(action.onLabel ? { onLabel: toTraditional(action.onLabel) } : {}),
+      ...(action.offLabel ? { offLabel: toTraditional(action.offLabel) } : {}),
+    }
+  }
+  if (action.type === 'navigate') {
+    return { ...action, label: toTraditional(action.label) }
+  }
+  return action
+}
+
+function localizeCards(cards) {
+  if (!Array.isArray(cards) || cards.length === 0) return undefined
+  return cards.map(card => ({
+    ...card,
+    title: toTraditional(card.title),
+    ...(card.summary ? { summary: toTraditional(card.summary) } : {}),
+    ...(card.action ? { action: localizeCardAction(card.action) } : {}),
+  }))
+}
+
 function localizeBlock(entry, loc) {
   const picked = selectReleaseNotes(entry, loc)
   if (picked === null) return null
@@ -40,6 +77,7 @@ function localizeBlock(entry, loc) {
     return {
       ...picked,
       ...(picked.intro ? { intro: toTraditional(picked.intro) } : {}),
+      ...(picked.cards ? { cards: localizeCards(picked.cards) } : {}),
       items: picked.items.map(toTraditional),
       ...(picked.outro ? { outro: toTraditional(picked.outro) } : {}),
       ...(picked.sponsor ? { sponsor: localizeSponsor(picked.sponsor) } : {}),
@@ -54,6 +92,9 @@ export function ReleaseNotesDialog({
   releases = RELEASE_NOTES,
   leaving = false,
   readOnly = false,
+  prefs = null,
+  updateChannel = null,
+  platform = 'desktop',
   actions = null,
   onClose,
   onSetupProvider,
@@ -78,6 +119,10 @@ export function ReleaseNotesDialog({
   const subtitle = entry?.date || ''
 
   const changelogHref = safeHttpsUrl(notesUrl) ?? DEFAULT_RELEASES_URL
+  const cards = useMemo(
+    () => (block?.cards ? filterReleaseCards(block.cards, platform) : []),
+    [block, platform],
+  )
   const sponsor = block?.sponsor ?? null
   const sponsorProvider = sponsor?.provider ?? null
   const sponsorHref = sponsor ? safeHttpsUrl(sponsor.url) : undefined
@@ -141,7 +186,7 @@ export function ReleaseNotesDialog({
     escapePriority: ESCAPE_PRIORITY.SHORTCUTS,
     focusTrap: true,
     variant: 'modal', scrim: 'blur',
-    className: 'bt-rn-dialog',
+    className: cards.length > 0 ? 'bt-rn-dialog bt-rn-dialog-rich' : 'bt-rn-dialog',
     onClose,
     header: h('div', { className: 'bt-rn-head' },
       h('span', { className: 'bt-rn-mark', 'aria-hidden': true },
@@ -160,6 +205,19 @@ export function ReleaseNotesDialog({
     entry && block
       ? h('section', { className: 'bt-rn-section', 'data-version': entry.version },
           block.intro ? h('p', { className: 'bt-rn-intro' }, block.intro) : null,
+          cards.length > 0
+            ? h(ReleaseNotesCardCarousel, {
+                cards,
+                version: cleanCurrent,
+                changelogHref,
+                leaving,
+                prefs,
+                updateChannel,
+                readOnly,
+                actions,
+                onClose,
+              })
+            : null,
           h('ul', { className: 'bt-rn-list' },
             block.items.map((item, idx) => h('li', { key: `${entry.version}-${idx}`, className: 'bt-rn-item' },
               h('span', { className: 'bt-rn-dot', 'aria-hidden': true }),

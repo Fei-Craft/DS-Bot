@@ -18,6 +18,7 @@ import {
 import {
   cleanSemver,
   compareSemver,
+  filterReleaseCards,
   getReleaseEntry,
   pendingReleaseVersions,
   RELEASE_NOTES,
@@ -1502,3 +1503,595 @@ test('SettingsShell keeps keyboard focus inside Settings dialog after sponsor Co
   assert.notEqual(dom.window.document.activeElement, dom.window.document.body, 'focus must not drop to document.body')
   assert.ok(settingsDialog.contains(dom.window.document.activeElement), 'focus moves inside the underlying Settings dialog')
 }))
+
+test('validateReleaseNotes and filterReleaseCards validate interactive feature cards and enforce user-facing copy rules', () => {
+  const valid = validateReleaseNotes([
+    {
+      version: '0.5.0',
+      date: '2026-12-25',
+      notes: {
+        zh: {
+          intro: '全新设置窗与扩展目录升级。',
+          cards: [
+            {
+              id: 'settings-layout',
+              title: '设置页更新',
+              preview: 'settings-layout',
+              platforms: ['desktop', 'plugin'],
+              action: {
+                type: 'choice',
+                key: 'settingsLayout',
+                options: [
+                  { value: 'legacy', label: '保留旧版设置页', statusLabel: '已保留旧版' },
+                  { value: 'intent', label: '启用新版设置页', statusLabel: '已启用新版' },
+                ],
+              },
+            },
+            {
+              id: 'mobile-card',
+              title: '随身同步',
+              summary: '电脑端与手机端无缝衔接。',
+              preview: 'code-mode',
+              platforms: ['mobile'],
+            },
+            {
+              id: 'alpha-channel',
+              title: 'Alpha 抢先版',
+              summary: '抢先体验最新功能，随时可在关于中切回稳定版。',
+              preview: 'alpha-channel',
+              platforms: ['desktop', 'plugin', 'mobile'],
+              action: {
+                type: 'choice',
+                key: 'updateChannel',
+                options: [
+                  { value: 'stable', label: '保持稳定版', statusLabel: '当前稳定版' },
+                  { value: 'alpha', label: '切换 Alpha 版', statusLabel: '已切至 Alpha' },
+                ],
+              },
+            },
+          ],
+          items: ['全新设置窗现已上线'],
+        },
+      },
+    },
+  ])
+  const picked = selectReleaseNotes(valid[0], 'zh-CN')
+  assert.equal(picked.cards.length, 3)
+  assert.deepEqual(filterReleaseCards(picked.cards, 'desktop').map(c => c.id), ['settings-layout', 'alpha-channel'])
+  assert.deepEqual(filterReleaseCards(picked.cards, 'mobile').map(c => c.id), ['mobile-card', 'alpha-channel'])
+
+  // Bundled v0.5.0 entry ships all 3 cards including alpha-channel in zh and en.
+  const bundled050 = getReleaseEntry('0.5.0', RELEASE_NOTES)
+  assert.ok(bundled050, 'bundled 0.5.0 entry exists')
+  assert.deepEqual(selectReleaseNotes(bundled050, 'zh')?.cards?.map(c => c.id), ['settings-layout', 'extensions-hub', 'alpha-channel'])
+  assert.deepEqual(selectReleaseNotes(bundled050, 'en')?.cards?.map(c => c.id), ['settings-layout', 'extensions-hub', 'alpha-channel'])
+
+  // Rejects duplicate card ids, duplicate choice values, unknown platforms, jargon, and action cards scoped to mobile.
+  assert.throws(() => validateReleaseNotes([{
+    version: '0.5.0', date: '2026-12-25',
+    notes: { en: { items: ['ok'], cards: [
+      { id: 'dup', title: 'One', preview: 'settings-layout' },
+      { id: 'dup', title: 'Two', preview: 'extensions-hub' },
+    ] } },
+  }]), /duplicated/)
+  assert.throws(() => validateReleaseNotes([{
+    version: '0.5.0', date: '2026-12-25',
+    notes: { en: { items: ['ok'], cards: [{
+      id: 'bad-choice', title: 'Bad', preview: 'settings-layout',
+      platforms: ['desktop', 'plugin'],
+      action: { type: 'choice', key: 'settingsLayout', options: [
+        { value: 'same', label: 'A' },
+        { value: 'same', label: 'B' },
+      ] },
+    }] } },
+  }]), /duplicated/)
+  assert.throws(() => validateReleaseNotes([{
+    version: '0.5.0', date: '2026-12-25',
+    notes: { en: { items: ['ok'], cards: [{ id: 'bad-plat', title: 'Bad', preview: 'settings-layout', platforms: ['fridge'] }] } },
+  }]), /unknown platform/)
+  assert.throws(() => validateReleaseNotes([{
+    version: '0.5.0', date: '2026-12-25',
+    notes: { en: { items: ['ok'], cards: [{
+      id: 'mobile-action', title: 'Desktop Action', preview: 'settings-layout',
+      action: { type: 'navigate', page: 'plugins', label: 'Open' },
+    }] } },
+  }]), /only supported on desktop\/plugin/)
+  assert.throws(() => validateReleaseNotes([{
+    version: '0.5.0', date: '2026-12-25',
+    notes: { zh: { items: ['正常'], cards: [{ id: 'jargon', title: '升级', summary: '改用 SQLite 加速读取', preview: 'code-mode' }] } },
+  }]), /internal technical jargon/)
+
+  // Runtime normalization fails closed when explicit platforms contain only unknown values.
+  const futureEntry = {
+    version: '0.5.0',
+    date: '2026-12-25',
+    notes: {
+      en: {
+        items: ['ok'],
+        cards: [
+          { id: 'web-only', title: 'Web Only', preview: 'settings-layout', platforms: ['web'] },
+          { id: 'all-plats', title: 'Universal', preview: 'code-mode' },
+        ],
+      },
+    },
+  }
+  const normalizedFuture = selectReleaseNotes(futureEntry, 'en')
+  assert.deepEqual(normalizedFuture.cards.map(c => c.id), ['all-plats'])
+})
+
+test('ReleaseNotesDialog renders swipeable feature card carousel, persists settingsLayout, rolls back on failure, and supports navigate & readOnly', withDom(async ({ dom, root }) => {
+  const { ReleaseNotesDialog } = loadWithRealReact(await getUiBundleCode())
+  const sampleReleases = [
+    {
+      version: '0.5.0',
+      date: '2026-12-25',
+      notes: {
+        en: {
+          intro: 'Redesigned settings and unified extensions.',
+          cards: [
+            {
+              id: 'settings-layout',
+              title: 'Redesigned settings',
+              preview: 'settings-layout',
+              platforms: ['desktop', 'plugin'],
+              action: {
+                type: 'choice',
+                key: 'settingsLayout',
+                options: [
+                  { value: 'legacy', label: 'Keep classic settings', statusLabel: 'Classic active' },
+                  { value: 'intent', label: 'Use new settings', statusLabel: 'New active' },
+                ],
+              },
+            },
+            {
+              id: 'extensions-hub',
+              title: 'Unified Extensions',
+              summary: 'Plugins and Connectors together.',
+              preview: 'extensions-hub',
+              platforms: ['desktop', 'plugin'],
+              action: { type: 'navigate', page: 'plugins', label: 'Open Extensions' },
+            },
+            {
+              id: 'unknown-action',
+              title: 'Future setting',
+              preview: 'constructor',
+              action: { type: 'choice', key: 'nonExistentPref', options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }] },
+            },
+          ],
+          items: ['New Settings bar'],
+        },
+      },
+    },
+  ]
+
+  const prefCalls = []
+  const opened = []
+  let closed = 0
+  let failSave = false
+  let setExternalPrefs = null
+  const actions = {
+    setPrefs: async (patch) => {
+      prefCalls.push(patch)
+      if (failSave) throw new Error('disk full')
+      setExternalPrefs?.(prev => ({ ...prev, ...patch }))
+    },
+    openSettings: (page, targetId) => { opened.push([page, targetId]) },
+  }
+
+  function StatefulDialogHost({ initialPrefs = { settingsExpanded: false }, readOnly = false, leaving = false }) {
+    const [prefs, setPrefs] = React.useState(initialPrefs)
+    setExternalPrefs = setPrefs
+    return React.createElement(ReleaseNotesDialog, {
+      current: '0.5.0',
+      releases: sampleReleases,
+      prefs,
+      platform: 'desktop',
+      readOnly,
+      leaving,
+      actions,
+      onClose: () => { closed += 1 },
+    })
+  }
+
+  await act(async () => {
+    root.render(React.createElement(StatefulDialogHost))
+  })
+
+  const dialog = dom.window.document.querySelector('.bt-rn-dialog')
+  assert.ok(dialog.classList.contains('bt-rn-dialog-rich'), 'rich class applied when cards exist')
+  const slides = [...dom.window.document.querySelectorAll('.bt-rn-slide')]
+  assert.equal(slides.length, 3)
+  assert.equal(slides[0].getAttribute('data-active'), 'true')
+  assert.equal(slides[1].getAttribute('aria-hidden'), 'true')
+  assert.equal(slides[1].querySelector('button').tabIndex, -1, 'inactive slide buttons are removed from tab order')
+
+  // Prototype preview key ("constructor") safely renders without fake previews, and unknown action key fails closed.
+  assert.equal(slides[2].querySelector('.bt-rn-preview'), null, 'no fake wireframe preview renders')
+  assert.equal(slides[2].querySelector('.bt-rn-card-seg'), null, 'unknown action key renders no controls')
+
+  // Initial state reflects prefs.settingsExpanded === false -> intent mode.
+  assert.equal(slides[0].getAttribute('data-value'), 'intent')
+  const [legacyBtn, intentBtn] = [...slides[0].querySelectorAll('.bt-rn-card-seg button')]
+  assert.equal(intentBtn.getAttribute('aria-pressed'), 'true')
+  assert.equal(legacyBtn.getAttribute('aria-pressed'), 'false')
+
+  // Clicking "Keep classic settings" persists settingsExpanded: true and reconciles with updated authoritative prefs.
+  await act(async () => { legacyBtn.click() })
+  await act(async () => { await Promise.resolve() })
+  assert.deepEqual(prefCalls, [{ settingsExpanded: true }])
+  assert.equal(slides[0].getAttribute('data-value'), 'legacy')
+  assert.equal(slides[0].querySelector('.bt-rn-card-status').textContent, 'Classic active')
+
+  // Save failure rolls back optimistic state to authoritative prefs (legacy) and shows an inline error alert.
+  failSave = true
+  await act(async () => { intentBtn.click() })
+  await act(async () => { await Promise.resolve() })
+  assert.equal(slides[0].getAttribute('data-value'), 'legacy', 'reverts back to authoritative prefs on save error')
+  assert.ok(slides[0].querySelector('.bt-rn-card-error'), 'renders inline save error alert')
+
+  // Concurrent external prefs update after a settled write clears optimistic pending instead of sticking.
+  failSave = false
+  await act(async () => { setExternalPrefs({ settingsExpanded: false }) })
+  assert.equal(slides[0].getAttribute('data-value'), 'intent', 'reflects external authoritative prefs change')
+
+  // Next arrow switches carousel to slide 2 and navigate CTA closes dialog & opens Plugins.
+  const nextBtn = dom.window.document.querySelector('.bt-rn-nav-next')
+  const prevBtn = dom.window.document.querySelector('.bt-rn-nav-prev')
+  assert.equal(prevBtn.disabled, true)
+  assert.equal(nextBtn.disabled, false)
+  await act(async () => { nextBtn.click() })
+  assert.equal(slides[1].getAttribute('data-active'), 'true')
+  assert.equal(prevBtn.disabled, false)
+
+  const ctaBtn = slides[1].querySelector('.bt-rn-card-cta')
+  await act(async () => { ctaBtn.click() })
+  assert.equal(closed, 1)
+  assert.deepEqual(opened, [['plugins', undefined]])
+
+  // Read-only mode disables choice & navigate controls while keeping carousel browsing enabled.
+  await act(async () => {
+    root.render(React.createElement(ReleaseNotesDialog, {
+      current: '0.5.0',
+      releases: sampleReleases,
+      prefs: { settingsExpanded: true },
+      platform: 'desktop',
+      readOnly: true,
+      actions,
+      onClose: () => { closed += 1 },
+    }))
+  })
+  const roSlides = [...dom.window.document.querySelectorAll('.bt-rn-slide')]
+  assert.equal(roSlides[0].getAttribute('data-value'), 'legacy')
+  for (const btn of roSlides[0].querySelectorAll('.bt-rn-card-seg button')) {
+    assert.equal(btn.disabled, true)
+  }
+  assert.equal(dom.window.document.querySelector('.bt-rn-nav-next').disabled, false)
+
+  // Exiting dialog (`leaving: true`) ignores choice mutations and navigate actions.
+  prefCalls.length = 0
+  opened.length = 0
+  const closedBeforeLeaving = closed
+  await act(async () => {
+    root.render(React.createElement(ReleaseNotesDialog, {
+      current: '0.5.0',
+      releases: sampleReleases,
+      prefs: { settingsExpanded: false },
+      platform: 'desktop',
+      leaving: true,
+      actions,
+      onClose: () => { closed += 1 },
+    }))
+  })
+  const leavingLegacyBtn = dom.window.document.querySelectorAll('.bt-rn-slide[data-card-id="settings-layout"] .bt-rn-card-seg button')[0]
+  await act(async () => { leavingLegacyBtn.click() })
+  assert.deepEqual(prefCalls, [], 'leaving dialog ignores preference clicks')
+  assert.equal(closed, closedBeforeLeaving)
+
+  // React StrictMode double-effect mount must not freeze saving state after the first click.
+  failSave = false
+  prefCalls.length = 0
+  await act(async () => { root.render(null) })
+  await act(async () => {
+    root.render(React.createElement(React.StrictMode, null,
+      React.createElement(ReleaseNotesDialog, {
+        current: '0.5.0',
+        releases: sampleReleases,
+        prefs: { settingsExpanded: false },
+        platform: 'desktop',
+        actions,
+        onClose: () => { closed += 1 },
+      })))
+  })
+  const [smLegacy, smIntent] = [...dom.window.document.querySelectorAll('.bt-rn-slide[data-card-id="settings-layout"] .bt-rn-card-seg button')]
+  await act(async () => { smLegacy.click() })
+  await act(async () => { await Promise.resolve() })
+  assert.equal(smIntent.disabled, false, 'StrictMode remount keeps controls interactive after save settles')
+  await act(async () => { smIntent.click() })
+  await act(async () => { await Promise.resolve() })
+  assert.deepEqual(prefCalls, [{ settingsExpanded: true }, { settingsExpanded: false }])
+
+  // Keyboard ArrowRight from a focused choice button moves focus into the newly active slide.
+  smIntent.focus()
+  assert.equal(dom.window.document.activeElement, smIntent)
+  await act(async () => {
+    smIntent.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+  })
+  const activeSlide2 = dom.window.document.querySelector('.bt-rn-slide[data-card-id="extensions-hub"]')
+  assert.equal(activeSlide2.getAttribute('data-active'), 'true')
+  assert.ok(activeSlide2.contains(dom.window.document.activeElement), 'focus moves to newly active slide instead of staying on hidden slide')
+}))
+
+test('Overlays passes roster.prefs and plugin platform into ReleaseNotesDialog for v0.5.0 cards', withDom(async ({ dom, root }) => {
+  const { Overlays } = loadWithRealReact(await getUiBundleCode())
+  const uiStore = makeStore({
+    releaseNotes: { mode: 'manual', current: '0.5.0', notesUrl: null },
+    settings: null, memory: null, menu: null,
+  })
+  const rosterStore = makeStore({
+    ready: true, readOnly: false, telemetryPrompt: false,
+    bots: [], rooms: [], models: [], byId: {}, roomsById: {},
+    prefs: { settingsExpanded: true },
+    releaseNotes: { current: '0.5.0', lastSeenVersion: '0.5.0', pending: [] },
+  })
+  const emptyStore = makeStore({})
+  const sessionsStore = makeStore({ byId: {} })
+  const statusStore = makeStore(new Map())
+  const updateStore = makeStore({ current: '0.5.0', notesUrl: null })
+  const shellHeldStore = makeStore(false)
+  const prefCalls = []
+  const actions = {
+    closeReleaseNotes: () => uiStore.set(s => ({ ...s, releaseNotes: null })),
+    setPrefs: async (patch) => { prefCalls.push(patch) },
+    openSettings: () => {},
+    claimReleaseNotes: async () => ({ claimed: false }),
+  }
+  await act(async () => {
+    root.render(React.createElement(Overlays, {
+      useRoster: rosterStore.use,
+      useUi: uiStore.use,
+      useSessions: sessionsStore.use,
+      useSessionStatus: statusStore.use,
+      useActivity: emptyStore.use,
+      useWork: emptyStore.use,
+      useComputer: emptyStore.use,
+      useRegistry: emptyStore.use,
+      useBrowserPages: emptyStore.use,
+      useBrowserTabs: emptyStore.use,
+      useBrowserHolds: emptyStore.use,
+      useBotCompletions: emptyStore.use,
+      useUpdate: updateStore.use,
+      useSettingsShellHeld: shellHeldStore.use,
+      actions,
+    }))
+  })
+  const settingsSlide = dom.window.document.querySelector('.bt-rn-slide[data-card-id="settings-layout"]')
+  assert.ok(settingsSlide, 'plugin Overlays renders settings-layout card for platform=plugin')
+  assert.equal(settingsSlide.getAttribute('data-value'), 'legacy', 'reads roster.prefs.settingsExpanded === true')
+  const intentBtn = dom.window.document.querySelectorAll('.bt-rn-slide[data-card-id="settings-layout"] .bt-rn-card-seg button')[1]
+  await act(async () => { intentBtn.click() })
+  await act(async () => { await Promise.resolve() })
+  assert.deepEqual(prefCalls, [{ settingsExpanded: false }])
+}))
+
+test('teamActions.setPrefs updates local roster.prefs.settingsExpanded immediately after RPC success before pull finishes', async () => {
+  const { teamActions } = await import('../src/client/team-core/actions.js')
+  const roster = makeStore({ prefs: {}, byId: {}, roomsById: {} })
+  const ui = makeStore({})
+  let releaseAfter = null
+  const afterGate = new Promise((resolve) => { releaseAfter = resolve })
+  const actions = teamActions({
+    call: async () => ({ ok: true }),
+    after: async (promise) => {
+      const res = await promise
+      await afterGate
+      return res
+    },
+    partFor: id => id,
+    roster,
+    ui,
+    live: makeStore({}),
+    cards: makeStore({}),
+    heldCards: new Map(),
+    turnClock: makeStore({}),
+    panelFolded: () => false,
+    questionDrafts: { get: () => null, set: () => {}, clear: () => {} },
+    foldWrites: { note: () => {}, reconcile: s => s },
+    earlierMounted: new Set(),
+  })
+
+  const pending = actions.setPrefs({ settingsExpanded: true })
+  // Let call('set-prefs') resolve while after() is still blocked on pull.
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(roster.getSnapshot().prefs.settingsExpanded, true)
+  releaseAfter()
+  await pending
+})
+
+test('ReleaseNotesDialog alpha-channel card switches channel on desktop, rolls back on error, and falls back to releases link outside packaged app', withDom(async ({ dom, root }) => {
+  const { ReleaseNotesDialog } = loadWithRealReact(await getUiBundleCode())
+  const channelCalls = []
+  let failSwitch = false
+  let setExternalChannel = null
+  const actions = {
+    setPrefs: async () => {},
+    openSettings: () => {},
+    setOwnAppUpdateChannel: async (next) => {
+      channelCalls.push(next)
+      if (failSwitch) throw new Error('ipc failed')
+      setExternalChannel?.(next)
+    },
+  }
+
+  function DesktopChannelHost({ initialChannel = 'stable', readOnly = false }) {
+    const [channel, setChannel] = React.useState(initialChannel)
+    setExternalChannel = setChannel
+    return React.createElement(ReleaseNotesDialog, {
+      current: '0.5.0',
+      releases: RELEASE_NOTES,
+      prefs: { settingsExpanded: false },
+      updateChannel: channel,
+      platform: 'desktop',
+      readOnly,
+      actions,
+      onClose: () => {},
+    })
+  }
+
+  await act(async () => { root.render(React.createElement(DesktopChannelHost)) })
+  const slides = [...dom.window.document.querySelectorAll('.bt-rn-slide')]
+  assert.equal(slides.length, 3, 'v0.5.0 desktop dialog renders all 3 feature cards')
+  const alphaSlide = dom.window.document.querySelector('.bt-rn-slide[data-card-id="alpha-channel"]')
+  assert.ok(alphaSlide, 'alpha-channel slide is present')
+
+  // Advance to card 3.
+  const nextBtn = dom.window.document.querySelector('.bt-rn-nav-next')
+  await act(async () => { nextBtn.click() })
+  await act(async () => { nextBtn.click() })
+  assert.equal(alphaSlide.getAttribute('data-active'), 'true')
+
+  assert.equal(alphaSlide.getAttribute('data-value'), 'stable')
+  assert.equal(alphaSlide.querySelector('.bt-rn-card-status').textContent, 'On Stable')
+
+  // Switch Stable -> Alpha persists via setOwnAppUpdateChannel and updates active state.
+  const [stableBtn, alphaBtn] = [...alphaSlide.querySelectorAll('.bt-rn-card-seg button')]
+  await act(async () => { alphaBtn.click() })
+  await act(async () => { await Promise.resolve() })
+  assert.deepEqual(channelCalls, ['alpha'])
+  assert.equal(alphaSlide.getAttribute('data-value'), 'alpha')
+  assert.equal(alphaSlide.querySelector('.bt-rn-card-status').textContent, 'On Alpha')
+
+  // Failure on switching back rolls back to authoritative 'alpha' and shows inline alert.
+  failSwitch = true
+  await act(async () => { stableBtn.click() })
+  await act(async () => { await Promise.resolve() })
+  assert.equal(alphaSlide.getAttribute('data-value'), 'alpha')
+  assert.ok(alphaSlide.querySelector('.bt-rn-card-error'))
+
+  // Successful switch back to Stable.
+  failSwitch = false
+  await act(async () => { stableBtn.click() })
+  await act(async () => { await Promise.resolve() })
+  assert.deepEqual(channelCalls, ['alpha', 'stable', 'stable'])
+  assert.equal(alphaSlide.getAttribute('data-value'), 'stable')
+  assert.equal(alphaSlide.querySelector('.bt-rn-card-status').textContent, 'On Stable')
+
+  // Read-only desktop window shows real channel state with disabled controls.
+  await act(async () => {
+    root.render(React.createElement(ReleaseNotesDialog, {
+      current: '0.5.0',
+      releases: RELEASE_NOTES,
+      prefs: { settingsExpanded: false },
+      updateChannel: 'alpha',
+      platform: 'desktop',
+      readOnly: true,
+      actions,
+      onClose: () => {},
+    }))
+  })
+  const roAlpha = dom.window.document.querySelector('.bt-rn-slide[data-card-id="alpha-channel"]')
+  assert.equal(roAlpha.getAttribute('data-value'), 'alpha')
+  for (const btn of roAlpha.querySelectorAll('.bt-rn-card-seg button')) {
+    assert.equal(btn.disabled, true)
+  }
+
+  // Silent no-op resolution (authoritative channel unchanged) relinquishes optimistic state cleanly instead of sticking.
+  await act(async () => {
+    root.render(React.createElement(ReleaseNotesDialog, {
+      current: '0.5.0',
+      releases: RELEASE_NOTES,
+      prefs: { settingsExpanded: false },
+      updateChannel: 'stable',
+      platform: 'desktop',
+      actions: { ...actions, setOwnAppUpdateChannel: async () => undefined },
+      onClose: () => {},
+    }))
+  })
+  const silentAlpha = dom.window.document.querySelector('.bt-rn-slide[data-card-id="alpha-channel"]')
+  const silentAlphaBtn = silentAlpha.querySelectorAll('.bt-rn-card-seg button')[1]
+  await act(async () => { silentAlphaBtn.click() })
+  await act(async () => { await Promise.resolve() })
+  assert.equal(silentAlpha.getAttribute('data-value'), 'stable')
+  assert.equal(silentAlpha.querySelector('.bt-rn-card-status').textContent, 'On Stable')
+
+  // Outside packaged desktop (plugin / unpackaged, updateChannel === null):
+  // offers a safe View releases link instead of dead buttons.
+  await act(async () => {
+    root.render(React.createElement(ReleaseNotesDialog, {
+      current: '0.5.0',
+      notesUrl: 'javascript:alert(1)',
+      releases: RELEASE_NOTES,
+      prefs: { settingsExpanded: false },
+      updateChannel: null,
+      platform: 'plugin',
+      actions,
+      onClose: () => {},
+    }))
+  })
+  const pluginAlpha = dom.window.document.querySelector('.bt-rn-slide[data-card-id="alpha-channel"]')
+  assert.equal(pluginAlpha.getAttribute('data-value'), 'alpha')
+  assert.equal(pluginAlpha.querySelector('.bt-rn-card-seg'), null, 'no dead Segmented control outside packaged desktop')
+  assert.equal(pluginAlpha.querySelector('.bt-rn-card-status'), null, 'no misleading channel status pill outside packaged desktop')
+  const fallbackLink = pluginAlpha.querySelector('a.bt-rn-card-cta-link')
+  assert.ok(fallbackLink, 'fallback View releases link renders')
+  assert.equal(fallbackLink.getAttribute('href'), 'https://github.com/Fei-Craft/DS-Bot/releases')
+
+  // Injected stylesheet disables transitions when body[data-bt-effects=off].
+  const cardStyleText = [...dom.window.document.head.querySelectorAll('style')].map(s => s.textContent).join('\n')
+  assert.match(cardStyleText, /body\[data-bt-effects=off\]\s+\.bt-rn-track[\s\S]*\{transition:none\}/)
+}))
+
+test('createUpdateController.setOwnAppUpdateChannel updates local ownApp immediately from returned state', async () => {
+  const { createUpdateController } = await import('../src/client/team-core/actions.js')
+  const update = makeStore({ source: 'app', ownApp: { phase: 'current', channel: 'stable', autoUpdate: true } })
+  const calls = []
+  const controller = createUpdateController({
+    call: async () => null,
+    update,
+    getAppUpdates: () => null,
+    getOwnAppUpdates: () => ({
+      setChannel: async (channel) => {
+        calls.push(channel)
+        return { phase: 'checking', channel, autoUpdate: true }
+      },
+    }),
+  })
+  const next = await controller.actions.setOwnAppUpdateChannel('alpha')
+  assert.deepEqual(calls, ['alpha'])
+  assert.equal(next.channel, 'alpha')
+  assert.equal(update.getSnapshot().ownApp.channel, 'alpha')
+  assert.equal(update.getSnapshot().ownApp.phase, 'checking')
+
+  // Rejects when own-app updater is missing or returns null so callers roll back optimistic UI.
+  const unavailable = createUpdateController({
+    call: async () => null,
+    update,
+    getAppUpdates: () => null,
+    getOwnAppUpdates: () => null,
+  })
+  await assert.rejects(() => unavailable.actions.setOwnAppUpdateChannel('stable'), /unavailable/i)
+
+  const nullReturning = createUpdateController({
+    call: async () => null,
+    update,
+    getAppUpdates: () => null,
+    getOwnAppUpdates: () => ({ setChannel: async () => null }),
+  })
+  await assert.rejects(() => nullReturning.actions.setOwnAppUpdateChannel('stable'), /unavailable/i)
+
+  const undefinedReturning = createUpdateController({
+    call: async () => null,
+    update,
+    getAppUpdates: () => null,
+    getOwnAppUpdates: () => ({ setChannel: async () => undefined }),
+  })
+  await assert.rejects(() => undefinedReturning.actions.setOwnAppUpdateChannel('stable'), /unavailable/i)
+
+  const unchangedReturning = createUpdateController({
+    call: async () => null,
+    update,
+    getAppUpdates: () => null,
+    getOwnAppUpdates: () => ({ setChannel: async () => ({ phase: 'current', channel: 'alpha', autoUpdate: true }) }),
+  })
+  await assert.rejects(() => unchangedReturning.actions.setOwnAppUpdateChannel('stable'), /unchanged/i)
+})

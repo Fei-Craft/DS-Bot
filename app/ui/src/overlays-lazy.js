@@ -117,6 +117,11 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const frameSnap = useReadFrame(value => value)
   const pref = useReadSidebarPref(value => value)
   const updateNotesUrl = useReadUpdate(value => value?.notesUrl ?? null)
+  const updateChannel = useReadUpdate(value => (
+    value?.source === 'app' && typeof value?.ownApp?.channel === 'string'
+      ? (value.ownApp.channel === 'alpha' ? 'alpha' : 'stable')
+      : null
+  ))
   const current = useSessions(list => Object.values(list.byId).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null)
 
   const previous = useRef(current)
@@ -430,6 +435,9 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       notesUrl: releaseNotesOpen.notesUrl ?? updateNotesUrl,
       leaving: releaseNotesLeaving,
       readOnly: Boolean(roster.readOnly),
+      prefs: roster.prefs ?? null,
+      updateChannel,
+      platform: 'desktop',
       actions,
       onClose: closeReleaseNotes,
     })), document.body)) : null)
