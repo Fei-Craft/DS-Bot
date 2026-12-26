@@ -89531,6 +89531,7 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
   const [note, setNote] = (0, import_react78.useState)("");
   const aliveRef = (0, import_react78.useRef)(true);
   const latestRef = (0, import_react78.useRef)(0);
+  const hasReportRef = (0, import_react78.useRef)(false);
   (0, import_react78.useEffect)(() => {
     aliveRef.current = true;
     return () => {
@@ -89539,23 +89540,25 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
   }, []);
   const fetchReport = (ticket = ++latestRef.current) => actions.diagnostics({ client: clientFacts(), clientErrors: clientErrors() }).then((next) => {
     if (aliveRef.current && ticket === latestRef.current) {
+      hasReportRef.current = true;
       setReport(next);
       setLoadError("");
       setLoading(false);
     }
     return next;
+  }, (failure) => {
+    if (aliveRef.current && ticket === latestRef.current) {
+      if (!hasReportRef.current) setLoadError(hostText(failure?.message ?? String(failure)));
+      setLoading(false);
+    }
+    throw failure;
   });
   const load = () => fetchReport().then(() => void 0);
   const loadInitial = () => {
     const ticket = ++latestRef.current;
     setLoading(true);
     setLoadError("");
-    return fetchReport(ticket).then(() => void 0).catch((failure) => {
-      if (aliveRef.current && ticket === latestRef.current) {
-        setLoadError(hostText(failure?.message ?? String(failure)));
-        setLoading(false);
-      }
-    });
+    return fetchReport(ticket).then(() => void 0).catch(() => void 0);
   };
   (0, import_react78.useEffect)(() => {
     void loadInitial();
@@ -100631,18 +100634,35 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   const stageShownInMain = inMainView && showBrowserSection && Boolean(stagePlugin) && !normalizedQuery && sourceFilter === "all";
   const browserSlotError = browserSlot?.status === "error" || browserSlot?.status === "unavailable" ? pluginErrorText(browserSlot.error || t("Active browser plugin failed to load.")) : null;
   const initialLoadError = Boolean(error && view === null);
+  const initialLoadErrorCard = initialLoadError ? (0, import_react98.createElement)(
+    "div",
+    { key: "err", className: "bt-plg-banner bt-plg-load-error", "data-tone": "error", role: "alert" },
+    (0, import_react98.createElement)(
+      "div",
+      { className: "bt-plg-load-error-body" },
+      (0, import_react98.createElement)("span", { className: "bt-plg-load-error-icon" }, (0, import_react98.createElement)(WarnIcon)),
+      (0, import_react98.createElement)("span", { className: "bt-plg-load-error-msg" }, pluginErrorText(error))
+    ),
+    (0, import_react98.createElement)("button", {
+      type: "button",
+      className: "bt-soft bt-soft-sm bt-plg-load-retry",
+      disabled: loading || refreshing,
+      onClick: () => void load(false)
+    }, t("Retry"))
+  ) : null;
   const banners = [
     readOnly ? (0, import_react98.createElement)(
       "div",
       { key: "ro", className: "bt-plg-banner", "data-tone": "warn", role: "status" },
       (0, import_react98.createElement)("span", null, hostText(roster.readOnly))
     ) : null,
-    error && (!initialLoadError || !inMainView) ? (0, import_react98.createElement)(
+    error && !initialLoadError ? (0, import_react98.createElement)(
       "div",
       { key: "err", className: "bt-plg-banner", "data-tone": "error", role: "alert" },
       (0, import_react98.createElement)("span", null, pluginErrorText(error)),
       (0, import_react98.createElement)("button", { type: "button", className: "bt-x", "aria-label": t("Dismiss"), onClick: () => setError("") }, "×")
     ) : null,
+    !inMainView ? initialLoadErrorCard : null,
     pendingApproval ? (0, import_react98.createElement)(
       "div",
       { key: "approval", className: "bt-plg-banner", "data-tone": "warn", role: "alert" },
@@ -100837,9 +100857,9 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         (0, import_react98.createElement)("button", {
           type: "button",
           className: "bt-soft bt-soft-sm bt-with-icon",
-          disabled: readOnly,
+          disabled: readOnly || initialLoadError,
           onClick: () => {
-            if (!readOnly) setSubview("add");
+            if (!readOnly && !initialLoadError) setSubview("add");
           }
         }, (0, import_react98.createElement)(PlusIcon), t("Custom"))
       )
@@ -100887,22 +100907,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       ) : null
     ) : null,
     category === "all" && !normalizedQuery && sourceFilter === "all" ? windowPlugins : null,
-    loading && !view ? (0, import_react98.createElement)(DelayedLoading, null, (0, import_react98.createElement)(PluginsSkeleton)) : initialLoadError ? (0, import_react98.createElement)(
-      "div",
-      { className: "bt-plg-banner bt-plg-load-error", "data-tone": "error", role: "alert" },
-      (0, import_react98.createElement)(
-        "div",
-        { className: "bt-plg-load-error-body" },
-        (0, import_react98.createElement)("span", { className: "bt-plg-load-error-icon" }, (0, import_react98.createElement)(WarnIcon)),
-        (0, import_react98.createElement)("span", { className: "bt-plg-load-error-msg" }, pluginErrorText(error))
-      ),
-      (0, import_react98.createElement)("button", {
-        type: "button",
-        className: "bt-soft bt-soft-sm bt-plg-load-retry",
-        disabled: loading || refreshing,
-        onClick: () => void load(false)
-      }, t("Retry"))
-    ) : [
+    loading && !view ? (0, import_react98.createElement)(DelayedLoading, null, (0, import_react98.createElement)(PluginsSkeleton)) : initialLoadError ? initialLoadErrorCard : [
       showBrowserSection ? (0, import_react98.createElement)(
         "section",
         { key: "browser-slot", className: "bt-plg-section bt-plg-browser-sec" },

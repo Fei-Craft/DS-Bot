@@ -174,12 +174,13 @@ function mountFeedbackPage({ diagnostics, initialClientError = null }) {
     module.exports.noteClientError('window', initialClientError)
   }
   const actions = { diagnostics, diagnosticsLog: async () => '', diagnosticsClear: async () => {} }
-  const run = promise => promise
+  const runErrors = []
+  const run = promise => Promise.resolve(promise).catch((failure) => { runErrors.push(failure) })
   const Section = ({ title, children }) => react.createElement('section', null, react.createElement('h3', null, title), ...(children ?? []))
   const Row = ({ label, hint, children }) => react.createElement('div', { className: 'bt-set-row' }, react.createElement('span', null, label), hint ? react.createElement('span', null, hint) : null, ...(children ?? []))
   const draw = () => render(react.createElement(module.exports.FeedbackPage, { actions, run, Section, Row }))
   const unmount = () => { for (const effect of effects.values()) effect.cleanup?.() }
-  return { draw, unmount }
+  return { draw, unmount, runErrors }
 }
 
 function findNodes(node, pred, out = []) {
@@ -305,6 +306,52 @@ test('FeedbackPage ignores stale diagnostics responses and errors from supersede
     const afterStaleText = nodeText(afterStale)
     assert.doesNotMatch(afterStaleText, /Stale initial timeout/)
     assert.match(afterStaleText, /No errors recorded\./)
+  } finally {
+    mounted.unmount()
+  }
+})
+
+test('FeedbackPage surfaces loadError and Retry when Copy fails while initial diagnostics are still pending', async () => {
+  const deferred = []
+  const mounted = mountFeedbackPage({
+    diagnostics: () => new Promise((resolve, reject) => { deferred.push({ resolve, reject }) }),
+  })
+  try {
+    const initial = mounted.draw()
+    assert.equal(deferred.length, 1)
+
+    // User clicks Copy while initial diagnostics fetch is still pending.
+    const copyBtn = findNodes(initial, n => n.type === 'button' && nodeText(n) === 'Copy')[0]
+    assert.ok(copyBtn)
+    copyBtn.props.onClick()
+    assert.equal(deferred.length, 2)
+
+    // The Copy-triggered diagnostics request fails while report is still null.
+    deferred[1].reject(new Error('Copy diagnostics failed'))
+    await new Promise(r => setTimeout(r, 0))
+    const afterCopyFail = mounted.draw()
+    const failText = nodeText(afterCopyFail)
+    assert.match(failText, /Copy diagnostics failed/, 'Recent errors must surface the latest failure when report is still null')
+    assert.doesNotMatch(failText, /No errors recorded\./)
+    assert.equal(findNodes(afterCopyFail, n => n.props?.className?.includes('bt-fb-skel-row')).length, 0, 'must not remain stuck on skeleton')
+    const retryBtn = findNodes(afterCopyFail, n => n.type === 'button' && nodeText(n) === 'Retry')[0]
+    assert.ok(retryBtn, 'must offer a Retry button when report is still null after Copy failure')
+    assert.equal(retryBtn.props.disabled, false, 'Retry button must be enabled once loading finishes')
+
+    // Even if the superseded initial request rejects later, the error + Retry stays intact.
+    deferred[0].reject(new Error('Superseded initial failure'))
+    await new Promise(r => setTimeout(r, 0))
+    const afterSuperseded = mounted.draw()
+    assert.match(nodeText(afterSuperseded), /Copy diagnostics failed/)
+    assert.doesNotMatch(nodeText(afterSuperseded), /Superseded initial failure/)
+
+    // Clicking Retry recovers cleanly.
+    retryBtn.props.onClick()
+    assert.equal(deferred.length, 3)
+    deferred[2].resolve({ markdown: '| DS Bot | 0.1.6 |', issuesUrl: ISSUES, entries: [], total: 0 })
+    await new Promise(r => setTimeout(r, 0))
+    const recovered = mounted.draw()
+    assert.match(nodeText(recovered), /No errors recorded\./)
   } finally {
     mounted.unmount()
   }

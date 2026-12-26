@@ -961,8 +961,13 @@ test('PluginsPage hides empty cards on initial load failure, offers Retry, and r
     const failedTree = run.draw()
     const failedText = textOf(failedTree)
     assert.match(failedText, /Could not load the plugin catalog\./)
-    assert.doesNotMatch(failedText, /Extend Bots with more capabilities/, 'initial failure must not render empty invite card')
     assert.doesNotMatch(failedText, /No matching plugins/, 'initial failure must not render empty notice')
+    assert.equal(findAll(failedTree, n => n.props?.className === 'bt-plg-empty').length, 0, 'initial failure must not render empty state element')
+    assert.equal(findAll(failedTree, n => n.type === 'section').length, 0, 'initial failure must not render plugin sections')
+    assert.equal(findAll(failedTree, n => n.props?.className === 'bt-x').length, 0, 'initial failure must not render a dismissible error banner')
+    const customBtn = findAll(failedTree, n => n.type === 'button' && textOf(n) === 'Custom')[0]
+    assert.ok(customBtn, 'Custom button remains present in the bar')
+    assert.equal(customBtn.props.disabled, true, 'Custom button must be disabled on initial load failure')
     const loadErrorCard = findAll(failedTree, n => n.props?.className?.includes('bt-plg-load-error'))[0]
     assert.ok(loadErrorCard, 'initial failure must render the error card')
     const retryBtn = findAll(loadErrorCard, n => n.type === 'button' && textOf(n) === 'Retry')[0]
@@ -1016,7 +1021,8 @@ test('PluginsPage renders DelayedLoading skeleton instead of plain Loading… te
     assert.equal(findAll(immediate, n => n.props?.className === 'bt-plg-skeleton').length, 0, 'skeleton must stay hidden before 150ms')
     assert.doesNotMatch(textOf(immediate), /Loading…/)
     assert.doesNotMatch(textOf(immediate), /No matching plugins/)
-    assert.doesNotMatch(textOf(immediate), /Extend Bots with more capabilities/)
+    assert.equal(findAll(immediate, n => n.props?.className === 'bt-plg-empty').length, 0)
+    assert.equal(findAll(immediate, n => n.type === 'section').length, 0)
 
     await new Promise(r => setTimeout(r, 180))
     const delayed = run.draw()
@@ -1024,6 +1030,55 @@ test('PluginsPage renders DelayedLoading skeleton instead of plain Loading… te
     assert.ok(skeleton, 'DelayedLoading must render PluginsSkeleton after 150ms')
     assert.equal(skeleton.props['aria-busy'], true)
     assert.doesNotMatch(textOf(delayed), /Loading…/, 'skeleton must replace plain Loading… text')
+  } finally {
+    run.unmount()
+  }
+})
+
+test('PluginsPage keeps non-dismissible Retry when initial load fails inside Custom subview', async () => {
+  let rejectFirst
+  let calls = 0
+  const run = mountPluginsPage({
+    actions: {
+      pluginsList: () => {
+        calls += 1
+        if (calls === 1) return new Promise((_, reject) => { rejectFirst = reject })
+        return Promise.resolve(SAMPLE_VIEW)
+      },
+    },
+  })
+  try {
+    const pendingTree = run.draw()
+    // User enters Custom subview while initial catalog fetch is still pending.
+    const customBtn = findAll(pendingTree, n => n.type === 'button' && textOf(n) === 'Custom')[0]
+    assert.ok(customBtn)
+    assert.equal(customBtn.props.disabled, false)
+    customBtn.props.onClick()
+
+    // Initial catalog load fails while user is in Custom subview.
+    rejectFirst(new Error('Catalog offline'))
+    await flush()
+    const customFailedTree = run.draw()
+    assert.match(textOf(customFailedTree), /Catalog offline/)
+    assert.equal(findAll(customFailedTree, n => n.props?.className === 'bt-x').length, 0, 'Custom subview must not render a dismissible error banner on initial load failure')
+    const subviewRetryBtn = findAll(customFailedTree, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+    assert.ok(subviewRetryBtn, 'Custom subview must render a non-dismissible Retry button on initial load failure')
+
+    // Navigating back to the main view still preserves the Retry card (error was not dismissible).
+    const backBtn = findAll(customFailedTree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back')[0]
+    assert.ok(backBtn)
+    backBtn.props.onClick()
+    const mainFailedTree = run.draw()
+    assert.match(textOf(mainFailedTree), /Catalog offline/)
+    const mainRetryBtn = findAll(mainFailedTree, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+    assert.ok(mainRetryBtn, 'main view must still render Retry after returning from Custom')
+
+    // Clicking Retry recovers cleanly.
+    mainRetryBtn.props.onClick()
+    await flush()
+    const recoveredTree = run.draw()
+    assert.equal(calls, 2)
+    assert.match(textOf(recoveredTree), /Browser control/)
   } finally {
     run.unmount()
   }

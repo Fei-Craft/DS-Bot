@@ -1057,13 +1057,26 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
     ? pluginErrorText(browserSlot.error || t('Active browser plugin failed to load.'))
     : null
   const initialLoadError = Boolean(error && view === null)
+  const initialLoadErrorCard = initialLoadError
+    ? h('div', { key: 'err', className: 'bt-plg-banner bt-plg-load-error', 'data-tone': 'error', role: 'alert' },
+        h('div', { className: 'bt-plg-load-error-body' },
+          h('span', { className: 'bt-plg-load-error-icon' }, h(WarnIcon)),
+          h('span', { className: 'bt-plg-load-error-msg' }, pluginErrorText(error))),
+        h('button', {
+          type: 'button',
+          className: 'bt-soft bt-soft-sm bt-plg-load-retry',
+          disabled: loading || refreshing,
+          onClick: () => void load(false),
+        }, t('Retry')))
+    : null
 
   const banners = [
     readOnly ? h('div', { key: 'ro', className: 'bt-plg-banner', 'data-tone': 'warn', role: 'status' },
       h('span', null, hostText(roster.readOnly))) : null,
-    error && (!initialLoadError || !inMainView) ? h('div', { key: 'err', className: 'bt-plg-banner', 'data-tone': 'error', role: 'alert' },
+    error && !initialLoadError ? h('div', { key: 'err', className: 'bt-plg-banner', 'data-tone': 'error', role: 'alert' },
       h('span', null, pluginErrorText(error)),
       h('button', { type: 'button', className: 'bt-x', 'aria-label': t('Dismiss'), onClick: () => setError('') }, '×')) : null,
+    !inMainView ? initialLoadErrorCard : null,
     pendingApproval ? h('div', { key: 'approval', className: 'bt-plg-banner', 'data-tone': 'warn', role: 'alert' },
       h('span', null, t('Build scripts require approval for: {packages}', { packages: pendingApproval.packages.join(', ') })),
       h('div', { className: 'bt-plg-banner-actions' },
@@ -1207,8 +1220,8 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
         h('button', {
           type: 'button',
           className: 'bt-soft bt-soft-sm bt-with-icon',
-          disabled: readOnly,
-          onClick: () => { if (!readOnly) setSubview('add') },
+          disabled: readOnly || initialLoadError,
+          onClick: () => { if (!readOnly && !initialLoadError) setSubview('add') },
         }, h(PlusIcon), t('Custom')))),
     showToolbar ? h('div', { className: 'bt-plg-toolbar' },
       showInlineSearch ? h('div', { className: 'bt-plg-search' },
@@ -1238,16 +1251,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
     loading && !view
       ? h(DelayedLoading, null, h(PluginsSkeleton))
       : initialLoadError
-        ? h('div', { className: 'bt-plg-banner bt-plg-load-error', 'data-tone': 'error', role: 'alert' },
-            h('div', { className: 'bt-plg-load-error-body' },
-              h('span', { className: 'bt-plg-load-error-icon' }, h(WarnIcon)),
-              h('span', { className: 'bt-plg-load-error-msg' }, pluginErrorText(error))),
-            h('button', {
-              type: 'button',
-              className: 'bt-soft bt-soft-sm bt-plg-load-retry',
-              disabled: loading || refreshing,
-              onClick: () => void load(false),
-            }, t('Retry')))
+        ? initialLoadErrorCard
         : [
         showBrowserSection ? h('section', { key: 'browser-slot', className: 'bt-plg-section bt-plg-browser-sec' },
           h('div', { className: 'bt-plg-sec-head' },
