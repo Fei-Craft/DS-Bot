@@ -614,7 +614,7 @@ test('unified waits (approval, user_question, secret) and privacy boundary enfor
 })
 
 test('hard-signal no-progress detection: allows 1000 progressing steps, pauses only stagnant chain, and supports resume', (t) => {
-  const { db } = makeDb(t)
+  const { db } = makeDb(t, { synchronous: 'OFF' })
   const chain1Root = db.createWork({ botId: 'botA', kind: 'task', title: 'chain1' }).work
   const chain1Child = db.createWork({
     botId: 'botB',
@@ -2180,7 +2180,7 @@ test('corrupt recovery refuses to delete or replace DB when backup fails and pre
 
   // 1c. Caller `install(rt)` propagates `coordination/corrupt_backup_failed` on `rt.coordDb`
   //     instead of silently swallowing it and running on an empty ledger.
-  if (process.platform !== 'win32') {
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
     const dir = tempDir('dsb-coord-install-backup-fail-')
     const dbPath = join(dir, 'coordination.sqlite')
     writeFileSync(dbPath, 'definitely-corrupt-header-for-install-test')
