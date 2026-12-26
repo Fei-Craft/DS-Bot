@@ -129,7 +129,9 @@ export function teamInUse(from, { host = hostname(), now = Date.now(), isAlive =
   if (holder?.host !== host || typeof holder.pid !== 'number') return false
   const startOf = (pid) => {
     try {
-      const start = processStart(platform, pid)
+      const start = processStart === processStartDefault
+        ? processStart(platform, pid, { isAlive })
+        : processStart(platform, pid)
       if (start === null) return null
       return typeof start === 'string' && start !== '' ? start : undefined
     } catch {
@@ -138,11 +140,12 @@ export function teamInUse(from, { host = hostname(), now = Date.now(), isAlive =
   }
   if (typeof holder.pidStart === 'string' && holder.pidStart !== '') {
     if (!isAlive(holder.pid)) return false
-    // null means the kernel confirmed exit (an unreaped zombie, or missing `/proc/<pid>/stat`
-    // while `/proc/self/stat` is readable on Linux/Android) or a foreign elevated service on
-    // Windows; a match is the stalled holder, still writing; a mismatch is a reused pid, and
-    // the lock is free. An unreadable probe (undefined) rechecks isAlive to close
-    // exit-during-probe races, then stays conservative while the pid still lives.
+    // null means the kernel confirmed exit (an unreaped zombie, ESRCH on recheck, missing
+    // `/proc/<pid>/stat` with matching `/proc/self/stat` inside an Android/proot sandbox,
+    // or a foreign elevated service on Windows); a match is the stalled holder, still
+    // writing; a mismatch is a reused pid, and the lock is free. An unreadable probe
+    // (undefined — including Linux `hidepid`/LSM/non-dumpable hiding a live PID) rechecks
+    // isAlive to close exit-during-probe races, then stays conservative while the pid lives.
     const start = startOf(holder.pid)
     if (start === null) return false
     if (start === undefined) return isAlive(holder.pid)

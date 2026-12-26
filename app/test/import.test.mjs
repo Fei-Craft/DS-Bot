@@ -909,35 +909,79 @@ describe('finding the team', () => {
     assert.equal(teamInUse(from, { ...same, now: statSync(lock).mtimeMs + 59_000 }), true, 'a fresh lock is in use as before')
   })
 
-  test('teamInUse stays conservative on EACCES/EPERM procfs errors and treats ENOENT/ESRCH with readable self stat as exited', (t) => {
+  test('teamInUse protects Linux hidepid=2 / non-dumpable live holders while reclaiming dead ESRCH and Android/proot stale locks', (t) => {
     const lock = join(from, 'bot', 'state.lock')
     write(lock, JSON.stringify({ pid: 4242, host: 'here', pidStart: '424242' }))
     const stale = statSync(lock).mtimeMs + 120_000
+    const selfTail = ' R 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 987654 19 20'
     const originalRead = fs.readFileSync
+    const originalKill = process.kill
     let pidError = 'EACCES'
-    let selfReadable = true
+    let selfState = 'matching'
+    let tracerComm = null
     fs.readFileSync = (file, ...args) => {
-      if (typeof file === 'string' && /^\/proc\/(?:self|\d+)\/stat$/.test(file)) {
-        if (file === '/proc/self/stat' && selfReadable) return 'self stat'
-        throw Object.assign(new Error('stat read failed'), { code: file === '/proc/self/stat' ? 'ENOENT' : pidError })
+      if (typeof file === 'string' && /^\/proc\/(?:self|\d+)\/(?:stat|status|comm|cmdline)$/.test(file)) {
+        if (file === '/proc/self/stat') {
+          if (selfState === 'matching') return `${process.pid} (node)${selfTail}`
+          if (selfState === 'mismatched') return `${process.pid + 10_000} (node)${selfTail}`
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+        }
+        if (file === '/proc/self/status') {
+          return tracerComm === null ? 'Name:\tnode\nTracerPid:\t0\n' : 'Name:\tnode\nTracerPid:\t888\n'
+        }
+        if (file === '/proc/888/comm' && tracerComm !== null) return tracerComm
+        if (file === '/proc/888/cmdline') return ''
+        throw Object.assign(new Error('stat read failed'), { code: pidError })
       }
       return originalRead(file, ...args)
     }
     syncBuiltinESMExports()
     t.after(() => {
       fs.readFileSync = originalRead
+      process.kill = originalKill
       syncBuiltinESMExports()
     })
-    for (const platform of ['linux', 'android']) {
+
+    // 1. EACCES/EPERM stays conservative everywhere (regular Linux, proot, Android).
+    for (const [label, platform, comm] of [['linux', 'linux', null], ['linux proot', 'linux', 'libproot.so\n'], ['android', 'android', null]]) {
+      tracerComm = comm
+      selfState = 'matching'
       for (pidError of ['EACCES', 'EPERM']) {
-        selfReadable = true
-        assert.equal(teamInUse(from, { host: 'here', now: stale, isAlive: () => true, platform }), true, `${platform} ${pidError} must keep team in use`)
+        assert.equal(teamInUse(from, { host: 'here', now: stale, isAlive: () => true, platform }), true, `${label} ${pidError} must keep team in use`)
       }
+    }
+
+    // 2. Regular Linux hidepid=2 / non-dumpable live holder (ENOENT/ESRCH while kill succeeds or throws EPERM) MUST keep team in use.
+    tracerComm = null
+    selfState = 'matching'
+    for (pidError of ['ENOENT', 'ESRCH']) {
+      assert.equal(teamInUse(from, { host: 'here', now: stale, isAlive: () => true, platform: 'linux' }), true, `linux ${pidError} with injected isAlive must keep team in use`)
+      for (const killMode of ['ok', 'EPERM']) {
+        process.kill = (target, sig) => {
+          if (target === 4242 && sig === 0) {
+            if (killMode === 'EPERM') throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+            return true
+          }
+          throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
+        }
+        assert.equal(teamInUse(from, { host: 'here', now: stale, platform: 'linux' }), true, `linux ${pidError} (${killMode}) must keep team in use`)
+      }
+      // Exit-during-probe race: kill transitions to ESRCH -> unused.
+      let checks = 0
+      assert.equal(teamInUse(from, { host: 'here', now: stale, isAlive: () => ++checks === 1, platform: 'linux' }), false, `linux ${pidError} with ESRCH recheck frees stale lock`)
+    }
+    process.kill = originalKill
+
+    // 3. Android and proot-traced Linux reclaim stale locks on ENOENT/ESRCH only with PID-namespace-matching self stat.
+    for (const [label, platform, comm] of [['android', 'android', null], ['linux proot', 'linux', 'libproot.so\n']]) {
+      tracerComm = comm
       for (pidError of ['ENOENT', 'ESRCH']) {
-        selfReadable = true
-        assert.equal(teamInUse(from, { host: 'here', now: stale, isAlive: () => true, platform }), false, `${platform} ${pidError} with readable self stat frees stale lock`)
-        selfReadable = false
-        assert.equal(teamInUse(from, { host: 'here', now: stale, isAlive: () => true, platform }), true, `${platform} ${pidError} with unreadable procfs stays conservative`)
+        selfState = 'matching'
+        assert.equal(teamInUse(from, { host: 'here', now: stale, isAlive: () => true, platform }), false, `${label} ${pidError} with matching self stat frees stale lock`)
+        selfState = 'unreadable'
+        assert.equal(teamInUse(from, { host: 'here', now: stale, isAlive: () => true, platform }), true, `${label} ${pidError} with unreadable procfs stays conservative`)
+        selfState = 'mismatched'
+        assert.equal(teamInUse(from, { host: 'here', now: stale, isAlive: () => true, platform }), true, `${label} ${pidError} with mismatched PID namespace stays conservative`)
       }
     }
   })
