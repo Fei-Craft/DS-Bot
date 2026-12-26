@@ -706,7 +706,8 @@ function ModelSheetContent({ bot, current, fallback, onPick, onManage, onClose, 
               )}
             </ScrollView>
 
-            {hasEfforts ? (
+            {/* A search leaves the room to its results. */}
+            {hasEfforts && !filtering ? (
               <View style={{ borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: p.line, marginTop: 4, paddingHorizontal: 4 }}>
                 <EffortBar
                   reasoning={reasoning}
@@ -718,7 +719,7 @@ function ModelSheetContent({ bot, current, fallback, onPick, onManage, onClose, 
               </View>
             ) : null}
 
-            {tab === 'model' && onManage !== undefined ? (
+            {tab === 'model' && onManage !== undefined && !filtering ? (
               <Pressable
                 accessibilityRole="button"
                 disabled={savingKey !== null}
@@ -730,7 +731,7 @@ function ModelSheetContent({ bot, current, fallback, onPick, onManage, onClose, 
               </Pressable>
             ) : null}
 
-            {tab === 'local' && localAgents.canQuery && mergedLocal.length > 0 ? (
+            {tab === 'local' && localAgents.canQuery && mergedLocal.length > 0 && !filtering ? (
               <Pressable
                 accessibilityRole="button"
                 disabled={localAgents.scanning}

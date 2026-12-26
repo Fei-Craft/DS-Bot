@@ -200,10 +200,8 @@ export function Field({ label, value, placeholder, multiline, disabled, onSave }
     const settle = () => setDraft(now => now === typed ? null : now)
     if (off === true || next === (saved ?? '')) { settle(); return }
     sending.current = typed
-    void save(next).then(landed => {
-      if (sending.current === typed) sending.current = null
-      if (landed) settle()
-    })
+    void save(next).then(landed => { if (landed) settle() })
+      .finally(() => { if (sending.current === typed) sending.current = null })
   }, [])
   useEffect(() => commit, [commit])
   return (

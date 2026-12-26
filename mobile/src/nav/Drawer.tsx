@@ -23,6 +23,7 @@ export function Drawer({ width, edgeEnabled = true, backOpens = true, content, c
   // spring has come to rest: a tap right after picking a chat must land in that chat.
   const [holdsTouch, setHoldsTouch] = useState(false)
   const isOpenRef = useRef(false)
+  const dragged = useSharedValue(false)
   const backOpensRef = useRef(backOpens)
   backOpensRef.current = backOpens
 
@@ -79,9 +80,15 @@ export function Drawer({ width, edgeEnabled = true, backOpens = true, content, c
     .enabled(shown)
     .activeOffsetX(-8)
     .failOffsetY([-12, 12])
+    .onStart(() => { dragged.value = true })
     .onUpdate(e => { x.value = Math.min(0, Math.max(-width, e.translationX)) })
-    .onEnd(e => { runOnJS(snapTo)(e.velocityX < -350 || x.value < -width / 2 ? -width : 0) }),
-  [shown, width, snapTo, x])
+    .onEnd(e => { runOnJS(snapTo)(e.velocityX < -350 || x.value < -width / 2 ? -width : 0) })
+    // Cut short like the swipe above; a mere tap also ends here, and moves nothing.
+    .onFinalize((_e, finished) => {
+      if (!finished && dragged.value) runOnJS(snapTo)(x.value < -width / 2 ? -width : 0)
+      dragged.value = false
+    }),
+  [shown, width, snapTo, x, dragged])
 
   const scrimStyle = useAnimatedStyle(() => ({ opacity: (x.value + width) / width }))
   const panelStyle = useAnimatedStyle(() => ({ transform: [{ translateX: x.value }] }))

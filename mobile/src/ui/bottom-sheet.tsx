@@ -33,8 +33,9 @@ export function BottomSheet({ visible, onClose, title, locked = false, children 
   const wanted = useRef(visible)
   wanted.current = visible
 
-  // Asked for again while it was leaving: it stays.
-  const away = useCallback(() => { if (wanted.current) return; settled.current = false; setMounted(false) }, [])
+  // Asked for again while it was leaving: it stays, and only its latest exit takes it down.
+  const exit = useRef(0)
+  const away = useCallback((turn: number) => { if (wanted.current || turn !== exit.current) return; settled.current = false; setMounted(false) }, [])
   // iOS tells when the window has really gone; elsewhere it goes with the render.
   const release = useRef<(() => void) | null>(null)
   const gone = useCallback(() => { release.current?.(); release.current = null }, [])
@@ -53,11 +54,13 @@ export function BottomSheet({ visible, onClose, title, locked = false, children 
       if (settled.current) y.value = reduced ? 0 : withSpring(0, GLIDE)
       return
     }
-    if (!settled.current) { away(); return }
+    exit.current += 1
+    const turn = exit.current
+    if (!settled.current) { away(turn); return }
     const to = height.value > 0 ? height.value : screen
     y.value = withTiming(to, { duration: reduced ? 0 : 180 }, () => {
       'worklet'
-      runOnJS(away)()
+      runOnJS(away)(turn)
     })
   }, [visible])
 
@@ -90,7 +93,7 @@ export function BottomSheet({ visible, onClose, title, locked = false, children 
     <Modal visible={mounted} onDismiss={() => { if (!windowed.current) gone() }} transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={() => { if (visible && !locked) onClose() }}>
       <GestureHandlerRootView style={{ flex: 1 }} pointerEvents={visible ? 'auto' : 'none'}>
         <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: dark ? 'rgba(0,0,0,0.56)' : 'rgba(0,0,0,0.36)' }, scrim]} />
-        <KeyboardAvoidingView behavior="padding" style={styles.fill} pointerEvents="box-none">
+        <KeyboardAvoidingView behavior="padding" style={[styles.fill, { paddingTop: insets.top + 8 }]} pointerEvents="box-none">
           <Pressable style={StyleSheet.absoluteFill} disabled={locked} onPress={onClose} accessibilityRole="button" accessibilityLabel={t('Close')} />
           <Animated.View accessibilityViewIsModal onLayout={event => onLayout(event.nativeEvent.layout.height)}
             style={[styles.panel, { backgroundColor: p.card, borderColor: p.line, maxHeight: screen * 0.86, paddingBottom: Math.max(insets.bottom, 12) + 4 }, panel]}>
@@ -148,7 +151,8 @@ export function OptionSheet<T extends string>({ visible, title, options, value, 
 const styles = StyleSheet.create({
   fill: { flex: 1, justifyContent: 'flex-end' },
   panel: {
-    alignSelf: 'center', width: '100%', maxWidth: 560, overflow: 'hidden',
+    // Shrinks to what the keyboard leaves, so its head never goes off the top.
+    flexShrink: 1, alignSelf: 'center', width: '100%', maxWidth: 560, overflow: 'hidden',
     borderTopLeftRadius: radius.sheet, borderTopRightRadius: radius.sheet, borderCurve: 'continuous',
     borderTopWidth: Platform.OS === 'android' ? 0 : StyleSheet.hairlineWidth,
   },

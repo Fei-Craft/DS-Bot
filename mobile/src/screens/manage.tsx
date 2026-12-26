@@ -777,7 +777,7 @@ const whenText = (task: { kind: string; time?: string; everySeconds?: number; mi
 export function Schedules({ route, navigation }: any) {
   const { p } = useTheme()
   const { call } = useTeam()
-  const { run, error } = useWrite(navigation)
+  const { run, once, error, busy: adding } = useWrite(navigation)
   const botId = String(route.params?.botId ?? '')
   const sessionId = String(route.params?.sessionId ?? '')
   const [tasks, setTasks] = useState<{ id: string; botId?: string; sessionId: string; title: string; prompt?: string; kind: string; status: string; time?: string; everySeconds?: number; weekdays?: number[]; expression?: string; scheduledAt?: number }[]>([])
@@ -790,7 +790,6 @@ export function Schedules({ route, navigation }: any) {
   const [weekdays, setWeekdays] = useState<number[]>([1, 2, 3, 4, 5])
   const [count, setCount] = useState('1')
   const [unit, setUnit] = useState('hours')
-  const [adding, setAdding] = useState(false)
   const [canPause, setCanPause] = useState(false)
   const load = () => void call('schedules').then((v) => {
     const view = v as { tasks?: typeof tasks, canPause?: boolean }
@@ -809,9 +808,7 @@ export function Schedules({ route, navigation }: any) {
   const create = () => {
     const timing = when()
     if (!title.trim() || !prompt.trim() || timing === null) return
-    setAdding(true)
-    void run('schedule-create', { target: botId, title: title.trim(), prompt: prompt.trim(), when: timing }, () => { setTitle(''); setPrompt(''); load() })
-    setAdding(false)
+    void once('schedule-create', { target: botId, title: title.trim(), prompt: prompt.trim(), when: timing }, () => { setTitle(''); setPrompt(''); load() })
   }
   return (
     <Page>
@@ -872,7 +869,7 @@ export function Schedules({ route, navigation }: any) {
           ) : null}
         </Section>
         <ErrorNote text={error} />
-        <View style={styles.cta}><Button wide variant="primary" label={t('Create task')} disabled={!title.trim() || !prompt.trim() || adding} onPress={create} /></View>
+        <View style={styles.cta}><Button wide variant="primary" label={t('Create task')} disabled={!title.trim() || !prompt.trim()} busy={adding} onPress={create} /></View>
       </ScrollView>
     </Page>
   )
