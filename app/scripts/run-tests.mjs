@@ -4,11 +4,12 @@
 // starve runners or trip the per-file timeout.
 import { spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const APP_ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const TEST_DIR = join(APP_ROOT, 'test')
+const TEST_BROWSER_HELPER = join(TEST_DIR, 'helpers', 'test-browser.mjs')
 const BASE_ARGS = ['--import', './test/reset-env.mjs', '--test', '--test-timeout=120000', '--test-force-exit']
 
 const rawArgs = process.argv.slice(2)
@@ -26,6 +27,22 @@ if (browserOnly && unitOnly) {
   process.exit(2)
 }
 
+function importsTestBrowser(filePath, seen = new Set()) {
+  if (seen.has(filePath)) return false
+  seen.add(filePath)
+  let source
+  try { source = readFileSync(filePath, 'utf8') } catch { return false }
+  const dir = dirname(filePath)
+  const re = /\b(?:import|export)\b[^'"]*?from\s*['"](\.[^'"]+)['"]|\bimport\s*\(\s*['"](\.[^'"]+)['"]\s*\)|\bimport\s*['"](\.[^'"]+)['"]/gu
+  for (const match of source.matchAll(re)) {
+    const spec = match[1] || match[2] || match[3]
+    const target = resolve(dir, spec)
+    if (target === TEST_BROWSER_HELPER) return true
+    if (target.startsWith(`${TEST_DIR}${sep}`) && importsTestBrowser(target, seen)) return true
+  }
+  return false
+}
+
 const allFiles = readdirSync(TEST_DIR)
   .filter(name => name.endsWith('.test.mjs'))
   .sort()
@@ -34,9 +51,7 @@ const unitFiles = []
 const browserFiles = []
 for (const name of allFiles) {
   const rel = `test/${name}`
-  const source = readFileSync(join(TEST_DIR, name), 'utf8')
-  const isBrowserSuite = name !== 'test-browser.test.mjs'
-    && /['"](?:\.\/)?helpers\/test-browser\.mjs['"]/u.test(source)
+  const isBrowserSuite = name !== 'test-browser.test.mjs' && importsTestBrowser(join(TEST_DIR, name))
   if (isBrowserSuite) browserFiles.push(rel)
   else unitFiles.push(rel)
 }

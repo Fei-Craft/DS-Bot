@@ -22,7 +22,8 @@ export async function launchTestBrowser({
 } = {}) {
   const executablePath = env.BROWSER_EXECUTABLE_PATH?.trim()
   const found = resolveBrowserLaunch({ executablePath, playwrightExecutablePath: chromium.executablePath(), env, exists })
-  if (found.ok) return launch({ headless: true, executablePath: found.executablePath })
+  const linuxRootArgs = process.platform === 'linux' && process.getuid?.() === 0 ? { args: ['--no-sandbox'] } : {}
+  if (found.ok) return launch({ headless: true, executablePath: found.executablePath, ...linuxRootArgs })
   if (executablePath) throw new Error(`BROWSER_EXECUTABLE_PATH does not exist: ${executablePath}`)
   if (isCiEnvironment(env) || env.DSB_REQUIRE_BROWSER === '1') throw new Error(NO_TEST_BROWSER)
   return null

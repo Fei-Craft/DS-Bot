@@ -9,6 +9,7 @@ const launch = async options => options
 
 test('a missing browser skips locally and fails in CI', async () => {
   assert.equal(await launchTestBrowser({ env: {}, exists: none, launch }), null)
+  assert.equal(await launchTestBrowser({ env: { BROWSER_EXECUTABLE_PATH: '   ' }, exists: none, launch }), null)
   assert.equal(await launchTestBrowser({ env: { CI: 'false' }, exists: none, launch }), null)
   assert.equal(await launchTestBrowser({ env: { CI: '0' }, exists: none, launch }), null)
   await assert.rejects(launchTestBrowser({ env: { CI: 'true' }, exists: none, launch }), /playwright-core install/)
@@ -36,8 +37,13 @@ test('the headless shell comes first, then full Playwright Chromium, then an ins
 
 test('every desktop browser test launches through the shared helper, so none can skip in CI', () => {
   const dir = new URL('./', import.meta.url)
-  const direct = readdirSync(dir)
+  const helperDir = new URL('./helpers/', import.meta.url)
+  const directTests = readdirSync(dir)
     .filter(name => name.endsWith('.test.mjs'))
     .filter(name => /\bchromium\s*\.\s*launch\w*\s*\(/u.test(readFileSync(new URL(name, dir), 'utf8')))
-  assert.deepEqual(direct, [])
+  const directHelpers = readdirSync(helperDir)
+    .filter(name => name.endsWith('.mjs') && name !== 'test-browser.mjs')
+    .filter(name => /\bchromium\s*\.\s*launch\w*\s*\(/u.test(readFileSync(new URL(name, helperDir), 'utf8')))
+    .map(name => `helpers/${name}`)
+  assert.deepEqual([...directTests, ...directHelpers], [])
 })
