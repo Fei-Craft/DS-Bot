@@ -11,11 +11,33 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = join(__dirname, '..')
 const REPO_ROOT = join(PLUGIN_ROOT, '..')
 const WORKFLOWS_DIR = join(REPO_ROOT, '.github', 'workflows')
-const harnessBase = process.env.DSH_HARNESS
-  ? join(process.env.DSH_HARNESS, 'package.json')
-  : join(PLUGIN_ROOT, 'dev', 'harness', 'package.json')
-const harnessRequire = createRequire(harnessBase)
-const { parse: parseYaml } = harnessRequire('yaml')
+function loadYaml() {
+  const harnessDir = process.env.DSH_HARNESS || join(PLUGIN_ROOT, 'dev', 'harness')
+  const anchors = [
+    join(harnessDir, 'package.json'),
+    join(harnessDir, 'packages', 'bundle', 'base', 'package.json'),
+    join(PLUGIN_ROOT, 'dev', 'harness', 'package.json'),
+    join(PLUGIN_ROOT, 'package.json'),
+    join(REPO_ROOT, 'app', 'package.json'),
+  ]
+  for (const anchor of anchors) {
+    if (!existsSync(anchor)) continue
+    try {
+      return createRequire(anchor)('yaml')
+    } catch {
+      // pnpm DSH_HARNESS checkouts keep yaml scoped to direct consumers rather than hoisting it at the root.
+      for (const pkg of ['@deepseek-ai/dsh-settings/package.json', '@deepseek-ai/dsh-config-editor/package.json']) {
+        try {
+          const pkgPath = createRequire(anchor).resolve(pkg)
+          return createRequire(pkgPath)('yaml')
+        } catch {}
+      }
+    }
+  }
+  throw new Error(`Could not resolve 'yaml' from DSH_HARNESS (${harnessDir}), ds-bot, or app`)
+}
+
+const { parse: parseYaml } = loadYaml()
 
 function resolveBashExecutable() {
   if (process.platform !== 'win32') return 'bash'
@@ -1172,6 +1194,7 @@ describe('CI workflow separation and path classification', () => {
       '.github/workflows/release-auto-fixes.yml',
       '.github/workflows/issue-housekeeping.yml',
       '.agents/skills/issue-triage/scripts/snapshot.mjs',
+      'app/package.json',
       'scripts/scan.mjs',
       ...[...testedRootScripts].sort(),
     ])) {
@@ -1193,36 +1216,47 @@ describe('CI workflow separation and path classification', () => {
       assert.ok(existsSync(join(PLUGIN_ROOT, rel)), `listed app cross-package guard test does not exist: ${rel}`)
     }
 
-    // composer-slot-guard and ui-architecture-guard are skipped here because app/test/composer-slot-guard.test.mjs
-    // already executes both during `app` npm test.
+    // composer-slot-guard is skipped here because app/test/composer-slot-guard.test.mjs
+    // already enforces it during `app` npm test. ui-architecture-guard.test.js runs directly
+    // in the guard step so lowered-debt drift (`more < 0`) has full parity on app/-only PRs.
     const appGuardMirror = readFileSync(join(REPO_ROOT, 'app', 'test', 'composer-slot-guard.test.mjs'), 'utf8')
     assert.match(appGuardMirror, /ds-bot\/scripts\/composer-slot-guard\.mjs/u)
-    assert.match(appGuardMirror, /ds-bot\/scripts\/ui-architecture-guard\.mjs/u)
+    assert.ok(
+      listedTests.has('test/ui-architecture-guard.test.js'),
+      'app cross-package guard must run test/ui-architecture-guard.test.js for lowered-debt drift parity',
+    )
+    // ci-workflows.test.js reads app/package.json, so app/package.json edits must trigger ds_bot=true.
+    assert.equal(
+      runClassifier('test.yml', ['app/package.json']).ds_bot,
+      'true',
+      'app/package.json must trigger ds_bot=true so ci-workflows.test.js runs pre-merge',
+    )
 
     const coveredElsewhere = new Set([
       'ci-workflows.test.js',
       'composer-slot-guard.test.js',
-      'ui-architecture-guard.test.js',
     ])
-    // Tests that only pass app/ path strings as synthetic fixtures to classifier/matcher helpers.
+    // Tests that only pass app/ path strings as synthetic fixtures or use app/package.json solely as a createRequire anchor.
     const fixtureOnlyAppMentions = new Set([
+      'into-transcript.test.js',
       'release-milestone.test.js',
       'start-script.test.js',
       'test-changed.test.js',
     ])
     const testDir = join(PLUGIN_ROOT, 'test')
-    const expectedAppTests = new Set(['test/style-debt.test.js'])
+    const expectedAppTests = new Set(['test/style-debt.test.js', 'test/ui-architecture-guard.test.js'])
     for (const entry of readdirSync(testDir).sort()) {
       if (!entry.endsWith('.test.js') || coveredElsewhere.has(entry) || fixtureOnlyAppMentions.has(entry)) continue
       const src = readFileSync(join(testDir, entry), 'utf8')
-      const hasExistingAppLiteral = [...src.matchAll(/['"]((?:\.\.\/)*app\/(?:src|ui|engine|test)\/[^'"\s$]+)['"]/gu)].some(
-        (match) => existsSync(join(REPO_ROOT, match[1].replace(/^(?:\.\.\/)+/u, ''))),
-      )
+      const hasExistingAppLiteral = [
+        ...src.matchAll(/['"]((?:\.\.\/)*app\/(?:(?:src|ui|engine|test|scripts)\/[^'"\s$]+|package\.json|electron-builder\.yml))['"]/gu),
+      ].some((match) => existsSync(join(REPO_ROOT, match[1].replace(/^(?:\.\.\/)+/u, ''))))
       const readsAppSource =
         hasExistingAppLiteral ||
         /['"]\.\.\/(?:\.\.\/)?app\/(?!node_modules\/)/u.test(src) ||
-        /join\([^)]*?,\s*['"]app['"]\s*,\s*['"](?:src|ui|engine|test)['"]/u.test(src) ||
-        /join\([^)]*?,\s*['"]app\/(?:src|ui|engine|test)\//u.test(src) ||
+        /join\([^)]*?,\s*['"]app['"]\s*,\s*['"](?:src|ui|engine|test|scripts)['"]/u.test(src) ||
+        /join\([^)]*?(?:REPO_ROOT|REPO|repoRoot|ROOT)[^)]*?,\s*['"]app['"]\s*,\s*['"](?:package\.json|electron-builder\.yml)['"]/u.test(src) ||
+        /join\([^)]*?,\s*['"]app\/(?:(?:src|ui|engine|test|scripts)\/|package\.json|electron-builder\.yml)/u.test(src) ||
         /\.\.\/scripts\/style-debt\.mjs/u.test(src)
       if (readsAppSource) expectedAppTests.add(`test/${entry}`)
     }
