@@ -4832,3 +4832,1113 @@ test('pinnedBusyLive suspended at liveFor barrier never kills a concurrently ope
     }
   }
 })
+
+test('recursive stream() early throws (allExhausted and disposed) wake queued HANDOFF_FOLLOWUPS instead of deadlocking', async () => {
+  // (a) Stream 1 (model-A) -> Stream 2 (all-exhausted model-B) -> Stream 3 (healthy model-C):
+  //     When Stream 2's recursive stream() throws LOCAL_AGENT_QUOTA before acquiring a live,
+  //     it MUST release Stream 3 from [HANDOFF_FOLLOWUPS] so Stream 3 runs immediately on model-C.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-followup-all-exhausted-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const sessionsByModel = new Map()
+    const modelAStarted = Promise.withResolvers()
+    const sid = 'followup-all-exhausted-sess'
+
+    // Model-B is already cooling down on the single-account pool (allExhausted: true).
+    pool.markExhausted('local-claude-code', { model: 'claude-sonnet-4-6', error: { message: 'Resets in 20m' } })
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      idleCloseMs: 60_000,
+      idleSessionCloseMs: 60_000,
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/claude',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          sessionsByModel.set(model, session)
+          if (model === 'claude-haiku-4-5') {
+            session.push({ type: 'text', text: 'model-A-ok' })
+            modelAStarted.resolve()
+            return
+          }
+          session.push({ type: 'text', text: `completed-on-${model}` })
+          session.push({ type: 'done' })
+        })
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-claude-code'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: id => records.get(id),
+      saveRecord: (id, rec) => records.set(id, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const s1 = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-haiku-4-5',
+        messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1 on A' }] }],
+      }))
+      await modelAStarted.promise
+      const live1 = adapter.live.get(sid)
+      await waitUntil(() => live1.waiters.length === 1, 'Stream 1 draining model-A')
+
+      // Stream 2 targets all-exhausted model-B; pins busy live1 and queues H2.
+      const s2 = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-sonnet-4-6',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1 on A' }] },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'turn 2 on exhausted B' }] },
+        ],
+      }))
+      await waitUntil(() => live1.queue.length === 1, 'Stream 2 queued on live1')
+
+      // Stream 3 targets healthy model-C; queues H3 behind H2.
+      const s3 = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-opus-4-6',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1 on A' }] },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'turn 2 on exhausted B' }] },
+          { id: 'm3', role: 'user', content: [{ type: 'text', text: 'turn 3 on healthy C' }] },
+        ],
+      }))
+      await waitUntil(() => live1.queue.length === 2, 'Stream 3 queued behind Stream 2')
+
+      // Finish Stream 1 -> Stream 2 wakes, closes live1, fails fast on model-B allExhausted,
+      // and MUST immediately wake Stream 3 to complete on model-C.
+      sessionsByModel.get('claude-haiku-4-5').push({ type: 'done' })
+      const [chunks1, res2, chunks3] = await Promise.race([
+        Promise.all([
+          s1,
+          s2.then(() => ({ ok: true }), error => ({ ok: false, error })),
+          s3,
+        ]),
+        sleep(2_000).then(() => { throw new Error('Stream 3 deadlocked after Stream 2 allExhausted early throw') }),
+      ])
+      assert.equal(chunks1.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'model-A-ok')
+      assert.equal(res2.ok, false)
+      assert.equal(res2.error?.code, 'LOCAL_AGENT_QUOTA')
+      assert.equal(chunks3.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'completed-on-claude-opus-4-6')
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+
+  // (b) adapter.disposed becomes true during closeLive in Stream 2's handoff recycle:
+  //     Stream 2's recursive stream() throws NO_ADAPTER at line 1 and MUST still wake
+  //     Stream 3 from [HANDOFF_FOLLOWUPS] so Stream 3 rejects with NO_ADAPTER instead of hanging.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-followup-disposed-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    let modelASession
+    const modelAStarted = Promise.withResolvers()
+    const sid = 'followup-disposed-sess'
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      idleCloseMs: 60_000,
+      idleSessionCloseMs: 60_000,
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/claude',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          if (model === 'claude-haiku-4-5') {
+            modelASession = session
+            session.push({ type: 'text', text: 'model-A-before-dispose' })
+            modelAStarted.resolve()
+            return
+          }
+          session.push({ type: 'text', text: `unexpected-${model}` })
+          session.push({ type: 'done' })
+        })
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-claude-code'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: id => records.get(id),
+      saveRecord: (id, rec) => records.set(id, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const s1 = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-haiku-4-5',
+        messages: [{ id: 'd1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] }],
+      }))
+      await modelAStarted.promise
+      const live1 = adapter.live.get(sid)
+      await waitUntil(() => live1.waiters.length === 1, 'Stream 1 draining before dispose')
+
+      const s2 = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-sonnet-4-6',
+        messages: [
+          { id: 'd1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] },
+          { id: 'd2', role: 'user', content: [{ type: 'text', text: 'turn 2' }] },
+        ],
+      }))
+      await waitUntil(() => live1.queue.length === 1, 'Stream 2 queued before dispose')
+
+      const s3 = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-opus-4-6',
+        messages: [
+          { id: 'd1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] },
+          { id: 'd2', role: 'user', content: [{ type: 'text', text: 'turn 2' }] },
+          { id: 'd3', role: 'user', content: [{ type: 'text', text: 'turn 3' }] },
+        ],
+      }))
+      await waitUntil(() => live1.queue.length === 2, 'Stream 3 queued behind Stream 2 before dispose')
+
+      // Flip adapter.disposed = true during Stream 2's closeLive(live1) so Stream 2 hits
+      // the disposed early throw at the top of recursive stream() while holding H3.
+      const origCloseLive = adapter.closeLive.bind(adapter)
+      let flippedDisposed = false
+      adapter.closeLive = async (target, opts) => {
+        const result = await origCloseLive(target, opts)
+        if (!flippedDisposed && target === live1) {
+          flippedDisposed = true
+          adapter.disposed = true
+        }
+        return result
+      }
+
+      modelASession.push({ type: 'done' })
+      const [chunks1, res2, res3] = await Promise.race([
+        Promise.all([
+          s1,
+          s2.then(() => ({ ok: true }), error => ({ ok: false, error })),
+          s3.then(() => ({ ok: true }), error => ({ ok: false, error })),
+        ]),
+        sleep(2_000).then(() => { throw new Error('Stream 3 deadlocked after disposed early throw in Stream 2') }),
+      ])
+      assert.equal(flippedDisposed, true)
+      assert.equal(chunks1.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'model-A-before-dispose')
+      assert.equal(res2.ok, false)
+      assert.equal(res2.error?.code, 'NO_ADAPTER')
+      assert.equal(res3.ok, false)
+      assert.equal(res3.error?.code, 'NO_ADAPTER')
+    } finally {
+      adapter.disposed = false
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+})
+
+test('own-stream needsSwitch queue entry leaves no zombie handoff across consecutive bridged tool-call suspensions', async () => {
+  // (a) live1 (M1) suspends on bridged tool call_1; bot switches to M2; Stream 2 carries
+  //     tool(call_1) + context + msg and M1 invokes a second bridged tool call_2 before
+  //     finishing (`done` AND `LOCAL_AGENT_QUOTA`). Stream 3 carries tool(call_2) + msg;
+  //     verify Stream 2 cleans its queued entry and restores pendingContext, M1 finishes
+  //     cleanly, live1 recycles to M2, and M2 receives msg + context with zero zombie handoffs.
+  for (const m1Outcome of ['done', 'quota']) {
+    const home = mkdtempSync(join(tmpdir(), `dsb-double-suspend-switch-${m1Outcome}-`))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const promptsByModel = []
+    let steered = 0
+    let m1Session
+    const sid = `double-suspend-switch-${m1Outcome}-sess`
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      callBatchWindowMs: 0,
+      idleCloseMs: 60_000,
+      idleSessionCloseMs: 60_000,
+      profiles: () => [{ id: 'backup', name: 'Backup', baseRoute: 'local-claude-code' }],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/claude',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session, blocks) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          const text = Array.isArray(blocks)
+            ? blocks.map(b => (typeof b === 'string' ? b : b?.text ?? '')).join('\n')
+            : String(blocks ?? '')
+          promptsByModel.push({ route, model, text })
+          if (model === 'claude-haiku-4-5') {
+            m1Session = session
+            session.push({ type: 'call', name: 'ask_user', args: { step: 1 }, dshCallId: 'call_1' })
+            return
+          }
+          session.push({ type: 'text', text: `m2-delivered:${model}` })
+          session.push({ type: 'done' })
+        })
+        eng.canSteer = () => true
+        eng.steer = async () => { steered += 1 }
+        const origOpen = eng.open.bind(eng)
+        eng.open = async (sessionId, opts) => {
+          const sess = await origOpen(sessionId, opts)
+          if (opts?.resumeId) sess.acpSessionId = opts.resumeId
+          return sess
+        }
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-claude-code', 'local-claude-code@backup'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: id => records.get(id),
+      saveRecord: (id, rec) => records.set(id, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      // Stream 1 starts on M1 and suspends on bridged tool call_1.
+      const m1 = { id: 'm1', role: 'user', content: [{ type: 'text', text: 'start on M1' }] }
+      const s1Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-haiku-4-5',
+        messages: [m1],
+      }))
+      await waitUntil(() => adapter.live.get(sid) !== undefined && m1Session !== undefined, 'live1 created')
+      const live1 = adapter.live.get(sid)
+      live1.pending.set('call_1', {
+        name: 'ask_user',
+        resolve: () => {
+          live1.pending.set('call_2', {
+            name: 'ask_user',
+            resolve: () => {
+              if (m1Outcome === 'done') {
+                m1Session.push({ type: 'text', text: 'm1-after-call2|' })
+                m1Session.push({ type: 'done' })
+              } else {
+                m1Session.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
+              }
+            },
+          })
+          m1Session.push({ type: 'call', name: 'ask_user', args: { step: 2 }, dshCallId: 'call_2' })
+        },
+      })
+      const chunks1 = await s1Promise
+      assert.equal(chunks1.at(-1)?.reason?.kind, 'tool-calls')
+      assert.equal(live1.state, 'suspended')
+
+      // Bot switches to M2; Stream 2 carries tool(call_1) + context update + user follow-up msg.
+      // Also seed an earlier staged context entry not repeated in Stream 3's delta to prove
+      // Stream 2's finally restores flushedContext into live1.pendingContext.
+      live1.pendingContext.push({ id: 'pre-ctx', kind: 'ds-bot-im-channel', text: '[Pre-staged channel note]' })
+      const t1 = { id: 't1', role: 'tool', toolCallId: 'call_1', content: [{ type: 'text', text: 'result-1' }] }
+      const ctx1 = { id: 'ctx1', role: 'user', source: { kind: 'time-context' }, content: [{ type: 'text', text: '[Current time: 12:00]' }] }
+      const msg = { id: 'm2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'post-switch followup msg' }] }
+      const chunks2 = await collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-opus-4-6',
+        messages: [m1, t1, ctx1, msg],
+      }))
+      assert.equal(chunks2.at(-1)?.reason?.kind, 'tool-calls')
+      assert.equal(live1.state, 'suspended')
+      assert.equal(live1.dead, false)
+      assert.equal(live1.queue.length, 0, 'Stream 2 must clean its own un-dispatched queued entry on suspension')
+      assert.equal(
+        live1.pendingContext.some(entry => entry.id === 'ctx1') && live1.pendingContext.some(entry => entry.id === 'pre-ctx'),
+        true,
+        'Stream 2 must restore flushedContext into live.pendingContext when removing un-dispatched queued entry',
+      )
+
+      // Stream 3 carries tool(call_2) + msg (still targeting M2).
+      const a2 = { id: 'a2', role: 'assistant', content: [{ type: 'tool-call', id: 'call_2', name: 'ask_user', arguments: '{}' }] }
+      const t2 = { id: 't2', role: 'tool', toolCallId: 'call_2', content: [{ type: 'text', text: 'result-2' }] }
+      const chunks3 = await collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-opus-4-6',
+        messages: [m1, t1, ctx1, msg, a2, t2],
+      }))
+
+      const text3 = chunks3.filter(c => c.type === 'text-delta').map(c => c.text).join('')
+      if (m1Outcome === 'done') {
+        assert.equal(text3, 'm1-after-call2|m2-delivered:claude-opus-4-6')
+        assert.equal(pool.isCoolingDown('local-claude-code', { model: 'claude-haiku-4-5' }), false)
+      } else {
+        assert.equal(text3, 'm2-delivered:claude-opus-4-6', 'M1 quota error must NOT suppress model-switch retry onto M2')
+        assert.equal(pool.isCoolingDown('local-claude-code', { model: 'claude-haiku-4-5' }), true, 'M1 quota must be cooled down')
+        assert.equal(pool.isCoolingDown('local-claude-code', { model: 'claude-opus-4-6' }), false, 'M2 must NOT inherit M1 cooldown')
+      }
+      assert.equal(steered, 0, 'post-switch msg must never steer onto old M1 CLI')
+      assert.equal(live1.dead, true, 'old M1 live must be recycled')
+      assert.equal(adapter.live.get(sid)?.model, 'claude-opus-4-6')
+      assert.equal(
+        promptsByModel.some(p => p.model === 'claude-haiku-4-5' && /post-switch followup msg/.test(p.text)),
+        false,
+        'M1 must NEVER receive post-switch msg',
+      )
+      assert.ok(
+        promptsByModel.some(p => p.model === 'claude-opus-4-6'
+          && /post-switch followup msg/.test(p.text)
+          && (m1Outcome !== 'done' || (/Current time: 12:00/.test(p.text) && /Pre-staged channel note/.test(p.text)))),
+        'M2 must receive post-switch msg (and restored pendingContext on delta resume)',
+      )
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+
+  // (b) If Bot switches M1 -> M2 (Stream 2 suspends on call_2) and then switches BACK to M1
+  //     before Stream 3 hits LOCAL_AGENT_QUOTA on M1, removing Stream 2's entry ensures
+  //     SWITCH_HANDED_OFF is NOT falsely set and quota failover to @backup succeeds!
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-double-suspend-failover-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const failovers = []
+    let m1Session
+    const sid = 'double-suspend-failover-sess'
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      callBatchWindowMs: 0,
+      idleCloseMs: 60_000,
+      idleSessionCloseMs: 60_000,
+      profiles: () => [{ id: 'backup', name: 'Backup', baseRoute: 'local-claude-code' }],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/claude',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          if (route === 'local-claude-code' && model === 'claude-haiku-4-5') {
+            m1Session = session
+            session.push({ type: 'call', name: 'ask_user', args: { step: 1 }, dshCallId: 'f_call_1' })
+            return
+          }
+          session.push({ type: 'text', text: `failover-ok:${route}:${model}` })
+          session.push({ type: 'done' })
+        })
+        eng.canSteer = () => true
+        eng.steer = async () => {}
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-claude-code', 'local-claude-code@backup'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: (info) => { failovers.push(info) },
+      record: id => records.get(id),
+      saveRecord: (id, rec) => records.set(id, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const m1 = { id: 'fm1', role: 'user', content: [{ type: 'text', text: 'start on M1' }] }
+      const s1Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-haiku-4-5',
+        messages: [m1],
+      }))
+      await waitUntil(() => adapter.live.get(sid) !== undefined && m1Session !== undefined, 'live1 ready')
+      const live1 = adapter.live.get(sid)
+      live1.pending.set('f_call_1', {
+        name: 'ask_user',
+        resolve: () => {
+          live1.pending.set('f_call_2', {
+            name: 'ask_user',
+            resolve: () => {
+              m1Session.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
+            },
+          })
+          m1Session.push({ type: 'call', name: 'ask_user', args: { step: 2 }, dshCallId: 'f_call_2' })
+        },
+      })
+      await s1Promise
+
+      // Stream 2 targets M2 briefly, suspends on f_call_2, and MUST clean up its queued entry.
+      const t1 = { id: 'ft1', role: 'tool', toolCallId: 'f_call_1', content: [{ type: 'text', text: 'r1' }] }
+      const msg = { id: 'fm2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'extra note' }] }
+      const chunks2 = await collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-opus-4-6',
+        messages: [m1, t1, msg],
+      }))
+      assert.equal(chunks2.at(-1)?.reason?.kind, 'tool-calls')
+      assert.equal(live1.queue.length, 0)
+
+      // Bot switches back to M1 before Stream 3 resolves f_call_2; M1 hits quota and must fail over to @backup!
+      const a2 = { id: 'fa2', role: 'assistant', content: [{ type: 'tool-call', id: 'f_call_2', name: 'ask_user', arguments: '{}' }] }
+      const t2 = { id: 'ft2', role: 'tool', toolCallId: 'f_call_2', content: [{ type: 'text', text: 'r2' }] }
+      const chunks3 = await collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-haiku-4-5',
+        messages: [m1, t1, msg, a2, t2],
+      }))
+      assert.equal(
+        chunks3.filter(c => c.type === 'text-delta').map(c => c.text).join(''),
+        'failover-ok:local-claude-code@backup:claude-haiku-4-5',
+        'quota failover to @backup must NOT be suppressed by a zombie handoff entry',
+      )
+      assert.equal(failovers.length, 1)
+      assert.equal(failovers[0].toRoute, 'local-claude-code@backup')
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+
+  // (c) A post-switch stream arriving while a bridged call is STILL pending (pending.size > 0)
+  //     must still receive a real handoff entry, park without stealing drainOwner, and run on M2
+  //     once the suspended M1 turn resolves and finishes.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-suspended-pending-handoff-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    let m1Session
+    const sid = 'suspended-pending-handoff-sess'
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      callBatchWindowMs: 0,
+      idleCloseMs: 60_000,
+      idleSessionCloseMs: 60_000,
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/claude',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          if (model === 'claude-haiku-4-5') {
+            m1Session = session
+            session.push({ type: 'call', name: 'approve_agent_action', args: { action: 'run' }, dshCallId: 'appr_1' })
+            return
+          }
+          session.push({ type: 'text', text: `parked-then-ran-${model}` })
+          session.push({ type: 'done' })
+        })
+        eng.canSteer = () => true
+        eng.steer = async () => {}
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-claude-code'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: id => records.get(id),
+      saveRecord: (id, rec) => records.set(id, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const m1 = { id: 'p1', role: 'user', content: [{ type: 'text', text: 'start approval' }] }
+      const s1Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-haiku-4-5',
+        messages: [m1],
+      }))
+      await waitUntil(() => adapter.live.get(sid) !== undefined && m1Session !== undefined, 'live1 ready')
+      const live1 = adapter.live.get(sid)
+      live1.pending.set('appr_1', {
+        name: 'approve_agent_action',
+        resolve: () => {
+          m1Session.push({ type: 'text', text: 'm1-approved-done' })
+          m1Session.push({ type: 'done' })
+        },
+      })
+      const chunks1 = await s1Promise
+      assert.equal(chunks1.at(-1)?.reason?.kind, 'tool-calls')
+      assert.equal(live1.state, 'suspended')
+      assert.equal(live1.pending.size, 1)
+
+      // Stream 2 arrives for M2 WITHOUT resolving appr_1 -> must park as a handoff, not steal drainOwner!
+      const s2Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-opus-4-6',
+        messages: [
+          m1,
+          { id: 'p2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'later on M2' }] },
+        ],
+      }))
+      await waitUntil(() => live1.queue.length === 1, 'Stream 2 parked while appr_1 pending')
+      await sleep(15)
+      assert.ok(live1.queue[0].handoff !== undefined, 'parked post-switch stream while pending.size > 0 must have a handoff')
+      assert.equal(live1.drainOwner, undefined, 'parked stream must not steal drainOwner while call is pending')
+      assert.equal(live1.waiters.length, 0, 'parked stream must not enter live1.waiters while call is pending')
+
+      // Stream 3 delivers appr_1 result on M1 -> M1 finishes -> Stream 2 wakes and runs on M2!
+      const chunks3 = await collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-haiku-4-5',
+        messages: [
+          m1,
+          { id: 'pt1', role: 'tool', toolCallId: 'appr_1', content: [{ type: 'text', text: '{"decision":"allow"}' }] },
+        ],
+      }))
+      const chunks2 = await Promise.race([
+        s2Promise,
+        sleep(2_000).then(() => { throw new Error('Stream 2 hung after appr_1 resolved') }),
+      ])
+      assert.equal(chunks3.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'm1-approved-done')
+      assert.equal(chunks2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'parked-then-ran-claude-opus-4-6')
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+})
+
+test('same-model cross-account route switch while busy pins pinnedBusyLive without killing active turn or spawning stale-route CLI', async () => {
+  // (a) Active turn on local-claude-code ('claude-sonnet-4-6') whose route enters cooldown
+  //     (e.g. from another session) while Bot switches account route to local-claude-code@work
+  //     keeping the SAME model 'claude-sonnet-4-6': Stream 2 must NOT kill live1 mid-turn;
+  //     Stream 1 finishes intact and Stream 2 recycles onto local-claude-code@work cleanly.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-same-model-xacct-busy-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const sessionsByRoute = new Map()
+    const primaryStarted = Promise.withResolvers()
+    const sid = 'same-model-xacct-busy-sess'
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      idleCloseMs: 60_000,
+      idleSessionCloseMs: 60_000,
+      profiles: () => [{ id: 'work', name: 'Work', baseRoute: 'local-claude-code' }],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/claude',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          sessionsByRoute.set(route, session)
+          if (route === 'local-claude-code') {
+            session.push({ type: 'text', text: 'primary-part1-' })
+            primaryStarted.resolve()
+            return
+          }
+          session.push({ type: 'text', text: `switched:${route}:${model}` })
+          session.push({ type: 'done' })
+        })
+        eng.canSteer = () => true
+        eng.steer = async () => {}
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-claude-code', 'local-claude-code@work'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: id => records.get(id),
+      saveRecord: (id, rec) => records.set(id, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const s1Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-sonnet-4-6',
+        messages: [{ id: 'x1', role: 'user', content: [{ type: 'text', text: 'turn 1 on primary' }] }],
+      }))
+      await primaryStarted.promise
+      const live1 = adapter.live.get(sid)
+      assert.equal(live1?.route, 'local-claude-code')
+      await waitUntil(() => live1.waiters.length === 1, 'Stream 1 draining primary')
+
+      // Mark primary cooling down (e.g. from another session) before Stream 2 switches to @work on SAME model.
+      pool.markExhausted('local-claude-code', { model: 'claude-sonnet-4-6', error: { message: 'Resets in 20m' } })
+
+      const s2Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code@work',
+        model: 'claude-sonnet-4-6',
+        messages: [
+          { id: 'x1', role: 'user', content: [{ type: 'text', text: 'turn 1 on primary' }] },
+          { id: 'x2', role: 'user', content: [{ type: 'text', text: 'turn 2 on work' }] },
+        ],
+      }))
+      await waitUntil(() => live1.queue.length === 1, 'Stream 2 queued on busy live1')
+      await sleep(20)
+      assert.equal(live1.dead, false, 'same-model cross-account switch must NOT kill running live1')
+      assert.equal(live1.state, 'running')
+
+      sessionsByRoute.get('local-claude-code').push({ type: 'text', text: 'primary-part2' })
+      sessionsByRoute.get('local-claude-code').push({ type: 'done' })
+
+      const [chunks1, chunks2] = await Promise.all([s1Promise, s2Promise])
+      assert.equal(chunks1.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'primary-part1-primary-part2')
+      assert.equal(chunks2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'switched:local-claude-code@work:claude-sonnet-4-6')
+      assert.equal(adapter.live.get(sid)?.route, 'local-claude-code@work')
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+
+  // (b) Healthy primary live1 closes right before Stream 2 enters liveFor() on a same-model
+  //     switch to @work: pinnedBusyLive recycle must prevent spawning a fresh CLI on old primary!
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-same-model-xacct-toctou-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const opens = []
+    let primarySession
+    const primaryStarted = Promise.withResolvers()
+    const stream2InBarrier = Promise.withResolvers()
+    const releaseStream2Barrier = Promise.withResolvers()
+    let secretPrepCalls = 0
+    const sid = 'same-model-xacct-toctou-sess'
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      idleCloseMs: 60_000,
+      idleSessionCloseMs: 60_000,
+      profiles: () => [{ id: 'work', name: 'Work', baseRoute: 'local-claude-code' }],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/claude',
+      prepareSecretEnvForSession: async () => {
+        secretPrepCalls += 1
+        if (secretPrepCalls === 2) {
+          stream2InBarrier.resolve()
+          await releaseStream2Barrier.promise
+        }
+      },
+      secretEnvForSession: () => ({}),
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          if (route === 'local-claude-code') {
+            primarySession = session
+            session.push({ type: 'text', text: 'primary-done' })
+            primaryStarted.resolve()
+            return
+          }
+          session.push({ type: 'text', text: `work-direct:${route}:${model}` })
+          session.push({ type: 'done' })
+        })
+        const origOpen = eng.open.bind(eng)
+        eng.open = async (sessionId, opts) => {
+          opens.push({ route, model: opts.model })
+          return origOpen(sessionId, opts)
+        }
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-claude-code', 'local-claude-code@work'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: id => records.get(id),
+      saveRecord: (id, rec) => records.set(id, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const s1Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-sonnet-4-6',
+        messages: [{ id: 'y1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] }],
+      }))
+      await primaryStarted.promise
+      const live1 = adapter.live.get(sid)
+      await waitUntil(() => live1.waiters.length === 1, 'Stream 1 draining')
+
+      // Stream 2 pins live1 (same model, different account @work) and pauses in liveFor().
+      const s2Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code@work',
+        model: 'claude-sonnet-4-6',
+        messages: [
+          { id: 'y1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] },
+          { id: 'y2', role: 'user', content: [{ type: 'text', text: 'turn 2 on work' }] },
+        ],
+      }))
+      await stream2InBarrier.promise
+
+      // Finish and close primary live1 while Stream 2 is suspended inside liveFor().
+      primarySession.push({ type: 'done' })
+      await s1Promise
+      await adapter.closeLive(live1, { idle: true })
+      const opensBeforeStream2Resume = opens.length
+
+      releaseStream2Barrier.resolve()
+      const chunks2 = await s2Promise
+      assert.equal(chunks2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'work-direct:local-claude-code@work:claude-sonnet-4-6')
+      assert.deepEqual(
+        opens.slice(opensBeforeStream2Resume),
+        [{ route: 'local-claude-code@work', model: 'claude-sonnet-4-6' }],
+        'Stream 2 must NOT open a stale CLI on old primary route after live1 closed',
+      )
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+})
+
+test('handoff wakeup waits for onQuotaHealthy and releaseClaim so shouldRecycleHandoffLive enforces live.activeStreams === 0', async () => {
+  // (a) Normal handoff on done: Stream 1 must run onQuotaHealthy and releaseClaim()
+  //     (bringing live1.activeStreams to 0) BEFORE Stream 2 wakes and calls closeLive(live1).
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-handoff-active-streams-order-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const timeline = []
+    let turn1Session
+    const turn1Started = Promise.withResolvers()
+    const sid = 'handoff-active-streams-order-sess'
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      idleCloseMs: 60_000,
+      idleSessionCloseMs: 60_000,
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          if (model === 'gemini-4-neon') {
+            turn1Session = session
+            session.push({ type: 'text', text: 't1-out' })
+            turn1Started.resolve()
+            return
+          }
+          session.push({ type: 'text', text: `t2-out-${model}` })
+          session.push({ type: 'done' })
+        })
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-antigravity'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => {
+        timeline.push({ event: 'onQuotaHealthy', route, model })
+        return pool.markHealthy(route, { model, generation })
+      },
+      onQuotaFailover: () => {},
+      record: id => records.get(id),
+      saveRecord: (id, rec) => records.set(id, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const s1Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [{ id: 'o1', role: 'user', content: [{ type: 'text', text: 't1' }] }],
+      }))
+      await turn1Started.promise
+      const live1 = adapter.live.get(sid)
+      await waitUntil(() => live1.waiters.length === 1, 'Stream 1 draining')
+
+      const origCloseLive = adapter.closeLive.bind(adapter)
+      adapter.closeLive = async (target, opts) => {
+        if (target === live1) {
+          timeline.push({ event: 'closeLive', activeStreams: target.activeStreams, state: target.state })
+        }
+        return origCloseLive(target, opts)
+      }
+
+      const s2Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [
+          { id: 'o1', role: 'user', content: [{ type: 'text', text: 't1' }] },
+          { id: 'o2', role: 'user', content: [{ type: 'text', text: 't2' }] },
+        ],
+      }))
+      await waitUntil(() => live1.queue.length === 1, 'Stream 2 queued')
+
+      turn1Session.push({ type: 'done' })
+      const [chunks1, chunks2] = await Promise.all([s1Promise, s2Promise])
+      assert.equal(chunks1.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 't1-out')
+      assert.equal(chunks2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 't2-out-claude-opus-4-6-thinking')
+
+      const healthyIdx = timeline.findIndex(e => e.event === 'onQuotaHealthy' && e.model === 'gemini-4-neon')
+      const closeIdx = timeline.findIndex(e => e.event === 'closeLive')
+      assert.ok(healthyIdx !== -1, 'Stream 1 must report onQuotaHealthy')
+      assert.ok(closeIdx !== -1, 'Stream 2 must recycle live1 via closeLive')
+      assert.ok(healthyIdx < closeIdx, `onQuotaHealthy (${healthyIdx}) must run BEFORE closeLive (${closeIdx})`)
+      assert.equal(timeline[closeIdx].activeStreams, 0, 'closeLive(live1) must observe live1.activeStreams === 0')
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+
+  // (b) If a sibling stream still holds live1.activeStreams > 0 when Stream 2 wakes from handoff,
+  //     shouldRecycleHandoffLive must NOT call closeLive(live1) while activeStreams > 0.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-handoff-active-streams-guard-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const closeObservations = []
+    let turn1Session
+    const turn1Started = Promise.withResolvers()
+    const sid = 'handoff-active-streams-guard-sess'
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      idleCloseMs: 60_000,
+      idleSessionCloseMs: 60_000,
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          if (model === 'gemini-4-neon') {
+            turn1Session = session
+            session.push({ type: 'text', text: 'guard-t1' })
+            turn1Started.resolve()
+            return
+          }
+          session.push({ type: 'text', text: `guard-t2-${model}` })
+          session.push({ type: 'done' })
+        })
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-antigravity'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: id => records.get(id),
+      saveRecord: (id, rec) => records.set(id, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const s1Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [{ id: 'g1', role: 'user', content: [{ type: 'text', text: 't1' }] }],
+      }))
+      await turn1Started.promise
+      const live1 = adapter.live.get(sid)
+      await waitUntil(() => live1.waiters.length === 1, 'Stream 1 draining')
+
+      const origCloseLive = adapter.closeLive.bind(adapter)
+      adapter.closeLive = async (target, opts) => {
+        if (target === live1) closeObservations.push(target.activeStreams)
+        return origCloseLive(target, opts)
+      }
+
+      const s2Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [
+          { id: 'g1', role: 'user', content: [{ type: 'text', text: 't1' }] },
+          { id: 'g2', role: 'user', content: [{ type: 'text', text: 't2' }] },
+        ],
+      }))
+      await waitUntil(() => live1.queue.length === 1, 'Stream 2 queued')
+
+      // Simulate an extra active stream claim still holding live1 when Stream 1 finishes;
+      // release that extra claim once Stream 2 re-enters liveFor() without tearing down live1 first.
+      live1.activeStreams += 1
+      let extraClaimReleased = false
+      const origLiveFor = adapter.liveFor.bind(adapter)
+      adapter.liveFor = async (opts, preset, extra) => {
+        if (!extraClaimReleased && opts.model === 'claude-opus-4-6-thinking' && live1.state === 'idle') {
+          extraClaimReleased = true
+          assert.equal(live1.dead, false, 'shouldRecycleHandoffLive must NOT close live1 while activeStreams > 0')
+          assert.deepEqual(closeObservations, [], 'closeLive(live1) must not have been called while activeStreams > 0')
+          live1.activeStreams -= 1
+        }
+        return origLiveFor(opts, preset, extra)
+      }
+
+      turn1Session.push({ type: 'done' })
+      const [chunks1, chunks2] = await Promise.all([s1Promise, s2Promise])
+      assert.equal(extraClaimReleased, true)
+      assert.equal(chunks1.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'guard-t1')
+      assert.equal(chunks2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'guard-t2-claude-opus-4-6-thinking')
+      assert.ok(closeObservations.every(count => count === 0), `every closeLive(live1) must happen with activeStreams === 0 (saw ${JSON.stringify(closeObservations)})`)
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+})
+
+test('needsRouteSwitch returns false when resolveQuotaRoute returns undefined or null', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-needs-route-switch-nullish-'))
+  const records = new Map()
+  let resolverResult = undefined
+  const opens = []
+
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {} },
+    profiles: () => [{ id: 'work', name: 'Work', baseRoute: 'local-claude-code' }],
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/claude',
+    spawnEngine: (_kind, route) => {
+      const eng = fakeEngine(route, async (session) => {
+        const model = eng.opens.at(-1)?.opts?.model
+        session.push({ type: 'text', text: `ok:${route}:${model}` })
+        session.push({ type: 'done' })
+      })
+      const origOpen = eng.open.bind(eng)
+      eng.open = async (sessionId, opts) => {
+        opens.push({ route, model: opts.model })
+        return origOpen(sessionId, opts)
+      }
+      return eng
+    },
+    resolveQuotaRoute: () => resolverResult,
+    record: id => records.get(id),
+    saveRecord: (id, rec) => records.set(id, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+
+  try {
+    const fakeLive = { sessionId: 'nrs-1', route: 'local-claude-code', model: 'claude-sonnet-4-6' }
+
+    resolverResult = undefined
+    assert.equal(adapter.needsRouteSwitch(fakeLive, 'claude-sonnet-4-6', 'local-claude-code@work'), false)
+
+    resolverResult = null
+    assert.equal(adapter.needsRouteSwitch(fakeLive, 'claude-sonnet-4-6', 'local-claude-code@work'), false)
+
+    resolverResult = { route: null, allExhausted: false }
+    assert.equal(adapter.needsRouteSwitch(fakeLive, 'claude-sonnet-4-6', 'local-claude-code@work'), false)
+
+    resolverResult = { route: 'local-claude-code', allExhausted: false }
+    assert.equal(adapter.needsRouteSwitch(fakeLive, 'claude-sonnet-4-6', 'local-claude-code@work'), false)
+
+    resolverResult = { route: 'local-claude-code@work', allExhausted: false }
+    assert.equal(adapter.needsRouteSwitch(fakeLive, 'claude-sonnet-4-6', 'local-claude-code@work'), true)
+
+    resolverResult = { route: null, allExhausted: true }
+    assert.equal(adapter.needsRouteSwitch(fakeLive, 'claude-sonnet-4-6', 'local-claude-code@work'), true)
+
+    // Model difference still returns true even when resolver returns undefined.
+    resolverResult = undefined
+    assert.equal(adapter.needsRouteSwitch(fakeLive, 'claude-opus-4-6', 'local-claude-code'), true)
+
+    // End-to-end check: a custom resolver returning undefined does not spin recycle hops.
+    resolverResult = undefined
+    const chunks = await collectStream(adapter.stream({
+      sessionId: 'nrs-e2e',
+      provider: 'local-claude-code',
+      model: 'claude-sonnet-4-6',
+      messages: [{ id: 'n1', role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+    }))
+    assert.equal(chunks.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'ok:local-claude-code:claude-sonnet-4-6')
+    assert.equal(opens.length, 1)
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
