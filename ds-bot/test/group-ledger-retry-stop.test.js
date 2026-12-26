@@ -164,6 +164,9 @@ async function createColdRoomHarness(t, { roomSessionEvents = [], emitAgentCreat
   return { rt, ctx, agents, warnings, recordDeliveredReceipt, getRoomSnapshotCalls: () => roomSnapshotCalls }
 }
 
+const ledgerRetryWarnings = lines => lines.filter(line =>
+  /room ledger (?:recovery|dispatch)|pending ledger dispatches|cold room turn reconstruction|cold reconstruction of orphaned native turn/.test(line))
+
 async function flushTimersAndMicrotasks(t, count, stepMs = 30_000) {
   for (let i = 0; i < count; i += 1) {
     t.mock.timers.tick(stepMs)
@@ -173,7 +176,7 @@ async function flushTimersAndMicrotasks(t, count, stepMs = 30_000) {
 }
 
 test('pending room ledger recovery hits a retry cap instead of looping forever when readSessionEvidence keeps aborting, and resets on explicit recovery (#3726)', async (t) => {
-  const { rt, agents, warnings } = await createColdRoomHarness(t)
+  const { rt, ctx, agents, warnings } = await createColdRoomHarness(t)
   const book = 'group-r1'
   rt.ledger.append(book, {
     seq: 1,
@@ -209,20 +212,18 @@ test('pending room ledger recovery hits a retry cap instead of looping forever w
   assert.ok(readsAfter30 <= 25, `expected bounded retries before circuit breaker trips, saw ${readsAfter30} reads`)
 
   const warningsAfter30 = warnings.length
-  // Ten more 30s intervals must trigger ZERO additional reads or warnings.
+  ctx.logger.warn('ds-bot: plugin slot browser fell back to builtin:readonly: No local Chromium-compatible browser was found')
+  // The browser probe can finish at any time. Only ledger retries matter here.
   await flushTimersAndMicrotasks(t, 10, 30_000)
   assert.equal(
     memberReads,
     readsAfter30,
     `retry loop must converge after hitting its cap instead of firing forever (grew from ${readsAfter30} to ${memberReads})`,
   )
-  assert.equal(
-    warnings.length,
-    warningsAfter30,
-    'circuit-broken room must not keep emitting retry warnings on later ticks',
-  )
+  assert.deepEqual(ledgerRetryWarnings(warnings.slice(warningsAfter30)), [],
+    'circuit-broken room must not keep emitting retry warnings on later ticks')
   assert.ok(
-    warnings.some(line => /pausing|stopping|exhausted|cap|max retries/i.test(line)),
+    warnings.some(line => line.includes('pausing pending room ledger recovery retries')),
     `expected a terminal retry-cap warning, saw: ${warnings.slice(-3).join(' | ')}`,
   )
 
@@ -238,7 +239,7 @@ test('pending room ledger recovery hits a retry cap instead of looping forever w
 })
 
 test('stopRoomWork cancels stale in-flight recoverPendingRoomLedgerDispatches so late-resolving readSessionEvidence error cannot re-arm retries (#3726)', async (t) => {
-  const { rt, warnings, getRoomSnapshotCalls } = await createColdRoomHarness(t)
+  const { rt, ctx, warnings, getRoomSnapshotCalls } = await createColdRoomHarness(t)
   const staleReadGate = Promise.withResolvers()
   let roomReads = 0
   let staleReadStarted = false
@@ -269,6 +270,7 @@ test('stopRoomWork cancels stale in-flight recoverPendingRoomLedgerDispatches so
   await inflightRecovery
   const snapshotsAfterResolve = getRoomSnapshotCalls()
   const warningsAfterResolve = warnings.length
+  ctx.logger.warn('ds-bot: plugin slot browser fell back to builtin:readonly: No local Chromium-compatible browser was found')
 
   // Stale recovery must NOT re-arm pendingColdRoomReconstructions or schedulePendingRoomLedgerRetry.
   await flushTimersAndMicrotasks(t, 5, 30_000)
@@ -282,11 +284,8 @@ test('stopRoomWork cancels stale in-flight recoverPendingRoomLedgerDispatches so
     snapshotsAfterResolve,
     `stale in-flight recovery must not re-arm retry timer loops after stopRoomWork (room snapshots grew from ${snapshotsAfterResolve} to ${getRoomSnapshotCalls()})`,
   )
-  assert.equal(
-    warnings.length,
-    warningsAfterResolve,
-    `stale in-flight recovery must not emit scheduled retry warnings after stopRoomWork (${warnings.slice(warningsAfterResolve).join(' | ')})`,
-  )
+  assert.deepEqual(ledgerRetryWarnings(warnings.slice(warningsAfterResolve)), [],
+    'stale in-flight recovery must not emit scheduled retry warnings after stopRoomWork')
 })
 
 test('stopRoomWork prevents stale in-flight recovery from appending new pending ledger dispatches (#3726)', async (t) => {
@@ -1284,3 +1283,107 @@ test('[R3-2] (#3726) klarkxy L1253: non-stopRoomWork roomStopGen bump during in-
   assert.equal(delivered.length, 1, 'pending room ledger work must still retry after non-stopRoomWork generation bump during in-flight timer')
   assert.ok(delivered[0].includes('non-stop-bump pending'))
 })
+
+test('[R4] (#3726) stopping during a cold reconstruction write retires the previous failed scan', async (t) => {
+  const { rt, getRoomSnapshotCalls } = await createColdRoomHarness(t)
+  const book = 'group-r1'
+  const event = {
+    seq: 1, type: 'user/message', time: 101,
+    data: { id: 'm-cold', content: [{ type: 'text', text: 'old turn' }], source: { kind: 'user', rpcId: 'rpc-cold' } },
+  }
+  let reads = 0
+  rt.readSessionEvidence = async () => {
+    if (++reads === 1) return { status: 'error', error: new Error('cold read failed') }
+    return { status: 'ok', events: [event], persisted: true }
+  }
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.after(() => t.mock.timers.reset())
+  await rt.recoverPendingRoomLedgerDispatches('r1')
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const written = rt.ledger.written.bind(rt.ledger)
+  rt.ledger.written = async (key, ...args) => {
+    await written(key, ...args)
+    if (key !== book) return
+    rt.ledger.written = written
+    entered.resolve()
+    await release.promise
+  }
+  t.after(() => release.resolve())
+  const recovery = rt.recoverPendingRoomLedgerDispatches('r1')
+  await entered.promise
+  await rt.stopRoomWork('r1')
+  release.resolve()
+  await recovery
+  const after = [reads, getRoomSnapshotCalls()]
+  await flushTimersAndMicrotasks(t, 3)
+  assert.deepEqual([reads, getRoomSnapshotCalls()], after, 'the old cold marker must not restart recovery')
+})
+
+test('[R4] (#3726) a completed cold stop retires old evidence before deferred recovery resumes', async (t) => {
+  const { rt, getRoomSnapshotCalls } = await createColdRoomHarness(t)
+  let reads = 0
+  const boundary = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  rt.readSessionEvidence = async () => {
+    if (++reads === 1) return { status: 'error', error: new Error('cold read failed') }
+    entered.resolve()
+    return boundary.promise
+  }
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.after(() => t.mock.timers.reset())
+  await rt.recoverPendingRoomLedgerDispatches('r1')
+  const stopping = rt.stopRoomWork('r1')
+  await entered.promise
+  await rt.recoverPendingRoomLedgerDispatches('r1')
+  boundary.resolve({ status: 'ok', events: [], persisted: true })
+  await stopping
+  const after = [reads, getRoomSnapshotCalls()]
+  await flushTimersAndMicrotasks(t, 3)
+  assert.deepEqual([reads, getRoomSnapshotCalls()], after, 'no work remains after a successful empty scan')
+})
+
+for (const method of ['hasBookAsync', 'openAsync']) {
+  test(`[R4] (#3726) stopping during post-prune ${method} prevents stale notices on new lines`, async (t) => {
+    const { rt } = await createColdRoomHarness(t)
+    const book = 'group-r1'
+    const append = async (seq) => {
+      rt.ledger.append(book, {
+        seq, who: 'User', text: 'reference', rpcId: 'ref-' + seq, messageId: 'msg-' + seq,
+        dispatch: 'pending', time: 100 * seq, eventSession: 'previous', hasReferences: true,
+      })
+      await rt.ledger.written(book)
+      rt.roomOf('r1').seq = seq
+    }
+    await append(1)
+    const entered = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    let checkedSource = false
+    rt.readSessionEvidence = async (sid) => {
+      if (sid === 'previous') checkedSource = true
+      return { status: 'ok', events: [], persisted: true }
+    }
+    const original = rt.ledger[method].bind(rt.ledger)
+    rt.ledger[method] = async (key, ...args) => {
+      const result = await original(key, ...args)
+      if (key === book && checkedSource) {
+        rt.ledger[method] = original
+        entered.resolve()
+        await release.promise
+      }
+      return result
+    }
+    t.after(() => release.resolve())
+    const recovery = rt.recoverPendingRoomLedgerDispatches('r1')
+    await entered.promise
+    await rt.stopRoomWork('r1')
+    // The stale reference scan predates this post. It cannot decide its references are lost.
+    await append(2)
+    const opens = t.mock.method(rt.ledger, 'openAsync')
+    release.resolve()
+    await recovery
+    assert.equal(rt.ledger.records(book).some(r => r.reason === 'unverifiable' && r.targetSeq === 2), false,
+      'the old scan must not mark the new line unverifiable')
+    assert.equal(opens.mock.callCount(), 0, 'stale recovery must not open the ledger again')
+  })
+}

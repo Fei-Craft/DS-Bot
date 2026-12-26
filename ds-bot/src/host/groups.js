@@ -12976,7 +12976,7 @@ export function install(rt) {
       return 0
     }
     const entryStopGen = Number.isInteger(stopGen) ? stopGen : (roomStopGen.get(room.id) ?? 0)
-    const roomGone = () => disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined
+    const roomGone = () => disposed || rt.ledger?.isDisposed?.() === true || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined
     const stopSuperseded = () => isStoppingRoom(room.id) || (roomStopGen.get(room.id) ?? 0) !== entryStopGen
     const recoveryStale = () => roomGone() || stopSuperseded()
     const abortStaleRecovery = () => {
@@ -13463,11 +13463,12 @@ export function install(rt) {
       }
       if (recoveryStale()) return abortStaleRecovery()
     }
+    // The reference scan above cannot classify rows added across a stop.
     const hasBookAfterPrune = await hasBookAsync(bookForInitial)
-    if (hasBookAfterPrune && typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(bookForInitial)
-    if (disposed || rt.ledger?.isDisposed?.() === true || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
-      clearPendingRoomLedgerRetry(room.id)
-      return 0
+    if (recoveryStale()) return abortStaleRecovery()
+    if (hasBookAfterPrune && typeof rt.ledger?.openAsync === 'function') {
+      await rt.ledger.openAsync(bookForInitial)
+      if (recoveryStale()) return abortStaleRecovery()
     }
     const bookRecordsAfterPrune = !hasBookAfterPrune
       ? []
