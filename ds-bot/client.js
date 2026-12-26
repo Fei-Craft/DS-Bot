@@ -42666,23 +42666,30 @@ function startComputerBridge({
   }
   if (typeof appComputer.idleSeconds === "function") {
     let idleTimer = 0;
-    const pushIdle = () => {
-      if (stopped) return;
+    let idleSeq = 0;
+    const shouldSampleIdle = () => {
+      if (stopped) return false;
       const current2 = roster.getSnapshot();
-      if (current2.computer?.enabled !== true) return;
-      if (!needsIdleSample(computer.getSnapshot(), current2.computer)) return;
+      return current2.computer?.enabled === true && needsIdleSample(computer.getSnapshot(), current2.computer);
+    };
+    const pushIdle = () => {
+      if (!shouldSampleIdle()) return;
+      const seq = ++idleSeq;
       void Promise.resolve(appComputer.idleSeconds()).then((idle) => {
-        if (!stopped && Number.isFinite(idle)) call2("computer-user-active", { idleSeconds: idle }).catch(() => {
+        if (seq !== idleSeq || !shouldSampleIdle() || !Number.isFinite(idle)) return;
+        call2("computer-user-active", { idleSeconds: idle }).catch(() => {
         });
       }).catch(() => {
       });
     };
     const syncIdle = () => {
       if (stopped) return;
-      const current2 = roster.getSnapshot();
-      const shouldSample = current2.computer?.enabled === true && needsIdleSample(computer.getSnapshot(), current2.computer);
-      if (shouldSample && !idleTimer) idleTimer = setInterval(pushIdle, 2e3);
-      else if (!shouldSample && idleTimer) {
+      const shouldSample = shouldSampleIdle();
+      if (shouldSample && !idleTimer) {
+        idleTimer = setInterval(pushIdle, 2e3);
+        pushIdle();
+      } else if (!shouldSample && idleTimer) {
+        idleSeq += 1;
         clearInterval(idleTimer);
         idleTimer = 0;
       }
@@ -42693,6 +42700,7 @@ function startComputerBridge({
     cleanups.push(() => {
       offIdleRoster();
       offIdleComputer();
+      idleSeq += 1;
       if (idleTimer) {
         clearInterval(idleTimer);
         idleTimer = 0;
