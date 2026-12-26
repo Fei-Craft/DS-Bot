@@ -18,7 +18,6 @@ const LOCAL_AGENT_HOST_ZH = DESKTOP_LOCAL_AGENT_HOST_ERRORS as unknown as readon
 // meaning wins for these.
 export const MOBILE_SENSE = new Set([
   'Active',
-  'Approval',
   'Back',
   'Blocked',
   'Everyone',
@@ -391,7 +390,6 @@ export const MOBILE_ZH: Record<string, string> = {
   'Team workspace': '团队工作区',
   'Status': '状态',
   'Month': '本月',
-  'Approval': '批准',
   'Question': '提问',
 }
 

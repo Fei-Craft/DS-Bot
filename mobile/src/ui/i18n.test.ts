@@ -32,9 +32,11 @@ test('mobile t() resolves desktop ZH keys, mobile-unique keys, and MOBILE_SENSE 
   const prev = 'system' as const
   setLang('zh')
   try {
-    // Desktop key inherited from ZH without duplication in MOBILE_ZH.
+    // Desktop keys inherited from ZH without duplication in MOBILE_ZH.
     assert.equal(Object.hasOwn(MOBILE_ZH, 'Settings'), false)
     assert.equal(t('Settings'), '设置')
+    assert.equal(Object.hasOwn(MOBILE_ZH, 'Approval'), false)
+    assert.equal(t('Approval'), '审批')
 
     // Mobile-unique key resolved from MOBILE_ZH.
     assert.equal(Object.hasOwn(DESKTOP_ZH, 'Allow a secret'), false)
@@ -59,7 +61,6 @@ test('mobile t() resolves desktop ZH keys, mobile-unique keys, and MOBILE_SENSE 
     assert.equal(t('Off'), '关闭')
     assert.equal(t('Everyone'), '全体轮流')
     assert.equal(t('Not installed'), '未安装分发器')
-    assert.equal(t('Approval'), '批准')
   } finally {
     setLang(prev)
   }
