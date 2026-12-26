@@ -417,6 +417,18 @@ for (const operation of ['close', 'stop']) {
   })
 }
 
+test('Codex MCP clean close retires only approvals and leaves ordinary tool callbacks alone', async t => {
+  const { adapter } = setup(t)
+  const engine = new CodexEngine('local-codex-cli', {})
+  const { live, call, response } = await pendingMcp(adapter, engine, 's')
+  const tool = { name: 'browser_task', resolve: () => assert.fail('ordinary tool answered as an approval') }
+  live.pending.set('browser-1', tool)
+  await adapter.closeLive(live)
+  assert.equal((await response).action, 'cancel')
+  assert.equal(live.pending.has(call.id), false)
+  assert.equal(live.pending.get('browser-1'), tool)
+})
+
 test('an aborted approve_agent_action cannot record a late allow under its root call', async t => {
   const { adapter, rt } = setup(t)
   const engine = new CodexEngine('local-codex-cli', {})

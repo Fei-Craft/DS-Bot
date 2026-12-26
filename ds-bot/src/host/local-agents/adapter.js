@@ -1723,8 +1723,11 @@ export class LocalAgentAdapter extends LlmAdapter {
           live.engine.cancel?.(live.engineSession)
         }
         this.clearCancelledEvents(live)
-        for (const pending of live.pending.values()) pending.resolve({ text: 'the session was closed', isError: true })
-        live.pending.clear()
+        for (const [id, pending] of live.pending) {
+          if (pending.name !== APPROVE_TOOL) continue
+          live.pending.delete(id)
+          pending.resolve({ text: 'the session was closed', isError: true })
+        }
       }
       if (this.live.get(String(live.sessionId)) === live) this.live.delete(String(live.sessionId))
       let engineSession = live.engineSession
