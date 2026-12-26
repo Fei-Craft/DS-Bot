@@ -1484,17 +1484,24 @@ test('PluginsPage isolates unrelated banners in only/detail views and offers one
   let onlyTree = onlyGeneral.draw()
   const onlyText = textOf(onlyTree)
   assert.match(onlyText, /DS Headbot/)
+  assert.match(onlyText, /Plugin/, 'only mode shows concise category hint matching IM rows')
+  assert.equal(findAll(onlyTree, n => n.type === 'div' && n.props?.className === 'bt-plg-grid').length, 1, 'only mode wraps tile in .bt-plg-grid so left/right rails align with sibling Settings Intent rows')
   assert.doesNotMatch(onlyText, /dsh-ego-browser/, 'unrelated browser slot error must not leak above DS Headbot in only mode')
   assert.doesNotMatch(onlyText, /HTTP 502/, 'catalog sync warning must not leak in only mode')
   assert.doesNotMatch(onlyText, /Restart DS Bot/, 'unrelated restart banner must not leak in only mode')
   assert.doesNotMatch(onlyText, /Open in another dsh window/, 'page-level readOnly banner must not repeat in only mode')
   assert.equal(findAll(onlyTree, n => n.type === 'div' && n.props?.className === 'bt-plg-banner').length, 0)
 
-  // Opening the non-browser plugin's detail view from `only` mode also keeps unrelated banners hidden.
+  // Opening the non-browser plugin's detail view from `only` mode keeps unrelated banners hidden
+  // and uses a compact Back button without repeating the plugin name in a duplicate heading above the hero.
   findAll(onlyTree, n => n.type === 'button' && n.props?.className === 'bt-plg-main')[0].props.onClick()
   onlyTree = onlyGeneral.draw()
   assert.doesNotMatch(textOf(onlyTree), /dsh-ego-browser/)
   assert.equal(findAll(onlyTree, n => n.type === 'div' && n.props?.className === 'bt-plg-banner').length, 0)
+  const subHead = findAll(onlyTree, n => n.type === 'div' && n.props?.className === 'bt-plg-sub-head')[0]
+  assert.ok(subHead)
+  assert.equal(findAll(subHead, n => n.type === 'button' && n.props?.className === 'bt-plg-back').length, 1)
+  assert.equal(findAll(subHead, n => n.type === 'h3').length, 0, 'detail subview must not duplicate the hero title in a separate heading')
 
   // Action errors triggered directly on the `only` plugin still render cleanly.
   const onlyFail = mountPluginsPage({
@@ -1547,4 +1554,45 @@ test('PluginsPage isolates unrelated banners in only/detail views and offers one
   findAll(fullTree, n => n.type === 'button' && textOf(n) === 'Custom')[0].props.onClick()
   fullTree = full.draw()
   assert.doesNotMatch(textOf(fullTree), /dsh-ego-browser/, 'Add custom subview must not show browser slot error')
+
+  // 4. Switching away from an orphaned browser plugin while its detail subview is open
+  // clears stale `subview` once that plugin leaves the list, so re-adding it never jumps back unexpectedly.
+  const ghostPlugin = {
+    id: 'dsh:acme-removed-browser', name: 'Acme Removed Browser', description: 'Removed browser plugin',
+    category: 'browser', slot: 'browser', kind: 'dsh', installed: false, enabled: false, active: false, desired: true,
+    status: 'unavailable', error: 'Plugin "acme-removed-browser" is not installed in this profile.', builtin: false,
+    packageName: 'acme-removed-browser', installSpec: 'acme-removed-browser', removable: true,
+  }
+  const withGhost = {
+    ...brokenBrowserView,
+    slots: { browser: { ...brokenBrowserView.slots.browser, desired: 'dsh:acme-removed-browser', error: ghostPlugin.error } },
+    plugins: [...brokenBrowserView.plugins, ghostPlugin],
+  }
+  const withoutGhost = {
+    ...brokenBrowserView,
+    slots: { browser: { active: 'builtin:bot-browser', desired: 'builtin:bot-browser', status: 'ready', error: null, restartReason: null } },
+    plugins: brokenBrowserView.plugins.map(p => (p.id === 'builtin:bot-browser' ? { ...p, active: true, enabled: true, desired: true, status: 'ready' } : p)),
+  }
+  let listView = withGhost
+  const recoverDetail = mountPluginsPage({
+    view: withGhost,
+    actions: {
+      pluginsList: () => Promise.resolve(listView),
+      pluginsSlotSet: () => { listView = withoutGhost; return Promise.resolve({ view: withoutGhost }) },
+    },
+  })
+  recoverDetail.draw()
+  await flush()
+  let dTree = recoverDetail.draw()
+  const ghostTile = findAll(dTree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile' && textOf(n).includes('Acme Removed Browser'))[0]
+  assert.ok(ghostTile)
+  findAll(ghostTile, n => n.type === 'button' && n.props?.className === 'bt-plg-main')[0].props.onClick()
+  dTree = recoverDetail.draw()
+  assert.ok(findAll(dTree, n => n.props?.className === 'bt-plg-subview').length === 1)
+  assert.equal(findAll(dTree, n => n.props?.className === 'bt-plg-detail-err').length, 0, 'slot-err banner replaces duplicate hero error in detail view')
+  findAll(dTree, n => n.type === 'button' && textOf(n) === 'Use Bot Browser')[0].props.onClick()
+  await flush()
+  await flush()
+  dTree = recoverDetail.draw()
+  assert.equal(findAll(dTree, n => n.props?.className === 'bt-plg-subview').length, 0, 'stale detail subview resets after plugin disappears')
 })

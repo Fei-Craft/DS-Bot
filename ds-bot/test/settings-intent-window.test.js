@@ -1383,6 +1383,14 @@ test('searching "fei" in Settings intent matches Theme, DS Headbot, and Feishu w
   const items = ui.text('.bt-intent-item').join('\n')
   assert.match(items, /DS Headbot/)
   assert.match(items, /Feishu|Lark/)
+  assert.ok(ui.$('.bt-live-page .bt-plg-grid > .bt-plg-tile'), 'Settings intent plugin row wraps tile in .bt-plg-grid for rail alignment')
   assert.doesNotMatch(items, /dsh-ego-browser/, 'browser slot error must never leak into unrelated Settings intent plugin rows')
   assert.doesNotMatch(items, /HTTP 502/, 'catalog sync warning must not leak into Settings intent plugin rows')
+
+  // Clicking the plugin tile opens its detail view in place with a single compact Back button.
+  await ui.click('.bt-plg-main')
+  assert.ok(ui.$('.bt-plg-subview .bt-plg-back'), 'plugin detail opens inline with compact Back button')
+  assert.equal(ui.$('.bt-plg-sub-head h3'), null, 'detail subview does not duplicate the plugin name above the hero')
+  await ui.click('.bt-plg-back')
+  assert.equal(ui.$('.bt-plg-subview'), null, 'Back returns to the single-plugin row')
 })

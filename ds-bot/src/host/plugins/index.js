@@ -692,6 +692,7 @@ export function install(rt) {
   const inactiveSlotWarned = new Set()
   /** @type {Map<string, any>} */
   let cachedBundles = new Map()
+  let bundlesListedOk = false
   let stopped = false
   let suspendingSlots = false
   const slotsSuspended = () => suspendingSlots || rt.hasLoaded?.() === false || pluginStore().slotsSuspended === true
@@ -1063,6 +1064,7 @@ export function install(rt) {
     const pm = pluginManager()
     if (!pm || typeof pm.listBundles !== 'function') {
       cachedBundles = new Map()
+      bundlesListedOk = false
       return cachedBundles
     }
     try {
@@ -1078,6 +1080,7 @@ export function install(rt) {
         }
       }
       cachedBundles = next
+      bundlesListedOk = Array.isArray(list)
       // Sync explicit DSH per-bundle tool ownership metadata into `bundleTools` for enabled
       // bundles so unprefixed plugins activated via restart-required gain per-Bot controls
       // and verified tool-surface masks without heuristic global diffs.
@@ -1189,6 +1192,7 @@ export function install(rt) {
         void rt.save().catch(() => {})
       }
     } catch (error) {
+      bundlesListedOk = false
       rt.warn?.('ds-bot: failed to list DSH bundles: %s', error?.message ?? error)
     }
     return cachedBundles
@@ -3218,11 +3222,11 @@ function oversizedConsentMessage(hashError) {
     if (targetId.startsWith('dsh:') || targetId.startsWith('dsh-pkg:') || entry?.kind === 'dsh') {
       const boundPkg = targetId.startsWith('dsh-pkg:') ? null : boundInstalledPackageOf(targetId, entry)
       const pkgName = boundPkg ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.replace(/^dsh(?:-pkg)?:/, '')
-      const bundle = boundPkg
+      let bundle = boundPkg
         ? (cachedBundles.get(boundPkg) ?? null)
         : (entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(pkgName))
-      const actualPkg = boundPkg ?? bundle?.name ?? pkgName
-      const pending = pendingRestartPackages.get(actualPkg) ?? pendingRestartPackages.get(pkgName)
+      let actualPkg = boundPkg ?? bundle?.name ?? pkgName
+      let pending = pendingRestartPackages.get(actualPkg) ?? pendingRestartPackages.get(pkgName)
       const nativeFromBundle = findNativeForPackage(actualPkg)
       if (nativeFromBundle) {
         const backing = nativeBackingBundleState(nativeFromBundle, actualPkg)
@@ -3320,7 +3324,58 @@ function oversizedConsentMessage(hashError) {
         reapplyPluginToolMasks()
         return
       }
+      if (!isBundleResolvable(bundle) && !pending && !bundlesListedOk && typeof pluginManager()?.listBundles === 'function') {
+        await refreshBundles()
+        if (await abortSlotIfStoppedOrReadOnly() || slotsSuspended()) return
+        bundle = boundPkg
+          ? (cachedBundles.get(boundPkg) ?? null)
+          : (entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(pkgName))
+        actualPkg = boundPkg ?? bundle?.name ?? pkgName
+        pending = pendingRestartPackages.get(actualPkg) ?? pendingRestartPackages.get(pkgName)
+      }
       if (!isBundleResolvable(bundle)) {
+        const retiredTarget = findRetiredSlotBundle(actualPkg)
+          ?? findRetiredSlotBundle(pkgName)
+          ?? RETIRED_CATALOG_SLOT_BUNDLES.find(e => e.id === targetId)
+          ?? null
+        const store = pluginStore()
+        if (
+          !pending
+          && retiredTarget
+          && retiredTarget.slot === slot
+          && bundlesListedOk
+          && !entry?.custom
+          && !own(store.custom, targetId)
+          && !nativeFromBundle
+          && fallbackId
+          && fallbackId !== targetId
+          && builtinPlugins.has(fallbackId)
+          && !isReadOnly()
+        ) {
+          store.slots[slot] = fallbackId
+          const savedSlotPkg = own(store.slotPackages, slot)
+          if (savedSlotPkg?.id === targetId || savedSlotPkg?.id === retiredTarget.id) {
+            delete store.slotPackages[slot]
+          }
+          delete store.snapshots[targetId]
+          delete store.snapshots[retiredTarget.id]
+          const retiredPkgs = new Set([actualPkg, pkgName, retiredTarget.install?.packageName, ...(retiredTarget.install?.aliases ?? [])].filter(Boolean))
+          for (const rp of retiredPkgs) {
+            delete store.managedBundles[rp]
+            delete store.trustedOfficialBundles[rp]
+          }
+          if (slot === 'browser' && rt.state?.browser && typeof rt.state.browser.active === 'string') {
+            const legacy = rt.state.browser.active.trim()
+            if (legacy === targetId || legacy === retiredTarget.id || retiredPkgs.has(legacy)) {
+              delete rt.state.browser.active
+            }
+          }
+          syncSignatureAfterStoreWrite(store)
+          await rt.save()
+          if (await abortSlotIfStoppedOrReadOnly() || slotsSuspended()) return
+          rt.warn?.('ds-bot: retired uninstalled plugin %s on slot %s; restored %s', targetId, slot, fallbackId)
+          return reconcileSlotInner(slot, { allowFallback })
+        }
         await activateFallback(pending
           ? {
               status: 'restart-required',
@@ -5707,6 +5762,13 @@ function oversizedConsentMessage(hashError) {
         : (installed && (bundle?.enabled || (nativeBacking && activeMounts.has(`plugin:${nativeStateKey(nativeBacking)}`)))))
       const desired = slot ? slotDesired(slot) === entry.id : Boolean(bundle?.enabled)
       const fromCatalog = catalogById.has(entry.id)
+      // Retired official/bundled catalog slot bundles (e.g. dsh-ego-browser) must never
+      // reappear in Discover from stale cached registries or old mirrors when uninstalled.
+      if (!entry.custom && !installed && !active && !desired && !pending
+        && findRetiredSlotBundle(pkgName)
+        && (entry.sourceId === 'official' || entry.sourceId === 'bundled' || !entry.sourceId)) {
+        continue
+      }
       // A retired/removed catalog snapshot whose DSH bundle is no longer installed, active,
       // desired, or pending restart must not linger in Discover as an unremovable ghost.
       if (!entry.custom && !fromCatalog && !installed && !active && !desired && !pending) continue

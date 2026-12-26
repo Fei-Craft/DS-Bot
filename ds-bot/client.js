@@ -46322,10 +46322,10 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-plg-grid>.bt-plg-tile{margin:0;padding:10px 12px;border:.5px solid var(--bt-glass-rim);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
 .bt-plg-grid>.bt-plg-tile:hover{border-color:var(--bt-line-2);background:color-mix(in srgb,var(--bt-hover) 40%,var(--bt-card))}
 @container (max-width:520px){.bt-plg-grid{grid-template-columns:minmax(0,1fr)}.bt-plg-stage-body{flex-wrap:wrap;gap:12px}.bt-plg-stage-main{flex:1 1 220px}.bt-plg-stage-end{margin-left:auto}.bt-plg-stage-alert{flex-wrap:wrap}.bt-plg-search{max-width:none}.bt-plg-sources{margin-left:0}}
-.bt-plg-tile{position:relative;overflow:hidden;box-sizing:border-box;display:flex;align-items:center;gap:10px;min-height:56px;padding:10px 12px;border-radius:12px;transition:background-color .12s ease,border-color .12s ease}
+.bt-plg-tile{position:relative;overflow:hidden;box-sizing:border-box;display:flex;align-items:center;gap:10px;min-height:60px;padding:10px 12px;border-radius:12px;transition:background-color .12s ease,border-color .12s ease}
 .bt-plg-tile:hover{background:color-mix(in srgb,var(--bt-hover) 55%,transparent)}
 .bt-plg-main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
-:is(.bt-plg-main,.bt-plg-cats button,.bt-plg-sources button,.bt-plg-search-clear,.bt-plg-summary,.bt-plg-btn,.bt-plg-engine-link,.bt-plg-all,.bt-plg-adv-toggle):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+:is(.bt-plg-main,.bt-plg-back,.bt-plg-cats button,.bt-plg-sources button,.bt-plg-search-clear,.bt-plg-summary,.bt-plg-btn,.bt-plg-engine-link,.bt-plg-all,.bt-plg-adv-toggle):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-plg-icon{--bt-mark-ink:var(--bt-ink);flex:none;width:36px;height:36px;display:inline-flex;align-items:center;justify-content:center;border-radius:10px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
 .bt-plg-icon svg{width:22px;height:22px;transition:filter .6s ease,opacity .6s ease}
 .bt-plg-mono{width:22px;height:22px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:12px;font-weight:600;line-height:1;filter:hue-rotate(calc(var(--bt-hue,0)*1deg));transition:filter .6s ease,opacity .6s ease}
@@ -46355,20 +46355,24 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-tag[data-tone=warn]{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
 .bt-plg-note{margin:4px 2px 0;font-size:12px;line-height:18px;color:var(--bt-ink-3)}
 .bt-plg-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
-.bt-plg-subview{display:flex;flex-direction:column;gap:14px}
-.bt-plg-sub-head{display:flex;align-items:center;gap:6px;margin-left:-6px}
+.bt-plg-subview{display:flex;flex-direction:column;gap:12px}
+.bt-plg-subview>.bt-set-section{margin-top:6px}
+.bt-plg-sub-head{display:flex;align-items:center;gap:4px;margin-left:-10px}
 .bt-plg-sub-head h3{margin:0;font-size:15px;line-height:20px;font-weight:600;color:var(--bt-ink)}
+.bt-plg-back{align-self:flex-start;display:inline-flex;align-items:center;gap:4px;margin:0;padding:4px 10px 4px 6px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-plg-back:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-plg-back>svg{width:14px;height:14px}
 .bt-plg-sub-end{margin-left:auto;display:flex;align-items:center;gap:8px}
 .bt-plg-detail-hero{padding:14px 16px;display:flex;flex-direction:column;gap:10px}
-.bt-plg-detail-top{display:flex;align-items:center;gap:12px}
+.bt-plg-detail-top{display:flex;align-items:center;gap:14px}
 .bt-plg-detail-top .bt-plg-icon svg{width:26px;height:26px}
 .bt-plg-detail-top .bt-plg-mono{width:26px;height:26px;font-size:14px}
 .bt-plg-detail-title{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
-.bt-plg-detail-name{font-size:15px;line-height:20px;font-weight:600;color:var(--bt-ink)}
+.bt-plg-detail-name{font-size:16px;line-height:22px;font-weight:600;color:var(--bt-ink)}
 .bt-plg-detail-meta{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-plg-detail-err{font-size:12px;line-height:16px;color:var(--bt-danger);overflow-wrap:anywhere}
 .bt-plg-about{margin:0;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
-.bt-plg-code{font-family:var(--bt-mono);font-size:12px;line-height:16px;padding:2px 6px;border-radius:6px;background:var(--bt-tag-bg);color:var(--bt-ink);max-width:360px;overflow-wrap:anywhere}
+.bt-plg-code{font-family:var(--bt-mono);font-size:12px;line-height:16px;padding:3px 8px;border-radius:6px;background:var(--bt-tag-bg);color:var(--bt-ink);max-width:360px;overflow-wrap:anywhere}
 .bt-plg-link{color:var(--bt-accent);text-decoration:none;font-size:13px;font-weight:500;max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-plg-link:hover{text-decoration:underline}
 .bt-plg-bot-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
@@ -94395,7 +94399,7 @@ var CONNECTORS_PAGE_CSS = `
 .bt-app[data-signing] .bt-connector-form-row>.bt-connector-wait{flex-basis:100%}
 .bt-app-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
 .bt-app-sub{display:flex;flex-direction:column;gap:16px;container-type:inline-size}
-.bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-6px}
+.bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-10px}
 .bt-app-sub-head h3{margin:0;font-size:14px;line-height:20px;font-weight:600}
 .bt-conn-detail{display:flex;flex-direction:column;gap:16px}
 .bt-conn-hero{display:flex;align-items:center;gap:14px;padding:4px 2px}
@@ -99818,15 +99822,15 @@ function RefreshGlyph({ spinning }) {
     (0, import_react99.createElement)("path", { d: "M16 3.5v4h-4" })
   );
 }
-function Subview3({ title, onBack, end = null, children }) {
+function Subview3({ title = null, backLabel = null, onBack, end = null, children }) {
   return (0, import_react99.createElement)(
     "div",
     { className: "bt-plg-subview" },
     (0, import_react99.createElement)(
       "div",
       { className: "bt-plg-sub-head" },
-      (0, import_react99.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), onClick: onBack }, (0, import_react99.createElement)(ChevronLeftIcon)),
-      (0, import_react99.createElement)("h3", null, title),
+      backLabel ? (0, import_react99.createElement)("button", { type: "button", className: "bt-plg-back", "aria-label": t("Back"), onClick: onBack }, (0, import_react99.createElement)(ChevronLeftIcon), backLabel) : (0, import_react99.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), onClick: onBack }, (0, import_react99.createElement)(ChevronLeftIcon)),
+      title ? (0, import_react99.createElement)("h3", null, title) : null,
       end ? (0, import_react99.createElement)("div", { className: "bt-plg-sub-end" }, end) : null
     ),
     children
@@ -99916,7 +99920,7 @@ function PluginAction({ plugin, singleBrowser = false, managerAvailable, busyId,
     onChange: (next) => onToggle(plugin.id, next)
   });
 }
-function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
+function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, hint = null, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
   const isActive = Boolean(plugin.slot ? plugin.active && plugin.desired !== false : plugin.installed && plugin.enabled);
@@ -99929,7 +99933,7 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, man
   const unsupportedSuppressesConsentError = unsupportedBlocked && plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable";
   const tileSourceKey = sourceKeyOf(plugin);
   const sourceBadge = showSourceMeta && !plugin.installed && !plugin.slot && tileSourceKey && tileSourceKey !== "official" && tileSourceKey !== "bundled-community" ? plugin.sourceName || plugin.sourceId : "";
-  const subtitle = unsupportedSuppressesConsentError ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : plugin.status === "restart-required" ? t("Restart required") : sourceBadge;
+  const subtitle = unsupportedSuppressesConsentError ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : plugin.status === "restart-required" ? t("Restart required") : sourceBadge || hint || "";
   const tone = plugin.status === "error" || plugin.status === "unavailable" && (plugin.installed || plugin.desired || plugin.error) || plugin.killed || plugin.status === "unverifiable" || unsupportedPlatform || plugin.error && !showConsentNeeded ? "error" : plugin.status === "restart-required" || showConsentNeeded ? "warn" : void 0;
   const blockedTag = plugin.killed || showConsentNeeded || plugin.status === "unverifiable" || unsupportedPlatform;
   return (0, import_react99.createElement)(
@@ -99970,7 +99974,7 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, man
     (0, import_react99.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
   );
 }
-function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4 }) {
+function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroError = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4 }) {
   const [confirmRemove, setConfirmRemove] = (0, import_react99.useState)(false);
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
@@ -99997,7 +100001,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
   const detailErrText = unsupportedBlocked && plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable" ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : "";
   return (0, import_react99.createElement)(
     Subview3,
-    { title: name, onBack },
+    { backLabel: t("Plugins"), onBack },
     (0, import_react99.createElement)(
       "div",
       { className: "bt-set-card bt-plg-detail-hero" },
@@ -100013,7 +100017,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
         ),
         showConsentBanner ? null : (0, import_react99.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
       ),
-      detailErrText && !showConsentBanner ? (0, import_react99.createElement)("div", { className: "bt-plg-detail-err", role: "alert" }, detailErrText) : null
+      detailErrText && !showConsentBanner && !suppressHeroError ? (0, import_react99.createElement)("div", { className: "bt-plg-detail-err", role: "alert" }, detailErrText) : null
     ),
     showConsentBanner ? (0, import_react99.createElement)(
       "div",
@@ -100643,6 +100647,10 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     () => generalDiscover.filter((p) => !isRecommendedPlugin(p)),
     [generalDiscover]
   );
+  (0, import_react99.useEffect)(() => {
+    if (!view || loading || !subview?.plugin) return;
+    if (!plugins.some((p) => p.id === subview.plugin)) setSubview(null);
+  }, [view, loading, subview, plugins]);
   const onlyPlugin = only !== null ? plugins.find((entry) => entry.id === only) ?? null : null;
   const detailPlugin = subview?.plugin ? plugins.find((p) => p.id === subview.plugin) : null;
   const focusedPlugin = detailPlugin ?? onlyPlugin;
@@ -100720,6 +100728,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         plugin: detailPlugin,
         bots,
         singleBrowser: singleBrowserMode,
+        suppressHeroError: showSlotErrorBanner && focusedMatchesBrowserSlot,
         managerAvailable: view?.managerAvailable === true,
         busyId,
         readOnly,
@@ -100823,19 +100832,25 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   }
   if (only !== null) {
     const plugin = plugins.find((entry) => entry.id === only);
-    return (0, import_react99.createElement)("div", { className: "bt-plugins-page" }, banners, plugin ? (0, import_react99.createElement)(PluginTile, {
-      plugin,
-      singleBrowser: singleBrowserMode,
-      managerAvailable: view?.managerAvailable === true,
-      busyId,
-      readOnly,
-      onOpen: (id) => setSubview({ plugin: id }),
-      onActivateSlot: handleActivateSlot,
-      onInstall: handleInstall,
-      onToggle: handleToggle,
-      onCopy: handleCopy,
-      onConsent: handleConsent
-    }) : null);
+    return (0, import_react99.createElement)(
+      "div",
+      { className: "bt-plugins-page" },
+      banners,
+      plugin ? (0, import_react99.createElement)("div", { className: "bt-plg-grid" }, (0, import_react99.createElement)(PluginTile, {
+        plugin,
+        singleBrowser: singleBrowserMode,
+        hint: plugin.slot === "browser" ? t("Browser plugin") : t("Plugin"),
+        managerAvailable: view?.managerAvailable === true,
+        busyId,
+        readOnly,
+        onOpen: (id) => setSubview({ plugin: id }),
+        onActivateSlot: handleActivateSlot,
+        onInstall: handleInstall,
+        onToggle: handleToggle,
+        onCopy: handleCopy,
+        onConsent: handleConsent
+      })) : null
+    );
   }
   const showCategories = availableCategories.length > 2 || category !== "all";
   const visibleCatalogCount = plugins.filter((p) => p.id !== "builtin:readonly").length;
@@ -110829,7 +110844,7 @@ function LiveSettings({ hits, env }) {
   const alone = !live2.moved && found !== "";
   return (0, import_react113.createElement)(
     "div",
-    { className: "bt-live", "data-live": scope, "data-wait": !live2.moved && found === "" && !late ? "" : void 0, "aria-busy": found === "" && !late ? true : void 0 },
+    { className: "bt-live", "data-live": scope, "data-moved": live2.moved ? "" : void 0, "data-wait": !live2.moved && found === "" && !late ? "" : void 0, "aria-busy": found === "" && !late ? true : void 0 },
     alone ? (0, import_react113.createElement)("style", null, aloneStyle(scope, found)) : null,
     (0, import_react113.createElement)(Trail, { live: live2, title: first.title }),
     live2.error,
@@ -110842,7 +110857,7 @@ function LiveThing({ hit, env }) {
   const live2 = useLive2({ env, start });
   return (0, import_react113.createElement)(
     "div",
-    { className: "bt-live" },
+    { className: "bt-live", "data-moved": live2.moved ? "" : void 0 },
     (0, import_react113.createElement)(Trail, { live: live2, title: hit.title }),
     live2.error,
     (0, import_react113.createElement)("div", { className: "bt-live-page" }, (0, import_react113.createElement)(PageBoundary, null, (0, import_react113.createElement)(LivePage, { live: live2, only: hit.only })))
@@ -110886,15 +110901,21 @@ var SETTINGS_LIVE_CSS = `
 .bt-live-page{display:flex;flex-direction:column;gap:24px;min-width:0;container-type:inline-size}
 .bt-live>.bt-live-page{padding:4px 16px}
 .bt-live>.bt-live-page:has(h3){padding-block:12px 4px}
+.bt-live[data-moved]>.bt-live-page{padding:6px 16px 14px}
+.bt-live:has(>.bt-live-page :is(.bt-plg-subview,.bt-app-sub))>.bt-live-page{padding:10px 16px 14px}
+.bt-live:has(>.bt-live-page :is(.bt-plg-sub-head,.bt-app-sub-head))>.bt-live-back,.bt-live-body:has(>.bt-live-page :is(.bt-plg-sub-head,.bt-app-sub-head))>.bt-live-back{display:none}
 .bt-live-page :is(.bt-app-grid,.bt-plg-grid):has(>:only-child){grid-template-columns:minmax(0,1fr)}
 .bt-live[data-wait]>.bt-live-page{position:absolute;visibility:hidden;pointer-events:none}
 .bt-live-wait{padding:14px 16px;font-size:13px;line-height:18px}
-.bt-live-back{align-self:flex-start;display:inline-flex;align-items:center;gap:4px;margin:6px 0 6px 8px;padding:4px 10px 4px 6px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer}
+.bt-live-back{align-self:flex-start;display:inline-flex;align-items:center;gap:4px;margin:10px 0 2px 6px;padding:4px 10px 4px 6px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-live-body>.bt-live-back{margin:0 0 8px -10px}
 .bt-live-back:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-live-back>svg{width:14px;height:14px}
 .bt-live-body{padding:8px 16px 20px;animation:bt-veil-in .2s ease-out}
 .bt-live .bt-error{margin:8px 16px}
 .bt-live-body .bt-error{margin:0 0 12px}
+.bt-intent-item:not(:only-child):has(>.bt-live:is([data-moved],[data-open]),>.bt-live>.bt-live-page :is(.bt-plg-subview,.bt-app-sub)){margin-block:6px 10px;border-radius:12px;border-top:0;background:color-mix(in srgb,var(--bt-card) 72%,var(--bt-main));box-shadow:inset 0 0 0 .5px var(--bt-line)}
+.bt-intent-item:not(:only-child):has(>.bt-live:is([data-moved],[data-open]),>.bt-live>.bt-live-page :is(.bt-plg-subview,.bt-app-sub))+.bt-intent-item{border-top:0}
 `;
 
 // src/client/settings.js
@@ -112452,7 +112473,7 @@ var SETTINGS_LOOK_CSS = `
 .bt-intent .bt-set-row,.bt-intent ${CARD}>.bt-set-row:is(:first-child,:last-child),.bt-intent ${CARD}>:is(:first-child,:last-child)>.bt-set-row{border-radius:10px}
 /* Three sizes of heading and no more: the page, a part of it, a group of rows. */
 .bt-intent ${GROUP}{margin:0;padding:0;font-size:12.5px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2)}
-.bt-intent :is(.bt-part-head,.bt-ov-head,.bt-about-ask){margin:0;padding-inline:0}
+.bt-intent :is(.bt-part-head,.bt-ov-head,.bt-about-ask,.bt-plg-sec-head){margin:0;padding-inline:0}
 .bt-intent :is(.bt-set-section,.bt-app-section,.bt-plg-section){gap:4px;margin-top:0}
 .bt-intent .bt-settings-scroll{gap:28px}
 .bt-intent .bt-set-part{gap:24px}
@@ -112470,12 +112491,16 @@ var SETTINGS_LOOK_CSS = `
 .bt-intent .bt-create-looks .bt-colors{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}
 .bt-intent .bt-pv-row-name{font-size:13px;line-height:18px}
 /* Apps and plugins: a list in two columns, each a name and what can be done with it. */
-.bt-intent :is(.bt-app,.bt-plg-tile){border-color:transparent;background:none;box-shadow:none}
+.bt-intent :is(.bt-app,.bt-plg-tile){border:0;background:none;box-shadow:none}
 .bt-intent :is(.bt-app,.bt-plg-tile):hover{background:var(--bt-hover)}
 .bt-intent :is(.bt-app-grid,.bt-plg-grid){gap:2px 20px;margin-inline:-12px}
 .bt-intent .bt-plg-stage{margin-inline:-12px;border:0;background:none;box-shadow:none;overflow:visible}
 .bt-intent .bt-plg-stage-body{padding:10px 12px;border-radius:12px;transition:background-color .12s ease}
 .bt-intent .bt-plg-stage-body:hover{background:var(--bt-hover)}
+.bt-intent .bt-plg-stage-alert{margin-inline:12px}
+.bt-intent .bt-plg-detail-hero{margin-inline:0;padding:2px 0}
+.bt-intent .bt-plg-detail-hero>*+*{border-top:0}
+.bt-intent .bt-app-only .bt-connector-actions>.bt-soft-sm{min-width:72px;height:28px;padding:0 14px;font-size:13px}
 .bt-intent .bt-plg-list{margin-inline:-12px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
 .bt-intent .bt-plg-list>.bt-plg-tile{padding:10px 12px;border-radius:12px}
 .bt-intent .bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:0}

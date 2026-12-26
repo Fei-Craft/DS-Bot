@@ -5343,7 +5343,7 @@ test('onPluginsStoreSync handles in-flight A->B->A reverts, mid-pass B->C edits,
   assert.ok(host2.rt.plugins.getActiveMount('plugin:mcp:startup-general-guard'), 'general plugin remounts after write access returns')
 })
 
-test('uninstalled retired dsh:dsh-ego-browser snapshot is removable while desired and disappears after switching to Bot Browser', async (t) => {
+test('uninstalled retired dsh:dsh-ego-browser auto-heals back to Bot Browser and stays hidden even when a stale official registry lists it', async (t) => {
   const legacySnapshot = {
     id: 'dsh:dsh-ego-browser',
     name: 'Ego Lite Browser',
@@ -5354,24 +5354,125 @@ test('uninstalled retired dsh:dsh-ego-browser snapshot is removable while desire
     toolPrefixes: ['ego_'],
     install: { packageName: 'dsh-ego-browser', spec: 'dsh-ego-browser' },
   }
+  const staleOfficialFetch = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => 'application/json' },
+    async text() {
+      return JSON.stringify({
+        schemaVersion: 1,
+        plugins: [legacySnapshot],
+      })
+    },
+  })
+
+  // Case 1: Non-custom uninstalled retired Ego Lite auto-heals to built-in Bot Browser on reconcile,
+  // prunes its dead snapshot/slotPackage/legacy browser.active, and stays hidden against a stale official catalog.
+  const s1 = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      browser: { active: 'dsh:dsh-ego-browser' },
+      plugins: {
+        slots: { browser: 'dsh:dsh-ego-browser' },
+        slotPackages: { browser: { id: 'dsh:dsh-ego-browser', packageName: 'dsh-ego-browser' } },
+        enabled: {},
+        offFor: {},
+        custom: {},
+        snapshots: { 'dsh:dsh-ego-browser': { ...legacySnapshot } },
+        sources: [],
+        knownPrefixes: {},
+        consent: {},
+      },
+    },
+    config: {
+      browserPaneEnv: { DS_BOT_APP: '1' },
+      browserPaneIpc: { send() {} },
+      pluginCatalogFetch: staleOfficialFetch,
+      pluginCatalogDnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+    },
+    services: { pluginManager: { async listBundles() { return [] } } },
+  })
+  t.after(s1.stop)
+  await s1.rt.load()
+  await s1.rt.reconcilePlugins()
+  const healed = await s1.call('plugins-list', { refresh: true })
+  assert.equal(healed.ok, true)
+  assert.equal(healed.value.slots.browser.active, 'builtin:bot-browser')
+  assert.equal(healed.value.slots.browser.status, 'ready')
+  assert.equal(healed.value.slots.browser.error, null)
+  assert.equal(s1.rt.state.plugins.slots.browser, 'builtin:bot-browser')
+  assert.equal(s1.rt.state.plugins.slotPackages?.browser, undefined)
+  assert.equal(s1.rt.state.plugins.snapshots['dsh:dsh-ego-browser'], undefined)
+  assert.equal(s1.rt.state.browser?.active, undefined)
+  assert.equal(
+    healed.value.plugins.some(p => p.id === 'dsh:dsh-ego-browser'),
+    false,
+    'retired uninstalled dsh-ego-browser must not appear even if a stale official catalog still lists it',
+  )
+
+  // Case 2: Explicitly user-added custom dsh-ego-browser is NOT silently discarded when missing.
+  const sCustom = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: {
+        slots: { browser: 'dsh:dsh-ego-browser' },
+        enabled: {},
+        offFor: {},
+        custom: { 'dsh:dsh-ego-browser': { ...legacySnapshot, name: 'My Custom Ego' } },
+        snapshots: {},
+        sources: [],
+        knownPrefixes: {},
+        consent: {},
+      },
+    },
+    config: { browserPaneEnv: { DS_BOT_APP: '1' }, browserPaneIpc: { send() {} } },
+    services: { pluginManager: { async listBundles() { return [] } } },
+  })
+  t.after(sCustom.stop)
+  await sCustom.rt.load()
+  await sCustom.rt.reconcilePlugins()
+  const customView = await sCustom.call('plugins-list', {})
+  assert.equal(customView.ok, true)
+  assert.equal(customView.value.slots.browser.status, 'unavailable')
+  assert.match(customView.value.slots.browser.error, /Plugin "dsh-ego-browser" is not installed in this profile\./)
+  assert.ok(customView.value.plugins.some(p => p.id === 'dsh:dsh-ego-browser' && p.custom === true))
+})
+
+test('uninstalled non-retired orphaned catalog snapshot is removable while desired and disappears after switching to Bot Browser', async (t) => {
+  const orphanSnapshot = {
+    id: 'dsh:acme-removed-browser',
+    name: 'Acme Removed Browser',
+    description: 'Orphaned browser snapshot no longer in catalog',
+    category: 'browser',
+    slot: 'browser',
+    kind: 'dsh',
+    toolPrefixes: ['acme_'],
+    install: { packageName: 'acme-removed-browser', spec: 'acme-removed-browser' },
+  }
   const makeState = () => ({
     version: 1,
     mainBotIds: ['bot-1'],
     bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
     rooms: {},
     plugins: {
-      slots: { browser: 'dsh:dsh-ego-browser' },
+      slots: { browser: 'dsh:acme-removed-browser' },
       enabled: {},
       offFor: {},
       custom: {},
-      snapshots: { 'dsh:dsh-ego-browser': { ...legacySnapshot } },
+      snapshots: { 'dsh:acme-removed-browser': { ...orphanSnapshot } },
       sources: [],
       knownPrefixes: {},
       consent: {},
     },
   })
 
-  // Case 1: Switching away to Bot Browser clears the unavailable error and hides the retired ghost snapshot.
+  // Case 1: Switching away to Bot Browser clears the unavailable error and hides the orphaned ghost snapshot.
   const s1 = startRuntime({
     state: makeState(),
     config: { browserPaneEnv: { DS_BOT_APP: '1' }, browserPaneIpc: { send() {} } },
@@ -5383,8 +5484,8 @@ test('uninstalled retired dsh:dsh-ego-browser snapshot is removable while desire
   const before = await s1.call('plugins-list', {})
   assert.equal(before.ok, true)
   assert.equal(before.value.slots.browser.status, 'unavailable')
-  assert.match(before.value.slots.browser.error, /Plugin "dsh-ego-browser" is not installed in this profile\./)
-  const ghostBefore = before.value.plugins.find(p => p.id === 'dsh:dsh-ego-browser')
+  assert.match(before.value.slots.browser.error, /Plugin "acme-removed-browser" is not installed in this profile\./)
+  const ghostBefore = before.value.plugins.find(p => p.id === 'dsh:acme-removed-browser')
   assert.ok(ghostBefore, 'still visible while selected as desired slot so the user can inspect or remove it')
   assert.equal(ghostBefore.installed, false)
   assert.equal(ghostBefore.removable, true, 'orphaned non-catalog snapshot must be removable when uninstalled')
@@ -5394,9 +5495,9 @@ test('uninstalled retired dsh:dsh-ego-browser snapshot is removable while desire
   assert.equal(switched.value.slots.browser.active, 'builtin:bot-browser')
   assert.equal(switched.value.slots.browser.status, 'ready')
   assert.equal(
-    switched.value.plugins.some(p => p.id === 'dsh:dsh-ego-browser'),
+    switched.value.plugins.some(p => p.id === 'dsh:acme-removed-browser'),
     false,
-    'uninstalled retired snapshot must not linger as an unremovable ghost after switching away',
+    'uninstalled orphaned snapshot must not linger as an unremovable ghost after switching away',
   )
 
   // Case 2: Removing the orphaned snapshot directly resets browser slot to built-in Bot Browser and deletes snapshot.
@@ -5408,10 +5509,10 @@ test('uninstalled retired dsh:dsh-ego-browser snapshot is removable while desire
   t.after(s2.stop)
   await s2.rt.load()
   await s2.rt.reconcilePlugins()
-  const removed = await s2.call('plugins-remove', { id: 'dsh:dsh-ego-browser' })
+  const removed = await s2.call('plugins-remove', { id: 'dsh:acme-removed-browser' })
   assert.equal(removed.ok, true)
   assert.equal(removed.value.slots.browser.active, 'builtin:bot-browser')
   assert.equal(removed.value.slots.browser.status, 'ready')
-  assert.equal(s2.rt.state.plugins.snapshots['dsh:dsh-ego-browser'], undefined)
-  assert.equal(removed.value.plugins.some(p => p.id === 'dsh:dsh-ego-browser'), false)
+  assert.equal(s2.rt.state.plugins.snapshots['dsh:acme-removed-browser'], undefined)
+  assert.equal(removed.value.plugins.some(p => p.id === 'dsh:acme-removed-browser'), false)
 })
