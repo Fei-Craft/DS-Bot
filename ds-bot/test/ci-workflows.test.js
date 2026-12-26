@@ -2075,3 +2075,510 @@ describe('draft pull request light mode and manual draft full runs', () => {
     assert.match(missing.text, /unexpected requirement flag ''/)
   })
 })
+
+function evalGithubExpression(rawExpr, ctx) {
+  const trimmed = String(rawExpr || '').trim()
+  const unwrapped = trimmed.startsWith('${{') && trimmed.endsWith('}}')
+    ? trimmed.slice(3, -2).trim()
+    : trimmed
+
+  const tokens = []
+  let i = 0
+  while (i < unwrapped.length) {
+    const ch = unwrapped[i]
+    if (/\s/u.test(ch)) {
+      i += 1
+      continue
+    }
+    const two = unwrapped.slice(i, i + 2)
+    if (two === '&&' || two === '||' || two === '==' || two === '!=') {
+      tokens.push({ type: 'op', value: two })
+      i += 2
+      continue
+    }
+    if (ch === '(' || ch === ')' || ch === ',' || ch === '!') {
+      tokens.push({ type: ch, value: ch })
+      i += 1
+      continue
+    }
+    if (ch === "'") {
+      let str = ''
+      i += 1
+      while (i < unwrapped.length) {
+        if (unwrapped[i] === "'" && unwrapped[i + 1] === "'") {
+          str += "'"
+          i += 2
+        } else if (unwrapped[i] === "'") {
+          i += 1
+          break
+        } else {
+          str += unwrapped[i]
+          i += 1
+        }
+      }
+      tokens.push({ type: 'string', value: str })
+      continue
+    }
+    const idMatch = /^[A-Za-z0-9_.*-]+/u.exec(unwrapped.slice(i))
+    if (idMatch) {
+      tokens.push({ type: 'ident', value: idMatch[0] })
+      i += idMatch[0].length
+      continue
+    }
+    throw new Error(`Unexpected character in GitHub expression at ${i}: ${unwrapped.slice(i, i + 20)}`)
+  }
+
+  let pos = 0
+  const peek = () => tokens[pos]
+  const consume = (expectedType) => {
+    const tok = tokens[pos]
+    if (!tok || (expectedType && tok.type !== expectedType)) {
+      throw new Error(`Expected ${expectedType} at token ${pos}, got ${tok ? `${tok.type}:${tok.value}` : 'EOF'}`)
+    }
+    pos += 1
+    return tok
+  }
+
+  const isTruthy = (v) => !(v === false || v === 0 || Number.isNaN(v) || v === '' || v === null || v === undefined)
+  const toNum = (v) => {
+    if (v === null || v === undefined) return 0
+    if (typeof v === 'boolean') return v ? 1 : 0
+    if (typeof v === 'number') return v
+    if (typeof v === 'string') return v.trim() === '' ? 0 : Number(v)
+    return Number.NaN
+  }
+  const ghaEq = (rawA, rawB) => {
+    const a = rawA === undefined ? null : rawA
+    const b = rawB === undefined ? null : rawB
+    if (typeof a === typeof b) {
+      if (typeof a === 'string') return a.toLowerCase() === b.toLowerCase()
+      return a === b
+    }
+    return toNum(a) === toNum(b)
+  }
+  const resolvePath = (path) => {
+    let cur = ctx
+    for (const seg of path.split('.')) {
+      if (cur === null || cur === undefined || typeof cur !== 'object') return null
+      cur = cur[seg]
+    }
+    return cur === undefined ? null : cur
+  }
+
+  const parseOr = () => {
+    let left = parseAnd()
+    while (peek()?.type === 'op' && peek().value === '||') {
+      consume('op')
+      const right = parseAnd()
+      left = isTruthy(left) ? left : right
+    }
+    return left
+  }
+
+  const parseAnd = () => {
+    let left = parseEq()
+    while (peek()?.type === 'op' && peek().value === '&&') {
+      consume('op')
+      const right = parseEq()
+      left = isTruthy(left) ? right : left
+    }
+    return left
+  }
+
+  const parseEq = () => {
+    let left = parseUnary()
+    while (peek()?.type === 'op' && (peek().value === '==' || peek().value === '!=')) {
+      const op = consume('op').value
+      const right = parseUnary()
+      left = op === '==' ? ghaEq(left, right) : !ghaEq(left, right)
+    }
+    return left
+  }
+
+  const parseUnary = () => {
+    if (peek()?.type === '!') {
+      consume('!')
+      return !isTruthy(parseUnary())
+    }
+    return parsePrimary()
+  }
+
+  const parsePrimary = () => {
+    const tok = peek()
+    if (!tok) throw new Error('Unexpected end of GitHub expression')
+    if (tok.type === '(') {
+      consume('(')
+      const val = parseOr()
+      consume(')')
+      return val
+    }
+    if (tok.type === 'string') {
+      consume('string')
+      return tok.value
+    }
+    if (tok.type === 'ident') {
+      consume('ident')
+      if (peek()?.type === '(') {
+        consume('(')
+        const args = []
+        if (peek()?.type !== ')') {
+          args.push(parseOr())
+          while (peek()?.type === ',') {
+            consume(',')
+            args.push(parseOr())
+          }
+        }
+        consume(')')
+        const fn = tok.value.toLowerCase()
+        if (fn === 'contains') {
+          const [search, item] = args
+          if (Array.isArray(search)) return search.some((el) => ghaEq(el, item))
+          return String(search ?? '').toLowerCase().includes(String(item ?? '').toLowerCase())
+        }
+        if (fn === 'format') {
+          const [fmt, ...rest] = args
+          return String(fmt ?? '').replace(/\{(\d+)\}/gu, (_, idx) => String(rest[Number(idx)] ?? ''))
+        }
+        throw new Error(`Unsupported GitHub expression function: ${tok.value}`)
+      }
+      if (tok.value === 'null') return null
+      if (tok.value === 'true') return true
+      if (tok.value === 'false') return false
+      if (/^-?\d+(?:\.\d+)?$/u.test(tok.value)) return Number(tok.value)
+      return resolvePath(tok.value)
+    }
+    throw new Error(`Unexpected token in GitHub expression: ${tok.type}:${tok.value}`)
+  }
+
+  const result = parseOr()
+  assert.equal(pos, tokens.length, `trailing unparsed tokens in GitHub expression: ${unwrapped}`)
+  return result
+}
+
+function normalizeGithubExpr(rawExpr) {
+  return String(rawExpr || '')
+    .trim()
+    .replace(/^\$\{\{\s*/u, '')
+    .replace(/\s*\}\}$/u, '')
+    .replace(/\s+/gu, ' ')
+    .replace(/\(\s+/gu, '(')
+    .replace(/\s+\)/gu, ')')
+    .trim()
+}
+
+describe('PR triage labels and PR merge guard event-storm filtering', () => {
+  it('filters pr-triage-labels.yml empty inline reviews, bot/untrusted comments, and non-verdict prose while preserving every valid verdict and lifecycle event', () => {
+    const wf = loadWorkflow('pr-triage-labels.yml')
+    const jobIf = wf.jobs['sync-labels'].if
+    const groupExpr = wf.concurrency.group
+    assert.ok(jobIf, 'pr-triage-labels.yml must define sync-labels.if')
+    assert.ok(groupExpr, 'pr-triage-labels.yml must define concurrency.group')
+
+    // Structural consistency: concurrency.group's active condition clause must stay identical to
+    // jobs.sync-labels.if after whitespace normalization so the two expressions never silently drift.
+    const normalizedTriageGroup = normalizeGithubExpr(groupExpr)
+    const triageGroupMatch = /^(.+?) && format\('pr-triage-retarget-\{0\}', github\.event\.pull_request\.number\) \|\| \((.+)\) && format\('pr-triage-labels-\{0\}', github\.event\.pull_request\.number \|\| github\.event\.issue\.number\) \|\| format\('pr-triage-noop-\{0\}', github\.run_id\)$/u.exec(normalizedTriageGroup)
+    assert.ok(triageGroupMatch, `pr-triage-labels.yml concurrency.group structure changed unexpectedly: ${normalizedTriageGroup}`)
+    assert.equal(
+      triageGroupMatch[1],
+      "(github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && github.event.action == 'edited' && github.event.changes.base != null)",
+      'pr-triage-labels.yml concurrency.group retarget clause must stay a strict subset of jobs.sync-labels.if',
+    )
+    assert.equal(
+      triageGroupMatch[2],
+      normalizeGithubExpr(jobIf),
+      'pr-triage-labels.yml concurrency.group active clause must match jobs.sync-labels.if after whitespace normalization',
+    )
+
+    const evalCase = (github) => ({
+      runs: Boolean(evalGithubExpression(jobIf, { github })),
+      group: evalGithubExpression(groupExpr, { github }),
+    })
+
+    // Empty inline-review wrappers, bot reviews, untrusted reviews, non-verdict prose, and closed PRs must skip AND land in the isolated noop concurrency lane.
+    for (const [label, github] of [
+      ['empty review body', {
+        run_id: '101',
+        event_name: 'pull_request_review',
+        event: { pull_request: { number: 42, state: 'open' }, review: { body: '', user: { type: 'User' }, author_association: 'OWNER' } },
+      }],
+      ['null review body (inline comment wrapper)', {
+        run_id: '102',
+        event_name: 'pull_request_review',
+        event: { pull_request: { number: 42, state: 'open' }, review: { body: null, user: { type: 'User' }, author_association: 'OWNER' } },
+      }],
+      ['non-verdict review prose', {
+        run_id: '103',
+        event_name: 'pull_request_review',
+        event: { pull_request: { number: 42, state: 'open' }, review: { body: 'Left a few inline nits below.', user: { type: 'User' }, author_association: 'OWNER' } },
+      }],
+      ['bot pull_request_review even with Review: line', {
+        run_id: '104',
+        event_name: 'pull_request_review',
+        event: { pull_request: { number: 42, state: 'open' }, review: { body: 'Review: approved\nReviewer: Devin @ abc1234', user: { type: 'Bot' }, author_association: 'NONE' } },
+      }],
+      ['untrusted contributor pull_request_review', {
+        run_id: '105',
+        event_name: 'pull_request_review',
+        event: { pull_request: { number: 42, state: 'open' }, review: { body: 'Review: approved\nReviewer: Codex @ abc1234', user: { type: 'User' }, author_association: 'CONTRIBUTOR' } },
+      }],
+      ['closed PR pull_request_review', {
+        run_id: '106',
+        event_name: 'pull_request_review',
+        event: { pull_request: { number: 42, state: 'closed' }, review: { body: 'Review: approved\nReviewer: Antigravity @ abc1234', user: { type: 'User' }, author_association: 'OWNER' } },
+      }],
+      ['non-PR issue_comment', {
+        run_id: '107',
+        event_name: 'issue_comment',
+        event: { issue: { number: 42, state: 'open', pull_request: null }, comment: { body: 'Review: approved', user: { type: 'User' }, author_association: 'OWNER' } },
+      }],
+      ['bot issue_comment on PR', {
+        run_id: '108',
+        event_name: 'issue_comment',
+        event: { issue: { number: 42, state: 'open', pull_request: {} }, comment: { body: 'Review: approved', user: { type: 'Bot' }, author_association: 'NONE' } },
+      }],
+      ['untrusted issue_comment on PR', {
+        run_id: '109',
+        event_name: 'issue_comment',
+        event: { issue: { number: 42, state: 'open', pull_request: {} }, comment: { body: 'Review: approved', user: { type: 'User' }, author_association: 'FIRST_TIME_CONTRIBUTOR' } },
+      }],
+      ['empty issue_comment on PR', {
+        run_id: '110',
+        event_name: 'issue_comment',
+        event: { issue: { number: 42, state: 'open', pull_request: {} }, comment: { body: '', user: { type: 'User' }, author_association: 'OWNER' } },
+      }],
+      ['casual discussion issue_comment on PR', {
+        run_id: '111',
+        event_name: 'issue_comment',
+        event: { issue: { number: 42, state: 'open', pull_request: {} }, comment: { body: 'Pushed a fix, thanks!', user: { type: 'User' }, author_association: 'OWNER' } },
+      }],
+      ['title-only pull_request_target edited', {
+        run_id: '112',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 42, state: 'open' }, changes: { title: { from: 'old' } } },
+      }],
+      ['closed PR base retarget', {
+        run_id: '113',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 42, state: 'closed' }, changes: { base: { ref: { from: 'main' } } } },
+      }],
+      ['closed PR opened', {
+        run_id: '114',
+        event_name: 'pull_request_target',
+        event: { action: 'opened', pull_request: { number: 42, state: 'closed' } },
+      }],
+      ['closed PR body edit', {
+        run_id: '115',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 42, state: 'closed' }, changes: { body: { from: 'old' } } },
+      }],
+    ]) {
+      const res = evalCase(github)
+      assert.equal(res.runs, false, `pr-triage-labels must skip: ${label}`)
+      assert.equal(res.group, `pr-triage-noop-${github.run_id}`, `pr-triage-labels must isolate skipped event in noop lane: ${label}`)
+    }
+
+    // Valid verdicts across all supported Review:/Review： formats and trusted associations must run in pr-triage-labels-<num>.
+    for (const [label, github, expectedGroup] of [
+      ['OWNER pull_request_review with Review: approved', {
+        run_id: '201',
+        event_name: 'pull_request_review',
+        event: { pull_request: { number: 42, state: 'open' }, review: { body: 'Review: approved\nReviewer: Antigravity (Neon) @ abc1234', user: { type: 'User' }, author_association: 'OWNER' } },
+      }, 'pr-triage-labels-42'],
+      ['COLLABORATOR pull_request_review with bold Review**: changes-requested', {
+        run_id: '202',
+        event_name: 'pull_request_review',
+        event: { pull_request: { number: 42, state: 'open' }, review: { body: '**Review**: changes-requested\n**Reviewer**: Antigravity (Helium) @ abc1234', user: { type: 'User' }, author_association: 'COLLABORATOR' } },
+      }, 'pr-triage-labels-42'],
+      ['MEMBER issue_comment with full-width colon Review：待复审', {
+        run_id: '203',
+        event_name: 'issue_comment',
+        event: { issue: { number: 42, state: 'open', pull_request: {} }, comment: { body: 'Review：待复审', user: { type: 'User' }, author_association: 'MEMBER' } },
+      }, 'pr-triage-labels-42'],
+      ['OWNER issue_comment with Independent Review:', {
+        run_id: '204',
+        event_name: 'issue_comment',
+        event: { issue: { number: 42, state: 'open', pull_request: {} }, comment: { body: '- **Independent Review:** needs-decision\n- **Reviewer:** Codex @ abc1234', user: { type: 'User' }, author_association: 'OWNER' } },
+      }, 'pr-triage-labels-42'],
+      ['open PR opened', {
+        run_id: '205',
+        event_name: 'pull_request_target',
+        event: { action: 'opened', pull_request: { number: 42, state: 'open' } },
+      }, 'pr-triage-labels-42'],
+      ['open PR synchronize', {
+        run_id: '206',
+        event_name: 'pull_request_target',
+        event: { action: 'synchronize', pull_request: { number: 42, state: 'open' } },
+      }, 'pr-triage-labels-42'],
+      ['open PR body edit', {
+        run_id: '207',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 42, state: 'open' }, changes: { body: { from: 'old' } } },
+      }, 'pr-triage-labels-42'],
+      ['open PR base retarget uses dedicated retarget lane', {
+        run_id: '208',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 42, state: 'open' }, changes: { base: { ref: { from: 'main' } } } },
+      }, 'pr-triage-retarget-42'],
+      ['open PR edited with both body and base changes routes to retarget lane', {
+        run_id: '209',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 42, state: 'open' }, changes: { body: { from: 'old' }, base: { ref: { from: 'main' } } } },
+      }, 'pr-triage-retarget-42'],
+    ]) {
+      const res = evalCase(github)
+      assert.equal(res.runs, true, `pr-triage-labels must run: ${label}`)
+      assert.equal(res.group, expectedGroup, `pr-triage-labels concurrency lane mismatch: ${label}`)
+    }
+  })
+
+  it('filters pr-merge-guard.yml non-base edits, unrelated labels, and closed PRs while keeping guard labels, milestones, synchronize, and base retargets', async () => {
+    const wf = loadWorkflow('pr-merge-guard.yml')
+    const guardJob = wf.jobs['evaluate-merge-guard']
+    const jobIf = guardJob.if
+    const groupExpr = wf.concurrency.group
+    assert.ok(jobIf, 'pr-merge-guard.yml must define evaluate-merge-guard.if')
+    assert.ok(groupExpr, 'pr-merge-guard.yml must define concurrency.group')
+
+    // Structural consistency: concurrency.group's active condition clauses must stay identical to
+    // jobs.evaluate-merge-guard.if after whitespace normalization so the two expressions never drift.
+    const normalizedGuardGroup = normalizeGithubExpr(groupExpr)
+    const guardGroupMatch = /^(.+?) && 'pr-merge-guard-milestone' \|\| (.+?) && format\('pr-merge-guard-pr-\{0\}', github\.event\.pull_request\.number\) \|\| format\('pr-merge-guard-noop-\{0\}', github\.run_id\)$/u.exec(normalizedGuardGroup)
+    assert.ok(guardGroupMatch, `pr-merge-guard.yml concurrency.group structure changed unexpectedly: ${normalizedGuardGroup}`)
+    assert.equal(
+      `${guardGroupMatch[1]} || ${guardGroupMatch[2]}`,
+      normalizeGithubExpr(jobIf),
+      'pr-merge-guard.yml concurrency.group active clauses must match jobs.evaluate-merge-guard.if after whitespace normalization',
+    )
+
+    const { PRODUCT_OK_LABEL, UI_SLOT_APPROVED_LABEL } = await import(
+      pathToFileURL(join(REPO_ROOT, 'scripts', 'check-release-milestone.mjs')).href
+    )
+
+    const evalCase = (github) => ({
+      runs: Boolean(evalGithubExpression(jobIf, { github })),
+      group: evalGithubExpression(groupExpr, { github }),
+    })
+
+    // Irrelevant edits, non-guard labels, and closed PR events must skip AND land in the isolated noop lane (leaving the HEAD commit status intact).
+    for (const [label, github] of [
+      ['title-only edit', {
+        run_id: '301',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 99, state: 'open' }, changes: { title: { from: 'old' } } },
+      }],
+      ['body-only edit', {
+        run_id: '302',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 99, state: 'open' }, changes: { body: { from: 'old' } } },
+      }],
+      ['unrelated label agent/antigravity', {
+        run_id: '303',
+        event_name: 'pull_request_target',
+        event: { action: 'labeled', pull_request: { number: 99, state: 'open' }, label: { name: 'agent/antigravity' } },
+      }],
+      ['unrelated label review/approved', {
+        run_id: '304',
+        event_name: 'pull_request_target',
+        event: { action: 'labeled', pull_request: { number: 99, state: 'open' }, label: { name: 'review/approved' } },
+      }],
+      ['unrelated unlabel reviewed-by/antigravity', {
+        run_id: '305',
+        event_name: 'pull_request_target',
+        event: { action: 'unlabeled', pull_request: { number: 99, state: 'open' }, label: { name: 'reviewed-by/antigravity' } },
+      }],
+      ['unrelated label ci/full-package', {
+        run_id: '306',
+        event_name: 'pull_request_target',
+        event: { action: 'labeled', pull_request: { number: 99, state: 'open' }, label: { name: 'ci/full-package' } },
+      }],
+      ['closed PR labeled with needs-product-ok', {
+        run_id: '307',
+        event_name: 'pull_request_target',
+        event: { action: 'labeled', pull_request: { number: 99, state: 'closed' }, label: { name: PRODUCT_OK_LABEL } },
+      }],
+      ['closed PR milestoned', {
+        run_id: '308',
+        event_name: 'pull_request_target',
+        event: { action: 'milestoned', pull_request: { number: 99, state: 'closed' } },
+      }],
+    ]) {
+      const res = evalCase(github)
+      assert.equal(res.runs, false, `pr-merge-guard must skip: ${label}`)
+      assert.equal(res.group, `pr-merge-guard-noop-${github.run_id}`, `pr-merge-guard must isolate skipped event in noop lane: ${label}`)
+    }
+
+    // Every input that evaluatePrMergeGuard reads must still trigger the job in the active PR or milestone lane.
+    for (const [label, github, expectedGroup] of [
+      ['opened', {
+        run_id: '401',
+        event_name: 'pull_request_target',
+        event: { action: 'opened', pull_request: { number: 99, state: 'open' } },
+      }, 'pr-merge-guard-pr-99'],
+      ['reopened', {
+        run_id: '402',
+        event_name: 'pull_request_target',
+        event: { action: 'reopened', pull_request: { number: 99, state: 'open' } },
+      }, 'pr-merge-guard-pr-99'],
+      ['synchronize', {
+        run_id: '403',
+        event_name: 'pull_request_target',
+        event: { action: 'synchronize', pull_request: { number: 99, state: 'open' } },
+      }, 'pr-merge-guard-pr-99'],
+      ['milestoned', {
+        run_id: '404',
+        event_name: 'pull_request_target',
+        event: { action: 'milestoned', pull_request: { number: 99, state: 'open' } },
+      }, 'pr-merge-guard-pr-99'],
+      ['demilestoned', {
+        run_id: '405',
+        event_name: 'pull_request_target',
+        event: { action: 'demilestoned', pull_request: { number: 99, state: 'open' } },
+      }, 'pr-merge-guard-pr-99'],
+      ['base retarget edit', {
+        run_id: '406',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 99, state: 'open' }, changes: { base: { ref: { from: 'main' } } } },
+      }, 'pr-merge-guard-pr-99'],
+      [`labeled ${PRODUCT_OK_LABEL}`, {
+        run_id: '407',
+        event_name: 'pull_request_target',
+        event: { action: 'labeled', pull_request: { number: 99, state: 'open' }, label: { name: PRODUCT_OK_LABEL } },
+      }, 'pr-merge-guard-pr-99'],
+      [`unlabeled ${PRODUCT_OK_LABEL} (case-insensitive)`, {
+        run_id: '408',
+        event_name: 'pull_request_target',
+        event: { action: 'unlabeled', pull_request: { number: 99, state: 'open' }, label: { name: PRODUCT_OK_LABEL.toUpperCase() } },
+      }, 'pr-merge-guard-pr-99'],
+      [`labeled ${UI_SLOT_APPROVED_LABEL}`, {
+        run_id: '409',
+        event_name: 'pull_request_target',
+        event: { action: 'labeled', pull_request: { number: 99, state: 'open' }, label: { name: UI_SLOT_APPROVED_LABEL } },
+      }, 'pr-merge-guard-pr-99'],
+      [`unlabeled ${UI_SLOT_APPROVED_LABEL}`, {
+        run_id: '410',
+        event_name: 'pull_request_target',
+        event: { action: 'unlabeled', pull_request: { number: 99, state: 'open' }, label: { name: UI_SLOT_APPROVED_LABEL } },
+      }, 'pr-merge-guard-pr-99'],
+      ['milestone event', {
+        run_id: '411',
+        event_name: 'milestone',
+        event: { action: 'closed', milestone: { title: 'v0.5.0' } },
+      }, 'pr-merge-guard-milestone'],
+      ['labeled Needs-Product-Ok (mixed-case)', {
+        run_id: '412',
+        event_name: 'pull_request_target',
+        event: { action: 'labeled', pull_request: { number: 99, state: 'open' }, label: { name: 'Needs-Product-Ok' } },
+      }, 'pr-merge-guard-pr-99'],
+      ['edited with empty changes.base object alongside changes.title', {
+        run_id: '413',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 99, state: 'open' }, changes: { title: { from: 'old' }, base: {} } },
+      }, 'pr-merge-guard-pr-99'],
+    ]) {
+      const res = evalCase(github)
+      assert.equal(res.runs, true, `pr-merge-guard must run: ${label}`)
+      assert.equal(res.group, expectedGroup, `pr-merge-guard concurrency lane mismatch: ${label}`)
+    }
+  })
+})
