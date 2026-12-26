@@ -145,6 +145,13 @@ const CLIS = {
     cwdPerProcess: true,
     // A shared agy process can route a session's team tool through another bridge.
     sessionPerProcess: true,
+    // Antigravity reserves user/project MCP servers before session MCP servers
+    // and renames colliding servers to `<name>_<8hex>` (#2786). Register each
+    // session's loopback MCP server under a fresh per-session cryptographic
+    // alias (`dsbot_<12hex>`), bind only that alias + live exposed tools, and
+    // reject literal `dsbot` so an external `dsbot` server can neither collide
+    // nor hijack auto-approval.
+    fingerprintedMcpAlias: true,
     supportsSecretEnv: true,
     modes: {
       'read-only': ['default'],
