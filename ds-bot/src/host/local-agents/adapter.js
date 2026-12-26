@@ -361,7 +361,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     this.maintainingSessions = new Map() // sessionId -> Array<{ promise, route, isolated, controller, cancelError, cancel }> FIFO queue
     this.windows = new Map()   // route\0model -> the window the CLI reported for it
     this.probes = new Map()    // route -> { epoch, promise }
-    this.activeProbes = new Set() // active askModels / readLiveQuota / forkSession runs, so in-flight RPC drivers stay protected
+    this.activeProbes = new Set() // active askModels / readLiveQuota runs, so in-flight RPC drivers stay protected
     this.sideRequests = new Set()
     this.approvalDecisions = new Map() // sessionId -> Map(callId -> structured approval decision)
     this.carriedSessionState = new Map() // sessionId -> { orphanedPending?: Map, pendingContext?: Array }
@@ -887,6 +887,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       cancelRouteMaintains()
       this.dropModelCache(route)
       this.dropWindows(route)
+      this.forkUnsupportedRoutes.delete(route)
       const matching = [...this.live.values()].filter(live => live.route === route)
       // Synchronously revoke dispatch eligibility and detach every matching live
       // before any closeLive runs engineInUse() or awaits worker exit, so a slow
@@ -2174,7 +2175,20 @@ export class LocalAgentAdapter extends LlmAdapter {
     // Forking continues the parent's thread chain under the route's account;
     // during an identity switch that chain belongs to the old account, so the
     // fork waits exactly like a new session would.
-    await this.gateOfRoute(route)
+    while (this.hasRouteGate(route) || this.closingRoutes.has(route)) {
+      await this.gateOfRoute(route)
+      const closing = this.closingRoutes.get(route)
+      if (closing !== undefined) await closing.catch(() => {})
+      if (this.disposed) return undefined
+    }
+    if (this.disposed) return undefined
+    const routeEpoch = this.routeIdentityEpochs.get(route) ?? 0
+    const isRouteInvalidated = () => (
+      this.disposed
+      || this.hasRouteGate(route)
+      || this.closingRoutes.has(route)
+      || (this.routeIdentityEpochs.get(route) ?? 0) !== routeEpoch
+    )
     // Everything read above predates the gate. An identity change that landed
     // while waiting closed the live session and dropped the persisted record:
     // the source must be re-read afterwards, and a fork whose parent thread no
@@ -2192,44 +2206,82 @@ export class LocalAgentAdapter extends LlmAdapter {
       this.forkUnsupportedRoutes.add(route)
       return undefined
     }
-    const resolvedCwd = cwd ?? liveNow?.cwd ?? recordNow?.cwd ?? await this.deps.cwdFor(toId)
-    const resolvedModel = model ?? liveNow?.model ?? recordNow?.model
-    if (specNow.kind === 'codex') {
-      // Prefer the live parent session's existing Codex app-server so we neither spawn
-      // an extra persistent child process nor miss un-flushed in-memory thread state.
-      const engine = liveNow?.engine ?? this.engine(route)
-      if (engine.forkSupported === false || typeof engine.fork !== 'function') {
-        if (engine.forkSupported === false) this.forkUnsupportedRoutes.add(route)
+    const candidateCwd = cwd ?? liveNow?.cwd ?? recordNow?.cwd
+    const resolvedCwd = candidateCwd !== undefined ? candidateCwd : await this.deps.cwdFor(toId)
+    if (candidateCwd === undefined && isRouteInvalidated()) return undefined
+    const liveReady = candidateCwd === undefined ? this.live.get(fromId) : liveNow
+    const recordReady = candidateCwd === undefined ? this.deps.record(fromId) : recordNow
+    const specReady = candidateCwd === undefined ? this.specOf(route) : specNow
+    if (candidateCwd === undefined) {
+      const routeReady = liveReady?.route ?? recordReady?.route
+      const cliIdReady = liveReady?.cliSessionId ?? recordReady?.cliSessionId
+      if (routeReady !== route || cliIdReady !== sourceCliId || specReady === undefined) return undefined
+      if (this.isForkUnsupported(route) || liveReady?.engine?.forkSupported === false) {
+        this.forkUnsupportedRoutes.add(route)
         return undefined
       }
-      const preset = this.deps.presetFor(toId)
-      const mode = cliMode('codex', preset)
-      const token = { route, engine }
-      this.activeProbes.add(token)
-      let forked
-      try {
-        forked = await engine.fork(sourceCliId, toId, {
-          cwd: resolvedCwd,
-          mode,
-          model: resolvedModel,
-          review: this.deps.reviewFor?.(toId) === true,
-        })
-      } finally {
-        this.activeProbes.delete(token)
-        this.drainRetiredDrivers()
-      }
-      if (engine.forkSupported === false) this.forkUnsupportedRoutes.add(route)
-      if (!forked?.cliSessionId) return undefined
-      this.deps.saveRecord(toId, {
-        route,
-        cliSessionId: forked.cliSessionId,
-        cwd: resolvedCwd,
-        model: resolvedModel,
-        compactions: 0,
-      })
-      return forked
     }
-    if (specNow.kind === 'claude') {
+    const resolvedModel = model ?? liveReady?.model ?? recordReady?.model
+    if (specReady.kind === 'codex') {
+      // Prefer the live parent session's existing Codex app-server so we neither spawn
+      // an extra persistent child process nor miss un-flushed in-memory thread state.
+      // For a cold parent session, spawn an isolated temporary engine and close it in
+      // `finally` so cold forks neither leak permanent `codex app-server` processes
+      // nor race with concurrent `askModels()` closing the shared route engine.
+      // Track both warm and isolated forks in `this.sideRequests` so `closeRoute()` /
+      // `dispose()` abort and await them, and `closeLive()` does not tear down a warm
+      // parent engine underneath an in-flight `thread/fork` RPC.
+      const warmEngine = liveReady !== undefined && !liveReady.dead && liveReady.engineSession?.dead !== true ? liveReady.engine : undefined
+      const isolated = warmEngine === undefined
+      const engine = isolated ? this.deps.spawnEngine(specReady.kind, route, specReady) : warmEngine
+      const request = { controller: new AbortController(), done: Promise.withResolvers(), engine, isolated, route }
+      this.sideRequests.add(request)
+      try {
+        if (engine.forkSupported === false || typeof engine.fork !== 'function') {
+          if (engine.forkSupported === false) this.forkUnsupportedRoutes.add(route)
+          return undefined
+        }
+        const preset = this.deps.presetFor(toId)
+        const mode = cliMode('codex', preset)
+        let forked
+        try {
+          forked = await engine.fork(sourceCliId, toId, {
+            cwd: resolvedCwd,
+            mode,
+            model: resolvedModel,
+            review: this.deps.reviewFor?.(toId) === true,
+            signal: request.controller.signal,
+          })
+        } catch (error) {
+          if (request.controller.signal.aborted || isRouteInvalidated() || error?.code === 'LOCAL_AGENT_EXIT') return undefined
+          throw error
+        }
+        if (request.controller.signal.aborted || isRouteInvalidated()) return undefined
+        if (engine.forkSupported === false) this.forkUnsupportedRoutes.add(route)
+        if (!forked?.cliSessionId) return undefined
+        this.deps.saveRecord(toId, {
+          route,
+          cliSessionId: forked.cliSessionId,
+          cwd: resolvedCwd,
+          model: resolvedModel,
+          compactions: 0,
+        })
+        return forked
+      } finally {
+        try {
+          if (isolated || !this.engineInUse(engine, request)) {
+            this.retiredDrivers.delete(engine)
+            await engine.close?.().catch(() => {})
+          }
+        } finally {
+          this.sideRequests.delete(request)
+          this.drainRetiredDrivers()
+          request.done.resolve()
+        }
+      }
+    }
+    if (specReady.kind === 'claude') {
+      if (isRouteInvalidated()) return undefined
       // Claude forks lazily on first spawn via `--resume <sourceCliId> --fork-session`,
       // receiving a fresh `cliSessionId` on `system/init`. Retain optional `fallbackContext`
       // only until init succeeds so if `--fork-session` is rejected, we fall back to a
@@ -4213,6 +4265,19 @@ export class LocalAgentAdapter extends LlmAdapter {
         return enqueue(blocks)
       }
       if (flushedContext !== undefined && flushedContext.length > 0) live.flushedContext = flushedContext
+      const makeDeadSessionError = (error) => {
+        const base = error ?? live.closeFailure?.error ?? Object.assign(
+          new LlmError(`${live.spec.name} session closed`, 'LOCAL_AGENT_EXIT'),
+          live.engineSession?.deadDuringCancel === true ? { cancelRecovery: true } : {},
+        )
+        return base instanceof LlmError ? base : toLlmError(base, live)
+      }
+      if (live.engineSession?.dead === true) {
+        live.turnConfirmed = false
+        live.dispatched = false
+        live.push({ type: 'error', error: makeDeadSessionError() })
+        return Promise.resolve({ started: false, queued: false })
+      }
       // Steering lands on a turn that is still running. When the CLI finished the
       // turn behind a card — the usual case for an answer that arrives late — the
       // steer has nothing to land on, and dropping it leaves the user's answer
@@ -4273,6 +4338,10 @@ export class LocalAgentAdapter extends LlmAdapter {
           return enqueue(recoveryBlocks ?? blocks)
         }
         if (live.dead || signal?.aborted || this.disposed || this.closingRoutes.has(live.route)) {
+          return Promise.resolve({ started: false, queued: false })
+        }
+        if (error?.code === 'LOCAL_AGENT_EXIT' || live.engineSession?.dead === true) {
+          live.push({ type: 'error', error: makeDeadSessionError(error) })
           return Promise.resolve({ started: false, queued: false })
         }
         return recover()
