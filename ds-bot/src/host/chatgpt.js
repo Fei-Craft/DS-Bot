@@ -267,6 +267,8 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
   let piAiProvidersCache
   let piAiProvidersSettings
   let piAiProvidersLlm
+  let piAiProvidersConfigEditor
+  let piAiProvidersLoader
   const invalidatePiAiProviders = () => { piAiProvidersCache = undefined }
   rt.ctx.on?.('llm/adapters-updated', invalidatePiAiProviders)
   rt.ctx.on?.('settings/document-updated', invalidatePiAiProviders)
@@ -277,11 +279,21 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
     // Unwrap Cordis traceable service proxies so memoization hits across calls.
     const settings = unwrapService(serviceOf(rt.ctx, 'settings'))
     const llm = unwrapService(serviceOf(rt.ctx, 'llm'))
-    if (piAiProvidersCache === undefined || piAiProvidersSettings !== settings || piAiProvidersLlm !== llm) {
+    const configEditor = unwrapService(serviceOf(rt.ctx, 'configEditor'))
+    const loader = unwrapService(serviceOf(rt.ctx, 'loader'))
+    if (
+      piAiProvidersCache === undefined
+      || piAiProvidersSettings !== settings
+      || piAiProvidersLlm !== llm
+      || piAiProvidersConfigEditor !== configEditor
+      || piAiProvidersLoader !== loader
+    ) {
       const computed = computePiAiProvidersForContext(rt.ctx)
       if (!computed.cacheable) return computed.providers.has(provider)
       piAiProvidersSettings = settings
       piAiProvidersLlm = llm
+      piAiProvidersConfigEditor = configEditor
+      piAiProvidersLoader = loader
       piAiProvidersCache = computed.providers
     }
     return piAiProvidersCache.has(provider)

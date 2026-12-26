@@ -745,27 +745,30 @@ test('isPiAiProvider recognizes custom-id dsh-llm-pi-ai mounts and stays fail-cl
   assert.equal(rt.isPiAiProvider('third-party'), false, 'third-party plugin namespace stays excluded')
 
   // Transient configEditor/loader errors during namespace discovery must not
-  // poison piAiProvidersCache for custom-id dsh-llm-pi-ai mounts.
+  // poison piAiProvidersCache for custom-id dsh-llm-pi-ai mounts, even when
+  // service references remain identical across calls.
   let editorThrowOnce = true
+  let transientDescribeCalls = 0
+  const transientEditor = {
+    entries: () => {
+      if (editorThrowOnce) { editorThrowOnce = false; throw new Error('transient configEditor') }
+      return configEntries
+    },
+  }
+  const transientSettings = {
+    describe: () => {
+      transientDescribeCalls += 1
+      return [{
+        ns: 'llm-custom',
+        value: { providers: { 'custom-openai': { api: 'openai-responses' } } },
+      }]
+    },
+  }
   const transientCtx = {
     on() {},
     get: name => {
-      if (name === 'configEditor') {
-        return {
-          entries: () => {
-            if (editorThrowOnce) { editorThrowOnce = false; throw new Error('transient configEditor') }
-            return configEntries
-          },
-        }
-      }
-      if (name === 'settings') {
-        return {
-          describe: () => [{
-            ns: 'llm-custom',
-            value: { providers: { 'custom-openai': { api: 'openai-responses' } } },
-          }],
-        }
-      }
+      if (name === 'configEditor') return transientEditor
+      if (name === 'settings') return transientSettings
       return undefined
     },
     llm: {
@@ -779,7 +782,47 @@ test('isPiAiProvider recognizes custom-id dsh-llm-pi-ai mounts and stays fail-cl
   const transientRt = { ctx: transientCtx, isLocalAgentRoute: () => false }
   installChatGPT(transientRt, { env: {}, request: async () => ({ state: 'unsupported' }), ipc: { on() {}, off() {} } })
   assert.equal(transientRt.isPiAiProvider('custom-openai'), false, 'transient configEditor throw fails closed')
+  assert.equal(transientDescribeCalls, 0, 'failed namespace discovery stops before describing settings')
   assert.equal(transientRt.isPiAiProvider('custom-openai'), true, 'recovers on next call without stale cache poisoning')
+  assert.equal(transientDescribeCalls, 1)
+  assert.equal(transientRt.isPiAiProvider('custom-openai'), true, 'caches after recovery with stable service refs')
+  assert.equal(transientDescribeCalls, 1)
+
+  // Late registration or replacement of configEditor / loader must invalidate
+  // piAiProvidersCache even without emitting an invalidation event.
+  let lateEditor
+  let lateLoader
+  const lateSettings = {
+    describe: () => [
+      { ns: 'llm-late-editor', value: { providers: { 'late-ed': { api: 'openai-responses' } } } },
+      { ns: 'llm-late-loader', value: { providers: { 'late-ld': { api: 'openai-responses' } } } },
+    ],
+  }
+  const lateCtx = {
+    on() {},
+    get: name => {
+      if (name === 'configEditor') return lateEditor
+      if (name === 'loader') return lateLoader
+      if (name === 'settings') return lateSettings
+      return undefined
+    },
+    llm: {
+      listProviders: () => [{ id: 'late-ed', name: 'late-ed' }, { id: 'late-ld', name: 'late-ld' }],
+      listConfigurableProviders: () => [
+        { provider: 'late-ed', displayName: 'late-ed', settingsNs: 'llm-late-editor', settingsPath: ['providers', 'late-ed'], declared: true },
+        { provider: 'late-ld', displayName: 'late-ld', settingsNs: 'llm-late-loader', settingsPath: ['providers', 'late-ld'], declared: true },
+      ],
+      imageRequestTarget: fakePiAiImageRequestTarget(['late-ed', 'late-ld']),
+    },
+  }
+  const lateRt = { ctx: lateCtx, isLocalAgentRoute: () => false }
+  installChatGPT(lateRt, { env: {}, request: async () => ({ state: 'unsupported' }), ipc: { on() {}, off() {} } })
+  assert.equal(lateRt.isPiAiProvider('late-ed'), false)
+  assert.equal(lateRt.isPiAiProvider('late-ld'), false)
+  lateEditor = { entries: () => [{ options: { id: 'llm-late-editor', name: '@deepseek-ai/dsh-llm-pi-ai' } }] }
+  assert.equal(lateRt.isPiAiProvider('late-ed'), true, 'late configEditor registration invalidates memoized cache')
+  lateLoader = { entries: () => [{ options: { id: 'llm-late-loader', name: '@deepseek-ai/dsh-llm-pi-ai' } }] }
+  assert.equal(lateRt.isPiAiProvider('late-ld'), true, 'late loader registration invalidates memoized cache')
 
   // Fail-closed when listConfigurableProviders is missing, throws, or empty;
   // transient throws must not poison the cache once discovery recovers.
@@ -1335,14 +1378,27 @@ test('real dsh-llm-pi-ai rejects third-party DUPLICATE_ADAPTER preemption even w
 
   // Recovery: once conflicting routes are cleared and third-party releases `openai`,
   // dsh-llm-pi-ai takes ownership of `openai` and isPiAiProvider flips to true.
+  // Also assert the pinned-harness `INVALID_CONFIG` diagnostic branch on a
+  // custom `dsh-llm-pi-ai` route with missing models (`catalogError`).
   disposeOpenAiThirdParty()
   delete routes.foo
   delete routes.google
   delete routes.deepseek
+  routes['broken-gw'] = {
+    api: 'openai-completions',
+    baseURL: 'http://127.0.0.1:1/v1',
+    apiKeyEnv: 'BROKEN_GW_KEY',
+  }
   volatileProviders = dshPiAi.Config({ providers: structuredClone(routes) }).providers.get()
   ctx.emit('loader/volatile-update', [['providers']])
   ctx.emit('settings/document-updated', 'llm-pi-ai', 3)
   assert.equal(rt.isPiAiProvider('openai'), true, 'openai flips to active llm-pi-ai once dsh-llm-pi-ai actually owns it')
+  assert.throws(
+    () => ctx.llm.imageRequestTarget('broken-gw', '', probeImage),
+    error => error?.code === 'INVALID_CONFIG' && error?.message.startsWith('llm-pi-ai: provider "broken-gw" '),
+    'real dsh-llm-pi-ai INVALID_CONFIG diagnostic contract changed for broken-gw',
+  )
+  assert.equal(rt.isPiAiProvider('broken-gw'), true, 'real dsh-llm-pi-ai catalogError route stays classified as active pi-ai')
 })
 
 test('isPiAiProvider enforces displayName and adapter-ownership conflict checks when settings service is unavailable', async t => {

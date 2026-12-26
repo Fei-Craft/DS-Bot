@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { mountBrowserPlugin } from '../src/host/browser/mount.js'
 import { sessionComplete } from '../src/host/browser/session-model.js'
+import { toolDefs as taskTools } from '../src/host/browser/task.js'
+import { install as installBuiltinPacks } from '../src/host/builtin-packs.js'
 import { stableCacheKey } from '../src/host/cache-key.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { fakePiAiImageRequestTarget } from './fake-ctx.js'
@@ -393,5 +396,116 @@ test('sessionComplete refuses local-agent routes and LocalAgentAdapter rejects b
   assert.equal(liveSentinel.activeStreams, 1, 'live CLI bridge activeStreams must not be mutated')
   assert.equal(liveSentinel.queue.length, 0, 'nothing may be queued onto the suspended live CLI bridge')
   assert.equal(adapter.engines.size, 0, 'no CLI engine may be spawned')
+})
+
+test('mounted browser_task rejects local-agent and missing session models before launching Chromium', async () => {
+  const tools = new Map()
+  let openSessionCalls = 0
+  let cleanup
+  const ctx = {
+    effect(create) { cleanup = create() },
+    tools: { register(tool) { tools.set(tool.name, tool) } },
+    llm: { stream: () => assert.fail('must not call llm.stream') },
+  }
+  const rt = {
+    isLocalAgentRoute: provider => provider === 'custom-local-acp',
+    isPiAiProvider: () => false,
+  }
+  mountBrowserPlugin(ctx, {
+    toolDefs: taskTools,
+    defineTool: value => value,
+    keyOf: async () => 'b2',
+    profileRoot: '/unused',
+    headless: true,
+    completeFor: exec => sessionComplete(ctx, exec, rt),
+    openSession: async () => {
+      openSessionCalls += 1
+      throw new Error('openSession must not be called for refused browser_task routes')
+    },
+  })
+  try {
+    for (const provider of ['local-codex-cli', 'local-acp-fake', 'custom-local-acp']) {
+      await assert.rejects(
+        tools.get('browser_task').execute({ goal: 'Open page.' }, {
+          agent: { id: 'b2', session: { id: 'sess-local-1', requestHeader: () => ({ config: { provider, model: 'default' } }) } },
+          callId: 'call-local-preopen',
+          signal: new AbortController().signal,
+        }),
+        /browser_task needs a model API; a local agent cannot drive browser_task on its live session/,
+        `${provider} must reject before opening browser`,
+      )
+    }
+    await assert.rejects(
+      tools.get('browser_task').execute({ goal: 'Open page.' }, {
+        agent: { id: 'b2', session: {} },
+        callId: 'call-missing-model',
+        signal: new AbortController().signal,
+      }),
+      /browser_task needs a Bot session model/,
+      'missing session model must reject before opening browser',
+    )
+    assert.equal(openSessionCalls, 0, 'Chromium must never launch when browser_task route validation fails')
+  } finally {
+    await cleanup?.()
+  }
+})
+
+test('filterBuiltinTools preserves browser_task driver tools on non-pi-ai background task sessions', async () => {
+  const listeners = []
+  const delivered = []
+  const ctx = {
+    on(event, fn) {
+      if (event === 'llm/stream') listeners.push(fn)
+    },
+    effect() {},
+    llm: {
+      stream(options) {
+        const run = index => (index >= listeners.length
+          ? (delivered.push(options), (async function* () { yield { type: 'finish', reason: { kind: 'stop' } } })())
+          : listeners[index](options, () => run(index + 1)))
+        return run(0)
+      },
+    },
+  }
+  const taskSessionId = 'sess-bg-task-1'
+  const rt = {
+    ctx,
+    isBotSession: id => id === taskSessionId,
+    hiddenSessionTools: id => (id === taskSessionId ? new Set(['browser_handoff', 'browser_resume', 'create_bot']) : new Set()),
+  }
+  installBuiltinPacks(rt)
+
+  const driverToolList = [
+    { name: 'browser_open', parameters: {} },
+    { name: 'browser_handoff', parameters: {} },
+    { name: 'browser_resume', parameters: {} },
+  ]
+  for await (const chunk of ctx.llm.stream({
+    provider: 'neartoken',
+    model: 'gpt-5',
+    sessionId: taskSessionId,
+    purpose: 'browser-task',
+    tools: driverToolList,
+    messages: [],
+  })) assert.equal(chunk.type, 'finish')
+
+  for await (const chunk of ctx.llm.stream({
+    provider: 'neartoken',
+    model: 'gpt-5',
+    sessionId: taskSessionId,
+    tools: driverToolList,
+    messages: [],
+  })) assert.equal(chunk.type, 'finish')
+
+  assert.deepEqual(
+    delivered[0].tools.map(tool => tool.name),
+    ['browser_open', 'browser_handoff', 'browser_resume'],
+    'purpose: browser-task must keep its inner driver tools on non-pi-ai background tasks',
+  )
+  assert.deepEqual(
+    delivered[1].tools.map(tool => tool.name),
+    ['browser_open'],
+    'normal task-session turns still filter task-hidden global tools',
+  )
 })
 

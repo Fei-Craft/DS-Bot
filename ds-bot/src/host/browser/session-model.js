@@ -164,17 +164,21 @@ async function routeReadsImages(ctx, config, rt) {
   }
 }
 
+function assertNotLocalAgentRoute(header, rt) {
+  if (
+    rt?.isLocalAgentRoute?.(header.config.provider) === true
+    || rt?.isLocalAgentRef?.(`${header.config.provider}/${header.config.model}`) === true
+    || isLocalAgentRoute(header.config.provider)
+  ) {
+    throw new Error(LOCAL_AGENT_SESSION_MODEL)
+  }
+}
+
 export function sessionComplete(ctx, exec, rt) {
   const cacheSessionId = stableCacheKey('browser-task', typeof exec?.callId === 'string' && exec.callId !== '' ? exec.callId : randomUUID())
-  return async ({ messages, tools }) => {
+  const complete = async ({ messages, tools }) => {
     const { header, sessionId } = routeOf(exec)
-    if (
-      rt?.isLocalAgentRoute?.(header.config.provider) === true
-      || rt?.isLocalAgentRef?.(`${header.config.provider}/${header.config.model}`) === true
-      || isLocalAgentRoute(header.config.provider)
-    ) {
-      throw new Error(LOCAL_AGENT_SESSION_MODEL)
-    }
+    assertNotLocalAgentRoute(header, rt)
     const hasImages = (messages ?? []).some(message => (
       Array.isArray(message.content) && message.content.some(part => part?.type === 'image_url')
     ))
@@ -219,4 +223,9 @@ export function sessionComplete(ctx, exec, rt) {
       ...(vision ? { vision } : {}),
     }
   }
+  complete.validate = () => {
+    const { header } = routeOf(exec)
+    assertNotLocalAgentRoute(header, rt)
+  }
+  return complete
 }
