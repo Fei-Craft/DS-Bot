@@ -2231,7 +2231,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       // Track both warm and isolated forks in `this.sideRequests` so `closeRoute()` /
       // `dispose()` abort and await them, and `closeLive()` does not tear down a warm
       // parent engine underneath an in-flight `thread/fork` RPC.
-      const warmEngine = liveReady !== undefined && !liveReady.dead ? liveReady.engine : undefined
+      const warmEngine = liveReady !== undefined && !liveReady.dead && liveReady.engineSession?.dead !== true ? liveReady.engine : undefined
       const isolated = warmEngine === undefined
       const engine = isolated ? this.deps.spawnEngine(specReady.kind, route, specReady) : warmEngine
       const request = { controller: new AbortController(), done: Promise.withResolvers(), engine, isolated, route }
@@ -2243,12 +2243,18 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
         const preset = this.deps.presetFor(toId)
         const mode = cliMode('codex', preset)
-        const forked = await engine.fork(sourceCliId, toId, {
-          cwd: resolvedCwd,
-          mode,
-          model: resolvedModel,
-          review: this.deps.reviewFor?.(toId) === true,
-        })
+        let forked
+        try {
+          forked = await engine.fork(sourceCliId, toId, {
+            cwd: resolvedCwd,
+            mode,
+            model: resolvedModel,
+            review: this.deps.reviewFor?.(toId) === true,
+          })
+        } catch (error) {
+          if (request.controller.signal.aborted || isRouteInvalidated() || error?.code === 'LOCAL_AGENT_EXIT') return undefined
+          throw error
+        }
         if (request.controller.signal.aborted || isRouteInvalidated()) return undefined
         if (engine.forkSupported === false) this.forkUnsupportedRoutes.add(route)
         if (!forked?.cliSessionId) return undefined
@@ -4258,11 +4264,17 @@ export class LocalAgentAdapter extends LlmAdapter {
         return enqueue(blocks)
       }
       if (flushedContext !== undefined && flushedContext.length > 0) live.flushedContext = flushedContext
+      const makeDeadSessionError = (error) => {
+        const base = error ?? live.closeFailure?.error ?? Object.assign(
+          new LlmError(`${live.spec.name} session closed`, 'LOCAL_AGENT_EXIT'),
+          live.engineSession?.deadDuringCancel === true ? { cancelRecovery: true } : {},
+        )
+        return base instanceof LlmError ? base : toLlmError(base, live)
+      }
       if (live.engineSession?.dead === true) {
         live.turnConfirmed = false
         live.dispatched = false
-        const exitError = live.closeFailure?.error ?? new LlmError(`${live.spec.name} session closed`, 'LOCAL_AGENT_EXIT')
-        live.push({ type: 'error', error: exitError })
+        live.push({ type: 'error', error: makeDeadSessionError() })
         return Promise.resolve({ started: false, queued: false })
       }
       // Steering lands on a turn that is still running. When the CLI finished the
@@ -4328,10 +4340,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           return Promise.resolve({ started: false, queued: false })
         }
         if (error?.code === 'LOCAL_AGENT_EXIT' || live.engineSession?.dead === true) {
-          const exitError = error instanceof LlmError
-            ? error
-            : toLlmError(error ?? live.closeFailure?.error ?? new LlmError(`${live.spec.name} session closed`, 'LOCAL_AGENT_EXIT'), live)
-          live.push({ type: 'error', error: exitError })
+          live.push({ type: 'error', error: makeDeadSessionError(error) })
           return Promise.resolve({ started: false, queued: false })
         }
         return recover()

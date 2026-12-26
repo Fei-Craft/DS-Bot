@@ -550,7 +550,6 @@ export class CodexEngine {
   // Caches `forkSupported = false` if an older Codex returns JSON-RPC -32601.
   async fork(sourceThreadId, newDshSessionId, { cwd, mcp, mode, instructions, model, review, ephemeral } = {}) {
     if (this.forkSupported === false || typeof sourceThreadId !== 'string' || sourceThreadId === '') return undefined
-    const peer = await this.ensure()
     const params = {
       threadId: sourceThreadId,
       approvalsReviewer: 'user',
@@ -562,6 +561,7 @@ export class CodexEngine {
       ...(ephemeral ? { ephemeral: true } : {}),
     }
     try {
+      const peer = await this.ensure()
       const reply = await peer.request('thread/fork', params, { timeout: 60_000 })
       const forkedId = reply?.thread?.id ?? reply?.threadId
       if (typeof forkedId !== 'string' || forkedId === '') return undefined
@@ -577,7 +577,7 @@ export class CodexEngine {
   // Returns `{ ok, unsupported }` so callers only advance promptHash once delivered.
   async instruct(thread, text) {
     if (text === '') return { ok: true }
-    if (this.peer === undefined || thread?.threadId === undefined) return { ok: false, unsupported: false }
+    if (this.peer === undefined || this.threadDetached(thread) || thread?.threadId === undefined) return { ok: false, unsupported: false }
     try {
       await this.peer.request('thread/inject_items', { threadId: thread.threadId, items: [{ type: 'developerMessage', text }] }, { timeout: 15_000 })
       return { ok: true }
@@ -761,10 +761,10 @@ export class CodexEngine {
 
   // The thread's own compaction: a turn of its own, which ends with turn/completed.
   compact(thread, { signal, beforeDispatch, onDispatch } = {}) {
-    if (this.peer === undefined) return false
+    if (this.peer === undefined || this.threadDetached(thread)) return false
     const startCompact = () => {
       signal?.throwIfAborted()
-      if (this.peer === undefined) return Promise.reject(Object.assign(new Error(`${this.engine.name} exited`), { code: 'LOCAL_AGENT_EXIT' }))
+      if (this.peer === undefined || this.threadDetached(thread)) return Promise.reject(Object.assign(new Error(`${this.engine.name} exited`), { code: 'LOCAL_AGENT_EXIT' }))
       beforeDispatch?.(true)
       thread.awaitingFirstPrompt = false
       thread.turnId = undefined
