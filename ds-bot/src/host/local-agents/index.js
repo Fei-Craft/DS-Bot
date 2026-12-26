@@ -509,10 +509,16 @@ export function install(rt, {
     const baseRoute = splitProfileRoute(route)?.baseRoute ?? route
     const kind = ENGINES[baseRoute]?.kind
     let view = null
+    let freshCreditsTrue = false
     if (kind === 'codex') {
       const parsed = parseCodexRateLimits(payload, { source: 'live', ignoreNonMain: true })
-      if (parsed?.status === 'ok' && parsed.groups[0]?.windows?.length > 0) {
-        view = quotaProbes.ingestLive(route, parsed.groups[0].windows, { planType: parsed.planType ?? null })
+      const liveWindows = parsed?.groups?.[0]?.windows ?? []
+      if (parsed?.status === 'ok' && (liveWindows.length > 0 || typeof parsed.creditsAvailable === 'boolean')) {
+        freshCreditsTrue = parsed.creditsAvailable === true
+        view = quotaProbes.ingestLive(route, liveWindows, {
+          planType: parsed.planType ?? null,
+          ...(typeof parsed.creditsAvailable === 'boolean' ? { creditsAvailable: parsed.creditsAvailable } : {}),
+        })
       }
     } else if (kind === 'claude') {
       const windows = parseClaudeRateLimitEvent(payload)
@@ -520,7 +526,7 @@ export function install(rt, {
         view = quotaProbes.ingestLive(route, windows)
       }
     }
-    if (view !== null && quotaFailover.observeQuota(route, view)) {
+    if (view !== null && (quotaFailover.observeQuota(route, view) || (view.status === 'ok' && (freshCreditsTrue || view.stale !== true) && view.creditsAvailable === true && quotaFailover.cooldownOf(route) === null))) {
       unblockSameEngineBots(route)
     }
   }
@@ -1072,7 +1078,7 @@ export function install(rt, {
         })
       },
     })
-    if (quotaFailover.observeQuota(route, view)) unblockSameEngineBots(route)
+    if (quotaFailover.observeQuota(route, view) || (view?.status === 'ok' && view.stale !== true && view.creditsAvailable === true && quotaFailover.cooldownOf(route) === null)) unblockSameEngineBots(route)
     return view
   }
 
