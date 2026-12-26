@@ -369,13 +369,15 @@ export function createBackupScheduler({
 
     try {
       // Store remote credentials in secrets.json, never in backup-config.json.
+      // Record each pending mutation before the async call so a partial failure
+      // (e.g. secrets.json updated before rt.save() fails) is still rolled back.
       for (const op of secretOps) {
         if (typeof op.patchVal === 'string' && op.patchVal !== '') {
+          mutatedSecrets.push(op)
           await writeSecret(op.name, op.patchVal, op.purpose)
-          mutatedSecrets.push(op)
         } else if (op.patchVal === null) {
-          await deleteSecret(op.name)
           mutatedSecrets.push(op)
+          await deleteSecret(op.name)
         }
       }
       await persistConfig(nextConfig)

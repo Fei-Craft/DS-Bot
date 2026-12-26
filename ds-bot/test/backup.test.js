@@ -21,6 +21,7 @@ import {
   selectPortableManifestEntries,
 } from '../src/host/backup.js'
 import {
+  BACKUP_SECRET_NAMES,
   createLocalTarget,
   createWebdavTarget,
   createS3Target,
@@ -3001,6 +3002,77 @@ test('readZipFile and readZipBuffer enforce per-entry uncompSize cap and unencry
     )
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('saveConfig rolls back secret even when writeSecret/deleteSecret fails after mutating secrets.json', async () => {
+  const home = makeTempHome()
+  try {
+    const vault = new Map([
+      [BACKUP_SECRET_NAMES.webdavPassword, 'old-webdav-pass'],
+      [BACKUP_SECRET_NAMES.s3AccessKey, 'old-s3-ak'],
+    ])
+    let failOnWrite = true
+    let failOnDelete = false
+
+    const scheduler = createBackupScheduler({
+      home,
+      readSecrets: () => ({
+        webdavPassword: vault.get(BACKUP_SECRET_NAMES.webdavPassword) ?? '',
+        s3AccessKey: vault.get(BACKUP_SECRET_NAMES.s3AccessKey) ?? '',
+        s3SecretKey: vault.get(BACKUP_SECRET_NAMES.s3SecretKey) ?? '',
+      }),
+      writeSecret: async (name, value) => {
+        // Simulate secret-set writing secrets.json before a subsequent rt.save() throws ELOCKLOST.
+        vault.set(name, value)
+        if (failOnWrite && name === BACKUP_SECRET_NAMES.s3SecretKey) {
+          failOnWrite = false
+          throw Object.assign(new Error('lock lost during rt.save'), { code: 'ELOCKLOST' })
+        }
+      },
+      deleteSecret: async (name) => {
+        vault.delete(name)
+        if (failOnDelete && name === BACKUP_SECRET_NAMES.webdavPassword) {
+          failOnDelete = false
+          throw Object.assign(new Error('lock lost during rt.save'), { code: 'ELOCKLOST' })
+        }
+      },
+    })
+
+    // 1. writeSecret writes new webdavPassword, new s3AccessKey, and brand-new s3SecretKey,
+    //    then throws ELOCKLOST on s3SecretKey after mutating vault.
+    //    All three must be rolled back: webdavPassword & s3AccessKey restored, s3SecretKey deleted.
+    await assert.rejects(
+      () => scheduler.saveConfig({
+        target: 's3',
+        s3: { endpoint: 'https://s3.example.com', bucket: 'team' },
+        webdavPassword: 'new-webdav-pass',
+        s3AccessKey: 'new-s3-ak',
+        s3SecretKey: 'new-s3-sk',
+      }),
+      /lock lost during rt\.save/,
+    )
+    assert.equal(vault.get(BACKUP_SECRET_NAMES.webdavPassword), 'old-webdav-pass')
+    assert.equal(vault.get(BACKUP_SECRET_NAMES.s3AccessKey), 'old-s3-ak')
+    assert.equal(vault.has(BACKUP_SECRET_NAMES.s3SecretKey), false, 'brand-new secret written before ELOCKLOST must be deleted on rollback')
+    assert.equal(scheduler.status().config.target, 'local', 'in-memory config must remain unchanged')
+
+    // 2. deleteSecret removes webdavPassword from vault, then throws ELOCKLOST.
+    //    webdavPassword must be restored to its previous value on rollback.
+    failOnDelete = true
+    await assert.rejects(
+      () => scheduler.saveConfig({
+        target: 'webdav',
+        webdavPassword: null,
+      }),
+      /lock lost during rt\.save/,
+    )
+    assert.equal(vault.get(BACKUP_SECRET_NAMES.webdavPassword), 'old-webdav-pass', 'deleted secret must be restored when deleteSecret fails after mutation')
+    assert.equal(scheduler.status().config.target, 'local')
+
+    scheduler.dispose()
+  } finally {
+    rmSync(home, { recursive: true, force: true })
   }
 })
 
