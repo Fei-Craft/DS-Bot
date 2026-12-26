@@ -170,7 +170,7 @@ test('store.js coalesces queued saves, rejects coalesced required:true on READ_O
 
   // Conditional notifyStoreSync on refresh: unchanged poll must NOT trigger sync listeners.
   let syncCalls = 0
-  rt.onStoreSync = () => { syncCalls += 1 }
+  rt.onStoreSync(() => { syncCalls += 1 })
   await rt.refresh()
   await rt.refresh()
   assert.equal(syncCalls, 0, 'unchanged refresh should not invoke onStoreSync')
@@ -203,7 +203,7 @@ test('store.js coalesces queued saves, rejects coalesced required:true on READ_O
   await rt.save()
 })
 
-test('agent-commands.js skips command resync on unrelated saves and resyncs on coverage change or commands/change', () => {
+test('agent-commands.js skips command resync on unrelated saves and incrementally syncs on coverage change or commands/change', async () => {
   const scoped = new Map()
   let registerCalls = 0
   const globalDefs = [{ name: 'compact', description: 'global compact' }]
@@ -269,8 +269,13 @@ test('agent-commands.js skips command resync on unrelated saves and resyncs on c
   for (const fn of savedListeners) fn()
   assert.equal(registerCalls, 2)
 
-  // commands/change still triggers full resync.
+  // Unchanged commands/change must not churn existing shadows; adding a command registers incrementally.
   emit('commands/change', {})
+  await Promise.resolve()
+  assert.equal(registerCalls, 2)
+  globalDefs.push({ name: 'plan', description: 'global plan' })
+  emit('commands/change', {})
+  await Promise.resolve()
   assert.equal(registerCalls, 3)
 })
 
@@ -284,6 +289,8 @@ test('capabilities.js skips unrelated saves, tracks active bot.tasks settlement,
       agents: { list: () => [agent], get: id => (id === 'a' ? agent : undefined) },
     },
   })
+  const savedListeners = new Set()
+  const emitSaved = () => { for (const fn of savedListeners) fn() }
   const rt = {
     ctx,
     state: {
@@ -309,6 +316,7 @@ test('capabilities.js skips unrelated saves, tracks active bot.tasks settlement,
       }
     },
     readOnly: () => undefined,
+    onSaved: fn => { savedListeners.add(fn); return () => savedListeners.delete(fn) },
     chatOwners: new Map([['a', 'a'], ['a-task-1', 'a']]),
     groupOwners: new Map(),
     pastOwners: new Map(),
@@ -322,35 +330,35 @@ test('capabilities.js skips unrelated saves, tracks active bot.tasks settlement,
   }
   installCapabilities(rt)
   await rt.ensureCapabilities('a')
-  rt.capabilitiesStateSaved()
+  emitSaved()
   await new Promise(resolve => setTimeout(resolve, 25))
   const baseline = reconcileCalls
 
   // Unrelated state saves keep identical fingerprint -> skip reconcile.
-  rt.capabilitiesStateSaved()
-  rt.capabilitiesStateSaved()
+  emitSaved()
+  emitSaved()
   await new Promise(resolve => setTimeout(resolve, 25))
   assert.equal(reconcileCalls, baseline, 'unrelated state save should skip capability reconcile')
 
   // Settling an active background task changes capabilityFingerprint() and triggers reconcile!
   rt.state.bots.a.tasks[0].status = 'done'
   rt.chatOwners.delete('a-task-1')
-  rt.capabilitiesStateSaved()
+  emitSaved()
   await new Promise(resolve => setTimeout(resolve, 25))
   assert.equal(reconcileCalls, baseline + 1, 'settling a background task must change fingerprint and trigger reconcile')
 
   // Transient loadInputs() failure must NOT advance lastReconcileFingerprint: next save retries!
   failNextLoadSecrets = true
   rt.state.bots.a.capabilities.push('cap-1')
-  rt.capabilitiesStateSaved()
+  emitSaved()
   await new Promise(resolve => setTimeout(resolve, 25))
   assert.equal(reconcileCalls, baseline + 2, 'first attempt runs and fails transiently')
-  rt.capabilitiesStateSaved()
+  emitSaved()
   await new Promise(resolve => setTimeout(resolve, 25))
   assert.equal(reconcileCalls, baseline + 3, 'subsequent save must retry after transient loadInputs failure')
 
   // Once succeeded, repeating save with same state is skipped again.
-  rt.capabilitiesStateSaved()
+  emitSaved()
   await new Promise(resolve => setTimeout(resolve, 25))
   assert.equal(reconcileCalls, baseline + 3)
   await ctx.dispose()
@@ -369,6 +377,8 @@ test('secrets.js avoids rt.save in noteUsed via shellEnv.resolve, skips reload o
   let saveCalls = 0
   let secretsChangedCalls = 0
   let readOnlyReason
+  const syncListeners = new Set()
+  const triggerStoreSync = () => { for (const fn of syncListeners) fn() }
   const rt = {
     ctx,
     home,
@@ -376,6 +386,7 @@ test('secrets.js avoids rt.save in noteUsed via shellEnv.resolve, skips reload o
     teamTools: [],
     readOnly: () => readOnlyReason,
     hasLoaded: () => true,
+    onStoreSync: fn => { syncListeners.add(fn); return () => syncListeners.delete(fn) },
     botOf: id => rt.state.bots[id],
     selfOf: id => id,
     isBotSession: id => id === 'a',
@@ -427,8 +438,8 @@ test('secrets.js avoids rt.save in noteUsed via shellEnv.resolve, skips reload o
   // Read-only host with unchanged secrets.json short-circuits onStoreSync (0 reloads / 0 secretsChanged).
   readOnlyReason = 'Another host'
   const changedBeforePoll = secretsChangedCalls
-  rt.onStoreSync()
-  rt.onStoreSync()
+  triggerStoreSync()
+  triggerStoreSync()
   await Promise.resolve()
   assert.equal(secretsChangedCalls, changedBeforePoll, 'unchanged read-only onStoreSync must not reload or emit secretsChanged')
 
@@ -443,7 +454,7 @@ test('secrets.js avoids rt.save in noteUsed via shellEnv.resolve, skips reload o
   const extTemp = join(home, 'secrets.json.ext.tmp')
   writeFileSync(extTemp, JSON.stringify(updatedPayload))
   fs.renameSync(extTemp, join(home, 'secrets.json'))
-  rt.onStoreSync()
+  triggerStoreSync()
   await Promise.resolve()
   assert.equal(secretsChangedCalls, changedBeforePoll + 1, 'modified secrets.json must trigger reload on read-only onStoreSync')
   assert.ok(rt.secretsView().some(item => item.name === 'EXTRA_KEY'))
@@ -461,6 +472,8 @@ test('secrets.js deterministic barriers: own in-flight rename skips false reload
   const ctx = fakeContext({ services: { shellEnv } })
   let secretsChangedCalls = 0
   let readOnlyReason
+  const syncListeners1 = new Set()
+  const triggerStoreSync1 = () => { for (const fn of syncListeners1) fn() }
   const rt = {
     ctx,
     home,
@@ -468,6 +481,7 @@ test('secrets.js deterministic barriers: own in-flight rename skips false reload
     teamTools: [],
     readOnly: () => readOnlyReason,
     hasLoaded: () => true,
+    onStoreSync: fn => { syncListeners1.add(fn); return () => syncListeners1.delete(fn) },
     botOf: id => rt.state.bots[id],
     selfOf: id => id,
     isBotSession: id => id === 'a',
@@ -517,15 +531,15 @@ test('secrets.js deterministic barriers: own in-flight rename skips false reload
   await published1
   readOnlyReason = 'Another host'
   const changedDuringOwnRename = secretsChangedCalls
-  rt.onStoreSync()
-  rt.onStoreSync()
+  triggerStoreSync1()
+  triggerStoreSync1()
   await Promise.resolve()
   assert.equal(secretsChangedCalls, changedDuringOwnRename, 'own published rename before continuation must not trigger false reload')
   releaseRenameResolve()
   await write1
   const changedAfterOwnWrite = secretsChangedCalls
   assert.equal(changedAfterOwnWrite, changedDuringOwnRename + 1, 'secret-set emits one notification upon completion')
-  rt.onStoreSync()
+  triggerStoreSync1()
   await Promise.resolve()
   assert.equal(secretsChangedCalls, changedAfterOwnWrite, 'settled own rename must remain unchanged on read-only sync')
 
@@ -579,6 +593,8 @@ test('secrets.js deterministic barriers: own in-flight rename skips false reload
   let failOnAssertCall = 0
   let assertCount = 0
   const secretsPath2 = join(home2, 'secrets.json')
+  const syncListeners2 = new Set()
+  const triggerStoreSync2 = () => { for (const fn of syncListeners2) fn() }
   const rt2 = {
     ctx: ctx2,
     home: home2,
@@ -586,6 +602,7 @@ test('secrets.js deterministic barriers: own in-flight rename skips false reload
     teamTools: [],
     readOnly: () => readOnly2,
     hasLoaded: () => true,
+    onStoreSync: fn => { syncListeners2.add(fn); return () => syncListeners2.delete(fn) },
     teamWriteLease: () => ({ epoch: 1 }),
     assertTeamWriteLease: () => {
       assertCount += 1
@@ -656,7 +673,7 @@ test('secrets.js deterministic barriers: own in-flight rename skips false reload
         ],
       }, null, 2))
       fs.renameSync(tmp, secretsPath2)
-      rt2.onStoreSync()
+      triggerStoreSync2()
       throw Object.assign(new Error('lease lost after reload'), { code: 'ELOCKLOST' })
     }
     return origAssert2()
