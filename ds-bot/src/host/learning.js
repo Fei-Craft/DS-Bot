@@ -11,7 +11,7 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { replaceFile, writeFileFlushed } from './files.js'
 import { within } from './folders.js'
 import { looksLikeKey, looksSecret, writtenIn } from './memory.js'
-import { splitRef } from './text.js'
+import { estimateTokens, splitRef } from './text.js'
 import { isLocalAgentRoute } from './local-agents/engines.js'
 import { canBotEditCapability, validateCapabilityName } from './capabilities.js'
 import { BUILTIN_CAPABILITIES } from './catalog-skills.js'
@@ -749,6 +749,16 @@ export function install(rt) {
     if (rt.isPrivate?.(botId) === true) return true
     return Array.isArray(state.privateArchives) && state.privateArchives.some(entry => entry?.id === botId)
   }
+  const isProvenNonPrivateBotId = (botId) => {
+    if (typeof botId !== 'string' || botId === '') return false
+    if (isPrivateOrArchivedPrivate(botId)) return false
+    const liveBot = rt.botOf(botId)
+    if (liveBot === undefined) return false
+    return liveBot.private !== true && rt.isPrivate?.(botId) !== true
+  }
+  const isDeclinePrivacyRestricted = entry => (
+    entry?.private === true || !isProvenNonPrivateBotId(entry?.botId)
+  )
   const agentsQueueKey = (folder, botId, botIsPrivate) => (botIsPrivate ? `private:${botId}:${folder}` : folder)
   const agentsQueueFolder = (key, group) => {
     if (typeof group?.folder === 'string' && group.folder !== '') return group.folder
@@ -811,11 +821,30 @@ export function install(rt) {
     savedItems: state.capabilities?.items,
   }, name, botId)
 
-  const learningShot = (bot, system, text, tag, options) => (
-    typeof rt.auxiliaryShot === 'function'
-      ? rt.auxiliaryShot(bot, system, text, tag, options)
-      : rt.botShot(bot, system, text, tag, options)
-  )
+  const fitsAuxiliaryWindow = async (bot, system, text, { privacyRestricted = false } = {}) => {
+    if (!splitRef(state.prefs?.auxiliaryModel)?.model) return true
+    if (typeof rt.usableWindowFor !== 'function') return true
+    const withAux = await rt.usableWindowFor(bot, { includeAuxiliary: true, privacyRestricted }).catch(() => undefined)
+    if (withAux === undefined) return true
+    const ownOnly = await rt.usableWindowFor(bot, { includeAuxiliary: false }).catch(() => undefined)
+    // Only bypass the auxiliary model when it actually narrows the usable window below
+    // the Bot's own window (or below the default when own window is undeclared).
+    if (ownOnly !== undefined && withAux >= ownOnly) return true
+    const estimatedTokens = estimateTokens(system) + estimateTokens(text)
+    return estimatedTokens <= Math.floor(withAux * 0.85)
+  }
+
+  const learningShot = async (bot, system, text, tag, options = {}) => {
+    options.signal?.throwIfAborted?.()
+    if (typeof rt.auxiliaryShot !== 'function') return rt.botShot(bot, system, text, tag, options)
+    const fits = await fitsAuxiliaryWindow(bot, system, text, { privacyRestricted: options.privacyRestricted === true })
+    options.signal?.throwIfAborted?.()
+    if (!fits) {
+      const { validate: _validate, privacyRestricted: _privacyRestricted, taskLabel: _taskLabel, ...botOpts } = options
+      return rt.botShot(bot, system, text, tag, botOpts)
+    }
+    return rt.auxiliaryShot(bot, system, text, tag, options)
+  }
 
   async function reviewSkill(bot, records, { agentsMd, pendingAgentsEdits = [], queuedAgentsLines = [], instructions, memoryLines = [], signal } = {}) {
     const skills = skillsOf()
@@ -837,6 +866,7 @@ export function install(rt) {
     const updatable = learned.filter(editable)
     const retireable = learned.filter(name => !updatable.includes(name) && !packInherited(name))
     const library = Object.values(skills).filter(item => !updatable.includes(item.name)).map(item => ({ name: item.name, description: item.description }))
+    const declinedSkills = data().declined.filter(entry => entry.kind !== 'agents')
     const text = skillRequest({
       bot,
       lines: records.map(item => item.text),
@@ -846,7 +876,7 @@ export function install(rt) {
       teamLearnedCount,
       teamLimit: settings.teamLearnedMax,
       library,
-      declined: data().declined.filter(entry => entry.kind !== 'agents'),
+      declined: declinedSkills,
       agentsMd,
       pendingAgentsEdits,
       queuedAgentsLines,
@@ -855,8 +885,12 @@ export function install(rt) {
       language: writtenIn(ownerBodies(records), rt.uiLanguage?.()),
       limit: settings.learnedMax,
     })
+    // Fail closed if any team-wide declined skill included in the prompt came from a
+    // Private Bot (or cannot be proven to belong to a live non-private Bot) so Private
+    // Bot declined skill proposals never cross providers via auxiliaryModel.
     const privacyRestricted = isPrivateOrArchivedPrivate(bot.id)
       || records.some(item => item?.private === true || isPrivateOrArchivedPrivate(item?.botId))
+      || declinedSkills.some(isDeclinePrivacyRestricted)
     const isValidSkillReply = (raw) => {
       const parsed = parseJson(raw)
       if (parsed === undefined) return false
@@ -920,10 +954,12 @@ export function install(rt) {
     }
     const language = records.length > 0 ? writtenIn(ownerBodies(records), rt.uiLanguage?.()) : rt.uiLanguage?.()
     const enforceTrim = trimOnly || (current !== undefined && current.length >= settings.agentsTrimThreshold)
-    const request = agentsRequest({ folder, current, lines: records.map(item => item.text), declined: data().declined, language, trimOnly: enforceTrim, trimThreshold: settings.agentsTrimThreshold, staleDays: settings.agentsHygieneStaleDays, hygiene, instructions })
+    const declinedAgents = data().declined.filter(entry => entry.kind === 'agents' && entry.folder === folder)
+    const request = agentsRequest({ folder, current, lines: records.map(item => item.text), declined: declinedAgents, language, trimOnly: enforceTrim, trimThreshold: settings.agentsTrimThreshold, staleDays: settings.agentsHygieneStaleDays, hygiene, instructions })
     const privacyRestricted = queuePrivacyRestricted === true
       || isPrivateOrArchivedPrivate(bot.id)
       || records.some(item => item?.private === true || isPrivateOrArchivedPrivate(item?.botId))
+      || declinedAgents.some(isDeclinePrivacyRestricted)
     const isValidAgentsReply = (raw) => {
       const parsed = agentsAnswer(raw, current)
       if (parsed === undefined || parsed === null || typeof parsed !== 'object') return false
@@ -1826,9 +1862,24 @@ export function install(rt) {
       }
       if (approve !== true) {
         settle('declined')
+        const declinedByPrivate = isPrivateOrArchivedPrivate(proposal.botId)
         const decline = proposal.kind === 'agents'
-          ? { kind: 'agents', folder: proposal.folder, edits: proposal.edits.map(({ op, text, old }) => ({ op, text, old })), at: Date.now() }
-          : { action: proposal.action, name: proposal.name, description: proposal.description, at: Date.now() }
+          ? {
+            kind: 'agents',
+            folder: proposal.folder,
+            edits: proposal.edits.map(({ op, text, old }) => ({ op, text, old })),
+            botId: proposal.botId,
+            ...(declinedByPrivate ? { private: true } : {}),
+            at: Date.now(),
+          }
+          : {
+            action: proposal.action,
+            name: proposal.name,
+            description: proposal.description,
+            botId: proposal.botId,
+            ...(declinedByPrivate ? { private: true } : {}),
+            at: Date.now(),
+          }
         store.declined = [...store.declined, decline].slice(-settings.declinedMax)
         await persist()
         rt.inboxChanged?.()

@@ -3468,12 +3468,13 @@ export function install(rt) {
     // local-agent / Private-Bot / mixed-privacy-group / forbidCrossProvider guards
     // hold even when ownRef was inherited.
     const ownInfo = await resolveShotRoute(bot).catch(() => undefined)
-    const ownResolved = ownInfo?.route
+    if (ownInfo === undefined) return undefined
+    const ownResolved = ownInfo.route
     const restricted = privacyRestricted === true || isPrivacyRestrictedAuxiliary(bot, roomId)
-    if (forbidCrossProvider && (ownInfo?.authorizedProvider === undefined || ownInfo.authorizedProvider !== auxRoute.provider)) {
+    if (forbidCrossProvider && (ownInfo.authorizedProvider === undefined || ownInfo.authorizedProvider !== auxRoute.provider)) {
       return undefined
     }
-    if (restricted && (ownResolved?.provider !== auxRoute.provider || ownInfo?.authorizedProvider !== auxRoute.provider)) {
+    if (restricted && (ownResolved?.provider !== auxRoute.provider || ownInfo.authorizedProvider !== auxRoute.provider)) {
       return undefined
     }
     if (ownResolved !== undefined) {
@@ -3486,7 +3487,7 @@ export function install(rt) {
   }
 
   const auxiliaryShot = async (bot, system, text, tag, options = {}) => {
-    const { validate, fallbackText, onFallback, roomId, privacyRestricted = false, taskLabel = 'memory task', ...shotOpts } = options
+    const { validate, fallbackText, fallbackSystem, fallbackCrossProviderText, onFallback, roomId, privacyRestricted = false, taskLabel = 'memory task', ...shotOpts } = options
     const callBotShot = (...args) => (rt.botShot ?? botShot)(...args)
     const auxRoute = await resolveAuxiliaryRoute(bot, {
       roomId,
@@ -3495,9 +3496,21 @@ export function install(rt) {
     })
     const resolveFallback = async (afterAuxiliary = false) => {
       onFallback?.({ afterAuxiliary })
-      return typeof fallbackText === 'function' ? await fallbackText({ afterAuxiliary }) : (fallbackText ?? text)
+      const nextText = typeof fallbackText === 'function' ? await fallbackText({ afterAuxiliary }) : (fallbackText ?? text)
+      const nextSystem = typeof fallbackSystem === 'function' ? await fallbackSystem({ afterAuxiliary }) : (fallbackSystem ?? system)
+      const nextCrossProvider = typeof fallbackCrossProviderText === 'function'
+        ? await fallbackCrossProviderText({ afterAuxiliary })
+        : (fallbackCrossProviderText ?? shotOpts.crossProviderText)
+      return {
+        text: nextText,
+        system: nextSystem,
+        opts: nextCrossProvider === undefined ? shotOpts : { ...shotOpts, crossProviderText: nextCrossProvider },
+      }
     }
-    if (auxRoute === undefined) return callBotShot(bot, system, await resolveFallback(false), tag, shotOpts)
+    if (auxRoute === undefined) {
+      const fb = await resolveFallback(false)
+      return callBotShot(bot, fb.system, fb.text, tag, fb.opts)
+    }
     try {
       const raw = await callBotShot(bot, system, text, tag, { ...shotOpts, reviewRoute: auxRoute })
       if (typeof validate !== 'function' || validate(raw)) return raw
@@ -3508,7 +3521,8 @@ export function install(rt) {
       rt.warn?.('ds-bot: auxiliary model %s/%s failed for %s, falling back to Bot model: %s', auxRoute.provider, auxRoute.model, taskLabel, error?.message ?? error)
     }
     if (shotOpts.signal?.aborted) shotOpts.signal.throwIfAborted()
-    return callBotShot(bot, system, await resolveFallback(true), tag, shotOpts)
+    const fb = await resolveFallback(true)
+    return callBotShot(bot, fb.system, fb.text, tag, fb.opts)
   }
 
   const reviewShot = (bot, system, text, tag, signal, options = {}) => {
@@ -3539,11 +3553,11 @@ export function install(rt) {
   const formatSummaryLine = entry => `- ${entry.file.topic ? `[[${entry.file.topic}]] ` : ''}${entry.text}`
   const activeLinesFor = (files, day) => allEntries(files).filter(entry => !isExpired(entry, day)).map(formatSummaryLine)
 
-  async function usableWindowFor(keeper, { includeAuxiliary = true, roomId, forbidCrossProvider = false } = {}) {
+  async function usableWindowFor(keeper, { includeAuxiliary = true, roomId, forbidCrossProvider = false, privacyRestricted = false } = {}) {
     if (keeper !== undefined) await noteWindow(keeper).catch(() => {})
     let usable = keeper === undefined ? undefined : windowUsable(keeper)
     const auxRoute = includeAuxiliary && keeper !== undefined
-      ? await resolveAuxiliaryRoute(keeper, { roomId, forbidCrossProvider })
+      ? await resolveAuxiliaryRoute(keeper, { roomId, forbidCrossProvider, privacyRestricted })
       : undefined
     if (auxRoute !== undefined) {
       const sid = rt.chatOf?.(keeper.id) ?? keeper.id
@@ -4393,6 +4407,6 @@ export function install(rt) {
     },
     memoryReviewEnabled: reviewOn, memoryReviewChanged,
     memoryNews: () => Object.fromEntries([...news].map(([id, entry]) => [id, rt.roomOf(id) === undefined ? entry : { ...entry, text: projectMemory(id, entry.text) }])),
-    botShot, auxiliaryShot, tidyMemoryNow: tidyNow, tidyMemoryTick: tidyTick, pruneMemorySnapshots: pruneSnapshotsAsync,
+    botShot, auxiliaryShot, usableWindowFor, tidyMemoryNow: tidyNow, tidyMemoryTick: tidyTick, pruneMemorySnapshots: pruneSnapshotsAsync,
   })
 }

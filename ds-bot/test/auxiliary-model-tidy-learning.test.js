@@ -773,3 +773,335 @@ test('learning transparently falls back on auxiliary error, unparseable reply, o
   assert.ok(env.warnings.some(line => /auxiliary model openai\/gpt-mini failed for learning review/.test(line)))
   assert.ok(env.warnings.some(line => /auxiliary model openai\/gpt-mini returned unparseable reply for learning review/.test(line)))
 })
+
+// ---------------------------------------------------------------------------
+// Remediation regression tests (security, validation, window budgets, fallbacks)
+
+test('learning fails closed on Private Bot and legacy untagged declined skills in team history while allowing same-provider auxiliary', async (t) => {
+  const history = {
+    [PRIV_EXPLICIT_ID]: [...DEFAULT_CHAT],
+    b2: [...DEFAULT_CHAT],
+  }
+  const privateSkillProposal = JSON.stringify({
+    action: 'create',
+    name: 'vault-secret-flow',
+    description: 'Private vault audit workflow that must stay on the authorized provider.',
+    content: '1. Verify vault boundary.\n2. Confirm zero leakage.',
+    why: 'User asked for a private workflow.',
+  })
+  const replies = [
+    // 1. Private Bot proposes a skill on its own provider (refusing cross-provider openai/gpt-mini)
+    privateSkillProposal,
+    // 2. Public Bot b2 (model: deepseek/v4) reviews skills with Private Bot's declined skill in history and cross-provider openai/gpt-mini -> MUST refuse cross-provider and stay on deepseek/v4!
+    JSON.stringify({ action: 'none', reason: 'already declined' }),
+    // 3. Public Bot b2 with same-provider auxiliaryModel deepseek/flash -> ALLOWED on deepseek/flash!
+    JSON.stringify({ action: 'none', reason: 'same provider allowed' }),
+  ]
+  const env = start({ replies, history })
+  t.after(() => env.stop())
+  await env.call('state')
+  assert.equal((await env.call('set-prefs', { auxiliaryModel: 'openai/gpt-mini' })).ok, true)
+
+  // Step 1: Private Bot creates a skill proposal, then user declines it -> enters team-wide declined history.
+  await finishTurn(env.ctx, PRIV_EXPLICIT_ID)
+  assert.equal(await env.rt.learningRun(), 1)
+  const privProp = Object.values(env.learningState().proposals)[0]
+  assert.equal(privProp.botId, PRIV_EXPLICIT_ID)
+  assert.equal((await env.call('learning-answer', { id: privProp.id, approve: false })).ok, true)
+  assert.equal(env.learningState().declined[0].botId, PRIV_EXPLICIT_ID)
+  assert.equal(env.learningState().declined[0].private, true)
+
+  // Step 2: Public Bot b2 runs reviewSkill (prompt includes the declined Private Bot skill).
+  // Must NOT send to cross-provider openai/gpt-mini — must fall back to primary deepseek/v4!
+  await finishTurn(env.ctx, 'b2')
+  await env.rt.learningRun()
+  assert.equal(routeOf(env.requests[1]), 'deepseek/v4', 'public Bot reviewSkill with Private Bot declined history must refuse cross-provider auxiliaryModel')
+  assert.match(promptOf(env.requests[1]), /vault-secret-flow/)
+
+  // Step 3: Same-provider auxiliary (deepseek/flash) IS allowed!
+  assert.equal((await env.call('set-prefs', { auxiliaryModel: 'deepseek/flash' })).ok, true)
+  history.b2.push(
+    { event: { seq: 12, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always verify release notes before tagging.' }] } } },
+    { event: { seq: 13, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Understood.' }] } } } },
+  )
+  await finishTurn(env.ctx, 'b2')
+  await env.rt.learningRun()
+  assert.equal(routeOf(env.requests[2]), 'deepseek/flash', 'same-provider auxiliaryModel must still be allowed when private declines exist')
+
+  // Step 4: Legacy persisted declined entry lacking botId/private must ALSO fail closed against cross-provider auxiliary!
+  const legacyEnv = start({
+    replies: [JSON.stringify({ action: 'none', reason: 'legacy safe' })],
+    learningSeed: {
+      pending: { b2: ['b2'] },
+      declined: [{ action: 'create', name: 'legacy-unknown-origin', description: 'Declined before botId tagging', at: 1 }],
+    },
+  })
+  t.after(() => legacyEnv.stop())
+  await legacyEnv.call('state')
+  assert.equal((await legacyEnv.call('set-prefs', { auxiliaryModel: 'openai/gpt-mini' })).ok, true)
+  await legacyEnv.rt.learningRun()
+  assert.equal(routeOf(legacyEnv.requests[0]), 'deepseek/v4', 'legacy untagged declined skill must fail closed against cross-provider auxiliaryModel')
+})
+
+test('memory-tidy rejects unknown ops and malformed change items from auxiliary model during profile audits while keeping empty changes valid', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-aux-tidy-val-'))
+  seedMemoryFile(join(home, 'memory', 'bots', 'b2'), 'MEMORY.md', makeMemoryLines('vl', 5))
+
+  const replies = [
+    // 1. Profile audit on same-provider auxiliary deepseek/flash returns unrecognized op "remove" -> MUST fall back to primary deepseek/v4!
+    JSON.stringify({ changes: [{ op: 'remove', entry: 1 }] }),
+    JSON.stringify({ changes: [{ op: 'retire', entry: 1, why: 'superseded after role change' }] }),
+    // 2. Profile audit on deepseek/flash returns malformed merge (single entry / out-of-range) -> MUST fall back to primary deepseek/v4!
+    JSON.stringify({ changes: [{ op: 'merge', entries: [1], text: 'invalid single-entry merge' }] }),
+    JSON.stringify({ changes: [{ op: 'retire', entry: 2, why: 'primary handled malformed merge' }] }),
+    // 3. Profile audit on deepseek/flash returns valid empty {"changes":[]} -> accepted without primary fallback!
+    JSON.stringify({ changes: [] }),
+  ]
+  const env = start({ home, replies })
+  t.after(() => env.stop())
+  await env.call('state')
+  assert.equal((await env.call('set-prefs', { auxiliaryModel: 'deepseek/flash' })).ok, true)
+
+  // Case 1: {"changes":[{"op":"remove","entry":1}]} falls back to primary deepseek/v4 and retires entry 1.
+  assert.equal((await env.call('update-bot', { id: 'b2', instructions: 'Profile v2: audit old notes.' })).ok, true)
+  await env.rt.tidyMemoryNow('bot:b2')
+  assert.deepEqual(env.requests.slice(0, 2).map(routeOf), ['deepseek/flash', 'deepseek/v4'])
+  assert.doesNotMatch(env.readMem('bots', 'b2', 'MEMORY.md'), /vl fact 1 /, 'primary fallback must execute valid retire after rejecting unknown op "remove"')
+  const tidied1 = JSON.parse(env.readMem('bots', 'b2', 'tidied.json'))
+  assert.equal(tidied1.profileAuditPending, undefined)
+  assert.equal(typeof tidied1.profileHash, 'string')
+
+  // Case 2: malformed merge triggers fallback to primary deepseek/v4 (entry 2 of remaining [fact 2, fact 3, fact 4, fact 5] is fact 3).
+  assert.equal((await env.call('update-bot', { id: 'b2', instructions: 'Profile v3: audit again.' })).ok, true)
+  await env.rt.tidyMemoryNow('bot:b2')
+  assert.deepEqual(env.requests.slice(2, 4).map(routeOf), ['deepseek/flash', 'deepseek/v4'])
+  assert.doesNotMatch(env.readMem('bots', 'b2', 'MEMORY.md'), /vl fact 3 /)
+
+  // Case 3: valid empty {"changes":[]} completes directly on auxiliary without primary fallback.
+  assert.equal((await env.call('update-bot', { id: 'b2', instructions: 'Profile v4: nothing stale.' })).ok, true)
+  await env.rt.tidyMemoryNow('bot:b2')
+  assert.equal(env.requests.length, 5)
+  assert.equal(routeOf(env.requests[4]), 'deepseek/flash')
+  assert.ok(env.warnings.some(line => /auxiliary model deepseek\/flash returned unparseable reply for memory tidy/.test(line)))
+})
+
+test('resolveAuxiliaryRoute returns undefined immediately when resolveShotRoute fails, avoiding double failure and misleading auxiliary warning', async (t) => {
+  const env = start({ providers: [] })
+  t.after(() => env.stop())
+  await env.call('state')
+  // Seed auxiliaryModel directly in prefs while no providers/models exist so resolveShotRoute(bot) throws.
+  env.rt.state.prefs.auxiliaryModel = 'openai/gpt-mini'
+  const bot = env.rt.botOf('b2')
+
+  let botShotCalls = 0
+  const origBotShot = env.rt.botShot
+  env.rt.botShot = async (...args) => {
+    botShotCalls += 1
+    return origBotShot(...args)
+  }
+
+  await assert.rejects(
+    () => env.rt.auxiliaryShot(bot, 'system', 'prompt', { sessionId: 'b2', kind: 'memory' }, { taskLabel: 'memory tidy' }),
+    /No model is available/,
+  )
+  assert.equal(botShotCalls, 1, 'auxiliaryShot must invoke botShot exactly once when resolveShotRoute fails')
+  assert.equal(
+    env.warnings.some(line => /auxiliary model openai\/gpt-mini failed/.test(line)),
+    false,
+    'must not log misleading auxiliary fallback warning when Bot own route cannot be resolved',
+  )
+})
+
+test('memory-tidy re-selects with keeper window and forces botShot when small auxiliary window drops selection below minEntries', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-aux-tidy-min-'))
+  // 4 large entries (~1,500 chars each = ~6,000 chars total):
+  // - 8k auxiliary window yields auxBudget = 4,000 chars -> selects only 2 entries (< minEntries=4)!
+  // - 128k keeper window yields keeperBudget = 31,000 chars -> selects all 4 entries (>= minEntries=4)!
+  seedMemoryFile(join(home, 'memory', 'bots', 'b2'), 'MEMORY.md', makeMemoryLines('lg', 4, 1480))
+
+  const replies = [
+    JSON.stringify({ changes: [{ op: 'retire', entry: 4, why: 'stale large entry' }] }),
+  ]
+  const env = start({
+    home,
+    replies,
+    modelInfo: (provider, model) => (
+      provider === 'openai' && model === 'gpt-mini'
+        ? { context: { contextWindow: 8_000 }, defaultMaxTokens: 1_000 }
+        : { context: { contextWindow: 128_000 }, defaultMaxTokens: 4_000 }
+    ),
+  })
+  t.after(() => env.stop())
+  await env.call('state')
+  assert.equal((await env.call('set-prefs', { auxiliaryModel: 'openai/gpt-mini' })).ok, true)
+
+  await env.rt.tidyMemoryNow('bot:b2')
+  assert.equal(env.requests.length, 1, 'must bypass small auxiliary model directly to keeper primary model')
+  assert.equal(routeOf(env.requests[0]), 'deepseek/v4')
+  assert.match(promptOf(env.requests[0]), /lg fact 4 /)
+  assert.doesNotMatch(env.readMem('bots', 'b2', 'MEMORY.md'), /lg fact 4 /, 'keeper tidy must execute and retire entry 4 instead of skipping tidy')
+  assert.equal(env.warnings.some(line => /auxiliary model/.test(line)), false)
+})
+
+test('memory-tidy fallbackText expands back to keeper window on auxiliary failure (bot and group scopes with vault re-mask)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-aux-tidy-expand-'))
+  seedMemoryFile(join(home, 'memory', 'bots', 'b2'), 'MEMORY.md', makeMemoryLines('ex', 18, 450))
+  seedMemoryFile(join(home, 'memory', 'groups', 'r_pub'), 'MEMORY.md', makeMemoryLines('gx', 18, 450))
+
+  const rooms = {
+    r_pub: {
+      id: 'r_pub',
+      name: 'PublicRoom',
+      named: true,
+      members: ['m1', 'b2'],
+      admin: 'm1',
+      mode: 'everyone',
+      notice: '',
+      sessions: { m1: 'g-pub-m1', b2: 'g-pub-b2' },
+      seq: 1,
+      log: [{ who: 'User', text: 'Shared group notes.', seq: 1 }],
+    },
+  }
+  let vaultChecksOnGroupFallback = 0
+  let groupFallbackTriggered = false
+  const replies = async (req) => {
+    if (routeOf(req) === 'openai/gpt-mini') {
+      if (promptOf(req).includes('gx fact')) groupFallbackTriggered = true
+      return { text: '', finish: 'error', failure: '503 aux overloaded' }
+    }
+    if (promptOf(req).includes('ex fact 18')) {
+      return JSON.stringify({ changes: [{ op: 'retire', entry: 18, why: 'entry 18 visible only in expanded fallback' }] })
+    }
+    if (promptOf(req).includes('gx fact 18')) {
+      return JSON.stringify({ changes: [{ op: 'retire', entry: 18, why: 'group entry 18 visible in expanded fallback' }] })
+    }
+    return JSON.stringify({ changes: [] })
+  }
+  const env = start({
+    home,
+    seed: makeTeam({ rooms }),
+    replies,
+    modelInfo: (provider, model) => (
+      provider === 'openai' && model === 'gpt-mini'
+        ? { context: { contextWindow: 8_000 }, defaultMaxTokens: 1_000 }
+        : { context: { contextWindow: 128_000 }, defaultMaxTokens: 4_000 }
+    ),
+  })
+  t.after(() => env.stop())
+  const origVaultUnavailable = env.rt.groupVaultUnavailable
+  env.rt.groupVaultUnavailable = () => {
+    if (groupFallbackTriggered) vaultChecksOnGroupFallback += 1
+    return origVaultUnavailable?.() ?? false
+  }
+  await env.call('state')
+  assert.equal((await env.call('set-prefs', { auxiliaryModel: 'openai/gpt-mini' })).ok, true)
+
+  // 1. Bot scope: auxiliary receives trimmed prompt, fails -> primary receives ALL 18 entries and retires entry 18!
+  await env.rt.tidyMemoryNow('bot:b2')
+  assert.deepEqual(env.requests.slice(0, 2).map(routeOf), ['openai/gpt-mini', 'deepseek/v4'])
+  assert.match(promptOf(env.requests[0]), /other entries are not included in this pass/)
+  assert.doesNotMatch(promptOf(env.requests[0]), /ex fact 18 /)
+  assert.doesNotMatch(promptOf(env.requests[1]), /other entries are not included in this pass/, 'primary fallback must expand prompt to full keeper window')
+  assert.match(promptOf(env.requests[1]), /ex fact 18 /)
+  assert.doesNotMatch(env.readMem('bots', 'b2', 'MEMORY.md'), /ex fact 18 /, 'applyTidy must use expanded selected array so entry 18 is retired on disk')
+
+  // 2. Group scope: auxiliary receives trimmed prompt, fails -> fallback re-checks vault, expands to all 18 entries, and retires entry 18!
+  await env.rt.tidyMemoryNow('group:r_pub')
+  assert.deepEqual(env.requests.slice(2, 4).map(routeOf), ['openai/gpt-mini', 'deepseek/v4'])
+  assert.match(promptOf(env.requests[2]), /other entries are not included in this pass/)
+  assert.doesNotMatch(promptOf(env.requests[3]), /other entries are not included in this pass/)
+  assert.match(promptOf(env.requests[3]), /gx fact 18 /)
+  assert.ok(vaultChecksOnGroupFallback >= 1, 'group fallback must re-check groupVaultUnavailable after auxiliary failure')
+  assert.doesNotMatch(env.readMem('groups', 'r_pub', 'MEMORY.md'), /gx fact 18 /)
+  // 3. MEMORY_CROSS_PROVIDER_SKIPPED safeShot fallback: auxiliary fails on trimmed prompt -> expands to full keeper window and retires entry 18 while preserving profileAuditPending!
+  const safeHome = mkdtempSync(join(tmpdir(), 'ds-bot-aux-tidy-safe-exp-'))
+  seedMemoryFile(join(safeHome, 'memory', 'bots', 'b2'), 'MEMORY.md', makeMemoryLines('sx', 18, 450))
+  writeFileSync(join(safeHome, 'memory', 'bots', 'b2', 'tidied.json'), JSON.stringify({
+    day: '2026-09-01',
+    time: '2026-09-01T00:00:00.000Z',
+    profileAuditPending: true,
+  }))
+  const safeSeed = makeTeam()
+  safeSeed.bots.b2.model = 'anthropic/claude'
+  const safeEnv = start({
+    home: safeHome,
+    seed: safeSeed,
+    replies: [
+      { text: '', finish: 'error', failure: '503 safeShot aux down' },
+      JSON.stringify({ changes: [{ op: 'retire', entry: 18, why: 'retired via expanded safeShot fallback' }] }),
+    ],
+    modelInfo: (provider, model) => (
+      provider === 'openai' && model === 'gpt-mini'
+        ? { context: { contextWindow: 8_000 }, defaultMaxTokens: 1_000 }
+        : { context: { contextWindow: 128_000 }, defaultMaxTokens: 4_000 }
+    ),
+  })
+  t.after(() => safeEnv.stop())
+  await safeEnv.call('state')
+  assert.equal((await safeEnv.call('set-prefs', { auxiliaryModel: 'openai/gpt-mini' })).ok, true)
+  await safeEnv.rt.tidyMemoryNow('bot:b2')
+  assert.deepEqual(safeEnv.requests.map(routeOf), ['openai/gpt-mini', 'deepseek/v4'])
+  assert.match(promptOf(safeEnv.requests[0]), /other entries are not included in this pass/)
+  assert.doesNotMatch(promptOf(safeEnv.requests[1]), /other entries are not included in this pass/, 'safeShot fallback must expand to full keeper window')
+  assert.doesNotMatch(promptOf(safeEnv.requests[1]), /Write crisp memos\./, 'safeShot fallback must remain profile-free')
+  assert.match(promptOf(safeEnv.requests[1]), /sx fact 18 /)
+  assert.doesNotMatch(safeEnv.readMem('bots', 'b2', 'MEMORY.md'), /sx fact 18 /)
+  const safeTidied = JSON.parse(safeEnv.readMem('bots', 'b2', 'tidied.json'))
+  assert.equal(safeTidied.profileAuditPending, true, 'profileAuditPending must remain true after profile-free safeShot fallback')
+})
+
+test('learning bypasses small-window auxiliaryModel directly to primary botShot when reviewSkill or reviewAgents prompt exceeds auxiliary window', async (t) => {
+  const bigAgentsContent = [
+    '# Project Rules',
+    ...Array.from({ length: 180 }, (_, idx) => `- Rule ${idx + 1}: keep subsystem-${idx + 1} verified with deterministic checks across every build and deployment stage.`),
+  ].join('\n')
+  const bigFolder = makeProjectDir(t, bigAgentsContent)
+  const seed = makeTeam()
+  seed.bots.b2.workDir = bigFolder
+
+  // Long conversation on b3 (no folder): 12 substantive turns (~21.6k chars, under textMax=24k)
+  // exceeding the 8k auxiliary usable window (~5,950 tokens).
+  const bigChat = Array.from({ length: 12 }, (_, idx) => ([
+    { event: { seq: 10 + idx * 2, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: `Always follow checklist part ${idx + 1}: ${`step-${idx + 1}-verification `.repeat(80)}` }] } } },
+    { event: { seq: 11 + idx * 2, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: `Confirmed part ${idx + 1}.` }] } } } },
+  ])).flat()
+  // Short conversation on m1 (no folder) that easily fits inside 8k auxiliary window.
+  const smallChat = [...DEFAULT_CHAT]
+
+  const replies = [
+    // 1. b2 reviewAgents (large AGENTS.md) -> bypasses small auxiliary directly to deepseek/v4
+    JSON.stringify({ action: 'none', reason: 'agents ok' }),
+    // 2. b2 reviewSkill (carries large AGENTS.md preview) -> bypasses small auxiliary directly to deepseek/v4
+    JSON.stringify({ action: 'none', reason: 'skill ok' }),
+    // 3. b3 reviewSkill (large chat transcript) -> bypasses small auxiliary directly to deepseek/v4
+    JSON.stringify({ action: 'none', reason: 'large chat ok' }),
+    // 4. m1 reviewSkill (small prompt) -> STILL routes through openai/gpt-mini!
+    JSON.stringify({ action: 'none', reason: 'small chat uses auxiliary' }),
+  ]
+  const env = start({
+    seed,
+    replies,
+    history: { b2: [...DEFAULT_CHAT], b3: bigChat, m1: smallChat },
+    modelInfo: (provider, model) => (
+      provider === 'openai' && model === 'gpt-mini'
+        ? { context: { contextWindow: 8_000 }, defaultMaxTokens: 1_000 }
+        : { context: { contextWindow: 128_000 }, defaultMaxTokens: 4_000 }
+    ),
+  })
+  t.after(() => env.stop())
+  await env.call('state')
+  assert.equal((await env.call('set-prefs', { auxiliaryModel: 'openai/gpt-mini' })).ok, true)
+
+  await finishTurn(env.ctx, 'b2')
+  await finishTurn(env.ctx, 'b3')
+  await finishTurn(env.ctx, 'm1')
+  await env.rt.learningRun()
+
+  assert.deepEqual(env.requests.map(routeOf), [
+    'deepseek/v4',
+    'deepseek/v4',
+    'deepseek/v4',
+    'openai/gpt-mini',
+  ], 'oversized reviewAgents and reviewSkill prompts must bypass small auxiliary directly to primary while small prompts still use auxiliary')
+  assert.equal(env.warnings.some(line => /auxiliary model/.test(line)), false, 'pre-flight window bypass must produce zero auxiliary failure warnings')
+})

@@ -2000,6 +2000,8 @@ export interface HostRuntime {
   updateView: any
   /** @owner src/host/handoffs.js */
   upstreamOf: any
+  /** @owner src/host/memory.js */
+  usableWindowFor: any
   /** @owner src/host/usage.js */
   usageDayRows: any
   /** @owner src/host/usage.js */
