@@ -31246,6 +31246,7 @@ var SHARED_ROSTER_FIELDS = [
   "inbox",
   "botTails",
   "releaseNotes",
+  "announcements",
   "closedCards",
   "resolvedViews",
   "imageLimits"
@@ -34496,6 +34497,7 @@ var LIVE_ROSTER_FIELDS = [
   { key: "speech", mode: "boolean", fallback: false },
   { key: "telemetryPrompt", mode: "boolean", fallback: false },
   { key: "releaseNotes", mode: "json", fallback: null },
+  { key: "announcements", mode: "json", fallback: null },
   { key: "corruptSessions", mode: "json", fallback: {} }
 ];
 function diffLiveRosterFields(value, base) {
@@ -133575,7 +133577,7 @@ function isSessionNavigationBlocked({
   isRecording = isShortcutRecording
 } = {}) {
   if (isRecording?.() === true) return true;
-  if (ui && (ui.shortcuts || ui.palette || ui.groupSearch || ui.releaseNotes || ui.memory || ui.settings || ui.newChat || ui.exchange || ui.groupActivity || ui.signIn)) {
+  if (ui && (ui.shortcuts || ui.palette || ui.groupSearch || ui.releaseNotes || ui.announcements || ui.memory || ui.settings || ui.newChat || ui.exchange || ui.groupActivity || ui.signIn)) {
     return true;
   }
   if (doc && typeof doc.querySelectorAll === "function") {

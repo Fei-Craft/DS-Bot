@@ -20,6 +20,9 @@ import {
   splitAnnouncementParagraphs,
 } from '../src/shared/announcements.js'
 import { manifestEntry } from '../src/host/storage-manifest.js'
+import { indexRoster } from '../src/client/sources.js'
+import { createTeamPull, createTeamStore, diffLiveRosterFields } from '../src/client/team-core/index.js'
+import { isSessionNavigationBlocked } from '../src/client/session-history.js'
 import { fakeContext } from './fake-ctx.js'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -647,4 +650,73 @@ test('host announcements classifies bare DS_BOT_APP without ownWindow as plugin 
   }
   assert.equal(fetchCalls, 2)
   assert.deepEqual(rt.announcements.view().pending.map(a => a.id), ['desk-only'])
+})
+
+test('team-core pull propagates announcements on unchanged-revision polls, indexRoster shares identity, and session-history blocks mouse nav', async () => {
+  const initialAnnouncements = {
+    enabled: true,
+    effectiveEnabled: true,
+    disabledByEnv: null,
+    checkedAt: null,
+    pending: [],
+    active: [],
+  }
+  const updatedAnnouncements = {
+    enabled: true,
+    effectiveEnabled: true,
+    disabledByEnv: null,
+    checkedAt: 1798156800000,
+    pending: [{ id: '2026-12-25-critical', severity: 'critical', locales: { en: { title: 'Alert', body: 'Act now' } } }],
+    active: [{ id: '2026-12-25-critical', severity: 'critical', locales: { en: { title: 'Alert', body: 'Act now' } } }],
+  }
+
+  // diffLiveRosterFields detects announcements changes directly.
+  assert.deepEqual(
+    diffLiveRosterFields({ announcements: updatedAnnouncements }, { announcements: initialAnnouncements }),
+    { announcements: updatedAnnouncements },
+  )
+
+  // End-to-end createTeamPull: unchanged revision with a new liveKey delivers background announcements immediately.
+  const store = createTeamStore()
+  const responses = [
+    {
+      revision: 1,
+      modelsKey: 'm1',
+      liveKey: 'run:1',
+      bots: [],
+      rooms: [],
+      agents: [],
+      sections: [],
+      prefs: {},
+      announcements: initialAnnouncements,
+    },
+    {
+      unchanged: true,
+      revision: 1,
+      modelsKey: 'm1',
+      liveKey: 'run:2',
+      announcements: updatedAnnouncements,
+    },
+  ]
+  const storage = { getItem: () => null, setItem: () => {} }
+  const { pull } = createTeamPull({ call: async () => responses.shift(), store, storage })
+  await pull()
+  assert.deepEqual(store.roster.getSnapshot().announcements.pending, [])
+  await pull()
+  assert.deepEqual(store.roster.getSnapshot().announcements.pending.map(a => a.id), ['2026-12-25-critical'])
+
+  // indexRoster keeps structural reference identity for unchanged announcements across revision bumps.
+  const r1 = indexRoster({ bots: [], rooms: [], agents: [], sections: [], announcements: updatedAnnouncements }, null)
+  const r2 = indexRoster({
+    bots: [],
+    rooms: [],
+    agents: [],
+    sections: [],
+    announcements: structuredClone(updatedAnnouncements),
+  }, r1)
+  assert.equal(r2.announcements, r1.announcements)
+
+  // Mouse side-button session navigation is blocked while AnnouncementDialog is open.
+  assert.equal(isSessionNavigationBlocked({ ui: { announcements: { mode: 'manual' } }, doc: null, isRecording: () => false }), true)
+  assert.equal(isSessionNavigationBlocked({ ui: { announcements: null }, doc: null, isRecording: () => false }), false)
 })
