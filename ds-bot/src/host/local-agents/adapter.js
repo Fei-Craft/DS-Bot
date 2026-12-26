@@ -2935,7 +2935,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
 
     const canRetrySecrets = error => (
-      error?.secretsStaleRetry === true
+      live !== undefined
+      && error?.secretsStaleRetry === true
       && !yieldedFromDrain
       && live.pending.size === 0
       && (live.closeFailure === undefined || live.closeFailure.error?.secretsStaleRetry === true)
@@ -3366,7 +3367,8 @@ export class LocalAgentAdapter extends LlmAdapter {
         this.stashQueuedContext(sessionId, [{ flushedContext }], live)
       }
       if (
-        live.dead
+        live !== undefined
+        && live.dead
         && live.recycledForSwitch === true
         && live.closeFailure === undefined
         && canRetryModelMismatch(options, live)
@@ -5073,22 +5075,41 @@ export class LocalAgentAdapter extends LlmAdapter {
           if (live.queue.length > 0) {
             const head = live.queue[0]
             const isForeignOwner = head.ownerStream !== undefined && head.ownerStream !== ownerStream
-            const headTargetModel = head.targetModel ?? options.model
-            const headRequestedRoute = head.requestedRoute ?? requestedRoute
-            const needsRouteSwitch = this.needsRouteSwitch(live, headTargetModel, headRequestedRoute)
-              || this.needsQuotaReResolve(live, headTargetModel, headRequestedRoute)
+            const hasSwitchTarget = (entry) => {
+              const entryTargetModel = entry.targetModel ?? options.model
+              const entryRequestedRoute = entry.requestedRoute ?? requestedRoute
+              if (entryTargetModel !== live.model) return true
+              if (entryRequestedRoute === live.route) return false
+              if (typeof this.deps.resolveQuotaRoute === 'function') {
+                const resolved = this.deps.resolveQuotaRoute(entryRequestedRoute, {
+                  sessionId: String(live.sessionId),
+                  model: entryTargetModel,
+                  warmRoute: live.route,
+                  warmBusy: false,
+                  preserveSessionBinding: true,
+                })
+                if (resolved === undefined || resolved === null) return false
+                return resolved.allExhausted !== true && resolved.route != null && resolved.route !== live.route
+              }
+              return true
+            }
+            const entryTargetsSwitch = (entry) => {
+              const entryTargetModel = entry.targetModel ?? options.model
+              const entryRequestedRoute = entry.requestedRoute ?? requestedRoute
+              if (entryTargetModel !== options.model) return true
+              if (entryRequestedRoute !== requestedRoute) {
+                return this.needsRouteSwitch(live, entryTargetModel, entryRequestedRoute)
+              }
+              return false
+            }
+            const needsRouteSwitch = hasSwitchTarget(head)
             const signalForeignWaiter = () => {
               if (live.waiters.length > 0) live.waiters.shift()({ type: 'done' })
               else live.events.push({ type: 'done' })
             }
             const throwAndHandoff = async (handoffs, { preferForeignWaiter = false } = {}) => {
-              const handsOffSwitch = (isForeignOwner && needsRouteSwitch)
-                || handoffs.some((entry) => {
-                  const entryTargetModel = entry.targetModel ?? options.model
-                  const entryRequestedRoute = entry.requestedRoute ?? requestedRoute
-                  return this.needsRouteSwitch(live, entryTargetModel, entryRequestedRoute)
-                    || this.needsQuotaReResolve(live, entryTargetModel, entryRequestedRoute)
-                })
+              const handsOffSwitch = (isForeignOwner && entryTargetsSwitch(head))
+                || handoffs.some(entryTargetsSwitch)
               if (llmError.code === 'LOCAL_AGENT_QUOTA' && handsOffSwitch) llmError[SWITCH_HANDED_OFF] = true
               if (live.secretsStale) {
                 this.stashQueuedContext(live.sessionId, [...(staleAttempt !== undefined ? [staleAttempt] : []), ...(stashedStaleQueue ?? [])], live)

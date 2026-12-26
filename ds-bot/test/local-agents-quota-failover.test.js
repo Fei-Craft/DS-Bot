@@ -8408,15 +8408,202 @@ test('forkFallbackContext stays preserved across pre-dispatch abort and handoff 
   }
 })
 
-test('drain() non-secretsStale done and error paths check needsQuotaReResolve so same-route queued followups fail over off a cooling-down account', async () => {
-  for (const mode of ['done', 'error']) {
-    const home = mkdtempSync(join(tmpdir(), `dsb-r7-p1-1-qrr-${mode}-`))
+test('drain() non-secretsStale done path checks needsQuotaReResolve so same-route queued followups fail over off a cooling-down account', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r7-p1-1-qrr-done-'))
+  const clock = Date.parse('2026-12-10T06:00:00.000Z')
+  const pool = new QuotaFailoverPool({ now: () => clock })
+  const records = new Map()
+  const promptsByRoute = []
+  let primarySession
+  const sid = 'r7-p1-1-qrr-done-sess'
+
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {} },
+    callBatchWindowMs: 0,
+    idleCloseMs: 60_000,
+    idleSessionCloseMs: 60_000,
+    profiles: () => [{ id: 'work', name: 'Work', baseRoute: 'local-codex-cli' }],
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/codex',
+    spawnEngine: (_kind, route) => {
+      const eng = fakeEngine(route, async (session, blocks) => {
+        const text = Array.isArray(blocks) ? blocks.map(b => b.text ?? '').join('\n') : String(blocks ?? '')
+        promptsByRoute.push({ route, text })
+        if (route === 'local-codex-cli') {
+          if (promptsByRoute.filter(p => p.route === 'local-codex-cli').length === 1) {
+            primarySession = session
+            session.push({ type: 'call', name: 'ask_user', args: {}, dshCallId: 'qrr_call_1' })
+            return
+          }
+          // If a second prompt were erroneously dispatched onto cooling-down local-codex-cli, fail with quota!
+          session.push({ type: 'error', error: { message: 'Usage limit reached. Try again in 30m.' } })
+          return
+        }
+        session.push({ type: 'text', text: `work-ok:${text.includes('queued-m2') ? 'm2' : 'other'}` })
+        session.push({ type: 'done' })
+      })
+      eng.canSteer = () => true
+      eng.steerDropsInput = () => true
+      eng.steer = async () => {}
+      return eng
+    },
+    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+      ...opts,
+      candidates: ['local-codex-cli', 'local-codex-cli@work'],
+      signInState: () => true,
+    }),
+    quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+    onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+    onQuotaHealthy: (route, { model, generation } = {}) => { pool.markHealthy(route, { model, generation }) },
+    onQuotaFailover: () => {},
+    record: id => records.get(id),
+    saveRecord: (id, rec) => records.set(id, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+
+  try {
+    const m1 = { id: 'qrr1', role: 'user', content: [{ type: 'text', text: 'start' }] }
+    const s0Promise = collectStream(adapter.stream({
+      sessionId: sid,
+      provider: 'local-codex-cli',
+      model: 'gpt-5.4',
+      messages: [m1],
+    }))
+    await waitUntil(() => adapter.live.get(sid) !== undefined && primarySession !== undefined, 'live1 ready')
+    const live1 = adapter.live.get(sid)
+    live1.pending.set('qrr_call_1', {
+      name: 'ask_user',
+      resolve: () => {
+        // Turn 1 yields partial output (so yieldedFromDrain === true!), then sibling session marks
+        // local-codex-cli/gpt-5.4 exhausted in the pool BEFORE Turn 1 succeeds with done!
+        primarySession.push({ type: 'text', text: 't1-partial-' })
+        pool.markExhausted('local-codex-cli', { model: 'gpt-5.4', error: { message: 'Usage limit reached. Try again in 30m.' } })
+        primarySession.push({ type: 'done' })
+      },
+    })
+    await s0Promise
+
+    // Non-secretsStale resume with queued same-route/same-model followup m2:
+    // drain() case 'done' must detect needsQuotaReResolve and switch m2 onto healthy local-codex-cli@work!
+    const t1 = { id: 'qrrt1', role: 'tool', toolCallId: 'qrr_call_1', content: [{ type: 'text', text: 'ans' }] }
+    const m2 = { id: 'qrr2', role: 'user', content: [{ type: 'text', text: 'queued-m2' }] }
+    const chunks = await collectStream(adapter.stream({
+      sessionId: sid,
+      provider: 'local-codex-cli',
+      model: 'gpt-5.4',
+      messages: [m1, t1, m2],
+    }))
+    const text = chunks.filter(c => c.type === 'text-delta').map(c => c.text).join('')
+    assert.equal(text, 't1-partial-work-ok:m2', 'done path must fail over queued same-route prompt onto @work')
+    assert.equal(promptsByRoute.filter(p => p.route === 'local-codex-cli').length, 1, 'done path must NOT dispatch m2 to cooling-down local-codex-cli')
+    assert.equal(promptsByRoute.filter(p => p.route === 'local-codex-cli@work').length, 1, 'done path must dispatch m2 to healthy @work')
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('same-model queued foreign stream does not suppress active turn LOCAL_AGENT_QUOTA failover via SWITCH_HANDED_OFF', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r8-p1-1-same-model-handoff-'))
+  const clock = Date.parse('2026-12-10T06:00:00.000Z')
+  const pool = new QuotaFailoverPool({ now: () => clock })
+  const records = new Map()
+  const failoverEvents = []
+  let primarySession
+  const sid = 'r8-p1-1-same-model-handoff-sess'
+
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {} },
+    callBatchWindowMs: 0,
+    idleCloseMs: 60_000,
+    idleSessionCloseMs: 60_000,
+    profiles: () => [{ id: 'work', name: 'Work', baseRoute: 'local-claude-code' }],
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/claude',
+    spawnEngine: (_kind, route) => {
+      const eng = fakeEngine(route, async (session, blocks) => {
+        const text = Array.isArray(blocks) ? blocks.map(b => b.text ?? '').join('\n') : String(blocks ?? '')
+        if (route === 'local-claude-code') {
+          primarySession = session
+          // Stay in-flight with zero yielded chunks until Stream 2 parks behind Turn 1.
+          return
+        }
+        session.push({ type: 'text', text: `work:${text.includes('turn2') ? 't2' : 't1'}` })
+        session.push({ type: 'done' })
+      })
+      eng.canSteer = () => true
+      eng.steer = async () => {}
+      return eng
+    },
+    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+      ...opts,
+      candidates: ['local-claude-code', 'local-claude-code@work'],
+      signInState: () => true,
+    }),
+    quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+    onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+    onQuotaHealthy: (route, { model, generation } = {}) => { pool.markHealthy(route, { model, generation }) },
+    onQuotaFailover: info => { failoverEvents.push(info) },
+    record: id => records.get(id),
+    saveRecord: (id, rec) => records.set(id, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+
+  try {
+    const m1 = { id: 'smh1', role: 'user', content: [{ type: 'text', text: 'turn1' }] }
+    const s1Promise = collectStream(adapter.stream({
+      sessionId: sid,
+      provider: 'local-claude-code',
+      model: 'claude-sonnet-4-6',
+      messages: [m1],
+    }))
+    await waitUntil(() => adapter.live.get(sid)?.drainOwner !== undefined && primarySession !== undefined, 'Turn 1 active on primary')
+    const live1 = adapter.live.get(sid)
+
+    // Stream 2 arrives for the exact same route and model -> queues a foreign handoff behind Turn 1.
+    const m2 = { id: 'smh2', role: 'user', content: [{ type: 'text', text: 'turn2' }] }
+    const s2Promise = collectStream(adapter.stream({
+      sessionId: sid,
+      provider: 'local-claude-code',
+      model: 'claude-sonnet-4-6',
+      messages: [m1, m2],
+    }))
+    await waitUntil(() => live1.queue.length === 1 && live1.queue[0].handoff !== undefined, 'Stream 2 queued behind Turn 1')
+
+    // Turn 1 hits LOCAL_AGENT_QUOTA before yielding anything -> must transparently fail over to @work
+    // (NOT fail hard due to false SWITCH_HANDED_OFF!), and Stream 2 must complete after it on @work.
+    primarySession.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
+    const [chunks1, chunks2] = await Promise.race([
+      Promise.all([s1Promise, s2Promise]),
+      sleep(2_000).then(() => { throw new Error('Turn 1 failover or Stream 2 follow-up hung') }),
+    ])
+    assert.equal(chunks1.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'work:t1')
+    assert.equal(chunks2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'work:t2')
+    assert.ok(failoverEvents.some(e => e.fromRoute === 'local-claude-code' && e.toRoute === 'local-claude-code@work'))
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('drain() case error never swallows mid-stream quota or non-quota errors for owned same-model queue entries', async () => {
+  for (const scenario of ['midstream-quota', 'cooldown-non-quota']) {
+    const home = mkdtempSync(join(tmpdir(), `dsb-r8-p1-2-${scenario}-`))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
     const pool = new QuotaFailoverPool({ now: () => clock })
     const records = new Map()
     const promptsByRoute = []
+    const failoverEvents = []
     let primarySession
-    const sid = `r7-p1-1-qrr-${mode}-sess`
+    const sid = `r8-p1-2-${scenario}-sess`
 
     const adapter = new LocalAgentAdapter({
       home,
@@ -8432,16 +8619,11 @@ test('drain() non-secretsStale done and error paths check needsQuotaReResolve so
           const text = Array.isArray(blocks) ? blocks.map(b => b.text ?? '').join('\n') : String(blocks ?? '')
           promptsByRoute.push({ route, text })
           if (route === 'local-codex-cli') {
-            if (promptsByRoute.filter(p => p.route === 'local-codex-cli').length === 1) {
-              primarySession = session
-              session.push({ type: 'call', name: 'ask_user', args: {}, dshCallId: 'qrr_call_1' })
-              return
-            }
-            // If a second prompt were erroneously dispatched onto cooling-down local-codex-cli, fail with quota!
-            session.push({ type: 'error', error: { message: 'Usage limit reached. Try again in 30m.' } })
+            primarySession = session
+            session.push({ type: 'call', name: 'ask_user', args: {}, dshCallId: 'p12_call_1' })
             return
           }
-          session.push({ type: 'text', text: `work-ok:${text.includes('queued-m2') ? 'm2' : 'other'}` })
+          session.push({ type: 'text', text: 'unexpected-work-replay' })
           session.push({ type: 'done' })
         })
         eng.canSteer = () => true
@@ -8457,7 +8639,7 @@ test('drain() non-secretsStale done and error paths check needsQuotaReResolve so
       quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
       onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
       onQuotaHealthy: (route, { model, generation } = {}) => { pool.markHealthy(route, { model, generation }) },
-      onQuotaFailover: () => {},
+      onQuotaFailover: info => { failoverEvents.push(info) },
       record: id => records.get(id),
       saveRecord: (id, rec) => records.set(id, rec),
       presetFor: () => 'workspace-write',
@@ -8467,7 +8649,7 @@ test('drain() non-secretsStale done and error paths check needsQuotaReResolve so
     })
 
     try {
-      const m1 = { id: 'qrr1', role: 'user', content: [{ type: 'text', text: 'start' }] }
+      const m1 = { id: 'e12_1', role: 'user', content: [{ type: 'text', text: 'start' }] }
       const s0Promise = collectStream(adapter.stream({
         sessionId: sid,
         provider: 'local-codex-cli',
@@ -8476,40 +8658,97 @@ test('drain() non-secretsStale done and error paths check needsQuotaReResolve so
       }))
       await waitUntil(() => adapter.live.get(sid) !== undefined && primarySession !== undefined, 'live1 ready')
       const live1 = adapter.live.get(sid)
-      live1.pending.set('qrr_call_1', {
+      live1.pending.set('p12_call_1', {
         name: 'ask_user',
         resolve: () => {
-          // Turn 1 yields partial output (so yieldedFromDrain === true!), then sibling session marks
-          // local-codex-cli/gpt-5.4 exhausted in the pool BEFORE Turn 1 ends with done or error!
-          primarySession.push({ type: 'text', text: 't1-partial-' })
-          pool.markExhausted('local-codex-cli', { model: 'gpt-5.4', error: { message: 'Usage limit reached. Try again in 30m.' } })
-          if (mode === 'done') {
-            primarySession.push({ type: 'done' })
+          if (scenario === 'midstream-quota') {
+            primarySession.push({ type: 'text', text: 'partial-before-quota-' })
+            primarySession.push({ type: 'error', error: { message: 'Usage limit reached. Try again in 30m.' } })
           } else {
-            primarySession.push({ type: 'error', error: { message: 'transient upstream turn error' } })
+            // Sibling session already placed local-codex-cli in cooldown; Turn 1 fails with a non-quota error!
+            pool.markExhausted('local-codex-cli', { model: 'gpt-5.4', error: { message: 'Usage limit reached. Try again in 30m.' } })
+            primarySession.push({ type: 'error', error: { message: 'upstream process crashed mid-turn' } })
           }
         },
       })
       await s0Promise
 
-      // Non-secretsStale resume with queued same-route/same-model followup m2:
-      // drain() must detect needsQuotaReResolve and switch m2 onto healthy local-codex-cli@work!
-      const t1 = { id: 'qrrt1', role: 'tool', toolCallId: 'qrr_call_1', content: [{ type: 'text', text: 'ans' }] }
-      const m2 = { id: 'qrr2', role: 'user', content: [{ type: 'text', text: 'queued-m2' }] }
-      const chunks = await collectStream(adapter.stream({
-        sessionId: sid,
-        provider: 'local-codex-cli',
-        model: 'gpt-5.4',
-        messages: [m1, t1, m2],
-      }))
-      const text = chunks.filter(c => c.type === 'text-delta').map(c => c.text).join('')
-      assert.equal(text, 't1-partial-work-ok:m2', `${mode} path must fail over queued same-route prompt onto @work`)
-      assert.equal(promptsByRoute.filter(p => p.route === 'local-codex-cli').length, 1, `${mode} path must NOT dispatch m2 to cooling-down local-codex-cli`)
-      assert.equal(promptsByRoute.filter(p => p.route === 'local-codex-cli@work').length, 1, `${mode} path must dispatch m2 to healthy @work`)
+      const t1 = { id: 'e12_t1', role: 'tool', toolCallId: 'p12_call_1', content: [{ type: 'text', text: 'ans' }] }
+      const m2 = { id: 'e12_2', role: 'user', content: [{ type: 'text', text: 'owned-followup' }] }
+      const emitted = []
+      const runStream = async () => {
+        for await (const chunk of adapter.stream({
+          sessionId: sid,
+          provider: 'local-codex-cli',
+          model: 'gpt-5.4',
+          messages: [m1, t1, m2],
+        })) {
+          emitted.push(chunk)
+        }
+      }
+
+      if (scenario === 'midstream-quota') {
+        await assert.rejects(runStream, err => err?.code === 'LOCAL_AGENT_QUOTA')
+        assert.equal(emitted.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'partial-before-quota-')
+        assert.equal(promptsByRoute.filter(p => p.route === 'local-codex-cli@work').length, 0, 'must NOT replay mid-stream onto @work')
+        assert.ok(failoverEvents.some(e => e.armedForNextTurn === true), 'should arm failover for next turn after partial output')
+      } else {
+        await assert.rejects(runStream, err => err?.code !== 'LOCAL_AGENT_QUOTA' && /upstream process crashed/i.test(err?.message ?? ''))
+        assert.equal(promptsByRoute.filter(p => p.route === 'local-codex-cli@work').length, 0, 'must NOT swallow non-quota error to retry on @work')
+      }
     } finally {
       await adapter.dispose()
       rmSync(home, { recursive: true, force: true })
     }
+  }
+})
+
+test('stream() preserves LOCAL_AGENT_MISSING and NO_ADAPTER when liveFor() fails instead of masking with TypeError', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r8-p1-3-live-undef-'))
+  const records = new Map()
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {} },
+    profiles: () => [],
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/claude',
+    spawnEngine: (_kind, route) => fakeEngine(route, async (session) => {
+      session.push({ type: 'done' })
+    }),
+    record: id => records.get(id),
+    saveRecord: (id, rec) => records.set(id, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+
+  try {
+    // (a) Missing/unknown local route throws LOCAL_AGENT_MISSING from liveFor() while live === undefined.
+    await assert.rejects(
+      () => collectStream(adapter.stream({
+        sessionId: 'r8-p1-3-missing',
+        provider: 'local-nonexistent',
+        model: 'default',
+        messages: [{ id: 'u1', role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+      })),
+      err => !(err instanceof TypeError) && err?.code === 'LOCAL_AGENT_MISSING',
+    )
+
+    // (b) Disposed adapter throws NO_ADAPTER cleanly rather than TypeError.
+    await adapter.dispose()
+    await assert.rejects(
+      () => collectStream(adapter.stream({
+        sessionId: 'r8-p1-3-disposed',
+        provider: 'local-claude-code',
+        model: 'claude-sonnet-4-6',
+        messages: [{ id: 'u2', role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+      })),
+      err => !(err instanceof TypeError) && err?.code === 'NO_ADAPTER',
+    )
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
   }
 })
 

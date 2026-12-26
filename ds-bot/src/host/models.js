@@ -1585,11 +1585,11 @@ export function install(rt) {
       const saved = result?.selected ?? route
       recordSelection(sessionId, route, saved, { onWriteGeneration })
       if (!direct) {
-        const priorKnown = previousSelection
+        const priorKnown = fallbackBefore
+          ?? previousSelection
           ?? witnessedBefore?.resolved
           ?? witnessedBefore?.requested
           ?? witnessedBefore
-          ?? fallbackBefore
         if (priorKnown?.provider && priorKnown?.model
           && (priorKnown.provider !== saved.provider || priorKnown.model !== saved.model)) {
           abortPendingRetries(sessionId)
