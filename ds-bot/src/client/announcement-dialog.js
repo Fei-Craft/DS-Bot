@@ -123,9 +123,11 @@ export function AnnouncementDialog({
   }, [index, clampedIndex])
 
   const entry = list[clampedIndex] ?? null
-  if (mode === 'auto' && entry?.id) {
-    visitedIdsRef.current.add(entry.id)
-  }
+  useEffect(() => {
+    if (mode === 'auto' && !leaving && entry?.id) {
+      visitedIdsRef.current.add(entry.id)
+    }
+  }, [mode, entry?.id, leaving])
   const block = useMemo(
     () => (entry ? localizeBlock(entry, locale) : null),
     [entry, locale],
@@ -244,7 +246,10 @@ export function AnnouncementDialog({
               className: 'bt-an-pager-btn',
               disabled: clampedIndex === 0,
               'aria-label': t('Previous announcement'),
-              onClick: () => setIndex(Math.max(0, clampedIndex - 1)),
+              onClick: () => {
+                if (mode === 'auto' && !leaving && entry?.id) visitedIdsRef.current.add(entry.id)
+                setIndex(Math.max(0, clampedIndex - 1))
+              },
             }, h(ChevronLeftIcon)),
             h('span', { className: 'bt-an-pager-count' }, `${clampedIndex + 1} / ${list.length}`),
             h('button', {
@@ -252,7 +257,10 @@ export function AnnouncementDialog({
               className: 'bt-an-pager-btn',
               disabled: clampedIndex >= list.length - 1,
               'aria-label': t('Next announcement'),
-              onClick: () => setIndex(Math.min(list.length - 1, clampedIndex + 1)),
+              onClick: () => {
+                if (mode === 'auto' && !leaving && entry?.id) visitedIdsRef.current.add(entry.id)
+                setIndex(Math.min(list.length - 1, clampedIndex + 1))
+              },
             }, h(ChevronRightIcon)))
         : null,
       canRefresh

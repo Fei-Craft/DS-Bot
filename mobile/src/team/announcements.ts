@@ -23,6 +23,11 @@ const store = createMobileAnnouncementStore({
   },
   getVersion: () => currentAppVersion(),
   getPlatform: () => (Platform.OS === 'ios' || Platform.OS === 'android' ? ['mobile', Platform.OS] : ['mobile', 'web']),
+  // Expo/Metro only statically inlines direct literal `process.env.EXPO_PUBLIC_*` member accesses.
+  env: {
+    EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_DISABLED: process.env.EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_DISABLED,
+    EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_URL: process.env.EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_URL,
+  },
 })
 
 export function useMobileAnnouncements(): MobileAnnouncementSnapshot {

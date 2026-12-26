@@ -202,6 +202,28 @@ function collectHttpsResponse(res, maxBytes, finish) {
   res.on('error', err => finish(err))
 }
 
+export function proxyConnectOptions(proxyUrl, targetAuthority, proxyAuth = null) {
+  const proxyBareHost = proxyUrl.hostname.replace(/^\[|\]$/g, '')
+  const proxyPort = Number(proxyUrl.port) || (proxyUrl.protocol === 'https:' ? 443 : 80)
+  const proxyTlsOpts = proxyUrl.protocol === 'https:'
+    ? (isIP(proxyBareHost)
+      ? { servername: '', checkServerIdentity: (_host, cert) => checkServerIdentity(proxyBareHost, cert) }
+      : { servername: proxyBareHost })
+    : {}
+  return {
+    hostname: proxyBareHost,
+    port: proxyPort,
+    method: 'CONNECT',
+    path: targetAuthority,
+    agent: false,
+    ...proxyTlsOpts,
+    headers: {
+      Host: targetAuthority,
+      ...(proxyAuth ? { 'Proxy-Authorization': proxyAuth } : {}),
+    },
+  }
+}
+
 async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, etag, signal, maxBytes = MAX_ANNOUNCEMENTS_BYTES } = {}) {
   const parsed = new URL(urlText)
   const targetPort = Number(parsed.port) || 443
@@ -222,7 +244,6 @@ async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, etag, s
     }
   }
   const servername = isIP(bareHost) ? undefined : bareHost
-  const proxyPort = Number(proxyUrl.port) || (proxyUrl.protocol === 'https:' ? 443 : 80)
   const proxyAuth = (proxyUrl.username || proxyUrl.password)
     ? `Basic ${Buffer.from(`${safeDecodeUriComponent(proxyUrl.username)}:${safeDecodeUriComponent(proxyUrl.password)}`).toString('base64')}`
     : null
@@ -256,15 +277,7 @@ async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, etag, s
     signal?.addEventListener?.('abort', onAbort, { once: true })
 
     connectReq = connectImpl({
-      hostname: proxyUrl.hostname.replace(/^\[|\]$/g, ''),
-      port: proxyPort,
-      method: 'CONNECT',
-      path: targetAuthority,
-      agent: false,
-      headers: {
-        Host: targetAuthority,
-        ...(proxyAuth ? { 'Proxy-Authorization': proxyAuth } : {}),
-      },
+      ...proxyConnectOptions(proxyUrl, targetAuthority, proxyAuth),
       signal,
     })
 

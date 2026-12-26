@@ -13,12 +13,44 @@ import {
   type AnnouncementEntry,
 } from '../../../ds-bot/src/shared/announcements.js'
 import { readBoundedText } from '../../../ds-bot/src/shared/http-bounded-text.js'
+import { isPublicIpAddress } from '../../../link/src/push.ts'
 
 export const ANNOUNCEMENTS_STATE_KEY = 'dsbot.announcements.v1'
 export const ANNOUNCEMENTS_PREF_KEY = 'announcements'
 export const MOBILE_ANNOUNCEMENTS_POLL_MS = 30 * 60_000
 export const MOBILE_ANNOUNCEMENTS_TIMEOUT_MS = 10_000
 export const MOBILE_MIN_MANUAL_REFRESH_GAP_MS = 5_000
+const MAX_REDIRECTS = 3
+
+// Expo/Metro only statically inlines direct literal `process.env.EXPO_PUBLIC_*` member accesses.
+function defaultMobileEnv(): Record<string, string | undefined> | undefined {
+  if (typeof process === 'undefined' || !process.env) return undefined
+  return {
+    EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_DISABLED: process.env.EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_DISABLED,
+    EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_URL: process.env.EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_URL,
+    DS_BOT_ANNOUNCEMENTS_DISABLED: process.env.DS_BOT_ANNOUNCEMENTS_DISABLED,
+    DS_BOT_ANNOUNCEMENTS_URL: process.env.DS_BOT_ANNOUNCEMENTS_URL,
+  }
+}
+
+function isValidMobileFeedUrl(urlText: string, allowHttp = false): boolean {
+  let parsed: URL
+  try {
+    parsed = new URL(urlText)
+  } catch {
+    return false
+  }
+  if (parsed.username || parsed.password) return false
+  if (parsed.protocol !== 'https:' && !(allowHttp && parsed.protocol === 'http:')) return false
+  if (allowHttp) return true
+  const bareHost = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  if (!bareHost || bareHost === 'localhost' || bareHost.endsWith('.localhost') || bareHost.endsWith('.local')) {
+    return false
+  }
+  const looksLikeIpLiteral = bareHost.includes(':') || /^\d+(?:\.\d+){3}$/u.test(bareHost)
+  if (looksLikeIpLiteral && !isPublicIpAddress(bareHost)) return false
+  return true
+}
 
 export interface AnnouncementsStorage {
   getItemAsync(key: string): Promise<string | null>
@@ -57,7 +89,7 @@ export type FeedFetchResult =
   | { status: 'not-modified'; sourceUrl: string; etag: string | null }
   | { status: 'failed' }
 
-export function mobileAnnouncementsDisabledByEnv(env: Record<string, string | undefined> | undefined = typeof process !== 'undefined' ? process.env : undefined): string | null {
+export function mobileAnnouncementsDisabledByEnv(env: Record<string, string | undefined> | undefined = defaultMobileEnv()): string | null {
   if (!env) return null
   if (typeof env.EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_DISABLED === 'string' && env.EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_DISABLED !== '') {
     return 'EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_DISABLED'
@@ -69,7 +101,7 @@ export function mobileAnnouncementsDisabledByEnv(env: Record<string, string | un
 }
 
 export function resolveMobileAnnouncementUrls(
-  env: Record<string, string | undefined> | undefined = typeof process !== 'undefined' ? process.env : undefined,
+  env: Record<string, string | undefined> | undefined = defaultMobileEnv(),
   { allowHttp = false }: { allowHttp?: boolean } = {},
 ): string[] {
   const override = env?.EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_URL ?? env?.DS_BOT_ANNOUNCEMENTS_URL
@@ -83,53 +115,83 @@ export async function fetchAnnouncementsFromSources(
     cachedSourceUrl = null,
     fetchImpl = globalThis.fetch,
     timeoutMs = MOBILE_ANNOUNCEMENTS_TIMEOUT_MS,
+    allowHttp = false,
     signal,
   }: {
     etag?: string | null
     cachedSourceUrl?: string | null
     fetchImpl?: typeof fetch
     timeoutMs?: number
+    allowHttp?: boolean
     signal?: AbortSignal
   } = {},
 ): Promise<FeedFetchResult> {
   if (typeof fetchImpl !== 'function' || urls.length === 0) return { status: 'failed' }
+  // On browser Web, `redirect: 'manual'` yields opaque redirects and `If-None-Match`
+  // triggers non-safelisted CORS preflights (browser HTTP cache already handles ETag).
+  const isBrowserWeb = typeof document !== 'undefined'
   for (const url of urls) {
     if (signal?.aborted) return { status: 'failed' }
+    if (!isValidMobileFeedUrl(url, allowHttp)) continue
     const controller = new AbortController()
     const onParentAbort = () => controller.abort(signal?.reason)
     signal?.addEventListener('abort', onParentAbort, { once: true })
     const timer = setTimeout(() => controller.abort(new Error('timeout')), timeoutMs)
-    const sendEtag = cachedSourceUrl === url && etag ? etag : null
+    let currentUrl = url
+    let currentEtag = !isBrowserWeb && cachedSourceUrl === url && etag ? etag : null
     try {
-      const response = await fetchImpl(url, {
-        method: 'GET',
-        headers: {
-          Accept: 'application/json',
-          ...(sendEtag ? { 'If-None-Match': sendEtag } : {}),
-        },
-        signal: controller.signal,
-      })
-      if (response.status === 304) {
-        await response.body?.cancel?.().catch(() => {})
-        return {
-          status: 'not-modified',
-          sourceUrl: url,
-          etag: response.headers?.get?.('etag') ?? sendEtag,
+      for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+        const response = await fetchImpl(currentUrl, {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+            ...(currentEtag ? { 'If-None-Match': currentEtag } : {}),
+          },
+          redirect: isBrowserWeb ? 'follow' : 'manual',
+          signal: controller.signal,
+        })
+        if (response.type === 'opaqueredirect') {
+          await response.body?.cancel?.().catch(() => {})
+          break
         }
-      }
-      if (!response.ok) {
-        await response.body?.cancel?.().catch(() => {})
-        continue
-      }
-      const text = await readBoundedText(response, MAX_ANNOUNCEMENTS_BYTES, {
-        overflowError: () => new Error('Announcements feed too large'),
-      })
-      const doc = parseAnnouncementsDocument(JSON.parse(text))
-      return {
-        status: 'ok',
-        sourceUrl: url,
-        etag: response.headers?.get?.('etag') ?? null,
-        items: doc.announcements as AnnouncementEntry[],
+        if (response.status >= 300 && response.status < 400 && response.status !== 304) {
+          const location = response.headers?.get?.('location')
+          await response.body?.cancel?.().catch(() => {})
+          if (!location || hop === MAX_REDIRECTS) break
+          const nextUrl = new URL(location, currentUrl).toString()
+          if (!isValidMobileFeedUrl(nextUrl, allowHttp)) break
+          if (new URL(nextUrl).origin !== new URL(currentUrl).origin) {
+            currentEtag = null
+          }
+          currentUrl = nextUrl
+          continue
+        }
+        if (typeof response.url === 'string' && response.url !== '' && !isValidMobileFeedUrl(response.url, allowHttp)) {
+          await response.body?.cancel?.().catch(() => {})
+          break
+        }
+        if (response.status === 304) {
+          await response.body?.cancel?.().catch(() => {})
+          return {
+            status: 'not-modified',
+            sourceUrl: url,
+            etag: response.headers?.get?.('etag') ?? currentEtag,
+          }
+        }
+        if (!response.ok) {
+          await response.body?.cancel?.().catch(() => {})
+          break
+        }
+        const text = await readBoundedText(response, MAX_ANNOUNCEMENTS_BYTES, {
+          overflowError: () => new Error('Announcements feed too large'),
+        })
+        const doc = parseAnnouncementsDocument(JSON.parse(text))
+        return {
+          status: 'ok',
+          sourceUrl: url,
+          etag: response.headers?.get?.('etag') ?? null,
+          items: doc.announcements as AnnouncementEntry[],
+        }
       }
     } catch {
       // Fall back to the next mirror URL.
@@ -338,6 +400,7 @@ export function createMobileAnnouncementStore({
           cachedSourceUrl: persisted.cached.sourceUrl,
           fetchImpl,
           timeoutMs,
+          allowHttp,
           signal: controller.signal,
         })
         if (controller.signal.aborted || !effectiveEnabled()) return snapshot
@@ -359,6 +422,19 @@ export function createMobileAnnouncementStore({
             },
           }
           await savePersisted()
+        }
+        // Reconcile any open auto modal immediately against withdrawn or expired notices.
+        if (modal.open && modal.mode === 'auto') {
+          const { pending } = computeLists()
+          const pendingById = new Map(pending.map(item => [item.id, item]))
+          const nextItems = modal.items
+            .map(item => pendingById.get(item.id))
+            .filter((item): item is AnnouncementEntry => item !== undefined)
+          if (nextItems.length === 0) {
+            modal = { open: false, mode: 'manual', items: [] }
+          } else {
+            modal = { ...modal, items: nextItems }
+          }
         }
         checking = false
         publish()

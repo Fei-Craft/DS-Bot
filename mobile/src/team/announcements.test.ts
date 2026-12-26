@@ -281,3 +281,66 @@ test('mobile setEnabled cancels synchronously and serializes rapid OFF->ON toggl
   assert.equal(fetchCalls, 2)
   assert.equal(store.getSnapshot().pending.length, 1)
 })
+
+test('mobile fetch validates redirects, strips If-None-Match cross-origin, and auto modal closes on withdrawal/expiry', async () => {
+  const seenHeaders: Array<{ url: string; etag: string | null }> = []
+  const res = await fetchAnnouncementsFromSources(
+    ['https://bad-http.example/a.json', 'https://bad-ip.example/a.json', 'https://primary.example/a.json'],
+    {
+      etag: '"etag-1"',
+      cachedSourceUrl: 'https://primary.example/a.json',
+      fetchImpl: async (input, init) => {
+        const url = String(input)
+        const headers = (init?.headers ?? {}) as Record<string, string>
+        seenHeaders.push({ url, etag: headers['If-None-Match'] ?? null })
+        if (url === 'https://bad-http.example/a.json') {
+          return new Response('', { status: 302, headers: { location: 'http://downgrade.example/a.json' } })
+        }
+        if (url === 'https://bad-ip.example/a.json') {
+          return new Response('', { status: 302, headers: { location: 'https://127.0.0.1/a.json' } })
+        }
+        if (url === 'https://primary.example/a.json') {
+          return new Response('', { status: 302, headers: { location: 'https://cdn.example/a.json' } })
+        }
+        if (url === 'https://cdn.example/a.json') {
+          return new Response(JSON.stringify(MOBILE_FEED), { status: 200 })
+        }
+        throw new Error(`unexpected url ${url}`)
+      },
+    },
+  )
+  assert.equal(res.status, 'ok')
+  assert.deepEqual(seenHeaders, [
+    { url: 'https://bad-http.example/a.json', etag: null },
+    { url: 'https://bad-ip.example/a.json', etag: null },
+    { url: 'https://primary.example/a.json', etag: '"etag-1"' },
+    { url: 'https://cdn.example/a.json', etag: null },
+  ])
+
+  // Open auto modal closes immediately when a background refresh withdraws notices.
+  const { storage } = makeMemoryStorage()
+  let clock = Date.parse('2026-12-26T00:00:00Z')
+  let withdrawn = false
+  const store = createMobileAnnouncementStore({
+    storage,
+    readEnabled: async () => true,
+    writeEnabled: async () => {},
+    getVersion: () => '0.4.15',
+    getPlatform: () => ['mobile', 'ios'],
+    env: { EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_URL: 'https://primary.example/announcements.json' },
+    fetchImpl: async () => new Response(
+      JSON.stringify(withdrawn ? { schemaVersion: 1, announcements: [] } : MOBILE_FEED),
+      { status: 200 },
+    ),
+    now: () => clock,
+  })
+  await store.refresh({ force: true, autoOpen: true })
+  assert.equal(store.getSnapshot().modal.open, true)
+  assert.equal(store.getSnapshot().modal.mode, 'auto')
+
+  withdrawn = true
+  clock += 31 * 60_000
+  await store.refresh({ force: false, autoOpen: true, respectPollCooldown: false })
+  assert.equal(store.getSnapshot().modal.open, false)
+  assert.deepEqual(store.getSnapshot().pending, [])
+})

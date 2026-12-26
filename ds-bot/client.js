@@ -116216,9 +116216,11 @@ function AnnouncementDialog({
     if (index !== clampedIndex) setIndex(clampedIndex);
   }, [index, clampedIndex]);
   const entry = list[clampedIndex] ?? null;
-  if (mode === "auto" && entry?.id) {
-    visitedIdsRef.current.add(entry.id);
-  }
+  (0, import_react118.useEffect)(() => {
+    if (mode === "auto" && !leaving && entry?.id) {
+      visitedIdsRef.current.add(entry.id);
+    }
+  }, [mode, entry?.id, leaving]);
   const block = (0, import_react118.useMemo)(
     () => entry ? localizeBlock2(entry, locale) : null,
     [entry, locale]
@@ -116345,7 +116347,10 @@ function AnnouncementDialog({
             className: "bt-an-pager-btn",
             disabled: clampedIndex === 0,
             "aria-label": t("Previous announcement"),
-            onClick: () => setIndex(Math.max(0, clampedIndex - 1))
+            onClick: () => {
+              if (mode === "auto" && !leaving && entry?.id) visitedIdsRef.current.add(entry.id);
+              setIndex(Math.max(0, clampedIndex - 1));
+            }
           }, (0, import_react118.createElement)(ChevronLeftIcon)),
           (0, import_react118.createElement)("span", { className: "bt-an-pager-count" }, `${clampedIndex + 1} / ${list.length}`),
           (0, import_react118.createElement)("button", {
@@ -116353,7 +116358,10 @@ function AnnouncementDialog({
             className: "bt-an-pager-btn",
             disabled: clampedIndex >= list.length - 1,
             "aria-label": t("Next announcement"),
-            onClick: () => setIndex(Math.min(list.length - 1, clampedIndex + 1))
+            onClick: () => {
+              if (mode === "auto" && !leaving && entry?.id) visitedIdsRef.current.add(entry.id);
+              setIndex(Math.min(list.length - 1, clampedIndex + 1));
+            }
           }, (0, import_react118.createElement)(ChevronRightIcon))
         ) : null,
         canRefresh ? (0, import_react118.createElement)("button", {

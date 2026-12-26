@@ -20,6 +20,7 @@ import {
   splitAnnouncementParagraphs,
 } from '../src/shared/announcements.js'
 import { manifestEntry } from '../src/host/storage-manifest.js'
+import { proxyConnectOptions } from '../src/host/announcements.js'
 import { indexRoster } from '../src/client/sources.js'
 import { createTeamPull, createTeamStore, diffLiveRosterFields } from '../src/client/team-core/index.js'
 import { isSessionNavigationBlocked } from '../src/client/session-history.js'
@@ -450,7 +451,7 @@ test('AnnouncementDialog renders severity badge, multi-notice queue, and manual 
       const set = next => { stateSlots[idx] = typeof next === 'function' ? next(stateSlots[idx]) : next }
       return [stateSlots[idx], set]
     },
-    useEffect: () => {},
+    useEffect: (fn) => { fn() },
     useLayoutEffect: () => {},
     useRef: (initial) => {
       const idx = refCursor++
@@ -732,4 +733,30 @@ test('host announcements blocks IPv6 transition prefixes (NAT64, 6to4, IPv4-comp
     assert.equal(res.value.checkedAt, null, `expected ${addr} to be blocked`)
     assert.deepEqual(res.value.pending, [])
   }
+})
+
+test('proxyConnectOptions sets proxy TLS servername for https:// proxies and omits SNI for IP literals', () => {
+  const domainOpts = proxyConnectOptions(new URL('https://proxy.corp.example:8443'), 'dsbot.app:443', 'Basic dXNlcjpwYXNz')
+  assert.equal(domainOpts.hostname, 'proxy.corp.example')
+  assert.equal(domainOpts.port, 8443)
+  assert.equal(domainOpts.servername, 'proxy.corp.example')
+  assert.equal(domainOpts.checkServerIdentity, undefined)
+  assert.equal(domainOpts.headers.Host, 'dsbot.app:443')
+  assert.equal(domainOpts.headers['Proxy-Authorization'], 'Basic dXNlcjpwYXNz')
+
+  const ipv4Opts = proxyConnectOptions(new URL('https://93.184.216.34:8443'), 'dsbot.app:443')
+  assert.equal(ipv4Opts.hostname, '93.184.216.34')
+  assert.equal(ipv4Opts.servername, '')
+  assert.equal(typeof ipv4Opts.checkServerIdentity, 'function')
+
+  const ipv6Opts = proxyConnectOptions(new URL('https://[2606:4700:4700::1111]:8443'), 'dsbot.app:443')
+  assert.equal(ipv6Opts.hostname, '2606:4700:4700::1111')
+  assert.equal(ipv6Opts.servername, '')
+  assert.equal(typeof ipv6Opts.checkServerIdentity, 'function')
+
+  const httpOpts = proxyConnectOptions(new URL('http://proxy.corp.example:8080'), 'dsbot.app:443')
+  assert.equal(httpOpts.hostname, 'proxy.corp.example')
+  assert.equal(httpOpts.port, 8080)
+  assert.equal(httpOpts.servername, undefined)
+  assert.equal(httpOpts.checkServerIdentity, undefined)
 })
