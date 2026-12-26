@@ -17,7 +17,7 @@ import { extractLocalMarkdownImages } from './im/outbound-images.js'
 import { PREVIEW_EDGE, previewImage } from './preview.js'
 import { isRelayToolCall } from './room-message.js'
 import { addressOf } from './session-follow.js'
-import { serviceOf } from './services.js'
+import { hasSessionEventsReader, readSessionEventsPage, serviceOf } from './services.js'
 import { presentedFileName, presentedFiles, relayRange, stripRelayPrefix } from '../shared/group-replies.js'
 import { textOf } from './text.js'
 import { hourKeys } from './usage.js'
@@ -926,7 +926,7 @@ export function install(rt) {
       } else if (openCompatible && currentSeq > after.seq && prevCallIds.length === 0) {
         const seqGap = currentSeq - after.seq
         if (seqGap <= ROOM_PAGE) {
-          const deltaPage = await ctx.sessionController.page({
+          const deltaPage = await readSessionEventsPage(ctx.sessionController, {
             address: { kind: 'session', sessionId: headPart.sessionId },
             ...(headThroughSeq !== undefined ? { throughSeq: headThroughSeq } : {}),
             maxMessages: Math.min(ROOM_PAGE, seqGap + 4),
@@ -1001,7 +1001,7 @@ export function install(rt) {
       if (curThrough === undefined || curThrough >= 0) {
         let page
         try {
-          page = await ctx.sessionController.page({
+          page = await readSessionEventsPage(ctx.sessionController, {
             address: { kind: 'session', sessionId: curPart.sessionId },
             ...(curThrough !== undefined ? { throughSeq: curThrough } : {}),
             ...(curBeforeSeq !== undefined ? { beforeSeq: curBeforeSeq } : {}),
@@ -1267,7 +1267,7 @@ export function install(rt) {
       const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
       let page
       try {
-        page = await ctx.sessionController.page({
+        page = await readSessionEventsPage(ctx.sessionController, {
           address,
           ...(throughSeq !== undefined ? { throughSeq } : {}),
           ...(beforeSeq !== undefined ? { beforeSeq } : {}),
@@ -1330,7 +1330,7 @@ export function install(rt) {
     for (let i = 1; i < hops.length; i += 1) {
       const hopAddr = addressOf({ sessionId: hops[i].sessionId, parent: hops[i - 1].sessionId, mode: hops[i].mode })
       try {
-        await ctx.sessionController.page({ address: hopAddr, maxMessages: 1 }, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
+        await readSessionEventsPage(ctx.sessionController, { address: hopAddr, maxMessages: 1 }, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
       } catch {
         return false
       }
@@ -1531,7 +1531,7 @@ export function install(rt) {
         const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
         let page
         try {
-          page = await ctx.sessionController.page({
+          page = await readSessionEventsPage(ctx.sessionController, {
             address: { kind: 'session', sessionId: targetId },
             ...(throughSeq !== undefined ? { throughSeq } : {}),
             ...(beforeSeq !== undefined ? { beforeSeq } : {}),
@@ -1638,7 +1638,7 @@ export function install(rt) {
     const matchingResults = new Set()
     let beforeSeq
     do {
-      const page = await ctx.sessionController.page({
+      const page = await readSessionEventsPage(ctx.sessionController, {
         address: { kind: 'session', sessionId },
         ...(beforeSeq === undefined ? {} : { beforeSeq }),
         maxMessages: ROOM_PAGE,
@@ -1953,7 +1953,7 @@ export function install(rt) {
           }
         }
       }
-      if (typeof ctx.sessionController?.page !== 'function') continue
+      if (!hasSessionEventsReader(ctx.sessionController)) continue
       const throughSeq = await throughSeqOf(targetId)
       if (throughSeq !== undefined && throughSeq < 0) continue
       let beforeSeq
@@ -1965,7 +1965,7 @@ export function install(rt) {
         const signal = AbortSignal.timeout(Math.min(HISTORY_TIMEOUT_MS, remainingMs))
         let page
         try {
-          page = await ctx.sessionController.page({
+          page = await readSessionEventsPage(ctx.sessionController, {
             address: { kind: 'session', sessionId: targetId },
             ...(throughSeq !== undefined ? { throughSeq } : {}),
             ...(beforeSeq !== undefined ? { beforeSeq } : {}),
