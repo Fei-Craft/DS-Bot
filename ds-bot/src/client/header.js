@@ -68,6 +68,23 @@ export function ConnectionIslandPod({ status, onReconnect }) {
   })
 }
 
+const ANCHOR_ATTRS = ['data-bt-center', 'data-bt-flow', 'data-bt-scroll', 'data-bt-column']
+const ANCHOR_SELS = ANCHOR_ATTRS.map(attr => `[${attr}]`)
+const [SEL_CENTER, SEL_FLOW, SEL_SCROLL, SEL_COLUMN] = ANCHOR_SELS
+const STRUCTURAL_SELECTOR = `${ANCHOR_SELS},.bt-earlier`
+const SEL_COMPOSER = '[data-bt-composer]'
+const SEL_TO_BOTTOM = '[data-bt-to-bottom]'
+const ATTR_FOLLOW = 'data-bt-following-tail'
+const isDesktopDoc = () => typeof document === 'undefined' || document.documentElement?.hasAttribute?.('data-dsb-desktop')
+const qScroll = () => document.querySelector(SEL_SCROLL)
+const turnOutlineOf = (list, sid) => list.projectionsBySession?.[sid]?.values?.turnOutline ?? list.byId?.[sid]?.projectionValues?.turnOutline
+const jsonKey = list => (list?.length ? JSON.stringify(list) : '')
+const parseJson = key => (key ? JSON.parse(key) : [])
+const setBodyVar = (name, value) => {
+  const s = document.body?.style
+  if (s && s.getPropertyValue?.(name) !== value) s.setProperty(name, value)
+}
+
 function findCleanHistoryAnchor(scope, ownHost) {
   const hasForeignEarlier = (root) => {
     for (const node of root.querySelectorAll('.bt-earlier')) {
@@ -75,14 +92,14 @@ function findCleanHistoryAnchor(scope, ownHost) {
     }
     return false
   }
-  const flow = scope.querySelector('[data-bt-flow]')
+  const flow = scope.querySelector(SEL_FLOW)
   if (flow) {
     if (hasForeignEarlier(flow)) return null
     return flow.parentElement ? { parent: flow.parentElement, before: flow } : null
   }
-  const scroller = scope.querySelector('[data-bt-scroll]')
+  const scroller = scope.querySelector(SEL_SCROLL)
   if (!scroller) return null
-  const column = scroller.querySelector('[data-bt-column]') ?? scroller
+  const column = scroller.querySelector(SEL_COLUMN) ?? scroller
   if (hasForeignEarlier(column)) return null
   return { parent: column, before: column.firstChild }
 }
@@ -101,7 +118,7 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
       lastMounted = mounted
       mountedRef.current?.(mounted)
     }
-    if (typeof document === 'undefined' || document.documentElement?.hasAttribute?.('data-dsb-desktop')) {
+    if (isDesktopDoc()) {
       setPortal(null)
       report(false)
       return undefined
@@ -117,9 +134,35 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
         const head = headRef.current
         if (!head?.isConnected) return null
         syncHostAncestors(head)
-        return head.closest?.('[data-bt-center]') ?? null
+        return head.closest?.(SEL_CENTER) ?? null
       }
-      return document.querySelector('[data-bt-center]') ?? null
+      return document.querySelector(SEL_CENTER) ?? null
+    }
+    const root = document.body ?? document.documentElement
+    let observed = []
+    const bindObserver = (scope) => {
+      if (!observer) return
+      const next = scope?.isConnected && scope.contains(host) ? [scope] : [root]
+      if (next[0] === scope) {
+        // Shallow childList on each ancestor up to root catches removal of scope.parentNode
+        // or higher route/panel wrappers without observing unrelated sibling subtrees.
+        for (let p = scope.parentNode; p?.nodeType === 1; p = p.parentNode) {
+          next.push(p)
+          if (p === root) break
+        }
+      }
+      if (next.length === observed.length && next.every((n, i) => n === observed[i])) return
+      observer.disconnect()
+      observed = next
+      observer.observe(next[0], { childList: true, subtree: true, attributes: true, attributeFilter: ANCHOR_ATTRS })
+      for (let i = 1; i < next.length; i += 1) observer.observe(next[i], { childList: true })
+    }
+    const hasStructural = (nodes, head) => {
+      for (const n of nodes) {
+        if (n.nodeType === 1 && !host.contains(n)
+          && ((head && n.contains(head)) || n.matches?.(STRUCTURAL_SELECTOR) || n.querySelector?.(STRUCTURAL_SELECTOR))) return true
+      }
+      return false
     }
     const sync = () => {
       scheduled = false
@@ -129,6 +172,7 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
       const target = scope ? findCleanHistoryAnchor(scope, host) : null
       if (!target) {
         if (host.isConnected) host.remove()
+        bindObserver(scope)
         setPortal(null)
         report(false)
         return
@@ -137,40 +181,38 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
       if (before !== host && (host.parentElement !== parent || host.nextSibling !== before)) {
         parent.insertBefore(host, before)
       }
-      const scroller = scope.querySelector('[data-bt-scroll]') ?? parent
+      bindObserver(scope)
+      const scroller = scope.querySelector(SEL_SCROLL) ?? parent
       setPortal(prev => (prev?.host === host && prev?.scroller === scroller ? prev : { host, scroller }))
       report(true)
     }
+    const useRaf = typeof requestAnimationFrame === 'function'
     const schedule = () => {
       if (scheduled) return
       scheduled = true
-      const id = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(sync) : setTimeout(sync, 0)
+      const id = useRaf ? requestAnimationFrame(sync) : setTimeout(sync, 0)
       if (scheduled) frame = id
     }
-    const root = document.body ?? document.documentElement
     const observer = typeof MutationObserver === 'function' && root
       ? new MutationObserver((records) => {
         if (records.every(record => host.contains(record.target))) return
+        const head = headRef?.current ?? null
         const scope = host.isConnected ? scopeOf() : null
         if (scope && scope.contains(host)) {
-          const touchesScope = records.some(record => (
-            record.target === scope
-            || scope.contains(record.target)
-            || Boolean(record.target?.contains?.(scope))
+          const relevant = records.some(r => !host.contains(r.target) && (
+            r.type === 'attributes'
+            || ((r.target === scope || scope.contains(r.target))
+              && (r.target === host.parentElement || hasStructural(r.addedNodes, head) || hasStructural(r.removedNodes, head)))
           ))
-          if (!touchesScope) return
+          if (!relevant) return
         }
         schedule()
       })
       : null
-    observer?.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-bt-center', 'data-bt-flow', 'data-bt-scroll', 'data-bt-column'] })
     sync()
     return () => {
       active = false
-      if (frame) {
-        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
-        else clearTimeout(frame)
-      }
+      if (frame) (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : clearTimeout)(frame)
       observer?.disconnect()
       host.remove()
       setPortal(null)
@@ -204,7 +246,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     && typeof selectView === 'function'
   const title = useSessions(list => list.byId[sessionId]?.displayTitle ?? list.byId[sessionId]?.title ?? '')
   const firstTurns = useSessions((list) => {
-    const outline = list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? list.byId[sessionId]?.projectionValues?.turnOutline
+    const outline = turnOutlineOf(list, sessionId)
     return Array.isArray(outline) ? outline.slice(0, 8).map(entry => entry.turn).join(',') : ''
   })
   const hiddenTurns = roster.exchangeTurns?.[sessionId]
@@ -225,19 +267,20 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   })
   const suppressOpeningSep = cleanHistory && cleanHistoryMounted
   useEffect(() => {
-    if (typeof document === 'undefined' || document.documentElement?.hasAttribute?.('data-dsb-desktop')) return undefined
+    if (isDesktopDoc()) return undefined
     const next = !suppressOpeningSep && opening ? JSON.stringify(opening) : ''
     const style = document.body?.style
     if (!style) return undefined
-    const cur = style.getPropertyValue?.('--bt-first-sep')
+    const prop = '--bt-first-sep'
+    const cur = style.getPropertyValue?.(prop)
     if (next) {
-      if (cur !== next) style.setProperty('--bt-first-sep', next)
+      if (cur !== next) style.setProperty(prop, next)
     } else if (cur === undefined || cur !== '') {
-      style.removeProperty('--bt-first-sep')
+      style.removeProperty(prop)
     }
     return () => {
-      const nowVal = style.getPropertyValue?.('--bt-first-sep')
-      if (next && (nowVal === undefined || nowVal === next)) style.removeProperty('--bt-first-sep')
+      const nowVal = style.getPropertyValue?.(prop)
+      if (next && (nowVal === undefined || nowVal === next)) style.removeProperty(prop)
     }
   }, [opening, suppressOpeningSep])
   const running = useSessionStatus(map => map.get(sessionId)?.running === true)
@@ -268,12 +311,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const approvalOpen = useUi(state => approvalTargetId !== undefined && state.approvalOpen === approvalTargetId)
   // The island's live faces and pending approvals: non-group chats subscribe only
   // to their own Bot's background-task approvals so unrelated group work does not redraw them.
-  const roomWorkKey = useWork?.(work => {
-    if (!room) return ''
-    const list = work.rooms?.[room.id]
-    return list && list.length > 0 ? JSON.stringify(list) : ''
-  }) ?? ''
-  const roomWork = useMemo(() => (room && roomWorkKey ? JSON.parse(roomWorkKey) : []), [room, roomWorkKey])
+  const roomWorkKey = useWork?.(work => (room ? jsonKey(work.rooms?.[room.id]) : '')) ?? ''
+  const roomWork = useMemo(() => parseJson(roomWorkKey), [roomWorkKey])
   const botAwayWorkKey = useWork?.((work) => {
     if (!bot || room) return ''
     // A running own chat already renders its inline activity row.
@@ -286,7 +325,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       const entry = entries.find(item => item.botId === bot.id)
       if (entry) matched.push([roomId, entry])
     }
-    return matched.length > 0 ? JSON.stringify(matched) : ''
+    return jsonKey(matched)
   }) ?? ''
   const botAwayWork = useMemo(() => {
     if (!bot || room || !botAwayWorkKey) return []
@@ -299,27 +338,19 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   }, [bot, room, botAwayWorkKey, roster])
   const workApprovalsKey = useWork?.(work => {
     const list = work.approvals
-    if (!list || list.length === 0) return ''
-    if (room) {
-      const matched = list.filter(entry => entry.roomId === room.id)
-      return matched.length > 0 ? JSON.stringify(matched) : ''
-    }
+    if (!list?.length) return ''
+    if (room) return jsonKey(list.filter(entry => entry.roomId === room.id))
     if (bot) {
-      const matched = list.filter(entry => entry.botId === bot.id
+      return jsonKey(list.filter(entry => entry.botId === bot.id
         && !entry.roomId
         && entry.answerable !== false
-        && (!dockOwnsForegroundApprovals || Boolean(entry.taskId)))
-      return matched.length > 0 ? JSON.stringify(matched) : ''
+        && (!dockOwnsForegroundApprovals || Boolean(entry.taskId))))
     }
     return ''
   }) ?? ''
-  const computerAsksKey = useComputer?.(comp => {
-    if (!room || !comp?.asks) return ''
-    const matched = Object.values(comp.asks).filter(ask => ask.roomId === room.id)
-    return matched.length > 0 ? JSON.stringify(matched) : ''
-  }) ?? ''
-  const roomApprovalsRaw = useMemo(() => (room && workApprovalsKey ? JSON.parse(workApprovalsKey) : []), [room, workApprovalsKey])
-  const roomComputerAsksRaw = useMemo(() => (room && computerAsksKey ? JSON.parse(computerAsksKey) : []), [room, computerAsksKey])
+  const computerAsksKey = useComputer?.(comp => (room && comp?.asks ? jsonKey(Object.values(comp.asks).filter(ask => ask.roomId === room.id)) : '')) ?? ''
+  const roomApprovalsRaw = useMemo(() => (room ? parseJson(workApprovalsKey) : []), [room, workApprovalsKey])
+  const roomComputerAsksRaw = useMemo(() => parseJson(computerAsksKey), [computerAsksKey])
   const drawnApprovalKeys = useCards?.((state) => {
     if (!state || !sessionId) return ''
     const keys = new Set()
@@ -383,23 +414,12 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   // Desktop mode sets the native textarea placeholder attribute directly and skips mutating `document.body.style`.
   const placeholderText = name ? t('Message {name}', { name }) : t('Message')
   useEffect(() => {
-    if (typeof document === 'undefined' || document.documentElement?.hasAttribute?.('data-dsb-desktop')) return
-    const style = document.body?.style
-    if (!style) return
-    const next = JSON.stringify(placeholderText)
-    if (style.getPropertyValue?.('--bt-placeholder') !== next) {
-      style.setProperty('--bt-placeholder', next)
-    }
+    if (!isDesktopDoc()) setBodyVar('--bt-placeholder', JSON.stringify(placeholderText))
   }, [placeholderText])
   // The unread label under a pending steering bubble reads its text from here.
   const steerUnreadText = t('Not read yet')
   useEffect(() => {
-    const style = document.body?.style
-    if (!style) return
-    const next = JSON.stringify(steerUnreadText)
-    if (style.getPropertyValue?.('--bt-steer-unread') !== next) {
-      style.setProperty('--bt-steer-unread', next)
-    }
+    setBodyVar('--bt-steer-unread', JSON.stringify(steerUnreadText))
   }, [steerUnreadText])
   useEffect(() => {
     actions.beginVisit(sessionId)
@@ -411,7 +431,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   // Desktop mode sets `data-bt-room` directly on `.dsb-chat` to avoid invalidating the sidebar.
   const isRoomHeader = Boolean(room)
   useEffect(() => {
-    if (!isRoomHeader || typeof document === 'undefined' || document.documentElement?.hasAttribute?.('data-dsb-desktop')) return undefined
+    if (!isRoomHeader || isDesktopDoc()) return undefined
     document.body.dataset.btRoom = ''
     return () => { delete document.body.dataset.btRoom }
   }, [isRoomHeader])
@@ -451,19 +471,10 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const [openExtraPod, setOpenExtraPod] = useState(null)
   const externalPodOpen = goalOpen || goalCompose || approvalOpen
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null
+  const podShown = { learning: showLearning, todo: showTodos, computer: showComputer, 'live-voice': showLiveVoice, 'member-work': memberWorkExpandable }
   useEffect(() => {
-    if (openExtraPod !== null && openExtraPod.sessionId !== sessionId) setOpenExtraPod(null)
-  }, [openExtraPod, sessionId])
-  useEffect(() => {
-    if (activeExtraPod === 'learning' && !showLearning) setOpenExtraPod(null)
-    else if (activeExtraPod === 'todo' && !showTodos) setOpenExtraPod(null)
-    else if (activeExtraPod === 'computer' && !showComputer) setOpenExtraPod(null)
-    else if (activeExtraPod === 'live-voice' && !showLiveVoice) setOpenExtraPod(null)
-    else if (activeExtraPod === 'member-work' && !memberWorkExpandable) setOpenExtraPod(null)
-  }, [activeExtraPod, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable])
-  useEffect(() => {
-    if (externalPodOpen) setOpenExtraPod(null)
-  }, [externalPodOpen])
+    if (externalPodOpen || (openExtraPod && (openExtraPod.sessionId !== sessionId || !podShown[openExtraPod.id]))) setOpenExtraPod(null)
+  }, [externalPodOpen, openExtraPod, sessionId, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable])
   const toggleExtraPod = (id) => {
     const next = activeExtraPod === id ? null : id
     if (next !== null) {
@@ -473,84 +484,28 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     }
     setOpenExtraPod(next === null ? null : { sessionId, id: next })
   }
-  const learningOpen = activeExtraPod === 'learning' && showLearning
-  const todoOpen = activeExtraPod === 'todo' && showTodos
-  const computerOpen = activeExtraPod === 'computer' && showComputer
-  const liveVoiceOpen = activeExtraPod === 'live-voice' && showLiveVoice
-  const memberWorkOpen = activeExtraPod === 'member-work' && memberWorkExpandable
+  const pod = (id, show, make, extra) => {
+    if (!show) return null
+    const open = activeExtraPod === id && Boolean(podShown[id])
+    return { id, open, node: make(open, () => toggleExtraPod(id)), ...extra }
+  }
   const extraPods = [
     connStatus ? { id: 'connection', node: h(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
-    showLiveVoice ? {
-      id: 'live-voice',
-      node: h(LiveVoicePod, {
-        key: `live:${bot?.id ?? liveSessionId}`,
-        sessionId: liveSessionId,
-        open: liveVoiceOpen,
-        onToggle: () => toggleExtraPod('live-voice'),
-        roster,
-        actions,
-        useUi,
-        useSessionStatus,
-        useWork,
-        useBrowserPages,
-        useFrame,
-        useSidebarPref,
-      }),
-      open: liveVoiceOpen,
-    } : null,
-    showComputer ? {
-      id: 'computer',
-      node: h(ComputerIslandPod, {
-        useComputer,
-        useRoster,
-        actions,
-        open: computerOpen,
-        onToggle: () => toggleExtraPod('computer'),
-      }),
-      open: computerOpen,
-    } : null,
-    showLearning ? {
-      id: 'learning',
-      node: h(LearningIslandPod, {
-        proposals: learning.proposals,
-        open: learningOpen,
-        onToggle: () => toggleExtraPod('learning'),
-        actions,
-        onFailure: learning.onFailure,
-        onResolved: learning.onResolved,
-      }),
-      open: learningOpen,
-      count: learning.proposals.length,
-    } : null,
-    showTodos ? {
-      id: 'todo',
-      node: h(TodoIslandPod, {
-        todos: resolvedTodos,
-        open: todoOpen,
-        onToggle: () => toggleExtraPod('todo'),
-      }),
-      open: todoOpen,
-    } : null,
-    showMemberWork ? {
-      id: 'member-work',
-      placement: 'after',
-      node: h(MemberWorkIslandPod, {
-        sessionId,
-        roster,
-        roomWork,
-        roomApprovalsRaw,
-        roomComputerAsksRaw,
-        botAwayWork,
-        open: memberWorkOpen,
-        onToggle: () => toggleExtraPod('member-work'),
-        onClose: () => setOpenExtraPod(null),
-        actions,
-      }),
-      open: memberWorkOpen,
-      count: memberWorkItems,
-    } : null,
+    pod('live-voice', showLiveVoice, (open, onToggle) => h(LiveVoicePod, {
+      key: `live:${bot?.id ?? liveSessionId}`, sessionId: liveSessionId, open, onToggle,
+      roster, actions, useUi, useSessionStatus, useWork, useBrowserPages, useFrame, useSidebarPref,
+    })),
+    pod('computer', showComputer, (open, onToggle) => h(ComputerIslandPod, { useComputer, useRoster, actions, open, onToggle })),
+    pod('learning', showLearning, (open, onToggle) => h(LearningIslandPod, {
+      proposals: learning.proposals, open, onToggle, actions, onFailure: learning.onFailure, onResolved: learning.onResolved,
+    }), { count: learning.proposals.length }),
+    pod('todo', showTodos, (open, onToggle) => h(TodoIslandPod, { todos: resolvedTodos, open, onToggle })),
+    pod('member-work', showMemberWork, (open, onToggle) => h(MemberWorkIslandPod, {
+      sessionId, roster, roomWork, roomApprovalsRaw, roomComputerAsksRaw, botAwayWork,
+      open, onToggle, onClose: () => setOpenExtraPod(null), actions,
+    }), { placement: 'after', count: memberWorkItems }),
   ].filter(Boolean)
-  const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || memberWorkOpen
+  const extraOpen = Boolean(activeExtraPod && podShown[activeExtraPod])
   const showIsland = showGoal || showApprovals || extraPods.length > 0
   // Once the last approval is answered, reset approvalOpen so future approvals
   // appear as a compact bar rather than popping straight into a 560px panel.
@@ -603,12 +558,12 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
 export function pinWatch() {
   let button = null
   return (scroller) => {
-    const following = scroller.getAttribute?.('data-bt-following-tail')
+    const following = scroller.getAttribute?.(ATTR_FOLLOW)
     if (following === 'true') return false
     if (following === 'false') return true
     if (button?.isConnected && (scroller.contains(button) || scroller.parentElement?.contains(button))) return true
-    button = scroller.querySelector?.('[data-bt-to-bottom]')
-      ?? scroller.parentElement?.querySelector?.('[data-bt-to-bottom]')
+    button = scroller.querySelector?.(SEL_TO_BOTTOM)
+      ?? scroller.parentElement?.querySelector?.(SEL_TO_BOTTOM)
       ?? null
     return button !== null
   }
@@ -622,46 +577,87 @@ export function useTranscriptView(headRef) {
   useEffect(() => {
     let frame = 0
     let watched = null
+    let watchedCenter = null
+    let watchedComposer = null
+    let cachedInset = 0
+    let insetDirty = true
+    let lastInsetStyle = ''
+    let hadDivider = false
+    let lastUnpinned = null
     const unpinned = pinWatch()
-    const inComposer = (record) => {
-      const target = record.target
-      const el = target?.nodeType === 1 ? target : target?.parentElement
-      return typeof el?.closest === 'function' && el.closest('[data-bt-composer]') !== null
+    const STYLE_OPTS = { attributes: true, attributeFilter: ['style', 'class'] }
+    const insetSig = () => [watched, watchedCenter].map(el => (el?.style?.cssText ?? '').match(/--[^;]+/g)?.join(';') ?? '').join('|')
+    const syncComposer = () => {
+      const next = watched?.querySelector?.(SEL_COMPOSER) ?? watchedCenter?.querySelector?.(SEL_COMPOSER) ?? null
+      if (next === watchedComposer) return
+      if (watchedComposer) ro?.unobserve?.(watchedComposer)
+      if ((watchedComposer = next)) ro?.observe(next)
     }
+    const inComposer = ({ target: t }) => Boolean((t?.nodeType === 1 ? t : t?.parentElement)?.closest?.(SEL_COMPOSER))
     const observer = new MutationObserver((records) => {
-      if (records.length > 0 && records.every(inComposer)) return
+      if (records.length > 0 && records.every(inComposer)) {
+        if (watched?.isConnected && !watchedComposer?.isConnected) syncComposer()
+        return
+      }
+      if (!records.some(r => r.type === 'attributes') && watched?.isConnected && lastUnpinned === false
+        && !hadDivider && watched.getAttribute?.(ATTR_FOLLOW) === 'true' && !newDividerIn(watched)) return
       schedule()
     })
-    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => schedule()) : null
+    const onResize = () => { insetDirty = true; schedule() }
+    const styleObserver = new MutationObserver((records) => {
+      const nextStyle = insetSig()
+      if (!records.some(r => r.attributeName === 'class') && nextStyle === lastInsetStyle) return
+      lastInsetStyle = nextStyle
+      onResize()
+    })
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(onResize) : null
     const measure = () => {
       frame = 0
-      const scroller = watched?.isConnected ? watched : document.querySelector('[data-bt-scroll]')
+      const scroller = watched?.isConnected ? watched : qScroll()
       if (scroller !== watched) {
         observer.disconnect()
+        styleObserver.disconnect()
         ro?.disconnect()
         watched = scroller
+        watchedCenter = scroller?.closest?.(SEL_CENTER) ?? null
+        watchedComposer = null
+        insetDirty = true
+        hadDivider = false
+        lastUnpinned = null
+        lastInsetStyle = insetSig()
         if (scroller) {
-          observer.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-bt-following-tail'] })
+          observer.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: [ATTR_FOLLOW] })
+          styleObserver.observe(scroller, STYLE_OPTS)
+          if (watchedCenter && watchedCenter !== scroller) styleObserver.observe(watchedCenter, STYLE_OPTS)
           ro?.observe(scroller)
+          syncComposer()
         }
+      } else if (scroller && !watchedComposer?.isConnected) {
+        syncComposer()
       }
       if (!scroller) { setView(null); return }
       const box = scroller.getBoundingClientRect()
       const headNode = headRef?.current?.isConnected ? headRef.current : null
       const headerBottom = headNode?.getBoundingClientRect?.().bottom ?? box.top + 50
       const sep = newDividerIn(scroller)
+      hadDivider = sep !== null
       let divider = null
       if (sep) {
         const at = sep.getBoundingClientRect()
         divider = at.bottom <= headerBottom ? 'above' : at.top >= box.bottom ? 'below' : 'in-view'
       }
-      const composerInset = parseFloat(getComputedStyle(scroller).getPropertyValue('--bt-composer-inset')) || 0
+      if (insetDirty) {
+        cachedInset = parseFloat(getComputedStyle(scroller).getPropertyValue('--bt-composer-inset')) || 0
+        insetDirty = false
+      }
+      const nextUnpinned = unpinned(scroller)
+      lastUnpinned = nextUnpinned
       const next = {
-        unpinned: unpinned(scroller),
+        unpinned: nextUnpinned,
         divider,
         center: Math.round(box.left + box.width / 2),
         top: Math.round(headerBottom + 8),
-        bottom: Math.round(viewBottom() - box.bottom + composerInset + 8),
+        bottom: Math.round(viewBottom() - box.bottom + cachedInset + 8),
       }
       setView(prev => (prev && Object.keys(next).every(key => prev[key] === next[key]) ? prev : next))
     }
@@ -670,19 +666,21 @@ export function useTranscriptView(headRef) {
       if (watched?.isConnected && event.target !== watched) return
       schedule()
     }
-    document.addEventListener('scroll', onScroll, true)
-    window.addEventListener('resize', schedule)
-    window.visualViewport?.addEventListener('resize', schedule)
-    window.visualViewport?.addEventListener('scroll', schedule)
+    const vv = window.visualViewport
+    const listen = (op) => {
+      document[op]('scroll', onScroll, true)
+      window[op]('resize', onResize)
+      vv?.[op]('resize', onResize)
+      vv?.[op]('scroll', schedule)
+    }
+    listen('addEventListener')
     schedule()
     return () => {
       cancelAnimationFrame(frame)
       observer.disconnect()
+      styleObserver.disconnect()
       ro?.disconnect()
-      document.removeEventListener('scroll', onScroll, true)
-      window.removeEventListener('resize', schedule)
-      window.visualViewport?.removeEventListener('resize', schedule)
-      window.visualViewport?.removeEventListener('scroll', schedule)
+      listen('removeEventListener')
     }
   }, [])
   return view
@@ -692,7 +690,7 @@ function NewMessagePills({ sessionId, headRef, useSessions, useUi, useTurnClock 
   const replies = useSessions((list) => {
     const row = list.byId?.[sessionId]
     if (typeof row?.replyCount === 'number') return row.replyCount
-    const outline = list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? row?.projectionValues?.turnOutline
+    const outline = turnOutlineOf(list, sessionId)
     return Array.isArray(outline) ? outline.reduce((count, entry) => count + (entry.response ? 1 : 0), 0) : 0
   })
   const visit = useUi(state => state.visits?.[sessionId])
@@ -714,7 +712,7 @@ function NewMessagePills({ sessionId, headRef, useSessions, useUi, useTurnClock 
   const showDown = unpinned && fresh > 0 && !release.dismissed
   const showUp = view?.divider === 'above' && !above.seen && !above.dismissed
   useEffect(() => {
-    const scroller = document.querySelector('[data-bt-scroll]')
+    const scroller = qScroll()
     if (!scroller) return undefined
     scroller.toggleAttribute('data-bt-news', showDown)
     return () => scroller.removeAttribute('data-bt-news')
@@ -729,14 +727,14 @@ function NewMessagePills({ sessionId, headRef, useSessions, useUi, useTurnClock 
       onClick: (event) => { event.stopPropagation(); onDismiss() },
     }, h(CloseIcon)))
   const toLatest = () => {
-    const scroller = document.querySelector('[data-bt-scroll]')
-    const scope = scroller?.closest?.('[data-bt-center]') ?? scroller?.parentElement ?? document
-    const back = scope?.querySelector?.('[data-bt-to-bottom]')
+    const scroller = qScroll()
+    const scope = scroller?.closest?.(SEL_CENTER) ?? scroller?.parentElement ?? document
+    const back = scope?.querySelector?.(SEL_TO_BOTTOM)
     if (back) back.click()
     else scroller?.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' })
   }
   const toDivider = () => {
-    const scroller = document.querySelector('[data-bt-scroll]')
+    const scroller = qScroll()
     if (scroller) newDividerIn(scroller)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
   }
   return createPortal(h(Fragment, null,

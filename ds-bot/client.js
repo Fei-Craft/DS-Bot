@@ -81272,10 +81272,22 @@ function ReplyGuide({ box, active }) {
     });
   }, [long, scroller]);
   const activePill = view !== null;
+  const flushOutlineRef = (0, import_react66.useRef)(null);
   (0, import_react66.useEffect)(() => {
     const node = box.current;
-    if (!long || !scroller || !activePill || !node || typeof MutationObserver !== "function") return void 0;
+    if (!long || !scroller || !activePill || !node || typeof MutationObserver !== "function") {
+      flushOutlineRef.current = null;
+      return void 0;
+    }
+    let alive = true;
+    let outlineFrame = 0;
     const syncOutline = () => {
+      if (outlineFrame) {
+        cancelAnimationFrame(outlineFrame);
+        outlineFrame = 0;
+      }
+      flushOutlineRef.current = null;
+      if (!alive) return;
       const headings = headingsIn(node);
       headingsRef.current = headings;
       const nextOutline = outlineOf(headings);
@@ -81283,9 +81295,18 @@ function ReplyGuide({ box, active }) {
       const nextCurrent = sectionAt(headings.map((heading) => heading.getBoundingClientRect().top), top + PILL + SLACK);
       setView((prev) => prev && (prev.current !== nextCurrent || !sameOutline(prev.outline, nextOutline)) ? { current: nextCurrent, outline: nextOutline } : prev);
     };
-    const observer2 = new MutationObserver(syncOutline);
+    const observer2 = new MutationObserver((records) => {
+      if (Array.isArray(records) && !records.some((r) => r.type === "childList" || r.target?.parentElement?.closest?.(HEADINGS))) return;
+      flushOutlineRef.current = syncOutline;
+      if (!outlineFrame) outlineFrame = requestAnimationFrame(syncOutline);
+    });
     observer2.observe(node, { childList: true, subtree: true, characterData: true });
-    return () => observer2.disconnect();
+    return () => {
+      alive = false;
+      flushOutlineRef.current = null;
+      if (outlineFrame) cancelAnimationFrame(outlineFrame);
+      observer2.disconnect();
+    };
   }, [long, scroller, activePill]);
   (0, import_react66.useEffect)(() => {
     if (view === null) setMenu(false);
@@ -81318,10 +81339,14 @@ function ReplyGuide({ box, active }) {
   const [shown, leaving] = useLinger(view, 120);
   (0, import_react66.useLayoutEffect)(() => {
     if (shown) applyPlace(pill.current, placeRef.current);
-  });
+  }, [shown, leaving]);
   if (!shown || !scroller) return null;
-  const liveHeadings = box.current ? headingsIn(box.current) : headingsRef.current;
-  const outline2 = box.current ? outlineOf(liveHeadings) : shown.outline ?? [];
+  let outline2 = shown.outline ?? [];
+  if (box.current && (flushOutlineRef.current || headingsRef.current.some((heading) => !heading.isConnected))) {
+    const liveHeadings = headingsIn(box.current);
+    headingsRef.current = liveHeadings;
+    outline2 = outlineOf(liveHeadings);
+  }
   const toStart = () => {
     setMenu(false);
     if (box.current) glide(scroller, box.current.getBoundingClientRect().top - readingBand(scroller).top + GAP);
@@ -81349,10 +81374,14 @@ function ReplyGuide({ box, active }) {
           "aria-expanded": menu,
           "aria-label": t("Sections in this reply: {section}", { section: label }),
           title: label,
-          onClick: () => setMenu((value) => !value),
+          onClick: () => {
+            if (!menu) flushOutlineRef.current?.();
+            setMenu((value) => !value);
+          },
           onKeyDown: (event) => {
             if (event.key === "ArrowDown" && !menu) {
               event.preventDefault();
+              flushOutlineRef.current?.();
               setMenu(true);
             }
           }
@@ -120859,6 +120888,22 @@ function ConnectionIslandPod({ status, onReconnect }) {
     action: isError && typeof onReconnect === "function" ? (0, import_react128.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-island-conn-btn", onClick: onReconnect }, t("Reconnect")) : null
   });
 }
+var ANCHOR_ATTRS = ["data-bt-center", "data-bt-flow", "data-bt-scroll", "data-bt-column"];
+var ANCHOR_SELS = ANCHOR_ATTRS.map((attr) => `[${attr}]`);
+var [SEL_CENTER, SEL_FLOW, SEL_SCROLL, SEL_COLUMN] = ANCHOR_SELS;
+var STRUCTURAL_SELECTOR = `${ANCHOR_SELS},.bt-earlier`;
+var SEL_COMPOSER = "[data-bt-composer]";
+var SEL_TO_BOTTOM = "[data-bt-to-bottom]";
+var ATTR_FOLLOW = "data-bt-following-tail";
+var isDesktopDoc = () => typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop");
+var qScroll = () => document.querySelector(SEL_SCROLL);
+var turnOutlineOf2 = (list, sid) => list.projectionsBySession?.[sid]?.values?.turnOutline ?? list.byId?.[sid]?.projectionValues?.turnOutline;
+var jsonKey = (list) => list?.length ? JSON.stringify(list) : "";
+var parseJson = (key) => key ? JSON.parse(key) : [];
+var setBodyVar = (name, value) => {
+  const s = document.body?.style;
+  if (s && s.getPropertyValue?.(name) !== value) s.setProperty(name, value);
+};
 function findCleanHistoryAnchor(scope, ownHost) {
   const hasForeignEarlier = (root) => {
     for (const node of root.querySelectorAll(".bt-earlier")) {
@@ -120866,14 +120911,14 @@ function findCleanHistoryAnchor(scope, ownHost) {
     }
     return false;
   };
-  const flow = scope.querySelector("[data-bt-flow]");
+  const flow = scope.querySelector(SEL_FLOW);
   if (flow) {
     if (hasForeignEarlier(flow)) return null;
     return flow.parentElement ? { parent: flow.parentElement, before: flow } : null;
   }
-  const scroller = scope.querySelector("[data-bt-scroll]");
+  const scroller = scope.querySelector(SEL_SCROLL);
   if (!scroller) return null;
-  const column = scroller.querySelector("[data-bt-column]") ?? scroller;
+  const column = scroller.querySelector(SEL_COLUMN) ?? scroller;
   if (hasForeignEarlier(column)) return null;
   return { parent: column, before: column.firstChild };
 }
@@ -120888,7 +120933,7 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
       lastMounted = mounted2;
       mountedRef.current?.(mounted2);
     };
-    if (typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop")) {
+    if (isDesktopDoc()) {
       setPortal(null);
       report(false);
       return void 0;
@@ -120904,9 +120949,32 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
         const head = headRef.current;
         if (!head?.isConnected) return null;
         syncHostAncestors(head);
-        return head.closest?.("[data-bt-center]") ?? null;
+        return head.closest?.(SEL_CENTER) ?? null;
       }
-      return document.querySelector("[data-bt-center]") ?? null;
+      return document.querySelector(SEL_CENTER) ?? null;
+    };
+    const root = document.body ?? document.documentElement;
+    let observed = [];
+    const bindObserver = (scope) => {
+      if (!observer2) return;
+      const next = scope?.isConnected && scope.contains(host) ? [scope] : [root];
+      if (next[0] === scope) {
+        for (let p = scope.parentNode; p?.nodeType === 1; p = p.parentNode) {
+          next.push(p);
+          if (p === root) break;
+        }
+      }
+      if (next.length === observed.length && next.every((n, i) => n === observed[i])) return;
+      observer2.disconnect();
+      observed = next;
+      observer2.observe(next[0], { childList: true, subtree: true, attributes: true, attributeFilter: ANCHOR_ATTRS });
+      for (let i = 1; i < next.length; i += 1) observer2.observe(next[i], { childList: true });
+    };
+    const hasStructural = (nodes, head) => {
+      for (const n of nodes) {
+        if (n.nodeType === 1 && !host.contains(n) && (head && n.contains(head) || n.matches?.(STRUCTURAL_SELECTOR) || n.querySelector?.(STRUCTURAL_SELECTOR))) return true;
+      }
+      return false;
     };
     const sync2 = () => {
       scheduled = false;
@@ -120916,6 +120984,7 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
       const target = scope ? findCleanHistoryAnchor(scope, host) : null;
       if (!target) {
         if (host.isConnected) host.remove();
+        bindObserver(scope);
         setPortal(null);
         report(false);
         return;
@@ -120924,34 +120993,32 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
       if (before !== host && (host.parentElement !== parent2 || host.nextSibling !== before)) {
         parent2.insertBefore(host, before);
       }
-      const scroller = scope.querySelector("[data-bt-scroll]") ?? parent2;
+      bindObserver(scope);
+      const scroller = scope.querySelector(SEL_SCROLL) ?? parent2;
       setPortal((prev) => prev?.host === host && prev?.scroller === scroller ? prev : { host, scroller });
       report(true);
     };
+    const useRaf = typeof requestAnimationFrame === "function";
     const schedule = () => {
       if (scheduled) return;
       scheduled = true;
-      const id = typeof requestAnimationFrame === "function" ? requestAnimationFrame(sync2) : setTimeout(sync2, 0);
+      const id = useRaf ? requestAnimationFrame(sync2) : setTimeout(sync2, 0);
       if (scheduled) frame3 = id;
     };
-    const root = document.body ?? document.documentElement;
     const observer2 = typeof MutationObserver === "function" && root ? new MutationObserver((records) => {
       if (records.every((record) => host.contains(record.target))) return;
+      const head = headRef?.current ?? null;
       const scope = host.isConnected ? scopeOf() : null;
       if (scope && scope.contains(host)) {
-        const touchesScope = records.some((record) => record.target === scope || scope.contains(record.target) || Boolean(record.target?.contains?.(scope)));
-        if (!touchesScope) return;
+        const relevant = records.some((r) => !host.contains(r.target) && (r.type === "attributes" || (r.target === scope || scope.contains(r.target)) && (r.target === host.parentElement || hasStructural(r.addedNodes, head) || hasStructural(r.removedNodes, head))));
+        if (!relevant) return;
       }
       schedule();
     }) : null;
-    observer2?.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bt-center", "data-bt-flow", "data-bt-scroll", "data-bt-column"] });
     sync2();
     return () => {
       active = false;
-      if (frame3) {
-        if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame3);
-        else clearTimeout(frame3);
-      }
+      if (frame3) (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame : clearTimeout)(frame3);
       observer2?.disconnect();
       host.remove();
       setPortal(null);
@@ -120982,7 +121049,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const away = useConversationViews?.((views) => views.some((view2) => view2.id === selectedView && view2.id !== "chat")) === true && typeof selectView === "function";
   const title = useSessions((list) => list.byId[sessionId]?.displayTitle ?? list.byId[sessionId]?.title ?? "");
   const firstTurns = useSessions((list) => {
-    const outline2 = list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? list.byId[sessionId]?.projectionValues?.turnOutline;
+    const outline2 = turnOutlineOf2(list, sessionId);
     return Array.isArray(outline2) ? outline2.slice(0, 8).map((entry) => entry.turn).join(",") : "";
   });
   const hiddenTurns = roster.exchangeTurns?.[sessionId];
@@ -121000,19 +121067,20 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   });
   const suppressOpeningSep = cleanHistory && cleanHistoryMounted;
   (0, import_react128.useEffect)(() => {
-    if (typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop")) return void 0;
+    if (isDesktopDoc()) return void 0;
     const next = !suppressOpeningSep && opening ? JSON.stringify(opening) : "";
     const style = document.body?.style;
     if (!style) return void 0;
-    const cur = style.getPropertyValue?.("--bt-first-sep");
+    const prop = "--bt-first-sep";
+    const cur = style.getPropertyValue?.(prop);
     if (next) {
-      if (cur !== next) style.setProperty("--bt-first-sep", next);
+      if (cur !== next) style.setProperty(prop, next);
     } else if (cur === void 0 || cur !== "") {
-      style.removeProperty("--bt-first-sep");
+      style.removeProperty(prop);
     }
     return () => {
-      const nowVal = style.getPropertyValue?.("--bt-first-sep");
-      if (next && (nowVal === void 0 || nowVal === next)) style.removeProperty("--bt-first-sep");
+      const nowVal = style.getPropertyValue?.(prop);
+      if (next && (nowVal === void 0 || nowVal === next)) style.removeProperty(prop);
     };
   }, [opening, suppressOpeningSep]);
   const running = useSessionStatus((map) => map.get(sessionId)?.running === true);
@@ -121038,12 +121106,8 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const goalOpen = useUi((state) => room2 !== void 0 && state.goalOpen === room2.id);
   const approvalTargetId = room2?.id ?? bot?.id;
   const approvalOpen = useUi((state) => approvalTargetId !== void 0 && state.approvalOpen === approvalTargetId);
-  const roomWorkKey = useWork?.((work) => {
-    if (!room2) return "";
-    const list = work.rooms?.[room2.id];
-    return list && list.length > 0 ? JSON.stringify(list) : "";
-  }) ?? "";
-  const roomWork = (0, import_react128.useMemo)(() => room2 && roomWorkKey ? JSON.parse(roomWorkKey) : [], [room2, roomWorkKey]);
+  const roomWorkKey = useWork?.((work) => room2 ? jsonKey(work.rooms?.[room2.id]) : "") ?? "";
+  const roomWork = (0, import_react128.useMemo)(() => parseJson(roomWorkKey), [roomWorkKey]);
   const botAwayWorkKey = useWork?.((work) => {
     if (!bot || room2) return "";
     if (work.bots?.[bot.id] !== void 0 && work.bots[bot.id].roomId === void 0) return "";
@@ -121055,7 +121119,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       const entry = entries3.find((item) => item.botId === bot.id);
       if (entry) matched.push([roomId, entry]);
     }
-    return matched.length > 0 ? JSON.stringify(matched) : "";
+    return jsonKey(matched);
   }) ?? "";
   const botAwayWork = (0, import_react128.useMemo)(() => {
     if (!bot || room2 || !botAwayWorkKey) return [];
@@ -121066,24 +121130,16 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   }, [bot, room2, botAwayWorkKey, roster]);
   const workApprovalsKey = useWork?.((work) => {
     const list = work.approvals;
-    if (!list || list.length === 0) return "";
-    if (room2) {
-      const matched = list.filter((entry) => entry.roomId === room2.id);
-      return matched.length > 0 ? JSON.stringify(matched) : "";
-    }
+    if (!list?.length) return "";
+    if (room2) return jsonKey(list.filter((entry) => entry.roomId === room2.id));
     if (bot) {
-      const matched = list.filter((entry) => entry.botId === bot.id && !entry.roomId && entry.answerable !== false && (!dockOwnsForegroundApprovals || Boolean(entry.taskId)));
-      return matched.length > 0 ? JSON.stringify(matched) : "";
+      return jsonKey(list.filter((entry) => entry.botId === bot.id && !entry.roomId && entry.answerable !== false && (!dockOwnsForegroundApprovals || Boolean(entry.taskId))));
     }
     return "";
   }) ?? "";
-  const computerAsksKey = useComputer?.((comp) => {
-    if (!room2 || !comp?.asks) return "";
-    const matched = Object.values(comp.asks).filter((ask) => ask.roomId === room2.id);
-    return matched.length > 0 ? JSON.stringify(matched) : "";
-  }) ?? "";
-  const roomApprovalsRaw = (0, import_react128.useMemo)(() => room2 && workApprovalsKey ? JSON.parse(workApprovalsKey) : [], [room2, workApprovalsKey]);
-  const roomComputerAsksRaw = (0, import_react128.useMemo)(() => room2 && computerAsksKey ? JSON.parse(computerAsksKey) : [], [room2, computerAsksKey]);
+  const computerAsksKey = useComputer?.((comp) => room2 && comp?.asks ? jsonKey(Object.values(comp.asks).filter((ask) => ask.roomId === room2.id)) : "") ?? "";
+  const roomApprovalsRaw = (0, import_react128.useMemo)(() => room2 ? parseJson(workApprovalsKey) : [], [room2, workApprovalsKey]);
+  const roomComputerAsksRaw = (0, import_react128.useMemo)(() => parseJson(computerAsksKey), [computerAsksKey]);
   const drawnApprovalKeys = useCards?.((state) => {
     if (!state || !sessionId) return "";
     const keys = /* @__PURE__ */ new Set();
@@ -121140,22 +121196,11 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const changed = useNews((map) => latestMemoryChange(map, memoryIds));
   const placeholderText = name ? t("Message {name}", { name }) : t("Message");
   (0, import_react128.useEffect)(() => {
-    if (typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop")) return;
-    const style = document.body?.style;
-    if (!style) return;
-    const next = JSON.stringify(placeholderText);
-    if (style.getPropertyValue?.("--bt-placeholder") !== next) {
-      style.setProperty("--bt-placeholder", next);
-    }
+    if (!isDesktopDoc()) setBodyVar("--bt-placeholder", JSON.stringify(placeholderText));
   }, [placeholderText]);
   const steerUnreadText = t("Not read yet");
   (0, import_react128.useEffect)(() => {
-    const style = document.body?.style;
-    if (!style) return;
-    const next = JSON.stringify(steerUnreadText);
-    if (style.getPropertyValue?.("--bt-steer-unread") !== next) {
-      style.setProperty("--bt-steer-unread", next);
-    }
+    setBodyVar("--bt-steer-unread", JSON.stringify(steerUnreadText));
   }, [steerUnreadText]);
   (0, import_react128.useEffect)(() => {
     actions.beginVisit(sessionId);
@@ -121164,7 +121209,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   (0, import_react128.useEffect)(() => actions.watchAgentTerminals?.(sessionId), [sessionId]);
   const isRoomHeader = Boolean(room2);
   (0, import_react128.useEffect)(() => {
-    if (!isRoomHeader || typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop")) return void 0;
+    if (!isRoomHeader || isDesktopDoc()) return void 0;
     document.body.dataset.btRoom = "";
     return () => {
       delete document.body.dataset.btRoom;
@@ -121203,19 +121248,10 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const [openExtraPod, setOpenExtraPod] = (0, import_react128.useState)(null);
   const externalPodOpen = goalOpen || goalCompose || approvalOpen;
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null;
+  const podShown = { learning: showLearning, todo: showTodos, computer: showComputer, "live-voice": showLiveVoice, "member-work": memberWorkExpandable };
   (0, import_react128.useEffect)(() => {
-    if (openExtraPod !== null && openExtraPod.sessionId !== sessionId) setOpenExtraPod(null);
-  }, [openExtraPod, sessionId]);
-  (0, import_react128.useEffect)(() => {
-    if (activeExtraPod === "learning" && !showLearning) setOpenExtraPod(null);
-    else if (activeExtraPod === "todo" && !showTodos) setOpenExtraPod(null);
-    else if (activeExtraPod === "computer" && !showComputer) setOpenExtraPod(null);
-    else if (activeExtraPod === "live-voice" && !showLiveVoice) setOpenExtraPod(null);
-    else if (activeExtraPod === "member-work" && !memberWorkExpandable) setOpenExtraPod(null);
-  }, [activeExtraPod, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable]);
-  (0, import_react128.useEffect)(() => {
-    if (externalPodOpen) setOpenExtraPod(null);
-  }, [externalPodOpen]);
+    if (externalPodOpen || openExtraPod && (openExtraPod.sessionId !== sessionId || !podShown[openExtraPod.id])) setOpenExtraPod(null);
+  }, [externalPodOpen, openExtraPod, sessionId, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable]);
   const toggleExtraPod = (id) => {
     const next = activeExtraPod === id ? null : id;
     if (next !== null) {
@@ -121225,84 +121261,51 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     }
     setOpenExtraPod(next === null ? null : { sessionId, id: next });
   };
-  const learningOpen = activeExtraPod === "learning" && showLearning;
-  const todoOpen = activeExtraPod === "todo" && showTodos;
-  const computerOpen = activeExtraPod === "computer" && showComputer;
-  const liveVoiceOpen = activeExtraPod === "live-voice" && showLiveVoice;
-  const memberWorkOpen = activeExtraPod === "member-work" && memberWorkExpandable;
+  const pod = (id, show2, make, extra) => {
+    if (!show2) return null;
+    const open = activeExtraPod === id && Boolean(podShown[id]);
+    return { id, open, node: make(open, () => toggleExtraPod(id)), ...extra };
+  };
   const extraPods = [
     connStatus ? { id: "connection", node: (0, import_react128.createElement)(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
-    showLiveVoice ? {
-      id: "live-voice",
-      node: (0, import_react128.createElement)(LiveVoicePod, {
-        key: `live:${bot?.id ?? liveSessionId}`,
-        sessionId: liveSessionId,
-        open: liveVoiceOpen,
-        onToggle: () => toggleExtraPod("live-voice"),
-        roster,
-        actions,
-        useUi,
-        useSessionStatus,
-        useWork,
-        useBrowserPages,
-        useFrame,
-        useSidebarPref
-      }),
-      open: liveVoiceOpen
-    } : null,
-    showComputer ? {
-      id: "computer",
-      node: (0, import_react128.createElement)(ComputerIslandPod, {
-        useComputer,
-        useRoster,
-        actions,
-        open: computerOpen,
-        onToggle: () => toggleExtraPod("computer")
-      }),
-      open: computerOpen
-    } : null,
-    showLearning ? {
-      id: "learning",
-      node: (0, import_react128.createElement)(LearningIslandPod, {
-        proposals: learning.proposals,
-        open: learningOpen,
-        onToggle: () => toggleExtraPod("learning"),
-        actions,
-        onFailure: learning.onFailure,
-        onResolved: learning.onResolved
-      }),
-      open: learningOpen,
-      count: learning.proposals.length
-    } : null,
-    showTodos ? {
-      id: "todo",
-      node: (0, import_react128.createElement)(TodoIslandPod, {
-        todos: resolvedTodos,
-        open: todoOpen,
-        onToggle: () => toggleExtraPod("todo")
-      }),
-      open: todoOpen
-    } : null,
-    showMemberWork ? {
-      id: "member-work",
-      placement: "after",
-      node: (0, import_react128.createElement)(MemberWorkIslandPod, {
-        sessionId,
-        roster,
-        roomWork,
-        roomApprovalsRaw,
-        roomComputerAsksRaw,
-        botAwayWork,
-        open: memberWorkOpen,
-        onToggle: () => toggleExtraPod("member-work"),
-        onClose: () => setOpenExtraPod(null),
-        actions
-      }),
-      open: memberWorkOpen,
-      count: memberWorkItems
-    } : null
+    pod("live-voice", showLiveVoice, (open, onToggle) => (0, import_react128.createElement)(LiveVoicePod, {
+      key: `live:${bot?.id ?? liveSessionId}`,
+      sessionId: liveSessionId,
+      open,
+      onToggle,
+      roster,
+      actions,
+      useUi,
+      useSessionStatus,
+      useWork,
+      useBrowserPages,
+      useFrame,
+      useSidebarPref
+    })),
+    pod("computer", showComputer, (open, onToggle) => (0, import_react128.createElement)(ComputerIslandPod, { useComputer, useRoster, actions, open, onToggle })),
+    pod("learning", showLearning, (open, onToggle) => (0, import_react128.createElement)(LearningIslandPod, {
+      proposals: learning.proposals,
+      open,
+      onToggle,
+      actions,
+      onFailure: learning.onFailure,
+      onResolved: learning.onResolved
+    }), { count: learning.proposals.length }),
+    pod("todo", showTodos, (open, onToggle) => (0, import_react128.createElement)(TodoIslandPod, { todos: resolvedTodos, open, onToggle })),
+    pod("member-work", showMemberWork, (open, onToggle) => (0, import_react128.createElement)(MemberWorkIslandPod, {
+      sessionId,
+      roster,
+      roomWork,
+      roomApprovalsRaw,
+      roomComputerAsksRaw,
+      botAwayWork,
+      open,
+      onToggle,
+      onClose: () => setOpenExtraPod(null),
+      actions
+    }), { placement: "after", count: memberWorkItems })
   ].filter(Boolean);
-  const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || memberWorkOpen;
+  const extraOpen = Boolean(activeExtraPod && podShown[activeExtraPod]);
   const showIsland = showGoal || showApprovals || extraPods.length > 0;
   (0, import_react128.useEffect)(() => {
     if (approvalOpen && !showApprovals) actions.closeApproval?.();
@@ -121360,11 +121363,11 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
 function pinWatch() {
   let button = null;
   return (scroller) => {
-    const following = scroller.getAttribute?.("data-bt-following-tail");
+    const following = scroller.getAttribute?.(ATTR_FOLLOW);
     if (following === "true") return false;
     if (following === "false") return true;
     if (button?.isConnected && (scroller.contains(button) || scroller.parentElement?.contains(button))) return true;
-    button = scroller.querySelector?.("[data-bt-to-bottom]") ?? scroller.parentElement?.querySelector?.("[data-bt-to-bottom]") ?? null;
+    button = scroller.querySelector?.(SEL_TO_BOTTOM) ?? scroller.parentElement?.querySelector?.(SEL_TO_BOTTOM) ?? null;
     return button !== null;
   };
 }
@@ -121373,28 +121376,65 @@ function useTranscriptView(headRef) {
   (0, import_react128.useEffect)(() => {
     let frame3 = 0;
     let watched = null;
+    let watchedCenter = null;
+    let watchedComposer = null;
+    let cachedInset = 0;
+    let insetDirty = true;
+    let lastInsetStyle = "";
+    let hadDivider = false;
+    let lastUnpinned = null;
     const unpinned = pinWatch();
-    const inComposer = (record) => {
-      const target = record.target;
-      const el = target?.nodeType === 1 ? target : target?.parentElement;
-      return typeof el?.closest === "function" && el.closest("[data-bt-composer]") !== null;
+    const STYLE_OPTS = { attributes: true, attributeFilter: ["style", "class"] };
+    const insetSig = () => [watched, watchedCenter].map((el) => (el?.style?.cssText ?? "").match(/--[^;]+/g)?.join(";") ?? "").join("|");
+    const syncComposer = () => {
+      const next = watched?.querySelector?.(SEL_COMPOSER) ?? watchedCenter?.querySelector?.(SEL_COMPOSER) ?? null;
+      if (next === watchedComposer) return;
+      if (watchedComposer) ro?.unobserve?.(watchedComposer);
+      if (watchedComposer = next) ro?.observe(next);
     };
+    const inComposer = ({ target: t2 }) => Boolean((t2?.nodeType === 1 ? t2 : t2?.parentElement)?.closest?.(SEL_COMPOSER));
     const observer2 = new MutationObserver((records) => {
-      if (records.length > 0 && records.every(inComposer)) return;
+      if (records.length > 0 && records.every(inComposer)) {
+        if (watched?.isConnected && !watchedComposer?.isConnected) syncComposer();
+        return;
+      }
+      if (!records.some((r) => r.type === "attributes") && watched?.isConnected && lastUnpinned === false && !hadDivider && watched.getAttribute?.(ATTR_FOLLOW) === "true" && !newDividerIn(watched)) return;
       schedule();
     });
-    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => schedule()) : null;
+    const onResize2 = () => {
+      insetDirty = true;
+      schedule();
+    };
+    const styleObserver = new MutationObserver((records) => {
+      const nextStyle = insetSig();
+      if (!records.some((r) => r.attributeName === "class") && nextStyle === lastInsetStyle) return;
+      lastInsetStyle = nextStyle;
+      onResize2();
+    });
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(onResize2) : null;
     const measure = () => {
       frame3 = 0;
-      const scroller = watched?.isConnected ? watched : document.querySelector("[data-bt-scroll]");
+      const scroller = watched?.isConnected ? watched : qScroll();
       if (scroller !== watched) {
         observer2.disconnect();
+        styleObserver.disconnect();
         ro?.disconnect();
         watched = scroller;
+        watchedCenter = scroller?.closest?.(SEL_CENTER) ?? null;
+        watchedComposer = null;
+        insetDirty = true;
+        hadDivider = false;
+        lastUnpinned = null;
+        lastInsetStyle = insetSig();
         if (scroller) {
-          observer2.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bt-following-tail"] });
+          observer2.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: [ATTR_FOLLOW] });
+          styleObserver.observe(scroller, STYLE_OPTS);
+          if (watchedCenter && watchedCenter !== scroller) styleObserver.observe(watchedCenter, STYLE_OPTS);
           ro?.observe(scroller);
+          syncComposer();
         }
+      } else if (scroller && !watchedComposer?.isConnected) {
+        syncComposer();
       }
       if (!scroller) {
         setView(null);
@@ -121404,18 +121444,24 @@ function useTranscriptView(headRef) {
       const headNode = headRef?.current?.isConnected ? headRef.current : null;
       const headerBottom = headNode?.getBoundingClientRect?.().bottom ?? box.top + 50;
       const sep = newDividerIn(scroller);
+      hadDivider = sep !== null;
       let divider = null;
       if (sep) {
         const at3 = sep.getBoundingClientRect();
         divider = at3.bottom <= headerBottom ? "above" : at3.top >= box.bottom ? "below" : "in-view";
       }
-      const composerInset = parseFloat(getComputedStyle(scroller).getPropertyValue("--bt-composer-inset")) || 0;
+      if (insetDirty) {
+        cachedInset = parseFloat(getComputedStyle(scroller).getPropertyValue("--bt-composer-inset")) || 0;
+        insetDirty = false;
+      }
+      const nextUnpinned = unpinned(scroller);
+      lastUnpinned = nextUnpinned;
       const next = {
-        unpinned: unpinned(scroller),
+        unpinned: nextUnpinned,
         divider,
         center: Math.round(box.left + box.width / 2),
         top: Math.round(headerBottom + 8),
-        bottom: Math.round(viewBottom() - box.bottom + composerInset + 8)
+        bottom: Math.round(viewBottom() - box.bottom + cachedInset + 8)
       };
       setView((prev) => prev && Object.keys(next).every((key) => prev[key] === next[key]) ? prev : next);
     };
@@ -121426,19 +121472,21 @@ function useTranscriptView(headRef) {
       if (watched?.isConnected && event.target !== watched) return;
       schedule();
     };
-    document.addEventListener("scroll", onScroll, true);
-    window.addEventListener("resize", schedule);
-    window.visualViewport?.addEventListener("resize", schedule);
-    window.visualViewport?.addEventListener("scroll", schedule);
+    const vv = window.visualViewport;
+    const listen = (op) => {
+      document[op]("scroll", onScroll, true);
+      window[op]("resize", onResize2);
+      vv?.[op]("resize", onResize2);
+      vv?.[op]("scroll", schedule);
+    };
+    listen("addEventListener");
     schedule();
     return () => {
       cancelAnimationFrame(frame3);
       observer2.disconnect();
+      styleObserver.disconnect();
       ro?.disconnect();
-      document.removeEventListener("scroll", onScroll, true);
-      window.removeEventListener("resize", schedule);
-      window.visualViewport?.removeEventListener("resize", schedule);
-      window.visualViewport?.removeEventListener("scroll", schedule);
+      listen("removeEventListener");
     };
   }, []);
   return view;
@@ -121447,7 +121495,7 @@ function NewMessagePills({ sessionId, headRef, useSessions, useUi, useTurnClock 
   const replies = useSessions((list) => {
     const row = list.byId?.[sessionId];
     if (typeof row?.replyCount === "number") return row.replyCount;
-    const outline2 = list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? row?.projectionValues?.turnOutline;
+    const outline2 = turnOutlineOf2(list, sessionId);
     return Array.isArray(outline2) ? outline2.reduce((count, entry) => count + (entry.response ? 1 : 0), 0) : 0;
   });
   const visit = useUi((state) => state.visits?.[sessionId]);
@@ -121473,7 +121521,7 @@ function NewMessagePills({ sessionId, headRef, useSessions, useUi, useTurnClock 
   const showDown = unpinned && fresh > 0 && !release2.dismissed;
   const showUp = view?.divider === "above" && !above.seen && !above.dismissed;
   (0, import_react128.useEffect)(() => {
-    const scroller = document.querySelector("[data-bt-scroll]");
+    const scroller = qScroll();
     if (!scroller) return void 0;
     scroller.toggleAttribute("data-bt-news", showDown);
     return () => scroller.removeAttribute("data-bt-news");
@@ -121500,14 +121548,14 @@ function NewMessagePills({ sessionId, headRef, useSessions, useUi, useTurnClock 
     }, (0, import_react128.createElement)(CloseIcon))
   );
   const toLatest = () => {
-    const scroller = document.querySelector("[data-bt-scroll]");
-    const scope = scroller?.closest?.("[data-bt-center]") ?? scroller?.parentElement ?? document;
-    const back = scope?.querySelector?.("[data-bt-to-bottom]");
+    const scroller = qScroll();
+    const scope = scroller?.closest?.(SEL_CENTER) ?? scroller?.parentElement ?? document;
+    const back = scope?.querySelector?.(SEL_TO_BOTTOM);
     if (back) back.click();
     else scroller?.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
   };
   const toDivider = () => {
-    const scroller = document.querySelector("[data-bt-scroll]");
+    const scroller = qScroll();
     if (scroller) newDividerIn(scroller)?.scrollIntoView({ block: "center", behavior: "smooth" });
   };
   return (0, import_react_dom22.createPortal)(

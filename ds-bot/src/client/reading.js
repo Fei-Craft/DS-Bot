@@ -357,10 +357,19 @@ export function ReplyGuide({ box, active }) {
     })
   }, [long, scroller])
   const activePill = view !== null
+  const flushOutlineRef = useRef(null)
   useEffect(() => {
     const node = box.current
-    if (!long || !scroller || !activePill || !node || typeof MutationObserver !== 'function') return undefined
+    if (!long || !scroller || !activePill || !node || typeof MutationObserver !== 'function') {
+      flushOutlineRef.current = null
+      return undefined
+    }
+    let alive = true
+    let outlineFrame = 0
     const syncOutline = () => {
+      if (outlineFrame) { cancelAnimationFrame(outlineFrame); outlineFrame = 0 }
+      flushOutlineRef.current = null
+      if (!alive) return
       const headings = headingsIn(node)
       headingsRef.current = headings
       const nextOutline = outlineOf(headings)
@@ -370,9 +379,20 @@ export function ReplyGuide({ box, active }) {
         ? { current: nextCurrent, outline: nextOutline }
         : prev))
     }
-    const observer = new MutationObserver(syncOutline)
+    const observer = new MutationObserver((records) => {
+      if (Array.isArray(records) && !records.some(r => r.type === 'childList' || r.target?.parentElement?.closest?.(HEADINGS))) return
+      flushOutlineRef.current = syncOutline
+      if (!outlineFrame) outlineFrame = requestAnimationFrame(syncOutline)
+    })
+    // Observe characterData so in-place streaming heading text updates never tail-drop,
+    // while the callback filters out body-text characterData mutations in O(1).
     observer.observe(node, { childList: true, subtree: true, characterData: true })
-    return () => observer.disconnect()
+    return () => {
+      alive = false
+      flushOutlineRef.current = null
+      if (outlineFrame) cancelAnimationFrame(outlineFrame)
+      observer.disconnect()
+    }
   }, [long, scroller, activePill])
   useEffect(() => { if (view === null) setMenu(false) }, [view === null])
   useEffect(() => {
@@ -395,10 +415,14 @@ export function ReplyGuide({ box, active }) {
   const [shown, leaving] = useLinger(view, 120)
   useLayoutEffect(() => {
     if (shown) applyPlace(pill.current, placeRef.current)
-  })
+  }, [shown, leaving])
   if (!shown || !scroller) return null
-  const liveHeadings = box.current ? headingsIn(box.current) : headingsRef.current
-  const outline = box.current ? outlineOf(liveHeadings) : (shown.outline ?? [])
+  let outline = shown.outline ?? []
+  if (box.current && (flushOutlineRef.current || headingsRef.current.some(heading => !heading.isConnected))) {
+    const liveHeadings = headingsIn(box.current)
+    headingsRef.current = liveHeadings
+    outline = outlineOf(liveHeadings)
+  }
   const toStart = () => {
     setMenu(false)
     if (box.current) glide(scroller, box.current.getBoundingClientRect().top - readingBand(scroller).top + GAP)
@@ -420,8 +444,8 @@ export function ReplyGuide({ box, active }) {
         h('button', {
           key: 'sections', ref: trigger, type: 'button', className: 'bt-reading-section', 'aria-haspopup': 'menu', 'aria-expanded': menu,
           'aria-label': t('Sections in this reply: {section}', { section: label }), title: label,
-          onClick: () => setMenu(value => !value),
-          onKeyDown: (event) => { if (event.key === 'ArrowDown' && !menu) { event.preventDefault(); setMenu(true) } },
+          onClick: () => { if (!menu) flushOutlineRef.current?.(); setMenu(value => !value) },
+          onKeyDown: (event) => { if (event.key === 'ArrowDown' && !menu) { event.preventDefault(); flushOutlineRef.current?.(); setMenu(true) } },
         }, h('span', { className: 'bt-reading-label' }, label), h(ChevronDownIcon)),
       ],
     menu && !leaving ? h('div', {
