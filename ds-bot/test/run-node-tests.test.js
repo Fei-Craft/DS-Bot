@@ -16,7 +16,7 @@ import {
   runNodeTests,
 } from '../../scripts/run-node-tests.mjs'
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
+const __dirname = import.meta.dirname
 const PLUGIN_ROOT = resolve(__dirname, '..')
 const REPO_ROOT = resolve(PLUGIN_ROOT, '..')
 const LAUNCHER = join(REPO_ROOT, 'scripts', 'run-node-tests.mjs')
