@@ -2234,6 +2234,80 @@ test('buildSessionRows preserves closed/superseded ask_user and show_view cards 
   }
 })
 
+test('calls that share a short call id keep a row each, in the order they ran', () => {
+  const events = []
+  const add = (type, data) => events.push({ type: 'event', event: { type, seq: events.length + 1, time: 1000 + events.length, data } })
+  const call = (turn, step, args) => {
+    add('step/start', { turn, step })
+    add('assistant/message', { turn, step, message: { content: [{ type: 'tool-call', id: 'call_0', name: 'show_view', arguments: args }] } })
+    add('tool/call', { turn, step, callId: 'call_0', name: 'show_view', arguments: args })
+    add('tool/result', { turn, step, message: { toolCallId: 'call_0', content: [{ type: 'text', text: 'The view is on screen.' }] } })
+    add('step/end', { turn, step })
+  }
+  add('turn/start', { turn: 1 })
+  call(1, 1, { title: 'First' })
+  call(1, 2, { title: 'Second' })
+  add('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  add('turn/start', { turn: 2 })
+  call(2, 1, { title: 'Third' })
+  add('turn/end', { turn: 2, reason: { kind: 'completed' } })
+  const { log } = applyFrame(emptyLog(), { type: 'snapshot', header: { id: 'writer', cwd: '/repo' }, cursor: events.length, hasMore: false, records: events })
+  const tools = buildSessionRows(log, { sessionId: 'writer' }).filter(row => row.kind === 'tool')
+  assert.deepEqual(plain(tools.map(row => [row.turn, row.block.step, JSON.parse(row.block.argsRaw).title, row.phase])), [
+    [1, 1, 'First', 'result'], [1, 2, 'Second', 'result'], [2, 1, 'Third', 'result'],
+  ])
+  assert.deepEqual(plain(tools.map(row => row.key)), ['call:call_0', 'call:call_0@1.2', 'call:call_0@2.1'])
+  // A waiting form or an approval is found by call id, so only the newest call answers to it.
+  assert.deepEqual(plain(tools.map(row => [row.callId, row.block.callId, row.block.modelCallId])), [
+    ['call_0@1.1', 'call_0@1.1', 'call_0'], ['call_0@1.2', 'call_0@1.2', 'call_0'], ['call_0', 'call_0', null],
+  ])
+  assert.deepEqual(plain(tools.map(row => row.block.callSeq)), events.filter(({ event }) => event.type === 'tool/call').map(({ event }) => event.seq))
+})
+
+test('a call cut off with its turn keeps its row when a later turn uses its id', () => {
+  const events = []
+  const add = (type, data) => events.push({ type: 'event', event: { type, seq: events.length + 1, time: 1000 + events.length, data } })
+  for (const turn of [1, 2]) {
+    add('turn/start', { turn })
+    add('step/start', { turn, step: 1 })
+    add('tool/call', { turn, step: 1, callId: 'call_0', name: 'show_view', arguments: { title: `View ${turn}` } })
+    if (turn === 1) add('turn/end', { turn, reason: { kind: 'interrupted' } })
+  }
+  const { log } = applyFrame(emptyLog(), { type: 'snapshot', header: { id: 'writer', cwd: '/repo' }, cursor: events.length, hasMore: false, records: events })
+  const tools = buildSessionRows(log, { sessionId: 'writer' }).filter(row => row.kind === 'tool')
+  assert.deepEqual(plain(tools.map(row => [row.turn, row.block.callId, JSON.parse(row.block.argsRaw).title])), [[1, 'call_0@1.1', 'View 1'], [2, 'call_0', 'View 2']])
+})
+
+test('results whose calls are before the window keep an id each when the id comes back', () => {
+  const events = []
+  const add = (type, data) => events.push({ type: 'event', event: { type, seq: events.length + 41, time: 1000 + events.length, data } })
+  add('tool/result', { turn: 1, message: { toolCallId: 'call_0', content: [{ type: 'text', text: 'The view is on screen.' }] } })
+  add('turn/start', { turn: 2 })
+  add('step/start', { turn: 2, step: 1 })
+  add('tool/call', { turn: 2, step: 1, callId: 'call_0', name: 'show_view', arguments: { title: 'View' } })
+  const { log } = applyFrame(emptyLog(), { type: 'snapshot', header: { id: 'writer', cwd: '/repo' }, cursor: 44, hasMore: true, records: events })
+  const ids = plain(buildSessionRows(log, { sessionId: 'writer' }).filter(row => row.kind === 'tool').map(row => row.block.callId))
+  assert.equal(new Set(ids).size, ids.length)
+  assert.equal(ids.at(-1), 'call_0')
+  assert.ok(ids.every(id => !id.includes('undefined')), ids.join(' '))
+})
+
+test('a call in a hidden turn takes its id from the card drawn earlier', () => {
+  const events = []
+  const add = (type, data) => events.push({ type: 'event', event: { type, seq: events.length + 1, time: 1000 + events.length, data } })
+  for (const turn of [1, 2]) {
+    add('turn/start', { turn })
+    add('step/start', { turn, step: 1 })
+    add('tool/call', { turn, step: 1, callId: 'call_0', name: 'show_view', arguments: { title: `View ${turn}` } })
+    add('tool/result', { turn, step: 1, message: { toolCallId: 'call_0', content: [{ type: 'text', text: 'The view is on screen.' }] } })
+    add('step/end', { turn, step: 1 })
+    add('turn/end', { turn, reason: { kind: 'completed' } })
+  }
+  const { log } = applyFrame(emptyLog(), { type: 'snapshot', header: { id: 'writer', cwd: '/repo' }, cursor: events.length, hasMore: false, records: events })
+  const tools = buildSessionRows(log, { roster: { exchangeTurns: { writer: [2] } }, sessionId: 'writer' }).filter(row => row.kind === 'tool')
+  assert.deepEqual(plain(tools.map(row => [row.key, row.block.callId, JSON.parse(row.block.argsRaw).title])), [['call:call_0', 'call_0@1.1', 'View 1']])
+})
+
 test('createTeam rescues unsubmitted question drafts on external question removal and avoids double roster.set on revision change', async () => {
   let stateCalls = 0
   let rosterRenders = 0
