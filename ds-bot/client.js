@@ -56606,7 +56606,7 @@ var viewStyles = `
 .dvui-root .dvui-canvas-errors-list li { overflow-wrap: anywhere; white-space: pre-wrap; }
 .dvui-root .dvui-canvas-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .dvui-root button:focus-visible,.dvui-root a:focus-visible,.dvui-root input:focus-visible,.dvui-root textarea:focus-visible,.dvui-root summary:focus-visible,.dvui-root .dvui-chart-svg:focus-visible { outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
-.dvui-root .dvui-range:focus-visible,.dvui-root .dv-q-input:focus-visible { outline: none; }
+.dvui-root .dvui-range:focus-visible { outline: none; }
 @media (hover: hover) { .dvui-root .dvui-tools:not(:focus-within):not([data-open]) { opacity: 0; } .dvui-root .dvui-view:hover .dvui-tools { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .dvui-root,.dvui-root *,.dvui-root *::before,.dvui-root *::after { animation: none !important; transition: none !important; } }
 @keyframes dvui-in { from { opacity: 0; } }
@@ -57462,6 +57462,7 @@ html[data-bt-kbd] .dv-q-field:has(.dv-q-input:focus-visible){outline:2px solid v
 @supports not selector(:has(*)){html[data-bt-kbd] .dv-q-field:focus-within{outline:2px solid var(--dv-accent);outline-offset:2px}}
 @media (forced-colors:active){.dv-q-field:has(.dv-q-input:focus-visible){outline:2px solid Highlight;outline-offset:2px}@supports not selector(:has(*)){.dv-q-field:focus-within{outline:2px solid Highlight;outline-offset:2px}}}
 .dv-q-input{flex:1;width:100%;min-width:0;max-height:120px;margin:0;padding:0;border:0;outline:none;background:transparent;color:var(--dv-ink);font:inherit;font-size:14px;line-height:20px;resize:none;overflow-y:hidden;white-space:pre-wrap;overflow-wrap:anywhere}
+.dvui-root .dv-q-input:focus-visible{outline:none}
 .dv-q-input::placeholder{color:var(--dv-ink-3)}
 .dv-q-submit,.dv-q-btn{flex:none;height:36px;padding:0 14px;border:0;border-radius:999px;font:inherit;font-size:14px;font-weight:500;cursor:pointer;transition:opacity .12s ease,background-color .12s ease}
 .dv-q-submit{background:var(--dv-accent);color:var(--dv-accent-ink,#fff)}

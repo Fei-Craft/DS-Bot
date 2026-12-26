@@ -55,6 +55,7 @@ html[data-bt-kbd] .dv-q-field:has(.dv-q-input:focus-visible){outline:2px solid v
 @supports not selector(:has(*)){html[data-bt-kbd] .dv-q-field:focus-within{outline:2px solid var(--dv-accent);outline-offset:2px}}
 @media (forced-colors:active){.dv-q-field:has(.dv-q-input:focus-visible){outline:2px solid Highlight;outline-offset:2px}@supports not selector(:has(*)){.dv-q-field:focus-within{outline:2px solid Highlight;outline-offset:2px}}}
 .dv-q-input{flex:1;width:100%;min-width:0;max-height:120px;margin:0;padding:0;border:0;outline:none;background:transparent;color:var(--dv-ink);font:inherit;font-size:14px;line-height:20px;resize:none;overflow-y:hidden;white-space:pre-wrap;overflow-wrap:anywhere}
+.dvui-root .dv-q-input:focus-visible{outline:none}
 .dv-q-input::placeholder{color:var(--dv-ink-3)}
 .dv-q-submit,.dv-q-btn{flex:none;height:36px;padding:0 14px;border:0;border-radius:999px;font:inherit;font-size:14px;font-weight:500;cursor:pointer;transition:opacity .12s ease,background-color .12s ease}
 .dv-q-submit{background:var(--dv-accent);color:var(--dv-accent-ink,#fff)}

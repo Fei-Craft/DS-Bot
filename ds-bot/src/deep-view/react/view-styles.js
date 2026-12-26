@@ -282,7 +282,7 @@ const viewStyles = `
 .dvui-root .dvui-canvas-errors-list li { overflow-wrap: anywhere; white-space: pre-wrap; }
 .dvui-root .dvui-canvas-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .dvui-root button:focus-visible,.dvui-root a:focus-visible,.dvui-root input:focus-visible,.dvui-root textarea:focus-visible,.dvui-root summary:focus-visible,.dvui-root .dvui-chart-svg:focus-visible { outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
-.dvui-root .dvui-range:focus-visible,.dvui-root .dv-q-input:focus-visible { outline: none; }
+.dvui-root .dvui-range:focus-visible { outline: none; }
 @media (hover: hover) { .dvui-root .dvui-tools:not(:focus-within):not([data-open]) { opacity: 0; } .dvui-root .dvui-view:hover .dvui-tools { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .dvui-root,.dvui-root *,.dvui-root *::before,.dvui-root *::after { animation: none !important; transition: none !important; } }
 @keyframes dvui-in { from { opacity: 0; } }
