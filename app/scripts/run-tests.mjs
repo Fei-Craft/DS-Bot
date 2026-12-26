@@ -6,6 +6,11 @@ import { existsSync, globSync, mkdtempSync, readdirSync, readFileSync, rmSync, s
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import {
+  computeDefaultTestConcurrency,
+  hasTestConcurrencyArg,
+  parseEnvConcurrency,
+} from '../../scripts/run-node-tests.mjs'
 
 const APP_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export const ALLOWLIST_PATH = join(APP_ROOT, 'test', 'force-exit-allowlist.json')
@@ -416,10 +421,18 @@ export function runAppBatches({
   return exitCode
 }
 
+export function resolveDefaultConcurrency(opts, env = process.env, system) {
+  if (opts.concurrency !== null) return opts.concurrency
+  if (hasTestConcurrencyArg(opts.extraArgs ?? [])) return null
+  return parseEnvConcurrency(env) ?? computeDefaultTestConcurrency(system)
+}
+
 function main(argv) {
   let opts
+  let concurrency
   try {
     opts = parseCliArgs(argv)
+    concurrency = resolveDefaultConcurrency(opts)
   } catch (err) {
     console.error(`app/scripts/run-tests.mjs: ${err instanceof Error ? err.message : String(err)}`)
     process.exit(2)
@@ -446,7 +459,7 @@ function main(argv) {
     clean,
     allowlisted,
     timeoutMs: opts.timeoutMs,
-    concurrency: opts.concurrency,
+    concurrency,
     extraArgs: opts.extraArgs,
   })
   process.exit(exitCode)

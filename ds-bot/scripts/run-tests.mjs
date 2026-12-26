@@ -5,6 +5,11 @@ import { existsSync, globSync, readdirSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  computeDefaultTestConcurrency,
+  hasTestConcurrencyArg,
+  parseEnvConcurrency,
+} from '../../scripts/run-node-tests.mjs'
+import {
   ALLOWLIST_PATH,
   compareAscii,
   DEFAULT_SHARD_BUDGET_MS,
@@ -175,10 +180,18 @@ export function parseCliArgs(argv) {
   return { dir, shard, concurrency, timeoutMs, strict, listOnly, explicitFiles, extraArgs }
 }
 
+export function resolveDefaultConcurrency(opts, env = process.env, system) {
+  if (opts.concurrency !== null) return opts.concurrency
+  if (hasTestConcurrencyArg(opts.extraArgs ?? [])) return null
+  return parseEnvConcurrency(env) ?? computeDefaultTestConcurrency(system)
+}
+
 function main(argv) {
   let opts
+  let concurrency
   try {
     opts = parseCliArgs(argv)
+    concurrency = resolveDefaultConcurrency(opts)
   } catch (err) {
     console.error(`ds-bot/scripts/run-tests.mjs: ${err instanceof Error ? err.message : String(err)}`)
     process.exit(2)
@@ -212,7 +225,7 @@ function main(argv) {
   const exitCode = runScopedTestBatches({
     clean,
     allowlisted,
-    concurrency: opts.concurrency,
+    concurrency,
     timeoutMs: opts.timeoutMs,
     defaultBudgetMs: opts.shard ? DEFAULT_SHARD_BUDGET_MS : DEFAULT_UNSHARDED_BUDGET_MS,
     extraArgs: opts.extraArgs,

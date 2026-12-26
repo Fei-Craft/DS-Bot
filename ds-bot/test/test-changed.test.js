@@ -341,11 +341,14 @@ describe('test-changed dependency graph and selection', () => {
   it('falls back to all top-level tests for infrastructure changes, deletions and source with zero hits, and stays quiet for unrelated files', () => {
     const root = fixture()
     try {
-      for (const path of ['ds-bot/package.json', 'ds-bot/package-lock.json', 'ds-bot/test/harness-resolve.mjs', 'ds-bot/scripts/run-tests-shard.mjs', 'ds-bot/scripts/build-client.mjs', 'ds-bot/dev/harness/package.json']) {
+      for (const path of ['ds-bot/package.json', 'ds-bot/package-lock.json', 'ds-bot/test/harness-resolve.mjs', 'scripts/run-node-tests.mjs', 'ds-bot/scripts/run-tests-shard.mjs', 'ds-bot/scripts/test-changed.mjs', 'ds-bot/scripts/build-client.mjs', 'ds-bot/dev/harness/package.json']) {
         const result = selectAffectedTests([{ path }], { pluginRoot: root })
         assert.equal(result.mode, 'full', `${path} must fall back to all tests`)
         assert.ok(result.reason)
       }
+      const launcherFallback = selectAffectedTests([{ path: 'scripts/run-node-tests.mjs' }], { pluginRoot: PLUGIN_ROOT })
+      assert.equal(launcherFallback.mode, 'full')
+      assert.match(launcherFallback.reason, /test runner changed: scripts\/run-node-tests\.mjs/u)
       assert.equal(selectAffectedTests([{ path: 'ds-bot/src/two.js', status: 'D' }], { pluginRoot: root }).mode, 'full')
       assert.equal(selectAffectedTests([{ path: 'ds-bot/src/never-imported.js' }], { pluginRoot: root }).mode, 'full')
       assert.equal(selectAffectedTests([{ path: 'ds-bot/src/dynamic-var.js' }], { pluginRoot: root }).mode, 'full')
