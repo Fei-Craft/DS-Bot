@@ -377,6 +377,11 @@ function decideCalls(body) {
       }
       case 'list_bots': return [text(`现在的班底：\n${resultText}`)]
       case 'cua': return [text(`cua 结果：${resultText.slice(0, 400)}`)]
+      case 'group_goal':
+        if (used.input?.action === 'stop') {
+          return [text(/(?:^|\n)Stopped\.\s*$/.test(resultText) ? '已停止该目标。' : `没办成：${resultText}`)]
+        }
+        return [text(`结果：${resultText}`)]
       case 'create_group':
       case 'update_group':
       case 'delete_group':

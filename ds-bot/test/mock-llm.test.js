@@ -267,3 +267,23 @@ test('a refused cancel_work or stop_bot confirmation is reported as not done', a
     assert.doesNotMatch(reported.text, /已叫停/, 'stop_bot: no success wording for a refusal')
   }
 })
+
+test('a group_goal stop success says stopped and a failure says not done', async (t) => {
+  const url = await startMock(t)
+  const run = async (final) => {
+    const messages = [{ role: 'user', content: '调用 group_goal {"action":"stop","reason":"tidy"}' }]
+    const first = await call(url, messages, ['group_goal'])
+    assert.deepEqual(first.tools.map(used => used.name), ['group_goal'])
+    messages.push(...toolPair(first.tools[0], RECEIPT_SAMPLE))
+    const confirmed = await call(url, messages, ['group_goal'])
+    assert.equal(confirmed.tools[0].input.confirm, 'receipt-0123456789abcdef')
+    messages.push(...toolPair(confirmed.tools[0], final))
+    return call(url, messages, ['group_goal'])
+  }
+  const success = await run('Goal "Ship" was stopped: tidy.\nStopped.')
+  assert.match(success.text, /已停止该目标/, 'a successful stop is reported as stopped')
+  const stale = await run('The group changed since you read the list, so that confirmation no longer applies.')
+  assert.match(stale.text, /没办成/, 'a stale confirmation is reported as not done')
+  const refused = await run('reason is required for stop.')
+  assert.match(refused.text, /没办成/, 'a precheck refusal is reported as not done')
+})
