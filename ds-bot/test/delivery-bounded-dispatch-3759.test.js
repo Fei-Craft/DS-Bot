@@ -3964,6 +3964,14 @@ test('Issue #3759 (R4 P1-2): slow flush where member yields and completes via la
   assert.deepEqual(unhandled, [])
 })
 
+async function finishWriterFailureReceipt(h, workId) {
+  await h.until(() => h.ensureAgent('ga').calls.length === 2, 3000, 'Chief receives the failed Writer delegation')
+  const receipt = h.beginMemberTurn('ga')
+  assert.equal(receipt.source.resultRef, workId)
+  assert.ok(receipt.content.some(block => block.text?.includes(`Writer (${workId}): LLM`)))
+  h.finishMemberTurn('ga', '[PASS]')
+}
+
 test('Issue #3759 (R4 P2-1): onFlushSettled({ ok: true }) after late turn abort/failure or during await rt.turnChanges respects dropLateTurnDelivery and does NOT consume unread parent results', async () => {
   const unhandled = trackUnhandledRejections()
 
@@ -4237,6 +4245,7 @@ test('Issue #3759 (R4 P2-1): onFlushSettled({ ok: true }) after late turn abort/
     gbSynthHold.resolve()
     await delay(50)
     turnChangesRelease.resolve()
+    await finishWriterFailureReceipt(h, writerParentWork.workId)
     await h.until(() => round1Done, 3000, 'Round 1 finishes after in-round failure')
 
     const unreadAfterTurnChanges = h.rt.coordDb.listInbox(writerParentWork.workId, { unreadOnly: true, includeNotes: false })
@@ -4340,6 +4349,7 @@ test('Issue #3759 (R5 P1-2): fast in-round synthesis failure before non-timeout 
 
     // Now the normal (non-timeout) flush completes cleanly (`true`).
     gbSynthHold.resolve()
+    await finishWriterFailureReceipt(h, writerParentWork.workId)
     await h.until(() => round1Done, 3000, 'Round 1 settles after fast in-round failure')
 
     assert.equal(
