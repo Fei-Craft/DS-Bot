@@ -80,6 +80,7 @@ export function buildSlashCommands({
   onOpenModel = null,
   onAttachFile = null,
   onOpenPermission = null,
+  onOpenFolder = null,
   onOpenFeedback = null,
 }) {
   if (!roster?.ready || !sessionId) return []
@@ -328,6 +329,48 @@ export function buildSlashCommands({
     })
   }
 
+  if (bot && !room && typeof onOpenModel === 'function') {
+    items.push({
+      key: 'cmd:model',
+      kind: 'command',
+      name: '/model',
+      aliases: ['模型'],
+      label: t('Switch model'),
+      description: t('Choose model and thinking level'),
+      icon: SlidersIcon,
+      ...(hasRichCatalog ? { section: t('Commands') } : {}),
+      run: () => onOpenModel(),
+    })
+  }
+
+  if (bot && !room && typeof onOpenPermission === 'function' && roster.permissions?.options?.length > 0) {
+    items.push({
+      key: 'cmd:permission',
+      kind: 'command',
+      name: '/permission',
+      aliases: ['权限'],
+      label: t('Switch permission preset'),
+      description: t('Change permission level for this session'),
+      icon: ShieldIcon,
+      ...(hasRichCatalog ? { section: t('Commands') } : {}),
+      run: () => onOpenPermission(),
+    })
+  }
+
+  if (bot && !room && typeof onOpenFolder === 'function') {
+    items.push({
+      key: 'cmd:folder',
+      kind: 'command',
+      name: '/folder',
+      aliases: ['文件夹'],
+      label: t('Working folder'),
+      description: t('Change working folder'),
+      icon: FolderIcon,
+      ...(hasRichCatalog ? { section: t('Commands') } : {}),
+      run: () => onOpenFolder(),
+    })
+  }
+
   if (bot && !room && (typeof actions?.newSideChat === 'function' || typeof actions?.openSideChat === 'function')) {
     items.push({
       key: 'cmd:side',
@@ -417,6 +460,7 @@ export function buildComposerMenuItems({
   onOpenModel = null,
   onAttachFile = null,
   onOpenPermission = null,
+  onOpenFolder = null,
   onOpenFeedback = null,
 }) {
   if (!roster?.ready || !sessionId) return []
@@ -494,6 +538,7 @@ export function buildComposerMenuItems({
       onOpenModel,
       onAttachFile,
       onOpenPermission,
+      onOpenFolder,
       onOpenFeedback,
     }).map(cmd => ({
       key: cmd.key,

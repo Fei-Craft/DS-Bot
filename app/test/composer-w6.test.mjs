@@ -179,6 +179,21 @@ function mount(Component, initialProps) {
     if (Array.isArray(node)) return node.map((item, idx) => expand(item, `${path}.${idx}`))
     if (typeof node !== 'object') return node
     if (typeof node.type === 'function') {
+      if (node.type.prototype instanceof MiniComponent || typeof node.type.prototype?.render === 'function') {
+        const key = `${path}:${node.type.name || 'cls'}`
+        let inst = states.get(key)
+        if (!inst) {
+          inst = new node.type(node.props)
+          states.set(key, inst)
+        } else {
+          if (typeof node.type.getDerivedStateFromProps === 'function') {
+            const derived = node.type.getDerivedStateFromProps(node.props, inst.state)
+            if (derived) inst.state = { ...inst.state, ...derived }
+          }
+          inst.props = node.props
+        }
+        return expand(inst.render(), `${key}:cls`)
+      }
       const key = `${path}:${node.type.name || 'fn'}`
       const st = states.get(key) ?? { slots: [] }
       states.set(key, st)

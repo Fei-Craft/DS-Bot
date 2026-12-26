@@ -3522,6 +3522,8 @@ var init_zh = __esm({
       "Folders cannot be attached as files": "不能直接将文件夹作为附件发送",
       "Drop to reference file": "松手以引用文件",
       "Switch model": "切换模型",
+      "Pick a model": "选择模型",
+      "Change working folder": "更改工作文件夹",
       "Choose model and thinking level": "选择模型与思考深度",
       "Attach files to this message": "为这条消息添加附件",
       "Share feedback about this session…": "写下你对这次会话的反馈…",
@@ -8275,6 +8277,8 @@ var init_ja = __esm({
       "Folders cannot be attached as files": "フォルダーは添付できません",
       "Drop to reference file": "ドロップしてファイルを参照",
       "Switch model": "モデルを切り替え",
+      "Pick a model": "モデルを選択",
+      "Change working folder": "作業フォルダーを変更",
       "Choose model and thinking level": "モデルと思考レベルを選択",
       "Attach files to this message": "このメッセージにファイルを添付",
       "Share feedback about this session…": "このセッションのフィードバックを入力…",
@@ -13060,6 +13064,8 @@ var init_ko = __esm({
       "Folders cannot be attached as files": "폴더는 파일로 첨부할 수 없습니다",
       "Drop to reference file": "파일을 참조하려면 놓으세요",
       "Switch model": "모델 전환",
+      "Pick a model": "모델 선택",
+      "Change working folder": "작업 폴더 변경",
       "Choose model and thinking level": "모델 및 추론 수준 선택",
       "Attach files to this message": "이 메시지에 파일 첨부",
       "Share feedback about this session…": "이 세션에 대한 피드백을 남겨 주세요…",
@@ -17846,6 +17852,8 @@ var init_es = __esm({
       "Folders cannot be attached as files": "No se pueden adjuntar carpetas como archivos",
       "Drop to reference file": "Suelta para referenciar el archivo",
       "Switch model": "Cambiar modelo",
+      "Pick a model": "Elegir un modelo",
+      "Change working folder": "Cambiar carpeta de trabajo",
       "Choose model and thinking level": "Elegir modelo y nivel de razonamiento",
       "Attach files to this message": "Adjuntar archivos a este mensaje",
       "Share feedback about this session…": "Comparte comentarios sobre esta sesión…",
@@ -22588,6 +22596,8 @@ var init_fr = __esm({
       "Folders cannot be attached as files": "Les dossiers ne peuvent pas être joints comme fichiers",
       "Drop to reference file": "Déposez pour référencer le fichier",
       "Switch model": "Changer de modèle",
+      "Pick a model": "Choisir un modèle",
+      "Change working folder": "Changer le dossier de travail",
       "Choose model and thinking level": "Choisir le modèle et le niveau de réflexion",
       "Attach files to this message": "Joindre des fichiers à ce message",
       "Share feedback about this session…": "Partagez vos retours sur cette session…",
@@ -27373,6 +27383,8 @@ var init_de = __esm({
       "Folders cannot be attached as files": "Ordner können nicht als Dateien angehängt werden",
       "Drop to reference file": "Ablegen, um Datei zu referenzieren",
       "Switch model": "Modell wechseln",
+      "Pick a model": "Modell auswählen",
+      "Change working folder": "Arbeitsordner ändern",
       "Choose model and thinking level": "Modell und Denkintensität wählen",
       "Attach files to this message": "Dateien an diese Nachricht anhängen",
       "Share feedback about this session…": "Feedback zu dieser Sitzung teilen…",
@@ -72679,10 +72691,10 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
     chooseEffort: (effort) => onPickEffort ? onPickEffort(effort) : run2(actions.updateBot(bot.id, { effort: effort ?? null }))
   };
 }
-var modelTrigger = (picker, { wide, compact: compact2, disabled, button, isOpen, onClick, unsetLabel }) => {
+var modelTrigger = (picker, { wide, compact: compact2, disabled, button, isOpen, onClick, unsetLabel, emptyLabel: customEmptyLabel, attention = false }) => {
   const { shown, models: models2, withEfforts, effortLabel, inherited, local, current: current2 } = picker;
-  const emptyLabel = unsetLabel ?? t("Choose a model");
-  const accessibleName = unsetLabel !== void 0 ? `${picker.bot.name}: ${shown?.name ?? unsetLabel}` : t("Model: {model}", { model: shown?.name ?? t("none") });
+  const emptyLabel = unsetLabel ?? customEmptyLabel ?? t("Choose a model");
+  const accessibleName = unsetLabel !== void 0 ? `${picker.bot.name}: ${shown?.name ?? unsetLabel}` : t("Model: {model}", { model: shown?.name ?? customEmptyLabel ?? t("none") });
   if (compact2) {
     const sub2 = withEfforts && effortLabel !== void 0 ? effortLabel : null;
     return (0, import_react49.createElement)(
@@ -72698,6 +72710,7 @@ var modelTrigger = (picker, { wide, compact: compact2, disabled, button, isOpen,
         title: shown ? sub2 ? `${shown.name} · ${sub2}` : shown.name : emptyLabel,
         "data-missing": shown !== void 0 && !shown.served && models2.length > 0 ? "" : void 0,
         "data-empty": !shown || void 0,
+        "data-attention": attention ? "" : void 0,
         onClick
       },
       (0, import_react49.createElement)("span", { className: "bt-model-name" }, shown?.name ?? emptyLabel),
@@ -72818,8 +72831,14 @@ var modelMenuLabel = (bot) => t("Model for {name}", { name: bot.name });
 function ModelMenu(props) {
   return props.inline ? (0, import_react49.createElement)(InlineModelMenu, props) : (0, import_react49.createElement)(PopupModelMenu, props);
 }
-function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact: compact2 = false, disabled = false, align = "right", onPick, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch }) {
-  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : wide ? 260 : 240, align);
+function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact: compact2 = false, disabled = false, align = "right", onPick, onPickEffort, onAfterPick, withEfforts = true, fallbackModel, unsetLabel, emptyLabel, attention = false, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch }) {
+  const effortChangedRef = (0, import_react49.useRef)(false);
+  const handleDismiss = (reason) => {
+    const changed = effortChangedRef.current;
+    effortChangedRef.current = false;
+    if (changed && reason === "escape") onAfterPick?.();
+  };
+  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : wide ? 260 : 240, align, handleDismiss);
   const picker = useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen });
   const { manage, hasEfforts } = picker;
   const hasModels = picker.models.length > 0;
@@ -72829,6 +72848,7 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
       if (disabled) return;
       button.current?.focus?.();
       if (!isOpen) {
+        effortChangedRef.current = false;
         picker.opened();
         open();
       }
@@ -72850,13 +72870,18 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
   const toggle = () => {
     if (disabled) return;
     if (isOpen) {
+      const changed = effortChangedRef.current;
+      effortChangedRef.current = false;
       close();
+      if (changed) onAfterPick?.();
       return;
     }
+    effortChangedRef.current = false;
     picker.opened();
     open();
   };
   const pick2 = (ref, meta) => {
+    effortChangedRef.current = false;
     close();
     if (disabled) return;
     if (allowEngineSwitch && isEngineSwitch(bot, ref)) {
@@ -72865,12 +72890,17 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
     }
     if (allowEngineSwitch) onStageEngineSwitch?.(null);
     picker.choose(ref);
+    onAfterPick?.();
+  };
+  const pickEffort = (effort) => {
+    effortChangedRef.current = true;
+    return picker.chooseEffort(effort);
   };
   const isLocalTab = allowEngineSwitch && picker.tab === "local";
   return (0, import_react49.createElement)(
     import_react49.Fragment,
     null,
-    modelTrigger(picker, { wide, compact: compact2, disabled, button, isOpen, onClick: toggle, unsetLabel }),
+    modelTrigger(picker, { wide, compact: compact2, disabled, button, isOpen, onClick: toggle, unsetLabel, emptyLabel, attention }),
     shownPlace ? (0, import_react_dom7.createPortal)((0, import_react49.createElement)(
       "div",
       { ref: menu, className: `bt-menu bt-model-menu${shownPlace.bottom !== void 0 ? " bt-menu-up" : ""}`, "data-wide": wide || void 0, role: "menu", "aria-label": modelMenuLabel(bot), style: shownPlace, "data-leaving": leaving || void 0 },
@@ -72880,7 +72910,7 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
       hasEfforts || manage ? (0, import_react49.createElement)(
         "div",
         { className: "bt-model-foot" },
-        hasEfforts ? (0, import_react49.createElement)(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort }) : null,
+        hasEfforts ? (0, import_react49.createElement)(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: pickEffort }) : null,
         hasEfforts && manage ? (0, import_react49.createElement)("div", { className: "bt-menu-sep", role: "separator" }) : null,
         manage ? manageButton(manage, close, isLocalTab) : null
       ) : null
@@ -73790,9 +73820,13 @@ function FolderMenu({
   run: run2,
   onPick,
   onCommit,
+  onAfterPick,
   wide = false,
+  pill = false,
+  align = "right",
   disabled = false,
-  portalRef
+  portalRef,
+  openRef
 }) {
   const committedSel = normalizeSelection(value, extraDirs);
   const allowMultiple = multiple && !team && typeof onCommit === "function";
@@ -73857,16 +73891,18 @@ function FolderMenu({
     };
   }, [actions]);
   const commitStaged = () => {
-    if (!activeRef.current) return;
+    if (!activeRef.current) return false;
     closeSession();
-    if (!allowMultiple) return;
+    if (!allowMultiple) return false;
     const finalSel = multiRef.current ? draftRef.current : { workDir: draftRef.current.workDir, extraDirs: [] };
     draftRef.current = finalSel;
     setDraftSel(finalSel);
     rememberEntries([...finalSel.workDir ? [finalSel.workDir] : [], ...finalSel.extraDirs]);
     if (!sameSelection(finalSel, initialRef.current)) {
       void onCommitRef.current?.({ workDir: finalSel.workDir, extraDirs: finalSel.extraDirs });
+      return true;
     }
+    return false;
   };
   const cancelStaged = () => {
     if (!activeRef.current) return;
@@ -73876,9 +73912,9 @@ function FolderMenu({
   };
   const handleDismiss = (reason) => {
     if (reason === "escape") cancelStaged();
-    else commitStaged();
+    else if (commitStaged()) onAfterPick?.(reason);
   };
-  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(240, "right", handleDismiss);
+  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(240, align, handleDismiss);
   const menuSel = activeRef.current || leaving ? draftSel : committedSel;
   const multi = allowMultiple && multiMode;
   const fallback = group ? t("Each Bot's own folder") : t("Team workspace");
@@ -73930,10 +73966,27 @@ function FolderMenu({
     }
     open();
   };
+  const isOpenRef = (0, import_react52.useRef)(isOpen);
+  isOpenRef.current = isOpen;
+  const openMenuRef = (0, import_react52.useRef)(null);
+  openMenuRef.current = openMenu;
+  (0, import_react52.useEffect)(() => {
+    if (!openRef) return void 0;
+    openRef.current = () => {
+      if (disabled) return;
+      button.current?.focus?.();
+      if (!isOpenRef.current) openMenuRef.current?.();
+    };
+    return () => {
+      openRef.current = void 0;
+    };
+  }, [openRef, disabled, button]);
   const toggle = () => {
+    if (disabled) return;
     if (isOpen) {
-      commitStaged();
+      const committed = commitStaged();
       close();
+      if (committed) onAfterPick?.();
       return;
     }
     openMenu();
@@ -73945,6 +73998,7 @@ function FolderMenu({
     setDraftSel(next);
     if (next.workDir) rememberEntries([next.workDir]);
     close();
+    onAfterPick?.();
     if (allowMultiple) {
       if (!sameSelection(next, initialRef.current)) {
         void onCommitRef.current?.({ workDir: next.workDir, extraDirs: [] });
@@ -73992,6 +74046,7 @@ function FolderMenu({
   const finishDone = () => {
     commitStaged();
     close();
+    onAfterPick?.();
   };
   const isLocalElectron = typeof window !== "undefined" && Boolean(window.dsBotApp);
   const browse = (path2, hiddenOverride) => {
@@ -74400,6 +74455,7 @@ function FolderMenu({
         type: "button",
         className: "bt-model-trigger bt-folder-trigger",
         "data-wide": wide || void 0,
+        "data-pill": pill || void 0,
         "aria-haspopup": "menu",
         "aria-expanded": isOpen,
         "aria-label": team ? t("Team workspace: {folder}", { folder: value ?? "" }) : t("Working folder: {folder}", { folder: triggerName }),
@@ -74407,11 +74463,12 @@ function FolderMenu({
         onClick: toggle,
         disabled
       },
+      pill ? (0, import_react52.createElement)("span", { className: "bt-folder-lead", "aria-hidden": true }, (0, import_react52.createElement)(FolderIcon)) : null,
       (0, import_react52.createElement)(
         "span",
         { className: "bt-model-copy" },
         (0, import_react52.createElement)("span", { className: "bt-model-name" }, triggerName),
-        triggerSub ? (0, import_react52.createElement)("span", { className: "bt-model-provider" }, triggerSub) : null
+        !pill && triggerSub ? (0, import_react52.createElement)("span", { className: "bt-model-provider" }, triggerSub) : null
       ),
       (0, import_react52.createElement)(Caret)
     ),
@@ -74430,11 +74487,15 @@ function WorkingFolders({
   multiple = true,
   compact: compact2 = false,
   wide = false,
+  pill = false,
+  align = "right",
   actions,
   run: run2,
   onChange,
+  onAfterPick,
   disabled = false,
-  portalRef
+  portalRef,
+  openRef
 }) {
   const serverSel = normalizeSelection(workDir, extraDirs);
   const serverKey = selectionKey(serverSel);
@@ -74504,20 +74565,28 @@ function WorkingFolders({
     group,
     multiple: true,
     wide,
+    pill,
+    align,
     actions,
     run: run2,
     disabled,
     portalRef,
+    openRef,
+    onAfterPick,
     onCommit: commit
   } : {
     value: shown.workDir || void 0,
     group,
     multiple: false,
     wide,
+    pill,
+    align,
     actions,
     run: run2,
     disabled,
     portalRef,
+    openRef,
+    onAfterPick,
     onPick: (path2) => onChangeRef.current({ workDir: path2 })
   };
   if (compact2) return (0, import_react52.createElement)(FolderMenu, menuProps);
@@ -94593,8 +94662,8 @@ function orderedPermissionOptions(options = []) {
   }
   return { safe: safe2, danger };
 }
-function PermissionPicker({ catalog, saved, onPick, repick = false, wide = false, disabled = false }) {
-  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(wide ? 260 : 240);
+function PermissionPicker({ catalog, saved, onPick, repick = false, wide = false, compact: compact2 = false, align = "right", disabled = false, openRef, onAfterPick }) {
+  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(wide ? 260 : 240, align);
   const [pending, setPending] = (0, import_react89.useState)(null);
   const flight = (0, import_react89.useRef)({ value: void 0, latest: void 0 });
   (0, import_react89.useEffect)(() => {
@@ -94604,6 +94673,21 @@ function PermissionPicker({ catalog, saved, onPick, repick = false, wide = false
   (0, import_react89.useEffect)(() => {
     if (disabled && isOpen) close();
   }, [disabled, isOpen]);
+  const isOpenRef = (0, import_react89.useRef)(isOpen);
+  isOpenRef.current = isOpen;
+  const openMenuRef = (0, import_react89.useRef)(open);
+  openMenuRef.current = open;
+  (0, import_react89.useEffect)(() => {
+    if (!openRef) return void 0;
+    openRef.current = () => {
+      if (disabled) return;
+      button.current?.focus?.();
+      if (!isOpenRef.current) openMenuRef.current?.();
+    };
+    return () => {
+      openRef.current = void 0;
+    };
+  }, [openRef, disabled, button]);
   const send = (value) => {
     flight.current.value = value;
     void Promise.resolve(onPick(value)).then((done) => done !== false, () => false).then((ok) => {
@@ -94623,7 +94707,8 @@ function PermissionPicker({ catalog, saved, onPick, repick = false, wide = false
   const pick2 = (value) => {
     if (disabled) return;
     close();
-    button.current?.focus?.({ preventScroll: true });
+    if (typeof onAfterPick === "function") onAfterPick();
+    else button.current?.focus?.({ preventScroll: true });
     if (value === current2 && !repick) return;
     setPending(value);
     if (flight.current.value !== void 0) {
@@ -94676,10 +94761,12 @@ function PermissionPicker({ catalog, saved, onPick, repick = false, wide = false
         type: "button",
         className: "bt-model-trigger bt-perm-trigger",
         "data-wide": wide || void 0,
+        "data-compact": compact2 || void 0,
         "data-danger": currentDanger || void 0,
         "aria-haspopup": "menu",
         "aria-expanded": isOpen,
         "aria-label": t("Permissions: {permission}", { permission: currentLabel }),
+        title: t("Permissions: {permission}", { permission: currentLabel }),
         disabled,
         onClick: toggle,
         onKeyDown: (event) => {

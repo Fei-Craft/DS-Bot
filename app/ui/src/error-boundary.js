@@ -192,3 +192,15 @@ export class CardErrorBoundary extends ChatErrorBoundary {
     })
   }
 }
+
+/**
+ * Lightweight local ErrorBoundary that degrades gracefully to `null` (or `fallback`)
+ * on failure so an auxiliary control strip (e.g. inline Bot composer controls) cannot
+ * take down the surrounding composer or chat pane. Resets automatically when `resetKey`
+ * changes.
+ */
+export class SilentErrorBoundary extends ChatErrorBoundary {
+  render() {
+    return this.state.failed ? (this.props?.fallback ?? null) : this.props.children
+  }
+}

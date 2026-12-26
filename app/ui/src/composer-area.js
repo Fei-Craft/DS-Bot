@@ -30,9 +30,9 @@ import { foldPastedText, pastedName } from '../../../ds-bot/src/client/paste-car
 import { mergeRescuedDraft, readRescuedForChat } from '../../../ds-bot/src/client/question-draft.js'
 import { DELIVERY_PHASE, classifyRpcFailure } from '../../../ds-bot/src/client/rpc-error.js'
 import { newSendRequestId } from '../../../ds-bot/src/client/send-request.js'
-import { STORAGE } from '../../../ds-bot/src/client/storage.js'
 import { parseNewPartLine } from '../../../ds-bot/src/shared/new-part-syntax.js'
 import { composeQuotedMessage } from '../../../ds-bot/src/client/text-annotation.js'
+import { BotControls } from './bot-controls.js'
 import { ClassicControls, ContextMeter } from './classic-controls.js'
 import { ClassicSessionFeedbackDialog } from './classic-feedback.js'
 import { ComposerMenu, activeComposerTrigger, applyTriggerText, loadComposerMenus, resolveClassicCommand, useComposerMenusModule } from './composer-menus.js'
@@ -61,7 +61,7 @@ import {
   upsertFailedSend,
 } from './failed-send-bar.js'
 import { DesktopQueueDock } from './queue-dock.js'
-import { CardErrorBoundary } from './error-boundary.js'
+import { CardErrorBoundary, SilentErrorBoundary } from './error-boundary.js'
 import { CONVERSATION_INPUT_RIGHT_SLOT, SlotEntryView, slots, useSlotEntries } from './slots.js'
 import { SubagentReadOnlyBar } from './subagent-viewer.js'
 
@@ -366,7 +366,6 @@ export async function stageAttachmentItems(items, actions, opts = {}) {
   const mod = await ensureComposerUpload()
   return mod.stageAttachmentItems(items, actions, opts, uploadHelpers())
 }
-
 export function bytesToBase64(bytes) {
   if (typeof globalThis.btoa === 'function') {
     const CHUNK = 0x2000
@@ -589,6 +588,8 @@ export const Composer = memo(function Composer({
   sessionId,
   placeholder,
   disabled,
+  waitingForModel = false,
+  readOnly = false,
   running,
   onSend,
   onStop,
@@ -617,9 +618,15 @@ export const Composer = memo(function Composer({
   const sessionQueue = (useSessionQueues ?? NO_OBJ_HOOK)(map => map?.[sessionId] ?? EMPTY_LIST)
   const reconnecting = (useConnection ?? NO_CONN_HOOK)(state => (state?.status ?? 'connected') !== 'connected')
   const isRoomChat = Boolean(roster.roomsById?.[sessionId])
-  const isBotDm = Boolean(roster.byId?.[sessionId]) && !isRoomChat
+  const bot = !isRoomChat ? roster.byId?.[sessionId] ?? null : null
+  const isBotDm = Boolean(bot)
   const isTeamChat = Boolean(roster.byId?.[sessionId] || roster.roomsById?.[sessionId])
   const isAgentChat = roster.agentOf?.[sessionId] !== undefined || (roster.ready === true && !isTeamChat)
+  const showBotFooter = isBotDm && !isSubagent && !isAgentChat
+  const isWaitingForModel = Boolean(waitingForModel || (bot?.waiting === true && !bot?.model))
+  const isReadOnly = Boolean(readOnly || roster?.readOnly)
+  const botControlsDisabled = isReadOnly || disabled
+  const botModelDisabled = isReadOnly || (disabled && !isWaitingForModel)
   const chatInfo = chatOfSession(roster, sessionId)
   const chatId = chatInfo?.id ?? null
   const draftScopeId = chatId ?? (isSubagent && sessionId ? sessionId : null)
@@ -663,6 +670,12 @@ export const Composer = memo(function Composer({
   const fileInput = useRef(null)
   const openModelRef = useRef(undefined)
   const openPermissionRef = useRef(undefined)
+  const openFolderRef = useRef(undefined)
+  const pendingBotPickerRef = useRef(null)
+  const botId = bot?.id ?? null
+  useEffect(() => {
+    pendingBotPickerRef.current = null
+  }, [botId, showBotFooter])
   const seqRef = useRef(0)
   const fileQuerySeq = useRef(0)
   const draftEditSeqRef = useRef(0)
@@ -1847,27 +1860,31 @@ export const Composer = memo(function Composer({
     }
   }, [isAgentChat, disabled, actions, sessionId, chatKey, setClassicControls])
 
-  const openModelPicker = useCallback(() => {
-    if (disabled) return
-    if (typeof openModelRef.current === 'function') {
-      openModelRef.current()
+  const openPicker = useCallback((kind) => {
+    const isModel = kind === 'model'
+    const isPerm = kind === 'permission'
+    const locked = isAgentChat ? disabled : (isModel ? botModelDisabled : botControlsDisabled)
+    if (locked) return
+    const ref = isModel ? openModelRef : isPerm ? openPermissionRef : openFolderRef
+    if (typeof ref.current === 'function') {
+      pendingBotPickerRef.current = null
+      ref.current()
       return
     }
-    const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] [data-model-menu], [data-classic-controls] .bt-model-trigger-compact')
-    triggerBtn?.focus?.({ preventScroll: true })
-    triggerBtn?.click?.()
-  }, [disabled])
-
-  const openPermissionPicker = useCallback(() => {
-    if (disabled) return
-    if (typeof openPermissionRef.current === 'function') {
-      openPermissionRef.current()
+    const selector = isModel
+      ? '[data-classic-controls] [data-model-menu], [data-classic-controls] .bt-model-trigger-compact, [data-bot-controls] .bt-model-trigger-compact'
+      : isPerm
+        ? '[data-classic-controls] .dsb-perm-btn, [data-bot-controls] .bt-perm-trigger'
+        : '[data-bot-controls] .bt-folder-trigger'
+    const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.(selector)
+    if (triggerBtn) {
+      pendingBotPickerRef.current = null
+      triggerBtn.focus?.({ preventScroll: true })
+      triggerBtn.click?.()
       return
     }
-    const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] .dsb-perm-btn')
-    triggerBtn?.focus?.({ preventScroll: true })
-    triggerBtn?.click?.()
-  }, [disabled])
+    if (showBotFooter && botId) pendingBotPickerRef.current = { kind, botId }
+  }, [isAgentChat, disabled, botModelDisabled, botControlsDisabled, showBotFooter, botId])
 
   const openFilePicker = useCallback(() => {
     if (disabled) return
@@ -1942,6 +1959,7 @@ export const Composer = memo(function Composer({
     planActive,
   }), [isAgentChat, classicCommands, classicSkills, classicFiles, planActive])
 
+  const canOpenBotControls = showBotFooter && !botControlsDisabled
   const composerMenus = useComposerMenusModule(Boolean(trigger))
   const menuItems = useMemo(() => (trigger && composerMenus
     ? composerMenus.buildComposerMenuItems({
@@ -1954,12 +1972,13 @@ export const Composer = memo(function Composer({
       actions,
       classicCatalog,
       onRunCommand: line => { void runClassicCommand(line) },
-      onOpenModel: isAgentChat ? openModelPicker : null,
+      onOpenModel: isAgentChat || canOpenBotControls ? () => openPicker('model') : null,
       onAttachFile: isAgentChat ? openFilePicker : null,
-      onOpenPermission: isAgentChat ? openPermissionPicker : null,
+      onOpenPermission: isAgentChat || canOpenBotControls ? () => openPicker('permission') : null,
+      onOpenFolder: canOpenBotControls ? () => openPicker('folder') : null,
       onOpenFeedback: isAgentChat ? openSessionFeedback : null,
     })
-    : []), [trigger, composerMenus, roster, sessions, sessionId, actions, classicCatalog, runClassicCommand, isAgentChat, openModelPicker, openFilePicker, openPermissionPicker, openSessionFeedback])
+    : []), [trigger, composerMenus, roster, sessions, sessionId, actions, classicCatalog, runClassicCommand, isAgentChat, canOpenBotControls, openPicker, openFilePicker, openSessionFeedback])
   const clampedMenuIndex = menuItems.length > 0 ? Math.max(0, Math.min(menuIndex, menuItems.length - 1)) : 0
   const menuOpenRef = useRef(false)
   menuOpenRef.current = menuItems.length > 0
@@ -2172,7 +2191,14 @@ export const Composer = memo(function Composer({
       const bare = rawValue.toLowerCase()
       const menusMod = await loadComposerMenus().catch(() => null)
       const matched = menusMod
-        ? menusMod.buildSlashCommands({ roster: rosterRef.current, sessionId: originSessionId, actions })
+        ? menusMod.buildSlashCommands({
+          roster: rosterRef.current,
+          sessionId: originSessionId,
+          actions,
+          onOpenModel: canOpenBotControls ? () => openPicker('model') : null,
+          onOpenPermission: canOpenBotControls ? () => openPicker('permission') : null,
+          onOpenFolder: canOpenBotControls ? () => openPicker('folder') : null,
+        })
           .find(cmd => cmd.kind !== 'insert'
             && typeof cmd.run === 'function'
             && (cmd.name.toLowerCase() === bare
@@ -2213,7 +2239,7 @@ export const Composer = memo(function Composer({
           }
           if (lowerToken === 'model' || rawToken === '模型') {
             clearDraft()
-            openModelPicker()
+            openPicker('model')
             return
           }
           if (lowerToken === 'file' || rawToken === '文件') {
@@ -2254,7 +2280,7 @@ export const Composer = memo(function Composer({
                 setText('')
                 setCaret(0)
                 if (originChatId) writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
-                openPermissionPicker()
+                openPicker('permission')
                 return
               }
               if (!hasArgs && items.length === 0 && resolved.name === 'feedback') {
@@ -3076,6 +3102,11 @@ export const Composer = memo(function Composer({
       onClick: () => { void submit({ mode: running ? runningEnter : undefined }) },
     }, h(ArrowUpIcon)))
 
+  const composerPlus = !isAgentChat
+    ? h('div', { className: 'dsb-composer-tools' },
+      h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions }))
+    : null
+
   return h('div', { className: 'dsb-composer-wrap' },
     h(FailedSendBar, {
       items: failedSends,
@@ -3100,6 +3131,7 @@ export const Composer = memo(function Composer({
     h('div', {
       className: 'dsb-composer',
       'data-bt-composer': '',
+      'data-bot-footer': showBotFooter || undefined,
       'data-multiline': (text.includes('\n') || quotes.length > 0 || attachments.length > 0) || undefined,
       'data-running': (running && typeof onStop === 'function') || undefined,
       onMouseDown: (event) => {
@@ -3141,28 +3173,48 @@ export const Composer = memo(function Composer({
       onClose: () => { if (!sessionFeedbackBusy) { setSessionFeedbackOpen(false); setSessionFeedbackError('') } },
       onSubmit: data => { void submitSessionFeedback(data) },
     }) : null,
-    isAgentChat
+    isAgentChat || showBotFooter
       ? h(Fragment, null,
         inputField,
-        h('div', { className: 'dsb-classic-footer' },
-          h('div', { className: 'dsb-classic-footer-left' },
-            h('div', { className: 'dsb-composer-tools' },
-              h(AgentComposerPlus, { disabled, fileInput, actions })),
-            h(ClassicControls, {
-              sessionId,
-              controls: classicControls,
-              roster,
-              actions,
-              disabled,
-              openModelRef,
-              openPermissionRef,
-              onCompact: () => runClassicCommand('/compact'),
-              onUpdated: setClassicControls,
-            })),
+        h('div', { className: showBotFooter ? 'dsb-classic-footer dsb-bot-footer' : 'dsb-classic-footer' },
+          h('div', { className: showBotFooter ? 'dsb-classic-footer-left dsb-bot-footer-left' : 'dsb-classic-footer-left' },
+            isAgentChat
+              ? h('div', { className: 'dsb-composer-tools' },
+                h(AgentComposerPlus, { disabled, fileInput, actions }))
+              : composerPlus,
+            isAgentChat
+              ? h(ClassicControls, {
+                sessionId,
+                controls: classicControls,
+                roster,
+                actions,
+                disabled,
+                openModelRef,
+                openPermissionRef,
+                onCompact: () => runClassicCommand('/compact'),
+                onUpdated: setClassicControls,
+              })
+              : h(SilentErrorBoundary, {
+                name: 'bot-controls',
+                resetKey: bot?.id ?? sessionId,
+                actions,
+              },
+              h(BotControls, {
+                bot,
+                roster,
+                actions,
+                disabled: botControlsDisabled,
+                modelDisabled: botModelDisabled,
+                waitingForModel: isWaitingForModel,
+                openModelRef,
+                openPermissionRef,
+                openFolderRef,
+                pendingPickerRef: pendingBotPickerRef,
+                fieldRef: field,
+              }))),
           trailingControls))
       : h(Fragment, null,
-        h('div', { className: 'dsb-composer-tools' },
-          h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions })),
+        composerPlus,
         inputField,
         trailingControls)))
 })
@@ -3271,6 +3323,8 @@ export const ComposerArea = memo(function ComposerArea({
       : h(Composer, {
         sessionId: composerSessionId,
         disabled: locked,
+        waitingForModel,
+        readOnly,
         running,
         placeholder,
         onSend,
