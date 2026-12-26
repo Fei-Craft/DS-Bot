@@ -4,6 +4,9 @@
 // mark that sits in refined grayscale when inactive and blooms into full brand
 // color with a light sweep (matching Connectors) when activated or enabled.
 import { createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { FolderMenu } from './folder-menu.js'
+import { StatusAlert } from './ui/controls.js'
+import { DeepViewActions } from './ui/deep-view-blocks.js'
 import { Switch } from './bot-settings.js'
 import { writeClipboard } from './dsh-primitives.js'
 import { BotAvatar } from './mark.js'
@@ -557,7 +560,41 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
       : null)
 }
 
-function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onSaveSource, onRemoveSource, Section, Row }) {
+function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
+  const { preview, error, managedSource } = result
+  const field = (label, value) => h(Row, { label }, h('code', { className: 'bt-plg-code' }, value))
+  return h(Subview, {
+    title: t('Preview local plugin'), onBack,
+    end: h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onBack }, t('Cancel')),
+  },
+  error ? h(StatusAlert, { error }) : !preview ? h('p', { role: 'status' }, t('Loading…')) : [
+    h(Section, { key: 'plugin', title: preview.version ? t('Version {version}', { version: preview.version }) : t('Preview') },
+      field(t('Source'), preview.sourceCandidate),
+      field(t('Plugin name'), preview.name),
+      field(t('Schema version'), preview.schemaVersion),
+      field(t('Fingerprint'), preview.fingerprint)),
+    ...preview.components.map(component => h(Section, {
+      key: component.type + ':' + component.id,
+      title: component.type === 'skill' ? t('Skill') : t('MCP server'),
+    },
+    field(t('Name'), component.id),
+    component.transport ? field(t('Transport'), component.transport) : null,
+    component.program ? field(t('Command'), component.program) : null,
+    component.target ? field(t('URL'), component.target) : null,
+    field(t('Dependencies'), component.dependencies.join(', ') || t('None')))),
+    h(Section, { key: 'diagnostics', title: t('Diagnostics') },
+      h(Row, { label: preview.diagnostics.map(pluginErrorText).join(' · ') || t('None') })),
+    onInstall && preview.components.length > 0 && h(DeepViewActions, {
+      key: 'install', start: t('Installation grants no permissions and runs no code.'),
+      actions: [{
+        variant: 'primary', busy, onClick: onInstall,
+        label: busy ? t('Installing…') : managedSource ? t('Confirm update or repair') : t('Confirm installation'),
+      }],
+    }),
+  ])
+}
+
+function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onInstallManaged, onSaveSource, onRemoveSource, Section, Row }) {
   const [kind, setKind] = useState('dsh')
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [name, setName] = useState('')
@@ -574,6 +611,49 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
   const [sourceUrl, setSourceUrl] = useState('')
   const [localError, setLocalError] = useState('')
   const disabled = readOnly || busy || !view
+  // Leave folder creation out: this picker only previews existing directories.
+  const pickerActions = useMemo(() => ({
+    folders: actions.folders, folderList: actions.folderList, folderPick: actions.folderPick,
+  }), [actions.folders, actions.folderList, actions.folderPick])
+  const [result, setResult] = useState(null)
+  const installAttempt = useRef(null)
+  useEffect(() => () => { installAttempt.current = null }, [])
+  const showError = error => ({ error: pluginErrorText(error?.message || error) || t('Failed to load') })
+  const previewFolder = async path => {
+    const pending = { path }
+    setResult(pending)
+    try {
+      const response = await actions.pluginsPreview(path)
+      setResult(current => current === pending ? response : current)
+    } catch (error) {
+      setResult(current => current === pending ? showError(error) : current)
+    }
+  }
+  if (result) return h(LocalPluginPreview, {
+    result, busy, Section, Row,
+    onBack: () => {
+      installAttempt.current = null
+      setResult(null)
+    },
+    onInstall: !readOnly && view && actions.pluginsInstallManaged ? async () => {
+      if (disabled || installAttempt.current) return
+      const { sourceCandidate, fingerprint } = result.preview
+      const { managedSource } = result
+      const attempt = {}
+      installAttempt.current = attempt
+      const isCurrent = () => installAttempt.current === attempt
+      try {
+        await onInstallManaged({
+          path: sourceCandidate, fingerprint,
+          ...(managedSource ? { sourceId: managedSource.sourceId, expectedGeneration: managedSource.generation } : {}),
+        }, isCurrent)
+      } catch (error) {
+        setResult(current => current === result ? showError(error) : current)
+      } finally {
+        if (isCurrent()) installAttempt.current = null
+      }
+    } : null,
+  })
 
   const submitCustom = async (event) => {
     event.preventDefault()
@@ -652,6 +732,12 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
   return h(Subview, { title: t('Custom plugin'), onBack },
     localError ? h('div', { className: 'bt-plg-banner', 'data-tone': 'error', role: 'alert' },
       h('span', null, pluginErrorText(localError))) : null,
+    actions.pluginsPreview && h(Section, { title: t('Preview local plugin') },
+      h(Row, { label: t('Folder'), hint: t('Preview only. Nothing will be installed or run.') },
+        h(FolderMenu, {
+          actions: pickerActions, disabled, team: true, pickerLabel: t('Choose a folder…'), onPick: previewFolder,
+          run: task => task.catch(error => setResult(showError(error))),
+        }))),
     h(Section, { title: t('Package or repository') },
       h('form', { className: 'bt-plg-form', onSubmit: submitCustom },
         kind === 'dsh'
@@ -845,6 +931,13 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
         const nextView = res?.view ?? (res?.plugins ? res : null)
         if (nextView) {
           receiveView(nextView)
+        } else if (id === 'managed' && Array.isArray(res?.managed)) {
+          setView(current => {
+            if (!current) return current
+            const next = { ...current, managed: res.managed }
+            if (viewCache) viewCache.current = next
+            return next
+          })
         } else {
           return load(false).then(() => res)
         }
@@ -1096,13 +1189,17 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
     return h('div', { className: 'bt-plugins-page' },
       banners,
       h(AddCustomSection, {
-        key: 'add-custom',
+        key: 'add-custom', actions,
         view,
         busy: busyId !== null,
         readOnly,
         onBack: () => setSubview(null),
         onSaveCustom: body => exec('custom', actions.pluginsCustomSave(body), { onError: () => true }),
         onInstallDirect: body => runInstall(body, 'custom'),
+        onInstallManaged: async (body, isCurrent) => {
+          await exec('managed', actions.pluginsInstallManaged(body), { onError: () => true })
+          if (aliveRef.current && isCurrent()) setSubview(current => current === 'add' ? 'installed' : current)
+        },
         onSaveSource: body => exec('source', actions.pluginsSourceSave(body), { onError: () => true }),
         onRemoveSource: id => exec('source', actions.pluginsSourceRemove(id)).catch(() => {}),
         Section,
@@ -1117,6 +1214,14 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
     return h('div', { className: 'bt-plugins-page' },
       banners,
       h(Subview, { title: t('Installed'), onBack: () => setSubview(null) },
+        view?.managed?.length > 0 ? h(Section, { title: t('Managed plugins') },
+          view.managed.map(pkg => h(Row, {
+            key: pkg.sourceId, stack: true,
+            label: [pkg.packageId, pkg.version, t('Not authorized')].filter(Boolean).join(' · '),
+            hint: pkg.sourceId,
+          }, pkg.components.map(component => h('div', { key: component.type + ':' + component.id },
+            [component.type, component.id, component.shortName].filter(Boolean).join(' · '),
+            component.conflict ? h(StatusAlert, { error: pluginErrorText(component.conflict) }) : null))))) : null,
         installedBrowser.length > 0 ? h('section', { className: 'bt-plg-section' },
           h('div', { className: 'bt-plg-sec-head' },
             h('h3', null, t('Browser plugins')),
@@ -1186,7 +1291,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
       h('div', { className: 'bt-plg-bar-end' },
         h(InstalledSummary, {
           plugins: activeInstalledIcons,
-          count: installedAll.length,
+          count: installedAll.length + (view?.managed?.length ?? 0),
           onClick: () => setSubview('installed'),
         }),
         h('button', {
@@ -1310,7 +1415,8 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
               className: 'bt-soft bt-soft-sm',
               onClick: () => setDiscoverLimit(n => n + DISCOVER_PAGE_SIZE),
             }, t('Show more ({count})', { count: remainingCommunity }))) : null) : null,
-        !showBrowserSection && generalInstalled.length === 0 && recommendedDiscover.length === 0 && visibleCommunity.length === 0
+        !showBrowserSection && generalInstalled.length === 0 && recommendedDiscover.length === 0 && visibleCommunity.length === 0 &&
+          !(category === 'all' && view?.managed?.length)
           ? h('p', { key: 'empty', className: 'bt-plg-empty' }, t('No matching plugins'))
           : null,
       ],
