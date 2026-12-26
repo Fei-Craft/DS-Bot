@@ -321,7 +321,7 @@ export function install(rt) {
   // Uses non-hydrating live lookup or DSH's cold sessionController.page so archived
   // parts never wake live ReactLoopAgents and stay readable if their workDir is gone.
   async function* eventsBackwards(sessionId, signal, maxPages = HISTORY_PAGES_MAX, read, maxSeq) {
-    if (read !== undefined) Object.assign(read, { complete: false, capped: false })
+    if (read !== undefined) Object.assign(read, { complete: false, capped: false, pages: 0 })
     const liveSession = ctx.get?.('agents')?.get(sessionId)?.session ?? ctx.get?.('sessions')?.get(sessionId)
     const liveSeq = liveSession?.seq
     const liveThroughSeq = typeof liveSeq === 'number' && Number.isInteger(liveSeq) && liveSeq >= 0
@@ -343,6 +343,7 @@ export function install(rt) {
         if (read !== undefined) read.capped = true
         if (!read?.continue?.()) return
       }
+      if (read !== undefined) read.pages = pages + 1
       let page
       try {
         page = await ctx.sessionController.page({

@@ -2876,7 +2876,6 @@ export function createRunCoordinator(rt, auth) {
   function dispose() {
     disposed = true
     if (rt.reconcileApiRuns === reconcileInterruptedApiRunsAsync) rt.reconcileApiRuns = undefined
-    if (rt.onApiCardClosed === onApiCardClosed) rt.onApiCardClosed = undefined
     if (rt.prepareApiGroupPrompt === prepareApiGroupPrompt) rt.prepareApiGroupPrompt = undefined
     if (rt.stopBlockedPartRuns === stopBlockedPartRuns) rt.stopBlockedPartRuns = undefined
     detachListeners()
@@ -2886,6 +2885,7 @@ export function createRunCoordinator(rt, auth) {
     offGroupPromptInsertion?.()
     offFeed?.()
     offSaved?.()
+    offCardClosed?.()
     pendingGroupLaunches.clear()
     if (pendingLaunchTimer !== null) {
       clearTimeout(pendingLaunchTimer)
@@ -2899,8 +2899,10 @@ export function createRunCoordinator(rt, auth) {
     }
   }
 
+  const offCardClosed = rt.onCardClosed?.(({ sessionId, card, input }) => {
+    onApiCardClosed(sessionId, card, input)
+  })
   rt.reconcileApiRuns = reconcileInterruptedApiRunsAsync
-  rt.onApiCardClosed = onApiCardClosed
   rt.prepareApiGroupPrompt = prepareApiGroupPrompt
   rt.stopBlockedPartRuns = stopBlockedPartRuns
   reconcileInterruptedApiRuns()
