@@ -309,6 +309,34 @@ export class BotViews {
         this.#publish(entry)
       }
     })
+    contents.on('render-process-gone', (_event, details) => {
+      if (details?.reason === 'clean-exit') return
+      if (this.#views.get(tabId) !== entry) return
+      const reason = typeof details?.reason === 'string' && details.reason.trim() !== '' ? details.reason.trim() : 'crashed'
+      entry.initialLoading = false
+      entry.error = reason === 'crashed' ? 'The page crashed.' : `The page crashed (${reason}).`
+      entry.picking = false
+      entry.pickingGen += 1
+      entry.suppressNextEscUp = false
+      if (entry.consolePublishTimer !== null) {
+        clearTimeout(entry.consolePublishTimer)
+        entry.consolePublishTimer = null
+      }
+      entry.debuggerAttached = false
+      entry.previewEmulating = false
+      entry.previewAppearance = 'system'
+      entry.mainFrameId = undefined
+      entry.detachedChildSessions.clear()
+      for (const sessionMap of entry.sessionMaps.values()) {
+        for (const [id, route] of [...sessionMap]) {
+          if (route.entry === entry && route.nativeId) sessionMap.delete(id)
+        }
+      }
+      if (contents.debugger?.isAttached?.() === true) {
+        try { contents.debugger.detach() } catch {}
+      }
+      this.#publish(entry)
+    })
     contents.on('did-start-loading', () => this.#publish(entry))
     contents.on('did-stop-loading', () => { entry.initialLoading = false; this.#publish(entry) })
     contents.on('did-start-navigation', event => {
@@ -1530,7 +1558,7 @@ export class BotViews {
           if (clientState.autoAttach) for (const entry of targets()) if (!entry.sessions.has(socket)) attach(entry)
           reply({}); return
         }
-        if (method === 'Target.attachToTarget') {
+        if (!sessionId && method === 'Target.attachToTarget') {
           const entry = this.#owned(botId, params.targetId)
           const attached = attach(entry)
           if (attached === undefined) return
@@ -1596,6 +1624,18 @@ export class BotViews {
           }
           const result = await contents.debugger.sendCommand(method, nativeParams, route.nativeId)
           if (!isActive() || sessions.get(sessionId) !== route) return
+          if (method === 'Target.attachToTarget'
+            && typeof result?.sessionId === 'string'
+            && result.sessionId
+            && !route.entry.detachedChildSessions.has(result.sessionId)
+            && result.sessionId !== route.entry.sessions.get(socket)
+            && !sessions.has(result.sessionId)) {
+            sessions.set(result.sessionId, {
+              entry: route.entry,
+              nativeId: result.sessionId,
+              ...(route.nativeId ? { parentNativeId: route.nativeId } : {}),
+            })
+          }
           reply(this.#framePayload(route.entry, method, result, { isChildSession: Boolean(route.nativeId) }))
           return
         }

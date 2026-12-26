@@ -16,6 +16,7 @@ import tls from 'node:tls'
 import {
   formatHost,
   isLoopbackHost,
+  isMetadataHost,
   matchesBypass,
   parseAuthority,
   parseIpv6Bytes,
@@ -34,12 +35,6 @@ const MAX_CONNECT_EARLY_DATA_BYTES = 64 * 1024
 const LOOPBACK_NO_PROXY = 'localhost,127.0.0.1,::1,[::1],0.0.0.0'
 
 const CONNECT_SSRF_FORBIDDEN_RESPONSE = 'HTTP/1.1 403 Forbidden\r\nX-DS-Bot-Proxy-Block: ssrf\r\nConnection: close\r\n\r\n'
-
-function isMetadataIpv4(a, b, c, d) {
-  return (a === 169 && b === 254)
-    || (a === 168 && b === 63 && c === 129 && d === 16)
-    || (a === 100 && b === 100 && c === 100 && d === 200)
-}
 
 function isPrivateIpv4Parts(a, b, c, d, { allowBenchmarkIp = false } = {}) {
   if (![a, b, c, d].every(n => Number.isInteger(n) && n >= 0 && n <= 255)) return true
@@ -139,42 +134,6 @@ function isPrivateHostOrIp(hostname, { allowBenchmarkIp = false } = {}) {
   if (isMetadataHost(host)) return true
   if (isIP(host) !== 0 || parseIpv6Bytes(host)) {
     return isPrivateIp(host, { allowBenchmarkIp })
-  }
-  return false
-}
-
-function isMetadataHost(hostname) {
-  const host = String(hostname ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/, '').replace(/\.$/u, '')
-  if (!host) return false
-  if (host === 'metadata.google.internal') return true
-  if (isIP(host) === 4) {
-    const [a, b, c, d] = host.split('.').map(Number)
-    return isMetadataIpv4(a, b, c, d)
-  }
-  const v6 = parseIpv6Bytes(host)
-  if (!v6) return false
-  // fe80::/10 (IPv6 link-local, covers fe80:: through febf::)
-  if (v6[0] === 0xfe && (v6[1] & 0xc0) === 0x80) return true
-  // fd00:ec2::254 (AWS EC2 IPv6 IMDS)
-  if (
-    v6[0] === 0xfd && v6[1] === 0x00 && v6[2] === 0x0e && v6[3] === 0xc2
-    && v6[4] === 0 && v6[5] === 0 && v6[6] === 0 && v6[7] === 0
-    && v6[8] === 0 && v6[9] === 0 && v6[10] === 0 && v6[11] === 0
-    && v6[12] === 0 && v6[13] === 0 && v6[14] === 0x02 && v6[15] === 0x54
-  ) {
-    return true
-  }
-  // IPv4-mapped (::ffff:0:0/96), IPv4-compatible (::/96), and SIIT IPv4-translated (::ffff:0:0:0/96)
-  let first8Zero = true
-  for (let i = 0; i < 8; i += 1) {
-    if (v6[i] !== 0) { first8Zero = false; break }
-  }
-  if (!first8Zero) return false
-  const isV4Mapped = v6[8] === 0 && v6[9] === 0 && v6[10] === 0xff && v6[11] === 0xff
-  const isV4Compat = v6[8] === 0 && v6[9] === 0 && v6[10] === 0 && v6[11] === 0
-  const isV4Translated = v6[8] === 0xff && v6[9] === 0xff && v6[10] === 0 && v6[11] === 0
-  if (isV4Mapped || isV4Compat || isV4Translated) {
-    return isMetadataIpv4(v6[12], v6[13], v6[14], v6[15])
   }
   return false
 }
@@ -2378,22 +2337,63 @@ export async function createProxyBridge({
         upstream.destroy()
         throw error
       }
+      let clientTeardownStarted = false
+      const closeClientAfterUpstreamEnd = () => {
+        if (clientTeardownStarted) return
+        clientTeardownStarted = true
+        if (clientSocket.destroyed) return
+        if (closed || !upstream.readableEnded) {
+          clientSocket.destroy()
+          return
+        }
+        // `upstream` ended cleanly before or after `clientSocket.pipe(upstream)`.
+        // Resume the allowHalfOpen `clientSocket` so unread client bytes (e.g. TLS close_notify)
+        // and FIN drain, and destroy it once the flushed response finishes so the server FD
+        // cannot stay parked in `activeSockets`.
+        clientSocket.resume()
+        if (clientSocket.writableFinished) {
+          clientSocket.destroy()
+        } else if (clientSocket.writableEnded) {
+          clientSocket.once('finish', () => {
+            if (!clientSocket.destroyed) clientSocket.destroy()
+          })
+        } else if (clientSocket.writable) {
+          try {
+            clientSocket.end(() => {
+              if (!clientSocket.destroyed) clientSocket.destroy()
+            })
+          } catch {
+            if (!clientSocket.destroyed) clientSocket.destroy()
+          }
+        } else {
+          clientSocket.destroy()
+        }
+      }
+      const onUpstreamClose = () => {
+        closeClientAfterUpstreamEnd()
+      }
+
       clientSocket.setNoDelay(true)
       upstream.setNoDelay(true)
       upstream.on('error', () => { clientSocket.destroy(); upstream.destroy() })
       detachPreHandoffGuard(upstream)
       clientSocket.on('error', () => { upstream.destroy(); clientSocket.destroy() })
-      clientSocket.on('close', () => { upstream.destroy() })
-      upstream.on('close', () => { clientSocket.destroy() })
+      clientSocket.once('close', () => {
+        upstream.off('close', onUpstreamClose)
+        if (!upstream.destroyed) upstream.destroy()
+      })
 
       clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       // Any bytes the upstream target sent while the handshake was being read (paused mode)
       // never left the socket's internal buffer, so piping flushes them ahead of live data.
       upstream.pipe(clientSocket)
+      let pipedClientToUpstream = false
       const flushEarlyAndPipe = () => {
         while (pendingInitialChunks.length > 0) {
-          if (closed || clientSocket.destroyed || upstream.destroyed) {
+          if (closed || clientSocket.destroyed || upstream.destroyed || upstream.writableEnded) {
             pendingInitialChunks.length = 0
+            if (!upstream.destroyed) upstream.destroy()
+            closeClientAfterUpstreamEnd()
             return
           }
           const chunk = pendingInitialChunks.shift()
@@ -2402,12 +2402,23 @@ export async function createProxyBridge({
             return
           }
         }
-        if (closed || clientSocket.destroyed || upstream.destroyed) return
+        if (closed || clientSocket.destroyed || upstream.destroyed || upstream.writableEnded) {
+          if (!upstream.destroyed) upstream.destroy()
+          closeClientAfterUpstreamEnd()
+          return
+        }
+        pipedClientToUpstream = true
         clientSocket.pipe(upstream)
+        // Register after `clientSocket.pipe(upstream)` so `pipe`'s `close` -> `unpipe()`
+        // -> `pause()` runs first and `closeClientAfterUpstreamEnd()` re-resumes `clientSocket`.
+        upstream.off('close', onUpstreamClose)
+        upstream.once('close', onUpstreamClose)
+        if (upstream.destroyed) closeClientAfterUpstreamEnd()
       }
       const abortPendingFlush = () => {
         pendingInitialChunks.length = 0
         upstream.off('drain', flushEarlyAndPipe)
+        if (!pipedClientToUpstream) closeClientAfterUpstreamEnd()
       }
       upstream.once('close', abortPendingFlush)
       clientSocket.once('close', abortPendingFlush)

@@ -2044,3 +2044,107 @@ test('diagnosticViews captures attached, visible, failed-navigation, and torn-do
   assert.equal(afterClose[0].recentlyAttached, true)
   assert.match(formatDiagnosticViews(afterClose), /recently-attached/u)
 })
+
+test('render-process-gone publishes crash error, clears picking/loading/debugger state, and ignores clean-exit', async t => {
+  const { manager, views, changes } = fixture()
+  t.after(() => manager.dispose())
+  const entry = manager.create('a', { tabId: 'C1', url: 'https://example.com/app' })
+  const wc = views[0].webContents
+
+  // Arm picking, preview emulation (attaches debugger), and a Bot CDP session with a native child route.
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+  const attached = await request(socket, 1, 'Target.attachToTarget', { targetId: entry.tabId, flatten: true })
+  await request(socket, 2, 'Page.getFrameTree', {}, attached.result.sessionId)
+  await manager.operate('a', 'preview', { tabId: 'C1', options: { appearance: 'dark', picking: true } })
+  wc.debugger.emit('message', {}, 'Target.attachedToTarget', {
+    sessionId: 'child-before-crash',
+    targetInfo: { targetId: 'iframe-1', type: 'iframe' },
+  }, '')
+  assert.equal(wc.debugger.attached, true)
+
+  // clean-exit must be ignored without publishing an error or detaching debugger.
+  const changesBeforeClean = changes.length
+  wc.emit('render-process-gone', {}, { reason: 'clean-exit', exitCode: 0 })
+  assert.equal(changes.length, changesBeforeClean)
+  assert.equal(manager.sync('a')[0].error, null)
+  assert.equal(wc.debugger.attached, true)
+
+  // Non-clean-exit ('oom') records error, clears picking/loading/debugger/child sessions, and publishes.
+  entry.initialLoading = true
+  wc.emit('render-process-gone', {}, { reason: 'oom', exitCode: 137 })
+  const afterCrash = manager.sync('a')[0]
+  assert.equal(afterCrash.error, 'The page crashed (oom).')
+  assert.equal(afterCrash.loading, false)
+  assert.equal(afterCrash.previewAppearance, 'system')
+  assert.equal(wc.debugger.attached, false)
+  assert.equal(changes.at(-1).tabId, 'C1')
+  assert.equal(changes.at(-1).error, 'The page crashed (oom).')
+
+  // Picking is cleared so keyboard input is no longer swallowed after crash.
+  let keyPrevented = false
+  wc.emit('before-input-event', { preventDefault() { keyPrevented = true } }, { type: 'keyDown', key: 'a' })
+  assert.equal(keyPrevented, false)
+
+  // Stale child session from before the crash is dropped.
+  const staleChildRes = await request(socket, 3, 'Runtime.evaluate', { expression: '1' }, 'child-before-crash')
+  assert.match(staleChildRes.error?.message ?? '', /Unknown target session/u)
+
+  // Plain 'crashed' reason produces clean user-facing error message, and next main-frame navigation clears it.
+  wc.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 11 })
+  assert.equal(manager.sync('a')[0].error, 'The page crashed.')
+  wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url: 'https://example.com/recovered' })
+  assert.equal(manager.sync('a')[0].error, null)
+})
+
+test('session-scoped Target.attachToTarget passes through to native debugger and registers returned child session', async t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  const entry = manager.create('a', { tabId: 'T1' })
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+  const root = await request(socket, 1, 'Target.attachToTarget', { targetId: entry.tabId, flatten: true })
+  const rootSessionId = root.result.sessionId
+
+  const dbg = views[0].webContents.debugger
+  const sent = []
+  dbg.sendCommand = async (method, params, childSessionId) => {
+    sent.push({ method, params, childSessionId })
+    if (method === 'Target.attachToTarget') {
+      return { sessionId: `native-for-${params.targetId}` }
+    }
+    return { ok: true, method, childSessionId }
+  }
+
+  // Session-scoped Target.attachToTarget (e.g. OOPIF/Service Worker target inside a page session)
+  // must NOT be intercepted as a Bot tab lookup; it forwards to native debugger and returns its sessionId.
+  const workerAttach = await request(
+    socket,
+    2,
+    'Target.attachToTarget',
+    { targetId: 'sw-target-1', flatten: true },
+    rootSessionId,
+  )
+  assert.equal(workerAttach.error, undefined)
+  assert.equal(workerAttach.sessionId, rootSessionId)
+  assert.deepEqual(workerAttach.result, { sessionId: 'native-for-sw-target-1' })
+  assert.deepEqual(sent.at(-1), {
+    method: 'Target.attachToTarget',
+    params: { targetId: 'sw-target-1', flatten: true },
+    childSessionId: undefined,
+  })
+
+  // Subsequent commands on the returned child session route directly to the native child session.
+  const evalRes = await request(socket, 3, 'Runtime.evaluate', { expression: '1+1' }, 'native-for-sw-target-1')
+  assert.equal(evalRes.error, undefined)
+  assert.equal(evalRes.sessionId, 'native-for-sw-target-1')
+  assert.deepEqual(sent.at(-1), {
+    method: 'Runtime.evaluate',
+    params: { expression: '1+1' },
+    childSessionId: 'native-for-sw-target-1',
+  })
+
+  // Top-level Target.attachToTarget (without sessionId) still enforces Bot tab ownership.
+  const foreignAttach = await request(socket, 4, 'Target.attachToTarget', { targetId: 'sw-target-1', flatten: true })
+  assert.equal(foreignAttach.error?.message, 'Browser tab does not belong to this Bot')
+})
