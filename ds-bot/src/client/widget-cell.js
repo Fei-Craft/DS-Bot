@@ -223,7 +223,7 @@ export function PendingView({ sessionId, view, actions, inline, bare = false }) 
 // The show_view call in the transcript.
 export function WidgetCell({ sessionId, turn, step, callSeq, callTime, revision, refused, callId, modelCallId = callId, closedAs, args, done, isError, roster, actions, heldCards }) {
   const record = roster.views?.[sessionId]
-  const isPending = record !== undefined && (record.callSessionId ?? sessionId) === sessionId && isWaitingCall(record, { callId, callSeq, callTime })
+  const isPending = record !== undefined && (record.callSessionId ?? sessionId) === sessionId && isWaitingCall(record, { callId, modelCallId, callSeq, callTime })
   const held = isPending && heldCards?.[heldCardKey('view', record.id)] > 0
   const skipShown = isPending || (done && isError)
   // Display-only and closed interactive cards draw from the recorded call arguments,
@@ -270,7 +270,7 @@ export function ClosedView({ title, view, closed, sessionId }) {
 export function ViewTail({ ctx }) {
   const { sessionId, actions, use } = ctx
   const view = use.roster(value => value.views?.[sessionId])
-  const drawn = ctx.useDrawn(view?.callId)
+  const drawn = ctx.useDrawn(view?.id)
   const held = ctx.useHeld('view', view?.id)
   const inPart = (view?.callSessionId ?? sessionId) === sessionId
   const handedOff = inPart && Boolean(view?.callId) && drawn && !held

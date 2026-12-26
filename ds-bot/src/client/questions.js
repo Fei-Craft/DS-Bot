@@ -451,9 +451,9 @@ export function PendingQuestion({ sessionId, question, actions, inline, enterToS
 
 // Inline ask_user call in the transcript: keeps a single wrapper across pending and
 // message/dismissed states so settling folds smoothly on SPRING_SLIDE.
-export function AskUserCell({ sessionId, callId, callSeq, callTime, closed: closedAs, arg, argValue, roster, actions, heldCards }) {
+export function AskUserCell({ sessionId, callId, modelCallId, callSeq, callTime, closed: closedAs, arg, argValue, roster, actions, heldCards }) {
   const question = roster.questions?.[sessionId]
-  const isPending = Boolean(question) && (question.callSessionId ?? sessionId) === sessionId && isWaitingCall(question, { callId, callSeq, callTime })
+  const isPending = Boolean(question) && (question.callSessionId ?? sessionId) === sessionId && isWaitingCall(question, { callId, modelCallId, callSeq, callTime })
   const held = isPending && heldCards?.[heldCardKey('question', question.id)] > 0
   const closed = isPending ? undefined : closedAs
   const cellRef = useRef(null)
@@ -475,7 +475,7 @@ export function QuestionTail({ ctx, inlineCards = true }) {
   const { sessionId, actions, use } = ctx
   const question = use.roster(value => value.questions?.[sessionId])
   const enterToSend = use.roster(value => sendsOnEnter(value.prefs))
-  const drawn = ctx.useDrawn(question?.callId)
+  const drawn = ctx.useDrawn(question?.id)
   const held = ctx.useHeld('question', question?.id)
   const inPart = (question?.callSessionId ?? sessionId) === sessionId
   const handedOff = inlineCards && inPart && Boolean(question?.callId) && drawn && !held

@@ -40,7 +40,13 @@ export function untimedCards(exact) {
   ))
 }
 
-// Whether a question or view waits for its answer at this call. Where the chat hands a repeated
-// id to the newest call the id is enough; DSH's own page does not, so there the time decides.
-export const isWaitingCall = (record, { callId, callSeq, callTime }) => record.callId === callId
-  && (Number.isInteger(callSeq) || !Number.isFinite(callTime) || !Number.isFinite(record.callTime) || record.callTime === callTime)
+// Whether a question or view waits for its answer at this call: the one with its number in the log,
+// or with its time. A card saved without what the page knows is at the call that has the id now. A
+// call the log does not have yet has asked nothing.
+export function isWaitingCall(record, { callId, modelCallId = callId, callSeq, callTime }) {
+  if (record.callId !== modelCallId) return false
+  if (Number.isInteger(record.callSeq) && Number.isInteger(callSeq)) return record.callSeq === callSeq
+  if (Number.isFinite(record.callTime) && Number.isFinite(callTime)) return record.callTime === callTime
+  const isNoted = Number.isInteger(record.callSeq) || Number.isFinite(record.callTime)
+  return record.callId === callId && (!isNoted || Number.isInteger(callSeq) || Number.isFinite(callTime))
+}

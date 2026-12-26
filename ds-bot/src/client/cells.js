@@ -2244,10 +2244,11 @@ export const callTree = walkCalls
 // When the log has the call. A call still being written has no entry yet.
 const callTimeOf = call => (call.kind === 'tool-result' || call.phase === 'result' ? call.callTime : call.phase === 'start' ? call.time : undefined) ?? undefined
 
-// Tells the docks which card calls the transcript draws, so a card shows in one place.
+// Tells the docks which card calls, and which waiting cards, the transcript draws, so a card
+// shows in one place.
 // A layout effect: an untouched dock drops its copy before the first paint.
-function useShownCards(actions, sessionId, callIds) {
-  const key = JSON.stringify(callIds)
+function useShownCards(actions, sessionId, shownIds) {
+  const key = JSON.stringify(shownIds)
   useLayoutEffect(() => {
     const ids = JSON.parse(key)
     if (ids.length === 0 || !actions.noteCards) return undefined
@@ -2346,7 +2347,7 @@ function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, 
       return h(GroupEvent, { prefix: t(verbs[0]), room: tool === 'delete_group' ? undefined : room, name, roster, actions })
     }
     case 'ask_user':
-      return h(AskUserCell, { sessionId, callId: call.callId, callSeq: call.callSeq, callTime: callTimeOf(call), closed: closedOutcome(roster, sessionId, { ...call, callTime: callTimeOf(call) }), arg, argValue, roster, actions, heldCards })
+      return h(AskUserCell, { sessionId, callId: call.callId, modelCallId: call.modelCallId, callSeq: call.callSeq, callTime: callTimeOf(call), closed: closedOutcome(roster, sessionId, { ...call, callTime: callTimeOf(call) }), arg, argValue, roster, actions, heldCards })
     case 'show_view':
       return h(WidgetCell, { sessionId, turn, step: call.step, callSeq: call.callSeq, callTime: callTimeOf(call), revision: done ? viewRevisionOf(contentText(call.content)) ?? null : undefined, refused: done && isViewRefusal(contentText(call.content)), callId: call.callId, modelCallId: call.modelCallId, closedAs: closedOutcome(roster, sessionId, { ...call, callTime: callTimeOf(call) }), args: { text: arg, value: argValue }, done, isError: call.isError, roster, actions, heldCards })
     case 'request_secret':
@@ -2431,10 +2432,12 @@ export function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork,
   const note = running ? toolActivity(toolName(running), toolArgs(running).text, findBot, bot) : null
   // A running tool shows only as the activity row's phrase.
   useLiveNote(actions, sessionId, `tool:${safeRoot?.callId ?? node?.key ?? ''}`, note)
-  // A question or view that waits under this call's id, but was asked by another call, is not here.
-  const waiting = [roster?.questions?.[sessionId], roster?.views?.[sessionId]].filter(Boolean)
-  const isAnother = call => waiting.some(record => record.callId === call.callId && !isWaitingCall(record, { callId: call.callId, callSeq: call.callSeq, callTime: callTimeOf(call) }))
-  useShownCards(actions, sessionId, drawn.filter(call => (CARDS.has(toolName(call)) || isComputerCall(toolName(call))) && call.callId && !isAnother(call)).map(call => call.callId))
+  // A waiting question or view has an id of its own; the id of its call may be on other calls too.
+  const waitingHere = (call) => {
+    const record = toolName(call) === 'ask_user' ? roster?.questions?.[sessionId] : toolName(call) === 'show_view' ? roster?.views?.[sessionId] : undefined
+    return record && isWaitingCall(record, { ...call, callTime: callTimeOf(call) }) ? [record.id] : []
+  }
+  useShownCards(actions, sessionId, drawn.filter(call => CARDS.has(toolName(call)) || isComputerCall(toolName(call))).flatMap(call => [call.callId, ...waitingHere(call)]).filter(Boolean))
   const visibleCalls = inlineApprovals.length === 0
     ? drawn
     : calls.filter(call => DRAWN.has(toolName(call)) || isComputerCall(toolName(call))
