@@ -2370,31 +2370,33 @@ export function install(rt) {
     return ownThreadTarget(ref, past) ?? (room !== undefined ? rt.sessionOfRoom(room) : ref)
   }
 
-  function eventsHaveRequestState(events, requestId) {
-    let hasUserMessage = false
-    let hasPendingInbox = false
-    let hasClaimed = false
-    let hasCompletedRoomClaim = false
-    if (!Array.isArray(events) || typeof requestId !== 'string' || requestId === '') {
-      return { hasUserMessage, hasPendingInbox, hasClaimed, hasCompletedRoomClaim }
+  const HANDOFF_POLL_INTERVAL_MS = 150
+  const sessionEventsStateCache = new WeakMap()
+
+  function createRequestEventsState() {
+    return {
+      userMessageIds: new Set(),
+      pending: { __proto__: null, 'next-turn': [], 'next-step': [] },
+      claimed: new Set(),
+      completedRoomClaims: new Set(),
     }
-    const pending = { __proto__: null, 'next-turn': [], 'next-step': [] }
-    const claimed = new Set()
-    const completedRoomClaims = new Set()
-    for (const ev of events) {
-      if (ev?.type === 'turn/end') {
+  }
+
+  function replayRequestEvents(replay, events, fromIndex = 0) {
+    const { userMessageIds, pending, claimed, completedRoomClaims } = replay
+    for (let i = fromIndex; i < events.length; i += 1) {
+      const ev = events[i]
+      const type = ev?.type
+      if (type === 'turn/end') {
         if (ev.data?.reason?.kind === 'completed') {
           for (const id of claimed) completedRoomClaims.add(id)
         }
         claimed.clear()
-      }
-      if (ev?.type === 'user/message') {
-        if (ev.data?.id === requestId
-          || ev.data?.message?.id === requestId
-          || ev.data?.source?.rpcId === requestId) {
-          hasUserMessage = true
-        }
-      } else if (ev?.type === 'agent/inbox/spliced' && ev.data) {
+      } else if (type === 'user/message') {
+        if (typeof ev.data?.id === 'string' && ev.data.id !== '') userMessageIds.add(ev.data.id)
+        if (typeof ev.data?.message?.id === 'string' && ev.data.message.id !== '') userMessageIds.add(ev.data.message.id)
+        if (typeof ev.data?.source?.rpcId === 'string' && ev.data.source.rpcId !== '') userMessageIds.add(ev.data.source.rpcId)
+      } else if (type === 'agent/inbox/spliced' && ev.data) {
         const inbox = pending[ev.data.target]
         if (inbox !== undefined) {
           const start = ev.data.start
@@ -2413,15 +2415,73 @@ export function install(rt) {
         }
       }
     }
-    for (const list of [pending['next-turn'], pending['next-step']]) {
+    return replay
+  }
+
+  function requestStateFromReplay(replay, requestId) {
+    let hasPendingInbox = false
+    for (const list of [replay.pending['next-turn'], replay.pending['next-step']]) {
       if (list.some(msg => msg?.id === requestId || msg?.source?.rpcId === requestId)) {
         hasPendingInbox = true
         break
       }
     }
-    hasClaimed = claimed.has(requestId)
-    hasCompletedRoomClaim = completedRoomClaims.has(requestId)
-    return { hasUserMessage, hasPendingInbox, hasClaimed, hasCompletedRoomClaim }
+    return {
+      hasUserMessage: replay.userMessageIds.has(requestId),
+      hasPendingInbox,
+      hasClaimed: replay.claimed.has(requestId),
+      hasCompletedRoomClaim: replay.completedRoomClaims.has(requestId),
+    }
+  }
+
+  function eventsHaveRequestState(events, requestId) {
+    if (!Array.isArray(events) || typeof requestId !== 'string' || requestId === '') {
+      return { hasUserMessage: false, hasPendingInbox: false, hasClaimed: false, hasCompletedRoomClaim: false }
+    }
+    return requestStateFromReplay(replayRequestEvents(createRequestEventsState(), events, 0), requestId)
+  }
+
+  function sessionEventsRequestState(session, requestId) {
+    const snapshotFn = session.snapshotEvents
+    const events = snapshotFn.call(session)
+    if (!Array.isArray(events) || typeof requestId !== 'string' || requestId === '') {
+      return { hasUserMessage: false, hasPendingInbox: false, hasClaimed: false, hasCompletedRoomClaim: false }
+    }
+    const len = events.length
+    const cached = sessionEventsStateCache.get(session)
+    const canReuse = cached !== undefined
+      && cached.snapshotFn === snapshotFn
+      && len >= cached.len
+      && (cached.len === 0 || (
+        cached.first !== undefined
+        && cached.last !== undefined
+        && events[0] === cached.first
+        && events[cached.len - 1] === cached.last
+        && events[cached.len - 1]?.seq === cached.lastSeq
+      ))
+    let entry
+    if (canReuse) {
+      entry = cached
+      if (len > entry.len) {
+        replayRequestEvents(entry.replay, events, entry.len)
+        entry.len = len
+        entry.first = events[0]
+        entry.last = events[len - 1]
+        entry.lastSeq = events[len - 1]?.seq
+      }
+    } else {
+      const replay = replayRequestEvents(createRequestEventsState(), events, 0)
+      entry = {
+        snapshotFn,
+        len,
+        first: len > 0 ? events[0] : undefined,
+        last: len > 0 ? events[len - 1] : undefined,
+        lastSeq: len > 0 ? events[len - 1]?.seq : undefined,
+        replay,
+      }
+      sessionEventsStateCache.set(session, entry)
+    }
+    return requestStateFromReplay(entry.replay, requestId)
   }
 
   function isRoomSession(sid) {
@@ -2446,7 +2506,7 @@ export function install(rt) {
       }
     }
     if (typeof session?.snapshotEvents === 'function') {
-      const evState = eventsHaveRequestState(session.snapshotEvents(), requestId)
+      const evState = sessionEventsRequestState(session, requestId)
       const hasUserMessage = evState.hasUserMessage
       const hasCompletedRoomClaim = isRoomSession(sid) && !isSupersededPart(sid) && evState.hasCompletedRoomClaim
       hasPendingInbox = hasPendingInbox || evState.hasPendingInbox
@@ -2608,7 +2668,7 @@ export function install(rt) {
       }
       activeHandoffWaiters.add(onHostDispose)
       signal?.addEventListener?.('abort', onAbort, { once: true })
-      interval = setInterval(check, 25)
+      interval = setInterval(check, HANDOFF_POLL_INTERVAL_MS)
       interval.unref?.()
       // Keep the bounded timeout timer ref'd while waiting for an active handoff so
       // in-process callers (and Node 22's test runner) do not exit the event loop early;

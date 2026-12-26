@@ -7,6 +7,7 @@ import { randomBytes } from 'node:crypto'
 import { normalizeCausalChain, normalizeSourceScope, normalizeTrust } from './envelope.js'
 
 const DEDUPE_CACHE_MAX = 4_000
+const BOOK_DEDUPE_INDEX_MAX = 64
 const COMPLETED_DELIVERY_CACHE_MAX = 8_000
 const DEFAULT_LIST_LIMIT = 50
 const MAX_LIST_LIMIT = 200
@@ -104,6 +105,7 @@ const newEventId = () => `ev_${randomBytes(6).toString('hex')}`
 
 export function createEventLedger(rt) {
   const dedupeCache = new Map()
+  const bookDedupeIndexes = new Map()
   const inFlightDedupe = new Map()
   const completedDeliveryCache = new Set()
 
@@ -112,6 +114,90 @@ export function createEventLedger(rt) {
     dedupeCache.set(cacheKey, eventId)
     while (dedupeCache.size > DEDUPE_CACHE_MAX) {
       dedupeCache.delete(dedupeCache.keys().next().value)
+    }
+  }
+
+  const indexDedupeRecord = (map, rec) => {
+    if (rec?.recordKind === 'event' && rec.dryRun !== true && typeof rec.dedupeKey === 'string' && rec.dedupeKey !== '') {
+      map.set(rec.dedupeKey, rec.id)
+    }
+  }
+
+  const touchBookDedupeIndex = (book, entry) => {
+    bookDedupeIndexes.delete(book)
+    bookDedupeIndexes.set(book, entry)
+    while (bookDedupeIndexes.size > BOOK_DEDUPE_INDEX_MAX) {
+      bookDedupeIndexes.delete(bookDedupeIndexes.keys().next().value)
+    }
+  }
+
+  const getBookDedupeIndex = (book, records) => {
+    const gen = rt.ledger?.persistedGen?.(book) ?? 0
+    const len = Array.isArray(records) ? records.length : 0
+    const cached = bookDedupeIndexes.get(book)
+    const canReuse = cached !== undefined
+      && cached.records === records
+      && len >= cached.len
+      && gen >= cached.persistedGen
+      && (cached.len === 0 || (records[0] === cached.first && records[cached.len - 1] === cached.last))
+    if (canReuse) {
+      if (len > cached.len) {
+        let lastRec = cached.last
+        for (let i = cached.len; i < len; i += 1) {
+          const rec = records[i]
+          if (i === 0) cached.first = rec
+          indexDedupeRecord(cached.map, rec)
+          lastRec = rec
+        }
+        cached.len = len
+        cached.last = lastRec
+      }
+      cached.persistedGen = gen
+      touchBookDedupeIndex(book, cached)
+      return cached.map
+    }
+    const map = new Map()
+    let firstRec
+    let lastRec
+    for (let i = 0; i < len; i += 1) {
+      const rec = records[i]
+      if (i === 0) firstRec = rec
+      indexDedupeRecord(map, rec)
+      lastRec = rec
+    }
+    const fresh = {
+      records,
+      len,
+      first: firstRec,
+      last: lastRec,
+      persistedGen: gen,
+      map,
+    }
+    touchBookDedupeIndex(book, fresh)
+    return map
+  }
+
+  const syncCachedBookDedupeIndex = (book) => {
+    const cached = bookDedupeIndexes.get(book)
+    if (cached === undefined || !Array.isArray(cached.records)) return
+    const records = cached.records
+    const len = records.length
+    const gen = rt.ledger?.persistedGen?.(book) ?? 0
+    if (len >= cached.len && gen >= cached.persistedGen
+      && (cached.len === 0 || (records[0] === cached.first && records[cached.len - 1] === cached.last))) {
+      let lastRec = cached.last
+      for (let i = cached.len; i < len; i += 1) {
+        const rec = records[i]
+        if (i === 0) cached.first = rec
+        indexDedupeRecord(cached.map, rec)
+        lastRec = rec
+      }
+      cached.len = len
+      cached.last = lastRec
+      cached.persistedGen = gen
+      touchBookDedupeIndex(book, cached)
+    } else {
+      bookDedupeIndexes.delete(book)
     }
   }
 
@@ -126,6 +212,7 @@ export function createEventLedger(rt) {
 
   const resetCaches = () => {
     dedupeCache.clear()
+    bookDedupeIndexes.clear()
     completedDeliveryCache.clear()
   }
 
@@ -135,14 +222,16 @@ export function createEventLedger(rt) {
     const cached = dedupeCache.get(cacheKey)
     if (cached !== undefined) return cached
     for (const book of booksToScan({ privateBotId, nowMs })) {
-      if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) continue
+      if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) {
+        bookDedupeIndexes.delete(book)
+        continue
+      }
       const records = rt.ledger.records(book)
-      for (let i = records.length - 1; i >= 0; i -= 1) {
-        const rec = records[i]
-        if (rec?.recordKind === 'event' && rec.dryRun !== true && rec.dedupeKey === dedupeKey) {
-          rememberDedupe(cacheKey, rec.id)
-          return rec.id
-        }
+      const map = getBookDedupeIndex(book, records)
+      if (map.has(dedupeKey)) {
+        const id = map.get(dedupeKey)
+        if (id !== undefined) rememberDedupe(cacheKey, id)
+        return id
       }
     }
     return undefined
@@ -245,6 +334,7 @@ export function createEventLedger(rt) {
     if (record.dedupeKey && record.dryRun !== true) {
       rememberDedupe(`${privateBotId ?? 'shared'}\u0000${record.dedupeKey}`, id)
     }
+    syncCachedBookDedupeIndex(book)
     return record
   }
 

@@ -73,29 +73,71 @@ export function install(rt) {
   // picture is checked as an image, and the same bytes are kept once.
   const importPhotos = (items) => serial(async () => {
     if (root === undefined) throw new Error('This host keeps no Bot data folder, so it has no avatar library.')
-    const index = await readIndex()
-    const result = { imported: [], duplicates: [], failed: [] }
-    for (const item of items) {
-      const name = String(item?.name ?? '').trim().slice(0, 120)
-      try {
-        const { bytes, mime } = avatarBytes(item?.image)
-        const id = createHash('sha256').update(bytes).digest('hex')
-        const known = index.find(entry => entry.id === id)
-        if (known) {
-          // The same picture again: the one that is there stays, and its file is put
-          // back when it went missing.
-          if (!await there(fileOf(known))) await writeImage(known, bytes)
-          result.duplicates.push({ id: known.id, name: known.name })
-          continue
+    const existing = await readIndex()
+    const existingById = new Map(existing.map(entry => [entry.id, entry]))
+    const index = [...existing]
+    const stagedById = new Map()
+    const outcomes = []
+    let dirty = false
+    let flushed = false
+    let writeError
+    try {
+      for (const item of items) {
+        const name = String(item?.name ?? '').trim().slice(0, 120)
+        try {
+          const { bytes, mime } = avatarBytes(item?.image)
+          const id = createHash('sha256').update(bytes).digest('hex')
+          const knownExisting = existingById.get(id)
+          if (knownExisting) {
+            // The same picture again: the one that is there stays, and its file is put
+            // back when it went missing.
+            if (!await there(fileOf(knownExisting))) await writeImage(knownExisting, bytes)
+            outcomes.push({ kind: 'existing-dup', id: knownExisting.id, name: knownExisting.name })
+            continue
+          }
+          const knownStaged = stagedById.get(id)
+          if (knownStaged) {
+            if (!await there(fileOf(knownStaged))) await writeImage(knownStaged, bytes)
+            outcomes.push({ kind: 'staged-dup', itemName: name, id: knownStaged.id, name: knownStaged.name })
+            continue
+          }
+          if (index.length >= MAX_PHOTOS) throw new Error(`The avatar library holds at most ${MAX_PHOTOS} photos.`)
+          const entry = { id, name: name || 'photo', mime, bytes: bytes.length, createdAt: Date.now() }
+          await writeImage(entry, bytes)
+          index.push(entry)
+          stagedById.set(id, entry)
+          outcomes.push({ kind: 'staged-import', itemName: name, entry })
+          dirty = true
+        } catch (error) {
+          outcomes.push({ kind: 'failed', name, message: error?.message ?? String(error) })
         }
-        if (index.length >= MAX_PHOTOS) throw new Error(`The avatar library holds at most ${MAX_PHOTOS} photos.`)
-        const entry = { id, name: name || 'photo', mime, bytes: bytes.length, createdAt: Date.now() }
-        await writeImage(entry, bytes)
-        await writeIndex([...index, entry])
-        index.push(entry)
-        result.imported.push(entry)
-      } catch (error) {
-        result.failed.push({ name, message: error?.message ?? String(error) })
+      }
+      if (dirty) {
+        try {
+          await writeIndex(index)
+          flushed = true
+        } catch (error) {
+          flushed = true
+          writeError = error?.message ?? String(error)
+        }
+      }
+    } finally {
+      if (dirty && !flushed) {
+        await writeIndex(index)
+      }
+    }
+    const result = { imported: [], duplicates: [], failed: [] }
+    for (const outcome of outcomes) {
+      if (outcome.kind === 'existing-dup') {
+        result.duplicates.push({ id: outcome.id, name: outcome.name })
+      } else if (outcome.kind === 'failed') {
+        result.failed.push({ name: outcome.name, message: outcome.message })
+      } else if (writeError !== undefined) {
+        result.failed.push({ name: outcome.itemName, message: writeError })
+      } else if (outcome.kind === 'staged-import') {
+        result.imported.push(outcome.entry)
+      } else if (outcome.kind === 'staged-dup') {
+        result.duplicates.push({ id: outcome.id, name: outcome.name })
       }
     }
     return result
