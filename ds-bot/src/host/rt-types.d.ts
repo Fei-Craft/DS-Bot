@@ -725,6 +725,8 @@ export interface HostRuntime {
   /** @owner src/host/goals.js */
   goalMemberRemoved: any
   /** @owner src/host/goals.js */
+  goalRelayDiscarded: any
+  /** @owner src/host/goals.js */
   goalSettled: any
   /** @owner src/host/goals.js */
   goalTaskReported: any
@@ -1628,6 +1630,8 @@ export interface HostRuntime {
   retireTasks: any
   /** @owner src/host/roster.js */
   retitleRoom: any
+  /** @owner src/host/groups.js */
+  retryEmptyRoomCallers: any
   /** @owner src/host/models.js */
   retryModel: any
   /** @owner src/host/groups.js */

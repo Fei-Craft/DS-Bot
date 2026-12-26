@@ -314,6 +314,7 @@ export function passGoal(room, input, by, now = Date.now()) {
 
 // An ended helper's job may finish without waking a turn or retaining its parent.
 const deferredGoalChecks = new WeakMap()
+const lostRelays = new WeakMap()
 
 export function reworkGoal(room, input, by, memberOf, memberNames, now = Date.now()) {
   const goal = room.goal
@@ -398,6 +399,7 @@ export function resumeGoal(room, by, now = Date.now()) {
     return { error: `The goal of "${room.name}" is paused and must be resumed by the user.` }
   }
   deferredGoalChecks.delete(goal)
+  lostRelays.delete(goal)
   goal.status = 'active'
   delete goal.pausedBy
   delete goal.pauseCause
@@ -589,7 +591,7 @@ export function install(rt) {
     )
     if (isStaleGoalRelay()) return
     const stillQueued = kind === 'draft' ? undefined
-      : rt.noteRoomRelayQueued?.(room.id, exchangeId, undefined, nudge ? goalId : undefined)
+      : rt.noteRoomRelayQueued?.(room.id, exchangeId, undefined, nudge ? goalId : undefined, goal)
     const canSend = () => !isStaleGoalRelay() && (!nudge || (canDriveGoal(room, goal) && stillQueued?.() !== false))
     let queued = false
     try {
@@ -768,6 +770,10 @@ export function install(rt) {
 
   function deferGoalCheckIfBusy(room, goal) {
     const jobOwners = runningJobOwners(room)
+    // A finished helper can leave the descendant list before its jobs finish.
+    for (const owner of deferredGoalChecks.get(goal) ?? []) {
+      if ((rt.runningJobs?.(owner)?.length ?? 0) > 0) jobOwners.add(owner)
+    }
     const busy = (rt.workingInRoom?.(room) ?? []).length > 0
       || room.members.some(id => rt.live.get(rt.own(room.sessions, id))?.retrying === true)
       || [...(rt.switchJobs?.() ?? [])].some(job => job.roomId === room.id)
@@ -775,6 +781,7 @@ export function install(rt) {
       || (rt.roomInbox.get(room.id)?.length ?? 0) > 0
       || jobOwners.size > 0
     if (!busy) return false
+    // Keep subscriptions to earlier owners until their queued terminal events arrive.
     const previousOwners = deferredGoalChecks.get(goal)
     if (previousOwners === undefined) deferredGoalChecks.set(goal, jobOwners)
     else for (const owner of jobOwners) previousOwners.add(owner)
@@ -806,16 +813,26 @@ export function install(rt) {
   async function driveGoal(room, round, goal) {
     const admin = room.admin === undefined || room.admin === null ? undefined : rt.botOf(room.admin)
     if (!canDriveGoal(room, goal) || admin === undefined || !room.members.includes(admin.id)) return
+    if (round.goalNudge || round.goalResume || round.userMessage) lostRelays.delete(goal)
     if (round.stoppedOnly === true || (round.slots.length === 0 && !deferredGoalChecks.has(goal))) return
     if (round.userMessage === true || round.slots.some(slot => slot.worked === true && slot.id !== admin.id)) goal.nudges = 0
     if (rt.goalCheckPending?.(room, goal.id)) return
     const passedCheck = round.goalNudge === true && round.slots.some(slot => slot.id === admin.id && slot.status === 'passed')
     if (deferGoalCheckIfBusy(room, goal)) {
       // A check that ended while the room was busy did not use an idle attempt.
-      if (passedCheck) goal.nudges = Math.max(0, (goal.nudges ?? 0) - 1)
+      if (passedCheck && goal.nudges > 0) {
+        goal.nudges -= 1
+        goal.revision += 1
+        goal.updatedAt = Date.now()
+        await rt.save()
+      }
       return
     }
     deferredGoalChecks.delete(goal)
+    if (lostRelays.get(goal) >= GOAL_IDLE_NUDGES) {
+      lostRelays.delete(goal)
+      return goalUserStopped(room.id)
+    }
     if (passedCheck) {
       goal.idle = true
       goal.revision += 1
@@ -862,8 +879,20 @@ export function install(rt) {
 
   async function goalSettled(room, { deferredOnly = false } = {}) {
     if (room === undefined || (deferredOnly && !deferredGoalChecks.has(room.goal))) return
-    if (hasActiveRoomRound(room.id)) return
+    // A check can start and finish while its sender still awaits flush. Do not
+    // enqueue a settlement ahead of the round that owns its reply.
+    if (hasActiveRoomRound(room.id) || rt.goalCheckPending?.(room, room.goal?.id)) return
     await goalDrive(room, SETTLE_ROUND, { deferredOnly })
+  }
+
+  async function goalRelayDiscarded(room) {
+    const goal = room.goal
+    if (!canDriveGoal(room, goal)) return
+    // Retry once per uninterrupted loss. Repeated inbox rejection must not
+    // spin forever on refunded nudges or leave reports waiting indefinitely.
+    lostRelays.set(goal, (lostRelays.get(goal) ?? 0) + 1)
+    if (!deferredGoalChecks.has(goal)) deferredGoalChecks.set(goal, new Set())
+    await goalSettled(room, { deferredOnly: true })
   }
 
   async function goalJobSettled(sessionId) {
@@ -937,6 +966,7 @@ export function install(rt) {
   const goalUserMessage = (roomId) => {
     goalParkDurability.delete(roomId)
     const goal = rt.roomOf(roomId)?.goal
+    lostRelays.delete(goal)
     const stage = goal?.stages?.[goal.current]
     const hasReworkStreak = (stage?.reworksSinceResume ?? 0) > 0
     if (goal === undefined) return
@@ -1151,7 +1181,7 @@ export function install(rt) {
   }))
 
   Object.assign(rt, {
-    goalBlock, goalLedger, goalDraft, goalControl, goalDrive, goalSettled, goalJobSettled, goalUserMessage, goalUserStopped,
+    goalBlock, goalLedger, goalDraft, goalControl, goalDrive, goalSettled, goalRelayDiscarded, goalJobSettled, goalUserMessage, goalUserStopped,
     goalAdminCleared, goalMemberRemoved,
     goalTaskWorking: (roomId, botId) => mark(roomId, botId, 'pending', 'working'),
     goalTaskReported: (roomId, botId) => mark(roomId, botId, 'working', 'reported'),

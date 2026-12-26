@@ -90,6 +90,9 @@ export function createRoomReports(rt, deps) {
   // In-memory live tracking for relays currently queued in this process (not persisted;
   // SQLite holds the durable tracker `room_work` across restarts).
   const queuedRelays = new Map()
+  // A task edit changes the revision without spending a check. Only a newer
+  // relay (including resume) supersedes the queued attempt for this goal.
+  const latestGoalRelay = new WeakMap()
   const inFlightLate = new Map()
   const roomOrigins = new Map()
   const originVersions = new Map()
@@ -112,11 +115,12 @@ export function createRoomReports(rt, deps) {
   const isBotPendingPost = post => post !== undefined
     && ((post.botId !== undefined && post.stopped !== true) || post.goal === 'nudge' || post.goal === 'resume')
 
-  const noteRoomRelayQueued = (roomId, exchangeId, reportId, goalCheckId) => {
+  const noteRoomRelayQueued = (roomId, exchangeId, reportId, goalCheckId, goal) => {
     if (typeof roomId !== 'string' || typeof exchangeId !== 'string' || exchangeId === '') return
     let map = queuedRelays.get(roomId)
     if (map === undefined) queuedRelays.set(roomId, map = new Map())
     const relay = { reportId, goalCheckId }
+    if (goal !== undefined) latestGoalRelay.set(goal, relay)
     map.set(exchangeId, relay)
     if (goalCheckId !== undefined) return () => queuedRelays.get(roomId)?.get(exchangeId) === relay
   }
@@ -142,7 +146,8 @@ export function createRoomReports(rt, deps) {
     if (map.size === 0) queuedRelays.delete(roomId)
     if (refundGoalCheck) {
       const goal = rt.roomOf(roomId)?.goal
-      if (goal?.id === relay.goalCheckId && goal?.nudges > 0) {
+      if (goal?.id === relay.goalCheckId && goal?.status === 'active' && goal.idle !== true
+        && latestGoalRelay.get(goal) === relay && goal.nudges > 0) {
         goal.nudges = Math.max(0, goal.nudges - 1)
         goal.revision += 1
         goal.updatedAt = Date.now()
@@ -1120,8 +1125,16 @@ export function createRoomReports(rt, deps) {
       if ([...(rt.switchJobs?.() ?? [])].some(job => job.roomId === source.roomId && job.botId === undefined)) return
     }
     const isGoal = source.role === 'goal'
+    const goal = room?.goal
     const relay = roomRelayTaken(source.roomId, source.exchangeId, { refundGoalCheck: isGoal && source.goal === 'nudge' })
     if (isGoal && relay === undefined) return
+    if (isGoal && goal?.status === 'active' && goal.id === source.goalId && latestGoalRelay.get(goal) === relay) {
+      // Leave the inbox discard batch before posting its replacement.
+      setImmediate(() => {
+        if (isDisposed() || rt.readOnly?.() !== undefined || room.goal !== goal || latestGoalRelay.get(goal) !== relay) return
+        void rt.goalRelayDiscarded?.(room).catch(error => rt.warn('ds-bot: recovering discarded goal relay failed: %s', error))
+      })
+    }
     if (typeof source.reportId === 'string') {
       const report = getReportById(source.reportId)
       if (report?.status === 'queued') {

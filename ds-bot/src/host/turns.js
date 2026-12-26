@@ -5896,8 +5896,13 @@ export function install(rt) {
         if (!echoed && !retry) rt.dropRoomStepEcho?.(id)
         if (rt.groupOwners.has(id)) {
           const roomId = rt.groupOwners.get(id).roomId
-          void rt.goalSettled?.(rt.roomOf(roomId)).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', id, error))
+          const room = rt.roomOf(roomId)
+          rt.retryEmptyRoomCallers?.(room)
+          void rt.goalSettled?.(room).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', id, error))
           void rt.settleRoomReports?.(roomId).catch(error => rt.warn('ds-bot: group report settle in %s failed: %s', id, error))
+        } else if (rt.roomOf(id) !== undefined) {
+          // A room part's handoff has no member turn to release a deferred check.
+          void rt.goalSettled?.(rt.roomOf(id), { deferredOnly: true }).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', id, error))
         }
         break
       }

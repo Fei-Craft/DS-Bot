@@ -8747,14 +8747,27 @@ export function install(rt) {
       || [...rt.roomProgress.values()].some(round => round.roomId === room.id && round.goalNudgeId === goalId)
   }
 
+  const pendingCallers = new WeakMap()
+  const retryEmptyRoomCallers = (room) => {
+    const pending = pendingCallers.get(room)
+    if (!pending || rt.roomActive(room.id) || stoppingRoomWork.has(room.id)) return
+    pendingCallers.delete(room)
+    for (const id of pending) closeEmptyRoomCaller(room, id)
+  }
   const closeEmptyRoomCaller = (room, parentId) => {
-    if (!parentId || rt.roomActive(room.id)) return
+    if (!parentId) return
     const db = writableDb()
     const parent = db?.getWork(parentId)
+    if (!isCallerWork(parent)) return
+    if (rt.roomActive(room.id) || rt.live.get(parent.sessionId)?.turn !== undefined) {
+      let pending = pendingCallers.get(room)
+      if (!pending) pendingCallers.set(room, pending = new Set())
+      pending.add(parentId)
+      return
+    }
     // The adapter yields a group caller instead of dispatching it. When all
     // children ended without a result, its unread receipt cannot wake a turn.
-    if (isCallerWork(parent) && (parent.status === 'waiting' || parent.status === 'queued')
-      && rt.live.get(parent.sessionId)?.turn === undefined
+    if ((parent.status === 'waiting' || parent.status === 'queued')
       && !hasPendingChildWork(parentId) && wakeSnapshotOfParent(parentId) === undefined
       && !db.listWaits({ workId: parentId, status: 'open' }).some(wait => wait.required)) {
       try {
@@ -8778,6 +8791,7 @@ export function install(rt) {
         stoppingRoomWork.delete(roomId)
         const room = rt.roomOf(roomId)
         if (room !== undefined) {
+          retryEmptyRoomCallers(room)
           for (const parentId of stopping.callers) closeEmptyRoomCaller(room, parentId)
         }
       }
@@ -8804,8 +8818,8 @@ export function install(rt) {
         return
       }
       const sessionId = work.sessionId ?? rt.own(room.sessions, work.botId)
-      if (rt.live.get(sessionId)?.turn !== undefined) return
       closeEmptyRoomCaller(room, parentId)
+      if (rt.live.get(sessionId)?.turn !== undefined) return
       void rt.goalSettled?.(room, { deferredOnly: true }).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', room.name, error))
       void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
     })
@@ -10122,6 +10136,10 @@ export function install(rt) {
         && !rt.deletingRooms?.has(room.id)
         && rt.roomOf(room.id) === room
         && rt.readOnly?.() === undefined
+      if (roomAlive && pendingCallers.has(room)) {
+        retryEmptyRoomCallers(room)
+        void rt.goalSettled?.(room, { deferredOnly: true }).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', room.name, error))
+      }
       const recoveredSeqSet = recoveredSeqs.length > 0 ? new Set(recoveredSeqs) : undefined
       const hasUnfinishedRecoveredSeq = recoveredSeqSet !== undefined
         && pendingRoomLedgerDispatches(room).some(item => recoveredSeqSet.has(item.record.seq))
@@ -12690,6 +12708,7 @@ export function install(rt) {
 
   Object.assign(rt, {
     workingInRoom: workingIn,
+    retryEmptyRoomCallers,
     roomBatchPending: roomId => hasActiveRoomCalls(roomId),
     openRoomCall,
     checkRoomProgressStagnation: checkProgressStagnation,
