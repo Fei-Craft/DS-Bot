@@ -1705,35 +1705,34 @@ test('ReleaseNotesDialog renders swipeable feature card carousel, persists setti
   assert.equal(slides[1].getAttribute('aria-hidden'), 'true')
   assert.equal(slides[1].querySelector('button').tabIndex, -1, 'inactive slide buttons are removed from tab order')
 
-  // Prototype preview key ("constructor") safely falls back to FallbackPreview and unknown action key fails closed.
-  assert.ok(slides[2].querySelector('.bt-rn-preview-fallback'), 'prototype preview key renders FallbackPreview safely')
+  // Prototype preview key ("constructor") safely renders without fake previews, and unknown action key fails closed.
+  assert.equal(slides[2].querySelector('.bt-rn-preview'), null, 'no fake wireframe preview renders')
   assert.equal(slides[2].querySelector('.bt-rn-card-seg'), null, 'unknown action key renders no controls')
 
   // Initial state reflects prefs.settingsExpanded === false -> intent mode.
-  const preview = slides[0].querySelector('.bt-rn-preview-settings')
-  assert.equal(preview.getAttribute('data-mode'), 'intent')
+  assert.equal(slides[0].getAttribute('data-value'), 'intent')
   const [legacyBtn, intentBtn] = [...slides[0].querySelectorAll('.bt-rn-card-seg button')]
   assert.equal(intentBtn.getAttribute('aria-pressed'), 'true')
   assert.equal(legacyBtn.getAttribute('aria-pressed'), 'false')
 
-  // Clicking "Keep classic settings" morphs preview, persists settingsExpanded: true, and reconciles with updated authoritative prefs.
+  // Clicking "Keep classic settings" persists settingsExpanded: true and reconciles with updated authoritative prefs.
   await act(async () => { legacyBtn.click() })
   await act(async () => { await Promise.resolve() })
   assert.deepEqual(prefCalls, [{ settingsExpanded: true }])
-  assert.equal(preview.getAttribute('data-mode'), 'legacy')
+  assert.equal(slides[0].getAttribute('data-value'), 'legacy')
   assert.equal(slides[0].querySelector('.bt-rn-card-status').textContent, 'Classic active')
 
   // Save failure rolls back optimistic state to authoritative prefs (legacy) and shows an inline error alert.
   failSave = true
   await act(async () => { intentBtn.click() })
   await act(async () => { await Promise.resolve() })
-  assert.equal(preview.getAttribute('data-mode'), 'legacy', 'reverts back to authoritative prefs on save error')
+  assert.equal(slides[0].getAttribute('data-value'), 'legacy', 'reverts back to authoritative prefs on save error')
   assert.ok(slides[0].querySelector('.bt-rn-card-error'), 'renders inline save error alert')
 
   // Concurrent external prefs update after a settled write clears optimistic pending instead of sticking.
   failSave = false
   await act(async () => { setExternalPrefs({ settingsExpanded: false }) })
-  assert.equal(preview.getAttribute('data-mode'), 'intent', 'reflects external authoritative prefs change')
+  assert.equal(slides[0].getAttribute('data-value'), 'intent', 'reflects external authoritative prefs change')
 
   // Next arrow switches carousel to slide 2 and navigate CTA closes dialog & opens Plugins.
   const nextBtn = dom.window.document.querySelector('.bt-rn-nav-next')
@@ -1762,7 +1761,7 @@ test('ReleaseNotesDialog renders swipeable feature card carousel, persists setti
     }))
   })
   const roSlides = [...dom.window.document.querySelectorAll('.bt-rn-slide')]
-  assert.equal(roSlides[0].querySelector('.bt-rn-preview-settings').getAttribute('data-mode'), 'legacy')
+  assert.equal(roSlides[0].getAttribute('data-value'), 'legacy')
   for (const btn of roSlides[0].querySelectorAll('.bt-rn-card-seg button')) {
     assert.equal(btn.disabled, true)
   }
@@ -1865,9 +1864,9 @@ test('Overlays passes roster.prefs and plugin platform into ReleaseNotesDialog f
       actions,
     }))
   })
-  const preview = dom.window.document.querySelector('.bt-rn-preview-settings')
-  assert.ok(preview, 'plugin Overlays renders settings-layout card for platform=plugin')
-  assert.equal(preview.getAttribute('data-mode'), 'legacy', 'reads roster.prefs.settingsExpanded === true')
+  const settingsSlide = dom.window.document.querySelector('.bt-rn-slide[data-card-id="settings-layout"]')
+  assert.ok(settingsSlide, 'plugin Overlays renders settings-layout card for platform=plugin')
+  assert.equal(settingsSlide.getAttribute('data-value'), 'legacy', 'reads roster.prefs.settingsExpanded === true')
   const intentBtn = dom.window.document.querySelectorAll('.bt-rn-slide[data-card-id="settings-layout"] .bt-rn-card-seg button')[1]
   await act(async () => { intentBtn.click() })
   await act(async () => { await Promise.resolve() })
@@ -1951,26 +1950,22 @@ test('ReleaseNotesDialog alpha-channel card switches channel on desktop, rolls b
   await act(async () => { nextBtn.click() })
   assert.equal(alphaSlide.getAttribute('data-active'), 'true')
 
-  const preview = alphaSlide.querySelector('.bt-rn-preview-channel')
-  assert.ok(preview, 'AlphaChannelPreview renders')
-  assert.equal(preview.getAttribute('data-mode'), 'stable')
-  assert.equal(alphaSlide.querySelector('.bt-rn-mini-ch-ver').textContent, 'v0.5.0')
+  assert.equal(alphaSlide.getAttribute('data-value'), 'stable')
   assert.equal(alphaSlide.querySelector('.bt-rn-card-status').textContent, 'On Stable')
 
-  // Switch Stable -> Alpha persists via setOwnAppUpdateChannel and morphs preview.
+  // Switch Stable -> Alpha persists via setOwnAppUpdateChannel and updates active state.
   const [stableBtn, alphaBtn] = [...alphaSlide.querySelectorAll('.bt-rn-card-seg button')]
   await act(async () => { alphaBtn.click() })
   await act(async () => { await Promise.resolve() })
   assert.deepEqual(channelCalls, ['alpha'])
-  assert.equal(preview.getAttribute('data-mode'), 'alpha')
-  assert.equal(alphaSlide.querySelector('.bt-rn-mini-ch-ver').textContent, 'v0.5.0-alpha')
+  assert.equal(alphaSlide.getAttribute('data-value'), 'alpha')
   assert.equal(alphaSlide.querySelector('.bt-rn-card-status').textContent, 'On Alpha')
 
   // Failure on switching back rolls back to authoritative 'alpha' and shows inline alert.
   failSwitch = true
   await act(async () => { stableBtn.click() })
   await act(async () => { await Promise.resolve() })
-  assert.equal(preview.getAttribute('data-mode'), 'alpha')
+  assert.equal(alphaSlide.getAttribute('data-value'), 'alpha')
   assert.ok(alphaSlide.querySelector('.bt-rn-card-error'))
 
   // Successful switch back to Stable.
@@ -1978,7 +1973,7 @@ test('ReleaseNotesDialog alpha-channel card switches channel on desktop, rolls b
   await act(async () => { stableBtn.click() })
   await act(async () => { await Promise.resolve() })
   assert.deepEqual(channelCalls, ['alpha', 'stable', 'stable'])
-  assert.equal(preview.getAttribute('data-mode'), 'stable')
+  assert.equal(alphaSlide.getAttribute('data-value'), 'stable')
   assert.equal(alphaSlide.querySelector('.bt-rn-card-status').textContent, 'On Stable')
 
   // Read-only desktop window shows real channel state with disabled controls.
@@ -1995,7 +1990,7 @@ test('ReleaseNotesDialog alpha-channel card switches channel on desktop, rolls b
     }))
   })
   const roAlpha = dom.window.document.querySelector('.bt-rn-slide[data-card-id="alpha-channel"]')
-  assert.equal(roAlpha.querySelector('.bt-rn-preview-channel').getAttribute('data-mode'), 'alpha')
+  assert.equal(roAlpha.getAttribute('data-value'), 'alpha')
   for (const btn of roAlpha.querySelectorAll('.bt-rn-card-seg button')) {
     assert.equal(btn.disabled, true)
   }
@@ -2016,11 +2011,11 @@ test('ReleaseNotesDialog alpha-channel card switches channel on desktop, rolls b
   const silentAlphaBtn = silentAlpha.querySelectorAll('.bt-rn-card-seg button')[1]
   await act(async () => { silentAlphaBtn.click() })
   await act(async () => { await Promise.resolve() })
-  assert.equal(silentAlpha.querySelector('.bt-rn-preview-channel').getAttribute('data-mode'), 'stable')
+  assert.equal(silentAlpha.getAttribute('data-value'), 'stable')
   assert.equal(silentAlpha.querySelector('.bt-rn-card-status').textContent, 'On Stable')
 
   // Outside packaged desktop (plugin / unpackaged, updateChannel === null):
-  // showcases Alpha preview and offers a safe View releases link instead of dead buttons.
+  // offers a safe View releases link instead of dead buttons.
   await act(async () => {
     root.render(React.createElement(ReleaseNotesDialog, {
       current: '0.5.0',
@@ -2034,16 +2029,15 @@ test('ReleaseNotesDialog alpha-channel card switches channel on desktop, rolls b
     }))
   })
   const pluginAlpha = dom.window.document.querySelector('.bt-rn-slide[data-card-id="alpha-channel"]')
-  assert.equal(pluginAlpha.querySelector('.bt-rn-preview-channel').getAttribute('data-mode'), 'alpha')
+  assert.equal(pluginAlpha.getAttribute('data-value'), 'alpha')
   assert.equal(pluginAlpha.querySelector('.bt-rn-card-seg'), null, 'no dead Segmented control outside packaged desktop')
   assert.equal(pluginAlpha.querySelector('.bt-rn-card-status'), null, 'no misleading channel status pill outside packaged desktop')
   const fallbackLink = pluginAlpha.querySelector('a.bt-rn-card-cta-link')
   assert.ok(fallbackLink, 'fallback View releases link renders')
   assert.equal(fallbackLink.getAttribute('href'), 'https://github.com/Fei-Craft/DS-Bot/releases')
 
-  // Injected stylesheet disables animations & transitions when body[data-bt-effects=off].
+  // Injected stylesheet disables transitions when body[data-bt-effects=off].
   const cardStyleText = [...dom.window.document.head.querySelectorAll('style')].map(s => s.textContent).join('\n')
-  assert.match(cardStyleText, /body\[data-bt-effects=off\]\s+\.bt-rn-mini-caret\{animation:none\}/)
   assert.match(cardStyleText, /body\[data-bt-effects=off\]\s+\.bt-rn-track[\s\S]*\{transition:none\}/)
 }))
 

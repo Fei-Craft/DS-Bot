@@ -207,98 +207,49 @@ export function ReleaseNotesModal({
                       const activeCard = cards[Math.min(cardIndex, cards.length - 1)]
                       const channelAction = isUpdateChannelAction(activeCard.action) ? activeCard.action : null
                       const canSwitchChannel = Boolean(channelAction && appUpdate.supported)
-                      const previewMode: 'stable' | 'alpha' = canSwitchChannel ? displayChannel : 'alpha'
                       const channelStatus = canSwitchChannel && channelAction
                         ? (channelAction.options.find(opt => opt.value === displayChannel)?.statusLabel ?? '')
                         : ''
-                      const posterBg = previewMode === 'alpha' ? '#101528' : '#0f1b18'
-                      const posterPrimaryGlow = previewMode === 'alpha' ? p.accent : p.green
-                      const posterSecondaryGlow = previewMode === 'alpha' ? p.green : p.accent
-                      const posterInk = '#ffffff'
-                      const posterSub = 'rgba(255,255,255,0.76)'
-                      const posterRim = 'rgba(255,255,255,0.18)'
-                      const posterGlass = 'rgba(255,255,255,0.09)'
                       return (
-                        <View style={[styles.featureCard, { backgroundColor: posterBg, borderColor: posterRim }]}>
-                          <View pointerEvents="none" style={[styles.posterGlowPrimary, { backgroundColor: posterPrimaryGlow }]} />
-                          <View pointerEvents="none" style={[styles.posterGlowSecondary, { backgroundColor: posterSecondaryGlow }]} />
-                          <View style={[styles.featurePreview, { borderBottomColor: 'rgba(255,255,255,0.09)' }]}>
-                            {activeCard.preview === 'alpha-channel' ? (
-                              <View style={[styles.channelPreviewGrid, { borderColor: posterRim, backgroundColor: posterGlass }]}>
-                                {(['stable', 'alpha'] as const).map(track => {
-                                  const selected = previewMode === track
-                                  const accentColor = track === 'alpha' ? p.accent : p.green
-                                  return (
-                                    <View
-                                      key={track}
-                                      style={[
-                                        styles.channelPreviewTile,
-                                        {
-                                          borderColor: selected ? accentColor : posterRim,
-                                          backgroundColor: selected ? 'rgba(0,0,0,0.42)' : 'rgba(0,0,0,0.24)',
-                                          opacity: selected ? 1 : 0.68,
-                                        },
-                                      ]}
-                                    >
-                                      <View style={styles.channelPreviewHead}>
-                                        <View style={[styles.channelPreviewDot, { backgroundColor: accentColor }]} />
-                                        <Text style={[styles.channelPreviewName, { color: posterInk }]}>
-                                          {track === 'alpha' ? t('Alpha') : t('Stable')}
-                                        </Text>
-                                      </View>
-                                      <Text numberOfLines={1} style={[styles.channelPreviewSub, { color: posterSub }]}>
-                                        {track === 'alpha' ? t('Early features') : t('Tested releases')}
-                                      </Text>
-                                    </View>
-                                  )
-                                })}
-                              </View>
-                            ) : (
-                              <View style={[styles.featurePreviewSurface, { backgroundColor: posterGlass, borderColor: posterRim }]}>
-                                <View style={[styles.featurePreviewDot, { backgroundColor: p.accent }]} />
-                                <View style={styles.featurePreviewLines}>
-                                  <View style={[styles.featurePreviewBar, { backgroundColor: 'rgba(255,255,255,0.34)', width: '68%' }]} />
-                                  <View style={[styles.featurePreviewBar, { backgroundColor: 'rgba(255,255,255,0.18)', width: '44%' }]} />
-                                </View>
-                              </View>
-                            )}
-                          </View>
+                        <View style={[styles.featureCard, { backgroundColor: p.sidebar, borderColor: p.line2 }]}>
                           <View style={styles.featureBody}>
                             <View style={styles.featureTop}>
-                              <Text style={[styles.featureTitle, { color: posterInk }]}>{activeCard.title}</Text>
+                              <Text style={[styles.featureTitle, { color: p.ink }]}>{activeCard.title}</Text>
                               {channelStatus ? (
-                                <View style={[styles.featureStatus, { backgroundColor: 'rgba(255,255,255,0.12)', borderColor: posterRim }]}>
-                                  <Text style={[styles.featureStatusText, { color: previewMode === 'alpha' ? posterInk : p.green }]}>{channelStatus}</Text>
+                                <View style={[styles.featureStatus, { backgroundColor: p.tagBg }]}>
+                                  <Text style={[styles.featureStatusText, { color: p.tagInk }]}>{channelStatus}</Text>
                                 </View>
                               ) : null}
                               {cards.length > 1 ? (
                                 <View style={styles.featureNav}>
                                   <Pressable
                                     accessibilityRole="button"
+                                    accessibilityLabel={t('Previous feature')}
                                     disabled={cardIndex <= 0}
                                     onPress={() => setCardIndex(i => Math.max(0, i - 1))}
-                                    style={[styles.featureNavBtn, { borderColor: posterRim, backgroundColor: posterGlass, opacity: cardIndex <= 0 ? 0.35 : 1 }]}
+                                    style={[styles.featureNavBtn, { borderColor: p.line2, backgroundColor: p.main, opacity: cardIndex <= 0 ? 0.35 : 1 }]}
                                   >
-                                    <Text style={{ color: posterInk, fontSize: 13 }}>‹</Text>
+                                    <Text style={{ color: p.ink2, fontSize: 13 }}>‹</Text>
                                   </Pressable>
                                   <Pressable
                                     accessibilityRole="button"
+                                    accessibilityLabel={t('Next feature')}
                                     disabled={cardIndex >= cards.length - 1}
                                     onPress={() => setCardIndex(i => Math.min(cards.length - 1, i + 1))}
-                                    style={[styles.featureNavBtn, { borderColor: posterRim, backgroundColor: posterGlass, opacity: cardIndex >= cards.length - 1 ? 0.35 : 1 }]}
+                                    style={[styles.featureNavBtn, { borderColor: p.line2, backgroundColor: p.main, opacity: cardIndex >= cards.length - 1 ? 0.35 : 1 }]}
                                   >
-                                    <Text style={{ color: posterInk, fontSize: 13 }}>›</Text>
+                                    <Text style={{ color: p.ink2, fontSize: 13 }}>›</Text>
                                   </Pressable>
                                 </View>
                               ) : null}
                             </View>
                             {activeCard.summary ? (
-                              <Text style={[styles.featureSummary, { color: posterSub }]}>
+                              <Text style={[styles.featureSummary, { color: p.ink2 }]}>
                                 {activeCard.summary}
                               </Text>
                             ) : null}
                             {canSwitchChannel && channelAction ? (
-                              <View style={[styles.featureSeg, { backgroundColor: 'rgba(0,0,0,0.36)', borderColor: posterRim }]}>
+                              <View style={[styles.featureSeg, { backgroundColor: p.main, borderColor: p.line2 }]}>
                                 {channelAction.options.map(option => {
                                   const selected = displayChannel === option.value
                                   return (
@@ -308,9 +259,9 @@ export function ReleaseNotesModal({
                                       accessibilityState={{ selected, disabled: savingChannel }}
                                       disabled={savingChannel}
                                       onPress={() => void switchChannel(option.value)}
-                                      style={[styles.featureSegBtn, selected && { backgroundColor: posterInk }]}
+                                      style={[styles.featureSegBtn, selected && { backgroundColor: p.accent }]}
                                     >
-                                      <Text style={[styles.featureSegText, { color: selected ? '#141414' : posterSub, fontWeight: selected ? '600' : '500' }]}>
+                                      <Text style={[styles.featureSegText, { color: selected ? p.accentInk : p.ink2, fontWeight: selected ? '600' : '500' }]}>
                                         {option.label}
                                       </Text>
                                     </Pressable>
@@ -321,9 +272,9 @@ export function ReleaseNotesModal({
                               <Pressable
                                 accessibilityRole="link"
                                 onPress={() => openExternal(RELEASES_URL)}
-                                style={({ pressed }) => [styles.posterCta, { backgroundColor: posterInk, opacity: pressed ? 0.85 : 1 }]}
+                                style={({ pressed }) => [styles.featureLink, pressed && { opacity: 0.7 }]}
                               >
-                                <Text style={[styles.posterCtaText, { color: '#141414' }]}>{`${t('View releases')} ↗`}</Text>
+                                <Text style={[styles.featureLinkText, { color: p.accent }]}>{`${t('View releases')} ↗`}</Text>
                               </Pressable>
                             ) : null}
                             {channelError ? <Text style={[type.caption, { color: p.danger }]}>{channelError}</Text> : null}
@@ -456,96 +407,9 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   featureCard: {
-    position: 'relative',
-    borderRadius: radius.dialog,
+    borderRadius: radius.card,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
-  },
-  posterGlowPrimary: {
-    position: 'absolute',
-    top: -64,
-    right: -36,
-    width: 196,
-    height: 196,
-    borderRadius: 999,
-    opacity: 0.24,
-  },
-  posterGlowSecondary: {
-    position: 'absolute',
-    top: -48,
-    left: -52,
-    width: 164,
-    height: 164,
-    borderRadius: 999,
-    opacity: 0.14,
-  },
-  featurePreview: {
-    minHeight: 88,
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  featurePreviewSurface: {
-    width: '100%',
-    maxWidth: 240,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  featurePreviewDot: {
-    width: 14,
-    height: 14,
-    borderRadius: 7,
-  },
-  featurePreviewLines: {
-    flex: 1,
-    gap: 6,
-  },
-  featurePreviewBar: {
-    height: 5,
-    borderRadius: 999,
-  },
-  channelPreviewGrid: {
-    width: '100%',
-    maxWidth: 280,
-    flexDirection: 'row',
-    gap: 8,
-    padding: 8,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  channelPreviewTile: {
-    flex: 1,
-    borderRadius: 8,
-    borderWidth: 1,
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-    gap: 3,
-  },
-  channelPreviewHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
-  channelPreviewDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  channelPreviewName: {
-    fontSize: 11,
-    lineHeight: 14,
-    fontWeight: '600',
-  },
-  channelPreviewSub: {
-    fontSize: 10,
-    lineHeight: 13,
   },
   featureBody: {
     paddingHorizontal: 14,
@@ -560,20 +424,19 @@ const styles = StyleSheet.create({
   },
   featureTitle: {
     flex: 1,
-    fontSize: 17,
-    lineHeight: 22,
-    fontWeight: '700',
+    fontSize: 15,
+    lineHeight: 20,
+    fontWeight: '600',
   },
   featureStatus: {
     paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: radius.pill,
-    borderWidth: StyleSheet.hairlineWidth,
   },
   featureStatusText: {
     fontSize: 11,
     lineHeight: 15,
-    fontWeight: '600',
+    fontWeight: '500',
   },
   featureSummary: {
     fontSize: 12.5,
@@ -590,7 +453,7 @@ const styles = StyleSheet.create({
   featureSegBtn: {
     flex: 1,
     borderRadius: radius.pill,
-    minHeight: 32,
+    minHeight: 30,
     paddingHorizontal: 10,
     alignItems: 'center',
     justifyContent: 'center',
@@ -599,17 +462,15 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 16,
   },
-  posterCta: {
+  featureLink: {
     alignSelf: 'flex-start',
-    borderRadius: radius.pill,
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    marginTop: 6,
+    paddingVertical: 4,
+    marginTop: 2,
   },
-  posterCtaText: {
+  featureLinkText: {
     fontSize: 12.5,
     lineHeight: 16,
-    fontWeight: '600',
+    fontWeight: '500',
   },
   featureNav: {
     flexDirection: 'row',
