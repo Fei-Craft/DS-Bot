@@ -3269,6 +3269,45 @@ test('issue #3496 R2 a failed save restores a workspace model and its folder tog
   assert.equal(modes.get('b'), 'workspace-write')
 })
 
+test('issue #3496 R2b a save wrapper without callbacks still applies folder and profile edits', async t => {
+  const { rt, ctx } = await permissionEditHost(t)
+  const folder = mkdtempSync(join(tmpdir(), 'ds-bot-edit-project-'))
+  t.after(() => rmSync(folder, { recursive: true, force: true }))
+  const save = rt.save
+  const titles = []
+  ctx.sessionTitle.rename = async (session, name) => { if (session.id === 'b') titles.push(name) }
+  rt.save = () => save()
+  try {
+    await rt.updateBot('b', { workDir: folder })
+    assert.equal(rt.botOf('b').workDir, await rt.cleanWorkDir(folder))
+    await rt.updateBot('b', { name: 'Editor', role: 'Review' })
+    assert.equal(rt.botOf('b').name, 'Editor')
+    assert.equal(rt.botOf('b').role, 'Review')
+    assert.deepEqual(titles, ['Editor'])
+  } finally {
+    rt.save = save
+  }
+})
+
+test('issue #3496 R2b a permission edit without a transaction commit fails and restores the title', async t => {
+  const { rt, ctx, modes, savedBot } = await permissionEditHost(t)
+  const save = rt.save
+  const titles = []
+  ctx.sessionTitle.rename = async (session, name) => { if (session.id === 'b') titles.push(name) }
+  rt.save = () => save()
+  try {
+    await assert.rejects(rt.updateBot('b', { name: 'Editor', permission: 'danger-full-access' }),
+      { code: 'roster/no-transaction-commit' })
+  } finally {
+    rt.save = save
+  }
+  assert.deepEqual(titles, ['Editor', 'Writer'])
+  assert.equal(rt.botOf('b').name, 'Writer')
+  assert.equal(rt.botOf('b').permission, 'workspace-write')
+  assert.equal(savedBot().permission, 'workspace-write')
+  assert.equal(modes.get('b'), 'workspace-write')
+})
+
 test('issue #3496 an ordinary permission edit does not reload the Bot', async t => {
   const { rt: host, call, modes, savedBot } = await permissionEditHost(t)
   const before = host.botOf('b')

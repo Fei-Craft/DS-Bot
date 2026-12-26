@@ -1258,6 +1258,16 @@ export function install(rt) {
             publish()
           },
         })
+        if (!committed) {
+          // A save wrapper may drop the callbacks. Ordinary edits can still
+          // publish after it resolves, but permissions require an atomic commit.
+          if (plan) {
+            throw Object.assign(new Error('The Bot permission save did not run its transaction commit'), { code: 'roster/no-transaction-commit' })
+          }
+          const revert = stage()
+          revert()
+          publish()
+        }
       } catch (error) {
         // Undo only the route this edit exposed to retryModel.
         if (!committed && modelChanged && rt.botOf(id) === bot) {
