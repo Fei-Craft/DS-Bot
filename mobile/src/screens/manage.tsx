@@ -2,7 +2,6 @@
 // settings forms: Bot details, Edit Bot, Create Bot, group settings, and the
 // "new" sheet. Every write goes through the same endpoints the desktop calls.
 import { Children, Fragment, useCallback, useContext, useEffect, useRef, useState } from 'react'
-import { useIsFocused } from '@react-navigation/native'
 import { Image, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { confirmDanger, Sheet, SheetHeader, useInSheet } from '../nav/sheet.tsx'
@@ -27,6 +26,8 @@ import type { Bot, Room, TeamState } from '../connection.ts'
 import { capabilityStatusText } from '../team/capabilities.ts'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { ModelMenu, ModelPicker } from './model-menu.tsx'
+import { startChainedPoll, type ChainedPoller } from './chat/polling.ts'
+import { useForegroundActive } from './use-foreground-active.ts'
 import { isLocalRoute } from '../team/model-picker.ts'
 
 export const SHAPES = PICKER_SHAPES
@@ -1350,21 +1351,51 @@ interface BrowserFrame { mime: string; data: string; url?: string; title?: strin
 export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack: () => void } }) {
   const { p } = useTheme()
   const { team, call } = useTeam()
-  const focused = useIsFocused()
+  const active = useForegroundActive()
   const [frame, setFrame] = useState<BrowserFrame | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const pollerRef = useRef<ChainedPoller | null>(null)
+  const mountedRef = useRef(true)
+  const fetchSeqRef = useRef(0)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const hold = (team as { browserHolds?: Record<string, { by?: string; reason?: string; note?: string; callId?: string }> } | null)?.browserHolds?.[bot.id]
-  const refresh = useCallback(() => {
-    void call('browser-frame', { botId: bot.id }).then(v => { setFrame(v as BrowserFrame); setError(null) },
-      (f: { code?: string; message?: string }) => setError(f?.code === 'bot/not-found' ? t('This Bot has no open browser') : f?.message ?? String(f)))
+  useEffect(() => {
+    let cancelled = false
+    const poller = startChainedPoll({
+      task: async () => {
+        const seq = ++fetchSeqRef.current
+        try {
+          const v = await call('browser-frame', { botId: bot.id })
+          if (cancelled || !mountedRef.current || fetchSeqRef.current !== seq) return
+          setFrame(v as BrowserFrame)
+          setError(null)
+        } catch (f) {
+          if (cancelled || !mountedRef.current || fetchSeqRef.current !== seq) return
+          const failure = f as { code?: string; message?: string }
+          setError(failure?.code === 'bot/not-found' ? t('This Bot has no open browser') : failure?.message ?? String(f))
+        }
+      },
+      intervalMs: 2000,
+      active: false,
+    })
+    pollerRef.current = poller
+    return () => {
+      cancelled = true
+      fetchSeqRef.current += 1
+      poller.stop()
+      if (pollerRef.current === poller) pollerRef.current = null
+    }
   }, [call, bot.id])
   useEffect(() => {
-    if (!focused) return
-    refresh()
-    const timer = setInterval(refresh, 2000)
-    return () => clearInterval(timer)
-  }, [focused, refresh])
-  const act = (endpoint: string, payload: Record<string, unknown>) => void call(endpoint, payload).catch(() => {}).then(refresh)
+    pollerRef.current?.setActive(active, { immediate: true })
+  }, [active, call, bot.id])
+  const act = (endpoint: string, payload: Record<string, unknown>) =>
+    void call(endpoint, payload).catch(() => {}).then(() => {
+      pollerRef.current?.trigger()
+    })
   return (
     <Screen title={t('Browser')}>
       <BackRow title={t('Browser')} onBack={() => navigation.goBack()} />
