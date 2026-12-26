@@ -37588,7 +37588,7 @@ function onInput() {
   if (!restTimer) scheduleRest();
 }
 function checkRest() {
-  restTimer = 0;
+  clearRestTimer();
   const idle = now() - lastInput;
   if (!resting && idle >= REST_MS) {
     resting = true;
@@ -48727,8 +48727,8 @@ function activeModalsIn(doc) {
   return [...doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')].filter((modal) => !(typeof modal.closest === "function" && modal.closest("[data-leaving]")));
 }
 var STREAM_MUTATION_CONTAINERS = "[data-bt-flow], [data-bt-scroll], [data-bt-composer]";
-var MODAL_OR_POPUP_SELECTOR = '[aria-modal], [role="alertdialog"], [role="dialog"], [data-bt-popup-owner]';
-function nodeTouchesModalOrPopup(node) {
+var MODAL_OR_POPUP_SELECTOR = '[aria-modal], [role="alertdialog"], [role="dialog"]';
+function nodeTouchesModal(node) {
   if (!node || node.nodeType !== 1) return false;
   if (typeof node.matches === "function" && node.matches(MODAL_OR_POPUP_SELECTOR)) return true;
   return node.firstElementChild !== null && typeof node.querySelector === "function" && node.querySelector(MODAL_OR_POPUP_SELECTOR) !== null;
@@ -48743,10 +48743,10 @@ function hasRelevantModalMutation(records, doc) {
     const insideStream = target?.nodeType === 1 && typeof target.closest === "function" && target.closest(STREAM_MUTATION_CONTAINERS) !== null;
     if (!insideStream) return true;
     for (const node of record.addedNodes ?? []) {
-      if (nodeTouchesModalOrPopup(node)) return true;
+      if (nodeTouchesModal(node)) return true;
     }
     for (const node of record.removedNodes ?? []) {
-      if (nodeTouchesModalOrPopup(node)) return true;
+      if (nodeTouchesModal(node)) return true;
     }
   }
   return false;

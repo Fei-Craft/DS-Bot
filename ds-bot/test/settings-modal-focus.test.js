@@ -18,6 +18,7 @@ const { outputFiles } = await build({
       export { SettingsDialog } from './src/client/settings-home.js'
       export { settingsOwnsKeyboard } from './src/client/overlay-hooks.js'
       export { acquireInert, ESCAPE_PRIORITY, hasRelevantModalMutation, releaseInert, useEscape, useInert, useModalFocusTrap } from './src/client/overlay-hooks.js'
+      export { registerPopupOwner } from './src/client/popup-ownership.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
       export { ShortcutsDialog } from '../app/ui/src/shortcuts-dialog.js'
     `,
@@ -642,7 +643,7 @@ test('hasRelevantModalMutation filters streaming chat/composer mutations and use
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
   const { createRoot } = await import('react-dom/client')
-  const { hasRelevantModalMutation, useModalFocusTrap } = loadSettingsModule()
+  const { hasRelevantModalMutation, registerPopupOwner, useModalFocusTrap } = loadSettingsModule()
   const root = createRoot(doc.getElementById('root'))
 
   try {
@@ -658,7 +659,7 @@ test('hasRelevantModalMutation filters streaming chat/composer mutations and use
       )
     }
 
-    // Adding or removing a modal/alertdialog/dialog/popup inside a stream container IS relevant.
+    // Adding or removing a real modal/alertdialog/dialog inside a stream container IS relevant.
     const modalWrap = doc.createElement('div')
     const nestedAlert = doc.createElement('div')
     nestedAlert.setAttribute('role', 'alertdialog')
@@ -668,18 +669,34 @@ test('hasRelevantModalMutation filters streaming chat/composer mutations and use
       true,
       'nested alertdialog added inside stream container must trigger sync',
     )
-    const popupEl = doc.createElement('div')
-    popupEl.setAttribute('data-bt-popup-owner', 'x')
+    const dialogEl = doc.createElement('div')
+    dialogEl.setAttribute('role', 'dialog')
     assert.equal(
-      hasRelevantModalMutation([{ type: 'childList', target: doc.getElementById('ed'), addedNodes: [], removedNodes: [popupEl] }], doc),
+      hasRelevantModalMutation([{ type: 'childList', target: doc.getElementById('ed'), addedNodes: [], removedNodes: [dialogEl] }], doc),
       true,
-      'removed popup owner inside composer must trigger sync',
+      'removed [role="dialog"] inside composer must trigger sync',
     )
-    // Mutations on document.body, non-stream nodes, and attributes remain relevant.
+    const ariaModalEl = doc.createElement('div')
+    ariaModalEl.setAttribute('aria-modal', 'true')
     assert.equal(
-      hasRelevantModalMutation([{ type: 'childList', target: doc.body, addedNodes: [plainSpan], removedNodes: [] }], doc),
+      hasRelevantModalMutation([{ type: 'childList', target: doc.getElementById('msg'), addedNodes: [], removedNodes: [ariaModalEl] }], doc),
       true,
+      'removed [aria-modal="true"] inside stream container must trigger sync',
     )
+    // A real popup portal mounted/removed on document.body (the real registerPopupOwner() path)
+    // triggers sync via target === doc.body without requiring any synthetic DOM attribute.
+    const portalPopup = doc.createElement('div')
+    assert.equal(
+      hasRelevantModalMutation([{ type: 'childList', target: doc.body, addedNodes: [portalPopup], removedNodes: [] }], doc),
+      true,
+      'popup portal mounted on document.body must trigger sync',
+    )
+    assert.equal(
+      hasRelevantModalMutation([{ type: 'childList', target: doc.body, addedNodes: [], removedNodes: [portalPopup] }], doc),
+      true,
+      'popup portal removed from document.body must trigger sync',
+    )
+    // Mutations on non-stream nodes and attributes remain relevant.
     assert.equal(
       hasRelevantModalMutation([{ type: 'childList', target: doc.getElementById('other'), addedNodes: [plainSpan], removedNodes: [] }], doc),
       true,
@@ -690,6 +707,7 @@ test('hasRelevantModalMutation filters streaming chat/composer mutations and use
     )
 
     // 2. End-to-end useModalFocusTrap: streaming tokens cause ZERO document.querySelectorAll scans;
+    //    real registerPopupOwner() document.body portals trigger sync and stay interactive (non-inert);
     //    bursts of relevant mutations coalesce via queueMicrotask; unmount disposed guard suppresses late sync.
     function Modal({ open }) {
       const ref = React.useRef(null)
@@ -718,7 +736,22 @@ test('hasRelevantModalMutation filters streaming chat/composer mutations and use
     await new Promise(resolve => setTimeout(resolve, 10))
     assert.equal(modalQueries, 0, 'streaming mutations inside chat/composer must trigger zero modal DOM scans')
 
+    // Real registerPopupOwner() portal mounted onto document.body triggers sync and stays non-inert.
+    const triggerBtn = doc.getElementById('modal-btn')
+    const livePortal = doc.createElement('div')
+    livePortal.id = 'owned-portal-popup'
+    const unregisterPopup = registerPopupOwner({ current: triggerBtn }, { current: livePortal })
+    doc.body.appendChild(livePortal)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(modalQueries, 1, 'mounting a registerPopupOwner() document.body portal must trigger sync')
+    assert.equal(Boolean(livePortal.inert), false, 'owned popup portaled to document.body must not be marked inert')
+    doc.body.removeChild(livePortal)
+    unregisterPopup()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(modalQueries, 2, 'removing a document.body portal must trigger sync')
+
     // Multiple non-stream mutations in the same tick coalesce into one sync.
+    modalQueries = 0
     const other = doc.getElementById('other')
     other.appendChild(doc.createElement('div'))
     other.appendChild(doc.createElement('div'))

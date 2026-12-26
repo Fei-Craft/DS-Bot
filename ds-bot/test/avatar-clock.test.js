@@ -647,3 +647,30 @@ test('rest and doze use exact one-shot deadline timers without 5s polling and pa
   mark.destroy()
   assert.equal(p.timers, 0)
 })
+
+test('duplicate visible visibilitychange events clear the existing rest timer without leaking', () => {
+  const p = page({ motion: 'lively', effects: 'off' })
+  const mark = p.mount('gumdrop', { live: true, state: 'idle' })
+  settle(p)
+  assert.equal(p.timers, 1, 'single rest deadline timer armed on mount')
+
+  // Firing visibilitychange (visible) twice without an intervening hidden=true transition
+  // must clear the prior restTimer handle instead of orphaning it.
+  p.hide(false)
+  p.hide(false)
+  assert.equal(p.timers, 1, 'duplicate visible events keep exactly one active rest timer')
+
+  // Hiding clears the single active timer cleanly; advancing past REST_MS fires zero leaked callbacks.
+  p.hide(true)
+  assert.equal(p.timers, 0, 'no orphaned rest timer survives hide(true)')
+  p.skip(35_000)
+  assert.equal(p.timerRuns, 0, 'zero leaked rest callbacks fire while hidden')
+  assert.equal(mark.engine.resting, false)
+
+  // Unhiding reconciles rest state and unmounting leaves zero timers.
+  p.hide(false)
+  assert.equal(mark.engine.resting, true)
+  assert.equal(p.timers, 1)
+  mark.destroy()
+  assert.equal(p.timers, 0, 'no leaked rest timer survives destroy()')
+})

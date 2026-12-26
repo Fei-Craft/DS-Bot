@@ -81,10 +81,13 @@ function activeModalsIn(doc) {
 
 // Desktop-loaded shared modules use DS Bot's explicit `data-bt-*` contract; in DSH plugin
 // mode `adapter-dsh.js` mirrors DSH's chat flow, scroll, and composer containers onto them.
+// Popups registered via `registerPopupOwner()` portal onto `document.body` (or outside
+// stream containers), so their mount/unmount already triggers sync via `target === doc?.body`
+// or `!insideStream`.
 const STREAM_MUTATION_CONTAINERS = '[data-bt-flow], [data-bt-scroll], [data-bt-composer]'
-const MODAL_OR_POPUP_SELECTOR = '[aria-modal], [role="alertdialog"], [role="dialog"], [data-bt-popup-owner]'
+const MODAL_OR_POPUP_SELECTOR = '[aria-modal], [role="alertdialog"], [role="dialog"]'
 
-function nodeTouchesModalOrPopup(node) {
+function nodeTouchesModal(node) {
   if (!node || node.nodeType !== 1) return false
   if (typeof node.matches === 'function' && node.matches(MODAL_OR_POPUP_SELECTOR)) return true
   return node.firstElementChild !== null
@@ -93,7 +96,8 @@ function nodeTouchesModalOrPopup(node) {
 }
 
 // Skip high-frequency chat transcript / composer childList mutations unless an added or
-// removed element carries a modal, alertdialog, or popup owner, preventing full-document
+// removed element carries a modal or dialog (`[aria-modal]`, `[role="alertdialog"]`,
+// `[role="dialog"]`), preventing full-document
 // querySelectorAll('[aria-modal="true"], [role="alertdialog"]') scans on every streamed token.
 export function hasRelevantModalMutation(records, doc) {
   if (!Array.isArray(records) || records.length === 0) return true
@@ -107,10 +111,10 @@ export function hasRelevantModalMutation(records, doc) {
       && target.closest(STREAM_MUTATION_CONTAINERS) !== null
     if (!insideStream) return true
     for (const node of record.addedNodes ?? []) {
-      if (nodeTouchesModalOrPopup(node)) return true
+      if (nodeTouchesModal(node)) return true
     }
     for (const node of record.removedNodes ?? []) {
-      if (nodeTouchesModalOrPopup(node)) return true
+      if (nodeTouchesModal(node)) return true
     }
   }
   return false

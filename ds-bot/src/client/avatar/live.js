@@ -171,7 +171,7 @@ function onInput() {
 }
 
 function checkRest() {
-  restTimer = 0
+  clearRestTimer()
   const idle = now() - lastInput
   if (!resting && idle >= REST_MS) {
     resting = true
