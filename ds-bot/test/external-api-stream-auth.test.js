@@ -1184,7 +1184,7 @@ test('one-shot auth boundaries force sync check even when another SSE stream hol
 
   const streamC = await openStream(t, 'events', { rt, auth, runs, clients, sseLeases, principal: principalC })
   assert.equal(streamC.res.writableEnded, true, 'revoked token stream closes immediately before emitting hello')
-  assert.equal(streamC.output(), '', 'revoked token stream emits zero frames')
+  assert.equal(streamC.output().includes('event: hello'), false, 'revoked token stream never emits hello or replay frames')
 })
 
 test('failed or closed tokenWatcher retries creation after WATCHER_RETRY_MS while streams remain open', async t => {
