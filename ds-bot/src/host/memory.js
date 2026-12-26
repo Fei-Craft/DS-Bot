@@ -3262,9 +3262,11 @@ export function install(rt) {
   const modelFor = async (bot, reviewRoute) => (await resolveShotRoute(bot, reviewRoute)).route
   const modelTimeoutMs = config.memoryModelTimeoutMs ?? MODEL_TIMEOUT_MS
   // The panel's model calls belong to the Bot or group whose memory they serve;
-  // without the tag the meter would file them under "other". Auxiliary memory calls
-  // can pass a dedicated `cacheKey` so their prompt_cache_key / session-id does not
-  // collide with the Bot's main chat session while usage still bills under `tag.sessionId`.
+  // without the tag the meter would file them under "other". On active `llm-pi-ai`
+  // routes, auxiliary memory calls use their dedicated `cacheKey` (or hashed
+  // session key) so prompt_cache_key does not collide with the Bot's main chat
+  // session; non-`llm-pi-ai` adapters receive the genuine Bot / active group part
+  // `sessionId` (or omit it when none exists) while usage still bills under `tag.sessionId`.
   const shotSignal = (signal) => {
     const timeout = AbortSignal.timeout(modelTimeoutMs)
     return signal === undefined ? timeout : AbortSignal.any([signal, timeout])
@@ -3283,7 +3285,12 @@ export function install(rt) {
     const budgets = [first, retry]
     const messages = [{ role: 'user', content: [{ type: 'text', text }] }]
     if (tag !== undefined) rt.tagUsage?.(messages, tag)
-    const cacheSessionId = stableCacheKey(tag?.cacheKey) ?? tag?.sessionId
+    const rawSessionId = typeof tag?.sessionId === 'string' && tag.sessionId !== '' ? tag.sessionId : undefined
+    const room = rawSessionId === undefined ? undefined : rt.roomOf?.(rawSessionId)
+    const realSessionId = room === undefined ? rawSessionId : (rt.sessionOfRoom?.(room) ?? rawSessionId)
+    const cacheSessionId = rt.isPiAiProvider?.(route.provider) === true
+      ? (stableCacheKey(tag?.cacheKey) ?? (realSessionId !== undefined ? stableCacheKey('session', realSessionId) : undefined))
+      : realSessionId
     let lastKind = 'stop'
     for (let attempt = 0; attempt < budgets.length; attempt += 1) {
       signal?.throwIfAborted()
