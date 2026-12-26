@@ -462,6 +462,402 @@ test('gateway retries once on a 401 after the credential hook refreshes', async 
 
 // --- engine -----------------------------------------------------------------
 
+test('#3819: a second OAuth probe gets sign-in guidance without another upstream 401', async (t) => {
+  let hits = 0
+  const upstream = createServer((req, res) => {
+    hits++
+    req.resume()
+    if (req.headers.authorization === 'Bearer renewed') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: 4, result: {} }))
+    } else {
+      res.writeHead(401)
+      res.end()
+    }
+  })
+  const url = `http://127.0.0.1:${await listen(upstream)}/mcp`
+  t.after(() => upstream.close())
+  const home = teamHome({ connectors: { srv: {
+    custom: { name: 'Srv', url, oauth: true },
+    oauth: { authorizationServerUrl: 'https://as.test', resource: url },
+    client: { via: 'cimd' }, tokenExpiresAt: Date.now() - 1000,
+  } } })
+  const ctx = fakeContext()
+  ctx.get = name => name === 'loader' ? { import: async () => ({ default: {} }) } : undefined
+  mounts(ctx)
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await rt.load(); await rt.loadSecrets()
+  const setToken = value => rt.secretEndpoint('secret-set', { name: 'CONNECTOR_SRV_TOKEN', value, scope: [] })
+  await setToken('expired')
+  await rt.connectorEndpoint('connector-retry', { id: 'srv' })
+  const { gateways, statuses, refreshConnector } = rt.connectorsInternals
+  let warnings = 0
+  rt.warn = message => { if (message.includes('missing refresh token')) warnings++ }
+  const probe = async id => {
+    const response = await fetch(gateways.gw.urlFor('srv'), {
+      method: 'POST', headers: { ...gateways.gw.headers(), 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method: id === 1 ? 'server/discover' : 'initialize', params: {} }),
+    })
+    assert.equal(response.status, 200)
+    return response.json()
+  }
+  for (const id of [1, 2]) {
+    const reply = await probe(id)
+    assert.equal(reply.id, id)
+    assert.equal(reply.error.code, -32001)
+    assert.match(reply.error.message, /needs sign-in again/)
+  }
+  assert.equal(statuses.get('srv')?.state, 'needs-sign-in')
+  assert.equal(hits, 1)
+  assert.equal(await refreshConnector('srv'), false)
+  assert.equal(warnings, 1)
+
+  await rt.connectorEndpoint('connector-retry', { id: 'srv' })
+  assert.equal((await probe(3)).error.code, -32001)
+  assert.equal(hits, 2, 'explicit retry probes again')
+  assert.equal(warnings, 2)
+
+  // A late 401 from a request sent before an explicit retry must not re-arm
+  // needs-sign-in and suppress the retry mount's fresh upstream probe.
+  const sentBeforeRetry = rt.connectorsInternals.upstreamOf('srv')
+  await rt.connectorEndpoint('connector-retry', { id: 'srv' })
+  assert.equal(await refreshConnector('srv', sentBeforeRetry), false)
+  assert.equal(statuses.has('srv'), false, 'stale pre-retry 401 must not re-arm needs-sign-in')
+  assert.equal(warnings, 2)
+  assert.equal((await probe(30)).error.code, -32001)
+  assert.equal(hits, 3, 'retry mount still probes upstream after a late pre-retry 401')
+  assert.equal(warnings, 3)
+
+  await setToken('renewed')
+  assert.deepEqual((await probe(4)).result, {}, 'replacing the access credential unblocks requests')
+  assert.equal(hits, 4)
+
+  // A legacy server may reject just server/discover. Without evidence of
+  // expiry the client must still get to try initialize with the same token.
+  delete rt.state.connectors.srv.tokenExpiresAt
+  await setToken('unknown-expiry')
+  await rt.connectorEndpoint('connector-retry', { id: 'srv' })
+  assert.equal((await probe(1)).error.code, -32001)
+  assert.equal((await probe(2)).error.code, -32001)
+  assert.equal(hits, 6)
+  assert.equal(warnings, 4)
+})
+
+test('#3819: invalid_grant and missing OAuth metadata arm credential-scoped 401 suppression', async (t) => {
+  let hits = 0
+  let tokenGrants = 0
+  const upstream = createServer((req, res) => {
+    hits++
+    req.resume()
+    if (req.headers.authorization === 'Bearer fresh-at') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: 9, result: { ok: true } }))
+    } else {
+      res.writeHead(401)
+      res.end()
+    }
+  })
+  const url = `http://127.0.0.1:${await listen(upstream)}/mcp`
+  t.after(() => upstream.close())
+  const home = teamHome({ connectors: {
+    revoked: {
+      custom: { name: 'Revoked', url, oauth: true },
+      oauth: { authorizationServerUrl: 'https://as.test', resource: url },
+      client: { via: 'dcr', clientId: 'dcr-1' },
+      tokenExpiresAt: Date.now() - 1000,
+    },
+    nometa: {
+      custom: { name: 'NoMeta', url, oauth: true },
+      client: { via: 'cimd' },
+      tokenExpiresAt: Date.now() - 1000,
+    },
+  } })
+  const ctx = fakeContext()
+  ctx.get = name => name === 'loader' ? { import: async () => ({ default: {} }) } : undefined
+  mounts(ctx)
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await rt.load(); await rt.loadSecrets()
+  await rt.secretEndpoint('secret-set', { name: 'CONNECTOR_REVOKED_TOKEN', value: 'expired-at', scope: [] })
+  await rt.secretEndpoint('secret-set', { name: 'CONNECTOR_REVOKED_REFRESH', value: 'revoked-rt', scope: [] })
+  await rt.secretEndpoint('secret-set', { name: 'CONNECTOR_NOMETA_TOKEN', value: 'expired-at', scope: [] })
+  await rt.secretEndpoint('secret-set', { name: 'CONNECTOR_NOMETA_REFRESH', value: 'unused-rt', scope: [] })
+  await rt.connectorEndpoint('connector-retry', { id: 'revoked' })
+  await rt.connectorEndpoint('connector-retry', { id: 'nometa' })
+
+  const realFetch = globalThis.fetch
+  let refreshResult = 'invalid_grant'
+  globalThis.fetch = async (target, init) => {
+    const href = String(target?.url ?? target)
+    if (href.includes('oauth-authorization-server')) return json(AS)
+    if (href === 'https://as.test/token') {
+      tokenGrants++
+      if (refreshResult === 'invalid_grant') return json({ error: 'invalid_grant' }, 400)
+      return json({ access_token: 'fresh-at', refresh_token: 'new-rt', token_type: 'Bearer', expires_in: 3600 })
+    }
+    return realFetch(target, init)
+  }
+  t.after(() => { globalThis.fetch = realFetch })
+
+  const { gateways, statuses, refreshConnector } = rt.connectorsInternals
+  const probe = async (connectorId, rpcId) => {
+    const response = await fetch(gateways.gw.urlFor(connectorId), {
+      method: 'POST', headers: { ...gateways.gw.headers(), 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: rpcId, method: rpcId === 1 ? 'server/discover' : 'initialize', params: {} }),
+    })
+    assert.equal(response.status, 200)
+    return response.json()
+  }
+
+  // 1. invalid_grant arms 401 suppression: second probe gets -32001 without hitting upstream or AS.
+  assert.equal((await probe('revoked', 1)).error.code, -32001)
+  assert.equal(statuses.get('revoked')?.state, 'needs-sign-in')
+  assert.equal(hits, 1)
+  assert.equal(tokenGrants, 1)
+  assert.equal((await probe('revoked', 2)).error.code, -32001)
+  assert.equal(hits, 1, 'second probe after invalid_grant must not hit upstream')
+  assert.equal(tokenGrants, 1, 'second probe after invalid_grant must not retry AS refresh')
+  assert.equal(await refreshConnector('revoked'), false)
+  assert.equal(tokenGrants, 1, 'direct refreshConnector stays suppressed for the same revoked grant')
+
+  // Explicit retry unblocks and a stale pre-retry snapshot cannot re-arm.
+  const sentBeforeRetry = rt.connectorsInternals.upstreamOf('revoked')
+  await rt.connectorEndpoint('connector-retry', { id: 'revoked' })
+  assert.equal(await refreshConnector('revoked', sentBeforeRetry), false)
+  assert.equal(statuses.has('revoked'), false)
+  assert.equal((await probe('revoked', 3)).error.code, -32001)
+  assert.equal(hits, 2)
+  assert.equal(tokenGrants, 2)
+
+  // Replacing the refresh token secret invalidates the invalid_grant suppression and lets refresh succeed.
+  refreshResult = 'ok'
+  await rt.secretEndpoint('secret-set', { name: 'CONNECTOR_REVOKED_REFRESH', value: 'valid-rt', scope: [] })
+  assert.deepEqual((await probe('revoked', 9)).result, { ok: true })
+  assert.equal(tokenGrants, 3)
+  assert.equal(hits, 4)
+
+  // 2. Missing saved.oauth metadata (even when a refresh secret exists) also suppresses repeated 401s.
+  const hitsBeforeNoMeta = hits
+  assert.equal((await probe('nometa', 1)).error.code, -32001)
+  assert.equal(statuses.get('nometa')?.state, 'needs-sign-in')
+  assert.equal(hits, hitsBeforeNoMeta + 1)
+  assert.equal((await probe('nometa', 2)).error.code, -32001)
+  assert.equal(hits, hitsBeforeNoMeta + 1, 'second probe with missing OAuth metadata must not hit upstream')
+
+  // Replacing the access token secret unblocks the missing-metadata connector.
+  await rt.secretEndpoint('secret-set', { name: 'CONNECTOR_NOMETA_TOKEN', value: 'fresh-at', scope: [] })
+  assert.deepEqual((await probe('nometa', 9)).result, { ok: true })
+  assert.equal(hits, hitsBeforeNoMeta + 2)
+})
+
+test('#3819: legacy no-client, oauth-lock, and tainted terminal failures suppress 401 loops, and staggered concurrent 401s retry with refreshed token', async (t) => {
+  let hits = 0
+  let rediscovers = 0
+  let tokenGrants = 0
+  let releaseSecond401
+  const second401Held = new Promise(resolve => { releaseSecond401 = resolve })
+  let notifySecond401Arrived
+  const second401Arrived = new Promise(resolve => { notifySecond401Arrived = resolve })
+  let holdSecond401 = false
+  let heldSecond401 = false
+  const upstream = createServer((req, res) => {
+    hits++
+    const chunks = []
+    req.on('data', chunk => chunks.push(chunk))
+    req.on('end', () => {
+      let rpcId = 9
+      try { rpcId = JSON.parse(Buffer.concat(chunks).toString('utf8')).id ?? 9 } catch {}
+      const auth = req.headers.authorization
+      if (auth === 'Bearer fresh-at') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: rpcId, result: { ok: true } }))
+        return
+      }
+      if (holdSecond401 && rpcId === 2 && !heldSecond401) {
+        heldSecond401 = true
+        notifySecond401Arrived()
+        second401Held.then(() => { res.writeHead(401); res.end() })
+        return
+      }
+      res.writeHead(401)
+      res.end()
+    })
+  })
+  const url = `http://127.0.0.1:${await listen(upstream)}/mcp`
+  t.after(() => upstream.close())
+  const home = teamHome({ connectors: {
+    noclient: {
+      custom: { name: 'NoClient', url, oauth: true },
+      oauth: { authorizationServerUrl: 'https://as-noclient.test', resource: url },
+      tokenExpiresAt: Date.now() - 1000,
+    },
+    locked: {
+      custom: { name: 'Locked', url, oauth: true },
+      oauth: { authorizationServerUrl: 'https://as-lock.test', issuer: 'https://as-lock.test', resource: url },
+      client: { via: 'dcr', clientId: 'dcr-1' },
+      tokenExpiresAt: Date.now() - 1000,
+    },
+    tainted: {
+      custom: { name: 'Tainted', url, oauth: true },
+      oauth: { authorizationServerUrl: 'https://as-tainted.test', resource: url },
+      client: { via: 'dcr', clientId: 'dcr-1' },
+      tokenExpiresAt: Date.now() - 1000,
+      credentialsTainted: true,
+    },
+    concurrent: {
+      custom: { name: 'Concurrent', url, oauth: true },
+      oauth: { authorizationServerUrl: 'https://as-ok.test', resource: url },
+      client: { via: 'dcr', clientId: 'dcr-1' },
+      tokenExpiresAt: Date.now() - 1000,
+    },
+  } })
+  const ctx = fakeContext()
+  ctx.get = name => name === 'loader' ? { import: async () => ({ default: {} }) } : undefined
+  mounts(ctx)
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await rt.load(); await rt.loadSecrets()
+  for (const [id, name] of [
+    ['noclient', 'NOCLIENT'],
+    ['locked', 'LOCKED'],
+    ['tainted', 'TAINTED'],
+    ['concurrent', 'CONCURRENT'],
+  ]) {
+    await rt.secretEndpoint('secret-set', { name: `CONNECTOR_${name}_TOKEN`, value: 'expired-at', scope: [] })
+    await rt.secretEndpoint('secret-set', { name: `CONNECTOR_${name}_REFRESH`, value: 'rt-1', scope: [] })
+    await rt.connectorEndpoint('connector-retry', { id })
+  }
+
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (target, init) => {
+    const href = String(target?.url ?? target)
+    if (href.includes('as-noclient.test') && href.includes('oauth-authorization-server')) {
+      rediscovers++
+      return json({ ...AS, issuer: 'https://as-noclient.test', token_endpoint: 'https://as-noclient.test/token', client_id_metadata_document_supported: false })
+    }
+    if (href.includes('as-lock.test') && href.includes('oauth-authorization-server')) {
+      rediscovers++
+      return json({ ...AS, issuer: 'https://rogue.test', token_endpoint: 'https://rogue.test/token' })
+    }
+    if (href.includes('as-ok.test') && href.includes('oauth-authorization-server')) {
+      return json({ ...AS, issuer: 'https://as-ok.test', token_endpoint: 'https://as-ok.test/token' })
+    }
+    if (href === 'https://as-ok.test/token') {
+      if (holdSecond401) await second401Arrived
+      tokenGrants++
+      return json({ access_token: 'fresh-at', refresh_token: 'rt-2', token_type: 'Bearer', expires_in: 3600 })
+    }
+    return realFetch(target, init)
+  }
+  t.after(() => { globalThis.fetch = realFetch })
+
+  const { gateways, statuses, refreshConnector } = rt.connectorsInternals
+  const probe = async (connectorId, rpcId) => {
+    const response = await fetch(gateways.gw.urlFor(connectorId), {
+      method: 'POST', headers: { ...gateways.gw.headers(), 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: rpcId, method: rpcId === 1 ? 'server/discover' : 'initialize', params: {} }),
+    })
+    assert.equal(response.status, 200)
+    return response.json()
+  }
+
+  // 1. Staggered concurrent 401s: first request refreshes token, second request's
+  // late 401 with the old Authorization header must retry with the new token instead of -32001.
+  holdSecond401 = true
+  const first = probe('concurrent', 1)
+  const second = probe('concurrent', 2)
+  await second401Arrived
+  assert.deepEqual((await first).result, { ok: true })
+  assert.equal(tokenGrants, 1)
+  assert.equal(rt.secretValue('CONNECTOR_CONCURRENT_TOKEN'), 'fresh-at')
+  releaseSecond401()
+  assert.deepEqual((await second).result, { ok: true }, 'second concurrent request must retry with refreshed token')
+  assert.equal(heldSecond401, true, 'test must hold and release the second probe 401 deterministically')
+  assert.equal(tokenGrants, 1, 'second concurrent request must reuse refreshed token without a second AS grant')
+  holdSecond401 = false
+
+  // 2. Legacy no-OAuth-client arms 401 suppression (no repeat upstream 401 or AS rediscover).
+  const hitsBeforeNoClient = hits
+  const rediscoversBeforeNoClient = rediscovers
+  assert.equal((await probe('noclient', 1)).error.code, -32001)
+  assert.equal(statuses.get('noclient')?.state, 'needs-sign-in')
+  assert.equal(hits, hitsBeforeNoClient + 1)
+  assert.equal(rediscovers, rediscoversBeforeNoClient + 1)
+  assert.equal((await probe('noclient', 2)).error.code, -32001)
+  assert.equal(hits, hitsBeforeNoClient + 1, 'second probe after no-OAuth-client must not hit upstream')
+  assert.equal(rediscovers, rediscoversBeforeNoClient + 1, 'second probe after no-OAuth-client must not rediscover AS')
+  assert.equal(await refreshConnector('noclient'), false)
+  assert.equal(rediscovers, rediscoversBeforeNoClient + 1)
+
+  // 3. oauth-lock arms gateway 401 suppression without blocking explicit retry.
+  const hitsBeforeLock = hits
+  const rediscoversBeforeLock = rediscovers
+  assert.equal((await probe('locked', 1)).error.code, -32001)
+  assert.equal(statuses.get('locked')?.state, 'needs-sign-in')
+  assert.equal(hits, hitsBeforeLock + 1)
+  const rediscoversAfterLock1 = rediscovers
+  assert.ok(rediscoversAfterLock1 > rediscoversBeforeLock)
+  assert.equal((await probe('locked', 2)).error.code, -32001)
+  assert.equal(hits, hitsBeforeLock + 1, 'second probe after oauth-lock must not hit upstream')
+  assert.equal(rediscovers, rediscoversAfterLock1, 'second probe after oauth-lock must not rediscover AS')
+  await rt.connectorEndpoint('connector-retry', { id: 'locked' })
+  assert.equal((await probe('locked', 3)).error.code, -32001)
+  assert.equal(hits, hitsBeforeLock + 2, 'explicit retry after oauth-lock probes again')
+  assert.ok(rediscovers > rediscoversAfterLock1)
+
+  // 4. Tainted credentials arm 401 suppression on subsequent expired-token POSTs.
+  const hitsBeforeTainted = hits
+  assert.equal((await probe('tainted', 1)).error.code, -32001)
+  assert.equal(statuses.get('tainted')?.state, 'needs-sign-in')
+  assert.equal(hits, hitsBeforeTainted + 1)
+  assert.equal((await probe('tainted', 2)).error.code, -32001)
+  assert.equal(hits, hitsBeforeTainted + 1, 'second probe on tainted credentials must not hit upstream')
+})
+
+test('#3819: the missing refresh warning is scoped to the current OAuth credentials', async (t) => {
+  const home = teamHome({ connectors: { notion: { oauth: { authorizationServerUrl: 'https://as.test' }, client: { via: 'cimd' } } } })
+  const ctx = fakeContext()
+  ctx.get = name => name === 'loader' ? { import: async () => ({ default: {} }) } : undefined
+  mounts(ctx)
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await rt.load(); await rt.loadSecrets()
+  await rt.secretEndpoint('secret-set', { name: 'CONNECTOR_NOTION_TOKEN', value: 'expired', scope: [] })
+  await rt.connectorEndpoint('connector-retry', { id: 'notion' })
+  const { refreshConnector, statuses } = rt.connectorsInternals
+  let warnings = 0
+  rt.warn = message => { if (message.includes('missing refresh token')) warnings++ }
+  assert.equal(await refreshConnector('notion'), false)
+  assert.equal(await refreshConnector('notion'), false)
+  assert.equal(warnings, 1)
+
+  // A late 401 from the old mount must not invalidate a fresh sign-in.
+  const sent = rt.connectorsInternals.upstreamOf('notion')
+  const real = globalThis.fetch
+  globalThis.fetch = async url => {
+    const href = String(url?.url ?? url)
+    if (href.includes('oauth-protected-resource')) return json({ resource: 'https://mcp.notion.com/mcp', authorization_servers: ['https://as.test'] })
+    if (href.includes('oauth-authorization-server')) return json({ ...AS, client_id_metadata_document_supported: true })
+    if (href === 'https://as.test/register') return json({ client_id: 'client' })
+    if (href === 'https://as.test/token') return json({ access_token: 'renewed', token_type: 'Bearer' })
+    return new Response('', { status: 401, headers: { 'WWW-Authenticate': 'Bearer resource_metadata="https://mcp.notion.com/.well-known/oauth-protected-resource"' } })
+  }
+  t.after(() => { globalThis.fetch = real })
+  await rt.connectorEndpoint('connector-connect', { id: 'notion' })
+  const pending = rt.connectorsInternals.pendings.get('notion')
+  await rt.connectorEndpoint('connector-sign-in-code', { id: 'notion', input: `${pending.redirectUri}?code=ok&state=${pending.expectedState}` })
+  assert.equal(rt.secretValue('CONNECTOR_NOTION_TOKEN'), 'renewed')
+  assert.equal(await refreshConnector('notion', sent), false)
+  assert.equal(statuses.has('notion'), false)
+  assert.equal(warnings, 1)
+  assert.equal(await refreshConnector('notion'), false)
+  assert.equal(warnings, 2)
+  rt.state.connectors.notion.credentialsTainted = true
+  assert.equal(await refreshConnector('notion'), false)
+  assert.equal(statuses.get('notion')?.error, oauth.lockError().message)
+})
+
 test('refresh is single-flight, rotates the refresh token, and invalid_grant means sign-in again', async (t) => {
   const home = teamHome({ connectors: { notion: { oauth: { authorizationServerUrl: 'https://as.test', resource: 'https://mcp.test/mcp', scope: 's' }, client: { via: 'dcr', clientId: 'dcr-1' } } } })
   const ctx = fakeContext()
