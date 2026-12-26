@@ -1114,7 +1114,8 @@ test('image-bearing recovery enforces FIFO prefix truncation, bidirectional isol
     await firstSaveEntered
 
     // While plainA is still in `starting: true` awaiting rt.save(), simulate the 200ms retry firing.
-    await rt.recoverPendingRoomLedgerDispatches(room.id)
+    const parked = await rt.recoverPendingRoomLedgerDispatches(room.id)
+    assert.equal(parked, 1, 'concurrent recovery during starting save must park deferred imageB into laterPosts')
     assert.equal(
       room.log.some(line => line.seq === 2),
       false,
@@ -1131,7 +1132,202 @@ test('image-bearing recovery enforces FIFO prefix truncation, bidirectional isol
     )
     assert.ok(delivered[0].text.includes('plain first C'))
     assert.deepEqual(delivered[0].images ?? [], [], 'plainA round must never receive later imageB')
+    assert.equal(room.seen[worker.id], 1, 'Writer read cursor must not advance past deferred seq 2 during plainA')
     assert.deepEqual(delivered[1].images, [imgB], 'imageB must still deliver in its own following round')
+
+    // Follow-up turn for Writer after imageB completes must include imageB in group history.
+    rt.ledger.append(book, {
+      seq: 3,
+      who: 'User',
+      text: '@Writer follow-up after imageB',
+      rpcId: 'rpc-followup-c',
+      messageId: 'msg-followup-c',
+      dispatch: 'pending',
+      time: now + 20,
+    })
+    await rt.ledger.written(book)
+    const openedFollowup = await rt.recoverPendingRoomLedgerDispatches(room.id)
+    assert.equal(openedFollowup, 1)
+    await waitFor(
+      () => delivered.length >= 3
+        && ![...rt.roomProgress.values()].some(r => r.roomId === room.id)
+        && rt.ledger.records(book).some(r => r.event === 'dispatched' && r.targetSeq === 3),
+      5000,
+      'Writer follow-up delivery after imageB',
+    )
+    assert.equal(delivered[2].toId, worker.id)
+    assert.ok(delivered[2].text.includes('image second C'), 'Writer must see previously deferred imageB in later group history')
+    await ctx.dispose()
+  }
+
+  // Part D: Real crash-restart where state.json lags behind the ledger WAL (`room.seq = 0, log = []`)
+  // must advance `room.seq` in `ensureRoomLog` without pre-inserting undispatched pending records into
+  // `room.log`, preserving cross-round image isolation and `room.seen` cursor accuracy.
+  {
+    const { ctx, rt, delivered } = makeHarness(t)
+    await rt.load()
+    attachDurableMemberDelivery(ctx, rt, delivered)
+
+    const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+    const worker = { id: 'b2', name: 'Writer', role: 'Writer', sessionId: 'b2-own' }
+    rt.state.bots = { [admin.id]: admin, [worker.id]: worker }
+    rt.state.mainBotId = admin.id
+
+    const room = {
+      id: 'r8d',
+      name: 'LaggingStateCrashRoom',
+      sessionId: 'room-s8d',
+      admin: admin.id,
+      mode: 'admin',
+      members: [admin.id, worker.id],
+      sessions: { [admin.id]: 'm-b1-8d', [worker.id]: 'm-b2-8d' },
+      seen: {},
+      seq: 0,
+      log: [],
+    }
+    rt.state.rooms = { [room.id]: room }
+    rt.indexSessions?.()
+
+    const book = `group-${room.id}`
+    const imgB = { attachmentId: 'att-img-lag-b', mimeType: 'image/png', name: 'lag-b.png' }
+    const now = Date.now()
+    rt.ledger.append(book, {
+      seq: 1,
+      who: 'User',
+      text: '@Writer plain crash A',
+      rpcId: 'rpc-lag-a',
+      messageId: 'msg-lag-a',
+      dispatch: 'pending',
+      time: now,
+    })
+    rt.ledger.append(book, {
+      seq: 2,
+      who: 'User',
+      text: '@Chief image crash B',
+      images: [imgB],
+      rpcId: 'rpc-lag-b',
+      messageId: 'msg-lag-b',
+      dispatch: 'pending',
+      time: now + 10,
+    })
+    await rt.ledger.written(book)
+
+    const opened = await rt.recoverPendingRoomLedgerDispatches(room.id)
+    assert.equal(opened, 1, 'lagging-state recovery must split [plainA, imageB] and start only plainA')
+    assert.equal(room.seq, 2, 'ensureRoomLog must still advance room.seq to prevent seq collisions')
+    assert.equal(room.log.some(line => line.seq === 2), false, 'ensureRoomLog must not pre-insert undispatched seq 2 into room.log')
+
+    await waitFor(
+      () => delivered.length >= 1
+        && ![...rt.roomProgress.values()].some(r => r.roomId === room.id)
+        && rt.ledger.records(book).some(r => r.event === 'dispatched' && r.targetSeq === 1),
+      5000,
+      'plainA delivery from lagging state.json',
+    )
+    assert.ok(delivered[0].text.includes('plain crash A'))
+    assert.deepEqual(delivered[0].images ?? [], [], 'plainA round must not leak imageB from lagging ensureRoomLog')
+    assert.equal(room.seen[worker.id], 1, 'Writer read cursor must stay at 1 while seq 2 is undispatched')
+
+    if (delivered.length < 2) await rt.recoverPendingRoomLedgerDispatches(room.id)
+    await waitFor(
+      () => delivered.length >= 2
+        && ![...rt.roomProgress.values()].some(r => r.roomId === room.id)
+        && rt.ledger.records(book).some(r => r.event === 'dispatched' && r.targetSeq === 2),
+      5000,
+      'isolated imageB delivery from lagging state.json',
+    )
+    assert.deepEqual(delivered[1].images, [imgB])
+    await ctx.dispose()
+  }
+
+  // Part E: If a starting non-recovered round fails during opening (`openingFailed = true`) after
+  // recovery parked a pending ledger record into `laterPosts`, `startRound.finally` must untrack
+  // and release the parked seq instead of permanently wedging `inFlightRecoveredDispatches`.
+  {
+    const { ctx, rt, delivered } = makeHarness(t)
+    await rt.load()
+    attachDurableMemberDelivery(ctx, rt, delivered)
+
+    const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+    const worker = { id: 'b2', name: 'Writer', role: 'Writer', sessionId: 'b2-own' }
+    rt.state.bots = { [admin.id]: admin, [worker.id]: worker }
+    rt.state.mainBotId = admin.id
+
+    const room = {
+      id: 'r8e',
+      name: 'OpeningFailureUnwedgeRoom',
+      sessionId: 'room-s8e',
+      admin: admin.id,
+      mode: 'admin',
+      members: [admin.id, worker.id],
+      sessions: { [admin.id]: 'm-b1-8e', [worker.id]: 'm-b2-8e' },
+      seen: {},
+      seq: 2,
+      log: [],
+    }
+    rt.state.rooms = { [room.id]: room }
+    rt.indexSessions?.()
+    await rt.save()
+
+    const book = `group-${room.id}`
+    const imgB = { attachmentId: 'att-img-fail-b', mimeType: 'image/png', name: 'fail-b.png' }
+
+    const origSave = rt.save.bind(rt)
+    let rejectFirstSave
+    let signalFirstSaveEntered
+    const firstSaveEntered = new Promise((resolve) => { signalFirstSaveEntered = resolve })
+    let failOnce = false
+    rt.save = async (...args) => {
+      if (!failOnce) {
+        failOnce = true
+        signalFirstSaveEntered()
+        await new Promise((_, reject) => { rejectFirstSave = reject })
+      }
+      return origSave(...args)
+    }
+
+    // Open a non-recovered kickoff round so `queuedRecoveredSeqs` is empty while `holder.starting === true`.
+    const { agent: roomAgent } = await ctx.sessionController.resolveAgent(room.sessionId)
+    const relay = rt.teamTools.find(tool => tool.name === 'group_relay')
+    rt.roomInbox.set(room.id, [{ kickoff: true, text: '' }])
+    const relayRes = await relay.execute({ roundId: 'kickoff-opening-fail' }, { agent: roomAgent })
+    assert.equal(JSON.parse(relayRes).error, undefined, 'group_relay must start the kickoff round')
+    await firstSaveEntered
+
+    // While Round 1 is paused in `starting: true`, a pending ledger record appears and recovery parks it into `laterPosts`.
+    rt.ledger.append(book, {
+      seq: 2,
+      who: 'User',
+      text: '@Chief recover after opening failure',
+      images: [imgB],
+      rpcId: 'rpc-fail-b',
+      messageId: 'msg-fail-b',
+      dispatch: 'pending',
+      time: Date.now(),
+    })
+    await rt.ledger.written(book)
+
+    const parked = await rt.recoverPendingRoomLedgerDispatches(room.id)
+    assert.equal(parked, 1, 'pending seq 2 must park into laterPosts while kickoff round is starting')
+    assert.equal(room.log.some(line => line.seq === 2), false)
+
+    // Fail Round 1's opening save; parked seq 2 must be released from `inFlightRecoveredDispatches`
+    // and cleanly recovered by the next recovery pass instead of deadlocking the room.
+    rejectFirstSave(new Error('transient save EIO'))
+    await waitFor(
+      () => ![...rt.roomProgress.values()].some(r => r.roomId === room.id),
+      3000,
+      'failed starting round cleanup',
+    )
+    if (delivered.length < 1) await rt.recoverPendingRoomLedgerDispatches(room.id)
+    await waitFor(
+      () => delivered.length >= 1
+        && ![...rt.roomProgress.values()].some(r => r.roomId === room.id)
+        && rt.ledger.records(book).some(r => r.event === 'dispatched' && r.targetSeq === 2),
+      5000,
+      'recovered seq 2 delivery after starting round openingFailed',
+    )
+    assert.deepEqual(delivered[0].images, [imgB])
     await ctx.dispose()
   }
 })

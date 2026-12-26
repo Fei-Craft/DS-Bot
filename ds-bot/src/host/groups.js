@@ -541,8 +541,9 @@ export function install(rt) {
       const book = bookOf(room.id)
       const records = rt.ledger?.records?.(book) ?? []
       const superseded = supersededSeqsOf(records)
-      const { legacySkippedAll } = dispatchedStateOf(records)
+      const { legacySkippedAll, dispatchedAll, openPendingBySeq } = getRoomLedgerState(records)
       const legacyUserEvents = collectLegacyUserEventSeqs(book, records)
+      const writable = rt.readOnly?.() === undefined
       const ahead = rt.ledger.after(book, room.seq)
       if (ahead.length > 0) {
         // #3481: one pass over the recovered rows — spreading every seq into Math.max
@@ -558,7 +559,12 @@ export function install(rt) {
         const tail = []
         for (const record of ahead) {
           if (Number.isInteger(record.seq) && record.seq > max) max = record.seq
-          if (superseded?.has(record.seq) || !memberLine(record) || isLegacyColdDuplicateRecord(record, legacySkippedAll, legacyUserEvents)) continue
+          if (
+            superseded?.has(record.seq)
+            || !memberLine(record)
+            || isLegacyColdDuplicateRecord(record, legacySkippedAll, legacyUserEvents)
+            || (writable && record.dispatch === 'pending' && openPendingBySeq.has(record.seq) && dispatchedAll?.has(record.seq) !== true)
+          ) continue
           tail.push(cutLine(record))
           if (tail.length > ROOM_LOG_MAX) tail.shift()
         }
@@ -7442,7 +7448,30 @@ export function install(rt) {
     }
     const { started } = round
     started.push(turn)
-    const seenAt = room.seq
+    // Never advance a member's read cursor past an undispatched pending ledger record
+    // that recovery intentionally kept out of `room.log` until its own round starts;
+    // otherwise bots not invited to that deferred round would skip it in later history.
+    const hiddenPendingSeq = (() => {
+      const book = bookOf(room.id)
+      const records = rt.ledger?.records?.(book) ?? []
+      if (records.length === 0) return undefined
+      const { openPendingBySeq, dispatchedAll, cancelledIndex } = getRoomLedgerState(records)
+      if (openPendingBySeq.size === 0) return undefined
+      const inLogSeqs = new Set((room.log ?? []).map(line => line?.seq).filter(Number.isInteger))
+      let earliest
+      for (const [seq, seqRecords] of openPendingBySeq) {
+        if (!Number.isInteger(seq) || inLogSeqs.has(seq) || dispatchedAll?.has(seq) === true) continue
+        if (isPermanentlyUnverifiablePendingSeq(room.id, seq)) continue
+        const hasLivePending = seqRecords.some(rec => (
+          rec.dispatch === 'pending'
+          && !isRoomIdentityCancelled(room, { inboxId: rec.messageId, rpcId: rec.rpcId, cancelledIndex })
+        ))
+        if (!hasLivePending) continue
+        if (earliest === undefined || seq < earliest) earliest = seq
+      }
+      return earliest
+    })()
+    const seenAt = hiddenPendingSeq !== undefined ? Math.min(room.seq, hiddenPendingSeq - 1) : room.seq
     const busy = rt.live.get(sessionId)?.turn !== undefined || rt.hasSubagents?.(sessionId) === true
     let deliveryKey = stableLedgerKey
     if (slot.workId !== undefined) {
@@ -9450,6 +9479,17 @@ export function install(rt) {
               laterPosts.delete(room.id)
               startRound(room, remainingLater, agent)
               return
+            }
+            if (openingFailed && remainingLater.length > 0 && runningRound(room.id) === undefined && !finalizing.has(room.id)) {
+              const recoveredLaterSeqs = remainingLater
+                .map(post => post?.ledgerDispatchSeq)
+                .filter(Number.isInteger)
+              if (recoveredLaterSeqs.length > 0) {
+                untrackRecoveredDispatches(room.id, recoveredLaterSeqs)
+                const keptLater = remainingLater.filter(post => !Number.isInteger(post?.ledgerDispatchSeq))
+                if (keptLater.length > 0) laterPosts.set(room.id, keptLater)
+                else laterPosts.delete(room.id)
+              }
             }
             if (openingFailed && (holder.userIdentities.size > 0 || remainingLater.some(post => post?.botId === undefined && post?.kickoff !== true))) {
               pendingColdRoomReconstructions.add(room.id)
