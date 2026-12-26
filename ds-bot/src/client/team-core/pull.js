@@ -107,15 +107,24 @@ export function createTeamPull({
     const order = ++pulls
     const known = roster.getSnapshot()
     const since = avatarIncomplete ? -1 : known.revision
-    const value = await call('state', {
+    // Capture the base before awaiting: overlapping polls may finish in
+    // either order. Never apply a patch to a later window snapshot.
+    const baseTails = known.ready && appliedRosterLiveKey !== undefined ? known.botTails : undefined
+    let value = await call('state', {
       since,
       models: known.modelsKey ?? '',
       live: appliedRosterLiveKey,
+      ...(baseTails ? { patchTails: true } : {}),
       locale: language(),
       avatars: 'ref',
     })
     if (order < applied) return false
     applied = order
+    if (baseTails && value.unchanged && value.tailPatch) {
+      const patch = value.tailPatch
+      const botTails = Object.keys(patch).length ? { ...baseTails, ...patch } : baseTails
+      value = { ...value, botTails }
+    }
 
     const applyLive = () => {
       const liveSame = liveKey !== undefined && value.liveKey !== undefined && value.liveKey === liveKey

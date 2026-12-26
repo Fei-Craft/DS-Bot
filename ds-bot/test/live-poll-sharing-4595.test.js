@@ -248,3 +248,43 @@ test('Issue #4595: noteMemoryNews avoids redundant broadcasts on equal data and 
   assert.equal(snap2['bot-a'], snap1['bot-a'])
   assert.equal(snap2['bot-b'].summary, 'beta updated')
 })
+
+test('tail patches apply to the requested snapshot and preserve unrelated previews (#4595)', async () => {
+  const storage = makeStorage()
+  const store = createTeamStore({ storage })
+  const first = makeRosterResponse('one')
+  const calls = []
+  const responses = [first, { unchanged: true, liveKey: 'two', tailPatch: { 'bot-a': { lastAt: 999, preview: 'new' } } },
+    { unchanged: true, liveKey: 'three', botTails: {} }]
+  const { pull } = createTeamPull({ call: async (_, payload) => { calls.push(payload); return responses.shift() }, store, storage })
+  await pull()
+  const old = store.roster.getSnapshot().botTails
+  assert.equal(await pull(), false)
+  assert.equal(calls[1].patchTails, true)
+  const current = store.roster.getSnapshot().botTails
+  assert.equal(current['bot-a'].preview, 'new')
+  assert.notEqual(old['bot-a'].preview, 'new')
+  assert.equal(current['bot-b'], old['bot-b'])
+  await pull()
+  assert.deepEqual(store.roster.getSnapshot().botTails, {})
+})
+
+test('out-of-order patches cannot replace the newer preview, and reset does not offer an old base (#4595)', async () => {
+  const storage = makeStorage()
+  const store = createTeamStore({ storage })
+  const slow = Promise.withResolvers()
+  const calls = []
+  const responses = [makeRosterResponse('initial'), slow.promise,
+    { unchanged: true, liveKey: 'new', tailPatch: { 'bot-a': { lastAt: 300, preview: 'new' } } },
+    makeRosterResponse('restart')]
+  const { pull, reset } = createTeamPull({ call: async (_, payload) => { calls.push(payload); return responses.shift() }, store, storage })
+  await pull()
+  const pending = pull()
+  await pull()
+  slow.resolve({ unchanged: true, liveKey: 'old', tailPatch: { 'bot-a': { lastAt: 200, preview: 'old' } } })
+  await pending
+  assert.equal(store.roster.getSnapshot().botTails['bot-a'].preview, 'new')
+  reset()
+  await pull()
+  assert.equal(calls.at(-1).patchTails, undefined)
+})

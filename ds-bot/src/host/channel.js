@@ -731,18 +731,6 @@ export function install(rt) {
       userQuestions: rt.userQuestionsView?.() ?? [],
       // User-authored queued messages per active Session (`next-turn` inbox).
       sessionQueues: rt.sessionQueuesView?.() ?? {},
-      // Per-Bot own-chat tail metadata (lastAt, lastBotAt, latestTurn, preview) changes on
-      // normal turns and stopped retries without bumping state.revision, so it rides on live()
-      // for unchanged-revision mobile polls. Empty sessions stay omitted so cold fillTail
-      // resolving `{ lastAt: 0, preview: '' }` never churns liveKey.
-      botTails: Object.fromEntries(Object.values(state.bots).flatMap((bot) => {
-        const entry = botTailOf(bot.id)
-        const hasData = (entry.lastAt ?? 0) > 0
-          || (entry.preview ?? '') !== ''
-          || entry.lastBotAt !== undefined
-          || entry.latestTurn !== undefined
-        return hasData ? [[bot.id, entry]] : []
-      })),
       // True once until the user confirms or declines the telemetry privacy notice.
       telemetryPrompt: rt.telemetry?.shouldPromptNotice?.() === true,
       // Release notes state for local windows (excluded from remote/relay payloads).
@@ -754,19 +742,43 @@ export function install(rt) {
       corruptSessions: rt.corruptSessionsView?.() ?? {},
     })
   }
-  // The live fields' sources are spread across the host with no single change
-  // counter, so the serialized answer itself is the detector: a poll whose `live`
-  // still names it gets only the key back, not the fields again. The key carries
-  // a per-run prefix: a window can outlive the host, and a counter that restarts
-  // at 1 would let its stale key name a different answer.
+  // Tail previews can dwarf the rest of the live response. Check their four
+  // scalar fields at the read boundary instead of serializing every preview
+  // on every poll. Re-read even on a quiet revision: cold fills, retries and
+  // in-place updates do not all go through a common write path.
   const liveRun = randomUUID()
   let liveSeq = 0
   let liveCache = null
   const liveAnswer = () => {
-    const value = live()
-    const json = JSON.stringify(value)
-    if (liveCache?.json === json) return liveCache
-    return liveCache = { key: `${liveRun}:${++liveSeq}`, value, json }
+    const other = live()
+    const json = JSON.stringify(other)
+    const previous = liveCache?.value.botTails
+    const tails = Object.create(null)
+    const patch = Object.create(null)
+    let changed = false
+    for (const { id } of Object.values(state.bots)) {
+      const row = botTailOf(id)
+      if (!((row.lastAt ?? 0) > 0 || (row.preview ?? '') !== ''
+        || row.lastBotAt !== undefined || row.latestTurn !== undefined)) continue
+      const old = previous?.[id]
+      if (old && old.lastAt === row.lastAt && old.preview === row.preview
+        && old.lastBotAt === row.lastBotAt && old.latestTurn === row.latestTurn) {
+        tails[id] = old
+      } else {
+        tails[id] = patch[id] = row
+        changed = true
+      }
+    }
+    // A replacement with the same count can still remove a Bot. Never ask
+    // the client to infer deletions from missing patch entries.
+    const removed = previous && Object.keys(previous).some(id => !Object.hasOwn(tails, id))
+    if (!changed && !removed && liveCache?.json === json) return liveCache
+    return liveCache = {
+      key: `${liveRun}:${++liveSeq}`, json,
+      value: { ...other, botTails: tails },
+      patchBase: removed ? undefined : liveCache?.key,
+      patch,
+    }
   }
   // What a host that only reads the team may still answer.
   // Updates change the dsh profile, not the team, so a reading host may run them too.
@@ -1127,6 +1139,12 @@ export function install(rt) {
             : answer.value
           if (body.since === state.revision && (body.models === undefined || body.models === modelsKey())) {
             if (body.live === answer.key) return ok({ revision: state.revision, unchanged: true, liveKey: answer.key })
+            // Only patch the exact snapshot the caller still holds. Old clients,
+            // missed polls, restarts and revision changes receive a full table.
+            if (body.patchTails === true && answer.patchBase !== undefined && body.live === answer.patchBase) {
+              const { botTails: _tails, ...rest } = liveValue
+              return ok({ revision: state.revision, unchanged: true, liveKey: answer.key, ...rest, tailPatch: answer.patch })
+            }
             return ok({ revision: state.revision, unchanged: true, liveKey: answer.key, ...liveValue })
           }
           // A phone asks for photos by reference and fetches each once (`avatar`).
