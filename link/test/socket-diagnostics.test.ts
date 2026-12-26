@@ -2179,6 +2179,80 @@ test('sanitizeSocketDiagnosticText redacts nested quoted assignments without swa
     ['Bearer key="SUPER_SECRET"', ['SUPER_SECRET'], 'Bearer [hidden]'],
     ['Basic user="alice:SUPER_SECRET"', ['alice:SUPER_SECRET'], 'Basic [hidden]'],
     ['{\n  "msg": "password: token=",\n  "api_key": "SUPER_SECRET"\n}', ['SUPER_SECRET'], '{ "msg": "password: [hidden]", "api_key": "[hidden]" }'],
+    // P1-1: Closing quote followed by punctuation (., !, ?, +, /, -) must not swallow subsequent JSON credentials.
+    ['Upstream returned "Basic Ym9iOnNlY3JldDE=". Details: {"api_key": "SUPER_SECRET"}', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], 'Upstream returned "Basic [hidden]". Details: {"api_key": "[hidden]"}'],
+    ['Upstream returned "Basic Ym9iOnNlY3JldDE="! Details: {"api_key": "SUPER_SECRET"}', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], 'Upstream returned "Basic [hidden]"! Details: {"api_key": "[hidden]"}'],
+    ['Upstream returned "Basic Ym9iOnNlY3JldDE="?. {"api_key": "SUPER_SECRET"}', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], 'Upstream returned "Basic [hidden]"?. {"api_key": "[hidden]"}'],
+    ['"Basic Ym9iOnNlY3JldDE="+"Bad Gateway" {"api_key": "SUPER_SECRET"}', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], '"Basic [hidden]"+"Bad Gateway" {"api_key": "[hidden]"}'],
+    ['"Basic Ym9iOnNlY3JldDE="/"Bad Gateway" {"api_key": "SUPER_SECRET"}', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], '"Basic [hidden]"/"Bad Gateway" {"api_key": "[hidden]"}'],
+    ['"Basic Ym9iOnNlY3JldDE="-{"api_key": "SUPER_SECRET"}', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], '"Basic [hidden]"-{"api_key": "[hidden]"}'],
+    ['Failed on "password: token=". Payload: {"api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], 'Failed on "password: [hidden]". Payload: {"api_key": "[hidden]"}'],
+    ['"Cookie: a=". {"api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '"Cookie: [hidden]". {"api_key": "[hidden]"}'],
+    ['"https://x/?token=". {"api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '"https://x/?token=". {"api_key": "[hidden]"}'],
+    ['Upstream returned "Basic Ym9iOnNlY3JldDE=". Details: "Bad Gateway"', ['Ym9iOnNlY3JldDE='], 'Upstream returned "Basic [hidden]". Details: "Bad Gateway"'],
+    ['["Basic Ym9iOnNlY3JldDE=", 502, " Bad Gateway"]', ['Ym9iOnNlY3JldDE='], '["Basic [hidden]", 502, " Bad Gateway"]'],
+    ['["Basic Ym9iOnNlY3JldDE=", 502, ""]', ['Ym9iOnNlY3JldDE='], '["Basic [hidden]", 502, ""]'],
+    ['["Basic Ym9iOnNlY3JldDE=", 502, "Bad Gate', ['Ym9iOnNlY3JldDE='], '["Basic [hidden]", 502, "Bad Gate'],
+    // P1-2: Multiline strings and left-truncated prose logs must not swallow the next JSON key quote.
+    ['{"msg": "line1\nBasic Ym9iOnNlY3JldDE="} failed {"api_key": "SUPER_SECRET"}', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], '{"msg": "line1 Basic [hidden]"} failed {"api_key": "[hidden]"}'],
+    ['error="line1\npassword: token=" failed with {"api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], 'error="line1 password: [hidden]" failed with {"api_key": "[hidden]"}'],
+    ['...Basic Ym9iOnNlY3JldDE=" failed with {"api_key": "SUPER_SECRET"}', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], '...Basic [hidden]" failed with {"api_key": "[hidden]"}'],
+    ['...Basic Ym9iOnNlY3JldDE=". Details: "Bad Gateway"', ['Ym9iOnNlY3JldDE='], '...Basic [hidden]". Details: "Bad Gateway"'],
+    ['...Basic Ym9iOnNlY3JldDE=" failed with "Bad Gateway"', ['Ym9iOnNlY3JldDE='], '...Basic [hidden]" failed with "Bad Gateway"'],
+    // P1-3: Cookie leading-space quoted values continue scanning semicolon-separated cookie lists idempotently.
+    ['Cookie: a=" SECRET"; b=OTHER_SECRET', ['SECRET', 'OTHER_SECRET'], 'Cookie: [hidden]'],
+    ['Cookie: a=" SECRET"; b=" OTHER_SECRET"; c=THIRD_SECRET', ['SECRET', 'OTHER_SECRET', 'THIRD_SECRET'], 'Cookie: [hidden]'],
+    ['Cookie: a = " SECRET"; b=OTHER_SECRET', ['SECRET', 'OTHER_SECRET'], 'Cookie: [hidden]'],
+    ['Set-Cookie: session=" SECRET"; HttpOnly; Path=/', ['SECRET'], 'Set-Cookie: [hidden]; HttpOnly; Path=/'],
+    // P1-4: Earlier unmatched quotes (cross-line or same-line escaped JSON) must not leak later quoted credentials.
+    ['Unexpected " in input\nAuthorization: Bearer id="k1", sig=" SECRET"', ['k1', 'SECRET'], 'Unexpected " in input Authorization: Bearer [hidden]'],
+    ['Unexpected " in input\nCookie: a=" SECRET"; b=1', ['SECRET', 'b=1'], 'Unexpected " in input Cookie: [hidden]'],
+    ['Unexpected " in input\npassword: token=" SECRET" status=500', ['SECRET'], 'Unexpected " in input password: [hidden] status=500'],
+    ['Unexpected " in input\npassword: token=" MY_UNCLOSED_SEC', ['MY_UNCLOSED_SEC'], 'Unexpected " in input password: [hidden]'],
+    ['{"msg": "Error: unclosed \\" in payload; password: token=\\" SECRET\\""}', ['SECRET'], '{"msg": "Error: unclosed \\" in payload; password: [hidden]"}'],
+    ['{"msg": "Error: unclosed \\" in payload; password: token=\\":SECRET\\""}', ['SECRET'], '{"msg": "Error: unclosed \\" in payload; password: [hidden]"}'],
+    ['{"msg": "Error: unclosed \\" in payload; Authorization: Bearer id=\\"k1\\", sig=\\" SECRET\\""}', ['k1', 'SECRET'], '{"msg": "Error: unclosed \\" in payload; Authorization: Bearer [hidden]"}'],
+    ['{"msg": "Error: unclosed \\" in payload; Cookie: a=\\" SECRET\\"; b=OTHER_SECRET"}', ['SECRET', 'OTHER_SECRET'], '{"msg": "Error: unclosed \\" in payload; Cookie: [hidden]"}'],
+    ['Authorization: Bearer\n  mlBearerTok', ['mlBearerTok'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Token\n  mlTokenTok', ['mlTokenTok'], 'Authorization: Token [hidden]'],
+    ['password: "secret1\nmsg="hello"', ['secret1'], 'password: "[hidden] msg="hello"'],
+    // P2-1: Single-letter contractions/possessives (b's, r's, f's, u're) do not open Python string frames.
+    ["can't use b's key: password: token=' SECRET'", ['SECRET'], "can't use b's key: password: [hidden]"],
+    ["u're error: password: token=' SECRET'", ['SECRET'], "u're error: password: [hidden]"],
+    ["r's and f's note: password: token=' SECRET'", ['SECRET'], "r's and f's note: password: [hidden]"],
+    ["[b's', b'Basic Ym9iOnNlY3JldDE=', 502, b'Bad Gateway']", ['Ym9iOnNlY3JldDE='], "[b's', b'Basic [hidden]', 502, b'Bad Gateway']"],
+    // P2-2: COLON_PREFIX_TOKEN_RE preserves bsLen=2 escaped delimiters.
+    ['{\\\\"msg\\\\":\\\\"password: env: SECRET\\\\",\\\\"ok\\\\":1}', ['SECRET'], '{\\\\"msg\\\\":\\\\"password: [hidden]\\\\",\\\\"ok\\\\":1}'],
+    ['{\\\\"msg\\\\":\\\\"password: env: foo\\\\",\\\\"api_key\\\\":\\\\"SUPER_SECRET\\\\"}', ['foo', 'SUPER_SECRET'], '{\\\\"msg\\\\":\\\\"password: [hidden]\\\\",\\\\"api_key\\\\":\\\\"[hidden]\\\\"}'],
+    // P2-3: Quoted numeric/boolean credentials followed by non-delimiter text stay redacted and idempotent.
+    ['https://example.com/?token=" 987654 "abc&ok=1', ['987654'], 'https://example.com/?token=[hidden]&ok=1'],
+    ['next=https%3A%2F%2Fx%2F%3Ftoken%3D%22%20987654%20%22abc%26ok%3D1', ['987654'], 'next=https%3A%2F%2Fx%2F%3Ftoken%3D[hidden]%26ok%3D1'],
+    ['https://example.com/?token=",987654,"abc', ['987654'], 'https://example.com/?token=[hidden]'],
+    ['Authorization: Digest realm="my", response=" 987654 "x', ['my', '987654'], 'Authorization: Digest [hidden]'],
+    ['Authorization: Bearer id="k1", sig=" 987654 "x', ['k1', '987654'], 'Authorization: Bearer [hidden]'],
+    ['Cookie: a=" 987654 "x', ['987654'], 'Cookie: [hidden]'],
+    ['password: token=" true "x', ['true'], 'password: [hidden]'],
+    // P2-4: Unclosed quoted values starting with whitespace/punct still redact when no outer frame closes.
+    ['password: token=" MY_UNCLOSED_SEC', ['MY_UNCLOSED_SEC'], 'password: [hidden]'],
+    ['password: token=",MY_UNCLOSED_SEC', ['MY_UNCLOSED_SEC'], 'password: [hidden]'],
+    ['password: token=" MY_UNCLOSED_SEC api_key="API_SECRET"', ['MY_UNCLOSED_SEC', 'API_SECRET'], 'password: [hidden] api_key="[hidden]"'],
+    ['https://example.com/?token=" MY_UNCLOSED_SEC&ok=1', ['MY_UNCLOSED_SEC'], 'https://example.com/?token=[hidden]&ok=1'],
+    ['next=https%3A%2F%2Fx%2F%3Ftoken%3D%22%20MY_UNCLOSED_SEC', ['MY_UNCLOSED_SEC'], 'next=https%3A%2F%2Fx%2F%3Ftoken%3D[hidden]'],
+    ['next=https%3A%2F%2Fx%2F%3Fauthorization%3DBearer%20%22%20MY_UNCLOSED_SEC', ['MY_UNCLOSED_SEC'], 'next=https%3A%2F%2Fx%2F%3Fauthorization%3D[hidden]'],
+    ['Bearer token=" MY_UNCLOSED_SEC', ['MY_UNCLOSED_SEC'], 'Bearer [hidden]'],
+    ['Cookie: a=" MY_UNCLOSED_SEC', ['MY_UNCLOSED_SEC'], 'Cookie: [hidden]'],
+    ['password: token=" status=500', [], 'password: [hidden]" status=500'],
+    // P2-5: Mixed quoted + unquoted Bearer/Basic param lists outside explicit Authorization prefixes.
+    ['detail="Bearer id=\\"k1\\", sig=MY_SECRET"', ['k1', 'MY_SECRET'], 'detail="Bearer [hidden]"'],
+    ['detail="Bearer id=\\"k1\\", sig=MY_SECRET, status=500"', ['k1', 'MY_SECRET'], 'detail="Bearer [hidden], status=500"'],
+    ['https://example.com/?x=Bearer+id="k1",+sig=MY_SECRET&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
+    ['https://example.com/?x=Bearer+id="k1",+sig=" 987654 "x&ok=1', ['k1', '987654'], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
+    ['https://example.com/?x=Bearer+id="k1",+sig=" MY_UNCLOSED_SEC&ok=1', ['k1', 'MY_UNCLOSED_SEC'], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
+    ['https://example.com/?x=Bearer+id="k1",+status=500&ok=1', ['k1'], 'https://example.com/?x=Bearer+[hidden],+status=500&ok=1'],
+    // Empty quoted values and query-auth boundary consistency.
+    ['password: token="" api_key="API_SECRET"', ['API_SECRET'], 'password: [hidden] api_key="[hidden]"'],
+    ['Authorization: Bearer id="", sig="SIG_SECRET"', ['SIG_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['{"url": "https://x/?authorization=Digest username=\\"alice\\", realm=", "api_key": "SUPER_SECRET"}', ['alice', 'SUPER_SECRET'], '{"url": "https://x/?authorization=[hidden]", "api_key": "[hidden]"}'],
     ['non-credential detail="foo" and status=500', [], 'non-credential detail="foo" and status=500'],
   ]
   for (const [input, forbidden, expected] of cases) {
@@ -2206,6 +2280,9 @@ test('sanitizeSocketDiagnosticText redacts nested quoted assignments without swa
   sanitizeSocketDiagnosticText(`Authorization: key="${'x\\" '.repeat(5_000)}`, 1024)
   sanitizeSocketDiagnosticText(`["Basic a=",502,"`.repeat(5_000), 1024)
   sanitizeSocketDiagnosticText(`Authorization: Bearer ${'a="1", '.repeat(5_000)}`, 1024)
+  sanitizeSocketDiagnosticText(`https://x/?token=" 987654 "abc&`.repeat(3_000), 1024)
+  sanitizeSocketDiagnosticText(`["Basic a=", 502, " `.repeat(5_000), 1024)
+  sanitizeSocketDiagnosticText(`password: a=\\" password: b=\\\\\\" `.repeat(3_000), 1024)
   const elapsed = performance.now() - started
   assert.ok(elapsed < 500, `nested quoted assignment redaction must run in linear time (<500ms), took ${elapsed.toFixed(1)}ms`)
 })

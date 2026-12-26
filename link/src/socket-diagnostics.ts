@@ -347,14 +347,43 @@ interface QuoteTracker {
   stack: QuoteFrame[]
 }
 
-const CLOSING_QUOTE_FOLLOW_RE = /[\s,;:})\]>]/
+const CLOSING_QUOTE_FOLLOW_RE = /[\s,;:})\]>.!?+/—–-]/
+const OPENING_QUOTE_PRECEDE_RE = /[\s,;:={([<>+/—–-]/
+const PYTHON_OPEN_PRECEDE_RE = /(?:^|[\s,;:={([<>+/—–-])(?:[rbfu]|rb|br|rf|fr)$/i
+const STRUCTURAL_GAP_CHAR_RE = /[,;:{})[\]]/
+const HARD_CLOSER_RE = /[})\];>.!?+/—–-]/
+const OUTER_FIELD_START_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,40}[ \t\u00A0]*[:=]/
+const ENCODED_OUTER_FIELD_START_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,40}(?:[ \t\u00A0]|%20|%09)*(?:[:=]|%3[AaDd])/i
+const JSON_LITERAL_PREFIX_RE = /^(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?:$|[\s,;:})\]>])/
+const ENCODED_JSON_LITERAL_PREFIX_RE = /^(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?:$|[\s,;:})\]>]|%(?:20|09|0[AaDd]|2[Cc]|3[BbAaEe]|7[Dd]|29|5[Dd]|26|23))/i
+const CONTRACTION_SUFFIX_RE = /^(?:s|re|ve|ll|d|t|m)(?:$|[^A-Za-z0-9_'])/i
 // Strictly disjoint separator/literal alternation (zero catastrophic backtracking):
 // catches left-truncated JSON array/object gaps like `,502,` or `], [` without matching secrets.
 const JSON_GAP_RE = /^[\s,;:})\]][\s,;:})[\]{}]*(?:(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)[\s,;:})[\]{}]+)*$/
 const TRAILING_ASSIGNMENT_IN_GAP_RE = /[\s,;]["']?[A-Za-z][A-Za-z0-9_.-]{0,40}["']?[ \t\u00A0]*[:=][ \t\u00A0]*$/
 const PYTHON_STR_PREFIX_2_RE = /^(?:rb|br|rf|fr)$/i
-const ENCODED_CLOSING_HEX = new Set(['20', '09', '0a', '0d', '2c', '3b', '3a', '7d', '29', '5d', '3e'])
+const ENCODED_CLOSING_HEX = new Set(['20', '09', '0a', '0d', '2c', '3b', '3a', '7d', '29', '5d', '3e', '2e', '21', '3f', '2b', '2f', '2d'])
+const ENCODED_HARD_CLOSER_HEX = new Set(['7d', '29', '5d', '3b', '3e', '2e', '21', '3f', '2b', '2f', '2d'])
 const ENCODED_NON_NEXT_HEX = new Set(['20', '09', '0a', '0d', '2c', '3b', '3a', '7d', '29', '5d', '3e', '26', '23', '5c'])
+const UNQUOTED_NON_AUTH_KEYS = new Set([
+  'status',
+  'statuscode',
+  'httpstatus',
+  'code',
+  'closecode',
+  'errno',
+  'ok',
+  'reason',
+  'error',
+  'msg',
+  'message',
+  'detail',
+  'level',
+  'retry',
+  'retries',
+  'attempt',
+  'attempts',
+])
 
 function createQuoteTracker(): QuoteTracker {
   return { cursor: 0, stack: [] }
@@ -381,8 +410,14 @@ function isLikelyApostrophe(text: string, tokenStart: number, quoteIdx: number, 
   const prev = text[tokenStart - 1]!
   if (!/[A-Za-z0-9]/.test(prev)) return false
   // Allow 1- and 2-letter Python string literal prefixes (`b'...'`, `r'...'`, `u'...'`, `f'...'`,
-  // `rb'...'`, `br'...'`, `rf'...'`, `fr'...'`) at a word boundary.
-  if (bs === 0 && quoteIdx + 1 < text.length && !/\s/.test(text[quoteIdx + 1]!)) {
+  // `rb'...'`, `br'...'`, `rf'...'`, `fr'...'`) at a word boundary, excluding English contractions
+  // and possessives like `b's`, `r's`, `f's`, `u're`, `u've`, `u'll`, `u'd`.
+  if (
+    bs === 0
+    && quoteIdx + 1 < text.length
+    && !/\s/.test(text[quoteIdx + 1]!)
+    && !CONTRACTION_SUFFIX_RE.test(text.slice(quoteIdx + 1, quoteIdx + 5))
+  ) {
     if (/[rbfuRBFU]/.test(prev) && (tokenStart === 1 || !/[A-Za-z0-9_]/.test(text[tokenStart - 2]!))) {
       return false
     }
@@ -501,18 +536,6 @@ function isEnclosingQuoteAt(
     if (frame.quote === quoteChar && closesQuoteDepth(bsLen, frame.bsLen)) return true
   }
   return false
-}
-
-function isClosingEnclosingQuote(
-  text: string,
-  quotePos: number,
-  openQuote: string,
-  tracker?: QuoteTracker,
-  advanceTo = quotePos,
-): boolean {
-  const innerStart = quotePos + openQuote.length
-  if (innerStart < text.length && !CLOSING_QUOTE_FOLLOW_RE.test(text[innerStart]!)) return false
-  return isEnclosingQuoteAt(text, quotePos, openQuote, tracker, advanceTo)
 }
 
 function isEncodedClosingFollow(text: string, pos: number): boolean {
@@ -775,6 +798,355 @@ function scanEncodedQuotedEnd(text: string, valueStart: number, quoteHex: '22' |
   return undefined
 }
 
+function isAfterClosedString(text: string, pos: number, queryDelim?: 'raw' | 'encoded'): boolean {
+  if (pos >= text.length) return true
+  const ch = text[pos]!
+  if (CLOSING_QUOTE_FOLLOW_RE.test(ch) || ch === '"' || ch === "'" || ch === '\\') return true
+  if (queryDelim !== undefined) {
+    if (ch === '&' || ch === '#') return true
+    if (queryDelim === 'encoded' && ch === '%') {
+      const hex = hexPairAt(text, pos + 1)
+      if (hex !== undefined && (hex === '26' || hex === '23' || ENCODED_CLOSING_HEX.has(hex))) return true
+    }
+  }
+  return false
+}
+
+function startsWithQuotedKey(text: string, pos: number, openQuote: string): boolean {
+  let i = pos
+  const limit = Math.min(text.length, pos + 64)
+  let hasWordChar = false
+  while (i < limit) {
+    const ch = text[i]!
+    if (ch === '\\' || ch === '"' || ch === "'" || ch === '\r' || ch === '\n') break
+    if (/[A-Za-z0-9_.-]/.test(ch)) {
+      if (/[A-Za-z0-9_]/.test(ch)) hasWordChar = true
+      i += 1
+      continue
+    }
+    break
+  }
+  if (!hasWordChar || i === pos) return false
+  if (!text.startsWith(openQuote, i)) return false
+  let after = i + openQuote.length
+  while (isHorizontalSpace(text[after])) after += 1
+  return text[after] === ':' || text[after] === '='
+}
+
+function q2OpensFollowingString(
+  text: string,
+  inner: string,
+  q2Close: number,
+  openQuote: string,
+  getEnclosingOpen: () => boolean,
+  queryDelim?: 'raw' | 'encoded',
+): { startsKey: boolean; opensString: boolean; opensToken: boolean } {
+  if (startsWithQuotedKey(text, q2Close, openQuote)) {
+    return { startsKey: true, opensString: true, opensToken: true }
+  }
+  if (q2Close >= text.length) {
+    return { startsKey: false, opensString: false, opensToken: false }
+  }
+  if (text.startsWith(openQuote, q2Close)) {
+    const afterEmpty = q2Close + openQuote.length
+    const isEmptyString = (STRUCTURAL_GAP_CHAR_RE.test(inner) || TRAILING_ASSIGNMENT_IN_GAP_RE.test(inner))
+      && isAfterClosedString(text, afterEmpty, queryDelim)
+    return { startsKey: false, opensString: isEmptyString, opensToken: isEmptyString }
+  }
+  const nextCh = text[q2Close]!
+  const nonNextRe = queryDelim !== undefined ? /[\s,;:})\]"'\\&#]/ : /[\s,;:})\]"'\\]/
+  if (nonNextRe.test(nextCh)) {
+    // Allow space-padded following string literals in structured containers (e.g. `["Basic x=", 502, " Bad Gateway"]`).
+    if (isHorizontalSpace(nextCh) && STRUCTURAL_GAP_CHAR_RE.test(inner) && getEnclosingOpen()) {
+      const q3 = scanQuotedEnd(text, q2Close, openQuote, queryDelim)
+      if (q3 !== undefined) {
+        const q3Inner = text.slice(q2Close, q3.valueEnd)
+        if (
+          q3Inner.trim() !== ''
+          && !TRAILING_ASSIGNMENT_IN_GAP_RE.test(q3Inner)
+          && isAfterClosedString(text, q3.closeEnd, queryDelim)
+        ) {
+          return { startsKey: false, opensString: true, opensToken: true }
+        }
+      }
+    }
+    return { startsKey: false, opensString: false, opensToken: false }
+  }
+  const q3 = scanQuotedEnd(text, q2Close, openQuote, queryDelim)
+  if (q3 !== undefined) {
+    const q3Inner = text.slice(q2Close, q3.valueEnd)
+    const opensString = !TRAILING_ASSIGNMENT_IN_GAP_RE.test(q3Inner)
+      && isAfterClosedString(text, q3.closeEnd, queryDelim)
+    return { startsKey: false, opensString, opensToken: true }
+  }
+  return { startsKey: false, opensString: false, opensToken: true }
+}
+
+function isClosedOuterQuoteGap(
+  text: string,
+  inner: string,
+  q2Close: number,
+  openQuote: string,
+  getEnclosingOpen: () => boolean,
+  queryDelim?: 'raw' | 'encoded',
+): 'gap' | 'opened-neighbor' | 'value' {
+  if (inner.length === 0) return 'value'
+  const startsClosing = CLOSING_QUOTE_FOLLOW_RE.test(inner[0]!)
+  const lastCh = inner[inner.length - 1]!
+  const endsOpening = OPENING_QUOTE_PRECEDE_RE.test(lastCh)
+    || (openQuote === "'" && PYTHON_OPEN_PRECEDE_RE.test(inner))
+  const hasTrailingAssignment = TRAILING_ASSIGNMENT_IN_GAP_RE.test(inner)
+  if (!(startsClosing && endsOpening) && !hasTrailingAssignment) return 'value'
+  const q2 = q2OpensFollowingString(text, inner, q2Close, openQuote, getEnclosingOpen, queryDelim)
+  if (hasTrailingAssignment && !q2.startsKey && (q2.opensString || (q2.opensToken && getEnclosingOpen()))) {
+    if (!startsClosing) return 'opened-neighbor'
+    if (
+      isHorizontalSpace(inner[0])
+      && !OUTER_FIELD_START_RE.test(inner.trimStart())
+      && !STRUCTURAL_GAP_CHAR_RE.test(inner)
+      && !getEnclosingOpen()
+    ) {
+      return 'opened-neighbor'
+    }
+    return 'gap'
+  }
+  if (startsClosing && endsOpening && q2.opensString) return 'gap'
+  if (
+    startsClosing
+    && endsOpening
+    && q2.opensToken
+    && ((STRUCTURAL_GAP_CHAR_RE.test(inner) && JSON_GAP_RE.test(inner)) || /[{}[\]]/.test(inner))
+    && getEnclosingOpen()
+  ) {
+    return 'gap'
+  }
+  return 'value'
+}
+
+function isAfterEncodedClosedString(text: string, pos: number, encoded: boolean): boolean {
+  if (pos >= text.length) return true
+  const ch = text[pos]!
+  if (CLOSING_QUOTE_FOLLOW_RE.test(ch) || ch === '"' || ch === "'" || ch === '\\' || ch === '&' || ch === '#') {
+    return true
+  }
+  if (ch === '%') {
+    const hex = hexPairAt(text, pos + 1)
+    if (
+      hex !== undefined
+      && (hex === '26' || hex === '23' || hex === '22' || hex === '27' || hex === '5c' || ENCODED_CLOSING_HEX.has(hex))
+    ) {
+      return true
+    }
+  }
+  return !encoded && ch === '+'
+}
+
+function startsWithEncodedQuotedKey(text: string, pos: number, quoteHex: '22' | '27'): boolean {
+  let i = pos
+  const limit = Math.min(text.length, pos + 64)
+  let hasWordChar = false
+  while (i < limit) {
+    const ch = text[i]!
+    if (/[A-Za-z0-9_.-]/.test(ch)) {
+      if (/[A-Za-z0-9_]/.test(ch)) hasWordChar = true
+      i += 1
+      continue
+    }
+    break
+  }
+  if (!hasWordChar || i === pos) return false
+  if (text[i] !== '%' || hexPairAt(text, i + 1) !== quoteHex) return false
+  let after = i + 3
+  while (after < text.length) {
+    if (isHorizontalSpace(text[after])) {
+      after += 1
+      continue
+    }
+    if (text[after] === '%') {
+      const hex = hexPairAt(text, after + 1)
+      if (hex === '20' || hex === '09') {
+        after += 3
+        continue
+      }
+    }
+    break
+  }
+  if (text[after] === ':' || text[after] === '=') return true
+  if (text[after] === '%') {
+    const hex = hexPairAt(text, after + 1)
+    return hex === '3a' || hex === '3d'
+  }
+  return false
+}
+
+function isEncodedClosedOuterQuoteGap(
+  text: string,
+  inner: string,
+  q2Close: number,
+  quoteHex: '22' | '27',
+  encoded: boolean,
+): 'gap' | 'opened-neighbor' | 'value' {
+  if (inner.length === 0) return 'value'
+  const startsClosing = CLOSING_QUOTE_FOLLOW_RE.test(inner[0]!)
+  const lastCh = inner[inner.length - 1]!
+  const endsOpening = OPENING_QUOTE_PRECEDE_RE.test(lastCh)
+    || (quoteHex === '27' && PYTHON_OPEN_PRECEDE_RE.test(inner))
+  const hasTrailingAssignment = TRAILING_ASSIGNMENT_IN_GAP_RE.test(inner)
+  if (!(startsClosing && endsOpening) && !hasTrailingAssignment) return 'value'
+  let startsKey = false
+  let opensString = false
+  if (startsWithEncodedQuotedKey(text, q2Close, quoteHex)) {
+    startsKey = true
+    opensString = true
+  } else if (encodedOpensNextToken(text, q2Close)) {
+    const q3 = scanEncodedQuotedEnd(text, q2Close, quoteHex, encoded)
+    if (q3 !== undefined) {
+      const q3Inner = decodePercentGap(text.slice(q2Close, q3 - 3))
+      opensString = !TRAILING_ASSIGNMENT_IN_GAP_RE.test(q3Inner)
+        && isAfterEncodedClosedString(text, q3, encoded)
+    }
+  }
+  if (hasTrailingAssignment && !startsKey && opensString) {
+    if (!startsClosing) return 'opened-neighbor'
+    if (
+      isHorizontalSpace(inner[0])
+      && !OUTER_FIELD_START_RE.test(inner.trimStart())
+      && !STRUCTURAL_GAP_CHAR_RE.test(inner)
+    ) {
+      return 'opened-neighbor'
+    }
+    return 'gap'
+  }
+  if (startsClosing && endsOpening && opensString) return 'gap'
+  return 'value'
+}
+
+function unclosedQuotedFallbackStart(
+  text: string,
+  innerStart: number,
+  getEnclosingOpen: () => boolean,
+  encoded = false,
+): number {
+  if (innerStart >= text.length) return -1
+  const first = text[innerStart]!
+  if (first === '\r' || first === '\n' || first === '&' || first === '#') return -1
+  if (encoded) {
+    if (isEncodedClosingFollow(text, innerStart) && getEnclosingOpen()) return -1
+    if (HARD_CLOSER_RE.test(first)) return -1
+    if (first === '%') {
+      const hex = hexPairAt(text, innerStart + 1)
+      if (hex === undefined) return -1
+      if (ENCODED_HARD_CLOSER_HEX.has(hex) || hex === '0a' || hex === '0d' || hex === '26' || hex === '23') {
+        return -1
+      }
+      if (hex === '2c' || hex === '3a') {
+        const afterSep = innerStart + 3
+        if (afterSep >= text.length || isEncodedClosingFollow(text, afterSep)) return -1
+        if (text[afterSep] === '&' || text[afterSep] === '#') return -1
+        if (text[afterSep] === '%') {
+          const nextHex = hexPairAt(text, afterSep + 1)
+          if (nextHex === '26' || nextHex === '23') return -1
+        }
+        if (hex === '2c' && ENCODED_JSON_LITERAL_PREFIX_RE.test(text.slice(afterSep, afterSep + 32))) return -1
+        if (ENCODED_OUTER_FIELD_START_RE.test(text.slice(afterSep, afterSep + 64))) return -1
+        return afterSep
+      }
+    } else if (first === ',' || first === ':') {
+      const afterSep = innerStart + 1
+      if (afterSep >= text.length || isEncodedClosingFollow(text, afterSep)) return -1
+      if (text[afterSep] === '&' || text[afterSep] === '#') return -1
+      if (first === ',' && ENCODED_JSON_LITERAL_PREFIX_RE.test(text.slice(afterSep, afterSep + 32))) return -1
+      if (ENCODED_OUTER_FIELD_START_RE.test(text.slice(afterSep, afterSep + 64))) return -1
+      return afterSep
+    }
+    let tokStart = innerStart
+    while (tokStart < text.length) {
+      if (isHorizontalSpace(text[tokStart])) {
+        tokStart += 1
+        continue
+      }
+      if (text[tokStart] === '%') {
+        const hex = hexPairAt(text, tokStart + 1)
+        if (hex === '20' || hex === '09') {
+          tokStart += 3
+          continue
+        }
+      }
+      break
+    }
+    if (tokStart >= text.length || isEncodedClosingFollow(text, tokStart)) return -1
+    if (text[tokStart] === '&' || text[tokStart] === '#' || text[tokStart] === '"' || text[tokStart] === "'") return -1
+    if (text[tokStart] === '%') {
+      const hex = hexPairAt(text, tokStart + 1)
+      if (hex === '26' || hex === '23' || hex === '22' || hex === '27') return -1
+    }
+    if (tokStart > innerStart && ENCODED_OUTER_FIELD_START_RE.test(text.slice(tokStart, tokStart + 64))) return -1
+    return tokStart
+  }
+  if (CLOSING_QUOTE_FOLLOW_RE.test(first) && getEnclosingOpen()) return -1
+  if (/[})\];>]/.test(first)) return -1
+  if (/[.!?+/—–-]/.test(first)) {
+    const afterPunct = innerStart + 1
+    if (afterPunct >= text.length || CLOSING_QUOTE_FOLLOW_RE.test(text[afterPunct]!)) return -1
+    return innerStart
+  }
+  if (first === ',' || first === ':') {
+    const afterSep = innerStart + 1
+    if (afterSep >= text.length || CLOSING_QUOTE_FOLLOW_RE.test(text[afterSep]!)) return -1
+    if (text[afterSep] === '&' || text[afterSep] === '#' || text[afterSep] === '"' || text[afterSep] === "'") return -1
+    if (first === ',' && JSON_LITERAL_PREFIX_RE.test(text.slice(afterSep, afterSep + 32))) return -1
+    if (OUTER_FIELD_START_RE.test(text.slice(afterSep, afterSep + 64))) return -1
+    return afterSep
+  }
+  let tokStart = innerStart
+  while (isHorizontalSpace(text[tokStart])) tokStart += 1
+  if (tokStart >= text.length) return -1
+  if (tokStart > innerStart) {
+    const ch = text[tokStart]!
+    if (CLOSING_QUOTE_FOLLOW_RE.test(ch) || ch === '&' || ch === '#' || ch === '"' || ch === "'") return -1
+    if (OUTER_FIELD_START_RE.test(text.slice(tokStart, tokStart + 64))) return -1
+  }
+  return tokStart
+}
+
+function hasGluedRawTail(text: string, pos: number, queryDelim?: 'raw' | 'encoded'): boolean {
+  if (pos >= text.length) return false
+  const ch = text[pos]!
+  if (CLOSING_QUOTE_FOLLOW_RE.test(ch) || ch === '"' || ch === "'" || ch === '\\' || ch === '&' || ch === '#') {
+    return false
+  }
+  if (queryDelim !== undefined && ch === '%') {
+    const hex = hexPairAt(text, pos + 1)
+    if (
+      hex === undefined
+      || hex === '26' || hex === '23' || hex === '22' || hex === '27'
+      || ENCODED_CLOSING_HEX.has(hex)
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function hasGluedEncodedTail(text: string, pos: number): boolean {
+  if (pos >= text.length) return false
+  const ch = text[pos]!
+  if (CLOSING_QUOTE_FOLLOW_RE.test(ch) || ch === '"' || ch === "'" || ch === '\\' || ch === '&' || ch === '#') {
+    return false
+  }
+  if (ch === '%') {
+    const hex = hexPairAt(text, pos + 1)
+    if (
+      hex === undefined
+      || hex === '26' || hex === '23' || hex === '22' || hex === '27'
+      || ENCODED_CLOSING_HEX.has(hex)
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
 function scanQueryAuthParamValueEnd(
   text: string,
   valueStart: number,
@@ -853,18 +1225,33 @@ function scanSingleQueryAuthParam(
   const openQuote = readQuoteDelimiter(text, valStart)
   if (openQuote !== '') {
     const innerStart = valStart + openQuote.length
-    if (isClosingEnclosingQuote(text, valStart, openQuote, getTracker?.(), pos)) return -1
-    const quotedEnd = scanQuotedEnd(text, innerStart, openQuote, encoded ? 'encoded' : 'raw')
+    const queryDelim = encoded ? 'encoded' : 'raw'
+    let enclosingOpen: boolean | undefined
+    const getEnclosingOpen = (): boolean => {
+      if (enclosingOpen === undefined) {
+        enclosingOpen = isEnclosingQuoteAt(text, valStart, openQuote, getTracker?.(), pos)
+      }
+      return enclosingOpen
+    }
+    const quotedEnd = scanQuotedEnd(text, innerStart, openQuote, queryDelim)
     if (quotedEnd !== undefined) {
       const inner = text.slice(innerStart, quotedEnd.valueEnd)
-      const nextCh = text[quotedEnd.closeEnd]
-      const opensNextToken = nextCh !== undefined && !/[\s,;:})\]"'\\&#]/.test(nextCh)
-      if (opensNextToken && JSON_GAP_RE.test(inner)) return -1
-      if (!(opensNextToken && TRAILING_ASSIGNMENT_IN_GAP_RE.test(inner))) return quotedEnd.closeEnd
+      const verdict = isClosedOuterQuoteGap(text, inner, quotedEnd.closeEnd, openQuote, getEnclosingOpen, queryDelim)
+      if (verdict === 'gap') return valStart
+      if (verdict === 'value') {
+        if (hasGluedRawTail(text, quotedEnd.closeEnd, queryDelim)) {
+          return Math.max(
+            quotedEnd.closeEnd,
+            scanQueryAuthParamValueEnd(text, quotedEnd.closeEnd, encoded, getTracker?.(), pos),
+          )
+        }
+        return quotedEnd.closeEnd
+      }
     }
-    if (innerStart >= text.length || CLOSING_QUOTE_FOLLOW_RE.test(text[innerStart]!)) return -1
-    const unquotedEnd = scanQueryAuthParamValueEnd(text, innerStart, encoded, getTracker?.(), pos)
-    return unquotedEnd > innerStart ? unquotedEnd : -1
+    const fallbackStart = unclosedQuotedFallbackStart(text, innerStart, getEnclosingOpen, false)
+    if (fallbackStart === -1) return valStart
+    const unquotedEnd = scanQueryAuthParamValueEnd(text, fallbackStart, encoded, getTracker?.(), pos)
+    return unquotedEnd > fallbackStart ? unquotedEnd : valStart
   }
   if (text[valStart] === '%') {
     const quoteHex = hexPairAt(text, valStart + 1)
@@ -873,13 +1260,22 @@ function scanSingleQueryAuthParam(
       const quotedEnd = scanEncodedQuotedEnd(text, innerStart, quoteHex, encoded)
       if (quotedEnd !== undefined) {
         const inner = decodePercentGap(text.slice(innerStart, quotedEnd - 3))
-        const opensNextToken = encodedOpensNextToken(text, quotedEnd)
-        if (opensNextToken && JSON_GAP_RE.test(inner)) return valStart
-        if (!(opensNextToken && TRAILING_ASSIGNMENT_IN_GAP_RE.test(inner))) return quotedEnd
+        const verdict = isEncodedClosedOuterQuoteGap(text, inner, quotedEnd, quoteHex, encoded)
+        if (verdict === 'gap') return valStart
+        if (verdict === 'value') {
+          if (hasGluedEncodedTail(text, quotedEnd)) {
+            return Math.max(
+              quotedEnd,
+              scanQueryAuthParamValueEnd(text, quotedEnd, encoded, getTracker?.(), pos),
+            )
+          }
+          return quotedEnd
+        }
       }
-      if (isEncodedClosingFollow(text, innerStart)) return valStart
-      const unquotedEnd = scanQueryAuthParamValueEnd(text, innerStart, encoded, getTracker?.(), pos)
-      return unquotedEnd > innerStart ? unquotedEnd : -1
+      const fallbackStart = unclosedQuotedFallbackStart(text, innerStart, () => false, true)
+      if (fallbackStart === -1) return valStart
+      const unquotedEnd = scanQueryAuthParamValueEnd(text, fallbackStart, encoded, getTracker?.(), pos)
+      return unquotedEnd > fallbackStart ? unquotedEnd : valStart
     }
   }
   const ch = text[valStart]!
@@ -934,44 +1330,65 @@ function scanQueryQuotedValueEnd(
   const openQuote = readQuoteDelimiter(text, start)
   if (openQuote !== '') {
     const innerStart = start + openQuote.length
-    // Avoid swallowing the closing quote of an outer JSON/log string (e.g. `{"url": "...?token=", "ok": 1}`).
-    if (
-      (openQuote.length === 1 && (innerStart >= text.length || /[\s,})\];]/.test(text[innerStart]!)))
-      || isClosingEnclosingQuote(text, start, openQuote, tracker, advanceTo)
-    ) {
-      return start
+    const queryDelim = encoded ? 'encoded' : 'raw'
+    let enclosingOpen: boolean | undefined
+    const getEnclosingOpen = (): boolean => {
+      if (enclosingOpen === undefined) {
+        enclosingOpen = isEnclosingQuoteAt(text, start, openQuote, tracker, advanceTo)
+      }
+      return enclosingOpen
     }
-    const quotedEnd = scanQuotedEnd(text, innerStart, openQuote, encoded ? 'encoded' : 'raw')
+    const quotedEnd = scanQuotedEnd(text, innerStart, openQuote, queryDelim)
     if (quotedEnd !== undefined) {
       const inner = text.slice(innerStart, quotedEnd.valueEnd)
-      const nextCh = text[quotedEnd.closeEnd]
-      const opensNextToken = nextCh !== undefined && !/[\s,;:})\]"'\\&#]/.test(nextCh)
-      if (opensNextToken && JSON_GAP_RE.test(inner)) return start
-      if (!(opensNextToken && TRAILING_ASSIGNMENT_IN_GAP_RE.test(inner))) return quotedEnd.closeEnd
+      const verdict = isClosedOuterQuoteGap(text, inner, quotedEnd.closeEnd, openQuote, getEnclosingOpen, queryDelim)
+      if (verdict === 'gap') return start
+      if (verdict === 'value') {
+        if (hasGluedRawTail(text, quotedEnd.closeEnd, queryDelim)) {
+          return Math.max(
+            quotedEnd.closeEnd,
+            encoded
+              ? scanEncodedQueryValueEnd(text, quotedEnd.closeEnd, tracker, advanceTo)
+              : scanQueryValueEnd(text, quotedEnd.closeEnd, tracker, advanceTo),
+          )
+        }
+        return quotedEnd.closeEnd
+      }
     }
-    if (innerStart >= text.length || CLOSING_QUOTE_FOLLOW_RE.test(text[innerStart]!)) return start
+    const fallbackStart = unclosedQuotedFallbackStart(text, innerStart, getEnclosingOpen, false)
+    if (fallbackStart === -1) return start
     const fallbackEnd = encoded
-      ? scanEncodedQueryValueEnd(text, innerStart, tracker, advanceTo)
-      : scanQueryValueEnd(text, innerStart, tracker, advanceTo)
-    return fallbackEnd > innerStart ? fallbackEnd : start
+      ? scanEncodedQueryValueEnd(text, fallbackStart, tracker, advanceTo)
+      : scanQueryValueEnd(text, fallbackStart, tracker, advanceTo)
+    return fallbackEnd > fallbackStart ? fallbackEnd : start
   }
   if (text[start] === '%') {
     const quoteHex = hexPairAt(text, start + 1)
     if (quoteHex === '22' || quoteHex === '27') {
       const innerStart = start + 3
-      if (innerStart >= text.length || /[\s,})\];]/.test(text[innerStart]!)) return start
       const quotedEnd = scanEncodedQuotedEnd(text, innerStart, quoteHex, encoded)
       if (quotedEnd !== undefined) {
         const inner = decodePercentGap(text.slice(innerStart, quotedEnd - 3))
-        const opensNextToken = encodedOpensNextToken(text, quotedEnd)
-        if (opensNextToken && JSON_GAP_RE.test(inner)) return start
-        if (!(opensNextToken && TRAILING_ASSIGNMENT_IN_GAP_RE.test(inner))) return quotedEnd
+        const verdict = isEncodedClosedOuterQuoteGap(text, inner, quotedEnd, quoteHex, encoded)
+        if (verdict === 'gap') return start
+        if (verdict === 'value') {
+          if (hasGluedEncodedTail(text, quotedEnd)) {
+            return Math.max(
+              quotedEnd,
+              encoded
+                ? scanEncodedQueryValueEnd(text, quotedEnd, tracker, advanceTo)
+                : scanQueryValueEnd(text, quotedEnd, tracker, advanceTo),
+            )
+          }
+          return quotedEnd
+        }
       }
-      if (isEncodedClosingFollow(text, innerStart)) return start
+      const fallbackStart = unclosedQuotedFallbackStart(text, innerStart, () => false, true)
+      if (fallbackStart === -1) return start
       const fallbackEnd = encoded
-        ? scanEncodedQueryValueEnd(text, innerStart, tracker, advanceTo)
-        : scanQueryValueEnd(text, innerStart, tracker, advanceTo)
-      return fallbackEnd > innerStart ? fallbackEnd : start
+        ? scanEncodedQueryValueEnd(text, fallbackStart, tracker, advanceTo)
+        : scanQueryValueEnd(text, fallbackStart, tracker, advanceTo)
+      return fallbackEnd > fallbackStart ? fallbackEnd : start
     }
   }
   return start
@@ -1207,29 +1624,30 @@ function scanUnquotedKeyValueEnd(
       const openQuote = readQuoteDelimiter(text, valueEnd)
       if (openQuote !== '') {
         const innerStart = valueEnd + openQuote.length
-        if (openQuote.length === 1 && (innerStart >= text.length || /[\s,})\];]/.test(text[innerStart]!))) {
-          break
-        }
-        if (innerStart >= text.length || CLOSING_QUOTE_FOLLOW_RE.test(text[innerStart]!)) {
-          if (tracker !== undefined && cookieTracker === undefined) {
-            if (tracker.cursor < advanceTo) advanceQuoteTracker(tracker, text, advanceTo)
-            cookieTracker = { cursor: tracker.cursor, stack: tracker.stack.slice() }
+        let enclosingOpen: boolean | undefined
+        const getEnclosingOpen = (): boolean => {
+          if (enclosingOpen === undefined) {
+            if (tracker !== undefined && cookieTracker === undefined) {
+              if (tracker.cursor < advanceTo) advanceQuoteTracker(tracker, text, advanceTo)
+              cookieTracker = { cursor: tracker.cursor, stack: tracker.stack.slice() }
+            }
+            enclosingOpen = isEnclosingQuoteAt(text, valueEnd, openQuote, cookieTracker, valueEnd)
           }
-          if (isEnclosingQuoteAt(text, valueEnd, openQuote, cookieTracker, valueEnd)) break
+          return enclosingOpen
         }
         const quotedEnd = scanQuotedEnd(text, innerStart, openQuote)
         if (quotedEnd !== undefined) {
           const inner = text.slice(innerStart, quotedEnd.valueEnd)
-          const nextCh = text[quotedEnd.closeEnd]
-          const opensNextToken = nextCh !== undefined && !/[\s,;:})\]"'\\]/.test(nextCh)
-          if (opensNextToken && JSON_GAP_RE.test(inner)) break
-          if (!(opensNextToken && TRAILING_ASSIGNMENT_IN_GAP_RE.test(inner))) {
+          const verdict = isClosedOuterQuoteGap(text, inner, quotedEnd.closeEnd, openQuote, getEnclosingOpen)
+          if (verdict === 'gap') break
+          if (verdict === 'value') {
             valueEnd = quotedEnd.closeEnd
             continue
           }
         }
-        if (innerStart >= text.length || CLOSING_QUOTE_FOLLOW_RE.test(text[innerStart]!)) break
-        valueEnd = innerStart
+        const fallbackStart = unclosedQuotedFallbackStart(text, innerStart, getEnclosingOpen, false)
+        if (fallbackStart === -1 || KEY_VALUE_BREAK.test(text[fallbackStart]!)) break
+        valueEnd = fallbackStart
         continue
       }
     }
@@ -1297,20 +1715,37 @@ function scanNestedQuotedValueEnd(
   openQuote: string,
   tracker?: QuoteTracker,
   advanceTo = quotePos,
+  queryDelim?: 'raw' | 'encoded',
 ): number {
   const innerStart = quotePos + openQuote.length
-  if (isClosingEnclosingQuote(text, quotePos, openQuote, tracker, advanceTo)) return -1
-  const quotedEnd = scanQuotedEnd(text, innerStart, openQuote)
+  let enclosingOpen: boolean | undefined
+  const getEnclosingOpen = (): boolean => {
+    if (enclosingOpen === undefined) {
+      enclosingOpen = isEnclosingQuoteAt(text, quotePos, openQuote, tracker, advanceTo)
+    }
+    return enclosingOpen
+  }
+  const quotedEnd = scanQuotedEnd(text, innerStart, openQuote, queryDelim)
   if (quotedEnd !== undefined) {
     const inner = text.slice(innerStart, quotedEnd.valueEnd)
-    const nextCh = text[quotedEnd.closeEnd]
-    const opensNextToken = nextCh !== undefined && !/[\s,;:})\]"'\\]/.test(nextCh)
-    if (opensNextToken && JSON_GAP_RE.test(inner)) return -1
-    if (!(opensNextToken && TRAILING_ASSIGNMENT_IN_GAP_RE.test(inner))) return quotedEnd.closeEnd
+    const verdict = isClosedOuterQuoteGap(text, inner, quotedEnd.closeEnd, openQuote, getEnclosingOpen, queryDelim)
+    if (verdict === 'gap') return -1
+    if (verdict === 'value') {
+      if (hasGluedRawTail(text, quotedEnd.closeEnd, queryDelim)) {
+        const tailEnd = queryDelim !== undefined
+          ? scanQueryAuthParamValueEnd(text, quotedEnd.closeEnd, queryDelim === 'encoded', tracker, advanceTo)
+          : scanUnquotedKeyValueEnd(text, quotedEnd.closeEnd, false, tracker, advanceTo)
+        return Math.max(quotedEnd.closeEnd, tailEnd)
+      }
+      return quotedEnd.closeEnd
+    }
   }
-  if (innerStart >= text.length || CLOSING_QUOTE_FOLLOW_RE.test(text[innerStart]!)) return -1
-  const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false, tracker, advanceTo)
-  return unquotedEnd > innerStart ? unquotedEnd : -1
+  const fallbackStart = unclosedQuotedFallbackStart(text, innerStart, getEnclosingOpen, false)
+  if (fallbackStart === -1) return -1
+  const unquotedEnd = queryDelim !== undefined
+    ? scanQueryAuthParamValueEnd(text, fallbackStart, queryDelim === 'encoded', tracker, advanceTo)
+    : scanUnquotedKeyValueEnd(text, fallbackStart, false, tracker, advanceTo)
+  return unquotedEnd > fallbackStart ? unquotedEnd : -1
 }
 
 function scanSingleAuthParam(
@@ -1393,7 +1828,10 @@ function scanKeyValueEnd(
   if (openQuote !== '') {
     const quotedEnd = scanQuotedEnd(text, valueStart, openQuote)
     if (quotedEnd !== undefined) {
-      return { valueEnd: quotedEnd.valueEnd, closeEnd: quotedEnd.closeEnd, quoted: true }
+      const inner = text.slice(valueStart, quotedEnd.valueEnd)
+      if (isClosedOuterQuoteGap(text, inner, quotedEnd.closeEnd, openQuote, () => false) !== 'opened-neighbor') {
+        return { valueEnd: quotedEnd.valueEnd, closeEnd: quotedEnd.closeEnd, quoted: true }
+      }
     }
   }
   const isCookie = normalizedKey === 'cookie' || normalizedKey === 'setcookie'
@@ -1407,6 +1845,7 @@ function scanNestedQuotedAssignmentEnd(
   start: number,
   tracker?: QuoteTracker,
   advanceTo = start,
+  queryDelim?: 'raw' | 'encoded',
 ): number {
   NESTED_ASSIGNMENT_PREFIX_RE.lastIndex = start
   const prefix = NESTED_ASSIGNMENT_PREFIX_RE.exec(text)
@@ -1414,7 +1853,7 @@ function scanNestedQuotedAssignmentEnd(
   const quotePos = start + prefix[0].length
   const openQuote = readQuoteDelimiter(text, quotePos)
   if (openQuote === '') return -1
-  return scanNestedQuotedValueEnd(text, quotePos, openQuote, tracker, advanceTo)
+  return scanNestedQuotedValueEnd(text, quotePos, openQuote, tracker, advanceTo, queryDelim)
 }
 const BEARER_PREFIX_RE = /\b(?:Bearer|Basic)(?:[ \t\u00A0]|%20|\+)+/gi
 const RAW_AUTH_QUERY_PREFIX_RE = /(?:[?&#]|&amp;)(?:proxy[-_]?)?authorization[ \t\u00A0]*=[ \t\u00A0]*$/i
@@ -1426,7 +1865,8 @@ function scanBearerQuotedAssignmentListEnd(
   querySep: boolean,
   tracker: QuoteTracker,
 ): number {
-  let end = scanNestedQuotedAssignmentEnd(text, start, tracker, start)
+  const queryDelim = querySep ? 'raw' : undefined
+  let end = scanNestedQuotedAssignmentEnd(text, start, tracker, start, queryDelim)
   if (end <= start) return -1
   let listTracker: QuoteTracker | undefined
   const getListTracker = (): QuoteTracker => {
@@ -1455,7 +1895,18 @@ function scanBearerQuotedAssignmentListEnd(
     } else {
       while (isHorizontalSpace(text[next])) next += 1
     }
-    const nextEnd = scanNestedQuotedAssignmentEnd(text, next, getListTracker(), next)
+    let nextEnd = scanNestedQuotedAssignmentEnd(text, next, getListTracker(), next, queryDelim)
+    if (nextEnd <= next) {
+      const keyMatch = (querySep ? AUTH_PARAM_NAME_RE : AUTH_PARAM_KEY_RE).exec(text.slice(next, next + 64))
+      if (keyMatch !== null) {
+        const keyName = querySep ? keyMatch[0] : keyMatch[1]!
+        if (!UNQUOTED_NON_AUTH_KEYS.has(normalizeSensitiveKey(keyName))) {
+          nextEnd = querySep
+            ? scanSingleQueryAuthParam(text, next, false, getListTracker)
+            : scanSingleAuthParam(text, next, getListTracker)
+        }
+      }
+    }
     if (nextEnd <= next) break
     end = nextEnd
   }
@@ -1496,7 +1947,11 @@ function redactBearerNestedAssignments(text: string): string {
   }
   return copied === 0 ? text : out + text.slice(copied)
 }
-function redactKeyValueCredentials(text: string, keySpans: ReadonlyArray<readonly [number, number]>): string {
+function redactKeyValueCredentials(
+  text: string,
+  keySpans: ReadonlyArray<readonly [number, number]>,
+  preserveSchemeBeforeNewline = false,
+): string {
   const placeholderSpans = atomicPlaceholderSpans(text)
   const tracker = createQuoteTracker()
   KEY_VALUE_CANDIDATE_RE.lastIndex = 0
@@ -1538,6 +1993,15 @@ function redactKeyValueCredentials(text: string, keySpans: ReadonlyArray<readonl
       const firstWordRaw = text.slice(valueStart, valueEnd)
       const firstWord = firstWordRaw.toLowerCase()
       const hasSpaceAfter = isHorizontalSpace(text[valueEnd])
+      if (
+        preserveSchemeBeforeNewline
+        && !hasSpaceAfter
+        && (text[valueEnd] === '\n' || text[valueEnd] === '\r')
+        && (firstWord === 'bearer' || firstWord === 'basic' || (isAuthHeader && KNOWN_AUTH_SCHEMES.has(firstWord)))
+      ) {
+        KEY_VALUE_CANDIDATE_RE.lastIndex = valueEnd
+        continue
+      }
       if (hasSpaceAfter && firstWord !== '[hidden]') {
         let afterSpace = valueEnd
         while (isHorizontalSpace(text[afterSpace])) afterSpace += 1
@@ -1576,7 +2040,7 @@ function redactKeyValueCredentials(text: string, keySpans: ReadonlyArray<readonl
               nextEnd = nestedEnd > afterSpace ? nestedEnd : afterSpace
             } else {
               nextEnd = Math.max(
-                scanUnquotedKeyValueEnd(text, afterSpace, false),
+                scanUnquotedKeyValueEnd(text, afterSpace, false, tracker, valueStart),
                 scanNestedQuotedAssignmentEnd(text, afterSpace, tracker, valueStart),
               )
             }
@@ -1587,7 +2051,15 @@ function redactKeyValueCredentials(text: string, keySpans: ReadonlyArray<readonl
         }
       }
     }
-    if (!quoted) valueEnd = Math.max(valueEnd, scanNestedQuotedAssignmentEnd(text, valueStart, tracker, valueStart))
+    if (!quoted) {
+      const nestedEnd = scanNestedQuotedAssignmentEnd(text, valueStart, tracker, valueStart)
+      if (nestedEnd > valueEnd) {
+        valueEnd = nestedEnd
+        if ((normalizedKey === 'cookie' || normalizedKey === 'setcookie') && text[valueEnd] === ';') {
+          valueEnd = scanUnquotedKeyValueEnd(text, valueEnd, true, tracker, valueStart)
+        }
+      }
+    }
     const rawValue = text.slice(valueStart, valueEnd)
     const nextIndex = quoted ? scanned.closeEnd : valueEnd
     if (
@@ -1618,6 +2090,35 @@ function truncateDiagnosticText(out: string, maxLength: number): string {
   return `${out.slice(0, cut)}…`
 }
 
+function stripControlCharsKeepNewlines(raw: string): string {
+  let out = ''
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i)
+    if (code === 0x0a || code === 0x0d) {
+      out += '\n'
+    } else if (code === 0x09) {
+      out += ' '
+    } else if (code >= 0x20 && code !== 0x7f) {
+      out += raw[i]
+    }
+  }
+  return out
+}
+
+function redactSocketDiagnosticCredentials(text: string, preserveSchemeBeforeNewline = false): string {
+  let out = text
+  out = out.replace(PEM_BLOCK_RE, '[hidden]')
+  out = out.replace(URL_USERINFO_RE, '$1[hidden]@')
+  out = redactEncodedUrlUserinfo(out)
+  out = redactBearerNestedAssignments(out)
+  for (const [pattern, replacement] of CREDENTIAL_PATTERNS) {
+    out = out.replace(pattern, replacement)
+  }
+  out = redactEncodedQueryCredentials(out)
+  const queryCleaned = redactQueryCredentials(out)
+  return redactKeyValueCredentials(queryCleaned.text, queryCleaned.keySpans, preserveSchemeBeforeNewline)
+}
+
 /**
  * Strips control characters, redacts credentials (URL userinfo, query/fragment tokens,
  * Bearer/Basic headers, JWTs, API keys, PEM blocks, and key=value secrets), and bounds length.
@@ -1628,18 +2129,21 @@ export function sanitizeSocketDiagnosticText(
   beforeTruncate?: (text: string) => string,
 ): string {
   if (typeof input !== 'string') return ''
-  let out = stripControlChars(input)
-  if (out === '') return ''
-  out = out.replace(PEM_BLOCK_RE, '[hidden]')
-  out = out.replace(URL_USERINFO_RE, '$1[hidden]@')
-  out = redactEncodedUrlUserinfo(out)
-  out = redactBearerNestedAssignments(out)
-  for (const [pattern, replacement] of CREDENTIAL_PATTERNS) {
-    out = out.replace(pattern, replacement)
+  let out: string
+  if (input.includes('\n') || input.includes('\r')) {
+    const preserved = stripControlCharsKeepNewlines(input)
+    if (preserved.trim() === '') return ''
+    // Redact before flattening newlines so QuoteTracker resets on line boundaries (preventing
+    // a stray quote on an earlier line from poisoning later lines), then collapse control chars
+    // and re-run once to catch split-line `key:\n value` / `{"token":\n "secret"}` forms.
+    out = stripControlChars(redactSocketDiagnosticCredentials(preserved, true))
+    if (out === '') return ''
+    out = redactSocketDiagnosticCredentials(out, false)
+  } else {
+    out = stripControlChars(input)
+    if (out === '') return ''
+    out = redactSocketDiagnosticCredentials(out, false)
   }
-  out = redactEncodedQueryCredentials(out)
-  const queryCleaned = redactQueryCredentials(out)
-  out = redactKeyValueCredentials(queryCleaned.text, queryCleaned.keySpans)
   if (typeof beforeTruncate === 'function') {
     try {
       const transformed = beforeTruncate(out)
