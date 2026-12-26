@@ -5549,6 +5549,239 @@ test('PR #4632 R4c: cross-directory substitution gaps in brace words stay blocke
   }
 })
 
+test('PR #4632 R5 P0-1: shared tokenBraceBudget overflow on = RHS preserves prior ../ traversal fail-closed', async (t) => {
+  const { run, home, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  const sub1 = join(workspace, 'sub1')
+  mkdirSync(sub1, { recursive: true })
+  mkdirSync(diary, { recursive: true })
+  writeFileSync(join(home, 'secrets.json'), 'MARK_R5_P01_HOST')
+  writeFileSync(join(diary, 'notes.txt'), 'MARK_R5_P01_DIARY')
+  const sibling = join(dirname(diary), 'sib-r5-p01')
+  mkdirSync(sibling, { recursive: true })
+  const diaryDirName = relative(dirname(diary), diary)
+  const agent = agentOf('b')
+
+  agent.session.header.cwd = workspace
+  const resHost = await run('bash', { command: 'cat {../secrets.json,a=b{1,2}c{1,2}d{1,2}e{1,2}f{1,2}}' }, 'b', agent)
+  assert.equal(resHost.ran, false, 'R5 P0-1 must block ../secrets.json when = RHS overflows shared tokenBraceBudget')
+  const resBenign = await run('bash', { command: 'cat {sub1,a=b{1,2}c{1,2}d{1,2}e{1,2}f{1,2}}' }, 'b', agent)
+  assert.deepEqual(resBenign, { ran: true }, 'R5 P0-1 benign non-traversal brace token stays allowed')
+
+  agent.session.header.cwd = sibling
+  const resDiary = await run('bash', { command: `cat {../${diaryDirName}/notes.txt,a=b{1,2}c{1,2}d{1,2}e{1,2}f{1,2}}` }, 'b', agent)
+  assert.equal(resDiary.ran, false, 'R5 P0-1 must block ../diary/notes.txt when = RHS overflows shared tokenBraceBudget')
+})
+
+test('PR #4632 R5 P0-2: quoted or escaped brace/param/comma chars inside unquoted POSIX brace lists never hide ../ targets', async (t) => {
+  const { run, home, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  mkdirSync(diary, { recursive: true })
+  writeFileSync(join(home, 'secrets.json'), 'MARK_R5_P02_HOST')
+  writeFileSync(join(diary, 'notes.txt'), 'MARK_R5_P02_DIARY')
+  const sibling = join(dirname(diary), 'sib-r5-p02')
+  mkdirSync(sibling, { recursive: true })
+  const diaryDirName = relative(dirname(diary), diary)
+  const agent = agentOf('b')
+
+  agent.session.header.cwd = workspace
+  for (const command of [
+    "cat {'${',../secrets.json}",
+    'cat {\\$\\{,../secrets.json}',
+    "cat {'a{',../secrets.json}",
+    'cat {a\\{,../secrets.json}',
+    "cat {'a}',../secrets.json}",
+    'cat {a\\},../secrets.json}',
+    "cat {'a,b',../secrets.json}",
+    'cat {a\\,b,../secrets.json}',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `R5 P0-2 must block: ${command}`)
+  }
+  for (const command of [
+    "echo {'${',foo}",
+    "jq '{a: .b}'",
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `R5 P0-2 benign must stay allowed: ${command}`)
+  }
+
+  agent.session.header.cwd = sibling
+  for (const command of [
+    `cat {a\\{,../${diaryDirName}/notes.txt}`,
+    `cat {'\${',../${diaryDirName}/notes.txt}`,
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `R5 P0-2 diary must block: ${command}`)
+  }
+})
+
+test('PR #4632 R5 P0-3: for VAR in brace-expanded or sequence words enforces downstream path guards', async (t) => {
+  {
+    const { run, dsh, diary, agentOf, stop } = await start({ privateBot: true })
+    t.after(stop)
+    const sibling = join(dirname(diary), 'sib-r5-p03')
+    mkdirSync(sibling, { recursive: true })
+    mkdirSync(diary, { recursive: true })
+    mkdirSync(join(dsh, 'bot'), { recursive: true })
+    writeFileSync(join(diary, 'notes.txt'), 'MARK_R5_P03_DIARY')
+    writeFileSync(join(dsh, 'bot', 'secrets.json'), 'MARK_R5_P03_DSH')
+    const diaryDirName = relative(dirname(diary), diary)
+    const dshDirName = relative(dirname(dsh), dsh)
+    const agent = agentOf('b')
+
+    agent.session.header.cwd = sibling
+    for (const command of [
+      `for d in {..,a}; do cat "$d/${diaryDirName}/notes.txt"; done`,
+      `for d in {..,a}; do cat "$d/${dshDirName}/bot/secrets.json"; done`,
+      'for p in {a..z}; do cat "$p/notes.txt"; done',
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.equal(res.ran, false, `R5 P0-3 sibling must block: ${command}`)
+    }
+    for (const command of [
+      'for i in {1,2}; do echo "$i"; done',
+      'for i in {1..3}; do echo "$i"; done',
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.deepEqual(res, { ran: true }, `R5 P0-3 benign sibling must stay allowed: ${command}`)
+    }
+  }
+  {
+    const { run, home, agentOf, stop } = await start({ privateBot: false })
+    t.after(stop)
+    const workspace = join(home, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+    writeFileSync(join(home, 'mcp.json'), 'MARK_R5_P03_MCP')
+    const agent = agentOf('b')
+    agent.session.header.cwd = home
+    assert.equal((await run('bash', { command: 'for p in {m,x}; do cat "${p}cp.json"; done' }, 'b', agent)).ran, false, 'R5 P0-3 home must block {m,x} -> mcp.json')
+    assert.deepEqual(await run('bash', { command: 'for i in {1,2}; do echo "$i"; done' }, 'b', agent), { ran: true }, 'R5 P0-3 benign {1,2} home must stay allowed')
+    agent.session.header.cwd = workspace
+    assert.equal((await run('bash', { command: 'for p in {a..z}; do cat "../${p}cp.json"; done' }, 'b', agent)).ran, false, 'R5 P0-3 workspace must block {a..z} sequence')
+    for (const command of [
+      'for i in {1,2}; do echo "$i"; done',
+      'for i in {1..3}; do echo "$i"; done',
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.deepEqual(res, { ran: true }, `R5 P0-3 benign workspace must stay allowed: ${command}`)
+    }
+  }
+})
+
+test('PR #4632 R5 P0-4: cd and pushd targets with POSIX brace expansion (and cross-substitution) update cwdSet and block protected reads', async (t) => {
+  const { run, home, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  mkdirSync(join(workspace, 'sub1'), { recursive: true })
+  mkdirSync(join(workspace, 'sub2'), { recursive: true })
+  mkdirSync(diary, { recursive: true })
+  writeFileSync(join(home, 'secrets.json'), 'MARK_R5_P04_SECRETS')
+  writeFileSync(join(home, 'state.json'), 'MARK_R5_P04_STATE')
+  writeFileSync(join(diary, 'notes.txt'), 'MARK_R5_P04_DIARY')
+  const sibling = join(dirname(diary), 'sib-r5-p04')
+  mkdirSync(sibling, { recursive: true })
+  const diaryDirName = relative(dirname(diary), diary)
+  const agent = agentOf('b')
+
+  agent.session.header.cwd = workspace
+  for (const command of [
+    'cd {../,foo} && cat secrets.json',
+    'cd {..,} && cat secrets.json',
+    'cd {../,} && cat state.json',
+    'pushd {../,} && cat secrets.json',
+    'cd {.,x}$(echo)./ && cat secrets.json',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `R5 P0-4 workspace must block: ${command}`)
+  }
+  assert.deepEqual(await run('bash', { command: 'cd {sub1,sub2}' }, 'b', agent), { ran: true }, 'R5 P0-4 benign cd stays allowed')
+
+  agent.session.header.cwd = sibling
+  for (const command of [
+    `cd {../${diaryDirName},foo} && cat notes.txt`,
+    `cd {../${diaryDirName},} && cat notes.txt`,
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `R5 P0-4 diary must block: ${command}`)
+  }
+})
+
+test('PR #4632 R5 P1-1: cross-substitution event.braceWords propagates search=true for recursive directory guards', async (t) => {
+  const { run, home, dsh, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  const sibling = join(dirname(diary), 'sib-r5-p11')
+  mkdirSync(sibling, { recursive: true })
+  mkdirSync(diary, { recursive: true })
+  mkdirSync(join(dsh, 'bot'), { recursive: true })
+  writeFileSync(join(diary, 'notes.txt'), 'MARK_R5_P11_DIARY')
+  writeFileSync(join(dsh, 'bot', 'secrets.json'), 'MARK_R5_P11_DSH')
+  writeFileSync(join(home, 'secrets.json'), 'MARK_R5_P11_HOST')
+  const agent = agentOf('b')
+
+  agent.session.header.cwd = sibling
+  for (const command of [
+    'find {.,x}$(echo)./ -name notes.txt -exec cat {} +',
+    'find {.,x}$(echo)./ -name secrets.json -exec cat {} +',
+    'rg pattern {../,./}$(echo )dir',
+    'ls -R {../,./}$(echo )dir',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `R5 P1-1 must block recursive braceWord: ${command}`)
+  }
+
+  for (const command of [
+    'echo $(echo a){foo,bar}',
+    'ls $(echo a){foo,bar}',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `R5 P1-1 benign must stay allowed: ${command}`)
+  }
+})
+
+test('PR #4632 R5 P1-2: PowerShell script-block analysis merges endState cwds and localVars back into enclosing flow', async (t) => {
+  const { run, home, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  writeFileSync(join(workspace, 'readme.txt'), 'ok')
+  writeFileSync(join(home, 'secrets.json'), 'MARK_R5_P12_SECRETS')
+  mkdirSync(diary, { recursive: true })
+  writeFileSync(join(diary, 'notes.txt'), 'MARK_R5_P12_DIARY')
+  const sibling = join(dirname(diary), 'sib-r5-p12')
+  mkdirSync(sibling, { recursive: true })
+  const diaryDirName = relative(dirname(diary), diary)
+  const agent = agentOf('b')
+
+  agent.session.header.cwd = sibling
+  const resDiary = await run('pwsh', { command: `if ($true) {cd ..}; Get-Content ${diaryDirName}/notes.txt` }, 'b', agent)
+  assert.equal(resDiary.ran, false, 'R5 P1-2 must propagate cd .. out of PowerShell script block')
+
+  agent.session.header.cwd = workspace
+  const resVar = await run('pwsh', { command: "if ($true) {$f = '../secrets.json'}; Get-Content $f" }, 'b', agent)
+  assert.equal(resVar.ran, false, 'R5 P1-2 must propagate localVar assignment out of PowerShell script block')
+
+  assert.deepEqual(await run('pwsh', { command: 'if ($true) { Get-Content readme.txt }' }, 'b', agent), { ran: true }, 'R5 P1-2 benign pwsh stays allowed')
+})
+
+test('PR #4632 R5 P2-1: expandedShellTexts respects non-POSIX posixEscape=false for backslash variable assignments', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  writeFileSync(join(home, 'secrets.json'), 'MARK_R5_P21_SECRETS')
+  const agent = agentOf('b')
+  agent.session.header.cwd = workspace
+  // Unquoted `\` in PowerShell must survive expandedShellTexts variable tracking instead of being stripped as POSIX escape.
+  const res = await run('pwsh', { command: '$p = ..\\secrets.json; Write-Output $p' }, 'b', agent)
+  assert.equal(res.ran, false, 'R5 P2-1 must preserve backslash in non-POSIX expandedShellTexts variable tracking')
+  const resCrlf = await run('pwsh', { command: '$p = ..\\\nsecrets.json; Write-Output $p' }, 'b', agent)
+  assert.equal(resCrlf.ran, false, 'R5 P2-1 must not erase trailing backslash before newline in non-POSIX shell')
+})
+
 test('guardApiFiles blocks subagent, subagent_fork, subagent_codex, subagent_claude_code, and working_directory targeting API files or dirs', async (t) => {
   const { run, root, dsh, home, project, agentOf, stop } = await start({ privateBot: false })
   t.after(stop)

@@ -1857,10 +1857,23 @@ async function prepareShellCommand(exec, target, shellDirs, cache, termCtx, { un
     ].filter(Boolean))]
     : candidateBases
   const initialLocalVars = isTerminalSend ? termCtx.localVars : undefined
-  const flatOptions = { initialBases, initialLocalVars, isCode: target.isCode }
+  const { termPosix, usePosix } = shellDialectFlags(exec.name, isTerminalSend)
+  const flatOptions = {
+    initialBases,
+    initialLocalVars,
+    isCode: target.isCode,
+    braceExpansion: usePosix,
+    posixEscape: usePosix,
+  }
+  const rawFlats = needsTerminalBackslashOverlay(termPosix, rawText)
+    ? [
+      ...await cache.getExpandedShellTexts(rawText, effectiveBase, { ...flatOptions, braceExpansion: true, posixEscape: true }),
+      ...await cache.getExpandedShellTexts(rawText, effectiveBase, { ...flatOptions, braceExpansion: false, posixEscape: false }),
+    ]
+    : await cache.getExpandedShellTexts(rawText, effectiveBase, flatOptions)
   const flats = [
-    ...await cache.getExpandedShellTexts(rawText, effectiveBase, flatOptions),
-    ...(plainText === null ? [] : await cache.getExpandedShellTexts(plainText, effectiveBase, flatOptions)),
+    ...rawFlats,
+    ...(plainText === null ? [] : await cache.getExpandedShellTexts(plainText, effectiveBase, { ...flatOptions, braceExpansion: false, posixEscape: false })),
   ]
   return { rawText, plainText, initialBases, initialLocalVars, flats }
 }
@@ -3193,6 +3206,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
   let tokenQuoted = false
   let tokenUnquotedHash = false
   let tokenBraceSpans = null
+  let tokenBraceLiterals = null
   let tokenContinuedWord = false
   let continuedWord = false
   let inPostSubstCmd = false
@@ -3253,19 +3267,28 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
     let hasAnyGap = word.leadingGap
     let emptyValue = ''
     let emptySpans = null
+    let emptyLiterals = null
     let wildValue = word.leadingGap ? '*' : ''
     let wildSpans = null
+    let wildLiterals = null
+    const tokenRefs = word.parts.map(p => p.tok)
     let prevGapMerged = false
     for (const part of word.parts) {
       const pTok = part.tok
+      const emptyOff = emptyValue.length
+      const wildOff = wildValue.length
       if (pTok.braceSpans && pTok.braceSpans.length > 0) {
         hasAnySpan = true
-        const emptyOff = emptyValue.length
-        const wildOff = wildValue.length
         for (const [lo, hi] of pTok.braceSpans) {
           emptySpans = mergeBraceSpan(emptySpans, lo + emptyOff, hi + emptyOff)
           const wildLo = (prevGapMerged && lo === 0) ? wildOff - 1 : lo + wildOff
           wildSpans = mergeBraceSpan(wildSpans, wildLo, hi + wildOff)
+        }
+      }
+      if (pTok.braceLiterals && pTok.braceLiterals.size > 0) {
+        for (const pos of pTok.braceLiterals) {
+          (emptyLiterals ??= new Set()).add(pos + emptyOff)
+          ;(wildLiterals ??= new Set()).add(pos + wildOff)
         }
       }
       const endsInSpan = pTok.braceSpans?.some(([, hi]) => hi === pTok.value.length) ?? false
@@ -3282,19 +3305,32 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
     if (!hasAnySpan) return
     if (word.overflow) {
       word.ownerEvent.braceWords ??= []
-      word.ownerEvent.braceWords.push({ value: '/**', braceSpans: [[0, 3]], overflow: true })
+      word.ownerEvent.braceWords.push({ value: '/**', braceSpans: [[0, 3]], overflow: true, tokenRefs })
       return
     }
     if (word.parts.length >= 2 && emptySpans !== null && emptySpans.length > 0) {
       word.ownerEvent.braceWords ??= []
-      word.ownerEvent.braceWords.push({ value: emptyValue, braceSpans: emptySpans, overflow: false })
+      word.ownerEvent.braceWords.push({
+        value: emptyValue,
+        braceSpans: emptySpans,
+        ...(emptyLiterals === null ? {} : { braceLiterals: emptyLiterals }),
+        overflow: false,
+        tokenRefs,
+      })
     }
     if (hasAnyGap && wildValue !== emptyValue && wildSpans !== null && wildSpans.length > 0) {
       word.ownerEvent.braceWords ??= []
       if (wildValue.length > 4096) {
-        word.ownerEvent.braceWords.push({ value: '/**', braceSpans: [[0, 3]], overflow: true })
+        word.ownerEvent.braceWords.push({ value: '/**', braceSpans: [[0, 3]], overflow: true, tokenRefs })
       } else {
-        word.ownerEvent.braceWords.push({ value: wildValue, braceSpans: wildSpans, overflow: false, hasGap: true })
+        word.ownerEvent.braceWords.push({
+          value: wildValue,
+          braceSpans: wildSpans,
+          ...(wildLiterals === null ? {} : { braceLiterals: wildLiterals }),
+          overflow: false,
+          hasGap: true,
+          tokenRefs,
+        })
       }
     }
   }
@@ -3311,6 +3347,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
         quoted: tokenQuoted,
         unquotedHash: tokenUnquotedHash,
         ...(tokenBraceSpans === null ? {} : { braceSpans: tokenBraceSpans }),
+        ...(tokenBraceLiterals === null ? {} : { braceLiterals: tokenBraceLiterals }),
         ...(tokenContinuedWord ? { continuedWord: true } : {}),
       }
       current.push(tok)
@@ -3320,6 +3357,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       tokenQuoted = false
       tokenUnquotedHash = false
       tokenBraceSpans = null
+      tokenBraceLiterals = null
       tokenContinuedWord = false
       braceStack = []
       paramDepth = 0
@@ -3406,6 +3444,12 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
     }
   }
 
+  const markBraceLiteral = (ch) => {
+    if (ch === '$' || ch === '{' || ch === '}' || ch === ',') {
+      (tokenBraceLiterals ??= new Set()).add(buf.length)
+    }
+  }
+
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i]
     if (quote === "'") {
@@ -3413,6 +3457,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
         quote = null
       } else {
         startToken(i)
+        markBraceLiteral(ch)
         buf += ch
       }
       continue
@@ -3422,6 +3467,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
         quote = null
       } else if (ch === '\\' && i + 1 < text.length && (text[i + 1] === '"' || text[i + 1] === '\\' || text[i + 1] === '$' || text[i + 1] === '`')) {
         startToken(i)
+        markBraceLiteral(text[i + 1])
         buf += text[i + 1]
         i += 1
       } else if (ch === '$' && text[i + 1] === '(') {
@@ -3439,6 +3485,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
         events.push({ kind: 'push' })
       } else {
         startToken(i)
+        markBraceLiteral(ch)
         buf += ch
       }
       continue
@@ -3456,6 +3503,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
         continue
       }
       startToken(i)
+      markBraceLiteral(nextCh)
       buf += nextCh
       prevUnquotedDollar = false
       prevUnquotedDotLen = -1
@@ -4731,6 +4779,9 @@ function extractCdTarget(tokens) {
   let sawDoubleDash = false
   let target
   let targetHasBraceGlob = false
+  let targetBraceSpans = null
+  let targetBraceLiterals = null
+  let targetTok = null
   let isDash = false
   let positionals = 0
   let hasUnknownOption = false
@@ -4749,6 +4800,9 @@ function extractCdTarget(tokens) {
         if (target === undefined) {
           target = tokens[i + 1].value
           targetHasBraceGlob = tokens[i + 1].braceSpans !== undefined
+          targetBraceSpans = tokens[i + 1].braceSpans ?? null
+          targetBraceLiterals = tokens[i + 1].braceLiterals ?? null
+          targetTok = tokens[i + 1]
         }
         positionals += 1
         i += 1
@@ -4762,7 +4816,10 @@ function extractCdTarget(tokens) {
       if (target === undefined) {
         const colonAt = val.indexOf(':')
         target = val.slice(colonAt + 1)
-        targetHasBraceGlob = tok.braceSpans?.some(([lo, hi]) => lo < val.length && hi > colonAt + 1) ?? false
+        targetBraceSpans = tok.braceSpans ? sliceBraceSpans(tok.braceSpans, colonAt + 1, val.length) : null
+        targetBraceLiterals = tok.braceLiterals ? sliceBraceLiterals(tok.braceLiterals, colonAt + 1, val.length) : null
+        targetHasBraceGlob = targetBraceSpans !== null
+        targetTok = tok
       }
       positionals += 1
       continue
@@ -4782,11 +4839,14 @@ function extractCdTarget(tokens) {
     if (target === undefined) {
       target = val
       targetHasBraceGlob = tok.braceSpans !== undefined
+      targetBraceSpans = tok.braceSpans ?? null
+      targetBraceLiterals = tok.braceLiterals ?? null
+      targetTok = tok
     }
     positionals += 1
   }
   if (isDash) return { isCd: true, isDash: true, ambiguous: positionals > 1 || hasUnknownOption }
-  return { isCd: true, target, targetHasBraceGlob, ambiguous: positionals > 1 || hasUnknownOption }
+  return { isCd: true, target, targetHasBraceGlob, targetBraceSpans, targetBraceLiterals, targetTok, ambiguous: positionals > 1 || hasUnknownOption }
 }
 
 function isEnterableDirectory(dir) {
@@ -5007,12 +5067,45 @@ function findMatchingLoopEnd(events, startIdx) {
   return events.length - 1
 }
 
+const BRACE_SEQ_RE = /\{[^{},]*\.\.[^{},]*\}/
+
+function expandForHeaderWordVariants(tok, vars, baseDir, activeVars, { braceExpansion = false } = {}) {
+  const out = []
+  const rawList = []
+  if (braceExpansion && tok.braceSpans) {
+    const budget = { expansions: 0, pieces: 0, chars: 0, truncated: false, resourceOverflow: false, fallback: null }
+    const expanded = expandBraceTokenPieces(tok.value, tok.braceSpans, budget, tok.braceLiterals ?? null)
+    if (expanded.truncated) {
+      out.push(SHELL_VAR_INDETERMINATE)
+      return out
+    }
+    let sawUnexpandedSeq = false
+    for (const p of expanded.pieces) {
+      if (BRACE_SEQ_RE.test(p.text)) sawUnexpandedSeq = true
+      rawList.push(p.text)
+    }
+    if (rawList.length === 0) {
+      if (BRACE_SEQ_RE.test(tok.value)) sawUnexpandedSeq = true
+      rawList.push(tok.value)
+    }
+    if (sawUnexpandedSeq) out.push(SHELL_VAR_INDETERMINATE)
+  } else {
+    rawList.push(tok.value)
+  }
+  for (const word of rawList) {
+    const meta = expandShellTokenVariantsWithMeta(word, vars, baseDir, activeVars)
+    out.push(...meta.values)
+    if (meta.indeterminate) out.push(SHELL_VAR_INDETERMINATE)
+  }
+  return out
+}
+
 // Two-pass abstract interpretation with widening over a loop body (`for`/`while`/`until`):
 // if a variable's candidate value set changes on a second iteration (e.g. `PART+=x`,
 // `P="$P/sub"`, or cyclic assignments), widen it to `SHELL_VAR_INDETERMINATE` so
 // subsequent path checks fail closed instead of keeping only single-iteration values.
 // Uses copy-on-write overlays so N overflowed vars + N sequential loops stay strictly O(N).
-function widenLoopBody(events, startIdx, endIdx, vars, localVars, cwdSet, cwdStackDepth) {
+function widenLoopBody(events, startIdx, endIdx, vars, localVars, cwdSet, cwdStackDepth, { braceExpansion = false } = {}) {
   const simVars = createLocalVarOverlay(localVars)
   const simCwds = new Set(cwdSet)
   const runPass = () => {
@@ -5048,9 +5141,7 @@ function widenLoopBody(events, startIdx, endIdx, vars, localVars, cwdSet, cwdSta
         for (let wi = 3; wi < rawTokens.length; wi += 1) {
           if (rawTokens[wi].redir) continue
           for (const baseDir of bases) {
-            const meta = expandShellTokenVariantsWithMeta(rawTokens[wi].value, vars, baseDir, curVars)
-            expandedWords.push(...meta.values)
-            if (meta.indeterminate) expandedWords.push(SHELL_VAR_INDETERMINATE)
+            expandedWords.push(...expandForHeaderWordVariants(rawTokens[wi], vars, baseDir, curVars, { braceExpansion }))
           }
         }
         recordLocalVar(curVars, loopVar, expandedWords, { conditional: true })
@@ -5061,11 +5152,22 @@ function widenLoopBody(events, startIdx, endIdx, vars, localVars, cwdSet, cwdSta
         for (const baseDir of bases) {
           const targetRaw = cdInfo.target === undefined ? '$HOME' : cdInfo.target
           if (!targetRaw) continue
-          const meta = expandShellTokenVariantsWithMeta(targetRaw, vars, baseDir, cmdVars)
-          for (const expanded of meta.values) {
-            if (SHELL_GLOB_RE.test(expanded)) continue
-            for (const resolved of resolvePathVariants(expanded, baseDir)) {
-              if (curCwds.size < 16) curCwds.add(resolved)
+          const targetWords = []
+          if (braceExpansion && cdInfo.targetHasBraceGlob && cdInfo.targetBraceSpans) {
+            const cdBudget = { expansions: 0, pieces: 0, chars: 0, truncated: false, resourceOverflow: false, fallback: null }
+            const expanded = expandBraceTokenPieces(targetRaw, cdInfo.targetBraceSpans, cdBudget, cdInfo.targetBraceLiterals ?? null)
+            if (!expanded.truncated) {
+              for (const p of expanded.pieces) targetWords.push(p.text)
+            }
+          }
+          if (targetWords.length === 0) targetWords.push(targetRaw)
+          for (const targetWord of targetWords) {
+            const meta = expandShellTokenVariantsWithMeta(targetWord, vars, baseDir, cmdVars)
+            for (const expanded of meta.values) {
+              if (SHELL_GLOB_RE.test(expanded)) continue
+              for (const resolved of resolvePathVariants(expanded, baseDir)) {
+                if (curCwds.size < 16) curCwds.add(resolved)
+              }
             }
           }
         }
@@ -5385,7 +5487,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     // post-loop checks in strictly O(N) total work.
     if (prevLoopDepth === 0 && stripped.openedLoop) {
       const loopEndIdx = findMatchingLoopEnd(events, evIdx)
-      const { cwdWidened } = widenLoopBody(events, evIdx, loopEndIdx, vars, localVars, cwdSet, cwdStack.length)
+      const { cwdWidened } = widenLoopBody(events, evIdx, loopEndIdx, vars, localVars, cwdSet, cwdStack.length, { braceExpansion })
       if (cwdWidened) cwdUncertain = true
     }
 
@@ -5404,9 +5506,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       for (let wi = 3; wi < rawTokens.length; wi += 1) {
         if (rawTokens[wi].redir) continue
         for (const baseDir of bases) {
-          const meta = expandShellTokenVariantsWithMeta(rawTokens[wi].value, vars, baseDir, localVars)
-          expandedWords.push(...meta.values)
-          if (meta.indeterminate) expandedWords.push(SHELL_VAR_INDETERMINATE)
+          expandedWords.push(...expandForHeaderWordVariants(rawTokens[wi], vars, baseDir, localVars, { braceExpansion }))
         }
       }
       recordLocalVar(localVars, loopVar, expandedWords, { conditional: true })
@@ -5432,6 +5532,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     }
 
     let openedAndChainCd = false
+    const handledBraceWords = new Set()
     if (cdInfo !== null) {
       if (cdInfo.isDash) {
         if (!inPipeline) {
@@ -5447,24 +5548,66 @@ function analyzeShellFlow(rawText, initialBase, vars, {
         const nextCwds = new Set()
         let sawOpaqueTarget = false
         let allAbsolute = true
-        for (const baseDir of bases) {
-          const targetRaw = cdInfo.target === undefined ? '$HOME' : cdInfo.target
-          if (!targetRaw) continue
-          const meta = expandShellTokenVariantsWithMeta(targetRaw, vars, baseDir, cmdVars)
-          if (meta.indeterminate) {
-            sawOpaqueTarget = true
-            addCandidate(meta.indeterminateWildcard ?? '/**', baseDir, true, true, false)
-          }
-          for (const expanded of meta.values) {
-            const isGlob = SHELL_PATH_GLOB_RE.test(expanded) || (braceExpansion && cdInfo.targetHasBraceGlob === true)
-            const isUnresolvedTildeUser = /^~[A-Za-z_][A-Za-z0-9_.-]*$/.test(expanded)
-            addCandidate(expanded, baseDir, isGlob, true, false)
-            if (isGlob || isUnresolvedTildeUser) {
+        const targetRaw = cdInfo.target === undefined ? '$HOME' : cdInfo.target
+        const cdPieces = []
+        if (targetRaw) {
+          if (braceExpansion && cdInfo.targetHasBraceGlob && cdInfo.targetBraceSpans) {
+            const cdBudget = { expansions: 0, pieces: 0, chars: 0, truncated: false, resourceOverflow: false, fallback: null }
+            const expanded = expandBraceTokenPieces(targetRaw, cdInfo.targetBraceSpans, cdBudget, cdInfo.targetBraceLiterals ?? null)
+            if (expanded.truncated) {
               sawOpaqueTarget = true
+              cdPieces.push({ text: expanded.fallback, hasBraceGlob: true, anyRoot: expanded.fallback === '/**', anyDirGlob: false })
             } else {
-              if (!isAbsolute(expanded)) allAbsolute = false
-              for (const resolved of resolvePathVariants(expanded, baseDir)) {
-                if (nextCwds.size < 16) nextCwds.add(resolved)
+              cdPieces.push({ text: targetRaw, hasBraceGlob: true, anyRoot: false, anyDirGlob: false })
+              for (const p of expanded.pieces) {
+                cdPieces.push({ text: p.text, hasBraceGlob: p.hasBraceGlob, anyRoot: false, anyDirGlob: false })
+              }
+            }
+          } else {
+            cdPieces.push({ text: targetRaw, hasBraceGlob: false, anyRoot: false, anyDirGlob: false })
+          }
+        }
+        if (braceExpansion && Array.isArray(event.braceWords) && event.braceWords.length > 0) {
+          for (const bw of event.braceWords) {
+            if (cdInfo.targetTok !== null && bw.tokenRefs && !bw.tokenRefs.includes(cdInfo.targetTok)) continue
+            handledBraceWords.add(bw)
+            if (bw.overflow) {
+              sawOpaqueTarget = true
+              cdPieces.push({ text: '/**', hasBraceGlob: true, anyRoot: true, anyDirGlob: false })
+              continue
+            }
+            const bwBudget = { expansions: 0, pieces: 0, chars: 0, truncated: false, resourceOverflow: false, fallback: null }
+            const expanded = expandBraceTokenPieces(bw.value, bw.braceSpans, bwBudget, bw.braceLiterals ?? null)
+            if (expanded.truncated) {
+              sawOpaqueTarget = true
+              cdPieces.push({ text: expanded.fallback, hasBraceGlob: true, anyRoot: expanded.fallback === '/**', anyDirGlob: false })
+            } else {
+              const gapGlob = bw.hasGap === true
+              cdPieces.push({ text: bw.value, hasBraceGlob: true, anyRoot: false, anyDirGlob: gapGlob && bw.value.includes('*') })
+              for (const p of expanded.pieces) {
+                cdPieces.push({ text: p.text, hasBraceGlob: p.hasBraceGlob, anyRoot: false, anyDirGlob: gapGlob && p.text.includes('*') })
+              }
+            }
+          }
+        }
+        for (const baseDir of bases) {
+          for (const piece of cdPieces) {
+            const meta = expandShellTokenVariantsWithMeta(piece.text, vars, baseDir, cmdVars)
+            if (meta.indeterminate) {
+              sawOpaqueTarget = true
+              addCandidate(meta.indeterminateWildcard ?? '/**', baseDir, true, true, false, { anyRoot: piece.anyRoot })
+            }
+            for (const expanded of meta.values) {
+              const isGlob = SHELL_PATH_GLOB_RE.test(expanded) || (braceExpansion && piece.hasBraceGlob && /[{}]/.test(expanded))
+              const isUnresolvedTildeUser = /^~[A-Za-z_][A-Za-z0-9_.-]*$/.test(expanded)
+              addCandidate(expanded, baseDir, isGlob, true, false, { anyRoot: piece.anyRoot, anyDirGlob: piece.anyDirGlob && isGlob })
+              if (isGlob || isUnresolvedTildeUser) {
+                sawOpaqueTarget = true
+              } else {
+                if (!isAbsolute(expanded)) allAbsolute = false
+                for (const resolved of resolvePathVariants(expanded, baseDir)) {
+                  if (nextCwds.size < 16) nextCwds.add(resolved)
+                }
               }
             }
           }
@@ -5525,17 +5668,30 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       while (psBlockIdx < psBlocks.length && psBlocks[psBlockIdx].start < event.endOffset) {
         const block = psBlocks[psBlockIdx]
         psBlockIdx += 1
+        let blockCwdUncertain = false
         for (const baseDir of bases) {
-          for (const nested of collectShellPathCandidates(block.text, baseDir, vars, {
+          const blockFlow = analyzeShellFlow(block.text, baseDir, vars, {
             initialLocalVars: cmdVars,
             powerShell: true,
             braceExpansion: false,
             posixEscape: false,
             depth: depth + 1,
-          })) {
+          })
+          for (const nested of blockFlow.candidates) {
             addCandidate(nested.raw, nested.baseDir, nested.isGlob, nested.isCdTarget, nested.search, { anyRoot: nested.anyRoot === true, anyDirGlob: nested.anyDirGlob === true })
           }
+          if (blockFlow.endState.cwdUncertain) blockCwdUncertain = true
+          for (const nextDir of blockFlow.endState.cwds) {
+            if (cwdSet.size < 16) cwdSet.add(nextDir)
+          }
+          for (const [k, vals] of blockFlow.endState.localVars) {
+            recordLocalVar(localVars, k, vals, { conditional: true })
+          }
+          if (blockFlow.endState.localVars.overflowedVars) {
+            for (const k of blockFlow.endState.localVars.overflowedVars) addOverflowedVar(localVars, k)
+          }
         }
+        if (blockCwdUncertain && cwdStack.length === 0 && !inPipeline) cwdUncertain = true
       }
     }
 
@@ -5558,11 +5714,19 @@ function analyzeShellFlow(rawText, initialBase, vars, {
         if (!text || tokenBraceBudget.truncated) return
         const pieceSpans = tokBraces === null ? null : sliceBraceSpans(tokBraces, start, end)
         if (pieceSpans !== null) {
-          const expanded = expandBraceTokenPieces(text, pieceSpans, tokenBraceBudget)
+          const pieceLiterals = tok.braceLiterals ? sliceBraceLiterals(tok.braceLiterals, start, end) : null
+          const expanded = expandBraceTokenPieces(text, pieceSpans, tokenBraceBudget, pieceLiterals)
           if (expanded.truncated) {
-            // Fail closed: replace unexpanded/oversized brace intermediates with a bounded conservative glob.
+            // Fail closed: evaluate traversal/root against the full original token `val`
+            // and earlier expanded pieces so a shared-budget overflow on an `=` RHS slice
+            // never downgrades prior `../` expansions to workspace-local `**`.
+            const fallback = (expanded.fallback === '/**'
+              || hasBraceTraversalOrRoot(val)
+              || pieces.some(p => hasBraceTraversalOrRoot(p.text)))
+              ? '/**'
+              : expanded.fallback
             pieces.length = 0
-            pieces.push({ text: expanded.fallback, hasBraceGlob: true, ...(expanded.fallback === '/**' ? { anyRoot: true } : {}) })
+            pieces.push({ text: fallback, hasBraceGlob: true, ...(fallback === '/**' ? { anyRoot: true } : {}) })
             return
           }
           pieces.push({ text, hasBraceGlob: true })
@@ -5584,7 +5748,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
         // Never slice through the middle of a balanced `${...}` parameter expansion
         // or a `{...}` group, while still splitting bare top-level commas inside
         // fragments split across command substitutions (e.g. `,../secrets.json,`).
-        for (const part of splitAtTopLevelCommas(val)) {
+        for (const part of splitAtTopLevelCommas(val, { literals: tok.braceLiterals ?? null })) {
           if (tokenBraceBudget.truncated) break
           if (part.start === 0 && part.end === val.length) continue
           addPiece(val.slice(part.start, part.end), part.start, part.end)
@@ -5604,19 +5768,26 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     }
     if (braceExpansion && Array.isArray(event.braceWords) && event.braceWords.length > 0) {
       for (const bw of event.braceWords) {
+        if (handledBraceWords.has(bw)) continue
+        const hasMatchedRef = bw.tokenRefs?.some(ref => tokens.includes(ref)) ?? false
+        const bwSearch = recursiveInfo.recursive && (
+          hasMatchedRef
+            ? bw.tokenRefs.some(ref => recursiveInfo.targetIndices.has(tokens.indexOf(ref)))
+            : true
+        )
         if (bw.overflow) {
-          for (const baseDir of bases) addCandidate('/**', baseDir, true, false, false, { budgeted: true, anyRoot: true })
+          for (const baseDir of bases) addCandidate('/**', baseDir, true, false, bwSearch, { budgeted: true, anyRoot: true })
           continue
         }
         const bwBudget = { expansions: 0, pieces: 0, chars: 0, truncated: false, resourceOverflow: false, fallback: null }
-        const expanded = expandBraceTokenPieces(bw.value, bw.braceSpans, bwBudget)
+        const expanded = expandBraceTokenPieces(bw.value, bw.braceSpans, bwBudget, bw.braceLiterals ?? null)
         const bwPieces = expanded.truncated
           ? [{ text: expanded.fallback, hasBraceGlob: true, ...(expanded.fallback === '/**' ? { anyRoot: true } : {}) }]
           : [{ text: bw.value, hasBraceGlob: true }, ...expanded.pieces]
         const gapGlob = bw.hasGap === true && !isNonFileCmd
         for (const baseDir of bases) {
           for (const piece of bwPieces) {
-            pushSubCands(piece.text, baseDir, cmdVars, false, isNonFileCmd, piece.hasBraceGlob, piece.anyRoot === true, gapGlob && piece.text.includes('*'))
+            pushSubCands(piece.text, baseDir, cmdVars, bwSearch, isNonFileCmd, piece.hasBraceGlob, piece.anyRoot === true, gapGlob && piece.text.includes('*'))
           }
         }
       }
@@ -5654,35 +5825,63 @@ function sliceBraceSpans(spans, start, end) {
   return out.length > 0 ? out : null
 }
 
-function splitAtTopLevelCommas(text, { keepEmpty = false } = {}) {
+function sliceBraceLiterals(literals, start, end) {
+  if (!literals || literals.size === 0) return null
+  let out = null
+  for (const pos of literals) {
+    if (pos >= start && pos < end) {
+      (out ??= new Set()).add(pos - start)
+    }
+  }
+  return out
+}
+
+function rebaseBraceLiterals(literals, cutStart, cutEnd, prefixLen, altLiterals, totalDelta) {
+  let out = null
+  if (literals && literals.size > 0) {
+    for (const pos of literals) {
+      if (pos < cutStart) (out ??= new Set()).add(pos)
+      else if (pos >= cutEnd) (out ??= new Set()).add(pos + totalDelta)
+    }
+  }
+  if (altLiterals && altLiterals.size > 0) {
+    for (const pos of altLiterals) {
+      (out ??= new Set()).add(prefixLen + pos)
+    }
+  }
+  return out
+}
+
+function splitAtTopLevelCommas(text, { keepEmpty = false, literals = null } = {}) {
   const parts = []
   let pos = 0
   let pDepth = 0
   let bDepth = 0
   for (let k = 0; k <= text.length; k += 1) {
     const ch = k < text.length ? text[k] : ''
-    if (ch === '$' && text[k + 1] === '{') {
+    const isLit = literals !== null && literals.has(k)
+    if (!isLit && ch === '$' && text[k + 1] === '{' && !(literals !== null && literals.has(k + 1))) {
       pDepth += 1
       k += 1
       continue
     }
-    if (pDepth > 0 && ch === '{') {
+    if (!isLit && pDepth > 0 && ch === '{') {
       pDepth += 1
       continue
     }
-    if (pDepth > 0 && ch === '}') {
+    if (!isLit && pDepth > 0 && ch === '}') {
       pDepth -= 1
       continue
     }
-    if (pDepth === 0 && ch === '{') {
+    if (!isLit && pDepth === 0 && ch === '{') {
       bDepth += 1
       continue
     }
-    if (pDepth === 0 && bDepth > 0 && ch === '}') {
+    if (!isLit && pDepth === 0 && bDepth > 0 && ch === '}') {
       bDepth -= 1
       continue
     }
-    if (k === text.length || (ch === ',' && pDepth === 0 && bDepth === 0)) {
+    if (k === text.length || (!isLit && ch === ',' && pDepth === 0 && bDepth === 0)) {
       if (keepEmpty || k > pos) parts.push({ start: pos, end: k })
       pos = k + 1
     }
@@ -5690,7 +5889,7 @@ function splitAtTopLevelCommas(text, { keepEmpty = false } = {}) {
   return parts
 }
 
-function findBraceExpansionCut(text, spans) {
+function findBraceExpansionCut(text, spans, literals = null) {
   for (const [spanLo, spanHi] of spans) {
     let pDepth = 0
     const openStack = []
@@ -5699,16 +5898,18 @@ function findBraceExpansionCut(text, spans) {
     let innerBalanced = null
     for (let i = spanLo; i < spanHi; i += 1) {
       const ch = text[i]
-      if (ch === '$' && text[i + 1] === '{') {
+      const isLit = literals !== null && literals.has(i)
+      if (!isLit && ch === '$' && text[i + 1] === '{' && !(literals !== null && literals.has(i + 1))) {
         pDepth += 1
         i += 1
         continue
       }
       if (pDepth > 0) {
-        if (ch === '{') pDepth += 1
-        else if (ch === '}') pDepth -= 1
+        if (!isLit && ch === '{') pDepth += 1
+        else if (!isLit && ch === '}') pDepth -= 1
         continue
       }
+      if (isLit) continue
       if (ch === '{') {
         openStack.push({ pos: i, hasComma: false })
       } else if (ch === ',') {
@@ -5791,6 +5992,7 @@ function expandBraceTokenPieces(
   rootText,
   rootSpans,
   budget = { expansions: 0, pieces: 0, chars: 0, truncated: false, resourceOverflow: false, fallback: null },
+  rootLiterals = null,
 ) {
   const failClosed = () => {
     const fallback = (budget.resourceOverflow || hasBraceTraversalOrRoot(rootText)) ? '/**' : '**'
@@ -5799,7 +6001,7 @@ function expandBraceTokenPieces(
   }
   if (budget.truncated) return failClosed()
   const out = []
-  const queue = [{ text: rootText, spans: rootSpans }]
+  const queue = [{ text: rootText, spans: rootSpans, literals: rootLiterals }]
   const seen = new Set([rootText])
   const recordOut = (itemText, hasBraceGlob) => {
     if (budget.pieces >= MAX_BRACE_PIECES || budget.chars + itemText.length > MAX_BRACE_TOTAL_CHARS) {
@@ -5818,10 +6020,10 @@ function expandBraceTokenPieces(
       break
     }
     const cur = queue.shift()
-    const cut = findBraceExpansionCut(cur.text, cur.spans)
+    const cut = findBraceExpansionCut(cur.text, cur.spans, cur.literals)
     if (cut === null) {
       if (cur.text.includes(',')) {
-        for (const part of splitAtTopLevelCommas(cur.text)) {
+        for (const part of splitAtTopLevelCommas(cur.text, { literals: cur.literals })) {
           if (part.start === 0 && part.end === cur.text.length) continue
           const partText = cur.text.slice(part.start, part.end)
           if (!partText || seen.has(partText)) continue
@@ -5841,8 +6043,9 @@ function expandBraceTokenPieces(
     const prefix = cur.text.slice(0, cut.cutStart)
     const suffix = cur.text.slice(cut.cutEnd)
     const inner = cur.text.slice(cut.innerStart, cut.innerEnd)
-    const alts = inner === '' ? [] : splitAtTopLevelCommas(inner, { keepEmpty: true })
-    const emit = (nextText, nextSpans) => {
+    const innerLiterals = sliceBraceLiterals(cur.literals, cut.innerStart, cut.innerEnd)
+    const alts = inner === '' ? [] : splitAtTopLevelCommas(inner, { keepEmpty: true, literals: innerLiterals })
+    const emit = (nextText, nextSpans, nextLiterals) => {
       if (!nextText || seen.has(nextText)) return true
       if (nextText.length > 4096) {
         budget.truncated = true
@@ -5850,27 +6053,35 @@ function expandBraceTokenPieces(
         return false
       }
       seen.add(nextText)
-      const nextHasCut = nextSpans !== null && findBraceExpansionCut(nextText, nextSpans) !== null
+      const nextHasCut = nextSpans !== null && findBraceExpansionCut(nextText, nextSpans, nextLiterals) !== null
       if (nextHasCut) {
         if (queue.length >= MAX_BRACE_QUEUE) {
           budget.truncated = true
           budget.resourceOverflow = true
           return false
         }
-        queue.push({ text: nextText, spans: nextSpans })
+        queue.push({ text: nextText, spans: nextSpans, literals: nextLiterals })
         return recordOut(nextText, true)
       }
       return recordOut(nextText, nextSpans !== null)
     }
     if (alts.length === 0) {
       const nextText = prefix + suffix
-      emit(nextText, rebaseBraceSpans(cur.spans, cut.cutStart, cut.cutEnd, prefix.length, '', nextText.length - cur.text.length))
+      const delta = nextText.length - cur.text.length
+      emit(
+        nextText,
+        rebaseBraceSpans(cur.spans, cut.cutStart, cut.cutEnd, prefix.length, '', delta),
+        rebaseBraceLiterals(cur.literals, cut.cutStart, cut.cutEnd, prefix.length, null, delta),
+      )
     } else {
       for (const alt of alts) {
         const altText = inner.slice(alt.start, alt.end)
+        const altLiterals = sliceBraceLiterals(innerLiterals, alt.start, alt.end)
         const nextText = prefix + altText + suffix
-        const nextSpans = rebaseBraceSpans(cur.spans, cut.cutStart, cut.cutEnd, prefix.length, altText, nextText.length - cur.text.length)
-        if (!emit(nextText, nextSpans)) break
+        const delta = nextText.length - cur.text.length
+        const nextSpans = rebaseBraceSpans(cur.spans, cut.cutStart, cut.cutEnd, prefix.length, altText, delta)
+        const nextLiterals = rebaseBraceLiterals(cur.literals, cut.cutStart, cut.cutEnd, prefix.length, altLiterals, delta)
+        if (!emit(nextText, nextSpans, nextLiterals)) break
       }
     }
   }
@@ -6342,7 +6553,7 @@ export function install(rt) {
     }
   }
 
-  const expandedShellTexts = async (rawText, effectiveBase, vars, _memo, { initialBases, initialLocalVars, isCode = false } = {}) => {
+  const expandedShellTexts = async (rawText, effectiveBase, vars, _memo, { initialBases, initialLocalVars, isCode = false, braceExpansion = false, posixEscape = braceExpansion } = {}) => {
     const forms = new Set()
     const add = (text) => {
       if (!text) return
@@ -6365,7 +6576,7 @@ export function install(rt) {
       let loopDepth = 0
       const branchStack = []
       let prevSep = ''
-      const events = parseShellFlow(rawText)
+      const events = parseShellFlow(rawText, { braceExpansion, posixEscape })
       for (let evIdx = 0; evIdx < events.length; evIdx += 1) {
         const event = events[evIdx]
         if (event.kind === 'push') {
@@ -6393,7 +6604,7 @@ export function install(rt) {
         loopDepth = stripped.loopDepth
         if (prevLoopDepth === 0 && stripped.openedLoop) {
           const loopEndIdx = findMatchingLoopEnd(events, evIdx)
-          widenLoopBody(events, evIdx, loopEndIdx, activeVars, localVars, new Set(baseList.filter(Boolean)), varStack.length)
+          widenLoopBody(events, evIdx, loopEndIdx, activeVars, localVars, new Set(baseList.filter(Boolean)), varStack.length, { braceExpansion })
         }
         const conditional = prevSep === '&&' || prevSep === '||' || prevSep === '|' || branchDepth > 0
         if (rawTokens.length >= 4 && !rawTokens[0].quoted && !rawTokens[0].redir
@@ -6405,9 +6616,7 @@ export function install(rt) {
           for (let wi = 3; wi < rawTokens.length; wi += 1) {
             if (rawTokens[wi].redir) continue
             for (const baseDir of baseList) {
-              const meta = expandShellTokenVariantsWithMeta(rawTokens[wi].value, activeVars, baseDir, localVars)
-              expandedWords.push(...meta.values)
-              if (meta.indeterminate) expandedWords.push(SHELL_VAR_INDETERMINATE)
+              expandedWords.push(...expandForHeaderWordVariants(rawTokens[wi], activeVars, baseDir, localVars, { braceExpansion }))
             }
           }
           recordLocalVar(localVars, loopVar, expandedWords, { conditional: true })
@@ -6477,10 +6686,12 @@ export function install(rt) {
       return res
     }
     const getExpandedShellTexts = (rawText, effectiveBase, opts = {}) => {
-      const key = `${opts.isCode ? 1 : 0}\0${effectiveBase ?? ''}\0${keyBases(opts.initialBases)}\0${opts.initialLocalVars ? 1 : 0}\0${rawText}`
+      const braceExpansion = opts.braceExpansion === true
+      const posixEscape = opts.posixEscape ?? braceExpansion
+      const key = `${opts.isCode ? 1 : 0}\0${braceExpansion ? 1 : 0}\0${posixEscape ? 1 : 0}\0${effectiveBase ?? ''}\0${keyBases(opts.initialBases)}\0${opts.initialLocalVars ? 1 : 0}\0${rawText}`
       let pending = expandedTextsMap.get(key)
       if (pending === undefined) {
-        pending = expandedShellTexts(rawText, effectiveBase, getVars(), memo, opts)
+        pending = expandedShellTexts(rawText, effectiveBase, getVars(), memo, { ...opts, braceExpansion, posixEscape })
         expandedTextsMap.set(key, pending)
       }
       return pending
