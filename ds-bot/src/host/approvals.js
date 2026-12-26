@@ -531,11 +531,13 @@ export function install(rt) {
     }
   }
 
+  const activeWorker = worker => worker?.status === 'running'
+    && (worker.roomId === undefined || rt.roomOf(worker.roomId)?.members.includes(worker.botId) === true)
   const ownerAt = (sessionId, id, seen) => {
     const worker = rt.workerOwners?.get(id)
     if (worker) return {
       sessionId, ownerSessionId: id, lineageSessionIds: [...seen], botId: worker.botId,
-      workerId: worker.id, workerRun: worker.runId, archived: worker.status !== 'running',
+      workerId: worker.id, workerRun: worker.runId, archived: !activeWorker(worker),
       ...(worker.roomId ? { roomId: worker.roomId } : {}),
     }
     const group = rt.groupOwners.get(id)
@@ -1101,7 +1103,7 @@ export function install(rt) {
     if (entry?.answer) {
       if (entry.workerId) {
         const worker = rt.workerOwners?.get(entry.ownerSessionId)
-        if (worker?.id !== entry.workerId || worker.runId !== entry.workerRun || worker.status !== 'running') {
+        if (worker?.id !== entry.workerId || worker.runId !== entry.workerRun || !activeWorker(worker)) {
           throw Object.assign(new Error('This approval is no longer open'), { code: 'bot/stale' })
         }
       }

@@ -1802,6 +1802,8 @@ export function install(rt) {
   const chatOwners = new Map()
   /** @type {Map<string, {botId:string, taskId:string, roomId?:string, preservePrefix?:boolean}>} */
   const taskOwners = new Map()
+  // Populated from the coordination journal, independently of roster indexing.
+  const workerOwners = new Map()
   /** @type {Map<string, string>} */
   const cacheAffinityRoots = new Map()
   const cacheAffinityOf = (id) => {
@@ -1989,14 +1991,14 @@ export function install(rt) {
   }
   // The Bot a Session speaks for: its own chat, one of its group Sessions, or an
   // earlier segment of either.
-  const selfOf = id => chatOwners.get(id) ?? groupOwners.get(id)?.botId ?? rt.workerOwners?.get(id)?.botId ?? pastOwners.get(id)?.botId
+  const selfOf = id => chatOwners.get(id) ?? groupOwners.get(id)?.botId ?? workerOwners.get(id)?.botId ?? pastOwners.get(id)?.botId
   // A Session where the Bot speaks now, as opposed to an archived segment.
-  const isBotSession = id => chatOwners.has(id) || groupOwners.has(id) || rt.workerOwners?.has(id) === true
+  const isBotSession = id => chatOwners.has(id) || groupOwners.has(id) || workerOwners.has(id)
   // Any Session owned by the team (current or archived): Bot chats, active or settled tasks,
   // hidden group member Sessions, group room Sessions, and earlier segments/parts of any of them.
   const isTeamSession = id => typeof id === 'string' && id !== '' && (
     chatOwners.has(id)
-    || rt.workerOwners?.has(id) === true
+    || workerOwners.has(id)
     || taskOwners.has(id)
     || groupOwners.has(id)
     || roomOwners.has(id)
@@ -2106,7 +2108,7 @@ export function install(rt) {
     teamWriteAccess, teamWriteLease, assertTeamWriteLease,
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession, isTeamSession,
     ownershipRevision, bumpOwnershipRevision,
-    chatOwners, taskOwners, groupOwners, roomOwners, pastOwners, deletingRooms, autoRoomName,
+    chatOwners, taskOwners, workerOwners, groupOwners, roomOwners, pastOwners, deletingRooms, autoRoomName,
     cacheAffinityOf, setCacheAffinity, forgetCacheAffinity,
     groupSessionsOf, hasGroupVaultHistory, roomsOf, dropGroupSession, retireGroupSession, findBot, findRooms, isAdminOf,
   })

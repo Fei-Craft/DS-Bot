@@ -42,8 +42,7 @@ const briefOf = w => ({
 })
 
 export function install(rt) {
-  const { ctx } = rt
-  const owners = new Map()
+  const { ctx, workerOwners: owners } = rt
   const awaitingFirstTurn = new Map()
   const launching = new Map()
   const retiring = new Set()
@@ -832,7 +831,7 @@ export function install(rt) {
     })
   }
   Object.assign(rt, {
-    workerOwners: owners, isRouterPrimarySession: router, workerToolAllowed: allowed, recoverWorkers,
+    isRouterPrimarySession: router, workerToolAllowed: allowed, recoverWorkers,
     stopWorker, stopRoomWorkers, sendWorker, retireWorkers, inspectWorker,
     publicWorkersOf,
   })

@@ -85,7 +85,7 @@ test('contract: every CONTROL_PLANE_TOOLS, HOT_DATA_PLANE_TOOLS, and TOP_LEVEL_O
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   const teamTools = []
-  installWorkers({ ctx, teamTools, onAdopted() {} })
+  installWorkers({ ctx, teamTools, workerOwners: new Map(), onAdopted() {} })
   for (const tool of teamTools) {
     assert.equal(classifyToolTier(tool.name), 'control', tool.name)
     realTools.add(tool.name)

@@ -2080,7 +2080,7 @@ export interface HostRuntime {
   workAsker: any
   /** @owner src/host/folders.js */
   workDirOf: any
-  /** @owner src/host/worker-sessions.js */
+  /** @owner src/host/store.js */
   workerOwners: any
   /** @owner src/host/worker-sessions.js */
   workerToolAllowed: any

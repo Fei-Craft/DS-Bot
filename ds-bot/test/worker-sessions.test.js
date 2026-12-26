@@ -30,7 +30,7 @@ const begin = (db, key, sid) => {
 function runtime(ctx, db, patch = {}) {
   const rt = {
     ctx, coordDb: db, existingCoordDb: () => db, onAdopted() {}, teamTools: [],
-    chatOwners: new Map([['dm', 'b']]), taskOwners: new Map(), groupOwners: new Map(),
+    chatOwners: new Map([['dm', 'b']]), taskOwners: new Map(), groupOwners: new Map(), workerOwners: new Map(),
     botOf: id => id === bot.id ? bot : undefined, selfOf: id => id === 'dm' ? 'b' : undefined,
     chatOf: () => bot.sessionId, readOnly() {}, workDirOf() {}, teamFolder() {},
     save: async () => {}, redactSecrets: value => value, warn() {},
