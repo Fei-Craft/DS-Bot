@@ -54,7 +54,7 @@ async function open(t, { hosted = true } = {}) {
   try {
     browser = await chromium.launch({ headless: true, ...(process.env.BROWSER_EXECUTABLE_PATH ? { executablePath: process.env.BROWSER_EXECUTABLE_PATH } : {}) })
   } catch (error) {
-    if (!process.env.CI && /not found|doesn't exist|not installed/i.test(error.message)) {
+    if (!process.env.CI && /not found|doesn't exist|not installed|missing dependencies|shared libraries/i.test(error.message)) {
       t.skip('Chromium or Chrome is required for the page card browser regression')
       return undefined
     }
@@ -175,12 +175,37 @@ test('the same page as a view outside http keeps its links and its theme', async
   const opened = await open(t, { hosted: false })
   if (!opened) return
   const { tab } = opened
-  await tab.evaluate(() => window.showView({ type: 'html', html: '<a href="#end">end</a><p id="end" style="height:200px">there</p>' }))
+  await tab.evaluate(() => window.showView({ type: 'html', html: '<a href="#end">end</a><p id="end" style="height:200px">there __dvui_hash__</p>' }))
   const card = await cardFrame(tab)
   await card.click('a')
   await card.waitForSelector('#end:target')
   await tab.waitForTimeout(600)
   assert.ok(await tab.evaluate(() => document.querySelector('#app iframe').getBoundingClientRect().height) > 200)
+  assert.equal(await card.textContent('#end'), 'there __dvui_hash__', 'a page is shown as it was written')
+})
+
+test('a link in a long card goes to its place each time, and a page can handle its own', async (t) => {
+  const opened = await open(t)
+  if (!opened) return
+  const { tab } = opened
+  await tab.evaluate(() => window.show({
+    html: '<a id="go" href="#end">end</a><a id="own" href="#end" onclick="event.preventDefault();this.textContent=\'own\'">x</a><div style="height:4000px"></div><p id="end">there</p>',
+    streaming: false,
+  }))
+  const card = await cardFrame(tab)
+  const top = () => card.evaluate(() => Math.max(document.documentElement.scrollTop, document.body.scrollTop))
+  const click = id => card.evaluate(id => document.getElementById(id).click(), id)
+  const reset = () => card.evaluate(() => { document.documentElement.scrollTop = 0; document.body.scrollTop = 0 })
+  await card.waitForFunction(() => getComputedStyle(document.documentElement).overflowY === 'auto')
+  for (const time of ['first', 'second']) {
+    await reset()
+    await click('go')
+    assert.ok(await top() > 1000, time)
+  }
+  await reset()
+  await click('own')
+  assert.equal(await top(), 0)
+  assert.equal(await card.textContent('#own'), 'own')
 })
 
 test('a card that tried to leave says so instead of staying blank', async (t) => {

@@ -13,11 +13,29 @@ export const HTML_SHELL_PATH = '/api/bot/deep-view-html-frame.html'
 const STYLE = 'html,body{margin:0;height:100%;overflow:hidden;background:transparent}iframe{display:block;width:100%;height:100%;border:0}'
 const THEME_EVENTS = [CANVAS_THEME_EVENT, 'dv-view-theme']
 
-// `#name` in a srcdoc document means the page around it, so a link within the card would leave
-// the card. This goes there instead, unless the page does something of its own with the click.
-export const CARD_LINKS = "addEventListener('click',function(e){var a=!e.defaultPrevented&&e.target.closest&&e.target.closest('a,area');var h=a?(a.getAttribute('href')||a.getAttribute('xlink:href')||'').trim():'';if(h.charAt(0)!=='#')return;e.preventDefault();location.hash=h});"
+// Runs in the card. `#name` in a srcdoc document means the page around it, so a link within the
+// card would leave the card. This goes there instead, unless the page handles the click itself.
+function followCardLinks() {
+  addEventListener('click', (event) => {
+    if (event.defaultPrevented) return
+    const link = event.target.closest?.('a,area')
+    const hash = (link?.getAttribute('href') ?? link?.getAttribute('xlink:href') ?? '').trim()
+    if (!hash.startsWith('#')) return
+    event.preventDefault()
+    const before = location.hash
+    location.hash = hash
+    if (location.hash !== before) return
+    // The same place again: setting an unchanged hash does not scroll.
+    let name = hash.slice(1)
+    try { name = decodeURIComponent(name) } catch { /* a name with a bare % is used as written */ }
+    const target = document.getElementById(name) ?? document.getElementsByName(name)[0]
+    if (target) target.scrollIntoView()
+    else if (name === '' || name.toLowerCase() === 'top') scrollTo(0, 0)
+  })
+}
+export const CARD_LINKS = `(${followCardLinks})();`
 
-/** Where the hosted shell writes what follows `#` in its own address into the card. */
+/** Where the shell the host serves writes what follows `#` in its own address into the card. */
 export const HASH_SLOT = '__dvui_hash__'
 
 // Runs in the shell, from its source text: it can use nothing but its argument.
@@ -49,7 +67,7 @@ function runShell({ html, nonce, colorScheme, hashSlot, loadEvent, themeEvents }
   follow(colorScheme)
   frame.setAttribute('sandbox', 'allow-scripts')
   frame.referrerPolicy = 'no-referrer'
-  frame.srcdoc = html.replace(hashSlot, () => hash.toString())
+  frame.srcdoc = hashSlot === undefined ? html : html.replace(hashSlot, () => hash.toString())
   document.body.append(frame)
 }
 
@@ -57,8 +75,8 @@ function runShell({ html, nonce, colorScheme, hashSlot, loadEvent, themeEvents }
  * The shell with a card's document in it. A srcdoc document has its parent's policy as well as
  * its own, so the shell's is the one cards have.
  */
-export function createShellDocument(html, { nonce, colorScheme } = {}) {
-  const input = { html, nonce, colorScheme, hashSlot: HASH_SLOT, loadEvent: CANVAS_FRAME_LOAD_EVENT, themeEvents: THEME_EVENTS }
+export function createShellDocument(html, { nonce, colorScheme, hashSlot } = {}) {
+  const input = { html, nonce, colorScheme, hashSlot, loadEvent: CANVAS_FRAME_LOAD_EVENT, themeEvents: THEME_EVENTS }
   return `<!doctype html><html><head><meta charset="utf-8">${INLINE_SELF_CONTAINED_CSP}<style>${STYLE}</style></head>`
     + `<body><script>(${runShell})(${JSON.stringify(input).replace(/</g, '\\u003c')})</script></body></html>`
 }
