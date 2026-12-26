@@ -372,6 +372,8 @@ export interface HostRuntime {
   clearRunawayGuard: any
   /** @owner src/host/roster.js */
   clearSentKickoff: any
+  /** @owner src/host/local-agents/index.js */
+  clearSessionQuotaFailover: any
   /** @owner src/host/parts.js */
   clearToolHistoryRecovery: any
   /** @owner src/host/parts.js */
@@ -958,6 +960,8 @@ export interface HostRuntime {
   isMovingInboxMessage: any
   /** @owner src/host/dsh-adapter.js */
   isPendingAttachWork: any
+  /** @owner src/host/chatgpt.js */
+  isPiAiProvider: any
   /** @owner src/host/plugins/index.js */
   isPluginToolBlockedForBot: any
   /** @owner src/host/approvals.js */
@@ -1182,6 +1186,8 @@ export interface HostRuntime {
   noteRoomRelayQueued: any
   /** @owner src/host/bot-tasks.js */
   noteSendPrompted: any
+  /** @owner src/host/models.js */
+  noteSessionModelRetry: any
   /** @owner src/host/parts.js */
   noteText: any
   /** @owner src/host/models.js */

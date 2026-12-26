@@ -426,6 +426,8 @@ test('HtmlFrame enforces strict frame nonce and clamps reported height to 1600px
       removeEventListener: (ev) => listeners.delete(ev),
     },
     document: { body: null, documentElement: null },
+    setTimeout,
+    clearTimeout,
     Math,
     Object,
     Array,
@@ -494,7 +496,7 @@ test('deep-view-assets serves /api/bot/deep-view-rich.js and /api/bot/deep-view-
   const htmlRes = await htmlRoute.fetch(new Request(`http://127.0.0.1/${DEEP_VIEW_HTML_FRAME_ROUTE}?inject=<script>alert(1)</script>`))
   assert.equal(htmlRes.status, 200)
   assert.equal(htmlRes.headers.get('content-type'), 'text/html; charset=utf-8')
-  assert.match(htmlRes.headers.get('content-security-policy') || '', /connect-src 'none'/)
+  assert.match(htmlRes.headers.get('content-security-policy') || '', /^sandbox allow-scripts; .*connect-src 'none'.*frame-src 'none'/)
   assert.doesNotMatch(htmlRes.headers.get('content-security-policy') || '', /navigate-to/)
   assert.equal(htmlRes.headers.get('referrer-policy'), 'no-referrer')
   const htmlBody = await htmlRes.text()

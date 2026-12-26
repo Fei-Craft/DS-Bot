@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { plainPowerShellAsPosix, referencesApiFile } from '../src/host/privacy.js'
@@ -5241,7 +5241,7 @@ test('guardSecretFiles preserves all tracked terminal_send cwds even with multip
 })
 
 test('Issue #3542: Bots read own received attachments via file, image, OCR, Office render/convert, and Code Mode tools even with active or archived private Bots', async (t) => {
-  const archivedDiary = { id: 'archived-priv-0001-4222-8333-444444444444', name: 'XiaoAi', workDir: '/tmp/archived-xiaoai', sessionIds: ['archived-priv-0001-4222-8333-444444444444'] }
+  const archivedDiary = { id: 'archived-priv-0001-4222-8333-444444444444', name: 'XiaoAi', workDir: resolve('/tmp/archived-xiaoai'), sessionIds: ['archived-priv-0001-4222-8333-444444444444'] }
   for (const mode of ['active-private', 'deleted-private-archive']) {
     const ownImgId = 'sha256:1111111111111111111111111111111111111111111111111111111111111111'
     const ownFileId = 'sha256:2222222222222222222222222222222222222222222222222222222222222222'
