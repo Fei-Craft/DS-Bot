@@ -1881,7 +1881,7 @@ export function install(rt) {
       if (typeof src.exchangeId === 'string' && src.exchangeId !== '') {
         rt.forgetDelivery?.(src.exchangeId)
       }
-      if (src.role === 'post') {
+      if (src.role === 'post' || src.role === 'goal') {
         rt.roomRelayDiscarded?.(src, discardSid)
         return
       }

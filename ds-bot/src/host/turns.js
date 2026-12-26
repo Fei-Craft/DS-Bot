@@ -2303,6 +2303,11 @@ export function install(rt) {
     })()
     if (!settled) set.add(run)
     await run
+    const owner = rt.groupOwners.get(sessionId)
+    if (options?.settleRoom !== false && owner !== undefined && live.get(sessionId)?.turn === undefined) {
+      void rt.goalSettled?.(rt.roomOf(owner.roomId), { deferredOnly: true }).catch(error => rt.warn('ds-bot: goal settle failed: %s', error))
+      void rt.settleRoomReports?.(owner.roomId).catch(error => rt.warn('ds-bot: group report settle failed: %s', error))
+    }
     return true
   }
 
@@ -5273,7 +5278,7 @@ export function install(rt) {
           if (joined.length === 0 && later.length === 0) {
             if (rt.groupOwners.has(id)) {
               const roomId = rt.groupOwners.get(id).roomId
-              void rt.goalSettled?.(rt.roomOf(roomId)).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', id, error))
+              void rt.goalSettled?.(rt.roomOf(roomId), { deferredOnly: true }).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', id, error))
               void rt.settleRoomReports?.(roomId).catch(error => rt.warn('ds-bot: group report settle in %s failed: %s', id, error))
             }
             if (watched) {
@@ -5429,8 +5434,10 @@ export function install(rt) {
                 }
               } catch {}
             }
-            if (rt.groupOwners.has(id)) {
-              void rt.settleRoomReports?.(rt.groupOwners.get(id).roomId).catch(err => rt.warn('ds-bot: group report settle in %s failed: %s', id, err))
+            const group = rt.groupOwners.get(id)
+            if (group !== undefined) {
+              void rt.goalSettled?.(rt.roomOf(group.roomId), { deferredOnly: true }).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', id, error))
+              void rt.settleRoomReports?.(group.roomId).catch(err => rt.warn('ds-bot: group report settle in %s failed: %s', id, err))
             }
           }
           if (promisedOnly) {
