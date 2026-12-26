@@ -3065,7 +3065,12 @@ export function install(rt) {
   const answersUser = info => info.role === 'request' && info.audience === 'user'
   const expectsReply = info => info.role === 'request'
   const isHiddenBotWorkTurn = (botId, info) => isHiddenBotWorkTurnFor(rt, botId, info)
-  const speaksInGroup = (id, info) => rt.groupOwners.has(id) && !(info !== undefined && expectsReply(info))
+  // Delegate group-member session ownership (including `room.members`, archived parts,
+  // and explicit `workId` fallback) to `groups.js` so both modules share one rule.
+  const isGroupMemberSession = (id, info) => rt.resolveGroupMemberOwner
+    ? rt.resolveGroupMemberOwner(id, info) !== undefined
+    : rt.groupOwners.has(id)
+  const speaksInGroup = (id, info) => isGroupMemberSession(id, info) && !(info !== undefined && expectsReply(info))
 
   const showSteps = (id, entry, upTo, lastParts) => {
     const info = entry.info
@@ -4168,7 +4173,8 @@ export function install(rt) {
       } else if (event.type === 'turn/end' && live.delete(id)) setActivity(id, undefined)
       return
     }
-    if (!rt.isBotSession(id) && !rt.roomOf(id) && !switchedEnd) {
+    const archivedGroupTurn = live.get(id)?.turn !== undefined && isGroupMemberSession(id, live.get(id)?.info)
+    if (!rt.isBotSession(id) && !rt.roomOf(id) && !switchedEnd && !archivedGroupTurn) {
       if (live.delete(id)) setActivity(id, undefined)
       return
     }
@@ -4824,6 +4830,13 @@ export function install(rt) {
             }
             if (activity[id] === undefined) setActivity(id, 'thinking')
           }
+        } else if (entry.turn !== undefined && source?.kind === 'tool-jobs' && source.form === 'notice'
+          && !entry.suppressedToolJobs && bare(entry.info)) {
+          entry.opened = true
+          entry.answers = true
+          unmarkExchangeTurn(id, entry.turn)
+          entry.info = undefined
+          if (activity[id] === undefined) setActivity(id, 'thinking')
         } else if (isHumanUserInput && Number.isInteger(event.data?.turn) && !rt.groupOwners.has(id) && !rt.taskOwners?.has(id)) {
           unmarkExchangeTurn(id, event.data.turn)
         }
@@ -5382,7 +5395,7 @@ export function install(rt) {
           && promisesWork(lastText) && !rt.callsRoomMember?.(id, info, lastText)
         const retry = !suppressed && (wroteCall || promisedOnly) && info?.retried !== true && !(info?.role === 'room' && stoppedRoomTurns.has(info.exchangeId))
         const carryRoomSteps = retry && localRoom && info?.exchangeId !== undefined
-        const held = rt.groupOwners.has(id) && !carryRoomSteps ? rt.takeRoomSteps?.(id) ?? '' : ''
+        const held = isGroupMemberSession(id, info) && !carryRoomSteps ? rt.takeRoomSteps?.(id) ?? '' : ''
         entry.retrying = retry
         if (retry) {
           const retryDeliveryKey = hasCoordClaimOnInfo(info)
@@ -5594,6 +5607,13 @@ export function install(rt) {
             roomWaiters.delete(info.exchangeId)
             rt.finishLateRoomExchange?.(info.exchangeId)
             rt.clearGroupPresented?.(id)
+            rt.warn(
+              'ds-bot: late room turn discarded without posting (session=%s exchange=%s room=%s reason=%s)',
+              id,
+              info.exchangeId ?? '',
+              info.roomId ?? '',
+              stopped ? 'stopped' : (reason?.reason?.kind ?? 'aborted'),
+            )
           }
           if (claimedRoomSources.length > 0 && (failure !== undefined || reason?.kind === 'aborted')) {
             settleUncommittedClaimedRoom(claimedRoomSources, { fail: failure !== undefined })
@@ -5644,6 +5664,14 @@ export function install(rt) {
           } else {
             rt.clearGroupPresented?.(id)
             settleUncommittedClaimedRoom(claimedRoomSources)
+            if (!(info?.handoff === true && info.resume !== true) && reason?.reason?.kind !== 'disposed') {
+              rt.warn(
+                'ds-bot: group turn aborted without posting (session=%s exchange=%s reason=%s)',
+                id,
+                info?.exchangeId ?? '',
+                reason?.reason?.kind ?? 'aborted',
+              )
+            }
             if (reason?.reason?.kind !== 'disposed' && info?.role === 'ask_back' && info.coordWorkId !== undefined) {
               void rt.abortRoomClarification?.(id, info).catch(error => rt.warn('ds-bot: settling aborted group clarification failed: %s', error))
             }

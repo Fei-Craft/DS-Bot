@@ -6411,6 +6411,7 @@ export function install(rt) {
       await rt.reconcileWedgedRoomWorks?.(room.id, bot.id, { ignoreSessionSwitch: agent.id })?.catch?.(() => {})
     }
     const carry = []
+    let forwardedMessages = []
     let folder
     let budgeted = carried
     try {
@@ -6490,6 +6491,7 @@ export function install(rt) {
         ? unreadRequestsForRuntimeLost(session, agent.id, job, { markOriginSent: true })
         : []
       const toForward = [...runtimeLostUnread, ...carry, ...held]
+      forwardedMessages = toForward
       if (job.toolHistoryRepair === true) {
         registerToolHistoryRecoveryMessages(freshId, toForward)
       }
@@ -6510,6 +6512,7 @@ export function install(rt) {
     removeForMove(agent, held)
     job.carriedIds.clear()
     // Input the old part claimed while the rest moved goes on after it.
+    const lateForwarded = []
     for (let late = job.carry.splice(0); late.length > 0; late = job.carry.splice(0)) {
       const lateTarget = threadTargetOf(agent.id, job)
       if (job.toolHistoryRepair === true) registerToolHistoryRecoveryMessages(lateTarget, late)
@@ -6518,6 +6521,15 @@ export function install(rt) {
         try { restore(agent, late) } catch {}
         throw error
       })
+      lateForwarded.push(...late)
+    }
+    if (hasRuntimeLostUnread && job.info?.exchangeId && job.kept !== true && room !== undefined && bot !== undefined) {
+      const forwardedHasExchange = forwardedMessages.some(m => m?.source?.exchangeId === job.info.exchangeId)
+        || lateForwarded.some(m => m?.source?.exchangeId === job.info.exchangeId)
+      if (!forwardedHasExchange) {
+        rt.noteOrphanedHandoffExchange?.(freshId, { ...job.info, role: 'handoff', handoff: true, handoffFrom: agent.id, roomId: room.id })
+        void rt.flushOrphanedHandoffExchanges?.(room.id, bot.id)?.catch?.(() => {})
+      }
     }
     if (job.manualClean) {
       ctx.logger.info('ds-bot: %s%s started a clean part on request (part %d at %d tokens)%s', name, bot !== undefined && room !== undefined ? ` in ${room.name}` : '', number + 1, tokens ?? -1, folder === undefined ? '' : `; now works in ${folder}`)
