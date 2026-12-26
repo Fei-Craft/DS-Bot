@@ -5,26 +5,32 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 
 const repoRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
+const clientBundleCache = new Map()
 
-export async function loadClientBundle(contents) {
-  const { outputFiles } = await build({
-    stdin: { contents, resolveDir: join(repoRoot, 'ds-bot') },
-    bundle: true,
-    format: 'cjs',
-    platform: 'browser',
-    write: false,
-    logLevel: 'silent',
-    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
-    plugins: [{
-      name: 'harness-packages',
-      setup(bundler) {
-        bundler.onResolve({ filter: /^@deepseek-ai\/(dsh-llm\/assistant-stream|dsh-util-values)$/ }, (args) => {
-          try { return { path: fileURLToPath(import.meta.resolve(args.path)) } } catch { return { path: args.path, external: true } }
-        })
-      },
-    }],
-  })
-  return outputFiles[0].text
+export function loadClientBundle(contents) {
+  let pending = clientBundleCache.get(contents)
+  if (!pending) {
+    pending = build({
+      stdin: { contents, resolveDir: join(repoRoot, 'ds-bot') },
+      bundle: true,
+      format: 'cjs',
+      platform: 'browser',
+      write: false,
+      logLevel: 'silent',
+      external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+      plugins: [{
+        name: 'harness-packages',
+        setup(bundler) {
+          bundler.onResolve({ filter: /^@deepseek-ai\/(dsh-llm\/assistant-stream|dsh-util-values)$/ }, (args) => {
+            try { return { path: fileURLToPath(import.meta.resolve(args.path)) } } catch { return { path: args.path, external: true } }
+          })
+        },
+      }],
+    }).then(({ outputFiles }) => outputFiles[0].text)
+    pending.catch(() => { clientBundleCache.delete(contents) })
+    clientBundleCache.set(contents, pending)
+  }
+  return pending
 }
 
 // Stateful React harness that tracks per-instance hook slots, effect deps/cleanups,
