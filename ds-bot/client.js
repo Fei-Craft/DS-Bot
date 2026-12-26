@@ -43282,6 +43282,10 @@ function moveBasics(colors, change) {
   const moved = followBasics({ ...colors, ...base }, { bg: colors.bg, text: colors.text, ...change });
   return { ...colors, ...Object.fromEntries(BASE_KEYS.map((key) => [key, moved[key]])), base };
 }
+function moveAccent(colors, accent) {
+  const follow = (mode) => bubbleFollows({ ...mode, accent: colors.accent }) ? { ...mode, user: bubbleTint(accent, luminance(mode.userText) > 0.4) } : mode;
+  return { ...follow(colors), accent, ...colors.base ? { base: follow(colors.base) } : {} };
+}
 var hslOf = (hex) => {
   const [r, g, b2] = channels(hex).map((value) => value / 255);
   const [hi, lo] = [Math.max(r, g, b2), Math.min(r, g, b2)];
@@ -77248,7 +77252,7 @@ function ColorsSection({ prefs, actions, run: run2, Section: Section2, Row: Row4
     Section2,
     { title: theme.own ? t("Colors · {name}", { name: theme.label }) : t("Colors"), action: (0, import_react59.createElement)(Choice3, { label: t("Colors"), value: mode, options: [["light", "Light mode"], ["dark", "Dark mode"]], pick: setMode }) },
     // The accent here is the theme's; the team's accent above gives way to it.
-    field("accent", BASIC_LABELS.accent, accentIn(theme, mode, prefs.accent), (colors2, accent) => ({ ...colors2, accent }), { accent: null }),
+    field("accent", BASIC_LABELS.accent, accentIn(theme, mode, prefs.accent), moveAccent, { accent: null }),
     field("bg", BASIC_LABELS.bg, colors.bg, basic("bg")),
     field("text", BASIC_LABELS.text, colors.text, basic("text")),
     (0, import_react59.createElement)(Collapse, { open: more }, more ? Object.entries(MORE_LABELS).map(([key, label]) => field(key, label, colors[key], own(key))) : null),

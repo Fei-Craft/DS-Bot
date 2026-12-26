@@ -6,7 +6,7 @@ import { createElement as h, Fragment, useEffect, useId, useLayoutEffect, useMem
 import { createPortal } from 'react-dom'
 import { ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, SearchIcon } from './icons.js'
 import { BotAvatar } from './mark.js'
-import { accentIn, BACKGROUND_STARTS, deriveThemeMode, moveBasics, themesOf, effectsOf, flatWidthOf, layoutOf, thinkingShown, widthOf, MESSAGE_WIDTH } from './themes.js'
+import { accentIn, BACKGROUND_STARTS, deriveThemeMode, moveAccent, moveBasics, themesOf, effectsOf, flatWidthOf, layoutOf, thinkingShown, widthOf, MESSAGE_WIDTH } from './themes.js'
 import { parseVscodeTheme } from './vscode-theme-import.js'
 import { backgroundPaint, DEFAULT_APPEARANCE_CHANGE, leaveSafeAppearance, onSafeAppearance, pictureUrl, safeAppearance, setPinnedPicture, triggerColorMorph } from './appearance.js'
 import { call } from './api.js'
@@ -257,7 +257,7 @@ export function ColorsSection({ prefs, actions, run, Section, Row, Choice, readO
   }
   return h(Section, { title: theme.own ? t('Colors · {name}', { name: theme.label }) : t('Colors'), action: h(Choice, { label: t('Colors'), value: mode, options: [['light', 'Light mode'], ['dark', 'Dark mode']], pick: setMode }) },
     // The accent here is the theme's; the team's accent above gives way to it.
-    field('accent', BASIC_LABELS.accent, accentIn(theme, mode, prefs.accent), (colors, accent) => ({ ...colors, accent }), { accent: null }),
+    field('accent', BASIC_LABELS.accent, accentIn(theme, mode, prefs.accent), moveAccent, { accent: null }),
     field('bg', BASIC_LABELS.bg, colors.bg, basic('bg')),
     field('text', BASIC_LABELS.text, colors.text, basic('text')),
     h(Collapse, { open: more }, more ? Object.entries(MORE_LABELS).map(([key, label]) => field(key, label, colors[key], own(key))) : null),

@@ -110,6 +110,11 @@ export function moveBasics(colors, change) {
   const moved = followBasics({ ...colors, ...base }, { bg: colors.bg, text: colors.text, ...change })
   return { ...colors, ...Object.fromEntries(BASE_KEYS.map(key => [key, moved[key]])), base }
 }
+/** The colors with a new accent. A bubble that is the tint of the accent moves with it. */
+export function moveAccent(colors, accent) {
+  const follow = mode => (bubbleFollows({ ...mode, accent: colors.accent }) ? { ...mode, user: bubbleTint(accent, luminance(mode.userText) > 0.4) } : mode)
+  return { ...follow(colors), accent, ...colors.base ? { base: follow(colors.base) } : {} }
+}
 // Deriving a whole mode from two picked colors (the canvas and the accent, in Settings →
 // Appearance): the surfaces are small lightness steps off the canvas in the mode's
 // direction, the text is as soft as the contrast target allows, and your bubble takes the

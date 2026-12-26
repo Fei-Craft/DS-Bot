@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { accentInk, accentIn, botTintStyle, bubbleTint, BUILT_IN_THEMES, darkAccent, derivePaletteTokens, DARK_INK, lightAccent, resolveInkColor, resolveThemes, rgba } from '../src/shared/theme-palette.js'
+import { accentInk, accentIn, botTintStyle, bubbleFollows, bubbleTint, BUILT_IN_THEMES, darkAccent, derivePaletteTokens, DARK_INK, lightAccent, resolveInkColor, resolveThemes, rgba } from '../src/shared/theme-palette.js'
 import { ACCENT_INKS, accentPreset, ACCENTS, INKS, isAccent } from '../src/shared/inks.js'
 import { acceptValue } from '../src/shared/settings-intent.js'
 import { SPRINGS, springOf } from '../src/shared/motion-springs.js'
 import { canCallEndpoint } from '../src/shared/browser-endpoints.js'
 import { contrast } from '../src/shared/appearance.js'
-import { themeCss, themesOf, themeVars } from '../src/client/themes.js'
+import { moveAccent, moveBasics, themeCss, themesOf, themeVars } from '../src/client/themes.js'
 import { remoteState } from '../src/host/phone.js'
 
 // The shared/ modules the phone imports must stay platform-pure: Metro and React
@@ -241,4 +241,13 @@ test('in a chat with a Bot your bubble takes its color, equally strong and reada
   const mixed = themeCss({ ...deepseek, dark: { ...deepseek.dark, user: '#445566' } })
   assert.ok(mixed.includes('html body[data-ds-dark-theme] [data-bt-bot-tint]{--bt-user:#445566}'))
   assert.equal(bubbleTint(deepseek.dark.accent, true), deepseek.dark.user)
+  // A new accent keeps the bubble following, also after the background moved; a bubble of
+  // its own color stays.
+  for (const mode of [deepseek.light, deepseek.dark, moveBasics(deepseek.light, { bg: '#f7f4eb' })]) {
+    const moved = moveAccent(mode, '#22aa55')
+    assert.equal(moved.accent, '#22aa55')
+    assert.ok(bubbleFollows(moved))
+    assert.ok(bubbleFollows(moveBasics(moved, { bg: '#fafafa' })))
+  }
+  assert.equal(moveAccent(BUILT_IN_THEMES.mono.light, '#22aa55').user, BUILT_IN_THEMES.mono.light.user)
 })
