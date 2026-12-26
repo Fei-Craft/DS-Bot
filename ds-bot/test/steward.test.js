@@ -63,9 +63,9 @@ test('large windows have no default ceiling, and an explicit checkTokens caps th
   }
 })
 
-test('legal ratios follow the ratio-derived check line without an absolute floor (regression)', () => {
-  // Regression: an absolute 32,768 floor once raised every legal check line below
-  // it, breaking the no-Bot-config parity guarantee with earlier versions.
+test('legal ratios follow the ratio-derived check line without an absolute floor (global/inherited regression)', () => {
+  // Regression: an absolute 32,768 floor once raised every global/inherited check
+  // line below it, breaking the no-Bot-config parity guarantee with earlier versions.
   assert.equal(linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.02 }).check, 19_920)
   assert.equal(linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.03 }).check, 29_880)
   for (const checkRatio of [0.01, 0.02, 0.05, 0.1, 0.25]) {
@@ -77,26 +77,82 @@ test('legal ratios follow the ratio-derived check line without an absolute floor
   assert.equal(small.hard, 27_329)
   assert.equal(small.check, 23_014)
   assert.ok(small.check < small.hard)
-  // A non-binding Bot-sized cap leaves the ratio line in force and hard as the soft line.
+  // A non-binding cap leaves the ratio line in force and hard as the soft line.
   const uncapped = linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.8, checkTokens: 900_000 })
   assert.equal(uncapped.check, 796_800)
   assert.equal(midTurnSoftFor({ lines: uncapped, checkRatio: 0.8, checkTokens: 900_000 }), uncapped.hard)
-  // A tiny window still cannot exceed its hard line (here 0.8 * 600 = 480 < 570).
+  // Dev #3491 reserve rule: a remaining budget below 1,024 falls back to half the
+  // declared window; this 1,000-token window therefore keeps usable=500, hard=475.
   const tiny = linesFor({ window: 1_000, reserve: 400, checkRatio: 0.8 })
-  assert.equal(tiny.hard, 570)
-  assert.equal(tiny.check, 480)
+  assert.equal(tiny.usable, 500)
+  assert.equal(tiny.hard, 475)
+  assert.equal(tiny.check, 400)
+})
+
+test('a Bot-level threshold override floors the effective check line at min(hard, 32,768)', () => {
+  // Margo example: 128k window, 4k reserve, Bot checkRatio 0.01 → usable 124,000/hard 117,800.
+  const botTiny = linesFor({ window: 128_000, reserve: 4_000, checkRatio: 0.01, botOverride: true })
+  assert.equal(botTiny.usable, 124_000)
+  assert.equal(botTiny.hard, 117_800)
+  assert.equal(botTiny.check, 32_768)
+  // The same ratio without a Bot override follows the plain ratio line.
+  assert.equal(linesFor({ window: 128_000, reserve: 4_000, checkRatio: 0.01 }).check, 1_240)
+  assert.equal(midTurnSoftFor({ lines: botTiny, checkRatio: 0.01, botOverride: true }), 117_800, 'no cap → hard is the mid-turn trigger')
+
+  // 1M window: 0.01/0.02/0.03 stay unfloored globally, but a Bot override lifts them.
+  for (const [ratio, plain] of [[0.01, 9_960], [0.02, 19_920], [0.03, 29_880]]) {
+    assert.equal(linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: ratio }).check, plain, `global ${ratio} stays unfloored`)
+    assert.equal(linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: ratio, botOverride: true }).check, 32_768, `Bot ${ratio} is floored`)
+  }
+  // Above the floor the ratio still decides; a tiny window floors at hard.
+  assert.equal(linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.05, botOverride: true }).check, 49_800)
+  assert.equal(linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.1, botOverride: true }).check, 99_600)
+  assert.equal(linesFor({ window: 128_000, reserve: 0, checkRatio: 0.25, botOverride: true }).check, 32_768)
+  assert.equal(linesFor({ window: 128_000, reserve: 0, checkRatio: 0.3, botOverride: true }).check, 38_400)
+  const botSmallWindow = linesFor({ window: 32_000, reserve: 4_000, checkRatio: 0.8, botOverride: true })
+  assert.equal(botSmallWindow.usable, 28_000)
+  assert.equal(botSmallWindow.hard, 26_600)
+  assert.equal(botSmallWindow.check, 26_600, 'floor is min(hard, 32,768) = hard for a tiny window')
+
+  // A Bot checkTokens-only override with the default ratio: ratio line 99,200 → cap 32,768.
+  const capOnly = linesFor({ window: 128_000, reserve: 4_000, checkTokens: 32_768, botOverride: true })
+  assert.equal(capOnly.check, 32_768)
+  assert.equal(midTurnSoftFor({ lines: capOnly, checkRatio: 0.8, checkTokens: 32_768, botOverride: true }), 49_152)
+  // A Bot checkRatio 0.01 + valid Bot cap 32,768: floor-raised check equals the cap,
+  // so the cap counts as binding and keeps the 1.5x soft line.
+  const botRatioAndCap = linesFor({ window: 128_000, reserve: 4_000, checkRatio: 0.01, checkTokens: 32_768, botOverride: true })
+  assert.equal(botRatioAndCap.check, 32_768)
+  assert.equal(midTurnSoftFor({ lines: botRatioAndCap, checkRatio: 0.01, checkTokens: 32_768, botOverride: true }), 49_152)
+  // A cap above the floored line is not binding → hard remains the mid-turn trigger.
+  const capAboveFloor = linesFor({ window: 128_000, reserve: 4_000, checkRatio: 0.01, checkTokens: 40_000, botOverride: true })
+  assert.equal(capAboveFloor.check, 32_768)
+  assert.equal(midTurnSoftFor({ lines: capAboveFloor, checkRatio: 0.01, checkTokens: 40_000, botOverride: true }), 117_800)
+
+  // A below-floor legacy global cap inherited next to a Bot ratio override is lifted too.
+  const inheritedCap = linesFor({ window: 128_000, reserve: 4_000, checkRatio: 0.01, checkTokens: 500, botOverride: true })
+  assert.equal(inheritedCap.check, 32_768)
+  assert.equal(midTurnSoftFor({ lines: inheritedCap, checkRatio: 0.01, checkTokens: 500, botOverride: true }), 49_152)
+  // Without any Bot override that same legacy global cap stays exactly as before.
+  const legacyOnly = linesFor({ window: 128_000, reserve: 4_000, checkRatio: 0.8, checkTokens: 500 })
+  assert.equal(legacyOnly.check, 500)
+  assert.equal(midTurnSoftFor({ lines: legacyOnly, checkRatio: 0.8, checkTokens: 500 }), 750)
 })
 
 test('Bot-level token caps bind only when strictly below the ratio line and set soft = 1.5x check', () => {
-  const binding = linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.8, checkTokens: 32_768 })
+  const binding = linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.8, checkTokens: 32_768, botOverride: true })
   assert.equal(binding.check, 32_768)
-  assert.equal(midTurnSoftFor({ lines: binding, checkRatio: 0.8, checkTokens: 32_768 }), 49_152)
-  // A ratio below 0.0328 yields a ratio line below the smallest valid cap: not binding.
-  const ratioBelowCap = linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.01, checkTokens: 32_768 })
-  assert.equal(ratioBelowCap.check, 9_960)
-  assert.equal(midTurnSoftFor({ lines: ratioBelowCap, checkRatio: 0.01, checkTokens: 32_768 }), ratioBelowCap.hard)
-  // Legal legacy global caps below the Bot minimum still bind at their own value:
-  // cap 1023 -> soft 1534, aligned with cap 1024 -> 1536.
+  assert.equal(midTurnSoftFor({ lines: binding, checkRatio: 0.8, checkTokens: 32_768, botOverride: true }), 49_152)
+  // A ratio below the smallest valid cap: with a Bot override the check is still
+  // floored at 32,768, and a cap equal to that floor keeps the 1.5x soft line.
+  const ratioBelowCap = linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.01, checkTokens: 32_768, botOverride: true })
+  assert.equal(ratioBelowCap.check, 32_768)
+  assert.equal(midTurnSoftFor({ lines: ratioBelowCap, checkRatio: 0.01, checkTokens: 32_768, botOverride: true }), 49_152)
+  // Global/inherited (no Bot override): the same cap does not bind a 9,960 ratio line.
+  const globalRatioBelow = linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.01, checkTokens: 32_768 })
+  assert.equal(globalRatioBelow.check, 9_960)
+  assert.equal(midTurnSoftFor({ lines: globalRatioBelow, checkRatio: 0.01, checkTokens: 32_768 }), globalRatioBelow.hard)
+  // Legal legacy global caps below the Bot minimum still bind at their own value
+  // without a Bot override: cap 1023 → soft 1534, aligned with cap 1024 → 1536.
   const legacy1023 = linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.8, checkTokens: 1_023 })
   assert.equal(legacy1023.check, 1_023)
   assert.equal(midTurnSoftFor({ lines: legacy1023, checkRatio: 0.8, checkTokens: 1_023 }), 1_534)

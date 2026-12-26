@@ -1051,9 +1051,14 @@ export function install(rt) {
   const checkSettingsFor = (target, { checkRatio, checkTokens } = {}) => {
     const sid = sessionIdOf(target)
     const bot = sid === undefined ? undefined : rt.botOf?.(rt.selfOf?.(sid))
+    const botRatio = validBotCheckRatio(bot?.checkRatio)
+    const botTokens = validBotCheckTokens(bot?.checkTokens)
     return {
-      checkRatio: validBotCheckRatio(bot?.checkRatio) ?? validGlobalCheckRatio(checkRatio) ?? validGlobalCheckRatio(config.checkRatio) ?? DEFAULT_CHECK_RATIO,
-      checkTokens: validBotCheckTokens(bot?.checkTokens) ?? validGlobalCheckTokens(checkTokens) ?? validGlobalCheckTokens(config.checkTokens),
+      checkRatio: botRatio ?? validGlobalCheckRatio(checkRatio) ?? validGlobalCheckRatio(config.checkRatio) ?? DEFAULT_CHECK_RATIO,
+      checkTokens: botTokens ?? validGlobalCheckTokens(checkTokens) ?? validGlobalCheckTokens(config.checkTokens),
+      // Only a valid Bot-level checkRatio/checkTokens override floors the effective
+      // check line; global config and inherited defaults keep their original semantics.
+      botOverride: botRatio !== undefined || botTokens !== undefined,
     }
   }
 

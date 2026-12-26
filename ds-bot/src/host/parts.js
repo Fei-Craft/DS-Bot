@@ -45,7 +45,7 @@ import { collectCandidateSkillNames, compactColdCacheSurface, renderCanonicalSki
 import { installSkillCatalogDiff } from './skill-catalog-diff.js'
 import { installToolResultNormalizer } from './tool-result-normalize.js'
 import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
-import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, linesFor, midTurnSoftFor, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
+import { CHECKPOINT_PROMPT, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, linesFor, midTurnSoftFor, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
 import { isRelayToolCall } from './room-message.js'
 import { onAgentRequestFailure, serviceOf } from './services.js'
@@ -774,12 +774,16 @@ export function install(rt) {
       const sameLocal = sameRoute && localPart(session)
       const resolved = await contextRuntime.resolveWindow?.(sameLocal ? session : { route: targetRoute }, { route: targetRoute }).catch(() => undefined)
       if (Number.isInteger(resolved?.window) && resolved.window > 0) {
+        const targetCheck = typeof contextRuntime.checkSettingsFor === 'function'
+          ? contextRuntime.checkSettingsFor(session, { checkRatio: config.checkRatio, checkTokens: config.checkTokens })
+          : { checkRatio: config.checkRatio, checkTokens: config.checkTokens }
         const targetLines = linesFor({
           window: resolved.window,
           reserve: resolved.reserve,
           inputCeiling: resolved.inputCeiling,
-          checkRatio: config.checkRatio,
-          checkTokens: config.checkTokens,
+          checkRatio: targetCheck.checkRatio,
+          checkTokens: targetCheck.checkTokens,
+          botOverride: targetCheck.botOverride === true,
         })
         return budgetWindowFromLines(targetLines)
       }
@@ -6907,7 +6911,12 @@ export function install(rt) {
     const effectiveCheck = typeof contextRuntime.checkSettingsFor === 'function'
       ? contextRuntime.checkSettingsFor(agent.session)
       : { checkRatio: config.checkRatio, checkTokens: config.checkTokens }
-    const midTurnSoft = midTurnSoftFor({ lines, checkRatio: effectiveCheck.checkRatio, checkTokens: effectiveCheck.checkTokens })
+    const midTurnSoft = midTurnSoftFor({
+      lines,
+      checkRatio: effectiveCheck.checkRatio,
+      checkTokens: effectiveCheck.checkTokens,
+      botOverride: effectiveCheck.botOverride === true,
+    })
     if (lines !== undefined && tokens !== undefined && (tokens < lines.hard || payload.step === 1)) hardPreStepBackoff.delete(agent.id)
     if (lines !== undefined && tokens !== undefined && tokens < midTurnSoft) softCondenseSpent.delete(agent.id)
     if (lines === undefined || tokens === undefined || tokens < midTurnSoft || !grown(agent.id, tokens, lines) || readOnly()) return next()

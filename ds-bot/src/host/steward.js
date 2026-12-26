@@ -11,17 +11,19 @@ import { estimateTokens } from './text.js'
 // For a model that declares no window.
 export const DEFAULT_WINDOW = 128_000
 export const DEFAULT_CHECK_RATIO = 0.8
-// Bot-level threshold bounds (write/parse validation only): no absolute floor is
-// imposed on the effective check line, so a Bot that sets no thresholds inherits
-// the same behavior as earlier versions. A Bot checkTokens of at least 32,768
-// keeps an explicit cap from degenerating below the fixed session prefix +
-// checkpoint overhead (~13k tokens); ratios below 0.01 are rejected on write.
+// Bot-level threshold bounds. Bot checkTokens must be at least 32,768 and Bot
+// checkRatio at least 0.01 (write/parse validation). A Bot that sets its own valid
+// checkRatio and/or checkTokens also gets a safety floor on its effective check
+// line: min(hard, 32,768), above the fixed session prefix + checkpoint overhead
+// (~13k tokens), so a legal but tiny Bot ratio cannot make the Bot rotate every
+// turn. A Bot with no valid threshold override keeps the original unfloored
+// behavior.
 export const MIN_CHECK_TOKENS = 32_768
 export const MIN_CHECK_RATIO = 0.01
 export const isValidCheckRatio = value => typeof value === 'number' && Number.isFinite(value) && value >= MIN_CHECK_RATIO && value < 1
 export const isValidCheckTokens = value => Number.isSafeInteger(value) && value >= MIN_CHECK_TOKENS
 // Legacy global bot.config values keep their original validity ranges ((0,1) and
-// positive integers) and are not floored either; a Bot that sets no thresholds
+// positive integers) and are not floored; a Bot that sets no thresholds of its own
 // behaves exactly as before.
 export const isValidGlobalCheckRatio = value => typeof value === 'number' && Number.isFinite(value) && value > 0 && value < 1
 export const isValidGlobalCheckTokens = value => Number.isSafeInteger(value) && value > 0
@@ -32,7 +34,7 @@ const MIN_USABLE_WINDOW = 1_024
 const STEWARD_TOKENS = 6_000
 const STEWARD_LINE_MAX = 1_500
 
-export function linesFor({ window, reserve, checkRatio, checkTokens, inputCeiling }) {
+export function linesFor({ window, reserve, checkRatio, checkTokens, inputCeiling, botOverride }) {
   const declared = Number.isInteger(window) && window > 0 ? window : DEFAULT_WINDOW
   const room = Number.isInteger(reserve) && reserve > 0 ? reserve : 0
   const remaining = declared - room
@@ -46,28 +48,40 @@ export function linesFor({ window, reserve, checkRatio, checkTokens, inputCeilin
   }
   const hard = Math.floor(usable * HARD_SHARE)
   const ratio = isValidGlobalCheckRatio(checkRatio) ? checkRatio : DEFAULT_CHECK_RATIO
-  // The check line is min(floor(usable * ratio), cap, hard): it stays strictly
-  // below hard whenever the ratio-derived line is (roll-up to hard is the
-  // established behavior), with no global absolute floor.
+  // Default/global/inherited: check = min(floor(usable * ratio), cap, hard), no
+  // floor (a ratio line that reaches hard is capped by it, as established). Only a
+  // session with a Bot-level threshold override gets a safety floor.
   const check = Math.min(Math.floor(usable * ratio), hard)
   const cap = isValidGlobalCheckTokens(checkTokens) ? checkTokens : undefined
-  return { window: declared, usable, hard, check: cap === undefined ? check : Math.min(check, cap) }
+  const capped = cap === undefined ? check : Math.min(check, cap)
+  const floor = botOverride === true ? Math.min(hard, MIN_CHECK_TOKENS) : 0
+  return { window: declared, usable, hard, check: Math.max(capped, floor) }
 }
 
 // A binding token cap lowers the mid-turn soft line to 1.5x the check line so a
 // long turn condenses in place before it reaches the hard line. Without a binding
 // cap the hard line is the only mid-turn trigger.
-export function midTurnSoftFor({ lines, checkRatio, checkTokens }) {
+export function midTurnSoftFor({ lines, checkRatio, checkTokens, botOverride }) {
   const ratio = isValidGlobalCheckRatio(checkRatio) ? checkRatio : DEFAULT_CHECK_RATIO
   const cap = isValidGlobalCheckTokens(checkTokens) ? checkTokens : undefined
   if (cap === undefined || lines === undefined) return lines?.hard
-  // Compare the cap with the same uncapped ratio/hard line linesFor derives: a
-  // cap strictly below it is binding (lines.check === cap); a cap at or above
-  // it leaves the ratio line in force and the hard line as the mid-turn trigger.
-  const uncapped = Math.min(Math.floor(lines.usable * ratio), lines.hard)
-  const binding = cap < uncapped && lines.check === cap
+  if (botOverride !== true) {
+    // Original semantics (global config / inherited defaults): a cap strictly below
+    // the uncapped ratio/hard line is binding (lines.check === cap); hard otherwise.
+    const uncapped = Math.min(Math.floor(lines.usable * ratio), lines.hard)
+    const binding = cap < uncapped && lines.check === cap
+    if (!binding) return lines.hard
+    return Math.min(lines.hard, Math.floor(lines.check * 1.5))
+  }
+  // Bot override: linesFor floored the check line at min(hard, MIN_CHECK_TOKENS).
+  // Compare the cap with the floored uncapped line, so a floor-raised check equal to
+  // the cap keeps its 1.5x soft line (and legacy caps below the floor still bind at
+  // the floor).
+  const floor = Math.min(lines.hard, MIN_CHECK_TOKENS)
+  const uncapped = Math.min(lines.hard, Math.max(floor, Math.floor(lines.usable * ratio)))
+  const binding = cap <= uncapped && lines.check === Math.min(lines.hard, Math.max(floor, cap))
   if (!binding) return lines.hard
-  return Math.min(lines.hard, Math.floor(lines.check * 1.5))
+  return Math.min(lines.hard, Math.max(floor, Math.floor(lines.check * 1.5)))
 }
 
 export const STEWARD_SYSTEM = [
