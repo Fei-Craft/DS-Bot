@@ -4,10 +4,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test as nodeTest } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { LocalAttachmentStore } from '@deepseek-ai/dsh-attachment-local'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { installBotCodeMode } from '../src/host/bot-code-mode.js'
+import { SOURCE_KIND } from '../src/host/constants.js'
+import { isHiddenBotWorkTurnFor } from '../src/host/turns.js'
+import { ScriptRunManager } from '../src/host/code-mode/manager.js'
 import { createRuntime } from '../index.js'
 
 const missingNative = ['@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai/schemastery'].filter(name => {
@@ -141,14 +145,14 @@ test('CodeModeExecutor runs QuickJS-ng WASM end-to-end without DSH ptcRuntime an
 test('script mode keeps interactive/team tools top-level direct, softens stray direct data calls with a reminder, and supports strictScriptDirectCalls', async t => {
   const { ctx, register, run, executor, agent } = await bootV2(t, { mode: 'script' })
   register('ask_user', { execute: async () => 'asked' })
-  register('message_bot', { execute: async () => 'sent' })
+  register('delegate_work', { execute: async () => 'sent' })
   register('read', { execute: async () => 'data' })
   register('mcp__linear__list', { execute: async () => '[]' })
 
   const described = executor.describe(ctx.tools.definitions(agent))
   const names = described.schemas.map(s => s.name)
   assert.ok(names.includes('ask_user'))
-  assert.ok(names.includes('message_bot'))
+  assert.ok(names.includes('delegate_work'))
   assert.ok(names.includes('run_code'))
   assert.ok(names.includes('wait_for_script'))
   assert.ok(!names.includes('read'))
@@ -432,13 +436,14 @@ test('CodeModeExecutor delivers image() blocks, single-logs notify() without und
   let releaseBg
   const bgGate = new Promise(resolve => { releaseBg = resolve })
 
-  const { register, run } = await bootV2(t, {
+  const { ctx, dir, register, run } = await bootV2(t, {
     mode: 'script',
     foregroundWaitMs: 5000,
     cpuMs: 5000,
   }, {
     onNotify: evt => bgNotices.push(evt),
   })
+  await ctx.plugin(LocalAttachmentStore, { dshHome: dir })
 
   register('mcp__test__wait_gate', {
     execute: async () => {
@@ -459,9 +464,11 @@ test('CodeModeExecutor delivers image() blocks, single-logs notify() without und
   const fgContent = fg.results[0].result.content
   const images = fgContent.filter(b => b.type === 'image')
   assert.equal(images.length, 2, 'both image() calls must be delivered in tool result content')
-  assert.equal(images[0].source.mediaType, 'image/png')
-  assert.equal(images[0].source.data, sampleBase64)
-  assert.equal(images[1].source.data, sampleBase64)
+  // DSH sends images by reference, so the bytes are in its store and not in the message.
+  assert.deepEqual(Object.keys(images[0]).sort(), ['attachment', 'type'])
+  assert.deepEqual(images[1], images[0])
+  const stored = await ctx.get('attachments').readImage(images[0].attachment)
+  assert.deepEqual([stored.ref.width, stored.ref.height], [1, 1])
   const fgText = textOf(fg)
   const notifyOccurrences = fgText.match(/step 1 ready/g) ?? []
   assert.equal(notifyOccurrences.length, 1, 'foreground notify() must be logged exactly once without duplication')
@@ -656,4 +663,526 @@ test('hot-switching between non-off code modes preserves active background scrip
   assert.equal(finished.results[0].result.isError, false, textOf(finished))
   assert.match(textOf(finished), /background-survived/)
   assert.match(textOf(finished), /\[Script completed/)
+})
+
+test('run_code and wait_for_script yield foreground wait immediately on user steer and keep running in background', async (t) => {
+  const withTimeout = (promise, timeoutMs, message) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), timeoutMs)
+    timer.unref?.()
+    promise.then(
+      value => { clearTimeout(timer); resolve(value) },
+      error => { clearTimeout(timer); reject(error) },
+    )
+  })
+  const waitForCondition = async (predicate, { timeoutMs = 10_000, intervalMs = 5, message = 'timed out waiting for condition' } = {}) => {
+    const deadline = Date.now() + timeoutMs
+    while (!predicate()) {
+      if (Date.now() >= deadline) throw new Error(message)
+      await new Promise(r => setTimeout(r, intervalMs))
+    }
+  }
+
+  const bgNotices = []
+  const bgNoticeArrived = Promise.withResolvers()
+  const { ctx, agent, executor, register, run } = await bootV2(t, { mode: 'hybrid', foregroundWaitMs: 60_000 }, {
+    onBackgroundComplete: payload => {
+      bgNotices.push(payload)
+      bgNoticeArrived.resolve(payload)
+    },
+  })
+  let releaseSlow
+  const slowStarted = Promise.withResolvers()
+  const slowDone = new Promise(r => { releaseSlow = r })
+
+  register('mcp__test__long_step', {
+    description: 'Slow MCP tool',
+    async execute() {
+      slowStarted.resolve()
+      await slowDone
+      return 'script-finished-in-bg'
+    },
+  })
+
+  agent.inbox = { nextStep: [], nextTurn: [] }
+
+  const runPromise = run([call('run_code', {
+    code: 'const out = await tools.mcp.test.long_step({}); text(out)',
+  }, 'steer-yield-1')])
+
+  await withTimeout(slowStarted.promise, 15_000, 'timed out waiting for slow tool to start')
+
+  // Inject a user steer into next-step and emit the DSH inbox event.
+  const startedAt = Date.now()
+  const steerMsg = { id: 'u-steer-1', role: 'user', content: [{ type: 'text', text: '先回答我个问题' }], source: { kind: 'user' } }
+  agent.inbox.nextStep.push(steerMsg)
+  ctx.emit('agent/inbox/inserted', { agent, message: steerMsg })
+
+  const yielded = await runPromise
+  const elapsedMs = Date.now() - startedAt
+  assert.equal(yielded.results[0].result.isError, false, textOf(yielded))
+  assert.match(textOf(yielded), /"status":"running"/)
+  assert.match(textOf(yielded), /"yieldedBy":"user_steer"/)
+  assert.ok(elapsedMs < 5_000, `expected immediate steer yield, took ${elapsedMs}ms`)
+  assert.equal(executor.manager.hasRunning(agent.id), true, 'script must keep running in background')
+
+  const trackedRun = executor.manager.runs.get(executor.manager.runKey(agent.id, 'steer-yield-1'))
+  assert.ok(trackedRun, 'expected tracked script run in manager')
+
+  // Clear the first steer and enter wait_for_script(action:'wait'), then steer again once waiting.
+  agent.inbox.nextStep.length = 0
+  const waitPromise = run([call('wait_for_script', { toolCallId: 'steer-yield-1', action: 'wait' }, 'steer-wait-1')], { log: { turn: 1, step: 2 } })
+  await waitForCondition(() => trackedRun.activeWaiters > 0, {
+    timeoutMs: 10_000,
+    message: 'timed out waiting for wait_for_script to enter foreground wait',
+  })
+  const waitSteerStartedAt = Date.now()
+  const steerMsg2 = { id: 'u-steer-2', role: 'user', content: [{ type: 'text', text: '再等一下先看这里' }], source: { kind: 'user' } }
+  agent.inbox.nextStep.push(steerMsg2)
+  ctx.emit('agent/inbox/inserted', { agent, message: steerMsg2 })
+
+  const waitYielded = await waitPromise
+  const waitElapsedMs = Date.now() - waitSteerStartedAt
+  assert.equal(waitYielded.results[0].result.isError, false, textOf(waitYielded))
+  assert.match(textOf(waitYielded), /"status":"running"/)
+  assert.match(textOf(waitYielded), /"yieldedBy":"user_steer"/)
+  assert.ok(waitElapsedMs < 5_000, `expected immediate steer yield from wait_for_script, took ${waitElapsedMs}ms`)
+  assert.equal(trackedRun.activeWaiters, 0, 'wait_for_script must release active waiter after steer yield')
+
+  // Now finish the slow tool and wait until the background script completes and notifies.
+  releaseSlow()
+  await withTimeout(trackedRun.donePromise, 15_000, 'timed out waiting for background script to finish')
+  await withTimeout(bgNoticeArrived.promise, 5_000, 'background completion notice should fire once')
+  await new Promise(r => setImmediate(r))
+  assert.equal(bgNotices.length, 1, 'background completion notice should fire once')
+  assert.equal(bgNotices[0].status, 'completed')
+  assert.ok(bgNotices[0].blocks.some(b => /script-finished-in-bg/.test(b.text ?? '')))
+})
+
+test('run_code defers steer yield while paused for approval and yields as soon as approval resumes', async (t) => {
+  const { ctx, agent, register, run } = await bootV2(t, { mode: 'hybrid', foregroundWaitMs: 60_000 })
+  let releaseApproval
+  let releaseTool
+  const approvalReached = Promise.withResolvers()
+  const toolAfterApproval = Promise.withResolvers()
+
+  ctx.on('approval/request', async () => {
+    approvalReached.resolve()
+    await new Promise(r => { releaseApproval = r })
+    return { allowed: true }
+  })
+
+  register('mcp__test__gated_step', {
+    description: 'Approval-gated slow tool',
+    async execute(_args, exec) {
+      await ctx.waterfall('approval/request', { agent: exec.agent, callId: exec.callId, signal: exec.signal }, () => ({ allowed: true }))
+      toolAfterApproval.resolve()
+      await new Promise(r => { releaseTool = r })
+      return 'after-approval'
+    },
+  })
+
+  agent.inbox = { nextStep: [], nextTurn: [] }
+
+  let settled = false
+  const runPromise = run([call('run_code', {
+    code: 'const out = await tools.mcp.test.gated_step({}); text(out)',
+  }, 'steer-approval-1')]).then(res => { settled = true; return res })
+
+  await approvalReached.promise
+  const steerMsg = { id: 'u-steer-app', role: 'user', content: [{ type: 'text', text: '快点' }], source: { kind: 'user' } }
+  agent.inbox.nextStep.push(steerMsg)
+  ctx.emit('agent/inbox/inserted', { agent, message: steerMsg })
+  await new Promise(r => setTimeout(r, 40))
+  assert.equal(settled, false, 'must not yield while waiting for user approval')
+
+  releaseApproval()
+  await toolAfterApproval.promise
+  const yielded = await runPromise
+  assert.equal(yielded.results[0].result.isError, false, textOf(yielded))
+  assert.match(textOf(yielded), /"yieldedBy":"user_steer"/)
+  releaseTool()
+  await new Promise(r => setTimeout(r, 50))
+})
+
+test('installBotCodeMode yields on steer arriving during approval pause even when rt.waitsForApproval is true', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-cm-steer-app-'))
+  const ctx = new Context()
+  t.after(async () => {
+    await ctx.fiber.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  await mountAgentLoopTestDependencies(ctx)
+  await provideWorkingDirectoryFixture(ctx, { cwd: dir })
+
+  const bot = { id: 'bot-s', name: 'Steer', codeMode: 'hybrid', capabilities: [], packs: [] }
+  const agent = {
+    id: 'sess-s',
+    inbox: { nextStep: [], nextTurn: [] },
+    session: { id: 'sess-s', header: { cwd: dir }, append: () => ({ seq: 0 }) },
+  }
+  const agentScope = createScope(ctx, agent)
+  agent.ctx = agentScope.ctx
+  t.after(() => agentScope.dispose())
+
+  let waitingForApproval = false
+  let rt
+  const fiber = ctx.plugin({
+    name: 'test-cm-steer-approval',
+    inject: codeMode.inject,
+    apply(child) {
+      rt = {
+        ctx: child,
+        home: dir,
+        state: { bots: { 'bot-s': bot }, capabilities: { items: {} } },
+        chatOwners: new Map([['sess-s', 'bot-s']]),
+        groupOwners: new Set(),
+        taskOwners: new Set(),
+        live: new Map([['sess-s', { turn: 1 }]]),
+        chatOf: id => (id === 'bot-s' ? 'sess-s' : undefined),
+        isBotSession: id => id === 'sess-s',
+        selfOf: id => (id === 'sess-s' ? 'bot-s' : id),
+        botOf: id => (id === 'bot-s' ? bot : undefined),
+        waitsForApproval: id => id === 'sess-s' && waitingForApproval,
+        onSaved: () => () => {},
+        warn: () => {},
+      }
+      installBotCodeMode(rt, { ctx: child, plugin: codeMode, config: codeMode.Config({ foregroundWaitMs: 60_000 }), defaultEnabled: false })
+    },
+  })
+  await fiber
+  t.after(() => fiber.dispose())
+
+  let releaseApproval
+  let releaseTool
+  const approvalReached = Promise.withResolvers()
+  const toolAfterApproval = Promise.withResolvers()
+  ctx.on('approval/request', async () => {
+    waitingForApproval = true
+    approvalReached.resolve()
+    await new Promise(r => { releaseApproval = r })
+    waitingForApproval = false
+    return { allowed: true }
+  })
+
+  ctx.tools.register(defineTool({
+    name: 'mcp__test__prod_gated',
+    description: 'Approval-gated slow tool via installBotCodeMode',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute(_args, exec) {
+      await ctx.waterfall('approval/request', { agent: exec.agent, callId: exec.callId, signal: exec.signal }, () => ({ allowed: true }))
+      toolAfterApproval.resolve()
+      await new Promise(r => { releaseTool = r })
+      return 'prod-after-approval'
+    },
+  }))
+
+  rt.scopeCodeMode(agent)
+  const executor = ctx.tools.selectExecutor(agent)
+  assert.ok(executor instanceof CodeModeExecutor)
+
+  let settled = false
+  const runPromise = executor.execute({
+    calls: [call('run_code', { code: 'const out = await tools.mcp.test.prod_gated({}); text(out)' }, 'prod-steer-app-1')],
+    agent,
+    log: { turn: 1, step: 1 },
+    signal: new AbortController().signal,
+  }).then(res => { settled = true; return res })
+
+  await approvalReached.promise
+  assert.equal(rt.waitsForApproval('sess-s'), true)
+  const steerMsg = { id: 'u-prod-steer', role: 'user', content: [{ type: 'text', text: '先回复我' }], source: { kind: 'user' } }
+  agent.inbox.nextStep.push(steerMsg)
+  ctx.emit('agent/inbox/inserted', { agent, message: steerMsg })
+  await new Promise(r => setTimeout(r, 40))
+  assert.equal(settled, false, 'must not yield while paused for approval')
+
+  releaseApproval()
+  await toolAfterApproval.promise
+  const yielded = await runPromise
+  assert.equal(yielded.results[0].result.isError, false, textOf(yielded))
+  assert.match(textOf(yielded), /"status":"running"/)
+  assert.match(textOf(yielded), /"yieldedBy":"user_steer"/)
+  assert.equal(executor.manager.hasRunning('sess-s'), true, 'script must continue running in background')
+
+  releaseTool()
+  await new Promise(r => setTimeout(r, 50))
+})
+
+test('installBotCodeMode canYieldOnSteer returns false while rt.live.pending holds a hidden peer turn', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-cm-pending-hidden-'))
+  const ctx = new Context()
+  t.after(async () => {
+    await ctx.fiber.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  await mountAgentLoopTestDependencies(ctx)
+  await provideWorkingDirectoryFixture(ctx, { cwd: dir })
+
+  const bot = { id: 'bot-h', name: 'Hidden', codeMode: 'hybrid', capabilities: [], packs: [] }
+  const agent = {
+    id: 'sess-h',
+    inbox: { nextStep: [], nextTurn: [] },
+    session: { id: 'sess-h', header: { cwd: dir }, append: () => ({ seq: 0 }) },
+  }
+  const agentScope = createScope(ctx, agent)
+  agent.ctx = agentScope.ctx
+  t.after(() => agentScope.dispose())
+
+  let rt
+  const fiber = ctx.plugin({
+    name: 'test-cm-pending-hidden',
+    inject: codeMode.inject,
+    apply(child) {
+      rt = {
+        ctx: child,
+        home: dir,
+        state: { bots: { 'bot-h': bot }, capabilities: { items: {} } },
+        chatOwners: new Map([['sess-h', 'bot-h']]),
+        groupOwners: new Set(),
+        taskOwners: new Set(),
+        live: new Map([['sess-h', {
+          turn: 1,
+          info: undefined,
+          claimed: [],
+          pending: { kind: SOURCE_KIND, role: 'request', audience: 'bot', senderSessionId: 'worker', exchangeId: 'x-pending' },
+        }]]),
+        chatOf: id => (id === 'bot-h' ? 'sess-h' : undefined),
+        isBotSession: id => id === 'sess-h',
+        selfOf: id => (id === 'sess-h' ? 'bot-h' : id),
+        botOf: id => (id === 'bot-h' ? bot : undefined),
+        isHiddenBotWorkTurn: (botId, info) => isHiddenBotWorkTurnFor(rt, botId, info),
+        onSaved: () => () => {},
+        warn: () => {},
+      }
+      installBotCodeMode(rt, { ctx: child, plugin: codeMode, config: codeMode.Config({ foregroundWaitMs: 60_000 }), defaultEnabled: false })
+    },
+  })
+  await fiber
+  t.after(() => fiber.dispose())
+
+  rt.scopeCodeMode(agent)
+  const executor = ctx.tools.selectExecutor(agent)
+  assert.ok(executor instanceof CodeModeExecutor)
+  assert.equal(executor.canYieldOnSteer('sess-h', agent), false, 'pending hidden peer request must block steer yield')
+  rt.live.get('sess-h').pending = { kind: SOURCE_KIND, role: 'room', exchangeId: 'r1' }
+  assert.equal(executor.canYieldOnSteer('sess-h', agent), false, 'pending room turn must block steer yield')
+  rt.live.get('sess-h').pending = { kind: SOURCE_KIND, role: 'request', audience: 'user', senderSessionId: 'worker', exchangeId: 'x-user' }
+  assert.equal(executor.canYieldOnSteer('sess-h', agent), true, 'user-facing request must allow steer yield')
+  rt.live.get('sess-h').pending = undefined
+  assert.equal(executor.canYieldOnSteer('sess-h', agent), true, 'clearing pending hidden peer turn re-enables steer yield')
+})
+
+test('switching Code Mode mid-script keeps the approval pause of the script that is still running', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-cm-switch-approval-'))
+  const ctx = new Context()
+  t.after(async () => {
+    await ctx.fiber.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  await mountAgentLoopTestDependencies(ctx)
+  await provideWorkingDirectoryFixture(ctx, { cwd: dir })
+
+  const bot = { id: 'bot-w', name: 'Switch', codeMode: 'layered', capabilities: [], packs: [] }
+  const agent = {
+    id: 'sess-w',
+    inbox: { nextStep: [], nextTurn: [] },
+    session: { id: 'sess-w', header: { cwd: dir }, append: () => ({ seq: 0 }) },
+  }
+  const agentScope = createScope(ctx, agent)
+  agent.ctx = agentScope.ctx
+  t.after(() => agentScope.dispose())
+
+  let rt
+  const fiber = ctx.plugin({
+    name: 'test-cm-switch-approval',
+    inject: codeMode.inject,
+    apply(child) {
+      rt = {
+        ctx: child,
+        home: dir,
+        state: { bots: { 'bot-w': bot }, capabilities: { items: {} } },
+        chatOwners: new Map([['sess-w', 'bot-w']]),
+        groupOwners: new Set(),
+        taskOwners: new Set(),
+        live: new Map(),
+        chatOf: id => (id === 'bot-w' ? 'sess-w' : undefined),
+        isBotSession: id => id === 'sess-w',
+        selfOf: id => (id === 'sess-w' ? 'bot-w' : id),
+        botOf: id => (id === 'bot-w' ? bot : undefined),
+        onSaved: () => () => {},
+        warn: () => {},
+      }
+      installBotCodeMode(rt, { ctx: child, plugin: codeMode, config: codeMode.Config({ foregroundWaitMs: 60_000 }), defaultEnabled: false })
+    },
+  })
+  await fiber
+  t.after(() => fiber.dispose())
+  const listeners = () => ctx.events._hooks['ds-bot/local-approval-wait']?.length ?? 0
+
+  let reached
+  let release
+  const hold = async exec => {
+    reached.resolve()
+    await new Promise((resolve, reject) => {
+      release = resolve
+      exec.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+    })
+  }
+  const localWait = (exec, action) => ctx.emit('ds-bot/local-approval-wait', { id: 'w-switch', action, callId: exec.callId, signal: exec.signal })
+  const approvalMs = 1_800
+  const gated = (name, execute) => ctx.tools.register(defineTool({
+    name: `mcp__test__${name}`,
+    description: name,
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    execute: async (_args, exec) => { await execute(exec); return name },
+  }))
+  // The user is asked first, and the mode changes while the question is open.
+  gated('asked_before', async exec => {
+    localWait(exec, 'pause')
+    try { await hold(exec) } finally { localWait(exec, 'resume') }
+  })
+  // The mode changes first, and each kind of approval then takes longer than the time limit.
+  gated('hold', hold)
+  gated('asked_locally', async exec => {
+    localWait(exec, 'pause')
+    try { await new Promise(resolve => setTimeout(resolve, approvalMs)) } finally { localWait(exec, 'resume') }
+    exec.signal?.throwIfAborted()
+  })
+  gated('asked_through_dsh', async exec => {
+    await ctx.waterfall('approval/request', { agent: exec.agent, callId: exec.callId, signal: exec.signal }, () => new Promise(resolve => setTimeout(resolve, approvalMs)))
+    exec.signal?.throwIfAborted()
+  })
+
+  const runAcrossSwitch = async (id, body, from, to) => {
+    bot.codeMode = from
+    rt.scopeCodeMode(agent)
+    const before = ctx.tools.selectExecutor(agent)
+    reached = Promise.withResolvers()
+    const running = before.execute({
+      calls: [call('run_code', { code: `// @options: {"timeout_ms": 1500}\n${body}` }, id)],
+      agent,
+      log: { turn: 1, step: 1 },
+      signal: new AbortController().signal,
+    })
+    await reached.promise
+    bot.codeMode = to
+    rt.scopeCodeMode(agent)
+    assert.notEqual(ctx.tools.selectExecutor(agent), before, 'the new mode takes over at once')
+    await new Promise(resolve => setTimeout(resolve, 50))
+    assert.equal(listeners(), 2, 'the running script keeps its listeners')
+    release()
+    const stuck = Symbol('stuck')
+    const result = await Promise.race([running, new Promise(resolve => { setTimeout(resolve, 15_000, stuck).unref() })])
+    assert.notEqual(result, stuck, 'the time limit must run again after the answer')
+    // The replaced scope goes with its last script.
+    for (let i = 0; i < 50 && listeners() > 1; i++) await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(listeners(), 1)
+    return result
+  }
+
+  const resumed = await runAcrossSwitch('switch-1', 'await tools.mcp.test.asked_before({}); while (true) await new Promise(r => setTimeout(r, 20))', 'layered', 'hybrid')
+  assert.equal(resumed.results[0].result.isError, true, textOf(resumed))
+  assert.match(textOf(resumed), /1500 ?ms|timed out|time limit/i)
+
+  // The mode changes while the script is still being checked, before it runs.
+  const pool = ctx.tools.selectExecutor(agent).workerPool
+  const check = pool.runDryRun
+  const heldCheck = async function (...args) {
+    reached.resolve()
+    await new Promise(resolve => { release = resolve })
+    return check.apply(this, args)
+  }
+  pool.runDryRun = heldCheck
+  const checked = await runAcrossSwitch('switch-3', 'await tools.mcp.test.asked_locally({}); await tools.mcp.test.asked_through_dsh({}); text("checked")', 'hybrid', 'layered')
+  pool.runDryRun = check
+  assert.equal(checked.results[0].result.isError, false, textOf(checked))
+  assert.match(textOf(checked), /checked/)
+
+  const later = await runAcrossSwitch('switch-2', 'await tools.mcp.test.hold({}); await tools.mcp.test.asked_locally({}); await tools.mcp.test.asked_through_dsh({}); text("finished")', 'hybrid', 'layered')
+  assert.equal(later.results[0].result.isError, false, textOf(later))
+  assert.match(textOf(later), /finished/)
+
+  const start = (...calls) => ctx.tools.selectExecutor(agent).execute({
+    calls,
+    agent,
+    log: { turn: 1, step: 1 },
+    signal: new AbortController().signal,
+  })
+  const switchTo = mode => {
+    bot.codeMode = mode
+    rt.scopeCodeMode(agent)
+  }
+  const scopesLeft = async count => {
+    for (let i = 0; i < 50 && listeners() > count; i++) await new Promise(resolve => setTimeout(resolve, 10))
+    return listeners()
+  }
+
+  // A tool that is called directly needs none of this, however long it takes, also after a script.
+  for (const beside of [[], [call('run_code', { code: 'text("done")' }, 'switch-6')]]) {
+    switchTo('hybrid')
+    reached = Promise.withResolvers()
+    const direct = start(...beside, call('mcp__test__hold', {}, 'switch-5'))
+    await reached.promise
+    switchTo('layered')
+    assert.equal(await scopesLeft(1), 1, 'the replaced scope does not wait for it')
+    release()
+    assert.deepEqual((await direct).results.map(({ result }) => result.isError), [...beside.map(() => false), false])
+  }
+
+  // Waiting for a script of an earlier scope: new messages reach the wait through its own.
+  switchTo('hybrid')
+  reached = Promise.withResolvers()
+  await start(call('run_code', { code: '// @script: {"startInBackground": true}\nawait tools.mcp.test.hold({})' }, 'switch-7'))
+  await reached.promise
+  switchTo('layered')
+  const waiting = start(call('wait_for_script', { toolCallId: 'switch-7' }, 'switch-8'))
+  await new Promise(resolve => setTimeout(resolve, 50))
+  switchTo('hybrid')
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(listeners(), 3, 'the script, the wait and the new mode')
+  release()
+  assert.match(textOf(await waiting), /\[Script completed/)
+  assert.equal(await scopesLeft(1), 1)
+
+  // Switched off while the script is being checked: it does not start.
+  for (const first of ['// @script: {"startInBackground": true}\n', '']) {
+    switchTo('layered')
+    const own = ctx.tools.selectExecutor(agent).workerPool
+    own.runDryRun = heldCheck
+    reached = Promise.withResolvers()
+    const stopped = start(call('run_code', { code: `${first}while (true) await new Promise(r => setTimeout(r, 20))` }, `switch-4${first && '-background'}`))
+    await reached.promise
+    switchTo('off')
+    release()
+    assert.match(textOf(await stopped), /disposed before the script started/)
+    assert.equal(own._active.size, 0, 'nothing is left running that nobody can stop')
+  }
+})
+
+test('every wait for a script ends at once as cancelled when its manager goes', async () => {
+  const slowToEnd = ({ runSignal }) => new Promise(resolve => {
+    runSignal.addEventListener('abort', () => setTimeout(() => resolve({ status: 'cancelled' }), 20))
+  })
+  const manager = new ScriptRunManager({ foregroundWaitMs: 60_000 })
+  const at = { sessionId: 'chief', toolCallId: 'background' }
+  await manager.startRun({ ...at, startInBackground: true, executeFn: slowToEnd })
+  const steer = new AbortController()
+  const waits = [
+    // Also when the user writes at that moment.
+    manager.waitForScript({ ...at, yieldSignal: steer.signal }),
+    manager.startRun({ sessionId: 'chief', toolCallId: 'steered', yieldSignal: steer.signal, executeFn: slowToEnd }),
+    // Even one that is asking the user something: its wait has no time limit then.
+    manager.startRun({
+      sessionId: 'chief',
+      toolCallId: 'asking',
+      executeFn: options => { options.pauseTimer(); return slowToEnd(options) },
+    }),
+  ]
+  await new Promise(resolve => setTimeout(resolve, 10))
+  steer.abort()
+  manager.disposeAll()
+  const ended = await Promise.race([Promise.all(waits), new Promise(resolve => { setTimeout(resolve, 2_000, []).unref() })])
+  assert.deepEqual(ended.map(({ status }) => status), ['cancelled', 'cancelled', 'cancelled'])
 })

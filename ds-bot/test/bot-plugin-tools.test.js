@@ -169,6 +169,9 @@ function startEnv({
   const rt = createRuntime(ctx, {
     home,
     pluginFetch: fakeCatalogFetch(catalog, killList),
+    // Provide a guaranteed-existing path so built-in Bot Browser passes the
+    // local-executable check on headless CI/Colab hosts without Chromium installed.
+    browserExecutablePath: process.execPath,
   })
   if (readOnly) rt.readOnly = () => readOnly
 
@@ -997,4 +1000,181 @@ test('set_plugin blocks unmatched CUA component entries and install_bundle repor
     false,
     'bridge install_bundle must not enable an unsupported-platform bundle',
   )
+})
+
+test('install_bundle manual fallback quotes &path: specs and suppresses CLI hint for custom registries or unsafe shell metacharacters', async (t) => {
+  const env = startEnv({
+    withoutPm: true,
+    catalog: [
+      {
+        id: 'dsh:ds-bot-plugin-pomodoro-timer',
+        name: 'Pomodoro Timer',
+        category: 'productivity',
+        kind: 'dsh',
+        featured: true,
+        install: {
+          spec: 'github:Fei-Craft/ds-bot-plugins#c4deb89268b8c04d33c09d6e4f2b82a596c4565a&path:plugins/pomodoro-timer',
+          packageName: 'ds-bot-plugin-pomodoro-timer',
+        },
+      },
+      {
+        id: 'dsh:dsbot-starboard',
+        name: 'DSBot Starboard',
+        category: 'tools',
+        kind: 'dsh',
+        install: {
+          spec: 'dsbot-starboard@0.2.4',
+          packageName: 'dsbot-starboard',
+        },
+      },
+    ],
+  })
+  t.after(env.stop)
+  await env.rt.load()
+
+  // 1. Pinned GitHub &path: plugin from catalog gets double-quoted CLI command.
+  const pathRes = await env.invokePluginManager({
+    action: 'install_bundle',
+    target: 'ds-bot-plugin-pomodoro-timer',
+  })
+  assert.equal(pathRes.parsed.application, 'failed')
+  assert.match(
+    pathRes.parsed.error.diagnostic,
+    /dsh plugin --profile <profile> add "github:Fei-Craft\/ds-bot-plugins#[0-9a-f]{40}&path:plugins\/pomodoro-timer"/,
+  )
+
+  // 2. Plain safe npm spec emits unquoted CLI command.
+  const bareRes = await env.invokePluginManager({
+    action: 'install_bundle',
+    target: 'dsbot-starboard@0.2.4',
+  })
+  assert.equal(bareRes.parsed.application, 'failed')
+  assert.match(bareRes.parsed.error.diagnostic, /dsh plugin --profile <profile> add dsbot-starboard@0\.2\.4$/)
+
+  // 3. Explicit custom registry suppresses the manual CLI hint to prevent dependency confusion against public npm.
+  const regRes = await env.invokePluginManager({
+    action: 'install_bundle',
+    target: 'private-pkg@1.0.0',
+    registry: 'https://npm.example.org/',
+  })
+  assert.equal(regRes.parsed.application, 'failed')
+  assert.doesNotMatch(regRes.parsed.error.diagnostic, /dsh plugin/)
+
+  // 4. Shell metacharacters, leading option flags, or path traversal in target suppress the manual CLI hint.
+  for (const unsafeTarget of [
+    'pkg;echo pwned',
+    'github:o/r#' + 'a'.repeat(40) + '&path:../escape',
+    'pkg&whoami',
+    '--registry=https://evil.example.org',
+  ]) {
+    const unsafeRes = await env.invokePluginManager({
+      action: 'install_bundle',
+      target: unsafeTarget,
+    })
+    assert.equal(unsafeRes.parsed.application, 'failed')
+    assert.doesNotMatch(unsafeRes.parsed.error.diagnostic, /dsh plugin/, `${unsafeTarget} must not emit a CLI command hint`)
+  }
+})
+
+test('bridge set_bundle and set_plugin point at restarting/updating the desktop app for unverifiable non-removable bundles and keep remove-and-reinstall for removable ones (#4064)', async (t) => {
+  const missingProfileDir = mkdtempSync(join(tmpdir(), 'ds-bot-bridge-profile-'))
+  writeFileSync(join(missingProfileDir, 'index.js'), 'export {}\n')
+  rmSync(missingProfileDir, { recursive: true, force: true })
+
+  const env = startEnv({
+    state: {
+      version: 1,
+      mainBotIds: ['chief'],
+      bots: {
+        chief: { id: 'chief', name: 'Chief', sessionId: 'sess-chief', createdAt: 1 },
+        agy1: { id: 'agy1', name: 'agy1', sessionId: 'sess-agy1', createdAt: 2 },
+      },
+      rooms: {},
+      plugins: {
+        slots: {},
+        enabled: {},
+        offFor: {},
+        custom: {},
+        snapshots: {},
+        sources: [],
+        knownPrefixes: {},
+        consent: {},
+        managedBundles: { 'broken-third-party': true },
+      },
+    },
+    killList: [
+      { id: 'dsh:@deepseek-ai/dsh-client-ui-connectors', contentHashes: ['c'.repeat(64)], reason: 'hash check' },
+    ],
+    bundles: [
+      {
+        name: '@deepseek-ai/dsh-client-ui-connectors',
+        official: true,
+        availability: 'installation',
+        version: '0.3.0-rc.2',
+        enabled: true,
+        installed: false,
+        optional: true,
+        removable: false,
+        rows: [{ rowId: 'connectors', entryId: 'entry:connectors', moduleName: '@deepseek-ai/dsh-client-ui-connectors/index' }],
+        overrides: [],
+      },
+      {
+        name: 'broken-third-party',
+        official: false,
+        availability: 'profile',
+        version: '1.0.0',
+        enabled: true,
+        installed: true,
+        optional: false,
+        removable: true,
+        source: `link:${missingProfileDir}`,
+        rows: [{ rowId: 'third', entryId: 'entry:broken-third', moduleName: 'broken-third-party/index' }],
+        overrides: [],
+      },
+    ],
+    pmOverrides: {
+      plugins: [
+        { entryId: 'entry:connectors', moduleName: '@deepseek-ai/dsh-client-ui-connectors/index', enabled: false },
+        { entryId: 'entry:broken-third', moduleName: 'broken-third-party/index', enabled: false },
+      ],
+    },
+  })
+  t.after(env.stop)
+  await env.rt.load()
+  await env.rt.plugins.buildPluginsView({ refresh: true })
+  await env.rt.plugins.reconcileAll()
+
+  const shippedBundleRes = await env.invokePluginManager({
+    action: 'set_bundle',
+    target: '@deepseek-ai/dsh-client-ui-connectors',
+    enabled: true,
+  })
+  assert.equal(shippedBundleRes.parsed.application, 'failed')
+  assert.match(shippedBundleRes.parsed.error.diagnostic, /Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/)
+  assert.doesNotMatch(shippedBundleRes.parsed.error.diagnostic, /Remove and reinstall/)
+
+  const shippedPluginRes = await env.invokePluginManager({
+    action: 'set_plugin',
+    target: 'entry:connectors',
+    enabled: true,
+  })
+  assert.equal(shippedPluginRes.parsed.application, 'failed')
+  assert.match(shippedPluginRes.parsed.error.diagnostic, /Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/)
+  assert.doesNotMatch(shippedPluginRes.parsed.error.diagnostic, /Remove and reinstall/)
+
+  const profileBundleRes = await env.invokePluginManager({
+    action: 'set_bundle',
+    target: 'broken-third-party',
+    enabled: true,
+  })
+  assert.equal(profileBundleRes.parsed.application, 'failed')
+  assert.match(profileBundleRes.parsed.error.diagnostic, /Remove and reinstall it instead\.$/)
+
+  const profilePluginRes = await env.invokePluginManager({
+    action: 'set_plugin',
+    target: 'entry:broken-third',
+    enabled: true,
+  })
+  assert.equal(profilePluginRes.parsed.application, 'failed')
+  assert.match(profilePluginRes.parsed.error.diagnostic, /Remove and reinstall it instead\.$/)
 })

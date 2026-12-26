@@ -8,7 +8,7 @@ import { ArrowUpRightIcon, BoltIcon, CheckIcon, ChevronRightIcon, CloseIcon, Eye
 import { KeyIcon, MaskedInput } from './secret-card.js'
 import { SPRING_SHAPE, SPRING_TAP, Segmented } from './motion.js'
 import { reducedMotion } from './effects.js'
-import { isLocalRoute } from './agent-routes.js'
+import { isLocalRoute } from '../shared/agent-routes.js'
 import { PROVIDER_LOGO_CSS, ProviderLogo, matchProviderId } from './provider-logos.js'
 import { SelectMenu } from './select-menu.js'
 import { Dialog } from './ui/dialog.js'
@@ -17,7 +17,7 @@ import { ChatGPTSettings } from './chatgpt-settings.js'
 import { XaiPlanSettings } from './xai-plan-settings.js'
 import { MODEL_EDITOR_CSS, ModelsEditor, formatLatency, modelRows } from './model-editor.js'
 import { RETRY_EDITOR_CSS, RetryEditor } from './retry-editor.js'
-import { lruGet, lruSet } from './lru.js'
+import { lruGet, lruSet } from '../shared/lru.js'
 
 const PROTOCOL_NAMES = {
   'openai-completions': 'OpenAI Chat Completions',
@@ -757,7 +757,8 @@ function ProviderEditor({ kind, id, actions, roster }) {
     }
   }
   const testConnection = () => {
-    const firstModel = modelRows(detail, draft).rows[0]?.id ?? ''
+    const keyEdited = draft.key === null || (typeof draft.key === 'string' && draft.key.trim() !== '')
+    const firstModel = detail.family === null && keyEdited ? '' : (modelRows(detail, draft).rows[0]?.id ?? '')
     void runTest(firstModel, { asConnection: true })
   }
   const remove = () => {
@@ -795,10 +796,15 @@ function ProviderEditor({ kind, id, actions, roster }) {
         : '')
 
   const safeKeyUrl = typeof detail.keyUrl === 'string' && /^https:\/\//i.test(detail.keyUrl) ? detail.keyUrl : ''
+  // Existing providers with a named credential reference write directly to DSH's credential
+  // store even when their adapter owns a non-generic settings namespace (`detail.writable === false`).
+  const keyWritable = customFields
+    ? writable
+    : detail.key !== null && detail.key !== undefined && detail.key.writable !== false && (kind === 'provider' || writable)
   const keyField = !isPlan && (detail.key !== null || customFields) ? h(KeyField, {
     key: 'key',
-    info: detail.key, env: detail.env ?? [], value: draft.key, disabled: !writable && !customFields, autoFocus: kind === 'new',
-    removable: kind === 'provider',
+    info: detail.key, env: detail.env ?? [], value: draft.key, disabled: !keyWritable, autoFocus: kind === 'new',
+    removable: kind === 'provider' && detail.key?.removable !== false,
     required: needsKey,
     onChange: value => setDraft({ key: value }),
     onEnter: () => { if (dirty) void save() },
@@ -942,7 +948,7 @@ function Field({ label, hint = '', error = '', children }) {
 // until Save. A stored key shows only the store's masked preview, never the key.
 function KeyField({ info, env, value, disabled, autoFocus, required, removable = true, onChange, onEnter }) {
   const [shown, setShown] = useState(false)
-  const outside = info !== null && info !== undefined && info.configured && !info.writable
+  const outside = info !== null && info !== undefined && info.configured && !info.writable && info.source !== 'file'
   // A key DS Bot stored can be removed; one the environment supplies is only used, and
   // a typed key saves over it.
   const fromEnv = info?.configured === true && !outside && info.source !== undefined && info.source !== 'file'
@@ -951,6 +957,7 @@ function KeyField({ info, env, value, disabled, autoFocus, required, removable =
   const typed = typeof value === 'string' ? value : ''
   const detected = env.find(entry => entry.configured)
   const masked = !shown && typed !== ''
+  const locked = disabled || outside
   const placeholder = outside ? (info.masked ?? t('Set outside DS Bot'))
     : removing ? t('Removed when you save')
       : saved ? (info.masked ?? '••••••••••••')
@@ -964,20 +971,20 @@ function KeyField({ info, env, value, disabled, autoFocus, required, removable =
           : detected && !saved && typed === '' ? t('Found {name} in the environment', { name: detected.name })
           : ''
   return h(Field, { label: t('API key'), hint },
-    h('div', { className: 'bt-pv-key', 'data-saved': saved && typed === '' && !removing ? '' : undefined, 'data-removing': removing || undefined },
+    h('div', { className: 'bt-pv-key', 'data-saved': saved && typed === '' && !removing ? '' : undefined, 'data-removing': removing || undefined, 'data-disabled': locked ? '' : undefined },
       h(KeyIcon),
       h('input', {
         className: 'bt-secret-input bt-pv-key-input',
         type: masked && !MASK_BY_CSS ? 'password' : 'text',
         'data-masked': masked && MASK_BY_CSS ? '' : undefined,
-        value: typed, placeholder, autoFocus, disabled: disabled || outside || removing,
+        value: typed, placeholder, autoFocus, disabled: locked || removing,
         autoComplete: 'new-password', autoCorrect: 'off', autoCapitalize: 'off', spellCheck: false,
         'data-1p-ignore': '', 'data-lpignore': 'true', 'data-bwignore': '', 'data-form-type': 'other',
         'aria-label': t('API key'),
         onChange: (event) => { setShown(false); onChange(event.target.value) },
         onKeyDown: (event) => {
           if (event.key === 'Enter' && !event.nativeEvent?.isComposing) { event.preventDefault(); onEnter?.() }
-          if ((event.key === 'Backspace' || event.key === 'Delete') && typed === '' && saved && removable) { event.preventDefault(); onChange(null) }
+          if ((event.key === 'Backspace' || event.key === 'Delete') && typed === '' && saved && removable && !locked) { event.preventDefault(); onChange(null) }
         },
         onCopy: (event) => { if (masked) event.preventDefault() },
         onCut: (event) => { if (masked) event.preventDefault() },
@@ -1090,6 +1097,8 @@ export const PROVIDERS_CSS = `${PROVIDER_LOGO_CSS}
 .bt-pv-key-input{font-size:13px;line-height:18px}
 .bt-pv-key[data-saved] .bt-pv-key-input::placeholder{color:var(--bt-ink-2);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.04em}
 .bt-pv-key[data-removing] .bt-pv-key-input::placeholder{color:var(--bt-danger)}
+.bt-pv-key[data-disabled]{background:var(--bt-hover);cursor:not-allowed}
+.bt-pv-key[data-disabled] .bt-pv-key-input{color:var(--bt-ink-3);cursor:not-allowed}
 .bt-pv-key-eye{flex:none;width:28px;height:28px}
 .bt-pv-key-tag{flex:none;display:inline-flex;align-items:center;gap:3px;font-size:12px;color:var(--bt-green)}
 .bt-pv-key-tag svg{width:13px;height:13px}

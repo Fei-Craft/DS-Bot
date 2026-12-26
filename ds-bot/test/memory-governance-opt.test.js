@@ -14,6 +14,9 @@ import { tidyRequest } from '../src/host/memory-copy.js'
 import { teamRepoNoiseProblem } from '../src/host/memory-entries.js'
 import { fakeContext } from './fake-ctx.js'
 
+// The privacy guard checks session IDs anywhere in a path. A short ID
+// such as p4 can occur in a generated temporary directory (#4448).
+const VAULT_ID = 'private-vault-memory-governance-fixture'
 const BASE_TEAM = {
   version: 1,
   mainBotIds: ['m1'],
@@ -23,7 +26,7 @@ const BASE_TEAM = {
     m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Lead', model: 'deepseek/v4', instructions: '', capabilities: [], createdAt: 1 },
     b2: { id: 'b2', sessionId: 'b2', name: 'Coder', role: 'Backend Engineer', model: 'deepseek/v4', instructions: 'Focus on host reliability.', capabilities: [], createdAt: 2 },
     b3: { id: 'b3', sessionId: 'b3', name: 'Retired', role: 'Old Role', model: 'deepseek/v4', instructions: '', hidden: true, capabilities: [], createdAt: 3 },
-    p4: { id: 'p4', sessionId: 'p4', name: 'Vault', role: 'Private Notes', model: 'deepseek/v4', instructions: '', private: true, capabilities: [], createdAt: 4 },
+    [VAULT_ID]: { id: VAULT_ID, sessionId: VAULT_ID, name: 'Vault', role: 'Private Notes', model: 'deepseek/v4', instructions: '', private: true, capabilities: [], createdAt: 4 },
   },
   rooms: {},
   capabilities: { items: {} },
@@ -178,7 +181,8 @@ test('teamRepoNoiseProblem rejects single-repo volatile details while sparing st
 })
 
 test('memory-review injects Bot instructions and AGENTS.md, gates team repo noise, and keeps sidebar-hidden Bots on catch-up', async (t) => {
-  const project = mkdtempSync(join(tmpdir(), 'ds-bot-proj-rev-'))
+  // Keep the old p4 marker to verify it no longer makes a public project private.
+  const project = mkdtempSync(join(tmpdir(), 'ds-bot-p4-proj-rev-'))
   t.after(() => rmSync(project, { recursive: true, force: true, maxRetries: 5 }))
   writeFileSync(join(project, 'AGENTS.md'), '# Project Rules\n- Never commit build artifacts.\n')
 
@@ -332,7 +336,7 @@ test('update_bot discloses leftover memory/skills without leaking private Bots, 
   const vaultDir = mkdtempSync(join(tmpdir(), 'ds-bot-vault-dir-'))
   t.after(() => rmSync(vaultDir, { recursive: true, force: true, maxRetries: 5 }))
   const seed = JSON.parse(JSON.stringify(BASE_TEAM))
-  seed.bots.p4.workDir = vaultDir
+  seed.bots[VAULT_ID].workDir = vaultDir
   seed.bots.b5 = { id: 'b5', sessionId: 'b5', name: 'LocalCli', role: 'CLI Worker', model: 'local-claude-code/sonnet', instructions: '', capabilities: [], createdAt: 5 }
   seed.capabilities = {
     items: {
@@ -344,9 +348,9 @@ test('update_bot discloses leftover memory/skills without leaking private Bots, 
 
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-tools-hyg-'))
   mkdirSync(join(home, 'memory', 'bots', 'b2'), { recursive: true })
-  mkdirSync(join(home, 'memory', 'bots', 'p4'), { recursive: true })
+  mkdirSync(join(home, 'memory', 'bots', VAULT_ID), { recursive: true })
   writeFileSync(join(home, 'memory', 'bots', 'b2', 'MEMORY.md'), '# Memory\n\n- Old fact [id: x001; added: 2026-10-01]\n\n## Index\n')
-  writeFileSync(join(home, 'memory', 'bots', 'p4', 'MEMORY.md'), '# Memory\n\n- Private secret note [id: p001; added: 2026-10-01]\n\n## Index\n')
+  writeFileSync(join(home, 'memory', 'bots', VAULT_ID, 'MEMORY.md'), '# Memory\n\n- Private secret note [id: p001; added: 2026-10-01]\n\n## Index\n')
 
   const env = start({ seed, home })
   t.after(() => env.stop())
@@ -362,7 +366,7 @@ test('update_bot discloses leftover memory/skills without leaking private Bots, 
   const privByMain = await env.tool('update_bot', { bot: 'Vault', role: 'Archive' }, 'm1')
   assert.match(privByMain, /private Bot/)
   assert.doesNotMatch(privByMain, /saved memory/)
-  const privSelf = await env.tool('update_bot', { role: 'Archive' }, 'p4')
+  const privSelf = await env.tool('update_bot', { role: 'Archive' }, VAULT_ID)
   assert.match(privSelf, /Updated Vault\. Note: Vault still has 1 saved memory entry/)
 
   // Attaching a runtime skill (saved or built-in catalog) to a local-agent Bot appends a warning; MCP does not.
@@ -477,7 +481,7 @@ test('update_bot counts skills inherited via packs and built-in catalog skills',
 })
 
 test('agents-context rejects paths blocked by private Bot isolation and tidy discards stale profile results + defers profile audit while vault locked', async (t) => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-priv-agents-')))
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-priv-agents-')))
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
 
   const privDir = join(root, 'vault-priv')
@@ -1550,12 +1554,12 @@ test('deep review hardening: orthogonal profileAttemptDay preserves drift/same-d
   writeFileSync(join(repoRoot, 'AGENTS.md'), '# Root Rules\n- ROOT_FALLTHROUGH_RULE\n')
   writeFileSync(join(repoRoot, 'packages', 'empty-pkg', 'AGENTS.md'), '   \n\t\n')
   writeFileSync(join(repoRoot, 'packages', 'huge-pkg', 'AGENTS.md'), 'x'.repeat(1_048_577))
-  const fakeRt = { real: async p => realpathSync(p) }
+  const fakeRt = { real: async p => realpathSync.native(p) }
   const fromEmpty = await resolveBotAgentsContext(fakeRt, { id: 'b2', workDir: join(repoRoot, 'packages', 'empty-pkg') })
-  assert.equal(fromEmpty?.folder, realpathSync(repoRoot))
+  assert.equal(fromEmpty?.folder, realpathSync.native(repoRoot))
   assert.match(fromEmpty?.text ?? '', /ROOT_FALLTHROUGH_RULE/)
   const fromHuge = await resolveBotAgentsContext(fakeRt, { id: 'b2', workDir: join(repoRoot, 'packages', 'huge-pkg') })
-  assert.equal(fromHuge?.folder, realpathSync(repoRoot))
+  assert.equal(fromHuge?.folder, realpathSync.native(repoRoot))
   assert.match(fromHuge?.text ?? '', /ROOT_FALLTHROUGH_RULE/)
 
   // 7. Cold DM review on a Bot with extraDirs omits AGENTS.md instead of guessing bot.workDir!
@@ -1596,7 +1600,11 @@ test('first low-entry profile edit survives restart before first tick, and concu
   // 1. Low-entry Bot (1 entry, no prior tidied.json/profileHash): updateBot persists
   // profileAuditPending: true before returning, so a restart before the first tick still audits it.
   const homeRestart = mkdtempSync(join(tmpdir(), 'ds-bot-mem-prof-restart-'))
-  t.after(() => rmSync(homeRestart, { recursive: true, force: true, maxRetries: 5 }))
+  let activeRestartEnv = null
+  t.after(async () => {
+    if (activeRestartEnv) await activeRestartEnv.stop()
+    else rmSync(homeRestart, { recursive: true, force: true, maxRetries: 5 })
+  })
   const b2Restart = join(homeRestart, 'memory', 'bots', 'b2')
   mkdirSync(b2Restart, { recursive: true })
   writeFileSync(join(b2Restart, 'MEMORY.md'), [
@@ -1609,6 +1617,7 @@ test('first low-entry profile edit survives restart before first tick, and concu
     replies: [],
     config: { memoryTidy: false, memoryTidyBackoffMs: 0, timeZone: 'UTC' },
   })
+  activeRestartEnv = envBefore
   await envBefore.call('state')
   await envBefore.rt.updateBot('b2', { role: 'Persisted Restart Role' }, 'm1')
   const persisted = JSON.parse(readFileSync(join(b2Restart, 'tidied.json'), 'utf8'))
@@ -1616,6 +1625,7 @@ test('first low-entry profile edit survives restart before first tick, and concu
   assert.equal(persisted.profileAttemptDay, undefined)
   // Simulate process restart (dispose without deleting home, then start fresh instance with empty profileDirty).
   await envBefore.ctx.dispose()
+  activeRestartEnv = null
   const seedAfter = JSON.parse(readFileSync(join(homeRestart, 'state.json'), 'utf8'))
   const envAfter = start({
     home: homeRestart,
@@ -1623,7 +1633,7 @@ test('first low-entry profile edit survives restart before first tick, and concu
     replies: [JSON.stringify({ changes: [] })],
     config: { memoryTidy: false, memoryTidyBackoffMs: 0, timeZone: 'UTC' },
   })
-  t.after(() => envAfter.stop())
+  activeRestartEnv = envAfter
   await envAfter.call('state')
   await envAfter.rt.tidyMemoryTick()
   assert.equal(envAfter.requests.length, 1, 'restarted host must still audit single-entry Bot after first profile change')
