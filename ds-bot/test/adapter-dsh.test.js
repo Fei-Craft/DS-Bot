@@ -321,3 +321,305 @@ test('installDshAdapter stamps and clears data-bt-column on DSH column/scrollBod
     stop()
   }
 })
+
+test('childList mutations inside .bt-bubble and .bt-md short-circuit with zero descendant scans while keeping syncCover intact', async () => {
+  const env = loadAdapterEnv(`<!doctype html><body>
+    <div class="x_centerCol" id="center">
+      <div data-conversation-scroll id="scroll">
+        <div data-chat-flow id="flow">
+          <div class="bt-bubble" id="bubble">
+            <div class="bt-md" id="md"><ul id="list"></ul></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </body>`)
+  const { document, Element } = env.dom.window
+  let setCovered
+  const stop = env.exports.installDshAdapter(document, (sync) => {
+    setCovered = sync
+    return () => { setCovered = undefined }
+  })
+  const counts = { matches: 0, querySelector: 0, querySelectorAll: 0 }
+  const orig = {}
+  for (const fn of Object.keys(counts)) {
+    orig[fn] = Element.prototype[fn]
+    Element.prototype[fn] = function (...args) {
+      counts[fn] += 1
+      return orig[fn].apply(this, args)
+    }
+  }
+  try {
+    const bubble = document.getElementById('bubble')
+    const md = document.getElementById('md')
+    const list = document.getElementById('list')
+
+    const block = document.createElement('p')
+    block.innerHTML = '<strong>hello</strong><code>world</code>'
+    md.appendChild(block)
+
+    const item = document.createElement('li')
+    item.innerHTML = '<span>nested</span>'
+    list.appendChild(item)
+
+    const foldNote = document.createElement('div')
+    foldNote.innerHTML = '<span>folded</span>'
+    bubble.appendChild(foldNote)
+
+    await flushMicrotasks()
+    assert.equal(counts.matches, 0, 'no matches() inside .bt-bubble / .bt-md childList mutations')
+    assert.equal(counts.querySelector, 0, 'no querySelector() inside .bt-bubble / .bt-md childList mutations')
+    assert.equal(counts.querySelectorAll, 0, 'no querySelectorAll() inside .bt-bubble / .bt-md childList mutations')
+
+    // Cover state still isolates the center column even when mutations happen inside .bt-md.
+    setCovered(true)
+    assert.equal(document.getElementById('center').inert, true)
+    const block2 = document.createElement('p')
+    block2.innerHTML = '<span>more</span>'
+    md.appendChild(block2)
+    await flushMicrotasks()
+    assert.equal(document.getElementById('center').inert, true)
+    assert.equal(document.getElementById('center').getAttribute('aria-hidden'), 'true')
+  } finally {
+    for (const fn of Object.keys(counts)) Element.prototype[fn] = orig[fn]
+    stop()
+  }
+})
+
+test('class mutations track _toBottomSlot via knownToBottomSlots and skip queries on unrelated classes', async () => {
+  const env = loadAdapterEnv(`<!doctype html><body>
+    <div data-conversation-scroll id="scroll">
+      <div class="pre_toBottomSlot" id="preSlot"><button id="preBtn">v</button></div>
+      <div class="plain" id="dynSlot"><button id="dynBtn">v</button></div>
+      <div class="item" id="unrelated"><span>text</span></div>
+    </div>
+  </body>`)
+  const { document, Element } = env.dom.window
+  const stop = env.exports.installDshAdapter(document)
+  const counts = { matches: 0, querySelector: 0 }
+  const origMatches = Element.prototype.matches
+  const origQs = Element.prototype.querySelector
+  Element.prototype.matches = function (...args) {
+    counts.matches += 1
+    return origMatches.apply(this, args)
+  }
+  Element.prototype.querySelector = function (...args) {
+    counts.querySelector += 1
+    return origQs.apply(this, args)
+  }
+  try {
+    const scroll = document.getElementById('scroll')
+    const preSlot = document.getElementById('preSlot')
+    const preBtn = document.getElementById('preBtn')
+    const dynSlot = document.getElementById('dynSlot')
+    const dynBtn = document.getElementById('dynBtn')
+    const unrelated = document.getElementById('unrelated')
+
+    assert.equal(preBtn.hasAttribute('data-bt-to-bottom'), true, 'pre-existing _toBottomSlot button is stamped on init')
+    assert.equal(scroll.getAttribute('data-bt-following-tail'), 'false')
+
+    // 1. Unrelated class toggles must perform zero matches() and zero :scope > button querySelector() calls.
+    counts.matches = 0
+    counts.querySelector = 0
+    for (let i = 0; i < 20; i++) unrelated.className = i % 2 === 0 ? 'item active' : 'item'
+    await flushMicrotasks()
+    assert.equal(counts.matches, 0, 'unrelated class toggles must not run matches()')
+    assert.equal(counts.querySelector, 0, 'unrelated class toggles must not run querySelector(:scope > button)')
+
+    // 2. Removing _toBottomSlot from a pre-existing slot clears data-bt-to-bottom via knownToBottomSlots.
+    preSlot.className = 'plain'
+    await flushMicrotasks()
+    assert.equal(preBtn.hasAttribute('data-bt-to-bottom'), false, 'pre-existing _toBottomSlot removal clears data-bt-to-bottom')
+    assert.equal(scroll.getAttribute('data-bt-following-tail'), 'true', 'scroller returns to pinned')
+
+    // 3. Adding then removing _toBottomSlot dynamically stamps and clears cleanly.
+    dynSlot.className = 'dyn_toBottomSlot'
+    await flushMicrotasks()
+    assert.equal(dynBtn.hasAttribute('data-bt-to-bottom'), true)
+    assert.equal(scroll.getAttribute('data-bt-following-tail'), 'false')
+
+    dynSlot.className = 'plain'
+    await flushMicrotasks()
+    assert.equal(dynBtn.hasAttribute('data-bt-to-bottom'), false)
+    assert.equal(scroll.getAttribute('data-bt-following-tail'), 'true')
+
+    // 4. Subsequent unrelated toggle on former slot must not re-query once removed from knownToBottomSlots.
+    counts.matches = 0
+    counts.querySelector = 0
+    dynSlot.className = 'plain hovered'
+    await flushMicrotasks()
+    assert.equal(counts.matches, 0)
+    assert.equal(counts.querySelector, 0)
+  } finally {
+    Element.prototype.matches = origMatches
+    Element.prototype.querySelector = origQs
+    stop()
+  }
+})
+
+test('non-leaf DSH addedNodes stamp all data-bt-* flags and update tail state in a single subtree scan', async () => {
+  const env = loadAdapterEnv(`<!doctype html><body>
+    <div id="host">
+      <div data-conversation-scroll id="scroll">
+        <div data-chat-flow id="flow"></div>
+      </div>
+    </div>
+  </body>`)
+  const { document, Element } = env.dom.window
+  const stop = env.exports.installDshAdapter(document)
+  const counts = { querySelector: 0, querySelectorAll: 0 }
+  const origQs = Element.prototype.querySelector
+  const origQsa = Element.prototype.querySelectorAll
+  Element.prototype.querySelector = function (...args) {
+    counts.querySelector += 1
+    return origQs.apply(this, args)
+  }
+  Element.prototype.querySelectorAll = function (...args) {
+    counts.querySelectorAll += 1
+    return origQsa.apply(this, args)
+  }
+  try {
+    const scroll = document.getElementById('scroll')
+    const flow = document.getElementById('flow')
+    assert.equal(scroll.getAttribute('data-bt-following-tail'), 'true')
+
+    // 1. Mount a non-leaf DSH subtree without tail nodes: single querySelectorAll, zero touchesTailNode querySelector.
+    const batch = document.createElement('div')
+    batch.innerHTML = `
+      <div class="dshDesktopConversationSurface" id="surface">
+        <div class="m_column" id="col" data-chat-flow-key="fk" data-chat-flow-kind="assistant" data-chat-group-key="gk" data-slot="s1">
+          <div data-chat-running id="run"></div>
+        </div>
+        <div data-composer-card data-composer-composing id="card">
+          <div data-composer-input id="inp"></div>
+        </div>
+      </div>
+    `
+    counts.querySelector = 0
+    counts.querySelectorAll = 0
+    flow.appendChild(batch)
+    await flushMicrotasks()
+    assert.equal(counts.querySelectorAll, 1, 'non-leaf added node must scan descendants in a single querySelectorAll')
+    assert.equal(counts.querySelector, 0, 'non-leaf added node must not run a second querySelector(TAIL_DESCENDANT_SELECTOR)')
+    assert.equal(document.getElementById('surface').hasAttribute('data-bt-center'), true)
+    assert.equal(document.getElementById('col').hasAttribute('data-bt-column'), true)
+    assert.equal(document.getElementById('col').getAttribute('data-bt-flow-key'), 'fk')
+    assert.equal(document.getElementById('col').getAttribute('data-bt-flow-kind'), 'assistant')
+    assert.equal(document.getElementById('col').getAttribute('data-bt-group-key'), 'gk')
+    assert.equal(document.getElementById('col').getAttribute('data-bt-slot'), 's1')
+    assert.equal(document.getElementById('run').hasAttribute('data-bt-running'), true)
+    assert.equal(document.getElementById('card').hasAttribute('data-bt-composer'), true)
+    assert.equal(document.getElementById('card').hasAttribute('data-bt-composing'), true)
+    assert.equal(document.getElementById('inp').hasAttribute('data-bt-composer-input'), true)
+
+    // 2. Mount a non-leaf wrapper containing _toBottomSlot > button: stamps data-bt-to-bottom AND flips scroller in single scan.
+    const tailWrap = document.createElement('div')
+    tailWrap.innerHTML = '<div class="x_toBottomSlot" id="slot"><button id="btn">v</button></div>'
+    counts.querySelectorAll = 0
+    scroll.appendChild(tailWrap)
+    await flushMicrotasks()
+    assert.equal(counts.querySelectorAll, 1)
+    assert.equal(document.getElementById('btn').hasAttribute('data-bt-to-bottom'), true)
+    assert.equal(scroll.getAttribute('data-bt-following-tail'), 'false')
+  } finally {
+    Element.prototype.querySelector = origQs
+    Element.prototype.querySelectorAll = origQsa
+    stop()
+  }
+})
+
+test('all data-bt-* flags and mirrors clear cleanly when source classes or attributes are removed', async () => {
+  const env = loadAdapterEnv(`<!doctype html><body>
+    <div class="dshDesktopConversationSurface" id="surface">
+      <div data-conversation-scroll id="scroll">
+        <div class="a_column" id="col">
+          <div data-chat-flow data-chat-running data-chat-flow-key="k1" data-chat-flow-kind="bot" data-chat-group-key="g1" data-slot="slot1" id="flow"></div>
+        </div>
+        <div class="a_toBottomSlot" id="slot"><button id="btn">v</button></div>
+      </div>
+      <div data-composer-card data-composer-composing id="card">
+        <div data-composer-input id="directInput"></div>
+        <div role="textbox" contenteditable="true" id="tbInput"></div>
+      </div>
+    </div>
+  </body>`)
+  const { document } = env.dom.window
+  const { installDshAdapter, syncDshNode } = env.exports
+  const stop = installDshAdapter(document)
+  try {
+    const surface = document.getElementById('surface')
+    const scroll = document.getElementById('scroll')
+    const col = document.getElementById('col')
+    const flow = document.getElementById('flow')
+    const slot = document.getElementById('slot')
+    const btn = document.getElementById('btn')
+    const card = document.getElementById('card')
+    const directInput = document.getElementById('directInput')
+    const tbInput = document.getElementById('tbInput')
+
+    // Verify all initial stamps.
+    assert.equal(surface.hasAttribute('data-bt-center'), true)
+    assert.equal(scroll.hasAttribute('data-bt-scroll'), true)
+    assert.equal(col.hasAttribute('data-bt-column'), true)
+    assert.equal(flow.hasAttribute('data-bt-flow'), true)
+    assert.equal(flow.hasAttribute('data-bt-running'), true)
+    assert.equal(flow.getAttribute('data-bt-flow-key'), 'k1')
+    assert.equal(flow.getAttribute('data-bt-flow-kind'), 'bot')
+    assert.equal(flow.getAttribute('data-bt-group-key'), 'g1')
+    assert.equal(flow.getAttribute('data-bt-slot'), 'slot1')
+    assert.equal(btn.hasAttribute('data-bt-to-bottom'), true)
+    assert.equal(card.hasAttribute('data-bt-composer'), true)
+    assert.equal(card.hasAttribute('data-bt-composing'), true)
+    assert.equal(directInput.hasAttribute('data-bt-composer-input'), true)
+    assert.equal(tbInput.hasAttribute('data-bt-composer-input'), true)
+
+    // Remove every source class and attribute via MO.
+    surface.className = 'plain'
+    col.className = 'plain'
+    slot.className = 'plain'
+    flow.removeAttribute('data-chat-flow')
+    flow.removeAttribute('data-chat-running')
+    flow.removeAttribute('data-chat-flow-key')
+    flow.removeAttribute('data-chat-flow-kind')
+    flow.removeAttribute('data-chat-group-key')
+    flow.removeAttribute('data-slot')
+    scroll.removeAttribute('data-conversation-scroll')
+    card.removeAttribute('data-composer-composing')
+    directInput.removeAttribute('data-composer-input')
+    tbInput.removeAttribute('role')
+    card.removeAttribute('data-composer-card')
+    await flushMicrotasks()
+
+    assert.equal(surface.hasAttribute('data-bt-center'), false)
+    assert.equal(scroll.hasAttribute('data-bt-scroll'), false)
+    assert.equal(scroll.hasAttribute('data-bt-following-tail'), false)
+    assert.equal(col.hasAttribute('data-bt-column'), false)
+    assert.equal(flow.hasAttribute('data-bt-flow'), false)
+    assert.equal(flow.hasAttribute('data-bt-running'), false)
+    assert.equal(flow.hasAttribute('data-bt-flow-key'), false)
+    assert.equal(flow.hasAttribute('data-bt-flow-kind'), false)
+    assert.equal(flow.hasAttribute('data-bt-group-key'), false)
+    assert.equal(flow.hasAttribute('data-bt-slot'), false)
+    assert.equal(btn.hasAttribute('data-bt-to-bottom'), false)
+    assert.equal(card.hasAttribute('data-bt-composer'), false)
+    assert.equal(card.hasAttribute('data-bt-composing'), false)
+    assert.equal(directInput.hasAttribute('data-bt-composer-input'), false)
+    assert.equal(tbInput.hasAttribute('data-bt-composer-input'), false)
+
+    // Also verify direct syncDshNode / stampOne clears stale flags when called on modified elements.
+    surface.setAttribute('data-bt-center', '')
+    col.setAttribute('data-bt-column', '')
+    btn.setAttribute('data-bt-to-bottom', '')
+    directInput.setAttribute('data-bt-composer-input', '')
+    syncDshNode(surface)
+    syncDshNode(col)
+    syncDshNode(btn)
+    syncDshNode(directInput)
+    assert.equal(surface.hasAttribute('data-bt-center'), false)
+    assert.equal(col.hasAttribute('data-bt-column'), false)
+    assert.equal(btn.hasAttribute('data-bt-to-bottom'), false)
+    assert.equal(directInput.hasAttribute('data-bt-composer-input'), false)
+  } finally {
+    stop()
+  }
+})

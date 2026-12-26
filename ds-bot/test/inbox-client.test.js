@@ -709,6 +709,431 @@ test('watchBotCompletions marks replies on a covered active chat unread until it
   stop()
 })
 
+test('watchBotCompletions skips scans while surface is in agent mode and reconciles when returning to bot mode', async () => {
+  const { watchBotCompletions } = await import('../src/client/bot-completions.js')
+  const makeStore = (initial) => {
+    let value = initial
+    const listeners = new Set()
+    return {
+      getSnapshot: () => value,
+      subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+      set: next => { value = typeof next === 'function' ? next(value) : next; for (const fn of [...listeners]) fn() },
+    }
+  }
+  let outlineReads = 0
+  let unreadWrites = 0
+  const wrapSessions = (byId) => {
+    const wrappedById = {}
+    for (const [id, row] of Object.entries(byId)) {
+      const outline = row.projectionValues.turnOutline
+      wrappedById[id] = {
+        ...row,
+        projectionValues: {
+          get turnOutline() { outlineReads += 1; return outline },
+        },
+      }
+    }
+    return { ids: Object.keys(byId), byId: wrappedById }
+  }
+  const makeUnread = () => {
+    const store = makeStore({})
+    return {
+      getSnapshot: store.getSnapshot,
+      subscribe: store.subscribe,
+      set: (next) => { unreadWrites += 1; store.set(next) },
+    }
+  }
+
+  // Case 1: Start in agent mode — zero initial scan, zero scans on bursts, reconciles accurately on bot mode.
+  const roster = makeStore({
+    bots: [{ id: 'w1', sessionId: 'w1', parts: ['w1'] }],
+    exchangeTurns: {},
+  })
+  const sessions = makeStore(wrapSessions({
+    w1: { retainedBy: { mainView: 0 }, projectionValues: { turnOutline: [{ turn: 1, response: 'hi' }] } },
+  }))
+  const statuses = makeStore(new Map([['w1', { running: false, completionUnread: false }]]))
+  const unread = makeUnread()
+  const ui = makeStore({ inbox: false, inboxTarget: null })
+  const surface = makeStore({ mode: 'agent' })
+
+  const stop = watchBotCompletions({ roster, sessions, statuses, unread, ui, surface })
+  assert.equal(outlineReads, 0, 'no initial scan in agent mode')
+  assert.equal(unreadWrites, 0, 'no unread writes in agent mode')
+
+  // Burst of updates across every store while in agent mode.
+  roster.set({ bots: [{ id: 'w1', sessionId: 'w1', parts: ['w1'] }], exchangeTurns: {} })
+  statuses.set(new Map([['w1', { running: true, completionUnread: false }]]))
+  sessions.set(wrapSessions({
+    w1: { retainedBy: { mainView: 0 }, projectionValues: { turnOutline: [{ turn: 1, response: 'hi' }, { turn: 2, response: 'done' }] } },
+  }))
+  assert.equal(outlineReads, 0, 'non-completion bursts in agent mode do not scan turn outlines')
+  statuses.set(new Map([['w1', { running: false, completionUnread: true }]]))
+  ui.set({ inbox: false, inboxTarget: null, chatCovered: false })
+  assert.equal(outlineReads, 1, 'only the cold completionUnread=true edge reads that session outline to latch its exact boundary')
+  assert.equal(unreadWrites, 0, 'bursts in agent mode do not write unread')
+  assert.deepEqual(unread.getSnapshot(), {})
+
+  // Switch to bot mode -> flushes immediately and detects the unread completion.
+  surface.set({ mode: 'bot' })
+  assert.equal(outlineReads, 2, 'switching to bot mode runs one reconciliation scan')
+  assert.deepEqual(unread.getSnapshot(), { w1: true }, 'completion from agent mode is marked unread on return')
+
+  // Case 2: Already initialized in bot mode, switch to agent mode, finish a visible turn followed by a hidden exchange.
+  statuses.set(new Map([['w1', { running: false, completionUnread: false }]]))
+  sessions.set(wrapSessions({
+    w1: { retainedBy: { mainView: 1 }, projectionValues: { turnOutline: [{ turn: 1, response: 'hi' }, { turn: 2, response: 'done' }] } },
+  }))
+  assert.deepEqual(unread.getSnapshot(), {}, 'viewing w1 clears unread')
+  surface.set({ mode: 'agent' })
+  const readsBeforeAgent = outlineReads
+  const writesBeforeAgent = unreadWrites
+
+  roster.set({ bots: [{ id: 'w1', sessionId: 'w1', parts: ['w1'] }], exchangeTurns: { w1: [4] } })
+  sessions.set(wrapSessions({
+    w1: {
+      retainedBy: { mainView: 0 },
+      projectionValues: {
+        turnOutline: [
+          { turn: 1, response: 'hi' },
+          { turn: 2, response: 'done' },
+          { turn: 3, response: 'visible while away' },
+          { turn: 4, response: 'private exchange' },
+        ],
+      },
+    },
+  }))
+  statuses.set(new Map([['w1', { running: false, completionUnread: true }]]))
+  assert.equal(outlineReads, readsBeforeAgent, 'no outline scan after switching back to agent mode')
+  assert.equal(unreadWrites, writesBeforeAgent, 'no unread write after switching back to agent mode')
+
+  surface.set({ mode: 'bot' })
+  assert.equal(outlineReads, readsBeforeAgent + 1, 'one reconciliation scan on return to bot mode')
+  assert.deepEqual(unread.getSnapshot(), { w1: true }, 'seen boundary preserved across agent mode even after a hidden turn')
+  stop()
+})
+
+test('watchBotCompletions coalesces bursts via schedule and cancels pending work on stop', async () => {
+  const { watchBotCompletions } = await import('../src/client/bot-completions.js')
+  const makeStore = (initial) => {
+    let value = initial
+    const listeners = new Set()
+    return {
+      getSnapshot: () => value,
+      subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+      set: next => { value = typeof next === 'function' ? next(value) : next; for (const fn of [...listeners]) fn() },
+    }
+  }
+  let outlineReads = 0
+  let unreadWrites = 0
+  const wrapSessions = (outline) => ({
+    ids: ['w1'],
+    byId: {
+      w1: {
+        retainedBy: { mainView: 0 },
+        projectionValues: { get turnOutline() { outlineReads += 1; return outline } },
+      },
+    },
+  })
+  const roster = makeStore({ bots: [{ id: 'w1', sessionId: 'w1', parts: ['w1'] }], exchangeTurns: {} })
+  const sessions = makeStore(wrapSessions([{ turn: 1, response: 'hi' }]))
+  const statuses = makeStore(new Map([['w1', { running: false, completionUnread: false }]]))
+  const unreadStore = makeStore({})
+  const unread = {
+    getSnapshot: unreadStore.getSnapshot,
+    subscribe: unreadStore.subscribe,
+    set: (next) => { unreadWrites += 1; unreadStore.set(next) },
+  }
+  const ui = makeStore({ inbox: false, inboxTarget: null })
+  const queued = []
+  let cancelCount = 0
+  const schedule = (fn) => {
+    queued.push(fn)
+    return () => { cancelCount += 1 }
+  }
+
+  const stop = watchBotCompletions({ roster, sessions, statuses, unread, ui, schedule })
+  assert.equal(outlineReads, 1, 'initial sync runs immediately')
+  assert.equal(queued.length, 0)
+
+  // Multiple synchronous updates collapse into one scheduled flush.
+  roster.set({ bots: [{ id: 'w1', sessionId: 'w1', parts: ['w1'] }], exchangeTurns: {} })
+  statuses.set(new Map([['w1', { running: true, completionUnread: false }]]))
+  sessions.set(wrapSessions([{ turn: 1, response: 'hi' }, { turn: 2, response: 'burst' }]))
+  statuses.set(new Map([['w1', { running: false, completionUnread: true }]]))
+  ui.set({ inbox: true, inboxTarget: null })
+  assert.equal(queued.length, 1, 'burst schedules only one callback')
+  assert.equal(outlineReads, 1, 'no extra scan before scheduled flush runs')
+  assert.deepEqual(unread.getSnapshot(), {})
+
+  queued.shift()()
+  assert.equal(outlineReads, 2, 'flush executes a single scan for the whole burst')
+  assert.deepEqual(unread.getSnapshot(), { w1: true })
+
+  // Schedule another flush, then dispose before it fires.
+  sessions.set(wrapSessions([{ turn: 1, response: 'hi' }, { turn: 2, response: 'burst' }, { turn: 3, response: 'after stop' }]))
+  assert.equal(queued.length, 1)
+  const writesBeforeStop = unreadWrites
+  const readsBeforeStop = outlineReads
+  stop()
+  assert.equal(cancelCount, 1, 'stop cancels pending scheduled callback')
+
+  // Even if a non-cancellable scheduler (e.g. queueMicrotask) still runs the stale callback, it is a safe no-op.
+  assert.doesNotThrow(() => queued.shift()())
+  assert.equal(outlineReads, readsBeforeStop, 'stale callback after stop does not scan')
+  assert.equal(unreadWrites, writesBeforeStop, 'stale callback after stop does not mutate unread')
+})
+
+test('watchBotCompletions skips redundant scans for irrelevant ui and roster updates and still honors onReconcile', async () => {
+  const { watchBotCompletions } = await import('../src/client/bot-completions.js')
+  const makeStore = (initial) => {
+    let value = initial
+    const listeners = new Set()
+    return {
+      getSnapshot: () => value,
+      subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+      set: next => { value = typeof next === 'function' ? next(value) : next; for (const fn of [...listeners]) fn() },
+    }
+  }
+  let outlineReads = 0
+  const bots = [{ id: 'w1', sessionId: 'w1', parts: ['w1'] }]
+  const exchangeTurns = {}
+  const roster = makeStore({ bots, exchangeTurns, sections: [] })
+  const sessions = makeStore({
+    ids: ['w1'],
+    byId: {
+      w1: {
+        retainedBy: { mainView: 0 },
+        projectionValues: {
+          get turnOutline() {
+            outlineReads += 1
+            return [{ turn: 1, response: 'first' }, { turn: 2, response: 'second' }]
+          },
+        },
+      },
+    },
+  })
+  const statuses = makeStore(new Map([['w1', { running: false, completionUnread: false }]]))
+  const unread = makeStore({})
+  const ui = makeStore({ inbox: false, chatCovered: false, inboxTarget: null, sectionFolds: {} })
+  let reconcileHandler = null
+  const onReconcile = (fn) => { reconcileHandler = fn; return () => { reconcileHandler = null } }
+  let scheduleCalls = 0
+  const schedule = (fn) => { scheduleCalls += 1; fn(); return () => {} }
+
+  const stop = watchBotCompletions({ roster, sessions, statuses, unread, ui, schedule, onReconcile })
+  assert.equal(outlineReads, 1)
+  assert.deepEqual(unread.getSnapshot(), {})
+
+  // Unrelated ui fields do not trigger sync or schedule.
+  ui.set({ inbox: false, chatCovered: false, inboxTarget: null, sectionFolds: { s1: true }, sidebarWidth: 320 })
+  ui.set({ inbox: false, chatCovered: false, inboxTarget: '', sectionFolds: { s1: false } })
+  // Unrelated roster fields (same bots & exchangeTurns refs) do not trigger sync or schedule.
+  roster.set({ bots, exchangeTurns, sections: [{ id: 's1', collapsed: true }] })
+  assert.equal(outlineReads, 1, 'irrelevant ui and roster updates skip scanning')
+  assert.equal(scheduleCalls, 0, 'irrelevant ui and roster updates do not schedule work')
+
+  // Relevant ui change (chatCovered) triggers sync.
+  ui.set({ inbox: false, chatCovered: true, inboxTarget: null, sectionFolds: { s1: false } })
+  assert.equal(outlineReads, 2, 'relevant ui field change triggers sync')
+  assert.equal(scheduleCalls, 1)
+
+  // onReconcile lowers seen boundary and forces sync even when store snapshots did not change.
+  reconcileHandler('w1', 1)
+  assert.equal(outlineReads, 3, 'onReconcile forces a sync even with identical store snapshots')
+  assert.deepEqual(unread.getSnapshot(), { w1: true }, 'lowering seen boundary via onReconcile reveals unread turn 2')
+  stop()
+})
+
+test('watchBotCompletions latches transient completionUnread edges across coalescing and agent startup', async () => {
+  const { watchBotCompletions } = await import('../src/client/bot-completions.js')
+  const makeStore = (initial) => {
+    let value = initial
+    const listeners = new Set()
+    return {
+      getSnapshot: () => value,
+      subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn) },
+      set: (next) => { value = next; for (const fn of [...listeners]) fn() },
+    }
+  }
+
+  const runCase = ({ mode, deferred, withOutline, nextRunning = false, hidden = [], openBeforeFlush = false }) => {
+    const bots = [{ id: 'a', sessionId: 'a', parts: ['a'] }]
+    const roster = makeStore({ bots, exchangeTurns: hidden.length > 0 ? { a: hidden } : {} })
+    const sessions = makeStore({ ids: ['a'], byId: { a: { retainedBy: { mainView: 0 } } } })
+    const statuses = makeStore(new Map())
+    const unread = makeStore({})
+    const ui = makeStore({ inbox: false, chatCovered: false, inboxTarget: null })
+    const surface = makeStore({ mode })
+    const queue = []
+    const schedule = deferred
+      ? (fn) => {
+        let cancelled = false
+        queue.push(() => { if (!cancelled) fn() })
+        return () => { cancelled = true }
+      }
+      : undefined
+    const stop = watchBotCompletions({ roster, sessions, statuses, unread, ui, surface, schedule })
+
+    // 1. Transient completionUnread=true arrives.
+    statuses.set(new Map([['a', { running: false, completionUnread: true }]]))
+    // 2. Next turn starts and DSH clears completionUnread=false before flush / return to bot mode.
+    statuses.set(new Map([['a', { running: nextRunning, completionUnread: false }]]))
+    if (withOutline) {
+      const outline = nextRunning
+        ? [{ turn: 1, response: 'done' }, { turn: 2, prompt: 'next' }]
+        : [{ turn: 1, response: 'done' }]
+      sessions.set({
+        ids: ['a'],
+        byId: { a: { retainedBy: { mainView: 0 }, projectionValues: { turnOutline: outline } } },
+      })
+    }
+    if (openBeforeFlush) {
+      sessions.set({
+        ids: ['a'],
+        byId: {
+          a: {
+            retainedBy: { mainView: 1 },
+            ...(withOutline ? { projectionValues: { turnOutline: [{ turn: 1, response: 'done' }] } } : {}),
+          },
+        },
+      })
+    }
+    if (mode !== 'bot') surface.set({ mode: 'bot' })
+    while (queue.length > 0) queue.shift()()
+    const result = unread.getSnapshot()
+    stop()
+    return result
+  }
+
+  // Astra's 6-cell regression matrix: sync control, coalesced window, start in agent -> return to bot.
+  assert.deepEqual(runCase({ mode: 'bot', deferred: false, withOutline: false }), { a: true })
+  assert.deepEqual(runCase({ mode: 'bot', deferred: false, withOutline: true }), { a: true })
+  assert.deepEqual(runCase({ mode: 'bot', deferred: true, withOutline: false }), { a: true })
+  assert.deepEqual(runCase({ mode: 'bot', deferred: true, withOutline: true }), { a: true })
+  assert.deepEqual(runCase({ mode: 'agent', deferred: true, withOutline: false }), { a: true })
+  assert.deepEqual(runCase({ mode: 'agent', deferred: true, withOutline: true }), { a: true })
+
+  // Next turn already running (end === outline.length - 2) still preserves unread reply.
+  assert.deepEqual(runCase({ mode: 'bot', deferred: true, withOutline: true, nextRunning: true }), { a: true })
+  assert.deepEqual(runCase({ mode: 'agent', deferred: true, withOutline: true, nextRunning: true }), { a: true })
+
+  // Hidden Bot-to-Bot exchange turn is NOT marked unread, and opening chat before flush clears latch.
+  assert.deepEqual(runCase({ mode: 'agent', deferred: true, withOutline: true, hidden: [1] }), {})
+  assert.deepEqual(runCase({ mode: 'bot', deferred: true, withOutline: true, openBeforeFlush: true }), {})
+
+  // Mixed sequence: visible reply followed by a hidden exchange turn before flush
+  // (both microtask coalescing and Agent cold-start -> return to Bot).
+  const runMixedSequence = ({ mode, deferred, priorVisibleTurn = false, withOutlineAtFirstEdge = true }) => {
+    const bots = [{ id: 'a', sessionId: 'a', parts: ['a'] }]
+    const roster = makeStore({ bots, exchangeTurns: { a: [2] } })
+    const initialOutline = priorVisibleTurn ? [{ turn: 0, response: 'old' }] : []
+    const sessions = makeStore({
+      ids: ['a'],
+      byId: { a: { retainedBy: { mainView: 0 }, ...(withOutlineAtFirstEdge && initialOutline.length > 0 ? { projectionValues: { turnOutline: initialOutline } } : {}) } },
+    })
+    const statuses = makeStore(new Map())
+    const unread = makeStore({})
+    const ui = makeStore({ inbox: false, chatCovered: false, inboxTarget: null })
+    const surface = makeStore({ mode })
+    const queue = []
+    const schedule = deferred
+      ? (fn) => {
+        let cancelled = false
+        queue.push(() => { if (!cancelled) fn() })
+        return () => { cancelled = true }
+      }
+      : undefined
+    const stop = watchBotCompletions({ roster, sessions, statuses, unread, ui, surface, schedule })
+
+    // 1. Visible turn 1 finishes.
+    const visibleOutline = priorVisibleTurn
+      ? [{ turn: 0, response: 'old' }, { turn: 1, response: 'visible' }]
+      : [{ turn: 1, response: 'visible' }]
+    if (deferred && withOutlineAtFirstEdge) {
+      // Outline already present when the first completionUnread edge arrives:
+      // capturePendingUnread must latch the exact numeric boundary (turn 0 or -1).
+      sessions.set({
+        ids: ['a'],
+        byId: { a: { retainedBy: { mainView: 0 }, projectionValues: { turnOutline: visibleOutline } } },
+      })
+      statuses.set(new Map([['a', { running: false, completionUnread: true }]]))
+    } else {
+      // Synchronous control (or deferred without outline yet): completionUnread
+      // arrives before (or alongside) the first outline update.
+      statuses.set(new Map([['a', { running: false, completionUnread: true }]]))
+      if (withOutlineAtFirstEdge) {
+        sessions.set({
+          ids: ['a'],
+          byId: { a: { retainedBy: { mainView: 0 }, projectionValues: { turnOutline: visibleOutline } } },
+        })
+      }
+    }
+    // 2. Hidden exchange turn 2 finishes before flush / return to Bot.
+    const mixedOutline = [...visibleOutline, { turn: 2, response: 'exchange' }]
+    sessions.set({
+      ids: ['a'],
+      byId: { a: { retainedBy: { mainView: 0 }, projectionValues: { turnOutline: mixedOutline } } },
+    })
+    statuses.set(new Map([['a', { running: false, completionUnread: true }]]))
+
+    if (mode !== 'bot') surface.set({ mode: 'bot' })
+    while (queue.length > 0) queue.shift()()
+    const result = unread.getSnapshot()
+    stop()
+    return result
+  }
+
+  assert.deepEqual(runMixedSequence({ mode: 'bot', deferred: false }), { a: true })
+  assert.deepEqual(runMixedSequence({ mode: 'bot', deferred: true }), { a: true })
+  assert.deepEqual(runMixedSequence({ mode: 'agent', deferred: true }), { a: true })
+  // With an earlier visible turn 0 and outline available at the visible completion edge, still marks unread.
+  assert.deepEqual(runMixedSequence({ mode: 'bot', deferred: true, priorVisibleTurn: true }), { a: true })
+  // Without an outline at the first edge, Option A avoids guessing backward past hidden turn 2.
+  assert.deepEqual(runMixedSequence({ mode: 'agent', deferred: true, priorVisibleTurn: true, withOutlineAtFirstEdge: false }), {})
+
+  // Anti-regression (Option A): single unknown completionUnread without outline,
+  // followed by loading [read history turn 1, hidden turn 2], must NOT false-positive.
+  const runHistoryPlusHidden = ({ mode, deferred }) => {
+    const bots = [{ id: 'a', sessionId: 'a', parts: ['a'] }]
+    const roster = makeStore({ bots, exchangeTurns: { a: [2] } })
+    const sessions = makeStore({ ids: ['a'], byId: { a: { retainedBy: { mainView: 0 } } } })
+    const statuses = makeStore(new Map())
+    const unread = makeStore({})
+    const ui = makeStore({ inbox: false, chatCovered: false, inboxTarget: null })
+    const surface = makeStore({ mode })
+    const queue = []
+    const schedule = deferred
+      ? (fn) => {
+        let cancelled = false
+        queue.push(() => { if (!cancelled) fn() })
+        return () => { cancelled = true }
+      }
+      : undefined
+    const stop = watchBotCompletions({ roster, sessions, statuses, unread, ui, surface, schedule })
+
+    statuses.set(new Map([['a', { running: false, completionUnread: true }]]))
+    sessions.set({
+      ids: ['a'],
+      byId: {
+        a: {
+          retainedBy: { mainView: 0 },
+          projectionValues: { turnOutline: [{ turn: 1, response: 'read history' }, { turn: 2, response: 'hidden' }] },
+        },
+      },
+    })
+    if (mode !== 'bot') surface.set({ mode: 'bot' })
+    while (queue.length > 0) queue.shift()()
+    const result = unread.getSnapshot()
+    stop()
+    return result
+  }
+
+  assert.deepEqual(runHistoryPlusHidden({ mode: 'bot', deferred: false }), {})
+  assert.deepEqual(runHistoryPlusHidden({ mode: 'bot', deferred: true }), {})
+  assert.deepEqual(runHistoryPlusHidden({ mode: 'agent', deferred: true }), {})
+})
+
 test('New replies falls back to sessions preview and timestamp for unread groups', async (t) => {
   const before = { window: globalThis.window, document: globalThis.document, requestAnimationFrame: globalThis.requestAnimationFrame, cancelAnimationFrame: globalThis.cancelAnimationFrame }
   globalThis.requestAnimationFrame = () => 0

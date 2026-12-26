@@ -23,11 +23,12 @@ export const SIDEBAR_MAX = 420
 export const FALLBACK_SIDEBAR_WIDTH = 280
 export const RAIL_SNAP = (RAIL_WIDTH + SIDEBAR_MIN) / 2
 
-// Add the overlap still visible between the panel and the conversation to the inset
-// already applied. Measured after layout settles, so a host that folds its own
-// sidebar track later still leaves the conversation flush (#936).
+// Adjust the applied left inset to match the measured gap or overlap between the
+// docked panel and the conversation column, clamped to [0, max(0, panelRight)]
+// so a host track that folds or expands after paint still leaves the column flush
+// without ever producing a negative margin or runaway inset (#936).
 export const measuredLeftInset = (panelRight, columnLeft, currentInset = 0) =>
-  currentInset + Math.max(0, panelRight - columnLeft)
+  Math.max(0, Math.min(panelRight, currentInset + (panelRight - columnLeft)))
 
 /**
  * The width the collapsed shell sidebar still takes, from what the frame shows.

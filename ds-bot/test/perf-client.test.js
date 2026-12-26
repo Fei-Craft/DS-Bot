@@ -856,8 +856,7 @@ test('header.js useTranscriptView rebinds and processes scroll events after [dat
   render()
   while (rafs.length > 0) rafs.shift()()
   let view = render()
-  assert.equal(view.unpinned, false)
-  assert.equal(view.center, 400)
+  assert.equal(view, null, 'pinned scroller with no new divider skips layout reads and returns null')
 
   // Unrelated scroll while s1 is connected must be ignored (schedules 0 frames).
   const other = document.createElement('div')

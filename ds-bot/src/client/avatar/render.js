@@ -155,10 +155,11 @@ function smoothLoop(ctx, pts) {
   }
   ctx.closePath()
 }
+// Faces are only ever filled, and fill closes each subpath implicitly; an explicit
+// closePath here would cost one more native call per decal facet for the same pixels.
 function polygon(ctx, pts, from = 0, to = pts.length) {
   ctx.moveTo(pts[from], pts[from + 1])
   for (let i = from + 2; i < to; i += 2) ctx.lineTo(pts[i], pts[i + 1])
-  ctx.closePath()
 }
 // The polygons of a decal: [from, to) ranges of its points.
 function* decalPolys(paint) {

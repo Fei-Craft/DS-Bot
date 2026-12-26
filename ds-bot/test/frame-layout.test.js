@@ -14,11 +14,20 @@ const at = (viewport, sidebarWidth, { pref = 'open', drawer = false, panel = nul
 const details = (yielded = false) => ({ view: 'details', yielded })
 const browser = (yielded = false) => ({ view: 'browser', yielded })
 
-test('the settled inset adds only the overlap still visible', () => {
+test('the settled inset adjusts bidirectionally for overlap and blank gap, bounded to [0, panelRight]', () => {
+  // Overlap expands to clear the docked panel.
   assert.equal(measuredLeftInset(280, 0, 0), 280)
   assert.equal(measuredLeftInset(280, 224, 224), 280)
+  // Already flush is a no-op.
   assert.equal(measuredLeftInset(280, 280, 280), 280)
-  assert.equal(measuredLeftInset(280, 400, 240), 240)
+  // Expanded host track or stale inflated inset shrinks back toward flush.
+  assert.equal(measuredLeftInset(280, 336, 280), 224)
+  assert.equal(measuredLeftInset(280, 400, 240), 120)
+  // Never shrinks below 0 (preserves host non-margin offset without negative margin).
+  assert.equal(measuredLeftInset(88, 400, 88), 0)
+  assert.equal(measuredLeftInset(280, 400, 0), 0)
+  // Never exceeds panelRight even if columnLeft < currentInset.
+  assert.equal(measuredLeftInset(280, 0, 280), 280)
 })
 
 test('a folded host track leaves no chat under an open column', () => {

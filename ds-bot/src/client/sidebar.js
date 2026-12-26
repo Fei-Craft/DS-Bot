@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { memo } from './memo.js'
 import { FishLogo } from './dsh-primitives.js'
 import { inkFill } from './inks.js'
-import { isMainOf, sectionCollapsed } from './sources.js'
+import { isMainOf, mainViewIdOf, roomsByBotOf, sectionCollapsed } from './sources.js'
 import { currentPart, previewOf, relativeShort } from './text.js'
 import { activityTime, reorderIdList } from '../shared/conversation-order.js'
 import { orderedTeamEntries } from './sidebar-order.js'
@@ -63,13 +63,18 @@ const useNullJson = () => 'null'
 // one list (inbox.js), the same one the inbox page, the phone and the notifications
 // read: a group's cards mark the group's row, not the member's own chat (#1623).
 
+const EMPTY_LIST = Object.freeze([])
+
 // Work running in group Sessions, as "botId|tool" keys so a row redraws only when it
 // changes: the groups one Bot works in, or the members at work in one group.
 // Picked as text, so a row redraws only when what it shows changes.
 const useGroupWork = (useWork, pick) => {
   const useReadWork = useWork ?? useEmptyArrayJson
-  const raw = useReadWork(work => JSON.stringify(pick(work.rooms ?? {})))
-  return useMemo(() => JSON.parse(raw), [raw])
+  const raw = useReadWork((work) => {
+    const picked = pick(work)
+    return picked.length === 0 ? '[]' : JSON.stringify(picked)
+  })
+  return useMemo(() => (raw === '[]' ? EMPTY_LIST : JSON.parse(raw)), [raw])
 }
 const doingOf = ({ tool, said, note, target, switching, since }) => ({ tool, said, note, target, switching, since })
 const workLine = (lead, doing, more) => h(Shimmer, null, `${lead} · ${workPhrase(doing)}…${more > 0 ? ` +${more}` : ''}`)
@@ -139,7 +144,10 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const preparing = dmPrepRaw !== ''
   const activeRun = running || preparing
   // Work in a group runs in a Session of its own, so the Bot's chat stays idle meanwhile.
-  const groups = useGroupWork(useWork, rooms => Object.entries(rooms).flatMap(([roomId, entries]) => entries.filter(entry => entry.botId === id).map(entry => ({ roomId, ...doingOf(entry) }))))
+  const groups = useGroupWork(useWork, (work) => {
+    const entries = roomsByBotOf(work).get(id)
+    return entries === undefined ? EMPTY_LIST : entries.map(entry => ({ roomId: entry.roomId, ...doingOf(entry) }))
+  })
   const away = !activeRun && groups.length > 0
   // Group approvals live on the group's row and header island, not on the Bot's
   // own DM avatar (#1623). Blocking DM approvals/questions/handoffs override 'working' so
@@ -257,7 +265,11 @@ const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useS
   const waits = waitsOf(roster, { roomId: id })
   const approval = waits.any
   const waitLine = waitLineOf(waits.blocking ?? waits.deferred)
-  const members = useGroupWork(useWork, rooms => (rooms[id] ?? []).filter(entry => entry.botId !== undefined).map(entry => ({ id: entry.botId, ...doingOf(entry) })))
+  const members = useGroupWork(useWork, (work) => {
+    const list = work?.rooms?.[id]
+    if (!Array.isArray(list) || list.length === 0) return EMPTY_LIST
+    return list.filter(entry => entry.botId !== undefined).map(entry => ({ id: entry.botId, ...doingOf(entry) }))
+  })
   const first = roster.byId[members[0]?.id]
   const workingLine = first ? workLine(first.name, members[0], members.length - 1) : null
   if (room.hidden && !active) return null
@@ -519,13 +531,29 @@ const SectionBlock = memo(function SectionBlock({ section, entries, rowProps, ma
     map.get(id)?.running === true ? 1 : 0,
     (!shownBotParts.has(id) && map.get(id)?.completionUnread === true) || map.get(id)?.pendingInteraction !== undefined ? 1 : 0,
   ])))
+  const shownBotIds = useMemo(
+    () => new Set(shownEntries.filter(entry => entry.kind === 'bot').map(entry => entry.item.id)),
+    [shownEntries],
+  )
+  const shownRoomIds = useMemo(
+    () => new Set(shownEntries.filter(entry => entry.kind === 'room').map(entry => entry.item.id)),
+    [shownEntries],
+  )
   const useReadSectionWork = useWork ?? useFalse
   const hasRoomWork = useReadSectionWork((work) => {
-    const botIds = new Set(shownEntries.filter(e => e.kind === 'bot').map(e => e.item.id))
-    const roomIds = new Set(shownEntries.filter(e => e.kind === 'room').map(e => e.item.id))
-    return Object.entries(work.rooms ?? {}).some(([rId, list]) => (
-      (roomIds.has(rId) && list.some(e => e.botId !== undefined)) || list.some(e => botIds.has(e.botId))
-    ))
+    const rooms = work?.rooms
+    if (!rooms) return false
+    for (const rId of shownRoomIds) {
+      const list = rooms[rId]
+      if (Array.isArray(list) && list.some(entry => entry?.botId !== undefined)) return true
+    }
+    if (shownBotIds.size === 0) return false
+    const byBot = roomsByBotOf(work)
+    if (byBot.size === 0) return false
+    for (const bId of shownBotIds) {
+      if (byBot.has(bId)) return true
+    }
+    return false
   })
   const parsedStatuses = JSON.parse(statusBits)
   const hasAlert = shownEntries.some(entry => (entry.kind === 'bot' || entry.kind === 'room')
@@ -808,6 +836,42 @@ function BootFailed({ actions }) {
       : null)
 }
 
+// Compact ordering key for TeamSidebar: order-preserving `updatedAt` bumps produce the
+// identical string so TeamSidebar skips re-rendering while rows update via their own selectors.
+export function teamOrderKey(roster, list) {
+  const byId = list?.byId
+  const ordered = orderedTeamEntries(roster, id => byId?.[id]?.updatedAt)
+  let key = ''
+  for (let i = 0; i < ordered.length; i += 1) {
+    const entry = ordered[i]
+    if (i > 0) key += '\0'
+    key += `${entry.kind}:${entry.item.id}`
+  }
+  return key
+}
+
+function entriesFromOrderKey(roster, orderKey) {
+  if (!orderKey) return []
+  const bots = new Map()
+  for (const bot of roster.bots ?? []) {
+    if (bot.id !== roster.mainBotId) bots.set(bot.id, bot)
+  }
+  const rooms = new Map()
+  for (const room of roster.rooms ?? []) rooms.set(room.id, room)
+  const agents = new Map()
+  for (const agent of roster.agents ?? []) agents.set(agent.id, agent)
+  const out = []
+  for (const token of orderKey.split('\0')) {
+    const sep = token.indexOf(':')
+    if (sep <= 0) continue
+    const kind = token.slice(0, sep)
+    const id = token.slice(sep + 1)
+    const item = kind === 'bot' ? bots.get(id) : kind === 'room' ? rooms.get(id) : kind === 'agent' ? agents.get(id) : undefined
+    if (item !== undefined) out.push({ kind, item })
+  }
+  return out
+}
+
 export function TeamSidebar(props) {
   const { wide, useRoster, useUi, useSessions, actions } = props
   const listRef = useRef(null)
@@ -841,18 +905,8 @@ export function TeamSidebar(props) {
   const shown = mode !== 'hidden' ? mode : (heldMode ?? 'hidden')
   const leaving = mode === 'hidden' && heldMode !== null
   const wideContent = shown !== 'rail'
-  const updated = useSessions(list => {
-    const stamps = {}
-    for (const id of list.ids) {
-      const at = activityTime(list.byId[id]?.updatedAt)
-      if (at > 0) stamps[id] = at
-    }
-    return JSON.stringify(stamps)
-  })
-  const order = useMemo(() => {
-    const stamps = JSON.parse(updated)
-    return orderedTeamEntries(roster, id => stamps[id])
-  }, [roster, updated])
+  const orderKey = useSessions(list => teamOrderKey(roster, list))
+  const order = useMemo(() => entriesFromOrderKey(roster, orderKey), [roster, orderKey])
   const sections = useMemo(() => {
     const sections = roster.sections ?? []
     return sectionFolds ? sections.map(section => {
@@ -1071,9 +1125,9 @@ export function TeamSidebar(props) {
   collapsedWidthRef.current = collapsedWidth
   const modeRef = useRef(mode)
   modeRef.current = mode
-  // The host can fold its own sidebar track after this commit has painted. Follow
-  // the rendered overlap instead of the collapsed-width snapshot (#936): adding the
-  // visible overlap to the inset already applied converges without overshooting.
+  // The host can fold or expand its own sidebar track after this commit has painted.
+  // Follow the rendered edge instead of the collapsed-width snapshot (#936): adjusting
+  // the applied inset by the visible overlap or gap converges flush in both directions.
   const correctRoom = () => {
     const m = modeRef.current
     const state = slideRef.current
@@ -1082,9 +1136,13 @@ export function TeamSidebar(props) {
     if (!panel || panel.isConnected === false || panel.hasAttribute?.('data-leaving')) return
     const column = document.querySelector?.('[data-bt-center]')
     if (!column) return
+    const panelRect = panel.getBoundingClientRect()
+    if (!(panelRect.right > 0) || panelRect.width === 0) return
+    const columnRect = column.getBoundingClientRect()
+    if (columnRect.width === 0 && columnRect.height === 0 && columnRect.left === 0 && columnRect.right === 0) return
     const current = parseFloat(document.defaultView?.getComputedStyle(column).marginLeft) || 0
-    const next = measuredLeftInset(panel.getBoundingClientRect().right, column.getBoundingClientRect().left, current)
-    if (next - current < 0.5) return
+    const next = measuredLeftInset(panelRect.right, columnRect.left, current)
+    if (Math.abs(next - current) < 0.5) return
     if (state) state.finalMargin = next
     chatRoom.setLeft(next, roomOwner.current)
   }
@@ -1431,6 +1489,7 @@ export function TeamSidebar(props) {
         column.style.removeProperty('--bt-lc-w')
         delete column.dataset.folding
         chatRoom.hold(false, roomOwner.current)
+        if (commitLanded && ownsLeft) correctRoom()
       },
     }
     activeDrag.current = dragState
@@ -2115,8 +2174,9 @@ export function landingPlan({ mainView, roster, isAgentSession, last }) {
 // it archived; the chat then goes on in the Bot's current part instead.
 function useLandOnMainBot(roster, useSessions, actions) {
   const mainView = useSessions((list) => {
-    const row = Object.values(list.byId).find(session => (session?.retainedBy?.mainView ?? 0) > 0)
-    return row ? `${row.id}|${row.blank ? 1 : 0}` : ''
+    const id = mainViewIdOf(list)
+    const row = id === null ? undefined : list?.byId?.[id]
+    return row ? `${row.id ?? id}|${row.blank ? 1 : 0}` : ''
   })
   const lastChat = useRef(null)
   const actionsRef = useRef(actions)

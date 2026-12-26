@@ -561,7 +561,7 @@ const focusOf = id => (typeof id !== 'string' ? null
   : id.startsWith('owner:') ? { kind: 'owner', key: id.slice('owner:'.length) }
   : null)
 
-export function UsagePage({ roster, actions, focusId }) {
+export function UsagePage({ roster, actions, focusId, active = true }) {
   const [view, setView] = useState(null)
   const [error, setError] = useState('')
   const [rangeId, setRangeId] = useState('7d')
@@ -671,6 +671,9 @@ export function UsagePage({ roster, actions, focusId }) {
     flushModelColors()
   }
   useEffect(() => {
+    // Settings keeps this page mounted while it is hidden; polling an inactive
+    // page only burns host reads, so it stops until the pane is shown again.
+    if (!active) return
     let stopped = false
     let timer
     const schedule = (ms) => {
@@ -704,7 +707,7 @@ export function UsagePage({ roster, actions, focusId }) {
       clearTimeout(timer)
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [])
+  }, [active])
 
   const today = view?.now.slice(0, 10)
   const range = rangeId === 'custom' && span

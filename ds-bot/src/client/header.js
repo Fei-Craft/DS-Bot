@@ -7,7 +7,7 @@ import { ArrowUpIcon, CloseIcon, ArrowDownIcon, GoalIcon, MemoryIcon, SearchIcon
 import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, useBotPreparing, BotAvatar, RoomAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { ActivityIndicator } from './activity-row.js'
-import { clockLabel, EarlierParts, newDividerIn, openingTurn, unseenSince } from './cells.js'
+import { clockLabel, EarlierParts, newDividerIn, openingTurn, subscribeNewDividers, unseenSince } from './cells.js'
 import { syncHostAncestors } from './chat-room.js'
 import { GoalIsland, goalView } from './goal.js'
 import { LearningIslandPod, usePendingLearning } from './learning-card.js'
@@ -66,6 +66,32 @@ export function ConnectionIslandPod({ status, onReconnect }) {
   })
 }
 
+function containsEarlier(root) {
+  if (root?.nodeType !== 1) return false
+  if (root.classList?.contains('bt-earlier')) return true
+  let cur = root.firstElementChild
+  while (cur) {
+    if (cur.classList?.contains('bt-earlier')) return true
+    if (cur.firstElementChild) {
+      cur = cur.firstElementChild
+    } else {
+      while (cur && cur !== root && !cur.nextElementSibling) cur = cur.parentElement
+      if (!cur || cur === root) break
+      cur = cur.nextElementSibling
+    }
+  }
+  return false
+}
+
+function addsEarlier(record) {
+  const added = record.addedNodes
+  if (!added || added.length === 0) return false
+  for (let i = 0; i < added.length; i += 1) {
+    if (containsEarlier(added[i])) return true
+  }
+  return false
+}
+
 function findCleanHistoryAnchor(scope, ownHost) {
   const hasForeignEarlier = (root) => {
     for (const node of root.querySelectorAll('.bt-earlier')) {
@@ -110,6 +136,8 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
     let frame = 0
     let scheduled = false
     let active = true
+    let anchoredFlow = null
+    let anchoredParent = null
     const scopeOf = () => {
       if (headRef) {
         const head = headRef.current
@@ -126,6 +154,8 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
       const scope = scopeOf()
       const target = scope ? findCleanHistoryAnchor(scope, host) : null
       if (!target) {
+        anchoredFlow = null
+        anchoredParent = null
         if (host.isConnected) host.remove()
         setPortal(null)
         report(false)
@@ -135,6 +165,8 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
       if (before !== host && (host.parentElement !== parent || host.nextSibling !== before)) {
         parent.insertBefore(host, before)
       }
+      anchoredParent = parent
+      anchoredFlow = before?.hasAttribute?.('data-bt-flow') ? before : null
       const scroller = scope.querySelector('[data-bt-scroll]') ?? parent
       setPortal(prev => (prev?.host === host && prev?.scroller === scroller ? prev : { host, scroller }))
       report(true)
@@ -149,6 +181,20 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
     const observer = typeof MutationObserver === 'function' && root
       ? new MutationObserver((records) => {
         if (records.every(record => host.contains(record.target))) return
+        // Fast path: while host stays anchored directly before the connected [data-bt-flow],
+        // streaming childList mutations inside that flow cannot invalidate the anchor unless
+        // a foreign .bt-earlier handoff mounts inside it.
+        const flowAnchored = anchoredFlow !== null
+          && host.isConnected
+          && host.parentElement === anchoredParent
+          && Boolean(anchoredParent?.isConnected)
+          && anchoredFlow.isConnected
+          && host.nextSibling === anchoredFlow
+          && anchoredFlow.hasAttribute?.('data-bt-flow') === true
+        if (flowAnchored && records.every(record => (
+          host.contains(record.target)
+          || (record.type === 'childList' && anchoredFlow.contains(record.target) && !addsEarlier(record))
+        ))) return
         const scope = host.isConnected ? scopeOf() : null
         if (scope && scope.contains(host)) {
           const touchesScope = records.some(record => (
@@ -165,6 +211,8 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
     sync()
     return () => {
       active = false
+      anchoredFlow = null
+      anchoredParent = null
       if (frame) {
         if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
         else clearTimeout(frame)
@@ -583,11 +631,21 @@ export function useTranscriptView(headRef) {
   useEffect(() => {
     let frame = 0
     let watched = null
+    let watchedExplicitPin = null
     const unpinned = pinWatch()
     const inComposer = (record) => {
+      if (record.type === 'attributes') return false
       const target = record.target
       const el = target?.nodeType === 1 ? target : target?.parentElement
       return typeof el?.closest === 'function' && el.closest('[data-bt-composer]') !== null
+    }
+    const observeScroller = (scroller, watchSubtree) => {
+      // When the scroller exposes `data-bt-following-tail` and no NewDivider is mounted,
+      // pin flips arrive as attribute mutations and divider mounts arrive via
+      // `subscribeNewDividers`, avoiding wakeups on every streaming childList mutation.
+      observer.observe(scroller, watchSubtree
+        ? { childList: true, subtree: true, attributes: true, attributeFilter: ['data-bt-following-tail'] }
+        : { attributes: true, attributeFilter: ['data-bt-following-tail'] })
     }
     const observer = new MutationObserver((records) => {
       if (records.length > 0 && records.every(inComposer)) return
@@ -597,20 +655,33 @@ export function useTranscriptView(headRef) {
     const measure = () => {
       frame = 0
       const scroller = watched?.isConnected ? watched : document.querySelector('[data-bt-scroll]')
+      const sep = scroller ? newDividerIn(scroller) : null
+      const explicitPin = Boolean(scroller?.hasAttribute?.('data-bt-following-tail'))
+      const watchSubtree = !explicitPin || sep !== null
       if (scroller !== watched) {
         observer.disconnect()
         ro?.disconnect()
         watched = scroller
+        watchedExplicitPin = watchSubtree
         if (scroller) {
-          observer.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-bt-following-tail'] })
+          observeScroller(scroller, watchSubtree)
           ro?.observe(scroller)
         }
+      } else if (scroller && watchSubtree !== watchedExplicitPin) {
+        observer.disconnect()
+        watchedExplicitPin = watchSubtree
+        observeScroller(scroller, watchSubtree)
       }
-      if (!scroller) { setView(null); return }
+      if (!scroller) { setView(prev => (prev === null ? prev : null)); return }
+      const isUnpinned = unpinned(scroller)
+      // Neither pill can render while pinned with no divider; skip forced layout/style reads.
+      if (!isUnpinned && !sep) {
+        setView(prev => (prev === null ? prev : null))
+        return
+      }
       const box = scroller.getBoundingClientRect()
       const headNode = headRef?.current?.isConnected ? headRef.current : null
       const headerBottom = headNode?.getBoundingClientRect?.().bottom ?? box.top + 50
-      const sep = newDividerIn(scroller)
       let divider = null
       if (sep) {
         const at = sep.getBoundingClientRect()
@@ -618,7 +689,7 @@ export function useTranscriptView(headRef) {
       }
       const composerInset = parseFloat(getComputedStyle(scroller).getPropertyValue('--bt-composer-inset')) || 0
       const next = {
-        unpinned: unpinned(scroller),
+        unpinned: isUnpinned,
         divider,
         center: Math.round(box.left + box.width / 2),
         top: Math.round(headerBottom + 8),
@@ -631,6 +702,7 @@ export function useTranscriptView(headRef) {
       if (watched?.isConnected && event.target !== watched) return
       schedule()
     }
+    const unsubscribeDividers = subscribeNewDividers(schedule)
     document.addEventListener('scroll', onScroll, true)
     window.addEventListener('resize', schedule)
     window.visualViewport?.addEventListener('resize', schedule)
@@ -638,6 +710,7 @@ export function useTranscriptView(headRef) {
     schedule()
     return () => {
       cancelAnimationFrame(frame)
+      unsubscribeDividers()
       observer.disconnect()
       ro?.disconnect()
       document.removeEventListener('scroll', onScroll, true)

@@ -278,19 +278,22 @@ export function IntoTranscript({ blank = false, selectors = DEFAULT_COLUMN_SELEC
     if (typeof MutationObserver !== 'function') {
       return detach
     }
-    const target = findColumnCenter(anchor, selectors) ?? anchor.parentElement
+    const watchedCenter = findColumnCenter(anchor, selectors)
+    const target = watchedCenter ?? anchor.parentElement
     if (target === null) {
       return detach
     }
     const observer = new MutationObserver(() => {
+      // True O(1) streaming fast path: host is still inside this column's connected flow.
+      const parent = host.parentNode
+      if (parent?.isConnected && parent.matches?.(selectors.flow) && (watchedCenter === null || watchedCenter.contains(parent))) return
       const center = findColumnCenter(anchor, selectors)
       const flowNow = findColumnFlow(center, selectors)
-      // O(1) streaming fast path: flow exists and host is already mounted inside it.
-      if (flowNow !== null && host.parentNode === flowNow) return
-      if (flowNow === null && !blank && host.parentNode === null) return
+      if (flowNow !== null && parent === flowNow) return
+      if (flowNow === null && !blank && parent === null) return
       if (flowNow === null && blank) {
         const seat = findComposerSeat(center, anchor, selectors)
-        if (seat?.parentNode && host.parentNode === seat.parentNode && host.nextSibling === seat) return
+        if (seat?.parentNode && parent === seat.parentNode && host.nextSibling === seat) return
       }
       place()
     })

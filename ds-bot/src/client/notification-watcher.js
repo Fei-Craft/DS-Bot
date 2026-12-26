@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { localeKey } from './i18n.js'
 import { NOTIFY_KEY, badgeOf, noticeText, notificationRows, notifyKind, readNotifyPrefs, writeNotifyPrefs } from './notify.js'
 import { botRecentOrderKey, cachedTrayBotIcon, ensureTrayBotIcon, selectTrayBots, trayIconKey, trayLabels, workSummaryKey } from './tray-status.js'
+import { mainViewIdOf } from './sources.js'
 
 const EMPTY_OBJ = Object.freeze({})
 const useEmptyObj = () => EMPTY_OBJ
@@ -52,7 +53,7 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
   const statuses = useSessionStatus(map => map)
   const completions = (useBotCompletions ?? useEmptyObj)(value => value)
   const registryRev = (useRegistry ?? useZero)(value => value)
-  const viewing = useSessions(list => Object.values(list.byId).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null)
+  const viewing = useSessions(mainViewIdOf)
   const recentOrderKey = useSessions(list => botRecentOrderKey(roster, list?.byId))
   const workKey = (useWork ?? useEmptyStr)(workSummaryKey)
   const [systemDark, setSystemDark] = useState(readSystemDark)

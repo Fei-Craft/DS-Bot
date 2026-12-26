@@ -252,6 +252,11 @@ export function disposePictureCache() {
  * @param {() => void} loaded - called once the picture is ready to paint
  * @returns {string | undefined} the picture's URL once loaded
  */
+export function pictureRetryAt(id) {
+  const failedAt = lruGet(failedPictures, id)
+  return failedAt === undefined ? 0 : failedAt + RETRY_MS
+}
+
 export function pictureUrl(id, call, loaded) {
   const known = lruGet(pictures, id)
   if (known?.state === 'ready') return known.url

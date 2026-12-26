@@ -11,33 +11,50 @@ const MIRROR_ATTRS = [
   ['data-slot', 'data-bt-slot'],
 ]
 const MIRROR_BY_SOURCE = new Map(MIRROR_ATTRS)
+
+const DIRECT_FLAG_RULES = [
+  ['data-conversation-scroll', 'data-bt-scroll'],
+  ['data-chat-flow', 'data-bt-flow'],
+  ['data-chat-running', 'data-bt-running'],
+  ['data-composer-card', 'data-bt-composer'],
+  ['data-composer-composing', 'data-bt-composing'],
+]
+const DIRECT_FLAG_ATTRS = new Map(DIRECT_FLAG_RULES)
+
 const CENTER_SELECTORS = ['[class*="_centerCol"]', '.dshDesktopConversationSurface']
 const COLUMN_SELECTORS = ['[data-conversation-scroll] [class*="_column"]', '[data-conversation-scroll] [class*="_scrollBody"]']
+const TO_BOTTOM_SELS = ['[class*="_toBottomSlot"] > button']
+const COMPOSER_INPUT_SELS = ['[data-composer-input]', '[data-composer-card] [role="textbox"][contenteditable="true"]']
 
-// Grouped by target `data-bt-*` attribute so `stampOne` both sets AND removes flags
-// when DSH removes its source attribute/class (e.g. `data-chat-running`).
-const FLAG_RULES = [
-  ['data-bt-center', CENTER_SELECTORS],
-  ['data-bt-scroll', ['[data-conversation-scroll]']],
-  ['data-bt-column', COLUMN_SELECTORS],
-  ['data-bt-to-bottom', ['[class*="_toBottomSlot"] > button']],
-  ['data-bt-flow', ['[data-chat-flow]']],
-  ['data-bt-running', ['[data-chat-running]']],
-  ['data-bt-composer', ['[data-composer-card]']],
-  ['data-bt-composer-input', ['[data-composer-input]', '[data-composer-card] [role="textbox"][contenteditable="true"]']],
-  ['data-bt-composing', ['[data-composer-composing]']],
-]
-
-// Single compound selector for fast subtree scanning on childList mutations.
+// Single compound selector for one-pass subtree scanning on childList mutations
+// (covers stamping, _toBottomSlot tracking, and tail-state detection together).
 const ALL_SOURCE_SELECTOR = [
-  ...FLAG_RULES.flatMap(([, sels]) => sels),
+  ...CENTER_SELECTORS,
+  ...COLUMN_SELECTORS,
+  ...TO_BOTTOM_SELS,
+  ...COMPOSER_INPUT_SELS,
+  ...DIRECT_FLAG_RULES.map(([attr]) => `[${attr}]`),
   ...MIRROR_ATTRS.map(([from]) => `[${from}]`),
+  '[data-chat-following-tail]',
+  '[class*="_toBottomSlot"]',
 ].join(',')
 
-const TAIL_NODE_SELECTOR = '[data-chat-following-tail],[class*="_toBottomSlot"],[class*="_toBottomSlot"] > button'
 const TAIL_DESCENDANT_SELECTOR = '[data-chat-following-tail],[class*="_toBottomSlot"] > button'
+// DS-Bot message bodies never contain DSH shell chrome, so childList mutations
+// inside them can be skipped without scanning markdown subtrees.
+const MSG_BODY_SELECTOR = '.bt-bubble,.bt-md'
+
+// Elements previously seen with `_toBottomSlot` so unrelated `class` mutations
+// across the document never run `:scope > button[data-bt-to-bottom]`.
+const knownToBottomSlots = new WeakSet()
 
 const isElement = node => node != null && node.nodeType === 1
+const classText = el => (el != null && typeof el.className === 'string' ? el.className : '')
+const isMessageBodyRoot = (el) => {
+  const cls = classText(el)
+  if (!cls.includes('bt-')) return false
+  return Boolean(el.classList?.contains('bt-bubble') || el.classList?.contains('bt-md'))
+}
 
 function setAttrIfChanged(el, name, value) {
   if (el.getAttribute(name) !== value) el.setAttribute(name, value)
@@ -68,14 +85,73 @@ function syncFlag(el, attr, selectors) {
   else removeAttrIfPresent(el, attr)
 }
 
+function isTailNode(el) {
+  if (el.hasAttribute('data-chat-following-tail')) return true
+  if (classText(el).includes('_toBottomSlot')) return true
+  return el.tagName === 'BUTTON' && (el.hasAttribute('data-bt-to-bottom') || classText(el.parentElement).includes('_toBottomSlot'))
+}
+
 function stampOne(el) {
-  if (!isElement(el)) return
-  for (const [attr, selectors] of FLAG_RULES) syncFlag(el, attr, selectors)
-  for (const [from, to] of MIRROR_ATTRS) {
-    if (el.hasAttribute(from)) setAttrIfChanged(el, to, el.getAttribute(from) ?? '')
-    else removeAttrIfPresent(el, to)
+  if (!isElement(el)) return false
+  const attrs = el.attributes
+  let hasDataOrRole = attrs == null
+  if (attrs) {
+    for (let i = 0; i < attrs.length; i++) {
+      const name = attrs[i].name
+      if (name.startsWith('data-') || name === 'role') {
+        hasDataOrRole = true
+        break
+      }
+    }
   }
-  syncTailState(el)
+  let touchedTail = false
+  if (hasDataOrRole) {
+    for (let i = 0; i < DIRECT_FLAG_RULES.length; i++) {
+      const [from, to] = DIRECT_FLAG_RULES[i]
+      if (el.hasAttribute(from)) setAttrIfChanged(el, to, '')
+      else removeAttrIfPresent(el, to)
+    }
+    for (let i = 0; i < MIRROR_ATTRS.length; i++) {
+      const [from, to] = MIRROR_ATTRS[i]
+      if (el.hasAttribute(from)) setAttrIfChanged(el, to, el.getAttribute(from) ?? '')
+      else removeAttrIfPresent(el, to)
+    }
+    if (el.hasAttribute('data-composer-input') || el.getAttribute('role') === 'textbox' || el.hasAttribute('data-bt-composer-input')) {
+      syncFlag(el, 'data-bt-composer-input', COMPOSER_INPUT_SELS)
+    }
+    if (el.hasAttribute('data-chat-following-tail')) touchedTail = true
+    syncTailState(el)
+  }
+  const cls = classText(el)
+  const hasDshClass = cls !== '' && (cls.includes('_') || cls.includes('dshDesktopConversationSurface'))
+  if (hasDshClass) {
+    if (cls.includes('_toBottomSlot')) {
+      knownToBottomSlots.add(el)
+      touchedTail = true
+    }
+    if (cls.includes('_centerCol') || cls.includes('dshDesktopConversationSurface')) {
+      syncFlag(el, 'data-bt-center', CENTER_SELECTORS)
+    } else if (hasDataOrRole) {
+      removeAttrIfPresent(el, 'data-bt-center')
+    }
+    if (cls.includes('_column') || cls.includes('_scrollBody')) {
+      syncFlag(el, 'data-bt-column', COLUMN_SELECTORS)
+    } else if (hasDataOrRole) {
+      removeAttrIfPresent(el, 'data-bt-column')
+    }
+  } else if (hasDataOrRole) {
+    removeAttrIfPresent(el, 'data-bt-center')
+    removeAttrIfPresent(el, 'data-bt-column')
+  }
+  const inToBottomSlot = el.tagName === 'BUTTON' && classText(el.parentElement).includes('_toBottomSlot')
+  if (inToBottomSlot) {
+    knownToBottomSlots.add(el.parentElement)
+    touchedTail = true
+    syncFlag(el, 'data-bt-to-bottom', TO_BOTTOM_SELS)
+  } else if (hasDataOrRole) {
+    removeAttrIfPresent(el, 'data-bt-to-bottom')
+  }
+  return touchedTail
 }
 
 export function syncDshAncestors(node) {
@@ -84,30 +160,30 @@ export function syncDshAncestors(node) {
   }
 }
 
-export function syncDshNode(root) {
-  if (!root) return
-  if (isElement(root)) stampOne(root)
-  if (typeof root.querySelectorAll !== 'function') return
+function syncDshSubtree(root) {
+  if (!root) return false
+  let touchedTail = isElement(root) ? stampOne(root) : false
+  if (typeof root.querySelectorAll !== 'function') return touchedTail
+  // A leaf element has no descendants to match; skip the scan for the many
+  // leaf nodes streaming chat appends.
+  if (root.firstElementChild == null) return touchedTail
   const matched = root.querySelectorAll(ALL_SOURCE_SELECTOR)
-  for (const el of matched) stampOne(el)
+  for (const el of matched) {
+    if (stampOne(el)) touchedTail = true
+  }
+  return touchedTail
+}
+
+export function syncDshNode(root) {
+  syncDshSubtree(root)
 }
 
 function touchesTailNode(node) {
   if (!isElement(node)) return false
-  if (node.matches?.(TAIL_NODE_SELECTOR)) return true
+  if (isTailNode(node)) return true
+  if (node.firstElementChild == null) return false
   return Boolean(node.querySelector?.(TAIL_DESCENDANT_SELECTOR))
 }
-
-const DIRECT_FLAG_ATTRS = new Map([
-  ['data-conversation-scroll', 'data-bt-scroll'],
-  ['data-chat-flow', 'data-bt-flow'],
-  ['data-chat-running', 'data-bt-running'],
-  ['data-composer-card', 'data-bt-composer'],
-  ['data-composer-composing', 'data-bt-composing'],
-])
-
-const COMPOSER_INPUT_SELS = FLAG_RULES.find(([attr]) => attr === 'data-bt-composer-input')[1]
-const TO_BOTTOM_SELS = FLAG_RULES.find(([attr]) => attr === 'data-bt-to-bottom')[1]
 
 export function installDshAdapter(doc = document, subscribeCovered) {
   if (!doc) return () => {}
@@ -150,6 +226,25 @@ export function installDshAdapter(doc = document, subscribeCovered) {
 
   const observer = new MutationObserver((records) => {
     const dirtyScrollers = new Set()
+    let msgBodyTargets = null
+    let scrollerTargets = null
+    const isInsideMessageBody = (el) => {
+      if (!el) return false
+      if (isMessageBodyRoot(el)) return true
+      if (msgBodyTargets?.has(el)) return msgBodyTargets.get(el)
+      const inside = Boolean(el.closest?.(MSG_BODY_SELECTOR))
+      if (!msgBodyTargets) msgBodyTargets = new Map()
+      msgBodyTargets.set(el, inside)
+      return inside
+    }
+    const scrollerOf = (el) => {
+      if (!el) return null
+      if (scrollerTargets?.has(el)) return scrollerTargets.get(el)
+      const scroller = el.closest?.('[data-conversation-scroll]') ?? null
+      if (!scrollerTargets) scrollerTargets = new Map()
+      scrollerTargets.set(el, scroller)
+      return scroller
+    }
     for (const record of records) {
       if (record.type === 'attributes') {
         const target = record.target
@@ -157,24 +252,30 @@ export function installDshAdapter(doc = document, subscribeCovered) {
         const name = record.attributeName
 
         if (name === 'class') {
-          const cls = typeof target.className === 'string' ? target.className : ''
-          syncFlag(target, 'data-bt-center', CENTER_SELECTORS)
-          syncFlag(target, 'data-bt-column', COLUMN_SELECTORS)
+          const cls = classText(target)
+          if (cls.includes('_centerCol') || cls.includes('dshDesktopConversationSurface') || target.hasAttribute('data-bt-center')) {
+            syncFlag(target, 'data-bt-center', CENTER_SELECTORS)
+          }
+          if (cls.includes('_column') || cls.includes('_scrollBody') || target.hasAttribute('data-bt-column')) {
+            syncFlag(target, 'data-bt-column', COLUMN_SELECTORS)
+          }
 
           const isSlot = cls.includes('_toBottomSlot')
-          const hadSlotBtn = !isSlot && target.querySelector?.(':scope > button[data-bt-to-bottom]') !== null
-          if (isSlot || hadSlotBtn) {
+          const wasSlot = !isSlot && knownToBottomSlots.has(target)
+          if (isSlot || wasSlot) {
+            if (isSlot) knownToBottomSlots.add(target)
+            else knownToBottomSlots.delete(target)
             for (const child of target.children ?? []) {
               if (child.tagName === 'BUTTON') syncFlag(child, 'data-bt-to-bottom', TO_BOTTOM_SELS)
             }
-            const scroller = target.closest?.('[data-conversation-scroll]')
+            const scroller = scrollerOf(target)
             if (scroller) dirtyScrollers.add(scroller)
           }
           continue
         }
 
         if (name === 'data-chat-following-tail') {
-          const scroller = target.closest?.('[data-conversation-scroll]')
+          const scroller = scrollerOf(target)
           if (scroller) dirtyScrollers.add(scroller)
           continue
         }
@@ -205,25 +306,33 @@ export function installDshAdapter(doc = document, subscribeCovered) {
         }
 
         if (name === 'data-composer-input' || name === 'role' || name === 'contenteditable') {
-          syncFlag(target, 'data-bt-composer-input', COMPOSER_INPUT_SELS)
+          if (target.hasAttribute('data-composer-input') || target.getAttribute('role') === 'textbox' || target.hasAttribute('data-bt-composer-input')) {
+            syncFlag(target, 'data-bt-composer-input', COMPOSER_INPUT_SELS)
+          }
         }
         continue
       }
       if (record.type !== 'childList') continue
       const target = isElement(record.target) ? record.target : null
+      if (isInsideMessageBody(target)) continue
       for (const added of record.addedNodes) {
-        if (!isElement(added)) continue
-        syncDshNode(added)
-        if (touchesTailNode(added)) {
-          const scroller = added.closest?.('[data-conversation-scroll]') ?? target?.closest?.('[data-conversation-scroll]')
+        if (!isElement(added) || isMessageBodyRoot(added)) continue
+        if (syncDshSubtree(added)) {
+          const scroller = added.hasAttribute('data-conversation-scroll') ? added : scrollerOf(target)
           if (scroller) dirtyScrollers.add(scroller)
         }
       }
-      for (const removed of record.removedNodes) {
-        if (!isElement(removed)) continue
-        if (touchesTailNode(removed)) {
-          const scroller = target?.closest?.('[data-conversation-scroll]')
-          if (scroller) dirtyScrollers.add(scroller)
+      if (record.removedNodes.length > 0) {
+        const scroller = scrollerOf(target)
+        if (scroller && !dirtyScrollers.has(scroller)) {
+          const targetIsSlot = target != null && classText(target).includes('_toBottomSlot')
+          for (const removed of record.removedNodes) {
+            if (!isElement(removed) || isMessageBodyRoot(removed)) continue
+            if ((targetIsSlot && removed.tagName === 'BUTTON') || touchesTailNode(removed)) {
+              dirtyScrollers.add(scroller)
+              break
+            }
+          }
         }
       }
     }
