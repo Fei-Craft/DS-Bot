@@ -432,6 +432,58 @@ test('shared pure helpers normalize group ledger rows and attachments consistent
     extractItemAttachments({ kind: 'deliverables', files: [{ name: 'out.pdf', path: '/tmp/out.pdf', bytes: 99 }] }),
     [{ kind: 'deliverable', name: 'out.pdf', path: '/tmp/out.pdf', bytes: 99 }],
   )
+
+  // Verify redactAttachmentMeta receives full attachment objects (preserving technical fields)
+  // and redactText fallback redacts string fields when redactAttachmentMeta is omitted.
+  const secretRows = [
+    {
+      seq: 10,
+      botId: 'bot-a',
+      text: 'Attached SECRET_123',
+      presented: [{ name: 'SECRET_123.pdf', path: '/tmp/SECRET_123/out.pdf', description: 'Contains SECRET_123', attachmentId: 'att-SECRET_123', mime: 'application/pdf' }],
+      time: 1736935105000,
+    },
+  ]
+  const seenObjects = []
+  const maskedViaMeta = normalizeGroupLedgerRows(secretRows, bots, {
+    redactText: value => value.replace(/SECRET_123/g, '[secret]'),
+    redactAttachmentMeta: (att) => {
+      seenObjects.push(att)
+      if (!att || typeof att !== 'object') return att
+      return {
+        ...att,
+        name: att.name?.replace(/SECRET_123/g, '[secret]'),
+        path: att.path?.replace(/SECRET_123/g, '[secret]'),
+        description: att.description?.replace(/SECRET_123/g, '[secret]'),
+      }
+    },
+  })
+  assert.equal(seenObjects.length, 1)
+  assert.equal(typeof seenObjects[0], 'object')
+  assert.deepEqual(maskedViaMeta[0].attachments, [
+    {
+      kind: 'deliverable',
+      name: '[secret].pdf',
+      path: '/tmp/[secret]/out.pdf',
+      description: 'Contains [secret]',
+      attachmentId: 'att-SECRET_123',
+      mime: 'application/pdf',
+    },
+  ])
+
+  const maskedViaTextOnly = normalizeGroupLedgerRows(secretRows, bots, {
+    redactText: value => value.replace(/SECRET_123/g, '[secret]'),
+  })
+  assert.deepEqual(maskedViaTextOnly[0].attachments, [
+    {
+      kind: 'deliverable',
+      name: '[secret].pdf',
+      path: '/tmp/[secret]/out.pdf',
+      description: 'Contains [secret]',
+      attachmentId: 'att-SECRET_123',
+      mime: 'application/pdf',
+    },
+  ])
 })
 
 test('exportConversation passes deliverables:true, resolves whole.file text with roomFileTextMask, and preserves raw ledger attachment metadata', async () => {

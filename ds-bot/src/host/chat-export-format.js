@@ -93,12 +93,16 @@ function basenameOfPath(rawPath) {
 function redactAttachments(attachments, { redactText = null, redactAttachmentMeta = null } = {}) {
   if (!Array.isArray(attachments) || attachments.length === 0) return attachments
   if (typeof redactAttachmentMeta !== 'function' && typeof redactText !== 'function') return attachments
-  const mask = typeof redactAttachmentMeta === 'function' ? redactAttachmentMeta : redactText
   return attachments.map((att) => {
+    if (typeof redactAttachmentMeta === 'function') {
+      const masked = redactAttachmentMeta(att)
+      if (masked && typeof masked === 'object') return masked
+    }
+    if (typeof redactText !== 'function') return att
     const next = { ...att }
-    if (typeof next.name === 'string' && next.name !== '') next.name = mask(next.name, 'name')
-    if (typeof next.path === 'string' && next.path !== '') next.path = mask(next.path, 'path')
-    if (typeof next.description === 'string' && next.description !== '') next.description = mask(next.description, 'description')
+    if (typeof next.name === 'string' && next.name !== '') next.name = redactText(next.name)
+    if (typeof next.path === 'string' && next.path !== '') next.path = redactText(next.path)
+    if (typeof next.description === 'string' && next.description !== '') next.description = redactText(next.description)
     return next
   })
 }

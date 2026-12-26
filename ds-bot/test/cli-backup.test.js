@@ -448,6 +448,23 @@ test('ds-bot CLI supports --flag=true|false, rejects corrupt backup-config.json,
         seq: 1,
         kind: 'user',
         text: 'Leak check: super-secret-value-9999 / retired-secret-value-7777 / OLD_ROTATED_TOKEN / Legacy billing webhook secret',
+        fileRefs: [
+          {
+            name: 'super-secret-value-9999.txt',
+            path: '/work/OLD_ROTATED_TOKEN/retired-secret-value-7777.txt',
+            mime: 'text/plain',
+            attachmentId: 'att-file-1',
+          },
+        ],
+        presented: [
+          {
+            name: 'Legacy billing webhook secret.pdf',
+            path: '/work/super-secret-value-9999/report.pdf',
+            description: 'Report for retired-secret-value-7777 and OLD_ROTATED_TOKEN',
+            mime: 'application/pdf',
+            attachmentId: 'att-pres-1',
+          },
+        ],
         at: '2026-01-15T10:00:00Z',
       }),
     ].join('\n') + '\n')
@@ -459,6 +476,24 @@ test('ds-bot CLI supports --flag=true|false, rejects corrupt backup-config.json,
     assert.ok(!grpMd.includes('OLD_ROTATED_TOKEN'), 'tombstoned secret name must be redacted in CLI group export')
     assert.ok(!grpMd.includes('Legacy billing webhook secret'), 'tombstoned secret purpose must be redacted in CLI group export')
     assert.match(grpMd, /\[secret\]/)
+
+    const grpJsonPath = join(outDir, 'redacted-group.json')
+    runCli(['export', '--home', home, '--group', 'room-cli', '--format', 'json', '--out', grpJsonPath, '--json'])
+    const grpJsonRaw = readFileSync(grpJsonPath, 'utf8')
+    assert.ok(!grpJsonRaw.includes('super-secret-value-9999'), 'active secret value must be redacted in attachment metadata')
+    assert.ok(!grpJsonRaw.includes('retired-secret-value-7777'), 'tombstoned secret value must be redacted in attachment metadata')
+    assert.ok(!grpJsonRaw.includes('OLD_ROTATED_TOKEN'), 'tombstoned secret name must be redacted in attachment metadata')
+    assert.ok(!grpJsonRaw.includes('Legacy billing webhook secret'), 'tombstoned secret purpose must be redacted in attachment metadata')
+    const grpJson = JSON.parse(grpJsonRaw)
+    assert.equal(grpJson.messages[0].attachments.length, 2)
+    assert.equal(grpJson.messages[0].attachments[0].kind, 'file')
+    assert.equal(grpJson.messages[0].attachments[0].attachmentId, 'att-file-1')
+    assert.equal(grpJson.messages[0].attachments[0].mime, 'text/plain')
+    assert.match(grpJson.messages[0].attachments[0].name, /\[secret\]/)
+    assert.match(grpJson.messages[0].attachments[0].path, /\[secret\]/)
+    assert.equal(grpJson.messages[0].attachments[1].kind, 'deliverable')
+    assert.equal(grpJson.messages[0].attachments[1].attachmentId, 'att-pres-1')
+    assert.match(grpJson.messages[0].attachments[1].description, /\[secret\]/)
 
     // Also verify encrypted secrets.json preserves groupTombstones redaction when unlocked via env passphrase.
     const encryptedSecrets = encryptSecrets(secretsPayload, 'vault-pass-1234')

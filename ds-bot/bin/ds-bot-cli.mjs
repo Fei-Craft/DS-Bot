@@ -812,6 +812,7 @@ export async function main(argv) {
                 mediaType: _mediaType,
                 mime: _mime,
                 mimeType: _mimeType,
+                kind: _kind,
                 ...display
               } = file
               const masked = redactDeep(display, maskFn)
