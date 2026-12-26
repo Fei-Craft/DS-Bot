@@ -521,3 +521,74 @@ test('mobile stale refresh finishing savePersisted does not clear checking while
   assert.equal(store.getSnapshot().checking, false)
   assert.equal(store.getSnapshot().pending.length, 1)
 })
+
+test('mobile fetch works without global Buffer (Hermes/Web), allows hex-letter domains, and handles empty EXPO_PUBLIC URL', async () => {
+  // Empty EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_URL falls back to DS_BOT_ANNOUNCEMENTS_URL.
+  assert.deepEqual(
+    resolveMobileAnnouncementUrls({
+      EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_URL: '',
+      DS_BOT_ANNOUNCEMENTS_URL: 'https://cafe.de/announcements.json',
+    }),
+    ['https://cafe.de/announcements.json'],
+  )
+
+  const originalBuffer = globalThis.Buffer
+  ;(globalThis as unknown as { Buffer?: unknown }).Buffer = undefined
+  try {
+    // 1) Streaming Response (Expo Web path, splitting a multi-byte UTF-8 character across chunks) with cafe.de
+    const payloadBytes = new TextEncoder().encode(JSON.stringify(MOBILE_FEED))
+    const splitAt = Math.floor(payloadBytes.byteLength / 2)
+    const streamRes = await fetchAnnouncementsFromSources(['https://cafe.de/announcements.json'], {
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        type: 'basic',
+        url: 'https://cafe.de/announcements.json',
+        headers: new Headers(),
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(payloadBytes.subarray(0, splitAt))
+            controller.enqueue(payloadBytes.subarray(splitAt))
+            controller.close()
+          },
+        }),
+      }) as unknown as Response,
+    })
+    assert.equal(streamRes.status, 'ok')
+    if (streamRes.status === 'ok') assert.equal(streamRes.items.length, 2)
+
+    // 2) Non-streaming Response with only .text() (React Native Hermes path) + feed.ac domain
+    const textOnlyRes = await fetchAnnouncementsFromSources(['https://feed.ac/announcements.json'], {
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        type: 'basic',
+        url: 'https://feed.ac/announcements.json',
+        headers: new Headers(),
+        text: async () => JSON.stringify(MOBILE_FEED),
+      }) as unknown as Response,
+    })
+    assert.equal(textOnlyRes.status, 'ok')
+
+    // 3) Non-streaming Response with only .arrayBuffer()
+    const arrayBufRes = await fetchAnnouncementsFromSources(['https://fax.de/announcements.json'], {
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        type: 'basic',
+        url: 'https://fax.de/announcements.json',
+        headers: new Headers(),
+        arrayBuffer: async () => new TextEncoder().encode(JSON.stringify(MOBILE_FEED)).buffer,
+      }) as unknown as Response,
+    })
+    assert.equal(arrayBufRes.status, 'ok')
+
+    // 4) Non-decimal IPv4 literals (e.g. 0x7f.0.0.1) remain blocked.
+    const hexIpRes = await fetchAnnouncementsFromSources(['https://0x7f.0.0.1/announcements.json'], {
+      fetchImpl: async () => { throw new Error('must not be called') },
+    })
+    assert.equal(hexIpRes.status, 'failed')
+  } finally {
+    globalThis.Buffer = originalBuffer
+  }
+})

@@ -18,6 +18,7 @@ At the same time, DS Bot's telemetry privacy contract (`docs/plans/2026-11-25-te
    - Clients fetch sources in order and stop at the first valid `200`/`304` response (even when `announcements: []`), so clearing the primary feed withdraws notices immediately without resurrecting stale mirror content.
    - Self-hosted and open-source deployments can override the source URL list via `DS_BOT_ANNOUNCEMENTS_URL` (comma-separated HTTPS URLs; mobile supports `EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_URL`).
    - Completely isolated from telemetry: plain read-only `GET` with optional `If-None-Match` (`ETag`) only — no install ID, no cookies, no tracking headers.
+   - Proxy support on Host honors `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` (`http://` and `https://` CONNECT proxies, plus `NO_PROXY` bypass; SOCKS proxy URLs are ignored and fall back to direct HTTPS).
 
 2. **Consistent centered `Dialog` UX across all three surfaces**:
    - **Desktop app & DSH plugin**: renders through DS Bot's canonical `Dialog` (`ds-bot/src/client/ui/dialog.js`), matching the visual language of `ReleaseNotesDialog` (BotMark header, optional severity pill for `warning`/`critical`, publish date, multi-notice queue pager, structured paragraphs and bullet items, optional safe HTTPS action link, and primary `Got it` / `Next` button).
@@ -79,8 +80,8 @@ At the same time, DS Bot's telemetry privacy contract (`docs/plans/2026-11-25-te
 | Field | Required | Rules |
 |---|---|---|
 | `id` | Yes | Unique stable ID (`/^[a-z0-9][a-z0-9._-]{1,80}$/i`). Dismissed state is keyed by `id`; use a new `id` to re-notify users. |
-| `publishedAt` | No | Display date (`YYYY-MM-DD` or ISO-8601 timestamp). |
-| `startsAt` / `expiresAt` | No | ISO-8601 visibility window. Malformed timestamps cause the entry to be ignored safely. |
+| `publishedAt` | No | Display date (`YYYY-MM-DD` or canonical RFC 3339 timestamp with `T` and explicit `Z`/`±HH:MM` timezone). |
+| `startsAt` / `expiresAt` | No | Canonical RFC 3339 visibility window (`YYYY-MM-DD` UTC midnight, or `YYYY-MM-DDTHH:MM:SSZ` / `±HH:MM`). Invalid calendar dates or timezone-less timestamps are rejected. |
 | `severity` | No | `info` (default), `warning`, or `critical`. Controls sort priority and header badge tone. |
 | `platforms` | No | Optional allowlist from `desktop`, `plugin`, `mobile`, `ios`, `android`, `web`. Omit for all platforms. |
 | `channels` | No | Optional allowlist from `stable`, `alpha`. Omit for all channels. |

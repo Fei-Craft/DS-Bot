@@ -48,7 +48,7 @@ function isValidMobileFeedUrl(urlText: string, allowHttp = false): boolean {
     return false
   }
   if (/^(?:0x[0-9a-f]+|\d+)$/iu.test(bareHost)) return false
-  const looksLikeIpLiteral = bareHost.includes(':') || /^\d+(?:\.\d+){3}$/u.test(bareHost) || /^[0-9a-fx]+(?:\.[0-9a-fx]+){1,3}$/iu.test(bareHost)
+  const looksLikeIpLiteral = bareHost.includes(':') || /^(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+)){1,3}$/iu.test(bareHost)
   if (looksLikeIpLiteral && !isPublicIpAddress(bareHost)) return false
   return true
 }
@@ -105,7 +105,10 @@ export function resolveMobileAnnouncementUrls(
   env: Record<string, string | undefined> | undefined = defaultMobileEnv(),
   { allowHttp = false }: { allowHttp?: boolean } = {},
 ): string[] {
-  const override = env?.EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_URL ?? env?.DS_BOT_ANNOUNCEMENTS_URL
+  const publicOverride = typeof env?.EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_URL === 'string'
+    ? env.EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_URL.trim()
+    : ''
+  const override = publicOverride !== '' ? publicOverride : env?.DS_BOT_ANNOUNCEMENTS_URL
   return parseAnnouncementSourceUrls(override, { defaults: DEFAULT_ANNOUNCEMENT_URLS, allowHttp })
 }
 
