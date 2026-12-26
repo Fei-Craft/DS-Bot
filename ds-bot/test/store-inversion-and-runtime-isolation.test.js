@@ -370,6 +370,78 @@ test('workspace-panel.js scopes office conversion concurrency state per runtime 
   assert.equal(resA1.status, 'ok')
   assert.equal(resA2.status, 'ok')
   assert.equal(stateA.active, 0, 'runtime A active conversion count must settle back to 0')
+
+  // Concurrent burst during async loadKit() must reserve slots synchronously before
+  // the first await so no more than MAX_OFFICE_CONVERSIONS (2) can enter conversion.
+  const burstState = { active: 0 }
+  const kitGate = deferred()
+  let loadKitCalls = 0
+  let peakBurstActive = 0
+  const burstPromises = Array.from({ length: 6 }, (_, i) =>
+    convertOfficeToPdf(`/virtual/burst-${i}.docx`, '.docx', undefined, Buffer.from(`doc-${i}`), burstState, {
+      loadKit: async () => {
+        loadKitCalls += 1
+        peakBurstActive = Math.max(peakBurstActive, burstState.active)
+        await kitGate.promise
+        return {
+          createConverter: async () => ({
+            render: async ({ outputPath }) => {
+              peakBurstActive = Math.max(peakBurstActive, burstState.active)
+              await writeFile(outputPath, Buffer.from(`%PDF-1.4\nburst-${i}`))
+            },
+            dispose: async () => {},
+          }),
+        }
+      },
+    }),
+  )
+  assert.equal(burstState.active, 2, 'burst must synchronously cap active slots at MAX_OFFICE_CONVERSIONS (2)')
+  assert.equal(loadKitCalls, 2, 'only 2 calls may reach loadKit while the other 4 fail fast as busy')
+  kitGate.resolve()
+  const burstResults = await Promise.all(burstPromises)
+  assert.equal(burstResults.filter(r => r.status === 'ok').length, 2)
+  assert.equal(burstResults.filter(r => r.status === 'unavailable' && r.reason === 'busy').length, 4)
+  assert.equal(peakBurstActive, 2)
+  assert.equal(burstState.active, 0)
+
+  // loadKit rejection and invalid kit must release the reserved slot cleanly.
+  const badKitRes1 = await convertOfficeToPdf('/virtual/bad1.docx', '.docx', undefined, Buffer.from('x'), burstState, {
+    loadKit: async () => { throw new Error('missing libreoffice') },
+  })
+  assert.equal(badKitRes1.status, 'unavailable')
+  assert.equal(badKitRes1.reason, 'unavailable')
+  assert.equal(burstState.active, 0)
+  const badKitRes2 = await convertOfficeToPdf('/virtual/bad2.docx', '.docx', undefined, Buffer.from('x'), burstState, {
+    loadKit: async () => ({}),
+  })
+  assert.equal(badKitRes2.status, 'unavailable')
+  assert.equal(badKitRes2.reason, 'unavailable')
+  assert.equal(burstState.active, 0)
+
+  // Slot must remain held until converter.dispose() settles (even if dispose rejects).
+  const disposeState = { active: 0 }
+  const disposeStarted = deferred()
+  const releaseDispose = deferred()
+  const convDispose = convertOfficeToPdf('/virtual/dispose.docx', '.docx', undefined, Buffer.from('d'), disposeState, {
+    loadKit: async () => ({
+      createConverter: async () => ({
+        render: async ({ outputPath }) => {
+          await writeFile(outputPath, Buffer.from('%PDF-1.4\ndispose'))
+        },
+        dispose: async () => {
+          disposeStarted.resolve()
+          await releaseDispose.promise
+          throw new Error('dispose error ignored')
+        },
+      }),
+    }),
+  })
+  await disposeStarted.promise
+  assert.equal(disposeState.active, 1, 'slot must stay occupied while converter.dispose() is still pending')
+  releaseDispose.resolve()
+  const disposeRes = await convDispose
+  assert.equal(disposeRes.status, 'ok')
+  assert.equal(disposeState.active, 0, 'slot must be released after converter.dispose() settles')
 })
 
 test('local-agents/discover.js createSearchDirCache isolates search directory caches', async () => {

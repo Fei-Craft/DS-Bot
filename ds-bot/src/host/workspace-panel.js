@@ -1404,17 +1404,19 @@ export async function convertOfficeToPdf(inputRealPath, ext, signal, stagedInput
   if (officeConversionState.active >= MAX_OFFICE_CONVERSIONS) {
     return { status: 'unavailable', reason: 'busy', error: 'Office preview is busy' }
   }
-  let kit
-  try {
-    kit = typeof loadKit === 'function' ? await loadKit() : await import('@deepseek-ai/libreoffice-kit')
-  } catch {
-    return { status: 'unavailable', reason: 'unavailable' }
-  }
-  if (typeof kit?.createConverter !== 'function') return { status: 'unavailable', reason: 'unavailable' }
+  // Reserve the concurrency slot synchronously before the first await so concurrent
+  // previews cannot slip past MAX_OFFICE_CONVERSIONS while libreoffice-kit is loading.
   officeConversionState.active += 1
   let workDir = null
   let converter = null
   try {
+    let kit
+    try {
+      kit = typeof loadKit === 'function' ? await loadKit() : await import('@deepseek-ai/libreoffice-kit')
+    } catch {
+      return { status: 'unavailable', reason: 'unavailable' }
+    }
+    if (typeof kit?.createConverter !== 'function') return { status: 'unavailable', reason: 'unavailable' }
     if (signal?.aborted) throw Object.assign(new Error('Conversion cancelled'), { code: 'bot/aborted' })
     workDir = await mkdtemp(join(tmpdir(), 'dsb-office-'))
     const stagedInput = join(workDir, `source${ext}`)
@@ -1444,9 +1446,16 @@ export async function convertOfficeToPdf(inputRealPath, ext, signal, stagedInput
     if (truncated) return { status: 'too-large', size: info.size, maxBytes: MAX_OFFICE_OUTPUT_BYTES }
     return { status: 'ok', bytes }
   } finally {
-    officeConversionState.active = Math.max(0, officeConversionState.active - 1)
-    await converter?.dispose?.().catch(() => {})
-    if (workDir !== null) await rm(workDir, { recursive: true, force: true }).catch(() => {})
+    try {
+      try {
+        await converter?.dispose?.()
+      } catch {
+        // best-effort converter teardown
+      }
+      if (workDir !== null) await rm(workDir, { recursive: true, force: true }).catch(() => {})
+    } finally {
+      officeConversionState.active = Math.max(0, officeConversionState.active - 1)
+    }
   }
 }
 
