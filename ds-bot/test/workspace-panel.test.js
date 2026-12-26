@@ -12,7 +12,7 @@ import { deflateRawSync } from 'node:zlib'
 import { install as installFeed } from '../src/host/feed.js'
 import { install as installFolders } from '../src/host/folders.js'
 import { install as installPrivacy } from '../src/host/privacy.js'
-import { assertNoUnsafeWindowsReparse, buildOpenOsCommand, classifyOfficeError, createDarwinFdPathProbe, createWinFdPathProbe, createWinNoReparseOpener, detectAvailableShells, install as installWorkspacePanel, isPseudoFilesystemPath, isUncPath, isWindowsDeviceNamespace, LINUX_PSEUDO_FS_MAGICS, openOsPath, parseByteRange, parseWindowsMappedDriveTarget, parseWindowsReparseBuffer } from '../src/host/workspace-panel.js'
+import { assertNoUnsafeWindowsReparse, buildOpenOsCommand, classifyOfficeError, createDarwinFdPathProbe, createWinFdPathProbe, createWinNoReparseOpener, detectAvailableShells, install as installWorkspacePanel, isPseudoFilesystemPath, isUncPath, isWindowsDeviceNamespace, LINUX_PSEUDO_FS_MAGICS, openOsPath, parseByteRange, parseWindowsMappedDriveTarget, parseWindowsReparseBuffer, spawnFallbackTerminal } from '../src/host/workspace-panel.js'
 import { isGitignored, parseGitignore } from '../src/host/workspace-search.js'
 import { parseXlsxBuffer } from '../src/host/xlsx-preview.js'
 
@@ -3902,4 +3902,71 @@ test('outside-workspace preview blocks Linux pseudo-filesystems, parent-dir swap
   nestedWatchCb('change', 'dsh/bot/workspace/app.js')
   await waitUntil(() => nestedEvents.some(e => e.event === 'workspace-changed'), { label: 'nested workspace subtree event' })
   assert.deepEqual(nestedEvents.filter(e => e.event === 'workspace-changed')[0].data.paths, ['dsh/bot/workspace/app.js'])
+})
+
+test('spawnFallbackTerminal hides console windows on Windows and terminates the full child tree via taskkill', () => {
+  // 1. Windows happy path: windowsHide: true, detached: false, taskkill /PID <pid> /T /F kills tree without double child.kill().
+  const calls = []
+  let taskkillEmitter = null
+  const fakeChild = Object.assign(new EventEmitter(), {
+    pid: 43210,
+    exitCode: null,
+    signalCode: null,
+    killed: 0,
+    kill() { this.killed += 1 },
+  })
+  const spawnWin = (file, args, opts) => {
+    calls.push({ file, args, opts })
+    if (file === 'taskkill') {
+      taskkillEmitter = Object.assign(new EventEmitter(), { unrefCalled: false, unref() { this.unrefCalled = true } })
+      return taskkillEmitter
+    }
+    return fakeChild
+  }
+  const winTerm = spawnFallbackTerminal(['cmd.exe', '/Q'], {
+    cwd: 'C:\\work',
+    env: { PATH: 'C:\\Windows\\System32' },
+    platform: 'win32',
+    spawnImpl: spawnWin,
+  })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].file, 'cmd.exe')
+  assert.deepEqual(calls[0].args, ['/Q'])
+  assert.equal(calls[0].opts.windowsHide, true)
+  assert.equal(calls[0].opts.detached, false)
+
+  assert.equal(winTerm.signalGroup('SIGTERM'), true)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].file, 'taskkill')
+  assert.deepEqual(calls[1].args, ['/PID', '43210', '/T', '/F'])
+  assert.equal(calls[1].opts.windowsHide, true)
+  assert.equal(calls[1].opts.stdio, 'ignore')
+  assert.equal(taskkillEmitter.unrefCalled, true)
+  taskkillEmitter.emit('close', 0)
+  assert.equal(fakeChild.killed, 0, 'successful taskkill must not redundantly call child.kill()')
+
+  // 2. Windows fallback: if taskkill errors or exits non-zero while child still lives, fall back to child.kill().
+  assert.equal(winTerm.signalGroup('SIGKILL'), true)
+  taskkillEmitter.emit('error', Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))
+  assert.equal(fakeChild.killed, 1, 'failed taskkill falls back to child.kill()')
+
+  // 3. Already-exited Windows child does not spawn taskkill.
+  fakeChild.exitCode = 0
+  const callsBefore = calls.length
+  assert.equal(winTerm.signalGroup('SIGTERM'), false)
+  assert.equal(calls.length, callsBefore)
+
+  // 4. POSIX fallback still detaches a process group and keeps windowsHide: true.
+  const posixCalls = []
+  spawnFallbackTerminal(['/bin/sh'], {
+    cwd: '/tmp',
+    env: { PATH: '/usr/bin' },
+    platform: 'linux',
+    spawnImpl: (file, args, opts) => {
+      posixCalls.push({ file, args, opts })
+      return Object.assign(new EventEmitter(), { pid: 99999, exitCode: null, signalCode: null, kill() {} })
+    },
+  })
+  assert.equal(posixCalls[0].opts.detached, true)
+  assert.equal(posixCalls[0].opts.windowsHide, true)
 })

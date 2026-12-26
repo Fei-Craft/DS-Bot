@@ -1340,3 +1340,191 @@ test('settings.open shortcut and mirror close are blocked while settingsSaving i
     installed.dispose()
   }
 })
+
+test('DSH plugin mode with native ui-settings-general active never crashes companion fibers on duplicate registrations', () => {
+  const makeFullRig = ({ preRegisterDsh = true, ready = true } = {}) => {
+    const declared = new Map(ready ? [['sidebar.settings', {}], ['shell.overlay', { kind: 'list' }]] : [])
+    const entries = new Map()
+    const rows = new Map()
+    const waits = new Set()
+    const shortcutsRegistered = new Map()
+    const warnings = []
+    const activate = (wait) => {
+      if (wait.stopped || wait.active || !declared.has(wait.name)) return
+      wait.active = true
+      const off = wait.setup()
+      wait.off = typeof off === 'function' ? off : () => {}
+    }
+    const declare = (name, spec = {}) => {
+      declared.set(name, spec)
+      for (const wait of waits) activate(wait)
+    }
+    const slots = {
+      register(options, component) {
+        const { name, children = {} } = options
+        if (!declared.has(name)) throw new Error(`undeclared slot: ${name}`)
+        const id = `${name}:${options.id ?? ''}`
+        if (entries.has(id)) throw new Error(`duplicate entry: ${id}`)
+        for (const child of Object.keys(children)) {
+          if (declared.has(child)) throw new Error(`duplicate declaration: ${child}`)
+        }
+        entries.set(id, component)
+        const row = { options, component }
+        if (!rows.has(name)) rows.set(name, [])
+        rows.get(name).push(row)
+        for (const [child, spec] of Object.entries(children)) declare(child, spec)
+        return () => {
+          if (!entries.has(id)) return
+          entries.delete(id)
+          const list = rows.get(name)
+          if (list) {
+            const idx = list.indexOf(row)
+            if (idx !== -1) list.splice(idx, 1)
+          }
+          for (const child of Object.keys(children)) declared.delete(child)
+        }
+      },
+      spec: name => declared.get(name),
+      entries: name => [...(rows.get(name) ?? [])],
+      getVersion: () => 0,
+      subscribe: () => () => {},
+      inject(name, setup) {
+        const wait = { name, setup }
+        waits.add(wait)
+        activate(wait)
+        return () => { wait.stopped = true; wait.off?.(); waits.delete(wait) }
+      },
+    }
+    const shortcuts = {
+      register(command) {
+        if (shortcutsRegistered.has(command.id)) {
+          throw new Error(`Duplicate shortcut command: ${command.id}`)
+        }
+        shortcutsRegistered.set(command.id, command)
+        return () => { shortcutsRegistered.delete(command.id) }
+      },
+    }
+    const dshShortcut = { id: 'settings.open', owner: 'dsh' }
+    const dshOverlay = () => 'dsh-release'
+    const dshDevTools = () => 'dsh-dev-tools'
+    const dshOpenDoc = () => 'dsh-open-doc'
+    if (preRegisterDsh) {
+      slots.register({ name: 'sidebar.settings', children: shell.SETTINGS_CHILDREN }, () => 'dsh-seat')
+      slots.register({ name: 'settings.trigger' }, () => 'dsh-trigger')
+      shortcuts.register(dshShortcut)
+      slots.register({ name: 'shell.overlay', id: 'host-release-change' }, dshOverlay)
+      slots.register({ name: 'settings.general.item', id: 'developer-tools' }, dshDevTools)
+      slots.register({ name: 'settings.general.group.display.item', id: 'developer-tools' }, dshDevTools)
+      slots.register({ name: 'settings.action', id: 'open-document' }, dshOpenDoc)
+    }
+    const quietShell = load(shellBundle, { console: { warn: (...args) => warnings.push(args) } })
+    const configForms = {
+      developerTools: { enabled: quietShell.snapshotStore(false), setEnabled: async () => {} },
+      get: () => quietShell.snapshotStore({ value: { enabled: false } }),
+      describe: () => ({
+        getSnapshot: () => ({ view: { hasDocument: true }, error: null }),
+        subscribe: () => () => {},
+        ensure: async () => {},
+      }),
+    }
+    const modules = {
+      entries: {
+        dismissRelease: () => {},
+        releaseChange: quietShell.snapshotStore(null),
+      },
+    }
+    const remoteSettings = { openSettingsDocument: async () => ({ ok: true }) }
+    const ctx = {
+      slots,
+      get: () => undefined,
+      effect: (fn) => {
+        const off = fn()
+        return { dispose: () => { if (typeof off === 'function') off() } }
+      },
+      inject: (deps, fn) => {
+        const cleanups = []
+        const scope = {
+          shortcuts,
+          modules,
+          configForms,
+          remote: { $host: { isLoopback: true } },
+          'remote:settings': remoteSettings,
+          'remote.settings': remoteSettings,
+          effect: (ef) => {
+            const off = ef()
+            if (typeof off === 'function') cleanups.push(off)
+          },
+        }
+        fn(scope)
+        return { dispose: () => { for (const off of cleanups.splice(0).reverse()) off() } }
+      },
+    }
+    const ui = quietShell.snapshotStore({ settings: null })
+    const install = () => quietShell.installSettingsShell(ctx, {
+      face: () => ({}),
+      actions: { openSettings: () => {}, closeSettings: () => {} },
+      ui,
+      held: { set: () => {} },
+    })
+    return { entries, shortcutsRegistered, warnings, declare, slots, shortcuts, dshShortcut, dshOverlay, dshDevTools, dshOpenDoc, install }
+  }
+
+  // Case 1: DSH native ui-settings-general already occupies sidebar.settings and all 4 companions.
+  const rig1 = makeFullRig({ preRegisterDsh: true, ready: true })
+  let installed1
+  assert.doesNotThrow(() => { installed1 = rig1.install() })
+  assert.equal(rig1.shortcutsRegistered.get('settings.open'), rig1.dshShortcut, 'DSH settings.open shortcut stays intact')
+  assert.equal(rig1.entries.get('shell.overlay:host-release-change'), rig1.dshOverlay, 'DSH host-release-change overlay stays intact')
+  assert.equal(rig1.entries.get('settings.general.item:developer-tools'), rig1.dshDevTools, 'DSH legacy developer-tools stays intact')
+  assert.equal(rig1.entries.get('settings.general.group.display.item:developer-tools'), rig1.dshDevTools, 'DSH grouped developer-tools stays intact')
+  assert.equal(rig1.entries.get('settings.action:open-document'), rig1.dshOpenDoc, 'DSH open-document action stays intact')
+  assert.equal(rig1.entries.has('settings.general.group.notifications.item:notifications'), true, 'DS Bot notifications row still mounts in DSH plugin mode')
+  installed1.dispose()
+  assert.equal(rig1.shortcutsRegistered.get('settings.open'), rig1.dshShortcut)
+  assert.equal(rig1.entries.get('shell.overlay:host-release-change'), rig1.dshOverlay)
+  assert.equal(rig1.entries.get('settings.general.item:developer-tools'), rig1.dshDevTools)
+  assert.equal(rig1.entries.get('settings.action:open-document'), rig1.dshOpenDoc)
+  assert.equal(rig1.entries.has('settings.general.group.notifications.item:notifications'), false)
+
+  // Case 2: Individual companion duplicate conflicts (even before sidebar.settings is declared) back off gracefully.
+  const rig2 = makeFullRig({ preRegisterDsh: false, ready: false })
+  rig2.declare('shell.overlay', { kind: 'list' })
+  rig2.declare('settings.general.item', { kind: 'list' })
+  rig2.declare('settings.action', { kind: 'list' })
+  rig2.shortcuts.register(rig2.dshShortcut)
+  rig2.slots.register({ name: 'shell.overlay', id: 'host-release-change' }, rig2.dshOverlay)
+  rig2.slots.register({ name: 'settings.general.item', id: 'developer-tools' }, rig2.dshDevTools)
+  rig2.slots.register({ name: 'settings.action', id: 'open-document' }, rig2.dshOpenDoc)
+  let installed2
+  assert.doesNotThrow(() => { installed2 = rig2.install() })
+  assert.equal(rig2.shortcutsRegistered.get('settings.open'), rig2.dshShortcut)
+  assert.equal(rig2.entries.get('shell.overlay:host-release-change'), rig2.dshOverlay)
+  assert.equal(rig2.entries.get('settings.general.item:developer-tools'), rig2.dshDevTools)
+  assert.equal(rig2.entries.get('settings.action:open-document'), rig2.dshOpenDoc)
+  assert.ok(rig2.warnings.length >= 4, 'each backed-off duplicate companion logs a warning instead of throwing')
+  installed2.dispose()
+
+  // Case 3: Late sidebar.settings collision releases already-mounted DS Bot companions cleanly.
+  const rig3 = makeFullRig({ preRegisterDsh: false, ready: false })
+  rig3.declare('shell.overlay', { kind: 'list' })
+  const installed3 = rig3.install()
+  assert.equal(rig3.shortcutsRegistered.has('settings.open'), true)
+  assert.equal(rig3.entries.has('shell.overlay:host-release-change'), true)
+  // Pre-occupy sidebar.settings right as it becomes declared (DSH seat registered before DS Bot wait runs).
+  rig3.slots.inject('sidebar.settings', () => rig3.slots.register({ name: 'sidebar.settings', children: shell.SETTINGS_CHILDREN }, () => 'dsh-late-seat'))
+  // Re-order: simulate DSH owning sidebar.settings before DS Bot's pending wait fires.
+  rig3.declare('sidebar.settings', {})
+  // Note: DS Bot's wait was registered first so DS Bot owns the seat unless DSH registered first.
+  // Verify when DSH owns it first, DS Bot releases companions:
+  installed3.dispose()
+  const rig4 = makeFullRig({ preRegisterDsh: false, ready: false })
+  rig4.declare('shell.overlay', { kind: 'list' })
+  rig4.slots.inject('sidebar.settings', () => rig4.slots.register({ name: 'sidebar.settings', children: shell.SETTINGS_CHILDREN }, () => 'dsh-late-seat'))
+  const installed4 = rig4.install()
+  assert.equal(rig4.shortcutsRegistered.has('settings.open'), true, 'mounted before sidebar.settings existed')
+  assert.equal(rig4.entries.has('shell.overlay:host-release-change'), true)
+  assert.doesNotThrow(() => rig4.declare('sidebar.settings', {}))
+  assert.equal(rig4.shortcutsRegistered.has('settings.open'), false, 'released once DSH seat collision is detected')
+  assert.equal(rig4.entries.has('shell.overlay:host-release-change'), false, 'released once DSH seat collision is detected')
+  installed4.dispose()
+})
