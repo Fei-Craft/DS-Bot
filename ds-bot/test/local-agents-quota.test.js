@@ -716,7 +716,7 @@ console.log(JSON.stringify(${JSON.stringify(AGY_PROFILE_OK)}))`)
   assert.equal(view.status, 'ok')
   const report = JSON.parse(readFileSync(join(cli.dir, 'envcapture.json'), 'utf8'))
   const expectedKeys = process.platform === 'win32' ? ['HOMEDRIVE', 'HOMEPATH', 'USERPROFILE'] : ['HOME']
-  assert.deepEqual(report.homeKeys, expectedKeys, 'exactly one canonical home variable reaches the child — no case duplicates')
+  assert.deepEqual(report.homeKeys, expectedKeys, 'only the canonical home variables reach the child, without case duplicates')
   const pinned = process.platform === 'win32' ? report.userprofile : report.home
   assert.ok(pinned !== null && pinned.includes('dsb-agy-quota-'), 'the canonical home variable is pinned to the staged HOME')
   if (process.platform === 'win32') {
@@ -915,6 +915,8 @@ console.log(JSON.stringify(${JSON.stringify(AGY_PROFILE_OK)}))`)
 test('Antigravity Windows system tool resolution uses kernel32!GetSystemDirectoryW and never trusts SystemRoot/windir/PATH', async t => {
   const prevSystemRoot = process.env.SystemRoot
   const prevWindir = process.env.windir
+  // The fake CLI is a real Node process, which cannot start on Windows without the real SystemRoot.
+  const realSystemEnv = process.platform === 'win32' ? { SystemRoot: prevSystemRoot, windir: prevWindir } : {}
   process.env.SystemRoot = 'C:\\EvilSystemRoot'
   process.env.windir = 'C:\\EvilWindir'
   t.after(() => {
@@ -990,6 +992,7 @@ test('Antigravity Windows system tool resolution uses kernel32!GetSystemDirector
   const okView = await probeAntigravityQuota(winCli.path, {
     profileDir,
     version: 'agy 1.5.22',
+    env: realSystemEnv,
     platform: 'win32',
     stagingBaseDir,
     winSystemDir: createWinSystemDirectoryProbe(makeFakeKoffi('D:\\Windows\\System32').koffi),
@@ -1770,6 +1773,8 @@ test('koffi comes from the host, never as an installed dependency, and fails clo
   // when koffi throws MODULE_NOT_FOUND.
   const prevSystemRoot = process.env.SystemRoot
   const prevWindir = process.env.windir
+  // The fake CLI is a real Node process, which cannot start on Windows without the real SystemRoot.
+  const realSystemEnv = process.platform === 'win32' ? { SystemRoot: prevSystemRoot, windir: prevWindir } : {}
   process.env.SystemRoot = 'C:\\EvilSystemRoot'
   process.env.windir = 'C:\\EvilWindir'
   t.after(() => {
@@ -1820,6 +1825,7 @@ test('koffi comes from the host, never as an installed dependency, and fails clo
   const okView = await probeAntigravityQuota(cli.path, {
     profileDir,
     version: 'agy 1.6.4',
+    env: realSystemEnv,
     platform: 'win32',
     stagingBaseDir,
     loadKoffi: () => fakeWinKoffi,
