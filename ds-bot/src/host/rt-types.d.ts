@@ -1648,6 +1648,10 @@ export interface HostRuntime {
   roomFolderNotice: any
   /** @owner src/host/im/index.js */
   roomHasImOrigin: any
+  /** @owner src/host/groups.js */
+  roomHasLiveWork: any
+  /** @owner src/host/groups.js */
+  roomHasPendingWork: any
   /** @owner src/host/turns.js */
   roomInbox: any
   /** @owner src/host/groups.js */
@@ -1926,6 +1930,8 @@ export interface HostRuntime {
   tagUsage: any
   /** @owner src/host/im/index.js */
   taintRoomImOrigin: any
+  /** @owner src/host/groups.js */
+  taintRoomReportOrigins: any
   /** @owner src/host/handoffs.js */
   takenWork: any
   /** @owner src/host/channel.js */

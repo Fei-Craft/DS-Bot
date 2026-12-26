@@ -776,15 +776,15 @@ test('reply origin: #2033 a room round starting with Web input carries no launch
   // The round starts on the desktop (no IM claim yet).
   s.emitEvent('r1', 'turn/start', { turn: 1 })
   s.emitEvent('r1', 'user/message', { source: { kind: 'web' }, content: [{ type: 'text', text: 'desktop input first' }] })
-  // An IM group message joins the same turn and claims it (existing behavior).
+  // An IM group message joins the same Web-started turn: fails closed so Desktop replies do not leak.
   await gm(s, 'u1', 'joining from the group')
   s.emitEvent('r1', 'user/message', { source: { kind: 'user', rpcId: s.prompts.at(-1).requestId }, content: [{ type: 'text', text: 'joining from the group' }] })
   s.emitEvent('r1', 'job/registered', { jobId: 'bash-room-mixed', owner: 'r1' })
   s.emitEvent('r1', 'turn/end', {})
   s.rt.logRoom(room, { who: 'Chief', botId: 'a', text: 'round answer' })
   await s.flush()
-  assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['g1', '**Chief**: round answer']],
-    'the joined IM message still claims the round itself')
+  assert.deepEqual(s.fake.sent, [],
+    'an IM message joining a Web-started room turn must fail closed rather than leaking Desktop replies')
 
   // The job's late notice must fail closed: the launching turn began with non-IM input.
   s.emitEvent('r1', 'turn/start', { turn: 2 })
