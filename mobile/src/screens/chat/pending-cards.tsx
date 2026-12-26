@@ -392,8 +392,10 @@ export function LearningBody({ proposal, call, p }: { proposal: LearningProposal
     <View>
       <Text selectable style={[type.small, { color: p.ink }]}>{agents ? proposal.folder : `skills/${proposal.name}/SKILL.md`}</Text>
       {proposal.description ? <Text style={[type.small, { color: p.ink2, marginTop: 6 }]}>{proposal.description}</Text> : null}
-      <View style={{ marginTop: 8 }}>
-        {visibleRows.map((row, index) => <Text selectable key={index} style={{ fontFamily: LEARNING_MONO, fontSize: 12, lineHeight: 19, color: row.kind === 'removed' ? p.danger : p.ink, backgroundColor: row.kind === 'added' ? p.hover : undefined }}>{row.kind === 'added' ? '+ ' : row.kind === 'removed' ? '− ' : '  '}{row.line}</Text>)}
+      <View style={{ marginTop: 10 }}>
+        <View style={{ paddingHorizontal: 12, paddingVertical: 10, borderRadius: radius.row, backgroundColor: p.hover }}>
+          {visibleRows.map((row, index) => <Text selectable key={index} style={{ fontFamily: LEARNING_MONO, fontSize: 12, lineHeight: 19, color: row.kind === 'removed' ? p.danger : row.kind === 'added' ? p.ink : p.ink2 }}>{row.kind === 'added' ? '+ ' : row.kind === 'removed' ? '− ' : '  '}{row.line}</Text>)}
+        </View>
         {folds
           ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: showAll }} hitSlop={8} onPress={() => setShowAll(v => !v)} style={{ alignSelf: 'flex-start', marginTop: 6, paddingVertical: 4 }}>
               <Text style={[type.caption, { color: p.accent }]}>{t(showAll ? 'Show less' : 'Show all {count} lines', { count: rows.length })}</Text>

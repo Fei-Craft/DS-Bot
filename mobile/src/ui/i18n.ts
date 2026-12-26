@@ -99,6 +99,11 @@ const MOBILE_ZH: Record<string, string> = {
   'stopped': '停下了',
   'Details': '详情',
   'Edit Bot': '编辑 Bot',
+  'Yesterday': '昨天',
+  'Add instructions in Bot settings': '在 Bot 设置里写下它的职责', '{provider} API key': '{provider} 的 API key', 'This image cannot be saved or shared': '这张图片无法保存或分享',
+  'Records': '记录', 'Summary': '概要', 'Value': '值', 'Provider': '服务商', 'Edit memory': '编辑记忆', 'Add to memory': '添加记忆',
+  'DS Bot account': 'DS Bot 账号',
+  'Close side chat': '关闭旁聊',
   'Group settings': '群设置',
   'Bot': 'Bot',
   'Main Bot': '主 Bot',
@@ -579,5 +584,15 @@ export function clockLabel(time: number, now = Date.now()): string {
   const d = new Date(time)
   const year = d.getFullYear() === new Date(now).getFullYear() ? '' : isZh() ? `${d.getFullYear()}年` : `, ${d.getFullYear()}`
   return isZh() ? `${year}${d.getMonth() + 1}月${d.getDate()}日 ${WEEK_ZH[d.getDay()]} ${clock(time)}` : `${WEEK_EN[d.getDay()]}, ${MONTHS[d.getMonth()].slice(0, 3)} ${d.getDate()}${year} ${clock(time)}`
+}
+// A chat list's stamp: the hour today, then the day, then the date.
+export function rowClock(time: number, now = Date.now()): string {
+  const days = daysBefore(time, now)
+  if (days <= 0) return clock(time)
+  if (days === 1) return t('Yesterday')
+  const d = new Date(time)
+  if (days < 7) return (isZh() ? WEEK_ZH : WEEK_EN)[d.getDay()]
+  if (d.getFullYear() !== new Date(now).getFullYear()) return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`
+  return isZh() ? `${d.getMonth() + 1}月${d.getDate()}日` : `${MONTHS[d.getMonth()].slice(0, 3)} ${d.getDate()}`
 }
 export const messageClock = (time: number, now = Date.now()) => (daysBefore(time, now) === 0 ? clock(time) : clockLabel(time, now))

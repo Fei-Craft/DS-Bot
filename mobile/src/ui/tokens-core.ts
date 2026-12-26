@@ -76,12 +76,13 @@ export const type = {
   rowPreview: { fontSize: 14, lineHeight: 20, fontWeight: '400' as const },
   bubble: { fontSize: 16, lineHeight: 24, fontWeight: '400' as const },
   headerTitle: { fontSize: 17, lineHeight: 24, fontWeight: '600' as const },
+  pageTitle: { fontSize: 20, lineHeight: 26, fontWeight: '500' as const },
   largeTitle: { fontSize: 28, lineHeight: 34, fontWeight: '600' as const },
   settingsRow: { fontSize: 16, lineHeight: 22, fontWeight: '400' as const },
   small: { fontSize: 13, lineHeight: 18, fontWeight: '400' as const },
   caption: { fontSize: 12, lineHeight: 16, fontWeight: '400' as const },
 }
 
-export const radius = { tag: 4, item: 6, input: 8, row: 10, card: 12, option: 12, dialog: 16, bubble: 18, composer: 22, composerLong: 18, pill: 999 }
+export const radius = { tag: 4, item: 6, input: 8, row: 10, card: 12, option: 12, dialog: 16, sheet: 20, bubble: 18, composer: 22, composerLong: 18, pill: 999 }
 
 export const MONO = 'monospace'

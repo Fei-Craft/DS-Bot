@@ -1,0 +1,142 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native'
+import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler'
+import Animated, { interpolate, runOnJS, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming } from 'react-native-reanimated'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { t } from './i18n.ts'
+import { CheckIcon } from './icons.tsx'
+import { Press } from './press.tsx'
+import { SPRING_SHAPE, radius, type as typeScale, useTheme } from './tokens.ts'
+
+const GLIDE = { ...SPRING_SHAPE, overshootClamping: true }
+
+// The one panel that rises from the bottom edge: menus, pickers, short forms and
+// confirmations. The scrim fades while the panel slides, so the dark never moves with it.
+// A drag on the head, a tap outside or the back button puts it away; `locked` holds it
+// while a write is in flight.
+export function BottomSheet({ visible, onClose, title, locked = false, children }: {
+  visible: boolean; onClose: () => void; title?: string; locked?: boolean; children: ReactNode
+}) {
+  const { p, dark } = useTheme()
+  const insets = useSafeAreaInsets()
+  const { height: screen } = useWindowDimensions()
+  const reduced = useReducedMotion()
+  // Stays mounted until the panel has left the screen, still showing what it showed.
+  const [mounted, setMounted] = useState(visible)
+  const shown = useRef<{ title?: string; children: ReactNode }>({ title, children })
+  if (visible) shown.current = { title, children }
+  const height = useSharedValue(0)
+  const y = useSharedValue(screen)
+  const settled = useRef(false)
+
+  const away = useCallback(() => { settled.current = false; setMounted(false) }, [])
+  useEffect(() => {
+    if (visible) {
+      setMounted(true)
+      if (settled.current) y.value = reduced ? 0 : withSpring(0, GLIDE)
+      return
+    }
+    if (!settled.current) { away(); return }
+    const to = height.value > 0 ? height.value : screen
+    y.value = withTiming(to, { duration: reduced ? 0 : 180 }, finished => {
+      'worklet'
+      if (finished) runOnJS(away)()
+    })
+  }, [visible])
+
+  const onLayout = (next: number) => {
+    const first = !settled.current
+    height.value = next
+    if (!first || !visible) return
+    settled.current = true
+    y.value = next
+    y.value = reduced ? 0 : withSpring(0, GLIDE)
+  }
+
+  const drag = Gesture.Pan()
+    .enabled(!locked)
+    .activeOffsetY(6)
+    .onUpdate(e => { y.value = Math.max(0, e.translationY) })
+    .onEnd(e => {
+      if (e.translationY > height.value / 3 || e.velocityY > 700) runOnJS(onClose)()
+      else y.value = withSpring(0, GLIDE)
+    })
+
+  const scrim = useAnimatedStyle(() => ({ opacity: height.value > 0 ? interpolate(y.value, [0, height.value], [1, 0], 'clamp') : 0 }))
+  const panel = useAnimatedStyle(() => ({ transform: [{ translateY: y.value }] }))
+  if (!mounted) return null
+  const view = shown.current
+  return (
+    <Modal visible transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={() => { if (!locked) onClose() }}>
+      <GestureHandlerRootView style={{ flex: 1 }}>
+        <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: dark ? 'rgba(0,0,0,0.56)' : 'rgba(0,0,0,0.36)' }, scrim]} />
+        <KeyboardAvoidingView behavior="padding" style={styles.fill} pointerEvents="box-none">
+          <Pressable style={StyleSheet.absoluteFill} disabled={locked} onPress={onClose} accessibilityRole="button" accessibilityLabel={t('Close')} />
+          <Animated.View accessibilityViewIsModal onLayout={event => onLayout(event.nativeEvent.layout.height)}
+            style={[styles.panel, { backgroundColor: p.card, borderColor: p.line, maxHeight: screen * 0.86, paddingBottom: Math.max(insets.bottom, 12) + 4 }, panel]}>
+            <GestureDetector gesture={drag}>
+              <View collapsable={false} style={styles.head}>
+                <View style={[styles.grip, { backgroundColor: p.line2 }]} />
+                {view.title !== undefined ? <Text accessibilityRole="header" style={[typeScale.headerTitle, styles.title, { color: p.ink }]}>{view.title}</Text> : null}
+              </View>
+            </GestureDetector>
+            {view.children}
+          </Animated.View>
+        </KeyboardAvoidingView>
+      </GestureHandlerRootView>
+    </Modal>
+  )
+}
+
+// One line of a sheet's menu.
+export function SheetRow({ icon, label, hint, checked, danger, disabled, end, onPress, role = 'button' }: {
+  icon?: ReactNode; label: string; hint?: string; checked?: boolean; danger?: boolean; disabled?: boolean; end?: ReactNode; onPress: () => void; role?: 'button' | 'radio'
+}) {
+  const { p } = useTheme()
+  return (
+    <Press accessibilityRole={role} accessibilityState={{ disabled, ...(role === 'radio' ? { checked: checked === true } : {}) }} disabled={disabled} onPress={onPress} style={[styles.row, disabled ? styles.off : null]}>
+      {icon !== undefined ? <View style={styles.rowIcon}>{icon}</View> : null}
+      <View style={styles.rowText}>
+        <Text style={[typeScale.settingsRow, { color: danger ? p.danger : p.ink, fontWeight: checked ? '500' : '400' }]}>{label}</Text>
+        {hint ? <Text style={[typeScale.small, { color: p.ink3, marginTop: 1 }]}>{hint}</Text> : null}
+      </View>
+      {end}
+      {checked ? <CheckIcon size={20} color={p.accent} /> : null}
+    </Press>
+  )
+}
+
+export interface SheetOption<T extends string> { id: T; label: string; hint?: string; danger?: boolean }
+
+// A choice among a few values: the sheet closes on a pick, and says which one holds.
+export function OptionSheet<T extends string>({ visible, title, options, value, onPick, onClose }: {
+  visible: boolean; title: string; options: SheetOption<T>[]; value?: T; onPick: (id: T) => void; onClose: () => void
+}) {
+  return (
+    <BottomSheet visible={visible} title={title} onClose={onClose}>
+      <ScrollView accessibilityRole="radiogroup" style={styles.shrink} bounces={false}>
+        {options.map(option => (
+          <SheetRow key={option.id} role="radio" label={option.label} hint={option.hint} danger={option.danger} checked={option.id === value}
+            onPress={() => { onClose(); if (option.id !== value) onPick(option.id) }} />
+        ))}
+      </ScrollView>
+    </BottomSheet>
+  )
+}
+
+const styles = StyleSheet.create({
+  fill: { flex: 1, justifyContent: 'flex-end' },
+  panel: {
+    alignSelf: 'center', width: '100%', maxWidth: 560, overflow: 'hidden',
+    borderTopLeftRadius: radius.sheet, borderTopRightRadius: radius.sheet, borderCurve: 'continuous',
+    borderTopWidth: Platform.OS === 'android' ? 0 : StyleSheet.hairlineWidth,
+  },
+  head: { paddingTop: 10, paddingBottom: 6, minHeight: 28 },
+  grip: { alignSelf: 'center', width: 32, height: 4, borderRadius: 2 },
+  title: { paddingHorizontal: 20, paddingTop: 14, paddingBottom: 4 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 16, minHeight: 56, paddingHorizontal: 20, paddingVertical: 10 },
+  rowIcon: { width: 24, alignItems: 'center' },
+  rowText: { flex: 1, minWidth: 0 },
+  off: { opacity: 0.4 },
+  shrink: { flexGrow: 0, flexShrink: 1 },
+})

@@ -8,6 +8,7 @@ import Svg, { Circle, Line, Path, Polygon, Polyline, Rect } from 'react-native-s
 import { compileFormula, createScope, evaluate, isFormula, choiceValue, inputDefault, show } from '../../../../ds-bot/src/deep-view/core-lite.js'
 import { t } from '../../ui/i18n.ts'
 import { DeepViewButton, DeepViewCard } from '../../ui/DeepViewCard.tsx'
+import { DotsIcon } from '../../ui/icons.tsx'
 import { radius, type as typeScale, type Palette } from '../../ui/tokens.ts'
 import { Markdown, registerDeepViewFenceRenderer } from './markdown.tsx'
 import { computeTableWidths } from './markdown-model.ts'
@@ -644,7 +645,7 @@ function Chart({ kind, categories, series, unit, caption, p, surfaceBg }: { kind
             <Text style={[type.caption, { color: p.ink2 }]}>{s.name}</Text>
           </Pressable>
         ))}
-        <Pressable accessibilityRole="button" onPress={() => setMenu(on => !on)} style={{ marginLeft: 'auto', padding: 4 }}><Text style={{ color: p.ink3, fontSize: 18 }}>…</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel={t('More')} accessibilityState={{ expanded: menu }} hitSlop={12} onPress={() => setMenu(on => !on)} style={{ marginLeft: 'auto', padding: 2 }}><DotsIcon size={18} color={p.ink3} /></Pressable>
       </View>
       {caption ? <Text style={[type.caption, { color: p.ink3, marginTop: 2 }]}>{caption}</Text> : null}
       {/* Inline, not a modal: a chart can sit in a chat row, where a modal takes no touches. */}

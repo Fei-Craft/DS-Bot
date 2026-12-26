@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { AppState, PermissionsAndroid, Platform, ScrollView, Switch } from 'react-native'
+import { AppState, PermissionsAndroid, Platform, ScrollView } from 'react-native'
 import { useTeam } from '../team/context.tsx'
 import { useAppUpdate } from '../team/app-update-store.ts'
 import { loadCloudSession, onCloudAuthChange, type StoredCloudSession } from '../team/cloud-auth.ts'
@@ -13,7 +13,7 @@ import { t, getLang, setLang } from '../ui/i18n.ts'
 import { onPrefsChange, readPrefs, writePrefs } from '../store.ts'
 import { enterMode } from './chat/enter-key.ts'
 import { useTheme } from '../ui/tokens.ts'
-import { SettingsChoice as Choice, SettingsRow as Row, SettingsSection as Section } from './settings-primitives.tsx'
+import { ChoiceRow, Row, Section, SwitchRow } from '../ui/form.tsx'
 
 export function Settings({ navigation }: { navigation?: any }) {
   const { p } = useTheme()
@@ -87,44 +87,41 @@ export function Settings({ navigation }: { navigation?: any }) {
     ? (cloudSession.user?.displayName || cloudSession.user?.email || t('Signed in'))
     : (authError ? t('Sign in required') : t('Sign in'))
   return (
-    <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
-      <Section label={t('Phone')}>
+    <ScrollView contentContainerStyle={{ paddingBottom: 48 }}>
+      <Section>
         <Row label={t('Computers')} value={computer?.name ?? ''} onPress={() => navigation?.navigate('Computers')} />
         <Row
-          label={t('DS Bot')}
+          label={t('DS Bot account')}
           value={accountSummary}
           valueColor={!cloudSession && authError ? p.danger : undefined}
           onPress={() => navigation?.navigate('Account')}
         />
-        <Choice label={t('Appearance')} value={theme as 'system' | 'light' | 'dark'} onPick={next => set('theme', next)}
+      </Section>
+      <Section label={t('Phone')}>
+        <ChoiceRow label={t('Appearance')} value={theme as 'system' | 'light' | 'dark'} onPick={next => set('theme', next)}
           options={[{ id: 'system', label: t('System') }, { id: 'light', label: t('Light') }, { id: 'dark', label: t('Dark') }]} />
-        <Choice label={t('Language')} value={lang as 'system' | 'zh' | 'en'} onPick={next => { set('lang', next); setLang(next); bump(v => v + 1) }}
+        <ChoiceRow label={t('Language')} value={lang as 'system' | 'zh' | 'en'} onPick={next => { set('lang', next); setLang(next); bump(v => v + 1) }}
           options={[{ id: 'system', label: t('Follow system') }, { id: 'zh', label: '简体中文' }, { id: 'en', label: 'English' }]} />
         {Platform.OS === 'android' || Platform.OS === 'ios' ? (
-          <>
-            <Row
-              label={t('Notifications')}
-              value={notifSummary}
-              valueColor={(permStatus === 'Allow' || permStatus === 'Off') && notifyPrefs.enabled ? p.danger : undefined}
-              onPress={() => navigation?.navigate('NotificationsSettings')}
-            />
-            {Platform.OS === 'android' ? (
-              <Row
-                label={t('App update')}
-                value={updateSummary}
-                valueColor={appUpdate.hasUpdate || appUpdate.phase === 'ready' ? p.accent : undefined}
-                onPress={() => navigation?.navigate('AppUpdate')}
-              />
-            ) : null}
-          </>
-        ) : (
           <Row
-            label={t('In-app banners')}
-            end={<Switch value={notifyPrefs.banners} onValueChange={on => set('banners', on ? 'on' : 'off')} trackColor={{ false: p.line2, true: p.accent }} thumbColor={p.knob} />}
+            label={t('Notifications')}
+            value={notifSummary}
+            valueColor={(permStatus === 'Allow' || permStatus === 'Off') && notifyPrefs.enabled ? p.danger : undefined}
+            onPress={() => navigation?.navigate('NotificationsSettings')}
           />
+        ) : (
+          <SwitchRow label={t('In-app banners')} on={notifyPrefs.banners} onChange={on => set('banners', on ? 'on' : 'off')} />
         )}
-        <Choice label={t('Enter sends message')} value={enterMode(prefs, Platform.OS)} onPick={next => set('enterToSend', next)}
+        <ChoiceRow label={t('Enter sends message')} value={enterMode(prefs, Platform.OS)} onPick={next => set('enterToSend', next)}
           options={[{ id: 'follow', label: t('Follow computer') }, { id: 'send', label: t('Always send') }, { id: 'newline', label: t('Always newline') }]} />
+        {Platform.OS === 'android' ? (
+          <Row
+            label={t('App update')}
+            value={updateSummary}
+            valueColor={appUpdate.hasUpdate || appUpdate.phase === 'ready' ? p.accent : undefined}
+            onPress={() => navigation?.navigate('AppUpdate')}
+          />
+        ) : null}
       </Section>
       {/* The desktop settings pages, in the desktop's order. */}
       <Section label={t('Team')}>
@@ -134,6 +131,8 @@ export function Settings({ navigation }: { navigation?: any }) {
         <Row label={t('Usage')} onPress={() => navigation?.navigate('TeamUsage')} />
         <Row label={t('Secrets')} onPress={() => navigation?.navigate('Secrets')} />
         <Row label={t('Location')} onPress={() => navigation?.navigate('Location')} />
+      </Section>
+      <Section>
         <Row label={t('Updates & diagnostics')} onPress={() => navigation?.navigate('Updates')} />
         <Row label={t('About DS Bot')} onPress={() => navigation?.navigate('About')} />
       </Section>
