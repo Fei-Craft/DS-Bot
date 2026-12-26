@@ -1337,6 +1337,12 @@ export const Composer = memo(function Composer({
 
   if (addFilesRef) addFilesRef.current = addFiles
 
+  useEffect(() => feed?.on((event, data) => {
+    if (event !== 'attach-preview-quote' || disabled || (data.sessionId !== sessionId && data.sessionId !== chatId)) return
+    data.accept()
+    addFiles([data.quote.file], { pastedText: data.quote.text })
+  }), [feed, sessionId, chatId, disabled, addFiles])
+
   const removeAttachment = useCallback((id) => {
     draftEditSeqRef.current += 1
     abortUpload(id)

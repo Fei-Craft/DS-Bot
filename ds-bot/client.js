@@ -2936,6 +2936,7 @@ var init_zh = __esm({
       "Showing first {count} entries": "仅显示前 {count} 项",
       "Changes": "改动",
       "This view could not be shown.": "这个视图无法显示。",
+      "This PDF does not allow copying text.": "此 PDF 不允许复制文本。",
       "Window material": "窗口材质",
       "Account management is not available on this host.": "当前宿主不支持账号管理。",
       "Agent loop": "Agent 运行",
@@ -7502,6 +7503,7 @@ var init_ja = __esm({
       "Showing first {count} entries": "先頭 {count} 件を表示",
       "Changes": "変更",
       "This view could not be shown.": "このビューを表示できませんでした。",
+      "This PDF does not allow copying text.": "この PDF ではテキストのコピーが許可されていません。",
       "Window material": "ウィンドウマテリアル",
       "Account management is not available on this host.": "このホストではアカウント管理を利用できません。",
       "Agent loop": "エージェントループ",
@@ -12287,6 +12289,7 @@ var init_ko = __esm({
       "Showing first {count} entries": "처음 {count}개 항목 표시",
       "Changes": "변경 사항",
       "This view could not be shown.": "이 보기를 표시할 수 없습니다.",
+      "This PDF does not allow copying text.": "이 PDF는 텍스트 복사가 허용되지 않습니다.",
       "Window material": "창 재질",
       "Account management is not available on this host.": "이 호스트에서는 계정 관리를 사용할 수 없습니다.",
       "Agent loop": "에이전트 루프",
@@ -17073,6 +17076,7 @@ var init_es = __esm({
       "Showing first {count} entries": "Mostrando las primeras {count} entradas",
       "Changes": "Cambios",
       "This view could not be shown.": "No se pudo mostrar esta vista.",
+      "This PDF does not allow copying text.": "Este PDF no permite copiar texto.",
       "Window material": "Material de la ventana",
       "Account management is not available on this host.": "La gestión de cuentas no está disponible en este host.",
       "Agent loop": "Bucle del agente",
@@ -21815,6 +21819,7 @@ var init_fr = __esm({
       "Showing first {count} entries": "Affichage des {count} premières entrées",
       "Changes": "Modifications",
       "This view could not be shown.": "Cette vue n'a pas pu être affichée.",
+      "This PDF does not allow copying text.": "Ce PDF n'autorise pas la copie du texte.",
       "Window material": "Matériau de la fenêtre",
       "Account management is not available on this host.": "La gestion du compte n'est pas disponible sur cet hôte.",
       "Agent loop": "Boucle d'agent",
@@ -26600,6 +26605,7 @@ var init_de = __esm({
       "Showing first {count} entries": "Erste {count} Einträge werden angezeigt",
       "Changes": "Änderungen",
       "This view could not be shown.": "Diese Ansicht konnte nicht angezeigt werden.",
+      "This PDF does not allow copying text.": "Dieses PDF lässt das Kopieren von Text nicht zu.",
       "Window material": "Fenstermaterial",
       "Account management is not available on this host.": "Die Kontoverwaltung ist auf diesem Host nicht verfügbar.",
       "Agent loop": "Agent-Schleife",
@@ -129295,6 +129301,39 @@ function sanitizeErrorSource2(rawSource) {
   if (/^https?:\/\//i.test(trimmed2)) return sanitizePreviewUrl(trimmed2);
   return trimmed2.split(/[?#]/)[0];
 }
+var WEB_SELECTION_SCRIPT = `(${function() {
+  const selection = window.getSelection();
+  const text = selection?.toString().trim();
+  if (!text || !selection.rangeCount) return null;
+  const range = selection.getRangeAt(0);
+  const headings = "h1, h2, h3, h4, h5, h6";
+  const blocks2 = `p, li, blockquote, pre, td, th, ${headings}`;
+  const list = Array.from(document.querySelectorAll(blocks2)).filter((block) => !block.querySelector(blocks2));
+  let first = 0;
+  let last = 0;
+  for (const [index, block] of list.entries()) {
+    if (!range.intersectsNode(block)) continue;
+    const slice = range.cloneRange();
+    const end = block.childNodes.length;
+    if (range.comparePoint(block, 0) >= 0) slice.setStart(block, 0);
+    if (range.comparePoint(block, end) <= 0) slice.setEnd(block, end);
+    if (!slice.toString().trim()) continue;
+    first ||= index + 1;
+    last = index + 1;
+  }
+  const heading = Array.from(document.querySelectorAll(headings)).findLast((node) => node === range.startContainer || node.contains(range.startContainer) || range.comparePoint(node, 0) < 0);
+  return { text, url: location.href, first, last, heading: heading?.textContent };
+}})()`;
+function webPreviewQuote(selection) {
+  const source = sanitizePreviewUrl(selection?.url);
+  if (!source || typeof selection.text !== "string" || !selection.text.trim()) return null;
+  const { first, last } = selection;
+  const start = Number.isSafeInteger(first) && first > 0 ? first : null;
+  const end = start !== null && Number.isSafeInteger(last) && last >= start ? last : null;
+  const block = start && end > start ? `Text blocks ${start}–${end}` : start ? `Text block ${start}` : "";
+  const heading = typeof selection.heading === "string" ? selection.heading.replace(/\s+/g, " ").trim().slice(0, 100) : "";
+  return { text: selection.text, source, location: [heading, block].filter(Boolean).join(" · ") };
+}
 function nextAppearance(current2) {
   const index = PREVIEW_APPEARANCES.indexOf(current2);
   return PREVIEW_APPEARANCES[(index + 1) % PREVIEW_APPEARANCES.length];
@@ -130441,6 +130480,7 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
   const [picked, setPicked] = (0, import_react150.useState)(null);
   const [pickedNote, setPickedNote] = (0, import_react150.useState)("");
   const [errorsOpen, setErrorsOpen] = (0, import_react150.useState)(false);
+  const quoteRequest = (0, import_react150.useRef)(null);
   const viewport2 = page.previewViewport ?? localPreview.viewport ?? "fit";
   const appearance = page.previewAppearance ?? localPreview.appearance ?? "system";
   const zoom = page.previewZoom ?? localPreview.zoom ?? 100;
@@ -130476,6 +130516,23 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
   const importStageKey = flow === null ? null : flow === "menu" ? "menu" : flow.stage;
   useMorph(importBoxRef, importStageKey);
   const canPickElement = typeof actions.browserExecute === "function" && Boolean(pageUrl) && !page.error && !page.loading && flow === null;
+  const canQuote = canPickElement && !picking && !leaving && Boolean(targetSessionId && sanitizePreviewUrl(pageUrl)) && typeof actions.attachPreviewQuote === "function";
+  (0, import_react150.useLayoutEffect)(() => () => {
+    quoteRequest.current = null;
+  }, [tabId, pageUrl, targetSessionId, canQuote]);
+  const quoteSelection = async () => {
+    const request2 = {};
+    quoteRequest.current = request2;
+    try {
+      const selection = await actions.browserExecute(tabId, WEB_SELECTION_SCRIPT);
+      if (quoteRequest.current !== request2) return;
+      const excerpt = webPreviewQuote(selection);
+      if (excerpt) actions.attachPreviewQuote(targetSessionId, excerpt);
+      else actions.notice?.(t("Select text"));
+    } catch (error) {
+      if (quoteRequest.current === request2) actions.reportError?.(error, "browser-preview-quote");
+    }
+  };
   const canPreviewControl = Boolean(pageUrl) && !page.error && flow === null;
   const previewOpen = previewOverride !== null ? previewOverride : isLocalPreview;
   const showPreviewBar = canPreviewControl && previewOpen;
@@ -130787,6 +130844,14 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
           }
         })
       ),
+      canQuote ? (0, import_react150.createElement)("button", {
+        type: "button",
+        className: "bt-icon-btn",
+        "aria-label": t("Quote"),
+        title: t("Quote"),
+        onMouseDown: (event) => event.preventDefault(),
+        onClick: quoteSelection
+      }, (0, import_react150.createElement)(QuoteIcon)) : null,
       canPickElement && !showPreviewBar ? (0, import_react150.createElement)("button", {
         type: "button",
         className: "bt-icon-btn bt-browser-pick-btn",

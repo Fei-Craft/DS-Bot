@@ -851,6 +851,21 @@ export function createTeam({ onPluginsChange } = {}) {
     extra: {
       ...classic.extraActions,
       uploadAttachment: (file, opts) => uploadAttachmentHttp(file, opts),
+      attachPreviewQuote: async (sessionId, excerpt) => {
+        let accepted = false
+        const quote = sessionId ? await import('./preview-quote.js')
+          .then(mod => mod.previewQuoteFile(excerpt)).catch(() => null) : null
+        const snapshot = roster.getSnapshot()
+        if (quote && !snapshot.readOnly) {
+          const bot = snapshot.byId[sessionId]
+          const room = snapshot.roomsById[sessionId]
+          const target = bot?.parts?.includes(sessionId) ? currentPart(bot)
+            : room?.ownParts?.includes(sessionId) ? room.sessionId ?? room.id
+              : sessionId
+          chat.emit('attach-preview-quote', { sessionId: target, quote, accept: () => { accepted = true } })
+        }
+        if (!accepted) actions.notice(t('Session unavailable'))
+      },
       refreshLocale: () => pull().catch(() => {}),
       openShortcuts: () => ui.set(state => ({ ...state, shortcuts: true, menu: null, palette: null, groupSearch: null })),
       closeShortcuts: () => ui.set(state => (state.shortcuts ? { ...state, shortcuts: false } : state)),

@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { previewQuoteFile } from '../ui/src/preview-quote.js'
 
 const assistantStream = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/assistant-stream'))
 const utilValues = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-util-values'))
@@ -1017,6 +1018,45 @@ const addComposerFile = (view, name) => {
   const file = { name, size: 1, type: 'text/plain', arrayBuffer: async () => new Uint8Array([1]).buffer }
   picker.props.onChange({ target: { files: [file], value: '' } })
 }
+
+test('a preview excerpt sends its source and text as an attachment alongside the question', async () => {
+  storageMap.clear()
+  forgetKeptFiles()
+  const { team } = delayedSendTeam()
+  const listeners = new Set()
+  team.chat = { on: fn => { listeners.add(fn); return () => listeners.delete(fn) } }
+  const quoted = []
+  const sent = []
+  team.actions.uploadAttachment = async file => { quoted.push(await file.text()); return { id: 'quote-file' } }
+  team.actions.send = async (sessionId, text, options) => {
+    sent.push({ sessionId, text, file: options.files?.[0] })
+    return true
+  }
+  const view = mount(Chat, { sessionId: 'b1', team })
+  try {
+    composerInput(view.render()).props.onChange({ target: { value: 'What does this mean?', selectionStart: 20 } })
+    view.render()
+    const quote = previewQuoteFile({ source: 'report.docx', location: 'Page 2', text: 'Selected sentence.' })
+    let accepted = 0
+    const accept = () => { accepted += 1 }
+    for (const listener of listeners) listener('attach-preview-quote', { sessionId: 'other-chat', quote, accept })
+    assert.equal(all(view.render(), n => n.props?.className === 'bt-paste-card').length, 0)
+    assert.equal(accepted, 0)
+    for (const listener of listeners) listener('attach-preview-quote', { sessionId: 'b1', quote, accept })
+    assert.equal(accepted, 1)
+    await tick()
+    const tree = view.render()
+    assert.equal(all(tree, n => n.props?.className === 'bt-paste-card').length, 1)
+    composerSend(tree).props.onClick()
+    await tick()
+    assert.deepEqual(quoted, ['Source: report.docx (Page 2)\n\nSelected sentence.'])
+    assert.deepEqual(sent, [{ sessionId: 'b1', text: 'What does this mean?', file: 'quote-file' }])
+  } finally {
+    view.unmount()
+    storageMap.clear()
+    forgetKeptFiles()
+  }
+})
 
 test('a net-zero attachment edit during an in-flight send keeps the retry request ID', async () => {
   storageMap.clear()
