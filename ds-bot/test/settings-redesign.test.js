@@ -1296,6 +1296,43 @@ test('PhonePage supports 4 connection modes, one-click Turn on & pair, and relay
   })
 })
 
+test('PhonePage shows LAN-online coexistence status over Relay outage error text', async () => {
+  const code = await loadBundle("export { PhonePage } from './src/client/phone-page.js'")
+  await withGlobals(async () => {
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : harness.React
+    ))
+    const { PhonePage } = mod.exports
+    const Section = ({ children }) => harness.React.createElement('section', null, children)
+    const Row = ({ label, hint, children }) => harness.React.createElement('div', null, harness.React.createElement('span', null, label), hint ? harness.React.createElement('span', null, hint) : null, children)
+    const actions = { phoneSet: () => Promise.resolve() }
+
+    const base = {
+      mode: 'official',
+      on: true,
+      status: 'offline',
+      server: 'wss://relay.dsbot.app/v1/link',
+      error: 'The Server did not answer the connection.',
+      lanDirect: { enabled: true, port: 8791, status: 'online', listening: [{ host: '192.168.1.5', port: 8791 }] },
+      phones: [],
+    }
+    let tree = harness.render(harness.React.createElement(PhonePage, { roster: { phone: base }, actions, Section, Row }))
+    assert.match(textOf(tree), /Relay offline · LAN direct ready/)
+
+    const connectedPhone = { ...base, phones: [{ id: 'p1', name: 'Pixel', connected: true, via: 'lan', pairedAt: Date.now() }] }
+    tree = harness.render(harness.React.createElement(PhonePage, { roster: { phone: connectedPhone }, actions, Section, Row }))
+    assert.match(textOf(tree), /Phone online \(LAN\)/)
+
+    // Without LAN listener online, the original Relay error text stays visible.
+    const lanOffline = { ...base, lanDirect: { ...base.lanDirect, status: 'offline' } }
+    tree = harness.render(harness.React.createElement(PhonePage, { roster: { phone: lanOffline }, actions, Section, Row }))
+    assert.match(textOf(tree), /The Server did not answer the connection\./)
+    harness.unmount()
+  })
+})
+
 test('BrowserPage collapses Allow an action form behind Allow action toggle and uses Segmented duration', async () => {
   const code = await loadBundle("export { BrowserPage } from './src/client/browser-settings.js'")
   await withGlobals(async () => {

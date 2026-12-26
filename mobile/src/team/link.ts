@@ -4,6 +4,7 @@ import type { RpcClient } from '../../../link/src/index.ts'
 import { isRelayCapacityError, RELAY_ERROR_MESSAGES, relayCapacityCode } from '../../../link/src/errors.ts'
 import { callBot, callBotBinary, callBotState, openLink, type TeamState } from '../connection.ts'
 import { isAccountAuthError } from './cloud-auth-core.ts'
+import { clearLanCandidates, saveLanCandidates, setLanDirectOptIn } from './lan-cache.ts'
 import { probeDocumentStaging } from './document-staging.ts'
 import { ensureUnlock } from './gate'
 import { createNoticeCursor, type NoticeCursorAnswer } from './notices.ts'
@@ -58,7 +59,12 @@ const PENDING_MUTATING = new Set([
 const photoCache = new Map<string, string>()
 const photoFetching = new Set<string>()
 
-export interface Hello { api: number | null; capabilities: string[]; boot: string; seq: number; revision?: number }
+export interface HelloLanDirect {
+  enabled?: boolean
+  candidates?: { host: string; port: number; cidr?: string }[]
+}
+
+export interface Hello { api: number | null; capabilities: string[]; boot: string; seq: number; revision?: number; lanDirect?: HelloLanDirect }
 interface Asked { since: number; gen: number }
 export type FeedHandler = (event: string, data: any) => void
 export interface TeamLinkHooks {
@@ -536,8 +542,24 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           for (const handler of feedHandlers.current) handler('notice', enriched)
         }
 
+        const syncLanDirectHint = (hint: HelloLanDirect | null | undefined) => {
+          if (!hint || typeof hint !== 'object') return
+          const activeComputer = computerRef.current
+          if (hint.enabled === true) {
+            void setLanDirectOptIn(activeComputer.hostDeviceId, activeComputer.hostKey, true).catch(() => {})
+            void saveLanCandidates(activeComputer.hostDeviceId, activeComputer.hostKey, Array.isArray(hint.candidates) ? hint.candidates : []).catch(() => {})
+          } else if (hint.enabled === false) {
+            void setLanDirectOptIn(activeComputer.hostDeviceId, activeComputer.hostKey, false).catch(() => {})
+            void clearLanCandidates(activeComputer.hostDeviceId).catch(() => {})
+          }
+        }
+
         const dispatchEvent = (event: string, data: any) => {
           if (stopped || clientRef.current !== client) return
+          if (event === 'lan-direct') {
+            syncLanDirectHint(data as HelloLanDirect)
+            return
+          }
           if (event === 'notice') {
             if (catchingUp) {
               bufferedLiveNotices.push(data)
@@ -629,6 +651,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           void poll()
         }
         setHello(helloResult)
+        syncLanDirectHint(helloResult.lanDirect)
         if (Platform.OS === 'android' && !helloResult.capabilities.includes('stage-file')) {
           const connectedClient = client
           void probeDocumentStaging((endpoint, payload) => callBot(connectedClient, endpoint, payload)).then(supported => {
@@ -735,6 +758,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           // reconnect, including one armed while this dial was still in flight (cloud account
           // state change) or already waiting on a timer. Otherwise the finally block below
           // would honor `reconnectAfterConnect` and dial again at once.
+          void clearLanCandidates(computerRef.current.hostDeviceId).catch(() => {})
+          void setLanDirectOptIn(computerRef.current.hostDeviceId, computerRef.current.hostKey, false).catch(() => {})
           pendingReconnect = false
           reconnectAfterConnect = false
           clearTimeout(timer)

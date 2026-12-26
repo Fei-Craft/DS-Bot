@@ -65,6 +65,8 @@ export interface HostLinkOptions {
   onStatus?: (status: HostLinkStatus) => void
   /** How many phones hold a ready tunnel, fired on each change. */
   onReadyCount?: (count: number) => void
+  /** Fired right after a device proves its Noise IK identity and becomes ready. */
+  onDeviceReady?: (deviceId: string, connectionId: string) => void
 }
 
 const SERVER_SILENCE_MS = 75_000
@@ -191,8 +193,8 @@ export class HostLink {
   }
 
   /** Ends every link of a device, for example when the user removes it. */
-  disconnect(deviceId: string): void {
-    this.tunnels.disconnect(deviceId)
+  disconnect(deviceId: string, code?: string): void {
+    this.tunnels.disconnect(deviceId, code)
   }
 
   /** Tells every connected phone that something changed. */
@@ -641,6 +643,7 @@ export class HostLink {
         data: toBase64Url(reply),
       } satisfies SecureHandshakePayload)
       for (const existing of replacing) this.dropTunnel(existing, 'CONNECTION_REPLACED')
+      try { this.options.onDeviceReady?.(tunnel.deviceId, tunnel.connectionId) } catch {}
     } catch (error) {
       this.dropTunnel(tunnel, error instanceof TunnelError ? error.code : 'HANDSHAKE_FAILED')
     }

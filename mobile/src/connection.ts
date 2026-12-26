@@ -1,8 +1,11 @@
 import { Platform } from 'react-native'
 import { phoneName } from './phone-name.ts'
-import { RelayTransport, RpcClient, SecureTransport } from '../../link/src/index.ts'
+import { RelayTransport, RpcClient, SecureTransport, randomToken } from '../../link/src/index.ts'
 import type { PhoneIdentity, SavedComputer } from './store.ts'
 import { canSendCloudTokenToRelay, getCloudAccessToken, invalidateRelayAuthInfo, isAccountAuthError, loadCloudSession, resolveRelayTokenIssuer } from './team/cloud-auth.ts'
+import { hasLanDirectOptIn, loadLanCandidates, saveLanCandidates } from './team/lan-cache.ts'
+import { LAN_DIRECT_BUDGET_MS, tryLanDirectConnect, type LanDirectDeps } from './team/lan-direct.ts'
+import { discoverLanServices, getLocalLanSubnets } from './team/lan-native.ts'
 import type { ConnectorsView } from './team/connectors.ts'
 import type { LearningProposal } from './screens/chat/learning.ts'
 
@@ -253,6 +256,14 @@ export interface OpenLinkOptions {
    * computer) may take. Omitted keeps the transports' 10 s default.
    */
   handshakeTimeoutMs?: number
+  /** Optional Trusted LAN Direct overrides (used by tests; Android probes LAN-first only after per-host opt-in). */
+  lanDirect?: {
+    enabled?: boolean
+    budgetMs?: number
+    discoveryBudgetMs?: number
+    staggerMs?: number
+    deps?: Partial<LanDirectDeps>
+  }
 }
 
 function openAndroidRelaySocket(url: string): WebSocket {
@@ -295,6 +306,80 @@ export async function openLink(
     throw Object.assign(new Error('TLS is required for nonlocal Android relay addresses'), { code: 'ANDROID_RELAY_TLS_REQUIRED' })
   }
   const socketUrl = androidCleartext ? parsed.href : computer.server
+
+  // Trusted LAN Direct (Android only by default, never during pairing):
+  // Tries validated same-private-subnet LAN candidates first with a short budget, using a
+  // fresh ephemeral placeholder access token and NEVER sending the Relay accessToken, cloud
+  // credentials, or pairingCode to unauthenticated LAN candidates.
+  // Avoid unconditional mDNS probes on Wi-Fi for hosts that never opted into LAN Direct
+  // (or switched to Tailscale/SSH): default Android probes only after an observed opt-in hint.
+  const lanOptedIn = options.lanDirect !== undefined
+    ? options.lanDirect.enabled !== false
+    : Platform.OS === 'android' && await hasLanDirectOptIn(computer.hostDeviceId, computer.hostKey).catch(() => false)
+  throwIfAborted()
+  const tryLan = pairingCode === undefined
+    && lanOptedIn
+    && (Platform.OS === 'android' || options.lanDirect !== undefined)
+  if (tryLan) {
+    const lanBudgetMs = options.lanDirect?.budgetMs
+      ?? (handshakeTimeoutMs !== undefined
+        ? Math.min(LAN_DIRECT_BUDGET_MS, Math.max(200, Math.floor(handshakeTimeoutMs * 0.4)))
+        : LAN_DIRECT_BUDGET_MS)
+    const dialLanCandidate = async (candidateUrl: string, attemptSignal: AbortSignal, timeoutMs: number): Promise<RpcClient> => {
+      if (attemptSignal.aborted) throw Object.assign(new Error('Link dial aborted'), { code: 'LINK_ABORTED' })
+      // Use a fresh per-attempt random placeholder token so the phone's long-term Relay
+      // accessToken and cloud credentials never cross the wire to an unauthenticated LAN peer.
+      const ephemeralToken = randomToken(16)
+      const directTransport = new RelayTransport(candidateUrl, {
+        deviceId: identity.deviceId,
+        identityKey: identity.publicKey,
+        accessToken: ephemeralToken,
+        modeLabel: 'Direct',
+        watchdogSilenceMs: 30_000,
+        probeTimeoutMs: 15_000,
+        ...(Platform.OS === 'android' ? { createSocket: openAndroidRelaySocket } : {}),
+        targetDeviceId: computer.hostDeviceId,
+        handshakeTimeoutMs: Math.max(100, timeoutMs),
+      })
+      const secure = new SecureTransport(directTransport, identity, { deviceId: computer.hostDeviceId, identityKey: computer.hostKey }, {
+        hello: { name: phoneName(Platform.OS, Platform.constants as Parameters<typeof phoneName>[1]) },
+        handshakeTimeoutMs: Math.max(100, timeoutMs),
+      })
+      const client = new RpcClient(secure)
+      const onAbort = () => { void client.close().catch(() => {}) }
+      attemptSignal.addEventListener('abort', onAbort, { once: true })
+      try {
+        await client.connect()
+        if (attemptSignal.aborted || signal?.aborted) {
+          await client.close().catch(() => {})
+          throw Object.assign(new Error('Link dial aborted'), { code: 'LINK_ABORTED' })
+        }
+        return client
+      } catch (err) {
+        await client.close().catch(() => {})
+        throw err
+      } finally {
+        attemptSignal.removeEventListener('abort', onAbort)
+      }
+    }
+    const lanDeps: LanDirectDeps = {
+      getLocalLanSubnets: options.lanDirect?.deps?.getLocalLanSubnets ?? getLocalLanSubnets,
+      discoverLanServices: options.lanDirect?.deps?.discoverLanServices ?? discoverLanServices,
+      loadLanCandidates: options.lanDirect?.deps?.loadLanCandidates ?? loadLanCandidates,
+      saveLanCandidates: options.lanDirect?.deps?.saveLanCandidates ?? saveLanCandidates,
+    }
+    const directWinner = await tryLanDirectConnect({
+      computer,
+      signal,
+      budgetMs: lanBudgetMs,
+      ...(options.lanDirect?.discoveryBudgetMs !== undefined ? { discoveryBudgetMs: options.lanDirect.discoveryBudgetMs } : {}),
+      ...(options.lanDirect?.staggerMs !== undefined ? { staggerMs: options.lanDirect.staggerMs } : {}),
+      dialCandidate: dialLanCandidate,
+      deps: lanDeps,
+    })
+    if (directWinner !== null) return directWinner.client
+  }
+
   const allowCloudToken = canSendCloudTokenToRelay(computer.server)
   const connectWith = async (forceRefresh: boolean): Promise<RpcClient> => {
     throwIfAborted()

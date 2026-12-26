@@ -27,6 +27,10 @@ import {
   withBinary,
 } from '../../link.js'
 import {
+  DEFAULT_LAN_DIRECT_PORT,
+  LanDirectManager,
+} from './phone-lan.js'
+import {
   DEFAULT_DIRECT_PORT,
   DEFAULT_SSH_PORT,
   DEFAULT_SSH_REMOTE_PORT,
@@ -271,7 +275,7 @@ const REMOTE_LOCAL_FIELDS = [
   'corruptSessions',
   'cloudAuth',
 ]
-const REMOTE_PHONE_LOCAL_FIELDS = ['pairing', 'customServer', 'ssh', 'probe', 'tailscale', 'listening']
+const REMOTE_PHONE_LOCAL_FIELDS = ['pairing', 'customServer', 'ssh', 'probe', 'tailscale', 'listening', 'lanDirect']
 const BROWSER_SESSION_CARD_MAPS = ['questions', 'views', 'resolvedViews', 'closedCards']
 export const STATE_VIEW_ENDPOINTS = new Set([
   'state',
@@ -645,17 +649,26 @@ export function install(rt, {
   execFileFn,
   spawnFn,
   sshReadyGraceMs,
+  networkInterfacesFn,
+  createMdnsSocketFn,
+  mdnsEnabled,
+  mdnsPort,
+  lanRefreshIntervalMs,
 } = {}) {
   const path = join(rt.home, FILE)
   let data
   let registry
   let link = null
+  let lanManager = null
   let serveBridge = null
   let sshBridge = null
   let feedUntap = null
   let activeKey = null
+  let activeLanKey = null
   let runGen = 0
+  let lanGen = 0
   let stopTail = Promise.resolve()
+  let lanStopTail = Promise.resolve()
   let directRetryTimer = null
   let directRetryDelayMs = 5_000
   let transportStatus = null
@@ -761,11 +774,11 @@ export function install(rt, {
           }
           const item = queue.shift()
           const current = registry?.list().find(entry => entry.deviceId === deviceId)
-          if (current?.push === undefined || link === null) {
+          if (current?.push === undefined || (link === null && lanManager === null)) {
             pushQueues.delete(deviceId)
             return
           }
-          const connectedNow = new Set(link.connectedDevices())
+          const connectedNow = connectedDeviceIds()
           if (connectedNow.has(deviceId)) continue
           try {
             await deliverPush(current, item.notice, item.urgency, pushAbort.signal)
@@ -780,8 +793,8 @@ export function install(rt, {
   }
 
   const enqueueOfflinePushes = (notice) => {
-    if (link === null || notice === null || typeof notice !== 'object') return
-    const connectedNow = new Set(link.connectedDevices())
+    if ((link === null && lanManager === null) || notice === null || typeof notice !== 'object') return
+    const connectedNow = connectedDeviceIds()
     const urgency = isUrgentNoticeKind(notice.kind) ? 'high' : 'normal'
     for (const device of registry?.list() ?? []) {
       if (device.kind !== 'phone' || device.push === undefined || connectedNow.has(device.deviceId)) continue
@@ -997,15 +1010,54 @@ export function install(rt, {
     return payload
   }
 
-  const emitFeed = (running, event, payload) => {
-    running.emit(event, undefined, (targetDeviceId) => {
-      const target = lookupDevice(targetDeviceId)
-      if (target === undefined) return undefined
-      if (target.kind === 'phone') {
-        return event === 'live' ? remoteState(payload, remoteStateOpts(false)) : payload
-      }
-      return browserFeedPayload(event, payload)
-    })
+  const connectedDeviceIds = () => {
+    const ids = new Set()
+    for (const id of link?.connectedDevices() ?? []) ids.add(id)
+    for (const id of lanManager?.connectedDevices() ?? []) ids.add(id)
+    return ids
+  }
+  const activeTransportLinks = () => {
+    const list = []
+    if (link !== null) list.push(link)
+    if (lanManager !== null) list.push(...lanManager.activeLinks())
+    return list
+  }
+  const lanDirectConfig = () => {
+    const cfg = data?.lanDirect && typeof data.lanDirect === 'object' ? data.lanDirect : {}
+    return {
+      enabled: cfg.enabled === true,
+      port: Number.isInteger(cfg.port) ? cfg.port : DEFAULT_LAN_DIRECT_PORT,
+      portExplicit: cfg.portExplicit === true,
+    }
+  }
+  const lanDirectHintPayload = () => {
+    const mode = effectiveMode()
+    const cfg = lanDirectConfig()
+    const enabled = data?.on === true && (mode === 'official' || mode === 'custom-relay') && cfg.enabled
+    return {
+      enabled,
+      candidates: enabled ? (lanManager?.candidates() ?? []) : [],
+    }
+  }
+  const emitFeed = (event, payload) => {
+    const delivered = new Set()
+    for (const transport of activeTransportLinks()) {
+      transport.emit(event, undefined, (targetDeviceId) => {
+        if (delivered.has(targetDeviceId)) return undefined
+        const target = lookupDevice(targetDeviceId)
+        if (target === undefined) return undefined
+        if (event === 'lan-direct') {
+          if (target.kind !== 'phone') return undefined
+          delivered.add(targetDeviceId)
+          return payload
+        }
+        delivered.add(targetDeviceId)
+        if (target.kind === 'phone') {
+          return event === 'live' ? remoteState(payload, remoteStateOpts(false)) : payload
+        }
+        return browserFeedPayload(event, payload)
+      })
+    }
   }
 
   const streamBuffers = new Map()
@@ -1017,7 +1069,7 @@ export function install(rt, {
     }
     streamBuffers.clear()
   }
-  const flushStreamKey = (running, key) => {
+  const flushStreamKey = (key) => {
     const entry = streamBuffers.get(key)
     if (entry === undefined) return
     streamBuffers.delete(key)
@@ -1025,9 +1077,9 @@ export function install(rt, {
       clearTimeout(streamFlushTimer)
       streamFlushTimer = null
     }
-    if (link === running && readyCount > 0) emitFeed(running, 'stream', entry)
+    if (activeTransportLinks().length > 0 && readyCount > 0) emitFeed('stream', entry)
   }
-  const flushAllStreams = (running) => {
+  const flushAllStreams = () => {
     if (streamFlushTimer !== null) {
       clearTimeout(streamFlushTimer)
       streamFlushTimer = null
@@ -1035,15 +1087,15 @@ export function install(rt, {
     if (streamBuffers.size === 0) return
     const pending = [...streamBuffers.values()]
     streamBuffers.clear()
-    if (link !== running || readyCount <= 0) return
-    for (const entry of pending) emitFeed(running, 'stream', entry)
+    if (activeTransportLinks().length === 0 || readyCount <= 0) return
+    for (const entry of pending) emitFeed('stream', entry)
   }
 
   // Forwards one feed event to the connected devices. Live rapid stream deltas are
   // coalesced per attempt (see the flush helpers above); replayed frames bypass the
   // buffers because they carry the accumulated text as one snapshot, and buffering
   // them behind live deltas would corrupt the rebuild.
-  const forwardFeedEvent = (running, event, payload, { coalesce = true } = {}) => {
+  const forwardFeedEvent = (event, payload, { coalesce = true } = {}) => {
     if (event === 'terminal' || event === 'terminal-exit' || event === 'jobs' || event === 'workspace-changed') return
     if (readyCount > 0) {
       if (coalesce && event === 'stream'
@@ -1057,33 +1109,33 @@ export function install(rt, {
         const existing = streamBuffers.get(key)
         if (existing !== undefined) {
           existing.text += payload.text
-          if (existing.text.length >= STREAM_COALESCE_MAX_CHARS) flushStreamKey(running, key)
+          if (existing.text.length >= STREAM_COALESCE_MAX_CHARS) flushStreamKey(key)
         } else {
           streamBuffers.set(key, { ...payload })
           if (payload.text.length >= STREAM_COALESCE_MAX_CHARS) {
-            flushStreamKey(running, key)
+            flushStreamKey(key)
           } else if (streamFlushTimer === null) {
-            streamFlushTimer = setTimeout(() => flushAllStreams(running), STREAM_COALESCE_MS)
+            streamFlushTimer = setTimeout(() => flushAllStreams(), STREAM_COALESCE_MS)
             streamFlushTimer.unref?.()
           }
         }
       } else {
         if (coalesce && event === 'stream' && payload && typeof payload.sessionId === 'string' && typeof payload.attemptId === 'string') {
-          flushStreamKey(running, `${payload.sessionId}\0${payload.attemptId}`)
+          flushStreamKey(`${payload.sessionId}\0${payload.attemptId}`)
         } else if (coalesce && (event === 'message' || event === 'room')) {
-          flushAllStreams(running)
+          flushAllStreams()
         }
-        emitFeed(running, event, payload)
+        emitFeed(event, payload)
       }
     }
     if (event === 'notice') enqueueOfflinePushes(payload)
   }
 
   const reconcileFeed = (replay = false) => {
-    const running = link
-    const wantFeed = running !== null && (readyCount > 0 || hasPushDevices())
+    const hasTransport = link !== null || lanManager !== null
+    const wantFeed = hasTransport && (readyCount > 0 || hasPushDevices())
     if (wantFeed && feedUntap === null) {
-      feedUntap = rt.feedTap((event, payload) => forwardFeedEvent(running, event, payload))
+      feedUntap = rt.feedTap((event, payload) => forwardFeedEvent(event, payload))
     } else if (!wantFeed && feedUntap !== null) {
       clearStreamBuffers()
       feedUntap()
@@ -1095,9 +1147,9 @@ export function install(rt, {
     // Pending coalesced live deltas flush first and the replay bypasses the buffers:
     // its `start` frame resets the client's accumulation and its text frame carries the
     // full snapshot, so a buffered partial delta must never land after it.
-    if (replay && running !== null && readyCount > 0 && typeof rt.replayFeed === 'function') {
-      flushAllStreams(running)
-      rt.replayFeed((event, payload) => forwardFeedEvent(running, event, payload, { coalesce: false }))
+    if (replay && hasTransport && readyCount > 0 && typeof rt.replayFeed === 'function') {
+      flushAllStreams()
+      rt.replayFeed((event, payload) => forwardFeedEvent(event, payload, { coalesce: false }))
     }
   }
 
@@ -1496,8 +1548,13 @@ export function install(rt, {
       ? { ...answer, value: remoteState(answer.value, remoteStateOpts(browser)) }
       : endpoint === 'folders' && answer?.ok === true
         ? { ...answer, value: remoteFolders(answer.value) }
-        : browser && endpoint === 'hello' && answer?.ok === true && isPlainObject(answer.value)
-          ? { ...answer, value: sanitizeHelloForBrowser(answer.value) }
+        : endpoint === 'hello' && answer?.ok === true && isPlainObject(answer.value)
+          ? {
+              ...answer,
+              value: browser
+                ? sanitizeHelloForBrowser(answer.value)
+                : { ...answer.value, lanDirect: lanDirectHintPayload() },
+            }
           : browser && endpoint === 'notices' && answer?.ok === true && isPlainObject(answer.value) && Array.isArray(answer.value.notices)
             ? {
                 ...answer,
@@ -1535,17 +1592,47 @@ export function install(rt, {
     directRetryTimer.unref?.()
   }
   const authInfoCache = new Map()
+  const syncReadyCount = () => {
+    const count = connectedDeviceIds().size
+    const joined = count > readyCount
+    readyCount = count
+    if (count <= 0) clearStreamBuffers()
+    reconcileFeed(joined)
+    rt.notifyLive?.()
+  }
+  const evictOtherTransports = (deviceId, sourceLink) => {
+    if (sourceLink !== link) link?.disconnect(deviceId, 'CONNECTION_REPLACED')
+    lanManager?.disconnectExcept(deviceId, sourceLink, 'CONNECTION_REPLACED')
+    syncReadyCount()
+  }
+  const stopLanDirect = ({ notifyClients = false } = {}) => {
+    lanGen += 1
+    const runningLan = lanManager
+    lanManager = null
+    activeLanKey = null
+    if (runningLan === null) return lanStopTail
+    const next = lanStopTail.then(() => runningLan.stop()).then(() => {
+      syncReadyCount()
+      if (notifyClients) emitFeed('lan-direct', lanDirectHintPayload())
+    }, () => undefined)
+    lanStopTail = next
+    return next
+  }
   const stop = ({ resetRetry = true } = {}) => {
     runGen += 1
+    lanGen += 1
     clearDirectRetry()
     if (resetRetry) directRetryDelayMs = 5_000
     const running = link
+    const runningLan = lanManager
     const runningServe = serveBridge
     const runningSsh = sshBridge
     link = null
+    lanManager = null
     serveBridge = null
     sshBridge = null
     activeKey = null
+    activeLanKey = null
     transportStatus = null
     transportError = undefined
     readyCount = 0
@@ -1558,12 +1645,14 @@ export function install(rt, {
     // Chain teardown after any in-flight start/stop transition so a superseded
     // `TailscaleServeBridge.start()` or `DirectHostLink.listen()` finishes and rolls
     // back before the next generation starts or `ctx.dispose()` resolves.
-    const next = stopTail.then(() => Promise.all([
+    const next = Promise.all([stopTail, lanStopTail]).then(() => Promise.all([
       runningSsh?.stop(),
       runningServe?.stop(),
+      runningLan?.stop(),
       running?.stop(),
     ])).then(() => undefined, () => undefined)
     stopTail = next
+    lanStopTail = next
     return next
   }
 
@@ -1577,12 +1666,13 @@ export function install(rt, {
       : Promise.reject(Object.assign(new Error(`Unknown method ${method}`), { code: 'METHOD_NOT_FOUND' })),
     // Feed events ride the link while a phone is connected, and also when an
     // offline phone has an E2E push subscription registered.
-    onReadyCount: count => {
+    onReadyCount: () => {
       if (myGen !== runGen) return
-      const joined = count > readyCount
-      readyCount = count
-      if (count <= 0) clearStreamBuffers()
-      reconcileFeed(joined)
+      syncReadyCount()
+    },
+    onDeviceReady: (deviceId) => {
+      if (myGen !== runGen) return
+      evictOtherTransports(deviceId, link)
     },
     onStatus: () => {
       if (myGen !== runGen) return
@@ -1860,6 +1950,61 @@ export function install(rt, {
     stopTail = job.then(() => undefined, () => undefined)
   }
 
+  const reconcileLanDirect = () => {
+    const mode = effectiveMode()
+    const cfg = lanDirectConfig()
+    const wantLan = data.on === true
+      && serve !== null
+      && blocked === undefined
+      && (mode === 'official' || mode === 'custom-relay')
+      && cfg.enabled === true
+    const nextLanKey = wantLan ? `${cfg.port}:${cfg.portExplicit ? 'explicit' : 'auto'}` : null
+    if ((lanManager !== null || activeLanKey !== null) && (!wantLan || activeLanKey !== nextLanKey)) {
+      void stopLanDirect({ notifyClients: true })
+    }
+    if (!wantLan || activeLanKey === nextLanKey) return
+    activeLanKey = nextLanKey
+    const myLanGen = ++lanGen
+    const manager = new LanDirectManager({
+      identity: identity(),
+      name: hostname(),
+      port: cfg.port,
+      portExplicit: cfg.portExplicit,
+      // LAN Direct strictly admits already-paired phones only (never pairing codes or browsers).
+      admits: (deviceId, key) => registry.isPaired(deviceId, key, { kind: 'phone' }),
+      authorize: (deviceId, key) => registry.isPaired(deviceId, key, { kind: 'phone' }),
+      handle: (method, params, request) => method === 'bot'
+        ? callBot(params, request.signal, request.deviceId, { binary: request.binary, supportsBinary: request.supportsBinary === true })
+        : Promise.reject(Object.assign(new Error(`Unknown method ${method}`), { code: 'METHOD_NOT_FOUND' })),
+      onReadyCount: () => {
+        if (myLanGen !== lanGen) return
+        syncReadyCount()
+      },
+      onDeviceReady: (deviceId, sourceLink) => {
+        if (myLanGen !== lanGen) return
+        evictOtherTransports(deviceId, sourceLink)
+      },
+      onChange: () => {
+        if (myLanGen !== lanGen) return
+        emitFeed('lan-direct', lanDirectHintPayload())
+        rt.notifyLive?.()
+      },
+      ...(networkInterfacesFn ? { networkInterfacesFn } : {}),
+      ...(createMdnsSocketFn ? { createMdnsSocketFn } : {}),
+      ...(mdnsEnabled !== undefined ? { mdnsEnabled } : {}),
+      ...(mdnsPort !== undefined ? { mdnsPort } : {}),
+      ...(lanRefreshIntervalMs !== undefined ? { refreshIntervalMs: lanRefreshIntervalMs } : {}),
+      warn: rt.warn,
+    })
+    lanManager = manager
+    const job = lanStopTail.then(() => {
+      if (myLanGen !== lanGen || lanManager !== manager) return
+      manager.start()
+      reconcileFeed()
+    })
+    lanStopTail = job.then(() => undefined, () => undefined)
+  }
+
   const reconcile = () => {
     read()
     const mode = effectiveMode()
@@ -1871,16 +2016,18 @@ export function install(rt, {
     const want = data.on === true && serve !== null && blocked === undefined
     const nextKey = configKey()
     if ((link !== null || activeKey !== null) && (!want || activeKey !== nextKey)) void stop()
-    if (!want || activeKey === nextKey) return
-    activeKey = nextKey
-    const myGen = ++runGen
-    if (mode === 'official' || mode === 'custom-relay') {
-      startRelayLink(serverUrl(), myGen)
-    } else if (mode === 'tailscale') {
-      startTailscaleLink(myGen)
-    } else if (mode === 'ssh') {
-      startSshLink(myGen)
+    if (want && activeKey !== nextKey) {
+      activeKey = nextKey
+      const myGen = ++runGen
+      if (mode === 'official' || mode === 'custom-relay') {
+        startRelayLink(serverUrl(), myGen)
+      } else if (mode === 'tailscale') {
+        startTailscaleLink(myGen)
+      } else if (mode === 'ssh') {
+        startSshLink(myGen)
+      }
     }
+    reconcileLanDirect()
   }
 
   rt.phoneOnCloudAuthChanged = () => {
@@ -1908,11 +2055,19 @@ export function install(rt, {
     const mode = effectiveMode()
     const ts = tailscaleConfig()
     const ssh = sshConfig()
-    const connected = new Set(link?.connectedDevices() ?? [])
+    const lan = lanDirectConfig()
+    const relayConnected = new Set(link?.connectedDevices() ?? [])
+    const lanConnected = new Set(lanManager?.connectedDevices() ?? [])
+    const connected = new Set([...relayConnected, ...lanConnected])
     const authError = link?.authError
     const authRequired = authError === 'ACCOUNT_AUTH_REQUIRED' || authError === 'ACCOUNT_AUTH_INVALID'
     const reason = blocked ?? transportError ?? link?.error
     const effectivePort = link?.listeningPort ?? ssh.localPort
+    const lanListening = lanManager?.candidates() ?? []
+    const lanStatus = !data.on || blocked !== undefined || !lan.enabled || (mode !== 'official' && mode !== 'custom-relay')
+      ? 'off'
+      : (lanManager?.status ?? 'off')
+    const lanError = lanStatus === 'off' ? undefined : lanManager?.error
     return {
       mode,
       server: serverUrl(),
@@ -1923,6 +2078,13 @@ export function install(rt, {
       ...(link?.listeningHost !== undefined && link?.listeningPort !== undefined
         ? { listening: { host: link.listeningHost, port: link.listeningPort } }
         : {}),
+      lanDirect: {
+        enabled: lan.enabled,
+        port: lan.port,
+        status: lanStatus,
+        listening: lanListening,
+        ...(lanError === undefined ? {} : { error: lanError }),
+      },
       tailscale: ts,
       ssh: {
         ...ssh,
@@ -1948,6 +2110,7 @@ export function install(rt, {
           pairedAt,
           kind,
           connected: connected.has(deviceId),
+          ...(lanConnected.has(deviceId) ? { via: 'lan' } : relayConnected.has(deviceId) ? { via: 'relay' } : {}),
           ...(push !== undefined ? { push: { kind: push.kind } } : {}),
         })),
         // A device whose revocation persistence failed is revoked for real —
@@ -2038,6 +2201,25 @@ export function install(rt, {
             publicUrl,
           }
         }
+        if (body.lanDirect !== undefined && body.lanDirect !== null && typeof body.lanDirect === 'object') {
+          const prev = lanDirectConfig()
+          const patch = body.lanDirect
+          let port = prev.port
+          let portExplicit = prev.portExplicit
+          if (patch.port !== undefined) {
+            try {
+              port = normalizePort(patch.port, DEFAULT_LAN_DIRECT_PORT, { min: 1024, max: 65535, allowZero: true })
+            } catch (error) {
+              throw invalid(error.message)
+            }
+            portExplicit = patch.port !== '' && patch.port !== null
+          }
+          data.lanDirect = {
+            enabled: patch.enabled !== undefined ? patch.enabled === true : prev.enabled,
+            port,
+            portExplicit,
+          }
+        }
         if (body.on !== undefined) data.on = body.on === true
         if (beforeUrl !== serverUrl() || beforeMode !== effectiveMode()) {
           pairing = null
@@ -2049,6 +2231,7 @@ export function install(rt, {
       }
       case 'phone-probe': {
         await runProbe()
+        if (lanManager !== null) await lanManager.refresh()
         // If Tailscale or SSH direct mode is offline, clear failed state so reconcile retries immediately.
         const mode = effectiveMode()
         if ((mode === 'tailscale' || mode === 'ssh') && data.on && combinedStatus() === 'offline') {
@@ -2146,7 +2329,8 @@ export function install(rt, {
         pushRegistrations.delete(id)
         clearPushQueue(id)
         link?.disconnect(id)
-        reconcileFeed()
+        lanManager?.disconnect(id)
+        syncReadyCount()
         if (diskError !== undefined) throw diskError
         break
       }

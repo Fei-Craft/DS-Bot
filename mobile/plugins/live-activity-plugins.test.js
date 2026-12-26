@@ -142,10 +142,17 @@ test('android-native plugin wires all Live Activity Kotlin files, permissions, a
   for (const file of KOTLIN_FILES) {
     assert.equal(existsSync(join(androidDir, file)), true, `missing Kotlin file: ${file}`)
   }
-  for (const file of ['DsBotVendorInfo.kt', 'DsBotLiveContent.kt', 'DsBotXiaomiFocus.kt', 'DsBotLiveActivity.kt']) {
+  for (const file of ['DsBotLanDiscoveryModule.kt', 'DsBotVendorInfo.kt', 'DsBotLiveContent.kt', 'DsBotXiaomiFocus.kt', 'DsBotLiveActivity.kt']) {
     assert.ok(KOTLIN_FILES.includes(file), `KOTLIN_FILES missing ${file}`)
   }
-  assert.ok(REQUIRED_PERMISSIONS.includes('android.permission.POST_PROMOTED_NOTIFICATIONS'))
+  for (const perm of [
+    'android.permission.ACCESS_NETWORK_STATE',
+    'android.permission.ACCESS_WIFI_STATE',
+    'android.permission.CHANGE_WIFI_MULTICAST_STATE',
+    'android.permission.POST_PROMOTED_NOTIFICATIONS',
+  ]) {
+    assert.ok(REQUIRED_PERMISSIONS.includes(perm), `REQUIRED_PERMISSIONS missing ${perm}`)
+  }
 
   const manifest = patchManifest({
     manifest: {
@@ -155,6 +162,13 @@ test('android-native plugin wires all Live Activity Kotlin files, permissions, a
   })
   const perms = manifest.manifest['uses-permission'].map(entry => entry.$['android:name'])
   assert.ok(perms.includes('android.permission.POST_PROMOTED_NOTIFICATIONS'))
+  assert.ok(perms.includes('android.permission.CHANGE_WIFI_MULTICAST_STATE'))
+  const lanModuleSrc = readFileSync(join(androidDir, 'DsBotLanDiscoveryModule.kt'), 'utf8')
+  assert.match(lanModuleSrc, /fun getLocalLanSubnets\(promise: Promise\)/)
+  assert.match(lanModuleSrc, /fun discoverLanServices\(serviceType: String\?, timeoutMs: Int, promise: Promise\)/)
+  assert.match(lanModuleSrc, /createMulticastLock\("dsbot-lan-nsd"\)/)
+  const pkgSrc = readFileSync(join(androidDir, 'DsBotAndroidPackage.kt'), 'utf8')
+  assert.match(pkgSrc, /DsBotLanDiscoveryModule\.NAME/)
 
   const moduleSrc = readFileSync(join(androidDir, 'DsBotNotificationsModule.kt'), 'utf8')
   for (const method of [

@@ -4212,6 +4212,15 @@ var init_zh = __esm({
       "Local listener offline. Trying again…": "本地监听已断开，正在重试…",
       "Set a wss:// Public address first": "请先填写外部 wss:// 访问地址",
       "Not configured": "未配置",
+      "Trusted LAN direct": "可信局域网直连",
+      "Connect paired Android phones directly on the same trusted Wi-Fi or LAN": "同一可信 Wi-Fi 或局域网内，已配对的 Android 手机自动优先直连",
+      "Turns on with phone access": "开启手机访问后自动生效",
+      "Listening on {addresses}": "正在监听 {addresses}",
+      "Phone online (LAN)": "手机在线（局域网）",
+      "Relay offline · LAN direct ready": "中转离线 · 局域网直连已就绪",
+      "Connected (LAN)": "已连接（局域网）",
+      "No private LAN network interface found": "未检测到私有局域网网卡",
+      "Could not bind a private LAN interface": "无法监听私有局域网接口",
       "Not checked": "未检测",
       "Tailscale is not running": "Tailscale 未运行",
       "Tailscale is not installed": "未安装 Tailscale",
@@ -8117,6 +8126,15 @@ var init_ja = __esm({
       "Local listener offline. Trying again…": "ローカルリスナーがオフラインです。再試行しています…",
       "Set a wss:// Public address first": "先に wss:// 公開アドレスを設定してください",
       "Not configured": "未設定",
+      "Trusted LAN direct": "信頼できる LAN 直接接続",
+      "Connect paired Android phones directly on the same trusted Wi-Fi or LAN": "同じ信頼できる Wi-Fi または LAN 上でペアリング済みの Android 端末と直接接続します",
+      "Turns on with phone access": "スマートフォンアクセスと同時に有効になります",
+      "Listening on {addresses}": "{addresses} で待機中",
+      "Phone online (LAN)": "スマートフォン接続中（LAN）",
+      "Relay offline · LAN direct ready": "リレーオフライン · LAN 直接接続準備完了",
+      "Connected (LAN)": "接続済み（LAN）",
+      "No private LAN network interface found": "プライベート LAN ネットワークインターフェースが見つかりません",
+      "Could not bind a private LAN interface": "プライベート LAN インターフェースをバインドできませんでした",
       "Not checked": "未確認",
       "Tailscale is not running": "Tailscale が起動していません",
       "Tailscale is not installed": "Tailscale がインストールされていません",
@@ -12902,6 +12920,15 @@ var init_ko = __esm({
       "Local listener offline. Trying again…": "로컬 리스너가 오프라인입니다. 다시 시도 중…",
       "Set a wss:// Public address first": "먼저 wss:// 외부 주소를 입력하세요",
       "Not configured": "설정되지 않음",
+      "Trusted LAN direct": "신뢰할 수 있는 LAN 직접 연결",
+      "Connect paired Android phones directly on the same trusted Wi-Fi or LAN": "같은 신뢰할 수 있는 Wi-Fi 또는 LAN에서 페어링된 Android 휴대폰을 직접 연결합니다",
+      "Turns on with phone access": "휴대폰 액세스와 함께 켜집니다",
+      "Listening on {addresses}": "{addresses}에서 수신 대기 중",
+      "Phone online (LAN)": "휴대폰 온라인(LAN)",
+      "Relay offline · LAN direct ready": "릴레이 오프라인 · LAN 직접 연결 준비됨",
+      "Connected (LAN)": "연결됨(LAN)",
+      "No private LAN network interface found": "사설 LAN 네트워크 인터페이스를 찾을 수 없습니다",
+      "Could not bind a private LAN interface": "사설 LAN 인터페이스에 바인딩할 수 없습니다",
       "Not checked": "확인되지 않음",
       "Tailscale is not running": "Tailscale이 실행 중이 아닙니다",
       "Tailscale is not installed": "Tailscale이 설치되어 있지 않습니다",
@@ -17688,6 +17715,15 @@ var init_es = __esm({
       "Local listener offline. Trying again…": "Escucha local sin conexión. Reintentando…",
       "Set a wss:// Public address first": "Configura primero una dirección pública wss://",
       "Not configured": "Sin configurar",
+      "Trusted LAN direct": "Conexión directa LAN de confianza",
+      "Connect paired Android phones directly on the same trusted Wi-Fi or LAN": "Conecta teléfonos Android emparejados directamente en la misma red Wi-Fi o LAN de confianza",
+      "Turns on with phone access": "Se activa junto con el acceso móvil",
+      "Listening on {addresses}": "Escuchando en {addresses}",
+      "Phone online (LAN)": "Teléfono en línea (LAN)",
+      "Relay offline · LAN direct ready": "Relé sin conexión · LAN directa lista",
+      "Connected (LAN)": "Conectado (LAN)",
+      "No private LAN network interface found": "No se encontró ninguna interfaz de red LAN privada",
+      "Could not bind a private LAN interface": "No se pudo enlazar una interfaz LAN privada",
       "Not checked": "Sin comprobar",
       "Tailscale is not running": "Tailscale no se está ejecutando",
       "Tailscale is not installed": "Tailscale no está instalado",
@@ -22430,6 +22466,15 @@ var init_fr = __esm({
       "Local listener offline. Trying again…": "Écoute locale hors ligne. Nouvelle tentative…",
       "Set a wss:// Public address first": "Définissez d'abord une adresse publique wss://",
       "Not configured": "Non configuré",
+      "Trusted LAN direct": "Connexion directe LAN de confiance",
+      "Connect paired Android phones directly on the same trusted Wi-Fi or LAN": "Connecte directement les téléphones Android appairés sur le même réseau Wi-Fi ou LAN de confiance",
+      "Turns on with phone access": "S'active avec l'accès téléphone",
+      "Listening on {addresses}": "En écoute sur {addresses}",
+      "Phone online (LAN)": "Téléphone en ligne (LAN)",
+      "Relay offline · LAN direct ready": "Relais hors ligne · LAN direct prêt",
+      "Connected (LAN)": "Connecté (LAN)",
+      "No private LAN network interface found": "Aucune interface réseau LAN privée détectée",
+      "Could not bind a private LAN interface": "Impossible de lier une interface LAN privée",
       "Not checked": "Non vérifié",
       "Tailscale is not running": "Tailscale n'est pas en cours d'exécution",
       "Tailscale is not installed": "Tailscale n'est pas installé",
@@ -27215,6 +27260,15 @@ var init_de = __esm({
       "Local listener offline. Trying again…": "Lokaler Listener offline. Erneuter Versuch…",
       "Set a wss:// Public address first": "Zuerst eine öffentliche wss://-Adresse angeben",
       "Not configured": "Nicht konfiguriert",
+      "Trusted LAN direct": "Vertrauenswürdige LAN-Direktverbindung",
+      "Connect paired Android phones directly on the same trusted Wi-Fi or LAN": "Verbindet gekoppelte Android-Telefone direkt im selben vertrauenswürdigen WLAN oder LAN",
+      "Turns on with phone access": "Wird zusammen mit dem Telefonzugriff aktiviert",
+      "Listening on {addresses}": "Lauscht auf {addresses}",
+      "Phone online (LAN)": "Telefon online (LAN)",
+      "Relay offline · LAN direct ready": "Relay offline · LAN-Direktverbindung bereit",
+      "Connected (LAN)": "Verbunden (LAN)",
+      "No private LAN network interface found": "Keine private LAN-Netzwerkschnittstelle gefunden",
+      "Could not bind a private LAN interface": "Private LAN-Schnittstelle konnte nicht gebunden werden",
       "Not checked": "Nicht geprüft",
       "Tailscale is not running": "Tailscale läuft nicht",
       "Tailscale is not installed": "Tailscale ist nicht installiert",
@@ -98321,6 +98375,7 @@ function browserPairingUrl(server, browserUri) {
 var import_react95 = require("react");
 init_i18n();
 var OFFICIAL_RELAY = "wss://relay.dsbot.app/v1/link";
+var DEFAULT_LAN = { enabled: false, port: 8791, status: "off", listening: [] };
 var DEFAULT_TS = { useServe: true, servePort: 8443, localPort: 8789, publicUrl: "" };
 var DEFAULT_SSH = {
   managed: false,
@@ -98343,6 +98398,7 @@ var OFF2 = {
   on: false,
   status: "off",
   webSupported: true,
+  lanDirect: DEFAULT_LAN,
   tailscale: DEFAULT_TS,
   ssh: DEFAULT_SSH,
   phones: [],
@@ -98374,6 +98430,9 @@ function phoneErrorText(phone) {
   return hostText(raw);
 }
 function statusText3(phone, mode) {
+  if (phone.on && phone.status === "offline" && (mode === "official" || mode === "custom-relay") && phone.lanDirect?.enabled && phone.lanDirect?.status === "online") {
+    return (phone.phones ?? []).some((entry) => entry.connected) ? t("Phone online (LAN)") : t("Relay offline · LAN direct ready");
+  }
   if (phone.error) return phoneErrorText(phone);
   if (!phone.on) return t("Off");
   if (phone.status === "online") {
@@ -98385,6 +98444,16 @@ function statusText3(phone, mode) {
     return t("Cannot reach the Server. Trying again…");
   }
   return t("Connecting…");
+}
+function lanHint(phone, lan) {
+  if (!lan.enabled) return t("Connect paired Android phones directly on the same trusted Wi-Fi or LAN");
+  if (!phone.on) return t("Turns on with phone access");
+  if (lan.error) return hostText(lan.error);
+  if (lan.status === "online") {
+    const addresses = (lan.listening ?? []).map((entry) => `${entry.host}:${entry.port}`).join(", ");
+    return addresses ? t("Listening on {addresses}", { addresses }) : t("Ready");
+  }
+  return t("Starting…");
 }
 function serverHost(value) {
   const raw = String(value ?? "").trim();
@@ -98438,6 +98507,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   const readOnly = Boolean(roster?.readOnly);
   const phone = roster.phone ?? OFF2;
   const mode = effectiveMode(phone);
+  const lan = { ...DEFAULT_LAN, ...phone.lanDirect };
   const ts = { ...DEFAULT_TS, ...phone.tailscale ?? {} };
   const ssh = { ...DEFAULT_SSH, ...phone.ssh ?? {}, commands: { ...DEFAULT_SSH.commands, ...phone.ssh?.commands ?? {} } };
   const cloudAuth = roster.cloudAuth ?? null;
@@ -98694,6 +98764,25 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
         }, cloudSignedIn ? t("Manage") : t("Sign in"))
       ) : null,
       mode === "official" ? (0, import_react95.createElement)(Row4, { label: t("Server"), hint: serverHost(OFFICIAL_RELAY) }) : null,
+      // Trusted LAN direct coexistence (Relay modes only)
+      mode === "official" || mode === "custom-relay" ? (0, import_react95.createElement)(
+        Row4,
+        {
+          label: t("Trusted LAN direct"),
+          settingId: "phone-lan-direct",
+          hint: lanHint(phone, lan),
+          className: lan.enabled && phone.on && lan.status === "offline" ? "bt-phone-warn" : ""
+        },
+        (0, import_react95.createElement)(Switch, {
+          on: lan.enabled,
+          label: t("Trusted LAN direct"),
+          disabled: busy || readOnly,
+          onChange: (enabled) => {
+            if (readOnly) return;
+            void run2(actions.phoneSet({ lanDirect: { enabled } }));
+          }
+        })
+      ) : null,
       // Custom relay details
       mode === "custom-relay" ? (0, import_react95.createElement)(
         "div",
@@ -99121,7 +99210,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
     (0, import_react95.createElement)(Section2, { title: t("Paired devices"), settingId: "phone-devices" }, phone.phones.length === 0 ? (0, import_react95.createElement)("div", { className: "bt-set-row" }, (0, import_react95.createElement)("span", { className: "bt-set-hint" }, t("No phones yet"))) : phone.phones.map((entry) => (0, import_react95.createElement)(Row4, {
       key: entry.id,
       label: entry.kind === "browser" ? t("Web browser") : entry.name || t("Phone"),
-      hint: entry.connected ? t("Connected") : t("Paired on {date}", { date: new Date(entry.pairedAt).toLocaleDateString(dateLocale(), { dateStyle: "medium" }) })
+      hint: entry.connected ? entry.via === "lan" ? t("Connected (LAN)") : t("Connected") : t("Paired on {date}", { date: new Date(entry.pairedAt).toLocaleDateString(dateLocale(), { dateStyle: "medium" }) })
     }, (0, import_react95.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: () => {
       if (!readOnly) void run2(actions.phoneRemove(entry.id));
     } }, t("Remove")))))
@@ -112398,6 +112487,7 @@ var SEARCH_ENTRIES = [
   { id: "phone", label: "Phone", group: "Connect", page: "phone", icon: "phone", isPage: true, keywords: "mobile app qr relay tailscale ssh android ios remote 手机 二维码 远控 配对 移动端" },
   { id: "phone-access", label: "Phone access", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-access", keywords: "phone access remote enable mobile 手机访问 开启手机远控 远程访问" },
   { id: "phone-mode", label: "Connection mode", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-mode", keywords: "connection mode relay tailscale ssh reverse tunnel custom server 连接方式 中继 服务器 反向隧道 内网穿透" },
+  { id: "phone-lan-direct", label: "Trusted LAN direct", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-lan-direct", keywords: "lan direct wifi local network android offline 局域网 直连 离线 本地网络" },
   { id: "phone-pair", label: "Pair a phone", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-pair", keywords: "pair phone qr code scan 配对手机 显示二维码 扫码配对" },
   { id: "phone-devices", label: "Paired devices", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-devices", keywords: "paired devices phones revoke disconnect 已配对设备 手机列表" },
   { id: "api", label: "API", group: "Connect", page: "api", icon: "api", isPage: true, keywords: "token port client external agent mcp api local server 端口 令牌 本地接口" },

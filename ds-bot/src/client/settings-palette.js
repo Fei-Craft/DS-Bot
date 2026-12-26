@@ -102,6 +102,7 @@ export const SEARCH_ENTRIES = [
   { id: 'phone', label: 'Phone', group: 'Connect', page: 'phone', icon: 'phone', isPage: true, keywords: 'mobile app qr relay tailscale ssh android ios remote 手机 二维码 远控 配对 移动端' },
   { id: 'phone-access', label: 'Phone access', group: 'Connect', section: 'Phone', page: 'phone', icon: 'phone', settingId: 'phone-access', keywords: 'phone access remote enable mobile 手机访问 开启手机远控 远程访问' },
   { id: 'phone-mode', label: 'Connection mode', group: 'Connect', section: 'Phone', page: 'phone', icon: 'phone', settingId: 'phone-mode', keywords: 'connection mode relay tailscale ssh reverse tunnel custom server 连接方式 中继 服务器 反向隧道 内网穿透' },
+  { id: 'phone-lan-direct', label: 'Trusted LAN direct', group: 'Connect', section: 'Phone', page: 'phone', icon: 'phone', settingId: 'phone-lan-direct', keywords: 'lan direct wifi local network android offline 局域网 直连 离线 本地网络' },
   { id: 'phone-pair', label: 'Pair a phone', group: 'Connect', section: 'Phone', page: 'phone', icon: 'phone', settingId: 'phone-pair', keywords: 'pair phone qr code scan 配对手机 显示二维码 扫码配对' },
   { id: 'phone-devices', label: 'Paired devices', group: 'Connect', section: 'Phone', page: 'phone', icon: 'phone', settingId: 'phone-devices', keywords: 'paired devices phones revoke disconnect 已配对设备 手机列表' },
   { id: 'api', label: 'API', group: 'Connect', page: 'api', icon: 'api', isPage: true, keywords: 'token port client external agent mcp api local server 端口 令牌 本地接口' },

@@ -1,5 +1,6 @@
 import * as SecureStore from './storage'
 import { deviceIdFor, generateKeyPair, randomToken, type DeviceIdentity, type PairingOffer } from '../../link/src/index.ts'
+import { clearLanCandidates, setLanDirectOptIn } from './team/lan-cache.ts'
 
 export interface PhoneIdentity extends DeviceIdentity {
   accessToken: string
@@ -73,6 +74,10 @@ export async function addComputer(offer: PairingOffer): Promise<SavedComputer> {
   const list = await listComputers()
   // Pairing again with a known computer (new Server address, new key) replaces its entry in place.
   const known = list.computers.find(item => item.hostDeviceId === offer.hostDeviceId)
+  if (known !== undefined && (known.hostKey !== offer.hostKey || known.server !== offer.server)) {
+    void clearLanCandidates(offer.hostDeviceId).catch(() => {})
+    void setLanDirectOptIn(offer.hostDeviceId, offer.hostKey, false).catch(() => {})
+  }
   const computer: StoredComputer = { server: offer.server, hostDeviceId: offer.hostDeviceId, hostKey: offer.hostKey, name: offer.name, addedAt: known?.addedAt ?? Date.now() }
   list.computers = known === undefined ? [...list.computers, computer] : list.computers.map(item => item === known ? computer : item)
   list.activeId = computer.hostDeviceId
@@ -91,6 +96,7 @@ export async function removeComputer(hostDeviceId: string): Promise<StoredComput
   list.computers = list.computers.filter(item => item.hostDeviceId !== hostDeviceId)
   if (list.activeId === hostDeviceId) list.activeId = list.computers[0]?.hostDeviceId ?? null
   await SecureStore.setItemAsync(COMPUTERS, JSON.stringify(list), LOCAL)
+  await clearLanCandidates(hostDeviceId).catch(() => {})
   return list.computers
 }
 

@@ -18,6 +18,7 @@ const KOTLIN_FILES = [
   'DsBotBackgroundService.kt',
   'DsBotBootReceiver.kt',
   'DsBotHeadlessRunner.kt',
+  'DsBotLanDiscoveryModule.kt',
   'DsBotLiveActivity.kt',
   'DsBotLiveContent.kt',
   'DsBotMediaModule.kt',
@@ -32,6 +33,9 @@ const KOTLIN_FILES = [
 ]
 
 const REQUIRED_PERMISSIONS = [
+  'android.permission.ACCESS_NETWORK_STATE',
+  'android.permission.ACCESS_WIFI_STATE',
+  'android.permission.CHANGE_WIFI_MULTICAST_STATE',
   'android.permission.REQUEST_INSTALL_PACKAGES',
   'android.permission.FOREGROUND_SERVICE',
   'android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING',

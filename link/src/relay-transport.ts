@@ -41,6 +41,8 @@ export interface RelayTransportOptions {
   watchdogSilenceMs?: number
   /** Silence after a probe that declares the link dead; default 10 s. */
   probeTimeoutMs?: number
+  /** Reported transport mode label when connected (defaults to 'Relay'). */
+  modeLabel?: 'Relay' | 'Direct'
   createSocket?: (url: string) => WebSocket
   /** Optional fetch implementation for throttled capacity probing after pre-open upgrade failures. */
   fetch?: typeof fetch
@@ -416,7 +418,7 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
 
   getStats(): TransportStats {
     const connected = this.socket?.readyState === 1
-    return { mode: connected ? 'Relay' : 'Disconnected', connected, bytesSent: this.bytesSent, bytesReceived: this.bytesReceived }
+    return { mode: connected ? (this.options.modeLabel ?? 'Relay') : 'Disconnected', connected, bytesSent: this.bytesSent, bytesReceived: this.bytesReceived }
   }
 
   private offeredCapabilities(): string[] {

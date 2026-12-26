@@ -6760,10 +6760,10 @@ var HostTunnelController = class {
   connectedDevices() {
     return [...new Set([...this.readyTunnels.values()].map((tunnel) => tunnel.deviceId))];
   }
-  /** Ends every link of a device, for example when the user removes it. */
-  disconnect(deviceId) {
+  /** Ends every link of a device, for example when the user removes it or replaces its transport. */
+  disconnect(deviceId, code = "DEVICE_REVOKED") {
     for (const tunnel of [...this.pendingTunnels.values(), ...this.readyTunnels.values()]) {
-      if (tunnel.deviceId === deviceId) this.options.dropTunnel(tunnel, "DEVICE_REVOKED");
+      if (tunnel.deviceId === deviceId) this.options.dropTunnel(tunnel, code);
     }
   }
   /** Tells every connected phone that something changed. Returning undefined from forDevice skips that device. */
@@ -12019,6 +12019,13 @@ var DeviceRegistry = class {
     if (this.pairing !== void 0 && this.now() >= this.pairing.expiresAt) this.pairing = void 0;
     return this.pairing !== void 0;
   }
+  /** Whether a device is already paired (never accepts pairing codes or unpaired devices). */
+  isPaired(deviceId, identityKey, options) {
+    const device = this.devices.get(deviceId);
+    if (device === void 0 || !sameText(device.identityKey, identityKey)) return false;
+    if (options?.kind !== void 0 && device.kind !== options.kind) return false;
+    return true;
+  }
   /** Whether a device may start a handshake: it is paired, or a pairing code is open. */
   admits(deviceId, identityKey) {
     return this.matches(deviceId, identityKey) || this.pairingOpen();
@@ -12209,8 +12216,8 @@ var HostLink = class {
     return this.tunnels.connectedDevices();
   }
   /** Ends every link of a device, for example when the user removes it. */
-  disconnect(deviceId) {
-    this.tunnels.disconnect(deviceId);
+  disconnect(deviceId, code) {
+    this.tunnels.disconnect(deviceId, code);
   }
   /** Tells every connected phone that something changed. */
   emit(event, data, forDevice) {
@@ -12651,6 +12658,10 @@ var HostLink = class {
         data: toBase64Url(reply)
       });
       for (const existing of replacing) this.dropTunnel(existing, "CONNECTION_REPLACED");
+      try {
+        this.options.onDeviceReady?.(tunnel.deviceId, tunnel.connectionId);
+      } catch {
+      }
     } catch (error) {
       this.dropTunnel(tunnel, error instanceof TunnelError ? error.code : "HANDSHAKE_FAILED");
     }
@@ -12703,6 +12714,126 @@ function toUint8Array(raw) {
   if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
   if (ArrayBuffer.isView(raw)) return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
   return void 0;
+}
+
+// src/lan.ts
+var LAN_MDNS_SERVICE_TYPE = "_dsbot-link._tcp";
+var LAN_MDNS_SERVICE_DOMAIN = `${LAN_MDNS_SERVICE_TYPE}.local`;
+var DEFAULT_LAN_DIRECT_PORT = 8791;
+var LAN_TAG_DOMAIN = new TextEncoder().encode("dsbot-lan-v1:");
+function lanDiscoveryTag(hostKey) {
+  const key = fromBase64Url(hostKey);
+  if (key.byteLength !== 32) throw new Error("X25519 public keys must be 32 bytes");
+  const input = new Uint8Array(LAN_TAG_DOMAIN.byteLength + key.byteLength);
+  input.set(LAN_TAG_DOMAIN, 0);
+  input.set(key, LAN_TAG_DOMAIN.byteLength);
+  const digest = sha2562(input);
+  let hex = "";
+  for (let i = 0; i < 8; i += 1) {
+    hex += digest[i].toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+function parseIpv4(ip) {
+  if (typeof ip !== "string") return null;
+  const parts = ip.split(".");
+  if (parts.length !== 4) return null;
+  let value = 0;
+  for (const part of parts) {
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(part)) return null;
+    const octet = Number(part);
+    if (octet < 0 || octet > 255) return null;
+    value = (value << 8 | octet) >>> 0;
+  }
+  return value;
+}
+function formatIpv4(value) {
+  return [
+    value >>> 24 & 255,
+    value >>> 16 & 255,
+    value >>> 8 & 255,
+    value & 255
+  ].join(".");
+}
+function privateLanBlockMinPrefix(ip) {
+  const parsed = parseIpv4(ip);
+  if (parsed === null) return null;
+  const a = parsed >>> 24 & 255;
+  const b = parsed >>> 16 & 255;
+  if (a === 10) return 8;
+  if (a === 172 && b >= 16 && b <= 31) return 12;
+  if (a === 192 && b === 168) return 16;
+  return null;
+}
+function isPrivateLanIpv4(ip) {
+  return privateLanBlockMinPrefix(ip) !== null;
+}
+function ipv4SubnetMask(prefixLength) {
+  if (!Number.isInteger(prefixLength) || prefixLength < 8 || prefixLength > 30) return null;
+  return 4294967295 << 32 - prefixLength >>> 0;
+}
+function netmaskToPrefixLength(netmask) {
+  const parsed = parseIpv4(netmask);
+  if (parsed === null) return null;
+  const inverted = ~parsed >>> 0;
+  if ((inverted & inverted + 1) !== 0) return null;
+  let prefix = 0;
+  let cursor = parsed;
+  while ((cursor & 2147483648) !== 0) {
+    prefix += 1;
+    cursor = cursor << 1 >>> 0;
+  }
+  return prefix >= 8 && prefix <= 30 ? prefix : null;
+}
+function ipv4Cidr(ip, prefixLength) {
+  const minPrefix = privateLanBlockMinPrefix(ip);
+  if (minPrefix === null || !Number.isInteger(prefixLength) || prefixLength < minPrefix || prefixLength > 30) {
+    return null;
+  }
+  const parsed = parseIpv4(ip);
+  const mask = ipv4SubnetMask(prefixLength);
+  const network = (parsed & mask) >>> 0;
+  return `${formatIpv4(network)}/${prefixLength}`;
+}
+function isSamePrivateSubnet(candidateIp, localSubnets) {
+  const candidateInt = parseIpv4(candidateIp);
+  if (candidateInt === null || !isPrivateLanIpv4(candidateIp)) return false;
+  for (const subnet of localSubnets) {
+    if (!subnet || typeof subnet.ip !== "string") continue;
+    const minPrefix = privateLanBlockMinPrefix(subnet.ip);
+    if (minPrefix === null) continue;
+    if (!Number.isInteger(subnet.prefixLength) || subnet.prefixLength < minPrefix || subnet.prefixLength > 30) continue;
+    const localInt = parseIpv4(subnet.ip);
+    const mask = ipv4SubnetMask(subnet.prefixLength);
+    if (localInt === null || mask === null) continue;
+    if ((candidateInt & mask) >>> 0 !== (localInt & mask) >>> 0) continue;
+    const hostBits = ~mask >>> 0;
+    const candidateHost = (candidateInt & hostBits) >>> 0;
+    if (candidateHost === 0 || candidateHost === hostBits) continue;
+    return true;
+  }
+  return false;
+}
+function isValidLanPort(port) {
+  return typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+function buildLanDirectUrl(host, port) {
+  if (!isPrivateLanIpv4(host) || !isValidLanPort(port)) return null;
+  return `ws://${host}:${port}${LINK_PATH}`;
+}
+function sanitizeLanCandidate(raw) {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const entry = raw;
+  if (typeof entry.host !== "string" || !isPrivateLanIpv4(entry.host)) return null;
+  if (!isValidLanPort(entry.port)) return null;
+  let cidr;
+  if (typeof entry.cidr === "string") {
+    const [net, prefixStr] = entry.cidr.split("/");
+    const prefix = /^\d{1,2}$/.test(prefixStr ?? "") ? Number(prefixStr) : -1;
+    const normalized = net ? ipv4Cidr(net, prefix) : null;
+    if (normalized !== null && normalized === entry.cidr) cidr = normalized;
+  }
+  return cidr === void 0 ? { host: entry.host, port: entry.port } : { host: entry.host, port: entry.port, cidr };
 }
 
 // node_modules/@noble/ciphers/esm/_arx.js
@@ -13433,7 +13564,7 @@ var BLOCKED_HOST_SUFFIXES = [
 function isUrgentNoticeKind(kind) {
   return typeof kind === "string" && URGENT_NOTICE_KINDS.has(kind);
 }
-function parseIpv4(raw) {
+function parseIpv42(raw) {
   const parts = raw.split(".");
   if (parts.length !== 4) return null;
   const octets = [];
@@ -13470,7 +13601,7 @@ function parseIpv6(raw) {
   const lastColon = text.lastIndexOf(":");
   const tail = text.slice(lastColon + 1);
   if (tail.includes(".")) {
-    const v4 = parseIpv4(tail);
+    const v4 = parseIpv42(tail);
     if (v4 === null) return null;
     const hi = (v4[0] << 8 | v4[1]).toString(16);
     const lo = (v4[2] << 8 | v4[3]).toString(16);
@@ -13518,7 +13649,7 @@ function isPublicIpv6(groups) {
   return true;
 }
 function isPublicIpAddress(ip) {
-  const v4 = parseIpv4(ip.trim());
+  const v4 = parseIpv42(ip.trim());
   if (v4 !== null) return isPublicIpv4(v4);
   const v6 = parseIpv6(ip);
   if (v6 !== null) return isPublicIpv6(v6);
@@ -13543,7 +13674,7 @@ function isValidPushEndpoint(endpoint, options = {}) {
   }
   if (parsed.protocol !== "https:") return false;
   if (host === "localhost" || BLOCKED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) return false;
-  const v4 = parseIpv4(host);
+  const v4 = parseIpv42(host);
   if (v4 !== null) return isPublicIpv4(v4);
   if (host.startsWith("[") || host.includes(":")) {
     const v6 = parseIpv6(host);
@@ -14013,7 +14144,7 @@ var RelayTransport = class extends BaseTransport {
   }
   getStats() {
     const connected = this.socket?.readyState === 1;
-    return { mode: connected ? "Relay" : "Disconnected", connected, bytesSent: this.bytesSent, bytesReceived: this.bytesReceived };
+    return { mode: connected ? this.options.modeLabel ?? "Relay" : "Disconnected", connected, bytesSent: this.bytesSent, bytesReceived: this.bytesReceived };
   }
   offeredCapabilities() {
     return this.options.capabilities ?? [RELAY_CAPABILITY, RELAY_BINARY_CAPABILITY];
@@ -14770,8 +14901,8 @@ var DirectHostLink = class {
   connectedDevices() {
     return this.tunnels.connectedDevices();
   }
-  disconnect(deviceId) {
-    this.tunnels.disconnect(deviceId);
+  disconnect(deviceId, code) {
+    this.tunnels.disconnect(deviceId, code);
   }
   emit(event, data, forDevice) {
     this.tunnels.emit(event, data, forDevice);
@@ -15213,6 +15344,10 @@ Connection: close\r
         data: toBase64Url(reply)
       });
       for (const existing of replacing) this.dropTunnel(existing, "CONNECTION_REPLACED");
+      try {
+        this.options.onDeviceReady?.(tunnel.deviceId, tunnel.connectionId);
+      } catch {
+      }
     } catch (error) {
       this.dropTunnel(tunnel, error instanceof DirectError ? error.code : "HANDSHAKE_FAILED");
     }
@@ -15316,9 +15451,12 @@ export {
   BINARY_RELAY_VERSION,
   BINARY_RPC_FEATURE,
   BaseTransport,
+  DEFAULT_LAN_DIRECT_PORT,
   DeviceRegistry,
   DirectHostLink,
   HostLink,
+  LAN_MDNS_SERVICE_DOMAIN,
+  LAN_MDNS_SERVICE_TYPE,
   LINK_PATH,
   MAX_CONTROL_FRAME_BYTES,
   MAX_PUSH_ENDPOINT_LENGTH,
@@ -15343,6 +15481,7 @@ export {
   SecureMessageCodec,
   SecureTransport,
   acceptNegotiatedCapabilities,
+  buildLanDirectUrl,
   clearRelayCapacityProbeCache,
   controlFrameTypes,
   createControlFrame,
@@ -15360,24 +15499,35 @@ export {
   encodeHandshakeHello,
   encodeMessage,
   extractHttpCapacityCode,
+  formatIpv4,
   fromBase64Url,
   generateKeyPair,
+  ipv4Cidr,
+  ipv4SubnetMask,
   isBinaryReply,
+  isPrivateLanIpv4,
   isPublicIpAddress,
   isRelayBackoffCode,
   isRelayCapacityError,
+  isSamePrivateSubnet,
   isUrgentNoticeKind,
+  isValidLanPort,
   isValidPushEndpoint,
+  lanDiscoveryTag,
   messageTypes,
+  netmaskToPrefixLength,
   openPushEnvelope,
   pairingUri,
+  parseIpv4,
   parsePairingUri,
   parsePushEnvelope,
+  privateLanBlockMinPrefix,
   probeRelayCapacity,
   randomToken,
   relayCapacityCode,
   relayErrorCodeFromText,
   relayErrorMessage,
+  sanitizeLanCandidate,
   sealPushEnvelope,
   toBase64Url,
   utf8ByteLength,
