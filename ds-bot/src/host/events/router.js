@@ -278,6 +278,42 @@ function migrateLegacySub(sub) {
   })
 }
 
+/**
+ * Normalize one or more alert dismissal targets (`ref` string or `{ ref, at? }`)
+ * into a `Map<string, number | null>`, where `null` means unconditional dismissal
+ * of all items with that `ref`, and a finite number `maxAt` dismisses only items
+ * with `item.at <= maxAt`.
+ */
+export function normalizeAlertTargets(input) {
+  const list = Array.isArray(input) ? input : [input]
+  const targets = new Map()
+  for (const entry of list) {
+    const ref = typeof entry === 'string'
+      ? entry.trim()
+      : typeof entry?.ref === 'string'
+        ? entry.ref.trim()
+        : ''
+    if (ref === '') continue
+    const at = typeof entry === 'object' && entry !== null && typeof entry.at === 'number' && Number.isFinite(entry.at)
+      ? entry.at
+      : null
+    if (!targets.has(ref)) {
+      targets.set(ref, at)
+    } else {
+      const prev = targets.get(ref)
+      targets.set(ref, prev === null || at === null ? null : Math.max(prev, at))
+    }
+  }
+  return targets
+}
+
+export function shouldDismissAlertItem(item, targets) {
+  if (!item || !targets.has(item.ref)) return false
+  const maxAt = targets.get(item.ref)
+  if (maxAt === null) return true
+  return !(Number.isFinite(item.at) && item.at > maxAt)
+}
+
 export function createEventRouter(rt, eventLedger, {
   leaseFence,
   onCircuitBreak,
@@ -1802,6 +1838,17 @@ export function createEventRouter(rt, eventLedger, {
       saveWatches(token)
       onWatchChanged?.(null, 'pruned')
     }
+    let alertsChanged = false
+    const nextAlerts = notifyAlerts.filter((item) => {
+      const gone = (kind === 'bot' && item.botId === id && item.roomId === undefined)
+        || (kind === 'room' && item.roomId === id)
+      if (gone) alertsChanged = true
+      return !gone
+    })
+    if (alertsChanged && saveNotifyAlerts(token, { items: nextAlerts, receivedKeys: notifyReceivedKeys })) {
+      notifyAlerts = nextAlerts
+      rt.inboxChanged?.()
+    }
   }
 
   // Legacy subscription wrappers for full backward compatibility (e.g. external-api.test.js)
@@ -2624,6 +2671,36 @@ export function createEventRouter(rt, eventLedger, {
   function inboxItems() {
     reloadIfReadOnly()
     return notifyAlerts.map(item => ({ ...item }))
+  }
+
+  function dismissAlerts(input, { token: explicitToken } = {}) {
+    const token = captureToken(explicitToken)
+    const targets = normalizeAlertTargets(input)
+    if (targets.size === 0) return { dismissed: [] }
+    const dismissedSet = new Set()
+    const nextAlerts = []
+    for (const item of notifyAlerts) {
+      if (shouldDismissAlertItem(item, targets)) {
+        dismissedSet.add(item.ref)
+      } else {
+        nextAlerts.push(item)
+      }
+    }
+    if (dismissedSet.size === 0) return { dismissed: [] }
+    // Persist before mutating memory, preserving `notifyReceivedKeys` so dismissed
+    // alerts are never re-emitted by pending recovery or duplicate replays.
+    if (!saveNotifyAlerts(token, { items: nextAlerts, receivedKeys: notifyReceivedKeys })) {
+      throw Object.assign(new Error(rt.readOnly?.() || 'Notify alerts write rejected (host not writable)'), {
+        code: rt.readOnly?.() !== undefined ? 'bot/read-only' : 'ELOCKLOST',
+      })
+    }
+    notifyAlerts = nextAlerts
+    rt.inboxChanged?.()
+    return { dismissed: [...dismissedSet] }
+  }
+
+  function dismissAlert(ref, opts) {
+    return dismissAlerts(ref, opts)
   }
 
   function liveSessionIdForTarget(target) {
@@ -5235,6 +5312,8 @@ export function createEventRouter(rt, eventLedger, {
     reloadForLease,
     stopForLostLease,
     inboxItems,
+    dismissAlert,
+    dismissAlerts,
     routeEvent,
     deliverToWatch,
     deliverToVirtual,
