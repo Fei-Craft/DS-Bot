@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { win32 } from 'node:path'
+import { loadKoffiModule } from './koffi.js'
 
 export function pidAlive(pid) {
   // POSIX treats 0 (current process group) and negative pids (process groups / all
@@ -123,7 +123,7 @@ function nativeWinFileTime(pid) {
   if (process.platform !== 'win32') return WIN_NATIVE_UNAVAILABLE
   if (winNativeProbe === undefined) {
     try {
-      winNativeProbe = createWinProcessTimeProbe(createRequire(import.meta.url)('koffi'))
+      winNativeProbe = createWinProcessTimeProbe(loadKoffiModule())
     } catch {
       winNativeProbe = null
     }

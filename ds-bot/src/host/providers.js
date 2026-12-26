@@ -5,7 +5,7 @@
 
 import { isIP } from 'node:net'
 import { serviceOf } from './services.js'
-import { CHATGPT_PROVIDER } from './chatgpt.js'
+import { CHATGPT_PROVIDER, isPiAiProviderForContext } from './chatgpt.js'
 import { XAI_PLAN_PROVIDER, fallbackXaiReasoningEfforts } from './xai-plan.js'
 import {
   builtinPresets,
@@ -1455,7 +1455,10 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
         const catalog = await rt.catalog({ fresh: true })
         if (catalog.some(item => item.provider === provider && item.id === model)) {
           const secret = await resolveStoredKey(entry, profile, credentials).catch(() => undefined)
-          const result = await probeStreamModel({ llm: ctx.llm, provider, model, signal: controller.signal, secret })
+          const isPiAi = typeof rt.isPiAiProvider === 'function'
+            ? rt.isPiAiProvider(provider) === true
+            : (rt.isLocalAgentRoute?.(provider) !== true && isPiAiProviderForContext(ctx, provider))
+          const result = await probeStreamModel({ llm: ctx.llm, provider, model, signal: controller.signal, secret, isPiAi })
           return { ...result, mode: 'model', model, latencyMs: elapsed() }
         }
       }

@@ -197,7 +197,15 @@ export function install(rt) {
   let startupRecovery = null
   let migratedLegacy = false
   let disposed = false
-  rt.ctx?.effect?.(() => () => { disposed = true }, 'ds-bot: resume lifecycle')
+  const offLockTakeover = rt.onLockTakeover?.(({ ready }) => {
+    if (ready && !disposed) {
+      void adoptLiveWork({ lazy: true }).catch(error => rt.warn('ds-bot: adopting work after lock takeover failed: %s', error))
+    }
+  })
+  rt.ctx?.effect?.(() => () => {
+    disposed = true
+    offLockTakeover?.()
+  }, 'ds-bot: resume lifecycle')
 
   // DSH 0.3.0 ships an optional `@deepseek-ai/dsh-session-auto-resume` bundle that
   // watches every non-subagent session. DS Bot owns startup resumption for all Bot
@@ -1297,6 +1305,13 @@ export function install(rt) {
       } catch (error) {
         rt.warn?.('ds-bot: starved-waiter invariant sweep failed: %s', error?.message ?? error)
       }
+      try {
+        const heldRecovery = rt.recoverUnarchivedHeldWorks?.({ coordDb, force: true, concurrency: deliveryConcurrency })
+        if (heldRecovery?.promise !== undefined) await heldRecovery.promise
+      } catch (error) {
+        rt.warn?.('ds-bot: recovering unarchived held works on startup failed: %s', error?.message ?? error)
+      }
+      if (disposed || coordDb.isClosed() || rt.readOnly?.() !== undefined) return
       await rt.kickScheduler?.()
     })().finally(() => {
       if (startupRecovery === recovery) startupRecovery = null
