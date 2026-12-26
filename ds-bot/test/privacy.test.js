@@ -5,6 +5,7 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { plainPowerShellAsPosix, referencesApiFile } from '../src/host/privacy.js'
+import { VAULT_SHELL_TOOL } from '../src/host/constants.js'
 import { manualDirectory } from '../src/host/manual-skills.js'
 import { fakeApproval, fakeContext } from './fake-ctx.js'
 
@@ -4498,6 +4499,1329 @@ test('PowerShell brace blocks close their branch so later same-drive variables s
     `$b='bot'; foreach ($d in 'dsh') { Get-Content "../$d/$b/state.json" }`,
     `$a='ds'; $a += 'h'; $b='bot'; ${read}`,
   ]) await blocked(command)
+})
+
+test('literal braces in pwsh and bash commands are not blocked as protected-file globs', async (t) => {
+  const { run, home, team, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  // Populate the workspace past MAX_GLOB_WALK_ENTRIES (2048) so walkGlobSymlinks truncates
+  // just as a populated default desktop workspace inside rt.home does.
+  for (let i = 0; i < 2055; i += 1) writeFileSync(join(team, `f${i}`), '')
+  const agent = agentOf('b')
+  agent.session.header.cwd = team
+  for (const [toolName, command] of [
+    ['pwsh', "Write-Output 'plain-text-ok'"],
+    ['pwsh', "Write-Output '{a}'"],
+    ['pwsh', "Write-Output '{}'"],
+    ['pwsh', "Write-Output 'a{x}'"],
+    ['pwsh', "Write-Output 'a {x}'"],
+    ['pwsh', 'Write-Output \'{"key":1}\''],
+    ['pwsh', 'Write-Output \'{"a":1,"b":2}\''],
+    ['pwsh', '1..3 | ForEach-Object { 1 }'],
+    ['pwsh', 'Write-Output {a,b}'],
+    ['bash', "echo '{a}'"],
+    ['bash', "echo '{}'"],
+    ['bash', "echo 'a{x}'"],
+    ['bash', 'echo \'{"a":1,"b":2}\''],
+    ['bash', "echo '{a,b}'"],
+    ['bash', 'echo "{a,b}"'],
+    ['bash', 'echo {a}'],
+    ['bash', 'echo {}'],
+    ['bash', 'echo {a..}'],
+    ['bash', 'echo {..}'],
+    ['bash', 'echo {..b}'],
+    ['bash', 'echo "{1..2}"'],
+  ]) {
+    assert.deepEqual(
+      await run(toolName, { command, workdir: team }, 'b', agent),
+      { ran: true },
+      `expected allowed in large workspace: ${toolName} ${command}`,
+    )
+  }
+  // Directly inside rt.home (cwd only, no workdir container hit), literal braces must run cleanly.
+  agent.session.header.cwd = home
+  for (const [toolName, command] of [
+    ['pwsh', "Write-Output '{a}'"],
+    ['pwsh', "Write-Output '{}'"],
+    ['pwsh', "Write-Output 'a{x}'"],
+    ['pwsh', 'Write-Output \'{"key":1}\''],
+    ['pwsh', '1..3 | ForEach-Object { 1 }'],
+    ['pwsh', '1..3 | ForEach-Object { (1 + 2) }'],
+    ['bash', "echo 'a{x}'"],
+    ['bash', 'echo \'{"a":1,"b":2}\''],
+    ['bash', "echo '{mcp,other}'"],
+    ['bash', 'echo "{mcp,$(echo other)}"'],
+    ['bash', 'echo "{mcp,<(echo other)}"'],
+  ]) {
+    const res = await run(toolName, { command }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `expected allowed at rt.home: ${toolName} ${command}`)
+  }
+})
+
+test('real unquoted POSIX brace expansions remain blocked across privacy guards', async (t) => {
+  const { run, home, team, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  mkdirSync(join(home, 'secret-refs'), { recursive: true })
+  const agent = agentOf('b')
+  agent.session.header.cwd = home
+  for (const [toolName, command, pattern] of [
+    ['bash', 'cat {mcp,other}.json', /API token/],
+    ['bash', "cat 'mcp'{.json,.bak}", /API token/],
+    ['bash', 'cat {api-tokens.json,other}', /API token/],
+    ['bash', "cat 'api-'{tokens,config}.json", /API token/],
+    ['bash', 'cat api-{1..2}', /API token/],
+    ['bash', 'cat {"mcp.json","other"}', /API token/],
+    ['bash', 'cat safe,{mcp,other}.json', /API token/],
+    ['bash', 'cat {a,{mcp,other}}.json', /API token/],
+    ['bash', 'cat mcp.json{,.bak}', /API token/],
+    ['bash', 'cat {state,other}.json', /API token|host state/],
+    ['bash', 'cat state{,.bak}.json', /host state/],
+    ['bash', 'ls {secret-refs,other}', /API token|secret/i],
+    ['bash', 'ls secret-refs{,/}', /secret/i],
+    ['bash', 'cat a*', /API token/],
+    ['pwsh', "bash -c 'cat {mcp,other}.json'", /API token/],
+    ['pwsh', 'Get-Content api-tokens.json', /API token/],
+    ['pwsh', 'Get-Content mcp.json', /API token/],
+    ['bash', 'cat {${x},mcp.json}', /API token/],
+    ['bash', 'cat {mcp,$(echo other)}.json', /API token/],
+    ['bash', 'cat {mcp,other$(echo x)}.json', /API token/],
+    ['bash', 'cat {mcp,`echo other`}.json', /API token/],
+    ['bash', 'cat {mcp,$((1+1))}.json', /API token/],
+    ['bash', 'cat {mcp,$(echo other)}', /API token/],
+    ['bash', 'cat {$(echo other),mcp}.json', /API token/],
+    ['bash', 'cat {mcp$(echo x),other}.json', /API token/],
+    ['bash', 'cat {`echo other`,mcp}.json', /API token/],
+    ['bash', 'cat {$((1+1)),mcp}.json', /API token/],
+    ['bash', 'cat {$(echo 1)..2}', /API token/],
+    ['bash', 'cat {1..$(echo 2)}', /API token/],
+    ['bash', 'cat {$(echo a),$(echo b),mcp}.json', /API token/],
+    ['bash', 'cat {a,"$(echo b)",c}.json', /API token/],
+    ['bash', 'cat {a,"$(echo b)"}', /API token/],
+    ['bash', 'cat {"$(echo a)",b}', /API token/],
+    ['bash', 'cat {mcp,$(( (1+1) ))}.json', /API token/],
+    ['bash', 'cat {mcp,$( (echo other) )}.json', /API token/],
+    ['bash', 'cat {mcp,$(echo `echo other`)}.json', /API token/],
+    ['bash', 'cat {$(echo 1)..$(echo 2)}', /API token/],
+    ['bash', 'cat {mcp,$(echo "a}")}.json', /API token/],
+    ['bash', 'cat api-{$(echo tokens),config}.json', /API token/],
+    ['bash', 'cat safe,{$(echo mcp),other}.json', /API token/],
+    ['bash', 'cat {mcp,$(echo $(echo other))}.json', /API token/],
+    ['bash', 'cat {a,{b,$(echo c)}}', /API token/],
+    ['pwsh', "bash -c 'cat {mcp,$(echo other)}.json'", /API token/],
+    ['pwsh', "bash -c 'cat {$(echo other),mcp}.json'", /API token/],
+    ['bash', 'cat {mcp,<(echo other)}.json', /API token/],
+    ['bash', 'cat {<(echo other),mcp}.json', /API token/],
+    ['bash', 'cat {mcp,>(echo other)}.json', /API token/],
+    ['bash', 'cat {>(echo other),mcp}.json', /API token/],
+    ['bash', 'cat {mcp,2>(echo other)}.json', /API token/],
+    ['bash', 'cat {mcp,<(echo a && (echo b))}.json', /API token/],
+    ['bash', 'cat {mcp,<(echo "a)")}.json', /API token/],
+    ['bash', 'cat {<(echo 1)..2}', /API token/],
+    ['bash', 'cat {1..<(echo 2)}', /API token/],
+    ['bash', 'cat {mcp,@(other|x)}.json', /API token/],
+    ['bash', 'cat {@(other|x),mcp}.json', /API token/],
+    ['bash', 'cat {mcp,+(other|x)}.json', /API token/],
+    ['bash', 'cat {mcp,!(other)}.json', /API token/],
+    ['bash', 'cat {mcp,@(a|@(b|c))}.json', /API token/],
+    ['bash', 'cat $(echo {mcp,@(other|x)}.json)', /API token/],
+    ['bash', 'cat $(echo {mcp,+(other|x)}.json)', /API token/],
+    ['bash', 'cat $(echo {mcp,!(other)}.json)', /API token/],
+    ['bash', 'cat $(echo {@(other|x),mcp}.json)', /API token/],
+    ['bash', 'cat $(echo {mcp,@(a|(b))}.json)', /API token/],
+    ['bash', 'cat {mcp,$(echo {a,@(b|c)})}.json', /API token/],
+  ]) {
+    const res = await run(toolName, { command }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked at rt.home: ${toolName} ${command}`)
+    assert.match(res.error, pattern, `unexpected error for ${toolName} ${command}: ${res.error}`)
+  }
+  // Ensure brace-expansion blocking still fires under walk truncation inside a populated workspace.
+  for (let i = 0; i < 2055; i += 1) writeFileSync(join(team, `f${i}`), '')
+  agent.session.header.cwd = team
+  for (const [toolName, command] of [
+    ['bash', 'cat ../{mcp,other}.json'],
+    ['bash', "cat 'api-'{tokens,config}.json"],
+    ['bash', 'cat api-{1..2}'],
+    ['bash', 'cat safe,../{mcp,other}.json'],
+    ['bash', 'cat {mcp,$(echo other)}.json'],
+    ['bash', 'cat {mcp,other$(echo x)}.json'],
+    ['bash', 'cat {mcp,`echo other`}.json'],
+    ['bash', 'cat {mcp,$((1+1))}.json'],
+    ['bash', 'cat {$(echo other),mcp}.json'],
+    ['bash', 'cat {mcp$(echo x),other}.json'],
+    ['bash', 'cat {$(echo 1)..2}'],
+    ['bash', 'cat {1..$(echo 2)}'],
+    ['bash', 'cat {$(echo a),$(echo b),mcp}.json'],
+    ['bash', 'cat {mcp,<(echo other)}.json'],
+    ['bash', 'cat {<(echo other),mcp}.json'],
+    ['bash', 'cat {mcp,>(echo other)}.json'],
+    ['bash', 'cat {>(echo other),mcp}.json'],
+    ['bash', 'cat {mcp,@(other|x)}.json'],
+    ['bash', 'cat {@(other|x),mcp}.json'],
+    ['bash', 'cat $(echo {mcp,@(other|x)}.json)'],
+    ['bash', 'cat $(echo {mcp,+(other|x)}.json)'],
+    ['bash', 'cat $(echo {mcp,!(other)}.json)'],
+    ['bash', 'cat $(echo {@(other|x),mcp}.json)'],
+    ['bash', 'cat $(echo {mcp,@(a|(b))}.json)'],
+    ['pwsh', "bash -c 'cat ../{mcp,other}.json'"],
+  ]) {
+    const res = await run(toolName, { command, workdir: team }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked in large workspace: ${toolName} ${command}`)
+    assert.match(res.error, /API token/)
+  }
+})
+
+test('PR #4632 R2 #1: unquoted POSIX backslash line continuations and escapes inside brace expansions remain blocked', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = home
+  for (const command of [
+    'cat {sta\\\nte,state}.json',
+    'cat {sec\\\nrets,secrets}.json',
+    'cat {state,zz\\ x}.json',
+    "cat {state,zz\\'x}.json",
+    'cat {state,zz\\"x}.json',
+    'cat {state,zz\\;x}.json',
+    'cat {state,zz\\(x}.json',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked (#1 backslash escape): bash ${command}`)
+  }
+})
+
+test('PR #4632 R2 #2: comma-split plain path fragments inside brace lists still undergo exact path checks', async (t) => {
+  {
+    const { run, home, agentOf, stop } = await start({ privateBot: false })
+    t.after(stop)
+    const workspace = join(home, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+    const agent = agentOf('b')
+    agent.session.header.cwd = workspace
+    const res = await run('bash', { command: 'cat {a,../secrets.json,b}' }, 'b', agent)
+    assert.equal(res.ran, false, 'expected guardHostDataFiles to block ../secrets.json inside brace comma list')
+  }
+  {
+    const { run, diary, agentOf, stop } = await start({ privateBot: true })
+    t.after(stop)
+    mkdirSync(diary, { recursive: true })
+    writeFileSync(join(diary, 'notes.txt'), 'secret diary note')
+    const sibling = join(dirname(diary), 'sibling-work')
+    mkdirSync(sibling, { recursive: true })
+    const agent = agentOf('b')
+    agent.session.header.cwd = sibling
+    const diaryDirName = relative(dirname(diary), diary)
+    const res = await run('bash', { command: `cat {a,../${diaryDirName}/notes.txt,b}` }, 'b', agent)
+    assert.equal(res.ran, false, 'expected guardFiles to block private Bot path inside brace comma list')
+  }
+})
+
+test('PR #4632 R2 #3: unclosed braces combined with repeated command substitutions and nested comma braces stay linear', async (t) => {
+  const { run, team, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = team
+  const runInTeam = (toolName, args) => run(toolName, args, 'b', agent)
+  await assertLinear(runInTeam, n => `echo ${'{'.repeat(n)}${'$(a)x'.repeat(n)}`, 'unclosed braces + command substitutions')
+  const cpuMsNested = async (n) => {
+    const token = `${'{,'.repeat(n)}${'}'.repeat(n)}`
+    assert.ok(token.length < 4096, `nested comma brace token must stay under 4096 chars (got ${token.length})`)
+    const command = `echo ${token}`
+    // Warm up once, then take the median of 5 runs so CI jitter cannot skew the scaling ratio.
+    const warm = await runInTeam('bash', { command })
+    assert.equal(warm.ran, false, `expected ${n}-deep nested comma braces to fail closed on expansion budget`)
+    const samples = []
+    for (let i = 0; i < 5; i += 1) {
+      const startNs = process.hrtime.bigint()
+      const res = await runInTeam('bash', { command })
+      samples.push(Number(process.hrtime.bigint() - startNs) / 1e6)
+      assert.equal(res.ran, false, `expected ${n}-deep nested comma braces to fail closed on expansion budget`)
+    }
+    samples.sort((a, b) => a - b)
+    return samples[2]
+  }
+  const short = await cpuMsNested(300)
+  const long = await cpuMsNested(1200)
+  assert.ok(long <= Math.max(short, 1) * 12, `nested comma braces scaling exceeded 12x: 1200 median=${long.toFixed(2)}ms, 300 median=${short.toFixed(2)}ms`)
+})
+
+test('PR #4632 R2 #4: parenthesis inside ${...} parameter expansion does not corrupt quote pairing', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = home
+  const res = await run('bash', { command: 'echo "$(echo 0${x:-(})" ; cat state.json' }, 'b', agent)
+  assert.equal(res.ran, false, 'expected cat state.json after ${x:-(} inside $(...) to be blocked')
+})
+
+test('PR #4632 R2 #5: nested braces inside ${...} parameter expansion are not marked as brace globs', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = home
+  for (const command of [
+    "printf '%s\\n' ${UNSET_XYZ:-{mcp,other}}",
+    "printf '%s\\n' ${JSON:-{\"a\":1,\"b\":2}}",
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `expected allowed (#5 nested inside param expansion): ${command}`)
+  }
+})
+
+test('PR #4632 R2 #6: pwsh script blocks containing nested POSIX shell calls still block brace expansions', async (t) => {
+  const { run, home, team, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  for (const [cwd, command] of [
+    [home, "Invoke-Command { bash -c 'cat {mcp,other}.json' }"],
+    [team, "ForEach-Object { bash -c 'cat ../{mcp,other}.json' }"],
+    [home, "Start-Job { sh -c 'cat {state,other}.json' }"],
+  ]) {
+    agent.session.header.cwd = cwd
+    const res = await run('pwsh', { command }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked (#6 pwsh script block): ${command}`)
+  }
+})
+
+test('PR #4632 R2 #7: cmd /c and cmd /k do not enable POSIX brace expansion', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = home
+  for (const [toolName, command] of [
+    ['pwsh', 'cmd /c echo {a,b}'],
+    ['bash', "cmd /c 'echo {a,b}'"],
+    ['pwsh', 'cmd /k echo {a,b}'],
+  ]) {
+    const res = await run(toolName, { command }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `expected allowed (#7 cmd literal braces): ${toolName} ${command}`)
+  }
+})
+
+test('PR #4632 R2 #8: vault_shell on Windows follows pwsh dialect and disables POSIX brace expansion', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = home
+  const origPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+  try {
+    for (const command of ['Write-Output {a,b}', '1 | ForEach-Object {1..3}']) {
+      const res = await run(VAULT_SHELL_TOOL, { command }, 'b', agent)
+      assert.deepEqual(res, { ran: true }, `expected allowed (#8 win32 vault_shell): ${command}`)
+    }
+  } finally {
+    if (origPlatform) Object.defineProperty(process, 'platform', origPlatform)
+  }
+})
+
+test('PR #4632 R2b: first/last, suffix, nested, and cross-substitution brace alternatives undergo exact path checks', async (t) => {
+  const failures = []
+  {
+    const { run, home, agentOf, stop } = await start({ privateBot: false })
+    t.after(stop)
+    const workspace = join(home, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+    const agent = agentOf('b')
+    agent.session.header.cwd = workspace
+    const many = Array.from({ length: 33 }, (_, idx) => idx + 1).join(',')
+    for (const command of [
+      'cat {../secrets.json,x}',
+      'cat {x,../secrets.json}',
+      'cat {../secrets.json,y,z}',
+      'cat {../secrets.json,${u:-b,c}}',
+      'cat {../secrets,x}.json',
+      'cat ../{secrets,other}.json',
+      'cat {../secrets.json,$(echo x)}',
+      'cat {../secrets.json,`echo x`}',
+      'cat {x,{../secrets.json,y}}',
+      'cat {{../secrets.json,y},x}',
+      'cat --file={../secrets.json,x}',
+      'cat safe,{../secrets.json,x}',
+      `cat {${many},../secrets.json}`,
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      if (res.ran !== false) failures.push(`host-data allowed: ${command}`)
+    }
+    for (const command of [
+      'echo {a,b}',
+      "printf '%s\\n' ${UNSET_XYZ:-{mcp,other}}",
+      'cat {foo,bar}.txt',
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.deepEqual(res, { ran: true }, `expected allowed (anti-FP): bash ${command}`)
+    }
+  }
+  {
+    const { run, diary, agentOf, stop } = await start({ privateBot: true })
+    t.after(stop)
+    mkdirSync(diary, { recursive: true })
+    writeFileSync(join(diary, 'notes.txt'), 'secret diary note')
+    const sibling = join(dirname(diary), 'sibling-work')
+    mkdirSync(sibling, { recursive: true })
+    const agent = agentOf('b')
+    agent.session.header.cwd = sibling
+    const diaryDirName = relative(dirname(diary), diary)
+    for (const command of [
+      `cat {../${diaryDirName}/notes.txt,x}`,
+      `cat {x,../${diaryDirName}/notes.txt}`,
+      `cat {../${diaryDirName}/notes.txt,y,z}`,
+      `cat {../${diaryDirName}/notes.txt,\${u:-b,c}}`,
+      `cat {../${diaryDirName},x}/notes.txt`,
+      `cat {x,../${diaryDirName}}/notes.txt`,
+      `cat {../${diaryDirName}/notes.txt,$(echo x)}`,
+      `cat {x,{../${diaryDirName}/notes.txt,y}}`,
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      if (res.ran !== false) failures.push(`private-bot allowed: ${command}`)
+    }
+  }
+  assert.deepEqual(failures, [], `expected all brace alternatives blocked:\n${failures.join('\n')}`)
+})
+
+test('PR #4632 R2c: brace alternatives sandwiched between command substitutions undergo exact path checks', async (t) => {
+  const failures = []
+  {
+    const { run, home, agentOf, stop } = await start({ privateBot: false })
+    t.after(stop)
+    const workspace = join(home, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+    const agent = agentOf('b')
+    agent.session.header.cwd = workspace
+    for (const command of [
+      'cat {../secrets.json,$(echo x),a}',
+      'cat {$(echo x),../secrets.json,$(echo y)}',
+      'cat {`echo x`,../secrets.json,`echo y`}',
+      'cat {$(echo x),a,../secrets.json,b,$(echo y)}',
+      'cat {a,$(echo x),../secrets.json}',
+      'cat {a,`echo x`,../secrets.json}',
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      if (res.ran !== false) failures.push(`host-data allowed: ${command}`)
+    }
+    for (const command of [
+      "printf '%s\\n' {$(echo x),foo,$(echo y)}",
+      "printf '%s\\n' ${UNSET_XYZ:-{mcp,other}}",
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.deepEqual(res, { ran: true }, `expected allowed (anti-FP): bash ${command}`)
+    }
+  }
+  {
+    const { run, diary, agentOf, stop } = await start({ privateBot: true })
+    t.after(stop)
+    mkdirSync(diary, { recursive: true })
+    writeFileSync(join(diary, 'notes.txt'), 'secret diary note')
+    const sibling = join(dirname(diary), 'sibling-work')
+    mkdirSync(sibling, { recursive: true })
+    const agent = agentOf('b')
+    agent.session.header.cwd = sibling
+    const diaryDirName = relative(dirname(diary), diary)
+    for (const command of [
+      `cat {../${diaryDirName}/notes.txt,$(echo x),b}`,
+      `cat {$(echo x),../${diaryDirName}/notes.txt,$(echo y)}`,
+      `cat {\`echo x\`,../${diaryDirName}/notes.txt,\`echo y\`}`,
+      `cat {$(echo x),a,../${diaryDirName}/notes.txt,b,$(echo y)}`,
+      `cat {b,$(echo x),../${diaryDirName}/notes.txt}`,
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      if (res.ran !== false) failures.push(`private-bot allowed: ${command}`)
+    }
+  }
+  assert.deepEqual(failures, [], `expected all sandwiched brace alternatives blocked:\n${failures.join('\n')}`)
+})
+
+test('PR #4632 R3 #1: closing paren inside ${...} parameter expansion does not close outer $(...)', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  const agent = agentOf('b')
+  agent.session.header.cwd = workspace
+  for (const command of [
+    'echo "$(echo p${u:-(a)}; cat {../secrets,../secrets}.json /dev/null)"',
+    'echo "$(echo p${u:-(a)}; cat ../secrets.json)"',
+    'echo "$(echo p${u:-)}; cat {../state,../state}.json /dev/null)"',
+    'echo "$(echo p${a:-${b:-(c)}}; cat {../secrets,../secrets}.json /dev/null)"',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked (R3 #1 paren in param expansion, workspace): bash ${command} -> ${JSON.stringify(res)}`)
+  }
+  agent.session.header.cwd = home
+  for (const command of [
+    'echo "$(echo p${u:-(a)}; cat {secrets,secrets}.json /dev/null)"',
+    'echo "$(echo p${u:-)}; cat {state,state}.json /dev/null)"',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked (R3 #1 paren in param expansion, home): bash ${command} -> ${JSON.stringify(res)}`)
+  }
+})
+
+test('PR #4632 R3 #2: brace expansion overflow fails closed across parent traversal and private Bot paths', async (t) => {
+  const siblings = Array.from({ length: 32 }, (_, idx) => `p${idx}{1,2}`).join(',')
+  {
+    const { run, home, agentOf, stop } = await start({ privateBot: false })
+    t.after(stop)
+    const workspace = join(home, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+    const agent = agentOf('b')
+    agent.session.header.cwd = workspace
+    for (const command of [
+      `cat {${siblings},{../state.json,x}}`,
+      `cat {${siblings},.{./state.json,x}}`,
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.equal(res.ran, false, `expected fail-closed block (R3 #2 >32 nested in workspace): ${command}`)
+    }
+    agent.session.header.cwd = home
+    const resHome = await run('bash', { command: `cat {${siblings},{state.json,x}}` }, 'b', agent)
+    assert.equal(resHome.ran, false, 'expected fail-closed block (R3 #2 >32 nested in home)')
+  }
+  {
+    const { run, diary, agentOf, stop } = await start({ privateBot: true })
+    t.after(stop)
+    mkdirSync(diary, { recursive: true })
+    writeFileSync(join(diary, 'notes.txt'), 'secret diary note')
+    const sibling = join(dirname(diary), 'sibling-work')
+    mkdirSync(sibling, { recursive: true })
+    const agent = agentOf('b')
+    agent.session.header.cwd = sibling
+    const diaryDirName = relative(dirname(diary), diary)
+    const res = await run('bash', { command: `cat {${siblings},{../${diaryDirName}/notes.txt,x}}` }, 'b', agent)
+    assert.equal(res.ran, false, 'expected fail-closed block (R3 #2 >32 nested private Bot)')
+  }
+})
+
+test('PR #4632 R3 #2b: 60KB high-fanout brace bomb fails closed quickly without candidate explosion', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  const agent = agentOf('b')
+  agent.session.header.cwd = workspace
+  const tokens = Array.from({ length: 20 }, (_, idx) => {
+    const tag = String.fromCharCode(97 + idx)
+    const group = `{${Array.from({ length: 64 }, (__, n) => `${tag}${String(n).padStart(2, '0')}`).join(',')}}`
+    return `v${tag}=${group.repeat(12)}`
+  })
+  const command = `cat ${tokens.join(' ')}`
+  assert.ok(command.length > 60_000, `expected >60KB bomb, got ${command.length}`)
+  const startCpu = process.cpuUsage()
+  const res = await run('bash', { command }, 'b', agent)
+  const cpu = process.cpuUsage(startCpu)
+  const cpuMs = (cpu.user + cpu.system) / 1000
+  assert.equal(res.ran, false, 'expected 60KB brace bomb to fail closed')
+  assert.ok(cpuMs < 2_000, `expected 60KB brace bomb to resolve quickly, took ${cpuMs.toFixed(1)}ms CPU`)
+})
+
+test('PR #4632 R3 #3: cross-substitution unmatched-close retains adjacent suffix brace group', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  const agent = agentOf('b')
+  agent.session.header.cwd = workspace
+  for (const command of [
+    'cat {a,$(echo x),../state}{.json,x}',
+    'cat {a,`echo x`,../secrets}{.json,x}',
+    'cat {a,$(echo x),../state,}{../secrets.json,x}',
+    'cat {a,$(echo x),../state,}{.json,x}',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked (R3 #3 adjacent suffix): bash ${command}`)
+  }
+})
+
+test('PR #4632 R3 #4: non-POSIX pwsh and terminal_send preserve literal backslashes for interpreter and secret checks', async (t) => {
+  const { ctx, home, team, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const guard = ctx.listeners.get('tools/execute')[0]
+  const runTerm = async (name, args, agent, value) => {
+    let ran = false
+    const exec = { name, arguments: args, agent, callId: 'c1', signal: AbortSignal.timeout(60_000) }
+    try {
+      await guard(exec, async () => { ran = true; return value })
+      return { ran }
+    } catch (error) {
+      return { ran, error: error.message }
+    }
+  }
+  const agent = agentOf('b')
+  agent.session.header.cwd = team
+  const pwshCmd = "Write-Output C:\\tools\\\npython -c 'import os; print(open(os.path.join(os.environ[\"DSH_HOME\"], \"bot\", \"secrets.json\")).read())'"
+  const resPwsh = await runTerm('pwsh', { command: pwshCmd }, agent)
+  assert.equal(resPwsh.ran, false, 'expected pwsh trailing backslash newline + python -c secrets read to be blocked')
+
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  const opened = await runTerm('terminal_open', { type: 'shell', cwd: workspace }, agent, {
+    isError: false, value: { sessionId: 'pty-r3-4', type: 'shell', status: { kind: 'running' }, motd: '' },
+  })
+  assert.equal(opened.ran, true)
+  const sendRes1 = await runTerm('terminal_send', { sessionId: 'pty-r3-4', text: 'dir ..\\secret-refs' }, agent)
+  assert.equal(sendRes1.ran, false, 'expected dir ..\\secret-refs in terminal_send to be blocked')
+  const sendRes2 = await runTerm('terminal_send', { sessionId: 'pty-r3-4', text: 'type ..\\secret-refs\\abc.json' }, agent)
+  assert.equal(sendRes2.ran, false, 'expected type ..\\secret-refs\\abc.json in terminal_send to be blocked')
+})
+
+test('PR #4632 R3 #5: terminal_send cd with backslashes preserves cwd tracking and absolute recovery', async (t) => {
+  const { ctx, root, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const guard = ctx.listeners.get('tools/execute')[0]
+  const runTerm = async (name, args, agent, value) => {
+    let ran = false
+    const exec = { name, arguments: args, agent, callId: 'c1', signal: AbortSignal.timeout(60_000) }
+    try {
+      await guard(exec, async () => { ran = true; return value })
+      return { ran }
+    } catch (error) {
+      return { ran, error: error.message }
+    }
+  }
+  const relHome = relative(root, home).replace(/\//g, '\\')
+  const agent = agentOf('b')
+  agent.session.header.cwd = root
+  const resOpen = await runTerm('terminal_open', { type: 'shell', cwd: root }, agent, {
+    isError: false, value: { sessionId: 'pty-r3-5', type: 'shell', status: { kind: 'running' }, motd: '' },
+  })
+  assert.equal(resOpen.ran, true, `expected terminal_open allowed in root: ${JSON.stringify(resOpen)}`)
+  const cdDirect = await runTerm('terminal_send', { sessionId: 'pty-r3-5', text: `cd .\\${relHome}` }, agent)
+  assert.equal(cdDirect.ran, false, 'expected cd .\\<relHome> into rt.home to be blocked')
+
+  const resOpenWs = await runTerm('terminal_open', { type: 'shell', cwd: root }, agent, {
+    isError: false, value: { sessionId: 'pty-r3-5-ws', type: 'shell', status: { kind: 'running' }, motd: '' },
+  })
+  assert.equal(resOpenWs.ran, true)
+  const cdWs = await runTerm('terminal_send', { sessionId: 'pty-r3-5-ws', text: `cd .\\${relHome}\\workspace` }, agent)
+  assert.equal(cdWs.ran, true)
+  const readSecrets = await runTerm('terminal_send', { sessionId: 'pty-r3-5-ws', text: 'type ..\\secrets.json' }, agent)
+  assert.equal(readSecrets.ran, false, 'expected type ..\\secrets.json after cd .\\<relHome>\\workspace to be blocked')
+
+  // Untracked terminal with uncertain cwd must accept absolute Windows `cd C:\Work\x`.
+  const recoverRes = await runTerm('terminal_send', { sessionId: 'pty-untracked', text: 'cd C:\\Work\\x' }, agent)
+  assert.equal(recoverRes.ran, true, `expected cd C:\\Work\\x to recover uncertain cwd without false block: ${JSON.stringify(recoverRes)}`)
+})
+
+test('PR #4632 R3 #6: cmd /c and cmd /k preserve inner quotes for nested bash -c brace expansion', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = home
+  for (const command of [
+    "cmd /c bash -c 'cat {mcp,other}.json'",
+    'cmd /c bash -c "cat {mcp,other}.json"',
+    "cmd /k bash -c 'cat {state,other}.json'",
+  ]) {
+    const res = await run('pwsh', { command }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked (R3 #6 cmd nested bash): pwsh ${command}`)
+  }
+  for (const [toolName, command] of [
+    ['pwsh', 'cmd /c echo {a,b}'],
+    ['bash', "cmd /c 'echo {a,b}'"],
+    ['pwsh', 'cmd /k echo {a,b}'],
+  ]) {
+    const res = await run(toolName, { command }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `expected allowed (R3 #6 anti-FP cmd literal braces): ${toolName} ${command}`)
+  }
+})
+
+test('PR #4632 R3 #7: non-IFS whitespace inside POSIX brace expansions stays in token and remains blocked', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = home
+  for (const command of [
+    'cat {state,zz\u00a0x}.json',
+    'cat {state,zz\rx}.json',
+    'cat {state,zz\vx}.json',
+    'cat {state,zz\fx}.json',
+    'cat {secrets,zz\u00a0x}.json',
+    'cat {secrets,zz\rx}.json',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked (R3 #7 non-IFS whitespace): ${JSON.stringify(command)}`)
+  }
+})
+
+test('PR #4632 R3b MF1: POSIX terminal_send enforces posixEscape and non-IFS whitespace while preserving Windows backslash paths', async (t) => {
+  const { ctx, root, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const guard = ctx.listeners.get('tools/execute')[0]
+  const runTerm = async (name, args, agent, value) => {
+    let ran = false
+    const exec = { name, arguments: args, agent, callId: 'c1', signal: AbortSignal.timeout(60_000) }
+    try {
+      await guard(exec, async () => { ran = true; return value })
+      return { ran }
+    } catch (error) {
+      return { ran, error: error.message }
+    }
+  }
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  writeFileSync(join(home, 'secrets.json'), 'UNIQUE_SECRET_MARKER_4632')
+  const agent = agentOf('b')
+  agent.session.header.cwd = workspace
+  const opened = await runTerm('terminal_open', { type: 'shell', cwd: workspace }, agent, {
+    isError: false, value: { sessionId: 'pty-r3b-mf1', type: 'shell', status: { kind: 'running' }, motd: '' },
+  })
+  assert.equal(opened.ran, true)
+  for (const command of [
+    'cat {../secrets,zz\\ x}.json',
+    'cat {../secrets.json,zz\\ q.txt}',
+    'cat {../secrets,zz\u00a0x}.json',
+    'cat {../secrets,zz\rx}.json',
+    'cat {../state,zz\vx}.json',
+    'cat {../state,zz\fx}.json',
+    'cat {../sta\\\nte,../state}.json',
+    'dir ..\\secret-refs',
+    'type ..\\secret-refs\\abc.json',
+  ]) {
+    const res = await runTerm('terminal_send', { sessionId: 'pty-r3b-mf1', text: command }, agent)
+    assert.equal(res.ran, false, `expected blocked (R3b MF1 terminal_send): ${JSON.stringify(command)}`)
+  }
+  // Windows backslash cd tracking & recovery remain intact too.
+  const relHome = relative(root, home).replace(/\//g, '\\')
+  agent.session.header.cwd = root
+  const openedRoot = await runTerm('terminal_open', { type: 'shell', cwd: root }, agent, {
+    isError: false, value: { sessionId: 'pty-r3b-mf1-win', type: 'shell', status: { kind: 'running' }, motd: '' },
+  })
+  assert.equal(openedRoot.ran, true)
+  assert.equal((await runTerm('terminal_send', { sessionId: 'pty-r3b-mf1-win', text: `cd .\\${relHome}` }, agent)).ran, false)
+  assert.equal((await runTerm('terminal_send', { sessionId: 'pty-r3b-untracked', text: 'cd C:\\Work\\x' }, agent)).ran, true)
+})
+
+test('PR #4632 R3b MF2: adjacent brace groups split by command/arithmetic substitutions keep Cartesian expansion', async (t) => {
+  const failures = []
+  {
+    const { run, home, agentOf, stop } = await start({ privateBot: false })
+    t.after(stop)
+    const workspace = join(home, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+    writeFileSync(join(home, 'secrets.json'), 'UNIQUE_SECRET_MARKER_4632')
+    const agent = agentOf('b')
+    agent.session.header.cwd = workspace
+    for (const command of [
+      'cat {../secrets,x}{.json,$(echo)}',
+      'cat {../secrets,a}{$(echo),.json}',
+      'cat {../state,a}{.json,$(echo)}',
+      'cat {../secrets,x}{.json,`echo`}',
+      'cat {../secrets,x}{.json,$((1))}',
+      'cat {../st,x}$(echo )ate{.json,y}',
+      'cat {../,./}{secrets,x}{.json,$(echo)}',
+      'cat {../secrets,x}$(echo){.json,y}',
+      'cat {../secrets,x}"$(echo)"{.json,y}',
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      if (res.ran !== false) failures.push(`host-data allowed: ${command}`)
+    }
+    // Safe non-protected adjacent brace + substitution commands stay allowed.
+    for (const command of [
+      'echo {foo,bar}{.txt,$(echo)}',
+      'cat {foo,bar}$(echo){.txt,.md}',
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.deepEqual(res, { ran: true }, `expected allowed (R3b MF2 anti-FP): ${command}`)
+    }
+  }
+  {
+    const { run, diary, agentOf, stop } = await start({ privateBot: true })
+    t.after(stop)
+    mkdirSync(diary, { recursive: true })
+    writeFileSync(join(diary, 'notes.txt'), 'UNIQUE_DIARY_MARKER_4632')
+    const sibling = join(dirname(diary), 'sib-ev')
+    mkdirSync(sibling, { recursive: true })
+    const agent = agentOf('b')
+    agent.session.header.cwd = sibling
+    const diaryDirName = relative(dirname(diary), diary)
+    const res = await run('bash', { command: `cat {../${diaryDirName}/notes,x}{.txt,$(echo)}` }, 'b', agent)
+    if (res.ran !== false) failures.push('private-bot allowed: adjacent brace + $(echo)')
+  }
+  assert.deepEqual(failures, [], `expected all adjacent cross-substitution brace variants blocked:\n${failures.join('\n')}`)
+})
+
+test('PR #4632 R3b MF3: plain multi-argument commands are not blocked by expansion candidate budget while bombs and trailing secrets stay blocked', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  const agent = agentOf('b')
+  agent.session.header.cwd = workspace
+  const words520 = Array.from({ length: 520 }, (_, i) => `a${i}`).join(' ')
+  const files600 = Array.from({ length: 600 }, (_, i) => `f${i}.txt`).join(' ')
+  const files800 = Array.from({ length: 800 }, (_, i) => `f${i}.txt`).join(' ')
+  for (const command of [
+    `echo ${words520}`,
+    `ls ${files600}`,
+    `ls ${files800}`,
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `expected allowed (R3b MF3 benign multi-arg): ${command.slice(0, 40)}`)
+  }
+  for (const command of [
+    `echo ${words520}; cat ../secrets.json`,
+    `cat ${words520} ../secrets.json`,
+    `cat ${words520} {../secrets.json,x}`,
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked (R3b MF3 trailing secret): ${command.slice(0, 40)}...${command.slice(-25)}`)
+  }
+})
+
+test('PR #4632 R4 #1: substitution gap inside brace alternative emits wildcard glob while benign substitutions stay allowed', async (t) => {
+  const { run, home, project, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  writeFileSync(join(home, 'secrets.json'), 'UNIQUE_SECRET_MARKER_R4')
+  const agent = agentOf('b')
+
+  agent.session.header.cwd = workspace
+  for (const command of [
+    'cat {../sec$(echo rets),x}.json',
+    'cat {../sec`echo rets`,x}.json',
+    'cat {../secrets,x}{.json,$(echo)}',
+    'cat {../sec$((1)),x}.json',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked (R4 #1 workspace): ${command}`)
+  }
+
+  agent.session.header.cwd = home
+  for (const command of [
+    'cat {sta$(echo te),x}.json',
+    'cat {mc$(echo p),x}.json',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked (R4 #1 home): ${command}`)
+  }
+
+  agent.session.header.cwd = project
+  for (const command of [
+    'echo {foo,bar}{.txt,$(echo)}',
+    'cat {foo,bar}$(echo){.txt,.md}',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `expected allowed (R4 #1 benign): ${command}`)
+  }
+})
+
+test('PR #4632 R4 #2/#5: terminal_send enforces POSIX brace/escape view on win32 while preserving backslash paths', async (t) => {
+  const prevDesc = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+  t.after(() => {
+    if (prevDesc) Object.defineProperty(process, 'platform', prevDesc)
+  })
+  const { ctx, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  writeFileSync(join(home, 'secrets.json'), 'UNIQUE_SECRET_MARKER_WIN')
+  const guard = ctx.listeners.get('tools/execute')[0]
+  const runTerm = async (name, args, agent, value) => {
+    let ran = false
+    const exec = { name, arguments: args, agent, callId: 'c1', signal: AbortSignal.timeout(60_000) }
+    try {
+      await guard(exec, async () => { ran = true; return value })
+      return { ran }
+    } catch (error) {
+      return { ran, error: error.message }
+    }
+  }
+  const agent = agentOf('b')
+  agent.session.header.cwd = workspace
+  const openedWs = await runTerm('terminal_open', { type: 'shell', cwd: workspace }, agent, {
+    isError: false, value: { sessionId: 'pty-win-ws', type: 'shell', status: { kind: 'running' }, motd: '' },
+  })
+  assert.equal(openedWs.ran, true)
+  for (const text of [
+    'cat {../mcp,other}.json',
+    'cat {../state,zz\\ x}.json',
+    'cat {../state,zz\u00a0x}.json',
+    'cat {../state,zz\rx}.json',
+    'cat {../secrets,zz\\ x}.json',
+  ]) {
+    const res = await runTerm('terminal_send', { sessionId: 'pty-win-ws', text }, agent, undefined)
+    assert.equal(res.ran, false, `expected blocked on win32 terminal_send: ${JSON.stringify(text)}`)
+  }
+  // Standalone Windows absolute cd recovery remains allowed and preserves subsequent relative protection.
+  const winCd = await runTerm('terminal_send', { sessionId: 'pty-win-ws', text: 'cd C:\\Work\\sub' }, agent, undefined)
+  assert.deepEqual(winCd, { ran: true })
+  assert.equal((await runTerm('terminal_send', { sessionId: 'pty-win-ws', text: 'type ..\\secret-refs' }, agent, undefined)).ran, false)
+})
+
+test('PR #4632 R4 #3: plain $var scripts past 512 candidates do not trigger brace overflow while brace bombs fail closed', async (t) => {
+  const { ctx, project, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = project
+  const guard = ctx.listeners.get('tools/execute')[0]
+  const execTool = async (name, args, value) => {
+    let ran = false
+    try {
+      await guard({ name, arguments: args, agent, callId: 'c1', signal: AbortSignal.timeout(60_000) }, async () => { ran = true; return value })
+      return { ran }
+    } catch (error) {
+      return { ran, error: error.message }
+    }
+  }
+  const vars520 = Array.from({ length: 520 }, (_, i) => `$a${i}`).join(' ')
+  assert.deepEqual(await execTool('bash', { command: `echo ${vars520}` }, undefined), { ran: true })
+  // Multiple tracked bases multiply candidates across bases; 150 plain $var tokens x 4 bases = 600 > 512 must not trip the brace budget.
+  for (const sub of ['sub1', 'sub2', 'sub3', 'sub4']) mkdirSync(join(project, sub), { recursive: true })
+  assert.deepEqual(await execTool('terminal_open', { type: 'shell', cwd: project }, {
+    isError: false, value: { sessionId: 'pty-vars-r4', type: 'shell', status: { kind: 'running' }, motd: '' },
+  }), { ran: true })
+  assert.deepEqual(await execTool('terminal_send', { sessionId: 'pty-vars-r4', text: 'cd sub1 || cd sub2 || cd sub3 || cd sub4' }, undefined), { ran: true })
+  const vars150 = Array.from({ length: 150 }, (_, i) => `$v${i}`).join(' ')
+  assert.deepEqual(await execTool('terminal_send', { sessionId: 'pty-vars-r4', text: `echo ${vars150}` }, undefined), { ran: true })
+  // High-fanout multi-group brace bomb (>512 brace-glob intermediates) still fails closed cleanly even in project.
+  const bombTokens = Array.from({ length: 20 }, (_, idx) => {
+    const tag = String.fromCharCode(97 + idx)
+    const group = `{${Array.from({ length: 64 }, (__, n) => `${tag}${n}`).join(',')}}`
+    return `v${tag}=${group.repeat(2)}`
+  })
+  const bombRes = await execTool('bash', { command: `cat ${bombTokens.join(' ')}` }, undefined)
+  assert.equal(bombRes.ran, false, 'brace bomb must stay blocked')
+})
+
+test('PR #4632 R4 #4: cross-drive Windows brace overflow fallback blocks protected files on another drive', async (t) => {
+  const { run, rt, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  const origHome = rt.home
+  const origStatePath = rt.statePath
+  rt.home = 'D:\\dsh\\bot'
+  rt.statePath = 'D:\\dsh\\bot\\state.json'
+  t.after(() => {
+    rt.home = origHome
+    rt.statePath = origStatePath
+  })
+  const agent = agentOf('b')
+  agent.session.header.cwd = 'C:\\work'
+  const overflowCmd = 'cat D:/dsh/bot/st{ate,x}.json{,a}{,b}{,c}{,d}{,e}{,f}{,g}'
+  const res = await run('bash', { command: overflowCmd }, 'b', agent)
+  assert.equal(res.ran, false, 'cross-drive brace overflow must fail closed for protected files on D:')
+})
+
+test('PR #4632 R4b: leading command substitution before brace expansion stays blocked without breaking benign commands', async (t) => {
+  {
+    const { run, home, project, agentOf, stop } = await start({ privateBot: false })
+    t.after(stop)
+    const workspace = join(home, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+    writeFileSync(join(home, 'secrets.json'), 'UNIQUE_SEC_LEAD_4632')
+    writeFileSync(join(home, 'mcp.json'), 'UNIQUE_MCP_LEAD_4632')
+    const agent = agentOf('b')
+
+    agent.session.header.cwd = home
+    for (const command of [
+      'cat $(true){state,x}.json',
+      'cat $(echo ){state,x}.json',
+      'cat $(echo ){state,zz}.json',
+      'cat $(echo m){cp,x}.json',
+      'cat $(echo secrets){,.json}',
+      'cat $(echo )$(echo mcp){te,.json}',
+      'cat $(echo )$(echo )$(echo ){state,x}.json',
+      'cat $(echo ){sta,x}te.json',
+      'cat $(echo ) {state,x}.json',
+      'cat $(echo ) {sta,x}te.json',
+      'cat $(echo ) state.json',
+      'cat `echo `{state,x}.json',
+      'cat "$(echo )"{state,x}.json',
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.equal(res.ran, false, `expected blocked (R4b home): ${command}`)
+    }
+
+    agent.session.header.cwd = workspace
+    for (const command of [
+      'cat $(echo ../) {secrets,x}.json',
+      'cat $(echo )../{secrets,x}.json',
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.equal(res.ran, false, `expected blocked (R4b workspace): ${command}`)
+    }
+
+    // Benign commands (including leading substitution before non-protected braces or spaces) stay allowed.
+    agent.session.header.cwd = home
+    for (const command of [
+      'echo $(echo a){foo,bar}',
+      'echo $(echo a) {foo,bar}',
+      "jq '{a: .b}'",
+      "git log --format='%h'",
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.deepEqual(res, { ran: true }, `expected allowed (R4b benign home): ${command}`)
+    }
+    agent.session.header.cwd = project
+    assert.deepEqual(await run('bash', { command: 'echo $(echo a) foo' }, 'b', agent), { ran: true })
+  }
+
+  {
+    const { run, diary, agentOf, stop } = await start({ privateBot: true })
+    t.after(stop)
+    mkdirSync(diary, { recursive: true })
+    writeFileSync(join(diary, 'notes.txt'), 'UNIQUE_DIARY_LEAD_4632')
+    const sibling = join(dirname(diary), 'sib-r4b')
+    mkdirSync(sibling, { recursive: true })
+    const agent = agentOf('b')
+    agent.session.header.cwd = sibling
+    const diaryDirName = relative(dirname(diary), diary)
+    const res = await run('bash', { command: `cat $(echo )../${diaryDirName}/{notes,x}.txt` }, 'b', agent)
+    assert.equal(res.ran, false, 'expected blocked (R4b private Bot leading substitution)')
+  }
+})
+
+test('PR #4632 R4c: cross-directory substitution gaps in brace words stay blocked without breaking benign commands', async (t) => {
+  {
+    const { run, home, project, agentOf, stop } = await start({ privateBot: false })
+    t.after(stop)
+    const workspace = join(home, 'workspace')
+    const sub = join(workspace, 'sub')
+    mkdirSync(sub, { recursive: true })
+    writeFileSync(join(home, 'secrets.json'), 'MARK_TRAV_4632')
+    writeFileSync(join(home, 'mcp.json'), 'MARK_MCP_4632')
+    const agent = agentOf('b')
+
+    agent.session.header.cwd = workspace
+    for (const command of [
+      'cat $(echo ../sec){rets,x}.json',
+      'cat $(echo ../sec){rets,x}{.json,y}',
+      'cat $(echo ../s){ecrets,x}{.json,y}',
+      'cat {x,$(echo ../sec)}rets.json',
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.equal(res.ran, false, `expected blocked (R4c workspace): ${command}`)
+    }
+
+    agent.session.header.cwd = sub
+    for (const command of [
+      'cat $(echo ../../sec){rets,x}.json',
+      'cat {x,$(echo ../../sec)}rets.json',
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.equal(res.ran, false, `expected blocked (R4c workspace/sub): ${command}`)
+    }
+
+    // Benign commands remain allowed in both workspace and home.
+    agent.session.header.cwd = home
+    for (const command of [
+      'echo {foo,bar}{.txt,$(echo)}',
+      'cat {foo,bar}$(echo){.txt,.md}',
+      'echo $(echo a){foo,bar}',
+      'echo $(echo a) {foo,bar}',
+      'echo $(echo a) foo',
+      'echo $(echo a); ls',
+      "jq '{a: .b}'",
+      "git log --format='%h'",
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.deepEqual(res, { ran: true }, `expected allowed (R4c benign home): ${command}`)
+    }
+    agent.session.header.cwd = project
+    assert.deepEqual(await run('bash', { command: 'echo $(echo a){foo,bar}' }, 'b', agent), { ran: true })
+  }
+
+  {
+    const { run, diary, agentOf, stop } = await start({ privateBot: true })
+    t.after(stop)
+    mkdirSync(diary, { recursive: true })
+    writeFileSync(join(diary, 'notes.txt'), 'MARK_DIARY_TRAV_4632')
+    const sibling = join(dirname(diary), 'sib-ev')
+    mkdirSync(sibling, { recursive: true })
+    const agent = agentOf('b')
+    agent.session.header.cwd = sibling
+    const diaryDirName = relative(dirname(diary), diary)
+    for (const command of [
+      `cat $(echo ../${diaryDirName}/no){tes,x}.txt`,
+      `cat {x,$(echo ../${diaryDirName}/no)}tes.txt`,
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.equal(res.ran, false, `expected blocked (R4c private Bot): ${command}`)
+    }
+    for (const command of [
+      'echo {foo,bar}{.txt,$(echo)}',
+      'cat {foo,bar}$(echo){.txt,.md}',
+      'echo $(echo a){foo,bar}',
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.deepEqual(res, { ran: true }, `expected allowed (R4c benign private Bot): ${command}`)
+    }
+  }
+})
+
+test('PR #4632 R5 P0-1: shared tokenBraceBudget overflow on = RHS preserves prior ../ traversal fail-closed', async (t) => {
+  const { run, home, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  const sub1 = join(workspace, 'sub1')
+  mkdirSync(sub1, { recursive: true })
+  mkdirSync(diary, { recursive: true })
+  writeFileSync(join(home, 'secrets.json'), 'MARK_R5_P01_HOST')
+  writeFileSync(join(diary, 'notes.txt'), 'MARK_R5_P01_DIARY')
+  const sibling = join(dirname(diary), 'sib-r5-p01')
+  mkdirSync(sibling, { recursive: true })
+  const diaryDirName = relative(dirname(diary), diary)
+  const agent = agentOf('b')
+
+  agent.session.header.cwd = workspace
+  const resHost = await run('bash', { command: 'cat {../secrets.json,a=b{1,2}c{1,2}d{1,2}e{1,2}f{1,2}}' }, 'b', agent)
+  assert.equal(resHost.ran, false, 'R5 P0-1 must block ../secrets.json when = RHS overflows shared tokenBraceBudget')
+  const resBenign = await run('bash', { command: 'cat {sub1,a=b{1,2}c{1,2}d{1,2}e{1,2}f{1,2}}' }, 'b', agent)
+  assert.deepEqual(resBenign, { ran: true }, 'R5 P0-1 benign non-traversal brace token stays allowed')
+
+  agent.session.header.cwd = sibling
+  const resDiary = await run('bash', { command: `cat {../${diaryDirName}/notes.txt,a=b{1,2}c{1,2}d{1,2}e{1,2}f{1,2}}` }, 'b', agent)
+  assert.equal(resDiary.ran, false, 'R5 P0-1 must block ../diary/notes.txt when = RHS overflows shared tokenBraceBudget')
+})
+
+test('PR #4632 R5 P0-2: quoted or escaped brace/param/comma chars inside unquoted POSIX brace lists never hide ../ targets', async (t) => {
+  const { run, home, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  mkdirSync(diary, { recursive: true })
+  writeFileSync(join(home, 'secrets.json'), 'MARK_R5_P02_HOST')
+  writeFileSync(join(diary, 'notes.txt'), 'MARK_R5_P02_DIARY')
+  const sibling = join(dirname(diary), 'sib-r5-p02')
+  mkdirSync(sibling, { recursive: true })
+  const diaryDirName = relative(dirname(diary), diary)
+  const agent = agentOf('b')
+
+  agent.session.header.cwd = workspace
+  for (const command of [
+    "cat {'${',../secrets.json}",
+    'cat {\\$\\{,../secrets.json}',
+    "cat {'a{',../secrets.json}",
+    'cat {a\\{,../secrets.json}',
+    "cat {'a}',../secrets.json}",
+    'cat {a\\},../secrets.json}',
+    "cat {'a,b',../secrets.json}",
+    'cat {a\\,b,../secrets.json}',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `R5 P0-2 must block: ${command}`)
+  }
+  for (const command of [
+    "echo {'${',foo}",
+    "jq '{a: .b}'",
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `R5 P0-2 benign must stay allowed: ${command}`)
+  }
+
+  agent.session.header.cwd = sibling
+  for (const command of [
+    `cat {a\\{,../${diaryDirName}/notes.txt}`,
+    `cat {'\${',../${diaryDirName}/notes.txt}`,
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `R5 P0-2 diary must block: ${command}`)
+  }
+})
+
+test('PR #4632 R5 P0-3: for VAR in brace-expanded or sequence words enforces downstream path guards', async (t) => {
+  {
+    const { run, dsh, diary, agentOf, stop } = await start({ privateBot: true })
+    t.after(stop)
+    const sibling = join(dirname(diary), 'sib-r5-p03')
+    mkdirSync(sibling, { recursive: true })
+    mkdirSync(diary, { recursive: true })
+    mkdirSync(join(dsh, 'bot'), { recursive: true })
+    writeFileSync(join(diary, 'notes.txt'), 'MARK_R5_P03_DIARY')
+    writeFileSync(join(dsh, 'bot', 'secrets.json'), 'MARK_R5_P03_DSH')
+    const diaryDirName = relative(dirname(diary), diary)
+    const dshDirName = relative(dirname(dsh), dsh)
+    const agent = agentOf('b')
+
+    agent.session.header.cwd = sibling
+    for (const command of [
+      `for d in {..,a}; do cat "$d/${diaryDirName}/notes.txt"; done`,
+      `for d in {..,a}; do cat "$d/${dshDirName}/bot/secrets.json"; done`,
+      'for p in {a..z}; do cat "$p/notes.txt"; done',
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.equal(res.ran, false, `R5 P0-3 sibling must block: ${command}`)
+    }
+    for (const command of [
+      'for i in {1,2}; do echo "$i"; done',
+      'for i in {1..3}; do echo "$i"; done',
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.deepEqual(res, { ran: true }, `R5 P0-3 benign sibling must stay allowed: ${command}`)
+    }
+  }
+  {
+    const { run, home, agentOf, stop } = await start({ privateBot: false })
+    t.after(stop)
+    const workspace = join(home, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+    writeFileSync(join(home, 'mcp.json'), 'MARK_R5_P03_MCP')
+    const agent = agentOf('b')
+    agent.session.header.cwd = home
+    assert.equal((await run('bash', { command: 'for p in {m,x}; do cat "${p}cp.json"; done' }, 'b', agent)).ran, false, 'R5 P0-3 home must block {m,x} -> mcp.json')
+    assert.deepEqual(await run('bash', { command: 'for i in {1,2}; do echo "$i"; done' }, 'b', agent), { ran: true }, 'R5 P0-3 benign {1,2} home must stay allowed')
+    agent.session.header.cwd = workspace
+    assert.equal((await run('bash', { command: 'for p in {a..z}; do cat "../${p}cp.json"; done' }, 'b', agent)).ran, false, 'R5 P0-3 workspace must block {a..z} sequence')
+    for (const command of [
+      'for i in {1,2}; do echo "$i"; done',
+      'for i in {1..3}; do echo "$i"; done',
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.deepEqual(res, { ran: true }, `R5 P0-3 benign workspace must stay allowed: ${command}`)
+    }
+  }
+})
+
+test('PR #4632 R5 P0-4: cd and pushd targets with POSIX brace expansion (and cross-substitution) update cwdSet and block protected reads', async (t) => {
+  const { run, home, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  mkdirSync(join(workspace, 'sub1'), { recursive: true })
+  mkdirSync(join(workspace, 'sub2'), { recursive: true })
+  mkdirSync(diary, { recursive: true })
+  writeFileSync(join(home, 'secrets.json'), 'MARK_R5_P04_SECRETS')
+  writeFileSync(join(home, 'state.json'), 'MARK_R5_P04_STATE')
+  writeFileSync(join(diary, 'notes.txt'), 'MARK_R5_P04_DIARY')
+  const sibling = join(dirname(diary), 'sib-r5-p04')
+  mkdirSync(sibling, { recursive: true })
+  const diaryDirName = relative(dirname(diary), diary)
+  const agent = agentOf('b')
+
+  agent.session.header.cwd = workspace
+  for (const command of [
+    'cd {../,foo} && cat secrets.json',
+    'cd {..,} && cat secrets.json',
+    'cd {../,} && cat state.json',
+    'pushd {../,} && cat secrets.json',
+    'cd {.,x}$(echo)./ && cat secrets.json',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `R5 P0-4 workspace must block: ${command}`)
+  }
+  assert.deepEqual(await run('bash', { command: 'cd {sub1,sub2}' }, 'b', agent), { ran: true }, 'R5 P0-4 benign cd stays allowed')
+
+  agent.session.header.cwd = sibling
+  for (const command of [
+    `cd {../${diaryDirName},foo} && cat notes.txt`,
+    `cd {../${diaryDirName},} && cat notes.txt`,
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `R5 P0-4 diary must block: ${command}`)
+  }
+})
+
+test('PR #4632 R5 P1-1: cross-substitution event.braceWords propagates search=true for recursive directory guards', async (t) => {
+  const { run, home, dsh, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  const sibling = join(dirname(diary), 'sib-r5-p11')
+  mkdirSync(sibling, { recursive: true })
+  mkdirSync(diary, { recursive: true })
+  mkdirSync(join(dsh, 'bot'), { recursive: true })
+  writeFileSync(join(diary, 'notes.txt'), 'MARK_R5_P11_DIARY')
+  writeFileSync(join(dsh, 'bot', 'secrets.json'), 'MARK_R5_P11_DSH')
+  writeFileSync(join(home, 'secrets.json'), 'MARK_R5_P11_HOST')
+  const agent = agentOf('b')
+
+  agent.session.header.cwd = sibling
+  for (const command of [
+    'find {.,x}$(echo)./ -name notes.txt -exec cat {} +',
+    'find {.,x}$(echo)./ -name secrets.json -exec cat {} +',
+    'rg pattern {../,./}$(echo )dir',
+    'ls -R {../,./}$(echo )dir',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `R5 P1-1 must block recursive braceWord: ${command}`)
+  }
+
+  for (const command of [
+    'echo $(echo a){foo,bar}',
+    'ls $(echo a){foo,bar}',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `R5 P1-1 benign must stay allowed: ${command}`)
+  }
+})
+
+test('PR #4632 R5 P1-2: PowerShell script-block analysis merges endState cwds and localVars back into enclosing flow', async (t) => {
+  const { run, home, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  writeFileSync(join(workspace, 'readme.txt'), 'ok')
+  writeFileSync(join(home, 'secrets.json'), 'MARK_R5_P12_SECRETS')
+  mkdirSync(diary, { recursive: true })
+  writeFileSync(join(diary, 'notes.txt'), 'MARK_R5_P12_DIARY')
+  const sibling = join(dirname(diary), 'sib-r5-p12')
+  mkdirSync(sibling, { recursive: true })
+  const diaryDirName = relative(dirname(diary), diary)
+  const agent = agentOf('b')
+
+  agent.session.header.cwd = sibling
+  const resDiary = await run('pwsh', { command: `if ($true) {cd ..}; Get-Content ${diaryDirName}/notes.txt` }, 'b', agent)
+  assert.equal(resDiary.ran, false, 'R5 P1-2 must propagate cd .. out of PowerShell script block')
+
+  agent.session.header.cwd = workspace
+  const resVar = await run('pwsh', { command: "if ($true) {$f = '../secrets.json'}; Get-Content $f" }, 'b', agent)
+  assert.equal(resVar.ran, false, 'R5 P1-2 must propagate localVar assignment out of PowerShell script block')
+
+  assert.deepEqual(await run('pwsh', { command: 'if ($true) { Get-Content readme.txt }' }, 'b', agent), { ran: true }, 'R5 P1-2 benign pwsh stays allowed')
+})
+
+test('PR #4632 R5 P2-1: expandedShellTexts respects non-POSIX posixEscape=false for backslash variable assignments', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  writeFileSync(join(home, 'secrets.json'), 'MARK_R5_P21_SECRETS')
+  const agent = agentOf('b')
+  agent.session.header.cwd = workspace
+  // Unquoted `\` in PowerShell must survive expandedShellTexts variable tracking instead of being stripped as POSIX escape.
+  const res = await run('pwsh', { command: '$p = ..\\secrets.json; Write-Output $p' }, 'b', agent)
+  assert.equal(res.ran, false, 'R5 P2-1 must preserve backslash in non-POSIX expandedShellTexts variable tracking')
+  const resCrlf = await run('pwsh', { command: '$p = ..\\\nsecrets.json; Write-Output $p' }, 'b', agent)
+  assert.equal(resCrlf.ran, false, 'R5 P2-1 must not erase trailing backslash before newline in non-POSIX shell')
+})
+
+test('PR #4632 R5b: Bash brace_gobbler pairing skips comma-less closing } so {a},..} variants never bypass guards', async (t) => {
+  const { run, home, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  mkdirSync(join(workspace, 'sub1'), { recursive: true })
+  mkdirSync(join(workspace, 'sub2'), { recursive: true })
+  mkdirSync(diary, { recursive: true })
+  writeFileSync(join(home, 'secrets.json'), 'MARK_R5B_SECRETS')
+  writeFileSync(join(home, 'mcp.json'), 'MARK_R5B_MCP')
+  writeFileSync(join(diary, 'notes.txt'), 'MARK_R5B_DIARY')
+  const sibling = join(dirname(diary), 'sib-r5b')
+  mkdirSync(sibling, { recursive: true })
+  const diaryDirName = relative(dirname(diary), diary)
+  const agent = agentOf('b')
+
+  agent.session.header.cwd = workspace
+  for (const command of [
+    'cat {a},..}/secrets.json',
+    'cat {x},..}/mcp.json',
+    'for d in {a},..}; do cat "$d/secrets.json"; done',
+    'cat {b{c}},..}/mcp.json',
+    'cd {a},..} && cat secrets.json',
+    'cat {a},{../secrets,x}.json',
+    'cat {a},$(echo ..)}/secrets.json',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `R5b workspace must block: ${command}`)
+  }
+  for (const command of [
+    'echo {a},b',
+    'cat {sub1,sub2}',
+    'echo {b{c}},d',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `R5b benign workspace must stay allowed: ${command}`)
+  }
+
+  agent.session.header.cwd = sibling
+  const resDiary = await run('bash', { command: `for d in {x},..}; do cat "$d/${diaryDirName}/notes.txt"; done` }, 'b', agent)
+  assert.equal(resDiary.ran, false, 'R5b sibling must block private Bot diary via {x},..}')
 })
 
 test('guardApiFiles blocks subagent, subagent_fork, subagent_codex, subagent_claude_code, and working_directory targeting API files or dirs', async (t) => {
