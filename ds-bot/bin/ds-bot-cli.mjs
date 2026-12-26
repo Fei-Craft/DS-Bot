@@ -928,6 +928,14 @@ export async function main(argv) {
             .trim()
         }
 
+        const SESSION_LOG_SUFFIXES = [
+          '.v4.jsonl.zstd',
+          '.v4.jsonl.zst',
+          '.v4.jsonl',
+          '.jsonl.zstd',
+          '.jsonl.zst',
+          '.jsonl',
+        ]
         const isV4SessionLog = fname => (
           fname.endsWith('.v4.jsonl.zstd')
           || fname.endsWith('.v4.jsonl.zst')
@@ -971,13 +979,29 @@ export async function main(argv) {
           return [...byStem.values()].sort()
         }
 
-        const isFlatSessionFileFor = (fname, sessionId) => (
-          (isV4SessionLog(fname) || isLegacySessionLog(fname))
-          && (
-            fname.startsWith(`${sessionId}.`)
-            || fname.includes(`-${sessionId}.`)
-          )
+        const isExactFlatSessionFile = (fname, sessionId) => SESSION_LOG_SUFFIXES.some(
+          suffix => fname === `${sessionId}${suffix}`,
         )
+        const isPrefixedFlatSessionFile = (fname, sessionId) => SESSION_LOG_SUFFIXES.some(
+          suffix => fname.endsWith(`-${sessionId}${suffix}`) || fname.endsWith(`_${sessionId}${suffix}`),
+        )
+        const readFlatSessionHeaderId = (fullPath, fname) => {
+          try {
+            const rawBytes = readFileSync(fullPath)
+            const isZstd = fname.endsWith('.zstd') || fname.endsWith('.zst')
+            const parsed = parseSessionLogBuffer(rawBytes, isZstd ? { compressed: true } : undefined)
+            return typeof parsed.header?.id === 'string' && parsed.header.id !== '' ? parsed.header.id : null
+          } catch {
+            return null
+          }
+        }
+        const isFlatSessionFileFor = (fname, sessionId, fullPath = null) => {
+          if (isExactFlatSessionFile(fname, sessionId)) return true
+          if (isPrefixedFlatSessionFile(fname, sessionId)) {
+            return fullPath !== null && readFlatSessionHeaderId(fullPath, fname) === sessionId
+          }
+          return false
+        }
 
         const findSessionLogSources = (rootDir, sessionId, depth = 0, out = []) => {
           if (depth > 3 || !existsSync(rootDir)) return out
@@ -996,7 +1020,7 @@ export async function main(argv) {
               } else if (depth < 3) {
                 findSessionLogSources(full, sessionId, depth + 1, out)
               }
-            } else if (dirent.isFile() && isFlatSessionFileFor(dirent.name, sessionId)) {
+            } else if (dirent.isFile() && isFlatSessionFileFor(dirent.name, sessionId, full)) {
               flatMatches.push(dirent.name)
             }
           }
@@ -1027,6 +1051,10 @@ export async function main(argv) {
             const isZstd = fname.endsWith('.zstd') || fname.endsWith('.zst')
             try {
               const parsed = parseSessionLogBuffer(rawBytes, isZstd ? { compressed: true } : undefined)
+              if (parsed.header?.id !== sessionId) {
+                warnings.push(`Session "${sessionId}" (${fname}) skipped: header id "${parsed.header?.id ?? ''}" does not match "${sessionId}"`)
+                continue
+              }
               if (Array.isArray(parsed.frameIssues) && parsed.frameIssues.length > 0) {
                 const codes = [...new Set(parsed.frameIssues.map(i => i?.code || i?.message || 'parse-issue'))].join(', ')
                 warnings.push(`Session "${sessionId}" (${fname}) had ${parsed.frameIssues.length} truncation/parse issue(s): ${codes}`)

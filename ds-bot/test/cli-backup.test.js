@@ -575,5 +575,127 @@ test('ds-bot CLI honors DSH_HOME alongside --home and outputs JSON error for res
   }
 })
 
+test('ds-bot CLI export uses exact flat session suffix matching and validates session header id', () => {
+  const { dshRoot, home } = makeCliHome()
+  const outDir = mkdtempSync(join(tmpdir(), 'ds-bot-cli-flat-match-'))
+  try {
+    rmSync(join(dshRoot, 'sessions'), { recursive: true, force: true })
+    const sessionsRoot = join(dshRoot, 'sessions')
+    mkdirSync(sessionsRoot, { recursive: true })
+
+    writeFileSync(join(home, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: {
+        'bot-1': { id: 'bot-1', name: 'BotOne', segments: [{ sessionId: 'sess1' }] },
+        'bot-2': { id: 'bot-2', name: 'BotTwo', segments: [{ sessionId: 'sess2' }] },
+        'bot-3': { id: 'bot-3', name: 'BotThree', segments: [{ sessionId: 'sess3' }] },
+      },
+      rooms: {},
+    }, null, 2))
+
+    // 1. Flat files: sess1.v4.jsonl alongside colliding a-sess1.v4.jsonl and non-exact suffix variants.
+    writeFileSync(
+      join(sessionsRoot, 'sess1.v4.jsonl'),
+      serializeSessionLogBuffer(
+        { type: 'session', version: 4, id: 'sess1', createdAt: 1736931600000 },
+        [
+          { seq: 1, type: 'turn/start', time: 1736931600000, data: { turn: 1 } },
+          { seq: 2, type: 'user/message', time: 1736931601000, data: { source: { kind: 'user' }, content: 'Real sess1 message' } },
+        ],
+        { compressed: false },
+      ),
+    )
+    writeFileSync(
+      join(sessionsRoot, 'a-sess1.v4.jsonl'),
+      serializeSessionLogBuffer(
+        { type: 'session', version: 4, id: 'a-sess1', createdAt: 1736931600000 },
+        [
+          { seq: 1, type: 'turn/start', time: 1736931600000, data: { turn: 1 } },
+          { seq: 2, type: 'user/message', time: 1736931601000, data: { source: { kind: 'user' }, content: 'Colliding a-sess1 message' } },
+        ],
+        { compressed: false },
+      ),
+    )
+    writeFileSync(
+      join(sessionsRoot, 'foo-sess1.extra.v4.jsonl'),
+      serializeSessionLogBuffer(
+        { type: 'session', version: 4, id: 'sess1', createdAt: 1736931600000 },
+        [
+          { seq: 3, type: 'user/message', time: 1736931602000, data: { source: { kind: 'user' }, content: 'Unanchored suffix leak' } },
+        ],
+        { compressed: false },
+      ),
+    )
+    writeFileSync(
+      join(sessionsRoot, 'sess1.extra.v4.jsonl'),
+      serializeSessionLogBuffer(
+        { type: 'session', version: 4, id: 'sess1', createdAt: 1736931600000 },
+        [
+          { seq: 4, type: 'user/message', time: 1736931603000, data: { source: { kind: 'user' }, content: 'Extra segment leak' } },
+        ],
+        { compressed: false },
+      ),
+    )
+
+    const bot1Out = join(outDir, 'bot-1.json')
+    runCli(['export', '--home', home, '--bot', 'bot-1', '--format', 'json', '--out', bot1Out, '--json'])
+    const bot1Export = JSON.parse(readFileSync(bot1Out, 'utf8'))
+    assert.deepEqual(bot1Export.messages.map(m => m.text), ['Real sess1 message'])
+
+    // 2. Canonical directory with mismatched header.id must be rejected instead of exporting foreign events.
+    const sess2Dir = join(sessionsRoot, '_no-cwd', 'sess2')
+    mkdirSync(sess2Dir, { recursive: true })
+    writeFileSync(
+      join(sess2Dir, 'session.v4.jsonl'),
+      serializeSessionLogBuffer(
+        { type: 'session', version: 4, id: 'foreign-session', createdAt: 1736931600000 },
+        [
+          { seq: 1, type: 'turn/start', time: 1736931600000, data: { turn: 1 } },
+          { seq: 2, type: 'user/message', time: 1736931601000, data: { source: { kind: 'user' }, content: 'Foreign session text' } },
+        ],
+        { compressed: false },
+      ),
+    )
+    const bot2Res = spawnSync(process.execPath, [
+      CLI_PATH, 'export', '--home', home, '--bot', 'bot-2', '--format', 'json', '--out', join(outDir, 'bot-2.json'), '--json',
+    ], { encoding: 'utf8' })
+    assert.notEqual(bot2Res.status, 0)
+    const bot2Err = JSON.parse(bot2Res.stdout)
+    assert.equal(bot2Err.ok, false)
+    assert.match(bot2Err.error, /no readable.*session/i)
+
+    // 3. Prefixed flat file with matching header.id works, while sibling with mismatched header.id is ignored.
+    writeFileSync(
+      join(sessionsRoot, '20260115-sess3.v4.jsonl'),
+      serializeSessionLogBuffer(
+        { type: 'session', version: 4, id: 'sess3', createdAt: 1736931600000 },
+        [
+          { seq: 1, type: 'turn/start', time: 1736931600000, data: { turn: 1 } },
+          { seq: 2, type: 'user/message', time: 1736931601000, data: { source: { kind: 'user' }, content: 'Prefixed sess3 message' } },
+        ],
+        { compressed: false },
+      ),
+    )
+    writeFileSync(
+      join(sessionsRoot, 'other-sess3.v4.jsonl'),
+      serializeSessionLogBuffer(
+        { type: 'session', version: 4, id: 'other-sess3', createdAt: 1736931600000 },
+        [
+          { seq: 1, type: 'turn/start', time: 1736931600000, data: { turn: 1 } },
+          { seq: 2, type: 'user/message', time: 1736931601000, data: { source: { kind: 'user' }, content: 'Mismatched other-sess3 message' } },
+        ],
+        { compressed: false },
+      ),
+    )
+    const bot3Out = join(outDir, 'bot-3.json')
+    runCli(['export', '--home', home, '--bot', 'bot-3', '--format', 'json', '--out', bot3Out, '--json'])
+    const bot3Export = JSON.parse(readFileSync(bot3Out, 'utf8'))
+    assert.deepEqual(bot3Export.messages.map(m => m.text), ['Prefixed sess3 message'])
+  } finally {
+    rmSync(dshRoot, { recursive: true, force: true })
+    rmSync(outDir, { recursive: true, force: true })
+  }
+})
+
 
 
