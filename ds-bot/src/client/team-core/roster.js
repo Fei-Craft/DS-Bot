@@ -3,6 +3,7 @@
 import { TURN_PAUSED_PART_SWITCH } from '../../shared/failure-recovery.js'
 
 export {
+  batchSources,
   createSource,
   EMPTY_ROSTER,
   isMainOf,
