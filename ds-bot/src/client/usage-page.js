@@ -469,7 +469,7 @@ function SpanPicker({ span, today, oldest, active, near, onPick, onClose }) {
 const HEAT_LEVELS = [0.3, 0.52, 0.76, 1]
 
 // Each day of the last year, shaded by its tokens.
-export const Heat = memo(function Heat({ view, ownerAt, modelAt, paint, index }) {
+export const Heat = memo(function Heat({ view, ownerAt, modelAt, focusId = null, paint, index }) {
   const [hover, setHover] = useState(null)
   const activeCell = useRef(null)
   const wrapRef = useRef(null)
@@ -479,10 +479,18 @@ export const Heat = memo(function Heat({ view, ownerAt, modelAt, paint, index })
     const first = mondayOf(day) - (HEAT_WEEKS - 1) * 7 * DAY_MS
     const from = dayKey(first)
     const map = new Map()
-    for (const row of view.rows) {
-      if (ownerAt >= 0 ? row[OWNER] !== ownerAt : modelAt >= 0 && row[MODEL] !== modelAt) continue
-      const k = row[HOUR].slice(0, 10)
-      if (k >= from) map.set(k, (map.get(k) ?? 0) + tokensOf(row))
+    const useMetaDaily = view.dailyTotals && typeof view.dailyTotals === 'object'
+      && (view.metaFocus === undefined || view.metaFocus === (focusId ?? null))
+    if (useMetaDaily) {
+      for (const [k, value] of Object.entries(view.dailyTotals)) {
+        if (k >= from && value > 0) map.set(k, value)
+      }
+    } else {
+      for (const row of view.rows) {
+        if (ownerAt >= 0 ? row[OWNER] !== ownerAt : modelAt >= 0 && row[MODEL] !== modelAt) continue
+        const k = row[HOUR].slice(0, 10)
+        if (k >= from) map.set(k, (map.get(k) ?? 0) + tokensOf(row))
+      }
     }
     const peak = Math.max(0, ...map.values())
     const monthLabels = []
@@ -501,7 +509,7 @@ export const Heat = memo(function Heat({ view, ownerAt, modelAt, paint, index })
     }
     const count = [...map.values()].filter(value => value > 0).length
     return { today: day, daily: map, months: monthLabels, gridData: items, active: count }
-  }, [view.now, view.rows, ownerAt, modelAt])
+  }, [view.now, view.rows, view.dailyTotals, view.metaFocus, ownerAt, modelAt, focusId])
   useEffect(() => {
     if (activeCell.current) {
       activeCell.current.removeAttribute('data-on')
@@ -573,8 +581,34 @@ const focusOf = id => (typeof id !== 'string' ? null
   : id.startsWith('owner:') ? { kind: 'owner', key: id.slice('owner:'.length) }
   : null)
 
-export function UsagePage({ roster, actions, focusId }) {
-  const [view, setView] = useState(null)
+// Bounds the host query to the active range plus its comparison span; the host adds a 26h timezone margin.
+function usageQuery(rangeId, span, focusId) {
+  const query = { includeMeta: true }
+  if (typeof focusId === 'string' && focusId !== '') query.focusKey = focusId
+  if (rangeId === 'custom' && span) {
+    const fromMs = hourMs(span.from)
+    const toMs = hourMs(span.to)
+    const [low, high] = fromMs <= toMs ? [fromMs, toMs] : [toMs, fromMs]
+    const days = Math.round((high - low) / DAY_MS) + 1
+    query.sinceMs = low - days * DAY_MS
+    query.untilMs = high + DAY_MS
+    return query
+  }
+  const nowMs = Date.now()
+  if (rangeId === '24h') query.sinceMs = nowMs - 48 * HOUR_MS
+  else if (rangeId === '7d') query.sinceMs = nowMs - 14 * DAY_MS
+  else if (rangeId === '30d') query.sinceMs = nowMs - 60 * DAY_MS
+  else if (rangeId === '12w') query.sinceMs = nowMs - (24 * 7 + 7) * DAY_MS
+  else if (rangeId === '12m') {
+    const d = new Date(nowMs)
+    query.sinceMs = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 24, 1)
+  }
+  return query
+}
+
+export function UsagePage({ roster, actions, focusId, active = true }) {
+  const [loaded, setLoaded] = useState(null)
+  const view = loaded?.view ?? null
   const [error, setError] = useState('')
   const [rangeId, setRangeId] = useState('7d')
   const [span, setSpan] = useState(null)
@@ -590,7 +624,7 @@ export function UsagePage({ roster, actions, focusId }) {
   const actionsRef = useRef(actions)
   actionsRef.current = actions
   const tabs = useRef(null)
-  const focus = focusOf(focusId)
+  const normalizedFocusId = typeof focusId === 'string' && focusId !== '' ? focusId : null
   const readOnly = Boolean(roster?.readOnly)
   const canEditColors = !readOnly && typeof actions?.setPrefs === 'function'
   const showColorEditor = editingColors && canEditColors
@@ -683,19 +717,24 @@ export function UsagePage({ roster, actions, focusId }) {
     flushModelColors()
   }
   useEffect(() => {
+    if (!active) return undefined
     let stopped = false
     let timer
+    const isHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
     const schedule = (ms) => {
       clearTimeout(timer)
-      if (stopped || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return
+      if (stopped || isHidden()) return
       timer = setTimeout(load, ms)
     }
+    const queryRangeId = rangeId
+    const querySpan = span ? { from: span.from, to: span.to } : null
+    const queryFocusId = normalizedFocusId
     const load = async () => {
       try {
-        const value = await actions.usage()
+        const value = await actionsRef.current.usage(usageQuery(queryRangeId, querySpan, queryFocusId))
         if (stopped) return
         // A large render: as a transition it yields to the browser while it runs.
-        startTransition(() => setView(value))
+        startTransition(() => setLoaded({ view: value, rangeId: queryRangeId, span: querySpan, focusId: queryFocusId }))
         setError('')
         // While older chats are still being read, totals catch up quickly.
         schedule(value.scanning ? 3000 : 20000)
@@ -706,29 +745,52 @@ export function UsagePage({ roster, actions, focusId }) {
       }
     }
     const onVisibility = () => {
-      if (document.visibilityState === 'hidden') clearTimeout(timer)
+      if (isHidden()) clearTimeout(timer)
       else if (!stopped) void load()
     }
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
-    void load()
+    if (!isHidden()) void load()
     return () => {
       stopped = true
       clearTimeout(timer)
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [])
+  }, [active, rangeId, span?.from, span?.to, normalizedFocusId])
 
+  const loadedRangeId = loaded?.rangeId ?? rangeId
+  const loadedSpan = loaded?.span ?? span
+  const loadedFocusId = loaded ? loaded.focusId : normalizedFocusId
+  const focus = focusOf(loadedFocusId)
+  const rangePending = loaded !== null && (
+    loaded.rangeId !== rangeId
+    || loaded.span?.from !== span?.from
+    || loaded.span?.to !== span?.to
+    || loaded.focusId !== normalizedFocusId
+  )
   const today = view?.now.slice(0, 10)
-  const range = rangeId === 'custom' && span
-    ? { ...spanRange(span.from, span.to), ends: span.to >= today }
-    : RANGES.find(item => item.id === rangeId)
+  const range = loadedRangeId === 'custom' && loadedSpan
+    ? { ...spanRange(loadedSpan.from, loadedSpan.to), ends: loadedSpan.to >= today }
+    : RANGES.find(item => item.id === loadedRangeId)
   const shaped = useMemo(() => {
     if (!view) return null
     const faces = view.owners.map(owner => ownerFace(owner, roster))
     // A model keeps its color in every range: colors go by all-time tokens unless customized.
-    const lifetime = new Map()
-    for (const row of view.rows) lifetime.set(row[MODEL], (lifetime.get(row[MODEL]) ?? 0) + tokensOf(row))
-    const autoInk = new Map([...lifetime].sort((a, b) => b[1] - a[1]).map(([model], rank) => [model, MODEL_INKS[rank % MODEL_INKS.length]]))
+    let autoInk
+    if (view.modelTotals && typeof view.modelTotals === 'object') {
+      const byKey = new Map(Object.entries(view.modelTotals)
+        .filter(([, total]) => total > 0)
+        .sort((a, b) => b[1] - a[1])
+        .map(([key], rank) => [key, MODEL_INKS[rank % MODEL_INKS.length]]))
+      autoInk = new Map()
+      view.models.forEach((model, at) => {
+        const ink = byKey.get(model.key)
+        if (ink !== undefined) autoInk.set(at, ink)
+      })
+    } else {
+      const lifetime = new Map()
+      for (const row of view.rows) lifetime.set(row[MODEL], (lifetime.get(row[MODEL]) ?? 0) + tokensOf(row))
+      autoInk = new Map([...lifetime].sort((a, b) => b[1] - a[1]).map(([model], rank) => [model, MODEL_INKS[rank % MODEL_INKS.length]]))
+    }
     const models = view.models.map((model, at) => {
       const name = model.name || model.model || t('Unknown model')
       const defaultInk = autoInk.get(at) ?? MODEL_INKS[at % MODEL_INKS.length]
@@ -756,11 +818,19 @@ export function UsagePage({ roster, actions, focusId }) {
     const face = ownerAt >= 0 ? faces[ownerAt] : modelAt >= 0 ? models[modelAt] : null
     const part = face ? summarize(view, range, keep) : all
     // The calendar dots the days with usage and opens back to the first of them, or a year.
-    const activeDays = new Set()
+    let activeDays
     let first = view.now
-    for (const row of view.rows) {
-      if (row[HOUR] < first) first = row[HOUR]
-      if (keep(row) && tokensOf(row) > 0) activeDays.add(row[HOUR].slice(0, 10))
+    const effectiveFocusId = face ? loadedFocusId : null
+    if (Array.isArray(view.activeDays) && (view.metaFocus === undefined || view.metaFocus === effectiveFocusId)) {
+      activeDays = new Set(view.activeDays)
+      if (typeof view.firstHour === 'string' && view.firstHour < first) first = view.firstHour
+    } else {
+      activeDays = new Set()
+      for (const row of view.rows) {
+        if (row[HOUR] < first) first = row[HOUR]
+        if (keep(row) && tokensOf(row) > 0) activeDays.add(row[HOUR].slice(0, 10))
+      }
+      if (typeof view.firstHour === 'string' && view.firstHour < first) first = view.firstHour
     }
     const oldest = Math.min(monthOf(hourMs(first)), addMonths(monthOf(hourMs(view.now)), -12))
     const ranked = map => [...map].filter(([, sum]) => sum.total > 0).sort((a, b) => b[1].total - a[1].total)
@@ -800,7 +870,7 @@ export function UsagePage({ roster, actions, focusId }) {
       return { key: bucket.key, tick: tickOf(range, bucket), title: titleOf(range, bucket), total: bucket.sum.total, parts, tip }
     })
     return { faces, models, ownerAt, modelAt, face, keep, all, part, series, tipSeries, fillOf, columns, ranked, isBot, activeDays, oldest }
-  }, [view, rangeId, span, by, focusId, roster, modelColors])
+  }, [view, loadedRangeId, loadedSpan, by, loadedFocusId, roster, modelColors])
   // A Bot or model opens at the top of its page, and so does the way back.
   const root = useRef(null)
   useEffect(() => { root.current?.closest('.bt-settings-scroll')?.scrollTo?.({ top: 0 }) }, [focusId])
@@ -809,7 +879,8 @@ export function UsagePage({ roster, actions, focusId }) {
     return error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error)
       : h('div', { className: 'bt-us', 'aria-busy': true }, h(Skeleton))
   }
-  if (view.rows.length === 0) {
+  const hasUsage = view.firstHour !== undefined ? view.firstHour !== null : view.rows.length > 0
+  if (!hasUsage) {
     return h('div', { className: 'bt-us', 'data-tour': 'usage-tabs' },
       h('div', { className: 'bt-us-empty' },
         h(BotMark, { look: MAIN_LOOK, size: 56, live: true }),
@@ -886,7 +957,7 @@ export function UsagePage({ roster, actions, focusId }) {
             kinds.length > 0
               ? kinds.map(([at, sum], index) => h(Row, { key: at, name: kindLabel(view.kinds[at], ownerAt >= 0 && isBot(ownerAt)), sum, whole, index, fill: soften(face.paint, 0.8) }))
               : nothing)),
-        h(Heat, { key: 'heat', view, ownerAt, modelAt, paint: face.paint, index: 4 })),
+        h(Heat, { key: 'heat', view, ownerAt, modelAt, focusId: loadedFocusId, paint: face.paint, index: 4 })),
     ]
   } else {
     const owners = ranked(all.owners)
@@ -904,12 +975,12 @@ export function UsagePage({ roster, actions, focusId }) {
             bots.length > 0 && rest.length > 0 ? h('div', { className: 'bt-us-split', role: 'separator' }) : null,
             rest.map((entry, index) => ownerRow(entry, bots.length + index))),
           h(ListCard, { title: t('Models'), count: usedModels.length, aside: modelCardAside(usedModels.length), index: 3 }, usedModels.length > 0 ? usedModels.map(modelRow) : nothing)),
-        h(Heat, { key: 'heat', view, ownerAt: -1, modelAt: -1, paint: 'var(--bt-accent)', index: 4 }),
+        h(Heat, { key: 'heat', view, ownerAt: -1, modelAt: -1, focusId: null, paint: 'var(--bt-accent)', index: 4 }),
         h(UsageQuotasCard, { key: 'quotas' })),
     ]
   }
 
-  return h('div', { ref: root, className: 'bt-us', key: focusId ?? 'all' },
+  return h('div', { ref: root, className: 'bt-us', key: loadedFocusId ?? 'all', 'aria-busy': rangePending || undefined },
     h('div', { className: 'bt-us-top', 'data-tour': 'usage-tabs' },
       h(Tabs, { label: t('Time range'), value: rangeId, onChange: chooseRange, options: rangeOptions, boxRef: tabs }),
       view.scanning ? h('span', { className: 'bt-us-note', role: 'status' }, t('Still reading older chats; totals may grow.')) : null,
