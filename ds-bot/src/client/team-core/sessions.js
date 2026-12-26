@@ -115,6 +115,8 @@ export function createSessionStore({
   const chat = createBus()
 
   const turnFactsBySession = new Map()
+  const factsClosedEndSeqBySession = new Map()
+  const maxFactsEndSeqBySession = new Map()
   const turnWatchers = new Map()
   const closingRepliesBySession = new Map()
   const outlineReconcileListeners = new Set()
@@ -258,14 +260,20 @@ export function createSessionStore({
   }
 
   const maxCoveredSeqOf = (sessionId) => {
+    let maxSeq = maxFactsEndSeqBySession.get(sessionId) ?? -1
     const facts = turnFactsBySession.get(sessionId)
-    if (!facts?.turns || facts.turns.size === 0) return -1
-    let maxSeq = -1
+    if (!facts?.turns || facts.turns.size === 0) return maxSeq
     for (const entry of facts.turns.values()) {
       if (Number.isInteger(entry?.end?.seq) && entry.end.seq > maxSeq) maxSeq = entry.end.seq
       if (Number.isInteger(entry?.start?.seq) && entry.start.seq > maxSeq) maxSeq = entry.start.seq
     }
     return maxSeq
+  }
+
+  const isReplyCoveredByFacts = (sessionId, turn, seq) => {
+    if (!sessionId || !Number.isInteger(turn) || turn < 0 || !Number.isInteger(seq)) return false
+    const endSeq = factsClosedEndSeqBySession.get(sessionId)?.get(turn)
+    return Number.isInteger(endSeq) && seq <= endSeq
   }
 
   const recordConfirmedUser = (sessionId, msg) => {
@@ -355,6 +363,14 @@ export function createSessionStore({
       .filter(entry => Number.isInteger(entry.turn) && entry.turn >= 0)
       .sort((a, b) => a.turn - b.turn)
     if (ordered.length === 0) return
+    for (const entry of ordered) {
+      if (entry.status !== 'closed' || !closedReplies?.has(entry.turn) || !Number.isInteger(entry.end?.seq)) continue
+      const endSeq = entry.end.seq
+      let byTurnEnd = factsClosedEndSeqBySession.get(sessionId)
+      if (!byTurnEnd) { byTurnEnd = new Map(); factsClosedEndSeqBySession.set(sessionId, byTurnEnd) }
+      if (endSeq > (byTurnEnd.get(entry.turn) ?? -1)) byTurnEnd.set(entry.turn, endSeq)
+      if (endSeq > (maxFactsEndSeqBySession.get(sessionId) ?? -1)) maxFactsEndSeqBySession.set(sessionId, endSeq)
+    }
     let prunedSynthetic = false
     let reconciledMaxTurn = ordered[ordered.length - 1].turn
     sessions.set((list) => {
@@ -652,6 +668,8 @@ export function createSessionStore({
       return next
     })
     for (const id of turnFactsBySession.keys()) if (!keep(id)) turnFactsBySession.delete(id)
+    for (const id of factsClosedEndSeqBySession.keys()) if (!keep(id)) factsClosedEndSeqBySession.delete(id)
+    for (const id of maxFactsEndSeqBySession.keys()) if (!keep(id)) maxFactsEndSeqBySession.delete(id)
     for (const id of closingRepliesBySession.keys()) if (!keep(id)) closingRepliesBySession.delete(id)
     for (const id of lastFeedMessageCursor.keys()) if (!keep(id)) lastFeedMessageCursor.delete(id)
     for (const id of confirmedUsersBySession.keys()) if (!keep(id)) confirmedUsersBySession.delete(id)
@@ -697,6 +715,7 @@ export function createSessionStore({
     recordClosingReply,
     advanceFeedMessageCursor,
     maxCoveredSeqOf,
+    isReplyCoveredByFacts,
     confirmUserMessage,
     noteTurnFacts,
     closingReply,
