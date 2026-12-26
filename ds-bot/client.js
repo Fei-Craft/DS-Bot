@@ -2380,6 +2380,7 @@ var init_zh = __esm({
       Locations: "位置",
       "Data location": "数据位置",
       "DeepSeek Harness team": "DeepSeek Harness 团队",
+      "No DeepSeek Harness team found to import.": "未找到可导入的 DeepSeek Harness 团队。",
       "{count} Bot": "{count} 个 Bot",
       "{count} group chat": "{count} 个群聊",
       "{count} group chats": "{count} 个群聊",
@@ -6600,6 +6601,7 @@ var init_ja = __esm({
       "Locations": "場所",
       "Data location": "データの保存場所",
       "DeepSeek Harness team": "DeepSeek Harness チーム",
+      "No DeepSeek Harness team found to import.": "インポートできる DeepSeek Harness チームが見つかりません。",
       "{count} Bot": "{count} 体の Bot",
       "{count} group chat": "{count} 件のグループチャット",
       "{count} group chats": "{count} 件のグループチャット",
@@ -11376,6 +11378,7 @@ var init_ko = __esm({
       Locations: "위치",
       "Data location": "데이터 위치",
       "DeepSeek Harness team": "DeepSeek Harness 팀",
+      "No DeepSeek Harness team found to import.": "가져올 DeepSeek Harness 팀을 찾을 수 없습니다.",
       "{count} Bot": "Bot {count}개",
       "{count} group chat": "그룹 채팅 {count}개",
       "{count} group chats": "그룹 채팅 {count}개",
@@ -16155,6 +16158,7 @@ var init_es = __esm({
       Locations: "Ubicaciones",
       "Data location": "Ubicación de datos",
       "DeepSeek Harness team": "Equipo de DeepSeek Harness",
+      "No DeepSeek Harness team found to import.": "No se encontró ningún equipo de DeepSeek Harness para importar.",
       "{count} Bot": "{count} Bot",
       "{count} group chat": "{count} chat grupal",
       "{count} group chats": "{count} chats grupales",
@@ -20892,6 +20896,7 @@ var init_fr = __esm({
       "Locations": "Emplacements",
       "Data location": "Emplacement des données",
       "DeepSeek Harness team": "Équipe DeepSeek Harness",
+      "No DeepSeek Harness team found to import.": "Aucune équipe DeepSeek Harness trouvée à importer.",
       "{count} Bot": "{count} Bot",
       "{count} group chat": "{count} groupe",
       "{count} group chats": "{count} groupes",
@@ -25668,6 +25673,7 @@ var init_de = __esm({
       Locations: "Speicherorte",
       "Data location": "Datenverzeichnis",
       "DeepSeek Harness team": "DeepSeek Harness-Team",
+      "No DeepSeek Harness team found to import.": "Kein DeepSeek Harness-Team zum Importieren gefunden.",
       "{count} Bot": "{count} Bot",
       "{count} group chat": "{count} Gruppenchat",
       "{count} group chats": "{count} Gruppenchats",
@@ -110017,7 +110023,16 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
   const [importInfo, setImportInfo] = (0, import_react111.useState)(null);
   const [moving, setMoving] = (0, import_react111.useState)(false);
   const busy = (0, import_react111.useRef)(false);
+  const mounted2 = (0, import_react111.useRef)(true);
+  const refreshImportStatus = () => {
+    if (typeof app?.importStatus !== "function") return Promise.resolve(null);
+    return Promise.resolve(app.importStatus()).then((info) => {
+      if (mounted2.current) setImportInfo(info);
+      return info;
+    }).catch(() => null);
+  };
   (0, import_react111.useEffect)(() => {
+    mounted2.current = true;
     let active = true;
     void Promise.resolve(actions.folders()).then((info) => {
       if (!active) return;
@@ -110030,22 +110045,36 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
         if (active) setData(info);
       }).catch(() => {
       });
-      if (typeof app.importStatus === "function") {
-        void Promise.resolve(app.importStatus()).then((info) => {
-          if (active) setImportInfo(info);
-        }).catch(() => {
-        });
-      }
+      void refreshImportStatus();
+    }
+    const onFocus = () => {
+      void refreshImportStatus();
+    };
+    const onVisible = () => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") void refreshImportStatus();
+    };
+    if (app !== void 0 && typeof app.importStatus === "function") {
+      globalThis.window?.addEventListener?.("focus", onFocus);
+      globalThis.document?.addEventListener?.("visibilitychange", onVisible);
     }
     return () => {
       active = false;
+      mounted2.current = false;
+      globalThis.window?.removeEventListener?.("focus", onFocus);
+      globalThis.document?.removeEventListener?.("visibilitychange", onVisible);
     };
   }, []);
   const runExclusive = (task) => {
     if (busy.current || readOnly) return void 0;
     busy.current = true;
     setMoving(true);
-    return run2(Promise.resolve(task()).finally(() => {
+    let pending;
+    try {
+      pending = Promise.resolve(task());
+    } catch (error) {
+      pending = Promise.reject(error);
+    }
+    return run2(pending.finally(() => {
       busy.current = false;
       setMoving(false);
     }));
@@ -110061,7 +110090,14 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
   const importDisabled = moving || readOnly || Boolean(data?.fixed) || Boolean(importInfo?.fixed);
   const startImport = () => {
     if (importDisabled || typeof app?.importTeam !== "function") return;
-    void runExclusive(() => app.importTeam(team ?? void 0));
+    void runExclusive(() => Promise.resolve(app.importTeam()).then(async (started) => {
+      if (started === false) {
+        const latest = await refreshImportStatus();
+        if (latest !== null && !latest.available) {
+          throw new Error(t("No DeepSeek Harness team found to import."));
+        }
+      }
+    }));
   };
   const importHint = importInfo?.available ? (() => {
     const fromPath = importInfo.from ?? "";

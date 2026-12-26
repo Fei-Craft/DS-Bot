@@ -2248,6 +2248,7 @@ export const KO = {
   Locations: '위치',
   'Data location': '데이터 위치',
   'DeepSeek Harness team': 'DeepSeek Harness 팀',
+  'No DeepSeek Harness team found to import.': '가져올 DeepSeek Harness 팀을 찾을 수 없습니다.',
   '{count} Bot': 'Bot {count}개',
   '{count} group chat': '그룹 채팅 {count}개',
   '{count} group chats': '그룹 채팅 {count}개',

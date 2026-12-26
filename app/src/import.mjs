@@ -13,7 +13,7 @@ export { within }
 export { createWinProcessTimeProbe, processStartDefault, procStatStart, psLstart, WIN_NATIVE_UNAVAILABLE } from 'ds-bot/process-identity'
 
 const { existsSync, readdirSync, readFileSync, statSync } = disk
-const { chmod, cp, lstat, mkdir, readdir, readFile, rename, rm, writeFile } = disk.promises
+const { chmod, cp, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, writeFile } = disk.promises
 
 // The rows of a profile patch that hold model settings: DeepSeek's API and account, other
 // providers, the default model and the agent presets. Rows of other plugins may name plugins
@@ -444,7 +444,12 @@ async function commitKeys(stage, planned, rollback) {
     if (rollback !== undefined) {
       await rename(staged, target)
     } else {
-      await cp(staged, target, { force: replaceExisting, errorOnExist: !replaceExisting })
+      try {
+        await cp(staged, target, { force: replaceExisting, errorOnExist: !replaceExisting })
+      } catch (error) {
+        if (!replaceExisting && error?.code === 'ERR_FS_CP_EEXIST') continue
+        throw error
+      }
     }
     if (process.platform !== 'win32') await chmod(target, 0o600)
   }
@@ -460,7 +465,13 @@ async function copyNewEntries(fromDir, toDir, created, signal) {
       const rel = relative(fromDir, source)
       const target = rel === '' ? toDir : join(toDir, rel)
       if (created !== undefined) {
-        const exists = await lstat(target).then(() => true, () => false)
+        let exists = true
+        try {
+          await lstat(target)
+        } catch (error) {
+          if (error?.code === 'ENOENT') exists = false
+          else throw error
+        }
         if (!exists) created.push(target)
       }
       signal?.throwIfAborted()
@@ -475,6 +486,22 @@ function firstMissingAncestor(target) {
   while (true) {
     const parent = dirname(cur)
     if (parent === cur || existsSync(parent)) return cur
+    cur = parent
+  }
+}
+
+async function cleanupEmptyAncestors(start, stop) {
+  let cur = resolve(start)
+  const top = resolve(stop)
+  while (true) {
+    try {
+      await rmdir(cur)
+    } catch {
+      break
+    }
+    if (cur === top) break
+    const parent = dirname(cur)
+    if (parent === cur) break
     cur = parent
   }
 }
@@ -497,11 +524,29 @@ async function prepareModelRows(to, rows) {
 }
 
 async function writeModelPatch({ dir, file, content }) {
-  await mkdir(dir, { recursive: true })
-  const temp = join(dir, `.cordis.patch.yml.import-${String(Date.now())}`)
+  let target = file
+  let mode
+  try {
+    const linkInfo = await lstat(file)
+    if (linkInfo.isSymbolicLink()) {
+      try {
+        target = await realpath(file)
+      } catch {
+        target = resolve(dirname(file), await readlink(file))
+      }
+    }
+    const statInfo = await stat(target).catch(() => undefined)
+    if (statInfo !== undefined) mode = statInfo.mode & 0o777
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+  }
+  const targetDir = target === file ? dir : dirname(target)
+  await mkdir(targetDir, { recursive: true })
+  const temp = join(targetDir, `.cordis.patch.yml.import-${String(Date.now())}-${String(process.pid)}`)
   try {
     await writeFile(temp, content)
-    await rename(temp, file)
+    if (mode !== undefined && process.platform !== 'win32') await chmod(temp, mode)
+    await rename(temp, target)
   } catch (error) {
     await rm(temp, { force: true }).catch(() => {})
     throw error
@@ -648,6 +693,7 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
     attachmentsCreated: [],
     botBackedUp: false,
     botSwapped: false,
+    modelPatchWritten: false,
     sessionsBackupDir,
     sessionsBackedUp: false,
     keysBackupDir,
@@ -677,9 +723,17 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
     if (backupPath === undefined) await rm(targetBot, { recursive: true, force: true })
     await rename(join(stage, 'bot'), targetBot)
     rollback.botSwapped = true
-    if (modelPatch !== undefined) await writeModelPatch(modelPatch)
+    signal?.throwIfAborted()
+    if (modelPatch !== undefined) {
+      await writeModelPatch(modelPatch)
+      rollback.modelPatchWritten = true
+      signal?.throwIfAborted()
+    }
   } catch (error) {
     const restoreErrors = []
+    if (rollback.modelPatchWritten && modelPatch !== undefined) {
+      await restoreModelPatch(modelPatch)
+    }
     try {
       if (rollback.botSwapped) {
         if (rollback.botBackedUp) await rename(targetBot, join(stage, 'bot'))
@@ -730,7 +784,7 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
     }
     await cleanupCreated(rollback.workspaceCreated)
     if (rollback.workspaceRootCreated !== undefined) {
-      await rm(rollback.workspaceRootCreated, { recursive: true, force: true }).catch(() => {})
+      await cleanupEmptyAncestors(workspace, rollback.workspaceRootCreated)
     }
     if (restoreErrors.length > 0) {
       const message = error instanceof Error ? error.message : String(error)

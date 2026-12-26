@@ -2323,6 +2323,7 @@ export const ZH = {
   Locations: '位置',
   'Data location': '数据位置',
   'DeepSeek Harness team': 'DeepSeek Harness 团队',
+  'No DeepSeek Harness team found to import.': '未找到可导入的 DeepSeek Harness 团队。',
   '{count} Bot': '{count} 个 Bot',
   '{count} group chat': '{count} 个群聊',
   '{count} group chats': '{count} 个群聊',

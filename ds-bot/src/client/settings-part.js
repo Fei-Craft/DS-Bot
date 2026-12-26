@@ -206,7 +206,18 @@ function LocationsSection({ actions, run, readOnly = false }) {
   // a later team workspace or team import must not overlap with an earlier operation.
   const [moving, setMoving] = useState(false)
   const busy = useRef(false)
+  const mounted = useRef(true)
+  const refreshImportStatus = () => {
+    if (typeof app?.importStatus !== 'function') return Promise.resolve(null)
+    return Promise.resolve(app.importStatus())
+      .then((info) => {
+        if (mounted.current) setImportInfo(info)
+        return info
+      })
+      .catch(() => null)
+  }
   useEffect(() => {
+    mounted.current = true
     let active = true
     void Promise.resolve(actions.folders()).then((info) => {
       if (!active) return
@@ -215,17 +226,34 @@ function LocationsSection({ actions, run, readOnly = false }) {
     }).catch(() => {})
     if (app !== undefined) {
       void Promise.resolve(app.dataLocation()).then((info) => { if (active) setData(info) }).catch(() => {})
-      if (typeof app.importStatus === 'function') {
-        void Promise.resolve(app.importStatus()).then((info) => { if (active) setImportInfo(info) }).catch(() => {})
-      }
+      void refreshImportStatus()
     }
-    return () => { active = false }
+    const onFocus = () => { void refreshImportStatus() }
+    const onVisible = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') void refreshImportStatus()
+    }
+    if (app !== undefined && typeof app.importStatus === 'function') {
+      globalThis.window?.addEventListener?.('focus', onFocus)
+      globalThis.document?.addEventListener?.('visibilitychange', onVisible)
+    }
+    return () => {
+      active = false
+      mounted.current = false
+      globalThis.window?.removeEventListener?.('focus', onFocus)
+      globalThis.document?.removeEventListener?.('visibilitychange', onVisible)
+    }
   }, [])
   const runExclusive = (task) => {
     if (busy.current || readOnly) return undefined
     busy.current = true
     setMoving(true)
-    return run(Promise.resolve(task()).finally(() => {
+    let pending
+    try {
+      pending = Promise.resolve(task())
+    } catch (error) {
+      pending = Promise.reject(error)
+    }
+    return run(pending.finally(() => {
       busy.current = false
       setMoving(false)
     }))
@@ -241,7 +269,14 @@ function LocationsSection({ actions, run, readOnly = false }) {
   const importDisabled = moving || readOnly || Boolean(data?.fixed) || Boolean(importInfo?.fixed)
   const startImport = () => {
     if (importDisabled || typeof app?.importTeam !== 'function') return
-    void runExclusive(() => app.importTeam(team ?? undefined))
+    void runExclusive(() => Promise.resolve(app.importTeam()).then(async (started) => {
+      if (started === false) {
+        const latest = await refreshImportStatus()
+        if (latest !== null && !latest.available) {
+          throw new Error(t('No DeepSeek Harness team found to import.'))
+        }
+      }
+    }))
   }
   const importHint = importInfo?.available
     ? (() => {

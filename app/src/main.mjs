@@ -41,7 +41,7 @@ import {
   writeUpdateHandoffMarker,
 } from './single-instance.mjs'
 import { attachContextMenu } from './context-menu.mjs'
-import { disk, real } from './copy-tree.mjs'
+import { disk, real, within } from './copy-tree.mjs'
 import { configureIdentity } from './legacy.mjs'
 import { hostPort } from './host-port.mjs'
 import { captureStdio, flushBeforeQuit, LogFile } from './logs.mjs'
@@ -541,15 +541,21 @@ function bootPrimaryInstance({ readyAlready = false, lockRecovery } = {}) {
   })
   let quitStop
   let quitLogs
+  let quitCopying
   app.on('before-quit', (event) => {
     if (copying !== undefined) {
       // A copy is under way: it stops at a safe point, and the app goes on meanwhile.
       event.preventDefault()
       shell.cancelQuit()
       quitRequestedDuringCopy = true
-      if (copyAbort.signal.aborted) return
-      copyAbort.abort()
-      void copying.finally(() => { copying = undefined; app.quit() })
+      if (!copyAbort.signal.aborted) copyAbort.abort()
+      if (quitCopying === undefined) {
+        quitCopying = copying.catch(() => {}).finally(() => {
+          quitCopying = undefined
+          copying = undefined
+          app.quit()
+        })
+      }
       return
     }
     // The app is on its way out: the window may close for good.
@@ -1503,9 +1509,9 @@ function handleIpc() {
     assertWindow(event)
     return importStatusOf(fixed)
   })
-  ipcMain.handle(IPC.importTeam, (event, workspace) => {
+  ipcMain.handle(IPC.importTeam, (event) => {
     assertWindow(event)
-    return fixed ? false : importTeamFromSettings(typeof workspace === 'string' && isAbsolute(workspace) ? workspace : places?.workspace)
+    return fixed ? false : importTeamFromSettings()
   })
   // ds-bot's Bot browsers: one webview per lease, in the storage of the Bot's key.
   ipcMain.handle(IPC.browserAcquire, (event, key) => {
@@ -2034,16 +2040,63 @@ async function checkTeam(where, signal, onProgress, from = importOffer?.from ?? 
 
 let settingsAction = false
 
+function samePhysicalDir(a, b) {
+  try {
+    const sa = statSync(a)
+    const sb = statSync(b)
+    return sa.isDirectory() && sb.isDirectory() && sa.dev === sb.dev && sa.ino === sb.ino && sa.ino !== 0
+  } catch {
+    return false
+  }
+}
+
+function overlapsDir(a, b) {
+  const realA = real(a)
+  const realB = real(b)
+  if (within(realA, realB) || within(realB, realA)) return true
+  if (samePhysicalDir(realA, realB)) return true
+  for (let cur = realA; ; ) {
+    if (samePhysicalDir(cur, realB)) return true
+    const parent = dirname(cur)
+    if (parent === cur) break
+    cur = parent
+  }
+  for (let cur = realB; ; ) {
+    if (samePhysicalDir(cur, realA)) return true
+    const parent = dirname(cur)
+    if (parent === cur) break
+    cur = parent
+  }
+  return false
+}
+
 function detectDshTeam() {
   if (places?.dataDir === undefined) return undefined
   try {
     const from = userDshHome()
-    if (real(from) === real(places.dataDir)) return undefined
+    if (overlapsDir(from, places.dataDir)) return undefined
     return findTeam(from)
   } catch (error) {
     console.error('DS Bot: could not inspect DeepSeek Harness team:', error)
     return undefined
   }
+}
+
+function resolveImportWorkspace(offer) {
+  const candidate = places?.workspace
+  if (typeof candidate !== 'string' || !isAbsolute(candidate)) return undefined
+  const realCandidate = real(candidate)
+  const realData = real(places.dataDir)
+  // Workspace must never overlap DSH home, import source, or Electron userData.
+  const forbidden = [userDshHome(), offer?.from, app.getPath('userData')].filter(Boolean)
+  if (forbidden.some(dir => overlapsDir(realCandidate, dir))) return undefined
+  // Workspace must never equal or contain dataDir, nor write into managed dataDir subfolders.
+  if (within(realData, realCandidate) || samePhysicalDir(realCandidate, realData)) return undefined
+  if (within(realCandidate, realData)) {
+    const allowedInsideData = [real(join(places.dataDir, 'workspace')), real(join(places.dataDir, 'bot', 'workspace'))]
+    if (!allowedInsideData.includes(realCandidate)) return undefined
+  }
+  return candidate
 }
 
 function importStatusOf(fixed) {
@@ -2071,10 +2124,10 @@ async function moveData(workspace) {
 // Post-startup team import from Settings -> General -> Locations: asks in-window confirmation,
 // then hides the team window, stops the Host, runs ImportFlow on the start window with backup,
 // and relaunches into the imported (or untouched) team.
-async function importTeamFromSettings(workspace) {
-  if (settingsAction || copying !== undefined || stopping || mainWindow === undefined || places === undefined) return false
+async function importTeamFromSettings() {
+  if (settingsAction || copying !== undefined || stopping || picking || restarting || mainWindow === undefined || places === undefined || startWindow?.view !== undefined) return false
   const initial = detectDshTeam()
-  if (initial === undefined) return false
+  if (initial === undefined || resolveImportWorkspace(initial) === undefined) return false
   settingsAction = true
   let answer
   try {
@@ -2087,22 +2140,28 @@ async function importTeamFromSettings(workspace) {
   } finally {
     settingsAction = false
   }
-  if (answer !== 0 || stopping || copying !== undefined) return false
+  if (answer !== 0 || stopping || copying !== undefined || picking || restarting || startWindow?.view !== undefined) return false
   const offer = detectDshTeam()
   if (offer === undefined) return false
+  const workspace = resolveImportWorkspace(offer)
+  if (workspace === undefined) return false
   await runImportFromSettings(offer, workspace)
   return true
 }
 
 async function runImportFromSettings(offer, workspace) {
   const signal = copyAbort.signal
-  const where = { dataDir: places.dataDir, workspace: workspace ?? places.workspace }
+  const where = { dataDir: places.dataDir, workspace }
   settingsImporting = true
   quitRequestedDuringCopy = false
+  attempt += 1
+  bootAbort.abort()
+  forgetHost()
   copying = (async () => {
     void mainWindow?.loadURL('about:blank').catch(() => {})
     mainWindow?.hide()
-    startWindow.open('moving')
+    if (startWindow.view !== undefined) startWindow.moving()
+    else startWindow.open('moving')
     await stopHost()
     const sizes = await teamSizes(offer.from, offer.team).catch((error) => { console.error(error); return { sessions: 0 } })
     if (signal.aborted) {
@@ -2114,7 +2173,7 @@ async function runImportFromSettings(offer, workspace) {
       ask: (card, options) => askCard(card, { signal, ...options }),
       show: (card) => { startWindow.card(card) },
       room: () => ({ free: freeSpace(where.dataDir), drive: driveOf(where.dataDir) }),
-      inUse: () => teamInUse(offer.from),
+      inUse: () => teamInUse(offer.from) || teamInUse(where.dataDir),
       until,
       check: (checkSignal, onProgress) => checkTeam(where, checkSignal, onProgress, offer.from),
       warmed: async () => {},
@@ -2150,6 +2209,15 @@ async function runImportFromSettings(offer, workspace) {
   })()
   try {
     await copying
+  } catch (error) {
+    console.error('DS Bot: settings import failed unexpectedly:', error)
+    if (!quitRequestedDuringCopy && !shell.isSessionEnding()) {
+      try {
+        relaunchApp()
+      } catch (relaunchError) {
+        console.error('DS Bot: could not relaunch after settings import error:', relaunchError)
+      }
+    }
   } finally {
     settingsImporting = false
     copying = undefined

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
@@ -1724,5 +1724,168 @@ describe('finding the team', () => {
     assert.equal(existsSync(join(to, 'attachments', 'b.bin')), false)
     assert.equal(readFileSync(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), 'utf8'), originalPatch)
     assert.deepEqual(readdirSync(to).filter(name => name.startsWith('bot-backup-')), [])
+  })
+
+  test('replace: true does not mark existing attachment as created when lstat throws non-ENOENT', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-lstat-eperm-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's1' } }, rooms: {} }))
+    write(join(from, 'attachments', 'keep.bin'), 'from-dsh')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing', sessionId: 's1' } }, rooms: {} }))
+    write(join(to, 'attachments', 'keep.bin'), 'original-user-file')
+
+    const realLstat = disk.promises.lstat
+    t.mock.method(disk.promises, 'lstat', async (path, ...rest) => {
+      if (path === join(to, 'attachments', 'keep.bin')) {
+        throw Object.assign(new Error('simulated EPERM'), { code: 'EPERM' })
+      }
+      return realLstat(path, ...rest)
+    })
+    const { importTeam: importWithLstatError } = await import('../src/import.mjs?replace-lstat-eperm')
+
+    await assert.rejects(
+      () => importWithLstatError({ from, to, workspace, replace: true }),
+      (error) => error?.code === 'EPERM',
+    )
+    assert.equal(readFileSync(join(to, 'attachments', 'keep.bin'), 'utf8'), 'original-user-file')
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Existing')
+  })
+
+  test('replace: false keeps existing key when cp throws ERR_FS_CP_EEXIST', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-key-eexist-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported' } }, rooms: {} }))
+    write(join(from, '.env'), 'FROM_KEY=1\n')
+    mkdirSync(to, { recursive: true })
+
+    const realCp = disk.promises.cp
+    t.mock.method(disk.promises, 'cp', async (src, dst, options) => {
+      if (dst === join(to, '.env')) {
+        writeFileSync(dst, 'CONCURRENT_USER_KEY=1\n')
+        throw Object.assign(new Error('file already exists'), { code: 'ERR_FS_CP_EEXIST' })
+      }
+      return realCp(src, dst, options)
+    })
+    const { importTeam: importWithKeyRace } = await import('../src/import.mjs?key-eexist')
+
+    await importWithKeyRace({ from, to, workspace, replace: false })
+    assert.equal(readFileSync(join(to, '.env'), 'utf8'), 'CONCURRENT_USER_KEY=1\n')
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.dsh1.name, 'Imported')
+  })
+
+  test('writeModelPatch preserves existing file permissions and symlink target', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-patch-perms-symlink-'))
+    t.after(() => { rmSync(root, { recursive: true, force: true }) })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+    const externalPatch = join(root, 'external-cordis.patch.yml')
+    const importedPatch = '- id: agent-default-model\n  config:\n    model: imported-model\n'
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported' } }, rooms: {} }))
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), importedPatch)
+    write(externalPatch, '- id: custom-plugin\n  config:\n    keep: true\n')
+    if (process.platform !== 'win32') chmodSync(externalPatch, 0o600)
+    mkdirSync(join(to, 'profiles', 'ds-bot'), { recursive: true })
+    symlinkSync(externalPatch, join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'))
+
+    await importTeam({ from, to, workspace, profile: 'desktop', replace: true })
+
+    const linkStat = lstatSync(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'))
+    assert.equal(linkStat.isSymbolicLink(), true, 'cordis.patch.yml remains a symlink')
+    assert.match(readFileSync(externalPatch, 'utf8'), /imported-model/u)
+    assert.match(readFileSync(externalPatch, 'utf8'), /custom-plugin/u)
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(externalPatch).mode & 0o777, 0o600, 'original file permissions preserved')
+    }
+  })
+
+  test('replace: true aborts and rolls back bot/ and cordis.patch.yml if cancelled during rename or writeModelPatch', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-abort-commit-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+    const originalPatch = '- id: agent-default-model\n  config:\n    model: original-model\n'
+    const importedPatch = '- id: agent-default-model\n  config:\n    model: imported-model\n'
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported' } }, rooms: {} }))
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), importedPatch)
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing' } }, rooms: {} }))
+    write(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), originalPatch)
+
+    const controller = new AbortController()
+    const realRename = disk.promises.rename
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      const result = await realRename(src, dst)
+      if (dst === join(to, 'profiles', 'ds-bot', 'cordis.patch.yml')) {
+        controller.abort()
+      }
+      return result
+    })
+    const { importTeam: importWithPatchAbort } = await import('../src/import.mjs?replace-abort-patch')
+
+    await assert.rejects(
+      () => importWithPatchAbort({ from, to, workspace, profile: 'desktop', replace: true, signal: controller.signal }),
+      (error) => error?.name === 'AbortError',
+    )
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Existing')
+    assert.equal(readFileSync(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), 'utf8'), originalPatch)
+    assert.deepEqual(readdirSync(to).filter(name => name.startsWith('bot-backup-')), [])
+  })
+
+  test('replace: true rollback does not delete unrelated sibling files created under missing workspace ancestor', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-ancestor-safe-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const parent = join(root, 'new-parent')
+    const workspace = join(parent, 'team')
+    const siblingFile = join(parent, 'other-app', 'keep.txt')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported' } }, rooms: {} }))
+    write(join(from, 'bot', 'workspace', 'copied.txt'), 'copied')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing' } }, rooms: {} }))
+
+    const realRename = disk.promises.rename
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (dst === join(to, 'bot')) {
+        write(siblingFile, 'do-not-delete')
+        throw new Error('simulated bot swap failure')
+      }
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithAncestorSibling } = await import('../src/import.mjs?replace-ancestor-safe')
+
+    await assert.rejects(
+      () => importWithAncestorSibling({ from, to, workspace, replace: true }),
+      /simulated bot swap failure/u,
+    )
+    assert.equal(existsSync(workspace), false, 'empty workspace directory removed')
+    assert.equal(readFileSync(siblingFile, 'utf8'), 'do-not-delete', 'concurrent sibling under ancestor preserved')
   })
 })

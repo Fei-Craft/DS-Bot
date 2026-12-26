@@ -2248,6 +2248,7 @@ export const DE = {
   Locations: 'Speicherorte',
   'Data location': 'Datenverzeichnis',
   'DeepSeek Harness team': 'DeepSeek Harness-Team',
+  'No DeepSeek Harness team found to import.': 'Kein DeepSeek Harness-Team zum Importieren gefunden.',
   '{count} Bot': '{count} Bot',
   '{count} group chat': '{count} Gruppenchat',
   '{count} group chats': '{count} Gruppenchats',
