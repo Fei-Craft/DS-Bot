@@ -1911,3 +1911,32 @@ test('Review fix 4: readSegmentNoteAsync returns note text across concurrent rea
     restoreRead()
   }
 })
+
+test('snapshot pruning retains persisted workspace CLI threads without a Bot owner', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-workspace-cli-'))
+  const ctx = fakeContext()
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const rt = createRuntime(ctx, { home, memoryReview: false })
+  await rt.load()
+  const binding = id => ({ route: 'local-antigravity', cliSessionId: id })
+  const sessions = rt.state.localAgents.sessions
+  sessions.workspace = binding('original')
+  sessions.deleted = binding('orphan')
+  ctx.sessionQuery = {
+    async listSessions() {
+      sessions.added = binding('concurrent')
+      return [{ header: { id: 'workspace' } }]
+    },
+  }
+  await rt.pruneMemorySnapshots()
+  assert.equal(sessions.workspace?.cliSessionId, 'original')
+  assert.equal(sessions.deleted, undefined)
+  assert.equal(sessions.added?.cliSessionId, 'concurrent')
+
+  ctx.sessionQuery.listSessions = async () => { throw new Error('inventory unavailable') }
+  await rt.pruneMemorySnapshots()
+  assert.equal(sessions.workspace?.cliSessionId, 'original')
+})
