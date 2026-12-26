@@ -1967,6 +1967,62 @@ test('cleanText redacts nested quoted assignments without swallowing trailing fi
     ['bearer token="SECRET"', ['SECRET'], 'bearer [hidden]'],
     ['{"error":"Upstream rejected Basic Ym9iOnNlY3JldDE="}', ['Ym9iOnNlY3JldDE='], '{"error":"Upstream rejected Basic [hidden]"}'],
     ["detail='Bearer AbCdEfGh1234567='", ['AbCdEfGh1234567='], "detail='Bearer [hidden]'"],
+    ['["Basic Ym9iOnNlY3JldDE=",502,"Bad Gateway"]', ['Ym9iOnNlY3JldDE='], '["Basic [hidden]",502,"Bad Gateway"]'],
+    ['["Bearer AbCdEfGh1234567=",502,"Bad Gateway"]', ['AbCdEfGh1234567='], '["Bearer [hidden]",502,"Bad Gateway"]'],
+    ['["Basic Ym9iOnNlY3JldA==",502,"Bad Gateway"]', ['Ym9iOnNlY3JldA=='], '["Basic [hidden]",502,"Bad Gateway"]'],
+    ['["Bearer AbCdEfGh123456==",502,"Bad Gateway"]', ['AbCdEfGh123456=='], '["Bearer [hidden]",502,"Bad Gateway"]'],
+    ['["Basic Ym9iOnNlY3JldDE=",502,true,null,"Bad Gateway"]', ['Ym9iOnNlY3JldDE='], '["Basic [hidden]",502,true,null,"Bad Gateway"]'],
+    [
+      '["Basic Ym9iOnNlY3JldDE=", 502, "Bearer token=\\"SUPER_SECRET\\"", "Basic Ym9iOnNlY3JldA==", "Bad Gateway"]',
+      ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET', 'Ym9iOnNlY3JldA=='],
+      '["Basic [hidden]", 502, "Bearer [hidden]", "Basic [hidden]", "Bad Gateway"]',
+    ],
+    ['{"auth":"Basic Ym9iOnNlY3JldDE=","status":502,"ok":false,"detail":"Bad Gateway"}', ['Ym9iOnNlY3JldDE='], '{"auth":"Basic [hidden]","status":502,"ok":false,"detail":"Bad Gateway"}'],
+    ['{"Basic Ym9iOnNlY3JldDE=":502,"msg":"Bad Gateway"}', ['Ym9iOnNlY3JldDE='], '{"Basic [hidden]":502,"msg":"Bad Gateway"}'],
+    ["['Basic Ym9iOnNlY3JldDE=', 502, 'Bad Gateway']", ['Ym9iOnNlY3JldDE='], "['Basic [hidden]', 502, 'Bad Gateway']"],
+    ["[b'Basic Ym9iOnNlY3JldDE=', 502, b'Bad Gateway']", ['Ym9iOnNlY3JldDE='], "[b'Basic [hidden]', 502, b'Bad Gateway']"],
+    [
+      JSON.stringify({ outer: JSON.stringify(['Basic Ym9iOnNlY3JldDE=', 502, 'Bad Gateway']) }),
+      ['Ym9iOnNlY3JldDE='],
+      JSON.stringify({ outer: JSON.stringify(['Basic [hidden]', 502, 'Bad Gateway']) }),
+    ],
+    [
+      JSON.stringify({ outer: JSON.stringify(['Basic Ym9iOnNlY3JldA==', 502, 'Bad Gateway']) }),
+      ['Ym9iOnNlY3JldA=='],
+      JSON.stringify({ outer: JSON.stringify(['Basic [hidden]', 502, 'Bad Gateway']) }),
+    ],
+    [
+      JSON.stringify({ outer: JSON.stringify({ body: JSON.stringify(['Basic Ym9iOnNlY3JldDE=', 502, 'Bad Gateway']) }) }),
+      ['Ym9iOnNlY3JldDE='],
+      JSON.stringify({ outer: JSON.stringify({ body: JSON.stringify(['Basic [hidden]', 502, 'Bad Gateway']) }) }),
+    ],
+    [
+      JSON.stringify({ outer: JSON.stringify({ header: 'Cookie: a=', api_key: 'COOKIE_SECRET' }) }),
+      ['COOKIE_SECRET'],
+      JSON.stringify({ outer: JSON.stringify({ header: 'Cookie: [hidden]', api_key: '[hidden]' }) }),
+    ],
+    [
+      JSON.stringify({ outer: JSON.stringify({ url: 'https://x/?token=', api_key: 'SUPER_SECRET' }) }),
+      ['SUPER_SECRET'],
+      JSON.stringify({ outer: JSON.stringify({ url: 'https://x/?token=', api_key: '[hidden]' }) }),
+    ],
+    ['["Upstream couldn\'t auth", "Basic Ym9iOnNlY3JldDE=", 502, "Bad Gateway"]', ['Ym9iOnNlY3JldDE='], '["Upstream couldn\'t auth", "Basic [hidden]", 502, "Bad Gateway"]'],
+    ['["path\\\\", "Basic Ym9iOnNlY3JldDE=", 502, "Bad Gateway"]', ['Ym9iOnNlY3JldDE='], '["path\\\\", "Basic [hidden]", 502, "Bad Gateway"]'],
+    ["can't connect: password: token=' SECRET'", ['SECRET'], "can't connect: password: [hidden]"],
+    ['password: token="Ym9iOnNlY3I="', ['Ym9iOnNlY3I='], 'password: [hidden]'],
+    ['Bearer key="Ym9iOnNlY3I="', ['Ym9iOnNlY3I='], 'Bearer [hidden]'],
+    ['Authorization: Bearer token="Ym9iOnNlY3I="', ['Ym9iOnNlY3I='], 'Authorization: Bearer [hidden]'],
+    [JSON.stringify({ msg: 'password: token="Ym9iOnNlY3I="' }), ['Ym9iOnNlY3I='], JSON.stringify({ msg: 'password: [hidden]' })],
+    ['["password: token=", 502, "Bad Gateway"]', [], '["password: [hidden]", 502, "Bad Gateway"]'],
+    ['["Authorization: Token Ym9iOnNlY3JldDE=", 502, "Bad Gateway"]', ['Ym9iOnNlY3JldDE='], '["Authorization: Token [hidden]", 502, "Bad Gateway"]'],
+    ['{"msg": "Authorization: Token Ym9iOnNlY3JldDE=", "api_key": "SUPER_SECRET"}', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], '{"msg": "Authorization: Token [hidden]", "api_key": "[hidden]"}'],
+    ['{"msg": "Authorization: Bearer ", "api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg": "Authorization: [hidden] ", "api_key": "[hidden]"}'],
+    ['{"msg": "password: Bearer ", "api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg": "password: [hidden] ", "api_key": "[hidden]"}'],
+    ['{"msg": "password: env: ", "api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg": "password: [hidden] ", "api_key": "[hidden]"}'],
+    ['["https://relay.example.com/v1/link?authorization=Token Ym9iOnNlY3JldDE=", 502, "Bad Gateway"]', ['Ym9iOnNlY3JldDE='], '["https://relay.example.com/v1/link?authorization=[hidden]", 502, "Bad Gateway"]'],
+    ['{"url":"https://relay.example.com/v1/link?authorization=Token Ym9iOnNlY3JldDE=","api_key":"SUPER_SECRET"}', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], '{"url":"https://relay.example.com/v1/link?authorization=[hidden]","api_key":"[hidden]"}'],
+    ['...Basic Ym9iOnNlY3JldDE=",502,"Bad Gateway"]', ['Ym9iOnNlY3JldDE='], '...Basic [hidden]",502,"Bad Gateway"]'],
+    ['password: token="unclosed secret="MY_SECRET"', ['unclosed', 'MY_SECRET'], 'password: [hidden] secret="[hidden]"'],
     [JSON.stringify({ msg: 'Authorization: bearer token="SECRET"' }), ['SECRET'], JSON.stringify({ msg: 'Authorization: bearer [hidden]' })],
     [JSON.stringify({ msg: 'password: bearer token="SECRET"' }), ['SECRET'], JSON.stringify({ msg: 'password: bearer [hidden]' })],
     [JSON.stringify({ msg: 'bearer token="SECRET"' }), ['SECRET'], JSON.stringify({ msg: 'bearer [hidden]' })],
@@ -1994,6 +2050,7 @@ test('cleanText redacts nested quoted assignments without swallowing trailing fi
   const started = performance.now()
   cleanText(`password: a="`.repeat(5_000), { home: '' })
   cleanText(`Authorization: key="${'x\\" '.repeat(5_000)}`, { home: '' })
+  cleanText(`["Basic a=",502,"`.repeat(5_000), { home: '' })
   const elapsed = performance.now() - started
   assert.ok(elapsed < 500, `nested quoted assignment cleanText must run in linear time (<500ms), took ${elapsed.toFixed(1)}ms`)
 })
