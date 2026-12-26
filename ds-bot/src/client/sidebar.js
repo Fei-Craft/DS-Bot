@@ -26,6 +26,9 @@ import { Dialog } from './ui/dialog.js'
 import { LAYER } from './ui/layers.js'
 import { InboxEntry, waitLineOf, waitsOf } from './inbox-summary.js'
 import { awayText, minutesLabel, statusFacts, useMinuteNow, waitText } from './bot-status.js'
+import { createRailPreview, SIDEBAR_RAIL_PREVIEW_CSS } from './sidebar-rail-preview-entry.js'
+
+const SidebarRailPreview = createRailPreview(() => import('./sidebar-rail-preview.js'))
 
 // Maximum retries to collapse DSH's own sidebar before stopping, so a shell that
 // stays uncollapsed never spins data-bt-collapsing and re-renders forever (#2050).
@@ -43,8 +46,7 @@ function useMarkedUnread(id, active, marked, actions) {
 
 const PinMark = () => h('span', { className: 'bt-pin', 'aria-hidden': true }, h(PinMarkIcon))
 
-// The rail shows a row's name only on hover; the wide list does so when the name is
-// cut, which only the laid-out row can tell, so it is measured as the pointer enters.
+// Only the laid-out row can tell whether its name is cut in the wide list.
 // A Bot row keeps its status lines on data-status, for the title to carry them too.
 const nameIfCut = (event) => {
   const row = event.currentTarget
@@ -72,12 +74,57 @@ const useGroupWork = (useWork, pick) => {
   return useMemo(() => JSON.parse(raw), [raw])
 }
 const doingOf = ({ tool, said, note, target, switching, since }) => ({ tool, said, note, target, switching, since })
-const workLine = (lead, doing, more) => h(Shimmer, null, `${lead} · ${workPhrase(doing)}…${more > 0 ? ` +${more}` : ''}`)
+const workLine = (lead, doing, more) => `${lead} · ${workPhrase(doing)}…${more > 0 ? ` +${more}` : ''}`
 // The row already names the Bot; its own-chat preview is just what it is doing.
-const doingLine = doing => h(Shimmer, null, `${workPhrase(doing)}…`)
+const doingLine = doing => `${workPhrase(doing)}…`
 // The text span takes the ellipsis, so a long line never cuts the time after it.
-const previewLine = (className, content, time) => h('span', { className: `${className} bt-row-line` }, h('span', { className: 'bt-row-text' }, content), time ? h('span', { className: 'bt-row-time' }, time) : null)
+const rowPreview = (text, tone, time) => {
+  if (!text) return null
+  const content = tone === 'working' ? h(Shimmer, null, text) : text
+  const cls = 'bt-row-preview' + (tone === 'wait' ? ' bt-row-preview-wait' : '')
+  return time === undefined ? h('span', { className: cls }, content)
+    : h('span', { className: cls + ' bt-row-line' }, h('span', { className: 'bt-row-text' }, content), time ? h('span', { className: 'bt-row-time' }, time) : null)
+}
 const withTime = (text, time) => (time ? `${text} · ${time}` : text)
+// A streaming reply may be very large. Segment a bounded prefix before it
+// reaches either the DOM or the lazy preview; keep complete graphemes, within
+// the same 100-code-point budget plus the ellipsis.
+const PREVIEW_CHARS = 100
+let previewSegmenter
+function railPreviewText(text) {
+  if (!text || text.length <= PREVIEW_CHARS) return text
+  previewSegmenter ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  let result = ''
+  let remaining = PREVIEW_CHARS
+  for (const { segment } of previewSegmenter.segment(text.slice(0, PREVIEW_CHARS * 2 + 2))) {
+    remaining -= Array.from(segment).length
+    if (remaining < 0) break
+    result += segment
+  }
+  return result.length === text.length ? text : result.trimEnd() + '…'
+}
+const railData = (name, detail, text, tone, labelled, title = name, engine) => ({
+  title, 'data-rail-preview': JSON.stringify({ name, detail, text: railPreviewText(text), tone, labelled, title, engine }),
+})
+
+const rowMenu = (actions, kind, id) => event => {
+  event.preventDefault()
+  actions.openMenu({ kind, id, x: event.clientX, y: event.clientY })
+}
+// Bot and group rows carry the same drag/drop and click contract.
+function rowInteractions(id, actions, label, active, wide, dragging, dropPos, draggable, canDropPin, onDragStart, onDragOverRow, onDropRow, onKeyDownRow) {
+  return {
+    type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
+    'data-dragging': dragging ? 'true' : undefined,
+    'data-drop-pos': dropPos || undefined,
+    draggable: draggable ? true : undefined,
+    onDragStart: draggable ? event => onDragStart(event, id) : undefined,
+    onDragOver: canDropPin ? event => onDragOverRow(event, id) : undefined,
+    onDrop: canDropPin ? event => onDropRow(event, id) : undefined,
+    onKeyDown: canDropPin && onKeyDownRow ? event => onKeyDownRow(event, id) : undefined,
+    onMouseEnter: wide ? nameIfCut : undefined, onClick: () => actions.openSession(id),
+  }
+}
 
 function dropHalf(event) {
   const rect = event.currentTarget?.getBoundingClientRect?.()
@@ -174,17 +221,13 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const askTime = minutesLabel((asks.blocking ?? asks.deferred)?.at, now)
   const awayTime = away ? minutesLabel(groups[0].since, now) : ''
   const waitsTime = minutesLabel(waitsAt, now)
-  const statusLines = [
-    waitLine || deferredWaitLine ? withTime(waitLine || deferredWaitLine, askTime) : '',
-    runningLine ? `${workPhrase(runningDoing)}…` : '',
-    awayLine ? withTime(awayLine, awayTime) : '',
-    waitsFor ? withTime(waitsFor, waitsTime) : '',
-  ].filter(Boolean)
+  const ask = [waitLine || deferredWaitLine, 'wait', askTime]
+  const work = [runningLine, 'working']
+  const group = [awayLine, 'working', awayTime]
+  const waiting = [waitsFor, undefined, waitsTime]
+  const statusLines = [ask, work, group, waiting].map(([text, , time]) => text && withTime(text, time)).filter(Boolean)
   if (bot.hidden && !active && !main) return null
-  const onContextMenu = (event) => {
-    event.preventDefault()
-    actions.openMenu({ kind: 'bot', id, x: event.clientX, y: event.clientY })
-  }
+  const onContextMenu = rowMenu(actions, 'bot', id)
   const pinned = bot.pinned === true && !tile
   const label = [bot.name, bot.role ?? '', main ? t('Main Bot') : '', pinned ? t('Pinned') : '', activeRun || away ? t('Working') : '', waitsFor, waitLine || deferredWaitLine || '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
   if (tile && wide) {
@@ -197,30 +240,19 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
     h('span', { className: 'bt-tile-name' }, bot.name),
     bot.role ? h('span', { className: 'bt-chip' }, bot.role) : null))
   }
+  const [text, tone, time] = (waitLine ? ask : [work, group, ask, waiting].find(([text]) => text)) || [preview]
   const draggable = wide && !tile && (canDrag ?? Boolean(onDragStart)) && Boolean(onDragStart)
   const canDropPin = wide && !tile && pinned && Boolean(onDragOverRow && onDropRow)
   return h('button', {
-    type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
-    'data-bot-id': id, title: wide ? undefined : [bot.name, ...statusLines].join('\n'),
+    'data-bot-id': id,
     'data-status': wide && statusLines.length > 0 ? statusLines.join('\n') : undefined,
-    'data-dragging': dragging ? 'true' : undefined,
-    'data-drop-pos': dropPos || undefined,
-    draggable: draggable ? true : undefined,
-    onDragStart: draggable ? event => onDragStart(event, id) : undefined,
-    onDragOver: canDropPin ? event => onDragOverRow(event, id) : undefined,
-    onDrop: canDropPin ? event => onDropRow(event, id) : undefined,
-    onKeyDown: canDropPin && onKeyDownRow ? event => onKeyDownRow(event, id) : undefined,
-    onMouseEnter: wide ? nameIfCut : undefined, onClick: () => actions.openSession(id), onContextMenu,
+    ...(!wide && railData(bot.name, bot.role, text && withTime(text, time), tone, tone === 'wait' || (!tone && Boolean(waitsFor)), [bot.name, ...statusLines].join('\n'), bot.engine)),
+    ...rowInteractions(id, actions, label, active, wide, dragging, dropPos, draggable, canDropPin, onDragStart, onDragOverRow, onDropRow, onKeyDownRow), onContextMenu,
   },
   h(BotAvatar, { bot, size: wide ? 36 : 44, state, main }),
   wide ? h('span', { className: 'bt-row-body' },
     h('span', { className: 'bt-row-name' }, h('span', { className: 'bt-row-title' }, bot.name), bot.engine ? h(AgentBadge, { engine: bot.engine }) : null, bot.role ? h('span', { className: 'bt-tag' }, bot.role) : null, pinned ? h(PinMark) : null),
-    waitLine ? previewLine('bt-row-preview bt-row-preview-wait', waitLine, askTime)
-      : runningLine ? h('span', { className: 'bt-row-preview' }, runningLine)
-        : awayLine ? previewLine('bt-row-preview', h(Shimmer, null, awayLine), awayTime)
-          : deferredWaitLine ? previewLine('bt-row-preview bt-row-preview-wait', deferredWaitLine, askTime)
-            : waitsFor ? previewLine('bt-row-preview', waitsFor, waitsTime)
-              : preview ? h('span', { className: 'bt-row-preview' }, preview) : null) : null,
+    rowPreview(text, tone, time)) : null,
   wide && alert && !active ? h('span', { className: 'bt-unread bt-unread-wait', 'aria-hidden': true })
     : wide && unread && !active ? h('span', { className: 'bt-unread', 'aria-hidden': true })
       : !wide && !active && (alert || unread) ? h('span', { className: `bt-dot${alert ? ' bt-dot-wait' : ''}`, 'aria-hidden': true }) : null)
@@ -263,27 +295,20 @@ const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useS
   if (room.hidden && !active) return null
   const pinned = room.pinned === true
   const label = [room.name, pinned ? t('Pinned') : '', members.length > 0 ? t('Working') : '', waitLine ?? ''].filter(Boolean).join(', ')
+  const text = waitLine || workingLine || preview
+  const tone = waitLine ? 'wait' : workingLine ? 'working' : undefined
   const draggable = wide && (canDrag ?? Boolean(onDragStart)) && Boolean(onDragStart)
   const canDropPin = wide && pinned && Boolean(onDragOverRow && onDropRow)
   return h('button', {
-    type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
-    'data-room-id': id, title: wide ? undefined : room.name,
-    'data-dragging': dragging ? 'true' : undefined,
-    'data-drop-pos': dropPos || undefined,
-    draggable: draggable ? true : undefined,
-    onDragStart: draggable ? event => onDragStart(event, id) : undefined,
-    onDragOver: canDropPin ? event => onDragOverRow(event, id) : undefined,
-    onDrop: canDropPin ? event => onDropRow(event, id) : undefined,
-    onKeyDown: canDropPin && onKeyDownRow ? event => onKeyDownRow(event, id) : undefined,
-    onMouseEnter: wide ? nameIfCut : undefined, onClick: () => actions.openSession(id),
-    onContextMenu: (event) => { event.preventDefault(); actions.openMenu({ kind: 'room', id, x: event.clientX, y: event.clientY }) },
+    'data-room-id': id,
+    ...(!wide && railData(room.name, t('{count} members', { count: room.members?.length ?? 0 }), text, tone, Boolean(waitLine))),
+    ...rowInteractions(id, actions, label, active, wide, dragging, dropPos, draggable, canDropPin, onDragStart, onDragOverRow, onDropRow, onKeyDownRow),
+    onContextMenu: rowMenu(actions, 'room', id),
   },
   h(RoomAvatar, { room, roster, size: wide ? 36 : 44 }),
   wide ? h('span', { className: 'bt-row-body' },
     h('span', { className: 'bt-row-name' }, h('span', { className: 'bt-row-title' }, room.name), pinned ? h(PinMark) : null),
-    approval ? h('span', { className: 'bt-row-preview bt-row-preview-wait' }, waitLine)
-      : workingLine ? h('span', { className: 'bt-row-preview' }, workingLine)
-        : preview ? h('span', { className: 'bt-row-preview' }, preview) : null) : null,
+    rowPreview(text, tone)) : null,
   wide && approval && !active ? h('span', { className: 'bt-unread bt-unread-wait', 'aria-hidden': true })
     : wide && unread && !active ? h('span', { className: 'bt-unread', 'aria-hidden': true })
       : !wide && !active && (approval || unread) ? h('span', { className: `bt-dot${approval ? ' bt-dot-wait' : ''}`, 'aria-hidden': true }) : null)
@@ -1694,7 +1719,8 @@ export function TeamSidebar(props) {
   const hideTitleToggle = props.hideTitleToggle === true
   return h(Fragment, null,
     hideTitleToggle ? null : h(TitleToggle, { hidden: mode === 'hidden', mode, onToggle }),
-    shown === 'hidden' ? null : h(LeftColumn, { columnRef: leftColRef, mode: shown, width: ourWidth, onGrip: startDrag, leaving }, content))
+    shown === 'hidden' ? null : h(LeftColumn, { columnRef: leftColRef, mode: shown, width: ourWidth, onGrip: startDrag, leaving }, content),
+    mode === 'rail' ? h(SidebarRailPreview, { columnRef: leftColRef }) : null)
 }
 
 // The update button at the sidebar's top right: a cloud while a newer DS Bot —
@@ -2191,6 +2217,7 @@ export function BrandName() {
 // FooterAccount only shows when the seat went to no one. The shell's footer classes
 // are CSS-module names, so they match on their stems.
 export const SIDEBAR_CSS = `
+${SIDEBAR_RAIL_PREVIEW_CSS}
 .bt-confirm{width:100%;max-width:260px;box-sizing:border-box;padding:10px 12px 12px;display:flex;flex-direction:column;gap:10px}
 .bt-confirm-text{margin:0;font-size:13px;line-height:19px;color:var(--bt-ink-2)}
 .bt-confirm-error{margin:0;font-size:12px;line-height:17px;color:var(--bt-danger);overflow-wrap:anywhere}
