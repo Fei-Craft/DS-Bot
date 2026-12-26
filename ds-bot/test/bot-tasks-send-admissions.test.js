@@ -23,6 +23,11 @@ function makeHarness({
   withLifecycle = false,
   withChannel = false,
   onPrompt,
+  teamWriteLease,
+  assertTeamWriteLease,
+  onBeforeLockRelease,
+  onLockTakeover,
+  readOnly,
 } = {}) {
   const ctx = fakeContext({
     services: {
@@ -58,7 +63,11 @@ function makeHarness({
     taskOwners: new Map(),
     pastOwners,
     live: new Map(),
-    readOnly: () => undefined,
+    readOnly: readOnly ?? (() => undefined),
+    ...(teamWriteLease ? { teamWriteLease } : {}),
+    ...(assertTeamWriteLease ? { assertTeamWriteLease } : {}),
+    ...(onBeforeLockRelease ? { onBeforeLockRelease } : {}),
+    ...(onLockTakeover ? { onLockTakeover } : {}),
     botOf: id => bots[id],
     roomOf: id => rooms[id],
     chatOf: id => bots[id]?.sessionId ?? id,
@@ -422,7 +431,7 @@ test('send-admissions.jsonl compacts on byte threshold (>512 KiB) and caps recen
   await ctx.dispose()
 })
 
-test('oversized (>2 MiB) legacy send-admissions.jsonl loads bounded tail cleanly without corrupting health and compacts on next append', async (t) => {
+test('oversized (>2 MiB) legacy send-admissions.jsonl loads bounded tail cleanly without corruption warning, fails closed to cold scan, resolves pre-tail entries on disk, and compacts on next append', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-legacy-giant-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
 
@@ -430,23 +439,34 @@ test('oversized (>2 MiB) legacy send-admissions.jsonl loads bounded tail cleanly
   const now = Date.now()
   const pad = 'y'.repeat(180)
   // ~10,000 lines * ~245 bytes ~= 2.45 MiB (> 2 MiB tail load cap)
+  // Entry 0 lives on seg-ancient (beyond recent-6 window AND before the 2 MiB tail window!).
   const lines = Array.from({ length: 10_000 }, (_, i) =>
-    JSON.stringify({ o: 'bot:b1', r: `legacy-${i}-${pad}`, s: 'seg-1', t: now - (10_000 - i) }),
+    JSON.stringify({ o: 'bot:b1', r: `legacy-${i}-${pad}`, s: i === 0 ? 'seg-ancient' : 'seg-1', t: now - (10_000 - i) }),
   )
   writeFileSync(filePath, `${lines.join('\n')}\n`, 'utf8')
   assert.ok(statSync(filePath).size > 2 * 1024 * 1024)
 
+  const filler = Array.from({ length: 7 }, (_, i) => ({ sessionId: `seg-fill-${i}` }))
   const scanned = []
   const { ctx, rt, warnings } = makeHarness({
     home,
-    bots: { b1: { id: 'b1', sessionId: 'seg-1', segments: [] } },
+    bots: { b1: { id: 'b1', sessionId: 'seg-1', segments: [{ sessionId: 'seg-ancient' }, ...filler] } },
     readSessionEvidence: async (sid) => {
       scanned.push(sid)
+      if (sid === 'seg-ancient') {
+        return {
+          status: 'ok',
+          persisted: true,
+          source: 'persisted',
+          events: [{ seq: 0, type: 'user/message', data: { source: { kind: 'user', rpcId: `legacy-0-${pad}` } } }],
+        }
+      }
       return { status: 'ok', persisted: true, source: 'persisted', events: [] }
     },
   })
 
-  // Loading bounded tail skips the split head line cleanly (no false corruption warning).
+  // Loading bounded tail skips the split head line cleanly (no false corruption warning),
+  // AND marks completeness false so unseen freshAttempt fails closed instead of skipping cold scan.
   await rt.findAdmittedForSend({
     ref: 'b1',
     sessionId: 'seg-1',
@@ -455,9 +475,24 @@ test('oversized (>2 MiB) legacy send-admissions.jsonl loads bounded tail cleanly
     freshAttempt: true,
   })
   assert.deepEqual(warnings, [], 'bounded tail read must not misclassify seek-split head line as corruption')
-  assert.deepEqual(scanned, [], 'bounded tail read must stay healthy for unseen fresh sends')
+  assert.ok(scanned.includes('seg-1'), 'truncated tail read is incomplete and must not skip cold scan')
+
+  // Entry 0 (before the 2 MiB startup tail window AND on seg-ancient beyond recent-6) is STILL found
+  // via the bounded on-disk journal scan!
+  scanned.length = 0
+  const oldHit = await rt.findAdmittedForSend({
+    ref: 'b1',
+    sessionId: 'seg-1',
+    requestId: `legacy-0-${pad}`,
+    callerSupplied: true,
+    freshAttempt: true,
+  })
+  assert.equal(oldHit.admitted, true, 'pre-tail retained entry must still resolve via bounded disk scan')
+  assert.equal(oldHit.sessionId, 'seg-ancient')
+  assert.ok(scanned.includes('seg-ancient'))
 
   // A recent entry near the tail IS found and triggers cold scan.
+  scanned.length = 0
   await rt.findAdmittedForSend({
     ref: 'b1',
     sessionId: 'seg-1',
@@ -523,8 +558,9 @@ test('all 6 in-memory admission maps stay LRU-bounded under high churn while pre
   // 1. Live session sid-0's unconfirmed durability entry was protected against cold-session churn!
   assert.equal(rt.isUserMessageDurable('sid-0', 'live-inflight-0'), false, 'live session durability tracking must survive cold session churn')
 
-  // 2. Oldest cold owner (bot-1, evicted beyond MAX_ADMITTED_OWNERS=256) was evicted from admittedLogicalRpcIds,
-  //    reissuedRpcIds, durableReissuedRpcIds, and durableSendIndex.
+  // 2. Oldest cold owner (bot-1, evicted beyond MAX_ADMITTED_OWNERS=256) was evicted from volatile
+  //    admittedLogicalRpcIds & reissuedRpcIds AND from in-memory durableReissuedRpcIds / durableSendIndex,
+  //    while durable journal records still resolve cleanly on demand (forward & reverse) from disk.
   scanned.length = 0
   const evictedLogical = await rt.findAdmittedForSend({
     ref: 'bot-1',
@@ -534,10 +570,11 @@ test('all 6 in-memory admission maps stay LRU-bounded under high churn while pre
     freshAttempt: true,
   })
   assert.equal(evictedLogical.admitted, false, 'oldest owner beyond MAX_ADMITTED_OWNERS must be evicted from admittedLogicalRpcIds')
-  assert.deepEqual(rt.collectReissuedSourceIds('sid-1', 'to-1'), ['to-1'], 'oldest owner beyond MAX_ADMITTED_OWNERS must be evicted from reissuedRpcIds')
-  assert.deepEqual(rt.collectReissuedSourceIds('sid-1', 'dur-alias-1'), ['dur-alias-1'], 'oldest owner beyond MAX_ADMITTED_OWNERS must be evicted from durableReissuedRpcIds')
+  assert.ok(scanned.includes('sid-1'), 'evicted durableSendIndex marks index incomplete so freshAttempt fails closed to cold scan')
+  assert.deepEqual(rt.collectReissuedSourceIds('sid-1', 'to-1'), ['to-1'], 'oldest owner beyond MAX_ADMITTED_OWNERS must be evicted from volatile reissuedRpcIds')
+  assert.deepEqual(rt.collectReissuedSourceIds('sid-1', 'dur-alias-1'), ['dur-alias-1', 'dur-1'], 'evicted durable alias must still resolve reverse lookup from retained journal')
 
-  // 3. Most recent owner (bot-319) is retained across ALL 6 maps!
+  // 3. Most recent owner (bot-319) is retained in memory across ALL 6 maps!
   const recentLogical = await rt.findAdmittedForSend({
     ref: 'bot-319',
     sessionId: 'sid-319',
@@ -587,6 +624,7 @@ test('rt.onSessionReleased prunes per-session admission state while preserving o
 
   rt.noteAdmittedRpc('sid-b2', 'b2-req-1', { durable: true, userMessage: true })
   rt.noteReissuedPrompt('sid-b2', 'b2-from', 'b2-to')
+  await rt.recordSendAttempt({ ref: 'b2', sessionId: 'sid-b2', requestId: 'b2-dur-1', promptRequestId: 'b2-dur-alias-1' })
 
   // 1. idle-unload on orphan session clears its per-session durability & raw-sid reissued maps.
   assert.equal(rt.releaseSession('orphan-sid', { reason: 'idle-unload', force: true }), true)
@@ -605,7 +643,8 @@ test('rt.onSessionReleased prunes per-session admission state while preserving o
   assert.equal(stillAdmitted.admitted, true, 'idle-unload must preserve owner-level userMessage idempotency')
   assert.deepEqual(rt.collectReissuedSourceIds('sid-b1', 'b1-dur-alias-1'), ['b1-dur-alias-1', 'b1-dur-1'])
 
-  // 3. bot-deleted prunes owner-level volatile admittedLogicalRpcIds & reissuedRpcIds too.
+  // 3. bot-deleted prunes owner-level volatile admittedLogicalRpcIds, reissuedRpcIds,
+  //    AND durableSendIndex / durableReissuedRpcIds memory for the deleted owner.
   assert.equal(rt.releaseSession('sid-b2', { reason: 'bot-deleted', force: true }), true)
   const afterDelete = await rt.findAdmittedForSend({
     ref: 'b2',
@@ -616,6 +655,7 @@ test('rt.onSessionReleased prunes per-session admission state while preserving o
   })
   assert.equal(afterDelete.admitted, false, 'bot-deleted must prune owner-level admittedLogicalRpcIds')
   assert.deepEqual(rt.collectReissuedSourceIds('sid-b2', 'b2-to'), ['b2-to'], 'bot-deleted must prune owner-level reissuedRpcIds')
+  assert.deepEqual(rt.collectReissuedSourceIds('sid-b2', 'b2-dur-alias-1'), ['b2-dur-alias-1'], 'bot-deleted must prune owner-level durableReissuedRpcIds')
 
   // 4. Unawaited recordSendAttempt right before ctx.dispose() still drains durably to disk.
   rt.recordSendAttempt({ ref: 'b1', sessionId: 'sid-b1', requestId: 'req-drain-on-dispose' })
@@ -623,4 +663,429 @@ test('rt.onSessionReleased prunes per-session admission state while preserving o
   assert.equal(existsSync(join(home, 'send-admissions.jsonl')), true)
   const persisted = readFileSync(join(home, 'send-admissions.jsonl'), 'utf8')
   assert.match(persisted, /req-drain-on-dispose/, 'ctx.dispose() must drain queued recordSendAttempt writes to disk')
+})
+
+test('index eviction boundary never skips cold scan or inspectBurnedPrompt and resolves older retained segments beyond recent-6', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-evict-boundary-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+
+  const filePath = join(home, 'send-admissions.jsonl')
+  const now = Date.now()
+  // Seed 2,005 entries (> MAX_DURABLE_ADMISSIONS = 2000) so the earliest entries are evicted from
+  // in-memory durableSendIndex upon load while still retained in send-admissions.jsonl:
+  // - req-part-a: on part-A (within recent-6 scan window)
+  // - req-ancient: on part-ancient (outside recent-6 scan window, only discoverable via retained journal)
+  // - req-burned: burned pre-user/message on part-B (cold)
+  const seedLines = [
+    JSON.stringify({ o: 'bot:b1', r: 'req-ancient', s: 'part-ancient', t: now - 3000 }),
+    JSON.stringify({ o: 'bot:b1', r: 'req-part-a', s: 'part-A', t: now - 2999 }),
+    JSON.stringify({ o: 'bot:b1', r: 'req-burned', s: 'part-B', t: now - 2998 }),
+  ]
+  for (let i = 0; i < 2005; i += 1) {
+    seedLines.push(JSON.stringify({ o: 'bot:b1', r: `later-${i}`, s: 'part-B', t: now - 2005 + i }))
+  }
+  writeFileSync(filePath, `${seedLines.join('\n')}\n`, 'utf8')
+
+  const filler = Array.from({ length: 7 }, (_, i) => ({ sessionId: `part-fill-${i}` }))
+  const promptCalls = []
+  const scanned = []
+  const persistedBySession = new Map([
+    ['part-ancient', [{ seq: 0, type: 'user/message', data: { source: { kind: 'user', rpcId: 'req-ancient' } } }]],
+    ['part-A', [{ seq: 0, type: 'user/message', data: { source: { kind: 'user', rpcId: 'req-part-a' } } }]],
+    ['part-B', [
+      {
+        seq: 0,
+        type: 'agent/inbox/spliced',
+        data: { target: 'next-turn', start: 0, removedCount: 0, inserted: [{ id: 'msg-burned', source: { kind: 'user', rpcId: 'req-burned' } }] },
+      },
+      {
+        seq: 1,
+        type: 'agent/inbox/spliced',
+        data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] },
+      },
+      {
+        seq: 2,
+        type: 'turn/end',
+        data: { reason: { kind: 'error', error: { code: 'PROVIDER', message: 'boom' } } },
+      },
+    ]],
+  ])
+
+  const { ctx, rt } = makeHarness({
+    home,
+    bots: {
+      b1: {
+        id: 'b1',
+        sessionId: 'part-B',
+        // part-ancient is 8 segments back (outside recent-6); part-A is the most recent retired segment.
+        segments: [{ sessionId: 'part-ancient' }, ...filler, { sessionId: 'part-A' }],
+      },
+    },
+    withChannel: true,
+    readSessionEvidence: async (sid) => {
+      scanned.push(sid)
+      return { status: 'ok', persisted: true, source: 'persisted', events: persistedBySession.get(sid) ?? [] }
+    },
+    onPrompt: async (req) => {
+      promptCalls.push(req)
+      return { accepted: true }
+    },
+  })
+
+  // 1. Replay req-part-a with fresh:true across the eviction boundary -> MUST NOT duplicate send!
+  const replayPartA = await rt.channelCall('send', {
+    sessionId: 'b1',
+    text: 'replay part A',
+    requestId: 'req-part-a',
+    fresh: true,
+  })
+  assert.equal(replayPartA.ok, true, JSON.stringify(replayPartA))
+  assert.deepEqual(promptCalls, [], 'replaying evicted fresh:true send on part-A must deduplicate without calling prompt()')
+  assert.ok(scanned.includes('part-A'))
+
+  // 2. Replay req-ancient (evicted from memory AND on part-ancient outside recent-6 window!)
+  //    MUST discover part-ancient via bounded disk scan and deduplicate!
+  scanned.length = 0
+  const replayAncient = await rt.channelCall('send', {
+    sessionId: 'b1',
+    text: 'replay ancient',
+    requestId: 'req-ancient',
+    fresh: true,
+  })
+  assert.equal(replayAncient.ok, true, JSON.stringify(replayAncient))
+  assert.deepEqual(promptCalls, [], 'replaying evicted fresh:true send beyond recent-6 must deduplicate via retained journal scan')
+  assert.ok(scanned.includes('part-ancient'))
+
+  // 3. inspectBurnedPrompt on evicted req-burned with freshAttempt:true MUST NOT take the negative shortcut!
+  scanned.length = 0
+  const burned = await rt.inspectBurnedPrompt('part-B', 'req-burned', {
+    checkCold: true,
+    freshAttempt: true,
+    ref: 'b1',
+  })
+  assert.equal(burned.burned, true, 'inspectBurnedPrompt must not skip cold check when durableSendIndex is incomplete')
+  assert.ok(scanned.includes('part-B'))
+  await ctx.dispose()
+})
+
+test('onBeforeLockRelease holds the team lock until in-flight compaction/appends drain and rejects new writes once shutdown starts', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-shutdown-lock-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+
+  const filePath = join(home, 'send-admissions.jsonl')
+  const now = Date.now()
+  const seedLines = Array.from({ length: 4005 }, (_, i) =>
+    JSON.stringify({ o: 'bot:b1', r: `seed-${i}`, s: 'seg-1', t: now - (4005 - i) }),
+  )
+  writeFileSync(filePath, `${seedLines.join('\n')}\n`, 'utf8')
+
+  const originalOpen = fsp.open
+  let enteredCompactSync
+  const compactSyncEntered = new Promise((resolve) => { enteredCompactSync = resolve })
+  let releaseCompactSync
+  const compactSyncGate = new Promise((resolve) => { releaseCompactSync = resolve })
+  let gatedCompact = false
+
+  t.mock.method(fsp, 'open', async (targetPath, flags, mode) => {
+    const fh = await originalOpen.call(fsp, targetPath, flags, mode)
+    if (String(targetPath).endsWith('.tmp') && flags === 'wx' && !gatedCompact) {
+      gatedCompact = true
+      const origSync = fh.sync.bind(fh)
+      fh.sync = async () => {
+        enteredCompactSync()
+        await compactSyncGate
+        return origSync()
+      }
+    }
+    return fh
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  })
+
+  // Faithful store.js shutdown lifecycle: `stopped` flips true before hooks run,
+  // while `lockReleased` flips true ONLY AFTER all onBeforeLockRelease hooks settle.
+  const beforeLockReleaseHooks = new Set()
+  let stopped = false
+  let lockReleased = false
+  const activeLease = Object.freeze({ epoch: 1, serial: 1, access: 'locked' })
+
+  const { ctx, rt } = makeHarness({
+    home,
+    bots: { b1: { id: 'b1', sessionId: 'seg-1', segments: [] } },
+    onBeforeLockRelease: (hook) => {
+      beforeLockReleaseHooks.add(hook)
+      return () => beforeLockReleaseHooks.delete(hook)
+    },
+    teamWriteLease: ({ allowDisposing = false } = {}) => {
+      if (lockReleased || (!allowDisposing && stopped)) return undefined
+      return activeLease
+    },
+    assertTeamWriteLease: (lease, _context, { allowDisposing = false } = {}) => {
+      if (lockReleased || (!allowDisposing && stopped) || lease !== activeLease) {
+        throw Object.assign(new Error('ds-bot lost the state lock'), { code: 'ELOCKLOST' })
+      }
+    },
+  })
+
+  // Trigger append + compaction (>4000 lines); compaction pauses inside temp-file sync.
+  const triggerPromise = rt.recordSendAttempt({ ref: 'b1', sessionId: 'seg-1', requestId: 'req-triggers-compact' })
+  await compactSyncEntered
+
+  // Begin store.js shutdown while compaction is mid-sync.
+  stopped = true
+  const shutdownLockPromise = Promise.allSettled([...beforeLockReleaseHooks].map(h => h())).finally(() => {
+    lockReleased = true
+  })
+
+  // Give microtasks/timers a chance to run: lock MUST remain held while compaction is still syncing!
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(lockReleased, false, 'team lock must NOT be released while compaction is still in flight')
+
+  // New admission writes must be refused immediately once shutdown begins.
+  const rejectedWrite = await rt.recordSendAttempt({ ref: 'b1', sessionId: 'seg-1', requestId: 'req-after-shutdown' })
+  assert.equal(rejectedWrite, false, 'recordSendAttempt must reject new writes once shutdown begins')
+
+  // Release temp-file sync gate: compaction completes under the held lock, THEN lock releases!
+  releaseCompactSync()
+  await shutdownLockPromise
+  assert.equal(lockReleased, true, 'team lock must release once compaction drain completes')
+  assert.equal(await triggerPromise, true)
+
+  const persisted = readFileSync(filePath, 'utf8')
+  assert.match(persisted, /req-triggers-compact/)
+  assert.doesNotMatch(persisted, /req-after-shutdown/)
+  assert.deepEqual(readdirSync(home).filter(name => name.endsWith('.tmp')), [])
+  await ctx.dispose()
+})
+
+test('fenced compactor aborts before replacing journal if team write lease is lost, preserving Host B admissions', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-fenced-compact-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+
+  const filePath = join(home, 'send-admissions.jsonl')
+  const now = Date.now()
+  const seedLines = Array.from({ length: 4005 }, (_, i) =>
+    JSON.stringify({ o: 'bot:b1', r: `seed-${i}`, s: 'seg-1', t: now - (4005 - i) }),
+  )
+  writeFileSync(filePath, `${seedLines.join('\n')}\n`, 'utf8')
+
+  const originalOpen = fsp.open
+  let enteredCompactSync
+  const compactSyncEntered = new Promise((resolve) => { enteredCompactSync = resolve })
+  let releaseCompactSync
+  const compactSyncGate = new Promise((resolve) => { releaseCompactSync = resolve })
+  let gatedCompact = false
+
+  t.mock.method(fsp, 'open', async (targetPath, flags, mode) => {
+    const fh = await originalOpen.call(fsp, targetPath, flags, mode)
+    if (String(targetPath).endsWith('.tmp') && flags === 'wx' && !gatedCompact) {
+      gatedCompact = true
+      const origSync = fh.sync.bind(fh)
+      fh.sync = async () => {
+        enteredCompactSync()
+        await compactSyncGate
+        return origSync()
+      }
+    }
+    return fh
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  })
+
+  let ownsLock = true
+  const leaseA = Object.freeze({ epoch: 1, serial: 1, access: 'locked' })
+  const { ctx, rt, warnings } = makeHarness({
+    home,
+    bots: { b1: { id: 'b1', sessionId: 'seg-1', segments: [] } },
+    teamWriteLease: () => (ownsLock ? leaseA : undefined),
+    assertTeamWriteLease: (lease) => {
+      if (!ownsLock || lease !== leaseA) {
+        throw Object.assign(new Error('ds-bot lost the state lock to another dsh'), { code: 'ELOCKLOST' })
+      }
+    },
+  })
+
+  const triggerPromise = rt.recordSendAttempt({ ref: 'b1', sessionId: 'seg-1', requestId: 'req-host-a' })
+  await compactSyncEntered
+
+  // Simulate Host B taking over the lock and appending a brand-new admission while Host A is paused!
+  ownsLock = false
+  const hostBRecord = `${JSON.stringify({ o: 'bot:b1', r: 'req-host-b-takeover', s: 'seg-2', t: Date.now() })}\n`
+  await fsp.appendFile(filePath, hostBRecord, 'utf8')
+
+  // Resume Host A's stale compactor: lease fence must abort BEFORE replaceFile()!
+  releaseCompactSync()
+  assert.equal(await triggerPromise, true, 'initial append before lock loss succeeded')
+
+  // Host B's appended record must remain intact and no temp file may be left behind.
+  const finalRaw = readFileSync(filePath, 'utf8')
+  assert.match(finalRaw, /req-host-b-takeover/, 'stale compactor must NEVER overwrite admissions appended by new lock holder')
+  assert.deepEqual(readdirSync(home).filter(name => name.endsWith('.tmp')), [], 'aborted compactor must unlink its temp file')
+  assert.ok(warnings.some(args => String(args.join(' ')).includes('lost the state lock')), 'fenced compaction abort should log warning')
+  await ctx.dispose()
+})
+
+test('restart with more than MAX_DURABLE_REISSUED_PER_OWNER (256) aliases still resolves the oldest retained alias forward and reverse without duplicating sends', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-alias-evict-restart-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+
+  // Host 1 records 265 burned-prompt reissues (> MAX_DURABLE_REISSUED_PER_OWNER = 256) on one Bot.
+  // All 265 records easily fit in send-admissions.jsonl (~30 KiB, < 2000 entries).
+  const host1 = makeHarness({
+    home,
+    bots: { b1: { id: 'b1', sessionId: 'seg-1', segments: [] } },
+  })
+  const writes = []
+  for (let i = 0; i < 265; i += 1) {
+    writes.push(host1.rt.recordSendAttempt({
+      ref: 'b1',
+      sessionId: 'seg-1',
+      requestId: `orig-${i}`,
+      promptRequestId: `reissued-${i}`,
+    }))
+  }
+  const results = await Promise.all(writes)
+  assert.ok(results.every(r => r === true))
+  await host1.ctx.dispose()
+
+  // Simulate Host 2 restart where orig-0 was burned on seg-1 and its replacement reissued-0 landed as user/message.
+  const promptCalls = []
+  const scanned = []
+  const persistedEvents = [
+    {
+      seq: 0,
+      type: 'agent/inbox/spliced',
+      data: { target: 'next-turn', start: 0, removedCount: 0, inserted: [{ id: 'm0', source: { kind: 'user', rpcId: 'orig-0' } }] },
+    },
+    {
+      seq: 1,
+      type: 'agent/inbox/spliced',
+      data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] },
+    },
+    {
+      seq: 2,
+      type: 'turn/end',
+      data: { reason: { kind: 'error', error: { code: 'PROVIDER', message: 'burned' } } },
+    },
+    {
+      seq: 3,
+      type: 'user/message',
+      data: { id: 'u0', source: { kind: 'user', rpcId: 'reissued-0' } },
+    },
+  ]
+
+  const host2 = makeHarness({
+    home,
+    bots: { b1: { id: 'b1', sessionId: 'seg-1', segments: [] } },
+    withChannel: true,
+    readSessionEvidence: async (sid) => {
+      scanned.push(sid)
+      return { status: 'ok', persisted: true, source: 'persisted', events: sid === 'seg-1' ? persistedEvents : [] }
+    },
+    onPrompt: async (req) => {
+      promptCalls.push(req)
+      return { accepted: true }
+    },
+  })
+
+  // 1. Retrying the oldest original ID (orig-0, evicted from in-memory durableReissuedRpcIds on load!)
+  //    MUST resolve orig-0 -> reissued-0 from the retained journal and deduplicate without minting a 3rd ID!
+  const retryRes = await host2.rt.channelCall('send', {
+    sessionId: 'b1',
+    text: 'retry oldest burned prompt',
+    requestId: 'orig-0',
+    fresh: false,
+  })
+  assert.equal(retryRes.ok, true, JSON.stringify(retryRes))
+  assert.deepEqual(promptCalls, [], 'retrying evicted oldest alias after restart must NOT issue a duplicate prompt')
+
+  // Also verify direct findAdmittedForSend returns the resolved replacement requestId.
+  const hit = await host2.rt.findAdmittedForSend({
+    ref: 'b1',
+    sessionId: 'seg-1',
+    requestId: 'orig-0',
+    callerSupplied: true,
+    freshAttempt: true,
+  })
+  assert.equal(hit.admitted, true)
+  assert.equal(hit.requestId, 'reissued-0')
+  assert.equal(hit.sessionId, 'seg-1')
+
+  // 2. Reverse lookup collectReissuedSourceIds stays consistent with retained mappings!
+  assert.deepEqual(
+    host2.rt.collectReissuedSourceIds('seg-1', 'reissued-0'),
+    ['reissued-0', 'orig-0'],
+    'reverse alias lookup must also resolve evicted retained mapping from journal',
+  )
+
+  // 3. Brand-new unseen freshAttempt still skips cold scan when durableSendIndex itself is complete (530 < 2000).
+  scanned.length = 0
+  const unseen = await host2.rt.findAdmittedForSend({
+    ref: 'b1',
+    sessionId: 'seg-1',
+    requestId: 'brand-new-after-265-aliases',
+    callerSupplied: true,
+    freshAttempt: true,
+  })
+  assert.equal(unseen.admitted, false)
+  assert.deepEqual(scanned, [], 'unseen freshAttempt should still skip cold scan when durableSendIndex is complete')
+  await host2.ctx.dispose()
+})
+
+test('concurrent duplicate recordSendAttempt returns consistent flush status on corrupt prior journal, and >2 MiB newline-less tail skips compaction without clobbering', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-edge-journal-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+
+  // Part 1: Prior corrupt partial line -> durableSendIndexHealthy is false, yet concurrent duplicates
+  // of a new record must BOTH resolve to the actual disk flush result (true).
+  const filePath = join(home, 'send-admissions.jsonl')
+  writeFileSync(filePath, '{"o":"bot:b1","r":"partial-corrupt', 'utf8')
+  const h1 = makeHarness({
+    home,
+    bots: { b1: { id: 'b1', sessionId: 'seg-1', segments: [] } },
+  })
+  const [r1, r2] = await Promise.all([
+    h1.rt.recordSendAttempt({ ref: 'b1', sessionId: 'seg-1', requestId: 'dup-after-corrupt' }),
+    h1.rt.recordSendAttempt({ ref: 'b1', sessionId: 'seg-1', requestId: 'dup-after-corrupt' }),
+  ])
+  assert.equal(r1, true)
+  assert.equal(r2, true, 'concurrent duplicate recordSendAttempt must match primary batch flush outcome')
+  await h1.ctx.dispose()
+
+  // Part 2: >2 MiB file whose final 2 MiB contain NO newline delimiter -> compaction must abort
+  // and preserve the original file instead of overwriting it with 0 bytes.
+  const home2 = mkdtempSync(join(tmpdir(), 'dsb-no-newline-tail-'))
+  t.after(() => rmSync(home2, { recursive: true, force: true }))
+  const filePath2 = join(home2, 'send-admissions.jsonl')
+  const validHeader = `${JSON.stringify({ o: 'bot:b1', r: 'keep-me', s: 'seg-1', t: Date.now() })}\n`
+  const giantNoNewline = 'z'.repeat((2 * 1024 * 1024) + 1024)
+  writeFileSync(filePath2, `${validHeader}${giantNoNewline}`, 'utf8')
+  const sizeBefore = statSync(filePath2).size
+
+  const h2 = makeHarness({
+    home: home2,
+    bots: { b1: { id: 'b1', sessionId: 'seg-1', segments: [] } },
+  })
+  const scanned2 = []
+  h2.rt.readSessionEvidence = async (sid) => {
+    scanned2.push(sid)
+    return { status: 'ok', persisted: true, source: 'persisted', events: [] }
+  }
+  await h2.rt.findAdmittedForSend({
+    ref: 'b1',
+    sessionId: 'seg-1',
+    requestId: 'probe-no-newline',
+    callerSupplied: true,
+    freshAttempt: true,
+  })
+  assert.ok(scanned2.includes('seg-1'), '2 MiB newline-less tail must fail closed to cold scan')
+  assert.ok(h2.warnings.length > 0, '2 MiB newline-less tail must emit corruption warning')
+  assert.equal(statSync(filePath2).size, sizeBefore, 'reading 2 MiB newline-less tail must preserve file intact')
+  await h2.ctx.dispose()
 })

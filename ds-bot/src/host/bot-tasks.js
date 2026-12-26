@@ -36,6 +36,10 @@ const SEND_ADMISSIONS_COMPACT_LINES = 4000
 const SEND_ADMISSIONS_COMPACT_BYTES = 512 * 1024
 const SEND_ADMISSIONS_COMPACT_TARGET_BYTES = 256 * 1024
 const SEND_ADMISSIONS_MAX_LOAD_BYTES = 2 * 1024 * 1024
+const SEND_ADMISSIONS_DISK_SCAN_CHUNK_BYTES = 64 * 1024
+const SEND_ADMISSIONS_MAX_DISK_SCAN_BYTES = 16 * 1024 * 1024
+const SEND_ADMISSIONS_MAX_LINE_BYTES = 64 * 1024
+const SEND_ADMISSIONS_MAX_DISK_ALIAS_ENTRIES = 16_384
 const SEND_ADMISSIONS_COMPACT_COOLDOWN_MS = 60_000
 const MAX_SETTLED_TASKS = 50
 const MAX_ARCHIVED_TASK_FALLBACK = 2000
@@ -49,11 +53,14 @@ const touchMapEntry = (map, key, value) => {
 }
 
 const evictMapToLimit = (map, limit) => {
+  let evicted = false
   while (map.size > limit) {
     const oldest = map.keys().next().value
     if (oldest === undefined) break
     map.delete(oldest)
+    evicted = true
   }
+  return evicted
 }
 
 const parseSendAdmissionLine = (trimmed) => {
@@ -79,12 +86,18 @@ const parseSendAdmissionLine = (trimmed) => {
 
 const parseSendAdmissionsText = (raw, { skippedPrefix = false } = {}) => {
   let body = raw
+  let truncatedNoNewline = false
   if (skippedPrefix) {
     const firstNewline = body.indexOf('\n')
-    body = firstNewline === -1 ? '' : body.slice(firstNewline + 1)
+    if (firstNewline === -1) {
+      body = ''
+      truncatedNoNewline = true
+    } else {
+      body = body.slice(firstNewline + 1)
+    }
   }
   const entries = []
-  let healthy = true
+  let healthy = !truncatedNoNewline
   let lineCount = 0
   for (const line of body.split('\n')) {
     const trimmed = line.trim()
@@ -100,6 +113,7 @@ const parseSendAdmissionsText = (raw, { skippedPrefix = false } = {}) => {
   return {
     entries,
     healthy,
+    truncatedNoNewline,
     lineCount,
     endsWithNewline: raw.length === 0 || raw.endsWith('\n'),
   }
@@ -176,12 +190,133 @@ const readTailTextSync = (filePath, maxBytes) => {
   }
 }
 
+const createSendAdmissionsLineScanner = (onEntry, { skipFirstLine = false } = {}) => {
+  let skippingFirstLine = skipFirstLine
+  let droppingLongLine = false
+  let carryChunks = []
+  let carryBytes = 0
+  const emitLine = (lineBuf) => {
+    const trimmed = lineBuf.toString('utf8').trim()
+    if (trimmed === '') return
+    const entry = parseSendAdmissionLine(trimmed)
+    if (entry !== null) onEntry(entry)
+  }
+  return {
+    push(buf, bytesRead) {
+      let start = 0
+      while (start < bytesRead) {
+        const nl = buf.indexOf(0x0a, start)
+        const end = nl !== -1 && nl < bytesRead ? nl : -1
+        if (end === -1) {
+          if (!skippingFirstLine && !droppingLongLine) {
+            const sliceLen = bytesRead - start
+            if (carryBytes + sliceLen > SEND_ADMISSIONS_MAX_LINE_BYTES) {
+              carryChunks = []
+              carryBytes = 0
+              droppingLongLine = true
+            } else {
+              carryChunks.push(Buffer.from(buf.subarray(start, bytesRead)))
+              carryBytes += sliceLen
+            }
+          }
+          break
+        }
+        if (skippingFirstLine) {
+          skippingFirstLine = false
+        } else if (droppingLongLine) {
+          droppingLongLine = false
+        } else {
+          const sliceLen = end - start
+          if (carryBytes + sliceLen <= SEND_ADMISSIONS_MAX_LINE_BYTES) {
+            const lineBuf = carryChunks.length === 0
+              ? buf.subarray(start, end)
+              : Buffer.concat([...carryChunks, buf.subarray(start, end)], carryBytes + sliceLen)
+            emitLine(lineBuf)
+          }
+          carryChunks = []
+          carryBytes = 0
+        }
+        start = end + 1
+      }
+    },
+    finish() {
+      if (!skippingFirstLine && !droppingLongLine && carryBytes > 0) {
+        emitLine(carryChunks.length === 1 ? carryChunks[0] : Buffer.concat(carryChunks, carryBytes))
+      }
+      carryChunks = []
+      carryBytes = 0
+    },
+  }
+}
+
+const scanSendAdmissionsFileAsync = async (filePath, onEntry, { maxBytes = SEND_ADMISSIONS_MAX_DISK_SCAN_BYTES } = {}) => {
+  let fh
+  try {
+    fh = await open(filePath, 'r')
+    const st = await fh.stat()
+    assertNotDirectory(st, filePath, 'read')
+    const fileSize = st.size
+    if (fileSize <= 0) return { scanned: true, truncated: false }
+    const truncated = fileSize > maxBytes
+    let offset = truncated ? fileSize - maxBytes : 0
+    const scanner = createSendAdmissionsLineScanner(onEntry, { skipFirstLine: truncated })
+    const buf = Buffer.allocUnsafe(SEND_ADMISSIONS_DISK_SCAN_CHUNK_BYTES)
+    while (offset < fileSize) {
+      const toRead = Math.min(buf.length, fileSize - offset)
+      const { bytesRead } = await fh.read(buf, 0, toRead, offset)
+      if (bytesRead <= 0) break
+      offset += bytesRead
+      scanner.push(buf, bytesRead)
+    }
+    scanner.finish()
+    return { scanned: true, truncated }
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { scanned: true, truncated: false }
+    return { scanned: false, truncated: true, error }
+  } finally {
+    if (fh !== undefined) await fh.close().catch(() => {})
+  }
+}
+
+const scanSendAdmissionsFileSync = (filePath, onEntry, { maxBytes = SEND_ADMISSIONS_MAX_DISK_SCAN_BYTES } = {}) => {
+  let fd
+  try {
+    fd = openSync(filePath, 'r')
+    const st = fstatSync(fd)
+    assertNotDirectory(st, filePath, 'read')
+    const fileSize = st.size
+    if (fileSize <= 0) return { scanned: true, truncated: false }
+    const truncated = fileSize > maxBytes
+    let offset = truncated ? fileSize - maxBytes : 0
+    const scanner = createSendAdmissionsLineScanner(onEntry, { skipFirstLine: truncated })
+    const buf = Buffer.allocUnsafe(SEND_ADMISSIONS_DISK_SCAN_CHUNK_BYTES)
+    while (offset < fileSize) {
+      const toRead = Math.min(buf.length, fileSize - offset)
+      const bytesRead = readSync(fd, buf, 0, toRead, offset)
+      if (bytesRead <= 0) break
+      offset += bytesRead
+      scanner.push(buf, bytesRead)
+    }
+    scanner.finish()
+    return { scanned: true, truncated }
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { scanned: true, truncated: false }
+    return { scanned: false, truncated: true, error }
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd) } catch {}
+    }
+  }
+}
+
 const retiredError = (message = 'Per-Bot background task sessions have been retired. Queue your message or delegate to another Bot.') =>
   Object.assign(new Error(message), { code: 'bot/unsupported' })
 
 export function install(rt) {
   const { ctx, state } = rt
   let disposed = false
+  let shuttingDown = false
+  let shutdownDrainPromise = null
   const activeAdmissionWaiters = new Set()
   const admittedRpcIds = new Map() // sessionId -> Set<rpcId>
   const admittedLogicalRpcIds = new Map() // ownerKey -> Map<rpcId, { sessionId, durable, durableSessionId, userMessage }>
@@ -192,6 +327,8 @@ export function install(rt) {
   const sendAdmissionsPath = typeof rt.home === 'string' && rt.home !== '' ? join(rt.home, 'send-admissions.jsonl') : undefined
   let durableSendIndexLoaded = false
   let durableSendIndexHealthy = true
+  let durableSendIndexComplete = true
+  let durableReissueAliasesComplete = true
   let durableSendIndexLoadPromise = null
   let sendAdmissionsBytes = 0
   let sendAdmissionsLines = 0
@@ -203,7 +340,9 @@ export function install(rt) {
   let compactSeq = 0
   let pendingBatch = []
   let activeFlushPromise = null
+  let lastBatchFlushOk = true
   let sendAdmissionsWriteQueue = Promise.resolve()
+  const inFlightSendRecords = new Map() // `${o}\0${r}\0${s}\0${a ?? ''}` -> Promise<boolean>
   const durableSendIndex = new Map() // ownerKey -> Map<requestId, Set<sessionId>>
   const durableSendOrder = new Map() // `${ownerKey}\0${requestId}` -> [ownerKey, requestId]
 
@@ -261,13 +400,17 @@ export function install(rt) {
       aliases = new Map()
     }
     touchMapEntry(durableReissuedRpcIds, ownerKey, aliases)
-    evictMapToLimit(durableReissuedRpcIds, MAX_ADMITTED_OWNERS)
+    if (evictMapToLimit(durableReissuedRpcIds, MAX_ADMITTED_OWNERS)) {
+      durableReissueAliasesComplete = false
+    }
     if (aliases.get(fromRpcId) === toRpcId) {
       touchMapEntry(aliases, fromRpcId, toRpcId)
       return false
     }
     touchMapEntry(aliases, fromRpcId, toRpcId)
-    evictMapToLimit(aliases, MAX_DURABLE_REISSUED_PER_OWNER)
+    if (evictMapToLimit(aliases, MAX_DURABLE_REISSUED_PER_OWNER)) {
+      durableReissueAliasesComplete = false
+    }
     return true
   }
 
@@ -275,6 +418,7 @@ export function install(rt) {
     while (durableSendIndex.size > MAX_ADMITTED_OWNERS) {
       const oldestOwner = durableSendIndex.keys().next().value
       if (oldestOwner === undefined) break
+      durableSendIndexComplete = false
       const ownerMap = durableSendIndex.get(oldestOwner)
       durableSendIndex.delete(oldestOwner)
       if (ownerMap !== undefined) {
@@ -289,6 +433,7 @@ export function install(rt) {
     while (durableSendOrder.size > MAX_DURABLE_SEND_INDEX_ENTRIES) {
       const first = durableSendOrder.entries().next().value
       if (first === undefined) break
+      durableSendIndexComplete = false
       const [orderKey, [evictOwner, evictReq]] = first
       durableSendOrder.delete(orderKey)
       const byRequest = durableSendIndex.get(evictOwner)
@@ -316,6 +461,7 @@ export function install(rt) {
     if (byRequest.size > MAX_DURABLE_ADMISSIONS) {
       const oldestReq = byRequest.keys().next().value
       if (oldestReq !== undefined) {
+        durableSendIndexComplete = false
         byRequest.delete(oldestReq)
         durableSendOrder.delete(`${ownerKey}\0${oldestReq}`)
       }
@@ -330,6 +476,7 @@ export function install(rt) {
     while (sessions.size > MAX_DURABLE_SESSIONS_PER_REQUEST) {
       const oldestSid = sessions.values().next().value
       if (oldestSid === undefined) break
+      durableSendIndexComplete = false
       sessions.delete(oldestSid)
     }
     touchMapEntry(durableSendOrder, `${ownerKey}\0${requestId}`, [ownerKey, requestId])
@@ -343,6 +490,10 @@ export function install(rt) {
 
   const applyLoadedSendAdmissions = ({ raw, fileSize, skippedPrefix }) => {
     const { entries, healthy, lineCount, endsWithNewline } = parseSendAdmissionsText(raw, { skippedPrefix })
+    if (skippedPrefix) {
+      durableSendIndexComplete = false
+      durableReissueAliasesComplete = false
+    }
     for (const entry of entries) {
       addDurableSendEntry(entry.o, entry.r, entry.s, entry.a)
     }
@@ -352,6 +503,8 @@ export function install(rt) {
     needsLeadingNewline = !endsWithNewline
     if (!healthy) {
       durableSendIndexHealthy = false
+      durableSendIndexComplete = false
+      durableReissueAliasesComplete = false
       rt.warn?.('ds-bot: send-admissions index %s contains invalid lines; fresh sends will run cold dedupe', sendAdmissionsPath)
     }
     return durableSendIndexHealthy
@@ -362,6 +515,8 @@ export function install(rt) {
     if (sendAdmissionsPath === undefined) {
       durableSendIndexLoaded = true
       durableSendIndexHealthy = false
+      durableSendIndexComplete = false
+      durableReissueAliasesComplete = false
       return false
     }
     if (durableSendIndexLoadPromise !== null) return durableSendIndexLoadPromise
@@ -383,6 +538,8 @@ export function install(rt) {
           return true
         }
         durableSendIndexHealthy = false
+        durableSendIndexComplete = false
+        durableReissueAliasesComplete = false
         rt.warn?.('ds-bot: could not read send-admissions index %s; fresh sends will run cold dedupe: %s', sendAdmissionsPath, error?.message ?? error)
         return false
       } finally {
@@ -398,6 +555,8 @@ export function install(rt) {
     durableSendIndexLoaded = true
     if (sendAdmissionsPath === undefined) {
       durableSendIndexHealthy = false
+      durableSendIndexComplete = false
+      durableReissueAliasesComplete = false
       return false
     }
     try {
@@ -413,13 +572,81 @@ export function install(rt) {
         return true
       }
       durableSendIndexHealthy = false
+      durableSendIndexComplete = false
+      durableReissueAliasesComplete = false
       rt.warn?.('ds-bot: could not read send-admissions index %s; fresh sends will run cold dedupe: %s', sendAdmissionsPath, error?.message ?? error)
       return false
     }
   }
 
+  const leaseAware = () => typeof rt.teamWriteLease === 'function' && typeof rt.assertTeamWriteLease === 'function'
+
+  const assertSendAdmissionsWriteLease = (lease, useLease, context, { allowDisposing = false } = {}) => {
+    const ro = rt.readOnly?.()
+    if (ro !== undefined) {
+      throw Object.assign(new Error(`This host cannot write send-admissions (${context}): ${ro}`), { code: 'bot/read-only' })
+    }
+    if (useLease) {
+      rt.assertTeamWriteLease(lease, context, { allowDisposing })
+    }
+  }
+
+  const lookupRetainedSendSessionsAsync = async (ownerKeys, requestId) => {
+    const matched = new Map()
+    if (sendAdmissionsPath === undefined || ownerKeys.size === 0 || typeof requestId !== 'string' || requestId === '') {
+      return matched
+    }
+    await scanSendAdmissionsFileAsync(sendAdmissionsPath, (entry) => {
+      if (!ownerKeys.has(entry.o)) return
+      if (entry.r !== requestId && entry.a !== requestId) return
+      let sessions = matched.get(entry.o)
+      if (sessions === undefined) {
+        sessions = new Set()
+        matched.set(entry.o, sessions)
+      }
+      sessions.add(entry.s)
+    })
+    return matched
+  }
+
+  const lookupRetainedReissueForwardAsync = async (ownerKey, startId) => {
+    const forward = new Map()
+    if (sendAdmissionsPath === undefined || typeof ownerKey !== 'string' || ownerKey === '' || typeof startId !== 'string' || startId === '') {
+      return forward
+    }
+    const frontier = new Set([startId])
+    const boundedAll = new Map()
+    await scanSendAdmissionsFileAsync(sendAdmissionsPath, (entry) => {
+      if (entry.o !== ownerKey || entry.a === undefined || entry.a === entry.r) return
+      if (frontier.has(entry.r)) {
+        forward.set(entry.r, entry.a)
+        frontier.add(entry.a)
+      } else if (boundedAll.has(entry.r) || boundedAll.size < SEND_ADMISSIONS_MAX_DISK_ALIAS_ENTRIES) {
+        boundedAll.set(entry.r, entry.a)
+      }
+    })
+    for (const [from, to] of boundedAll) {
+      if (!forward.has(from)) forward.set(from, to)
+    }
+    return forward
+  }
+
+  const lookupRetainedReissueReverseSync = (ownerKey, startId) => {
+    const reverse = new Map()
+    if (sendAdmissionsPath === undefined || typeof ownerKey !== 'string' || ownerKey === '' || typeof startId !== 'string' || startId === '') {
+      return reverse
+    }
+    scanSendAdmissionsFileSync(sendAdmissionsPath, (entry) => {
+      if (entry.o !== ownerKey || entry.a === undefined || entry.a === entry.r) return
+      if (entry.a === startId || reverse.has(entry.a) || reverse.size < SEND_ADMISSIONS_MAX_DISK_ALIAS_ENTRIES) {
+        reverse.set(entry.a, entry.r)
+      }
+    })
+    return reverse
+  }
+
   const shouldCompactSendAdmissions = () => {
-    if (sendAdmissionsPath === undefined) return false
+    if (sendAdmissionsPath === undefined || disposed || shuttingDown) return false
     if (lastCompactionFailedAt !== 0 && Date.now() - lastCompactionFailedAt < SEND_ADMISSIONS_COMPACT_COOLDOWN_MS) {
       return false
     }
@@ -427,14 +654,30 @@ export function install(rt) {
   }
 
   const compactSendAdmissions = async () => {
-    if (sendAdmissionsPath === undefined) return false
+    if (sendAdmissionsPath === undefined || disposed || shuttingDown) return false
+    if (rt.readOnly?.() !== undefined) return false
+    const useLease = leaseAware()
+    const lease = useLease ? rt.teamWriteLease() : undefined
+    if (useLease && lease === undefined) return false
+    const assertCompactLease = () => assertSendAdmissionsWriteLease(
+      lease,
+      useLease,
+      'send-admissions:compact',
+      { allowDisposing: shuttingDown },
+    )
     const dir = dirname(sendAdmissionsPath)
     const tempPath = `${sendAdmissionsPath}.${process.pid}.${Date.now()}.${++compactSeq}.tmp`
     let fh
     let tempCreated = false
     try {
+      assertCompactLease()
       const data = await readTailTextAsync(sendAdmissionsPath, SEND_ADMISSIONS_MAX_LOAD_BYTES)
-      const { entries } = parseSendAdmissionsText(data.raw, { skippedPrefix: data.skippedPrefix })
+      const { entries, truncatedNoNewline } = parseSendAdmissionsText(data.raw, { skippedPrefix: data.skippedPrefix })
+      if (data.skippedPrefix && truncatedNoNewline) {
+        lastCompactionFailedAt = Date.now()
+        rt.warn?.('ds-bot: skipping compaction of send-admissions index %s because tail window has no newline delimiter', sendAdmissionsPath)
+        return false
+      }
       const now = Date.now()
       const deduped = new Map()
       for (const entry of entries) {
@@ -461,17 +704,35 @@ export function install(rt) {
         totalBytes -= byteLengths[startIdx]
         startIdx += 1
       }
+      const finalEntries = startIdx > 0 ? bounded.slice(startIdx) : bounded
       const finalLines = startIdx > 0 ? serialized.slice(startIdx) : serialized
+      const droppedEntries = data.skippedPrefix
+        || retained.length < deduped.size
+        || bounded.length < retained.length
+        || startIdx > 0
+      let droppedAliases = data.skippedPrefix
+      if (!droppedAliases && droppedEntries) {
+        const keptSet = new Set(finalEntries)
+        for (const entry of deduped.values()) {
+          if (entry.a !== undefined && !keptSet.has(entry)) {
+            droppedAliases = true
+            break
+          }
+        }
+      }
       const buf = Buffer.from(finalLines.length > 0 ? `${finalLines.join('\n')}\n` : '', 'utf8')
+      assertCompactLease()
       fh = await open(tempPath, 'wx', 0o600)
       tempCreated = true
       if (buf.length > 0) await writeAll(fh, buf)
       await flushFileHandle(fh, { fullSync: true })
       await fh.close()
       fh = undefined
-      await replaceFile(tempPath, sendAdmissionsPath)
+      await replaceFile(tempPath, sendAdmissionsPath, assertCompactLease, { sync: useLease })
       tempCreated = false
       await syncDir(dir)
+      if (droppedEntries) durableSendIndexComplete = false
+      if (droppedAliases) durableReissueAliasesComplete = false
       sendAdmissionsBytes = buf.length
       sendAdmissionsLines = finalLines.length
       sendAdmissionsKnownCreated = true
@@ -493,25 +754,43 @@ export function install(rt) {
     }
   }
 
-  const appendSendAdmissionRecords = async (records) => {
+  const appendSendAdmissionRecords = async (items) => {
     if (sendAdmissionsPath === undefined) {
       durableSendIndexHealthy = false
       return false
     }
+    const assertBatchLeases = () => {
+      const checked = new Set()
+      for (const item of items) {
+        if (!item.useLease) {
+          const ro = rt.readOnly?.()
+          if (ro !== undefined) {
+            throw Object.assign(new Error(`This host cannot write send-admissions (send-admissions:append): ${ro}`), { code: 'bot/read-only' })
+          }
+          continue
+        }
+        if (checked.has(item.lease)) continue
+        checked.add(item.lease)
+        assertSendAdmissionsWriteLease(item.lease, true, 'send-admissions:append', { allowDisposing: shuttingDown })
+      }
+    }
     const dir = dirname(sendAdmissionsPath)
     const created = !sendAdmissionsKnownCreated
     const prefix = needsLeadingNewline ? '\n' : ''
-    const payload = `${prefix}${records.map(rec => JSON.stringify(rec)).join('\n')}\n`
+    const payload = `${prefix}${items.map(item => JSON.stringify(item.record)).join('\n')}\n`
     const buf = Buffer.from(payload, 'utf8')
     let fh
     try {
+      assertBatchLeases()
       try {
         fh = await open(sendAdmissionsPath, 'a', 0o600)
       } catch (error) {
         if (error?.code !== 'ENOENT') throw error
         await mkdir(dir, { recursive: true })
+        assertBatchLeases()
         fh = await open(sendAdmissionsPath, 'a', 0o600)
       }
+      assertBatchLeases()
       await writeAll(fh, buf)
       await flushFileHandle(fh, { fullSync: created })
       await fh.close()
@@ -520,7 +799,7 @@ export function install(rt) {
       sendAdmissionsKnownCreated = true
       needsLeadingNewline = false
       sendAdmissionsBytes += buf.length
-      sendAdmissionsLines += records.length
+      sendAdmissionsLines += items.length
       return true
     } catch (error) {
       if (fh !== undefined) {
@@ -548,8 +827,8 @@ export function install(rt) {
                 addDurableSendEntry(item.record.o, item.record.r, item.record.s, item.record.a)
               }
             }
-            ok = await appendSendAdmissionRecords(batch.map(item => item.record))
-            if (ok && !disposed && shouldCompactSendAdmissions()) {
+            ok = await appendSendAdmissionRecords(batch)
+            if (ok && !disposed && !shuttingDown && shouldCompactSendAdmissions()) {
               await compactSendAdmissions()
             }
           } catch (error) {
@@ -557,6 +836,7 @@ export function install(rt) {
             rt.warn?.('ds-bot: could not flush send-admissions index %s; fresh sends will run cold dedupe: %s', sendAdmissionsPath, error?.message ?? error)
             ok = false
           }
+          lastBatchFlushOk = ok
           for (const item of batch) item.resolve(ok)
         }
       } finally {
@@ -569,8 +849,17 @@ export function install(rt) {
     return flushPromise
   }
 
+  const stopSendAdmissions = () => {
+    shuttingDown = true
+    if (shutdownDrainPromise !== null) return shutdownDrainPromise
+    const hasPendingWrites = activeFlushPromise !== null || pendingBatch.length > 0
+    const drain = hasPendingWrites ? drainPendingBatch() : sendAdmissionsWriteQueue
+    shutdownDrainPromise = drain.then(() => {}, () => {})
+    return shutdownDrainPromise
+  }
+
   const recordSendAttempt = ({ ref, sessionId, requestId, promptRequestId } = {}) => {
-    if (disposed) return Promise.resolve(false)
+    if (disposed || shuttingDown) return Promise.resolve(false)
     if (typeof requestId !== 'string' || requestId === '' || requestId.startsWith('im:') || requestId.startsWith('api:')) return Promise.resolve(false)
     if (typeof sessionId !== 'string' || sessionId === '') return Promise.resolve(false)
     const ownerKey = ownerKeyOf(logicalOwnerOf(sessionId) ?? logicalOwnerOf(ref))
@@ -578,10 +867,23 @@ export function install(rt) {
     const alias = typeof promptRequestId === 'string' && promptRequestId !== '' && promptRequestId !== requestId
       ? promptRequestId
       : undefined
+    const recKey = `${ownerKey}\0${requestId}\0${sessionId}\0${alias ?? ''}`
+    const existingInFlight = inFlightSendRecords.get(recKey)
+    if (existingInFlight !== undefined) return existingInFlight
+    if (rt.readOnly?.() !== undefined) {
+      durableSendIndexHealthy = false
+      return Promise.resolve(false)
+    }
+    const useLease = leaseAware()
+    const lease = useLease ? rt.teamWriteLease() : undefined
+    if (useLease && lease === undefined) {
+      durableSendIndexHealthy = false
+      return Promise.resolve(false)
+    }
     const changed = addDurableSendEntry(ownerKey, requestId, sessionId, alias)
     if (!changed) {
       if (activeFlushPromise !== null || pendingBatch.length > 0) {
-        return drainPendingBatch().then(() => durableSendIndexHealthy)
+        return drainPendingBatch().then(() => lastBatchFlushOk)
       }
       return Promise.resolve(durableSendIndexHealthy)
     }
@@ -596,10 +898,15 @@ export function install(rt) {
       ...(alias !== undefined ? { a: alias } : {}),
       t: Date.now(),
     }
-    return new Promise((resolve) => {
-      pendingBatch.push({ record, resolve })
+    const promise = new Promise((resolve) => {
+      pendingBatch.push({ record, lease, useLease, resolve })
       void drainPendingBatch()
     })
+    inFlightSendRecords.set(recKey, promise)
+    void promise.finally(() => {
+      if (inFlightSendRecords.get(recKey) === promise) inFlightSendRecords.delete(recKey)
+    })
+    return promise
   }
 
   const releaseSessionAdmissions = (sessionId, { reason } = {}) => {
@@ -615,18 +922,34 @@ export function install(rt) {
       if (ownerKey !== undefined) {
         admittedLogicalRpcIds.delete(ownerKey)
         reissuedRpcIds.delete(ownerKey)
+        durableReissuedRpcIds.delete(ownerKey)
+        const byRequest = durableSendIndex.get(ownerKey)
+        if (byRequest !== undefined) {
+          durableSendIndex.delete(ownerKey)
+          for (const reqId of byRequest.keys()) {
+            durableSendOrder.delete(`${ownerKey}\0${reqId}`)
+          }
+        }
       }
     }
   }
   const offSessionReleased = rt.onSessionReleased?.(releaseSessionAdmissions)
+  const offLockTakeover = rt.onLockTakeover?.(() => {
+    if (!disposed && !shuttingDown) {
+      durableSendIndexLoaded = false
+      durableSendIndexLoadPromise = null
+    }
+  })
 
   ctx.effect?.(() => () => {
     disposed = true
+    shuttingDown = true
     offSessionReleased?.()
+    offLockTakeover?.()
     for (const finish of [...activeAdmissionWaiters]) finish()
     const retireDone = stopRetiringTasks()
     const hasPendingWrites = activeFlushPromise !== null || pendingBatch.length > 0
-    const writesDone = hasPendingWrites ? drainPendingBatch() : sendAdmissionsWriteQueue
+    const writesDone = stopSendAdmissions()
     admittedRpcIds.clear()
     admittedLogicalRpcIds.clear()
     sessionRpcDurability.clear()
@@ -634,11 +957,14 @@ export function install(rt) {
     reissuedRpcIds.clear()
     archivedTaskSessions.clear()
     const clearDurableState = () => {
+      inFlightSendRecords.clear()
       durableReissuedRpcIds.clear()
       durableSendIndex.clear()
       durableSendOrder.clear()
       durableSendIndexLoaded = false
       durableSendIndexHealthy = true
+      durableSendIndexComplete = true
+      durableReissueAliasesComplete = true
       durableSendIndexLoadPromise = null
       sendAdmissionsBytes = 0
       sendAdmissionsLines = 0
@@ -647,6 +973,7 @@ export function install(rt) {
       nextCompactLines = SEND_ADMISSIONS_COMPACT_LINES
       nextCompactBytes = SEND_ADMISSIONS_COMPACT_BYTES
       lastCompactionFailedAt = 0
+      lastBatchFlushOk = true
     }
     if (!hasPendingWrites) clearDurableState()
     return Promise.allSettled([retireDone, writesDone]).then(clearDurableState)
@@ -1305,7 +1632,11 @@ export function install(rt) {
       && !requestId.startsWith('im:')
       && !requestId.startsWith('api:')) {
       const ownerKey = ownerKeyOf(logicalOwnerOf(sid) ?? logicalOwnerOf(ref))
-      if (await ensureDurableSendIndexLoaded() && ownerKey !== undefined && !(durableSendIndex.get(ownerKey)?.get(requestId)?.size > 0)) {
+      const indexHealthy = await ensureDurableSendIndexLoaded()
+      if (indexHealthy
+        && durableSendIndexComplete
+        && ownerKey !== undefined
+        && !(durableSendIndex.get(ownerKey)?.get(requestId)?.size > 0)) {
         return { burned: false }
       }
     }
@@ -1346,6 +1677,7 @@ export function install(rt) {
     if (typeof sid === 'string' && sid !== '' && sid !== ownerKey) scopes.push(sid)
     if (scopes.length === 0) return requestId
     let current = requestId
+    let diskForward = null
     const seen = new Set()
     while (current !== undefined && !seen.has(current)) {
       seen.add(current)
@@ -1353,6 +1685,18 @@ export function install(rt) {
       for (const scope of scopes) {
         next = durableReissuedRpcIds.get(scope)?.get(current) ?? reissuedRpcIds.get(scope)?.get(current)
         if (next !== undefined) break
+      }
+      if (next === undefined
+        && !durableReissueAliasesComplete
+        && ownerKey !== undefined
+        && sendAdmissionsPath !== undefined
+        && !current.startsWith('im:')
+        && !current.startsWith('api:')
+        && (!durableSendIndexComplete || !durableSendIndexHealthy || durableSendIndex.get(ownerKey)?.has(current) === true)) {
+        if (diskForward === null) {
+          diskForward = await lookupRetainedReissueForwardAsync(ownerKey, current)
+        }
+        next = diskForward.get(current)
       }
       if (next === undefined) break
       current = next
@@ -1377,12 +1721,29 @@ export function install(rt) {
         }
       }
     }
+    const durableOwnerKey = typeof ownerKey === 'string' && (ownerKey.startsWith('bot:') || ownerKey.startsWith('room:'))
+      ? ownerKey
+      : undefined
+    let diskReverse = null
     const seen = new Set()
     let current = rpcId
     while (typeof current === 'string' && current !== '' && !seen.has(current)) {
       seen.add(current)
       ids.push(current)
-      current = reverse.get(current)
+      let prev = reverse.get(current)
+      if (prev === undefined
+        && !durableReissueAliasesComplete
+        && durableOwnerKey !== undefined
+        && sendAdmissionsPath !== undefined
+        && !current.startsWith('im:')
+        && !current.startsWith('api:')
+        && (!durableSendIndexComplete || !durableSendIndexHealthy || durableSendIndex.get(durableOwnerKey)?.has(current) === true)) {
+        if (diskReverse === null) {
+          diskReverse = lookupRetainedReissueReverseSync(durableOwnerKey, current)
+        }
+        prev = diskReverse.get(current)
+      }
+      current = prev
     }
     return ids
   }
@@ -2016,7 +2377,7 @@ export function install(rt) {
 
     const agents = ctx.get?.('agents')
     const coldCandidates = []
-    for (const [sid, meta] of candidates) {
+    const checkCandidateLive = (sid, meta) => {
       if (admittedRpcIds.get(sid)?.has(requestId)) {
         // The session-level cache says the evidence was seen here — but for a
         // live session that same evidence re-derives cheaply and exactly,
@@ -2052,7 +2413,7 @@ export function install(rt) {
         if (isClaimedInTurn(agent, requestId)) {
           return { admitted: true, sessionId: sid, durable: false }
         }
-        continue
+        return null
       }
       const session = ctx.sessions?.get?.(sid)
       if (session !== undefined) {
@@ -2064,9 +2425,14 @@ export function install(rt) {
           if (!classified.abortedStoppedClaims.has(requestId)) noteAdmittedRpc(sid, requestId)
           return { admitted: true, sessionId: sid, durable: false }
         }
-        continue
+        return null
       }
       coldCandidates.push([sid, meta])
+      return null
+    }
+    for (const [sid, meta] of candidates) {
+      const liveHit = checkCandidateLive(sid, meta)
+      if (liveHit !== null) return liveHit
     }
     const resolveReissuedHit = async () => {
       const alias = await resolveReissuedRpcId(ownerKey, sessionId, requestId)
@@ -2077,17 +2443,39 @@ export function install(rt) {
     }
     const isApiRequest = typeof requestId === 'string' && requestId.startsWith('api:')
     // Only skip cold archive scans for brand-new, non-IM/non-API sends that have never been
-    // recorded in the durable cross-segment send index (and only while that index is healthy).
-    // Any replayed `fresh: true` request after rotation/restart hits `recordedBefore` and runs
-    // the full cold scan.
+    // recorded in the durable cross-segment send index — and ONLY while that index is both
+    // healthy AND complete (no tail truncation, no LRU/cap eviction, no compaction drop).
+    // Any replayed `fresh: true` request after rotation/restart or eviction runs the full
+    // cold scan and consults the retained journal on disk when incomplete.
     const skipColdScan = !callerSupplied || (
       freshAttempt === true
       && !isImRequest
       && !isApiRequest
       && indexHealthy
+      && durableSendIndexComplete
       && ownerKey !== undefined
       && !recordedBefore
     )
+    if (!skipColdScan
+      && !durableSendIndexComplete
+      && !isImRequest
+      && !isApiRequest
+      && recordedKeys.size > 0
+      && sendAdmissionsPath !== undefined) {
+      const retainedByOwner = await lookupRetainedSendSessionsAsync(recordedKeys, requestId)
+      for (const [key, retainedSids] of retainedByOwner) {
+        const currentSid = key.startsWith('room:')
+          ? rt.sessionOfRoom?.(rt.roomOf(key.slice(5)))
+          : rt.chatOf(key.slice(4))
+        for (const sid of retainedSids) {
+          if (candidates.has(sid)) continue
+          const meta = { immutable: sid !== currentSid, scoped: true }
+          candidates.set(sid, meta)
+          const liveHit = checkCandidateLive(sid, meta)
+          if (liveHit !== null) return liveHit
+        }
+      }
+    }
     if (skipColdScan || coldCandidates.length === 0) {
       return pendingLedgerHit ?? (await resolveReissuedHit()) ?? { admitted: false }
     }
@@ -2794,7 +3182,7 @@ export function install(rt) {
     return { retiredStateTasks, retiredCoordWorks }
   }
 
-  rt.onBeforeLockRelease?.(() => stopRetiringTasks())
+  rt.onBeforeLockRelease?.(() => Promise.allSettled([stopRetiringTasks(), stopSendAdmissions()]))
 
   Object.assign(rt, {
     startTask: async () => { throw retiredError() },
