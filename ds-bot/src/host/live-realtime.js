@@ -72,11 +72,32 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
   const sections = settings?.describe
     ? new Map(settings.describe({ redactSecrets: true }).map(section => [section.ns, section]))
     : null
-  const envGet = key => ctx.get?.('launchEnvironment')?.get?.(key)?.value
+  const launchEnvironment = ctx.get?.('launchEnvironment')
+  const envGet = key => launchEnvironment?.get?.(key)?.value
+  // `launchEnvironment.get()` returns only the highest-precedence layer. The local
+  // credential provider can still fall back to a LOWER layer for a credential while a
+  // higher layer's official base URL masks a lower layer's gateway URL, so check every
+  // launch-environment layer explicitly: process -> credential source 'env', and the
+  // project/user .env files -> 'project-env' / 'user-env'.
+  const ENV_URL_LAYERS = ['process', 'project-env', 'user-env']
+  const envGetLayers = (key) => {
+    if (typeof launchEnvironment?.getFrom === 'function') {
+      const values = []
+      for (const layer of ENV_URL_LAYERS) {
+        const value = launchEnvironment.getFrom(key, [layer])?.value
+        if (typeof value === 'string' && value.trim() !== '') values.push(value)
+      }
+      return values
+    }
+    // Lightweight test doubles may expose only the aggregate get().
+    const value = envGet(key)
+    return typeof value === 'string' && value.trim() !== '' ? [value] : []
+  }
 
   const matched = entries.filter(item => item && providerIds.includes(item.provider))
   const blockedRefs = new Set()
   const explicitOfficialRefs = []
+  const explicitEnvBaseRefs = []
   let sawDefaultOfficialProfile = false
   let blockReason = ''
 
@@ -115,6 +136,13 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
     }
     if (explicitKeyRef) {
       if (!explicitOfficialRefs.includes(explicitKeyRef)) explicitOfficialRefs.push(explicitKeyRef)
+      // Without an explicit profile.baseURL, the route depends on env base URL layers
+      // (including when a higher env layer sets an empty/whitespace placeholder over a
+      // lower layer's gateway URL). Scope this named ref under the env-layer gate so
+      // env-sourced credentials fail closed whenever any layer has a gateway URL.
+      if (profileBase === undefined && !explicitEnvBaseRefs.includes(explicitKeyRef)) {
+        explicitEnvBaseRefs.push(explicitKeyRef)
+      }
     } else {
       sawDefaultOfficialProfile = true
     }
@@ -136,7 +164,7 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
     const urlCandidates = [
       profile?.baseURL,
       profile?.baseUrl,
-      ...(Array.isArray(entry.baseURLEnv) ? entry.baseURLEnv.map(envGet) : []),
+      ...(Array.isArray(entry.baseURLEnv) ? entry.baseURLEnv.flatMap(name => envGetLayers(name)) : []),
       entry.defaultBaseURL,
       entry.defaultBaseUrl,
     ]
@@ -162,11 +190,12 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
     ...(baseUrlEnv ? [baseUrlEnv] : []),
     ...matched.flatMap(entry => (Array.isArray(entry.baseURLEnv) ? entry.baseURLEnv : [])),
   ])]
-  const envGatewayActive = allEnvUrlNames.some((name) => {
-    const origin = originOf(envGet(name))
-    return origin !== undefined && origin !== officialOrigin
-  })
-  const blockedEnvRefs = new Set(envGatewayActive ? defaultRefs : [])
+  const envGatewayActive = allEnvUrlNames.some((name) =>
+    envGetLayers(name).some((value) => {
+      const origin = originOf(value)
+      return origin !== undefined && origin !== officialOrigin
+    }))
+  const blockedEnvRefs = new Set(envGatewayActive ? [...defaultRefs, ...explicitEnvBaseRefs] : [])
   const explicitUsesDefault = explicitOfficialRefs.some(ref => defaultRefs.includes(ref))
   if (envGatewayActive && !sawDefaultOfficialProfile && !explicitUsesDefault) {
     for (const ref of defaultRefs) blockedRefs.add(ref)
@@ -191,11 +220,21 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
   return { blocked: false, refs: allowedRefs, blockedEnvRefs }
 }
 
+// The launch environment snapshot has three source layer ids (see
+// @deepseek-ai/dsh-credentials-local's local provider): the inherited process env and
+// the project/user .env fallbacks. When a gateway base URL is active in any layer, a
+// credential ref scoped to that environment carries that gateway's key and must not be
+// sent to the official Realtime origins.
+const ENV_LAYER_CREDENTIAL_SOURCES = new Set(['env', 'project-env', 'user-env'])
+
 const isAllowedCredentialSource = (ref, source, blockedEnvRefs) => {
   if (!blockedEnvRefs.has(ref)) return true
-  // Fail closed when a gateway env URL is active: only explicitly non-env stored
-  // credentials (e.g. source: 'file') may be sent to official Realtime origins.
-  return typeof source === 'string' && source !== '' && source !== 'env'
+  // Fail closed when a gateway env URL is active: reject every launch-environment
+  // source layer ('env', 'project-env', 'user-env') as well as missing, empty, or
+  // whitespace-only sources. Non-env persistent credential stores (e.g. 'file' or
+  // read-only enterprise secret stores) remain usable.
+  const cleanSource = typeof source === 'string' ? source.trim().toLowerCase() : ''
+  return cleanSource !== '' && !ENV_LAYER_CREDENTIAL_SOURCES.has(cleanSource)
 }
 
 async function describeCredential(ctx, refs, blockedEnvRefs = new Set()) {
@@ -230,7 +269,11 @@ async function resolveCredential(ctx, refs, blockedEnvRefs = new Set()) {
     try {
       if (typeof credentials?.resolve === 'function') {
         const resolved = await credentials.resolve(ref)
-        if (typeof resolved?.value === 'string' && resolved.value.trim() !== '' && isAllowedCredentialSource(ref, resolved?.source, blockedEnvRefs)) {
+        if (
+          typeof resolved?.value === 'string'
+          && resolved.value.trim() !== ''
+          && isAllowedCredentialSource(ref, resolved?.source, blockedEnvRefs)
+        ) {
           return { ref, value: resolved.value.trim() }
         }
       } else if (typeof credentials?.get === 'function' && !blockedEnvRefs.has(ref)) {

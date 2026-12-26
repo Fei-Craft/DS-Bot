@@ -20,7 +20,7 @@ import { readMemoryAfterGrowth } from './quickjs-memory.js'
 
 const BASE64_PATTERN = /^[A-Za-z0-9+/=\s]+$/
 const DATA_IMAGE_URI_PATTERN = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/
-const URL_OR_PATH_PATTERN = /^(?:https?:\/\/|file:\/\/|\/|[a-zA-Z]:[\\/])/
+const URL_PATTERN = /^(?:https?|file):\/\//
 const TAINT_SENTINEL = '\u0000__DS_TAINT__\u0000'
 const DEFAULT_DRY_RUN_TIMEOUT_MS = 500
 const DEFAULT_DRY_RUN_HEAP_BYTES = 32 * 1024 * 1024
@@ -43,14 +43,57 @@ function readMemoryUsedBytes(rt) {
   }
 }
 
-function writeFrame(header, buffers = []) {
-  const parts = encodeFrame(header, buffers)
+function measureSlotBuffersBytes(buffers) {
+  let total = 0
+  for (let i = 0; i < buffers.length; i++) total += buffers[i].length
+  return total
+}
+
+function encodeCheckedFrame(header, buffers = []) {
+  const slotBytes = measureSlotBuffersBytes(buffers)
+  if (slotBytes > MAX_SLOTS_BYTES) {
+    throw new RangeError(`Frame slot payload (${slotBytes} bytes) exceeds IPC limit (${MAX_SLOTS_BYTES} bytes)`)
+  }
+  return encodeFrame(header, buffers)
+}
+
+function writeEncodedParts(parts) {
   if (parts.length <= 2) {
     process.stdout.write(Buffer.concat(parts))
     return
   }
   for (let i = 0; i < parts.length; i++) {
     process.stdout.write(parts[i])
+  }
+}
+
+function writeFrame(header, buffers = []) {
+  writeEncodedParts(encodeCheckedFrame(header, buffers))
+}
+
+function writeErrorFrame(error) {
+  try {
+    writeFrame({ type: 'error', error })
+  } catch {
+    const rawMsg = typeof error?.message === 'string' ? error.message : String(error?.message ?? 'Unknown sandbox error')
+    const compact = {
+      origin: typeof error?.origin === 'string' ? error.origin : 'runtime',
+      message: rawMsg.length > 65536 ? `${rawMsg.slice(0, 65536)}…` : rawMsg,
+    }
+    if (error?.position && Number.isFinite(error.position.line) && Number.isFinite(error.position.column)) {
+      compact.position = { line: error.position.line, column: error.position.column }
+    }
+    if (error?.settled && typeof error.settled === 'object') {
+      const label = typeof error.settled.label === 'string' ? error.settled.label.slice(0, 256) : ''
+      if (label && Number.isInteger(error.settled.ordinal)) {
+        compact.settled = { label, ordinal: error.settled.ordinal }
+      }
+    }
+    if (typeof error?.toolUseId === 'string' && error.toolUseId.length > 0 && error.toolUseId.length <= 256) {
+      compact.toolUseId = error.toolUseId
+    }
+    if (Number.isFinite(error?.heldElsewhere) && error.heldElsewhere > 0) compact.heldElsewhere = error.heldElsewhere
+    writeFrame({ type: 'error', error: compact })
   }
 }
 
@@ -79,7 +122,7 @@ function parsePositionFromStack(stack, scriptOrigin) {
 }
 
 function validateAndNormalizeImage(value) {
-  const errMsg = 'image() requires an image block { type: "image", source: { type: "base64", mediaType, data } } or a data:image/...;base64,... URI'
+  const errMsg = 'image() requires the image block a tool returned, { type: "image", source: { type: "base64", mediaType, data } } or a data:image/...;base64,... URI'
 
   if (typeof value === 'string') {
     const m = DATA_IMAGE_URI_PATTERN.exec(value)
@@ -102,8 +145,13 @@ function validateAndNormalizeImage(value) {
   }
 
   if (value.type !== 'image') return { error: errMsg }
-  const source = value.source
-  if (source === null || typeof source !== 'object' || Array.isArray(source)) {
+  // read_image and MCP tools return a stored image. The host checks that it exists.
+  if (typeof value.attachment?.attachmentId === 'string') return { image: { type: 'image', attachment: value.attachment } }
+  // The result an MCP tool declares has the bytes in the block itself.
+  const source = value.source ?? (typeof value.data === 'string'
+    ? { type: 'base64', mediaType: value.mimeType ?? value.mediaType, data: value.data }
+    : undefined)
+  if (source === undefined || source === null || typeof source !== 'object' || Array.isArray(source)) {
     return { error: `${errMsg}; missing source object` }
   }
   if (source.type !== 'base64') {
@@ -115,7 +163,8 @@ function validateAndNormalizeImage(value) {
   if (typeof source.data !== 'string' || source.data.length === 0) {
     return { error: `${errMsg}; source.data must be a non-empty base64 string` }
   }
-  if (source.data === IMAGE_DATA_PLACEHOLDER || URL_OR_PATH_PATTERN.test(source.data)) {
+  // Not a test for a leading slash: the base64 of every JPEG starts with one.
+  if (source.data === IMAGE_DATA_PLACEHOLDER || URL_PATTERN.test(source.data)) {
     return { error: `${errMsg}; source.data must contain raw base64 image bytes` }
   }
   const compact = source.data.replace(/\s+/g, '')
@@ -1401,7 +1450,12 @@ function toGuestHandle(ctx, value, budget = null) {
         let child
         try {
           child = toGuestHandle(ctx, value[k], budget)
-          ctx.setProp(obj, keyH, child)
+          ctx.defineProp(obj, keyH, {
+            value: child,
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          })
         } finally {
           child?.dispose()
           keyH.dispose()
@@ -1773,7 +1827,7 @@ function runEvaluation(quickjs, frame, onDone) {
     } finally {
       if (errHandle?.alive) errHandle.dispose()
     }
-    writeFrame({ type: 'error', error })
+    writeErrorFrame(error)
     disposeEval()
   }
 
@@ -1782,7 +1836,7 @@ function runEvaluation(quickjs, frame, onDone) {
     const error = { origin, message }
     if (lastSettled) error.settled = lastSettled
     if (origin === 'memory' && lastHeldElsewhere > 0) error.heldElsewhere = lastHeldElsewhere
-    writeFrame({ type: 'error', error })
+    writeErrorFrame(error)
     disposeEval()
   }
 
@@ -1906,46 +1960,53 @@ function runEvaluation(quickjs, frame, onDone) {
     }
 
     const { ops: storeOps, error: storeOpsError } = readStoreOps()
-    if (storeOps.length > 0) {
-      const { skeleton, slots, buffers } = liftStringSlots({
-        hasReturn: returnValue !== undefined,
-        returnValue,
-        storeOps,
-      })
-      const header = {
-        type: 'done',
-        hasReturn: returnValue !== undefined,
-        slotTarget: 'payload',
-        payload: skeleton,
+    let parts
+    try {
+      if (storeOps.length > 0) {
+        const { skeleton, slots, buffers } = liftStringSlots({
+          hasReturn: returnValue !== undefined,
+          returnValue,
+          storeOps,
+        })
+        const header = {
+          type: 'done',
+          hasReturn: returnValue !== undefined,
+          slotTarget: 'payload',
+          payload: skeleton,
+        }
+        if (storeOpsError) header.storeOpsError = storeOpsError
+        if (lateErrors.length > 0) header.lateErrors = lateErrors
+        if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
+        if (slots.length > 0) header.slots = slots
+        if (lastSettled) header.settled = lastSettled
+        parts = encodeCheckedFrame(header, buffers)
+      } else if (returnValue !== undefined) {
+        const { skeleton, slots, buffers } = liftStringSlots(returnValue)
+        const header = {
+          type: 'done',
+          hasReturn: true,
+          slotTarget: 'returnValue',
+          returnValue: skeleton,
+        }
+        if (storeOpsError) header.storeOpsError = storeOpsError
+        if (lateErrors.length > 0) header.lateErrors = lateErrors
+        if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
+        if (slots.length > 0) header.slots = slots
+        if (lastSettled) header.settled = lastSettled
+        parts = encodeCheckedFrame(header, buffers)
+      } else {
+        const header = { type: 'done', hasReturn: false }
+        if (storeOpsError) header.storeOpsError = storeOpsError
+        if (lateErrors.length > 0) header.lateErrors = lateErrors
+        if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
+        if (lastSettled) header.settled = lastSettled
+        parts = encodeCheckedFrame(header)
       }
-      if (storeOpsError) header.storeOpsError = storeOpsError
-      if (lateErrors.length > 0) header.lateErrors = lateErrors
-      if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
-      if (slots.length > 0) header.slots = slots
-      if (lastSettled) header.settled = lastSettled
-      writeFrame(header, buffers)
-    } else if (returnValue !== undefined) {
-      const { skeleton, slots, buffers } = liftStringSlots(returnValue)
-      const header = {
-        type: 'done',
-        hasReturn: true,
-        slotTarget: 'returnValue',
-        returnValue: skeleton,
-      }
-      if (storeOpsError) header.storeOpsError = storeOpsError
-      if (lateErrors.length > 0) header.lateErrors = lateErrors
-      if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
-      if (slots.length > 0) header.slots = slots
-      if (lastSettled) header.settled = lastSettled
-      writeFrame(header, buffers)
-    } else {
-      const header = { type: 'done', hasReturn: false }
-      if (storeOpsError) header.storeOpsError = storeOpsError
-      if (lateErrors.length > 0) header.lateErrors = lateErrors
-      if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
-      if (lastSettled) header.settled = lastSettled
-      writeFrame(header)
+    } catch (err) {
+      finishWithHostError('program', `Return value exceeds IPC frame limit: ${err instanceof Error ? err.message : String(err)}`)
+      return
     }
+    writeEncodedParts(parts)
     disposeEval()
   }
 
@@ -2028,8 +2089,13 @@ function runEvaluation(quickjs, frame, onDone) {
       return makeBridgeErrorHandle(ctx, 'TypeError', err.message || String(err))
     }
 
-    let inputBytes = Buffer.byteLength(JSON.stringify(lifted.skeleton ?? null), 'utf8')
-    for (let i = 0; i < lifted.buffers.length; i++) inputBytes += lifted.buffers[i].length
+    let inputBytes
+    try {
+      inputBytes = Buffer.byteLength(JSON.stringify(lifted.skeleton ?? null), 'utf8')
+      for (let i = 0; i < lifted.buffers.length; i++) inputBytes += lifted.buffers[i].length
+    } catch (err) {
+      return makeBridgeErrorHandle(ctx, 'RangeError', err instanceof Error ? err.message : String(err))
+    }
     if (inFlightInputBytes + inputBytes > maxInflightInputBytes) {
       return makeBridgeErrorHandle(
         ctx,
@@ -2039,11 +2105,6 @@ function runEvaluation(quickjs, frame, onDone) {
     }
 
     const id = `call_${++callSeq}`
-    const deferred = ctx.newPromise()
-    inFlightCount++
-    inFlightInputBytes += inputBytes
-    pendingCalls.set(id, { deferred, label, toolName, inputBytes, callSiteStack })
-
     const header = {
       type: 'tool_call',
       id,
@@ -2053,7 +2114,18 @@ function runEvaluation(quickjs, frame, onDone) {
       input: lifted.skeleton,
     }
     if (lifted.slots.length > 0) header.slots = lifted.slots
-    writeFrame(header, lifted.buffers)
+    let parts
+    try {
+      parts = encodeCheckedFrame(header, lifted.buffers)
+    } catch (err) {
+      return makeBridgeErrorHandle(ctx, 'RangeError', err instanceof Error ? err.message : String(err))
+    }
+
+    const deferred = ctx.newPromise()
+    inFlightCount++
+    inFlightInputBytes += inputBytes
+    pendingCalls.set(id, { deferred, label, toolName, inputBytes, callSiteStack })
+    writeEncodedParts(parts)
 
     return deferred.handle
   })
@@ -2069,16 +2141,22 @@ function runEvaluation(quickjs, frame, onDone) {
     } catch (err) {
       return makeBridgeErrorHandle(ctx, 'TypeError', err.message || String(err))
     }
-    const sanitized = omitImageData(val)
-    const { skeleton, slots, buffers } = liftStringSlots(sanitized)
-    const header = {
-      type: 'text',
-      slotTarget: 'value',
-      value: skeleton,
+    let parts
+    try {
+      const sanitized = omitImageData(val)
+      const { skeleton, slots, buffers } = liftStringSlots(sanitized)
+      const header = {
+        type: 'text',
+        slotTarget: 'value',
+        value: skeleton,
+      }
+      if (isExec) header.render = 'execute'
+      if (slots.length > 0) header.slots = slots
+      parts = encodeCheckedFrame(header, buffers)
+    } catch (err) {
+      return makeBridgeErrorHandle(ctx, 'RangeError', err instanceof Error ? err.message : String(err))
     }
-    if (isExec) header.render = 'execute'
-    if (slots.length > 0) header.slots = slots
-    writeFrame(header, buffers)
+    writeEncodedParts(parts)
     return ctx.undefined
   })
   ctx.setProp(bridgeObj, 'emitText', emitTextFn)
@@ -2092,16 +2170,22 @@ function runEvaluation(quickjs, frame, onDone) {
     } catch (err) {
       return makeBridgeErrorHandle(ctx, 'TypeError', err.message || String(err))
     }
-    const cleaned = Array.isArray(items) ? items.map(item => formatConsoleValue(omitImageData(item))) : []
-    const joined = cleaned.join(' ')
-    const { skeleton, slots, buffers } = liftStringSlots(joined)
-    const header = {
-      type: 'text',
-      slotTarget: 'value',
-      value: skeleton,
+    let parts
+    try {
+      const cleaned = Array.isArray(items) ? items.map(item => formatConsoleValue(omitImageData(item))) : []
+      const joined = cleaned.join(' ')
+      const { skeleton, slots, buffers } = liftStringSlots(joined)
+      const header = {
+        type: 'text',
+        slotTarget: 'value',
+        value: skeleton,
+      }
+      if (slots.length > 0) header.slots = slots
+      parts = encodeCheckedFrame(header, buffers)
+    } catch (err) {
+      return makeBridgeErrorHandle(ctx, 'RangeError', err instanceof Error ? err.message : String(err))
     }
-    if (slots.length > 0) header.slots = slots
-    writeFrame(header, buffers)
+    writeEncodedParts(parts)
     return ctx.undefined
   })
   ctx.setProp(bridgeObj, 'emitConsole', emitConsoleFn)
@@ -2119,14 +2203,20 @@ function runEvaluation(quickjs, frame, onDone) {
     if (checked.error) {
       return makeBridgeErrorHandle(ctx, 'TypeError', checked.error)
     }
-    const { skeleton, slots, buffers } = liftStringSlots(checked.image)
-    const header = {
-      type: 'image',
-      slotTarget: 'value',
-      value: skeleton,
+    let parts
+    try {
+      const { skeleton, slots, buffers } = liftStringSlots(checked.image)
+      const header = {
+        type: 'image',
+        slotTarget: 'value',
+        value: skeleton,
+      }
+      if (slots.length > 0) header.slots = slots
+      parts = encodeCheckedFrame(header, buffers)
+    } catch (err) {
+      return makeBridgeErrorHandle(ctx, 'RangeError', err instanceof Error ? err.message : String(err))
     }
-    if (slots.length > 0) header.slots = slots
-    writeFrame(header, buffers)
+    writeEncodedParts(parts)
     return ctx.undefined
   })
   ctx.setProp(bridgeObj, 'emitImage', emitImageFn)
@@ -2134,15 +2224,21 @@ function runEvaluation(quickjs, frame, onDone) {
 
   const emitNotifyFn = ctx.newFunction('emitNotify', (msgH) => {
     if (ended || exited) return ctx.undefined
-    const message = ctx.getString(msgH)
-    const { skeleton, slots, buffers } = liftStringSlots(message)
-    const header = {
-      type: 'notify',
-      slotTarget: 'message',
-      message: skeleton,
+    let parts
+    try {
+      const message = ctx.getString(msgH)
+      const { skeleton, slots, buffers } = liftStringSlots(message)
+      const header = {
+        type: 'notify',
+        slotTarget: 'message',
+        message: skeleton,
+      }
+      if (slots.length > 0) header.slots = slots
+      parts = encodeCheckedFrame(header, buffers)
+    } catch (err) {
+      return makeBridgeErrorHandle(ctx, 'RangeError', err instanceof Error ? err.message : String(err))
     }
-    if (slots.length > 0) header.slots = slots
-    writeFrame(header, buffers)
+    writeEncodedParts(parts)
     return ctx.undefined
   })
   ctx.setProp(bridgeObj, 'emitNotify', emitNotifyFn)
@@ -2155,17 +2251,34 @@ function runEvaluation(quickjs, frame, onDone) {
     const droppedTimers = activeTimers.size
     clearAllTimers()
     if (storeOps.length > 0) {
-      const { skeleton, slots, buffers } = liftStringSlots(storeOps)
-      const header = {
-        type: 'exit',
-        slotTarget: 'storeOps',
-        storeOps: skeleton,
+      let parts = null
+      let encodeErr = null
+      try {
+        const { skeleton, slots, buffers } = liftStringSlots(storeOps)
+        const header = {
+          type: 'exit',
+          slotTarget: 'storeOps',
+          storeOps: skeleton,
+        }
+        if (storeOpsError) header.storeOpsError = storeOpsError
+        if (droppedTimers > 0) header.droppedTimers = droppedTimers
+        if (slots.length > 0) header.slots = slots
+        if (lastSettled) header.settled = lastSettled
+        parts = encodeCheckedFrame(header, buffers)
+      } catch (err) {
+        encodeErr = err instanceof Error ? err.message : String(err)
       }
-      if (storeOpsError) header.storeOpsError = storeOpsError
-      if (droppedTimers > 0) header.droppedTimers = droppedTimers
-      if (slots.length > 0) header.slots = slots
-      if (lastSettled) header.settled = lastSettled
-      writeFrame(header, buffers)
+      if (parts) {
+        writeEncodedParts(parts)
+      } else {
+        const header = {
+          type: 'exit',
+          storeOpsError: storeOpsError || `store() operations exceed IPC frame limit: ${encodeErr}`,
+        }
+        if (droppedTimers > 0) header.droppedTimers = droppedTimers
+        if (lastSettled) header.settled = lastSettled
+        writeFrame(header)
+      }
     } else {
       const header = { type: 'exit' }
       if (storeOpsError) header.storeOpsError = storeOpsError
@@ -2401,14 +2514,30 @@ function runEvaluation(quickjs, frame, onDone) {
         let idH
         let transferErr = null
         try {
-          kindH = ctx.newString('Error')
-          msgH = ctx.newString(fullMsg)
-          stackH = ctx.newString(entry.callSiteStack || '')
-          idH = ctx.newString(msg.id)
+          const remaining = heapBytes > 0 ? Math.max(0, heapBytes - readMemoryUsedBytes(rt)) : Infinity
+          const budget = Number.isFinite(remaining) ? { remaining } : null
+          kindH = toGuestHandle(ctx, 'Error', budget)
+          msgH = toGuestHandle(ctx, fullMsg, budget)
+          stackH = toGuestHandle(ctx, entry.callSiteStack || '', budget)
+          idH = toGuestHandle(ctx, msg.id, budget)
+          if (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes) {
+            throw new RangeError('out of memory')
+          }
           const errRes = withStepCpuBudget(() => ctx.callFunction(helpers.makeError, ctx.undefined, kindH, msgH, stackH, idH))
           if (errRes.error) {
             errRes.error.dispose()
-            const fallbackErr = ctx.newError(fullMsg)
+            if (oomTriggered || (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes)) {
+              throw new RangeError('out of memory')
+            }
+            if (cpuTimedOut) {
+              throw new Error(`Script CPU step limit exceeded (${stepCpuMs} ms)`)
+            }
+            const safeFallbackMsg = fullMsg.length > 4096 ? `${fullMsg.slice(0, 4096)}…` : fullMsg
+            const fallbackErr = ctx.newError(safeFallbackMsg)
+            if (ctx.typeof(fallbackErr) !== 'object') {
+              fallbackErr.dispose()
+              throw new RangeError('out of memory')
+            }
             try {
               entry.deferred.reject(fallbackErr)
             } finally {
@@ -2431,9 +2560,15 @@ function runEvaluation(quickjs, frame, onDone) {
           entry.deferred.dispose()
         }
         if (transferErr) {
-          const errMsg = transferErr?.message || 'Failed to transfer tool error'
-          const isOom = /out of memory/i.test(errMsg)
-          finishWithHostError(isOom ? 'memory' : 'runtime', isOom ? 'out of memory' : errMsg)
+          if (oomTriggered) {
+            finishWithHostError('memory', 'out of memory')
+          } else if (cpuTimedOut) {
+            finishWithHostError('interrupted', `Script CPU step limit exceeded (${stepCpuMs} ms)`)
+          } else {
+            const errMsg = transferErr?.message || 'Failed to transfer tool error'
+            const isOom = /out of memory/i.test(errMsg)
+            finishWithHostError(isOom ? 'memory' : 'runtime', isOom ? 'out of memory' : errMsg)
+          }
           return
         }
       } else {
@@ -2542,26 +2677,64 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
 
   function sendDryResult(payload) {
     if (ended) return
-    writeFrame({
-      type: 'dry_run_result',
-      ...payload,
-      recordedCalls,
-      unboundCalls,
-    })
+    try {
+      writeFrame({
+        type: 'dry_run_result',
+        ...payload,
+        recordedCalls,
+        unboundCalls,
+      })
+    } catch (err) {
+      writeFrame({
+        type: 'dry_run_result',
+        ok: false,
+        truncated: true,
+        reason: 'error',
+        error: `Dry-run result exceeds IPC frame limit: ${err instanceof Error ? err.message : String(err)}`,
+        recordedCalls: [],
+        unboundCalls: [],
+      })
+    }
     disposeDryRun()
   }
 
   function readDryErrorMessage(errHandle) {
-    rt.removeInterruptHandler()
-    rt.setMemoryLimit(-1)
+    // Lift the script's limits before reading error properties so OOM/timeout cannot block
+    // diagnostics, while still bounding error getters with their own CPU and heap budget.
+    const readMs = Math.min(ERROR_READ_MS, Math.max(100, Math.min(timeoutMs, 250)))
+    const readUntil = Date.now() + readMs
+    const readHeapBytes = readMemoryUsedBytes(rt) + ERROR_READ_HEAP_BYTES
+    let nextReadCheckAt = 0
+    let readAborted = false
+    rt.setInterruptHandler(() => {
+      const now = Date.now()
+      if (now >= readUntil) {
+        readAborted = true
+        return true
+      }
+      if (now < nextReadCheckAt) return false
+      nextReadCheckAt = now + MEM_CHECK_INTERVAL_MS
+      if (readMemoryUsedBytes(rt) > readHeapBytes) {
+        readAborted = true
+        return true
+      }
+      return false
+    })
+    rt.setMemoryLimit(readHeapBytes)
     try {
       if (ctx.typeof(errHandle) === 'object') {
         const msgH = ctx.getProp(errHandle, 'message')
-        const msg = ctx.typeof(msgH) === 'string' ? ctx.getString(msgH) : ''
-        msgH.dispose()
-        if (msg) return msg
+        try {
+          if (readAborted) return 'Dry-run error'
+          const msg = ctx.typeof(msgH) === 'string' ? ctx.getString(msgH) : ''
+          return msg || 'Dry-run error'
+        } finally {
+          msgH.dispose()
+        }
       }
-      return String(ctx.dump(errHandle) ?? 'Dry-run error')
+      const dumped = ctx.dump(errHandle)
+      if (readAborted) return 'Dry-run error'
+      return String(dumped ?? 'Dry-run error')
     } catch {
       return 'Dry-run error'
     }
@@ -2912,10 +3085,9 @@ async function main() {
       }
     },
     onError(err) {
-      writeFrame({
-        type: 'error',
-        error: { origin: 'runtime', message: `IPC protocol error: ${err.message}` },
-      })
+      try {
+        writeErrorFrame({ origin: 'runtime', message: `IPC protocol error: ${err?.message || String(err)}` })
+      } catch {}
       if (activeEval) activeEval.abortOnDisconnect()
       process.exit(1)
     },
