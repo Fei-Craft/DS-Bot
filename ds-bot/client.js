@@ -43371,19 +43371,19 @@ function themeVars(mode, dark, accent = mode.accent) {
   };
 }
 var declarations = (vars) => Object.entries(vars).map(([name, value]) => `${name}:${value}`).join(";");
-var botBubbleCss = ({ light, dark }) => {
+var botBubbleCss = ({ light, dark }, accent) => {
   if (!bubbleFollows(light) && !bubbleFollows(dark)) return "";
-  const rule = (mode, scope, pale, deep) => {
-    const { user, userOnDark, userFollows } = derivePaletteTokens(mode, scope !== "");
+  const rule = (mode, scope, own, pale, deep) => {
+    const { user, userOnDark, userFollows } = derivePaletteTokens(mode, scope !== "", own ?? mode.accent);
     return `html body${scope}[data-bt-bot-tint],html body${scope} [data-bt-bot-tint]{--bt-user:${userFollows ? userOnDark ? deep : pale : user}}
 html body${scope} .bt-look{--bt-user:${user}}
 `;
   };
-  return rule(light, "", "var(--bt-bot-light-pale)", "var(--bt-bot-light-deep)") + rule(dark, "[data-ds-dark-theme]", "var(--bt-bot-dark-pale)", "var(--bt-bot-dark-deep)");
+  return rule(light, "", lightAccent(accent), "var(--bt-bot-light-pale)", "var(--bt-bot-light-deep)") + rule(dark, "[data-ds-dark-theme]", darkAccent(accent), "var(--bt-bot-dark-pale)", "var(--bt-bot-dark-deep)");
 };
 var themeCss = (theme, accent) => `html body{${declarations(themeVars(theme.light, false, lightAccent(accent) ?? theme.light.accent))}}
 html body[data-ds-dark-theme]{${declarations(themeVars(theme.dark, true, darkAccent(accent) ?? theme.dark.accent))}}
-${botBubbleCss(theme)}${theme.css ?? ""}`;
+${botBubbleCss(theme, accent)}${theme.css ?? ""}`;
 var shellTokens = ({ light, dark }, surfaces = { light, dark }) => ({
   "--dsw-alias-bg-base": { light: surfaces.light.bg, dark: surfaces.dark.bg },
   "--dsw-specific-sidebar-fill": { light: surfaces.light.sidebar, dark: surfaces.dark.sidebar },
@@ -117035,7 +117035,9 @@ function GoalPanel({ goal, view, room: room2, roster, actions, working }) {
     ...body.map((line, i) => (0, import_react122.createElement)("div", { key: i, className: "bt-goal-text" }, line))
   );
   const hasChecks = goal.objective !== void 0 || goal.acceptance !== void 0 || goal.constraints?.length > 0;
-  const showStages = view.stages.length > 0 && (view.status !== "complete" || checks || !hasChecks);
+  const showStages = view.stages.length > 0 && (view.status !== "complete" || checks || !hasChecks || !(goal.summary || goal.evidence));
+  const sentBack = (stage, i) => i === at3 && stage.reworks > 0 && stage.feedback;
+  const hasDetails = (stage, i) => Boolean(stage.acceptance || stage.tasks.length > 0 || stage.evidence !== void 0 && stage.status === "passed" || sentBack(stage, i));
   const admin = roster.byId?.[room2.admin]?.name ?? t("a Bot");
   const stopWork = () => void Promise.resolve(actions.stopRoomWork(room2.id)).catch((error) => actions.reportError(error, "stop"));
   return (0, import_react122.createElement)(
@@ -117061,23 +117063,22 @@ function GoalPanel({ goal, view, room: room2, roster, actions, working }) {
             className: "bt-goal-stage",
             "data-step": stage.kind === "current" && (view.status === "paused" || view.idle === true) ? "waiting" : stage.kind
           },
+          // A stage with nothing under its name is a row, not a control.
           (0, import_react122.createElement)(
-            "button",
+            hasDetails(stage, i) ? "button" : "div",
             {
-              type: "button",
               className: "bt-goal-step",
-              "aria-expanded": i === selected,
               "aria-current": i === at3 ? "step" : void 0,
-              onClick: () => setSelected(i === selected ? -1 : i)
+              ...hasDetails(stage, i) ? { type: "button", "aria-expanded": i === selected, onClick: () => setSelected(i === selected ? -1 : i) } : {}
             },
             (0, import_react122.createElement)("span", { className: "bt-goal-node", "aria-hidden": true }, stage.status === "passed" ? (0, import_react122.createElement)(CheckIcon) : null),
             (0, import_react122.createElement)("span", { className: "bt-goal-stitle" }, stage.title)
           ),
-          i === selected && (stage.acceptance || stage.tasks.length > 0 || stage.evidence !== void 0 && stage.status === "passed" || i === at3 && stage.reworks > 0 && stage.feedback) ? (0, import_react122.createElement)(
+          i === selected && hasDetails(stage, i) ? (0, import_react122.createElement)(
             "div",
             { className: "bt-goal-bstage" },
             stage.acceptance ? (0, import_react122.createElement)("div", { className: "bt-goal-line" }, t("Done when: {text}", { text: stage.acceptance })) : null,
-            i === at3 && stage.reworks > 0 && stage.feedback ? (0, import_react122.createElement)("div", { className: "bt-goal-rw" }, stage.reworks > 1 ? t("Sent back {n} times by {admin}. Last time: {feedback}", { n: stage.reworks, admin, feedback: stage.feedback }) : t("Sent back by {admin}: {feedback}", { admin, feedback: stage.feedback })) : null,
+            sentBack(stage, i) ? (0, import_react122.createElement)("div", { className: "bt-goal-rw" }, stage.reworks > 1 ? t("Sent back {n} times by {admin}. Last time: {feedback}", { n: stage.reworks, admin, feedback: stage.feedback }) : t("Sent back by {admin}: {feedback}", { admin, feedback: stage.feedback })) : null,
             stage.evidence !== void 0 && stage.status === "passed" ? (0, import_react122.createElement)("div", { className: "bt-goal-line" }, t("Evidence: {text}", { text: stage.evidence })) : null,
             stage.tasks.length > 0 ? (0, import_react122.createElement)("div", { className: "bt-goal-tasks" }, stage.tasks.map((task, k) => (0, import_react122.createElement)(TaskRow2, { key: k, task, working }))) : null
           ) : null
@@ -117315,8 +117316,9 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-goal-lead{display:flex;flex-direction:column;gap:2px;padding:2px 16px 8px 39.5px;font-size:13px;line-height:18px}
 /* The stages by name; the selected one unfolds under its own row. */
 .bt-goal-stages{display:flex;flex-direction:column;padding:0 6px 8px}
-.bt-goal-step{display:flex;align-items:center;gap:12px;width:100%;min-height:28px;padding:5px 10px 5px 5.5px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease}
-.bt-goal-step:hover{background:var(--bt-hover)}
+.bt-goal-step{display:flex;align-items:center;gap:12px;width:100%;min-height:28px;padding:5px 10px 5px 5.5px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;text-align:left;box-sizing:border-box;transition:background-color .12s ease}
+button.bt-goal-step{cursor:pointer}
+button.bt-goal-step:hover{background:var(--bt-hover)}
 .bt-goal-step:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-goal-step[aria-current]{color:var(--bt-ink);font-weight:500}
 .bt-goal-stage[data-step=upcoming] .bt-goal-step{color:var(--bt-ink-3)}

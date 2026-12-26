@@ -78,8 +78,10 @@ function GoalPanel({ goal, view, room, roster, actions, working }) {
   const sec = (key, label, ...body) => h('div', { key, className: 'bt-goal-sec' },
     h('div', { className: 'bt-goal-sub' }, label), ...body.map((line, i) => h('div', { key: i, className: 'bt-goal-text' }, line)))
   const hasChecks = goal.objective !== undefined || goal.acceptance !== undefined || goal.constraints?.length > 0
-  // A reached goal opens on its result; the stages behind it wait with the checks.
-  const showStages = view.stages.length > 0 && (view.status !== 'complete' || checks || !hasChecks)
+  // A reached goal opens on its result, if it has one; the stages behind it wait with the checks.
+  const showStages = view.stages.length > 0 && (view.status !== 'complete' || checks || !hasChecks || !(goal.summary || goal.evidence))
+  const sentBack = (stage, i) => i === at && stage.reworks > 0 && stage.feedback
+  const hasDetails = (stage, i) => Boolean(stage.acceptance || stage.tasks.length > 0 || (stage.evidence !== undefined && stage.status === 'passed') || sentBack(stage, i))
   const admin = roster.byId?.[room.admin]?.name ?? t('a Bot')
   const stopWork = () => void Promise.resolve(actions.stopRoomWork(room.id)).catch(error => actions.reportError(error, 'stop'))
   return h('div', { className: 'bt-goal-panel', role: 'region', 'aria-label': view.title },
@@ -97,16 +99,16 @@ function GoalPanel({ goal, view, room, roster, actions, working }) {
         key: stage.n, className: 'bt-goal-stage',
         'data-step': stage.kind === 'current' && (view.status === 'paused' || view.idle === true) ? 'waiting' : stage.kind,
       },
-      h('button', {
-        type: 'button', className: 'bt-goal-step', 'aria-expanded': i === selected,
-        'aria-current': i === at ? 'step' : undefined,
-        onClick: () => setSelected(i === selected ? -1 : i),
+      // A stage with nothing under its name is a row, not a control.
+      h(hasDetails(stage, i) ? 'button' : 'div', {
+        className: 'bt-goal-step', 'aria-current': i === at ? 'step' : undefined,
+        ...(hasDetails(stage, i) ? { type: 'button', 'aria-expanded': i === selected, onClick: () => setSelected(i === selected ? -1 : i) } : {}),
       },
       h('span', { className: 'bt-goal-node', 'aria-hidden': true }, stage.status === 'passed' ? h(CheckIcon) : null),
       h('span', { className: 'bt-goal-stitle' }, stage.title)),
-      i === selected && (stage.acceptance || stage.tasks.length > 0 || (stage.evidence !== undefined && stage.status === 'passed') || (i === at && stage.reworks > 0 && stage.feedback)) ? h('div', { className: 'bt-goal-bstage' },
+      i === selected && hasDetails(stage, i) ? h('div', { className: 'bt-goal-bstage' },
         stage.acceptance ? h('div', { className: 'bt-goal-line' }, t('Done when: {text}', { text: stage.acceptance })) : null,
-        i === at && stage.reworks > 0 && stage.feedback
+        sentBack(stage, i)
           ? h('div', { className: 'bt-goal-rw' }, stage.reworks > 1
             ? t('Sent back {n} times by {admin}. Last time: {feedback}', { n: stage.reworks, admin, feedback: stage.feedback })
             : t('Sent back by {admin}: {feedback}', { admin, feedback: stage.feedback })) : null,
@@ -308,8 +310,9 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-goal-lead{display:flex;flex-direction:column;gap:2px;padding:2px 16px 8px 39.5px;font-size:13px;line-height:18px}
 /* The stages by name; the selected one unfolds under its own row. */
 .bt-goal-stages{display:flex;flex-direction:column;padding:0 6px 8px}
-.bt-goal-step{display:flex;align-items:center;gap:12px;width:100%;min-height:28px;padding:5px 10px 5px 5.5px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease}
-.bt-goal-step:hover{background:var(--bt-hover)}
+.bt-goal-step{display:flex;align-items:center;gap:12px;width:100%;min-height:28px;padding:5px 10px 5px 5.5px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;text-align:left;box-sizing:border-box;transition:background-color .12s ease}
+button.bt-goal-step{cursor:pointer}
+button.bt-goal-step:hover{background:var(--bt-hover)}
 .bt-goal-step:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-goal-step[aria-current]{color:var(--bt-ink);font-weight:500}
 .bt-goal-stage[data-step=upcoming] .bt-goal-step{color:var(--bt-ink-3)}

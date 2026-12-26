@@ -229,6 +229,11 @@ test('in a chat with a Bot your bubble takes its color, equally strong and reada
   const css = themeCss(BUILT_IN_THEMES.deepseek)
   assert.ok(css.includes('html body [data-bt-bot-tint]{--bt-user:var(--bt-bot-light-pale)}'))
   assert.ok(css.includes('html body[data-ds-dark-theme] [data-bt-bot-tint]{--bt-user:var(--bt-bot-dark-deep)}'))
+  // The settings preview shows the team's own bubble, with the accent it picked.
+  assert.ok(css.includes(`html body .bt-look{--bt-user:${BUILT_IN_THEMES.deepseek.light.user}}`))
+  const rose = themeCss(BUILT_IN_THEMES.deepseek, 'rose')
+  assert.ok(rose.includes(`html body .bt-look{--bt-user:${bubbleTint(lightAccent('rose'), false)}}`))
+  assert.ok(rose.includes(`html body[data-ds-dark-theme] .bt-look{--bt-user:${bubbleTint(darkAccent('rose'), true)}}`))
   // A theme that names its own bubble color keeps it.
   assert.ok(!themeCss(BUILT_IN_THEMES.mono).includes('data-bt-bot-tint'))
   // One mode with its own bubble color keeps it while the other follows the Bot.

@@ -295,6 +295,11 @@ test('the bottom row offers the right controls per goal state', () => {
   assert.equal(complete.includes('Pause'), false)
   // A reached goal opens on its result; its stages wait with the checks.
   assert.equal(all(panel({ status: 'complete', stages: stages().map(stage => ({ ...stage, status: 'passed' })), current: 4, summary: 'all done' }), 'bt-goal-step').length, 0)
+  // Without a result to open on, the stages show at once.
+  assert.equal(all(panel({ status: 'complete', objective: 'ship', stages: stages().map(stage => ({ ...stage, status: 'passed' })), current: 4 }), 'bt-goal-step').length, 4)
+  // A stage with nothing under its name is a row, not a control.
+  const bare = all(panel({ stages: stages().map(({ n, title, status }) => ({ n, title, status, tasks: [], reworks: 0 })) }), 'bt-goal-step')
+  assert.deepEqual(bare.map(step => [step.type, step.props['aria-expanded']]), bare.map(() => ['div', undefined]))
   const drafting = text(panel({ status: 'drafting', stages: [], current: -1, brief: 'ship v2' }))
   assert.equal(drafting.includes('Cancel'), true)
   assert.equal(drafting.includes('ship v2'), true)

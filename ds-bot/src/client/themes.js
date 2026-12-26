@@ -209,19 +209,19 @@ const declarations = vars => Object.entries(vars).map(([name, value]) => `${name
 // `html body` outranks the base sheet's `body` rules without !important.
 // In a chat with one Bot your bubble takes that Bot's color, in the modes whose bubble follows
 // (bubbleFollows). The chat's root carries the Bot's tints (botTintStyle).
-const botBubbleCss = ({ light, dark }) => {
+const botBubbleCss = ({ light, dark }, accent) => {
   if (!bubbleFollows(light) && !bubbleFollows(dark)) return ''
-  const rule = (mode, scope, pale, deep) => {
-    const { user, userOnDark, userFollows } = derivePaletteTokens(mode, scope !== '')
+  const rule = (mode, scope, own, pale, deep) => {
+    const { user, userOnDark, userFollows } = derivePaletteTokens(mode, scope !== '', own ?? mode.accent)
     // The settings preview shows the team's look, not the open chat's Bot.
     return `html body${scope}[data-bt-bot-tint],html body${scope} [data-bt-bot-tint]{--bt-user:${userFollows ? (userOnDark ? deep : pale) : user}}\nhtml body${scope} .bt-look{--bt-user:${user}}\n`
   }
-  return rule(light, '', 'var(--bt-bot-light-pale)', 'var(--bt-bot-light-deep)')
-    + rule(dark, '[data-ds-dark-theme]', 'var(--bt-bot-dark-pale)', 'var(--bt-bot-dark-deep)')
+  return rule(light, '', lightAccent(accent), 'var(--bt-bot-light-pale)', 'var(--bt-bot-light-deep)')
+    + rule(dark, '[data-ds-dark-theme]', darkAccent(accent), 'var(--bt-bot-dark-pale)', 'var(--bt-bot-dark-deep)')
 }
 export const themeCss = (theme, accent) => `html body{${declarations(themeVars(theme.light, false, lightAccent(accent) ?? theme.light.accent))}}
 html body[data-ds-dark-theme]{${declarations(themeVars(theme.dark, true, darkAccent(accent) ?? theme.dark.accent))}}
-${botBubbleCss(theme)}${theme.css ?? ''}`
+${botBubbleCss(theme, accent)}${theme.css ?? ''}`
 // `surfaces` replaces the base and sidebar fills, so a background shows through DSH's frame too.
 export const shellTokens = ({ light, dark }, surfaces = { light, dark }) => ({
   '--dsw-alias-bg-base': { light: surfaces.light.bg, dark: surfaces.dark.bg },
