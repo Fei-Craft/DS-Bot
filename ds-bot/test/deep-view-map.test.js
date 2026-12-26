@@ -1,7 +1,7 @@
 import { afterEach, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { MAP_LANES, MAP_ORIGIN, MAP_ROUTE, MAP_SCHEME, createMapLoader, mapRouteUrl, mapTransformRequest } from '../src/deep-view/react/map-source.js'
+import { MAP_LANES, MAP_ORIGIN, MAP_ROUTE, MAP_SCHEME, createMapLoader, mapErrorKind, mapRouteUrl, mapTransformRequest } from '../src/deep-view/react/map-source.js'
 import { createMapRoute } from '../src/host/map-tiles.js'
 
 const ask = (path, init) => new Request(`http://127.0.0.1:3000/${MAP_ROUTE}?path=${encodeURIComponent(path)}`, init)
@@ -73,6 +73,13 @@ test('a missing tile, an unreachable server and a stalled one stay apart', async
   assert.equal((await answer({ timeoutMs: 20, fetchImpl: stalled })).status, 504)
 })
 
+test('a missing icon does not count as a failed map', () => {
+  assert.equal(mapErrorKind({}, false), 'map', 'the style did not load')
+  assert.equal(mapErrorKind({ sourceId: 'openmaptiles' }, true), 'map')
+  assert.equal(mapErrorKind({ sourceId: 'openmaptiles', tile: {} }, true), 'tile')
+  assert.equal(mapErrorKind({}, true), 'detail')
+})
+
 test('tiles use a few connections at a time, and one that is given up frees its place', async () => {
   globalThis.document = { baseURI: 'http://127.0.0.1:3000/' }
   const { AJAXError } = await import('maplibre-gl')
@@ -94,6 +101,7 @@ test('tiles use a few connections at a time, and one that is given up frees its 
   assert.equal(open.length, MAP_LANES)
   controllers[MAP_LANES].abort()
   await assert.rejects(loads[MAP_LANES], { name: 'AbortError' })
+  await assert.rejects(loadMapResource({ url: `${MAP_SCHEME}://t/late`, type: 'arrayBuffer' }, controllers[MAP_LANES]), { name: 'AbortError' }, 'a tile given up beforehand does not queue')
   assert.equal(open.length, MAP_LANES, 'giving up a waiting tile opens nothing')
   controllers[0].abort()
   await assert.rejects(loads[0], { name: 'AbortError' })

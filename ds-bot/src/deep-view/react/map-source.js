@@ -11,6 +11,7 @@ const MAP_LANES = 3;
 let busy = 0;
 const waiting = [];
 function enterLane(signal) {
+  if (signal.aborted) return Promise.reject(signal.reason);
   if (busy < MAP_LANES) {
     busy += 1;
     return Promise.resolve();
@@ -57,12 +58,19 @@ function createMapLoader(HttpError) {
     }
   };
 }
+// What a MapLibre error means while the map loads. Without its style or a source there
+// is no map; a missing icon or font leaves one that can be read.
+function mapErrorKind(event, styleLoaded) {
+  if (event.tile !== undefined) return "tile";
+  return !styleLoaded || event.sourceId !== undefined ? "map" : "detail";
+}
 export {
   MAP_LANES,
   MAP_ORIGIN,
   MAP_ROUTE,
   MAP_SCHEME,
   createMapLoader,
+  mapErrorKind,
   mapRouteUrl,
   mapTransformRequest
 };

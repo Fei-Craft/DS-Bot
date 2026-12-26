@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { resolveCssColors } from "../css-color.js";
 import { AskButton } from "./ask.jsx";
-import { MAP_ORIGIN, mapTransformRequest } from "./map-source.js";
+import { MAP_ORIGIN, mapErrorKind, mapTransformRequest } from "./map-source.js";
 import { english, useDvuiColorScheme } from "./ui.jsx";
 const MAP_STYLE_LIGHT = `${MAP_ORIGIN}/styles/liberty`;
 const MAP_STYLE_DARK = `${MAP_ORIGIN}/styles/dark`;
@@ -198,21 +198,25 @@ function MapView({ node, lookup, setInput, t = english, editable = true, ask }) 
         failureRef.current = "style";
         setFailure("style");
       };
+      let styleLoaded = false;
       let tilesDrawn = 0;
       let tilesFailed = 0;
       subscriptions.push(
-        // 'load' waits for the first tiles. Until then an error without a tile means
-        // the style or a source failed; one lost tile must not hide the others.
+        map.on("style.load", () => {
+          styleLoaded = true;
+        }),
+        // 'load' waits for the first tiles; one lost tile must not hide the others.
         map.on("error", (event) => {
           if (cancelled || readyRef.current) return;
-          if (event.tile === void 0) fail();
-          else tilesFailed += 1;
+          const kind = mapErrorKind(event, styleLoaded);
+          if (kind === "map") fail();
+          else if (kind === "tile") tilesFailed += 1;
         }),
         map.on("data", (event) => {
           if (event.tile?.state === "loaded") tilesDrawn += 1;
         }),
         map.on("load", () => {
-          if (cancelled) return;
+          if (cancelled || failureRef.current !== null) return;
           if (tilesFailed > 0 && tilesDrawn === 0) {
             fail();
             return;
