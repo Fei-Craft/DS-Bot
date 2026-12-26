@@ -1,4 +1,4 @@
-import { accentIn, derivePaletteTokens, resolveInkColor, resolveThemes, rgba } from '../../../ds-bot/src/shared/theme-palette.js'
+import { accentIn, accentInk, derivePaletteTokens, resolveInkColor, resolveThemes, rgba } from '../../../ds-bot/src/shared/theme-palette.js'
 import { springOf, SPRINGS } from '../../../ds-bot/src/shared/motion-springs.js'
 
 // The phone palette derives from the same eight theme colors as the desktop team
@@ -28,8 +28,10 @@ export interface Palette {
   tagBg: string; tagInk: string
   warn: string
   knob: string
-  danger: string; green: string; star: string
+  danger: string; dangerInk: string; green: string; star: string
 }
+
+const DANGER = '#e02135'
 
 export function palette(dark: boolean, prefs?: ThemePrefs): Palette {
   const themes = resolveThemes(prefs) as Record<string, ThemeEntry>
@@ -47,7 +49,7 @@ export function palette(dark: boolean, prefs?: ThemePrefs): Palette {
     tagBg: tokens.tagBg, tagInk: tokens.tagInk,
     warn: tokens.warn,
     knob: '#ffffff',
-    danger: '#e02135', green: '#00c972', star: '#ff9800',
+    danger: DANGER, dangerInk: accentInk(DANGER), green: '#00c972', star: '#ff9800',
   }
 }
 

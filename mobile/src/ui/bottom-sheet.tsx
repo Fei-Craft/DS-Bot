@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native'
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler'
 import Animated, { interpolate, runOnJS, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming } from 'react-native-reanimated'
@@ -25,6 +25,10 @@ export function BottomSheet({ visible, onClose, title, locked = false, children 
   // Stays mounted until the panel has left the screen, still showing what it showed.
   const [mounted, setMounted] = useState(visible)
   const shown = useRef<{ title?: string; children: ReactNode }>({ title, children })
+  // Each opening starts its contents afresh, also one that catches the sheet on its way out.
+  const opening = useRef({ visible, count: 0 })
+  if (visible && !opening.current.visible) opening.current.count += 1
+  opening.current.visible = visible
   if (visible) shown.current = { title, children }
   const height = useSharedValue(0)
   const y = useSharedValue(screen)
@@ -105,7 +109,7 @@ export function BottomSheet({ visible, onClose, title, locked = false, children 
                 {view.title !== undefined ? <Text accessibilityRole="header" style={[typeScale.headerTitle, styles.title, { color: p.ink }]}>{view.title}</Text> : null}
               </View>
             </GestureDetector>
-            {view.children}
+            <Fragment key={opening.current.count}>{view.children}</Fragment>
           </Animated.View>
         </KeyboardAvoidingView>
       </GestureHandlerRootView>

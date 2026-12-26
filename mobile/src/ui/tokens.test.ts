@@ -79,7 +79,7 @@ test('the mobile springs are the shared table exactly, no drift', () => {
 test('the palette carries every token the carrier and cards read', () => {
   for (const dark of [false, true]) {
     const p = palette(dark)
-    for (const key of ['ink', 'ink2', 'ink3', 'bubble', 'main', 'card', 'line', 'line2', 'lineWeak', 'hover', 'accent', 'accentInk', 'user', 'userInk', 'tagBg', 'tagInk', 'warn', 'danger', 'green', 'star', 'knob'] as const) {
+    for (const key of ['ink', 'ink2', 'ink3', 'bubble', 'main', 'card', 'line', 'line2', 'lineWeak', 'hover', 'accent', 'accentInk', 'user', 'userInk', 'tagBg', 'tagInk', 'warn', 'danger', 'dangerInk', 'green', 'star', 'knob'] as const) {
       assert.equal(typeof p[key], 'string', `${key} missing in ${dark ? 'dark' : 'light'}`)
       assert.notEqual(p[key], '', `${key} empty`)
     }

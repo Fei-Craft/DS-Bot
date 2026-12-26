@@ -187,25 +187,46 @@ export function InputRow({ label, error, end, multiline, disabled, style, ...inp
 
 // A saved value edited in place: written when the field, or the page under it, is left.
 // `onSave` answers whether it landed; until it has, the field keeps what was typed.
+// Writes go one at a time and in order, so the last thing asked for is what stays.
 export function Field({ label, value, placeholder, multiline, disabled, onSave }: { label: string; value?: string; placeholder?: string; multiline?: boolean; disabled?: boolean; onSave: (next: string) => Promise<boolean> }) {
   const [draft, setDraft] = useState<string | null>(null)
   const latest = useRef({ draft, value, disabled, onSave })
   latest.current = { draft, value, disabled, onSave }
   const sending = useRef<string | null>(null)
+  const queued = useRef<string | null>(null)
   const refused = useRef<string | null>(null)
-  const commit = useCallback((leaving: boolean) => {
-    const { draft: typed, value: saved, disabled: off, onSave: save } = latest.current
-    if (typed === null || typed === sending.current) return
-    // Its failure was shown on the page: leaving gives it up.
-    if (leaving && typed === refused.current) return
-    const next = typed.trim()
-    // What was typed on top of it while it was on its way stays.
-    const settle = () => setDraft(now => now === typed ? null : now)
-    if (off === true || next === (saved ?? '')) { settle(); return }
-    sending.current = typed
-    void save(next).catch(() => false).then(landed => { refused.current = landed ? null : typed; if (landed) settle() })
-      .finally(() => { if (sending.current === typed) sending.current = null })
+  // What the host took last, until the value it reports moves.
+  const landed = useRef<{ text: string; over?: string } | null>(null)
+  if (landed.current !== null && landed.current.over !== value) landed.current = null
+  const write = useCallback((next: string) => {
+    const saved = landed.current?.text ?? latest.current.value ?? ''
+    // What was typed since stays.
+    const settle = () => setDraft(now => now !== null && now.trim() === next ? null : now)
+    if (next === saved) { settle(); return }
+    sending.current = next
+    const over = latest.current.value
+    void latest.current.onSave(next).catch(() => false).then(ok => {
+      sending.current = null
+      refused.current = ok ? null : next
+      if (ok) {
+        if (latest.current.value === over) landed.current = { text: next, over }
+        settle()
+      }
+      const then = queued.current
+      queued.current = null
+      if (then !== null) write(then)
+    })
   }, [])
+  const commit = useCallback((leaving: boolean) => {
+    const { draft: typed, disabled: off } = latest.current
+    if (typed === null) return
+    if (off === true) { setDraft(null); return }
+    const next = typed.trim()
+    if (sending.current !== null) { queued.current = next === sending.current ? null : next; return }
+    // Its failure was shown on the page: leaving gives it up.
+    if (leaving && next === refused.current) return
+    write(next)
+  }, [write])
   useEffect(() => () => commit(true), [commit])
   return (
     <InputRow label={label} value={draft ?? value ?? ''} placeholder={placeholder} multiline={multiline} disabled={disabled} onChangeText={setDraft}
@@ -216,7 +237,7 @@ export function Field({ label, value, placeholder, multiline, disabled, onSave }
 export function Button({ label, variant = 'secondary', disabled, busy, wide = false, onPress }: { label: string; variant?: 'primary' | 'secondary' | 'danger'; disabled?: boolean; busy?: boolean; wide?: boolean; onPress: () => void }) {
   const { p } = useTheme()
   const filled = variant === 'primary' || (variant === 'danger' && wide)
-  const ink = filled ? p.accentInk : variant === 'danger' ? p.danger : p.ink
+  const ink = filled ? (variant === 'danger' ? p.dangerInk : p.accentInk) : variant === 'danger' ? p.danger : p.ink
   return (
     <Pressable accessibilityRole="button" accessibilityState={{ disabled: disabled || busy, busy }} disabled={disabled || busy} onPress={onPress}
       style={({ pressed }) => [styles.button, wide ? styles.buttonWide : null, { backgroundColor: !filled ? p.hover : variant === 'danger' ? p.danger : p.accent, opacity: disabled ? 0.4 : pressed ? 0.75 : 1 }]}>

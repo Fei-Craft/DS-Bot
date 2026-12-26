@@ -140,6 +140,79 @@ test('leaving gives up what was refused, and saves what was never sent', async (
   assert.equal(await leave(false), 1)
 })
 
+test('edits made while one is being saved go after it, a change back included', async () => {
+  const open = (host: string) => {
+    const refs: { current: unknown }[] = []
+    let at = 0
+    let draft: string | null = null
+    let value = host
+    let gone = () => {}
+    const sent: string[] = []
+    const waiting: ((ok: boolean) => void)[] = []
+    const own = load({
+      Fragment: 'fragment', isValidElement: isNode, Children: { toArray }, useCallback: (run: unknown) => run,
+      useRef: (first: unknown) => refs[at++] ?? (refs[at - 1] = { current: first }),
+      useEffect: (run: () => () => void) => { gone = run() },
+      useState: () => [draft, (next: any) => { draft = typeof next === 'function' ? next(draft) : next }],
+    })
+    const render = () => {
+      at = 0
+      return own.Field({ label: 'Name', value, onSave: (next: string) => { sent.push(next); return new Promise<boolean>(resolve => waiting.push(resolve)) } }).props
+    }
+    return {
+      sent,
+      type: (text: string) => { render().onChangeText(text) },
+      blur: () => render().onBlur(),
+      leave: () => { render(); gone() },
+      reports: (next: string) => { value = next; render() },
+      answer: async (ok: boolean) => { waiting.shift()?.(ok); await new Promise(resolve => setImmediate(resolve)) },
+      draft: () => draft,
+    }
+  }
+  const back = open('A')
+  back.type('B'); back.blur()
+  back.type('A'); back.leave()
+  assert.deepEqual(back.sent, ['B'], 'one at a time')
+  await back.answer(true)
+  assert.deepEqual(back.sent, ['B', 'A'])
+  await back.answer(true)
+  assert.equal(back.draft(), null)
+
+  const last = open('A')
+  last.type('B'); last.blur()
+  last.type('C'); last.blur()
+  last.type('D '); last.blur()
+  await last.answer(true)
+  assert.deepEqual(last.sent, ['B', 'D'], 'only the latest follows')
+  assert.equal(last.draft(), 'D ')
+  await last.answer(true)
+  assert.equal(last.draft(), null)
+
+  const same = open('A')
+  same.type('B '); same.blur()
+  same.type('B'); same.blur()
+  await same.answer(true)
+  assert.deepEqual(same.sent, ['B'])
+
+  // Saved, but the host has not reported it yet.
+  const early = open('A')
+  early.type('B'); early.blur()
+  await early.answer(true)
+  early.type('A'); early.blur()
+  assert.deepEqual(early.sent, ['B', 'A'])
+  await early.answer(true)
+  early.reports('B'); early.reports('A')
+  early.type('B'); early.blur()
+  assert.deepEqual(early.sent, ['B', 'A', 'B'])
+
+  const failed = open('A')
+  failed.type('B'); failed.blur()
+  failed.type('A'); failed.blur()
+  await failed.answer(false)
+  assert.deepEqual(failed.sent, ['B'], 'nothing to change back')
+  assert.equal(failed.draft(), null)
+})
+
 test('a row that comes or goes leaves the keys of its neighbours alone', () => {
   const require = createRequire(import.meta.url)
   const React = require('react')
