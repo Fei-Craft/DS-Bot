@@ -42,17 +42,24 @@ export function useInert(ref, active) {
   }, [ref, active])
 }
 
+const containsNode = (parent, node) => Boolean(parent?.contains?.(node))
+const focusNoScroll = (el) => { el?.focus?.({ preventScroll: true }) }
+const isMenuPopup = (popup) => {
+  const role = popup?.getAttribute?.('role')
+  return role === 'menu' || role === 'listbox'
+}
+
 const FOCUSABLE_SELECTOR = 'button,input,select,textarea,a[href],[tabindex],[contenteditable],summary,audio[controls],video[controls]'
 
 function isElementFocusable(element, doc, requireRects) {
   if (!element || typeof element.focus !== 'function') return false
   if (element.tabIndex < 0) return false
-  if (typeof element.matches === 'function' && element.matches(':disabled')) return false
+  if (element.matches?.(':disabled')) return false
   if (element.disabled === true || element.hidden === true) return false
-  if (typeof element.closest === 'function' && (element.closest('[inert]') || element.closest('[hidden]'))) return false
+  if (element.closest?.('[inert],[hidden],[data-leaving]')) return false
   const style = doc?.defaultView?.getComputedStyle?.(element)
   if (style && (style.display === 'none' || style.visibility === 'hidden')) return false
-  if (requireRects && typeof element.getClientRects === 'function' && element.getClientRects().length === 0) return false
+  if (requireRects && element.getClientRects?.().length === 0) return false
   return true
 }
 
@@ -81,26 +88,18 @@ function activeModalsIn(doc) {
 
 function hasHigherModalThan(container, doc) {
   const modals = activeModalsIn(doc)
-  if (modals.length === 0) return false
-  let selfIdx = -1
-  for (let i = 0; i < modals.length; i += 1) {
-    const modal = modals[i]
-    if (modal === container || (typeof container.contains === 'function' && container.contains(modal))) {
-      selfIdx = i
-    }
-  }
-  if (selfIdx < 0) return modals.length > 0
-  for (let i = selfIdx + 1; i < modals.length; i += 1) {
-    const modal = modals[i]
-    if (modal === container || (typeof container.contains === 'function' && container.contains(modal))) continue
-    return true
-  }
-  return false
+  if (!modals.length) return false
+  const selfIdx = modals.indexOf(container)
+  // Ignore non-modal inline alertdialogs inside this modal, but yield to
+  // nested aria-modal="true" dialogs (e.g. SettingsPalette inside Settings).
+  if (selfIdx >= 0) return modals.slice(selfIdx + 1).some(m => !containsNode(container, m) || m.getAttribute?.('aria-modal') === 'true')
+  const last = modals.findLastIndex(m => containsNode(container, m))
+  return last < 0 || last < modals.length - 1
 }
 
 // Traps Tab / Shift+Tab and isolates background siblings with ref-counted `inert`
 // while a foreground modal (such as ShortcutsDialog or PresetConfigModal) is open.
-export function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isolateRootRef } = {}) {
+export function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isolateRootRef, autoFocus = true } = {}) {
   const trapActiveRef = useRef(false)
   useSafeLayoutEffect(() => {
     if (!active) return undefined
@@ -110,22 +109,22 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
 
     trapActiveRef.current = true
     const returnFocus = doc.activeElement
+    let allowedRoots = container ? [container] : []
+    const isInsideTrap = (el) => Boolean(el) && allowedRoots.some(root => containsNode(root, el))
     const restorePreviousFocus = () => {
       const activeEl = doc.activeElement
-      const insideClosing = Boolean(container && typeof container.contains === 'function' && container.contains(activeEl))
-      const shouldRestore = !activeEl || activeEl === doc.body || activeEl === doc.documentElement || insideClosing
+      const shouldRestore = !activeEl || activeEl === doc.body || activeEl === doc.documentElement || isInsideTrap(activeEl)
       if (!shouldRestore) return
-      const remainingModals = activeModalsIn(doc).filter(m => m !== container && !(container && typeof container.contains === 'function' && container.contains(m)))
+      const remainingModals = activeModalsIn(doc).filter(m => m !== container && !isInsideTrap(m))
       if (returnFocus && returnFocus.isConnected !== false && typeof returnFocus.focus === 'function' && !returnFocus.closest?.('[inert]')) {
-        if (remainingModals.length === 0 || remainingModals.some(m => typeof m.contains === 'function' && m.contains(returnFocus))) {
-          returnFocus.focus({ preventScroll: true })
+        if (remainingModals.length === 0 || remainingModals.some(m => containsNode(m, returnFocus))) {
+          focusNoScroll(returnFocus)
           return
         }
       }
       const fallbackModal = remainingModals.at(-1)
       if (fallbackModal && !fallbackModal.closest?.('[inert]')) {
-        const controls = collectFocusableControls([fallbackModal], doc)
-        ;(controls[0] ?? fallbackModal).focus?.({ preventScroll: true })
+        focusNoScroll(collectFocusableControls([fallbackModal], doc)[0] ?? fallbackModal)
       }
     }
     const restoreAfterCommit = () => {
@@ -133,9 +132,10 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
       // React runs useLayoutEffect cleanups inside flushMutationEffects before
       // resetAfterCommit restores the pre-commit activeElement. While a closing
       // modal lingers in the DOM (e.g. exit animation), React can pull focus back
-      // onto the still-connected leaving node right after cleanup; re-apply once
-      // commit finishes so focus does not drop to document.body on unmount.
-      if (container?.isConnected) {
+      // onto the still-connected leaving node or an owned popup right after
+      // cleanup; re-apply once commit finishes so focus does not drop to
+      // document.body on unmount.
+      if (allowedRoots.some(root => root?.isConnected)) {
         queueMicrotask(() => {
           if (trapActiveRef.current || doc.defaultView === null) return
           restorePreviousFocus()
@@ -144,7 +144,7 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
     }
 
     if (!container || !doc.body || typeof doc.addEventListener !== 'function') {
-      initialFocusRef?.current?.focus?.({ preventScroll: true })
+      focusNoScroll(initialFocusRef?.current)
       return () => {
         trapActiveRef.current = false
         restoreAfterCommit()
@@ -152,7 +152,6 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
     }
 
     const held = new Set()
-    let allowedRoots = [container]
     let disposed = false
 
     const releaseAll = () => {
@@ -164,7 +163,7 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
       const nextHeld = new Set()
       const walk = (element) => {
         if (!element || roots.includes(element)) return
-        if (roots.some(root => typeof element.contains === 'function' && element.contains(root))) {
+        if (roots.some(root => containsNode(element, root))) {
           for (const child of element.children ?? []) walk(child)
         } else {
           nextHeld.add(element)
@@ -188,11 +187,10 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
     const focusInside = () => {
       const preferred = initialFocusRef?.current
       if (preferred && container.contains(preferred) && !preferred.closest?.('[inert]')) {
-        preferred.focus?.({ preventScroll: true })
+        focusNoScroll(preferred)
         return
       }
-      const controls = collectFocusableControls(allowedRoots, doc)
-      ;(controls[0] ?? container).focus?.({ preventScroll: true })
+      focusNoScroll(autoFocus ? (collectFocusableControls(allowedRoots, doc)[0] ?? container) : container)
     }
 
     const isAllowed = (element) => Boolean(element) && allowedRoots.some(root => root.contains(element))
@@ -207,7 +205,7 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
       const popups = ownedPopups([container])
       allowedRoots = [container, ...popups]
       const isolationRoot = isolateRootRef?.current
-      const isolationRoots = isolationRoot && typeof isolationRoot.contains === 'function' && isolationRoot.contains(container)
+      const isolationRoots = containsNode(isolationRoot, container)
         ? [isolationRoot, ...popups]
         : allowedRoots
       isolateBody(isolationRoots)
@@ -219,21 +217,23 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
     }
 
     const onKeyDown = (event) => {
-      if (event.key !== 'Tab') return
+      if (event.key !== 'Tab' || event.defaultPrevented) return
       if (hasHigherModalThan(container, doc)) return
       sync()
+      const menuPopups = allowedRoots.slice(1).filter(isMenuPopup)
+      if (menuPopups.some(popup => popup.contains(doc.activeElement))) return
       const controls = collectFocusableControls(allowedRoots, doc)
       event.preventDefault()
-      event.stopPropagation()
+      if (menuPopups.length === 0) event.stopPropagation()
       if (controls.length === 0) {
-        container.focus?.({ preventScroll: true })
+        focusNoScroll(container)
         return
       }
       const current = controls.indexOf(doc.activeElement)
       const nextIndex = current < 0
         ? (event.shiftKey ? controls.length - 1 : 0)
         : (current + (event.shiftKey ? -1 : 1) + controls.length) % controls.length
-      controls[nextIndex]?.focus?.({ preventScroll: true })
+      focusNoScroll(controls[nextIndex])
     }
 
     sync()
@@ -253,6 +253,9 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
     return () => {
       disposed = true
       trapActiveRef.current = false
+      for (const popup of ownedPopups([container])) {
+        if (!allowedRoots.includes(popup)) allowedRoots.push(popup)
+      }
       observer?.disconnect()
       doc.removeEventListener('focusin', onFocusIn, true)
       doc.removeEventListener('keydown', onKeyDown, true)
@@ -260,7 +263,7 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
       releaseAll()
       restoreAfterCommit()
     }
-  }, [active, containerRef, initialFocusRef, isolateRootRef])
+  }, [active, containerRef, initialFocusRef, isolateRootRef, autoFocus])
 }
 
 // -------------------------------------------------------------------------

@@ -48715,16 +48715,24 @@ function useInert(ref, active) {
     return () => releaseInert(element);
   }, [ref, active]);
 }
+var containsNode = (parent2, node) => Boolean(parent2?.contains?.(node));
+var focusNoScroll = (el) => {
+  el?.focus?.({ preventScroll: true });
+};
+var isMenuPopup = (popup) => {
+  const role = popup?.getAttribute?.("role");
+  return role === "menu" || role === "listbox";
+};
 var FOCUSABLE_SELECTOR = "button,input,select,textarea,a[href],[tabindex],[contenteditable],summary,audio[controls],video[controls]";
 function isElementFocusable(element, doc, requireRects) {
   if (!element || typeof element.focus !== "function") return false;
   if (element.tabIndex < 0) return false;
-  if (typeof element.matches === "function" && element.matches(":disabled")) return false;
+  if (element.matches?.(":disabled")) return false;
   if (element.disabled === true || element.hidden === true) return false;
-  if (typeof element.closest === "function" && (element.closest("[inert]") || element.closest("[hidden]"))) return false;
+  if (element.closest?.("[inert],[hidden],[data-leaving]")) return false;
   const style = doc?.defaultView?.getComputedStyle?.(element);
   if (style && (style.display === "none" || style.visibility === "hidden")) return false;
-  if (requireRects && typeof element.getClientRects === "function" && element.getClientRects().length === 0) return false;
+  if (requireRects && element.getClientRects?.().length === 0) return false;
   return true;
 }
 function collectFocusableControls(roots, doc) {
@@ -48749,23 +48757,13 @@ function activeModalsIn(doc) {
 }
 function hasHigherModalThan(container, doc) {
   const modals = activeModalsIn(doc);
-  if (modals.length === 0) return false;
-  let selfIdx = -1;
-  for (let i = 0; i < modals.length; i += 1) {
-    const modal = modals[i];
-    if (modal === container || typeof container.contains === "function" && container.contains(modal)) {
-      selfIdx = i;
-    }
-  }
-  if (selfIdx < 0) return modals.length > 0;
-  for (let i = selfIdx + 1; i < modals.length; i += 1) {
-    const modal = modals[i];
-    if (modal === container || typeof container.contains === "function" && container.contains(modal)) continue;
-    return true;
-  }
-  return false;
+  if (!modals.length) return false;
+  const selfIdx = modals.indexOf(container);
+  if (selfIdx >= 0) return modals.slice(selfIdx + 1).some((m) => !containsNode(container, m) || m.getAttribute?.("aria-modal") === "true");
+  const last = modals.findLastIndex((m) => containsNode(container, m));
+  return last < 0 || last < modals.length - 1;
 }
-function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isolateRootRef } = {}) {
+function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isolateRootRef, autoFocus = true } = {}) {
   const trapActiveRef = (0, import_react10.useRef)(false);
   useSafeLayoutEffect(() => {
     if (!active) return void 0;
@@ -48774,27 +48772,27 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
     if (!doc) return void 0;
     trapActiveRef.current = true;
     const returnFocus = doc.activeElement;
+    let allowedRoots = container ? [container] : [];
+    const isInsideTrap = (el) => Boolean(el) && allowedRoots.some((root) => containsNode(root, el));
     const restorePreviousFocus = () => {
       const activeEl = doc.activeElement;
-      const insideClosing = Boolean(container && typeof container.contains === "function" && container.contains(activeEl));
-      const shouldRestore = !activeEl || activeEl === doc.body || activeEl === doc.documentElement || insideClosing;
+      const shouldRestore = !activeEl || activeEl === doc.body || activeEl === doc.documentElement || isInsideTrap(activeEl);
       if (!shouldRestore) return;
-      const remainingModals = activeModalsIn(doc).filter((m) => m !== container && !(container && typeof container.contains === "function" && container.contains(m)));
+      const remainingModals = activeModalsIn(doc).filter((m) => m !== container && !isInsideTrap(m));
       if (returnFocus && returnFocus.isConnected !== false && typeof returnFocus.focus === "function" && !returnFocus.closest?.("[inert]")) {
-        if (remainingModals.length === 0 || remainingModals.some((m) => typeof m.contains === "function" && m.contains(returnFocus))) {
-          returnFocus.focus({ preventScroll: true });
+        if (remainingModals.length === 0 || remainingModals.some((m) => containsNode(m, returnFocus))) {
+          focusNoScroll(returnFocus);
           return;
         }
       }
       const fallbackModal = remainingModals.at(-1);
       if (fallbackModal && !fallbackModal.closest?.("[inert]")) {
-        const controls2 = collectFocusableControls([fallbackModal], doc);
-        (controls2[0] ?? fallbackModal).focus?.({ preventScroll: true });
+        focusNoScroll(collectFocusableControls([fallbackModal], doc)[0] ?? fallbackModal);
       }
     };
     const restoreAfterCommit = () => {
       restorePreviousFocus();
-      if (container?.isConnected) {
+      if (allowedRoots.some((root) => root?.isConnected)) {
         queueMicrotask(() => {
           if (trapActiveRef.current || doc.defaultView === null) return;
           restorePreviousFocus();
@@ -48802,14 +48800,13 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       }
     };
     if (!container || !doc.body || typeof doc.addEventListener !== "function") {
-      initialFocusRef?.current?.focus?.({ preventScroll: true });
+      focusNoScroll(initialFocusRef?.current);
       return () => {
         trapActiveRef.current = false;
         restoreAfterCommit();
       };
     }
     const held = /* @__PURE__ */ new Set();
-    let allowedRoots = [container];
     let disposed = false;
     const releaseAll = () => {
       for (const el of held) releaseInert(el);
@@ -48819,7 +48816,7 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       const nextHeld = /* @__PURE__ */ new Set();
       const walk2 = (element) => {
         if (!element || roots.includes(element)) return;
-        if (roots.some((root) => typeof element.contains === "function" && element.contains(root))) {
+        if (roots.some((root) => containsNode(element, root))) {
           for (const child of element.children ?? []) walk2(child);
         } else {
           nextHeld.add(element);
@@ -48842,11 +48839,10 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
     const focusInside = () => {
       const preferred = initialFocusRef?.current;
       if (preferred && container.contains(preferred) && !preferred.closest?.("[inert]")) {
-        preferred.focus?.({ preventScroll: true });
+        focusNoScroll(preferred);
         return;
       }
-      const controls2 = collectFocusableControls(allowedRoots, doc);
-      (controls2[0] ?? container).focus?.({ preventScroll: true });
+      focusNoScroll(autoFocus ? collectFocusableControls(allowedRoots, doc)[0] ?? container : container);
     };
     const isAllowed = (element) => Boolean(element) && allowedRoots.some((root) => root.contains(element));
     const sync2 = () => {
@@ -48859,7 +48855,7 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       const popups = ownedPopups([container]);
       allowedRoots = [container, ...popups];
       const isolationRoot = isolateRootRef?.current;
-      const isolationRoots = isolationRoot && typeof isolationRoot.contains === "function" && isolationRoot.contains(container) ? [isolationRoot, ...popups] : allowedRoots;
+      const isolationRoots = containsNode(isolationRoot, container) ? [isolationRoot, ...popups] : allowedRoots;
       isolateBody(isolationRoots);
       if (!isAllowed(doc.activeElement)) focusInside();
     };
@@ -48869,19 +48865,21 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       });
     };
     const onKeyDown = (event) => {
-      if (event.key !== "Tab") return;
+      if (event.key !== "Tab" || event.defaultPrevented) return;
       if (hasHigherModalThan(container, doc)) return;
       sync2();
+      const menuPopups = allowedRoots.slice(1).filter(isMenuPopup);
+      if (menuPopups.some((popup) => popup.contains(doc.activeElement))) return;
       const controls2 = collectFocusableControls(allowedRoots, doc);
       event.preventDefault();
-      event.stopPropagation();
+      if (menuPopups.length === 0) event.stopPropagation();
       if (controls2.length === 0) {
-        container.focus?.({ preventScroll: true });
+        focusNoScroll(container);
         return;
       }
       const current2 = controls2.indexOf(doc.activeElement);
       const nextIndex = current2 < 0 ? event.shiftKey ? controls2.length - 1 : 0 : (current2 + (event.shiftKey ? -1 : 1) + controls2.length) % controls2.length;
-      controls2[nextIndex]?.focus?.({ preventScroll: true });
+      focusNoScroll(controls2[nextIndex]);
     };
     sync2();
     let observer2 = null;
@@ -48899,6 +48897,9 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
     return () => {
       disposed = true;
       trapActiveRef.current = false;
+      for (const popup of ownedPopups([container])) {
+        if (!allowedRoots.includes(popup)) allowedRoots.push(popup);
+      }
       observer2?.disconnect();
       doc.removeEventListener("focusin", onFocusIn, true);
       doc.removeEventListener("keydown", onKeyDown, true);
@@ -48906,7 +48907,7 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       releaseAll();
       restoreAfterCommit();
     };
-  }, [active, containerRef, initialFocusRef, isolateRootRef]);
+  }, [active, containerRef, initialFocusRef, isolateRootRef, autoFocus]);
 }
 var ESCAPE_PRIORITY = {
   PANEL: -1,
@@ -50440,11 +50441,11 @@ button.bt-q-opt:disabled:not([aria-busy]){opacity:.5}
 var import_react15 = require("react");
 var import_react_dom3 = require("react-dom");
 init_i18n();
-var mask = (layer, scrim, escapePriority) => ({ layer, scrim, frame: "card", mask: true, trap: false, ariaModal: true, autoFocus: true, escapePriority, dismiss: "escape+backdrop" });
+var mask = (layer, scrim, escapePriority) => ({ layer, scrim, frame: "card", mask: true, trap: true, ariaModal: true, autoFocus: true, escapePriority, dismiss: "escape+backdrop" });
 var bare2 = (layer, escapePriority, dismiss, extra = {}) => ({ layer, scrim: "none", frame: "none", mask: false, trap: false, ariaModal: false, autoFocus: false, escapePriority, dismiss, ...extra });
 var DIALOG_VARIANTS = Object.freeze({
   modal: mask("MODAL", "dim", ESCAPE_PRIORITY.DIALOG),
-  confirm: { ...mask("ALERT", "dim", ESCAPE_PRIORITY.MODAL_CHILD), role: "alertdialog", trap: true, size: "sm" },
+  confirm: { ...mask("ALERT", "dim", ESCAPE_PRIORITY.MODAL_CHILD), role: "alertdialog", size: "sm" },
   console: mask("CONSOLE", "blur", ESCAPE_PRIORITY.DIALOG),
   palette: mask("PALETTE", "dim", ESCAPE_PRIORITY.PALETTE),
   sheet: bare2(null, ESCAPE_PRIORITY.DIALOG, "none"),
@@ -50560,7 +50561,7 @@ function Dialog({
   useCloseLayer(() => {
     onCloseRef.current?.();
   }, open && !leaving && (hasMask || variant === "sheet") && escapeEnabled, { priority: escapePriorityEffective });
-  useModalFocusTrap(ref, open && !leaving && trapEffective, { initialFocusRef, isolateRootRef: maskRef });
+  useModalFocusTrap(ref, open && !leaving && trapEffective, { initialFocusRef, isolateRootRef: maskRef, autoFocus: autoFocusEffective });
   (0, import_react15.useEffect)(() => {
     if (!open || leaving || !autoFocusEffective || trapEffective) return;
     const active = typeof document !== "undefined" ? document.activeElement : null;
@@ -76095,6 +76096,14 @@ function useMenuDismiss(open, menuRef, triggerRef, close) {
       close();
     };
     const onKey = (event) => {
+      if (event.key === "Tab") {
+        const menuEl = menuRef.current;
+        const doc = menuEl?.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+        menuEl?.setAttribute?.("data-leaving", "");
+        if (menuEl?.contains?.(doc?.activeElement)) triggerRef.current?.focus?.({ preventScroll: true });
+        close();
+        return;
+      }
       stepMenuFocus(menuRef.current, event, triggerRef.current);
     };
     window.addEventListener("mousedown", onDown);
@@ -76518,6 +76527,7 @@ function MemoryDialog({ owner, actions, leaving = false }) {
   const [moveShown, moveLeaving] = useLinger(moveOpen, MENU_EXIT_MS3);
   const moveRef = (0, import_react57.useRef)(null);
   const moveAnchor = (0, import_react57.useRef)(null);
+  (0, import_react57.useLayoutEffect)(() => registerPopupOwner(moveAnchor, moveRef), []);
   const [text, setText] = (0, import_react57.useState)("");
   const [answer, setAnswer] = (0, import_react57.useState)(null);
   const menuRef = (0, import_react57.useRef)(null);
@@ -84166,7 +84176,6 @@ function EarlierImageLightbox({ popupRoot, previewSrc, sessionId, attachmentId, 
       dialogRef: dialog,
       label: alt,
       onClose,
-      focusTrap: popupRoot !== popupRoot.ownerDocument.body,
       initialFocusRef: closeButton,
       className: "bt-lightbox"
     },
@@ -84794,6 +84803,7 @@ function MessageTools({ text, fullText = text, msgKey, name, sessionId, roster, 
   const [copied, setCopied] = (0, import_react72.useState)(false);
   const tools = (0, import_react72.useRef)(null);
   const pop = (0, import_react72.useRef)(null);
+  (0, import_react72.useLayoutEffect)(() => registerPopupOwner(tools, pop), []);
   const popupRoot = panel === null ? null : messagePopupRoot(panel.node);
   const scoped2 = panel !== null && popupRoot !== panel.node.ownerDocument.body;
   const tick = useViewport(panel !== null);
@@ -89031,6 +89041,7 @@ function AccountLauncher({ seat = true, settingsOpen, openSettings: seatOpenSett
   const [box, setBox] = (0, import_react76.useState)(null);
   const button = (0, import_react76.useRef)(null);
   const menuRef = (0, import_react76.useRef)(null);
+  (0, import_react76.useLayoutEffect)(() => registerPopupOwner(button, menuRef), []);
   (0, import_react76.useEffect)(() => {
     if (settingsOpen) setOpen(false);
   }, [settingsOpen]);
@@ -90817,6 +90828,7 @@ function QuotaHoverRow({
   const anchorRef = (0, import_react80.useRef)(null);
   const popRef = (0, import_react80.useRef)(null);
   const popBodyRef = (0, import_react80.useRef)(null);
+  (0, import_react80.useLayoutEffect)(() => registerPopupOwner(anchorRef, popRef), []);
   const mounted2 = (0, import_react80.useRef)(true);
   const seededInitial = (0, import_react80.useRef)(null);
   const [place, setPlace] = (0, import_react80.useState)(null);
@@ -90848,8 +90860,12 @@ function QuotaHoverRow({
     onClose: clearOpenState
   });
   const closeNow = (0, import_react80.useCallback)(() => {
+    const doc = anchorRef.current?.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+    const activeEl = doc?.activeElement ?? null;
+    const insidePop = Boolean(activeEl && popRef.current?.contains?.(activeEl));
     hover.closeNow("close", { cool: false });
     clearOpenState();
+    if (insidePop) anchorRef.current?.focus?.({ preventScroll: true });
   }, [hover, clearOpenState]);
   closeNowRef.current = closeNow;
   (0, import_react80.useEffect)(() => {
@@ -113928,7 +113944,8 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     asked.current.abort?.abort();
   }, []);
   (0, import_react116.useEffect)(() => {
-    if (!paged || leaving || document.activeElement !== document.body && document.activeElement !== null) return;
+    const active = document.activeElement;
+    if (!paged || leaving || active !== document.body && active !== null && active !== dialog.current) return;
     if (hasKeyboard()) toInput();
     else dialog.current?.focus({ preventScroll: true });
   }, [paged]);
@@ -127171,6 +127188,14 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
   const tick = useViewport();
   const isSpecial = menu.kind === "agent" || menu.kind === "agent-session" || menu.kind === "section" || menu.kind === "section-add";
   const sub2 = useSectionSubmenu({ menu, menuRef: ref, enabled: !isSpecial, leaving, tick });
+  (0, import_react143.useLayoutEffect)(() => {
+    const releaseMain = registerPopupOwner(trigger, ref);
+    const releaseSub = registerPopupOwner(ref, sub2.subRef);
+    return () => {
+      releaseSub();
+      releaseMain();
+    };
+  }, [sub2.subRef]);
   (0, import_react143.useEffect)(() => {
     const onDown = (event) => {
       if (!(event.target instanceof Element) || !event.target.closest(".bt-menu")) actions.closeMenu();

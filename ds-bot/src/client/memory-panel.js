@@ -2,8 +2,9 @@
 // a model writes from every saved entry, the entries themselves behind the ⋯ menu,
 // and "Ask or update", one model call that answers from the entries or changes them.
 // Modeled on ChatGPT's memory summary.
-import { createElement as h, Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
+import { registerPopupOwner } from './popup-ownership.js'
 import { Dialog } from './ui/dialog.js'
 import { ArrowUpIcon, CheckIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, DotsIcon, MemoryIcon, MoveIcon, PinIcon, TrashIcon } from './icons.js'
 import { dateLocale, hostText, t } from './i18n.js'
@@ -34,6 +35,14 @@ function useMenuDismiss(open, menuRef, triggerRef, close) {
       close()
     }
     const onKey = (event) => {
+      if (event.key === 'Tab') {
+        const menuEl = menuRef.current
+        const doc = menuEl?.ownerDocument ?? (typeof document !== 'undefined' ? document : null)
+        menuEl?.setAttribute?.('data-leaving', '')
+        if (menuEl?.contains?.(doc?.activeElement)) triggerRef.current?.focus?.({ preventScroll: true })
+        close()
+        return
+      }
       stepMenuFocus(menuRef.current, event, triggerRef.current)
     }
     window.addEventListener('mousedown', onDown)
@@ -368,6 +377,7 @@ export function MemoryDialog({ owner, actions, leaving = false }) {
   const [moveShown, moveLeaving] = useLinger(moveOpen, MENU_EXIT_MS)
   const moveRef = useRef(null)
   const moveAnchor = useRef(null)
+  useLayoutEffect(() => registerPopupOwner(moveAnchor, moveRef), [])
   const [text, setText] = useState('')
   const [answer, setAnswer] = useState(null)
   const menuRef = useRef(null)
