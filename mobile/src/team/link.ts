@@ -129,6 +129,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const [authError, setAuthError] = useState<string | null>(null)
   const [hello, setHello] = useState<Hello | null>(null)
   const clientRef = useRef<RpcClient | undefined>(undefined)
+  const pendingImages = useRef(0)
   // The newest revision the phone has taken. It only goes up for one computer.
   const revision = useRef<number>(-1)
   // Set when the phone may show a guess the computer never took (a refused write, or
@@ -266,10 +267,20 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     baselineGen.current = forceFullGen.current
   }
 
+  function holdTransfer(client: RpcClient, endpoint: string) {
+    if (TRANSFER_ENDPOINTS.has(endpoint)) return acquireTransferHold()
+    // Image reads defer silent-link recovery only, never the background disconnect.
+    if (endpoint !== 'image' && endpoint !== 'markdown-image') return
+    pendingImages.current += 1
+    return () => {
+      if (clientRef.current === client) pendingImages.current -= 1
+    }
+  }
+
   const call = useCallback(async (endpoint: string, payload: unknown = {}) => {
     const client = clientRef.current
     if (client === undefined || hostRef.current !== computer.hostDeviceId) throw offline()
-    const releaseTransfer = TRANSFER_ENDPOINTS.has(endpoint) ? acquireTransferHold() : undefined
+    const releaseTransfer = holdTransfer(client, endpoint)
     let guessed = false
     try {
       await ensureUnlock(endpoint)
@@ -376,7 +387,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     if (!client.supportsBinary()) {
       throw Object.assign(new Error('Binary link is not supported by this host'), { code: 'BINARY_UNSUPPORTED' })
     }
-    const releaseTransfer = TRANSFER_ENDPOINTS.has(endpoint) ? acquireTransferHold() : undefined
+    const releaseTransfer = holdTransfer(client, endpoint)
     try {
       await ensureUnlock(endpoint)
       if (clientRef.current !== client) throw offline()
@@ -512,7 +523,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         // Relay heartbeats do not prove the computer is replying. Only reconnect after
         // two foreground timeouts with no incoming payload between them.
         const timeout = (failure as { code?: unknown })?.code === 'RPC_TIMEOUT'
-        const bytes = timeout && appStatus === 'active' && !connecting && !hasActiveTransferHolds()
+        const bytes = timeout && appStatus === 'active' && !connecting && !hasActiveTransferHolds() && pendingImages.current === 0
           ? client.getStats().bytesReceived : undefined
         if (bytes !== undefined && bytes === timedOutAtBytes) {
           void client.close().catch(() => {})
@@ -562,6 +573,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         }
         activeClient = client
         clientRef.current = client
+        pendingImages.current = 0
         timedOutAtBytes = undefined
         setLinked(true)
         setSupportsBinary(typeof client.supportsBinary === 'function' ? client.supportsBinary() : false)
