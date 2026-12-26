@@ -267,6 +267,100 @@ export function computeSpawnTimeoutMs(fileCount, timeoutMs, concurrency = null, 
   return safeFiles === 1 ? scaled : Math.min(Math.max(capMs, timeoutMs + graceMs), scaled)
 }
 
+const TREE_WATCHDOG_SCRIPT = `
+const { spawn, spawnSync } = require('node:child_process');
+const { writeFileSync } = require('node:fs');
+const spec = JSON.parse(process.env.DSB_TREE_RUN_SPEC || '{}');
+const childEnv = { ...process.env };
+delete childEnv.DSB_TREE_RUN_SPEC;
+const child = spawn(spec.command, spec.args, {
+  cwd: process.cwd(),
+  env: childEnv,
+  stdio: 'inherit',
+  detached: process.platform !== 'win32',
+});
+let timedOut = false;
+let killTimer = null;
+const killTree = (sig) => {
+  if (!Number.isInteger(child.pid) || child.pid <= 0) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    return;
+  }
+  try {
+    process.kill(-child.pid, sig);
+    return;
+  } catch {}
+  try { child.kill(sig); } catch {}
+};
+const writeResult = (data) => {
+  try { writeFileSync(spec.statusFile, JSON.stringify(data)); } catch {}
+};
+const timeoutTimer = setTimeout(() => {
+  timedOut = true;
+  killTree('SIGTERM');
+  killTimer = setTimeout(() => killTree('SIGKILL'), 500);
+  killTimer.unref?.();
+}, spec.timeoutMs);
+const forward = (sig) => { killTree(sig); };
+process.on('SIGINT', () => forward('SIGINT'));
+process.on('SIGTERM', () => forward('SIGTERM'));
+child.on('error', (err) => {
+  clearTimeout(timeoutTimer);
+  if (killTimer) clearTimeout(killTimer);
+  writeResult({ error: { code: err.code || '', message: err.message } });
+  process.exit(1);
+});
+child.on('close', (code, signal) => {
+  clearTimeout(timeoutTimer);
+  if (killTimer) clearTimeout(killTimer);
+  writeResult({ status: code, signal, timedOut });
+  process.exit(0);
+});
+`.trim()
+
+function spawnSyncWithTreeKill(command, args, { cwd, env, stdio = 'inherit', timeout }) {
+  if (!Number.isSafeInteger(timeout) || timeout <= 0) {
+    return spawnSync(command, args, { cwd, env, stdio })
+  }
+  const statusDir = mkdtempSync(join(tmpdir(), 'dsb-shard-tree-'))
+  const statusFile = join(statusDir, 'status.json')
+  try {
+    const res = spawnSync(process.execPath, ['-e', TREE_WATCHDOG_SCRIPT], {
+      cwd,
+      env: {
+        ...env,
+        DSB_TREE_RUN_SPEC: JSON.stringify({ command, args, timeoutMs: timeout, statusFile }),
+      },
+      stdio,
+      timeout: timeout + 15_000,
+    })
+    if (existsSync(statusFile)) {
+      const parsed = JSON.parse(readFileSync(statusFile, 'utf8'))
+      if (parsed.timedOut) {
+        return {
+          status: null,
+          signal: null,
+          error: Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' }),
+        }
+      }
+      if (parsed.error) {
+        return {
+          status: null,
+          signal: null,
+          error: Object.assign(new Error(parsed.error.message || 'spawn error'), {
+            code: parsed.error.code || undefined,
+          }),
+        }
+      }
+      return { status: parsed.status ?? null, signal: parsed.signal ?? null, error: undefined }
+    }
+    return res
+  } finally {
+    try { rmSync(statusDir, { recursive: true, force: true }) } catch {}
+  }
+}
+
 /**
  * Execute a list of test files and, when `retries > 0`, sequentially retry only
  * the files that failed in the initial run.
@@ -278,6 +372,7 @@ export function runShardFiles({
   timeoutMs = DEFAULT_TIMEOUT_MS,
   spawnTimeoutMs = null,
   deadlineMs = null,
+  runBudgetMs = null,
   defaultBudgetMs = DEFAULT_SHARD_BUDGET_MS,
   retries = DEFAULT_RETRIES,
   extraArgs = [],
@@ -289,7 +384,9 @@ export function runShardFiles({
 }) {
   if (files.length === 0) return { status: 0, flaked: [], failed: [] }
 
-  const batchCapMs = resolveRunBudgetMs(env, defaultBudgetMs)
+  const batchCapMs = Number.isSafeInteger(runBudgetMs) && runBudgetMs > 0
+    ? runBudgetMs
+    : resolveRunBudgetMs(env, defaultBudgetMs)
   const remainingBudgetMs = () => (deadlineMs === null ? null : Math.max(0, deadlineMs - Date.now()))
   const baseInitialTimeoutMs = Number.isSafeInteger(spawnTimeoutMs) && spawnTimeoutMs > 0
     ? spawnTimeoutMs
@@ -328,7 +425,7 @@ export function runShardFiles({
     if (forceExit) initialArgs.push('--test-force-exit')
     initialArgs.push(...reporterArgs, ...extraArgs, ...files)
 
-    const initialRes = spawnSync(process.execPath, initialArgs, {
+    const initialRes = spawnSyncWithTreeKill(process.execPath, initialArgs, {
       cwd,
       env: { ...env, DSB_SHARD_REPORT_MODE: 'files' },
       stdio: 'inherit',
@@ -364,7 +461,8 @@ export function runShardFiles({
     )
     const flaked = []
     const stillFailed = []
-    for (const file of matched) {
+    for (let fileIdx = 0; fileIdx < matched.length; fileIdx += 1) {
+      const file = matched[fileIdx]
       let passed = false
       let lastFailureSummary = ''
       for (let attempt = 1; attempt <= retries; attempt += 1) {
@@ -381,7 +479,7 @@ export function runShardFiles({
           : Math.max(1, Math.min(baseRetryTimeoutMs, retryRem))
 
         log(`${label}: retry ${String(attempt)}/${String(retries)} — ${file}`)
-        const retryDetailsPath = join(reportDir, `retry-details-${String(stillFailed.length)}-${String(attempt)}.txt`)
+        const retryDetailsPath = join(reportDir, `retry-details-${String(fileIdx)}-${String(attempt)}.txt`)
         const retryReporterArgs = []
         if (!hasReporterArg(extraArgs)) {
           retryReporterArgs.push('--test-reporter=spec', '--test-reporter-destination=stdout')
@@ -394,7 +492,7 @@ export function runShardFiles({
         ]
         if (forceExit) retryArgs.push('--test-force-exit')
         retryArgs.push(...retryReporterArgs, ...extraArgs, file)
-        const retryRes = spawnSync(process.execPath, retryArgs, {
+        const retryRes = spawnSyncWithTreeKill(process.execPath, retryArgs, {
           cwd,
           env: { ...env, DSB_SHARD_REPORT_MODE: 'details' },
           stdio: 'inherit',
@@ -483,6 +581,7 @@ export function runScopedTestBatches({
       timeoutMs,
       spawnTimeoutMs,
       deadlineMs: cleanDeadlineMs,
+      runBudgetMs: effectiveBudgetMs,
       defaultBudgetMs,
       retries,
       extraArgs,
@@ -504,6 +603,7 @@ export function runScopedTestBatches({
       timeoutMs,
       spawnTimeoutMs,
       deadlineMs: runDeadlineMs,
+      runBudgetMs: effectiveBudgetMs,
       defaultBudgetMs,
       retries,
       extraArgs,

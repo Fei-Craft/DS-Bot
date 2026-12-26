@@ -19,6 +19,7 @@ const APP_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const REPO_ROOT = resolve(APP_ROOT, '..')
 const RUNNER_SCRIPT = join(APP_ROOT, 'scripts', 'run-tests.mjs')
 const ALLOWLIST_REL_PATH = 'app/test/force-exit-allowlist.json'
+const INITIAL_MAX_FILES = 6
 
 function resolveGuardBaseRef(repoRoot, githubBaseRef) {
   if (!githubBaseRef) return null
@@ -60,6 +61,22 @@ function readBaseAllowlistFromGit(repoRoot, baseRef, relPath) {
 }
 
 function assertNoAddedAllowlistEntries(baseData, headData) {
+  if (baseData === null) {
+    const headFiles = headData.files ?? []
+    assert.ok(
+      Number.isSafeInteger(headData.maxFiles) && headData.maxFiles <= INITIAL_MAX_FILES,
+      `Initial ${ALLOWLIST_REL_PATH} maxFiles (${String(headData.maxFiles)}) cannot exceed ${String(INITIAL_MAX_FILES)} without explicit approval`,
+    )
+    assert.ok(
+      headFiles.length <= INITIAL_MAX_FILES,
+      `Initial ${ALLOWLIST_REL_PATH} cannot exceed ${String(INITIAL_MAX_FILES)} files without explicit approval (got ${String(headFiles.length)})`,
+    )
+    return
+  }
+  assert.ok(
+    Number.isSafeInteger(headData.maxFiles) && headData.maxFiles <= baseData.maxFiles,
+    `${ALLOWLIST_REL_PATH} maxFiles cannot be increased without explicit approval (${String(baseData.maxFiles)} -> ${String(headData.maxFiles)})`,
+  )
   const baseSet = new Set(baseData.files ?? [])
   const added = (headData.files ?? []).filter(file => !baseSet.has(file))
   assert.deepEqual(
@@ -97,8 +114,6 @@ test('pull requests do not add new test files to app force-exit allowlist withou
   if (!baseRef) return
 
   const baseData = readBaseAllowlistFromGit(REPO_ROOT, baseRef, ALLOWLIST_REL_PATH)
-  if (baseData === null) return
-
   const headData = JSON.parse(readFileSync(ALLOWLIST_PATH, 'utf8'))
   assertNoAddedAllowlistEntries(baseData, headData)
 })
@@ -149,7 +164,16 @@ test('allowlist git base-ref reader fails loudly on missing ref, skips initial i
 
   const baseData = readBaseAllowlistFromGit(dir, 'origin/dev', ALLOWLIST_REL_PATH)
   assert.deepEqual(baseData.files, ['test/a.test.mjs'])
+  assert.doesNotThrow(() => assertNoAddedAllowlistEntries(null, { maxFiles: INITIAL_MAX_FILES, files: [] }))
+  assert.throws(
+    () => assertNoAddedAllowlistEntries(null, { maxFiles: INITIAL_MAX_FILES + 1, files: [] }),
+    /maxFiles/u,
+  )
   assert.doesNotThrow(() => assertNoAddedAllowlistEntries(baseData, { maxFiles: 1, files: [] }))
+  assert.throws(
+    () => assertNoAddedAllowlistEntries(baseData, { maxFiles: 2, files: ['test/a.test.mjs'] }),
+    /maxFiles/u,
+  )
   assert.throws(
     () => assertNoAddedAllowlistEntries(baseData, { maxFiles: 1, files: ['test/b.test.mjs'] }),
     /test\/b\.test\.mjs/u,
@@ -217,6 +241,14 @@ test('app test runner splits allowlisted files and supports --no-force-exit stri
   const afterDoubleDash = parseCliArgs(['--', '--test-name-pattern', 'foo', 'test/host.test.mjs'])
   assert.deepEqual(afterDoubleDash.explicitFiles, ['test/host.test.mjs'])
   assert.deepEqual(afterDoubleDash.extraArgs, ['--test-name-pattern', 'foo'])
+
+  const testShardFlag = parseCliArgs(['--test-shard', '1/2'])
+  assert.deepEqual(testShardFlag.explicitFiles, [])
+  assert.deepEqual(testShardFlag.extraArgs, ['--test-shard', '1/2'])
+
+  const afterDoubleDashTimeout = parseCliArgs(['--', '--test-timeout', '5000', 'test/host.test.mjs'])
+  assert.deepEqual(afterDoubleDashTimeout.explicitFiles, ['test/host.test.mjs'])
+  assert.deepEqual(afterDoubleDashTimeout.extraArgs, ['--test-timeout', '5000'])
 
   assert.throws(() => parseCliArgs(['--test-name-pattern']), /Missing value for --test-name-pattern/u)
 
@@ -301,4 +333,54 @@ test('runAppBatches enforces bounded spawnSync timeout and still runs allowliste
     `expected ::error:: batch timed out annotation, got:\n${logs.join('\n')}`,
   )
   assert.equal(existsSync(allowlistRanMarker), true, 'allowlisted batch must still run after clean batch times out')
+})
+
+test('runAppBatches kills grandchild processes on timeout and respects runBudgetMs', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-app-tree-kill-'))
+  const pidFile = join(dir, 'grandchild.pid')
+  t.after(() => {
+    if (existsSync(pidFile)) {
+      const pid = Number(readFileSync(pidFile, 'utf8').trim())
+      if (Number.isInteger(pid) && pid > 0) {
+        try { process.kill(pid, 'SIGKILL') } catch {}
+      }
+    }
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  })
+
+  writeFileSync(join(dir, 'spawns-grandchild.test.mjs'), [
+    "import { spawn } from 'node:child_process'",
+    "import { writeFileSync } from 'node:fs'",
+    "import { test } from 'node:test'",
+    `const pidFile = ${JSON.stringify(pidFile)}`,
+    "test('spawns grandchild and hangs', () => {",
+    "  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], { stdio: 'ignore' })",
+    '  writeFileSync(pidFile, String(child.pid))',
+    '  setInterval(() => {}, 60_000)',
+    '})',
+    '',
+  ].join('\n'))
+
+  const { NODE_TEST_CONTEXT: _ignored, ...cleanEnv } = process.env
+  const logs = []
+  const exitCode = runAppBatches({
+    clean: ['spawns-grandchild.test.mjs'],
+    allowlisted: [],
+    timeoutMs: 10_000,
+    runBudgetMs: 1_200,
+    cwd: dir,
+    importModule: null,
+    env: cleanEnv,
+    log: line => logs.push(line),
+  })
+  assert.notEqual(exitCode, 0)
+  assert.ok(logs.some(line => line.includes('batch timed out')))
+  assert.equal(existsSync(pidFile), true, 'grandchild should have started before timeout')
+  const grandchildPid = Number(readFileSync(pidFile, 'utf8').trim())
+  assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0)
+  assert.throws(
+    () => process.kill(grandchildPid, 0),
+    (err) => err && (err.code === 'ESRCH' || err.code === 'EPERM'),
+    `expected grandchild process ${String(grandchildPid)} to be terminated on batch timeout`,
+  )
 })

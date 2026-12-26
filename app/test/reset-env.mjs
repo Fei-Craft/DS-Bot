@@ -49,21 +49,35 @@ const flushStream = (stream, done) => {
   }
 }
 
+const rawFlushTimeout = Number(process.env.DSB_EXIT_FLUSH_TIMEOUT_MS)
+const FLUSH_TIMEOUT_MS = Number.isSafeInteger(rawFlushTimeout) && rawFlushTimeout > 0
+  ? rawFlushTimeout
+  : 2_000
+
 const testContext = process.env.NODE_TEST_CONTEXT
 if (testContext === 'child-v8' || testContext === 'child') {
   const originalExit = process.exit
   let exiting = false
+  let didExit = false
   process.exit = function exit(code) {
     if (exiting) return
     if (arguments.length !== 0) process.exitCode = code
     exiting = true
     const streams = [process.stdout, process.stderr]
     let pending = streams.length
-    const onFlushed = () => {
-      if (--pending !== 0) return
+    let timer = null
+    const doExit = () => {
+      if (didExit) return
+      didExit = true
+      if (timer) clearTimeout(timer)
       process.exit = originalExit
       originalExit.call(process)
     }
+    const onFlushed = () => {
+      if (--pending !== 0) return
+      doExit()
+    }
+    timer = setTimeout(doExit, FLUSH_TIMEOUT_MS)
     for (const stream of streams) flushStream(stream, onFlushed)
   }
 }

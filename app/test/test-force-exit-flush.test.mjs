@@ -146,3 +146,36 @@ test('non-test process keeps synchronous process.exit semantics', async () => {
   assert.equal(res.code, 0)
   assert.equal(res.stderr, '')
 })
+
+test('child-v8 process.exit terminates within flush timeout when stdout is backpressured', async () => {
+  const childEnv = {
+    ...process.env,
+    NODE_TEST_CONTEXT: 'child-v8',
+    DSB_EXIT_FLUSH_TIMEOUT_MS: '150',
+  }
+  const start = Date.now()
+  const res = await new Promise((resolveRun, rejectRun) => {
+    const child = spawn(process.execPath, [
+      '--import',
+      resetEnv,
+      '--input-type=module',
+      '-e',
+      `
+        process.stdout.write('X'.repeat(1024 * 1024))
+        process.exit(7)
+      `,
+    ], {
+      cwd: appDir,
+      env: childEnv,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    // Intentionally do not drain child.stdout so the pipe fills and flush cannot complete.
+    child.stdout.pause()
+    child.on('error', rejectRun)
+    child.on('close', (code, signal) => resolveRun({ code, signal }))
+  })
+  const elapsedMs = Date.now() - start
+  assert.equal(res.code, 7)
+  assert.equal(res.signal, null)
+  assert.ok(elapsedMs < 5_000, `expected bounded flush exit, took ${String(elapsedMs)}ms`)
+})

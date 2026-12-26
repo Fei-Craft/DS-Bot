@@ -30,11 +30,14 @@ if [ "${DSH_BENCH_MODE:-}" = "harness" ]; then
 else
   if [ -z "${DSH_HARNESS:-}" ]; then
     DSH_HARNESS="$ROOT/deepseek-harness"
-    if [ ! -d "$DSH_HARNESS" ]; then
-      MAIN="$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)")/$(git -C "$ROOT" rev-parse --show-prefix)"
-      DSH_HARNESS="${MAIN%/}/deepseek-harness"
+    if [ ! -d "$DSH_HARNESS" ] && command -v git >/dev/null 2>&1; then
+      if GIT_COMMON="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
+        GIT_PREFIX="$(git -C "$ROOT" rev-parse --show-prefix 2>/dev/null || true)"
+        MAIN="$(dirname "$GIT_COMMON")/$GIT_PREFIX"
+        DSH_HARNESS="${MAIN%/}/deepseek-harness"
+        [ -d "$DSH_HARNESS" ] || DSH_HARNESS="$(dirname "$GIT_COMMON")/deepseek-harness"
+      fi
     fi
-    [ -d "$DSH_HARNESS" ] || DSH_HARNESS="$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)")/deepseek-harness"
   fi
   if [ ! -d "$DSH_HARNESS" ] && [ -f "$HARNESS_DSH_BIN" ]; then
     USE_HARNESS_BIN=1

@@ -26,6 +26,7 @@ const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const REPO_ROOT = resolve(PLUGIN_ROOT, '..')
 const RUNNER_SCRIPT = join(PLUGIN_ROOT, 'scripts', 'run-tests.mjs')
 const ALLOWLIST_REL_PATH = 'ds-bot/test/force-exit-allowlist.json'
+const INITIAL_MAX_FILES = 20
 
 function resolveGuardBaseRef(repoRoot, githubBaseRef) {
   if (!githubBaseRef) return null
@@ -67,6 +68,22 @@ function readBaseAllowlistFromGit(repoRoot, baseRef, relPath) {
 }
 
 function assertNoAddedAllowlistEntries(baseData, headData) {
+  if (baseData === null) {
+    const headFiles = headData.files ?? []
+    assert.ok(
+      Number.isSafeInteger(headData.maxFiles) && headData.maxFiles <= INITIAL_MAX_FILES,
+      `Initial ${ALLOWLIST_REL_PATH} maxFiles (${String(headData.maxFiles)}) cannot exceed ${String(INITIAL_MAX_FILES)} without explicit approval`,
+    )
+    assert.ok(
+      headFiles.length <= INITIAL_MAX_FILES,
+      `Initial ${ALLOWLIST_REL_PATH} cannot exceed ${String(INITIAL_MAX_FILES)} files without explicit approval (got ${String(headFiles.length)})`,
+    )
+    return
+  }
+  assert.ok(
+    Number.isSafeInteger(headData.maxFiles) && headData.maxFiles <= baseData.maxFiles,
+    `${ALLOWLIST_REL_PATH} maxFiles cannot be increased without explicit approval (${String(baseData.maxFiles)} -> ${String(headData.maxFiles)})`,
+  )
   const baseSet = new Set(baseData.files ?? [])
   const added = (headData.files ?? []).filter(file => !baseSet.has(file))
   assert.deepEqual(
@@ -104,8 +121,6 @@ test('pull requests do not add new test files to ds-bot force-exit allowlist wit
   if (!baseRef) return
 
   const baseData = readBaseAllowlistFromGit(REPO_ROOT, baseRef, ALLOWLIST_REL_PATH)
-  if (baseData === null) return
-
   const headData = JSON.parse(readFileSync(ALLOWLIST_PATH, 'utf8'))
   assertNoAddedAllowlistEntries(baseData, headData)
 })
@@ -156,7 +171,16 @@ test('allowlist git base-ref reader fails loudly on missing ref, skips initial i
 
   const baseData = readBaseAllowlistFromGit(dir, 'origin/dev', ALLOWLIST_REL_PATH)
   assert.deepEqual(baseData.files, ['test/a.test.js'])
+  assert.doesNotThrow(() => assertNoAddedAllowlistEntries(null, { maxFiles: INITIAL_MAX_FILES, files: [] }))
+  assert.throws(
+    () => assertNoAddedAllowlistEntries(null, { maxFiles: INITIAL_MAX_FILES + 1, files: [] }),
+    /maxFiles/u,
+  )
   assert.doesNotThrow(() => assertNoAddedAllowlistEntries(baseData, { maxFiles: 1, files: [] }))
+  assert.throws(
+    () => assertNoAddedAllowlistEntries(baseData, { maxFiles: 2, files: ['test/a.test.js'] }),
+    /maxFiles/u,
+  )
   assert.throws(
     () => assertNoAddedAllowlistEntries(baseData, { maxFiles: 1, files: ['test/b.test.js'] }),
     /test\/b\.test\.js/u,
@@ -227,6 +251,10 @@ test('ds-bot test runner splits allowlisted files and supports --no-force-exit s
   const afterDoubleDash = parseCliArgs(['--', '--test-name-pattern', 'foo', 'test/session-pool.test.js'])
   assert.deepEqual(afterDoubleDash.explicitFiles, ['test/session-pool.test.js'])
   assert.deepEqual(afterDoubleDash.extraArgs, ['--test-name-pattern', 'foo'])
+
+  const afterDoubleDashTimeout = parseCliArgs(['--', '--test-timeout', '5000', '--test-shard', '1/2', 'test/session-pool.test.js'])
+  assert.deepEqual(afterDoubleDashTimeout.explicitFiles, ['test/session-pool.test.js'])
+  assert.deepEqual(afterDoubleDashTimeout.extraArgs, ['--test-timeout', '5000', '--test-shard', '1/2'])
 
   assert.throws(() => parseCliArgs(['--test-name-pattern']), /Missing value for --test-name-pattern/u)
 
@@ -411,4 +439,96 @@ test('runShardFiles resets inherited DSB_SHARD_REPORT_MODE=details on initial ru
   })
   assert.equal(skippedOutcome.status, 1)
   assert.ok(skippedLogs.some(line => line.includes('shared run budget was exhausted')))
+})
+
+test('runShardFiles kills grandchild processes on batch timeout and isolates retry details across flaked files', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-shard-tree-kill-'))
+  const pidFile = join(dir, 'grandchild.pid')
+  t.after(() => {
+    if (existsSync(pidFile)) {
+      const pid = Number(readFileSync(pidFile, 'utf8').trim())
+      if (Number.isInteger(pid) && pid > 0) {
+        try { process.kill(pid, 'SIGKILL') } catch {}
+      }
+    }
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  })
+
+  writeFileSync(join(dir, 'spawns-grandchild.test.js'), [
+    "import { spawn } from 'node:child_process'",
+    "import { writeFileSync } from 'node:fs'",
+    "import { test } from 'node:test'",
+    `const pidFile = ${JSON.stringify(pidFile)}`,
+    "test('spawns grandchild and hangs', () => {",
+    "  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], { stdio: 'ignore' })",
+    '  writeFileSync(pidFile, String(child.pid))',
+    '  setInterval(() => {}, 60_000)',
+    '})',
+    '',
+  ].join('\n'))
+
+  const { NODE_TEST_CONTEXT: _ignored, ...cleanEnv } = process.env
+  const logs = []
+  const outcome = runShardFiles({
+    files: ['spawns-grandchild.test.js'],
+    concurrency: 1,
+    timeoutMs: 10_000,
+    spawnTimeoutMs: 1_200,
+    retries: 0,
+    cwd: dir,
+    importModule: null,
+    env: cleanEnv,
+    log: line => logs.push(line),
+  })
+  assert.notEqual(outcome.status, 0)
+  assert.equal(existsSync(pidFile), true, 'grandchild should have started before timeout')
+  const grandchildPid = Number(readFileSync(pidFile, 'utf8').trim())
+  assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0)
+  assert.throws(
+    () => process.kill(grandchildPid, 0),
+    (err) => err && (err.code === 'ESRCH' || err.code === 'EPERM'),
+    `expected grandchild process ${String(grandchildPid)} to be terminated on batch timeout`,
+  )
+
+  // Ensure a flaked first file does not collide with retry-details of a subsequent failing file.
+  const flakeMarker = join(dir, 'flake-once.txt')
+  writeFileSync(join(dir, 'a-flaky.test.js'), [
+    "import assert from 'node:assert/strict'",
+    "import { appendFileSync, existsSync } from 'node:fs'",
+    "import { test } from 'node:test'",
+    `const marker = ${JSON.stringify(flakeMarker)}`,
+    "test('flaky first file', () => {",
+    '  const first = !existsSync(marker)',
+    "  appendFileSync(marker, 'x')",
+    "  if (first) assert.fail('stale-first-error')",
+    '})',
+    '',
+  ].join('\n'))
+  writeFileSync(join(dir, 'b-fails.test.js'), [
+    "import assert from 'node:assert/strict'",
+    "import { test } from 'node:test'",
+    "test('second file persistent error', () => {",
+    "  assert.fail('real-second-error')",
+    '})',
+    '',
+  ].join('\n'))
+
+  const retryLogs = []
+  const retryOutcome = runShardFiles({
+    files: ['a-flaky.test.js', 'b-fails.test.js'],
+    concurrency: 1,
+    timeoutMs: 30_000,
+    retries: 1,
+    cwd: dir,
+    importModule: null,
+    env: { ...cleanEnv, GITHUB_ACTIONS: 'true' },
+    log: line => retryLogs.push(line),
+  })
+  assert.notEqual(retryOutcome.status, 0)
+  assert.deepEqual(retryOutcome.flaked, ['a-flaky.test.js'])
+  assert.deepEqual(retryOutcome.failed, ['b-fails.test.js'])
+  assert.ok(
+    retryLogs.some(line => line.includes('b-fails.test.js') && line.includes('real-second-error')),
+    `expected second file failure details in logs, got:\n${retryLogs.join('\n')}`,
+  )
 })

@@ -399,6 +399,10 @@ jobs:
           path: ~/.cache/ms-playwright
           key: ${{ steps.playwright-cache.outputs.cache-primary-key }}
       - name: Browser tests
+        env:
+          # test-browser runs inside a 25m job timeout; cap the shared run budget at 20m
+          # so a leaked handle fails with annotations before GitHub kills the job.
+          TEST_SHARD_BATCH_TIMEOUT_MS: '1200000'
         run: npm run test:browser
 
   test-smoke:

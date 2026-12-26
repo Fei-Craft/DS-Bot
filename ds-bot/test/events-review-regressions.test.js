@@ -111,15 +111,28 @@ function trackHostDispose(t, dispose) {
 
 function cleanupDirsAfterHosts(t, ...dirs) {
   t.after(async () => {
-    const list = hostDisposers.get(t)
-    if (list) {
-      for (const dispose of list) {
-        await dispose()
+    let firstError = null
+    try {
+      const list = hostDisposers.get(t)
+      if (list) {
+        for (const dispose of list) {
+          try {
+            await dispose()
+          } catch (error) {
+            firstError ??= error
+          }
+        }
+      }
+    } finally {
+      for (const dir of dirs) {
+        try {
+          rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+        } catch (error) {
+          firstError ??= error
+        }
       }
     }
-    for (const dir of dirs) {
-      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    }
+    if (firstError !== null) throw firstError
   })
 }
 
@@ -234,8 +247,19 @@ function createHost(t, { home, workRoot, seed, eventsConfig = {}, readOnly = fal
   const dispose = async () => {
     if (disposed) return
     disposed = true
-    await rt.ledger?.flush?.()
-    await ctx.dispose()
+    let firstError = null
+    try {
+      await rt.ledger?.flush?.()
+    } catch (error) {
+      firstError = error
+    } finally {
+      try {
+        await ctx.dispose()
+      } catch (error) {
+        firstError ??= error
+      }
+    }
+    if (firstError !== null) throw firstError
   }
   trackHostDispose(t, dispose)
   t.after(dispose)
@@ -1350,8 +1374,19 @@ test('R2-P1: Target-boundary deliveryKey idempotency prevents duplicate wake (Bo
     const dispose = async () => {
       if (disposed) return
       disposed = true
-      await rt.ledger?.flush?.()
-      await ctx.dispose()
+      let firstError = null
+      try {
+        await rt.ledger?.flush?.()
+      } catch (error) {
+        firstError = error
+      } finally {
+        try {
+          await ctx.dispose()
+        } catch (error) {
+          firstError ??= error
+        }
+      }
+      if (firstError !== null) throw firstError
     }
     trackHostDispose(t, dispose)
     t.after(dispose)

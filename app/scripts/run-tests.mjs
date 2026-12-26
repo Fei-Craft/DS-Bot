@@ -2,7 +2,8 @@
 // Non-allowlisted test files run without --test-force-exit so leaked handles fail CI.
 // Usage: node scripts/run-tests.mjs [--no-force-exit] [--timeout <ms>] [--concurrency <n>] [--list] [files...] [-- <extra node --test args>]
 import { spawnSync } from 'node:child_process'
-import { existsSync, globSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, globSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -23,6 +24,11 @@ const NODE_VALUE_FLAGS = new Set([
   '--test-coverage-lines',
   '--test-rerun-failures',
   '--test-global-setup',
+  '--test-concurrency',
+  '--test-timeout',
+  '--test-shard',
+  '--concurrency',
+  '--timeout',
   '--import',
   '--require',
   '-r',
@@ -190,6 +196,100 @@ function resolveRunBudgetMs(env = process.env, defaultBudgetMs = DEFAULT_RUN_BUD
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : defaultBudgetMs
 }
 
+const TREE_WATCHDOG_SCRIPT = `
+const { spawn, spawnSync } = require('node:child_process');
+const { writeFileSync } = require('node:fs');
+const spec = JSON.parse(process.env.DSB_TREE_RUN_SPEC || '{}');
+const childEnv = { ...process.env };
+delete childEnv.DSB_TREE_RUN_SPEC;
+const child = spawn(spec.command, spec.args, {
+  cwd: process.cwd(),
+  env: childEnv,
+  stdio: 'inherit',
+  detached: process.platform !== 'win32',
+});
+let timedOut = false;
+let killTimer = null;
+const killTree = (sig) => {
+  if (!Number.isInteger(child.pid) || child.pid <= 0) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    return;
+  }
+  try {
+    process.kill(-child.pid, sig);
+    return;
+  } catch {}
+  try { child.kill(sig); } catch {}
+};
+const writeResult = (data) => {
+  try { writeFileSync(spec.statusFile, JSON.stringify(data)); } catch {}
+};
+const timeoutTimer = setTimeout(() => {
+  timedOut = true;
+  killTree('SIGTERM');
+  killTimer = setTimeout(() => killTree('SIGKILL'), 500);
+  killTimer.unref?.();
+}, spec.timeoutMs);
+const forward = (sig) => { killTree(sig); };
+process.on('SIGINT', () => forward('SIGINT'));
+process.on('SIGTERM', () => forward('SIGTERM'));
+child.on('error', (err) => {
+  clearTimeout(timeoutTimer);
+  if (killTimer) clearTimeout(killTimer);
+  writeResult({ error: { code: err.code || '', message: err.message } });
+  process.exit(1);
+});
+child.on('close', (code, signal) => {
+  clearTimeout(timeoutTimer);
+  if (killTimer) clearTimeout(killTimer);
+  writeResult({ status: code, signal, timedOut });
+  process.exit(0);
+});
+`.trim()
+
+function spawnSyncWithTreeKill(command, args, { cwd, env, stdio = 'inherit', timeout }) {
+  if (!Number.isSafeInteger(timeout) || timeout <= 0) {
+    return spawnSync(command, args, { cwd, env, stdio })
+  }
+  const statusDir = mkdtempSync(join(tmpdir(), 'dsb-app-tree-'))
+  const statusFile = join(statusDir, 'status.json')
+  try {
+    const res = spawnSync(process.execPath, ['-e', TREE_WATCHDOG_SCRIPT], {
+      cwd,
+      env: {
+        ...env,
+        DSB_TREE_RUN_SPEC: JSON.stringify({ command, args, timeoutMs: timeout, statusFile }),
+      },
+      stdio,
+      timeout: timeout + 15_000,
+    })
+    if (existsSync(statusFile)) {
+      const parsed = JSON.parse(readFileSync(statusFile, 'utf8'))
+      if (parsed.timedOut) {
+        return {
+          status: null,
+          signal: null,
+          error: Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' }),
+        }
+      }
+      if (parsed.error) {
+        return {
+          status: null,
+          signal: null,
+          error: Object.assign(new Error(parsed.error.message || 'spawn error'), {
+            code: parsed.error.code || undefined,
+          }),
+        }
+      }
+      return { status: parsed.status ?? null, signal: parsed.signal ?? null, error: undefined }
+    }
+    return res
+  } finally {
+    try { rmSync(statusDir, { recursive: true, force: true }) } catch {}
+  }
+}
+
 function runBatch(files, {
   forceExit,
   timeoutMs,
@@ -197,13 +297,16 @@ function runBatch(files, {
   extraArgs,
   spawnTimeoutMs = null,
   deadlineMs = null,
+  runBudgetMs = null,
   cwd = APP_ROOT,
   importModule = './test/reset-env.mjs',
   env = process.env,
   log = line => console.error(line),
   label = 'app/scripts/run-tests.mjs',
 }) {
-  const batchCapMs = resolveRunBudgetMs(env)
+  const batchCapMs = Number.isSafeInteger(runBudgetMs) && runBudgetMs > 0
+    ? runBudgetMs
+    : resolveRunBudgetMs(env)
   const baseTimeoutMs = Number.isSafeInteger(spawnTimeoutMs) && spawnTimeoutMs > 0
     ? spawnTimeoutMs
     : (forceExit ? batchCapMs : computeSpawnTimeoutMs(files.length, timeoutMs, concurrency, batchCapMs))
@@ -223,7 +326,7 @@ function runBatch(files, {
   if (forceExit) nodeArgs.push('--test-force-exit')
   nodeArgs.push(...extraArgs, ...files)
 
-  const res = spawnSync(process.execPath, nodeArgs, {
+  const res = spawnSyncWithTreeKill(process.execPath, nodeArgs, {
     cwd,
     env,
     stdio: 'inherit',
@@ -281,6 +384,7 @@ export function runAppBatches({
       extraArgs,
       spawnTimeoutMs,
       deadlineMs: cleanDeadlineMs,
+      runBudgetMs: effectiveBudgetMs,
       cwd,
       importModule,
       env,
@@ -299,6 +403,7 @@ export function runAppBatches({
       extraArgs,
       spawnTimeoutMs,
       deadlineMs: runDeadlineMs,
+      runBudgetMs: effectiveBudgetMs,
       cwd,
       importModule,
       env,

@@ -268,6 +268,10 @@ jobs:
           path: ds-bot/dev/harness/node_modules
           key: ${{ steps.harness-cache.outputs.cache-primary-key }}
       - run: npm test
+        env:
+          # pack-plugin runs inside a 20m job timeout (plus lint & npm pack); cap the shared
+          # run budget at 15m so a hung test fails with annotations before job cancellation.
+          TEST_SHARD_BATCH_TIMEOUT_MS: '900000'
       - run: npm run lint
       - name: Pack plugin tarball
         run: npm pack

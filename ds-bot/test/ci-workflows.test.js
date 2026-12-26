@@ -2084,4 +2084,26 @@ describe('draft pull request light mode and manual draft full runs', () => {
     assert.notEqual(missing.status, 0)
     assert.match(missing.text, /unexpected requirement flag ''/)
   })
+
+  it('caps unsharded runner budgets below job timeout-minutes in browser and release workflows', () => {
+    const testWf = loadWorkflow('test.yml')
+    const browserJob = testWf.jobs['test-browser']
+    assert.ok(browserJob, 'test.yml: missing test-browser job')
+    const browserStep = browserJob.steps.find(step => step.name === 'Browser tests')
+    assert.ok(browserStep, 'test.yml: missing Browser tests step in test-browser')
+    const browserBudgetMs = Number(browserStep.env?.TEST_SHARD_BATCH_TIMEOUT_MS)
+    assert.equal(browserBudgetMs, 1_200_000)
+    assert.ok(browserBudgetMs < browserJob['timeout-minutes'] * 60_000)
+
+    for (const filename of ['release.yml', 'alpha-release.yml']) {
+      const wf = loadWorkflow(filename)
+      const packJob = wf.jobs['pack-plugin']
+      assert.ok(packJob, `${filename}: missing pack-plugin job`)
+      const testStep = packJob.steps.find(step => String(step.run || '').trim() === 'npm test')
+      assert.ok(testStep, `${filename}: missing npm test step in pack-plugin`)
+      const budgetMs = Number(testStep.env?.TEST_SHARD_BATCH_TIMEOUT_MS)
+      assert.equal(budgetMs, 900_000)
+      assert.ok(budgetMs < packJob['timeout-minutes'] * 60_000)
+    }
+  })
 })
