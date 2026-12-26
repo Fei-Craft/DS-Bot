@@ -2075,6 +2075,33 @@ test('cleanText redacts nested quoted credential assignments without corrupting 
     ['Unexpected " in input\npassword: token="!MY_SECRET" status=500', ['MY_SECRET'], 'Unexpected " in input\npassword: [hidden] status=500'],
     ['Unexpected " in input\nAuthorization: Bearer token="MY_SECRET', ['MY_SECRET'], 'Unexpected " in input\nAuthorization: Bearer [hidden]'],
     ['Unexpected " in input\npassword: token=",SECRET"', ['SECRET'], 'Unexpected " in input\npassword: [hidden]'],
+    // Adjacent closing quote "", non-outer structural/numeric secrets, glued key separators, and multiline inter-field gaps.
+    ['detail="password: token=" my secret""', ['my secret'], 'detail="password: [hidden]"'],
+    ['detail="password: token=" my secret ""', ['my secret'], 'detail="password: [hidden]"'],
+    ['detail="Bearer token=" my secret""', ['my secret'], 'detail="Bearer [hidden]"'],
+    ['detail="Bearer id="k1", sig=" my secret""', ['k1', 'my secret'], 'detail="Bearer [hidden]"'],
+    ['detail="Cookie: sid=" my secret""', ['my secret'], 'detail="Cookie: [hidden]"'],
+    ['{"msg": "Error: unclosed \\" in payload; password: token=\\" my secret \\"x"}', ['my secret'], '{"msg": "Error: unclosed \\" in payload; password: [hidden]"}'],
+    ['password: token=",123456"', ['123456'], 'password: [hidden]'],
+    ['password: token="123456,"', ['123456'], 'password: [hidden]'],
+    ['password: token=";123456"', ['123456'], 'password: [hidden]'],
+    ['password: token="123,456"', ['123,456'], 'password: [hidden]'],
+    ['password: token="123, 456"', ['123, 456'], 'password: [hidden]'],
+    ['password: token="true,false"', ['true,false'], 'password: [hidden]'],
+    ['Authorization: Bearer token=",123456"', ['123456'], 'Authorization: Bearer [hidden]'],
+    ['password: token=":"SECRET"', ['SECRET'], 'password: [hidden]"'],
+    ['Cookie: a=",123"; b=OTHER_SECRET', ['123', 'OTHER_SECRET'], 'Cookie: [hidden]'],
+    ["password: token=', 123 rb' 'MY_SECRET'", ['123 rb'], "password: [hidden] 'MY_SECRET'"],
+    ['password: token="MY_SECRET"/api_key="SECRET2"', ['MY_SECRET', 'SECRET2'], 'password: [hidden]/api_key="[hidden]"'],
+    ['Bearer token="MY_SECRET"/api_key="SECRET2"', ['MY_SECRET', 'SECRET2'], 'Bearer [hidden]/api_key="[hidden]"'],
+    ['password: token="MY_SECRET".password="SECRET2"', ['MY_SECRET', 'SECRET2'], 'password: [hidden].password="[hidden]"'],
+    ['password: token="MY_SECRET"+secret="SECRET2"', ['MY_SECRET', 'SECRET2'], 'password: [hidden]+secret="[hidden]"'],
+    ['Authorization: Bearer token="MY_SECRET";api_key="SECRET2"', ['MY_SECRET', 'SECRET2'], 'Authorization: Bearer [hidden];api_key="[hidden]"'],
+    ['Authorization: Basic u="MY_SECRET";token="SECRET2"', ['MY_SECRET', 'SECRET2'], 'Authorization: Basic [hidden];token="[hidden]"'],
+    ['Authorization: Bearer token="MY_SECRET"!api_key="SECRET2"', ['MY_SECRET', 'SECRET2'], 'Authorization: Bearer [hidden]!api_key="[hidden]"'],
+    ['Authorization: Bearer token="MY_SECRET"@token="SECRET2"', ['MY_SECRET', 'SECRET2'], 'Authorization: Bearer [hidden]@token="[hidden]"'],
+    ['error="line1\nBasic Ym9iOnNlY3JldDE=" next="hello"', ['Ym9iOnNlY3JldDE='], 'error="line1\nBasic [hidden]" next="hello"'],
+    ['...Basic Ym9iOnNlY3JldDE=" next="hello"', ['Ym9iOnNlY3JldDE='], '...Basic [hidden]" next="hello"'],
     ['non-credential detail="foo" and status=500', [], 'non-credential detail="foo" and status=500'],
   ]
 
@@ -2087,15 +2114,21 @@ test('cleanText redacts nested quoted credential assignments without corrupting 
     assert.equal(cleanText(out, { home: '' }), expected)
   }
 
-  // Linear-time O(N) performance and ReDoS verification for quote tracker, JSON literal gap, and Bearer metadata scanning.
+  // Linear-time O(N) performance and ReDoS verification for quote tracker, JSON literal/prose/structural gaps, and Bearer metadata scanning.
   const started = performance.now()
   assert.equal(cleanText(`password: token=",${'1'.repeat(60)}!"`, { home: '' }), 'password: [hidden]')
   assert.equal(cleanText(`Bearer a=",${'1'.repeat(60)}!"`, { home: '' }), 'Bearer [hidden]')
+  cleanText(`"Bearer a=" ${','.repeat(40)}X" "y"`, { home: '' })
+  cleanText(`"Bearer a=" ${' '.repeat(50_000)}X" "y"`, { home: '' })
+  cleanText(`"Bearer a=" ${'a '.repeat(25_000)}X" "y"`, { home: '' })
+  cleanText(`password: a="${','.repeat(20_000)}X"`, { home: '' })
+  cleanText(`Bearer id="1", ${"detail=\"Bearer id='2', ".repeat(2_000)}`, { home: '' })
+  cleanText(`Bearer a="1", ${'detail="Bearer id=\\"2\\", '.repeat(2_000)}`, { home: '' })
   cleanText(`Failed "Basic Ym9iOnNlY3JldDE=" ${'a '.repeat(40)}! "x"`, { home: '' })
   cleanText(`Bearer id="k1", ${'detail="Bearer x", '.repeat(2_000)}`, { home: '' })
   cleanText(`Bearer id="k1", ${'code=401, '.repeat(5_000)}`, { home: '' })
   cleanText(`"Basic Ym9iOnNlY3JldDE=", `.repeat(5_000), { home: '' })
   cleanText(`password: a="b" `.repeat(5_000), { home: '' })
   const elapsed = performance.now() - started
-  assert.ok(elapsed < 250, `nested quoted assignment cleanText must finish in linear time (<250ms), took ${elapsed.toFixed(1)}ms`)
+  assert.ok(elapsed < 600, `nested quoted assignment cleanText must finish in linear time (<600ms), took ${elapsed.toFixed(1)}ms`)
 })
