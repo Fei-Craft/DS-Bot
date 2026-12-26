@@ -168,6 +168,8 @@ function MapView({ node, lookup, setInput, t = english, editable = true, ask }) 
           style: mapStyleFor(mapColorScheme(host)),
           ...data.center !== void 0 ? { center: data.center } : {},
           zoom: data.zoom,
+          // Scrolling past a map scrolls the page; pinching, two fingers or the buttons move the map.
+          cooperativeGestures: true,
           attributionControl: { compact: true, customAttribution: MAP_ATTRIBUTION },
           locale: {
             "Map.Title": t("Map"),
