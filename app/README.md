@@ -52,6 +52,10 @@ The app installs the local packages `ds-bot` and `dsbot-engine` (from `app/engin
 - Edits to Host code (`ds-bot/src/host`, `ds-bot/src/shared`, `ds-bot/src/deep-view`, `ds-bot/src/office`, the plugin entry files, `app/src`, `app/engine`) are not synced while the app runs. Quit DS Bot from the tray, and the launcher rebuilds the plugin, syncs the copies and reopens the app.
 - Ctrl+C in the terminal stops the launcher and the app.
 
+## Start in the Windows tray
+
+After completing setup, append `--start-hidden` to a Windows shortcut target, for example `"C:\Apps\DS Bot\DS Bot.exe" --start-hidden`. This does not register a login item. When the tray is available, the app starts without showing the splash or team window. Open it from the tray or launch it without the flag. Setup, prompts and startup errors still appear.
+
 ## Profile, first start & import
 
 The Host profile `profiles/ds-bot` always prepends four bundles (migrating legacy `@deepseek-ai/dsh-web-app` to `dsbot-engine` automatically):
