@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { SOURCE_KIND } from '../src/host/constants.js'
 import { closedOutcome } from '../src/shared/closed-cards.js'
 import { isRefusedViewResult, viewRevisionOf } from '../src/shared/view-in-place.js'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -533,11 +533,11 @@ test('resolvedViews persist per session out of state.json, survive restart, and 
   assert.equal(existsSync(join(home, 'resolved-views', resolvedViewsFile('s1'))), true)
   assert.equal(existsSync(join(home, 'resolved-views', resolvedViewsFile('old-part'))), true)
 
-  // /api/bot/state omits full resolvedViews and only advertises lightweight active-session revisions.
+  // /api/bot/state omits full resolvedViews and only advertises lightweight active-session epoch:seq tokens.
   const stateRes = await first.call('state', {})
   assert.equal(stateRes.ok, true)
   assert.equal(Object.hasOwn(stateRes.value, 'resolvedViews'), false, '/api/bot/state must not broadcast resolvedViews')
-  assert.equal(stateRes.value.resolvedViewsRev.s1 >= 1, true, 'active session with views has a revision')
+  assert.match(String(stateRes.value.resolvedViewsRev.s1), /^[^:]+:[1-9]\d*$/, 'active session with views has an epoch:seq token')
   assert.equal(Object.hasOwn(stateRes.value.resolvedViewsRev, 'old-part'), false, 'archived earlier part stays out of live rev map')
 
   // Write 80 in-place updated cards into s1; state.json must still stay empty of resolvedViews.
@@ -576,7 +576,10 @@ test('resolvedViews persist per session out of state.json, survive restart, and 
   // Unknown session returns empty without leaking; over-limit queries are rejected.
   const unknownRes = await first.call('resolved-views', { sessionId: 'not-in-team', keys: ['@1:legacy'] })
   assert.equal(unknownRes.ok, true)
-  assert.deepEqual(unknownRes.value, { rev: 0, entries: {} })
+  assert.equal(typeof unknownRes.value.epoch, 'string')
+  assert.ok(unknownRes.value.epoch.length > 0)
+  assert.equal(unknownRes.value.rev, 0)
+  assert.deepEqual(unknownRes.value.entries, {})
   const invalidKeys = await first.call('resolved-views', { sessionId: 's1', keys: Array.from({ length: 65 }, (_, i) => `k${i}`) })
   assert.equal(invalidKeys.ok, false)
   assert.equal(invalidKeys.error.code, 'bot/invalid')
@@ -613,6 +616,111 @@ test('resolvedViews persist per session out of state.json, survive restart, and 
   await second.rt.deleteResolvedViews(['s1', 'old-part'])
   assert.equal(existsSync(join(home, 'resolved-views', resolvedViewsFile('s1'))), false)
   assert.equal(existsSync(join(home, 'resolved-views', resolvedViewsFile('old-part'))), false)
+
+  // Monotonic revSeq never resets to 1 after delete/recreate within the same host boot.
+  const revAfterDelete = (await second.call('resolved-views', { sessionId: 's1', keys: ['@1:legacy'] })).value.rev
+  assert.ok(revAfterDelete >= 2, 'delete advances monotonic revSeq rather than resetting to 0')
+  await second.rt.setResolvedViews('s1', { '@1:reborn': { callId: 'r1', base: 0, step: 1, revision: 1, title: 'Reborn', view: metric(42), interactive: false } })
+  const revAfterRecreate = (await second.call('resolved-views', { sessionId: 's1', keys: ['@1:reborn'] })).value
+  assert.ok(revAfterRecreate.rev > revAfterDelete, 'recreating a deleted session advances revSeq monotonically')
+  assert.equal(revAfterRecreate.entries['@1:reborn']?.view?.value, 42)
+})
+
+test('read-only secondary host revalidates resolved-views disk stamps and concurrent delete/refresh never resurrect stale data', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-resolved-views-ro-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['b1'],
+    revision: 1,
+    bots: { b1: { id: 'b1', name: 'Chief', sessionId: 's1', createdAt: 1 } },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+
+  const bootHost = () => {
+    let route
+    const ctx = fakeContext()
+    ctx.workspaceRegistry = { get: () => undefined, list: () => [], archiveSession: async () => {} }
+    const origRegister = ctx.connection.fetch.register
+    ctx.connection.fetch.register = (r) => { route = r; return origRegister(r) }
+    const rt = createRuntime(ctx, { home, github: false })
+    const call = async (endpoint, payload = {}) => (await (await route.fetch(new Request('http://localhost/api/bot', {
+      method: 'POST',
+      body: JSON.stringify({ endpoint, payload }),
+    }))).json())
+    return { ctx, rt, call }
+  }
+
+  // Part A: Real read-only secondary host (another live process holds state.lock).
+  const lockPath = join(home, 'state.lock')
+  writeFileSync(lockPath, JSON.stringify({ pid: process.ppid, host: hostname(), token: 'writer-dsh', since: Date.now() }))
+  const reader = bootHost()
+  t.after(async () => { await reader.ctx.dispose() })
+  await reader.rt.load()
+  assert.notEqual(reader.rt.readOnly(), undefined, 'secondary host boots genuinely read-only when another process holds state.lock')
+
+  // Host B initially observes missing file and caches null.
+  const roInitial = await reader.call('resolved-views', { sessionId: 's1', keys: ['@1:rep'] })
+  assert.equal(roInitial.ok, true)
+  assert.deepEqual(roInitial.value.entries, {})
+
+  // Simulate Host A atomically writing resolved-views/s1.json without touching state.json.
+  const { resolvedViewsFile } = await import('../src/host/resolved-views.js')
+  const rvDir = join(home, 'resolved-views')
+  const rvFile = join(rvDir, resolvedViewsFile('s1'))
+  mkdirSync(rvDir, { recursive: true })
+  const writeAtomic = (data) => {
+    const tmp = `${rvFile}.${Math.random().toString(16).slice(2)}.tmp`
+    writeFileSync(tmp, JSON.stringify(data))
+    renameSync(tmp, rvFile)
+  }
+  writeAtomic({ '@1:rep': { callId: 'c1', base: 0, step: 1, revision: 2, title: '', view: metric(55), interactive: false } })
+
+  // Host B must revalidate disk stamp and return Host A's fresh snapshot immediately.
+  const roFresh = await reader.call('resolved-views', { sessionId: 's1', keys: ['@1:rep'] })
+  assert.equal(roFresh.ok, true)
+  assert.equal(roFresh.value.entries['@1:rep']?.view?.value, 55, 'read-only host picks up writer updates without state.json rewrite')
+  assert.ok(roFresh.value.rev >= 1)
+
+  // Host A atomically replaces resolved-views/s1.json with v3; Host B detects the new inode/stamp and bumps rev.
+  writeAtomic({ '@1:rep': { callId: 'c1', base: 0, step: 1, revision: 3, title: '', view: metric(88), interactive: false } })
+  const roUpdated = await reader.call('resolved-views', { sessionId: 's1', keys: ['@1:rep'] })
+  assert.equal(roUpdated.value.entries['@1:rep']?.view?.value, 88)
+  assert.ok(roUpdated.value.rev > roFresh.value.rev, 'read-only host bumps rev when disk file changes')
+
+  // Host A deletes resolved-views/s1.json; Host B observes deletion via stamp revalidation ('missing').
+  unlinkSync(rvFile)
+  const roAfterDelete = await reader.call('resolved-views', { sessionId: 's1', keys: ['@1:rep'] })
+  assert.deepEqual(roAfterDelete.value.entries, {})
+  assert.ok(roAfterDelete.value.rev > roUpdated.value.rev)
+  await reader.ctx.dispose()
+  rmSync(lockPath, { force: true })
+
+  // Part B: Writable host concurrency — onRefresh awaits pendingOps and deleteResolvedViews never resurrects.
+  const writer = bootHost()
+  t.after(async () => { await writer.ctx.dispose() })
+  await writer.rt.load()
+  assert.equal(writer.rt.readOnly(), undefined, 'writer host owns the real team write lease')
+  const tool = writer.rt.teamTools.find(entry => entry.name === 'show_view')
+  writer.rt.live.set('s1', { texts: [], shown: 0, turn: 1, calls: new Map([['c1', { name: 'show_view', step: 1, seq: 1, since: 1001 }]]) })
+  await tool.execute({ view_id: 'rep', view: metric(10) }, { agent: { id: 's1' }, callId: 'c1' })
+  writer.rt.live.set('s1', { texts: [], shown: 0, turn: 1, calls: new Map([['c2', { name: 'show_view', step: 2, seq: 2, since: 1002 }]]) })
+  await tool.execute({ view_id: 'rep', base_revision: 1, view: metric(55) }, { agent: { id: 's1' }, callId: 'c2' })
+  assert.equal(existsSync(rvFile), true, 'writer persists resolved-views/s1.json on disk')
+
+  const writePromise = writer.rt.setResolvedViews('s1', { '@1:rep': { callId: 'c1', base: 0, step: 1, revision: 4, title: '', view: metric(99), interactive: false } })
+  const refreshPromise = writer.rt.refresh()
+  await Promise.all([writePromise, refreshPromise])
+  assert.equal((await writer.rt.loadResolvedViews('s1'))?.['@1:rep']?.view?.value, 99, 'onRefresh awaits pendingOps and preserves latest write')
+
+  const delPromise = writer.rt.deleteResolvedViews(['s1'])
+  const concurrentLoad = writer.rt.loadResolvedViews('s1')
+  const [, loadedDuringDelete] = await Promise.all([delPromise, concurrentLoad])
+  assert.equal(loadedDuringDelete, undefined, 'loadResolvedViews during deleteResolvedViews never resurrects deleted data')
+  assert.equal(existsSync(rvFile), false, 'deleted resolved-views file is removed from disk')
 })
 
 test('WidgetCell coalesces on-demand resolved-views fetches, refreshes in place without blanking, rejects stale out-of-order replies, and falls back on error', async () => {
@@ -739,18 +847,124 @@ test('WidgetCell coalesces on-demand resolved-views fetches, refreshes in place 
   tree = draw({ roster: { ...rosterV1, resolvedViewsRev: { s1: 3 } }, calls: callsWithThird })
   assert.deepEqual(metricValues(tree), ['v30', 'v50'], 'late lower-rev response does not overwrite newer rev 3')
 
-  // 3. Failure fallback (fail-open): a fresh session whose RPC fails still renders from call args.
+  // 3. Host restart (new boot epoch with lower rev): open client accepts lower rev in new epoch,
+  //    ignores stale pre-poll old-epoch rev without looping, and discards late old-epoch RPCs.
+  const rosterBoot1 = { ...rosterV1, resolvedViewsRev: { s1: 'boot1:5' } }
+  tree = draw({ roster: rosterBoot1, calls: callsWithThird })
+  await Promise.resolve()
+  const boot1InFlight = resolvers.shift()
+  boot1InFlight.resolve({
+    epoch: 'boot1',
+    rev: 5,
+    entries: {
+      '@1:report': { callId: 'a', base: 0, step: 1, callTime: 1001, revision: 1, title: '', view: metric('v50b1'), interactive: false },
+    },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  tree = draw({ roster: rosterBoot1, calls: callsWithThird })
+  assert.deepEqual(metricValues(tree), ['v50b1', 'v50'])
+
+  // Start a slow request under boot1 (before restart), then host restarts as boot2 with rev=1.
+  const callsBoot2 = [
+    ...callsWithThird,
+    { turn: 1, step: 4, callTime: 1004, revision: 4, callId: 'd', args: { view_id: 'report', base_revision: 3, view: metric('v60b2') } },
+  ]
+  tree = draw({ roster: rosterBoot1, calls: callsBoot2 })
+  await Promise.resolve()
+  const staleBoot1Rpc = resolvers.shift()
+
+  // Host restarts with new epoch 'boot2' and rev=1 (lower than boot1's 5); open client keeps card visible while fetching.
+  const rosterBoot2 = { ...rosterV1, resolvedViewsRev: { s1: 'boot2:1' } }
+  tree = draw({ roster: rosterBoot2, calls: callsBoot2 })
+  assert.deepEqual(metricValues(tree), ['v50b1', 'v50'], 'host epoch switch keeps card visible while refetching')
+  await Promise.resolve()
+  const freshBoot2Rpc = resolvers.shift()
+  freshBoot2Rpc.resolve({
+    epoch: 'boot2',
+    rev: 1,
+    entries: {
+      '@1:report': { callId: 'a', base: 0, step: 1, callTime: 1001, revision: 1, title: '', view: metric('v60b2'), interactive: false },
+      '@50:summary': { callId: 'x', base: 0, step: 1, callTime: 5001, revision: 1 },
+    },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  tree = draw({ roster: rosterBoot2, calls: callsBoot2 })
+  assert.deepEqual(metricValues(tree), ['v60b2', 'v50'], 'client accepts lower rev=1 in new boot2 epoch')
+
+  // Late response from retired boot1 (even with higher rev=5) must be ignored.
+  staleBoot1Rpc.resolve({
+    epoch: 'boot1',
+    rev: 5,
+    entries: {
+      '@1:report': { callId: 'a', base: 0, step: 1, callTime: 1001, revision: 1, title: '', view: metric('v50b1'), interactive: false },
+    },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  const reqCountBeforeStalePoll = requests.length
+  // A stale pre-poll state frame still advertising retired boot1:5 must not trigger a refetch loop.
+  tree = draw({ roster: rosterBoot1, calls: callsBoot2 })
+  await Promise.resolve()
+  assert.equal(requests.length, reqCountBeforeStalePoll, 'stale retired boot1 poll does not trigger refetch loop')
+  assert.deepEqual(metricValues(tree), ['v60b2', 'v50'])
+
+  // 4. StrictMode / rapid unmount-remount before microtask: doneToken must not be consumed before firing.
   unmount()
   resetResolvedViewsCache()
   requests.length = 0
   resolvers.length = 0
-  const errCalls = [{ turn: 1, step: 1, callTime: 1001, revision: 1, callId: 'e1', args: { view_id: 'fallback', view: metric('v77') } }]
-  tree = draw({ roster: rosterV1, calls: errCalls })
-  assert.deepEqual(metricValues(tree), [])
-  await Promise.resolve()
-  resolvers.shift().reject(new Error('offline'))
-  await new Promise(resolve => setImmediate(resolve))
-  tree = draw({ roster: rosterV1, calls: errCalls })
-  assert.deepEqual(metricValues(tree), ['v77'], 'failed on-demand fetch falls back to call args instead of staying blank')
+  const smCalls = [{ turn: 1, step: 1, callTime: 1001, revision: 1, callId: 'sm1', done: true, args: { view_id: 'strict', view: metric('v1') } }]
+  const smRoster = { bots: [], byId: {}, roomsById: {}, views: {}, resolvedViewsRev: {} }
+  draw({ roster: smRoster, calls: smCalls })
+  // Unmount synchronously before queued microtask executes -> microtask skips with 0 listeners.
   unmount()
+  await Promise.resolve()
+  assert.equal(requests.length, 0, 'unmounted cell cancels microtask without dispatching RPC')
+  // Remount same settled cell -> doneToken was NOT consumed early, so RPC still dispatches.
+  draw({ roster: smRoster, calls: smCalls })
+  await Promise.resolve()
+  assert.equal(requests.length, 1, 'remounted settled cell still dispatches done refresh RPC')
+  resolvers.shift().resolve({ epoch: 'boot3', rev: 1, entries: { '@1:strict': { callId: 'sm1', base: 0, step: 1, callTime: 1001, revision: 1, title: '', view: metric('v99'), interactive: false } } })
+  await new Promise(resolve => setImmediate(resolve))
+  tree = draw({ roster: smRoster, calls: smCalls })
+  assert.deepEqual(metricValues(tree), ['v99'])
+
+  // 5. Failure fallback (fail-open) + archived session retry after cooldown (hostRev === 0).
+  unmount()
+  resetResolvedViewsCache()
+  requests.length = 0
+  resolvers.length = 0
+  const origNow = Date.now
+  let fakeNow = 1_000_000
+  Date.now = () => fakeNow
+  try {
+    const archivedRoster = { bots: [], byId: { s1: { id: 'b1', sessionId: 's2' } }, roomsById: {}, views: {}, resolvedViewsRev: {} }
+    const errCalls = [{ turn: 1, step: 1, callTime: 1001, revision: 1, callId: 'e1', args: { view_id: 'fallback', view: metric('v77') } }]
+    tree = draw({ roster: archivedRoster, calls: errCalls })
+    assert.deepEqual(metricValues(tree), [])
+    await Promise.resolve()
+    assert.equal(requests.length, 1)
+    resolvers.shift().reject(new Error('offline'))
+    await new Promise(resolve => setImmediate(resolve))
+    tree = draw({ roster: archivedRoster, calls: errCalls })
+    assert.deepEqual(metricValues(tree), ['v77'], 'failed on-demand fetch falls back to call args instead of staying blank')
+    await Promise.resolve()
+    assert.equal(requests.length, 1, 'failure cooldown prevents immediate infinite retry loop')
+
+    // After cooldown expires, archived session retries cleanly even while hostRev remains 0.
+    fakeNow += 6_000
+    tree = draw({ roster: archivedRoster, calls: errCalls })
+    await Promise.resolve()
+    assert.equal(requests.length, 2, 'archived session retries after failure cooldown elapses')
+    resolvers.shift().resolve({
+      epoch: 'boot3',
+      rev: 1,
+      entries: { '@1:fallback': { callId: 'e1', base: 0, step: 1, callTime: 1001, revision: 1, title: '', view: metric('v88'), interactive: false } },
+    })
+    await new Promise(resolve => setImmediate(resolve))
+    tree = draw({ roster: archivedRoster, calls: errCalls })
+    assert.deepEqual(metricValues(tree), ['v88'], 'retried archived fetch replaces fallback with persisted snapshot')
+  } finally {
+    Date.now = origNow
+    unmount()
+  }
 })
