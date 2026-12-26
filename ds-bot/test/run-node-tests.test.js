@@ -115,6 +115,24 @@ test('buildNodeTestArgs keeps all space-separated Node 24 value options paired w
   )
 })
 
+test('buildNodeTestArgs rejects trailing value-taking flags without a value instead of stealing positional paths', () => {
+  const sys24 = { availableParallelism: 10, totalmem: 24 * GiB, platform: 'darwin' }
+  for (const argv of [
+    ['--test', 'test/a.test.js', '--test-name-pattern'],
+    ['--test', 'test/a.test.js', '--import'],
+    ['--test', 'test/a.test.js', '--test-concurrency'],
+    ['--test', 'test/a.test.js', '-r'],
+    ['--test', '--test-name-pattern'],
+    ['--test', '--import'],
+  ]) {
+    const trailing = argv.at(-1)
+    assert.throws(
+      () => buildNodeTestArgs(argv, { env: {}, system: sys24 }),
+      new RegExp(`Option "${trailing.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}" requires a value`, 'u'),
+    )
+  }
+})
+
 test('buildNodeTestArgs injects computed concurrency, honors DSB_TEST_CONCURRENCY, and never duplicates explicit --test-concurrency', () => {
   const sys24 = { availableParallelism: 10, totalmem: 24 * GiB, platform: 'darwin' }
 
@@ -279,6 +297,22 @@ test('runNodeTests delegates cleanly to spawnImpl, forwards signals, cleans up l
   })
   assert.equal(invalidEnv.status, 2)
   assert.match(invalidEnv.stderr, /Invalid DSB_TEST_CONCURRENCY/u)
+
+  // Trailing value-taking flags after a positional test path must fail with an explicit
+  // argument error instead of hoisting ahead of the positional and stealing it as their value.
+  for (const trailingFlag of ['--test-name-pattern', '--import']) {
+    writeFileSync(markerFile, '')
+    const missingVal = spawnSync(process.execPath, [LAUNCHER, '--test', passFile, trailingFlag], {
+      encoding: 'utf8',
+      env: { ...childEnv, DSB_TEST_CONCURRENCY: '2' },
+    })
+    assert.equal(missingVal.status, 2, `expected exit 2 for trailing ${trailingFlag}, got ${missingVal.status}\n${missingVal.stdout}\n${missingVal.stderr}`)
+    assert.match(
+      missingVal.stderr,
+      new RegExp(`Option "${trailingFlag.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}" requires a value`, 'u'),
+    )
+    assert.equal(readFileSync(markerFile, 'utf8'), '', `trailing ${trailingFlag} must not run tests`)
+  }
 })
 
 test('isCliEntrypoint resolves symlinks and normalizes Windows path casing', () => {

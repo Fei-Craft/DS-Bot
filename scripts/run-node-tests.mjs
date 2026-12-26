@@ -189,10 +189,14 @@ function partitionArgs(argv) {
       break
     }
     if (arg.startsWith('-') && arg !== '-') {
-      flags.push(arg)
-      if (takesSeparateValue(arg) && i + 1 < argv.length) {
-        flags.push(argv[i + 1])
+      if (takesSeparateValue(arg)) {
+        if (i + 1 >= argv.length) {
+          throw new Error(`Option "${arg}" requires a value`)
+        }
+        flags.push(arg, argv[i + 1])
         i += 1
+      } else {
+        flags.push(arg)
       }
     } else {
       positionals.push(arg)
