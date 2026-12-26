@@ -619,6 +619,16 @@ test('a watch set for a new duty goes with it, also when that turn is cut in two
   assert.equal(duties.at(-1), undefined)
 })
 
+test('ending no duty does not end the one the user gives meanwhile', async (t) => {
+  const host = await start(t)
+  const folder = mkdtempSync(join(tmpdir(), 'ds-bot-moves-'))
+  t.after(() => rmSync(folder, { recursive: true, force: true }))
+  host.open('b', host.userWrites('b')); host.end('b')
+  host.rt.approveFolder = async () => { await host.rt.updateBot('b', { duty: DUTY }) }
+  assert.match(await host.call('update_bot', { duty: '', work_dir: folder }), /^Updated /)
+  assert.equal(host.bot().duty.text, DUTY)
+})
+
 test('a look brings what a watch did not wake the Bot for, once', async (t) => {
   const host = await start(t, { bot: CARES })
   const { router } = host.rt.events
@@ -827,6 +837,8 @@ test('in a turn of its own a Bot sets no scheduled task and changes none', async
   for (const name of ['schedule_create', 'schedule_delete']) assert.match(refused(name), /come_back/)
   for (const action of ['update', 'delete']) assert.match(refused('schedule_edit', { action, id: 't1' }), /come_back/)
   for (const action of ['create', 'edit', 'delete']) assert.match(refused('schedule_script', { action }), /come_back/)
+  assert.match(refused('schedule_script', { action: 'run', dry_run: false }), /come_back/)
+  assert.equal(refused('schedule_script', { action: 'run' }), undefined, 'trying it out changes nothing')
   assert.equal(refused('schedule_script', { action: 'list' }), undefined)
   host.end('b')
   host.open('b', host.userWrites('b', 'Every morning at nine'))

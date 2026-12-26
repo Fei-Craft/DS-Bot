@@ -51,13 +51,15 @@ export function putAside(aside, event, kept = ASIDE_KEPT) {
   return cleanAside({ items: items.slice(over), more: (aside?.more ?? 0) + over })
 }
 
-export const withoutEvent = (aside, event) => withoutItems(aside, { items: [{ key: keyOf(event) }] })
+export const withoutEvent = (aside, event) => aside && cleanAside({ ...aside, items: aside.items.filter(({ key }) => key !== keyOf(event)) })
 
-// What is left once `shown` was told. Something newer about the same thing stays.
+// What is left once `shown` was told. Something newer about the same thing stays. What was pushed
+// out meanwhile counts as older, and was told all the same.
 export function withoutItems(aside, shown) {
   if (aside === undefined) return undefined
-  const told = ({ key, title }) => shown.items.some(item => item.key === key && (item.title === undefined || item.title === title))
-  return cleanAside({ items: aside.items.filter(item => !told(item)), more: (aside.more ?? 0) - (shown.more ?? 0) })
+  const pushedOut = aside.more > 0 ? shown.items.filter(({ key }) => !aside.items.some(item => item.key === key)).length : 0
+  const told = ({ key, title }) => shown.items.some(item => item.key === key && item.title === title)
+  return cleanAside({ items: aside.items.filter(item => !told(item)), more: (aside.more ?? 0) - (shown.more ?? 0) - pushedOut })
 }
 
 export const asideCount = aside => (aside?.items.length ?? 0) + (aside?.more ?? 0)

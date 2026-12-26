@@ -1369,19 +1369,23 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     }
     // One set aside can get through later: whoever sorts the issues adds a label, or it says more.
     // Asked for by when they changed, oldest first, so what came while the app was closed is
-    // caught up on, however much it was.
+    // caught up on, however much it was. A page can hold a single second, when many were labelled
+    // at once: then the next page of it follows. Closed ones come too, and are no longer waited for.
     if (signals.has('issues') && watchObj.only !== undefined && issuesAside.size > 0 && rtState.issuesTo && nowMs >= (rtState.issuesNextAt ?? 0)) {
-      const { data } = await githubGetJson(`${apiBase}/repos/${cfg.repo}/issues?state=open&sort=updated&direction=asc&since=${encodeURIComponent(rtState.issuesTo)}&per_page=${ISSUES_PAGE}`, { headers, nowMs })
+      const { data } = await githubGetJson(`${apiBase}/repos/${cfg.repo}/issues?state=all&sort=updated&direction=asc&since=${encodeURIComponent(rtState.issuesTo)}&per_page=${ISSUES_PAGE}&page=${rtState.issuesPage ?? 1}`, { headers, nowMs })
       const changed = Array.isArray(data) ? data : []
       for (const issue of changed) {
         if (!issuesAside.has(issueId(issue))) continue
         const event = issueEvent(issue, ':through')
-        if (!getsThrough(watchObj.only, event)) continue
-        issuesAside.delete(issueId(issue))
-        emitted.push(event)
+        const through = issue.state !== 'closed' && getsThrough(watchObj.only, event)
+        if (through || issue.state === 'closed') issuesAside.delete(issueId(issue))
+        if (through) emitted.push(event)
       }
-      rtState.issuesTo = changed.at(-1)?.updated_at ?? rtState.issuesTo
-      rtState.issuesNextAt = changed.length < ISSUES_PAGE ? nowMs + ISSUES_AGAIN_MS : 0
+      const full = changed.length >= ISSUES_PAGE
+      const to = changed.at(-1)?.updated_at ?? rtState.issuesTo
+      rtState.issuesPage = full && to === rtState.issuesTo ? (rtState.issuesPage ?? 1) + 1 : 1
+      rtState.issuesTo = to
+      rtState.issuesNextAt = full ? 0 : nowMs + ISSUES_AGAIN_MS
     }
     if (signals.has('issues')) {
       activeEtagKeys.add('issues')
@@ -1400,7 +1404,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           const event = issueEvent(issue)
           if (event.source.actor && ignoreActors.has(event.source.actor.toLowerCase())) continue
           if (!getsThrough(watchObj.only, event)) {
-            if (issuesAside.size === 0) rtState.issuesTo = issue.created_at
+            if (issuesAside.size === 0) Object.assign(rtState, { issuesTo: issue.created_at, issuesPage: 1 })
             issuesAside.add(id)
           }
           emitted.push(event)

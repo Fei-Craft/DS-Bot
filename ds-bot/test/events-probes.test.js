@@ -331,15 +331,17 @@ test('the words of a watch: where they count, and what is kept of the rest', () 
   aside = putAside(putAside(aside, said('4', 'Four'), 9), said('3', 'Three, new'), 9)
   assert.deepEqual(withoutItems(aside, shown), { items: [{ key: '4', title: 'Four' }, { key: '3', title: 'Three, new' }] }, 'what came since stays')
   assert.equal(withoutItems(shown, shown), undefined)
+  aside = putAside(shown, said('5', 'Five'), 2)
+  assert.deepEqual(withoutItems(aside, shown), { items: [{ key: '5', title: 'Five' }] }, 'one that was told and then pushed out is not told of again')
 })
 
 test('a watch with `only` wakes for its words, and the rest comes along with the next that does', async (t) => {
   // GitHub, as far as this goes: 30 at a time, the newest or those that changed since.
   let clock = 0
-  const time = () => new Date(Date.UTC(2026, 0, 1) + (clock += 1) * 1000).toISOString()
+  const time = () => (time.last = new Date(Date.UTC(2026, 0, 1) + (clock += 1) * 1000).toISOString())
   const issue = (number, title, extra = {}) => ({ id: 700 + number, number, title, body: '', user: { login: 'carol' }, labels: [], ...extra })
   const issues = new Map()
-  const put = (...list) => { for (const each of list) { const now = time(); issues.set(each.id, { created_at: issues.get(each.id)?.created_at ?? now, ...each, updated_at: now }) } }
+  const put = (...list) => { for (const each of list) { const now = time(); const { created_at = now } = issues.get(each.id) ?? {}; issues.delete(each.id); issues.set(each.id, { created_at, ...each, updated_at: now }) } }
   put(issue(1, 'Old Android issue'))
   const asked = []
   const { baseUrl } = await startHttpServer(t, (req, res) => {
@@ -348,9 +350,10 @@ test('a watch with `only` wakes for its words, and the rest comes along with the
     const all = [...issues.values()]
     const page = query.get('sort') === 'updated'
       ? all.filter(each => each.updated_at >= query.get('since')).sort((a, b) => a.updated_at.localeCompare(b.updated_at))
-      : all.sort((a, b) => b.created_at.localeCompare(a.created_at))
+      : all.filter(each => each.state !== 'closed').sort((a, b) => b.created_at.localeCompare(a.created_at))
+    const from = 30 * (Number(query.get('page') ?? 1) - 1)
     res.writeHead(200, { 'Content-Type': 'application/json', ETag: `"v${clock}"` })
-    res.end(JSON.stringify(page.slice(0, 30)))
+    res.end(JSON.stringify(page.slice(from, from + 30)))
   })
   const events = { allowLoopbackHttp: true }
   const h = createHost(t, { eventsConfig: events })
@@ -397,6 +400,23 @@ test('a watch with `only` wakes for its words, and the rest comes along with the
   assert.equal(texts(h2).length, 3)
   await comes(h2, issue(3, 'The queue stalls', { body: 'Also with 安卓, again' }), issue(5, 'It hangs', { labels: [{ name: 'area/android' }] }))
   assert.equal(texts(h2).length, 3, 'each wakes once')
+  // Many changed in the same second, more than one page of them, and the one that counts is last.
+  await comes(h2, issue(7, 'It is slow'))
+  for (let i = 0; i < 65; i += 1) put(issue(200 + i, `Pull request ${i}`, { pull_request: {} }))
+  put(issue(7, 'It is slow', { labels: [{ name: 'android' }] }))
+  for (const each of issues.values()) if (each.number >= 200 || each.number === 7) each.updated_at = time.last
+  for (let i = 0; i < 4; i += 1) await later(h2)
+  assert.equal(texts(h2).length, 4)
+  assert.match(texts(h2)[3], /Issue #7: It is slow/)
+  // One that is closed is not waited for, and with none left nothing more is asked.
+  await comes(h2, issue(8, 'Never mind'))
+  for (let i = 0; i < 4; i += 1) await later(h2)
+  asked.length = 0
+  await comes(h2, issue(8, 'Never mind', { state: 'closed' }), issue(2, 'Desktop window flickers', { state: 'closed' }))
+  await later(h2); await later(h2)
+  assert.equal(asked.filter(query => query.get('sort') === 'updated').length, 1)
+  await comes(h2, issue(9, 'Something else'))
+  await later(h2)
   // Not at every look: without a token GitHub answers 60 times an hour.
   asked.length = 0
   for (let i = 0; i < 6; i += 1) { now += 90_000; await h2.rt.events.pollWatch(watch.id, { nowMs: now }) }
@@ -405,8 +425,8 @@ test('a watch with `only` wakes for its words, and the rest comes along with the
   // Without the words everything wakes again, but nothing old.
   h2.rt.events.router.saveWatch({ id: watch.id, only: [] }, { isUser: true })
   await comes(h2, issue(6, 'A crash on start'))
-  assert.equal(texts(h2).length, 4)
-  assert.match(texts(h2)[3], /Issue #6/)
+  assert.equal(texts(h2).length, 5)
+  assert.match(texts(h2)[4], /Issue #6/)
 })
 
 test('what one watch sets aside still reaches the others, and a group is told of it once', async (t) => {
