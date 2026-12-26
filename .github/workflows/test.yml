@@ -599,27 +599,53 @@ jobs:
           PR_HEAD_REF: ${{ github.head_ref }}
           PR_BASE_REF: ${{ github.base_ref }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           RELEASE_PR: ${{ needs.changes.outputs.release_pr }}
         run: |
+          set -euo pipefail
           args=(--branch "$PR_HEAD_REF" --base-branch "$PR_BASE_REF")
           if [ "$RELEASE_PR" = "true" ]; then
             args+=(--release)
           fi
-          # Unshallow commit + tree history without downloading historical file blobs so PR
-          # hygiene inspects every PR commit while git archive HEAD stayed on a fast depth-1 clone.
-          # Fetch by checked-out HEAD SHA rather than PR merge ref so reruns succeed even if
-          # GitHub has removed refs/pull/<n>/merge after checkout.
+          # Unshallow commit + tree history via advertised refs (never raw synthetic merge SHAs,
+          # which GitHub upload-pack rejects once refs/pull/<n>/merge moves or is deleted) without
+          # downloading historical file blobs so PR hygiene inspects every PR commit while
+          # `git archive HEAD` stayed on a fast depth-1 clone.
           if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
-            HEAD_SHA="$(git rev-parse HEAD)"
-            git fetch --no-tags --filter=blob:none --unshallow origin "$HEAD_SHA"
+            pr_merge_ref="${GITHUB_REF:-}"
+            if [ -z "$pr_merge_ref" ] && [ -n "${PR_NUMBER:-}" ]; then
+              pr_merge_ref="refs/pull/${PR_NUMBER}/merge"
+            fi
+            pr_head_ref=""
+            if [ -n "${PR_NUMBER:-}" ]; then
+              pr_head_ref="refs/pull/${PR_NUMBER}/head"
+            fi
+            if [ -n "$pr_merge_ref" ] && git fetch --no-tags --filter=blob:none --unshallow origin "+${pr_merge_ref}:refs/remotes/origin/pr-merge" 2>/dev/null; then
+              :
+            elif [ -n "$pr_head_ref" ]; then
+              git fetch --no-tags --filter=blob:none --unshallow origin "+refs/heads/${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}" "+${pr_head_ref}:refs/remotes/origin/pr-head"
+            else
+              git fetch --no-tags --filter=blob:none --unshallow origin "+refs/heads/${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}"
+            fi
           fi
           if git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
             node scripts/check-pr-hygiene.mjs --base HEAD^1 --head HEAD^2 "${args[@]}"
+          elif [ -n "${PR_BASE_SHA:-}" ] && [ -n "${PR_HEAD_SHA:-}" ] && GIT_NO_LAZY_FETCH=1 git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null && GIT_NO_LAZY_FETCH=1 git cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null; then
+            node scripts/check-pr-hygiene.mjs --base "$PR_BASE_SHA" --head "$PR_HEAD_SHA" "${args[@]}"
+          elif git rev-parse --verify -q refs/remotes/origin/pr-merge^2 >/dev/null 2>&1; then
+            node scripts/check-pr-hygiene.mjs --base refs/remotes/origin/pr-merge^1 --head refs/remotes/origin/pr-merge^2 "${args[@]}"
+          elif git rev-parse --verify -q "refs/remotes/origin/${PR_BASE_REF}" >/dev/null 2>&1 && git rev-parse --verify -q refs/remotes/origin/pr-head >/dev/null 2>&1; then
+            node scripts/check-pr-hygiene.mjs --base "refs/remotes/origin/${PR_BASE_REF}" --head refs/remotes/origin/pr-head "${args[@]}"
           else
             if ! GIT_NO_LAZY_FETCH=1 git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
-              git fetch --no-tags --filter=blob:none origin "$PR_BASE_SHA"
+              git fetch --no-tags --filter=blob:none origin "+refs/heads/${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}"
             fi
-            node scripts/check-pr-hygiene.mjs --base "$PR_BASE_SHA" --head HEAD "${args[@]}"
+            base_ref="$PR_BASE_SHA"
+            if ! GIT_NO_LAZY_FETCH=1 git cat-file -e "${base_ref}^{commit}" 2>/dev/null; then
+              base_ref="refs/remotes/origin/${PR_BASE_REF}"
+            fi
+            node scripts/check-pr-hygiene.mjs --base "$base_ref" --head HEAD "${args[@]}"
           fi
 
   app:

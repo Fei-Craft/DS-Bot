@@ -1,11 +1,21 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
-import { bundleClient, bundleDeepViewRich, bundleOffice, bundleReleaseNotes, bundleTargets } from '../scripts/build-client.mjs'
+import {
+  bundleClient,
+  bundleDeepViewRich,
+  bundleOffice,
+  bundleReleaseNotes,
+  bundleTargets,
+  checkCommittedTargets,
+  isMainEntry,
+  runCheck,
+} from '../scripts/build-client.mjs'
 
 const PLUGIN_ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 
@@ -37,6 +47,107 @@ test('bundleTargets builds client, deep-view-rich, and office in parallel with b
     encoding: 'utf8',
   })
   assert.equal(check.status, 0, `build-client.mjs --check failed: ${check.stderr || check.stdout}`)
+})
+
+test('build-client --check accepts CRLF-serialized outputs and fails when actual JS content drifts', async () => {
+  const toCrlf = (text) => text.replace(/\r?\n/g, '\r\n')
+  const [next, rich, office] = await bundleTargets()
+  const releaseNotes = bundleReleaseNotes()
+
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-build-client-crlf-'))
+  try {
+    const paths = {
+      releaseNotes: join(dir, 'release-notes-generated.js'),
+      client: join(dir, 'client.js'),
+      deepViewRich: join(dir, 'deep-view-rich.js'),
+      office: join(dir, 'office.js'),
+    }
+    const crlfNotes = toCrlf(releaseNotes)
+    const crlfClient = toCrlf(next)
+    const crlfRich = toCrlf(rich)
+    const crlfOffice = toCrlf(office)
+    assert.ok(crlfRich.includes('\r\n'), 'expected CRLF line endings in serialized fixture')
+    writeFileSync(paths.releaseNotes, crlfNotes, 'utf8')
+    writeFileSync(paths.client, crlfClient, 'utf8')
+    writeFileSync(paths.deepViewRich, crlfRich, 'utf8')
+    writeFileSync(paths.office, crlfOffice, 'utf8')
+
+    const clean = await runCheck(paths)
+    assert.equal(clean.ok, true, `expected CRLF-serialized bundles to pass --check, got stale: ${clean.stale.join(', ')}`)
+    assert.deepEqual(clean.stale, [])
+
+    // Mutate actual JS content while preserving CRLF line endings: --check must fail.
+    writeFileSync(paths.deepViewRich, `${crlfRich}// drifted\r\n`, 'utf8')
+    const drifted = await runCheck(paths)
+    assert.equal(drifted.ok, false, 'drifted JS content must fail --check even with CRLF')
+    assert.deepEqual(drifted.stale, ['assets/deep-view-rich.js'])
+
+    // Missing output file must also be reported stale.
+    const missing = checkCommittedTargets([
+      { label: 'missing.js', outFile: join(dir, 'does-not-exist.js'), built: 'export {}\n' },
+    ])
+    assert.deepEqual(missing, ['missing.js'])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('bundleTargets rethrows a single error and throws AggregateError when multiple targets fail', async () => {
+  const singleErr = new Error('only client failed')
+  await assert.rejects(
+    () => bundleTargets([
+      () => Promise.reject(singleErr),
+      () => Promise.resolve('rich'),
+      () => Promise.resolve('office'),
+    ]),
+    (err) => err === singleErr,
+  )
+
+  const errA = new Error('client failed')
+  const errB = new Error('office failed')
+  await assert.rejects(
+    () => bundleTargets([
+      () => Promise.reject(errA),
+      () => Promise.resolve('rich'),
+      () => Promise.reject(errB),
+    ]),
+    (err) => err instanceof AggregateError && err.errors.length === 2 && err.errors[0] === errA && err.errors[1] === errB,
+  )
+})
+
+test('isMainEntry resolves symlinks and win32 case differences so symlinked CLI calls run --check', () => {
+  const scriptPath = join(PLUGIN_ROOT, 'scripts', 'build-client.mjs')
+  const scriptUrl = pathToFileURL(scriptPath).href
+  assert.equal(isMainEntry(scriptPath, scriptUrl), true)
+  assert.equal(isMainEntry(join(PLUGIN_ROOT, 'scripts', 'build-link.mjs'), scriptUrl), false)
+  assert.equal(isMainEntry('', scriptUrl), false)
+  assert.equal(
+    isMainEntry(scriptPath.toUpperCase(), pathToFileURL(scriptPath.toLowerCase()).href, 'win32'),
+    true,
+    'win32 entrypoint comparison must be case-insensitive',
+  )
+
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-build-client-link-'))
+  try {
+    const linkPath = join(dir, 'build-client-link.mjs')
+    let linked = false
+    try {
+      symlinkSync(scriptPath, linkPath)
+      linked = true
+    } catch (err) {
+      if (process.platform !== 'win32' || err?.code !== 'EPERM') throw err
+    }
+    if (linked) {
+      assert.equal(isMainEntry(linkPath, scriptUrl), true, 'symlinked argv[1] must match canonical script path')
+      const res = spawnSync(process.execPath, [linkPath, '--check'], {
+        cwd: PLUGIN_ROOT,
+        encoding: 'utf8',
+      })
+      assert.equal(res.status, 0, `symlinked build-client.mjs --check failed: ${res.stderr || res.stdout}`)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('assets/deep-view-rich.js is fresh and instantiates FlowView, MathView, and MapView with react/jsx-runtime', async () => {

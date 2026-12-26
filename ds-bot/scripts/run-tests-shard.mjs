@@ -37,7 +37,8 @@ export function effectiveFileWeight(file, rawSize, weightOverrides = SLOW_FILE_W
   const base = Number.isFinite(rawSize) && rawSize >= 0 ? rawSize : 1
   if (!weightOverrides || typeof weightOverrides !== 'object') return base
   const normalized = String(file).replaceAll('\\', '/').replace(/^\.\//u, '')
-  const override = weightOverrides[normalized] ?? weightOverrides[`test/${normalized}`]
+  const ownOverride = key => (Object.hasOwn(weightOverrides, key) ? weightOverrides[key] : undefined)
+  const override = ownOverride(normalized) ?? ownOverride(`test/${normalized}`)
   return Number.isFinite(override) && override > base ? override : base
 }
 

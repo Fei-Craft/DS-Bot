@@ -1868,6 +1868,18 @@ describe('Windows test shard runner', () => {
       assert.equal(effectiveFileWeight(`./${file}`, 100), weight)
     }
 
+    // Prototype properties must never collide with weightOverrides lookups.
+    const inheritedOverrides = Object.create({
+      'test/proto-outlier.test.js': 9_999_999,
+      'proto-outlier.test.js': 9_999_999,
+    })
+    inheritedOverrides['test/own-outlier.test.js'] = 500_000
+    assert.equal(effectiveFileWeight('test/proto-outlier.test.js', 123, inheritedOverrides), 123)
+    assert.equal(effectiveFileWeight('proto-outlier.test.js', 123, inheritedOverrides), 123)
+    assert.equal(effectiveFileWeight('toString', 123, inheritedOverrides), 123)
+    assert.equal(effectiveFileWeight('constructor', 123, inheritedOverrides), 123)
+    assert.equal(effectiveFileWeight('test/own-outlier.test.js', 123, inheritedOverrides), 500_000)
+
     const sortedOutliers = [...overrideEntries].sort((a, b) => b[1] - a[1]).map(([file]) => file)
 
     for (const [total, distinctTopCount] of [[3, 3], [6, 6]]) {

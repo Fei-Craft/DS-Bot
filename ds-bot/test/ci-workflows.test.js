@@ -398,10 +398,16 @@ describe('CI workflow separation and path classification', () => {
     const scanCheckout = testWf.jobs.scan.steps.find((s) => String(s.uses || '').startsWith('actions/checkout@'))
     assert.equal(scanCheckout?.with?.['fetch-depth'], 1, 'test.yml scan must use fetch-depth: 1 instead of full-history fetch-depth: 0')
     const scanHygieneStep = testWf.jobs.scan.steps.find((s) => s.name === 'Check PR hygiene')
-    assert.equal(scanHygieneStep?.env?.PR_MERGE_REF, undefined, 'test.yml scan hygiene must not depend on mutable PR_MERGE_REF')
-    assert.match(String(scanHygieneStep?.run || ''), /HEAD_SHA="\$\(git rev-parse HEAD\)"/u)
-    assert.match(String(scanHygieneStep?.run || ''), /git fetch --no-tags --filter=blob:none --unshallow origin "\$HEAD_SHA"/u)
-    assert.doesNotMatch(String(scanHygieneStep?.run || ''), /PR_MERGE_REF/u)
+    assert.equal(scanHygieneStep?.env?.PR_HEAD_SHA, '${{ github.event.pull_request.head.sha }}')
+    assert.equal(scanHygieneStep?.env?.PR_NUMBER, '${{ github.event.pull_request.number }}')
+    assert.doesNotMatch(
+      String(scanHygieneStep?.run || ''),
+      /--unshallow\s+origin\s+"\$HEAD_SHA"/u,
+      'test.yml scan hygiene must not fetch unadvertised synthetic HEAD_SHA (GitHub upload-pack rejects it once refs/pull/<n>/merge moves or is deleted)',
+    )
+    assert.match(String(scanHygieneStep?.run || ''), /git fetch --no-tags --filter=blob:none --unshallow origin "\+\$\{pr_merge_ref\}:refs\/remotes\/origin\/pr-merge"/u)
+    assert.match(String(scanHygieneStep?.run || ''), /git fetch --no-tags --filter=blob:none --unshallow origin "\+refs\/heads\/\$\{PR_BASE_REF\}:refs\/remotes\/origin\/\$\{PR_BASE_REF\}" "\+\$\{pr_head_ref\}:refs\/remotes\/origin\/pr-head"/u)
+    assert.doesNotMatch(String(scanHygieneStep?.run || ''), /--no-lazy-fetch/u, 'must use GIT_NO_LAZY_FETCH=1 instead of git --no-lazy-fetch (unsupported on Git 2.43)')
     for (const [name, wf] of [['test.yml', testWf], ['package.yml', pkgWf]]) {
       const wfText = readFileSync(join(WORKFLOWS_DIR, name), 'utf8')
       assert.doesNotMatch(
@@ -1075,6 +1081,87 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(mixed.app_unit, 'true')
   })
 
+  it('statically verifies zero files in app/ or scripts/check-desktop-selectors.mjs import or read ds-bot/test/*.test.js excluded from app_unit', async () => {
+    const testText = readFileSync(join(WORKFLOWS_DIR, 'test.yml'), 'utf8')
+    const excludeMatch = /app_changed="\$\(grep -Ev '([^']+)'/u.exec(testText)
+    assert.ok(excludeMatch, 'test.yml: failed to extract app_unit exclusion regex')
+    const excludeRe = new RegExp(excludeMatch[1], 'u')
+
+    const { stripComments } = await import(pathToFileURL(join(REPO_ROOT, 'scripts', 'check-desktop-selectors.mjs')).href)
+
+    const appDir = join(REPO_ROOT, 'app')
+    const selectorScript = join(REPO_ROOT, 'scripts', 'check-desktop-selectors.mjs')
+    const codeExtRe = /\.(?:js|mjs|cjs|jsx|ts|tsx)$/u
+    const appFiles = walkFiles(appDir, (f) => {
+      const rel = relative(appDir, f).split('\\').join('/')
+      if (rel.startsWith('dist/') || rel.startsWith('release/') || rel.startsWith('ui/dist/')) return false
+      return codeExtRe.test(f)
+    })
+    assert.ok(appFiles.some((f) => relative(REPO_ROOT, f).split('\\').join('/').startsWith('app/test/')), 'expected app/test/** files in static scan')
+    assert.ok(appFiles.some((f) => relative(REPO_ROOT, f).split('\\').join('/').startsWith('app/ui/')), 'expected app/ui/** files in static scan')
+    const roots = [...appFiles, selectorScript]
+
+    const specRe = /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|\b(?:import|require)\(\s*['"]([^'"]+)['"]\s*\)|new\s+URL\(\s*['"]([^'"]+)['"]\s*,/gu
+    const literalTestPathRe = /['"]([^'"]*ds-bot\/test\/(?:browser\/)?[^/'"]+\.test\.js)['"]/gu
+
+    function resolveCandidate(fromFile, spec) {
+      if (!spec.startsWith('.')) return null
+      const base = resolve(dirname(fromFile), spec)
+      for (const candidate of [base, `${base}.js`, `${base}.mjs`, `${base}.cjs`, `${base}.ts`, `${base}.tsx`, `${base}.jsx`, join(base, 'index.js'), join(base, 'index.mjs')]) {
+        if (existsSync(candidate)) return candidate
+      }
+      return base
+    }
+
+    const discoveredDsBotRefs = new Map()
+    const violations = []
+    const visited = new Set()
+    const queue = [...roots]
+
+    while (queue.length > 0) {
+      const current = queue.shift()
+      if (visited.has(current)) continue
+      visited.add(current)
+      const currentRel = relative(REPO_ROOT, current).split('\\').join('/')
+      const raw = readFileSync(current, 'utf8')
+      const stripped = codeExtRe.test(current) ? stripComments(raw, false) : raw
+
+      for (const match of stripped.matchAll(specRe)) {
+        const spec = match[1] || match[2] || match[3]
+        if (!spec) continue
+        const resolved = resolveCandidate(current, spec)
+        if (!resolved) continue
+        const targetRel = relative(REPO_ROOT, resolved).split('\\').join('/')
+        if (targetRel.startsWith('ds-bot/')) {
+          if (!discoveredDsBotRefs.has(targetRel)) discoveredDsBotRefs.set(targetRel, currentRel)
+          if (excludeRe.test(targetRel)) {
+            violations.push(`${currentRel} -> ${targetRel}`)
+          }
+          if (existsSync(resolved) && codeExtRe.test(resolved)) {
+            queue.push(resolved)
+          }
+        }
+      }
+
+      for (const match of stripped.matchAll(literalTestPathRe)) {
+        const literal = match[1].replace(/^.*?(ds-bot\/test\/)/u, '$1')
+        if (excludeRe.test(literal)) {
+          violations.push(`${currentRel} -> ${literal} (string literal)`)
+        }
+      }
+    }
+
+    assert.ok(
+      discoveredDsBotRefs.has('ds-bot/test/fixtures/recorded/dsh-follow-0.2.2-rc.1.json'),
+      'static scan must discover known app/test -> ds-bot/test/fixtures reference (proves scan is non-vacuous)',
+    )
+    assert.deepEqual(
+      violations,
+      [],
+      `app/ or scripts/check-desktop-selectors.mjs references ds-bot test files excluded from app_unit: ${violations.join(', ')}`,
+    )
+  })
+
   it('executes shallow/partial-clone changes and scan hygiene steps verbatim against a real bare remote (PR merge commit, hotfix version-only, multi-commit push, fail-safe, and deep-commit AI check)', () => {
     const testWf = loadWorkflow('test.yml')
     const pkgWf = loadWorkflow('package.yml')
@@ -1107,8 +1194,10 @@ describe('CI workflow separation and path classification', () => {
     try {
       const remote = join(dir, 'remote.git')
       gitIn(dir, ['init', '--bare', '-b', 'dev', remote])
-      // Match GitHub's upload-pack behavior (fetching commits by SHA even after PR merge refs disappear).
-      gitIn(remote, ['config', 'uploadpack.allowAnySHA1InWant', 'true'])
+      // Enable treeless partial clones like GitHub, WITHOUT uploadpack.allowAnySHA1InWant so
+      // any request for an unadvertised / pruned synthetic merge SHA fails just like GitHub!
+      gitIn(remote, ['config', 'uploadpack.allowFilter', 'true'])
+      gitIn(remote, ['config', 'uploadpack.allowReachableSHA1InWant', 'true'])
       const remoteUrl = pathToFileURL(remote).href
 
       const seed = join(dir, 'seed')
@@ -1140,6 +1229,7 @@ describe('CI workflow separation and path classification', () => {
       writeFileSync(join(seed, 'ds-bot', 'package.json'), JSON.stringify({ name: 'ds-bot', version: '0.4.2', dependencies: { ws: '8.18.3' } }, null, 2))
       gitIn(seed, ['add', '.'])
       gitIn(seed, ['commit', '-m', 'chore: bump patch version'])
+      const cleanHeadSha = gitIn(seed, ['rev-parse', 'HEAD'])
 
       // Advance dev with 3 commits so a multi-commit push test has BEFORE > 2 commits behind HEAD.
       gitIn(seed, ['checkout', 'dev'])
@@ -1150,13 +1240,13 @@ describe('CI workflow separation and path classification', () => {
       }
       const devTip = gitIn(seed, ['rev-parse', 'HEAD'])
 
-      // Create synthetic GitHub PR merge commit refs/pull/1/merge on top of devTip.
+      // Create synthetic GitHub PR merge commit refs/pull/1/merge and advertised refs/pull/1/head.
       gitIn(seed, ['checkout', '--detach', devTip])
       gitIn(seed, ['merge', '--no-ff', 'hotfix/0.4.2-clean', '-m', 'Merge pull request #1'])
-      gitIn(seed, ['push', '-q', 'origin', 'dev', 'HEAD:refs/pull/1/merge'])
+      gitIn(seed, ['push', '-q', 'origin', 'dev', 'HEAD:refs/pull/1/merge', `${cleanHeadSha}:refs/pull/1/head`])
 
-      // Create a second PR merge commit refs/pull/2/merge whose earliest commit (3 commits deep)
-      // carries a forbidden AI Co-authored-by trailer.
+      // Create a second PR merge commit refs/pull/2/merge + refs/pull/2/head whose earliest commit
+      // (3 commits deep) carries a forbidden AI Co-authored-by trailer.
       gitIn(seed, ['checkout', '-b', 'fix/hidden-ai', baseSha])
       writeFileSync(join(seed, 'ds-bot', 'src', 'host', 'turns.js'), 'export const v = 10\n')
       gitIn(seed, ['add', '.'])
@@ -1167,9 +1257,10 @@ describe('CI workflow separation and path classification', () => {
       writeFileSync(join(seed, 'ds-bot', 'src', 'host', 'turns.js'), 'export const v = 12\n')
       gitIn(seed, ['add', '.'])
       gitIn(seed, ['commit', '-m', 'fix: clean tip commit'])
+      const aiHeadSha = gitIn(seed, ['rev-parse', 'HEAD'])
       gitIn(seed, ['checkout', '--detach', devTip])
       gitIn(seed, ['merge', '--no-ff', 'fix/hidden-ai', '-m', 'Merge pull request #2'])
-      gitIn(seed, ['push', '-q', 'origin', 'HEAD:refs/pull/2/merge'])
+      gitIn(seed, ['push', '-q', 'origin', 'HEAD:refs/pull/2/merge', `${aiHeadSha}:refs/pull/2/head`])
 
       // 1. Shallow depth=2 + filter=blob:none + sparse-checkout .github clone (no origin/dev or origin/main ref).
       const changesWork = join(dir, 'changes-work')
@@ -1357,38 +1448,89 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(failSafeRes.status, 0, failSafeRes.stderr)
       assert.equal(parseOutput(failSafeOutFile).full, 'true', 'missing diff base must preserve full=true fail-safe')
 
-      // 3. scan job depth=1 clone unshallows via checked-out HEAD_SHA with --filter=blob:none and
-      //    inspects ALL PR commits — including reruns after GitHub deletes refs/pull/<n>/merge!
-      const runScanHygiene = (name, prRef, headRef, { deleteMergeRefAfterCheckout = false } = {}) => {
+      // 3. scan job depth=1 clone unshallows via advertised refs (never raw synthetic merge SHA)
+      //    with --filter=blob:none and inspects ALL PR commits across normal, regenerated-merge-ref,
+      //    and deleted-merge-ref rerun scenarios without uploadpack.allowAnySHA1InWant.
+      const runScanHygiene = (name, prNumber, headRef, headSha, { mode = 'normal' } = {}) => {
+        const prRef = `refs/pull/${String(prNumber)}/merge`
         const work = join(dir, name)
         gitIn(dir, ['init', work])
         gitIn(work, ['remote', 'add', 'origin', remoteUrl])
         gitIn(work, ['fetch', '--no-tags', '--depth=1', 'origin', `+${prRef}:refs/remotes/pr`])
         gitIn(work, ['checkout', '--force', 'refs/remotes/pr'])
         assert.equal(gitIn(work, ['rev-parse', '--is-shallow-repository']), 'true')
-        if (deleteMergeRefAfterCheckout) {
+        const checkedOutMergeSha = gitIn(work, ['rev-parse', 'HEAD'])
+
+        if (mode === 'move') {
+          // Simulate base branch advancing + GitHub regenerating refs/pull/<n>/merge and pruning old merge commit.
+          gitIn(seed, ['checkout', 'dev'])
+          writeFileSync(join(seed, 'README.md'), `dev-moved-${name}\n`)
+          gitIn(seed, ['add', '.'])
+          gitIn(seed, ['commit', '-m', `docs: advance dev for ${name}`])
+          const movedDevTip = gitIn(seed, ['rev-parse', 'HEAD'])
+          gitIn(seed, ['checkout', '--detach', movedDevTip])
+          gitIn(seed, ['merge', '--no-ff', headSha, '-m', `Regenerated merge pull request #${String(prNumber)}`])
+          gitIn(seed, ['push', '-q', '-f', 'origin', 'dev', `HEAD:${prRef}`])
+          gitIn(remote, ['gc', '--prune=now'])
+          const rawCheck = spawnSync('git', ['fetch', '--no-tags', '--filter=blob:none', '--unshallow', '--dry-run', 'origin', checkedOutMergeSha], {
+            cwd: work,
+            encoding: 'utf8',
+            env: gitEnv,
+          })
+          assert.notEqual(rawCheck.status, 0, 'pruned synthetic merge SHA must be rejected by remote (proves test cannot pass via raw HEAD_SHA)')
+        } else if (mode === 'delete') {
           gitIn(remote, ['update-ref', '-d', prRef])
+          gitIn(remote, ['gc', '--prune=now'])
+          const rawCheck = spawnSync('git', ['fetch', '--no-tags', '--filter=blob:none', '--unshallow', '--dry-run', 'origin', checkedOutMergeSha], {
+            cwd: work,
+            encoding: 'utf8',
+            env: gitEnv,
+          })
+          assert.notEqual(rawCheck.status, 0, 'deleted+pruned synthetic merge SHA must be rejected by remote (proves test cannot pass via raw HEAD_SHA)')
         }
+
         return spawnSync(BASH_EXE, ['-c', scanHygieneRun], {
           cwd: work,
           encoding: 'utf8',
           env: {
             ...gitEnv,
+            GITHUB_REF: prRef,
+            PR_NUMBER: String(prNumber),
             PR_HEAD_REF: headRef,
             PR_BASE_REF: 'dev',
             PR_BASE_SHA: devTip,
+            PR_HEAD_SHA: headSha,
             RELEASE_PR: 'false',
           },
         })
       }
 
-      const cleanScan = runScanHygiene('scan-clean', 'refs/pull/1/merge', 'hotfix/0.4.2-clean', { deleteMergeRefAfterCheckout: true })
-      assert.equal(cleanScan.status, 0, `${cleanScan.stdout}\n${cleanScan.stderr}`)
-      assert.match(cleanScan.stdout, /3 commit\(s\)/u)
+      // Normal PR: refs/pull/<n>/merge matches HEAD.
+      const cleanNormal = runScanHygiene('scan-clean-normal', 1, 'hotfix/0.4.2-clean', cleanHeadSha, { mode: 'normal' })
+      assert.equal(cleanNormal.status, 0, `${cleanNormal.stdout}\n${cleanNormal.stderr}`)
+      assert.match(cleanNormal.stdout, /3 commit\(s\)/u)
 
-      const aiScan = runScanHygiene('scan-ai', 'refs/pull/2/merge', 'fix/hidden-ai', { deleteMergeRefAfterCheckout: true })
-      assert.notEqual(aiScan.status, 0, 'scan hygiene must catch AI Co-authored-by buried deeper than depth=1 even after PR merge ref deletion')
-      assert.match(aiScan.stderr, /AI tool found in Co-authored-by/u)
+      const aiNormal = runScanHygiene('scan-ai-normal', 2, 'fix/hidden-ai', aiHeadSha, { mode: 'normal' })
+      assert.notEqual(aiNormal.status, 0, 'scan hygiene must catch AI Co-authored-by buried deeper than depth=1')
+      assert.match(aiNormal.stderr, /AI tool found in Co-authored-by/u)
+
+      // Concurrent base advance: refs/pull/<n>/merge moved & old synthetic merge commit pruned.
+      const cleanMoved = runScanHygiene('scan-clean-moved', 1, 'hotfix/0.4.2-clean', cleanHeadSha, { mode: 'move' })
+      assert.equal(cleanMoved.status, 0, `${cleanMoved.stdout}\n${cleanMoved.stderr}`)
+      assert.match(cleanMoved.stdout, /3 commit\(s\)/u)
+
+      const aiMoved = runScanHygiene('scan-ai-moved', 2, 'fix/hidden-ai', aiHeadSha, { mode: 'move' })
+      assert.notEqual(aiMoved.status, 0, 'scan hygiene must still catch buried AI trailer after merge ref regeneration')
+      assert.match(aiMoved.stderr, /AI tool found in Co-authored-by/u)
+
+      // Rerun after merge-ref deletion: refs/pull/<n>/merge deleted & pruned; falls back to advertised base + refs/pull/<n>/head.
+      const cleanDeleted = runScanHygiene('scan-clean-deleted', 1, 'hotfix/0.4.2-clean', cleanHeadSha, { mode: 'delete' })
+      assert.equal(cleanDeleted.status, 0, `${cleanDeleted.stdout}\n${cleanDeleted.stderr}`)
+      assert.match(cleanDeleted.stdout, /3 commit\(s\)/u)
+
+      const aiDeleted = runScanHygiene('scan-ai-deleted', 2, 'fix/hidden-ai', aiHeadSha, { mode: 'delete' })
+      assert.notEqual(aiDeleted.status, 0, 'scan hygiene must catch buried AI trailer even after PR merge ref deletion without allowAnySHA1InWant')
+      assert.match(aiDeleted.stderr, /AI tool found in Co-authored-by/u)
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
