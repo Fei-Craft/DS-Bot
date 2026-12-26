@@ -1464,6 +1464,8 @@ export interface HostRuntime {
   reconcileTasksAfterRestart: any
   /** @owner src/host/groups.js */
   reconcileWedgedRoomWorks: any
+  /** @owner src/host/chat-index.js */
+  recordLocalAgentTool: any
   /** @owner src/host/handoffs.js */
   recordPairExchange: any
   /** @owner src/host/bot-tasks.js */

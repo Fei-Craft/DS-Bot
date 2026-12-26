@@ -42,10 +42,10 @@ test('v3 marks and content are rebuilt from logs on the first read', async t => 
   assert.equal(latest.length, 12)
   assert.equal(latest[0], '[#0 · 0] User: message 会议 0')
   const db = new DatabaseSync(path)
-  try { assert.equal(db.prepare('PRAGMA user_version').get().user_version, 8) } finally { db.close() }
+  try { assert.equal(db.prepare('PRAGMA user_version').get().user_version, 9) } finally { db.close() }
 })
 
-test('v4 index rebuilds to v8 so previously indexed scheduled reminders become searchable', async t => {
+test('v4 index rebuilds to v9 so previously indexed scheduled reminders become searchable', async t => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-chat-index-v4-'))
   const events = [
     { seq: 0, time: 1, type: 'user/message', data: { source: { kind: 'schedule' }, content: [{ type: 'text', text: 'reminder_prompt_json: "Check nightly build status"' }] } },
@@ -81,7 +81,7 @@ test('v4 index rebuilds to v8 so previously indexed scheduled reminders become s
   assert.equal(found.lines.length, 1)
   assert.match(found.lines[0], /Check nightly build status/)
   const db = new DatabaseSync(path)
-  try { assert.equal(db.prepare('PRAGMA user_version').get().user_version, 8) } finally { db.close() }
+  try { assert.equal(db.prepare('PRAGMA user_version').get().user_version, 9) } finally { db.close() }
 })
 
 test('FTS and indexed history agree, including subsequent catch-up and empty reads', async t => {
@@ -280,7 +280,7 @@ test('a v7 index upgrades without dropping rows and labels historical IM message
   assert.equal(channel.lines.length, 1, channel.lines.join('\n'))
   const db = new DatabaseSync(path)
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 8)
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 9)
     assert.equal(db.prepare('SELECT text FROM messages WHERE session = ? AND seq = ?').get('s1', 0)?.text, 'hello from phone')
   } finally { db.close() }
 })
