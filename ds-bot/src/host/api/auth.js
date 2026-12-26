@@ -33,6 +33,8 @@ const AUTH_FAILURE_LIMIT = 10
 const VERIFICATION_TTL_MS = 30_000
 const WATCHER_FALLBACK_SYNC_MS = 5_000
 const WATCHER_RETRY_MS = 5_000
+const EXTERNAL_RELOAD_RETRY_BASE_MS = 100
+const EXTERNAL_RELOAD_RETRY_MAX_ATTEMPTS = 5
 const AUTH_CACHE_LIMIT = 1024
 const positiveLimit = (value, fallback) => Number.isInteger(value) && value > 0 ? value : fallback
 
@@ -219,6 +221,8 @@ export function createApiAuth(rt) {
   let tokenWatcher = null
   let externalReloadInFlight = false
   let externalReloadPending = false
+  let externalReloadRetryTimer = null
+  let externalReloadRetryAttempts = 0
   let disposed = false
   // Sliding 60-second request timestamps per token keyId for optional per-minute limits.
   const rateWindows = new Map()
@@ -272,6 +276,14 @@ export function createApiAuth(rt) {
       && a.ctimeNs === b.ctimeNs
   }
 
+  function clearExternalReloadRetry() {
+    if (externalReloadRetryTimer !== null) {
+      clearTimeout(externalReloadRetryTimer)
+      externalReloadRetryTimer = null
+    }
+    externalReloadRetryAttempts = 0
+  }
+
   function stopTokenWatcher() {
     if (tokenWatcher === null) return
     const watcher = tokenWatcher
@@ -279,24 +291,47 @@ export function createApiAuth(rt) {
     try { watcher.close() } catch { /* already closed */ }
   }
 
-  function triggerExternalReload() {
+  function triggerExternalReload({ fromRetry = false } = {}) {
     if (disposed) return
+    if (!fromRetry) clearExternalReloadRetry()
     if (externalReloadInFlight) {
       externalReloadPending = true
       return
     }
     externalReloadInFlight = true
-    void reloadTokensAsync().finally(() => {
-      externalReloadInFlight = false
-      if (externalReloadPending) {
-        externalReloadPending = false
-        if (!disposed && tokenChangeListeners.size > 0) triggerExternalReload()
-      }
-    })
+    let readOk = true
+    void reloadTokensAsyncInternal()
+      .then(result => { readOk = result.ok })
+      .finally(() => {
+        externalReloadInFlight = false
+        if (externalReloadPending) {
+          externalReloadPending = false
+          if (!disposed && tokenChangeListeners.size > 0) triggerExternalReload()
+          return
+        }
+        if (readOk || disposed || tokenChangeListeners.size === 0) {
+          clearExternalReloadRetry()
+          return
+        }
+        if (externalReloadRetryAttempts < EXTERNAL_RELOAD_RETRY_MAX_ATTEMPTS && externalReloadRetryTimer === null) {
+          const delayMs = EXTERNAL_RELOAD_RETRY_BASE_MS * (2 ** externalReloadRetryAttempts)
+          externalReloadRetryAttempts += 1
+          externalReloadRetryTimer = setTimeout(() => {
+            externalReloadRetryTimer = null
+            if (disposed || tokenChangeListeners.size === 0) {
+              clearExternalReloadRetry()
+              return
+            }
+            triggerExternalReload({ fromRetry: true })
+          }, delayMs)
+          externalReloadRetryTimer.unref?.()
+        }
+      })
   }
 
   function syncTokenWatcher() {
     if (disposed || tokenChangeListeners.size === 0) {
+      clearExternalReloadRetry()
       stopTokenWatcher()
       return
     }
@@ -444,7 +479,7 @@ export function createApiAuth(rt) {
 
   const readTokensAsyncResult = async () => {
     try {
-      return { ok: true, raw: JSON.parse(await readFile(tokensPath, 'utf8')) }
+      return { ok: true, raw: JSON.parse(await fs.promises.readFile(tokensPath, 'utf8')) }
     } catch (error) {
       return error?.code === 'ENOENT' ? { ok: true, raw: [] } : { ok: false, raw: tokens }
     }
@@ -519,33 +554,38 @@ export function createApiAuth(rt) {
 
   function syncTokensIfChangedSync({ force = false } = {}) {
     if (syncingTokens) return
+    const now = Date.now()
     // While fs.watch is active on rt.home, avoid per-chunk statSync calls on
-    // the SSE hot path and fall back to an asynchronous reload if the watcher
-    // has been quiet past the TTL window. Callers at one-time pre-flush
-    // boundaries (pipelined socket attach) pass { force: true } to catch
-    // cross-process revocations before queued bytes hit the wire.
-    if (!force && tokenWatcher !== null) {
-      const now = Date.now()
-      if (now - lastTokenSyncAt >= WATCHER_FALLBACK_SYNC_MS || now < lastTokenSyncAt) {
-        lastTokenSyncAt = now
-        triggerExternalReload()
-      }
+    // the SSE hot path. Once the 5s TTL elapses with no recent sync, perform a
+    // single synchronous statTokensSync() check so a missed watcher event is
+    // caught before flushing the post-TTL chunk. Callers at one-time pre-flush
+    // boundaries (pipelined socket attach, one-shot auth) pass { force: true }
+    // to re-check immediately.
+    if (!force && tokenWatcher !== null
+      && now >= lastTokenSyncAt && now - lastTokenSyncAt < WATCHER_FALLBACK_SYNC_MS) {
       return
     }
-    const now = Date.now()
     if (tokenWatcher === null && !disposed && tokenChangeListeners.size > 0
       && (now - lastWatcherAttemptAt >= WATCHER_RETRY_MS || now < lastWatcherAttemptAt)) {
       syncTokenWatcher()
     }
     const currentStat = statTokensSync()
     lastTokenSyncAt = now
-    if (currentStat === null || sameTokensStat(currentStat, lastTokensStat)) return
+    if (currentStat === null) {
+      if (!disposed && tokenChangeListeners.size > 0) triggerExternalReload()
+      return
+    }
+    if (sameTokensStat(currentStat, lastTokensStat)) return
     syncingTokens = true
     try {
       const { ok, raw } = readTokensSyncResult()
-      if (!ok) return
+      if (!ok) {
+        if (!disposed && tokenChangeListeners.size > 0) triggerExternalReload()
+        return
+      }
       appliedReloadGen = ++tokenReloadGen
       lastTokensStat = currentStat
+      clearExternalReloadRetry()
       applyLoadedTokens(raw)
     } finally {
       syncingTokens = false
@@ -560,22 +600,29 @@ export function createApiAuth(rt) {
     appliedReloadGen = ++tokenReloadGen
     if (statBefore !== null) lastTokensStat = statBefore
     lastTokenSyncAt = Date.now()
+    clearExternalReloadRetry()
     return applyLoadedTokens(raw)
   }
 
   // Hot-path auth reload reads api-tokens.json only; api-token-usage.json is
   // merged on startup/admin reads and inside the background usage writer.
-  const reloadTokensAsync = async () => {
+  const reloadTokensAsyncInternal = async () => {
     const seqBefore = tokenMutationSeq
     const gen = ++tokenReloadGen
     const statBefore = await statTokensAsync()
     const { ok, raw } = await readTokensAsyncResult()
-    if (disposed || !ok || seqBefore !== tokenMutationSeq || gen < appliedReloadGen) return tokens
+    if (disposed || seqBefore !== tokenMutationSeq || gen < appliedReloadGen) {
+      return { ok: true, tokens }
+    }
+    if (!ok) return { ok: false, tokens }
     appliedReloadGen = gen
     if (statBefore !== null) lastTokensStat = statBefore
     lastTokenSyncAt = Date.now()
-    return applyLoadedTokens(raw)
+    clearExternalReloadRetry()
+    return { ok: true, tokens: applyLoadedTokens(raw) }
   }
+
+  const reloadTokensAsync = async () => (await reloadTokensAsyncInternal()).tokens
 
   const saveTokens = () => {
     if (!writes()) throw Object.assign(new Error(rt.readOnly() ?? 'Host is read-only'), { code: 'bot/read-only' })
@@ -587,6 +634,7 @@ export function createApiAuth(rt) {
     const after = statTokensSync()
     if (after !== null) lastTokensStat = after
     lastTokenSyncAt = Date.now()
+    clearExternalReloadRetry()
   }
 
   async function ensureHomeDirAsync() {
@@ -1496,6 +1544,7 @@ export function createApiAuth(rt) {
   function dispose() {
     disposed = true
     tokenChangeListeners.clear()
+    clearExternalReloadRetry()
     stopTokenWatcher()
     return Promise.all([auditQueue, usageQueue]).then(() => {})
   }
