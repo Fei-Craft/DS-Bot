@@ -5788,6 +5788,42 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     assert.equal(rt.coordDb.getWork(workId).status, 'queued')
   })
 
+  for (const [first, second, chain] of [
+    ['paused', 'paused', false],
+    ['paused', 'needs_verification', false],
+    ['needs_verification', 'paused', true],
+  ]) {
+    it(`#3532 R7b: ${first} then ${second} (chain: ${chain}) keeps a fresh snapshot through resume`, async (t) => {
+      const jobs = []
+      const { rt, start, begin, end, registerJob } = delegationWaitRig(t, { jobs })
+      const db = rt.coordDb
+      const { workId } = await start()
+      begin(1)
+      if (second === 'needs_verification') {
+        jobs.push({ id: 'owned', status: 'running' })
+        registerJob('owned')
+      }
+      const { wait } = db.addWait({ workId, kind: 'user_question', targetId: 'question:repeat-pause' })
+      end(1, 'Waiting')
+      const snapshot = db.getWork(workId).meta.externalWaits
+      assert.deepEqual(snapshot.jobIds, jobs.map(job => job.id))
+      db.pauseWork(workId, { status: first })
+      const child = chain && db.createWork({ botId: 'callee', kind: 'task', parentWorkId: workId }).work
+      const result = db.pauseWork(workId, { status: second, pauseChain: chain })
+      if (chain) assert.ok(result.pausedWorkIds.includes(child.workId))
+      assert.ok(result.pausedWorkIds.includes(workId))
+      jobs.splice(0, jobs.length, { id: 'sibling', status: 'running' })
+      db.resumeWork(workId)
+      const resumed = db.getWork(workId)
+      assert.equal(resumed.status, 'waiting')
+      assert.deepEqual(resumed.meta.externalWaits, snapshot)
+      assert.notEqual(resumed.meta.externalWaitsStale, true)
+      assert.equal(rt.hasWorkExternalWaits(resumed), false)
+      assert.equal(db.resolveWait({ waitId: wait.waitId }).workWoken, true)
+      assert.equal(db.getWork(workId).status, 'queued')
+    })
+  }
+
   for (const unknown of [false, true]) {
     it('#3532 R7: a later turn/start preserves adopted jobs, unknown start = ' + unknown, (t) => {
       const jobs = [{ id: 'earlier', startedAt: 500 }, { id: 'owned', startedAt: 1500 }]

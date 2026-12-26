@@ -4515,7 +4515,9 @@ export function openCoordinationDb({
         delete nextMeta.requeuedClaim
         delete nextMeta.claimedPriorReadSeqs
         // Only an already-waiting work can resume with its snapshot still authoritative.
-        const preserve = target.status === 'waiting' && meta.externalWaits !== undefined && meta.externalWaitsStale !== true
+        const preserve = (target.status === 'waiting'
+          || ((target.status === 'paused' || target.status === 'needs_verification') && meta.pausedWithFreshWaits === true))
+          && meta.externalWaits !== undefined && meta.externalWaitsStale !== true
         if (preserve) nextMeta.pausedWithFreshWaits = true
         else delete nextMeta.pausedWithFreshWaits
         const json = toJson(nextMeta)
