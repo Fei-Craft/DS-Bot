@@ -13,6 +13,8 @@ import { ComputersCtx, type ComputerActions } from './src/nav/computers.ts'
 import { startAppUpdateMonitor } from './src/team/app-update-store.ts'
 import { currentAppVersion } from './src/team/app-version.ts'
 import { checkMobileReleaseNotes, openMobileReleaseNotes, seedFreshInstallReleaseNotes } from './src/team/release-notes.ts'
+import { startMobileAnnouncementMonitor } from './src/team/announcements.ts'
+import { AnnouncementModal } from './src/ui/AnnouncementModal.tsx'
 import { ReleaseNotesModal } from './src/ui/ReleaseNotesModal.tsx'
 import { stopBackgroundSync, stopHeadlessKeepalive } from './src/team/background-task.ts'
 import { errorText } from './src/team/link.ts'
@@ -112,6 +114,7 @@ function ThemedShell({ lang, openLink, onOpenLinkHandled }: { lang?: string; ope
         <ErrorBoundary>
           <ShellB openLink={openLink} onOpenLinkHandled={onOpenLinkHandled} />
           <ReleaseNotesModal host="auto" />
+          <AnnouncementModal host="auto" />
         </ErrorBoundary>
       </NavigationContainer>
     </ThemeContext.Provider>
@@ -163,6 +166,7 @@ function Boot({ lang }: { lang?: string }) {
       })
     }
     const stopUpdater = startAppUpdateMonitor()
+    const stopAnnouncements = DEMO ? () => {} : startMobileAnnouncementMonitor()
     const applyDeepLink = async (url?: string | null) => {
       if (!url) return false
       if (url.startsWith('dsbot://pair')) {
@@ -255,6 +259,7 @@ function Boot({ lang }: { lang?: string }) {
     return () => {
       active = false
       stopUpdater()
+      stopAnnouncements()
       appSub?.remove()
       urlSub?.remove()
       if (Platform.OS === 'android') void setNativeUiState(false, false)

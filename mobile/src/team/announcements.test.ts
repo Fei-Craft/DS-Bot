@@ -1,0 +1,157 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import {
+  ANNOUNCEMENTS_STATE_KEY,
+  createMobileAnnouncementStore,
+  fetchAnnouncementsFromSources,
+  mobileAnnouncementsDisabledByEnv,
+  resolveMobileAnnouncementUrls,
+} from './announcements-core.ts'
+
+const MOBILE_FEED = {
+  schemaVersion: 1,
+  announcements: [
+    {
+      id: '2026-12-25-mobile-info',
+      publishedAt: '2026-12-25',
+      startsAt: '2026-12-25T00:00:00Z',
+      expiresAt: '2026-12-31T23:59:59Z',
+      severity: 'info',
+      platforms: ['mobile'],
+      minVersion: '0.4.0',
+      locales: {
+        zh: { title: '移动端通知', body: '这是一条官方公告。' },
+        en: { title: 'Mobile notice', body: 'This is an official notice.' },
+      },
+    },
+    {
+      id: '2026-12-25-desktop-only',
+      publishedAt: '2026-12-25',
+      severity: 'critical',
+      platforms: ['desktop'],
+      locales: {
+        en: { title: 'Desktop only', body: 'Should not show on phone.' },
+      },
+    },
+  ],
+}
+
+function makeMemoryStorage() {
+  const map = new Map<string, string>()
+  return {
+    map,
+    storage: {
+      async getItemAsync(key: string) { return map.get(key) ?? null },
+      async setItemAsync(key: string, value: string) { map.set(key, value) },
+    },
+  }
+}
+
+test('fetchAnnouncementsFromSources falls back across mirrors, respects empty primary, and handles 304', async () => {
+  const seen: Array<{ url: string; etag: string | null }> = []
+  let scenario: 'fallback' | 'not-modified' | 'empty-primary' = 'fallback'
+  const fakeFetch = (async (url: string, init?: RequestInit) => {
+    const headers = init?.headers as Record<string, string> | undefined
+    seen.push({ url, etag: headers?.['If-None-Match'] ?? null })
+    if (scenario === 'fallback') {
+      if (url.includes('primary.example')) return new Response('down', { status: 502 })
+      return new Response(JSON.stringify(MOBILE_FEED), {
+        status: 200,
+        headers: { etag: '"m1"' },
+      })
+    }
+    if (scenario === 'not-modified') {
+      if (url.includes('primary.example')) return new Response('down', { status: 502 })
+      return new Response(null, { status: 304, headers: { etag: '"m1"' } })
+    }
+    if (url.includes('primary.example')) {
+      return new Response(JSON.stringify({ schemaVersion: 1, announcements: [] }), { status: 200 })
+    }
+    throw new Error('mirror should not run after valid empty primary')
+  }) as unknown as typeof fetch
+
+  const urls = ['https://primary.example/announcements.json', 'https://mirror.example/announcements.json']
+  const first = await fetchAnnouncementsFromSources(urls, { fetchImpl: fakeFetch })
+  assert.equal(first.status, 'ok')
+  if (first.status === 'ok') {
+    assert.equal(first.sourceUrl, urls[1])
+    assert.equal(first.etag, '"m1"')
+    assert.equal(first.items.length, 2)
+  }
+
+  scenario = 'not-modified'
+  const second = await fetchAnnouncementsFromSources(urls, {
+    fetchImpl: fakeFetch,
+    cachedSourceUrl: urls[1],
+    etag: '"m1"',
+  })
+  assert.equal(second.status, 'not-modified')
+  assert.equal(seen.at(-1)?.etag, '"m1"')
+
+  scenario = 'empty-primary'
+  const third = await fetchAnnouncementsFromSources(urls, { fetchImpl: fakeFetch })
+  assert.equal(third.status, 'ok')
+  if (third.status === 'ok') {
+    assert.deepEqual(third.items, [])
+  }
+})
+
+test('mobile announcement store filters by platform, auto-opens once, persists dismiss, and honors toggles and env', async () => {
+  const { map, storage } = makeMemoryStorage()
+  let enabledPref = true
+  let fetchCount = 0
+  let clock = Date.parse('2026-12-25T12:00:00Z')
+
+  const fakeFetch = (async () => {
+    fetchCount += 1
+    return new Response(JSON.stringify(MOBILE_FEED), {
+      status: 200,
+      headers: { etag: '"e1"' },
+    })
+  }) as unknown as typeof fetch
+
+  const store = createMobileAnnouncementStore({
+    storage,
+    readEnabled: async () => enabledPref,
+    writeEnabled: async (next) => { enabledPref = next },
+    getVersion: () => '0.4.15',
+    getPlatform: () => ['mobile', 'ios'],
+    env: { EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_URL: 'https://primary.example/announcements.json' },
+    fetchImpl: fakeFetch,
+    now: () => clock,
+  })
+
+  const snap = await store.refresh({ force: true, autoOpen: true })
+  assert.equal(fetchCount, 1)
+  assert.deepEqual(snap.pending.map(a => a.id), ['2026-12-25-mobile-info'])
+  assert.equal(snap.modal.open, true)
+  assert.equal(snap.modal.mode, 'auto')
+
+  // Dismissing persists and removes from pending while keeping in active list for manual view.
+  await store.dismiss('2026-12-25-mobile-info')
+  store.closeModal('auto')
+  const afterDismiss = store.getSnapshot()
+  assert.equal(afterDismiss.pending.length, 0)
+  assert.equal(afterDismiss.active.length, 1)
+  assert.equal(afterDismiss.modal.open, false)
+  assert.ok(map.get(ANNOUNCEMENTS_STATE_KEY)?.includes('2026-12-25-mobile-info'))
+
+  // Manual open shows active notices even after dismissal.
+  store.openManual()
+  assert.equal(store.getSnapshot().modal.open, true)
+  assert.equal(store.getSnapshot().modal.mode, 'manual')
+  assert.equal(store.getSnapshot().modal.items.length, 1)
+  store.closeModal('manual')
+
+  // Disabling preference stops future fetches.
+  await store.setEnabled(false)
+  assert.equal(enabledPref, false)
+  clock += 60 * 60_000
+  await store.refresh({ force: true })
+  assert.equal(fetchCount, 1)
+
+  // Env helpers.
+  assert.equal(mobileAnnouncementsDisabledByEnv({ EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_DISABLED: '1' }), 'EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_DISABLED')
+  assert.equal(mobileAnnouncementsDisabledByEnv({ DS_BOT_ANNOUNCEMENTS_DISABLED: 'true' }), 'DS_BOT_ANNOUNCEMENTS_DISABLED')
+  assert.deepEqual(resolveMobileAnnouncementUrls({ EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_URL: 'https://custom.example/a.json' }), ['https://custom.example/a.json'])
+})

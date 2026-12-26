@@ -561,7 +561,7 @@ export function settingsPage(page, id, env) {
     case 'usage': return h(UsagePage, { roster, actions, focusId: id })
     case 'privacy': return h(PrivacyPage, { key: deviceSaves, actions, run, ...parts, readOnly })
     case 'feedback': return h(FeedbackPage, { actions, run, ...parts })
-    case 'about': return h(AboutPage, { useUpdate, actions, run, ...parts, Switch, onStartTour: env.startTour, inlineFeedback: false })
+    case 'about': return h(AboutPage, { useUpdate, roster, actions, run, ...parts, Switch, onStartTour: env.startTour, inlineFeedback: false })
     default: return null
   }
 }

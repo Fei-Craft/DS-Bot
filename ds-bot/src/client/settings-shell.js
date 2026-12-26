@@ -14,6 +14,7 @@ import {
 } from './dsh-primitives.js'
 import { SettingsDialog } from './settings-home.js'
 import { ReleaseNotesDialog } from './release-notes-dialog.js'
+import { AnnouncementDialog } from './announcement-dialog.js'
 import { OverlayBoundary } from './overlay-boundary.js'
 import { Switch } from './bot-settings.js'
 import { NotificationsRow } from './notifications.js'
@@ -226,6 +227,7 @@ export function SettingsShell(props) {
   } = props
   const settings = useUi(state => state.settings)
   const releaseNotes = useUi(state => state.releaseNotes)
+  const announcements = useUi(state => state.announcements)
   const roster = useRoster(value => value)
   const updateNotesUrl = useUpdate(value => value?.notesUrl ?? null)
   const sections = useSections(rows => rows)
@@ -254,7 +256,8 @@ export function SettingsShell(props) {
   const installing = update.presentation?.phase === 'installing'
   const [kept, leaving] = useLinger(settings, DIALOG_EXIT_MS)
   const [rnKept, rnLeaving] = useLinger(releaseNotes, DIALOG_EXIT_MS)
-  const showing = Boolean(kept || rnKept)
+  const [anKept, anLeaving] = useLinger(announcements, DIALOG_EXIT_MS)
+  const showing = Boolean(kept || rnKept || anKept)
   useEffect(() => (showing ? actions.holdSettingsLook?.() : undefined), [showing])
   // A layout effect, so the Settings dialog changes hands before the next paint.
   useLayoutEffect(() => holdSeat?.(), [])
@@ -303,6 +306,20 @@ export function SettingsShell(props) {
       readOnly: Boolean(roster.readOnly),
       actions,
       onClose: () => actions.closeReleaseNotes?.(),
+    }), document.body)) : null,
+    anKept ? h(OverlayBoundary, {
+      name: 'announcements', active: !anLeaving, notify: !anLeaving,
+      reset: `${anKept.mode ?? 'manual'}:${anKept.token ?? ''}`,
+      onDismiss: () => actions.closeAnnouncements?.(), actions,
+    }, createPortal(h(AnnouncementDialog, {
+      mode: 'manual',
+      announcements: Array.isArray(roster.announcements?.active) ? roster.announcements.active : [],
+      enabled: roster.announcements?.enabled !== false,
+      disabledByEnv: roster.announcements?.disabledByEnv ?? null,
+      leaving: anLeaving,
+      onDismiss: id => actions.dismissAnnouncement?.(id),
+      onRefresh: () => actions.refreshAnnouncements?.(true),
+      onClose: () => actions.closeAnnouncements?.(),
     }), document.body)) : null,
     step !== undefined ? renderSlot('settings.onboarding', {
       stepId: step.id, explicit: requested !== undefined, complete: () => complete(step.id),
@@ -696,7 +713,7 @@ export function installSettingsShell(ctx, { face, actions, ui, held }) {
         regions: ['page', 'editable', 'terminal'],
         modals: ['settings'],
         resolve: ({ modal }) => {
-          if (ui.getSnapshot().releaseNotes) return { status: 'blocked', reason: 'modal' }
+          if (ui.getSnapshot().releaseNotes || ui.getSnapshot().announcements) return { status: 'blocked', reason: 'modal' }
           if (ui.getSnapshot().settings) return { status: 'handled', run: () => actions.closeSettings() }
           if (modal !== null && modal !== 'settings') return { status: 'blocked', reason: 'modal' }
           return { status: 'handled', run: () => actions.openSettings('overview') }

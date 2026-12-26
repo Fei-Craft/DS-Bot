@@ -10,6 +10,8 @@ import { useTeam } from '../team/context.tsx'
 import { useAppUpdate } from '../team/app-update-store.ts'
 import { currentAppVersion } from '../team/app-version.ts'
 import { openMobileReleaseNotes } from '../team/release-notes.ts'
+import { openMobileAnnouncements, setMobileAnnouncementsEnabled, useMobileAnnouncements } from '../team/announcements.ts'
+import { AnnouncementModal } from '../ui/AnnouncementModal.tsx'
 import { ReleaseNotesModal } from '../ui/ReleaseNotesModal.tsx'
 import { t } from '../ui/i18n.ts'
 import { ChevronLeftIcon, ChevronRightIcon } from '../ui/icons.tsx'
@@ -768,8 +770,10 @@ export function Updates({ navigation }: any) {
 }
 
 export function About({ navigation }: any) {
+  const { p } = useTheme()
   const { call, computer } = useTeam()
   const appUpdate = useAppUpdate()
+  const anState = useMobileAnnouncements()
   // The state carries no versions; the update check knows both.
   const [versions, setVersions] = useState<{ update?: { current?: string }; current?: string; dsh?: { current?: string } | null } | null>(null)
   useEffect(() => {
@@ -781,6 +785,7 @@ export function About({ navigation }: any) {
   const appLabel = Platform.OS === 'android' && appUpdate.hasUpdate && appUpdate.release
     ? `${appVersion} → ${appUpdate.release.version}`
     : appVersion
+  const anDisabledByEnv = anState.disabledByEnv
   return (
     <Screen><Back title={t('About')} onBack={() => navigation.goBack()} />
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
@@ -793,6 +798,23 @@ export function About({ navigation }: any) {
             onPress={Platform.OS === 'android' ? () => navigation.navigate('AppUpdate') : undefined}
           />
           <Row label={t('Release notes')} onPress={() => openMobileReleaseNotes({ current: appVersion })} />
+          <Row
+            label={t('Announcements')}
+            value={anState.pending.length > 0 ? String(anState.pending.length) : undefined}
+            onPress={() => openMobileAnnouncements()}
+          />
+          <Row
+            label={t('Official notices')}
+            hint={anDisabledByEnv ? t('Turned off by {env}.', { env: anDisabledByEnv }) : undefined}
+            end={
+              <Switch
+                value={anState.effectiveEnabled}
+                disabled={Boolean(anDisabledByEnv)}
+                trackColor={{ false: p.line2, true: p.accent }}
+                onValueChange={next => { void setMobileAnnouncementsEnabled(next) }}
+              />
+            }
+          />
           <Row label={t('Computer')} value={computer?.name ?? '—'} />
         </Section>
         <Section label={t('Licenses')}>
@@ -801,6 +823,7 @@ export function About({ navigation }: any) {
         </Section>
       </ScrollView>
       <ReleaseNotesModal host="manual" />
+      <AnnouncementModal host="manual" />
     </Screen>
   )
 }
