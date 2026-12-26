@@ -183,7 +183,9 @@ export function SettingSection({ title = null, action = null, className = '', to
     'data-setting': settingId || undefined,
   },
   action ? h('div', { className: 'bt-la-sec-head' }, title ? h('h3', null, title) : null, action) : title ? h('h3', null, title) : null,
-  h('div', { className: 'bt-set-card' }, children))
+  [children].flat(Infinity).some(child => child !== null && child !== undefined && child !== false)
+    ? h('div', { className: 'bt-set-card' }, children)
+    : null)
 }
 
 export function SettingCard({ title = null, children }) {

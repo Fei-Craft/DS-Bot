@@ -1926,7 +1926,7 @@ export const ES = {
   Show: 'Mostrar',
   Hide: 'Ocultar',
   'GitHub issue': 'Issue de GitHub',
-  'Opens a new issue in the DS Bot repository with all of this filled in. Nothing is sent until you submit it there.': 'Abre un nuevo issue en el repositorio de DS Bot con todo esto rellenado. No se envía nada hasta que lo publiques allí.',
+  "Nothing is sent until you submit it on GitHub.": "No se envía nada hasta que lo publiques en GitHub.",
   'Report on GitHub': 'Informar en GitHub',
   'Copied the diagnostics.': 'Diagnóstico copiado.',
   'Could not copy. Select the text below and copy it.': 'No se pudo copiar. Selecciona el texto de abajo y cópialo.',
@@ -2963,7 +2963,7 @@ export const ES = {
   "Shape and density": "Forma y densidad",
   "Corners": "Esquinas",
   "Density": "Densidad",
-  "Loaded last, after every other style. Hold Shift while the window opens to start without it.": "Se carga al final, después de todos los demás estilos. Mantén Mayús al abrir la ventana para empezar sin ella.",
+  "Hold Shift while the window opens to skip it.": "Mantén Mayús al abrir la ventana para omitirla.",
   "Restore default appearance": "Restaurar la apariencia predeterminada",
   "Your own themes stay.": "Tus temas propios se conservan.",
   // Own frontend conversation (app/ui)

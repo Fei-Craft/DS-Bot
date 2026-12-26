@@ -591,8 +591,7 @@ export function SecretsPage({ roster, actions, run, Section }) {
   const addBtn = adding ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'secret-add', disabled: readOnly, onClick: () => { if (!readOnly) setAdding(true) } }, h(PlusIcon), t('Add a key'))
   return [
     h(SecretStoreCard, { key: 'store', store: roster.secretStore, actions, run, Section, readOnly }),
-    h(Section, { key: 'list', title: t('Saved keys · {count}', { count: secrets.length }), action: addBtn },
-      secrets.length === 0 && !adding ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No keys yet.'))) : null,
+    h(Section, { key: 'list', title: secrets.length ? t('Saved keys · {count}', { count: secrets.length }) : null, action: addBtn },
       secrets.map(secret => h(SecretRow, { key: secret.name, secret, roster, actions, run, readOnly, open: open === secret.name, onToggle: () => setOpen(open === secret.name ? null : secret.name) })),
       adding && !readOnly ? h(AddSecret, { actions, run, onDone: () => setAdding(false) }) : null),
     h(SecretOptionsCard, { key: 'options', prefs: roster.prefs, hasExternal, actions, run, Section, readOnly }),

@@ -95,7 +95,7 @@ export function ComputerPage({ roster, actions, run, Section, Row, Switch }) {
           ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => { if (!readOnly) void run(actions.computerProviderRetry()) } }, t('Retry')) : null),
       provider.state === 'missing' && provider.install?.command ? h(InstallRow, { install: provider.install, Row }) : null,
       computer.macos === true && provider.state === 'ready' ? [permRow('accessibility', 'Accessibility'), permRow('screenRecording', 'Screen Recording')] : null) : null,
-    h(Section, { key: 'bots', title: t('Bots'), tour: 'comp-bots' },
+    h(Section, { key: 'bots', tour: 'comp-bots' },
       computer.enabled && !providerWorks(provider) ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('Bots get no computer tools until the provider is ready.'))) : null,
       roster.bots.map(bot => h(Row, {
         key: bot.id,
