@@ -165,9 +165,9 @@ export class ScriptOutputLedger {
   }
 
   writeLogSection(header, body) {
-    if (!this.logPath || !this.sessionLogDir) return
-    if (!existsSync(this.sessionLogDir)) mkdirSync(this.sessionLogDir, { recursive: true })
+    if (this.closed || !this.logPath || !this.sessionLogDir) return
     if (this.activeLogCapped) return
+    if (!existsSync(this.sessionLogDir)) mkdirSync(this.sessionLogDir, { recursive: true })
     const safeHeader = this.redact(header)
     const safeBody = this.redact(body)
     const chunk = `## ${safeHeader}\n${safeBody}\n\n`
