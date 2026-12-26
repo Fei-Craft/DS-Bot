@@ -5654,6 +5654,8 @@ export function install(rt) {
   const atHintAt = new Map()
   const AT_HINT_GAP_MS = 60_000
 
+  // turn/end clears the live entry before the reply or failure finishes publishing.
+  const publishingRoomExchanges = new Set()
   const missedExchanges = new Set()
   const rememberMissedExchange = (exchangeId) => {
     if (typeof exchangeId !== 'string' || exchangeId === '') return
@@ -5687,6 +5689,7 @@ export function install(rt) {
         return withRoomMember({ botId: past.botId, roomId: past.roomId }, 'pastOwners')
       }
     }
+    if (rt.chatOwners?.has(sessionId) || rt.taskOwners?.has(sessionId)) return undefined
     const explicitWorkId = info?.workId ?? info?.work ?? info?.batchKey
     if (typeof explicitWorkId === 'string' && explicitWorkId !== '') {
       const handle = existingDb()
@@ -5694,14 +5697,12 @@ export function install(rt) {
       if (work !== undefined && isDelegationWork(work) && work.botId !== undefined && work.roomId !== undefined
         && (info?.roomId === undefined || info.roomId === work.roomId)) {
         const selfBotId = rt.selfOf?.(sessionId)
-        const sameBot = selfBotId === work.botId
-          || (selfBotId === undefined && work.sessionId === sessionId)
         const workRoom = rt.roomOf(work.roomId)
-        const sameWorkSession = work.sessionId === undefined || work.sessionId === ''
-          || work.sessionId === sessionId
-          || workRoom?.sessions?.[work.botId] === work.sessionId
-          || workRoom?.segments?.[work.botId]?.some(seg => seg?.sessionId === work.sessionId) === true
-        if (sameBot && sameWorkSession) {
+        const sameWorkSession = typeof sessionId === 'string' && sessionId !== '' && (
+          work.sessionId === sessionId || workRoom?.sessions?.[work.botId] === sessionId
+          || workRoom?.segments?.[work.botId]?.some(seg => seg?.sessionId === sessionId) === true
+        )
+        if ((selfBotId === undefined || selfBotId === work.botId) && sameWorkSession) {
           return withRoomMember({ botId: work.botId, roomId: work.roomId }, 'work')
         }
       }
@@ -5712,10 +5713,13 @@ export function install(rt) {
 
   const dropReasonForSession = (sessionId, info) => {
     const raw = rt.groupOwners.get(sessionId) ?? rt.pastOwners?.get?.(sessionId)
-    const room = rt.roomOf(raw?.roomId ?? info?.roomId)
-    const member = rt.botOf(raw?.botId)
+    const workId = info?.workId ?? info?.work ?? info?.batchKey
+    const work = raw === undefined && typeof workId === 'string' ? getRoomWork(workId) : undefined
+    const room = rt.roomOf(raw?.roomId ?? info?.roomId ?? work?.roomId)
+    const member = rt.botOf(raw?.botId ?? work?.botId)
     if (room === undefined) return { reason: 'room_missing', roomId: info?.roomId ?? raw?.roomId ?? '' }
     if (member === undefined) return { reason: 'member_missing', roomId: room.id }
+    if (room.members?.includes(member.id)) return { reason: 'not_member_part', roomId: room.id }
     return { reason: 'not_in_room', roomId: room.id }
   }
 
@@ -5729,6 +5733,10 @@ export function install(rt) {
   )
   const isExchangeActiveOrQueued = (exchangeId, roomId, botId) => {
     if (typeof exchangeId !== 'string' || exchangeId === '') return false
+    if (publishingRoomExchanges.has(exchangeId) || rt.hasPendingPartSwitch?.(botId, roomId)) return true
+    const owns = source => source?.exchangeId === exchangeId && !(source.handoff === true && source.resume !== true)
+    const holds = turn => owns(turn?.info) || turn?.joined?.some(item => owns(item?.info))
+      || turn?.later?.some(item => owns(item?.info))
     const room = roomId !== undefined ? rt.roomOf(roomId) : undefined
     const candidateSessions = new Set()
     const currentSid = botId !== undefined ? room?.sessions?.[botId] : undefined
@@ -5738,19 +5746,18 @@ export function install(rt) {
         if (typeof seg?.sessionId === 'string' && seg.sessionId !== '') candidateSessions.add(seg.sessionId)
       }
     }
+    // startSwitch registers the job before persisting state.switching.
+    for (const sid of candidateSessions) if (rt.isSwitchingPart?.(sid)) return true
     for (const [sid, entry] of rt.live) {
       if (candidateSessions.size > 0 && !candidateSessions.has(sid)) continue
       if (entry?.switched === true) continue
-      const liveInfo = entry?.info
-      if (!(liveInfo?.handoff === true && liveInfo.resume !== true) && liveInfo?.exchangeId === exchangeId) return true
-      if (Array.isArray(entry?.joined) && entry.joined.some(item => item?.info?.exchangeId === exchangeId)) return true
-      if (Array.isArray(entry?.later) && entry.later.some(item => item?.info?.exchangeId === exchangeId)) return true
+      if (holds(entry) || owns(entry?.pending) || entry?.claimed?.some(owns) || holds(entry?.carry)) return true
     }
     const agents = ctx.get?.('agents')
     for (const sid of candidateSessions) {
       const agent = agents?.get?.(sid)
       for (const list of [agent?.inbox?.nextStep, agent?.inbox?.nextTurn]) {
-        if (Array.isArray(list) && list.some(m => m?.source?.exchangeId === exchangeId && !(m.source.handoff === true && m.source.resume !== true))) {
+        if (Array.isArray(list) && list.some(m => owns(m?.source))) {
           return true
         }
       }
@@ -5761,10 +5768,11 @@ export function install(rt) {
     const exchangeId = info?.exchangeId
     if (info?.role !== 'handoff' || typeof exchangeId !== 'string' || exchangeId === '') return false
     const resolved = resolveGroupMemberOwner(sessionId, info)
-    const roomId = resolved?.room?.id ?? info?.roomId
-    const botId = resolved?.member?.id
+    if (resolved === undefined || publishingRoomExchanges.has(exchangeId)) return false
+    const roomId = resolved.room.id
+    const botId = resolved.member.id
     let workId = rt.roomWaiters.get(exchangeId)?.slot?.workId
-    if (workId === undefined && roomId !== undefined && botId !== undefined) {
+    if (workId === undefined) {
       const handle = existingDb()
       if (handle !== null && !handle.isClosed?.()) {
         const works = handle.listWorks({ botId, kind: 'room_work', roomId, activeOnly: true, limit: null })
@@ -5780,6 +5788,13 @@ export function install(rt) {
     return true
   }
   rt.noteOrphanedHandoffExchange = noteOrphanedHandoffExchange
+
+  const retireBareHandoff = async (sessionId, info) => {
+    if (!noteOrphanedHandoffExchange(sessionId, info)) return
+    const { roomId, botId } = orphanedHandoffExchanges.get(info.exchangeId)
+    await flushOrphanedHandoffExchanges(roomId, botId)
+  }
+
   const flushOrphanedHandoffExchanges = async (roomId, botId) => {
     let settled = 0
     for (const [exchangeId, record] of [...orphanedHandoffExchanges]) {
@@ -5793,31 +5808,35 @@ export function install(rt) {
         finishLateRoomExchange(exchangeId)
         settled += 1
       }
-      if (waiter !== undefined) rt.roomWaiters.delete(exchangeId)
       const targetRoom = (record.roomId ?? roomId) !== undefined ? rt.roomOf(record.roomId ?? roomId) : undefined
       const targetMember = (record.botId ?? botId) !== undefined ? rt.botOf(record.botId ?? botId) : undefined
-      if (targetWorkId !== undefined && targetRoom !== undefined && targetMember !== undefined) {
-        const handle = existingWritableDb()
-        const work = handle?.getWork(targetWorkId)
-        if (work && !TERMINAL_STATUSES.has(work.status) && isDelegationWork(work) && !isHeldRoomStatus(work.status)
-          && !hasPendingChildWork(work.workId)
-          && handle.listWaits({ workId: work.workId, status: 'open', limit: 1 }).length === 0
-          && rt.hasActiveWorkClaim?.(work.workId, work.claimToken) !== true) {
-          if (isCallWork(work) && typeof work.activeDeliveryKey === 'string' && work.activeDeliveryKey !== '') {
-            handle.pauseWork(work.workId, {
-              status: 'needs_verification',
-              reason: 'orphaned_handoff_exchange',
-              detail: { sessionId: work.sessionId ?? record.sessionId ?? null, exchangeId },
-            })
-            settled += 1
-          } else if (isCallWork(work)) {
-            await settleRoomCallWork(targetRoom, work.workId, 'stopped', { member: targetMember })
-            settled += 1
-          } else {
-            handle.stopWork(work.workId, { reason: 'Orphaned after non-resuming handoff' })
-            settled += 1
+      try {
+        if (targetWorkId !== undefined && targetRoom !== undefined && targetMember !== undefined) {
+          const handle = existingWritableDb()
+          const work = handle?.getWork(targetWorkId)
+          if (work && !TERMINAL_STATUSES.has(work.status) && isDelegationWork(work) && !isHeldRoomStatus(work.status)
+            && !hasPendingChildWork(work.workId)
+            && handle.listWaits({ workId: work.workId, status: 'open', limit: 1 }).length === 0
+            && rt.hasActiveWorkClaim?.(work.workId, work.claimToken) !== true) {
+            if (isCallWork(work) && typeof work.activeDeliveryKey === 'string' && work.activeDeliveryKey !== '') {
+              handle.pauseWork(work.workId, {
+                status: 'needs_verification',
+                reason: 'orphaned_handoff_exchange',
+                detail: { sessionId: work.sessionId ?? record.sessionId ?? null, exchangeId },
+              })
+              settled += 1
+            } else if (isCallWork(work)) {
+              await settleRoomCallWork(targetRoom, work.workId, 'stopped', { member: targetMember })
+              settled += 1
+            } else {
+              handle.stopWork(work.workId, { reason: 'Orphaned after non-resuming handoff' })
+              settled += 1
+            }
           }
         }
+      } finally {
+        // Release the round only after the work decision. finish() also disarms both timers.
+        waiter?.resolve(null)
       }
     }
     return settled
@@ -11101,11 +11120,13 @@ export function install(rt) {
   rt.postToRoom = postToRoom
 
   async function lateRoomReply(sessionId, info, reply, { shown = false, toolCount = 0, turn, duration, steps = '' } = {}) {
-    // A bare non-resuming handoff turn owns no room exchange, deliverables, or work,
-    // regardless of what text, steps, or tool calls the model emits. Real inputs joining
-    // the same turn clear/replace `entry.info` in turns.js before lateRoomReply runs.
+    // A background notice can speak, but it never owns the handoff's call or its files.
     if (info?.handoff === true && info.resume !== true) {
-      noteOrphanedHandoffExchange(sessionId, info)
+      if (!info.handoffNotice) return retireBareHandoff(sessionId, info)
+      const owner = resolveGroupMemberOwner(sessionId, info)
+      if (owner === undefined) return
+      const text = stripOwnName(owner.member.name, reply)
+      if (!isPass(text)) await postToRoom(owner.room, owner.member, text, { late: true, route: roomVisible() })
       return
     }
     const resolved = resolveGroupMemberOwner(sessionId, info)
@@ -11127,6 +11148,7 @@ export function install(rt) {
     const text = stripOwnName(member.name, reply)
     finalizeLateTurnDelivery(info?.exchangeId)
     enterLate(room.id)
+    if (info?.exchangeId !== undefined) publishingRoomExchanges.add(info.exchangeId)
     let keepExplicit = false
     const externalInviteReply = externalInviteByExchange(info?.exchangeId) !== undefined
     try {
@@ -11389,6 +11411,7 @@ export function install(rt) {
       // the invites it snapshotted retire exactly now, never before.
       if (info?.exchangeId !== undefined) finishLateRoomExchange(info.exchangeId)
       if (!keepExplicit && info?.exchangeId !== undefined) explicitCallsByExchange.delete(info.exchangeId)
+      publishingRoomExchanges.delete(info?.exchangeId)
       leaveLate(room.id)
       void flushOrphanedHandoffExchanges(room.id, member.id).catch(error => rt.warn('ds-bot: flushing orphaned handoff exchanges in %s failed: %s', room.name, error))
       void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
@@ -12825,7 +12848,7 @@ export function install(rt) {
     // never drop deliveries, clear buffered files, finish a shared exchangeId, or fail
     // an active room call.
     if (info?.handoff === true && info.resume !== true) {
-      noteOrphanedHandoffExchange(sessionId, info)
+      if (!info.handoffNotice) await retireBareHandoff(sessionId, info)
       return
     }
     dropLateTurnDelivery(info?.exchangeId)
@@ -12847,6 +12870,7 @@ export function install(rt) {
     if (info?.exchangeId !== undefined) orphanedHandoffExchanges.delete(info.exchangeId)
     clearPresented(room.id, member.id)
     enterLate(room.id)
+    if (info?.exchangeId !== undefined) publishingRoomExchanges.add(info.exchangeId)
     try {
       finishExternalInviteExchange(info?.exchangeId, 'failed')
       const workId = activeWorkIdForSession(sessionId, info)
@@ -12882,6 +12906,7 @@ export function install(rt) {
     } finally {
       if (info?.exchangeId !== undefined) finishLateRoomExchange(info.exchangeId)
       if (info?.exchangeId !== undefined) explicitCallsByExchange.delete(info.exchangeId)
+      publishingRoomExchanges.delete(info?.exchangeId)
       leaveLate(room.id)
       void flushOrphanedHandoffExchanges(room.id, member.id).catch(error => rt.warn('ds-bot: flushing orphaned handoff exchanges in %s failed: %s', room.name, error))
       void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
@@ -12892,10 +12917,9 @@ export function install(rt) {
   async function abortRoomClarification(sessionId, info) {
     const handle = writableDb()
     if (handle === null || typeof info.askWork !== 'string' || typeof info.coordWorkId !== 'string') return
-    const owner = rt.groupOwners.get(sessionId)
-    const room = rt.roomOf(owner?.roomId)
-    const member = rt.botOf(owner?.botId)
-    if (room === undefined || member === undefined || !room.members.includes(member.id)) return
+    const resolved = resolveGroupMemberOwner(sessionId, info)
+    if (resolved === undefined) return
+    const { room, member } = resolved
     const asking = handle.listWaits({ workId: info.askWork, kind: 'ask', status: 'open' })
       .some(wait => wait.targetWorkId === info.coordWorkId)
     if (asking) await settleRoomCallWork(room, info.coordWorkId, 'stopped', { member, allowPaused: true })

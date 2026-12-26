@@ -3935,6 +3935,11 @@ export function install(rt) {
 
   function clearPartSwitchBlock(owner) {
     if (owner?.botId === undefined) return
+    // Both normal forwarding and held-back recovery clear the switch here.
+    if (owner.roomId !== undefined) {
+      void rt.flushOrphanedHandoffExchanges?.(owner.roomId, owner.botId)
+        .catch(error => rt.warn('ds-bot: orphan cleanup after part switch failed: %s', error))
+    }
     const bot = rt.botOf(owner.botId)
     if (bot?.blocked?.code !== PART_SWITCH_FAILED_CODE) return
     if (owner.roomId !== undefined ? bot.blocked.roomId !== owner.roomId : bot.blocked.roomId !== undefined) return
@@ -6598,7 +6603,6 @@ export function install(rt) {
         || lateForwarded.some(m => m?.source?.exchangeId === job.info.exchangeId)
       if (!forwardedHasExchange) {
         rt.noteOrphanedHandoffExchange?.(freshId, { ...job.info, role: 'handoff', handoff: true, handoffFrom: agent.id, roomId: room.id })
-        void rt.flushOrphanedHandoffExchanges?.(room.id, bot.id)?.catch?.(() => {})
       }
     }
     if (job.manualClean) {
