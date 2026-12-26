@@ -8,14 +8,18 @@
 //   node scripts/style-debt.mjs --write   lowers test/style-debt.json to what is left
 //
 // --write only lowers counts. A new entry is added by hand, so it shows in review.
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseModule, walkAst } from './lib/acorn.mjs'
 
 const PLUGIN = resolve(import.meta.dirname, '..')
 const REPO = resolve(PLUGIN, '..')
 const CLIENT = join(PLUGIN, 'src', 'client')
 const APP_CSS = join(REPO, 'app', 'ui', 'src')
+const START_CSS = join(REPO, 'app', 'src', 'start')
+const DEEP_VIEW = join(PLUGIN, 'src', 'deep-view')
+const OFFICE = join(PLUGIN, 'src', 'office')
 export const DEBT = join(PLUGIN, 'test', 'style-debt.json')
 
 // The theme colors, the Bot colors, the characters (their models and the generated
@@ -164,6 +168,642 @@ export function lowered(debt, found) {
       .map(([value, count]) => [value, Math.min(count, found[kind]?.[file]?.[value] ?? 0)])
       .filter(([, count]) => count > 0))])
     .filter(([, values]) => Object.keys(values).length > 0))]))
+}
+
+// --- Focus-outline regression guard (balanced-brace, scope-aware CSS parser) ---
+const INVISIBLE_KEYWORDS = new Set(['none', 'transparent', 'initial', 'inherit', 'unset', 'revert', 'revert-layer'])
+const ZERO_LENGTH_RE = /^[+-]?0(?:\.0+)?(?:[a-z%]+)?$/i
+const LENGTH_TOKEN_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[a-z%]+)?$/i
+const OUTLINE_RESET_VAL_RE = /^(?:none|0(?:\.0+)?(?:[a-z%]+)?)$/i
+const FOCUS_PSEUDO_RE = /:(?:focus-visible|focus-within|focus)\b/
+const RESTRICTED_AT_SCOPE_RE = /^@(?:supports\s+not\b|media\b[^;{]*(?:forced-colors|prefers-color-scheme|prefers-reduced-motion|max-width|min-width|hover\s*:\s*none|pointer\s*:\s*coarse|\bprint\b))/i
+const THEME_SCOPE_SELECTOR_RE = /\[data-ds-dark-theme\b|\[data-theme\b/i
+
+function stripCssComments(text) {
+  let out = ''
+  let i = 0
+  while (i < text.length) {
+    const ch = text[i]
+    if (ch === '\'' || ch === '"') {
+      const q = ch
+      out += ch
+      i += 1
+      while (i < text.length) {
+        out += text[i]
+        if (text[i] === '\\' && i + 1 < text.length) {
+          out += text[i + 1]
+          i += 2
+          continue
+        }
+        if (text[i] === q) { i += 1; break }
+        i += 1
+      }
+      continue
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      i += 2
+      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) {
+        if (text[i] === '\n') out += '\n'
+        i += 1
+      }
+      i += 2
+      continue
+    }
+    out += ch
+    i += 1
+  }
+  return out
+}
+
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'return', 'case', 'throw', 'typeof', 'void', 'delete',
+  'in', 'instanceof', 'new', 'of', 'yield', 'await', 'else', 'do',
+])
+
+function extractCssFromJsFallback(source) {
+  const chunks = []
+  let i = 0
+  let canStartRegex = true
+  while (i < source.length) {
+    const ch = source[i]
+    if (/\s/.test(ch)) { i += 1; continue }
+    if (ch === '/' && source[i + 1] === '/') {
+      while (i < source.length && source[i] !== '\n') i += 1
+      continue
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      i += 2
+      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i += 1
+      i += 2
+      continue
+    }
+    if (ch === '/' && canStartRegex) {
+      i += 1
+      let inClass = false
+      while (i < source.length) {
+        if (source[i] === '\\') { i += 2; continue }
+        if (source[i] === '[') { inClass = true; i += 1; continue }
+        if (source[i] === ']' && inClass) { inClass = false; i += 1; continue }
+        if (source[i] === '/' && !inClass) { i += 1; break }
+        if (source[i] === '\n') break
+        i += 1
+      }
+      while (i < source.length && /[a-z]/i.test(source[i])) i += 1
+      canStartRegex = false
+      continue
+    }
+    if (ch === '\'' || ch === '"') {
+      const q = ch
+      i += 1
+      while (i < source.length) {
+        if (source[i] === '\\') { i += 2; continue }
+        if (source[i] === q) { i += 1; break }
+        i += 1
+      }
+      canStartRegex = false
+      continue
+    }
+    if (ch === '`') {
+      i += 1
+      let buf = ''
+      while (i < source.length) {
+        if (source[i] === '\\' && i + 1 < source.length) {
+          buf += source[i] + source[i + 1]
+          i += 2
+          continue
+        }
+        if (source[i] === '$' && source[i + 1] === '{') {
+          i += 2
+          let depth = 1
+          while (i < source.length && depth > 0) {
+            if (source[i] === '{') depth += 1
+            else if (source[i] === '}') depth -= 1
+            i += 1
+          }
+          buf += '0'
+          continue
+        }
+        if (source[i] === '`') { i += 1; break }
+        buf += source[i]
+        i += 1
+      }
+      if (buf.includes('{') && buf.includes(':')) chunks.push(buf)
+      canStartRegex = false
+      continue
+    }
+    if (/[a-zA-Z_$]/.test(ch)) {
+      const start = i
+      i += 1
+      while (i < source.length && /[\w$]/.test(source[i])) i += 1
+      canStartRegex = REGEX_PREFIX_KEYWORDS.has(source.slice(start, i))
+      continue
+    }
+    if (/[0-9]/.test(ch)) {
+      i += 1
+      while (i < source.length && /[\w.]/.test(source[i])) i += 1
+      canStartRegex = false
+      continue
+    }
+    canStartRegex = '([{,;: =!&|?~+-*%^<>'.includes(ch)
+    i += 1
+  }
+  return chunks.join('\n')
+}
+
+// Extracts template-literal CSS chunks from JS/JSX modules using acorn AST (falling
+// back to a regex-literal-aware scanner for JSX) so JS syntax never confuses CSS parsing.
+function extractCssFromJs(source) {
+  try {
+    const ast = parseModule(source)
+    const chunks = []
+    walkAst(ast, (node) => {
+      if (node.type !== 'TemplateLiteral') return
+      const buf = node.quasis.map(q => q.value.raw).join('0')
+      if (buf.includes('{') && buf.includes(':')) chunks.push(buf)
+    })
+    return chunks.join('\n')
+  } catch {
+    return extractCssFromJsFallback(source)
+  }
+}
+
+function splitTopLevel(str, delimiter) {
+  const out = []
+  let depth = 0
+  let quote = ''
+  let start = 0
+  for (let i = 0; i < str.length; i += 1) {
+    const ch = str[i]
+    if (quote) {
+      if (ch === '\\') { i += 1; continue }
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '\'' || ch === '"') { quote = ch; continue }
+    if (ch === '(' || ch === '[') depth += 1
+    else if ((ch === ')' || ch === ']') && depth > 0) depth -= 1
+    else if (ch === delimiter && depth === 0) {
+      const part = str.slice(start, i).trim()
+      if (part) out.push(part)
+      start = i + 1
+    }
+  }
+  const tail = str.slice(start).trim()
+  if (tail) out.push(tail)
+  return out
+}
+
+function topLevelTokens(val) {
+  const tokens = []
+  let depth = 0
+  let quote = ''
+  let cur = ''
+  for (let i = 0; i < val.length; i += 1) {
+    const ch = val[i]
+    if (quote) {
+      cur += ch
+      if (ch === '\\' && i + 1 < val.length) { cur += val[i + 1]; i += 1; continue }
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '\'' || ch === '"') { quote = ch; cur += ch; continue }
+    if (ch === '(') { depth += 1; cur += ch }
+    else if (ch === ')') { if (depth > 0) depth -= 1; cur += ch }
+    else if (/\s/.test(ch) && depth === 0) {
+      if (cur) { tokens.push(cur); cur = '' }
+    } else {
+      cur += ch
+    }
+  }
+  if (cur) tokens.push(cur)
+  return tokens
+}
+
+function parseDeclarations(declText) {
+  const decls = []
+  for (const raw of splitTopLevel(declText, ';')) {
+    const colon = raw.indexOf(':')
+    if (colon < 0) continue
+    const prop = raw.slice(0, colon).trim().toLowerCase()
+    const val = raw.slice(colon + 1).trim().replace(/\s*!important\s*$/i, '').trim()
+    if (prop && val) decls.push({ prop, val })
+  }
+  return decls
+}
+
+function resolveNestedSelectors(parents, children) {
+  if (!parents.length) return children
+  const out = []
+  for (const p of parents) {
+    for (const c of children) {
+      out.push(c.includes('&') ? c.replaceAll('&', p) : `${p} ${c}`)
+    }
+  }
+  return out
+}
+
+// Walks a CSS block using balanced braces, preserving @-rule scopes and CSS nesting.
+function parseCssBlock(css, atScopes, parentSelectors, out) {
+  let i = 0
+  let stmtStart = 0
+  let ownDecls = ''
+  while (i < css.length) {
+    const ch = css[i]
+    if (ch === '\'' || ch === '"') {
+      const q = ch
+      i += 1
+      while (i < css.length) {
+        if (css[i] === '\\') { i += 2; continue }
+        if (css[i] === q) { i += 1; break }
+        i += 1
+      }
+      continue
+    }
+    if (ch === ';') {
+      const stmt = css.slice(stmtStart, i).trim()
+      if (stmt && !stmt.startsWith('@')) ownDecls += `${stmt};`
+      i += 1
+      stmtStart = i
+      continue
+    }
+    if (ch === '{') {
+      const header = css.slice(stmtStart, i).trim()
+      let depth = 1
+      const bodyStart = i + 1
+      i += 1
+      while (i < css.length && depth > 0) {
+        const c = css[i]
+        if (c === '\'' || c === '"') {
+          const q = c
+          i += 1
+          while (i < css.length) {
+            if (css[i] === '\\') { i += 2; continue }
+            if (css[i] === q) { i += 1; break }
+            i += 1
+          }
+          continue
+        }
+        if (c === '{') depth += 1
+        else if (c === '}') depth -= 1
+        i += 1
+      }
+      const body = css.slice(bodyStart, i - 1)
+      stmtStart = i
+      if (!header) continue
+      if (header.startsWith('@')) {
+        if (/^@(?:keyframes|-webkit-keyframes|font-face|property|counter-style)\b/i.test(header)) continue
+        parseCssBlock(body, [...atScopes, squeeze(header)], parentSelectors, out)
+      } else {
+        const selectors = resolveNestedSelectors(parentSelectors, splitTopLevel(header, ','))
+        if (body.includes('{')) {
+          const declPart = parseCssBlock(body, atScopes, selectors, out)
+          if (declPart) {
+            const decls = parseDeclarations(declPart)
+            if (decls.length) out.push({ selectors, decls, atScopes: [...atScopes] })
+          }
+        } else {
+          const decls = parseDeclarations(body)
+          if (decls.length) out.push({ selectors, decls, atScopes: [...atScopes] })
+        }
+      }
+      continue
+    }
+    i += 1
+  }
+  const tail = css.slice(stmtStart).trim()
+  if (tail && !tail.startsWith('@')) ownDecls += `${tail};`
+  return ownDecls
+}
+
+function parseCssRules(text, isJs = false) {
+  const css = stripCssComments(isJs ? extractCssFromJs(text) : text)
+  const rules = []
+  parseCssBlock(css, [], [], rules)
+  return rules
+}
+
+// True when a color value renders as fully invisible (transparent, zero-alpha, or CSS keyword).
+function isInvisibleColor(raw) {
+  const val = raw.trim().toLowerCase()
+  if (!val || INVISIBLE_KEYWORDS.has(val)) return true
+  if (/^#(?:[0-9a-f]{3}0|[0-9a-f]{6}00)$/.test(val)) return true
+  const fn = val.match(/^([a-z-]+)\((.*)\)$/)
+  if (!fn) return false
+  const [, name, inner] = fn
+  if (/^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)$/.test(name)) {
+    const slash = inner.indexOf('/')
+    if (slash >= 0) {
+      const alpha = inner.slice(slash + 1).trim()
+      if (/^[+-]?(?:\d+\.?\d*|\.\d+)%?$/.test(alpha) && Number.parseFloat(alpha) === 0) return true
+    } else if (name === 'rgba' || name === 'hsla') {
+      const parts = splitTopLevel(inner, ',')
+      if (parts.length === 4 && /^[+-]?(?:\d+\.?\d*|\.\d+)%?$/.test(parts[3]) && Number.parseFloat(parts[3]) === 0) {
+        return true
+      }
+    }
+  }
+  if (name === 'color-mix') {
+    const args = splitTopLevel(inner, ',').slice(1)
+    if (args.length > 0 && args.every((arg) => {
+      const toks = topLevelTokens(arg)
+      return toks.some(t => isInvisibleColor(t) || ZERO_LENGTH_RE.test(t))
+    })) return true
+  }
+  return false
+}
+
+// True when at least one box-shadow layer has non-zero geometry and a non-invisible color.
+function isVisibleBoxShadow(raw) {
+  for (const layer of splitTopLevel(raw, ',')) {
+    const lower = layer.trim().toLowerCase()
+    if (!lower || INVISIBLE_KEYWORDS.has(lower)) continue
+    const tokens = topLevelTokens(lower).filter(t => t !== 'inset')
+    let hasNonZeroLength = false
+    let hasInvisibleColor = false
+    for (const tok of tokens) {
+      if (LENGTH_TOKEN_RE.test(tok) || tok.startsWith('calc(')) {
+        if (!ZERO_LENGTH_RE.test(tok)) hasNonZeroLength = true
+      } else if (isInvisibleColor(tok)) {
+        hasInvisibleColor = true
+      }
+    }
+    if (hasNonZeroLength && !hasInvisibleColor) return true
+  }
+  return false
+}
+
+function ruleHasZeroBorder(decls) {
+  let zero = false
+  for (const { prop, val } of decls) {
+    const v = val.toLowerCase()
+    if (prop === 'border') {
+      const toks = topLevelTokens(v)
+      zero = toks.some(t => t === 'none' || t === 'hidden' || ZERO_LENGTH_RE.test(t))
+    } else if (prop === 'border-width') {
+      const toks = topLevelTokens(v)
+      zero = toks.length > 0 && toks.every(t => ZERO_LENGTH_RE.test(t))
+    } else if (prop === 'border-style') {
+      const toks = topLevelTokens(v)
+      zero = toks.length > 0 && toks.every(t => t === 'none' || t === 'hidden')
+    }
+  }
+  return zero
+}
+
+function ruleSetsVisibleBorderWidth(decls) {
+  for (const { prop, val } of decls) {
+    const v = val.toLowerCase()
+    if (prop === 'border-width') {
+      const toks = topLevelTokens(v)
+      if (toks.some(t => !ZERO_LENGTH_RE.test(t) && !INVISIBLE_KEYWORDS.has(t))) return true
+    } else if (prop === 'border') {
+      const toks = topLevelTokens(v)
+      if (!toks.some(t => t === 'none' || t === 'hidden' || ZERO_LENGTH_RE.test(t) || isInvisibleColor(t))) return true
+    }
+  }
+  return false
+}
+
+function hasVisibleFocusStyle(decls, baseZeroBorder = false) {
+  const focusSetsBorderWidth = ruleSetsVisibleBorderWidth(decls)
+  for (const { prop, val } of decls) {
+    const cleanVal = val.trim().toLowerCase()
+    if (!cleanVal || INVISIBLE_KEYWORDS.has(cleanVal)) continue
+    const tokens = topLevelTokens(cleanVal)
+    if (prop === 'outline') {
+      if (!tokens.some(t => t === 'none' || t === 'hidden' || ZERO_LENGTH_RE.test(t) || isInvisibleColor(t))) return true
+    } else if (prop === 'outline-color') {
+      if (!isInvisibleColor(cleanVal)) return true
+    } else if (prop === 'box-shadow') {
+      if (isVisibleBoxShadow(cleanVal)) return true
+    } else if (prop === 'border') {
+      if (!tokens.some(t => t === 'none' || t === 'hidden' || ZERO_LENGTH_RE.test(t) || isInvisibleColor(t))) return true
+    } else if (prop === 'border-color') {
+      if ((!baseZeroBorder || focusSetsBorderWidth) && !tokens.every(t => isInvisibleColor(t))) return true
+    } else if (prop === 'background-color') {
+      if (!isInvisibleColor(cleanVal)) return true
+    } else if (prop === 'background') {
+      if (tokens.some(t => !isInvisibleColor(t))) return true
+    }
+  }
+  return false
+}
+
+function hasOutlineReset(decls) {
+  return decls.some(({ prop, val }) => {
+    if (prop !== 'outline') return false
+    const toks = topLevelTokens(val.toLowerCase())
+    return toks.length > 0 && toks.every(t => OUTLINE_RESET_VAL_RE.test(t))
+  })
+}
+
+function unwrapPseudo(sel) {
+  const m = sel.trim().match(/^:(?:where|is)\((.+)\)$/)
+  return m ? m[1].trim() : sel.trim()
+}
+
+function stripModalityPrefix(sel) {
+  return sel.replace(/^html\[data-bt-kbd\]\s+/i, '').trim()
+}
+
+function splitCombinators(sel) {
+  const out = []
+  let parenDepth = 0
+  let bracketDepth = 0
+  let quote = ''
+  let cur = ''
+  for (let i = 0; i < sel.length; i += 1) {
+    const ch = sel[i]
+    if (quote) {
+      cur += ch
+      if (ch === '\\' && i + 1 < sel.length) { cur += sel[i + 1]; i += 1; continue }
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '\'' || ch === '"') { quote = ch; cur += ch; continue }
+    if (ch === '(') { parenDepth += 1; cur += ch; continue }
+    if (ch === ')') { if (parenDepth > 0) parenDepth -= 1; cur += ch; continue }
+    if (ch === '[') { bracketDepth += 1; cur += ch; continue }
+    if (ch === ']') { if (bracketDepth > 0) bracketDepth -= 1; cur += ch; continue }
+    if (parenDepth === 0 && bracketDepth === 0 && /[\s>+~]/.test(ch)) {
+      const part = cur.trim()
+      if (part) out.push(part)
+      cur = ''
+      continue
+    }
+    cur += ch
+  }
+  const tail = cur.trim()
+  if (tail) out.push(tail)
+  return out
+}
+
+function subjectCompound(sel) {
+  return splitCombinators(sel).pop() ?? ''
+}
+
+function stripNegationAndHas(compound) {
+  let out = ''
+  let i = 0
+  while (i < compound.length) {
+    if (compound[i] === ':' && /^:(?:has|not)\(/i.test(compound.slice(i))) {
+      const open = compound.indexOf('(', i)
+      let depth = 1
+      i = open + 1
+      while (i < compound.length && depth > 0) {
+        if (compound[i] === '(') depth += 1
+        else if (compound[i] === ')') depth -= 1
+        i += 1
+      }
+      continue
+    }
+    out += compound[i]
+    i += 1
+  }
+  return out.replace(/:(?:focus-visible|focus-within|focus|hover|active|disabled)\b/g, '')
+}
+
+function compoundClasses(compound) {
+  const cleaned = stripNegationAndHas(compound)
+  const classes = []
+  let rest = ''
+  let i = 0
+  while (i < cleaned.length) {
+    if (cleaned[i] === ':' && /^:(?:is|where)\(/i.test(cleaned.slice(i))) {
+      const open = cleaned.indexOf('(', i)
+      let depth = 1
+      let j = open + 1
+      while (j < cleaned.length && depth > 0) {
+        if (cleaned[j] === '(') depth += 1
+        else if (cleaned[j] === ')') depth -= 1
+        j += 1
+      }
+      const inner = cleaned.slice(open + 1, j - 1)
+      for (const branch of splitTopLevel(inner, ',')) {
+        classes.push(...compoundClasses(subjectCompound(branch)))
+      }
+      i = j
+      continue
+    }
+    rest += cleaned[i]
+    i += 1
+  }
+  classes.push(...(rest.match(/\.[\w-]+/g) ?? []))
+  return classes
+}
+
+function isInteractiveSelector(sel) {
+  const clean = stripModalityPrefix(unwrapPseudo(sel)).trim()
+  if (!clean) return false
+  const subject = stripNegationAndHas(subjectCompound(clean)).trim()
+  if (!subject) return false
+  if (/^(?:input|textarea|select|button)(?:[.#[:]|$)/i.test(subject)) return true
+  if (/\[(?:contenteditable|role=["']?(?:textbox|searchbox|combobox|button|listbox)["']?)/i.test(subject)) return true
+  if (/\.(?:bt|dsb|dv)-(?:input|select|sel(?:-menu)?)(?=$|[.#[:\s])/.test(subject)) return true
+  if (/-(?:input|textarea|edit|select|search(?:-in)?|trigger|jump|btn|field)\b/.test(subject)) return true
+  return false
+}
+
+function isRestrictedScope(atScopes, sel) {
+  return atScopes.some(s => RESTRICTED_AT_SCOPE_RE.test(s)) || THEME_SCOPE_SELECTOR_RE.test(sel)
+}
+
+export function findUnreplacedFocusOutlines(text, { isJs = false } = {}) {
+  const rules = parseCssRules(text, isJs)
+  const focusRules = rules.filter(r => r.selectors.some(sel => FOCUS_PSEUDO_RE.test(sel)))
+  const out = []
+
+  const baseHasZeroBorder = (baseSel) => {
+    let zero = false
+    for (const r of rules) {
+      if (r.atScopes.some(s => RESTRICTED_AT_SCOPE_RE.test(s))) continue
+      for (const s of r.selectors) {
+        const clean = stripModalityPrefix(unwrapPseudo(s))
+        if (FOCUS_PSEUDO_RE.test(clean) || THEME_SCOPE_SELECTOR_RE.test(clean)) continue
+        if (clean === baseSel && ruleHasZeroBorder(r.decls)) zero = true
+      }
+    }
+    return zero
+  }
+
+  const hasReplacementFor = (rule, sel) => {
+    const clean = stripModalityPrefix(unwrapPseudo(sel))
+    const base = clean.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
+    const ruleRestricted = isRestrictedScope(rule.atScopes, sel)
+    const zeroBorder = baseHasZeroBorder(base)
+    const compounds = splitCombinators(base)
+    const subject = compounds.at(-1) ?? ''
+    const subjectClasses = compoundClasses(subject)
+    const lastSubjectClass = subjectClasses.at(-1) ?? ''
+    const ancestors = []
+    for (const part of compounds.slice(0, -1)) {
+      for (const cls of compoundClasses(part)) {
+        ancestors.push(cls)
+        const parentStem = cls.replace(/-(?:input|in|wrap|inner)$/, '')
+        if (parentStem !== cls) ancestors.push(parentStem)
+      }
+    }
+    if (lastSubjectClass) {
+      const stem = lastSubjectClass.replace(/-(?:input|in|field)$/, '')
+      if (stem !== lastSubjectClass) ancestors.push(stem, `${stem}-ask`, `${stem}-field`)
+    }
+
+    for (const fr of focusRules) {
+      for (const fs of fr.selectors) {
+        if (!FOCUS_PSEUDO_RE.test(fs)) continue
+        // A scoped/fallback/dark-theme rule cannot mask a missing default-scope focus indicator.
+        if (!ruleRestricted && isRestrictedScope(fr.atScopes, fs)) continue
+        const fClean = stripModalityPrefix(unwrapPseudo(fs))
+        const fBase = fClean.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
+        const fSubjectClasses = compoundClasses(subjectCompound(fBase))
+        const directMatch = fBase === base
+          || (lastSubjectClass !== '' && fSubjectClasses.includes(lastSubjectClass))
+        if (directMatch && hasVisibleFocusStyle(fr.decls, zeroBorder)) return true
+        if (/:focus-within\b|:has\([^)]*:focus/.test(fClean)) {
+          const fAncSubjectClasses = compoundClasses(subjectCompound(fClean))
+          for (const anc of ancestors) {
+            if (fAncSubjectClasses.includes(anc)) {
+              const ancZeroBorder = baseHasZeroBorder(anc)
+              if (hasVisibleFocusStyle(fr.decls, ancZeroBorder)) return true
+            }
+          }
+        }
+      }
+    }
+    return false
+  }
+
+  for (const rule of rules) {
+    if (!hasOutlineReset(rule.decls)) continue
+    for (const sel of rule.selectors) {
+      if (!isInteractiveSelector(sel)) continue
+      if (/:(?:focus-visible|focus)\b/.test(sel) && hasVisibleFocusStyle(rule.decls, false)) continue
+      if (!hasReplacementFor(rule, sel)) out.push(squeeze(sel))
+    }
+  }
+  return out
+}
+
+export function findFocusOutlineViolations() {
+  const violations = []
+  const scanDir = (root, prefix, exts, isJs) => {
+    if (!existsSync(root)) return
+    for (const raw of readdirSync(root, { recursive: true })) {
+      const rel = String(raw).replaceAll('\\', '/')
+      if (!exts.some(ext => rel.endsWith(ext))) continue
+      if (rel.endsWith('.generated.js') || /(?:^|\/)vendor-/.test(rel)) continue
+      const text = readFileSync(join(root, rel), 'utf8')
+      for (const sel of findUnreplacedFocusOutlines(text, { isJs })) {
+        violations.push(`${prefix}/${rel}: ${sel}`)
+      }
+    }
+  }
+  scanDir(CLIENT, 'ds-bot/src/client', ['.js'], true)
+  scanDir(APP_CSS, 'app/ui/src', ['.css'], false)
+  scanDir(START_CSS, 'app/src/start', ['.css'], false)
+  scanDir(DEEP_VIEW, 'ds-bot/src/deep-view', ['.js', '.jsx'], true)
+  scanDir(OFFICE, 'ds-bot/src/office', ['.js'], true)
+  return violations
 }
 
 const sorted = item => (typeof item === 'object'

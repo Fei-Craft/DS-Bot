@@ -268,6 +268,9 @@ export const ANNOTATION_CSS = `
 .bt-selection-action:focus-visible,.bt-selection-action:hover{background:var(--dsw-alias-button-floating-hover,var(--bt-hover))}
 .bt-annotation{display:flex;flex-direction:column;width:min(352px,calc(100vw - 32px));box-sizing:border-box;padding:0;overflow:hidden;background:var(--bt-card);border:.5px solid var(--bt-line-2);border-radius:12px;box-shadow:var(--bt-dialog-shadow,var(--bt-glass-shadow));color:var(--bt-ink);font:13px/18px var(--bt-font);transition:border-color .14s ease,box-shadow .14s ease;animation:bt-annotation-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-annotation-veil .14s ease-out}
 .bt-annotation:focus-within{border-color:color-mix(in srgb,var(--bt-accent) 44%,var(--bt-line-2))}
+html[data-bt-kbd] .bt-annotation:has(.bt-annotation-field:focus-visible){outline:2px solid var(--bt-accent);outline-offset:2px}
+@supports not selector(:has(*)){html[data-bt-kbd] .bt-annotation:focus-within{outline:2px solid var(--bt-accent);outline-offset:2px}}
+@media (forced-colors:active){.bt-annotation:has(.bt-annotation-field:focus-visible){outline:2px solid Highlight;outline-offset:2px}@supports not selector(:has(*)){.bt-annotation:focus-within{outline:2px solid Highlight;outline-offset:2px}}}
 .bt-annotation[data-leaving]{animation:bt-annotation-out .16s cubic-bezier(.22,1,.36,1) forwards;pointer-events:none}
 .bt-annotation-quote{position:relative;margin:0;padding:9px 14px 9px 22px;display:flex;align-items:flex-start;background:color-mix(in srgb,var(--bt-ink) 2.5%,transparent);border-bottom:.5px solid var(--bt-line);color:var(--bt-ink-2);font:12px/17px var(--bt-font);max-height:68px;overflow:auto;overscroll-behavior:contain}
 .bt-annotation-quote::before{content:"";position:absolute;left:13px;top:10px;bottom:10px;width:2px;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 62%,transparent)}

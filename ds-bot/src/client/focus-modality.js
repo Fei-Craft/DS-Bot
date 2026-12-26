@@ -1,0 +1,121 @@
+// Tracks keyboard focus-navigation modality (`data-bt-kbd` on <html>).
+// In Chromium/Electron, <input> and <textarea> match :focus-visible even on
+// mouse click; gating 2px accent rings on `html[data-bt-kbd]` preserves
+// DS Bot's restrained hairline/glass surfaces on pointer clicks while keeping
+// WCAG 2.2 AA focus rings on keyboard navigation and in `forced-colors: active`.
+const MODIFIER_KEYS = new Set([
+  'Shift',
+  'Control',
+  'Alt',
+  'Meta',
+  'AltGraph',
+  'CapsLock',
+  'NumLock',
+  'ScrollLock',
+  'Dead',
+  'Process',
+  'Unidentified',
+])
+
+const COMBOBOX_NAV_KEYS = new Set([
+  'ArrowUp',
+  'ArrowDown',
+  'Home',
+  'End',
+  'PageUp',
+  'PageDown',
+])
+
+// Standard clipboard/undo/select-all/send shortcuts inside an already-focused
+// editable field should not trigger keyboard focus rings after a mouse click.
+const EDIT_SHORTCUT_KEYS = new Set(['a', 'c', 'v', 'x', 'z', 'y', 'enter'])
+
+const NON_TEXT_INPUT_TYPES = new Set([
+  'button',
+  'checkbox',
+  'color',
+  'file',
+  'image',
+  'radio',
+  'range',
+  'reset',
+  'submit',
+])
+
+function isEditable(el) {
+  if (!el || typeof el !== 'object') return false
+  const tag = String(el.tagName || '').toUpperCase()
+  if (tag === 'TEXTAREA') return true
+  if (tag === 'INPUT') {
+    const type = String(el.type || 'text').toLowerCase()
+    return !NON_TEXT_INPUT_TYPES.has(type)
+  }
+  return Boolean(el.isContentEditable)
+}
+
+function isCombobox(el) {
+  if (!el || typeof el !== 'object') return false
+  const role = typeof el.getAttribute === 'function' ? el.getAttribute('role') : el.role
+  return String(role || '').toLowerCase() === 'combobox'
+}
+
+function isPrintableKey(key) {
+  return typeof key === 'string' && [...key].length === 1
+}
+
+const activeByDoc = new WeakMap()
+
+export function installFocusModality(doc = typeof document === 'undefined' ? null : document) {
+  const root = doc?.documentElement
+  if (!doc || !root) return () => {}
+  let state = activeByDoc.get(doc)
+  if (!state) {
+    const onKeyDown = (event) => {
+      if (!event) return
+      const key = event.key
+      if (!key || MODIFIER_KEYS.has(key)) return
+      const editable = isEditable(event.target)
+      if (event.metaKey || event.ctrlKey || event.altKey) {
+        if (editable) {
+          // Allow macOS Option and Windows/Linux AltGr (ctrlKey + altKey) printable
+          // character input without activating keyboard focus rings during mouse-clicked typing.
+          if (event.altKey && !event.metaKey && isPrintableKey(key)) return
+          // Standard text-editing shortcuts inside an already-focused editable field.
+          if (!event.altKey && EDIT_SHORTCUT_KEYS.has(key.toLowerCase())) return
+        }
+        // Command/navigation shortcuts (e.g. Mod+K palette, Mod+I inbox, Mod+[/] switch)
+        // engage keyboard modality.
+        root.setAttribute('data-bt-kbd', '')
+        return
+      }
+      if (
+        key === 'Tab'
+        || key === 'F6'
+        || !editable
+        || (isCombobox(event.target) && COMBOBOX_NAV_KEYS.has(key))
+      ) {
+        root.setAttribute('data-bt-kbd', '')
+      }
+    }
+    const onPointerDown = () => {
+      root.removeAttribute('data-bt-kbd')
+    }
+    doc.addEventListener('keydown', onKeyDown, true)
+    doc.addEventListener('pointerdown', onPointerDown, true)
+    state = { count: 0, onKeyDown, onPointerDown }
+    activeByDoc.set(doc, state)
+  }
+  state.count += 1
+  let disposed = false
+  return () => {
+    if (disposed) return
+    disposed = true
+    state.count -= 1
+    if (state.count <= 0) {
+      doc.removeEventListener('keydown', state.onKeyDown, true)
+      doc.removeEventListener('pointerdown', state.onPointerDown, true)
+      root.removeAttribute('data-bt-kbd')
+      activeByDoc.delete(doc)
+    }
+  }
+}
