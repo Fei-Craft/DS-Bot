@@ -91,7 +91,8 @@ function normalizeScrollAnchor(value) {
 // Capture the first readable row/element at the viewport top as a compact, pageable
 // anchor. Virtual rows use their stable row key; non-virtual rows fall back to the
 // message anchor (with its session id to prevent cross-part event:N collisions).
-function captureScrollAnchor(node, { visibleOnly = false } = {}) {
+// `seen.onScreen` tells the caller whether that row is on screen or only the nearest mounted one.
+function captureScrollAnchor(node, seen = null) {
   if (!node || typeof node.getBoundingClientRect !== 'function') return null
   const flow = node.querySelector?.('[data-bt-flow]')
   if (!flow || typeof flow.querySelectorAll !== 'function') return null
@@ -120,7 +121,8 @@ function captureScrollAnchor(node, { visibleOnly = false } = {}) {
     }
     if (firstBelow === null && rect.top >= top) firstBelow = entry
   }
-  const picked = firstVisible ?? (visibleOnly ? null : firstBelow ?? last)
+  if (seen) seen.onScreen = firstVisible !== null
+  const picked = firstVisible ?? firstBelow ?? last
   if (!picked) return null
   const virtual = picked.el.hasAttribute('data-bt-vrow')
   const key = virtual ? picked.el.getAttribute('data-bt-vrow') : picked.el.getAttribute('data-bt-message-id')
@@ -1574,8 +1576,11 @@ export const Transcript = memo(function Transcript({
       const node = scrollerRef.current
       if (!node || node.scrollTop !== top || activeSessionIdRef.current !== sessionId) return
       if (follow.current || viewingSubagentRef.current || pendingRestoreRef.current !== null || messageJumpRef.current) return
-      const anchor = captureScrollAnchor(node, { visibleOnly: true })
-      if (anchor) {
+      // A hidden chat has no rows to measure.
+      if (!(node.clientHeight > 0 && node.clientWidth > 0)) return
+      const seen = { onScreen: false }
+      const anchor = captureScrollAnchor(node, seen)
+      if (anchor && seen.onScreen) {
         saveSnap(false, top, anchor)
         rememberScrollPosition(sessionId, { atBottom: false, scrollTop: top, anchor })
       } else if (frames > 1) recaptureAnchor(top, frames - 1)
@@ -1649,11 +1654,11 @@ export const Transcript = memo(function Transcript({
     setFollowing(prev => (prev === atBottom ? prev : atBottom))
     if (visible && !viewingSubagent && activeSessionId && pendingRestoreRef.current?.sessionId !== activeSessionId) {
       cancelAnchorRecapture()
-      const onScreen = atBottom ? null : captureScrollAnchor(node, { visibleOnly: true })
-      const anchor = atBottom ? null : onScreen ?? captureScrollAnchor(node)
+      const seen = { onScreen: false }
+      const anchor = atBottom ? null : captureScrollAnchor(node, seen)
       saveSnap(atBottom, top, anchor)
       rememberScrollPosition(activeSessionId, { atBottom, scrollTop: top, ...(anchor ? { anchor } : {}) })
-      if (!atBottom && !onScreen) recaptureAnchor(top)
+      if (!atBottom && !seen.onScreen) recaptureAnchor(top)
     }
   }
 
