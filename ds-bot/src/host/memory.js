@@ -2341,14 +2341,18 @@ export function install(rt) {
       const workspaceIds = new Set()
       if (rt.pruneLocalAgentSessions && [...bindings.keys()].some(id => !rt.isTeamSession?.(id))) {
         const query = serviceOf(ctx, 'sessionQuery')
+        let records
         try {
-          if (query?.listSessions) {
-            for (const record of await query.listSessions()) {
-              if (bindings.has(record.header.id)) workspaceIds.add(record.header.id)
-            }
+          records = query?.listSessions
+            ? await query.listSessions()
+            : await serviceOf(ctx, 'sessionPersistence')?.list?.()
+        } catch { /* defer orphan cleanup until a successful inventory */ }
+        // A missing service during startup or reload is not an empty inventory.
+        if (Array.isArray(records)) {
+          for (const record of records) {
+            if (bindings.has(record.header.id)) workspaceIds.add(record.header.id)
           }
-        } catch {
-          // Keep unowned bindings until the next successful inventory.
+        } else {
           for (const id of bindings.keys()) workspaceIds.add(id)
         }
       }

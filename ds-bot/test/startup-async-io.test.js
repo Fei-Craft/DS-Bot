@@ -1939,4 +1939,14 @@ test('snapshot pruning retains persisted workspace CLI threads without a Bot own
   ctx.sessionQuery.listSessions = async () => { throw new Error('inventory unavailable') }
   await rt.pruneMemorySnapshots()
   assert.equal(sessions.workspace?.cliSessionId, 'original')
+
+  delete ctx.sessionQuery
+  await rt.pruneMemorySnapshots()
+  assert.equal(sessions.workspace?.cliSessionId, 'original')
+  assert.equal(sessions.added?.cliSessionId, 'concurrent')
+
+  ctx.sessionPersistence = { list: async () => [{ header: { id: 'workspace' } }] }
+  await rt.pruneMemorySnapshots()
+  assert.equal(sessions.workspace?.cliSessionId, 'original')
+  assert.equal(sessions.added, undefined, 'a later complete listing can confirm deletion')
 })
