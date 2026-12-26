@@ -2379,7 +2379,8 @@ export function install(rt) {
         id: bot.id,
         name: bot.name,
         ...(bot.workDir === undefined ? {} : { workDir: bot.workDir }),
-        sessionIds: [...parts, ...rt.groupSessionsOf(id), ...retiredTaskSessionIds(bot)],
+        sessionIds: [...parts, ...rt.groupSessionsOf(id), ...retiredTaskSessionIds(bot), ...(Array.isArray(bot.retiredChatSessions) ? bot.retiredChatSessions : [])],
+        ...(Array.isArray(bot.archivePaths) && bot.archivePaths.length > 0 ? { archivePaths: [...bot.archivePaths] } : {}),
         archiving: true,
       } : undefined
       await rt.releaseBot(id, [...parts, ...rt.groupSessionsOf(id)])

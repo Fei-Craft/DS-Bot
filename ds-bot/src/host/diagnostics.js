@@ -1744,12 +1744,17 @@ export function install(rt) {
         for (const segment of part?.segments ?? []) add(segment?.workDir, '[bot workspace]')
       }
       for (const segment of bot?.segments ?? []) add(segment?.workDir, '[bot workspace]')
+      add(bot?.archivePath, '[private archive]')
+      for (const path of bot?.archivePaths ?? []) add(path, '[private archive]')
     }
     for (const room of Object.values(rt.state?.rooms ?? {})) {
       add(room?.workDir, '[group workspace]')
       for (const dir of Object.values(room?.memberDirs ?? {})) add(dir, '[bot workspace]')
     }
-    for (const archive of rt.state?.privateArchives ?? []) add(archive?.archivePath, '[private archive]')
+    for (const archive of rt.state?.privateArchives ?? []) {
+      add(archive?.archivePath, '[private archive]')
+      for (const path of archive?.archivePaths ?? []) add(path, '[private archive]')
+    }
     return paths
   }
 

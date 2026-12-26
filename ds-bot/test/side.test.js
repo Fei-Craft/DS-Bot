@@ -649,3 +649,19 @@ test('a side question retries transient TRANSPORT failures and stops immediately
   assert.equal(entry.answer, 'Clean answer.')
 })
 
+
+test('a chat being cleared refuses new side questions until clearing ends', async (t) => {
+  const h = await setup()
+  t.after(h.stop)
+  const { rt } = h
+  const asked = await rt.sideNew({ sessionId: 's-now' })
+  await rt.sideAsk({ sessionId: 's-now', chatId: asked.chatId, text: 'before clear' })
+  assert.equal(chatsOf(rt, 'b1').length, 1)
+  rt.isClearingBot = () => true
+  await assert.rejects(rt.sideNew({ sessionId: 's-now' }), error => error?.code === 'bot/busy')
+  await assert.rejects(rt.sideAsk({ sessionId: 's-now', chatId: asked.chatId, text: 'during clear' }), error => error?.code === 'bot/busy')
+  rt.isClearingBot = () => false
+  await rt.sideAsk({ sessionId: 's-now', chatId: asked.chatId, text: 'after clear' })
+  await rt.sideJoin(chatOf(rt, asked.chatId).entries.at(-1).id)
+  assert.equal(chatsOf(rt, 'b1').length, 1, 'the chat keeps working once clearing ends')
+})

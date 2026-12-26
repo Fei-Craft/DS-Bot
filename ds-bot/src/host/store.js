@@ -1983,6 +1983,7 @@ export function install(rt) {
       if (botId === undefined) continue
       botNames.set(botId, typeof bot?.name === 'string' ? bot.name : '')
       indexPast(bot.segments, { botId })
+      indexPast((bot.retiredChatSessions ?? []).map(sessionId => ({ sessionId })), { botId })
       const currentSid = chatOf(botId)
       if (sessionIdOf(currentSid) !== undefined) {
         chatOwners.set(currentSid, botId)

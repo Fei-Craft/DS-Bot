@@ -108,6 +108,7 @@ export function install(rt) {
   // one of this process's flights failed with it, and the file is written
   // again. A reading host keeps the chats as they were saved.
   async function readBot(botId) {
+    if (rt.isClearingBot?.(botId) === true) return []
     const held = chats.get(botId)
     if (held !== undefined) return held
     const pending = reading.get(botId)
@@ -256,6 +257,7 @@ export function install(rt) {
 
   async function sideNew({ sessionId: raw }) {
     const { botId } = locatePrivate(rt, raw, GROUP_REFUSAL)
+    if (rt.isClearingBot?.(botId) === true) throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
     const list = await readBot(botId)
     const chat = newChat(botId)
     list.push(chat)
@@ -267,6 +269,7 @@ export function install(rt) {
     const question = typeof text === 'string' ? text : ''
     if (question.trim() === '') throw Object.assign(new Error('Write a question.'), { code: 'bot/invalid' })
     const { sessionId, botId } = locatePrivate(rt, raw, GROUP_REFUSAL)
+    if (rt.isClearingBot?.(botId) === true) throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
     const list = await readBot(botId)
     let chat
     if (typeof chatId === 'string' && chatId !== '') {
@@ -293,6 +296,9 @@ export function install(rt) {
         ? inspected.value
         : snapshotOf((await rt.resolveAgent(sessionId)).session, projections)
       if (abandoned(botId)) throw stopError(botId)
+      // The inspection can await while the chat is being cleared: bail before touching
+      // the list or disk, or a dead answering entry gets written back.
+      if (controller.signal.aborted || rt.isClearingBot?.(botId) === true) throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
       const route = snapshot.header?.config
       if (!route?.provider || !route?.model) throw new Error('This Bot has not called a model yet. Send a normal message first.')
       if (chat === undefined) {
@@ -392,10 +398,25 @@ export function install(rt) {
     if (sideDir !== undefined && writes()) await rm(botFile(botId), { force: true }).catch(error => rt.warn('ds-bot: side chats of %s not removed: %s', botId, error))
   }
 
+  // Stops the Bot's side chats and removes their saved answers when its chat history is cleared.
+  async function clearBotSideChats(botId) {
+    const ids = [...(byBot.get(botId) ?? [])]
+    for (const id of ids) flights.get(id)?.controller.abort()
+    await drain(ids)
+    const pendingRead = reading.get(botId)
+    if (pendingRead !== undefined) await pendingRead.catch(() => {})
+    chats.delete(botId)
+    await writing.catch(() => {})
+    if (sideDir !== undefined && writes()) {
+      await rm(botFile(botId), { force: true })
+        .catch(error => rt.warn('ds-bot: side chats of %s not removed: %s', botId, error))
+    }
+  }
+
   // Channel can be installed without the roster (the thinking route test).
   const offBotDelete = rt.onBotDelete?.(dropBot)
 
   const sideJoin = id => flights.get(id)?.done ?? Promise.resolve()
 
-  Object.assign(rt, { sideNew, sideAsk, sideCancel, sideClose, sideJoin, sideDispose, sideView })
+  Object.assign(rt, { sideNew, sideAsk, sideCancel, sideClose, sideJoin, sideDispose, sideView, clearBotSideChats })
 }

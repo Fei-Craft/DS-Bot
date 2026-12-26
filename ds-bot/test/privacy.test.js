@@ -14,7 +14,7 @@ let rt
 const P = 'd1a40000-1111-4222-8333-444444444444'
 
 // Chief (Main), Writer in the group Ops, and Diary, a Bot with a folder of its own.
-function seed({ diary, privateBot, archives = [], picked, openPart = false }) {
+function seed({ diary, privateBot, archives = [], picked, openPart = false, retired = [] }) {
   return {
     version: 1,
     mainBotIds: ['a'],
@@ -23,7 +23,7 @@ function seed({ diary, privateBot, archives = [], picked, openPart = false }) {
     bots: {
       a: { id: 'a', name: 'Chief', role: 'Boss', sessionId: 'a', createdAt: 1 },
       b: { id: 'b', name: 'Writer', role: 'Write', sessionId: 'b', createdAt: 2 },
-      [P]: { id: P, name: 'Diary', role: 'Notes', sessionId: P, createdAt: 3, instructions: 'Keep the diary of the user.', workDir: diary, ...(privateBot ? { private: true } : {}), ...(openPart ? { openParts: [{ sessionId: 'p-bg', segments: [] }] } : {}) },
+      [P]: { id: P, name: 'Diary', role: 'Notes', sessionId: P, createdAt: 3, instructions: 'Keep the diary of the user.', workDir: diary, ...(privateBot ? { private: true } : {}), ...(openPart ? { openParts: [{ sessionId: 'p-bg', segments: [] }] } : {}), ...(retired.length > 0 ? { retiredChatSessions: retired } : {}) },
     },
     rooms: { r1: { id: 'r1', name: 'Ops', members: ['a', 'b'], mode: 'admin', admin: 'a', named: true, sessions: { b: 'gb' }, ...(picked === undefined ? {} : { memberDirs: { b: picked } }) } },
     agents: {},
@@ -35,7 +35,7 @@ function seed({ diary, privateBot, archives = [], picked, openPart = false }) {
   }
 }
 
-async function start({ services = {}, privateBot = true, archives, memberPick = false, openPart = false } = {}) {
+async function start({ services = {}, privateBot = true, archives, memberPick = false, openPart = false, retired } = {}) {
   // The native realpath, as fs/promises uses: on Windows the JS one keeps 8.3 short names.
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-privacy-')))
   const dsh = join(root, 'dsh')
@@ -46,7 +46,7 @@ async function start({ services = {}, privateBot = true, archives, memberPick = 
   const picked = join(root, 'picked')
   for (const dir of [team, project, diary, ...(memberPick ? [picked] : [])]) mkdirSync(dir, { recursive: true })
   writeFileSync(join(diary, 'notes.txt'), 'secret')
-  writeFileSync(join(home, 'state.json'), JSON.stringify(seed({ diary, privateBot, archives, picked: memberPick ? picked : undefined, openPart })))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seed({ diary, privateBot, archives, picked: memberPick ? picked : undefined, openPart, retired })))
   const previousHome = process.env.DSH_HOME
   process.env.DSH_HOME = dsh
 
@@ -5548,4 +5548,76 @@ test('privacy hook fails closed when parent chain exceeds 32 hops, cycles, abort
       }
     }
   }
+})
+
+test('deleting a cleared private Bot keeps its retired chat sessions protected', async (t) => {
+  const { rt, run, home, state, stop } = await start({ retired: ['p-cleared'] })
+  t.after(stop)
+  const memory = join(home, 'memory', 'bots', P)
+  mkdirSync(memory, { recursive: true })
+  writeFileSync(join(memory, 'MEMORY.md'), 'private memory')
+  await rt.deleteBot(P)
+  assert.equal(state().bots[P], undefined)
+  const archived = state().privateArchives
+  assert.equal(archived.length, 1)
+  assert.equal(archived[0].id, P)
+  assert.ok(archived[0].sessionIds.includes('p-cleared'), 'the cleared session rides with the private archive')
+  for (const [name, args] of [
+    ['session_trace', { session_id: 'p-cleared' }],
+    ['glob', { pattern: '**/*', path: home }],
+  ]) {
+    const result = await run(name, args, 'b')
+    assert.equal(result.ran, false, name)
+    assert.match(result.error, CLOSED)
+  }
+})
+
+test('clearing a private Bot memory pins the archive path and keeps the archive root closed', async (t) => {
+  const { rt, run, home, state, stop } = await start()
+  t.after(stop)
+  const memory = join(home, 'memory', 'bots', P)
+  mkdirSync(memory, { recursive: true })
+  writeFileSync(join(memory, 'MEMORY.md'), 'diary secrets')
+  const reply = await rt.clearBotHistory(P, { clearMemory: true })
+  assert.equal(reply.memoryCleared, true)
+  assert.equal(reply.clearedParts, 1)
+  const bot = rt.state.bots[P]
+  assert.ok(bot.archivePath?.startsWith(join(home, 'memory', 'archive')), 'the archive path is pinned on the Bot')
+  assert.equal(bot.archiving, undefined, 'the moving flag clears once the path is known')
+  assert.equal(readFileSync(join(bot.archivePath, 'MEMORY.md'), 'utf8'), 'diary secrets')
+  assert.equal(state().bots[P].archivePath, bot.archivePath, 'the path persists with the team file')
+  const archiveRoot = join(home, 'memory', 'archive')
+  const glob = await run('glob', { pattern: '**/*', path: archiveRoot }, 'b')
+  assert.equal(glob.ran, false)
+  assert.match(glob.error, CLOSED)
+  const grep = await run('grep', { pattern: 'diary', path: archiveRoot }, 'b')
+  assert.equal(grep.ran, false)
+  assert.match(grep.error, CLOSED)
+})
+
+test('repeated clears keep every private memory archive protected', async (t) => {
+  const { rt, run, home, state, stop } = await start()
+  t.after(stop)
+  const memory = join(home, 'memory', 'bots', P)
+  mkdirSync(memory, { recursive: true })
+  writeFileSync(join(memory, 'MEMORY.md'), 'first secrets')
+  await rt.clearBotHistory(P, { clearMemory: true })
+  const firstPath = rt.state.bots[P].archivePath
+  assert.ok(firstPath?.startsWith(join(home, 'memory', 'archive')))
+
+  mkdirSync(memory, { recursive: true })
+  writeFileSync(join(memory, 'MEMORY.md'), 'second secrets')
+  await rt.clearBotHistory(P, { clearMemory: true })
+  const bot = state().bots[P]
+  const secondPath = bot.archivePath
+  assert.notEqual(secondPath, firstPath)
+  assert.deepEqual(bot.archivePaths, [firstPath, secondPath], 'both clears stay registered on the Bot')
+  for (const path of bot.archivePaths) {
+    const read = await run('read', { file_path: join(path, 'MEMORY.md') }, 'b')
+    assert.equal(read.ran, false, path)
+    assert.match(read.error, CLOSED)
+  }
+  const glob = await run('glob', { pattern: '**/*', path: join(home, 'memory', 'archive') }, 'b')
+  assert.equal(glob.ran, false)
+  assert.match(glob.error, CLOSED)
 })

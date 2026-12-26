@@ -477,6 +477,9 @@ export function install(rt) {
     }
     for (const archive of rt.state?.privateArchives ?? []) {
       if (isPathWithin(cwd, archive?.archivePath)) return true
+      for (const path of archive?.archivePaths ?? []) {
+        if (isPathWithin(cwd, path)) return true
+      }
     }
     return false
   }

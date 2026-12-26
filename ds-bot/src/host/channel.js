@@ -556,7 +556,7 @@ export function install(rt) {
     // `sessionId` is the Bot's current own-chat part; `parts` its earlier ones.
     // `waiting`: the Bot holds its greeting until the user picks its model or fixes
     // what failed it. `blocked`: the facts of a failure only the user can fix (turns.js).
-    bots: Object.values(state.bots).map(({ segments, kickoff, agentPresetDefault, agentPresetDefaultPending, tasks: _rawTasks, pace: _pace, ...bot }) => {
+    bots: Object.values(state.bots).map(({ segments, kickoff, agentPresetDefault, agentPresetDefaultPending, tasks: _rawTasks, pace: _pace, retiredChatSessions: _retiredChats, ...bot }) => {
       const partId = rt.chatOf(bot.id)
       const botTasks = readOnlyTasksForBot(state.bots[bot.id])
       const workers = rt.publicWorkersOf?.(bot.id)
@@ -2434,6 +2434,9 @@ export function install(rt) {
     const transition = rt.workModeTransition?.(rt.chatOwners.get(resolveTarget()))
     if (transition) await transition
     const sessionId = resolveTarget()
+    if (rt.isClearingSession?.(sessionId) === true) {
+      throw Object.assign(new Error('This chat is being cleared. Send the message again after it finishes.'), { code: 'bot/busy' })
+    }
     const reconcileCommittedRoomRetry = async (sid, { skipColdRecovery = false } = {}) => {
       if (typeof sid !== 'string' || sid === '') return
       const roomId = rt.roomOwners?.get?.(sid) ?? rt.pastOwners?.get?.(sid)?.roomId ?? rt.roomOf?.(sid)?.id
