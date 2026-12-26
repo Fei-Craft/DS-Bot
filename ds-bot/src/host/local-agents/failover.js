@@ -278,7 +278,7 @@ export class QuotaFailoverPool {
   //   under `accountCooldowns` and clears `route` unless B itself has an unexpired
   //   cooldown, in which case B's cooldown is restored.
   // - Swap back (B -> A while A is still cooling): restores A's original `cooldownUntil`.
-  syncAccount(route, currentFingerprint) {
+  syncAccount(route, currentFingerprint, { prune = true } = {}) {
     if (typeof route !== 'string' || route === '') {
       return { changed: false, switched: false, restored: false, expired: false, previousFingerprint: null, accountFingerprint: null, activeCooldown: null }
     }
@@ -286,11 +286,13 @@ export class QuotaFailoverPool {
     const fp = normalizeFingerprint(currentFingerprint)
     let expired = false
 
-    for (const [key, saved] of this.accountCooldowns) {
-      if (nowMs >= saved.cooldownUntil) this.accountCooldowns.delete(key)
+    if (prune) {
+      for (const [key, saved] of this.accountCooldowns) {
+        if (nowMs >= saved.cooldownUntil) this.accountCooldowns.delete(key)
+      }
     }
     let active = this.cooldowns.get(route)
-    if (active !== undefined && nowMs >= active.cooldownUntil) {
+    if (prune && active !== undefined && nowMs >= active.cooldownUntil) {
       this.cooldowns.delete(route)
       if (active.accountFingerprint !== null) this.accountCooldowns.delete(accountCooldownKey(route, active.accountFingerprint))
       active = undefined
@@ -659,13 +661,13 @@ export class QuotaFailoverPool {
     this.sessionRoutes.clear()
   }
 
-  cooldownOf(route, { quotaView = null } = {}) {
+  cooldownOf(route, { quotaView = null, prune = true } = {}) {
     if (typeof route !== 'string' || route === '') return null
     const nowMs = this.now()
     const entry = this.cooldowns.get(route)
     if (entry !== undefined) {
       if (nowMs >= entry.cooldownUntil) {
-        this.cooldowns.delete(route)
+        if (prune) this.cooldowns.delete(route)
       } else {
         return {
           ...entry,
@@ -681,8 +683,8 @@ export class QuotaFailoverPool {
     return this.cooldownOf(route, options) !== null
   }
 
-  statusOf(route, { quotaView = null } = {}) {
-    const active = this.cooldownOf(route, { quotaView })
+  statusOf(route, { quotaView = null, prune = true } = {}) {
+    const active = this.cooldownOf(route, { quotaView, prune })
     if (active === null) return null
     return {
       coolingDown: true,
