@@ -156,6 +156,97 @@ test('startChainedPoll keeps polling across transient task rejections', async ()
   assert.equal(timers.pending.size, 0)
 })
 
+test('startChainedPoll preserves in-flight deduplication across rapid pause/resume (setActive) toggles', async () => {
+  const timers = createFakeTimers()
+  const resolvers: (() => void)[] = []
+  let inFlight = 0
+  let maxConcurrent = 0
+  let runs = 0
+
+  const poller = startChainedPoll({
+    intervalMs: 1500,
+    active: false,
+    setTimeoutFn: timers.setTimeoutFn,
+    clearTimeoutFn: timers.clearTimeoutFn,
+    task: async () => {
+      runs += 1
+      inFlight += 1
+      maxConcurrent = Math.max(maxConcurrent, inFlight)
+      await new Promise<void>(resolve => { resolvers.push(resolve) })
+      inFlight -= 1
+    },
+  })
+
+  // Starting inactive schedules nothing and runs nothing; trigger() while paused is ignored.
+  assert.equal(runs, 0)
+  assert.equal(timers.pending.size, 0)
+  poller.trigger()
+  assert.equal(runs, 0)
+
+  // Activate -> request #1 starts immediately.
+  poller.setActive(true, { immediate: true })
+  assert.equal(runs, 1)
+  assert.equal(inFlight, 1)
+  assert.equal(timers.pending.size, 0)
+
+  // Pause while request #1 is STILL in flight, then resume while request #1 is STILL pending.
+  // Must NOT launch a concurrent 2nd request!
+  poller.setActive(false)
+  assert.equal(timers.pending.size, 0)
+  poller.setActive(true, { immediate: true })
+  assert.equal(runs, 1, 'resuming while request #1 is in flight must not start a concurrent 2nd request')
+  assert.equal(inFlight, 1)
+  assert.equal(maxConcurrent, 1)
+  assert.equal(timers.pending.size, 0)
+
+  // Once request #1 resolves, exactly ONE follow-up refresh runs immediately.
+  resolvers.shift()!()
+  await flushMicrotasks()
+  assert.equal(runs, 2)
+  assert.equal(inFlight, 1)
+  assert.equal(maxConcurrent, 1)
+  assert.equal(timers.pending.size, 0)
+
+  // Once request #2 resolves, the next run is scheduled after intervalMs.
+  resolvers.shift()!()
+  await flushMicrotasks()
+  assert.equal(runs, 2)
+  assert.equal(inFlight, 0)
+  assert.equal(timers.pending.size, 1)
+
+  // Pausing while waiting on a timer cancels the timer; resuming with immediate: false re-arms the timer.
+  poller.setActive(false)
+  assert.equal(timers.pending.size, 0)
+  poller.setActive(true, { immediate: false })
+  assert.equal(runs, 2)
+  assert.equal(timers.pending.size, 1)
+
+  // Fire timer -> request #3 starts -> pause -> resume -> pause AGAIN before request #3 settles:
+  // settling while paused must NOT launch a follow-up or schedule a timer.
+  assert.equal(timers.fireNext(), 1500)
+  assert.equal(runs, 3)
+  poller.setActive(false)
+  poller.setActive(true, { immediate: true })
+  poller.setActive(false)
+  resolvers.shift()!()
+  await flushMicrotasks()
+  assert.equal(runs, 3)
+  assert.equal(timers.pending.size, 0)
+
+  // Resuming after request #3 already settled while paused immediately runs request #4.
+  poller.setActive(true, { immediate: true })
+  assert.equal(runs, 4)
+  assert.equal(maxConcurrent, 1)
+
+  // stop() permanently disables future setActive(true) calls too.
+  poller.stop()
+  poller.setActive(true, { immediate: true })
+  resolvers.shift()!()
+  await flushMicrotasks()
+  assert.equal(runs, 4)
+  assert.equal(timers.pending.size, 0)
+})
+
 test('Chat, Side, BotBrowser, and NeedsYou wire foreground-active gating and zero-alloc keepSame', () => {
   const chatSrc = readFileSync(new URL('../Chat.tsx', import.meta.url), 'utf8')
   const sideSrc = readFileSync(new URL('../side.tsx', import.meta.url), 'utf8')
@@ -169,15 +260,17 @@ test('Chat, Side, BotBrowser, and NeedsYou wire foreground-active gating and zer
   assert.match(chatSrc, /const foregroundActive = isFocused && appActive/)
   assert.match(chatSrc, /if \(!foregroundActive\) return[\s\S]*?startChainedPoll\(/)
 
-  // side.tsx: foreground-active gated chained poll without setInterval.
+  // side.tsx: foreground-active gated chained poll with pause/resume setActive and no setInterval.
   assert.match(sideSrc, /useForegroundActive\(\)/)
   assert.match(sideSrc, /startChainedPoll\(/)
+  assert.match(sideSrc, /\.setActive\(/)
   assert.doesNotMatch(sideSrc, /setInterval\(/)
 
-  // manage.tsx (BotBrowser): foreground-active gated chained poll without setInterval.
+  // manage.tsx (BotBrowser): foreground-active gated chained poll with pause/resume setActive and no setInterval.
   const botBrowser = manageSrc.slice(manageSrc.indexOf('export function BotBrowser('))
   assert.match(botBrowser, /useForegroundActive\(\)/)
   assert.match(botBrowser, /startChainedPoll\(/)
+  assert.match(botBrowser, /\.setActive\(/)
   assert.doesNotMatch(botBrowser, /setInterval\(/)
 
   // NeedsYou.tsx (useClock): foreground-active gated clock interval.

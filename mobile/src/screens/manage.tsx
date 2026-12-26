@@ -1364,35 +1364,36 @@ export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack
     return () => { mountedRef.current = false }
   }, [])
   const hold = (team as { browserHolds?: Record<string, { by?: string; reason?: string; note?: string; callId?: string }> } | null)?.browserHolds?.[bot.id]
-  const refresh = useCallback(async () => {
-    const seq = ++fetchSeqRef.current
-    try {
-      const v = await call('browser-frame', { botId: bot.id })
-      if (!mountedRef.current || fetchSeqRef.current !== seq) return
-      setFrame(v as BrowserFrame)
-      setError(null)
-    } catch (f) {
-      if (!mountedRef.current || fetchSeqRef.current !== seq) return
-      const failure = f as { code?: string; message?: string }
-      setError(failure?.code === 'bot/not-found' ? t('This Bot has no open browser') : failure?.message ?? String(f))
-    }
-  }, [call, bot.id])
   useEffect(() => {
-    if (!active) {
-      pollerRef.current = null
-      return
-    }
+    let cancelled = false
     const poller = startChainedPoll({
-      task: refresh,
+      task: async () => {
+        const seq = ++fetchSeqRef.current
+        try {
+          const v = await call('browser-frame', { botId: bot.id })
+          if (cancelled || !mountedRef.current || fetchSeqRef.current !== seq) return
+          setFrame(v as BrowserFrame)
+          setError(null)
+        } catch (f) {
+          if (cancelled || !mountedRef.current || fetchSeqRef.current !== seq) return
+          const failure = f as { code?: string; message?: string }
+          setError(failure?.code === 'bot/not-found' ? t('This Bot has no open browser') : failure?.message ?? String(f))
+        }
+      },
       intervalMs: 2000,
-      immediate: true,
+      active: false,
     })
     pollerRef.current = poller
     return () => {
+      cancelled = true
+      fetchSeqRef.current += 1
       poller.stop()
       if (pollerRef.current === poller) pollerRef.current = null
     }
-  }, [active, refresh])
+  }, [call, bot.id])
+  useEffect(() => {
+    pollerRef.current?.setActive(active, { immediate: true })
+  }, [active, call, bot.id])
   const act = (endpoint: string, payload: Record<string, unknown>) =>
     void call(endpoint, payload).catch(() => {}).then(() => {
       pollerRef.current?.trigger()
