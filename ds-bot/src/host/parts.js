@@ -9589,7 +9589,7 @@ export function install(rt) {
   }
 
   function finishPresetClear(bot, sessionId, replacement) {
-    if (!bot?.agentPresetDefaultPending?.includes(sessionId)) return false
+    if (!Array.isArray(bot?.agentPresetDefaultPending) || !bot.agentPresetDefaultPending.includes(sessionId)) return false
     bot.agentPresetDefaultPending.splice(bot.agentPresetDefaultPending.indexOf(sessionId), 1, ...(replacement === undefined ? [] : [replacement]))
     if (bot.agentPresetDefaultPending.length === 0) delete bot.agentPresetDefaultPending
     return true
@@ -9654,7 +9654,7 @@ export function install(rt) {
     // A clear still needs a default-composed part when DSH cannot name that default.
     // Background threads are own chats too, so a live one recorded at the clear qualifies.
     if (wanted === undefined) {
-      const recorded = bot.agentPresetDefaultPending ?? []
+      const recorded = Array.isArray(bot.agentPresetDefaultPending) ? bot.agentPresetDefaultPending : []
       if (!recorded.includes(agent.id)) return undefined
       return presetSessionsOf(bot).includes(agent.id) ? botId : undefined
     }
@@ -10655,7 +10655,7 @@ export function install(rt) {
     const run = (async () => {
       const lostId = rt.chatOf(bot.id)
       if (switches.has(lostId)) throw Object.assign(new Error('This conversation is already moving to a new part'), { code: 'bot/busy' })
-      let wasArchived = false
+      let unarchiveSucceeded = false
       const finishRestoredExisting = async () => {
         if (rt.botOf(bot.id) !== bot || rt.chatOf(bot.id) !== lostId) {
           return { sessionId: rt.chatOf(bot.id), recovered: false }
@@ -10677,13 +10677,21 @@ export function install(rt) {
         await rt.resolveAgent(lostId)
       } catch (error) {
         if (error?.archived === true && typeof ctx.workspaceRegistry?.unarchiveSession === 'function') {
-          wasArchived = true
           try {
             await ctx.workspaceRegistry.unarchiveSession(lostId)
-            await rt.resolveAgent(lostId)
-          } catch (retryError) {
+            unarchiveSucceeded = true
+          } catch (unarchiveError) {
+            if (!isMissingSessionError(unarchiveError)) throw unarchiveError
             resolveFailed = true
-            resolveError = retryError
+            resolveError = unarchiveError
+          }
+          if (!resolveFailed) {
+            try {
+              await rt.resolveAgent(lostId)
+            } catch (retryError) {
+              resolveFailed = true
+              resolveError = retryError
+            }
           }
         } else {
           resolveFailed = true
@@ -10710,9 +10718,6 @@ export function install(rt) {
         await ctx.workspaceRegistry.archiveSession(freshId, { stopActivity: true })
           .catch(error => rt.warn('ds-bot: unused fresh part of %s not archived: %s', bot.name, error))
         return { sessionId: rt.chatOf(bot.id), recovered: false }
-      }
-      if (wasArchived && !(bot.segments ?? []).some(segment => segment?.sessionId === lostId)) {
-        bot.segments = [...(bot.segments ?? []), { sessionId: lostId, endedAt: Date.now() }]
       }
       bot.sessionId = freshId
       delete bot.cacheAffinitySessionId
@@ -10762,6 +10767,10 @@ export function install(rt) {
       // moving or removing silent notes from `lostId`, so a crash before `rt.save()`
       // never strands persisted silent notes under an unowned `freshId`.
       await rt.save({ required: true })
+      if (unarchiveSucceeded && typeof ctx.workspaceRegistry?.archiveSession === 'function') {
+        await ctx.workspaceRegistry.archiveSession(lostId, { stopActivity: true })
+          .catch(error => rt.warn('ds-bot: replaced session %s of %s not re-archived: %s', lostId, bot.name, error))
+      }
       rt.clearCorruptSession?.(lostId)
       migrateOwnChatTail(bot.id, lostId, freshId, prevLostTail)
       try {

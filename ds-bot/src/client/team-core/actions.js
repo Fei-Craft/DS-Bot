@@ -450,7 +450,13 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     setTeamWorkspace: path => after(call('team-workspace', { path })),
     deleteBot: async (id) => {
       const botName = roster.getSnapshot().byId?.[id]?.name ?? t('Bot')
-      const result = await after(call('delete-bot', { id }))
+      let result
+      try {
+        result = await after(call('delete-bot', { id }))
+      } catch (error) {
+        await after(Promise.resolve()).catch(() => {})
+        throw error
+      }
       const hasWarnings = Array.isArray(result?.warnings) && result.warnings.length > 0
       const undoToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
       ui.set(state => ({
@@ -497,9 +503,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     },
     restoreBot: id => after(call('restore-bot', { id })),
     purgeDeletedBot: id => after(call('purge-deleted-bot', { id })),
-    emptyDeletedBots: async () => {
+    emptyDeletedBots: async (ids) => {
       try {
-        return await after(call('empty-deleted-bots'))
+        return await after(call('empty-deleted-bots', Array.isArray(ids) ? { ids } : undefined))
       } catch (error) {
         // Partial empty commits successfully purged entries before throwing for failed ones;
         // refresh the roster so already-deleted items disappear from Recently deleted.

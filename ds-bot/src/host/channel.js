@@ -846,9 +846,9 @@ export function install(rt) {
       },
     },
     'empty-deleted-bots': {
-      handler: async () => {
+      handler: async ({ body }) => {
         await rt.load()
-        await rt.emptyDeletedBots()
+        await rt.emptyDeletedBots(Array.isArray(body?.ids) ? { ids: body.ids } : undefined)
         return view()
       },
     },

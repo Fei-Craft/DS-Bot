@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -2781,5 +2781,407 @@ test('store load rejects __proto__/constructor/prototype IDs and sanitizes malfo
   assert.equal(bot.name, 'Bot')
   assert.equal(Object.hasOwn(host.rt.state.bots, 'malformed'), true)
 })
+
+test('restoreBotMemory and purgeBotMemory reject symlinked archive paths outside memory/archive', async (t) => {
+  if (process.platform === 'win32') return
+  const outsideDir = mkdtempSync(join(tmpdir(), 'ds-bot-symlink-outside-'))
+  t.after(() => rmSync(outsideDir, { recursive: true, force: true }))
+  writeFileSync(join(outsideDir, 'SENTINEL.txt'), 'must not touch')
+
+  for (const memoryEnabled of [true, false]) {
+    const host = startHost({
+      version: 1,
+      mainBotIds: ['chief'],
+      bots: {
+        chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      },
+      deletedBots: [
+        { id: 'symbot', name: 'SymBot', role: '', instructions: '', deletedAt: Date.now() },
+      ],
+    }, { memory: memoryEnabled })
+    t.after(() => host.stop())
+    await host.rt.load()
+
+    const archiveRoot = join(host.home, 'memory', 'archive')
+    mkdirSync(archiveRoot, { recursive: true })
+    const symlinkArchive = join(archiveRoot, 'symbot-2026-01-01T00-00-00-000Z')
+    symlinkSync(outsideDir, symlinkArchive)
+
+    assert.equal(await host.rt.restoreBotMemory('symbot', symlinkArchive), false, 'restoreBotMemory must reject symlink archive')
+    assert.equal(await host.rt.purgeBotMemory(symlinkArchive, 'symbot'), false, 'purgeBotMemory must reject symlink archive')
+    assert.equal(existsSync(join(outsideDir, 'SENTINEL.txt')), true, 'outside symlink target must remain untouched')
+  }
+})
+
+test('rollbackBotMemoryArchive refuses when disk state.json marks bot deleted, and startup reconcile recovers orphaned archive for live bot', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      reconcileMe: { id: 'reconcileMe', name: 'ReconcileMe', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  const activeDir = join(host.home, 'memory', 'bots', 'reconcileMe')
+  mkdirSync(activeDir, { recursive: true })
+  writeFileSync(join(activeDir, 'MEMORY.md'), '# live memory\n')
+  const archivePath = await host.rt.archiveBotMemory('reconcileMe')
+  assert.ok(archivePath && existsSync(archivePath))
+  assert.equal(existsSync(activeDir), false)
+
+  // Simulate another process having committed deletion of reconcileMe to disk state.json.
+  const disk = JSON.parse(readFileSync(join(host.home, 'state.json'), 'utf8'))
+  delete disk.bots.reconcileMe
+  disk.deletedBots = [{ id: 'reconcileMe', name: 'ReconcileMe', deletedAt: Date.now(), archivePath }]
+  writeFileSync(join(host.home, 'state.json'), JSON.stringify(disk))
+
+  assert.equal(
+    await host.rt.rollbackBotMemoryArchive('reconcileMe', archivePath),
+    false,
+    'rollbackBotMemoryArchive must refuse when disk state.json marks bot deleted',
+  )
+  assert.equal(existsSync(activeDir), false)
+  assert.equal(existsSync(archivePath), true)
+
+  // Now simulate crash where bot is still active in state.json and archive is unreferenced.
+  disk.bots.reconcileMe = { id: 'reconcileMe', name: 'ReconcileMe', role: '', instructions: '', capabilities: [], packs: [] }
+  disk.deletedBots = []
+  writeFileSync(join(host.home, 'state.json'), JSON.stringify(disk))
+
+  const host2 = startHost(undefined, { home: host.home })
+  t.after(() => host2.stop())
+  await host2.rt.load()
+  await host2.rt.whenMemoryReady()
+
+  assert.equal(existsSync(join(activeDir, 'MEMORY.md')), true, 'startup reconciliation must recover orphaned archive for live Bot')
+  assert.equal(existsSync(archivePath), false, 'recovered orphaned archive should be moved back to active dir')
+})
+
+test('prototype property name toString as botId is handled safely with Object.hasOwn in memory.js', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      { id: 'toString', name: 'ToStringBot', role: '', instructions: '', deletedAt: Date.now() },
+    ],
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  const archiveRoot = join(host.home, 'memory', 'archive')
+  const archivePath = join(archiveRoot, 'toString-2026-01-01T00-00-00-000Z')
+  mkdirSync(archivePath, { recursive: true })
+  writeFileSync(join(archivePath, 'MEMORY.md'), '# toString memory\n')
+  host.rt.state.deletedBots[0].archivePath = archivePath
+  await host.rt.save({ required: true })
+
+  // Must not treat Object.prototype.toString as an active bot in state.bots.
+  const purged = await host.rt.purgeBotMemory(archivePath, 'toString')
+  assert.equal(purged, true, 'purgeBotMemory must not be blocked by Object.prototype.toString')
+  assert.equal(existsSync(archivePath), false)
+})
+
+test('restoreBot rejects with ELOCKLOST when adopt bumps write lease mid-restore and does not touch adopted bot', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      alpha: { id: 'alpha', name: 'Alpha', role: '', instructions: 'Old', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+  const memDir = join(host.home, 'memory', 'bots', 'alpha')
+  mkdirSync(memDir, { recursive: true })
+  writeFileSync(join(memDir, 'MEMORY.md'), '# alpha\n')
+  await host.rt.deleteBot('alpha')
+
+  const origRestoreMem = host.rt.restoreBotMemory
+  host.rt.restoreBotMemory = async (botId, path) => {
+    const res = await origRestoreMem(botId, path)
+    // Simulate concurrent adopt() reloading state from another process where alpha was already restored.
+    writeFileSync(join(host.home, 'state.json'), JSON.stringify({
+      version: 1,
+      mainBotIds: ['chief'],
+      bots: {
+        chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+        alpha: { id: 'alpha', name: 'Alpha Adopted', role: '', instructions: 'Fresh', capabilities: [], packs: [] },
+      },
+      deletedBots: [],
+    }))
+    rmSync(join(host.home, 'state.lock'), { force: true })
+    await host.rt.refresh()
+    return res
+  }
+
+  await assert.rejects(() => host.rt.restoreBot('alpha'), err => err?.code === 'ELOCKLOST')
+  host.rt.restoreBotMemory = origRestoreMem
+
+  assert.equal(host.rt.state.bots.alpha?.name, 'Alpha Adopted', 'adopted active Bot must not be overwritten or deleted by stale restoreBot')
+})
+
+test('commitPurgedEntry does not resurrect stale entry after adopt bumps write lease', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      beta: { id: 'beta', name: 'Beta', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  const memDir = join(host.home, 'memory', 'bots', 'beta')
+  mkdirSync(memDir, { recursive: true })
+  writeFileSync(join(memDir, 'MEMORY.md'), '# beta\n')
+  await host.rt.deleteBot('beta')
+
+  const origPurgeMem = host.rt.purgeBotMemory
+  host.rt.purgeBotMemory = async () => {
+    // Simulate adopt() replacing state while purgeBotMemory fails.
+    writeFileSync(join(host.home, 'state.json'), JSON.stringify({
+      version: 1,
+      mainBotIds: ['chief'],
+      bots: {
+        chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+        beta: { id: 'beta', name: 'Beta Restored Elsewhere', role: '', instructions: '', capabilities: [], packs: [] },
+      },
+      deletedBots: [],
+    }))
+    rmSync(join(host.home, 'state.lock'), { force: true })
+    await host.rt.refresh()
+    return false
+  }
+
+  await assert.rejects(() => host.rt.purgeDeletedBot('beta'), /Could not permanently delete archived memory/)
+  host.rt.purgeBotMemory = origPurgeMem
+
+  assert.equal(host.rt.state.bots.beta?.name, 'Beta Restored Elsewhere')
+  assert.equal(host.rt.state.deletedBots.some(e => e.id === 'beta'), false, 'stale purge rollback must not resurrect entry after adopt')
+})
+
+test('deleteBot non-lock save failure keeps deleted state in memory, rejects, and client refreshes roster', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      transient: { id: 'transient', name: 'Transient', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  const origSave = host.rt.save
+  let failedOnce = false
+  host.rt.save = async (opts) => {
+    if (!failedOnce) {
+      failedOnce = true
+      throw new Error('simulated transient EIO')
+    }
+    return origSave(opts)
+  }
+
+  await assert.rejects(() => host.rt.deleteBot('transient'), /simulated transient EIO/)
+  host.rt.save = origSave
+
+  assert.equal(host.rt.state.bots.transient, undefined)
+  assert.equal(host.rt.state.deletedBots.some(e => e.id === 'transient'), true)
+
+  // Verify client actions.deleteBot refreshes roster even when delete-bot rejects after partial commit.
+  let pulls = 0
+  const actions = teamActions({
+    call: async () => { throw new Error('simulated transient EIO') },
+    after: p => p.then(async (v) => { pulls += 1; return v }),
+    partFor: id => id,
+    roster: { getSnapshot: () => ({ byId: { transient: { id: 'transient', name: 'Transient' } } }) },
+    ui: { getSnapshot: () => ({}), set: () => {} },
+    turnClock: { set: () => {}, getSnapshot: () => ({}) },
+  })
+  await assert.rejects(() => actions.deleteBot('transient'), /simulated transient EIO/)
+  assert.equal(pulls, 1, 'client deleteBot must pull roster on rejection to stay in sync with host')
+})
+
+test('concurrent purgeExpiredDeletedBots overlap awaits in-flight purge without misreporting skipped', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      oldBot: { id: 'oldBot', name: 'OldBot', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+  await host.rt.deleteBot('oldBot')
+  host.rt.state.deletedBots[0].deletedAt = Date.now() - 40 * 24 * 60 * 60 * 1000
+  await host.rt.save({ required: true })
+
+  let releasePurge
+  const origPurgeMem = host.rt.purgeBotMemory
+  host.rt.purgeBotMemory = async (path, botId) => {
+    await new Promise((resolve) => { releasePurge = resolve })
+    return origPurgeMem(path, botId)
+  }
+
+  const p1 = host.rt.purgeExpiredDeletedBots(Date.now())
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const p2 = host.rt.purgeExpiredDeletedBots(Date.now())
+  await new Promise(resolve => setTimeout(resolve, 20))
+  releasePurge()
+
+  const [r1, r2] = await Promise.all([p1, p2])
+  host.rt.purgeBotMemory = origPurgeMem
+
+  assert.equal(r1.purged + r2.purged, 1)
+  assert.equal(r1.skipped, 0)
+  assert.equal(r2.skipped, 0, 'overlapping sweep must not count already-purged entry as skipped')
+})
+
+test('adopt and restoreBot sanitize corrupted sessionState, agentPresetDefaultPending, model, tasks, and conflicting sessionId', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', sessionId: 'chief-sid', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      {
+        id: 'corrupt',
+        name: 'Corrupt',
+        role: '',
+        instructions: '',
+        deletedAt: Date.now(),
+        sessionId: 'chief-sid',
+        sessionIds: ['chief-sid', 'corrupt-own'],
+        model: { bad: true },
+        appliedModel: 123,
+        agentPresetDefaultPending: 'not-an-array',
+        tasks: [null, 'bad', { id: 't1', status: 'running', title: 'Task' }],
+        sessionState: {
+          closedCards: {
+            'corrupt-own': { c1: { ok: true } },
+            'chief-sid': { forged: true },
+            '__proto__': { polluted: true },
+            'foreign-sid': { bad: true },
+          },
+          questions: {
+            'corrupt-own': null,
+          },
+          exchangeTurns: {
+            'corrupt-own': 'not-an-array',
+          },
+        },
+      },
+    ],
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  const res = await host.rt.restoreBot('corrupt')
+  const bot = host.rt.state.bots.corrupt
+  assert.equal(res.sessionWarning, true, 'conflicting sessionId must trigger sessionWarning')
+  assert.equal(bot.sessionId, undefined, 'conflicting sessionId owned by active Bot must be cleared')
+  assert.equal(bot.sessionMissing, 'chief-sid')
+  assert.equal(bot.model, undefined)
+  assert.equal(bot.appliedModel, undefined)
+  assert.equal(bot.agentPresetDefaultPending, undefined)
+  assert.equal(bot.tasks.length, 1)
+  assert.equal(bot.tasks[0].status, 'stopped')
+  assert.deepEqual(host.rt.state.closedCards['corrupt-own'], { c1: { ok: true } })
+  assert.equal(host.rt.state.closedCards['chief-sid'], undefined, 'must not overwrite another active Bot sessionState')
+  assert.equal(host.rt.state.closedCards['foreign-sid'], undefined, 'must not restore foreign sessionState')
+  assert.equal(host.rt.state.questions['corrupt-own'], undefined, 'null card table entry must be dropped')
+  assert.equal(host.rt.state.exchangeTurns['corrupt-own'], undefined, 'non-array exchangeTurns must be dropped')
+  assert.equal(({}).polluted, undefined, 'prototype pollution must be prevented')
+})
+
+test('recoverMissingSession rethrows non-missing unarchiveSession errors and never pushes unarchived lostId into segments', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      helper: { id: 'helper', name: 'Helper', role: '', instructions: 'Help', sessionId: 'helper', sessionMissing: 'helper', capabilities: [], packs: [] },
+    },
+    questions: { helper: { callId: 'q1', prompt: 'Still pending' } },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  // Case 1: unarchiveSession fails with transient I/O error -> must rethrow without creating fresh session or clearing questions.
+  const origResolveAgent = host.rt.resolveAgent
+  let helperArchived = true
+  host.rt.resolveAgent = async (sid, ...args) => {
+    if (sid === 'helper') {
+      throw Object.assign(new Error(helperArchived ? 'archived' : 'missing'), {
+        code: 'session/not-found',
+        ...(helperArchived ? { archived: true } : {}),
+      })
+    }
+    return origResolveAgent(sid, ...args)
+  }
+  host.ctx.workspaceRegistry.unarchiveSession = async () => {
+    throw new Error('registry disk locked')
+  }
+  await assert.rejects(() => host.rt.recoverMissingSession('helper'), /registry disk locked/)
+  assert.equal(host.rt.state.bots.helper.sessionId, 'helper', 'must not replace sessionId on transient unarchiveSession error')
+  assert.deepEqual(host.rt.state.questions.helper, { callId: 'q1', prompt: 'Still pending' }, 'must not dismiss pending questions on transient error')
+
+  // Case 2: unarchiveSession succeeds, but retry resolveAgent still says missing -> creates fresh session,
+  // does NOT push lostId into bot.segments, and best-effort re-archives lostId.
+  const rearchived = []
+  host.rt.createSession = async () => 'fresh-helper-session'
+  host.ctx.workspaceRegistry.unarchiveSession = async () => { helperArchived = false }
+  host.ctx.workspaceRegistry.archiveSession = async (sid) => { rearchived.push(sid) }
+  const result = await host.rt.recoverMissingSession('helper')
+  assert.equal(result.sessionId, 'fresh-helper-session')
+  assert.equal(Boolean(host.rt.state.bots.helper.segments?.some(s => s?.sessionId === 'helper')), false, 'lostId must not be pushed into bot.segments')
+  assert.equal(rearchived.includes('helper'), true, 'unarchived lostId should be best-effort re-archived after fallback')
+})
+
+test('emptyDeletedBots({ ids }) only purges snapshotted IDs and leaves newly deleted Bots intact', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      a: { id: 'a', name: 'A', role: '', instructions: '', capabilities: [], packs: [] },
+      b: { id: 'b', name: 'B', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  await host.rt.deleteBot('a')
+  const snapshotIds = host.rt.state.deletedBots.map(e => e.id)
+  await host.rt.deleteBot('b')
+
+  const result = await host.rt.emptyDeletedBots({ ids: snapshotIds })
+  assert.equal(result.purged, 1)
+  assert.deepEqual(host.rt.state.deletedBots.map(e => e.id), ['b'], 'newly deleted Bot must remain in recycle bin when emptying snapshot IDs')
+
+  // Verify client action forwards ids payload to host endpoint.
+  const sent = []
+  const actions = teamActions({
+    call: async (endpoint, body) => { sent.push({ endpoint, body }); return { ok: true, value: {} } },
+    after: p => p,
+    partFor: id => id,
+    roster: { getSnapshot: () => ({ byId: {} }) },
+    ui: { getSnapshot: () => ({}), set: () => {} },
+    turnClock: { set: () => {}, getSnapshot: () => ({}) },
+  })
+  await actions.emptyDeletedBots(['a', 'c'])
+  assert.deepEqual(sent, [{ endpoint: 'empty-deleted-bots', body: { ids: ['a', 'c'] } }])
+})
+
 
 

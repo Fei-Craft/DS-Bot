@@ -1017,8 +1017,42 @@ export function install(rt) {
             }
           }
         }
-        if (entry.tasks !== undefined && !Array.isArray(entry.tasks)) {
-          delete entry.tasks
+        if (entry.tasks !== undefined) {
+          if (!Array.isArray(entry.tasks)) {
+            delete entry.tasks
+            migrated = true
+          } else {
+            const validTasks = entry.tasks.filter(task => task !== null && typeof task === 'object' && !Array.isArray(task))
+            if (validTasks.length !== entry.tasks.length) {
+              entry.tasks = validTasks
+              migrated = true
+            }
+          }
+        }
+        if (entry.model !== undefined && (typeof entry.model !== 'string' || entry.model.trim() === '')) {
+          delete entry.model
+          migrated = true
+        }
+        if (entry.appliedModel !== undefined && (typeof entry.appliedModel !== 'string' || entry.appliedModel.trim() === '')) {
+          delete entry.appliedModel
+          migrated = true
+        }
+        if (entry.agentPreset !== undefined && (typeof entry.agentPreset !== 'string' || entry.agentPreset.trim() === '')) {
+          delete entry.agentPreset
+          migrated = true
+        }
+        if (entry.agentPresetDefault !== undefined && (entry.agentPresetDefault !== true || typeof entry.agentPreset === 'string')) {
+          delete entry.agentPresetDefault
+          migrated = true
+        }
+        if (entry.agentPresetDefaultPending !== undefined && (entry.agentPresetDefault !== true
+          || !Array.isArray(entry.agentPresetDefaultPending)
+          || entry.agentPresetDefaultPending.some(id => typeof id !== 'string' || id === ''))) {
+          delete entry.agentPresetDefaultPending
+          migrated = true
+        }
+        if (entry.sessionId !== undefined && (typeof entry.sessionId !== 'string' || entry.sessionId.trim() === '')) {
+          delete entry.sessionId
           migrated = true
         }
         if (entry.sessionIds !== undefined) {
@@ -1029,6 +1063,69 @@ export function install(rt) {
             const validIds = entry.sessionIds.filter(sid => typeof sid === 'string' && sid.trim() !== '')
             if (validIds.length !== entry.sessionIds.length) {
               entry.sessionIds = validIds
+              migrated = true
+            }
+          }
+        }
+        if (entry.sessionState !== undefined) {
+          if (entry.sessionState === null || typeof entry.sessionState !== 'object' || Array.isArray(entry.sessionState)) {
+            delete entry.sessionState
+            migrated = true
+          } else {
+            const allowedSids = new Set([
+              entry.id,
+              ...(typeof entry.sessionId === 'string' ? [entry.sessionId] : []),
+              ...(Array.isArray(entry.sessionIds) ? entry.sessionIds : []),
+              ...(Array.isArray(entry.segments) ? entry.segments.map(seg => seg.sessionId) : []),
+              ...(Array.isArray(entry.tasks) ? entry.tasks.flatMap(task => [
+                ...(typeof task.sessionId === 'string' ? [task.sessionId] : []),
+                ...(Array.isArray(task.segments) ? task.segments.map(seg => seg?.sessionId) : []),
+                ...(Array.isArray(task.inheritedSegments) ? task.inheritedSegments.map(seg => seg?.sessionId) : []),
+              ]) : []),
+            ].filter(sid => typeof sid === 'string' && sid.trim() !== '' && !forbiddenDeletedIds.has(sid)))
+            const validSessionStateKeys = ['questions', 'views', 'resolvedViews', 'closedCards', 'closedCardSeqs', 'exchangeTurns']
+            const cleanedSessionState = {}
+            let keptAnyTable = false
+            let changedSessionState = false
+            for (const key of Object.keys(entry.sessionState)) {
+              if (!validSessionStateKeys.includes(key)) {
+                changedSessionState = true
+                continue
+              }
+              const rawTable = entry.sessionState[key]
+              if (rawTable === null || typeof rawTable !== 'object' || Array.isArray(rawTable)) {
+                changedSessionState = true
+                continue
+              }
+              const cleanedTable = {}
+              let keptAnyEntry = false
+              for (const [sid, value] of Object.entries(rawTable)) {
+                if (typeof sid !== 'string' || sid.trim() === '' || forbiddenDeletedIds.has(sid) || !allowedSids.has(sid)) {
+                  changedSessionState = true
+                  continue
+                }
+                const validValue = key === 'exchangeTurns'
+                  ? Array.isArray(value) && value.every(n => Number.isFinite(n))
+                  : value !== null && typeof value === 'object' && !Array.isArray(value)
+                if (!validValue) {
+                  changedSessionState = true
+                  continue
+                }
+                Object.defineProperty(cleanedTable, sid, { value, writable: true, enumerable: true, configurable: true })
+                keptAnyEntry = true
+              }
+              if (keptAnyEntry) {
+                cleanedSessionState[key] = cleanedTable
+                keptAnyTable = true
+              } else {
+                changedSessionState = true
+              }
+            }
+            if (!keptAnyTable) {
+              delete entry.sessionState
+              migrated = true
+            } else if (changedSessionState) {
+              entry.sessionState = cleanedSessionState
               migrated = true
             }
           }

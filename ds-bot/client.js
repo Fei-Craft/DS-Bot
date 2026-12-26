@@ -84299,7 +84299,14 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     setTeamWorkspace: (path2) => after(call2("team-workspace", { path: path2 })),
     deleteBot: async (id) => {
       const botName = roster.getSnapshot().byId?.[id]?.name ?? t("Bot");
-      const result = await after(call2("delete-bot", { id }));
+      let result;
+      try {
+        result = await after(call2("delete-bot", { id }));
+      } catch (error) {
+        await after(Promise.resolve()).catch(() => {
+        });
+        throw error;
+      }
       const hasWarnings = Array.isArray(result?.warnings) && result.warnings.length > 0;
       const undoToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       ui.set((state) => ({
@@ -84340,9 +84347,9 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     restoreBot: (id) => after(call2("restore-bot", { id })),
     purgeDeletedBot: (id) => after(call2("purge-deleted-bot", { id })),
-    emptyDeletedBots: async () => {
+    emptyDeletedBots: async (ids) => {
       try {
-        return await after(call2("empty-deleted-bots"));
+        return await after(call2("empty-deleted-bots", Array.isArray(ids) ? { ids } : void 0));
       } catch (error) {
         await after(Promise.resolve()).catch(() => {
         });
@@ -112411,14 +112418,15 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
   const [confirmAction, setConfirmAction] = (0, import_react110.useState)(null);
   const [pendingRetention, setPendingRetention] = (0, import_react110.useState)(null);
   const [busy, setBusy] = (0, import_react110.useState)(null);
+  const liveEmptyIds = confirmAction?.kind === "empty" ? confirmAction.ids.filter((id) => deleted.some((item) => item.id === id)) : [];
   (0, import_react110.useEffect)(() => {
     if (confirmAction === null) return;
-    if (confirmAction.kind === "empty" && deleted.length === 0) {
+    if (confirmAction.kind === "empty" && liveEmptyIds.length === 0) {
       setConfirmAction(null);
     } else if (confirmAction.kind === "purge" && !deleted.some((item) => item.id === confirmAction.entry.id)) {
       setConfirmAction(null);
     }
-  }, [confirmAction, deleted]);
+  }, [confirmAction, deleted, liveEmptyIds.length]);
   const retentionOptions = (0, import_react110.useMemo)(() => {
     const daysList = RECYCLE_BIN_RETENTION_CHOICES.includes(retentionDays) ? RECYCLE_BIN_RETENTION_CHOICES : [retentionDays, ...RECYCLE_BIN_RETENTION_CHOICES];
     return daysList.map((days) => ({ value: String(days), label: t("Keep {days} days", { days }) }));
@@ -112473,10 +112481,11 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
     void Promise.resolve(run2(actions.purgeDeletedBot(entry.id))).finally(() => setBusy(null));
   };
   const confirmEmptyNow = () => {
-    if (readOnly || busy !== null || deleted.length === 0) return;
+    if (readOnly || busy !== null || liveEmptyIds.length === 0) return;
+    const idsToEmpty = [...liveEmptyIds];
     setConfirmAction(null);
     setBusy("empty");
-    void Promise.resolve(run2(actions.emptyDeletedBots())).finally(() => setBusy(null));
+    void Promise.resolve(run2(actions.emptyDeletedBots(idsToEmpty))).finally(() => setBusy(null));
   };
   const headerActions = (0, import_react110.createElement)(
     "div",
@@ -112507,7 +112516,7 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
       onClick: () => {
         if (readOnly || busy !== null) return;
         setPendingRetention(null);
-        setConfirmAction({ kind: "empty" });
+        setConfirmAction({ kind: "empty", ids: deleted.map((item) => item.id) });
       }
     }, t("Empty bin")) : null
   );
@@ -112536,7 +112545,7 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
       (0, import_react110.createElement)(
         "p",
         { className: "bt-set-hint bt-trash-confirm-body" },
-        confirmAction.kind === "empty" ? deleted.length === 1 ? t("This permanently removes 1 Bot in Recently deleted and its archived memory. This cannot be undone.") : t("This permanently removes all {count} Bots in Recently deleted and their archived memory. This cannot be undone.", { count: deleted.length }) : t("This permanently removes {name}, its archived memory, and saved settings. This cannot be undone.", { name: confirmAction.entry.name })
+        confirmAction.kind === "empty" ? liveEmptyIds.length === 1 ? t("This permanently removes 1 Bot in Recently deleted and its archived memory. This cannot be undone.") : t("This permanently removes all {count} Bots in Recently deleted and their archived memory. This cannot be undone.", { count: liveEmptyIds.length }) : t("This permanently removes {name}, its archived memory, and saved settings. This cannot be undone.", { name: confirmAction.entry.name })
       ),
       (0, import_react110.createElement)(
         "div",
