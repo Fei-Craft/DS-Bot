@@ -1712,16 +1712,21 @@ export class LocalAgentAdapter extends LlmAdapter {
         steerPreDispatch.abort(error ?? new LlmError(`${live.spec.name} session closed before its prompt was sent`, 'LOCAL_AGENT_EXIT'))
       }
       const queuedHandoffs = this.takeQueuedHandoffs(live)
+      this.approvalDecisions.delete(String(live.sessionId))
       if (error !== undefined) {
         live.closeFailure = { type: 'error', error }
         void this.stopTurn(live, error.message)
       } else {
+        // A shared Codex peer survives forget(). Cancel this thread before
+        // generic permission callbacks can turn the stop into a tool decline.
+        if (live.spec?.kind === 'codex' && live.engineSession !== undefined) {
+          live.engine.cancel?.(live.engineSession)
+        }
         this.clearCancelledEvents(live)
         for (const pending of live.pending.values()) pending.resolve({ text: 'the session was closed', isError: true })
         live.pending.clear()
       }
       if (this.live.get(String(live.sessionId)) === live) this.live.delete(String(live.sessionId))
-      this.approvalDecisions.delete(String(live.sessionId))
       let engineSession = live.engineSession
       const openPromise = live.openPromise
       const pendingOpens = live.openAttempts !== undefined && live.openAttempts.size > 0
@@ -1866,10 +1871,11 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   // Only driver permission callbacks populate this evidence; MCP/model arguments cannot.
-  approvalEvidence(sessionId, callId) {
+  pendingApproval(sessionId, callId) {
     const live = this.live.get(String(sessionId))
     if (!live || live.dead || !live.engineSession || live.engineSession.dead) return undefined
-    return live.pending.get(callId)?.approvalEvidence
+    const pending = live.pending.get(callId)
+    return pending?.approvalEvidence ? pending : undefined
   }
 
   // The approval tool reports its outcome through this in-process channel too:
@@ -1931,8 +1937,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     // anything the CLI posts in between belongs to the dead turn, never the
     // next one. The gate lifts when the next prompt is dispatched.
     this.gateLoopbackCalls(live, reason)
-    this.clearCancelledEvents(live)
     const stopped = live.engineSession === undefined ? undefined : live.engine.cancel?.(live.engineSession)
+    this.clearCancelledEvents(live)
     // A stopped turn may hold the longer running-tool deadline; idle again starts
     // the idle one (staying on the shorter idleCloseMs while an ACP cancel is
     // unacknowledged, then extending to idleSessionCloseMs in arm() once settled).
@@ -4970,6 +4976,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           live.pending.set(event.id, {
             name: APPROVE_TOOL,
             approvalEvidence: { kind: 'external-agent', cwd: event.cwd, action: call.args },
+            mcpApproval: event.mcpApproval,
             // The Session may have turned read-only while this waited: a change it no longer allows is refused.
             // A refusal is null when the CLI lists no reject option; only undefined defers to the answer.
             resolve: (result) => {

@@ -770,3 +770,95 @@ test('CodexEngine.onRequest preserves MCP approval boundaries for dsbot, cancell
   assert.deepEqual(await queuedReq, { action: 'cancel', content: null, _meta: null })
   assert.deepEqual(queueThread.drainQueue().filter(e => e.type === 'permission'), [])
 })
+
+test('a closed Codex thread refuses late MCP approvals even without a turn id', async () => {
+  const engine = makeCodexEngine()
+  const thread = engine.threadFor('s')
+  thread.threadId = 'thread'
+  thread.turnId = 'old'
+  engine.onNotice('thread/closed', { threadId: 'thread' })
+  for (const turnId of ['old', null, undefined]) {
+    const result = engine.onRequest('mcpServer/elicitation/request', {
+      threadId: 'thread', turnId, serverName: 'notion', _meta: { codex_approval_kind: 'mcp_tool_call' },
+    })
+    assert.equal(thread.pendingElicitations.size, 0)
+    assert.equal((await result).action, 'cancel')
+  }
+})
+
+for (const replacement of ['turn/started', 'compact', 'prompt']) {
+  test('a replacement ' + replacement + ' cancels only the previous MCP elicitation', async () => {
+    const engine = makeCodexEngine()
+    const thread = engine.threadFor('s')
+    thread.threadId = 'thread'
+    thread.turnId = 'old'
+    engine.peer = { request: async () => ({ turn: { id: 'new' } }) }
+    engine.ensure = async () => engine.peer
+    const pending = engine.onRequest('mcpServer/elicitation/request', {
+      threadId: 'thread', turnId: 'old', serverName: 'notion', _meta: { codex_approval_kind: 'mcp_tool_call' },
+    })
+    const event = await thread.next()
+    const started = { threadId: 'thread', turn: { id: 'new' } }
+    if (replacement === 'compact') await engine.compact(thread)
+    else if (replacement === 'prompt') await engine.prompt(thread, [{ type: 'text', text: 'next' }])
+    else engine.onNotice('turn/started', started)
+    assert.equal(event.isSettled(), true)
+    event.reply('accept')
+    assert.equal((await pending).action, 'cancel')
+    engine.onNotice('turn/started', started)
+    const next = engine.onRequest('mcpServer/elicitation/request', {
+      threadId: 'thread', turnId: 'new', serverName: 'notion', _meta: { codex_approval_kind: 'mcp_tool_call' },
+    })
+    const current = await thread.next()
+    engine.onNotice('turn/started', started)
+    assert.equal(current.isSettled(), false)
+    current.reply('accept')
+    assert.equal((await next).action, 'accept')
+  })
+}
+
+test('Codex MCP message truncation never splits a surrogate pair', async () => {
+  const engine = makeCodexEngine()
+  const thread = engine.threadFor('s')
+  thread.threadId = 'thread'
+  thread.turnId = 'active'
+  const pending = engine.onRequest('mcpServer/elicitation/request', {
+    threadId: 'thread', serverName: 'notion', message: 'a'.repeat(158) + '😀bc',
+    _meta: { codex_approval_kind: 'mcp_tool_call' },
+  })
+  const event = await thread.next()
+  assert.equal(event.action.isWellFormed(), true)
+  assert.ok(event.action.endsWith('…'))
+  event.reply('decline')
+  await pending
+})
+
+test('Codex admits an MCP request in the same stdout batch as turn/start and respects a following close', async () => {
+  const engine = makeCodexEngine()
+  const thread = engine.threadFor('s')
+  thread.threadId = 'thread'
+  const messages = []
+  const peer = new JsonRpcPeer(msg => {
+    if (msg.method !== 'turn/start') return messages.push(msg)
+    queueMicrotask(() => {
+      peer.handleLine(JSON.stringify({ id: msg.id, result: { turn: { id: 'active' } } }))
+      peer.handleLine(JSON.stringify({ id: 50, method: 'mcpServer/elicitation/request', params: {
+        threadId: 'thread', turnId: 'active', serverName: 'notion', _meta: { codex_approval_kind: 'mcp_tool_call' },
+      } }))
+      peer.handleLine(JSON.stringify({ method: 'thread/closed', params: { threadId: 'thread' } }))
+    })
+  })
+  let admitted
+  peer.requestHandler = (method, params) => {
+    const response = engine.onRequest(method, params)
+    admitted = thread.pendingElicitations.size
+    return response
+  }
+  peer.notificationHandler = (method, params) => engine.onNotice(method, params)
+  engine.peer = peer
+  engine.ensure = async () => peer
+  await engine.prompt(thread, [{ type: 'text', text: 'update' }])
+  assert.equal(admitted, 1)
+  assert.equal(thread.turnId, undefined)
+  assert.deepEqual(messages.map(m => m.result.action), ['cancel'])
+})

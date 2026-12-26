@@ -2133,8 +2133,8 @@ test('codex app-server: auto-approves DS Bot MCP, bridges external MCP approvals
   const adapter = makeAdapter()
   const readOnly = makeAdapter({ preset: 'read-only' })
   const fullAccess = makeAdapter({ preset: 'danger-full-access' })
-  const fullReview = makeAdapter({ preset: 'danger-full-access', review: true })
-  t.after(() => Promise.all([adapter.dispose(), readOnly.dispose(), fullAccess.dispose(), fullReview.dispose()]))
+  const review = makeAdapter({ preset: 'workspace-write' })
+  t.after(() => Promise.all([adapter.dispose(), readOnly.dispose(), fullAccess.dispose(), review.dispose()]))
   const answer = async (target, sessionId, text) => {
     const out = await collect(target.stream(options(sessionId, [user('m1', text)], { provider: 'local-codex-cli' })))
     return { out, json: JSON.parse(out.text) }
@@ -2198,9 +2198,9 @@ test('codex app-server: auto-approves DS Bot MCP, bridges external MCP approvals
   assert.equal(fullAllowed.out.calls.length, 0)
   assert.deepEqual(fullAllowed.json, { action: 'accept', content: null, _meta: null })
 
-  const reviewAsked = await collect(fullReview.stream(options('s-full-review', [user('m1', 'elicit github mcp_tool_call')], { provider: 'local-codex-cli' })))
+  const reviewAsked = await collect(review.stream(options('s-full-review', [user('m1', 'elicit github mcp_tool_call')], { provider: 'local-codex-cli' })))
   assert.equal(reviewAsked.calls[0]?.name, 'approve_agent_action')
-  const reviewDenied = await collect(fullReview.stream(options('s-full-review', [user('m1', 'elicit github mcp_tool_call'), toolResult('m2', reviewAsked.calls[0].id, JSON.stringify({ decision: 'deny' }))], { provider: 'local-codex-cli' })))
+  const reviewDenied = await collect(review.stream(options('s-full-review', [user('m1', 'elicit github mcp_tool_call'), toolResult('m2', reviewAsked.calls[0].id, JSON.stringify({ decision: 'deny' }))], { provider: 'local-codex-cli' })))
   assert.deepEqual(JSON.parse(reviewDenied.text), { action: 'decline', content: null, _meta: null })
 
   // Non-tool-call elicitations keep returning -32601 on both internal and external servers.

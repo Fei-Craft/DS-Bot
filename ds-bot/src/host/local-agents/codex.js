@@ -363,6 +363,7 @@ export class CodexEngine {
       }
       case 'thread/closed': {
         if (thread !== undefined) {
+          thread.turnId = undefined
           this.settlePendingElicitations(thread, { action: 'cancel' })
           if (this.clearActiveTools(thread)) thread.push({ type: 'idle' })
         }
@@ -524,12 +525,10 @@ export class CodexEngine {
         return Promise.resolve({ action: 'cancel', content: null, _meta: null })
       }
       const effectiveTurnId = hasTurnId ? params.turnId : thread.turnId
-      const serverLabel = formatExternalServerLabel(params?.serverName)
-      const toolName = typeof params?._meta?.tool_name === 'string' ? cleanElicitationText(params._meta.tool_name) : ''
-      const toolLabel = toolName !== '' ? `tool ${JSON.stringify(toolName)}` : 'tool call'
+      const controller = new AbortController()
+      const prefix = mcpTitle(params)
       const rawMessage = typeof params?.message === 'string' ? cleanElicitationText(params.message) : ''
-      const shownMessage = rawMessage.length > 160 ? `${rawMessage.slice(0, 159)}…` : rawMessage
-      const prefix = `[external MCP ${serverLabel}] ${toolLabel}`
+      const shownMessage = clipText(rawMessage, 160)
       const action = shownMessage === '' ? prefix : `${prefix}: ${shownMessage}`
       const options = [
         { optionId: 'accept', kind: 'allow_once', name: 'accept' },
@@ -542,6 +541,7 @@ export class CodexEngine {
           if (settled) return
           settled = true
           thread.pendingElicitations?.delete(pending)
+          if (actionResult === 'cancel') controller.abort()
           resolve({ action: actionResult, content: null, _meta: null })
         }
         pending = { turnId: effectiveTurnId, settle }
@@ -555,6 +555,7 @@ export class CodexEngine {
           id: `perm-${Math.random().toString(36).slice(2)}`,
           turnId: effectiveTurnId,
           isSettled: () => settled,
+          mcpApproval: { signal: controller.signal, params },
           reply,
           action,
           changes: true,
@@ -738,6 +739,12 @@ export class CodexEngine {
     // the wire so we still learn `turnId` and send `turn/interrupt` instead of
     // orphaning an active turn on Codex. All start/abort state is scoped to
     // `start` so a late reply can never clobber a newer turn.
+    // A permission request may follow the reply in the same stdout batch.
+    // Update the turn before JsonRpcPeer dispatches that next line.
+    const acceptStart = reply => {
+      const id = reply?.turn?.id ?? reply?.id
+      if (id !== undefined && id !== thread.completedTurnId) this.activateTurn(thread, id)
+    }
     const req = peer.request('turn/start', {
       threadId: thread.threadId,
       input: codexInput(blocks),
@@ -746,6 +753,11 @@ export class CodexEngine {
     }, {
       timeout: 0,
       onBeforeSend,
+      onReply: (reply, error) => {
+        if (error || thread.pendingStart !== start || start.aborted || signal?.aborted) return
+        start.received = true
+        acceptStart(reply)
+      },
       onSent: onDispatch === undefined ? undefined : () => {
         if (start.aborted || signal?.aborted || thread.dead === true || thread.forgotten === true) return
         onDispatch()
@@ -766,8 +778,8 @@ export class CodexEngine {
         }
         return turnId
       }
-      // Notifications in the response's stdout batch run before this continuation.
-      thread.turnId = thread.completedTurnId === turnId || thread.cancelledTurns?.has(turnId) ? undefined : turnId
+      // Peers without onReply still return the turn through the promise.
+      if (!start.received) acceptStart(reply)
       return turnId
     }, (error) => {
       if (thread.pendingStart === start) thread.pendingStart = undefined
@@ -809,6 +821,7 @@ export class CodexEngine {
       return
     }
     if (thread.turnId !== turnId) {
+      this.settlePendingElicitations(thread, { turnId: thread.turnId })
       for (const [id, itemTurnId] of thread.activeTools) {
         if (itemTurnId !== turnId) thread.activeTools.delete(id)
       }
@@ -847,6 +860,7 @@ export class CodexEngine {
     try {
       signal?.throwIfAborted()
       beforeDispatch?.()
+      this.settlePendingElicitations(thread)
       if (needsWait) {
         thread.awaitingFirstPrompt = false
         thread.turnId = undefined
@@ -1144,10 +1158,36 @@ const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]+/g
 function cleanElicitationText(value) {
   return String(value).replace(BIDI_FORMAT_RE, '').replace(CONTROL_CHARS_RE, ' ').trim()
 }
+function clipText(text, limit) {
+  if (text.length <= limit) return text
+  return text.slice(0, limit - 1).replace(/[\ud800-\udbff]$/, '') + '…'
+}
+function boundedLabel(text) {
+  const quoted = JSON.stringify(text)
+  return quoted.length <= 64 ? quoted : clipText(quoted, 63) + '"'
+}
 function formatExternalServerLabel(raw) {
   if (typeof raw !== 'string') return '"external"'
   const cleaned = raw.replace(BIDI_FORMAT_RE, '').replace(CONTROL_CHARS_RE, ' ')
-  return cleaned.trim() === '' ? '"external"' : JSON.stringify(cleaned)
+  return cleaned.trim() === '' ? '"external"' : boundedLabel(cleaned)
+}
+function mcpTitle(params, redact = text => text) {
+  const server = formatExternalServerLabel(typeof params.serverName === 'string' ? redact(params.serverName) : '')
+  const tool = typeof params._meta.tool_name === 'string' ? cleanElicitationText(redact(params._meta.tool_name)) : ''
+  return `[external MCP ${server}] ${tool ? 'tool ' + boundedLabel(tool) : 'tool call'}`
+}
+
+// The approval card has 500 UTF-16 units. Keep both ends of a long edit
+// visible, even when the server sends verbose metadata before tool_params.
+export function mcpApprovalReason(params, redact) {
+  const title = mcpTitle(params, redact) + '\n'
+  const args = params._meta.tool_params
+  const text = args === undefined ? cleanElicitationText(redact(params.message ?? ''))
+    : redact(JSON.stringify(args, (_, value) => typeof value === 'string' ? redact(value) : value))
+  const budget = 500 - title.length
+  if (text.length <= budget) return title + text
+  const half = Math.floor(budget / 2)
+  return title + clipText(text, half) + text.slice(half - budget).replace(/^[\udc00-\udfff]/, '')
 }
 function elicitationDetailText(params) {
   if (params === null || typeof params !== 'object') return detailText(params)
