@@ -2058,6 +2058,8 @@ export interface HostRuntime {
   withSessionLease: any
   /** @owner src/host/models.js */
   withSessionModelScope: any
+  /** @owner src/host/store.js */
+  withStateWriteLock: any
   /** @owner src/host/handoffs.js */
   workAsker: any
   /** @owner src/host/folders.js */

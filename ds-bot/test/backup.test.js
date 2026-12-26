@@ -9,6 +9,7 @@ import { zstdCompressSync } from 'node:zlib'
 import { createZipBuffer, createZipFile, normalizeZipPath, readZipBuffer, readZipFile } from '../src/host/zip.js'
 import { decryptSecrets, encryptSecrets, isEncryptedSecretsFile } from '../src/host/secrets-crypto.js'
 import { createRuntime } from '../index.js'
+import { install as installStore } from '../src/host/store.js'
 import { fakeContext } from './fake-ctx.js'
 import { STORAGE_MANIFEST } from '../src/host/storage-manifest.js'
 import {
@@ -2598,6 +2599,186 @@ test('runBackup queues manual backups with different passphrase or overrideTarge
   } finally {
     rmSync(home, { recursive: true, force: true })
     rmSync(localDest, { recursive: true, force: true })
+  }
+})
+
+test('online merge restore fences state.json merge+commit+reload under store.withStateWriteLock without clobbering concurrent saves', async (t) => {
+  const srcRoot = makeTempHome()
+  const dstRoot = makeTempHome()
+  const srcHome = join(srcRoot, 'bot')
+  const dstHome = join(dstRoot, 'bot')
+  const disposers = []
+  t.after(async () => {
+    await Promise.allSettled(disposers.splice(0).map(fn => fn()))
+    rmSync(srcRoot, { recursive: true, force: true })
+    rmSync(dstRoot, { recursive: true, force: true })
+  })
+
+  // Create source backup archive with bot-archive + memory/notes.md.
+  mkdirSync(join(srcHome, 'memory'), { recursive: true })
+  writeFileSync(join(srcHome, 'state.json'), JSON.stringify({
+    version: 1,
+    workspaceId: 'ws-src',
+    mainBotIds: ['bot-archive'],
+    bots: {
+      'bot-archive': { id: 'bot-archive', name: 'Archive Bot' },
+    },
+    rooms: {},
+    revision: 3,
+  }))
+  writeFileSync(join(srcHome, 'memory', 'notes.md'), '# archive memory\n')
+  const backup = await createBackupArchive({ home: srcHome, dshHome: srcRoot, skipDeferralCheck: true })
+  assert.equal(backup.verified, true)
+
+  // Boot a real store.js instance on dstHome with bot-local.
+  mkdirSync(dstHome, { recursive: true })
+  writeFileSync(join(dstHome, 'state.json'), JSON.stringify({
+    version: 1,
+    workspaceId: 'ws-dst',
+    mainBotIds: ['bot-local'],
+    bots: {
+      'bot-local': { id: 'bot-local', name: 'Local Bot' },
+    },
+    rooms: {},
+    revision: 5,
+  }))
+  const rt = {
+    ctx: {
+      effect(execute) {
+        const dispose = execute()
+        if (typeof dispose === 'function') disposers.push(dispose)
+      },
+      provide() {},
+    },
+    home: dstHome,
+    statePath: join(dstHome, 'state.json'),
+    autoRoomName: () => 'Room',
+    retitleRoom: async () => {},
+    warn: () => {},
+  }
+  installStore(rt)
+  await rt.load()
+
+  // Queue an in-flight save BEFORE restore starts; the state write fence must drain it
+  // before reading existingState so bot-inflight is preserved in the merged snapshot.
+  rt.state.bots['bot-inflight'] = { id: 'bot-inflight', name: 'In-flight Bot' }
+  const inflightSave = rt.save({ required: true })
+
+  let midRestoreSave = null
+  const restorePromise = restoreBackupArchive({
+    archiveBuffer: backup.buffer,
+    home: dstHome,
+    dshHome: dstRoot,
+    mode: 'merge',
+    liveHost: true,
+    withStateLock: fn => rt.withStateWriteLock(fn),
+    reloadHost: async () => {
+      await rt.reloadStateFromDisk()
+    },
+    beforeSwapHook: async () => {
+      // Simulate a concurrent store.save() firing during the merge commit window.
+      rt.state.bots['bot-mid-restore'] = { id: 'bot-mid-restore', name: 'Mid-restore Bot' }
+      midRestoreSave = rt.save({ required: true })
+      // Yield a tick to verify the queued save stays fenced behind withStateWriteLock.
+      await new Promise(r => setTimeout(r, 25))
+    },
+  })
+
+  await inflightSave
+  const res = await restorePromise
+  assert.equal(res.ok, true)
+  assert.equal(res.warnings, undefined, 'reloadHost inside withStateWriteLock must succeed without deadlock or warnings')
+
+  // The mid-restore required save must reject with ELOCKLOST once reloadStateFromDisk bumps lockEpoch,
+  // instead of racing with or overwriting the restored state.json.
+  assert.ok(midRestoreSave, 'beforeSwapHook should have triggered midRestoreSave')
+  await assert.rejects(() => midRestoreSave, (err) => err?.code === 'ELOCKLOST')
+
+  // Verify both disk state.json and in-memory rt.state contain bot-local, bot-inflight, and bot-archive.
+  const onDisk = JSON.parse(readFileSync(join(dstHome, 'state.json'), 'utf8'))
+  assert.ok(onDisk.bots['bot-local'], 'existing local bot preserved')
+  assert.ok(onDisk.bots['bot-inflight'], 'in-flight save before restore must not be clobbered')
+  assert.ok(onDisk.bots['bot-archive'], 'archived bot merged into state.json')
+  assert.equal(onDisk.bots['bot-mid-restore'], undefined, 'superseded mid-restore save must not overwrite restored state')
+  assert.ok(rt.state.bots['bot-local'])
+  assert.ok(rt.state.bots['bot-inflight'])
+  assert.ok(rt.state.bots['bot-archive'])
+  assert.equal(readFileSync(join(dstHome, 'memory', 'notes.md'), 'utf8'), '# archive memory\n')
+
+  // Subsequent store.save() after restore must succeed cleanly (seen stamp & lockEpoch stay consistent).
+  rt.state.bots['bot-post-restore'] = { id: 'bot-post-restore', name: 'Post-restore Bot' }
+  await rt.save({ required: true })
+  const afterPostSave = JSON.parse(readFileSync(join(dstHome, 'state.json'), 'utf8'))
+  assert.ok(afterPostSave.bots['bot-post-restore'])
+  assert.ok(afterPostSave.bots['bot-archive'])
+})
+
+test('restoreBackupArchive acquires withSecretsLock outside withStateLock to preserve global lock ordering', async () => {
+  const srcRoot = makeTempHome()
+  const dstRoot = makeTempHome()
+  const srcHome = join(srcRoot, 'bot')
+  const dstHome = join(dstRoot, 'bot')
+  try {
+    mkdirSync(srcHome, { recursive: true })
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { 'bot-s': { id: 'bot-s', name: 'Secret Bot' } },
+      rooms: {},
+      revision: 1,
+    }))
+    writeFileSync(join(srcHome, 'secrets.json'), JSON.stringify({
+      version: 1,
+      secrets: [{ name: 'API_KEY', value: 'secret-val-123' }],
+    }))
+    const backup = await createBackupArchive({
+      home: srcHome,
+      dshHome: srcRoot,
+      includeSecrets: true,
+      passphrase: 'strong-passphrase-123',
+      skipDeferralCheck: true,
+    })
+
+    mkdirSync(dstHome, { recursive: true })
+    writeFileSync(join(dstHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { 'bot-dst': { id: 'bot-dst', name: 'Dst Bot' } },
+      rooms: {},
+      revision: 1,
+    }))
+
+    const events = []
+    const res = await restoreBackupArchive({
+      archiveBuffer: backup.buffer,
+      home: dstHome,
+      dshHome: dstRoot,
+      mode: 'merge',
+      passphrase: 'strong-passphrase-123',
+      liveHost: true,
+      withSecretsLock: async (fn) => {
+        events.push('secrets:enter')
+        try {
+          return await fn()
+        } finally {
+          events.push('secrets:exit')
+        }
+      },
+      withStateLock: async (fn) => {
+        events.push('state:enter')
+        try {
+          return await fn()
+        } finally {
+          events.push('state:exit')
+        }
+      },
+      reloadHost: async () => {
+        events.push('reload')
+      },
+    })
+    assert.equal(res.ok, true)
+    assert.deepEqual(events, ['secrets:enter', 'state:enter', 'reload', 'state:exit', 'secrets:exit'])
+  } finally {
+    rmSync(srcRoot, { recursive: true, force: true })
+    rmSync(dstRoot, { recursive: true, force: true })
   }
 })
 

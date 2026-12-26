@@ -164,6 +164,7 @@ export function createBackupScheduler({
   ensureWorkspace = null,
   reloadHost = null,
   withSecretsLock = null,
+  withStateLock = null,
   liveHost = false,
   fetchImpl = fetch,
   retryDelaysMs = DEFAULT_RETRY_DELAYS_MS,
@@ -750,6 +751,7 @@ export function createBackupScheduler({
         ensureWorkspace,
         reloadHost,
         withSecretsLock,
+        withStateLock,
         beforeSwapHook: () => {
           assertCanRestore()
         },
@@ -845,6 +847,7 @@ export function install(rt) {
       }
     },
     withSecretsLock: fn => (typeof rt.withSecretsWriteLock === 'function' ? rt.withSecretsWriteLock(fn) : fn()),
+    withStateLock: fn => (typeof rt.withStateWriteLock === 'function' ? rt.withStateWriteLock(fn) : fn()),
     liveHost: true,
     warn: (...args) => rt.warn?.(...args),
   })

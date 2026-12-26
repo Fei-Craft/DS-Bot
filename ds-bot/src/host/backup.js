@@ -1157,6 +1157,7 @@ export async function restoreBackupArchive({
   ensureWorkspace = null,
   reloadHost = null,
   withSecretsLock = null,
+  withStateLock = null,
   beforeSwapHook = null,
 } = {}) {
   if (!home) throw new Error('home directory is required for restore')
@@ -1191,6 +1192,7 @@ export async function restoreBackupArchive({
       ensureWorkspace,
       reloadHost,
       withSecretsLock,
+      withStateLock,
       beforeSwapHook,
     })
   } finally {
@@ -1252,6 +1254,7 @@ async function restoreBackupArchiveUnlocked({
   ensureWorkspace = null,
   reloadHost = null,
   withSecretsLock = null,
+  withStateLock = null,
   beforeSwapHook = null,
 }) {
   const resolvedHome = resolve(home)
@@ -1770,29 +1773,28 @@ async function restoreBackupArchiveUnlocked({
       }
     }
 
-    let reloadHandledInSecretsLock = false
-    if (typeof withSecretsLock === 'function' && restoredSecretsBuf !== null) {
-      await withSecretsLock(async () => {
-        await runSecretsAndCommit()
-        if (typeof reloadHost === 'function') {
-          reloadHandledInSecretsLock = true
-          try {
-            await reloadHost({ secretsRestored: report.secretsRestored, passphrase })
-          } catch (err) {
-            report.warnings.push(`Restore committed on disk, but host reload failed: ${err?.message ?? err}`)
-          }
-        }
-      })
-    } else {
+    // Serialize state.json read, merge, disk commit, and host reload under `withStateLock`
+    // (and `withSecretsLock` when secrets.json is restored) so concurrent store.save() or
+    // secrets writes cannot race with or be clobbered by a stale snapshot during copyStagedMerge.
+    // Lock ordering: secrets lock (outer) -> state write lock (inner) matches secrets.js
+    // (which calls rt.save() inside its mutate queue) to avoid deadlock.
+    const runCommitAndReload = async () => {
       await runSecretsAndCommit()
-    }
-    if (!reloadHandledInSecretsLock && typeof reloadHost === 'function') {
-      try {
-        await reloadHost({ secretsRestored: report.secretsRestored, passphrase })
-      } catch (err) {
-        report.warnings.push(`Restore committed on disk, but host reload failed: ${err?.message ?? err}`)
+      if (typeof reloadHost === 'function') {
+        try {
+          await reloadHost({ secretsRestored: report.secretsRestored, passphrase })
+        } catch (err) {
+          report.warnings.push(`Restore committed on disk, but host reload failed: ${err?.message ?? err}`)
+        }
       }
     }
+    const withStateGuard = typeof withStateLock === 'function'
+      ? fn => withStateLock(fn)
+      : fn => fn()
+    const withSecretsGuard = typeof withSecretsLock === 'function' && restoredSecretsBuf !== null
+      ? fn => withSecretsLock(fn)
+      : fn => fn()
+    await withSecretsGuard(() => withStateGuard(runCommitAndReload))
   } finally {
     if (offlineLock) {
       offlineLock.release()
@@ -1813,8 +1815,9 @@ async function restoreBackupArchiveUnlocked({
       const boundWorkspaceId = await ensureWorkspace()
       report.workspaceId = boundWorkspaceId
       if (typeof boundWorkspaceId === 'string' && boundWorkspaceId !== '') {
-        const liveStatePath = join(resolvedHome, 'state.json')
-        if (existsSync(liveStatePath)) {
+        const rebindWorkspaceOnDisk = async () => {
+          const liveStatePath = join(resolvedHome, 'state.json')
+          if (!existsSync(liveStatePath)) return
           try {
             const liveState = JSON.parse(await readFile(liveStatePath, 'utf8'))
             if (liveState && liveState.workspaceId !== boundWorkspaceId && !liveState.workspaceId) {
@@ -1825,6 +1828,11 @@ async function restoreBackupArchiveUnlocked({
               if (typeof reloadHost === 'function') await reloadHost({ secretsRestored: false })
             }
           } catch { /* ignore */ }
+        }
+        if (typeof withStateLock === 'function') {
+          await withStateLock(rebindWorkspaceOnDisk)
+        } else {
+          await rebindWorkspaceOnDisk()
         }
       }
     } catch (err) {

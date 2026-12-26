@@ -1343,17 +1343,44 @@ export function install(rt) {
   // Controlled reload of state.json from disk (e.g. after a validated merge restore).
   // Queued behind any in-flight write/adopt and clears stale queued saves so an older
   // in-memory snapshot cannot overwrite the freshly restored state.json on disk.
-  const reloadStateFromDisk = async () => {
-    const run = (adopting ?? writing).then(async () => {
-      const next = await prepareReadStateAsync(await readFileStateAsync())
-      seen = next.seen
-      stuck = next.stuck
-      const { foldedOpenParts } = adopt(next.state)
-      notifyStoreSync()
-      if (!stopped) queueMicrotask(() => { if (!stopped) void preloadSegmentNotes() })
-      const storageMigrated = !stopped && stuck === undefined && readOnly() === undefined ? await runStorageMigrations() : false
-      return foldedOpenParts || storageMigrated
+  // When called from inside `withStateWriteLock`, runs directly under the already-held
+  // write fence instead of chaining onto `writing` (which would deadlock).
+  let inStateWriteLock = false
+  const runReloadStateFromDisk = async () => {
+    const next = await prepareReadStateAsync(await readFileStateAsync())
+    seen = next.seen
+    stuck = next.stuck
+    const { foldedOpenParts } = adopt(next.state)
+    notifyStoreSync()
+    if (!stopped) queueMicrotask(() => { if (!stopped) void preloadSegmentNotes() })
+    const storageMigrated = !stopped && stuck === undefined && readOnly() === undefined ? await runStorageMigrations() : false
+    return foldedOpenParts || storageMigrated
+  }
+  const withStateWriteLock = (run) => {
+    if (inStateWriteLock) return Promise.resolve().then(run)
+    const prev = adopting ?? writing
+    queued = undefined
+    const job = prev.catch(() => {}).then(async () => {
+      inStateWriteLock = true
+      try {
+        return await run()
+      } finally {
+        inStateWriteLock = false
+      }
     })
+    writing = job.catch(() => {})
+    return job
+  }
+  const reloadStateFromDisk = async () => {
+    if (inStateWriteLock) {
+      const needsSave = await runReloadStateFromDisk()
+      void retireParts()
+      if (needsSave && !(state.retiredParts?.length > 0) && stuck === undefined && !stopped && readOnly() === undefined) {
+        void save().catch(error => warn('ds-bot: saving the migrated Bot team failed: %s', error))
+      }
+      return
+    }
+    const run = (adopting ?? writing).then(runReloadStateFromDisk)
     writing = run.catch(() => {})
     queued = undefined
     const tracked = run.then((needsSave) => {
@@ -2127,7 +2154,7 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    state, load, save, refresh, reloadStateFromDisk, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, waitForRestore, own,
+    state, load, save, refresh, reloadStateFromDisk, withStateWriteLock, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, waitForRestore, own,
     onLoad, onRefresh, onSaved, onAdopted, onStoreSync, onStoreLoaded, onSessionsIndexed, onSessionForgotten, onRoomMemberDropped, onCardClosed, onBeforeLockRelease, onLockTakeover,
     registerAdoptMigration, registerStorageMigration, registerPartRetirementHook,
     closeCard,
