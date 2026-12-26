@@ -68,9 +68,10 @@ const CATALOG = {
   opencode: [undefined, 'https://opencode.ai/zen/v1', 'OPENCODE_API_KEY'],
   'opencode-go': [undefined, 'https://opencode.ai/zen/go/v1', 'OPENCODE_API_KEY'],
   openrouter: [undefined, 'https://openrouter.ai/api/v1', 'OPENROUTER_API_KEY'],
-  'qwen-token-plan': ['openai-completions', 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1', 'QWEN_TOKEN_PLAN_API_KEY'],
-  'qwen-token-plan-cn': ['openai-completions', 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'QWEN_TOKEN_PLAN_CN_API_KEY'],
-  'qwen-token-plan-individual': ['openai-completions', 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1', 'QWEN_TOKEN_PLAN_API_KEY'],
+  'qwen-token-plan': ['openai-completions', 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1', ['QWEN_TOKEN_PLAN_TEAM_API_KEY', 'QWEN_TOKEN_PLAN_API_KEY']],
+  'qwen-token-plan-cn': ['openai-completions', 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1', ['QWEN_TOKEN_PLAN_TEAM_CN_API_KEY', 'QWEN_TOKEN_PLAN_CN_API_KEY']],
+  'qwen-token-plan-individual': ['openai-completions', 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1', ['QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY', 'QWEN_TOKEN_PLAN_API_KEY']],
+  'qwen-token-plan-individual-cn': ['openai-completions', 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1', ['QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY', 'QWEN_TOKEN_PLAN_CN_API_KEY']],
   together: ['openai-completions', 'https://api.together.ai/v1', 'TOGETHER_API_KEY'],
   'vercel-ai-gateway': ['anthropic-messages', 'https://ai-gateway.vercel.sh', 'AI_GATEWAY_API_KEY'],
   xai: ['openai-responses', 'https://api.x.ai/v1', 'XAI_API_KEY'],
@@ -706,12 +707,19 @@ export function createAutoSearchProvider(deps, config = {}) {
         ? { reason: 'it is not signed in to a DeepSeek account' }
         : { headers: () => ({ 'x-dsh-auth-token': token }), via: 'the DeepSeek account sign-in' }
     }
-    if (route.apiKeyEnv === undefined) return { reason: 'it names no API key' }
+    const keyRefs = Array.isArray(route.apiKeyEnv)
+      ? route.apiKeyEnv.map(str).filter(Boolean)
+      : (str(route.apiKeyEnv) ? [str(route.apiKeyEnv)] : [])
+    if (keyRefs.length === 0) return { reason: 'it names no API key' }
     let key
-    try { key = str(await deps.resolveKey(route.apiKeyEnv)) } catch (error) { return { reason: `the key ${route.apiKeyEnv} could not be read: ${reasonOf(error)}` } }
+    let resolvedRef
+    for (const ref of keyRefs) {
+      try { key = str(await deps.resolveKey(ref, { route, endpoint })) } catch (error) { return { reason: `the key ${ref} could not be read: ${reasonOf(error)}` } }
+      if (key !== undefined) { resolvedRef = ref; break }
+    }
     return key === undefined
-      ? { reason: `no API key is stored for ${route.apiKeyEnv}` }
-      : { headers: candidate => candidate.auth(key), via: `the API key ${route.apiKeyEnv}` }
+      ? { reason: `no API key is stored for ${keyRefs.join(' or ')}` }
+      : { headers: candidate => candidate.auth(key), via: `the API key ${resolvedRef}` }
   }
 
   async function attempt(candidate, route, credential, request, signal, budget, known) {
@@ -945,16 +953,88 @@ export function routeOf(ctx) {
   }
 }
 
-const envOf = ctx => name => ctx.get('launchEnvironment')?.get(name)?.value ?? process.env[name]
+// A gateway base URL in ANY launch-environment layer means an env-sourced DeepSeek key
+// belongs to that gateway, not to the official api.deepseek.com search endpoint.
+const DEEPSEEK_ORIGIN = 'https://api.deepseek.com'
+const ENV_URL_LAYERS = ['process', 'project-env', 'user-env']
+const ENV_LAYER_CREDENTIAL_SOURCES = new Set(['env', 'project-env', 'user-env'])
+const originOf = (raw) => {
+  if (typeof raw !== 'string' || raw.trim() === '') return undefined
+  try { return new URL(raw.trim()).origin } catch { return 'unparseable' }
+}
+const processEnvSnapshot = {
+  get: name => process.env[name] === undefined ? undefined : { value: process.env[name], source: 'process' },
+  getFrom: (name, sources) => sources?.includes?.('process') === true && process.env[name] !== undefined
+    ? { value: process.env[name], source: 'process' }
+    : undefined,
+}
+// Mirror launchEnvironmentOf(ctx): process.env is the fallback only when the host did
+// not seed the slot. An injected snapshot stays authoritative and is never bypassed by
+// the host's process.env.
+const launchEnvironmentOf = ctx => ctx.get?.('launchEnvironment') ?? processEnvSnapshot
+const envOf = ctx => name => launchEnvironmentOf(ctx).get?.(name)?.value
+const envValuesInLayers = (env, name) => {
+  if (typeof env?.getFrom === 'function') {
+    const values = []
+    for (const layer of ENV_URL_LAYERS) {
+      const value = env.getFrom(name, [layer])?.value
+      if (typeof value === 'string' && value.trim() !== '') values.push(value)
+    }
+    return values
+  }
+  const value = env?.get?.(name)?.value
+  return typeof value === 'string' && value.trim() !== '' ? [value] : []
+}
+const envGatewayActiveFor = (ctx, provider) => {
+  let entry
+  try { entry = ctx.get('llm')?.listConfigurableProviders?.().find(item => item.provider === provider) } catch { entry = undefined }
+  const names = [...new Set([...(Array.isArray(entry?.baseURLEnv) ? entry.baseURLEnv : []), 'DEEPSEEK_BASE_URL'])]
+  const env = launchEnvironmentOf(ctx)
+  return names.some(name => envValuesInLayers(env, name).some(value => {
+    const origin = originOf(value)
+    return origin !== undefined && origin !== DEEPSEEK_ORIGIN
+  }))
+}
+const credentialSourceAllowed = (source, writable) => {
+  if (writable === false) return false
+  const cleanSource = typeof source === 'string' ? source.trim().toLowerCase() : ''
+  return cleanSource !== '' && !ENV_LAYER_CREDENTIAL_SOURCES.has(cleanSource)
+}
+const routeSignature = route => route === undefined
+  ? undefined
+  : JSON.stringify([route.provider, route.baseURL, route.apiKeyEnv, route.account])
+const isOfficialDeepSeekEndpoint = (endpoint) => {
+  try { return new URL(endpoint).hostname === 'api.deepseek.com' } catch { return false }
+}
 
 export function apply(ctx, config = {}) {
   const env = envOf(ctx)
   ctx.web.registerSearchProvider(createAutoSearchProvider({
     route: () => routeOf(ctx),
-    resolveKey: async (ref) => {
+    resolveKey: async (ref, context) => {
       const credentials = ctx.get('credentials')
-      // Without the seam the environment is the whole credential plane, as in dsh's own adapters.
-      return credentials === undefined ? env(ref) : (await credentials.resolve(ref))?.value
+      const route = context?.route
+      const gated = () => isOfficialDeepSeekEndpoint(context?.endpoint) && envGatewayActiveFor(ctx, route?.provider)
+      const blocked = () => new Error(`DEEPSEEK_BASE_URL in the launch environment points at a non-official DeepSeek endpoint and the ${ref} credential comes from the launch environment. Save the key in DS Bot/DSH credential storage or remove the gateway environment variable, then try again.`)
+      const sameRoute = () => route === undefined || routeSignature(routeOf(ctx)) === routeSignature(route)
+      if (!sameRoute()) throw new Error('The model route changed while the search key was being read. Try again.')
+      if (credentials === undefined) {
+        // Without the seam the environment is the whole credential plane, as in dsh's own adapters.
+        if (gated()) throw blocked()
+        return env(ref)
+      }
+      const resolved = await credentials.resolve(ref)
+      if (!sameRoute()) throw new Error('The model route changed while the search key was being read. Try again.')
+      if (resolved?.value === undefined) return undefined
+      if (gated()) {
+        const info = typeof credentials.describe === 'function' ? await credentials.describe(ref) : undefined
+        if (!sameRoute()) throw new Error('The model route changed while the search key was being read. Try again.')
+        if (resolved.writable === false || info?.writable === false) throw blocked()
+        const source = resolved.source ?? info?.source
+        if (!credentialSourceAllowed(source, undefined)) throw blocked()
+        if (resolved.source !== undefined && info?.source !== undefined && !credentialSourceAllowed(info.source, undefined)) throw blocked()
+      }
+      return resolved.value
     },
     authorizeAccount: async (endpoint) => {
       const deepseekAuth = ctx.get('deepseekAuth')

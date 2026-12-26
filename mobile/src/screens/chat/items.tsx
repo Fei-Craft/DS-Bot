@@ -3,7 +3,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { ActivityIndicator, Dimensions, Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import * as Haptics from 'expo-haptics'
-import { t, clockLabel, messageClock } from '../../ui/i18n.ts'
+import { t, clockLabel } from '../../ui/i18n.ts'
 import { CheckIcon } from '../../ui/icons.tsx'
 import { Avatar } from '../../ui/marks.tsx'
 import type { Bot, ShownView } from '../../connection.ts'
@@ -14,10 +14,9 @@ import { Markdown, hasBlockContent } from './markdown.tsx'
 import { useTeam } from '../../team/context.tsx'
 import { fetchChatImageEntry, originalImageCache, photoFromCachedImage, previewImageCache, retainImageEntry, type CachedImage } from '../../team/image-cache.ts'
 import { formatBytes } from '../../team/upload.ts'
-import { ViewCard } from './view.tsx'
+import { ViewBlueprintBody, ViewCard } from './view.tsx'
 import { viewHasControls } from './inline-views.ts'
-import { handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, stripLongNote, type RelayReplyData, type SettledQuestionData } from './settled.ts'
-import { viewAnswerText } from '../../../../ds-bot/src/deep-view/core-lite.js'
+import { handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, settledViewReplies, stripLongNote, type RelayReplyData, type SettledQuestionData } from './settled.ts'
 import type { FileRef } from '../../team/file-preview.ts'
 import { PhotoActions } from './photo-actions.tsx'
 
@@ -36,12 +35,14 @@ export interface ChatItem {
   // A group round's event (mobile.js replyItem): failed, missed, approval, done…
   event?: string
   code?: string
+  status?: number
   name?: string
   botId?: string
   sessionId?: string
   images?: number
   // The IM platform a user message came in over (parts.js viaOf).
   via?: string
+  requestId?: string
   imageRefs?: ImageRef[]
   fileRefs?: FileRef[]
   files?: FileRef[]
@@ -74,7 +75,7 @@ export interface ChatItem {
 // One displayItems row (parts.js). Bubbles: radius 18, padding 7×12, Bot on the
 // theme's bubble color, the user on user/userInk. `prefs.width` caps the Bot
 // bubble at min(width%, 100% - 40); flat layout draws Bot text full width.
-export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom, sessionId, open, onToggle, onLongPress, onOpenFile, onReadLongMessage, onSaveFile, onRetry, stamp, author, admin, pendingView, onViewSettled }: { item: ChatItem; rowKey?: string; p: Palette; flat: boolean; maxWidth: number | string; inRoom: boolean; sessionId?: string; open?: boolean; onToggle?: () => void; stamp?: string; author?: Bot; admin?: boolean; pendingView?: { sessionId: string; view: ShownView }; onViewSettled?: () => void; onLongPress?: (text: string) => void; onOpenFile?: (file: FileRef) => void; onReadLongMessage?: (file: FileRef) => void; onSaveFile?: (file: FileRef) => void; onRetry?: (localId: string, discard?: boolean) => void }) {
+export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom, sessionId, open, onToggle, onLongPress, onOpenFile, onReadLongMessage, onSaveFile, onRetry, author, admin, pendingView, onViewSettled, streaming = false }: { item: ChatItem; rowKey?: string; p: Palette; flat: boolean; maxWidth: number | string; inRoom: boolean; sessionId?: string; open?: boolean; onToggle?: () => void; author?: Bot; admin?: boolean; pendingView?: { sessionId: string; view: ShownView }; onViewSettled?: () => void; onLongPress?: (text: string) => void; onOpenFile?: (file: FileRef) => void; onReadLongMessage?: (file: FileRef) => void; onSaveFile?: (file: FileRef) => void; onRetry?: (localId: string, discard?: boolean) => void; streaming?: boolean }) {
   const { dark } = useTheme()
   const rowSessionId = item.sessionId ?? sessionId
   const authorBotId = item.botId ?? author?.id
@@ -144,7 +145,7 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
     if (item.role === 'paused') return <Text style={[type.caption, { color: p.ink3, alignSelf: 'center', marginVertical: 4, paddingHorizontal: 12, textAlign: 'center' }]}>{t('Paused after {count} Bot relays. Waiting: {names}', { count: item.ms ?? 0, names: item.text ?? '' })}</Text>
     if (item.role === 'schedule') return <Text style={[type.caption, { color: p.ink3, alignSelf: 'center', marginVertical: 4, paddingHorizontal: 12, textAlign: 'center' }]}>{item.text ? t('Scheduled task: {text}', { text: item.text }) : t('Routine started')}</Text>
     const name = item.name ?? t('a Bot')
-    const round = roundEventText(name, item.event, item.text, item.code)
+    const round = roundEventText(name, item.event, item.text, item.code, item.status)
     if (round !== undefined) return <Text style={[type.caption, { color: p.ink3, alignSelf: 'center', marginVertical: 4, paddingHorizontal: 12, textAlign: 'center' }]}>{round}</Text>
     const label = { request: t('asked for work'), reply: t('replied'), report: t('reported back'), stopped: t('stopped') }[item.role ?? ''] ?? item.role ?? ''
     return <Text style={[type.caption, { color: p.ink3, alignSelf: 'center', marginVertical: 4, paddingHorizontal: 12, textAlign: 'center' }]}>{t('{name} {event}', { name: item.name ?? t('a Bot'), event: label })}</Text>
@@ -158,6 +159,7 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
           <Text style={[type.small, { color: p.ink2, fontWeight: '500', flex: 1, minWidth: 0 }]}>{prompt}</Text>
           <DeepViewBadge label={badge} p={p} />
         </View>
+        {item.view !== undefined ? <ViewBlueprintBody sessionId={rowSessionId ?? ''} root={item.view} p={p} readOnly /> : null}
       </DeepViewCard>
     )
   }
@@ -212,17 +214,14 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
         </DeepViewCard>
       )
     }
-    const viewReplies = (item.views ?? []).map((entry, i) => {
-      const answer = (item.answers ?? []).find(a => a.id === entry.id) ?? item.answers?.[i]
-      const detail = answer !== undefined && entry.view !== undefined ? viewAnswerText(entry.view, answer as never) : ''
-      return { title: entry.title, detail }
-    })
+    const viewReplies = settledViewReplies(item)
     if (viewReplies.length > 0) return (
       <DeepViewCard variant="settled" indent={inRoom && !flat} onLongPress={longPress} p={p}>
         {viewReplies.map((reply, i) => (
           <View key={i} style={{ gap: 4 }}>
             {reply.title ? <Text style={[type.small, { color: p.ink2, fontWeight: '500' }]}>{reply.title}</Text> : null}
             <Text style={[type.small, { color: p.ink }]}>{reply.detail !== '' ? reply.detail : source}</Text>
+            {reply.view !== undefined ? <ViewBlueprintBody sessionId={rowSessionId ?? ''} root={reply.view} settledAnswer={reply.answer} p={p} readOnly /> : null}
           </View>
         ))}
       </DeepViewCard>
@@ -283,23 +282,21 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
         </View>
       </View>
     )
-    // user-message.js: the time under the bubble, after an IM message's platform tag.
-    return stamp || item.via ? (
+    // user-message.js: only an IM message's platform tag stays under the bubble.
+    return item.via ? (
       <View style={{ alignSelf: 'flex-end', alignItems: 'flex-end', maxWidth }}>
         {bubble}
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2, marginRight: 2 }}>
-          {item.via ? <Text style={[styles.via, { backgroundColor: p.hover, color: p.ink3 }]}>{t('via {platform}', { platform: imPlatform(item.via)?.name ?? item.via })}</Text> : null}
-          {stamp ? <Text style={[type.caption, { color: p.ink3 }]}>{stamp}</Text> : null}
+          <Text style={[styles.via, { backgroundColor: p.hover, color: p.ink3 }]}>{t('via {platform}', { platform: imPlatform(item.via)?.name ?? item.via })}</Text>
         </View>
       </View>
     ) : bubble
   }
   const hasImages = item.imageRefs !== undefined && item.imageRefs.length > 0 && rowSessionId !== undefined
   if (bodyTexts.length === 0 && !hasImages && chips.length === 0 && fullMessageLink === null) return null
-  // In a group each reply carries its member: avatar, name in the member's color, the
-  // admin tag and the time, as the desktop's group rows do.
+  // In a group each reply carries its member: avatar, name in the member's color, and the admin tag.
   if (inRoom && !flat) {
-    const wide = bodyTexts.some(hasBlockContent) || hasImages
+    const wide = bodyTexts.some(part => hasBlockContent(part, streaming)) || hasImages
     return (
       <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8, marginTop: 6 }}>
         <View style={{ width: 22, paddingTop: 22 }}>{author ? <Avatar bot={author} dark={dark} size={22} ring={p.main} /> : null}</View>
@@ -307,13 +304,12 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 3, marginLeft: 2 }}>
             <Text style={[type.caption, { color: author !== undefined ? inkColor(author.color, dark) : p.ink2, fontWeight: '500', flexShrink: 1 }]} numberOfLines={1}>{item.name ?? author?.name ?? ''}</Text>
             {admin ? <Text style={[styles.via, { backgroundColor: p.hover, color: p.ink3 }]}>{t('Admin')}</Text> : null}
-            {typeof item.time === 'number' ? <Text style={[type.caption, { color: p.ink3 }]}>{messageClock(item.time)}</Text> : null}
           </View>
           {bodyTexts.map((partText, bi) => {
             const last = bi === bodyTexts.length - 1
             return (
-              <View key={bi} style={[styles.bubble, { backgroundColor: p.bubble, alignSelf: hasBlockContent(partText) || (last && hasImages) ? 'stretch' : 'flex-start', maxWidth: '100%' }]}>
-                <Markdown text={partText} p={p} textColor={p.ink} bg={p.bubble} sessionId={rowSessionId} botId={authorBotId} />
+              <View key={bi} style={[styles.bubble, { backgroundColor: p.bubble, alignSelf: hasBlockContent(partText, streaming) || (last && hasImages) ? 'stretch' : 'flex-start', maxWidth: '100%' }]}>
+                <Markdown text={partText} p={p} textColor={p.ink} bg={p.bubble} sessionId={rowSessionId} botId={authorBotId} streaming={streaming} />
                 {last && hasImages ? <ImageGrid refs={item.imageRefs!} sessionId={rowSessionId!} p={p} /> : null}
                 {last ? chips : null}
                 {last ? fullMessageLink : null}
@@ -332,16 +328,15 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
     )
   }
   const name = inRoom && item.name ? <Text style={[type.caption, { color: p.ink3, marginBottom: 2, marginLeft: 2 }]}>{item.name}</Text> : null
-  const wide = bodyTexts.some(hasBlockContent) || hasImages
+  const wide = bodyTexts.some(part => hasBlockContent(part, streaming)) || hasImages
   if (flat) {
     return (
       <Pressable onLongPress={longPress} style={{ alignSelf: 'stretch', marginVertical: 4 }}>
         {name}
-        {bodyTexts.length > 0 ? <Markdown text={bodyJoined} p={p} textColor={p.ink} bg={p.main} sessionId={rowSessionId} botId={authorBotId} /> : null}
+        {bodyTexts.length > 0 ? <Markdown text={bodyJoined} p={p} textColor={p.ink} bg={p.main} sessionId={rowSessionId} botId={authorBotId} streaming={streaming} /> : null}
         {hasImages ? <ImageGrid refs={item.imageRefs!} sessionId={rowSessionId!} p={p} /> : null}
         {chips}
         {fullMessageLink}
-        {stamp ? <Text style={[type.caption, { color: p.ink3, marginTop: 4 }]}>{stamp}</Text> : null}
       </Pressable>
     )
   }
@@ -349,12 +344,11 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
     <Pressable onLongPress={longPress} style={{ alignSelf: 'flex-start', maxWidth, width: wide ? maxWidth : undefined }}>
       {name}
       <View style={[styles.bubble, { backgroundColor: p.bubble, maxWidth: '100%' }]}>
-        {bodyTexts.length > 0 ? <Markdown text={bodyJoined} p={p} textColor={p.ink} bg={p.bubble} sessionId={rowSessionId} botId={authorBotId} /> : null}
+        {bodyTexts.length > 0 ? <Markdown text={bodyJoined} p={p} textColor={p.ink} bg={p.bubble} sessionId={rowSessionId} botId={authorBotId} streaming={streaming} /> : null}
         {hasImages ? <ImageGrid refs={item.imageRefs!} sessionId={rowSessionId!} p={p} /> : null}
         {chips}
         {fullMessageLink}
       </View>
-      {stamp ? <Text style={[type.caption, { color: p.ink3, marginTop: 2, marginLeft: 4 }]}>{stamp}</Text> : null}
     </Pressable>
   )
 })

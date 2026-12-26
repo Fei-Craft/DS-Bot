@@ -9,6 +9,7 @@ import { canBackOpenDrawer } from './drawer-back.ts'
 import { Drawer, useDrawer } from './Drawer.tsx'
 import { useTeam } from '../team/context.tsx'
 import { useAppUpdate } from '../team/app-update-store.ts'
+import { useLiveActivitySync } from '../team/live-activity-bridge.ts'
 import { clearChatNotifications, deliverSystemNotice } from '../team/notification-bridge.ts'
 import { ALL_NOTICE_KINDS, readNotifyPrefsFromRecord, type NoticeEntry, type OpenChatLink } from '../team/notifications.ts'
 import { bannerNotice, dismissNotice, noticeAccessibilityLabel, noticeSender, noticeTarget, type BannerNotice } from './notice-banner.ts'
@@ -114,7 +115,7 @@ function DrawerContent() {
             </View>
           ) : null}
         </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel={t('New')} onPress={() => setNewOpen(true)} hitSlop={4} style={[styles.round, { borderColor: p.line, backgroundColor: p.card }]}>
+        <Pressable accessibilityRole="button" accessibilityLabel={t('New')} onPress={() => { setAddError(null); setNewOpen(true) }} hitSlop={4} style={[styles.round, { borderColor: p.line, backgroundColor: p.card }]}>
           <PlusIcon size={16} color={p.ink2} />
         </Pressable>
       </View>
@@ -129,7 +130,8 @@ function DrawerContent() {
         <TeamList onOpen={open} query={searching ? query : ''} current={current} />
       </View>
       <Modal visible={newOpen} transparent animationType="fade" onRequestClose={() => { setNewOpen(false); setAddError(null) }}>
-        <Pressable style={styles.sheetScrim} onPress={() => { setNewOpen(false); setAddError(null) }} accessibilityLabel={t('Close')}>
+        <View style={styles.sheetScrim}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => { setNewOpen(false); setAddError(null) }} accessibilityLabel={t('Close')} />
           <View style={[styles.newSheet, { backgroundColor: p.card, borderColor: p.line, marginBottom: insets.bottom + 12 }, shadow(3)]}>
             <Pressable accessibilityRole="button" onPress={() => create('NewBot')} style={({ pressed }) => [styles.newRow, pressed && { backgroundColor: p.hover }]}>
               <View style={[styles.newIcon, { backgroundColor: p.hover }]}><PlusIcon size={18} color={p.ink} /></View>
@@ -150,7 +152,7 @@ function DrawerContent() {
             </> : null}
             {addError !== null ? <Text style={[typeScale.small, { color: p.danger, paddingHorizontal: 16, paddingBottom: 12 }]} accessibilityRole="alert">{addError}</Text> : null}
           </View>
-        </Pressable>
+        </View>
       </Modal>
       <View style={[styles.foot, { paddingBottom: insets.bottom + 8 }]}>
         <Pressable accessibilityRole="button" accessibilityLabel={t('Settings')} onPress={() => open({ kind: 'settings' })} hitSlop={4} style={[styles.round, { borderColor: p.line, backgroundColor: p.card }]}>
@@ -491,6 +493,22 @@ function NoticeBanner() {
   )
 }
 
+function LiveActivityHost() {
+  const { team } = useTeam()
+  const navigation = useNavigation<NavigationProp<ParamListBase>>()
+  const fallbackId = (team?.bots?.find(b => b.id === team?.mainBotId) ?? team?.bots?.[0])?.id
+  const [activeChat, setActiveChat] = useState<ChatTarget | null>(() => activeChatTarget(navigation.getState(), fallbackId) ?? null)
+
+  useEffect(() => {
+    const sync = () => setActiveChat(activeChatTarget(navigation.getState(), fallbackId) ?? null)
+    sync()
+    return navigation.addListener('state', sync)
+  }, [navigation, fallbackId])
+
+  useLiveActivitySync(activeChat)
+  return null
+}
+
 // The chat is the base. Details of a Bot or group push in from the side, with a
 // back button and the back swipe; Settings, Needs you and the two Create forms slide
 // up as sheets with Done or Cancel.
@@ -501,6 +519,7 @@ function Inner({ initial }: { initial: ChatTarget | null }) {
   return (
     <View style={{ flex: 1 }}>
     <NoticeBanner />
+    <LiveActivityHost />
     <Stack.Navigator initialRouteName="Chat" screenOptions={{ headerShown: false, animation: PUSH, contentStyle: { backgroundColor: p.main } }}>
       <Stack.Screen name="Chat" component={ChatScreenB} initialParams={initial ?? undefined} />
       <Stack.Screen name="BotDetails" component={BotDetails} />
@@ -512,7 +531,7 @@ function Inner({ initial }: { initial: ChatTarget | null }) {
       <Stack.Screen name="Folder" component={Folder} />
       <Stack.Screen name="Usage" component={Usage} />
       <Stack.Screen name="BotBrowser">{({ route, navigation }: any) => <BotBrowser bot={route.params.bot} navigation={navigation} />}</Stack.Screen>
-      <Stack.Screen name="Side">{({ route, navigation }: any) => <Side bot={route.params.bot} sessionId={route.params.sessionId} navigation={navigation} />}</Stack.Screen>
+      <Stack.Screen name="Side">{({ route, navigation }: any) => <Side bot={route.params.bot} sessionId={route.params.sessionId} initialChatId={route.params.chatId} navigation={navigation} />}</Stack.Screen>
       <Stack.Group screenOptions={{ presentation: 'modal', animation: RISE }}>
         <Stack.Screen name="Settings" component={SettingsSheet} />
         <Stack.Screen name="Needs" component={NeedsSheet} />

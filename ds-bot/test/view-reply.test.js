@@ -109,6 +109,48 @@ test('the bundled report skill can be invoked by the model and by the user with 
   assert.equal(unpackedPath(join('opt', suffix)), join('opt', suffix))
 })
 
+test('issue preparation keeps its original tool description and own-chat boundary', async (t) => {
+  const { stop } = await start()
+  t.after(stop)
+  const tool = rt.teamTools.find(item => item.name === 'prepare_ds_bot_issue')
+  const args = { title: 'Chat history disappears', what: 'Expected the conversation to stay open.', steps: 'Open chat and reload.' }
+  assert.match(await tool.execute(args, { agent: { id: 'writer-group' } }), /in your own chat/)
+  assert.equal(tool.description, 'Prepare a public DS Bot bug report after the user agrees to file one for a DS Bot defect. Read the report-ds-bot-issue skill first. This does not publish anything.')
+
+  const { goalSkillPath } = await import('../src/host/goal-skills.js')
+  const packed = join('opt', 'app.asar', 'node_modules', 'ds-bot', 'src', 'host', 'skills')
+  const unpacked = join('opt', 'app.asar.unpacked', 'node_modules', 'ds-bot', 'src', 'host', 'skills')
+  for (const name of ['goal-grill', 'report-ds-bot-issue']) {
+    assert.equal(goalSkillPath(name, packed), join(unpacked, name, 'SKILL.md'))
+  }
+})
+
+test('a JSON-encoded issue preview still requires the exact draft, chat and confirmation', async t => {
+  const { call, show, team, stop } = await start()
+  t.after(stop)
+  let writes = 0
+  rt.publishDsBotIssue = async () => { writes += 1 }
+  const draft = await prepareIssue()
+  const encoded = { ...draft, view: JSON.stringify(draft.view) }
+  const wrapped = await show('writer-now', { view: JSON.stringify(draft) })
+  assert.match(wrapped.text, /Pass the show_view arguments separately/)
+  assert.equal(wrapped.concluded, false)
+  const changed = structuredClone(draft.view)
+  changed.children[1].text = 'Different report'
+  assert.match((await show('writer-now', { ...draft, view: JSON.stringify(changed) })).text, /draft changed or expired/)
+  assert.match((await show('chief', encoded)).text, /draft changed or expired/)
+  const result = await show('writer-now', encoded)
+  assert.equal(result.concluded, true, result.text)
+  const pending = (await team()).views['writer-now']
+  assert.deepEqual(pending.view, draft.view)
+  assert.match((await show('writer-now', encoded)).text, /draft changed or expired/)
+  assert.equal(writes, 0)
+  const reply = { sessionId: 'writer-now', viewId: pending.id, action: draft.view.children.at(-1).id, values: { confirmed: true } }
+  assert.equal((await call('view-reply', reply)).ok, true)
+  assert.equal((await call('view-reply', reply)).ok, false)
+  assert.equal(writes, 1)
+})
+
 test('only the matching affirmative view reply publishes the redacted issue shown to the user', async (t) => {
   const { call, show, team, sent, stop } = await start()
   t.after(stop)

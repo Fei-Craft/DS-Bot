@@ -302,9 +302,12 @@ test('release.yml marks Latest after primary builds + publish, decouples macOS x
   assert.match(runs(x64Attach), /node scripts\/release-upload\.mjs /u)
   assert.doesNotMatch(runs(x64Attach), /--latest/u)
 
-  // Top-level permissions stay read-only; contents:write is scoped to publishing jobs only.
+  // Top-level permissions stay read-only; publish only needs OIDC id-token:write (contents:read),
+  // while contents:write is scoped to GitHub Release upload jobs only.
   assert.equal(workflow.permissions.contents, 'read')
-  assert.equal(workflow.jobs.publish.permissions?.contents, 'write')
+  assert.equal(workflow.jobs['pack-plugin']?.permissions, undefined)
+  assert.equal(workflow.jobs.publish.permissions?.contents, 'read')
+  assert.equal(workflow.jobs.publish.permissions?.['id-token'], 'write')
   assert.equal(workflow.jobs.downloads.permissions?.contents, 'write')
   assert.equal(workflow.jobs['downloads-macos-x64'].permissions?.contents, 'write')
 
@@ -324,9 +327,9 @@ test('release.yml marks Latest after primary builds + publish, decouples macOS x
   assert.match(String(workflow.jobs['app-android'].if || ''), /needs\.validate\.outputs\.build_android == 'true'/u)
   assert.ok(workflow.on.workflow_dispatch?.inputs?.force_android)
 
-  // No app build job may attach assets directly to the GitHub release before publish succeeds.
+  // No build or npm publish job may attach assets directly to the GitHub release before downloads runs.
   for (const [other, cfg] of Object.entries(workflow.jobs)) {
-    if (other === name || other === 'downloads-macos-x64' || other === 'publish') continue
+    if (other === name || other === 'downloads-macos-x64') continue
     assert.doesNotMatch(runs(cfg), /gh release upload|release-upload\.mjs/u, `${other} must not upload directly to the release before publish passes`)
   }
   assert.match(job.steps.at(-1).run, /^gh release edit "\$TAG" --latest$/u)

@@ -238,6 +238,9 @@ export function install(rt) {
     if (listening()) publish('revision', { revision: state.revision })
     else if (lastLocalLeftAt > 0) invalidateReplay()
   })
+  const offLockTakeover = rt.onLockTakeover?.(({ locked }) => {
+    if (locked) publishLocal('team-lock-takeover', {})
+  })
   rt.publishFeed = (event, data) => {
     if (listening()) publish(event, data)
     else if (lastLocalLeftAt > 0) invalidateReplay()
@@ -290,7 +293,7 @@ export function install(rt) {
     if (rt.taskOwners?.has(session.id)) return
     const botId = rt.chatOwners.get(session.id)
     if (botId === undefined) return
-    const items = rt.displayItems(session.id, [event])
+    const items = rt.displayItems(session.id, [event], session)
     for (let block = 0; block < items.length; block += 1) {
       const raw = items[block]
       const item = Number.isInteger(raw?.seq) && !Number.isInteger(raw.block) ? { ...raw, block } : raw
@@ -483,6 +486,7 @@ export function install(rt) {
       localConnected = false
       offSaved()
       offAdopted?.()
+      offLockTakeover?.()
       for (const client of clients) leave(client)
       localConnectListeners.clear()
       localDisconnectListeners.clear()

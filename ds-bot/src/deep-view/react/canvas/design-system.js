@@ -1,7 +1,8 @@
+const SANDBOX_SANS_FONT_STACK = 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
 const SANDBOX_DESIGN_SYSTEM_CSS = `
 .dvui-root {
   color: var(--dsw-alias-label-primary);
-  font-family: inherit;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   font-size: 14px;
   line-height: 22px;
   min-width: 0;
@@ -113,5 +114,6 @@ const SANDBOX_DESIGN_SYSTEM_CSS = `
 const SANDBOX_DESIGN_SYSTEM_STYLE_ID = "dvui-design-system";
 export {
   SANDBOX_DESIGN_SYSTEM_CSS,
-  SANDBOX_DESIGN_SYSTEM_STYLE_ID
+  SANDBOX_DESIGN_SYSTEM_STYLE_ID,
+  SANDBOX_SANS_FONT_STACK
 };

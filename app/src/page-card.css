@@ -9,7 +9,7 @@
 @media (prefers-color-scheme:dark){.dsb-card-layer{--bt-main:#141414;--bt-card:#1f1f1f;--bt-ink:#f2f2f2;--bt-ink-2:rgba(242,242,242,0.6);--bt-line:rgba(242,242,242,0.08);--bt-line-2:rgba(242,242,242,0.15);--bt-hover:rgba(160,160,160,.12);--bt-accent:#4d6bfe;--bt-accent-ink:#ffffff;--bt-ink-deepseek:#6A84FF}}
 /* /tokens */
 /* springs */
-/* Generated from ds-bot/src/client/motion.js by scripts/start-assets.mjs; do not edit. */
+/* Generated from ds-bot/src/client/springs.js by scripts/start-assets.mjs; do not edit. */
 .dsb-card-layer {
   --spring-shape: linear(0.0000,0.0510,0.1692,0.3153,0.4639,0.6001,0.7163,0.8102,0.8823,0.9350,0.9717,0.9955,1.0098,1.0171,1.0198,1.0195,1.0175,1.0147,1.0117,1.0089,1.0064,1.0044,1.0028,1.0016,1.0000);
   --spring-shape-ms: 420ms;

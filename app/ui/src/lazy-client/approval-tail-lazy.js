@@ -6,7 +6,7 @@ const EMPTY_BUCKET = Object.freeze({})
 
 const loadMod = createChunkLoader(
   () => import('../approval-tail.js'),
-  /\/approval-tail(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'approval-tail',
 )
 
 export const ApprovalTail = createLazyGate(

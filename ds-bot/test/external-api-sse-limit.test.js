@@ -1016,44 +1016,82 @@ test('a token that expires naturally while its terminal frame is queued behind a
   ]) {
     const h = sseHarness(t, { maxSseConnections: 2 })
     const port = await h.port()
-    // Head uses the non-expiring token; ONLY the queued tail uses the short-lived
-    // token so teardown can only come from the tail's OWN expiryTimer surviving cleanup().
-    const expiring = h.auth.createToken({
-      name: `Expiring-${label}`,
-      scopes: ['read', 'message'],
-      targetScope: 'all_public',
-      expiresAt: Date.now() + 350,
-    })
+    // Head uses the non-expiring token; ONLY the queued tail uses the expiring
+    // token so teardown can only come from the tail's OWN expiryTimer surviving
+    // cleanup(). Give the token a generous 60s lifetime so TCP setup and scrypt
+    // verification never expire under CI load, capture the real expiryTimer
+    // scheduled by openSse/openai, assert cleanup() leaves it armed, then
+    // advance Date.now past expiresAt and trigger that real timer callback.
+    const realSetTimeout = globalThis.setTimeout
+    const realClearTimeout = globalThis.clearTimeout
+    const realDateNow = Date.now
+    const capturedTimers = new Map()
+    globalThis.setTimeout = (fn, delay, ...args) => {
+      const handle = realSetTimeout(fn, delay, ...args)
+      if (typeof delay === 'number' && delay >= 45_000 && delay <= 60_000) {
+        capturedTimers.set(handle, { fn: () => fn(...args), cleared: false })
+      }
+      return handle
+    }
+    globalThis.clearTimeout = (handle) => {
+      const entry = capturedTimers.get(handle)
+      if (entry) entry.cleared = true
+      return realClearTimeout(handle)
+    }
 
-    const client = connectRawTcp(port)
-    t.after(() => client.socket.destroy())
-    client.socket.write(
-      `GET /v1/runs/run_head/events HTTP/1.1\r\nhost: localhost\r\nauthorization: Bearer ${h.token}\r\nconnection: keep-alive\r\n\r\n`
-      + buildTail(expiring.token),
-    )
-    assert.equal(await waitUntil(() => h.sseClients.size === 2, { timeoutMs: 2_000 }), true, `${label}: both pipelined streams opened`)
-    const tailRes = h.seenRequests[1].res
+    try {
+      const expiresAt = realDateNow() + 60_000
+      const expiring = h.auth.createToken({
+        name: `Expiring-${label}`,
+        scopes: ['read', 'message'],
+        targetScope: 'all_public',
+        expiresAt,
+      })
 
-    // Commit the tail's terminal frame and end() it BEFORE expiry while it is
-    // still unattached behind run_head. cleanup() runs here; expiryTimer must
-    // survive until teardown() so natural expiry still retracts the buffered bytes.
-    emitTail(h)
-    assert.equal(await waitUntil(() => tailRes.writableEnded === true, { timeoutMs: 2_000 }), true, `${label}: queued tail ended before expiry`)
-    assert.equal(tailRes.socket, null, `${label}: queued tail is still unattached behind head`)
+      const client = connectRawTcp(port)
+      t.after(() => client.socket.destroy())
+      client.socket.write(
+        `GET /v1/runs/run_head/events HTTP/1.1\r\nhost: localhost\r\nauthorization: Bearer ${h.token}\r\nconnection: keep-alive\r\n\r\n`
+        + buildTail(expiring.token),
+      )
+      assert.equal(await waitUntil(() => h.sseClients.size === 2, { timeoutMs: 2_000 }), true, `${label}: both pipelined streams opened`)
+      const tailRes = h.seenRequests[1].res
 
-    // Wait for natural expiry (no explicit revokeToken call!).
-    assert.equal(
-      await waitUntil(() => client.socket.destroyed === true, { timeoutMs: 2_000 }),
-      true,
-      `${label}: natural expiry destroyed the shared connection before flushing queued bytes`,
-    )
-    assert.equal(await waitUntil(() => h.sseLeases.activeCount() === 0, { timeoutMs: 2_000 }), true, `${label}: both leases released`)
-    assert.equal(await waitUntil(() => h.sseClients.size === 0, { timeoutMs: 2_000 }), true, `${label}: no clients left`)
-    assert.equal(h.runs.liveSubscriptions(), 0, `${label}: no live subscriptions left`)
+      // Commit the tail's terminal frame and end() it BEFORE expiry while it is
+      // still unattached behind run_head. cleanup() runs here; expiryTimer must
+      // survive until teardown() so natural expiry still retracts the buffered bytes.
+      emitTail(h)
+      assert.equal(await waitUntil(() => tailRes.writableEnded === true, { timeoutMs: 2_000 }), true, `${label}: queued tail ended before expiry`)
+      assert.equal(tailRes.socket, null, `${label}: queued tail is still unattached behind head`)
 
-    await new Promise(resolve => setTimeout(resolve, 150))
-    const wire = client.output()
-    assert.equal(wire.includes('EXPIRED_TERMINAL_SECRET'), false, `${label}: expired client never receives the queued terminal frame`)
+      const armedExpiryTimers = [...capturedTimers.entries()].filter(([, entry]) => !entry.cleared)
+      assert.equal(armedExpiryTimers.length, 1, `${label}: tail expiryTimer survived cleanup()`)
+      const [expiryHandle, expiryEntry] = armedExpiryTimers[0]
+
+      // Fire the real expiryTimer callback at natural expiry (no revokeToken call!).
+      // Offset realDateNow() instead of freezing it so waitUntil() deadlines still advance.
+      realClearTimeout(expiryHandle)
+      Date.now = () => realDateNow() + 65_000
+      expiryEntry.fn()
+
+      assert.equal(
+        await waitUntil(() => client.socket.destroyed === true, { timeoutMs: 2_000 }),
+        true,
+        `${label}: natural expiry destroyed the shared connection before flushing queued bytes`,
+      )
+      assert.equal(await waitUntil(() => h.sseLeases.activeCount() === 0, { timeoutMs: 2_000 }), true, `${label}: both leases released`)
+      assert.equal(await waitUntil(() => h.sseClients.size === 0, { timeoutMs: 2_000 }), true, `${label}: no clients left`)
+      assert.equal(h.runs.liveSubscriptions(), 0, `${label}: no live subscriptions left`)
+
+      await new Promise(resolve => realSetTimeout(resolve, 150))
+      const wire = client.output()
+      assert.equal(wire.includes('EXPIRED_TERMINAL_SECRET'), false, `${label}: expired client never receives the queued terminal frame`)
+    } finally {
+      for (const handle of capturedTimers.keys()) realClearTimeout(handle)
+      Date.now = realDateNow
+      globalThis.setTimeout = realSetTimeout
+      globalThis.clearTimeout = realClearTimeout
+    }
   }
 })
 

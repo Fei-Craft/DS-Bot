@@ -17,6 +17,26 @@ test('a new host echo replaces the local send even while its acknowledgment is p
   assert.deepEqual(reconcileOutbox(pending, [echo(1), echo(2)], latest), [])
 })
 
+test('a room echo with the send request ID replaces the local bubble even if its display text changed', () => {
+  const window = outboxWindow(0, 2, null)
+  const pending = [outgoing('phone', [], window)]
+  const echo: ChatItem = { kind: 'user', id: 'round:0', text: '[secret]', requestId: 'phone' }
+  assert.deepEqual(reconcileOutbox(pending, [echo], { ...window, read: 1 }), [])
+})
+
+test('identified echoes cannot be spent on a different send with the same text', () => {
+  const first = outgoing('first', [])
+  const second = outgoing('second', [])
+  const pending = [first, second]
+  const other = { ...echo(1), requestId: 'another-device' }
+  assert.equal(reconcileOutbox(pending, [other], latest), pending)
+  const exact = { ...echo(3), requestId: 'first' }
+  const remaining = reconcileOutbox(pending, [other, exact], latest)
+  assert.deepEqual(remaining.map(entry => entry.item.localId), ['second'])
+  assert.equal(reconcileOutbox(remaining, [other, exact], latest), remaining)
+  assert.deepEqual(reconcileOutbox(pending, [other, echo(2), exact], latest), [])
+})
+
 test('a document-only send waits for the host echo carrying that document', () => {
   const entry = outgoing('document', [])
   entry.item.text = ''

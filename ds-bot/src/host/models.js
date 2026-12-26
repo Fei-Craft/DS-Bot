@@ -4,11 +4,11 @@
 import { BlockAssembler, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import { ALWAYS_AUX_RETRY_MAX, ALWAYS_RETRY_MAX } from './constants.js'
 import { normalize, splitRef } from './text.js'
-import { serviceOf } from './services.js'
+import { onAgentRequestFailure, serviceOf } from './services.js'
 import { isPrefixReusableCompaction, markPrefixReusableCompaction } from './cache-prefix.js'
 import { isMissingSessionError, ownChatSessions, taskOfSession } from './threads.js'
 import { isOverloadFailure } from './turns.js'
-import { INPUT_CONTENT_BLOCKED, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
+import { INPUT_CONTENT_BLOCKED, normalizeFailureCode, offEffortRefusalOf, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { displayNameOf } from './provider-presets.js'
 
 const CATALOG_TTL_MS = 10_000
@@ -38,7 +38,7 @@ const NON_RETRYABLE_ALWAYS_CODES = new Set([
   'AUTH', 'QUOTA', 'ACCOUNT_QUOTA', 'INVALID_CREDENTIAL', 'MISSING_CREDENTIAL',
   'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_SIGNED_OUT', 'ACCOUNT_TOKEN_INVALID',
   'INVALID_REQUEST', 'CONTENT_POLICY', 'CONTENT_REFUSED', INPUT_CONTENT_BLOCKED, 'CONTEXT_WINDOW_EXCEEDED',
-  REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID,
+  'IMAGE_REQUEST_TOO_LARGE', REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID,
   'NO_ADAPTER', 'UNKNOWN_MODEL', 'HOSTED_ENGINE_ROUTE',
   'ABORTED', 'CLIENT_UPGRADE_REQUIRED', 'MODEL_UNSUPPORTED', 'UNSUPPORTED_CONTENT',
   'UNSUPPORTED_OPTION', 'UNSUPPORTED_REASONING_EFFORT', 'INVALID_CONFIG',
@@ -64,6 +64,55 @@ function failureCode(failure) {
   if (code === 'PI_AI_ERROR' && GEMINI_MALFORMED.has(failure?.message)) return 'MALFORMED_RESPONSE'
   if (code === 'PI_AI_ERROR' && isOverloadFailure(failure)) return 'SERVER'
   return normalizeFailureCode(failure)
+}
+
+// Whether a stored off-refusal record's settings fingerprint still matches the route's
+// current configuration. The fingerprint is the provider's EFFECTIVE settings value —
+// read at the namespace and path the llm directory names for the route — with every
+// `compat` block stripped. Two deliberate choices:
+// - The effective layer, not the raw user/base layers: the recovery's own adaptive
+//   compat write materializes a `models` array into the user layer, which changes the
+//   raw layers without changing anything the wire sees — the effective view already
+//   held those entries, and its only real delta is the compat block itself.
+// - `compat` stripped: those switches are exactly what the recovery writes, so counting
+//   them would invalidate the record the moment it is justified (#4057).
+// Endpoint, protocol, model lists and declared levels all change what the wire can
+// carry and DO invalidate. Returns:
+// - `undefined` when settings (or the provider directory) are transiently unreadable,
+//   so callers conservatively keep any existing refusal record instead of wiping it;
+// - `null` when settings are readable but do not describe this route;
+// - a canonical JSON string otherwise (#4057 review).
+function refusalFingerprint(ctx, provider, described) {
+  if (!Array.isArray(described) || ctx.llm === undefined) return undefined
+  if (typeof ctx.llm.listConfigurableProviders !== 'function') return null
+  let providers
+  try {
+    providers = ctx.llm.listConfigurableProviders()
+  } catch {
+    return undefined
+  }
+  if (!Array.isArray(providers)) return undefined
+  const entry = providers.find(item => item?.provider === provider)
+  if (entry === undefined || typeof entry.settingsNs !== 'string') return null
+  const section = described.find(item => item?.ns === entry.settingsNs)
+  if (section === undefined) return null
+  const path = Array.isArray(entry.settingsPath) ? entry.settingsPath : []
+  let value = section?.value
+  for (const key of path) value = value?.[key]
+  if (value === undefined) return null
+  const stripCompat = (input) => {
+    if (Array.isArray(input)) return input.map(stripCompat)
+    if (input !== null && typeof input === 'object') {
+      const out = {}
+      for (const key of Object.keys(input).sort()) {
+        if (key === 'compat') continue
+        out[key] = stripCompat(input[key])
+      }
+      return out
+    }
+    return input
+  }
+  return JSON.stringify({ ns: entry.settingsNs, value: stripCompat(value) })
 }
 
 function chunkHasOutput(chunk) {
@@ -184,8 +233,158 @@ export function install(rt) {
   const stallTimeoutRetries = new WeakMap()
   const singleToolRetries = new WeakMap()
   const scheduledTurns = new WeakMap()
+  const retryAbortControllers = new Map()
+  const retryAbortEpochs = new Map()
+  const stepSelections = new Map()
+  const abortPendingRetries = (sessionId) => {
+    retryAbortEpochs.set(sessionId, (retryAbortEpochs.get(sessionId) ?? 0) + 1)
+    const set = retryAbortControllers.get(sessionId)
+    if (set === undefined) return
+    retryAbortControllers.delete(sessionId)
+    for (const controller of set) {
+      if (!controller.signal.aborted) controller.abort(new Error('model changed'))
+    }
+  }
+  const waitSessionRetryDelay = async (sessionId, delayMs, expectedEpoch, ...signals) => {
+    if (expectedEpoch !== undefined && (retryAbortEpochs.get(sessionId) ?? 0) !== expectedEpoch) return false
+    const controller = new AbortController()
+    let set = retryAbortControllers.get(sessionId)
+    if (set === undefined) { set = new Set(); retryAbortControllers.set(sessionId, set) }
+    set.add(controller)
+    try {
+      const activeSignals = [...signals.filter(Boolean), controller.signal]
+      const waited = await waitRetryDelay(delayMs, AbortSignal.any(activeSignals))
+      return waited && (expectedEpoch === undefined || (retryAbortEpochs.get(sessionId) ?? 0) === expectedEpoch)
+    } finally {
+      const current = retryAbortControllers.get(sessionId)
+      if (current !== undefined) {
+        current.delete(controller)
+        if (current.size === 0) retryAbortControllers.delete(sessionId)
+      }
+    }
+  }
+  const modelSwitchedAway = (agent, failedProvider, failedModel, expectedEpoch) => {
+    if (expectedEpoch !== undefined && agent?.id !== undefined && (retryAbortEpochs.get(agent.id) ?? 0) !== expectedEpoch) {
+      return true
+    }
+    const current = agent?.model?.current?.()
+    if (!current?.provider || !current?.model) return false
+    if (failedProvider && current.provider !== failedProvider) return true
+    if (failedModel && current.model !== failedModel) return true
+    return false
+  }
   const effortSteps = new Map()
   const effortReplays = new Map()
+  const effortReplayDiscards = new Map()
+  const holdEffortReplayDiscard = (messageId) => {
+    if (messageId === undefined) return () => {}
+    effortReplayDiscards.set(messageId, (effortReplayDiscards.get(messageId) ?? 0) + 1)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const remaining = (effortReplayDiscards.get(messageId) ?? 0) - 1
+      if (remaining > 0) effortReplayDiscards.set(messageId, remaining)
+      else effortReplayDiscards.delete(messageId)
+    }
+  }
+  rt.isEffortReplayDiscard = messageId => messageId !== undefined && effortReplayDiscards.has(messageId)
+
+  // Selection write generations, counted in-memory per Session: every selection
+  // recorded through this module advances the Session's counter. The off recovery
+  // compares the counter across its asynchronous wait — a user re-asserting any level
+  // (including the byte-identical default, which no equality check can see) while the
+  // recovery waited owns the Session, and the recovery must not overwrite that pick
+  // (#4057 review). The counter lives outside the persisted witness records: the
+  // recovery's own continuation never survives a restart either, so durability would
+  // buy nothing and the witness shape stays what it was.
+  let selectionWrites = 0
+  const sessionWriteGenerations = new Map()
+  const activeWriteListeners = new Map()
+  const advanceWriteGeneration = (sessionId) => {
+    const next = ++selectionWrites
+    sessionWriteGenerations.set(sessionId, next)
+    return next
+  }
+  const writeGenerationOf = sessionId => sessionWriteGenerations.get(sessionId) ?? 0
+  const bumpWriteGeneration = (sessionId, onWriteGeneration) => {
+    const prev = writeGenerationOf(sessionId)
+    const next = advanceWriteGeneration(sessionId)
+    onWriteGeneration?.(prev, next)
+    return next
+  }
+  const withActiveWriteListener = (sessionId, onWriteGeneration, fn) => {
+    if (onWriteGeneration === undefined) return fn()
+    const prev = activeWriteListeners.get(sessionId)
+    activeWriteListeners.set(sessionId, onWriteGeneration)
+    const restore = () => {
+      if (activeWriteListeners.get(sessionId) === onWriteGeneration) {
+        if (prev === undefined) activeWriteListeners.delete(sessionId)
+        else activeWriteListeners.set(sessionId, prev)
+      }
+    }
+    try {
+      const result = fn()
+      if (typeof result?.then === 'function') return result.finally(restore)
+      restore()
+      return result
+    } catch (error) {
+      restore()
+      throw error
+    }
+  }
+
+  // Routes (provider/model keys) whose wire-level `off` refusal is proven durably.
+  // The error recovery heals one Session, but the Bot settings still say `off`: the
+  // startup model sync and every fresh part would write it straight back and die on the
+  // exact same 400 again. The record suppresses `off` for the route everywhere a
+  // desired effort is resolved, until the user explicitly picks a level again or the
+  // route configuration the refusal was proven against changes (#4057 review).
+  let effortEdits = 0
+  const describedSettings = () => {
+    try { return ctx.get?.('settings')?.describe?.({ redactSecrets: true }) } catch { return undefined }
+  }
+  const noteOffRefusal = (provider, model, { adaptive = false } = {}) => {
+    if (readOnly()) return
+    const ref = `${provider}/${model}`
+    state.effortRefusals ??= {}
+    const prior = state.effortRefusals[ref]
+    const fingerprint = refusalFingerprint(ctx, provider, describedSettings())
+    state.effortRefusals[ref] = {
+      at: Date.now(),
+      adaptive: adaptive === true || prior?.adaptive === true,
+      fingerprint: fingerprint === undefined ? (prior?.fingerprint ?? null) : fingerprint,
+    }
+  }
+  // The recorded refusal of `off` on one route, or undefined when the settings it was
+  // proven against no longer match — a changed endpoint, protocol, model list or level
+  // declaration makes the old evidence worthless, and the level deserves one fresh
+  // attempt. Compat blocks never count: they are what the recovery itself writes.
+  // When settings are transiently unreadable (`undefined`), conservatively keep the
+  // existing record rather than deleting durable evidence (#4057 review).
+  const offRefusalOf = (provider, model) => {
+    const ref = `${provider}/${model}`
+    const record = state.effortRefusals?.[ref]
+    if (record === undefined) return undefined
+    const fingerprint = refusalFingerprint(ctx, provider, describedSettings())
+    if (fingerprint === undefined) return record
+    if ((record.fingerprint ?? null) !== fingerprint) {
+      delete state.effortRefusals[ref]
+      return undefined
+    }
+    return record
+  }
+  rt.offRefusalOf = offRefusalOf
+  // An explicit user pick of any thinking level for the route (the Bot's settings,
+  // which is the only surface Bot sessions take levels from) retires the refusal
+  // record: the user owns the level choice, and a later genuine refusal re-records
+  // itself on the next failure.
+  rt.noteUserEffortEdit = (ref) => {
+    effortEdits += 1
+    const route = splitRef(ref)
+    if (route === undefined || state.effortRefusals === undefined) return
+    delete state.effortRefusals[`${route.provider}/${route.model}`]
+  }
 
   function releaseEffortReplay(replay) {
     if (effortReplays.get(replay.agent.id) === replay) effortReplays.delete(replay.agent.id)
@@ -202,8 +401,11 @@ export function install(rt) {
     if (replay.pending.size === 0) releaseEffortReplay(replay)
     let removed = false
     for (const { message } of messages) {
+      const releaseDiscard = holdEffortReplayDiscard(message?.id)
       try { removed = agent.inbox.remove(message.id) || removed } catch (error) {
         if (!lifetime.signal.aborted) rt.warn('ds-bot: removing cancelled recovery input in %s failed: %s', agent.id, error)
+      } finally {
+        releaseDiscard()
       }
     }
     const settle = error => {
@@ -272,7 +474,12 @@ export function install(rt) {
       for (const message of messages) {
         if (claimed.has(message.id)) continue
         replay.removing = message.id
-        if (agent.inbox.remove(message.id)) stopped.add(message.id)
+        const releaseDiscard = holdEffortReplayDiscard(message?.id)
+        try {
+          if (agent.inbox.remove(message.id)) stopped.add(message.id)
+        } finally {
+          releaseDiscard()
+        }
       }
     } finally {
       replay.removing = undefined
@@ -319,12 +526,29 @@ export function install(rt) {
     return retries
   }
   ctx.on?.('agent/pre-step', async ({ agent, turn, step, signal, messages, modelSelection }, next) => {
+    const startEpoch = agent?.id === undefined ? undefined : (retryAbortEpochs.get(agent.id) ?? 0)
     if (agent?.id !== undefined) {
       stepOutput.delete(agent.id)
       stepAttemptActivity.delete(agent.id)
       effortSteps.delete(agent.id)
+      stepSelections.delete(agent.id)
     }
     const decision = await next()
+    if (decision?.kind === 'enter' && !signal?.aborted && agent?.id !== undefined) {
+      const hasPreResolvedSelection = Boolean(modelSelection?.provider && modelSelection?.model)
+      const picked = hasPreResolvedSelection
+        ? modelSelection
+        : agent.model?.current?.() ?? agent.session?.requestHeader?.()?.config
+      if (picked?.provider && picked?.model) {
+        stepSelections.set(agent.id, {
+          turn,
+          step,
+          provider: picked.provider,
+          model: picked.model,
+          epoch: hasPreResolvedSelection ? startEpoch : (retryAbortEpochs.get(agent.id) ?? 0),
+        })
+      }
+    }
     if (decision?.kind === 'enter' && !signal?.aborted && modelSelection?.reasoningEffort !== undefined && rt.isBotSession?.(agent.id)) {
       // Replay inbox messages, not the context and attachment projections built by the hooks.
       const accepted = new Set(decision.messages.map(message => message.id))
@@ -361,6 +585,9 @@ export function install(rt) {
     }
   })
   ctx.on?.('session/event', (session, event) => {
+    if (event?.type === 'model/selection' && session?.id !== undefined) {
+      bumpWriteGeneration(session.id, activeWriteListeners.get(session.id))
+    }
     const replay = effortReplays.get(session?.id)
     if (event?.type === 'turn/start' && replay !== undefined && event.data.turn !== replay.turn) {
       // DSH opens the turn before claiming the inbox. Record bucket identity here;
@@ -395,18 +622,65 @@ export function install(rt) {
   ctx.on?.('agent/inbox/discarded', ({ agent, message }) => {
     const replay = effortReplays.get(agent.id)
     if (replay?.pending.has(message.id) && replay.removing !== message.id && !rt.isMovingInboxMessage?.(message.id)) {
+      const releaseDiscard = holdEffortReplayDiscard(message.id)
+      queueMicrotask(releaseDiscard)
       finishEffortReplay(replay, { messageId: message.id })
     }
   })
   ctx.on?.('agent/error', ({ agent, turn, step, error }) => {
-    if (failureCode(error?.failure ?? error) !== 'UNSUPPORTED_REASONING_EFFORT' || readOnly()) return
-    const id = agent.id
+    if (readOnly()) return
+    const id = agent?.id
+    if (id === undefined) return
     const attempt = effortSteps.get(id)
-    if (attempt === undefined || attempt.turn !== turn || attempt.step !== step || attempt.signal?.aborted || !rt.isBotSession?.(id)) return
+    if (attempt === undefined) return
+    // An explicit effort the adapter refuses by name, or the wire-level 'off' refusal:
+    // a config-declared `off` is omission-on-the-wire, which an adaptive-only model
+    // (claude-opus-5-5) or a strict gateway rejects as a plain 400 rather than as
+    // UNSUPPORTED_REASONING_EFFORT. That 400 is the only proof the level cannot run,
+    // so the same recovery clears it instead of failing every later turn (#4057).
+    // Nearly every 400 normalizes to INVALID_REQUEST, so the wire-level match is kept
+    // narrow: the message must accuse the request-level thinking/reasoning parameter
+    // itself. A 400 that names a tool schema parameter (even one called `effort`) or
+    // historical messages[...] thinking blocks is never effort evidence — dropping the
+    // level for it would silently rewrite a healthy user selection and heal nothing.
+    const failure = error?.failure ?? error
+    const code = failureCode(failure)
+    const evidence = offEffortRefusalOf(failure)
+    const effortRejected = code === 'UNSUPPORTED_REASONING_EFFORT'
+      || (code === 'INVALID_REQUEST' && attempt.selection?.reasoningEffort === 'off' && evidence.refusal)
+    if (!effortRejected) return
+    if (attempt.turn !== turn || attempt.step !== step || attempt.signal?.aborted || !rt.isBotSession?.(id)) return
     effortSteps.delete(id)
     const current = agent.model.current()
     if (current === undefined || !sameSelection(current, attempt.selection)) return
     const route = { provider: current.provider, model: current.model }
+    // The wire-level 'off' refusal is proven against `off` alone, and an unset effort
+    // is omission-on-the-wire again on a pi-ai route without a profile level —
+    // byte-for-byte the request that just failed. The clear below still has to happen
+    // synchronously (this event precedes turn/end, whose Session publication cannot be
+    // re-entered), so stepping up to a positive level is the continuation's first job,
+    // before anything reruns the input (#4057).
+    const offWireRefusal = code === 'INVALID_REQUEST' && attempt.selection?.reasoningEffort === 'off'
+    // An endpoint that itself demands adaptive thinking cannot serve ANY positive level
+    // in the budget wire shape either — the step-up would re-ask the exact shape it
+    // just refused. Declaring the adaptive compat on the route's model entry first is
+    // what makes the positive level real (#4057 review).
+    const compatWrite = offWireRefusal && evidence.adaptive && typeof rt.enableAdaptiveCompat === 'function'
+      ? Promise.resolve(rt.enableAdaptiveCompat(route.provider, route.model)).then(written => written === true, (error) => {
+          rt.warn('ds-bot: the adaptive thinking compat of %s/%s could not be written: %s', route.provider, route.model, error)
+          return false
+        })
+      : undefined
+    // `off` is proven dead on this route by either shape of refusal: the wire-level 400
+    // the endpoint answers it with, and the client-side UNSUPPORTED_REASONING_EFFORT a
+    // catalog `off: null` declaration raises before the request even leaves. When no
+    // adaptive compat write is required, record it synchronously; when an adaptive
+    // compat write IS required, defer recording until `compatReady` actually succeeds
+    // so a failed write never persists an `effortRefusals` record that lets `desiredEffort`
+    // force budget-shaped step-up after restart (#4057 review).
+    if (attempt.selection?.reasoningEffort === 'off' && compatWrite === undefined) {
+      noteOffRefusal(route.provider, route.model, { adaptive: evidence.adaptive })
+    }
     const entry = rt.live?.get(id)
     const unadmitted = attempt.admitted ? [] : attempt.messages
     const replay = step === 1 && entry?.turn === turn && unadmitted.length > 0 && !effortReplays.has(id)
@@ -430,7 +704,47 @@ export function install(rt) {
       rt.warn('ds-bot: could not clear the reasoning effort for %s: %s', id, error)
       return
     }
+    // The selection generation right after the clear: any later select — a user pick
+    // in the Bot's settings, a direct DSH model picker write, or another sync write —
+    // advances it, and the step-up below must then not overwrite what the user chose
+    // while the recovery waited.
+    const generationAfterClear = writeGenerationOf(id)
+    const effortEditsBeforeWait = effortEdits
     void (async () => {
+      // A wire-level 'off' refusal heals only by asking a positive level: the cleared
+      // selection and `off` reach the wire the same way (omission) wherever no profile
+      // level stands in. The compat write comes first — on an adaptive-only endpoint a
+      // positive level in the budget wire shape fails the same way — then the step-up
+      // to the first positive level the model declares, so the retry and later user
+      // turns never repeat the byte-for-byte rejected request. The named refusal keeps
+      // the plain clear: there the level itself was rejected by name and the provider
+      // default is the documented landing.
+      if (offWireRefusal && !readOnly()) {
+        try {
+          const compatReady = compatWrite === undefined ? true : await compatWrite
+          if (!compatReady) {
+            rt.warn('ds-bot: the positive thinking level for %s could not be made wire-compatible; keeping the cleared selection', id)
+          } else {
+            if (compatWrite !== undefined && effortEdits === effortEditsBeforeWait) {
+              noteOffRefusal(route.provider, route.model, { adaptive: evidence.adaptive })
+            }
+            const reasoning = await reasoningOf(`${route.provider}/${route.model}`)
+            const positive = reasoning?.efforts?.find(effort => effort.id !== 'off')?.id
+            const live = agent.model.current()
+            const writeGeneration = writeGenerationOf(id)
+            // The user re-asserting any level while the recovery waited (even the
+            // byte-identical default, which no equality check can see) owns the Session;
+            // stepping up over that pick would silently undo it (#4057 review).
+            if (positive !== undefined && live !== undefined && sameSelection(live, route) && writeGeneration === generationAfterClear) {
+              agent.model.select({ ...route, reasoningEffort: positive })
+              recordSelection(id, { ...route, reasoningEffort: positive })
+              sessionSelections.set(id, { ...route, reasoningEffort: positive })
+            }
+          }
+        } catch (error) {
+          rt.warn('ds-bot: could not step %s up from the refused off thinking level: %s', id, error)
+        }
+      }
       try {
         await serviceOf(ctx, 'sessions')?.flush?.(agent.session)
         await rt.save()
@@ -475,14 +789,26 @@ export function install(rt) {
       singleToolRetries.set(signal, agent.id)
     }
   }
-  ctx.on?.('agent/request-error', async (payload, next) => {
-    const { agent, turn, step, signal, failure } = payload
+  onAgentRequestFailure(ctx, async (payload, next, { failure, provider, withFailure }) => {
+    const { agent, turn, step, signal } = payload
     const code = failureCode(failure)
+    const captured = stepSelections.get(agent?.id)
+    const stepSnapshot = captured?.turn === turn && captured?.step === step ? captured : undefined
+    const failedConfig = (payload.modelSelection?.provider && payload.modelSelection?.model ? payload.modelSelection : undefined)
+      ?? (payload.config?.provider && payload.config?.model ? payload.config : undefined)
+      ?? stepSnapshot
+      ?? agent?.session?.requestHeader?.()?.config
+    const failedProvider = provider ?? failedConfig?.provider
+    const failedModel = failedConfig?.provider === failedProvider ? failedConfig?.model : undefined
+    const retryEpoch = stepSnapshot?.epoch ?? (agent?.id === undefined ? undefined : (retryAbortEpochs.get(agent.id) ?? 0))
+    // If the Bot's model was switched to a different route while this failed request
+    // was running, never retry the step on the old (e.g. exhausted) model.
+    if (!signal?.aborted && rt.isBotSession(agent.id) && modelSwitchedAway(agent, failedProvider, failedModel, retryEpoch)) return undefined
     // LOCAL_AGENT_QUOTA only surfaces after LocalAgentAdapter has exhausted every
     // healthy same-engine sibling account (or after partial output already streamed);
     // never let a DSH retry policy spin on an exhausted pool.
     if (!signal?.aborted && (code === INPUT_CONTENT_BLOCKED || code === 'UNSUPPORTED_REASONING_EFFORT' || code === 'LOCAL_AGENT_QUOTA') && rt.isBotSession(agent.id)) return undefined
-    const policy = payload.retryPolicy ?? retryPolicyOf(ctx, payload.provider)
+    const policy = payload.retryPolicy ?? retryPolicyOf(ctx, provider)
     const hadOutputBeforeNext = stepProducedOutput(agent, turn, step)
     const silentMs = code === 'TIMEOUT' ? attemptSilenceMs(agent, turn, step) : 0
     if (code === 'TIMEOUT' && !signal?.aborted && rt.isBotSession(agent.id) && silentMs >= streamStallThresholdMs()) {
@@ -511,11 +837,35 @@ export function install(rt) {
         }
         totalRetries.count += 1
         decided = await next()
+        if (decided?.kind === 'retry' && modelSwitchedAway(agent, failedProvider, failedModel, retryEpoch)) return undefined
       }
+    } else if (failure?.code === 'INVALID_REQUEST' && code === 'SERVER' && rt.isBotSession(agent.id)) {
+      // Let DSH record the MaaS retry against the same step budget as any
+      // other server error. Preserve the adapter's original failure on exit.
+      if (signal?.aborted || hadOutputBeforeNext || policy?.mode !== 'normal'
+        || dshRetries(policy, failure.code) || !dshRetries(policy, code)) {
+        decided = await next()
+        if (decided?.kind === 'retry' && modelSwitchedAway(agent, failedProvider, failedModel, retryEpoch)) return undefined
+        return decided
+      }
+      await withFailure({ ...failure, code }, async () => {
+        decided = await next()
+        if (decided?.kind === 'retry') {
+          if (modelSwitchedAway(agent, failedProvider, failedModel, retryEpoch)) {
+            decided = undefined
+          } else {
+            totalRetries.count += 1
+          }
+        }
+      })
     } else {
       decided = await next()
-      if (decided?.kind === 'retry' && rt.isBotSession(agent.id)) totalRetries.count += 1
+      if (decided?.kind === 'retry' && rt.isBotSession(agent.id)) {
+        if (modelSwitchedAway(agent, failedProvider, failedModel, retryEpoch)) return undefined
+        totalRetries.count += 1
+      }
     }
+    if (!signal?.aborted && rt.isBotSession(agent.id) && modelSwitchedAway(agent, failedProvider, failedModel, retryEpoch)) return undefined
     // Let the provider retry first. Resume only the failed request, not the entire
     // occurrence: earlier steps may already have run tools with side effects.
     const scheduled = signal === undefined ? undefined : scheduledTurns.get(signal)
@@ -526,14 +876,15 @@ export function install(rt) {
       if (delay === undefined) return undefined
       scheduled.retries += 1
       totalRetries.count += 1
-      return await waitRetryDelay(delay, AbortSignal.any([signal, lifetime.signal])) ? { kind: 'retry' } : undefined
+      const waited = await waitSessionRetryDelay(agent.id, delay, retryEpoch, signal, lifetime.signal)
+      return waited && !modelSwitchedAway(agent, failedProvider, failedModel, retryEpoch) ? { kind: 'retry' } : undefined
     }
     // Group turns retry transient provider overload with longer bounded waits (10s -> 120s)
     // after DSH's own short normal-mode retry budget runs out (#2555). Skip local-agent
     // routes, disabled retry policies, and any step that already emitted output or tool
     // calls on any attempt so nothing is duplicated.
     if (decided === undefined && signal !== undefined && !signal.aborted
-      && rt.groupOwners?.has(agent.id) && !rt.isLocalAgentRoute?.(payload.provider)
+      && rt.groupOwners?.has(agent.id) && !rt.isLocalAgentRoute?.(provider)
       && policy?.mode === 'normal' && (policy.maxRetries ?? 1) > 0
       && GROUP_OVERLOAD_CODES.has(code) && totalRetries.count < ALWAYS_RETRY_MAX
       // A user who unchecks the normalized code (pi-ai overload maps to SERVER, so
@@ -560,8 +911,8 @@ export function install(rt) {
         totalRetries.count += 1
         rt.touchRoomTurn?.(agent.id)
         rt.warn?.(`Retrying overloaded group request for ${agent.id} (turn ${turn}, step ${step}, code ${code}, retry ${retries.count}/${GROUP_OVERLOAD_RETRIES}, wait ${Math.round(delay)}ms)`)
-        const waited = await waitRetryDelay(delay, AbortSignal.any([signal, lifetime.signal]))
-        if (!waited) return undefined
+        const waited = await waitSessionRetryDelay(agent.id, delay, retryEpoch, signal, lifetime.signal)
+        if (!waited || modelSwitchedAway(agent, failedProvider, failedModel, retryEpoch)) return undefined
         rt.touchRoomTurn?.(agent.id)
         return { kind: 'retry' }
       }
@@ -585,7 +936,7 @@ export function install(rt) {
     if (!canRetryPolicy(policy, code, retries.count + 1)) return undefined
     retries.count += 1
     rt.warn(`Retrying malformed model response for ${agent.id} (turn ${turn}, step ${step}, retry ${retries.count}/${MALFORMED_RETRIES})`)
-    if (!await waitRetryDelay(250, signal)) return undefined
+    if (!await waitSessionRetryDelay(agent.id, 250, retryEpoch, signal) || modelSwitchedAway(agent, failedProvider, failedModel, retryEpoch)) return undefined
     askOneTool(agent, signal, failure)
     return { kind: 'retry' }
   }, { prepend: true })
@@ -873,12 +1224,6 @@ export function install(rt) {
       return true
     }
   }
-  async function firstImageCapable(entries) {
-    for (const entry of entries) {
-      if (await acceptsImages(entry)) return entry.ref
-    }
-    return undefined
-  }
   // Nor is a Bot given a local agent unasked: what it runs on changes only in its settings.
   const usableOf = entries => keyed(entries).filter(entry => !isLocal(entry.ref))
   // By the catalog as last listed, without waiting for a fresh one.
@@ -895,11 +1240,11 @@ export function install(rt) {
   const defaultModel = async () => pickDefault(await catalog())
 
   // The model a create that names none starts on: the team's pick while the catalog
-  // still serves it, else the DSH default. A create fixes the ref then, so a later
-  // change of either default leaves the Bot alone.
+  // still serves a keyed, answerable route for it, else the DSH default. A create fixes
+  // the ref then, so a later change of either default leaves the Bot alone.
   const pickBotDefault = (entries) => {
     const preferred = state.prefs.defaultBotModel
-    return !isLocal(preferred) && entries.some(entry => entry.ref === preferred) ? preferred : pickDefault(entries)
+    return answerable(usableOf(entries)).some(entry => entry.ref === preferred) ? preferred : pickDefault(entries)
   }
   const defaultBotModel = async () => pickBotDefault(await catalog())
 
@@ -956,11 +1301,20 @@ export function install(rt) {
 
   // The thinking level a Bot asked for, when the model it runs on serves it; else the
   // model's own default applies. A level the model does not have is ignored, never
-  // sent: an explicit effort a provider does not know is a hard refusal there.
+  // sent: an explicit effort a provider does not know is a hard refusal there. A level
+  // the ROUTE refused on the wire is not sent again either: the error recovery clears
+  // it on the live Session, but without this suppression the startup sync and every
+  // fresh part would write `off` right back and die on the exact same 400 (#4057). The
+  // replacement is the first positive level the model declares — the same level the
+  // recovery steps up to — or, when the model declares none, the provider default.
   async function desiredEffort(bot, ref, scope = { cwd: bot.workDir }) {
     if (bot.effort === undefined || ref === undefined) return undefined
     const reasoning = await reasoningOf(ref, scope)
-    return reasoning?.efforts?.some(effort => effort.id === bot.effort) ? bot.effort : undefined
+    if (!reasoning?.efforts?.some(effort => effort.id === bot.effort)) return undefined
+    if (bot.effort !== 'off') return bot.effort
+    const route = splitRef(ref)
+    if (route === undefined || offRefusalOf(route.provider, route.model) === undefined) return bot.effort
+    return reasoning.efforts.find(effort => effort.id !== 'off')?.id
   }
 
   // A thinking level id, or a name only one level of the model has, like resolveModel.
@@ -1045,11 +1399,20 @@ export function install(rt) {
       const record = (await listedSessions())?.get(sessionId)
       if (record === undefined || !record.persisted || record.live) return undefined
       if (ctx.sessions?.get?.(sessionId) !== undefined || serviceOf(ctx, 'agents')?.get?.(sessionId) !== undefined) return undefined
+      // DSH 0.3.0 moved zero-I/O projection reads onto `sessionProjections.getProjectionsFromCache`;
+      // fall back to 0.2.2's `sessionProjectionCache.cachedSnapshot` when absent.
+      const projections = serviceOf(ctx, 'sessionProjections')
       const cache = serviceOf(ctx, 'sessionProjectionCache')
-      if (cache?.cachedSnapshot !== undefined) {
-        const selection = cache.cachedSnapshot(record.header, ['modelSelection'])?.values?.modelSelection
-        if (selection !== undefined) return selection?.next ?? selection?.pending ?? selection?.lastUsed ?? undefined
+      let cached
+      try {
+        cached = typeof projections?.getProjectionsFromCache === 'function'
+          ? projections.getProjectionsFromCache(record.header, ['modelSelection'])
+          : (typeof cache?.cachedSnapshot === 'function' ? cache.cachedSnapshot(record.header, ['modelSelection']) : undefined)
+      } catch {
+        cached = undefined
       }
+      const selection = cached?.values?.modelSelection
+      if (selection !== undefined) return selection?.next ?? selection?.pending ?? selection?.lastUsed ?? undefined
       if (typeof rt.observeSession === 'function') {
         const selection = await rt.observeSession(sessionId, observed => observed.projections?.values?.modelSelection, { projectionMode: 'all' })
         if (selection !== undefined) return selection?.next ?? selection?.pending ?? selection?.lastUsed ?? undefined
@@ -1111,9 +1474,10 @@ export function install(rt) {
   // through to the user's profile default model or races with Cordis HMR writes (#606).
   // Returns `undefined` when the host does not expose `agent.model.select` / `resolveCallConfig`,
   // letting `selectSessionModel` fall back to `sessionController.selectModel`.
-  async function selectOnAgent(sessionId, route) {
+  async function selectOnAgent(sessionId, route, { guard, onWriteGeneration } = {}) {
     const service = llm()
     if (typeof service?.resolveCallConfig !== 'function') return undefined
+    bumpWriteGeneration(sessionId, onWriteGeneration)
     const run = async () => {
       const agent = typeof rt.resolveAgent === 'function'
         ? await rt.resolveAgent(sessionId)
@@ -1143,7 +1507,16 @@ export function install(rt) {
         throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), { code: 'session/model-unavailable', provider: route.provider, model: route.model })
       }
       if (llm() === undefined || readOnly()) return { selected: { ...selected } }
-      agent.model.select(selected)
+      if (guard !== undefined && !guard()) return { superseded: true }
+      const beforeSelect = agent.model.current?.() ?? sessionSelections.get(sessionId) ?? stepSelections.get(sessionId)
+      bumpWriteGeneration(sessionId, onWriteGeneration)
+      withActiveWriteListener(sessionId, onWriteGeneration, () => {
+        agent.model.select(selected)
+      })
+      if (beforeSelect?.provider && beforeSelect?.model
+        && (beforeSelect.provider !== selected.provider || beforeSelect.model !== selected.model)) {
+        abortPendingRetries(sessionId)
+      }
       const sessions = serviceOf(ctx, 'sessions')
       if (agent.session !== undefined && typeof sessions?.flush === 'function') {
         await sessions.flush(agent.session)
@@ -1153,10 +1526,11 @@ export function install(rt) {
     return typeof rt.withSessionLease === 'function' ? rt.withSessionLease(sessionId, run) : run()
   }
 
-  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, { force = false, modelScope } = {}) {
+  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, { force = false, modelScope, guard, onWriteGeneration } = {}) {
     if (readOnly()) return Promise.resolve()
     const run = selecting.then(async () => {
       if (llm() === undefined || readOnly()) return
+      if (guard !== undefined && !guard()) return undefined
       const route = { provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
       if (!force) {
         const witnessed = state.sessionModelSelections?.[sessionId]
@@ -1164,14 +1538,20 @@ export function install(rt) {
         const resolved = witnessed?.resolved ?? witnessed
         if (requested !== undefined && sameSelection(requested, route)) {
           const recorded = selectedSessions.has(sessionId) ? undefined : await recordedSelection(sessionId)
+          if (guard !== undefined && !guard()) return undefined
           if (recorded !== undefined && (sameSelection(recorded, resolved) || sameSelection(recorded, route))) {
             sessionSelections.set(sessionId, route)
+            // Even a byte-identical re-assertion is someone's explicit pick — counting
+            // it is what keeps an in-flight off recovery from overwriting the level the
+            // user just chose again (#4057 review).
+            bumpWriteGeneration(sessionId, onWriteGeneration)
             return { selected: route }
           }
         } else if (!witnessesPruned && Object.keys(state.sessionModelSelections ?? {}).length > 0) {
           // Prune stale durable witnesses once per host lifetime without repeating full
           // persistence listings on every subsequent model switch or fresh Session.
           await listedSessions().catch(() => undefined)
+          if (guard !== undefined && !guard()) return undefined
         }
       }
       const defaults = ctx.get?.('agentDefaultModel')
@@ -1180,16 +1560,18 @@ export function install(rt) {
       let direct = false
       const select = async () => {
         try {
-          const applied = await selectOnAgent(sessionId, route)
+          bumpWriteGeneration(sessionId, onWriteGeneration)
+          const applied = await selectOnAgent(sessionId, route, { guard, onWriteGeneration })
           if (applied !== undefined) {
             direct = true
             return applied
           }
           if (llm() === undefined || readOnly()) return { selected: route }
-          return await ctx.sessionController.selectModel({
+          if (guard !== undefined && !guard()) return { superseded: true }
+          return await withActiveWriteListener(sessionId, onWriteGeneration, () => ctx.sessionController.selectModel({
             sessionId, provider, model,
             ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
-          })
+          }))
         } catch (error) {
           if (rt.isCorruptSessionError?.(error)) {
             throw await rt.decorateCorruptSessionError(sessionId, error)
@@ -1197,16 +1579,35 @@ export function install(rt) {
           throw error
         }
       }
+      const fallbackAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
+      const fallbackBefore = fallbackAgent?.model?.current?.()
+        ?? stepSelections.get(sessionId)
+        ?? fallbackAgent?.session?.requestHeader?.()?.config
       // DSH validates the model and level again inside selectModel / selectOnAgent.
       const result = await withSessionModelScope(provider, model, modelScope, select)
+      if (result?.superseded === true) return undefined
       if (llm() === undefined || readOnly()) return result
+      if (guard !== undefined && !guard()) return undefined
+      const previousSelection = sessionSelections.get(sessionId)
+      const witnessedBefore = state.sessionModelSelections?.[sessionId]
       const saved = result?.selected ?? route
-      recordSelection(sessionId, route, saved)
+      recordSelection(sessionId, route, saved, { onWriteGeneration })
+      if (!direct) {
+        const priorKnown = fallbackBefore
+          ?? previousSelection
+          ?? witnessedBefore?.resolved
+          ?? witnessedBefore?.requested
+          ?? witnessedBefore
+        if (priorKnown?.provider && priorKnown?.model
+          && (priorKnown.provider !== saved.provider || priorKnown.model !== saved.model)) {
+          abortPendingRetries(sessionId)
+        }
+      }
       if (!direct && before?.provider && before?.model && !sameSelection(before, saved)) {
         await defaults.saveSelection(before).catch(error => rt.warn('ds-bot: the default model was not restored: %s', error))
       }
       await rt.save().catch(error => rt.warn?.('ds-bot: the model selection of %s was not saved: %s', sessionId, error))
-      if (llm() === undefined) return result
+      if (llm() === undefined || (guard !== undefined && !guard())) return result
       sessionSelections.set(sessionId, { provider, model, reasoningEffort })
       return result
     })
@@ -1216,9 +1617,10 @@ export function install(rt) {
 
   const sameSelection = (a, b) => a.provider === b.provider && a.model === b.model && a.reasoningEffort === b.reasoningEffort
 
-  function recordSelection(sessionId, requested, resolved = requested) {
+  function recordSelection(sessionId, requested, resolved = requested, { onWriteGeneration } = {}) {
     state.sessionModelSelections ??= {}
     state.sessionModelSelections[sessionId] = { requested: { ...requested }, resolved: { ...resolved } }
+    bumpWriteGeneration(sessionId, onWriteGeneration)
   }
 
   // The Sessions that still owe their model selection, and whether the next try must
@@ -1267,14 +1669,75 @@ export function install(rt) {
     }
   }
 
+  // Tracks in-flight applyModel passes per bot until their own + group session
+  // selection loops complete so concurrent session-scoped retryModel(botId, sessionId)
+  // barriers never return early while a group session still points at the old model.
+  // botId -> Set<{ promise: Promise<void>, covers: (sessionId: string) => boolean }>
+  const inFlightApplyModels = new Map()
+  const waitForInFlightApplyModels = async (botId, sessionId) => {
+    const active = inFlightApplyModels.get(botId)
+    if (active === undefined || active.size === 0) return false
+    const matching = []
+    for (const entry of active) {
+      if (sessionId === undefined || entry.covers(sessionId)) matching.push(entry.promise)
+    }
+    if (matching.length === 0) return false
+    await Promise.allSettled(matching)
+    return true
+  }
+
+  // Per-bot target-version epoch: advances whenever a Bot's configured (model, effort)
+  // changes across edits or applyModel passes so an older pass (even across a rapid
+  // A -> B -> A round-trip) can never overwrite a newer selection, clear a newer
+  // sessionRetry barrier, or revert appliedModel, while concurrent passes for the
+  // same unchanged (model, effort) (e.g. a newly added background task) coexist cleanly.
+  const applyTargetEpochs = new Map()
+  const syncApplyTargetEpoch = (botId, model, effort) => {
+    const prev = applyTargetEpochs.get(botId)
+    if (prev !== undefined && prev.model === model && prev.effort === effort) return prev.epoch
+    const epoch = (prev?.epoch ?? 0) + 1
+    applyTargetEpochs.set(botId, { model, effort, epoch })
+    return epoch
+  }
+
   // `force` re-selects even when the record says it is applied: the composer's own
   // model picker can move the Session without telling this plugin. `forceSessions` does
   // the same for the named Sessions only, which is how a retry touches nothing else
   // (#2002 review).
   async function applyModel(bot, { force = false, forceSessions, syncGroups = true, modelScope = { cwd: bot.workDir }, movingFolder = false } = {}) {
     if (llm() === undefined || readOnly()) return undefined
+    const startModel = bot.model
+    const startEffort = bot.effort
+    const registeredAtStart = state.bots?.[bot.id] === bot
+    const passEpoch = syncApplyTargetEpoch(bot.id, startModel, startEffort)
+    const passCurrent = () => llm() !== undefined
+      && !readOnly()
+      && (!registeredAtStart || state.bots?.[bot.id] === bot)
+      && applyTargetEpochs.get(bot.id)?.epoch === passEpoch
+      && bot.model === startModel
+      && bot.effort === startEffort
+    let coveredSessions = null
+    const applyDone = Promise.withResolvers()
+    const inFlightEntry = {
+      promise: applyDone.promise,
+      covers: sid => coveredSessions === null || coveredSessions.has(sid),
+    }
+    let botSet = inFlightApplyModels.get(bot.id)
+    if (botSet === undefined) inFlightApplyModels.set(bot.id, botSet = new Set())
+    botSet.add(inFlightEntry)
+    let applySettled = false
+    const settleInFlightApply = () => {
+      if (applySettled) return
+      applySettled = true
+      botSet.delete(inFlightEntry)
+      if (botSet.size === 0) inFlightApplyModels.delete(bot.id)
+      applyDone.resolve()
+    }
+    try {
     const ref = await desiredModel(bot)
+    if (!passCurrent()) return undefined
     if (ref === undefined) {
+      settleInFlightApply()
       if (syncGroups) await syncBotRooms(bot.id)
       return ref
     }
@@ -1282,12 +1745,24 @@ export function install(rt) {
     const destination = movingFolder ? modelScope : undefined
     const foreground = await botSessionRoute(bot, ref, currentChat, modelScope, destination)
     const effort = foreground?.route.reasoningEffort
-    if (llm() === undefined || readOnly()) return
+    if (!passCurrent()) return undefined
     const ownChanged = force || bot.appliedModel !== ref || (bot.appliedEffort ?? undefined) !== effort
     const own = ownChatSessions(bot)
     const groups = rt.groupSessionsOf(bot.id)
     // A Session of a group this Bot left, or a part moved on to a fresh one, owes nothing.
     pruneSessionRetries(bot.id, new Set([...own, ...groups]))
+    if (!ownChanged && !force && forceSessions !== undefined) {
+      coveredSessions = new Set(forceSessions)
+      for (const [sid, rec] of sessionRetry) {
+        if (rec.botId === bot.id) coveredSessions.add(sid)
+      }
+    }
+    // Invalidate any in-flight session-scoped retryModel pass before awaiting new routes.
+    if (ownChanged || force || forceSessions !== undefined) {
+      for (const sessionId of [...own, ...groups]) {
+        if (ownChanged || force || forceSessions?.has(sessionId) === true) advanceWriteGeneration(sessionId)
+      }
+    }
     const forced = sessionId => force === true || forceSessions?.has(sessionId) === true || sessionRetry.get(sessionId)?.force === true
     // A Session owes its write when the Bot record changed, a retry/force names it, or
     // its last applied selection in this process differs from the desired route (e.g. a
@@ -1315,7 +1790,7 @@ export function install(rt) {
     )
     if (mayHeal) {
       const records = await listedSessions({ fresh: true }).catch(() => undefined)
-      if (llm() === undefined || readOnly()) return ref
+      if (!passCurrent()) return undefined
       if (records !== undefined) {
         if (bot.sessionMissing !== undefined && records.has(bot.sessionMissing)) {
           delete bot.sessionMissing
@@ -1327,6 +1802,7 @@ export function install(rt) {
       }
     }
     for (const sessionId of own) {
+      if (!passCurrent()) return undefined
       // A Session the library no longer holds cannot take a model, and retrying it
       // would repeat the same not-found on every sync. The Bot keeps the marker so the
       // client can offer a new Session, and a fresh part that replaces the lost one
@@ -1345,13 +1821,16 @@ export function install(rt) {
         const fixedFolder = destination !== undefined && (task?.workDir !== undefined || roomId !== undefined)
           && (fallback.cwd ?? rt.teamFolder?.()) !== destination.cwd
         const picked = sessionId === currentChat ? foreground : await botSessionRoute(bot, ref, sessionId, fallback, destination, fixedFolder)
+        if (!passCurrent()) return undefined
         if (picked === undefined) continue
         sessionForced ||= await needsEffortReset(sessionId, ref, picked.modelScope)
+        if (!passCurrent()) return undefined
         if (!sessionForced && !owesWrite(sessionId, picked.route)) continue
-        await selectSessionModel(sessionId, picked.route, { force: sessionForced, modelScope: picked.modelScope })
-        if (llm() === undefined || readOnly()) return
+        await selectSessionModel(sessionId, picked.route, { force: sessionForced, modelScope: picked.modelScope, guard: passCurrent })
+        if (!passCurrent()) return undefined
         settleSessionRetry(sessionId, sessionForced)
       } catch (error) {
+        if (!passCurrent()) return undefined
         if (isMissingSessionError(error)) {
           sessionRetry.delete(sessionId)
           if (sessionId === currentChat) {
@@ -1373,6 +1852,7 @@ export function install(rt) {
     // cannot take it keeps its own record, so the Bot's retry looks done only when every
     // Session it wrote did succeed (#1937, #2002 review).
     for (const sessionId of groups) {
+      if (!passCurrent()) return undefined
       if (goneParts.has(sessionId)) {
         sessionRetry.delete(sessionId)
         continue
@@ -1382,14 +1862,17 @@ export function install(rt) {
         const owner = rt.groupOwners?.get(sessionId)
         const fallback = owner === undefined ? modelScope : { cwd: rt.workDirOf?.(owner) }
         const picked = await botSessionRoute(bot, ref, sessionId, fallback, destination)
+        if (!passCurrent()) return undefined
         if (picked === undefined) continue
         sessionForced ||= await needsEffortReset(sessionId, ref, picked.modelScope)
+        if (!passCurrent()) return undefined
         const applied = sessionSelections.get(sessionId)
         if (!sessionForced && applied !== undefined && sameSelection(applied, picked.route)) { settleSessionRetry(sessionId, false); continue }
-        await selectSessionModel(sessionId, picked.route, { force: sessionForced, modelScope: picked.modelScope })
-        if (llm() === undefined || readOnly()) return
+        await selectSessionModel(sessionId, picked.route, { force: sessionForced, modelScope: picked.modelScope, guard: passCurrent })
+        if (!passCurrent()) return undefined
         settleSessionRetry(sessionId, sessionForced)
       } catch (error) {
+        if (!passCurrent()) return undefined
         if (isMissingSessionError(error)) {
           sessionRetry.delete(sessionId)
           goneParts.add(sessionId)
@@ -1400,8 +1883,11 @@ export function install(rt) {
         rt.warn('ds-bot: model for %s in a group not applied: %s', bot.name, error)
       }
     }
+    // All own + group session selection writes for this pass have settled;
+    // release waiting retryModel barriers before post-write hooks (releaseKickoff / syncBotRooms).
+    settleInFlightApply()
+    if (!passCurrent()) return undefined
     if (failure !== undefined) throw failure
-    if (llm() === undefined || readOnly()) return ref
     if (ownChanged && !currentMissed) {
       bot.appliedModel = ref
       if (effort === undefined) delete bot.appliedEffort
@@ -1413,34 +1899,172 @@ export function install(rt) {
     if (healedCurrent && bot.sessionMissing === undefined && bot.blocked === undefined && !readOnly()) {
       await rt.releaseKickoff?.(bot).catch(error => rt.warn('ds-bot: greeting for %s not sent: %s', bot.name, error))
     }
-    if (ownChanged && syncGroups) await syncBotRooms(bot.id)
+    if (ownChanged && syncGroups && passCurrent()) await syncBotRooms(bot.id)
     return ref
+    } finally {
+      settleInFlightApply()
+    }
+  }
+
+  async function isSessionOnProvider(sessionId, provider) {
+    const applied = sessionSelections.get(sessionId)
+    if (applied !== undefined) return applied.provider === provider
+    const witnessed = state.sessionModelSelections?.[sessionId]
+    const requested = witnessed?.requested ?? witnessed
+    const resolved = witnessed?.resolved ?? witnessed
+    if (requested?.provider === provider || resolved?.provider === provider) return true
+    if (requested !== undefined || resolved !== undefined) return false
+    const live = serviceOf(ctx, 'agents')?.get?.(sessionId)
+    const liveCurrent = live?.model?.current?.()
+    if (liveCurrent?.provider !== undefined) return liveCurrent.provider === provider
+    const liveSession = live?.session ?? serviceOf(ctx, 'sessions')?.get?.(sessionId)
+    const attached = liveSession === undefined ? undefined
+      : serviceOf(ctx, 'sessionProjections')?.snapshot?.(liveSession, ['modelSelection'])?.values?.modelSelection
+    const attachedSel = attached?.next ?? attached?.pending ?? attached?.lastUsed
+    if (attachedSel?.provider !== undefined) return attachedSel.provider === provider
+    const recorded = await recordedSelection(sessionId)
+    return recorded?.provider === provider
+  }
+
+  async function roomLocalScope(scopes, sessionId, room, ref) {
+    const provider = splitRef(ref)?.provider
+    if (provider === undefined) return { cwd: room?.workDir }
+    if (!scopes.has(provider)) {
+      scopes.set(provider, await sessionModelScope(sessionId, { cwd: room?.workDir }, ref))
+    }
+    return scopes.get(provider)
+  }
+
+  async function acceptsRoomEntry(entry, sessionId, room, { requireImage = true, scopes = new Map() } = {}) {
+    if (entry === undefined) return 'no'
+    if (requireImage && !await acceptsImages(entry)) return 'no'
+    if (!isLocal(entry.ref)) return 'ok'
+    const modelScope = await roomLocalScope(scopes, sessionId, room, entry.ref)
+    const scoped = workspaceModels(entry.ref, modelScope)
+    if (scoped === undefined) return 'ok'
+    try {
+      const models = await scoped
+      return Array.isArray(models) && models.some(item => item.id === entry.id) ? 'ok' : 'no'
+    } catch {
+      return 'unknown'
+    }
+  }
+
+  async function firstRoomModel(entries, sessionId, room, options) {
+    let unknown = false
+    for (const entry of entries) {
+      const verdict = await acceptsRoomEntry(entry, sessionId, room, options)
+      if (verdict === 'ok') return { ref: entry.ref, unknown: false }
+      if (verdict === 'unknown') unknown = true
+    }
+    return { ref: undefined, unknown }
+  }
+
+  function rankRoomEntries(items) {
+    const ranked = new Map()
+    let order = 0
+    for (const item of items) {
+      if (item.entry === undefined) continue
+      const existing = ranked.get(item.entry.ref)
+      if (existing === undefined) {
+        ranked.set(item.entry.ref, { entry: item.entry, count: 1, index: order++ })
+      } else {
+        existing.count += 1
+      }
+    }
+    return [...ranked.values()]
+      .sort((a, b) => b.count - a.count || a.index - b.index)
+      .map(item => item.entry)
   }
 
   // A group's own Session never asks the model (groups.js synthesizes its relay step),
-  // but DSH resolves the Session's selection before every step and rejects image uploads
-  // (MODEL_DOES_NOT_SUPPORT_IMAGES) when that selection declares text-only input. Keep
-  // the group Session on an image-capable route when one is available so members with
-  // vision (or OCR) can still receive pictures even when the team default is text-only.
-  async function roomModel(sessionId, room = rt.roomOf?.(sessionId)) {
-    const entries = await catalog()
+  // but DSH resolves its selection for attachment admission (MODEL_DOES_NOT_SUPPORT_IMAGES)
+  // and per-session provider integrations (such as regional account/quota badges). When all
+  // members share one provider, reflect that provider before falling back to the team
+  // default while preserving image admission whenever an image-capable route exists (#4542).
+  async function roomModel(sessionId, room = rt.roomOf?.(sessionId), { scopes = new Map() } = {}) {
+    const { entries, failed } = await listedCatalog()
     const fallback = pickBotDefault(entries)
+    const defaultFallback = pickDefault(entries)
     const byRef = new Map(entries.map(entry => [entry.ref, entry]))
-    if (fallback !== undefined && await acceptsImages(byRef.get(fallback))) return fallback
-    const memberRefs = (room?.members ?? []).map(id => state.bots?.[id]?.model ?? state.bots?.[id]?.appliedModel).filter(Boolean)
     const usable = answerable(usableOf(entries))
     const usableByRef = new Map(usable.map(entry => [entry.ref, entry]))
-    const memberUsable = await firstImageCapable(memberRefs.map(ref => usableByRef.get(ref)).filter(Boolean))
-    if (memberUsable !== undefined) return memberUsable
-    const anyUsable = await firstImageCapable(usable)
-    if (anyUsable !== undefined) return anyUsable
     const local = answerable(keyed(entries).filter(entry => isLocal(entry.ref)))
     const localByRef = new Map(local.map(entry => [entry.ref, entry]))
-    const memberLocal = await firstImageCapable(memberRefs.map(ref => localByRef.get(ref)).filter(Boolean))
-    if (memberLocal !== undefined) return memberLocal
-    const anyLocal = await firstImageCapable(local)
-    if (anyLocal !== undefined) return anyLocal
-    return fallback
+
+    const memberRoutes = []
+    for (const id of room?.members ?? []) {
+      const bot = state.bots?.[id]
+      if (bot === undefined) continue
+      let ref
+      if (bot.model) {
+        if (isLocal(bot.model) || byRef.has(bot.model) || (failed.has(splitRef(bot.model)?.provider) && !refused.has(bot.model))) {
+          ref = bot.model
+        } else {
+          ref = usableByRef.has(bot.appliedModel) ? bot.appliedModel : defaultFallback
+        }
+      } else if (bot.appliedModel && (usableByRef.has(bot.appliedModel) || localByRef.has(bot.appliedModel))) {
+        ref = bot.appliedModel
+      } else {
+        ref = fallback
+      }
+      const provider = ref === undefined ? undefined : splitRef(ref)?.provider
+      const entry = ref === undefined ? undefined : (usableByRef.get(ref) ?? localByRef.get(ref))
+      memberRoutes.push({ ref, provider, entry })
+    }
+
+    const providers = new Set(memberRoutes.map(item => item.provider).filter(Boolean))
+    const sharedProvider = memberRoutes.length > 0
+      && memberRoutes.every(item => item.provider !== undefined)
+      && providers.size === 1
+      ? [...providers][0]
+      : undefined
+
+    const probeOptions = { scopes }
+    let deferred = false
+    if (sharedProvider !== undefined) {
+      // Preserve an existing room Session already aligned to the shared provider while
+      // its catalog or workspace listing is transiently unavailable; fresh Sessions still
+      // fall back to a healthy image-capable route and keep a retry so they realign once
+      // the provider recovers.
+      if (failed.has(sharedProvider)) {
+        deferred = true
+        if (await isSessionOnProvider(sessionId, sharedProvider)) return { ref: undefined, retry: true }
+      } else {
+        const rankedShared = rankRoomEntries(memberRoutes)
+        const sharedMemberImage = await firstRoomModel(rankedShared, sessionId, room, probeOptions)
+        if (sharedMemberImage.ref !== undefined) return { ref: sharedMemberImage.ref, retry: false }
+        // All members use text-only models on this provider: stay on the same provider
+        // via another image-capable route if it serves one, preserving region isolation.
+        const sameProviderUsable = await firstRoomModel(usable.filter(entry => entry.provider === sharedProvider), sessionId, room, probeOptions)
+        if (sameProviderUsable.ref !== undefined) return { ref: sameProviderUsable.ref, retry: false }
+        const sameProviderLocal = await firstRoomModel(local.filter(entry => entry.provider === sharedProvider), sessionId, room, probeOptions)
+        if (sameProviderLocal.ref !== undefined) return { ref: sameProviderLocal.ref, retry: false }
+        if (sharedMemberImage.unknown || sameProviderLocal.unknown) {
+          deferred = true
+          if (await isSessionOnProvider(sessionId, sharedProvider)) return { ref: undefined, retry: true }
+        }
+      }
+    }
+
+    if (fallback !== undefined && await acceptsImages(byRef.get(fallback))) return { ref: fallback, retry: deferred }
+    const memberUsable = await firstRoomModel(rankRoomEntries(memberRoutes.filter(item => item.entry !== undefined && !isLocal(item.entry.ref))), sessionId, room, probeOptions)
+    if (memberUsable.ref !== undefined) return { ref: memberUsable.ref, retry: deferred }
+    const anyUsable = await firstRoomModel(usable, sessionId, room, probeOptions)
+    if (anyUsable.ref !== undefined) return { ref: anyUsable.ref, retry: deferred }
+    const memberLocal = await firstRoomModel(rankRoomEntries(memberRoutes.filter(item => item.entry !== undefined && isLocal(item.entry.ref))), sessionId, room, probeOptions)
+    if (memberLocal.ref !== undefined) return { ref: memberLocal.ref, retry: deferred }
+    const anyLocal = await firstRoomModel(local, sessionId, room, probeOptions)
+    if (anyLocal.ref !== undefined) return { ref: anyLocal.ref, retry: deferred }
+    if (sharedProvider !== undefined && !deferred) {
+      const sharedText = await firstRoomModel(rankRoomEntries(memberRoutes), sessionId, room, { requireImage: false, scopes })
+      if (sharedText.ref !== undefined) return { ref: sharedText.ref, retry: false }
+      if (sharedText.unknown) {
+        deferred = true
+        if (await isSessionOnProvider(sessionId, sharedProvider)) return { ref: undefined, retry: true }
+      }
+    }
+    return { ref: fallback, retry: deferred }
   }
 
   // The Sessions whose selection failed. The models may not change again, so the next
@@ -1448,39 +2072,77 @@ export function install(rt) {
   // Sessions that are permanently gone (`session/not-found`) are dropped from retries
   // and logged once instead of spamming diagnostics on every sync tick (#2265).
   const roomRetry = new Map()
+  const roomSelecting = new Map()
   const missingRoomSessions = new Set()
   // Active task or group member Sessions (not the foreground chat) whose Session is gone:
   // their model cannot be applied again this run, and they do not set `bot.sessionMissing`.
   const goneParts = new Set()
   async function selectRoomSession(sessionId, room = rt.roomOf?.(sessionId), { force = false } = {}) {
     if (readOnly()) return
-    if (missingRoomSessions.has(sessionId)) {
-      if (!force) {
+    const roomGone = () => room !== undefined
+      && (rt.deletingRooms?.has(room.id) === true || (rt.roomOf !== undefined && rt.roomOf(room.id) !== room))
+    const prior = roomSelecting.get(sessionId)
+    const run = (prior ?? Promise.resolve()).then(async () => {
+      if (readOnly() || llm() === undefined) return
+      if (roomGone()) {
         roomRetry.delete(sessionId)
         return
       }
-      missingRoomSessions.delete(sessionId)
-    }
-    const forced = force === true || roomRetry.get(sessionId) === true
+      if (missingRoomSessions.has(sessionId)) {
+        if (!force) {
+          roomRetry.delete(sessionId)
+          return
+        }
+        missingRoomSessions.delete(sessionId)
+      }
+      const forced = force === true || roomRetry.get(sessionId) === true
+      try {
+        const scopes = new Map()
+        const { ref, retry } = await roomModel(sessionId, room, { scopes })
+        if (readOnly() || llm() === undefined) return
+        if (roomGone()) {
+          roomRetry.delete(sessionId)
+          return
+        }
+        if (ref === undefined) {
+          if (retry || forced) roomRetry.set(sessionId, forced)
+          return
+        }
+        const route = splitRef(ref)
+        const applied = sessionSelections.get(sessionId)
+        if (!forced && applied !== undefined && sameSelection(applied, route)) {
+          if (retry) roomRetry.set(sessionId, false)
+          else roomRetry.delete(sessionId)
+          return
+        }
+        const modelScope = isLocal(ref)
+          ? await roomLocalScope(scopes, sessionId, room, ref)
+          : { cwd: room?.workDir }
+        await selectSessionModel(sessionId, route, { force: forced, modelScope })
+        if (llm() === undefined || readOnly()) return
+        if (roomGone()) {
+          roomRetry.delete(sessionId)
+          return
+        }
+        if (retry) roomRetry.set(sessionId, forced)
+        else roomRetry.delete(sessionId)
+      } catch (error) {
+        if (isMissingSessionError(error)) {
+          roomRetry.delete(sessionId)
+          missingRoomSessions.add(sessionId)
+          rt.warn('ds-bot: group Session %s no longer exists; stopped retrying model selection: %s', sessionId, error)
+          return
+        }
+        roomRetry.set(sessionId, forced)
+        rt.warn('ds-bot: model for the group Session %s not applied: %s', sessionId, error)
+      }
+    })
+    const settled = run.catch(() => {})
+    roomSelecting.set(sessionId, settled)
     try {
-      const ref = await roomModel(sessionId, room)
-      if (ref === undefined) return
-      const route = splitRef(ref)
-      const applied = sessionSelections.get(sessionId)
-      if (!forced && applied !== undefined && sameSelection(applied, route)) { roomRetry.delete(sessionId); return }
-      const modelScope = await sessionModelScope(sessionId, { cwd: room?.workDir }, ref)
-      await selectSessionModel(sessionId, route, { force: forced, modelScope })
-      if (llm() === undefined || readOnly()) return
-      roomRetry.delete(sessionId)
-    } catch (error) {
-      if (isMissingSessionError(error)) {
-        roomRetry.delete(sessionId)
-        missingRoomSessions.add(sessionId)
-        rt.warn('ds-bot: group Session %s no longer exists; stopped retrying model selection: %s', sessionId, error)
-        return
-      }
-      roomRetry.set(sessionId, forced)
-      rt.warn('ds-bot: model for the group Session %s not applied: %s', sessionId, error)
+      await run
+    } finally {
+      if (roomSelecting.get(sessionId) === settled) roomSelecting.delete(sessionId)
     }
   }
   async function syncRoomSessions() {
@@ -1660,9 +2322,131 @@ export function install(rt) {
 
   // A Bot's turn can only start on a Session DSH can reach, so its start is a good
   // moment for the one retry a recorded failure is waiting for (#1937). No record, no
-  // work: a team whose models are applied never pays for this.
-  async function retryModel(botId) {
-    if (readOnly() || botId === undefined || !botHasRetry(botId)) return
+  // work: a team whose models are applied never pays for this. When `sessionId` is
+  // given, only that Session is retried so unrelated failures (e.g. a damaged DM
+  // Session) never block or slow down a group member wake.
+  async function retryModel(botId, sessionId) {
+    if (readOnly() || botId === undefined) return
+    if (sessionId !== undefined) {
+      const MAX_RETRY_MODEL_PASSES = 8
+      for (let attempt = 0; attempt < MAX_RETRY_MODEL_PASSES; attempt += 1) {
+        if (readOnly() || llm() === undefined) return
+        const bot = state.bots?.[botId]
+        if (bot === undefined) {
+          clearBotRetries(botId)
+          return
+        }
+        const record = sessionRetry.get(sessionId)
+        if (record === undefined) {
+          const waited = await waitForInFlightApplyModels(botId, sessionId)
+          if (waited) continue
+          return
+        }
+        if (record.botId !== botId) return
+        let expectedWriteGen = writeGenerationOf(sessionId)
+        const startModel = bot.model
+        const startEffort = bot.effort
+        const stillCurrent = () => llm() !== undefined
+          && !readOnly()
+          && state.bots?.[botId] === bot
+          && sessionRetry.get(sessionId) === record
+          && writeGenerationOf(sessionId) === expectedWriteGen
+          && bot.model === startModel
+          && bot.effort === startEffort
+        const handleSuperseded = async () => {
+          if (readOnly() || llm() === undefined || state.bots?.[botId] !== bot) return false
+          const waited = await waitForInFlightApplyModels(botId, sessionId)
+          if (waited) return true
+          const latest = sessionRetry.get(sessionId)
+          return latest !== undefined
+            && (latest !== record || writeGenerationOf(sessionId) !== expectedWriteGen || bot.model !== startModel || bot.effort !== startEffort)
+        }
+        const ref = await desiredModel(bot).catch(() => undefined)
+        if (!stillCurrent()) {
+          if (await handleSuperseded()) continue
+          return
+        }
+        if (ref === undefined) return
+        const owner = rt.groupOwners?.get(sessionId)
+        const task = owner === undefined ? taskOfSession(bot, sessionId) : undefined
+        const taskRoomId = owner === undefined ? (rt.taskOwners?.get(sessionId)?.roomId ?? task?.roomId) : undefined
+        const fallback = owner !== undefined
+          ? { cwd: rt.workDirOf?.(owner) }
+          : task?.workDir !== undefined
+            ? { cwd: task.workDir ?? undefined }
+            : taskRoomId !== undefined
+              ? { cwd: rt.workDirOf?.({ botId: bot.id, roomId: taskRoomId }) }
+              : { cwd: bot.workDir }
+        let sessionForced = record.force === true
+        try {
+          const picked = await botSessionRoute(bot, ref, sessionId, fallback)
+          if (!stillCurrent()) {
+            if (await handleSuperseded()) continue
+            return
+          }
+          if (picked === undefined) return
+          sessionForced ||= await needsEffortReset(sessionId, ref, picked.modelScope)
+          if (!stillCurrent()) {
+            if (await handleSuperseded()) continue
+            return
+          }
+          const applied = sessionSelections.get(sessionId)
+          if (!sessionForced && applied !== undefined && sameSelection(applied, picked.route)) {
+            settleSessionRetry(sessionId, false)
+            return
+          }
+          let admitted = false
+          await selectSessionModel(sessionId, picked.route, {
+            force: sessionForced,
+            modelScope: picked.modelScope,
+            guard: () => {
+              if (!stillCurrent()) {
+                admitted = false
+                return false
+              }
+              admitted = true
+              return true
+            },
+            onWriteGeneration: (prevGen, nextGen) => {
+              if (expectedWriteGen === prevGen) expectedWriteGen = nextGen
+            },
+          })
+          if (llm() === undefined || readOnly()) return
+          if (!admitted) {
+            if (await handleSuperseded()) continue
+            return
+          }
+          if (stillCurrent()) {
+            settleSessionRetry(sessionId, sessionForced)
+            return
+          }
+          if (await handleSuperseded()) continue
+          return
+        } catch (error) {
+          if (!stillCurrent()) {
+            if (await handleSuperseded()) continue
+            return
+          }
+          if (isMissingSessionError(error)) {
+            sessionRetry.delete(sessionId)
+            if (sessionId === rt.chatOf?.(bot.id)) {
+              bot.sessionMissing = sessionId
+              rt.warn('ds-bot: the Session of %s is gone; a new session can replace it: %s', bot.name, sessionId)
+              if (!readOnly()) await rt.save().catch(() => {})
+            } else {
+              goneParts.add(sessionId)
+              rt.warn('ds-bot: Session %s for %s no longer exists; stopped retrying model selection: %s', sessionId, bot.name, error)
+            }
+            return
+          }
+          noteSessionRetry(bot.id, sessionId, sessionForced)
+          rt.warn('ds-bot: model for %s in a group not applied: %s', bot.name, error)
+          return
+        }
+      }
+      return
+    }
+    if (!botHasRetry(botId)) return
     const bot = state.bots?.[botId]
     if (bot === undefined) {
       clearBotRetries(botId)
@@ -1712,10 +2496,15 @@ export function install(rt) {
 
   const forgetSessionModelRuntime = (sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
+    abortPendingRetries(sessionId)
+    retryAbortEpochs.delete(sessionId)
     rt.cancelEffortReplay(sessionId)
     stepOutput.delete(sessionId)
     stepAttemptActivity.delete(sessionId)
     effortSteps.delete(sessionId)
+    stepSelections.delete(sessionId)
+    activeWriteListeners.delete(sessionId)
+    sessionWriteGenerations.delete(sessionId)
     sessionSelections.delete(sessionId)
     selectedSessions.delete(sessionId)
     sessionRetry.delete(sessionId)
@@ -1735,21 +2524,32 @@ export function install(rt) {
     stepOutput.delete(id)
     stepAttemptActivity.delete(id)
     effortSteps.delete(id)
+    stepSelections.delete(id)
     sessionSelections.delete(id)
     selectedSessions.delete(id)
   })
   rt.onSessionReleased?.(forgetSessionModelRuntime)
+  const offSessionForgotten = rt.onSessionForgotten?.((sessionId) => {
+    forgetSessionModel(sessionId)
+  })
 
   ctx.effect?.(() => () => {
     closing = true
+    offSessionForgotten?.()
     lifetime.abort()
     for (const replay of effortReplays.values()) finishEffortReplay(replay)
+    effortReplayDiscards.clear()
     if (adaptersSyncTimer !== undefined) {
       clearTimeout(adaptersSyncTimer)
       adaptersSyncTimer = undefined
     }
+    for (const sid of retryAbortControllers.keys()) abortPendingRetries(sid)
+    retryAbortControllers.clear()
+    retryAbortEpochs.clear()
     stepOutput.clear()
     stepAttemptActivity.clear()
+    stepSelections.clear()
+    activeWriteListeners.clear()
     listingEpoch += 1
     listing = undefined
     listingInFlight = undefined
@@ -1758,6 +2558,7 @@ export function install(rt) {
     selectedSessions.clear()
     sessionRetry.clear()
     roomRetry.clear()
+    roomSelecting.clear()
     missingRoomSessions.clear()
     goneParts.clear()
     refused.clear()
@@ -1769,6 +2570,12 @@ export function install(rt) {
     hostClosing: () => llm() === undefined,
     catalog, prepareStateCatalog, cachedCatalog: () => answerable(visibleCatalog()), cachedDefault: () => pickDefault(visibleCatalog()),
     defaultRef, defaultModel, defaultBotModel, defaultEffort, isUsable, resolveModel, desiredModel, reasoningOf, resolveEffort, desiredEffort,
-    sessionModelScope, withSessionModelScope, selectSessionModel, applyModel, selectRoomSession, syncRoomSessions, waitForModel, syncModels, retryModel, reapplyModel, routeRefused, dropCatalog, assembleLlm, forgetSessionModel, noteProviderStreamDispatch,
+    sessionModelScope, withSessionModelScope, selectSessionModel, applyModel, selectRoomSession, syncRoomSessions, waitForModel, syncModels, retryModel, reapplyModel,
+    noteSessionModelRetry: (botId, sessionId, force) => {
+      const bot = state.bots?.[botId]
+      if (bot !== undefined) syncApplyTargetEpoch(botId, bot.model, bot.effort)
+      noteSessionRetry(botId, sessionId, force)
+    },
+    routeRefused, dropCatalog, assembleLlm, forgetSessionModel, noteProviderStreamDispatch,
   })
 }

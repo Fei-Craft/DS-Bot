@@ -8,7 +8,7 @@ export { canSetGoal, goalEventText, goalView, hasGoalAdmin } from '../../../../d
 
 const loadMod = createChunkLoader(
   () => import('../../../../ds-bot/src/client/goal.js'),
-  /\/goal(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'goal',
 )
 
 const LazyGoalIsland = createRetryableLazy(loadMod, m => m.GoalIsland)

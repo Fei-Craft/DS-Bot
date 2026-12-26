@@ -10,7 +10,7 @@
 //   2. PR merge guard (--mode pr-guard):
 //      node scripts/check-release-milestone.mjs --mode pr-guard --pr <num> --current-version 0.4.1
 //        [--repo Fei-Craft/DS-Bot] [--allow-missing-token] [--json]
-import { spawnSync } from 'node:child_process'
+import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -21,23 +21,39 @@ export const UI_SLOT_APPROVED_LABEL = 'ui-slot-approved'
 export const COMPOSER_SLOT_ALLOWLIST_FILE = 'ds-bot/test/composer-slot-allowlist.json'
 export const UI_ARCH_DEBT_FILE = 'ds-bot/test/ui-architecture-debt.json'
 export const STYLE_DEBT_FILE = 'ds-bot/test/style-debt.json'
+export const RT_CONTRACT_BASELINE_FILE = 'ds-bot/test/rt-contract-baseline.json'
 export const UI_GUARD_ENFORCEMENT_FILES = Object.freeze([
-  // Guard scripts, shared AST parser/facts, guard tests, and merge-guard
-  // workflow. Debt/allowlist JSONs already have dedicated increase-only
-  // checks (`composer-slot-allowlist-expansion` / `ui-debt-increase`), so
-  // shrinking debt or allowlists stays frictionless while weakening any
+  // Guard scripts, shared AST parser/facts, UI/repo/docs guard tests,
+  // ownership rules, and guard workflows. Debt/allowlist/baseline JSONs have
+  // dedicated increase-only checks (`ui-slot-allowlist-expansion`,
+  // `ui-debt-increase`, `style-debt-increase`, `rt-contract-baseline-expansion`),
+  // so shrinking debt or baselines stays frictionless while weakening any
   // guard still requires maintainer `ui-slot-approved`.
   'ds-bot/scripts/ui-architecture-guard.mjs',
   'ds-bot/scripts/composer-slot-guard.mjs',
   'ds-bot/scripts/style-debt.mjs',
+  'ds-bot/scripts/rt-contract.mjs',
+  'ds-bot/scripts/host-cycles.mjs',
   'ds-bot/scripts/lib/acorn.mjs',
   'ds-bot/scripts/lib/ast-facts.mjs',
   'ds-bot/test/ui-architecture-guard.test.js',
+  'ds-bot/test/ui-standard-guards.test.js',
   'ds-bot/test/composer-slot-guard.test.js',
   'ds-bot/test/style-debt.test.js',
+  'ds-bot/test/rt-contract.test.js',
+  'ds-bot/test/host-cycles.test.js',
+  'ds-bot/test/repo-invariants.test.js',
+  'ds-bot/test/docs-hygiene.test.js',
   'app/test/composer-slot-guard.test.mjs',
+  'app/test/ui-cycles.test.mjs',
+  'scripts/check-desktop-selectors.mjs',
+  'scripts/check-docs.mjs',
+  'scripts/check-pr-hygiene.mjs',
   'scripts/check-release-milestone.mjs',
+  'mobile/src/ui/architecture-guard.test.ts',
   '.github/workflows/pr-merge-guard.yml',
+  '.github/workflows/pr-triage-labels.yml',
+  '.github/CODEOWNERS',
 ])
 export const RELEASE_BLOCKER_LABEL = 'release-blocker'
 export const P0_LABEL = 'p0'
@@ -51,7 +67,15 @@ function itemHasLabel(item, targetLower) {
 }
 
 const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u
-const CLOSING_KEYWORD_RE = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?:\s*:\s*|\s+)(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d+)\b/giu
+// Whitespace inside one Markdown paragraph: spaces/tabs plus at most one soft line break.
+// A blank line (paragraph break) or a stripped-line sentinel never joins two tokens, so the
+// positive and negated closing patterns share exactly the same paragraph boundary.
+const SOFT_WS1 = '(?:[ \\t]+(?:\\r?\\n[ \\t]*)?|\\r?\\n[ \\t]*)'
+const SOFT_WS0 = '(?:[ \\t]*(?:\\r?\\n[ \\t]*)?)'
+const CLOSING_KEYWORD_RE = new RegExp(
+  `\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?:${SOFT_WS0}:${SOFT_WS0}|${SOFT_WS1})(?:([A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+))?#(\\d+)\\b`,
+  'giu',
+)
 
 /** Parse a semver string (with optional leading "v"). Returns null when invalid. */
 export function parseSemver(raw) {
@@ -140,23 +164,355 @@ export function extractClosingIssueNumbers(text, repo = DEFAULT_REPO) {
   return numbers
 }
 
-const REVERT_COMMIT_RE = /^\s*This reverts commit ([0-9a-f]{7,40})\b/gimu
 const REVERT_PREFIX_RE = /^(?:Revert|Reapply)\s+"/u
-const THIS_REVERTS_LINE_RE = /^\s*This reverts commit [^\r\n]*$/iu
+const THIS_REVERTS_LINE_RE = /^\s*(?:This\s+)?reverts?\s+commit\s+[^\r\n]*$/iu
 const BLOCKQUOTE_LINE_RE = /^\s*>/u
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/u
+const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u
+const BLOCKQUOTE_MARKER_RE = /^ {0,3}>/u
+const LIST_MARKER_RE = /^ {0,3}(?:[-*+]|(\d{1,9})[.)])(?= |$)/u
+const THEMATIC_BREAK_RE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/u
+const ATX_HEADING_RE = /^ {0,3}#{1,6}(?:[ \t]|$)/u
+const SETEXT_UNDERLINE_RE = /^ {0,3}(?:=+|-+)[ \t]*$/u
 const STRIPPED_LINE_BOUNDARY = '\x1f'
+// Placeholder for an inline HTML comment inside one visible paragraph. Negation matching treats
+// it as whitespace (`does not <!-- x --> fix #N` renders as one sentence); afterwards it becomes a
+// hard boundary so a comment can never join a positive keyword to an issue ref.
+const INLINE_COMMENT_GAP = '\x1e'
+const NEG_WS1 = '(?:[ \\t\\x1e]+(?:\\r?\\n[ \\t\\x1e]*)?|\\r?\\n[ \\t\\x1e]*)'
+const NEG_WS0 = '(?:[ \\t\\x1e]*(?:\\r?\\n[ \\t\\x1e]*)?)'
+// HTML code elements (`<pre>` blocks and inline `<code>`) hold examples, never directives.
+const HTML_CODE_OPEN_RE = /<(pre|code)(?=[\s>/])[^>]*>/iuy
+const BLANK_LINE_GAP_RE = /\n[ \t]*\n/u
+const CLOSING_ISSUE_REF = '(?:[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)?#\\d+\\b'
+const CLOSING_ADV = `(?:(?:fully|yet|completely|actually|auto|automatically|still)${NEG_WS1})?(?:auto[- ])?`
+const ANY_CLOSING_VERB = '(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)'
+const BARE_CLOSING_VERB = '(?:close|fix|resolve)'
+const REF_SEP = `(?:${NEG_WS0}:${NEG_WS0}|${NEG_WS1})`
+const NEGATED_CLOSING_START =
+  `(?:(?:\\b(?:does${NEG_WS1}not|doesn['’]t|do${NEG_WS1}not|don['’]t|did${NEG_WS1}not|didn['’]t|will${NEG_WS1}not|won['’]t|would${NEG_WS1}not|wouldn['’]t|should${NEG_WS1}not|shouldn['’]t|cannot|can['’]t|not|never|neither)${NEG_WS1}${CLOSING_ADV})|(?:暂不|不会|并未|并不|不是|并非|未|不)${NEG_WS0})${ANY_CLOSING_VERB}${REF_SEP}${CLOSING_ISSUE_REF}`
+const NEGATED_CLOSING_CONT =
+  `(?:(?:(?:,${NEG_WS0}|${NEG_WS1})(?:or|nor)(?:${NEG_WS1}(?:does|do|did|will)(?:${NEG_WS1}it)?)?${NEG_WS1}|${NEG_WS0}\\/${NEG_WS0}|${NEG_WS0}(?:或|或者)${NEG_WS0}|、${NEG_WS0})(?:${CLOSING_ADV}${ANY_CLOSING_VERB}${REF_SEP})?${CLOSING_ISSUE_REF}` +
+  `|` +
+  `(?:,${NEG_WS0}(?:and${NEG_WS1})?|${NEG_WS1}and${NEG_WS1}|，${NEG_WS0}(?:和|及|以及)?${NEG_WS0}|${NEG_WS0}(?:和|及|以及)${NEG_WS0})(?:${CLOSING_ADV}${BARE_CLOSING_VERB}${REF_SEP})?${CLOSING_ISSUE_REF})`
+const NEGATED_CLOSING_RE = new RegExp(`${NEGATED_CLOSING_START}(?:${NEGATED_CLOSING_CONT})*`, 'giu')
+// Markdown emphasis / strikethrough delimiter runs. `*` and `~` never occur in issue refs or repo
+// slugs; `_` only delimits emphasis when it is not intraword (so `my_org/my_repo#1` survives).
+const MARKDOWN_EMPHASIS_RE = /~~|\*+|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu
 
-function readGitCommitSubject(refSha, cwd = process.cwd(), cache = null) {
-  if (!refSha || !/^[0-9a-f]{7,40}$/iu.test(refSha)) return ''
-  const key = refSha.toLowerCase()
-  if (cache?.has(key)) return cache.get(key)
-  const subjectRes = spawnSync('git', ['show', '-s', '--format=%s', key], {
-    cwd,
-    encoding: 'utf8',
-  })
-  const subject = subjectRes.status === 0 ? (subjectRes.stdout || '').trim() : ''
-  cache?.set(key, subject)
-  return subject
+/** Remove Markdown emphasis delimiters so matching runs on the rendered (visible) words. */
+function stripMarkdownEmphasis(text) {
+  return String(text).replace(MARKDOWN_EMPHASIS_RE, '')
+}
+
+/**
+ * Find the `</tag>` closing an HTML code element in `rest`, skipping HTML comments so a
+ * `<!-- </pre> -->` inside the element never closes it early. Returns `{ index, length }` or
+ * `null` when the element is unclosed (including an unterminated comment).
+ */
+function findHtmlCodeClose(rest, tag) {
+  const closeRe = new RegExp(`<!--|</${tag}\\s*>`, 'giu')
+  let m
+  while ((m = closeRe.exec(rest)) !== null) {
+    if (m[0] !== '<!--') return { index: m.index, length: m[0].length }
+    const endIdx = rest.indexOf('-->', m.index + 4)
+    if (endIdx === -1) return null
+    closeRe.lastIndex = endIdx + 3
+  }
+  return null
+}
+
+function stripInlineCodeAndHtmlComments(text, sentinel = STRIPPED_LINE_BOUNDARY, { commentGap = sentinel, htmlCodeRanges = null } = {}) {
+  let out = ''
+  let i = 0
+  const len = text.length
+  while (i < len) {
+    if (text.startsWith('<!--', i)) {
+      const endIdx = text.indexOf('-->', i + 4)
+      if (endIdx !== -1) {
+        // A comment opening its own line is an HTML block (it ends the paragraph), and one spanning
+        // a blank line cannot sit inside a paragraph; only other comments are inline gaps.
+        const lineStart = text.lastIndexOf('\n', i - 1) + 1
+        const opensBlock = /^ {0,3}$/u.test(text.slice(lineStart, i))
+        const spansParagraphs = BLANK_LINE_GAP_RE.test(text.slice(i, endIdx))
+        out += opensBlock || spansParagraphs ? sentinel : commentGap
+        i = endIdx + 3
+        continue
+      }
+      // CommonMark HTML comment block without closing `-->` consumes through EOF.
+      out += sentinel
+      break
+    }
+    if (text[i] === '<') {
+      HTML_CODE_OPEN_RE.lastIndex = i
+      const open = HTML_CODE_OPEN_RE.exec(text)
+      if (open) {
+        const tag = open[1].toLowerCase()
+        const rest = text.slice(i + open[0].length)
+        const close = findHtmlCodeClose(rest, tag)
+        out += sentinel
+        if (close) {
+          const end = i + open[0].length + close.index + close.length
+          htmlCodeRanges?.push([i, end])
+          i = end
+          continue
+        }
+        // Unclosed: a `<pre>` HTML block runs to the end of the document, an inline `<code>`
+        // element to the end of its paragraph (fail closed either way).
+        if (tag === 'pre') {
+          htmlCodeRanges?.push([i, len])
+          break
+        }
+        const gap = BLANK_LINE_GAP_RE.exec(rest)
+        if (!gap) {
+          htmlCodeRanges?.push([i, len])
+          break
+        }
+        htmlCodeRanges?.push([i, i + open[0].length + gap.index])
+        i += open[0].length + gap.index
+        continue
+      }
+    }
+    if (text[i] === '`') {
+      let runEnd = i
+      while (runEnd < len && text[runEnd] === '`') runEnd += 1
+      const tickLen = runEnd - i
+      let j = runEnd
+      let closeEnd = -1
+      while (j < len) {
+        if (text[j] === sentinel) break
+        if (text[j] === '\n') {
+          let k = j + 1
+          while (k < len && (text[k] === ' ' || text[k] === '\t')) k += 1
+          if (k < len && text[k] === '\n') break
+        }
+        if (text[j] === '`') {
+          let cEnd = j
+          while (cEnd < len && text[cEnd] === '`') cEnd += 1
+          if (cEnd - j === tickLen) {
+            closeEnd = cEnd
+            break
+          }
+          j = cEnd
+          continue
+        }
+        j += 1
+      }
+      if (closeEnd !== -1) {
+        out += sentinel
+        i = closeEnd
+        continue
+      }
+      out += text.slice(i, runEnd)
+      i = runEnd
+      continue
+    }
+    out += text[i]
+    i += 1
+  }
+  return out
+}
+
+function expandTabs(line) {
+  if (!line.includes('\t')) return line
+  let out = ''
+  for (const ch of line) {
+    out += ch === '\t' ? ' '.repeat(4 - (out.length % 4)) : ch
+  }
+  return out
+}
+
+function countLeadingSpaces(s, from = 0) {
+  let i = from
+  while (i < s.length && s[i] === ' ') i += 1
+  return i - from
+}
+
+function classifyMarkdownLeaf(rest, canBeSetextUnderline = false) {
+  if (rest.trim() === '') return { kind: 'blank' }
+  if (countLeadingSpaces(rest) >= 4) return { kind: 'indented' }
+  if (canBeSetextUnderline && SETEXT_UNDERLINE_RE.test(rest)) return { kind: 'other' }
+  const openMatch = FENCE_OPEN_RE.exec(rest)
+  // CommonMark §4.5: backtick fence info strings cannot contain backticks
+  // (single-line ```Fixes #1``` is an inline code span, handled in pass 2).
+  if (openMatch && (openMatch[1][0] === '~' || !openMatch[2].includes('`'))) {
+    return { kind: 'fence', char: openMatch[1][0], len: openMatch[1].length }
+  }
+  if (THEMATIC_BREAK_RE.test(rest) || ATX_HEADING_RE.test(rest)) return { kind: 'other' }
+  return { kind: 'paragraph' }
+}
+
+/**
+ * Strip CommonMark fenced code blocks (3+ backticks/tildes, matching fence character & >= length,
+ * including unclosed fences to the end of their container), 4-space / tab indented code blocks,
+ * optional Markdown blockquotes, HTML comments, and exact-length inline code spans.
+ *
+ * Code blocks are detected relative to their CommonMark container (list items `-`/`*`/`+`/`1.`/`1)`
+ * and `>` blockquotes, including nested and lazy-continuation lines), so a fence or indented code
+ * block inside a list item (e.g. "- ```text\n  Fixes #481\n  ```") is stripped exactly like a
+ * top-level one, and a fence implicitly closes when its container ends.
+ */
+export function stripMarkdownCode(text, { stripBlockquotes = false, sentinel = STRIPPED_LINE_BOUNDARY } = {}) {
+  if (typeof text !== 'string' || text === '') return ''
+  const { cleanedLines } = scanMarkdownCodeLines(text, { stripBlockquotes, sentinel })
+  return stripInlineCodeAndHtmlComments(cleanedLines.join('\n'), sentinel)
+}
+
+/**
+ * Per-line mask (aligned with `text.split(/\r?\n/u)`) that is `true` for every line inside a
+ * fenced or indented code block or a Markdown blockquote (including lazy continuation lines),
+ * using the same CommonMark container rules as `stripMarkdownCode`, plus every line touched by an
+ * HTML `<pre>` / `<code>` element (the same regions `stripMarkdownCode` blanks). Lets callers
+ * rewrite only visible top-level Markdown lines without touching documentation examples.
+ */
+export function markdownCodeLineMask(text) {
+  if (typeof text !== 'string' || text === '') return []
+  const { cleanedLines, masked } = scanMarkdownCodeLines(text, { stripBlockquotes: true, sentinel: STRIPPED_LINE_BOUNDARY })
+  const joined = cleanedLines.join('\n')
+  const htmlCodeRanges = []
+  stripInlineCodeAndHtmlComments(joined, STRIPPED_LINE_BOUNDARY, { htmlCodeRanges })
+  if (htmlCodeRanges.length === 0) return masked
+  const lineStarts = [0]
+  for (let k = 0; k < joined.length; k += 1) {
+    if (joined[k] === '\n') lineStarts.push(k + 1)
+  }
+  const lineOf = (pos) => {
+    let lo = 0
+    let hi = lineStarts.length - 1
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1
+      if (lineStarts[mid] <= pos) lo = mid
+      else hi = mid - 1
+    }
+    return lo
+  }
+  for (const [start, end] of htmlCodeRanges) {
+    const last = lineOf(Math.max(start, end - 1))
+    for (let line = lineOf(start); line <= last; line += 1) masked[line] = true
+  }
+  return masked
+}
+
+function scanMarkdownCodeLines(text, { stripBlockquotes, sentinel }) {
+  const lines = text.split(/\r?\n/u)
+  const containers = []
+  let fence = null
+  let paragraphOpen = false
+  const cleanedLines = []
+  const masked = []
+  const keep = (line) => {
+    cleanedLines.push(line)
+    masked.push(false)
+  }
+  const strip = () => {
+    cleanedLines.push(sentinel)
+    masked.push(true)
+  }
+
+  for (const rawLine of lines) {
+    const line = expandTabs(rawLine)
+    let pos = 0
+    let matched = 0
+    for (; matched < containers.length; matched += 1) {
+      const container = containers[matched]
+      if (container.type === 'quote') {
+        const quoteMatch = BLOCKQUOTE_MARKER_RE.exec(line.slice(pos))
+        if (!quoteMatch) break
+        pos += quoteMatch[0].length
+        if (line[pos] === ' ') pos += 1
+      } else if (line.slice(pos).trim() === '') {
+        // CommonMark §5.2: a list item can begin with at most one blank line.
+        if (container.empty) break
+      } else {
+        if (countLeadingSpaces(line, pos) < container.indent) break
+        pos += container.indent
+        container.empty = false
+      }
+    }
+
+    if (fence !== null) {
+      if (matched >= fence.depth) {
+        const closeMatch = FENCE_CLOSE_RE.exec(line.slice(pos))
+        if (closeMatch && closeMatch[1][0] === fence.char && closeMatch[1].length >= fence.len) {
+          fence = null
+        }
+        strip()
+        continue
+      }
+      // The fence's container ended (code lines are never lazy continuations), closing the fence.
+      fence = null
+      paragraphOpen = false
+    }
+
+    const unmatched = containers.splice(matched)
+    let opened = 0
+    while (countLeadingSpaces(line, pos) < 4) {
+      const rest = line.slice(pos)
+      const quoteMatch = BLOCKQUOTE_MARKER_RE.exec(rest)
+      if (quoteMatch) {
+        pos += quoteMatch[0].length
+        if (line[pos] === ' ') pos += 1
+        containers.push({ type: 'quote' })
+        opened += 1
+        continue
+      }
+      if (THEMATIC_BREAK_RE.test(rest)) break
+      const interruptsParagraph = opened === 0 && unmatched.length === 0 && paragraphOpen
+      // A `-` setext underline directly under an open paragraph is a heading, not a list item.
+      if (interruptsParagraph && SETEXT_UNDERLINE_RE.test(rest)) break
+      const listMatch = LIST_MARKER_RE.exec(rest)
+      if (!listMatch) break
+      const markerEnd = listMatch[0].length
+      const after = rest.slice(markerEnd)
+      const gap = countLeadingSpaces(after)
+      const empty = after.trim() === ''
+      // CommonMark §5.2: an empty item or an ordered item not starting at 1 cannot interrupt a paragraph.
+      if (interruptsParagraph && (empty || (listMatch[1] !== undefined && Number(listMatch[1]) !== 1))) break
+      const indent = empty || gap >= 5 ? markerEnd + 1 : markerEnd + gap
+      containers.push({ type: 'item', indent, empty })
+      pos = Math.min(pos + indent, line.length)
+      opened += 1
+    }
+
+    const continuesParagraph = paragraphOpen && opened === 0
+    const leaf = classifyMarkdownLeaf(line.slice(pos), continuesParagraph && unmatched.length === 0)
+    if (unmatched.length > 0 && continuesParagraph && (leaf.kind === 'paragraph' || leaf.kind === 'indented')) {
+      // Lazy paragraph continuation keeps every unmatched container open.
+      containers.push(...unmatched)
+    }
+    // Decide quote membership only after lazy containers are restored: a lazy continuation line
+    // without its own `>` marker still belongs to the blockquote paragraph (CommonMark §5.1).
+    const inQuote = containers.some((c) => c.type === 'quote')
+    // An indented line only continues an open paragraph; otherwise it is an indented code block.
+    const nextParagraphOpen = leaf.kind === 'paragraph' || (leaf.kind === 'indented' && continuesParagraph)
+
+    if (leaf.kind === 'blank') {
+      paragraphOpen = false
+      keep(rawLine)
+      continue
+    }
+    if (stripBlockquotes && inQuote) {
+      paragraphOpen = nextParagraphOpen
+      strip()
+      continue
+    }
+    if (leaf.kind === 'fence') {
+      fence = { char: leaf.char, len: leaf.len, depth: containers.length }
+      paragraphOpen = false
+      strip()
+      continue
+    }
+    paragraphOpen = nextParagraphOpen
+    if (leaf.kind === 'indented') {
+      // Fail closed: indented lines are stripped even when CommonMark would treat them as a
+      // paragraph continuation, so code can never leak a closing keyword.
+      strip()
+      continue
+    }
+    keep(rawLine)
+  }
+
+  return { cleanedLines, masked }
 }
 
 /**
@@ -214,170 +570,48 @@ function stripRevertSubjectSpan(line, targetSubjects = []) {
 }
 
 /**
- * Strip auto-generated `Revert "<original subject>"` / `Reapply "<original subject>"` spans
- * (including edited subjects with trailing explanations, GitHub squash PR suffixes ` (#N)`,
- * bulleted squash lists, and merge-commit PR title lines), `This reverts commit <sha>.`
- * lines, and Markdown `>` blockquote lines so quoted original subjects or PR descriptions
- * never leak reverted closing keywords while author-written `Fixes #N` outside the quoted
- * span or in commit bodies still count.
- *
- * Stripped lines are replaced with a non-whitespace boundary sentinel (`\x1f`) rather than
- * deleted so surrounding lines (e.g. `## Follow-up fix` above a blockquote and `#123` below)
- * can never be joined across a removed line into a spurious closing directive.
+ * Strip Markdown code blocks (fenced, unclosed fenced, long fenced, 4-space/tab indented),
+ * inline code spans, HTML comments, Markdown blockquotes, negated closing phrases
+ * (`does not close #N`, `暂不 close #N`), `This reverts commit` / `Reverts commit` trailers,
+ * and auto-generated `Revert "..."` / `Reapply "..."` quoted spans before extracting closing
+ * keywords.
  */
-function stripRevertBoilerplate(body, targetSubjects = []) {
-  return body
+export function sanitizeClosingText(text, targetSubjects = []) {
+  if (typeof text !== 'string' || text === '') return ''
+  const normalizedTargets = targetSubjects.length > 0
+    ? [...new Set(targetSubjects.flatMap((s) => {
+      if (!s) return []
+      const stripped = stripInlineCodeAndHtmlComments(String(s))
+      return [String(s), stripped, stripMarkdownEmphasis(String(s)), stripMarkdownEmphasis(stripped)]
+    }))]
+    : []
+  const { cleanedLines } = scanMarkdownCodeLines(text, { stripBlockquotes: true, sentinel: STRIPPED_LINE_BOUNDARY })
+  const codeStripped = stripInlineCodeAndHtmlComments(cleanedLines.join('\n'), STRIPPED_LINE_BOUNDARY, {
+    commentGap: INLINE_COMMENT_GAP,
+  })
+  // Match negations and closing directives against the visible text: `does **not** fix #N`
+  // renders as "does not fix #N", so emphasis markers and inline comments must never split a
+  // negated phrase.
+  const visible = stripMarkdownEmphasis(codeStripped)
+  const negatedStripped = visible.replace(
+    NEGATED_CLOSING_RE,
+    // Keep the line structure intact when a negated phrase spans a soft line break.
+    (match) => match.split('\n').map(() => STRIPPED_LINE_BOUNDARY).join('\n'),
+  ).replaceAll(INLINE_COMMENT_GAP, STRIPPED_LINE_BOUNDARY)
+  return negatedStripped
     .split(/\r?\n/u)
     .map((line) => {
       if (THIS_REVERTS_LINE_RE.test(line) || BLOCKQUOTE_LINE_RE.test(line)) {
         return STRIPPED_LINE_BOUNDARY
       }
-      const cleaned = stripRevertSubjectSpan(line, targetSubjects)
+      const cleaned = stripRevertSubjectSpan(line, normalizedTargets)
       return cleaned.trim() === '' ? STRIPPED_LINE_BOUNDARY : cleaned
     })
     .join('\n')
 }
 
-function isShaInSet(sha, shaSet) {
-  if (!sha || !shaSet || shaSet.size === 0) return false
-  const needle = String(sha).trim().toLowerCase()
-  if (needle.length < 7) return false
-  if (shaSet.has(needle)) return true
-  for (const entry of shaSet) {
-    if (entry.startsWith(needle) || needle.startsWith(entry)) return true
-  }
-  return false
-}
-
-/**
- * Inspect `baseRef..headRef` chronologically (`git log --reverse`) to collect effective closing
- * issue numbers and effective reverted commit SHAs (respecting revert and re-revert chains).
- * Never throws when git history or refs are unavailable.
- */
-export function collectGitRangeState({
-  baseRef = 'origin/main',
-  headRef = 'HEAD',
-  repo = DEFAULT_REPO,
-  cwd = process.cwd(),
-} = {}) {
-  const empty = { closingIssues: new Set(), revertedShas: new Set() }
-  if (!headRef || !baseRef) return empty
-  // --topo-order guarantees parents are listed before their children once reversed, so a
-  // revert is always processed strictly after its target even across skewed committer clocks
-  // (the default date order can emit a parent after its child inside merge topologies).
-  const res = spawnSync('git', ['log', '--reverse', '--topo-order', '--format=%H%x1f%B%x1e', `${baseRef}..${headRef}`], {
-    cwd,
-    encoding: 'utf8',
-    maxBuffer: 16 * 1024 * 1024,
-  })
-  if (res.status !== 0 || !res.stdout) return empty
-
-  const commits = []
-  const bySha = new Map()
-  const externalReverts = new Map()
-
-  const findCommit = (refSha) => {
-    const exact = bySha.get(refSha)
-    if (exact) return exact
-    let matched = null
-    for (const c of commits) {
-      if (c.sha.startsWith(refSha)) {
-        if (matched !== null) return null
-        matched = c
-      }
-    }
-    return matched
-  }
-
-  const toggleTarget = (refSha, visited = new Set()) => {
-    if (!refSha || visited.has(refSha)) return
-    visited.add(refSha)
-    const target = findCommit(refSha)
-    if (target) {
-      target.active = !target.active
-      for (const nested of target.revertedTargets) {
-        toggleTarget(nested, visited)
-      }
-      return
-    }
-    externalReverts.set(refSha, (externalReverts.get(refSha) || 0) + 1)
-  }
-
-  for (const record of res.stdout.split('\x1e')) {
-    if (!record) continue
-    const sep = record.indexOf('\x1f')
-    if (sep <= 0) continue
-    const sha = record.slice(0, sep).trim().toLowerCase()
-    const body = record.slice(sep + 1)
-    if (!/^[0-9a-f]{7,40}$/u.test(sha)) continue
-    const revertedTargets = []
-    for (const match of body.matchAll(REVERT_COMMIT_RE)) {
-      revertedTargets.push(match[1].toLowerCase())
-    }
-    const entry = {
-      sha,
-      subject: body.split(/\r?\n/u, 1)[0] || '',
-      body,
-      revertedTargets,
-      active: true,
-    }
-    commits.push(entry)
-    bySha.set(sha, entry)
-    for (const targetSha of revertedTargets) {
-      toggleTarget(targetSha)
-    }
-  }
-
-  const externalSubjectCache = new Map()
-
-  const closingIssues = new Set()
-  const revertedShas = new Set()
-  for (const c of commits) {
-    if (!c.active) {
-      revertedShas.add(c.sha)
-    } else {
-      // Strip auto-quoted Revert/Reapply subject lines (including GitHub squash/merge
-      // revert PR titles), `This reverts commit` trailers, and Markdown quote lines
-      // while keeping author-written closing keywords in commit bodies intact.
-      const targetSubjects = []
-      for (const refSha of c.revertedTargets) {
-        const target = findCommit(refSha)
-        const subject = target?.subject || readGitCommitSubject(refSha, cwd, externalSubjectCache)
-        if (subject) targetSubjects.push(subject)
-      }
-      const text = stripRevertBoilerplate(c.body, targetSubjects)
-      for (const num of extractClosingIssueNumbers(text, repo)) {
-        closingIssues.add(num)
-      }
-    }
-  }
-  for (const [sha, count] of externalReverts.entries()) {
-    if (count % 2 === 1) revertedShas.add(sha)
-  }
-  return { closingIssues, revertedShas }
-}
-
-/**
- * Collect effective issue numbers closed by commits in `baseRef..headRef` in a local git checkout
- * (excluding commits reverted later in the same range).
- * Never throws when git history or refs are unavailable (returns an empty Set).
- */
-export function collectClosingIssuesFromGit({
-  baseRef = 'origin/main',
-  headRef = 'HEAD',
-  repo = DEFAULT_REPO,
-  cwd = process.cwd(),
-} = {}) {
-  return collectGitRangeState({ baseRef, headRef, repo, cwd }).closingIssues
-}
-
-function isCommitAncestor(commitSha, headRef, cwd = process.cwd()) {
-  if (!commitSha || !headRef || !/^[0-9a-f]{7,40}$/iu.test(commitSha)) return false
-  const res = spawnSync('git', ['merge-base', '--is-ancestor', commitSha, headRef], {
-    cwd,
-    encoding: 'utf8',
-  })
-  return res.status === 0
+export function extractEffectiveClosingIssueNumbers(text, repo = DEFAULT_REPO, targetSubjects = []) {
+  return extractClosingIssueNumbers(sanitizeClosingText(text, targetSubjects), repo)
 }
 
 /**
@@ -732,6 +966,10 @@ export function evaluateUiGuardChanges({
   baseStyleDebtError = false,
   headStyleDebt = null,
   styleDebtTouched = false,
+  baseRtContractBaseline = null,
+  baseRtContractBaselineError = false,
+  headRtContractBaseline = null,
+  rtContractBaselineTouched = false,
   uiSlotApprovedVerified = null,
   labels = [],
 } = {}) {
@@ -745,6 +983,7 @@ export function evaluateUiGuardChanges({
   const expandedSlots = []
   const increasedDebt = []
   const increasedStyleDebt = []
+  const expandedRtContractBaseline = []
 
   if (truncatedFileList) {
     reasons.push({
@@ -905,6 +1144,84 @@ export function evaluateUiGuardChanges({
     bucket: increasedStyleDebt,
   })
 
+  if (rtContractBaselineTouched || files.has(RT_CONTRACT_BASELINE_FILE)) {
+    if (baseRtContractBaselineError) {
+      reasons.push({
+        code: 'ui-guard-read-error',
+        message: `Failed to read base ${RT_CONTRACT_BASELINE_FILE}; refusing fail-open merge.`,
+      })
+    } else if (
+      !headRtContractBaseline
+      || typeof headRtContractBaseline !== 'object'
+      || Array.isArray(headRtContractBaseline)
+      || !headRtContractBaseline.overwrites
+      || typeof headRtContractBaseline.overwrites !== 'object'
+      || Array.isArray(headRtContractBaseline.overwrites)
+      || !headRtContractBaseline.externalHooks
+      || typeof headRtContractBaseline.externalHooks !== 'object'
+      || Array.isArray(headRtContractBaseline.externalHooks)
+    ) {
+      reasons.push({
+        code: 'rt-contract-baseline-expansion',
+        message: `${RT_CONTRACT_BASELINE_FILE} was deleted or has an invalid schema; restore a valid baseline.`,
+      })
+    } else {
+      const baseOverwrites = (
+        baseRtContractBaseline?.overwrites
+        && typeof baseRtContractBaseline.overwrites === 'object'
+        && !Array.isArray(baseRtContractBaseline.overwrites)
+      ) ? baseRtContractBaseline.overwrites : {}
+      const baseHooks = (
+        baseRtContractBaseline?.externalHooks
+        && typeof baseRtContractBaseline.externalHooks === 'object'
+        && !Array.isArray(baseRtContractBaseline.externalHooks)
+      ) ? baseRtContractBaseline.externalHooks : {}
+      let invalidSchema = false
+
+      for (const [key, headProviders] of Object.entries(headRtContractBaseline.overwrites)) {
+        if (!Array.isArray(headProviders) || headProviders.some(p => typeof p !== 'string' || p.trim() === '')) {
+          invalidSchema = true
+          expandedRtContractBaseline.push(`overwrites:${key}:<invalid-schema>`)
+          continue
+        }
+        const baseProviders = Object.hasOwn(baseOverwrites, key) && Array.isArray(baseOverwrites[key])
+          ? new Set(baseOverwrites[key])
+          : null
+        if (!baseProviders) {
+          expandedRtContractBaseline.push(`overwrites:${key} (new: ${headProviders.join(', ')})`)
+        } else {
+          const addedProviders = [...new Set(headProviders.filter(p => !baseProviders.has(p)))]
+          if (addedProviders.length > 0) {
+            expandedRtContractBaseline.push(`overwrites:${key} (+${addedProviders.join(', ')})`)
+          }
+        }
+      }
+
+      for (const [key, headDesc] of Object.entries(headRtContractBaseline.externalHooks)) {
+        if (typeof headDesc !== 'string' || headDesc.trim() === '') {
+          invalidSchema = true
+          expandedRtContractBaseline.push(`externalHooks:${key}:<invalid-schema>`)
+          continue
+        }
+        if (!Object.hasOwn(baseHooks, key)) {
+          expandedRtContractBaseline.push(`externalHooks:${key}`)
+        }
+      }
+
+      if (invalidSchema) {
+        reasons.push({
+          code: 'rt-contract-baseline-expansion',
+          message: `${RT_CONTRACT_BASELINE_FILE} contains invalid entries (${expandedRtContractBaseline.join(', ')}); fix the schema before merging.`,
+        })
+      } else if (expandedRtContractBaseline.length > 0 && !hasUiSlotApproved) {
+        reasons.push({
+          code: 'rt-contract-baseline-expansion',
+          message: `PR expands host rt contract baseline (${expandedRtContractBaseline.join(', ')}). Adding new overwrites or externalHooks in ${RT_CONTRACT_BASELINE_FILE} requires maintainer-verified "${UI_SLOT_APPROVED_LABEL}" label.`,
+        })
+      }
+    }
+  }
+
   const touchedEnforcement = UI_GUARD_ENFORCEMENT_FILES.filter(f => files.has(f))
   if (touchedEnforcement.length > 0 && !hasUiSlotApproved) {
     reasons.push({
@@ -919,6 +1236,7 @@ export function evaluateUiGuardChanges({
     expandedSlots,
     increasedDebt,
     increasedStyleDebt,
+    expandedRtContractBaseline,
     touchedEnforcement,
     reasons,
   }
@@ -1067,24 +1385,18 @@ async function paginateGitHub(initialUrl, options) {
 }
 
 /**
- * Determine whether an open issue has a merged PR (targeting `dev`, carrying a closing keyword
- * for `issueNumber`, and whose merge commit is an ancestor of `headRef` when checked locally)
- * so it will auto-close as soon as the release merges to `main`.
+ * Collect candidate closed same-repo PR numbers from an issue's timeline `cross-referenced`
+ * events. Candidate PRs are NEVER trusted via current REST `title`/`body`; callers MUST verify
+ * them through `verifyMergedPrsAtMerge` (GraphQL merge-time snapshot + sanitization).
  */
-async function isIssueFixedInDevViaTimeline({
+export async function collectCrossReferencedClosedPrs({
   issueNumber,
   repo,
   apiBase,
   token,
   fetchImpl,
-  baseRef,
-  headRef,
-  cwd,
-  checkAncestry,
-  revertedShas = null,
 }) {
   const base = apiBase.replace(/\/+$/u, '')
-  const allowedOrigin = new URL(base).origin
   const events = await paginateGitHub(
     `${base}/repos/${repo}/issues/${String(issueNumber)}/timeline?per_page=100`,
     { token, fetchImpl },
@@ -1098,33 +1410,7 @@ async function isIssueFixedInDevViaTimeline({
     const prNum = Number(src.number)
     if (Number.isSafeInteger(prNum) && prNum > 0) candidatePrs.add(prNum)
   }
-
-  for (const prNum of candidatePrs) {
-    const { data: pr } = await fetchJson(
-      `${base}/repos/${repo}/pulls/${String(prNum)}`,
-      { token, allowedOrigin, fetchImpl },
-    )
-    if (!pr?.merged || !pr.merged_at) continue
-    // Timeline PR titles may quote the original PR title rather than a single referenced
-    // commit subject, so always use fail-closed quote stripping here (no commit-subject guess).
-    const closedByBody = extractClosingIssueNumbers(stripRevertBoilerplate(`${pr.title || ''}\n${pr.body || ''}`), repo)
-    if (!closedByBody.has(issueNumber)) continue
-    if (checkAncestry) {
-      // Must be merged into headRef (e.g. dev), NOT already present on baseRef (main), and NOT
-      // reverted later within baseRef..headRef, so reopened or reverted fixes are never falsely
-      // exempted or auto-closed.
-      if (
-        isCommitAncestor(pr.merge_commit_sha, headRef, cwd)
-        && (!baseRef || !isCommitAncestor(pr.merge_commit_sha, baseRef, cwd))
-        && !isShaInSet(pr.merge_commit_sha, revertedShas)
-      ) {
-        return true
-      }
-    } else if (pr.base?.ref === 'dev' && !isShaInSet(pr.merge_commit_sha, revertedShas)) {
-      return true
-    }
-  }
-  return false
+  return candidatePrs
 }
 
 export async function runReleaseMilestoneCheck({
@@ -1145,16 +1431,20 @@ export async function runReleaseMilestoneCheck({
 }) {
   const parsed = parseSemver(version)
   if (parsed === null || parsed.prerelease) {
-    return evaluateReleaseMilestone({
-      targetVersion: version,
-      milestones: [],
-      openItems: [],
-      releaseBlockerItems: [],
-      ignorePrNumber,
-      allowOpen,
-      hotfix,
-      dailyTrain,
-    })
+    return {
+      ...evaluateReleaseMilestone({
+        targetVersion: version,
+        milestones: [],
+        openItems: [],
+        releaseBlockerItems: [],
+        ignorePrNumber,
+        allowOpen,
+        hotfix,
+        dailyTrain,
+      }),
+      gitClosingIssues: [],
+      verifiedClosingIssues: [],
+    }
   }
 
   const base = apiBase.replace(/\/+$/u, '')
@@ -1163,6 +1453,7 @@ export async function runReleaseMilestoneCheck({
   let releaseBlockerItems = []
   let gitClosingIssues = []
   let gitRevertedShas = new Set()
+  const verifiedClosingSet = new Set()
   const resolvedSet = new Set(
     [...(resolvedIssueNumbers || [])].map(Number).filter(n => Number.isSafeInteger(n) && n > 0),
   )
@@ -1172,13 +1463,6 @@ export async function runReleaseMilestoneCheck({
       `${base}/repos/${repo}/milestones?state=all&per_page=100`,
       { token, fetchImpl },
     )
-
-    if (headRef) {
-      const rangeState = collectGitRangeState({ baseRef, headRef, repo, cwd })
-      gitClosingIssues = [...rangeState.closingIssues].sort((a, b) => a - b)
-      gitRevertedShas = rangeState.revertedShas
-      for (const num of rangeState.closingIssues) resolvedSet.add(num)
-    }
 
     const milestone = findMilestoneForVersion(milestones, parsed.tag)
     if (milestone !== null && Number(milestone.open_issues ?? 0) > 0 && !hotfix) {
@@ -1196,9 +1480,36 @@ export async function runReleaseMilestoneCheck({
     }
 
     if (!hotfix && headRef) {
-      // Discover closing PRs via timeline for all open non-PR issues in the target milestone
-      // and (in dailyTrain mode) all open release-blocker issues, while keeping blocking logic
-      // strictly controlled by evaluateReleaseMilestone.
+      // Dynamic import keeps `scripts/check-release-milestone.mjs` standalone for
+      // `pr-merge-guard.yml` sparse checkouts while sharing the exact merge-snapshot,
+      // revert-filtering, and Markdown/negation verification engine with `release-auto-fixes.mjs`.
+      const {
+        analyzeGitReleaseRange,
+        collectClosingIssuesForRelease,
+        verifyCandidateIssuesInRange,
+      } = await import('./release-auto-fixes.mjs')
+
+      const range = analyzeGitReleaseRange({ baseRef, headRef, repo, cwd })
+      gitRevertedShas = range.revertedShas
+      const collected = await collectClosingIssuesForRelease({
+        baseRef,
+        headRef,
+        repo,
+        token,
+        apiBase: base,
+        cwd,
+        fetchImpl,
+        range,
+      })
+      gitClosingIssues = collected.bySource.commits
+      for (const num of collected.issues) {
+        resolvedSet.add(num)
+        verifiedClosingSet.add(num)
+      }
+
+      // Discover additional closing PRs via timeline for open non-PR issues in the target
+      // milestone and (in dailyTrain mode) open release-blocker issues, then verify every
+      // candidate PR through the same GraphQL merge-snapshot pipeline (never raw REST PR text).
       const candidateIssues = new Map()
       for (const item of openItems) {
         if (item && item.state !== 'closed' && !item.pull_request) candidateIssues.set(Number(item.number), item)
@@ -1209,30 +1520,29 @@ export async function runReleaseMilestoneCheck({
         }
       }
 
-      if (candidateIssues.size > 0) {
-        const hasLocalHead = spawnSync('git', ['rev-parse', '--verify', `${headRef}^{commit}`], { cwd, encoding: 'utf8' }).status === 0
-        for (const issue of candidateIssues.values()) {
-          const num = Number(issue.number)
-          if (resolvedSet.has(num)) continue
-          const fixedInDev = await isIssueFixedInDevViaTimeline({
-            issueNumber: num,
-            repo,
-            apiBase: base,
-            token,
-            fetchImpl,
-            baseRef,
-            headRef,
-            cwd,
-            checkAncestry: hasLocalHead,
-            revertedShas: gitRevertedShas,
-          })
-          if (fixedInDev) resolvedSet.add(num)
+      const pendingCandidates = [...candidateIssues.keys()].filter((num) => !resolvedSet.has(num))
+      if (pendingCandidates.length > 0) {
+        const timelineVerified = await verifyCandidateIssuesInRange({
+          issueNumbers: pendingCandidates,
+          collected,
+          range,
+          baseRef,
+          headRef,
+          repo,
+          token,
+          apiBase: base,
+          cwd,
+          fetchImpl,
+        })
+        for (const num of timelineVerified) {
+          resolvedSet.add(num)
+          verifiedClosingSet.add(num)
         }
       }
     }
   } catch (err) {
     // On fork PRs github.token may be present but restricted (401/403); gracefully skip only when allowed.
-    if (allowMissingToken && err instanceof GitHubApiError && (err.status === 401 || err.status === 403)) {
+    if (allowMissingToken && (err?.status === 401 || err?.status === 403)) {
       return {
         ok: true,
         skipped: true,
@@ -1241,6 +1551,7 @@ export async function runReleaseMilestoneCheck({
         blockingItems: [],
         resolvedPendingMain: [],
         gitClosingIssues,
+        verifiedClosingIssues: [],
         milestone: null,
       }
     }
@@ -1260,6 +1571,7 @@ export async function runReleaseMilestoneCheck({
       dailyTrain,
     }),
     gitClosingIssues,
+    verifiedClosingIssues: [...verifiedClosingSet].sort((a, b) => a - b),
   }
 }
 
@@ -1300,10 +1612,11 @@ export async function runPrMergeGuard({
     const allowlistTouched = changedFiles.includes(COMPOSER_SLOT_ALLOWLIST_FILE)
     const debtTouched = changedFiles.includes(UI_ARCH_DEBT_FILE)
     const styleDebtTouched = changedFiles.includes(STYLE_DEBT_FILE)
+    const rtContractBaselineTouched = changedFiles.includes(RT_CONTRACT_BASELINE_FILE)
     const enforcementTouched = UI_GUARD_ENFORCEMENT_FILES.some(f => changedFiles.includes(f))
 
     let uiGuard = null
-    if (truncatedFileList || allowlistTouched || debtTouched || styleDebtTouched || enforcementTouched) {
+    if (truncatedFileList || allowlistTouched || debtTouched || styleDebtTouched || rtContractBaselineTouched || enforcementTouched) {
       const baseRef = String(pr?.base?.sha || pr?.base?.ref || 'dev')
       const headRepoSlug = pr?.head?.repo?.full_name || repo
       const headRef = String(pr?.head?.sha || '')
@@ -1325,6 +1638,12 @@ export async function runPrMergeGuard({
       const headSD = styleDebtTouched && headRef
         ? await fetchRepoJsonContent({ base, repoSlug: headRepoSlug, filePath: STYLE_DEBT_FILE, ref: headRef, token, allowedOrigin, fetchImpl })
         : { value: null, error: false }
+      const baseRt = rtContractBaselineTouched
+        ? await fetchRepoJsonContent({ base, repoSlug: repo, filePath: RT_CONTRACT_BASELINE_FILE, ref: baseRef, token, allowedOrigin, fetchImpl })
+        : { value: null, error: false }
+      const headRt = rtContractBaselineTouched && headRef
+        ? await fetchRepoJsonContent({ base, repoSlug: headRepoSlug, filePath: RT_CONTRACT_BASELINE_FILE, ref: headRef, token, allowedOrigin, fetchImpl })
+        : { value: null, error: false }
       uiGuard = {
         changedFiles,
         truncatedFileList,
@@ -1340,6 +1659,10 @@ export async function runPrMergeGuard({
         baseStyleDebt: baseSD.value,
         baseStyleDebtError: baseSD.error,
         headStyleDebt: headSD.error ? null : headSD.value,
+        rtContractBaselineTouched,
+        baseRtContractBaseline: baseRt.value,
+        baseRtContractBaselineError: baseRt.error,
+        headRtContractBaseline: headRt.error ? null : headRt.value,
       }
     }
 
@@ -1473,6 +1796,21 @@ async function main(argv) {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  await main(process.argv.slice(2))
+function isExecutedAsCli(metaUrl) {
+  if (!process.argv[1]) return false
+  const entry = resolve(process.argv[1])
+  const self = fileURLToPath(metaUrl)
+  if (entry === self) return true
+  try {
+    return realpathSync(entry) === realpathSync(self)
+  } catch {
+    return false
+  }
+}
+
+if (isExecutedAsCli(import.meta.url)) {
+  main(process.argv.slice(2)).catch((err) => {
+    console.error(`check-release-milestone: ${err instanceof Error ? err.message : String(err)}`)
+    process.exit(1)
+  })
 }

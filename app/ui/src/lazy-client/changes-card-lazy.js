@@ -4,7 +4,7 @@ import { createCompactLazy } from './compact-lazy.js'
 export const ChangesCard = createCompactLazy({
   name: 'changes-card',
   load: () => import('../../../../ds-bot/src/client/changes-card.js'),
-  chunkPattern: /\/changes-card(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  chunkPattern: 'changes-card',
   pick: m => m.ChangesCard,
   shouldRender: props => props?.changes !== null
     && typeof props?.changes === 'object'

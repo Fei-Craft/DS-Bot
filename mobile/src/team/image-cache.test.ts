@@ -144,3 +144,23 @@ test('photoFromCachedImage extracts Photo from native data URIs and Web off-heap
   assert.equal(photoFromCachedImage({ uri: 'data:image/png;base64,', bytes: 0, objectUrl: false, at: 1 }), undefined)
   assert.equal(photoFromCachedImage(null), undefined)
 })
+
+test('fetchMarkdownImage decodes base64 UTF-8 image/svg+xml payloads with multi-byte characters', async () => {
+  clearAllImageCaches()
+  const expectedSvg = '<svg xmlns="http://www.w3.org/2000/svg"><text>架构图 · café 🚀</text></svg>'
+  const base64Svg = Buffer.from(expectedSvg, 'utf8').toString('base64')
+
+  const entry = await fetchMarkdownImage(
+    async () => ({ mime: 'image/svg+xml', bytes: base64Svg, rev: 'svg-rev-1' }),
+    undefined,
+    { sessionId: 's-svg', path: './diagram.svg', preview: false },
+    's-svg::./diagram.svg',
+  )
+
+  assert.equal(entry?.mime, 'image/svg+xml')
+  assert.equal(entry?.svg, expectedSvg)
+  assert.equal(entry?.rev, 'svg-rev-1')
+  assert.equal(entry?.bytes, expectedSvg.length)
+  assert.equal(entry?.objectUrl, false)
+  clearAllImageCaches()
+})

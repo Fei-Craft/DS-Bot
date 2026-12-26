@@ -1639,3 +1639,263 @@ test('legacy v5 ended mark without revision reconciles modified ended log once t
   assert.equal(totals(v2)['Chief/chat'], 10 + 250)
   await second.ctx.dispose()
 })
+
+test('sqliteLedger.owner fetches a single stored owner row by session id', async (t) => {
+  const { ledger } = await openBook(t)
+  assert.equal(ledger.owner('missing'), undefined)
+  ledger.setOwner('s-parent', { owner: 'b-old', name: 'OldBot' })
+  assert.deepEqual(ledger.owner('s-parent'), { owner: 'b-old', name: 'OldBot' })
+  assert.equal(ledger.owner('other'), undefined)
+})
+
+test('routine non-ownership saves keep ownershipRevision and cached owner/group maps intact', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-ownrev-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['b1'],
+    revision: 1,
+    bots: {
+      b1: { id: 'b1', sessionId: 's-b1', segments: [{ sessionId: 'b1', endedAt: LONG_AGO }], name: 'Chief', instructions: '', createdAt: 1 },
+      b2: { id: 'b2', sessionId: 's-b2', name: 'Writer', instructions: '', createdAt: 2 },
+    },
+    rooms: {
+      r1: { id: 'r1', name: 'Design', named: true, members: ['b1', 'b2'], admin: 'b1', mode: 'everyone', notice: '', sessions: { b1: 's-g1' }, segments: {}, log: [], createdAt: 3 },
+    },
+    agents: {
+      a1: { id: 'a1', name: 'DSH Agent', sessions: ['s-a1'], createdAt: 4 },
+    },
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+    whaleStored: true,
+  }))
+  const ctx = fakeContext()
+  ctx.sessionController = {
+    list: async () => ({ items: [] }),
+    projections: async () => ({ asOfSeq: -1, values: {} }),
+    page: async () => ({ records: [], hasMore: false }),
+  }
+  const rt = apply(ctx, { home, usageRescanAfterMs: 0 })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  await rt.load()
+  const meter = ctx.listeners.get('llm/stream').at(-1)
+  const triggerStream = (sessionId) => meter({ sessionId, messages: [] }, () => 'ok')
+
+  // First journal populates the ownership snapshot cache and SQLite owners/kinds.
+  triggerStream('s-b1')
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  // Wrap chatOf and sessionOfRoom to detect any rebuild of ownershipSnapshot / inGroup.
+  let chatOfCalls = 0
+  let roomOfCalls = 0
+  const origChatOf = rt.chatOf
+  const origSessionOfRoom = rt.sessionOfRoom
+  rt.chatOf = (id) => { chatOfCalls += 1; return origChatOf(id) }
+  rt.sessionOfRoom = (room) => { roomOfCalls += 1; return origSessionOfRoom(room) }
+
+  const revBefore = rt.ownershipRevision()
+  const stateRevBefore = rt.state.revision
+  for (let i = 0; i < 5; i += 1) {
+    rt.state.prefs.counter = i
+    rt.state.exchanges.push({ id: `ex-${i}`, from: 'b1', to: 'b2', text: 'hi', time: i })
+    await rt.save()
+    // Repeated calls on an already-journaled session and a brand-new session both hit the cache.
+    triggerStream('s-b1')
+    triggerStream('s-g1')
+    triggerStream('s-b2')
+    rt.recordUsage({ sessionId: 's-a1', kind: 'title', provider: 'deepseek', model: 'v4-flash', usage: { inputTokens: 5, outputTokens: 2 } })
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+
+  assert.ok(rt.state.revision > stateRevBefore, 'routine saves must still advance state.revision')
+  assert.equal(rt.ownershipRevision(), revBefore, 'routine non-ownership saves must not advance ownershipRevision')
+  assert.equal(chatOfCalls, 0, 'routine saves must not rebuild owner map cache')
+  assert.equal(roomOfCalls, 0, 'routine saves must not rebuild group session set')
+
+  // Verify owners and group kind were still journaled accurately for all sessions.
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(join(home, 'usage.sqlite'))
+  try {
+    const ownerRow = id => db.prepare('SELECT owner, name FROM owners WHERE session = ?').get(id)
+    const kindRow = id => db.prepare('SELECT kind FROM kinds WHERE session = ?').get(id)
+    assert.deepEqual({ ...ownerRow('s-b1') }, { owner: 'b1', name: 'Chief' })
+    assert.deepEqual({ ...ownerRow('s-g1') }, { owner: 'b1', name: 'Chief' })
+    assert.deepEqual({ ...ownerRow('s-b2') }, { owner: 'b2', name: 'Writer' })
+    assert.deepEqual({ ...ownerRow('s-a1') }, { owner: 'agent:a1', name: 'DSH Agent' })
+    assert.equal(kindRow('s-g1')?.kind, 'group')
+  } finally {
+    db.close()
+  }
+})
+
+test('bot rename, segment rotation, room session addition, agent changes, and external adopt advance ownershipRevision and update journaled records', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-ownmut-'))
+  const statePath = join(home, 'state.json')
+  writeFileSync(statePath, JSON.stringify({
+    version: 1,
+    mainBotIds: ['b1'],
+    revision: 1,
+    bots: {
+      b1: { id: 'b1', sessionId: 's-b1', segments: [], name: 'Chief', instructions: '', createdAt: 1 },
+    },
+    rooms: {
+      r1: { id: 'r1', name: 'Alpha', named: true, members: ['b1'], admin: 'b1', mode: 'everyone', notice: '', sessions: {}, segments: {}, log: [], createdAt: 2 },
+    },
+    agents: {
+      a1: { id: 'a1', name: 'DSH Agent', sessions: ['s-a1'], createdAt: 3 },
+    },
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+    whaleStored: true,
+  }))
+  const ctx = fakeContext()
+  ctx.sessionController = {
+    list: async () => ({ items: [] }),
+    projections: async () => ({ asOfSeq: -1, values: {} }),
+    page: async () => ({ records: [], hasMore: false }),
+  }
+  const rt = apply(ctx, { home, usageRescanAfterMs: 0 })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  await rt.load()
+  const meter = ctx.listeners.get('llm/stream').at(-1)
+  const triggerStream = (sessionId) => meter({ sessionId, messages: [] }, () => 'ok')
+  const readLedger = async (sessionId) => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const db = new DatabaseSync(join(home, 'usage.sqlite'))
+    try {
+      const owner = db.prepare('SELECT owner, name FROM owners WHERE session = ?').get(sessionId)
+      const kind = db.prepare('SELECT kind FROM kinds WHERE session = ?').get(sessionId)
+      return { owner: owner ? { ...owner } : undefined, kind: kind?.kind }
+    } finally {
+      db.close()
+    }
+  }
+
+  triggerStream('s-b1')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.deepEqual((await readLedger('s-b1')).owner, { owner: 'b1', name: 'Chief' })
+
+  // 1. Bot rename
+  let rev = rt.ownershipRevision()
+  rt.state.bots.b1.name = 'Commander'
+  await rt.save()
+  assert.ok(rt.ownershipRevision() > rev, 'bot rename must advance ownershipRevision')
+  triggerStream('s-b1')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.deepEqual((await readLedger('s-b1')).owner, { owner: 'b1', name: 'Commander' })
+
+  // 2. Segment rotation
+  rev = rt.ownershipRevision()
+  rt.state.bots.b1.segments.push({ sessionId: 's-b1', endedAt: LONG_AGO })
+  rt.state.bots.b1.sessionId = 's-b1-v2'
+  await rt.save()
+  assert.ok(rt.ownershipRevision() > rev, 'segment rotation must advance ownershipRevision')
+  triggerStream('s-b1-v2')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.deepEqual((await readLedger('s-b1-v2')).owner, { owner: 'b1', name: 'Commander' })
+
+  // 3. Adding a room session
+  rev = rt.ownershipRevision()
+  rt.state.rooms.r1.sessions.b1 = 's-r1-b1'
+  await rt.save()
+  assert.ok(rt.ownershipRevision() > rev, 'adding a room session must advance ownershipRevision')
+  triggerStream('s-r1-b1')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.deepEqual(await readLedger('s-r1-b1'), { owner: { owner: 'b1', name: 'Commander' }, kind: 'group' })
+
+  // 4. Agent session & name update
+  rev = rt.ownershipRevision()
+  rt.state.agents.a1.sessions.push('s-a2')
+  rt.state.agents.a1.name = 'Renamed Agent'
+  await rt.save()
+  assert.ok(rt.ownershipRevision() > rev, 'agent session/name update must advance ownershipRevision')
+  triggerStream('s-a2')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.deepEqual((await readLedger('s-a2')).owner, { owner: 'agent:a1', name: 'Renamed Agent' })
+
+  // 5. External state adoption updates ownershipRevision immediately
+  rev = rt.ownershipRevision()
+  const external = JSON.parse(readFileSync(statePath, 'utf8'))
+  external.revision += 10
+  external.bots.b1.name = 'AdoptedChief'
+  external.rooms.r1.sessions.b1 = 's-r1-adopted'
+  writeFileSync(statePath, JSON.stringify(external))
+  // Simulate losing and reclaiming lock / external change detection on refresh.
+  await rt.refresh()
+  // If this host held the lock, force adoption via a save that sees the changed file stamp.
+  if (rt.ownershipRevision() === rev) {
+    await rt.save().catch(() => {})
+    await new Promise(resolve => setTimeout(resolve, 30))
+  }
+  assert.ok(rt.ownershipRevision() > rev, 'adopting external ownership change must advance ownershipRevision')
+  triggerStream('s-r1-adopted')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.deepEqual(await readLedger('s-r1-adopted'), { owner: { owner: 'b1', name: 'AdoptedChief' }, kind: 'group' })
+})
+
+test('deleted-parent child session resolves inherited owner via single-row lookup without calling book.owners()', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-child-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['b1'],
+    revision: 1,
+    bots: {
+      b1: { id: 'b1', sessionId: 's-b1', segments: [], name: 'Chief', instructions: '', createdAt: 1 },
+    },
+    rooms: {},
+    agents: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+    whaleStored: true,
+  }))
+  const listedItems = [
+    { sessionId: 's-mid', parentSessionId: 's-deleted-root', origin: 'subagent', projections: { kind: 'cached', asOfSeq: 0, values: {} } },
+    { sessionId: 's-leaf', parentSessionId: 's-mid', origin: 'subagent', projections: { kind: 'cached', asOfSeq: 0, values: {} } },
+  ]
+  const ctx = fakeContext()
+  ctx.sessionController = {
+    list: async () => ({ items: listedItems }),
+    projections: async () => ({ asOfSeq: -1, values: {} }),
+    page: async () => ({ records: [], hasMore: false }),
+  }
+  const rt = apply(ctx, { home, usageRescanAfterMs: 0 })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  await rt.load()
+  // Prime `listed` with the child chain while `s-deleted-root` is not yet in SQLite owners.
+  await rt.usageView({ timeZone: 'UTC' })
+
+  // Seed `s-deleted-root` in SQLite owners (simulating a previously journaled deleted bot).
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(join(home, 'usage.sqlite'))
+  db.prepare("INSERT OR REPLACE INTO owners (session, owner, name) VALUES ('s-deleted-root', 'b-gone', 'GoneBot')").run()
+  db.close()
+
+  // Trigger a model stream for `s-leaf`: journal must walk `s-leaf -> s-mid -> s-deleted-root`
+  // via the cached parent map and resolve `s-deleted-root` via single-row lookup.
+  const meter = ctx.listeners.get('llm/stream').at(-1)
+  meter({ sessionId: 's-leaf', messages: [] }, () => 'ok')
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  const verifyDb = new DatabaseSync(join(home, 'usage.sqlite'))
+  try {
+    const row = verifyDb.prepare('SELECT owner, name FROM owners WHERE session = ?').get('s-leaf')
+    assert.deepEqual(row ? { ...row } : undefined, { owner: 'b-gone', name: 'GoneBot' })
+  } finally {
+    verifyDb.close()
+  }
+})
+

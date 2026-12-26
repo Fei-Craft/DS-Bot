@@ -12,7 +12,7 @@
 import { createElement as h } from 'react'
 import { wrapCellBoundary } from './error-boundary.js'
 import { visibleKinds } from './request-registry.js'
-export { IntoTranscript } from './ui/deep-view.js'
+export { IntoTranscript } from './ui/deep-view-row.js'
 
 function KindSlot({ entry, ctx }) {
   return entry.render(ctx) ?? null

@@ -282,6 +282,87 @@ test('ledger.isPersisted stays false until disk write lands and turns true on di
 // rewrites the whole book from what memory holds when its turn comes, so the prepended
 // records stay at the head, the transformed ones keep their new identities, and nothing
 // either of them covers is lost from memory or disk.
+const leaseHost = (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-ledger-lease-'))
+  const state = { leaseChecks: 0, failLease: false }
+  const lease = Object.freeze({ epoch: 1, serial: 1, access: 'locked' })
+  const rt = {
+    home,
+    readOnly: () => undefined,
+    warn: () => {},
+    teamWriteLease: () => {
+      state.leaseChecks += 1
+      return lease
+    },
+    assertTeamWriteLease: () => {
+      if (state.failLease) throw Object.assign(new Error('lease lost'), { code: 'ELOCKLOST' })
+    },
+  }
+  install(rt)
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  return { rt, home, state }
+}
+
+test('ledger.isPersisted answers known-unpersisted records before open(book) and write-lease checks', async (t) => {
+  const { rt, state } = leaseHost(t)
+  const first = { seq: 1, who: 'User', text: 'durable' }
+  rt.ledger.append('group-r1', first)
+  await rt.ledger.written('group-r1')
+  const pending = { seq: 2, who: 'User', text: 'pending append' }
+  rt.ledger.append('group-r1', pending)
+  state.leaseChecks = 0
+  assert.equal(rt.ledger.isPersisted('group-r1', pending), false, 'append is unpersisted until its write settles')
+  assert.equal(state.leaseChecks, 0, 'the unpersisted short-circuit must not open the book or stat the lock')
+  await rt.ledger.written('group-r1')
+  state.leaseChecks = 0
+  assert.equal(rt.ledger.isPersisted('group-r1', pending), true)
+  assert.equal(state.leaseChecks, 1, 'a persisted probe resolves the write lease once through open(book)')
+})
+
+test('ledger.persistedSnapshot validates the book and lease once and checks records in O(1)', async (t) => {
+  const { rt, state } = leaseHost(t)
+  const records = Array.from({ length: 200 }, (_, i) => ({ seq: i + 1, who: 'User', text: `row-${i + 1}` }))
+  for (const rec of records) rt.ledger.append('group-r1', rec)
+  await rt.ledger.written('group-r1')
+  rt.ledger.records('group-r1')
+  state.leaseChecks = 0
+  const snapshot = rt.ledger.persistedSnapshot('group-r1')
+  assert.equal(state.leaseChecks, 1, 'snapshot resolves open(book)/write-lease once')
+  assert.equal(records.every(rec => snapshot(rec)), true)
+  assert.equal(state.leaseChecks, 1, 'per-record checks must not re-open the book or re-check the lock')
+  assert.equal(snapshot({ seq: 1, who: 'User', text: 'different object' }), false, 'same seq with a different object is not persisted')
+  assert.equal(snapshot(null), false)
+  assert.equal(snapshot({ who: 'User', text: 'no seq' }), false)
+
+  const unpersisted = { seq: 201, who: 'User', text: 'in flight' }
+  rt.ledger.append('group-r1', unpersisted)
+  state.leaseChecks = 0
+  const beforeWrite = rt.ledger.persistedSnapshot('group-r1')
+  assert.equal(beforeWrite(unpersisted), false, 'a record queued after the snapshot stays unpersisted until written')
+  assert.equal(state.leaseChecks, 1)
+  await rt.ledger.written('group-r1')
+  state.leaseChecks = 0
+  const afterWrite = rt.ledger.persistedSnapshot('group-r1')
+  assert.equal(state.leaseChecks, 1)
+  assert.equal(afterWrite(unpersisted), true, 'a fresh snapshot after the await observes the durable write')
+  assert.equal(state.leaseChecks, 1)
+})
+
+test('ledger.persistedSnapshot and isPersisted reject pendingImport and non-member records', (t) => {
+  const { rt, state } = leaseHost(t)
+  rt.ledger.importer('pair-', () => [{ seq: 1, who: 'User', text: 'from before' }])
+  state.failLease = true
+  const entry = rt.ledger.open('pair-r1')
+  assert.notEqual(entry.pendingImport, undefined, 'lease failure leaves the import pending')
+  const imported = entry.records[0]
+  const snapshot = rt.ledger.persistedSnapshot('pair-r1')
+  state.leaseChecks = 0
+  assert.equal(snapshot(imported), false)
+  assert.equal(snapshot({ seq: 1, who: 'User', text: 'from before' }), false)
+  assert.equal(state.leaseChecks, 0, 'pendingImport snapshot answers from memory')
+  assert.equal(rt.ledger.isPersisted('pair-r1', { seq: 1, who: 'User', text: 'other' }), false)
+})
+
 test('mergeRecords followed synchronously by prepend keeps prepended, transformed, and untouched records in order', async (t) => {
   const { rt, file } = host(t)
   rt.ledger.append('group-r1', { seq: 3, text: 'base secret' })

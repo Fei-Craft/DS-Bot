@@ -187,13 +187,13 @@ export function TelemetryNotice({ actions, leaving = false, onDone }) {
 export const PRIVACY_CSS = `
 .bt-priv-banner{margin:0 4px 12px;color:var(--bt-warn)}
 .bt-ui-dialog-mask[data-leaving]>.bt-priv-dialog{animation:bt-dialog-sink .16s ease forwards}
-.bt-priv-dialog{position:relative;z-index:1;width:min(460px,100%);background:var(--bt-main);color:var(--bt-ink);border:.5px solid var(--bt-line-2);border-radius:16px;box-shadow:0 24px 80px rgba(0,0,0,.24);padding:20px;display:flex;flex-direction:column;gap:14px;animation:bt-dialog-rise ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
+.bt-priv-dialog{position:relative;z-index:1;box-sizing:border-box;width:min(460px,100%);max-height:min(760px,calc(100% - 16px));overflow-y:auto;background:var(--bt-main);color:var(--bt-ink);border:.5px solid var(--bt-line-2);border-radius:16px;box-shadow:0 24px 80px rgba(0,0,0,.24);padding:20px;display:flex;flex-direction:column;gap:14px;animation:bt-dialog-rise ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
 .bt-priv-head{display:flex;align-items:flex-start;gap:12px}
 .bt-priv-icon{flex:none;width:36px;height:36px;border-radius:10px;background:var(--bt-hover);color:var(--bt-accent);display:inline-flex;align-items:center;justify-content:center}
 .bt-priv-head-copy{min-width:0;display:flex;flex-direction:column;gap:4px}
 .bt-priv-title{margin:0;font-size:15px;line-height:20px;font-weight:600;color:var(--bt-ink)}
 .bt-priv-sub{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
-.bt-priv-card{overflow:hidden}
+.bt-priv-card{flex-shrink:0;overflow:hidden}
 .bt-priv-row{cursor:default}
 .bt-priv-row:hover{background:none}
 .bt-priv-foot-note{margin:0 2px;font-size:12px;line-height:16px;color:var(--bt-ink-3)}

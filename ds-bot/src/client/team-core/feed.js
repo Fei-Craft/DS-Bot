@@ -150,7 +150,11 @@ export function createFeedController({
         const owner = r?.byId?.[data.sessionId]?.id ?? r?.roomsById?.[data.sessionId]?.id
         if (owner) keys.add(owner)
       }
-      const receipt = [{ requestId: reqId, durable: true }]
+      const receipt = [{
+        requestId: reqId,
+        durable: true,
+        ...(data.recovered === true ? { recovered: true } : {}),
+      }]
       for (const key of keys) reconcileFailedSends(key, receipt)
     }
     chat.emit(event, data)

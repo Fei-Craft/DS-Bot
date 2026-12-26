@@ -397,7 +397,7 @@ test('lookupExecutableTool honors toolStep on DSH 0.2.3, vault_shell works on 0.
   const set022 = CodeModeExecutor.prototype.programToolSet.call(fakeCodeMode022, { agent }, { hybrid: true })
   assert.deepEqual([...set022.view(agent).keys()], [nativeName, 'read'])
   assert.equal(set022.view({ id: 'other' }).size, 0)
-  // - DSH 0.2.3 (no `definitions`/`executable`, PTC/composable root): fails closed (empty Map, no TypeError)
+  // - DSH 0.2.3 (no `definitions`/`executable`, PTC/composable root): fails closed and says why,
   //   instead of approximating program bindings from `tools.getAll()`.
   const ptcRoot023 = {
     getAll: () => [{ name: 'run_code' }],
@@ -405,7 +405,7 @@ test('lookupExecutableTool honors toolStep on DSH 0.2.3, vault_shell works on 0.
   }
   const fakeCodeMode023 = { ctx: { tools: ptcRoot023 }, filterTools: undefined }
   const set023 = CodeModeExecutor.prototype.programToolSet.call(fakeCodeMode023, { agent }, { hybrid: true })
-  assert.equal(set023.view(agent).size, 0)
+  assert.throws(() => set023.view(agent), /its registry has no definitions\(\) or executable\(\)/)
   // - Explicit input.toolSet still works regardless of registry shape.
   const explicitSet = CodeModeExecutor.prototype.programToolSet.call(
     fakeCodeMode023,

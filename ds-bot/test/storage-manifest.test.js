@@ -249,6 +249,11 @@ test('privacy.js derives host protection lists from storage-manifest.js and prot
   const blockedKillList = await runRead(join(home, 'plugin-kill-list.json'))
   assert.equal(blockedKillList.ran, false, '<home>/plugin-kill-list.json must be blocked')
   assert.match(blockedKillList.error, /cannot read or modify DS Bot host state/i)
+  mkdirSync(join(home, 'chat-tails'), { recursive: true })
+  writeFileSync(join(home, 'chat-tails', 'b2.json'), '{"session":"b2","lastAt":1,"preview":"private preview"}')
+  const blockedTail = await runRead(join(home, 'chat-tails', 'b2.json'))
+  assert.equal(blockedTail.ran, false, '<home>/chat-tails/<botId>.json must be blocked even in a default non-private team')
+  assert.match(blockedTail.error, /cannot read or modify DS Bot host state/i)
 
   // Connector credential stores are host-owned in every team: a Bot in a
   // default non-private team can never read the X connector's Grok CLI

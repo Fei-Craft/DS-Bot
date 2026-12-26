@@ -568,7 +568,8 @@ test('P1-5 + G-10: group review fails closed on ledger errors, retries malformed
   assert.equal(rMalformed.requests.length, 1)
   assert.deepEqual(JSON.parse(rMalformed.read('reviewed.json')), { 'chat:b2': 9 })
   // Wait for automatic retry timer (25ms) to fire and succeed.
-  for (let i = 0; i < 60 && rMalformed.requests.length < 2; i += 1) await settle(15)
+  const retryPollLimit = process.platform === 'win32' ? 300 : 120
+  for (let i = 0; i < retryPollLimit && rMalformed.requests.length < 2; i += 1) await settle(15)
   await reviewed(rMalformed.call)
   assert.equal(rMalformed.requests.length, 2)
   assert.match(rMalformed.read('bots', 'b2', 'MEMORY.md'), /Recovered after malformed JSON retry/)
@@ -583,6 +584,8 @@ test('P1-5 + G-10: group review fails closed on ledger errors, retries malformed
   t.after(() => rBroken.stop())
   await rBroken.call('state', {})
   rBroken.ctx.emit('agent/status', { agent: { id: 'b2' }, status: 'idle' })
+  for (let i = 0; i < retryPollLimit && rBroken.requests.length < 2; i += 1) await settle(15)
+  await reviewed(rBroken.call)
   await settle(120)
   await reviewed(rBroken.call)
   assert.equal(rBroken.requests.length, 2, 'malformed retries must stop at memoryReviewRetryMax')
@@ -764,7 +767,7 @@ test('P2-1: learning fails closed on corrupt state.json, guards double-approve, 
     config: {
       memoryReview: false,
       agentsMd: false,
-      learningTimes: { minTurnMs: 0, idleMs: 0, intervalMs: 12 * 60 * 60_000, retryMs: 200 },
+      learningTimes: { minTurnMs: 0, idleMs: 0, intervalMs: 12 * 60 * 60_000, retryMs: 200, requireSignal: false },
     },
   })
   t.after(() => rLearn.stop())

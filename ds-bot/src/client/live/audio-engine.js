@@ -1,0 +1,429 @@
+// Full-duplex live audio capture, adaptive noise-floor VAD, 300ms pre-roll PCM
+// ring buffer, echo-transcript guard, and 16kHz/24kHz PCM DSP utilities.
+import { waveBytes } from '../speech.js'
+
+const TARGET_RATE = 16000
+const NOISE_DECAY_DOWN = 0.16
+const NOISE_DRIFT_UP = 0.02
+
+// Linear-interpolation resampler to 16 kHz mono Float32 for ASR and Gemini Live.
+export function downsampleTo16k(samples, inputRate) {
+  if (!(samples instanceof Float32Array) || samples.length === 0) return new Float32Array(0)
+  if (!Number.isFinite(inputRate) || inputRate <= 0 || inputRate === TARGET_RATE) return samples.slice()
+  const ratio = inputRate / TARGET_RATE
+  const outLength = Math.max(1, Math.round(samples.length / ratio))
+  const out = new Float32Array(outLength)
+  for (let i = 0; i < outLength; i += 1) {
+    const pos = i * ratio
+    const lo = Math.floor(pos)
+    const hi = Math.min(samples.length - 1, lo + 1)
+    const frac = pos - lo
+    out[i] = samples[lo] * (1 - frac) + samples[hi] * frac
+  }
+  return out
+}
+
+// Convert Float32 [-1, 1] PCM into little-endian Int16 bytes.
+export function encodePcm16(samples) {
+  const bytes = new Uint8Array(samples.length * 2)
+  const view = new DataView(bytes.buffer)
+  for (let i = 0; i < samples.length; i += 1) {
+    const v = Math.max(-1, Math.min(1, samples[i]))
+    view.setInt16(i * 2, v < 0 ? Math.round(v * 0x8000) : Math.round(v * 0x7fff), true)
+  }
+  return bytes
+}
+
+// Convert little-endian Int16 PCM bytes (e.g. Gemini Live 24kHz output) to Float32.
+export function decodePcm16ToFloat32(bytes) {
+  const count = Math.floor(bytes.byteLength / 2)
+  const out = new Float32Array(count)
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  for (let i = 0; i < count; i += 1) {
+    out[i] = view.getInt16(i * 2, true) / 0x8000
+  }
+  return out
+}
+
+// Circular Float32 ring buffer for pre-roll audio so the first syllable of an
+// utterance or barge-in is never clipped.
+export function createPcmRingBuffer(maxSamples) {
+  const cap = Math.max(1, Math.floor(maxSamples))
+  const buf = new Float32Array(cap)
+  let writeAt = 0
+  let filled = 0
+  return {
+    push(chunk) {
+      if (!chunk || chunk.length === 0) return
+      if (chunk.length >= cap) {
+        buf.set(chunk.subarray(chunk.length - cap))
+        writeAt = 0
+        filled = cap
+        return
+      }
+      const first = Math.min(chunk.length, cap - writeAt)
+      buf.set(chunk.subarray(0, first), writeAt)
+      if (first < chunk.length) {
+        buf.set(chunk.subarray(first), 0)
+      }
+      writeAt = (writeAt + chunk.length) % cap
+      filled = Math.min(cap, filled + chunk.length)
+    },
+    snapshot() {
+      if (filled === 0) return new Float32Array(0)
+      const out = new Float32Array(filled)
+      const start = (writeAt - filled + cap) % cap
+      const first = Math.min(filled, cap - start)
+      out.set(buf.subarray(start, start + first), 0)
+      if (first < filled) out.set(buf.subarray(0, filled - first), first)
+      return out
+    },
+    clear() {
+      writeAt = 0
+      filled = 0
+    },
+  }
+}
+
+// Adaptive noise-floor Voice Activity Detector with dedicated barge-in mode.
+// In idle listening, continuously tracks ambient room noise so quiet mics still
+// trigger and noisy rooms still detect silence. During Bot playback (`speaking:
+// true`), requires sustained loudness above the barge-in threshold for `bargeInMs`
+// before emitting `'barge-in'`.
+export function createAdaptiveVad({
+  initialNoise = 0.015,
+  minLoud = 0.045,
+  speechMargin = 2.6,
+  quietMargin = 1.6,
+  quietMs = 700,
+  bargeInMs = 180,
+  bargeInMargin = 3.2,
+  minBargeLoud = 0.085,
+  maxNoiseFloor = 0.14,
+} = {}) {
+  let floor = initialNoise
+  let spokeAt = 0
+  let quietSince = 0
+  let bargeSince = 0
+
+  const resetTurn = () => {
+    spokeAt = 0
+    quietSince = 0
+    bargeSince = 0
+  }
+
+  return {
+    noiseFloor: () => floor,
+    reset: resetTurn,
+    step(level, now, { speaking = false } = {}) {
+      const clamped = Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0
+      if (speaking) {
+        const bargeThreshold = Math.max(minBargeLoud, floor * bargeInMargin)
+        if (clamped >= bargeThreshold) {
+          bargeSince ||= now
+          if (now - bargeSince >= bargeInMs) {
+            spokeAt = now
+            quietSince = 0
+            bargeSince = 0
+            return 'barge-in'
+          }
+          return 'waiting'
+        }
+        bargeSince = 0
+        return 'waiting'
+      }
+
+      const loudThreshold = Math.max(minLoud, floor * speechMargin)
+      const quietThreshold = Math.max(minLoud * 0.55, floor * quietMargin)
+
+      if (!spokeAt) {
+        // Update ambient noise floor only when clearly below speech threshold.
+        if (clamped < loudThreshold) {
+          const alpha = clamped < floor ? NOISE_DECAY_DOWN : NOISE_DRIFT_UP
+          floor = Math.min(maxNoiseFloor, Math.max(0.004, floor + (clamped - floor) * alpha))
+          return 'waiting'
+        }
+        spokeAt = now
+        quietSince = 0
+        return 'speech'
+      }
+
+      if (clamped >= loudThreshold) {
+        quietSince = 0
+        return 'speech'
+      }
+      // Below speech threshold: advance silence timing even inside the hysteresis
+      // band (quietThreshold <= clamped < loudThreshold) with a modest hangover and
+      // gentle upward noise-floor adaptation so steady fan/keyboard noise never stalls
+      // an utterance until maxDurationSeconds.
+      if (clamped >= quietThreshold && clamped > floor) {
+        floor = Math.min(maxNoiseFloor, floor + (clamped - floor) * NOISE_DRIFT_UP)
+      }
+      quietSince ||= now
+      const endMs = clamped < quietThreshold ? quietMs : Math.round(quietMs * 1.4)
+      if (now - quietSince >= endMs) {
+        resetTurn()
+        return 'done'
+      }
+      return 'speech'
+    },
+  }
+}
+
+const ECHO_STRIP = /[\s\p{P}\p{S}]+/gu
+const normalizeEcho = text => String(text ?? '').toLowerCase().replace(ECHO_STRIP, '')
+
+// Detects when a barge-in transcript is just the Bot's own loudspeaker audio
+// leaking back into the microphone. Uses normalized substring + bigram overlap
+// on the recent spoken window; short distinct user commands ("stop", "等一下")
+// that are not in the spoken text pass straight through.
+export function isLikelyEcho(transcript, spokenWindow) {
+  const heard = normalizeEcho(transcript)
+  const spoken = normalizeEcho(spokenWindow)
+  if (!heard || !spoken) return false
+  if (heard.length > 60) return false
+  if (heard.length >= 3 && spoken.includes(heard)) return true
+  if (heard.length < 4 || spoken.length < 4) return false
+  const spokenBigrams = new Set()
+  for (let i = 0; i < spoken.length - 1; i += 1) spokenBigrams.add(spoken.slice(i, i + 2))
+  let hits = 0
+  const total = heard.length - 1
+  for (let i = 0; i < total; i += 1) {
+    if (spokenBigrams.has(heard.slice(i, i + 2))) hits += 1
+  }
+  return hits / total >= 0.72
+}
+
+const WORKLET_CODE = `
+class DsBotLivePcmProcessor extends AudioWorkletProcessor {
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0]
+    if (ch && ch.length > 0) {
+      const copy = new Float32Array(ch.length)
+      copy.set(ch)
+      this.port.postMessage(copy, [copy.buffer])
+    }
+    return true
+  }
+}
+registerProcessor('ds-bot-live-pcm', DsBotLivePcmProcessor)
+`
+
+const captureError = (kind, cause) => Object.assign(new Error(kind), { kind, cause })
+
+// Persistent full-duplex microphone capture. Opens one MediaStream with hardware
+// AEC/NS/AGC, keeps a 300ms 16kHz pre-roll buffer, and slices utterances into
+// 16kHz PCM16 WAV without reopening the mic between turns.
+export async function openLiveAudioCapture({ preRollMs = 300, maxUtteranceSeconds = 120, onPcm16 = null, onLevel = null } = {}) {
+  const devices = navigator.mediaDevices
+  if (!devices?.getUserMedia) throw captureError('unavailable')
+  let stream
+  try {
+    stream = await devices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      video: false,
+    })
+  } catch (error) {
+    throw captureError(error?.name === 'NotAllowedError' ? 'blocked' : 'failed', error)
+  }
+
+  let audio = null
+  let source = null
+  let processor = null
+  let silentGain = null
+  let workletUrl = null
+  let closed = false
+  let muted = false
+  let currentLevel = 0
+  let capturing = false
+  let utteranceChunks = []
+  let utteranceSamples = 0
+  const maxUtteranceSamples = Math.max(TARGET_RATE, Math.round(maxUtteranceSeconds * TARGET_RATE))
+  // Coalesce 16kHz PCM into ~60ms frames (960 samples) so Realtime WebSockets send
+  // ~17 frames/sec instead of spamming 128-sample AudioWorklet quanta (~375 frames/sec).
+  const PCM_CHUNK_SAMPLES = 960
+  let pcmPending = []
+  let pcmPendingSamples = 0
+  let lastLevelAt = 0
+  const preRoll = createPcmRingBuffer(Math.round((TARGET_RATE * preRollMs) / 1000))
+
+  const flushPcmPending = () => {
+    if (pcmPendingSamples === 0 || typeof onPcm16 !== 'function') {
+      pcmPending = []
+      pcmPendingSamples = 0
+      return
+    }
+    const merged = new Float32Array(pcmPendingSamples)
+    let offset = 0
+    for (const chunk of pcmPending) {
+      merged.set(chunk, offset)
+      offset += chunk.length
+    }
+    pcmPending = []
+    pcmPendingSamples = 0
+    onPcm16(encodePcm16(merged))
+  }
+
+  const handleSamples = (raw, sampleRate) => {
+    if (closed) return
+    if (muted) {
+      currentLevel = 0
+      return
+    }
+    let sum = 0
+    for (let i = 0; i < raw.length; i += 1) sum += raw[i] * raw[i]
+    const rms = Math.sqrt(sum / raw.length)
+    currentLevel = Math.min(1, rms * 4)
+
+    const pcm16k = downsampleTo16k(raw, sampleRate)
+    if (typeof onPcm16 === 'function' && pcm16k.length > 0) {
+      pcmPending.push(pcm16k)
+      pcmPendingSamples += pcm16k.length
+      if (pcmPendingSamples >= PCM_CHUNK_SAMPLES) flushPcmPending()
+    }
+    if (capturing) {
+      // Enforce a hard ceiling on buffered utterance samples so backgrounded tabs
+      // can never accumulate PCM memory unboundedly.
+      const remaining = maxUtteranceSamples - utteranceSamples
+      if (remaining > 0) {
+        const slice = pcm16k.length <= remaining ? pcm16k : pcm16k.subarray(0, remaining)
+        utteranceChunks.push(slice)
+        utteranceSamples += slice.length
+      }
+    } else {
+      preRoll.push(pcm16k)
+    }
+    if (typeof onLevel === 'function') {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+      if (now - lastLevelAt >= 20) {
+        lastLevelAt = now
+        onLevel(currentLevel, now)
+      }
+    }
+  }
+
+  try {
+    audio = new AudioContext()
+    if (audio.state === 'suspended' && typeof audio.resume === 'function') {
+      void audio.resume().catch(() => {})
+    }
+    source = audio.createMediaStreamSource(stream)
+    // Mute graph sink so mic audio is never echoed locally.
+    silentGain = audio.createGain()
+    silentGain.gain.value = 0
+    silentGain.connect(audio.destination)
+
+    let workletMounted = false
+    // Electron Desktop enforces `script-src 'self'` (which Chromium applies to AudioWorklet
+    // blob: modules), so skip the blob: addModule attempt inside the desktop shell to avoid
+    // a noisy CSP violation and attach ScriptProcessorNode directly.
+    const isDesktop = typeof globalThis !== 'undefined' && Boolean(globalThis.dsBotApp ?? globalThis.dshDesktop)
+    if (!isDesktop && audio.audioWorklet && typeof URL.createObjectURL === 'function' && typeof Blob === 'function') {
+      try {
+        workletUrl = URL.createObjectURL(new Blob([WORKLET_CODE], { type: 'application/javascript' }))
+        await audio.audioWorklet.addModule(workletUrl)
+        URL.revokeObjectURL(workletUrl)
+        workletUrl = null
+        const node = new AudioWorkletNode(audio, 'ds-bot-live-pcm')
+        node.port.onmessage = (event) => {
+          if (event.data instanceof Float32Array) handleSamples(event.data, audio.sampleRate)
+        }
+        source.connect(node)
+        node.connect(silentGain)
+        processor = node
+        workletMounted = true
+      } catch {
+        if (workletUrl) { URL.revokeObjectURL(workletUrl); workletUrl = null }
+      }
+    }
+
+    if (!workletMounted && typeof audio.createScriptProcessor === 'function') {
+      const node = audio.createScriptProcessor(2048, 1, 1)
+      node.onaudioprocess = (event) => {
+        const input = event.inputBuffer.getChannelData(0)
+        handleSamples(input, audio.sampleRate)
+      }
+      source.connect(node)
+      node.connect(silentGain)
+      processor = node
+    }
+    if (!processor) {
+      throw captureError('unavailable')
+    }
+  } catch (error) {
+    if (workletUrl) URL.revokeObjectURL(workletUrl)
+    stream.getTracks().forEach(track => track.stop())
+    void audio?.close().catch(() => {})
+    throw error
+  }
+
+  const close = () => {
+    if (closed) return
+    closed = true
+    capturing = false
+    utteranceChunks = []
+    utteranceSamples = 0
+    pcmPending = []
+    pcmPendingSamples = 0
+    currentLevel = 0
+    preRoll.clear()
+    try { processor?.disconnect() } catch {}
+    try { source?.disconnect() } catch {}
+    try { silentGain?.disconnect() } catch {}
+    stream.getTracks().forEach(track => track.stop())
+    void audio?.close().catch(() => {})
+  }
+
+  return {
+    stream,
+    level: () => (closed || muted ? 0 : currentLevel),
+    setMuted(next) {
+      muted = Boolean(next)
+      for (const track of stream.getAudioTracks()) track.enabled = !muted
+      if (muted) {
+        currentLevel = 0
+        capturing = false
+        utteranceChunks = []
+        utteranceSamples = 0
+        pcmPending = []
+        pcmPendingSamples = 0
+        preRoll.clear()
+      }
+    },
+    isMuted: () => muted,
+    beginUtterance() {
+      if (closed || muted || capturing) return
+      capturing = true
+      const lead = preRoll.snapshot()
+      preRoll.clear()
+      utteranceChunks = lead.length > 0 ? [lead] : []
+      utteranceSamples = lead.length
+    },
+    cancelUtterance() {
+      capturing = false
+      utteranceChunks = []
+      utteranceSamples = 0
+    },
+    finishUtterance(maxSeconds = 115) {
+      if (!capturing) return null
+      capturing = false
+      const chunks = utteranceChunks
+      const total = utteranceSamples
+      utteranceChunks = []
+      utteranceSamples = 0
+      if (total === 0) return null
+      const limit = Math.max(1, Math.floor(maxSeconds * TARGET_RATE))
+      const length = Math.min(total, limit)
+      const merged = new Float32Array(length)
+      let offset = 0
+      for (const chunk of chunks) {
+        const take = Math.min(chunk.length, length - offset)
+        if (take <= 0) break
+        merged.set(chunk.subarray(0, take), offset)
+        offset += take
+      }
+      return waveBytes(merged, TARGET_RATE)
+    },
+    close,
+  }
+}

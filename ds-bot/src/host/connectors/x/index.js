@@ -1335,7 +1335,16 @@ export function install(rt, host) {
     if (body.readOnly !== undefined) {
       patch.readOnly = body.readOnly === true
     }
-    if (Array.isArray(body.offFor)) {
+    if (typeof body.botId === 'string' && typeof body.enabled === 'boolean') {
+      const current = Array.isArray(saved()?.offFor) ? saved().offFor : []
+      const valid = current.filter(id => rt.botOf(id) !== undefined)
+      const knownBot = rt.botOf(body.botId) !== undefined
+      patch.offFor = !knownBot
+        ? [...new Set(valid)]
+        : body.enabled
+          ? [...new Set(valid.filter(id => id !== body.botId))]
+          : [...new Set([...valid, body.botId])]
+    } else if (Array.isArray(body.offFor)) {
       patch.offFor = [...new Set(body.offFor.filter(id => rt.botOf(id) !== undefined))]
     }
     return patch

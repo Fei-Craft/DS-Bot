@@ -12,6 +12,7 @@ const REFUSALS = new Set([
   'bot/stale',
   'bot/browser-off',
   'bot/forbidden',
+  'bot/session-corrupt',
 ])
 const GATEWAY_TRANSPORT_CODES = new Set(['gateway/internal', 'gateway/timeout', 'gateway/unavailable'])
 

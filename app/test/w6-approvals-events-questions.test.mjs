@@ -352,6 +352,9 @@ test('W6 PR D: current segment renders ask_back & answer, hides silent/note/canc
     useUi: s => s({}),
     useRoster: s => s(roster),
   })
+  const txTree = tx.render()
+  const groupToggle = all(txTree, n => n.type === 'button' && String(n.props?.className ?? '').includes('bt-event-group-toggle'))[0]
+  if (groupToggle) groupToggle.props.onClick()
   const txText = textOf(tx.render())
   assert.match(txText, /Question from/)
   assert.match(txText, /Answer from/)

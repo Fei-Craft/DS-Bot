@@ -17,7 +17,7 @@ import {
   createSessionHistory,
   isNavigationTargetReachable,
 } from '../../../ds-bot/src/client/session-history.js'
-import { writeMode } from '../../../ds-bot/src/client/surface.js'
+import { watchPluginSurface, writeMode } from '../../../ds-bot/src/client/surface.js'
 import {
   assembleTeamActions,
   createBrowserController,
@@ -133,6 +133,15 @@ export function createTeam({ onPluginsChange } = {}) {
     followWork,
     pruneSessions,
   } = sessionStore
+  let dshSessionServices = null
+  const attachDshSessionServices = (createServices) => {
+    if (dshSessionServices) return dshSessionServices
+    dshSessionServices = createServices({
+      shown, sessions, status, roster,
+      loadTeamWorkspace: async () => (await call('folders'))?.team,
+    })
+    return dshSessionServices
+  }
 
   // Bot browsers need a webview bridge: DSH Desktop's, or the desktop app's of the
   // same shape. Classic mode shares the same browser view plumbing under a dedicated owner key.
@@ -148,6 +157,7 @@ export function createTeam({ onPluginsChange } = {}) {
   const browserCtrl = createBrowserController({
     call,
     store,
+    shown,
     resolveOwner: resolveBrowserOwner,
     extraRetainIds: () => [CLASSIC_BROWSER_OWNER],
     yieldBrowser: () => true,
@@ -202,7 +212,7 @@ export function createTeam({ onPluginsChange } = {}) {
     }
     return call(endpoint, payload, signal)
   }
-  const { pull, reset: resetPull } = createTeamPull({
+  const { pull: pullTeam, reset: resetPull } = createTeamPull({
     call: pullCall,
     store,
     foldWrites,
@@ -237,6 +247,11 @@ export function createTeam({ onPluginsChange } = {}) {
       pruneSessions(indexed)
     },
   })
+  const pull = async () => {
+    const result = await pullTeam()
+    void dshSessionServices?.refreshWorkspaces()
+    return result
+  }
   const after = promise => promise.then(async (value) => { await pull().catch(() => {}); return value })
 
   // Reactive desktop frame and effective sidebar preference: single source of truth shared by
@@ -772,12 +787,64 @@ export function createTeam({ onPluginsChange } = {}) {
       canReferenceChat: () => true,
       referenceChat: (sessionId, insertion) => chat.emit('reference-chat', { sessionId, insertion }),
       speech: () => (roster.getSnapshot().speech === true ? speechClient : undefined),
-      voiceSetup: providerId => (roster.getSnapshot().speech === true && providerId !== undefined
+      voiceSetup: providerId => (roster.getSnapshot().speech === true && typeof providerId === 'string' && providerId !== ''
         ? { prepare: () => requestPreparation(speechClient, providerId) }
         : null),
       closingReply: (sessionId, turn) => sessionStore.closingReply(sessionId, turn),
       turnFacts: sessionId => sessionStore.turnFacts(sessionId),
       watchTurns: (sessionId, listener) => sessionStore.watchTurns(sessionId, listener),
+      watchStream: (sessionId, listener) => {
+        if (!sessionId || typeof listener !== 'function') return () => {}
+        // Track accumulated stream text per attemptId so interleaved deltas during a mid-work
+        // steer (late chunk from Turn A arriving after Turn B started) never clobber Turn B's buffer.
+        const attemptBuffers = new Map()
+        const skippedAttempts = new Set()
+        const keyOf = id => (id === undefined || id === null ? '__default__' : String(id))
+        return chat.on((event, data) => {
+          if (!data || data.sessionId !== sessionId) return
+          if (event === 'stream') {
+            const key = keyOf(data.attemptId)
+            if (data.phase === 'start') {
+              // On SSE reconnect, host replays phase:'start' + full accumulated text for an
+              // in-flight attempt; reset that attempt's local accumulator for the replayed
+              // snapshot but suppress the duplicate 'start' so Live does not reset its splitter.
+              const isReplay = attemptBuffers.has(key)
+              attemptBuffers.set(key, '')
+              if (attemptBuffers.size > 16) {
+                const oldest = attemptBuffers.keys().next().value
+                if (oldest !== undefined && oldest !== key) attemptBuffers.delete(oldest)
+              }
+              skippedAttempts.delete(key)
+              if (!isReplay) {
+                listener('stream', { sessionId, attemptId: data.attemptId, phase: 'start' })
+              }
+              return
+            }
+            if (data.phase === 'end') {
+              if (skippedAttempts.delete(key)) return
+              if (!attemptBuffers.has(key)) return
+              attemptBuffers.delete(key)
+              listener('stream', { sessionId, attemptId: data.attemptId, phase: 'end' })
+              return
+            }
+            if (typeof data.text === 'string' && data.text !== '') {
+              // If Live subscribed mid-stream (after phase:'start'), skip this in-flight
+              // attempt's partial deltas so Live speaks the complete settled message once.
+              if (!attemptBuffers.has(key)) {
+                skippedAttempts.add(key)
+                return
+              }
+              const next = attemptBuffers.get(key) + data.text
+              attemptBuffers.set(key, next)
+              listener('stream', { ...data, text: next, cumulative: true })
+            }
+            return
+          }
+          if (event === 'message') {
+            listener('message', data)
+          }
+        })
+      },
       drafts: draftFilesCtrl,
       account: accountBridge,
     },
@@ -1235,6 +1302,7 @@ export function createTeam({ onPluginsChange } = {}) {
         startTimer()
       }
     }
+    const stopPluginSurface = watchPluginSurface(surface, call, error => actions.reportError(error, 'surface'))
     read()
     const stopUpdates = updateCtrl.start()
     const stopAccountExternal = accountBridge.subscribeExternal()
@@ -1321,6 +1389,7 @@ export function createTeam({ onPluginsChange } = {}) {
     if (typeof document?.addEventListener === 'function') document.addEventListener('visibilitychange', onVisibility)
     return () => {
       stopped = true
+      stopPluginSurface()
       stopUpdates()
       restartFeed = () => {}
       stopAccountExternal()
@@ -1337,36 +1406,37 @@ export function createTeam({ onPluginsChange } = {}) {
     }
   }
 
-  const use = source => selector => useSelect(source, selector)
+  const bindSelect = source => selector => useSelect(source, selector)
   const hooks = {
-    useRoster: use(roster),
-    useUi: use(ui),
-    useActivity: use(activity),
-    useWork: use(work),
-    useUserQuestions: use(userQuestions),
-    useSessionQueues: use(sessionQueues),
-    useMemoryNews: use(memoryNews),
-    useLive: use(live),
-    useCards: use(cards),
-    useHeldCards: use(heldCards),
-    useRescuedDrafts: use(questionDrafts.rescued),
-    useTurnClock: use(turnClock),
-    useUpdate: use(update),
-    useConnection: use(connection),
-    useRegistry: use(registry),
-    useComputer: use(computer),
-    useBrowserHolds: use(browserHolds),
-    useBrowserPages: use(browserPages),
-    useBrowserTabs: use(browserTabs),
-    useBotCompletions: use(botCompletions),
-    useSessions: use(sessions),
-    useSessionStatus: use(status),
+    useRoster: bindSelect(roster),
+    useUi: bindSelect(ui),
+    useActivity: bindSelect(activity),
+    useWork: bindSelect(work),
+    useUserQuestions: bindSelect(userQuestions),
+    useSessionQueues: bindSelect(sessionQueues),
+    useMemoryNews: bindSelect(memoryNews),
+    useLive: bindSelect(live),
+    useCards: bindSelect(cards),
+    useHeldCards: bindSelect(heldCards),
+    useRescuedDrafts: bindSelect(questionDrafts.rescued),
+    useTurnClock: bindSelect(turnClock),
+    useUpdate: bindSelect(update),
+    useConnection: bindSelect(connection),
+    useRegistry: bindSelect(registry),
+    useComputer: bindSelect(computer),
+    useBrowserHolds: bindSelect(browserHolds),
+    useBrowserPages: bindSelect(browserPages),
+    useBrowserTabs: bindSelect(browserTabs),
+    useBotCompletions: bindSelect(botCompletions),
+    useSessions: bindSelect(sessions),
+    useSessionStatus: bindSelect(status),
+    usePendingInteractions: bindSelect(status),
     useSessionRetainInfo: (id, selector) => useSelect(sessions, list => selector(list.byId[id])),
-    useFrame: use(withResizeTracking(frame)),
-    useSidebarPref: use(withResizeTracking(effectiveSidebarPref)),
-    useLayout: use(layout),
-    useSurface: use(surface),
-    useShown: use(shown),
+    useFrame: bindSelect(withResizeTracking(frame)),
+    useSidebarPref: bindSelect(withResizeTracking(effectiveSidebarPref)),
+    useLayout: bindSelect(layout),
+    useSurface: bindSelect(surface),
+    useShown: bindSelect(shown),
   }
   // The Session one view shows, as DSH hands it to a view: what was just sent there.
   const sessionHook = (sessionId) => {
@@ -1374,7 +1444,7 @@ export function createTeam({ onPluginsChange } = {}) {
     if (hook === undefined) {
       let lastPending = EMPTY_PENDING
       let lastSlice = { pendingSubmissions: EMPTY_PENDING }
-      hook = selector => useSelect(sent, (state) => {
+      const useSessionSlice = selector => useSelect(sent, (state) => {
         const pending = state[sessionId] ?? EMPTY_PENDING
         if (pending !== lastPending) {
           lastPending = pending
@@ -1382,6 +1452,7 @@ export function createTeam({ onPluginsChange } = {}) {
         }
         return selector(lastSlice)
       })
+      hook = useSessionSlice
       sessionHooks.set(sessionId, hook)
     }
     return hook
@@ -1397,5 +1468,5 @@ export function createTeam({ onPluginsChange } = {}) {
     browserTabs: () => browserTabs.getSnapshot(),
     history: () => sessionHistory.snapshot(),
   }
-  return { actions, hooks, snapshots, sessionHook, chat, classic, start }
+  return { actions, hooks, snapshots, sessionHook, chat, classic, start, attachDshSessionServices }
 }

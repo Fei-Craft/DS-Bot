@@ -12,6 +12,15 @@ import { slots as defaultSlots } from './slots.js'
 
 export { bustImportUrl }
 
+const externalPreparers = new WeakMap()
+export function setExternalServicePreparer(runtime, fn) {
+  if (runtime && typeof fn === 'function') externalPreparers.set(runtime, fn)
+  else if (runtime) externalPreparers.delete(runtime)
+}
+export function prepareExternalServices(runtime) {
+  return externalPreparers.get(runtime)?.()
+}
+
 const EMPTY_PLUGINS = Object.freeze([])
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' && typeof document !== 'undefined' ? useLayoutEffect : useEffect
 

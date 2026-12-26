@@ -16,6 +16,7 @@ function resolvePluginTabs(pluginEntries) {
       label: typeof entry.meta?.label === 'function' ? entry.meta.label() : (entry.meta?.label ?? entry.id),
       icon: entry.meta?.icon ?? FileIcon,
       component: entry.component,
+      entry,
       teamOnly: entry.meta?.teamOnly === true,
       closable: true,
     }))

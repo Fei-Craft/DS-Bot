@@ -40,7 +40,7 @@ export {
 let loadFailed = false
 const baseLoadMod = createChunkLoader(
   () => import('../failed-send-bar.js'),
-  /\/failed-send-bar(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'failed-send-bar',
 )
 const loadMod = (attempt = 0) => Promise.resolve()
   .then(() => baseLoadMod(attempt))

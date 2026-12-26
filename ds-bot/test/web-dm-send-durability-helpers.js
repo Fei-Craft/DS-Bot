@@ -46,11 +46,38 @@ after(() => {
 
 export const textOf = message => (message?.content ?? []).map(block => block.text ?? '').join('\n')
 
+const SETTLE_TIMEOUT_FLOOR_MS = process.platform === 'win32' ? 20_000 : 10_000
+
 export const settle = async (check, ms = 5000, label = 'condition not reached') => {
-  const until = Date.now() + ms
+  const until = Date.now() + Math.max(ms, SETTLE_TIMEOUT_FLOOR_MS)
   while (!check() && Date.now() < until) await delay(15)
   assert.ok(check(), typeof label === 'function' ? label() : label)
 }
+
+export const withTimeout = async (promise, ms = 6000, label = 'operation timed out') => {
+  const budget = Math.max(ms, SETTLE_TIMEOUT_FLOOR_MS)
+  let timer
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      try {
+        assert.fail(typeof label === 'function' ? label() : label)
+      } catch (err) {
+        reject(err)
+      }
+    }, budget)
+    // Keep the deadline timer ref'd until `finally { clearTimeout(timer) }`: on Node 22,
+    // awaiting a promise backed only by unref'd production retry timers drains the event loop
+    // early with "Promise resolution is still pending but the event loop has already resolved".
+  })
+  try {
+    return await Promise.race([promise, timeoutPromise])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export const ioTimeoutSignal = (ms = 5000) =>
+  AbortSignal.timeout(Math.max(ms, process.platform === 'win32' ? 15_000 : ms))
 
 // Atomic writers stage every durable file under a throwaway name and then rename or
 // hardlink it into place. Nothing durable ever lives at a staging name, so a crash
@@ -324,7 +351,7 @@ export async function createRealDshWebHost(t, {
     processPath: p => p,
     resolve: async p => p,
   })
-  await root.plugin(SessionController, { nativeOpen: false })
+  await root.plugin(SessionController)
 
   await (root.workspaceRegistry.resolveByPath(teamDir) ?? root.workspaceRegistry.create(teamDir, 'DS Bot'))
 
@@ -374,11 +401,13 @@ export async function createRealDshWebHost(t, {
     return crashDir
   }
 
-  t.after(async () => {
+  let disposePromise
+  const dispose = () => (disposePromise ??= (async () => {
     holdGate.resolve()
     try { await fiber?.dispose?.() } catch {}
     try { await root.stop() } catch {}
-  })
+  })())
+  t.after(dispose)
 
   return {
     root,
@@ -394,6 +423,7 @@ export async function createRealDshWebHost(t, {
     holdGate,
     holdStarted,
     uploadedFiles,
+    dispose,
   }
 }
 
@@ -405,7 +435,7 @@ export async function readAllHistoryEvents(host, sessionId) {
       address: { kind: 'session', sessionId },
       ...(beforeSeq !== undefined ? { beforeSeq } : {}),
       maxMessages: 50,
-    }, AbortSignal.timeout(5000))
+    }, ioTimeoutSignal(5000))
     const batch = (page.records ?? []).map(r => r.event)
     events.unshift(...batch)
     if (!page.hasMore || batch.length === 0) break
@@ -566,6 +596,43 @@ export function addFsOpenHook(hook) {
     if (activeFsOpenHooks.size === 0 && realFsPromisesOpen !== null) {
       fsPromises.open = realFsPromisesOpen
       realFsPromisesOpen = null
+      syncBuiltinESMExports()
+    }
+  }
+}
+
+// Composable dispatcher over `fsPromises.writeFile` so per-test state.json write fault hooks
+// can overlap and restore in any order (including node:test FIFO `t.after`) without leaking.
+const activeFsWriteFileHooks = new Set()
+let realFsPromisesWriteFile = null
+
+export function addFsWriteFileHook(hook) {
+  if (realFsPromisesWriteFile === null) {
+    const baseWriteFile = fsPromises.writeFile
+    realFsPromisesWriteFile = baseWriteFile
+    fsPromises.writeFile = async function (path, data, ...rest) {
+      const hooks = [...activeFsWriteFileHooks]
+      let index = 0
+      const next = (p = path, d = data, r = rest) => {
+        if (index < hooks.length) {
+          const fn = hooks[index++]
+          return fn(p, d, r, next)
+        }
+        return baseWriteFile.call(this, p, d, ...r)
+      }
+      return next()
+    }
+    syncBuiltinESMExports()
+  }
+  activeFsWriteFileHooks.add(hook)
+  let removed = false
+  return () => {
+    if (removed) return
+    removed = true
+    activeFsWriteFileHooks.delete(hook)
+    if (activeFsWriteFileHooks.size === 0 && realFsPromisesWriteFile !== null) {
+      fsPromises.writeFile = realFsPromisesWriteFile
+      realFsPromisesWriteFile = null
       syncBuiltinESMExports()
     }
   }

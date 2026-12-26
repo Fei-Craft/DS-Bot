@@ -1,7 +1,7 @@
 import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { BotMark, RoomAvatar } from './mark.js'
-import { Elapsed, Shimmer, PHRASES, localActivityNote } from './cells.js'
+import { BotMark, RoomAvatar, dmPreparingOf } from './mark.js'
+import { Elapsed, Shimmer, PHRASES, localActivityNote, workPhrase } from './cells.js'
 import { noteClientError } from './diagnostics.js'
 import { reducedEffects, reducedMotion } from './motion.js'
 import { currentPart } from './text.js'
@@ -21,9 +21,10 @@ const drawPhrase = pool => t(pool[Math.min(pool.length - 1, Math.floor(Math.rand
 export { reducedMotion }
 
 // A turn that streams text first and runs a tool after keeps its row once the
-// tool starts: streaming alone hides it, but running work must not.
-export const rowVisible = ({ running, streaming, tools, relaying, bot, room }) =>
-  running && (!streaming || tools.length > 0) && !relaying && (bot !== undefined || room !== undefined)
+// tool starts: streaming alone hides it, but running work must not. Pre-turn DM
+// capability preparation (`preparing`) surfaces before `running` flips true.
+export const rowVisible = ({ running, preparing = false, streaming, tools, relaying, bot, room }) =>
+  (running || preparing) && (!streaming || tools.length > 0) && !relaying && (bot !== undefined || room !== undefined)
 
 // Pick the newest in-flight activity across chat live-notes and host work status,
 // so visibility, steer freshness, and copy all agree on the same entry. Host work
@@ -257,6 +258,17 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
       : room !== undefined ? work.rooms?.[room.id]?.find(item => item.self === true) : undefined
     return entry?.switching === true && entry.folder === true && entry.roomId === undefined ? entry.since : 0
   }) ?? 0
+  // Pre-turn DM capability preparation (cold MCP startup before message injection):
+  // surfaces immediately even while `uiSession.sessionStatus.running` is still false.
+  const dmPrepKey = useWork?.((work) => {
+    const entry = bot !== undefined ? dmPreparingOf(work, bot.id) : undefined
+    if (!entry) return ''
+    const since = typeof entry.since === 'number' && Number.isFinite(entry.since) && entry.since > 0 ? entry.since : 0
+    const note = typeof entry.note === 'string' ? entry.note : ''
+    return JSON.stringify({ since, note })
+  }) ?? ''
+  const dmPrep = useMemo(() => (dmPrepKey ? JSON.parse(dmPrepKey) : null), [dmPrepKey])
+  const preparing = dmPrep !== null
   const localWorkKey = useWork?.((work) => {
     if (!running || bot === undefined) return ''
     const entry = work.bots?.[bot.id]
@@ -303,15 +315,18 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
   // Group chats show who is typing on their own while members speak.
   const relaying = tools.some(entry => entry.relay)
   const selected = pickActivity({ tools, localNote, localAt: localSeen.current.at, streaming, streamPaused })
-  const fgVisible = rowVisible({ running, streaming, tools: selected ? [selected] : [], relaying, bot, room })
+  const fgVisible = rowVisible({ running, preparing, streaming, tools: selected ? [selected] : [], relaying, bot, room })
   const visible = moveAt !== 0 || fgVisible
+  const prepLabel = preparing ? workPhrase({ tool: 'capabilities', ...(dmPrep.note ? { note: dmPrep.note } : {}) }) : ''
   const want = !visible ? null
     : moveAt !== 0 ? { mode: 'move', key: 'move', label: t('Switching working folder'), state: 'thinking' }
-      : inputAt > (selected?.at ?? 0)
-        ? { mode: 'fg', key: `input:${inputAt}`, pool: PHRASES.thinking, state: 'thinking' }
-        : selected
-          ? { mode: 'fg', key: selected.label ? `${selected.source}:${selected.label}` : `${selected.source}:working`, label: selected.label, pool: PHRASES.working, state: selected.state ?? 'working' }
-          : { mode: 'fg', key: 'thinking', pool: PHRASES.thinking, state: 'thinking' }
+      : preparing
+        ? { mode: 'prepare', key: `prepare:${prepLabel}`, label: prepLabel, state: 'working' }
+        : inputAt > (selected?.at ?? 0)
+          ? { mode: 'fg', key: `input:${inputAt}`, pool: PHRASES.thinking, state: 'thinking' }
+          : selected
+            ? { mode: 'fg', key: selected.label ? `${selected.source}:${selected.label}` : `${selected.source}:working`, label: selected.label, pool: PHRASES.working, state: selected.state ?? 'working' }
+            : { mode: 'fg', key: 'thinking', pool: PHRASES.thinking, state: 'thinking' }
   const [shown, setShown] = useState(null)
   const wantKey = want?.key ?? null
   const markState = useRef('thinking')
@@ -319,9 +334,9 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
   useEffect(() => {
     if (wantKey === null || shown?.key === wantKey) return undefined
     const make = () => setShown({ key: wantKey, mode: want.mode, text: want.label ?? drawPhrase(want.pool), bg: want.bg ?? null, at: Date.now() })
-    // Mode switches (FG <-> BG / folder move) and live background status changes
-    // update immediately so the text stays in sync with the avatar, button and clock.
-    const immediate = !shown || shown.mode !== want.mode || want.mode === 'bg'
+    // Mode switches (FG <-> BG / folder move / capability preparation) and live status
+    // updates apply immediately so the text stays in sync with the avatar and clock.
+    const immediate = !shown || shown.mode !== want.mode || want.mode === 'bg' || want.mode === 'prepare'
     const wait = immediate ? 0 : shown.at + PHRASE_HOLD_MS - Date.now()
     if (wait <= 0) { make(); return undefined }
     const timer = setTimeout(make, wait)
@@ -359,10 +374,10 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
   useEffect(() => { if (!running) actions.clearLive(sessionId) }, [running, sessionId])
   // Only rows that take the activity row's place grow out of it.
   useRowEntrances(() => leaving.current || Date.now() - endedAt.current < 300)
-  const host = useRunningHost(!away && (running || moveAt !== 0 || phase !== null))
+  const host = useRunningHost(!away && (running || moveAt !== 0 || preparing || phase !== null))
   if (!host || phase === null || !shown) return null
   const exiting = phase === 'out'
-  const elapsedAt = moveAt !== 0 ? moveAt : Math.max(turnAt ?? runAt.current, inputAt)
+  const elapsedAt = moveAt !== 0 ? moveAt : preparing ? (dmPrep.since || turnAt || runAt.current) : Math.max(turnAt ?? runAt.current, inputAt)
   const textContent = [
     h('span', { key: `${shown.key}:${shown.at}`, className: 'bt-typing-label' }, h(Shimmer, null, `${shown.text}…`)),
     elapsedAt > 0 ? h(Elapsed, { key: 'time', at: elapsedAt, className: 'bt-typing-time' }) : null,

@@ -24,6 +24,7 @@ function normalizeQueuePreviewText(raw, facts) {
 export function DesktopQueueDock({
   sessionId,
   running = false,
+  canSendIdle = true,
   readOnly = false,
   useSessionQueues,
   pendingQueue = EMPTY_ROWS,
@@ -71,6 +72,7 @@ export function DesktopQueueDock({
     queue,
     pendingQueue,
     running,
+    canSendIdle,
     queueMutable: !readOnly,
     updateQueue,
     loadImage,

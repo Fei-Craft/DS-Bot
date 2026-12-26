@@ -2,6 +2,8 @@
 // the local-agent adapter. Kept in one dependency-free module so `adapter.js`
 // never imports the whole turn pipeline (or vice versa) just to classify errors.
 
+import { parseRetryAfterMs } from './im/platforms/retry.js'
+
 // DSH maps every HTTP 403 to AUTH, but an upstream also uses 403 for a content audit,
 // and the body says which one it is. A rekey cannot fix an audit, so it keeps its own
 // code; the audit body stays for the card and the diagnostics.
@@ -177,6 +179,22 @@ function statusFromHead(message) {
   return { status: match === null ? undefined : Number(match[1]), bodyStart: 0 }
 }
 
+// DeepSeek passes the message and status separately. pi-ai flattens the HTTP
+// status and provider error object into a single string.
+function isInternalMaasFailure(message) {
+  if (!message.includes('[400001]')) return false
+  const { status, bodyStart } = statusFromHead(message)
+  if (status !== undefined && status !== 400) return false
+  let text = message.slice(bodyStart).trim()
+  if (text.startsWith('{')) {
+    let body
+    try { body = JSON.parse(text) } catch { return false }
+    if (body.type !== 'invalid_request_error') return false
+    text = body.message
+  }
+  return text === 'Upstream request failed: [400001] The request is invalid: the request was rejected by an internal MaaS component. Please check the request body, required fields, and request format.'
+}
+
 // The pinned OpenAI-compatible adapter preserves the provider JSON in the failure message.
 function inputContentBlocked(error, message) {
   const { status: inferredStatus, bodyStart } = statusFromHead(message)
@@ -230,15 +248,68 @@ export const isToolHistoryInvalidMessage = (message) => {
   return text !== '' && TOOL_HISTORY_PATTERNS.some(pattern => pattern.test(text))
 }
 
-const NON_CONTEXT_LIMIT = /\b(?:rate[\s_-]*limit|tokens?\s+per\s+(?:minute|second|hour|day)|tpm|rpm|tpd|rpd|quota|output\s+tokens?\s+limit|completion\s+tokens?\s+limit)\b/i
-// Combined input+output overflow (e.g. "input length and max_tokens exceed context limit",
-// "max_tokens and input length exceed context limit") IS genuine context overflow; only
-// standalone output-parameter configuration errors are excluded.
-const INPUT_LENGTH_TERM = /\b(?:input(?:\s+(?:length|tokens?))?|prompt(?:\s+(?:length|tokens?))?|messages?)\b/i
-const OUTPUT_LIMIT_TERM = /\b(?:max[_\s-]?tokens|max[_\s-]?output[_\s-]?tokens|max[_\s-]?completion[_\s-]?tokens)\b/i
-const CONTEXT_LIMIT_TERM = /\b(?:context\s+(?:length|window|limit)|exceed(?:s|ed)?\s+(?:the\s+)?(?:model(?:'s)?\s+)?(?:maximum\s+)?context|too\s+many\s+(?:input|prompt|context)\s+tokens?)\b/i
-const OUTPUT_CONFIG_LIMIT = /\b(?:max[_\s-]?tokens|max[_\s-]?output[_\s-]?tokens|max[_\s-]?completion[_\s-]?tokens)\b[^.\n;]{0,60}\b(?:too\s+(?:large|high|big)|exceed(?:s|ed)?|must\s+be\s+(?:at\s+most|less|<=)|invalid|out\s+of\s+range|greater\s+than|limit|>\s*\d)|\b(?:invalid|unsupported)\s+(?:value\s+for\s+)?[`'"]?(?:max_tokens|max_output_tokens|max_completion_tokens)[`'"]?|\b(?:output|completion)\s+tokens?\s+(?:limit|exceed(?:s|ed)?|too\s+large)\b/i
+export const MIN_LEARNED_WINDOW = 1_024
+
+// Rate, quota, and time-period limits are never per-request context-window
+// overflows and must never be exempted by combined input+output token phrasing.
+export const RATE_OR_QUOTA_LIMIT = new RegExp(
+  [
+    String.raw`\b(?:rate[\s_-]*limit|tpm|rpm|tpd|rpd|quota|usage\s+limit)\b`,
+    String.raw`\b(?:hourly|daily|weekly|monthly|yearly|annual)\b`,
+    String.raw`\bper\s+(?:\d+\s+)?(?:sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?|weeks?|months?|years?)\b`,
+    String.raw`\/\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?|weeks?|months?|years?)\b`,
+    String.raw`\btokens?\s*\/\s*(?:s|m|h)\b`,
+  ].join('|'),
+  'i',
+)
+
+const COMBINED_IO_PAIR = String.raw`(?:input\s+(?:and|\+|&)\s+output|output\s+(?:and|\+|&)\s+input|prompt\s+(?:and|\+|&)\s+completion|completion\s+(?:and|\+|&)\s+prompt)`
+const COMBINED_IO_TOKENS_SOURCE = String.raw`\b(?:combined|total)\s+${COMBINED_IO_PAIR}\s+tokens?\b`
+export const COMBINED_IO_TOKENS_TERM = new RegExp(COMBINED_IO_TOKENS_SOURCE, 'i')
+const COMBINED_IO_TOKENS_TERMS = new RegExp(COMBINED_IO_TOKENS_SOURCE, 'gi')
+
+const INPUT_SUBJECT_TOKEN = String.raw`\b(?:input(?:\s+(?:length|tokens?))?|prompt(?:\s+(?:length|tokens?))?|messages?)\b`
+const OUTPUT_SUBJECT_TOKEN = String.raw`[\x60'"]?\b(?:max[_\s-]?tokens|max[_\s-]?output[_\s-]?tokens|max[_\s-]?completion[_\s-]?tokens)\b[\x60'"]?`
+const COMBINED_CONNECTOR = String.raw`(?:,?\s*(?:and|plus|\+|combined\s+with|together\s+with)\s*)`
+const EXCEED_CONTEXT_TAIL = String.raw`(?:,?\s*)(?:exceed(?:s|ed)?|overflow(?:s|ed)?|surpass(?:es|ed)?)\s+(?:the\s+)?(?:model(?:'s)?\s+)?(?:maximum\s+)?(?:context(?:\s+(?:length|window|limit))?|(?:combined|total)\s+${COMBINED_IO_PAIR}\s+tokens?\s*(?:limit|cap|maximum|max)?)`
+const COMBINED_SUBJECT_EXCEED = new RegExp(
+  `(?:${INPUT_SUBJECT_TOKEN}${COMBINED_CONNECTOR}${OUTPUT_SUBJECT_TOKEN}|${OUTPUT_SUBJECT_TOKEN}${COMBINED_CONNECTOR}${INPUT_SUBJECT_TOKEN})[^.\\n;]{0,30}${EXCEED_CONTEXT_TAIL}`,
+  'i',
+)
+
+const OUTPUT_CONFIG_LIMIT = /\b(?:max[_\s-]?tokens|max[_\s-]?output[_\s-]?tokens|max[_\s-]?completion[_\s-]?tokens)\b[^.\n;]{0,60}(?:\b(?:too\s+(?:large|high|big)|exceed(?:s|ed)?|must\s+be\s+(?:at\s+most|less|<=)|invalid|out\s+of\s+range|greater\s+than|limit)|>\s*\d)|\b(?:invalid|unsupported)\s+(?:value\s+for\s+)?[`'"]?(?:max_tokens|max_output_tokens|max_completion_tokens)[`'"]?|\b(?:output|completion)\s+tokens?\s+(?:limit|exceed(?:s|ed)?|too\s+large)\b/i
+const STRICT_OUTPUT_PARAM_INVALID = /\b(?:max[_\s-]?tokens|max[_\s-]?output[_\s-]?tokens|max[_\s-]?completion[_\s-]?tokens)\b[^.\n;]{0,60}\b(?:must\s+be\s+(?:(?:at\s+most|less)\b|<=)|(?:invalid|out\s+of\s+range)\b)|\b(?:invalid|unsupported)\s+(?:value\s+for\s+)?[`'"]?(?:max_tokens|max_output_tokens|max_completion_tokens)[`'"]?/i
 const BYTE_PAYLOAD_LIMIT = /(?:^|\b)(?:413(?:\s|:|$|\))|http\s*413\b|status(?:\s+code)?\s*413\b)|(?<![a-z0-9_])request_too_large(?![a-z0-9_])|\b(?:payload|request\s+entity|entity|request\s+body|content|upload)\s+(?:is\s+)?too\s+large\b|\bfailed\s+to\s+buffer\s+the\s+request\s+body\b|\blength\s+limit\s+exceeded\b|\b(?:body|payload|request|content)\s+size\b[^.\n;]{0,40}\b(?:exceed(?:s|ed)?|limit|too\s+large)\b/i
+
+const RATE_UNIT_AFTER = /^\s*(?:tokens?\s+)?(?:per\s+(?:\d+\s+)?(?:sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?|weeks?|months?|years?)|\/\s*(?:min|minute|sec|second|s|m|h|hr|hour|day|week|month|year)\b|\b(?:tpm|rpm|tpd|rpd)\b)/i
+const NON_TOKEN_UNIT_AFTER = /^\s*(?:\)?\s*(?:bytes?|octets?|kib|mib|gib|kb|mb|gb|tb|characters?|chars?|codepoints?|words?|lines?|messages?|images?|files?|requests?|ms|sec(?:ond)?s?|min(?:ute)?s?)\b|b\b)/i
+const NON_TOKEN_UNIT_IN_MATCH = /\b(?:bytes?|octets?|kib|mib|gib|kb|mb|gb|tb|characters?|chars?)\b/i
+const RATE_LIMIT_TEXT = /\b(?:rate[\s_-]*limit|tpm|rpm|tpd|rpd|quota|usage\s+limit)\b/i
+const OUTPUT_LIMIT_TEXT = /\b(?:output|completion|max[_\s-]?output|max[_\s-]?completion|max_tokens)\b/i
+
+const CONTEXT_WINDOW_LIMIT_PATTERNS = [
+  // Anthropic combined sum: "context [window|length|size|tokens] [limit]: 140000 + 65536 > 200000" -> capture 200000 (never 140000).
+  { regex: /\bcontext(?:\s+(?:length|window|size|tokens?))?(?:\s+limit)?\s*(?:is|of|:|=|\()\s*[\d,]+\s*\+\s*[\d,]+\s*>\s*([\d,]+)/gi, contextAnchored: true },
+  // Combined input+output ceilings (e.g. "accepts at most 1048576 combined input and output tokens").
+  { regex: new RegExp(String.raw`\b(?:accepts?|allows?|supports?)\s+(?:at\s+most|up\s+to)\s+([\d,]+)\s+(?:combined|total)\s+${COMBINED_IO_PAIR}\s+tokens?\b`, 'gi'), contextAnchored: true },
+  { regex: new RegExp(String.raw`${COMBINED_IO_TOKENS_SOURCE}\s+(?:limit|cap|maximum|max)\s*(?:is|of|:|=|\()\s*([\d,]+)`, 'gi'), contextAnchored: true },
+  { regex: new RegExp(String.raw`${COMBINED_IO_TOKENS_SOURCE}\s*(?:is\s+)?(?:at\s+most|up\s+to)\s*([\d,]+)`, 'gi'), contextAnchored: true },
+  { regex: new RegExp(String.raw`\b(?:limit|maximum|max|cap)\s*(?:is|of|:|=)\s*([\d,]+)\s+(?:combined|total)\s+${COMBINED_IO_PAIR}\s+tokens?\b`, 'gi'), contextAnchored: true },
+  { regex: /(?:max(?:imum)?\s+)?context\s+(?:length|window|size)\s*(?:limit)?\s*(?:is|of|:|=|\()\s*([\d,]+)/gi, contextAnchored: true },
+  { regex: /\btokens?\s*>\s*([\d,]+)\s*(?:max(?:imum)?|limit|tokens?)/gi, contextAnchored: false },
+  { regex: /maximum\s+(?:number\s+of\s+)?(?:input\s+|prompt\s+|context\s+)?tokens?\s*(?:allowed|supported|permitted)?\s*(?:is|of|:|=|\()\s*([\d,]+)/gi, contextAnchored: false },
+  { regex: /\bcontext(?:\s+tokens?)?\s+limit\s*(?:is|of|:|=|\()\s*([\d,]+)/gi, contextAnchored: true },
+  { regex: /\b(?:(?:input|prompt)\s+)?tokens?\s+limit\s*(?:is|of|:|=|\()\s*([\d,]+)/gi, contextAnchored: false },
+  { regex: /\b(?:input|prompt)\s+limit\s*(?:is|of|:|=|\()\s*([\d,]+)\s*\)?\s*tokens?\b/gi, contextAnchored: false },
+  { regex: /\b(?:context|prompt|input|window)\b[^.\n;]{0,40}\blimit\s*(?:is|of|:|=)\s*([\d,]+)\s*tokens?\b/gi, contextAnchored: false },
+]
+
+const ANTHROPIC_COMBINED_SUM = /\b(?:input(?:\s+(?:length|tokens?))?|prompt(?:\s+(?:length|tokens?))?)\s+(?:and|\+|plus)\s+[`'"]?(?:max[_\s-]?tokens|max[_\s-]?output[_\s-]?tokens|max[_\s-]?completion[_\s-]?tokens)[`'"]?[^.\n;]{0,50}\bcontext(?:\s+(?:length|window|size|tokens?))?(?:\s+limit)?\s*(?:is|of|:|=|\()?\s*([\d,]+)\s*\+\s*([\d,]+)\s*>\s*([\d,]+)/gi
+const OPENAI_COMBINED_BREAKDOWN = /\(\s*([\d,]+)\s+(?:(?:in\s+the|of(?:\s+text)?)\s+)?(?:messages?|prompt|input(?:\s+tokens?)?)\s*,\s*([\d,]+)\s+(?:(?:in\s+the|of)\s+)?(?:completion|output(?:\s+tokens?)?)\s*\)/gi
+const REQUEST_INPUT_COUNT = /\b(?:your\s+)?(?:request|messages?|prompt)\s+(?:has|have|had|contains?|uses?|used|resulted\s+in|consists?\s+of|sent|provided|received|counted)\s+([\d,]+)\s+(?:input|prompt)\s+tokens?\b/gi
+const REQUESTED_OUTPUT_TOKENS = /\b(?:asks?\s+for|requested|requesting)\s+([\d,]+)\s+(?:output|completion)\s+tokens?\b/gi
+const COMBINED_MAX_TOKENS_VALUE = /[`'"]?(?:max[_\s-]?tokens|max[_\s-]?completion[_\s-]?tokens|max[_\s-]?output[_\s-]?tokens)[`'"]?(?:\s+or\s+[`'"]?(?:max[_\s-]?tokens|max[_\s-]?completion[_\s-]?tokens|max[_\s-]?output[_\s-]?tokens)[`'"]?)?\s*(?:is\s+too\s+(?:large|high|big)\s*[:=(]?|is|of|:|=|\()\s*([\d,]+)/gi
+
 const CONTEXT_OVERFLOW_PATTERNS = [
   /(?:^|[^a-z0-9])context[\s_-](?:length|window|limit)[\s_-](?:exceed(?:ed|s)?|overflow(?:ed)?|limit[\s_-]exceeded)(?:$|[^a-z0-9])/i,
   /\b(?:maximum|max)(?:\s+(?:allowed|supported))?\s+context\s+(?:length|window)\b/i,
@@ -248,18 +319,282 @@ const CONTEXT_OVERFLOW_PATTERNS = [
   /\btoo\s+many\s+(?:input|prompt|context)\s+tokens\b/i,
   /\b(?:context|prompt|input)\s+token\s+limit\s+exceeded\b/i,
   /\breduce\s+the\s+length\s+of\s+the\s+messages\b/i,
+  new RegExp(String.raw`\b(?:accepts?|allows?|supports?)\s+(?:at\s+most|up\s+to)\s+[\d,]+\s+(?:combined|total)\s+${COMBINED_IO_PAIR}\s+tokens?\b`, 'i'),
+  new RegExp(String.raw`${COMBINED_IO_TOKENS_SOURCE}[^.\n;]{0,60}\b(?:exceed(?:s|ed)?|overflow(?:s|ed)?|limit|maximum|max|cap|at\s+most|up\s+to)\b`, 'i'),
+  new RegExp(String.raw`\b(?:limit|maximum|max|cap)\s*(?:is|of|:|=)\s*[\d,]+\s+(?:combined|total)\s+${COMBINED_IO_PAIR}\s+tokens?\b`, 'i'),
+  COMBINED_SUBJECT_EXCEED,
 ]
+
+const parsePositiveInt = (raw, min = 1) => {
+  const value = Number(String(raw ?? '').replace(/,/g, ''))
+  return Number.isInteger(value) && value >= min ? value : undefined
+}
+
+const clausePrefixBefore = (text, index) => {
+  const start = Math.max(0, index - 40)
+  const raw = text.slice(start, index)
+  const breakAt = Math.max(raw.lastIndexOf('.'), raw.lastIndexOf(';'), raw.lastIndexOf('\n'))
+  return breakAt >= 0 ? raw.slice(breakAt + 1) : raw
+}
+
+// Extracts an explicit maximum context-window token limit reported by an LLM
+// provider inside an overflow error message (OpenAI, Anthropic, Gemini, vLLM,
+// Ollama, OpenRouter, DeepSeek, etc.). Avoids matching HTTP status codes,
+// byte/character payload limits, oversized input token counts, standalone
+// output/completion limits, and rate/quota/periodic limits.
+export function parseContextWindowLimit(message) {
+  const text = String(message ?? '')
+  if (text === '' || RATE_OR_QUOTA_LIMIT.test(text)) return undefined
+  for (const { regex, contextAnchored } of CONTEXT_WINDOW_LIMIT_PATTERNS) {
+    regex.lastIndex = 0
+    for (const match of text.matchAll(regex)) {
+      const parsed = parsePositiveInt(match[1], MIN_LEARNED_WINDOW)
+      if (parsed === undefined) continue
+      if (NON_TOKEN_UNIT_IN_MATCH.test(match[0])) continue
+      const after = text.slice(match.index + match[0].length)
+      if (/^\s*\+\s*[\d,]+\s*>/.test(after)) continue
+      if (RATE_UNIT_AFTER.test(after) || NON_TOKEN_UNIT_AFTER.test(after)) continue
+      const span = `${clausePrefixBefore(text, match.index)}${match[0]}`
+      if (RATE_LIMIT_TEXT.test(span)) continue
+      if (!contextAnchored && OUTPUT_LIMIT_TEXT.test(span)) continue
+      return parsed
+    }
+  }
+  return undefined
+}
+
+// Extracts the actual input token count of the rejected request from explicit
+// request-count phrasing or structured breakdowns; never reads declared limits
+// such as "Maximum input length is 128000 tokens".
+export function parseRequestInputTokens(message) {
+  const text = String(message ?? '')
+  if (text === '' || RATE_OR_QUOTA_LIMIT.test(text)) return undefined
+  for (const regex of [ANTHROPIC_COMBINED_SUM, OPENAI_COMBINED_BREAKDOWN, REQUEST_INPUT_COUNT]) {
+    regex.lastIndex = 0
+    for (const match of text.matchAll(regex)) {
+      const parsed = parsePositiveInt(match[1], 1)
+      if (parsed !== undefined) return parsed
+    }
+  }
+  return undefined
+}
+
+// Extracts the requested output-token reservation from a combined input+output
+// overflow message (Google/Vertex, Anthropic, OpenAI/OpenRouter/DeepSeek, vLLM/SGLang).
+export function parseCombinedOutputReserve(message) {
+  const text = String(message ?? '')
+  if (text === '' || RATE_OR_QUOTA_LIMIT.test(text)) return undefined
+  for (const regex of [ANTHROPIC_COMBINED_SUM, OPENAI_COMBINED_BREAKDOWN]) {
+    regex.lastIndex = 0
+    for (const match of text.matchAll(regex)) {
+      const parsed = parsePositiveInt(match[2], 1)
+      if (parsed !== undefined) return parsed
+    }
+  }
+  const hasCombinedOrContext = COMBINED_IO_TOKENS_TERM.test(text) || parseContextWindowLimit(text) !== undefined
+  if (hasCombinedOrContext) {
+    REQUESTED_OUTPUT_TOKENS.lastIndex = 0
+    for (const match of text.matchAll(REQUESTED_OUTPUT_TOKENS)) {
+      const parsed = parsePositiveInt(match[1], 1)
+      if (parsed !== undefined) return parsed
+    }
+  }
+  if (parseContextWindowLimit(text) !== undefined && parseRequestInputTokens(text) !== undefined) {
+    COMBINED_MAX_TOKENS_VALUE.lastIndex = 0
+    for (const match of text.matchAll(COMBINED_MAX_TOKENS_VALUE)) {
+      const parsed = parsePositiveInt(match[1], 1)
+      if (parsed !== undefined) return parsed
+    }
+  }
+  return undefined
+}
+
+export function isCombinedOverflowMessage(message) {
+  const text = String(message ?? '')
+  if (text === '' || RATE_OR_QUOTA_LIMIT.test(text) || isOutputConfigLimitMessage(text)) return false
+  return COMBINED_IO_TOKENS_TERM.test(text)
+    || COMBINED_SUBJECT_EXCEED.test(text)
+    || parseCombinedOutputReserve(text) !== undefined
+}
 
 export function isOutputConfigLimitMessage(message) {
   const text = String(message ?? '')
-  if (text === '') return false
-  if (INPUT_LENGTH_TERM.test(text) && OUTPUT_LIMIT_TERM.test(text) && CONTEXT_LIMIT_TERM.test(text)) return false
-  return OUTPUT_CONFIG_LIMIT.test(text)
+  if (text === '' || RATE_OR_QUOTA_LIMIT.test(text)) return false
+  const limit = parseContextWindowLimit(text)
+  const reserve = parseCombinedOutputReserve(text)
+  // If the requested output reservation alone exhausts (or leaves unusable room in)
+  // the combined window, compacting input cannot recover the request.
+  if (limit !== undefined && reserve !== undefined && (reserve >= limit || limit - reserve < MIN_LEARNED_WINDOW)) {
+    return true
+  }
+  const rest = text.replace(COMBINED_IO_TOKENS_TERMS, ' ')
+  if (!OUTPUT_CONFIG_LIMIT.test(rest)) return false
+  if (STRICT_OUTPUT_PARAM_INVALID.test(rest)) return true
+  if (COMBINED_SUBJECT_EXCEED.test(text)) return false
+  const input = parseRequestInputTokens(text)
+  if (limit !== undefined && input !== undefined && reserve !== undefined && input + reserve > limit) {
+    return false
+  }
+  return true
+}
+
+// A structured 400 whose `param` (or an equivalent path field) points into the
+// request's tool list or the conversation history is evidence about that tool or that
+// message, never about the request-level thinking/reasoning switch: a tool schema that
+// happens to declare a parameter NAMED `effort`, or a historical assistant thinking
+// block the endpoint rejects inside `messages`, fails identically no matter which
+// reasoning level the new request asks for, so dropping `off` for it would heal nothing
+// (#4057 review). Such failures are excluded before any positive match is read.
+const OFF_REFUSAL_PATH_EXCLUSION = /\btools\s*(?:\[\s*\d+\s*\]|\.\s*[\w\d])|\bmessages\s*(?:\[\s*\d+\s*\]|\.\s*[\w\d]|\s*:)|(?:^|[\s"'`(])\/(?:tools|messages)\/\s*[\w\d]/i
+const OFF_REFUSAL_TOOL_WORDING = /\btool_use\b|\btool_calls?\b|\btool\s+(?:schema|definition)s?\b/i
+const OFF_REFUSAL_PARAM_PREFIX = /^\/?(?:tools|messages)(?:\b|[.[\]/]|$)/i
+// The request-level reasoning parameters a refusal may legitimately accuse: pi-ai's
+// anthropic-messages wire writes `thinking` (+ `output_config.effort`) or nothing,
+// OpenAI-compatible wires write `reasoning_effort`/`reasoning`, and older Anthropic
+// wires write `thinking.budget_tokens` — all bare top-level parameter names or direct
+// children of them (`output_config` narrowed to `output_config.effort` so unrelated
+// `output_config.format` / `output_config.schema` 400s never misclassify).
+const OFF_REFUSAL_PARAM = /^\/?(?:(?:thinking|reasoning|reasoning_effort)(?:\s*(?:[[./]|$))|output_config(?:\s*\.\s*effort|\s*\[\s*['"]?effort['"]?\s*\]|\/effort)(?:\s*(?:[[./]|$)))/i
+function offRefusalParamOf(value) {
+  if (typeof value !== 'string' || value.trim() === '') return false
+  const param = value.trim()
+  if (OFF_REFUSAL_PARAM_PREFIX.test(param)) return false
+  return OFF_REFUSAL_PARAM.test(param)
+}
+function structuredRefusalParams(detail, seen = new Set(), depth = 0) {
+  if (detail === null || typeof detail !== 'object' || depth >= 4 || seen.has(detail)) return []
+  seen.add(detail)
+  const params = []
+  for (const field of [detail.param, detail.parameter, detail.path, detail.pointer, detail.field]) {
+    if (typeof field === 'string' && field.trim() !== '') params.push(field.trim())
+  }
+  for (const nested of [detail.error, detail.details]) {
+    if (nested !== null && typeof nested === 'object') params.push(...structuredRefusalParams(nested, seen, depth + 1))
+  }
+  return params
+}
+
+// Sentences in which the thinking/reasoning words name a tool or the conversation
+// history rather than the request-level switch. `hasThought` sits on the error's own
+// scanner because even the positive patterns must not match past them.
+function hasOffRefusalExclusion(text) {
+  if (OFF_REFUSAL_PATH_EXCLUSION.test(text)) return true
+  if (OFF_REFUSAL_TOOL_WORDING.test(text)) return true
+  return false
+}
+
+// Positive text evidence: only sentences that unmistakably refuse the request-level
+// thinking/reasoning switch itself. Bare keyword presence is NOT evidence — it is how
+// an unrelated tool-parameter or history-shape 400 used to wipe a healthy `off` (#4057).
+const OFF_REFUSAL_ADAPTIVE = /\badaptive[\s_-]+(?:thinking|reasoning)\b|\badaptive\b(?=[^.\n]{0,20}\bthinking\b)|\bthinking[\s_.=-]+(?:type[\s_.:=/ -]*?)?adaptive\b|\buse\s+thinking\b[^.\n]{0,30}\badaptive\b/i
+// The wire spellings whose refusal proves the request-level switch: `output_config`
+// counts only qualified as `output_config.effort` — the block also carries
+// `max_tokens`, and a 400 about the output cap must never read as reasoning evidence.
+// Bare `effort` never counts at all: no wire writes a top-level `effort` parameter, so
+// a bare `effort` sentence is a tool schema's own parameter, not the switch (#4057).
+const OFF_REFUSAL_SWITCH = /(?:\bthinking\b|\breasoning\b|\breasoning_effort\b|\bbudget_tokens\b|\boutput_config\s*[._[\]-]*\s*effort\b)/i
+const OFF_REFUSAL_NEGATED = new RegExp(
+  `${OFF_REFUSAL_SWITCH.source}[^.\\n]{0,70}\\b(?:not\\s+supported|unsupported|not\\s+allowed|must\\s+not\\s+be\\s+(?:set|present|used)|invalid|unknown|unrecognized|forbidden|disabled\\s+here)\\b`
+    + `|\\b(?:not\\s+supported|unsupported|not\\s+allowed|invalid|unknown|unrecognized|forbidden)\\b[^.\\n]{0,70}${OFF_REFUSAL_SWITCH.source}`,
+  'i',
+)
+const OFF_REFUSAL_REQUIRED = new RegExp(
+  `\\b(?:requires?|only\\s+(?:accepts?|supports?)|must\\s+(?:use|be|have|enable))\\b[^.\\n]{0,80}${OFF_REFUSAL_SWITCH.source}`,
+  'i',
+)
+// The endpoint's own adaptive-only proof: it names adaptive thinking/reasoning AND a
+// requirement phrase, in either order within one message — the real gateway wording is
+// "requires adaptive thinking; omit thinking or use thinking.type=adaptive and
+// output_config.effort". Compat repair is justified by this shape alone: a refusal that
+// never demands adaptive thinking leaves budget-based thinking open, which forcing the
+// adaptive wire shape would break instead. A mention of adaptive thinking merely as
+// something UNSUPPORTED carries no requirement phrase and never reaches here.
+const ADAPTIVE_REQUIRED = /\b(?:requires?|required|only\s+(?:accepts?|supports?)|must\s+(?:use|be|have|enable)|only\b[^.\n]{0,30}\b(?:accepted|supported))\b/i
+function isAdaptiveOnlyRefusal(text) {
+  if (!OFF_REFUSAL_ADAPTIVE.test(text) || !ADAPTIVE_REQUIRED.test(text)) return false
+  // "does not require adaptive thinking" and friends are the one reading in which the
+  // requirement words sit on the adaptive mention without demanding it.
+  return !/\b(?:does?\s+not|don't|no\s+longer|not)\s+(?:require|need)[sd]?\b[^.\n]{0,40}\badaptive\b/i.test(text)
+}
+
+function offRefusalTextEvidence(message) {
+  const text = String(message ?? '')
+  if (text === '' || hasOffRefusalExclusion(text)) return { refusal: false, adaptive: false }
+  const refusal = OFF_REFUSAL_ADAPTIVE.test(text) || OFF_REFUSAL_NEGATED.test(text) || OFF_REFUSAL_REQUIRED.test(text)
+  return { refusal, adaptive: isAdaptiveOnlyRefusal(text) }
+}
+
+// Walk one failure level: the message text, the structured param fields of the error
+// object itself, and the provider JSON body many gateways echo inside the message
+// (`400 {"error":{"message":...,"type":"invalid_request_error","param":"thinking"}}`).
+function offRefusalEvidenceOf(error, message) {
+  const texts = []
+  if (typeof message === 'string' && message !== '') texts.push(message)
+  const body = typeof message === 'string' ? parseEmbeddedJsonObject(message) : undefined
+  const details = []
+  if (error !== null && typeof error === 'object') {
+    details.push(error)
+    if (error.error !== null && typeof error.error === 'object') details.push(error.error)
+    if (error.details !== null && typeof error.details === 'object') details.push(error.details)
+    if (error.failure !== null && typeof error.failure === 'object') details.push(error.failure)
+  }
+  if (body !== undefined) details.push(body, body.error)
+  let refusal = false
+  let adaptive = false
+  for (const detail of details) {
+    if (detail === null || typeof detail !== 'object') continue
+    if (typeof detail.message === 'string' && detail.message !== message) texts.push(detail.message)
+    for (const param of structuredRefusalParams(detail)) {
+      if (OFF_REFUSAL_PARAM_PREFIX.test(param)) return { refusal: false, adaptive: false, excluded: true }
+      if (offRefusalParamOf(param)) refusal = true
+    }
+  }
+  for (const text of texts) {
+    const evidence = offRefusalTextEvidence(text)
+    if (evidence.refusal) refusal = true
+    if (evidence.adaptive) adaptive = true
+  }
+  return { refusal, adaptive }
+}
+
+// Whether a plain 400 accuses the request-level thinking/reasoning parameter itself —
+// the only shape of evidence that re-asking a reasoning level is what broke (#4057).
+// Everything else a 400 can mean (content audit, image urls, output budget, bad tool
+// schema, tool parameter names, historical thinking blocks) stays the user's own input
+// problem: clearing `off` for it would heal nothing and silently rewrites the user's
+// explicit selection. Returns `{ refusal, adaptive }`; `adaptive` marks the endpoint's
+// own statement that it accepts ONLY adaptive thinking, which justifies the
+// forceAdaptiveThinking compat repair.
+export function offEffortRefusalOf(failure) {
+  const seen = new Set()
+  let current = failure
+  let refusal = false
+  let adaptive = false
+  for (let depth = 0; current !== undefined && current !== null && depth < 8; depth += 1) {
+    if (typeof current === 'object') {
+      if (seen.has(current)) break
+      seen.add(current)
+    }
+    if (isContentModerationFailure(current)) return { refusal: false, adaptive: false }
+    const message = typeof current?.message === 'string' ? current.message : ''
+    if (isImageUrlRejection(current, message)) return { refusal: false, adaptive: false }
+    if (isOutputConfigLimitMessage(message)) return { refusal: false, adaptive: false }
+    const evidence = offRefusalEvidenceOf(current, message)
+    if (evidence.excluded) return { refusal: false, adaptive: false }
+    if (evidence.refusal) refusal = true
+    if (evidence.adaptive) adaptive = true
+    current = typeof current === 'object' ? (current.cause ?? current.failure?.cause) : undefined
+  }
+  return { refusal, adaptive: refusal && adaptive }
+}
+
+export function isOffEffortRefusal(failure) {
+  return offEffortRefusalOf(failure).refusal
 }
 
 export function isContextOverflowMessage(message) {
   const text = String(message ?? '')
-  if (text === '' || NON_CONTEXT_LIMIT.test(text) || isOutputConfigLimitMessage(text)) return false
+  if (text === '' || RATE_OR_QUOTA_LIMIT.test(text) || isOutputConfigLimitMessage(text)) return false
   if (BYTE_PAYLOAD_LIMIT.test(text) && !/\btokens?\b/i.test(text)) return false
   return CONTEXT_OVERFLOW_PATTERNS.some(pattern => pattern.test(text))
 }
@@ -295,7 +630,7 @@ const NON_OVERLOAD_CODES = new Set([
   'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_SIGNED_OUT', 'ACCOUNT_TOKEN_INVALID',
   'LOCAL_AGENT_QUOTA', 'LOCAL_AGENT_SIGNIN', 'LOCAL_AGENT_MISSING',
   'CONTENT_POLICY', 'CONTENT_REFUSED', INPUT_CONTENT_BLOCKED, 'INVALID_REQUEST', 'INVALID_CONFIG',
-  'CONTEXT_WINDOW_EXCEEDED', REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID,
+  'CONTEXT_WINDOW_EXCEEDED', 'IMAGE_REQUEST_TOO_LARGE', REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID,
   'UNKNOWN_MODEL', 'MODEL_UNSUPPORTED', 'UNSUPPORTED_CONTENT',
 ])
 const OVERLOAD_STATUSES = new Set([503, 529])
@@ -345,6 +680,9 @@ export function normalizeFailureCode(error) {
   }
   if ((rawCode === 'CONTEXT_WINDOW_EXCEEDED' || GENERIC_REQUEST_CODES.has(rawCode) || rawCode === 'HTTP_400')
     && isImageUrlRejection(error, raw)) return 'INVALID_REQUEST'
+  // pi-ai 1.8+ classifies HTTP 413 payload-too-large responses as CONTEXT_WINDOW_EXCEEDED;
+  // map byte-size / 413 rejections back to REQUEST_TOO_LARGE so overflow compaction does not spin.
+  if (rawCode === 'CONTEXT_WINDOW_EXCEEDED' && isRequestTooLargeMessage(error, raw)) return REQUEST_TOO_LARGE
   if (rawCode === 'PI_AI_ERROR' && isOverloadFailure(error)) return 'SERVER'
   if (rawCode === 'LOCAL_AGENT_ERROR') {
     if (isOverloadFailure(error)) return 'LOCAL_AGENT_BUSY'
@@ -352,10 +690,11 @@ export function normalizeFailureCode(error) {
   }
   if (GENERIC_REQUEST_CODES.has(rawCode) || GENERIC_HTTP_REQUEST_CODE.test(rawCode)) {
     if (isToolHistoryInvalidMessage(raw)) return TOOL_HISTORY_INVALID
-    if (isContextOverflowMessage(raw)) return 'CONTEXT_WINDOW_EXCEEDED'
+    if (status !== 429 && isContextOverflowMessage(raw)) return 'CONTEXT_WINDOW_EXCEEDED'
     if (isRequestTooLargeMessage(error, raw)) return REQUEST_TOO_LARGE
     if (isUnsupportedContentMessage(raw)) return 'UNSUPPORTED_CONTENT'
     if (isUnknownModelMessage(raw)) return 'UNKNOWN_MODEL'
+    if (rawCode === 'INVALID_REQUEST' && status === 400 && isInternalMaasFailure(raw)) return 'SERVER'
     if (rawCode === 'HTTP_400' || rawCode === 'HTTP_422' || rawCode === 'BAD_REQUEST') return 'INVALID_REQUEST'
   }
   return rawCode
@@ -395,18 +734,7 @@ export function isContentModerationFailure(error) {
   return CONTENT_POLICY.test(raw)
 }
 
-const parseRetryAfterHeaderValue = (raw) => {
-  if (raw === undefined || raw === null) return undefined
-  if (typeof raw === 'number') return Number.isFinite(raw) && raw >= 0 ? raw * 1000 : undefined
-  if (typeof raw !== 'string') return undefined
-  const trimmed = raw.trim()
-  if (trimmed === '') return undefined
-  const seconds = Number(trimmed)
-  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000
-  const at = Date.parse(trimmed)
-  if (Number.isFinite(at)) return Math.max(0, at - Date.now())
-  return undefined
-}
+const parseRetryAfterHeaderValue = raw => parseRetryAfterMs(raw, { allowZero: true, clampPast: true })
 
 /**
  * Extracts a validated, non-negative provider retry delay in milliseconds from

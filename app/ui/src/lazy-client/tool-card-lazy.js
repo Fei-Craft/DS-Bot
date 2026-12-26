@@ -5,7 +5,7 @@ import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
 
 const loadMod = createChunkLoader(
   () => import('../tool-card.js'),
-  /\/tool-card(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'tool-card',
 )
 
 const LazyGenericToolCard = createRetryableLazy(loadMod, m => m.GenericToolCard)

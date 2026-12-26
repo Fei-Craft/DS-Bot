@@ -53,6 +53,18 @@ test('upgraded formula engine supports aggregates, strings, math functions, powe
   assert.equal(evalExpr('log(100)'), 2)
 })
 
+test('JSON strings follow object validation and remain distinct from language patches', () => {
+  const view = { type: 'text', text: 'Hello' }
+  const encoded = JSON.stringify(view)
+  assert.deepEqual(resolveViewInput('Card', '  ' + encoded), resolveViewInput('Card', view))
+  assert.equal(coreLite.viewCardText({ title: 'Card', view: encoded }), coreLite.viewCardText({ title: 'Card', view }))
+  assert.match(resolveViewInput('', JSON.stringify({ ...view, text: 'x'.repeat(9000) })).error, /8192/)
+  assert.ok(resolveViewInput('', encoded.slice(0, -1)).error)
+  assert.ok(resolveViewInput('', JSON.stringify(encoded)).error)
+  const base = resolveViewInput('', 'root = Text("Original")')
+  assert.ok(resolveViewInput('', encoded, base).error)
+})
+
 test('deepui-lang compiles complete, partial streaming, and patched views through resolveViewInput', () => {
   const dsl = [
     'title = "Quarterly KPI"',
@@ -414,6 +426,8 @@ test('HtmlFrame enforces strict frame nonce and clamps reported height to 1600px
       removeEventListener: (ev) => listeners.delete(ev),
     },
     document: { body: null, documentElement: null },
+    setTimeout,
+    clearTimeout,
     Math,
     Object,
     Array,
@@ -482,7 +496,7 @@ test('deep-view-assets serves /api/bot/deep-view-rich.js and /api/bot/deep-view-
   const htmlRes = await htmlRoute.fetch(new Request(`http://127.0.0.1/${DEEP_VIEW_HTML_FRAME_ROUTE}?inject=<script>alert(1)</script>`))
   assert.equal(htmlRes.status, 200)
   assert.equal(htmlRes.headers.get('content-type'), 'text/html; charset=utf-8')
-  assert.match(htmlRes.headers.get('content-security-policy') || '', /connect-src 'none'/)
+  assert.match(htmlRes.headers.get('content-security-policy') || '', /^sandbox allow-scripts; .*connect-src 'none'.*frame-src 'none'/)
   assert.doesNotMatch(htmlRes.headers.get('content-security-policy') || '', /navigate-to/)
   assert.equal(htmlRes.headers.get('referrer-policy'), 'no-referrer')
   const htmlBody = await htmlRes.text()
@@ -662,3 +676,34 @@ test('DEEP_VIEW_CSS bridges every referenced --dsw-* token and styles .dv-view-f
 
 
 
+
+test('an updated HTML page gets a new frame, at the height the last one had', async () => {
+  const { outputFiles } = await build({
+    stdin: {
+      contents: "export { HtmlFrame } from './src/deep-view/react/frame.jsx'",
+      resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+    },
+    bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
+    external: ['react', 'react-dom'],
+  })
+  // Only HtmlFrame itself runs here, so one kept ref stands for the mounted component.
+  let kept
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children } }),
+    createContext: initial => ({ value: initial }),
+    useContext: ctx => ctx.value,
+    useRef: (current) => { kept ??= { current }; return kept },
+  }
+  const mod = { exports: {} }
+  runInNewContext(outputFiles[0].text, {
+    module: mod, exports: mod.exports, require: name => (name === 'react' ? react : {}),
+    window: { location: { protocol: 'http:' } }, location: { protocol: 'http:' }, document: {},
+  })
+  const draw = html => mod.exports.HtmlFrame({ node: { type: 'html', html, height: 200 } }).props
+  const first = draw('<p>Collecting data</p>')
+  assert.equal(draw('<p>Collecting data</p>').key, first.key, 'drawing the same page again keeps the frame')
+  first.onHeight(420)
+  const next = draw('<p>Complete</p>')
+  assert.notEqual(next.key, first.key)
+  assert.equal(next.initialHeight, 420)
+})

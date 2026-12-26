@@ -178,6 +178,14 @@ describe('dsbot-engine UI static resource', () => {
         return records.get(key)
       },
     })
+    const workspace = {
+      id: 'workspace-1', path: '/work', title: 'Work', sessionIds: new Set(['session-1']),
+      createdAt: '2026-12-10T12:00:00Z', updatedAt: '2026-12-12T12:00:00Z',
+    }
+    ctx.provide('workspaceRegistry', {
+      list: () => [workspace],
+      archivedSessionIds: new Set(['archived-1']),
+    })
     const uiPluginsDir = join(root, 'live-ui-plugins')
     const botHome = join(root, 'live-bot-home')
     mkdirSync(join(uiPluginsDir, 'demo-skin'), { recursive: true })
@@ -224,6 +232,18 @@ describe('dsbot-engine UI static resource', () => {
         const setCookie = exchange.headers.get('set-cookie')
         assert.ok(setCookie, 'launch token exchange must set session cookie')
         const cookie = setCookie.split(';')[0]
+        const workspaceUrl = `${origin}/api/ui-plugins/workspaces`
+        assert.equal((await fetch(workspaceUrl)).status, 401)
+        assert.equal((await fetch(workspaceUrl, { headers: { cookie, origin: 'https://evil.example' } })).status, 403)
+        const workspaceRes = await fetch(workspaceUrl, { headers: { cookie } })
+        assert.equal(workspaceRes.status, 200)
+        assert.equal(workspaceRes.headers.get('cache-control'), 'no-store')
+        const { id, ...fields } = workspace
+        assert.deepEqual(await workspaceRes.json(), {
+          items: [{ workspaceId: id, ...fields, sessionIds: ['session-1'] }],
+          archivedSessionIds: ['archived-1'],
+          pinnedSessionIds: [],
+        })
 
         // 3. Authenticated / serves index.html with no-store; /assets/app.js serves JS.
         const htmlRes = await fetch(`${origin}/`, { headers: { cookie } })

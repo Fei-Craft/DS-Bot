@@ -12,12 +12,24 @@ export const CONNECTOR_BUCKETS = new Set(['0', '1-2', '3+'])
 export const THEMES = new Set(['deepseek', 'mono', 'paper', 'moonlight', 'fei', 'celadon', 'custom'])
 export const LAYOUTS = new Set(['bubble', 'flat'])
 export const PROVIDERS = new Set([
-  'deepseek-official', 'deepseek-account', 'openai', 'anthropic', 'google',
-  'openrouter', 'xai', 'mistral', 'groq', 'ollama', 'lmstudio', 'chatgpt',
-  'azure', 'bedrock', 'vertex', 'local-agent', 'custom',
+  'deepseek-official', 'deepseek-account', 'openai', 'openai-chatgpt', 'anthropic', 'google',
+  'openrouter', 'modelgo', 'xai', 'xai-plan', 'mistral', 'groq', 'ollama', 'lmstudio', 'chatgpt',
+  'stepfun', 'stepfun-cn', 'stepfun-plan', 'stepfun-plan-cn',
+  'xiaomi', 'xiaomi-token-plan-cn', 'xiaomi-token-plan-sgp', 'xiaomi-token-plan-ams',
+  'minimax', 'minimax-cn', 'minimax-token-plan', 'minimax-token-plan-cn',
+  'moonshotai', 'moonshotai-cn', 'kimi-coding', 'kimi-coding-global',
+  'zai', 'zai-coding-cn', 'zai-api', 'zai-api-cn',
+  'qwen', 'qwen-cn', 'qwen-token-plan', 'qwen-token-plan-cn', 'qwen-token-plan-individual', 'qwen-token-plan-individual-cn',
+  'volcengine-cn', 'volcengine-coding-cn', 'byteplus', 'byteplus-coding',
+  'siliconflow', 'siliconflow-cn', 'opencode', 'opencode-go', 'ant-ling',
+  'azure', 'bedrock', 'vertex',
+  'baseten', 'cerebras', 'cloudflare-ai-gateway', 'cloudflare-workers-ai', 'fireworks',
+  'github-copilot', 'huggingface', 'meta', 'nvidia', 'radius', 'together', 'typesafe',
+  'vercel-ai-gateway',
+  'local-agent', 'custom',
 ])
-export const MAX_MODEL_USAGE_UNITS = 100_000
-export const MAX_MODEL_USAGE_CALLS = 100_000
+export const MAX_MODEL_USAGE_UNITS = 10_000_000
+export const MAX_MODEL_USAGE_CALLS = 500_000
 export const LOCAL_AGENTS = new Set([
   'claude-code', 'codex', 'gemini', 'antigravity', 'opencode', 'cursor', 'devin', 'qoder', 'custom',
 ])

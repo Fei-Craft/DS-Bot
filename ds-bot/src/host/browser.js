@@ -5,6 +5,9 @@
 // carries read requests back; the client answers with `browser-result`.
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { output } from './tools.js'
+import { hostResolvesToMetadata, isMetadataBrowserHost, OPEN_BROWSER_BAD_URL, safeBrowserRequestUrl, safeOpenBrowserUrl } from './browser/url-safety.js'
+
+export { hostResolvesToMetadata, isMetadataBrowserHost, OPEN_BROWSER_BAD_URL, safeBrowserRequestUrl, safeOpenBrowserUrl }
 
 // A waiting client counts as present; one that has not polled for this long is gone.
 const CLIENT_STALE_MS = 30_000
@@ -50,6 +53,15 @@ export function createBrowserChannel({ now = Date.now, waitMs = WAIT_MS, staleMs
       if (client.open[botId] !== undefined && (best === undefined || client.seen >= best.seen)) best = client
     }
     return best
+  }
+  // Any window currently polling (or seen within the stale time): the desktop app is
+  // there even when no Bot has a readable page in it yet.
+  const hasPresentClient = () => {
+    for (const [id, client] of clients) {
+      if (present(client)) return true
+      if (client.queue.length === 0) clients.delete(id)
+    }
+    return false
   }
   // Requests not handed out within the resend time, marked as handed out now.
   const due = (client) => {
@@ -117,11 +129,13 @@ export function createBrowserChannel({ now = Date.now, waitMs = WAIT_MS, staleMs
 
   /**
    * Ask the window that shows this Bot's browser to read its page.
-   * @returns {Promise<{page?:any, error?:string, absent?:boolean}>}
+   * @returns {Promise<{page?:any, error?:string, absent?:boolean, clientPresent?:boolean}>}
    */
   function read(botId, request = {}) {
     const client = clientFor(botId)
-    if (client === undefined) return Promise.resolve({ absent: true })
+    // A connected window without a page for this Bot is not the same as no desktop
+    // client at all: the panel exists, it just has nothing readable yet.
+    if (client === undefined) return Promise.resolve(hasPresentClient() ? { absent: true, clientPresent: true } : { absent: true })
     const id = `read-${++nextId}`
     return new Promise((resolve) => {
       const timer = setTimeout(() => settle(id, { error: 'The Desktop app did not answer in time. Its window may be closed or busy.' }), readTimeoutMs)
@@ -168,7 +182,20 @@ export function createBrowserChannel({ now = Date.now, waitMs = WAIT_MS, staleMs
 
   function setHold(botId, hold) {
     if (hold === null) holds.delete(botId)
-    else holds.set(botId, { by: hold.by, reason: hold.reason, note: hold.note, ...(typeof hold.callId === 'string' ? { callId: hold.callId.slice(0, 200), at: Number.isFinite(hold.at) ? hold.at : Date.now() } : {}), ...(typeof hold.sessionId === 'string' ? { sessionId: hold.sessionId.slice(0, 200) } : {}) })
+    else {
+      const callId = typeof hold.callId === 'string' ? hold.callId.slice(0, 200) : undefined
+      const rootCallId = callId !== undefined && typeof hold.rootCallId === 'string' && hold.rootCallId !== '' && hold.rootCallId !== hold.callId
+        ? hold.rootCallId.slice(0, 200)
+        : undefined
+      holds.set(botId, {
+        by: hold.by,
+        reason: hold.reason,
+        note: hold.note,
+        ...(callId !== undefined ? { callId, at: Number.isFinite(hold.at) ? hold.at : Date.now() } : {}),
+        ...(rootCallId !== undefined ? { rootCallId } : {}),
+        ...(typeof hold.sessionId === 'string' ? { sessionId: hold.sessionId.slice(0, 200) } : {}),
+      })
+    }
     holdVersion += 1
     for (const client of clients.values()) client.wake?.()
     for (const listener of holdListeners) {
@@ -269,29 +296,7 @@ export function pageText(page, { from = 0, size = TEXT_PAGE, itemsMax = ITEMS_MA
 }
 
 export const NO_BROWSER = 'Your browser panel is not open. It exists only in the desktop apps (DSH Desktop and DS Bot): ask the user to click your name at the top of your chat, open the browser from there, and load the page.'
-
-/** The only addresses `open_browser` may open: credential-free http(s), never a metadata service. */
-export function safeOpenBrowserUrl(value) {
-  if (typeof value !== 'string') return null
-  const trimmed = value.trim()
-  if (trimmed === '' || trimmed.length > 2000) return null
-  let parsed
-  try { parsed = new URL(trimmed) } catch { return null }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
-  if (parsed.username !== '' || parsed.password !== '') return null
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
-  // WHATWG URL normalizes an IPv4-mapped IPv6 host to hex form (`::ffff:a9fe:a9fe`
-  // for 169.254.169.254), so restore the dotted IPv4 before the metadata check or
-  // the whole 169.254.0.0/16 range slips past in mapped spelling.
-  const mapped = host.match(/^(?:(?:0+:){5}|::)ffff:(?:(\d+)\.(\d+)\.(\d+)\.(\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/)
-  const ipv4Host = mapped && mapped[1] !== undefined ? `${mapped[1]}.${mapped[2]}.${mapped[3]}.${mapped[4]}`
-    : mapped ? [parseInt(mapped[5], 16) >> 8, parseInt(mapped[5], 16) & 0xff, parseInt(mapped[6], 16) >> 8, parseInt(mapped[6], 16) & 0xff].join('.')
-    : host
-  if (/^169\.254\.\d+\.\d+$/.test(ipv4Host) || host === 'fd00:ec2::254' || host === 'metadata.google.internal') return null
-  return parsed.href
-}
-
-export const OPEN_BROWSER_BAD_URL = 'That address cannot open in your browser panel. Give a credential-free http(s) URL (a local preview such as http://localhost:5173/ works).'
+export const NO_READABLE_PAGE = 'The desktop app is connected, but your browser panel has no readable page yet: it may not be open, still loading, or showing a blank tab. Open a page with open_browser, or ask the user to load one.'
 export const NO_PAGE = 'Your browser panel has no page open yet. Ask the user to load the page there first.'
 
 const OPEN_MAX = 64
@@ -328,7 +333,7 @@ export function install(rt) {
       const botId = rt.selfOf(exec.agent?.id)
       if (botId === undefined || rt.botOf(botId) === undefined) return 'Only Bots on the team have a browser.'
       const result = await channel.read(botId)
-      if (result.absent) return NO_BROWSER
+      if (result.absent) return result.clientPresent === true ? NO_READABLE_PAGE : NO_BROWSER
       if (result.error) return `Your browser page could not be read: ${result.error}`
       if (!/^https?:/i.test(String(result.page?.url ?? ''))) return NO_PAGE
       return pageText(result.page, { from: Number.isInteger(args.from) ? args.from : 0 })
@@ -348,6 +353,7 @@ export function install(rt) {
       if (botId === undefined || rt.botOf(botId) === undefined) return 'Only Bots on the team have a browser.'
       const url = safeOpenBrowserUrl(args?.url)
       if (url === null) return OPEN_BROWSER_BAD_URL
+      if (await hostResolvesToMetadata(new URL(url).hostname)) return OPEN_BROWSER_BAD_URL
       const result = await channel.open(botId, url)
       if (result.absent) return NO_BROWSER
       if (result.error) return `Your browser panel could not open that page: ${result.error}`
