@@ -895,7 +895,7 @@ export function engineOf(route, custom = [], profiles = [], { home, platform = p
         spec.socketDir = socket.dir
         spec.args = ['agent', '--leader-socket', socket.path, 'stdio']
       } else if (base.id === 'devin-cli') {
-        if (profileDir === undefined) return undefined
+        if (typeof profileDir !== 'string' || profileDir.trim() === '') return undefined
         // Devin shares a background daemon by default; named profiles run in-process
         // against their isolated XDG/APPDATA folders so credentials never bleed.
         spec.args = ['acp', '--process-model', 'in-process']
@@ -904,7 +904,7 @@ export function engineOf(route, custom = [], profiles = [], { home, platform = p
           fallback: base.signedIn.fallback,
         }
       } else if (base.id === 'cursor-cli') {
-        if (profileDir === undefined) return undefined
+        if (typeof profileDir !== 'string' || profileDir.trim() === '') return undefined
         // Named Cursor profiles use file-backed auth via APPDATA (win32) or
         // XDG_CONFIG_HOME (linux) and never fall back to global OS credential stores.
         spec.signedIn = {
@@ -918,13 +918,15 @@ export function engineOf(route, custom = [], profiles = [], { home, platform = p
           },
         }
       } else if (base.id === 'antigravity') {
-        if (profileDir === undefined) return undefined
+        if (typeof profileDir !== 'string' || profileDir.trim() === '') return undefined
         // Antigravity isolates accounts via `--gemini-dir <profileDir> --app-data-dir antigravity-acp`
         // plus AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1. `agy models` does not accept --gemini-dir,
-        // so isolated profiles discover models through the ACP session itself.
+        // so isolated profiles discover models through the ACP session itself. The quota probe
+        // stays: unlike `agy models`, `agy usage` needs no flag — probeAntigravityQuota stages
+        // the account's token copy into a throwaway HOME, so dropping it here would only hide
+        // every named account from the settings page.
         spec.args = ['acp', '--gemini-dir', profileDir, '--app-data-dir', 'antigravity-acp']
         delete spec.modelsArgs
-        delete spec.quota
         spec.signedIn = { antigravityProfileDir: profileDir }
       }
       return spec
