@@ -48,8 +48,8 @@ export const ANNOUNCEMENT_CSS = `
 .bt-an-item-text{flex:1;min-width:0;overflow-wrap:anywhere}
 .bt-an-note{margin:2px 0 0;font-size:12px;line-height:18px;color:var(--bt-ink-3);overflow-wrap:anywhere}
 .bt-an-empty{margin:8px 0 4px;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
-.bt-an-foot{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 20px 16px;border-top:1px solid var(--bt-line)}
-.bt-an-foot-left{display:flex;align-items:center;gap:8px;min-width:0}
+.bt-an-foot{flex:none;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px 12px;padding:12px 20px 16px;border-top:1px solid var(--bt-line)}
+.bt-an-foot-left{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}
 .bt-an-foot-right{display:flex;align-items:center;gap:8px;flex:none}
 .bt-an-pager{display:inline-flex;align-items:center;gap:2px}
 .bt-an-pager-btn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:none;border-radius:6px;background:transparent;color:var(--bt-ink-2);cursor:pointer;transition:background-color .12s ease,color .12s ease}
@@ -114,6 +114,8 @@ export function AnnouncementDialog({
   const [index, setIndex] = useState(0)
   const [checking, setChecking] = useState(false)
   const checkBtnStable = useStableBusyWidth(checking)
+  const visitedIdsRef = useRef(new Set())
+  const dismissedIdsRef = useRef(new Set())
 
   const clampedIndex = list.length === 0 ? 0 : Math.min(index, list.length - 1)
   useEffect(() => {
@@ -121,6 +123,9 @@ export function AnnouncementDialog({
   }, [index, clampedIndex])
 
   const entry = list[clampedIndex] ?? null
+  if (mode === 'auto' && entry?.id) {
+    visitedIdsRef.current.add(entry.id)
+  }
   const block = useMemo(
     () => (entry ? localizeBlock(entry, locale) : null),
     [entry, locale],
@@ -138,18 +143,25 @@ export function AnnouncementDialog({
     syncKey: `${entry?.id ?? ''}:${clampedIndex}:${list.length}:${locale}`,
   })
 
+  const flushDismissed = (extraId = null) => {
+    if (mode !== 'auto') return
+    if (extraId) visitedIdsRef.current.add(extraId)
+    const pending = [...visitedIdsRef.current].filter(id => !dismissedIdsRef.current.has(id))
+    if (pending.length === 0) return
+    for (const id of pending) dismissedIdsRef.current.add(id)
+    void onDismiss?.(pending.length === 1 ? pending[0] : pending)
+  }
+
   const handleClose = () => {
     if (leaving) return
-    if (mode === 'auto' && entry) {
-      void onDismiss?.(entry.id)
-    }
+    flushDismissed(entry?.id ?? null)
     onClose?.()
   }
 
   const handlePrimary = () => {
     if (leaving) return
     if (mode === 'auto' && entry) {
-      void onDismiss?.(entry.id)
+      flushDismissed(entry.id)
       if (hasMore) {
         setIndex(clampedIndex + 1)
         return
@@ -242,24 +254,26 @@ export function AnnouncementDialog({
               'aria-label': t('Next announcement'),
               onClick: () => setIndex(Math.min(list.length - 1, clampedIndex + 1)),
             }, h(ChevronRightIcon)))
-        : canRefresh
-          ? h('button', {
-              ref: checkBtnStable.ref,
-              type: 'button',
-              className: 'bt-soft bt-soft-sm',
-              style: checkBtnStable.style,
-              disabled: checking,
-              'aria-busy': checking || undefined,
-              onClick: handleRefresh,
-            }, checking ? t('Checking…') : t('Check now'))
-          : actionHref
-            ? h('a', {
-                className: 'bt-an-action',
-                href: actionHref,
-                target: '_blank',
-                rel: 'noopener noreferrer',
-              }, block.action.label, h(ArrowUpRightIcon))
-            : null),
+        : null,
+      canRefresh
+        ? h('button', {
+            ref: checkBtnStable.ref,
+            type: 'button',
+            className: 'bt-soft bt-soft-sm',
+            style: checkBtnStable.style,
+            disabled: checking,
+            'aria-busy': checking || undefined,
+            onClick: handleRefresh,
+          }, checking ? t('Checking…') : t('Check now'))
+        : null,
+      !showPager && !canRefresh && actionHref
+        ? h('a', {
+            className: 'bt-an-action',
+            href: actionHref,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+          }, block.action.label, h(ArrowUpRightIcon))
+        : null),
     h('div', { className: 'bt-an-foot-right' },
       actionHref && (showPager || canRefresh)
         ? h('a', {

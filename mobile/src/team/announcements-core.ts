@@ -203,6 +203,8 @@ export function createMobileAnnouncementStore({
 }) {
   let persisted = emptyPersisted()
   let loaded = false
+  let loadPromise: Promise<MobileAnnouncementSnapshot> | null = null
+  let persistQueue: Promise<void> = Promise.resolve()
   let enabled = true
   let checking = false
   let lastManualCheckAt = 0
@@ -252,21 +254,39 @@ export function createMobileAnnouncementStore({
     listeners.forEach(fn => fn())
   }
 
-  const savePersisted = async () => {
-    await storage.setItemAsync(ANNOUNCEMENTS_STATE_KEY, JSON.stringify(persisted)).catch(() => {})
+  const savePersisted = () => {
+    const payload = JSON.stringify(persisted)
+    const run = async () => {
+      try {
+        await storage.setItemAsync(ANNOUNCEMENTS_STATE_KEY, payload)
+      } catch {
+        // Storage write failures leave in-memory state intact without crashing UI.
+      }
+    }
+    persistQueue = persistQueue.then(run, run)
+    return persistQueue
   }
 
   const load = async (): Promise<MobileAnnouncementSnapshot> => {
     if (loaded) return snapshot
-    const [rawState, prefEnabled] = await Promise.all([
-      storage.getItemAsync(ANNOUNCEMENTS_STATE_KEY).catch(() => null),
-      readEnabled().catch(() => true),
-    ])
-    persisted = parsePersisted(rawState)
-    enabled = prefEnabled !== false
-    loaded = true
-    publish()
-    return snapshot
+    if (loadPromise !== null) return loadPromise
+    const pendingLoad = (async () => {
+      const [rawState, prefEnabled] = await Promise.all([
+        storage.getItemAsync(ANNOUNCEMENTS_STATE_KEY).catch(() => null),
+        readEnabled().catch(() => true),
+      ])
+      persisted = parsePersisted(rawState)
+      enabled = prefEnabled !== false
+      loaded = true
+      publish()
+      return snapshot
+    })()
+    loadPromise = pendingLoad
+    try {
+      return await pendingLoad
+    } finally {
+      if (loadPromise === pendingLoad) loadPromise = null
+    }
   }
 
   const maybeOpenAuto = () => {
@@ -279,12 +299,20 @@ export function createMobileAnnouncementStore({
     return true
   }
 
-  const refresh = async ({ force = false, autoOpen = true }: { force?: boolean; autoOpen?: boolean } = {}): Promise<MobileAnnouncementSnapshot> => {
+  const refresh = async ({
+    force = false,
+    autoOpen = true,
+    respectPollCooldown = true,
+  }: {
+    force?: boolean
+    autoOpen?: boolean
+    respectPollCooldown?: boolean
+  } = {}): Promise<MobileAnnouncementSnapshot> => {
     await load()
     if (!effectiveEnabled()) return snapshot
-    if (inFlight !== null) return inFlight
+    if (inFlight !== null && inFlightController && !inFlightController.signal.aborted) return inFlight
     const currentNow = now()
-    if (!force && persisted.cached.fetchedAt !== null && currentNow - persisted.cached.fetchedAt < MOBILE_ANNOUNCEMENTS_POLL_MS) {
+    if (!force && respectPollCooldown && persisted.cached.fetchedAt !== null && currentNow - persisted.cached.fetchedAt < MOBILE_ANNOUNCEMENTS_POLL_MS) {
       if (autoOpen) maybeOpenAuto()
       return snapshot
     }
@@ -335,17 +363,20 @@ export function createMobileAnnouncementStore({
         if (autoOpen && effectiveEnabled()) maybeOpenAuto()
         return snapshot
       } finally {
-        if (inFlightController === controller) inFlightController = null
-        inFlight = null
-        if (checking) {
-          checking = false
-          publish()
+        if (inFlightController === controller) {
+          inFlightController = null
+          inFlight = null
+          if (checking) {
+            checking = false
+            publish()
+          }
         }
       }
     }
 
-    inFlight = run()
-    return inFlight
+    const promise = run()
+    inFlight = promise
+    return promise
   }
 
   const dismiss = async (ids: string | string[]): Promise<MobileAnnouncementSnapshot> => {
@@ -368,13 +399,16 @@ export function createMobileAnnouncementStore({
     await writeEnabled(nextEnabled).catch(() => {})
     if (!nextEnabled) {
       inFlightController?.abort()
+      inFlightController = null
+      inFlight = null
+      checking = false
       if (modal.open && modal.mode === 'auto') {
         modal = { open: false, mode: 'manual', items: [] }
       }
     }
     publish()
     if (nextEnabled && effectiveEnabled()) {
-      void refresh({ force: false, autoOpen: true })
+      void refresh({ force: false, autoOpen: true, respectPollCooldown: false })
     }
     return snapshot
   }

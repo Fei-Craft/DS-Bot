@@ -155,3 +155,69 @@ test('mobile announcement store filters by platform, auto-opens once, persists d
   assert.equal(mobileAnnouncementsDisabledByEnv({ DS_BOT_ANNOUNCEMENTS_DISABLED: 'true' }), 'DS_BOT_ANNOUNCEMENTS_DISABLED')
   assert.deepEqual(resolveMobileAnnouncementUrls({ EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_URL: 'https://custom.example/a.json' }), ['https://custom.example/a.json'])
 })
+
+test('mobile store deduplicates concurrent load(), respects timer vs resume cooldown, and recovers after toggle OFF->ON', async () => {
+  const { storage } = makeMemoryStorage()
+  let readCalls = 0
+  let releaseRead!: () => void
+  const readGate = new Promise<void>(resolve => { releaseRead = resolve })
+  const slowStorage = {
+    async getItemAsync(key: string) {
+      readCalls += 1
+      await readGate
+      return storage.getItemAsync(key)
+    },
+    setItemAsync: storage.setItemAsync,
+  }
+  let enabledPref = true
+  let fetchCalls = 0
+  let clock = Date.parse('2026-12-25T12:00:00Z')
+  let firstFetchStarted!: () => void
+  const firstFetchGate = new Promise<void>(resolve => { firstFetchStarted = resolve })
+
+  const store = createMobileAnnouncementStore({
+    storage: slowStorage,
+    readEnabled: async () => enabledPref,
+    writeEnabled: async (next) => { enabledPref = next },
+    getVersion: () => '0.4.15',
+    getPlatform: () => ['mobile', 'ios'],
+    env: { EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_URL: 'https://primary.example/announcements.json' },
+    fetchImpl: ((_url: string, init?: RequestInit) => {
+      fetchCalls += 1
+      if (fetchCalls === 1) {
+        firstFetchStarted()
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        })
+      }
+      return Promise.resolve(new Response(JSON.stringify(MOBILE_FEED), { status: 200 }))
+    }) as unknown as typeof fetch,
+    now: () => clock,
+  })
+
+  // Concurrent load() calls hydrate storage once and never clobber subsequent mutations.
+  const p1 = store.load()
+  const p2 = store.load()
+  releaseRead()
+  await Promise.all([p1, p2])
+  assert.equal(readCalls, 1)
+
+  // Abort in-flight fetch via setEnabled(false), then setEnabled(true) starts a new fetch.
+  const abortedRefresh = store.refresh({ force: true, autoOpen: false })
+  await firstFetchGate
+  await store.setEnabled(false)
+  await abortedRefresh
+  await store.setEnabled(true)
+  for (let i = 0; i < 40 && store.getSnapshot().pending.length === 0; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(fetchCalls, 2)
+  assert.equal(store.getSnapshot().pending.length, 1)
+
+  // Foreground resume within cooldown skips fetch; timer poll with respectPollCooldown=false runs.
+  clock += 10 * 60_000
+  await store.refresh({ force: false, autoOpen: false, respectPollCooldown: true })
+  assert.equal(fetchCalls, 2)
+  await store.refresh({ force: false, autoOpen: false, respectPollCooldown: false })
+  assert.equal(fetchCalls, 3)
+})

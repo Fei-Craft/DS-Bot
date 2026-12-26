@@ -78,7 +78,7 @@ function ThemeProvider({ children }: { children: React.ReactNode }) {
 
 // The navigator lives inside the palette provider so its container theme can
 // follow the computer's theme instead of flashing the default white.
-function ThemedShell({ lang, openLink, onOpenLinkHandled }: { lang?: string; openLink?: OpenChatLink | null; onOpenLinkHandled?: () => void }) {
+function ThemedShell({ lang, openLink, onOpenLinkHandled, announcementsReady = false }: { lang?: string; openLink?: OpenChatLink | null; onOpenLinkHandled?: () => void; announcementsReady?: boolean }) {
   const dark = useDark()
   // A language change re-mounts the navigator so every screen reads the new
   // strings; the saved navigation state keeps the user where they were.
@@ -114,17 +114,17 @@ function ThemedShell({ lang, openLink, onOpenLinkHandled }: { lang?: string; ope
         <ErrorBoundary>
           <ShellB openLink={openLink} onOpenLinkHandled={onOpenLinkHandled} />
           <ReleaseNotesModal host="auto" />
-          <AnnouncementModal host="auto" />
+          <AnnouncementModal host="auto" ready={announcementsReady} />
         </ErrorBoundary>
       </NavigationContainer>
     </ThemeContext.Provider>
   )
 }
 
-function Linked({ computer, identity, lang, openLink, onOpenLinkHandled }: { computer: SavedComputer; identity: PhoneIdentity; lang?: string; openLink?: OpenChatLink | null; onOpenLinkHandled?: () => void }) {
+function Linked({ computer, identity, lang, openLink, onOpenLinkHandled, announcementsReady = false }: { computer: SavedComputer; identity: PhoneIdentity; lang?: string; openLink?: OpenChatLink | null; onOpenLinkHandled?: () => void; announcementsReady?: boolean }) {
   return (
     <TeamProvider computer={computer} identity={identity}>
-      <ThemedShell lang={lang} openLink={openLink} onOpenLinkHandled={onOpenLinkHandled} />
+      <ThemedShell lang={lang} openLink={openLink} onOpenLinkHandled={onOpenLinkHandled} announcementsReady={announcementsReady} />
     </TeamProvider>
   )
 }
@@ -139,6 +139,7 @@ function Boot({ lang }: { lang?: string }) {
   const [offer, setOffer] = useState<string | null>(null)
   const [openLink, setOpenLink] = useState<OpenChatLink | null>(null)
   const [seenReady, setSeenReady] = useState(false)
+  const [releaseNotesSettled, setReleaseNotesSettled] = useState(false)
   const releaseNotesCheckedRef = useRef(false)
   const uiReadyRef = useRef<Promise<unknown>>(Promise.resolve())
 
@@ -166,7 +167,6 @@ function Boot({ lang }: { lang?: string }) {
       })
     }
     const stopUpdater = startAppUpdateMonitor()
-    const stopAnnouncements = DEMO ? () => {} : startMobileAnnouncementMonitor()
     const applyDeepLink = async (url?: string | null) => {
       if (!url) return false
       if (url.startsWith('dsbot://pair')) {
@@ -259,7 +259,6 @@ function Boot({ lang }: { lang?: string }) {
     return () => {
       active = false
       stopUpdater()
-      stopAnnouncements()
       appSub?.remove()
       urlSub?.remove()
       if (Platform.OS === 'android') void setNativeUiState(false, false)
@@ -278,9 +277,18 @@ function Boot({ lang }: { lang?: string }) {
       if (active && result.show) {
         openMobileReleaseNotes({ mode: 'auto', current: result.current })
       }
-    }).catch(() => {})
+    }).catch(() => {}).finally(() => {
+      if (active) setReleaseNotesSettled(true)
+    })
     return () => { active = false }
   }, [shellMounted, hadExistingIdentity])
+
+  // Start remote announcements only after onboarding finishes and the post-upgrade
+  // release-notes check settles so native Modals never collide on launch.
+  useEffect(() => {
+    if (!shellMounted || !releaseNotesSettled) return undefined
+    return startMobileAnnouncementMonitor()
+  }, [shellMounted, releaseNotesSettled])
 
   useEffect(() => {
     if (Platform.OS !== 'android') return
@@ -303,7 +311,7 @@ function Boot({ lang }: { lang?: string }) {
   if (bootError !== null) return <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: p.main }}><Text style={{ color: p.danger }}>{bootError}</Text></View>
   if (identity === null || computer === undefined || lang === undefined || !seenReady) return <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: p.main }}><ActivityIndicator color={p.accent} /></View>
   if (computer === null || adding) return <ThemeProvider><Pair identity={identity} offer={offer} onPaired={paired} onCancel={computer !== null ? () => { setAdding(false); setOffer(null) } : undefined} /></ThemeProvider>
-  return <ComputersCtx.Provider value={actions}><Linked computer={computer} identity={identity} lang={lang} openLink={openLink} onOpenLinkHandled={clearOpenLink} /></ComputersCtx.Provider>
+  return <ComputersCtx.Provider value={actions}><Linked computer={computer} identity={identity} lang={lang} openLink={openLink} onOpenLinkHandled={clearOpenLink} announcementsReady={releaseNotesSettled} /></ComputersCtx.Provider>
 }
 
 export default function App() {

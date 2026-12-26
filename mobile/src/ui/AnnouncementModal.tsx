@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { safeHttpsUrl } from '../../../ds-bot/src/shared/release-notes.js'
 import {
@@ -27,8 +27,10 @@ function activeLocale(): string {
 
 export function AnnouncementModal({
   host = 'all',
+  ready = true,
 }: {
   host?: 'auto' | 'manual' | 'all'
+  ready?: boolean
 } = {}) {
   const { p } = useTheme()
   const state = useMobileAnnouncements()
@@ -36,18 +38,22 @@ export function AnnouncementModal({
   const locale = activeLocale()
   const { modal } = state
   const ownsModal = host === 'all' || modal.mode === host
-  // Never stack an auto announcement over an active release-notes modal.
-  const blockedByReleaseNotes = modal.mode === 'auto' && releaseNotesModal.open
+  // Never stack an auto announcement over onboarding or an active/pending release-notes modal.
+  const blockedByReleaseNotes = modal.mode === 'auto' && (!ready || releaseNotesModal.open)
   const visible = modal.open && ownsModal && !blockedByReleaseNotes
 
   const items = modal.items
   const [index, setIndex] = useState(0)
   const [linkError, setLinkError] = useState('')
+  const visitedIdsRef = useRef<Set<string>>(new Set())
+  const dismissedIdsRef = useRef<Set<string>>(new Set())
 
   useEffect(() => {
     if (visible) {
       setIndex(0)
       setLinkError('')
+      visitedIdsRef.current = new Set()
+      dismissedIdsRef.current = new Set()
     }
   }, [visible, modal.mode])
 
@@ -57,6 +63,9 @@ export function AnnouncementModal({
 
   const clampedIndex = items.length === 0 ? 0 : Math.min(index, items.length - 1)
   const entry = items[clampedIndex] ?? null
+  if (visible && modal.mode === 'auto' && entry?.id) {
+    visitedIdsRef.current.add(entry.id)
+  }
   const block = useMemo(
     () => (entry ? selectAnnouncementLocale(entry, locale) : null),
     [entry, locale],
@@ -93,16 +102,23 @@ export function AnnouncementModal({
     }
   }
 
+  const flushDismissed = (extraId?: string) => {
+    if (modal.mode !== 'auto') return
+    if (extraId) visitedIdsRef.current.add(extraId)
+    const pending = [...visitedIdsRef.current].filter(id => !dismissedIdsRef.current.has(id))
+    if (pending.length === 0) return
+    for (const id of pending) dismissedIdsRef.current.add(id)
+    void dismissMobileAnnouncement(pending.length === 1 ? pending[0] : pending)
+  }
+
   const handleClose = () => {
-    if (modal.mode === 'auto' && entry) {
-      void dismissMobileAnnouncement(entry.id)
-    }
+    flushDismissed(entry?.id)
     closeMobileAnnouncements()
   }
 
   const handlePrimary = () => {
     if (modal.mode === 'auto' && entry) {
-      void dismissMobileAnnouncement(entry.id)
+      flushDismissed(entry.id)
       if (hasMore) {
         setIndex(clampedIndex + 1)
         return
@@ -196,7 +212,8 @@ export function AnnouncementModal({
                     <Text style={{ color: p.ink2, fontSize: 15 }}>›</Text>
                   </Pressable>
                 </View>
-              ) : canRefresh ? (
+              ) : null}
+              {canRefresh ? (
                 <Pressable
                   accessibilityRole="button"
                   disabled={state.checking}
@@ -205,7 +222,8 @@ export function AnnouncementModal({
                 >
                   <Text style={[type.caption, { color: p.ink2 }]}>{state.checking ? t('Checking…') : t('Check now')}</Text>
                 </Pressable>
-              ) : actionHref ? (
+              ) : null}
+              {!showPager && !canRefresh && actionHref ? (
                 <Pressable accessibilityRole="link" onPress={() => openExternal(actionHref)} style={styles.linkBtn}>
                   <Text style={[styles.actionText, { color: p.accent }]}>{`${block!.action!.label} ↗`}</Text>
                 </Pressable>
@@ -321,6 +339,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    flexWrap: 'wrap',
     gap: 10,
     paddingHorizontal: 18,
     paddingVertical: 12,
@@ -329,6 +348,7 @@ const styles = StyleSheet.create({
   footerLeft: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
     gap: 8,
     flexShrink: 1,
   },

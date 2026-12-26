@@ -265,6 +265,7 @@ const REMOTE_LOCAL_FIELDS = [
   'api',
   'telemetryPrompt',
   'releaseNotes',
+  'announcements',
   'userQuestions',
   'sessionQueues',
   'sideAppOpens',

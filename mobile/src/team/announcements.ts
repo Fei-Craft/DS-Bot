@@ -1,6 +1,5 @@
 import { useSyncExternalStore } from 'react'
 import { AppState, Platform } from 'react-native'
-import * as SecureStore from '../storage'
 import { readPrefs, writePrefs } from '../store.ts'
 import { currentAppVersion } from './app-version.ts'
 import {
@@ -9,16 +8,12 @@ import {
   createMobileAnnouncementStore,
   type MobileAnnouncementSnapshot,
 } from './announcements-core.ts'
+import { announcementsStorage } from './announcements-storage'
 
 export type { MobileAnnouncementSnapshot }
 
-const LOCAL = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }
-
 const store = createMobileAnnouncementStore({
-  storage: {
-    getItemAsync: key => SecureStore.getItemAsync(key, LOCAL),
-    setItemAsync: (key, value) => SecureStore.setItemAsync(key, value, LOCAL),
-  },
+  storage: announcementsStorage,
   readEnabled: async () => {
     const prefs = await readPrefs()
     return prefs[ANNOUNCEMENTS_PREF_KEY] !== 'off'
@@ -55,25 +50,39 @@ export function setMobileAnnouncementsEnabled(enabled: boolean): Promise<MobileA
 }
 
 /**
- * Starts periodic and foreground-resume official announcement checks on mobile.
+ * Starts periodic (chained after completion so no 30-minute tick is skipped by RTT drift)
+ * and foreground-resume official announcement checks on mobile.
  * Returns a cleanup callback suitable for `useEffect`.
  */
 export function startMobileAnnouncementMonitor(): () => void {
   let stopped = false
-  void store.load().then(() => {
-    if (!stopped) void store.refresh({ force: false, autoOpen: true })
-  })
-  const timer = setInterval(() => {
-    if (!stopped) void store.refresh({ force: false, autoOpen: true })
-  }, MOBILE_ANNOUNCEMENTS_POLL_MS)
+  let timer: ReturnType<typeof setTimeout> | null = null
+
+  const scheduleNext = () => {
+    if (stopped) return
+    if (timer !== null) clearTimeout(timer)
+    timer = setTimeout(() => {
+      timer = null
+      if (stopped) return
+      void store.refresh({ force: false, autoOpen: true, respectPollCooldown: false }).finally(scheduleNext)
+    }, MOBILE_ANNOUNCEMENTS_POLL_MS)
+  }
+
+  void store.load()
+    .then(() => (stopped ? undefined : store.refresh({ force: false, autoOpen: true, respectPollCooldown: true })))
+    .finally(scheduleNext)
+
   const sub = AppState.addEventListener('change', (nextState) => {
     if (!stopped && nextState === 'active') {
-      void store.refresh({ force: false, autoOpen: true })
+      void store.refresh({ force: false, autoOpen: true, respectPollCooldown: true })
     }
   })
   return () => {
     stopped = true
-    clearInterval(timer)
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
     sub.remove()
   }
 }

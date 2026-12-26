@@ -282,6 +282,11 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const manualAnnouncements = shellHeld ? null : ui.announcements
   const announcementsTarget = manualAnnouncements ?? autoAnnouncements
   const [announcementsOpen, announcementsLeaving] = useLinger(announcementsTarget, DIALOG_EXIT_MS)
+  useEffect(() => {
+    if (shellHeld && ui.announcements && autoAnnouncements !== null) {
+      setAutoAnnouncements(null)
+    }
+  }, [shellHeld, ui.announcements, autoAnnouncements])
   const closeAnnouncements = () => {
     if (manualAnnouncements) {
       actions.closeAnnouncements?.()

@@ -23,6 +23,7 @@ import {
 } from '../shared/announcements.js'
 import { readBoundedText } from '../shared/http-bounded-text.js'
 import { replaceFile } from './files.js'
+import { isDesktopAppHost } from './phone.js'
 import { resolveCurrentVersion } from './release-notes.js'
 
 export const STORE_FILE = 'announcements.json'
@@ -350,6 +351,8 @@ async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, etag, s
 
 function httpsGetPinned(urlText, { dnsLookup = lookup, etag, signal, maxBytes = MAX_ANNOUNCEMENTS_BYTES } = {}) {
   const parsed = new URL(urlText)
+  const bareHost = parsed.hostname.replace(/^\[|\]$/g, '')
+  const servername = isIP(bareHost) ? undefined : bareHost
   return new Promise((resolve, reject) => {
     let settled = false
     const finish = (err, value) => {
@@ -393,11 +396,13 @@ function httpsGetPinned(urlText, { dnsLookup = lookup, etag, signal, maxBytes = 
 
     const req = httpsRequest({
       protocol: parsed.protocol,
-      hostname: parsed.hostname,
+      hostname: bareHost,
       port: parsed.port || undefined,
       path: `${parsed.pathname}${parsed.search}`,
       method: 'GET',
-      servername: parsed.hostname,
+      ...(servername
+        ? { servername }
+        : { checkServerIdentity: (_host, cert) => checkServerIdentity(bareHost, cert) }),
       lookup: pinnedLookup,
       agent: false,
       headers: {
@@ -580,7 +585,7 @@ export function install(rt) {
     return saving
   }
 
-  const currentPlatform = () => (env?.DS_BOT_APP === '1' ? 'desktop' : 'plugin')
+  const currentPlatform = () => (isDesktopAppHost(rt, env) ? 'desktop' : 'plugin')
   const currentVersion = () => (typeof rt.currentReleaseVersion === 'function'
     ? rt.currentReleaseVersion()
     : resolveCurrentVersion(env, config?.appVersion))
@@ -626,11 +631,23 @@ export function install(rt) {
       try { inFlightController.abort() } catch {}
       inFlightController = null
     }
+    inFlight = null
   }
 
   const stopTimers = () => {
     if (startTimer !== null) { clearTimeout(startTimer); startTimer = null }
     if (periodicTimer !== null) { clearInterval(periodicTimer); periodicTimer = null }
+  }
+
+  const startPeriodicTimer = () => {
+    if (stopped || !isEffectivelyEnabled()) return
+    if (autoReason() !== null && !hasExplicitFeed) return
+    if (periodicTimer === null && pollIntervalMs > 0) {
+      periodicTimer = setInterval(() => {
+        void refresh({ force: false })
+      }, pollIntervalMs)
+      periodicTimer.unref?.()
+    }
   }
 
   const startTimers = () => {
@@ -644,18 +661,13 @@ export function install(rt) {
       }, startupDelayMs)
       startTimer.unref?.()
     }
-    if (periodicTimer === null && pollIntervalMs > 0) {
-      periodicTimer = setInterval(() => {
-        void refresh({ force: false })
-      }, pollIntervalMs)
-      periodicTimer.unref?.()
-    }
+    startPeriodicTimer()
   }
 
   const refresh = async ({ force = false } = {}) => {
     if (stopped || !isEffectivelyEnabled()) return view()
     if (!force && autoReason() !== null && !hasExplicitFeed) return view()
-    if (inFlight !== null) return inFlight
+    if (inFlight !== null && inFlightController && !inFlightController.signal.aborted) return inFlight
     const now = nowFn()
     if (force && lastManualCheckAt > 0 && now - lastManualCheckAt < MIN_MANUAL_REFRESH_GAP_MS) {
       return view()
@@ -704,13 +716,16 @@ export function install(rt) {
         }
         return view()
       } finally {
-        if (inFlightController === controller) inFlightController = null
-        inFlight = null
+        if (inFlightController === controller) {
+          inFlightController = null
+          inFlight = null
+        }
       }
     }
 
-    inFlight = run()
-    return inFlight
+    const promise = run()
+    inFlight = promise
+    return promise
   }
 
   const dismiss = async (ids) => {
@@ -737,7 +752,7 @@ export function install(rt) {
     }
     await persist()
     if (enabled && !isDisabledByEnv()) {
-      startTimers()
+      startPeriodicTimer()
       void refresh({ force: false })
     }
     return status()

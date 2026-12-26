@@ -127,6 +127,13 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const manualAnnouncements = shellHeld ? null : ui.announcements
   const announcementsTarget = manualAnnouncements ?? autoAnnouncements
   const [announcementsOpen, announcementsLeaving] = useLinger(announcementsTarget, DIALOG_EXIT_MS)
+  // If SettingsShell owns a manual announcements dialog while autoAnnouncements is open,
+  // drop autoAnnouncements immediately so two focus-trapped AnnouncementDialogs never stack.
+  useEffect(() => {
+    if (shellHeld && ui.announcements && autoAnnouncements !== null) {
+      setAutoAnnouncements(null)
+    }
+  }, [shellHeld, ui.announcements, autoAnnouncements])
   const closeAnnouncements = () => {
     if (manualAnnouncements) {
       actions.closeAnnouncements?.()

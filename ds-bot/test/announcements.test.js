@@ -272,6 +272,7 @@ test('host announcements falls back to mirror on failure, honors empty primary, 
 
   let clock = Date.parse('2026-12-25T12:00:00Z')
   const { rt, call, home } = startHost(t, {
+    ownWindow: true,
     appVersion: '0.4.15',
     announcementsUrl: 'https://primary.example/announcements.json,https://mirror.example/announcements.json',
     announcementsFetch: fetchImpl,
@@ -428,7 +429,9 @@ test('AnnouncementDialog renders severity badge, multi-notice queue, and manual 
   })
 
   let stateSlots = []
+  let refSlots = []
   let cursor = 0
+  let refCursor = 0
   const react = {
     createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx },
     useContext: ctx => ctx.value,
@@ -446,7 +449,11 @@ test('AnnouncementDialog renders severity badge, multi-notice queue, and manual 
     },
     useEffect: () => {},
     useLayoutEffect: () => {},
-    useRef: current => ({ current }),
+    useRef: (initial) => {
+      const idx = refCursor++
+      if (!(idx in refSlots)) refSlots[idx] = { current: initial }
+      return refSlots[idx]
+    },
   }
   const mod = { exports: {} }
   runInNewContext(bundle.outputFiles[0].text, {
@@ -488,7 +495,9 @@ test('AnnouncementDialog renders severity badge, multi-notice queue, and manual 
 
   // Render auto mode with 2 announcements.
   stateSlots = []
+  refSlots = []
   cursor = 0
+  refCursor = 0
   const dismissed = []
   let closed = 0
   let tree = AnnouncementDialog({
@@ -508,6 +517,7 @@ test('AnnouncementDialog renders severity badge, multi-notice queue, and manual 
   assert.equal(closed, 0)
 
   cursor = 0
+  refCursor = 0
   tree = AnnouncementDialog({
     mode: 'auto',
     announcements: ordered,
@@ -524,9 +534,60 @@ test('AnnouncementDialog renders severity badge, multi-notice queue, and manual 
   assert.deepEqual(dismissed, ['2026-12-25-critical', '2026-12-25-maintenance'])
   assert.equal(closed, 1)
 
+  // Manual mode with 2+ announcements keeps Check now visible alongside pager.
+  stateSlots = []
+  refSlots = []
+  cursor = 0
+  refCursor = 0
+  let refreshedManual = 0
+  tree = AnnouncementDialog({
+    mode: 'manual',
+    announcements: ordered,
+    enabled: true,
+    onRefresh: () => { refreshedManual += 1 },
+    onClose: () => {},
+  })
+  const [manualCheckBtn] = walk(tree, n => n.type === 'button' && textOf(n) === 'Check now')
+  const [manualNextArrow] = walk(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Next announcement')
+  assert.ok(manualCheckBtn, 'Check now button must stay visible with 2+ announcements')
+  assert.ok(manualNextArrow, 'Pager must stay visible alongside Check now')
+  manualCheckBtn.props.onClick()
+  assert.equal(refreshedManual, 1)
+
+  // Auto mode paging forward via chevron then clicking Got it dismisses all visited items.
+  stateSlots = []
+  refSlots = []
+  cursor = 0
+  refCursor = 0
+  const batchDismissed = []
+  let closedBatch = 0
+  tree = AnnouncementDialog({
+    mode: 'auto',
+    announcements: ordered,
+    onDismiss: ids => batchDismissed.push(ids),
+    onClose: () => { closedBatch += 1 },
+  })
+  const [autoNextArrow] = walk(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Next announcement')
+  autoNextArrow.props.onClick()
+  cursor = 0
+  refCursor = 0
+  tree = AnnouncementDialog({
+    mode: 'auto',
+    announcements: ordered,
+    onDismiss: ids => batchDismissed.push(ids),
+    onClose: () => { closedBatch += 1 },
+  })
+  const [batchGotIt] = walk(tree, n => n.type === 'button' && String(n.props?.className ?? '').includes('bt-an-ok'))
+  assert.equal(textOf(batchGotIt), 'Got it')
+  batchGotIt.props.onClick()
+  assert.equal(closedBatch, 1)
+  assert.deepEqual(batchDismissed.flat(), ['2026-12-25-critical', '2026-12-25-maintenance'])
+
   // Manual mode empty state when disabled by env.
   stateSlots = []
+  refSlots = []
   cursor = 0
+  refCursor = 0
   tree = AnnouncementDialog({
     mode: 'manual',
     announcements: [],
@@ -535,4 +596,55 @@ test('AnnouncementDialog renders severity badge, multi-notice queue, and manual 
     onClose: () => {},
   })
   assert.ok(textOf(tree).includes('DS_BOT_ANNOUNCEMENTS_DISABLED'))
+})
+
+test('host announcements classifies bare DS_BOT_APP without ownWindow as plugin and starts fresh fetch after toggle OFF->ON', async (t) => {
+  // Bare DS_BOT_APP=1 without ownWindow/ds-bot profileContext fails closed to plugin platform.
+  const desktopOnlyFeed = {
+    schemaVersion: 1,
+    announcements: [
+      { id: 'desk-only', platforms: ['desktop'], locales: { en: { title: 'Desk', body: 'Only desktop' } } },
+      { id: 'plug-only', platforms: ['plugin'], locales: { en: { title: 'Plug', body: 'Only plugin' } } },
+    ],
+  }
+  const { call: pluginCall } = startHost(t, {
+    appVersion: '0.4.15',
+    announcementsUrl: 'https://primary.example/announcements.json',
+    announcementsFetch: async () => new Response(JSON.stringify(desktopOnlyFeed), { status: 200 }),
+    announcementsEnv: { DS_BOT_APP: '1' },
+  })
+  const plugRes = await pluginCall('announcement-refresh', { force: true })
+  assert.deepEqual(plugRes.value.pending.map(a => a.id), ['plug-only'])
+
+  // Toggle OFF during an in-flight fetch then ON immediately triggers a fresh request.
+  let fetchCalls = 0
+  let releaseFirst
+  const firstStarted = new Promise(resolve => { releaseFirst = resolve })
+  const { rt } = startHost(t, {
+    ownWindow: true,
+    appVersion: '0.4.15',
+    announcementsUrl: 'https://primary.example/announcements.json',
+    announcementsFetch: (_url, init) => {
+      fetchCalls += 1
+      if (fetchCalls === 1) {
+        releaseFirst()
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        })
+      }
+      return Promise.resolve(new Response(JSON.stringify(desktopOnlyFeed), { status: 200 }))
+    },
+    announcementsEnv: { DS_BOT_APP: '1' },
+  })
+  const firstRefresh = rt.announcements.refresh({ force: true })
+  await firstStarted
+  await rt.announcements.setEnabled(false)
+  await firstRefresh
+  await rt.announcements.setEnabled(true)
+  // Wait for the follow-up refresh triggered by setEnabled(true) to complete.
+  for (let i = 0; i < 40 && rt.announcements.view().pending.length === 0; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(fetchCalls, 2)
+  assert.deepEqual(rt.announcements.view().pending.map(a => a.id), ['desk-only'])
 })

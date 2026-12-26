@@ -116146,8 +116146,8 @@ var ANNOUNCEMENT_CSS = `
 .bt-an-item-text{flex:1;min-width:0;overflow-wrap:anywhere}
 .bt-an-note{margin:2px 0 0;font-size:12px;line-height:18px;color:var(--bt-ink-3);overflow-wrap:anywhere}
 .bt-an-empty{margin:8px 0 4px;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
-.bt-an-foot{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 20px 16px;border-top:1px solid var(--bt-line)}
-.bt-an-foot-left{display:flex;align-items:center;gap:8px;min-width:0}
+.bt-an-foot{flex:none;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px 12px;padding:12px 20px 16px;border-top:1px solid var(--bt-line)}
+.bt-an-foot-left{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}
 .bt-an-foot-right{display:flex;align-items:center;gap:8px;flex:none}
 .bt-an-pager{display:inline-flex;align-items:center;gap:2px}
 .bt-an-pager-btn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:none;border-radius:6px;background:transparent;color:var(--bt-ink-2);cursor:pointer;transition:background-color .12s ease,color .12s ease}
@@ -116207,11 +116207,16 @@ function AnnouncementDialog({
   const [index, setIndex] = (0, import_react118.useState)(0);
   const [checking, setChecking] = (0, import_react118.useState)(false);
   const checkBtnStable = useStableBusyWidth(checking);
+  const visitedIdsRef = (0, import_react118.useRef)(/* @__PURE__ */ new Set());
+  const dismissedIdsRef = (0, import_react118.useRef)(/* @__PURE__ */ new Set());
   const clampedIndex = list.length === 0 ? 0 : Math.min(index, list.length - 1);
   (0, import_react118.useEffect)(() => {
     if (index !== clampedIndex) setIndex(clampedIndex);
   }, [index, clampedIndex]);
   const entry = list[clampedIndex] ?? null;
+  if (mode === "auto" && entry?.id) {
+    visitedIdsRef.current.add(entry.id);
+  }
   const block = (0, import_react118.useMemo)(
     () => entry ? localizeBlock2(entry, locale) : null,
     [entry, locale]
@@ -116227,17 +116232,23 @@ function AnnouncementDialog({
     active: !leaving,
     syncKey: `${entry?.id ?? ""}:${clampedIndex}:${list.length}:${locale}`
   });
+  const flushDismissed = (extraId = null) => {
+    if (mode !== "auto") return;
+    if (extraId) visitedIdsRef.current.add(extraId);
+    const pending = [...visitedIdsRef.current].filter((id) => !dismissedIdsRef.current.has(id));
+    if (pending.length === 0) return;
+    for (const id of pending) dismissedIdsRef.current.add(id);
+    void onDismiss?.(pending.length === 1 ? pending[0] : pending);
+  };
   const handleClose = () => {
     if (leaving) return;
-    if (mode === "auto" && entry) {
-      void onDismiss?.(entry.id);
-    }
+    flushDismissed(entry?.id ?? null);
     onClose?.();
   };
   const handlePrimary = () => {
     if (leaving) return;
     if (mode === "auto" && entry) {
-      void onDismiss?.(entry.id);
+      flushDismissed(entry.id);
       if (hasMore) {
         setIndex(clampedIndex + 1);
         return;
@@ -116342,7 +116353,8 @@ function AnnouncementDialog({
             "aria-label": t("Next announcement"),
             onClick: () => setIndex(Math.min(list.length - 1, clampedIndex + 1))
           }, (0, import_react118.createElement)(ChevronRightIcon))
-        ) : canRefresh ? (0, import_react118.createElement)("button", {
+        ) : null,
+        canRefresh ? (0, import_react118.createElement)("button", {
           ref: checkBtnStable.ref,
           type: "button",
           className: "bt-soft bt-soft-sm",
@@ -116350,7 +116362,8 @@ function AnnouncementDialog({
           disabled: checking,
           "aria-busy": checking || void 0,
           onClick: handleRefresh
-        }, checking ? t("Checking…") : t("Check now")) : actionHref ? (0, import_react118.createElement)("a", {
+        }, checking ? t("Checking…") : t("Check now")) : null,
+        !showPager && !canRefresh && actionHref ? (0, import_react118.createElement)("a", {
           className: "bt-an-action",
           href: actionHref,
           target: "_blank",
@@ -132918,6 +132931,11 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
   const manualAnnouncements = shellHeld ? null : ui.announcements;
   const announcementsTarget = manualAnnouncements ?? autoAnnouncements;
   const [announcementsOpen, announcementsLeaving] = useLinger(announcementsTarget, DIALOG_EXIT_MS2);
+  (0, import_react154.useEffect)(() => {
+    if (shellHeld && ui.announcements && autoAnnouncements !== null) {
+      setAutoAnnouncements(null);
+    }
+  }, [shellHeld, ui.announcements, autoAnnouncements]);
   const closeAnnouncements = () => {
     if (manualAnnouncements) {
       actions.closeAnnouncements?.();
