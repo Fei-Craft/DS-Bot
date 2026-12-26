@@ -239,6 +239,7 @@ export function InlineHtmlCard(props) {
       const resized = canvasResizeReportOf(event.data, nonce)
       if (resized !== undefined) {
         setInlineHeight(resized.height)
+        props.onHeight?.(resized.height)
         setInlineOverflow(resized.overflow === true)
       }
     }
