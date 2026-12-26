@@ -13,7 +13,43 @@ export function install(rt) {
   const pendingReleases = new Map()
   const deferredSiblingReleases = new Map()
   const preListenerFlushScopes = new Map()
+  /** @type {Set<string>} sessions currently inside `workspace/session-unarchiving` */
+  const inFlightUnarchiving = new Set()
+  /** @type {Map<string, WeakRef<object>>} sessions unarchiving while DSH's workspaceRegistry.archivedSessionIds still holds the pre-setState snapshot */
+  const unarchivingSessions = new Map()
   let disposed = false
+
+  const registryContainsArchived = (archived, sessionId) => (
+    (typeof archived?.has === 'function' && archived.has(sessionId))
+    || (Array.isArray(archived) && archived.includes(sessionId))
+  )
+
+  const pruneStaleUnarchivingSessions = (archived = ctx.workspaceRegistry?.archivedSessionIds) => {
+    if (unarchivingSessions.size === 0) return
+    for (const [sid, ref] of unarchivingSessions.entries()) {
+      const captured = ref?.deref?.()
+      if (captured === undefined || captured !== archived || !registryContainsArchived(archived, sid)) {
+        unarchivingSessions.delete(sid)
+      }
+    }
+  }
+
+  function isSessionUnarchiving(sessionId) {
+    if (disposed || typeof sessionId !== 'string' || sessionId === '') return false
+    if (inFlightUnarchiving.has(sessionId)) return true
+    const archived = ctx.workspaceRegistry?.archivedSessionIds
+    pruneStaleUnarchivingSessions(archived)
+    if (!registryContainsArchived(archived, sessionId)) {
+      unarchivingSessions.delete(sessionId)
+      return false
+    }
+    const ref = unarchivingSessions.get(sessionId)
+    if (ref !== undefined) {
+      if (ref.deref() === archived) return true
+      unarchivingSessions.delete(sessionId)
+    }
+    return false
+  }
 
   const isActiveOwner = (sessionId) => (
     rt.chatOwners?.has(sessionId) === true
@@ -108,6 +144,7 @@ export function install(rt) {
   function releaseSession(sessionId, { reason = 'released', force = false } = {}) {
     if (disposed || typeof sessionId !== 'string' || sessionId === '') return false
     if (!force && isActiveOwner(sessionId)) return false
+    if (reason !== 'idle-unload') unarchivingSessions.delete(sessionId)
     if (preListeners.size === 0 && listeners.size === 0) return false
     const agent = liveAgentOf(sessionId)
     let flushedDuringPre
@@ -155,6 +192,8 @@ export function install(rt) {
 
   ctx.on?.('workspace/session-archived', ({ sessionId } = {}) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
+    unarchivingSessions.delete(sessionId)
+    pruneStaleUnarchivingSessions()
     // Per DSH's workspace contract, `workspace/session-archived` runs inside the registry's
     // serialized write queue: admit/start cleanup and record its completion promise in
     // `pendingReleases` so `workspace/session-unarchiving` drains it before reactivation.
@@ -163,26 +202,41 @@ export function install(rt) {
 
   ctx.on?.('workspace/session-unarchiving', async ({ sessionId } = {}) => {
     if (disposed || typeof sessionId !== 'string' || sessionId === '') return
-    deferredSiblingReleases.delete(sessionId)
-    while (pendingReleases.has(sessionId)) {
-      await pendingReleases.get(sessionId)
-    }
-    if (disposed) return
-    const agent = liveAgentOf(sessionId)
-    const tasks = []
-    for (const listener of Array.from(unarchivingListeners)) {
-      try {
-        const result = listener(sessionId, { agent })
-        if (result !== null && result !== undefined && typeof result.then === 'function') {
-          tasks.push(Promise.resolve(result).catch(error => {
-            rt.warn?.('ds-bot: session unarchiving hook for %s failed: %s', sessionId, error)
-          }))
-        }
-      } catch (error) {
-        rt.warn?.('ds-bot: session unarchiving hook for %s failed: %s', sessionId, error)
+    const archivedNow = ctx.workspaceRegistry?.archivedSessionIds
+    pruneStaleUnarchivingSessions(archivedNow)
+    if (archivedNow !== null && typeof archivedNow === 'object' && registryContainsArchived(archivedNow, sessionId)) {
+      if (unarchivingSessions.size >= 256 && !unarchivingSessions.has(sessionId)) {
+        unarchivingSessions.delete(unarchivingSessions.keys().next().value)
       }
+      unarchivingSessions.set(sessionId, new WeakRef(archivedNow))
+    } else {
+      unarchivingSessions.delete(sessionId)
     }
-    if (tasks.length > 0) await Promise.all(tasks)
+    inFlightUnarchiving.add(sessionId)
+    try {
+      deferredSiblingReleases.delete(sessionId)
+      while (pendingReleases.has(sessionId)) {
+        await pendingReleases.get(sessionId)
+      }
+      if (disposed) return
+      const agent = liveAgentOf(sessionId)
+      const tasks = []
+      for (const listener of Array.from(unarchivingListeners)) {
+        try {
+          const result = listener(sessionId, { agent })
+          if (result !== null && result !== undefined && typeof result.then === 'function') {
+            tasks.push(Promise.resolve(result).catch(error => {
+              rt.warn?.('ds-bot: session unarchiving hook for %s failed: %s', sessionId, error)
+            }))
+          }
+        } catch (error) {
+          rt.warn?.('ds-bot: session unarchiving hook for %s failed: %s', sessionId, error)
+        }
+      }
+      if (tasks.length > 0) await Promise.all(tasks)
+    } finally {
+      inFlightUnarchiving.delete(sessionId)
+    }
   })
 
   ctx.effect?.(() => () => {
@@ -193,7 +247,9 @@ export function install(rt) {
     pendingReleases.clear()
     deferredSiblingReleases.clear()
     preListenerFlushScopes.clear()
+    inFlightUnarchiving.clear()
+    unarchivingSessions.clear()
   }, 'ds-bot: session lifecycle')
 
-  Object.assign(rt, { onSessionReleased, onSessionUnarchiving, releaseSession, awaitSessionRelease, flushDeferredSessionRelease })
+  Object.assign(rt, { onSessionReleased, onSessionUnarchiving, releaseSession, awaitSessionRelease, flushDeferredSessionRelease, isSessionUnarchiving })
 }

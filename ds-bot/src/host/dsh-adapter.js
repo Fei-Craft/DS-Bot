@@ -445,10 +445,22 @@ export function install(rt) {
   const adoptionActivationRetryAttempts = new Map()
   /** @type {Map<string, {gen:number, refs:number}>} per-session permanent-release generation for in-flight adoption/retry guards */
   const activeSessionGenerations = new Map()
-  /** @type {Set<string>} sessions permanently released while a live Agent still owns a running or admitted/queued turn */
-  const deferredReleaseSessions = new Set()
+  /** @type {Map<string, string>} sessions permanently released while a live Agent still owns a running or admitted/queued turn (`sessionId -> releaseReason`) */
+  const deferredReleaseSessions = new Map()
   /** @type {Map<string, Set<object>>} sessions whose live Agent is currently unwinding an `abortWorkExecution` cancel before deferred release finalizes */
   const unwindingCancelledSessions = new Map()
+  /** @type {Map<string, Set<object>>} active released-held-adoption sweeps holding deferred sibling teardown while inspecting/removing parked inbox entries on a live Agent */
+  const pendingDeferredEvictionSweeps = new Map()
+
+  const recordDeferredReleaseSession = (sessionId, releaseReason) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    const prev = deferredReleaseSessions.get(sessionId)
+    const next = typeof releaseReason === 'string' && releaseReason !== '' ? releaseReason : undefined
+    if ((prev === 'archived' || prev === 'task-archived') && (next === undefined || next === 'released')) {
+      return
+    }
+    deferredReleaseSessions.set(sessionId, next ?? prev ?? 'released')
+  }
   /** @type {Map<string, Map<string, {work:object, deliveryStatus:object, releaseReason:string}>>} held adoptions evicted during a deferred release, reconciled if the session finalizes without unarchiving */
   const deferredEvictedHeldAdoptions = new Map()
   /** @type {Map<string, Set<{cancelled:boolean}>>} in-flight release-eviction reconciliations cancelled if the session unarchives */
@@ -481,7 +493,9 @@ export function install(rt) {
 
   const isSessionKnownArchived = (sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return false
-    if (deferredReleaseSessions.has(sessionId)) return true
+    const deferredReason = deferredReleaseSessions.get(sessionId)
+    if (deferredReason === 'archived' || deferredReason === 'task-archived') return true
+    if (rt.isSessionUnarchiving?.(sessionId) === true) return false
     const archived = ctx.workspaceRegistry?.archivedSessionIds
     pruneStaleUnarchivingSessions(archived)
     if (!registryContainsArchived(archived, sessionId)) {
@@ -562,14 +576,14 @@ export function install(rt) {
     typeof deliveryKey === 'string' && deliveryKey !== '' && deliveryEvidenceKeys(source).includes(deliveryKey)
   )
 
-  const releaseClaimRecord = (sessionId, claimRecord, { ignoreDeliveryKey } = {}) => {
+  const releaseClaimRecord = (sessionId, claimRecord, { ignoreDeliveryKey, deferFinalize = false } = {}) => {
     if (claimRecord === undefined || activeClaims.get(sessionId) !== claimRecord) return false
     activeClaims.delete(sessionId)
     if (activeWorkClaims.get(claimRecord.workId) === sessionId) {
       activeWorkClaims.delete(claimRecord.workId)
     }
     if (deferredReleaseSessions.has(sessionId)) {
-      maybeFinalizeDeferredSessionRelease(sessionId, { ignoreDeliveryKey })
+      if (!deferFinalize) maybeFinalizeDeferredSessionRelease(sessionId, { ignoreDeliveryKey })
       return true
     }
     retryHeldAdoptions(sessionId)
@@ -1764,6 +1778,13 @@ export function install(rt) {
         clearTimeout(token.timer)
         token.timer = undefined
       }
+      if (token.deferredSweepToken !== undefined) {
+        const sweeps = pendingDeferredEvictionSweeps.get(sessionId)
+        if (sweeps !== undefined) {
+          sweeps.delete(token.deferredSweepToken)
+          if (sweeps.size === 0) pendingDeferredEvictionSweeps.delete(sessionId)
+        }
+      }
     }
     pendingReleaseReconciles.delete(sessionId)
   }
@@ -1797,7 +1818,7 @@ export function install(rt) {
           parkedInLiveInbox,
         }
       }
-      deferredReleaseSessions.add(sessionId)
+      recordDeferredReleaseSession(sessionId, releaseReason)
       if (provenRunning && deliveryStatus?.status === 'running') {
         seedAdoptedLiveTurnEvidence(sessionId, work.activeDeliveryKey, deliveryStatus, work.activeTurn)
       }
@@ -1818,7 +1839,7 @@ export function install(rt) {
         releaseReason,
         parkedInLiveInbox,
       })
-      deferredReleaseSessions.add(sessionId)
+      recordDeferredReleaseSession(sessionId, releaseReason)
       return true
     }
 
@@ -1842,17 +1863,28 @@ export function install(rt) {
     }
     activeClaims.set(sessionId, restored)
     activeWorkClaims.set(work.workId, sessionId)
-    deferredReleaseSessions.add(sessionId)
+    recordDeferredReleaseSession(sessionId, releaseReason)
     if (provenRunning && deliveryStatus?.status === 'running') {
       seedAdoptedLiveTurnEvidence(sessionId, work.activeDeliveryKey, deliveryStatus, work.activeTurn)
     }
     return true
   }
 
-  function scheduleReleasedHeldAdoptionReconciliation(sessionId, evictedEntries, { attempt = 0 } = {}) {
-    if (disposed || !Array.isArray(evictedEntries) || evictedEntries.length === 0) return
+  function scheduleReleasedHeldAdoptionReconciliation(sessionId, evictedEntries, { attempt = 0, deferredSweepToken, releaseReason } = {}) {
+    if (disposed || !Array.isArray(evictedEntries) || evictedEntries.length === 0) {
+      if (deferredSweepToken !== undefined) {
+        const sweeps = pendingDeferredEvictionSweeps.get(sessionId)
+        if (sweeps !== undefined) {
+          sweeps.delete(deferredSweepToken)
+          if (sweeps.size === 0) pendingDeferredEvictionSweeps.delete(sessionId)
+        }
+      }
+      return
+    }
     const dispatchLease = rt.teamWriteLease?.()
-    const token = { cancelled: false, timer: undefined }
+    const token = { cancelled: false, timer: undefined, deferredSweepToken }
+    let handedOffSweepToken = false
+    const requeuedWorkIds = []
     let tokens = pendingReleaseReconciles.get(sessionId)
     if (tokens === undefined) pendingReleaseReconciles.set(sessionId, tokens = new Set())
     tokens.add(token)
@@ -1861,7 +1893,8 @@ export function install(rt) {
       const initialMs = Math.max(10, Number(rt.schedulerRetryInitialMs) || SCHEDULER_RETRY_INITIAL_MS)
       const maxMs = Math.max(initialMs, Number(rt.schedulerRetryMaxMs) || SCHEDULER_RETRY_MAX_MS)
       const delayMs = Math.min(initialMs * (2 ** Math.min(attempt, 5)), maxMs)
-      const retryToken = { cancelled: false, timer: undefined }
+      const retryToken = { cancelled: false, timer: undefined, deferredSweepToken }
+      handedOffSweepToken = deferredSweepToken !== undefined
       let activeTokens = pendingReleaseReconciles.get(sessionId)
       if (activeTokens === undefined) pendingReleaseReconciles.set(sessionId, activeTokens = new Set())
       activeTokens.add(retryToken)
@@ -1873,7 +1906,17 @@ export function install(rt) {
           if (cur.size === 0) pendingReleaseReconciles.delete(sessionId)
         }
         if (!disposed && !retryToken.cancelled) {
-          scheduleReleasedHeldAdoptionReconciliation(sessionId, evictedEntries.slice(fromIndex), { attempt: attempt + 1 })
+          scheduleReleasedHeldAdoptionReconciliation(sessionId, evictedEntries.slice(fromIndex), {
+            attempt: attempt + 1,
+            deferredSweepToken,
+            releaseReason,
+          })
+        } else if (deferredSweepToken !== undefined) {
+          const sweeps = pendingDeferredEvictionSweeps.get(sessionId)
+          if (sweeps !== undefined) {
+            sweeps.delete(deferredSweepToken)
+            if (sweeps.size === 0) pendingDeferredEvictionSweeps.delete(sessionId)
+          }
         }
       }, delayMs)
       retryToken.timer.unref?.()
@@ -1989,7 +2032,8 @@ export function install(rt) {
               emitWorkSettled({ outcome: reconciled.action === 'settled' ? 'done' : reconciled.action, ...reconciled })
               kickSchedulerSafe()
             } else if ((reconciled.action === 'requeue' || reconciled.work?.status === 'queued') && !isSessionKnownArchived(sessionId)) {
-              kickSchedulerSafe({ workId })
+              if (deferredSweepToken !== undefined) requeuedWorkIds.push(workId)
+              else kickSchedulerSafe({ workId })
             } else if (reconciled.action === 'needs_verification') {
               kickSchedulerSafe()
             } else if (reconciled.action === 'yielded') {
@@ -2215,6 +2259,19 @@ export function install(rt) {
             activeTokens.delete(token)
             if (activeTokens.size === 0) pendingReleaseReconciles.delete(sessionId)
           }
+          if (deferredSweepToken !== undefined && !handedOffSweepToken) {
+            const sweeps = pendingDeferredEvictionSweeps.get(sessionId)
+            if (sweeps !== undefined) {
+              sweeps.delete(deferredSweepToken)
+              if (sweeps.size === 0) pendingDeferredEvictionSweeps.delete(sessionId)
+            }
+            if (!disposed && !token.cancelled && deferredReleaseSessions.has(sessionId)) {
+              maybeFinalizeDeferredSessionRelease(sessionId, { releaseReason })
+            }
+          }
+          if (!disposed && !token.cancelled && requeuedWorkIds.length > 0 && !isSessionKnownArchived(sessionId)) {
+            for (const wid of requeuedWorkIds) kickSchedulerSafe({ workId: wid })
+          }
         }
       })().catch((error) => {
         if (!disposed && !isWriteLeaseLossError(error) && !isSqliteBusyError(error)) {
@@ -2228,6 +2285,7 @@ export function install(rt) {
     if (typeof sessionId !== 'string' || sessionId === '') return false
     if (!deferredReleaseSessions.has(sessionId)) return false
     if ((unwindingCancelledSessions.get(sessionId)?.size ?? 0) > 0) return false
+    if ((pendingDeferredEvictionSweeps.get(sessionId)?.size ?? 0) > 0) return false
     if (activeClaims.get(sessionId) !== undefined) return false
     return !hasOpenDirectTurnEvidenceOnLiveAgent(sessionId, endedTurn, { ignoreDeliveryKey })
   }
@@ -2238,9 +2296,9 @@ export function install(rt) {
     return true
   }
 
-  function finalizeDeferredSessionRelease(sessionId, { releaseReason = 'released', deferPostTurnCleanup = false } = {}) {
+  function finalizeDeferredSessionRelease(sessionId, { releaseReason, deferPostTurnCleanup = false, forceImmediate = false } = {}) {
     if (typeof sessionId !== 'string' || sessionId === '') return
-    deferredReleaseSessions.delete(sessionId)
+    const effectiveReleaseReason = releaseReason ?? deferredReleaseSessions.get(sessionId) ?? 'released'
     unwindingCancelledSessions.delete(sessionId)
     clearSessionClaims(sessionId)
     const justEvicted = clearSessionSchedulingState(sessionId)
@@ -2284,7 +2342,7 @@ export function install(rt) {
             claimToken: entry.work?.claimToken,
             deliveryKey: entry.work?.activeDeliveryKey,
           }, liveAgentForEvicted)
-        evictedByWork.set(workId, { ...entry, parkedInLiveInbox })
+        evictedByWork.set(workId, { ...entry, releaseReason: entry.releaseReason ?? effectiveReleaseReason, parkedInLiveInbox })
       }
     }
     for (const held of justEvicted) {
@@ -2294,10 +2352,30 @@ export function install(rt) {
           claimToken: held.work?.claimToken,
           deliveryKey: held.work?.activeDeliveryKey,
         }, liveAgentForEvicted)
-      evictedByWork.set(held.work.workId, { ...held, releaseReason, parkedInLiveInbox })
+      evictedByWork.set(held.work.workId, { ...held, releaseReason: effectiveReleaseReason, parkedInLiveInbox })
     }
+    const holdSiblingsForEvictionSweep = !disposed && !forceImmediate && evictedByWork.size > 0 && liveAgentForEvicted !== undefined
+    if (holdSiblingsForEvictionSweep) {
+      // Keep `deferredReleaseSessions` active (deferring sibling mount teardown) until the
+      // async eviction sweep inspects/removes parked inbox entries on `liveAgent` and
+      // confirms none were retained for live execution.
+      recordDeferredReleaseSession(sessionId, effectiveReleaseReason)
+      const sweepToken = {}
+      let sweeps = pendingDeferredEvictionSweeps.get(sessionId)
+      if (sweeps === undefined) pendingDeferredEvictionSweeps.set(sessionId, sweeps = new Set())
+      sweeps.add(sweepToken)
+      scheduleReleasedHeldAdoptionReconciliation(sessionId, [...evictedByWork.values()], {
+        deferredSweepToken: sweepToken,
+        releaseReason: effectiveReleaseReason,
+      })
+      return
+    }
+    deferredReleaseSessions.delete(sessionId)
+    if (forceImmediate) pendingDeferredEvictionSweeps.delete(sessionId)
     if (evictedByWork.size > 0 && !disposed) {
-      scheduleReleasedHeldAdoptionReconciliation(sessionId, [...evictedByWork.values()])
+      scheduleReleasedHeldAdoptionReconciliation(sessionId, [...evictedByWork.values()], {
+        releaseReason: effectiveReleaseReason,
+      })
     }
     if (!disposed) {
       rt.flushDeferredSessionRelease?.(sessionId, { deferMicrotask: deferPostTurnCleanup })
@@ -2412,8 +2490,13 @@ export function install(rt) {
       }
     }
 
-    if (retainClaim !== undefined || retainTurnEvidence) {
-      deferredReleaseSessions.add(sessionId)
+    const unwindingCancelActive = (unwindingCancelledSessions.get(sessionId)?.size ?? 0) > 0
+    const evictionSweepActive = (pendingDeferredEvictionSweeps.get(sessionId)?.size ?? 0) > 0
+    const deferredDirectTurnActive = deferredReleaseSessions.has(sessionId)
+      && hasOpenDirectTurnEvidenceOnLiveAgent(sessionId)
+
+    if (retainClaim !== undefined || retainTurnEvidence || unwindingCancelActive || evictionSweepActive || deferredDirectTurnActive) {
+      recordDeferredReleaseSession(sessionId, reason ?? 'released')
       // Clear unrelated claims, note cache, held adoptions, and retry timers at once
       // without triggering `retryHeldAdoptions(sessionId)` on the retired session,
       // while preserving live-turn auxiliary maps until the retained turn finalizes.
@@ -2851,6 +2934,7 @@ export function install(rt) {
     }
     deferredReleaseSessions.delete(sessionId)
     unwindingCancelledSessions.delete(sessionId)
+    pendingDeferredEvictionSweeps.delete(sessionId)
     deferredEvictedHeldAdoptions.delete(sessionId)
     cancelPendingReleaseReconciles(sessionId)
     clearUnarchivedHeldRetriesForSession(sessionId)
@@ -2906,8 +2990,9 @@ export function install(rt) {
     if (currentAgent !== undefined && agent !== undefined && currentAgent !== agent) return
     claimedInboxEvidence.delete(sid)
     unwindingCancelledSessions.delete(sid)
+    pendingDeferredEvictionSweeps.delete(sid)
     if (deferredReleaseSessions.has(sid)) {
-      finalizeDeferredSessionRelease(sid)
+      finalizeDeferredSessionRelease(sid, { forceImmediate: true })
     }
   })
   const offNoteCacheArchived = ctx.on?.('workspace/session-archived', ({ sessionId } = {}) => {
@@ -7312,8 +7397,42 @@ export function install(rt) {
                 return { requeued: true, action: 'requeue', reason: 'requeue', work: requeued.work }
               }
             }
+            if (isSessionKnownArchived(querySid)) {
+              let paused
+              try {
+                paused = latestDb.transaction(() => {
+                  const current = latestDb.getWork(workId)
+                  if (!current || current.status !== 'running'
+                    || current.claimToken !== snapshot.claimToken
+                    || current.activeDeliveryKey !== snapshot.activeDeliveryKey) {
+                    return undefined
+                  }
+                  return latestDb.pauseWork(workId, {
+                    status: 'needs_verification',
+                    reason: 'session_released_while_held',
+                    detail: {
+                      sessionId: querySid,
+                      deliveryKey: snapshot.activeDeliveryKey,
+                      releaseReason: deferredReleaseSessions.get(querySid) ?? 'archived',
+                      deliveryStatus: 'queued',
+                      ...(inboxRes.status === 'removed_and_flushed' ? { inboxRemoved: true } : {}),
+                    },
+                  })
+                })
+              } catch (error) {
+                if (isWriteLeaseLossError(error) || isStopped(latestDb)) return { requeued: false, reason: 'stopped' }
+                throw error
+              }
+              if (paused !== undefined) {
+                releaseAllWorkClaims(workId, currentSids)
+                if (deferredReleaseSessions.has(querySid)) maybeFinalizeDeferredSessionRelease(querySid)
+                if (shouldKick && paused.wokenParents?.length > 0) kickSchedulerSafe()
+                return { requeued: false, paused: true, action: 'needs_verification', reason: 'needs_verification', work: paused.work }
+              }
+              return { requeued: false, reason: 'claim_changed' }
+            }
           }
-          if (liveAgentForQueued !== undefined && liveAgentForQueued.status !== 'running' && activeClaims.get(querySid) === undefined) {
+          if (!isSessionKnownArchived(querySid) && liveAgentForQueued !== undefined && liveAgentForQueued.status !== 'running' && activeClaims.get(querySid) === undefined) {
             const adoption = await adoptActiveDelivery(latest, querySid, status)
             if (adoption?.woken === true) {
               return { requeued: false, adopted: true, woken: true, reason: 'delivery_queued_woken', adoption }
@@ -8741,7 +8860,7 @@ export function install(rt) {
           if (byWork === undefined) deferredEvictedHeldAdoptions.set(sessionId, byWork = new Map())
           byWork.set(pendingReconcile.work.workId, pendingReconcile)
         }
-        releaseClaimRecord(sessionId, active)
+        releaseClaimRecord(sessionId, active, { deferFinalize: true })
       }
     }
   }
@@ -9811,7 +9930,9 @@ export function install(rt) {
           claimRecord.admitted = true
           activeClaims.set(sessionId, claimRecord)
           activeWorkClaims.set(work.workId, sessionId)
-          if (!preWakeRelease.unarchivedAfterRelease) deferredReleaseSessions.add(sessionId)
+          if (!preWakeRelease.unarchivedAfterRelease) {
+            recordDeferredReleaseSession(sessionId, preWakeRelease.releaseReason ?? 'released')
+          }
         }
         return { adopted: false, woken: false }
       }
@@ -9982,15 +10103,25 @@ export function install(rt) {
       return { adopted: false, woken: false }
     }
 
+    const handleArchivedOrReleasedPreWake = () => {
+      if (preWakeRelease.releaseReason === undefined) {
+        preWakeRelease.releaseReason = deferredReleaseSessions.get(sessionId) ?? 'archived'
+      }
+      return handlePreWakeSessionRelease()
+    }
+
     beginWorkDispatch(work.workId)
     try {
+      if (!sessionGuard.isValid() || isSessionKnownArchived(sessionId)) {
+        return await handleArchivedOrReleasedPreWake()
+      }
       await boundedDispatchStage(
         Promise.resolve().then(() => rt.ensureCapabilities?.(sessionId, { activationTimeoutMs: activationTimeoutMs(), activationCancelTimeoutMs: activationCancelTimeoutMs() })),
         'capability check',
         sessionId,
         capabilityCheckTimeoutMs(),
       )
-      if (!sessionGuard.isValid()) return await handlePreWakeSessionRelease()
+      if (!sessionGuard.isValid() || isSessionKnownArchived(sessionId)) return await handleArchivedOrReleasedPreWake()
       if (!hasDispatchLease(coordDb, dispatchLease)) {
         releaseClaimRecord(sessionId, claimRecord)
         return { adopted: false, woken: false }
@@ -10001,7 +10132,7 @@ export function install(rt) {
         sessionId,
         activationTimeoutMs(),
       )
-      if (!sessionGuard.isValid()) return await handlePreWakeSessionRelease()
+      if (!sessionGuard.isValid() || isSessionKnownArchived(sessionId)) return await handleArchivedOrReleasedPreWake()
       if (!hasDispatchLease(coordDb, dispatchLease)) {
         releaseClaimRecord(sessionId, claimRecord)
         return { adopted: false, woken: false }
@@ -10023,7 +10154,7 @@ export function install(rt) {
       const target = nextStepHit ? 'next-step' : 'next-turn'
 
       if (parked !== undefined) {
-        if (!sessionGuard.isValid()) return await handlePreWakeSessionRelease()
+        if (!sessionGuard.isValid() || isSessionKnownArchived(sessionId)) return await handleArchivedOrReleasedPreWake()
         if (!snapshotStillMatches() || activeClaims.get(sessionId) !== claimRecord) {
           if (createdClaim) releaseClaimRecord(sessionId, claimRecord)
           return { adopted: false, woken: false, reconciled: { action: 'stale_snapshot' } }
@@ -10077,16 +10208,47 @@ export function install(rt) {
       // and never mint a fresh delivery key while the original parked entry may still replay
       // (duplicate delivery): fail closed to `needs_verification` and unblock waiting parents (#2808).
       if (rechecked?.status === 'queued' && agent.status !== 'running') {
+        const archivedAfterRecheck = isSessionKnownArchived(sessionId)
         const paused = coordDb.transaction(() => {
           if (!sessionGuard.isValid() || !snapshotStillMatches() || pendingAttachWorks.has(work.workId)) return undefined
           return coordDb.pauseWork(work.workId, {
             status: 'needs_verification',
-            reason: 'parked_delivery_missing_from_inbox',
+            reason: archivedAfterRecheck ? 'session_released_while_held' : 'parked_delivery_missing_from_inbox',
+            detail: archivedAfterRecheck
+              ? {
+                  sessionId,
+                  deliveryKey: key,
+                  releaseReason: deferredReleaseSessions.get(sessionId) ?? 'archived',
+                  deliveryStatus: rechecked.status,
+                }
+              : {
+                  sessionId,
+                  deliveryKey: key,
+                  recheckedStatus: rechecked.status,
+                  messageId: rechecked.messageId ?? null,
+                },
+          })
+        })
+        if (paused === undefined || !sessionGuard.isValid()) return { adopted: false, woken: false }
+        clearAdoptionRecovery(work.workId)
+        if (paused.wokenParents?.length > 0) kickSchedulerSafe()
+        return { adopted: false, woken: false, paused }
+      }
+      const recheckedDead = rechecked !== undefined && (
+        (rechecked.status === 'not_found' && rechecked.truncated !== true)
+        || ((rechecked.status === 'aborted' || rechecked.status === 'failed') && rechecked.consumed === false)
+      )
+      if (recheckedDead && isSessionKnownArchived(sessionId)) {
+        const paused = coordDb.transaction(() => {
+          if (!sessionGuard.isValid() || !snapshotStillMatches() || pendingAttachWorks.has(work.workId)) return undefined
+          return coordDb.pauseWork(work.workId, {
+            status: 'needs_verification',
+            reason: 'session_released_while_held',
             detail: {
               sessionId,
               deliveryKey: key,
-              recheckedStatus: rechecked.status,
-              messageId: rechecked.messageId ?? null,
+              releaseReason: deferredReleaseSessions.get(sessionId) ?? 'archived',
+              deliveryStatus: rechecked.status,
             },
           })
         })
@@ -10292,8 +10454,8 @@ export function install(rt) {
         }
         return { adopted: false, woken: false, reconciled }
       }
-      if (!sessionGuard.isValid()) {
-        if (preWakePhase) return await handlePreWakeSessionRelease()
+      if (!sessionGuard.isValid() || isSessionKnownArchived(sessionId) || error?.archived === true) {
+        if (preWakePhase) return await handleArchivedOrReleasedPreWake()
         return { adopted: false, woken: false }
       }
       if (!createdClaim && claimRecord.admitted === true && (isSessionTurnLive(sessionId) || isDeliveryQueuedInLiveInbox(sessionId, claimRecord))) {
@@ -10319,7 +10481,7 @@ export function install(rt) {
       try {
         outcome = coordDb.transaction(() => {
           if (!sessionGuard.isValid() || !snapshotStillMatches()) return undefined
-          if (work.kind !== 'foreground' && isNotFoundSessionError(error)) {
+          if (work.kind !== 'foreground' && isNotFoundSessionError(error) && error?.archived !== true) {
             return {
               kind: 'settled',
               result: coordDb.settleWork({
@@ -10384,6 +10546,7 @@ export function install(rt) {
     let ownedDeferredTurn = false
     let cancelledLiveAgent = false
     let cancelledAgentRef
+    let cancelledTurn
     let unwindingTrack
     let claimSnapshot
     let directDeliveryKey
@@ -10535,7 +10698,21 @@ export function install(rt) {
                 tokens.add(token)
                 unwindingTrack = { sessionId, token }
               }
-              if (Number.isInteger(turn)) cancelledTurns.push({ sessionId, turn })
+              if (Number.isInteger(turn)) {
+                cancelledTurn = turn
+                cancelledTurns.push({ sessionId, turn })
+              } else {
+                const observed = latestObservedTurn.get(sessionId)
+                if (observed?.active === true && Number.isInteger(observed.turn)) {
+                  cancelledTurn = observed.turn
+                } else {
+                  const openTurns = turnDeliveryEvidence.get(sessionId)
+                  if (openTurns?.size === 1) {
+                    const onlyTurn = openTurns.keys().next().value
+                    if (Number.isInteger(onlyTurn)) cancelledTurn = onlyTurn
+                  }
+                }
+              }
             } catch (error) {
               warnPersistenceError(rt, `cancelling running agent for ${sessionId}`, error, { disposed })
             }
@@ -10598,17 +10775,16 @@ export function install(rt) {
       if (ownedDeferredTurn
         && typeof sessionId === 'string' && sessionId !== ''
         && deferredReleaseSessions.has(sessionId)
-        && (activeClaims.get(sessionId) === undefined || (workId === undefined && cancelledLiveAgent))) {
-        const forceLegacyFinalize = workId === undefined && cancelledLiveAgent
+        && activeClaims.get(sessionId) === undefined) {
         const ignoreKey = cancelledLiveAgent ? (claimSnapshot?.deliveryKey ?? directDeliveryKey) : undefined
+        const endedTurn = workId === undefined && cancelledLiveAgent ? cancelledTurn : undefined
         const finishDeferredRelease = () => {
           releaseUnwindingHold()
           if (disposed || !deferredReleaseSessions.has(sessionId)) return
-          if (forceLegacyFinalize) {
-            finalizeDeferredSessionRelease(sessionId)
-          } else {
-            maybeFinalizeDeferredSessionRelease(sessionId, { ignoreDeliveryKey: ignoreKey })
-          }
+          maybeFinalizeDeferredSessionRelease(sessionId, {
+            ...(ignoreKey !== undefined ? { ignoreDeliveryKey: ignoreKey } : {}),
+            ...(endedTurn !== undefined ? { endedTurn } : {}),
+          })
         }
         if (cancelledLiveAgent && typeof cancelledAgentRef?.whenIdle === 'function') {
           void Promise.resolve(cancelledAgentRef.whenIdle()).catch(() => {}).then(finishDeferredRelease)
@@ -10645,6 +10821,7 @@ export function install(rt) {
     sessionNoteCacheById.clear()
     deferredReleaseSessions.clear()
     unwindingCancelledSessions.clear()
+    pendingDeferredEvictionSweeps.clear()
     deferredEvictedHeldAdoptions.clear()
     inFlightPreWakeAdoptions.clear()
     unarchivingSessions.clear()

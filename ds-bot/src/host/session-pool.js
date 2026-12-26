@@ -389,7 +389,7 @@ export function install(rt) {
     }
   }
 
-  const isArchivedSession = (sessionId) => {
+  const isRegistryArchivedSession = (sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return false
     try {
       const archivedIds = ctx.workspaceRegistry?.archivedSessionIds
@@ -402,6 +402,12 @@ export function install(rt) {
     } catch {
       return false
     }
+  }
+
+  const isArchivedSession = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return false
+    if (rt.isSessionUnarchiving?.(sessionId) === true) return false
+    return isRegistryArchivedSession(sessionId)
   }
 
   const releaseLease = (sessionId) => {
@@ -1491,7 +1497,7 @@ export function install(rt) {
         }
         activeFollowers.set(sessionId, (activeFollowers.get(sessionId) ?? 0) + 1)
         touchSession(sessionId)
-        const archived = isArchivedSession(sessionId)
+        const archived = isRegistryArchivedSession(sessionId)
         const promoteExplicitly = !hasInternalAgents && request?.activate === true && canOwnAgents() && !archived
         const stripActivate = request?.activate === true && (archived || promoteExplicitly)
         const forwarded = stripActivate ? { ...request, activate: false } : request

@@ -986,6 +986,8 @@ export interface HostRuntime {
   isSessionDisposing: any
   /** @owner src/host/dsh-adapter.js */
   isSessionReleaseDeferred: any
+  /** @owner src/host/session-lifecycle.js */
+  isSessionUnarchiving: any
   /** @owner src/host/bot-tasks.js */
   isStartupLegacyTaskWork: any
   /** @owner src/host/bot-tasks.js */
