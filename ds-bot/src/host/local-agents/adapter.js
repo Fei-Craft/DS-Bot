@@ -2410,6 +2410,12 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (options.purpose === 'auto-review') {
       throw new LlmError('Auto review needs a model API; a local agent cannot review its own actions', 'INVALID_REQUEST')
     }
+    // browser_task runs a nested function-calling loop over ref driver tools;
+    // routing it onto the live CLI bridge would collide with the suspended turn
+    // waiting on the browser_task tool call.
+    if (options.purpose === 'browser-task') {
+      throw new LlmError('browser_task needs a model API; a local agent cannot drive browser_task on its live session', 'INVALID_REQUEST')
+    }
     const sessionId = options.sessionId
     if (sessionId === undefined) throw new LlmError('a local agent request needs a session', 'INVALID_REQUEST')
     const requestedRoute = options.provider
