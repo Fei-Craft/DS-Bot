@@ -118,8 +118,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const pref = useReadSidebarPref(value => value)
   const updateNotesUrl = useReadUpdate(value => value?.notesUrl ?? null)
   const updateChannel = useReadUpdate(value => (
-    (value?.source === undefined || value?.source === 'app')
-    && typeof value?.ownApp?.channel === 'string'
+    value?.source === 'app' && typeof value?.ownApp?.channel === 'string'
       ? (value.ownApp.channel === 'alpha' ? 'alpha' : 'stable')
       : null
   ))

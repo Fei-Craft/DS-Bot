@@ -394,6 +394,7 @@ export async function saveUpdateChannel(next: UpdateChannel): Promise<{ ok: bool
   activeCheckGen = 0
   if (state.phase === 'downloading') {
     downloadGen += 1
+    emit({ phase: state.release !== null ? 'available' : 'idle', bytesWritten: 0, progress: -1, error: null })
     await cancelApkDownload().catch(() => {})
     if (gen !== channelGen) return { ok: false }
   }
@@ -405,6 +406,10 @@ export async function saveUpdateChannel(next: UpdateChannel): Promise<{ ok: bool
   channelWriteTail = write.then(() => undefined, () => undefined)
   const committed = await write
   if (!committed) return { ok: false }
+  // Invalidate any check started while awaiting cancelApkDownload or queued writePrefs,
+  // and clear activeCheckGen so the caller's post-commit check is never dropped.
+  checkGen += 1
+  activeCheckGen = 0
   lastEtag = undefined
   persistSnapshot(null)
   if (state.phase !== 'installing') {

@@ -40,8 +40,13 @@ export function AppUpdate({ navigation }: any) {
   const pickChannel = async (next: UpdateChannel) => {
     if (next === channel) return
     setChannel(next)
-    await saveUpdateChannel(next)
-    void update.check()
+    try {
+      const res = await saveUpdateChannel(next)
+      if (!res.ok) return
+      void update.check()
+    } catch {
+      setChannel(update.channel)
+    }
   }
 
   const commitMirror = async () => {

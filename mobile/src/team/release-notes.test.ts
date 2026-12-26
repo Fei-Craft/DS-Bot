@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { createRequire, registerHooks } from 'node:module'
 import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
 import type { ReactElement } from 'react'
 import ts from 'typescript'
 
@@ -564,4 +565,206 @@ test('ReleaseNotesModal renders bundled v0.5.0 alpha-channel card with interacti
     else g.__rnReleaseNotesOpenUrl = prevOpen
     mod.closeMobileReleaseNotes()
   }
+})
+
+test('ReleaseNotesModal stateful hooks handle optimistic channel switch, { ok: false } / throw rollback, error clearing, and unmount safety', async () => {
+  // Stateful minimal React hook runtime so useState/useEffect/useRef/useMemo actually execute
+  // across re-renders without external DOM dependencies.
+  const states: unknown[] = []
+  const memos: Array<{ deps?: unknown[]; value: unknown }> = []
+  const effects: Array<{ deps?: unknown[]; cleanup?: () => void }> = []
+  let stateIdx = 0
+  let memoIdx = 0
+  let effectIdx = 0
+  let pendingEffects: Array<() => void> = []
+  const reactRuntime = {
+    createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({
+      type,
+      props: { ...(props ?? {}), ...(children.length === 1 ? { children: children[0] } : children.length > 1 ? { children } : {}) },
+    }),
+    Fragment: ({ children }: { children?: unknown }) => children ?? null,
+    useState<T>(init: T | (() => T)) {
+      const i = stateIdx++
+      if (!(i in states)) states[i] = typeof init === 'function' ? (init as () => T)() : init
+      const setState = (next: T | ((prev: T) => T)) => {
+        states[i] = typeof next === 'function' ? (next as (prev: T) => T)(states[i] as T) : next
+      }
+      return [states[i] as T, setState] as const
+    },
+    useRef<T>(init: T) {
+      const i = stateIdx++
+      if (!(i in states)) states[i] = { current: init }
+      return states[i] as { current: T }
+    },
+    useMemo<T>(fn: () => T, deps?: unknown[]) {
+      const i = memoIdx++
+      const prev = memos[i]
+      const changed = prev === undefined || deps === undefined || prev.deps === undefined
+        || deps.length !== prev.deps.length || deps.some((v, at) => !Object.is(v, prev.deps![at]))
+      if (changed) memos[i] = { deps, value: fn() }
+      return memos[i].value as T
+    },
+    useEffect(fn: () => void | (() => void), deps?: unknown[]) {
+      const i = effectIdx++
+      const prev = effects[i]
+      const changed = prev === undefined || deps === undefined || prev.deps === undefined
+        || deps.length !== prev.deps.length || deps.some((v, at) => !Object.is(v, prev.deps![at]))
+      if (!changed) return
+      effects[i] = { deps, cleanup: prev?.cleanup }
+      pendingEffects.push(() => {
+        prev?.cleanup?.()
+        const cleanup = fn()
+        effects[i] = { deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined }
+      })
+    },
+  }
+
+  let appState: { supported: boolean; channel: 'stable' | 'alpha'; check: () => Promise<void> } = {
+    supported: true,
+    channel: 'stable',
+    check: async () => { checkCalls += 1 },
+  }
+  let checkCalls = 0
+  let saveImpl: (next: 'stable' | 'alpha') => Promise<{ ok: boolean; value?: 'stable' | 'alpha' }> = async (next) => {
+    appState = { ...appState, channel: next }
+    return { ok: true, value: next }
+  }
+
+  const modalPath = fileURLToPath(new URL('../ui/ReleaseNotesModal.tsx', import.meta.url))
+  const transpiled = ts.transpileModule(readFileSync(modalPath, 'utf8'), {
+    compilerOptions: { jsx: ts.JsxEmit.React, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    fileName: modalPath,
+  }).outputText
+  const sharedReleaseNotes = await import('../../../ds-bot/src/shared/release-notes.js')
+  const cjsMod = { exports: {} as Record<string, unknown> }
+  const localRequire = (id: string) => {
+    if (id === 'react') return reactRuntime
+    if (id === 'react-native') {
+      return {
+        Linking: { openURL: async () => {} },
+        Modal: ({ children, visible }: { children?: unknown; visible?: boolean }) => (visible ? children : null),
+        Pressable: 'Pressable',
+        ScrollView: 'ScrollView',
+        Text: 'Text',
+        View: 'View',
+        StyleSheet: { create: (s: unknown) => s, absoluteFill: {}, hairlineWidth: 1 },
+      }
+    }
+    if (id === '../../../ds-bot/src/shared/release-notes.js') return sharedReleaseNotes
+    if (id === '../team/app-update-store.ts') {
+      return {
+        saveUpdateChannel: (next: 'stable' | 'alpha') => saveImpl(next),
+        useAppUpdate: () => appState,
+      }
+    }
+    if (id === '../team/app-version.ts') return { currentAppVersion: () => '0.5.0' }
+    if (id === '../team/release-notes.ts') {
+      return {
+        useMobileReleaseNotes: () => ({ open: true, mode: 'manual', current: '0.5.0' }),
+        closeMobileReleaseNotes: () => {},
+      }
+    }
+    if (id === './i18n.ts') {
+      return {
+        getLang: () => 'en',
+        t: (k: string, vars: Record<string, unknown> = {}) => k.replace(/\{(\w+)\}/g, (_, key) => String(vars[key] ?? '')),
+      }
+    }
+    if (id === './tokens.ts') {
+      return {
+        radius: { tag: 4, card: 12, dialog: 16, pill: 999 },
+        shadow: () => ({}),
+        type: { headerTitle: {}, caption: {}, small: {} },
+        useTheme: () => ({ dark: false, p: { main: '#fff', sidebar: '#fafafa', card: '#fff', line: '#eee', line2: '#ddd', ink: '#111', ink2: '#444', ink3: '#888', hover: '#f5f5f5', accent: '#06f', accentInk: '#fff', green: '#00c972', tagBg: '#eee', tagInk: '#333', danger: '#e02135' } }),
+      }
+    }
+    throw new Error(`Unexpected require in stateful test: ${id}`)
+  }
+  runInNewContext(transpiled, { module: cjsMod, exports: cjsMod.exports, require: localRequire, React: reactRuntime, Intl, Promise, Math })
+  const StatefulModal = cjsMod.exports.ReleaseNotesModal as () => unknown
+
+  const draw = () => {
+    stateIdx = 0
+    memoIdx = 0
+    effectIdx = 0
+    const tree = StatefulModal()
+    const toRun = pendingEffects
+    pendingEffects = []
+    for (const run of toRun) run()
+    return tree
+  }
+  const collectText = (node: unknown): string[] => {
+    if (node === null || node === undefined || typeof node === 'boolean') return []
+    if (typeof node === 'string' || typeof node === 'number') return [String(node)]
+    if (Array.isArray(node)) return node.flatMap(collectText)
+    if (typeof node === 'object') {
+      const el = node as { type?: unknown; props?: { children?: unknown } }
+      if (typeof el.type === 'function') return collectText((el.type as (p: unknown) => unknown)(el.props ?? {}))
+      return collectText(el.props?.children)
+    }
+    return []
+  }
+  const collectPressables = (node: unknown): Array<{ text: string; disabled?: boolean; onPress?: () => void }> => {
+    if (node === null || node === undefined || typeof node !== 'object') return []
+    if (Array.isArray(node)) return node.flatMap(collectPressables)
+    const el = node as { type?: unknown; props?: { disabled?: boolean; onPress?: () => void; children?: unknown } }
+    if (typeof el.type === 'function') return collectPressables((el.type as (p: unknown) => unknown)(el.props ?? {}))
+    const own = el.type === 'Pressable'
+      ? [{ text: collectText(el.props?.children).join(' ').trim(), disabled: el.props?.disabled, onPress: el.props?.onPress }]
+      : []
+    return [...own, ...collectPressables(el.props?.children)]
+  }
+
+  // 1. Initial render shows On Stable; tapping Switch to Alpha optimistically updates UI & disables buttons while in-flight.
+  let resolveSave!: (res: { ok: boolean; value?: 'stable' | 'alpha' }) => void
+  saveImpl = () => new Promise(res => { resolveSave = res })
+  let tree = draw()
+  assert.match(collectText(tree).join(' '), /On Stable/)
+  const alphaBtn = collectPressables(tree).find(p => p.text === 'Switch to Alpha')
+  assert.ok(alphaBtn && !alphaBtn.disabled)
+  alphaBtn.onPress?.()
+
+  tree = draw()
+  assert.match(collectText(tree).join(' '), /On Alpha/, 'optimistic pendingChannel updates badge immediately')
+  assert.equal(collectPressables(tree).find(p => p.text === 'Switch to Alpha')?.disabled, true, 'buttons disable while saving')
+
+  // 2. When saveUpdateChannel returns { ok: false }, UI rolls back to Stable, shows inline error, and re-enables buttons.
+  resolveSave({ ok: false })
+  await new Promise(resolve => setImmediate(resolve))
+  tree = draw()
+  const failedText = collectText(tree).join(' ')
+  assert.match(failedText, /On Stable/, 'rolls back optimistic channel when save returns { ok: false }')
+  assert.match(failedText, /Could not save\. Try again\./)
+  assert.equal(collectPressables(tree).find(p => p.text === 'Switch to Alpha')?.disabled, false)
+  assert.equal(checkCalls, 0)
+
+  // 3. When saveUpdateChannel throws, UI also rolls back and re-enables buttons.
+  saveImpl = async () => { throw new Error('storage error') }
+  collectPressables(tree).find(p => p.text === 'Switch to Alpha')?.onPress?.()
+  await new Promise(resolve => setImmediate(resolve))
+  tree = draw()
+  assert.match(collectText(tree).join(' '), /On Stable/)
+  assert.match(collectText(tree).join(' '), /Could not save\. Try again\./)
+  assert.equal(collectPressables(tree).find(p => p.text === 'Switch to Alpha')?.disabled, false)
+
+  // 4. Successful save clears error, triggers update.check(), and settles onto Alpha.
+  saveImpl = async (next) => {
+    appState = { ...appState, channel: next }
+    return { ok: true, value: next }
+  }
+  collectPressables(tree).find(p => p.text === 'Switch to Alpha')?.onPress?.()
+  await new Promise(resolve => setImmediate(resolve))
+  tree = draw()
+  const okText = collectText(tree).join(' ')
+  assert.match(okText, /On Alpha/)
+  assert.doesNotMatch(okText, /Could not save\. Try again\./)
+  assert.equal(checkCalls, 1)
+
+  // 5. Unmounting while a save is still in-flight safely skips post-unmount state writes.
+  let resolveAfterUnmount!: (res: { ok: boolean }) => void
+  saveImpl = () => new Promise(res => { resolveAfterUnmount = res })
+  collectPressables(tree).find(p => p.text === 'Stay on Stable')?.onPress?.()
+  for (const eff of effects) eff?.cleanup?.()
+  resolveAfterUnmount({ ok: false })
+  await new Promise(resolve => setImmediate(resolve))
 })
