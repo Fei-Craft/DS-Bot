@@ -1203,10 +1203,12 @@ export function install(rt) {
     if (entry.attempts >= ROOM_LEDGER_MAX_RETRIES) {
       entry.exhausted = true
       entry.deferredWhileActive = false
+      entry.deferredWhileActiveStopGen = undefined
       rt.warn?.('ds-bot: pausing pending room ledger recovery retries for %s after %d retries until new activity or explicit recovery', roomId, entry.attempts)
       return
     }
     entry.deferredWhileActive = false
+    entry.deferredWhileActiveStopGen = undefined
     const delayMs = ROOM_LEDGER_RETRY_DELAYS_MS[Math.min(entry.attempts, ROOM_LEDGER_RETRY_DELAYS_MS.length - 1)]
     entry.attempts += 1
     if (entry.attempts === 5 || (entry.attempts > 5 && entry.attempts % 10 === 0)) {
@@ -1248,8 +1250,16 @@ export function install(rt) {
           }
           if (current.pendingReschedule) {
             current.pendingReschedule = false
-            if ((roomStopGen.get(roomId) ?? 0) === timerStopGen) {
+            const currentGen = roomStopGen.get(roomId) ?? 0
+            if (currentGen === timerStopGen) {
               schedulePendingRoomLedgerRetry(roomId, { stopGen: timerStopGen })
+            } else {
+              const room = rt.roomOf(roomId)
+              if (room !== undefined && hasPendingRoomLedgerWork(room)) {
+                schedulePendingRoomLedgerRetry(roomId, { stopGen: currentGen })
+              } else if (!inFlightRecoveredDispatches.has(roomId)) {
+                clearPendingRoomLedgerRetry(roomId)
+              }
             }
           } else {
             const room = rt.roomOf(roomId)
@@ -9769,6 +9779,7 @@ export function install(rt) {
 
     const round = {
       roomId: room.id,
+      stopGen: holder.stopGen,
       startedAt: holder.startedAt,
       members: room.members,
       startSeq,
@@ -14041,6 +14052,17 @@ export function install(rt) {
             retryEntry.deferredWhileActiveStopGen = undefined
             if (!retryEntry.exhausted && (hasPendingRoomLedgerWork(currentRoom) || retryEntry.pendingReschedule)) {
               retryEntry.pendingReschedule = false
+              schedulePendingRoomLedgerRetry(roomId, { stopGen: currentGen })
+            } else if (!retryEntry.inFlight && !inFlightRecoveredDispatches.has(roomId)) {
+              clearPendingRoomLedgerRetry(roomId)
+            }
+          } else {
+            // A non-stopRoomWork path (or completed stop) bumped roomStopGen while this
+            // recovery was active; clear the stale deferral and re-arm if uncancelled work remains.
+            retryEntry.deferredWhileActive = false
+            retryEntry.deferredWhileActiveStopGen = undefined
+            retryEntry.pendingReschedule = false
+            if (!retryEntry.exhausted && hasPendingRoomLedgerWork(currentRoom)) {
               schedulePendingRoomLedgerRetry(roomId, { stopGen: currentGen })
             } else if (!retryEntry.inFlight && !inFlightRecoveredDispatches.has(roomId)) {
               clearPendingRoomLedgerRetry(roomId)

@@ -1141,3 +1141,146 @@ test('[R2b-1] (#3726) stale G0 abortStaleRecovery must not delete cold-reconstru
     'newer gen G1 cold marker must survive stale G0 abortStaleRecovery so stopRoomWork still observes pending cold reconstruction',
   )
 })
+
+test('[R3-1] (#3726) klarkxy L7477: member turn with pre-stop round.stopGen must not re-arm ledger retry timer after stopOtherRoomWork bumps gen', async (t) => {
+  const { rt } = await createColdRoomHarness(t)
+  const room = rt.roomOf('r1')
+  room.sessions.a = 'ga'
+  const book = 'group-r1'
+  rt.ledger.append(book, { seq: 1, who: 'User', text: '@Chief @Writer pre-stop member check', rpcId: 'rpc-r3-1', messageId: 'msg-r3-1', dispatch: 'pending', time: 100 })
+  await rt.ledger.written(book)
+  room.seq = 1
+
+  const chiefDeliverGate = Promise.withResolvers()
+  const chiefDeliverStarted = Promise.withResolvers()
+  const memberGate = Promise.withResolvers()
+  const memberGateStarted = Promise.withResolvers()
+  let gbReads = 0
+  let heldOnce = false
+  let postBumpReads = 0
+  let bumped = false
+
+  rt.deliver = async (args) => {
+    if (args.toId === 'a') {
+      chiefDeliverStarted.resolve()
+      await chiefDeliverGate.promise
+    }
+    setImmediate(() => rt.roomWaiters.get(args.exchangeId)?.resolve('done'))
+    return { ok: true }
+  }
+
+  rt.readSessionEvidence = async (sid) => {
+    if (bumped) {
+      postBumpReads += 1
+      return { status: 'error', error: new Error('should not retry via stale round') }
+    }
+    if (sid === 'gb') {
+      gbReads += 1
+      // Hold inside Writer's roomTurn receipt check (after initial recovery pre-check).
+      if (!heldOnce && gbReads >= 2) {
+        heldOnce = true
+        memberGateStarted.resolve()
+        return memberGate.promise
+      }
+    }
+    return { status: 'ok', events: [], persisted: true }
+  }
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.after(() => {
+    memberGate.resolve({ status: 'ok', events: [], persisted: true })
+    chiefDeliverGate.resolve()
+    t.mock.timers.reset()
+  })
+
+  await rt.recoverPendingRoomLedgerDispatches('r1')
+  await Promise.all([chiefDeliverStarted.promise, memberGateStarted.promise])
+
+  // Cancel Writer's waiting slot and bump roomStopGen (0 -> 1) while Chief keeps the round open
+  // so runRoundFrom's finally (L10137) has not executed yet when L7477 runs.
+  await rt.stopOtherRoomWork('r1', 'a')
+  assert.ok(rt.roomStopGenOf('r1') >= 1)
+  // Keep an uncancelled pending row #2 so any bogus timer armed by L7477 actually reads evidence.
+  rt.ledger.append(book, { seq: 2, who: 'User', text: 'later uncancelled row', rpcId: 'rpc-r3-1b', messageId: 'msg-r3-1b', dispatch: 'pending', time: 200 })
+  await rt.ledger.written(book)
+  room.seq = 2
+  bumped = true
+
+  // Release Writer's suspended member evidence check with a read error (sets hadUnknown = true -> L7477).
+  memberGate.resolve({ status: 'error', error: new Error('session observation was aborted') })
+  await loopTurn(20)
+
+  // Advance well beyond the initial 200ms retry delay while the round is still open:
+  // L7477 must NOT have armed a retry timer under the bumped generation.
+  await flushTimersAndMicrotasks(t, 4, 30_000)
+  assert.equal(postBumpReads, 0, 'member turn with pre-stop round.stopGen must not arm a ledger retry timer after roomStopGen bumped')
+
+  chiefDeliverGate.resolve()
+  await Promise.allSettled([...rt.roomProgress.values()].map(entry => entry.ready).filter(Boolean))
+  await loopTurn(20)
+})
+
+test('[R3-2] (#3726) klarkxy L1253: non-stopRoomWork roomStopGen bump during in-flight retry timer must still retry pending work', async (t) => {
+  const { rt, recordDeliveredReceipt } = await createColdRoomHarness(t)
+  const room = rt.roomOf('r1')
+  const book = 'group-r1'
+  rt.ledger.append(book, { seq: 1, who: 'User', text: 'non-stop-bump pending', rpcId: 'rpc-r3-2', messageId: 'msg-r3-2', dispatch: 'pending', time: 100 })
+  await rt.ledger.written(book)
+  room.seq = 1
+
+  const timerReadGate = Promise.withResolvers()
+  const timerReadStarted = Promise.withResolvers()
+  let memberReadable = false
+  let holdNextRoomRead = false
+  let timerReadHeld = false
+
+  rt.readSessionEvidence = async (sid) => {
+    if (sid === 'r1' && holdNextRoomRead && !timerReadHeld) {
+      timerReadHeld = true
+      timerReadStarted.resolve()
+      return timerReadGate.promise
+    }
+    if (sid === 'gb' && !memberReadable) {
+      return { status: 'error', error: new Error('member receipt unreadable') }
+    }
+    return { status: 'ok', events: [], persisted: true }
+  }
+
+  const delivered = []
+  rt.deliver = async (args) => {
+    recordDeliveredReceipt(args)
+    delivered.push(args.text)
+    setImmediate(() => rt.roomWaiters.get(args.exchangeId)?.resolve('done'))
+    return { ok: true }
+  }
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.after(() => {
+    timerReadGate.resolve({ status: 'ok', events: [], persisted: true })
+    t.mock.timers.reset()
+  })
+
+  // 1. Initial recovery fails member read and arms the 200ms retry timer at gen 0.
+  await rt.recoverPendingRoomLedgerDispatches('r1')
+  const genBefore = rt.roomStopGenOf('r1')
+
+  // 2. Fire the 200ms retry timer so it sets inFlight=true and blocks inside cold room read.
+  holdNextRoomRead = true
+  t.mock.timers.tick(200)
+  await timerReadStarted.promise
+
+  // 3. Non-stopRoomWork path (stopOtherRoomWork -> cancelRoomQueues) bumps roomStopGen without stopping the room.
+  await rt.stopOtherRoomWork('r1', 'a')
+  assert.ok(rt.roomStopGenOf('r1') > genBefore)
+
+  // 4. Member evidence becomes readable; release the in-flight retry timer recovery.
+  memberReadable = true
+  timerReadGate.resolve({ status: 'ok', events: [], persisted: true })
+  await loopTurn(20)
+
+  // 5. Advance timers: pendingReschedule must NOT have been dropped by timer .finally.
+  await flushTimersAndMicrotasks(t, 4, 30_000)
+  for (let i = 0; i < 300 && (delivered.length === 0 || rt.roomProgress.size > 0); i += 1) await loopTurn()
+  assert.equal(delivered.length, 1, 'pending room ledger work must still retry after non-stopRoomWork generation bump during in-flight timer')
+  assert.ok(delivered[0].includes('non-stop-bump pending'))
+})
