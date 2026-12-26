@@ -11,6 +11,36 @@ const DEFAULT_CONCURRENCY = 2
 const DEFAULT_TIMEOUT_MS = 120_000
 const DEFAULT_RETRIES = 0
 
+// Byte-equivalent scheduling weights for proven small-file/high-runtime outliers so LPT
+// spreads them across separate shards on both Linux (3 shards) and Windows (6 shards)
+// instead of clustering them by small byte size.
+export const SLOW_FILE_WEIGHT_OVERRIDES = Object.freeze({
+  'test/coord-chaos-invariants.test.js': 1_800_000,
+  'test/ci-workflows.test.js': 1_500_000,
+  'test/delegation-settlement-2903-2921.test.js': 1_300_000,
+  'test/coordination-db.test.js': 1_200_000,
+  'test/avatar-motion.test.js': 1_100_000,
+  'test/code-mode-sandbox.test.js': 1_000_000,
+  'test/avatar-library.test.js': 800_000,
+  'test/safe-file.test.js': 700_000,
+})
+
+/**
+ * Compute the LPT scheduling weight for a test file, taking the maximum of its byte size
+ * and any slow-file weight override.
+ * @param {string} file
+ * @param {number} rawSize
+ * @param {Record<string, number>} [weightOverrides]
+ * @returns {number}
+ */
+export function effectiveFileWeight(file, rawSize, weightOverrides = SLOW_FILE_WEIGHT_OVERRIDES) {
+  const base = Number.isFinite(rawSize) && rawSize >= 0 ? rawSize : 1
+  if (!weightOverrides || typeof weightOverrides !== 'object') return base
+  const normalized = String(file).replaceAll('\\', '/').replace(/^\.\//u, '')
+  const override = weightOverrides[normalized] ?? weightOverrides[`test/${normalized}`]
+  return Number.isFinite(override) && override > base ? override : base
+}
+
 /**
  * Node `--test-reporter` generator that emits one unique file path per failing test file.
  * Used internally when `--retries > 0` so only failing files are retried sequentially.
@@ -62,14 +92,17 @@ function compareAscii(a, b) {
  * @param {number} total
  * @returns {string[][]}
  */
-export function partitionTestFiles(entries, total) {
+export function partitionTestFiles(entries, total, { weightOverrides = SLOW_FILE_WEIGHT_OVERRIDES } = {}) {
   if (!Number.isSafeInteger(total) || total < 1) {
     throw new Error(`Invalid shard total ${String(total)}`)
   }
   const normalized = entries.map((entry) => {
-    if (typeof entry === 'string') return { file: entry, size: 1 }
-    const size = Number.isFinite(entry?.size) && entry.size >= 0 ? entry.size : 1
-    return { file: String(entry.file), size }
+    if (typeof entry === 'string') {
+      return { file: entry, size: effectiveFileWeight(entry, 1, weightOverrides) }
+    }
+    const file = String(entry.file)
+    const size = effectiveFileWeight(file, entry?.size, weightOverrides)
+    return { file, size }
   })
   normalized.sort((a, b) => (b.size - a.size) || compareAscii(a.file, b.file))
 
@@ -89,9 +122,9 @@ export function partitionTestFiles(entries, total) {
 /**
  * Select the files belonging to 1-based shard `index` of `total`.
  */
-export function selectShardFiles(entries, index, total) {
+export function selectShardFiles(entries, index, total, options) {
   const { index: validIndex, total: validTotal } = parseShardSpec(`${String(index)}/${String(total)}`)
-  return partitionTestFiles(entries, validTotal)[validIndex - 1]
+  return partitionTestFiles(entries, validTotal, options)[validIndex - 1]
 }
 
 export function discoverTopLevelTests(testDir = join(PLUGIN_ROOT, 'test')) {

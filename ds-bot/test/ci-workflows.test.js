@@ -341,12 +341,16 @@ describe('CI workflow separation and path classification', () => {
     const winNextStep = pkgWf.jobs['app-package'].steps.find((s) => s.name === 'Build the next version')
     assert.equal(winNextStep?.env?.ELECTRON_BUILDER_COMPRESSION_LEVEL, '1')
 
-    // test.yml shards Linux unit tests (3 shards), shards Windows unit tests (6 shards), warms the Windows harness cache on push,
+    // test.yml shards Linux unit tests (3 LPT shards), shards Windows unit tests (6 LPT shards), warms the Windows harness cache on push,
     // deduplicates harness cache saves, separates browser & Windows jobs, keeps release-milestone gate, and does not couple label-dependent pr-guard into Test result.
     assert.deepEqual(testWf.jobs.test.strategy?.matrix?.shard, [1, 2, 3])
     assert.equal(testWf.jobs.test['runs-on'], 'ubuntu-latest')
-    const shardRunStep = testWf.jobs.test.steps.find((s) => String(s.run || '').includes('--test-shard='))
-    assert.match(String(shardRunStep?.run || ''), /--test-shard=\$\{\{\s*matrix\.shard\s*\}\}\/3/)
+    const shardRunStep = testWf.jobs.test.steps.find((s) => String(s.run || '').includes('test:shard'))
+    assert.equal(shardRunStep?.env?.MATRIX_SHARD, '${{ matrix.shard }}')
+    assert.match(String(shardRunStep?.run || ''), /npm run test:shard -- --shard "\$\{MATRIX_SHARD\}\/3"/u)
+    assert.match(String(shardRunStep?.run || ''), /--concurrency 3/u)
+    assert.match(String(shardRunStep?.run || ''), /--timeout 120000/u)
+    assert.doesNotMatch(String(shardRunStep?.run || ''), /--test-shard=/u)
     const testSaveHarness = testWf.jobs.test.steps.find((s) => s.name === 'Save DSH test harness')
     assert.match(String(testSaveHarness?.if || ''), /matrix\.shard == 1/)
     assert.ok(testWf.jobs['test-browser'])
@@ -388,8 +392,14 @@ describe('CI workflow separation and path classification', () => {
     assert.match(macMatrixInclude, /macos-26-intel/u)
     assert.match(macMatrixInclude, /macos-latest/u)
 
-    // scan must depend on changes so schedule/dispatch runs pin every job to one immutable SHA.
+    // scan must depend on changes so schedule/dispatch runs pin every job to one immutable SHA,
+    // and neither changes nor scan performs a full-history fetch-depth: 0 blob clone.
     assert.equal(testWf.jobs.scan.needs, 'changes')
+    const scanCheckout = testWf.jobs.scan.steps.find((s) => String(s.uses || '').startsWith('actions/checkout@'))
+    assert.equal(scanCheckout?.with?.['fetch-depth'], 1, 'test.yml scan must use fetch-depth: 1 instead of full-history fetch-depth: 0')
+    const scanHygieneStep = testWf.jobs.scan.steps.find((s) => s.name === 'Check PR hygiene')
+    assert.equal(scanHygieneStep?.env?.PR_MERGE_REF, '${{ github.ref }}')
+    assert.match(String(scanHygieneStep?.run || ''), /git fetch --no-tags --filter=blob:none --unshallow origin "\$PR_MERGE_REF"/u)
     for (const [name, wf] of [['test.yml', testWf], ['package.yml', pkgWf]]) {
       const changesCheckout = wf.jobs.changes.steps.find((s) => String(s.uses || '').startsWith('actions/checkout@'))
       assert.match(
@@ -397,6 +407,9 @@ describe('CI workflow separation and path classification', () => {
         /github\.event_name == 'schedule' && 'dev'/,
         `${name} changes job must check out dev on schedule runs`
       )
+      assert.equal(changesCheckout?.with?.['fetch-depth'], 2, `${name} changes job must use shallow fetch-depth: 2`)
+      assert.equal(changesCheckout?.with?.filter, 'blob:none', `${name} changes job must use treeless blob:none partial clone`)
+      assert.equal(changesCheckout?.with?.['sparse-checkout'], '.github', `${name} changes job must use sparse-checkout: .github`)
       for (const [jobId, job] of Object.entries(wf.jobs)) {
         if (jobId === 'changes') continue
         const checkout = (job.steps || []).find((s) => String(s.uses || '').startsWith('actions/checkout@'))
@@ -1014,6 +1027,300 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(heavy.app_package_linux, 'false')
     assert.equal(heavy.mobile_ios, 'false')
     assert.equal(heavy.mobile_android, 'false')
+  })
+
+  it('skips Desktop app profile (app_unit) on pure ds-bot unit/browser test PRs while keeping fixtures, debt JSONs, and large PRs covered', () => {
+    const unitTestOnly = runClassifier('test.yml', ['ds-bot/test/ci-workflows.test.js'])
+    assert.equal(unitTestOnly.ds_bot, 'true')
+    assert.equal(unitTestOnly.ds_bot_browser, 'false')
+    assert.equal(unitTestOnly.app_unit, 'false')
+
+    const browserTestOnly = runClassifier('test.yml', ['ds-bot/test/browser/chat.test.js'])
+    assert.equal(browserTestOnly.ds_bot, 'true')
+    assert.equal(browserTestOnly.ds_bot_browser, 'true')
+    assert.equal(browserTestOnly.app_unit, 'false')
+
+    for (const file of [
+      'ds-bot/test/fixtures/recorded/dsh-follow-0.2.2-rc.1.json',
+      'ds-bot/test/composer-slot-allowlist.json',
+      'ds-bot/test/ui-architecture-debt.json',
+      'ds-bot/test/style-debt.json',
+      'ds-bot/test/harness-resolve.mjs',
+      'ds-bot/test/fake-ctx.js',
+    ]) {
+      const res = runClassifier('test.yml', [file])
+      assert.equal(res.ds_bot, 'true', `${file} must trigger ds_bot`)
+      assert.equal(res.app_unit, 'true', `${file} must keep app_unit enabled`)
+    }
+
+    // Large PR with many excluded ds-bot/test/*.test.js files plus one runtime file must still
+    // trigger app_unit (guards against pipefail + SIGPIPE regressions in grep pipelines).
+    const manyFiles = Array.from({ length: 250 }, (_, i) => `ds-bot/test/synthetic-${String(i)}.test.js`)
+    manyFiles.unshift('ds-bot/src/host/turns.js')
+    const mixed = runClassifier('test.yml', manyFiles)
+    assert.equal(mixed.ds_bot, 'true')
+    assert.equal(mixed.app_unit, 'true')
+  })
+
+  it('executes shallow/partial-clone changes and scan hygiene steps verbatim against a real bare remote (PR merge commit, hotfix version-only, multi-commit push, fail-safe, and deep-commit AI check)', () => {
+    const testWf = loadWorkflow('test.yml')
+    const pkgWf = loadWorkflow('package.yml')
+    const testFilterRun = testWf.jobs.changes.steps.find((s) => s.id === 'filter')?.run
+    const pkgFilterRun = pkgWf.jobs.changes.steps.find((s) => s.id === 'filter')?.run
+    const scanHygieneRun = testWf.jobs.scan.steps.find((s) => s.name === 'Check PR hygiene')?.run
+    assert.ok(testFilterRun && pkgFilterRun && scanHygieneRun)
+
+    const dir = mkdtempSync(join(tmpdir(), 'dsb-ci-shallow-'))
+    const gitEnv = {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_TERMINAL_PROMPT: '0',
+    }
+    const gitIn = (cwd, args) => {
+      const r = spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', env: gitEnv })
+      assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`)
+      return r.stdout.trim()
+    }
+    const parseOutput = (file) => {
+      const out = {}
+      for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+        const idx = line.indexOf('=')
+        if (idx > 0) out[line.slice(0, idx)] = line.slice(idx + 1)
+      }
+      return out
+    }
+
+    try {
+      const remote = join(dir, 'remote.git')
+      gitIn(dir, ['init', '--bare', '-b', 'dev', remote])
+      const remoteUrl = pathToFileURL(remote).href
+
+      const seed = join(dir, 'seed')
+      gitIn(dir, ['clone', '-q', remoteUrl, seed])
+      gitIn(seed, ['config', 'user.email', 'human@users.noreply.github.com'])
+      gitIn(seed, ['config', 'user.name', 'Human Dev'])
+      mkdirSync(join(seed, '.github', 'workflows'), { recursive: true })
+      mkdirSync(join(seed, 'ds-bot', 'src', 'host'), { recursive: true })
+      mkdirSync(join(seed, 'scripts'), { recursive: true })
+      writeFileSync(join(seed, '.github', 'workflows', 'test.yml'), 'name: Test\n')
+      writeFileSync(join(seed, 'ds-bot', 'package.json'), JSON.stringify({ name: 'ds-bot', version: '0.4.1', dependencies: { ws: '8.18.3' } }, null, 2))
+      writeFileSync(join(seed, 'ds-bot', 'src', 'host', 'turns.js'), 'export const v = 1\n')
+      writeFileSync(join(seed, 'scripts', 'check-pr-hygiene.mjs'), readFileSync(join(REPO_ROOT, 'scripts', 'check-pr-hygiene.mjs'), 'utf8'))
+      gitIn(seed, ['add', '.'])
+      gitIn(seed, ['commit', '-m', 'chore: base'])
+      const baseSha = gitIn(seed, ['rev-parse', 'HEAD'])
+
+      // Clean multi-commit hotfix PR (3 commits) touching a host file + version-only package.json bump.
+      gitIn(seed, ['checkout', '-b', 'hotfix/0.4.2-clean'])
+      writeFileSync(join(seed, 'ds-bot', 'src', 'host', 'turns.js'), 'export const v = 2\n')
+      gitIn(seed, ['add', '.'])
+      gitIn(seed, ['commit', '-m', 'fix: step 1'])
+      writeFileSync(join(seed, 'ds-bot', 'src', 'host', 'turns.js'), 'export const v = 3\n')
+      gitIn(seed, ['add', '.'])
+      gitIn(seed, ['commit', '-m', 'fix: step 2'])
+      writeFileSync(join(seed, 'ds-bot', 'package.json'), JSON.stringify({ name: 'ds-bot', version: '0.4.2', dependencies: { ws: '8.18.3' } }, null, 2))
+      gitIn(seed, ['add', '.'])
+      gitIn(seed, ['commit', '-m', 'chore: bump patch version'])
+
+      // Advance dev with 3 commits so a multi-commit push test has BEFORE > 2 commits behind HEAD.
+      gitIn(seed, ['checkout', 'dev'])
+      for (let i = 1; i <= 3; i += 1) {
+        writeFileSync(join(seed, 'README.md'), `dev-${String(i)}\n`)
+        gitIn(seed, ['add', '.'])
+        gitIn(seed, ['commit', '-m', `docs: dev ${String(i)}`])
+      }
+      const devTip = gitIn(seed, ['rev-parse', 'HEAD'])
+
+      // Create synthetic GitHub PR merge commit refs/pull/1/merge on top of devTip.
+      gitIn(seed, ['checkout', '--detach', devTip])
+      gitIn(seed, ['merge', '--no-ff', 'hotfix/0.4.2-clean', '-m', 'Merge pull request #1'])
+      gitIn(seed, ['push', '-q', 'origin', 'dev', 'HEAD:refs/pull/1/merge'])
+
+      // Create a second PR merge commit refs/pull/2/merge whose earliest commit (3 commits deep)
+      // carries a forbidden AI Co-authored-by trailer.
+      gitIn(seed, ['checkout', '-b', 'fix/hidden-ai', baseSha])
+      writeFileSync(join(seed, 'ds-bot', 'src', 'host', 'turns.js'), 'export const v = 10\n')
+      gitIn(seed, ['add', '.'])
+      gitIn(seed, ['commit', '-m', 'fix: deep commit\n\nCo-authored-by: Claude Opus <noreply@anthropic.com>'])
+      writeFileSync(join(seed, 'ds-bot', 'src', 'host', 'turns.js'), 'export const v = 11\n')
+      gitIn(seed, ['add', '.'])
+      gitIn(seed, ['commit', '-m', 'fix: clean middle commit'])
+      writeFileSync(join(seed, 'ds-bot', 'src', 'host', 'turns.js'), 'export const v = 12\n')
+      gitIn(seed, ['add', '.'])
+      gitIn(seed, ['commit', '-m', 'fix: clean tip commit'])
+      gitIn(seed, ['checkout', '--detach', devTip])
+      gitIn(seed, ['merge', '--no-ff', 'fix/hidden-ai', '-m', 'Merge pull request #2'])
+      gitIn(seed, ['push', '-q', 'origin', 'HEAD:refs/pull/2/merge'])
+
+      // 1. Shallow depth=2 + filter=blob:none + sparse-checkout .github clone (no origin/dev or origin/main ref).
+      const changesWork = join(dir, 'changes-work')
+      gitIn(dir, ['init', changesWork])
+      gitIn(changesWork, ['remote', 'add', 'origin', remoteUrl])
+      gitIn(changesWork, ['sparse-checkout', 'init', '--cone'])
+      gitIn(changesWork, ['sparse-checkout', 'set', '.github'])
+      gitIn(changesWork, ['fetch', '--no-tags', '--depth=2', '--filter=blob:none', 'origin', '+refs/pull/1/merge:refs/remotes/pull/1/merge'])
+      gitIn(changesWork, ['checkout', '--force', 'refs/remotes/pull/1/merge'])
+      assert.equal(existsSync(join(changesWork, 'ds-bot', 'package.json')), false, 'sparse-checkout .github must not materialize ds-bot files on disk')
+
+      const testOutFile = join(dir, 'test-changes.out')
+      writeFileSync(testOutFile, '')
+      const testChangesRes = spawnSync(BASH_EXE, ['-c', testFilterRun], {
+        cwd: changesWork,
+        encoding: 'utf8',
+        env: {
+          ...gitEnv,
+          GITHUB_OUTPUT: testOutFile,
+          EVENT: 'pull_request',
+          REF: 'refs/pull/1/merge',
+          BASE_REF: 'dev',
+          HEAD_REF: 'hotfix/0.4.2-clean',
+          IS_SAME_REPO: 'true',
+          BEFORE: '',
+          SHA: gitIn(changesWork, ['rev-parse', 'HEAD']),
+          PR_NUMBER: '',
+          PR_DRAFT: 'false',
+          FORCE_FULL: 'false',
+          PR_HOTFIX: 'false',
+          GH_TOKEN: '',
+          GH_REPO: '',
+        },
+      })
+      assert.equal(testChangesRes.status, 0, testChangesRes.stderr)
+      const testOut = parseOutput(testOutFile)
+      assert.equal(testOut.full, 'false')
+      assert.equal(testOut.ds_bot, 'true')
+      assert.equal(testOut.app_unit, 'true')
+      assert.equal(testOut.mobile, 'true')
+
+      // Hotfix fast-lane in package.yml must detect version-only ds-bot/package.json via git show even under sparse-checkout.
+      const pkgOutFile = join(dir, 'pkg-changes.out')
+      writeFileSync(pkgOutFile, '')
+      const pkgChangesRes = spawnSync(BASH_EXE, ['-c', pkgFilterRun], {
+        cwd: changesWork,
+        encoding: 'utf8',
+        env: {
+          ...gitEnv,
+          GITHUB_OUTPUT: pkgOutFile,
+          EVENT: 'pull_request',
+          REF: 'refs/pull/1/merge',
+          BASE_REF: 'main',
+          HEAD_REF: 'hotfix/0.4.2-clean',
+          IS_SAME_REPO: 'true',
+          BEFORE: '',
+          SHA: gitIn(changesWork, ['rev-parse', 'HEAD']),
+          PR_NUMBER: '',
+          PR_FULL_PACKAGE: 'false',
+          PR_HOTFIX: 'true',
+          GH_TOKEN: '',
+          GH_REPO: '',
+        },
+      })
+      assert.equal(pkgChangesRes.status, 0, pkgChangesRes.stderr)
+      const pkgOut = parseOutput(pkgOutFile)
+      assert.equal(pkgOut.hotfix, 'true')
+      assert.equal(pkgOut.full, 'false')
+      assert.equal(pkgOut.app_package_full, 'false')
+      assert.equal(pkgOut.mobile_ios, 'false')
+      assert.equal(pkgOut.mobile_android, 'false')
+      assert.equal(pkgOut.app_package_linux, 'true')
+
+      // 2. Multi-commit push on a shallow depth=2 clone fetches missing BEFORE via --depth=1 --filter=blob:none.
+      const pushWork = join(dir, 'push-work')
+      gitIn(dir, ['init', pushWork])
+      gitIn(pushWork, ['remote', 'add', 'origin', remoteUrl])
+      gitIn(pushWork, ['sparse-checkout', 'init', '--cone'])
+      gitIn(pushWork, ['sparse-checkout', 'set', '.github'])
+      gitIn(pushWork, ['fetch', '--no-tags', '--depth=2', '--filter=blob:none', 'origin', '+refs/heads/dev:refs/remotes/origin/dev'])
+      gitIn(pushWork, ['checkout', '--force', 'refs/remotes/origin/dev'])
+      const pushOutFile = join(dir, 'push-changes.out')
+      writeFileSync(pushOutFile, '')
+      const pushRes = spawnSync(BASH_EXE, ['-c', testFilterRun], {
+        cwd: pushWork,
+        encoding: 'utf8',
+        env: {
+          ...gitEnv,
+          GITHUB_OUTPUT: pushOutFile,
+          EVENT: 'push',
+          REF: 'refs/heads/dev',
+          BASE_REF: '',
+          HEAD_REF: '',
+          IS_SAME_REPO: 'false',
+          BEFORE: baseSha,
+          SHA: devTip,
+          PR_NUMBER: '',
+          PR_DRAFT: '',
+          FORCE_FULL: '',
+          PR_HOTFIX: 'false',
+          GH_TOKEN: '',
+          GH_REPO: '',
+        },
+      })
+      assert.equal(pushRes.status, 0, pushRes.stderr)
+      const pushOut = parseOutput(pushOutFile)
+      assert.equal(pushOut.full, 'false', 'multi-commit push must fetch BEFORE instead of falling back to full')
+      assert.equal(pushOut.ds_bot, 'true')
+      assert.equal(pushOut.app_unit, 'true')
+
+      // Fail-safe: non-merge pull_request checkout without origin/$BASE_REF falls back cleanly to full=true.
+      const failSafeOutFile = join(dir, 'failsafe.out')
+      writeFileSync(failSafeOutFile, '')
+      const failSafeRes = spawnSync(BASH_EXE, ['-c', testFilterRun], {
+        cwd: pushWork,
+        encoding: 'utf8',
+        env: {
+          ...gitEnv,
+          GITHUB_OUTPUT: failSafeOutFile,
+          EVENT: 'pull_request',
+          REF: 'refs/pull/99/head',
+          BASE_REF: 'missing-base',
+          HEAD_REF: 'feat/test',
+          IS_SAME_REPO: 'true',
+          BEFORE: '',
+          SHA: devTip,
+          PR_NUMBER: '',
+          PR_DRAFT: 'false',
+          FORCE_FULL: 'false',
+          PR_HOTFIX: 'false',
+          GH_TOKEN: '',
+          GH_REPO: '',
+        },
+      })
+      assert.equal(failSafeRes.status, 0, failSafeRes.stderr)
+      assert.equal(parseOutput(failSafeOutFile).full, 'true', 'missing diff base must preserve full=true fail-safe')
+
+      // 3. scan job depth=1 clone unshallows with --filter=blob:none and inspects ALL PR commits.
+      const runScanHygiene = (name, prRef, headRef) => {
+        const work = join(dir, name)
+        gitIn(dir, ['init', work])
+        gitIn(work, ['remote', 'add', 'origin', remoteUrl])
+        gitIn(work, ['fetch', '--no-tags', '--depth=1', 'origin', `+${prRef}:refs/remotes/pr`])
+        gitIn(work, ['checkout', '--force', 'refs/remotes/pr'])
+        assert.equal(gitIn(work, ['rev-parse', '--is-shallow-repository']), 'true')
+        return spawnSync(BASH_EXE, ['-c', scanHygieneRun], {
+          cwd: work,
+          encoding: 'utf8',
+          env: {
+            ...gitEnv,
+            PR_HEAD_REF: headRef,
+            PR_BASE_REF: 'dev',
+            PR_BASE_SHA: devTip,
+            PR_MERGE_REF: prRef,
+            RELEASE_PR: 'false',
+          },
+        })
+      }
+
+      const cleanScan = runScanHygiene('scan-clean', 'refs/pull/1/merge', 'hotfix/0.4.2-clean')
+      assert.equal(cleanScan.status, 0, `${cleanScan.stdout}\n${cleanScan.stderr}`)
+      assert.match(cleanScan.stdout, /3 commit\(s\)/u)
+
+      const aiScan = runScanHygiene('scan-ai', 'refs/pull/2/merge', 'fix/hidden-ai')
+      assert.notEqual(aiScan.status, 0, 'scan hygiene must catch AI Co-authored-by buried deeper than depth=1')
+      assert.match(aiScan.stderr, /AI tool found in Co-authored-by/u)
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
   })
 
   it('runs parallel Playwright browser tests on client, browser-host, harness-resolve, and html-preview PRs to dev', () => {

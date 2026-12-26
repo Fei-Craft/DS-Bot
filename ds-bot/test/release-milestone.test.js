@@ -24,7 +24,9 @@ import {
   runReleaseMilestoneCheck,
 } from '../../scripts/check-release-milestone.mjs'
 import {
+  SLOW_FILE_WEIGHT_OVERRIDES,
   discoverTopLevelTests,
+  effectiveFileWeight,
   parseCliArgs,
   parseShardSpec,
   partitionTestFiles,
@@ -1828,27 +1830,67 @@ describe('Windows test shard runner', () => {
     assert.deepEqual(selectShardFiles(entries, 2, 4), forward[1])
   })
 
-  it('lists all ds-bot top-level tests across 6 CLI shards with zero drops or duplicates', () => {
+  it('lists all ds-bot top-level tests across 3 Linux and 6 Windows CLI shards with zero drops or duplicates', () => {
     const all = discoverTopLevelTests().map(e => e.file).sort()
     assert.ok(all.length > 50, `expected >50 top-level tests, got ${String(all.length)}`)
 
-    const seen = new Set()
-    const collected = []
-    for (let shard = 1; shard <= 6; shard += 1) {
-      const run = spawnSync(process.execPath, [SHARD_SCRIPT, '--shard', `${String(shard)}/6`, '--list'], {
-        cwd: PLUGIN_ROOT,
-        encoding: 'utf8',
-      })
-      assert.equal(run.status, 0, run.stderr)
-      const files = run.stdout.trim().split(/\r?\n/).filter(Boolean)
-      assert.ok(files.length > 0, `shard ${String(shard)}/6 must not be empty`)
-      for (const file of files) {
-        assert.ok(!seen.has(file), `duplicate test file ${file} in shard ${String(shard)}/6`)
-        seen.add(file)
-        collected.push(file)
+    for (const total of [3, 6]) {
+      const seen = new Set()
+      const collected = []
+      for (let shard = 1; shard <= total; shard += 1) {
+        const run = spawnSync(process.execPath, [SHARD_SCRIPT, '--shard', `${String(shard)}/${String(total)}`, '--list'], {
+          cwd: PLUGIN_ROOT,
+          encoding: 'utf8',
+        })
+        assert.equal(run.status, 0, run.stderr)
+        const files = run.stdout.trim().split(/\r?\n/).filter(Boolean)
+        assert.ok(files.length > 0, `shard ${String(shard)}/${String(total)} must not be empty`)
+        for (const file of files) {
+          assert.ok(!seen.has(file), `duplicate test file ${file} in shard ${String(shard)}/${String(total)}`)
+          seen.add(file)
+          collected.push(file)
+        }
+      }
+      assert.deepEqual(collected.sort(), all)
+    }
+  })
+
+  it('spreads proven slow-file outliers across separate shards and keeps shard weights balanced without starvation', () => {
+    const allEntries = discoverTopLevelTests()
+    const sizeByFile = new Map(allEntries.map(e => [e.file, e.size]))
+    const overrideEntries = Object.entries(SLOW_FILE_WEIGHT_OVERRIDES)
+    assert.ok(overrideEntries.length >= 8, 'expected all 8 proven slow-file outliers in SLOW_FILE_WEIGHT_OVERRIDES')
+
+    for (const [file, weight] of overrideEntries) {
+      assert.ok(sizeByFile.has(file), `slow-file weight override must reference an existing top-level test: ${file}`)
+      assert.equal(effectiveFileWeight(file, sizeByFile.get(file)), Math.max(sizeByFile.get(file), weight))
+      assert.equal(effectiveFileWeight(file.replace(/^test\//u, ''), 100), weight)
+      assert.equal(effectiveFileWeight(`./${file}`, 100), weight)
+    }
+
+    const sortedOutliers = [...overrideEntries].sort((a, b) => b[1] - a[1]).map(([file]) => file)
+
+    for (const [total, distinctTopCount] of [[3, 3], [6, 6]]) {
+      const buckets = partitionTestFiles(allEntries, total)
+      const shardOf = (file) => buckets.findIndex(bucket => bucket.includes(file))
+      assert.equal(
+        new Set(sortedOutliers.slice(0, distinctTopCount).map(shardOf)).size,
+        distinctTopCount,
+        `top ${String(distinctTopCount)} slow-file outliers must land in ${String(distinctTopCount)} distinct shards for ${String(total)}-shard LPT`,
+      )
+      const weights = buckets.map(bucket =>
+        bucket.reduce((sum, file) => sum + effectiveFileWeight(file, sizeByFile.get(file)), 0),
+      )
+      const maxWeight = Math.max(...weights)
+      const minWeight = Math.min(...weights)
+      assert.ok(
+        maxWeight / minWeight <= 1.05,
+        `${String(total)}-shard LPT weights drifted too far apart: min=${String(minWeight)} max=${String(maxWeight)} (${weights.join(', ')})`,
+      )
+      for (const bucket of buckets) {
+        assert.ok(bucket.length >= Math.floor(allEntries.length / (total * 2)), `shard must not be starved: got ${String(bucket.length)} files`)
       }
     }
-    assert.deepEqual(collected.sort(), all)
   })
 
   it('parses --retries and --timeout flags with local defaults and validates invalid values', () => {

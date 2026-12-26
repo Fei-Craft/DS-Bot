@@ -1,8 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
-import { bundleClient, bundleDeepViewRich, bundleOffice, bundleReleaseNotes } from '../scripts/build-client.mjs'
+import { bundleClient, bundleDeepViewRich, bundleOffice, bundleReleaseNotes, bundleTargets } from '../scripts/build-client.mjs'
+
+const PLUGIN_ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 
 const committed = () => readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 const committedDeepViewRich = () => readFileSync(new URL('../assets/deep-view-rich.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
@@ -19,6 +24,19 @@ test('client.js is the build of src/client', async () => {
 
 test('office.js is the build of src/office', async () => {
   assert.equal(await bundleOffice(), committedOffice(), 'office.js is stale: run `npm run build` and commit it')
+})
+
+test('bundleTargets builds client, deep-view-rich, and office in parallel with byte-identical output and --check exits 0', async () => {
+  const [next, rich, office] = await bundleTargets()
+  assert.equal(next, committed(), 'parallel bundleClient output must match committed client.js')
+  assert.equal(rich, committedDeepViewRich(), 'parallel bundleDeepViewRich output must match committed assets/deep-view-rich.js')
+  assert.equal(office, committedOffice(), 'parallel bundleOffice output must match committed office.js')
+
+  const check = spawnSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'build-client.mjs'), '--check'], {
+    cwd: PLUGIN_ROOT,
+    encoding: 'utf8',
+  })
+  assert.equal(check.status, 0, `build-client.mjs --check failed: ${check.stderr || check.stdout}`)
 })
 
 test('assets/deep-view-rich.js is fresh and instantiates FlowView, MathView, and MapView with react/jsx-runtime', async () => {

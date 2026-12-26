@@ -124,6 +124,17 @@ export async function bundleOffice() {
   return result.outputFiles[0].text
 }
 
+export async function bundleTargets() {
+  const results = await Promise.allSettled([
+    bundleClient(),
+    bundleDeepViewRich(),
+    bundleOffice(),
+  ])
+  const rejected = results.find(result => result.status === 'rejected')
+  if (rejected) throw rejected.reason
+  return results.map(result => result.value)
+}
+
 function writeIfChanged(path, content) {
   try {
     if (readFileSync(path, 'utf8') === content) return
@@ -136,9 +147,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (process.argv.includes('--check')) {
     let currentNotes = null, current = null, currentRich = null, currentOffice = null
     try { currentNotes = readFileSync(RELEASE_NOTES_OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
-    const next = await bundleClient()
-    const rich = await bundleDeepViewRich()
-    const office = await bundleOffice()
+    const [next, rich, office] = await bundleTargets()
     try { current = readFileSync(OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
     try { currentRich = readFileSync(DEEP_VIEW_RICH_OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
     try { currentOffice = readFileSync(OFFICE_OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
@@ -148,9 +157,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
   } else {
     writeIfChanged(RELEASE_NOTES_OUTPUT, releaseNotes)
-    const next = await bundleClient()
-    const rich = await bundleDeepViewRich()
-    const office = await bundleOffice()
+    const [next, rich, office] = await bundleTargets()
     writeIfChanged(OUTPUT, next)
     writeIfChanged(DEEP_VIEW_RICH_OUTPUT, rich)
     writeIfChanged(OFFICE_OUTPUT, office)
