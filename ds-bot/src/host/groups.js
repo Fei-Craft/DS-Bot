@@ -10394,7 +10394,7 @@ export function install(rt) {
             ? `Part ${number} is the current one; it is in your context.${partsNote}`
             : `Part ${number} is still open and has no closing handoff note yet. Search it with query, browse it with view "browse", or omit query for its latest messages.${partsNote}`
         }
-        const note = rt.noteText(part)
+        const note = typeof rt.noteTextAsync === 'function' ? await rt.noteTextAsync(part) : rt.noteText(part)
         if (note === undefined && Number.isInteger(part.throughSeq)) {
           return `Part ${number} of ${scopeLabel.toLowerCase()} (${rt.clock(part.startedAt)} – ${rt.clock(part.endedAt)}) has no closing handoff note. Search it with query, browse it with view "browse", or omit query for its latest messages.${partsNote}`
         }
