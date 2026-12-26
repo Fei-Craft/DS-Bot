@@ -50,11 +50,11 @@ export function parseModule(source, file = '<anonymous>') {
 // Depth-first walk over every AST node. The visitor may return `false` to
 // prune the subtree. `enterFunction: false` stops descent into nested
 // function bodies (the walk still visits the function node itself).
-export function walkAst(node, visitor, { enterFunction = true } = {}) {
+function walkNode(node, visitor, enterFunction) {
   if (!node || typeof node !== 'object') return
   const stop = visitor(node)
   if (stop === false) return
-  for (const [key, value] of Object.entries(node)) {
+  for (const key in node) {
     if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue
     if (!enterFunction && key === 'body' && (
       node.type === 'FunctionDeclaration'
@@ -63,16 +63,22 @@ export function walkAst(node, visitor, { enterFunction = true } = {}) {
     )) {
       continue
     }
+    const value = node[key]
     if (Array.isArray(value)) {
-      for (const item of value) {
+      for (let i = 0; i < value.length; i++) {
+        const item = value[i]
         if (item && typeof item === 'object' && typeof item.type === 'string') {
-          walkAst(item, visitor, { enterFunction })
+          walkNode(item, visitor, enterFunction)
         }
       }
     } else if (value && typeof value === 'object' && typeof value.type === 'string') {
-      walkAst(value, visitor, { enterFunction })
+      walkNode(value, visitor, enterFunction)
     }
   }
+}
+
+export function walkAst(node, visitor, { enterFunction = true } = {}) {
+  walkNode(node, visitor, enterFunction)
 }
 
 export function unwrapExpr(node) {

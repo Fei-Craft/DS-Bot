@@ -8,7 +8,6 @@ import {
   collectDeclaredExports,
   collectImportsFromAst,
   countIdentifierUses,
-  findDeadExports,
   isDirectExecution,
   parseSourceToAst,
   propagateExportAll,
@@ -300,11 +299,6 @@ test('isDirectExecution handles relative paths, absolute paths, and missing argv
   assert.equal(isDirectExecution(relPath, scriptUrl), true)
   assert.equal(isDirectExecution(undefined, scriptUrl), false)
   assert.equal(isDirectExecution(THIS_FILE, scriptUrl), false)
-  // Verify running the CLI via a relative path executes cleanly.
-  execFileSync(process.execPath, ['scripts/check-dead-exports.mjs'], {
-    cwd: PLUGIN_DIR,
-    stdio: 'pipe',
-  })
 })
 
 test('collectImportsFromAst tracks namespace member accesses, destructuring, and const namespace arrays without wildcard skipping', () => {
@@ -386,6 +380,11 @@ test('propagateExportAll forwards only specifically imported names through inter
   assert.deepEqual([...(importedFrom.get(leaf) ?? [])].sort(), ['GearIcon', 'ResetIcon'])
 })
 
-test('findDeadExports reports zero dead exports in ds-bot/src', () => {
-  assert.deepEqual(findDeadExports(), [])
+test('findDeadExports reports zero dead exports in ds-bot/src (CLI via relative path)', () => {
+  // Running the CLI via a relative path exercises both isDirectExecution()
+  // and findDeadExports() without scanning the entire repository twice.
+  execFileSync(process.execPath, ['scripts/check-dead-exports.mjs'], {
+    cwd: PLUGIN_DIR,
+    stdio: 'pipe',
+  })
 })

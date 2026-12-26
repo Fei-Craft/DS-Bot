@@ -80,7 +80,9 @@ function loadPublicEntrypoints() {
   return { entries, exportMap }
 }
 
-function resolveCandidate(base) {
+function resolveCandidate(base, candidateCache = null) {
+  if (candidateCache?.has(base)) return candidateCache.get(base)
+  let found = null
   for (const cand of [
     base,
     `${base}.js`,
@@ -91,19 +93,23 @@ function resolveCandidate(base) {
     join(base, 'index.js'),
     join(base, 'index.ts'),
   ]) {
-    if (existsSync(cand) && statSync(cand).isFile()) return cand
+    if (existsSync(cand) && statSync(cand).isFile()) {
+      found = cand
+      break
+    }
   }
-  return null
+  if (candidateCache) candidateCache.set(base, found)
+  return found
 }
 
-function resolveSpecifier(fromFile, spec, exportMap) {
+function resolveSpecifier(fromFile, spec, exportMap, candidateCache = null) {
   if (exportMap.has(spec)) return exportMap.get(spec)
   if (!spec.startsWith('.')) return null
   // Try normal relative resolution first, then plugin/client/app/repo roots for
   // esbuild stdin strings in tests (`resolveDir: PLUGIN` / `src/client` / `APP` / `REPO`).
   const roots = [dirname(fromFile), PLUGIN, join(PLUGIN, 'src', 'client'), join(REPO, 'app'), REPO]
   for (const baseDir of roots) {
-    const found = resolveCandidate(resolve(baseDir, spec))
+    const found = resolveCandidate(resolve(baseDir, spec), candidateCache)
     if (found) return found
   }
   return null
@@ -298,14 +304,31 @@ function collectParamTemplateHelpers(ast) {
   return { helpers, exported }
 }
 
-function extractStaticText(node, env = null, visited = new Set()) {
+function isStaticTextCandidate(node) {
+  if (!node) return false
+  if (node.type === 'Literal') return typeof node.value === 'string'
+  return node.type === 'TemplateLiteral'
+    || node.type === 'Identifier'
+    || (node.type === 'BinaryExpression' && node.operator === '+')
+    || node.type === 'ArrayExpression'
+    || (
+      node.type === 'CallExpression'
+      && node.callee?.type === 'MemberExpression'
+      && !node.callee.computed
+      && node.callee.property?.type === 'Identifier'
+      && node.callee.property.name === 'join'
+    )
+}
+
+function extractStaticText(node, env = null, visited = null) {
   if (!node) return null
   if (node.type === 'Literal' && typeof node.value === 'string') return node.value
   if (node.type === 'Identifier') {
-    if (!env || !env.has(node.name) || visited.has(node.name)) return null
-    const nextVisited = new Set(visited)
+    const bound = env?.[node.name]
+    if (!bound || visited?.has(node.name)) return null
+    const nextVisited = visited ? new Set(visited) : new Set()
     nextVisited.add(node.name)
-    return extractStaticText(env.get(node.name), env, nextVisited)
+    return extractStaticText(bound, env, nextVisited)
   }
   if (node.type === 'TemplateLiteral') {
     let out = ''
@@ -320,9 +343,9 @@ function extractStaticText(node, env = null, visited = new Set()) {
   }
   if (node.type === 'BinaryExpression' && node.operator === '+') {
     const left = extractStaticText(node.left, env, visited)
+    if (left === null) return null
     const right = extractStaticText(node.right, env, visited)
-    if (left !== null && right !== null) return left + right
-    return null
+    return right !== null ? left + right : null
   }
   if (
     node.type === 'CallExpression'
@@ -333,10 +356,10 @@ function extractStaticText(node, env = null, visited = new Set()) {
   ) {
     let arrayNode = node.callee.object
     let nextVisited = visited
-    if (arrayNode?.type === 'Identifier' && env?.has(arrayNode.name) && !visited.has(arrayNode.name)) {
-      nextVisited = new Set(visited)
+    if (arrayNode?.type === 'Identifier' && env?.[arrayNode.name] && !visited?.has(arrayNode.name)) {
+      nextVisited = visited ? new Set(visited) : new Set()
       nextVisited.add(arrayNode.name)
-      arrayNode = env.get(arrayNode.name)
+      arrayNode = env[arrayNode.name]
     }
     if (arrayNode?.type === 'ArrayExpression') {
       const sep = node.arguments?.length > 0
@@ -634,10 +657,12 @@ function collectNamespaceAccesses(ast, nsTargets, add) {
       return
     }
 
-    for (const [key, value] of Object.entries(node)) {
+    for (const key in node) {
       if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue
+      const value = node[key]
       if (Array.isArray(value)) {
-        for (const item of value) {
+        for (let i = 0; i < value.length; i++) {
+          const item = value[i]
           if (item && typeof item === 'object' && typeof item.type === 'string') {
             visit(item, nsEnv, arrEnv)
           }
@@ -652,11 +677,20 @@ function collectNamespaceAccesses(ast, nsTargets, add) {
   visit(ast, initialNsEnv, nsArrays)
 }
 
-export function collectImportsFromAst(ast, file, exportMap, add, externalParamHelpers = null, onExportAll = null) {
+export function collectImportsFromAst(
+  ast,
+  file,
+  exportMap,
+  add,
+  externalParamHelpers = null,
+  onExportAll = null,
+  options = null,
+) {
+  const candidateCache = options?.candidateCache ?? null
   const nsTargets = new Map()
   for (const node of ast.body) {
     if (node.type === 'ImportDeclaration' && typeof node.source?.value === 'string') {
-      const target = resolveSpecifier(file, node.source.value, exportMap)
+      const target = resolveSpecifier(file, node.source.value, exportMap, candidateCache)
       if (!target) continue
       for (const spec of node.specifiers ?? []) {
         if (spec.type === 'ImportNamespaceSpecifier') {
@@ -670,14 +704,14 @@ export function collectImportsFromAst(ast, file, exportMap, add, externalParamHe
         }
       }
     } else if (node.type === 'ExportNamedDeclaration' && typeof node.source?.value === 'string') {
-      const target = resolveSpecifier(file, node.source.value, exportMap)
+      const target = resolveSpecifier(file, node.source.value, exportMap, candidateCache)
       if (!target) continue
       for (const spec of node.specifiers ?? []) {
         const local = spec.local?.name ?? spec.local?.value
         if (local) add(target, local)
       }
     } else if (node.type === 'ExportAllDeclaration' && typeof node.source?.value === 'string') {
-      const target = resolveSpecifier(file, node.source.value, exportMap)
+      const target = resolveSpecifier(file, node.source.value, exportMap, candidateCache)
       if (target) {
         if (!node.exported && onExportAll) onExportAll(file, target)
         else add(target, '*')
@@ -687,8 +721,12 @@ export function collectImportsFromAst(ast, file, exportMap, add, externalParamHe
 
   collectNamespaceAccesses(ast, nsTargets, add)
 
-  const { helpers: localParamHelpers } = collectParamTemplateHelpers(ast)
-  const paramHelpers = new Map(localParamHelpers)
+  const localParamHelpers = options && 'localParamHelpers' in options
+    ? options.localParamHelpers
+    : collectParamTemplateHelpers(ast).helpers
+  const paramHelpers = localParamHelpers?.size
+    ? new Map(localParamHelpers)
+    : new Map()
   if (externalParamHelpers) {
     for (const [name, rules] of externalParamHelpers) {
       if (!paramHelpers.has(name)) paramHelpers.set(name, rules)
@@ -699,7 +737,7 @@ export function collectImportsFromAst(ast, file, exportMap, add, externalParamHe
     if (!snippet) return
     const snippetAst = parseSourceToAst(snippet, `${file}#stdin.js`)
     if (snippetAst) {
-      collectImportsFromAst(snippetAst, file, exportMap, add)
+      collectImportsFromAst(snippetAst, file, exportMap, add, null, null, { candidateCache, localParamHelpers: null })
     } else if (allowRegexFallback) {
       collectImportsFromText(snippet, file, exportMap, add)
     }
@@ -712,8 +750,13 @@ export function collectImportsFromAst(ast, file, exportMap, add, externalParamHe
       if (decl?.type !== 'VariableDeclaration') continue
       for (const item of decl.declarations) {
         if (item.id?.type === 'Identifier' && item.init) {
-          if (env === parentEnv) env = new Map(parentEnv)
-          env.set(item.id.name, item.init)
+          if (isStaticTextCandidate(item.init)) {
+            if (env === parentEnv) env = Object.create(parentEnv)
+            env[item.id.name] = item.init
+          } else if (parentEnv[item.id.name] !== undefined) {
+            if (env === parentEnv) env = Object.create(parentEnv)
+            env[item.id.name] = undefined
+          }
         }
       }
     }
@@ -724,7 +767,7 @@ export function collectImportsFromAst(ast, file, exportMap, add, externalParamHe
     if (!node || typeof node !== 'object') return
     if (node.type === 'Program' || node.type === 'BlockStatement') {
       const nextEnv = collectScopeBindings(node.body, env)
-      for (const stmt of node.body) visit(stmt, nextEnv)
+      for (let i = 0; i < node.body.length; i++) visit(node.body[i], nextEnv)
       return
     }
     if (
@@ -736,9 +779,9 @@ export function collectImportsFromAst(ast, file, exportMap, add, externalParamHe
       const paramNames = []
       for (const param of node.params ?? []) collectPatternNames(param, paramNames)
       for (const name of paramNames) {
-        if (fnEnv.has(name)) {
-          if (fnEnv === env) fnEnv = new Map(env)
-          fnEnv.delete(name)
+        if (fnEnv[name] !== undefined) {
+          if (fnEnv === env) fnEnv = Object.create(env)
+          fnEnv[name] = undefined
         }
       }
       for (const param of node.params ?? []) visit(param, fnEnv)
@@ -748,7 +791,7 @@ export function collectImportsFromAst(ast, file, exportMap, add, externalParamHe
     if (node.type === 'ImportExpression') {
       const spec = extractStaticText(node.source, env)
       if (spec) {
-        const target = resolveSpecifier(file, spec, exportMap)
+        const target = resolveSpecifier(file, spec, exportMap, candidateCache)
         if (target) add(target, '*')
       }
       return
@@ -761,7 +804,7 @@ export function collectImportsFromAst(ast, file, exportMap, add, externalParamHe
           const expanded = `${rule.prefix}${argVal}${rule.suffix}`
           if (rule.kind === 'path') {
             const spec = expanded.startsWith('.') ? expanded : `./${expanded}`
-            const target = resolveSpecifier(file, spec, exportMap)
+            const target = resolveSpecifier(file, spec, exportMap, candidateCache)
             if (target) add(target, '*')
           } else {
             parseSnippet(expanded, true)
@@ -775,6 +818,7 @@ export function collectImportsFromAst(ast, file, exportMap, add, externalParamHe
       const rootCallee = getCalleeRootName(node.callee)
       if (!NON_BUNDLE_CALLEES.has(rootCallee)) {
         for (const arg of node.arguments) {
+          if (!isStaticTextCandidate(arg)) continue
           const snippet = extractStaticText(arg, env)
           if (snippet && /\b(?:import|export)\b[\s\S]*\bfrom\s+['"]/.test(snippet)) {
             parseSnippet(snippet, false)
@@ -790,7 +834,7 @@ export function collectImportsFromAst(ast, file, exportMap, add, externalParamHe
           const val = extractStaticText(child, env)
           if (typeof val === 'string') {
             const spec = val.startsWith('.') ? val : `./${val}`
-            const target = resolveSpecifier(file, spec, exportMap)
+            const target = resolveSpecifier(file, spec, exportMap, candidateCache)
             if (target) add(target, '*')
             return false
           }
@@ -805,10 +849,12 @@ export function collectImportsFromAst(ast, file, exportMap, add, externalParamHe
       }
     }
 
-    for (const [key, value] of Object.entries(node)) {
+    for (const key in node) {
       if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue
+      const value = node[key]
       if (Array.isArray(value)) {
-        for (const item of value) {
+        for (let i = 0; i < value.length; i++) {
+          const item = value[i]
           if (item && typeof item === 'object' && typeof item.type === 'string') {
             visit(item, env)
           }
@@ -818,7 +864,7 @@ export function collectImportsFromAst(ast, file, exportMap, add, externalParamHe
       }
     }
   }
-  visit(ast, new Map())
+  visit(ast, Object.create(null))
 }
 
 export function propagateExportAll(exportAllEdges, importedFrom, publicEntries = new Set()) {
@@ -877,27 +923,30 @@ function collectImports(allFiles, exportMap, publicEntries = new Set()) {
   const parsedFiles = []
   const astByFile = new Map()
   const exportedParamHelpersByFile = new Map()
+  const candidateCache = new Map()
 
   for (const file of allFiles) {
     const text = readFileSync(file, 'utf8')
     const ast = parseSourceToAst(text, file)
     if (ast) {
-      parsedFiles.push({ file, ast })
-      astByFile.set(file, ast)
+      let localParamHelpers = null
       if (text.includes('entryPoints') || text.includes('stdin')) {
-        const { exported } = collectParamTemplateHelpers(ast)
-        if (exported.size > 0) exportedParamHelpersByFile.set(file, exported)
+        const collected = collectParamTemplateHelpers(ast)
+        if (collected.helpers.size > 0) localParamHelpers = collected.helpers
+        if (collected.exported.size > 0) exportedParamHelpersByFile.set(file, collected.exported)
       }
+      parsedFiles.push({ file, ast, localParamHelpers })
+      astByFile.set(file, ast)
     } else {
       collectImportsFromText(text, file, exportMap, add)
     }
   }
 
-  for (const { file, ast } of parsedFiles) {
+  for (const { file, ast, localParamHelpers } of parsedFiles) {
     const externalParamHelpers = new Map()
     for (const node of ast.body) {
       if (node.type !== 'ImportDeclaration' || typeof node.source?.value !== 'string') continue
-      const target = resolveSpecifier(file, node.source.value, exportMap)
+      const target = resolveSpecifier(file, node.source.value, exportMap, candidateCache)
       const exported = target ? exportedParamHelpersByFile.get(target) : null
       if (!exported) continue
       for (const spec of node.specifiers ?? []) {
@@ -910,7 +959,10 @@ function collectImports(allFiles, exportMap, publicEntries = new Set()) {
         }
       }
     }
-    collectImportsFromAst(ast, file, exportMap, add, externalParamHelpers, addExportAll)
+    collectImportsFromAst(ast, file, exportMap, add, externalParamHelpers, addExportAll, {
+      candidateCache,
+      localParamHelpers,
+    })
   }
 
   // Propagate `export * from` edges from internal src barrels to their targets.
