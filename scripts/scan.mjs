@@ -83,9 +83,12 @@ const TEXT_RULES = [
 // GitHub Actions workflows must pin external actions to a 40-character commit SHA (or sha256 digest for docker://).
 const WORKFLOW_FILE = /^\.github\/workflows\/[^/]+\.ya?ml$/
 const PINNED_ACTION_REF = /^(?:\.\/\S*|docker:\/\/[^\s@'"]+@sha256:[0-9a-f]{64}|[^\s@'"]+@[0-9a-f]{40})$/
+const YAML_NODE_PROP_SRC = '(?:&[^\\s,[\\]{}]+|!(?:<[^>\\s]+>|[^\\s,[\\]{}]*))'
+const YAML_NODE_PROPS_PREFIX = new RegExp(`^(?:${YAML_NODE_PROP_SRC}\\s+)+`)
 const BLOCK_SCALAR_HEADER = /^[>|](?:[+-][1-9]?|[1-9][+-]?)?$/
-const BLOCK_USES_KEY = /^(\s*(?:-\s+)*)(?:uses|'uses'|"uses")\s*:(.*)$/
-const NON_USES_BLOCK_SCALAR = /^(\s*(?:-\s+)*)(?:[^:#'"\s][^:#]*|'[^']*'|"[^"]*")\s*:\s*[>|](?:[+-][1-9]?|[1-9][+-]?)?\s*(?:#.*)?$/
+const BLOCK_USES_KEY = new RegExp(`^(\\s*(?:-\\s+)*)(?:${YAML_NODE_PROP_SRC}\\s+)*(?:uses|'uses'|"uses")\\s*:(.*)$`)
+const NON_USES_BLOCK_SCALAR = new RegExp(`^(\\s*(?:-\\s+)*)(?:${YAML_NODE_PROP_SRC}\\s+)*(?:[^:#'"\\s][^:#]*|'[^']*'|"[^"]*")\\s*:\\s*(?:${YAML_NODE_PROP_SRC}\\s+)*[>|](?:[+-][1-9]?|[1-9][+-]?)?\\s*(?:#.*)?$`)
+const FLOW_COLLECTION_START = new RegExp(`^(?:\\s*(?:-\\s+)*(?:${YAML_NODE_PROP_SRC}\\s+)*|\\s*(?:-\\s+)*(?:${YAML_NODE_PROP_SRC}\\s+)*(?:[^:#'"\\s][^:#]*|'[^']*'|"[^"]*")\\s*:\\s*(?:${YAML_NODE_PROP_SRC}\\s+)*)([{\\[])`)
 
 const FORBIDDEN_FILES = [
   { re: /^(spec|research|backup|shots|attachments|workspace|deepseek-harness)\//, why: 'local-only folder' },
@@ -370,88 +373,134 @@ function trimFlowDelimiters(raw) {
   return raw
 }
 
-function extractFlowUsesValues(line) {
-  const code = stripYamlComment(line)
-  const hits = []
-  let inSingle = false
-  let inDouble = false
-  let braceDepth = 0
-  let expectKey = false
-  for (let i = 0; i < code.length; i += 1) {
-    const ch = code[i]
-    if (inSingle) {
-      if (ch === "'") {
-        if (code[i + 1] === "'") i += 1
-        else inSingle = false
-      }
-      continue
-    }
-    if (inDouble) {
-      if (ch === '\\') i += 1
-      else if (ch === '"') inDouble = false
-      continue
-    }
-    if (ch === '{') {
-      braceDepth += 1
-      expectKey = true
-      continue
-    }
-    if (ch === '}') {
-      braceDepth = Math.max(0, braceDepth - 1)
-      expectKey = false
-      continue
-    }
-    if (braceDepth > 0 && ch === ',') {
-      expectKey = true
-      continue
-    }
-    if (braceDepth > 0 && expectKey) {
-      if (/\s/.test(ch)) continue
-      const keyMatch = /^(?:uses|'uses'|"uses")\s*:/.exec(code.slice(i))
-      if (keyMatch) {
-        const matchStart = i
-        let j = i + keyMatch[0].length
-        let vSingle = false
-        let vDouble = false
-        let nested = 0
-        while (j < code.length) {
-          const c = code[j]
-          if (vSingle) {
-            if (c === "'") {
-              if (code[j + 1] === "'") j += 1
-              else vSingle = false
-            }
-          } else if (vDouble) {
-            if (c === '\\') j += 1
-            else if (c === '"') vDouble = false
-          } else if (c === "'") {
-            vSingle = true
-          } else if (c === '"') {
-            vDouble = true
-          } else if (c === '{' || c === '[') {
-            nested += 1
-          } else if ((c === '}' || c === ']') && nested > 0) {
-            nested -= 1
-          } else if (nested === 0 && (c === ',' || c === '}')) {
-            break
+function stripYamlNodeProps(raw) {
+  return raw.trim().replace(YAML_NODE_PROPS_PREFIX, '')
+}
+
+function finalizePendingFlowUses(flowState, reportUnpinned) {
+  const pending = flowState.pendingUses
+  if (!pending) return
+  flowState.pendingUses = null
+  const value = unquoteYamlScalar(stripYamlNodeProps(pending.chunks.join(' ')))
+  if (!isPinnedActionRef(value)) reportUnpinned(pending.lineIdx, pending.matchStart, pending.matchLen)
+}
+
+function scanFlowLine(line, lineIdx, flowState, reportUnpinned, startIdx = 0) {
+  let i = startIdx
+  while (i < line.length) {
+    if (flowState.pendingUses) {
+      const pending = flowState.pendingUses
+      const segStart = i
+      let closed = false
+      while (i < line.length) {
+        const c = line[i]
+        if (pending.inSingle) {
+          if (c === "'") {
+            if (line[i + 1] === "'") i += 1
+            else pending.inSingle = false
           }
-          j += 1
+        } else if (pending.inDouble) {
+          if (c === '\\') i += 1
+          else if (c === '"') pending.inDouble = false
+        } else if (c === "'") {
+          pending.inSingle = true
+        } else if (c === '"') {
+          pending.inDouble = true
+        } else if (c === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
+          break
+        } else if (c === '{' || c === '[') {
+          pending.nested += 1
+        } else if ((c === '}' || c === ']') && pending.nested > 0) {
+          pending.nested -= 1
+        } else if (pending.nested === 0 && (c === ',' || c === '}')) {
+          closed = true
+          break
         }
-        hits.push({
-          rawValue: code.slice(i + keyMatch[0].length, j),
-          matchStart,
-          matchLen: j - matchStart,
-        })
-        i = j - 1
-        expectKey = false
+        i += 1
+      }
+      pending.chunks.push(line.slice(segStart, i))
+      if (pending.lineIdx === lineIdx) {
+        pending.matchLen = Math.max(pending.matchLen, i - pending.matchStart)
+      }
+      if (closed) {
+        finalizePendingFlowUses(flowState, reportUnpinned)
         continue
       }
-      expectKey = false
+      break
     }
-    if (ch === "'") inSingle = true
-    else if (ch === '"') inDouble = true
+
+    const ch = line[i]
+    if (flowState.inSingle) {
+      if (ch === "'") {
+        if (line[i + 1] === "'") i += 1
+        else flowState.inSingle = false
+      }
+      i += 1
+      continue
+    }
+    if (flowState.inDouble) {
+      if (ch === '\\') i += 1
+      else if (ch === '"') flowState.inDouble = false
+      i += 1
+      continue
+    }
+    if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) break
+    if (ch === '{') {
+      flowState.stack.push('{')
+      flowState.expectKey = true
+      i += 1
+      continue
+    }
+    if (ch === '[') {
+      flowState.stack.push('[')
+      flowState.expectKey = false
+      i += 1
+      continue
+    }
+    if (ch === '}' || ch === ']') {
+      if (flowState.stack.length > 0) flowState.stack.pop()
+      flowState.expectKey = false
+      i += 1
+      if (flowState.stack.length === 0) break
+      continue
+    }
+    const top = flowState.stack[flowState.stack.length - 1]
+    if (top === '{' && ch === ',') {
+      flowState.expectKey = true
+      i += 1
+      continue
+    }
+    if (top === '{' && flowState.expectKey) {
+      if (/\s/.test(ch)) {
+        i += 1
+        continue
+      }
+      const propMatch = YAML_NODE_PROPS_PREFIX.exec(line.slice(i))
+      if (propMatch) {
+        i += propMatch[0].length
+        continue
+      }
+      const keyMatch = /^(?:uses|'uses'|"uses")\s*:/.exec(line.slice(i))
+      if (keyMatch) {
+        flowState.expectKey = false
+        flowState.pendingUses = {
+          lineIdx,
+          matchStart: i,
+          matchLen: keyMatch[0].length,
+          chunks: [],
+          inSingle: false,
+          inDouble: false,
+          nested: 0,
+        }
+        i += keyMatch[0].length
+        continue
+      }
+      flowState.expectKey = false
+    }
+    if (ch === "'") flowState.inSingle = true
+    else if (ch === '"') flowState.inDouble = true
+    i += 1
   }
-  return hits
 }
 
 function isPinnedActionRef(ref) {
@@ -462,6 +511,13 @@ function isPinnedActionRef(ref) {
 function scanWorkflowActions(file, rawLines, isScanExtraFile) {
   const lines = rawLines.map(l => l.replace(/\r$/, ''))
   let skipBlockIndent = null
+  const flowState = {
+    inSingle: false,
+    inDouble: false,
+    stack: [],
+    expectKey: false,
+    pendingUses: null,
+  }
   const reportUnpinned = (lineIdx, matchStart, matchLen) => {
     const line = lines[lineIdx]
     const extraInfo = extra.length > 0 ? extraMatchInfo(line) : { ranges: [], zeroWidthCount: 0 }
@@ -479,11 +535,15 @@ function scanWorkflowActions(file, rawLines, isScanExtraFile) {
       if (trimmed === '' || indent > skipBlockIndent) continue
       skipBlockIndent = null
     }
+    if (flowState.stack.length > 0) {
+      scanFlowLine(line, i, flowState, reportUnpinned, 0)
+      continue
+    }
     if (trimmed === '' || trimmed.startsWith('#')) continue
 
     const blockMatch = BLOCK_USES_KEY.exec(line)
     if (blockMatch) {
-      const rest = stripYamlComment(blockMatch[2]).trim()
+      const rest = stripYamlNodeProps(stripYamlComment(blockMatch[2]))
       if (BLOCK_SCALAR_HEADER.test(rest)) {
         const collected = []
         let j = i + 1
@@ -509,7 +569,7 @@ function scanWorkflowActions(file, rawLines, isScanExtraFile) {
         let j = i + 1
         while (j < lines.length && (lines[j].trim() === '' || lines[j].trim().startsWith('#'))) j += 1
         if (j < lines.length && lineIndent(lines[j]) > indent) {
-          const value = unquoteYamlScalar(stripYamlComment(lines[j]))
+          const value = unquoteYamlScalar(stripYamlNodeProps(stripYamlComment(lines[j])))
           if (!isPinnedActionRef(value)) reportUnpinned(i, indent, line.length - indent)
         } else {
           reportUnpinned(i, indent, line.length - indent)
@@ -526,9 +586,10 @@ function scanWorkflowActions(file, rawLines, isScanExtraFile) {
       continue
     }
 
-    for (const hit of extractFlowUsesValues(line)) {
-      const value = unquoteYamlScalar(hit.rawValue)
-      if (!isPinnedActionRef(value)) reportUnpinned(i, hit.matchStart, hit.matchLen)
+    const flowStart = FLOW_COLLECTION_START.exec(line)
+    if (flowStart) {
+      scanFlowLine(line, i, flowState, reportUnpinned, flowStart[0].length - 1)
     }
   }
+  finalizePendingFlowUses(flowState, reportUnpinned)
 }
