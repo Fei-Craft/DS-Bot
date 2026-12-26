@@ -541,8 +541,9 @@ export function install(rt) {
       const book = bookOf(room.id)
       const records = rt.ledger?.records?.(book) ?? []
       const superseded = supersededSeqsOf(records)
-      const { legacySkippedAll } = dispatchedStateOf(records)
+      const { legacySkippedAll, dispatchedAll, openPendingBySeq } = getRoomLedgerState(records)
       const legacyUserEvents = collectLegacyUserEventSeqs(book, records)
+      const writable = rt.readOnly?.() === undefined
       const ahead = rt.ledger.after(book, room.seq)
       if (ahead.length > 0) {
         // #3481: one pass over the recovered rows — spreading every seq into Math.max
@@ -558,7 +559,12 @@ export function install(rt) {
         const tail = []
         for (const record of ahead) {
           if (Number.isInteger(record.seq) && record.seq > max) max = record.seq
-          if (superseded?.has(record.seq) || !memberLine(record) || isLegacyColdDuplicateRecord(record, legacySkippedAll, legacyUserEvents)) continue
+          if (
+            superseded?.has(record.seq)
+            || !memberLine(record)
+            || isLegacyColdDuplicateRecord(record, legacySkippedAll, legacyUserEvents)
+            || (writable && record.dispatch === 'pending' && openPendingBySeq.has(record.seq) && dispatchedAll?.has(record.seq) !== true)
+          ) continue
           tail.push(cutLine(record))
           if (tail.length > ROOM_LOG_MAX) tail.shift()
         }
@@ -7442,7 +7448,30 @@ export function install(rt) {
     }
     const { started } = round
     started.push(turn)
-    const seenAt = room.seq
+    // Never advance a member's read cursor past an undispatched pending ledger record
+    // that recovery intentionally kept out of `room.log` until its own round starts;
+    // otherwise bots not invited to that deferred round would skip it in later history.
+    const hiddenPendingSeq = (() => {
+      const book = bookOf(room.id)
+      const records = rt.ledger?.records?.(book) ?? []
+      if (records.length === 0) return undefined
+      const { openPendingBySeq, dispatchedAll, cancelledIndex } = getRoomLedgerState(records)
+      if (openPendingBySeq.size === 0) return undefined
+      const inLogSeqs = new Set((room.log ?? []).map(line => line?.seq).filter(Number.isInteger))
+      let earliest
+      for (const [seq, seqRecords] of openPendingBySeq) {
+        if (!Number.isInteger(seq) || inLogSeqs.has(seq) || dispatchedAll?.has(seq) === true) continue
+        if (isPermanentlyUnverifiablePendingSeq(room.id, seq)) continue
+        const hasLivePending = seqRecords.some(rec => (
+          rec.dispatch === 'pending'
+          && !isRoomIdentityCancelled(room, { inboxId: rec.messageId, rpcId: rec.rpcId, cancelledIndex })
+        ))
+        if (!hasLivePending) continue
+        if (earliest === undefined || seq < earliest) earliest = seq
+      }
+      return earliest
+    })()
+    const seenAt = hiddenPendingSeq !== undefined ? Math.min(room.seq, hiddenPendingSeq - 1) : room.seq
     const busy = rt.live.get(sessionId)?.turn !== undefined || rt.hasSubagents?.(sessionId) === true
     let deliveryKey = stableLedgerKey
     if (slot.workId !== undefined) {
@@ -9450,6 +9479,17 @@ export function install(rt) {
               laterPosts.delete(room.id)
               startRound(room, remainingLater, agent)
               return
+            }
+            if (openingFailed && remainingLater.length > 0 && runningRound(room.id) === undefined && !finalizing.has(room.id)) {
+              const recoveredLaterSeqs = remainingLater
+                .map(post => post?.ledgerDispatchSeq)
+                .filter(Number.isInteger)
+              if (recoveredLaterSeqs.length > 0) {
+                untrackRecoveredDispatches(room.id, recoveredLaterSeqs)
+                const keptLater = remainingLater.filter(post => !Number.isInteger(post?.ledgerDispatchSeq))
+                if (keptLater.length > 0) laterPosts.set(room.id, keptLater)
+                else laterPosts.delete(room.id)
+              }
             }
             if (openingFailed && (holder.userIdentities.size > 0 || remainingLater.some(post => post?.botId === undefined && post?.kickoff !== true))) {
               pendingColdRoomReconstructions.add(room.id)
@@ -13746,34 +13786,38 @@ export function install(rt) {
         }
       }
     }
-    const batchSeqSet = new Set(batch.map(item => item.record.seq))
-    const currentRoomInbox = rt.roomInbox.get(room.id)
-    if (Array.isArray(currentRoomInbox) && currentRoomInbox.length > 0 && liveRoomAgent?.status !== 'running') {
-      const keptInbox = currentRoomInbox.filter((post) => {
-        if (post?.botId !== undefined) return true
-        const matched = findMatchingRoomLedgerDispatchRecord(room.id, { inboxId: post?.messageId, rpcId: post?.rpcId })
-        return !(matched !== undefined && batchSeqSet.has(matched.seq))
-      })
-      if (keptInbox.length !== currentRoomInbox.length) {
-        if (keptInbox.length > 0) rt.roomInbox.set(room.id, keptInbox)
-        else rt.roomInbox.delete(room.id)
-      }
-    }
-    for (const { record } of batch) {
-      const alreadyInLog = room.log.some(line => (
-        line.seq === record.seq
-        || (typeof record.rpcId === 'string' && record.rpcId !== '' && line.rpcId === record.rpcId)
-        || (typeof record.messageId === 'string' && record.messageId !== '' && line.messageId === record.messageId)
-        || (Number.isInteger(record.eventSeq) && line.eventSeq === record.eventSeq && line.eventSession === record.eventSession)
-      ))
-      if (!alreadyInLog) {
-        const line = cutLine(record)
-        const at = Number.isInteger(line.seq) ? room.log.findIndex(other => Number.isInteger(other.seq) && other.seq > line.seq) : -1
-        room.log = (at === -1 ? [...room.log, line] : [...room.log.slice(0, at), line, ...room.log.slice(at)]).slice(-ROOM_LOG_MAX)
-      }
-      if (Number.isInteger(record.seq) && record.seq > room.seq) room.seq = record.seq
-    }
     const seqs = batch.map(item => item.record.seq)
+    const batchSeqSet = new Set(seqs)
+    const pruneBatchFromRoomInbox = () => {
+      const currentRoomInbox = rt.roomInbox.get(room.id)
+      if (Array.isArray(currentRoomInbox) && currentRoomInbox.length > 0 && liveRoomAgent?.status !== 'running') {
+        const keptInbox = currentRoomInbox.filter((post) => {
+          if (post?.botId !== undefined) return true
+          const matched = findMatchingRoomLedgerDispatchRecord(room.id, { inboxId: post?.messageId, rpcId: post?.rpcId })
+          return !(matched !== undefined && batchSeqSet.has(matched.seq))
+        })
+        if (keptInbox.length !== currentRoomInbox.length) {
+          if (keptInbox.length > 0) rt.roomInbox.set(room.id, keptInbox)
+          else rt.roomInbox.delete(room.id)
+        }
+      }
+    }
+    const ensureBatchInRoomLog = () => {
+      for (const { record } of batch) {
+        const alreadyInLog = room.log.some(line => (
+          line.seq === record.seq
+          || (typeof record.rpcId === 'string' && record.rpcId !== '' && line.rpcId === record.rpcId)
+          || (typeof record.messageId === 'string' && record.messageId !== '' && line.messageId === record.messageId)
+          || (Number.isInteger(record.eventSeq) && line.eventSeq === record.eventSeq && line.eventSession === record.eventSession)
+        ))
+        if (!alreadyInLog) {
+          const line = cutLine(record)
+          const at = Number.isInteger(line.seq) ? room.log.findIndex(other => Number.isInteger(other.seq) && other.seq > line.seq) : -1
+          room.log = (at === -1 ? [...room.log, line] : [...room.log.slice(0, at), line, ...room.log.slice(at)]).slice(-ROOM_LOG_MAX)
+        }
+        if (Number.isInteger(record.seq) && record.seq > room.seq) room.seq = record.seq
+      }
+    }
     trackRecoveredDispatches(room.id, seqs)
     let handedOff = false
     try {
@@ -13790,6 +13834,8 @@ export function install(rt) {
         ...(skipSpeakerIds !== undefined ? { skipSpeakerIds } : {}),
       }))
       if (canJoinRunning) {
+        pruneBatchFromRoomInbox()
+        ensureBatchInRoomLog()
         for (const item of batch) {
           running.userIdentities ??= new Set()
           for (const key of roomIdentityKeysOf({ inboxId: item.record.messageId, rpcId: item.record.rpcId })) running.userIdentities.add(key)
@@ -13831,10 +13877,16 @@ export function install(rt) {
           schedulePendingRoomLedgerRetry(room.id)
           return 0
         }
+        // Defer inserting into `room.log` until `runRoundFrom` actually starts this
+        // parked round; inserting now would expose a later isolated post (e.g. images)
+        // to the currently starting/running round's `roomPrompt` via `unseenWindow`.
+        pruneBatchFromRoomInbox()
         laterPosts.set(room.id, [...existingLater, ...recoveredPosts])
         handedOff = true
         return batch.length
       }
+      pruneBatchFromRoomInbox()
+      ensureBatchInRoomLog()
       startRound(room, recoveredPosts, agent)
       handedOff = true
       return batch.length
