@@ -9,7 +9,9 @@ import { TopBar } from '../ui/top-bar.tsx'
 import { radius, type as typeScale, useTheme } from '../ui/tokens.ts'
 import type { Bot } from '../connection.ts'
 import { Markdown } from './chat/markdown.tsx'
+import { startChainedPoll, type ChainedPoller } from './chat/polling.ts'
 import { sideChatGone, sideChatIdOf as sideChatId, sideSendPlan } from './chat/side-send.ts'
+import { useForegroundActive } from './use-foreground-active.ts'
 
 interface SideEntry { id: string; question?: string; answer?: string; status?: string; failure?: string }
 interface SideChat { chatId?: string; id?: string; entries?: SideEntry[] }
@@ -60,23 +62,40 @@ export function Side({ bot, sessionId, initialChatId, navigation }: { bot: Bot; 
       setError(null)
     } catch (f) { setError((f as Error)?.message ?? String(f)) } finally { setBusy(false) }
   }
-  // While an answer streams or the open chat has not arrived, keep asking for fresh
-  // state; `call('state', ...)` merges the returned TeamState through `link.ts`, so a
-  // newly created side chat unlocks sending as soon as it arrives, while a full state
-  // that still lacks the open chat proves it was closed.
+  const foregroundActive = useForegroundActive()
+  const wasActiveRef = useRef(foregroundActive)
+  const pollActive = running && foregroundActive
+  const pollerRef = useRef<ChainedPoller | null>(null)
+  // Keep one chained poller per (call, openId, bot.id) so rapid background/foreground
+  // toggles pause and resume without losing in-flight deduplication; switching targets
+  // or unmounting stops the poller and discards stale responses. `call('state', ...)`
+  // merges the returned TeamState through `link.ts`, so a newly created side chat
+  // unlocks sending as soon as it arrives, while a full state that still lacks the
+  // open chat proves it was closed.
   useEffect(() => {
-    if (!running) return
     const askedFor = openId
-    const syncFresh = () => {
-      void call('state', { since: -1, avatars: 'ref' }).then(fresh => {
-        if (askedFor === null || openIdRef.current !== askedFor) return
-        if (sideChatGone({ openId: askedFor, chats: [], seen: new Set(), botId: bot.id, fresh })) setGoneId(askedFor)
-      }).catch(() => {})
+    let cancelled = false
+    const syncFresh = () => call('state', { since: -1, avatars: 'ref' }).then(fresh => {
+      if (cancelled || askedFor === null || openIdRef.current !== askedFor) return
+      if (sideChatGone({ openId: askedFor, chats: [], seen: new Set(), botId: bot.id, fresh })) setGoneId(askedFor)
+    }).catch(() => {})
+    const poller = startChainedPoll({
+      task: syncFresh,
+      intervalMs: 1500,
+      active: false,
+    })
+    pollerRef.current = poller
+    return () => {
+      cancelled = true
+      poller.stop()
+      if (pollerRef.current === poller) pollerRef.current = null
     }
-    if (plan.kind === 'loading') syncFresh()
-    const timer = setInterval(syncFresh, 1500)
-    return () => clearInterval(timer)
-  }, [running, plan.kind, call, openId, bot.id])
+  }, [call, openId, bot.id])
+  useEffect(() => {
+    const resumed = foregroundActive && !wasActiveRef.current
+    wasActiveRef.current = foregroundActive
+    pollerRef.current?.setActive(pollActive, { immediate: plan.kind === 'loading' || resumed })
+  }, [pollActive, foregroundActive, plan.kind, call, openId, bot.id])
   const startNew = () => {
     setOpenId(null)
     setGoneId(null)

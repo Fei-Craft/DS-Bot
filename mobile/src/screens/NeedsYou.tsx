@@ -42,6 +42,7 @@ import { DraftProvider, keepDrafts, type Drafts } from './chat/draft-state.ts'
 import { createSensitiveWipeRegistry, SensitiveWipeProvider } from './chat/sensitive-wipe.ts'
 import { cleanPreview } from './chat/settled.ts'
 import { ViewBlueprintBody } from './chat/view.tsx'
+import { useForegroundActive } from './use-foreground-active.ts'
 
 type Tab = 'wait' | 'replies'
 type Call = (endpoint: string, payload?: unknown) => Promise<unknown>
@@ -107,15 +108,16 @@ function useLeaving(items: PendingItem[]): Map<string, PendingItem> {
 }
 
 function useClock(timestamps: number[]): number {
+  const active = useForegroundActive()
   const [now, setNow] = useState(Date.now)
   const hasRecent = timestamps.some(at => at > 0 && now - at < 60_000)
   const hasAny = timestamps.some(at => at > 0)
   useEffect(() => {
-    if (!hasAny) return undefined
+    if (!active || !hasAny) return undefined
     setNow(Date.now())
     const interval = setInterval(() => setNow(Date.now()), hasRecent ? 1_000 : 15_000)
     return () => clearInterval(interval)
-  }, [hasAny, hasRecent])
+  }, [active, hasAny, hasRecent])
   return now
 }
 

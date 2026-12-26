@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
+import { pathToFileURL } from 'node:url'
+import { loadKoffiModule } from '../src/host/koffi.js'
 import {
   ANTIGRAVITY_STAGED_MARKER,
   QuotaProbes,
   createWinSystemDirectoryProbe,
   defaultAntigravityStagingRoot,
   flushStagedHomesOnExit,
-  loadKoffiModule,
   parseClaudeRateLimitEvent,
   parseClaudeUsageResponse,
   parseCodexRateLimits,
@@ -31,10 +32,10 @@ function fakeCli(t, name, body) {
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const script = join(dir, `${name}.mjs`)
   writeFileSync(script, `#!/usr/bin/env node\n${body}\n`, { mode: 0o755 })
-  if (process.platform !== 'win32') return { dir, path: script }
+  if (process.platform !== 'win32') return { dir, script, path: script }
   const path = `${script}.cmd`
   writeFileSync(path, `@ECHO off\r\n"${process.execPath}" "${script}" %*\r\n`)
-  return { dir, path }
+  return { dir, script, path }
 }
 
 function fakeAgy(t, body) {
@@ -489,10 +490,10 @@ function agyProfileDir(t, { token = AGY_PROFILE_TOKEN, tokenName = 'antigravity-
 function capturingAgy(t, body = `console.log(JSON.stringify(${JSON.stringify(AGY_PROFILE_OK)}))`) {
   const cli = fakeCli(t, 'agy-prof', 'PLACEHOLDER')
   const capture = join(cli.dir, 'capture.json')
-  writeFileSync(cli.path, `#!/usr/bin/env node
+  writeFileSync(cli.script, `#!/usr/bin/env node
 import { writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-const home = process.env.HOME ?? process.env.USERPROFILE ?? ''
+const home = (process.platform === 'win32' ? process.env.USERPROFILE : process.env.HOME ?? process.env.USERPROFILE) ?? ''
 const report = {
   argv: process.argv.slice(2),
   force: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null,
@@ -505,9 +506,6 @@ try { report.token = readFileSync(join(home, '.gemini', 'antigravity-cli', 'anti
 writeFileSync(${JSON.stringify(capture)}, JSON.stringify(report))
 ${body}
 `, { mode: 0o755 })
-  if (process.platform === 'win32') {
-    writeFileSync(`${cli.path}.cmd`, `@ECHO off\r\n"${process.execPath}" "${cli.path}" %*\r\n`)
-  }
   return { ...cli, capture }
 }
 
@@ -718,12 +716,16 @@ console.log(JSON.stringify(${JSON.stringify(AGY_PROFILE_OK)}))`)
   const view = await probeAntigravityQuota(cli.path, { profileDir, version: 'agy 1.5.22', env: callerEnv })
   assert.equal(view.status, 'ok')
   const report = JSON.parse(readFileSync(join(cli.dir, 'envcapture.json'), 'utf8'))
-  const expectedKeys = process.platform === 'win32' ? ['USERPROFILE'] : ['HOME']
-  assert.deepEqual(report.homeKeys, expectedKeys, 'exactly one canonical home variable reaches the child — no case duplicates, no HOMEDRIVE/HOMEPATH drift')
+  const expectedKeys = process.platform === 'win32' ? ['HOMEDRIVE', 'HOMEPATH', 'USERPROFILE'] : ['HOME']
+  assert.deepEqual(report.homeKeys, expectedKeys, 'only the canonical home variables reach the child, without case duplicates')
   const pinned = process.platform === 'win32' ? report.userprofile : report.home
   assert.ok(pinned !== null && pinned.includes('dsb-agy-quota-'), 'the canonical home variable is pinned to the staged HOME')
-  assert.equal(report.homedrive, null, 'HOMEDRIVE must never reach the staged child')
-  assert.equal(report.homepath, null, 'HOMEPATH must never reach the staged child')
+  if (process.platform === 'win32') {
+    assert.equal(`${report.homedrive}${report.homepath}`, pinned, 'HOMEDRIVE and HOMEPATH spell the staged HOME, never the host home')
+  } else {
+    assert.equal(report.homedrive, null, 'HOMEDRIVE must never reach the staged child')
+    assert.equal(report.homepath, null, 'HOMEPATH must never reach the staged child')
+  }
   if (process.platform !== 'win32') assert.equal(report.homeOdd, null, 'odd-case HOME variants must never reach the staged child')
   // The pin is applied to the child environment only: the caller's object and
   // the host process environment are never mutated.
@@ -849,6 +851,7 @@ let token = null
 try { token = readFileSync(join(up, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'utf8') } catch {}
 writeFileSync(new URL('./wincapture.json', import.meta.url), JSON.stringify({
   userprofile: up,
+  home: process.env.HOME ?? null,
   homedrive: process.env.HOMEDRIVE ?? null,
   homepath: process.env.HOMEPATH ?? null,
   force: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null,
@@ -887,8 +890,8 @@ console.log(JSON.stringify(${JSON.stringify(AGY_PROFILE_OK)}))`)
   assert.equal(tokenPresentDuringIcacls, false, 'Windows ACL must be applied before creating .gemini or writing token bytes')
   const winReport = JSON.parse(readFileSync(winCapturePath, 'utf8'))
   assert.equal(winReport.userprofile, calls[1].args[0])
-  assert.equal(winReport.homedrive, null)
-  assert.equal(winReport.homepath, null)
+  assert.equal(`${winReport.homedrive}${winReport.homepath}`, winReport.userprofile, 'HOMEDRIVE and HOMEPATH spell the staged HOME')
+  assert.equal(winReport.home, null, 'the host HOME must never reach the staged child')
   assert.equal(winReport.force, '1')
   assert.equal(winReport.token, AGY_PROFILE_TOKEN)
   assert.deepEqual(readdirSync(stagingBaseDir), [], 'staged HOME must be removed after probe')
@@ -913,6 +916,8 @@ console.log(JSON.stringify(${JSON.stringify(AGY_PROFILE_OK)}))`)
 test('Antigravity Windows system tool resolution uses kernel32!GetSystemDirectoryW and never trusts SystemRoot/windir/PATH', async t => {
   const prevSystemRoot = process.env.SystemRoot
   const prevWindir = process.env.windir
+  // The fake CLI is a real Node process, which cannot start on Windows without the real SystemRoot.
+  const realSystemEnv = process.platform === 'win32' ? { SystemRoot: prevSystemRoot, windir: prevWindir } : {}
   process.env.SystemRoot = 'C:\\EvilSystemRoot'
   process.env.windir = 'C:\\EvilWindir'
   t.after(() => {
@@ -988,6 +993,7 @@ test('Antigravity Windows system tool resolution uses kernel32!GetSystemDirector
   const okView = await probeAntigravityQuota(winCli.path, {
     profileDir,
     version: 'agy 1.5.22',
+    env: realSystemEnv,
     platform: 'win32',
     stagingBaseDir,
     winSystemDir: createWinSystemDirectoryProbe(makeFakeKoffi('D:\\Windows\\System32').koffi),
@@ -1683,23 +1689,56 @@ test('probeStagedProcessStart on win32 uses only native kernel32 probe without P
   assert.equal(probeStagedProcessStart(0, { platform: 'win32', winNative: () => '133820577300000000' }), undefined)
 })
 
-test('koffi resolves natively from ds-bot optionalDependencies without harness-resolve hook and fails closed on MODULE_NOT_FOUND (P1)', async t => {
+test('koffi comes from the host, never as an installed dependency, and fails closed on MODULE_NOT_FOUND (P1)', async t => {
   t.after(() => resetQuotaLatches())
-  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(typeof pkg.optionalDependencies?.koffi, 'string', 'ds-bot/package.json must declare koffi in optionalDependencies')
+  // pnpm exits 1 on a dependency whose install script nobody approved, so one of them
+  // breaks `dsh plugin add` for every user.
+  const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'))
+  assert.deepEqual(
+    Object.entries(lock.packages).filter(([, entry]) => entry.hasInstallScript && !entry.dev).map(([path]) => path),
+    [],
+    'no installed dependency may have an install script',
+  )
 
-  // Verify real module resolution in a fresh child Node process WITHOUT --import harness-resolve.mjs.
-  const quotaModuleUrl = new URL('../src/host/local-agents/quota.js', import.meta.url).href
-  const resolvedCheck = execFileSync(process.execPath, [
-    '--input-type=module',
-    '-e',
-    `import assert from 'node:assert/strict'
-     import { loadKoffiModule } from ${JSON.stringify(quotaModuleUrl)}
-     const koffi = loadKoffiModule()
-     assert.ok(koffi !== null && typeof koffi.load === 'function', 'koffi must resolve directly from ds-bot without test hooks')
-     console.log('ok')`,
-  ], { encoding: 'utf8', timeout: 15_000 })
-  assert.equal(resolvedCheck.trim(), 'ok')
+  // Without the plugin's own copy, the host entrypoint supplies koffi, also through a bin symlink.
+  const hostDir = mkdtempSync(join(tmpdir(), 'dsbot-koffi-host-'))
+  t.after(() => rmSync(hostDir, { recursive: true, force: true }))
+  mkdirSync(join(hostDir, 'dsh/node_modules/koffi'), { recursive: true })
+  writeFileSync(join(hostDir, 'dsh/node_modules/koffi/index.js'), 'exports.fromHost = true')
+  const hostBin = join(hostDir, 'dsh/bin.js')
+  writeFileSync(hostBin, '')
+  const missingPrimary = () => { throw new Error('not installed') }
+  assert.equal(loadKoffiModule({ requirePrimary: missingPrimary, hostEntry: hostBin })?.fromHost, true)
+  if (process.platform !== 'win32') {
+    symlinkSync(hostBin, join(hostDir, 'dsh-link'))
+    assert.equal(loadKoffiModule({ requirePrimary: missingPrimary, hostEntry: join(hostDir, 'dsh-link') })?.fromHost, true)
+  }
+
+  // The lock's process probe, installed as a plugin with no koffi of its own, finds the host's.
+  // Development keeps koffi in ds-bot/node_modules, so only a copy elsewhere can show this.
+  const pluginDir = join(hostDir, 'plugin')
+  mkdirSync(pluginDir)
+  writeFileSync(join(pluginDir, 'package.json'), '{"type":"module"}')
+  for (const name of ['koffi.js', 'process-identity.js']) {
+    copyFileSync(new URL(`../src/host/${name}`, import.meta.url), join(pluginDir, name))
+  }
+  writeFileSync(join(hostDir, 'dsh/node_modules/koffi/index.js'), `
+    const calls = {
+      OpenProcess: () => 1,
+      WaitForSingleObject: () => 258,
+      GetProcessTimes: (_handle, creation) => { creation[0] = 7; return 1 },
+      CloseHandle: () => 1,
+      GetLastError: () => 0,
+    }
+    exports.load = () => ({ func: signature => calls[Object.keys(calls).find(name => signature.includes(name))] ?? (() => 0) })
+  `)
+  writeFileSync(hostBin, `
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    import(${JSON.stringify(pathToFileURL(join(pluginDir, 'process-identity.js')).href)})
+      .then(({ processStartDefault }) => console.log(processStartDefault('win32', 101)))
+  `)
+  const env = { ...process.env, NODE_OPTIONS: '', NODE_PATH: '' }
+  assert.equal(execFileSync(process.execPath, [hostBin], { env, encoding: 'utf8', timeout: 15_000 }).trim(), 'win:7')
 
   // Secondary trusted host-entry fallback works when primary throws MODULE_NOT_FOUND,
   // while relative/untrusted hostEntry values are ignored (never consulting process.cwd()).
@@ -1748,6 +1787,8 @@ test('koffi resolves natively from ds-bot optionalDependencies without harness-r
   // when koffi throws MODULE_NOT_FOUND.
   const prevSystemRoot = process.env.SystemRoot
   const prevWindir = process.env.windir
+  // The fake CLI is a real Node process, which cannot start on Windows without the real SystemRoot.
+  const realSystemEnv = process.platform === 'win32' ? { SystemRoot: prevSystemRoot, windir: prevWindir } : {}
   process.env.SystemRoot = 'C:\\EvilSystemRoot'
   process.env.windir = 'C:\\EvilWindir'
   t.after(() => {
@@ -1798,6 +1839,7 @@ test('koffi resolves natively from ds-bot optionalDependencies without harness-r
   const okView = await probeAntigravityQuota(cli.path, {
     profileDir,
     version: 'agy 1.6.4',
+    env: realSystemEnv,
     platform: 'win32',
     stagingBaseDir,
     loadKoffi: () => fakeWinKoffi,
