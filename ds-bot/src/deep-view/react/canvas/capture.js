@@ -8,6 +8,7 @@ const CANVAS_THEME_EVENT = "dvui-canvas-theme";
 const CANVAS_HTML_EVENT = "dvui-canvas-html";
 const CANVAS_HTML_READY_EVENT = "dvui-canvas-html-ready";
 const CANVAS_HTML_PING_EVENT = "dvui-canvas-html-ping";
+const CANVAS_FRAME_LOAD_EVENT = "dvui-canvas-frame-load";
 const CANVAS_ERROR_MESSAGE_LIMIT = 1e3;
 const CANVAS_ERROR_LIMIT = 20;
 const CANVAS_INLINE_MIN_HEIGHT = 24;
@@ -326,6 +327,7 @@ function formatCanvasError(error) {
 }
 export {
   CANVAS_ERROR_EVENT,
+  CANVAS_FRAME_LOAD_EVENT,
   CANVAS_ERROR_LIMIT,
   CANVAS_ERROR_MESSAGE_LIMIT,
   CANVAS_HTML_EVENT,

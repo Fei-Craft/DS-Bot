@@ -1,6 +1,8 @@
 // Sandboxed `{ type: 'html' }` view node preserved from deep-view 0.1.2 (Apache-2.0)
 // for backward compatibility with DS Bot show_view blueprints.
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { CARD_LINKS, createShellDocument } from './canvas/card-shell.js'
+import { CANVAS_FRAME_LOAD_EVENT } from './canvas/capture.js'
 import { InlineHtmlCard } from './canvas/InlineHtmlCard.jsx'
 import { VIEW_THEME_VARS } from './canvas/theme-bridge.js'
 import { useViewUi } from './ui.jsx'
@@ -51,6 +53,7 @@ export function frameDocument(html, vars = {}, nonce = '') {
   const safeHtml = scrubNavigationTags(html)
   const report = `(()=>{try{window.open=()=>null}catch{}`
     + 'document.addEventListener(\'click\',e=>{let t=e&&e.target;while(t&&t!==document){const tag=t.nodeName&&t.nodeName.toUpperCase();if(tag===\'A\'||tag===\'AREA\'){const href=(t.getAttribute(\'href\')||t.getAttribute(\'xlink:href\')||\'\').trim();if(href&&!href.startsWith(\'#\'))e.preventDefault();return}t=t.parentNode}},true);'
+    + CARD_LINKS
     + 'document.addEventListener(\'submit\',e=>{e.preventDefault()},true);'
     + `const send=()=>parent.postMessage({type:${JSON.stringify(HEIGHT)},nonce:${JSON.stringify(nonce)},height:Math.ceil(document.documentElement.getBoundingClientRect().height)},'*');`
     + 'new ResizeObserver(send).observe(document.documentElement);addEventListener(\'load\',send);'
@@ -67,12 +70,16 @@ function SrcDocHtmlFrame({ node, tr }) {
   const [height, setHeight] = useState(() => clampFrameHeight(node.height))
   const [stopped, setStopped] = useState(false)
   const frameNonce = useMemo(() => `dvf-${Math.random().toString(36).slice(2)}`, [])
-  const doc = useMemo(() => frameDocument(String(node.html ?? ''), themeVars(), frameNonce), [node.html, frameNonce])
+  const doc = useMemo(() => {
+    const vars = themeVars()
+    return createShellDocument(frameDocument(String(node.html ?? ''), vars, frameNonce), { nonce: frameNonce, colorScheme: vars['color-scheme'] })
+  }, [node.html, frameNonce])
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined
     const onMessage = (event) => {
-      if (event.source !== frame.current?.contentWindow || event.data?.type !== HEIGHT) return
-      if (event.data?.nonce !== frameNonce) return
+      if (event.source !== frame.current?.contentWindow || event.data?.nonce !== frameNonce) return
+      if (event.data.type === CANVAS_FRAME_LOAD_EVENT) setStopped(true)
+      if (event.data.type !== HEIGHT) return
       const next = Number(event.data.height)
       if (Number.isFinite(next)) setHeight(clampFrameHeight(next))
     }
