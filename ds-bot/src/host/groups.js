@@ -14,7 +14,6 @@
 //     and hard-signal no-progress pause (no fixed round/text heuristics).
 import { createHash, randomUUID } from 'node:crypto'
 import { GUARDED_TOOL_NAMES, gateNonExecution } from './tool-guard.js'
-import { guardOutcomeOf } from '../shared/tool-guard-copy.js'
 import { readFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -11557,7 +11556,7 @@ export function install(rt) {
   // are visible) and the persisted evidence when the projection has no events. This
   // reads no goal/member/work state — those are measured together in the synchronous
   // preview after the await.
-  const roomStopPrepare = async (roomId, { keepBotId } = {}) => {
+  const roomStopPrepare = async (roomId) => {
     const room = rt.roomOf?.(roomId)
     if (room === undefined) return undefined
     const registry = ctx.get?.('agents')
