@@ -456,7 +456,7 @@ export function install(rt) {
   const isSessionWarmForGrace = (session) => {
     if (!session || typeof session !== 'object') return true
     if (lastSessionUsage(session) === undefined) return true
-    return isSessionPrefixWarm(session)
+    return (rt.prefixTracker?.isSessionPrefixWarm ?? isSessionPrefixWarm)(session)
   }
 
   const noteZeroMcpStep = (sessionId, session) => {

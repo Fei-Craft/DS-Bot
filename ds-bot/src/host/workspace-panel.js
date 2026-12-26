@@ -109,6 +109,10 @@ const MAX_ARCHIVE_INPUT_BYTES = 32 * 1024 * 1024
 const MAX_SQLITE_INPUT_BYTES = 32 * 1024 * 1024
 const MAX_OFFICE_INPUT_BYTES = 32 * 1024 * 1024
 const MAX_OFFICE_OUTPUT_BYTES = 24 * 1024 * 1024
+// Concurrent headless LibreOffice conversion cap enforced per runtime instance
+// (via `officeConversionState` in `install(rt)`) for multi-runtime and parallel
+// test isolation. Note: hosting N runtimes in one process allows up to
+// `N * MAX_OFFICE_CONVERSIONS` concurrent LibreOffice conversions.
 const MAX_OFFICE_CONVERSIONS = 2
 const MAX_MEDIA_TOKENS = 64
 const MEDIA_TOKEN_TTL_MS = 30 * 60_000
@@ -1434,8 +1438,6 @@ function clampDim(value, fallback, min, max) {
   return Math.max(min, Math.min(max, Math.round(n)))
 }
 
-let activeOfficeConversions = 0
-
 /**
  * Classifies LibreOffice / Office-to-PDF conversion failures into actionable categories.
  * @returns {'busy' | 'timeout' | 'encrypted' | 'missing-font' | 'unavailable'}
@@ -1450,22 +1452,24 @@ export function classifyOfficeError(error) {
   return 'unavailable'
 }
 
-async function convertOfficeToPdf(inputRealPath, ext, signal, stagedInputBytes = null) {
+export async function convertOfficeToPdf(inputRealPath, ext, signal, stagedInputBytes = null, officeConversionState = { active: 0 }, { loadKit } = {}) {
   if (signal?.aborted) throw Object.assign(new Error('Conversion cancelled'), { code: 'bot/aborted' })
-  if (activeOfficeConversions >= MAX_OFFICE_CONVERSIONS) {
+  if (officeConversionState.active >= MAX_OFFICE_CONVERSIONS) {
     return { status: 'unavailable', reason: 'busy', error: 'Office preview is busy' }
   }
-  let kit
-  try {
-    kit = await import('@deepseek-ai/libreoffice-kit')
-  } catch {
-    return { status: 'unavailable', reason: 'unavailable' }
-  }
-  if (typeof kit?.createConverter !== 'function') return { status: 'unavailable', reason: 'unavailable' }
-  activeOfficeConversions += 1
+  // Reserve the concurrency slot synchronously before the first await so concurrent
+  // previews cannot slip past MAX_OFFICE_CONVERSIONS while libreoffice-kit is loading.
+  officeConversionState.active += 1
   let workDir = null
   let converter = null
   try {
+    let kit
+    try {
+      kit = typeof loadKit === 'function' ? await loadKit() : await import('@deepseek-ai/libreoffice-kit')
+    } catch {
+      return { status: 'unavailable', reason: 'unavailable' }
+    }
+    if (typeof kit?.createConverter !== 'function') return { status: 'unavailable', reason: 'unavailable' }
     if (signal?.aborted) throw Object.assign(new Error('Conversion cancelled'), { code: 'bot/aborted' })
     workDir = await mkdtemp(join(tmpdir(), 'dsb-office-'))
     const stagedInput = join(workDir, `source${ext}`)
@@ -1495,9 +1499,16 @@ async function convertOfficeToPdf(inputRealPath, ext, signal, stagedInputBytes =
     if (truncated) return { status: 'too-large', size: info.size, maxBytes: MAX_OFFICE_OUTPUT_BYTES }
     return { status: 'ok', bytes }
   } finally {
-    activeOfficeConversions = Math.max(0, activeOfficeConversions - 1)
-    await converter?.dispose?.().catch(() => {})
-    if (workDir !== null) await rm(workDir, { recursive: true, force: true }).catch(() => {})
+    try {
+      try {
+        await converter?.dispose?.()
+      } catch {
+        // best-effort converter teardown
+      }
+      if (workDir !== null) await rm(workDir, { recursive: true, force: true }).catch(() => {})
+    } finally {
+      officeConversionState.active = Math.max(0, officeConversionState.active - 1)
+    }
   }
 }
 
@@ -1739,6 +1750,8 @@ export function install(rt, hooks = {}) {
   let reservedSlots = 0
   let disposed = false
   let orphanWatchTimer = null
+  // Per-runtime LibreOffice concurrency counter (see `MAX_OFFICE_CONVERSIONS`).
+  const officeConversionState = { active: 0 }
 
   const rootKeyOf = (root) => {
     const plat = typeof rt.watchPlatform === 'string' ? rt.watchPlatform : process.platform
@@ -3764,7 +3777,7 @@ export function install(rt, hooks = {}) {
             }
             const converted = typeof rt.convertOfficeToPdf === 'function'
               ? await rt.convertOfficeToPdf(target, ext, signal, bytes)
-              : await convertOfficeToPdf(target, ext, signal, bytes)
+              : await convertOfficeToPdf(target, ext, signal, bytes, officeConversionState)
             if (converted.status === 'ok') {
               return withRoot({
                 kind: 'pdf',

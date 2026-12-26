@@ -49,8 +49,8 @@ export function install(rt, deps = {}) {
   // with a warning instead.
   const sseLeases = createSseLeaseManager({ maxSseConnections: deps.maxSseConnections, warn: rt.warn })
   const routes = createApiRoutes(rt, { auth, runs, sseClients, sseLeases })
-  const mcp = createMcpHandler({ auth, service: routes.service })
-  const openai = createOpenAiHandler({ auth, service: routes.service, runs, sseClients, sseLeases, onStateChange: rt.onSaved })
+  const mcp = createMcpHandler({ auth, service: routes.service, bodyBudget: routes.bodyBudget })
+  const openai = createOpenAiHandler({ auth, service: routes.service, runs, sseClients, sseLeases, onStateChange: rt.onSaved, bodyBudget: routes.bodyBudget })
 
   let server = null
   let boundHost = null
