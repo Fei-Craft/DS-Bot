@@ -255,13 +255,13 @@ export class QuotaFailoverPool {
     this.sessionRoutes.clear()
   }
 
-  cooldownOf(route, { quotaView = null } = {}) {
+  cooldownOf(route, { quotaView = null, prune = true } = {}) {
     if (typeof route !== 'string' || route === '') return null
     const nowMs = this.now()
     const entry = this.cooldowns.get(route)
     if (entry !== undefined) {
       if (nowMs >= entry.cooldownUntil) {
-        this.cooldowns.delete(route)
+        if (prune) this.cooldowns.delete(route)
       } else {
         return {
           ...entry,
@@ -277,8 +277,8 @@ export class QuotaFailoverPool {
     return this.cooldownOf(route, options) !== null
   }
 
-  statusOf(route, { quotaView = null } = {}) {
-    const active = this.cooldownOf(route, { quotaView })
+  statusOf(route, { quotaView = null, prune = true } = {}) {
+    const active = this.cooldownOf(route, { quotaView, prune })
     if (active === null) return null
     return {
       coolingDown: true,
