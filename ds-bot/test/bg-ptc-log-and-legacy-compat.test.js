@@ -2107,3 +2107,373 @@ test('PR #4709 P1-2: session-log-repair detects and repairs cross-turn ptc-dispa
     assert.deepEqual(texts, ['Turn 1 complete.'])
   }
 })
+
+// ---------------------------------------------------------------------------
+// 10. Dual-review P2 hardening regressions:
+//     (1) turns.js ds-bot/ptc-dispatch checks originTurn against live entry.turn
+//     (2) CodeModeExecutor agent/disposed checks agent identity before forgetSession
+//     (3) session-log-repair preserves valid PTC dispatch when a duplicate out-of-turn
+//         start shares the same subCallId
+// ---------------------------------------------------------------------------
+
+test('PR #4709 P2-1: turns.js ds-bot/ptc-dispatch isolates late Turn 1 dispatches from Turn 2 live entry and active work', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-p2-origin-turn-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['a'],
+    bots: {
+      a: { id: 'a', name: 'Chief', role: 'Lead', instructions: '', createdAt: 1 },
+      b: { id: 'b', name: 'Writer', role: 'Write', instructions: '', createdAt: 2 },
+    },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    revision: 1,
+  }))
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, browserExecutablePath: process.execPath })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await rt.load()
+
+  const sid = rt.chatOf('b')
+  const session = { id: sid, seq: 1, header: { cwd: home }, requestHeader: () => ({}) }
+  let seq = 1
+  const emitSession = (type, data) => {
+    const ev = { type, data, seq: seq++, time: Date.now() }
+    session.seq = seq
+    for (const fn of ctx.listeners.get('session/event') ?? []) fn(session, ev)
+  }
+  const emitPtc = (payload) => {
+    for (const fn of ctx.listeners.get('ds-bot/ptc-dispatch') ?? []) fn(payload)
+  }
+
+  // Turn 1 opens under #W1 and runs a tracked run_code (`rc1-known`), then closes.
+  emitSession('turn/start', { turn: 1 })
+  emitSession('user/message', {
+    id: 'u1',
+    source: { kind: SOURCE_KIND, from: 'a', role: 'request', exchangeId: 'ex-w1', work: 'W1', coordWorkId: 'W1' },
+    content: [{ type: 'text', text: 'do W1' }],
+  })
+  emitSession('tool/call', { callId: 'rc1-known', name: 'run_code', arguments: '{"code":"1"}', turn: 1, step: 1 })
+  emitSession('turn/end', { turn: 1 })
+
+  // Turn 2 opens under #W2 (with active work fallback also reporting W2) and starts an active tool call.
+  rt.activeWorkIdOf = targetId => (targetId === sid ? 'W2' : undefined)
+  emitSession('turn/start', { turn: 2 })
+  emitSession('user/message', {
+    id: 'u2',
+    source: { kind: SOURCE_KIND, from: 'a', role: 'request', exchangeId: 'ex-w2', work: 'W2', coordWorkId: 'W2' },
+    content: [{ type: 'text', text: 'do W2' }],
+  })
+  emitSession('tool/call', { callId: 't2-active-call', name: 'read', arguments: '{"path":"a.txt"}', turn: 2, step: 1 })
+  assert.equal(rt.live.get(sid)?.turn, 2)
+  assert.equal(rt.live.get(sid)?.calls?.has('t2-active-call'), true)
+
+  // Case A: Late Turn 1 background dispatch whose rootCallId is NOT in ptcCallWorkOwners
+  // must NEVER fall back to Turn 2's entry/active work (#W2) and must NOT call endCall on Turn 2.
+  emitPtc({
+    sessionId: sid,
+    type: 'tool/ptc-dispatch-start',
+    time: Date.now(),
+    originTurn: 1,
+    data: {
+      rootCallId: 'rc1-missing',
+      parentCallId: 'rc1-missing',
+      subCallId: 't2-active-call',
+      name: 'create_session',
+      arguments: { title: 'late-t1-untracked', prompt: 'run' },
+    },
+  })
+  emitPtc({
+    sessionId: sid,
+    type: 'tool/ptc-dispatch',
+    time: Date.now(),
+    originTurn: 1,
+    data: {
+      rootCallId: 'rc1-missing',
+      parentCallId: 'rc1-missing',
+      subCallId: 't2-active-call',
+      name: 'create_session',
+      arguments: { title: 'late-t1-untracked', prompt: 'run' },
+      isError: false,
+      content: [{ type: 'text', text: JSON.stringify({ session_id: 'child-untracked-t1', status: 'running' }) }],
+    },
+  })
+  assert.equal(
+    rt.dispatchedSessionsForWork(sid, 'W2').includes('child-untracked-t1'),
+    false,
+    'late Turn 1 dispatch with missing ptcCallWorkOwners must not be attributed to Turn 2 work #W2',
+  )
+  assert.deepEqual(
+    rt.dispatchedSessionsForWork(sid, 'W2'),
+    [],
+    'Turn 2 work #W2 must have no dispatched sessions from late Turn 1 background PTC',
+  )
+  assert.equal(
+    rt.live.get(sid)?.calls?.has('t2-active-call'),
+    true,
+    'late Turn 1 dispatch must not endCall on Turn 2 live entry',
+  )
+
+  // Case B: Late Turn 1 background dispatch whose rootCallId IS known (`rc1-known` -> #W1)
+  // still preserves #W1 ownership without bleeding into Turn 2's #W2.
+  emitPtc({
+    sessionId: sid,
+    type: 'tool/ptc-dispatch-start',
+    time: Date.now(),
+    originTurn: 1,
+    data: {
+      rootCallId: 'rc1-known',
+      parentCallId: 'rc1-known',
+      subCallId: 'rc1-known:ptc:1',
+      name: 'create_session',
+      arguments: { title: 'late-t1-w1', prompt: 'run' },
+    },
+  })
+  emitPtc({
+    sessionId: sid,
+    type: 'tool/ptc-dispatch',
+    time: Date.now(),
+    originTurn: 1,
+    data: {
+      rootCallId: 'rc1-known',
+      parentCallId: 'rc1-known',
+      subCallId: 'rc1-known:ptc:1',
+      name: 'create_session',
+      arguments: { title: 'late-t1-w1', prompt: 'run' },
+      isError: false,
+      content: [{ type: 'text', text: JSON.stringify({ session_id: 'child-owned-w1', status: 'running' }) }],
+    },
+  })
+  assert.equal(
+    rt.dispatchedSessionsForWork(sid, 'W1').includes('child-owned-w1'),
+    true,
+    'late Turn 1 dispatch with known ptcCallWorkOwners must still preserve #W1 ownership',
+  )
+  assert.equal(
+    rt.dispatchedSessionsForWork(sid, 'W2').includes('child-owned-w1'),
+    false,
+    'late Turn 1 dispatch owned by #W1 must not leak into #W2',
+  )
+})
+
+test('PR #4709 P2-2: CodeModeExecutor agent/disposed ignores stale superseded agents and only forgets when the owning agent disposes', async (t) => {
+  const agentsMap = new Map()
+  const ctx = fakeContext({ services: { agents: agentsMap } })
+  ctx.tools = { setExecutor: () => () => {} }
+  const executor = new CodeModeExecutor(ctx, { mode: 'layered' })
+  t.after(async () => {
+    executor.dispose()
+    await ctx.dispose()
+  })
+
+  const emitDisposed = (agent) => {
+    for (const fn of ctx.listeners.get('agent/disposed') ?? []) fn({ agent })
+  }
+
+  // Case A: Replacement agent executed on the same sessionId before stale agent disposes.
+  const staleAgent1 = { id: 'sess-replace', session: { id: 'sess-replace' } }
+  const liveAgent2 = { id: 'sess-replace', session: { id: 'sess-replace' } }
+  await executor.execute({ agent: staleAgent1, calls: [] })
+  executor.catalogLock.lockOrGet('sess-replace', () => ({ mode: 'layered', topLevelNames: ['run_code'], staticSdkText: 'sdk' }))
+  executor.invalidatePrefixLock('sess-replace', 'compaction')
+  executor.activeApprovalHooks.set('sess-replace', new Set([() => {}]))
+  const ownedStore1 = new ScriptSessionStore()
+  const seed1 = ownedStore1.beginTransaction()
+  seed1.set('liveKey', { v: 2 })
+  seed1.commit()
+  executor._sessionStores.set('sess-replace', ownedStore1)
+
+  // Replacement agent takes over execution for 'sess-replace'.
+  await executor.execute({ agent: liveAgent2, calls: [] })
+  // Out-of-order dispose of staleAgent1 must NOT wipe liveAgent2's state.
+  emitDisposed(staleAgent1)
+  assert.ok(executor.catalogLock.lastInvalidation('sess-replace'), 'stale agent dispose must keep replacement catalogLock')
+  assert.equal(executor.activeApprovalHooks.has('sess-replace'), true, 'stale agent dispose must keep replacement approval hooks')
+  assert.deepEqual(executor._sessionStores.get('sess-replace')?.get('liveKey'), { v: 2 }, 'stale agent dispose must keep replacement session store')
+
+  // When liveAgent2 itself disposes, cleanup runs.
+  emitDisposed(liveAgent2)
+  assert.equal(executor.catalogLock.lastInvalidation('sess-replace'), null)
+  assert.equal(executor.activeApprovalHooks.has('sess-replace'), false)
+  assert.equal(executor._sessionStores.has('sess-replace'), false)
+
+  // Case B: Replacement agent is registered in ctx.get('agents') before executing its first tool.
+  const staleAgentA = { id: 'sess-ctx-live', session: { id: 'sess-ctx-live' } }
+  const liveAgentB = { id: 'sess-ctx-live', session: { id: 'sess-ctx-live' } }
+  await executor.execute({ agent: staleAgentA, calls: [] })
+  executor.catalogLock.lockOrGet('sess-ctx-live', () => ({ mode: 'layered', topLevelNames: ['run_code'], staticSdkText: 'sdk' }))
+  executor.invalidatePrefixLock('sess-ctx-live', 'compaction')
+  executor.activeApprovalHooks.set('sess-ctx-live', new Set([() => {}]))
+  const ownedStoreB = new ScriptSessionStore()
+  const seedB = ownedStoreB.beginTransaction()
+  seedB.set('keep', 'yes')
+  seedB.commit()
+  executor._sessionStores.set('sess-ctx-live', ownedStoreB)
+
+  agentsMap.set('sess-ctx-live', liveAgentB)
+  emitDisposed(staleAgentA)
+  assert.ok(executor.catalogLock.lastInvalidation('sess-ctx-live'), 'stale dispose must not clear state while replacement agent is live in ctx.agents')
+  assert.equal(executor.activeApprovalHooks.has('sess-ctx-live'), true)
+  assert.equal(executor._sessionStores.get('sess-ctx-live')?.get('keep'), 'yes')
+
+  // Once liveAgentB is removed from ctx.agents and disposes, state is cleaned up.
+  agentsMap.delete('sess-ctx-live')
+  emitDisposed(liveAgentB)
+  assert.equal(executor.catalogLock.lastInvalidation('sess-ctx-live'), null)
+  assert.equal(executor.activeApprovalHooks.has('sess-ctx-live'), false)
+  assert.equal(executor._sessionStores.has('sess-ctx-live'), false)
+})
+
+test('PR #4709 P2-3: session-log-repair preserves earlier valid PTC dispatch and children when a duplicate out-of-turn start shares subCallId', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-repair-dup-ptc-subid-'))
+  const storageRoot = join(home, 'sessions')
+  mkdirSync(storageRoot, { recursive: true })
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+
+  let liveSession
+  let injectedValid = false
+  const { root, agents, tools } = await bootRealSessionRuntime(t, {
+    storageRoot,
+    onTurn: (step) => {
+      if (step === 1) return { toolCall: { id: 'rc-1', name: 'echo_tool', args: { text: 't1' } } }
+      return { text: 'Turn 1 complete.' }
+    },
+  })
+  tools.register(defineTool({
+    name: 'echo_tool',
+    description: 'Echo',
+    parameters: { text: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    execute: async ({ text }) => {
+      if (liveSession && !injectedValid) {
+        injectedValid = true
+        // Valid Turn 1 Step 1 parent PTC dispatch + nested child dispatch.
+        liveSession.append('tool/ptc-dispatch-start', {
+          rootCallId: 'rc-1',
+          parentCallId: 'rc-1',
+          subCallId: 'rc-1:ptc:dup',
+          name: 'bash',
+          arguments: { command: 'echo valid-parent' },
+        })
+        liveSession.append('tool/ptc-dispatch-start', {
+          rootCallId: 'rc-1',
+          parentCallId: 'rc-1:ptc:dup',
+          subCallId: 'rc-1:ptc:dup-child',
+          name: 'read',
+          arguments: { path: 'valid-child.txt' },
+        })
+        liveSession.append('tool/ptc-dispatch', {
+          rootCallId: 'rc-1',
+          parentCallId: 'rc-1:ptc:dup',
+          subCallId: 'rc-1:ptc:dup-child',
+          name: 'read',
+          arguments: { path: 'valid-child.txt' },
+          isError: false,
+          content: [{ type: 'text', text: 'valid-child-ok' }],
+        })
+        liveSession.append('tool/ptc-dispatch', {
+          rootCallId: 'rc-1',
+          parentCallId: 'rc-1',
+          subCallId: 'rc-1:ptc:dup',
+          name: 'bash',
+          arguments: { command: 'echo valid-parent' },
+          isError: false,
+          content: [{ type: 'text', text: 'valid-parent-ok' }],
+        })
+      }
+      return text
+    },
+  }))
+
+  const sessionId = SessionId('bot-repair-dup-ptc-subid')
+  const { agent } = await agents.create({
+    sessionId,
+    agentOptions: { provider: 'mock', model: 'm' },
+    meta: { cwd: home },
+  })
+  liveSession = agent.session
+  agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Turn 1' }], source: { kind: 'user' } }))
+  await agent.whenIdle()
+  assert.equal(injectedValid, true)
+
+  await root.sessions.flush(agent.session)
+  const { location } = await root.sessionPersistence.stat(sessionId)
+  await root.fiber.dispose()
+
+  // Append a corrupted duplicate out-of-turn start + completion AFTER turn/end sharing
+  // the exact same subCallId ('rc-1:ptc:dup') as Turn 1's valid pair.
+  const clean = parseSessionLogBuffer(readFileSync(location.path))
+  assert.equal(diagnoseV4Log(clean.header, clean.events).valid, true)
+  const ts = clean.events.at(-1)?.time ?? Date.now()
+  const corrupted = [
+    ...clean.events,
+    {
+      seq: 0,
+      time: ts + 10,
+      type: 'tool/ptc-dispatch-start',
+      data: {
+        rootCallId: 'rc-1',
+        parentCallId: 'rc-1',
+        subCallId: 'rc-1:ptc:dup',
+        name: 'bash',
+        arguments: { command: 'echo dup-after-turn-end' },
+      },
+    },
+    {
+      seq: 0,
+      time: ts + 11,
+      type: 'tool/ptc-dispatch',
+      data: {
+        rootCallId: 'rc-1',
+        parentCallId: 'rc-1',
+        subCallId: 'rc-1:ptc:dup',
+        name: 'bash',
+        arguments: { command: 'echo dup-after-turn-end' },
+        isError: false,
+        content: [{ type: 'text', text: 'dup-after-turn-end' }],
+      },
+    },
+  ].map((ev, idx) => ({ ...ev, seq: idx }))
+  writeFileSync(location.path, serializeSessionLogBuffer(clean.header, corrupted, { compressed: clean.compressed }))
+
+  const parsed = parseSessionLogBuffer(readFileSync(location.path))
+  assert.equal(diagnoseV4Log(parsed.header, parsed.events).valid, false)
+
+  const plan = planSessionLogRepair(parsed.header, parsed.events)
+  assert.equal(plan.status, 'repairable', plan.reason)
+  assert.equal(plan.strategy, 'drop-orphan-ptc-dispatches')
+  assert.equal(plan.droppedOrphanPtcDispatches, 2, 'only the 2 out-of-turn duplicate events must be dropped')
+  assert.equal(diagnoseV4Log(parsed.header, plan.events).valid, true)
+
+  const survivingParent = plan.events.filter(e => e.data?.subCallId === 'rc-1:ptc:dup')
+  const survivingChild = plan.events.filter(e => e.data?.subCallId === 'rc-1:ptc:dup-child')
+  assert.deepEqual(
+    survivingParent.map(e => e.type),
+    ['tool/ptc-dispatch-start', 'tool/ptc-dispatch'],
+    'earlier valid parent start and completion must survive intact',
+  )
+  assert.deepEqual(
+    survivingChild.map(e => e.type),
+    ['tool/ptc-dispatch-start', 'tool/ptc-dispatch'],
+    'earlier valid nested child start and completion must survive intact',
+  )
+
+  const repaired = repairSessionDetailed(location.path, undefined, { inPlace: true })
+  assert.equal(repaired.repaired, true)
+  assert.equal(repaired.strategy, 'drop-orphan-ptc-dispatches')
+
+  const resumed = await bootRealSessionRuntime(t, { storageRoot, onTurn: () => ({ text: 'Resumed ok.' }) })
+  const { agent: coldAgent } = await resumed.agents.resume({
+    resumeSessionId: sessionId,
+    agentOptions: { provider: 'mock', model: 'm' },
+  })
+  const texts = coldAgent.session.deriveMessages()
+    .filter(m => m.role === 'assistant')
+    .map(m => m.content.find(b => b.type === 'text')?.text)
+    .filter(Boolean)
+  assert.deepEqual(texts, ['Turn 1 complete.'])
+})

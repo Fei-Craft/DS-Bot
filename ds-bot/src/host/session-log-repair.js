@@ -1992,6 +1992,7 @@ function applyRehomeLateToolResults(events) {
 function applyDropOrphanToolResults(events) {
   const dropIndices = new Set()
   const droppedPtcSubCallIds = new Set()
+  const survivingPtcStartIndices = new Map()
   const callTurnById = new Map()
   let turn = null
   let step = null
@@ -2055,11 +2056,15 @@ function applyDropOrphanToolResults(events) {
         || (ev.type === 'tool/ptc-dispatch' && subId !== undefined && droppedPtcSubCallIds.has(subId))
       if (turn === null || step === null || crossTurn || ancestorDropped) {
         dropIndices.add(i)
-        if (ev.type === 'tool/ptc-dispatch-start' && subId !== undefined) {
+        if (ev.type === 'tool/ptc-dispatch-start' && subId !== undefined && !survivingPtcStartIndices.has(subId)) {
           droppedPtcSubCallIds.add(subId)
         }
       } else if (ev.type === 'tool/ptc-dispatch-start' && subId !== undefined) {
         callTurnById.set(subId, turn)
+        let indices = survivingPtcStartIndices.get(subId)
+        if (indices === undefined) survivingPtcStartIndices.set(subId, indices = new Set())
+        indices.add(i)
+        droppedPtcSubCallIds.delete(subId)
       }
     }
   }
@@ -2094,19 +2099,27 @@ function applyDropOrphanToolResults(events) {
         droppedSeqs.add(ev.seq)
         expanded = true
       } else if (ev.type === 'tool/ptc-dispatch' && isPlainObject(ev.data)
-        && ((typeof ev.data.subCallId === 'string' && droppedPtcSubCallIds.has(ev.data.subCallId))
-          || (typeof ev.data.parentCallId === 'string' && droppedPtcSubCallIds.has(ev.data.parentCallId))
-          || (typeof ev.data.rootCallId === 'string' && droppedPtcSubCallIds.has(ev.data.rootCallId)))) {
+        && ((typeof ev.data.subCallId === 'string' && droppedPtcSubCallIds.has(ev.data.subCallId) && !survivingPtcStartIndices.has(ev.data.subCallId))
+          || (typeof ev.data.parentCallId === 'string' && droppedPtcSubCallIds.has(ev.data.parentCallId) && !survivingPtcStartIndices.has(ev.data.parentCallId))
+          || (typeof ev.data.rootCallId === 'string' && droppedPtcSubCallIds.has(ev.data.rootCallId) && !survivingPtcStartIndices.has(ev.data.rootCallId)))) {
         dropIndices.add(i)
         droppedSeqs.add(ev.seq)
         expanded = true
       } else if (ev.type === 'tool/ptc-dispatch-start' && isPlainObject(ev.data)
-        && ((typeof ev.data.parentCallId === 'string' && droppedPtcSubCallIds.has(ev.data.parentCallId))
-          || (typeof ev.data.rootCallId === 'string' && droppedPtcSubCallIds.has(ev.data.rootCallId)))) {
+        && ((typeof ev.data.parentCallId === 'string' && droppedPtcSubCallIds.has(ev.data.parentCallId) && !survivingPtcStartIndices.has(ev.data.parentCallId))
+          || (typeof ev.data.rootCallId === 'string' && droppedPtcSubCallIds.has(ev.data.rootCallId) && !survivingPtcStartIndices.has(ev.data.rootCallId)))) {
         dropIndices.add(i)
         droppedSeqs.add(ev.seq)
-        if (typeof ev.data.subCallId === 'string' && ev.data.subCallId !== '') {
-          droppedPtcSubCallIds.add(ev.data.subCallId)
+        const subId = typeof ev.data.subCallId === 'string' && ev.data.subCallId !== '' ? ev.data.subCallId : undefined
+        if (subId !== undefined) {
+          const surviving = survivingPtcStartIndices.get(subId)
+          if (surviving !== undefined) {
+            surviving.delete(i)
+            if (surviving.size === 0) survivingPtcStartIndices.delete(subId)
+          }
+          if (!survivingPtcStartIndices.has(subId)) {
+            droppedPtcSubCallIds.add(subId)
+          }
         }
         expanded = true
       }

@@ -319,6 +319,13 @@ export class CodeModeExecutor {
     this.ownsManager = options.manager === undefined
     this._injectedSessionStore = options.sessionStore ?? null
     this._sessionStores = new Map()
+    this._sessionAgents = new Map()
+    if (options.agent !== undefined && options.agent !== null) {
+      const boundId = options.agent?.session?.id ?? options.agent?.id
+      if (typeof boundId === 'string' && boundId !== '' && boundId !== 'section') {
+        this._sessionAgents.set(boundId, options.agent)
+      }
+    }
     this.ownsSessionStore = options.sessionStore === undefined
     this.catalogLock = new SessionCatalogLock()
     this._lockedPolicyFingerprint = null
@@ -469,9 +476,15 @@ export class CodeModeExecutor {
       })
       this._disposeAgentDisposed = ctx.on('agent/disposed', ({ agent } = {}) => {
         const id = agent?.session?.id ?? agent?.id
-        if (typeof id === 'string' && id !== '' && id !== 'section') {
-          this.forgetSession(id)
+        if (typeof id !== 'string' || id === '' || id === 'section') return
+        const trackedAgent = this._sessionAgents.get(id)
+        if (trackedAgent !== undefined && trackedAgent !== agent) return
+        const liveAgent = this.ctx.get?.('agents')?.get?.(id)
+        if (liveAgent !== undefined && liveAgent !== agent) {
+          if (trackedAgent === agent) this._sessionAgents.set(id, liveAgent)
+          return
         }
+        this.forgetSession(id)
       })
     }
 
@@ -558,8 +571,16 @@ export class CodeModeExecutor {
     }
   }
 
+  #noteSessionAgent(sessionId, agent) {
+    if (typeof sessionId === 'string' && sessionId !== '' && sessionId !== 'default' && sessionId !== 'section'
+      && agent !== undefined && agent !== null) {
+      this._sessionAgents.set(sessionId, agent)
+    }
+  }
+
   forgetSession(sessionId) {
     if (typeof sessionId !== 'string' || sessionId === '') return
+    this._sessionAgents.delete(sessionId)
     this.catalogLock.forgetSession(sessionId)
     this.activeApprovalHooks.delete(sessionId)
     if (this.ownsSessionStore) {
@@ -748,6 +769,8 @@ export class CodeModeExecutor {
         render: (_args, value) => [{ type: 'text', text: String(value ?? '') }],
       },
       async execute(args, exec) {
+        const sessionId = exec.agent?.session?.id ?? exec.agent?.id
+        self.#noteSessionAgent(sessionId, exec.agent)
         const programToolSet = self.programToolSet({ agent: exec.agent, toolSet: exec.toolSet }, {
           mode: self.config.mode,
         })
@@ -806,6 +829,7 @@ export class CodeModeExecutor {
           throw new Error('Code Mode was disposed before the script started.')
         }
         const sessionId = exec.agent?.session?.id ?? exec.agent?.id ?? 'default'
+        self.#noteSessionAgent(sessionId, exec.agent)
         const cwd = exec.agent?.session?.header?.cwd ?? process.cwd()
 
         // 1. Parse raw directives (`// @script:`, `// @input:`) + JSON `inputs`.
@@ -1339,6 +1363,7 @@ export class CodeModeExecutor {
       },
       async execute(args, exec) {
         const sessionId = exec.agent?.session?.id ?? exec.agent?.id ?? 'default'
+        self.#noteSessionAgent(sessionId, exec.agent)
         const action = args.action ?? 'wait'
         const steerYield = action === 'wait'
           ? self.#createSteerYieldController(exec, sessionId)
@@ -1480,6 +1505,8 @@ export class CodeModeExecutor {
   }
 
   async execute(input) {
+    const sessionId = input?.agent?.session?.id ?? input?.agent?.id
+    this.#noteSessionAgent(sessionId, input?.agent)
     const open = new Set((input.calls ?? []).filter(call => call.name === 'wait_for_script').map(call => call.id))
     this._waitCalls += open.size
     const close = id => {
@@ -1593,6 +1620,7 @@ export class CodeModeExecutor {
       for (const store of this._sessionStores.values()) store.clear()
       this._sessionStores.clear()
     }
+    this._sessionAgents.clear()
     this._lockedPolicyFingerprint = null
     this._lockedToolNames = null
     this.catalogLock.clear()

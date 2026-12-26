@@ -1385,7 +1385,7 @@ export function install(rt) {
     return false
   }
 
-  const recordCreateSessionResult = (parentSessionId, parentEntry, { callId, name, args, rawResultValue, content, isError, parentCallId, rootCallId }) => {
+  const recordCreateSessionResult = (parentSessionId, parentEntry, { callId, name, args, rawResultValue, content, isError, parentCallId, rootCallId, allowActiveFallback = true }) => {
     if (!isCreateSessionTool(name)) return
     const pendingMap = pendingCreateSessionCalls.get(parentSessionId)
     const pending = callId !== undefined ? pendingMap?.get(callId) : undefined
@@ -1435,7 +1435,7 @@ export function install(rt) {
       : lookupPtcCallWorkOwner(parentSessionId, parentCallId, rootCallId)
     const workId = ptcOwner !== undefined
       ? ptcOwner.workId
-      : (pending?.workId ?? existingSynthetic?.workId ?? resolveActiveWorkId(parentSessionId, parentEntry))
+      : (pending?.workId ?? existingSynthetic?.workId ?? (allowActiveFallback ? resolveActiveWorkId(parentSessionId, parentEntry) : undefined))
     if (typeof workId === 'string' && workId !== '' && !workId.startsWith('fg:') && isTerminalTrackedWork(workId)) {
       if (typeof childSessionId === 'string' && childSessionId !== '') {
         suppressDispatchedChild(parentSessionId, childSessionId)
@@ -4187,7 +4187,7 @@ export function install(rt) {
     rt.touchRoomTurn?.(id)
   })
 
-  const trackPtcDispatchStartWork = (id, entry, data, time) => {
+  const trackPtcDispatchStartWork = (id, entry, data, time, { allowActiveFallback = true, originTurn } = {}) => {
     const subCallId = data?.subCallId
     if (subCallId === undefined) return
     const name = String(data?.name ?? '')
@@ -4195,19 +4195,18 @@ export function install(rt) {
     const rootCallId = data?.rootCallId
     const ptcOwner = lookupPtcCallWorkOwner(id, parentCallId, rootCallId)
     if (PROGRAM_TOOLS.has(name)) {
-      rememberPtcCallWorkOwner(id, subCallId, ptcOwner ?? {
-        workId: resolveActiveWorkId(id, entry),
-        parentTurn: entry?.turn,
-      })
+      rememberPtcCallWorkOwner(id, subCallId, ptcOwner ?? (allowActiveFallback
+        ? { workId: resolveActiveWorkId(id, entry), parentTurn: entry?.turn ?? originTurn }
+        : { workId: undefined, parentTurn: originTurn }))
     } else if (isCreateSessionTool(name)) {
       let map = pendingCreateSessionCalls.get(id)
       if (map === undefined) pendingCreateSessionCalls.set(id, map = new Map())
       map.set(subCallId, {
         name,
         args: safeParseJsonObject(data?.arguments ?? '{}'),
-        workId: ptcOwner !== undefined ? ptcOwner.workId : resolveActiveWorkId(id, entry),
-        ownerKnown: ptcOwner !== undefined,
-        parentTurn: ptcOwner?.parentTurn ?? entry?.turn,
+        workId: ptcOwner !== undefined ? ptcOwner.workId : (allowActiveFallback ? resolveActiveWorkId(id, entry) : undefined),
+        ownerKnown: ptcOwner !== undefined || !allowActiveFallback,
+        parentTurn: ptcOwner?.parentTurn ?? (allowActiveFallback ? entry?.turn : originTurn),
         since: time ?? Date.now(),
       })
     } else if (isCloseSessionTool(name)) {
@@ -4217,7 +4216,7 @@ export function install(rt) {
     }
   }
 
-  const trackPtcDispatchEndWork = (id, entry, data, metaName) => {
+  const trackPtcDispatchEndWork = (id, entry, data, metaName, { allowActiveFallback = true } = {}) => {
     const subCallId = data?.subCallId
     const ptcToolName = metaName
       ?? (typeof data?.name === 'string' ? data.name : undefined)
@@ -4234,6 +4233,7 @@ export function install(rt) {
         isError: ptcIsError,
         parentCallId: data?.parentCallId,
         rootCallId: data?.rootCallId,
+        allowActiveFallback,
       })
     } else if (isCloseSessionTool(ptcToolName)) {
       recordCloseSessionResult(id, {
@@ -5957,17 +5957,25 @@ export function install(rt) {
     const data = payload.data
     if (!data || typeof data !== 'object') return
     const entry = live.get(id)
+    const originTurn = payload.originTurn
+    const turnMismatch = originTurn !== undefined && entry?.turn !== originTurn
+    const effectiveEntry = turnMismatch ? undefined : entry
     if (payload.type === 'tool/ptc-dispatch-start') {
-      trackPtcDispatchStartWork(id, entry, data, payload.time)
+      trackPtcDispatchStartWork(id, effectiveEntry, data, payload.time, {
+        allowActiveFallback: !turnMismatch,
+        originTurn,
+      })
       return
     }
     if (payload.type === 'tool/ptc-dispatch') {
       const subCallId = data.subCallId
-      if (entry !== undefined && subCallId !== undefined) endCall(id, entry, subCallId)
+      if (!turnMismatch && entry !== undefined && subCallId !== undefined) endCall(id, entry, subCallId)
       const guard = runawayGuards.get(id)
       const meta = subCallId !== undefined ? guard?.pendingArgs.get(subCallId) : undefined
       if (meta !== undefined) guard.pendingArgs.delete(subCallId)
-      trackPtcDispatchEndWork(id, entry, data, meta?.name)
+      trackPtcDispatchEndWork(id, effectiveEntry, data, meta?.name, {
+        allowActiveFallback: !turnMismatch,
+      })
     }
   })
 
