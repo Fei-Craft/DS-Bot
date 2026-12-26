@@ -9,6 +9,7 @@ import { HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, isWorkTool, SOURCE_KIND, STEER_
 import { secretWaitTargetOf } from './coordination-db.js'
 import { textOf } from './text.js'
 import { isActiveTask } from './threads.js'
+import { isTerminalTaskStatus } from '../shared/task-status.js'
 import { terminalWorkResultText } from './work-result.js'
 
 export const RESUME_DELAY_MS = 3000
@@ -196,7 +197,15 @@ export function install(rt) {
   let startupRecovery = null
   let migratedLegacy = false
   let disposed = false
-  rt.ctx?.effect?.(() => () => { disposed = true }, 'ds-bot: resume lifecycle')
+  const offLockTakeover = rt.onLockTakeover?.(({ ready }) => {
+    if (ready && !disposed) {
+      void adoptLiveWork({ lazy: true }).catch(error => rt.warn('ds-bot: adopting work after lock takeover failed: %s', error))
+    }
+  })
+  rt.ctx?.effect?.(() => () => {
+    disposed = true
+    offLockTakeover?.()
+  }, 'ds-bot: resume lifecycle')
 
   // DSH 0.3.0 ships an optional `@deepseek-ai/dsh-session-auto-resume` bundle that
   // watches every non-subagent session. DS Bot owns startup resumption for all Bot
@@ -771,6 +780,7 @@ export function install(rt) {
       rt.refreshCoordDb?.()
       await rt.adoptLiveTurnMaps?.()
       if (disposed) return
+      rt.syncScopedTools?.({ resetRetries: true })
 
       if (rt.readOnly?.() !== undefined) return
       if (lazy && typeof rt.hasExistingCoordDb === 'function' && !rt.hasExistingCoordDb()) {
@@ -780,7 +790,7 @@ export function install(rt) {
           || existsSync(inflightPath)
           || existsSync(apiRunsPath)
         const hasOpenBotTasks = Object.values(rt.state?.bots ?? {}).some(
-          bot => Array.isArray(bot?.tasks) && bot.tasks.some(t => t && !['done', 'completed', 'cancelled', 'failed', 'interrupted', 'stopped'].includes(t.status)),
+          bot => Array.isArray(bot?.tasks) && bot.tasks.some(t => t && !isTerminalTaskStatus(t.status)),
         )
         if (!hasLegacyWorkData && !hasOpenBotTasks) {
           run.skipped = true
@@ -1267,6 +1277,7 @@ export function install(rt) {
       // atomically now, but a database recovered from a crash before those repairs existed
       // (or killed between them) self-heals here instead of deadlocking silently forever.
       try {
+        rt.hydrateDispatchedSessions?.()
         const busySessionIds = new Set()
         const agents = rt.ctx?.get?.('agents')
         for (const work of coordDb.listWorks({ statuses: ['running', 'waiting', 'idle'], limit: null })) {
@@ -1276,6 +1287,7 @@ export function install(rt) {
           if ((agentStatus !== undefined && agentStatus !== 'idle')
             || (rt.runningJobs?.(sid)?.length ?? 0) > 0
             || rt.hasSubagents?.(sid) === true
+            || rt.hasDispatchedSessions?.(sid, work.workId) === true
             || rt.waitsForApproval?.(sid) === true) {
             busySessionIds.add(sid)
           }
