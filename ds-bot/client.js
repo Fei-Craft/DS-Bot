@@ -490,6 +490,8 @@ var init_zh = __esm({
       Modified: "已修改",
       "Show all {count} lines": "展开全部 {count} 行",
       "Skill update": "技能更新",
+      "Retire skill": "停用技能",
+      "Removed": "已移除",
       "AGENTS.md update": "AGENTS.md 更新",
       Approve: "批准",
       Decline: "拒绝",
@@ -2522,6 +2524,18 @@ var init_zh = __esm({
       "Microsoft product documentation": "微软产品文档",
       "Cloudflare product documentation": "Cloudflare 产品文档",
       "Maps, places, and routes in China": "中国地图、地点和路线",
+      "Repositories, issues, and merge requests": "代码仓库、Issue 和合并请求",
+      "Docs, messages, and calendars": "文档、消息和日历",
+      "Postgres databases and schemas": "Postgres 数据库和 Schema",
+      "Product analytics, flags, and errors": "产品分析、功能开关和错误追踪",
+      "Presentations, decks, and documents": "演示文稿、幻灯片和文档",
+      "Saved articles, highlights, and notes": "收藏文章、划线高亮和笔记",
+      "Availability, bookings, and event types": "空闲时段、预约和日程类型",
+      "Meeting notes and transcripts": "会议纪要和文字转录",
+      "Web search and research for agents": "面向 Agent 的网络搜索与研究",
+      "Web scraping, crawling, and parsing": "网页抓取、爬取和内容解析",
+      "URL reading, web search, and academic papers": "网页阅读、搜索和学术论文检索",
+      "AWS documentation and regional availability": "AWS 官方文档与区域可用性",
       "Read and send email over IMAP and SMTP": "通过 IMAP 和 SMTP 收发邮件",
       "IMAP host": "IMAP 服务器",
       "SMTP host": "SMTP 服务器",
@@ -4956,6 +4970,8 @@ var init_ja = __esm({
       "Modified": "変更",
       "Show all {count} lines": "全 {count} 行を表示",
       "Skill update": "スキルの更新",
+      "Retire skill": "スキルの削除",
+      "Removed": "削除済み",
       "AGENTS.md update": "AGENTS.md の更新",
       "Approve": "承認",
       "Decline": "却下",
@@ -6735,6 +6751,18 @@ var init_ja = __esm({
       "Microsoft product documentation": "Microsoft 製品ドキュメント",
       "Cloudflare product documentation": "Cloudflare 製品ドキュメント",
       "Maps, places, and routes in China": "中国国内の地図、スポット、ルート検索",
+      "Repositories, issues, and merge requests": "リポジトリ、Issue、マージリクエスト",
+      "Docs, messages, and calendars": "ドキュメント、メッセージ、カレンダー",
+      "Postgres databases and schemas": "Postgres データベースとスキーマ",
+      "Product analytics, flags, and errors": "プロダクト分析、機能フラグ、エラー追跡",
+      "Presentations, decks, and documents": "プレゼン資料、スライド、ドキュメント",
+      "Saved articles, highlights, and notes": "保存した記事、ハイライト、メモ",
+      "Availability, bookings, and event types": "空き時間、予約、イベントタイプ",
+      "Meeting notes and transcripts": "議事録と文字起こし",
+      "Web search and research for agents": "エージェント向け Web 検索とリサーチ",
+      "Web scraping, crawling, and parsing": "Web スクレイピング、クロール、解析",
+      "URL reading, web search, and academic papers": "URL 読み取り、Web 検索、学術論文",
+      "AWS documentation and regional availability": "AWS ドキュメントとリージョン対応状況",
       "Read and send email over IMAP and SMTP": "IMAP と SMTP でメールを送受信",
       "IMAP host": "IMAP サーバー",
       "SMTP host": "SMTP サーバー",
@@ -9685,6 +9713,8 @@ var init_ko = __esm({
       Modified: "수정됨",
       "Show all {count} lines": "{count}줄 모두 표시",
       "Skill update": "스킬 업데이트",
+      "Retire skill": "스킬 제거",
+      "Removed": "제거됨",
       "AGENTS.md update": "AGENTS.md 업데이트",
       Approve: "승인",
       Decline: "거절",
@@ -11504,6 +11534,18 @@ var init_ko = __esm({
       "Microsoft product documentation": "Microsoft 제품 문서",
       "Cloudflare product documentation": "Cloudflare 제품 문서",
       "Maps, places, and routes in China": "중국 지도, 장소 및 경로",
+      "Repositories, issues, and merge requests": "저장소, 이슈 및 병합 요청",
+      "Docs, messages, and calendars": "문서, 메시지 및 캘린더",
+      "Postgres databases and schemas": "Postgres 데이터베이스 및 스키마",
+      "Product analytics, flags, and errors": "제품 분석, 기능 플래그 및 오류 추적",
+      "Presentations, decks, and documents": "프레젠테이션, 슬라이드 및 문서",
+      "Saved articles, highlights, and notes": "저장된 기사, 하이라이트 및 메모",
+      "Availability, bookings, and event types": "예약 가능 시간, 일정 예약 및 이벤트 유형",
+      "Meeting notes and transcripts": "회의록 및 녹취록",
+      "Web search and research for agents": "에이전트용 웹 검색 및 리서치",
+      "Web scraping, crawling, and parsing": "웹 스크래핑, 크롤링 및 파싱",
+      "URL reading, web search, and academic papers": "URL 읽기, 웹 검색 및 학술 논문",
+      "AWS documentation and regional availability": "AWS 문서 및 리전별 지원 현황",
       "Read and send email over IMAP and SMTP": "IMAP 및 SMTP로 이메일 읽기 및 보내기",
       "IMAP host": "IMAP 서버",
       "SMTP host": "SMTP 서버",
@@ -14457,6 +14499,8 @@ var init_es = __esm({
       Modified: "Modificado",
       "Show all {count} lines": "Mostrar las {count} líneas",
       "Skill update": "Actualización de habilidad",
+      "Retire skill": "Retirar habilidad",
+      "Removed": "Eliminado",
       "AGENTS.md update": "Actualización de AGENTS.md",
       Approve: "Aprobar",
       Decline: "Rechazar",
@@ -16276,6 +16320,18 @@ var init_es = __esm({
       "Microsoft product documentation": "Documentación de productos de Microsoft",
       "Cloudflare product documentation": "Documentación de productos de Cloudflare",
       "Maps, places, and routes in China": "Mapas, lugares y rutas en China",
+      "Repositories, issues, and merge requests": "Repositorios, incidencias y solicitudes de fusión",
+      "Docs, messages, and calendars": "Documentos, mensajes y calendarios",
+      "Postgres databases and schemas": "Bases de datos Postgres y esquemas",
+      "Product analytics, flags, and errors": "Analítica de producto, flags y errores",
+      "Presentations, decks, and documents": "Presentaciones, diapositivas y documentos",
+      "Saved articles, highlights, and notes": "Artículos guardados, destacados y notas",
+      "Availability, bookings, and event types": "Disponibilidad, reservas y tipos de evento",
+      "Meeting notes and transcripts": "Notas de reuniones y transcripciones",
+      "Web search and research for agents": "Búsqueda web e investigación para agentes",
+      "Web scraping, crawling, and parsing": "Extracción, rastreo y análisis web",
+      "URL reading, web search, and academic papers": "Lectura de URLs, búsqueda web y artículos académicos",
+      "AWS documentation and regional availability": "Documentación de AWS y disponibilidad regional",
       "Read and send email over IMAP and SMTP": "Leer y enviar correo mediante IMAP y SMTP",
       "IMAP host": "Servidor IMAP",
       "SMTP host": "Servidor SMTP",
@@ -19227,6 +19283,8 @@ var init_fr = __esm({
       "Modified": "Modifié",
       "Show all {count} lines": "Afficher les {count} lignes",
       "Skill update": "Mise à jour de compétence",
+      "Retire skill": "Retirer la compétence",
+      "Removed": "Supprimé",
       "AGENTS.md update": "Mise à jour d’AGENTS.md",
       "Approve": "Approuver",
       "Decline": "Refuser",
@@ -21006,6 +21064,18 @@ var init_fr = __esm({
       "Microsoft product documentation": "Documentation des produits Microsoft",
       "Cloudflare product documentation": "Documentation des produits Cloudflare",
       "Maps, places, and routes in China": "Cartes, lieux et itinéraires en Chine",
+      "Repositories, issues, and merge requests": "Dépôts, tickets et demandes de fusion",
+      "Docs, messages, and calendars": "Documents, messages et calendriers",
+      "Postgres databases and schemas": "Bases de données Postgres et schémas",
+      "Product analytics, flags, and errors": "Analytique produit, flags et erreurs",
+      "Presentations, decks, and documents": "Présentations, diaporamas et documents",
+      "Saved articles, highlights, and notes": "Articles enregistrés, surlignages et notes",
+      "Availability, bookings, and event types": "Disponibilités, réservations et types d'événements",
+      "Meeting notes and transcripts": "Notes de réunion et transcriptions",
+      "Web search and research for agents": "Recherche web et veille pour les agents",
+      "Web scraping, crawling, and parsing": "Extraction, exploration et analyse web",
+      "URL reading, web search, and academic papers": "Lecture d'URL, recherche web et articles scientifiques",
+      "AWS documentation and regional availability": "Documentation AWS et disponibilité régionale",
       "Read and send email over IMAP and SMTP": "Lire et envoyer des e-mails via IMAP et SMTP",
       "IMAP host": "Serveur IMAP",
       "SMTP host": "Serveur SMTP",
@@ -23956,6 +24026,8 @@ var init_de = __esm({
       Modified: "Geändert",
       "Show all {count} lines": "Alle {count} Zeilen anzeigen",
       "Skill update": "Skill-Update",
+      "Retire skill": "Skill entfernen",
+      "Removed": "Entfernt",
       "AGENTS.md update": "AGENTS.md-Update",
       Approve: "Freigeben",
       Decline: "Ablehnen",
@@ -25775,6 +25847,18 @@ var init_de = __esm({
       "Microsoft product documentation": "Microsoft-Produktdokumentation",
       "Cloudflare product documentation": "Cloudflare-Produktdokumentation",
       "Maps, places, and routes in China": "Karten, Orte und Routen in China",
+      "Repositories, issues, and merge requests": "Repositories, Issues und Merge Requests",
+      "Docs, messages, and calendars": "Dokumente, Nachrichten und Kalender",
+      "Postgres databases and schemas": "Postgres-Datenbanken und Schemas",
+      "Product analytics, flags, and errors": "Produktanalysen, Feature-Flags und Fehler",
+      "Presentations, decks, and documents": "Präsentationen, Foliensätze und Dokumente",
+      "Saved articles, highlights, and notes": "Gespeicherte Artikel, Markierungen und Notizen",
+      "Availability, bookings, and event types": "Verfügbarkeit, Buchungen und Termintypen",
+      "Meeting notes and transcripts": "Besprechungsnotizen und Transkripte",
+      "Web search and research for agents": "Websuche und Recherche für Agents",
+      "Web scraping, crawling, and parsing": "Web-Scraping, Crawling und Parsing",
+      "URL reading, web search, and academic papers": "URL-Abruf, Websuche und wissenschaftliche Artikel",
+      "AWS documentation and regional availability": "AWS-Dokumentation und regionale Verfügbarkeit",
       "Read and send email over IMAP and SMTP": "E-Mails über IMAP und SMTP lesen und senden",
       "IMAP host": "IMAP-Server",
       "SMTP host": "SMTP-Server",
@@ -30904,6 +30988,30 @@ function characterStandaloneSvg(shape, color, { dark = false, size = 32 } = {}) 
 }
 
 // src/client/sources.js
+var batchDepth = 0;
+var batchedListeners = /* @__PURE__ */ new Map();
+function batchSources(fn2) {
+  batchDepth += 1;
+  try {
+    return fn2();
+  } finally {
+    batchDepth -= 1;
+    if (batchDepth === 0 && batchedListeners.size > 0) {
+      const pending = Array.from(batchedListeners);
+      batchedListeners.clear();
+      for (const [listener, buckets] of pending) {
+        let active = false;
+        for (const bucket of buckets) {
+          if (bucket.has(listener)) {
+            active = true;
+            break;
+          }
+        }
+        if (active) listener();
+      }
+    }
+  }
+}
 function createSource(initial) {
   let value = initial;
   const listeners6 = /* @__PURE__ */ new Set();
@@ -30928,6 +31036,17 @@ function createSource(initial) {
       value = resolved;
       notifyScheduled = false;
       notifyGen += 1;
+      if (batchDepth > 0) {
+        for (const listener of listeners6) {
+          let buckets = batchedListeners.get(listener);
+          if (buckets === void 0) {
+            buckets = /* @__PURE__ */ new Set();
+            batchedListeners.set(listener, buckets);
+          }
+          buckets.add(listeners6);
+        }
+        return;
+      }
       for (const listener of Array.from(listeners6)) listener();
     },
     // Synchronously updates the snapshot while coalescing listener broadcasts within the
@@ -34367,17 +34486,17 @@ function createTeamPull({
     });
     if (order < applied) return false;
     applied = order;
-    const prevLiveKey = appliedRosterLiveKey;
-    const liveSame = liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
-    if (value.liveKey !== void 0) liveKey = value.liveKey;
-    let nonTailLiveChanged = false;
-    if (!liveSame) {
+    const applyLive = () => {
+      const liveSame = liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
+      if (value.liveKey !== void 0) liveKey = value.liveKey;
+      if (liveSame) return false;
+      let changed = false;
       if (value.activity !== void 0) {
         const prevActivity = activity.getSnapshot();
         const nextActivity = shareMap(value.activity, prevActivity);
         if (nextActivity !== prevActivity) {
           activity.set(nextActivity);
-          nonTailLiveChanged = true;
+          changed = true;
         }
       }
       if (value.work !== void 0) {
@@ -34385,7 +34504,7 @@ function createTeamPull({
         const nextWork = shareScopedMap(value.work, prevWork, WORK_MAP_KEYS);
         if (nextWork !== prevWork) {
           work.set(nextWork);
-          nonTailLiveChanged = true;
+          changed = true;
         }
       }
       if (value.computerLive !== void 0) {
@@ -34393,39 +34512,48 @@ function createTeamPull({
         const nextComputer = shareScopedMap(value.computerLive, prevComputer, COMPUTER_MAP_KEYS);
         if (nextComputer !== prevComputer) {
           computer.set(nextComputer);
-          nonTailLiveChanged = true;
+          changed = true;
         }
       }
       if (value.memoryNews !== void 0 && store.noteMemoryNews(value.memoryNews) === true) {
-        nonTailLiveChanged = true;
+        changed = true;
       }
       let nextLiveValue = value;
       if (value.sessionQueues !== void 0) {
         const nextQueues = shareMap(value.sessionQueues, lastSessionQueues);
         if (nextQueues !== lastSessionQueues) {
           lastSessionQueues = nextQueues;
-          nonTailLiveChanged = true;
+          changed = true;
         }
         nextLiveValue = { ...value, sessionQueues: nextQueues };
       } else {
         lastSessionQueues = void 0;
       }
       onLiveValue?.(nextLiveValue);
-    }
-    const current2 = roster.getSnapshot();
-    const liveChanged = value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
-    const rosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
-    if (value.unchanged || !avatarIncomplete && value.revision === current2.revision && value.modelsKey === current2.modelsKey) {
+      return changed;
+    };
+    const applyLiveOnly = (baseRoster) => {
+      const prevLiveKey = appliedRosterLiveKey;
+      const liveChanged = value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
+      const rosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
+      let nonTailLiveChanged = false;
       let rosterUrgent = false;
-      if (!rosterLiveSame) {
-        const changed = diffLiveRosterFields(value, current2);
-        if (Object.keys(changed).length > 0 && current2.ready) {
-          rosterUrgent = hasNonTailRosterDiff(changed, current2.botTails);
-          roster.set({ ...current2, ...changed });
+      batchSources(() => {
+        if (!rosterLiveSame) {
+          const changed = diffLiveRosterFields(value, baseRoster);
+          if (Object.keys(changed).length > 0 && baseRoster.ready) {
+            rosterUrgent = hasNonTailRosterDiff(changed, baseRoster.botTails);
+            roster.set({ ...baseRoster, ...changed });
+          }
+          if (value.liveKey !== void 0 && baseRoster.ready) appliedRosterLiveKey = value.liveKey;
         }
-        if (value.liveKey !== void 0 && current2.ready) appliedRosterLiveKey = value.liveKey;
-      }
+        nonTailLiveChanged = applyLive();
+      });
       return liveChanged ? nonTailLiveChanged || rosterUrgent : false;
+    };
+    const current2 = roster.getSnapshot();
+    if (value.unchanged || !avatarIncomplete && value.revision === current2.revision && value.modelsKey === current2.modelsKey) {
+      return applyLiveOnly(current2);
     }
     const { state: hydrated, incomplete } = await avatarRefs.hydrate(value);
     if (order < applied) return false;
@@ -34434,17 +34562,7 @@ function createTeamPull({
     const sameState = hydrated.revision === latest.revision && hydrated.modelsKey === latest.modelsKey && latest.ready;
     const avatarsChanged = sameState && ((hydrated.bots ?? []).some((bot) => bot?.avatar?.image !== latest.byId?.[bot.id]?.avatar?.image) || (hydrated.rooms ?? []).some((room2) => room2?.avatar?.image !== latest.roomsById?.[room2.id]?.avatar?.image));
     if (sameState && !avatarsChanged) {
-      let rosterUrgent = false;
-      const latestRosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
-      if (!latestRosterLiveSame) {
-        const changed = diffLiveRosterFields(value, latest);
-        if (Object.keys(changed).length > 0) {
-          rosterUrgent = hasNonTailRosterDiff(changed, latest.botTails);
-          roster.set({ ...latest, ...changed });
-        }
-        if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
-      }
-      return liveChanged ? nonTailLiveChanged || rosterUrgent : false;
+      return applyLiveOnly(latest);
     }
     if (!store.hasSeenRecords()) {
       store.leaveVisits([...hydrated.bots ?? [], ...hydrated.rooms ?? []].map((entry) => entry.id));
@@ -34453,8 +34571,11 @@ function createTeamPull({
     const indexed = indexRoster({ ...hydrated, sections }, latest.ready ? latest : null);
     const removed = collectRemovedChatIds(latest, indexed);
     if (removed.length > 0) onChatsRemoved?.(removed, latest, indexed);
-    roster.set(indexed);
-    if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
+    batchSources(() => {
+      roster.set(indexed);
+      if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
+      applyLive();
+    });
     persistPrefs(indexed.prefs, storage);
     onHydrated?.(indexed, latest);
     return true;
@@ -34467,6 +34588,33 @@ function createTeamPull({
     lastSessionQueues = void 0;
   };
   return { pull, reset, avatarRefs };
+}
+
+// src/shared/task-status.js
+var TERMINAL_TASK_STATUSES = /* @__PURE__ */ new Set([
+  "done",
+  "completed",
+  "cancelled",
+  "failed",
+  "interrupted",
+  "stopped"
+]);
+var isTerminalTaskStatus = (status) => TERMINAL_TASK_STATUSES.has(status);
+function collectArchivedTaskSessionIds(task, out = null) {
+  if (!task || typeof task !== "object") return out;
+  let target = out;
+  const add = (sid) => {
+    if (typeof sid !== "string" || sid === "") return;
+    if (target === null) target = /* @__PURE__ */ new Set();
+    target.add(sid);
+  };
+  if (Array.isArray(task.parts)) {
+    for (const part of task.parts) add(part);
+  }
+  if (Array.isArray(task.segments)) {
+    for (const seg of task.segments) add(typeof seg === "string" ? seg : seg?.sessionId);
+  }
+  return target;
 }
 
 // src/client/avatar/clips.js
@@ -38084,6 +38232,12 @@ init_text();
 var EMPTY_PENDING = Object.freeze([]);
 var EMPTY_TURN_FACTS = Object.freeze({ turns: void 0, openTurn: void 0 });
 var MAX_CONFIRMED_USERS = 512;
+var addSessionId = (sid, out) => {
+  if (typeof sid !== "string" || sid === "") return out;
+  const target = out ?? /* @__PURE__ */ new Set();
+  target.add(sid);
+  return target;
+};
 function createBus() {
   const listeners6 = /* @__PURE__ */ new Set();
   return {
@@ -38559,22 +38713,75 @@ ${text}`, seq });
       return { ...row, replyCount: base + delta };
     });
   };
+  const liveRunning = /* @__PURE__ */ new Set();
+  const liveToolParts = /* @__PURE__ */ new Set();
   const followWork = () => {
     const snap = work.getSnapshot();
     const bots = snap.bots ?? {};
     const rooms = snap.rooms ?? {};
     const agentsWork = snap.agents ?? {};
     const r = roster.getSnapshot();
-    for (const bot of r.bots) {
+    const statusSnap = status.getSnapshot();
+    const nextRunning = /* @__PURE__ */ new Set();
+    const nextToolParts = /* @__PURE__ */ new Set();
+    let allTaskSids = null;
+    let retiredRunning = null;
+    const noteRetired = (sid, current2, skip = null) => {
+      if (sid && sid !== current2 && !skip?.has(sid) && statusSnap.get(sid)?.running === true) {
+        if (retiredRunning === null) retiredRunning = /* @__PURE__ */ new Set();
+        retiredRunning.add(sid);
+      }
+    };
+    for (const bot of r.bots ?? []) {
       const part = currentPart(bot);
+      let taskSids = null;
+      let retiredTaskSids = null;
+      if (Array.isArray(bot.tasks) && bot.tasks.length > 0) {
+        for (const task of bot.tasks) {
+          if (!task || typeof task !== "object") continue;
+          if (isTerminalTaskStatus(task.status)) {
+            retiredTaskSids = addSessionId(task.sessionId, retiredTaskSids);
+            retiredTaskSids = collectArchivedTaskSessionIds(task, retiredTaskSids);
+          } else {
+            taskSids = addSessionId(task.sessionId, taskSids);
+            retiredTaskSids = collectArchivedTaskSessionIds(task, retiredTaskSids);
+          }
+        }
+        if (taskSids !== null) {
+          if (allTaskSids === null) allTaskSids = /* @__PURE__ */ new Set();
+          for (const sid of taskSids) allTaskSids.add(sid);
+        }
+      }
+      noteRetired(bot.id, part, taskSids);
+      if (Array.isArray(bot.parts)) {
+        for (const oldPart of bot.parts) noteRetired(oldPart, part, taskSids);
+      }
+      if (retiredTaskSids !== null) {
+        for (const oldTaskSid of retiredTaskSids) noteRetired(oldTaskSid, part, taskSids);
+      }
       const doing = bots[bot.id]?.roomId === void 0 ? bots[bot.id] : void 0;
-      setStatus(part, { running: doing !== void 0 });
-      onNoteLive?.(part, "tool", doing?.tool ? { label: workPhrase2(doing), state: toolState(doing.tool) } : null);
+      const running = doing !== void 0;
+      if (running) nextRunning.add(part);
+      else liveRunning.delete(part);
+      setStatus(part, { running });
+      if (doing?.tool) {
+        nextToolParts.add(part);
+        onNoteLive?.(part, "tool", { label: workPhrase2(doing), state: toolState(doing.tool) });
+      } else {
+        liveToolParts.delete(part);
+        onNoteLive?.(part, "tool", null);
+      }
     }
     const activeRooms = new Set(snap.activeRooms ?? []);
     for (const room2 of r.rooms ?? []) {
       const part = currentPart(room2);
+      noteRetired(room2.id, part);
+      if (Array.isArray(room2.ownParts)) {
+        for (const oldPart of room2.ownParts) noteRetired(oldPart, part);
+      }
       const busy = activeRooms.has(room2.id) || (rooms[room2.id]?.length ?? 0) > 0;
+      if (busy) nextRunning.add(part);
+      else liveRunning.delete(part);
       setStatus(part, { running: busy });
     }
     const turns2 = snap.turns ?? {};
@@ -38582,9 +38789,36 @@ ${text}`, seq });
       const anyRunning = Object.keys(turns2).some((sid) => (agent.sessions ?? []).includes(sid));
       for (const sid of agent.sessions ?? []) {
         const running = turns2[sid] !== void 0 || !anyRunning && agentsWork[agent.id] !== void 0 && sid === shown.getSnapshot();
+        if (running) nextRunning.add(sid);
+        else liveRunning.delete(sid);
         setStatus(sid, { running });
       }
     }
+    if (retiredRunning !== null) {
+      for (const sid of retiredRunning) {
+        if (!nextRunning.has(sid) && !allTaskSids?.has(sid)) {
+          liveRunning.delete(sid);
+          setStatus(sid, { running: false });
+        }
+      }
+    }
+    const keptTaskRunning = [];
+    for (const sid of liveRunning) {
+      if (nextRunning.has(sid)) continue;
+      if (allTaskSids?.has(sid)) {
+        if (statusSnap.get(sid)?.running === true) keptTaskRunning.push(sid);
+        continue;
+      }
+      setStatus(sid, { running: false });
+    }
+    liveRunning.clear();
+    for (const sid of nextRunning) liveRunning.add(sid);
+    for (const sid of keptTaskRunning) liveRunning.add(sid);
+    for (const sid of liveToolParts) {
+      if (!nextToolParts.has(sid)) onNoteLive?.(sid, "tool", null);
+    }
+    liveToolParts.clear();
+    for (const sid of nextToolParts) liveToolParts.add(sid);
   };
   const pruneSessions = (indexed) => {
     const activeShown = shown.getSnapshot();
@@ -38624,6 +38858,13 @@ ${text}`, seq });
     for (const id of [...maxConfirmedUserSeqBySession.keys()]) if (!keep(id)) maxConfirmedUserSeqBySession.delete(id);
     for (const id of [...lastFeedReplySeq.keys()]) if (!keep(id)) lastFeedReplySeq.delete(id);
     for (const id of [...lastGroupNoticeSeq.keys()]) if (!keep(id)) lastGroupNoticeSeq.delete(id);
+    for (const id of liveRunning) if (!keep(id)) liveRunning.delete(id);
+    for (const id of liveToolParts) {
+      if (!keep(id)) {
+        liveToolParts.delete(id);
+        onNoteLive?.(id, "tool", null);
+      }
+    }
     for (const id of [...streamingReply]) {
       if (!keep(id)) {
         streamingReply.delete(id);
@@ -45495,7 +45736,8 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-fold-code>.bt-fold-pre{margin:0;padding:10px 12px;border-radius:10px;background:color-mix(in srgb,currentColor 6%,transparent);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:20px;overflow-x:auto}
 .bt-fold-code>*+.bt-fold-pre{margin-top:6px}
 .bt-fold-note{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
-[data-folded] .bt-fold-body{-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 40px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 40px),transparent)}
+.bt-fold-body{max-width:100%;min-width:0;box-sizing:border-box}
+[data-folded] .bt-fold-body{-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - min(40px,35%)),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - min(40px,35%)),transparent)}
 .bt-ubody .bt-fold .bt-more,.bt-ububble .bt-fold .bt-more,.bt-ubody .bt-fold-note,.bt-ububble .bt-fold-note{color:inherit;opacity:.7}
 .bt-ubody .bt-fold .bt-more:hover,.bt-ububble .bt-fold .bt-more:hover{opacity:1}
 .bt-ubody .bt-fold-code>.bt-tool,.bt-ububble .bt-fold-code>.bt-tool{color:inherit;opacity:.7}
@@ -51771,7 +52013,14 @@ html.dsh-native-mobile-active [class*="_scroll"]:has(> [class*="_column"]),body:
 body[data-bt-room] [data-composer-card]:has(button[class*="_primary"]:disabled) .bt-mic:not([aria-pressed=true]){background:var(--bt-accent);color:var(--bt-accent-ink)}
 div:has(> nav [class*="_marks"]){display:none!important}
 .bt-uhost [class*="_userStack"]{max-width:100%}
-[class*="_userRow"] [class*="_bubble"],.bt-uhost [class*="_bubble"],[data-chat-flow-kind=question-reply] [class*="_bubble"],[data-chat-flow-kind=command-input] [class*="_bubble"]{background:var(--bt-user)!important;background-image:linear-gradient(var(--bt-user),var(--bt-user))!important;color:var(--bt-user-ink)!important;border-radius:12px!important;padding:7px 12px!important;font-size:var(--dsh-content-font-size,14px)!important;line-height:calc(var(--dsh-content-font-size,14px) + 8px)!important}
+[class*="_userRow"] [class*="_bubble"],.bt-uhost [class*="_bubble"],[data-chat-flow-kind=question-reply] [class*="_bubble"],[data-chat-flow-kind=command-input] [class*="_bubble"]{box-sizing:border-box;background:var(--bt-user)!important;background-image:linear-gradient(var(--bt-user),var(--bt-user))!important;color:var(--bt-user-ink)!important;border-radius:12px!important;padding:7px 12px!important;font-size:var(--dsh-content-font-size,14px)!important;line-height:calc(var(--dsh-content-font-size,14px) + 8px)!important}
+/* DSH's QuotePreview uses max-width:min(80%,300px) with white-space:nowrap text. Inside a
+   shrink-to-fit user bubble, a percentage inside min() is unresolved during intrinsic sizing
+   (stretching the bubble wide) and then clamps standalone quotes to 80% of the bubble. Cap the
+   quote text at its definite 280px interior width (300 - 16 marker - 4 gap) and let the quote
+   itself reach 100% of the bubble up to 300px. */
+.bt-uhost [data-quote-preview],[class*="_userRow"] [data-quote-preview]{max-width:min(100%,300px);color:color-mix(in srgb,currentColor 82%,transparent)}
+.bt-uhost [data-quote-preview-text],[class*="_userRow"] [data-quote-preview-text]{max-width:280px}
 [class*="_userRow"] [class*="_bubble"] [class*="_markdown"],[class*="_userRow"] [class*="_bubble"] a,.bt-uhost [class*="_bubble"] a{color:inherit}
 [class*="_userRow"] [class*="_actions"]{display:none!important}
 [data-chat-flow-kind=user] [class*="_userRow"]{flex-direction:row-reverse;align-items:center;justify-content:flex-start}
@@ -78143,6 +78392,7 @@ var GithubBrandMark = () => (0, import_react62.createElement)(
   (0, import_react62.createElement)("path", { d: GITHUB_D })
 );
 var SI = {
+  gitlab: ["m23.6004 9.5927-.0337-.0862L20.3.9814a.851.851 0 0 0-.3362-.405.8748.8748 0 0 0-.9997.0539.8748.8748 0 0 0-.29.4399l-2.2055 6.748H7.5375l-2.2057-6.748a.8573.8573 0 0 0-.29-.4412.8748.8748 0 0 0-.9997-.0537.8585.8585 0 0 0-.3362.4049L.4332 9.5015l-.0325.0862a6.0657 6.0657 0 0 0 2.0119 7.0105l.0113.0087.03.0213 4.976 3.7264 2.462 1.8633 1.4995 1.1321a1.0085 1.0085 0 0 0 1.2197 0l1.4995-1.1321 2.4619-1.8633 5.006-3.7489.0125-.01a6.0682 6.0682 0 0 0 2.0094-7.003z", "#FC6D26"],
   notion: ["M4.459 4.208c.746.606 1.026.56 2.428.466l13.215-.793c.28 0 .047-.28-.046-.326L17.86 1.968c-.42-.326-.981-.7-2.055-.607L3.01 2.295c-.466.046-.56.28-.374.466zm.793 3.08v13.904c0 .747.373 1.027 1.214.98l14.523-.84c.841-.046.935-.56.935-1.167V6.354c0-.606-.233-.933-.748-.887l-15.177.887c-.56.047-.747.327-.747.933zm14.337.745c.093.42 0 .84-.42.888l-.7.14v10.264c-.608.327-1.168.514-1.635.514-.748 0-.935-.234-1.495-.933l-4.577-7.186v6.952L12.21 19s0 .84-1.168.84l-3.222.186c-.093-.186 0-.653.327-.746l.84-.233V9.854L7.822 9.76c-.094-.42.14-1.026.793-1.073l3.456-.233 4.764 7.279v-6.44l-1.215-.139c-.093-.514.28-.887.747-.933zM1.936 1.035l13.31-.98c1.634-.14 2.055-.047 3.082.7l4.249 2.986c.7.513.934.653.934 1.213v16.378c0 1.026-.373 1.634-1.68 1.726l-15.458.934c-.98.047-1.448-.093-1.962-.747l-3.129-4.06c-.56-.747-.793-1.306-.793-1.96V2.667c0-.839.374-1.54 1.447-1.632z", "var(--bt-mark-ink)"],
   linear: ["M2.886 4.18A11.982 11.982 0 0 1 11.99 0C18.624 0 24 5.376 24 12.009c0 3.64-1.62 6.903-4.18 9.105L2.887 4.18ZM1.817 5.626l16.556 16.556c-.524.33-1.075.62-1.65.866L.951 7.277c.247-.575.537-1.126.866-1.65ZM.322 9.163l14.515 14.515c-.71.172-1.443.282-2.195.322L0 11.358a12 12 0 0 1 .322-2.195Zm-.17 4.862 9.823 9.824a12.02 12.02 0 0 1-9.824-9.824Z", "#5E6AD2"],
   sentry: ["M13.91 2.505c-.873-1.448-2.972-1.448-3.844 0L6.904 7.92a15.478 15.478 0 0 1 8.53 12.811h-2.221A13.301 13.301 0 0 0 5.784 9.814l-2.926 5.06a7.65 7.65 0 0 1 4.435 5.848H2.194a.365.365 0 0 1-.298-.534l1.413-2.402a5.16 5.16 0 0 0-1.614-.913L.296 19.275a2.182 2.182 0 0 0 .812 2.999 2.24 2.24 0 0 0 1.086.288h6.983a9.322 9.322 0 0 0-3.845-8.318l1.11-1.922a11.47 11.47 0 0 1 4.95 10.24h5.915a17.242 17.242 0 0 0-7.885-15.28l2.244-3.845a.37.37 0 0 1 .504-.13c.255.14 9.75 16.708 9.928 16.9a.365.365 0 0 1-.327.543h-2.287c.029.612.029 1.223 0 1.831h2.297a2.206 2.206 0 0 0 1.922-3.31z", "#6C5FC7"],
@@ -78151,6 +78401,8 @@ var SI = {
   vercel: ["m12 1.608 12 20.784H0Z", "var(--bt-mark-ink)"],
   supabase: ["M11.9 1.036c-.015-.986-1.26-1.41-1.874-.637L.764 12.05C-.33 13.427.65 15.455 2.409 15.455h9.579l.113 7.51c.014.985 1.259 1.408 1.873.636l9.262-11.653c1.093-1.375.113-3.403-1.645-3.403h-9.642z", "#3ECF8E"],
   neon: ["M24 0V24l-9.365-8.045V24H0V0ZM2.942 21.087h8.751V9.563l9.365 8.204V2.919L2.942 2.914Z", "#00C885"],
+  prisma: ["M21.8068 18.2848L13.5528.7565c-.207-.4382-.639-.7273-1.1286-.7541-.5023-.0293-.9523.213-1.2062.6253L2.266 15.1271c-.2773.4518-.2718 1.0091.0158 1.4555l4.3759 6.7786c.2608.4046.7127.6388 1.1823.6388.1332 0 .267-.0188.3987-.0577l12.7019-3.7568c.3891-.1151.7072-.3904.8737-.7553s.1633-.7828-.0075-1.1454zm-1.8481.7519L9.1814 22.2242c-.3292.0975-.6448-.1873-.5756-.5194l3.8501-18.4386c.072-.3448.5486-.3996.699-.0803l7.1288 15.138c.1344.2856-.019.6224-.325.7128z", "var(--bt-mark-ink)"],
+  posthog: ["M9.854 14.5 5 9.647.854 5.5A.5.5 0 0 0 0 5.854V8.44a.5.5 0 0 0 .146.353L5 13.647l.147.146L9.854 18.5l.146.147v-.049c.065.03.134.049.207.049h2.586a.5.5 0 0 0 .353-.854L9.854 14.5zm0-5-4-4a.487.487 0 0 0-.409-.144.515.515 0 0 0-.356.21.493.493 0 0 0-.089.288V8.44a.5.5 0 0 0 .147.353l9 9a.5.5 0 0 0 .853-.354v-2.585a.5.5 0 0 0-.146-.354l-5-5zm1-4a.5.5 0 0 0-.854.354V8.44a.5.5 0 0 0 .147.353l4 4a.5.5 0 0 0 .853-.354V9.854a.5.5 0 0 0-.146-.354l-4-4zm12.647 11.515a3.863 3.863 0 0 1-2.232-1.1l-4.708-4.707a.5.5 0 0 0-.854.354v6.585a.5.5 0 0 0 .5.5H23.5a.5.5 0 0 0 .5-.5v-.6c0-.276-.225-.497-.499-.532zm-5.394.032a.8.8 0 1 1 0-1.6.8.8 0 0 1 0 1.6zM.854 15.5a.5.5 0 0 0-.854.354v2.293a.5.5 0 0 0 .5.5h2.293c.222 0 .39-.135.462-.309a.493.493 0 0 0-.109-.545L.854 15.501zM5 14.647.854 10.5a.5.5 0 0 0-.854.353v2.586a.5.5 0 0 0 .146.353L4.854 18.5l.146.147h2.793a.5.5 0 0 0 .353-.854L5 14.647z", "#4C7EFF"],
   intercom: ["M21 0H3C1.343 0 0 1.343 0 3v18c0 1.658 1.343 3 3 3h18c1.658 0 3-1.342 3-3V3c0-1.657-1.342-3-3-3zm-5.801 4.399c0-.44.36-.8.802-.8.44 0 .8.36.8.8v10.688c0 .442-.36.801-.8.801-.443 0-.802-.359-.802-.801V4.399zM11.2 3.994c0-.44.357-.799.8-.799s.8.359.8.799v11.602c0 .44-.357.8-.8.8s-.8-.36-.8-.8V3.994zm-4 .405c0-.44.359-.8.799-.8.443 0 .802.36.802.8v10.688c0 .442-.36.801-.802.801-.44 0-.799-.359-.799-.801V4.399zM3.199 6c0-.442.36-.8.802-.8.44 0 .799.358.799.8v7.195c0 .441-.359.8-.799.8-.443 0-.802-.36-.802-.8V6zM20.52 18.202c-.123.105-3.086 2.593-8.52 2.593-5.433 0-8.397-2.486-8.521-2.593-.335-.288-.375-.792-.086-1.128.285-.334.79-.375 1.125-.09.047.041 2.693 2.211 7.481 2.211 4.848 0 7.456-2.186 7.479-2.207.334-.289.839-.25 1.128.086.289.336.25.84-.086 1.128zm.281-5.007c0 .441-.36.8-.801.8-.441 0-.801-.36-.801-.8V6c0-.442.361-.8.801-.8.441 0 .801.357.801.8v7.195z", "#0057FF"],
   webflow: ["m24 4.515-7.658 14.97H9.149l3.205-6.204h-.144C9.566 16.713 5.621 18.973 0 19.485v-6.118s3.596-.213 5.71-2.435H0V4.515h6.417v5.278l.144-.001 2.622-5.277h4.854v5.244h.144l2.72-5.244H24Z", "#146EF5"],
   wix: ["m0 7.354 2.113 9.292h.801a1.54 1.54 0 0 0 1.506-1.218l1.351-6.34a.171.171 0 0 1 .167-.137c.08 0 .15.058.167.137l1.352 6.34a1.54 1.54 0 0 0 1.506 1.218h.805l2.113-9.292h-.565c-.62 0-1.159.43-1.296 1.035l-1.26 5.545-1.106-5.176a1.76 1.76 0 0 0-2.19-1.324c-.639.176-1.113.716-1.251 1.365l-1.094 5.127-1.26-5.537A1.33 1.33 0 0 0 .563 7.354H0zm13.992 0a.951.951 0 0 0-.951.95v8.342h.635a.952.952 0 0 0 .951-.95V7.353h-.635zm1.778 0 3.158 4.66-3.14 4.632h1.325c.368 0 .712-.181.918-.486l1.756-2.59a.12.12 0 0 1 .197 0l1.754 2.59c.206.305.55.486.918.486h1.326l-3.14-4.632L24 7.354h-1.326c-.368 0-.712.181-.918.486l-1.772 2.617a.12.12 0 0 1-.197 0L18.014 7.84a1.108 1.108 0 0 0-.918-.486H15.77z", "#0C6EFC"],
@@ -78160,9 +78412,7 @@ var SI = {
   todoist: ["M21 0H3C1.35 0 0 1.35 0 3v3.858s3.854 2.24 4.098 2.38c.31.18.694.177 1.004 0 .26-.147 8.02-4.608 8.136-4.675.279-.161.58-.107.748-.01.164.097.606.348.84.48.232.134.221.502.013.622l-9.712 5.59c-.346.2-.69.204-1.048.002C3.478 10.907.998 9.463 0 8.882v2.02l4.098 2.38c.31.18.694.177 1.004 0 .26-.147 8.02-4.609 8.136-4.676.279-.16.58-.106.748-.008.164.096.606.347.84.48.232.133.221.5.013.62-.208.121-9.288 5.346-9.712 5.59-.346.2-.69.205-1.048.002C3.478 14.951.998 13.506 0 12.926v2.02l4.098 2.38c.31.18.694.177 1.004 0 .26-.147 8.02-4.609 8.136-4.676.279-.16.58-.106.748-.009.164.097.606.348.84.48.232.133.221.502.013.622l-9.712 5.59c-.346.199-.69.204-1.048.001C3.478 18.994.998 17.55 0 16.97V21c0 1.65 1.35 3 3 3h18c1.65 0 3-1.35 3-3V3c0-1.65-1.35-3-3-3z", "#E44332"],
   miro: ["M17.392 0H13.9L17 4.808 10.444 0H6.949l3.102 6.3L3.494 0H0l3.05 8.131L0 24h3.494L10.05 6.985 6.949 24h3.494L17 5.494 13.899 24h3.493L24 3.672 17.392 0z", "#F59E0B"],
   postman: ["M13.527.099C6.955-.744.942 3.9.099 10.473c-.843 6.572 3.8 12.584 10.373 13.428 6.573.843 12.587-3.801 13.428-10.374C24.744 6.955 20.101.943 13.527.099zm2.471 7.485a.855.855 0 0 0-.593.25l-4.453 4.453-.307-.307-.643-.643c4.389-4.376 5.18-4.418 5.996-3.753zm-4.863 4.861l4.44-4.44a.62.62 0 1 1 .847.903l-4.699 4.125-.588-.588zm.33.694l-1.1.238a.06.06 0 0 1-.067-.032.06.06 0 0 1 .01-.073l.645-.645.512.512zm-2.803-.459l1.172-1.172.879.878-1.979.426a.074.074 0 0 1-.085-.039.072.072 0 0 1 .013-.093zm-3.646 6.058a.076.076 0 0 1-.069-.083.077.077 0 0 1 .022-.046h.002l.946-.946 1.222 1.222-2.123-.147zm2.425-1.256a.228.228 0 0 0-.117.256l.203.865a.125.125 0 0 1-.211.117h-.003l-.934-.934-.294-.295 3.762-3.758 1.82-.393.874.874c-1.255 1.102-2.971 2.201-5.1 3.268zm5.279-3.428h-.002l-.839-.839 4.699-4.125a.952.952 0 0 0 .119-.127c-.148 1.345-2.029 3.245-3.977 5.091zm3.657-6.46l-.003-.002a1.822 1.822 0 0 1 2.459-2.684l-1.61 1.613a.119.119 0 0 0 0 .169l1.247 1.247a1.817 1.817 0 0 1-2.093-.343zm2.578 0a1.714 1.714 0 0 1-.271.218h-.001l-1.207-1.207 1.533-1.533c.661.72.637 1.832-.054 2.522zM18.855 6.05a.143.143 0 0 0-.053.157.416.416 0 0 1-.053.45.14.14 0 0 0 .023.197.141.141 0 0 0 .084.03.14.14 0 0 0 .106-.05.691.691 0 0 0 .087-.751.138.138 0 0 0-.194-.033z", "#FF6C37"],
-  asana: ["M18.78 12.653c-2.882 0-5.22 2.336-5.22 5.22s2.338 5.22 5.22 5.22 5.22-2.34 5.22-5.22-2.336-5.22-5.22-5.22zm-13.56 0c-2.88 0-5.22 2.337-5.22 5.22s2.338 5.22 5.22 5.22 5.22-2.338 5.22-5.22-2.336-5.22-5.22-5.22zm12-6.525c0 2.883-2.337 5.22-5.22 5.22-2.882 0-5.22-2.337-5.22-5.22 0-2.88 2.338-5.22 5.22-5.22 2.883 0 5.22 2.34 5.22 5.22z", "#F06A6A"],
-  box: ["M.959 5.523c-.54 0-.959.42-.959.899v7.549a4.59 4.59 0 004.613 4.494 4.717 4.717 0 004.135-2.457c.779 1.438 2.337 2.457 4.074 2.457 2.577 0 4.674-2.037 4.674-4.613.06-2.457-2.037-4.495-4.613-4.495-1.738 0-3.295.959-4.074 2.397-.78-1.438-2.338-2.397-4.135-2.397-1.079 0-2.038.36-2.817.899V6.422a.92.92 0 00-.898-.899zM17.602 9.26a.95.95 0 00-.704.158c-.36.3-.479.899-.18 1.318l2.397 3.116-2.396 3.115c-.3.42-.24.96.18 1.26.419.3 1.016.298 1.316-.122l2.039-2.636 2.096 2.697c.3.36.899.419 1.318.12.36-.3.42-.84.121-1.259l-2.338-3.115 2.338-3.057c.3-.419.298-1.018-.121-1.318-.48-.3-1.019-.24-1.318.18l-2.096 2.576-2.04-2.695c-.149-.18-.373-.3-.612-.338zM4.613 11.154c1.558 0 2.817 1.26 2.817 2.758 0 1.558-1.259 2.756-2.817 2.756-1.558 0-2.816-1.198-2.816-2.756 0-1.498 1.258-2.758 2.816-2.758zm8.27 0c1.558 0 2.816 1.26 2.816 2.758-.06 1.558-1.318 2.756-2.816 2.756-1.558 0-2.817-1.198-2.817-2.756 0-1.498 1.259-2.758 2.817-2.758Z", "#0061D5"],
-  hubspot: ["M18.164 7.93V5.084a2.198 2.198 0 001.267-1.978v-.067A2.2 2.2 0 0017.238.845h-.067a2.2 2.2 0 00-2.193 2.193v.067a2.196 2.196 0 001.252 1.973l.013.006v2.852a6.22 6.22 0 00-2.969 1.31l.012-.01-7.828-6.095A2.497 2.497 0 104.3 4.656l-.012.006 7.697 5.991a6.176 6.176 0 00-1.038 3.446c0 1.343.425 2.588 1.147 3.607l-.013-.02-2.342 2.343a1.968 1.968 0 00-.58-.095h-.002a2.033 2.033 0 102.033 2.033 1.978 1.978 0 00-.1-.595l.005.014 2.317-2.317a6.247 6.247 0 104.782-11.134l-.036-.005zm-.964 9.378a3.206 3.206 0 113.215-3.207v.002a3.206 3.206 0 01-3.207 3.207z", "#FF7A59"],
+  calcom: ["M2.408 14.488C1.035 14.488 0 13.4 0 12.058c0-1.346.982-2.443 2.408-2.443.758 0 1.282.233 1.691.765l-.66.55a1.343 1.343 0 0 0-1.03-.442c-.93 0-1.44.711-1.44 1.57 0 .86.559 1.557 1.44 1.557.413 0 .765-.147 1.043-.443l.651.573c-.391.51-.929.743-1.695.743zM6.948 10.913h.89v3.49h-.89v-.51c-.185.362-.493.604-1.083.604-.943 0-1.695-.82-1.695-1.826 0-1.007.752-1.825 1.695-1.825.585 0 .898.241 1.083.604zm.026 1.758c0-.546-.374-.998-.964-.998-.568 0-.938.457-.938.998 0 .528.37.998.938.998.586 0 .964-.456.964-.998zM8.467 9.503h.89v4.895h-.89zM9.752 13.937a.53.53 0 0 1 .542-.528c.313 0 .533.242.533.528a.527.527 0 0 1-.533.537.534.534 0 0 1-.542-.537zM14.23 13.839c-.33.403-.832.658-1.426.658a1.806 1.806 0 0 1-1.84-1.826c0-1.007.778-1.825 1.84-1.825.572 0 1.07.241 1.4.622l-.687.577c-.172-.215-.396-.376-.713-.376-.568 0-.938.456-.938.998 0 .541.37.997.938.997.343 0 .58-.179.757-.42zM14.305 12.671c0-1.007.78-1.825 1.84-1.825 1.061 0 1.84.818 1.84 1.825 0 1.007-.779 1.826-1.84 1.826-1.06-.005-1.84-.82-1.84-1.826zm2.778 0c0-.546-.37-.998-.938-.998-.568-.004-.937.452-.937.998 0 .542.37.998.937.998.568 0 .938-.456.938-.998zM24 12.269v2.13h-.89v-1.911c0-.604-.281-.864-.704-.864-.396 0-.678.197-.678.864v1.91h-.89v-1.91c0-.604-.285-.864-.704-.864-.396 0-.744.197-.744.864v1.91h-.89v-3.49h.89v.484c.185-.376.52-.564 1.035-.564.489 0 .898.241 1.123.649.224-.417.554-.65 1.153-.65.731.005 1.299.56 1.299 1.442z", "var(--bt-mark-ink)"],
   huggingface: ["M12.025 1.13c-5.77 0-10.449 4.647-10.449 10.378 0 1.112.178 2.181.503 3.185.064-.222.203-.444.416-.577a.96.96 0 0 1 .524-.15c.293 0 .584.124.84.284.278.173.48.408.71.694.226.282.458.611.684.951v-.014c.017-.324.106-.622.264-.874s.403-.487.762-.543c.3-.047.596.06.787.203s.31.313.4.467c.15.257.212.468.233.542.01.026.653 1.552 1.657 2.54.616.605 1.01 1.223 1.082 1.912.055.537-.096 1.059-.38 1.572.637.121 1.294.187 1.967.187.657 0 1.298-.063 1.921-.178-.287-.517-.44-1.041-.384-1.581.07-.69.465-1.307 1.081-1.913 1.004-.987 1.647-2.513 1.657-2.539.021-.074.083-.285.233-.542.09-.154.208-.323.4-.467a1.08 1.08 0 0 1 .787-.203c.359.056.604.29.762.543s.247.55.265.874v.015c.225-.34.457-.67.683-.952.23-.286.432-.52.71-.694.257-.16.547-.284.84-.285a.97.97 0 0 1 .524.151c.228.143.373.388.43.625l.006.04a10.3 10.3 0 0 0 .534-3.273c0-5.731-4.678-10.378-10.449-10.378M8.327 6.583a1.5 1.5 0 0 1 .713.174 1.487 1.487 0 0 1 .617 2.013c-.183.343-.762-.214-1.102-.094-.38.134-.532.914-.917.71a1.487 1.487 0 0 1 .69-2.803m7.486 0a1.487 1.487 0 0 1 .689 2.803c-.385.204-.536-.576-.916-.71-.34-.12-.92.437-1.103.094a1.487 1.487 0 0 1 .617-2.013 1.5 1.5 0 0 1 .713-.174m-10.68 1.55a.96.96 0 1 1 0 1.921.96.96 0 0 1 0-1.92m13.838 0a.96.96 0 1 1 0 1.92.96.96 0 0 1 0-1.92M8.489 11.458c.588.01 1.965 1.157 3.572 1.164 1.607-.007 2.984-1.155 3.572-1.164.196-.003.305.12.305.454 0 .886-.424 2.328-1.563 3.202-.22-.756-1.396-1.366-1.63-1.32q-.011.001-.02.006l-.044.026-.01.008-.03.024q-.018.017-.035.036l-.032.04a1 1 0 0 0-.058.09l-.014.025q-.049.088-.11.19a1 1 0 0 1-.083.116 1.2 1.2 0 0 1-.173.18q-.035.029-.075.058a1.3 1.3 0 0 1-.251-.243 1 1 0 0 1-.076-.107c-.124-.193-.177-.363-.337-.444-.034-.016-.104-.008-.2.022q-.094.03-.216.087-.06.028-.125.063l-.13.074q-.067.04-.136.086a3 3 0 0 0-.135.096 3 3 0 0 0-.26.219 2 2 0 0 0-.12.121 2 2 0 0 0-.106.128l-.002.002a2 2 0 0 0-.09.132l-.001.001a1.2 1.2 0 0 0-.105.212q-.013.036-.024.073c-1.139-.875-1.563-2.317-1.563-3.203 0-.334.109-.457.305-.454m.836 10.354c.824-1.19.766-2.082-.365-3.194-1.13-1.112-1.789-2.738-1.789-2.738s-.246-.945-.806-.858-.97 1.499.202 2.362c1.173.864-.233 1.45-.685.64-.45-.812-1.683-2.896-2.322-3.295s-1.089-.175-.938.647 2.822 2.813 2.562 3.244-1.176-.506-1.176-.506-2.866-2.567-3.49-1.898.473 1.23 2.037 2.16c1.564.932 1.686 1.178 1.464 1.53s-3.675-2.511-4-1.297c-.323 1.214 3.524 1.567 3.287 2.405-.238.839-2.71-1.587-3.216-.642-.506.946 3.49 2.056 3.522 2.064 1.29.33 4.568 1.028 5.713-.624m5.349 0c-.824-1.19-.766-2.082.365-3.194 1.13-1.112 1.789-2.738 1.789-2.738s.246-.945.806-.858.97 1.499-.202 2.362c-1.173.864.233 1.45.685.64.451-.812 1.683-2.896 2.322-3.295s1.089-.175.938.647-2.822 2.813-2.562 3.244 1.176-.506 1.176-.506 2.866-2.567 3.49-1.898-.473 1.23-2.037 2.16c-1.564.932-1.686 1.178-1.464 1.53s3.675-2.511 4-1.297c.323 1.214-3.524 1.567-3.287 2.405.238.839 2.71-1.587 3.216-.642.506.946-3.49 2.056-3.522 2.064-1.29.33-4.568 1.028-5.713-.624", "#F59E0B"],
   icloud: ["M13.762 4.29a6.51 6.51 0 0 0-5.669 3.332 3.571 3.571 0 0 0-1.558-.36 3.571 3.571 0 0 0-3.516 3A4.918 4.918 0 0 0 0 14.796a4.918 4.918 0 0 0 4.92 4.914 4.93 4.93 0 0 0 .617-.045h14.42c2.305-.272 4.041-2.258 4.043-4.589v-.009a4.594 4.594 0 0 0-3.727-4.508 6.51 6.51 0 0 0-6.511-6.27z", "#3693F3"],
   telegram: ["M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.056 0zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.48.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z", "#26A5E4"],
@@ -78194,19 +78444,51 @@ var ClickupMark = mark(
   path("M2 18.439l3.69-2.828c1.961 2.56 4.044 3.739 6.363 3.739 2.307 0 4.33-1.166 6.203-3.704L22 18.405C19.298 22.065 15.941 24 12.053 24 8.178 24 4.788 22.078 2 18.439z", "#49CCF9"),
   path("M12.04 6.15l-6.568 5.66-3.036-3.52L12.055 0l9.543 8.296-3.05 3.509z", "#7B68EE")
 );
-var FigmaMark = mark(
-  path("M8.4 1.2h3.6v7.2H8.4a3.6 3.6 0 1 1 0-7.2Z", "#F24E1E"),
-  path("M12 1.2h3.6a3.6 3.6 0 1 1 0 7.2H12V1.2Z", "#FF7262"),
-  path("M8.4 8.4h3.6v7.2H8.4a3.6 3.6 0 1 1 0-7.2Z", "#A259FF"),
-  (0, import_react62.createElement)("circle", { cx: 15.6, cy: 12, r: 3.6, fill: "#1ABCFE" }),
-  path("M8.4 15.6h3.6v3.6a3.6 3.6 0 1 1-3.6-3.6Z", "#0ACF83")
-);
 var GmailMark = mark(
   path("M0 5.457v13.909c0 .904.732 1.636 1.636 1.636h3.819V11.73L0 7.64V5.457Z", "#4285F4"),
   path("M24 5.457v13.909c0 .904-.732 1.636-1.636 1.636h-3.819V11.73L24 7.64V5.457Z", "#34A853"),
   path("M18.545 4.64v7.09L24 7.64V5.457c0-2.023-2.31-3.177-3.927-1.964L18.545 4.64Z", "#FBBC04"),
   path("M5.455 4.64v7.09L12 16.64l6.545-4.91V4.64L12 9.548 5.455 4.64Z", "#EA4335"),
   path("M0 5.457v2.183l5.455 4.09V4.64L3.927 3.493C2.309 2.28 0 3.434 0 5.457Z", "#C5221F")
+);
+var FeishuMark = mark(
+  path("M5.2 3.4 20.6 9.8c.7.3.7 1.3 0 1.6l-6.4 2.7-9-10.7Z", "#00D6B9"),
+  path("M4.2 5.4v10.2c0 1.5.9 2.8 2.3 3.4l8.6 3.2-2.6-7.6L4.2 5.4Z", "#3370FF"),
+  path("M14.2 14.1 8.4 16.4l6.7 5.8 3.9-6.6-4.8-1.5Z", "#1456F0")
+);
+var GammaMark = mark(
+  path("M4.5 5.2a2.2 2.2 0 0 1 2.2-2.2h11.6a1.4 1.4 0 0 1 1 2.4l-4.2 4.1a2 2 0 0 1-1.4.6H8.9v9.5a1.4 1.4 0 0 1-2.4 1L4.5 18.6V5.2Z", "#4F46E5"),
+  path("M8.9 10.1h7.6a1.4 1.4 0 0 1 1 2.4l-3.4 3.4a2 2 0 0 1-1.4.6H8.9v-6.4Z", "#9333EA"),
+  (0, import_react62.createElement)("circle", { cx: 18.2, cy: 17.8, r: 2.1, fill: "#F59E0B" })
+);
+var GranolaMark = mark(
+  path("M12 20.5c-4.7 0-8.2-3.4-8.2-8.1 0-4.9 3.6-8.6 8.6-8.6 2.8 0 5.1 1.1 6.7 3l-2.6 2.4c-1-1.2-2.4-1.9-4.1-1.9-2.9 0-5 2.1-5 5.1 0 3 2 4.8 4.8 4.8 2.1 0 3.7-1.1 4.2-2.8h-4.4v-3h7.9v1.6c0 4.5-3.1 7.5-7.9 7.5Z", "#16A34A"),
+  (0, import_react62.createElement)("circle", { cx: 18.6, cy: 5.4, r: 2.1, fill: "#4ADE80" })
+);
+var ReadwiseMark = mark(
+  path("M2.6 6.2c0-.9.7-1.6 1.6-1.6 2.8 0 5.5 1 7.8 2.7 2.3-1.7 5-2.7 7.8-2.7.9 0 1.6.7 1.6 1.6v11.5c0 .9-.7 1.6-1.6 1.6-2.5 0-5 .8-7.1 2.2a1.2 1.2 0 0 1-1.4 0c-2.1-1.4-4.6-2.2-7.1-2.2-.9 0-1.6-.7-1.6-1.6V6.2Z", "#2563EB"),
+  path("M5.4 7.7c1.9.2 3.8.9 5.4 2v7.6c-1.7-.8-3.5-1.3-5.4-1.5V7.7Zm13.2 0v8.1c-1.9.2-3.7.7-5.4 1.5V9.7c1.6-1.1 3.5-1.8 5.4-2Z", "#EFF6FF"),
+  path("M14.4 5.4h3v6.2l-1.5-1.1-1.5 1.1V5.4Z", "#F59E0B")
+);
+var TavilyMark = () => svg(
+  (0, import_react62.createElement)("path", { d: "M12 3.2v6.6m0-6.6 2.8 2.8M12 3.2 9.2 6", stroke: "#2563EB", strokeWidth: 2.2, strokeLinecap: "round", strokeLinejoin: "round" }),
+  (0, import_react62.createElement)("path", { d: "M20.8 12h-6.6m6.6 0-2.8-2.8m2.8 2.8-2.8 2.8", stroke: "#EF4444", strokeWidth: 2.2, strokeLinecap: "round", strokeLinejoin: "round" }),
+  (0, import_react62.createElement)("path", { d: "M12 20.8v-6.6m0 6.6-2.8-2.8m2.8 2.8 2.8-2.8", stroke: "#F59E0B", strokeWidth: 2.2, strokeLinecap: "round", strokeLinejoin: "round" }),
+  (0, import_react62.createElement)("path", { d: "M3.2 12h6.6M3.2 12 6 9.2M3.2 12 6 14.8", stroke: "#0EA5E9", strokeWidth: 2.2, strokeLinecap: "round", strokeLinejoin: "round" })
+);
+var FirecrawlMark = mark(
+  path("M12.6 2.4c.5 3.2-1.8 5.2-3.1 6.7-1.5 1.7-2.7 3.2-2.7 5.6 0 3.7 2.8 6.9 6.6 6.9 4.2 0 7.2-3.2 7.2-7.6 0-4.1-2.5-7.6-5.2-9.6-.4-.3-1 0-.9.5.3 1.5-.2 2.7-1.1 3.5.7-2 .5-4.4-.8-6Z", "#FF4C00"),
+  path("M13.1 11.8c.3 1.6-.9 2.6-1.5 3.4-.6.8-1 1.6-1 2.5 0 1.6 1.2 2.8 2.8 2.8 1.8 0 3.1-1.3 3.1-3.2 0-2-1.3-3.9-2.8-5.1-.3-.2-.7 0-.6.4Z", "#FFAA33")
+);
+var JinaMark = () => svg(
+  (0, import_react62.createElement)("circle", { cx: 5.4, cy: 16.4, r: 2.7, fill: "#EB6161" }),
+  (0, import_react62.createElement)("path", { d: "M13.6 5.6v9.8a3.7 3.7 0 0 1-3.7 3.7h-.5", stroke: "#009191", strokeWidth: 4.2, strokeLinecap: "round" }),
+  (0, import_react62.createElement)("circle", { cx: 18.6, cy: 7.4, r: 2.7, fill: "#FBCB67" })
+);
+var AwsKnowledgeMark = () => svg(
+  path("M8.2 13.6h8.2a3.3 3.3 0 0 0 .5-6.5 4.7 4.7 0 0 0-9.1-1.1A3.6 3.6 0 0 0 8.2 13.6Z", "var(--bt-mark-ink)"),
+  (0, import_react62.createElement)("path", { d: "M4.2 16.6c4.4 2.7 10.6 2.9 15.2.3", stroke: "#FF9900", strokeWidth: 2.2, strokeLinecap: "round" }),
+  (0, import_react62.createElement)("path", { d: "M17.2 15.6l3 .4-.8 2.9", stroke: "#FF9900", strokeWidth: 2.1, strokeLinecap: "round", strokeLinejoin: "round" })
 );
 var SLACK_QUAD = [[0, "#36C5F0"], [90, "#2EB67D"], [180, "#ECB22E"], [270, "#E01E5A"]];
 var SlackMark = () => svg(
@@ -78276,14 +78558,21 @@ var MARKS = {
   paypal: PaypalMark,
   airtable: AirtableMark,
   clickup: ClickupMark,
-  figma: FigmaMark,
   slack: SlackMark,
+  feishu: FeishuMark,
   canva: CanvaMark,
+  gamma: GammaMark,
   monday: MondayMark,
+  granola: GranolaMark,
   attio: AttioMark,
+  readwise: ReadwiseMark,
   exa: ExaMark,
+  tavily: TavilyMark,
+  firecrawl: FirecrawlMark,
+  jina: JinaMark,
   deepwiki: DeepwikiMark,
   context7: Context7Mark,
+  "aws-knowledge": AwsKnowledgeMark,
   mslearn: MslearnMark,
   amap: AmapMark,
   mail: EnvelopeBlue,
@@ -80080,6 +80369,12 @@ var FOLD_HUGE = { chars: 2e4, lines: Infinity };
 var ALWAYS = { chars: -1, lines: 0 };
 var PREVIEW_LINES = 10;
 var PREVIEW_CHARS = 600;
+var QUOTE_COMPACT_LINES = 3;
+var QUOTE_COMPACT_CHARS = 180;
+var QUOTE_FAST_COMMONMARK = /^ {0,3}>/m;
+var QUOTE_LINE_COMMONMARK = /^ {0,3}>[ \t]?/;
+var QUOTE_FAST_COLUMN0 = /^>/m;
+var QUOTE_LINE_COLUMN0 = /^>[ \t]?/;
 var BACKTICK_FENCE_OPEN = /^ {0,3}(`{3,})[ \t]*([^\s`]*)(?:[ \t][^`]*)?$/;
 var TILDE_FENCE_OPEN = /^ {0,3}(~{3,})[ \t]*(\S*)/;
 var UI_FENCE_LANGUAGES = /* @__PURE__ */ new Set([
@@ -80245,21 +80540,184 @@ function blockCode(body, fenceLine, open) {
   }
   return code.join("\n");
 }
-function foldView(text, limit = FOLD_AT, markdown = true, { cut = false } = {}) {
+function compactQuoteSegments(body, allowIndent = true) {
+  const quoteLineRe = allowIndent ? QUOTE_LINE_COMMONMARK : QUOTE_LINE_COLUMN0;
+  const lines = [];
+  let pos = 0;
+  let open = null;
+  while (pos <= body.length) {
+    const nl = body.indexOf("\n", pos);
+    const end = nl === -1 ? body.length : nl;
+    const raw = body.slice(pos, end);
+    const lineNoCr = stripCR(raw);
+    let isFence = false;
+    if (open !== null) {
+      if (closes(lineNoCr, open)) {
+        open = null;
+        isFence = true;
+      }
+    } else {
+      const parsed = parseFenceOpen(lineNoCr);
+      if (parsed !== null) {
+        open = parsed.marker;
+        isFence = true;
+      }
+    }
+    const qMatch = open !== null || isFence ? null : quoteLineRe.exec(lineNoCr);
+    lines.push({
+      start: pos,
+      end,
+      isQuote: qMatch !== null,
+      quoteContent: qMatch !== null ? lineNoCr.slice(qMatch[0].length) : "",
+      rawLen: end - pos
+    });
+    if (nl === -1) break;
+    pos = nl + 1;
+  }
+  const segments = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (lines[i].isQuote) {
+      const startIdx2 = i;
+      let hasText = false;
+      let rawChars = 0;
+      while (i < lines.length && lines[i].isQuote) {
+        if (lines[i].quoteContent.trim() !== "") hasText = true;
+        rawChars += lines[i].quoteContent.length + (i > startIdx2 ? 1 : 0);
+        i += 1;
+      }
+      if (hasText) {
+        segments.push({
+          kind: "quote",
+          start: lines[startIdx2].start,
+          end: lines[i - 1].end,
+          lines: Math.min(i - startIdx2, QUOTE_COMPACT_LINES),
+          chars: Math.min(rawChars, QUOTE_COMPACT_CHARS)
+        });
+        continue;
+      }
+      i = startIdx2;
+    }
+    const startIdx = i;
+    while (i < lines.length) {
+      if (lines[i].isQuote) {
+        let j = i;
+        let hasText = false;
+        while (j < lines.length && lines[j].isQuote) {
+          if (lines[j].quoteContent.trim() !== "") hasText = true;
+          j += 1;
+        }
+        if (hasText) break;
+        i = j;
+        continue;
+      }
+      i += 1;
+    }
+    const segLines = lines.slice(startIdx, i);
+    segments.push({
+      kind: "body",
+      start: segLines[0].start,
+      end: segLines.at(-1).end,
+      lineItems: segLines,
+      lines: segLines.length,
+      chars: segLines.at(-1).end - segLines[0].start
+    });
+  }
+  return segments;
+}
+function compactQuotePreview(body, limit, leadingChars = 0, leadingLines = 0, allowIndent = true) {
+  const segments = compactQuoteSegments(body, allowIndent);
+  if (!segments.some((seg) => seg.kind === "quote")) return void 0;
+  let totalLines = leadingLines;
+  let totalChars = leadingChars;
+  for (const seg of segments) {
+    totalLines += seg.lines;
+    totalChars += seg.chars;
+  }
+  if (totalChars <= limit.chars && totalLines <= limit.lines) return null;
+  let linesLeft = PREVIEW_LINES;
+  let charsLeft = PREVIEW_CHARS;
+  let cutEnd = 0;
+  let hasContent = false;
+  for (const seg of segments) {
+    if (linesLeft <= 0 || charsLeft <= 0) break;
+    if (seg.kind === "quote") {
+      if (hasContent && (seg.lines > linesLeft || seg.chars > charsLeft)) break;
+      cutEnd = seg.end;
+      linesLeft -= seg.lines;
+      charsLeft -= seg.chars;
+      hasContent = true;
+      continue;
+    }
+    let tookLineInSeg = false;
+    for (const ln2 of seg.lineItems) {
+      if (linesLeft <= 0) break;
+      const isBlank = ln2.rawLen === 0 || body.slice(ln2.start, ln2.end).trim() === "";
+      if (isBlank) {
+        if (!hasContent) continue;
+        if (ln2.rawLen > charsLeft) {
+          charsLeft = 0;
+          break;
+        }
+        cutEnd = ln2.end;
+        charsLeft -= ln2.rawLen;
+        linesLeft -= 1;
+        continue;
+      }
+      const need = ln2.rawLen + (tookLineInSeg ? 1 : 0);
+      if (need <= charsLeft) {
+        cutEnd = ln2.end;
+        charsLeft -= need;
+        linesLeft -= 1;
+        hasContent = true;
+        tookLineInSeg = true;
+      } else {
+        if (!tookLineInSeg && charsLeft > 0) {
+          cutEnd = cutAt(body, ln2.start + charsLeft).length;
+          hasContent = true;
+        }
+        charsLeft = 0;
+        break;
+      }
+    }
+  }
+  const head = body.slice(0, cutEnd).replace(/[ \t\r\n]+$/, "");
+  if (head === "" || leadingChars === 0 && head.length >= body.length) return void 0;
+  return head;
+}
+function foldView(text, limit = FOLD_AT, markdown = true, options = {}) {
+  const { cut = false, compactQuotes = false } = options && typeof options === "object" ? options : { compactQuotes: options ?? false };
   if (text.length <= limit.chars && !moreLines(text, limit.lines)) return null;
   const body = text.replace(/^(\s*\n)+/, "");
   if (body.trim() === "") return null;
-  let head = body.split("\n", PREVIEW_LINES).join("\n");
-  if (head.length > PREVIEW_CHARS) {
-    const cutPos = head.lastIndexOf("\n", PREVIEW_CHARS);
-    head = cutAt(head, cutPos > 0 ? cutPos : PREVIEW_CHARS);
-  }
-  if (head.trim() === "") head = cutAt(body, PREVIEW_CHARS);
   const start = text.length - body.length;
+  let head;
+  let usedCompactQuotes = false;
+  const allowIndent = compactQuotes !== "column0";
+  const quoteFastRe = allowIndent ? QUOTE_FAST_COMMONMARK : QUOTE_FAST_COLUMN0;
+  if (compactQuotes && !cut && limit !== ALWAYS && text.length <= FOLD_HUGE.chars && quoteFastRe.test(body)) {
+    let leadingLines = 0;
+    for (let at3 = text.indexOf("\n"); at3 !== -1 && at3 < start; at3 = text.indexOf("\n", at3 + 1)) leadingLines += 1;
+    const quoted3 = compactQuotePreview(body, limit, start, leadingLines, allowIndent);
+    if (quoted3 === null) return null;
+    if (typeof quoted3 === "string") {
+      head = quoted3;
+      usedCompactQuotes = true;
+    }
+  }
+  if (head === void 0) {
+    head = body.split("\n", PREVIEW_LINES).join("\n");
+    if (head.length > PREVIEW_CHARS) {
+      const cutPos = head.lastIndexOf("\n", PREVIEW_CHARS);
+      head = cutAt(head, cutPos > 0 ? cutPos : PREVIEW_CHARS);
+    }
+    if (head.trim() === "") head = cutAt(body, PREVIEW_CHARS);
+  }
   if (!markdown) return { head, start };
   let opened = openedFence(head.split("\n"));
   if (opened !== null && !opened.isUi && head.split("\n").slice(opened.line + 1).join("").trim() === "") {
-    head = cutAt(body, PREVIEW_CHARS);
+    const pullEnd = usedCompactQuotes ? Math.min(body.length, head.length + PREVIEW_CHARS) : PREVIEW_CHARS;
+    head = cutAt(body, pullEnd);
     opened = openedFence(head.split("\n"));
   }
   if (opened !== null && opened.isUi) {
@@ -80286,7 +80744,8 @@ function foldView(text, limit = FOLD_AT, markdown = true, { cut = false } = {}) 
     }
   }
   if (opened !== null && head.split("\n").slice(opened.line + 1).join("").trim() === "") {
-    head = cutAt(body, PREVIEW_CHARS);
+    const pullEnd = usedCompactQuotes ? Math.min(body.length, head.length + PREVIEW_CHARS) : PREVIEW_CHARS;
+    head = cutAt(body, pullEnd);
     opened = openedFence(head.split("\n"));
   }
   if (opened === null) return { head, start };
@@ -80304,14 +80763,14 @@ ${opened.marker}`,
     code: blockCode(body, opened.line, opened.marker)
   };
 }
-function useFold(text, { limit = FOLD_AT, whole: whole2, live: live2 = false, markdown = true, mentionRefs } = {}) {
+function useFold(text, { limit = FOLD_AT, whole: whole2, live: live2 = false, markdown = true, mentionRefs, compactQuotes = false } = {}) {
   const [open, setOpen] = (0, import_react64.useState)(false);
   const [read, setRead] = (0, import_react64.useState)();
   const cut = whole2 !== void 0 && whole2.length > text.length;
   const effectiveLimit = !cut && markdown && shouldExemptUiMessage(text, limit) ? FOLD_HUGE : limit;
   const view = (0, import_react64.useMemo)(
-    () => live2 ? null : foldView(text, cut ? ALWAYS : effectiveLimit, markdown, { cut }),
-    [text, live2, effectiveLimit, markdown, cut]
+    () => live2 ? null : foldView(text, cut ? ALWAYS : effectiveLimit, markdown, { cut, compactQuotes }),
+    [text, live2, effectiveLimit, markdown, cut, compactQuotes]
   );
   const visibleCount = (0, import_react64.useMemo)(() => {
     if (view === null) return 0;
@@ -83235,8 +83694,14 @@ var EMPTY_REVEALED_SECRETS = /* @__PURE__ */ new Set();
 var projects = typeof import_dsh_client_ui_primitives.projectUserText === "function";
 var canDrawUserMessages = (drawsUserContent = false) => projects || drawsUserContent;
 var USER_SOURCE_SLOT = "conversation.chat.user.before";
+var USER_TEXT_NODE_SLOT = "conversation.user.text.node";
+var hostQuotesSource = createSource(false);
+var hostQuotesOwner = null;
 function installUserBubble(slots, drawRows) {
   let dispose;
+  let active = true;
+  const owner = /* @__PURE__ */ Symbol("user-bubble");
+  hostQuotesOwner = owner;
   const refresh = () => {
     const marked2 = slots.entries(USER_SOURCE_SLOT).length > 0;
     if (marked2 && dispose !== void 0) {
@@ -83246,17 +83711,45 @@ function installUserBubble(slots, drawRows) {
       dispose = drawRows();
     }
   };
-  const unsubscribe = slots.subscribe(USER_SOURCE_SLOT, refresh);
+  const refreshQuotes = () => {
+    if (hostQuotesOwner === owner) {
+      hostQuotesSource.set(slots.entries(USER_TEXT_NODE_SLOT).some((entry) => entry.options?.key === "quote"));
+    }
+  };
+  let unsubscribe;
+  let unsubscribeQuotes;
+  const cleanup = () => {
+    if (!active) return;
+    active = false;
+    const oldDispose = dispose;
+    dispose = void 0;
+    try {
+      oldDispose?.();
+    } finally {
+      try {
+        unsubscribeQuotes?.();
+      } finally {
+        try {
+          unsubscribe?.();
+        } finally {
+          if (hostQuotesOwner === owner) {
+            hostQuotesOwner = null;
+            hostQuotesSource.set(false);
+          }
+        }
+      }
+    }
+  };
   try {
+    unsubscribe = slots.subscribe(USER_SOURCE_SLOT, refresh);
+    unsubscribeQuotes = slots.subscribe(USER_TEXT_NODE_SLOT, refreshQuotes);
+    refreshQuotes();
     refresh();
   } catch (error) {
-    unsubscribe();
+    cleanup();
     throw error;
   }
-  return () => {
-    unsubscribe();
-    dispose?.();
-  };
+  return cleanup;
 }
 function contentParts(content) {
   const texts2 = [];
@@ -83666,6 +84159,7 @@ var USER_ROSTER_FIELDS = ["bots", "byId", "roomsById", "imVia", "apiVia", "api"]
 function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageImages, openFile, openSkill, loadImage: loadImage2, renderFactorySlot }) {
   const data = node.data ?? {};
   const prev = (0, import_react70.useRef)(null);
+  const hostQuotes = (0, import_react70.useSyncExternalStore)(hostQuotesSource.subscribe, hostQuotesSource.getSnapshot, hostQuotesSource.getSnapshot);
   const picked = useRoster((value) => {
     if (!projects) {
       const apiName2 = value.apiVia?.[sessionId]?.[data.seq];
@@ -83684,7 +84178,11 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
   const steering = node.kind === "steering";
   const timeTitle = Number.isFinite(data.time) ? clockLabel(data.time) : void 0;
   const via = projects ? (apiName ? `api:${apiName}` : void 0) ?? viaOf2(data.source, roster) ?? roster.imVia?.[sessionId]?.[data.seq] : picked;
-  const { shown, folded, control, shownMentionRefs } = useFold(text, { markdown: false, mentionRefs: projects ? mentionRefs?.lines : mentionRefs?.joined });
+  const { shown, folded, control, shownMentionRefs } = useFold(text, {
+    markdown: false,
+    mentionRefs: projects ? mentionRefs?.lines : mentionRefs?.joined,
+    compactQuotes: !projects && hostQuotes
+  });
   const fullSecrets = (0, import_react70.useMemo)(() => detectSecrets(text), [text]);
   const [revealedSecrets, setRevealedSecrets] = (0, import_react70.useState)(EMPTY_REVEALED_SECRETS);
   (0, import_react70.useEffect)(() => {
@@ -84569,7 +85067,9 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   const fullSecrets = (0, import_react71.useMemo)(() => detectSecrets(fullText), [fullText]);
   const { shown, folded, fade = true, uiPlaceholder, control, code, codeHead, shownMentionRefs } = useFold(fullText, {
     markdown: customRender === null && fullSecrets.length === 0,
-    mentionRefs: row.mentionRefs
+    mentionRefs: row.mentionRefs,
+    // Desktop's UserMessageText only recognizes column-0 blockquotes (`^>`).
+    compactQuotes: customRender !== null ? "column0" : false
   });
   const [revealedSecrets, setRevealedSecrets] = (0, import_react71.useState)(() => /* @__PURE__ */ new Set());
   (0, import_react71.useEffect)(() => {
@@ -93244,7 +93744,7 @@ function peekRouteState(routeStateRef, route) {
   return nav;
 }
 var CATEGORIES = [["dev", "Developer"], ["docs", "Docs & files"], ["work", "Work"], ["design", "Design"], ["data", "Data"], ["commerce", "Commerce"], ["search", "Search"]];
-var FEATURED = ["github", "mail", "notion", "linear", "slack", "context7"];
+var FEATURED = ["github", "mail", "notion", "linear", "feishu", "context7"];
 var PREVIEW = 6;
 function useJustConnected(state) {
   const last = (0, import_react87.useRef)(state);
@@ -111202,6 +111702,14 @@ function isMainBot(roster, id) {
   if (roster.mainBotId === id) return true;
   return Array.isArray(roster.mainBotIds) && roster.mainBotIds.includes(id);
 }
+function addAllTaskSessionIds(bot, ids, add) {
+  if (!Array.isArray(bot?.tasks)) return;
+  for (const task of bot.tasks) {
+    if (!task || typeof task !== "object") continue;
+    add(task.sessionId);
+    collectArchivedTaskSessionIds(task, ids);
+  }
+}
 function botSessionIds(bot) {
   if (!bot || typeof bot !== "object") return [];
   const ids = /* @__PURE__ */ new Set();
@@ -111212,19 +111720,38 @@ function botSessionIds(bot) {
   if (Array.isArray(bot.parts)) {
     for (const part of bot.parts) add(part);
   }
+  addAllTaskSessionIds(bot, ids, add);
+  return [...ids];
+}
+function botLiveSessionIds(bot) {
+  if (!bot || typeof bot !== "object") return [];
+  const ids = /* @__PURE__ */ new Set();
+  const add = (value) => {
+    if (typeof value === "string" && value !== "") ids.add(value);
+  };
+  add(currentPart(bot));
+  if (Array.isArray(bot.tasks)) {
+    for (const task of bot.tasks) {
+      if (!task || typeof task !== "object") continue;
+      if (isTerminalTaskStatus(task.status)) continue;
+      add(task.sessionId);
+    }
+  }
+  return [...ids];
+}
+function botUnreadSessionIds(bot) {
+  if (!bot || typeof bot !== "object") return [];
+  const ids = /* @__PURE__ */ new Set();
+  const add = (value) => {
+    if (typeof value === "string" && value !== "") ids.add(value);
+  };
+  add(currentPart(bot));
   if (Array.isArray(bot.tasks)) {
     for (const task of bot.tasks) {
       if (!task || typeof task !== "object") continue;
       add(task.sessionId);
-      if (Array.isArray(task.parts)) {
-        for (const part of task.parts) add(part);
-      }
-      if (Array.isArray(task.segments)) {
-        for (const seg of task.segments) add(typeof seg === "string" ? seg : seg?.sessionId);
-      }
     }
   }
-  add(bot.sessionId ?? bot.id);
   return [...ids];
 }
 function botRecentOrderKey(roster, sessionsById) {
@@ -111309,6 +111836,8 @@ function selectTrayBots({
     const main = isMainBot(roster, bot.id);
     if (bot.hidden === true && !main) continue;
     const ownedIds = botSessionIds(bot);
+    const liveIds = botLiveSessionIds(bot);
+    const unreadIds = botUnreadSessionIds(bot);
     const waits = waitsOf(roster, { botId: bot.id });
     let pending = waits.any || approvalWaiting.has(bot.id);
     let working = activeWork.has(bot.id);
@@ -111324,12 +111853,17 @@ function selectTrayBots({
       }
     }
     for (const sid of ownedIds) {
+      const at3 = activityTime(updatedAtBySession?.[sid]);
+      if (at3 > lastAt) lastAt = at3;
+    }
+    for (const sid of liveIds) {
       const status = statuses?.get?.(sid);
       if (status?.pendingInteraction !== void 0) pending = true;
       if (status?.running === true) working = true;
+    }
+    for (const sid of unreadIds) {
+      const status = statuses?.get?.(sid);
       if (completions?.[sid] === true || status?.completionUnread === true) unread = true;
-      const at3 = activityTime(updatedAtBySession?.[sid]);
-      if (at3 > lastAt) lastAt = at3;
     }
     const state = pending ? "waiting" : working ? "working" : unread ? "unread" : "idle";
     const rank = recencyRank instanceof Map ? recencyRank.get(bot.id) ?? Number.MAX_SAFE_INTEGER : null;
@@ -111859,7 +112393,7 @@ var SEARCH_ENTRIES = [
   { id: "groups", label: "Group chats", group: "Team", page: "groups", icon: "groups", isPage: true, keywords: "room members admin group create 群聊 群组 成员 管理员" },
   { id: "schedules", label: "Scheduled tasks", group: "Team", page: "schedules", icon: "schedules", isPage: true, keywords: "cron timer automation schedule task 定时任务 计划任务 周期 自动执行" },
   // Connect
-  { id: "connectors", label: "Connectors", group: "Extensions", page: "connectors", icon: "connectors", isPage: true, keywords: "github mail email mailbox notion figma linear slack mcp 连接器 邮箱 应用 集成" },
+  { id: "connectors", label: "Connectors", group: "Extensions", page: "connectors", icon: "connectors", isPage: true, keywords: "github gitlab mail email mailbox notion linear feishu posthog tavily firecrawl mcp 连接器 飞书 邮箱 应用 集成" },
   { id: "im", label: "IM", group: "Connect", page: "im", icon: "im", isPage: true, keywords: "wechat weixin feishu dingtalk wecom qq telegram discord slack 微信 飞书 钉钉 企微 企业微信 聊天软件 即时通讯" },
   { id: "phone", label: "Phone", group: "Connect", page: "phone", icon: "phone", isPage: true, keywords: "mobile app qr relay tailscale ssh android ios remote 手机 二维码 远控 配对 移动端" },
   { id: "phone-access", label: "Phone access", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-access", keywords: "phone access remote enable mobile 手机访问 开启手机远控 远程访问" },
@@ -116845,8 +117379,9 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     }
   );
   const update = proposal.action === "update";
+  const retire = proposal.action === "retire";
   const agents = proposal.kind === "agents";
-  const rows2 = (0, import_react123.useMemo)(() => lineDiff(update ? proposal.previous?.content : "", proposal.content), [update, proposal.previous?.content, proposal.content]);
+  const rows2 = (0, import_react123.useMemo)(() => lineDiff(update || retire ? proposal.previous?.content : "", retire ? "" : proposal.content), [update, retire, proposal.previous?.content, proposal.content]);
   const diffFiles = agents ? [{
     key: "agents",
     name: "AGENTS.md",
@@ -116858,12 +117393,12 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     key: "skill",
     name: "SKILL.md",
     path: `skills/${proposal.name}`,
-    state: update ? "Updated" : "Added",
+    state: retire ? "Removed" : update ? "Updated" : "Added",
     blocks: [rows2],
     why: proposal.why || null
   }];
   const change = (0, import_react123.createElement)(DeepViewDiff, { files: diffFiles });
-  const kind = t(agents ? "AGENTS.md update" : update ? "Skill update" : "New skill");
+  const kind = t(agents ? "AGENTS.md update" : retire ? "Retire skill" : update ? "Skill update" : "New skill");
   if (outcome) {
     const what = agents ? proposal.folder : proposal.name;
     return (0, import_react123.createElement)(DeepView, {
@@ -116894,7 +117429,7 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     detail: agents ? null : kind,
     headMeta: agents ? null : [
       oldDetail ? (0, import_react123.createElement)("p", { key: "old", className: "bt-learning-description bt-learning-old" }, (0, import_react123.createElement)("del", null, oldDetail)) : null,
-      proposal.description ? (0, import_react123.createElement)("p", { key: "desc", className: "bt-learning-description" }, proposal.description) : null,
+      proposal.description ? (0, import_react123.createElement)("p", { key: "desc", className: retire ? "bt-learning-description bt-learning-old" : "bt-learning-description" }, retire ? (0, import_react123.createElement)("del", null, proposal.description) : proposal.description) : null,
       blocked ? (0, import_react123.createElement)("p", { key: "blocked", className: "bt-learning-description" }, t("This Bot cannot edit this skill. Decline the update or retry after access is restored.")) : null
     ],
     badge: (0, import_react123.createElement)("span", { className: "bt-q-badge bt-learning-status" }, (0, import_react123.createElement)("span", { className: "bt-learning-dot", "aria-hidden": true }), blocked ? t("Read-only") : t("Awaiting approval")),
@@ -122614,12 +123149,365 @@ var OFFLINE_REPAIR_PACKAGES = Object.freeze([
   `@deepseek-ai/cordis@${OFFLINE_REPAIR_CORDIS_VERSION}`,
   ...DSH_REPAIR_PACKAGES.map((name) => `${name}@${OFFLINE_REPAIR_DSH_VERSION}`)
 ]);
-var CORRUPT_MESSAGE_RE = /\bis corrupt\b|\bcorrupt session log\b|\bcorrupt Zstandard session log\b|\bSessionFormatError\b|\btool\/result is outside an open turn\b|\btool\/result does not match an open turn and step\b|\bleaves unresolved tool call\b|\bhas seq gap\b/i;
+var CORRUPT_MESSAGE_RE = /\b(?:stored|session)\s+log\s+is\s+corrupt\b|\b(?:stored\s+)?session(?:\s+"[^"]+"|\s+log(?:\s+[^.\n]{0,60})?)?\s+is\s+corrupt\b|\bcorrupt session log\b|\bcorrupt Zstandard session log\b|\bSessionFormatError\b|\btool\/result is outside an open turn\b|\btool\/result does not match an open turn and step\b|\bleaves unresolved tool call\b|\bhas seq gap\b/i;
 var CONTROL_CHAR_RE = /[\p{Cc}\p{Cf}]/u;
+var SESSION_ID_RE = /^[\w-]{1,128}$/;
+var PERSISTENCE_FAILED_CODE = "SESSION_QUERY_PERSISTENCE_FAILED";
+var ABORT_OR_TIMEOUT_CODES = /* @__PURE__ */ new Set([
+  "ABORT_ERR",
+  "SESSION_QUERY_ABORTED",
+  "gateway/cancelled",
+  "ETIMEDOUT"
+]);
+var EXPLICIT_CORRUPT_ERROR_NAMES = /* @__PURE__ */ new Set([
+  "SessionPersistenceCorruptionError",
+  "SessionFormatError"
+]);
+var GATEWAY_WRAPPED_ERROR_CODES = /* @__PURE__ */ new Set([
+  "gateway/internal",
+  "INTERNAL_ERROR",
+  "UNKNOWN",
+  "ERR_INTERNAL"
+]);
+var MESSAGE_MATCHABLE_ERROR_CODES = /* @__PURE__ */ new Set([
+  ...GATEWAY_WRAPPED_ERROR_CODES,
+  "SESSION_QUERY_CORRUPT_SESSION"
+]);
+var PERSISTENCE_CORRUPT_ERROR_CODES = /* @__PURE__ */ new Set([
+  "session/log_unreadable",
+  "SESSION_DATA_CORRUPT",
+  "bot/session-corrupt"
+]);
+var EXPLICIT_CORRUPT_ERROR_CODES = /* @__PURE__ */ new Set([
+  "SESSION_QUERY_CORRUPT_SESSION",
+  ...PERSISTENCE_CORRUPT_ERROR_CODES
+]);
+var SERIALIZED_QUERY_PREFIX_SRC = '(?:failed to (?:observe|read stored) session "[^"\\r\\n]+": |session persistence listing failed: )';
+var SERIALIZED_QUERY_PREFIX_RE = new RegExp(`^${SERIALIZED_QUERY_PREFIX_SRC}`, "i");
+var PERSISTENCE_LISTING_PREFIX_RE = /^session persistence listing failed:\s*/i;
+var PERMANENT_PERSISTENCE_CAUSE_RE = /^(?:corrupt session log\b|corrupt Zstandard session log\b|session generation filename identifies v\d+, but its header identifies v\d+|session header uses retired policy baseline fields\b)/i;
+var DUPLICATE_SESSION_ID_RE = /^duplicate JSONL session id "([\s\S]+)" appears in multiple project directories$/i;
+var WRAPPED_DUPLICATE_SESSION_ID_RE = new RegExp(
+  `^${SERIALIZED_QUERY_PREFIX_SRC}?duplicate JSONL session id "([\\s\\S]+)" appears in multiple project directories$`,
+  "i"
+);
+var SERIALIZED_PERSISTENCE_CORRUPT_RE = new RegExp(
+  `^${SERIALIZED_QUERY_PREFIX_SRC}(?:corrupt session log\\b|corrupt Zstandard session log\\b|session generation filename identifies v\\d+, but its header identifies v\\d+|session header uses retired policy baseline fields\\b|duplicate JSONL session id "[\\s\\S]+" appears in multiple project directories$)`,
+  "i"
+);
+var LEGACY_FLAT_LAYOUT_RE = /^session artifact "(?:\\.|[^"\\])+" uses the unsupported flat-file layout\b/;
+var ENCODING_MISMATCH_RE = /^session artifact "(?:\\.|[^"\\])+" uses \.jsonl(?:\.zstd)?, but this backend is configured for compression\b/;
+var RETIRED_POLICY_BASELINE_RE = /^session header uses retired policy baseline fields\b/i;
+var GENERATION_VERSION_MISMATCH_RE = /^session generation filename identifies v\d+, but its header identifies v\d+/i;
+var UNSUPPORTED_MIGRATION_RE = /(?:;\s*source v\d+ artifact remains unchanged\b|conflicts with its parent catalog\b)/i;
+var CORRUPT_LOG_PATH_RE = /^corrupt (?:Zstandard )?session log "([\s\S]+?)": /i;
+var WRAPPED_CORRUPT_LOG_PATH_RE = new RegExp(
+  `^(?:${SERIALIZED_QUERY_PREFIX_SRC}|(?:stored session "[^"\\r\\n]+" is corrupt: )?(?:session "[^"\\r\\n]+": stored log is corrupt: )?(?:Error: )?)corrupt (?:Zstandard )?session log "([\\s\\S]+?)": `,
+  "i"
+);
+var REQUESTED_ID_AFTER_LOG_PATH_RE = /^requested id "([^"\r\n]+)" does not match header id "/i;
+var RAW_LOG_ANNOTATION_RE = /\(raw log:\s*([^)\r\n]+)\)/;
+var QUOTED_SESSION_ID_GLOBAL_RE = /\bsession\s+"([^"]+)"/gi;
+var RAW_LOG_CAPTURE_RE = /\(raw log: ([\s\S]+?\.jsonl(?:\.zstd)?)\)$/;
+var GEN_VERSION_SUFFIX_RE = /\.v(\d+)\.jsonl(?:\.zstd)?$/;
+var SQLITE_TRANSIENT_OR_IO_CODE_RE = /^SQLITE_(?:BUSY|LOCKED|IOERR|NOMEM|FULL|PROTOCOL|INTERRUPT|ABORT|CANTOPEN|READONLY|PERM|NOLFS|AUTH)/;
+function isHistoricalRawLog(rawPath) {
+  const match = GEN_VERSION_SUFFIX_RE.exec(rawPath);
+  if (match === null) return /\.jsonl(?:\.zstd)?$/.test(rawPath);
+  return Number(match[1]) < 4;
+}
+function collectErrorChain(error) {
+  const nodes = [];
+  const seen = /* @__PURE__ */ new Set();
+  const stack = [error];
+  while (stack.length > 0) {
+    const current2 = stack.pop();
+    if (current2 === void 0 || current2 === null || typeof current2 !== "object") continue;
+    if (seen.has(current2)) continue;
+    seen.add(current2);
+    nodes.push(current2);
+    if (Array.isArray(current2.errors)) {
+      for (let i = current2.errors.length - 1; i >= 0; i -= 1) stack.push(current2.errors[i]);
+    }
+    if (current2.cause !== void 0 && current2.cause !== null) stack.push(current2.cause);
+  }
+  return nodes;
+}
+function hasLiveCause(node) {
+  return node?.cause !== void 0 && node.cause !== null || Array.isArray(node?.errors) && node.errors.length > 0;
+}
+function isCompressionDecodeError(node) {
+  return typeof node?.code === "string" && (node.code.startsWith("ZSTD_") || node.code.startsWith("ERR_ZSTD") || node.code.startsWith("Z_"));
+}
+function isAbortOrTimeoutNode(node) {
+  if (node?.name === "AbortError" || node?.name === "TimeoutError") return true;
+  return typeof node?.code === "string" && ABORT_OR_TIMEOUT_CODES.has(node.code);
+}
+function isSystemOrSqliteError(node) {
+  if (node === void 0 || node === null || typeof node !== "object") return false;
+  if (isCompressionDecodeError(node)) return false;
+  if (typeof node.syscall === "string") return true;
+  if (typeof node.errcode === "number") return true;
+  if (typeof node.code === "string") {
+    if (node.code === "ERR_SQLITE_ERROR" || SQLITE_TRANSIENT_OR_IO_CODE_RE.test(node.code)) return true;
+    if (/^E(?!RR_)[A-Z0-9_]+$/.test(node.code)) return true;
+  }
+  return typeof node.errno === "number";
+}
+function hasExcludedCause(chain) {
+  for (const node of chain) {
+    if (isAbortOrTimeoutNode(node) || isSystemOrSqliteError(node)) return true;
+  }
+  let historicalRawLogPath;
+  let historicalIndex = -1;
+  for (let i = 0; i < chain.length; i += 1) {
+    const node = chain[i];
+    const msg = String(node.message ?? "");
+    const rawMatch = RAW_LOG_CAPTURE_RE.exec(msg);
+    if (ENCODING_MISMATCH_RE.test(msg) || LEGACY_FLAT_LAYOUT_RE.test(msg)) return true;
+    if (node.name === "SessionFormatUnsupportedError" || node.name === "SessionFormatUnsupportedMigrationError") {
+      const msgWithoutRawLog = rawMatch !== null ? msg.slice(0, rawMatch.index).trimEnd() : msg;
+      if (UNSUPPORTED_MIGRATION_RE.test(msgWithoutRawLog)) return true;
+      if (rawMatch !== null && isHistoricalRawLog(rawMatch[1])) return true;
+    }
+    if (historicalRawLogPath === void 0 && node.name === "SessionPersistenceCorruptionError" && rawMatch !== null && isHistoricalRawLog(rawMatch[1])) {
+      historicalRawLogPath = rawMatch[1];
+      historicalIndex = i;
+    }
+  }
+  if (historicalRawLogPath !== void 0) {
+    for (let i = historicalIndex + 1; i < chain.length; i += 1) {
+      const msg = String(chain[i].message ?? "");
+      if (RETIRED_POLICY_BASELINE_RE.test(msg) || GENERATION_VERSION_MISMATCH_RE.test(msg)) {
+        return true;
+      }
+      const pathMatch = CORRUPT_LOG_PATH_RE.exec(msg);
+      if (pathMatch !== null && pathMatch[1] !== historicalRawLogPath) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+function isUnwrappedPersistenceCorruptNode(node) {
+  if (node.code !== void 0 && node.code !== null && node.code !== "") return false;
+  const msg = String(node.message ?? "");
+  return PERMANENT_PERSISTENCE_CAUSE_RE.test(msg) || DUPLICATE_SESSION_ID_RE.test(msg);
+}
+function hasPersistenceCorruptCause(chain) {
+  for (let i = 1; i < chain.length; i += 1) {
+    const node = chain[i];
+    if (typeof node.name === "string" && EXPLICIT_CORRUPT_ERROR_NAMES.has(node.name)) return true;
+    if (typeof node.code === "string" && PERSISTENCE_CORRUPT_ERROR_CODES.has(node.code)) return true;
+    if (node.code === "SESSION_QUERY_CORRUPT_SESSION" && CORRUPT_MESSAGE_RE.test(String(node.message ?? ""))) {
+      return true;
+    }
+    if (node.code === PERSISTENCE_FAILED_CODE) {
+      if (!hasLiveCause(node) && SERIALIZED_PERSISTENCE_CORRUPT_RE.test(String(node.message ?? ""))) {
+        return true;
+      }
+      continue;
+    }
+    if (isUnwrappedPersistenceCorruptNode(node)) return true;
+  }
+  return false;
+}
+function errorMessages(error) {
+  if (error === void 0 || error === null) return [];
+  if (typeof error !== "object") return [String(error)];
+  return collectErrorChain(error).map((node) => String(node?.message ?? node));
+}
+function collectRawLogPaths(error) {
+  const paths = [];
+  for (const message of errorMessages(error)) {
+    const match = RAW_LOG_ANNOTATION_RE.exec(message);
+    const path2 = match?.[1]?.trim();
+    if (path2 && path2.length > 0 && !paths.includes(path2)) paths.push(path2);
+  }
+  return paths;
+}
+function collectCorruptLogPaths(error) {
+  const paths = [];
+  for (const message of errorMessages(error)) {
+    const match = WRAPPED_CORRUPT_LOG_PATH_RE.exec(message);
+    const path2 = match?.[1];
+    if (path2 && path2.length > 0 && !paths.includes(path2)) paths.push(path2);
+  }
+  return paths;
+}
+function collectErrorSessionIds(error) {
+  if (error === void 0 || error === null || typeof error !== "object") return [];
+  const ids = [];
+  for (const node of collectErrorChain(error)) {
+    if (typeof node.sessionId === "string" && node.sessionId !== "") ids.push(node.sessionId);
+    if (typeof node.details?.sessionId === "string" && node.details.sessionId !== "") ids.push(node.details.sessionId);
+  }
+  return ids;
+}
+function collectQuotedSessionIds(error) {
+  const ids = [];
+  for (const message of errorMessages(error)) {
+    for (const match of message.matchAll(QUOTED_SESSION_ID_GLOBAL_RE)) {
+      ids.push(match[1]);
+    }
+  }
+  return ids;
+}
+function collectDuplicateSessionIds(error) {
+  const ids = [];
+  for (const message of errorMessages(error)) {
+    const match = WRAPPED_DUPLICATE_SESSION_ID_RE.exec(message);
+    if (match !== null) ids.push(match[1]);
+  }
+  return ids;
+}
+function collectRequestedSessionIds(error) {
+  const ids = [];
+  for (const message of errorMessages(error)) {
+    const match = WRAPPED_CORRUPT_LOG_PATH_RE.exec(message);
+    if (match === null) continue;
+    const detail = message.slice(match.index + match[0].length);
+    const req = REQUESTED_ID_AFTER_LOG_PATH_RE.exec(detail);
+    if (req !== null) ids.push(req[1]);
+  }
+  return ids;
+}
+function collectDirectQuotedSessionIds(error) {
+  const ids = [];
+  for (const message of errorMessages(error)) {
+    const body = message.replace(SERIALIZED_QUERY_PREFIX_RE, "");
+    for (const match of body.matchAll(QUOTED_SESSION_ID_GLOBAL_RE)) {
+      ids.push(match[1]);
+    }
+  }
+  return ids;
+}
+function isPersistenceListingError(error) {
+  return errorMessages(error).some((message) => PERSISTENCE_LISTING_PREFIX_RE.test(message));
+}
+function parseLogPathParts(rawPath) {
+  const normalized2 = rawPath.replaceAll("\\", "/");
+  const parts = normalized2.split("/").filter(Boolean);
+  const file = parts.at(-1) ?? "";
+  const parent = parts.at(-2) ?? "";
+  const stem = file.replace(/\.v\d+\.jsonl(?:\.zstd)?$|\.jsonl(?:\.zstd)?$/i, "");
+  return { file, parent, stem };
+}
+function isMatchingLogPath(sessionId, rawPath) {
+  if (typeof rawPath !== "string" || rawPath === "") return false;
+  const { file, parent, stem } = parseLogPathParts(rawPath);
+  return file === sessionId || stem === sessionId || stem === "session" && parent === sessionId;
+}
+function extractRawLogPath(error) {
+  return collectRawLogPaths(error)[0];
+}
+function corruptLogPathFromError(error) {
+  return collectCorruptLogPaths(error)[0];
+}
+function errorSessionId(error) {
+  return collectErrorSessionIds(error)[0];
+}
+function quotedSessionIdFromError(error) {
+  return collectQuotedSessionIds(error)[0];
+}
+function duplicateSessionIdFromError(error) {
+  return collectDuplicateSessionIds(error)[0];
+}
+function isForeignRawLogPath(sessionId, rawPath) {
+  if (typeof rawPath !== "string" || rawPath === "") return false;
+  const { file, parent, stem } = parseLogPathParts(rawPath);
+  if (file === sessionId || stem === sessionId || stem === "session" && parent === sessionId) {
+    return false;
+  }
+  if (stem === "session") return parent !== "" && parent !== "." && parent !== "..";
+  return stem !== "" && SESSION_ID_RE.test(stem);
+}
+function analyzeSessionErrorOwnership(error, sessionId) {
+  if (error === void 0 || error === null || typeof sessionId !== "string" || sessionId === "") {
+    return { foreignId: false, unattributedListing: false, suspiciousPaths: [] };
+  }
+  const structuredIds = collectErrorSessionIds(error);
+  if (structuredIds.some((id) => id !== sessionId)) {
+    return { foreignId: true, unattributedListing: false, suspiciousPaths: [] };
+  }
+  const duplicateIds = collectDuplicateSessionIds(error);
+  if (duplicateIds.some((id) => id !== sessionId)) {
+    return { foreignId: true, unattributedListing: false, suspiciousPaths: [] };
+  }
+  const quotedIds = collectQuotedSessionIds(error);
+  if (quotedIds.some((id) => id !== sessionId)) {
+    return { foreignId: true, unattributedListing: false, suspiciousPaths: [] };
+  }
+  const requestedIds = collectRequestedSessionIds(error);
+  if (requestedIds.some((id) => id !== sessionId)) {
+    return { foreignId: true, unattributedListing: false, suspiciousPaths: [] };
+  }
+  const directQuotedMatchesSession = collectDirectQuotedSessionIds(error).includes(sessionId);
+  const hasDirectIdMatch = structuredIds.includes(sessionId) || duplicateIds.includes(sessionId) || quotedIds.includes(sessionId) || requestedIds.includes(sessionId);
+  const listing = isPersistenceListingError(error);
+  const corruptPaths = collectCorruptLogPaths(error);
+  const rawPaths = directQuotedMatchesSession ? [] : collectRawLogPaths(error);
+  const paths = [.../* @__PURE__ */ new Set([...corruptPaths, ...rawPaths])];
+  if (listing && !hasDirectIdMatch && paths.length === 0) {
+    return { foreignId: false, unattributedListing: true, suspiciousPaths: [] };
+  }
+  const suspiciousPaths = paths.filter((path2) => isForeignRawLogPath(sessionId, path2) || listing && !hasDirectIdMatch && !isMatchingLogPath(sessionId, path2));
+  return { foreignId: false, unattributedListing: false, suspiciousPaths };
+}
+function isForeignSessionError(error, sessionId) {
+  const ownership = analyzeSessionErrorOwnership(error, sessionId);
+  return ownership.foreignId || ownership.unattributedListing || ownership.suspiciousPaths.length > 0;
+}
+function isPersistenceWrappedCorruptSessionError(error) {
+  if (error === void 0 || error === null || typeof error !== "object") return false;
+  if (error.code !== PERSISTENCE_FAILED_CODE) return false;
+  const chain = collectErrorChain(error);
+  if (hasExcludedCause(chain)) return false;
+  if (hasPersistenceCorruptCause(chain)) return true;
+  if (!hasLiveCause(error)) {
+    return SERIALIZED_PERSISTENCE_CORRUPT_RE.test(String(error.message ?? ""));
+  }
+  return false;
+}
+function isDirectPersistenceCorruptError(error) {
+  if (error === void 0 || error === null || typeof error !== "object") return false;
+  if (!isUnwrappedPersistenceCorruptNode(error)) return false;
+  return !hasExcludedCause(collectErrorChain(error));
+}
+function isGatewayWrappedCorruptSessionError(error) {
+  if (error === void 0 || error === null || typeof error !== "object") return false;
+  return typeof error.code === "string" && GATEWAY_WRAPPED_ERROR_CODES.has(error.code) && isCorruptSessionError(error);
+}
+function hasExplicitCorruptSessionCode(error) {
+  if (error === void 0 || error === null || typeof error !== "object") return false;
+  if (typeof error.code !== "string" || !EXPLICIT_CORRUPT_ERROR_CODES.has(error.code)) return false;
+  return !hasExcludedCause(collectErrorChain(error));
+}
+function isExplicitCorruptSessionError(error) {
+  if (error === void 0 || error === null || typeof error !== "object") return false;
+  if (hasExplicitCorruptSessionCode(error)) return true;
+  if (typeof error.name === "string" && EXPLICIT_CORRUPT_ERROR_NAMES.has(error.name)) {
+    return !hasExcludedCause(collectErrorChain(error));
+  }
+  return false;
+}
 function isCorruptSessionError(error) {
   if (error === void 0 || error === null) return false;
-  if (error.name === "SessionPersistenceCorruptionError" || error.name === "SessionFormatError") return true;
-  if (error.code === "session/log_unreadable" || error.code === "SESSION_DATA_CORRUPT" || error.code === "bot/session-corrupt") return true;
+  if (typeof error === "object") {
+    const chain = collectErrorChain(error);
+    if (hasExcludedCause(chain)) return false;
+    if (typeof error.name === "string" && EXPLICIT_CORRUPT_ERROR_NAMES.has(error.name)) return true;
+    if (typeof error.code === "string" && PERSISTENCE_CORRUPT_ERROR_CODES.has(error.code)) return true;
+    if (error.code === PERSISTENCE_FAILED_CODE) {
+      if (hasPersistenceCorruptCause(chain)) return true;
+      return !hasLiveCause(error) && SERIALIZED_PERSISTENCE_CORRUPT_RE.test(String(error.message ?? ""));
+    }
+    if (error.code !== void 0 && error.code !== null && error.code !== "") {
+      const code = String(error.code);
+      if (!MESSAGE_MATCHABLE_ERROR_CODES.has(code)) return false;
+      if (GATEWAY_WRAPPED_ERROR_CODES.has(code) && hasPersistenceCorruptCause(chain)) return true;
+    }
+  }
   const message = String(error?.message ?? error);
   return CORRUPT_MESSAGE_RE.test(message);
 }
@@ -122759,50 +123647,84 @@ function SessionRecoveryCard({
 }) {
   const [expanded, setExpanded] = (0, import_react131.useState)(false);
   const [starting, setStarting] = (0, import_react131.useState)(false);
-  const [copied, setCopied] = (0, import_react131.useState)("");
+  const [copied, setCopied] = (0, import_react131.useState)(null);
   const timerRef = (0, import_react131.useRef)(null);
+  const copySeqRef = (0, import_react131.useRef)(0);
+  const timerTokenRef = (0, import_react131.useRef)(0);
   const activeSessionRef = (0, import_react131.useRef)(record?.sessionId ?? null);
+  const copiedRef = (0, import_react131.useRef)(null);
   const mountedRef = (0, import_react131.useRef)(true);
-  (0, import_react131.useEffect)(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (timerRef.current !== null) clearTimeout(timerRef.current);
-    };
-  }, []);
-  (0, import_react131.useEffect)(() => {
-    activeSessionRef.current = record?.sessionId ?? null;
-    setExpanded(false);
-    setStarting(false);
-    setCopied("");
+  const clearCopiedTimer = () => {
     if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-  }, [record?.sessionId]);
-  if (!record) return null;
-  const status = record.status || "unknown";
-  const repairable = record.repairable === true;
+    timerTokenRef.current += 1;
+  };
+  const status = record?.status || "unknown";
+  const repairable = record?.repairable === true;
   const canStartNewChat = typeof onStartNewChat === "function";
-  const shell = record.shell === "powershell" ? "powershell" : "posix";
+  const shell = record?.shell === "powershell" ? "powershell" : "posix";
   const shellLabel = shellDisplayName(shell);
-  const checkCommand = record.checkCommand || buildSessionRecoveryCommands(record.logPath, { platform: shell === "powershell" ? "win32" : "posix" }).checkCommand;
-  const repairCommand = record.repairCommand || record.recoveryCommand || checkCommand;
+  const checkCommand = record ? record.checkCommand || buildSessionRecoveryCommands(record.logPath, { platform: shell === "powershell" ? "win32" : "posix" }).checkCommand : "";
+  const repairCommand = record ? record.repairCommand || record.recoveryCommand || checkCommand : "";
   const primaryCommand = repairable ? repairCommand : checkCommand;
+  const logPath = record?.logPath ?? "";
+  const copyTargetsRef = (0, import_react131.useRef)({ path: logPath, check: checkCommand, primary: primaryCommand });
+  copyTargetsRef.current = { path: logPath, check: checkCommand, primary: primaryCommand };
+  copiedRef.current = copied;
+  (0, import_react131.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearCopiedTimer();
+    };
+  }, []);
+  (0, import_react131.useEffect)(() => {
+    activeSessionRef.current = record?.sessionId ?? null;
+    copySeqRef.current += 1;
+    setExpanded(false);
+    setStarting(false);
+    setCopied(null);
+    clearCopiedTimer();
+  }, [record?.sessionId]);
+  (0, import_react131.useEffect)(() => {
+    const prev = copiedRef.current;
+    if (!prev) return;
+    if (copyTargetsRef.current[prev.key] === prev.text) return;
+    clearCopiedTimer();
+    setCopied(null);
+  }, [primaryCommand, checkCommand, logPath]);
+  if (!record) return null;
   const docsUrl = typeof record.docsUrl === "string" && /^https:\/\//i.test(record.docsUrl) ? record.docsUrl : OFFLINE_REPAIR_DOCS_URL;
   const hasViolations = typeof record.violationSummary === "string" && record.violationSummary !== "" && record.violationSummary !== "none";
+  const runCopyText = (text) => Promise.resolve().then(() => copyText(text)).catch(() => false);
   const copy2 = (key, text) => {
     if (!text) return;
-    void Promise.resolve(copyText(text)).then((ok) => {
-      if (ok === false || !mountedRef.current) return;
-      setCopied(key);
-      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    const targetSessionId = record.sessionId ?? null;
+    const seq = ++copySeqRef.current;
+    void runCopyText(text).then((ok) => {
+      if (!mountedRef.current || activeSessionRef.current !== targetSessionId || copySeqRef.current !== seq || copyTargetsRef.current[key] !== text) {
+        return;
+      }
+      clearCopiedTimer();
+      if (ok === false) {
+        setCopied(null);
+        return;
+      }
+      setCopied({ key, text });
+      const timerToken = timerTokenRef.current;
       timerRef.current = setTimeout(() => {
         timerRef.current = null;
-        if (mountedRef.current) setCopied("");
+        if (mountedRef.current && activeSessionRef.current === targetSessionId && timerTokenRef.current === timerToken) {
+          setCopied(null);
+        }
       }, 1500);
     });
   };
+  const pathCopied = copied?.key === "path" && copied.text === logPath;
+  const checkCopied = copied?.key === "check" && copied.text === checkCommand;
+  const primaryCopied = copied?.key === "primary" && copied.text === primaryCommand;
   const handleStartNewChat = () => {
     if (!canStartNewChat || starting) return;
     const targetSessionId = record.sessionId ?? null;
@@ -122872,11 +123794,12 @@ function SessionRecoveryCard({
         { className: "bt-sr-drawer", "data-sr-drawer": "" },
         (0, import_react131.createElement)("p", { className: "bt-sr-note" }, repairable ? t("Quit DS Bot first, then run this command in {shell}. A verified .bak backup is saved before replacing the log.", { shell: shellLabel }) : t("Quit DS Bot first, then run this check command in {shell} to inspect format errors.", { shell: shellLabel })),
         (0, import_react131.createElement)(DeepViewCode, {
+          key: primaryCommand,
           label: repairable ? t("Repair command ({shell})", { shell: shellLabel }) : t("Check command ({shell})", { shell: shellLabel }),
           text: primaryCommand,
           foldLines: 4,
           foldChars: 1400,
-          onCopy: (text) => copyText(text)
+          onCopy: runCopyText
         }),
         record.logPath ? (0, import_react131.createElement)(
           "div",
@@ -122886,10 +123809,10 @@ function SessionRecoveryCard({
           (0, import_react131.createElement)("button", {
             type: "button",
             className: "bt-mini dsb-tool-copy",
-            "aria-label": copied === "path" ? t("Copied") : t("Copy log path"),
-            title: copied === "path" ? t("Copied") : t("Copy log path"),
+            "aria-label": pathCopied ? t("Copied") : t("Copy log path"),
+            title: pathCopied ? t("Copied") : t("Copy log path"),
             onClick: () => copy2("path", record.logPath)
-          }, copied === "path" ? (0, import_react131.createElement)(CheckIcon) : (0, import_react131.createElement)(CopyIcon))
+          }, pathCopied ? (0, import_react131.createElement)(CheckIcon) : (0, import_react131.createElement)(CopyIcon))
         ) : null,
         hasViolations ? (0, import_react131.createElement)("p", { className: "bt-sr-meta" }, t("Detected: {summary}", { summary: record.violationSummary })) : !repairable && record.reason ? (0, import_react131.createElement)("p", { className: "bt-sr-meta" }, record.reason) : null,
         (0, import_react131.createElement)(
@@ -122908,12 +123831,12 @@ function SessionRecoveryCard({
               type: "button",
               className: "bt-q-btn bt-sr-btn",
               onClick: () => copy2("check", checkCommand)
-            }, copied === "check" ? t("Copied") : t("Copy check command")) : null,
+            }, checkCopied ? t("Copied") : t("Copy check command")) : null,
             (0, import_react131.createElement)("button", {
               type: "button",
               className: "bt-q-btn bt-sr-btn",
               onClick: () => copy2("primary", primaryCommand)
-            }, copied === "primary" ? t("Copied") : repairable ? t("Copy repair command") : t("Copy check command"))
+            }, primaryCopied ? t("Copied") : repairable ? t("Copy repair command") : t("Copy check command"))
           )
         )
       ) : null
@@ -122931,7 +123854,7 @@ function SessionRecoveryTail({ ctx }) {
     return current2 === sessionId ? bot.id : null;
   });
   const openError = ctx.use.session?.((s) => s?.openState === "error" ? s.openError ?? null : null) ?? null;
-  const openCorrupt = isCorruptSessionError(openError);
+  const openCorrupt = isExplicitCorruptSessionError(openError) || isCorruptSessionError(openError);
   const openErrorKey = openCorrupt ? `${openError?.code ?? ""}\0${openError?.message ?? String(openError ?? "")}` : "";
   const probeKey = sessionId && openCorrupt ? `${sessionId}\0${openErrorKey}` : null;
   const [probe, setProbe] = (0, import_react131.useState)({ key: null, status: "idle", record: null });
@@ -122956,6 +123879,7 @@ function SessionRecoveryTail({ ctx }) {
   if (record === null) return null;
   const onStartNewChat = recoverableBotId && typeof ctx.actions?.recoverOpening === "function" ? () => ctx.actions.recoverOpening(recoverableBotId) : null;
   return (0, import_react131.createElement)(SessionRecoveryCard, {
+    key: record.sessionId ?? sessionId ?? "session-recovery",
     record,
     loading: rosterRecord === null && activeProbe?.status === "loading",
     onStartNewChat
