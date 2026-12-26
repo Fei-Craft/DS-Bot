@@ -7901,4 +7901,274 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.notEqual(rt.coordDb.getWork(wNoAgent.workId).status, 'needs_verification', 'must proceed to D2 verification and resume when agent is undefined')
     assert.notEqual(rt.coordDb.getWork(wNoSession.workId).status, 'needs_verification', 'must proceed to D2 verification and resume when agent.session is undefined')
   })
+
+  it('Round 8 P1-1: clearTurnDeliveryEvidence and finalizeDeferredSessionRelease preserve unrelated unnumbered claimedInboxEvidence keys', async () => {
+    const agents = new Map()
+    const { ctx, rt } = makeHarness({ agents })
+    ctx.sessionController.deliveryStatus = async () => ({ status: 'not_found', consumed: false })
+    const siblingCalls = []
+    rt.onSessionReleased((sid, info) => { siblingCalls.push({ sid, reason: info.reason }) })
+
+    // Subcase A: W1 (K1) runs turn 1; W2 (K2) is held & evicted on part-switched; DSH claims W2 with
+    // unnumbered turn (`turn: undefined` -> bucket -1) before turn 1 ends. Turn 1 ending MUST clear only K1
+    // and preserve K2 in claimedInboxEvidence so eviction sweep retains W2 instead of requeuing it.
+    const sidA = 'sess-r8-p11-a'
+    const agA = makeFakeAgent(sidA, { status: 'running', queueInInbox: true })
+    agents.set(sidA, agA)
+    const { work: w1 } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r8-1a', sessionId: sidA, deliveryKey: 'dk-r8-1a-w1', withUnreadFollowUp: false })
+    const { work: w2 } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r8-1a', sessionId: sidA, deliveryKey: 'dk-r8-1a-w2', withUnreadFollowUp: false })
+
+    assert.equal((await rt.adoptActiveDelivery(w1, sidA, { status: 'running', consumed: true, turn: 1 })).adopted, true)
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: sidA, turn: 1 })
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: sidA, turn: 1, source: { idempotencyKey: 'dk-r8-1a-w1' } })
+    assert.equal((await rt.adoptActiveDelivery(w2, sidA, { status: 'queued' })).held, true)
+
+    rt.releaseSession(sidA, { reason: 'part-switched', force: true })
+    ctx.emit('agent/inbox/claimed', {
+      agent: agA,
+      message: { id: 'm-r8-w2', source: { idempotencyKey: 'dk-r8-1a-w2', coordWorkId: w2.workId, coordClaimToken: w2.claimToken, coordDeliveryKey: 'dk-r8-1a-w2' } },
+    })
+
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sidA, turn: 1, reasonKind: 'completed', text: 'w1 done' })
+    await new Promise(resolve => setTimeout(resolve, 40))
+    assert.equal(rt.coordDb.getWork(w1.workId).status, 'done')
+    assert.equal(rt.hasActiveWorkClaim(w2.workId), true, 'unnumbered claimed K2 must survive clearTurnDeliveryEvidence for turn 1')
+    assert.equal(rt.coordDb.getWork(w2.workId).status, 'running')
+    assert.equal(siblingCalls.filter(c => c.sid === sidA).length, 0)
+
+    // Subcase B: abortWorkExecution passes ignoreDeliveryKey=K1 while K1 and K2 share bucket -1 ->
+    // finalizeDeferredSessionRelease must remove ONLY K1 and preserve K2 for the eviction sweep.
+    const sidB = 'sess-r8-p11-b'
+    const agB = makeFakeAgent(sidB, { status: 'running', queueInInbox: true })
+    agents.set(sidB, agB)
+    const { work: wb1 } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r8-1b', sessionId: sidB, deliveryKey: 'dk-r8-1b-w1', withUnreadFollowUp: false })
+    const { work: wb2 } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r8-1b', sessionId: sidB, deliveryKey: 'dk-r8-1b-w2', withUnreadFollowUp: false })
+
+    assert.equal((await rt.adoptActiveDelivery(wb1, sidB, { status: 'running', consumed: true, turn: 1 })).adopted, true)
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: sidB, turn: 1 })
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: sidB, turn: 1, source: { idempotencyKey: 'dk-r8-1b-w1' } })
+    assert.equal((await rt.adoptActiveDelivery(wb2, sidB, { status: 'queued' })).held, true)
+
+    rt.releaseSession(sidB, { reason: 'part-switched', force: true })
+    // Put both K1 and K2 into bucket -1.
+    ctx.emit('agent/inbox/claimed', {
+      agent: agB,
+      message: { id: 'm-r8-wb1', source: { idempotencyKey: 'dk-r8-1b-w1', coordWorkId: wb1.workId, coordClaimToken: wb1.claimToken, coordDeliveryKey: 'dk-r8-1b-w1' } },
+    })
+    ctx.emit('agent/inbox/claimed', {
+      agent: agB,
+      message: { id: 'm-r8-wb2', source: { idempotencyKey: 'dk-r8-1b-w2', coordWorkId: wb2.workId, coordClaimToken: wb2.claimToken, coordDeliveryKey: 'dk-r8-1b-w2' } },
+    })
+
+    await rt.abortWorkExecution(wb1.workId, { reason: 'stop wb1' })
+    await new Promise(resolve => setTimeout(resolve, 40))
+    assert.equal(rt.coordDb.getWork(wb1.workId).status, 'stopped')
+    assert.equal(rt.hasActiveWorkClaim(wb2.workId), true, 'deleting ignoreDeliveryKey K1 must NOT wipe sibling K2 in bucket -1')
+    assert.equal(rt.coordDb.getWork(wb2.workId).status, 'running')
+    assert.equal(siblingCalls.filter(c => c.sid === sidB).length, 0)
+  })
+
+  it('Round 8 P1-2: preListener flush preserves newer permanent release reason and deferMicrotask never drops outer release', async () => {
+    const agents = new Map()
+    const { ctx, rt } = makeHarness({ agents })
+    const siblingCalls = []
+    rt.onSessionReleased((sid, info) => { siblingCalls.push({ sid, reason: info.reason }) })
+
+    // Subcase A: deferred release recorded 'archived', then work completes/becomes terminal and stronger
+    // 'bot-deleted' release fires -> sibling listeners MUST receive 'bot-deleted' (never masked by 'archived').
+    const sidA = 'sess-r8-p12-upgrade'
+    const agA = makeFakeAgent(sidA, { status: 'running', queueInInbox: true })
+    agents.set(sidA, agA)
+    const { work: wA } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r8-2a', sessionId: sidA, deliveryKey: 'dk-r8-2a', withUnreadFollowUp: false })
+    assert.equal((await rt.adoptActiveDelivery(wA, sidA, { status: 'running', consumed: true, turn: 1 })).adopted, true)
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: sidA, turn: 1 })
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: sidA, turn: 1, source: { idempotencyKey: 'dk-r8-2a' } })
+    ctx.emit('workspace/session-archived', { sessionId: sidA })
+    assert.equal(rt.isSessionReleaseDeferred(sidA), true)
+
+    // Agent becomes idle (claim no longer retained on next releaseSession) and bot-deleted fires!
+    agA.status = 'idle'
+    rt.coordDb.stopWork(wA.workId, { reason: 'bot deleted' })
+    assert.equal(rt.releaseSession(sidA, { reason: 'bot-deleted', force: true }), true)
+    assert.deepEqual(
+      siblingCalls.filter(c => c.sid === sidA),
+      [{ sid: sidA, reason: 'bot-deleted' }],
+      'stronger permanent reason bot-deleted must not be masked by stale archived reason or double-dispatched',
+    )
+
+    // Subcase B: flushDeferredSessionRelease({ deferMicrotask: true }) inside a preListener must NOT
+    // suppress synchronous outer releaseSession dispatch or drop sibling cleanup.
+    const sidB = 'sess-r8-p12-microtask'
+    let deferFlag = true
+    const microCalls = []
+    const ctxB = fakeContext()
+    const rtB = {
+      ctx: ctxB,
+      isSessionReleaseDeferred: (id) => id === sidB && deferFlag,
+      warn: () => {},
+    }
+    installSessionLifecycle(rtB)
+    rtB.onSessionReleased((id) => {
+      if (id === sidB && !deferFlag) rtB.flushDeferredSessionRelease(sidB, { deferMicrotask: true })
+    }, { beforeSiblings: true })
+    rtB.onSessionReleased((id, info) => { microCalls.push({ id, reason: info.reason }) })
+
+    // First release defers sibling cleanup under 'archived'.
+    assert.equal(rtB.releaseSession(sidB, { reason: 'archived', force: true }), true)
+    assert.equal(microCalls.length, 0)
+
+    // Second release stops deferring; preListener invokes flushDeferredSessionRelease({ deferMicrotask: true }).
+    deferFlag = false
+    assert.equal(rtB.releaseSession(sidB, { reason: 'room-deleted', force: true }), true)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.deepEqual(microCalls, [{ id: sidB, reason: 'room-deleted' }], 'outer synchronous release must supersede queued microtask without dropping cleanup')
+    await ctxB.dispose()
+  })
+
+  it('Round 8 P1-3: rapid archive/unarchive toggle while recoverUnarchivedHeldWork is in flight chains fresh recovery with valid guard', async () => {
+    const agents = new Map()
+    const { ctx, rt } = makeHarness({ agents })
+    const archivedSet = new Set()
+    ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+    ctx.sessionController.deliveryStatus = async () => ({ status: 'not_found', consumed: false })
+
+    const sid = 'sess-r8-p13-toggle'
+    const ag = makeFakeAgent(sid, { status: 'idle', queueInInbox: true })
+    let resolveCalls = 0
+    let releaseFirstResolve
+    const firstResolveGate = new Promise(r => { releaseFirstResolve = r })
+    let firstResolveEnteredResolve
+    const firstResolveEntered = new Promise(r => { firstResolveEnteredResolve = r })
+    rt.resolveAgent = async (id) => {
+      if (id !== sid) return agents.get(id)
+      resolveCalls += 1
+      if (resolveCalls === 1) {
+        firstResolveEnteredResolve()
+        await firstResolveGate
+      }
+      agents.set(sid, ag)
+      return ag
+    }
+
+    const { work } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-r8-3',
+      sessionId: sid,
+      deliveryKey: 'dk-r8-p13',
+      withUnreadFollowUp: false,
+    })
+    rt.coordDb.pauseWork(work.workId, {
+      status: 'needs_verification',
+      reason: 'session_released_while_held',
+      detail: { sessionId: sid, deliveryKey: 'dk-r8-p13', releaseReason: 'released', deliveryStatus: 'queued' },
+    })
+
+    // 1. First unarchive launches recoverUnarchivedHeldWork (run1) and blocks in resolveAgent.
+    await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sid })
+    await firstResolveEntered
+
+    // 2. Rapid archive invalidates run1's sessionGuard, followed immediately by second unarchive!
+    archivedSet.add(sid)
+    ctx.emit('workspace/session-archived', { sessionId: sid })
+    archivedSet.delete(sid)
+    await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sid })
+
+    // 3. Unblock run1: chained follow-up recovery must run with a fresh valid guard and resume work!
+    releaseFirstResolve()
+    await new Promise(resolve => setTimeout(resolve, 80))
+
+    assert.notEqual(rt.coordDb.getWork(work.workId).status, 'needs_verification', 'chained recovery after rapid archive/unarchive toggle must resume work instead of dropping')
+    assert.ok(resolveCalls >= 1)
+  })
+
+  it('Round 8 P2-1, P2-2, P2-3: running/queued D2 retries in recoverUnarchivedHeldWork, partial remove_failed best-effort flushes, and iterable archivedSessionIds is recognized', async () => {
+    const agents = new Map()
+    const { ctx, rt } = makeHarness({ agents })
+    rt.schedulerRetryInitialMs = 20
+    rt.schedulerRetryMaxMs = 40
+
+    // P2-1: recoverUnarchivedHeldWork seeing D2 running -> schedules retry instead of clearing and skipping, then settles once completed.
+    const sidRun = 'sess-r8-p21-run'
+    agents.set(sidRun, makeFakeAgent(sidRun, { status: 'idle', queueInInbox: true }))
+    let d2Phase = 'running'
+    ctx.sessionController.deliveryStatus = async () => (
+      d2Phase === 'running'
+        ? { status: 'running', consumed: true, turn: 1 }
+        : { status: 'completed', consumed: true, turn: 1, assistantText: 'done after running retry' }
+    )
+    const { work: wRun } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-r8-p21',
+      sessionId: sidRun,
+      deliveryKey: 'dk-r8-p21',
+      withUnreadFollowUp: false,
+    })
+    rt.coordDb.pauseWork(wRun.workId, {
+      status: 'needs_verification',
+      reason: 'session_released_while_held',
+      detail: { sessionId: sidRun, deliveryKey: 'dk-r8-p21', releaseReason: 'released', deliveryStatus: 'queued', removeFailed: true },
+    })
+    await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sidRun })
+    await new Promise(resolve => setTimeout(resolve, 30))
+    assert.equal(rt.coordDb.getWork(wRun.workId).status, 'needs_verification')
+
+    d2Phase = 'completed'
+    await new Promise(resolve => setTimeout(resolve, 100))
+    assert.equal(rt.coordDb.getWork(wRun.workId).status, 'done', 'retryable D2=running must stay scheduled and settle once turn completes')
+
+    // P2-2: partial remove_failed (1st matching entry removed, 2nd fails) attempts best-effort flush.
+    const sidPartRm = 'sess-r8-p22-partrm'
+    let flushAttempts = 0
+    ctx.sessions = {
+      async flush() {
+        flushAttempts += 1
+        return true
+      },
+    }
+    const agPartRm = makeFakeAgent(sidPartRm, { status: 'idle', queueInInbox: true })
+    let removeIdx = 0
+    const origRemove = agPartRm.inbox.remove.bind(agPartRm.inbox)
+    agPartRm.inbox.remove = (id) => {
+      removeIdx += 1
+      if (removeIdx === 2) return false
+      return origRemove(id)
+    }
+    agents.set(sidPartRm, agPartRm)
+    const { work: wPartRm } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-r8-p22',
+      sessionId: sidPartRm,
+      deliveryKey: 'dk-r8-p22',
+      withUnreadFollowUp: false,
+    })
+    agPartRm.inbox.nextTurn.push(
+      { id: 'dup-1', content: 'a', source: { idempotencyKey: 'dk-r8-p22', coordWorkId: wPartRm.workId } },
+      { id: 'dup-2', content: 'b', source: { idempotencyKey: 'dk-r8-p22', coordWorkId: wPartRm.workId } },
+    )
+    let ensureEnteredResolve
+    const ensureEntered = new Promise(r => { ensureEnteredResolve = r })
+    let releaseEnsure
+    const ensureGate = new Promise(r => { releaseEnsure = r })
+    const origEnsure = rt.ensureCapabilities
+    rt.ensureCapabilities = async (id) => {
+      if (id === sidPartRm) {
+        ensureEnteredResolve()
+        await ensureGate
+      }
+    }
+    const pPartRm = rt.adoptActiveDelivery(wPartRm, sidPartRm, { status: 'queued' })
+    await ensureEntered
+    ctx.emit('workspace/session-archived', { sessionId: sidPartRm })
+    releaseEnsure()
+    await pPartRm
+    rt.ensureCapabilities = origEnsure
+    assert.ok(flushAttempts >= 1, 'partial remove_failed after removing 1st entry must attempt best-effort flush')
+    assert.equal(rt.coordDb.getWork(wPartRm.workId).pauseDetail?.removeFailed, true)
+
+    // P2-3: generic Symbol.iterator archivedSessionIds (neither Array nor Set.has) is recognized consistently.
+    const sidIter = 'sess-r8-p23-iter'
+    const customIterable = { *[Symbol.iterator]() { yield sidIter } }
+    ctx.workspaceRegistry = { archivedSessionIds: customIterable }
+    await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sidIter })
+    assert.equal(rt.isSessionUnarchiving(sidIter), true, 'generic Symbol.iterator archivedSessionIds must be recognized by session-lifecycle')
+    ctx.workspaceRegistry = { archivedSessionIds: { *[Symbol.iterator]() { yield sidIter } } }
+    assert.equal(rt.isSessionUnarchiving(sidIter), false, 'replaced iterable snapshot must clear unarchiving state')
+  })
 })

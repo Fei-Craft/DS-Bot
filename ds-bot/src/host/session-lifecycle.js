@@ -21,10 +21,14 @@ export function install(rt) {
   const UNARCHIVING_GRACE_MS = 5_000
   let disposed = false
 
-  const registryContainsArchived = (archived, sessionId) => (
-    (typeof archived?.has === 'function' && archived.has(sessionId))
-    || (Array.isArray(archived) && archived.includes(sessionId))
-  )
+  const registryContainsArchived = (archived, sessionId) => {
+    if (typeof archived?.has === 'function') return archived.has(sessionId)
+    if (Array.isArray(archived)) return archived.includes(sessionId)
+    if (typeof archived?.[Symbol.iterator] === 'function') {
+      for (const item of archived) if (item === sessionId) return true
+    }
+    return false
+  }
 
   const pruneStaleUnarchivingSessions = (archived = ctx.workspaceRegistry?.archivedSessionIds) => {
     if (unarchivingSessions.size === 0) return
@@ -122,17 +126,35 @@ export function install(rt) {
     return pending.length > 0 ? Promise.all(pending).then(() => {}) : undefined
   }
 
-  function markPreListenerFlushed(sessionId, targetListeners) {
+  function markPreListenerFlushed(sessionId, targetListeners, dispatchedReason) {
     const scopes = preListenerFlushScopes.get(sessionId)
     if (scopes === undefined) return
     for (const scope of scopes) {
+      // Only suppress the outer `releaseSession` dispatch when the synchronous flush
+      // actually dispatched with a reason covering the outer release (exact match, or
+      // any non-volatile reason covering the generic `'released'` default).
+      const covers = scope.reason === dispatchedReason
+        || (scope.reason === 'released'
+          && typeof dispatchedReason === 'string'
+          && dispatchedReason !== ''
+          && dispatchedReason !== 'idle-unload')
+      if (!covers) continue
       for (const listener of targetListeners) scope.flushedListeners.add(listener)
     }
   }
 
-  const selectDeferredFlushListeners = (sessionId, entry) => {
+  const resolveFlushReason = (deferredReason, explicitReason) => {
+    if (typeof explicitReason === 'string' && explicitReason !== '' && explicitReason !== 'idle-unload') {
+      if (explicitReason !== 'released' || deferredReason === 'idle-unload' || !deferredReason) {
+        return explicitReason
+      }
+    }
+    return deferredReason ?? explicitReason ?? 'released'
+  }
+
+  const selectDeferredFlushListeners = (sessionId, entry, effectiveReason = entry.reason) => {
     if (entry.force || !isActiveOwner(sessionId)) return Array.from(entry.listeners.keys())
-    if (entry.reason !== 'archived') return []
+    if (effectiveReason !== 'archived') return []
     const selected = []
     for (const [listener, meta] of entry.listeners.entries()) {
       if (meta?.includeActiveOwnerOnArchive === true) selected.push(listener)
@@ -140,32 +162,32 @@ export function install(rt) {
     return selected
   }
 
-  function flushDeferredSessionRelease(sessionId, { deferMicrotask = false } = {}) {
+  function flushDeferredSessionRelease(sessionId, { deferMicrotask = false, reason } = {}) {
     if (disposed || typeof sessionId !== 'string' || sessionId === '') return false
     const deferred = deferredSiblingReleases.get(sessionId)
     if (deferred === undefined) return false
+    const effectiveReason = resolveFlushReason(deferred.reason, reason)
     if (deferMicrotask) {
       const entry = deferred
       const scheduled = Promise.resolve().then(() => {
         if (disposed || deferredSiblingReleases.get(sessionId) !== entry) return
         if (rt.isSessionReleaseDeferred?.(sessionId) === true) return
         deferredSiblingReleases.delete(sessionId)
-        const toDispatch = selectDeferredFlushListeners(sessionId, entry)
+        const flushReason = resolveFlushReason(entry.reason, reason)
+        const toDispatch = selectDeferredFlushListeners(sessionId, entry, flushReason)
         if (toDispatch.length === 0) return
         const agent = liveAgentOf(sessionId)
-        return dispatchListeners(toDispatch, sessionId, { agent, reason: entry.reason })
+        return dispatchListeners(toDispatch, sessionId, { agent, reason: flushReason })
       })
       trackPendingRelease(sessionId, scheduled)
-      const preview = selectDeferredFlushListeners(sessionId, entry)
-      if (preview.length > 0) markPreListenerFlushed(sessionId, preview)
       return true
     }
     deferredSiblingReleases.delete(sessionId)
-    const flushed = selectDeferredFlushListeners(sessionId, deferred)
+    const flushed = selectDeferredFlushListeners(sessionId, deferred, effectiveReason)
     if (flushed.length === 0) return false
-    markPreListenerFlushed(sessionId, flushed)
+    markPreListenerFlushed(sessionId, flushed, effectiveReason)
     const agent = liveAgentOf(sessionId)
-    dispatchListeners(flushed, sessionId, { agent, reason: deferred.reason })
+    dispatchListeners(flushed, sessionId, { agent, reason: effectiveReason })
     return true
   }
 
@@ -179,7 +201,7 @@ export function install(rt) {
     const agent = liveAgentOf(sessionId)
     let flushedDuringPre
     if (preListeners.size > 0) {
-      const scope = { flushedListeners: new Set() }
+      const scope = { flushedListeners: new Set(), reason }
       let scopes = preListenerFlushScopes.get(sessionId)
       if (scopes === undefined) preListenerFlushScopes.set(sessionId, scopes = new Set())
       scopes.add(scope)

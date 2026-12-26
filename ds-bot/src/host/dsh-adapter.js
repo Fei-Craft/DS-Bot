@@ -472,15 +472,19 @@ export function install(rt) {
   const UNARCHIVING_GRACE_MS = 5_000
   /** @type {WeakMap<object, Set<string>>} per-Session removed delivery keys whose durable inbox flush has not yet completed */
   const unflushedRemovedInboxKeys = new WeakMap()
-  /** @type {Map<string, Promise<string>>} in-flight unarchived held-work recoveries keyed by workId */
+  /** @type {Map<string, {promise:Promise<string>, sessionGuard:object, rerunPromise:Promise<string>|undefined, rerunGuard:object|undefined}>} in-flight unarchived held-work recoveries keyed by workId */
   const inFlightUnarchivedHeldRecoveries = new Map()
   /** @type {Map<string, {sessionId:string, attempts:number, nextRetryAt:number, timer:ReturnType<typeof setTimeout>|undefined}>} bounded backoff state for unarchived held works whose recovery hit a transient error */
   const unarchivedHeldRetryState = new Map()
 
-  const registryContainsArchived = (archived, sessionId) => (
-    (typeof archived?.has === 'function' && archived.has(sessionId))
-    || (Array.isArray(archived) && archived.includes(sessionId))
-  )
+  const registryContainsArchived = (archived, sessionId) => {
+    if (typeof archived?.has === 'function') return archived.has(sessionId)
+    if (Array.isArray(archived)) return archived.includes(sessionId)
+    if (typeof archived?.[Symbol.iterator] === 'function') {
+      for (const item of archived) if (item === sessionId) return true
+    }
+    return false
+  }
 
   const pruneStaleUnarchivingSessions = (archived = ctx.workspaceRegistry?.archivedSessionIds) => {
     if (unarchivingSessions.size === 0) return
@@ -1025,6 +1029,7 @@ export function install(rt) {
     }
     if (typeof agent.inbox?.remove !== 'function') return { status: 'remove_failed', removed: false }
     let removedAny = false
+    let removeFailure
     for (const parked of parkedEntries) {
       let removed = false
       try {
@@ -1033,9 +1038,13 @@ export function install(rt) {
         if (!disposed && isStillValid?.() !== false && !isWriteLeaseLossError(error)) {
           warnPersistenceError(rt, `removing parked inbox entry ${parked.id} (${logContext ?? deliveryKey}) on ${sessionId}`, error, { disposed })
         }
-        return { status: 'remove_failed', removed: removedAny, error }
+        removeFailure = { error }
+        break
       }
-      if (!removed) return { status: 'remove_failed', removed: removedAny }
+      if (!removed) {
+        removeFailure = {}
+        break
+      }
       removedAny = true
       if (sessionKey !== undefined) {
         markSessionInboxDirty(agent.session)
@@ -1043,6 +1052,33 @@ export function install(rt) {
         if (pendingKeys === undefined) unflushedRemovedInboxKeys.set(sessionKey, pendingKeys = new Set())
         pendingKeys.add(deliveryKey)
       }
+    }
+    if (removeFailure !== undefined) {
+      if (removedAny && hasSessionFlush && agent?.session !== undefined && agent?.session !== null) {
+        try {
+          const flushed = await boundedDispatchStage(
+            () => sessionKey !== undefined
+              ? ensureSessionInboxFlushed(ctx, agent.session, {
+                  markDirty: false,
+                  label: logContext ?? `partially removed parked inbox entry on ${sessionId}`,
+                })
+              : sessionsSvc.flush(agent.session),
+            'session flush',
+            sessionId,
+            flushTimeoutMs(),
+          )
+          if (flushed !== false && sessionKey !== undefined) {
+            const pendingKeys = unflushedRemovedInboxKeys.get(sessionKey)
+            pendingKeys?.delete(deliveryKey)
+            if (pendingKeys?.size === 0) unflushedRemovedInboxKeys.delete(sessionKey)
+          }
+        } catch {
+          // Best-effort flush on partial removal failure; keep `unflushedRemovedInboxKeys` dirty for retry.
+        }
+      }
+      return removeFailure.error !== undefined
+        ? { status: 'remove_failed', removed: removedAny, error: removeFailure.error }
+        : { status: 'remove_failed', removed: removedAny }
     }
     if (!hasSessionFlush) {
       if (sessionKey !== undefined) {
@@ -1137,18 +1173,34 @@ export function install(rt) {
     return false
   }
 
-  const clearTurnDeliveryEvidence = (sessionId, turn) => {
-    if (!Number.isInteger(turn)) return
+  const clearTurnDeliveryEvidence = (sessionId, turn, extraKey) => {
+    const hasTurn = Number.isInteger(turn)
+    const hasExtraKey = typeof extraKey === 'string' && extraKey !== ''
+    if (!hasTurn && !hasExtraKey) return
     const byTurn = turnDeliveryEvidence.get(sessionId)
-    byTurn?.delete(turn)
-    if (byTurn?.size === 0) turnDeliveryEvidence.delete(sessionId)
+    const endedKeys = hasTurn ? byTurn?.get(turn) : undefined
+    if (hasTurn) {
+      byTurn?.delete(turn)
+      if (byTurn?.size === 0) turnDeliveryEvidence.delete(sessionId)
+    }
     const claimed = claimedInboxEvidence.get(sessionId)
-    claimed?.delete(turn)
-    claimed?.delete(-1)
-    if (claimed?.size === 0) claimedInboxEvidence.delete(sessionId)
-    const observed = turnObservedUserMessages.get(sessionId)
-    observed?.delete(turn)
-    if (observed?.size === 0) turnObservedUserMessages.delete(sessionId)
+    if (claimed !== undefined) {
+      if (hasTurn) claimed.delete(turn)
+      const unnumbered = claimed.get(-1)
+      if (unnumbered !== undefined) {
+        if (endedKeys !== undefined) {
+          for (const key of endedKeys) unnumbered.delete(key)
+        }
+        if (hasExtraKey) unnumbered.delete(extraKey)
+        if (unnumbered.size === 0) claimed.delete(-1)
+      }
+      if (claimed.size === 0) claimedInboxEvidence.delete(sessionId)
+    }
+    if (hasTurn) {
+      const observed = turnObservedUserMessages.get(sessionId)
+      observed?.delete(turn)
+      if (observed?.size === 0) turnObservedUserMessages.delete(sessionId)
+    }
   }
 
   const exactTurnDeliveryEvidence = (sessionId, event, deliveryKey, turnEvidence) => (
@@ -2370,7 +2422,7 @@ export function install(rt) {
           const byTurn = evidenceMap.get(sessionId)
           if (byTurn === undefined) continue
           for (const [turnKey, keys] of byTurn.entries()) {
-            if (keys.has(ignoreDeliveryKey)) byTurn.delete(turnKey)
+            if (keys.delete(ignoreDeliveryKey) && keys.size === 0) byTurn.delete(turnKey)
           }
           if (byTurn.size === 0) evidenceMap.delete(sessionId)
         }
@@ -2399,7 +2451,7 @@ export function install(rt) {
       })
     }
     if (!disposed) {
-      rt.flushDeferredSessionRelease?.(sessionId, { deferMicrotask: deferPostTurnCleanup })
+      rt.flushDeferredSessionRelease?.(sessionId, { deferMicrotask: deferPostTurnCleanup, reason: effectiveReleaseReason })
     }
   }
 
@@ -2630,7 +2682,30 @@ export function install(rt) {
       return Promise.resolve('skipped')
     }
     const existing = inFlightUnarchivedHeldRecoveries.get(workId)
-    if (existing !== undefined) return existing
+    if (existing !== undefined) {
+      if (existing.sessionGuard?.isValid?.() === true || !sessionGuard?.isValid?.()) {
+        return existing.promise
+      }
+      if (existing.rerunGuard?.isValid?.() === true && existing.rerunPromise !== undefined) {
+        return existing.rerunPromise
+      }
+      // The in-flight recovery holds an invalidated guard (from an archive/unarchive toggle)
+      // and will exit `'skipped'`; chain a fresh recovery with a retained valid guard once
+      // the stale run settles so unarchive recovery is never silently dropped.
+      const followUpGuard = acquireSessionGeneration(sessionId)
+      const waitPrior = existing.rerunPromise ?? existing.promise
+      const followUp = waitPrior
+        .catch(() => 'skipped')
+        .then(() => {
+          if (disposed || !followUpGuard.isValid() || isSessionKnownArchived(sessionId)) return 'skipped'
+          return recoverUnarchivedHeldWork(sessionId, work, followUpGuard)
+        })
+        .finally(() => { followUpGuard.release() })
+      existing.rerunGuard = followUpGuard
+      existing.rerunPromise = followUp
+      return followUp
+    }
+    const entry = { promise: undefined, sessionGuard, rerunPromise: undefined, rerunGuard: undefined }
     const run = (async () => {
       const dispatchLease = rt.teamWriteLease?.()
       let coordDb
@@ -2832,6 +2907,9 @@ export function install(rt) {
             if (!sessionGuard.isValid() || !hasDispatchLease(coordDb, dispatchLease) || isSessionKnownArchived(sessionId)) return 'skipped'
           }
           safeToResume = true
+        } else if (status?.status === 'running' || status?.status === 'queued') {
+          scheduleUnarchivedHeldRetry(sessionId, workId)
+          return 'retryable'
         }
       } else if (currentRow.pauseDetail?.inboxRemoved === true || (currentRow.pauseDetail?.flushFailed === true && inboxRes.flushedPending === true)) {
         safeToResume = true
@@ -2867,11 +2945,12 @@ export function install(rt) {
       }
       return 'terminal'
     })().finally(() => {
-      if (inFlightUnarchivedHeldRecoveries.get(workId) === run) {
+      if (inFlightUnarchivedHeldRecoveries.get(workId) === entry) {
         inFlightUnarchivedHeldRecoveries.delete(workId)
       }
     })
-    inFlightUnarchivedHeldRecoveries.set(workId, run)
+    entry.promise = run
+    inFlightUnarchivedHeldRecoveries.set(workId, entry)
     return run
   }
 
@@ -2898,7 +2977,8 @@ export function install(rt) {
       const archivePaused = releaseReason === undefined || releaseReason === 'archived' || releaseReason === 'task-archived'
       const retry = unarchivedHeldRetryState.get(work.workId)
       if (retry === undefined && !(archivePaused && hasRegistry)) continue
-      if (inFlightUnarchivedHeldRecoveries.has(work.workId)) {
+      const inFlight = inFlightUnarchivedHeldRecoveries.get(work.workId)
+      if (inFlight !== undefined && (inFlight.sessionGuard?.isValid?.() === true || inFlight.rerunGuard?.isValid?.() === true)) {
         pending += 1
         continue
       }
@@ -9002,11 +9082,12 @@ export function install(rt) {
     }
     pendingFallbackNoteAcks.delete(sessionId)
     const turnEvidence = capturedTurnEvidence ?? turnDeliveryEvidence.get(sessionId)?.get(event.turn)
-    clearTurnDeliveryEvidence(sessionId, event.turn)
+    clearTurnDeliveryEvidence(sessionId, event.turn, event.info?.coordDeliveryKey)
     const active = activeClaims.get(sessionId)
     if (active !== undefined) {
       const exact = exactTurnDeliveryEvidence(sessionId, event, active.deliveryKey, turnEvidence)
       const openedForWork = infoMatchesClaim(event.info, active)
+      if (exact || openedForWork) clearTurnDeliveryEvidence(sessionId, event.turn, active.deliveryKey)
       const deliveryStillParked = isDeliveryQueuedInLiveInbox(sessionId, active)
       const deliveryStillRunning = hasOpenTurnDeliveryEvidence(sessionId, active.deliveryKey)
         || hasOpenClaimedInboxEvidence(sessionId, active.deliveryKey)
@@ -9200,7 +9281,7 @@ export function install(rt) {
       const turnHadObservedUserMessage = Number.isInteger(event.turn)
         && turnObservedUserMessages.get(sessionId)?.has(event.turn) === true
       if (state) state.turnEvidence = turnEvidence
-      clearTurnDeliveryEvidence(sessionId, event.turn)
+      clearTurnDeliveryEvidence(sessionId, event.turn, event.info?.coordDeliveryKey)
 
       const initialActive = pruneStaleActiveClaim(sessionId, { turnEnded: true })
       let active = initialActive
@@ -9459,7 +9540,7 @@ export function install(rt) {
         }
         return
       }
-      clearTurnDeliveryEvidence(sessionId, event.turn)
+      clearTurnDeliveryEvidence(sessionId, event.turn, active.deliveryKey)
       activeClaims.delete(sessionId)
       if (activeWorkClaims.get(active.workId) === sessionId) activeWorkClaims.delete(active.workId)
       if (!deferredReleaseSessions.has(sessionId)) retryHeldAdoptions(sessionId)
