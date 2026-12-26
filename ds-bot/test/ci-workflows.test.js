@@ -1295,16 +1295,23 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(devTestPush.node22, 'false')
     assert.equal(devTestPush.docker, 'false')
 
-    for (const ref of ['refs/heads/dev', 'refs/heads/main']) {
-      for (const file of ['ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json']) {
-        const harnessPush = runClassifier('test.yml', [file], {
-          EVENT: 'push',
-          REF: ref,
-          BASE_REF: '',
-        })
-        assert.equal(harnessPush.ds_bot_win, 'false', `${ref} push changing ${file} must keep test-windows off`)
-        assert.equal(harnessPush.win_harness_warm, 'true', `${ref} push changing ${file} must warm Windows harness cache`)
-      }
+    for (const file of ['ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json']) {
+      const mainHarnessPush = runClassifier('test.yml', [file], {
+        EVENT: 'push',
+        REF: 'refs/heads/main',
+        BASE_REF: '',
+      })
+      assert.equal(mainHarnessPush.ds_bot_win, 'false', `refs/heads/main push changing ${file} must keep test-windows off`)
+      assert.equal(mainHarnessPush.win_harness_warm, 'true', `refs/heads/main push changing ${file} must warm main-scope Windows harness cache`)
+
+      // push:dev stays restore-only; schedule owns single-scope dev-* Windows harness warming in refs/heads/main.
+      const devHarnessPush = runClassifier('test.yml', [file], {
+        EVENT: 'push',
+        REF: 'refs/heads/dev',
+        BASE_REF: '',
+      })
+      assert.equal(devHarnessPush.ds_bot_win, 'false', `refs/heads/dev push changing ${file} must keep test-windows off`)
+      assert.equal(devHarnessPush.win_harness_warm, 'false', `refs/heads/dev push changing ${file} must not warm duplicate refs/heads/dev harness cache`)
     }
 
     const harnessPr = runClassifier('test.yml', ['ds-bot/dev/harness/package-lock.json'])
@@ -1884,7 +1891,7 @@ describe('draft pull request light mode and manual draft full runs', () => {
     assert.ok(resultRun.indexOf('check "scan" "true" "$SCAN_RESULT"') < resultRun.indexOf('if [ "$DRAFT_LIGHT" = "true" ]'))
 
     const installChromium = wf.jobs['test-browser'].steps.find((s) => s.name === 'Install Chromium for the browser tests')
-    assert.equal(installChromium.if, "steps.playwright-cache.outputs.cache-hit != 'true'")
+    assert.equal(installChromium.if, "steps.playwright-cache.outputs.cache-matched-key == ''")
     assert.match(String(installChromium.run), /npx playwright-core install --only-shell chromium/u)
     const browserTests = wf.jobs['test-browser'].steps.find((s) => s.name === 'Browser tests')
     assert.equal(browserTests.if, undefined, 'browser tests must still run unconditionally')
@@ -1894,10 +1901,10 @@ describe('draft pull request light mode and manual draft full runs', () => {
     const wf = loadWorkflow('test.yml')
     const steps = wf.jobs['test-browser'].steps
     const installChromium = steps.find((s) => s.name === 'Install Chromium for the browser tests')
-    assert.equal(installChromium.if, "steps.playwright-cache.outputs.cache-hit != 'true'")
+    assert.equal(installChromium.if, "steps.playwright-cache.outputs.cache-matched-key == ''")
     assert.match(String(installChromium.run), /npx playwright-core install --only-shell chromium/u)
     assert.equal(steps.find((s) => s.name === 'Browser tests').if, undefined)
-    assert.match(String(steps.find((s) => s.name === 'Save Playwright Chromium').if), /playwright-cache\.outputs\.cache-hit != 'true'/)
+    assert.match(String(steps.find((s) => s.name === 'Save Playwright Chromium').if), /playwright-cache\.outputs\.cache-matched-key == ''/)
   })
 
   it('classifies draft, ready, workflow-change, and forced-full pull request events', () => {
@@ -2243,9 +2250,24 @@ describe('CI cache quota hygiene, dev -> main key isolation, and reachable cache
         for (let idx = 0; idx < steps.length; idx += 1) {
           const step = steps[idx]
           const uses = String(step.uses || '')
-          if (uses.startsWith('actions/cache/restore@') && String(step.with?.path || '').includes('/npm-cache')) {
-            restoredNpmPaths.add(String(step.with.path).trim())
+          if (uses.startsWith('actions/cache/restore@') && String(step.with?.key || '').includes('npm-cache-')) {
+            const p = String(step.with?.path || '').trim()
+            // GitHub Actions hashes `path` into its internal cache version: every npm-cache
+            // restore/save across all workflows MUST use the exact same path so cross-job restores hit.
+            assert.equal(
+              p,
+              '${{ runner.temp }}/npm-cache',
+              `${file} ${jobId} "${step.name}" must use canonical path "\${{ runner.temp }}/npm-cache" to match upstream cache writers (got "${p}")`,
+            )
+            restoredNpmPaths.add(p)
             if (restoreNpmIdx === -1) restoreNpmIdx = idx
+          }
+          if (uses.startsWith('actions/cache/save@') && String(step.with?.path || '').includes('npm-cache')) {
+            assert.equal(
+              String(step.with?.path || '').trim(),
+              '${{ runner.temp }}/npm-cache',
+              `${file} ${jobId} "${step.name}" save must use canonical path "\${{ runner.temp }}/npm-cache"`,
+            )
           }
           if (String(step.name || '').includes('Stamp Alpha version')) {
             stampIdx = idx
@@ -2257,6 +2279,19 @@ describe('CI cache quota hygiene, dev -> main key isolation, and reachable cache
               `${file} ${jobId} step "${step.name || step.run}" must set env.npm_config_cache to a restored npm cache path (got "${cacheEnv}")`,
             )
           }
+        }
+        if (file === 'test.yml' && jobId === 'app') {
+          const saveAppIdx = steps.findIndex((s) => s.name === 'Save npm cache')
+          const resetIdx = steps.findIndex((s) => s.name === 'Reset npm cache dir for ds-bot cross-package guards')
+          const restoreDsBotIdx = steps.findIndex((s) => s.name === 'Restore ds-bot npm cache for cross-package guards')
+          const installDsBotIdx = steps.findIndex((s) => s.name === 'Install ds-bot deps for cross-package guards')
+          assert.ok(
+            saveAppIdx >= 0 && resetIdx > saveAppIdx && restoreDsBotIdx > resetIdx && installDsBotIdx > restoreDsBotIdx,
+            'test.yml app must save app npm cache, then reset $RUNNER_TEMP/npm-cache, then restore & install ds-bot deps',
+          )
+          assert.match(String(steps[resetIdx].run || ''), /rm -rf "\$\{RUNNER_TEMP\}\/npm-cache"/u)
+          assert.equal(steps[restoreDsBotIdx].with?.path, '${{ runner.temp }}/npm-cache')
+          assert.equal(steps[installDsBotIdx].env?.npm_config_cache, '${{ runner.temp }}/npm-cache')
         }
         if (file === 'alpha-release.yml' && stampIdx >= 0 && restoreNpmIdx >= 0) {
           assert.ok(
@@ -2286,7 +2321,9 @@ describe('CI cache quota hygiene, dev -> main key isolation, and reachable cache
       releaseTag: { github: { event_name: 'release', ref: 'refs/tags/v0.5.0', event: { inputs: { ref: '' } } } },
     }
 
-    // 1. test.yml and package.yml: zero PR / explicit-ref / feature-branch saves; schedule strictly writes dev-*;
+    // 1. test.yml and package.yml: zero PR / push:dev / dispatch:dev / explicit-ref / feature-branch saves
+    //    (single writer scope = refs/heads/main only -> zero refs/heads/dev vs refs/heads/main duplication!);
+    //    schedule strictly writes dev-* in default-branch refs/heads/main scope;
     //    push:main and dispatch:main(ref=='') strictly read/write unprefixed keys and never read dev-*;
     //    exact main fallback hit skips saving duplicate dev-* copies.
     for (const [name, wf] of [['test.yml', testWf], ['package.yml', pkgWf]]) {
@@ -2304,9 +2341,14 @@ describe('CI cache quota hygiene, dev -> main key isolation, and reachable cache
           assert.ok(restore, `${name} ${jobId} missing restore step "${m[1]}"`)
 
           const label = `${name} ${jobId} "${step.name}"`
+          assert.doesNotMatch(
+            String(step.if || ''),
+            /refs\/heads\/dev/u,
+            `${label} must not write in refs/heads/dev scope (schedule owns single-scope dev-* writes in refs/heads/main)`,
+          )
 
-          // Blocked on PR, explicit-ref dispatch, and arbitrary feature-branch dispatch.
-          for (const blocked of ['pr', 'dispatchExplicitRef', 'dispatchFeatureBranch']) {
+          // Blocked on PR, push:dev, dispatch:dev, explicit-ref dispatch, and arbitrary feature-branch dispatch.
+          for (const blocked of ['pr', 'pushDev', 'dispatchDev', 'dispatchExplicitRef', 'dispatchFeatureBranch']) {
             const res = evalCachePair(restore, step, scenarios[blocked])
             assert.equal(res.willSave, false, `${label} must NEVER save on ${blocked}`)
           }
@@ -2322,15 +2364,17 @@ describe('CI cache quota hygiene, dev -> main key isolation, and reachable cache
             }
           }
 
-          // Schedule (runs dev code under refs/heads/main): if saving, MUST use dev- prefix and skip duplicate when main exact key hit.
+          // Schedule (runs dev code under refs/heads/main): single canonical writer of dev-* caches
+          // (readable by schedule, alpha-release, push:dev, and all PRs). Skips duplicate when exact main key hit.
           const schedMiss = evalCachePair(restore, step, scenarios.schedule)
+          if (jobId !== 'warm-windows-harness') {
+            assert.equal(schedMiss.willSave, true, `${label} must save dev-* on schedule miss in single default-branch scope`)
+          }
           if (schedMiss.willSave) {
             assert.ok(schedMiss.saveKey.startsWith('dev-'), `${label} schedule save MUST be dev- prefixed, got ${schedMiss.saveKey}`)
             const mainExact = evalCachePair(restore, step, scenarios.pushMain).primaryKey
             const schedMainHit = evalCachePair(restore, step, scenarios.schedule, { matchedKey: mainExact, cacheHit: 'false' })
             assert.equal(schedMainHit.willSave, false, `${label} schedule must skip saving duplicate dev-* when exact main key matched`)
-            const pushDevMainHit = evalCachePair(restore, step, scenarios.pushDev, { matchedKey: mainExact, cacheHit: 'false' })
-            assert.equal(pushDevMainHit.willSave, false, `${label} push:dev must skip saving duplicate dev-* when exact main key matched`)
           }
         }
       }
@@ -2403,13 +2447,16 @@ describe('CI cache quota hygiene, dev -> main key isolation, and reachable cache
         const mainExact = schedMiss.saveKey.slice('dev-'.length)
         const schedMainHit = evalCachePair(restore, save, scenarios.schedule, { matchedKey: mainExact, cacheHit: 'false' })
         assert.equal(schedMainHit.willSave, false, `alpha-release.yml ${jobId} "${save.name}" must skip duplicate save when exact main key matched`)
-        const featDispatch = evalCachePair(restore, save, scenarios.dispatchFeatureBranch)
-        assert.equal(featDispatch.willSave, false, `alpha-release.yml ${jobId} "${save.name}" must not save on feature-branch dispatch`)
+        for (const blocked of ['dispatchDev', 'dispatchFeatureBranch']) {
+          const blockedRes = evalCachePair(restore, save, scenarios[blocked])
+          assert.equal(blockedRes.willSave, false, `alpha-release.yml ${jobId} "${save.name}" must not save on ${blocked}`)
+        }
+        assert.doesNotMatch(String(save.if || ''), /refs\/heads\/dev/u, `alpha-release.yml ${jobId} "${save.name}" must only write in refs/heads/main scope`)
       }
     }
 
     // 5. release.yml (publishes from main/tags): NEVER reads dev-*, NEVER saves on release tag events
-    //    (prevents unreadable refs/tags/* orphans), and allows warming refs/heads/main on workflow_dispatch.
+    //    (prevents unreadable refs/tags/* orphans) or refs/heads/dev, and allows warming refs/heads/main on workflow_dispatch.
     for (const jobId of ['pack-plugin', 'app-windows', 'app-macos-arm64', 'app-macos-x64', 'app-linux', 'app-android']) {
       const job = releaseWf.jobs[jobId]
       const restoreById = new Map(job.steps.filter((s) => String(s.uses || '').startsWith('actions/cache/restore@') && s.id).map((s) => [s.id, s]))
@@ -2425,16 +2472,14 @@ describe('CI cache quota hygiene, dev -> main key isolation, and reachable cache
       for (const save of saves) {
         const id = /^\$\{\{\s*steps\.([\w-]+)\.outputs\.cache-primary-key\s*\}\}$/u.exec(String(save.with.key).trim())[1]
         const restore = restoreById.get(id)
-        assert.equal(
-          evalCachePair(restore, save, scenarios.releaseTag).willSave,
-          false,
-          `release.yml ${jobId} "${save.name}" must NEVER save unreachable refs/tags/* caches on release event`,
-        )
-        assert.equal(
-          evalCachePair(restore, save, scenarios.dispatchFeatureBranch).willSave,
-          false,
-          `release.yml ${jobId} "${save.name}" must not save on feature-branch dispatch`,
-        )
+        assert.doesNotMatch(String(save.if || ''), /refs\/heads\/dev/u, `release.yml ${jobId} "${save.name}" must only write in refs/heads/main scope`)
+        for (const blocked of ['releaseTag', 'dispatchDev', 'dispatchFeatureBranch']) {
+          assert.equal(
+            evalCachePair(restore, save, scenarios[blocked]).willSave,
+            false,
+            `release.yml ${jobId} "${save.name}" must NEVER save on ${blocked}`,
+          )
+        }
         const dispatchMain = evalCachePair(restore, save, scenarios.dispatchMain)
         assert.equal(dispatchMain.willSave, true, `release.yml ${jobId} "${save.name}" must warm refs/heads/main on main workflow_dispatch`)
         assert.ok(!dispatchMain.saveKey.startsWith('dev-'))

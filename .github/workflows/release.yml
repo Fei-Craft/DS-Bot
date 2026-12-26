@@ -259,7 +259,7 @@ jobs:
         env:
           npm_config_cache: ${{ runner.temp }}/npm-cache
       - name: Save npm cache
-        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.npm-cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && github.ref == 'refs/heads/main' && steps.npm-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/npm-cache
@@ -274,7 +274,7 @@ jobs:
         if: steps.harness-cache.outputs.cache-hit != 'true'
         run: npm run harness
       - name: Save DSH test harness
-        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.harness-cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && github.ref == 'refs/heads/main' && steps.harness-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ds-bot/dev/harness/node_modules
@@ -381,7 +381,7 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
           npm_config_cache: ${{ runner.temp }}/npm-cache
       - name: Save npm cache
-        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.npm-cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && github.ref == 'refs/heads/main' && steps.npm-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/npm-cache
@@ -395,13 +395,13 @@ jobs:
           key: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
       - run: npm run dist
       - name: Save the locked runtime archives
-        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.runtime-cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && github.ref == 'refs/heads/main' && steps.runtime-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: app/build/runtime-cache
           key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
       - name: Save Electron and the build tools
-        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.downloads.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && github.ref == 'refs/heads/main' && steps.downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -473,7 +473,7 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
           npm_config_cache: ${{ runner.temp }}/npm-cache
       - name: Save npm cache
-        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.npm-cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && github.ref == 'refs/heads/main' && steps.npm-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/npm-cache
@@ -490,13 +490,13 @@ jobs:
           # Standard Deflate level 5 cuts macOS zip time substantially with ~1% size difference.
           ELECTRON_BUILDER_COMPRESSION_LEVEL: '5'
       - name: Save the locked runtime archives
-        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.runtime-cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && github.ref == 'refs/heads/main' && steps.runtime-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: app/build/runtime-cache
           key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
       - name: Save Electron and the build tools
-        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.downloads.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && github.ref == 'refs/heads/main' && steps.downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -565,7 +565,7 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
           npm_config_cache: ${{ runner.temp }}/npm-cache
       - name: Save npm cache
-        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.npm-cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && github.ref == 'refs/heads/main' && steps.npm-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/npm-cache
@@ -581,13 +581,13 @@ jobs:
         env:
           ELECTRON_BUILDER_COMPRESSION_LEVEL: '5'
       - name: Save the locked runtime archives
-        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.runtime-cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && github.ref == 'refs/heads/main' && steps.runtime-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: app/build/runtime-cache
           key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
       - name: Save Electron and the build tools
-        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.downloads.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && github.ref == 'refs/heads/main' && steps.downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -653,7 +653,7 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
           npm_config_cache: ${{ runner.temp }}/npm-cache
       - name: Save npm cache
-        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.npm-cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && github.ref == 'refs/heads/main' && steps.npm-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/npm-cache
@@ -667,13 +667,13 @@ jobs:
           key: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
       - run: npm run dist
       - name: Save the locked runtime archives
-        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.runtime-cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && github.ref == 'refs/heads/main' && steps.runtime-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: app/build/runtime-cache
           key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
       - name: Save Electron and the build tools
-        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.downloads.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && github.ref == 'refs/heads/main' && steps.downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -740,7 +740,7 @@ jobs:
         env:
           npm_config_cache: ${{ runner.temp }}/npm-cache
       - name: Save npm cache
-        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.npm-cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && github.ref == 'refs/heads/main' && steps.npm-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/npm-cache
@@ -793,7 +793,7 @@ jobs:
           mkdir -p dist
           cp android/app/build/outputs/apk/release/app-release.apk "dist/DS-Bot-$version-android.apk"
       - name: Save Android C++ ccache
-        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.ccache.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && github.ref == 'refs/heads/main' && steps.ccache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.ccache

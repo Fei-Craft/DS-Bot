@@ -223,9 +223,9 @@ jobs:
               if [ "$ds_bot" = "true" ]; then ds_bot_win=true; fi
               if [ "$app_unit" = "true" ]; then app_unit_win=true; fi
             fi
-            # Push to dev stays fast and Linux-only so rapid merges warm Linux caches and catch
-            # cross-PR regressions immediately without hogging Windows or Docker runners; Windows,
-            # Node 22, and Docker :dev publishing run on the daily dev Nightly.
+            # Push to dev stays fast, Linux-only, and restore-only for caches so rapid merges catch
+            # cross-PR regressions immediately without hogging Windows/Docker runners or duplicating
+            # dev-* caches into refs/heads/dev; schedule warms dev-* in default-branch scope.
             if [ "$EVENT" = "push" ]; then
               ds_bot=true
               app_unit=true
@@ -233,11 +233,13 @@ jobs:
             fi
           fi
 
-          # Warm the Windows DSH test harness cache on push to main/dev whenever harness
+          # Warm the Windows DSH test harness cache on push to main whenever harness
           # dependencies change and test-windows is not already running, so release and
-          # hotfix PRs inherit a warm Windows cache.
+          # hotfix PRs inherit a warm main-scope Windows cache. (dev-* Windows harness warming
+          # runs on the daily dev Nightly schedule in default-branch scope so schedule, push:dev,
+          # and all PRs share one copy without duplicating across refs/heads/dev.)
           win_harness_warm=false
-          if [ "$EVENT" = "push" ] && { [ "$REF" = "refs/heads/main" ] || [ "$REF" = "refs/heads/dev" ]; } && [ "$ds_bot_win" = "false" ]; then
+          if [ "$EVENT" = "push" ] && [ "$REF" = "refs/heads/main" ] && [ "$ds_bot_win" = "false" ]; then
             if [ "$before_valid" = "false" ] || has '^ds-bot/dev/harness/package(-lock)?\.json$'; then
               win_harness_warm=true
             fi
@@ -309,9 +311,9 @@ jobs:
       - name: Save npm cache
         if: >-
           matrix.shard == 1 &&
-          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
           github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.event.inputs.ref == '')) &&
           steps.npm-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
@@ -330,9 +332,9 @@ jobs:
       - name: Save DSH test harness
         if: >-
           matrix.shard == 1 &&
-          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
           github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.event.inputs.ref == '')) &&
           steps.harness-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
@@ -378,9 +380,9 @@ jobs:
       - name: Save npm cache
         if: >-
           needs.changes.outputs.ds_bot != 'true' &&
-          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
           github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.event.inputs.ref == '')) &&
           steps.npm-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
@@ -399,9 +401,9 @@ jobs:
       - name: Save DSH test harness
         if: >-
           needs.changes.outputs.ds_bot != 'true' &&
-          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
           github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.event.inputs.ref == '')) &&
           steps.harness-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
@@ -412,18 +414,20 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ds-bot/package-lock.json') }}
+          key: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && 'dev-' || '' }}playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ds-bot/package-lock.json') }}
+          restore-keys: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && format('playwright-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('ds-bot/package-lock.json')) || '' }}
       # The runner image already carries the libraries headless Chromium needs, so only the
       # browser is fetched here. `--with-deps` re-installed them through apt on every run, and
       # that download is what pushed this job past its timeout on a loaded runner.
       - name: Install Chromium for the browser tests
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        if: steps.playwright-cache.outputs.cache-matched-key == ''
         run: npx playwright-core install --only-shell chromium
       - name: Save Playwright Chromium
         if: >-
-          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
-          steps.playwright-cache.outputs.cache-hit != 'true'
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+          github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.event.inputs.ref == '')) &&
+          steps.playwright-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/ms-playwright
@@ -469,9 +473,9 @@ jobs:
       - name: Save npm cache
         if: >-
           matrix.shard == 1 &&
-          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
           github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.event.inputs.ref == '')) &&
           steps.npm-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
@@ -490,9 +494,9 @@ jobs:
       - name: Save DSH test harness
         if: >-
           matrix.shard == 1 &&
-          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
           github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.event.inputs.ref == '')) &&
           steps.harness-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
@@ -535,8 +539,8 @@ jobs:
         run: npm run harness
       - name: Save DSH test harness
         if: >-
-          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.event.inputs.ref == '')) &&
           steps.harness-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
@@ -577,9 +581,9 @@ jobs:
       - name: Save npm cache
         if: >-
           needs.changes.outputs.ds_bot != 'true' &&
-          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
           github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.event.inputs.ref == '')) &&
           steps.npm-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
@@ -597,9 +601,9 @@ jobs:
         run: npm run harness
       - name: Save DSH test harness
         if: >-
-          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
           github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.event.inputs.ref == '')) &&
           steps.harness-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
@@ -723,9 +727,9 @@ jobs:
           npm_config_cache: ${{ runner.temp }}/npm-cache
       - name: Save npm cache
         if: >-
-          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
           github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.event.inputs.ref == '')) &&
           steps.npm-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
@@ -736,11 +740,14 @@ jobs:
       - name: Build desktop UI bundle
         run: npm run build
       - run: npm test
+      - name: Reset npm cache dir for ds-bot cross-package guards
+        if: needs.changes.outputs.ds_bot != 'true' && (github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('ds-bot/test/ui-standard-guards.test.js') != '')
+        run: rm -rf "${RUNNER_TEMP}/npm-cache"
       - name: Restore ds-bot npm cache for cross-package guards
         if: needs.changes.outputs.ds_bot != 'true' && (github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('ds-bot/test/ui-standard-guards.test.js') != '')
         uses: actions/cache/restore@v4
         with:
-          path: ${{ runner.temp }}/npm-cache-ds-bot
+          path: ${{ runner.temp }}/npm-cache
           key: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && 'dev-' || '' }}npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ds-bot/package-lock.json', 'link/package-lock.json') }}
           restore-keys: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && format('npm-cache-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('ds-bot/package-lock.json', 'link/package-lock.json')) || '' }}
       - name: Install ds-bot deps for cross-package guards
@@ -748,7 +755,7 @@ jobs:
         working-directory: ds-bot
         run: npm ci --no-fund --no-audit
         env:
-          npm_config_cache: ${{ runner.temp }}/npm-cache-ds-bot
+          npm_config_cache: ${{ runner.temp }}/npm-cache
       - name: Restore DSH test harness for desktop hook lint
         if: needs.changes.outputs.ds_bot != 'true' && (github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('ds-bot/test/ui-standard-guards.test.js') != '')
         id: harness-cache
@@ -801,9 +808,9 @@ jobs:
           npm_config_cache: ${{ runner.temp }}/npm-cache
       - name: Save npm cache
         if: >-
-          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
           github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.event.inputs.ref == '')) &&
           steps.npm-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
@@ -847,9 +854,9 @@ jobs:
           npm_config_cache: ${{ runner.temp }}/npm-cache
       - name: Save npm cache
         if: >-
-          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
           github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.event.inputs.ref == '')) &&
           steps.npm-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
@@ -887,9 +894,9 @@ jobs:
           npm_config_cache: ${{ runner.temp }}/npm-cache
       - name: Save npm cache
         if: >-
-          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
           github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.event.inputs.ref == '')) &&
           steps.npm-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:

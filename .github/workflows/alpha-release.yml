@@ -314,7 +314,7 @@ jobs:
       - name: Save npm cache
         if: >-
           (github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
           steps.npm-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
@@ -335,7 +335,7 @@ jobs:
       - name: Save DSH test harness
         if: >-
           (github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
           steps.harness-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
@@ -425,7 +425,7 @@ jobs:
       - name: Save npm cache
         if: >-
           (github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
           steps.npm-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
@@ -443,7 +443,7 @@ jobs:
       - name: Save the locked runtime archives
         if: >-
           (github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
           steps.runtime-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
@@ -452,7 +452,7 @@ jobs:
       - name: Save Electron and the build tools
         if: >-
           (github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
           steps.downloads.outputs.cache-hit != 'true' &&
           steps.downloads.outputs.cache-matched-key != steps.downloads-key.outputs.key
         uses: actions/cache/save@v4
@@ -551,7 +551,7 @@ jobs:
       - name: Save npm cache
         if: >-
           (github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
           steps.npm-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
@@ -571,7 +571,7 @@ jobs:
       - name: Save the locked runtime archives
         if: >-
           (github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
           steps.runtime-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
@@ -580,7 +580,7 @@ jobs:
       - name: Save Electron and the build tools
         if: >-
           (github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
           steps.downloads.outputs.cache-hit != 'true' &&
           steps.downloads.outputs.cache-matched-key != steps.downloads-key.outputs.key
         uses: actions/cache/save@v4
@@ -676,7 +676,7 @@ jobs:
       - name: Save npm cache
         if: >-
           (github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
           steps.npm-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
@@ -696,7 +696,7 @@ jobs:
       - name: Save the locked runtime archives
         if: >-
           (github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
           steps.runtime-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
@@ -705,7 +705,7 @@ jobs:
       - name: Save Electron and the build tools
         if: >-
           (github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
           steps.downloads.outputs.cache-hit != 'true' &&
           steps.downloads.outputs.cache-matched-key != steps.downloads-key.outputs.key
         uses: actions/cache/save@v4
@@ -801,7 +801,7 @@ jobs:
       - name: Save npm cache
         if: >-
           (github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
           steps.npm-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
@@ -819,7 +819,7 @@ jobs:
       - name: Save the locked runtime archives
         if: >-
           (github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
           steps.runtime-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
@@ -828,7 +828,7 @@ jobs:
       - name: Save Electron and the build tools
         if: >-
           (github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
           steps.downloads.outputs.cache-hit != 'true' &&
           steps.downloads.outputs.cache-matched-key != steps.downloads-key.outputs.key
         uses: actions/cache/save@v4
@@ -903,7 +903,7 @@ jobs:
       - name: Save npm cache
         if: >-
           (github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
           steps.npm-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
@@ -959,7 +959,7 @@ jobs:
       - name: Save Android C++ ccache
         if: >-
           (github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
           steps.ccache.outputs.cache-hit != 'true' &&
           steps.ccache.outputs.cache-matched-key != format('android-ccache-v2-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('mobile/package-lock.json', 'mobile/app.json', 'mobile/plugins/**', '.github/gradle/ccache.init.gradle'))
         uses: actions/cache/save@v4
