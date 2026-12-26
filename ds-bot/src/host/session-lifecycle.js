@@ -15,8 +15,9 @@ export function install(rt) {
   const preListenerFlushScopes = new Map()
   /** @type {Set<string>} sessions currently inside `workspace/session-unarchiving` */
   const inFlightUnarchiving = new Set()
-  /** @type {Map<string, WeakRef<object>>} sessions unarchiving while DSH's workspaceRegistry.archivedSessionIds still holds the pre-setState snapshot */
+  /** @type {Map<string, {ref:WeakRef<object>, expiresAt:number}>} sessions unarchiving while DSH's workspaceRegistry.archivedSessionIds still holds the pre-setState snapshot */
   const unarchivingSessions = new Map()
+  const UNARCHIVING_GRACE_MS = 5_000
   let disposed = false
 
   const registryContainsArchived = (archived, sessionId) => (
@@ -26,9 +27,13 @@ export function install(rt) {
 
   const pruneStaleUnarchivingSessions = (archived = ctx.workspaceRegistry?.archivedSessionIds) => {
     if (unarchivingSessions.size === 0) return
-    for (const [sid, ref] of unarchivingSessions.entries()) {
-      const captured = ref?.deref?.()
-      if (captured === undefined || captured !== archived || !registryContainsArchived(archived, sid)) {
+    const now = Date.now()
+    for (const [sid, entry] of unarchivingSessions.entries()) {
+      const captured = entry?.ref?.deref?.()
+      if (captured === undefined
+        || captured !== archived
+        || !registryContainsArchived(archived, sid)
+        || (!inFlightUnarchiving.has(sid) && now >= entry.expiresAt)) {
         unarchivingSessions.delete(sid)
       }
     }
@@ -43,9 +48,9 @@ export function install(rt) {
       unarchivingSessions.delete(sessionId)
       return false
     }
-    const ref = unarchivingSessions.get(sessionId)
-    if (ref !== undefined) {
-      if (ref.deref() === archived) return true
+    const entry = unarchivingSessions.get(sessionId)
+    if (entry !== undefined) {
+      if (entry.ref.deref() === archived && Date.now() < entry.expiresAt) return true
       unarchivingSessions.delete(sessionId)
     }
     return false
@@ -143,7 +148,8 @@ export function install(rt) {
 
   function releaseSession(sessionId, { reason = 'released', force = false } = {}) {
     if (disposed || typeof sessionId !== 'string' || sessionId === '') return false
-    if (!force && isActiveOwner(sessionId)) return false
+    const skipNonDeferredSiblings = !force && isActiveOwner(sessionId)
+    if (skipNonDeferredSiblings && (reason !== 'archived' || preListeners.size === 0)) return false
     if (reason !== 'idle-unload') unarchivingSessions.delete(sessionId)
     if (preListeners.size === 0 && listeners.size === 0) return false
     const agent = liveAgentOf(sessionId)
@@ -178,6 +184,7 @@ export function install(rt) {
       }
       return true
     }
+    if (skipNonDeferredSiblings) return false
     deferredSiblingReleases.delete(sessionId)
     if (listeners.size > 0) {
       const remaining = flushedDuringPre !== undefined && flushedDuringPre.size > 0
@@ -208,7 +215,7 @@ export function install(rt) {
       if (unarchivingSessions.size >= 256 && !unarchivingSessions.has(sessionId)) {
         unarchivingSessions.delete(unarchivingSessions.keys().next().value)
       }
-      unarchivingSessions.set(sessionId, new WeakRef(archivedNow))
+      unarchivingSessions.set(sessionId, { ref: new WeakRef(archivedNow), expiresAt: Date.now() + UNARCHIVING_GRACE_MS })
     } else {
       unarchivingSessions.delete(sessionId)
     }
@@ -236,6 +243,15 @@ export function install(rt) {
       if (tasks.length > 0) await Promise.all(tasks)
     } finally {
       inFlightUnarchiving.delete(sessionId)
+      const entry = unarchivingSessions.get(sessionId)
+      if (entry !== undefined) {
+        const archivedAfter = ctx.workspaceRegistry?.archivedSessionIds
+        if (entry.ref.deref() !== archivedAfter || !registryContainsArchived(archivedAfter, sessionId)) {
+          unarchivingSessions.delete(sessionId)
+        } else {
+          entry.expiresAt = Date.now() + UNARCHIVING_GRACE_MS
+        }
+      }
     }
   })
 
