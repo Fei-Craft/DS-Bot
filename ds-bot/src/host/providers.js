@@ -5,7 +5,7 @@
 
 import { isIP } from 'node:net'
 import { serviceOf } from './services.js'
-import { CHATGPT_PROVIDER } from './chatgpt.js'
+import { CHATGPT_PROVIDER, isPiAiProviderForContext } from './chatgpt.js'
 import { XAI_PLAN_PROVIDER, fallbackXaiReasoningEfforts } from './xai-plan.js'
 import {
   builtinPresets,
@@ -1258,6 +1258,34 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       throw invalid('Use ChatGPT sign-in to refresh its models')
     }
 
+    if (entry !== undefined && family === undefined) {
+      if (keyRemoved) {
+        throw Object.assign(new Error('Missing API key'), { code: 'MISSING_CREDENTIAL' })
+      }
+      if (typeof ctx.llm.discoverModels !== 'function') {
+        throw Object.assign(new Error(`No model discovery is available for ${provider}`), { code: 'NO_DISCOVERY' })
+      }
+      const request = {
+        provider,
+        ...(typedKey !== undefined ? { apiKey: typedKey } : {}),
+      }
+      let models
+      try {
+        models = await ctx.llm.discoverModels(entry.settingsNs, request, signal)
+      } catch (error) {
+        const status = statusFromError(error)
+        if (signal.aborted && error?.code === 'ABORTED') {
+          throw Object.assign(new Error('Connection timed out'), { code: 'TIMEOUT' })
+        }
+        const secret = typedKey ?? await resolveStoredKey(entry, profileOf(entry, map), credentials).catch(() => undefined)
+        throw Object.assign(new Error(sanitizeProbeError(error?.message ?? String(error), secret)), {
+          ...(error?.code ? { code: error.code } : {}),
+          ...(status !== undefined ? { status } : {}),
+        })
+      }
+      return mapDiscovered(models)
+    }
+
     const profile = entry !== undefined && entry.settingsNs === PI_AI ? profileOf(entry, map) : undefined
     const stored = entry !== undefined && entry.settingsNs === PI_AI
       && (profile !== undefined || entry.declared === false)
@@ -1427,7 +1455,10 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
         const catalog = await rt.catalog({ fresh: true })
         if (catalog.some(item => item.provider === provider && item.id === model)) {
           const secret = await resolveStoredKey(entry, profile, credentials).catch(() => undefined)
-          const result = await probeStreamModel({ llm: ctx.llm, provider, model, signal: controller.signal, secret })
+          const isPiAi = typeof rt.isPiAiProvider === 'function'
+            ? rt.isPiAiProvider(provider) === true
+            : (rt.isLocalAgentRoute?.(provider) !== true && isPiAiProviderForContext(ctx, provider))
+          const result = await probeStreamModel({ llm: ctx.llm, provider, model, signal: controller.signal, secret, isPiAi })
           return { ...result, mode: 'model', model, latencyMs: elapsed() }
         }
       }
@@ -1478,6 +1509,13 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       : ['baseURL', 'models', 'modelOverrides', 'retryPolicy']
   }
   const sectionPath = (entry, field) => [...entry.settingsPath, field]
+  // Removing a page-derived key on a catalog pi-ai route with native auth also needs
+  // to unset `apiKeyEnv` in user settings so the route falls back to native auth instead
+  // of failing with `MISSING_CREDENTIAL` on a dangling reference.
+  const unsetsDerivedKeyRef = (entry, map) => familyOf(entry) === 'pi-ai'
+    && entry.nativeAuth !== undefined
+    && profileOf(entry, map, 'user')?.apiKeyEnv === keyRefFor(entry.provider)
+    && refOf(profileOf(entry, map, 'base')) === undefined
   const credentialHints = (entry) => {
     const endpointEnv = new Set(entry.baseURLEnv ?? [])
     return (entry.nativeAuth?.env ?? []).filter(name => !endpointEnv.has(name))
@@ -1633,10 +1671,12 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     let key = null
     if (!isPlanAuth && ref !== undefined) {
       const info = await credentials.describe(ref).catch(() => undefined)
+      const removable = !(unsetsDerivedKeyRef(entry, map) && settings.writable === false)
       key = {
         ref,
         configured: info?.configured === true,
         writable: info?.writable !== false,
+        ...(!removable ? { removable: false } : {}),
         ...(typeof info?.source === 'string' ? { source: info.source } : {}),
         ...(typeof info?.masked === 'string' && info.masked !== '' ? { masked: info.masked } : {}),
       }
@@ -1646,7 +1686,9 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       const info = await credentials.describe(keyRefFor(entry.provider)).catch(() => undefined)
       const configured = isNew && info?.configured === true
       key = {
-        ref: keyRefFor(entry.provider), configured, writable: info?.writable !== false,
+        ref: keyRefFor(entry.provider),
+        configured,
+        writable: settings.writable !== false && info?.writable !== false,
         ...(configured && typeof info?.source === 'string' ? { source: info.source } : {}),
         ...(configured && typeof info?.masked === 'string' && info.masked !== '' ? { masked: info.masked } : {}),
       }
@@ -2006,12 +2048,17 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
         const info = await credentials.describe(named)
         // Only a key DS Bot stored can be removed here; one from the environment stays.
         if (info.writable === false || (info.source !== undefined && info.source !== 'file')) throw invalid(`The API key for ${provider} is set outside DS Bot and cannot be changed here`)
-        dropRef = named
         // A catalog route that authenticates natively goes back to it once the key this
         // page derived is gone; any other reference stays for its environment fallback.
-        if (family === 'pi-ai' && entry.nativeAuth !== undefined && user.apiKeyEnv === keyRefFor(provider) && profileOf(entry, map, 'base')?.apiKeyEnv === undefined) {
+        // Reject before touching credentials when settings are read-only so we never
+        // drop a secret while leaving a dangling `apiKeyEnv` ref.
+        if (unsetsDerivedKeyRef(entry, map)) {
+          if (settings.writable === false) {
+            throw invalid(`The API key for ${provider} cannot be removed while settings are read-only`)
+          }
           ops.push({ op: 'unset', path: sectionPath(entry, 'apiKeyEnv') })
         }
+        dropRef = named
       } else {
         const value = checkKey(body.key)
         const ref = named ?? keyRefFor(provider)
@@ -2019,6 +2066,9 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
         if (info.writable === false) throw invalid(`The API key for ${provider} is set outside DS Bot and cannot be changed here`)
         if (named === undefined) {
           if (family !== 'pi-ai') throw invalid(`${provider} takes no API key here`)
+          if (settings.writable === false) {
+            throw invalid(`The API key for ${provider} cannot be set while settings are read-only`)
+          }
           ops.push({ op: 'set', path: sectionPath(entry, 'apiKeyEnv'), value: ref })
         }
         newKey = { ref, value }
