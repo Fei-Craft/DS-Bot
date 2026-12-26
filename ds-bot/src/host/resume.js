@@ -463,7 +463,7 @@ export function install(rt) {
   // whole drop back atomically. Swallowing it once committed the child as `stopped` while
   // its caller stayed `waiting` with zero open waits — a silent permanent deadlock.
   const unstarveCaller = (coordDb, workId) => {
-    coordDb.unstarveWaitingWork(workId, { reason: 'empty_shell_dropped' })
+    coordDb.unstarveWaitingWork(workId, { reason: 'empty_shell_dropped', throwOnError: true })
   }
 
   // Silently retire one empty shell: the call closes without waking or notifying anyone,

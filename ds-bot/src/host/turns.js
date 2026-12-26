@@ -1752,16 +1752,24 @@ export function install(rt) {
     const turnSince = turn !== undefined && (entry?.turn === turn || entry?.lastAdoptedTurn === turn) && Number.isFinite(entry?.since)
       ? entry.since
       : (turn !== undefined && entry?.lastAdoptedTurn === turn && Number.isFinite(entry?.lastTurnSince) ? entry.lastTurnSince : undefined)
+    const unknownAdoptedSince = adopted && (
+      (entry?.adopted === true && entry.adoptedUnknownSince === true && (turn === undefined || entry.turn === turn || entry.turn === RECOVERED_TURN))
+      || (turn !== undefined && entry?.lastAdoptedTurn === turn && entry?.lastAdoptedUnknownSince === true)
+    )
     return (rt.runningJobs?.(sessionId) ?? [])
       .filter(job => {
         const activity = jobs?.get(job.id)
         if (savedIds.includes(job.id) || activity?.workId === workId) return true
         if (turn !== undefined && activity?.turn === turn && activity.workId === undefined) return true
+        if (adopted && activity?.turn === RECOVERED_TURN && activity.workId === undefined) return true
         // On an adopted in-place-reloaded turn, sessionJobs provenance for pre-reload jobs
         // is gone. Only persist an untracked job into a fresh externalWaits snapshot when
         // its own start timestamp falls inside this turn; pre-existing untracked session
-        // jobs are never frozen into fresh externalWaits.jobIds.
+        // jobs are never frozen into fresh externalWaits.jobIds. When adoptLiveTurnMaps
+        // lacked snapshotEvents (no real turn/start time), entry.since is only adoption
+        // time, so fall back conservatively instead of settling early.
         if (adopted && activity === undefined) {
+          if (unknownAdoptedSince) return true
           const startedAt = Number.isFinite(job?.startedAt) ? job.startedAt : (Number.isFinite(job?.since) ? job.since : undefined)
           return turnSince !== undefined && startedAt !== undefined && startedAt >= turnSince
         }
@@ -2588,6 +2596,7 @@ export function install(rt) {
         const realTurn = Number.isInteger(startEvent?.data?.turn) ? startEvent.data.turn : undefined
         entry.turn = realTurn ?? RECOVERED_TURN
         entry.adopted = true
+        entry.adoptedUnknownSince = false
         bumpTurnGen(sessionId)
         if (realTurn !== undefined) recordTurn(sessionId, realTurn)
         entry.since ??= startEvent?.time ?? Date.now()
@@ -2662,6 +2671,7 @@ export function install(rt) {
       } else {
         entry.turn = RECOVERED_TURN
         entry.adopted = true
+        entry.adoptedUnknownSince = true
         bumpTurnGen(sessionId)
         entry.opened = true
         entry.since ??= Date.now()
@@ -4599,7 +4609,10 @@ export function install(rt) {
         if (!quietStart) setActivity(id, 'thinking')
         entry.turn = event.data.turn
         entry.adopted = false
+        entry.adoptedUnknownSince = false
         entry.lastAdoptedTurn = undefined
+        entry.lastTurnSince = undefined
+        entry.lastAdoptedUnknownSince = false
         bumpTurnGen(id)
         recordTurn(id, event.data?.turn)
         entry.since = event.time ?? Date.now()
@@ -5318,10 +5331,13 @@ export function install(rt) {
         const turn = Number.isInteger(event.data?.turn) ? event.data.turn : entry.turn
         const since = entry.since
         const wasAdopted = entry.adopted === true
+        const wasAdoptedUnknownSince = entry.adoptedUnknownSince === true
         entry.turn = undefined
         entry.adopted = false
+        entry.adoptedUnknownSince = false
         entry.lastAdoptedTurn = wasAdopted ? turn : undefined
         entry.lastTurnSince = wasAdopted ? since : undefined
+        entry.lastAdoptedUnknownSince = wasAdopted && wasAdoptedUnknownSince
         entry.info = undefined
         entry.dispatchedWorkId = undefined
         entry.dispatchedAdopted = undefined

@@ -5737,6 +5737,229 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     await approvalPromise.catch(() => {})
   })
 
+  it('#3532 R5 #1: dropEmptyShell rolls back atomically when hasWorkExternalWaits throws during caller unstarve while non-strict callers stay tolerant', async (t) => {
+    const home = makeHome()
+    const rig = delegationWaitRig(t, { home, jobs: [] })
+    const realDb = rig.rt.coordDb
+    rig.rt.refreshCoordDb = () => realDb
+    const warnings = []
+    rig.rt.warn = (fmt, ...args) => {
+      warnings.push(String(fmt).replace(/%s/g, () => String(args.shift() ?? '')))
+    }
+    const origJobsForWork = rig.rt.jobsForWork
+    rig.rt.jobsForWork = (sid, workId, ...args) => {
+      if (workId === 'w-r5-caller') throw new Error('simulated external wait failure for caller')
+      return origJobsForWork(sid, workId, ...args)
+    }
+
+    // 2-level bare shell chain: fg:caller -> w-r5-caller -> w-r5-shell.
+    realDb.ensureForegroundWork({ botId: 'caller', workId: 'fg:caller', logicalAddress: 'foreground:caller', sessionId: rig.caller.id })
+    realDb.createWork({
+      workId: 'w-r5-caller', botId: 'caller', kind: 'task', logicalAddress: 'task:w-r5-caller',
+      status: 'waiting', parentWorkId: 'fg:caller', sessionId: rig.caller.id,
+    })
+    realDb.createWork({
+      workId: 'w-r5-shell', botId: 'callee', kind: 'task', logicalAddress: 'task:w-r5-shell',
+      status: 'waiting', parentWorkId: 'w-r5-caller', sessionId: rig.callee.id,
+    })
+    realDb.createCall({
+      callId: 'c_r5_caller', parentWorkId: 'fg:caller', childWorkId: 'w-r5-caller',
+      callerBotId: 'caller', calleeBotId: 'caller', returnAddress: 'foreground:caller',
+    })
+    realDb.createCall({
+      callId: 'c_r5_shell', parentWorkId: 'w-r5-caller', childWorkId: 'w-r5-shell',
+      callerBotId: 'caller', calleeBotId: 'callee', returnAddress: 'task:w-r5-caller',
+    })
+    realDb.parkWaiting('w-r5-caller')
+
+    // Non-strict unstarveWaitingWork preserves R3 #3 error-swallowing fallback.
+    realDb.createWork({
+      workId: 'w-r5-nonstrict', botId: 'caller', kind: 'task', logicalAddress: 'task:w-r5-nonstrict',
+      status: 'waiting', parentWorkId: 'fg:caller', sessionId: rig.caller.id,
+    })
+    realDb.parkWaiting('w-r5-nonstrict')
+    rig.rt.jobsForWork = (sid, workId, ...args) => {
+      if (workId === 'w-r5-caller' || workId === 'w-r5-nonstrict') throw new Error('simulated external wait failure for caller')
+      return origJobsForWork(sid, workId, ...args)
+    }
+    const nonStrict = realDb.unstarveWaitingWork('w-r5-nonstrict', { reason: 'waits_closed_silently' })
+    assert.deepEqual(
+      { action: nonStrict.action, reason: nonStrict.reason },
+      { action: 'untouched', reason: 'external_wait' },
+    )
+
+    // Strict empty-shell drop via resume.js must propagate the error and roll back atomically.
+    const observed = []
+    rig.rt.coordDb = new Proxy(realDb, {
+      get(target, prop) {
+        if (prop === 'unstarveWaitingWork') {
+          return (workId, options) => {
+            if (workId === 'w-r5-caller' && options?.reason === 'empty_shell_dropped') {
+              try {
+                const res = target.unstarveWaitingWork(workId, options)
+                observed.push({ threw: false, action: res.action, reason: res.reason, throwOnError: options?.throwOnError })
+                return res
+              } catch (err) {
+                observed.push({
+                  threw: true,
+                  message: err.message,
+                  throwOnError: options?.throwOnError,
+                })
+                throw err
+              }
+            }
+            return target.unstarveWaitingWork(workId, options)
+          }
+        }
+        const value = target[prop]
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+    installResume(rig.rt)
+    await rig.rt.adoptLiveWork()
+
+    assert.equal(observed.length, 1, 'dropEmptyShell must invoke unstarveWaitingWork for w-r5-caller')
+    assert.equal(observed[0].throwOnError, true, 'resume.js unstarveCaller must pass throwOnError: true')
+    assert.equal(observed[0].threw, true, 'external wait check error must propagate to roll back dropEmptyShell')
+    assert.ok(
+      warnings.some(line => line.includes('dropping empty work shell w-r5-shell failed')),
+      `expected dropEmptyShell rollback warning, got: ${JSON.stringify(warnings)}`,
+    )
+
+    // Verify transactional rollback directly via coordDb.transaction as well.
+    realDb.createWork({
+      workId: 'w-r5-tx-caller', botId: 'caller', kind: 'task', logicalAddress: 'task:w-r5-tx-caller',
+      status: 'waiting', parentWorkId: 'fg:caller', sessionId: rig.caller.id,
+    })
+    realDb.createWork({
+      workId: 'w-r5-tx-shell', botId: 'callee', kind: 'task', logicalAddress: 'task:w-r5-tx-shell',
+      status: 'waiting', parentWorkId: 'w-r5-tx-caller', sessionId: rig.callee.id,
+    })
+    realDb.createCall({
+      callId: 'c_r5_tx_shell', parentWorkId: 'w-r5-tx-caller', childWorkId: 'w-r5-tx-shell',
+      callerBotId: 'caller', calleeBotId: 'callee', returnAddress: 'task:w-r5-tx-caller',
+    })
+    realDb.parkWaiting('w-r5-tx-caller')
+    rig.rt.jobsForWork = (sid, workId, ...args) => {
+      if (workId === 'w-r5-tx-caller') throw new Error('simulated tx external wait failure')
+      return origJobsForWork(sid, workId, ...args)
+    }
+    assert.throws(() => {
+      realDb.transaction(() => {
+        realDb.settleWork({
+          workId: 'w-r5-tx-shell', outcome: 'stopped', force: true, notifyParents: false, summary: '',
+          error: { code: 'coordination/empty_shell', message: 'test shell drop' },
+        })
+        realDb.unstarveWaitingWork('w-r5-tx-caller', { reason: 'empty_shell_dropped', throwOnError: true })
+      })
+    }, /simulated tx external wait failure/)
+    assert.equal(realDb.getWork('w-r5-tx-shell').status, 'waiting', 'rolled back shell must stay waiting')
+    assert.equal(realDb.getCall('c_r5_tx_shell').status, 'open', 'rolled back call must stay open')
+    assert.equal(realDb.listWaits({ workId: 'w-r5-tx-caller', status: 'open' }).length, 1, 'caller wait must remain open')
+  })
+
+  it('#3532 R5 #2: listWorks failure fallback preserves idle child holding active job or throwing external check', async (t) => {
+    const jobs = [{ id: 'idle-owned', status: 'running' }]
+    const rig = delegationWaitRig(t, { jobs })
+    const work = await rig.start()
+    rig.begin(1)
+    const claim = rig.rt.coordDb.getWork(work.workId)
+    const yielded = rig.rt.coordDb.yieldWork({
+      workId: work.workId,
+      claimToken: claim.claimToken,
+      nextStatus: 'idle',
+      ackThroughSeq: claim.claimedInboxSeq,
+    })
+    assert.equal(yielded.work.status, 'idle')
+    // Clear the live turn entry so the idle child is evaluated solely via external-wait guards.
+    rig.rt.live.delete(rig.callee.id)
+
+    const origListWorks = rig.rt.coordDb.listWorks.bind(rig.rt.coordDb)
+    rig.rt.coordDb.listWorks = (opts, ...rest) => {
+      if (Array.isArray(opts?.statuses) && opts.statuses.includes('idle') && opts.statuses.includes('waiting')) {
+        throw new Error('SQLITE_BUSY: simulated listWorks failure')
+      }
+      return origListWorks(opts, ...rest)
+    }
+    rig.rt.reconcileScheduler({ reason: 'test_r5_listworks_fail', kick: false })
+    assert.equal(rig.rt.coordDb.getWork(work.workId).status, 'idle',
+      'idle child with active job must stay idle when listWorks fails and busyWorkIds is undefined')
+
+    // Also fail closed when hasWorkExternalWaits throws during the global fallback sweep.
+    const origJobsForWork = rig.rt.jobsForWork
+    rig.rt.jobsForWork = (sid, ...args) => {
+      if (sid === rig.callee.id) throw new Error('simulated jobsForWork throw')
+      return origJobsForWork(sid, ...args)
+    }
+    const savedJobs = jobs.splice(0, jobs.length)
+    rig.rt.reconcileScheduler({ reason: 'test_r5_listworks_and_check_fail', kick: false })
+    assert.equal(rig.rt.coordDb.getWork(work.workId).status, 'idle',
+      'idle child must stay idle when both listWorks and external wait check throw')
+
+    // Once listWorks recovers and no job remains, reconcile sweeps the stranded idle child normally.
+    rig.rt.jobsForWork = origJobsForWork
+    rig.rt.coordDb.listWorks = origListWorks
+    assert.equal(savedJobs.length, 1)
+    rig.rt.reconcileScheduler({ reason: 'test_r5_idle_cleared', kick: false })
+    const settled = rig.rt.coordDb.getWork(work.workId)
+    assert.equal(settled.status, 'stopped')
+    assert.equal(settled.error?.code, 'coordination/abandoned_idle_child')
+  })
+
+  it('#3532 R5 #3: adopted turn without snapshotEvents keeps both post-reload RECOVERED_TURN and pre-reload jobs blocking turn/end', async (t) => {
+    const home = makeHome()
+    const jobs = []
+    const rig = delegationWaitRig(t, { home, jobs })
+    rig.rt.chatOwners = new Map()
+    rig.rt.selfOf = id => id === rig.callee.id ? 'callee' : (id === rig.caller.id ? 'caller' : undefined)
+    rig.rt.save = async () => {}
+    const work = await rig.start()
+    const started = rig.begin(7)
+    // Simulate in-place reload on a session that does not expose snapshotEvents.
+    rig.callee.status = 'running'
+    rig.callee.session.snapshotEvents = undefined
+    rig.rt.live.delete(rig.callee.id)
+    await rig.rt.adoptLiveTurnMaps()
+    const adoptedEntry = rig.rt.live.get(rig.callee.id)
+    assert.equal(adoptedEntry.adopted, true)
+    assert.equal(adoptedEntry.turn, -1)
+    const adoptedSince = adoptedEntry.since
+
+    // Pre-reload job started before adoption time (no post-reload job/registered event).
+    jobs.push({ id: 'pre-reload-owned', startedAt: adoptedSince - 10_000, status: 'running' })
+    // Post-reload job registered while entry.turn === RECOVERED_TURN (-1) and entry.info === undefined.
+    jobs.push({ id: 'post-reload-reg', status: 'running' })
+    rig.ctx.emit('session/event', rig.callee.session, {
+      type: 'job/registered',
+      data: { owner: rig.callee.id, jobId: 'post-reload-reg', toolCall: { callId: 'pre-reload-call' } },
+    })
+
+    // Direct jobsForWork contract during the adopted unknown-turn window.
+    assert.deepEqual(
+      rig.rt.jobsForWork(rig.callee.id, work.workId, { turn: 7, adopted: true }).sort(),
+      ['post-reload-reg', 'pre-reload-owned'],
+    )
+
+    // Restore opener metadata only for turn/end claim matching (simulating resume adoption of active turn 7).
+    adoptedEntry.info = started
+    // Ending the adopted turn with real turn number N=7 must keep both jobs blocking instead of settling done.
+    rig.ctx.emit('session/event', rig.callee.session, { type: 'turn/end', data: { turn: 7, time: adoptedSince + 1000, reason: { kind: 'completed' } } })
+    const afterEnd = rig.rt.coordDb.getWork(work.workId)
+    assert.equal(afterEnd.status, 'waiting', 'adopted turn without snapshotEvents must not settle done while jobs remain running')
+    assert.deepEqual(
+      afterEnd.meta?.externalWaits?.jobIds?.slice().sort(),
+      ['post-reload-reg', 'pre-reload-owned'],
+    )
+    assert.equal(rig.caller.followups.length, 0)
+
+    // Subsequent non-adopted turn restores strict isolation.
+    rig.ctx.emit('session/event', rig.callee.session, { type: 'turn/start', time: adoptedSince + 2000, data: { turn: 8 } })
+    assert.equal(rig.rt.isAdoptedTurn(rig.callee.id, 8), false)
+    assert.equal(rig.rt.isAdoptedTurn(rig.callee.id, 7), false)
+    jobs.push({ id: 'unrelated-turn-8', startedAt: adoptedSince + 2100, status: 'running' })
+    assert.equal(rig.rt.jobsForWork(rig.callee.id, work.workId, { turn: 8 }).includes('unrelated-turn-8'), false)
+  })
+
   it('#3532: startup preserves a legacy idle child while its session has a live job', async (t) => {
     const home = makeHome()
     const jobs = [{ id: 'restart-owned', status: 'running' }]

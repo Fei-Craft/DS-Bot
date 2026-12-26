@@ -1707,8 +1707,8 @@ export function openCoordinationDb({
 
   // Foreground results queue independently of external activity. Relay and API rows
   // have their own recovery paths outside the scheduler sweep.
-  const waitingOnExternalActivity = (work) => {
-    if (work.status !== 'waiting' || work.kind === 'foreground' || isGroupRelayWork(work)
+  const hasExternalActivityForWork = (work, { throwOnError = false } = {}) => {
+    if (work.kind === 'foreground' || isGroupRelayWork(work)
       || work.api_run_id !== null || work.origin_kind === 'request_dedup') {
       return false
     }
@@ -1717,9 +1717,14 @@ export function openCoordinationDb({
       return Boolean(hasWorkExternalWaits(mapWork(work)))
     } catch (error) {
       onWarn?.('coordination-db: external wait check failed for %s: %s', work.work_id, error?.message ?? error)
+      if (throwOnError) throw error
       return true
     }
   }
+
+  const waitingOnExternalActivity = (work, options) => (
+    work.status === 'waiting' && hasExternalActivityForWork(work, options)
+  )
 
   // Wakes a schedulable work (`waiting`, `idle`, or already `queued` whose `ready` row may
   // be missing or at lower priority) inside an active write transaction. Returns `'woken'`
@@ -4806,7 +4811,7 @@ export function openCoordinationDb({
   // the startup invariant sweep and the atomic silent-shell drop all derive the waiter
   // the same way inside whatever transaction the caller already opened. Must only be
   // called with a live write transaction active.
-  function unstarveWaitingWorkInternal(work, { reason, ts, checkedExternalWaits = false }) {
+  function unstarveWaitingWorkInternal(work, { reason, ts, checkedExternalWaits = false, throwOnError = false }) {
     if (TERMINAL_WORK_STATUSES.has(work.status)) {
       return { action: 'untouched', reason: 'work_terminal', work: mapWork(work) }
     }
@@ -4830,7 +4835,7 @@ export function openCoordinationDb({
     if (Array.isArray(workMeta?.dispatchedSessions) && workMeta.dispatchedSessions.length > 0) {
       return { action: 'untouched', reason: 'still_waiting', work: mapWork(work) }
     }
-    if (!checkedExternalWaits && waitingOnExternalActivity(work)) {
+    if (!checkedExternalWaits && waitingOnExternalActivity(work, { throwOnError })) {
       return { action: 'untouched', reason: 'external_wait', work: mapWork(work) }
     }
     const metaJson = withoutExternalWaits(work.meta_json)
@@ -4845,12 +4850,12 @@ export function openCoordinationDb({
     return { action: 'idled', reason: 'nothing_pending', work: mapWork(stmt.getWork.get(work.work_id)) }
   }
 
-  function unstarveWaitingWork(workId, { reason = 'waits_closed_silently' } = {}) {
+  function unstarveWaitingWork(workId, { reason = 'waits_closed_silently', throwOnError = false } = {}) {
     nonEmptyString(workId, 'workId')
     return transaction(() => {
       const work = stmt.getWork.get(workId)
       if (!work) throw new CoordinationError('coordination/not_found', `Work ${workId} not found`)
-      return unstarveWaitingWorkInternal(work, { reason, ts: now() })
+      return unstarveWaitingWorkInternal(work, { reason, ts: now(), throwOnError })
     })
   }
 
@@ -5000,6 +5005,7 @@ export function openCoordinationDb({
       `).all()
       for (const child of strandedChildren) {
         if (unstarveBlocked(child)) continue
+        if (busyWorkIds === undefined && hasExternalActivityForWork(child)) continue
         const current = stmt.getWork.get(child.work_id)
         if (!current || current.status !== 'idle') continue
         const openChildCall = db.prepare("SELECT 1 FROM calls WHERE parent_work_id = ? AND status = 'open' LIMIT 1").get(child.work_id)
