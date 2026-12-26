@@ -13,7 +13,10 @@ import {
   isInboxOnlySecret,
   pendingCountOf,
   pendingItemsOf,
+  questionOf,
+  viewOf,
   questionsForChat,
+  viewsForChat,
   roomHasPending,
 } from './pending.ts'
 import { setLang } from '../ui/i18n.ts'
@@ -316,4 +319,63 @@ test('chatFocusKeyOf covers every tail card kind with session-namespaced questio
   ]))
   assert.deepEqual(inboxHandoffs.map(row => chatTargetOf(row)?.focus), ['handoff:computer', 'handoff:browser'])
   assert.equal(chatFocusKeyOf({ kind: 'paused', group: 'fix', key: 'x', ref: 'w1', botId: 'b1', summary: '' }), undefined)
+})
+
+test('parallel questions and views keep their individual chat targets and pending rows', () => {
+  const team: TeamState = {
+    ...baseTeam,
+    questions: { 's1-cur': { id: 'q1', question: 'First', queued: [{ id: 'q2', question: 'Second' }] } },
+    views: { 's1-cur': { id: 'v1', title: 'First view', queued: [{ id: 'v2', title: 'Second view' }] } },
+  }
+  const target = { sessionId: 's1-cur' }
+  assert.deepEqual(questionsForChat(team, target).map(entry => entry.question.id), ['q1', 'q2'])
+  assert.deepEqual(viewsForChat(team, target).map(entry => entry.view.id), ['v1', 'v2'])
+  assert.deepEqual(pendingItemsOf(team).map(row => chatTargetOf(row)?.focus), [
+    'question:s1-cur:q1', 'question:s1-cur:q2', 'view:s1-cur:v1', 'view:s1-cur:v2',
+  ])
+})
+
+test('a room Inbox row selects the exact card even when another one leads the session', () => {
+  const room = baseTeam.rooms![0]
+  const sessionId = 'r1-b2'
+  const second = { id: 'q2', question: 'Second' }
+  const form = { id: 'v2', title: 'Second form', view: { type: 'input' } }
+  const team: TeamState = {
+    ...baseTeam,
+    questions: { [sessionId]: { id: 'q1', question: 'First', queued: [second] } },
+    views: { [sessionId]: { id: 'v1', title: 'First form', queued: [form] } },
+    inbox: {
+      count: 4, counts: { decide: 4, fix: 0, suggest: 0 },
+      items: ['q2', 'q1', 'v2', 'v1'].map(ref => {
+        const kind = ref.startsWith('q') ? 'question' : 'view'
+        return { id: kind + ':' + ref, kind, group: 'decide', ref, at: 1, roomId: room.id, sessionId, botId: 'b2' }
+      }),
+    },
+  }
+  const [q, , v] = pendingItemsOf(team)
+  assert.equal(questionOf(team, q), second)
+  assert.equal(viewOf(team, v), form)
+  const target = { room, sessionId: room.id }
+  assert.deepEqual(questionsForChat(team, target).map(entry => [entry.question.id, entry.botName]), [['q2', 'Coder'], ['q1', 'Coder']])
+  assert.deepEqual(viewsForChat(team, target).map(entry => entry.view.id), ['v2', 'v1'])
+  team.questions![sessionId] = second
+  team.views![sessionId] = form
+  assert.equal(questionOf(team, q), second)
+  assert.equal(viewOf(team, v), form)
+  assert.deepEqual(questionsForChat(team, target).map(entry => entry.question.id), ['q2'])
+  assert.deepEqual(viewsForChat(team, target).map(entry => entry.view.id), ['v2'])
+})
+
+test('missing, expired and cross-session references never borrow a different card', () => {
+  const sessionId = 's1-cur'
+  const team: TeamState = {
+    ...baseTeam,
+    questions: { [sessionId]: { id: 'q1', question: 'First' }, b2: { id: 'q2', question: 'Second' } },
+    views: { [sessionId]: { id: 'v1' }, b2: { title: 'Legacy view' } },
+  }
+  assert.equal(questionOf(team, { sessionId, ref: 'q2' }), undefined)
+  assert.equal(questionOf(team, { sessionId }), undefined)
+  assert.equal(viewOf(team, { sessionId, ref: 'expired' }), undefined)
+  assert.equal(viewOf(team, { sessionId: 'b2', ref: 'v1' }), undefined)
+  assert.equal(viewOf(team, { sessionId: 'b2', ref: 'b2' })?.title, 'Legacy view')
 })

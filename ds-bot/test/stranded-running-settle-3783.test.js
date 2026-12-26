@@ -642,6 +642,28 @@ describe('#3783 stranded running work settlement via D2 reconciliation', () => {
     assert.equal(env.rt.coordDb.getWork(wUnrelated.workId).status, 'done')
   })
 
+  for (const kind of ['question', 'view']) {
+    it('protects a queued ' + kind + ' behind a foreground card during recovery (#2186)', async () => {
+      const agentsMap = new Map([['sess-main', makeFakeAgent('sess-main')], ['sess-worker', makeFakeAgent('sess-worker')]])
+      const env = makeHostStub('queued-' + kind, { bots: defaultBots(), agentsMap })
+      const { work } = await delegateAndDispatch(env, { workId: 'child-' + kind })
+      const fg = env.rt.ensureForegroundWorkForBot('worker')
+      const sid = 'sess-worker'
+      const head = { id: 'first', workId: fg.workId }
+      env.state[kind + 's'][sid] = head
+      env.rt.coordDb.addWait({ workId: fg.workId, kind: 'user_question', targetId: kind + ':first', required: true })
+      const recover = () => env.rt.recoverStrandedRunningWork(work.workId)
+      assert.notEqual(recover().reason, 'session_active', 'the foreground card alone must not block the child')
+      env.state[kind + 'Backlog'] = { [sid]: [{ id: 'second', workId: work.workId }] }
+      env.rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: kind + ':second', required: true })
+      assert.equal(recover().reason, 'session_active')
+      delete env.state[kind + 'Backlog'][sid][0].workId
+      assert.equal(recover().reason, 'session_active', 'legacy cards resolve their owner through the exact wait')
+      assert.equal(env.rt.coordDb.getWork(work.workId).status, 'running')
+      assert.equal(env.state[kind + 's'][sid], head)
+    })
+  }
+
   it('protects against concurrent claimToken change, live turn start, write-lease loss, and group-relay exclusion', async () => {
     const mainAgent = makeFakeAgent('sess-main')
     const workerAgent = makeFakeAgent('sess-worker')

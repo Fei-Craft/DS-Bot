@@ -3,13 +3,12 @@
 // `api_idempotency_key`), without maintaining a duplicate `api-runs.json` state machine,
 // duplicate session/room/task index maps, or polling timers.
 //   queued -> running -> waiting_human -> running -> completed | stopped | failed
+import { threadCurrentOfPart } from '../threads.js'
+import { pendingCardEntries, pendingCards } from '../pending-cards.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { validateViewAnswer } from '../../deep-view/core.js'
 import { HANDOFF_ACK, REPLY_KIND } from '../constants.js'
-import { viewReply } from '../parts.js'
 import { textOf } from '../text.js'
 import { resolveLogicalSession } from '../threads.js'
 import { turnFailure } from '../turns.js'
@@ -579,7 +578,7 @@ export function createRunCoordinator(rt, auth) {
       const room = rt.roomOf(tracker.run.target.id)
       if (room === undefined) throw Object.assign(new Error('Group not found'), { code: 'api/not-found' })
       if (rt.sessionOfRoom(room) !== sessionId || isRoomBusyForLaunch(room.id, sessionId, tracker)) return false
-      tracker.dispatched = true
+      markDispatched(tracker)
       tracker.dispatchSessionId = sessionId
       return true
     }
@@ -1086,6 +1085,44 @@ export function createRunCoordinator(rt, auth) {
 
   // Inspects whether a Bot/session/room currently has any open human-interaction card
   // by reading `rt.coordDb` `waits` alongside live host card state.
+  function actionCard(action) {
+    if (action.kind !== 'question' && action.kind !== 'view') return undefined
+    return pendingCards(state, action.kind, action.sessionId).find(card => card.id === action.actionId)
+  }
+
+  // An API prompt may be queued behind unrelated work. Snapshot at dispatch,
+  // before the prompt can create cards, so older decisions stay with their owner.
+  function markDispatched(tracker, retained) {
+    tracker.priorCardIds ??= new Set()
+    for (const kind of ['question', 'view']) {
+      for (const [, card] of pendingCardEntries(state, kind)) {
+        if (!retained?.has(card.id)) tracker.priorCardIds.add(card.id)
+      }
+    }
+    tracker.dispatched = true
+  }
+
+  function belongsToRun(tracker, card) {
+    if (tracker.priorCardIds?.has(card.id)) return false
+    if (!card.workId) return true // Legacy cards have session and dispatch evidence only.
+    const work = readableDb()?.getWork(card.workId)
+    if (!work) return false
+    const owner = work.apiRunId ?? work.meta?.apiRunId
+    if (owner) return owner === tracker.run.runId
+    if (tracker.run.target.kind === 'group') return true // Already scoped to the active room turn.
+    return work.kind === 'foreground' || (tracker.run.taskId && work.meta?.taskId === tracker.run.taskId)
+  }
+
+  function runCardIds(tracker, sid, include = () => true) {
+    const ids = new Set()
+    for (const kind of ['question', 'view']) {
+      for (const card of pendingCards(state, kind, sid)) {
+        if (include(card) && belongsToRun(tracker, card)) ids.add(card.id)
+      }
+    }
+    return ids
+  }
+
   function detectPendingAction(tracker) {
     const { run } = tracker
     if (run.target.kind === 'group' && !tracksGroupWork(tracker)) return null
@@ -1103,7 +1140,7 @@ export function createRunCoordinator(rt, auth) {
 
     // 2. Open ask_user question cards
     for (const sid of sessionIds) {
-      const q = rt.own(state.questions, sid)
+      const q = pendingCards(state, 'question', sid).find(card => belongsToRun(tracker, card))
       if (q !== undefined) {
         const safe = rt.redactGroupVault?.(sid, q) ?? q
         return {
@@ -1120,7 +1157,7 @@ export function createRunCoordinator(rt, auth) {
 
     // 3. Open show_view interactive cards
     for (const sid of sessionIds) {
-      const v = rt.own(state.views, sid)
+      const v = pendingCards(state, 'view', sid).find(card => belongsToRun(tracker, card))
       if (v !== undefined) {
         return {
           kind: 'view',
@@ -1128,7 +1165,7 @@ export function createRunCoordinator(rt, auth) {
           botId: botId ?? rt.chatOwners.get(sid) ?? null,
           sessionId: sid,
           summary: String(v.title ?? 'Bot shared an interactive view'),
-          canRespondViaApi: true,
+          canRespondViaApi: v.issueDraft === undefined,
         }
       }
     }
@@ -1223,13 +1260,15 @@ export function createRunCoordinator(rt, auth) {
           if (wait.kind === 'user_question') {
             const isView = meta.cardKind === 'view' || wait.targetId.startsWith('view:')
             const actionId = String(meta.questionId ?? meta.viewId ?? meta.cardId ?? wait.targetId.replace(/^(?:question|view):/, ''))
+            const card = actionCard({ kind: isView ? 'view' : 'question', sessionId: meta.sessionId ?? run.sessionId, actionId })
+            if (!card || !belongsToRun(tracker, card)) continue
             return {
               kind: isView ? 'view' : 'question',
               actionId,
               botId: meta.botId ?? botId ?? null,
               sessionId: meta.sessionId ?? run.sessionId,
               summary: isView ? 'Bot shared an interactive view' : 'Bot asked a question',
-              canRespondViaApi: true,
+              canRespondViaApi: card.issueDraft === undefined,
             }
           }
         }
@@ -1447,7 +1486,16 @@ export function createRunCoordinator(rt, auth) {
   let sessionTurns = new WeakMap()
   let liveSessionTurns = new Map()
 
-  function bindChatTurn(tracker, sid, turn) {
+  function bindChatTurn(tracker, sid, turn, resumesHandoff = false) {
+    // A different turn can open cards while queued or waiting for an answer.
+    // Carry forward siblings from our last turn, not cards opened in between.
+    // A handoff can start on either side of the old turn/end, without
+    // waitingReply. moveCards preserves the original tool session across
+    // consecutive switches. Never adopt cards opened on the destination.
+    const retained = resumesHandoff
+      ? runCardIds(tracker, sid, card => tracker.sessions.has(card.callSessionId))
+      : tracker.waitingReply?.cardIds
+    markDispatched(tracker, retained)
     tracker.chatTurn = turn
     tracker.composerAnswer = undefined
     tracker.resumeSession = undefined
@@ -1602,7 +1650,7 @@ export function createRunCoordinator(rt, auth) {
             tracker.resumeSession === sid || (tracker.chatTurn !== undefined && run.sessionId !== sid
               && rt.chatOf(run.target.id) === sid && rt.live.get(run.sessionId)?.switched === true)
           )
-          if (answersCard || resumesHandoff) bindChatTurn(tracker, sid, turn)
+          if (answersCard || resumesHandoff) bindChatTurn(tracker, sid, turn, resumesHandoff)
         }
       }
     }
@@ -1830,9 +1878,9 @@ export function createRunCoordinator(rt, auth) {
         // Check if this turn paused to wait for a human card (question/view/secret/browser_hold).
         const pending = detectPendingAction(tracker)
         if (pending !== null) {
-          const card = pending.kind === 'question' ? rt.own(state.questions, pending.sessionId)
-            : pending.kind === 'view' ? rt.own(state.views, pending.sessionId) : undefined
+          const card = actionCard(pending)
           tracker.waitingReply = {
+            cardIds: runCardIds(tracker, sid),
             sessionId: pending.sessionId,
             callId: card !== undefined || pending.kind === 'browser_hold' ? card?.callId ?? pending.actionId : undefined,
             secretKey: pending.kind === 'secret' ? `secret:${pending.actionId}` : undefined,
@@ -2005,6 +2053,26 @@ export function createRunCoordinator(rt, auth) {
     }
   })
 
+  // Idle recovery moves pending cards without a handoff turn. Follow the
+  // exact decision on its own thread, never the first card of a different chat.
+  function followWaitingCard(tracker) {
+    const { run, waitingReply } = tracker
+    const action = run.pendingAction
+    if (run.target.kind !== 'bot' || run.mode !== 'chat' || run.status !== 'waiting_human'
+      || (action?.kind !== 'question' && action?.kind !== 'view') || actionCard(action)) return
+    const sid = threadCurrentOfPart(rt.botOf(run.target.id), action.sessionId)
+    if (!sid || sid === action.sessionId) return
+    const moved = { ...action, sessionId: sid }
+    const card = actionCard(moved)
+    if (!card || !belongsToRun(tracker, card) || (card.callId ?? card.id) !== waitingReply?.callId) return
+    run.pendingAction = moved
+    run.sessionId = sid
+    run.partId = sid
+    if (waitingReply) waitingReply.sessionId = sid
+    tracker.sessions.add(sid)
+    syncWorkMeta(run)
+  }
+
   // Also watch state saves for card dismissals, question/view settlement, and group progress.
   const offSaved = rt.onSaved?.(() => {
     for (const tracker of active.values()) {
@@ -2013,6 +2081,7 @@ export function createRunCoordinator(rt, auth) {
         stopForClosedCard(tracker)
         continue
       }
+      followWaitingCard(tracker)
       const action = tracker.run.pendingAction
       const waitsForCard = tracker.waitingReply?.callId !== undefined && (action?.kind === 'question' || action?.kind === 'view')
       if (tracker.run.status === 'waiting_human' && !waitsForCard && !awaitsGroupSecretReply(tracker)) {
@@ -2064,7 +2133,7 @@ export function createRunCoordinator(rt, auth) {
         checkFileDispatch,
         dispatchSignal,
         fileReceipts: files.length > 0 ? (tracker.fileReceipts ??= new Map()) : undefined,
-        beforePrompt: record.target.kind === 'bot' ? () => { tracker.dispatched = true } : undefined,
+        beforePrompt: record.target.kind === 'bot' ? () => markDispatched(tracker) : undefined,
       })
       if (result?.deferred !== true) {
         for (const attachment of attachments) {
@@ -2694,7 +2763,7 @@ export function createRunCoordinator(rt, auth) {
         return { ok: false, status: 403, code: 'api/action-not-permitted', message: 'This approval must be completed by the user on the computer or phone' }
       }
     }
-    if (action.kind === 'question' && rt.own(state.questions, action.sessionId)?.id !== action.actionId) {
+    if (action.kind === 'question' && actionCard(action) === undefined) {
       return { ok: false, status: 409, code: 'run/stale-action', message: 'This question is no longer open' }
     }
     if (action.kind === 'secret' || action.kind === 'browser_hold' || action.canRespondViaApi !== true) {
@@ -2729,7 +2798,7 @@ export function createRunCoordinator(rt, auth) {
         return { ok: false, status: 403, code: 'api/scope-required', message: 'The "message" scope is required to answer questions' }
       }
       let normalized = body.answer
-      const question = rt.own(state.questions, action.sessionId)
+      const question = actionCard(action)
       const labels = new Set((question.options ?? []).map(opt => typeof opt === 'string' ? opt : opt?.label).filter(label => typeof label === 'string'))
       const customAllowed = question.allowCustom === true || labels.size === 0
       if (typeof normalized === 'string') {
@@ -2755,59 +2824,19 @@ export function createRunCoordinator(rt, auth) {
       if (!principal.hasScope('message')) {
         return { ok: false, status: 403, code: 'api/scope-required', message: 'The "message" scope is required to answer views' }
       }
-      const pending = rt.own(state.views, action.sessionId)
-      if (pending === undefined || pending.id !== action.actionId) {
+      const pending = actionCard(action)
+      if (pending === undefined) {
         return { ok: false, status: 409, code: 'run/stale-action', message: 'This view is no longer open' }
       }
-      const checked = validateViewAnswer(pending.view, body.action, body.values)
-      if (checked.error !== undefined) {
-        return { ok: false, status: 400, code: 'api/invalid', message: checked.error }
-      }
-      const reply = viewReply(pending, body.action, body.values)
-      if (reply === undefined) {
-        return { ok: false, status: 400, code: 'api/invalid', message: 'Invalid view response' }
-      }
-      delete state.views[action.sessionId]
+      // Publishing an issue draft requires explicit confirmation in the chat.
+      if (pending.issueDraft !== undefined) return { ok: false, status: 403, code: 'run/local-only', message: 'Confirm the draft in DS Bot' }
       try {
-        await rt.ensureCapabilities(action.sessionId, { visible: true })
-        const agent = await rt.resolveAgent(action.sessionId)
-        agent.followup(createUserMessage({ content: [{ type: 'text', text: reply.text }], source: { ...reply.source, rpcId: `api:${principal.keyId}:${record.runId}:v` } }))
-        await ctx.sessions.flush(agent.session)
+        await rt.answerView(action.sessionId, action.actionId, body.action, body.values, `api:${principal.keyId}:${record.runId}:v`)
       } catch (error) {
-        state.views[action.sessionId] ??= pending
+        if (error?.code === 'bot/invalid') return { ok: false, status: 400, code: 'api/invalid', message: error.message }
+        if (error?.code === 'bot/stale') return { ok: false, status: 409, code: 'run/stale-action', message: error.message }
         throw error
       }
-      const db = writableDb()
-      if (db) {
-        let wakeWorkId
-        try {
-          const wait = db.listWaits({ kind: 'user_question', status: 'open', targetId: `view:${action.actionId}`, limit: 1 })[0]
-          if (wait !== undefined) {
-            db.transaction(() => {
-              db.resolveWait({
-                waitId: wait.waitId,
-                status: 'resolved',
-                resolution: { kind: 'view', cardId: action.actionId, action: body.action },
-                wake: false,
-              })
-              const openReq = db.listWaits({ workId: wait.workId, status: 'open', limit: 20 })
-                .filter(item => item.required)
-              if (openReq.length === 0) {
-                const work = db.getWork(wait.workId)
-                if (work && (work.status === 'waiting' || work.status === 'idle')) {
-                  const unreadWaking = db.listInbox(wait.workId, { unreadOnly: true, includeNotes: false, limit: 1 })
-                  if (unreadWaking.length > 0) {
-                    const requeued = db.requeueInterruptedWork(wait.workId, { reason: 'pending_inbox_after_user_question' })
-                    if (requeued?.requeued === true) wakeWorkId = wait.workId
-                  }
-                }
-              }
-            })
-          }
-        } catch { /* best-effort */ }
-        if (wakeWorkId) void Promise.resolve(rt.kickScheduler?.({ workId: wakeWorkId })).catch(() => {})
-      }
-      await rt.save()
       if (tracker !== undefined) clearWaitingHuman(tracker)
       return { ok: true, run: toPublicView(record) }
     }
@@ -2825,6 +2854,7 @@ export function createRunCoordinator(rt, auth) {
   function dispose() {
     disposed = true
     if (rt.reconcileApiRuns === reconcileInterruptedApiRunsAsync) rt.reconcileApiRuns = undefined
+    if (rt.apiHasPendingCard === apiHasPendingCard) rt.apiHasPendingCard = undefined
     if (rt.prepareApiGroupPrompt === prepareApiGroupPrompt) rt.prepareApiGroupPrompt = undefined
     if (rt.stopBlockedPartRuns === stopBlockedPartRuns) rt.stopBlockedPartRuns = undefined
     detachListeners()
@@ -2852,6 +2882,13 @@ export function createRunCoordinator(rt, auth) {
     onApiCardClosed(sessionId, card, input)
   })
   rt.reconcileApiRuns = reconcileInterruptedApiRunsAsync
+  const apiHasPendingCard = cardId => {
+    for (const tracker of active.values()) {
+      if (!isTerminal(tracker.run.status) && tracker.run.pendingAction?.actionId === cardId) return true
+    }
+    return false
+  }
+  rt.apiHasPendingCard = apiHasPendingCard
   rt.prepareApiGroupPrompt = prepareApiGroupPrompt
   rt.stopBlockedPartRuns = stopBlockedPartRuns
   reconcileInterruptedApiRuns()

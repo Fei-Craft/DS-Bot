@@ -33,6 +33,27 @@ export interface UnreadReply {
 
 const GROUPS: PendingGroup[] = ['decide', 'fix', 'suggest']
 
+type CardRow = Pick<PendingItem, 'sessionId' | 'ref'>
+
+// The host keeps the first card at the top level for older clients. A row
+// can outlive its card, so never substitute the current head for a stale ref.
+export function sessionCards<T extends { queued?: T[] }>(head: T | undefined): T[] {
+  return head ? [head, ...(Array.isArray(head.queued) ? head.queued : [])] : []
+}
+
+export function questionOf(team: TeamState | null, { sessionId, ref }: CardRow): Question | undefined {
+  if (!sessionId || !ref) return undefined
+  return sessionCards(team?.questions?.[sessionId]).find(card => card.id === ref)
+}
+
+export function viewOf(team: TeamState | null, { sessionId, ref }: CardRow): ShownView | undefined {
+  if (!sessionId || !ref) return undefined
+  const head = team?.views?.[sessionId]
+  // A legacy, single view without an id uses its session as the local row key.
+  if (head?.id === undefined && !head?.queued?.length && ref === sessionId) return head
+  return sessionCards(head).find(card => card.id === ref)
+}
+
 export function secretRequestOf(team: TeamState | null, item: Pick<PendingItem, 'botId' | 'ref'>): SecretRequest | undefined {
   if (!item.botId || !item.ref) return undefined
   return (team?.secretRequests?.[item.botId] ?? []).find(request => request.id === item.ref)
@@ -86,9 +107,10 @@ function fromTeam(team: TeamState): PendingItem[] {
   const botBySession = new Map(bots.map(bot => [bot.sessionId ?? bot.id, bot]))
   const items: PendingItem[] = []
 
-  for (const [sessionId, question] of Object.entries(team.questions ?? {})) {
+  for (const [sessionId, head] of Object.entries(team.questions ?? {})) {
     const bot = botBySession.get(sessionId)
-    if (bot !== undefined && question !== undefined) {
+    if (!bot) continue
+    for (const question of sessionCards(head)) {
       items.push({ kind: 'question', group: 'decide', key: `q-${question.id}`, at: 0, ref: question.id, botId: bot.id, sessionId, summary: question.question })
     }
   }
@@ -193,9 +215,10 @@ function fromTeam(team: TeamState): PendingItem[] {
       items.push({ kind: 'handoff', group: 'decide', key: `h-${hold.callId}`, at: 0, ref: hold.callId, botId, surface: 'browser', summary: hold.note ?? hold.reason ?? t('Browser handoff') })
     }
   }
-  for (const [sessionId, view] of Object.entries(team.views ?? {})) {
+  for (const [sessionId, head] of Object.entries(team.views ?? {})) {
     const bot = botBySession.get(sessionId)
-    if (bot !== undefined && view !== undefined) {
+    if (!bot) continue
+    for (const view of sessionCards(head)) {
       items.push({ kind: 'view', group: 'decide', key: `v-${view.id ?? sessionId}`, at: 0, ref: view.id ?? sessionId, botId: bot.id, sessionId, summary: view.title ?? 'View' })
     }
   }
@@ -336,17 +359,18 @@ export function questionsForChat(
   const seen = new Set<string>()
   const names = new Map((Array.isArray(team?.bots) ? team.bots : []).map(bot => [bot.id, bot.name]))
   const direct = target.sessionId !== '' ? team?.questions?.[target.sessionId] : undefined
-  if (direct !== undefined) {
-    seen.add(target.sessionId)
-    result.push({ sessionId: target.sessionId, question: direct })
+  for (const question of sessionCards(direct)) {
+    seen.add(`${target.sessionId}:${question.id ?? ''}`)
+    result.push({ sessionId: target.sessionId, question })
   }
   if (target.room !== undefined) {
     for (const item of team?.inbox?.items ?? []) {
       if (item.roomId !== target.room.id || item.kind !== 'question' || typeof item.sessionId !== 'string') continue
-      if (seen.has(item.sessionId)) continue
-      const question = team?.questions?.[item.sessionId]
+      const question = questionOf(team, item)
       if (question === undefined) continue
-      seen.add(item.sessionId)
+      const key = `${item.sessionId}:${question.id ?? ''}`
+      if (seen.has(key)) continue
+      seen.add(key)
       result.push({
         sessionId: item.sessionId,
         question,
@@ -364,17 +388,18 @@ export function viewsForChat(
   const result: { sessionId: string; view: ShownView }[] = []
   const seen = new Set<string>()
   const direct = target.sessionId !== '' ? team?.views?.[target.sessionId] : undefined
-  if (direct !== undefined) {
-    seen.add(target.sessionId)
-    result.push({ sessionId: target.sessionId, view: direct })
+  for (const view of sessionCards(direct)) {
+    seen.add(`${target.sessionId}:${view.id ?? ''}`)
+    result.push({ sessionId: target.sessionId, view })
   }
   if (target.room !== undefined) {
     for (const item of team?.inbox?.items ?? []) {
       if (item.roomId !== target.room.id || item.kind !== 'view' || typeof item.sessionId !== 'string') continue
-      if (seen.has(item.sessionId)) continue
-      const view = team?.views?.[item.sessionId]
+      const view = viewOf(team, item)
       if (view === undefined) continue
-      seen.add(item.sessionId)
+      const key = `${item.sessionId}:${view.id ?? ''}`
+      if (seen.has(key)) continue
+      seen.add(key)
       result.push({ sessionId: item.sessionId, view })
     }
   }

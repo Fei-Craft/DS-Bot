@@ -84,6 +84,8 @@ export interface HostRuntime {
   apiEmitGlobal: any
   /** @owner src/host/api/index.js */
   apiEndpoint: any
+  /** @owner src/host/api/runs.js */
+  apiHasPendingCard: any
   /** @owner src/host/api/index.js */
   apiPrincipalByKeyId: any
   /** @owner src/host/api/index.js */

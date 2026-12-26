@@ -488,9 +488,10 @@ test('Inbox suppresses bare option letter shortcuts across mixed question/view c
   const missingRow = rowOf(tree, 'approval:missing')
   assert.equal(all(missingRow, node => node.type === 'button' && textOf(node) === 'Open in chat').length, 1)
 
-  // Re-render after OptionKeyGuard effects settle: no card displays misleading A/B letter hints while Inbox is open.
+  // Re-render after OptionKeyGuard effects settle: no card advertises active shortcuts while Inbox is open.
   const settledTree = draw(true)
-  assert.equal(all(settledTree, node => hasClass(node, 'bt-key') || hasClass(node, 'dv-key')).length, 0)
+  assert.ok(all(settledTree, node => hasClass(node, 'bt-key')).length >= 2)
+  assert.equal(all(settledTree, node => Boolean(node.props?.['aria-keyshortcuts'])).length, 0)
 
   // While Inbox is open with mixed question + view + covered chat card, pressing bare 'a' answers none and does not preventDefault.
   const letterA = { key: 'a', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, target: null, defaultPrevented: false, preventDefault() { this.defaultPrevented = true } }
@@ -1061,4 +1062,39 @@ test('Inbox scrubs SecretCard on settle, keeps cards mounted across filter switc
   }))
   const manualRow = rowOf(manualTree, 'handoff:bh-9')
   assert.equal(all(manualRow, node => node.type === 'button' && textOf(node) === 'Open in chat').length, 1, 'manual hold without callId falls back to single Open in chat card')
+})
+
+test('a legacy dismissal without a card ID stays in its original part', async () => {
+  const calls = []
+  const actions = teamActions({
+    call: async (endpoint, body) => calls.push([endpoint, body.sessionId]),
+    after: promise => promise, partFor: () => 'new-part',
+  })
+  await actions.dismissQuestion('old-part')
+  await actions.dismissView('old-part')
+  await actions.dismissQuestion('old-part', 'question-id')
+  await actions.dismissView('old-part', 'view-id')
+  assert.deepEqual(calls, [
+    ['dismiss-question', 'old-part'], ['dismiss-view', 'old-part'],
+    ['dismiss-question', 'new-part'], ['dismiss-view', 'new-part'],
+  ])
+})
+
+test('inbox opens the referenced queued card behind an ID-less legacy head', async t => {
+  const { draw, roster } = await openPage(t)
+  const snap = roster.getSnapshot()
+  const options = [{ label: 'Yes' }, { label: 'No' }]
+  const view = { type: 'options', id: 'pick', options }
+  const items = ['question', 'view'].map(kind => ({
+    id: kind + ':new', kind, group: 'decide', ref: 'new', sessionId: 'writer', botId: 'writer', at: 10,
+  }))
+  roster.set({
+    ...snap, inbox: { ...snap.inbox, items },
+    questions: { writer: { question: 'Legacy question', options, queued: [{ id: 'new', question: 'Queued question', options }] } },
+    views: { writer: { title: 'Legacy view', view, queued: [{ id: 'new', title: 'Queued view', view }] } },
+  })
+  const tree = draw()
+  assert.match(textOf(rowOf(tree, 'question:new')), /Queued question/)
+  assert.match(textOf(rowOf(tree, 'view:new')), /Queued view/)
+  assert.doesNotMatch(textOf(tree), /Legacy/)
 })

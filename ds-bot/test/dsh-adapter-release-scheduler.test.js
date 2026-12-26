@@ -1790,12 +1790,14 @@ describe('dsh-adapter reconcileScheduler and recovery loop error isolation', () 
       sessionId: 'sess-idle-ok',
     })
 
-    const origListWaits = rt.coordDb.listWaits.bind(rt.coordDb)
-    rt.coordDb.listWaits = (opts) => {
-      if (opts?.kind === 'user_question') {
+    // Legacy cards have no workId. Inject contention at the exact owner
+    // lookup rather than the old, capped scan of all open waits.
+    const findWaits = rt.coordDb.findUserQuestionWaitsByCard.bind(rt.coordDb)
+    rt.coordDb.findUserQuestionWaitsByCard = (opts) => {
+      if (opts.cardKind === 'question' && opts.cardId === 'q-busy' && opts.exactCardOnly === true) {
         throw Object.assign(new Error('database is locked'), { code: 'ERR_SQLITE_ERROR', errcode: 5 })
       }
-      return origListWaits(opts)
+      return findWaits(opts)
     }
 
     let observedBusy = null
@@ -1805,7 +1807,7 @@ describe('dsh-adapter reconcileScheduler and recovery loop error isolation', () 
     }
 
     rt.reconcileScheduler({ reason: 'test_ext_wait_fail_closed', kick: false })
-    rt.coordDb.listWaits = origListWaits
+    rt.coordDb.findUserQuestionWaitsByCard = findWaits
 
     assert.equal(observedBusy?.has('sess-sqlite-busy'), true, 'SQLITE_BUSY while checking external waits must fail closed')
     assert.equal(observedBusy?.has('sess-check-err'), true, 'generic check error while checking external waits must fail closed')

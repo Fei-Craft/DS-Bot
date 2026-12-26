@@ -120,11 +120,8 @@ export function DeepViewOptions({
     },
     ownRef,
   )
-  // Keep keycap badges visible while a submission is in flight so option labels don't
-  // jump for a frame; the shortcuts themselves are unregistered while busy (keyCount 0).
-  const prevHintsRef = useRef(false)
-  if (!busy) prevHintsRef.current = liveHints
-  const hints = busy ? prevHintsRef.current : liveHints
+  // Keep option labels stable across concurrent cards. Only an unambiguous
+  // card registers (and announces) global shortcuts.
   const ownLetter = flatOptions.length > 0 ? keyLetter(flatOptions.length) : undefined
   const showPressed = multi || selectable
   const ownMode = ownAnswer
@@ -140,7 +137,7 @@ export function DeepViewOptions({
       ? recInfo.label
       : option.label
     const disabled = Boolean(busy || option.disabled)
-    const letter = hints ? keyLetter(optionIndex) : null
+    const letter = keys ? keyLetter(optionIndex) : null
     return h('button', {
       key: option.key ?? `${String(val)}:${optionIndex}`,
       type: 'button',
@@ -214,7 +211,7 @@ export function DeepViewOptions({
         className: ownMode === 'row' && flatOptions.length > 0 ? 'bt-q-opt bt-q-ownrow' : 'bt-q-ownfree',
         'data-filled': ownFilled ? '' : undefined,
       },
-      ownMode === 'row' && flatOptions.length > 0 && hints && ownLetter
+      ownMode === 'row' && flatOptions.length > 0 && keys && ownLetter
         ? h('span', { className: 'bt-key', 'aria-hidden': true }, ownLetter)
         : null,
       h('span', { className: 'bt-q-body' }, ownInput))
