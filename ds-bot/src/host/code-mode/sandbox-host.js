@@ -14,6 +14,7 @@ import {
 const WORKER_SCRIPT = join(import.meta.dirname, 'sandbox-worker.mjs')
 
 export const DEFAULT_GLOBAL_HELD_BYTES = 512 * 1024 * 1024
+export const DEFAULT_MAX_IDLE_WORKERS = 2
 const DEFAULT_DRY_RUN_TIMEOUT_MS = 500
 const DEFAULT_DRY_RUN_HEAP_BYTES = 32 * 1024 * 1024
 const DEFAULT_DRY_RUN_MAX_CALLS = 128
@@ -318,17 +319,29 @@ export class ScriptWorkerPool {
     idleTtlMs = 30_000,
     graceMs = 500,
     maxGlobalHeldBytes = DEFAULT_GLOBAL_HELD_BYTES,
+    maxIdle = DEFAULT_MAX_IDLE_WORKERS,
   } = {}) {
     this._idleTtlMs = idleTtlMs
     this._graceMs = graceMs
     this._maxGlobalHeldBytes = Number.isFinite(maxGlobalHeldBytes) && maxGlobalHeldBytes > 0
       ? maxGlobalHeldBytes
       : DEFAULT_GLOBAL_HELD_BYTES
-    this._idle = null
+    this._maxIdle = Number.isFinite(maxIdle)
+      ? Math.max(0, Math.floor(maxIdle))
+      : DEFAULT_MAX_IDLE_WORKERS
+    this._idlePool = []
     this._active = new Set()
     this._activeFinishers = new Map()
     this._spawning = new Set()
     this._disposed = false
+  }
+
+  get _idle() {
+    return this._idlePool.length > 0 ? this._idlePool[this._idlePool.length - 1] : null
+  }
+
+  get idleCount() {
+    return this._idlePool.length
   }
 
   get totalHeldBytes() {
@@ -349,47 +362,91 @@ export class ScriptWorkerPool {
     return sum
   }
 
+  _isWorkerHealthy(worker) {
+    return Boolean(
+      worker &&
+      worker.alive &&
+      worker.child.exitCode === null &&
+      worker.child.signalCode === null &&
+      !worker.child.killed &&
+      !worker.child.stdin?.destroyed &&
+      worker.child.stdin?.writable !== false,
+    )
+  }
+
+  _removeIdleEntry(entry) {
+    const idx = this._idlePool.indexOf(entry)
+    if (idx === -1) return false
+    this._idlePool.splice(idx, 1)
+    clearTimeout(entry.timer)
+    return true
+  }
+
   _takeIdle() {
-    if (!this._idle) return null
-    const { worker, timer } = this._idle
-    this._idle = null
-    clearTimeout(timer)
-    worker.heldBytes = 0
-    worker.onExit = null
-    worker.onProtocolError = null
-    worker.onFrame = null
-    if (!worker.alive) {
-      worker.kill('SIGKILL')
-      return null
+    while (this._idlePool.length > 0) {
+      const { worker, timer } = this._idlePool.pop()
+      clearTimeout(timer)
+      worker.heldBytes = 0
+      worker.onExit = null
+      worker.onProtocolError = null
+      worker.onFrame = null
+      if (!this._isWorkerHealthy(worker)) {
+        worker.kill('SIGKILL')
+        continue
+      }
+      worker.ref()
+      return worker
     }
-    worker.ref()
-    return worker
+    return null
   }
 
   _parkIdle(worker) {
     worker.heldBytes = 0
-    if (this._disposed || !worker.alive || this._idle !== null) {
+    if (this._disposed || this._maxIdle <= 0 || !this._isWorkerHealthy(worker)) {
       worker.kill('SIGKILL')
       return
     }
-    worker.onFrame = null
-    worker.onProtocolError = null
+    if (this._idlePool.some(slot => slot.worker === worker)) return
+
+    if (this._idlePool.length >= this._maxIdle) {
+      for (let i = this._idlePool.length - 1; i >= 0; i -= 1) {
+        if (!this._isWorkerHealthy(this._idlePool[i].worker)) {
+          const [stale] = this._idlePool.splice(i, 1)
+          clearTimeout(stale.timer)
+          stale.worker.kill('SIGKILL')
+        }
+      }
+      if (this._idlePool.length >= this._maxIdle) {
+        worker.kill('SIGKILL')
+        return
+      }
+    }
+
+    const entry = { worker, timer: null }
+    worker.onFrame = () => {
+      if (this._removeIdleEntry(entry)) {
+        worker.kill('SIGKILL')
+      }
+    }
+    worker.onProtocolError = () => {
+      if (this._removeIdleEntry(entry)) {
+        worker.kill('SIGKILL')
+      }
+    }
+    worker.onExit = () => {
+      this._removeIdleEntry(entry)
+    }
+
     const timer = setTimeout(() => {
-      if (this._idle?.worker === worker) {
-        this._idle = null
+      if (this._removeIdleEntry(entry)) {
         worker.kill('SIGKILL')
       }
     }, this._idleTtlMs)
     timer.unref()
+    entry.timer = timer
 
-    worker.onExit = () => {
-      if (this._idle?.worker === worker) {
-        clearTimeout(timer)
-        this._idle = null
-      }
-    }
     worker.unref()
-    this._idle = { worker, timer }
+    this._idlePool.push(entry)
   }
 
   run({
@@ -1164,10 +1221,10 @@ export class ScriptWorkerPool {
 
   dispose() {
     this._disposed = true
-    if (this._idle) {
-      clearTimeout(this._idle.timer)
-      this._idle.worker.kill('SIGKILL')
-      this._idle = null
+    const idleEntries = this._idlePool.splice(0)
+    for (const entry of idleEntries) {
+      clearTimeout(entry.timer)
+      entry.worker.kill('SIGKILL')
     }
     for (const abortSpawn of Array.from(this._spawning)) {
       abortSpawn()

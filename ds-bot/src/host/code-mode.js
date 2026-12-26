@@ -13,7 +13,9 @@ import { ScriptSessionStore } from './code-mode/session-store.js'
 import {
   buildAllToolsList,
   buildToolCatalog,
+  buildToolDocsMap,
   describeToolCatalog,
+  fingerprintToolCatalog,
   searchToolCatalog,
 } from './code-mode/discovery.js'
 import {
@@ -56,6 +58,7 @@ import { DEFAULT_FOREGROUND_WAIT_MS, ScriptRunManager } from './code-mode/manage
 export const name = 'ds-bot-code-mode'
 export const inject = ['tools', 'systemPrompt']
 export const VALID_CODE_MODES = new Set(['off', 'layered', 'hybrid', 'script', 'code-only'])
+const TOOL_CATALOG_CACHE_MAX_ENTRIES = 16
 
 // Tracks the chain of active `run_code` execution hooks along the current async call
 // stack (including nested subagent runs spawned inside a `run_code` call) so approval
@@ -308,6 +311,7 @@ export class CodeModeExecutor {
     this._sessionStores = new Map()
     this.ownsSessionStore = options.sessionStore === undefined
     this.catalogLock = new SessionCatalogLock()
+    this._toolCatalogCache = new Map()
     this._lockedPolicyFingerprint = null
     this._lockedToolNames = null
     this.policyFingerprintOf = typeof options.policyFingerprint === 'function' ? options.policyFingerprint : null
@@ -625,11 +629,37 @@ export class CodeModeExecutor {
   #buildToolDocsMap(catalog) {
     // Emit each tool's TS doc ONCE keyed by canonical tool name; sandbox-worker resolves
     // dotPath, namespace, and "mcp" selectors lazily from ALL_TOOLS + toolDocs.
-    const docs = Object.create(null)
-    for (const entry of catalog) {
-      docs[entry.name] = describeToolCatalog(catalog, entry.name)
+    return buildToolDocsMap(catalog)
+  }
+
+  #getToolCatalogEntry(admittedSchemas) {
+    const mode = this.config.mode
+    const key = fingerprintToolCatalog(admittedSchemas, mode)
+    if (key !== null) {
+      const cached = this._toolCatalogCache.get(key)
+      if (cached !== undefined) {
+        this._toolCatalogCache.delete(key)
+        this._toolCatalogCache.set(key, cached)
+        return cached
+      }
     }
-    return docs
+    const bindings = buildBindings(admittedSchemas, mode)
+    const catalog = buildToolCatalog(admittedSchemas, { mode, bindings })
+    const entry = {
+      bindings,
+      workerBindings: bindings.map(({ path, toolName }) => ({ path, toolName })),
+      catalog,
+      allTools: null,
+      toolDocs: null,
+    }
+    if (key !== null) {
+      if (this._toolCatalogCache.size >= TOOL_CATALOG_CACHE_MAX_ENTRIES) {
+        const oldestKey = this._toolCatalogCache.keys().next().value
+        this._toolCatalogCache.delete(oldestKey)
+      }
+      this._toolCatalogCache.set(key, entry)
+    }
+    return entry
   }
 
   #buildStoreSnapshot(sessionId) {
@@ -707,7 +737,7 @@ export class CodeModeExecutor {
           const admittedSchemas = typeof self.ctx.tools?.schemas === 'function' && exec.agent !== undefined
             ? self.ctx.tools.schemas(exec.agent, programToolSet)
             : admittedDefs.map(def => ({ name: def.name, description: def.description, parameters: def.parameters }))
-          const catalog = buildToolCatalog(admittedSchemas, { mode: self.config.mode })
+          const { catalog } = self.#getToolCatalogEntry(admittedSchemas)
           const limit = Math.max(1, Math.min(25, Number.isInteger(args?.limit) ? args.limit : 10))
           const query = typeof args?.query === 'string' ? args.query.trim() : ''
           const namespace = typeof args?.namespace === 'string' && args.namespace.trim() ? args.namespace.trim() : undefined
@@ -792,7 +822,8 @@ export class CodeModeExecutor {
           ? self.ctx.tools.schemas(exec.agent, programToolSet)
           : admittedDefs.map(def => ({ name: def.name, description: def.description, parameters: def.parameters }))
         const schemaByName = new Map(admittedSchemas.map(s => [s.name, s]))
-        const bindings = buildBindings(admittedSchemas, self.config.mode)
+        const catalogEntry = self.#getToolCatalogEntry(admittedSchemas)
+        const { bindings, workerBindings, catalog } = catalogEntry
         const unloadedPacks = self.getUnloadedPacks(sessionId)
 
         // 3. Single-pass TypeScript erasure + zero-side-effect static preflight + taint-tracking dry-run oracle.
@@ -814,9 +845,8 @@ export class CodeModeExecutor {
         if (!check.ok) {
           throw new Error(check.message)
         }
-        const catalog = buildToolCatalog(admittedSchemas, { mode: self.config.mode, bindings })
-        const allTools = buildAllToolsList(catalog)
-        const toolDocs = self.#buildToolDocsMap(catalog)
+        const allTools = catalogEntry.allTools ?? (catalogEntry.allTools = buildAllToolsList(catalog))
+        const toolDocs = catalogEntry.toolDocs ?? (catalogEntry.toolDocs = self.#buildToolDocsMap(catalog))
         const sessionStore = self.#storeFor(sessionId)
         const storeKeysMeta = sessionStore ? sessionStore.keys() : []
 
@@ -1061,7 +1091,7 @@ export class CodeModeExecutor {
               const run = self.workerPool.run({
                 code: execCode,
                 inputs: parsed.inputs,
-                bindings: bindings.map(({ path, toolName }) => ({ path, toolName })),
+                bindings: workerBindings,
                 catalog: allTools,
                 toolDocs,
                 storeSnapshot,
@@ -1494,6 +1524,7 @@ export class CodeModeExecutor {
     }
     this._lockedPolicyFingerprint = null
     this._lockedToolNames = null
+    this._toolCatalogCache.clear()
     this.catalogLock.clear()
   }
 }

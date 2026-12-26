@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import {
   buildBindings,
   classifyToolNamespace,
@@ -214,6 +215,113 @@ export function searchToolCatalog(catalog, query, { limit = DEFAULT_SEARCH_LIMIT
   }
 }
 
+function renderCatalogEntries(entries) {
+  const tools = entries.map(entry => {
+    const meta = CATALOG_TOOL_META.get(entry)
+    return {
+      name: entry.name,
+      description: meta ? meta.description : entry.summary,
+      parameters: entry.schema ?? meta?.parameters ?? undefined,
+    }
+  })
+
+  // Render via sdk-gen in 'code-only' mode using the exact pre-computed catalog paths
+  // so collision-renamed bindings (e.g. mcp.a_b.x_2) never collapse back to mcp.a_b.x.
+  const explicitBindings = entries.map(entry => {
+    const meta = CATALOG_TOOL_META.get(entry)
+    return {
+      path: Array.isArray(meta?.path) ? meta.path : entry.dotPath.split('.'),
+      toolName: entry.name,
+      dotPath: entry.dotPath,
+    }
+  })
+  return renderDeltaBindings(tools, 'code-only', explicitBindings)
+}
+
+export function fingerprintToolCatalog(tools, mode = 'script') {
+  if (!Array.isArray(tools)) return null
+  try {
+    const hash = createHash('sha256')
+    hash.update(JSON.stringify(String(mode ?? '')))
+    hash.update('\n')
+    const sorted = tools
+      .map(tool => ({ name: toolNameOf(tool), tool }))
+      .sort((a, b) => cmpCodeUnit(a.name, b.name))
+    for (const { name, tool } of sorted) {
+      hash.update(JSON.stringify(name))
+      hash.update(':')
+      if (tool && typeof tool === 'object') {
+        hash.update(typeof tool.description === 'string' ? JSON.stringify(tool.description) : '""')
+        hash.update(':')
+        hash.update(tool.parameters && typeof tool.parameters === 'object' ? JSON.stringify(tool.parameters) : 'null')
+        hash.update(':')
+        hash.update(tool.inputSchema && typeof tool.inputSchema === 'object' ? JSON.stringify(tool.inputSchema) : 'null')
+        hash.update(':')
+        hash.update(tool.connector ? '1' : '0')
+        hash.update(tool.plugin ? '1' : '0')
+        hash.update(typeof tool.source === 'string' ? JSON.stringify(tool.source) : '""')
+      } else {
+        hash.update('"":null:null:00""')
+      }
+      hash.update('\n')
+    }
+    return hash.digest('hex')
+  } catch {
+    return null
+  }
+}
+
+export function buildToolDocsMap(catalog) {
+  const list = Array.isArray(catalog) ? catalog : []
+  const docs = Object.create(null)
+  if (list.length === 0) return docs
+
+  // Single-pass index to preserve exact describeToolCatalog(catalog, entry.name) parity
+  // even if a catalog contains duplicate names or a tool name matching another entry's dotPath.
+  const bySelector = new Map()
+  for (const entry of list) {
+    if (!entry || typeof entry.name !== 'string') continue
+    const addKey = key => {
+      if (!key) return
+      const existing = bySelector.get(key)
+      if (existing === undefined) {
+        bySelector.set(key, entry)
+      } else if (Array.isArray(existing)) {
+        existing.push(entry)
+      } else if (existing !== entry) {
+        bySelector.set(key, [existing, entry])
+      }
+    }
+    addKey(entry.name)
+    if (typeof entry.dotPath === 'string' && entry.dotPath !== entry.name) {
+      addKey(entry.dotPath)
+    }
+  }
+
+  for (const entry of list) {
+    if (!entry || typeof entry.name !== 'string') continue
+    const selector = entry.name.trim()
+    if (!selector) {
+      docs[entry.name] = ''
+      continue
+    }
+    if (selector !== entry.name) {
+      docs[entry.name] = describeToolCatalog(list, entry.name)
+      continue
+    }
+    const found = bySelector.get(selector)
+    if (Array.isArray(found)) {
+      const matched = new Map()
+      for (const item of found) matched.set(item.dotPath, item)
+      const entries = [...matched.values()].sort((a, b) => cmpCodeUnit(a.dotPath, b.dotPath))
+      docs[entry.name] = renderCatalogEntries(entries)
+    } else {
+      docs[entry.name] = renderCatalogEntries([found ?? entry])
+    }
+  }
+  return docs
+}
+
 export function describeToolCatalog(catalog, namesOrPaths) {
   const list = Array.isArray(catalog) ? catalog : []
   const selectors = (Array.isArray(namesOrPaths) ? namesOrPaths : [namesOrPaths])
@@ -255,26 +363,7 @@ export function describeToolCatalog(catalog, namesOrPaths) {
   }
 
   const entries = [...matched.values()].sort((a, b) => cmpCodeUnit(a.dotPath, b.dotPath))
-  const tools = entries.map(entry => {
-    const meta = CATALOG_TOOL_META.get(entry)
-    return {
-      name: entry.name,
-      description: meta ? meta.description : entry.summary,
-      parameters: entry.schema ?? meta?.parameters ?? undefined,
-    }
-  })
-
-  // Render via sdk-gen in 'code-only' mode using the exact pre-computed catalog paths
-  // so collision-renamed bindings (e.g. mcp.a_b.x_2) never collapse back to mcp.a_b.x.
-  const explicitBindings = entries.map(entry => {
-    const meta = CATALOG_TOOL_META.get(entry)
-    return {
-      path: Array.isArray(meta?.path) ? meta.path : entry.dotPath.split('.'),
-      toolName: entry.name,
-      dotPath: entry.dotPath,
-    }
-  })
-  const rendered = renderDeltaBindings(tools, 'code-only', explicitBindings)
+  const rendered = renderCatalogEntries(entries)
   if (missing.length === 0) return rendered
   return `${rendered}\nNot found: ${missing.join(', ')}`
 }
