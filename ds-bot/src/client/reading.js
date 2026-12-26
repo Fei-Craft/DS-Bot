@@ -365,9 +365,12 @@ export function ReplyGuide({ box, active }) {
       return undefined
     }
     let alive = true
-    let outlineFrame = 0
+    let outlineFrame = null
+    let pending = false
     const syncOutline = () => {
-      if (outlineFrame) { cancelAnimationFrame(outlineFrame); outlineFrame = 0 }
+      if (outlineFrame !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(outlineFrame)
+      outlineFrame = null
+      pending = false
       flushOutlineRef.current = null
       if (!alive) return
       const headings = headingsIn(node)
@@ -380,17 +383,27 @@ export function ReplyGuide({ box, active }) {
         : prev))
     }
     const observer = new MutationObserver((records) => {
-      if (Array.isArray(records) && !records.some(r => r.type === 'childList' || r.target?.parentElement?.closest?.(HEADINGS))) return
+      if (!alive) return
+      if (Array.isArray(records) && !records.some(r => r.type === 'childList' || r.target?.closest?.(HEADINGS) || r.target?.parentElement?.closest?.(HEADINGS))) return
       flushOutlineRef.current = syncOutline
-      if (!outlineFrame) outlineFrame = requestAnimationFrame(syncOutline)
+      if (pending) return
+      pending = true
+      if (typeof requestAnimationFrame === 'function') {
+        const id = requestAnimationFrame(syncOutline)
+        if (pending) outlineFrame = id
+      } else {
+        queueMicrotask(syncOutline)
+      }
     })
     // Observe characterData so in-place streaming heading text updates never tail-drop,
     // while the callback filters out body-text characterData mutations in O(1).
     observer.observe(node, { childList: true, subtree: true, characterData: true })
     return () => {
       alive = false
+      pending = false
       flushOutlineRef.current = null
-      if (outlineFrame) cancelAnimationFrame(outlineFrame)
+      if (outlineFrame !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(outlineFrame)
+      outlineFrame = null
       observer.disconnect()
     }
   }, [long, scroller, activePill])

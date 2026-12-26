@@ -2191,3 +2191,172 @@ test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wip
   assert.equal(h.openArgs.length, 1, 'foreground wake must not retry ANDROID_RELAY_TLS_REQUIRED')
   assert.equal(scheduledMs.length, timersAfterBg, 'foreground wake must not schedule reconnect timers')
 })
+
+test('useTeamLink clears photoCache on host switch and ignores stale avatar replies from the old host', async (t) => {
+  const hostA = { server: 's-a', hostDeviceId: 'host-a', hostKey: 'ka', name: 'Mac A' }
+  const hostB = { server: 's-b', hostDeviceId: 'host-b', hostKey: 'kb', name: 'Mac B' }
+  let currentHost = 'host-a'
+  const avatarFetches: string[] = []
+  let resolveStaleHostAAvatar: ((val: { ref: string; image: string }) => void) | undefined
+
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      return {
+        revision: 1,
+        bots: [
+          { id: 'b1', name: 'Chief', avatar: { imageRef: 'shared-ref' } },
+          ...(currentHost === 'host-a' ? [{ id: 'b2', name: 'Slow', avatar: { imageRef: 'slow-ref' } }] : []),
+        ],
+      } as TeamState
+    },
+    async onRawCallBot(endpoint, payload) {
+      if (endpoint !== 'avatar') return {}
+      const botId = (payload as { botId?: string }).botId ?? ''
+      avatarFetches.push(`${currentHost}:${botId}`)
+      if (botId === 'b2') {
+        return await new Promise(resolve => { resolveStaleHostAAvatar = resolve })
+      }
+      return { ref: 'shared-ref', image: `img-from-${currentHost}` }
+    },
+  })
+  t.after(h.cleanup)
+
+  h.render(hostA)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const teamA = h.render(hostA).team as TeamState
+  assert.equal(teamA.bots[0].avatar?.image, 'img-from-host-a')
+  assert.deepEqual(avatarFetches, ['host-a:b1', 'host-a:b2'])
+
+  // Switch to host B: photoCache clears, so `shared-ref` fetches host B's image rather than reusing host A's.
+  currentHost = 'host-b'
+  h.render(hostB)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const teamB = h.render(hostB).team as TeamState
+  assert.equal(teamB.bots[0].avatar?.image, 'img-from-host-b')
+  assert.deepEqual(avatarFetches, ['host-a:b1', 'host-a:b2', 'host-b:b1'])
+
+  // Late avatar response from host A must be ignored and must not overwrite host B's state or cache.
+  resolveStaleHostAAvatar?.({ ref: 'shared-ref', image: 'poison-from-host-a' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const teamBAfterStale = h.render(hostB).team as TeamState
+  assert.equal(teamBAfterStale.bots[0].avatar?.image, 'img-from-host-b')
+})
+
+test('useTeamLink fetches each avatar at most once when active team photos exceed MAX_PHOTO_CACHE_CHARS', async (t) => {
+  const host = { server: 's-big', hostDeviceId: 'host-big-avatars', hostKey: 'kbig', name: 'Mac Big' }
+  // 3 active bots × 1.8 MiB = 5.4 MiB (> 4 MiB MAX_PHOTO_CACHE_CHARS) plus 1 oversized 4.2 MiB bot.
+  const payloadByBot: Record<string, { ref: string; image: string }> = {
+    b0: { ref: 'big-ref-0', image: '0'.repeat(1_800_000) },
+    b1: { ref: 'big-ref-1', image: '1'.repeat(1_800_000) },
+    b2: { ref: 'big-ref-2', image: '2'.repeat(1_800_000) },
+    bHuge: { ref: 'huge-ref', image: 'H'.repeat(4_300_000) },
+  }
+  const fetchCounts = new Map<string, number>()
+  let revision = 1
+
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      return {
+        revision,
+        bots: Object.entries(payloadByBot).map(([id, { ref }]) => ({
+          id,
+          name: id,
+          avatar: { imageRef: ref },
+        })),
+      } as TeamState
+    },
+    async onRawCallBot(endpoint, payload) {
+      if (endpoint !== 'avatar') return {}
+      const botId = (payload as { botId?: string }).botId ?? ''
+      fetchCounts.set(botId, (fetchCounts.get(botId) ?? 0) + 1)
+      // Stagger resolutions slightly so evictions happen across separate setTeam flushes.
+      await new Promise(resolve => setTimeout(resolve, botId === 'bHuge' ? 10 : 2))
+      return payloadByBot[botId] ?? {}
+    },
+  })
+  t.after(h.cleanup)
+
+  h.render(host)
+  await new Promise(resolve => setTimeout(resolve, 60))
+  const teamAfterLoad = h.render(host).team as TeamState
+  for (const [id, { image }] of Object.entries(payloadByBot)) {
+    const bot = teamAfterLoad.bots.find(entry => entry.id === id)
+    assert.equal(bot?.avatar?.image?.length, image.length, `expected ${id} avatar hydrated`)
+    assert.equal(fetchCounts.get(id), 1, `expected ${id} fetched exactly once`)
+  }
+
+  // Trigger a fresh state poll at a higher revision (carrying only imageRef): zero refetches.
+  revision = 2
+  h.render(host).refresh()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  const teamAfterPoll = h.render(host).team as TeamState
+  assert.equal(teamAfterPoll.revision, 2)
+  for (const [id, { image }] of Object.entries(payloadByBot)) {
+    const bot = teamAfterPoll.bots.find(entry => entry.id === id)
+    assert.equal(bot?.avatar?.image?.length, image.length, `expected ${id} avatar retained after poll`)
+    assert.equal(fetchCounts.get(id), 1, `expected ${id} not refetched after cache eviction`)
+  }
+})
+
+test('rapid Host A -> Host B -> Host A switch does not let stale Host A finally() clear active photoFetching entry', async (t) => {
+  const hostA = { server: 's-a', hostDeviceId: 'host-aba-a', hostKey: 'ka', name: 'Mac A' }
+  const hostB = { server: 's-b', hostDeviceId: 'host-aba-b', hostKey: 'kb', name: 'Mac B' }
+  let currentHost = 'host-aba-a'
+  let revision = 1
+  const pendingHostAFetches: ((val: { ref: string; image: string }) => void)[] = []
+  const avatarCalls: string[] = []
+
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      return {
+        revision,
+        bots: [{ id: 'b1', name: 'Chief', avatar: { imageRef: currentHost === 'host-aba-a' ? 'ref-aba' : 'ref-b' } }],
+      } as TeamState
+    },
+    async onRawCallBot(endpoint) {
+      if (endpoint !== 'avatar') return {}
+      avatarCalls.push(currentHost)
+      if (currentHost === 'host-aba-a') {
+        return await new Promise(resolve => { pendingHostAFetches.push(resolve) })
+      }
+      return { ref: 'ref-b', image: 'img-b' }
+    },
+  })
+  t.after(h.cleanup)
+
+  // 1. Mount on Host A: starts fetch #1 for `ref-aba` and leaves it pending.
+  h.render(hostA)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(pendingHostAFetches.length, 1, 'initial Host A avatar fetch should be in flight')
+
+  // 2. Switch to Host B (clears photoCache + photoFetching and advances epoch).
+  currentHost = 'host-aba-b'
+  h.render(hostB)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal((h.render(hostB).team as TeamState).bots[0].avatar?.image, 'img-b')
+
+  // 3. Switch back to Host A before fetch #1 settles: starts fetch #2 for `ref-aba`.
+  currentHost = 'host-aba-a'
+  revision = 2
+  h.render(hostA)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(pendingHostAFetches.length, 2, 'returning to Host A starts a fresh in-flight fetch for ref-aba')
+
+  // 4. Stale fetch #1 settles while fetch #2 is still pending: its .then() must be ignored AND
+  //    its .finally() must NOT delete `ref-aba` from photoFetching for the new epoch.
+  pendingHostAFetches[0]({ ref: 'ref-aba', image: 'stale-img-from-first-visit' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal((h.render(hostA).team as TeamState).bots[0].avatar?.image, undefined)
+
+  // 5. Trigger a fresh state poll on Host A while fetch #2 is still pending: must NOT launch a 3rd duplicate fetch!
+  revision = 3
+  h.render(hostA).refresh()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(pendingHostAFetches.length, 2, 'photoFetching entry must still deduplicate while fetch #2 is pending')
+  assert.deepEqual(avatarCalls, ['host-aba-a', 'host-aba-b', 'host-aba-a'])
+
+  // 6. Resolving fetch #2 hydrates Host A cleanly.
+  pendingHostAFetches[1]({ ref: 'ref-aba', image: 'fresh-img-from-second-visit' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal((h.render(hostA).team as TeamState).bots[0].avatar?.image, 'fresh-img-from-second-visit')
+})
