@@ -32,7 +32,7 @@ import { useOverlaysChunkFailed } from './overlays-shell.js'
 import { attachLazyMouseNavigation } from './lazy-client/mouse-navigation-lazy.js'
 import { getAppLocale } from './locale.js'
 import { pluginRuntime, usePluginPage } from './plugin-runtime.js'
-import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
+import { createChunkLoader, createLazyPass, createRetryableLazy } from './retryable-lazy.js'
 import { isMacPlatform, matchGlobalShortcut, resolveActiveModal, setLiveShortcutContext } from './shortcuts.js'
 import { closeActiveSurface, isSurfaceCloseKeyEvent, isSurfaceReloadKeyEvent, reloadActiveSurface } from './surface-shortcuts.js'
 import { SidebarFooterActions, SidebarMainPanel, SidebarSlotRows, useSidebarPanel } from './sidebar-slots.js'
@@ -73,6 +73,10 @@ const preloadWorkspacePaneBody = () => LazyWorkspacePaneBody.preload?.()
 const LazyShortcutsDialog = createRetryableLazy(
   createChunkLoader(() => import('./shortcuts-dialog.js'), /\/shortcuts-dialog(?:-[^/?#]+)?\.js(?:$|[?#])/i),
   mod => mod.ShortcutsDialog,
+)
+const ScreenSharePod = createLazyPass(
+  createChunkLoader(() => import('./screen-share.js'), /\/screen-share(?!-controller)(?:-[^/?#]+)?\.js(?:$|[?#])/i),
+  'ScreenSharePod',
 )
 
 const NARROW_MEDIA_QUERY = '(max-width: 768px)'
@@ -402,6 +406,25 @@ export function App({ initialTeam } = {}) {
   }, [team, initialTeam])
   const { hooks, actions } = team
   const views = useMemo(() => ({ ...hooks, actions }), [hooks, actions])
+  const [screenShareState, setScreenShareState] = useState(null)
+  const screenShareRef = useRef(null)
+  useEffect(() => {
+    let alive = true
+    import('./screen-share-controller.js').then(m => {
+      if (!alive) return
+      const c = screenShareRef.current = m.createScreenShareController()
+      const sync = () => setScreenShareState(c.getSnapshot())
+      sync()
+      c.subscribe(sync)
+    }, () => {})
+    return () => {
+      alive = false
+      const controller = screenShareRef.current
+      screenShareRef.current = null
+      controller?.dispose()
+    }
+  }, [])
+  const screenShare = screenShareRef.current
   const sidebarPref = hooks.useLayout(state => state.pref)
   const sidebarWidth = hooks.useLayout(state => state.width)
   const surfaceMode = hooks.useSurface(state => state.mode)
@@ -1240,7 +1263,7 @@ export function App({ initialTeam } = {}) {
               onOpenSubagent: handleOpenClassicSubagent,
               feed: team.chat,
             })
-            : h(HeaderPill, { ...views, sessionId: shown, useSession: team.sessionHook(shown), useConnection: hooks.useConnection, onReconnect: actions.reconnectFeed, PendingLearning, todos: !viewingSubagent ? (sessionControls?.todos ?? null) : null, dockOwnsForegroundApprovals: !viewingSubagent }))),
+            : h(HeaderPill, { ...views, sessionId: shown, useSession: team.sessionHook(shown), useConnection: hooks.useConnection, onReconnect: actions.reconnectFeed, PendingLearning, todos: !viewingSubagent ? (sessionControls?.todos ?? null) : null, dockOwnsForegroundApprovals: !viewingSubagent, screenShare, screenShareState, screenSharePod: ScreenSharePod }))),
       h(ChatErrorBoundary, { name: 'chat', resetKey: `${surfaceMode}:${chatKey ?? ''}`, variant: 'pane', actions },
         h(Chat, {
           key: chatKey,
@@ -1252,6 +1275,9 @@ export function App({ initialTeam } = {}) {
           onViewingSubagentChange: setViewingSubagent,
           onSubagentCatalogChange: shownAgent ? setClassicSubagents : undefined,
           openSubagentRef: shownAgent ? openSubagentRef : undefined,
+          screenShare,
+          screenShareState,
+          conversationCovered,
         })))
       : (inClassicMode
         ? h('div', { className: 'dsb-classic-none' }, h(AgentEmptyHero, { actions, readOnly, noSession: true }))

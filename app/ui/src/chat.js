@@ -319,7 +319,7 @@ function revokeEntryUrls(entry) {
 // One conversation in the main view, split into `Transcript` (subscribes to the live
 // streaming session log) and `ComposerArea` (composer, docks, and queue, isolated from
 // streaming frames so streaming tokens never re-render the input or docks).
-export function Chat({ sessionId, team, registry, classic = false, sessionControls, onSessionControlsChange, onViewingSubagentChange, onSubagentCatalogChange, openSubagentRef }) {
+export function Chat({ sessionId, team, registry, classic = false, sessionControls, onSessionControlsChange, onViewingSubagentChange, onSubagentCatalogChange, openSubagentRef, screenShare, screenShareState, conversationCovered }) {
   const { actions, hooks, chat: feed } = team
   const bot = hooks.useRoster(value => value.byId[sessionId])
   const room = hooks.useRoster(value => value.roomsById[sessionId])
@@ -904,6 +904,9 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
       feed,
       externalSessionControls: sessionControls,
       onExternalSessionControlsChange: onSessionControlsChange,
+      screenShare,
+      screenShareState,
+      conversationCovered,
     }))
   return h('div', {
     ref: chatRef,

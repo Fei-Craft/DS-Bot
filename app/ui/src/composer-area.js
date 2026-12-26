@@ -1,5 +1,5 @@
 import { setDeepViewDraftSnapshot, setDeepViewInputActions } from './lazy-client/deep-view-host-bridge.js'
-import { createChunkLoader } from './retryable-lazy.js'
+import { createChunkLoader, createLazyGate } from './retryable-lazy.js'
 import { createElement as h, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
@@ -25,6 +25,10 @@ import { fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { isImeComposing, runningEnterMode, sendsOnEnter, submitModeForKey } from '../../../ds-bot/src/client/enter-key.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
 import { ArrowUpIcon, CloseIcon, StopIcon } from '../../../ds-bot/src/client/icons.js'
+import { lineIcon } from '../../../ds-bot/src/client/line-icon.js'
+// composer-area is in the eager bundle; MonitorIcon lives in icons-more (on-demand
+// chunk), so duplicate its path locally instead of pulling icons-more into start.
+const ScreenShareMonitorIcon = lineIcon(['M3.5 4.5h13A1.5 1.5 0 0 1 18 6v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 13V6a1.5 1.5 0 0 1 1.5-1.5z', 'M8 17.5h4', 'M10 14.5v3'])
 import { hasEscapeLayer } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { foldPastedText, pastedName } from '../../../ds-bot/src/client/paste-card.js'
 import { mergeRescuedDraft, readRescuedForChat } from '../../../ds-bot/src/client/question-draft.js'
@@ -64,6 +68,13 @@ import { DesktopQueueDock } from './queue-dock.js'
 import { CardErrorBoundary } from './error-boundary.js'
 import { CONVERSATION_INPUT_RIGHT_SLOT, SlotEntryView, slots, useSlotEntries } from './slots.js'
 import { SubagentReadOnlyBar } from './subagent-viewer.js'
+
+const ScreenShareDialog = createLazyGate(
+  createChunkLoader(() => import('./screen-share.js'), /\/screen-share(?!-controller)(?:-[^/?#]+)?\.js(?:$|[?#])/i),
+  'ScreenSharePickerDialog',
+  ({ snapshot }) => Boolean(snapshot?.pick || snapshot?.error || snapshot?.confirming || snapshot?.loadingSources),
+)
+
 
 const STAGED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 const IMAGE_MIME_BY_EXT = Object.freeze({
@@ -611,19 +622,27 @@ export const Composer = memo(function Composer({
   hiddenQueueIds = null,
   useRescuedDrafts,
   useConnection,
+  screenShare,
+  screenShareState,
+  conversationCovered = false,
 }) {
   const roster = useRoster(value => value)
   const sessions = (useSessions ?? NO_SESSIONS_HOOK)(value => value)
   const sessionQueue = (useSessionQueues ?? NO_OBJ_HOOK)(map => map?.[sessionId] ?? EMPTY_LIST)
   const reconnecting = (useConnection ?? NO_CONN_HOOK)(state => (state?.status ?? 'connected') !== 'connected')
-  const isRoomChat = Boolean(roster.roomsById?.[sessionId])
-  const isBotDm = Boolean(roster.byId?.[sessionId]) && !isRoomChat
-  const isTeamChat = Boolean(roster.byId?.[sessionId] || roster.roomsById?.[sessionId])
-  const isAgentChat = roster.agentOf?.[sessionId] !== undefined || (roster.ready === true && !isTeamChat)
   const chatInfo = chatOfSession(roster, sessionId)
   const chatId = chatInfo?.id ?? null
+  const isRoomChat = Boolean(roster.roomsById?.[chatId])
+  const isBotDm = Boolean(roster.byId?.[chatId]) && !isRoomChat
+  const isAgentChat = roster.agentOf?.[sessionId] !== undefined || (roster.ready === true && !isBotDm && !isRoomChat)
   const draftScopeId = chatId ?? (isSubagent && sessionId ? sessionId : null)
   const chatKey = chatId ?? sessionId
+  const screenShareBlocked = isAgentChat || isSubagent || disabled || conversationCovered
+  useLayoutEffect(() => {
+    if (!screenShare) return undefined
+    screenShare.setContext({ chatId: chatId ?? null, sessionId, blocked: screenShareBlocked })
+    return () => { screenShare.stop() }
+  }, [screenShare, chatId, sessionId, screenShareBlocked])
   const [text, setText] = useState(() => readSavedDraftText(draftScopeId))
   const [caret, setCaret] = useState(0)
   const [quotes, setQuotes] = useState(() => readSavedDraftQuotes(draftScopeId, chatKey))
@@ -671,6 +690,7 @@ export const Composer = memo(function Composer({
   const steeringRef = useRef(false)
   const submittingSideRef = useRef(false)
   const submittingNewPartRef = useRef(false)
+  const screenShareCaptureLockRef = useRef(false)
   const uploadPromisesRef = useRef(undefined)
   if (uploadPromisesRef.current === undefined) uploadPromisesRef.current = new Map()
   const uploadControllersRef = useRef(undefined)
@@ -2089,6 +2109,7 @@ export const Composer = memo(function Composer({
   const sendBlocked = attachmentSendBlocked || (disabled && hasDraft)
   const canSend = !disabled && !attachmentSendBlocked && hasDraft
   const submit = async (options = {}) => {
+    if (screenShareCaptureLockRef.current || conversationCovered) return
     const rawText = textRef.current ?? ''
     const rawValue = rawText.trim()
     const stagedQuotes = (quotesRef.current ?? []).slice()
@@ -2298,6 +2319,46 @@ export const Composer = memo(function Composer({
             if (runningCommandForRef.current === originChatKey) runningCommandForRef.current = null
           }
           if (!fellThrough) return
+        }
+      }
+    }
+    // The one screen-share frame injection point: after every slash-command path has
+    // returned and before the draft snapshot and request identity are computed. Enter,
+    // the send button, queue and steer all go through this same submit().
+    if (screenShare && !isAgentChat && !isSubagent) {
+      if (screenShareCaptureLockRef.current) return
+      const share = screenShare.getSnapshot()
+      if (share.phase === 'live' && share.chatId === chatId && share.sessionId === sessionId) {
+        screenShareCaptureLockRef.current = true
+        const gen = share.generation
+        const seq = draftEditSeqRef.current
+        try {
+          const frame = await import('./screen-share.js')
+          if (!frame.hasScreenShareFile(items)) {
+            const shot = await frame.captureScreenShareFrame({ video: screenShare.getVideo?.() ?? null, limits: attachmentLimitsOf(rosterRef.current), existingItems: items })
+            const now = screenShare.getSnapshot()
+            if (!mountedRef.current || chatKeyRef.current !== originChatKey || sessionIdRef.current !== originSessionId) return
+            if (draftEditSeqRef.current !== seq) {
+              setError(t('Message not sent because the draft changed. Send it again.'))
+              return
+            }
+            if (now.generation !== gen || now.phase !== 'live') {
+              setError(t('Message not sent because screen sharing changed. Send it again.'))
+              return
+            }
+            const built = buildAttachmentEntries([shot.file])
+            if (built.next.length === 0 || built.overImageCount || built.overImageBytes || built.oversizedBytes || built.overBudgetBytes) {
+              setError(built.overImageCount ? t('Too many images (max {count})', { count: built.overImageCount })
+                : t('Screen share too large. Pause sharing.'))
+              return
+            }
+            items.push(built.next[0])
+          }
+        } catch (failure) {
+          if (mountedRef.current && chatKeyRef.current === originChatKey) setError(hostText(failure?.message ?? String(failure)))
+          return
+        } finally {
+          screenShareCaptureLockRef.current = false
         }
       }
     }
@@ -3005,6 +3066,8 @@ export const Composer = memo(function Composer({
       },
     }))
 
+  const screenShareEntryShown = screenShareState?.supported && !screenShareBlocked
+  const screenShareStart = () => screenShare.begin({ chatId, sessionId })
   const sendLabel = hasUploadingAttachment
     ? t('Still uploading…')
     : hasErrorAttachment
@@ -3134,6 +3197,12 @@ export const Composer = memo(function Composer({
       caption: `${zoomedAttachment.name} · ${fileSizeText(zoomedAttachment.size)}`,
       onClose: () => setZoomedAttachment(null),
     }) : null,
+    screenShare ? h(ScreenShareDialog, {
+      controller: screenShare,
+      snapshot: screenShareState,
+      roster,
+      chatId,
+    }) : null,
     isAgentChat ? h(ClassicSessionFeedbackDialog, {
       open: sessionFeedbackOpen,
       pending: sessionFeedbackBusy,
@@ -3162,7 +3231,16 @@ export const Composer = memo(function Composer({
           trailingControls))
       : h(Fragment, null,
         h('div', { className: 'dsb-composer-tools' },
-          h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions })),
+          h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions, onShareScreen: screenShareEntryShown ? screenShareStart : undefined }),
+          screenShareEntryShown ? h('button', {
+            type: 'button',
+            className: 'bt-icon-btn',
+            'aria-label': t('Share screen'),
+            title: t('Share screen'),
+            'aria-pressed': screenShareState?.phase === 'live' || screenShareState?.phase === 'paused',
+            disabled: Boolean(screenShareState?.nativeRequestPending),
+            onClick: screenShareStart,
+          }, h(ScreenShareMonitorIcon)) : null),
         inputField,
         trailingControls)))
 })
@@ -3199,6 +3277,9 @@ export const ComposerArea = memo(function ComposerArea({
   feed,
   externalSessionControls,
   onExternalSessionControlsChange,
+  screenShare,
+  screenShareState,
+  conversationCovered,
 }) {
   const useWork = hooks.useWork ?? NO_WORK_HOOK
   const useSessionQueues = hooks.useSessionQueues ?? NO_OBJ_HOOK
@@ -3294,5 +3375,8 @@ export const ComposerArea = memo(function ComposerArea({
         hiddenQueueIds,
         useRescuedDrafts: hooks.useRescuedDrafts,
         useConnection: hooks.useConnection,
+        screenShare,
+        screenShareState,
+        conversationCovered,
       }))
 })
