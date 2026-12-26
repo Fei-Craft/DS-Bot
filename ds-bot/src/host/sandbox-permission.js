@@ -29,6 +29,21 @@ function toUnpackedAsarCandidate(filePath) {
   return `${filePath.slice(0, index)}${prefixSep}app.asar.unpacked${filePath.slice(index + prefixSep.length + 'app.asar'.length)}`
 }
 
+// The reverse twin: an allowlist dir under `app.asar.unpacked` also grants its
+// `app.asar` spelling, because the packaged worker reads sibling modules through
+// the asar layer (#4688). Same innermost-match and separator-style rules.
+function toAsarCandidate(filePath) {
+  if (typeof filePath !== 'string' || filePath.length === 0) return null
+  let lastMatch = null
+  for (const match of filePath.matchAll(/([\\/])app\.asar\.unpacked(?=[\\/])/g)) {
+    lastMatch = match
+  }
+  if (!lastMatch) return null
+  const index = lastMatch.index
+  const prefixSep = lastMatch[1]
+  return `${filePath.slice(0, index)}${prefixSep}app.asar${filePath.slice(index + prefixSep.length + 'app.asar.unpacked'.length)}`
+}
+
 export function unpackedAsarPath(filePath, { exists = existsSync } = {}) {
   const candidate = toUnpackedAsarCandidate(filePath)
   if (!candidate) return filePath
@@ -52,7 +67,10 @@ function enclosingNodeModules(filePath) {
 function addReadableDir(dirs, dir) {
   if (!dir) return
   dirs.add(dir)
-  // Packaged Electron builds unpack QuickJS WASM and worker modules beside app.asar.
+  // Packaged Electron builds unpack QuickJS WASM and worker modules beside app.asar,
+  // where this module itself loads from app.asar.unpacked (#4688); the worker it spawns
+  // then reads sibling modules through the asar layer, so each packaged spelling of an
+  // allowed package dir grants its twin, in both directions.
   const unpacked = toUnpackedAsarCandidate(dir)
   if (unpacked) {
     dirs.add(unpacked)
@@ -61,6 +79,8 @@ function addReadableDir(dirs, dir) {
       if (realUnpacked) dirs.add(realUnpacked)
     } catch {}
   }
+  const asar = toAsarCandidate(dir)
+  if (asar) dirs.add(asar)
 }
 
 function isPackageManifest(parsed) {
