@@ -1418,6 +1418,13 @@ test('paired browsers are isolated from Classic DSH Agent send, cards, state, an
       m1: { 'c-cb': 'dismissed' },
       [roomMemberSessionId]: { 'c-cg': 'dismissed' },
     },
+    closedCardSeqs: {
+      [agentSessionId]: { 'c-ca@1': 'dismissed' },
+      [classicSubagentId]: { 'c-cs@1': 'dismissed' },
+      [rawStandaloneId]: { 'c-cr@1': 'dismissed' },
+      m1: { 'c-cb@1': 'dismissed' },
+      [roomMemberSessionId]: { 'c-cg@1': 'dismissed' },
+    },
   }))
 
   const prompts = []
@@ -1484,6 +1491,7 @@ test('paired browsers are isolated from Classic DSH Agent send, cards, state, an
     assert.equal(Object.hasOwn(browserState.value.views, forbiddenSid), false, `browser views must omit ${forbiddenSid}`)
     assert.equal(Object.hasOwn(browserState.value.resolvedViews, forbiddenSid), false, `browser resolvedViews must omit ${forbiddenSid}`)
     assert.equal(Object.hasOwn(browserState.value.closedCards, forbiddenSid), false, `browser closedCards must omit ${forbiddenSid}`)
+    assert.equal(Object.hasOwn(browserState.value.closedCardSeqs, forbiddenSid), false, `browser closedCardSeqs must omit ${forbiddenSid}`)
   }
   assert.equal(browserState.value.work.turns.m1, 2000)
   assert.equal(browserState.value.work.turns[roomMemberSessionId], 2002)
@@ -1496,6 +1504,7 @@ test('paired browsers are isolated from Classic DSH Agent send, cards, state, an
   assert.ok(browserState.value.resolvedViews.m1)
   assert.ok(browserState.value.resolvedViews[roomMemberSessionId])
   assert.ok(browserState.value.closedCards.m1)
+  assert.ok(browserState.value.closedCardSeqs.m1)
   assert.ok(browserState.value.closedCards[roomMemberSessionId])
 
   const phoneState = await phoneLink.client.rpc('bot', { endpoint: 'state', payload: {} })

@@ -1,4 +1,4 @@
-import { isHex } from '../shared/inks.js'
+import { INKS, isHex } from '../shared/inks.js'
 import { SHAPES, markupCache, maskCache, bumpShapeRevision } from '../shared/characters.js'
 import { createSource } from './sources.js'
 import { BASE_KEYS, contrast, READABLE, THEME_KEYS } from '../shared/appearance.js'
@@ -172,6 +172,16 @@ export function deriveThemeMode(canvasHex, accentHex, appearance) {
     userText: accentInk(accent),
   }
 }
+// Series colors of charts after the first, which takes the accent. An ink the accent sits on
+// goes last in a muted shade, so no two series look the same.
+const CHART_INKS = ['tangerine', 'green', 'violet', 'sky', 'rose', 'yellow', 'brown']
+export function chartInks(accent, dark) {
+  const taken = ink => isHex(accent) && distance(INKS[ink][dark ? 1 : 0], accent) < 40
+  return [
+    ...CHART_INKS.filter(ink => !taken(ink)).map(ink => `var(--bt-ink-${ink})`),
+    ...CHART_INKS.filter(taken).map(ink => `color-mix(in srgb,var(--bt-ink-${ink}) 45%,var(--bt-ink))`),
+  ]
+}
 export function themeVars(mode, dark, accent = mode.accent) {
   const tokens = derivePaletteTokens(mode, dark, accent)
   return {
@@ -185,6 +195,7 @@ export function themeVars(mode, dark, accent = mode.accent) {
     '--bt-tag-bg': tokens.tagBg, '--bt-tag-ink': tokens.tagInk,
     '--bt-warn': tokens.warn,
     '--bt-danger-ink': tokens.dangerInk,
+    ...Object.fromEntries(chartInks(tokens.accent, dark).map((color, index) => [`--bt-chart-${index + 2}`, color])),
   }
 }
 const declarations = vars => Object.entries(vars).map(([name, value]) => `${name}:${value}`).join(';')
