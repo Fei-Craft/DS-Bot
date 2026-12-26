@@ -544,7 +544,7 @@ export const DEEP_VIEW_BLOCKS_CSS = `
 .bt-q.bt-q-settled>.bt-q-head:not(.bt-q-fold):has(+.bt-q-list){padding-bottom:0;border-bottom:0}
 .bt-q-group{display:flex;flex-direction:column;gap:2px;min-width:0}
 .bt-q-group+.bt-q-group{margin-top:6px}
-.bt-q-group-label{padding:4px 8px 2px;font-size:11.5px;line-height:16px;font-weight:600;color:var(--bt-ink-3);overflow-wrap:anywhere}
+.bt-q-group-label{padding:4px 8px 2px;font-size:12px;line-height:16px;font-weight:600;color:var(--bt-ink-3);overflow-wrap:anywhere}
 .bt-q-opt{position:relative;display:flex;align-items:flex-start;gap:12px;width:100%;min-width:0;box-sizing:border-box;margin:0;border:0;border-radius:12px;background:transparent;padding:9px 8px;font:inherit;color:var(--bt-ink);text-align:start;cursor:pointer;transition:background-color .12s ease}
 .bt-q-opt+.bt-q-opt::before{content:"";position:absolute;left:8px;right:8px;top:-1px;height:1px;background:var(--bt-q-rule-2);transition:opacity .12s ease;pointer-events:none}
 .bt-q-opt:has(.bt-key)+.bt-q-opt::before{left:calc(var(--bt-key,24px) + 20px)}
@@ -595,9 +595,9 @@ button.bt-q-opt:disabled:not([aria-busy]){opacity:.5}
 .bt-q-field-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
 .bt-q-field-label{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
 .bt-q-field-inline{display:flex;align-items:center;gap:8px;min-width:0}
-.bt-q-field-inline-label{flex:none;min-width:44px;font-size:12.5px;line-height:18px;color:var(--bt-ink-2)}
+.bt-q-field-inline-label{flex:none;min-width:44px;font-size:13px;line-height:18px;color:var(--bt-ink-2)}
 .bt-q-field-inline>*:last-child{flex:1 1 auto;min-width:0}
-.bt-q-field-textarea{width:100%;min-height:66px;max-height:240px;padding:8px 10px;border:.5px solid var(--bt-line-2);border-radius:8px;background:var(--bt-main);color:var(--bt-ink);font:inherit;font-size:13.5px;line-height:20px;resize:vertical;box-sizing:border-box;outline:none}
+.bt-q-field-textarea{width:100%;min-height:66px;max-height:240px;padding:8px 10px;border:.5px solid var(--bt-line-2);border-radius:8px;background:var(--bt-main);color:var(--bt-ink);font:inherit;font-size:14px;line-height:20px;resize:vertical;box-sizing:border-box;outline:none}
 .bt-q-field-textarea:focus{border-color:var(--bt-accent)}
 .bt-q-field-err{font-size:12px;line-height:16px;color:var(--bt-danger)}
 .bt-q-foot-split{justify-content:space-between}
