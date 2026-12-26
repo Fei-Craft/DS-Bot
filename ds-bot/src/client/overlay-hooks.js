@@ -56,7 +56,7 @@ function isElementFocusable(element, doc, requireRects) {
   if (element.tabIndex < 0) return false
   if (element.matches?.(':disabled')) return false
   if (element.disabled === true || element.hidden === true) return false
-  if (element.closest?.('[inert],[hidden]')) return false
+  if (element.closest?.('[inert],[hidden],[data-leaving]')) return false
   const style = doc?.defaultView?.getComputedStyle?.(element)
   if (style && (style.display === 'none' || style.visibility === 'hidden')) return false
   if (requireRects && element.getClientRects?.().length === 0) return false

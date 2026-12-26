@@ -1372,6 +1372,161 @@ test('MemoryDialog MoveMenu stays non-inert, restores focus on Escape, and close
   }
 })
 
+test('QuotaHoverRow Escape while pinned leaves focus on another dialog control untouched', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="bg"><button id="bg-btn" type="button">Bg</button></div><div id="root"></div></body></html>', { url: 'http://localhost/' })
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    MutationObserver: globalThis.MutationObserver,
+    ResizeObserver: globalThis.ResizeObserver,
+    KeyboardEvent: globalThis.KeyboardEvent,
+    MouseEvent: globalThis.MouseEvent,
+    Event: globalThis.Event,
+    getComputedStyle: globalThis.getComputedStyle,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  globalThis.HTMLElement = dom.window.HTMLElement
+  globalThis.Element = dom.window.Element
+  globalThis.Node = dom.window.Node
+  globalThis.MutationObserver = dom.window.MutationObserver
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  globalThis.KeyboardEvent = dom.window.KeyboardEvent
+  globalThis.MouseEvent = dom.window.MouseEvent
+  globalThis.Event = dom.window.Event
+  globalThis.getComputedStyle = dom.window.getComputedStyle
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const { createRoot } = await import('react-dom/client')
+  const { Dialog, QuotaHoverRow } = loadSettingsModule()
+  const root = createRoot(dom.window.document.getElementById('root'))
+
+  const quota = {
+    status: 'ok',
+    fetchedAt: Date.now(),
+    groups: [{ label: null, windows: [{ window: '5h', remainingFraction: 0.75, resetAt: Date.now() + 3_600_000 }] }],
+  }
+
+  try {
+    act(() => {
+      root.render(React.createElement(Dialog, { variant: 'console', label: 'Settings console' },
+        React.createElement(QuotaHoverRow, {
+          route: 'claude',
+          quota,
+          loading: false,
+          onRefresh: () => {},
+        }, React.createElement('span', { className: 'row-label' }, 'Claude')),
+        React.createElement('button', { id: 'other-ctrl', type: 'button' }, 'Sign out')))
+    })
+
+    const row = dom.window.document.querySelector('.bt-la-hover-quota')
+    const otherCtrl = dom.window.document.getElementById('other-ctrl')
+    assert.ok(row && otherCtrl)
+
+    // Pin the quota popover, then move focus to another control in the same dialog.
+    act(() => { row.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
+    await act(async () => { await Promise.resolve() })
+    assert.ok(dom.window.document.querySelector('.bt-la-q-pop'), 'quota popover is pinned open')
+
+    otherCtrl.focus()
+    assert.equal(dom.window.document.activeElement, otherCtrl)
+
+    // Pressing Escape dismisses the pinned popover without stealing focus back to the quota row.
+    const escEvt = new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    act(() => { otherCtrl.dispatchEvent(escEvt) })
+    assert.equal(dom.window.document.querySelector('.bt-la-q-pop'), null, 'Escape dismisses pinned quota popover')
+    assert.equal(dom.window.document.activeElement, otherCtrl, 'focus remains on the other dialog control')
+  } finally {
+    act(() => { root.unmount() })
+    dom.window.close()
+    Object.assign(globalThis, prev)
+  }
+})
+
+test('MemoryDialog Shift+Tab from Memory options menu when view is null wraps to Close memory instead of a leaving menu item', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="bg"><button id="bg-btn" type="button">Bg</button></div><div id="root"></div></body></html>', { url: 'http://localhost/' })
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    MutationObserver: globalThis.MutationObserver,
+    KeyboardEvent: globalThis.KeyboardEvent,
+    MouseEvent: globalThis.MouseEvent,
+    Event: globalThis.Event,
+    getComputedStyle: globalThis.getComputedStyle,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  globalThis.HTMLElement = dom.window.HTMLElement
+  globalThis.Element = dom.window.Element
+  globalThis.Node = dom.window.Node
+  globalThis.MutationObserver = dom.window.MutationObserver
+  globalThis.KeyboardEvent = dom.window.KeyboardEvent
+  globalThis.MouseEvent = dom.window.MouseEvent
+  globalThis.Event = dom.window.Event
+  globalThis.getComputedStyle = dom.window.getComputedStyle
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const { createRoot } = await import('react-dom/client')
+  const { MemoryDialog } = loadSettingsModule()
+  const root = createRoot(dom.window.document.getElementById('root'))
+
+  const actions = {
+    memoryView: () => new Promise(() => {}),
+    closeMemory: () => {},
+  }
+
+  try {
+    act(() => {
+      root.render(React.createElement(MemoryDialog, {
+        owner: { id: 'alpha', name: 'Alpha', group: false },
+        actions,
+      }))
+    })
+    await act(async () => { await Promise.resolve() })
+
+    const optsBtn = dom.window.document.querySelector('button[aria-label="Memory options"]')
+    const closeBtn = dom.window.document.querySelector('button[aria-label="Close memory"]')
+    const input = dom.window.document.querySelector('.bt-mem-input')
+    assert.ok(optsBtn && closeBtn && input)
+    assert.equal(input.disabled, true, 'footer input is disabled while view is null')
+    assert.equal(dom.window.document.activeElement, optsBtn, 'Memory options is the first focusable control')
+
+    // Open Memory options menu and focus the first menu item.
+    act(() => { optsBtn.click() })
+    const menu = dom.window.document.querySelector('.bt-mem-menu')
+    const allEntriesItem = menu?.querySelector('[role="menuitem"]')
+    assert.ok(menu && allEntriesItem)
+    allEntriesItem.focus()
+    assert.equal(dom.window.document.activeElement, allEntriesItem)
+
+    // Shift+Tab must close the menu and wrap directly to Close memory, never landing on a leaving menu item.
+    const shiftTabEvt = new dom.window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+    act(() => { allEntriesItem.dispatchEvent(shiftTabEvt) })
+    assert.equal(shiftTabEvt.defaultPrevented, true, 'Shift+Tab is handled by the focus trap')
+    assert.equal(menu.hasAttribute('data-leaving'), true, 'Memory options menu enters leaving state')
+    assert.equal(dom.window.document.activeElement, closeBtn, 'Shift+Tab wraps to Close memory instead of a leaving menu item')
+
+    // Subsequent Tab/Shift+Tab during the linger window also skips leaving menu items.
+    const tabAgain = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    act(() => { closeBtn.dispatchEvent(tabAgain) })
+    assert.equal(dom.window.document.activeElement, optsBtn, 'Tab wraps back to Memory options, skipping leaving menu items')
+  } finally {
+    act(() => { root.unmount() })
+    dom.window.close()
+    Object.assign(globalThis, prev)
+  }
+})
+
 test('SettingsDialog moves focus to search input when clicking All settings on keyboard devices, and keeps container focus on touch', async () => {
   for (const coarse of [false, true]) {
     const dom = new JSDOM('<!doctype html><html><body><div id="app-bg"><button id="open-settings" type="button">Settings</button></div><div id="root"></div></body></html>', { url: 'http://localhost/' })

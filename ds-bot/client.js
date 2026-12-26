@@ -48663,7 +48663,7 @@ function isElementFocusable(element, doc, requireRects) {
   if (element.tabIndex < 0) return false;
   if (element.matches?.(":disabled")) return false;
   if (element.disabled === true || element.hidden === true) return false;
-  if (element.closest?.("[inert],[hidden]")) return false;
+  if (element.closest?.("[inert],[hidden],[data-leaving]")) return false;
   const style = doc?.defaultView?.getComputedStyle?.(element);
   if (style && (style.display === "none" || style.visibility === "hidden")) return false;
   if (requireRects && element.getClientRects?.().length === 0) return false;
@@ -75922,7 +75922,10 @@ function useMenuDismiss(open, menuRef, triggerRef, close) {
     };
     const onKey = (event) => {
       if (event.key === "Tab") {
-        triggerRef.current?.focus?.({ preventScroll: true });
+        const menuEl = menuRef.current;
+        const doc = menuEl?.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+        menuEl?.setAttribute?.("data-leaving", "");
+        if (menuEl?.contains?.(doc?.activeElement)) triggerRef.current?.focus?.({ preventScroll: true });
         close();
         return;
       }
@@ -90669,13 +90672,13 @@ function QuotaHoverRow({
     },
     onClose: clearOpenState
   });
-  const closeNow = (0, import_react79.useCallback)((restoreFocus = false) => {
+  const closeNow = (0, import_react79.useCallback)(() => {
     const doc = anchorRef.current?.ownerDocument ?? (typeof document !== "undefined" ? document : null);
     const activeEl = doc?.activeElement ?? null;
     const insidePop = Boolean(activeEl && popRef.current?.contains?.(activeEl));
     hover.closeNow("close", { cool: false });
     clearOpenState();
-    if (restoreFocus === true || insidePop) anchorRef.current?.focus?.({ preventScroll: true });
+    if (insidePop) anchorRef.current?.focus?.({ preventScroll: true });
   }, [hover, clearOpenState]);
   closeNowRef.current = closeNow;
   (0, import_react79.useEffect)(() => {
@@ -90786,7 +90789,7 @@ function QuotaHoverRow({
   };
   const showPopover = open && canShow;
   useScrollFade(popBodyRef, { axis: "y", active: showPopover });
-  useEscape(() => closeNow(true), showPopover && pinned, { priority: ESCAPE_PRIORITY.ISLAND });
+  useEscape(closeNow, showPopover && pinned, { priority: ESCAPE_PRIORITY.ISLAND });
   (0, import_react79.useEffect)(() => {
     if (!open || typeof window === "undefined" || typeof window.addEventListener !== "function") return void 0;
     const isNode = (value) => typeof Node !== "undefined" ? value instanceof Node : Boolean(value && typeof value.contains === "function");

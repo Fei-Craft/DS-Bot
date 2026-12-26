@@ -36,7 +36,10 @@ function useMenuDismiss(open, menuRef, triggerRef, close) {
     }
     const onKey = (event) => {
       if (event.key === 'Tab') {
-        triggerRef.current?.focus?.({ preventScroll: true })
+        const menuEl = menuRef.current
+        const doc = menuEl?.ownerDocument ?? (typeof document !== 'undefined' ? document : null)
+        menuEl?.setAttribute?.('data-leaving', '')
+        if (menuEl?.contains?.(doc?.activeElement)) triggerRef.current?.focus?.({ preventScroll: true })
         close()
         return
       }
