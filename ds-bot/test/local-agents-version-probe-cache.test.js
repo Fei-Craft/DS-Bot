@@ -203,7 +203,7 @@ test('named Grok login fails closed when the live probe is inconclusive or downg
   assert.ok(confirmedArgs.includes('--leader-socket'))
   await waitFor(() => h.loginFailed('local-grok-cli@work'), 'fake upgraded login to settle')
 })
-test('replacing the executable on disk at the same path invalidates the cached Grok version immediately', async (t) => {
+test('replacing the executable on disk at the same path invalidates accountViewOf and cached Grok version immediately', async (t) => {
   const h = installHarness(t, {
     route: 'local-grok-cli',
     version: 'grok 1.0.99',
@@ -212,15 +212,17 @@ test('replacing the executable on disk at the same path invalidates the cached G
   await h.rt.localAgentsEndpoint('local-agents', {})
   assert.equal(h.baseVersion(), 'grok 1.0.99')
   assert.equal(grokSocketIsolationAvailable(h.baseVersion()), true)
-  writeFileSync(h.shim, `${readFileSync(h.shim, 'utf8')}\n# binary replaced in place\n`)
-  assert.equal(h.baseVersion(), undefined, 'an in-place executable change must invalidate the cached version')
-  assert.equal(grokSocketIsolationAvailable(h.baseVersion()), false)
   h.setProbeHook(async () => ({ ok: false, timedOut: true }))
+  writeFileSync(h.shim, `${readFileSync(h.shim, 'utf8')}\n# binary replaced in place\n`)
+  // Call local-agent-accounts directly FIRST (without pre-calling baseVersion) so accountViewOf itself must invalidate.
   const accounts = await h.rt.localAgentsEndpoint('local-agent-accounts', {})
   const work = accounts.accounts.find(account => account.route === 'local-grok-cli@work')
+  assert.equal(work?.version, null, 'accountViewOf must not report the pre-replacement cached version')
   assert.equal(work?.capabilities?.namedAccounts, false, 'a replaced executable must fail closed until re-confirmed')
+  assert.equal(h.baseVersion(), undefined, 'an in-place executable change must invalidate the cached version')
+  assert.equal(grokSocketIsolationAvailable(h.baseVersion()), false)
 })
-test('forced refresh probeSignIns falls back to unified Antigravity credentials on version probe failure and invalidates if legacy is later confirmed', async (t) => {
+test('forced refresh probeSignIns falls back to unified Antigravity credentials on version probe failure and does not serve mismatched cache on legacy checks', async (t) => {
   const checks = []
   let nowMs = 1_000_000
   const h = installHarness(t, {
@@ -239,10 +241,15 @@ test('forced refresh probeSignIns falls back to unified Antigravity credentials 
   const refreshed = await h.rt.localAgentsEndpoint('local-agent-refresh', {})
   assert.equal(checks.at(-1)?.includes('antigravity-unified'), true, 'a failed forced version probe must not revive stale legacy version during sign-in probing')
   assert.equal(refreshed.detected.find(entry => entry.route === 'local-antigravity')?.signedIn, true, 'unified sign-in result commits cleanly despite retained legacy version')
+  // Before VERSION_FAIL_TTL_MS expires, a non-forced check builds the legacy credential chain and must NOT reuse the unified-mode signedIn cache.
+  nowMs += 5_000
+  const duringTtl = await h.rt.localAgentsEndpoint('local-agents', {})
+  assert.equal(checks.at(-1)?.includes('antigravity-unified'), false, 'non-forced check under retained legacy version must re-probe legacy credentials instead of serving unified cache')
+  assert.equal(duringTtl.detected.find(entry => entry.route === 'local-antigravity')?.signedIn, false)
   nowMs += 31_000
   h.setProbeHook(async () => ({ ok: true, version: 'agy 1.5.20' }))
   const reconfirmed = await h.rt.localAgentsEndpoint('local-agents', {})
-  assert.equal(checks.at(-1)?.includes('antigravity-unified'), false, 'confirming legacy again invalidates the unified-mode sign-in cache')
+  assert.equal(checks.at(-1)?.includes('antigravity-unified'), false, 'confirming legacy again keeps legacy sign-in state consistent')
   assert.equal(reconfirmed.detected.find(entry => entry.route === 'local-antigravity')?.signedIn, false)
 })
 test('non-fresh ensureVersionForBase retries after the failure TTL expires', async (t) => {

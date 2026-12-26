@@ -222,6 +222,14 @@ export function install(rt, {
       if (splitProfileRoute(route)?.baseRoute === baseRoute) clearProfileProbe(route)
     }
   }
+  const invalidateRouteAndProfileQuotas = (baseRoute) => {
+    quotaProbes.invalidate(baseRoute)
+    for (const profile of store().profiles) {
+      if (profile?.baseRoute === baseRoute && isValidProfileId(profile?.id)) {
+        quotaProbes.invalidate(profileRoute(baseRoute, profile.id))
+      }
+    }
+  }
   const cachedVersionOf = (entry) => {
     if (entry === undefined) return undefined
     if (entry.version !== undefined && entry.versionFingerprint !== undefined) {
@@ -235,7 +243,7 @@ export function install(rt, {
         delete entry.supportsFork
         delete entry.versionFailedAt
         delete entry.versionProbeOutcome
-        quotaProbes.invalidate(entry.route)
+        invalidateRouteAndProfileQuotas(entry.route)
         const nextCheck = signedInFor(spec, entry.path, { platform, version: undefined })
         if (signInCheckFingerprint(nextCheck) !== prevCheckFp) {
           delete entry.signedIn
@@ -338,14 +346,17 @@ export function install(rt, {
             // A transient failure must not erase the last confirmed version for the
             // same executable on disk: callers needing a live answer use this probe's
             // outcome, while ordinary callers keep the verified cache until retry.
-            // If the executable changed on disk, invalidate the stale version immediately.
-            if (endFp !== startFp || (entry.versionFingerprint !== undefined && endFp !== entry.versionFingerprint)) {
+            // If the executable changed on disk, invalidate the stale version immediately
+            // and do not arm the failure backoff when the swap happened mid-probe.
+            const binarySwappedMidProbe = endFp !== startFp
+            if (binarySwappedMidProbe || (entry.versionFingerprint !== undefined && endFp !== entry.versionFingerprint)) {
               entry.version = undefined
               delete entry.versionFingerprint
               delete entry.supportsFork
-              quotaProbes.invalidate(entry.route)
+              invalidateRouteAndProfileQuotas(entry.route)
             }
-            entry.versionFailedAt = now()
+            if (binarySwappedMidProbe) delete entry.versionFailedAt
+            else entry.versionFailedAt = now()
             confirmed = false
           }
           entry.versionProbeOutcome = { epoch, confirmed, version: entry.version }
@@ -480,9 +491,12 @@ export function install(rt, {
           delete entry.signedInCheckFingerprint
           return
         }
+        const checkFingerprint = signInCheckFingerprint(check)
         if (!force) {
           const ttl = entry.signedIn === null ? SIGNED_IN_RETRY_MS : SIGNED_IN_TTL_MS
-          if (entry.signedIn !== undefined && now() - entry.signedInAt < ttl) return
+          if (entry.signedIn !== undefined
+            && entry.signedInCheckFingerprint === checkFingerprint
+            && now() - entry.signedInAt < ttl) return
         }
         if (force || entry.signInProbe === undefined) {
           const epoch = ++nextProbeEpoch
@@ -490,7 +504,6 @@ export function install(rt, {
           entry.signInAbort?.abort()
           const controller = new AbortController()
           entry.signInAbort = controller
-          const checkFingerprint = signInCheckFingerprint(check)
           const probe = Promise.resolve()
             .then(() => checkSignIn(entry.path, check, { platform, signal: controller.signal }))
             .catch(() => null)
@@ -1748,6 +1761,8 @@ export function install(rt, {
       const entry = found.get(route)
       if (entry !== undefined) {
         delete entry.signedIn
+        delete entry.signedInAt
+        delete entry.signedInCheckFingerprint
         if (typeof outcome?.signedIn === 'boolean') {
           entry.signedIn = outcome.signedIn
           entry.signedInAt = now()
@@ -1858,9 +1873,10 @@ export function install(rt, {
     const isGlobal = split === null
     const baseRoute = split?.baseRoute ?? route
     const baseFound = found.get(baseRoute)
+    const baseVersion = cachedVersionOf(baseFound)
     const adapterDef = ACCOUNT_ADAPTERS[spec.id]
     const capabilities = adapterDef !== undefined
-      ? adapterDef.capabilities({ version: baseFound?.version, isGlobal })
+      ? adapterDef.capabilities({ version: baseVersion, isGlobal })
       : {
           globalLogin: typeof spec.signIn === 'string',
           namedAccounts: supportsProfiles(baseRoute),
@@ -1896,9 +1912,9 @@ export function install(rt, {
       accountLabel: loginState === 'signed-in' ? (identity?.accountLabel ?? null) : null,
       plan: loginState === 'signed-in' ? (identity?.plan ?? null) : null,
       capabilities,
-      version: baseFound?.version ?? null,
+      version: baseVersion ?? null,
       available: Boolean(baseFound && registeredRoutes.has(route)),
-      signIn: signInFor(spec, executable, { platform, version: baseFound?.version }),
+      signIn: signInFor(spec, executable, { platform, version: baseVersion }),
       cooldown: cooldownStatusFor(route),
       ...(run !== undefined ? { login: manager.snapshotOf(run) } : {}),
     }
