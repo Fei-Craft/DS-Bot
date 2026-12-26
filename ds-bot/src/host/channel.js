@@ -71,7 +71,7 @@ export const INLINE_CHANNEL_ROUTES = Object.freeze([
   'browser-frame', 'browser-wait', 'browser-result', 'browser-takeover', 'browser-give-back', 'browser-stop',
   'im-add', 'im-update', 'im-remove', 'im-pair', 'im-unpair', 'im-chat', 'im-retry', 'im-login-start', 'im-login-wait',
   'local-agents', 'local-agent-models', 'local-agent-quota', 'local-agent-quotas', 'local-agent-refresh', 'local-agent-add', 'local-agent-update', 'local-agent-remove', 'local-agent-profile-add', 'local-agent-profile-update', 'local-agent-profile-remove',
-  'bot-move-to-background', 'bot-queue-update', 'bot-steer-queue', 'bot-stop-task', 'bot-task-send', 'bot-task-read',
+  'bot-move-to-background', 'bot-steer-queue', 'bot-stop-task', 'bot-task-send', 'bot-task-read',
   'deepseek-services', 'deepseek-services-config', 'deepseek-synthesize',
   'speech-catalog', 'speech-configure', 'speech-prepare', 'speech-cancel', 'speech-transcribe',
 ])
@@ -823,6 +823,16 @@ export function install(rt) {
   registerChannelRoutes('inbox', inboxRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
+  registerChannelRoutes('bot-queue', {
+    'bot-queue-update': {
+      handler: async ({ body, signal }) => {
+        if (typeof rt.sessionControlsEndpoint !== 'function') {
+          throw Object.assign(new Error('Queue actions are unavailable on this host'), { code: 'bot/refused' })
+        }
+        return await rt.sessionControlsEndpoint('queue-update', body, signal)
+      },
+    },
+  })
   const liveVoiceLifetime = new AbortController()
   registerChannelRoutes('live-voice', liveVoiceRoutes(rt, { signal: liveVoiceLifetime.signal }))
 
@@ -2047,10 +2057,6 @@ export function install(rt) {
           return ok(await rt.localAgentsEndpoint(endpoint, body))
         case 'bot-move-to-background': {
           return fail('Moving a live turn to a background task has been retired. Queue your message or delegate to another Bot.', 'bot/unsupported')
-        }
-        case 'bot-queue-update': {
-          if (typeof rt.sessionControlsEndpoint !== 'function') return fail('Queue actions are unavailable on this host', 'bot/refused')
-          return ok(await rt.sessionControlsEndpoint('queue-update', body, signal))
         }
         case 'bot-steer-queue': {
           await rt.load()
