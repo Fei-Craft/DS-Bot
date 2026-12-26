@@ -168,7 +168,7 @@ export function createSseStreamLifecycle({
   sseClients,
   auth,
   principal,
-  authorized = () => principal?.isCurrent?.() !== false,
+  authorized = (opts) => principal?.isCurrent?.(opts) !== false,
   shutdownFrame,
   onStateChange,
   onCleanup,
@@ -299,7 +299,7 @@ export function createSseStreamLifecycle({
     teardown()
   })
 
-  if (!cleaned && !authorized()) {
+  if (!cleaned && !authorized({ force: true })) {
     client.close()
   } else if (!cleaned) {
     // No req close listener here: a consumed POST body closes the request

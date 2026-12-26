@@ -179,7 +179,7 @@ export function createOpenAiHandler({ auth, service, runs, sseClients, sseLeases
           if (run.target?.kind === 'group') return principal.canAccessRoom?.(run.target.id) !== false
           return true
         }
-        const authorized = () => principal.isCurrent?.() !== false && canAccessTarget()
+        const authorized = (opts) => principal.isCurrent?.(opts) !== false && canAccessTarget()
         const { pacer, ender, client, cleanup, dead, isCleaned } = createSseStreamLifecycle({
           res,
           req,
