@@ -82,8 +82,8 @@ export function PendingHandoff({ sessionId, bot, hold, hooks, actions, inline })
     ],
     buttons: [
       { key: 'skip', label: t('Skip'), variant: 'secondary', disabled: busy, onClick: () => answer('skip') },
-      taken ? null : { key: 'takeover', label: t('Take over'), variant: 'secondary', disabled: busy, onClick: takeOver },
-      { key: 'done', label: t("I'm done"), variant: 'primary', disabled: busy, onClick: () => answer('done') },
+      { key: 'done', label: t("I'm done"), variant: taken ? 'primary' : 'secondary', disabled: busy, onClick: () => answer('done') },
+      taken ? null : { key: 'takeover', label: t('Take over'), variant: 'primary', disabled: busy, onClick: takeOver },
     ],
   })
 }

@@ -14,6 +14,7 @@ import {
 import { BtwTail } from './btw.js'
 import { AppAccessTail, ComputerHandoffTail } from './computer.js'
 import { ConnectorTail, MailTail } from './connectors.js'
+import { sendsOnEnter } from './enter-key.js'
 import { HandoffTail } from './handoff-card.js'
 import { LearningTail } from './learning-card.js'
 import { ModelChoiceTail } from './model-menu.js'
@@ -46,6 +47,7 @@ export function InteractionTail({ ctx }) {
   const apv = interactionApprovalOf(raw)
   const drawn = ctx.use.cards(state => (apv ? isApprovalDrawnInSession(state, ctx.sessionId, apv) : false))
   const botName = ctx.use.roster(r => (ctx.botId ? (r?.byId?.[ctx.botId]?.name ?? r?.byId?.[ctx.sessionId]?.name ?? '') : ''))
+  const enterToSend = ctx.use.roster(r => sendsOnEnter(r?.prefs))
   const question = interactionQuestionOf(raw)
   if (question) {
     return h(QuestionCard, {
@@ -53,6 +55,7 @@ export function InteractionTail({ ctx }) {
       sessionId: ctx.sessionId,
       matched: question,
       actions: ctx.actions,
+      enterToSend,
     })
   }
   if (apv && !drawn) {

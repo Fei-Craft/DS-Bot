@@ -288,8 +288,16 @@ export const ESCAPE_PRIORITY = {
 export const CAPTURE_ESCAPE_MIN_PRIORITY = ESCAPE_PRIORITY.INLINE_ACTION
 
 const escapeLayers = []
+const topEscapeLayer = () => {
+  let top = null
+  for (const layer of escapeLayers) {
+    if (layer.whenRef?.current && !layer.whenRef.current()) continue
+    if (top === null || layer.priority >= top.priority) top = layer
+  }
+  return top
+}
 export function hasEscapeLayer() {
-  return escapeLayers.length > 0
+  return topEscapeLayer() !== null
 }
 
 // True when Settings owns the active keyboard modal layer (not covered by another
@@ -306,13 +314,6 @@ export function settingsOwnsKeyboard(dialog, doc = typeof document === 'undefine
     return false
   }
   return true
-}
-const topEscapeLayer = () => {
-  let top = null
-  for (const layer of escapeLayers) {
-    if (top === null || layer.priority >= top.priority) top = layer
-  }
-  return top
 }
 export function topEscapePriority() {
   const top = topEscapeLayer()
@@ -360,12 +361,14 @@ const detachEscapeListeners = () => {
     window.removeEventListener('keydown', onBubbleEscapeKey, false)
   }
 }
-export function useEscape(onClose, active = true, { priority = 0 } = {}) {
+export function useEscape(onClose, active = true, { priority = 0, when = null } = {}) {
   const ref = useRef(onClose)
   ref.current = onClose
+  const whenRef = useRef(when)
+  whenRef.current = when
   useEffect(() => {
     if (!active) return undefined
-    const layer = { ref, priority }
+    const layer = { ref, whenRef, priority }
     if (escapeLayers.length === 0) attachEscapeListeners()
     escapeLayers.push(layer)
     return () => {

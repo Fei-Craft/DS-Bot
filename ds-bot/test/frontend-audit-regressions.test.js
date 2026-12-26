@@ -262,8 +262,13 @@ test('PendingComputerHandoff keeps footer inside section and opens details compu
     hold: { id: 'h-1', callId: 'c-1', reason: 'Sign in', by: 'bot' },
     actions,
   })
-  let tree = raw
-  while (typeof tree?.type === 'function') tree = tree.type(tree.props)
+  const expand = (node) => {
+    if (Array.isArray(node)) return node.map(expand)
+    if (!node || typeof node !== 'object') return node
+    if (typeof node.type === 'function') return expand(node.type(node.props))
+    return { ...node, children: (node.children ?? []).map(expand) }
+  }
+  const tree = expand(raw)
   const section = findAll(tree, n => n.type === 'section')[0]
   assert.ok(section, 'section.bt-q.bt-handoff should render')
   const foots = findAll(section, n => n.props?.className === 'bt-q-foot')
