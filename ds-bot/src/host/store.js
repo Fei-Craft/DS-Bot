@@ -1234,6 +1234,7 @@ export function install(rt) {
     }
     const storageMigrated = stuck === undefined ? await runStorageMigrations() : false
     void retireParts()
+    resumeMemberArchives()
     if ((migrated || storageMigrated) && stuck === undefined) {
       // A failed write must not poison `loaded`: the migrated state stays in
       // memory and the next save() writes it.
@@ -1329,6 +1330,7 @@ export function install(rt) {
     const tracked = run.then((needsSave) => {
       if (adopting === tracked) adopting = undefined
       void retireParts()
+      resumeMemberArchives()
       if (needsSave && !(state.retiredParts?.length > 0) && stuck === undefined && !stopped && readOnly() === undefined) {
         void save().catch(error => warn('ds-bot: saving the migrated Bot team failed: %s', error))
       }
@@ -1363,6 +1365,7 @@ export function install(rt) {
         notifyStoreSync({ reason: 'takeover' })
         const storageMigrated = !stopped && stuck === undefined ? await runStorageMigrations() : false
         void retireParts()
+        resumeMemberArchives()
         if ((foldedOpenParts || storageMigrated) && !(state.retiredParts?.length > 0) && stuck === undefined && !stopped) {
           void save().catch(error => warn('ds-bot: saving the migrated Bot team failed: %s', error))
         }
@@ -1826,6 +1829,47 @@ export function install(rt) {
   const roomOwners = new Map()
   /** @type {Map<string, {botId?:string, roomId?:string}>} */
   const pastOwners = new Map()
+  // Save the archive intent with the roster change. A removed member must never
+  // become live again just to let the user stop an armed reminder.
+  const retryMemberArchive = async (room, entry) => {
+    const { sessionId } = entry
+    const lease = teamWriteLease()
+    const current = () => {
+      if (state.rooms[room.id] !== room || !room.pendingMemberArchives?.includes(entry)) return false
+      try { assertTeamWriteLease(lease) } catch { return false }
+      return !isBotSession(sessionId) && !roomOwners.has(sessionId)
+    }
+    for (let attempt = 0; attempt < 2 && current(); attempt += 1) {
+      try {
+        await ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true })
+      } catch (error) {
+        if (error?.name !== 'WorkspaceUnknownSessionError') {
+          warn('ds-bot: group Session archive failed: %s', error?.code ?? error?.name)
+          continue
+        }
+      }
+      if (!current()) return
+      room.pendingMemberArchives = room.pendingMemberArchives.filter(item => item !== entry)
+      if (room.pendingMemberArchives.length === 0) delete room.pendingMemberArchives
+      await save({ lease }).catch(error => warn('ds-bot: saving member archive failed: %s', error))
+      return
+    }
+  }
+  const resumeMemberArchives = () => {
+    for (const room of Object.values(state.rooms)) {
+      for (const entry of room.pendingMemberArchives ?? []) void retryMemberArchive(room, entry)
+    }
+  }
+  const archiveMember = (sessionId, botId, room) => {
+    // A completed room deletion has already stopped all of its Sessions.
+    if (state.rooms[room.id] !== room) return
+    const entry = { sessionId, botId }
+    room.pendingMemberArchives ??= []
+    room.pendingMemberArchives.push(entry)
+    pastOwners.set(sessionId, { botId, roomId: room.id })
+    bumpOwnershipRevision()
+    void retryMemberArchive(room, entry)
+  }
   const chatOf = botId => sessionIdOf(botOf(botId)?.sessionId) ?? botId
   const sessionOfRoom = room => (room === undefined ? undefined : sessionIdOf(room.sessionId) ?? room.id)
   // DSH turns away every step of an archived Session and every task aimed at it, so a
@@ -1968,6 +2012,20 @@ export function install(rt) {
         if (sid !== undefined) groupOwners.set(sid, { botId, roomId })
       }
     }
+    // Current Sessions and real history always win over a stale persisted retry.
+    // Index only past ownership, including its group scope for vault projection.
+    for (const room of Object.values(state.rooms)) {
+      if (room.pendingMemberArchives === undefined) continue
+      const entries = Array.isArray(room.pendingMemberArchives) ? room.pendingMemberArchives : []
+      room.pendingMemberArchives = entries.filter(entry => {
+        const id = sessionIdOf(entry?.sessionId)
+        const botId = sessionIdOf(entry?.botId)
+        if (!id || !botId || isTeamSession(id) || Object.values(state.agents).some(agent => Array.isArray(agent?.sessions) && agent.sessions.includes(id))) return false
+        if (botOf(botId)) pastOwners.set(id, { botId, roomId: room.id })
+        return true
+      })
+      if (room.pendingMemberArchives.length === 0) delete room.pendingMemberArchives
+    }
     if (!sameScalarMap(prevChatOwners, chatOwners)
       || !sameOwnerPairMap(prevGroupOwners, groupOwners)
       || !sameScalarMap(prevRoomOwners, roomOwners)
@@ -2006,6 +2064,7 @@ export function install(rt) {
   const roomsOf = botId => (botId === undefined ? [] : Object.values(state.rooms).filter(room => Array.isArray(room?.members) && room.members.includes(botId)))
   const groupSessionsOf = botId => Object.values(state.rooms).map(room => room.sessions?.[botId]).filter(Boolean)
   const hasGroupVaultHistory = botId => groupSessionsOf(botId).length > 0
+    || Object.values(state.rooms).some(room => room.pendingMemberArchives?.some(entry => entry.botId === botId))
     || Object.values(state.rooms).some(room => room.segments?.[botId]?.length > 0)
     || (botOf(botId)?.tasks ?? []).some(task => typeof task?.roomId === 'string' && task.roomId !== ''
       && (sessionIdOf(task.sessionId) !== undefined || task.segments?.some(segment => sessionIdOf(segment?.sessionId) !== undefined)))
@@ -2044,7 +2103,7 @@ export function install(rt) {
     sessionForgottenRegistry.emit(sessionId, { roomId: room.id, botId, segment: false })
     // A plain archive refuses a running Session, which would go on working for a group
     // that no longer has it.
-    void ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true }).catch(() => {})
+    archiveMember(sessionId, botId, room)
     return notesDeleted
   }
   // A group Session DSH can no longer open is set aside; the member's earlier parts in
@@ -2062,7 +2121,7 @@ export function install(rt) {
     groupOwners.delete(sessionId)
     bumpOwnershipRevision()
     roomMemberAfterDropRegistry.emit(event)
-    void ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true }).catch(() => {})
+    archiveMember(sessionId, botId, room)
   }
   const findBot = (ref) => {
     if (ref === undefined) return undefined

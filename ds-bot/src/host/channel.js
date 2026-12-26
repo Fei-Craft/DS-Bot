@@ -25,6 +25,7 @@ import { telemetryRoutes } from './telemetry.js'
 import { mcpCallsRoutes } from './mcp-calls.js'
 import { isHiddenPeerTurnFor } from './steer.js'
 import { sideAppRoutes } from './side-app.js'
+import { scheduleRoutes } from './schedules.js'
 import { localAgentAccountRoutes } from './local-agents/index.js'
 import { xaiPlanRoutes } from './xai-plan.js'
 import { scheduleScriptRoutes } from './script-schedules.js'
@@ -588,7 +589,7 @@ export function install(rt) {
     // `sessionId` is the group's own Session's current part, `ownParts` its earlier
     // ones; `parts` the members' hidden group Sessions and their earlier segments,
     // for usage.
-    rooms: Object.values(state.rooms).map(({ log, seen, paused, sessions, segments, parts: ownParts, ...room }) => {
+    rooms: Object.values(state.rooms).map(({ log, seen, paused, sessions, segments, pendingMemberArchives: _pending, parts: ownParts, ...room }) => {
       const archived = [...Object.values(segments ?? {}).flat(), ...(ownParts ?? [])]
       const parts = [...Object.values(sessions ?? {}), ...archived.map(segment => segment.sessionId)]
       const memberSessions = Object.fromEntries(room.members.filter(id => typeof sessions?.[id] === 'string').map(id => [id, sessions[id]]))
@@ -816,6 +817,7 @@ export function install(rt) {
   registerChannelRoutes('local-agent-accounts', localAgentAccountRoutes(rt))
   registerChannelRoutes('providers', providerRoutes(rt))
   registerChannelRoutes('parts', partsRoutes(rt))
+  registerChannelRoutes('schedules', scheduleRoutes(rt))
   registerChannelRoutes('script-schedules', scheduleScriptRoutes(rt))
   registerChannelRoutes('inbox', inboxRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))

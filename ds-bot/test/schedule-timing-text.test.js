@@ -62,3 +62,10 @@ test('a time kept without seconds, or missing, still reads as before', () => {
   assert.equal(timingText({ kind: 'daily', time: '07:05' }), 'Every day at 07:05')
   assert.equal(timingText({ kind: 'daily', time: undefined }), 'Every day at ')
 })
+
+test('fixed intervals preserve seconds when they are not whole minutes', () => {
+  const every = everySeconds => timingText({ kind: 'every', everySeconds })
+  assert.equal(every(75), 'Every 75 seconds')
+  assert.equal(every(90), 'Every 90 seconds')
+  assert.equal(every(120), 'Every 2 minutes')
+})
