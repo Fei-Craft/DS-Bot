@@ -377,7 +377,7 @@ export function createPrefixTracker() {
   // Per route, the most recent long-gap samples (gap at least the warm floor):
   // whether the prefix was still read from cache after that gap.
   const retentionByRoute = new Map()
-  const retentionScans = new WeakMap()
+  let retentionScans = new WeakMap()
   // Per route, when it last reported a cache read above zero. Some adapters (pi-ai)
   // leave the cache-read count out when it is zero, and so does a gateway that never
   // reports cache use: a miss without the count is evidence only on a route that is
@@ -773,6 +773,7 @@ export function createPrefixTracker() {
     pendingRealBySeq.clear()
     pendingStoneBySeq.clear()
     retentionByRoute.clear()
+    retentionScans = new WeakMap()
     cacheReadsByRoute.clear()
     sentBytesTotal = 0
     sendSeq = 0

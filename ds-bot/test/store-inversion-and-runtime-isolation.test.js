@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { Readable } from 'node:stream'
 import test from 'node:test'
 import { createRuntime } from '../index.js'
@@ -15,9 +15,11 @@ import { createOpenAiHandler } from '../src/host/api/openai.js'
 import { createApiRoutes, createBodyBudget, inFlightBodyBytesNow, readBodyBuffer } from '../src/host/api/routes.js'
 import weixin from '../src/host/im/platforms/weixin.js'
 import {
+  cleanEnv,
   createSearchDirCache,
   findExecutable,
   isBundledExecutable,
+  probeEnv,
   refreshSearchDirs,
   resetSearchDirCache,
 } from '../src/host/local-agents/discover.js'
@@ -89,11 +91,12 @@ test('cache-prefix createPrefixTracker isolates concurrent runtimes and clears s
     { type: 'step/start', time: now - 10 * 60 * 1000 },
     { type: 'assistant/message', time: now - 9 * 60 * 1000, data: { message: routeMessage, usage: { inputTokens: 12_000, cacheReadTokens: 4_000 } } },
   ]
-  trackerA.observeCacheRetention({
+  const sharedSession = {
     id: 'sess-shared',
     seq: events.length,
     eventAt: seq => events[seq],
-  })
+  }
+  trackerA.observeCacheRetention(sharedSession)
 
   // Also keep an unconsumed tombstone send and an unconsumed real send so pendingStone and pendingReal are both non-zero before dispose().
   const bytesBeforePending = trackerA.stats().bytes
@@ -125,6 +128,20 @@ test('cache-prefix createPrefixTracker isolates concurrent runtimes and clears s
   assert.equal(statsAAfter.cacheReadRoutes, 0)
   assert.equal(statsAAfter.sendSeq, 0)
   assert.equal(statsAAfter.bytes, 0)
+
+  // Reusing the same tracker instance with the same session object reference after
+  // dispose() must re-ingest historical retention evidence rather than skipping it
+  // via a stale retentionScans WeakMap cursor.
+  trackerA.noteSentRequest('sess-shared', { provider: 'openai', model: 'gpt-4o-dispose-test', messages: msgs1 }, { now: now - 30 * 60 * 1000, atSeq: 1 })
+  trackerA.noteSentRequest('sess-shared', { provider: 'openai', model: 'gpt-4o-dispose-test', messages: msgs2 }, { now: now - 15 * 60 * 1000, atSeq: 3 })
+  trackerA.noteSentRequest('sess-shared', { provider: 'openai', model: 'gpt-4o-dispose-test', messages: msgs3 }, { now: now - 10 * 60 * 1000, atSeq: 5 })
+  trackerA.observeCacheRetention(sharedSession)
+  const statsAReingest = trackerA.stats()
+  assert.equal(statsAReingest.retentionRoutes, 1, 'retentionScans must reset on dispose() so the same session object is re-ingested')
+  assert.equal(statsAReingest.cacheReadRoutes, 1, 'cacheReadRoutes must rebuild when re-ingesting the same session object after dispose()')
+  trackerA.dispose()
+  assert.equal(trackerA.stats().retentionRoutes, 0)
+  assert.equal(trackerA.stats().cacheReadRoutes, 0)
 })
 
 test('api/routes.js body budget is scoped per runtime instance without cross-runtime interference', async (t) => {
@@ -446,9 +463,20 @@ test('workspace-panel.js scopes office conversion concurrency state per runtime 
   assert.equal(disposeState.active, 0, 'slot must be released after converter.dispose() settles')
 })
 
-test('local-agents/discover.js createSearchDirCache isolates search directory caches', async () => {
+test('local-agents/discover.js createSearchDirCache isolates search directory caches', async (t) => {
   const cacheA = createSearchDirCache()
   const cacheB = createSearchDirCache()
+
+  // cleanEnv() and probeEnv() accept an optional { cache } so isolated callers
+  // propagate injected searchDirs rather than reading defaultSearchDirCache.
+  const isolatedDir = tempDir(t, 'ds-bot-search-dir-')
+  cacheA.found = { at: Date.now(), dirs: [isolatedDir], bundled: {} }
+  const pathOf = env => env[Object.keys(env).find(k => k.toUpperCase() === 'PATH') ?? 'PATH'] ?? ''
+  assert.equal(pathOf(cleanEnv({}, { cache: cacheA })).split(delimiter).includes(isolatedDir), true)
+  assert.equal(pathOf(cleanEnv({}, { cache: cacheB })).split(delimiter).includes(isolatedDir), false)
+  assert.equal(pathOf(probeEnv({}, { cache: cacheA })).split(delimiter).includes(isolatedDir), true)
+  assert.equal(pathOf(probeEnv({}, { cache: cacheB })).split(delimiter).includes(isolatedDir), false)
+  resetSearchDirCache(cacheA)
 
   await refreshSearchDirs({
     force: true,

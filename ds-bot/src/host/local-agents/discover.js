@@ -47,7 +47,7 @@ export function isDroppedEnvKey(key) {
     || DROP_PREFIX.some(prefix => upper.startsWith(prefix))
 }
 
-export function cleanEnv(extra = {}) {
+export function cleanEnv(extra = {}, { cache } = {}) {
   const env = {}
   for (const [key, value] of Object.entries(process.env)) {
     // Git's injected config is one group; dropping only KEY leaves COUNT/VALUE malformed.
@@ -57,7 +57,7 @@ export function cleanEnv(extra = {}) {
   // A CLI found outside our sparse PATH (a script with `#!/usr/bin/env node`)
   // needs the same folders to find its interpreter. Windows spells it `Path`.
   const pathKey = Object.keys(env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH'
-  env[pathKey] = searchDirs().join(delimiter)
+  env[pathKey] = searchDirs(cache).join(delimiter)
   for (const [key, value] of Object.entries(extra)) {
     setCaseInsensitiveEnv(env, key, value)
   }
@@ -168,8 +168,8 @@ export function withProbeEnv(env = cleanEnv()) {
   return next
 }
 
-export function probeEnv(extra = {}) {
-  return withProbeEnv(cleanEnv(extra))
+export function probeEnv(extra = {}, { cache } = {}) {
+  return withProbeEnv(cleanEnv(extra, { cache }))
 }
 
 const ALLOWED_PROFILE_PROBE_ENV = new Set(['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'])
