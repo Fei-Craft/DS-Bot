@@ -528,6 +528,8 @@ export interface HostRuntime {
   discoverModels: any
   /** @owner src/host/turns.js */
   dismissBlocked: any
+  /** @owner src/host/events/index.js */
+  dismissEventAlert: any
   /** @owner src/host/turns.js */
   dispatchedSessionsForWork: any
   /** @owner src/host/dsh-adapter.js */
