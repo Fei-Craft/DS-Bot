@@ -32,6 +32,7 @@ import { REMOTE_CORRUPT_SESSION_MESSAGE } from '../shared/session-corruption.js'
 import { sessionRecoveryRoutes } from './session-recovery.js'
 import { settingsIntentRoutes } from './settings-intent.js'
 import { inboxRoutes } from './inbox.js'
+import { LIVE_DOMAINS, REMOTE_EXCLUDED_LIVE_DOMAINS, install as installLiveVersions } from './live-versions.js'
 import { formatLiveContextHeader, liveVoiceRoutes } from './live-realtime.js'
 
 // Remaining inline `switch (endpoint)` cases in `handle()` below. Kept in exact parity with
@@ -563,7 +564,7 @@ export function install(rt) {
     const cleanParts = segments.filter(segment => segment.cleanPart === true).map(segment => segment.sessionId)
     return cleanParts.length > 0 ? { cleanParts } : {}
   }
-  const view = () => ({
+  const view = ({ omitModels = false } = {}) => ({
     revision: state.revision,
     workspaceId: state.workspaceId ?? null,
     // `mainBotId` is the first Main Bot, which the sidebar shows as its tile.
@@ -631,7 +632,7 @@ export function install(rt) {
     connectorRequests: state.connectorRequests ?? {},
     mailRequests: state.mailRequests ?? {},
     colors: [...COLORS, ...EXTRA_COLORS],
-    models: rt.cachedCatalog(),
+    ...(omitModels ? {} : { models: rt.cachedCatalog() }),
     defaultModel: rt.cachedDefault() ?? null,
     profileDefaultModel: rt.defaultRef() ?? null,
     permissions: rt.permissionCatalog?.() ?? null,
@@ -677,96 +678,282 @@ export function install(rt) {
     // The computer-use switch, the provider it mounts, and each Bot's level and app grants.
     computer: rt.computerView?.() ?? { enabled: false },
   })
-  // What changes without a new revision, sent with every state answer. `learning`:
-  // each Bot's pending skill proposals; `learningSettled`: the answered ones of its
-  // current chat part. `memoryNews`:
-  // per Bot or group chat, its latest memory change; `memoryReviews`: memory reviews waiting or
-  // running; `work`: per Bot, the turn it runs and its tool; per group, the members whose
-  // turn there runs; the approvals waiting; per Bot, who it waits for to hand back work;
-  // and per Session, when its running turn began.
-  const live = () => {
-    const approvals = rt.approvalsView()
-    const paused = rt.pausedWorksView?.() ?? []
-    const learning = rt.learningView()
-    const computerLive = rt.computerLive?.() ?? {}
-    const browserHolds = rt.browserChannel?.holdSnapshot?.() ?? {}
-    return readOnlyLiveOverlay({
-      secretStore: rt.secretStoreStatus(),
-      secrets: rt.secretsView(),
-      activity: rt.activityView(),
-      work: { bots: rt.workView(), agents: rt.agentWorkView?.() ?? {}, rooms: rt.roomWorkView(), delegations: rt.roomDelegationsView?.() ?? {}, activeRooms: Object.values(state.rooms ?? {}).filter(room => rt.roomActive?.(room.id) === true).map(room => room.id), approvals, waiting: rt.waitingView?.() ?? {}, paused, turns: rt.turnsView?.() ?? {}, steered: rt.steeredView?.() ?? {}, canBackground: rt.canBackgroundView?.() ?? {} },
-      memoryNews: rt.memoryNews(),
-      memoryReviews: rt.memoryReviews(),
-      learning,
-      learningSettled: rt.learningSettledView(),
-      connectors: rt.connectorsView(),
-      capabilityStatuses: rt.capabilityStatusesView(),
-      phone: rt.phoneView(),
-      cloudAuth: rt.cloudAuthView?.() ?? null,
-      api: rt.apiView?.() ?? null,
-      imStatus: rt.imStatusView?.() ?? {},
-      imVia: rt.imViaView?.() ?? {},
-      apiVia: rt.apiViaView?.() ?? {},
-      // Why this host cannot write the team, or null. It changes without a save — the
-      // other dsh can quit while this window stays open and this host takes the lock
-      // over — so a window learns that it may write again without a reload.
-      readOnly: rt.readOnly() ?? null,
-      // Computer use live state: per-Bot control, leases, pending app cards and holds.
-      // Named apart from the state view's `computer`: the live answer merges into the
-      // same object and would wipe its `enabled` and `provider` fields.
-      computerLive,
-      // Browser holds (handoffs and takeovers) change without bumping state.revision,
-      // so they ride on live() to reconcile unchanged-revision polls.
-      browserHolds,
-      // Everything across the team that waits on the user (inbox.js): one list for the
-      // sidebar, the inbox page, the phone and notifications. Share precomputed subviews
-      // so live() never evaluates approvals/learning/computer/browserHolds twice.
-      inbox: rt.inboxView?.({ approvals, computerLive, browserHolds, learning }) ?? null,
-      // Plugin runtime summary (active slots, restart status, installed count) updates
-      // asynchronously as slots reconcile, so it rides on live().
-      plugins: rt.pluginsSummary?.() ?? null,
-      // Whether DSH's speech-to-text controller (Voice Input plugin) is active on this host.
-      speech: Boolean(ctx.get?.('speechController')),
-      // Pending DSH user-questions & plan-review requests (Classic sessions & own-window fallback).
-      userQuestions: rt.userQuestionsView?.() ?? [],
-      // User-authored queued messages per active Session (`next-turn` inbox).
-      sessionQueues: rt.sessionQueuesView?.() ?? {},
-      // Per-Bot own-chat tail metadata (lastAt, lastBotAt, latestTurn, preview) changes on
-      // normal turns and stopped retries without bumping state.revision, so it rides on live()
-      // for unchanged-revision mobile polls. Empty sessions stay omitted so cold fillTail
-      // resolving `{ lastAt: 0, preview: '' }` never churns liveKey.
-      botTails: Object.fromEntries(Object.values(state.bots).flatMap((bot) => {
-        const entry = botTailOf(bot.id)
-        const hasData = (entry.lastAt ?? 0) > 0
-          || (entry.preview ?? '') !== ''
-          || entry.lastBotAt !== undefined
-          || entry.latestTurn !== undefined
-        return hasData ? [[bot.id, entry]] : []
-      })),
-      // True once until the user confirms or declines the telemetry privacy notice.
-      telemetryPrompt: rt.telemetry?.shouldPromptNotice?.() === true,
-      // Release notes state for local windows (excluded from remote/relay payloads).
-      releaseNotes: rt.releaseNotesView?.() ?? null,
-      // Side App opens no window has claimed yet. An open appears when a tool call ends,
-      // with no revision bump, so it rides on the live fields.
-      sideAppOpens: rt.sideAppOpensView?.() ?? {},
-      // Local-only quarantine records for corrupt v4 session logs (stripped from remoteLive).
-      corruptSessions: rt.corruptSessionsView?.() ?? {},
-    })
+  // Per-domain live state caching: each of the 29 live domains tracks an integer
+  // version counter prefixed by `liveRun`. Subviews rebuild lazily only when their
+  // cached version lags behind the current version, eliminating full rebuilds and
+  // `JSON.stringify` hashing on unchanged `state` polls.
+  if (rt.liveVersions === undefined) installLiveVersions(rt)
+  const { versionOf: liveVersionOf, tokenOf: liveTokenOf, key: liveKeyOf } = rt.liveVersions
+  const bumpLive = (...domains) => rt.bumpLive(...domains)
+
+  // State-derived live domains that may change when `state.json` saves or adopts.
+  const STATE_DERIVED_LIVE_DOMAINS = [
+    'inbox', 'botTails', 'releaseNotes', 'work', 'activity', 'memoryNews',
+    'secrets', 'secretStore', 'connectors', 'capabilityStatuses',
+    'phone', 'imStatus', 'imVia', 'plugins', 'learning', 'learningSettled',
+    'api', 'apiVia', 'computerLive',
+  ]
+  const offLiveSaved = rt.onSaved?.(() => bumpLive(...STATE_DERIVED_LIVE_DOMAINS))
+  const offLiveAdopted = rt.onAdopted?.(() => bumpLive(...STATE_DERIVED_LIVE_DOMAINS))
+  const offLiveApproval = rt.onApproval?.(() => bumpLive('work', 'activity', 'inbox'))
+  const offLiveHolds = rt.browserChannel?.subscribeHolds?.(() => bumpLive('browserHolds', 'inbox'))
+  const offLiveInbox = rt.onInboxChanged?.(() => bumpLive('inbox'))
+
+  // O(1) scalar probes for cheap external flags so lock transitions, Voice Input
+  // attach/detach, privacy prompt dismissal, memory review counts, and release notes
+  // never go stale without touching any heavy subview builder.
+  let probeInitialized = false
+  let lastProbeReadOnly
+  let lastProbeSpeech
+  let lastProbeTelemetryPrompt
+  let lastProbeMemoryReviews
+  let lastProbeReleaseNotesKey
+  let lastProbeModelsKey
+  let lastCoordDb = null
+  let lastCoordChangeVersion
+  let lastCoordDbView = null
+  const deepEqualValue = (a, b) => {
+    if (Object.is(a, b)) return true
+    if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false
+    const aArr = Array.isArray(a)
+    if (aArr !== Array.isArray(b)) return false
+    if (aArr) {
+      if (a.length !== b.length) return false
+      for (let i = 0; i < a.length; i += 1) if (!deepEqualValue(a[i], b[i])) return false
+      return true
+    }
+    const keysA = Object.keys(a)
+    const keysB = Object.keys(b)
+    if (keysA.length !== keysB.length) return false
+    for (const key of keysA) {
+      if (!Object.hasOwn(b, key) || !deepEqualValue(a[key], b[key])) return false
+    }
+    return true
   }
-  // The live fields' sources are spread across the host with no single change
-  // counter, so the serialized answer itself is the detector: a poll whose `live`
-  // still names it gets only the key back, not the fields again. The key carries
-  // a per-run prefix: a window can outlive the host, and a counter that restarts
-  // at 1 would let its stale key name a different answer.
-  const liveRun = randomUUID()
-  let liveSeq = 0
-  let liveCache = null
-  const liveAnswer = () => {
-    const value = live()
-    const json = JSON.stringify(value)
-    if (liveCache?.json === json) return liveCache
-    return liveCache = { key: `${liveRun}:${++liveSeq}`, value, json }
+  const readCoordDbView = () => ({
+    waiting: rt.waitingView?.() ?? {},
+    paused: rt.pausedWorksView?.() ?? [],
+    delegations: rt.roomDelegationsView?.() ?? {},
+  })
+  const readCoordChangeVersion = (db) => {
+    if (!db || db.isClosed?.()) return undefined
+    try {
+      if (typeof db.changeVersion === 'function') return db.changeVersion()
+      const row = db.raw?.prepare?.('PRAGMA data_version')?.get?.()
+      return row?.data_version
+    } catch {
+      return undefined
+    }
+  }
+  const syncCheapLiveDomains = () => {
+    const ro = rt.readOnly() ?? null
+    const speech = Boolean(ctx.get?.('speechController'))
+    const telemetryPrompt = rt.telemetry?.shouldPromptNotice?.() === true
+    const memoryReviews = rt.memoryReviews()
+    const releaseNotesKey = `${rt.currentReleaseVersion?.() ?? ''}|${state.lastSeenVersion ?? ''}`
+    const currentModelsKey = modelsKey()
+    rt.sweepSideAppOpens?.()
+    rt.sweepPhonePairing?.()
+    const coordDb = ro !== null ? readOnlyCoord() : (rt.existingCoordDb?.() ?? null)
+    const coordVer = readCoordChangeVersion(coordDb)
+    if (!probeInitialized) {
+      probeInitialized = true
+      lastProbeReadOnly = ro
+      lastProbeSpeech = speech
+      lastProbeTelemetryPrompt = telemetryPrompt
+      lastProbeMemoryReviews = memoryReviews
+      lastProbeReleaseNotesKey = releaseNotesKey
+      lastProbeModelsKey = currentModelsKey
+      lastCoordDb = coordDb
+      lastCoordChangeVersion = coordVer
+      lastCoordDbView = ro === null && coordDb !== null ? readCoordDbView() : null
+      return
+    }
+    if (ro !== lastProbeReadOnly) {
+      lastProbeReadOnly = ro
+      // DAG in live-versions.js expands `readOnly` to `work`, `activity`, `api`, `phone`, `inbox`.
+      bumpLive('readOnly')
+    }
+    if (speech !== lastProbeSpeech) {
+      lastProbeSpeech = speech
+      bumpLive('speech')
+    }
+    if (telemetryPrompt !== lastProbeTelemetryPrompt) {
+      lastProbeTelemetryPrompt = telemetryPrompt
+      bumpLive('telemetryPrompt')
+    }
+    if (memoryReviews !== lastProbeMemoryReviews) {
+      lastProbeMemoryReviews = memoryReviews
+      bumpLive('memoryReviews')
+    }
+    if (releaseNotesKey !== lastProbeReleaseNotesKey) {
+      lastProbeReleaseNotesKey = releaseNotesKey
+      bumpLive('releaseNotes')
+    }
+    if (currentModelsKey !== lastProbeModelsKey) {
+      lastProbeModelsKey = currentModelsKey
+      bumpLive('inbox')
+    }
+    if (coordDb !== lastCoordDb || (coordDb !== null && (coordVer === undefined || coordVer !== lastCoordChangeVersion))) {
+      lastCoordDb = coordDb
+      lastCoordChangeVersion = coordVer
+      if (ro !== null) {
+        lastCoordDbView = null
+        // Read-only hosts detect external DB commits via PRAGMA data_version.
+        bumpLive('work', 'activity', 'botTails')
+      } else if (coordDb !== null) {
+        // On writable hosts, `changeVersion()` combines `PRAGMA data_version` and
+        // `total_changes()`, so it fires on both external and local SQLite writes
+        // (including call/API metadata that does not affect `work`/`activity`). Only
+        // bump when the DB-derived `work`/`activity` projections actually changed.
+        const nextView = readCoordDbView()
+        const prevView = lastCoordDbView
+        lastCoordDbView = nextView
+        if (prevView === null) {
+          bumpLive('work', 'activity')
+        } else {
+          const waitingChanged = !deepEqualValue(nextView.waiting, prevView.waiting)
+          if (waitingChanged) {
+            bumpLive('work', 'activity')
+          } else if (!deepEqualValue(nextView.paused, prevView.paused) || !deepEqualValue(nextView.delegations, prevView.delegations)) {
+            bumpLive('work')
+          }
+        }
+      } else {
+        lastCoordDbView = null
+        bumpLive('work', 'activity')
+      }
+    }
+  }
+
+  /** @type {Record<string, { version: number, value: any }>} */
+  const domainCache = Object.create(null)
+
+  const buildBotTails = () => Object.fromEntries(Object.values(state.bots).flatMap((bot) => {
+    const entry = botTailOf(bot.id)
+    const hasData = (entry.lastAt ?? 0) > 0
+      || (entry.preview ?? '') !== ''
+      || entry.lastBotAt !== undefined
+      || entry.latestTurn !== undefined
+    return hasData ? [[bot.id, entry]] : []
+  }))
+
+  const buildWorkBase = (approvals) => ({
+    bots: rt.workView(),
+    agents: rt.agentWorkView?.() ?? {},
+    rooms: rt.roomWorkView(),
+    delegations: rt.roomDelegationsView?.() ?? {},
+    activeRooms: Object.values(state.rooms ?? {}).filter(room => rt.roomActive?.(room.id) === true).map(room => room.id),
+    approvals,
+    waiting: rt.waitingView?.() ?? {},
+    paused: rt.pausedWorksView?.() ?? [],
+    turns: rt.turnsView?.() ?? {},
+    steered: rt.steeredView?.() ?? {},
+    canBackground: rt.canBackgroundView?.() ?? {},
+  })
+
+  const DOMAIN_BUILDERS = {
+    secretStore: () => rt.secretStoreStatus(),
+    secrets: () => rt.secretsView(),
+    activity: () => {
+      const baseActivity = rt.activityView()
+      if (!readOnlyCoord()) return baseActivity
+      const overlaid = readOnlyLiveOverlay({ activity: baseActivity, work: { bots: {}, paused: [], delegations: {} } })
+      return overlaid.activity
+    },
+    work: (shared) => {
+      const approvals = shared.approvals ?? (shared.approvals = rt.approvalsView())
+      const baseWork = buildWorkBase(approvals)
+      if (!readOnlyCoord()) return baseWork
+      const overlaid = readOnlyLiveOverlay({ activity: {}, work: baseWork })
+      return overlaid.work
+    },
+    memoryNews: () => rt.memoryNews(),
+    memoryReviews: () => rt.memoryReviews(),
+    learning: () => rt.learningView(),
+    learningSettled: () => rt.learningSettledView(),
+    connectors: () => rt.connectorsView(),
+    capabilityStatuses: () => rt.capabilityStatusesView(),
+    phone: () => rt.phoneView(),
+    cloudAuth: () => rt.cloudAuthView?.() ?? null,
+    api: () => rt.apiView?.() ?? null,
+    imStatus: () => rt.imStatusView?.() ?? {},
+    imVia: () => rt.imViaView?.() ?? {},
+    apiVia: () => rt.apiViaView?.() ?? {},
+    readOnly: () => rt.readOnly() ?? null,
+    computerLive: () => rt.computerLive?.() ?? {},
+    browserHolds: () => rt.browserChannel?.holdSnapshot?.() ?? {},
+    inbox: (shared) => {
+      // Share cached/precomputed subviews so rebuilding `inbox` avoids double evaluation.
+      const approvals = shared.approvals ?? (domainCache.work?.version === liveVersionOf('work') ? domainCache.work.value?.approvals : undefined) ?? (shared.approvals = rt.approvalsView())
+      const computerLive = getDomainValue('computerLive', shared)
+      const browserHolds = getDomainValue('browserHolds', shared)
+      const learning = getDomainValue('learning', shared)
+      return rt.inboxView?.({ approvals, computerLive, browserHolds, learning }) ?? null
+    },
+    plugins: () => rt.pluginsSummary?.() ?? null,
+    speech: () => Boolean(ctx.get?.('speechController')),
+    userQuestions: () => rt.userQuestionsView?.() ?? [],
+    sessionQueues: () => rt.sessionQueuesView?.() ?? {},
+    botTails: () => buildBotTails(),
+    telemetryPrompt: () => rt.telemetry?.shouldPromptNotice?.() === true,
+    releaseNotes: () => rt.releaseNotesView?.() ?? null,
+    sideAppOpens: () => rt.sideAppOpensView?.() ?? {},
+    corruptSessions: () => rt.corruptSessionsView?.() ?? {},
+  }
+  const buildDomain = (domain, shared) => (Object.hasOwn(DOMAIN_BUILDERS, domain) ? DOMAIN_BUILDERS[domain](shared) : undefined)
+
+  const getDomainValue = (domain, shared, { fresh = false } = {}) => {
+    const version = liveVersionOf(domain)
+    const cached = domainCache[domain]
+    if (!fresh && cached !== undefined && cached.version === version) return cached.value
+    const value = buildDomain(domain, shared)
+    domainCache[domain] = { version, value }
+    return value
+  }
+
+  const redactDomainValue = (domain, value, remote) => {
+    if (!remote) return value
+    if (domain === 'work' && Array.isArray(value?.approvals)) {
+      return {
+        ...value,
+        approvals: value.approvals.map(({ alwaysAllow: _aa, ...entry }) => entry),
+      }
+    }
+    return value
+  }
+
+  const liveAnswer = ({ remote = false, clientVersions = null } = {}) => {
+    syncCheapLiveDomains()
+    const key = liveKeyOf({ remote })
+    if (clientVersions !== null) {
+      const shared = {}
+      const delta = {}
+      const changedVersions = {}
+      let changedCount = 0
+      for (const domain of LIVE_DOMAINS) {
+        if (remote && REMOTE_EXCLUDED_LIVE_DOMAINS.has(domain)) continue
+        const token = liveTokenOf(domain)
+        if (clientVersions[domain] === token) continue
+        const raw = getDomainValue(domain, shared)
+        delta[domain] = redactDomainValue(domain, raw, remote)
+        changedVersions[domain] = token
+        changedCount += 1
+      }
+      return { key, delta, changedVersions, changedCount }
+    }
+    return {
+      key,
+      buildAll: ({ fresh = false } = {}) => {
+        const shared = {}
+        const out = {}
+        for (const domain of LIVE_DOMAINS) {
+          if (remote && REMOTE_EXCLUDED_LIVE_DOMAINS.has(domain)) continue
+          out[domain] = redactDomainValue(domain, getDomainValue(domain, shared, { fresh }), remote)
+        }
+        return out
+      },
+    }
   }
   // What a host that only reads the team may still answer.
   // Updates change the dsh profile, not the team, so a reading host may run them too.
@@ -1110,27 +1297,28 @@ export function install(rt) {
           if (readOnly === undefined) await rt.bootstrap()
           await rt.prepareStateCatalog()
           await rt.loadSecrets()
-          const answer = liveAnswer()
-          const { api: _, telemetryPrompt: _tp, releaseNotes: _rn, userQuestions: _uq, sessionQueues: _sq, sideAppOpens: _sao, corruptSessions: _cs, ...remoteLive } = answer.value
-          const liveValue = remote
-            ? {
-              ...remoteLive,
-              ...(Array.isArray(remoteLive.work?.approvals)
-                ? {
-                  work: {
-                    ...remoteLive.work,
-                    approvals: remoteLive.work.approvals.map(({ alwaysAllow: _aa, ...entry }) => entry),
-                  },
-                }
-                : {}),
+          const clientVersions = body.liveVersions !== null && typeof body.liveVersions === 'object' && !Array.isArray(body.liveVersions)
+            ? body.liveVersions
+            : null
+          const currentModelsKey = modelsKey()
+          const sameModels = body.models === undefined || body.models === currentModelsKey
+          const answer = liveAnswer({ remote, clientVersions })
+          if (body.since === state.revision && sameModels) {
+            if (clientVersions !== null) {
+              if (answer.changedCount === 0) return ok({ revision: state.revision, unchanged: true, liveKey: answer.key })
+              return ok({ revision: state.revision, unchanged: true, liveKey: answer.key, liveDelta: true, liveVersions: answer.changedVersions, ...answer.delta })
             }
-            : answer.value
-          if (body.since === state.revision && (body.models === undefined || body.models === modelsKey())) {
             if (body.live === answer.key) return ok({ revision: state.revision, unchanged: true, liveKey: answer.key })
-            return ok({ revision: state.revision, unchanged: true, liveKey: answer.key, ...liveValue })
+            return ok({ revision: state.revision, unchanged: true, liveKey: answer.key, ...answer.buildAll() })
           }
+          const omitModels = clientVersions !== null && body.since !== undefined && body.since >= 0 && typeof body.models === 'string' && body.models === currentModelsKey
           // A phone asks for photos by reference and fetches each once (`avatar`).
-          const out = { ...view(), liveKey: answer.key, ...liveValue }
+          const livePayload = clientVersions !== null
+            ? { liveDelta: true, liveVersions: answer.changedVersions, ...answer.delta }
+            : answer.buildAll({ fresh: body.since === undefined })
+          const out = omitModels
+            ? { ...view({ omitModels: true }), liveKey: answer.key, ...livePayload }
+            : { ...view(), liveKey: answer.key, ...livePayload }
           return ok(body.avatars === 'ref' ? rt.slimAvatars(out) : out)
         }
         case 'models':
@@ -3658,6 +3846,11 @@ export function install(rt) {
       },
     })
     return () => {
+      offLiveSaved?.()
+      offLiveAdopted?.()
+      offLiveApproval?.()
+      offLiveHolds?.()
+      offLiveInbox?.()
       offCardClosed?.()
       clearInterval(timer)
       void stagedUploads.dispose()

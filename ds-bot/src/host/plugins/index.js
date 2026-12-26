@@ -15,6 +15,7 @@ import { own } from '../store.js'
 import { encodeUrlComponent } from '../secrets.js'
 import { serviceOf } from '../services.js'
 import { hostCanControlAppPane } from '../browser-plugins.js'
+import { createTrackedMap } from '../live-versions.js'
 import {
   analyzePackageSpecPin,
   createCatalogManager,
@@ -581,10 +582,11 @@ export function install(rt) {
     return changed
   }
 
+  const bumpPlugins = () => rt.bumpLive?.('plugins')
   /** @type {Map<string, any>} */
-  const builtinPlugins = new Map()
+  const builtinPlugins = createTrackedMap(bumpPlugins)
   /** @type {Map<string, any>} */
-  const nativePlugins = new Map()
+  const nativePlugins = createTrackedMap(bumpPlugins)
   // Retain the backing DSH package name of registered native providers even after
   // HMR hot-unload calls `unregisterNativePlugin`, so Engine disable still fails closed.
   /** @type {Map<string, string>} */
@@ -604,9 +606,9 @@ export function install(rt) {
   }
   // Active runtime mounts keyed by `slot:<slot>` or `plugin:<id>`.
   /** @type {Map<string, { id: string, slotTargetId?: string, kind: string, packageName?: string, configHash?: string, dispose: () => Promise<void>, handle?: any, ownedTools: Set<string> }>} */
-  const activeMounts = new Map()
+  const activeMounts = createTrackedMap(bumpPlugins)
   /** @type {Map<string, { status: string, activeId?: string, desiredId?: string, error?: string, restartReason?: string }>} */
-  const runtimeStatus = new Map()
+  const runtimeStatus = createTrackedMap(bumpPlugins)
   // Only read `pluginManager` through `ctx.get(...)`: real Cordis throws when accessing
   // an uninjected service property directly on `ctx`.
   const pluginManager = () => (typeof ctx.get === 'function' ? ctx.get('pluginManager') : null) ?? null
@@ -681,9 +683,9 @@ export function install(rt) {
     get size() { return pendingRestartMapFor().size },
     has(key) { return pendingRestartMapFor().has(key) },
     get(key) { return pendingRestartMapFor().get(key) },
-    set(key, value) { pendingRestartMapFor().set(key, value); return this },
-    delete(key) { return pendingRestartMapFor().delete(key) },
-    clear() { pendingRestartMapFor().clear() },
+    set(key, value) { pendingRestartMapFor().set(key, value); bumpPlugins(); return this },
+    delete(key) { const removed = pendingRestartMapFor().delete(key); if (removed) bumpPlugins(); return removed },
+    clear() { const map = pendingRestartMapFor(); if (map.size > 0) { map.clear(); bumpPlugins() } },
     keys() { return pendingRestartMapFor().keys() },
     values() { return pendingRestartMapFor().values() },
     entries() { return pendingRestartMapFor().entries() },
@@ -1062,6 +1064,7 @@ export function install(rt) {
   async function refreshBundles() {
     const pm = pluginManager()
     if (!pm || typeof pm.listBundles !== 'function') {
+      if (cachedBundles.size > 0) bumpPlugins()
       cachedBundles = new Map()
       return cachedBundles
     }
@@ -5005,6 +5008,8 @@ function oversizedConsentMessage(hashError) {
   function enqueueReconcile(fn) {
     reconcileQueue = reconcileQueue.then(fn, fn).catch(error => {
       rt.warn?.('ds-bot: plugin reconcile failed: %s', error?.message ?? error)
+    }).finally(() => {
+      bumpPlugins()
     })
     return reconcileQueue
   }

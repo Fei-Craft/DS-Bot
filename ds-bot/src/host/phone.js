@@ -1144,52 +1144,56 @@ export function install(rt, {
   // revocation stays visible and retryable instead of looking done.
   let revokingWrite = false
   const write = () => {
-    mkdirSync(rt.home, { recursive: true })
-    // Unique random suffix: a leftover temp from a dead process is never
-    // truncated/reused, so the 0600 create-mode always applies to a freshly
-    // created file.
-    const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
     try {
-      // Flushed before the rename publishes it: after a crash or power loss, a
-      // renamed phone.json whose bytes never reached the disk can come back empty,
-      // and an empty file reads as an unconfigured link that silently forgets every
-      // paired phone (#2238).
-      writeFileFlushedSync(temp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 })
-      chmodSync(temp, 0o600)
-      replaceFileSync(temp, path)
-    } catch (error) {
-      try { rmSync(temp, { force: true }) } catch {}
-      throw error
-    }
-    // The rename is already published, so a directory-fsync failure can never
-    // un-publish it: it only means the new pairing/revocation may reappear or
-    // vanish after a power loss before the next write flushes the directory.
-    // The owed revocations settle ONLY behind the proven flush — never behind
-    // the rename alone: a power loss inside that window resurrects the
-    // pre-revocation phone.json and re-grants the revoked device access, so
-    // the revocation must stay visible and retryable until the directory
-    // itself is proven flushed.
-    if (revokingWrite) {
-      // The write carrying a revocation is a strict durability barrier: it
-      // throws on POSIX when the flush fails or cannot even be attempted
-      // (EINVAL), and Windows degrades to the documented no-op. The caller
-      // keeps the revocation in effect (disconnected, blocked) and records
-      // the owed persistence while surfacing the retryable failure — success
-      // is only ever reported behind the flush that genuinely ran.
-      syncDirRequiredSync(rt.home)
-      unpersistedRevocations.clear()
-      return
-    }
-    try {
-      // An ordinary write stays lenient — the change is already the truth on
-      // disk and throwing here would report a failure for a write that is
-      // already published — but it still settles owed revocations only when
-      // its flush genuinely ran: the published memory state and the durable
-      // memory state are only the same thing behind the proven barrier.
-      const proven = syncDirSync(rt.home)
-      if (proven === true || process.platform === 'win32') unpersistedRevocations.clear()
-    } catch (error) {
-      rt.warn?.('ds-bot: phone.json is written but its directory could not be flushed, so a power loss before the next write may lose this change: %s', error)
+      mkdirSync(rt.home, { recursive: true })
+      // Unique random suffix: a leftover temp from a dead process is never
+      // truncated/reused, so the 0600 create-mode always applies to a freshly
+      // created file.
+      const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+      try {
+        // Flushed before the rename publishes it: after a crash or power loss, a
+        // renamed phone.json whose bytes never reached the disk can come back empty,
+        // and an empty file reads as an unconfigured link that silently forgets every
+        // paired phone (#2238).
+        writeFileFlushedSync(temp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 })
+        chmodSync(temp, 0o600)
+        replaceFileSync(temp, path)
+      } catch (error) {
+        try { rmSync(temp, { force: true }) } catch {}
+        throw error
+      }
+      // The rename is already published, so a directory-fsync failure can never
+      // un-publish it: it only means the new pairing/revocation may reappear or
+      // vanish after a power loss before the next write flushes the directory.
+      // The owed revocations settle ONLY behind the proven flush — never behind
+      // the rename alone: a power loss inside that window resurrects the
+      // pre-revocation phone.json and re-grants the revoked device access, so
+      // the revocation must stay visible and retryable until the directory
+      // itself is proven flushed.
+      if (revokingWrite) {
+        // The write carrying a revocation is a strict durability barrier: it
+        // throws on POSIX when the flush fails or cannot even be attempted
+        // (EINVAL), and Windows degrades to the documented no-op. The caller
+        // keeps the revocation in effect (disconnected, blocked) and records
+        // the owed persistence while surfacing the retryable failure — success
+        // is only ever reported behind the flush that genuinely ran.
+        syncDirRequiredSync(rt.home)
+        unpersistedRevocations.clear()
+        return
+      }
+      try {
+        // An ordinary write stays lenient — the change is already the truth on
+        // disk and throwing here would report a failure for a write that is
+        // already published — but it still settles owed revocations only when
+        // its flush genuinely ran: the published memory state and the durable
+        // memory state are only the same thing behind the proven barrier.
+        const proven = syncDirSync(rt.home)
+        if (proven === true || process.platform === 'win32') unpersistedRevocations.clear()
+      } catch (error) {
+        rt.warn?.('ds-bot: phone.json is written but its directory could not be flushed, so a power loss before the next write may lose this change: %s', error)
+      }
+    } finally {
+      rt.bumpLive?.('phone')
     }
   }
   const effectiveMode = () => {
@@ -1904,6 +1908,7 @@ export function install(rt, {
       running?.stop(),
     ])).then(() => undefined, () => undefined)
     stopTail = next
+    rt.bumpLive?.('phone')
     return next
   }
 
@@ -1923,6 +1928,7 @@ export function install(rt, {
       readyCount = count
       if (count <= 0) clearStreamBuffers()
       reconcileFeed(joined)
+      rt.notifyLive?.('phone')
     },
     onStatus: (status) => {
       if (myGen !== runGen) return
@@ -1945,7 +1951,7 @@ export function install(rt, {
         if (relayWasOnline && !relayHadErrorSinceOnline) resetRelayDiagDedup()
         relayWasOnline = false
       }
-      rt.notifyLive?.()
+      rt.notifyLive?.('phone')
     },
   })
 
@@ -1953,7 +1959,7 @@ export function install(rt, {
     if (!targetServer) {
       transportStatus = 'offline'
       transportError = 'Enter a custom Relay Server URL'
-      rt.notifyLive?.()
+      rt.notifyLive?.('phone')
       return
     }
     const allowCloudToken = canSendCloudTokenToRelay(targetServer)
@@ -1986,12 +1992,12 @@ export function install(rt, {
         clearRelayDiagStableTimer()
         relayHadErrorSinceOnline = true
         recordRelayDiagnostic(diagnostic, targetServer)
-        rt.notifyLive?.()
+        rt.notifyLive?.('phone')
       },
       onAuthError: () => {
         if (myGen !== runGen) return
         authInfoCache.clear()
-        rt.notifyLive?.()
+        rt.notifyLive?.('phone')
       },
     })
     link.start()
@@ -2002,6 +2008,7 @@ export function install(rt, {
     const ts = tailscaleConfig()
     transportStatus = 'connecting'
     transportError = undefined
+    rt.bumpLive?.('phone')
     const job = stopTail.then(async () => {
       let direct = null
       let bridge = null
@@ -2014,32 +2021,32 @@ export function install(rt, {
           transportStatus = 'offline'
           transportError = info?.error ?? 'Tailscale is not running on this computer'
           scheduleDirectRetry(myGen)
-          rt.notifyLive?.()
+          rt.notifyLive?.('phone')
           return
         }
         if (ts.useServe) {
           if (!info.cliPath) {
             transportStatus = 'offline'
             transportError = 'Tailscale CLI not found; switch off Tailscale HTTPS to bind the Tailscale IP directly'
-            rt.notifyLive?.()
+            rt.notifyLive?.('phone')
             return
           }
           if (!info.dnsName) {
             transportStatus = 'offline'
             transportError = 'Tailscale MagicDNS is not enabled on this Tailnet'
-            rt.notifyLive?.()
+            rt.notifyLive?.('phone')
             return
           }
           if (info.httpsEnabled === false) {
             transportStatus = 'offline'
             transportError = 'Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS'
-            rt.notifyLive?.()
+            rt.notifyLive?.('phone')
             return
           }
         } else if (!info.ip) {
           transportStatus = 'offline'
           transportError = 'No Tailscale IPv4 address detected on this computer'
-          rt.notifyLive?.()
+          rt.notifyLive?.('phone')
           return
         }
 
@@ -2142,7 +2149,7 @@ export function install(rt, {
         directRetryDelayMs = 5_000
         transportStatus = 'online'
         transportError = undefined
-        rt.notifyLive?.()
+        rt.notifyLive?.('phone')
       } catch (error) {
         await bridge?.stop().catch(() => {})
         await direct?.stop().catch(() => {})
@@ -2152,7 +2159,7 @@ export function install(rt, {
         transportStatus = 'offline'
         transportError = error?.message ?? String(error)
         scheduleDirectRetry(myGen)
-        rt.notifyLive?.()
+        rt.notifyLive?.('phone')
       }
     })
     stopTail = job.then(() => undefined, () => undefined)
@@ -2163,11 +2170,12 @@ export function install(rt, {
     if (ssh.managed && !ssh.target) {
       transportStatus = 'offline'
       transportError = 'Enter an SSH target (e.g. user@server) for the reverse tunnel'
-      rt.notifyLive?.()
+      rt.notifyLive?.('phone')
       return
     }
     transportStatus = 'connecting'
     transportError = undefined
+    rt.bumpLive?.('phone')
 
     const job = stopTail.then(async () => {
       let direct = null
@@ -2192,7 +2200,7 @@ export function install(rt, {
           directRetryDelayMs = 5_000
           transportStatus = 'online'
           transportError = undefined
-          rt.notifyLive?.()
+          rt.notifyLive?.('phone')
           return
         }
 
@@ -2210,12 +2218,12 @@ export function install(rt, {
             if (status === 'online') directRetryDelayMs = 5_000
             transportStatus = status
             transportError = bridge.error
-            rt.notifyLive?.()
+            rt.notifyLive?.('phone')
           },
         })
         sshBridge = bridge
         bridge.start()
-        rt.notifyLive?.()
+        rt.notifyLive?.('phone')
       } catch (error) {
         await bridge?.stop().catch(() => {})
         await direct?.stop().catch(() => {})
@@ -2225,7 +2233,7 @@ export function install(rt, {
         transportStatus = 'offline'
         transportError = error?.message ?? String(error)
         scheduleDirectRetry(myGen)
-        rt.notifyLive?.()
+        rt.notifyLive?.('phone')
       }
     })
     stopTail = job.then(() => undefined, () => undefined)
@@ -2235,13 +2243,20 @@ export function install(rt, {
     read()
     const mode = effectiveMode()
     const needsWebSocket = mode === 'official' || mode === 'custom-relay'
-    blocked = !data.on ? undefined
+    const nextBlocked = !data.on ? undefined
       : rt.readOnly() !== undefined ? 'Another dsh has this Bot team open, so phones connect to that one'
         : needsWebSocket && typeof WebSocket !== 'function' ? 'This dsh runs on a Node without WebSocket'
           : undefined
+    if (nextBlocked !== blocked) {
+      blocked = nextBlocked
+      rt.bumpLive?.('phone')
+    }
     const want = data.on === true && serve !== null && blocked === undefined
     const nextKey = configKey()
-    if ((link !== null || activeKey !== null) && (!want || activeKey !== nextKey)) void stop()
+    if ((link !== null || activeKey !== null) && (!want || activeKey !== nextKey)) {
+      void stop()
+      rt.bumpLive?.('phone')
+    }
     if (!want || activeKey === nextKey) return
     activeKey = nextKey
     const myGen = ++runGen
@@ -2271,6 +2286,14 @@ export function install(rt, {
     }
     if (transportStatus !== null) return transportStatus
     return link?.status ?? 'off'
+  }
+
+  rt.sweepPhonePairing = () => {
+    reconcile()
+    if (pairing !== null && !registry.pairingOpen()) {
+      pairing = null
+      rt.bumpLive?.('phone')
+    }
   }
 
   rt.phoneView = () => {
@@ -2438,6 +2461,7 @@ export function install(rt, {
         if ((mode === 'tailscale' || mode === 'ssh') && data.on && combinedStatus() === 'offline') {
           void stop()
         }
+        rt.bumpLive?.('phone')
         break
       }
       case 'phone-test': {
@@ -2466,11 +2490,13 @@ export function install(rt, {
           ...(webSupported ? { browserUri: pairingUri({ ...offer, code: browserCode, device: 'browser' }) } : {}),
           expiresAt,
         }
+        rt.bumpLive?.('phone')
         break
       }
       case 'phone-pair-cancel':
         registry.closePairing()
         pairing = null
+        rt.bumpLive?.('phone')
         break
       case 'phone-remove': {
         const id = String(body.id ?? '')
@@ -2506,6 +2532,7 @@ export function install(rt, {
           unpersistedRevocations.set(id, unpersistedRevocations.get(id) ?? snapshotBeforeRevoke)
         } finally {
           revokingWrite = false
+          rt.bumpLive?.('phone')
         }
         if (!removed && unpersistedRevocations.has(id)) {
           // Retry of a revocation whose first write failed: the device is

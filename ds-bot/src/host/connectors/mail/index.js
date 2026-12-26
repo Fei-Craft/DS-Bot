@@ -12,6 +12,7 @@ import { connectImap, connectGmail } from './transport.js'
 import { output } from '../../tools.js'
 import { preferredCallbackLang, sendOAuthCallbackPage } from '../../oauth-callback-page.js'
 import { matchSecretRefs } from '../../secret-refs.js'
+import { createTrackedMap } from '../../live-versions.js'
 import { refreshTokens, invalidGrant, discover, rediscover, beginBrowser, exchange } from '../oauth.js'
 
 const GOOGLE_ISSUER = 'https://accounts.google.com'
@@ -1578,7 +1579,7 @@ export function install(rt, host) {
   // --- Google sign-in ------------------------------------------------------
 
   const SIGN_IN_TIMEOUT_MS = 10 * 60_000
-  const googlePendings = new Map()
+  const googlePendings = createTrackedMap(() => rt.bumpLive?.('connectors'))
   const activeGoogleListeners = new Set()
   const closeGoogleListener = (listener, { immediate = false, response } = {}) => {
     if (!listener) return
@@ -1684,6 +1685,7 @@ export function install(rt, host) {
       pending.url = authUrl.toString()
       pending.timer = setTimeout(() => dropGooglePending(address), SIGN_IN_TIMEOUT_MS)
       pending.timer.unref?.()
+      rt.bumpLive?.('connectors')
     } catch (error) {
       closeGoogleListener(listener, { immediate: true })
       if (googlePendings.get(address) === pending) dropGooglePending(address)

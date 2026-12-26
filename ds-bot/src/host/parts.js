@@ -20,6 +20,7 @@ import { lstat, mkdir, open, readdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { replaceFile, replaceFileSync } from './files.js'
+import { createTrackedMap } from './live-versions.js'
 import { LlmError, createAssistantMessage, createSystemMessage, createUserMessage, isContextWindowExceededError } from '@deepseek-ai/dsh-llm'
 import { openTurnAt } from './btw.js'
 import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, STEER_CUT, VAULT_SHELL_TOOL } from './constants.js'
@@ -3225,7 +3226,7 @@ export function install(rt) {
   }
 
   /** @type {Map<string, {botId:string, roomId?:string, carry:any[], info?:any, joined?:any[], resume:boolean, overflow:boolean, cutoff?:boolean, failed?:string, bare?:boolean, folder?:boolean, engine?:boolean, hard:boolean, started?:boolean, moved?:boolean, noteFailed?:boolean}>} */
-  const switches = new Map()
+  const switches = createTrackedMap(() => rt.bumpLive?.('work', 'activity'))
   // Parts whose move to their working folder failed, and the time before which it is
   // not tried again.
   const folderRetry = new Map()
@@ -9050,6 +9051,7 @@ export function install(rt) {
     const existing = tails.get(freshId)
     const merged = mergeTail(existing, carried)
     tails.set(freshId, merged)
+    rt.bumpLive?.('botTails')
     clearPendingVerify(freshId)
     fillingTails.delete(freshId)
     staleLiveOverlays.delete(freshId)
@@ -9423,7 +9425,7 @@ export function install(rt) {
           })
         }
       }
-      if (merged.lastAt > 0 || merged.preview !== '' || merged.latestTurn !== undefined) rt.notifyLive?.()
+      if (merged.lastAt > 0 || merged.preview !== '' || merged.latestTurn !== undefined) rt.notifyLive?.('botTails')
     } catch {
       if (fillingTails.get(sessionId) !== runToken) return
       pendingTailTurns.delete(sessionId)
@@ -9527,6 +9529,7 @@ export function install(rt) {
         }
         changed = true
       }
+      if (changed) rt.bumpLive?.('botTails')
       // If the turn delivered files without a visible text reply (e.g. files-only `[PASS]`),
       // live per-event displayItems cannot pair the delivery with the stripped reply; flush
       // and reconcile from the session page on `turn/end` instead of pinning the old preview.
@@ -10620,7 +10623,7 @@ export function install(rt) {
     }
 
     if (switched.length > 0) {
-      rt.notifyLive?.()
+      rt.notifyLive?.('work', 'activity', 'botTails')
       rt.reconcileScheduler?.({ reason: 'group_new_part' })
     }
     return { roomId: room.id, explicit, switched, alreadyClean, skipped }

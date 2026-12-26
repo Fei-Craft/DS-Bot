@@ -15,6 +15,7 @@ import { localTeamCall } from './local-agents/engines.js'
 import { reminderText } from './schedules.js'
 import { usageChunk } from './usage.js'
 import { httpStatusOfError, INPUT_CONTENT_BLOCKED, isOverloadFailure, normalizeFailureCode, providerRetryAfterMsOf, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
+import { createTrackedMap } from './live-versions.js'
 import { ensureSessionInboxFlushed, markSessionInboxDirty, serviceOf } from './services.js'
 
 // Failures only the user can fix: a key, a sign-in, a balance. They block the Bot
@@ -494,11 +495,11 @@ export function install(rt) {
   const retryPromisedWork = (id, info, opts) => retryTurn(id, info, 'you stopped before calling any tool', RETRY_PROMISE_TEXT, opts)
 
   /** @type {Map<string, {turn?:number, pending?:any, pendingText?:string, info?:any, texts:string[], opened?:boolean}>} */
-  const live = new Map()
+  const live = createTrackedMap(() => rt.bumpLive?.('work', 'activity'))
   // Highest numbered turn/start seen per Session in this process, so mobile clients
   // can tell a stopped retry superseded an earlier turn failure just like desktop's outline.
   /** @type {Map<string, number>} */
-  const latestTurns = new Map()
+  const latestTurns = createTrackedMap(() => rt.bumpLive?.('botTails'))
   /** @type {Map<string, number>} */
   const sessionTurnGen = new Map()
   const bumpTurnGen = (id) => {
@@ -523,7 +524,9 @@ export function install(rt) {
   }
   const recordTurn = (id, turn) => {
     if (typeof turn === 'number' && Number.isInteger(turn) && turn >= 1) {
-      latestTurns.set(id, Math.max(latestTurns.get(id) ?? 0, turn))
+      const prev = latestTurns.get(id) ?? 0
+      const next = Math.max(prev, turn)
+      if (next !== prev) latestTurns.set(id, next)
     }
   }
   /** @type {Map<string, {sessionId:string, resolve:(text:string|null)=>void, fail:(failure:any)=>void, touch:()=>void, approval:()=>void}>} member turn waiters keyed by exchange id */
@@ -542,7 +545,8 @@ export function install(rt) {
   const stoppedRoomTurns = new Set()
   // Running DSH subagents spawned by each Bot Session: parentSessionId -> Map<childId, info>.
   /** @type {Map<string, Map<string, {childId:string, label?:string, since:number, parentTurn?:number, workId?:string}>>} */
-  const subagentsByParent = new Map()
+  const bumpSubagentWork = () => rt.bumpLive?.('work', 'activity')
+  const subagentsByParent = createTrackedMap(bumpSubagentWork)
   const stoppedRoomBackgroundTurns = new Map()
   const roomJobTurns = new Map()
   /** @type {Map<string, string>} childId -> parentSessionId */
@@ -585,7 +589,7 @@ export function install(rt) {
     if (stoppedSubagents.has(childId) || (!rt.isBotSession(parentId) && !rt.roomOf(parentId) && !dispatchedSessionParent.has(parentId))) return
     subagentParent.set(childId, parentId)
     let map = subagentsByParent.get(parentId)
-    if (map === undefined) subagentsByParent.set(parentId, map = new Map())
+    if (map === undefined) subagentsByParent.set(parentId, map = createTrackedMap(bumpSubagentWork))
     const existing = map.get(childId)
     const parentEntry = live.get(parentId)
     const redact = rt.groupVaultMask?.(parentId) ?? (value => value)
@@ -2525,7 +2529,10 @@ export function install(rt) {
                   entry.userInput = true
                 }
               } else if (source?.kind === 'user' || source?.kind === REPLY_KIND) {
-                if (source.kind === 'user') entry.steeredAt = ev.time ?? Date.now()
+                if (source.kind === 'user') {
+                  entry.steeredAt = ev.time ?? Date.now()
+                  rt.bumpLive?.('work')
+                }
                 if (rt.chatOwners.has(sessionId) && !rt.taskOwners?.has(sessionId)) {
                   entry.userInput = true
                   if (Number.isInteger(entry.turn)) unmarkExchangeTurn(sessionId, entry.turn)
@@ -2902,11 +2909,13 @@ export function install(rt) {
     return 'working'
   }
   const setActivity = (id, value) => {
-    if (activity[id] === value) return
+    if (activity[id] === value) return false
     const next = { ...activity }
     if (value === undefined) delete next[id]
     else next[id] = value
     activity = next
+    rt.bumpLive?.('activity', 'work')
+    return true
   }
   // Active pre-turn preparation per session (e.g. cold MCP tool startup before
   // message injection). Reference-counted so concurrent waiters keep status visible
@@ -2924,7 +2933,7 @@ export function install(rt) {
       changed = true
     }
     entry.count += 1
-    if (changed) rt.notifyLive?.()
+    if (changed) rt.notifyLive?.('work', 'activity')
     let done = false
     return () => {
       if (done) return
@@ -2932,7 +2941,7 @@ export function install(rt) {
       entry.count -= 1
       if (entry.count <= 0 && preparing.get(sessionId) === entry) {
         preparing.delete(sessionId)
-        rt.notifyLive?.()
+        rt.notifyLive?.('work', 'activity')
       }
     }
   }
@@ -2948,8 +2957,10 @@ export function install(rt) {
   const showCall = (id, entry) => {
     const name = [...(entry.calls?.values() ?? [])].at(-1)?.name ?? entry.localDoing?.tool
     entry.tool = name
-    if (name !== undefined) setActivity(id, name === 'ask_user' || name === 'show_view' ? undefined : activityOf(name))
-    else if (entry.turn !== undefined) setActivity(id, 'thinking')
+    let bumped = false
+    if (name !== undefined) bumped = setActivity(id, name === 'ask_user' || name === 'show_view' ? undefined : activityOf(name))
+    else if (entry.turn !== undefined) bumped = setActivity(id, 'thinking')
+    if (!bumped) rt.bumpLive?.('work')
   }
   const startCall = (id, entry, callId, name, args, seq, since = Date.now()) => {
     if (typeof callId === 'string') {
@@ -3153,7 +3164,7 @@ export function install(rt) {
       if (preparing.delete(id)) clearedPreparing = true
       setActivity(id, undefined)
     }
-    if (clearedPreparing) rt.notifyLive?.()
+    if (clearedPreparing) rt.notifyLive?.('work', 'activity')
     // Stop all non-terminal SQLite works owned by this deleted Bot so parent callers wake immediately.
     const existingDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     const ownedExecutions = []
@@ -4510,7 +4521,10 @@ export function install(rt) {
         entry.opened = false
         entry.userInput = entry.pendingUserInput === true
         entry.pendingUserInput = false
-        entry.steeredAt = undefined
+        if (entry.steeredAt !== undefined) {
+          entry.steeredAt = undefined
+          rt.bumpLive?.('work')
+        }
         entry.carried = false
         const claimedPending = entry.pending
         const claimedPendingText = entry.pendingText
@@ -4804,6 +4818,7 @@ export function install(rt) {
         // real elapsed time until the steer takes effect.
         if (entry.turn !== undefined && opened && source?.kind === 'user') {
           entry.steeredAt = event.time ?? Date.now()
+          rt.bumpLive?.('work')
         }
         if (entry.turn !== undefined) {
           entry.hadUserMessage = true
@@ -5133,7 +5148,11 @@ export function install(rt) {
         entry.lastCalled = called
         // The live doing-line is display-only: reasoning markup a gateway inlined
         // into the text stream never shows in it.
-        entry.step = called && text !== HANDOFF_ACK ? stripReasoning(stripWrittenCalls(text)) || undefined : undefined
+        const nextStep = called && text !== HANDOFF_ACK ? stripReasoning(stripWrittenCalls(text)) || undefined : undefined
+        if (entry.step !== nextStep) {
+          entry.step = nextStep
+          rt.bumpLive?.('work')
+        }
         break
       }
       case 'turn/end': {
@@ -5212,7 +5231,10 @@ export function install(rt) {
         entry.joined = []
         entry.later = []
         entry.since = undefined
-        entry.steeredAt = undefined
+        if (entry.steeredAt !== undefined) {
+          entry.steeredAt = undefined
+          rt.bumpLive?.('work')
+        }
         entry.tool = undefined
         entry.localDoing = undefined
         entry.calls = undefined
@@ -5989,13 +6011,13 @@ export function install(rt) {
     const entry = live.get(sessionId)
     if (entry !== undefined) entry.pendingSuppressedDispatchedReceipt = false
     if (entry !== undefined && entry.turn === undefined && entry.carry === undefined && entry.pending === undefined && entry.pendingUserInput !== true) live.delete(sessionId)
-    latestTurns.delete(sessionId)
+    if (latestTurns.delete(sessionId)) rt.bumpLive?.('botTails')
     dropLostUserPrompt(sessionId)
     lastRoomStreamTouch.delete(sessionId)
     stoppedSubagentParents.delete(sessionId)
     stoppedToolJobSessions.delete(sessionId)
     roomJobTurns.delete(sessionId)
-    if (preparing.delete(sessionId)) rt.notifyLive?.()
+    if (preparing.delete(sessionId)) rt.notifyLive?.('work', 'activity')
     if ((rt.runningJobs?.(sessionId)?.length ?? 0) === 0) subagentJobParents.delete(sessionId)
     settledCreateSessionCalls.delete(sessionId)
     clearRunawayGuard(sessionId)

@@ -1030,6 +1030,7 @@ export function install(rt) {
 
   const statusSet = (botId, itemName, sessionId, status) => {
     statusesCache = undefined
+    rt.bumpLive?.('capabilityStatuses')
     let byItem = sessionStatuses.get(botId)
     if (!byItem) sessionStatuses.set(botId, byItem = new Map())
     let bySession = byItem.get(itemName)
@@ -1038,6 +1039,7 @@ export function install(rt) {
   }
   const clearStatus = (botId, itemName, sessionId) => {
     statusesCache = undefined
+    rt.bumpLive?.('capabilityStatuses')
     const byItem = sessionStatuses.get(botId)
     const bySession = byItem?.get(itemName)
     bySession?.delete(sessionId)
@@ -1046,6 +1048,7 @@ export function install(rt) {
   }
   const clearSession = sessionId => {
     statusesCache = undefined
+    rt.bumpLive?.('capabilityStatuses')
     for (const [botId, byItem] of sessionStatuses) {
       for (const [name, bySession] of byItem) {
         bySession.delete(sessionId)
