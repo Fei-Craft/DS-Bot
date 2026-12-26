@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { reviewApproval } from '../src/host/approval-review.js'
+import { installPluginManagerBridge } from '../src/host/plugins/bridge.js'
 import { fakeContext } from './fake-ctx.js'
 
 function fakeCatalogFetch(entries = [], killEntries = []) {
@@ -129,6 +130,7 @@ function startEnv({
   withoutApproval = false,
   readOnly,
   runtimeVersion,
+  ownWindow,
 } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-plugin-bridge-'))
   const baseState = state ?? {
@@ -172,6 +174,7 @@ function startEnv({
     // Provide a guaranteed-existing path so built-in Bot Browser passes the
     // local-executable check on headless CI/Colab hosts without Chromium installed.
     browserExecutablePath: process.execPath,
+    ...(ownWindow !== undefined ? { ownWindow } : {}),
   })
   if (readOnly) rt.readOnly = () => readOnly
 
@@ -1177,4 +1180,330 @@ test('bridge set_bundle and set_plugin point at restarting/updating the desktop 
   })
   assert.equal(profilePluginRes.parsed.application, 'failed')
   assert.match(profilePluginRes.parsed.error.diagnostic, /Remove and reinstall it instead\.$/)
+})
+
+const VOICE_BUNDLE = '@deepseek-ai/dsh-experimental-voice-input-bundle'
+
+test('voice-input-bundle is approval-toggleable in shared DSH host while staying non-removable and keeping core bundles blocked (#4588)', async (t) => {
+  const env = startEnv({
+    ownWindow: false,
+    bundles: [
+      {
+        name: VOICE_BUNDLE,
+        official: true,
+        availability: 'installation',
+        version: '0.3.0-rc.4',
+        installed: true,
+        enabled: false,
+        optional: true,
+        removable: false,
+        readOnlyReason: null,
+        error: null,
+        rows: [{ rowId: 'voice-row', moduleName: VOICE_BUNDLE, entryId: 'entry-voice' }],
+      },
+      {
+        name: '@deepseek-ai/dsh-base',
+        official: true,
+        availability: 'installation',
+        version: '0.3.0-rc.4',
+        installed: true,
+        enabled: true,
+        optional: false,
+        removable: false,
+        readOnlyReason: 'management-required',
+        rows: [{ rowId: 'base-row', moduleName: '@deepseek-ai/dsh-base', entryId: 'entry-base' }],
+      },
+    ],
+    pmOverrides: {
+      plugins: [
+        { entryId: 'entry-voice', moduleName: VOICE_BUNDLE, patchId: 'voice-row', enabled: false },
+        { entryId: 'entry-base', moduleName: '@deepseek-ai/dsh-base', patchId: 'base-row', enabled: true },
+      ],
+    },
+    approvalOutcome: req => (req.reason?.includes('reject') ? 'rejected' : 'allowed-once'),
+  })
+  t.after(env.stop)
+  await env.rt.load()
+
+  // list_bundles exposes the DS Bot view id on a shared DSH host.
+  const listed = await env.invokePluginManager({ action: 'list_bundles' })
+  const voiceRow = listed.parsed.entries.find(e => e.name === VOICE_BUNDLE)
+  assert.ok(voiceRow, 'voice bundle must appear in list_bundles')
+  assert.equal(voiceRow.dsBotId, `dsh:${VOICE_BUNDLE}`)
+  assert.equal(voiceRow.dsBotStatus, 'inactive')
+
+  // install_bundle reports already-installed with non-removable guidance (never tells caller to remove_bundle).
+  const installRes = await env.invokePluginManager({ action: 'install_bundle', target: `${VOICE_BUNDLE}@0.3.0-rc.4` })
+  assert.equal(installRes.parsed.application, 'failed')
+  assert.equal(installRes.parsed.error.code, 'already-installed')
+  assert.doesNotMatch(installRes.parsed.error.diagnostic, /remove_bundle/)
+  assert.match(installRes.parsed.error.diagnostic, /set_bundle|Engine Settings/)
+  assert.match(installRes.parsed.error.diagnostic, /npx ds-bot doctor/)
+  assert.equal(env.approvalRequests.length, 0)
+
+  // remove_bundle remains blocked as not-removable (upstream ownership preserved).
+  const removeRes = await env.invokePluginManager({ action: 'remove_bundle', target: VOICE_BUNDLE })
+  assert.equal(removeRes.parsed.application, 'failed')
+  assert.equal(removeRes.parsed.error.code, 'not-removable')
+  assert.equal(env.approvalRequests.length, 0)
+  assert.equal(env.pm.calls.some(c => c.op === 'removeBundle'), false)
+
+  // Core host bundles stay blocked with management-required on a shared DSH host.
+  const coreSet = await env.invokePluginManager({ action: 'set_bundle', target: '@deepseek-ai/dsh-base', enabled: false })
+  assert.equal(coreSet.parsed.application, 'failed')
+  assert.equal(coreSet.parsed.error.code, 'management-required')
+  assert.equal(env.pm.calls.some(c => c.op === 'setBundleEnabled' && c.name === '@deepseek-ai/dsh-base'), false)
+  assert.equal(env.approvalRequests.length, 0)
+
+  // Approval must run before setBundleEnabled is called.
+  const origSetBundleEnabled = env.pm.setBundleEnabled.bind(env.pm)
+  let approvalCountAtMutation = -1
+  env.pm.setBundleEnabled = async (name, enabled) => {
+    approvalCountAtMutation = env.approvalRequests.length
+    return origSetBundleEnabled(name, enabled)
+  }
+
+  const enableRes = await env.invokePluginManager({ action: 'set_bundle', target: VOICE_BUNDLE, enabled: true })
+  assert.equal(enableRes.parsed.application, 'applied')
+  assert.equal(enableRes.parsed.changed, true)
+  assert.equal(env.approvalRequests.length, 1)
+  assert.equal(approvalCountAtMutation, 1)
+  assert.equal(env.pm.calls.some(c => c.op === 'setBundleEnabled' && c.name === VOICE_BUNDLE && c.enabled === true), true)
+  assert.equal(env.rt.state.plugins.consent?.[`dsh:${VOICE_BUNDLE}`], undefined, 'host-trusted voice bundle must not be consent-baselined')
+  assert.equal(env.rt.state.plugins.managedBundles?.[VOICE_BUNDLE], undefined, 'host-trusted voice bundle must not be marked DS Bot managed')
+
+  const disableRes = await env.invokePluginManager({ action: 'set_bundle', target: VOICE_BUNDLE, enabled: false })
+  assert.equal(disableRes.parsed.application, 'applied')
+  assert.equal(disableRes.parsed.changed, true)
+  assert.equal(env.approvalRequests.length, 2)
+  assert.equal(env.pm.calls.some(c => c.op === 'setBundleEnabled' && c.name === VOICE_BUNDLE && c.enabled === false), true)
+})
+
+test('voice-input-bundle enforces approval rejection and kill-list before enabling on shared DSH host (#4588)', async (t) => {
+  const rejectedEnv = startEnv({
+    ownWindow: false,
+    approvalOutcome: 'rejected',
+    bundles: [
+      {
+        name: VOICE_BUNDLE,
+        official: true,
+        availability: 'installation',
+        version: '0.3.0-rc.4',
+        installed: true,
+        enabled: false,
+        optional: true,
+        removable: false,
+        readOnlyReason: null,
+        error: null,
+      },
+    ],
+  })
+  t.after(rejectedEnv.stop)
+  await rejectedEnv.rt.load()
+
+  const rejRes = await rejectedEnv.invokePluginManager({ action: 'set_bundle', target: VOICE_BUNDLE, enabled: true })
+  assert.equal(rejRes.parsed.application, 'failed')
+  assert.equal(rejectedEnv.approvalRequests.length, 1)
+  assert.equal(rejectedEnv.pm.calls.some(c => c.op === 'setBundleEnabled'), false)
+
+  const killedEnv = startEnv({
+    ownWindow: false,
+    killList: [{ id: `dsh:${VOICE_BUNDLE}`, version: '0.3.0-rc.4', reason: 'Revoked voice build' }],
+    bundles: [
+      {
+        name: VOICE_BUNDLE,
+        official: true,
+        availability: 'installation',
+        version: '0.3.0-rc.4',
+        installed: true,
+        enabled: false,
+        optional: true,
+        removable: false,
+        readOnlyReason: null,
+        error: null,
+      },
+    ],
+  })
+  t.after(killedEnv.stop)
+  await killedEnv.rt.load()
+
+  const killedRes = await killedEnv.invokePluginManager({ action: 'set_bundle', target: VOICE_BUNDLE, enabled: true })
+  assert.equal(killedRes.parsed.application, 'failed')
+  assert.match(killedRes.parsed.error.diagnostic, /kill list/i)
+  assert.equal(killedEnv.approvalRequests.length, 0)
+  assert.equal(killedEnv.pm.calls.some(c => c.op === 'setBundleEnabled'), false)
+})
+
+test('voice-input-bundle stays protected as a system bundle in standalone desktop app profile (#4588)', async (t) => {
+  const env = startEnv({
+    ownWindow: true,
+    bundles: [
+      {
+        name: VOICE_BUNDLE,
+        official: true,
+        availability: 'installation',
+        version: '0.3.0-rc.4',
+        installed: true,
+        enabled: false,
+        optional: true,
+        removable: false,
+        readOnlyReason: null,
+        error: null,
+        rows: [{ rowId: 'voice-row', moduleName: VOICE_BUNDLE, entryId: 'entry-voice' }],
+      },
+    ],
+    pmOverrides: {
+      plugins: [
+        { entryId: 'entry-voice', moduleName: VOICE_BUNDLE, patchId: 'voice-row', enabled: false },
+      ],
+    },
+  })
+  t.after(env.stop)
+  await env.rt.load()
+
+  const listed = await env.invokePluginManager({ action: 'list_bundles' })
+  const voiceRow = listed.parsed.entries.find(e => e.name === VOICE_BUNDLE)
+  assert.ok(voiceRow)
+  assert.equal(voiceRow.dsBotId, undefined, 'voice stays hidden from Bot plugins view in own-app profile')
+
+  const setBundleRes = await env.invokePluginManager({ action: 'set_bundle', target: VOICE_BUNDLE, enabled: true })
+  assert.equal(setBundleRes.parsed.application, 'failed')
+  assert.equal(setBundleRes.parsed.error.code, 'management-required')
+  assert.equal(env.approvalRequests.length, 0)
+  assert.equal(env.pm.calls.some(c => c.op === 'setBundleEnabled'), false)
+
+  const setPluginRes = await env.invokePluginManager({ action: 'set_plugin', target: 'entry-voice', enabled: true })
+  assert.equal(setPluginRes.parsed.application, 'failed')
+  assert.equal(setPluginRes.parsed.error.code, 'management-required')
+  assert.equal(env.approvalRequests.length, 0)
+  assert.equal(env.pm.calls.some(c => c.op === 'setPluginEnabled'), false)
+
+  const removeRes = await env.invokePluginManager({ action: 'remove_bundle', target: VOICE_BUNDLE })
+  assert.equal(removeRes.parsed.application, 'failed')
+  assert.equal(removeRes.parsed.error.code, 'not-removable')
+  assert.equal(env.approvalRequests.length, 0)
+
+  const installRes = await env.invokePluginManager({ action: 'install_bundle', target: `${VOICE_BUNDLE}@0.3.0-rc.4` })
+  assert.equal(installRes.parsed.application, 'failed')
+  assert.equal(installRes.parsed.error.code, 'already-installed')
+  assert.match(installRes.parsed.error.diagnostic, /host-managed|Engine Settings/)
+  assert.match(installRes.parsed.error.diagnostic, /npx ds-bot doctor/)
+  assert.equal(env.approvalRequests.length, 0)
+})
+
+test('install_bundle preserves upstream already-installed error code instead of downgrading to operation-error (#4588)', async (t) => {
+  for (const ownWindow of [false, true]) {
+    const env = startEnv({
+      ownWindow,
+      bundles: [
+        {
+          name: VOICE_BUNDLE,
+          official: true,
+          availability: 'profile',
+          version: '0.2.2-rc.1',
+          installed: false,
+          enabled: false,
+          optional: true,
+          removable: false,
+          readOnlyReason: null,
+          error: null,
+        },
+      ],
+      pmOverrides: {
+        installBundle: () => ({
+          changed: false,
+          application: 'failed',
+          stage: 'install',
+          error: { code: 'already-installed', diagnostic: 'already-installed' },
+        }),
+      },
+    })
+    t.after(env.stop)
+    await env.rt.load()
+
+    const res = await env.invokePluginManager({ action: 'install_bundle', target: `${VOICE_BUNDLE}@0.3.0-rc.4` })
+    assert.equal(res.parsed.application, 'failed')
+    assert.equal(res.parsed.error.code, 'already-installed', `ownWindow=${ownWindow} must propagate already-installed`)
+    assert.doesNotMatch(res.parsed.error.diagnostic, /set_bundle/, `ownWindow=${ownWindow} must not suggest set_bundle when item.installed is false`)
+    assert.match(res.parsed.error.diagnostic, /Engine Settings/)
+    assert.match(res.parsed.error.diagnostic, /npx ds-bot doctor/)
+
+    if (!ownWindow) {
+      const toggleRes = await env.invokePluginManager({ action: 'set_bundle', target: VOICE_BUNDLE, enabled: true })
+      assert.equal(toggleRes.parsed.application, 'failed')
+      assert.equal(toggleRes.parsed.error.code, 'unknown-plugin')
+    }
+  }
+
+  // When the view entry is actually installed (switchable) despite isBundleInstalled returning false,
+  // already-installed guidance still points callers to set_bundle.
+  let toolsExecute
+  const bridgeRt = {
+    ctx: {
+      get: name => (name === 'approval' ? {} : undefined),
+      on(event, fn) {
+        if (event === 'tools/execute') toolsExecute = fn
+      },
+    },
+    isBotSession: id => id === 'bot-1',
+    taskOwners: new Set(),
+    load: async () => {},
+    selfOf: () => 'bot-1',
+    botOf: () => ({ id: 'bot-1', name: 'Helper' }),
+    readOnly: () => undefined,
+    requestActionApproval: async () => 'allowed-once',
+  }
+  installPluginManagerBridge(bridgeRt, {
+    buildPluginsView: async () => ({
+      plugins: [{
+        id: `dsh:${VOICE_BUNDLE}`,
+        kind: 'dsh',
+        name: 'Voice Input',
+        packageName: VOICE_BUNDLE,
+        installed: true,
+        removable: false,
+        active: false,
+      }],
+      slots: {},
+    }),
+    isBundleInstalled: () => false,
+    packageNameForSpec: spec => spec.replace(/@[^/]+$/, ''),
+    isSystemPackage: () => false,
+    canInstallBundles: () => true,
+    assertInstallAllowed: async () => {},
+    installPlugin: async () => {
+      throw Object.assign(new Error('already-installed'), { upstreamCode: 'already-installed' })
+    },
+  })
+  const switchableRes = await toolsExecute({
+    name: 'plugin_manager',
+    agent: { id: 'bot-1', session: {} },
+    arguments: { action: 'install_bundle', target: `${VOICE_BUNDLE}@0.3.0-rc.4` },
+  }, () => { throw new Error('should not fall through') })
+  const switchableParsed = JSON.parse(switchableRes.value)
+  assert.equal(switchableParsed.application, 'failed')
+  assert.equal(switchableParsed.error.code, 'already-installed')
+  assert.match(switchableParsed.error.diagnostic, /Call set_bundle to enable\/disable it/)
+  assert.match(switchableParsed.error.diagnostic, /Engine Settings/)
+  assert.match(switchableParsed.error.diagnostic, /npx ds-bot doctor/)
+
+  // Unrelated upstream install errors stay operation-error.
+  const otherEnv = startEnv({
+    ownWindow: false,
+    pmOverrides: {
+      installBundle: () => ({
+        changed: false,
+        application: 'failed',
+        stage: 'install',
+        error: { code: 'network-error', diagnostic: 'registry unreachable' },
+      }),
+    },
+  })
+  t.after(otherEnv.stop)
+  await otherEnv.rt.load()
+
+  const otherRes = await otherEnv.invokePluginManager({ action: 'install_bundle', target: 'missing-pkg@1.0.0' })
+  assert.equal(otherRes.parsed.application, 'failed')
+  assert.equal(otherRes.parsed.error.code, 'operation-error')
+  assert.match(otherRes.parsed.error.diagnostic, /registry unreachable/)
 })
