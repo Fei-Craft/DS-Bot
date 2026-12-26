@@ -1,6 +1,7 @@
 // French (fr) localization for DS Bot client and DSH settings namespaces.
 
 export const FR = {
+  Preferences: 'Préférences',
   'Now {value}': 'Actuellement {value}',
   'What would you like to change?': 'Que voulez-vous changer ?',
   'Apply': 'Appliquer',

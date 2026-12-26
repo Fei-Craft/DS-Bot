@@ -1,6 +1,7 @@
 // Japanese (ja) localization for DS Bot client and DSH settings namespaces.
 
 export const JA = {
+  Preferences: '環境設定',
   'Now {value}': '現在：{value}',
   'What would you like to change?': '何を変更しますか？',
   'Apply': '適用',

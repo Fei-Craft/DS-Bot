@@ -1,6 +1,7 @@
 // Simplified Chinese (zh) localization for DS Bot client and host messages.
 
 export const ZH = {
+  Preferences: '偏好设置',
   'Now {value}': '现在：{value}',
   'What would you like to change?': '想改什么？',
   'Apply': '应用',

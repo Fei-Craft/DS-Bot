@@ -1,6 +1,7 @@
 // Korean (ko) localization for DS Bot client and DSH settings namespaces.
 
 export const KO = {
+  Preferences: '환경설정',
   'Now {value}': '현재 {value}',
   'What would you like to change?': '무엇을 바꿀까요?',
   'Apply': '적용',

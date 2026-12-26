@@ -43,13 +43,13 @@ test('appearanceCss exposes --bt-line-height and Bot/User bubbles honor it over 
   assert.match(SHELL_CSS, /\.bt-look-chat\{[^}]*line-height:var\(--bt-line-height,1\.57\)/)
 })
 
-test('settings palette indexes Notifications under General -> Advanced and Default permissions under General', async () => {
+test('settings palette indexes Notifications under General -> Preferences and Default permissions under General', async () => {
   const { searchHits } = await loadSettingsPalette()
   const roster = { bots: [], rooms: [], models: [] }
   const notifEn = searchHits('notifications', { roster })
-  assert.ok(notifEn.some(hit => hit.id === 'notifications' && hit.page === 'general' && hit.expandAdvanced === true))
+  assert.ok(notifEn.some(hit => hit.id === 'notifications' && hit.page === 'general' && !hit.expandAdvanced))
   const notifZh = searchHits('通知', { roster })
-  assert.ok(notifZh.some(hit => hit.id === 'notifications' && hit.page === 'general' && hit.expandAdvanced === true))
+  assert.ok(notifZh.some(hit => hit.id === 'notifications' && hit.page === 'general' && !hit.expandAdvanced))
   const perm = searchHits('permission', { roster })
   assert.ok(perm.some(hit => hit.id === 'permission' && hit.label === 'Default permissions' && hit.page === 'general' && !hit.expandAdvanced))
   const permZh = searchHits('默认权限', { roster })

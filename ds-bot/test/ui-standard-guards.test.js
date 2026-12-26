@@ -23,7 +23,7 @@ const LEGACY_OFF_SCALE_WEIGHTS = Object.freeze({
   'app/ui/src/message-parity.css': { '450': 1 },
   'ds-bot/src/client/model-menu.js': { '450': 2 },
   'ds-bot/src/client/side-app-styles.js': { '540': 1 },
-  'ds-bot/src/client/styles.js': { '450': 5, '650': 3 },
+  'ds-bot/src/client/styles.js': { '450': 5, '650': 1 },
 })
 const ALLOWED_WEIGHTS = new Set(['400', '500', '600', 'normal', 'inherit'])
 

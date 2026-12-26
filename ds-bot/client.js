@@ -50,6 +50,7 @@ var ZH, HOST_ERRORS, LOCAL_AGENT_HOST_ERRORS, HOST_ZH;
 var init_zh = __esm({
   "src/client/locales/zh.js"() {
     ZH = {
+      Preferences: "偏好设置",
       "Now {value}": "现在：{value}",
       "What would you like to change?": "想改什么？",
       "Apply": "应用",
@@ -4391,6 +4392,7 @@ var JA, HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
   "src/client/locales/ja.js"() {
     JA = {
+      Preferences: "環境設定",
       "Now {value}": "現在：{value}",
       "What would you like to change?": "何を変更しますか？",
       "Apply": "適用",
@@ -9132,6 +9134,7 @@ var KO, HOST_ERRORS_KO, DSH_KO;
 var init_ko = __esm({
   "src/client/locales/ko.js"() {
     KO = {
+      Preferences: "환경설정",
       "Now {value}": "현재 {value}",
       "What would you like to change?": "무엇을 바꿀까요?",
       "Apply": "적용",
@@ -13918,6 +13921,7 @@ var ES, HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
   "src/client/locales/es.js"() {
     ES = {
+      Preferences: "Preferencias",
       "Now {value}": "Ahora {value}",
       "What would you like to change?": "¿Qué quieres cambiar?",
       "Apply": "Aplicar",
@@ -18704,6 +18708,7 @@ var FR, HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
   "src/client/locales/fr.js"() {
     FR = {
+      Preferences: "Préférences",
       "Now {value}": "Actuellement {value}",
       "What would you like to change?": "Que voulez-vous changer ?",
       "Apply": "Appliquer",
@@ -23445,6 +23450,7 @@ var DE, HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
   "src/client/locales/de.js"() {
     DE = {
+      Preferences: "Voreinstellungen",
       "Now {value}": "Jetzt {value}",
       "What would you like to change?": "Was möchtest du ändern?",
       "Apply": "Anwenden",
@@ -45961,27 +45967,23 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 .bt-set-section>h3,.bt-la-sec-head>h3{font-size:12.5px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2);margin:0;padding:0 4px}
 .bt-set-collapse{cursor:pointer}
 .bt-set-collapse-title{font-weight:500}
-/* Rail extras: a gap under Overview, the Engine heading over DSH's pages, About at the foot. */
+/* Rail extras: a gap under Overview, About at the foot. */
 .bt-settings-gap{flex:none;height:14px}
 .bt-settings-fill{flex:1 0 12px}
-.bt-settings-heading{flex:none;padding:14px 10px 4px;font-size:11px;line-height:16px;color:var(--bt-ink-3)}
 .bt-settings-count{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
 .bt-settings-chip{flex:none;font-size:11px;line-height:18px;padding:0 7px;border-radius:999px;background:var(--bt-accent-soft);color:var(--bt-ink)}
-/* Scroll-spy anchors under the title for multi-part domains. Outer wrap holds the hairline divider so inner scroll masks never fade it. */
+/* Discrete tab bar under the title for multi-part domains. Outer wrap holds the hairline divider so inner scroll masks never fade it. */
 .bt-settings-anchors-wrap{flex:none;border-bottom:.5px solid var(--bt-line)}
 .bt-settings-anchors{position:relative;flex:none;display:flex;align-items:center;gap:2px;padding:0 22px 0 26px;scroll-padding-inline:26px;overflow-x:auto;scrollbar-width:none}
 .bt-settings-anchors::-webkit-scrollbar{display:none}
 .bt-settings-anchors>.bt-thumb{top:auto;bottom:0;height:2px;border-radius:999px;background:var(--bt-ink)}
 .bt-anchor{position:relative;z-index:1;flex:none;display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 6px;margin:0 4px;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;white-space:nowrap;transition:color .14s ease}
-.bt-anchor:hover,.bt-anchor:is([aria-selected=true],[aria-current=location]){color:var(--bt-ink)}
-.bt-anchor:is([aria-selected=true],[aria-current=location]){font-weight:500}
+.bt-anchor-icon{display:inline-flex;align-items:center;flex:none}
+.bt-anchor:hover,.bt-anchor[aria-selected=true]{color:var(--bt-ink)}
+.bt-anchor[aria-selected=true]{font-weight:500}
 .bt-anchor:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-4px;border-radius:8px}
 .bt-settings-page>*{width:100%;box-sizing:border-box}
 .bt-settings-parts{padding-top:20px}
-.bt-set-part{display:flex;flex-direction:column;gap:24px}
-.bt-set-part+.bt-set-part{margin-top:12px;padding-top:32px;border-top:1px solid var(--bt-line)}
-.bt-part-head{display:flex;align-items:center;gap:8px;margin:0 0 6px;padding:0 4px;font-size:16px;line-height:22px;font-weight:650;letter-spacing:-.015em;color:var(--bt-ink)}
-.bt-set-part+.bt-set-part[data-own-head]>.bt-set-section:first-child>h3,.bt-set-part+.bt-set-part[data-own-head]>.bt-set-section:first-child>.bt-la-sec-head>h3,.bt-set-part+.bt-set-part[data-own-head]>.bt-la-sec-head:first-child>h3{font-size:16px;line-height:22px;font-weight:650;letter-spacing:-.015em;color:var(--bt-ink)}
 .bt-set-error-pin{position:sticky;top:0;z-index:2;margin:-20px 0 -16px;padding:10px 4px;background:var(--bt-main);box-shadow:0 .5px 0 var(--bt-line)}
 .bt-main-bots{display:flex;flex-wrap:wrap;gap:8px;padding:12px 16px}
 .bt-main-pill{display:inline-flex;align-items:center;gap:7px;min-height:34px;padding:4px 11px 4px 6px;border-radius:999px;border:.5px solid var(--bt-line-2);background:var(--bt-main);color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;box-sizing:border-box;transition:background-color .18s cubic-bezier(.22,1,.36,1),border-color .18s cubic-bezier(.22,1,.36,1),color .18s cubic-bezier(.22,1,.36,1),box-shadow .18s cubic-bezier(.22,1,.36,1),transform .14s cubic-bezier(.22,1,.36,1)}
@@ -47167,7 +47169,7 @@ body[data-bt-effects=off] :is(.bt-spin,.bt-model-spin,.bt-mem-spin,.bt-loading-s
 .bt-settings-anchors[data-fade-x=end]{-webkit-mask-image:linear-gradient(to left,transparent,#000 22px);mask-image:linear-gradient(to left,transparent,#000 22px)}
 .bt-settings-anchors[data-fade-x=both]{-webkit-mask-image:linear-gradient(to right,transparent,#000 22px,#000 calc(100% - 22px),transparent);mask-image:linear-gradient(to right,transparent,#000 22px,#000 calc(100% - 22px),transparent)}
 /* CJK and multilingual typography refinements (progressively enhanced). */
-:is(.bt-settings-head h2,.bt-part-head,.bt-subhead-title,.bt-q-title,.bt-empty,.bt-hint,.bt-palette-empty){text-wrap:balance}
+:is(.bt-settings-head h2,.bt-subhead-title,.bt-q-title,.bt-empty,.bt-hint,.bt-palette-empty){text-wrap:balance}
 :is(.bt-bubble,.bt-ububble,.bt-q-detail,.bt-q-desc,.bt-set-hint,.bt-note,.bt-empty){text-wrap:pretty;text-autospace:normal;text-spacing-trim:trim-start}
 :is(.bt-bubble,.bt-ububble,.bt-md,.bt-q-detail,.bt-q-desc,.bt-set-hint,.bt-note,.bt-empty) :is(pre,code,kbd,samp),.bt-secret-name{text-autospace:no-autospace;text-spacing-trim:space-all}
 :is(.bt-mini,.bt-q-submit,.bt-q-btn,.bt-ov-link,.bt-more){white-space:nowrap}
@@ -75133,7 +75135,7 @@ function AutomationOff({ view, actions, readOnly, onEnabled, onRetry }) {
     (0, import_react53.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", "data-tour": "open-plugins", onClick: () => actions.openSettings("dsh", "plugins") }, t("Open Plugins"))
   );
 }
-function SchedulesPage({ roster, actions, start }) {
+function SchedulesPage({ roster, actions, start, onClearStart }) {
   const readOnly = Boolean(roster?.readOnly);
   const { view, error: loadError, retry } = useSchedulesState(actions);
   const [owner, setOwner] = (0, import_react53.useState)(() => start?.startsWith("bot:") ? start.slice(4) : start?.startsWith("room:") ? start.slice(5) : null);
@@ -75159,6 +75161,7 @@ function SchedulesPage({ roster, actions, start }) {
   const shown = (next) => {
     publish(next);
     setAdding(false);
+    if (!filter) onClearStart?.();
   };
   const byChat = [
     ...roster.bots.map((bot) => [bot.id, (0, import_react53.createElement)(BotAvatar, { bot, size: 18, badge: false, live: false }), bot.name, view.tasks.filter((task) => task.botId === bot.id)]),
@@ -75171,7 +75174,10 @@ function SchedulesPage({ roster, actions, start }) {
     canCreate ? (0, import_react53.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", "data-tour": "new-task", disabled: readOnly, onClick: () => {
       if (!readOnly) setAdding(true);
     } }, (0, import_react53.createElement)(PlusIcon), t("New task")) : null,
-    owner !== null ? (0, import_react53.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setOwner(null) }, t("Show all")) : null
+    owner !== null ? (0, import_react53.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
+      setOwner(null);
+      onClearStart?.();
+    } }, t("Show all")) : null
   );
   return [
     !view.available && !adding ? (0, import_react53.createElement)(AutomationOff, { key: "off", view, actions, readOnly, onEnabled: publish, onRetry: retry }) : null,
@@ -75183,7 +75189,10 @@ function SchedulesPage({ roster, actions, start }) {
       canPrompt: view.available === true,
       canScript: view.scriptAvailable === true,
       onDone: shown,
-      onCancel: () => setAdding(false)
+      onCancel: () => {
+        setAdding(false);
+        if (!filter) onClearStart?.();
+      }
     }) : null,
     byChat.length === 0 ? !adding ? (0, import_react53.createElement)(
       "section",
@@ -91651,7 +91660,7 @@ var summaryLine = (results) => {
   if (counts2.failed > 0) parts.push(t("Failed: {count}", { count: counts2.failed }));
   return parts.join(" · ");
 };
-function BotModelsPage({ roster, actions, run: run2, Section: Section2, preset = null }) {
+function BotModelsPage({ roster, actions, run: run2, Section: Section2, preset = null, onDismissPreset }) {
   const readOnly = Boolean(roster?.readOnly);
   const bots = roster.bots ?? [];
   const [selected, setSelected] = (0, import_react82.useState)(() => /* @__PURE__ */ new Set());
@@ -91674,6 +91683,10 @@ function BotModelsPage({ roster, actions, run: run2, Section: Section2, preset =
   (0, import_react82.useEffect)(() => {
     setOffer(preset);
   }, [preset]);
+  const dismissOffer = () => {
+    setOffer(null);
+    onDismissPreset?.();
+  };
   const offered = offer ? (roster.models ?? []).find((entry) => entry.ref === offer) : void 0;
   const moving = offered ? eligible.filter((bot) => modelRefOf(bot) !== offered.ref) : [];
   const apply2 = (ref, chosen = bots.filter((bot) => selected.has(bot.id))) => {
@@ -91706,9 +91719,9 @@ function BotModelsPage({ roster, actions, run: run2, Section: Section2, preset =
       (0, import_react82.createElement)(
         "div",
         { className: "bt-set-control bt-bm-actions" },
-        (0, import_react82.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => setOffer(null) }, t("Cancel")),
+        (0, import_react82.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: dismissOffer }, t("Cancel")),
         (0, import_react82.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: busy || readOnly, onClick: () => {
-          setOffer(null);
+          dismissOffer();
           apply2(offered.ref, moving);
         } }, t("Switch"))
       )
@@ -109832,6 +109845,483 @@ function settingsPreferences(ctx) {
   };
 }
 
+// src/client/settings-palette.js
+init_i18n();
+var SEARCH_ENTRIES = [
+  // Overview & Account
+  { id: "overview", label: "Overview", group: "Overview", page: "overview", icon: "overview", isPage: true, keywords: "home status summary 概览 首页 状态 总览" },
+  { id: "account", label: "Account", group: "Account", page: "account", icon: "account", isPage: true, keywords: "account profile login sign in sign out sync billing balance top up api keys deepseek 账户 账号 登录 退出 个人资料 余额 账单 充值" },
+  { id: "cloud-sign-in", label: "Sign in", group: "Account", page: "account", icon: "account", settingId: "cloud-sign-in", keywords: "login sign in sign out account sync cloud profile 登录 退出登录 账号同步 个人账号" },
+  // General
+  { id: "general", label: "General", group: "General", page: "general", icon: "general", isPage: true, keywords: "basics language workspace 通用 基础 语言 工作区" },
+  { id: "default-model", label: "Default model", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "default-model", keywords: "new bots model default 默认模型 新建 机器人 模型" },
+  { id: "default-agent-preset", label: "Agent preset", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "default-agent-preset", keywords: "new bots team default preset agent 新建 默认预设 预设 角色" },
+  { id: "permission", label: "Default permissions", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "permission", requiresDshItem: "permission", keywords: "permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批 只读 完全访问" },
+  { id: "language", label: "Language", group: "General", section: "Basics", page: "general", icon: "general", settingId: "language", requiresDshItem: "language", keywords: "language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言" },
+  { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },
+  { id: "enter-while-running", label: "Enter while running", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-while-running", keywords: "enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送" },
+  { id: "settings-expanded", label: "Always open full settings", group: "General", section: "Basics", page: "general", icon: "general", settingId: "settings-expanded", keywords: "classic full expanded traditional settings window default open 传统 完整 展开 设置页 默认 传统模式" },
+  { id: "approval-model", label: "Approval model", group: "General", section: "Approvals", page: "general", icon: "general", settingId: "approval-model", keywords: "approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查" },
+  { id: "locations", label: "Locations", group: "General", page: "general", icon: "general", settingId: "locations", keywords: "team workspace data location folder path directory 目录 位置 文件夹 总工作区 数据位置 路径" },
+  { id: "team-workspace", label: "Team workspace", group: "General", section: "Locations", page: "general", icon: "general", settingId: "team-workspace", keywords: "workspace folder directory default path working dir 总工作区 工作目录 默认文件夹 文件夹 路径" },
+  { id: "data-location", label: "Data location", group: "General", section: "Locations", page: "general", icon: "general", settingId: "data-location", keywords: "data folder move storage directory path 数据位置 数据目录 存储路径 迁移" },
+  { id: "network", label: "Proxy", group: "General", section: "Network", page: "general", icon: "general", settingId: "network-proxy", requiresDesktopProxy: true, keywords: "network proxy http https socks socks5 pac system direct custom clash tun vpn 代理 网络代理 网络 系统代理 直连 自定义 科学上网" },
+  { id: "network-proxy-address", label: "Proxy address", group: "General", section: "Network", page: "general", icon: "general", settingId: "network-proxy", requiresDesktopProxy: true, keywords: "proxy url host port http socks5 clash 代理地址 代理端口 地址" },
+  { id: "network-proxy-bypass", label: "Bypass", group: "General", section: "Network", page: "general", icon: "general", settingId: "network-proxy", requiresDesktopProxy: true, keywords: "proxy bypass no proxy localhost direct exclude 绕过代理 代理排除 直连名单" },
+  { id: "mode", label: "Classic Agent mode", group: "General", section: "Mode", page: "general", icon: "general", settingId: "surface-mode", requiresSurface: true, keywords: "bot mode agent mode surface classic switch 经典模式 经典 Agent 模式 切换模式" },
+  { id: "memory", label: "Bring up related memory", group: "General", section: "Memory", page: "general", icon: "general", settingId: "memory-recall", expandAdvanced: true, keywords: "memory bring up related memory group bot team memory size recall limits auto 记忆 自动召回 召回 相关记忆 上限" },
+  { id: "memory-review", label: "Automatic memory review", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-review", expandAdvanced: true, requiresMemoryReview: true, keywords: "model memory review provider automatic 自动记忆审查 自动审查 记忆 审查 模型" },
+  { id: "memory-review-model", label: "Automatic memory review model", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-review-model", expandAdvanced: true, requiresMemoryReview: true, keywords: "memory review model provider 自动记忆审查模型 记忆审查模型 模型" },
+  { id: "auxiliary-model", label: "Auxiliary tasks model", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "auxiliary-model", expandAdvanced: true, keywords: "auxiliary lightweight background model compaction steward summary memory token cost 辅助任务模型 辅助模型 轻量模型 后台模型 省token 压缩 摘要" },
+  { id: "learning", label: "Automatic skill & AGENTS.md suggestions", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "learning", expandAdvanced: true, requiresLearning: true, keywords: "learning skill agents md suggestions 自动学习 技能 规则 建议" },
+  { id: "memory-limit-group", label: "Group memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-group", expandAdvanced: true, keywords: "group memory size limit characters 群记忆上限 群聊记忆 记忆大小 容量" },
+  { id: "memory-limit-bot", label: "Bot memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-bot", expandAdvanced: true, keywords: "bot memory size limit characters Bot 记忆上限 记忆大小 容量" },
+  { id: "memory-limit-team", label: "Team memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-team", expandAdvanced: true, keywords: "team memory size limit characters 团队记忆上限 团队记忆 记忆大小 容量" },
+  { id: "background", label: "Background commands after (seconds)", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "background-after", expandAdvanced: true, keywords: "background work commands after seconds timeout 后台任务 后台命令 后台 运行 超时 秒" },
+  { id: "notifications", label: "Notifications", group: "General", section: "Preferences", page: "general", icon: "general", settingId: "notifications", requiresDshItem: "notifications", keywords: "notify alert desktop badge mute sound system notifications 通知 提醒 桌面通知 角标 静音 提示音" },
+  // Shortcuts
+  { id: "shortcuts", label: "Keyboard shortcuts", group: "General", page: "shortcuts", icon: "shortcuts", isPage: true, keywords: "shortcut hotkey keybind keyboard browser inbox switch bot mode 快捷键 热键 按键 绑定 键盘" },
+  // Appearance
+  { id: "appearance", label: "Appearance", group: "Appearance", page: "appearance", icon: "appearance", isPage: true, keywords: "theme accent color dark light font size background material mica vibrancy corners density stylesheet css 外观 主题 强调色 颜色 深色 浅色 字体 字号 背景 材质 圆角 密度 样式表" },
+  { id: "color-mode", label: "Color mode", group: "Appearance", section: "Theme", page: "appearance", icon: "appearance", settingId: "color-mode", requiresOwnWindowOrDshItem: "appearance", keywords: "dark light system mode night theme appearance 深色 浅色 暗黑 亮色 黑色 白色 黑夜 白天 深色模式 浅色模式 暗黑模式 亮色模式 夜间模式 黑色主题 跟随系统 颜色模式 明暗" },
+  { id: "theme-picker", label: "Theme", group: "Appearance", section: "Theme", page: "appearance", icon: "appearance", settingId: "theme-picker", keywords: "theme preset fei deepseek vscode import export custom skin 主题 皮肤 预设 导入主题 导出主题 自定义主题 VS Code" },
+  { id: "accent", label: "Accent", group: "Appearance", section: "Theme", page: "appearance", icon: "appearance", settingId: "accent", keywords: "accent color highlight primary tint swatch 强调色 主题色 高亮色 配色" },
+  { id: "colors-bg", label: "Background color", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-bg", keywords: "background color canvas theme colors 背景颜色 背景色 底色 配色" },
+  { id: "colors-text", label: "Text color", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-text", keywords: "text color foreground font color 文字颜色 字体颜色 前景色" },
+  { id: "colors-sidebar", label: "Sidebar", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-sidebar", expandColorsMore: true, keywords: "sidebar color theme more colors 侧栏颜色 侧边栏颜色 颜色" },
+  { id: "colors-bubble", label: "Bubble", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-bubble", expandColorsMore: true, keywords: "bubble color bot message more colors 气泡颜色 消息气泡 颜色" },
+  { id: "colors-card", label: "Card", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-card", expandColorsMore: true, keywords: "card surface color more colors 卡片颜色 颜色" },
+  { id: "colors-user-bubble", label: "Your bubble", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-user", expandColorsMore: true, keywords: "your bubble user message color more colors 你的气泡 用户气泡 颜色" },
+  { id: "colors-user-text", label: "Your bubble text", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-userText", expandColorsMore: true, keywords: "your bubble text user message text color 你的气泡文字 颜色" },
+  { id: "colors-derive", label: "Derive from 2 colors", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "colors-derive", keywords: "derive palette generate 2 colors canvas accent 从两种颜色推导 自动配色 生成主题" },
+  { id: "ui-font", label: "Interface font", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "ui-font", keywords: "font family typeface ui sans pingfang inter yahei 界面字体 字体 字体设置 正文字体" },
+  { id: "code-font", label: "Code font", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "code-font", keywords: "code font monospace jetbrains fira menlo consolas 代码字体 等宽字体 字体" },
+  { id: "font-size", label: "Font size", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "font-size", requiresOwnWindowOrDshItem: "font-size", keywords: "font size text size zoom scale larger smaller 字体 字号 字体大小 文字大小 字体缩放 字太小 字太大 调大 调小" },
+  { id: "line-height", label: "Line height", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "line-height", requiresOwnWindow: true, keywords: "line height spacing leading text 行高 行距 文字间距" },
+  { id: "density", label: "Density", group: "Appearance", page: "appearance", icon: "appearance", settingId: "density", keywords: "density compact standard roomy spacing layout 密度 紧凑 标准 宽松 界面间距" },
+  { id: "window-background", label: "Window background", group: "Appearance", page: "appearance", icon: "appearance", settingId: "window-background", keywords: "background wallpaper picture image gradient blur dim opacity surface 窗口背景 背景图片 壁纸 渐变 模糊 暗化 透明度" },
+  { id: "window-material", label: "Window material", group: "Appearance", section: "Window background", page: "appearance", icon: "appearance", settingId: "window-material", requiresOwnWindow: true, keywords: "window material mica vibrancy acrylic translucent glass blur 窗口材质 毛玻璃 半透明 磨砂 透明效果" },
+  { id: "layout", label: "Message layout", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "message-layout", keywords: "message layout bubble flat width 消息布局 气泡 平铺 排版 text width 正文宽度" },
+  { id: "bubble-width", label: "Bubble width", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "bubble-width", keywords: "bubble width message max width 气泡宽度 消息宽度 宽度" },
+  { id: "text-width", label: "Text width", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "text-width", requiresFlatLayout: true, keywords: "text width flat width reading column 正文宽度 文本宽度 平铺宽度" },
+  { id: "show-thinking", label: "Show thinking", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "show-thinking", keywords: "show thinking reasoning chain of thought thought process 显示思考过程 思考过程 推理过程 思维链" },
+  { id: "motion", label: "Motion", group: "Appearance", page: "appearance", icon: "appearance", settingId: "motion-section", keywords: "motion animation animations effects reduced quiet normal lively 动效 动画 界面动效" },
+  { id: "interface-motion", label: "Interface motion", group: "Appearance", section: "Motion", page: "appearance", icon: "appearance", settingId: "interface-motion", keywords: "interface motion effects full reduced none off transition 界面动效 过渡动画 减弱动态效果 关闭动画" },
+  { id: "bot-animation", label: "Bot animation", group: "Appearance", section: "Motion", page: "appearance", icon: "appearance", settingId: "bot-animation", keywords: "bot animation avatar character quiet normal lively Bot 动效 头像动画 安静 正常 活泼" },
+  { id: "custom-css", label: "Your stylesheet", group: "Appearance", section: "Advanced", page: "appearance", icon: "appearance", settingId: "custom-css", keywords: "stylesheet custom css style override 样式表 自定义样式 自定义 CSS" },
+  { id: "restore-appearance", label: "Restore default appearance", group: "Appearance", section: "Advanced", page: "appearance", icon: "appearance", settingId: "restore-appearance", keywords: "restore reset default appearance theme 恢复默认外观 重置外观 重置主题" },
+  // Models
+  { id: "models", label: "Providers", group: "Models", page: "models", icon: "models", isPage: true, keywords: "api key openai anthropic gemini deepseek openrouter ollama endpoint custom context window max output reasoning retry advanced settings 模型 服务商 模型提供方 密钥 接口 自定义 上下文 推理 重试 高级设置" },
+  { id: "add-provider", label: "Add provider", group: "Models", section: "Providers", page: "models", target: "add", icon: "models", keywords: "add new custom provider openai anthropic gemini deepseek api key endpoint 添加服务商 新增服务商 添加模型 自定义接口" },
+  { id: "local-agents", label: "Local agents", group: "Models", page: "local-agents", icon: "local-agents", isPage: true, keywords: "cli claude codex antigravity acp local agent custom 本地 Agent 本地代理 命令行" },
+  { id: "bot-models", label: "Bot models", group: "Models", page: "bot-models", icon: "bot-models", isPage: true, keywords: "batch switch models bots 批量切换 模型 Bot 模型" },
+  { id: "deepseek-services", label: "DeepSeek services", group: "Models", page: "deepseek-services", icon: "deepseek-services", isPage: true, keywords: "deepseek services ocr tts asr speech voice dictation document 识图 语音 朗读 听写 文档 官方服务" },
+  { id: "svc-ocr", label: "Image and document reading", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-ocr", keywords: "ocr pdf word ppt image document reading parse 识图 图片识别 文档阅读 PDF 解析" },
+  { id: "svc-tts", label: "Read replies aloud", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-tts", keywords: "tts text to speech read aloud audio speak voice 语音 朗读 朗读回复 语音朗读 语音播报 语音合成" },
+  { id: "svc-voice", label: "Voice", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-voice", keywords: "tts voice speaker timbre tone 音色 声音 朗读音色" },
+  { id: "svc-asr", label: "Speech recognition", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-asr", keywords: "asr speech recognition voice input dictation microphone stt 语音识别 语音输入 听写 麦克风 转文字" },
+  { id: "svc-web-search", label: "DeepSeek Web Search", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-web-search", keywords: "deepseek web search api official 官方联网搜索 联网搜索" },
+  // Team
+  { id: "bots", label: "Bots", group: "Team", page: "bots", icon: "bots", isPage: true, keywords: "main bot create private list 机器人 主bot 新建 隐私" },
+  { id: "main-bots", label: "Main Bots", group: "Team", section: "Bots", page: "bots", icon: "bots", settingId: "main-bots", keywords: "main bot primary tile default bot 主 Bot 主磁贴 默认机器人" },
+  { id: "new-bot", label: "New Bot", group: "Team", section: "Bots", page: "bots", target: "new", icon: "bots", keywords: "create add new bot 新建 Bot 创建机器人" },
+  { id: "groups", label: "Group chats", group: "Team", page: "groups", icon: "groups", isPage: true, keywords: "room members admin group create 群聊 群组 成员 管理员" },
+  { id: "schedules", label: "Scheduled tasks", group: "Team", page: "schedules", icon: "schedules", isPage: true, keywords: "cron timer automation schedule task 定时任务 计划任务 周期 自动执行" },
+  // Connect
+  { id: "connectors", label: "Connectors", group: "Extensions", page: "connectors", icon: "connectors", isPage: true, keywords: "github gitlab mail email mailbox notion linear feishu posthog tavily firecrawl mcp 连接器 飞书 邮箱 应用 集成" },
+  { id: "im", label: "IM", group: "Connect", page: "im", icon: "im", isPage: true, keywords: "wechat weixin feishu dingtalk wecom qq telegram discord slack 微信 飞书 钉钉 企微 企业微信 聊天软件 即时通讯" },
+  { id: "phone", label: "Phone", group: "Connect", page: "phone", icon: "phone", isPage: true, keywords: "mobile app qr relay tailscale ssh android ios remote 手机 二维码 远控 配对 移动端" },
+  { id: "phone-access", label: "Phone access", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-access", keywords: "phone access remote enable mobile 手机访问 开启手机远控 远程访问" },
+  { id: "phone-mode", label: "Connection mode", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-mode", keywords: "connection mode relay tailscale ssh reverse tunnel custom server 连接方式 中继 服务器 反向隧道 内网穿透" },
+  { id: "phone-pair", label: "Pair a phone", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-pair", keywords: "pair phone qr code scan 配对手机 显示二维码 扫码配对" },
+  { id: "phone-devices", label: "Paired devices", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-devices", keywords: "paired devices phones revoke disconnect 已配对设备 手机列表" },
+  { id: "api", label: "API", group: "Connect", page: "api", icon: "api", isPage: true, keywords: "token port client external agent mcp api local server 端口 令牌 本地接口" },
+  { id: "api-enable", label: "Enable local API server", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-enable", keywords: "local api server port bind host http enable 启用本地 API 服务 端口 本地服务" },
+  { id: "api-openai-compat", label: "OpenAI compatibility", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-openai-compat", keywords: "openai compat v1 chat completions endpoint OpenAI 兼容 兼容接口" },
+  { id: "api-tokens", label: "Access tokens", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-tokens", keywords: "access tokens bearer api key create revoke 访问令牌 令牌 Token" },
+  { id: "api-audit", label: "Recent API activity", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-audit", keywords: "audit log api requests activity API 活动 审计日志 请求记录" },
+  // Tools
+  { id: "computer", label: "Computer use", group: "Tools", page: "computer", icon: "computer", isPage: true, keywords: "screen accessibility mouse keyboard desktop 电脑操控 屏幕 辅助功能 键鼠" },
+  { id: "computer-enabled", label: "Let Bots use the computer", group: "Tools", section: "Computer use", page: "computer", icon: "computer", settingId: "computer-enabled", keywords: "enable computer use screen control mouse keyboard 允许 Bot 操控电脑 开启电脑操控" },
+  { id: "browser", label: "Browser", group: "Tools", page: "browser", icon: "browser", isPage: true, keywords: "grants site web interactive cookies import login 浏览器 权限 网站 导入 登录" },
+  { id: "browser-plugin", label: "Browser plugin", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-plugin", keywords: "browser plugin bot browser chrome extension 浏览器插件 浏览器引擎 浏览器操控" },
+  { id: "browser-cookies", label: "Import cookies", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-cookies", keywords: "import cookies chrome edge safari arc login session 导入 Cookie 登录态 同步登录" },
+  { id: "browser-grants", label: "Allowed actions", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-grants", keywords: "allowed actions site grants permission web 已允许的操作 网站权限 授权" },
+  { id: "web-search", label: "Web search", group: "Tools", page: "web-search", icon: "web-search", isPage: true, keywords: "web search fetch provider billing deepseek search api credential 联网搜索 网页搜索 搜索引擎 抓取 计费 凭据" },
+  { id: "ws-search-provider", label: "Search provider", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-search-provider", keywords: "search provider engine tavily brave exa serper google bing deepseek 搜索提供方 搜索引擎 联网搜索" },
+  { id: "ws-results-per-search", label: "Results per search", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-results-per-search", keywords: "results per search limit count 每次搜索结果数 搜索条数" },
+  { id: "ws-rate-limit", label: "Search requests per second", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-rate-limit", keywords: "rate limit requests per second qps throttle 每秒搜索请求数 限速 频率" },
+  { id: "ws-send-original", label: "Send original question", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-send-original", keywords: "send original question query context 发送原始问题 原始查询" },
+  { id: "ws-search-billing", label: "Search billing", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-search-billing", keywords: "search billing account api key deepseek 搜索计费 计费方式" },
+  { id: "ws-fetch-provider", label: "Fetch provider", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-fetch-provider", keywords: "web fetch provider http scraper crawler 抓取提供方 网页抓取" },
+  { id: "ws-fetch-billing", label: "Fetch billing", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-fetch-billing", keywords: "fetch billing account api key 抓取计费 网页抓取计费" },
+  { id: "capabilities", label: "Capabilities", group: "Tools", page: "capabilities", icon: "capabilities", isPage: true, keywords: "shared mcp skill pack 能力 技能 技能包" },
+  { id: "secrets", label: "Secrets", group: "Tools", page: "secrets", icon: "secrets", isPage: true, keywords: "encrypt passphrase password keys vault 密钥 加密 口令 密钥管理" },
+  { id: "secret-encrypt", label: "Encryption at rest", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-encrypt", keywords: "encrypt passphrase lock unlock vault password 静态加密 密钥加密 口令 密码保护" },
+  { id: "secret-providers", label: "Shell & external providers", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-providers", keywords: "1password op cli env shell external secret provider 外部密钥源 环境变量" },
+  // Plugins & Usage
+  { id: "plugins", label: "Plugins", group: "Extensions", page: "plugins", icon: "plugins", isPage: true, keywords: "plugin extension browser bot browser mcp registry catalog diagnostics shell bash agent loop 插件 扩展 浏览器 市场 仓库 诊断 命令执行 运行" },
+  { id: "usage", label: "Usage", group: "Usage", page: "usage", icon: "usage", isPage: true, keywords: "tokens cost stats chart spend 用量 统计 消耗 费用" },
+  // About, Privacy, Feedback
+  { id: "about", label: "About DS Bot", group: "About DS Bot", page: "about", icon: "about", isPage: true, keywords: "version update auto-update automatic release github guide walkthrough 关于 版本 更新 自动更新 引导" },
+  { id: "about-updates", label: "Updates", group: "About DS Bot", page: "about", icon: "about", settingId: "about-updates", keywords: "check for updates version upgrade latest 更新 检查更新 升级 版本" },
+  { id: "auto-update", label: "Automatic updates", group: "About DS Bot", section: "Updates", page: "about", icon: "about", settingId: "auto-update", requiresOwnWindow: true, keywords: "auto update automatic download install background 自动更新 自动检查更新" },
+  { id: "update-channel", label: "Update channel", group: "About DS Bot", section: "Updates", page: "about", icon: "about", settingId: "update-channel", requiresOwnWindow: true, keywords: "update channel stable alpha beta preview release 更新通道 稳定版 内测版 测试版" },
+  { id: "settings-guide", label: "Settings guide", group: "About DS Bot", page: "about", icon: "about", settingId: "settings-guide", keywords: "guide walkthrough tour tutorial onboarding replay 设置引导 新手引导 教程" },
+  { id: "release-notes", label: "Release notes", group: "About DS Bot", page: "about", icon: "about", settingId: "release-notes", keywords: "release notes changelog what is new version history 更新日志 变更记录 新版本" },
+  { id: "privacy", label: "Privacy", group: "About DS Bot", page: "privacy", icon: "privacy", isPage: true, keywords: "telemetry analytics usage crash bug error log dsh session log opt out 隐私 遥测 统计 崩溃 错误 日志 数据 关闭" },
+  { id: "privacy-usage", label: "Anonymous usage statistics", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-usage", keywords: "telemetry analytics usage statistics opt out 匿名使用统计 使用统计 遥测 数据收集" },
+  { id: "privacy-errors", label: "Anonymous error reports", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-errors", keywords: "error reports crash telemetry opt out 匿名错误报告 崩溃报告 错误上报" },
+  { id: "privacy-session-log", label: "Upload Session Log to DeepSeek API", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-session-log", keywords: "upload session log deepseek dsh telemetry 上传会话日志 会话日志" },
+  { id: "privacy-feedback-sessions", label: "Send feedback sessions to DeepSeek", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-feedback-sessions", keywords: "send feedback sessions deepseek telemetry 发送反馈会话 反馈数据" },
+  { id: "feedback", label: "Feedback", group: "About DS Bot", page: "feedback", icon: "feedback", isPage: true, keywords: "bug error log diagnostics issue report 反馈 报错 日志 诊断 问题反馈" },
+  { id: "feedback-diagnostics", label: "Diagnostics", group: "About DS Bot", section: "Feedback", page: "feedback", icon: "feedback", settingId: "feedback-diagnostics", keywords: "diagnostics copy report system info 诊断信息 复制诊断" },
+  { id: "feedback-error-log", label: "Error log", group: "About DS Bot", section: "Feedback", page: "feedback", icon: "feedback", settingId: "feedback-error-log", keywords: "error log recent errors open log file 错误日志 最近错误 日志文件" }
+];
+var DSH_KEYWORDS = {
+  account: "account profile login sign in sync billing balance top up 账户 账号 登录 个人资料 余额 账单 充值",
+  plugins: "plugins web search shell bash agent loop extension 插件 网页搜索 命令执行 运行 扩展",
+  "agent-presets": "agent presets persona prompt template standard ptc minimal creator 预设 角色 提示词 模板 标准 模式",
+  "archived-sessions": "archived sessions history chats archive restore 归档 会话 历史 聊天 恢复"
+};
+var PREFERENCE_GENERAL_ITEMS = ["notifications", "transcript-view", "link-opening", "performance-usage"];
+var PREFERENCE_GENERAL_ITEM_SET = new Set(PREFERENCE_GENERAL_ITEMS);
+var DSH_GENERAL_ITEM_META = {
+  "transcript-view": { label: "Transcript view", localeNs: "chat", localeKey: "settings.transcript.title", keywords: "transcript view compact standard detailed verbose collapse folded replies 对话视图 紧凑 详细 折叠 回复展示" },
+  "link-opening": { label: "Link opening", localeNs: "chat", localeKey: "settings.links.title", keywords: "link opening sidebar new tab browser url 链接打开方式 侧栏 新标签页" },
+  "performance-usage": { label: "Performance & usage", localeNs: "chat", localeKey: "settings.performance.title", keywords: "performance usage token speed compact detailed 性能与用量 用量显示 速度" },
+  "developer-tools": { label: "Developer tools", keywords: "developer tools devtools inspect debug console 开发者工具 调试 控制台" }
+};
+var SHORTCUT_KEYWORDS = {
+  palette: "search command palette find 搜索 命令面板",
+  "switch-surface": "classic agent bot mode surface 切换模式 经典模式",
+  inbox: "inbox notifications approvals 收件箱 通知 审批",
+  "prev-chat": "previous conversation chat 上一个对话",
+  "next-chat": "next conversation chat 下一个对话",
+  "history-back": "back history navigate 后退 历史",
+  "history-forward": "forward history navigate 前进 历史",
+  sidebar: "sidebar toggle left panel 侧边栏 切换侧边栏",
+  "right-panel": "right panel toggle inspector 右侧栏 右侧面板",
+  browser: "browser toggle bot browser 浏览器 切换浏览器",
+  terminal: "terminal shell console 终端 打开终端",
+  details: "details info panel 详情 切换详情",
+  memory: "memory panel knowledge 记忆 打开记忆",
+  "new-chat": "new chat conversation 新建对话",
+  "focus-composer": "focus message input composer 聚焦输入框 输入框",
+  "group-search": "search in group find message 群内搜索 搜索消息",
+  "stop-turn": "stop generating cancel abort 停止生成 中断",
+  settings: "open settings preferences 打开设置"
+};
+var ENGINE_PLUGIN_SEARCH_ENTRIES = [
+  { id: "engine:plugins", label: "Engine plugins", page: "plugins", target: "dsh", icon: "plugins", keywords: "engine plugins bundles extensions install 引擎插件 插件 扩展 安装" },
+  { id: "engine:web-search", label: "Web search", page: "plugins", target: "dsh:web-search", icon: "browser", legacyWebSearch: true, keywords: "web search fetch provider billing deepseek search api 联网搜索 网页搜索 搜索引擎 抓取 计费" },
+  { id: "engine:shell", label: "Shell", page: "plugins", target: "dsh:shell", icon: "local-agents", legacyDiag: true, keywords: "shell bash powershell sandbox timeout cwd working directory 命令执行 终端 沙箱 超时" },
+  { id: "engine:agent-loop", label: "Agent loop", page: "plugins", target: "dsh:agent-loop", icon: "models", legacyDiag: true, keywords: "agent loop max parallel tool calls turns 智能体 运行 循环 并行 工具调用" },
+  { id: "engine:subagent", label: "Subagents", page: "plugins", target: "dsh:subagent", icon: "bot-models", legacyDiag: true, surfaceMode: "agent", keywords: "subagents subagent max depth active models 子代理 子智能体 深度" }
+];
+var ENGINE_DIAGNOSTICS_SEARCH_ENTRIES = [
+  { id: "engine:diagnostics", label: "Engine diagnostics", page: "plugins", target: "diagnostics", icon: "plugins", keywords: "engine diagnostics advanced shell agent loop inventory plugin list session global 引擎诊断 高级 诊断 参数 插件列表 全局插件 会话插件" },
+  { id: "engine:plugin-inventory", label: "Plugin list", page: "plugins", target: "diagnostics:inventory", icon: "plugins", keywords: "plugin list inventory session global preset module entry id runtime 插件列表 清单 会话插件 全局插件 预设 模块" },
+  { id: "engine:shell", label: "Shell", page: "plugins", target: "diagnostics:shell", icon: "local-agents", keywords: "shell bash powershell sandbox timeout spill output cwd working directory 命令执行 终端 沙箱 超时" },
+  { id: "engine:agent-loop", label: "Agent loop", page: "plugins", target: "diagnostics:agent-loop", icon: "models", keywords: "agent loop max parallel tool calls turns 智能体 运行 循环 并行 工具调用" },
+  { id: "engine:subagent", label: "Subagents", page: "plugins", target: "diagnostics:subagent", icon: "bot-models", surfaceMode: "agent", keywords: "subagents subagent max depth active models 子代理 子智能体 深度" }
+];
+var PER_KIND = 6;
+var MAX_SETTING_HITS = 16;
+var TITLE_SCORE = 58;
+var CJK_RE = /[\u4e00-\u9fff]/;
+var ZH_FILLER_RE = /^(?:怎么|如何|在哪儿?|哪里|请问|我想|我要|帮我|把)+|^(?:设置|修改|更改|调整|改变|切换|开启|打开|启用|关闭|关掉|关上|禁用|取消|停用|不要|查看|配置|换一下|换个|换成|改一下|改成|设为|设成|调一下|调成|调到|调大|调小|改|换)+|(?:怎么设置|在哪里|在哪|怎么改|怎么开|怎么关|调大|调小|变大|变小|大一点|小一点|关掉|关闭|打开|开启|开关|功能|选项|一下)$/g;
+var normalize = (text) => String(text ?? "").toLowerCase().replace(/[\s_\-/·:：›>]+/g, " ").trim();
+function stripZhFillers(raw) {
+  let out = raw.replace(/\s+/g, "");
+  let prev;
+  do {
+    prev = out;
+    out = out.replace(ZH_FILLER_RE, "");
+  } while (out !== prev && out.length >= 2);
+  return out.replace(/的/g, "");
+}
+function cjkChunks(core) {
+  if (core.length < 3) return [core];
+  const chunks = [];
+  for (let i = 0; i < core.length - 1; i += 2) chunks.push(core.slice(i, i + 2));
+  if (core.length % 2 === 1) chunks.push(core.slice(-2));
+  return [...new Set(chunks)];
+}
+function buildQueryPlan(query) {
+  const str = String(query ?? "");
+  const raw = str.trim().toLowerCase();
+  const norm3 = normalize(str);
+  const tokens = norm3.split(" ").filter(Boolean);
+  const hasCjk = CJK_RE.test(norm3);
+  const stripped = hasCjk ? stripZhFillers(norm3) : "";
+  const core = stripped && stripped !== norm3.replace(/\s+/g, "") && stripped.length >= 2 ? stripped : "";
+  const chunks = hasCjk && tokens.length === 1 && (core || norm3).length >= 4 ? cjkChunks(core || norm3) : [];
+  return { raw, norm: norm3, compact: norm3.replace(/\s+/g, ""), tokens, hasCjk, core, chunks };
+}
+var matchesTokens = (haystack, tokens) => tokens.every((token) => haystack.includes(token));
+function matchSetting(entry, plan) {
+  const { norm: norm3, compact: compact2, tokens, core, chunks } = plan;
+  const titleTexts = [entry.title, entry.label].filter(Boolean).map(normalize);
+  const titleCompacts = titleTexts.map((s) => s.replace(/\s+/g, ""));
+  const metaTexts = [entry.meta, entry.group, entry.section].filter(Boolean).map(normalize);
+  const kwText = entry.kwNorm ?? "";
+  const haystack = entry.haystack;
+  const haystackCompact = entry.haystackCompact;
+  let base = -1;
+  if (matchesTokens(haystack, tokens) || compact2.length >= 2 && haystackCompact.includes(compact2)) {
+    if (titleTexts.some((s) => s === norm3) || titleCompacts.some((s) => s === compact2)) base = 100;
+    else if (titleTexts.some((s) => s.startsWith(norm3)) || titleCompacts.some((s) => s.startsWith(compact2))) base = 86;
+    else if (titleTexts.some((s) => s.includes(norm3)) || titleCompacts.some((s) => s.includes(compact2))) base = 76;
+    else if (titleTexts.some((s) => tokens.every((tok) => s.includes(tok)))) base = 68;
+    else if (tokens.every((tok) => titleTexts.some((s) => s.includes(tok)) || metaTexts.some((s) => s.includes(tok)))) base = 52;
+    else if (entry.kwWords?.some((word) => word === norm3 || word === compact2)) base = 46;
+    else if (tokens.some((tok) => titleTexts.some((s) => s.includes(tok)))) base = 42;
+    else if (kwText.includes(norm3)) base = 36;
+    else base = 28;
+  } else if (core && (haystack.includes(core) || haystackCompact.includes(core))) {
+    if (titleCompacts.some((s) => s === core)) base = 82;
+    else if (titleCompacts.some((s) => s.includes(core))) base = 66;
+    else if (entry.kwWords?.some((word) => word === core)) base = 44;
+    else base = 30;
+  } else if (chunks.length >= 2 && chunks.every((chunk) => haystackCompact.includes(chunk))) {
+    const titleHits = chunks.filter((chunk) => titleCompacts.some((s) => s.includes(chunk))).length;
+    base = titleHits === chunks.length ? 58 : titleHits > 0 ? 38 : 24;
+  }
+  if (base < 0) return -1;
+  let bonus = 0;
+  if (entry.isShortcut) bonus -= 8;
+  else if (!entry.isPage && base < 100) bonus += 4;
+  else if (entry.isPage && base === 100) bonus += 4;
+  else if (entry.isPage && base < 60) bonus -= 4;
+  return base + bonus;
+}
+function settingMeta(entry) {
+  const groupText = entry.group ? t(entry.group) : "";
+  const sectionText = entry.section ? t(entry.section) : "";
+  const titleText = t(entry.label);
+  if (!sectionText || sectionText === groupText || sectionText === titleText) return groupText;
+  if (!groupText) return sectionText;
+  return `${groupText} › ${sectionText}`;
+}
+function buildHaystack(entry, title, meta) {
+  const kwNorm = normalize(entry.keywords ?? "");
+  const kwWords = kwNorm ? kwNorm.split(" ").filter(Boolean) : [];
+  const full2 = normalize(`${entry.label ?? ""} ${title} ${entry.group ?? ""} ${entry.section ?? ""} ${meta} ${entry.keywords ?? ""}`);
+  return {
+    kwNorm,
+    kwWords,
+    haystack: full2,
+    haystackCompact: full2.replace(/\s+/g, "")
+  };
+}
+function dynamicDshItemEntries(dsh) {
+  const items = dsh?.items ?? [];
+  if (items.length === 0) return [];
+  const handled = /* @__PURE__ */ new Set(["appearance", "font-size", "permission", "language", "composer-enter", "session-log-deepseek", "notifications"]);
+  const locale = dsh?.preferences?.locale;
+  const entries3 = [];
+  for (const row of items) {
+    const id = row?.id;
+    if (!id || handled.has(id)) continue;
+    const known = DSH_GENERAL_ITEM_META[id];
+    const hostLabel = typeof row.label === "string" && row.label.trim() !== "" && row.label !== id ? row.label.trim() : "";
+    let prefTitle = "";
+    if (!hostLabel && known?.localeNs && known?.localeKey && typeof locale?.bind === "function") {
+      try {
+        const translated2 = locale.bind(known.localeNs)(known.localeKey);
+        if (translated2 && translated2 !== known.localeKey) prefTitle = translated2;
+      } catch {
+      }
+    }
+    const label = known?.label || hostLabel || id;
+    const title = hostLabel || prefTitle || t(label);
+    const promoted = PREFERENCE_GENERAL_ITEM_SET.has(id);
+    const section = promoted ? "Preferences" : "Advanced";
+    const meta = `${t("General")} › ${t(section)}`;
+    const keywords = known?.keywords ?? id;
+    entries3.push({
+      id: `dsh-item:${id}`,
+      kind: "setting",
+      label,
+      group: "General",
+      section,
+      page: "general",
+      icon: "general",
+      settingId: id,
+      ...promoted ? {} : { expandAdvanced: true },
+      title,
+      meta,
+      ...buildHaystack({ label, group: "General", section, keywords }, title, meta)
+    });
+  }
+  return entries3;
+}
+function shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster }) {
+  const host = ownWindow ? "desktop" : "plugin";
+  const classic = surfaceMode === "agent";
+  const defs = shortcutsForHost(host).filter((def) => def.id !== "shortcuts" && (!def.requiresSurface || hasSurface) && (!def.requiresBrowser || roster?.browser !== false) && (!classic || !def.requiresInbox && !def.requiresDetails && !def.requiresMemory && !def.requiresGroupSearch) && (def.slot === void 0 || def.slot === 0));
+  return defs.map((def) => {
+    const rawLabel = surfaceMode === "agent" && def.classicLabel ? def.classicLabel : def.label;
+    const title = def.slot === 0 ? t("Switch to conversation {n}", { n: "1–9" }) : t(rawLabel);
+    const meta = `${t("General")} › ${t("Keyboard shortcuts")}`;
+    const extraKw = SHORTCUT_KEYWORDS[def.id] ?? (def.slot === 0 ? "quick switch conversation bot 1 9 快速切换 切换对话" : "");
+    const keywords = `shortcut hotkey keybind 快捷键 ${extraKw}`;
+    return {
+      id: `shortcut:${def.id}`,
+      kind: "setting",
+      isShortcut: true,
+      label: rawLabel,
+      group: "General",
+      section: "Keyboard shortcuts",
+      page: "shortcuts",
+      icon: "shortcuts",
+      settingId: `shortcut:${def.id}`,
+      title,
+      meta,
+      ...buildHaystack({ label: rawLabel, group: "General", section: "Keyboard shortcuts", keywords }, title, meta)
+    };
+  });
+}
+function settingEntries({ roster, extra = [], dsh = null, pageAvailable = () => true, hasSurface = false }) {
+  const dshSections = dsh?.sections ?? [];
+  const dshItems = dsh?.items ?? [];
+  const hasDshItemList = dsh !== null && Array.isArray(dsh?.items) && dsh.items.length > 0;
+  const hasDshItem = (id) => dshItems.some((row) => row?.id === id);
+  const hasDshPlugins = dshSections.some((row) => row?.id === "plugins");
+  const hasWebSearch = dshSections.some((row) => row?.id === "web-search");
+  const hasEngineDiagnostics = dshSections.some((row) => row?.id === "engine-diagnostics");
+  const ownWindow = dsh?.ownWindow ?? (dsh === null || dsh === void 0);
+  const flatLayout = layoutOf(roster?.prefs) === "flat";
+  const supportsPluginSubTarget = Boolean(dsh?.pluginSubTarget || dsh?.ownWindow);
+  const surfaceMode = dsh?.surfaceMode ?? "bot";
+  const engineEntries = [
+    ...hasDshPlugins && pageAvailable("plugins") ? ENGINE_PLUGIN_SEARCH_ENTRIES.filter((entry) => (entry.target === "dsh" || supportsPluginSubTarget) && (!entry.legacyWebSearch || !hasWebSearch) && (!entry.legacyDiag || !hasEngineDiagnostics) && (!entry.surfaceMode || entry.surfaceMode === surfaceMode)).map((entry) => {
+      const title = t(entry.label);
+      const meta = t("Engine");
+      return {
+        ...entry,
+        kind: "setting",
+        title,
+        meta,
+        ...buildHaystack({ ...entry, keywords: `dsh engine ${t("Engine")} ${entry.keywords}` }, title, meta)
+      };
+    }) : [],
+    ...hasEngineDiagnostics && pageAvailable("plugins") ? ENGINE_DIAGNOSTICS_SEARCH_ENTRIES.filter((entry) => !entry.surfaceMode || entry.surfaceMode === surfaceMode).map((entry) => {
+      const title = t(entry.label);
+      const meta = `${t("Plugins")} › ${t("Advanced")}`;
+      return {
+        ...entry,
+        kind: "setting",
+        title,
+        meta,
+        ...buildHaystack({ ...entry, keywords: `plugins advanced ${t("Plugins")} ${t("Advanced")} ${entry.keywords}` }, title, meta)
+      };
+    }) : []
+  ];
+  const hasDesktopProxy = Boolean(globalThis.dsBotApp?.proxy);
+  const baseSettings = SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresLearning || roster.learningAvailable === true) && (!entry.requiresOwnWindow || ownWindow) && (!entry.requiresOwnWindowOrDshItem || ownWindow || hasDshItem(entry.requiresOwnWindowOrDshItem)) && (!entry.requiresDshItem || !hasDshItemList || hasDshItem(entry.requiresDshItem)) && (!entry.requiresFlatLayout || flatLayout)).map((entry) => {
+    const title = t(entry.label);
+    const meta = settingMeta(entry);
+    return {
+      ...entry,
+      kind: "setting",
+      title,
+      meta,
+      ...buildHaystack(entry, title, meta)
+    };
+  });
+  const dshExtraEntries = extra.map((row) => {
+    const title = row.label;
+    const meta = t("Engine");
+    return {
+      id: `dsh:${row.id}`,
+      kind: "setting",
+      isPage: true,
+      label: row.label,
+      title,
+      meta,
+      page: "dsh",
+      dshId: row.id,
+      dshRow: row,
+      ...buildHaystack({ label: row.label, keywords: `${row.id} dsh engine ${t("Engine")} ${DSH_KEYWORDS[row.id] ?? ""}` }, title, meta)
+    };
+  });
+  const dshGeneralEntries = pageAvailable("general") ? dynamicDshItemEntries(dsh) : [];
+  const shortcutEntries = pageAvailable("shortcuts") ? shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster }) : [];
+  return [...baseSettings, ...dshExtraEntries, ...dshGeneralEntries, ...engineEntries, ...shortcutEntries];
+}
+function entityEntries({ roster, dsh, device, pageAvailable = () => true }) {
+  const entry = (kind, id, title, group, page, rest) => {
+    const { words = "", ...more } = rest;
+    return { id: `${kind}:${id}`, kind, title, meta: t(group), page, ...more, haystack: normalize(`${title} ${words}`) };
+  };
+  const apps = (roster.connectors?.connectors ?? []).filter((app) => app.id !== "mail");
+  const providers = new Map((roster.models ?? []).filter((model) => model.provider && !isLocalRoute(model.ref)).map((model) => [model.provider, model.providerName ?? model.provider]));
+  const mail = roster.connectors ? [entry("app", "mail", t("Mailbox"), "Connectors", "connectors", { only: "mail", words: "mailbox mail email imap gmail qq 163 126 icloud 邮箱 邮件" })] : [];
+  return [
+    ...mail,
+    ...apps.map((app) => entry("app", app.id, app.name, "Connectors", "connectors", { only: app.id, words: app.id })),
+    ...shownPlugins(device?.plugins, { ownWindow: dsh?.ownWindow }).filter((plugin) => plugin.id !== "builtin:readonly").map((plugin) => entry("plugin", plugin.id, pluginText(plugin, "name") || plugin.id, "Plugins", "plugins", {
+      only: plugin.id,
+      words: [
+        plugin.name,
+        plugin.packageName,
+        plugin.description,
+        pluginText(plugin, "description"),
+        plugin.author,
+        plugin.sourceName,
+        ...Array.isArray(plugin.tags) ? plugin.tags : []
+      ].filter(Boolean).join(" ")
+    })),
+    ...(roster.im?.platforms ?? []).flatMap((id) => {
+      const platform = IM_PLATFORMS.find((one) => one.id === id);
+      return platform ? [entry("im", id, t(platform.name), "IM", "im", { only: id, words: `${platform.name} ${id}` })] : [];
+    }),
+    ...pageAvailable("models") ? [...providers].map(([id, name]) => entry("provider", id, name, "Providers", "models", { target: `provider:${id}`, words: `${id} api key` })) : []
+  ];
+}
+function searchHits(query, context, index = null) {
+  const plan = buildQueryPlan(query);
+  if (plan.tokens.length === 0) return [];
+  const { roster } = context;
+  const named = (text) => matchesTokens(text, plan.tokens) || plan.core !== "" && text.includes(plan.core);
+  const entities = (index?.entities ?? entityEntries(context)).filter((entry) => named(entry.haystack)).slice(0, PER_KIND);
+  const covered = new Set(entities.map((entry) => entry.page));
+  const scoredSettings = (index?.settings ?? settingEntries(context)).map((entry, order) => ({ entry, score: matchSetting(entry, plan), order })).filter((item) => item.score >= 0 && !(item.entry.isPage && item.score < TITLE_SCORE && covered.has(item.entry.page))).sort((a, b2) => b2.score - a.score || a.order - b2.order).slice(0, MAX_SETTING_HITS);
+  const settingsIn = (close) => scoredSettings.filter((item) => item.score >= TITLE_SCORE === close).map((item) => item.entry);
+  const bots = (roster.bots ?? []).map((bot) => ({
+    id: `bot:${bot.id}`,
+    kind: "bot",
+    bot,
+    title: bot.name,
+    meta: modelLine(bot, roster),
+    page: "bots",
+    target: bot.id,
+    haystack: normalize(`${bot.name} ${bot.role ?? ""} ${bot.model ?? bot.appliedModel ?? ""}`)
+  })).filter((entry) => matchesTokens(entry.haystack, plan.tokens)).slice(0, PER_KIND);
+  const rooms = (roster.rooms ?? []).map((room2) => ({
+    id: `room:${room2.id}`,
+    kind: "room",
+    room: room2,
+    title: room2.name,
+    meta: t("{count} members", { count: room2.members?.length ?? 0 }),
+    page: "groups",
+    target: room2.id,
+    haystack: normalize(`${room2.name} ${t("Group chats")}`)
+  })).filter((entry) => matchesTokens(entry.haystack, plan.tokens)).slice(0, PER_KIND);
+  const usable = (roster.models ?? []).filter((entry) => !entry.needsKey && !isLocalRoute(entry.ref));
+  const models2 = usable.filter((entry) => matchesTokens(normalize(`${entry.name ?? ""} ${entry.ref} ${entry.providerName ?? ""}`), plan.tokens)).slice(0, 3).flatMap((entry) => {
+    const name = modelName(entry, usable);
+    const movers = (roster.bots ?? []).filter((bot) => !isLocalRoute(bot.model ?? bot.appliedModel) && (bot.model ?? bot.appliedModel) !== entry.ref);
+    return [
+      { id: `model:${entry.ref}`, kind: "model", title: entry.name ?? entry.ref, meta: entry.providerName ?? entry.ref.split("/")[0], page: "models", target: entry.provider ? `provider:${entry.provider}` : void 0, icon: "models" },
+      movers.length > 0 ? { id: `switch:${entry.ref}`, kind: "action", title: t("Switch Bots to {model}…", { model: name }), meta: t("Bot models"), page: "bot-models", target: entry.ref } : null
+    ].filter(Boolean);
+  });
+  return [...settingsIn(true), ...entities, ...settingsIn(false), ...bots, ...rooms, ...models2];
+}
+
 // src/client/settings-part.js
 var import_react111 = require("react");
 init_i18n();
@@ -109891,7 +110381,8 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
   const items = (dsh?.items ?? []).map((row) => row.id).filter((id) => id !== "");
   const newBotDsh = NEW_BOT_ITEMS.filter((id) => items.includes(id));
   const basicDsh = BASIC_ITEMS.filter((id) => items.includes(id));
-  const more = items.filter((id) => !LOOK_ITEMS.includes(id) && !NEW_BOT_ITEMS.includes(id) && !BASIC_ITEMS.includes(id) && !PRIVACY_ITEMS.includes(id));
+  const prefDsh = PREFERENCE_GENERAL_ITEMS.filter((id) => items.includes(id));
+  const more = items.filter((id) => !LOOK_ITEMS.includes(id) && !NEW_BOT_ITEMS.includes(id) && !BASIC_ITEMS.includes(id) && !PREFERENCE_GENERAL_ITEMS.includes(id) && !PRIVACY_ITEMS.includes(id));
   const prefs = roster.prefs ?? {};
   const readOnly = Boolean(roster?.readOnly);
   const inAgentMode = Boolean(actions.setSurface && actions.surfaceMode?.() === "agent");
@@ -109970,6 +110461,11 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
         (0, import_react111.createElement)(Switch, { label: t("Always open full settings"), on: prefs.settingsExpanded === true, disabled: readOnly, onChange: (settingsExpanded) => run2(actions.setPrefs({ settingsExpanded })) })
       )
     ),
+    prefDsh.length > 0 ? (0, import_react111.createElement)(
+      SettingSection,
+      { key: "preferences", title: t("Preferences"), className: "bt-dsh-items" },
+      ...prefDsh.map((id) => dshItem(dsh, id))
+    ) : null,
     (0, import_react111.createElement)(
       SettingSection,
       { key: "approvals", title: t("Approvals") },
@@ -110471,7 +110967,7 @@ function settingsPage(page, id, env) {
       return (0, import_react111.createElement)(LocalAgentsPage, { run: run2, ...parts, readOnly });
     // A preset opens the page afresh each time search offers it.
     case "bot-models":
-      return (0, import_react111.createElement)(BotModelsPage, { key: env.requestKey ?? id ?? "bot-models", roster, actions, run: run2, Section: SettingSection, preset: id });
+      return (0, import_react111.createElement)(BotModelsPage, { key: env.requestKey ?? id ?? "bot-models", roster, actions, run: run2, Section: SettingSection, preset: id, onDismissPreset: env.onClearRequest });
     // It reads the DeepSeek key once; a key saved under Providers changes the catalog's key.
     case "deepseek-services":
       return (0, import_react111.createElement)(DeepSeekServicesPage, {
@@ -110490,7 +110986,7 @@ function settingsPage(page, id, env) {
     case "groups":
       return (0, import_react111.createElement)(GroupsPage, { roster, actions, run: run2 });
     case "schedules":
-      return (0, import_react111.createElement)(SchedulesPage, { key: env.requestKey ?? id ?? "schedules", roster, actions, start: id ?? void 0 });
+      return (0, import_react111.createElement)(SchedulesPage, { key: env.requestKey ?? id ?? "schedules", roster, actions, start: id ?? void 0, onClearStart: env.onClearRequest });
     case "connectors":
       return (0, import_react111.createElement)(ConnectorsPage, { roster, actions, only: env.only, routeStateRef: env.connectorStateRef });
     case "plugins":
@@ -110732,7 +111228,7 @@ init_i18n();
 var NAV_GROUPS = [
   { id: "overview", label: "Overview", icon: "overview", pages: [["overview", "Overview"]], section: "top" },
   { id: "account", label: "Account", icon: "account", pages: [["account", "Account"]], section: "app" },
-  { id: "general", label: "General", icon: "general", pages: [["general", "General"], ["shortcuts", "Shortcuts"]], tabbed: true, section: "app" },
+  { id: "general", label: "General", icon: "general", pages: [["general", "General"], ["shortcuts", "Shortcuts"]], section: "app" },
   { id: "appearance", label: "Appearance", icon: "appearance", pages: [["appearance", "Appearance"]], section: "app" },
   {
     id: "models",
@@ -110768,18 +111264,7 @@ var NAV_GROUPS = [
 ];
 var DSH_ICONS = { account: import_dsh_client_ui_primitives.IconUserOutlineMedium, "agent-presets": import_dsh_client_ui_primitives.IconAgentPresetOutlineMedium, plugins: PuzzleIcon, "archived-sessions": import_dsh_client_ui_primitives.IconArchiveOutlineMedium };
 var PAGE_ICONS = { guide: CompassIcon, general: GearIcon, bots: PeopleIcon, groups: ChatsIcon, usage: GaugeIcon, overview: OverviewIcon, account: PersonIcon, shortcuts: KeyboardIcon, appearance: PaletteIcon, models: SlidersIcon, "bot-models": LayersIcon, "local-agents": TerminalIcon, connectors: ConnectorIcon, im: SendIcon, phone: PhoneIcon, api: ApiIcon, capabilities: BlocksIcon, "deepseek-services": WaveIcon, browser: GlobeIcon, "web-search": SearchIcon, plugins: PuzzleIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon };
-function partAt(box) {
-  const parts = [...box?.querySelectorAll?.("[data-part]") ?? []];
-  if (parts.length === 0) return null;
-  if (box.scrollTop > 0 && box.scrollTop + box.clientHeight >= box.scrollHeight - 2) return parts.at(-1).dataset.part;
-  const top = box.getBoundingClientRect().top + 36;
-  let found = parts[0];
-  for (const part of parts) if (part.getBoundingClientRect().top <= top) found = part;
-  return found.dataset.part;
-}
 var SCROLL_KEYS = /* @__PURE__ */ new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
-var reducedMotion2 = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
-var OWN_HEAD_PARTS = /* @__PURE__ */ new Set(["groups", "schedules", "capabilities", "feedback"]);
 function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh, arrival = null, covered = false, deviceSaves = 0, frameRef: dialogRef, handleRef, onMove, close: closeWindow = hostActions.closeSettings }) {
   (0, import_react113.useEffect)(() => {
     if (leaving) {
@@ -110911,14 +111396,14 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   const usageFocus = shown === "usage" && id ? id : null;
   const atHome = shown === "overview";
   const connectorLabel = connectorRoute === "connected" ? t("Connected") : connectorRoute === "custom" ? t("Other MCP server") : connectorAppId === "mail" ? t("Mailbox") : connectorEntry?.name ?? null;
-  const label = section ? section.label : creatingBot ? t("New Bot") : connectorLabel ?? (enginePlugins ? t("Engine plugins") : atHome && narrowNav ? t("Settings") : t(activeGroup.label));
+  const label = section ? extra.length > 1 ? t("Engine") : section.label : creatingBot ? t("New Bot") : connectorLabel ?? (enginePlugins ? t("Engine plugins") : atHome && narrowNav ? t("Settings") : t(activeGroup.label));
   const back = bot || creatingBot ? t("Back to Bots") : room2 ? t("Back to group chats") : usageFocus ? t("All usage") : providerRoute ? t("Back to models") : connectorRoute ? t("Back to Connectors") : enginePlugins ? t("Back to Plugins") : narrowNav && !atHome ? t("Settings") : null;
   const goBack = () => {
     pendingSettingRef.current = null;
     clearSearchHighlight();
     actions.openSettings(depth > 0 || usageFocus ? shown : "overview");
   };
-  const navKey = section ? `dsh:${section.id}` : activeGroup.id;
+  const navKey = section ? "engine" : activeGroup.id;
   const lookPrefs = roster?.prefs?.appearance;
   const layoutSyncKey = `${lookPrefs?.fontSize ?? ""}:${lookPrefs?.lineHeight ?? ""}:${lookPrefs?.density ?? ""}:${lookPrefs?.font ?? ""}:${t("Appearance")}`;
   const nav = useGlide(navKey, { axis: "y", syncKey: layoutSyncKey });
@@ -110953,29 +111438,36 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     else if (arrival?.page) pickHit(arrival);
   }, [arrival]);
   const domainPages = !section && depth === 0 && activeGroup.pages.length > 1 ? activeGroup.pages : null;
-  const tabbed = Boolean(domainPages && activeGroup.tabbed);
-  const parts = domainPages && !tabbed ? domainPages : null;
-  const partKeys = domainPages ? domainPages.map(([key]) => key) : [];
-  const [spied, setSpied] = (0, import_react113.useState)(null);
-  const activePart = parts ? partKeys.includes(spied) ? spied : shown : tabbed ? shown : null;
-  const anchors = useGlide(activePart ?? "", { axis: "x", selector: '[aria-selected="true"], [aria-current="location"]', syncKey: layoutSyncKey });
-  useScrollFade(anchors.box, { axis: "x", active: Boolean(domainPages), syncKey: `${tabbed ? "t" : "n"}:${partKeys.join(",")}` });
+  const engineTabs = section && extra.length > 1 ? extra : null;
+  const tabItems = domainPages ? domainPages.map(([key, partLabel2]) => ({ key, label: t(partLabel2), route: [key] })) : engineTabs ? engineTabs.map((row) => ({ key: `dsh-${row.id}`, label: row.label, route: ["dsh", row.id], sectionRow: row })) : null;
+  const tabbed = Boolean(tabItems);
+  const partKeys = tabItems ? tabItems.map((item) => item.key) : [];
+  const activePart = domainPages ? shown : engineTabs ? `dsh-${section.id}` : null;
+  const anchors = useGlide(activePart ?? "", { axis: "x", selector: '[aria-selected="true"]', syncKey: layoutSyncKey });
+  const tabRefs = (0, import_react113.useRef)(/* @__PURE__ */ new Map());
+  useScrollFade(anchors.box, { axis: "x", active: tabbed, syncKey: partKeys.join(",") });
   (0, import_react113.useEffect)(() => {
-    anchors.box.current?.querySelector?.('[aria-selected="true"], [aria-current=location]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    anchors.box.current?.querySelector?.('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [activePart]);
-  const pageKey = parts ? `group:${activeGroup.id}` : `${shown}:${bot?.id ?? (creatingBot ? "new" : null) ?? room2?.id ?? section?.id ?? providerRoute ?? connectorRoute ?? (enginePlugins ? "dsh" : shown === "schedules" ? id ?? "" : "")}`;
-  const anchored = (0, import_react113.useRef)(null);
-  const requests = (0, import_react113.useRef)({ pageKey, route: null, parts: {} });
-  if (requests.current.pageKey !== pageKey) requests.current = { pageKey, route: null, parts: {} };
+  const domainKey = section ? "engine" : activeGroup.id;
+  const pageKey = `${shown}:${bot?.id ?? (creatingBot ? "new" : null) ?? room2?.id ?? section?.id ?? providerRoute ?? connectorRoute ?? (enginePlugins ? "dsh" : shown === "schedules" ? id ?? "" : "")}`;
+  const tabSwitch = (0, import_react113.useRef)(null);
+  const requests = (0, import_react113.useRef)({ domainKey, route: null, parts: {} });
+  if (requests.current.domainKey !== domainKey) requests.current = { domainKey, route: null, parts: {} };
   const route = `${shown}|${id ?? ""}|${jump}`;
   if (requests.current.route !== route) {
     requests.current.route = route;
     if (shown === "bot-models" || shown === "schedules") {
       if (id) requests.current.parts[shown] = { key: `${shown}:${id}:${jump}`, id };
-      else if (anchored.current !== shown) delete requests.current.parts[shown];
+      else if (tabSwitch.current !== shown) delete requests.current.parts[shown];
     }
+    tabSwitch.current = null;
   }
   const request2 = (part) => requests.current.parts[part];
+  const clearRequest = (part) => {
+    const cur = requests.current.parts[part];
+    if (cur) requests.current.parts[part] = { key: cur.key, id: null };
+  };
   (0, import_react113.useEffect)(() => {
     setError("");
     const cur = highlightedRef.current;
@@ -111004,10 +111496,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   const userScrolled = (0, import_react113.useRef)(false);
   const pendingAdvancedScroll = (0, import_react113.useRef)(false);
   const pendingSettingRef = (0, import_react113.useRef)(null);
-  const heading = (0, import_react113.useRef)(null);
-  const headingTimer = (0, import_react113.useRef)(0);
   (0, import_react113.useEffect)(() => () => {
-    clearTimeout(headingTimer.current);
     const cur = highlightedRef.current;
     clearTimeout(cur.fadeTimer);
     clearTimeout(cur.clearTimer);
@@ -111095,14 +111584,6 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     const top = target.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 16;
     box.scrollTo?.({ top: Math.max(0, top), behavior: "auto" });
     return true;
-  };
-  const scrollToPart = (key, smooth) => {
-    const box = scrollRef.current;
-    const target = box?.querySelector?.(`[data-part="${key}"]`);
-    if (!box || !target) return;
-    const saved = key === "connectors" && !smooth ? connectorStateRef.current.scrollTop : null;
-    const top = typeof saved === "number" ? saved : key === partKeys[0] ? 0 : target.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
-    box.scrollTo?.({ top: Math.max(0, top), behavior: smooth && !reducedMotion2() ? "smooth" : "auto" });
   };
   const diagOpenToken = isDiagRoute ? jump + 1 : 0;
   (0, import_react113.useEffect)(() => {
@@ -111195,8 +111676,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   (0, import_react113.useEffect)(() => {
     if (settingFocusToken === 0 || !pendingSettingRef.current) return void 0;
     const req = pendingSettingRef.current;
-    const inTarget = shown === req.page || parts && parts.some(([key]) => key === req.page);
-    if (!inTarget) return void 0;
+    if (shown !== req.page) return void 0;
     userScrolled.current = false;
     const settle = () => {
       if (userScrolled.current || pendingSettingRef.current !== req) return;
@@ -111217,10 +111697,8 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
         }
         settle();
       });
-      const observed = [...box.querySelectorAll?.("[data-part]") ?? []];
       const children = [...box.children ?? []];
-      if (observed.length > 0) for (const el of observed) observer2.observe(el);
-      else if (children.length > 0) for (const el of children) observer2.observe(el);
+      if (children.length > 0) for (const el of children) observer2.observe(el);
       else if (box.firstElementChild) observer2.observe(box.firstElementChild);
       else observer2.observe(box);
       stopObserve = setTimeout(() => {
@@ -111241,27 +111719,21 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     };
   }, [shown, pageKey, jump, settingFocusToken]);
   (0, import_react113.useEffect)(() => {
+    if (shown !== "connectors" || connectorRoute) return void 0;
+    if (typeof connectorStateRef.current.scrollTop !== "number") return void 0;
     userScrolled.current = false;
-    if (!parts) return void 0;
-    if (anchored.current === shown) {
-      anchored.current = null;
-      return void 0;
-    }
-    anchored.current = null;
-    heading.current = null;
-    setSpied(shown);
-    const settle = () => {
+    const restore = () => {
       if (userScrolled.current) return;
       if (pendingSettingRef.current && scrollToSetting()) return;
-      if (shown === "general" && pendingAdvancedScroll.current) {
-        if (scrollToAdvanced()) return;
-      }
-      scrollToPart(shown, false);
+      const saved = connectorStateRef.current.scrollTop;
+      const box3 = scrollRef.current;
+      if (typeof saved !== "number" || !box3) return;
+      box3.scrollTo?.({ top: Math.max(0, saved), behavior: "auto" });
     };
-    const frame3 = typeof requestAnimationFrame === "function" ? requestAnimationFrame(settle) : 0;
+    const frame3 = typeof requestAnimationFrame === "function" ? requestAnimationFrame(restore) : 0;
     const later = setTimeout(() => {
-      settle();
-      if (typeof ResizeObserver !== "function" && shown === "connectors") connectorStateRef.current.scrollTop = null;
+      restore();
+      if (typeof ResizeObserver !== "function") connectorStateRef.current.scrollTop = null;
     }, 420);
     let observer2 = null;
     let stopObserve = 0;
@@ -111273,13 +111745,13 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
           observer2 = null;
           return;
         }
-        settle();
+        restore();
       });
-      for (const el of box.querySelectorAll?.("[data-part]") ?? []) observer2.observe(el);
+      if (box.firstElementChild) observer2.observe(box.firstElementChild);
+      else observer2.observe(box);
       stopObserve = setTimeout(() => {
         observer2?.disconnect();
         observer2 = null;
-        pendingAdvancedScroll.current = false;
         connectorStateRef.current.scrollTop = null;
       }, 3e3);
     }
@@ -111289,59 +111761,27 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
       clearTimeout(stopObserve);
       observer2?.disconnect();
     };
-  }, [shown, pageKey, jump]);
-  const scrollSpyRaf = (0, import_react113.useRef)(0);
-  (0, import_react113.useEffect)(() => () => {
-    if (scrollSpyRaf.current && typeof cancelAnimationFrame === "function") cancelAnimationFrame(scrollSpyRaf.current);
-  }, []);
-  const onPartsScroll = () => {
-    if (scrollSpyRaf.current) return;
-    const check = () => {
-      scrollSpyRaf.current = 0;
-      const next = partAt(scrollRef.current);
-      if (heading.current !== null) {
-        if (next !== heading.current) return;
-        heading.current = null;
-      }
-      if (next) setSpied((prev) => prev === next ? prev : next);
-    };
-    if (typeof requestAnimationFrame === "function") scrollSpyRaf.current = requestAnimationFrame(check);
-    else check();
-  };
+  }, [shown, connectorRoute, pageKey, jump]);
   const takeOver = () => {
     userScrolled.current = true;
     pendingAdvancedScroll.current = false;
     pendingSettingRef.current = null;
     if (!connectorRoute) connectorStateRef.current.scrollTop = null;
-    heading.current = null;
   };
-  const goPart = (key) => {
+  const goPart = (item) => {
     if (tourRef.current) dismissTour();
     pendingSettingRef.current = null;
     connectorStateRef.current.scrollTop = null;
     clearSearchHighlight();
-    if (tabbed) {
-      userScrolled.current = false;
-      pendingAdvancedScroll.current = false;
-      if (key !== shown) actions.openSettings(key);
-      return;
-    }
-    userScrolled.current = true;
+    userScrolled.current = false;
     pendingAdvancedScroll.current = false;
-    heading.current = key;
-    clearTimeout(headingTimer.current);
-    headingTimer.current = setTimeout(() => {
-      heading.current = null;
-    }, 900);
-    setSpied(key);
-    scrollToPart(key, true);
-    if (key !== shown) {
-      anchored.current = key;
-      hostActions.openSettings(key);
+    if (item.key !== activePart) {
+      if (item.route.length === 1) tabSwitch.current = item.route[0];
+      actions.openSettings(...item.route);
     }
   };
   const onAnchorKeyDown = (event) => {
-    if (!domainPages) return;
+    if (!tabItems) return;
     const currentIndex = partKeys.indexOf(activePart ?? shown);
     if (currentIndex < 0) return;
     let nextIndex = -1;
@@ -111351,13 +111791,13 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     else if (event.key === "End") nextIndex = partKeys.length - 1;
     if (nextIndex < 0) return;
     event.preventDefault();
-    const nextKey = partKeys[nextIndex];
-    goPart(nextKey);
-    anchors.box.current?.querySelector?.(`#bt-anchor-${nextKey}`)?.focus?.({ preventScroll: true });
+    const nextItem = tabItems[nextIndex];
+    goPart(nextItem);
+    tabRefs.current.get(nextItem.key)?.focus?.({ preventScroll: true });
   };
-  const railGroups = [["top"], ["app"], ["team"], ["more", "engine", "last"]].map((sections) => sections.flatMap((name) => name === "engine" ? extra.map((row) => ({ key: `dsh:${row.id}`, row })) : groups.filter((group) => group.section === name).map((group) => ({ key: group.id, group })))).filter((items) => items.length > 0);
+  const railGroups = [["top"], ["app"], ["team"], ["more", "engine", "last"]].map((sections) => sections.flatMap((name) => name === "engine" ? extra.length > 0 ? [{ key: "engine", engine: true }] : [] : groups.filter((group) => group.section === name).map((group) => ({ key: group.id, group })))).filter((items) => items.length > 0);
   const railOrder = railGroups.flatMap((items) => items.map(({ key }) => key));
-  const place = { key: pageKey, nav: navKey, navIndex: railOrder.indexOf(navKey), depth, tab: tabbed ? partKeys.indexOf(shown) : -1 };
+  const place = { key: pageKey, nav: navKey, navIndex: railOrder.indexOf(navKey), depth, tab: tabbed ? partKeys.indexOf(activePart) : -1 };
   const moveRef = (0, import_react113.useRef)({ place, move: null, held: false });
   if (moveRef.current.place.key !== pageKey) {
     moveRef.current = { place, move: pageMove(moveRef.current.place, place), held: transition.pending() };
@@ -111375,7 +111815,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   const mainRef = (0, import_react113.useRef)(null);
   const errorLine = error ? (0, import_react113.createElement)(
     "div",
-    { className: domainPages ? "bt-error bt-set-error-pin" : "bt-error", role: "alert", style: domainPages ? void 0 : { padding: 0 } },
+    { className: tabbed ? "bt-error bt-set-error-pin" : "bt-error", role: "alert", style: tabbed ? void 0 : { padding: 0 } },
     (0, import_react113.createElement)("span", null, error)
   ) : null;
   const groupStatus = (groupId) => {
@@ -111408,15 +111848,22 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
       groupStatus(group.id)
     );
   };
-  const dshIcon = (row, size, active) => dsh.renderSlot("settings.section.icon", { size, active }, {
+  const dshIcon = (row, size, active, fallback = (0, import_react113.createElement)(DSH_ICONS[row.id] ?? import_dsh_client_ui_primitives.IconSettingsOutlineMedium, { size })) => dsh.renderSlot("settings.section.icon", { size, active }, {
     only: row.id,
-    fallback: (0, import_react113.createElement)(DSH_ICONS[row.id] ?? import_dsh_client_ui_primitives.IconSettingsOutlineMedium, { size })
+    fallback
   });
+  const singleExtra = extra.length === 1 ? extra[0] : null;
   const guideKey = activePart ?? shown;
   const showSectionGuide = !section && depth === 0 && !usageFocus && hasSectionTour(guideKey);
   const homeGroups = railGroups.slice(1).map((items) => ({
     key: items[0].key,
-    items: items.map(({ key, group, row }) => row ? { key, label: row.label, icon: (0, import_react113.createElement)("span", { className: "bt-settings-icon" }, dshIcon(row, 16, false)), page: "dsh", id: row.id } : { key, label: t(group.label), iconKey: group.icon, page: group.pages[0][0] })
+    items: items.map(({ key, group, engine }) => engine ? {
+      key: "engine",
+      label: singleExtra ? singleExtra.label : t("Engine"),
+      icon: (0, import_react113.createElement)("span", { className: "bt-settings-icon" }, singleExtra ? dshIcon(singleExtra, 16, false) : (0, import_react113.createElement)(import_dsh_client_ui_primitives.IconSettingsOutlineMedium, { size: 16 })),
+      page: "dsh",
+      id: extra[0].id
+    } : { key, label: t(group.label), iconKey: group.icon, page: group.pages[0][0] })
   }));
   const env = {
     roster,
@@ -111436,54 +111883,22 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     diagnostics: diagSubTarget,
     diagnosticsToken: diagOpenToken
   };
-  const partPage = (key) => settingsPage(key, request2(key)?.id ?? (key === "plugins" && shown === key ? id : null), { ...env, requestKey: request2(key)?.key });
+  const partPage = (key) => settingsPage(key, request2(key)?.id ?? (key === "plugins" && shown === key ? id : null), {
+    ...env,
+    requestKey: request2(key)?.key,
+    onClearRequest: key === "bot-models" || key === "schedules" ? () => clearRequest(key) : void 0
+  });
   const beta = (key) => key === "phone" ? (0, import_react113.createElement)("span", { className: "bt-tag bt-tab-tag" }, t("Beta")) : null;
   const body = () => {
     if (shown === "usage") return null;
-    if (parts) {
-      return (0, import_react113.createElement)(
-        "div",
-        {
-          key: pageKey,
-          ref: scrollRef,
-          className: "bt-settings-scroll bt-settings-page bt-settings-parts",
-          "data-move": dataMove,
-          "data-page": shown,
-          onScroll: onPartsScroll,
-          onWheel: takeOver,
-          onTouchMove: takeOver,
-          onKeyDown: (event) => {
-            if (SCROLL_KEYS.has(event.key) || event.key === "Enter") takeOver();
-          },
-          onPointerDownCapture: takeOver
-        },
-        errorLine,
-        parts.map(([key, partLabel2], index) => {
-          const ownHead = index === 0 || OWN_HEAD_PARTS.has(key);
-          return (0, import_react113.createElement)(
-            "section",
-            {
-              key,
-              className: "bt-set-part",
-              "data-part": key,
-              "data-own-head": ownHead ? "" : void 0,
-              "aria-label": ownHead ? t(partLabel2) : void 0,
-              "aria-labelledby": ownHead ? void 0 : `bt-part-${key}`
-            },
-            ownHead ? null : (0, import_react113.createElement)("h3", { id: `bt-part-${key}`, className: "bt-part-head" }, t(partLabel2), beta(key)),
-            (0, import_react113.createElement)(PageBoundary, { reset: `${pageKey}:${key}` }, partPage(key))
-          );
-        })
-      );
-    }
     return (0, import_react113.createElement)(
       "div",
       {
         key: pageKey,
         ref: scrollRef,
         role: tabbed ? "tabpanel" : void 0,
-        id: tabbed ? `bt-tabpanel-${shown}` : void 0,
-        "aria-labelledby": tabbed ? `bt-anchor-${shown}` : void 0,
+        id: tabbed ? `bt-tabpanel-${activePart}` : void 0,
+        "aria-labelledby": tabbed ? `bt-anchor-${activePart}` : void 0,
         className: tabbed ? "bt-settings-scroll bt-settings-page bt-settings-parts" : "bt-settings-scroll bt-settings-page",
         "data-move": dataMove,
         "data-page": shown,
@@ -111530,13 +111945,18 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
           import_react113.Fragment,
           { key: items[0].key },
           index > 0 ? (0, import_react113.createElement)("span", { className: "bt-settings-gap", "aria-hidden": true }) : null,
-          items.map(({ key, group, row }) => group ? groupButton(group) : (0, import_react113.createElement)("button", {
-            key,
-            type: "button",
-            className: "bt-settings-item",
-            "aria-current": section?.id === row.id ? "page" : void 0,
-            onClick: () => goUser("dsh", row.id)
-          }, (0, import_react113.createElement)("span", { className: "bt-settings-icon", "aria-hidden": true }, dshIcon(row, 16, section?.id === row.id)), (0, import_react113.createElement)("span", { className: "bt-settings-label" }, row.label)))
+          items.map(({ key, group, engine }) => group ? groupButton(group) : engine ? (0, import_react113.createElement)(
+            "button",
+            {
+              key,
+              type: "button",
+              className: "bt-settings-item",
+              "aria-current": section ? "page" : void 0,
+              onClick: () => goUser("dsh", extra[0].id)
+            },
+            (0, import_react113.createElement)("span", { className: "bt-settings-icon", "aria-hidden": true }, singleExtra ? dshIcon(singleExtra, 16, Boolean(section)) : (0, import_react113.createElement)(import_dsh_client_ui_primitives.IconSettingsOutlineMedium, { size: 16 })),
+            (0, import_react113.createElement)("span", { className: "bt-settings-label" }, singleExtra ? singleExtra.label : t("Engine"))
+          ) : null)
         ))
       )
     ),
@@ -111545,9 +111965,9 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
       { ref: mainRef, className: "bt-settings-main", inert: covered },
       (0, import_react113.createElement)(
         "div",
-        { className: "bt-settings-head", "data-parts": domainPages ? "" : void 0 },
+        { className: "bt-settings-head", "data-parts": tabbed ? "" : void 0 },
         back ? (0, import_react113.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": back, title: back, onClick: goBack }, (0, import_react113.createElement)(ChevronLeftIcon)) : null,
-        (0, import_react113.createElement)("h2", { key: bot?.id ?? (creatingBot ? "new" : null) ?? room2?.id ?? section?.id ?? providerRoute ?? connectorRoute ?? (enginePlugins ? "dsh" : activeGroup.id) }, bot?.name ?? room2?.name ?? label),
+        (0, import_react113.createElement)("h2", { key: bot?.id ?? (creatingBot ? "new" : null) ?? room2?.id ?? (section ? extra.length > 1 ? "engine" : section.id : null) ?? providerRoute ?? connectorRoute ?? (enginePlugins ? "dsh" : activeGroup.id) }, bot?.name ?? room2?.name ?? label),
         (0, import_react113.createElement)(
           "div",
           { className: "bt-settings-head-end" },
@@ -111561,31 +111981,37 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
           }, (0, import_react113.createElement)(CompassIcon)) : null
         )
       ),
-      domainPages ? (0, import_react113.createElement)(
+      tabbed ? (0, import_react113.createElement)(
         "div",
         { className: "bt-settings-anchors-wrap" },
         (0, import_react113.createElement)(
-          tabbed ? "div" : "nav",
+          "div",
           {
             ref: anchors.box,
-            role: tabbed ? "tablist" : void 0,
+            role: "tablist",
             className: "bt-settings-anchors",
-            "aria-label": tabbed ? t(activeGroup.label) : t("On this page"),
+            "aria-label": section ? t("Engine") : t(activeGroup.label),
             onKeyDown: onAnchorKeyDown
           },
           (0, import_react113.createElement)("span", { ref: anchors.thumb, className: "bt-thumb", "aria-hidden": true }),
-          domainPages.map(([key, partLabel2]) => (0, import_react113.createElement)("button", {
-            key,
-            id: `bt-anchor-${key}`,
-            type: "button",
-            role: tabbed ? "tab" : void 0,
-            tabIndex: tabbed ? activePart === key ? 0 : -1 : void 0,
-            className: "bt-anchor",
-            "aria-selected": tabbed ? activePart === key : void 0,
-            "aria-controls": tabbed && activePart === key ? `bt-tabpanel-${key}` : void 0,
-            "aria-current": !tabbed && activePart === key ? "location" : void 0,
-            onClick: () => goPart(key)
-          }, t(partLabel2), beta(key)))
+          tabItems.map((item) => {
+            const tabIcon = item.sectionRow ? dshIcon(item.sectionRow, 14, activePart === item.key, null) : null;
+            return (0, import_react113.createElement)("button", {
+              key: item.key,
+              ref: (el) => {
+                if (el) tabRefs.current.set(item.key, el);
+                else tabRefs.current.delete(item.key);
+              },
+              id: `bt-anchor-${item.key}`,
+              type: "button",
+              role: "tab",
+              tabIndex: activePart === item.key ? 0 : -1,
+              className: "bt-anchor",
+              "aria-selected": activePart === item.key,
+              "aria-controls": activePart === item.key ? `bt-tabpanel-${item.key}` : void 0,
+              onClick: () => goPart(item)
+            }, tabIcon ? (0, import_react113.createElement)("span", { className: "bt-anchor-icon", "aria-hidden": true }, tabIcon) : null, item.label, beta(item.key));
+          })
         )
       ) : null,
       body(),
@@ -112281,12 +112707,9 @@ var SETTINGS_LOOK_CSS = `
 .bt-intent .bt-set-row,.bt-intent ${CARD}>.bt-set-row:is(:first-child,:last-child),.bt-intent ${CARD}>:is(:first-child,:last-child)>.bt-set-row{border-radius:10px}
 /* Three sizes of heading and no more: the page, a part of it, a group of rows. */
 .bt-intent ${GROUP}{margin:0;padding:0;font-size:12.5px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2)}
-.bt-intent :is(.bt-part-head,.bt-ov-head,.bt-about-ask){margin:0;padding-inline:0}
+.bt-intent :is(.bt-ov-head,.bt-about-ask){margin:0;padding-inline:0}
 .bt-intent :is(.bt-set-section,.bt-app-section,.bt-plg-section){gap:4px;margin-top:0}
 .bt-intent .bt-settings-scroll{gap:28px}
-.bt-intent .bt-set-part{gap:24px}
-.bt-intent .bt-set-part>.bt-part-head:first-child{margin-bottom:-12px}
-.bt-intent .bt-set-part+.bt-set-part{margin-top:16px;padding-top:0;border-top:0}
 /* A page is as tall as what it holds, so the window can be too. A plugin's own page may
    count on the height it is given instead (a list that scrolls by itself), so it gets it. */
 .bt-intent .bt-dsh-section:not(${FILLS}){flex:none}
@@ -112309,479 +112732,6 @@ var SETTINGS_LOOK_CSS = `
 .bt-intent .bt-plg-list>.bt-plg-tile{padding:10px 12px;border-radius:12px}
 .bt-intent .bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:0}
 `;
-
-// src/client/settings-palette.js
-init_i18n();
-var SEARCH_ENTRIES = [
-  // Overview & Account
-  { id: "overview", label: "Overview", group: "Overview", page: "overview", icon: "overview", isPage: true, keywords: "home status summary 概览 首页 状态 总览" },
-  { id: "account", label: "Account", group: "Account", page: "account", icon: "account", isPage: true, keywords: "account profile login sign in sign out sync billing balance top up api keys deepseek 账户 账号 登录 退出 个人资料 余额 账单 充值" },
-  { id: "cloud-sign-in", label: "Sign in", group: "Account", page: "account", icon: "account", settingId: "cloud-sign-in", keywords: "login sign in sign out account sync cloud profile 登录 退出登录 账号同步 个人账号" },
-  // General
-  { id: "general", label: "General", group: "General", page: "general", icon: "general", isPage: true, keywords: "basics language workspace 通用 基础 语言 工作区" },
-  { id: "default-model", label: "Default model", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "default-model", keywords: "new bots model default 默认模型 新建 机器人 模型" },
-  { id: "default-agent-preset", label: "Agent preset", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "default-agent-preset", keywords: "new bots team default preset agent 新建 默认预设 预设 角色" },
-  { id: "permission", label: "Default permissions", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "permission", requiresDshItem: "permission", keywords: "permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批 只读 完全访问" },
-  { id: "language", label: "Language", group: "General", section: "Basics", page: "general", icon: "general", settingId: "language", requiresDshItem: "language", keywords: "language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言" },
-  { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },
-  { id: "enter-while-running", label: "Enter while running", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-while-running", keywords: "enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送" },
-  { id: "settings-expanded", label: "Always open full settings", group: "General", section: "Basics", page: "general", icon: "general", settingId: "settings-expanded", keywords: "classic full expanded traditional settings window default open 传统 完整 展开 设置页 默认 传统模式" },
-  { id: "approval-model", label: "Approval model", group: "General", section: "Approvals", page: "general", icon: "general", settingId: "approval-model", keywords: "approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查" },
-  { id: "locations", label: "Locations", group: "General", page: "general", icon: "general", settingId: "locations", keywords: "team workspace data location folder path directory 目录 位置 文件夹 总工作区 数据位置 路径" },
-  { id: "team-workspace", label: "Team workspace", group: "General", section: "Locations", page: "general", icon: "general", settingId: "team-workspace", keywords: "workspace folder directory default path working dir 总工作区 工作目录 默认文件夹 文件夹 路径" },
-  { id: "data-location", label: "Data location", group: "General", section: "Locations", page: "general", icon: "general", settingId: "data-location", keywords: "data folder move storage directory path 数据位置 数据目录 存储路径 迁移" },
-  { id: "network", label: "Proxy", group: "General", section: "Network", page: "general", icon: "general", settingId: "network-proxy", requiresDesktopProxy: true, keywords: "network proxy http https socks socks5 pac system direct custom clash tun vpn 代理 网络代理 网络 系统代理 直连 自定义 科学上网" },
-  { id: "network-proxy-address", label: "Proxy address", group: "General", section: "Network", page: "general", icon: "general", settingId: "network-proxy", requiresDesktopProxy: true, keywords: "proxy url host port http socks5 clash 代理地址 代理端口 地址" },
-  { id: "network-proxy-bypass", label: "Bypass", group: "General", section: "Network", page: "general", icon: "general", settingId: "network-proxy", requiresDesktopProxy: true, keywords: "proxy bypass no proxy localhost direct exclude 绕过代理 代理排除 直连名单" },
-  { id: "mode", label: "Classic Agent mode", group: "General", section: "Mode", page: "general", icon: "general", settingId: "surface-mode", requiresSurface: true, keywords: "bot mode agent mode surface classic switch 经典模式 经典 Agent 模式 切换模式" },
-  { id: "memory", label: "Bring up related memory", group: "General", section: "Memory", page: "general", icon: "general", settingId: "memory-recall", expandAdvanced: true, keywords: "memory bring up related memory group bot team memory size recall limits auto 记忆 自动召回 召回 相关记忆 上限" },
-  { id: "memory-review", label: "Automatic memory review", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-review", expandAdvanced: true, requiresMemoryReview: true, keywords: "model memory review provider automatic 自动记忆审查 自动审查 记忆 审查 模型" },
-  { id: "memory-review-model", label: "Automatic memory review model", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-review-model", expandAdvanced: true, requiresMemoryReview: true, keywords: "memory review model provider 自动记忆审查模型 记忆审查模型 模型" },
-  { id: "auxiliary-model", label: "Auxiliary tasks model", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "auxiliary-model", expandAdvanced: true, keywords: "auxiliary lightweight background model compaction steward summary memory token cost 辅助任务模型 辅助模型 轻量模型 后台模型 省token 压缩 摘要" },
-  { id: "learning", label: "Automatic skill & AGENTS.md suggestions", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "learning", expandAdvanced: true, requiresLearning: true, keywords: "learning skill agents md suggestions 自动学习 技能 规则 建议" },
-  { id: "memory-limit-group", label: "Group memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-group", expandAdvanced: true, keywords: "group memory size limit characters 群记忆上限 群聊记忆 记忆大小 容量" },
-  { id: "memory-limit-bot", label: "Bot memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-bot", expandAdvanced: true, keywords: "bot memory size limit characters Bot 记忆上限 记忆大小 容量" },
-  { id: "memory-limit-team", label: "Team memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-team", expandAdvanced: true, keywords: "team memory size limit characters 团队记忆上限 团队记忆 记忆大小 容量" },
-  { id: "background", label: "Background commands after (seconds)", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "background-after", expandAdvanced: true, keywords: "background work commands after seconds timeout 后台任务 后台命令 后台 运行 超时 秒" },
-  { id: "notifications", label: "Notifications", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "notifications", expandAdvanced: true, requiresDshItem: "notifications", keywords: "notify alert desktop badge mute sound system notifications 通知 提醒 桌面通知 角标 静音 提示音" },
-  // Shortcuts
-  { id: "shortcuts", label: "Keyboard shortcuts", group: "General", page: "shortcuts", icon: "shortcuts", isPage: true, keywords: "shortcut hotkey keybind keyboard browser inbox switch bot mode 快捷键 热键 按键 绑定 键盘" },
-  // Appearance
-  { id: "appearance", label: "Appearance", group: "Appearance", page: "appearance", icon: "appearance", isPage: true, keywords: "theme accent color dark light font size background material mica vibrancy corners density stylesheet css 外观 主题 强调色 颜色 深色 浅色 字体 字号 背景 材质 圆角 密度 样式表" },
-  { id: "color-mode", label: "Color mode", group: "Appearance", section: "Theme", page: "appearance", icon: "appearance", settingId: "color-mode", requiresOwnWindowOrDshItem: "appearance", keywords: "dark light system mode night theme appearance 深色 浅色 暗黑 亮色 黑色 白色 黑夜 白天 深色模式 浅色模式 暗黑模式 亮色模式 夜间模式 黑色主题 跟随系统 颜色模式 明暗" },
-  { id: "theme-picker", label: "Theme", group: "Appearance", section: "Theme", page: "appearance", icon: "appearance", settingId: "theme-picker", keywords: "theme preset fei deepseek vscode import export custom skin 主题 皮肤 预设 导入主题 导出主题 自定义主题 VS Code" },
-  { id: "accent", label: "Accent", group: "Appearance", section: "Theme", page: "appearance", icon: "appearance", settingId: "accent", keywords: "accent color highlight primary tint swatch 强调色 主题色 高亮色 配色" },
-  { id: "colors-bg", label: "Background color", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-bg", keywords: "background color canvas theme colors 背景颜色 背景色 底色 配色" },
-  { id: "colors-text", label: "Text color", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-text", keywords: "text color foreground font color 文字颜色 字体颜色 前景色" },
-  { id: "colors-sidebar", label: "Sidebar", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-sidebar", expandColorsMore: true, keywords: "sidebar color theme more colors 侧栏颜色 侧边栏颜色 颜色" },
-  { id: "colors-bubble", label: "Bubble", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-bubble", expandColorsMore: true, keywords: "bubble color bot message more colors 气泡颜色 消息气泡 颜色" },
-  { id: "colors-card", label: "Card", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-card", expandColorsMore: true, keywords: "card surface color more colors 卡片颜色 颜色" },
-  { id: "colors-user-bubble", label: "Your bubble", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-user", expandColorsMore: true, keywords: "your bubble user message color more colors 你的气泡 用户气泡 颜色" },
-  { id: "colors-user-text", label: "Your bubble text", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-userText", expandColorsMore: true, keywords: "your bubble text user message text color 你的气泡文字 颜色" },
-  { id: "colors-derive", label: "Derive from 2 colors", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "colors-derive", keywords: "derive palette generate 2 colors canvas accent 从两种颜色推导 自动配色 生成主题" },
-  { id: "ui-font", label: "Interface font", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "ui-font", keywords: "font family typeface ui sans pingfang inter yahei 界面字体 字体 字体设置 正文字体" },
-  { id: "code-font", label: "Code font", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "code-font", keywords: "code font monospace jetbrains fira menlo consolas 代码字体 等宽字体 字体" },
-  { id: "font-size", label: "Font size", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "font-size", requiresOwnWindowOrDshItem: "font-size", keywords: "font size text size zoom scale larger smaller 字体 字号 字体大小 文字大小 字体缩放 字太小 字太大 调大 调小" },
-  { id: "line-height", label: "Line height", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "line-height", requiresOwnWindow: true, keywords: "line height spacing leading text 行高 行距 文字间距" },
-  { id: "density", label: "Density", group: "Appearance", page: "appearance", icon: "appearance", settingId: "density", keywords: "density compact standard roomy spacing layout 密度 紧凑 标准 宽松 界面间距" },
-  { id: "window-background", label: "Window background", group: "Appearance", page: "appearance", icon: "appearance", settingId: "window-background", keywords: "background wallpaper picture image gradient blur dim opacity surface 窗口背景 背景图片 壁纸 渐变 模糊 暗化 透明度" },
-  { id: "window-material", label: "Window material", group: "Appearance", section: "Window background", page: "appearance", icon: "appearance", settingId: "window-material", requiresOwnWindow: true, keywords: "window material mica vibrancy acrylic translucent glass blur 窗口材质 毛玻璃 半透明 磨砂 透明效果" },
-  { id: "layout", label: "Message layout", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "message-layout", keywords: "message layout bubble flat width 消息布局 气泡 平铺 排版 text width 正文宽度" },
-  { id: "bubble-width", label: "Bubble width", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "bubble-width", keywords: "bubble width message max width 气泡宽度 消息宽度 宽度" },
-  { id: "text-width", label: "Text width", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "text-width", requiresFlatLayout: true, keywords: "text width flat width reading column 正文宽度 文本宽度 平铺宽度" },
-  { id: "show-thinking", label: "Show thinking", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "show-thinking", keywords: "show thinking reasoning chain of thought thought process 显示思考过程 思考过程 推理过程 思维链" },
-  { id: "motion", label: "Motion", group: "Appearance", page: "appearance", icon: "appearance", settingId: "motion-section", keywords: "motion animation animations effects reduced quiet normal lively 动效 动画 界面动效" },
-  { id: "interface-motion", label: "Interface motion", group: "Appearance", section: "Motion", page: "appearance", icon: "appearance", settingId: "interface-motion", keywords: "interface motion effects full reduced none off transition 界面动效 过渡动画 减弱动态效果 关闭动画" },
-  { id: "bot-animation", label: "Bot animation", group: "Appearance", section: "Motion", page: "appearance", icon: "appearance", settingId: "bot-animation", keywords: "bot animation avatar character quiet normal lively Bot 动效 头像动画 安静 正常 活泼" },
-  { id: "custom-css", label: "Your stylesheet", group: "Appearance", section: "Advanced", page: "appearance", icon: "appearance", settingId: "custom-css", keywords: "stylesheet custom css style override 样式表 自定义样式 自定义 CSS" },
-  { id: "restore-appearance", label: "Restore default appearance", group: "Appearance", section: "Advanced", page: "appearance", icon: "appearance", settingId: "restore-appearance", keywords: "restore reset default appearance theme 恢复默认外观 重置外观 重置主题" },
-  // Models
-  { id: "models", label: "Providers", group: "Models", page: "models", icon: "models", isPage: true, keywords: "api key openai anthropic gemini deepseek openrouter ollama endpoint custom context window max output reasoning retry advanced settings 模型 服务商 模型提供方 密钥 接口 自定义 上下文 推理 重试 高级设置" },
-  { id: "add-provider", label: "Add provider", group: "Models", section: "Providers", page: "models", target: "add", icon: "models", keywords: "add new custom provider openai anthropic gemini deepseek api key endpoint 添加服务商 新增服务商 添加模型 自定义接口" },
-  { id: "local-agents", label: "Local agents", group: "Models", page: "local-agents", icon: "local-agents", isPage: true, keywords: "cli claude codex antigravity acp local agent custom 本地 Agent 本地代理 命令行" },
-  { id: "bot-models", label: "Bot models", group: "Models", page: "bot-models", icon: "bot-models", isPage: true, keywords: "batch switch models bots 批量切换 模型 Bot 模型" },
-  { id: "deepseek-services", label: "DeepSeek services", group: "Models", page: "deepseek-services", icon: "deepseek-services", isPage: true, keywords: "deepseek services ocr tts asr speech voice dictation document 识图 语音 朗读 听写 文档 官方服务" },
-  { id: "svc-ocr", label: "Image and document reading", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-ocr", keywords: "ocr pdf word ppt image document reading parse 识图 图片识别 文档阅读 PDF 解析" },
-  { id: "svc-tts", label: "Read replies aloud", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-tts", keywords: "tts text to speech read aloud audio speak voice 语音 朗读 朗读回复 语音朗读 语音播报 语音合成" },
-  { id: "svc-voice", label: "Voice", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-voice", keywords: "tts voice speaker timbre tone 音色 声音 朗读音色" },
-  { id: "svc-asr", label: "Speech recognition", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-asr", keywords: "asr speech recognition voice input dictation microphone stt 语音识别 语音输入 听写 麦克风 转文字" },
-  { id: "svc-web-search", label: "DeepSeek Web Search", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-web-search", keywords: "deepseek web search api official 官方联网搜索 联网搜索" },
-  // Team
-  { id: "bots", label: "Bots", group: "Team", page: "bots", icon: "bots", isPage: true, keywords: "main bot create private list 机器人 主bot 新建 隐私" },
-  { id: "main-bots", label: "Main Bots", group: "Team", section: "Bots", page: "bots", icon: "bots", settingId: "main-bots", keywords: "main bot primary tile default bot 主 Bot 主磁贴 默认机器人" },
-  { id: "new-bot", label: "New Bot", group: "Team", section: "Bots", page: "bots", target: "new", icon: "bots", keywords: "create add new bot 新建 Bot 创建机器人" },
-  { id: "groups", label: "Group chats", group: "Team", page: "groups", icon: "groups", isPage: true, keywords: "room members admin group create 群聊 群组 成员 管理员" },
-  { id: "schedules", label: "Scheduled tasks", group: "Team", page: "schedules", icon: "schedules", isPage: true, keywords: "cron timer automation schedule task 定时任务 计划任务 周期 自动执行" },
-  // Connect
-  { id: "connectors", label: "Connectors", group: "Extensions", page: "connectors", icon: "connectors", isPage: true, keywords: "github gitlab mail email mailbox notion linear feishu posthog tavily firecrawl mcp 连接器 飞书 邮箱 应用 集成" },
-  { id: "im", label: "IM", group: "Connect", page: "im", icon: "im", isPage: true, keywords: "wechat weixin feishu dingtalk wecom qq telegram discord slack 微信 飞书 钉钉 企微 企业微信 聊天软件 即时通讯" },
-  { id: "phone", label: "Phone", group: "Connect", page: "phone", icon: "phone", isPage: true, keywords: "mobile app qr relay tailscale ssh android ios remote 手机 二维码 远控 配对 移动端" },
-  { id: "phone-access", label: "Phone access", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-access", keywords: "phone access remote enable mobile 手机访问 开启手机远控 远程访问" },
-  { id: "phone-mode", label: "Connection mode", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-mode", keywords: "connection mode relay tailscale ssh reverse tunnel custom server 连接方式 中继 服务器 反向隧道 内网穿透" },
-  { id: "phone-pair", label: "Pair a phone", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-pair", keywords: "pair phone qr code scan 配对手机 显示二维码 扫码配对" },
-  { id: "phone-devices", label: "Paired devices", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-devices", keywords: "paired devices phones revoke disconnect 已配对设备 手机列表" },
-  { id: "api", label: "API", group: "Connect", page: "api", icon: "api", isPage: true, keywords: "token port client external agent mcp api local server 端口 令牌 本地接口" },
-  { id: "api-enable", label: "Enable local API server", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-enable", keywords: "local api server port bind host http enable 启用本地 API 服务 端口 本地服务" },
-  { id: "api-openai-compat", label: "OpenAI compatibility", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-openai-compat", keywords: "openai compat v1 chat completions endpoint OpenAI 兼容 兼容接口" },
-  { id: "api-tokens", label: "Access tokens", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-tokens", keywords: "access tokens bearer api key create revoke 访问令牌 令牌 Token" },
-  { id: "api-audit", label: "Recent API activity", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-audit", keywords: "audit log api requests activity API 活动 审计日志 请求记录" },
-  // Tools
-  { id: "computer", label: "Computer use", group: "Tools", page: "computer", icon: "computer", isPage: true, keywords: "screen accessibility mouse keyboard desktop 电脑操控 屏幕 辅助功能 键鼠" },
-  { id: "computer-enabled", label: "Let Bots use the computer", group: "Tools", section: "Computer use", page: "computer", icon: "computer", settingId: "computer-enabled", keywords: "enable computer use screen control mouse keyboard 允许 Bot 操控电脑 开启电脑操控" },
-  { id: "browser", label: "Browser", group: "Tools", page: "browser", icon: "browser", isPage: true, keywords: "grants site web interactive cookies import login 浏览器 权限 网站 导入 登录" },
-  { id: "browser-plugin", label: "Browser plugin", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-plugin", keywords: "browser plugin bot browser chrome extension 浏览器插件 浏览器引擎 浏览器操控" },
-  { id: "browser-cookies", label: "Import cookies", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-cookies", keywords: "import cookies chrome edge safari arc login session 导入 Cookie 登录态 同步登录" },
-  { id: "browser-grants", label: "Allowed actions", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-grants", keywords: "allowed actions site grants permission web 已允许的操作 网站权限 授权" },
-  { id: "web-search", label: "Web search", group: "Tools", page: "web-search", icon: "web-search", isPage: true, keywords: "web search fetch provider billing deepseek search api credential 联网搜索 网页搜索 搜索引擎 抓取 计费 凭据" },
-  { id: "ws-search-provider", label: "Search provider", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-search-provider", keywords: "search provider engine tavily brave exa serper google bing deepseek 搜索提供方 搜索引擎 联网搜索" },
-  { id: "ws-results-per-search", label: "Results per search", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-results-per-search", keywords: "results per search limit count 每次搜索结果数 搜索条数" },
-  { id: "ws-rate-limit", label: "Search requests per second", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-rate-limit", keywords: "rate limit requests per second qps throttle 每秒搜索请求数 限速 频率" },
-  { id: "ws-send-original", label: "Send original question", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-send-original", keywords: "send original question query context 发送原始问题 原始查询" },
-  { id: "ws-search-billing", label: "Search billing", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-search-billing", keywords: "search billing account api key deepseek 搜索计费 计费方式" },
-  { id: "ws-fetch-provider", label: "Fetch provider", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-fetch-provider", keywords: "web fetch provider http scraper crawler 抓取提供方 网页抓取" },
-  { id: "ws-fetch-billing", label: "Fetch billing", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-fetch-billing", keywords: "fetch billing account api key 抓取计费 网页抓取计费" },
-  { id: "capabilities", label: "Capabilities", group: "Tools", page: "capabilities", icon: "capabilities", isPage: true, keywords: "shared mcp skill pack 能力 技能 技能包" },
-  { id: "secrets", label: "Secrets", group: "Tools", page: "secrets", icon: "secrets", isPage: true, keywords: "encrypt passphrase password keys vault 密钥 加密 口令 密钥管理" },
-  { id: "secret-encrypt", label: "Encryption at rest", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-encrypt", keywords: "encrypt passphrase lock unlock vault password 静态加密 密钥加密 口令 密码保护" },
-  { id: "secret-providers", label: "Shell & external providers", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-providers", keywords: "1password op cli env shell external secret provider 外部密钥源 环境变量" },
-  // Plugins & Usage
-  { id: "plugins", label: "Plugins", group: "Extensions", page: "plugins", icon: "plugins", isPage: true, keywords: "plugin extension browser bot browser mcp registry catalog diagnostics shell bash agent loop 插件 扩展 浏览器 市场 仓库 诊断 命令执行 运行" },
-  { id: "usage", label: "Usage", group: "Usage", page: "usage", icon: "usage", isPage: true, keywords: "tokens cost stats chart spend 用量 统计 消耗 费用" },
-  // About, Privacy, Feedback
-  { id: "about", label: "About DS Bot", group: "About DS Bot", page: "about", icon: "about", isPage: true, keywords: "version update auto-update automatic release github guide walkthrough 关于 版本 更新 自动更新 引导" },
-  { id: "about-updates", label: "Updates", group: "About DS Bot", page: "about", icon: "about", settingId: "about-updates", keywords: "check for updates version upgrade latest 更新 检查更新 升级 版本" },
-  { id: "auto-update", label: "Automatic updates", group: "About DS Bot", section: "Updates", page: "about", icon: "about", settingId: "auto-update", requiresOwnWindow: true, keywords: "auto update automatic download install background 自动更新 自动检查更新" },
-  { id: "update-channel", label: "Update channel", group: "About DS Bot", section: "Updates", page: "about", icon: "about", settingId: "update-channel", requiresOwnWindow: true, keywords: "update channel stable alpha beta preview release 更新通道 稳定版 内测版 测试版" },
-  { id: "settings-guide", label: "Settings guide", group: "About DS Bot", page: "about", icon: "about", settingId: "settings-guide", keywords: "guide walkthrough tour tutorial onboarding replay 设置引导 新手引导 教程" },
-  { id: "release-notes", label: "Release notes", group: "About DS Bot", page: "about", icon: "about", settingId: "release-notes", keywords: "release notes changelog what is new version history 更新日志 变更记录 新版本" },
-  { id: "privacy", label: "Privacy", group: "About DS Bot", page: "privacy", icon: "privacy", isPage: true, keywords: "telemetry analytics usage crash bug error log dsh session log opt out 隐私 遥测 统计 崩溃 错误 日志 数据 关闭" },
-  { id: "privacy-usage", label: "Anonymous usage statistics", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-usage", keywords: "telemetry analytics usage statistics opt out 匿名使用统计 使用统计 遥测 数据收集" },
-  { id: "privacy-errors", label: "Anonymous error reports", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-errors", keywords: "error reports crash telemetry opt out 匿名错误报告 崩溃报告 错误上报" },
-  { id: "privacy-session-log", label: "Upload Session Log to DeepSeek API", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-session-log", keywords: "upload session log deepseek dsh telemetry 上传会话日志 会话日志" },
-  { id: "privacy-feedback-sessions", label: "Send feedback sessions to DeepSeek", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-feedback-sessions", keywords: "send feedback sessions deepseek telemetry 发送反馈会话 反馈数据" },
-  { id: "feedback", label: "Feedback", group: "About DS Bot", page: "feedback", icon: "feedback", isPage: true, keywords: "bug error log diagnostics issue report 反馈 报错 日志 诊断 问题反馈" },
-  { id: "feedback-diagnostics", label: "Diagnostics", group: "About DS Bot", section: "Feedback", page: "feedback", icon: "feedback", settingId: "feedback-diagnostics", keywords: "diagnostics copy report system info 诊断信息 复制诊断" },
-  { id: "feedback-error-log", label: "Error log", group: "About DS Bot", section: "Feedback", page: "feedback", icon: "feedback", settingId: "feedback-error-log", keywords: "error log recent errors open log file 错误日志 最近错误 日志文件" }
-];
-var DSH_KEYWORDS = {
-  account: "account profile login sign in sync billing balance top up 账户 账号 登录 个人资料 余额 账单 充值",
-  plugins: "plugins web search shell bash agent loop extension 插件 网页搜索 命令执行 运行 扩展",
-  "agent-presets": "agent presets persona prompt template standard ptc minimal creator 预设 角色 提示词 模板 标准 模式",
-  "archived-sessions": "archived sessions history chats archive restore 归档 会话 历史 聊天 恢复"
-};
-var DSH_GENERAL_ITEM_META = {
-  "transcript-view": { label: "Transcript view", localeNs: "chat", localeKey: "settings.transcript.title", keywords: "transcript view compact standard detailed verbose collapse folded replies 对话视图 紧凑 详细 折叠 回复展示" },
-  "link-opening": { label: "Link opening", localeNs: "chat", localeKey: "settings.links.title", keywords: "link opening sidebar new tab browser url 链接打开方式 侧栏 新标签页" },
-  "performance-usage": { label: "Performance & usage", localeNs: "chat", localeKey: "settings.performance.title", keywords: "performance usage token speed compact detailed 性能与用量 用量显示 速度" },
-  "developer-tools": { label: "Developer tools", keywords: "developer tools devtools inspect debug console 开发者工具 调试 控制台" }
-};
-var SHORTCUT_KEYWORDS = {
-  palette: "search command palette find 搜索 命令面板",
-  "switch-surface": "classic agent bot mode surface 切换模式 经典模式",
-  inbox: "inbox notifications approvals 收件箱 通知 审批",
-  "prev-chat": "previous conversation chat 上一个对话",
-  "next-chat": "next conversation chat 下一个对话",
-  "history-back": "back history navigate 后退 历史",
-  "history-forward": "forward history navigate 前进 历史",
-  sidebar: "sidebar toggle left panel 侧边栏 切换侧边栏",
-  "right-panel": "right panel toggle inspector 右侧栏 右侧面板",
-  browser: "browser toggle bot browser 浏览器 切换浏览器",
-  terminal: "terminal shell console 终端 打开终端",
-  details: "details info panel 详情 切换详情",
-  memory: "memory panel knowledge 记忆 打开记忆",
-  "new-chat": "new chat conversation 新建对话",
-  "focus-composer": "focus message input composer 聚焦输入框 输入框",
-  "group-search": "search in group find message 群内搜索 搜索消息",
-  "stop-turn": "stop generating cancel abort 停止生成 中断",
-  settings: "open settings preferences 打开设置"
-};
-var ENGINE_PLUGIN_SEARCH_ENTRIES = [
-  { id: "engine:plugins", label: "Engine plugins", page: "plugins", target: "dsh", icon: "plugins", keywords: "engine plugins bundles extensions install 引擎插件 插件 扩展 安装" },
-  { id: "engine:web-search", label: "Web search", page: "plugins", target: "dsh:web-search", icon: "browser", legacyWebSearch: true, keywords: "web search fetch provider billing deepseek search api 联网搜索 网页搜索 搜索引擎 抓取 计费" },
-  { id: "engine:shell", label: "Shell", page: "plugins", target: "dsh:shell", icon: "local-agents", legacyDiag: true, keywords: "shell bash powershell sandbox timeout cwd working directory 命令执行 终端 沙箱 超时" },
-  { id: "engine:agent-loop", label: "Agent loop", page: "plugins", target: "dsh:agent-loop", icon: "models", legacyDiag: true, keywords: "agent loop max parallel tool calls turns 智能体 运行 循环 并行 工具调用" },
-  { id: "engine:subagent", label: "Subagents", page: "plugins", target: "dsh:subagent", icon: "bot-models", legacyDiag: true, surfaceMode: "agent", keywords: "subagents subagent max depth active models 子代理 子智能体 深度" }
-];
-var ENGINE_DIAGNOSTICS_SEARCH_ENTRIES = [
-  { id: "engine:diagnostics", label: "Engine diagnostics", page: "plugins", target: "diagnostics", icon: "plugins", keywords: "engine diagnostics advanced shell agent loop inventory plugin list session global 引擎诊断 高级 诊断 参数 插件列表 全局插件 会话插件" },
-  { id: "engine:plugin-inventory", label: "Plugin list", page: "plugins", target: "diagnostics:inventory", icon: "plugins", keywords: "plugin list inventory session global preset module entry id runtime 插件列表 清单 会话插件 全局插件 预设 模块" },
-  { id: "engine:shell", label: "Shell", page: "plugins", target: "diagnostics:shell", icon: "local-agents", keywords: "shell bash powershell sandbox timeout spill output cwd working directory 命令执行 终端 沙箱 超时" },
-  { id: "engine:agent-loop", label: "Agent loop", page: "plugins", target: "diagnostics:agent-loop", icon: "models", keywords: "agent loop max parallel tool calls turns 智能体 运行 循环 并行 工具调用" },
-  { id: "engine:subagent", label: "Subagents", page: "plugins", target: "diagnostics:subagent", icon: "bot-models", surfaceMode: "agent", keywords: "subagents subagent max depth active models 子代理 子智能体 深度" }
-];
-var PER_KIND = 6;
-var MAX_SETTING_HITS = 16;
-var TITLE_SCORE = 58;
-var CJK_RE = /[\u4e00-\u9fff]/;
-var ZH_FILLER_RE = /^(?:怎么|如何|在哪儿?|哪里|请问|我想|我要|帮我|把)+|^(?:设置|修改|更改|调整|改变|切换|开启|打开|启用|关闭|关掉|关上|禁用|取消|停用|不要|查看|配置|换一下|换个|换成|改一下|改成|设为|设成|调一下|调成|调到|调大|调小|改|换)+|(?:怎么设置|在哪里|在哪|怎么改|怎么开|怎么关|调大|调小|变大|变小|大一点|小一点|关掉|关闭|打开|开启|开关|功能|选项|一下)$/g;
-var normalize = (text) => String(text ?? "").toLowerCase().replace(/[\s_\-/·:：›>]+/g, " ").trim();
-function stripZhFillers(raw) {
-  let out = raw.replace(/\s+/g, "");
-  let prev;
-  do {
-    prev = out;
-    out = out.replace(ZH_FILLER_RE, "");
-  } while (out !== prev && out.length >= 2);
-  return out.replace(/的/g, "");
-}
-function cjkChunks(core) {
-  if (core.length < 3) return [core];
-  const chunks = [];
-  for (let i = 0; i < core.length - 1; i += 2) chunks.push(core.slice(i, i + 2));
-  if (core.length % 2 === 1) chunks.push(core.slice(-2));
-  return [...new Set(chunks)];
-}
-function buildQueryPlan(query) {
-  const str = String(query ?? "");
-  const raw = str.trim().toLowerCase();
-  const norm3 = normalize(str);
-  const tokens = norm3.split(" ").filter(Boolean);
-  const hasCjk = CJK_RE.test(norm3);
-  const stripped = hasCjk ? stripZhFillers(norm3) : "";
-  const core = stripped && stripped !== norm3.replace(/\s+/g, "") && stripped.length >= 2 ? stripped : "";
-  const chunks = hasCjk && tokens.length === 1 && (core || norm3).length >= 4 ? cjkChunks(core || norm3) : [];
-  return { raw, norm: norm3, compact: norm3.replace(/\s+/g, ""), tokens, hasCjk, core, chunks };
-}
-var matchesTokens = (haystack, tokens) => tokens.every((token) => haystack.includes(token));
-function matchSetting(entry, plan) {
-  const { norm: norm3, compact: compact2, tokens, core, chunks } = plan;
-  const titleTexts = [entry.title, entry.label].filter(Boolean).map(normalize);
-  const titleCompacts = titleTexts.map((s) => s.replace(/\s+/g, ""));
-  const metaTexts = [entry.meta, entry.group, entry.section].filter(Boolean).map(normalize);
-  const kwText = entry.kwNorm ?? "";
-  const haystack = entry.haystack;
-  const haystackCompact = entry.haystackCompact;
-  let base = -1;
-  if (matchesTokens(haystack, tokens) || compact2.length >= 2 && haystackCompact.includes(compact2)) {
-    if (titleTexts.some((s) => s === norm3) || titleCompacts.some((s) => s === compact2)) base = 100;
-    else if (titleTexts.some((s) => s.startsWith(norm3)) || titleCompacts.some((s) => s.startsWith(compact2))) base = 86;
-    else if (titleTexts.some((s) => s.includes(norm3)) || titleCompacts.some((s) => s.includes(compact2))) base = 76;
-    else if (titleTexts.some((s) => tokens.every((tok) => s.includes(tok)))) base = 68;
-    else if (tokens.every((tok) => titleTexts.some((s) => s.includes(tok)) || metaTexts.some((s) => s.includes(tok)))) base = 52;
-    else if (entry.kwWords?.some((word) => word === norm3 || word === compact2)) base = 46;
-    else if (tokens.some((tok) => titleTexts.some((s) => s.includes(tok)))) base = 42;
-    else if (kwText.includes(norm3)) base = 36;
-    else base = 28;
-  } else if (core && (haystack.includes(core) || haystackCompact.includes(core))) {
-    if (titleCompacts.some((s) => s === core)) base = 82;
-    else if (titleCompacts.some((s) => s.includes(core))) base = 66;
-    else if (entry.kwWords?.some((word) => word === core)) base = 44;
-    else base = 30;
-  } else if (chunks.length >= 2 && chunks.every((chunk) => haystackCompact.includes(chunk))) {
-    const titleHits = chunks.filter((chunk) => titleCompacts.some((s) => s.includes(chunk))).length;
-    base = titleHits === chunks.length ? 58 : titleHits > 0 ? 38 : 24;
-  }
-  if (base < 0) return -1;
-  let bonus = 0;
-  if (entry.isShortcut) bonus -= 8;
-  else if (!entry.isPage && base < 100) bonus += 4;
-  else if (entry.isPage && base === 100) bonus += 4;
-  else if (entry.isPage && base < 60) bonus -= 4;
-  return base + bonus;
-}
-function settingMeta(entry) {
-  const groupText = entry.group ? t(entry.group) : "";
-  const sectionText = entry.section ? t(entry.section) : "";
-  const titleText = t(entry.label);
-  if (!sectionText || sectionText === groupText || sectionText === titleText) return groupText;
-  if (!groupText) return sectionText;
-  return `${groupText} › ${sectionText}`;
-}
-function buildHaystack(entry, title, meta) {
-  const kwNorm = normalize(entry.keywords ?? "");
-  const kwWords = kwNorm ? kwNorm.split(" ").filter(Boolean) : [];
-  const full2 = normalize(`${entry.label ?? ""} ${title} ${entry.group ?? ""} ${entry.section ?? ""} ${meta} ${entry.keywords ?? ""}`);
-  return {
-    kwNorm,
-    kwWords,
-    haystack: full2,
-    haystackCompact: full2.replace(/\s+/g, "")
-  };
-}
-function dynamicDshItemEntries(dsh) {
-  const items = dsh?.items ?? [];
-  if (items.length === 0) return [];
-  const handled = /* @__PURE__ */ new Set(["appearance", "font-size", "permission", "language", "composer-enter", "session-log-deepseek", "notifications"]);
-  const locale = dsh?.preferences?.locale;
-  const entries3 = [];
-  for (const row of items) {
-    const id = row?.id;
-    if (!id || handled.has(id)) continue;
-    const known = DSH_GENERAL_ITEM_META[id];
-    const hostLabel = typeof row.label === "string" && row.label.trim() !== "" && row.label !== id ? row.label.trim() : "";
-    let prefTitle = "";
-    if (!hostLabel && known?.localeNs && known?.localeKey && typeof locale?.bind === "function") {
-      try {
-        const translated2 = locale.bind(known.localeNs)(known.localeKey);
-        if (translated2 && translated2 !== known.localeKey) prefTitle = translated2;
-      } catch {
-      }
-    }
-    const label = known?.label || hostLabel || id;
-    const title = hostLabel || prefTitle || t(label);
-    const meta = `${t("General")} › ${t("Advanced")}`;
-    const keywords = known?.keywords ?? id;
-    entries3.push({
-      id: `dsh-item:${id}`,
-      kind: "setting",
-      label,
-      group: "General",
-      section: "Advanced",
-      page: "general",
-      icon: "general",
-      settingId: id,
-      expandAdvanced: true,
-      title,
-      meta,
-      ...buildHaystack({ label, group: "General", section: "Advanced", keywords }, title, meta)
-    });
-  }
-  return entries3;
-}
-function shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster }) {
-  const host = ownWindow ? "desktop" : "plugin";
-  const classic = surfaceMode === "agent";
-  const defs = shortcutsForHost(host).filter((def) => def.id !== "shortcuts" && (!def.requiresSurface || hasSurface) && (!def.requiresBrowser || roster?.browser !== false) && (!classic || !def.requiresInbox && !def.requiresDetails && !def.requiresMemory && !def.requiresGroupSearch) && (def.slot === void 0 || def.slot === 0));
-  return defs.map((def) => {
-    const rawLabel = surfaceMode === "agent" && def.classicLabel ? def.classicLabel : def.label;
-    const title = def.slot === 0 ? t("Switch to conversation {n}", { n: "1–9" }) : t(rawLabel);
-    const meta = `${t("General")} › ${t("Keyboard shortcuts")}`;
-    const extraKw = SHORTCUT_KEYWORDS[def.id] ?? (def.slot === 0 ? "quick switch conversation bot 1 9 快速切换 切换对话" : "");
-    const keywords = `shortcut hotkey keybind 快捷键 ${extraKw}`;
-    return {
-      id: `shortcut:${def.id}`,
-      kind: "setting",
-      isShortcut: true,
-      label: rawLabel,
-      group: "General",
-      section: "Keyboard shortcuts",
-      page: "shortcuts",
-      icon: "shortcuts",
-      settingId: `shortcut:${def.id}`,
-      title,
-      meta,
-      ...buildHaystack({ label: rawLabel, group: "General", section: "Keyboard shortcuts", keywords }, title, meta)
-    };
-  });
-}
-function settingEntries({ roster, extra = [], dsh = null, pageAvailable = () => true, hasSurface = false }) {
-  const dshSections = dsh?.sections ?? [];
-  const dshItems = dsh?.items ?? [];
-  const hasDshItemList = dsh !== null && Array.isArray(dsh?.items) && dsh.items.length > 0;
-  const hasDshItem = (id) => dshItems.some((row) => row?.id === id);
-  const hasDshPlugins = dshSections.some((row) => row?.id === "plugins");
-  const hasWebSearch = dshSections.some((row) => row?.id === "web-search");
-  const hasEngineDiagnostics = dshSections.some((row) => row?.id === "engine-diagnostics");
-  const ownWindow = dsh?.ownWindow ?? (dsh === null || dsh === void 0);
-  const flatLayout = layoutOf(roster?.prefs) === "flat";
-  const supportsPluginSubTarget = Boolean(dsh?.pluginSubTarget || dsh?.ownWindow);
-  const surfaceMode = dsh?.surfaceMode ?? "bot";
-  const engineEntries = [
-    ...hasDshPlugins && pageAvailable("plugins") ? ENGINE_PLUGIN_SEARCH_ENTRIES.filter((entry) => (entry.target === "dsh" || supportsPluginSubTarget) && (!entry.legacyWebSearch || !hasWebSearch) && (!entry.legacyDiag || !hasEngineDiagnostics) && (!entry.surfaceMode || entry.surfaceMode === surfaceMode)).map((entry) => {
-      const title = t(entry.label);
-      const meta = t("Engine");
-      return {
-        ...entry,
-        kind: "setting",
-        title,
-        meta,
-        ...buildHaystack({ ...entry, keywords: `dsh engine ${t("Engine")} ${entry.keywords}` }, title, meta)
-      };
-    }) : [],
-    ...hasEngineDiagnostics && pageAvailable("plugins") ? ENGINE_DIAGNOSTICS_SEARCH_ENTRIES.filter((entry) => !entry.surfaceMode || entry.surfaceMode === surfaceMode).map((entry) => {
-      const title = t(entry.label);
-      const meta = `${t("Plugins")} › ${t("Advanced")}`;
-      return {
-        ...entry,
-        kind: "setting",
-        title,
-        meta,
-        ...buildHaystack({ ...entry, keywords: `plugins advanced ${t("Plugins")} ${t("Advanced")} ${entry.keywords}` }, title, meta)
-      };
-    }) : []
-  ];
-  const hasDesktopProxy = Boolean(globalThis.dsBotApp?.proxy);
-  const baseSettings = SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresLearning || roster.learningAvailable === true) && (!entry.requiresOwnWindow || ownWindow) && (!entry.requiresOwnWindowOrDshItem || ownWindow || hasDshItem(entry.requiresOwnWindowOrDshItem)) && (!entry.requiresDshItem || !hasDshItemList || hasDshItem(entry.requiresDshItem)) && (!entry.requiresFlatLayout || flatLayout)).map((entry) => {
-    const title = t(entry.label);
-    const meta = settingMeta(entry);
-    return {
-      ...entry,
-      kind: "setting",
-      title,
-      meta,
-      ...buildHaystack(entry, title, meta)
-    };
-  });
-  const dshExtraEntries = extra.map((row) => {
-    const title = row.label;
-    const meta = t("Engine");
-    return {
-      id: `dsh:${row.id}`,
-      kind: "setting",
-      isPage: true,
-      label: row.label,
-      title,
-      meta,
-      page: "dsh",
-      dshId: row.id,
-      dshRow: row,
-      ...buildHaystack({ label: row.label, keywords: `${row.id} dsh engine ${t("Engine")} ${DSH_KEYWORDS[row.id] ?? ""}` }, title, meta)
-    };
-  });
-  const dshGeneralEntries = pageAvailable("general") ? dynamicDshItemEntries(dsh) : [];
-  const shortcutEntries = pageAvailable("shortcuts") ? shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster }) : [];
-  return [...baseSettings, ...dshExtraEntries, ...dshGeneralEntries, ...engineEntries, ...shortcutEntries];
-}
-function entityEntries({ roster, dsh, device, pageAvailable = () => true }) {
-  const entry = (kind, id, title, group, page, rest) => {
-    const { words = "", ...more } = rest;
-    return { id: `${kind}:${id}`, kind, title, meta: t(group), page, ...more, haystack: normalize(`${title} ${words}`) };
-  };
-  const apps = (roster.connectors?.connectors ?? []).filter((app) => app.id !== "mail");
-  const providers = new Map((roster.models ?? []).filter((model) => model.provider && !isLocalRoute(model.ref)).map((model) => [model.provider, model.providerName ?? model.provider]));
-  const mail = roster.connectors ? [entry("app", "mail", t("Mailbox"), "Connectors", "connectors", { only: "mail", words: "mailbox mail email imap gmail qq 163 126 icloud 邮箱 邮件" })] : [];
-  return [
-    ...mail,
-    ...apps.map((app) => entry("app", app.id, app.name, "Connectors", "connectors", { only: app.id, words: app.id })),
-    ...shownPlugins(device?.plugins, { ownWindow: dsh?.ownWindow }).filter((plugin) => plugin.id !== "builtin:readonly").map((plugin) => entry("plugin", plugin.id, pluginText(plugin, "name") || plugin.id, "Plugins", "plugins", {
-      only: plugin.id,
-      words: [
-        plugin.name,
-        plugin.packageName,
-        plugin.description,
-        pluginText(plugin, "description"),
-        plugin.author,
-        plugin.sourceName,
-        ...Array.isArray(plugin.tags) ? plugin.tags : []
-      ].filter(Boolean).join(" ")
-    })),
-    ...(roster.im?.platforms ?? []).flatMap((id) => {
-      const platform = IM_PLATFORMS.find((one) => one.id === id);
-      return platform ? [entry("im", id, t(platform.name), "IM", "im", { only: id, words: `${platform.name} ${id}` })] : [];
-    }),
-    ...pageAvailable("models") ? [...providers].map(([id, name]) => entry("provider", id, name, "Providers", "models", { target: `provider:${id}`, words: `${id} api key` })) : []
-  ];
-}
-function searchHits(query, context, index = null) {
-  const plan = buildQueryPlan(query);
-  if (plan.tokens.length === 0) return [];
-  const { roster } = context;
-  const named = (text) => matchesTokens(text, plan.tokens) || plan.core !== "" && text.includes(plan.core);
-  const entities = (index?.entities ?? entityEntries(context)).filter((entry) => named(entry.haystack)).slice(0, PER_KIND);
-  const covered = new Set(entities.map((entry) => entry.page));
-  const scoredSettings = (index?.settings ?? settingEntries(context)).map((entry, order) => ({ entry, score: matchSetting(entry, plan), order })).filter((item) => item.score >= 0 && !(item.entry.isPage && item.score < TITLE_SCORE && covered.has(item.entry.page))).sort((a, b2) => b2.score - a.score || a.order - b2.order).slice(0, MAX_SETTING_HITS);
-  const settingsIn = (close) => scoredSettings.filter((item) => item.score >= TITLE_SCORE === close).map((item) => item.entry);
-  const bots = (roster.bots ?? []).map((bot) => ({
-    id: `bot:${bot.id}`,
-    kind: "bot",
-    bot,
-    title: bot.name,
-    meta: modelLine(bot, roster),
-    page: "bots",
-    target: bot.id,
-    haystack: normalize(`${bot.name} ${bot.role ?? ""} ${bot.model ?? bot.appliedModel ?? ""}`)
-  })).filter((entry) => matchesTokens(entry.haystack, plan.tokens)).slice(0, PER_KIND);
-  const rooms = (roster.rooms ?? []).map((room2) => ({
-    id: `room:${room2.id}`,
-    kind: "room",
-    room: room2,
-    title: room2.name,
-    meta: t("{count} members", { count: room2.members?.length ?? 0 }),
-    page: "groups",
-    target: room2.id,
-    haystack: normalize(`${room2.name} ${t("Group chats")}`)
-  })).filter((entry) => matchesTokens(entry.haystack, plan.tokens)).slice(0, PER_KIND);
-  const usable = (roster.models ?? []).filter((entry) => !entry.needsKey && !isLocalRoute(entry.ref));
-  const models2 = usable.filter((entry) => matchesTokens(normalize(`${entry.name ?? ""} ${entry.ref} ${entry.providerName ?? ""}`), plan.tokens)).slice(0, 3).flatMap((entry) => {
-    const name = modelName(entry, usable);
-    const movers = (roster.bots ?? []).filter((bot) => !isLocalRoute(bot.model ?? bot.appliedModel) && (bot.model ?? bot.appliedModel) !== entry.ref);
-    return [
-      { id: `model:${entry.ref}`, kind: "model", title: entry.name ?? entry.ref, meta: entry.providerName ?? entry.ref.split("/")[0], page: "models", target: entry.provider ? `provider:${entry.provider}` : void 0, icon: "models" },
-      movers.length > 0 ? { id: `switch:${entry.ref}`, kind: "action", title: t("Switch Bots to {model}…", { model: name }), meta: t("Bot models"), page: "bot-models", target: entry.ref } : null
-    ].filter(Boolean);
-  });
-  return [...settingsIn(true), ...entities, ...settingsIn(false), ...bots, ...rooms, ...models2];
-}
 
 // src/client/settings-intent-model.js
 init_i18n();

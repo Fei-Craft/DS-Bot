@@ -1,6 +1,7 @@
 // Spanish (es) localization for DS Bot client and DSH settings namespaces.
 
 export const ES = {
+  Preferences: 'Preferencias',
   'Now {value}': 'Ahora {value}',
   'What would you like to change?': '¿Qué quieres cambiar?',
   'Apply': 'Aplicar',

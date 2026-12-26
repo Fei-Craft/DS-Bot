@@ -1,6 +1,7 @@
 // German (de) localization for DS Bot client and DSH settings namespaces.
 
 export const DE = {
+  Preferences: 'Voreinstellungen',
   'Now {value}': 'Jetzt {value}',
   'What would you like to change?': 'Was möchtest du ändern?',
   'Apply': 'Anwenden',

@@ -17,6 +17,7 @@ import { noteClientError } from './diagnostics.js'
 import { t } from './i18n.js'
 import { runningEnterMode } from './enter-key.js'
 import { PREFERENCE_ITEMS, SettingsPreferences } from './settings-preferences.js'
+import { PREFERENCE_GENERAL_ITEMS } from './settings-palette.js'
 import {
   AboutPage, ApiPage, AppearancePage, BotModelsPage, BotSettingsForm, BrowserPage, CapabilitiesPage, CloudAccountPage, ComputerPage, ConnectorsPage,
   CreateBot, DeepSeekServicesPage, FeedbackPage, GroupSettingsForm, ImPage, KeptPrivateSection, LocalAgentsPage, NewGroupForm, PhonePage, PluginsPage,
@@ -30,7 +31,7 @@ const ALIASES = { team: 'bots', extensions: 'plugins', connect: 'im', tools: 'co
 // DSH sections DS Bot's own pages already hold.
 const MERGED_SECTIONS = new Set(['general', 'models', 'plugins', 'web-search', 'engine-diagnostics', 'account'])
 const DIAGNOSTIC_TARGETS = new Set(['shell', 'agent-loop', 'subagent', 'inventory'])
-// DSH General rows placed in Appearance, New Bots, Basics, or Privacy; the rest go under Advanced.
+// DSH General rows placed in Appearance, New Bots, Basics, Preferences, or Privacy; the rest go under Advanced.
 const LOOK_ITEMS = ['appearance', 'font-size']
 const NEW_BOT_ITEMS = ['permission']
 const BASIC_ITEMS = ['language', 'composer-enter']
@@ -88,7 +89,8 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
   const items = (dsh?.items ?? []).map(row => row.id).filter(id => id !== '')
   const newBotDsh = NEW_BOT_ITEMS.filter(id => items.includes(id))
   const basicDsh = BASIC_ITEMS.filter(id => items.includes(id))
-  const more = items.filter(id => !LOOK_ITEMS.includes(id) && !NEW_BOT_ITEMS.includes(id) && !BASIC_ITEMS.includes(id) && !PRIVACY_ITEMS.includes(id))
+  const prefDsh = PREFERENCE_GENERAL_ITEMS.filter(id => items.includes(id))
+  const more = items.filter(id => !LOOK_ITEMS.includes(id) && !NEW_BOT_ITEMS.includes(id) && !BASIC_ITEMS.includes(id) && !PREFERENCE_GENERAL_ITEMS.includes(id) && !PRIVACY_ITEMS.includes(id))
   const prefs = roster.prefs ?? {}
   const readOnly = Boolean(roster?.readOnly)
   const inAgentMode = Boolean(actions.setSurface && actions.surfaceMode?.() === 'agent')
@@ -133,6 +135,8 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
         : dshItem(dsh, 'composer-enter'),
       h(SetRow, { label: t('Always open full settings'), settingId: 'settings-expanded' },
         h(Switch, { label: t('Always open full settings'), on: prefs.settingsExpanded === true, disabled: readOnly, onChange: settingsExpanded => run(actions.setPrefs({ settingsExpanded })) }))),
+    prefDsh.length > 0 ? h(SetSection, { key: 'preferences', title: t('Preferences'), className: 'bt-dsh-items' },
+      ...prefDsh.map(id => dshItem(dsh, id))) : null,
     h(SetSection, { key: 'approvals', title: t('Approvals') },
       h(SetRow, { label: t('Approval model'), className: 'bt-set-model', settingId: 'approval-model' },
         h(ModelMenu, {
@@ -531,7 +535,7 @@ export function settingsPage(page, id, env) {
     case 'models': return h(ProvidersPage, { actions, roster, Section: SetSection })
     case 'local-agents': return h(LocalAgentsPage, { run, ...parts, readOnly })
     // A preset opens the page afresh each time search offers it.
-    case 'bot-models': return h(BotModelsPage, { key: env.requestKey ?? id ?? 'bot-models', roster, actions, run, Section: SetSection, preset: id })
+    case 'bot-models': return h(BotModelsPage, { key: env.requestKey ?? id ?? 'bot-models', roster, actions, run, Section: SetSection, preset: id, onDismissPreset: env.onClearRequest })
     // It reads the DeepSeek key once; a key saved under Providers changes the catalog's key.
     case 'deepseek-services': return h(DeepSeekServicesPage, {
       key: roster.modelsKey ?? '', actions, run, ...parts, Switch, Segmented, readOnly,
@@ -540,7 +544,7 @@ export function settingsPage(page, id, env) {
     })
     case 'bots': return h(BotsPage, { roster, actions, run })
     case 'groups': return h(GroupsPage, { roster, actions, run })
-    case 'schedules': return h(SchedulesPage, { key: env.requestKey ?? id ?? 'schedules', roster, actions, start: id ?? undefined })
+    case 'schedules': return h(SchedulesPage, { key: env.requestKey ?? id ?? 'schedules', roster, actions, start: id ?? undefined, onClearStart: env.onClearRequest })
     case 'connectors': return h(ConnectorsPage, { roster, actions, only: env.only, routeStateRef: env.connectorStateRef })
     case 'plugins': return h(PluginsPage, {
       roster, actions, viewCache: env.pluginsView, only: env.only, ...parts,
