@@ -10,19 +10,171 @@
 // 2. Safe startup retirement of legacy active `bot.tasks[]` and `task:*` coordination rows
 //    so teams upgrading from v0.3.9–v0.4.3 never stall or lose historical chat segments.
 // 3. Explicit `bot/unsupported` rejections for retired endpoints (`bot-move-to-background`, etc.).
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs'
+import { closeSync, fstatSync, openSync, readSync, rmSync } from 'node:fs'
+import { mkdir, open, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { syncDirSync } from './files.js'
+import { assertNotDirectory, replaceFile, syncDir } from './files.js'
 import { HISTORY_TIMEOUT_MS, SEND_CONFIRM_CLAIM_WAIT_MS, SOURCE_KIND, safeSendConfirmErrorCode } from './constants.js'
 import { cleanText } from './diagnostics.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 import { isTerminalTaskStatus } from '../shared/task-status.js'
 
 const MAX_INSPECTED_SESSIONS = 128
+const MAX_ADMITTED_SESSIONS = 256
+const MAX_ADMITTED_OWNERS = 256
+const MAX_ADMITTED_RPC_IDS_PER_SESSION = 400
+const MAX_ADMITTED_RPC_IDS_PER_OWNER = 400
+const MAX_SESSION_DURABILITY_SOFT = 400
+const MAX_SESSION_DURABILITY_HARD = 2000
 const MAX_REISSUED_RPC_IDS = 128
+const MAX_DURABLE_REISSUED_PER_OWNER = 256
+const MAX_DURABLE_ADMISSIONS = 2000
+const MAX_DURABLE_SEND_INDEX_ENTRIES = MAX_DURABLE_ADMISSIONS * 2
+const MAX_DURABLE_SESSIONS_PER_REQUEST = 16
+const MAX_ADMISSIONS_AGE_MS = 7 * 24 * 3600_000
+const SEND_ADMISSIONS_COMPACT_LINES = 4000
+const SEND_ADMISSIONS_COMPACT_BYTES = 512 * 1024
+const SEND_ADMISSIONS_COMPACT_TARGET_BYTES = 256 * 1024
+const SEND_ADMISSIONS_MAX_LOAD_BYTES = 2 * 1024 * 1024
+const SEND_ADMISSIONS_COMPACT_COOLDOWN_MS = 60_000
 const MAX_SETTLED_TASKS = 50
 const MAX_ARCHIVED_TASK_FALLBACK = 2000
 const MAX_TIMER_MS = 2_147_483_647
+
+const DATASYNC_UNSUPPORTED = new Set(['ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EINVAL'])
+
+const touchMapEntry = (map, key, value) => {
+  map.delete(key)
+  map.set(key, value)
+}
+
+const evictMapToLimit = (map, limit) => {
+  while (map.size > limit) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
+
+const parseSendAdmissionLine = (trimmed) => {
+  try {
+    const entry = JSON.parse(trimmed)
+    if (typeof entry?.o !== 'string' || entry.o === ''
+      || typeof entry?.r !== 'string' || entry.r === ''
+      || typeof entry?.s !== 'string' || entry.s === ''
+      || (entry?.a !== undefined && (typeof entry.a !== 'string' || entry.a === ''))) {
+      return null
+    }
+    return {
+      o: entry.o,
+      r: entry.r,
+      s: entry.s,
+      ...(entry.a !== undefined ? { a: entry.a } : {}),
+      ...(typeof entry.t === 'number' && Number.isFinite(entry.t) ? { t: entry.t } : {}),
+    }
+  } catch {
+    return null
+  }
+}
+
+const parseSendAdmissionsText = (raw, { skippedPrefix = false } = {}) => {
+  let body = raw
+  if (skippedPrefix) {
+    const firstNewline = body.indexOf('\n')
+    body = firstNewline === -1 ? '' : body.slice(firstNewline + 1)
+  }
+  const entries = []
+  let healthy = true
+  let lineCount = 0
+  for (const line of body.split('\n')) {
+    const trimmed = line.trim()
+    if (trimmed === '') continue
+    lineCount += 1
+    const entry = parseSendAdmissionLine(trimmed)
+    if (entry === null) {
+      healthy = false
+      continue
+    }
+    entries.push(entry)
+  }
+  return {
+    entries,
+    healthy,
+    lineCount,
+    endsWithNewline: raw.length === 0 || raw.endsWith('\n'),
+  }
+}
+
+const writeAll = async (fh, buf) => {
+  let offset = 0
+  while (offset < buf.length) {
+    const { bytesWritten } = await fh.write(buf, offset, buf.length - offset)
+    if (bytesWritten <= 0) throw new Error('short write while persisting send-admissions index')
+    offset += bytesWritten
+  }
+}
+
+const flushFileHandle = async (fh, { fullSync = false } = {}) => {
+  if (fullSync || typeof fh.datasync !== 'function') {
+    await fh.sync()
+    return
+  }
+  try {
+    await fh.datasync()
+  } catch (error) {
+    if (DATASYNC_UNSUPPORTED.has(error?.code)) {
+      await fh.sync()
+      return
+    }
+    throw error
+  }
+}
+
+const readTailTextAsync = async (filePath, maxBytes) => {
+  const fh = await open(filePath, 'r')
+  try {
+    const st = await fh.stat()
+    assertNotDirectory(st, filePath, 'read')
+    const fileSize = st.size
+    if (fileSize <= 0) return { raw: '', fileSize: 0, skippedPrefix: false }
+    const skippedPrefix = fileSize > maxBytes
+    const start = skippedPrefix ? fileSize - maxBytes : 0
+    const toRead = fileSize - start
+    const buf = Buffer.allocUnsafe(toRead)
+    let pos = 0
+    while (pos < toRead) {
+      const { bytesRead } = await fh.read(buf, pos, toRead - pos, start + pos)
+      if (bytesRead <= 0) break
+      pos += bytesRead
+    }
+    return { raw: buf.subarray(0, pos).toString('utf8'), fileSize, skippedPrefix }
+  } finally {
+    await fh.close().catch(() => {})
+  }
+}
+
+const readTailTextSync = (filePath, maxBytes) => {
+  const fd = openSync(filePath, 'r')
+  try {
+    const st = fstatSync(fd)
+    assertNotDirectory(st, filePath, 'read')
+    const fileSize = st.size
+    if (fileSize <= 0) return { raw: '', fileSize: 0, skippedPrefix: false }
+    const skippedPrefix = fileSize > maxBytes
+    const start = skippedPrefix ? fileSize - maxBytes : 0
+    const toRead = fileSize - start
+    const buf = Buffer.allocUnsafe(toRead)
+    let pos = 0
+    while (pos < toRead) {
+      const bytesRead = readSync(fd, buf, pos, toRead - pos, start + pos)
+      if (bytesRead <= 0) break
+      pos += bytesRead
+    }
+    return { raw: buf.subarray(0, pos).toString('utf8'), fileSize, skippedPrefix }
+  } finally {
+    try { closeSync(fd) } catch {}
+  }
+}
 
 const retiredError = (message = 'Per-Bot background task sessions have been retired. Queue your message or delegate to another Bot.') =>
   Object.assign(new Error(message), { code: 'bot/unsupported' })
@@ -35,12 +187,69 @@ export function install(rt) {
   const admittedLogicalRpcIds = new Map() // ownerKey -> Map<rpcId, { sessionId, durable, durableSessionId, userMessage }>
   const sessionRpcDurability = new Map() // sessionId -> Map<rpcId, { durable, userMessage }>
   const inspectedSettledSessionRpcIds = new Map() // immutable sessionId -> Map<rpcId, { userMessage: boolean }>
-  const reissuedRpcIds = new Map()
+  const reissuedRpcIds = new Map() // scope -> Map<fromRpcId, toRpcId>
   const durableReissuedRpcIds = new Map() // ownerKey -> Map<fromRpcId, toRpcId>
   const sendAdmissionsPath = typeof rt.home === 'string' && rt.home !== '' ? join(rt.home, 'send-admissions.jsonl') : undefined
   let durableSendIndexLoaded = false
   let durableSendIndexHealthy = true
+  let durableSendIndexLoadPromise = null
+  let sendAdmissionsBytes = 0
+  let sendAdmissionsLines = 0
+  let sendAdmissionsKnownCreated = false
+  let needsLeadingNewline = false
+  let nextCompactLines = SEND_ADMISSIONS_COMPACT_LINES
+  let nextCompactBytes = SEND_ADMISSIONS_COMPACT_BYTES
+  let lastCompactionFailedAt = 0
+  let compactSeq = 0
+  let pendingBatch = []
+  let activeFlushPromise = null
+  let sendAdmissionsWriteQueue = Promise.resolve()
   const durableSendIndex = new Map() // ownerKey -> Map<requestId, Set<sessionId>>
+  const durableSendOrder = new Map() // `${ownerKey}\0${requestId}` -> [ownerKey, requestId]
+
+  const hasLiveSessionOwner = id => rt.agentOf?.(id) !== undefined
+    || rt.chatOwners?.has?.(id) === true
+    || rt.groupOwners?.has?.(id) === true
+    || rt.roomOwners?.has?.(id) === true
+
+  const logicalOwnerOf = (ref) => {
+    if (ref === undefined) return undefined
+    const taskOwner = rt.taskOwners?.get(ref)
+    if (taskOwner !== undefined) return taskOwner.roomId !== undefined ? { roomId: taskOwner.roomId } : { botId: taskOwner.botId }
+    const botId = rt.chatOwners?.get(ref)
+    if (botId !== undefined) return { botId }
+    const groupOwner = rt.groupOwners?.get(ref)
+    if (groupOwner !== undefined) return { roomId: groupOwner.roomId }
+    const past = rt.pastOwners?.get(ref)
+    if (past !== undefined) return past.roomId !== undefined ? { roomId: past.roomId } : { botId: past.botId }
+    const bot = rt.botOf?.(ref)
+    if (bot !== undefined) return { botId: bot.id }
+    const room = rt.roomOf?.(ref)
+    if (room !== undefined) return { roomId: room.id }
+    return undefined
+  }
+
+  const ownerKeyOf = (owner) => {
+    if (owner === undefined) return undefined
+    if (owner.roomId !== undefined) return `room:${owner.roomId}`
+    if (owner.botId !== undefined) return `bot:${owner.botId}`
+    return undefined
+  }
+
+  const evictSessionMap = (map, limit) => {
+    while (map.size > limit) {
+      let victim
+      for (const sid of map.keys()) {
+        if (!hasLiveSessionOwner(sid)) {
+          victim = sid
+          break
+        }
+      }
+      if (victim === undefined) victim = map.keys().next().value
+      if (victim === undefined) break
+      map.delete(victim)
+    }
+  }
 
   const addDurableReissueAlias = (ownerKey, fromRpcId, toRpcId) => {
     if (typeof ownerKey !== 'string' || ownerKey === ''
@@ -50,11 +259,44 @@ export function install(rt) {
     let aliases = durableReissuedRpcIds.get(ownerKey)
     if (aliases === undefined) {
       aliases = new Map()
-      durableReissuedRpcIds.set(ownerKey, aliases)
     }
-    if (aliases.get(fromRpcId) === toRpcId) return false
-    aliases.set(fromRpcId, toRpcId)
+    touchMapEntry(durableReissuedRpcIds, ownerKey, aliases)
+    evictMapToLimit(durableReissuedRpcIds, MAX_ADMITTED_OWNERS)
+    if (aliases.get(fromRpcId) === toRpcId) {
+      touchMapEntry(aliases, fromRpcId, toRpcId)
+      return false
+    }
+    touchMapEntry(aliases, fromRpcId, toRpcId)
+    evictMapToLimit(aliases, MAX_DURABLE_REISSUED_PER_OWNER)
     return true
+  }
+
+  const evictDurableSendOwners = () => {
+    while (durableSendIndex.size > MAX_ADMITTED_OWNERS) {
+      const oldestOwner = durableSendIndex.keys().next().value
+      if (oldestOwner === undefined) break
+      const ownerMap = durableSendIndex.get(oldestOwner)
+      durableSendIndex.delete(oldestOwner)
+      if (ownerMap !== undefined) {
+        for (const reqId of ownerMap.keys()) {
+          durableSendOrder.delete(`${oldestOwner}\0${reqId}`)
+        }
+      }
+    }
+  }
+
+  const evictGlobalDurableSends = () => {
+    while (durableSendOrder.size > MAX_DURABLE_SEND_INDEX_ENTRIES) {
+      const first = durableSendOrder.entries().next().value
+      if (first === undefined) break
+      const [orderKey, [evictOwner, evictReq]] = first
+      durableSendOrder.delete(orderKey)
+      const byRequest = durableSendIndex.get(evictOwner)
+      if (byRequest !== undefined) {
+        byRequest.delete(evictReq)
+        if (byRequest.size === 0) durableSendIndex.delete(evictOwner)
+      }
+    }
   }
 
   const addDurableSendEntry = (ownerKey, requestId, sessionId, alias) => {
@@ -63,17 +305,35 @@ export function install(rt) {
     let byRequest = durableSendIndex.get(ownerKey)
     if (byRequest === undefined) {
       byRequest = new Map()
-      durableSendIndex.set(ownerKey, byRequest)
     }
+    touchMapEntry(durableSendIndex, ownerKey, byRequest)
+    evictDurableSendOwners()
     let sessions = byRequest.get(requestId)
     if (sessions === undefined) {
       sessions = new Set()
-      byRequest.set(requestId, sessions)
+    }
+    touchMapEntry(byRequest, requestId, sessions)
+    if (byRequest.size > MAX_DURABLE_ADMISSIONS) {
+      const oldestReq = byRequest.keys().next().value
+      if (oldestReq !== undefined) {
+        byRequest.delete(oldestReq)
+        durableSendOrder.delete(`${ownerKey}\0${oldestReq}`)
+      }
     }
     if (!sessions.has(sessionId)) {
       sessions.add(sessionId)
       changed = true
+    } else {
+      sessions.delete(sessionId)
+      sessions.add(sessionId)
     }
+    while (sessions.size > MAX_DURABLE_SESSIONS_PER_REQUEST) {
+      const oldestSid = sessions.values().next().value
+      if (oldestSid === undefined) break
+      sessions.delete(oldestSid)
+    }
+    touchMapEntry(durableSendOrder, `${ownerKey}\0${requestId}`, [ownerKey, requestId])
+    evictGlobalDurableSends()
     if (typeof alias === 'string' && alias !== '' && alias !== requestId) {
       if (addDurableReissueAlias(ownerKey, requestId, alias)) changed = true
       if (addDurableSendEntry(ownerKey, alias, sessionId)) changed = true
@@ -81,43 +341,15 @@ export function install(rt) {
     return changed
   }
 
-  const loadDurableSendIndex = () => {
-    if (durableSendIndexLoaded) return durableSendIndexHealthy
-    durableSendIndexLoaded = true
-    if (sendAdmissionsPath === undefined) {
-      durableSendIndexHealthy = false
-      return false
+  const applyLoadedSendAdmissions = ({ raw, fileSize, skippedPrefix }) => {
+    const { entries, healthy, lineCount, endsWithNewline } = parseSendAdmissionsText(raw, { skippedPrefix })
+    for (const entry of entries) {
+      addDurableSendEntry(entry.o, entry.r, entry.s, entry.a)
     }
-    let raw
-    try {
-      raw = readFileSync(sendAdmissionsPath, 'utf8')
-    } catch (error) {
-      if (error?.code === 'ENOENT') {
-        durableSendIndexHealthy = true
-        return true
-      }
-      durableSendIndexHealthy = false
-      rt.warn?.('ds-bot: could not read send-admissions index %s; fresh sends will run cold dedupe: %s', sendAdmissionsPath, error?.message ?? error)
-      return false
-    }
-    let healthy = true
-    for (const line of raw.split('\n')) {
-      const trimmed = line.trim()
-      if (trimmed === '') continue
-      try {
-        const entry = JSON.parse(trimmed)
-        if (typeof entry?.o !== 'string' || entry.o === ''
-          || typeof entry?.r !== 'string' || entry.r === ''
-          || typeof entry?.s !== 'string' || entry.s === ''
-          || (entry?.a !== undefined && (typeof entry.a !== 'string' || entry.a === ''))) {
-          healthy = false
-          continue
-        }
-        addDurableSendEntry(entry.o, entry.r, entry.s, entry.a)
-      } catch {
-        healthy = false
-      }
-    }
+    sendAdmissionsBytes = fileSize
+    sendAdmissionsLines = skippedPrefix ? Math.max(lineCount, SEND_ADMISSIONS_COMPACT_LINES + 1) : lineCount
+    sendAdmissionsKnownCreated = true
+    needsLeadingNewline = !endsWithNewline
     if (!healthy) {
       durableSendIndexHealthy = false
       rt.warn?.('ds-bot: send-admissions index %s contains invalid lines; fresh sends will run cold dedupe', sendAdmissionsPath)
@@ -125,46 +357,174 @@ export function install(rt) {
     return durableSendIndexHealthy
   }
 
-  const recordSendAttempt = ({ ref, sessionId, requestId, promptRequestId } = {}) => {
-    if (typeof requestId !== 'string' || requestId === '' || requestId.startsWith('im:') || requestId.startsWith('api:')) return false
-    if (typeof sessionId !== 'string' || sessionId === '') return false
-    const ownerKey = ownerKeyOf(logicalOwnerOf(sessionId) ?? logicalOwnerOf(ref))
-    if (ownerKey === undefined) return false
-    const alias = typeof promptRequestId === 'string' && promptRequestId !== '' && promptRequestId !== requestId
-      ? promptRequestId
-      : undefined
-    loadDurableSendIndex()
-    if (!addDurableSendEntry(ownerKey, requestId, sessionId, alias)) return durableSendIndexHealthy
+  const ensureDurableSendIndexLoaded = async () => {
+    if (durableSendIndexLoaded) return durableSendIndexHealthy
+    if (sendAdmissionsPath === undefined) {
+      durableSendIndexLoaded = true
+      durableSendIndexHealthy = false
+      return false
+    }
+    if (durableSendIndexLoadPromise !== null) return durableSendIndexLoadPromise
+    const loadPromise = (async () => {
+      try {
+        const data = await readTailTextAsync(sendAdmissionsPath, SEND_ADMISSIONS_MAX_LOAD_BYTES)
+        if (durableSendIndexLoaded) return durableSendIndexHealthy
+        durableSendIndexLoaded = true
+        return applyLoadedSendAdmissions(data)
+      } catch (error) {
+        if (durableSendIndexLoaded) return durableSendIndexHealthy
+        durableSendIndexLoaded = true
+        if (error?.code === 'ENOENT') {
+          durableSendIndexHealthy = true
+          sendAdmissionsBytes = 0
+          sendAdmissionsLines = 0
+          sendAdmissionsKnownCreated = false
+          needsLeadingNewline = false
+          return true
+        }
+        durableSendIndexHealthy = false
+        rt.warn?.('ds-bot: could not read send-admissions index %s; fresh sends will run cold dedupe: %s', sendAdmissionsPath, error?.message ?? error)
+        return false
+      } finally {
+        if (durableSendIndexLoadPromise === loadPromise) durableSendIndexLoadPromise = null
+      }
+    })()
+    durableSendIndexLoadPromise = loadPromise
+    return loadPromise
+  }
+
+  const loadDurableSendIndexSync = () => {
+    if (durableSendIndexLoaded) return durableSendIndexHealthy
+    durableSendIndexLoaded = true
     if (sendAdmissionsPath === undefined) {
       durableSendIndexHealthy = false
       return false
     }
-    let fd
     try {
-      const dir = dirname(sendAdmissionsPath)
-      const created = !existsSync(sendAdmissionsPath)
-      if (created) mkdirSync(dir, { recursive: true })
-      fd = openSync(sendAdmissionsPath, 'a', 0o600)
-      const record = {
-        o: ownerKey,
-        r: requestId,
-        s: sessionId,
-        ...(alias !== undefined ? { a: alias } : {}),
-        t: Date.now(),
+      const data = readTailTextSync(sendAdmissionsPath, SEND_ADMISSIONS_MAX_LOAD_BYTES)
+      return applyLoadedSendAdmissions(data)
+    } catch (error) {
+      if (error?.code === 'ENOENT') {
+        durableSendIndexHealthy = true
+        sendAdmissionsBytes = 0
+        sendAdmissionsLines = 0
+        sendAdmissionsKnownCreated = false
+        needsLeadingNewline = false
+        return true
       }
-      const buf = Buffer.from(`${JSON.stringify(record)}\n`, 'utf8')
-      let offset = 0
-      while (offset < buf.length) {
-        offset += writeSync(fd, buf, offset, buf.length - offset)
+      durableSendIndexHealthy = false
+      rt.warn?.('ds-bot: could not read send-admissions index %s; fresh sends will run cold dedupe: %s', sendAdmissionsPath, error?.message ?? error)
+      return false
+    }
+  }
+
+  const shouldCompactSendAdmissions = () => {
+    if (sendAdmissionsPath === undefined) return false
+    if (lastCompactionFailedAt !== 0 && Date.now() - lastCompactionFailedAt < SEND_ADMISSIONS_COMPACT_COOLDOWN_MS) {
+      return false
+    }
+    return sendAdmissionsLines > nextCompactLines || sendAdmissionsBytes > nextCompactBytes
+  }
+
+  const compactSendAdmissions = async () => {
+    if (sendAdmissionsPath === undefined) return false
+    const dir = dirname(sendAdmissionsPath)
+    const tempPath = `${sendAdmissionsPath}.${process.pid}.${Date.now()}.${++compactSeq}.tmp`
+    let fh
+    let tempCreated = false
+    try {
+      const data = await readTailTextAsync(sendAdmissionsPath, SEND_ADMISSIONS_MAX_LOAD_BYTES)
+      const { entries } = parseSendAdmissionsText(data.raw, { skippedPrefix: data.skippedPrefix })
+      const now = Date.now()
+      const deduped = new Map()
+      for (const entry of entries) {
+        const key = `${entry.o}\0${entry.r}\0${entry.s}\0${entry.a ?? ''}`
+        touchMapEntry(deduped, key, entry)
       }
-      fsyncSync(fd)
-      closeSync(fd)
-      fd = undefined
-      if (created) syncDirSync(dir)
+      const retained = [...deduped.values()].filter((entry) => {
+        if (entry.t === undefined) return true
+        if (now - entry.t <= MAX_ADMISSIONS_AGE_MS) return true
+        return hasLiveSessionOwner(entry.s)
+      })
+      const bounded = retained.length > MAX_DURABLE_ADMISSIONS
+        ? retained.slice(retained.length - MAX_DURABLE_ADMISSIONS)
+        : retained
+      const serialized = bounded.map(entry => JSON.stringify(entry))
+      let totalBytes = 0
+      const byteLengths = serialized.map((line) => {
+        const len = Buffer.byteLength(line, 'utf8') + 1
+        totalBytes += len
+        return len
+      })
+      let startIdx = 0
+      while (totalBytes > SEND_ADMISSIONS_COMPACT_TARGET_BYTES && serialized.length - startIdx > 1) {
+        totalBytes -= byteLengths[startIdx]
+        startIdx += 1
+      }
+      const finalLines = startIdx > 0 ? serialized.slice(startIdx) : serialized
+      const buf = Buffer.from(finalLines.length > 0 ? `${finalLines.join('\n')}\n` : '', 'utf8')
+      fh = await open(tempPath, 'wx', 0o600)
+      tempCreated = true
+      if (buf.length > 0) await writeAll(fh, buf)
+      await flushFileHandle(fh, { fullSync: true })
+      await fh.close()
+      fh = undefined
+      await replaceFile(tempPath, sendAdmissionsPath)
+      tempCreated = false
+      await syncDir(dir)
+      sendAdmissionsBytes = buf.length
+      sendAdmissionsLines = finalLines.length
+      sendAdmissionsKnownCreated = true
+      needsLeadingNewline = false
+      nextCompactLines = Math.max(SEND_ADMISSIONS_COMPACT_LINES, finalLines.length * 2)
+      nextCompactBytes = Math.max(SEND_ADMISSIONS_COMPACT_BYTES, buf.length * 2)
+      lastCompactionFailedAt = 0
       return true
     } catch (error) {
-      if (fd !== undefined) {
-        try { closeSync(fd) } catch {}
+      if (fh !== undefined) {
+        try { await fh.close() } catch {}
+      }
+      if (tempCreated) {
+        await unlink(tempPath).catch(() => {})
+      }
+      lastCompactionFailedAt = Date.now()
+      rt.warn?.('ds-bot: could not compact send-admissions index %s: %s', sendAdmissionsPath, error?.message ?? error)
+      return false
+    }
+  }
+
+  const appendSendAdmissionRecords = async (records) => {
+    if (sendAdmissionsPath === undefined) {
+      durableSendIndexHealthy = false
+      return false
+    }
+    const dir = dirname(sendAdmissionsPath)
+    const created = !sendAdmissionsKnownCreated
+    const prefix = needsLeadingNewline ? '\n' : ''
+    const payload = `${prefix}${records.map(rec => JSON.stringify(rec)).join('\n')}\n`
+    const buf = Buffer.from(payload, 'utf8')
+    let fh
+    try {
+      try {
+        fh = await open(sendAdmissionsPath, 'a', 0o600)
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error
+        await mkdir(dir, { recursive: true })
+        fh = await open(sendAdmissionsPath, 'a', 0o600)
+      }
+      await writeAll(fh, buf)
+      await flushFileHandle(fh, { fullSync: created })
+      await fh.close()
+      fh = undefined
+      if (created) await syncDir(dir)
+      sendAdmissionsKnownCreated = true
+      needsLeadingNewline = false
+      sendAdmissionsBytes += buf.length
+      sendAdmissionsLines += records.length
+      return true
+    } catch (error) {
+      if (fh !== undefined) {
+        try { await fh.close() } catch {}
       }
       durableSendIndexHealthy = false
       rt.warn?.('ds-bot: could not append send-admissions index %s; fresh sends will run cold dedupe: %s', sendAdmissionsPath, error?.message ?? error)
@@ -172,20 +532,124 @@ export function install(rt) {
     }
   }
 
+  const drainPendingBatch = () => {
+    if (activeFlushPromise !== null) return activeFlushPromise
+    const flushPromise = sendAdmissionsWriteQueue.then(async () => {
+      try {
+        while (pendingBatch.length > 0) {
+          const batch = pendingBatch.splice(0, pendingBatch.length)
+          let ok = false
+          try {
+            await ensureDurableSendIndexLoaded()
+            // Re-touch in-memory entries after lazy disk load so newly recorded
+            // entries stay MRU and cannot be evicted by older lines loaded from disk.
+            if (!disposed) {
+              for (const item of batch) {
+                addDurableSendEntry(item.record.o, item.record.r, item.record.s, item.record.a)
+              }
+            }
+            ok = await appendSendAdmissionRecords(batch.map(item => item.record))
+            if (ok && !disposed && shouldCompactSendAdmissions()) {
+              await compactSendAdmissions()
+            }
+          } catch (error) {
+            durableSendIndexHealthy = false
+            rt.warn?.('ds-bot: could not flush send-admissions index %s; fresh sends will run cold dedupe: %s', sendAdmissionsPath, error?.message ?? error)
+            ok = false
+          }
+          for (const item of batch) item.resolve(ok)
+        }
+      } finally {
+        if (activeFlushPromise === flushPromise) activeFlushPromise = null
+        if (pendingBatch.length > 0) void drainPendingBatch()
+      }
+    })
+    activeFlushPromise = flushPromise
+    sendAdmissionsWriteQueue = flushPromise.then(() => {}, () => {})
+    return flushPromise
+  }
+
+  const recordSendAttempt = ({ ref, sessionId, requestId, promptRequestId } = {}) => {
+    if (disposed) return Promise.resolve(false)
+    if (typeof requestId !== 'string' || requestId === '' || requestId.startsWith('im:') || requestId.startsWith('api:')) return Promise.resolve(false)
+    if (typeof sessionId !== 'string' || sessionId === '') return Promise.resolve(false)
+    const ownerKey = ownerKeyOf(logicalOwnerOf(sessionId) ?? logicalOwnerOf(ref))
+    if (ownerKey === undefined) return Promise.resolve(false)
+    const alias = typeof promptRequestId === 'string' && promptRequestId !== '' && promptRequestId !== requestId
+      ? promptRequestId
+      : undefined
+    const changed = addDurableSendEntry(ownerKey, requestId, sessionId, alias)
+    if (!changed) {
+      if (activeFlushPromise !== null || pendingBatch.length > 0) {
+        return drainPendingBatch().then(() => durableSendIndexHealthy)
+      }
+      return Promise.resolve(durableSendIndexHealthy)
+    }
+    if (sendAdmissionsPath === undefined) {
+      durableSendIndexHealthy = false
+      return Promise.resolve(false)
+    }
+    const record = {
+      o: ownerKey,
+      r: requestId,
+      s: sessionId,
+      ...(alias !== undefined ? { a: alias } : {}),
+      t: Date.now(),
+    }
+    return new Promise((resolve) => {
+      pendingBatch.push({ record, resolve })
+      void drainPendingBatch()
+    })
+  }
+
+  const releaseSessionAdmissions = (sessionId, { reason } = {}) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    admittedRpcIds.delete(sessionId)
+    sessionRpcDurability.delete(sessionId)
+    reissuedRpcIds.delete(sessionId)
+    if (reason === 'bot-deleted' || reason === 'room-deleted' || reason === 'agent-removed' || reason === 'task-pruned') {
+      inspectedSettledSessionRpcIds.delete(sessionId)
+    }
+    if (reason === 'bot-deleted' || reason === 'room-deleted') {
+      const ownerKey = ownerKeyOf(logicalOwnerOf(sessionId))
+      if (ownerKey !== undefined) {
+        admittedLogicalRpcIds.delete(ownerKey)
+        reissuedRpcIds.delete(ownerKey)
+      }
+    }
+  }
+  const offSessionReleased = rt.onSessionReleased?.(releaseSessionAdmissions)
+
   ctx.effect?.(() => () => {
     disposed = true
+    offSessionReleased?.()
     for (const finish of [...activeAdmissionWaiters]) finish()
-    stopRetiringTasks()
+    const retireDone = stopRetiringTasks()
+    const hasPendingWrites = activeFlushPromise !== null || pendingBatch.length > 0
+    const writesDone = hasPendingWrites ? drainPendingBatch() : sendAdmissionsWriteQueue
     admittedRpcIds.clear()
     admittedLogicalRpcIds.clear()
     sessionRpcDurability.clear()
     inspectedSettledSessionRpcIds.clear()
     reissuedRpcIds.clear()
-    durableReissuedRpcIds.clear()
-    durableSendIndex.clear()
-    durableSendIndexLoaded = false
-    durableSendIndexHealthy = true
     archivedTaskSessions.clear()
+    const clearDurableState = () => {
+      durableReissuedRpcIds.clear()
+      durableSendIndex.clear()
+      durableSendOrder.clear()
+      durableSendIndexLoaded = false
+      durableSendIndexHealthy = true
+      durableSendIndexLoadPromise = null
+      sendAdmissionsBytes = 0
+      sendAdmissionsLines = 0
+      sendAdmissionsKnownCreated = false
+      needsLeadingNewline = false
+      nextCompactLines = SEND_ADMISSIONS_COMPACT_LINES
+      nextCompactBytes = SEND_ADMISSIONS_COMPACT_BYTES
+      lastCompactionFailedAt = 0
+    }
+    if (!hasPendingWrites) clearDurableState()
+    return Promise.allSettled([retireDone, writesDone]).then(clearDurableState)
   }, 'ds-bot: retired bot-tasks cleanup')
 
   const isLocalCliBot = (bot, session) => {
@@ -203,39 +667,17 @@ export function install(rt) {
     return isLocalCliBot(bot, session)
   }
 
-  const logicalOwnerOf = (ref) => {
-    if (ref === undefined) return undefined
-    const taskOwner = rt.taskOwners?.get(ref)
-    if (taskOwner !== undefined) return taskOwner.roomId !== undefined ? { roomId: taskOwner.roomId } : { botId: taskOwner.botId }
-    const botId = rt.chatOwners.get(ref)
-    if (botId !== undefined) return { botId }
-    const groupOwner = rt.groupOwners.get(ref)
-    if (groupOwner !== undefined) return { roomId: groupOwner.roomId }
-    const past = rt.pastOwners?.get(ref)
-    if (past !== undefined) return past.roomId !== undefined ? { roomId: past.roomId } : { botId: past.botId }
-    const bot = rt.botOf(ref)
-    if (bot !== undefined) return { botId: bot.id }
-    const room = rt.roomOf(ref)
-    if (room !== undefined) return { roomId: room.id }
-    return undefined
-  }
-
-  const ownerKeyOf = (owner) => {
-    if (owner === undefined) return undefined
-    if (owner.roomId !== undefined) return `room:${owner.roomId}`
-    if (owner.botId !== undefined) return `bot:${owner.botId}`
-    return undefined
-  }
-
   const noteSessionAdmittedRpc = (sessionId, rpcId) => {
     if (sessionId === undefined || rpcId === undefined) return
     let set = admittedRpcIds.get(sessionId)
     if (set === undefined) {
       set = new Set()
-      admittedRpcIds.set(sessionId, set)
     }
+    touchMapEntry(admittedRpcIds, sessionId, set)
+    evictSessionMap(admittedRpcIds, MAX_ADMITTED_SESSIONS)
+    set.delete(rpcId)
     set.add(rpcId)
-    if (set.size > 400) set.delete(set.values().next().value)
+    if (set.size > MAX_ADMITTED_RPC_IDS_PER_SESSION) set.delete(set.values().next().value)
   }
 
   const noteLogicalAdmittedRpc = (sessionId, rpcId, { durable = false, userMessage = false } = {}) => {
@@ -245,8 +687,9 @@ export function install(rt) {
     let logical = admittedLogicalRpcIds.get(ownerKey)
     if (logical === undefined) {
       logical = new Map()
-      admittedLogicalRpcIds.set(ownerKey, logical)
     }
+    touchMapEntry(admittedLogicalRpcIds, ownerKey, logical)
+    evictMapToLimit(admittedLogicalRpcIds, MAX_ADMITTED_OWNERS)
     const prev = logical.get(rpcId)
     logical.delete(rpcId)
     let nextDurable = prev?.durable === true
@@ -268,7 +711,7 @@ export function install(rt) {
       durableSessionId: nextDurableSessionId,
       userMessage: nextUserMessage,
     })
-    if (logical.size > 400) logical.delete(logical.keys().next().value)
+    if (logical.size > MAX_ADMITTED_RPC_IDS_PER_OWNER) logical.delete(logical.keys().next().value)
   }
 
   const noteSessionRpcDurability = (sessionId, rpcId, { durable = false, userMessage = false } = {}) => {
@@ -276,8 +719,9 @@ export function install(rt) {
     let map = sessionRpcDurability.get(sessionId)
     if (map === undefined) {
       map = new Map()
-      sessionRpcDurability.set(sessionId, map)
     }
+    touchMapEntry(sessionRpcDurability, sessionId, map)
+    evictSessionMap(sessionRpcDurability, MAX_ADMITTED_SESSIONS)
     const prev = map.get(rpcId)
     map.delete(rpcId)
     let nextDurable = prev?.durable === true
@@ -290,14 +734,14 @@ export function install(rt) {
       nextUserMessage = userMessage === true || prev?.userMessage === true
     }
     map.set(rpcId, { durable: nextDurable, userMessage: nextUserMessage })
-    if (map.size > 400) {
+    if (map.size > MAX_SESSION_DURABILITY_SOFT) {
       for (const [key, entry] of map) {
         if (entry.durable === true) {
           map.delete(key)
           break
         }
       }
-      if (map.size > 2000) map.delete(map.keys().next().value)
+      if (map.size > MAX_SESSION_DURABILITY_HARD) map.delete(map.keys().next().value)
     }
   }
 
@@ -861,7 +1305,7 @@ export function install(rt) {
       && !requestId.startsWith('im:')
       && !requestId.startsWith('api:')) {
       const ownerKey = ownerKeyOf(logicalOwnerOf(sid) ?? logicalOwnerOf(ref))
-      if (loadDurableSendIndex() && ownerKey !== undefined && !(durableSendIndex.get(ownerKey)?.get(requestId)?.size > 0)) {
+      if (await ensureDurableSendIndexLoaded() && ownerKey !== undefined && !(durableSendIndex.get(ownerKey)?.get(requestId)?.size > 0)) {
         return { burned: false }
       }
     }
@@ -887,17 +1331,16 @@ export function install(rt) {
     let map = reissuedRpcIds.get(scope)
     if (map === undefined) {
       map = new Map()
-      reissuedRpcIds.set(scope, map)
     }
+    touchMapEntry(reissuedRpcIds, scope, map)
+    evictMapToLimit(reissuedRpcIds, MAX_ADMITTED_OWNERS)
     map.delete(fromRpcId)
     map.set(fromRpcId, toRpcId)
-    while (map.size > MAX_REISSUED_RPC_IDS) {
-      map.delete(map.keys().next().value)
-    }
+    evictMapToLimit(map, MAX_REISSUED_RPC_IDS)
   }
 
-  const resolveReissuedRpcId = (ownerKey, sid, requestId) => {
-    loadDurableSendIndex()
+  const resolveReissuedRpcId = async (ownerKey, sid, requestId) => {
+    await ensureDurableSendIndexLoaded()
     const scopes = []
     if (ownerKey !== undefined) scopes.push(ownerKey)
     if (typeof sid === 'string' && sid !== '' && sid !== ownerKey) scopes.push(sid)
@@ -920,7 +1363,7 @@ export function install(rt) {
   const collectReissuedSourceIds = (sid, rpcId) => {
     const ids = []
     if (typeof rpcId !== 'string' || rpcId === '') return ids
-    loadDurableSendIndex()
+    loadDurableSendIndexSync()
     const ownerKey = reissueScopeKey(sid)
     const scopes = []
     if (ownerKey !== undefined) scopes.push(ownerKey)
@@ -1429,8 +1872,10 @@ export function install(rt) {
       }
     }
     if (ownerKey !== undefined) {
-      const hit = admittedLogicalRpcIds.get(ownerKey)?.get(requestId)
+      const logical = admittedLogicalRpcIds.get(ownerKey)
+      const hit = logical?.get(requestId)
       if (hit !== undefined) {
+        touchMapEntry(admittedLogicalRpcIds, ownerKey, logical)
         const result = hitResult(hit, ownerKey)
         if (result !== undefined) return result
       }
@@ -1537,7 +1982,7 @@ export function install(rt) {
     // Consult the durable cross-segment send index before allowing a `fresh` send to skip
     // cold scans: a replayed raw `fresh: true` request after segment rotation and host
     // restart MUST still scan every recorded session (even beyond the recent-6 window).
-    const indexHealthy = loadDurableSendIndex()
+    const indexHealthy = await ensureDurableSendIndexLoaded()
     let recordedBefore = false
     const recordedKeys = new Set()
     if (ownerKey !== undefined) recordedKeys.add(ownerKey)
@@ -1624,7 +2069,7 @@ export function install(rt) {
       coldCandidates.push([sid, meta])
     }
     const resolveReissuedHit = async () => {
-      const alias = resolveReissuedRpcId(ownerKey, sessionId, requestId)
+      const alias = await resolveReissuedRpcId(ownerKey, sessionId, requestId)
       if (alias === undefined || alias === requestId) return undefined
       const hit = await findAdmittedForSend({ ref, refs, sessionId, requestId: alias, callerSupplied, targetOnly, includeMemberSegments })
       if (hit?.admitted === true) return { ...hit, requestId: hit.requestId ?? alias }
@@ -1691,6 +2136,7 @@ export function install(rt) {
     for (const [sid, meta] of coldCandidates) {
       const cached = inspectedSettledSessionRpcIds.get(sid)
       if (cached !== undefined) {
+        touchMapEntry(inspectedSettledSessionRpcIds, sid, cached)
         const cachedEntry = cached.get(requestId)
         if (cachedEntry !== undefined) {
           const userMessage = cachedEntry.userMessage === true
@@ -1834,7 +2280,10 @@ export function install(rt) {
     // immediately after to archive memory, preserve `privateArchives[].sessionIds`,
     // release sessions, and await `deleteSegmentNotes`.
     forgetTaskSession(bot?.id)
-    if (typeof bot?.id === 'string' && bot.id !== '') reissuedRpcIds.delete(`bot:${bot.id}`)
+    if (typeof bot?.id === 'string' && bot.id !== '') {
+      admittedLogicalRpcIds.delete(`bot:${bot.id}`)
+      reissuedRpcIds.delete(`bot:${bot.id}`)
+    }
     forgetTaskSession(rt.chatOf?.(bot?.id))
     for (const task of tasksOf(bot)) {
       rt.cancelApprovals?.(task.sessionId)
@@ -1970,8 +2419,6 @@ export function install(rt) {
     } catch {}
     return archivedTaskSessions.has(id)
   }
-  const hasLiveSessionOwner = id => rt.agentOf?.(id) !== undefined
-    || rt.chatOwners.has(id) || rt.groupOwners.has(id) || rt.roomOwners.has(id)
   const hasSessionOwner = id => hasLiveSessionOwner(id) || rt.pastOwners.has(id)
   const isInherited = id => Object.values(state.bots ?? {}).some(bot => tasksOf(bot).some(task =>
     task?.from === id || task?.inheritedSegments?.some(segment => segment?.sessionId === id)))

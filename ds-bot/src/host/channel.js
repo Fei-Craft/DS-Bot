@@ -3251,7 +3251,7 @@ export function install(rt) {
           await reconcileCommittedRoomRetry(sessionId, { skipColdRecovery: true })
           await rt.drainPendingNotes?.(sessionId)
           if (callerSupplied && !requestId.startsWith('im:') && !requestId.startsWith('api:')) {
-            rt.recordSendAttempt?.({
+            await rt.recordSendAttempt?.({
               ref,
               sessionId,
               requestId,
