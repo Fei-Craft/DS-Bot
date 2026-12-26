@@ -5272,7 +5272,9 @@ function toLlmError(error, live) {
   const normalized = code === 'LOCAL_AGENT_ERROR' && localFailure === 'LOCAL_AGENT_BUSY' ? localFailure
     : inputBlocked && (code === 'LOCAL_AGENT_ERROR' || genericRequest) ? INPUT_CONTENT_BLOCKED : code
   const signInVersion = typeof live?._signInVersion === 'function' ? live._signInVersion() : undefined
-  const hint = normalized === 'LOCAL_AGENT_SIGNIN' ? ` Sign in with: ${signInFor(live?.spec, live?.engine?.bin, { version: signInVersion }) ?? `${live?.spec?.command ?? 'the CLI'} login`}.` : ''
+  const signInCmd = signInFor(live?.spec, live?.engine?.bin, { version: signInVersion })
+    ?? (live?.spec?.harness === true ? undefined : `${live?.spec?.command ?? 'the CLI'} login`)
+  const hint = normalized === 'LOCAL_AGENT_SIGNIN' && signInCmd !== undefined ? ` Sign in with: ${signInCmd}.` : ''
   const rpcCode = normalized === 'LOCAL_AGENT_ERROR' && typeof error?.code === 'number' ? ` (JSON-RPC ${error.code})` : ''
   const retryAfterMs = error?.providerRetryAfterMs ?? error?.retryAfterMs
   const llmError = new LlmError(`${text}${rpcCode}${hint}`, normalized, status === undefined ? {} : { status })

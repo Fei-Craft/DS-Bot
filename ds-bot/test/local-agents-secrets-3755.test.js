@@ -156,7 +156,7 @@ function makeAdapter({
 }
 
 test('supportsSecretEnv declares explicit per-engine capability, disables shared external daemons and unauthenticated local HTTP ACP servers, and fails closed for unknown custom ACP', () => {
-  const failClosedRoutes = new Set(['local-grok-cli', 'local-factory-droid', 'local-opencode', 'local-kilo'])
+  const failClosedRoutes = new Set(['local-grok-cli', 'local-factory-droid', 'local-opencode', 'local-kilo', 'local-workbuddy-desktop', 'local-workbuddy-desktop-ai'])
   for (const [route, spec] of Object.entries(ENGINES)) {
     assert.equal(typeof spec.supportsSecretEnv, 'boolean', `${route} must declare supportsSecretEnv explicitly`)
     assert.equal(supportsSecretEnv(spec), !failClosedRoutes.has(route), `${route} supportsSecretEnv matches isolation model`)
@@ -166,11 +166,14 @@ test('supportsSecretEnv declares explicit per-engine capability, disables shared
   assert.equal(supportsSecretEnv(ENGINES['local-antigravity']), true)
   assert.equal(supportsSecretEnv(ENGINES['local-devin-cli']), true)
   assert.equal(supportsSecretEnv(ENGINES['local-cursor-cli']), true)
-  // Engines delegating to external shared daemons or unauthenticated local HTTP servers fail closed.
+  // Engines delegating to external shared daemons, unauthenticated local HTTP servers,
+  // or a shared route-scoped multiplexed child process fail closed.
   assert.equal(supportsSecretEnv(ENGINES['local-grok-cli']), false)
   assert.equal(supportsSecretEnv(ENGINES['local-factory-droid']), false)
   assert.equal(supportsSecretEnv(ENGINES['local-opencode']), false)
   assert.equal(supportsSecretEnv(ENGINES['local-kilo']), false)
+  assert.equal(supportsSecretEnv(ENGINES['local-workbuddy-desktop']), false)
+  assert.equal(supportsSecretEnv(ENGINES['local-workbuddy-desktop-ai']), false)
   const grokProfile = engineOf('local-grok-cli@work', [], [{ id: 'work', baseRoute: 'local-grok-cli', name: 'Work' }], { home: '/tmp/dsb-home' })
   assert.equal(supportsSecretEnv(grokProfile), false)
   const agyProfile = engineOf('local-antigravity@work', [], [{ id: 'work', baseRoute: 'local-antigravity', name: 'Work' }], { home: '/tmp/dsb-home' })

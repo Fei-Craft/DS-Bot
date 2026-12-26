@@ -47,6 +47,8 @@ export const AGENT_BADGES = {
   'kimi-cli': ['KM', 'charcoal'],
   'qwen-code': ['QW', 'cobalt'],
   'codebuddy': ['CB', 'blue'],
+  'workbuddy-desktop': ['WB', 'cobalt'],
+  'workbuddy-desktop-ai': ['WA', 'sky'],
   'qoder': ['QD', 'green'],
   'minimax-code': ['MM', 'rose'],
   'glm-cli': ['GL', 'cobalt'],

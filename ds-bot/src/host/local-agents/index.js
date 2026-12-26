@@ -15,6 +15,8 @@ import { AcpEngine } from './acp.js'
 import { CodexEngine } from './codex.js'
 import { ClaudeEngine } from './claude.js'
 import { ACCOUNT_ADAPTERS, AccountManager, accountIdOf } from './accounts.js'
+import { WorkbuddyHarnessEngine } from './workbuddy-harness.js'
+import { probeHarnessRoute } from './workbuddy.js'
 import {
   ENGINES,
   customRoute,
@@ -152,6 +154,7 @@ export function install(rt, {
   probeVersion: checkVersion = probeVersion,
   findExecutable: locateExecutable = findExecutable,
   refreshSearchDirs: refreshDirs = refreshSearchDirs,
+  harnessProbe = probeHarnessRoute,
   now = Date.now,
   platform = process.platform,
 } = {}) {
@@ -204,6 +207,7 @@ export function install(rt, {
       if (splitProfileRoute(route)?.baseRoute === baseRoute) clearProfileProbe(route)
     }
   }
+  const teardownAbort = new AbortController()
   const primeAntigravityVersion = (baseRoute) => {
     if (baseRoute !== 'local-antigravity' || disposed) return
     const entry = found.get(baseRoute)
@@ -222,11 +226,25 @@ export function install(rt, {
   async function scan(options) {
     await refreshDirs(options)
     if (disposed) return []
+    const managedDir = typeof rt.home === 'string' && rt.home !== '' ? join(rt.home, 'local-agents') : undefined
     for (const route of Object.keys(ENGINES)) {
       const spec = ENGINES[route]
-      const path = findEngineExecutable(spec, locateExecutable)
+      // Harness routes have no CLI on PATH: they are present when the Node
+      // runtime, the external official package and the product overlay all
+      // resolve. The pseudo-path marks the entry as found without pretending
+      // to be a file a version or sign-in probe could spawn.
+      const harnessResult = spec.harness === true ? await harnessProbe(spec.productId, { managedDir, signal: teardownAbort.signal }) : undefined
+      if (disposed) return []
+      const path = spec.harness === true
+        ? (harnessResult !== undefined ? `harness://${spec.productId}` : undefined)
+        : findEngineExecutable(spec, locateExecutable)
+      const version = harnessResult === undefined ? undefined
+        : `${spec.name} harness ${harnessResult.version}${harnessResult.pinned ? '' : ' (unpinned)'}`
       const prev = found.get(route)
-      if (prev?.path === path) continue
+      if (prev?.path === path) {
+        if (prev !== undefined && spec.harness === true) prev.version = version
+        continue
+      }
       quotaProbes.invalidate(route)
       prev?.versionAbort?.abort()
       prev?.signInAbort?.abort()
@@ -234,7 +252,7 @@ export function install(rt, {
         found.delete(route)
         clearEngineProfileProbes(route)
       } else {
-        found.set(route, { route, name: spec.name, path, version: undefined, signIn: signInFor(spec, path, { platform }) })
+        found.set(route, { route, name: spec.name, path, version, signIn: signInFor(spec, path, { platform }) })
       }
     }
     applyRoutes()
@@ -252,6 +270,9 @@ export function install(rt, {
   async function probeEntryVersion(entry, { force = false, fresh = false, probeRound } = {}) {
     if (entry === undefined) return
     const spec = ENGINES[entry.route]
+    // Harness entries carry their package version from discovery; there is no
+    // CLI binary to probe.
+    if (spec?.harness === true) return
     const currentCheckFingerprint = signInCheckFingerprint(signedInFor(spec, entry.path, { platform, version: entry.version }))
     if (force || fresh) {
       // Explicit user-initiated consumers cannot trust a same-path cached version:
@@ -524,7 +545,9 @@ export function install(rt, {
       unblockSameEngineBots(route)
     }
   }
-  const spawnEngine = (kind, route, spec) => spawnEngineWithHooks(kind, route, spec, { onQuotaUpdate })
+  const spawnEngine = (kind, route, spec) => (spec.harness === true
+    ? new WorkbuddyHarnessEngine(route, spec, { home: rt.home })
+    : spawnEngineWithHooks(kind, route, spec, { onQuotaUpdate }))
 
   const adapter = new LocalAgentAdapter({
     rt,
@@ -706,7 +729,7 @@ export function install(rt, {
   const activeProfileRoutes = () => profileRouteId().filter(route => found.has(splitProfileRoute(route).baseRoute))
   const servedRoutes = () => [...new Set([...found.keys(), ...activeProfileRoutes(), ...customRouteId(), ...usedRefs().map(ref => splitRef(ref)?.provider).filter(isLocalAgentRoute)])]
   function applyRoutes() {
-    if (!supported()) return
+    if (disposed || !supported()) return
     const candidates = servedRoutes()
     if (registration === undefined && candidates.length === 0) return
     const taken = new Set(llm().listProviders().map(provider => provider.id).filter(route => !registeredRoutes.has(route)))
@@ -741,6 +764,7 @@ export function install(rt, {
   // setup would leave the adapter disposed from the moment it installs.
   ctx.effect(() => async () => {
     disposed = true
+    teardownAbort.abort()
     offSecretsChanged?.()
     offAdopted?.()
     for (const entry of found.values()) {
@@ -1759,7 +1783,7 @@ export function install(rt, {
     isLocalAgentAvailable: route => registeredRoutes.has(route),
     isLocalAgentInstalled(route) {
       const spec = registeredRoutes.has(route) ? adapter.specOf(route) : undefined
-      return spec !== undefined && findEngineExecutable(spec, locateExecutable) !== undefined
+      return spec !== undefined && (spec.harness === true ? found.has(route) : findEngineExecutable(spec, locateExecutable) !== undefined)
     },
     localAgentSupportsFork,
     ensureLocalAgentForkCapability,
