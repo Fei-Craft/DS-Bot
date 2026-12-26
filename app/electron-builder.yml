@@ -28,6 +28,7 @@ asarUnpack:
   - node_modules/ds-bot/src/host/code-mode/**
   - node_modules/quickjs-emscripten-core/**
   - node_modules/@jitl/quickjs-ng-wasmfile-release-sync/**
+  - node_modules/@jitl/quickjs-ffi-types/**
   # The signed "DSH Computer Use" helper and the Cua Driver binaries are programs;
   # inside the asar they would not run, and an ad-hoc re-sign would lose DeepSeek's
   # Developer ID signature (mac.signIgnore below keeps it).

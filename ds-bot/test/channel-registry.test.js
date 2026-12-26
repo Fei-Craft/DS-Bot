@@ -12,9 +12,9 @@ import { fakeContext } from './fake-ctx.js'
 
 const PLUGIN_ROOT = resolve(import.meta.dirname, '..')
 // Ratchet baseline for remaining inline `switch (endpoint)` cases in `src/host/channel.js`
-// (#3140 Step 2: 212 original cases minus 3 `diagnostics` and 5 `telemetry` pilot routes).
+// (#3140 Step 2: 212 original cases minus migrated domains).
 // This number may only move down as domains migrate onto `registerChannelRoutes`.
-const MAX_INLINE_CHANNEL_CASES = 204
+const MAX_INLINE_CHANNEL_CASES = 201
 
 const TEAM = {
   version: 1,

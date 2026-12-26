@@ -1,7 +1,29 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
+import { build } from 'esbuild'
+import React from 'react'
+import ReactDOM from 'react-dom'
+import { stableCacheKey } from '../src/host/cache-key.js'
 import { INTENT_TEXT_MAX, acceptValue, cleanSpecs, readPlan } from '../src/shared/settings-intent.js'
 import { INTENT_SYSTEM, planSettings } from '../src/host/settings-intent.js'
+
+const pluginDir = dirname(dirname(fileURLToPath(import.meta.url)))
+const req = createRequire(import.meta.url)
+const { outputFiles: clientFiles } = await build({
+  stdin: {
+    contents: `export { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, evalCssLength, pagesBox, raceWith, readCssLength } from './src/client/settings-intent.js'`,
+    resolveDir: pluginDir,
+  },
+  bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
+  external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+})
+const clientMod = { exports: {} }
+new Function('module', 'exports', 'require', clientFiles[0].text)(clientMod, clientMod.exports, id => (
+  id === 'react' ? React : id === 'react-dom' ? ReactDOM : id === '@deepseek-ai/dsh-client-ui-primitives' ? { IconSettingsOutlineMedium: () => null } : req(id)))
+const { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, evalCssLength, pagesBox, raceWith } = clientMod.exports
 
 const SPECS = [
   { id: 'color-mode', kind: 'choice', name: 'Color mode', value: 'light', options: [['light', 'Light'], ['dark', 'Dark']] },
@@ -77,6 +99,14 @@ test('the host asks the default model once, counts it as Settings and saves noth
   const sent = JSON.parse(call.messages[0].content[0].text)
   assert.equal(sent.request, 'go dark')
   assert.deepEqual(sent.settings.map(spec => spec.id), SPECS.map(spec => spec.id))
+  assert.equal(call.sessionId, undefined, 'non-pi-ai routes omit synthetic settings sessionId')
+
+  const piAi = host({
+    answer: '{"items":[{"id":"color-mode","value":"dark"}],"note":""}',
+    isPiAiProvider: provider => provider === 'deepseek',
+  })
+  await planSettings(piAi, { text: 'go dark', settings: SPECS, models: MODELS }, signal)
+  assert.equal(piAi.calls[1].sessionId, stableCacheKey('settings', 'deepseek/chat'), 'active llm-pi-ai routes keep isolated settings cache key')
 })
 
 test('the host refuses what it cannot plan, before any model call where it can', async () => {
@@ -100,4 +130,90 @@ test('the host refuses what it cannot plan, before any model call where it can',
   await assert.rejects(planSettings(host({ finish: { kind: 'length' } }), body), /did not finish/)
   await assert.rejects(planSettings(host({ finish: { kind: 'error', failure: { message: 'Out of quota' } } }), body), /Out of quota/)
   await assert.rejects(planSettings(host({ answer: 'Done!' }), body), /cannot read/)
+})
+
+test('pagesBox resolves calc() and var() CSS custom properties for Electron titlebar clearance', () => {
+  const prevDoc = globalThis.document
+  const prevGcs = globalThis.getComputedStyle
+  let vars = {}
+  const makeStyle = () => ({
+    fontSize: '16px',
+    getPropertyValue: name => vars[name] ?? '',
+  })
+  globalThis.document = { body: {}, documentElement: {} }
+  globalThis.getComputedStyle = makeStyle
+  try {
+    // Unresolved calc() string as Chromium returns for unregistered custom properties.
+    vars = { '--bt-overlay-top': 'calc(52px + 8px)', '--bt-chrome-top': '0px' }
+    const box800 = pagesBox({ width: 1200, height: 800 })
+    assert.deepEqual(box800, { width: 1100, height: 680, y: 60, radius: 26 })
+    assert.ok(box800.y >= 60 && box800.y + box800.height <= 800)
+
+    // Nested var() + calc() matching app/ui/src/app.css `:root`.
+    vars = { '--dsb-band': '52px', '--bt-overlay-top': 'calc(var(--dsb-band) + 8px)', '--bt-chrome-top': '0px' }
+    const box900 = pagesBox({ width: 1440, height: 900 })
+    assert.deepEqual(box900, { width: 1100, height: 780, y: 60, radius: 26 })
+    assert.ok(box900.y >= 60 && box900.y + box900.height <= 900)
+
+    // Desktop and mobile both resolve calc() --bt-chrome-top cleanly; mobile stays full-screen from y = 0.
+    vars = { '--dsb-band': '52px', '--bt-overlay-top': 'calc(var(--dsb-band) + 8px)', '--bt-chrome-top': 'calc(20px + 12px)' }
+    assert.deepEqual(pagesBox({ width: 1200, height: 800 }), { width: 1100, height: 648, y: 60, radius: 26 })
+    assert.deepEqual(pagesBox({ width: 390, height: 844 }), { width: 390, height: 812, y: 0, radius: 0 })
+
+    // CSS expression edge cases: max/min/clamp, rem/vh, env fallback, cyclic var guard, div-by-zero.
+    const style = makeStyle()
+    const screen = { width: 1200, height: 800 }
+    assert.equal(evalCssLength('max(32px, calc(var(--dsb-band) + 8px))', style, screen), 60)
+    assert.equal(evalCssLength('min(80px, clamp(40px, 4rem, 70px))', style, screen), 64)
+    assert.equal(evalCssLength('calc(10vh - 20px)', style, screen), 60)
+    assert.equal(evalCssLength('calc(40px + env(safe-area-inset-top, 12px))', style, screen), 52)
+    assert.ok(Number.isNaN(evalCssLength('calc(60px / 0)', style, screen)))
+    vars = { '--a': 'var(--b)', '--b': 'var(--a)' }
+    assert.ok(Number.isNaN(evalCssLength('var(--a)', makeStyle(), screen)))
+    assert.match(INTENT_PROPERTY_CSS, /@property --bt-overlay-top\{syntax:"<length>";inherits:true;initial-value:32px\}/)
+    assert.match(INTENT_PROPERTY_CSS, /@property --bt-chrome-top\{syntax:"<length>";inherits:true;initial-value:0px\}/)
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document
+    else globalThis.document = prevDoc
+    if (prevGcs === undefined) delete globalThis.getComputedStyle
+    else globalThis.getComputedStyle = prevGcs
+  }
+})
+
+test('raceWith bounds hung promises and clears timers cleanly on settlement and abort', async () => {
+  assert.ok(DEVICE_SETTLE_TIMEOUT_MS >= 350 && DEVICE_SETTLE_TIMEOUT_MS <= 500)
+  const active = new Set()
+  const origSetTimeout = globalThis.setTimeout
+  const origClearTimeout = globalThis.clearTimeout
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    const id = origSetTimeout(() => { active.delete(id); fn(...args) }, ms)
+    if (ms === 40 || ms === 5_000) active.add(id)
+    return id
+  }
+  globalThis.clearTimeout = (id) => { active.delete(id); return origClearTimeout(id) }
+  try {
+    // 1. Hung promise resolves after bounded timeout and leaves zero active timers.
+    const start = Date.now()
+    const ctrl1 = new AbortController()
+    await raceWith(new Promise(() => {}), ctrl1.signal, 40)
+    const elapsed = Date.now() - start
+    assert.ok(elapsed >= 20 && elapsed < 2_000, `waits until bounded timeout elapses (took ${elapsed}ms)`)
+    assert.equal(active.size, 0, 'timeout cleans up after firing')
+
+    // 2. Fast promise clears long timeout immediately.
+    const ctrl2 = new AbortController()
+    await raceWith(Promise.resolve('ok'), ctrl2.signal, 5_000)
+    assert.equal(active.size, 0, 'settled promise clears pending timeout')
+
+    // 3. Aborting clears pending timeout synchronously with zero dangling timers.
+    const ctrl3 = new AbortController()
+    const pending = raceWith(new Promise(() => {}), ctrl3.signal, 5_000)
+    assert.equal(active.size, 1)
+    ctrl3.abort()
+    assert.equal(active.size, 0, 'abort clears pending timeout synchronously')
+    await pending
+  } finally {
+    globalThis.setTimeout = origSetTimeout
+    globalThis.clearTimeout = origClearTimeout
+  }
 })

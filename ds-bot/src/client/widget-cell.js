@@ -8,7 +8,7 @@ import { SettledHandoff } from './handoff-card.js'
 import { SettledComputerHandoff } from './computer.js'
 import { heldCardKey } from './sources.js'
 import { DEEP_VIEW_CSS } from '../deep-view/styles.js'
-import { asText, choiceValue, inputDefault, resolve, resolveViewInput, viewInputs, viewScope } from '../deep-view/core.js'
+import { asText, choiceValue, groupedText, inputDefault, resolve, resolveViewInput, viewInputs, viewScope } from '../deep-view/core.js'
 import { BlueprintCard, SettledViewBody, ViewMenuList, WidgetView } from './deep-view-blueprint.js'
 import { wrapCellBoundary } from './error-boundary.js'
 import { DeepView } from './ui/deep-view.js'
@@ -76,7 +76,8 @@ function collectInputRows(view, sentInputs) {
     } else if (node.type === 'math' && raw !== null && typeof raw === 'object') {
       value = Object.entries(raw).map(([key, pair]) => `${key}=(${Array.isArray(pair) ? pair.join(', ') : asText(pair)})`).join(', ')
     } else {
-      value = `${asText(raw)}${node.unit ? ` ${node.unit}` : ''}`
+      // As the field showed it: a slider groups and rounds its number, a number field does not.
+      value = `${node.type === 'slider' ? groupedText(raw) : asText(raw)}${node.unit ? ` ${node.unit}` : ''}`
     }
     return { key: node.label || node.id, value }
   })
@@ -162,7 +163,7 @@ export function SettledView({ id, title, view, answer = null, closed, sessionId 
       summary.kvRows.map((row, index) => h('div', { key: `${row.key}-${index}`, className: 'bt-q-kv-row' },
         h('span', { className: 'bt-q-kv-key' }, row.key),
         h('span', { className: 'bt-q-kv-val' }, row.value)))) : null,
-  }, h(SettledViewBody, { view, answer, sessionId }))
+  }, h(SettledViewBody, { title: prompt, view, answer, sessionId }))
 }
 
 // A view waiting for its answer, inline at its call or in the conversation tail.
@@ -360,6 +361,18 @@ body[data-bt-layout=flat] .bt-q-inline .bt-q{max-width:calc(var(--bt-flat-w,1) *
 .bt-view-card>.bt-q-head:has(+.dv-view-body>.dv-q-list:first-child){padding-bottom:10px;border-bottom:1px solid var(--bt-q-rule)}
 .bt-view-card :is(button.dv-q-opt:hover,.dv-q-opt[aria-pressed=true]) .dv-key{background:var(--bt-card);color:var(--bt-ink)}
 .bt-view-card>.bt-q-head .dv-view-tools{margin:-4px -6px -4px 0}
+.bt-view-card{position:relative}
+.bt-view-card>.bt-q-head:has(>.bt-q-text:empty):not(:has(>.bt-q-x)){margin-bottom:-6px}
+.bt-view-card>.bt-q-head:has(>.bt-q-text:empty):not(:has(>.bt-q-x)):has(+.dv-view-body>.dvui-chart:not([data-dvui-table]):first-child,+.dv-view-body>.dvui-stack:first-child>.dvui-chart:not([data-dvui-table]):first-child){position:absolute;z-index:7;top:var(--bt-q-py);right:var(--bt-q-px);margin:0}
+.dvui-root :is(.bt-md,.md-compact)>:first-child{margin-top:0}
+.dvui-root :is(.bt-md,.md-compact)>:last-child{margin-bottom:0}
+.bt-view-card:not(.bt-view-settled):has(>.dv-view-body>.dvui-stack){gap:14px}
+.bt-view-card .dv-view-body>.dvui-stack{gap:18px}
+.bt-view-card .dvui-canvas-inline-shell{width:100%;border:0;border-radius:0;background:none}
+.bt-view-card .dvui-root.dvui-canvas.dvui-canvas-inline{--dvui-page-inset:0px;min-height:0}
+.bt-view-card .dvui-canvas-inline .dvui-canvas-frame{min-height:0;background:none}
+.bt-view-card .dvui-stack>.bt-md,.bt-view-card .dvui-callout .bt-md{font-size:15px;line-height:23px}
+.bt-view-card .dvui-callout-icon{padding-top:4px}
 .bt-view-card.bt-q-settled .dv-q-list:has(.dv-q-check){counter-reset:bt-opt}
 .bt-view-card.bt-q-settled .dv-q-list:has(.dv-q-check)>.dv-q-opt{counter-increment:bt-opt;gap:16px;align-items:center}
 .bt-view-card.bt-q-settled .dv-q-list:has(.dv-q-check)>.dv-q-opt:not(:has(.dv-q-check)){visibility:hidden;height:0;min-height:0;padding-block:0;overflow:hidden}
@@ -375,6 +388,7 @@ body[data-bt-layout=flat] .bt-q-inline .bt-q{max-width:calc(var(--bt-flat-w,1) *
 .bt-q-expand .dv-view-body .dv-q-list>.dv-q-opt:has(.dv-q-check) .dv-q-label{color:var(--bt-ink)}
 .dv-seg.dv-view-seg{flex-wrap:wrap}
 .dv-seg.dv-view-seg button{flex:0 1 auto;height:auto;min-height:30px;min-width:0;padding-block:5px;white-space:normal;overflow-wrap:anywhere}
+@media (pointer:coarse){.dv-seg.dv-view-seg button{min-height:40px}}
 .dv-widget-stack:has(>.dv-widget-form){gap:8px}
 .dv-widget-stack>.dv-widget-form{display:contents}
 .dv-widget-stack>.dv-widget-form>.dv-q-foot{order:2;padding-top:4px}
