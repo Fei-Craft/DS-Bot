@@ -12,7 +12,9 @@ import { installHooks } from './helpers/register.mjs'
 await installHooks()
 
 const xdgConfigHome = join(paths.root, 'xdg-config')
-process.env.XDG_CONFIG_HOME = xdgConfigHome
+if (process.platform === 'linux') {
+  assert.equal(process.env.XDG_CONFIG_HOME, xdgConfigHome, 'fake-electron isolates Linux XDG_CONFIG_HOME under paths.root')
+}
 
 const winEvent = (win) => {
   win.webContents.mainFrame.url = win.url

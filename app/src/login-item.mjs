@@ -59,14 +59,22 @@ export function writeLoginItemPrefs(file, openAtLogin, lastExecPath = null, { pe
 /** Resolve the executable path to register with the OS autostart mechanism. */
 export function resolveExecutablePath({ platform = process.platform, execPath = process.execPath, env = process.env } = {}) {
   if (platform === 'win32') {
-    const portable = typeof env?.PORTABLE_EXECUTABLE_FILE === 'string' ? env.PORTABLE_EXECUTABLE_FILE.trim() : ''
-    if (portable !== '') return portable
+    const portable = typeof env?.PORTABLE_EXECUTABLE_FILE === 'string' ? env.PORTABLE_EXECUTABLE_FILE : ''
+    if (portable.trim() !== '') return portable
   }
   if (platform === 'linux') {
-    const appImage = typeof env?.APPIMAGE === 'string' ? env.APPIMAGE.trim() : ''
-    if (appImage !== '') return appImage
+    const appImage = typeof env?.APPIMAGE === 'string' ? env.APPIMAGE : ''
+    if (appImage.trim() !== '') return appImage
   }
   return execPath
+}
+
+function escapeDesktopString(value) {
+  return String(value ?? '')
+    .replace(/\\/gu, '\\\\')
+    .replace(/\n/gu, '\\n')
+    .replace(/\r/gu, '\\r')
+    .replace(/\t/gu, '\\t')
 }
 
 /** Quote and escape an executable path for a Linux XDG .desktop Exec= line. */
@@ -75,11 +83,10 @@ export function formatDesktopExec(execPath) {
   const value = String(execPath ?? '').replace(/%/gu, '%%')
   if (!DESKTOP_EXEC_NEEDS_QUOTE.test(value)) return value
   // 1. Exec-level quoting escapes \, ", $, and ` with a leading backslash.
-  // 2. Desktop Entry string-value escaping doubles every backslash so the keyfile
-  //    parser preserves the Exec-level escapes (e.g. literal '\' -> '\\\\', '$' -> '\\$').
+  // 2. Desktop Entry string-value escaping doubles every backslash and escapes control
+  //    characters (\n, \r, \t) so the keyfile parser preserves the Exec-level escapes.
   const execEscaped = value.replace(/([\\"$`])/gu, '\\$1')
-  const keyfileEscaped = execEscaped.replace(/\\/gu, '\\\\')
-  return `"${keyfileEscaped}"`
+  return `"${escapeDesktopString(execEscaped)}"`
 }
 
 /** Build the XDG autostart .desktop entry contents for DS Bot on Linux. */
@@ -89,6 +96,7 @@ export function buildLinuxDesktopEntry(execPath) {
     'Type=Application',
     'Name=DS Bot',
     'Comment=Start DS Bot automatically when you sign in',
+    `TryExec=${escapeDesktopString(execPath)}`,
     `Exec=${formatDesktopExec(execPath)}`,
     'Icon=dsbot',
     'Terminal=false',
@@ -100,20 +108,36 @@ export function buildLinuxDesktopEntry(execPath) {
 
 /** Resolve the Linux XDG autostart .desktop file path. */
 export function linuxAutostartFile({ env = process.env, homeDir = homedir() } = {}) {
-  const xdgConfigHome = typeof env?.XDG_CONFIG_HOME === 'string' ? env.XDG_CONFIG_HOME.trim() : ''
+  const xdgConfigHome = typeof env?.XDG_CONFIG_HOME === 'string' ? env.XDG_CONFIG_HOME : ''
   // Per XDG Base Directory spec, relative XDG_CONFIG_HOME values must be ignored.
-  const configDir = xdgConfigHome !== '' && isAbsolute(xdgConfigHome) ? xdgConfigHome : join(homeDir, '.config')
+  const configDir = xdgConfigHome.trim() !== '' && isAbsolute(xdgConfigHome) ? xdgConfigHome : join(homeDir, '.config')
   return join(configDir, 'autostart', LINUX_DESKTOP_FILE)
 }
 
-function hasLinuxDesktopDisableFlag(content) {
-  return /^\s*Hidden\s*=\s*true\s*$/imu.test(content)
-    || /^\s*X-GNOME-Autostart-enabled\s*=\s*false\s*$/imu.test(content)
+/** Parse key-value pairs strictly within the [Desktop Entry] group (case-sensitive keys). */
+function parseLinuxDesktopEntry(content) {
+  const fields = Object.create(null)
+  let inDesktopEntry = false
+  for (const rawLine of content.split(/\r?\n/u)) {
+    const trimmed = rawLine.trim()
+    if (trimmed === '' || trimmed.startsWith('#')) continue
+    if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+      if (inDesktopEntry) break
+      inDesktopEntry = trimmed === '[Desktop Entry]'
+      continue
+    }
+    if (!inDesktopEntry) continue
+    const eq = rawLine.indexOf('=')
+    if (eq === -1) continue
+    const key = rawLine.slice(0, eq).trim()
+    const value = rawLine.slice(eq + 1).trim()
+    if (key !== '') fields[key] = value
+  }
+  return fields
 }
 
-function parseLinuxDesktopExec(content) {
-  const match = /^\s*Exec\s*=\s*(.+?)\s*$/imu.exec(content)
-  return match ? match[1] : null
+function hasLinuxDesktopDisableFlag(fields) {
+  return fields.Hidden === 'true' || fields['X-GNOME-Autostart-enabled'] === 'false'
 }
 
 function readLinuxDesktopEntryState(file, expectedExecPath = null) {
@@ -124,9 +148,10 @@ function readLinuxDesktopEntryState(file, expectedExecPath = null) {
     if (error?.code === 'ENOENT') return { status: 'missing' }
     return { status: 'unreadable' }
   }
-  if (hasLinuxDesktopDisableFlag(content)) return { status: 'disabled' }
+  const fields = parseLinuxDesktopEntry(content)
+  if (hasLinuxDesktopDisableFlag(fields)) return { status: 'disabled' }
   if (typeof expectedExecPath === 'string' && expectedExecPath !== '') {
-    if (parseLinuxDesktopExec(content) !== formatDesktopExec(expectedExecPath)) {
+    if (fields.Exec !== formatDesktopExec(expectedExecPath)) {
       return { status: 'enabled-stale' }
     }
   }

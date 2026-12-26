@@ -110128,6 +110128,7 @@ var INITIAL_LOGIN_ITEM_STATE = {
   seq: 0
 };
 var loginItemState = { ...INITIAL_LOGIN_ITEM_STATE };
+var loginItemRefresh = null;
 var loginItemSubscribers = /* @__PURE__ */ new Set();
 function notifyLoginItem() {
   for (const run2 of loginItemSubscribers) run2();
@@ -110135,6 +110136,7 @@ function notifyLoginItem() {
 function syncLoginItemApi(api) {
   if (loginItemState.api === api) return;
   loginItemState = { ...INITIAL_LOGIN_ITEM_STATE, api };
+  loginItemRefresh = null;
 }
 function applyLoginItemInfo(info) {
   if (info && typeof info === "object") {
@@ -110143,10 +110145,11 @@ function applyLoginItemInfo(info) {
       enabled: info.enabled === true,
       supported: info.supported !== false,
       reason: typeof info.reason === "string" ? info.reason : null,
-      loaded: true
+      loaded: true,
+      error: ""
     };
   } else {
-    loginItemState = { ...loginItemState, loaded: true };
+    loginItemState = { ...loginItemState, loaded: true, error: "" };
   }
 }
 function readLoginItemState() {
@@ -110159,17 +110162,26 @@ function refreshLoginItem() {
   syncLoginItemApi(api);
   if (!api || typeof api.get !== "function") return Promise.resolve(loginItemState);
   const startSeq = loginItemState.seq;
-  return Promise.resolve(api.get()).then((info) => {
+  if (loginItemRefresh && loginItemRefresh.api === api && loginItemRefresh.seq === startSeq) {
+    return loginItemRefresh.promise;
+  }
+  let entry = null;
+  const promise = Promise.resolve(api.get()).then((info) => {
+    if (loginItemRefresh === entry) loginItemRefresh = null;
     if (loginItemState.api !== api || loginItemState.busy || loginItemState.seq !== startSeq) return loginItemState;
     applyLoginItemInfo(info);
     notifyLoginItem();
     return loginItemState;
   }, () => {
+    if (loginItemRefresh === entry) loginItemRefresh = null;
     if (loginItemState.api !== api || loginItemState.busy || loginItemState.seq !== startSeq) return loginItemState;
     loginItemState = { ...loginItemState, loaded: true };
     notifyLoginItem();
     return loginItemState;
   });
+  entry = { api, seq: startSeq, promise };
+  loginItemRefresh = entry;
+  return promise;
 }
 function setLoginItemEnabled(next) {
   const api = globalThis.dsBotApp?.loginItem ?? null;
@@ -110177,6 +110189,7 @@ function setLoginItemEnabled(next) {
   if (!api || typeof api.set !== "function") return Promise.resolve(loginItemState);
   const prev = loginItemState.enabled;
   const seq = loginItemState.seq + 1;
+  loginItemRefresh = null;
   loginItemState = { ...loginItemState, seq, enabled: next, busy: true, error: "" };
   notifyLoginItem();
   return Promise.resolve(api.set(next)).then((result) => {
@@ -110211,7 +110224,7 @@ function useLoginItem() {
   }, []);
   (0, import_react111.useEffect)(() => {
     if (!api) return;
-    if (!loginItemState.loaded && !loginItemState.busy) {
+    if (!loginItemState.busy) {
       void refreshLoginItem();
     }
   }, [api]);

@@ -40,6 +40,11 @@ export const paths = {
   appPath: join(root, 'app'),
 }
 for (const folder of [paths.userData, paths.downloads]) mkdirSync(folder, { recursive: true })
+// Isolate Linux XDG autostart writes from the developer's real ~/.config/autostart
+// whenever the Electron test double is loaded.
+if (process.platform === 'linux' && !process.env.XDG_CONFIG_HOME?.startsWith(root)) {
+  process.env.XDG_CONFIG_HOME = join(root, 'xdg-config')
+}
 
 export const state = {
   windows: [],

@@ -547,3 +547,83 @@ test('Launch at login shares busy state across mounted instances and does not fl
     else globalThis.dsBotApp = prevApp
   }
 }))
+
+test('Launch at login refreshes live OS state on remount without flicker and clears stale error on refresh', () => withDomGlobals(async () => {
+  const prevApp = globalThis.dsBotApp
+  let liveEnabled = true
+  let getCalls = 0
+  let shouldFailSet = true
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', movable: false }),
+    loginItem: {
+      get: async () => {
+        getCalls++
+        return { enabled: liveEnabled, supported: true, reason: null }
+      },
+      set: async (next) => {
+        if (shouldFailSet) throw new Error('os write failed')
+        liveEnabled = next
+        return { enabled: liveEnabled, supported: true, reason: null }
+      },
+    },
+  }
+  try {
+    const first = makeStatefulReact()
+    const sandbox = runInSandbox(bundleCode, first.React)
+    const { GeneralPage } = sandbox
+
+    // Mount two instances simultaneously; in-flight refreshLoginItem() deduplicates to a single get().
+    const renderTwo = () => {
+      const tree = first.expand(first.React.createElement(first.React.Fragment, null,
+        first.React.createElement(GeneralPage, { key: 'a', roster: baseRoster, actions: baseActions, run: p => p, dsh: null }),
+        first.React.createElement(GeneralPage, { key: 'b', roster: baseRoster, actions: baseActions, run: p => p, dsh: null })))
+      first.flushEffects()
+      return tree
+    }
+    renderTwo()
+    assert.equal(getCalls, 1, 'simultaneous mounts deduplicate in-flight get()')
+    await new Promise(resolve => setImmediate(resolve))
+    let tree = renderTwo()
+    const firstSwitch = collectNodes(
+      collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')[0],
+      n => n.props?.role === 'switch',
+    )[0]
+    assert.equal(firstSwitch.props['aria-checked'], true)
+
+    // Trigger a failed set() so a stale role="alert" error is stored.
+    firstSwitch.props.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+    tree = renderTwo()
+    const rowWithError = collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')[0]
+    assert.equal(collectNodes(rowWithError, n => n.props?.role === 'alert').length, 1)
+
+    // Unmount Settings, simulate external OS disable, then remount GeneralPage.
+    first.unmount()
+    liveEnabled = false
+    shouldFailSet = false
+
+    const renderAgain = () => {
+      const nextTree = first.expand(first.React.createElement(GeneralPage, { roster: baseRoster, actions: baseActions, run: p => p, dsh: null }))
+      first.flushEffects()
+      return nextTree
+    }
+    // Before the remount get() resolves, the switch retains its loaded state without flashing disabled.
+    const beforeResolve = renderAgain()
+    const switchBeforeResolve = collectNodes(
+      collectNodes(beforeResolve, n => n.props?.['data-setting'] === 'launch-at-login')[0],
+      n => n.props?.role === 'switch',
+    )[0]
+    assert.equal(switchBeforeResolve.props.disabled, false)
+    assert.equal(getCalls, 2, 'remount triggers a fresh live OS get()')
+
+    await new Promise(resolve => setImmediate(resolve))
+    const afterResolve = renderAgain()
+    const rowAfter = collectNodes(afterResolve, n => n.props?.['data-setting'] === 'launch-at-login')[0]
+    const switchAfter = collectNodes(rowAfter, n => n.props?.role === 'switch')[0]
+    assert.equal(switchAfter.props['aria-checked'], false, 'remount reflects external OS disable')
+    assert.equal(collectNodes(rowAfter, n => n.props?.role === 'alert').length, 0, 'successful refresh clears stale error alert')
+  } finally {
+    if (prevApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevApp
+  }
+}))

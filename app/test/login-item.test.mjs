@@ -568,3 +568,56 @@ test('Linux reconcile() does not overwrite externally altered desktop entry when
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('Linux .desktop formatting escapes control chars, emits TryExec, preserves raw env paths, and parses [Desktop Entry] case-sensitively', () => {
+  const dir = makeTempDir()
+  try {
+    // Control characters in Exec= are escaped in the Desktop Entry string layer so they never split lines.
+    assert.equal(formatDesktopExec('/opt/a\nb\rc\td/dsbot'), '"/opt/a\\nb\\rc\\td/dsbot"')
+    const entry = buildLinuxDesktopEntry('/opt/My Apps/DS Bot\\v1\n/dsbot')
+    assert.match(entry, /^TryExec=\/opt\/My Apps\/DS Bot\\\\v1\\n\/dsbot$/mu)
+    assert.match(entry, /^Exec="\/opt\/My Apps\/DS Bot\\\\\\\\v1\\n\/dsbot"$/mu)
+
+    // Non-whitespace-only env vars preserve leading/trailing spaces without .trim() corruption.
+    assert.equal(
+      resolveExecutablePath({ platform: 'linux', execPath: '/usr/bin/dsbot', env: { APPIMAGE: '/opt/dsbot ' } }),
+      '/opt/dsbot ',
+    )
+    assert.equal(
+      resolveExecutablePath({ platform: 'win32', execPath: 'C:\\dsbot.exe', env: { PORTABLE_EXECUTABLE_FILE: 'C:\\DS Bot\\dsbot.exe ' } }),
+      'C:\\DS Bot\\dsbot.exe ',
+    )
+    assert.equal(
+      linuxAutostartFile({ env: { XDG_CONFIG_HOME: '/tmp/xdg-space ' }, homeDir: dir }),
+      join('/tmp/xdg-space ', 'autostart', LINUX_DESKTOP_FILE),
+    )
+
+    // Only keys inside [Desktop Entry] with exact case affect disable/Exec detection.
+    const prefsFile = join(dir, LOGIN_ITEM_PREFS_FILE)
+    const xdgHome = join(dir, 'xdg-group')
+    const desktopPath = join(xdgHome, 'autostart', LINUX_DESKTOP_FILE)
+    const execPath = '/opt/dsbot'
+    mkdirSync(join(xdgHome, 'autostart'), { recursive: true })
+    writeFileSync(desktopPath, [
+      buildLinuxDesktopEntry(execPath).trimEnd(),
+      'hidden=true',
+      '',
+      '[Desktop Action Extra]',
+      'Hidden=true',
+      'X-GNOME-Autostart-enabled=false',
+      'Exec=/opt/other',
+      '',
+    ].join('\n'))
+    const manager = createLoginItemManager({
+      app: makeFakeApp({ packaged: true }),
+      prefsFile,
+      platform: 'linux',
+      execPath,
+      env: { XDG_CONFIG_HOME: xdgHome },
+      homeDir: join(dir, 'home'),
+    })
+    assert.deepEqual(manager.get(), { enabled: true, supported: true, reason: null })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
