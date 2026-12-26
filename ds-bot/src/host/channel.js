@@ -607,6 +607,7 @@ export function install(rt) {
     views: publicCards(state.views),
     resolvedViews: state.resolvedViews ?? {},
     closedCards: state.closedCards ?? {},
+    closedCardSeqs: state.closedCardSeqs ?? {},
     // Aside answers of each Bot's current part, newest first. Not part of the
     // model-visible history; earlier parts send their cards on their own pages.
     btwCards: rt.btwView?.() ?? {},
