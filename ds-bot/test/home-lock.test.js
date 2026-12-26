@@ -1246,7 +1246,9 @@ test('Windows FAT32/exFAT/SMB/WinFsp volumes with linkSync ENOSYS and ino === 0 
   const origLink = fs.linkSync
   const origStat = fs.statSync
   const origFstat = fs.fstatSync
+  let linkEnosysCount = 0
   fs.linkSync = () => {
+    linkEnosysCount += 1
     throw Object.assign(new Error('ENOSYS: hard links unsupported'), { code: 'ENOSYS' })
   }
   fs.statSync = (...args) => zeroInoStat(origStat(...args))
@@ -1287,16 +1289,28 @@ test('Windows FAT32/exFAT/SMB/WinFsp volumes with linkSync ENOSYS and ino === 0 
     'no orphan .reclaim.* guard files may remain on ino === 0 volume',
   )
 
-  // 3. Token verification on ino === 0 still rejects a file overwritten by a competing winner.
+  // 3. Token verification on ino === 0 still rejects a file overwritten AFTER linkSync ENOSYS
+  //    by a competing winner with an equal-byte-length payload (so sameCreatedFile passes size
+  //    and type checks and only readAt(filePath)?.token === payload.token catches the race).
   const raceHome = tempHome(t)
   const racePath = join(raceHome, 'state.lock')
   const origWrite = fs.writeSync
   let hijacked = false
+  let competingToken = null
+  const linkCountBeforeRace = linkEnosysCount
   fs.writeSync = (fd, buf, ...rest) => {
     const out = origWrite(fd, buf, ...rest)
-    if (!hijacked && typeof buf === 'string' && buf.includes('"pid":303')) {
+    if (!hijacked && linkEnosysCount > linkCountBeforeRace && typeof buf === 'string' && buf.includes('"pid":303')) {
       hijacked = true
-      writeFileSync(racePath, JSON.stringify({ pid: 404, host: hostname(), token: 'mock-competing-winner', since: Date.now() }))
+      const parsed = JSON.parse(buf)
+      competingToken = (parsed.token[0] === 'a' ? 'b' : 'a') + parsed.token.slice(1)
+      const competing = JSON.stringify({ ...parsed, pid: 404, token: competingToken })
+      assert.equal(
+        Buffer.byteLength(competing, 'utf8'),
+        Buffer.byteLength(buf, 'utf8'),
+        'competing overwrite must match exact byte length so token check is exercised',
+      )
+      writeFileSync(racePath, competing)
     }
     return out
   }
@@ -1305,7 +1319,8 @@ test('Windows FAT32/exFAT/SMB/WinFsp volumes with linkSync ENOSYS and ino === 0 
     const loser = homeLock(racePath, { pid: 303, isAlive: pid => pid === 303 || pid === 404 })
     t.after(() => loser.release())
     const conflict = loser.claim()
-    assert.equal(conflict?.token, 'mock-competing-winner', 'token mismatch on ino === 0 must reject ownership')
+    assert.equal(hijacked, true, 'overwrite must fire inside the post-ENOSYS wx fallback')
+    assert.equal(conflict?.token, competingToken, 'token mismatch on ino === 0 must reject ownership')
     assert.equal(loser.owns(), false)
   } finally {
     fs.writeSync = origWrite

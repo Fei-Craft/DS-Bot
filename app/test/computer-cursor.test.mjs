@@ -330,11 +330,12 @@ test('win32 point checker resolves SystemRoot PowerShell with windowsHide: true 
   assert.equal(spawns[0].opts.windowsHide, true)
   checker.dispose()
 
-  // 2. Without SystemRoot, falls back to bare powershell.exe with windowsHide: true.
+  // 2. Without SystemRoot (or whitespace-only SystemRoot), falls back to bare powershell.exe;
+  //    whitespace-only SystemRoot with windir falls through to windir.
   spawns.length = 0
   const bareChecker = createPointChecker({
     platform: 'win32',
-    env: {},
+    env: { SystemRoot: '   ' },
     spawn: recordingSpawn,
     log: { warn: () => {} },
   })
@@ -342,6 +343,18 @@ test('win32 point checker resolves SystemRoot PowerShell with windowsHide: true 
   assert.equal(spawns[0].file, 'powershell.exe')
   assert.equal(spawns[0].opts.windowsHide, true)
   bareChecker.dispose()
+
+  spawns.length = 0
+  const windirChecker = createPointChecker({
+    platform: 'win32',
+    env: { SystemRoot: '   ', windir: 'C:\\Windows' },
+    spawn: recordingSpawn,
+    log: { warn: () => {} },
+  })
+  assert.equal(await windirChecker.check(10, 20, 9), true)
+  assert.equal(spawns[0].file, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
+  assert.equal(spawns[0].opts.windowsHide, true)
+  windirChecker.dispose()
 
   // 3. When full SystemRoot PowerShell throws ENOENT, falls back to bare powershell.exe immediately.
   spawns.length = 0

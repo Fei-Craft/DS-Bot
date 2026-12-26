@@ -12,7 +12,8 @@ import { deflateRawSync } from 'node:zlib'
 import { install as installFeed } from '../src/host/feed.js'
 import { install as installFolders } from '../src/host/folders.js'
 import { install as installPrivacy } from '../src/host/privacy.js'
-import { assertNoUnsafeWindowsReparse, buildOpenOsCommand, classifyOfficeError, createDarwinFdPathProbe, createWinFdPathProbe, createWinNoReparseOpener, detectAvailableShells, install as installWorkspacePanel, isPseudoFilesystemPath, isUncPath, isWindowsDeviceNamespace, LINUX_PSEUDO_FS_MAGICS, openOsPath, parseByteRange, parseWindowsMappedDriveTarget, parseWindowsReparseBuffer, spawnFallbackTerminal } from '../src/host/workspace-panel.js'
+import { isWithinAllowedRoots } from '../src/host/preview-formats.js'
+import { assertNoUnsafeWindowsReparse, buildOpenOsCommand, classifyOfficeError, createDarwinFdPathProbe, createWinFdPathProbe, createWinNoReparseOpener, detectAvailableShells, install as installWorkspacePanel, isPseudoFilesystemPath, isUncPath, isWindowsDeviceNamespace, LINUX_PSEUDO_FS_MAGICS, openOsPath, parseByteRange, parseWindowsMappedDriveTarget, parseWindowsReparseBuffer, spawnFallbackTerminal, withinWin32 } from '../src/host/workspace-panel.js'
 import { isGitignored, parseGitignore } from '../src/host/workspace-search.js'
 import { parseXlsxBuffer } from '../src/host/xlsx-preview.js'
 
@@ -3969,4 +3970,26 @@ test('spawnFallbackTerminal hides console windows on Windows and terminates the 
   })
   assert.equal(posixCalls[0].opts.detached, true)
   assert.equal(posixCalls[0].opts.windowsHide, true)
+})
+
+test('withinWin32 and preview-formats isWithinAllowedRoots allow ..notes.md filenames while blocking traversal', () => {
+  // UNC share and local drive roots on Windows (case-insensitive).
+  assert.equal(withinWin32('\\\\server\\share\\work', '\\\\server\\share\\work'), true)
+  assert.equal(withinWin32('\\\\server\\share\\work\\..notes.md', '\\\\server\\share\\work'), true)
+  assert.equal(withinWin32('\\\\SERVER\\SHARE\\WORK\\..drafts\\plan.md', '\\\\server\\share\\work'), true)
+  assert.equal(withinWin32('C:\\work\\..notes.md', 'c:\\work'), true)
+  assert.equal(withinWin32('\\\\server\\share', '\\\\server\\share\\work'), false, 'parent dir (..) must be rejected')
+  assert.equal(withinWin32('\\\\server\\share\\secret.txt', '\\\\server\\share\\work'), false, '..\\secret.txt must be rejected')
+  assert.equal(withinWin32('\\\\server\\share\\work-other\\secret.txt', '\\\\server\\share\\work'), false, 'sibling prefix must be rejected')
+  assert.equal(withinWin32('D:\\work\\..notes.md', 'C:\\work'), false, 'cross-drive path must be rejected')
+  assert.equal(withinWin32('\\\\other\\share\\work\\a.txt', '\\\\server\\share\\work'), false, 'cross-share path must be rejected')
+
+  // preview-formats SQLite allowed-root check.
+  const root = join(tmpdir(), 'dsb-preview-root')
+  assert.equal(isWithinAllowedRoots(root, [root]), true)
+  assert.equal(isWithinAllowedRoots(join(root, '..notes.sqlite'), [root]), true)
+  assert.equal(isWithinAllowedRoots(join(root, '..drafts', 'data.db'), [root]), true)
+  assert.equal(isWithinAllowedRoots(dirname(root), [root]), false)
+  assert.equal(isWithinAllowedRoots(join(dirname(root), 'secret.sqlite'), [root]), false)
+  assert.equal(isWithinAllowedRoots(`${root}-sibling`, [root]), false)
 })

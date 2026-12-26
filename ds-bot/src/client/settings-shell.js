@@ -811,7 +811,10 @@ export function installSettingsShell(ctx, { face, actions, ui, held }) {
         off?.()
       }
       const rebind = () => {
-        if (disposed || dshOwnsShell) return
+        if (disposed || dshOwnsShell) {
+          releaseAction()
+          return
+        }
         const nextBinding = bindings.get('remote:settings') ?? bindings.get('remote.settings') ?? null
         if (nextBinding?.settings === activeBinding?.settings && nextBinding?.configForms === activeBinding?.configForms) return
         releaseAction()
@@ -821,12 +824,20 @@ export function installSettingsShell(ctx, { face, actions, ui, held }) {
         const doc = documentSource(configForms.describe(), () => settings.openSettingsDocument())
         const off = slots.inject('settings.action', () => {
           if (dshOwnsShell) return () => {}
-          return trackCompanion(registerSlotIfFree({
+          return registerSlotIfFree({
             name: 'settings.action', id: 'open-document', order: 0,
             inject: () => ({ hooks: { document: doc.store }, openDocument: () => { void doc.open() }, loadDocument: () => { void doc.load() } }),
-          }, OpenDocumentAction, 'settings.action/open-document'))
+          }, OpenDocumentAction, 'settings.action/open-document')
         })
-        cleanupAction = () => { off(); doc.dispose() }
+        const teardown = trackCompanion(() => {
+          off()
+          doc.dispose()
+          if (cleanupAction === teardown) {
+            cleanupAction = null
+            activeBinding = null
+          }
+        })
+        cleanupAction = teardown
       }
       const subFibers = resolveServiceInjectKeys(ctx, 'remote', 'settings').map(key => ctx.inject(['remote', key, 'configForms'], (scope) => {
         if (!scope.remote.$host?.isLoopback) return

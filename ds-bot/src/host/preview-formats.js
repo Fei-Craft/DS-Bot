@@ -6,7 +6,7 @@
 import { constants as fsConstants } from 'node:fs'
 import { lstat, mkdtemp, open, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, extname, join, posix, relative, isAbsolute } from 'node:path'
+import { basename, extname, isAbsolute, join, posix, relative, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { SaxesParser } from 'saxes'
@@ -2155,11 +2155,11 @@ export async function parseEmailBuffer(buf) {
 
 // ---- SQLite (.sqlite / .sqlite3 / .db) parser ----
 
-function isWithinAllowedRoots(realTarget, allowedRoots) {
+export function isWithinAllowedRoots(realTarget, allowedRoots) {
   if (!Array.isArray(allowedRoots) || allowedRoots.length === 0) return true
   return allowedRoots.some((root) => {
     const rel = relative(root, realTarget)
-    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+    return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('../') && !isAbsolute(rel))
   })
 }
 

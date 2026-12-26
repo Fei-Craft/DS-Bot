@@ -1330,12 +1330,17 @@ test('DSH plugin mode with native ui-settings-general active never crashes compa
       slots.register({ name: 'settings.action', id: 'open-document' }, dshOpenDoc)
     }
     const quietShell = load(shellBundle, { console: { warn: (...args) => warnings.push(args) } })
+    let describeSubscribed = 0
+    let describeUnsubscribed = 0
     const configForms = {
       developerTools: { enabled: quietShell.snapshotStore(false), setEnabled: async () => {} },
       get: () => quietShell.snapshotStore({ value: { enabled: false } }),
       describe: () => ({
         getSnapshot: () => ({ view: { hasDocument: true }, error: null }),
-        subscribe: () => () => {},
+        subscribe: () => {
+          describeSubscribed += 1
+          return () => { describeUnsubscribed += 1 }
+        },
         ensure: async () => {},
       }),
     }
@@ -1378,7 +1383,10 @@ test('DSH plugin mode with native ui-settings-general active never crashes compa
       ui,
       held: { set: () => {} },
     })
-    return { entries, shortcutsRegistered, warnings, declare, slots, shortcuts, dshShortcut, dshOverlay, dshDevTools, dshOpenDoc, install }
+    return {
+      entries, shortcutsRegistered, warnings, declare, slots, shortcuts, dshShortcut, dshOverlay, dshDevTools, dshOpenDoc, install,
+      describeStats: () => ({ subscribed: describeSubscribed, unsubscribed: describeUnsubscribed }),
+    }
   }
 
   // Case 1: DSH native ui-settings-general already occupies sidebar.settings and all 4 companions.
@@ -1416,27 +1424,25 @@ test('DSH plugin mode with native ui-settings-general active never crashes compa
   assert.ok(rig2.warnings.length >= 4, 'each backed-off duplicate companion logs a warning instead of throwing')
   installed2.dispose()
 
-  // Case 3: Late sidebar.settings collision releases already-mounted DS Bot companions cleanly.
+  // Case 3: Late sidebar.settings collision releases already-mounted DS Bot companions
+  // AND disposes the open-document subscription immediately.
   const rig3 = makeFullRig({ preRegisterDsh: false, ready: false })
   rig3.declare('shell.overlay', { kind: 'list' })
+  rig3.declare('settings.action', { kind: 'list' })
+  rig3.slots.inject('sidebar.settings', () => rig3.slots.register({ name: 'sidebar.settings' }, () => 'dsh-late-seat'))
   const installed3 = rig3.install()
-  assert.equal(rig3.shortcutsRegistered.has('settings.open'), true)
+  assert.equal(rig3.shortcutsRegistered.has('settings.open'), true, 'mounted before sidebar.settings existed')
   assert.equal(rig3.entries.has('shell.overlay:host-release-change'), true)
-  // Pre-occupy sidebar.settings right as it becomes declared (DSH seat registered before DS Bot wait runs).
-  rig3.slots.inject('sidebar.settings', () => rig3.slots.register({ name: 'sidebar.settings', children: shell.SETTINGS_CHILDREN }, () => 'dsh-late-seat'))
-  // Re-order: simulate DSH owning sidebar.settings before DS Bot's pending wait fires.
-  rig3.declare('sidebar.settings', {})
-  // Note: DS Bot's wait was registered first so DS Bot owns the seat unless DSH registered first.
-  // Verify when DSH owns it first, DS Bot releases companions:
+  assert.equal(rig3.entries.has('settings.action:open-document'), true)
+  const openDocRow = rig3.slots.entries('settings.action').find(e => e.options.id === 'open-document')
+  openDocRow.options.inject().loadDocument()
+  assert.equal(rig3.describeStats().subscribed, 1)
+  assert.equal(rig3.describeStats().unsubscribed, 0)
+  assert.doesNotThrow(() => rig3.declare('sidebar.settings', {}))
+  assert.equal(rig3.shortcutsRegistered.has('settings.open'), false, 'released once DSH seat collision is detected')
+  assert.equal(rig3.entries.has('shell.overlay:host-release-change'), false, 'released once DSH seat collision is detected')
+  assert.equal(rig3.entries.has('settings.action:open-document'), false, 'open-document released once DSH seat collision is detected')
+  assert.equal(rig3.describeStats().unsubscribed, 1, 'late collision must dispose documentSource subscription immediately')
   installed3.dispose()
-  const rig4 = makeFullRig({ preRegisterDsh: false, ready: false })
-  rig4.declare('shell.overlay', { kind: 'list' })
-  rig4.slots.inject('sidebar.settings', () => rig4.slots.register({ name: 'sidebar.settings', children: shell.SETTINGS_CHILDREN }, () => 'dsh-late-seat'))
-  const installed4 = rig4.install()
-  assert.equal(rig4.shortcutsRegistered.has('settings.open'), true, 'mounted before sidebar.settings existed')
-  assert.equal(rig4.entries.has('shell.overlay:host-release-change'), true)
-  assert.doesNotThrow(() => rig4.declare('sidebar.settings', {}))
-  assert.equal(rig4.shortcutsRegistered.has('settings.open'), false, 'released once DSH seat collision is detected')
-  assert.equal(rig4.entries.has('shell.overlay:host-release-change'), false, 'released once DSH seat collision is detected')
-  installed4.dispose()
+  assert.equal(rig3.describeStats().unsubscribed, 1, 'subsequent dispose must remain idempotent')
 })

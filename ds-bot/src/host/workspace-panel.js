@@ -445,9 +445,9 @@ export const LINUX_PSEUDO_FS_MAGICS = Object.freeze(new Set([
 ]))
 const expandReadPath = (raw, hasExplicitRoot) => (!hasExplicitRoot && /^~[\\/]/.test(raw) ? expandHome(raw) : raw)
 
-const withinWin32 = (inner, outer) => {
+export const withinWin32 = (inner, outer) => {
   const rel = win32Path.relative(outer.toLowerCase(), inner.toLowerCase())
-  return rel === '' || (!rel.startsWith('..') && !win32Path.isAbsolute(rel))
+  return rel === '' || (rel !== '..' && !rel.startsWith('..\\') && !rel.startsWith('../') && !win32Path.isAbsolute(rel))
 }
 
 const DARWIN_F_GETPATH = 50

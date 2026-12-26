@@ -11,10 +11,13 @@ import { win32 } from 'node:path'
 import { promisify } from 'node:util'
 
 function resolveWindowsPowerShell(env = process.env) {
-  const root = env?.SystemRoot || env?.SYSTEMROOT || env?.windir || env?.WINDIR
-  return typeof root === 'string' && root.trim() !== ''
-    ? win32.join(root.trim(), 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-    : 'powershell.exe'
+  for (const key of ['SystemRoot', 'SYSTEMROOT', 'windir', 'WINDIR']) {
+    const raw = env?.[key]
+    if (typeof raw === 'string' && raw.trim() !== '') {
+      return win32.join(raw.trim(), 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    }
+  }
+  return 'powershell.exe'
 }
 
 const runFile = promisify(execFile)

@@ -278,11 +278,11 @@ test('win32 app icon extraction resolves SystemRoot PowerShell with windowsHide:
   assert.equal(calls[0].file, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
   assert.equal(calls[0].opts.windowsHide, true)
 
-  // Missing SystemRoot -> bare powershell.exe with windowsHide: true.
+  // Missing or whitespace-only SystemRoot -> bare powershell.exe; whitespace SystemRoot with windir falls through to windir.
   const bareCalls = []
   const bareResolver = createTargetIconResolver({
     platform: 'win32',
-    env: {},
+    env: { SystemRoot: '   ' },
     exists: () => true,
     lookupKnownApp: () => ({ path: 'C:\\app.exe' }),
     run: async (file, args, opts) => {
@@ -293,6 +293,21 @@ test('win32 app icon extraction resolves SystemRoot PowerShell with windowsHide:
   assert.ok((await bareResolver.resolve('app', 'App'))?.dataUrl?.startsWith('data:image/png;base64,'))
   assert.equal(bareCalls[0].file, 'powershell.exe')
   assert.equal(bareCalls[0].opts.windowsHide, true)
+
+  const windirCalls = []
+  const windirResolver = createTargetIconResolver({
+    platform: 'win32',
+    env: { SystemRoot: '   ', windir: 'C:\\Windows' },
+    exists: () => true,
+    lookupKnownApp: () => ({ path: 'C:\\app.exe' }),
+    run: async (file, args, opts) => {
+      windirCalls.push({ file, args, opts })
+      return { stdout: TINY_PNG.toString('base64') }
+    },
+  })
+  assert.ok((await windirResolver.resolve('app', 'WinDirApp'))?.dataUrl?.startsWith('data:image/png;base64,'))
+  assert.equal(windirCalls[0].file, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
+  assert.equal(windirCalls[0].opts.windowsHide, true)
 
   // ENOENT on absolute SystemRoot path -> retries once with bare powershell.exe.
   const fallbackCalls = []
