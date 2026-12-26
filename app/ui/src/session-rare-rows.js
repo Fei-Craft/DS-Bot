@@ -185,16 +185,39 @@ export const ModelRetryRow = memo(function ModelRetryRow({ row }) {
   useEffect(() => {
     setRemainingSeconds(retrySeconds(deadline - Date.now()))
     if (!active) return undefined
+    let timer = 0
+    const doc = typeof document === 'undefined' ? null : document
+    const stop = () => {
+      if (timer) {
+        clearInterval(timer)
+        timer = 0
+      }
+    }
     const tickCountdown = () => {
       const next = retrySeconds(deadline - Date.now())
       setRemainingSeconds(prev => (prev === next ? prev : next))
       return next
     }
-    if (tickCountdown() <= 1) return undefined
-    const timer = setInterval(() => {
-      if (tickCountdown() <= 1) clearInterval(timer)
-    }, 250)
-    return () => clearInterval(timer)
+    const start = () => {
+      if (timer) return
+      if (tickCountdown() <= 1) return
+      timer = setInterval(() => {
+        if (doc?.hidden === true || tickCountdown() <= 1) stop()
+      }, 250)
+    }
+    const onVisibility = () => {
+      if (doc?.hidden === true) {
+        stop()
+      } else {
+        start()
+      }
+    }
+    if (doc?.hidden !== true) start()
+    doc?.addEventListener?.('visibilitychange', onVisibility)
+    return () => {
+      doc?.removeEventListener?.('visibilitychange', onVisibility)
+      stop()
+    }
   }, [active, deadline])
 
   if (!current) return null
