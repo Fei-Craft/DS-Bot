@@ -210,7 +210,7 @@ test('script-logs directories are cleaned on permanent session release (not idle
   assert.equal(existsSync(join(logRoot, 'seg-idle')), false, 'permanent session release must delete script logs')
 
   // 3. Part rollover, group member departure, and bot/room deletion prune stale script-logs on save,
-  //    while in-flight switching sessions stay protected until the rollover completes.
+  //    while in-flight switching sessions and finished-but-unarchived tasks still in bot.tasks stay protected.
   rt.state.bots.b2.sessionId = 'b2-part2'
   rt.state.bots.b2.segments = [{ sessionId: 'b2', endedAt: 2 }]
   rt.state.bots.b2.tasks = [{ id: 't-done', sessionId: 'task-done', status: 'done' }]
@@ -221,7 +221,7 @@ test('script-logs directories are cleaned on permanent session release (not idle
   seedLog('task-done')
   seedLog('switch-next')
   await rt.save()
-  assert.deepEqual(listLogs(), ['README.txt', 'b2-part2', 'g1', 'm1', 'r1', 'switch-next'])
+  assert.deepEqual(listLogs(), ['README.txt', 'b2-part2', 'g1', 'm1', 'r1', 'switch-next', 'task-done'])
 
   delete rt.state.switching
   delete rt.state.rooms.r1
@@ -425,6 +425,198 @@ test('permanent session release awaits settled run and closed ledger cannot recr
   ledger.admitText({ value: 'x'.repeat(100_000) })
   ledger.writeLogSection('late', 'should not recreate dir')
   assert.equal(existsSync(sessionLogDir), false, 'closed ledger must never recreate deleted script-logs dir')
+
+  await fiber.dispose()
+})
+
+test('finished-but-unarchived background task logs survive reversible release, save, and restart until archived or pruned', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-task-logs-'))
+  const logRoot = join(home, 'script-logs')
+  const state = team()
+  state.bots.m1.tasks = [
+    { id: 't-run', sessionId: 'task-run', status: 'running' },
+    { id: 't-done', sessionId: 'task-done', status: 'done' },
+    { id: 't-failed', sessionId: 'task-failed', status: 'failed' },
+    { id: 't-stopped', sessionId: 'task-stopped', status: 'stopped' },
+  ]
+  writeFileSync(join(home, 'state.json'), JSON.stringify(state))
+  mkdirSync(join(home, 'script-stores'), { recursive: true })
+  for (const name of ['m1', 'b2', 'r1', 'g1', 'g2', 'task-run', 'task-done', 'task-failed', 'task-stopped', 'task-orphan']) {
+    mkdirSync(join(logRoot, name), { recursive: true })
+    writeFileSync(join(logRoot, name, 'call-1.log'), 'log payload')
+  }
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, memoryReview: false }, {
+    ctx,
+    plugin: { apply: () => ({ disposeSync() {}, dispose() {} }) },
+    config: { mode: 'layered' },
+  })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const listLogs = () => (existsSync(logRoot) ? readdirSync(logRoot).sort() : [])
+
+  // 1. Restart load (onLoad -> pruneDeletedOwnerStores) keeps all unarchived task logs (done/failed/stopped/running)
+  //    while cleaning genuinely orphaned task logs not present in bot.tasks.
+  await rt.load()
+  assert.deepEqual(listLogs(), ['b2', 'g1', 'g2', 'm1', 'r1', 'task-done', 'task-failed', 'task-run', 'task-stopped'])
+
+  // 2. Reversible idle-unload / archived releases + subsequent team save keep finished task logs intact.
+  for (const sid of ['task-done', 'task-failed', 'task-stopped']) {
+    rt.releaseSession(sid, { reason: 'idle-unload', force: true })
+    rt.releaseSession(sid, { reason: 'archived', force: true })
+  }
+  await rt.save()
+  assert.equal(existsSync(join(logRoot, 'task-done')), true)
+  assert.equal(existsSync(join(logRoot, 'task-failed')), true)
+  assert.equal(existsSync(join(logRoot, 'task-stopped')), true)
+
+  // 3. Explicit task-archived deletes the archived finished task's logs even while the settled task
+  //    record remains in bot.tasks (matching bot-tasks.js), while an active task stays protected.
+  rt.releaseSession('task-done', { reason: 'task-archived', force: true })
+  assert.equal(existsSync(join(logRoot, 'task-done')), false, 'task-archived must remove settled task logs')
+  rt.state.bots.m1.tasks.push({ id: 't-active', sessionId: 'task-active', status: 'running' })
+  mkdirSync(join(logRoot, 'task-active'), { recursive: true })
+  writeFileSync(join(logRoot, 'task-active', 'call-1.log'), 'active payload')
+  rt.releaseSession('task-active', { reason: 'task-archived', force: true })
+  assert.equal(existsSync(join(logRoot, 'task-active')), true, 'active task logs must not be deleted prematurely')
+
+  // 4. Pruning/removing finished tasks from bot.tasks cleans their logs on save or task-pruned release.
+  rt.state.bots.m1.tasks = rt.state.bots.m1.tasks.filter(task => task.id !== 't-failed' && task.id !== 't-stopped')
+  rt.releaseSession('task-failed', { reason: 'task-pruned', force: true })
+  assert.equal(existsSync(join(logRoot, 'task-failed')), false, 'task-pruned must delete pruned task logs')
+  await rt.save()
+  assert.equal(existsSync(join(logRoot, 'task-stopped')), false, 'removed task logs must be pruned on save')
+  assert.equal(existsSync(join(logRoot, 'task-active')), true)
+})
+
+test('offReleased tracks detached unsettled executor.settled across sync() off-switch and mode hot-switch races', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-detached-settle-'))
+  const logRoot = join(home, 'script-logs')
+  const ctx = new Context()
+  t.after(async () => {
+    await ctx.fiber.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const makeAgent = (id) => {
+    const agent = { session: { id } }
+    const scope = createScope(ctx, agent)
+    agent.ctx = scope.ctx
+    t.after(() => scope.dispose())
+    return agent
+  }
+
+  let releaseListener
+  let savedListener
+  const agentsList = []
+  const executorsBySession = new Map()
+  const activeExecutors = new WeakMap()
+  const fakePlugin = {
+    createFallbackRegistry() {
+      return { isFallback: true }
+    },
+    apply(_scopeCtx, cfg) {
+      let resolveSettled
+      const settled = new Promise(resolve => { resolveSettled = resolve })
+      const exec = {
+        mode: cfg.mode,
+        disposeSync() {},
+        settled,
+        finish: resolveSettled,
+      }
+      const list = executorsBySession.get(cfg.mode) ?? []
+      list.push(exec)
+      executorsBySession.set(cfg.mode, list)
+      return exec
+    },
+  }
+
+  ctx.provide('tools')
+  ctx.set('tools', {
+    selectExecutor: key => {
+      const exec = activeExecutors.get(key)
+      if (!exec) throw new Error('executor unavailable')
+      return exec
+    },
+    setRoot: () => () => {},
+  })
+  ctx.provide('agents')
+  ctx.set('agents', { list: () => agentsList, get: id => agentsList.find(a => a.session.id === id) })
+
+  const owned = new Set(['s-sync-race', 's-switch-race'])
+  const botModes = new Map([['s-sync-race', 'layered'], ['s-switch-race', 'layered']])
+  const rt = {
+    ctx,
+    home,
+    state: { bots: {}, rooms: {} },
+    hasLoaded: () => true,
+    isBotSession: id => owned.has(id),
+    selfOf: id => id,
+    botOf: id => (owned.has(id) ? { id, codeMode: botModes.get(id) } : undefined),
+    onSaved: fn => { savedListener = fn; return () => {} },
+    onSessionReleased: fn => { releaseListener = fn; return () => {} },
+    warn: () => {},
+  }
+  const fiber = ctx.plugin({
+    name: 'test-detached-settle',
+    inject: ['tools'],
+    apply(child) {
+      installBotCodeMode(rt, { ctx: child, plugin: fakePlugin, config: { mode: 'layered' } })
+    },
+  })
+  await fiber
+
+  // (a) sync() detaches scope via releaseEntry() after isBotSession flips false BEFORE offReleased runs.
+  const syncAgent = makeAgent('s-sync-race')
+  agentsList.push(syncAgent)
+  rt.scopeCodeMode(syncAgent)
+  const syncExec = executorsBySession.get('layered').at(-1)
+  const syncLedger = new ScriptOutputLedger({ logDir: logRoot, sessionId: 's-sync-race', callId: 'c1' })
+  syncLedger.writeLogSection('start', 'initial log')
+  const syncLogDir = join(logRoot, 's-sync-race')
+  assert.equal(existsSync(syncLogDir), true)
+
+  owned.delete('s-sync-race')
+  savedListener() // Detaches scope via scopeCodeMode -> releaseEntry while syncExec.settled is still pending!
+
+  const syncReleaseTask = releaseListener('s-sync-race', { agent: syncAgent, reason: 'bot-deleted' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(existsSync(syncLogDir), true, 'offReleased must wait for detached sync() executor settlement')
+
+  // Winding-down script writes a final section before closing ledger and settling.
+  syncLedger.writeLogSection('winddown', 'late chunk before close')
+  syncLedger.close()
+  syncExec.finish()
+  await syncReleaseTask
+  assert.equal(existsSync(syncLogDir), false, 'log dir must be deleted after detached sync() executor settles')
+
+  // (b) Mode hot-switch (layered -> script) detaches exec1 while exec1.settled is still pending,
+  //     then permanent release arrives before exec1 finishes.
+  const switchAgent = makeAgent('s-switch-race')
+  agentsList.push(switchAgent)
+  rt.scopeCodeMode(switchAgent)
+  const exec1 = executorsBySession.get('layered').at(-1)
+  botModes.set('s-switch-race', 'script')
+  rt.scopeCodeMode(switchAgent) // Hot-switches: detaches exec1 (pending) and mounts exec2.
+  const exec2 = executorsBySession.get('script').at(-1)
+  const switchLedger = new ScriptOutputLedger({ logDir: logRoot, sessionId: 's-switch-race', callId: 'c2' })
+  switchLedger.writeLogSection('start', 'from exec1')
+  const switchLogDir = join(logRoot, 's-switch-race')
+  assert.equal(existsSync(switchLogDir), true)
+
+  owned.delete('s-switch-race')
+  const switchReleaseTask = releaseListener('s-switch-race', { agent: switchAgent, reason: 'bot-deleted' })
+  exec2.finish() // Newer executor settles first while older hot-switched exec1 is still running.
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(existsSync(switchLogDir), true, 'offReleased must still wait for older hot-switched executor settlement')
+
+  switchLedger.writeLogSection('late-from-exec1', 'recreates or appends before exec1 closes')
+  switchLedger.close()
+  exec1.finish()
+  await switchReleaseTask
+  assert.equal(existsSync(switchLogDir), false, 'log dir must be deleted after all detached executors settle')
 
   await fiber.dispose()
 })

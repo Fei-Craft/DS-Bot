@@ -93,12 +93,31 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   const managers = new Map()
   const sessionStores = new Map()
   const storeKeys = new Map()
+  const pendingSettlements = new Map()
   const disposedAgents = new WeakSet()
   const releasedAgents = new WeakSet()
   const fallbackKeys = new Map()
   const projectedMessages = new WeakSet()
   const fallbacks = fallbackMap()
   let sharedPool
+
+  const trackPendingSettlement = (id, settledTask) => {
+    if (typeof id !== 'string' || id === '' || settledTask === undefined || settledTask === null) return undefined
+    const settled = Promise.resolve(settledTask).catch(() => {})
+    let set = pendingSettlements.get(id)
+    if (set === undefined) {
+      set = new Set()
+      pendingSettlements.set(id, set)
+    }
+    set.add(settled)
+    void settled.finally(() => {
+      const current = pendingSettlements.get(id)
+      if (current === undefined) return
+      current.delete(settled)
+      if (current.size === 0) pendingSettlements.delete(id)
+    })
+    return settled
+  }
 
   const getWorkerPool = () => {
     if (sharedPool === undefined) sharedPool = new ScriptWorkerPool({ idleTtlMs: 30_000 })
@@ -261,7 +280,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     if (!isDurableStoreKey(key)) sessionStores.delete(key)
   }
 
-  const collectActiveLogSessions = () => {
+  const collectActiveLogSessions = ({ ignoreTaskSessionId } = {}) => {
     const active = new Set()
     const keep = sid => {
       if (typeof sid === 'string' && sid !== '') {
@@ -278,8 +297,13 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     for (const [id, bot] of Object.entries(rt.state?.bots ?? {})) {
       const botId = typeof bot?.id === 'string' && bot.id !== '' ? bot.id : id
       keep(rt.chatOf?.(botId) ?? currentSession(bot) ?? botId)
+      // Keep every background task still present in bot.tasks (including finished tasks
+      // awaiting archiving or pruning) so reversible unloads/restarts never break their
+      // log pointers; only omit a terminal task explicitly being retired via task-archived.
       for (const task of bot?.tasks ?? []) {
-        if (isActiveTask(task)) keep(task.sessionId)
+        if (!task) continue
+        if (ignoreTaskSessionId !== undefined && task.sessionId === ignoreTaskSessionId && !isActiveTask(task)) continue
+        keep(task.sessionId)
       }
     }
     for (const [id, room] of Object.entries(rt.state?.rooms ?? {})) {
@@ -297,12 +321,15 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     return active
   }
 
-  const removeSessionLogs = id => {
+  const removeSessionLogs = (id, { reason } = {}) => {
     if (logDir === undefined || typeof id !== 'string' || id === '' || rt.hasLoaded?.() === false || !canWriteTeam()) return
     // Never delete logs for a session that is live in runtime registries or owned by an active agent.
     if (scopes.has(id) || managers.has(id) || fallbackKeys.has(id) || rt.agentOf?.(id) !== undefined) return
     const dirName = sanitizeLogSession(id)
-    if (collectActiveLogSessions().has(dirName)) return
+    const active = collectActiveLogSessions({
+      ignoreTaskSessionId: reason === 'task-archived' ? id : undefined,
+    })
+    if (active.has(dirName)) return
     try {
       rmSync(join(logDir, dirName), { recursive: true, force: true })
       prunedLogs = undefined
@@ -370,6 +397,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
 
   const releaseEntry = async (id, held, { restore, disposeManager = false }) => {
     if (scopes.get(id) === held) scopes.delete(id)
+    trackPendingSettlement(id, held.executor?.settled)
     if (disposeManager && !scopes.has(id)) disposeSessionManager(id)
     // Detach executor synchronously before async scope disposal so rapid off -> active
     // toggles on the same agent key never race or overlap tools.setExecutor() slots.
@@ -496,13 +524,14 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       // Synchronously detach prior executor before re-mounting on the same agent key;
       // the session's ScriptRunManager stays intact so active/background runs survive hot-switches.
       scopes.delete(id)
+      const priorSettled = trackPendingSettlement(id, held.executor?.settled)
       try {
         held.executor?.disposeSync?.()
       } catch (error) {
         rt.warn?.('ds-bot: detaching replaced code-mode executor for %s failed: %s', id, error)
       }
       // A script that outlives the switch calls tools and hears of approvals through this scope.
-      void Promise.resolve(held.executor?.settled).then(() => held.scope.dispose()).catch(error => {
+      void Promise.resolve(priorSettled).then(() => held.scope.dispose()).catch(error => {
         rt.warn?.('ds-bot: disposing replaced code-mode scope for %s failed: %s', id, error)
       })
     }
@@ -646,9 +675,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     const targetAgent = agent ?? held?.agent ?? trackedFallback?.agent
     if (targetAgent !== undefined) releasedAgents.add(targetAgent)
     const tasks = []
-    let settledTask
     if (held !== undefined && (agent === undefined || held.agent === agent)) {
-      settledTask = held.executor?.settled
       tasks.push(releaseEntry(id, held, { restore: false, disposeManager: true }))
     } else if (held === undefined && (agent === undefined || trackedFallback?.agent === agent || trackedFallback === undefined)) {
       disposeSessionManager(id)
@@ -664,11 +691,12 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       if (fallbackTask !== undefined) tasks.push(fallbackTask)
     }
     const shouldPruneLogs = !isStaleAgentRelease && PERMANENT_LOG_CLEANUP_REASONS.has(reason)
-    if (shouldPruneLogs && settledTask !== undefined) {
-      const settled = Promise.resolve(settledTask).catch(() => {})
+    const trackedSettlements = shouldPruneLogs ? [...(pendingSettlements.get(id) ?? [])] : []
+    if (shouldPruneLogs && trackedSettlements.length > 0) {
+      const allSettled = Promise.all(trackedSettlements).catch(() => {})
       let timer
       const bounded = Promise.race([
-        settled,
+        allSettled,
         new Promise(resolve => {
           timer = setTimeout(resolve, 5_000)
           timer.unref?.()
@@ -677,16 +705,16 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
         if (timer !== undefined) clearTimeout(timer)
       })
       tasks.push(bounded)
-      void settled.then(() => {
-        removeSessionLogs(id)
+      void allSettled.then(() => {
+        removeSessionLogs(id, { reason })
       })
     }
     if (tasks.length > 0) {
       return Promise.all(tasks).then(() => {
-        if (shouldPruneLogs) removeSessionLogs(id)
+        if (shouldPruneLogs) removeSessionLogs(id, { reason })
       })
     }
-    if (shouldPruneLogs) removeSessionLogs(id)
+    if (shouldPruneLogs) removeSessionLogs(id, { reason })
     return undefined
   })
   const offUnarchiving = rt.onSessionUnarchiving?.(async (id, { agent } = {}) => {
@@ -743,6 +771,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     if (rt.projectCodeModeHistory === projectCodeModeHistory) rt.projectCodeModeHistory = undefined
     const entries = [...scopes.entries()]
     await Promise.all(entries.map(([id, held]) => releaseEntry(id, held, { restore: true, disposeManager: true })))
+    pendingSettlements.clear()
     for (const id of managers.keys()) disposeSessionManager(id)
     sharedPool?.dispose()
     sharedPool = undefined

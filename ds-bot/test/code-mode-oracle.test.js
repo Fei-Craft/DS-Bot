@@ -784,6 +784,113 @@ describe('code-mode dynamic taint-tracking dry-run oracle', () => {
     assert.match(untaintedBad.message, /tools\.write property "mode" must equal "overwrite", got "append"/)
     assert.match(untaintedBad.message, /tools\.read property "encoding" must be one of "utf8", "latin1", got "utf16"/)
   })
+
+  it('makeTaintedArray.filter() and find()/findLast() honor falsy predicates and throwing callbacks without false rejections while keeping static validation on kept items', async () => {
+    const customBindings = [
+      ...SAMPLE_BINDINGS,
+      { path: ['list_files'], toolName: 'list_files', dotPath: 'list_files' },
+      { path: ['delete_files'], toolName: 'delete_files', dotPath: 'delete_files' },
+      { path: ['inspect'], toolName: 'inspect', dotPath: 'inspect' },
+    ]
+    const customSchemas = new Map([
+      ...SAMPLE_SCHEMAS,
+      ['list_files', {
+        type: 'object',
+        required: ['dir'],
+        additionalProperties: false,
+        properties: { dir: { type: 'string' } },
+      }],
+      ['delete_files', {
+        type: 'object',
+        required: ['paths'],
+        additionalProperties: false,
+        properties: { paths: { type: 'array', items: { type: 'string' } } },
+      }],
+      ['inspect', {
+        type: 'object',
+        required: ['target'],
+        additionalProperties: false,
+        properties: {
+          target: {
+            type: 'object',
+            required: ['path'],
+            additionalProperties: false,
+            properties: {
+              path: { type: 'string' },
+              mode: { const: 'overwrite' },
+            },
+          },
+        },
+      }],
+    ])
+
+    // 1. Common .map(...).filter(Boolean), .filter(pred), .find(pred), .findLast(pred),
+    //    throwing predicates, and tainted string-arg split/slice must not false-reject.
+    const validRes = await dryRunScript({
+      workerPool: pool,
+      code: `
+        const items = await tools.list_files({ dir: '.' })
+        const paths = items.map(f => !f.archived && f.path).filter(Boolean)
+        await tools.delete_files({ paths })
+
+        const mappedObjs = items.map(f => f.kind === 'file' ? { path: f.path } : false).filter(Boolean)
+        await tools.inspect({ target: mappedObjs[0] })
+
+        const found = items
+          .map(f => f.kind === 'target' ? { path: f.path } : 'skip')
+          .find(e => typeof e === 'object')
+        if (found) await tools.inspect({ target: found })
+
+        const foundLast = items
+          .map(f => f.kind === 'target' ? { path: f.path } : 'skip')
+          .findLast(e => typeof e === 'object')
+        if (foundLast) await tools.inspect({ target: foundLast })
+
+        const filteredAfterThrow = items
+          .map(f => false)
+          .filter(x => x.nested.flag)
+        await tools.delete_files({ paths: filteredAfterThrow })
+
+        const foundAfterThrow = items
+          .map(f => 'skip')
+          .find(x => x.missing.prop === 1)
+        if (foundAfterThrow) await tools.inspect({ target: foundAfterThrow })
+
+        const flatFiltered = items
+          .flatMap(f => ['skip', { path: f.path }])
+          .filter(x => typeof x === 'object')
+        await tools.inspect({ target: flatFiltered[0] })
+
+        // Tainted arguments to split/slice preserve taint rather than producing an untainted literal.
+        const raw = await tools.read({ file_path: 'cfg.txt' })
+        const parts = 'a:b:c'.split(raw.delim)
+        await tools.delete_files({ paths: parts })
+        const slicedMode = 'append_overwrite'.slice(raw.start)
+        await tools.write({ file_path: 'm.txt', content: 'ok', mode: slicedMode })
+      `,
+      bindings: customBindings,
+      toolSchemas: customSchemas,
+    })
+    assert.equal(validRes.ok, true, `Expected valid filter/find/findLast patterns to pass, got: ${validRes.message}`)
+    assert.equal(validRes.errors.length, 0)
+
+    // 2. When a structured mapped element IS kept by filter/find, static invalid properties are still caught.
+    const staticBadRes = await dryRunScript({
+      workerPool: pool,
+      code: `
+        const items = await tools.list_files({ dir: '.' })
+        const badList = items.map(f => ({ path: f.path, mode: 'append' })).filter(Boolean)
+        await tools.inspect({ target: badList[0] })
+        const badFound = items.map(f => ({ path: f.path, mode: 'append' })).find(e => typeof e === 'object')
+        await tools.inspect({ target: badFound })
+      `,
+      bindings: customBindings,
+      toolSchemas: customSchemas,
+    })
+    assert.equal(staticBadRes.ok, false)
+    assert.equal(staticBadRes.errors.length, 2)
+    assert.match(staticBadRes.message, /tools\.inspect property "target\.mode" must equal "overwrite", got "append"/)
+  })
 })
 
 describe('code-mode cross-worker global memory accounting', () => {

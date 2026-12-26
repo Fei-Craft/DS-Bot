@@ -781,3 +781,55 @@ test('projection strips stale source.replayState, normalizes Anthropic/OpenAI Re
   assert.equal(fromReplaced[2].content[0].id, 'rc-live_ptc_1')
   assert.equal(fromReplaced[3].toolCallId, 'rc-live_ptc_1')
 })
+
+test('duplicate local subCallId across separate run_code turns projects to globally unique deterministic tool-call IDs', () => {
+  const user1 = makeUser('First run')
+  const run1 = makeAssistant([{ type: 'tool-call', id: 'rc-turn-1', name: 'run_code', arguments: '{"code":"await tools.read({path:\\"a\\"})"}' }])
+  const res1 = makeToolResult('rc-turn-1', '[Script completed · 0.1 s · 1 call · no log]')
+  const reply1 = makeAssistant([{ type: 'text', text: 'Read a.' }])
+
+  const user2 = makeUser('Second run')
+  const run2 = makeAssistant([{ type: 'tool-call', id: 'rc-turn-2', name: 'run_code', arguments: '{"code":"await tools.read({path:\\"b\\"})"}' }])
+  const res2 = makeToolResult('rc-turn-2', '[Script completed · 0.1 s · 1 call · no log]')
+  const reply2 = makeAssistant([{ type: 'text', text: 'Read b.' }])
+
+  const user3 = makeUser('Third run')
+  const run3 = makeAssistant([{ type: 'tool-call', id: 'rc-turn-3', name: 'run_code', arguments: '{"code":"await tools.read({path:\\"c\\"})"}' }])
+  const res3 = makeToolResult('rc-turn-3', '[Script completed · 0.1 s · 1 call · no log]')
+  const reply3 = makeAssistant([{ type: 'text', text: 'Read c.' }])
+
+  // All three run_code turns emit the exact same local subCallId ("ptc-1").
+  const events = [
+    { seq: 1, type: 'tool/ptc-dispatch', data: { rootCallId: 'rc-turn-1', parentCallId: 'rc-turn-1', subCallId: 'ptc-1', name: 'read', arguments: { path: 'a' }, isError: false, content: [{ type: 'text', text: 'alpha' }] } },
+    { seq: 2, type: 'tool/ptc-dispatch', data: { rootCallId: 'rc-turn-2', parentCallId: 'rc-turn-2', subCallId: 'ptc-1', name: 'read', arguments: { path: 'b' }, isError: false, content: [{ type: 'text', text: 'beta' }] } },
+    { seq: 3, type: 'tool/ptc-dispatch', data: { rootCallId: 'rc-turn-3', parentCallId: 'rc-turn-3', subCallId: 'ptc-1', name: 'read', arguments: { path: 'c' }, isError: false, content: [{ type: 'text', text: 'gamma' }] } },
+  ]
+  const history = [user1, run1, res1, reply1, user2, run2, res2, reply2, user3, run3, res3, reply3]
+
+  const projected = projectMessagesFromScriptRuns(history, events)
+  assertValidLlmHistory(projected)
+
+  const assistantCalls = projected
+    .filter(m => m.role === 'assistant')
+    .flatMap(m => m.content.filter(b => b.type === 'tool-call'))
+  const toolResults = projected.filter(m => m.role === 'tool')
+  assert.equal(assistantCalls.length, 3)
+  assert.equal(toolResults.length, 3)
+
+  const callIds = assistantCalls.map(c => c.id)
+  assert.equal(new Set(callIds).size, 3, 'duplicate subCallId across turns must never emit duplicate tool-call IDs')
+  for (const id of callIds) {
+    assert.match(id, /^[a-zA-Z0-9_-]{1,40}$/)
+    assert.equal(id.endsWith('_'), false)
+  }
+  assert.deepEqual(toolResults.map(m => m.toolCallId), callIds)
+  assert.deepEqual(toolResults.map(m => m.content[0].text), ['alpha', 'beta', 'gamma'])
+
+  // Deterministic across repeated projections (prompt cache stability).
+  const projectedAgain = projectMessagesFromScriptRuns(history, events)
+  const callIdsAgain = projectedAgain
+    .filter(m => m.role === 'assistant')
+    .flatMap(m => m.content.filter(b => b.type === 'tool-call'))
+    .map(c => c.id)
+  assert.deepEqual(callIdsAgain, callIds)
+})

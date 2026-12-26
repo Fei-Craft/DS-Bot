@@ -267,10 +267,8 @@ function collectDirectToolCallIds(messages) {
 
 function createSubCallIdProjector(existingIds) {
   const used = new Set(existingIds)
-  const mapped = new Map()
   return rawId => {
     const key = String(rawId ?? '')
-    if (mapped.has(key)) return mapped.get(key)
     const sanitized = key.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/_+$/, '')
     let candidate
     if (sanitized.length > 0 && sanitized.length <= MAX_PROJECTED_CALL_ID_LEN && !used.has(sanitized)) {
@@ -289,7 +287,6 @@ function createSubCallIdProjector(existingIds) {
       }
     }
     used.add(candidate)
-    mapped.set(key, candidate)
     return candidate
   }
 }

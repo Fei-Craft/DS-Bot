@@ -1045,10 +1045,23 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
         }
         if (prop === 'filter') {
           return function taintedFilter(cb) {
-            if (typeof cb === 'function') {
+            if (typeof cb !== 'function') return makeTaintedArray()
+            if (markWholeTainted) {
               try { cb(t[0], 0, proxy) } catch {}
+              return makeTaintedArray()
             }
-            return makeTaintedArray(markWholeTainted ? undefined : [t[0]], markWholeTainted)
+            const kept = []
+            for (let i = 0; i < t.length; i++) {
+              let match = false
+              try {
+                match = Boolean(cb(t[i], i, proxy))
+              } catch {
+                return makeTaintedArray()
+              }
+              if (match) kept.push(t[i])
+            }
+            if (kept.length === 0) return makeTaintedArray()
+            return makeTaintedArray(kept, kept.every(isTaintedValue))
           }
         }
         if (prop === 'forEach') {
@@ -1059,10 +1072,23 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
         }
         if (prop === 'find' || prop === 'findLast') {
           return function taintedFind(cb) {
-            if (typeof cb === 'function') {
+            if (typeof cb !== 'function') return makeTainted()
+            if (markWholeTainted) {
               try { cb(t[0], 0, proxy) } catch {}
+              return makeTainted()
             }
-            return markWholeTainted ? makeTainted() : t[0]
+            const start = prop === 'findLast' ? t.length - 1 : 0
+            const step = prop === 'findLast' ? -1 : 1
+            for (let i = start; i >= 0 && i < t.length; i += step) {
+              let matched = false
+              try {
+                matched = Boolean(cb(t[i], i, proxy))
+              } catch {
+                return makeTainted()
+              }
+              if (matched) return t[i]
+            }
+            return makeTainted()
           }
         }
         if (prop === 'reduce' || prop === 'reduceRight') {
@@ -1250,17 +1276,17 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
   }
 
   String.prototype.split = function dryStrSplit(sep, limit) {
-    if (isTaintedString(this)) return makeTaintedArray()
+    if (isTaintedString(this) || isTaintedValue(sep) || isTaintedValue(limit)) return makeTaintedArray()
     return origStrSplit.call(this, sep, limit)
   }
 
   String.prototype.match = function dryStrMatch(re) {
-    if (isTaintedString(this)) return makeTaintedArray()
+    if (isTaintedString(this) || isTaintedValue(re)) return makeTaintedArray()
     return origStrMatch.call(this, re)
   }
 
   String.prototype.matchAll = function dryStrMatchAll(re) {
-    if (isTaintedString(this)) return makeTaintedArray()
+    if (isTaintedString(this) || isTaintedValue(re)) return makeTaintedArray()
     return origStrMatchAll.call(this, re)
   }
 
@@ -1270,6 +1296,12 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     'replaceAll',
     'padStart',
     'padEnd',
+    'slice',
+    'substring',
+    'substr',
+    'charAt',
+    'at',
+    'repeat',
   ])
   for (const methodName of TAINTED_STRING_METHODS) {
     if (methodName === 'join') continue
