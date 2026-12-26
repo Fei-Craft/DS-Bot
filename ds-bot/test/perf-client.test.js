@@ -1958,3 +1958,68 @@ test('GPU animations avoid box-shadow and background-position infinite loops', a
     assert.equal(kf.includes('background-position'), false, `${label} ${name} must not animate background-position`)
   }
 })
+
+test('Elapsed pauses its 1s timeout when document is hidden and refreshes + resumes on visibilitychange', async () => {
+  let clock = 50_000
+  let hidden = false
+  const visListeners = new Set()
+  const timeouts = new Map()
+  let timeoutId = 0
+  const doc = {
+    body: {},
+    documentElement: { hasAttribute: () => false },
+    get hidden() { return hidden },
+    addEventListener(type, fn) { if (type === 'visibilitychange') visListeners.add(fn) },
+    removeEventListener(type, fn) { if (type === 'visibilitychange') visListeners.delete(fn) },
+  }
+  const emitVisibility = (nextHidden) => {
+    hidden = nextHidden
+    for (const fn of Array.from(visListeners)) fn()
+  }
+  const { exports, states, resetRender, flushEffects, unmount } = await loadClientModule('cells.js', {
+    window: { innerWidth: 1280, addEventListener() {}, removeEventListener() {} },
+    document: doc,
+    Date: { now: () => clock },
+    localStorage: makeStorage(),
+    setTimeout: (fn, ms) => { const id = ++timeoutId; timeouts.set(id, { fn, ms }); return id },
+    clearTimeout: (id) => { timeouts.delete(id) },
+  })
+
+  const renderElapsed = (at) => {
+    resetRender()
+    const tree = exports.Elapsed({ at })
+    flushEffects()
+    return tree
+  }
+
+  // Visible mount schedules one aligned timeout.
+  renderElapsed(48_250)
+  assert.equal(timeouts.size, 1, 'visible Elapsed schedules one aligned timeout')
+  assert.equal(visListeners.size, 1)
+
+  // Hiding clears the timeout immediately.
+  emitVisibility(true)
+  assert.equal(timeouts.size, 0, 'hidden document clears Elapsed timeout')
+
+  // Unhiding after 4s immediately refreshes now and re-arms the aligned timeout.
+  clock += 4_000
+  emitVisibility(false)
+  assert.equal(states[0], clock, 'unhiding refreshes Elapsed timestamp immediately')
+  assert.equal(timeouts.size, 1, 'unhiding resumes Elapsed timeout')
+
+  unmount()
+  assert.equal(timeouts.size, 0)
+  assert.equal(visListeners.size, 0)
+
+  // Mounting while already hidden arms zero timeouts until visibility returns.
+  hidden = true
+  renderElapsed(48_250)
+  assert.equal(timeouts.size, 0, 'mounting Elapsed while hidden arms zero timeouts')
+  clock += 3_000
+  emitVisibility(false)
+  assert.equal(states[0], clock)
+  assert.equal(timeouts.size, 1)
+  unmount()
+  assert.equal(timeouts.size, 0)
+  assert.equal(visListeners.size, 0)
+})
