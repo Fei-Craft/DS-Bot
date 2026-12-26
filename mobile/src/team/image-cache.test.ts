@@ -237,3 +237,73 @@ test('P2-16: fetchMarkdownImage reassembles multi-chunk image/svg+xml before UTF
   assert.equal(jsonEntry?.svg, expectedSvg)
   clearAllImageCaches()
 })
+
+test('fetchMarkdownImage does not overwrite or revoke a full-res cache entry when a slower chunked preview finishes later', async () => {
+  clearAllImageCaches()
+  const revoked: string[] = []
+  const origRevoke = URL.revokeObjectURL
+  URL.revokeObjectURL = (url: string) => { revoked.push(url) }
+  try {
+    let releasePreviewChunk1!: () => void
+    const chunk0Done = new Promise<void>(resolve => {
+      // resolved once preview chunk 0 has been returned and chunk 1 is paused
+      setTimeout(resolve, 0)
+    })
+    let signalChunk0!: () => void
+    const waitChunk0 = new Promise<void>(resolve => { signalChunk0 = resolve })
+    const waitChunk1 = new Promise<void>(resolve => { releasePreviewChunk1 = resolve })
+
+    const callBinary = async (_endpoint: string, payload: unknown) => {
+      const p = payload as { preview?: boolean; offset?: number }
+      if (p.preview === true) {
+        if (p.offset === undefined) {
+          signalChunk0()
+          return {
+            value: { mime: 'image/jpeg', preview: true, rev: '500:samehash:p', size: 6, nextOffset: 3, done: false } as never,
+            binary: new Uint8Array([1, 2, 3]),
+          }
+        }
+        await waitChunk1
+        return {
+          value: { mime: 'image/jpeg', preview: true, rev: '500:samehash:p', size: 6, nextOffset: 6, done: true } as never,
+          binary: new Uint8Array([4, 5, 6]),
+        }
+      }
+      return {
+        value: { mime: 'image/png', preview: false, rev: '500:samehash', size: 8, done: true } as never,
+        binary: new Uint8Array([10, 20, 30, 40, 50, 60, 70, 80]),
+      }
+    }
+
+    const cacheKey = 's-race::./diagram.png'
+    const previewPromise = fetchMarkdownImage(
+      async () => { throw new Error('expected binary') },
+      callBinary,
+      { sessionId: 's-race', path: './diagram.png', preview: true },
+      cacheKey,
+    )
+    await waitChunk0
+    await chunk0Done
+
+    // Full-res image arrives while the preview is still waiting on chunk 1.
+    const fullEntry = await fetchMarkdownImage(
+      async () => { throw new Error('expected binary') },
+      callBinary,
+      { sessionId: 's-race', path: './diagram.png', preview: false },
+      cacheKey,
+    )
+    assert.equal(fullEntry?.isPreview, false)
+    assert.equal(fullEntry?.rev, '500:samehash')
+
+    // Now let the slower chunked preview finish — it must reuse the cached full-res entry untouched.
+    releasePreviewChunk1()
+    const previewResult = await previewPromise
+    assert.equal(previewResult, fullEntry, 'late chunked preview must return existing full-res entry')
+    assert.equal(markdownImageCache.get(cacheKey), fullEntry, 'cache must retain the full-res entry')
+    assert.equal(markdownImageCache.get(cacheKey)?.isPreview, false)
+    assert.deepEqual(revoked, [], 'full-res entry must never be revoked by a late preview')
+  } finally {
+    URL.revokeObjectURL = origRevoke
+    clearAllImageCaches()
+  }
+})

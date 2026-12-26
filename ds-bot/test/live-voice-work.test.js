@@ -4952,6 +4952,30 @@ test('R6 P1-2 & P2: zero-text steer silence survives steer user/message commit a
     assert.equal(spoken.at(-1), 'Turn forty five answer.')
     FakeAudio.all.at(-1).end()
     await tick()
+
+    // Case 4b: Turn-bearing stream frame WITHOUT `step` (`retiredStep === null`) must NOT
+    //          silence a legitimate same-turn post-steer reply carrying `step` (`msgSeq > steerUserMessageSeq`),
+    //          while a stepless same-turn reply still fails closed.
+    emit('stream', { sessionId: 'b-r6', attemptId: 'r6-a4b', phase: 'start', turn: 46 })
+    rec.onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'Check logs instead' } }] })
+    await tick()
+    emit('stream', { sessionId: 'b-r6', attemptId: 'r6-a4b', phase: 'end', turn: 46 })
+    emit('message', { sessionId: 'b-r6', item: { kind: 'user', seq: 460, text: 'Check logs instead' } })
+    emit('message', { sessionId: 'b-r6', item: { kind: 'bot', seq: 461, turn: 46, step: 1, text: 'Logs look clean.' } })
+    await tick()
+    assert.equal(spoken.at(-1), 'Logs look clean.')
+    FakeAudio.all.at(-1).end()
+    await tick()
+
+    const countBeforeStepless = spoken.length
+    emit('stream', { sessionId: 'b-r6', attemptId: 'r6-a4c', phase: 'start', turn: 47 })
+    rec.onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'Wait on that' } }] })
+    await tick()
+    emit('stream', { sessionId: 'b-r6', attemptId: 'r6-a4c', phase: 'end', turn: 47 })
+    emit('message', { sessionId: 'b-r6', item: { kind: 'user', seq: 470, text: 'Wait on that' } })
+    emit('message', { sessionId: 'b-r6', item: { kind: 'bot', seq: 471, turn: 47, text: 'Stepless same-turn reply.' } })
+    await tick()
+    assert.equal(spoken.length, countBeforeStepless, 'stepless same-turn unattributed reply must still fail closed')
     session.stop()
 
     // Case 5 (Antigravity P2): Echo rejection in submitSpoken must NOT drop 'transcribing'

@@ -119861,7 +119861,7 @@ function createCascadeLiveSession({
       if (pendingZeroTextSilence && steerUserMessageSeq !== null && msgSeq !== null && msgSeq > steerUserMessageSeq) {
         const retiredTurn = pendingZeroTextMeta.turn;
         const retiredStep = pendingZeroTextMeta.step;
-        const provablyNewer = retiredTurn === null ? true : msgTurn !== null && (msgTurn > retiredTurn || msgTurn === retiredTurn && retiredStep !== null && msgStep !== null && msgStep > retiredStep);
+        const provablyNewer = retiredTurn === null ? true : msgTurn !== null && (msgTurn > retiredTurn || msgTurn === retiredTurn && msgStep !== null && (retiredStep === null || msgStep > retiredStep));
         if (provablyNewer) {
           clearZeroTextSilence();
           steerUserMessageSeq = null;

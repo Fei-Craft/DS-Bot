@@ -675,7 +675,7 @@ export function createCascadeLiveSession({
               msgTurn !== null
               && (
                 msgTurn > retiredTurn
-                || (msgTurn === retiredTurn && retiredStep !== null && msgStep !== null && msgStep > retiredStep)
+                || (msgTurn === retiredTurn && msgStep !== null && (retiredStep === null || msgStep > retiredStep))
               )
             )
         if (provablyNewer) {

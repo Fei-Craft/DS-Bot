@@ -405,22 +405,35 @@ export function fetchMarkdownImage(
     }
 
     const mime = meta.mime ?? 'image/png'
+    const reusableFullRes = (entry: CachedImage | undefined): CachedImage | undefined => {
+      if (
+        params.preview
+        && entry !== undefined
+        && entry.isPreview === false
+        && (entry.uri !== undefined || entry.svg !== undefined)
+        && (
+          meta.rev === undefined
+          || entry.rev === meta.rev
+          || (meta.rev.endsWith(':p') && entry.rev === meta.rev.slice(0, -2))
+        )
+      ) {
+        entry.at = Date.now()
+        return entry
+      }
+      return undefined
+    }
     // If a full-res copy is already cached and this was only a preview request with same rev,
     // reuse it without leaking a Blob URL or reading remaining chunks unnecessarily.
-    if (
-      params.preview
-      && cached !== undefined
-      && cached.isPreview === false
-      && (cached.uri !== undefined || cached.svg !== undefined)
-      && (meta.rev === undefined || cached.rev === meta.rev)
-    ) {
-      cached.at = Date.now()
-      return cached
-    }
+    const fullResBefore = reusableFullRes(cached)
+    if (fullResBefore !== undefined) return fullResBefore
 
     let fullBytes: Uint8Array | undefined
     if (meta.done === false && typeof meta.nextOffset === 'number') {
       fullBytes = await readRemainingImageChunks('markdown-image', 'bytes', basePayload, meta, rawBinary, call, callBinary)
+      // A concurrent full-res fetch may have completed while remaining chunks were streaming;
+      // re-check before decoding or allocating/overwriting a Blob URL in the cache.
+      const fullResAfter = reusableFullRes(markdownImageCache.get(cacheKey))
+      if (fullResAfter !== undefined) return fullResAfter
     }
 
     if (mime === 'image/svg+xml') {

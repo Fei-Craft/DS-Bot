@@ -108,6 +108,7 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
     const profile = sections && Array.isArray(entry.settingsPath)
       ? entry.settingsPath.reduce((val, k) => val?.[k], sections.get(entry.settingsNs)?.value)
       : undefined
+    const hasConfiguredProfile = profile !== undefined && profile !== null && typeof profile === 'object'
     const explicitKeyRef = isRef(profile?.apiKeyEnv) ? profile.apiKeyEnv : null
 
     const envUrlNames = [...toStringList(entry.baseURLEnv), ...baseUrlEnvList]
@@ -146,7 +147,7 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
       if (profileBase === undefined && !explicitEnvBaseRefs.includes(explicitKeyRef)) {
         explicitEnvBaseRefs.push(explicitKeyRef)
       }
-    } else {
+    } else if (hasConfiguredProfile) {
       sawDefaultOfficialProfile = true
     }
   }
@@ -533,7 +534,8 @@ export function liveVoiceRoutes(rt, { fetchImpl = globalThis.fetch, signal: host
         // Note: `@google/genai`'s `createAuthTokenConfigToMldev` hoists `uses`/`expireTime`
         // to top-level REST JSON fields and deletes `body.config` before POSTing.
         const rawModel = typeof body?.model === 'string' ? body.model.trim() : ''
-        const model = rawModel && /^[a-z0-9][a-z0-9._-]{1,95}$/i.test(rawModel) ? rawModel : DEFAULT_GEMINI_MODEL
+        const geminiModelMatch = /^(?:models\/)?([a-z0-9][a-z0-9._-]{1,95})$/i.exec(rawModel)
+        const model = geminiModelMatch ? `models/${geminiModelMatch[1]}` : DEFAULT_GEMINI_MODEL
         const expireTime = new Date(Date.now() + 10 * 60_000).toISOString()
         const response = await fetchImpl(`${GEMINI_ORIGIN}/v1alpha/auth_tokens`, {
           method: 'POST',

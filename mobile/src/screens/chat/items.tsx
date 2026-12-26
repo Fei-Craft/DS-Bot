@@ -8,7 +8,6 @@ import { CheckIcon } from '../../ui/icons.tsx'
 import { Avatar } from '../../ui/marks.tsx'
 import type { Bot, ShownView } from '../../connection.ts'
 import { imPlatform } from '../../../../ds-bot/src/shared/im-platforms.js'
-import { stripLiveVoiceHeader } from '../../../../ds-bot/src/shared/live-voice-header.js'
 import { inkColor, radius, type as typeScale, useTheme, type Palette } from '../../ui/tokens.ts'
 import { DeepViewBadge, DeepViewCard } from '../../ui/DeepViewCard.tsx'
 import { Markdown, hasBlockContent } from './markdown.tsx'
@@ -17,7 +16,7 @@ import { fetchChatImageEntry, originalImageCache, photoFromCachedImage, previewI
 import { formatBytes } from '../../team/upload.ts'
 import { ViewBlueprintBody, ViewCard } from './view.tsx'
 import { viewHasControls } from './inline-views.ts'
-import { handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, settledViewReplies, stripLongNote, type RelayReplyData, type SettledQuestionData } from './settled.ts'
+import { cleanItemText, handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, settledViewReplies, type RelayReplyData, type SettledQuestionData } from './settled.ts'
 import type { FileRef } from '../../team/file-preview.ts'
 import { PhotoActions } from './photo-actions.tsx'
 
@@ -119,10 +118,10 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
       <Text style={[type.small, { color: p.accent, fontWeight: '500' }]}>{t('Read full message')}</Text>
     </Pressable>
   ) : null
-  const itemText = item.kind === 'user' ? stripLiveVoiceHeader(item.text ?? '') : (item.text ?? '')
+  const itemText = cleanItemText(item.kind, item.text, wholeFile !== undefined)
   const bodyTexts = item.texts !== undefined && item.texts.length > 0
     ? item.texts.filter(entry => entry.trim() !== '')
-    : itemText !== '' ? [wholeFile !== undefined ? stripLongNote(itemText) : itemText] : []
+    : itemText !== '' ? [itemText] : []
   const bodyJoined = bodyTexts.join('\n\n')
   const source = item.answers !== undefined
     ? item.answers.map(answer => [...(answer.selected ?? []), ...(answer.custom ? [answer.custom] : [])].join(', ')).join('\n')

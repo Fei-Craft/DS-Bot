@@ -26,6 +26,11 @@ export interface RelayReplyData {
 
 export const stripLongNote = (text: string) => text.replace(/^\[A long message: \d+ characters\.[^\]\n]*\]\r?\n/, '')
 
+export function cleanItemText(kind: ChatItem['kind'], raw: string | undefined, hasWholeFile: boolean): string {
+  const withoutLong = hasWholeFile ? stripLongNote(raw ?? '') : (raw ?? '')
+  return kind === 'user' ? stripLiveVoiceHeader(withoutLong) : withoutLong
+}
+
 // Host previews come from historyEntry/replyText, which frame card replies as
 // "[Browser handoff] …" or "[Answer to question card] …" for compaction context.
 export function cleanPreview(raw?: string): string | undefined {

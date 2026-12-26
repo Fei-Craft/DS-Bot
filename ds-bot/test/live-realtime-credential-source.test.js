@@ -465,4 +465,49 @@ test('cross-provider isolation respects effective endpoint precedence and keeps 
     error => error?.code === 'bot/unavailable',
   )
   assert.equal(explicitBlocked.fetchCalls.length, 0)
+
+  // 4. Bare default 'openai' catalog entry with NO configured Settings profile (`profile === undefined`)
+  //    must NOT claim official ownership: a non-official provider sharing defaultApiKeyEnv/nativeAuth.env
+  //    MUST fail closed across ALL credential sources (including persistent 'file').
+  const bareDefaultBlocked = makeMultiProviderRoutes({
+    providers: baseProviders,
+    settingsValue: {},
+    source: 'file',
+  })
+  assert.equal((await bareDefaultBlocked.routes['live-realtime-status'].handler({})).providers.openai.configured, false)
+  await assert.rejects(
+    bareDefaultBlocked.routes['live-realtime-session'].handler({ body: { provider: 'openai' } }),
+    error => error?.code === 'bot/unavailable',
+  )
+  assert.equal(bareDefaultBlocked.fetchCalls.length, 0)
+
+  //    Whereas an explicitly configured official 'openai' profile (even with default official baseURL)
+  //    still keeps persistent 'file' credentials usable while blocking env-sourced ones.
+  const configuredDefaultProfile = makeMultiProviderRoutes({
+    providers: baseProviders,
+    settingsValue: { openai: {} },
+    source: 'file',
+  })
+  assert.equal((await configuredDefaultProfile.routes['live-realtime-status'].handler({})).providers.openai.configured, true)
+  await configuredDefaultProfile.routes['live-realtime-session'].handler({ body: { provider: 'openai' } })
+  assert.equal(configuredDefaultProfile.fetchCalls.length, 1)
+})
+
+test('liveVoiceRoutes accepts canonical models/ Gemini Live custom model overrides and normalizes bare names', async () => {
+  const { routes } = makeRoutes('gemini', { source: 'file', layers: {} })
+
+  const withPrefix = await routes['live-realtime-session'].handler({
+    body: { provider: 'gemini', model: 'models/gemini-2.5-flash-native-audio-preview-09-2025' },
+  })
+  assert.equal(withPrefix.model, 'models/gemini-2.5-flash-native-audio-preview-09-2025')
+
+  const bareName = await routes['live-realtime-session'].handler({
+    body: { provider: 'gemini', model: 'gemini-2.5-flash-native-audio-preview-09-2025' },
+  })
+  assert.equal(bareName.model, 'models/gemini-2.5-flash-native-audio-preview-09-2025')
+
+  const invalidTraversal = await routes['live-realtime-session'].handler({
+    body: { provider: 'gemini', model: 'models/../secret' },
+  })
+  assert.equal(invalidTraversal.model, 'models/gemini-2.5-flash-native-audio-preview-12-2025')
 })
