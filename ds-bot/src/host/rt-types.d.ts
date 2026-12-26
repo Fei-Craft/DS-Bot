@@ -704,6 +704,8 @@ export interface HostRuntime {
   forkManagedSession: any
   /** @owner src/host/memory.js */
   freshMemoryView: any
+  /** @owner src/host/tool-guard.js */
+  gateSkippedCalls: any
   /** @owner src/host/goals.js */
   goalAdminCleared: any
   /** @owner src/host/goals.js */

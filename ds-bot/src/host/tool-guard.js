@@ -61,15 +61,14 @@ export const GUARDED_TOOL_NAMES = new Set(NEEDS_RECEIPT.keys())
 // A call id the gate refused or answered without running the tool. The value is a
 // timestamp so the marks stay bounded and short-lived, and they live on the runtime so
 // an in-place reload keeps them for the reconstruction path.
-const GATE_SKIPPED = Symbol.for('ds-bot.tool-guard.gate-skipped')
 const GATE_SKIPPED_MAX = 1024
 const GATE_SKIPPED_TTL_MS = 5 * 60 * 1000
 const gateSkippedOf = (rt) => {
   if (rt === null || typeof rt !== 'object') return undefined
-  let marks = rt[GATE_SKIPPED]
+  let marks = rt.gateSkippedCalls
   if (!(marks instanceof Map)) {
     marks = new Map()
-    rt[GATE_SKIPPED] = marks
+    rt.gateSkippedCalls = marks
   }
   return marks
 }
@@ -90,7 +89,7 @@ export const markGateSkipped = (rt, callId) => {
 export const isGateSkipped = (rt, callId) => {
   if (rt === null || typeof rt !== 'object') return false
   if (typeof callId !== 'string' && typeof callId !== 'number') return false
-  const marks = rt[GATE_SKIPPED]
+  const marks = rt.gateSkippedCalls
   if (!(marks instanceof Map)) return false
   const at = marks.get(callId)
   if (at === undefined) return false
