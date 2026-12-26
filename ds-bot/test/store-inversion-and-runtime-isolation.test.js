@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import test from 'node:test'
 import { createRuntime } from '../index.js'
+import { cleanup } from './cleanup.js'
 import { fakeContext as bootFakeContext } from './fake-ctx.js'
 import * as mcpLazy from '../src/host/mcp-lazy.js'
 import { createPrefixTracker, isSessionPrefixWarm } from '../src/host/cache-prefix.js'
@@ -24,7 +25,7 @@ import { convertOfficeToPdf } from '../src/host/workspace-panel.js'
 
 function tempDir(t, prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  cleanup(t, () => rmSync(dir, { recursive: true, force: true }))
   return dir
 }
 
@@ -126,7 +127,7 @@ test('cache-prefix createPrefixTracker isolates concurrent runtimes and clears s
   assert.equal(statsAAfter.bytes, 0)
 })
 
-test('api/routes.js body budget is scoped per runtime instance without cross-runtime interference', async () => {
+test('api/routes.js body budget is scoped per runtime instance without cross-runtime interference', async (t) => {
   const budgetA = createBodyBudget()
   const budgetB = createBodyBudget()
 
@@ -168,8 +169,12 @@ test('api/routes.js body budget is scoped per runtime instance without cross-run
   // createApiRoutes exposes distinct budgets per runtime instance and attaches a
   // non-enumerable bodyBudget on service so OpenAI/MCP handlers share the route
   // budget automatically even when callers omit bodyBudget.
-  const routes1 = createApiRoutes({ home: tmpdir(), state: { bots: {}, rooms: {} } })
-  const routes2 = createApiRoutes({ home: tmpdir(), state: { bots: {}, rooms: {} } })
+  const home1 = tempDir(t, 'ds-bot-api-budget-1-')
+  const home2 = tempDir(t, 'ds-bot-api-budget-2-')
+  const routes1 = createApiRoutes({ home: home1, state: { bots: {}, rooms: {} } })
+  cleanup(t, () => routes1.dispose())
+  const routes2 = createApiRoutes({ home: home2, state: { bots: {}, rooms: {} } })
+  cleanup(t, () => routes2.dispose())
   assert.notEqual(routes1.bodyBudget, routes2.bodyBudget)
   assert.equal(routes1.service.bodyBudget, routes1.bodyBudget)
   assert.equal(routes2.service.bodyBudget, routes2.bodyBudget)
@@ -222,9 +227,6 @@ test('api/routes.js body budget is scoped per runtime instance without cross-run
   await Promise.all([oaiDone1, mcpDone1, oaiDone2])
   assert.equal(routes1.inFlightBodyBytesNow(), 0)
   assert.equal(routes2.inFlightBodyBytesNow(), 0)
-
-  await routes1.dispose()
-  await routes2.dispose()
 })
 
 test('weixin.js QR login state is isolated per runtime via env.logins and clears on dispose', async () => {
@@ -547,7 +549,7 @@ test('concurrent createRuntime() instances have isolated prefixTracker and clean
   const homeB = tempDir(t, 'ds-bot-rt-b-')
   const ctxA = bootFakeContext()
   const ctxB = bootFakeContext()
-  t.after(async () => {
+  cleanup(t, async () => {
     await ctxA.dispose()
     await ctxB.dispose()
   })
