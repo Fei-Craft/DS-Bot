@@ -1222,6 +1222,24 @@ export class LocalAgentAdapter extends LlmAdapter {
     return true
   }
 
+  settleUnownedEndedLive(live) {
+    if (
+      live === undefined
+      || live.dead
+      || live.drainOwner !== undefined
+      || live.activeStreams !== 0
+      || live.openingSession !== undefined
+      || (live.openingCount ?? 0) !== 0
+      || (live.state !== 'suspended' && live.state !== 'running')
+      || live.waiters.length !== 0
+    ) {
+      return false
+    }
+    const terminalEvent = live.events.find(event => event?.type === 'done' || event?.type === 'error')
+    if (terminalEvent === undefined && live.engineSession?.dead !== true) return false
+    return this.settleEndedSuspendedLive(live, terminalEvent)
+  }
+
   // ---------------------------------------------------------------------------
   // The live bridge for one DS Bot Session.
   async liveFor(options, preset, { checkTools = false, skipMaintainBarrier = false, onClaim, pinnedLive } = {}) {
@@ -3391,6 +3409,9 @@ export class LocalAgentAdapter extends LlmAdapter {
       releaseClaim()
       const entry = queuedFromSendInput
       const adoptLeftoverIfUnownedIdle = () => {
+        if (live.queue.some(queued => queued?.handoff !== undefined && queued.cancelled !== true && queued.handoffSettled !== true)) {
+          this.settleUnownedEndedLive(live)
+        }
         if (
           live.drainOwner === undefined
           && (
@@ -3426,12 +3447,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         && (live.openingCount ?? 0) === 0
         && live.queue.some(queued => queued?.handoff !== undefined && queued.cancelled !== true && queued.handoffSettled !== true)
       ) {
-        if (live.state === 'suspended' && live.waiters.length === 0) {
-          const terminalEvent = live.events.find(event => event?.type === 'done' || event?.type === 'error')
-          if (terminalEvent !== undefined || live.engineSession?.dead === true) {
-            this.settleEndedSuspendedLive(live, terminalEvent)
-          }
-        }
+        this.settleUnownedEndedLive(live)
         const hasInterruptAcpSwitch = live.queue.some(
           queued => queued?.handoff !== undefined && queued.cancelled !== true && queued.handoffSettled !== true && queued.interruptAcpSwitch === true,
         )
@@ -3648,11 +3664,14 @@ export class LocalAgentAdapter extends LlmAdapter {
           llmError[QUOTA_REPORTED] = true
           this.deps.onQuotaExhausted?.(failedRoute, { model: failedModel, error: llmError })
         }
-        // When a queued request reused a busy live CLI still running the OLD model,
-        // the quota exhaustion belongs to `failedModel`, not `requestedModel`. Only
-        // rewind and retry on `requestedModel` if this attempt's input was NEVER
-        // dispatched/steered onto the old CLI (never replay an already-accepted turn).
-        if (failedModel !== requestedModel) {
+        // When a queued request reused a busy live CLI still running the OLD model
+        // (or a pinned busy CLI on another same-engine account), the quota exhaustion
+        // belongs to that old route/model, not `requestedRoute`/`requestedModel`.
+        // Rewind and recycle cleanly if this attempt's input was never dispatched onto
+        // the old CLI (never replay an already-accepted turn and never emit a spurious
+        // self-failover notice onto `requestedRoute`).
+        const isPinnedRouteSwitch = pinnedBusyLive !== undefined && failedRoute !== requestedRoute
+        if (failedModel !== requestedModel || isPinnedRouteSwitch) {
           const dispatchedToOldCli = attemptDispatchedToCli || attemptQueuedEntry?.dispatched === true
           if (
             !dispatchedToOldCli
@@ -3687,7 +3706,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             })
             return
           }
-          throw llmError
+          if (failedModel !== requestedModel) throw llmError
         }
         if (
           !yieldedFromDrain
@@ -3773,6 +3792,13 @@ export class LocalAgentAdapter extends LlmAdapter {
         abandonQueuedHandoffEntry(ownQueuedEntry)
       }
       releaseClaim()
+      if (
+        queuedRouteSwitchRetry === undefined
+        && live !== undefined
+        && live.queue.some(entry => entry?.handoff !== undefined && entry.cancelled !== true && entry.handoffSettled !== true)
+      ) {
+        this.settleUnownedEndedLive(live)
+      }
       if (
         queuedRouteSwitchRetry === undefined
         && live !== undefined
@@ -4885,16 +4911,31 @@ export class LocalAgentAdapter extends LlmAdapter {
           if (live.queue.length > 0) {
             const head = live.queue[0]
             const isForeignOwner = head.ownerStream !== undefined && head.ownerStream !== ownerStream
-            const needsRouteSwitch = this.needsRouteSwitch(live, head.targetModel, head.requestedRoute)
+            const headTargetModel = head.targetModel ?? options.model
+            const headRequestedRoute = head.requestedRoute ?? requestedRoute
+            const needsRouteSwitch = this.needsRouteSwitch(live, headTargetModel, headRequestedRoute)
+              || this.needsQuotaReResolve(live, headTargetModel, headRequestedRoute)
+            const signalForeignWaiter = () => {
+              if (live.waiters.length > 0) live.waiters.shift()({ type: 'done' })
+              else live.events.push({ type: 'done' })
+            }
             if (isForeignOwner && (head.handoff !== undefined || needsRouteSwitch)) {
-              const handoffs = this.takeQueuedHandoffs(live, { excludeOwner: ownerStream })
               if (ownerStream !== undefined && live.drainOwner === ownerStream) live.drainOwner = undefined
-              if (handoffs.length > 0) {
-                if (typeof onAdoptFollowups === 'function') onAdoptFollowups(handoffs)
-                else if (typeof onReleaseFollowups === 'function') onReleaseFollowups(handoffs)
-                else wakeNextHandoff(handoffs)
-              } else if (live.waiters.length > 0) {
-                live.waiters.shift()({ type: 'done' })
+              if (head.handoff === undefined) {
+                // Leave any later queued handoffs behind `head` so `head`'s owner
+                // wakes in FIFO order and adopts/forwards them when recycling `live`.
+                // Buffer `{ type: 'done' }` in `live.events` if `head`'s owner has not
+                // entered `take(live)` yet so it cannot hang on an idle CLI.
+                signalForeignWaiter()
+              } else {
+                const handoffs = this.takeQueuedHandoffs(live, { excludeOwner: ownerStream })
+                if (handoffs.length > 0) {
+                  if (typeof onAdoptFollowups === 'function') onAdoptFollowups(handoffs)
+                  else if (typeof onReleaseFollowups === 'function') onReleaseFollowups(handoffs)
+                  else wakeNextHandoff(handoffs)
+                } else {
+                  signalForeignWaiter()
+                }
               }
               live.scheduleIdle?.()
               yield { type: 'finish', reason: { kind: 'stop' } }
@@ -4918,27 +4959,32 @@ export class LocalAgentAdapter extends LlmAdapter {
           }
           const next = live.queue.shift()
           if (next !== undefined) {
-            next.dispatched = true
-            if (next.hasForkFallback === true) {
-              live.applyForkFallback = false
-              live.forkFallbackContext = undefined
+            const confirmDispatched = () => {
+              next.dispatched = true
+              if (next.hasForkFallback === true) {
+                live.applyForkFallback = false
+                live.forkFallbackContext = undefined
+              }
             }
             const nextPromptHash = next.delivery?.promptHash ?? next.promptHash
-            this.sendInput(live, next.blocks, options.signal, options.reasoningEffort, undefined, next.flushedContext, {
+            void this.sendInput(live, next.blocks, options.signal, options.reasoningEffort, undefined, next.flushedContext, {
               fromDrain: true,
               delivery: next.delivery,
               targetModel: next.targetModel,
               requestedRoute: next.requestedRoute,
               ownerStream: next.ownerStream,
-              onDispatch: next.delivery === undefined && nextPromptHash !== undefined
-                ? () => {
-                    if (live.dead || live.secretsStale) return
-                    live.promptHash = nextPromptHash
-                    this.deps.saveRecord(live.sessionId, this.recordOf(live))
-                  }
-                : undefined,
+              onDispatch: () => {
+                if (live.dead || live.secretsStale) return
+                confirmDispatched()
+                if (next.delivery === undefined && nextPromptHash !== undefined) {
+                  live.promptHash = nextPromptHash
+                  this.deps.saveRecord(live.sessionId, this.recordOf(live))
+                }
+              },
+            }).then((sendResult) => {
+              if (sendResult?.started === true) confirmDispatched()
             })
-            if (next.delivery !== undefined) {
+            if (next.delivery !== undefined && !live.dead && !options.signal?.aborted) {
               const prevPromptHash = live.promptHash
               live.promptHash = nextPromptHash ?? live.promptHash
               this.markHanded(live, next.delivery.id, live.promptHash, prevPromptHash)
@@ -5027,15 +5073,28 @@ export class LocalAgentAdapter extends LlmAdapter {
           if (live.queue.length > 0) {
             const head = live.queue[0]
             const isForeignOwner = head.ownerStream !== undefined && head.ownerStream !== ownerStream
-            const needsRouteSwitch = this.needsRouteSwitch(live, head.targetModel, head.requestedRoute)
-            const throwAndHandoff = async (handoffs) => {
+            const headTargetModel = head.targetModel ?? options.model
+            const headRequestedRoute = head.requestedRoute ?? requestedRoute
+            const needsRouteSwitch = this.needsRouteSwitch(live, headTargetModel, headRequestedRoute)
+              || this.needsQuotaReResolve(live, headTargetModel, headRequestedRoute)
+            const signalForeignWaiter = () => {
+              if (live.waiters.length > 0) live.waiters.shift()({ type: 'done' })
+              else live.events.push({ type: 'done' })
+            }
+            const throwAndHandoff = async (handoffs, { preferForeignWaiter = false } = {}) => {
               const handsOffSwitch = (isForeignOwner && needsRouteSwitch)
-                || handoffs.some(entry => this.needsRouteSwitch(live, entry.targetModel, entry.requestedRoute))
+                || handoffs.some((entry) => {
+                  const entryTargetModel = entry.targetModel ?? options.model
+                  const entryRequestedRoute = entry.requestedRoute ?? requestedRoute
+                  return this.needsRouteSwitch(live, entryTargetModel, entryRequestedRoute)
+                    || this.needsQuotaReResolve(live, entryTargetModel, entryRequestedRoute)
+                })
               if (llmError.code === 'LOCAL_AGENT_QUOTA' && handsOffSwitch) llmError[SWITCH_HANDED_OFF] = true
               if (live.secretsStale) {
                 this.stashQueuedContext(live.sessionId, [...(staleAttempt !== undefined ? [staleAttempt] : []), ...(stashedStaleQueue ?? [])], live)
                 this.rollbackUnread(live, live.sessionId)
                 this.stashCarriedState(live)
+                if (handsOffSwitch) live.recycledForSwitch = true
                 if (live.pending.size > 0) {
                   this.stopTurn(live, 'secret access changed for this conversation')
                 }
@@ -5044,18 +5103,23 @@ export class LocalAgentAdapter extends LlmAdapter {
                 live.scheduleIdle?.()
               }
               if (ownerStream !== undefined && live.drainOwner === ownerStream) live.drainOwner = undefined
-              if (handoffs.length > 0) {
+              if (preferForeignWaiter && !live.secretsStale) {
+                signalForeignWaiter()
+              } else if (handoffs.length > 0) {
                 if (typeof onAdoptFollowups === 'function') onAdoptFollowups(handoffs)
                 else if (typeof onReleaseFollowups === 'function') onReleaseFollowups(handoffs)
                 else wakeNextHandoff(handoffs)
-              } else if (live.waiters.length > 0) {
-                live.waiters.shift()({ type: 'done' })
+              } else if (!live.dead) {
+                signalForeignWaiter()
               }
               throw llmError
             }
             if (isForeignOwner && (head.handoff !== undefined || needsRouteSwitch)) {
-              const foreignHandoffs = this.takeQueuedHandoffs(live, { excludeOwner: ownerStream })
-              await throwAndHandoff(foreignHandoffs)
+              const preferForeignWaiter = head.handoff === undefined && !live.secretsStale
+              const foreignHandoffs = preferForeignWaiter
+                ? []
+                : this.takeQueuedHandoffs(live, { excludeOwner: ownerStream })
+              await throwAndHandoff(foreignHandoffs, { preferForeignWaiter })
             }
             if (
               !isForeignOwner

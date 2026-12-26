@@ -1126,6 +1126,17 @@ export function install(rt) {
       else bot.codeMode = codeModePick
     }
     const renamedRooms = nextName === undefined ? [] : [...updateMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))]
+    // Synchronously arm session-scoped retryModel() barriers and drop stale failover
+    // bindings before awaiting save/permission/notification hooks so concurrent group
+    // wakes or user retries never slip past applyModel() on the old model/route.
+    if (modelChanged) {
+      for (const sessionId of [...ownChatSessions(bot), ...(rt.groupSessionsOf?.(bot.id) ?? [])]) {
+        if (modelRouteChanged && typeof rt.clearSessionQuotaFailover === 'function') {
+          rt.clearSessionQuotaFailover(sessionId)
+        }
+        rt.noteSessionModelRetry?.(bot.id, sessionId, true)
+      }
+    }
     await rt.save()
     if (permissionRestarts !== undefined) await permissionRestarts
     if (bot.name !== nameBefore || bot.role !== roleBefore || bot.instructions !== instructionsBefore || bot.workDir !== workDirBefore) {

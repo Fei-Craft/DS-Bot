@@ -651,3 +651,109 @@ test('session-scoped retryModel waits for an overlapping applyModel pass to upda
   await Promise.all([updateP, barrier2P])
   assert.equal(selected.filter(s => s.startsWith(`${groupMemberSid}:`)).at(-1), `${groupMemberSid}:deepseek/v4-max`)
 })
+
+test('editBot arms retryModel and clears failover before awaiting save or post-save hooks so concurrent group retries never run on stale model', async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-editbot-retry-gap-')))
+  const home = join(root, 'bot')
+  mkdirSync(home, { recursive: true })
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  const ctx = fakeContext()
+  let sessions = 0
+  let groupMemberSid
+  const selected = []
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'deepseek' }],
+      listModels: async () => [
+        { id: 'v4-flash', name: 'v4-flash' },
+        { id: 'v4-pro', name: 'v4-pro' },
+        { id: 'v4-max', name: 'v4-max' },
+      ],
+    },
+    workspaceRegistry: {
+      get: id => (id === 'w1' ? { id: 'w1', path: home } : undefined),
+      resolveByPath: async () => undefined,
+      create: async path => ({ id: 'w1', path }),
+      archiveSession: async () => {},
+    },
+    sessionController: {
+      create: async () => ({ sessionId: `s${++sessions}` }),
+      resolveAgent: async sessionId => ({ agent: { id: sessionId, session: { id: sessionId }, followup() {} } }),
+      selectModel: async ({ sessionId, provider, model }) => {
+        selected.push(`${sessionId}:${provider}/${model}`)
+      },
+    },
+    sessionTitle: { rename: async () => {} },
+    sessions: { flush: async () => {} },
+  })
+  const rt = createRuntime(ctx, { home })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await rt.load()
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  groupMemberSid = (await rt.ensureGroupMemberSession(room, rt.botOf('b'))).id
+  assert.equal(selected.filter(s => s.startsWith(`${groupMemberSid}:`)).at(-1), `${groupMemberSid}:deepseek/v4-flash`)
+
+  const clearedFailover = []
+  rt.clearSessionQuotaFailover = sessionId => clearedFailover.push(sessionId)
+
+  // (a) Pause editBot right inside await rt.save() (AFTER mutating bot.model, BEFORE applyModel):
+  //     concurrent retryModel('b', groupMemberSid) must see the armed retry and switch immediately!
+  const origSave = rt.save.bind(rt)
+  let savePaused = false
+  const saveEntered = Promise.withResolvers()
+  const releaseSave = Promise.withResolvers()
+  rt.save = async (...args) => {
+    if (!savePaused) {
+      savePaused = true
+      saveEntered.resolve()
+      await releaseSave.promise
+    }
+    return origSave(...args)
+  }
+
+  const updateP = rt.updateBot('b', { model: 'deepseek/v4-pro' })
+  await saveEntered.promise
+  assert.ok(clearedFailover.includes(groupMemberSid), 'clearSessionQuotaFailover must run before awaiting save')
+
+  await rt.retryModel('b', groupMemberSid)
+  assert.equal(
+    selected.filter(s => s.startsWith(`${groupMemberSid}:`)).at(-1),
+    `${groupMemberSid}:deepseek/v4-pro`,
+    'concurrent retryModel during editBot save await must switch groupMemberSid to v4-pro immediately',
+  )
+
+  releaseSave.resolve()
+  await updateP
+
+  // (b) If a post-save hook (permissionRestarts) throws AFTER rt.save() committed bot.model = v4-max
+  //     and BEFORE applyModel() runs, retryModel('b', groupMemberSid) must still apply v4-max!
+  clearedFailover.length = 0
+  const permFail = Promise.withResolvers()
+  rt.prepareBotPermission = async () => ({
+    refresh: async () => {},
+    apply: () => permFail.promise,
+    dispose: () => {},
+  })
+  const origSaveAfter = rt.save.bind(rt)
+  rt.save = async (...args) => {
+    const res = await origSaveAfter(...args)
+    permFail.reject(new Error('simulated post-save permission restart failure'))
+    return res
+  }
+  await assert.rejects(
+    () => rt.updateBot('b', { permission: 'full', model: 'deepseek/v4-max' }),
+    /simulated post-save permission restart failure/,
+  )
+  assert.ok(clearedFailover.includes(groupMemberSid), 'clearSessionQuotaFailover must run before post-save hooks')
+  assert.equal(selected.filter(s => s.startsWith(`${groupMemberSid}:`)).at(-1), `${groupMemberSid}:deepseek/v4-pro`)
+
+  await rt.retryModel('b', groupMemberSid)
+  assert.equal(
+    selected.filter(s => s.startsWith(`${groupMemberSid}:`)).at(-1),
+    `${groupMemberSid}:deepseek/v4-max`,
+    'retryModel after a failed post-save editBot hook must still switch groupMemberSid to v4-max',
+  )
+})
