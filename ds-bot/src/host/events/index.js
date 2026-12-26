@@ -111,6 +111,7 @@ export function install(rt) {
   const activeAgentSessions = new Set() // sessionIds currently in a non-terminal agent/status
   let recoveryInFlight = null
   let recoveryInFlightGen = null
+  let recoveryRetryRequestedWhileInFlight = false
   let recoveredGeneration = null
   let recoveryRetryTimer = null
   let cancelStaleUnwindWait = null
@@ -258,7 +259,40 @@ export function install(rt) {
     onWatchResume: (watch) => {
       probes?.onWatchResume(watch)
     },
+    onRecoveryNeeded: (token) => {
+      notifyRecoveryNeeded(token)
+    },
+    onRecoverySettled: (token) => {
+      notifyRecoverySettled(token)
+    },
   })
+
+  function notifyRecoverySettled(token) {
+    if (effectDisposed || !token || !leaseFence.isCurrent(token)) return
+    if (recoveryInFlight && recoveryInFlightGen === token.generation) return
+    clearRecoveryRetryTimer()
+    recoveryRetryRequestedWhileInFlight = false
+    recoveredGeneration = token.generation
+    recoveryRetryAttempt = 0
+    nextRecoveryRetryAt = 0
+  }
+
+  function notifyRecoveryNeeded(token) {
+    if (effectDisposed || !token || !leaseFence.isCurrent(token)) return
+    if (rt.hasLoaded?.() === false) return
+    if (recoveryInFlight && recoveryInFlightGen === token.generation) {
+      recoveryRetryRequestedWhileInFlight = true
+      return
+    }
+    if (recoveredGeneration === token.generation) {
+      recoveredGeneration = null
+      recoveryRetryAttempt = 0
+      nextRecoveryRetryAt = 0
+    }
+    if (recoveryRetryTimer === null) {
+      scheduleRecoveryRetry(token)
+    }
+  }
 
   function scheduleRecoveryRetry(token) {
     if (effectDisposed || !token || !leaseFence.isCurrent(token)) return
@@ -336,12 +370,14 @@ export function install(rt) {
       if (effectDisposed || !leaseFence.isCurrent(token)) {
         return { recovered: 0, pruned: 0, deferred: 0, remaining: 0 }
       }
+      recoveryRetryRequestedWhileInFlight = false
       const res = await router.recoverPendingDeliveries({ token })
       if (effectDisposed || !leaseFence.isCurrent(token)) {
         return res ?? { recovered: 0, pruned: 0, deferred: 0, remaining: 0 }
       }
       const unresolved = (res?.deferred ?? 0) + (res?.remaining ?? 0)
-      if (unresolved > 0) {
+      if (unresolved > 0 || recoveryRetryRequestedWhileInFlight) {
+        recoveryRetryRequestedWhileInFlight = false
         scheduleRecoveryRetry(token)
       } else {
         recoveredGeneration = gen
@@ -372,6 +408,7 @@ export function install(rt) {
   // any write or timer fires, then recover any pending deliveries.
   leaseFence.onTakeover((token) => {
     clearRecoveryRetryTimer()
+    recoveryRetryRequestedWhileInFlight = false
     recoveryRetryAttempt = 0
     nextRecoveryRetryAt = 0
     activeSessionCausal.clear()
@@ -384,6 +421,7 @@ export function install(rt) {
   })
   leaseFence.onLost(() => {
     clearRecoveryRetryTimer()
+    recoveryRetryRequestedWhileInFlight = false
     recoveredGeneration = null
     recoveryRetryAttempt = 0
     nextRecoveryRetryAt = 0

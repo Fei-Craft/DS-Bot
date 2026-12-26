@@ -319,6 +319,8 @@ export function createEventRouter(rt, eventLedger, {
   onWatchChanged,
   onWatchResume,
   verifyWatchEnable,
+  onRecoveryNeeded,
+  onRecoverySettled,
 } = {}) {
   const dir = join(rt.home, 'events')
   const watchesPath = join(dir, 'watches.json')
@@ -424,7 +426,7 @@ export function createEventRouter(rt, eventLedger, {
   const rebuildFlushPromises = new Map()
   const inFlightDeadLetterReplays = new Set()
   const activeInFlightContextClaims = new Set()
-  const reconcilingContextClaims = new Set()
+  const reconcilingContextClaims = new Map()
   const pendingCircuitBreakFlushes = new Map()
   const CIRCUIT_BREAK_DLQ_REASONS = new Set(['rate_limit', 'context_queue_full'])
   const REPLAY_SUCCESS_OUTCOMES = new Set(['delivered', 'context_queued', 'notified'])
@@ -658,8 +660,16 @@ export function createEventRouter(rt, eventLedger, {
   function rebuildPendingIndexes(token) {
     clearRuntimeTimers()
     const nowMs = Date.now()
+    const deferredToPromote = []
     for (const item of pendingDeliveries) {
       if (item.kind === 'deferred') {
+        if (hasDeliveryAttemptOrReceipt(item)) {
+          // Legacy/pre-upgrade deferred entry that already recorded a delivery attempt or
+          // target receipt: keep it out of `deferredQueue` and promote to `immediate` so
+          // Phase 2 recovery reconciles it via Step 0 instead of `drainDeferred` skipping it.
+          deferredToPromote.push(item.deliveryKey)
+          continue
+        }
         const list = deferredQueue.get(item.watchId) ?? []
         list.push({
           deliveryKey: item.deliveryKey,
@@ -711,6 +721,16 @@ export function createEventRouter(rt, eventLedger, {
           }, delayMs)
           entry.timer.unref?.()
           coalesceMap.set(key, entry)
+        }
+      }
+    }
+    if (deferredToPromote.length > 0 && isTokenValid(token)) {
+      for (const dKey of deferredToPromote) {
+        try {
+          promotePendingToImmediate(dKey, { nowMs, token })
+        } catch (err) {
+          if (err?.code === 'ELOCKLOST' || err?.code === 'bot/read-only' || !isTokenValid(token)) break
+          rt.warn?.('ds-bot: failed to promote legacy attempted deferred entry %s during rebuild: %s', dKey, err?.message ?? err)
         }
       }
     }
@@ -1980,22 +2000,53 @@ export function createEventRouter(rt, eventLedger, {
     )
   }
 
-  function promotePendingToImmediate(deliveryKey, { nowMs = Date.now(), token, mode, target } = {}) {
+  function promotePendingToImmediate(deliveryKey, {
+    nowMs = Date.now(),
+    token,
+    mode,
+    target,
+    folded,
+    foldedDeliveryKeys,
+    coalescedCount,
+    removeKeys,
+  } = {}) {
     if (!deliveryKey || !isTokenValid(token)) return false
     const idx = pendingDeliveries.findIndex(p => p.deliveryKey === deliveryKey)
-    if (idx === -1 || pendingDeliveries[idx].kind === 'immediate') return false
+    if (idx === -1) return false
     const cur = pendingDeliveries[idx]
+    const keysToDrop = removeKeys && removeKeys.size > 0
+      ? new Set([...removeKeys].filter(k => k && k !== deliveryKey))
+      : null
+    if (
+      cur.kind === 'immediate'
+      && (!keysToDrop || keysToDrop.size === 0)
+      && folded === undefined
+      && foldedDeliveryKeys === undefined
+      && coalescedCount === undefined
+    ) {
+      return false
+    }
     const promoted = {
       ...cur,
       kind: 'immediate',
       ...(cur.mode === undefined && mode !== undefined ? { mode } : {}),
       ...(cur.target === undefined && target !== undefined ? { target } : {}),
+      ...(Array.isArray(folded) ? { folded: folded.slice() } : {}),
+      ...(Array.isArray(foldedDeliveryKeys) ? { foldedDeliveryKeys: foldedDeliveryKeys.slice() } : {}),
+      ...(Number.isInteger(coalescedCount) && coalescedCount >= 1 ? { coalescedCount } : {}),
       dueAt: nowMs,
       updatedAt: nowMs,
     }
     delete promoted.coalesceKey
-    const next = pendingDeliveries.slice()
-    next[idx] = promoted
+    const next = []
+    for (let i = 0; i < pendingDeliveries.length; i += 1) {
+      const p = pendingDeliveries[i]
+      if (i === idx) {
+        next.push(promoted)
+      } else if (!keysToDrop || !keysToDrop.has(p.deliveryKey)) {
+        next.push(p)
+      }
+    }
     if (!savePendingDeliveries(token, next)) return false
     pendingDeliveries = next
     return true
@@ -2911,12 +2962,15 @@ export function createEventRouter(rt, eventLedger, {
         if (!isContextClaimInScopeForSession(item, sid, sessionId, resolvedTargetKey, liveRoomSids)) continue
         const flightKey = contextClaimFlightKey(item.id, sid, claim?.claimId)
         if (activeInFlightContextClaims.has(flightKey) || reconcilingContextClaims.has(flightKey)) continue
-        reconcilingContextClaims.add(flightKey)
+        const reconcileToken = Symbol('reconcile-claim')
+        reconcilingContextClaims.set(flightKey, reconcileToken)
         let delivered
         try {
           delivered = await checkContextDeliveredInSession(sid, item, claim)
         } finally {
-          reconcilingContextClaims.delete(flightKey)
+          if (reconcilingContextClaims.get(flightKey) === reconcileToken) {
+            reconcilingContextClaims.delete(flightKey)
+          }
         }
         if (!isTokenValid(activeToken)) break
         if (delivered === true) {
@@ -3355,7 +3409,18 @@ export function createEventRouter(rt, eventLedger, {
     if (existing) rollbackQuotaSlot(watchId, existing, { token, nowMs })
   }
 
-  async function deliverNow(event, watch, {
+  async function deliverNow(event, watch, opts = {}) {
+    const res = await deliverNowInner(event, watch, opts)
+    if (res?.bookkeepingComplete === false || res?.outcome === 'deferred_status_unknown') {
+      const retryToken = tryCaptureToken(opts?.token)
+      if (retryToken !== undefined && (!leaseFence || retryToken)) {
+        onRecoveryNeeded?.(retryToken)
+      }
+    }
+    return res
+  }
+
+  async function deliverNowInner(event, watch, {
     privateBotId,
     isVirtual = false,
     expectedVersion,
@@ -4170,7 +4235,13 @@ export function createEventRouter(rt, eventLedger, {
           const dKey = item?.deliveryKey
           if (liveWatch && isClaimedForDelivery(liveWatch, dKey)) continue
           const pendingRec = dKey ? pendingDeliveries.find(p => p.deliveryKey === dKey) : null
-          if (dKey && hasDeliveryAttemptOrReceipt(pendingRec)) continue
+          if (dKey && hasDeliveryAttemptOrReceipt(pendingRec)) {
+            try {
+              promotePendingToImmediate(dKey, { nowMs, token, mode: liveWatch?.mode, target: liveWatch?.target })
+            } catch { /* Phase 2 recovery also reconciles deferred entries with attempts/receipts */ }
+            onRecoveryNeeded?.(token)
+            continue
+          }
           if (
             isCircuitBroken
             && (item.watchVersion == null || liveWatch.version === item.watchVersion + 1)
@@ -4286,6 +4357,7 @@ export function createEventRouter(rt, eventLedger, {
             eventId: prev.event.id,
             deliveryKey: prev.deliveryKey,
             privateBotId: prev.privateBotId ?? undefined,
+            eventPrivateBotId: prev.event.privateBotId ?? null,
           })
         }
         if (item.deliveryKey) keys.add(item.deliveryKey)
@@ -4376,6 +4448,47 @@ export function createEventRouter(rt, eventLedger, {
           continue
         }
         const itemFoldedKeys = (item.folded ?? []).map(f => f?.deliveryKey).filter(Boolean)
+        const foldedKeysSet = itemFoldedKeys.length > 0 ? new Set(itemFoldedKeys) : undefined
+        // Detach and promote the leader pending entry to `kind: 'immediate'` with its folded
+        // batch BEFORE `deliverNow` can write `attemptedSessionIds`/`targetAccepted`, dropping
+        // raw folded deferred duplicates atomically so neither crash-restart nor same-entity
+        // follow-up arrivals can strand or re-fold this delivery.
+        if (item.deliveryKey) {
+          try {
+            promotePendingToImmediate(item.deliveryKey, {
+              nowMs,
+              token,
+              mode: watch.mode,
+              target: watch.target,
+              folded: item.folded,
+              foldedDeliveryKeys: itemFoldedKeys,
+              coalescedCount: item.count,
+              removeKeys: foldedKeysSet,
+            })
+          } catch (promErr) {
+            if (promErr?.code === 'ELOCKLOST' || promErr?.code === 'bot/read-only' || !isTokenValid(token)) {
+              break
+            }
+            rt.warn?.('ds-bot: failed to promote deferred pending entry %s before drain delivery: %s', item.deliveryKey, promErr?.message ?? promErr)
+            unresolvedRawItems.push(...item.rawItems)
+            continue
+          }
+          if (!isTokenValid(token)) break
+        }
+        const retryEntryForItem = () => ({
+          watchId: watch.id,
+          watchVersion: item.watchVersion,
+          deliveryKey: item.deliveryKey,
+          coalesceKey: `${watch.id}\u0000${item.event.entityKey || item.event.id}`,
+          latestEvent: item.event,
+          privateBotId: item.privateBotId,
+          count: item.count,
+          folded: Array.isArray(item.folded) ? item.folded.slice() : [],
+          dueAt: nowMs,
+          createdAt: item.rawItems?.[0]?.at ?? nowMs,
+          fromDeferred: true,
+          token,
+        })
         const res = await deliverNow(item.event, watch, {
           privateBotId: item.privateBotId,
           expectedVersion: item.watchVersion,
@@ -4395,7 +4508,10 @@ export function createEventRouter(rt, eventLedger, {
             reason: res.reason || pausedWatch?.lastError || `Watch paused (${pauseReason})`,
           }
           if (res.bookkeepingComplete === false) {
-            unresolvedRawItems.push(...item.rawItems)
+            if (pendingDeliveries.some(p => p.deliveryKey === item.deliveryKey)) {
+              requeueCoalescedForStatusRetry(retryEntryForItem(), token)
+              onRecoveryNeeded?.(token)
+            }
             continue
           }
           const foldedRaw = (item.rawItems ?? []).filter(raw => raw?.deliveryKey !== item.deliveryKey)
@@ -4429,31 +4545,17 @@ export function createEventRouter(rt, eventLedger, {
             for (const k of item.deliveryKeys ?? []) remainingDrainKeys.delete(k)
             removePendingKeys(item.deliveryKeys, token)
             drained += 1
-          } else {
-            unresolvedRawItems.push(...item.rawItems)
+          } else if (pendingDeliveries.some(p => p.deliveryKey === item.deliveryKey)) {
+            requeueCoalescedForStatusRetry(retryEntryForItem(), token)
+            onRecoveryNeeded?.(token)
           }
-        } else if (res?.outcome === 'deferred_status_unknown') {
-          unresolvedRawItems.push(...item.rawItems)
-        } else if (res?.bookkeepingComplete === false) {
-          // Post-delivery bookkeeping failed after confirmed delivery: retain pending receipts
-          // and skip folded `coalesced_into` + pending deletion until recovery settles cleanly.
-          const livePending = pendingDeliveries.find(p => p.deliveryKey === item.deliveryKey)
-          if (livePending?.kind === 'deferred') {
-            unresolvedRawItems.push(...item.rawItems)
-          } else if (livePending) {
-            requeueCoalescedForStatusRetry({
-              watchId: watch.id,
-              watchVersion: item.watchVersion,
-              deliveryKey: item.deliveryKey,
-              coalesceKey: `${watch.id}\u0000${item.event.entityKey || item.event.id}`,
-              latestEvent: item.event,
-              privateBotId: item.privateBotId,
-              count: item.count,
-              folded: Array.isArray(item.folded) ? item.folded.slice() : [],
-              dueAt: nowMs,
-              createdAt: item.rawItems?.[0]?.at ?? nowMs,
-              token,
-            }, token)
+        } else if (res?.outcome === 'deferred_status_unknown' || res?.bookkeepingComplete === false) {
+          // Entry was promoted to `kind: 'immediate'` before delivery: NEVER re-push into
+          // `deferredQueue` (which could fold already-attempted/accepted E1 under a future E2).
+          // Schedule in-process retry so recovery reconciles it cleanly.
+          if (pendingDeliveries.some(p => p.deliveryKey === item.deliveryKey)) {
+            requeueCoalescedForStatusRetry(retryEntryForItem(), token)
+            onRecoveryNeeded?.(token)
           }
         } else if (res?.outcome !== 'aborted_lease_lost' && res?.outcome !== 'in_flight') {
           await recordFoldedTerminalOutcomes(item.folded, res, {
@@ -5116,6 +5218,7 @@ export function createEventRouter(rt, eventLedger, {
               return { outcome: 'aborted_lease_lost', skipped: true, targetKey: tKey }
             }
             rt.warn?.('ds-bot: failed to preserve circuit-broken event %s after coalesce eviction: %s', dKey, cbErr?.message ?? cbErr)
+            onRecoveryNeeded?.(activeToken)
             return { outcome: pauseOutcomeFor(pauseReason), reason: detail, pauseReason, bookkeepingComplete: false, targetKey: tKey, privateTarget: targetPrivate }
           }
           removePending(dKey, activeToken)
@@ -5501,7 +5604,18 @@ export function createEventRouter(rt, eventLedger, {
     }
   }
 
-  async function dispatchPlanEntry(event, entry, { nowMs = Date.now(), token: explicitToken, canAccessTarget } = {}) {
+  async function dispatchPlanEntry(event, entry, opts = {}) {
+    const res = await dispatchPlanEntryInner(event, entry, opts)
+    if (res?.bookkeepingComplete === false || res?.outcome === 'deferred_status_unknown') {
+      const retryToken = tryCaptureToken(opts?.token)
+      if (retryToken !== undefined && (!leaseFence || retryToken)) {
+        onRecoveryNeeded?.(retryToken)
+      }
+    }
+    return res
+  }
+
+  async function dispatchPlanEntryInner(event, entry, { nowMs = Date.now(), token: explicitToken, canAccessTarget } = {}) {
     const activeToken = captureToken(explicitToken)
     const tKey = entry.targetKey ?? targetKey(entry.target)
     const dKey = entry.deliveryKey || deliveryKeyOf(event.id, entry.watchId, tKey)
@@ -6096,7 +6210,7 @@ export function createEventRouter(rt, eventLedger, {
         } else if (res?.skipped) {
           pruned += 1
         }
-      } else if (item.kind === 'immediate') {
+      } else if (item.kind === 'immediate' || (item.kind === 'deferred' && hasDeliveryAttemptOrReceipt(item))) {
         const targetWatch = item.isVirtual
           ? (item.virtualWatch ?? buildDirectVirtualWatch(item.event, item))
           : watches.find(w => w.id === item.watchId)
@@ -6351,7 +6465,14 @@ export function createEventRouter(rt, eventLedger, {
     }
 
     if (coalesceRetryMap.size > 0) deferred += coalesceRetryMap.size
-    const remaining = pendingDeliveries.filter(p => p.kind === 'immediate' || p.kind === 'planned').length
+    const remaining = pendingDeliveries.filter(p => (
+      p.kind === 'immediate'
+      || p.kind === 'planned'
+      || (p.kind === 'deferred' && hasDeliveryAttemptOrReceipt(p))
+    )).length
+    if (deferred === 0 && remaining === 0 && isTokenValid(activeToken)) {
+      onRecoverySettled?.(activeToken)
+    }
     return { recovered, pruned, deferred, remaining }
   }
 
@@ -6537,12 +6658,25 @@ export function createEventRouter(rt, eventLedger, {
     stagePlannedDeliveries,
     executeDeliveryPlan,
     recoverPendingDeliveries,
-    bufferStats: () => ({
-      coalesceSize: coalesceMap.size + coalesceRetryMap.size,
-      deferredWatches: deferredQueue.size,
-      deferredItems: Array.from(deferredQueue.values()).reduce((sum, list) => sum + list.length, 0),
-      pendingSize: pendingDeliveries.length,
-    }),
+    bufferStats: () => {
+      let coalesceRetries = 0
+      let deferredRetries = 0
+      const deferredWatchIds = new Set(deferredQueue.keys())
+      for (const entry of coalesceRetryMap.values()) {
+        if (entry?.fromDeferred === true) {
+          deferredRetries += 1
+          if (entry.watchId) deferredWatchIds.add(entry.watchId)
+        } else {
+          coalesceRetries += 1
+        }
+      }
+      return {
+        coalesceSize: coalesceMap.size + coalesceRetries,
+        deferredWatches: deferredWatchIds.size,
+        deferredItems: Array.from(deferredQueue.values()).reduce((sum, list) => sum + list.length, 0) + deferredRetries,
+        pendingSize: pendingDeliveries.length,
+      }
+    },
     reloadForLease,
     stopForLostLease,
     inboxItems,

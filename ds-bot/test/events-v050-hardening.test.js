@@ -3939,15 +3939,15 @@ test('PR4697-R8-2: deliverNow failed_dlq ledger failure and delivery.overflow DL
     'failed DLQ persistence on context overflow must NOT record phantom paused_context_queue_full decision',
   )
   assert.equal(
-    h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === kOv),
+    h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === kOv && p.kind === 'immediate'),
     true,
-    'pending entry must stay on disk when context overflow DLQ persistence fails',
+    'pending entry must be promoted to immediate and stay on disk when context overflow DLQ persistence fails',
   )
-  assert.equal(h.rt.events.router.bufferStats().deferredItems, 1, 'deferred item must remain queued for retry when overflow DLQ write fails')
+  assert.equal(h.rt.events.router.bufferStats().deferredItems, 1, 'promoted overflow item must remain tracked as a deferred retry until DLQ write succeeds')
 
   rmSync(dlqPath, { recursive: true, force: true })
   if (dlqBackup !== null) writeFileSync(dlqPath, dlqBackup)
-  await h.rt.events.router.drainDeferred(morningTs + 1_000)
+  await h.rt.events.router.recoverPendingDeliveries({ nowMs: morningTs + 1_000 })
   assert.equal(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === kOv), false)
   assert.ok(h.rt.events.router.listDeadLetters({ limit: 50 }).some(d => d.deliveryKey === kOv))
   assert.ok(h.rt.events.ledger.readEvent(eOv.event.id).decisions.some(d => d.deliveryKey === kOv && d.outcome === 'paused_context_queue_full'))
@@ -4976,5 +4976,323 @@ test('PR4697-R10-2: pauseWatch preserves non-terminal folded items on terminal l
     hCrash.rt.events.router.listDeadLetters({ limit: 50 }).some(d => d.summary?.includes('PR #22') && d.pauseReason === 'rate_limit'),
     true,
     'orphan recovery must recover crashed trailing event into DLQ via persisted primary deliveryPlan entry',
+  )
+})
+
+// =============================================================================
+// PR #4697 R11-1 (P1 Path A + Path B):
+//  - Path A: drainDeferred promotes deferred batch to kind:'immediate' BEFORE
+//    deliverNow, AND rebuildPendingIndexes promotes legacy kind:'deferred' entries
+//    with attemptedSessionIds/targetAccepted so inactive-watch restarts reconcile
+//    via Phase 2 instead of permanently stranding in pending-deliveries.json.
+//  - Path B: bookkeepingComplete:false after targetAccepted does NOT re-push E1
+//    into deferredQueue, so a subsequent same-entity E2 never folds delivered E1.
+// =============================================================================
+test('PR4697-R11-1: drainDeferred promotes to immediate before delivery (Path A inactive-watch restart + Path B no same-entity re-folding after bookkeepingComplete:false)', async (t) => {
+  const h = createHost(t, { eventsConfig: { quietDrainMs: 60_000, statusRetryMs: 60_000 } })
+  await h.rt.load()
+
+  // --- Path A: legacy kind:'deferred' with attemptedSessionIds/targetAccepted on an inactive watch across reload/restart ---
+  const wInactive = (await h.call('events-watch-save', {
+    watch: {
+      name: 'R11 Path A deferred watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: {
+        match: { sourceId: 'r11-path-a' },
+        fastPath: { coalesceMs: 0, quietHours: { start: '23:00', end: '07:00', tz: 'UTC', action: 'defer' } },
+      },
+    },
+  })).value.watch
+  const evA1 = await h.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'r11-path-a', name: 'R11PathA' },
+    trust: 'external_untrusted',
+    eventType: 'alert',
+    entityKey: 'ent-path-a',
+    summary: 'Legacy deferred entry attempted before crash while watch paused',
+    dedupeKey: 'pr4697-r11-path-a-1',
+  })
+  const kA1 = h.rt.events.router.deliveryKeyOf(evA1.id, wInactive.id, 'bot:b1')
+
+  // Simulate persisted paused watch + legacy kind:'deferred' entry that already recorded attemptedSessionIds
+  const watchesPath = join(h.home, 'events', 'watches.json')
+  const pendingPath = join(h.home, 'events', 'pending-deliveries.json')
+  const rawWatches = JSON.parse(readFileSync(watchesPath, 'utf8'))
+  const recW = rawWatches.find(x => x.id === wInactive.id)
+  recW.enabled = false
+  recW.status = 'paused'
+  recW.pauseReason = 'rate_limit'
+  recW.version += 1
+  writeFileSync(watchesPath, JSON.stringify(rawWatches, null, 2))
+  writeFileSync(pendingPath, JSON.stringify([{
+    deliveryKey: kA1,
+    kind: 'deferred',
+    eventId: evA1.id,
+    event: evA1,
+    watchId: wInactive.id,
+    watchVersion: wInactive.version,
+    mode: 'wake',
+    target: { kind: 'bot', botId: 'b1' },
+    targetKey: 'bot:b1',
+    isVirtual: false,
+    coalescedCount: 1,
+    attemptedSessionIds: ['b1'],
+    createdAt: Date.now() - 60_000,
+    updatedAt: Date.now() - 60_000,
+  }], null, 2))
+
+  // Reload for lease (triggers rebuildPendingIndexes) -> must promote kA1 out of deferredQueue!
+  h.rt.events.router.reloadForLease(h.rt.events.leaseFence.sync())
+  assert.equal(h.rt.events.router.bufferStats().deferredItems, 0, 'rebuildPendingIndexes must NOT load attempted deferred entry into deferredQueue')
+  assert.equal(h.rt.events.router.listPendingDeliveries().find(p => p.deliveryKey === kA1)?.kind, 'immediate')
+
+  // Target confirms delivered -> Phase 2 reconciles cleanly (not stranded, no duplicate delivery)!
+  const origQuery = h.rt.queryDeliveryStatus
+  h.rt.queryDeliveryStatus = async (_sid, q) => (
+    q?.idempotencyKey === kA1
+      ? { status: 'delivered', consumed: true }
+      : { status: 'not_found', consumed: false }
+  )
+  const recA = await h.rt.events.router.recoverPendingDeliveries()
+  h.rt.queryDeliveryStatus = origQuery
+  assert.equal(recA.deferred, 0)
+  assert.equal(recA.remaining, 0)
+  assert.equal(h.followups.length, 0, 'Path A recovery must reconcile without double-delivering')
+  assert.equal(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === kA1), false, 'Path A pending entry must not be stranded')
+  assert.ok(h.rt.events.ledger.readEvent(evA1.id).decisions.some(d => d.deliveryKey === kA1 && d.outcome === 'delivered' && d.deduplicated === true))
+
+  // --- Path B: drainDeferred bookkeepingComplete:false followed by same-entity E2 ---
+  const wB = (await h.call('events-watch-save', {
+    watch: {
+      name: 'R11 Path B deferred watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b2' },
+      config: {
+        match: { sourceId: 'r11-path-b' },
+        fastPath: { coalesceMs: 0, quietHours: { start: '23:00', end: '07:00', tz: 'UTC', action: 'defer' } },
+      },
+    },
+  })).value.watch
+  const quietTs = Date.UTC(2026, 11, 14, 23, 30)
+  const morningTs = Date.UTC(2026, 11, 15, 10, 0)
+
+  const eB1 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r11-path-b', name: 'R11PathB' },
+    eventType: 'alert',
+    entityKey: 'shared-b',
+    summary: 'Deferred E1 delivered before transient ledger failure',
+    dedupeKey: 'pr4697-r11-path-b-1',
+  }, { nowMs: quietTs })
+  const kB1 = h.rt.events.router.deliveryKeyOf(eB1.event.id, wB.id, 'bot:b2')
+
+  const origRecordDecision = h.rt.events.ledger.recordDecision
+  let failB1Ledger = true
+  h.rt.events.ledger.recordDecision = async (rec, opts) => {
+    if (failB1Ledger && rec?.deliveryKey === kB1 && rec?.outcome === 'delivered') {
+      throw new Error('EIO: transient ledger failure on E1')
+    }
+    return await origRecordDecision(rec, opts)
+  }
+  await h.rt.events.router.drainDeferred(morningTs)
+  const pendingB1 = h.rt.events.router.listPendingDeliveries().find(p => p.deliveryKey === kB1)
+  assert.equal(pendingB1?.kind, 'immediate', 'drainDeferred must promote E1 to kind:immediate BEFORE deliverNow')
+  assert.equal(pendingB1?.targetAccepted?.deliveryKey, kB1)
+  assert.equal(h.rt.events.router.bufferStats().deferredItems, 1, 'promoted E1 is isolated in deferred retry tracking (not re-foldable in deferredQueue)')
+  assert.equal(h.followups.filter(f => f.sessionId === 'b2').length, 1)
+
+  // Before E1 reconciles, same-entity E2 arrives during next quiet hours and drains -> MUST NOT fold E1!
+  failB1Ledger = false
+  h.rt.events.ledger.recordDecision = origRecordDecision
+  const eB2 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r11-path-b', name: 'R11PathB' },
+    eventType: 'alert',
+    entityKey: 'shared-b',
+    summary: 'Second deferred E2 on same entityKey',
+    dedupeKey: 'pr4697-r11-path-b-2',
+  }, { nowMs: Date.UTC(2026, 11, 15, 23, 30) })
+  const kB2 = h.rt.events.router.deliveryKeyOf(eB2.event.id, wB.id, 'bot:b2')
+  await h.rt.events.router.drainDeferred(Date.UTC(2026, 11, 16, 10, 0))
+  await h.rt.events.router.recoverPendingDeliveries()
+
+  assert.equal(h.followups.filter(f => f.sessionId === 'b2').length, 2, 'E1 and E2 must each deliver exactly once')
+  const dB1 = h.rt.events.ledger.readEvent(eB1.event.id).decisions
+  assert.equal(dB1.some(d => d.outcome === 'coalesced_into'), false, 'already-delivered E1 must NEVER be recorded as coalesced_into E2')
+  assert.ok(dB1.some(d => d.deliveryKey === kB1 && d.outcome === 'delivered' && d.deduplicated === true))
+  assert.ok(h.rt.events.ledger.readEvent(eB2.event.id).decisions.some(d => d.deliveryKey === kB2 && d.outcome === 'delivered'))
+  assert.equal(h.rt.events.router.listPendingDeliveries().length, 0)
+})
+
+// =============================================================================
+// PR #4697 R11-2 (P2): Steady-state immediate delivery returning
+// bookkeepingComplete:false or deferred_status_unknown auto-retries in-process
+// on the SAME lease generation without restart or lease takeover
+// =============================================================================
+test('PR4697-R11-2: steady-state immediate delivery returning bookkeepingComplete:false or deferred_status_unknown retries in-process on the same lease generation', async (t) => {
+  const h = createHost(t, { eventsConfig: { recoveryRetryMs: 30 } })
+  await h.rt.load()
+  // Confirm initial startup recovery already settled on this generation
+  await h.rt.events.waitForRecovery()
+  const genStart = h.rt.events.leaseGeneration()
+
+  const wImm = (await h.call('events-watch-save', {
+    watch: {
+      name: 'R11 steady-state immediate retry watch',
+      kind: 'push',
+      once: true,
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r11-steady-imm' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const origRecordDecision = h.rt.events.ledger.recordDecision
+  let failOnce = true
+  h.rt.events.ledger.recordDecision = async (rec, opts) => {
+    if (failOnce && rec?.watchId === wImm.id && rec?.outcome === 'delivered') {
+      failOnce = false
+      throw new Error('EIO: transient steady-state ledger write error')
+    }
+    return await origRecordDecision(rec, opts)
+  }
+
+  const ev = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r11-steady-imm', name: 'R11SteadyImm' },
+    eventType: 'ping',
+    summary: 'Steady-state immediate delivery with transient ledger error',
+    dedupeKey: 'pr4697-r11-steady-1',
+  })
+  const dKey = h.rt.events.router.deliveryKeyOf(ev.event.id, wImm.id, 'bot:b1')
+  assert.equal(h.followups.length, 1)
+  assert.equal(
+    h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === dKey),
+    true,
+    'pending receipt must remain right after transient ledger failure',
+  )
+
+  // Wait for automatic in-process backoff retry (NO manual recoverPendingDeliveries, NO lease change!)
+  const deadline = Date.now() + 3_000
+  while (Date.now() < deadline && h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === dKey)) {
+    await delay(25)
+  }
+  h.rt.events.ledger.recordDecision = origRecordDecision
+
+  assert.equal(h.rt.events.leaseGeneration(), genStart, 'must reconcile on the SAME lease generation without takeover')
+  assert.equal(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === dKey), false, 'automatic in-process retry must reconcile and remove pending entry')
+  assert.equal(h.followups.length, 1, 'automatic retry must NOT double-deliver')
+  assert.equal(h.rt.events.router.getWatch(wImm.id).status, 'completed')
+  assert.ok(h.rt.events.ledger.readEvent(ev.event.id).decisions.some(d => d.deliveryKey === dKey && d.outcome === 'delivered' && d.deduplicated === true))
+})
+
+// =============================================================================
+// PR #4697 R11-3 & R11-4 (P2s):
+//  - reconcilingContextClaims token-guarded Map prevents slow stale-generation
+//    reconciliation from deleting a new generation's active in-flight guard
+//  - internal.onAgentStatus & onAssistantStream support agent.session.id fallback
+// =============================================================================
+test('PR4697-R11-3: reconcilingContextClaims token-guarded Map isolates lease generations and internal.onAgentStatus/onAssistantStream honor agent.session.id fallback', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  // --- 1) reconcilingContextClaims token-guarded Map ---
+  await h.call('events-watch-save', {
+    watch: {
+      name: 'R11 context reconcile guard watch',
+      kind: 'push',
+      mode: 'context',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r11-ctx-guard' }, fastPath: { coalesceMs: 0 } },
+    },
+  })
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r11-ctx-guard', name: 'R11CtxGuard' },
+    eventType: 'note',
+    summary: 'Context item for claim reconciliation guard',
+    dedupeKey: 'pr4697-r11-ctx-1',
+  })
+  const userMsg = { role: 'user', content: [{ type: 'text', text: 'Hi' }], source: { kind: 'user' } }
+  await h.rt.eventsPreStep({ agent: { id: 'b1' } }, async () => ({ kind: 'accept', messages: [userMsg] }))
+
+  const origQuery = h.rt.queryDeliveryStatus
+  let queryCalls = 0
+  let releaseGen1 = null
+  let releaseGen2 = null
+  const gen1Entered = new Promise((r) => { releaseGen1 = { entered: r } })
+  const gen2Entered = new Promise((r) => { releaseGen2 = { entered: r } })
+  h.rt.queryDeliveryStatus = async () => {
+    queryCalls += 1
+    const idx = queryCalls
+    if (idx === 1) {
+      releaseGen1.entered()
+      return await new Promise((resolve) => { releaseGen1.resolve = resolve })
+    }
+    if (idx === 2) {
+      releaseGen2.entered()
+      return await new Promise((resolve) => { releaseGen2.resolve = resolve })
+    }
+    return { status: 'not_found', consumed: false }
+  }
+
+  // Gen 1 starts reconcileContextClaims and blocks in queryDeliveryStatus
+  const token1 = h.rt.events.leaseFence.sync()
+  const run1 = h.rt.events.router.reconcileContextClaims({ token: token1, sessionId: 'b1' })
+  await gen1Entered
+
+  // Takeover to Gen 2 (clears reconcilingContextClaims) -> Gen 2 starts reconcileContextClaims and blocks
+  const token2 = h.rt.events.syncLease({ forceReload: true })
+  const run2 = h.rt.events.router.reconcileContextClaims({ token: token2, sessionId: 'b1' })
+  await gen2Entered
+  assert.equal(queryCalls, 2)
+
+  // Now Gen 1's slow promise settles and runs its finally block!
+  releaseGen1.resolve({ status: 'not_found', consumed: false })
+  await run1
+
+  // Gen 2 is STILL in flight -> calling reconcileContextClaims again on Gen 2 MUST NOT launch a 3rd overlapping query!
+  const overlapRun = await h.rt.events.router.reconcileContextClaims({ token: token2, sessionId: 'b1' })
+  assert.equal(queryCalls, 2, 'slow stale Gen 1 finally block must NOT delete Gen 2 active reconcilingContextClaims guard')
+  assert.equal(overlapRun.confirmed, 0)
+  assert.equal(overlapRun.released, 0)
+
+  releaseGen2.resolve({ status: 'delivered', consumed: true })
+  const res2 = await run2
+  h.rt.queryDeliveryStatus = origQuery
+  assert.equal(res2.confirmed, 1)
+
+  // --- 2) internal.onAgentStatus & onAssistantStream agent.session.id fallback ---
+  const idleWatch = (await h.call('events-watch-save', {
+    watch: {
+      name: 'R11 session idle fallback watch',
+      kind: 'session',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { botId: 'b2', events: ['idle'], fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  assert.ok(idleWatch.id)
+  const wdWatch = (await h.call('events-watch-save', {
+    watch: {
+      name: 'R11 watchdog session.id fallback',
+      kind: 'watchdog',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { staleAfterSec: 30, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const t0 = Date.now()
+  const b1Before = h.followups.filter(f => f.sessionId === 'b1').length
+  // Use ONLY agent.session.id (no top-level agent.id!)
+  h.rt.events.internal.onAgentStatus({ agent: { session: { id: 'b2' } }, status: 'running', nowMs: t0 })
+  h.rt.events.internal.onAssistantStream({ agent: { session: { id: 'b2' } }, nowMs: t0 + 10_000 })
+  // Not stale at t0 + 35s because onAssistantStream refreshed lastActivityAt to t0 + 10s!
+  const wdMid = await h.rt.events.internal.pollWatch(wdWatch.id, { nowMs: t0 + 35_000 })
+  assert.equal(wdMid.emitted, 0, 'onAssistantStream with agent.session.id must refresh lastActivityAt')
+
+  // Transition to idle with ONLY agent.session.id -> must clear activeSessions AND emit session.idle!
+  h.rt.events.internal.onAgentStatus({ agent: { session: { id: 'b2' } }, status: 'idle', nowMs: t0 + 36_000 })
+  await delay(30)
+  const wdAfterIdle = await h.rt.events.internal.pollWatch(wdWatch.id, { nowMs: t0 + 180_000 })
+  assert.equal(wdAfterIdle.emitted, 0, 'onAgentStatus idle with agent.session.id must delete activeSessions')
+  assert.equal(
+    h.followups.filter(f => f.sessionId === 'b1').length - b1Before,
+    1,
+    'onAgentStatus idle with agent.session.id must emit session.idle watch event',
   )
 })

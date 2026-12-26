@@ -512,7 +512,7 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
   }
 
   function onAgentStatus({ agent, status, nowMs = Date.now() } = {}) {
-    const sessionId = agent?.id
+    const sessionId = agent?.id ?? agent?.session?.id
     if (!sessionId) return
     const prevEntry = sessionStatus.get(sessionId)
     const prev = prevEntry?.status
@@ -591,7 +591,8 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
   }
 
   function onAssistantStream({ agent, nowMs = Date.now() } = {}) {
-    if (agent?.id) markSessionActivity(agent.id, { active: true, nowMs })
+    const sessionId = agent?.id ?? agent?.session?.id
+    if (sessionId) markSessionActivity(sessionId, { active: true, nowMs })
   }
 
   // --- Signal dispatchers ---
