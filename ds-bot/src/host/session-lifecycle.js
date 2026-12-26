@@ -131,14 +131,18 @@ export function install(rt) {
         if (disposed || deferredSiblingReleases.get(sessionId) !== entry) return
         if (rt.isSessionReleaseDeferred?.(sessionId) === true) return
         deferredSiblingReleases.delete(sessionId)
+        if (!entry.force && isActiveOwner(sessionId)) return
         const agent = liveAgentOf(sessionId)
         return dispatchListeners(Array.from(entry.listeners), sessionId, { agent, reason: entry.reason })
       })
       trackPendingRelease(sessionId, scheduled)
-      markPreListenerFlushed(sessionId, entry.listeners)
+      if (entry.force || !isActiveOwner(sessionId)) {
+        markPreListenerFlushed(sessionId, entry.listeners)
+      }
       return true
     }
     deferredSiblingReleases.delete(sessionId)
+    if (!deferred.force && isActiveOwner(sessionId)) return false
     const flushed = Array.from(deferred.listeners)
     markPreListenerFlushed(sessionId, flushed)
     const agent = liveAgentOf(sessionId)
@@ -148,7 +152,8 @@ export function install(rt) {
 
   function releaseSession(sessionId, { reason = 'released', force = false } = {}) {
     if (disposed || typeof sessionId !== 'string' || sessionId === '') return false
-    const skipNonDeferredSiblings = !force && isActiveOwner(sessionId)
+    const forced = Boolean(force)
+    const skipNonDeferredSiblings = !forced && isActiveOwner(sessionId)
     if (skipNonDeferredSiblings && (reason !== 'archived' || preListeners.size === 0)) return false
     if (reason !== 'idle-unload') unarchivingSessions.delete(sessionId)
     if (preListeners.size === 0 && listeners.size === 0) return false
@@ -175,11 +180,12 @@ export function install(rt) {
       if (listeners.size > 0) {
         let entry = deferredSiblingReleases.get(sessionId)
         if (entry === undefined) {
-          entry = { listeners: new Set(listeners), reason }
+          entry = { listeners: new Set(listeners), reason, force: forced }
           deferredSiblingReleases.set(sessionId, entry)
         } else {
           for (const listener of listeners) entry.listeners.add(listener)
           entry.reason = reason
+          if (forced) entry.force = true
         }
       }
       return true

@@ -2731,6 +2731,76 @@ export function install(rt) {
         if (!sessionGuard.isValid() || !hasDispatchLease(coordDb, dispatchLease) || isSessionKnownArchived(sessionId)) return 'skipped'
         const unconsumed = (status?.status === 'not_found' && status?.truncated !== true)
           || ((status?.status === 'aborted' || status?.status === 'failed') && status?.consumed === false)
+        const terminal = status !== undefined && !unconsumed
+          && (status.status === 'completed' || status.status === 'aborted' || status.status === 'failed')
+        if (terminal && typeof coordDb.reconcileDeliveryStatus === 'function') {
+          let recRes
+          try {
+            recRes = await reconcileWorkWithD2Status({
+              coordDb,
+              dispatchLease,
+              workId,
+              workSnapshot: currentRow,
+              expectedClaimToken: undefined,
+              expectedDeliveryKey: undefined,
+              sessionId,
+              status: { ...status, idempotencyKey: deliveryKey },
+              isCancelled: () => disposed || !sessionGuard.isValid(),
+              checkInFlightAfterStage: () => (
+                isWorkDispatching(workId)
+                || activeWorkClaims.has(workId)
+                || pendingAttachWorks.has(workId)
+                || stoppingWorkIds.has(workId)
+              ),
+              validateInTransaction: (db) => {
+                if (!sessionGuard.isValid() || pendingAttachWorks.has(workId)) return { ok: false, result: { action: 'stale_snapshot' } }
+                const latest = db.getWork(workId)
+                if (!matchesPausedHeld(latest)) return { ok: false, result: { action: 'stale_snapshot' } }
+                // Transition out of `needs_verification` inside the same atomic transaction so
+                // `reconcileDeliveryStatus` settles/requeues the already-finished delivery instead
+                // of returning `keep_paused`.
+                db.resumeWork(workId, {
+                  resumeChain: false,
+                  resetProgress: false,
+                  reason: 'session_unarchived_reconcile',
+                })
+                return { ok: true, work: latest }
+              },
+            })
+          } catch (error) {
+            if (isWriteLeaseLossError(error) || isStopped(coordDb)) return 'stopped'
+            if (isSqliteBusyError(error)) {
+              scheduleUnarchivedHeldRetry(sessionId, workId)
+              return 'retryable'
+            }
+            throw error
+          }
+          const reconciled = recRes?.reconciled
+          if (!reconciled || reconciled.action === 'stale_snapshot' || recRes?.aborted !== undefined) {
+            return 'skipped'
+          }
+          clearUnarchivedHeldRetry(workId)
+          if (reconciled.settled && (reconciled.action === 'settled' || reconciled.action === 'failed' || reconciled.action === 'stopped')) {
+            emitWorkSettled({ outcome: reconciled.action === 'settled' ? 'done' : reconciled.action, ...reconciled })
+            kickSchedulerSafe()
+            return 'terminal'
+          }
+          if ((reconciled.action === 'requeue' || reconciled.work?.status === 'queued') && sessionGuard.isValid() && !isSessionKnownArchived(sessionId)) {
+            kickSchedulerSafe({ workId })
+            return 'resumed'
+          }
+          if (reconciled.action === 'needs_verification') {
+            kickSchedulerSafe()
+            return 'terminal'
+          }
+          if (reconciled.action === 'yielded') {
+            if (hasPendingOtherContinuation(reconciled.work ?? recRes?.work ?? currentRow, deliveryKey)) {
+              scanPendingDirectContinuationsSafe()
+            }
+            return 'terminal'
+          }
+          return 'terminal'
+        }
         if (unconsumed) {
           // When an earlier archive sweep removed the inbox entry in memory but failed to flush
           // it to disk (`flushFailed` / in-memory `aborted` cancel), ensure the session log is
@@ -10035,7 +10105,7 @@ export function install(rt) {
       })
     }
 
-    const handlePreWakeSessionRelease = async () => {
+    const handlePreWakeSessionRelease = async (prefetchedD2) => {
       if (disposed) return { adopted: false, woken: false }
       const currentClaimSession = activeWorkClaims.get(work.workId)
       if (currentClaimSession !== undefined && currentClaimSession !== sessionId) {
@@ -10067,7 +10137,86 @@ export function install(rt) {
         releasePreWakeClaimAndMaybeFinalize()
         return { adopted: false, woken: false }
       }
+      const classifyPreWakeD2 = (status) => {
+        const dead = status !== undefined && (
+          (status.status === 'not_found' && status.truncated !== true)
+          || ((status.status === 'aborted' || status.status === 'failed') && status.consumed === false)
+        )
+        const terminal = status !== undefined && !dead
+          && (status.status === 'completed' || status.status === 'aborted' || status.status === 'failed')
+        return { dead, terminal }
+      }
+      const isArchivedPreWakeRelease = () => (
+        isSessionKnownArchived(sessionId)
+        || preWakeRelease.releaseReason === 'archived'
+        || preWakeRelease.releaseReason === 'task-archived'
+      )
+      const reconcilePreWakeWithD2 = async (d2Status) => {
+        const { dead, terminal } = classifyPreWakeD2(d2Status)
+        if (!terminal && !dead) return undefined
+        if (dead && isArchivedPreWakeRelease()) return undefined
+        if (typeof coordDb.reconcileDeliveryStatus !== 'function') return undefined
+        const latestSnapshot = coordDb.getWork(work.workId) ?? work
+        let recRes
+        try {
+          recRes = await reconcileWorkWithD2Status({
+            coordDb,
+            dispatchLease,
+            workId: work.workId,
+            workSnapshot: latestSnapshot,
+            expectedClaimToken: work.claimToken,
+            expectedDeliveryKey: key,
+            sessionId,
+            status: d2Status,
+            isCancelled: () => disposed || (!terminal && preWakeRelease.unarchivedAfterRelease),
+            checkInFlightAfterStage: () => (
+              pendingAttachWorks.has(work.workId)
+              || stoppingWorkIds.has(work.workId)
+              || (activeWorkClaims.has(work.workId) && activeWorkClaims.get(work.workId) !== sessionId)
+            ),
+            validateInTransaction: (db) => {
+              if (!snapshotStillMatches()) return { ok: false, result: { action: 'stale_snapshot' } }
+              const latest = db.getWork(work.workId)
+              if (!latest) return { ok: false, result: { action: 'stale_snapshot' } }
+              return { ok: true, work: latest }
+            },
+          })
+        } catch (reconcileError) {
+          if (isStopped(coordDb) || isWriteLeaseLossError(reconcileError) || isSqliteBusyError(reconcileError)) {
+            releasePreWakeClaimAndMaybeFinalize()
+            return { adopted: false, woken: false }
+          }
+          warnPersistenceError(rt, `reconciling released pre-wake work ${work.workId} on ${sessionId}`, reconcileError, { disposed })
+          return undefined
+        }
+        releasePreWakeClaimAndMaybeFinalize()
+        const reconciled = recRes?.reconciled
+        if (!reconciled || reconciled.action === 'stale_snapshot' || recRes?.aborted !== undefined) {
+          return { adopted: false, woken: false, reconciled }
+        }
+        clearAdoptionRecovery(work.workId)
+        if (reconciled.settled && (reconciled.action === 'settled' || reconciled.action === 'failed' || reconciled.action === 'stopped')) {
+          emitWorkSettled({ outcome: reconciled.action === 'settled' ? 'done' : reconciled.action, ...reconciled })
+          kickSchedulerSafe()
+        } else if ((reconciled.action === 'requeue' || reconciled.work?.status === 'queued') && !isSessionKnownArchived(sessionId)) {
+          kickSchedulerSafe({ workId: work.workId })
+        } else if (reconciled.action === 'needs_verification') {
+          kickSchedulerSafe()
+        } else if (reconciled.action === 'yielded') {
+          if (hasPendingOtherContinuation(reconciled.work ?? recRes?.work ?? work, key)) {
+            scanPendingDirectContinuationsSafe()
+          }
+        }
+        return { adopted: false, woken: false, reconciled }
+      }
       if (preWakeRelease.unarchivedAfterRelease) {
+        if (classifyPreWakeD2(prefetchedD2).terminal
+          && !isStopped(coordDb)
+          && hasDispatchLease(coordDb, dispatchLease)
+          && snapshotStillMatches()) {
+          const recRes = await reconcilePreWakeWithD2(prefetchedD2)
+          if (recRes !== undefined) return recRes
+        }
         releasePreWakeClaimAndMaybeFinalize()
         scheduleUnarchivedPreWakeRetry()
         return { adopted: false, woken: false }
@@ -10077,10 +10226,15 @@ export function install(rt) {
         return { adopted: false, woken: false }
       }
 
+      let d2Recheck = prefetchedD2
+      if (classifyPreWakeD2(d2Recheck).terminal) {
+        const recRes = await reconcilePreWakeWithD2(d2Recheck)
+        if (recRes !== undefined) return recRes
+      }
+
       let inboxRemoved = false
       let flushFailed = false
       let removeFailed = false
-      let d2Recheck
       if (liveAgent !== undefined) {
         const wasParkedInLiveInbox = preWakeRelease.parkedInLiveInbox === true
           || isDeliveryQueuedInLiveInbox(sessionId, claimRecord, liveAgent)
@@ -10168,6 +10322,10 @@ export function install(rt) {
         }
         if (inboxRes.status === 'removed_and_flushed') {
           inboxRemoved = true
+          if (!isArchivedPreWakeRelease()) {
+            const recRes = await reconcilePreWakeWithD2({ status: 'not_found', consumed: false })
+            if (recRes !== undefined) return recRes
+          }
         } else if (inboxRes.status === 'flush_failed') {
           flushFailed = true
         } else if (inboxRes.status === 'remove_failed') {
@@ -10189,10 +10347,7 @@ export function install(rt) {
           }
           removeFailed = true
         } else {
-          liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
-          const liveTurnActive = liveAgent !== undefined
-            && (liveAgent.status === 'running' || rt.live?.get?.(sessionId)?.turn !== undefined)
-          if (hasDeliveryStatusBackend(sessionId) && liveTurnActive) {
+          if (d2Recheck === undefined && hasDeliveryStatusBackend(sessionId)) {
             try {
               d2Recheck = await queryDeliveryStatusCancellable(sessionId, { idempotencyKey: key }, activationTimeoutMs())
             } catch {
@@ -10200,6 +10355,14 @@ export function install(rt) {
             }
             if (disposed) return { adopted: false, woken: false }
             if (preWakeRelease.unarchivedAfterRelease) {
+              if (classifyPreWakeD2(d2Recheck).terminal
+                && !pendingAttachWorks.has(work.workId)
+                && !isStopped(coordDb)
+                && hasDispatchLease(coordDb, dispatchLease)
+                && snapshotStillMatches()) {
+                const recRes = await reconcilePreWakeWithD2(d2Recheck)
+                if (recRes !== undefined) return recRes
+              }
               releasePreWakeClaimAndMaybeFinalize()
               scheduleUnarchivedPreWakeRetry()
               return { adopted: false, woken: false }
@@ -10208,9 +10371,13 @@ export function install(rt) {
               releasePreWakeClaimAndMaybeFinalize()
               return { adopted: false, woken: false }
             }
-            liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
           }
-          if (isLiveAgentDrainingOrRunningDelivery(sessionId, key, liveAgent, d2Recheck, { wasParkedInLiveInbox })) {
+          const recRes = await reconcilePreWakeWithD2(d2Recheck)
+          if (recRes !== undefined) return recRes
+          liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
+          const liveTurnActive = liveAgent !== undefined
+            && (liveAgent.status === 'running' || rt.live?.get?.(sessionId)?.turn !== undefined)
+          if (liveTurnActive && isLiveAgentDrainingOrRunningDelivery(sessionId, key, liveAgent, d2Recheck, { wasParkedInLiveInbox })) {
             const latestWork = coordDb.getWork(work.workId)
             if (latestWork && snapshotStillMatches()) {
               const provenRunning = hasOpenTurnDeliveryEvidence(sessionId, key)
@@ -10227,6 +10394,34 @@ export function install(rt) {
             return { adopted: false, woken: false }
           }
         }
+      } else {
+        if (d2Recheck === undefined && hasDeliveryStatusBackend(sessionId)) {
+          try {
+            d2Recheck = await queryDeliveryStatusCancellable(sessionId, { idempotencyKey: key }, activationTimeoutMs())
+          } catch {
+            d2Recheck = undefined
+          }
+          if (disposed) return { adopted: false, woken: false }
+          if (preWakeRelease.unarchivedAfterRelease) {
+            if (classifyPreWakeD2(d2Recheck).terminal
+              && !pendingAttachWorks.has(work.workId)
+              && !isStopped(coordDb)
+              && hasDispatchLease(coordDb, dispatchLease)
+              && snapshotStillMatches()) {
+              const recRes = await reconcilePreWakeWithD2(d2Recheck)
+              if (recRes !== undefined) return recRes
+            }
+            releasePreWakeClaimAndMaybeFinalize()
+            scheduleUnarchivedPreWakeRetry()
+            return { adopted: false, woken: false }
+          }
+          if (pendingAttachWorks.has(work.workId) || isStopped(coordDb) || !hasDispatchLease(coordDb, dispatchLease) || !snapshotStillMatches()) {
+            releasePreWakeClaimAndMaybeFinalize()
+            return { adopted: false, woken: false }
+          }
+        }
+        const recRes = await reconcilePreWakeWithD2(d2Recheck)
+        if (recRes !== undefined) return recRes
       }
 
       releasePreWakeClaimAndMaybeFinalize()
@@ -10266,11 +10461,11 @@ export function install(rt) {
       return { adopted: false, woken: false }
     }
 
-    const handleArchivedOrReleasedPreWake = () => {
+    const handleArchivedOrReleasedPreWake = (prefetchedD2) => {
       if (preWakeRelease.releaseReason === undefined) {
         preWakeRelease.releaseReason = deferredReleaseSessions.get(sessionId) ?? 'archived'
       }
-      return handlePreWakeSessionRelease()
+      return handlePreWakeSessionRelease(prefetchedD2)
     }
 
     beginWorkDispatch(work.workId)
@@ -10373,7 +10568,7 @@ export function install(rt) {
         return { adopted: false, woken: false }
       }
       const rechecked = await queryDeliveryStatusCancellable(sessionId, { idempotencyKey: key }, activationTimeoutMs())
-      if (!sessionGuard.isValid() || isSessionKnownArchived(sessionId)) return await handleArchivedOrReleasedPreWake()
+      if (!sessionGuard.isValid() || isSessionKnownArchived(sessionId)) return await handleArchivedOrReleasedPreWake(rechecked)
       preWakePhase = false
       if (!hasDispatchLease(coordDb, dispatchLease)) {
         maybeFinalizeDeferredSessionRelease(sessionId)
@@ -10901,7 +11096,7 @@ export function install(rt) {
               cancelledLiveAgent = true
               cancelledAgentRef = agent
               ownedDeferredTurn = true
-              if (typeof agent.whenIdle === 'function' && deferredReleaseSessions.has(sessionId)) {
+              if (typeof agent.whenIdle === 'function') {
                 let tokens = unwindingCancelledSessions.get(sessionId)
                 if (tokens === undefined) unwindingCancelledSessions.set(sessionId, tokens = new Set())
                 const token = {}
@@ -10982,27 +11177,21 @@ export function install(rt) {
         }
         unwindingTrack = undefined
       }
-      if (ownedDeferredTurn
-        && typeof sessionId === 'string' && sessionId !== ''
-        && deferredReleaseSessions.has(sessionId)
-        && activeClaims.get(sessionId) === undefined) {
-        const ignoreKey = cancelledLiveAgent ? (claimSnapshot?.deliveryKey ?? directDeliveryKey) : undefined
-        const endedTurn = workId === undefined && cancelledLiveAgent ? cancelledTurn : undefined
-        const finishDeferredRelease = () => {
-          releaseUnwindingHold()
-          if (disposed || !deferredReleaseSessions.has(sessionId)) return
-          maybeFinalizeDeferredSessionRelease(sessionId, {
-            ...(ignoreKey !== undefined ? { ignoreDeliveryKey: ignoreKey } : {}),
-            ...(endedTurn !== undefined ? { endedTurn } : {}),
-          })
-        }
-        if (cancelledLiveAgent && typeof cancelledAgentRef?.whenIdle === 'function') {
-          void Promise.resolve(cancelledAgentRef.whenIdle()).catch(() => {}).then(finishDeferredRelease)
-        } else {
-          finishDeferredRelease()
-        }
-      } else {
+      const ignoreKey = cancelledLiveAgent ? (claimSnapshot?.deliveryKey ?? directDeliveryKey) : undefined
+      const endedTurn = workId === undefined && cancelledLiveAgent ? cancelledTurn : undefined
+      const finishDeferredRelease = () => {
         releaseUnwindingHold()
+        if (disposed || !ownedDeferredTurn || typeof sessionId !== 'string' || sessionId === '') return
+        if (!deferredReleaseSessions.has(sessionId) || activeClaims.get(sessionId) !== undefined) return
+        maybeFinalizeDeferredSessionRelease(sessionId, {
+          ...(ignoreKey !== undefined ? { ignoreDeliveryKey: ignoreKey } : {}),
+          ...(endedTurn !== undefined ? { endedTurn } : {}),
+        })
+      }
+      if (cancelledLiveAgent && typeof cancelledAgentRef?.whenIdle === 'function' && unwindingTrack !== undefined) {
+        void Promise.resolve(cancelledAgentRef.whenIdle()).catch(() => {}).then(finishDeferredRelease)
+      } else {
+        finishDeferredRelease()
       }
       queueMicrotask(() => kickSchedulerSafe())
     }
