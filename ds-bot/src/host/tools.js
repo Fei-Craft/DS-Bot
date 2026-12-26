@@ -2749,13 +2749,15 @@ export function install(rt) {
   const systemPromptPinner = createSystemPromptPinner({
     getEpoch: id => rt.contextRuntime?.epochOf?.(id) ?? 0,
   })
+  const offSessionsIndexed = rt.onSessionsIndexed?.(() => syncScopedTools())
   ctx.effect(() => {
     const offRefresh = rt.onRefresh?.(({ tookOver } = {}) => {
       if (tookOver) syncScopedTools({ resetRetries: true })
     })
     return () => {
-      offRefresh?.()
       disposed = true
+      offRefresh?.()
+      offSessionsIndexed?.()
       reapplyScheduled = false
       externalToolsChanged = false
       systemPromptPinner.clear()

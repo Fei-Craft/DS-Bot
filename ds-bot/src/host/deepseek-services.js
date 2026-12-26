@@ -161,7 +161,11 @@ export function install(rt) {
   // body read; the caller's signal and the module unload both cancel it. Redirects
   // are refused outright — the key must never leave api.deepseek.com.
   const lifetime = new AbortController()
-  ctx.effect(() => () => { lifetime.abort(new Error('ds-bot stopped')) }, 'ds-bot: deepseek services')
+  let offStoreSync
+  ctx.effect(() => () => {
+    offStoreSync?.()
+    lifetime.abort(new Error('ds-bot stopped'))
+  }, 'ds-bot: deepseek services')
   async function requestService(path, init = {}, { timeoutMs, signal } = {}) {
     lifetime.signal.throwIfAborted()
     signal?.throwIfAborted?.()
@@ -866,13 +870,15 @@ export function install(rt) {
   }
 
   syncOcrTool()
-  // Load after the rest of the plugin has installed: store.adopt needs groups'
-  // keepGroupLine, which this module precedes in MODULES. A microtask waits
-  // until createRuntime's loop (and its post-loop sync) has finished.
+  offStoreSync = rt.onStoreSync?.(() => syncOcrTool())
+  // Load after the rest of the plugin has installed: store.adopt runs adopt
+  // migrations (e.g. groups' legacy room.log truncation) that install after
+  // this module in MODULES. A microtask waits until createRuntime's loop
+  // (and its post-loop sync) has finished.
   queueMicrotask(() => {
     void Promise.resolve(rt.load?.()).then(() => { syncOcrTool() }).catch(() => {})
   })
 
   const isDeepseekAsrDisabled = () => asrRegistration === 'upstream' && servicePrefs(rt).asr === false
-  Object.assign(rt, { servicesStatus, deepseekEndpoint, servicePrefs: () => servicePrefs(rt), syncDeepseekTools: syncOcrTool, isDeepseekAsrDisabled })
+  Object.assign(rt, { servicesStatus, deepseekEndpoint, servicePrefs: () => servicePrefs(rt), isDeepseekAsrDisabled })
 }
