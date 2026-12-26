@@ -1261,3 +1261,136 @@ test('rejected updateToken does not partially mutate in-memory entry or desync c
     message: 'Token authorization changed',
   })
 })
+
+test('principalByKeyId forces sync check under an active silent tokenWatcher', async t => {
+  const { home, rt, auth, runs, clients, sseLeases } = streamHarness(t)
+  t.after(() => auth.dispose())
+  const fakeWatcher = Object.assign(new EventEmitter(), {
+    close() { this.emit('close') },
+    unref() {},
+  })
+  t.mock.method(fs, 'watch', () => fakeWatcher)
+
+  const tokA = auth.createToken({ name: 'WatcherHolder', scopes: ['read'], targetScope: 'all_public' })
+  const tokB = auth.createToken({ name: 'DeferredTarget', scopes: ['read', 'message'], targetScope: 'all_public' })
+  const principalA = (await auth.authenticate({
+    headers: { host: 'localhost', authorization: `Bearer ${tokA.token}` },
+    socket: { remoteAddress: 'local' },
+  })).token
+
+  // Keep tokenWatcher active via an unrelated SSE stream.
+  const streamA = await openStream(t, 'events', { rt, auth, runs, clients, sseLeases, principal: principalA })
+  assert.equal(streamA.res.writableEnded, false)
+
+  const tokensPath = join(home, 'api-tokens.json')
+
+  // 1. Cross-process scope narrowing is immediately reflected by principalByKeyId.
+  const narrowed = JSON.parse(readFileSync(tokensPath, 'utf8'))
+  narrowed.find(e => e.keyId === tokB.meta.keyId).scopes = ['read']
+  writeFileSync(tokensPath, JSON.stringify(narrowed, null, 2))
+  const narrowedPrincipal = auth.principalByKeyId(tokB.meta.keyId)
+  assert.ok(narrowedPrincipal)
+  assert.equal(narrowedPrincipal.hasScope('read'), true)
+  assert.equal(narrowedPrincipal.hasScope('message'), false)
+
+  // 2. Cross-process pause causes principalByKeyId to return null.
+  const paused = JSON.parse(readFileSync(tokensPath, 'utf8'))
+  paused.find(e => e.keyId === tokB.meta.keyId).paused = true
+  writeFileSync(tokensPath, JSON.stringify(paused, null, 2))
+  assert.equal(auth.principalByKeyId(tokB.meta.keyId), null)
+
+  // 3. Cross-process revocation causes principalByKeyId to return null.
+  const revoked = JSON.parse(readFileSync(tokensPath, 'utf8'))
+  const entryB = revoked.find(e => e.keyId === tokB.meta.keyId)
+  entryB.paused = false
+  entryB.revoked = true
+  writeFileSync(tokensPath, JSON.stringify(revoked, null, 2))
+  assert.equal(auth.principalByKeyId(tokB.meta.keyId), null)
+})
+
+test('createToken, updateToken, and revokeToken roll back in-memory state and index when saveTokens and reloadTokens fail', async t => {
+  const { home, auth } = streamHarness(t)
+  t.after(() => auth.dispose())
+  const tokensPath = join(home, 'api-tokens.json')
+
+  const created = auth.createToken({ name: 'Original', scopes: ['read', 'message'], targetScope: 'all_public' })
+  const principal = (await auth.authenticate({
+    headers: { host: 'localhost', authorization: `Bearer ${created.token}` },
+    socket: { remoteAddress: 'local' },
+  })).token
+
+  // Fail both renameSync (saveTokens) and subsequent readFileSync (catch-block reloadTokens).
+  let failReads = false
+  const origReadFileSync = fs.readFileSync
+  const readMock = t.mock.method(fs, 'readFileSync', (target, ...args) => {
+    if (failReads && target === tokensPath) {
+      throw Object.assign(new Error('locked'), { code: 'EPERM' })
+    }
+    return origReadFileSync.call(fs, target, ...args)
+  })
+  const renameMock = t.mock.method(fs, 'renameSync', () => {
+    failReads = true
+    throw Object.assign(new Error('no space'), { code: 'ENOSPC' })
+  })
+
+  // 1. createToken write failure leaves no ghost entry.
+  assert.throws(
+    () => auth.createToken({ name: 'Ghost', scopes: ['read'], targetScope: 'all_public' }),
+    error => error.code === 'ENOSPC',
+  )
+  failReads = false
+  assert.equal(auth.listTokens().length, 1)
+
+  // 2. updateToken write + reload double-failure preserves original entry and fingerprint.
+  assert.throws(
+    () => auth.updateToken(created.meta.keyId, { name: 'Unpersisted', scopes: ['read'] }),
+    error => error.code === 'ENOSPC',
+  )
+  // Even while reads remain locked, in-memory principal and lookup reflect the untouched original entry.
+  assert.equal(principal.currentError(), null)
+  const afterFailedUpdate = auth.principalByKeyId(created.meta.keyId)
+  assert.ok(afterFailedUpdate)
+  assert.equal(afterFailedUpdate.hasScope('message'), true)
+  failReads = false
+
+  // 3. revokeToken write + reload double-failure preserves active token in memory and index.
+  assert.throws(
+    () => auth.revokeToken(created.meta.keyId),
+    error => error.code === 'ENOSPC',
+  )
+  assert.equal(principal.currentError({ force: true }), null)
+  assert.ok(auth.principalByKeyId(created.meta.keyId))
+
+  // Restore disk I/O and verify subsequent real update still invalidates the existing principal.
+  failReads = false
+  renameMock.mock.restore()
+  readMock.mock.restore()
+  auth.updateToken(created.meta.keyId, { scopes: ['read'] })
+  assert.deepEqual(principal.currentError(), {
+    status: 403,
+    code: 'api/token-changed',
+    message: 'Token authorization changed',
+  })
+})
+
+test('indexTokenEntry preserves first-match duplicate keyId precedence matching rebuildTokenIndex', async t => {
+  const { home, auth } = streamHarness(t)
+  t.after(() => auth.dispose())
+
+  const created = auth.createToken({ name: 'First', scopes: ['read', 'message'], targetScope: 'all_public' })
+  const tokensPath = join(home, 'api-tokens.json')
+  const entries = JSON.parse(readFileSync(tokensPath, 'utf8'))
+  const duplicate = { ...entries[0], name: 'Second', revoked: false }
+  entries[0].revoked = true
+  entries.push(duplicate)
+  writeFileSync(tokensPath, JSON.stringify(entries, null, 2))
+
+  // Force reload so rebuildTokenIndex() indexes entries[0] (revoked).
+  auth.listTokens({ includeRevoked: true })
+  assert.equal(auth.principalByKeyId(created.meta.keyId), null)
+
+  // updateToken selects entries[1] (first non-revoked), but indexTokenEntry must not
+  // overwrite entries[0] in tokensByKeyId.
+  auth.updateToken(created.meta.keyId, { name: 'SecondUpdated' })
+  assert.equal(auth.principalByKeyId(created.meta.keyId), null)
+})

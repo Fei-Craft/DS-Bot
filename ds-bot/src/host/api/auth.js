@@ -1,7 +1,7 @@
 // External API configuration, token store, scope/target authorization, rate limits,
 // DNS-rebinding guards, and metadata-only audit log.
 import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto'
-import fs, { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import fs, { chmodSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { appendFile, chmod, mkdir, readFile, rename, rm, stat } from 'node:fs/promises'
 import { isIP } from 'node:net'
 import { join } from 'node:path'
@@ -49,7 +49,7 @@ function renameSyncWithRetry(temp, target, { attempts = 8 } = {}) {
   let lastError
   for (let i = 0; i < attempts; i += 1) {
     try {
-      renameSync(temp, target)
+      fs.renameSync(temp, target)
       return
     } catch (error) {
       lastError = error
@@ -436,7 +436,7 @@ export function createApiAuth(rt) {
   // token and kill active SSE streams.
   const readTokensSyncResult = () => {
     try {
-      return { ok: true, raw: JSON.parse(readFileSync(tokensPath, 'utf8')) }
+      return { ok: true, raw: JSON.parse(fs.readFileSync(tokensPath, 'utf8')) }
     } catch (error) {
       return error?.code === 'ENOENT' ? { ok: true, raw: [] } : { ok: false, raw: tokens }
     }
@@ -485,9 +485,11 @@ export function createApiAuth(rt) {
   }
 
   const indexTokenEntry = (entry) => {
+    // Preserve rebuildTokenIndex() / tokens.find() first-match semantics if
+    // duplicate keyIds exist in api-tokens.json.
+    if (tokens.find(item => item.keyId === entry.keyId) !== entry) return
     const fingerprint = tokenFingerprint(entry)
     tokensByKeyId.set(entry.keyId, { entry, fingerprint })
-    return fingerprint
   }
 
   const rebuildTokenIndex = () => {
@@ -745,7 +747,11 @@ export function createApiAuth(rt) {
     const maxConcurrentRuns = sanitizeLimit(input.maxConcurrentRuns, { name: 'Max concurrent runs', min: 1, max: 500 }) ?? config.maxConcurrentRuns
     const rateLimitPerMin = sanitizeLimit(input.rateLimitPerMin, { name: 'Rate limit per minute', min: 1, max: 10_000 }) ?? config.rateLimitPerMin
 
-    const keyId = randomBytes(4).toString('hex')
+    reloadTokens()
+    let keyId = randomBytes(4).toString('hex')
+    while (tokensByKeyId.has(keyId)) {
+      keyId = randomBytes(4).toString('hex')
+    }
     // 256-bit random secret encoded as URL-safe base64.
     const secret = randomBytes(32).toString('base64url')
     const salt = randomBytes(16).toString('hex')
@@ -770,10 +776,16 @@ export function createApiAuth(rt) {
       maxConcurrentRuns,
       rateLimitPerMin,
     }
-    reloadTokens()
     tokens.push(entry)
+    try {
+      saveTokens()
+    } catch (error) {
+      const idx = tokens.indexOf(entry)
+      if (idx !== -1) tokens.splice(idx, 1)
+      reloadTokens()
+      throw error
+    }
     indexTokenEntry(entry)
-    saveTokens()
     tokenVersion = computeTokenVersion(tokens)
     return {
       token: `${TOKEN_PREFIX}${keyId}_${secret}`,
@@ -784,8 +796,9 @@ export function createApiAuth(rt) {
   function updateToken(keyId, patch = {}) {
     if (!writes()) throw Object.assign(new Error(rt.readOnly() ?? 'Host is read-only'), { code: 'bot/read-only' })
     reloadTokens()
-    const entry = tokens.find(item => item.keyId === String(keyId ?? '') && item.revoked !== true)
-    if (entry === undefined) throw Object.assign(new Error('Unknown token'), { code: 'bot/not-found' })
+    const idx = tokens.findIndex(item => item.keyId === String(keyId ?? '') && item.revoked !== true)
+    if (idx === -1) throw Object.assign(new Error('Unknown token'), { code: 'bot/not-found' })
+    const entry = tokens[idx]
     const updates = {}
     if (patch.name !== undefined) {
       const name = String(patch.name ?? '').trim().slice(0, TOKEN_NAME_MAX)
@@ -824,39 +837,48 @@ export function createApiAuth(rt) {
     if (patch.rateLimitPerMin !== undefined) {
       updates.rateLimitPerMin = sanitizeLimit(patch.rateLimitPerMin, { name: 'Rate limit per minute', min: 1, max: 10_000 })
     }
-    Object.assign(entry, updates)
+    const nextEntry = { ...entry, ...updates }
+    tokens[idx] = nextEntry
     try {
       saveTokens()
     } catch (error) {
+      tokens[idx] = entry
       reloadTokens()
       throw error
     }
-    indexTokenEntry(entry)
+    indexTokenEntry(nextEntry)
     const nextVersion = computeTokenVersion(tokens)
     if (nextVersion !== tokenVersion) {
       verified.clear()
       tokenVersion = nextVersion
-      notifyTokenChange({ keyId: entry.keyId, reason: 'updated' })
+      notifyTokenChange({ keyId: nextEntry.keyId, reason: 'updated' })
     }
-    return publicTokenMeta(entry)
+    return publicTokenMeta(nextEntry)
   }
 
   function revokeToken(keyId) {
     if (!writes()) throw Object.assign(new Error(rt.readOnly() ?? 'Host is read-only'), { code: 'bot/read-only' })
     reloadTokens()
-    const entry = tokens.find(item => item.keyId === String(keyId ?? ''))
-    if (entry === undefined) throw Object.assign(new Error('Unknown token'), { code: 'bot/not-found' })
-    entry.revoked = true
-    entry.revokedAt = Date.now()
-    saveTokens()
-    indexTokenEntry(entry)
-    rateWindows.delete(entry.keyId)
+    const idx = tokens.findIndex(item => item.keyId === String(keyId ?? ''))
+    if (idx === -1) throw Object.assign(new Error('Unknown token'), { code: 'bot/not-found' })
+    const entry = tokens[idx]
+    const revokedEntry = { ...entry, revoked: true, revokedAt: Date.now() }
+    tokens[idx] = revokedEntry
+    try {
+      saveTokens()
+    } catch (error) {
+      tokens[idx] = entry
+      reloadTokens()
+      throw error
+    }
+    indexTokenEntry(revokedEntry)
+    rateWindows.delete(revokedEntry.keyId)
     const nextVersion = computeTokenVersion(tokens)
     if (nextVersion !== tokenVersion) {
       verified.clear()
       tokenVersion = nextVersion
     }
-    notifyTokenChange({ keyId: entry.keyId, reason: 'revoked' })
+    notifyTokenChange({ keyId: revokedEntry.keyId, reason: 'revoked' })
     return true
   }
 
@@ -899,8 +921,8 @@ export function createApiAuth(rt) {
   function principalByKeyId(keyId) {
     const id = String(keyId ?? '').trim()
     if (id === '') return null
-    syncTokensIfChangedSync()
-    const current = tokens.find(item => item.keyId === id)
+    syncTokensIfChangedSync({ force: true })
+    const current = tokensByKeyId.get(id)?.entry
     if (current === undefined || current.revoked === true || current.paused === true) return null
     if (typeof current.expiresAt === 'number' && Date.now() >= current.expiresAt) return null
     return buildPrincipal(current)
