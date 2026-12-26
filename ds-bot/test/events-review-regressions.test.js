@@ -8872,7 +8872,8 @@ test('R24-P2b: real Windows NTFS 8.3 short-path integration covers canonicalizat
   const getShortPath = (targetPath) => execFileSync(
     'cmd.exe',
     ['/d', '/c', `for %I in ("${targetPath}") do @echo %~sI`],
-    { encoding: 'utf8' },
+    // Node would escape the inner quotes with a backslash, which cmd reads as part of the path.
+    { encoding: 'utf8', windowsVerbatimArguments: true },
   ).trim()
 
   const shortPublic = getShortPath(longPublic)
@@ -8884,8 +8885,8 @@ test('R24-P2b: real Windows NTFS 8.3 short-path integration covers canonicalizat
 
   const realPublic = (realpathSync.native ?? realpathSync)(longPublic)
   const realPrivate = (realpathSync.native ?? realpathSync)(longPrivate)
-  assert.equal(routerMod.sameHostPath(routerMod.resolveRealOrAncestor(shortPublic), realPublic), true)
-  assert.equal(routerMod.sameHostPath(routerMod.resolveRealOrAncestor(shortPrivate), realPrivate), true)
+  assert.equal(routerMod.sameHostPath(routerMod.resolveRealOrAncestor(shortPublic), realPublic), true, `${shortPublic} vs ${realPublic}`)
+  assert.equal(routerMod.sameHostPath(routerMod.resolveRealOrAncestor(shortPrivate), realPrivate), true, `${shortPrivate} vs ${realPrivate}`)
 
   const saved = await h.rt.events.saveWatch({
     name: 'R24 real Windows 8.3 watch',

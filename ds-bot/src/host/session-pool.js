@@ -389,7 +389,7 @@ export function install(rt) {
     }
   }
 
-  const isArchivedSession = (sessionId) => {
+  const isRegistryArchivedSession = (sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return false
     try {
       const archivedIds = ctx.workspaceRegistry?.archivedSessionIds
@@ -402,6 +402,12 @@ export function install(rt) {
     } catch {
       return false
     }
+  }
+
+  const isArchivedSession = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return false
+    if (rt.isSessionUnarchiving?.(sessionId) === true) return false
+    return isRegistryArchivedSession(sessionId)
   }
 
   const releaseLease = (sessionId) => {
@@ -1218,6 +1224,7 @@ export function install(rt) {
       lastActiveAt.delete(sessionId)
       return false
     }
+    if (rt.isSessionReleaseDeferred?.(sessionId) === true) return false
     if (archived) {
       return handle.agent?.status === 'idle'
     }
@@ -1235,7 +1242,7 @@ export function install(rt) {
     return true
   }
 
-  async function disposeOwned(sessionId, handle, { archived = false, force = false, allowFollowed = false, graceMs = idleUnloadMs } = {}) {
+  async function disposeOwned(sessionId, handle, { archived = false, force = false, allowFollowed = false, graceMs = idleUnloadMs, onDeferred } = {}) {
     const opts = { archived, force, allowFollowed, graceMs }
     if (!canDisposeSync(sessionId, handle, opts)) return false
     if (!archived) {
@@ -1272,8 +1279,19 @@ export function install(rt) {
     const disposePromise = (async () => {
       try {
         rt.releaseSession?.(sessionId, { reason: archived ? 'archived' : 'idle-unload', force: true })
+        if (rt.isSessionReleaseDeferred?.(sessionId) === true) {
+          onDeferred?.()
+          if (ownerAgents()?.get?.(sessionId) === handle.agent) {
+            owned.set(sessionId, handle)
+            if (!stopped) touchSession(sessionId)
+          }
+          return false
+        }
         await rt.awaitSessionRelease?.(sessionId)
         await handle.dispose()
+        // Drain any deferred sibling cleanup triggered by `agent/disposed` inside `handle.dispose()`
+        // before marking disposal finished and clearing `disposing`.
+        await rt.awaitSessionRelease?.(sessionId)
         unloadedCount += 1
         if (!archived && coldSummary !== undefined && !stopped
           && ownerAgents()?.get?.(sessionId) === undefined
@@ -1291,6 +1309,7 @@ export function install(rt) {
         }
         return false
       } finally {
+        await rt.awaitSessionRelease?.(sessionId)?.catch?.(() => {})
         tearingDown.delete(sessionId)
         if (!archived) idleUnloading.delete(sessionId)
         if (disposing.get(sessionId) === disposePromise) disposing.delete(sessionId)
@@ -1346,6 +1365,10 @@ export function install(rt) {
     // Explicitly yield out of `workspaceRegistry`'s `workspace/session-archived`
     // parallel callback so disposal teardown never runs inside the registry lock.
     void (async () => {
+      let disposedOk = false
+      let latest
+      let wasEligible = false
+      let deferredByRelease = false
       try {
         await Promise.resolve()
         if (stopped) return
@@ -1362,13 +1385,34 @@ export function install(rt) {
           ]).finally(() => clearTimeout(timer))
         }
         if (stopped || !isArchivedSession(sessionId)) return
-        const latest = owned.get(sessionId)
-        if (latest !== undefined) await disposeOwned(sessionId, latest, { archived: true, allowFollowed: true })
+        latest = owned.get(sessionId)
+        wasEligible = latest !== undefined && canDisposeSync(sessionId, latest, { archived: true, allowFollowed: true })
+        if (latest !== undefined) {
+          disposedOk = await disposeOwned(sessionId, latest, {
+            archived: true,
+            allowFollowed: true,
+            onDeferred: () => { deferredByRelease = true },
+          })
+        }
       } finally {
         archivedDisposing.delete(sessionId)
+        if (!disposedOk && !stopped && owned.has(sessionId) && isArchivedSession(sessionId)) {
+          const latestAfter = owned.get(sessionId)
+          if (latestAfter !== undefined
+            && (!wasEligible || deferredByRelease || latestAfter !== latest)
+            && canDisposeSync(sessionId, latestAfter, { archived: true, allowFollowed: true })) {
+            scheduleArchivedDispose(sessionId)
+          }
+        }
       }
     })().catch(error => rt.warn?.('ds-bot: unloading archived Session %s failed: %s', sessionId, error))
   }
+
+  const offSessionReleased = rt.onSessionReleased?.((id, { reason } = {}) => {
+    if (reason !== 'idle-unload' && owned.has(id) && isArchivedSession(id)) {
+      scheduleArchivedDispose(id)
+    }
+  }, { includeActiveOwnerOnArchive: true, notifyOnRetroactiveFlush: true })
 
   ctx.on?.('session/event', (session) => {
     const id = session?.id
@@ -1487,7 +1531,7 @@ export function install(rt) {
         }
         activeFollowers.set(sessionId, (activeFollowers.get(sessionId) ?? 0) + 1)
         touchSession(sessionId)
-        const archived = isArchivedSession(sessionId)
+        const archived = isRegistryArchivedSession(sessionId)
         const promoteExplicitly = !hasInternalAgents && request?.activate === true && canOwnAgents() && !archived
         const stripActivate = request?.activate === true && (archived || promoteExplicitly)
         const forwarded = stripActivate ? { ...request, activate: false } : request
@@ -1520,6 +1564,7 @@ export function install(rt) {
       : undefined
     return () => {
       stopped = true
+      offSessionReleased?.()
       if (timer !== undefined) clearInterval(timer)
       for (const restore of restores.reverse()) restore()
       // Keep live AgentHandles and active follow counts in the shared host-keyed
