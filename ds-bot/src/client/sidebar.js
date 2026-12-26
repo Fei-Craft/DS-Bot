@@ -2334,10 +2334,10 @@ export const SIDEBAR_CSS = `
 .bt-menu-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;text-align:left}
 .bt-menu-hint{margin-left:auto;font-size:11px;line-height:16px;color:var(--bt-ink-3);flex:none}
 .bt-menu-check{margin-left:auto;color:var(--bt-accent);display:inline-flex;flex:none}
-.bt-menu-colors{display:flex;align-items:center;gap:6px;padding:4px 8px 6px}
-.bt-menu-color-dot{width:16px;height:16px;border-radius:50%;corner-shape:round;border:0;padding:0;cursor:pointer;box-shadow:inset 0 0 0 1px var(--bt-line-2)}
-.bt-menu-color-dot[aria-pressed=true]{outline:2px solid var(--bt-ink);outline-offset:1.5px}
-.bt-menu-color-dot:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-menu-colors{display:flex;align-items:center;gap:14px;padding:6px 8px}
+.bt-menu .bt-menu-color-dot,.bt-menu-color-dot{flex:none;width:16px;min-width:16px;height:16px;min-height:16px;border-radius:50%;corner-shape:round;border:0;padding:0;cursor:pointer;box-shadow:inset 0 0 0 1px var(--bt-line-2)}
+.bt-menu .bt-menu-color-dot:is([aria-pressed=true],[aria-checked=true]),.bt-menu-color-dot:is([aria-pressed=true],[aria-checked=true]){outline:2px solid var(--bt-ink);outline-offset:1.5px}
+.bt-menu .bt-menu-color-dot:focus-visible,.bt-menu-color-dot:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-sec-add-menu{max-width:260px}
 .bt-sec-add-list{display:flex;flex-direction:column;gap:2px;max-height:240px;overflow-y:auto}
 @media (prefers-reduced-motion:reduce){.bt-sec-body,.bt-sec-body-in,.bt-sec-chev,.bt-sec-tail,.bt-sec-act,.bt-rail-folder{transition:none}.bt-sec-pile,.bt-agent-ava.bt-run{animation:none}}
