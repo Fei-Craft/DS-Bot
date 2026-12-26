@@ -452,11 +452,27 @@ export function install(rt) {
   /** @type {Map<string, Set<object>>} active released-held-adoption sweeps holding deferred sibling teardown while inspecting/removing parked inbox entries on a live Agent */
   const pendingDeferredEvictionSweeps = new Map()
 
+  const isUnarchivableReleaseReason = (reason) => (
+    reason === undefined || reason === 'archived' || reason === 'task-archived'
+  )
+  const isPermanentNonArchiveReason = (reason) => (
+    typeof reason === 'string'
+    && reason !== ''
+    && reason !== 'released'
+    && reason !== 'idle-unload'
+    && !isUnarchivableReleaseReason(reason)
+  )
+
   const recordDeferredReleaseSession = (sessionId, releaseReason) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
     const prev = deferredReleaseSessions.get(sessionId)
     const next = typeof releaseReason === 'string' && releaseReason !== '' ? releaseReason : undefined
-    if ((prev === 'archived' || prev === 'task-archived') && (next === undefined || next === 'released')) {
+    if (isPermanentNonArchiveReason(prev)
+      && (next === undefined || next === 'released' || next === 'idle-unload' || isUnarchivableReleaseReason(next))) {
+      return
+    }
+    if ((prev === 'archived' || prev === 'task-archived')
+      && (next === undefined || next === 'released' || next === 'idle-unload')) {
       return
     }
     deferredReleaseSessions.set(sessionId, next ?? prev ?? 'released')
@@ -501,9 +517,9 @@ export function install(rt) {
 
   const isSessionKnownArchived = (sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return false
+    if (rt.isSessionUnarchiving?.(sessionId) === true) return false
     const deferredReason = deferredReleaseSessions.get(sessionId)
     if (deferredReason === 'archived' || deferredReason === 'task-archived') return true
-    if (rt.isSessionUnarchiving?.(sessionId) === true) return false
     const archived = ctx.workspaceRegistry?.archivedSessionIds
     pruneStaleUnarchivingSessions(archived)
     if (!registryContainsArchived(archived, sessionId)) {
@@ -1845,12 +1861,6 @@ export function install(rt) {
     clearPreStepAcceptedContinuations(sessionId)
   }
 
-  const isUnarchivableReleaseReason = (releaseReason) => (
-    releaseReason === undefined
-    || releaseReason === 'archived'
-    || releaseReason === 'task-archived'
-  )
-
   function cancelPendingReleaseReconciles(sessionId) {
     const tokens = pendingReleaseReconciles.get(sessionId)
     if (tokens === undefined) return
@@ -2069,7 +2079,7 @@ export function install(rt) {
           }
 
           const resolvePauseReleaseReason = (entry, archiveRelease) => {
-            const raw = entry?.releaseReason
+            const raw = entry?.releaseReason ?? releaseReason
             if (archiveRelease && (raw === undefined || raw === 'released')) {
               const deferredReason = deferredReleaseSessions.get(sessionId)
               return (deferredReason === 'archived' || deferredReason === 'task-archived') ? deferredReason : 'archived'
@@ -2080,9 +2090,11 @@ export function install(rt) {
           const reconcileEvictedWithD2 = async (workId, heldWork, currentWork, d2Status, entry) => {
             const { dead: d2Dead } = classifyD2(d2Status)
             const effectiveReason = entry?.releaseReason ?? releaseReason
-            const archiveRelease = isSessionKnownArchived(sessionId)
+            const archiveRelease = !isPermanentNonArchiveReason(effectiveReason) && (
+              isSessionKnownArchived(sessionId)
               || effectiveReason === 'archived'
               || effectiveReason === 'task-archived'
+            )
             if (d2Dead && (archiveRelease || entry?.flushFailed === true || entry?.removeFailed === true)) {
               const pauseReleaseReason = resolvePauseReleaseReason(entry, archiveRelease)
               let paused
@@ -2361,9 +2373,11 @@ export function install(rt) {
             }
 
             const effectiveEntryReason = entry?.releaseReason ?? releaseReason
-            const archiveRelease = isSessionKnownArchived(sessionId)
+            const archiveRelease = !isPermanentNonArchiveReason(effectiveEntryReason) && (
+              isSessionKnownArchived(sessionId)
               || effectiveEntryReason === 'archived'
               || effectiveEntryReason === 'task-archived'
+            )
             const pauseReleaseReason = resolvePauseReleaseReason(entry, archiveRelease)
             let paused
             try {
@@ -2529,7 +2543,10 @@ export function install(rt) {
     ignoreDeliveryKey,
   } = {}) {
     if (typeof sessionId !== 'string' || sessionId === '') return
-    const effectiveReleaseReason = releaseReason ?? deferredReleaseSessions.get(sessionId) ?? 'released'
+    const recordedReason = deferredReleaseSessions.get(sessionId)
+    const effectiveReleaseReason = isPermanentNonArchiveReason(recordedReason) && !isPermanentNonArchiveReason(releaseReason)
+      ? recordedReason
+      : (releaseReason ?? recordedReason ?? 'released')
     unwindingCancelledSessions.delete(sessionId)
     clearSessionClaims(sessionId)
     const justEvicted = clearSessionSchedulingState(sessionId)
@@ -2546,7 +2563,10 @@ export function install(rt) {
             claimToken: entry.work?.claimToken,
             deliveryKey: entry.work?.activeDeliveryKey,
           }, liveAgentForEvicted)
-        evictedByWork.set(workId, { ...entry, releaseReason: entry.releaseReason ?? effectiveReleaseReason, parkedInLiveInbox })
+        const entryReason = isPermanentNonArchiveReason(effectiveReleaseReason) && !isPermanentNonArchiveReason(entry.releaseReason)
+          ? effectiveReleaseReason
+          : (entry.releaseReason ?? effectiveReleaseReason)
+        evictedByWork.set(workId, { ...entry, releaseReason: entryReason, parkedInLiveInbox })
       }
     }
     for (const held of justEvicted) {
@@ -2653,9 +2673,12 @@ export function install(rt) {
     const liveAgent = agent ?? serviceOf(ctx, 'agents')?.get?.(sessionId)
     const preWakeEntries = inFlightPreWakeAdoptions.get(sessionId)
     if (preWakeEntries !== undefined) {
+      const nextPreWakeReason = reason ?? 'released'
       for (const entry of preWakeEntries) {
         entry.released = true
-        entry.releaseReason = reason ?? 'released'
+        if (!isPermanentNonArchiveReason(entry.releaseReason) || isPermanentNonArchiveReason(nextPreWakeReason)) {
+          entry.releaseReason = nextPreWakeReason
+        }
         entry.unarchivedAfterRelease = false
         if (entry.claimRecord !== undefined && isDeliveryQueuedInLiveInbox(sessionId, entry.claimRecord, liveAgent)) {
           entry.parkedInLiveInbox = true
@@ -2788,6 +2811,7 @@ export function install(rt) {
 
     if (retainClaim !== undefined || retainTurnEvidence || unwindingCancelActive || evictionSweepActive || deferredDirectTurnActive || preWakeActive || turnVerifyActive) {
       recordDeferredReleaseSession(sessionId, reason ?? 'released')
+      const dominantReason = deferredReleaseSessions.get(sessionId) ?? reason ?? 'released'
       // Clear unrelated claims, note cache, held adoptions, and retry timers at once
       // without triggering `retryHeldAdoptions(sessionId)` on the retired session,
       // while preserving live-turn auxiliary maps until the retained turn finalizes.
@@ -2803,7 +2827,7 @@ export function install(rt) {
               claimToken: held.work?.claimToken,
               deliveryKey: held.work?.activeDeliveryKey,
             }, liveAgent)
-          byWork.set(held.work.workId, { ...held, releaseReason: reason ?? 'released', parkedInLiveInbox })
+          byWork.set(held.work.workId, { ...held, releaseReason: dominantReason, parkedInLiveInbox })
         }
       }
       return
@@ -3495,6 +3519,10 @@ export function install(rt) {
   }, { beforeSiblings: true })
   const offSessionUnarchiving = rt.onSessionUnarchiving?.((sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
+    const deferredReason = deferredReleaseSessions.get(sessionId)
+    if (deferredReason !== undefined && !isUnarchivableReleaseReason(deferredReason)) {
+      return
+    }
     const archivedNow = ctx.workspaceRegistry?.archivedSessionIds
     pruneStaleUnarchivingSessions(archivedNow)
     if (typeof rt.isSessionUnarchiving !== 'function'
@@ -3516,7 +3544,9 @@ export function install(rt) {
     const preWakeEntries = inFlightPreWakeAdoptions.get(sessionId)
     if (preWakeEntries !== undefined) {
       for (const entry of preWakeEntries) {
-        if (entry.released) entry.unarchivedAfterRelease = true
+        if (entry.released && isUnarchivableReleaseReason(entry.releaseReason)) {
+          entry.unarchivedAfterRelease = true
+        }
       }
     }
     const unarchiveGuard = acquireSessionGeneration(sessionId)
@@ -3559,7 +3589,23 @@ export function install(rt) {
       : (canBindObservedTurn ? observedTurn : -1)
     let byTurn = claimedInboxEvidence.get(sid)
     if (byTurn === undefined) {
-      if (claimedInboxEvidence.size >= 512) claimedInboxEvidence.delete(claimedInboxEvidence.keys().next().value)
+      if (claimedInboxEvidence.size >= 512) {
+        const agentsSvc = serviceOf(ctx, 'agents')
+        let victim
+        let fallbackVictim
+        for (const key of claimedInboxEvidence.keys()) {
+          if (activeClaims.has(key) || deferredReleaseSessions.has(key)) continue
+          if (fallbackVictim === undefined) fallbackVictim = key
+          if (!inFlightPreWakeAdoptions.has(key)
+            && agentsSvc?.get?.(key)?.status !== 'running'
+            && latestObservedTurn.get(key)?.active !== true) {
+            victim = key
+            break
+          }
+        }
+        const evictKey = victim ?? fallbackVictim
+        if (evictKey !== undefined) claimedInboxEvidence.delete(evictKey)
+      }
       claimedInboxEvidence.set(sid, byTurn = new Map())
     }
     let set = byTurn.get(turnKey)
@@ -9368,7 +9414,18 @@ export function install(rt) {
       return Promise.resolve()
     }
     if (isStopped(coordDb)) return Promise.resolve()
-    restoreTransientRetries()
+    try {
+      restoreTransientRetries()
+    } catch (error) {
+      if (isWriteLeaseLossError(error)) return Promise.resolve()
+      if (isSqliteBusyError(error)) {
+        warnPersistenceError(rt, 'restoring transient retries in scheduler', error, { disposed })
+        scheduleRetryIfReady({ madeProgress: false, forceRetry: true })
+        if (throwOnError) return Promise.reject(markLoggedSchedulerError(error))
+        return Promise.resolve()
+      }
+      warnPersistenceError(rt, 'restoring transient retries in scheduler', error, { disposed })
+    }
     resetReconcileBackoff()
     ensureReconcileTimer()
 

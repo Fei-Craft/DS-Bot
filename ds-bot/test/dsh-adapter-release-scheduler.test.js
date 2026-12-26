@@ -11447,4 +11447,329 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       assert.equal(paused.pauseDetail?.releaseReason, 'part-switched', 'non-archive part-switched releaseReason must be preserved')
     }
   })
+
+  it('Round 19 Neon P1-1 + P1-2: permanent non-archive retirements dominate archived and are never cancelled by workspace/session-unarchiving', async () => {
+    // Subcase A: part-switched / bot-deleted dominates follow-up workspace/session-archived:
+    // dead deliveries requeue instead of pausing as archived, and sibling listeners flush with the permanent reason once.
+    {
+      const agents = new Map()
+      const { ctx, rt } = makeHarness({ agents })
+      const archivedSet = new Set()
+      ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+      ctx.sessionController.deliveryStatus = async () => ({ status: 'not_found', consumed: false })
+
+      const siblingCalls = []
+      rt.onSessionReleased((sid, info) => siblingCalls.push({ sid, reason: info?.reason }))
+
+      const sidPart = 'sess-r19-part-dom'
+      const agPart = makeFakeAgent(sidPart, { status: 'running', queueInInbox: true })
+      agents.set(sidPart, agPart)
+      const { work: wOwner } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r19-pown', sessionId: sidPart, deliveryKey: 'dk-r19-pown', withUnreadFollowUp: false })
+      const { work: wHeld } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r19-pheld', sessionId: sidPart, deliveryKey: 'dk-r19-pheld', withUnreadFollowUp: false })
+      assert.equal((await rt.adoptActiveDelivery(wOwner, sidPart, { status: 'running', consumed: true, turn: 1 })).adopted, true)
+      assert.equal((await rt.adoptActiveDelivery(wHeld, sidPart, { status: 'queued' })).held, true)
+
+      rt.releaseSession(sidPart, { reason: 'part-switched' })
+      assert.equal(rt.isSessionReleaseDeferred(sidPart), true)
+      // DSH also archives the retired part before the live turn ends.
+      archivedSet.add(sidPart)
+      ctx.emit('workspace/session-archived', { sessionId: sidPart })
+
+      agPart.status = 'idle'
+      rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sidPart, turn: 1, reasonKind: 'completed', text: 'owner done' })
+      await new Promise(resolve => setTimeout(resolve, 60))
+
+      assert.equal(rt.isSessionReleaseDeferred(sidPart), false)
+      assert.deepEqual(siblingCalls.filter(c => c.sid === sidPart), [{ sid: sidPart, reason: 'part-switched' }], 'follow-up archive must NOT downgrade part-switched or double-fire siblings')
+      const afterHeld = rt.coordDb.getWork(wHeld.workId)
+      assert.notEqual(afterHeld.status, 'needs_verification', 'dead delivery on part-switched retired part must requeue instead of pausing as archived')
+
+      // bot-deleted followed by workspace/session-archived also preserves bot-deleted.
+      const sidDel = 'sess-r19-bot-del'
+      const agDel = makeFakeAgent(sidDel, { status: 'running', queueInInbox: true })
+      agents.set(sidDel, agDel)
+      const { work: wDel } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r19-del', sessionId: sidDel, deliveryKey: 'dk-r19-del', withUnreadFollowUp: false })
+      assert.equal((await rt.adoptActiveDelivery(wDel, sidDel, { status: 'running', consumed: true, turn: 1 })).adopted, true)
+      rt.releaseSession(sidDel, { reason: 'bot-deleted', force: true })
+      archivedSet.add(sidDel)
+      ctx.emit('workspace/session-archived', { sessionId: sidDel })
+      agDel.status = 'idle'
+      rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sidDel, turn: 1, reasonKind: 'completed', text: 'del done' })
+      await new Promise(resolve => setTimeout(resolve, 60))
+      assert.deepEqual(siblingCalls.filter(c => c.sid === sidDel), [{ sid: sidDel, reason: 'bot-deleted' }])
+    }
+
+    // Subcase B: workspace/session-unarchiving does NOT cancel deferred part-switched state/sweeps/siblings,
+    // while reversible deferred archived release still cancels cleanly on unarchive.
+    {
+      const agents = new Map()
+      const { ctx, rt } = makeHarness({ agents })
+      const archivedSet = new Set()
+      ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+      ctx.sessionController.deliveryStatus = async () => ({ status: 'queued', consumed: false })
+
+      const siblingCalls = []
+      rt.onSessionReleased((sid, info) => siblingCalls.push({ sid, reason: info?.reason }))
+
+      // 1) Deferred part-switched + archived -> unarchive must preserve deferred release, evicted adoptions, and siblings.
+      const sidPerm = 'sess-r19-perm-unarch'
+      const agPerm = makeFakeAgent(sidPerm, { status: 'running', queueInInbox: true })
+      agents.set(sidPerm, agPerm)
+      const { work: wPermOwner } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r19-puown', sessionId: sidPerm, deliveryKey: 'dk-r19-puown', withUnreadFollowUp: false })
+      const { work: wPermHeld } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r19-puheld', sessionId: sidPerm, deliveryKey: 'dk-r19-puheld', withUnreadFollowUp: false })
+      assert.equal((await rt.adoptActiveDelivery(wPermOwner, sidPerm, { status: 'running', consumed: true, turn: 1 })).adopted, true)
+      assert.equal((await rt.adoptActiveDelivery(wPermHeld, sidPerm, { status: 'queued' })).held, true)
+
+      rt.releaseSession(sidPerm, { reason: 'part-switched' })
+      archivedSet.add(sidPerm)
+      ctx.emit('workspace/session-archived', { sessionId: sidPerm })
+
+      archivedSet.delete(sidPerm)
+      await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sidPerm })
+      assert.equal(rt.isSessionReleaseDeferred(sidPerm), true, 'unarchiving must NOT cancel deferred part-switched release')
+
+      agPerm.status = 'idle'
+      rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sidPerm, turn: 1, reasonKind: 'completed', text: 'perm done' })
+      await new Promise(resolve => setTimeout(resolve, 60))
+
+      assert.equal(rt.isSessionReleaseDeferred(sidPerm), false)
+      assert.deepEqual(siblingCalls.filter(c => c.sid === sidPerm), [{ sid: sidPerm, reason: 'part-switched' }], 'deferredSiblingReleases must survive unarchiving for permanent part-switched retirement')
+      const pausedPerm = rt.coordDb.getWork(wPermHeld.workId)
+      assert.equal(pausedPerm.status, 'needs_verification', 'deferredEvictedHeldAdoptions must survive unarchiving for part-switched retirement')
+      assert.equal(pausedPerm.pauseReason, 'session_released_while_held')
+      assert.equal(pausedPerm.pauseDetail?.releaseReason, 'part-switched')
+
+      // 2) Contrast: pure deferred archived release STILL cancels cleanly on workspace/session-unarchiving.
+      const sidArch = 'sess-r19-arch-unarch'
+      const agArch = makeFakeAgent(sidArch, { status: 'running', queueInInbox: true })
+      agents.set(sidArch, agArch)
+      const { work: wArch } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r19-au', sessionId: sidArch, deliveryKey: 'dk-r19-au', withUnreadFollowUp: false })
+      assert.equal((await rt.adoptActiveDelivery(wArch, sidArch, { status: 'running', consumed: true, turn: 1 })).adopted, true)
+      archivedSet.add(sidArch)
+      ctx.emit('workspace/session-archived', { sessionId: sidArch })
+      assert.equal(rt.isSessionReleaseDeferred(sidArch), true)
+
+      archivedSet.delete(sidArch)
+      await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sidArch })
+      assert.equal(rt.isSessionReleaseDeferred(sidArch), false, 'reversible archived deferred release must cancel on unarchive')
+      agArch.status = 'idle'
+      rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sidArch, turn: 1, reasonKind: 'completed', text: 'arch done' })
+      await new Promise(resolve => setTimeout(resolve, 40))
+      assert.deepEqual(siblingCalls.filter(c => c.sid === sidArch), [], 'cancelled archived deferredSiblingReleases must not fire')
+    }
+  })
+
+  it('Round 19 Neon P2: kickScheduler isolates SQLITE_BUSY and generic errors from restoreTransientRetries without throwing synchronously', async () => {
+    // Subcase A: SQLITE_BUSY thrown inside restoreTransientRetries resolves (schedules retry) when throwOnError=false,
+    // and rejects asynchronously (not sync throw) when throwOnError=true.
+    for (const throwOnError of [false, true]) {
+      const agents = new Map()
+      const { rt } = makeHarness({ agents })
+      rt.schedulerRetryInitialMs = 20
+      rt.schedulerRetryMaxMs = 25
+      const sid = `sess-r19-p2-busy-${throwOnError}`
+      const ag = makeFakeAgent(sid, { status: 'idle', queueInInbox: true })
+      agents.set(sid, ag)
+      const { work } = rt.coordDb.createWork({ botId: `b-r19-p2-${throwOnError}`, kind: 'task', sessionId: sid, priority: 'interactive' })
+      rt.coordDb.receiveMessage({ workId: work.workId, kind: 'request', bodyPreview: 'retry me', payload: { text: 'retry me' }, wake: true })
+
+      // Track existingCoordDb calls so we throw specifically on restoreTransientRetries()'s
+      // isStopped(coordDb) check (2nd existingCoordDb call), never on kickScheduler's own check (1st call).
+      const origExisting = rt.existingCoordDb
+      const origIsClosed = rt.coordDb.isClosed.bind(rt.coordDb)
+      let existingCalls = 0
+      let inRestore = false
+      let threwInRestore = false
+      rt.existingCoordDb = () => {
+        existingCalls += 1
+        const db = typeof origExisting === 'function' ? origExisting() : rt.coordDb
+        if (existingCalls === 2) inRestore = true
+        return db
+      }
+      rt.coordDb.isClosed = () => {
+        if (inRestore) {
+          inRestore = false
+          threwInRestore = true
+          const err = new Error('database is locked')
+          err.code = 'SQLITE_BUSY'
+          throw err
+        }
+        return origIsClosed()
+      }
+
+      if (throwOnError) {
+        let syncThrew = false
+        let promise
+        try {
+          promise = rt.kickScheduler({ workId: work.workId, throwOnError: true })
+        } catch {
+          syncThrew = true
+        }
+        assert.equal(threwInRestore, true, 'must actually throw inside restoreTransientRetries')
+        assert.equal(syncThrew, false, 'kickScheduler(throwOnError: true) must reject asynchronously, never throw synchronously')
+        await assert.rejects(promise, err => err?.code === 'SQLITE_BUSY')
+      } else {
+        await rt.kickScheduler({ workId: work.workId })
+        assert.equal(threwInRestore, true, 'must actually throw inside restoreTransientRetries')
+        await new Promise(resolve => setTimeout(resolve, 60))
+        assert.equal(ag.followups.length, 1, 'scheduled retry after SQLITE_BUSY in restoreTransientRetries must dispatch ready work')
+      }
+    }
+
+    // Subcase B: generic error in restoreTransientRetries warns and continues scheduling immediately.
+    {
+      const agents = new Map()
+      const { rt } = makeHarness({ agents })
+      const sid = 'sess-r19-p2-generic'
+      const ag = makeFakeAgent(sid, { status: 'idle', queueInInbox: true })
+      agents.set(sid, ag)
+      const { work } = rt.coordDb.createWork({ botId: 'b-r19-p2g', kind: 'task', sessionId: sid, priority: 'interactive' })
+      rt.coordDb.receiveMessage({ workId: work.workId, kind: 'request', bodyPreview: 'keep going', payload: { text: 'keep going' }, wake: true })
+
+      const origExisting = rt.existingCoordDb
+      const origIsClosed = rt.coordDb.isClosed.bind(rt.coordDb)
+      let existingCalls = 0
+      let inRestore = false
+      let threwInRestore = false
+      rt.existingCoordDb = () => {
+        existingCalls += 1
+        const db = typeof origExisting === 'function' ? origExisting() : rt.coordDb
+        if (existingCalls === 2) inRestore = true
+        return db
+      }
+      rt.coordDb.isClosed = () => {
+        if (inRestore) {
+          inRestore = false
+          threwInRestore = true
+          throw new Error('restore metadata glitch')
+        }
+        return origIsClosed()
+      }
+
+      await rt.kickScheduler({ workId: work.workId })
+      assert.equal(threwInRestore, true, 'must actually throw inside restoreTransientRetries')
+      assert.equal(ag.followups.length, 1, 'generic error in restoreTransientRetries must not block scheduler dispatch')
+    }
+  })
+
+  it('Round 19 Helium P2-1: isSessionKnownArchived checks rt.isSessionUnarchiving before deferredReleaseSessions during unarchive pendingReleases drain', async () => {
+    const agents = new Map()
+    const { ctx, rt } = makeHarness({ agents })
+    const archivedSet = new Set()
+    ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+    ctx.sessionController.deliveryStatus = async () => ({ status: 'completed', consumed: true, turn: 1, assistantText: 'done mid-drain' })
+
+    let releasePending
+    const pendingGate = new Promise(resolve => { releasePending = resolve })
+    let armSlowSibling = false
+    rt.onSessionReleased((sid) => {
+      if (armSlowSibling && sid === 'sess-r19-hp21') return pendingGate
+      return undefined
+    })
+
+    const sid = 'sess-r19-hp21'
+    const ag = makeFakeAgent(sid, { status: 'running', queueInInbox: true })
+    agents.set(sid, ag)
+
+    // Seed an active running work (keeping deferredReleaseSessions.get(sid) === 'archived') AND a paused held work on sid.
+    const { work: wLive } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r19-hp21-live', sessionId: sid, deliveryKey: 'dk-r19-hp21-live', withUnreadFollowUp: false })
+    const { work: wPaused } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r19-hp21-paused', sessionId: sid, deliveryKey: 'dk-r19-hp21-paused', withUnreadFollowUp: false })
+    assert.equal((await rt.adoptActiveDelivery(wLive, sid, { status: 'running', consumed: true, turn: 1 })).adopted, true)
+    rt.coordDb.pauseWork(wPaused.workId, {
+      status: 'needs_verification',
+      reason: 'session_released_while_held',
+      detail: { sessionId: sid, deliveryKey: 'dk-r19-hp21-paused', releaseReason: 'archived', deliveryStatus: 'queued' },
+    })
+
+    // Add a pendingReleases promise on sid by running a non-deferred release first, then deferring via workspace/session-archived.
+    armSlowSibling = true
+    rt.releaseSession(sid, { reason: 'idle-unload', force: true })
+    archivedSet.add(sid)
+    ctx.emit('workspace/session-archived', { sessionId: sid })
+    assert.equal(rt.isSessionReleaseDeferred(sid), true)
+
+    // Start unarchiving: session-lifecycle adds sid to inFlightUnarchiving and awaits pendingReleases BEFORE
+    // dsh-adapter's offSessionUnarchiving runs, so deferredReleaseSessions STILL holds 'archived' here.
+    archivedSet.delete(sid)
+    const unarchivePromise = ctx.emitAsync('workspace/session-unarchiving', { sessionId: sid })
+    await Promise.resolve()
+    assert.equal(rt.isSessionUnarchiving(sid), true)
+    assert.equal(rt.isSessionReleaseDeferred(sid), true)
+
+    // Even while deferredReleaseSessions still holds 'archived', isSessionKnownArchived must see isSessionUnarchiving===true -> false.
+    const rec = rt.recoverUnarchivedHeldWorks({ coordDb: rt.coordDb })
+    assert.equal(rec.launched, 1, 'isSessionKnownArchived must check isSessionUnarchiving before deferredReleaseSessions')
+    await rec.promise
+    assert.equal(rt.coordDb.getWork(wPaused.workId).status, 'done')
+
+    releasePending()
+    await unarchivePromise
+  })
+
+  it('Round 19 Helium P2-2: claimedInboxEvidence evicts idle sessions first at 512 cap and preserves sessions with active claims or deferred releases', async () => {
+    const agents = new Map()
+    const { ctx, rt } = makeHarness({ agents })
+    const archivedSet = new Set()
+    ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+
+    // 1) Oldest entry #1: session with an active claim whose delivery was claimed in inbox (no user/message yet).
+    const sidActive = 'sess-r19-evict-active'
+    const agActive = makeFakeAgent(sidActive, { status: 'running', queueInInbox: true })
+    agents.set(sidActive, agActive)
+    const { work: wActive } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r19-ev-act', sessionId: sidActive, deliveryKey: 'dk-r19-ev-act', withUnreadFollowUp: false })
+    assert.equal((await rt.adoptActiveDelivery(wActive, sidActive, { status: 'running', consumed: false })).adopted, true)
+    ctx.emit('agent/inbox/claimed', {
+      agent: agActive,
+      turn: 2,
+      message: { source: { idempotencyKey: 'dk-r19-ev-act', coordWorkId: wActive.workId, coordClaimToken: wActive.claimToken, coordDeliveryKey: 'dk-r19-ev-act' } },
+    })
+
+    // 2) Oldest entry #2: deferred-released session with open direct claimedInboxEvidence on turn 2.
+    const sidDeferred = 'sess-r19-evict-deferred'
+    const agDeferred = makeFakeAgent(sidDeferred, { status: 'running', queueInInbox: true })
+    agents.set(sidDeferred, agDeferred)
+    const { work: wDef } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r19-ev-def', sessionId: sidDeferred, deliveryKey: 'dk-r19-ev-def', withUnreadFollowUp: false })
+    assert.equal((await rt.adoptActiveDelivery(wDef, sidDeferred, { status: 'running', consumed: true, turn: 1 })).adopted, true)
+    ctx.emit('agent/inbox/claimed', {
+      agent: agDeferred,
+      turn: 2,
+      message: { source: { idempotencyKey: 'dk-r19-direct-protected', kind: 'ds-bot' } },
+    })
+    archivedSet.add(sidDeferred)
+    ctx.emit('workspace/session-archived', { sessionId: sidDeferred })
+    assert.equal(rt.isSessionReleaseDeferred(sidDeferred), true)
+
+    // 3) Flood 520 distinct idle sessions past the 512 cap.
+    for (let i = 0; i < 520; i += 1) {
+      const idleSid = `sess-r19-evict-idle-${i}`
+      ctx.emit('agent/inbox/claimed', {
+        agent: { id: idleSid, status: 'idle' },
+        turn: 1,
+        message: { source: { idempotencyKey: `dk-r19-idle-${i}`, kind: 'ds-bot' } },
+      })
+    }
+
+    // Verify sidActive's claimedInboxEvidence survived: an unrelated pre-commit turn/ended on turn 1
+    // sees deliveryStillRunning===true (from claimedInboxEvidence on turn 2) and retains wActive's claim!
+    rt.notifyTurnLifecycle({
+      type: 'turn/ended',
+      sessionId: sidActive,
+      turn: 1,
+      reasonKind: 'completed',
+      hadUserMessage: false,
+      text: 'unrelated',
+    })
+    assert.equal(rt.hasActiveWorkClaim(wActive.workId), true, 'active-claim session must not have its claimedInboxEvidence evicted at 512 cap')
+
+    // Verify sidDeferred's claimedInboxEvidence survived: ending wDef's turn 1 leaves direct turn 2 evidence
+    // intact on running agDeferred, keeping deferredReleaseSessions active!
+    rt.notifyTurnLifecycle({
+      type: 'turn/ended',
+      sessionId: sidDeferred,
+      turn: 1,
+      reasonKind: 'completed',
+      text: 'wDef done',
+    })
+    assert.equal(rt.isSessionReleaseDeferred(sidDeferred), true, 'deferred-released session must not have its claimedInboxEvidence evicted at 512 cap')
+  })
 })

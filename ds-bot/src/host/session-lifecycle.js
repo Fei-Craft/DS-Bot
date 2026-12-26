@@ -129,24 +129,40 @@ export function install(rt) {
     return pending.length > 0 ? Promise.all(pending).then(() => {}) : undefined
   }
 
+  const isUnarchivableReleaseReason = (reason) => (
+    reason === undefined || reason === 'archived' || reason === 'task-archived'
+  )
+  const isPermanentNonArchiveReason = (reason) => (
+    typeof reason === 'string'
+    && reason !== ''
+    && reason !== 'released'
+    && reason !== 'idle-unload'
+    && !isUnarchivableReleaseReason(reason)
+  )
+
   function markPreListenerFlushed(sessionId, targetListeners, dispatchedReason) {
     const scopes = preListenerFlushScopes.get(sessionId)
     if (scopes === undefined) return
     for (const scope of scopes) {
       // Only suppress the outer `releaseSession` dispatch when the synchronous flush
-      // actually dispatched with a reason covering the outer release (exact match, or
-      // any non-volatile reason covering the generic `'released'` default).
+      // actually dispatched with a reason covering the outer release (exact match, any
+      // non-volatile reason covering the generic `'released'` default, or a permanent
+      // non-archive retirement covering a reversible archive release).
       const covers = scope.reason === dispatchedReason
         || (scope.reason === 'released'
           && typeof dispatchedReason === 'string'
           && dispatchedReason !== ''
           && dispatchedReason !== 'idle-unload')
+        || (isUnarchivableReleaseReason(scope.reason) && isPermanentNonArchiveReason(dispatchedReason))
       if (!covers) continue
       for (const listener of targetListeners) scope.flushedListeners.add(listener)
     }
   }
 
   const resolveFlushReason = (deferredReason, explicitReason) => {
+    if (isPermanentNonArchiveReason(deferredReason)) {
+      return isPermanentNonArchiveReason(explicitReason) ? explicitReason : deferredReason
+    }
     if (typeof explicitReason === 'string' && explicitReason !== '' && explicitReason !== 'idle-unload') {
       if (explicitReason !== 'released' || deferredReason === 'idle-unload' || !deferredReason) {
         return explicitReason
@@ -302,7 +318,10 @@ export function install(rt) {
     }
     inFlightUnarchiving.add(sessionId)
     try {
-      deferredSiblingReleases.delete(sessionId)
+      const existingDeferred = deferredSiblingReleases.get(sessionId)
+      if (existingDeferred !== undefined && isUnarchivableReleaseReason(existingDeferred.reason)) {
+        deferredSiblingReleases.delete(sessionId)
+      }
       while (pendingReleases.has(sessionId)) {
         await pendingReleases.get(sessionId)
       }
