@@ -390,6 +390,60 @@ test('R3 remove-agent during createManagedSession archives the created session i
   assert.deepEqual(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).agents, {})
 })
 
+test('remove-agent archives a replacement completed during the old session archive', async (t) => {
+  const started = Promise.withResolvers()
+  const create = Promise.withResolvers()
+  const archiving = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  const { rt, ctx, archived, home } = await startAgentOpen(t, {
+    stat: async () => undefined,
+    open: async id => { throw Object.assign(new Error('missing'), { name: 'SessionPersistenceNotFoundError', sessionId: id }) },
+  })
+  ctx.sessionController.create = () => { started.resolve(); return create.promise }
+  ctx.workspaceRegistry.archiveSession = async id => {
+    if (id === 'old') {
+      archiving.resolve()
+      await finish.promise
+    }
+    archived.push(id)
+  }
+  const opening = rt.openAgentSession('a1', 'old').catch(error => error)
+  await started.promise
+  const removing = rt.removeAgent('a1')
+  await archiving.promise
+  create.resolve({ sessionId: 'new' })
+  const outcome = await opening
+  finish.resolve()
+  await removing
+  assert.deepEqual(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).agents, {})
+  assert.ok(archived.includes('new'))
+  assert.match(outcome.message, /Unknown DSH Agent/)
+})
+
+test('remove-agent owns a replacement already included in its archive snapshot', async (t) => {
+  const saving = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  const { rt, archived } = await startAgentOpen(t, {
+    stat: async () => undefined,
+    open: async id => { throw Object.assign(new Error('missing'), { name: 'SessionPersistenceNotFoundError', sessionId: id }) },
+  })
+  const save = rt.save
+  t.mock.method(rt, 'save', async (...args) => {
+    await save(...args)
+    if (rt.agentOf('s1') !== undefined) {
+      saving.resolve()
+      await finish.promise
+    }
+  })
+  const opening = rt.openAgentSession('a1', 'old').catch(error => error)
+  await saving.promise
+  await rt.removeAgent('a1')
+  finish.resolve()
+  const outcome = await opening
+  assert.deepEqual(archived, ['old', 's1'])
+  assert.match(outcome.message, /Unknown DSH Agent/)
+})
+
 test('R3 shared agent-open honors a newer preferredId from a later caller', async (t) => {
   const diskA = Promise.withResolvers()
   const checked = []
@@ -631,7 +685,22 @@ test('a permanent-delete notification drops the reference, once, and it stays go
   assert.deepEqual((await again.call('state', {})).value.agents[0].sessions, agent.sessions)
 })
 
-test('a failed save keeps the reference and its Agent index for a retry', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+test('a fire-and-forget delete notice contains a failed save', async (t) => {
+  const { call, stop, ctx, rt } = start(TEAM)
+  t.after(stop)
+  await call('state', {})
+  const agent = (await call('add-agent')).value
+  const [sessionId] = agent.sessions
+  const failure = new Error('save failed')
+  const warn = t.mock.method(ctx.logger, 'warn')
+  t.mock.method(rt, 'save', async () => { throw failure })
+  ctx.emit('session-manager/session-deleted', { sessionId })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(warn.mock.calls.some(call => call.arguments.includes(failure)))
+  assert.equal(rt.agentOf(sessionId)?.id, agent.id)
+})
+
+test('a failed delete notice save warns and keeps the reference and its Agent index for a retry', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
   const { call, stop, home, ctx, rt } = start(TEAM)
   t.after(async () => { chmodSync(home, 0o700); await stop() })
   await call('state', {})
@@ -641,12 +710,13 @@ test('a failed save keeps the reference and its Agent index for a retry', { skip
   // A write that cannot land, as when the disk is full or the team moved to another
   // host. The save rebuilds the Agent index before it writes, so the failure leaves
   // the Session unindexed unless the listener rebuilds it with the reference.
+  const warnings = []
+  ctx.logger.warn = (...args) => warnings.push(args)
   chmodSync(home, 0o500)
   try {
-    await assert.rejects(
-      ctx.emitAsync('session-manager/session-deleted', { sessionId: second.sessionId }),
-      /EACCES|EPERM|permission denied/i,
-    )
+    await ctx.emitAsync('session-manager/session-deleted', { sessionId: second.sessionId })
+    assert.ok(warnings.some(([message, error]) => /deleted DSH Agent session/.test(message)
+      && /EACCES|EPERM|permission denied/i.test(String(error))))
   } finally {
     chmodSync(home, 0o700)
   }
@@ -659,7 +729,7 @@ test('a failed save keeps the reference and its Agent index for a retry', { skip
   assert.equal(rt.agentOf(second.sessionId), undefined)
 })
 
-test('a read-only host ignores unrelated delete notices and refuses owned ones', async (t) => {
+test('a read-only host ignores both unrelated and owned delete notices', async (t) => {
   // Another dsh host holds state.lock before this host even starts or loads state.json.
   const { call, stop, ctx, rt } = start(
     { ...TEAM, agents: { a1: { id: 'a1', name: 'DSH Agent', sessions: ['s1'], createdAt: 1 } } },
@@ -669,11 +739,10 @@ test('a read-only host ignores unrelated delete notices and refuses owned ones',
   // Deleting an unrelated non-Agent Session must not throw a read-only error.
   await ctx.emitAsync('session-manager/session-deleted', { sessionId: 'not-in-any-agent' })
   assert.equal(typeof rt.readOnly(), 'string')
-  // Deleting an owned Agent Session still refuses to write and leaves the reference intact.
-  await assert.rejects(
-    ctx.emitAsync('session-manager/session-deleted', { sessionId: 's1' }),
-    /another dsh|read-only/i,
-  )
+  // A notification must not reject the deletion or attempt to persist a change.
+  const save = t.mock.method(rt, 'save')
+  await ctx.emitAsync('session-manager/session-deleted', { sessionId: 's1' })
+  assert.equal(save.mock.callCount(), 0)
   assert.deepEqual((await call('state', {})).value.agents[0].sessions, ['s1'])
   assert.equal(rt.agentOf('s1')?.id, 'a1')
 })

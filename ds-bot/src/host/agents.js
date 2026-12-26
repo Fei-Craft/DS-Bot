@@ -46,9 +46,10 @@ export function install(rt) {
     const readOnly = rt.readOnly()
     if (readOnly !== undefined) throw new Error(readOnly)
   }
+  const removing = new WeakSet()
   const record = (agentId) => {
     const agent = rt.own(state.agents, agentId)
-    if (agent === undefined) throw new Error('Unknown DSH Agent')
+    if (agent === undefined || removing.has(agent)) throw new Error('Unknown DSH Agent')
     return agent
   }
 
@@ -85,6 +86,7 @@ export function install(rt) {
   async function createAgentSessionInternal(agentId, workspaceId, agentPreset, workDir, signal, { kind = 'session', reuseOpenReplacement = false } = {}) {
     writeCheck()
     const agent = record(agentId)
+    const isCurrent = () => state.agents[agentId] === agent && !removing.has(agent)
     // A known workspace id or explicit working directory wins; anything else gets the team's own.
     const target = await resolveTargetWorkspace(workspaceId, workDir)
     const preset = typeof agentPreset === 'string' && agentPreset.trim() !== '' && agentPreset.trim().length <= 128
@@ -92,7 +94,7 @@ export function install(rt) {
       : undefined
     while (true) {
       signal?.throwIfAborted()
-      if (state.agents[agentId] !== agent) throw new Error('Unknown DSH Agent')
+      if (!isCurrent()) throw new Error('Unknown DSH Agent')
       const existing = creating.get(agentId)
       if (existing === undefined) break
       const canReuse = reuseOpenReplacement
@@ -111,14 +113,14 @@ export function install(rt) {
       }
     }
     signal?.throwIfAborted()
-    if (state.agents[agentId] !== agent) throw new Error('Unknown DSH Agent')
+    if (!isCurrent()) throw new Error('Unknown DSH Agent')
     const entry = { kind, target, promise: null }
     entry.promise = (async () => {
       const { sessionId } = await (rt.createManagedSession ?? ctx.sessionController.create.bind(ctx.sessionController))({
         workspaceId: target,
         ...(preset ? { agentPreset: preset } : {}),
       })
-      if (signal?.aborted || state.agents[agentId] !== agent) {
+      if (signal?.aborted || !isCurrent()) {
         await Promise.resolve().then(() => ctx.workspaceRegistry?.archiveSession?.(sessionId)).catch((error) => {
           ctx.logger?.warn?.('[ds-bot] could not archive cancelled DSH Agent session', error)
         })
@@ -127,6 +129,8 @@ export function install(rt) {
       }
       agent.sessions.push(sessionId)
       await rt.save()
+      // A removal started during save already owns this Session in its snapshot.
+      if (!isCurrent()) throw new Error('Unknown DSH Agent')
       return sessionId
     })().finally(() => {
       if (creating.get(agentId) === entry) creating.delete(agentId)
@@ -400,11 +404,15 @@ export function install(rt) {
   // leaves the stored Session and its Agent ownership intact.
   ctx.on('session-manager/session-deleted', async ({ sessionId } = {}) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
-    await rt.load()
-    const agent = Object.values(state.agents).find(item => item.sessions?.includes(sessionId))
-    if (agent === undefined) return
-    writeCheck()
-    await forgetMissingSessions(agent, new Set([sessionId]))
+    try {
+      await rt.load()
+      if (rt.readOnly() !== undefined) return
+      const agent = Object.values(state.agents).find(item => item.sessions?.includes(sessionId))
+      if (agent !== undefined) await forgetMissingSessions(agent, new Set([sessionId]))
+    } catch (error) {
+      // The emitter need not await us. Keep failed cleanup retryable without rejecting the notification.
+      ctx.logger?.warn?.('[ds-bot] could not remove deleted DSH Agent session', error)
+    }
   })
 
   async function renameAgentSession(agentId, sessionId, title) {
@@ -422,6 +430,16 @@ export function install(rt) {
   async function removeAgent(agentId) {
     writeCheck()
     const agent = record(agentId)
+    // A create finishing after the snapshot must archive its own Session.
+    removing.add(agent)
+    try {
+      await archiveAgentSessions(agent)
+    } finally {
+      removing.delete(agent)
+    }
+  }
+
+  async function archiveAgentSessions(agent) {
     const sessions = [...agent.sessions]
     const kept = []
     let failure
@@ -445,7 +463,7 @@ export function install(rt) {
       for (const sessionId of archivedIds) rt.releaseSession?.(sessionId, { reason: 'agent-archived' })
       throw failure
     }
-    delete state.agents[agentId]
+    delete state.agents[agent.id]
     await rt.save()
     for (const sessionId of archivedIds) rt.releaseSession?.(sessionId, { reason: 'agent-removed' })
   }
