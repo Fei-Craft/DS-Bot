@@ -10,6 +10,7 @@ const { outputFiles } = await build({
       "export { DEEP_VIEW_CSS, DeepView, DeepViewActions, hasActiveInlineConfirm } from './src/client/ui/deep-view.js'",
       "export { SHELL_CSS } from './src/client/styles.js'",
       "export { DEEP_VIEW_BLOCKS_CSS, DeepViewOptions, DeepViewStepPager, useStepDrafts } from './src/client/ui/deep-view-blocks.js'",
+      "export { useOptionKeys as useCoreOptionKeys } from './src/deep-view/option-keys.js'",
       "export { AppAccessCard } from './src/client/approval-card.js'",
       "export { PendingHandoff } from './src/client/handoff-card.js'",
       "export { PendingQuestion, QuestionCard } from './src/client/questions.js'",
@@ -113,13 +114,21 @@ function loadHarness() {
 
   const activeModals = []
   const activeDialogs = []
+  const activeMenus = []
+  const activeListboxes = []
+  let inlineConfirmDomNode = null
   const document = {
     activeElement: { tagName: 'BODY' },
-    querySelector: () => null,
+    querySelector: (selector) => {
+      if (selector.includes('[data-inline-confirm]') && inlineConfirmDomNode) return inlineConfirmDomNode
+      return null
+    },
     querySelectorAll: (selector) => {
       const results = []
       if (selector.includes('aria-modal') || selector.includes('alertdialog')) results.push(...activeModals)
       if (selector.includes('role="dialog"')) results.push(...activeDialogs)
+      if (selector.includes('role="menu"')) results.push(...activeMenus)
+      if (selector.includes('role="listbox"')) results.push(...activeListboxes)
       return results
     },
     addEventListener: (type, fn, capture) => add(docListeners, type, fn, capture),
@@ -197,7 +206,19 @@ function loadHarness() {
     }
   }
 
-  return { ...mod.exports, mount, dispatchKey, react, focusedLog, activeModals, activeDialogs }
+  return {
+    ...mod.exports,
+    mount,
+    dispatchKey,
+    react,
+    document,
+    focusedLog,
+    activeModals,
+    activeDialogs,
+    activeMenus,
+    activeListboxes,
+    setInlineConfirmDomNode: (node) => { inlineConfirmDomNode = node },
+  }
 }
 
 const all = (node, match) => {
@@ -739,4 +760,189 @@ test('DEEP_VIEW_BLOCKS_CSS disables transitions on .bt-q-nav-btn for reduced mot
   const h = loadHarness()
   assert.match(h.DEEP_VIEW_BLOCKS_CSS, /body\[data-bt-effects=off\]\s+\.bt-q-nav-btn\{transition:none\}/)
   assert.match(h.DEEP_VIEW_BLOCKS_CSS, /@media \(prefers-reduced-motion:reduce\)\{\.bt-q-nav-btn\{transition:none\}\}/)
+})
+
+test('blueprint option-keys ignores letter shortcuts while [data-inline-confirm] is mounted', () => {
+  const h = loadHarness()
+  const picked = []
+
+  function BlueprintOptions() {
+    h.useCoreOptionKeys(2, idx => picked.push(idx), null)
+    return null
+  }
+
+  const inst = h.mount(BlueprintOptions, {})
+  inst.render()
+
+  h.dispatchKey('a')
+  assert.deepEqual(picked, [0])
+
+  // While an inline confirmation bar is mounted, blueprint letter shortcuts must not fire.
+  h.setInlineConfirmDomNode({ tagName: 'DIV' })
+  const blocked = h.dispatchKey('b')
+  assert.equal(blocked.defaultPrevented, false)
+  assert.deepEqual(picked, [0])
+
+  // Once the inline confirmation bar unmounts, letter shortcuts resume.
+  h.setInlineConfirmDomNode(null)
+  const resumed = h.dispatchKey('b')
+  assert.equal(resumed.defaultPrevented, true)
+  assert.deepEqual(picked, [0, 1])
+  inst.unmount()
+})
+
+test('background inline confirm yields Escape while a foreground role="dialog" is still leaving', () => {
+  const h = loadHarness()
+  const leavingSheet = {
+    contains: () => false,
+    closest: selector => (selector === '[data-leaving]' ? {} : null),
+  }
+
+  function Host() {
+    return h.react.createElement(h.DeepViewActions, {
+      actions: [{
+        key: 'full',
+        label: 'Full access',
+        variant: 'danger',
+        confirm: { prompt: 'Grant full access?', confirmLabel: 'Confirm full access' },
+        onClick: () => {},
+      }],
+    })
+  }
+
+  const inst = h.mount(Host, {})
+  const tree = inst.render()
+  all(tree, n => n.type === 'button' && textOf(n) === 'Full access')[0].props.onClick()
+  inst.render()
+  assert.equal(h.hasActiveInlineConfirm(), true)
+
+  // Foreground ExchangeDialog is in its 220ms exit animation (data-leaving still in DOM).
+  h.activeDialogs.push(leavingSheet)
+  const esc = h.dispatchKey('Escape')
+  assert.equal(esc.defaultPrevented, false)
+  assert.equal(h.hasActiveInlineConfirm(), true)
+
+  // Once the leaving dialog finishes unmounting, Escape cancels the inline confirm bar.
+  h.activeDialogs.length = 0
+  const escAfter = h.dispatchKey('Escape')
+  assert.equal(escAfter.defaultPrevented, true)
+  inst.render()
+  assert.equal(h.hasActiveInlineConfirm(), false)
+  inst.unmount()
+})
+
+test('background inline confirm yields Escape to foreground menus, listboxes, and editable inputs', () => {
+  const h = loadHarness()
+  const fakeListbox = { contains: () => false, closest: () => null }
+  const fakeMenu = { contains: () => false, closest: () => null }
+
+  function Host() {
+    return h.react.createElement(h.DeepViewActions, {
+      actions: [{
+        key: 'full',
+        label: 'Full access',
+        variant: 'danger',
+        confirm: { prompt: 'Grant full access?', confirmLabel: 'Confirm full access' },
+        onClick: () => {},
+      }],
+    })
+  }
+
+  const inst = h.mount(Host, {})
+  const tree = inst.render()
+  all(tree, n => n.type === 'button' && textOf(n) === 'Full access')[0].props.onClick()
+  inst.render()
+  assert.equal(h.hasActiveInlineConfirm(), true)
+
+  // Composer textarea focused + slash menu (role="listbox") open -> Escape must not cancel confirm bar.
+  h.document.activeElement = { tagName: 'TEXTAREA' }
+  h.activeListboxes.push(fakeListbox)
+  assert.equal(h.dispatchKey('Escape').defaultPrevented, false)
+  assert.equal(h.hasActiveInlineConfirm(), true)
+
+  // Chart menu (role="menu") open with non-editable focus -> Escape must not cancel confirm bar.
+  h.activeListboxes.length = 0
+  h.document.activeElement = { tagName: 'BODY' }
+  h.activeMenus.push(fakeMenu)
+  assert.equal(h.dispatchKey('Escape').defaultPrevented, false)
+  assert.equal(h.hasActiveInlineConfirm(), true)
+
+  // Sidebar rename input focused -> Escape must not cancel confirm bar.
+  h.activeMenus.length = 0
+  h.document.activeElement = { tagName: 'INPUT' }
+  assert.equal(h.dispatchKey('Escape').defaultPrevented, false)
+  assert.equal(h.hasActiveInlineConfirm(), true)
+
+  // Focus back on non-editable element with no foreground overlays -> Escape cancels confirm bar.
+  h.document.activeElement = { tagName: 'BODY' }
+  assert.equal(h.dispatchKey('Escape').defaultPrevented, true)
+  inst.render()
+  assert.equal(h.hasActiveInlineConfirm(), false)
+  inst.unmount()
+})
+
+test('DeepViewActions preserves type="submit" and triggers form.requestSubmit on confirm', () => {
+  const h = loadHarness()
+  let formSubmitted = 0
+  let clicked = 0
+
+  function Host() {
+    return h.react.createElement(h.DeepViewActions, {
+      actions: [{
+        key: 'save',
+        type: 'submit',
+        label: 'Delete & Save',
+        variant: 'danger',
+        confirm: { prompt: 'Submit form?', confirmLabel: 'Confirm submit' },
+        onClick: () => { clicked += 1 },
+      }],
+    })
+  }
+
+  const inst = h.mount(Host, {})
+  const tree1 = inst.render()
+  let triggerPrevented = false
+  all(tree1, n => n.type === 'button' && textOf(n) === 'Delete & Save')[0].props.onClick({
+    preventDefault() { triggerPrevented = true },
+  })
+  assert.equal(triggerPrevented, true)
+  assert.equal(formSubmitted, 0)
+
+  const tree2 = inst.render()
+  const confirmBtn = all(tree2, n => n.type === 'button' && textOf(n) === 'Confirm submit')[0]
+  assert.equal(confirmBtn.props.type, 'submit')
+
+  let confirmPrevented = false
+  confirmBtn.props.onClick({
+    defaultPrevented: false,
+    preventDefault() { confirmPrevented = true; this.defaultPrevented = true },
+    currentTarget: { form: { requestSubmit() { formSubmitted += 1 } } },
+  })
+  assert.equal(clicked, 1)
+  assert.equal(confirmPrevented, true)
+  assert.equal(formSubmitted, 1)
+  inst.unmount()
+})
+
+test('DeepViewActions ignores truthy non-object confirm values instead of turning button into a no-op', () => {
+  const h = loadHarness()
+  let clicked = 0
+
+  function Host() {
+    return h.react.createElement(h.DeepViewActions, {
+      actions: [{
+        key: 'go',
+        label: 'Proceed',
+        confirm: true,
+        onClick: () => { clicked += 1 },
+      }],
+    })
+  }
+
+  const inst = h.mount(Host, {})
+  const tree = inst.render()
+  all(tree, n => n.type === 'button' && textOf(n) === 'Proceed')[0].props.onClick()
+  assert.equal(clicked, 1)
+  assert.equal(h.hasActiveInlineConfirm(), false)
+  inst.unmount()
 })

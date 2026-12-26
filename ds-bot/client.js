@@ -3915,7 +3915,7 @@ var init_zh = __esm({
       "Allow {name} to continue?": "允许 {name} 继续吗？",
       "Allow {name} to use all apps without asking": "允许 {name} 使用所有应用，不再逐个询问",
       "Allow {name} to use all apps without asking?": "允许 {name} 使用所有应用且不再逐个询问吗？",
-      "Confirm full access": "确认完全访问",
+      "Confirm full access": "确认完全权限",
       "This time": "这一次",
       "Always": "一直允许",
       "Needs your confirmation": "需要你确认",
@@ -11804,7 +11804,7 @@ var init_ko = __esm({
       "Allow {name} to continue?": "{name}이(가) 계속하도록 허용하시겠습니까?",
       "Allow {name} to use all apps without asking": "{name}이(가) 묻지 않고 모든 앱을 사용하도록 허용",
       "Allow {name} to use all apps without asking?": "{name}이(가) 묻지 않고 모든 앱을 사용하도록 허용하시겠습니까?",
-      "Confirm full access": "전체 액세스 확인",
+      "Confirm full access": "전체 권한 확인",
       "This time": "이번에만",
       "Always": "항상 허용",
       "Needs your confirmation": "사용자 확인 필요",
@@ -16603,7 +16603,7 @@ var init_es = __esm({
       "Allow {name} to continue?": "¿Permitir que {name} continúe?",
       "Allow {name} to use all apps without asking": "Permitir que {name} use todas las aplicaciones sin preguntar",
       "Allow {name} to use all apps without asking?": "¿Permitir que {name} use todas las aplicaciones sin preguntar?",
-      "Confirm full access": "Confirmar acceso completo",
+      "Confirm full access": "Confirmar acceso total",
       "This time": "Esta vez",
       "Always": "Siempre",
       "Needs your confirmation": "Requiere tu confirmación",
@@ -48979,14 +48979,25 @@ function normalizeConfirm(confirm, item) {
     variant: confirm.variant ?? (item.variant === "danger" ? "danger" : "primary")
   };
 }
+var isEditableTarget = (node) => {
+  if (!node || typeof node !== "object") return false;
+  if (node.isContentEditable === true) return true;
+  const tag = typeof node.tagName === "string" ? node.tagName.toUpperCase() : "";
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+};
 function inlineConfirmOwnsKeyboard(bar, doc = typeof document === "undefined" ? null : document) {
   if (bar && bar.isConnected === false) return false;
-  if (!doc || typeof doc.querySelectorAll !== "function") return true;
-  for (const modal of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"], [role="dialog"]')) {
-    if (modal === bar) continue;
-    if (bar && typeof bar.contains === "function" && bar.contains(modal)) continue;
-    if (bar && typeof modal.contains === "function" && modal.contains(bar)) continue;
-    if (typeof modal.closest === "function" && modal.closest("[data-leaving]")) continue;
+  if (!doc) return true;
+  const active = doc.activeElement ?? null;
+  if (isEditableTarget(active)) return false;
+  if (bar && typeof bar.contains === "function") {
+    if (!active || !bar.contains(active)) return false;
+  }
+  if (typeof doc.querySelectorAll !== "function") return true;
+  for (const overlay of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"], [role="dialog"], [role="menu"], [role="listbox"]')) {
+    if (overlay === bar) continue;
+    if (bar && typeof bar.contains === "function" && bar.contains(overlay)) continue;
+    if (bar && typeof overlay.contains === "function" && overlay.contains(bar)) continue;
     return false;
   }
   return true;
@@ -49071,14 +49082,20 @@ function DeepViewActions({ actions: items = [], start = null, hidden = false, cl
       },
       {
         key: "confirm",
+        type: item.type ?? "button",
         label: confirm.confirmLabel,
         variant: confirmVariant,
         disabled: off,
         busy: item.busy,
         onClick: (event) => {
+          const form = item.type === "submit" ? event?.currentTarget?.form : null;
           pendingReturnKeyRef.current = void 0;
           setConfirmingKey(null);
           item.onClick?.(event);
+          if (form && !event?.defaultPrevented && typeof form.requestSubmit === "function") {
+            event?.preventDefault?.();
+            form.requestSubmit();
+          }
         }
       }
     ];
@@ -49095,7 +49112,7 @@ function DeepViewActions({ actions: items = [], start = null, hidden = false, cl
     );
   }
   const guarded = list.map((item, idx) => {
-    if (!item || typeof item !== "object" || !("label" in item) || !item.confirm) return item;
+    if (!item || typeof item !== "object" || !("label" in item) || !normalizeConfirm(item.confirm, item)) return item;
     const key = item.key ?? idx;
     const prevRef = item.ref;
     return {
@@ -65373,7 +65390,7 @@ function useOptionKeys2(count, onPick, ownRef) {
     const onKey = (event) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.key.length !== 1) return;
       if (isTypingTarget2(event.target) || isTypingTarget2(document.activeElement)) return;
-      if (document.querySelector?.('[role="dialog"], [aria-modal="true"]') !== null) return;
+      if (document.querySelector?.('[role="dialog"], [aria-modal="true"], [data-inline-confirm]') !== null) return;
       if (keyCards2.getSnapshot() !== 1) return;
       const index = event.key.toUpperCase().charCodeAt(0) - 65;
       if (index >= 0 && index < count) {
@@ -71363,7 +71380,8 @@ function useBlueprintOptionKeySync(active) {
   const emptyRef = (0, import_react44.useRef)(null);
   useOptionKeys(active ? 1 : 0, noop, emptyRef);
   const blocksCount = useOptionKeyCount();
-  useOptionKeys2(active && blocksCount > 1 ? 1 : 0, noop, emptyRef);
+  const confirming = useInlineConfirmCount();
+  useOptionKeys2(active && (blocksCount > 1 || confirming > 0) ? 1 : 0, noop, emptyRef);
 }
 function useChartHandles2() {
   const [, bump] = (0, import_react44.useState)(0);
@@ -127705,7 +127723,7 @@ function ExchangeDialog({ pair: pair2, paneLeft, roster, actions }) {
     { className: "bt-pane bt-exchange", style: { left: paneLeft }, "data-leaving": leaving || void 0 },
     (0, import_react142.createElement)(
       Dialog,
-      { variant: "sheet", label: t("Bot exchange"), onClose: close, className: "bt-dialog" },
+      { variant: "sheet", leaving, label: t("Bot exchange"), onClose: close, className: "bt-dialog" },
       (0, import_react142.createElement)("div", { className: "bt-head" }, (0, import_react142.createElement)(
         "span",
         { className: "bt-pill", style: { cursor: "default" } },

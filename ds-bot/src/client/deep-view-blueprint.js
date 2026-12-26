@@ -17,7 +17,7 @@ import { viewT } from './deep-view-copy.js'
 import { viewUnderTitle } from './deep-view-title.js'
 import { t } from './i18n.js'
 import { DeepView, setBlueprintRenderer } from './ui/deep-view.js'
-import { useOptionKeyCount, useOptionKeys } from './ui/deep-view-blocks.js'
+import { useInlineConfirmCount, useOptionKeyCount, useOptionKeys } from './ui/deep-view-blocks.js'
 
 const noop = () => {}
 
@@ -41,7 +41,8 @@ function useBlueprintOptionKeySync(active) {
   const emptyRef = useRef(null)
   useOptionKeys(active ? 1 : 0, noop, emptyRef)
   const blocksCount = useOptionKeyCount()
-  useCoreOptionKeys(active && blocksCount > 1 ? 1 : 0, noop, emptyRef)
+  const confirming = useInlineConfirmCount()
+  useCoreOptionKeys(active && (blocksCount > 1 || confirming > 0) ? 1 : 0, noop, emptyRef)
 }
 
 function useChartHandles() {

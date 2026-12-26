@@ -2646,7 +2646,7 @@ export const ES = {
   'Allow {name} to continue?': '¿Permitir que {name} continúe?',
   'Allow {name} to use all apps without asking': 'Permitir que {name} use todas las aplicaciones sin preguntar',
   'Allow {name} to use all apps without asking?': '¿Permitir que {name} use todas las aplicaciones sin preguntar?',
-  'Confirm full access': 'Confirmar acceso completo',
+  'Confirm full access': 'Confirmar acceso total',
   'This time': 'Esta vez',
   'Always': 'Siempre',
   'Needs your confirmation': 'Requiere tu confirmación',

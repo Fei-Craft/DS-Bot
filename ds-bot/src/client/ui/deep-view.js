@@ -431,14 +431,26 @@ function normalizeConfirm(confirm, item) {
   }
 }
 
+const isEditableTarget = (node) => {
+  if (!node || typeof node !== 'object') return false
+  if (node.isContentEditable === true) return true
+  const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : ''
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+}
+
 function inlineConfirmOwnsKeyboard(bar, doc = typeof document === 'undefined' ? null : document) {
   if (bar && bar.isConnected === false) return false
-  if (!doc || typeof doc.querySelectorAll !== 'function') return true
-  for (const modal of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"], [role="dialog"]')) {
-    if (modal === bar) continue
-    if (bar && typeof bar.contains === 'function' && bar.contains(modal)) continue
-    if (bar && typeof modal.contains === 'function' && modal.contains(bar)) continue
-    if (typeof modal.closest === 'function' && modal.closest('[data-leaving]')) continue
+  if (!doc) return true
+  const active = doc.activeElement ?? null
+  if (isEditableTarget(active)) return false
+  if (bar && typeof bar.contains === 'function') {
+    if (!active || !bar.contains(active)) return false
+  }
+  if (typeof doc.querySelectorAll !== 'function') return true
+  for (const overlay of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"], [role="dialog"], [role="menu"], [role="listbox"]')) {
+    if (overlay === bar) continue
+    if (bar && typeof bar.contains === 'function' && bar.contains(overlay)) continue
+    if (bar && typeof overlay.contains === 'function' && overlay.contains(bar)) continue
     return false
   }
   return true
@@ -531,14 +543,20 @@ export function DeepViewActions({ actions: items = [], start = null, hidden = fa
       },
       {
         key: 'confirm',
+        type: item.type ?? 'button',
         label: confirm.confirmLabel,
         variant: confirmVariant,
         disabled: off,
         busy: item.busy,
         onClick: (event) => {
+          const form = item.type === 'submit' ? event?.currentTarget?.form : null
           pendingReturnKeyRef.current = undefined
           setConfirmingKey(null)
           item.onClick?.(event)
+          if (form && !event?.defaultPrevented && typeof form.requestSubmit === 'function') {
+            event?.preventDefault?.()
+            form.requestSubmit()
+          }
         },
       },
     ]
@@ -552,7 +570,7 @@ export function DeepViewActions({ actions: items = [], start = null, hidden = fa
   }
 
   const guarded = list.map((item, idx) => {
-    if (!item || typeof item !== 'object' || !('label' in item) || !item.confirm) return item
+    if (!item || typeof item !== 'object' || !('label' in item) || !normalizeConfirm(item.confirm, item)) return item
     const key = item.key ?? idx
     const prevRef = item.ref
     return {
