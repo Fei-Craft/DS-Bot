@@ -2360,6 +2360,9 @@ export function install(rt) {
     isSupersededPart,
     isDurableProofStillValid,
     isAdmittedOn,
+    // The channel has resolved aliases to the receiving Session. A room's
+    // main chat and each member share an owner but not a prompt destination.
+    sendAdmissionKey: (sessionId, requestId) => JSON.stringify([sessionId, requestId]),
     isUserMessageDurable,
     findAdmittedForSend,
     isAdmittedForSend,

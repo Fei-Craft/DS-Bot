@@ -1,5 +1,5 @@
 // Client channel: the team view the browser renders, and the POST /api/bot endpoints.
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { PUBLISH_ISSUE } from './issue-report.js'
 import { install as installBtw } from './btw.js'
@@ -262,6 +262,9 @@ export function install(rt) {
   // Photos and files staged by `stage-image` / `stage-file` / `stage-upload-*`, kept until the message that names them is sent.
   const staged = new Map()
   const stagedFiles = new Map()
+  // The event log cannot deduplicate a prompt that DSH hasn't accepted yet.
+  // Share only admission. Each caller must still prove durability for itself.
+  const pendingWebSends = new Map()
   const stagedTotalBytes = () => {
     let total = 0
     for (const entry of staged.values()) if (!entry.path) total += entry.byteLength ?? 0
@@ -1770,21 +1773,31 @@ export function install(rt) {
             && !callerRequestId.startsWith('im:')
             && !callerRequestId.startsWith('api:')
           const mode = body.mode === 'steer' ? 'steer' : 'queue'
+          await rt.load()
+          const liveHeader = text === '' ? '' : formatLiveContextHeader(body.liveContext)
+          const key = callerRequestId === undefined ? undefined : rt.sendAdmissionKey(resolveSendTarget(body.sessionId), requestId)
+          const pending = key === undefined ? undefined : pendingWebSends.get(key)
+          // A retry joins before staging: the first request already owns its files.
           const ownerId = stagedUploads.resolveOwner(meta)
+          const rawTimeZone = typeof body.timeZone === 'string' ? body.timeZone.trim() : ''
+          // A reused ID must not confirm another payload or another uploader's files.
+          const fingerprint = key === undefined ? undefined : createHash('sha256')
+            .update(JSON.stringify([ownerId, meta?.ownerComposer === true, text, liveHeader, mode, freshAttempt, rawTimeZone, ids, fileIds]))
+            .digest('hex')
+          if (pending && pending.fingerprint !== fingerprint) return fail('This requestId is already in use for a different send.', 'bot/invalid')
           stagedUploads.sweep(Date.now())
-          const images = ids.map(id => {
+          const images = pending ? [] : ids.map(id => {
             const entry = staged.get(id)
             return entry !== undefined && stagedUploads.ownerMatches(entry, ownerId) ? entry : undefined
           })
           const missingImage = images.some(entry => entry === undefined)
-          const files = fileIds.map(id => {
+          const files = pending ? [] : fileIds.map(id => {
             const entry = stagedFiles.get(id)
             return entry !== undefined && stagedUploads.ownerMatches(entry, ownerId) ? entry : undefined
           })
           const missingFile = files.some(entry => entry === undefined)
           if (missingImage || missingFile) {
             if (callerRequestId !== undefined) {
-              await rt.load()
               const targetSessionId = resolveSendTarget(body.sessionId)
               const admittedBefore = await rt.findAdmittedForSend?.({
                 ref: body.sessionId,
@@ -1816,11 +1829,11 @@ export function install(rt) {
               ? fail('A photo did not arrive. Send it again.', 'bot/stale')
               : fail('A file did not arrive. Send it again.', 'bot/stale')
           }
-          // Claim entries before awaiting so concurrent duplicate sends cannot replay them.
-          const claimedImages = ids.map((id, i) => [id, images[i]])
-          const claimedFiles = fileIds.map((id, i) => [id, files[i]])
-          for (const id of ids) staged.delete(id)
-          for (const id of fileIds) stagedFiles.delete(id)
+          // Claim synchronously with the lookup so other sends cannot replay the files.
+          const claimedImages = images.map((entry, i) => [ids[i], entry])
+          const claimedFiles = files.map((entry, i) => [fileIds[i], entry])
+          for (const [id] of claimedImages) staged.delete(id)
+          for (const [id] of claimedFiles) stagedFiles.delete(id)
           const disposeClaimed = () => {
             for (const [, entry] of claimedImages) entry.dispose?.()
             for (const [, entry] of claimedFiles) entry.dispose?.()
@@ -1844,19 +1857,15 @@ export function install(rt) {
               }
             }
           }
-          let delivered
-          try {
-            await rt.load()
+          const admit = async () => {
             const imageBlocks = await Promise.all(images.map(async (entry) => ({
               type: 'image',
               mediaType: entry.mediaType,
               data: await stagedUploads.loadStagedImage(entry),
               ...(entry.name ? { name: entry.name } : {}),
             })))
-            const rawTimeZone = typeof body.timeZone === 'string' ? body.timeZone.trim() : ''
-            const liveHeader = formatLiveContextHeader(body.liveContext)
             const promptText = text === '' ? '' : (liveHeader ? `${liveHeader}${text}` : text)
-            delivered = await rt.sendUser({
+            return rt.sendUser({
               sessionId: body.sessionId,
               requestId,
               callerSupplied: callerRequestId !== undefined,
@@ -1870,9 +1879,18 @@ export function install(rt) {
               ],
               ...(files.length > 0 ? { files } : {}),
             })
+          }
+          let delivered
+          try {
+            // Publish the promise before waiting for disk-backed images.
+            const admission = pending?.admission ?? admit()
+            if (key !== undefined && !pending) pendingWebSends.set(key, { fingerprint, admission })
+            delivered = await admission
           } catch (error) {
             restoreClaimed()
             throw error
+          } finally {
+            if (key !== undefined && !pending) pendingWebSends.delete(key)
           }
           // Once DSH accepts the prompt, the attachments belong to that admitted message and
           // must not be restored to staging even if durability confirmation subsequently fails.
