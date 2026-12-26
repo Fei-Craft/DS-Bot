@@ -221,7 +221,15 @@ describe('CI workflow separation and path classification', () => {
       docker() {
         if [[ "$1" == login ]]; then cat >/dev/null; fi
         if [[ "$1" == push ]]; then printf 'push %s\n' "$2"; fi
-        if [[ "$1" == inspect ]]; then printf '%s\n' "$REPO_DIGESTS"; fi
+        if [[ "$1" == inspect ]]; then
+          local target
+          for target in "$@"; do :; done
+          if [[ "$target" != "ghcr.io/fei-craft/ds-bot:sha-$GHCR_SHA" ]]; then
+            printf 'unexpected inspect target: %s\n' "$target" >&2
+            return 1
+          fi
+          printf '%s\n' "$REPO_DIGESTS"
+        fi
       }
       gh() {
         if [[ "$2" == *"...dev" ]]; then echo ahead; else echo "$COMPARE"; fi
@@ -253,7 +261,9 @@ describe('CI workflow separation and path classification', () => {
       ['forward publish', {}, true, true],
       ['older rerun', { COMPARE: 'behind' }, true, false],
       ['missing digest', { REPO_DIGESTS: '' }, false, false],
+      ['other repo digest only', { REPO_DIGESTS: `ghcr.io/other/ds-bot@${digest}` }, false, false],
       ['malformed digest', { REPO_DIGESTS: 'ghcr.io/fei-craft/ds-bot@sha256:not-a-valid-digest' }, false, false],
+      ['multiline repo digests', { REPO_DIGESTS: `docker.io/library/ds-bot@sha256:${'e'.repeat(64)}\nghcr.io/other/ds-bot@sha256:${'f'.repeat(64)}\nghcr.io/fei-craft/ds-bot@${digest}\nghcr.io/fei-craft/ds-bot@sha256:${'0'.repeat(64)}` }, true, true],
       ['token-failure', {}, false, false],
       ['transport-failure', {}, false, false],
       ['blob-failure', {}, false, false],
@@ -520,8 +530,12 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(alphaWf.jobs[buildJob].permissions?.attestations, undefined, `alpha-release.yml ${buildJob} must not grant attestations: write`)
       assert.equal(alphaWf.jobs[buildJob].permissions?.['id-token'], undefined, `alpha-release.yml ${buildJob} must not grant id-token: write`)
     }
-    const alphaPubAttest = alphaWf.jobs.publish.steps.find((s) => String(s.uses || '').startsWith('actions/attest-build-provenance@v'))
-    assert.ok(alphaPubAttest, 'alpha-release.yml publish must attest uploaded binaries')
+    const alphaPubSteps = alphaWf.jobs.publish.steps
+    const alphaPubUploadIdx = alphaPubSteps.findIndex((s) => String(s.run || '').includes('release-upload.mjs'))
+    const alphaPubAttestIdx = alphaPubSteps.findIndex((s) => String(s.uses || '').startsWith('actions/attest-build-provenance@v'))
+    assert.ok(alphaPubAttestIdx >= 0, 'alpha-release.yml publish must attest uploaded binaries')
+    assert.ok(alphaPubUploadIdx >= 0 && alphaPubUploadIdx < alphaPubAttestIdx, 'alpha-release.yml publish must attest after uploading assets')
+    const alphaPubAttest = alphaPubSteps[alphaPubAttestIdx]
     assert.match(String(alphaPubAttest.if || ''), /github\.event_name != 'schedule'/u, 'alpha-release.yml publish must not attest scheduled dev_sha builds under main OIDC subject')
     assert.match(String(alphaPubAttest.if || ''), /needs\.plan\.outputs\.dev_sha == github\.sha/u, 'alpha-release.yml publish must require dev_sha == github.sha before attesting')
     assert.match(String(alphaPubAttest.with?.['subject-path'] || ''), /ds-bot-\*\.tgz/u)

@@ -323,13 +323,31 @@ test('release.yml marks Latest after primary builds + publish, decouples macOS x
     assert.equal(buildJob.permissions?.attestations, undefined, `${buildJobName} must not grant attestations: write`)
     assert.equal(buildJob.permissions?.['id-token'], undefined, `${buildJobName} must not grant id-token: write`)
   }
+  const downloadsUploadIdx = job.steps.findIndex(step => String(step.run || '').includes('release-upload.mjs'))
+  const downloadsPluginUploadIdx = job.steps.findIndex(step => String(step.run || '').includes('gh release upload "$TAG" "$tgz"'))
   const downloadsAttestIdx = job.steps.findIndex(step => String(step.uses || '').startsWith('actions/attest-build-provenance@v'))
-  assert.ok(downloadsAttestIdx >= 0 && downloadsAttestIdx < job.steps.length - 1, 'downloads attestation must run before marking Latest')
+  const downloadsNotesEditIdx = job.steps.findIndex(step => String(step.run || '').includes('gh release edit "$TAG" --notes-file'))
+  const downloadsLatestIdx = job.steps.findIndex(step => String(step.run || '').includes('gh release edit "$TAG" --latest'))
+  assert.ok(
+    downloadsUploadIdx >= 0
+      && downloadsPluginUploadIdx > downloadsUploadIdx
+      && downloadsAttestIdx > downloadsPluginUploadIdx
+      && downloadsNotesEditIdx > downloadsAttestIdx
+      && downloadsLatestIdx > downloadsNotesEditIdx
+      && downloadsLatestIdx === job.steps.length - 1,
+    'downloads attestation must run after package/plugin uploads and before updating notes and marking Latest',
+  )
   assert.match(String(job.steps[downloadsAttestIdx].with?.['subject-path'] || ''), /plugin\/ds-bot-\*\.tgz/u)
   assert.match(String(job.steps[downloadsAttestIdx].with?.['subject-path'] || ''), /DS-Bot-\*\.exe/u)
   assert.match(String(job.steps[downloadsAttestIdx].with?.['subject-path'] || ''), /DS-Bot-\*\.apk/u)
-  const x64Attest = x64Attach.steps.find(step => String(step.uses || '').startsWith('actions/attest-build-provenance@v'))
-  assert.match(String(x64Attest?.with?.['subject-path'] || ''), /DS-Bot-\*-mac-x64\.zip/u)
+  const x64UploadIdx = x64Attach.steps.findIndex(step => String(step.run || '').includes('release-upload.mjs'))
+  const x64AttestIdx = x64Attach.steps.findIndex(step => String(step.uses || '').startsWith('actions/attest-build-provenance@v'))
+  const x64EditIdx = x64Attach.steps.findIndex(step => String(step.run || '').includes('gh release edit "$TAG" --notes-file'))
+  assert.ok(
+    x64UploadIdx >= 0 && x64UploadIdx < x64AttestIdx && x64AttestIdx < x64EditIdx,
+    'downloads-macos-x64 must attest after upload and before gh release edit',
+  )
+  assert.match(String(x64Attach.steps[x64AttestIdx].with?.['subject-path'] || ''), /DS-Bot-\*-mac-x64\.zip/u)
 
   // validate checks Milestone (with hotfix trailer scoped to current release commits only, never HEAD^1),
   // streams filtered release JSON via stdin (avoiding Linux 128 KiB MAX_ARG_STRLEN), verifies ancestor tags,
