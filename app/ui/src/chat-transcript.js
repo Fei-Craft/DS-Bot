@@ -87,8 +87,12 @@ function rowSessionOf(el) {
   if (!el) return undefined
   const own = el.getAttribute?.('data-bt-row-session')
   if (own) return own
-  const fromRowAncestor = el.closest?.('[data-bt-row-session]')?.getAttribute?.('data-bt-row-session')
-  if (fromRowAncestor) return fromRowAncestor
+  const earlierBoundary = el.closest?.('.bt-earlier') ?? null
+  const rowAncestor = el.closest?.('[data-bt-row-session]')
+  if (rowAncestor && (!earlierBoundary || earlierBoundary.contains?.(rowAncestor))) {
+    const fromRowAncestor = rowAncestor.getAttribute?.('data-bt-row-session')
+    if (fromRowAncestor) return fromRowAncestor
+  }
   return el.querySelector?.('[data-bt-row-session]')?.getAttribute?.('data-bt-row-session') || undefined
 }
 
@@ -228,6 +232,16 @@ export function findAnchorElement(root, anchor) {
     }
   }
   return null
+}
+
+function isAnchorVisibleInViewport(node, anchor) {
+  if (!node || !anchor || typeof node.getBoundingClientRect !== 'function') return false
+  const el = findAnchorElement(node, anchor)
+  if (!el || typeof el.getBoundingClientRect !== 'function') return false
+  const sr = node.getBoundingClientRect()
+  const rect = el.getBoundingClientRect()
+  const bottom = Number.isFinite(sr.bottom) ? sr.bottom : sr.top + (node.clientHeight || 0)
+  return rect.height > 0 && rect.bottom > sr.top && rect.top < bottom
 }
 
 const EMPTY_OBJ = {}
@@ -1660,6 +1674,7 @@ export const Transcript = memo(function Transcript({
     if (wasHiddenRef.current && top <= 1 && !follow.current && lastVisibleSnapshotRef.current?.sessionId === activeSessionId && lastVisibleSnapshotRef.current.atBottom === false && lastVisibleSnapshotRef.current.scrollTop > 0) {
       return
     }
+    wasHiddenRef.current = false
     const delta = top - lastScrollTopRef.current
     const prevEnd = lastScrollEndRef.current
     const end = scrollEnd(node)
@@ -2175,18 +2190,19 @@ export const Transcript = memo(function Transcript({
       && node.clientHeight > 0
       && node.clientWidth > 0
     ) {
-      // After a virtualized slice slides across a blank spacer (large jump or post-cancel
-      // `syncViewport()`), replace any missing or below-viewport fallback anchor with the
-      // newly mounted visible row.
+      // After a virtualized slice slides across a blank top/bottom spacer (large jump or
+      // post-cancel `syncViewport()`), replace any missing or off-screen fallback anchor
+      // (both `firstBelow` below the viewport and `last` above the viewport with `offset < 0`)
+      // with the newly mounted visible row.
       const curTop = node.scrollTop ?? 0
       const snap = lastVisibleSnapshotRef.current?.sessionId === activeSessionId ? lastVisibleSnapshotRef.current : null
       const existing = scrollPositionCache.get(activeSessionId)
       const needsRefresh = entry => entry?.atBottom === false
         && Math.abs(entry.scrollTop - curTop) <= 1
-        && (!entry.anchor || entry.anchor.offset >= node.clientHeight)
+        && (!entry.anchor || !isAnchorVisibleInViewport(node, entry.anchor))
       if (needsRefresh(snap) || needsRefresh(existing)) {
         const anchor = captureScrollAnchor(node)
-        if (anchor && anchor.offset < node.clientHeight) {
+        if (anchor && isAnchorVisibleInViewport(node, anchor)) {
           saveSnap(false, curTop, anchor)
           if (needsRefresh(existing)) {
             rememberScrollPosition(activeSessionId, { atBottom: false, scrollTop: curTop, anchor })

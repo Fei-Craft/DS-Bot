@@ -2090,8 +2090,13 @@ function pickInnerAnchor(row, scrollerTop, scrollerBottom) {
 function anchorIdentityOf(el) {
   if (!el) return {}
   const rowKey = el.getAttribute?.('data-bt-vrow') || el.getAttribute?.('data-bt-row-key') || undefined
-  const rowSession = el.getAttribute?.('data-bt-row-session')
-    || el.closest?.('[data-bt-row-session]')?.getAttribute?.('data-bt-row-session')
+  const ownRowSession = el.getAttribute?.('data-bt-row-session')
+  const earlierBoundary = !ownRowSession ? (el.closest?.('.bt-earlier') ?? null) : null
+  const rowAncestor = !ownRowSession ? el.closest?.('[data-bt-row-session]') : null
+  const rowSession = ownRowSession
+    || (rowAncestor && (!earlierBoundary || earlierBoundary.contains?.(rowAncestor))
+      ? rowAncestor.getAttribute?.('data-bt-row-session')
+      : undefined)
     || undefined
   const msgEl = el.hasAttribute?.('data-bt-message-id') ? el : el.querySelector?.('[data-bt-message-id]')
   const msgKey = msgEl?.getAttribute?.('data-bt-message-id') || undefined
@@ -2348,6 +2353,7 @@ export function SessionTranscript({
   const hiddenWhileMountedRef = useRef(false)
   const lastVisibleTopRef = useRef({ sessionId: null, top: 0 })
   const restorePendingRef = useRef(false)
+  const skipNextAnchorCaptureRef = useRef(false)
   const mountedSessionRef = useRef(null)
   const sessionVisitRef = useRef(0)
   if (measuredHeightsRef.current.sessionId !== sessionId) {
@@ -2362,6 +2368,7 @@ export function SessionTranscript({
     hiddenWhileMountedRef.current = false
     lastVisibleTopRef.current = { sessionId, top: 0 }
     restorePendingRef.current = false
+    skipNextAnchorCaptureRef.current = false
     mountedSessionRef.current = null
     sessionVisitRef.current += 1
   } else if (measuredHeightsRef.current.modeKey !== rowModeKey) {
@@ -2810,9 +2817,13 @@ export function SessionTranscript({
       if (reenteringVirtual && anchorRef.current) {
         const anchorIdx = findCommittedIndexByAnchor(rows, anchorRef.current, sessionId)
         if (anchorIdx >= 0) {
-          const anchorVp = Number.isFinite(anchorRef.current.rowViewportTop)
+          const rowSpan = Math.max(0, offsets[anchorIdx + 1] - offsets[anchorIdx])
+          const rawVp = Number.isFinite(anchorRef.current.rowViewportTop)
             ? anchorRef.current.rowViewportTop
             : (Number.isFinite(anchorRef.current.viewportTop) ? anchorRef.current.viewportTop : 0)
+          // Clamp negative intra-row viewportTop to the current (possibly estimated) row span so an
+          // unmeasured tall row stays inside the opening virtual slice across false -> true.
+          const anchorVp = rawVp < 0 ? Math.max(-Math.max(0, rowSpan - 1), rawVp) : rawVp
           relScroll = Math.max(0, offsets[anchorIdx] - anchorVp)
         }
       }
@@ -2900,12 +2911,25 @@ export function SessionTranscript({
     const flow = scroller?.querySelector?.('[data-bt-flow]')
     if (!scroller || !flow || scroller.clientHeight === 0 || scroller.clientWidth === 0) return
     const curTop = scroller.scrollTop || 0
+    const curHeight = scroller.clientHeight || 0
+    const curOrigin = computeVirtualOriginTop(scroller, flow)
+    const nextSynced = !isFollowingTail(scroller)
+    const prev = activeMetricsRef.current
+    const willUpdate = prev.visit !== sessionVisitRef.current
+      || prev.scrollTopSynced !== nextSynced
+      || (nextSynced && Math.abs(prev.scrollTop - curTop) >= 1)
+      || Math.abs(prev.height - curHeight) >= 1
+      || Math.abs(prev.flowTop - curOrigin) >= 1
+    if (willUpdate) {
+      skipNextAnchorCaptureRef.current = true
+      anchorRef.current = null
+    }
     lastVisibleTopRef.current = { sessionId, top: curTop }
     syncViewportMetrics(
       curTop,
-      scroller.clientHeight || 0,
-      computeVirtualOriginTop(scroller, flow),
-      !isFollowingTail(scroller),
+      curHeight,
+      curOrigin,
+      nextSynced,
       false,
       1,
       1,
@@ -3008,6 +3032,8 @@ export function SessionTranscript({
     const hydratedResult = !preparing && !classicDeferring && typeof onTailHydrated === 'function'
       ? onTailHydrated(virtualActive)
       : false
+    const skipPreSyncAnchor = skipNextAnchorCaptureRef.current
+    skipNextAnchorCaptureRef.current = false
     const keepRestored = Boolean(hydratedResult)
     const restorePending = hydratedResult === 'pending'
     restorePendingRef.current = restorePending
@@ -3070,10 +3096,12 @@ export function SessionTranscript({
       }
       if (!hidden) {
         if (!followingNow && scroller && flow) {
-          anchorRef.current = captureViewportAnchor(scroller, flow)
           const curTop = scroller.scrollTop || 0
           const curHeight = scroller.clientHeight || 0
           const curOrigin = computeVirtualOriginTop(scroller, flow)
+          anchorRef.current = skipPreSyncAnchor && Math.abs(curTop - activeMetrics.scrollTop) >= 1
+            ? null
+            : captureViewportAnchor(scroller, flow)
           const hasPrependShift = pendingPrependShiftRef.current.sessionId === sessionId
             && pendingPrependShiftRef.current.deltaPx !== 0
           const metricsDrifted = !activeMetrics.scrollTopSynced

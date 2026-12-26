@@ -163,7 +163,7 @@ export function visibleTurnTailSet(rows, roster, sessionId, knownTurns = null) {
   if (!Array.isArray(rows) || !roster || !sessionId || roster.roomsById?.[sessionId]) return null
   const bot = roster.byId?.[sessionId]
   if (!bot) return null
-  const rawBtw = roster.ready === false ? null : roster.btwCards?.[bot.id]
+  const rawBtw = !roster?.ready ? null : roster.btwCards?.[bot.id]
   const btwCards = Array.isArray(rawBtw) ? rawBtw.filter(card => card && card.partId === sessionId) : []
   const onCurrentPart = currentPart(bot) === sessionId
   const rawLearning = onCurrentPart && Array.isArray(roster.learning?.[bot.id]) ? roster.learning[bot.id] : []

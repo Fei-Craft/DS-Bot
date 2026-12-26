@@ -81444,7 +81444,7 @@ function visibleTurnTailSet(rows2, roster, sessionId, knownTurns = null) {
   if (!Array.isArray(rows2) || !roster || !sessionId || roster.roomsById?.[sessionId]) return null;
   const bot = roster.byId?.[sessionId];
   if (!bot) return null;
-  const rawBtw = roster.ready === false ? null : roster.btwCards?.[bot.id];
+  const rawBtw = !roster?.ready ? null : roster.btwCards?.[bot.id];
   const btwCards = Array.isArray(rawBtw) ? rawBtw.filter((card) => card && card.partId === sessionId) : [];
   const onCurrentPart = currentPart(bot) === sessionId;
   const rawLearning = onCurrentPart && Array.isArray(roster.learning?.[bot.id]) ? roster.learning[bot.id] : [];
@@ -117338,10 +117338,10 @@ function LearningProposals({ turn, dock, sessionId, useRoster, actions, rowKey }
     recordFailedAnswer(proposal, failure);
     setFailed((current2) => answerFailure(current2, proposal, failure));
   };
-  const onResolved = (id) => setFailed((current2) => {
+  const onResolved = (id) => {
     clearFailedAnswer(id);
-    return withoutEntry(current2, id);
-  });
+    setFailed((current2) => withoutEntry(current2, id));
+  };
   return (0, import_react123.createElement)("div", {
     className: "bt-learning-stack",
     "data-bt-row-key": !dock && rowKey ? rowKey : void 0,

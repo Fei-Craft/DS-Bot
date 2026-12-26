@@ -654,7 +654,7 @@ test('P2-20: compactSessionRows keeps turn-tail visible when it owns a BTW or Le
     'settled learning card on turn 1 must block cross-card folding',
   )
 
-  // 5. Cards belonging to another part or when roster.ready === false keep empty turn-tails foldable.
+  // 5. Cards belonging to another part or when !roster.ready keep empty turn-tails foldable.
   const otherPartRoster = {
     ...roster,
     ready: true,
@@ -665,6 +665,16 @@ test('P2-20: compactSessionRows keeps turn-tail visible when it owns a BTW or Le
   const outOther = compactSessionRows(makeTurnRows(), { classic: false, roster: otherPartRoster, sessionId: 'old-part' })
   assert.equal(outOther[0].kind, 'event-group')
   assert.equal(outOther[0].items.length, 3, 'unrelated part cards must not prevent folding empty turn-tails')
+  for (const ready of [false, undefined]) {
+    const unreadyBtwRoster = {
+      ...roster,
+      ready,
+      btwCards: {
+        self: [{ id: 'btw-unready', partId: 'self', anchorSeq: 2, status: 'done', question: 'Q', answer: 'A' }],
+      },
+    }
+    assert.equal(visibleTurnTailSet(makeTurnRows(), unreadyBtwRoster, 'self'), null, `ready=${String(ready)} must ignore BTW cards`)
+  }
 
   // 6. Client-only failedAnswers Learning card (absent from roster.learning / learningSettled)
   // stays visible to visibleTurnTailSet, probeLearning, and compactSessionRows until cleared or stale.

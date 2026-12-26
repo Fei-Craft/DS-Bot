@@ -1417,6 +1417,60 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
       )
     })
 
+    await t.test('PR #4710 R5: downward large jump across bottomSpacer refreshes negative-offset anchor and preserves position across seat switch', async () => {
+      const longChat = buildTurnRecords({ olderTurns: 60, toolCount: 20, includeFinal: true })
+      await mount({
+        sessionId: 'bot-r5-down',
+        records: longChat,
+      })
+      // Unfollow and scroll to top so rows 0..~20 are mounted above a tall bottomSpacer.
+      await page.mouse.move(500, 400)
+      await page.mouse.wheel(0, -120)
+      await page.waitForFunction(() => window.inspect()?.following === 'false', null, { timeout: 5000 })
+      await page.evaluate(() => {
+        const s = document.querySelector('.dsb-scroll')
+        s.scrollTop = 0
+        s.dispatchEvent(new Event('scroll'))
+      })
+      await waitStableLayout()
+
+      // Jump downward across bottomSpacer in one step with synchronous scroll before rAF hydrates.
+      const targetTop = await page.evaluate(() => {
+        const s = document.querySelector('.dsb-scroll')
+        const target = Math.min(5000, Math.floor((s.scrollHeight - s.clientHeight) * 0.65))
+        s.scrollTop = target
+        s.dispatchEvent(new Event('scroll'))
+        return target
+      })
+      await waitStableLayout()
+
+      // Switch away to a short chat, then back to bot-r5-down -> must restore near targetTop (not jump back near top!).
+      await page.evaluate(p => window.mountChat(p), {
+        sessionId: 'bot-r5-other',
+        records: buildTurnRecords({ olderTurns: 4, toolCount: 0, includeFinal: true }),
+      })
+      await page.waitForTimeout(80)
+      await page.evaluate(p => window.mountChat(p), {
+        sessionId: 'bot-r5-down',
+        records: longChat,
+      })
+      await page.waitForFunction(() => {
+        const s = window.inspect()
+        return Boolean(s && s.virtual && s.following === 'false')
+      }, null, { timeout: 10_000 })
+      await waitStableLayout()
+      const restored = await page.evaluate(() => {
+        const s = window.inspect()
+        const visible = s.bubbles.filter(b => b.bot > 0 && b.top < s.clientHeight)
+        return { scrollTop: s.scrollTop, visibleCount: visible.length }
+      })
+      assert.ok(restored.visibleCount >= 1, `restored viewport must have visible rows (got ${JSON.stringify(restored)})`)
+      assert.ok(
+        Math.abs(restored.scrollTop - targetTop) <= 400,
+        `downward large jump across bottomSpacer must refresh cached anchor and restore near ${targetTop} (got ${restored.scrollTop})`,
+      )
+    })
+
     assert.equal(errors.length, 0, `unexpected page errors: ${errors.map(e => e.message).join('; ')}`)
     await page.close()
   } finally {

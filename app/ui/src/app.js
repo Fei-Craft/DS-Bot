@@ -1053,16 +1053,17 @@ export function App({ initialTeam } = {}) {
     const tabsChanged = next.tabsCount !== prev.tabsCount && next.tabsCount > 0
     const refreshed = next.refreshNonce !== prev.refreshNonce
     const pluginsChanged = next.pluginCount !== prev.pluginCount && next.pluginCount > 0
-    const explicitTrigger = openedPanel || tabChanged || tabsChanged || refreshed || pluginsChanged
-    if (explicitTrigger || becameNeeded) {
+    const userTrigger = openedPanel || tabChanged || tabsChanged || refreshed
+    if (userTrigger || pluginsChanged || becameNeeded) {
       setRightPanelTabsWave(wave => {
         if (wave.exhausted) {
           return { attempt: wave.attempt + 1, limit: wave.attempt + 3, exhausted: false, retryQueued: false }
         }
         // If an earlier wave was already running in flight (e.g. background plugin registration)
         // when the user opened the panel or switched tabs, queue one bounded follow-up wave so
-        // the trigger is never silently lost if the in-flight wave fails.
-        if (prev.needs && explicitTrigger && !wave.retryQueued) {
+        // the trigger is never silently lost if the in-flight wave fails. Background plugin
+        // registration alone only starts a fresh wave when the previous wave already exhausted.
+        if (prev.needs && userTrigger && !wave.retryQueued) {
           return { ...wave, retryQueued: true }
         }
         return wave

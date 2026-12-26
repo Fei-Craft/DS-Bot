@@ -181,10 +181,10 @@ function LearningProposals({ turn, dock, sessionId, useRoster, actions, rowKey }
     recordFailedAnswer(proposal, failure)
     setFailed(current => answerFailure(current, proposal, failure))
   }
-  const onResolved = id => setFailed(current => {
+  const onResolved = (id) => {
     clearFailedAnswer(id)
-    return withoutEntry(current, id)
-  })
+    setFailed(current => withoutEntry(current, id))
+  }
   return h('div', {
     className: 'bt-learning-stack',
     'data-bt-row-key': !dock && rowKey ? rowKey : undefined,

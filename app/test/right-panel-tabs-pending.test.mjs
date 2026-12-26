@@ -413,4 +413,34 @@ test('PR #4710 review: opening the right panel while Wave 1 is still in flight q
     await flush()
   }
   assert.deepEqual(callsFirstOpen, [0, 1, 2], 'initial first-time open must run a single 3-attempt wave (0, 1, 2)')
+
+  // Background plugin registration while Wave 1 is in flight must NOT queue an extra wave,
+  // whereas new plugins registering AFTER Wave 1 exhausted DO start a fresh wave.
+  const uiBg = { details: null, view: 'details', rightPanel: null }
+  const callsBg = []
+  const pendingBg = []
+  const bgSlots = [{ id: 'p1', meta: { label: 'P1' } }]
+  const appBg = mountApp((attempt) => {
+    callsBg.push(attempt)
+    if (attempt === 0) return new Promise((_, reject) => { pendingBg.push(() => reject(new Error('fail #0'))) })
+    return Promise.reject(new Error(`fail #${attempt}`))
+  }, { ui: uiBg, roster, slotEntries: bgSlots })
+  appBg.render()
+  assert.deepEqual(callsBg, [0])
+  // Second plugin registers in background while attempt 0 is still in flight -> must NOT set retryQueued!
+  bgSlots.push({ id: 'p2', meta: { label: 'P2' } })
+  appBg.render()
+  pendingBg.shift()()
+  for (let i = 0; i < 8; i += 1) {
+    await flush()
+    appBg.render()
+  }
+  assert.deepEqual(callsBg, [0, 1, 2], 'mid-flight background plugin registration must not double retry attempts')
+  // Third plugin registers AFTER Wave 1 exhausted -> triggers one fresh bounded wave (3, 4, 5).
+  bgSlots.push({ id: 'p3', meta: { label: 'P3' } })
+  for (let i = 0; i < 8; i += 1) {
+    appBg.render()
+    await flush()
+  }
+  assert.deepEqual(callsBg, [0, 1, 2, 3, 4, 5], 'post-exhaustion plugin registration starts one fresh bounded wave')
 })
