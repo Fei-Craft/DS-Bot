@@ -12,6 +12,7 @@ import {
   buildHexPreview,
   decodeTextBytes,
   gunzipBounded,
+  inflateRawExact,
   normalizeArchivePath,
   readTarDirectory,
   readZipDirectory,
@@ -1315,4 +1316,125 @@ test('Deferred image resolution preserves MAX_DOC_BLOCKS budget, DOCX hr fallbac
   assert.equal(parsedBoundaryOdt.blocks.length, 801)
   assert.equal(parsedBoundaryOdt.blocks[799].type, 'table')
   assert.equal(parsedBoundaryOdt.blocks[800].type, 'table')
+})
+
+test('Deferred image queuing stays bounded under image-only tag floods across DOCX, ODT, EPUB, PPTX, and ODP', async () => {
+  const floodCount = 10_000
+
+  // 1. DOCX image-only paragraph flood
+  const docxFloodXml = `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+    <w:body>${'<w:p><w:r><w:drawing><a:blip r:embed="rId1"/></w:drawing></w:r></w:p>'.repeat(floodCount)}<w:p><w:r><w:t>After flood</w:t></w:r></w:p></w:body>
+  </w:document>`
+  const docxFlood = buildZip({
+    'word/_rels/document.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/pic.png"/>
+    </Relationships>`,
+    'word/media/pic.png': TINY_PNG,
+    'word/document.xml': docxFloodXml,
+  })
+  const parsedDocx = await parseDocxBuffer(docxFlood)
+  assert.equal(parsedDocx.blocks.filter(b => b.type === 'image').length, 24)
+  assert.equal(parsedDocx.blocks.filter(b => b.type === 'paragraph').length, 1)
+
+  // 2. ODT image-only paragraph flood
+  const odtFloodXml = `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink">
+    <office:body><office:text>${'<text:p><draw:frame><draw:image xlink:href="Pictures/pic.png"/></draw:frame></text:p>'.repeat(floodCount)}<text:p>After flood</text:p></office:text></office:body>
+  </office:document-content>`
+  const odtFlood = buildZip({
+    'Pictures/pic.png': TINY_PNG,
+    'content.xml': odtFloodXml,
+  })
+  const parsedOdt = await parseOdtBuffer(odtFlood)
+  assert.equal(parsedOdt.blocks.filter(b => b.type === 'image').length, 24)
+  assert.equal(parsedOdt.blocks.filter(b => b.type === 'paragraph').length, 1)
+
+  // 3. EPUB standalone + inline image-tag flood
+  const epubFlood = buildZip({
+    'META-INF/container.xml': '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>',
+    'OEBPS/content.opf': `<package xmlns="http://www.idpf.org/2007/opf">
+      <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Flood</dc:title></metadata>
+      <manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+      <spine><itemref idref="c1"/></spine>
+    </package>`,
+    'OEBPS/pic.png': TINY_PNG,
+    'OEBPS/ch1.xhtml': `<html xmlns="http://www.w3.org/1999/xhtml"><body>${'<img src="pic.png"/>'.repeat(floodCount)}<p>Tail</p></body></html>`,
+  })
+  const parsedEpub = await parseEpubBuffer(epubFlood)
+  assert.equal(parsedEpub.blocks.filter(b => b.type === 'image').length, 24)
+  assert.equal(parsedEpub.blocks.filter(b => b.type === 'paragraph').length, 1)
+
+  // 4. PPTX slide image-tag flood
+  const pptxFlood = buildZip({
+    'ppt/presentation.xml': `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+      <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+    </p:presentation>`,
+    'ppt/_rels/presentation.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+    </Relationships>`,
+    'ppt/slides/_rels/slide1.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/pic.png"/>
+    </Relationships>`,
+    'ppt/media/pic.png': TINY_PNG,
+    'ppt/slides/slide1.xml': `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+      <p:cSld><p:spTree>${'<p:pic><p:blipFill><a:blip r:embed="rImg1"/></p:blipFill></p:pic>'.repeat(floodCount)}</p:spTree></p:cSld>
+    </p:sld>`,
+  })
+  const parsedPptx = await parsePptxBuffer(pptxFlood)
+  assert.equal(parsedPptx.slides.length, 1)
+  assert.equal(parsedPptx.slides[0].images.length, 24)
+
+  // 5. ODP presentation image-tag flood
+  const odpFlood = buildZip({
+    'Pictures/pic.png': TINY_PNG,
+    'content.xml': `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink">
+      <office:body><office:presentation><draw:page>${'<draw:frame><draw:image xlink:href="Pictures/pic.png"/></draw:frame>'.repeat(floodCount)}</draw:page></office:presentation></office:body>
+    </office:document-content>`,
+  })
+  const parsedOdp = await parseOdpBuffer(odpFlood)
+  assert.equal(parsedOdp.slides.length, 1)
+  assert.equal(parsedOdp.slides[0].images.length, 24)
+})
+
+test('inflateRawExact validates expectedSize/budget upfront and handles empty & corrupt high-declared-size entries without churn', async () => {
+  const messages = {
+    overDeclared: 'overDeclared',
+    overEntryLimit: 'overEntryLimit',
+    overTotalLimit: 'overTotalLimit',
+    sizeMismatch: 'sizeMismatch',
+    corrupt: 'corrupt',
+  }
+
+  // 1. Invalid / negative / oversized expectedSize rejected before creating zlib stream
+  await assert.rejects(
+    () => inflateRawExact(Buffer.from([0x03, 0x00]), { expectedSize: -1, maxEntryBytes: 1024, budget: { inflated: 0, maxTotalBytes: 2048 }, messages }),
+    /sizeMismatch/,
+  )
+  await assert.rejects(
+    () => inflateRawExact(Buffer.from([0x03, 0x00]), { expectedSize: 2048, maxEntryBytes: 1024, budget: { inflated: 0, maxTotalBytes: 4096 }, messages }),
+    /overEntryLimit/,
+  )
+  await assert.rejects(
+    () => inflateRawExact(Buffer.from([0x03, 0x00]), { expectedSize: 512, maxEntryBytes: 1024, budget: { inflated: 1000, maxTotalBytes: 1200 }, messages }),
+    /overTotalLimit/,
+  )
+
+  // 2. Valid 0-byte DEFLATE stream resolves empty Buffer; 0-byte raw rejects as corrupt
+  const emptyDeflated = deflateRawSync(Buffer.alloc(0))
+  const emptyOut = await inflateRawExact(emptyDeflated, { expectedSize: 0, maxEntryBytes: 1024, budget: { inflated: 0, maxTotalBytes: 1024 }, messages })
+  assert.equal(emptyOut.length, 0)
+  await assert.rejects(
+    () => inflateRawExact(Buffer.alloc(0), { expectedSize: 0, maxEntryBytes: 1024, budget: { inflated: 0, maxTotalBytes: 1024 }, messages }),
+    /corrupt/,
+  )
+
+  // 3. Corrupt 2-byte DEFLATE stream declaring 24 MiB rejects cleanly without allocating 24 MiB
+  await assert.rejects(
+    () => inflateRawExact(Buffer.from([0xff, 0xff]), {
+      expectedSize: 24 * 1024 * 1024,
+      maxEntryBytes: 24 * 1024 * 1024,
+      budget: { inflated: 0, maxTotalBytes: 48 * 1024 * 1024 },
+      messages,
+    }),
+    /corrupt/,
+  )
 })

@@ -252,15 +252,41 @@ function relsPathFor(partPath) {
   return dir === '.' ? `_rels/${base}.rels` : `${dir}/_rels/${base}.rels`
 }
 
+function hasImageBudget(imageBudget) {
+  return imageBudget.count < imageBudget.maxCount && imageBudget.bytes < imageBudget.maxBytes
+}
+
 function canExtractRaster(entries, memberPath, imageBudget) {
   if (!memberPath) return false
-  if (imageBudget && (imageBudget.count >= imageBudget.maxCount || imageBudget.bytes >= imageBudget.maxBytes)) {
+  if (imageBudget && !hasImageBudget(imageBudget)) {
     return false
   }
   const entry = entries.get(memberPath)
   if (!entry || entry.isDir || entry.uncompSize <= 0 || entry.uncompSize > MAX_DOC_SINGLE_IMAGE_BYTES) return false
   if (imageBudget && imageBudget.bytes + entry.uncompSize > imageBudget.maxBytes) return false
   return RASTER_MIMES.has(extname(memberPath).toLowerCase())
+}
+
+// Bounds deferred image slot queuing during synchronous parseStrictXml passes so a
+// small archive with repeated image tags cannot accumulate unbounded pending objects
+// before async extraction mutates imageBudget. A single member can succeed at most
+// remainingCount times (or fail every time); total queued slots are capped at 8x
+// remainingCount so leading corrupt images can still be skipped without unbounded growth.
+function createPendingImageTracker(imageBudget) {
+  const maxPerMember = Math.max(0, imageBudget.maxCount - imageBudget.count)
+  const maxTotal = maxPerMember * 8
+  const byMember = new Map()
+  let total = 0
+  return {
+    tryReserve(entries, memberPath) {
+      if (total >= maxTotal || !canExtractRaster(entries, memberPath, imageBudget)) return false
+      const prev = byMember.get(memberPath) ?? 0
+      if (prev >= maxPerMember) return false
+      byMember.set(memberPath, prev + 1)
+      total += 1
+      return true
+    },
+  }
 }
 
 async function extractRasterDataUrl(buf, entries, memberPath, zipBudget, imageBudget) {
@@ -511,6 +537,7 @@ export async function parseDocxBuffer(buf) {
   const meta = coreEntry ? parseDocxCoreMeta(await readZipEntryText(buf, coreEntry, zipBudget)) : { title: '', author: '' }
 
   const units = []
+  const pendingImageTracker = createPendingImageTracker(imageBudget)
   let confirmedBlockCount = 0
   let inBody = false
   let skipDepth = 0
@@ -726,7 +753,7 @@ export async function parseDocxBuffer(buf) {
       if (tag === 'blip' && tblDepth === 0) {
         const rId = relAttrOf(attrs, 'embed')
         const rel = rId ? rels.get(rId) : null
-        if (rel && rel.mode !== 'External' && rel.target && canExtractRaster(entries, rel.target, imageBudget)) {
+        if (rel && rel.mode !== 'External' && rel.target && pendingImageTracker.tryReserve(entries, rel.target)) {
           paraImages.push({ member: rel.target, alt: posix.basename(rel.target) })
         }
       }
@@ -811,7 +838,7 @@ export async function parseDocxBuffer(buf) {
       if (unit.textBlock) resolvedBlocks.push(unit.textBlock)
       let resolvedImageCount = 0
       for (const img of unit.images) {
-        if (imageBudget.count >= imageBudget.maxCount || imageBudget.bytes >= imageBudget.maxBytes) break
+        if (!hasImageBudget(imageBudget)) break
         const src = await extractRasterDataUrl(buf, entries, img.member, zipBudget, imageBudget)
         if (src) {
           resolvedBlocks.push({ type: 'image', src, alt: img.alt })
@@ -865,6 +892,7 @@ export async function parseOdtBuffer(buf) {
   const meta = metaEntry ? parseDocxCoreMeta(await readZipEntryText(buf, metaEntry, zipBudget)) : { title: '', author: '' }
 
   const units = []
+  const pendingImageTracker = createPendingImageTracker(imageBudget)
   let confirmedBlockCount = 0
   let inTextBody = false
   let listDepth = 0
@@ -941,7 +969,7 @@ export async function parseOdtBuffer(buf) {
       if (tag === 'image' && tblDepth === 0) {
         const href = attrLocalOf(attrs, 'href') ?? ''
         const member = resolveZipRelative('content.xml', href)
-        if (canExtractRaster(entries, member, imageBudget)) {
+        if (pendingImageTracker.tryReserve(entries, member)) {
           paraImages.push({ member, alt: posix.basename(member) })
         }
       }
@@ -1007,7 +1035,7 @@ export async function parseOdtBuffer(buf) {
     } else {
       if (unit.textBlock) resolvedBlocks.push(unit.textBlock)
       for (const img of unit.images) {
-        if (imageBudget.count >= imageBudget.maxCount || imageBudget.bytes >= imageBudget.maxBytes) break
+        if (!hasImageBudget(imageBudget)) break
         const src = await extractRasterDataUrl(buf, entries, img.member, zipBudget, imageBudget)
         if (src) resolvedBlocks.push({ type: 'image', src, alt: img.alt })
       }
@@ -1328,6 +1356,7 @@ export async function parseEpubBuffer(buf) {
     }
     chaptersRead += 1
     const chapterItems = []
+    const chapterImageTracker = createPendingImageTracker(imageBudget)
     let confirmedBlockCount = blocks.length
 
     let inBody = false
@@ -1412,7 +1441,7 @@ export async function parseEpubBuffer(buf) {
             const rawSrc = attrLocalOf(attrs, 'src') ?? attrLocalOf(attrs, 'href') ?? ''
             if (rawSrc !== '') {
               const imgPath = resolveZipRelative(item.path, rawSrc)
-              if (canExtractRaster(entries, imgPath, imageBudget)) {
+              if (chapterImageTracker.tryReserve(entries, imgPath)) {
                 const alt = attrLocalOf(attrs, 'alt') ?? ''
                 if (blockTag) {
                   runs.push({ _pendingImage: true, member: imgPath, alt })
@@ -1468,8 +1497,10 @@ export async function parseEpubBuffer(buf) {
         break
       }
       if (entryItem._pendingImage) {
-        const src = await extractRasterDataUrl(buf, entries, entryItem.member, zipBudget, imageBudget)
-        if (src) pushResolvedBlock({ type: 'image', src, alt: entryItem.alt })
+        if (hasImageBudget(imageBudget)) {
+          const src = await extractRasterDataUrl(buf, entries, entryItem.member, zipBudget, imageBudget)
+          if (src) pushResolvedBlock({ type: 'image', src, alt: entryItem.alt })
+        }
       } else if (entryItem._deferredSplit) {
         let curRuns = []
         const flushRuns = () => {
@@ -1483,10 +1514,12 @@ export async function parseEpubBuffer(buf) {
         }
         for (const part of entryItem.rawRuns) {
           if (part._pendingImage) {
-            const src = await extractRasterDataUrl(buf, entries, part.member, zipBudget, imageBudget)
-            if (src) {
-              if (!flushRuns()) break
-              if (!pushResolvedBlock({ type: 'image', src, alt: part.alt })) break
+            if (hasImageBudget(imageBudget)) {
+              const src = await extractRasterDataUrl(buf, entries, part.member, zipBudget, imageBudget)
+              if (src) {
+                if (!flushRuns()) break
+                if (!pushResolvedBlock({ type: 'image', src, alt: part.alt })) break
+              }
             }
           } else {
             curRuns.push(part)
@@ -1557,6 +1590,7 @@ async function parsePptxSlide(xmlText, slidePath, rels, buf, entries, zipBudget,
   const items = []
   const images = []
   const pendingImages = []
+  const pendingImageTracker = createPendingImageTracker(imageBudget)
   let hidden = false
 
   let inSp = false
@@ -1641,7 +1675,7 @@ async function parsePptxSlide(xmlText, slidePath, rels, buf, entries, zipBudget,
       if (tag === 'blip') {
         const rId = relAttrOf(attrs, 'embed')
         const rel = rId ? rels.get(rId) : null
-        if (rel && rel.mode !== 'External' && rel.target && canExtractRaster(entries, rel.target, imageBudget)) {
+        if (rel && rel.mode !== 'External' && rel.target && pendingImageTracker.tryReserve(entries, rel.target)) {
           pendingImages.push({ member: rel.target, alt: posix.basename(rel.target) })
         }
       }
@@ -1689,6 +1723,7 @@ async function parsePptxSlide(xmlText, slidePath, rels, buf, entries, zipBudget,
   })
 
   for (const slot of pendingImages) {
+    if (!hasImageBudget(imageBudget)) break
     const src = await extractRasterDataUrl(buf, entries, slot.member, zipBudget, imageBudget)
     if (src) images.push({ src, alt: slot.alt })
   }
@@ -1787,6 +1822,7 @@ export async function parseOdpBuffer(buf) {
   const contentXml = await readZipEntryText(buf, contentEntry, zipBudget)
   const slides = []
   const pendingImages = []
+  const pendingImageTracker = createPendingImageTracker(imageBudget)
   let totalSlides = 0
   let curSlide = null
   let inNotes = false
@@ -1827,7 +1863,7 @@ export async function parseOdpBuffer(buf) {
       if (tag === 'image' && !inNotes) {
         const href = attrLocalOf(attrs, 'href') ?? ''
         const member = resolveZipRelative('content.xml', href)
-        if (canExtractRaster(entries, member, imageBudget)) {
+        if (pendingImageTracker.tryReserve(entries, member)) {
           pendingImages.push({ slide: curSlide, member, alt: posix.basename(member) })
         }
       }
@@ -1880,6 +1916,7 @@ export async function parseOdpBuffer(buf) {
   })
 
   for (const slot of pendingImages) {
+    if (!hasImageBudget(imageBudget)) break
     const src = await extractRasterDataUrl(buf, entries, slot.member, zipBudget, imageBudget)
     if (src) slot.slide.images.push({ src, alt: slot.alt })
   }

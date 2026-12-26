@@ -270,12 +270,19 @@ const INFLATE_CHUNK_BYTES = 64 * 1024
  * declared size, per-entry cap, and shared total budget on every chunk.
  */
 export function inflateRawExact(raw, { expectedSize, maxEntryBytes, budget, messages }) {
+  if (!Number.isSafeInteger(expectedSize) || expectedSize < 0) {
+    return Promise.reject(new Error(messages.sizeMismatch))
+  }
+  if (expectedSize > maxEntryBytes) {
+    return Promise.reject(new Error(messages.overEntryLimit))
+  }
+  if (budget.inflated + expectedSize > budget.maxTotalBytes) {
+    return Promise.reject(new Error(messages.overTotalLimit))
+  }
+
   return new Promise((resolveInflate, rejectInflate) => {
     const inflate = createInflateRaw({ chunkSize: INFLATE_CHUNK_BYTES })
-    // Copy each 64 KiB chunk directly into the target buffer as it arrives so large entries
-    // never incur a multi-millisecond synchronous Buffer.concat() pause on `end`.
-    // Every byte [0, expectedSize) is written before resolving (enforced by `total === expectedSize`).
-    const out = Buffer.allocUnsafe(expectedSize)
+    const chunks = []
     let total = 0
     let settled = false
 
@@ -306,7 +313,7 @@ export function inflateRawExact(raw, { expectedSize, maxEntryBytes, budget, mess
         doneErr(new Error(messages.overTotalLimit))
         return
       }
-      chunk.copy(out, total)
+      chunks.push(chunk)
       total = nextTotal
     })
 
@@ -316,7 +323,13 @@ export function inflateRawExact(raw, { expectedSize, maxEntryBytes, budget, mess
         doneErr(new Error(messages.sizeMismatch))
         return
       }
-      doneOk(out)
+      if (total === 0) {
+        doneOk(Buffer.alloc(0))
+      } else if (chunks.length === 1) {
+        doneOk(chunks[0])
+      } else {
+        doneOk(Buffer.concat(chunks, total))
+      }
     })
 
     inflate.on('error', () => {
