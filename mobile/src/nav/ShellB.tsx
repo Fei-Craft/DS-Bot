@@ -1,7 +1,7 @@
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
 import { useNavigation, type NavigationProp, type ParamListBase } from '@react-navigation/native'
 import { useEffect, useRef, useState } from 'react'
-import { ActivityIndicator, AppState, Dimensions, Image, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+import { ActivityIndicator, AppState, Dimensions, Image, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import * as SecureStore from '../storage'
 import { onPrefsChange, readPrefs } from '../store.ts'
@@ -14,6 +14,7 @@ import { clearChatNotifications, deliverSystemNotice } from '../team/notificatio
 import { ALL_NOTICE_KINDS, readNotifyPrefsFromRecord, type NoticeEntry, type OpenChatLink } from '../team/notifications.ts'
 import { bannerNotice, dismissNotice, noticeAccessibilityLabel, noticeSender, noticeTarget, type BannerNotice } from './notice-banner.ts'
 import { ErrorBoundary } from '../ui/error-boundary.tsx'
+import { SafeModal } from '../ui/safe-area.tsx'
 import { t } from '../ui/i18n.ts'
 import { roomTitle } from '../ui/phrases.ts'
 import { shadow, type as typeScale, useTheme } from '../ui/tokens.ts'
@@ -129,31 +130,28 @@ function DrawerContent() {
       <View style={{ flex: 1 }}>
         <TeamList onOpen={open} query={searching ? query : ''} current={current} />
       </View>
-      <Modal visible={newOpen} transparent animationType="fade" onRequestClose={() => { setNewOpen(false); setAddError(null) }}>
-        <View style={styles.sheetScrim}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => { setNewOpen(false); setAddError(null) }} accessibilityLabel={t('Close')} />
-          <View style={[styles.newSheet, { backgroundColor: p.card, borderColor: p.line, marginBottom: insets.bottom + 12 }, shadow(3)]}>
-            <Pressable accessibilityRole="button" onPress={() => create('NewBot')} style={({ pressed }) => [styles.newRow, pressed && { backgroundColor: p.hover }]}>
-              <View style={[styles.newIcon, { backgroundColor: p.hover }]}><PlusIcon size={18} color={p.ink} /></View>
-              <Text style={[typeScale.settingsRow, { color: p.ink }]}>{t('Create new Bot')}</Text>
-            </Pressable>
+      <SafeModal variant="sheet" visible={newOpen} animationType="fade" backdropColor="rgba(0,0,0,0.25)" onRequestClose={() => { setNewOpen(false); setAddError(null) }}>
+        <View style={[styles.newSheet, { backgroundColor: p.card, borderColor: p.line }, shadow(3)]}>
+          <Pressable accessibilityRole="button" onPress={() => create('NewBot')} style={({ pressed }) => [styles.newRow, pressed && { backgroundColor: p.hover }]}>
+            <View style={[styles.newIcon, { backgroundColor: p.hover }]}><PlusIcon size={18} color={p.ink} /></View>
+            <Text style={[typeScale.settingsRow, { color: p.ink }]}>{t('Create new Bot')}</Text>
+          </Pressable>
+          <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: p.line, marginLeft: 64 }} />
+          <Pressable accessibilityRole="button" onPress={() => create('NewGroup')} style={({ pressed }) => [styles.newRow, pressed && { backgroundColor: p.hover }]}>
+            <View style={[styles.newIcon, { backgroundColor: p.hover }]}><PeopleIcon size={18} color={p.ink} /></View>
+            <Text style={[typeScale.settingsRow, { color: p.ink }]}>{t('Create group chat')}</Text>
+          </Pressable>
+          {canAddAgent ? <>
             <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: p.line, marginLeft: 64 }} />
-            <Pressable accessibilityRole="button" onPress={() => create('NewGroup')} style={({ pressed }) => [styles.newRow, pressed && { backgroundColor: p.hover }]}>
-              <View style={[styles.newIcon, { backgroundColor: p.hover }]}><PeopleIcon size={18} color={p.ink} /></View>
-              <Text style={[typeScale.settingsRow, { color: p.ink }]}>{t('Create group chat')}</Text>
+            <Pressable accessibilityRole="button" accessibilityState={{ busy: adding }} disabled={adding} onPress={() => void addAgent()} style={({ pressed }) => [styles.newRow, pressed && { backgroundColor: p.hover }]}>
+              <View style={[styles.newIcon, { backgroundColor: p.hover }]}><FishLogo size={20} /></View>
+              <Text style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]}>{t('Add DSH Agent')}</Text>
+              {adding ? <ActivityIndicator size="small" color={p.ink3} /> : null}
             </Pressable>
-            {canAddAgent ? <>
-              <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: p.line, marginLeft: 64 }} />
-              <Pressable accessibilityRole="button" accessibilityState={{ busy: adding }} disabled={adding} onPress={() => void addAgent()} style={({ pressed }) => [styles.newRow, pressed && { backgroundColor: p.hover }]}>
-                <View style={[styles.newIcon, { backgroundColor: p.hover }]}><FishLogo size={20} /></View>
-                <Text style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]}>{t('Add DSH Agent')}</Text>
-                {adding ? <ActivityIndicator size="small" color={p.ink3} /> : null}
-              </Pressable>
-            </> : null}
-            {addError !== null ? <Text style={[typeScale.small, { color: p.danger, paddingHorizontal: 16, paddingBottom: 12 }]} accessibilityRole="alert">{addError}</Text> : null}
-          </View>
+          </> : null}
+          {addError !== null ? <Text style={[typeScale.small, { color: p.danger, paddingHorizontal: 16, paddingBottom: 12 }]} accessibilityRole="alert">{addError}</Text> : null}
         </View>
-      </Modal>
+      </SafeModal>
       <View style={[styles.foot, { paddingBottom: insets.bottom + 8 }]}>
         <Pressable accessibilityRole="button" accessibilityLabel={t('Settings')} onPress={() => open({ kind: 'settings' })} hitSlop={4} style={[styles.round, { borderColor: p.line, backgroundColor: p.card }]}>
           <GearIcon size={18} color={p.ink2} />
@@ -602,7 +600,6 @@ const styles = StyleSheet.create({
   reconnectPill: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 5, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth, maxWidth: '100%' },
   search: { flexDirection: 'row', alignItems: 'center', gap: 8, marginHorizontal: 14, marginBottom: 8, borderRadius: 10, paddingHorizontal: 10, height: 36 },
   you: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4, height: 44 },
-  sheetScrim: { flex: 1, backgroundColor: 'rgba(0,0,0,0.25)', justifyContent: 'flex-end' },
   newSheet: { marginHorizontal: 12, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
   newRow: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56, paddingHorizontal: 14 },
   newIcon: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },

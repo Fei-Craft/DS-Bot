@@ -7,7 +7,7 @@ import { completeCloudSignIn, parseMobileAuthCallbackUrl, takeWebAuthCallbackPar
 import { GestureHandlerRootView } from 'react-native-gesture-handler'
 import { DefaultTheme, NavigationContainer, type NavigationState } from '@react-navigation/native'
 import { setLang } from './src/ui/i18n.ts'
-import { SafeAreaProvider } from 'react-native-safe-area-context'
+import { initialWindowMetrics, SafeAreaProvider } from 'react-native-safe-area-context'
 import { listComputers, loadComputer, loadIdentityWithMeta, onPrefsChange, readPrefs, setActiveComputer, type PhoneIdentity, type SavedComputer } from './src/store.ts'
 import { ComputersCtx, type ComputerActions } from './src/nav/computers.ts'
 import { startAppUpdateMonitor } from './src/team/app-update-store.ts'
@@ -25,6 +25,7 @@ import { DEMO, DemoProvider, TeamProvider, useTeam } from './src/team/context.ts
 import { ErrorBoundary } from './src/ui/error-boundary.tsx'
 import { avatarClock, noteInput } from './src/ui/avatar/host.ts'
 import { palette, ThemeContext, useTheme } from './src/ui/tokens.ts'
+import { useAndroidSystemBars } from './src/ui/system-bars.ts'
 import { Pair } from './src/screens/Pair.tsx'
 import ShellB from './src/nav/ShellB.tsx'
 import { BrowserSession } from './src/team/BrowserSession'
@@ -94,6 +95,7 @@ function ThemedShell({ lang, openLink, onOpenLinkHandled }: { lang?: string; ope
   // The marks move at the computer's motion levels (Settings → Appearance there), set
   // before the marks below are made (their effects run after this one).
   useLayoutEffect(() => { avatarClock.setPrefs(team?.prefs) }, [team?.prefs])
+  useAndroidSystemBars(dark, value.p.main)
   const navTheme = useMemo(() => ({
     dark,
     colors: {
@@ -305,10 +307,11 @@ export default function App() {
   const dark = useDark()
   const lang = useLang()
   const rootTheme = useMemo(() => ({ dark, p: palette(dark) }), [dark])
+  useAndroidSystemBars(dark, rootTheme.p.main)
   return (
     // A touch anywhere keeps the marks awake (avatar/clock.ts rests them after a while).
     <GestureHandlerRootView style={{ flex: 1 }} onTouchStart={noteInput}>
-      <SafeAreaProvider>
+      <SafeAreaProvider initialMetrics={initialWindowMetrics}>
         <ThemeContext.Provider value={rootTheme}>
           <ErrorBoundary>
             <BrowserSession><Boot lang={lang} /></BrowserSession>

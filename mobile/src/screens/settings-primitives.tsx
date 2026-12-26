@@ -1,16 +1,12 @@
 import { Children, Fragment } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
-import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { useInSheet } from '../nav/sheet.tsx'
+import { SafeScreen, type SafeEdge } from '../ui/safe-area.tsx'
 import { t } from '../ui/i18n.ts'
 import { ChevronLeftIcon, ChevronRightIcon } from '../ui/icons.tsx'
 import { radius, shadow, type as typeScale, useTheme } from '../ui/tokens.ts'
 
-export function SettingsScreen({ children }: { children: React.ReactNode }) {
-  const { p } = useTheme()
-  const insets = useSafeAreaInsets()
-  const inSheet = useInSheet()
-  return <View style={{ flex: 1, backgroundColor: p.main, paddingTop: inSheet ? 0 : insets.top }}>{children}</View>
+export function SettingsScreen({ children, edges }: { children: React.ReactNode; edges?: readonly SafeEdge[] }) {
+  return <SafeScreen edges={edges}>{children}</SafeScreen>
 }
 
 export function SettingsBack({ title, onBack }: { title: string; onBack: () => void }) {
