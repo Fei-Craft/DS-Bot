@@ -718,6 +718,570 @@ function makeScriptAdapter(script, { records = {}, engines = [] } = {}) {
   })
 }
 
+// The four observed before/after pairs include two compactions after an idle period.
+const acpDrops = [[509_863, 53_457], [383_156, 20_795], [361_856, 18_698], [512_581, 58_027]]
+const acpWindow = 1_048_576
+
+function compactionProbe(record) {
+  const route = 'local-antigravity'
+  const engine = new AcpEngine(route, ENGINES[route])
+  const saved = []
+  const callbacks = []
+  const adapter = new LocalAgentAdapter({
+    saveRecord: (_id, value) => saved.push(value),
+    onCompaction: (_id, info) => callbacks.push(info.compactions),
+  })
+  const live = adapter.createLive({ sessionId: 's1', route, spec: ENGINES[route], engine, model: 'default', record })
+  adapter.live.set('s1', live)
+  const session = engine.sessionFor('s1')
+  session.acpSessionId = 'probe'
+  session.running = true
+  Object.assign(live, { engineSession: session, cliSessionId: session.acpSessionId, started: true, state: 'running' })
+  session.push = event => adapter.observe(live, event)
+  const update = data => engine.onNotice('session/update', { sessionId: 'probe', update: data })
+  const usage = (used, size = acpWindow) => update({ sessionUpdate: 'usage_update', used, size })
+  const explicit = status => update({ sessionUpdate: 'compaction_update', status })
+  return { adapter, live, usage, update, explicit, saved, callbacks }
+}
+
+test('#4223: silent ACP drops refresh memory and reach the steward below the check line', async () => {
+  const { adapter, live, usage, saved, callbacks } = compactionProbe()
+  const run = localPart({ decision: 'compact' })
+  run.bot.model = live.route + '/default'
+  const agent = await run.rt.resolveAgent('s1')
+  agent.session.requestHeader().config.provider = live.route
+  run.rt.localAgentContext = id => adapter.contextOf(id)
+  const other = { kind: 'working-directory', text: 'keep' }
+  for (const [before, after] of acpDrops) {
+    live.promptHash = 'sent'
+    live.pendingContext = [
+      { kind: 'ds-bot-own-memory' }, { kind: 'ds-bot-group-memory' },
+      { kind: 'ds-bot-memory-update' }, { key: 'ds-bot-memory-recall' }, other,
+    ]
+    usage(before)
+    usage(after)
+    run.idle()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(adapter.contextOf('s1').used, after)
+  }
+  assert.equal(live.compactions, 4, 'each silent drop should count once')
+  assert.deepEqual(callbacks, [1, 2, 3, 4])
+  assert.deepEqual(saved.map(r => r.compactions), callbacks)
+  for (const [index, r] of saved.entries()) {
+    assert.equal(r.promptHash, undefined)
+    assert.deepEqual(r.pendingContext, [other])
+    assert.equal(r.context.used, acpDrops[index][1])
+  }
+  assert.equal(live.promptHash, undefined)
+  assert.deepEqual(live.pendingContext, [other])
+  assert.equal(adapter.recordOf(live).compactions, 4)
+  assert.deepEqual(run.calls.asks.map(prompt => Number(prompt.match(/Condensed so far in this conversation: (\d+)/)?.[1])), callbacks)
+  assert.equal(run.calls.compacts.length, 0)
+  assert.equal(run.bot.sessionId, 's1')
+  assert.deepEqual(run.warnings, [])
+})
+
+test('#4223: the next ACP prompt receives the team instructions once after a silent drop', async t => {
+  const adapter = makeScriptAdapter(`
+    let prompts = 0
+    const send = msg => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\\n')
+    const update = data => send({ method: 'session/update', params: { sessionId: 'probe', update: data } })
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method, params } = JSON.parse(line)
+      if (id === undefined) return
+      if (method === 'initialize') return send({ id, result: { protocolVersion: 1, agentCapabilities: {} } })
+      if (method === 'session/new') return send({ id, result: { sessionId: 'probe' } })
+      if (method !== 'session/prompt') return send({ id, result: {} })
+      const count = params.prompt.map(b => b.text ?? '').join('').split('TEAM_MARKER').length - 1
+      if (++prompts === 1) {
+        for (const used of [509863, 53457]) update({ sessionUpdate: 'usage_update', used, size: 1048576 })
+      }
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: String(count) } })
+      send({ id, result: { stopReason: 'end_turn' } })
+    })
+  `)
+  t.after(() => adapter.dispose())
+  const history = [system('sys', 'TEAM_MARKER')]
+  const counts = []
+  for (const id of ['one', 'two', 'three']) {
+    history.push(user(id, id))
+    counts.push((await turn(adapter, 's1', history)).text)
+  }
+  assert.deepEqual(counts, ['1', '1', '0'], 'instructions should return on the second prompt only')
+})
+
+test('#4223: a usage drop and an explicit ACP completion count only once in either order', () => {
+  for (const order of ['during', 'before', 'after', 'late-devin']) {
+    const { live, usage, explicit, callbacks } = compactionProbe()
+    usage(509_863)
+    if (order === 'during') explicit('started')
+    if (order === 'before') explicit('completed')
+    usage(53_457)
+    if (order === 'during') assert.equal(live.compactions, 0)
+    if (order === 'late-devin') live.engine.onNotice('_cognition.ai/compaction', { sessionId: 'probe', status: 'completed' })
+    else if (order !== 'before') explicit('completed')
+    assert.equal(live.compactions, 1, order)
+    assert.deepEqual(callbacks, [1], order)
+  }
+})
+
+test('#4223: cold, changed, incomplete and modest usage samples keep the existing context epoch', () => {
+  for (const scenario of ['cold', 'window', 'model', 'missing', 'zero', 'relative', 'absolute']) {
+    const { adapter, live, usage, callbacks } = compactionProbe({ context: { used: 509_863, size: acpWindow }, promptHash: 'sent' })
+    live.pendingContext = [{ kind: 'ds-bot-own-memory' }]
+    if (scenario !== 'cold') usage(scenario === 'relative' ? 900_000 : scenario === 'absolute' ? 120_000 : 509_863)
+    if (scenario === 'model') live.model = 'other'
+    if (scenario === 'missing') adapter.observe(live, { type: 'context', size: acpWindow })
+    else if (scenario === 'zero') usage(0)
+    else if (scenario === 'window') usage(53_457, 262_000)
+    else if (scenario === 'relative') usage(750_000)
+    else if (scenario === 'absolute') usage(40_000)
+    else usage(53_457)
+    assert.equal(live.compactions, 0, scenario)
+    assert.equal(live.promptHash, 'sent', scenario)
+    assert.equal(live.pendingContext.length, 1, scenario)
+    assert.deepEqual(callbacks, [], scenario)
+  }
+})
+
+test('#4223: an ACP model change on the same route is not a compaction', () => {
+  const { live, update, usage, callbacks } = compactionProbe()
+  const options = ['a', 'b'].map(value => ({ name: value, value }))
+  const select = currentValue => update({
+    sessionUpdate: 'config_option_update',
+    configOptions: [{ id: 'model', category: 'model', name: 'Model', currentValue, options }],
+  })
+  select('a')
+  usage(509_863)
+  select('b')
+  assert.equal(live.engineSession.modelChangeGeneration, 1)
+  usage(53_457)
+  assert.equal(live.compactions, 0)
+  assert.deepEqual(callbacks, [])
+})
+
+test('#4223: a dropped ACP resume starts fresh without counting the old occupancy', async t => {
+  const records = { s1: { route: 'local-acp-fake', model: 'default', cliSessionId: 'previous', compactions: 3, context: { used: 235_000, size: 262_000 } } }
+  const adapter = makeAdapter({ args: ['--fail-load'], records })
+  adapter.deps.cwdFor = async () => tmpdir()
+  t.after(() => adapter.dispose())
+  const notices = []
+  adapter.deps.onCompaction = (_id, info) => notices.push(info.reason)
+  await turn(adapter, 's1', [user('m1', 'new request')])
+  assert.deepEqual(notices, ['resume-dropped'])
+  assert.equal(adapter.contextOf('s1').compactions, 0)
+  assert.notEqual(records.s1.cliSessionId, 'previous')
+})
+
+test('#4223: native Codex and Claude usage samples still rely on explicit compaction', () => {
+  for (const route of ['local-codex-cli', 'local-claude-code']) {
+    const { adapter, live, callbacks } = compactionProbe()
+    live.spec = ENGINES[route]
+    live.route = route
+    for (const used of [509_863, 53_457]) adapter.observe(live, { type: 'context', used, size: acpWindow })
+    assert.equal(live.compactions, 0, route)
+    adapter.observe(live, { type: 'compaction', status: 'completed' })
+    assert.deepEqual(callbacks, [1], route)
+  }
+})
+
+// Drives the real AcpEngine.prompt() through adapter.startTurn with a stubbed ACP peer
+// transport (no child process, no POSIX assumptions) so beforeDispatch(true), promptSeq
+// increments, session/prompt onSent, live.push and rollbackUnread all run for real.
+function compactionLifecycleProbe({ holdModeGate } = {}) {
+  const p = compactionProbe()
+  const { adapter, live, usage, explicit, update, callbacks } = p
+  adapter.deps.record ??= () => undefined
+  const engine = live.engine
+  const session = live.engineSession
+  session.push = event => live.push(event)
+  live.turnConfirmed = true
+  live.dispatched = false
+  live.state = 'idle'
+  live.promptHash = 'hash-before'
+  live.handed = 1
+  const peerRequests = []
+  const rpcs = []
+  engine.peer = {
+    notify() {},
+    request(method, params, opts) {
+      const deferred = Promise.withResolvers()
+      peerRequests.push({ method, params, opts })
+      rpcs.push(deferred)
+      opts?.onSent?.()
+      return deferred.promise
+    },
+  }
+  engine.ensure = async () => engine.peer
+  engine.waitForPrompt = async () => {}
+  engine.modeHeld = () => true
+  engine.holdMode = holdModeGate ? async () => holdModeGate.promise : async () => {}
+  const confirmText = text => update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
+  const startPrompt = () => adapter.startTurn(live, [{ type: 'text', text: 'hello' }], AbortSignal.timeout(30_000), undefined)
+  const seedHandoff = () => {
+    const flushedMemory = { id: 'flushed-mem', kind: 'ds-bot-own-memory', text: 'unconfirmed memory snapshot' }
+    const keepOther = { kind: 'working-directory', text: 'keep' }
+    adapter.markHanded(live, 2, 'hash-sent', 'hash-before')
+    live.promptHash = 'hash-sent'
+    live.flushedContext = [flushedMemory]
+    live.pendingContext = [keepOther]
+    return { flushedMemory, keepOther }
+  }
+  const cleanup = () => {
+    for (const rpc of rpcs) rpc.resolve({ stopReason: 'end_turn' })
+    adapter.dispose()
+  }
+  return { adapter, live, session, engine, usage, explicit, update, confirmText, startPrompt, seedHandoff, callbacks, peerRequests, rpcs, cleanup }
+}
+
+const flushTicks = async (n = 4) => { for (let i = 0; i < n; i += 1) await new Promise(resolve => setImmediate(resolve)) }
+
+test('#4223 R2 (a): real ACP prompt clears pendingAttempt before confirmation; steep drop stays deferred and rolls back fully on unread failure', async (t) => {
+  const env = compactionLifecycleProbe()
+  t.after(env.cleanup)
+  env.usage(509_863)
+  const handoff = env.seedHandoff()
+  await env.startPrompt()
+  await flushTicks()
+
+  assert.equal(env.peerRequests.length, 1)
+  assert.equal(env.peerRequests[0].method, 'session/prompt')
+  // Production state right after AcpEngine.prompt's beforeDispatch(true) + session/prompt send:
+  assert.equal(env.live.pendingAttempt, undefined, 'beforeDispatch(true) must have cleared pendingAttempt')
+  assert.equal(env.live.dispatched, true, 'session/prompt must be on the wire')
+  assert.equal(env.live.turnConfirmed, false, 'turn is still unconfirmed before first reply event')
+  assert.equal(env.session.promptSeq, 1)
+
+  env.usage(53_457)
+  assert.equal(env.live.compactions, 0, 'steep drop before turn confirmation must be deferred even with pendingAttempt cleared')
+  assert.deepEqual(env.callbacks, [], 'no onCompaction callback before turn confirmation')
+  assert.equal(env.live.promptHash, 'hash-sent', 'deferred compaction must not clear promptHash early')
+
+  // Fail before confirmation on the wire (real AcpEngine rejection path), then run unread rollback.
+  env.rpcs[0].reject(Object.assign(new Error('agent failed before confirming turn'), { code: -32603 }))
+  await flushTicks()
+  assert.equal(env.live.turnConfirmed, false)
+  env.adapter.rollbackUnread(env.live, 's1')
+
+  assert.equal(env.live.compactions, 0, 'compactions must stay unadvanced after rollback')
+  assert.equal(env.adapter.recordOf(env.live).compactions ?? 0, 0, 'saved context epoch must stay unadvanced')
+  assert.deepEqual(env.callbacks, [], 'onCompaction must never have fired')
+  assert.equal(env.live.promptHash, 'hash-before', 'promptHash must roll back to promptHashBefore')
+  assert.equal(env.live.handed, 1, 'handed marker must roll back to handedBefore')
+  assert.ok(env.live.pendingContext.some(entry => entry === handoff.flushedMemory), 'flushed memory context must be restored')
+  assert.ok(env.live.pendingContext.some(entry => entry === handoff.keepOther))
+  assert.equal(env.live.deferredInferredCompaction, undefined, 'deferred record must be discarded')
+  assert.equal(env.live.lastContextSample?.used, 509_863, 'lastContextSample must return to pre-drop baseline')
+  assert.equal(env.live.context?.used, 509_863, 'live.context must roll back in lockstep with lastContextSample')
+  assert.equal(env.adapter.recordOf(env.live).context?.used, 509_863, 'persisted context must roll back to pre-drop baseline')
+})
+
+test('#4223 R2 (b-post): drop deferred after promptSeq increment commits once on confirmation and dedups trailing explicit completed', async (t) => {
+  const env = compactionLifecycleProbe()
+  t.after(env.cleanup)
+  env.usage(509_863)
+  await env.startPrompt()
+  await flushTicks()
+  assert.equal(env.session.promptSeq, 1)
+  assert.equal(env.live.pendingAttempt, undefined)
+  assert.equal(env.live.turnConfirmed, false)
+
+  env.usage(53_457)
+  assert.equal(env.live.compactions, 0)
+  env.confirmText('first confirmed output')
+  assert.equal(env.live.compactions, 1, 'deferred compaction commits exactly once on first confirming text')
+  assert.deepEqual(env.callbacks, [1])
+
+  env.explicit('completed')
+  assert.equal(env.live.compactions, 1, 'same-turn trailing explicit completed must dedup against committed inferred compaction')
+  assert.deepEqual(env.callbacks, [1])
+})
+
+test('#4223 R2 (b-pre): drop deferred before promptSeq increment still records current promptSeq for trailing completed dedup', async (t) => {
+  const holdModeGate = Promise.withResolvers()
+  const env = compactionLifecycleProbe({ holdModeGate })
+  t.after(env.cleanup)
+  env.usage(509_863)
+  const started = env.startPrompt()
+  await flushTicks()
+  // ACP prompt is still awaiting holdMode: before beforeDispatch(true) and before promptSeq += 1.
+  assert.equal(env.session.promptSeq ?? 0, 0, 'promptSeq has not incremented yet inside AcpEngine.prompt holdMode')
+  assert.equal(env.live.turnConfirmed, false)
+  assert.equal(env.peerRequests.length, 0)
+
+  env.usage(53_457)
+  assert.equal(env.live.compactions, 0, 'drop during pre-dispatch holdMode is deferred')
+
+  holdModeGate.resolve()
+  await started
+  await flushTicks()
+  assert.equal(env.session.promptSeq, 1, 'AcpEngine.prompt incremented promptSeq after defer')
+  assert.equal(env.live.pendingAttempt, undefined, 'beforeDispatch(true) ran during continuation')
+  assert.equal(env.live.turnConfirmed, false)
+
+  env.confirmText('confirmed after promptSeq advanced')
+  assert.equal(env.live.compactions, 1)
+  assert.deepEqual(env.callbacks, [1])
+  env.explicit('completed')
+  assert.equal(env.live.compactions, 1, 'trailing explicit completed must dedup using current promptSeq, not stale defer-time promptSeq')
+  assert.deepEqual(env.callbacks, [1])
+})
+
+test('#4223 R2 (c): unconfirmed inferred drop plus bare explicit completed merge once and both roll back or commit once', async (t) => {
+  // Rollback branch: drop + bare completed merge into one deferred entry and rollback leaves zero dirty state.
+  const rolled = compactionLifecycleProbe()
+  t.after(rolled.cleanup)
+  rolled.usage(509_863)
+  const handoff = rolled.seedHandoff()
+  await rolled.startPrompt()
+  await flushTicks()
+  rolled.usage(53_457)
+  rolled.explicit('completed')
+  assert.equal(rolled.live.compactions, 0, 'bare explicit completed during unconfirmed turn must not record immediately')
+  assert.deepEqual(rolled.callbacks, [])
+  assert.ok(rolled.live.deferredInferredCompaction !== undefined)
+
+  rolled.adapter.rollbackUnread(rolled.live, 's1')
+  assert.equal(rolled.live.compactions, 0)
+  assert.deepEqual(rolled.callbacks, [])
+  assert.equal(rolled.live.deferredInferredCompaction, undefined)
+  assert.equal(rolled.live.lastContextSample?.used, 509_863)
+  assert.equal(rolled.live.promptHash, 'hash-before')
+  assert.ok(rolled.live.pendingContext.some(entry => entry === handoff.flushedMemory))
+
+  // Confirm branch: merged deferred records exactly once and trailing duplicate completed dedups.
+  const confirmed = compactionLifecycleProbe()
+  t.after(confirmed.cleanup)
+  confirmed.usage(509_863)
+  await confirmed.startPrompt()
+  await flushTicks()
+  confirmed.usage(53_457)
+  confirmed.explicit('completed')
+  assert.equal(confirmed.live.compactions, 0)
+  confirmed.confirmText('ok')
+  assert.equal(confirmed.live.compactions, 1, 'merged drop + explicit completed must commit once, not twice')
+  assert.deepEqual(confirmed.callbacks, [1])
+  confirmed.explicit('completed')
+  assert.equal(confirmed.live.compactions, 1)
+  assert.deepEqual(confirmed.callbacks, [1])
+
+  // Idle boundary: with no unconfirmed turn (turnConfirmed === true), explicit completed still records immediately.
+  const idle = compactionLifecycleProbe()
+  t.after(idle.cleanup)
+  assert.equal(idle.live.turnConfirmed, true)
+  idle.explicit('completed')
+  assert.equal(idle.live.compactions, 1, 'idle explicit completed without started is unchanged')
+  assert.deepEqual(idle.callbacks, [1])
+})
+
+test('#4223 Margo-2: late-compaction dedup closes after regrowth or next turn and preserves usage baseline', () => {
+  // (a) Regrowth below the old peak (53_457 -> 300_000 < 509_863) must allow a second explicit completed compaction.
+  const regrowth = compactionProbe()
+  regrowth.usage(509_863)
+  regrowth.usage(53_457)
+  assert.equal(regrowth.live.compactions, 1)
+  regrowth.usage(300_000)
+  regrowth.explicit('completed')
+  assert.equal(regrowth.live.compactions, 2, 'second explicit completed compaction after regrowth must count')
+  assert.deepEqual(regrowth.callbacks, [1, 2])
+
+  // (b) Deduping an immediate trailing explicit completion must keep lastContextSample so a later drop still infers.
+  const preserved = compactionProbe()
+  preserved.usage(509_863)
+  preserved.usage(53_457)
+  assert.equal(preserved.live.compactions, 1)
+  preserved.explicit('completed')
+  assert.equal(preserved.live.compactions, 1, 'immediate trailing completion must deduplicate')
+  assert.equal(preserved.live.lastContextSample?.used, 53_457, 'dedup must preserve lastContextSample baseline')
+  preserved.usage(300_000)
+  preserved.usage(53_000)
+  assert.equal(preserved.live.compactions, 2, 'second silent drop after deduped notification must infer')
+  assert.deepEqual(preserved.callbacks, [1, 2])
+
+  // (c) Advancing promptSeq clears the dedup window even before usage grows.
+  const nextTurn = compactionProbe()
+  nextTurn.usage(509_863)
+  nextTurn.usage(53_457)
+  assert.equal(nextTurn.live.compactions, 1)
+  nextTurn.live.engineSession.promptSeq = 1
+  nextTurn.explicit('completed')
+  assert.equal(nextTurn.live.compactions, 2, 'new turn explicit completion must not be swallowed')
+  assert.deepEqual(nextTurn.callbacks, [1, 2])
+})
+
+test('#4223 review fixes: non-ACP explicit completion stays immediate, and unconfirmed ACP started+completed defers cleanly', async (t) => {
+  // 1. Non-ACP engines never defer bare explicit completed even when turnConfirmed is false.
+  for (const route of ['local-codex-cli', 'local-claude-code']) {
+    const { adapter, live, callbacks } = compactionProbe()
+    live.spec = ENGINES[route]
+    live.route = route
+    live.turnConfirmed = false
+    adapter.observe(live, { type: 'compaction', status: 'completed' })
+    assert.equal(live.compactions, 1, route)
+    assert.equal(live.context?.stale, true, route)
+    assert.equal(live.deferredInferredCompaction, undefined, route)
+    assert.deepEqual(callbacks, [1], route)
+  }
+
+  // 2. Unconfirmed ACP drop -> started -> completed preserves defer and rolls back both or commits once.
+  const rolled = compactionLifecycleProbe()
+  t.after(rolled.cleanup)
+  const patches = []
+  rolled.adapter.deps.patchRecord = (_id, patch) => patches.push(structuredClone(patch))
+  rolled.usage(509_863)
+  await rolled.startPrompt()
+  await flushTicks()
+  rolled.usage(53_457)
+  rolled.explicit('started')
+  assert.ok(rolled.live.deferredInferredCompaction !== undefined, 'started must not wipe existing deferred drop')
+  rolled.explicit('completed')
+  assert.equal(rolled.live.compactions, 0, 'started+completed during unconfirmed ACP turn must defer')
+  assert.deepEqual(rolled.callbacks, [])
+  rolled.adapter.rollbackUnread(rolled.live, 's1')
+  assert.equal(rolled.live.compactions, 0)
+  assert.equal(rolled.live.deferredInferredCompaction, undefined)
+  assert.equal(rolled.live.lastContextSample?.used, 509_863)
+  assert.equal(rolled.live.context?.used, 509_863)
+  assert.equal(patches.at(-1)?.context?.used, 509_863, 'rollbackUnread branch without handedBefore must patchRecord pre-drop context')
+
+  const confirmed = compactionLifecycleProbe()
+  t.after(confirmed.cleanup)
+  confirmed.usage(509_863)
+  await confirmed.startPrompt()
+  await flushTicks()
+  confirmed.usage(53_457)
+  confirmed.explicit('started')
+  confirmed.explicit('completed')
+  assert.equal(confirmed.live.compactions, 0)
+  confirmed.confirmText('ok')
+  assert.equal(confirmed.live.compactions, 1)
+  assert.deepEqual(confirmed.callbacks, [1])
+
+  // 3. Unconfirmed ACP drop -> started -> failed preserves the deferred silent drop.
+  const failedExplicit = compactionLifecycleProbe()
+  t.after(failedExplicit.cleanup)
+  failedExplicit.usage(509_863)
+  await failedExplicit.startPrompt()
+  await flushTicks()
+  failedExplicit.usage(53_457)
+  failedExplicit.explicit('started')
+  failedExplicit.explicit('failed')
+  assert.ok(failedExplicit.live.deferredInferredCompaction !== undefined)
+  failedExplicit.confirmText('ok')
+  assert.equal(failedExplicit.live.compactions, 1)
+  assert.deepEqual(failedExplicit.callbacks, [1])
+
+  // 4. Unconfirmed ACP started -> completed with no prior drop also defers.
+  const explicitOnly = compactionLifecycleProbe()
+  t.after(explicitOnly.cleanup)
+  explicitOnly.usage(200_000)
+  await explicitOnly.startPrompt()
+  await flushTicks()
+  explicitOnly.explicit('started')
+  explicitOnly.explicit('completed')
+  assert.equal(explicitOnly.live.compactions, 0)
+  explicitOnly.adapter.rollbackUnread(explicitOnly.live, 's1')
+  assert.equal(explicitOnly.live.compactions, 0)
+  assert.equal(explicitOnly.live.context?.used, 200_000)
+})
+
+test('#4223 review fixes: pre-wire drop injects instructions before session/prompt, and stopTurn/startTurn/closeLive clear stale defers', async (t) => {
+  // 1. Drop during pre-dispatch holdMode injects team instructions into the outgoing session/prompt.
+  const holdModeGate = Promise.withResolvers()
+  const pre = compactionLifecycleProbe({ holdModeGate })
+  t.after(pre.cleanup)
+  pre.usage(509_863)
+  pre.live.lastInstructions = 'TEAM_MARKER_PREWIRE'
+  pre.live.lastInstructionsSent = false
+  const started = pre.startPrompt()
+  await flushTicks()
+  pre.usage(53_457)
+  assert.equal(pre.live.compactions, 0)
+  holdModeGate.resolve()
+  await started
+  await flushTicks()
+  assert.equal(pre.peerRequests.length, 1)
+  const sentText = pre.peerRequests[0].params.prompt.map(b => b.text ?? '').join('\n')
+  assert.match(sentText, /TEAM_MARKER_PREWIRE/, 'outgoing session/prompt must carry refreshed team instructions')
+  pre.confirmText('ok')
+  assert.equal(pre.live.compactions, 1)
+
+  // 2. stopTurn clears dangling defer and restores consistent context/lastContextSample.
+  const stopped = compactionLifecycleProbe()
+  t.after(stopped.cleanup)
+  const stopPatches = []
+  stopped.adapter.deps.record = () => ({ context: { used: 509_863, size: acpWindow }, compactions: 0 })
+  stopped.adapter.deps.patchRecord = (_id, patch) => stopPatches.push(structuredClone(patch))
+  stopped.usage(509_863)
+  await stopped.startPrompt()
+  await flushTicks()
+  stopped.usage(53_457)
+  assert.ok(stopped.live.deferredInferredCompaction !== undefined)
+  stopped.adapter.stopTurn(stopped.live, 'stopped')
+  assert.equal(stopped.live.deferredInferredCompaction, undefined)
+  assert.equal(stopped.live.lastContextSample?.used, 509_863)
+  assert.equal(stopped.live.context?.used, 509_863)
+  assert.equal(stopPatches.at(-1)?.context?.used, 509_863)
+
+  // 3. startTurn discards any leftover defer before beginning a new turn.
+  const staleStart = compactionLifecycleProbe()
+  t.after(staleStart.cleanup)
+  staleStart.usage(509_863)
+  await staleStart.startPrompt()
+  await flushTicks()
+  staleStart.usage(53_457)
+  assert.ok(staleStart.live.deferredInferredCompaction !== undefined)
+  await staleStart.startPrompt()
+  await flushTicks()
+  assert.equal(staleStart.live.deferredInferredCompaction, undefined)
+  assert.equal(staleStart.live.context?.used, 509_863)
+  assert.equal(staleStart.live.lastContextSample?.used, 509_863)
+
+  // 4. closeLive discards dangling defer before flushContext so 53_457 is never saved with compactions=0.
+  const closed = compactionLifecycleProbe()
+  const savedOnClose = []
+  closed.adapter.deps.record = () => ({ context: { used: 509_863, size: acpWindow }, compactions: 0 })
+  closed.adapter.deps.saveRecord = (_id, rec) => savedOnClose.push(structuredClone(rec))
+  closed.usage(509_863)
+  await closed.startPrompt()
+  await flushTicks()
+  closed.usage(53_457)
+  await closed.adapter.closeLive(closed.live, { idle: true })
+  assert.equal(savedOnClose.at(-1)?.context?.used, 509_863)
+  assert.equal(savedOnClose.at(-1)?.compactions ?? 0, 0)
+  closed.cleanup()
+})
+
+test('#4223 review fixes: queued usage_update keeps enqueue-time model snapshot and requires matching explicit window sizes', () => {
+  // 1. Same-chunk usage(a) -> config_option_update(b) -> usage(b) must not relabel usage(a) as model b.
+  const p = compactionProbe()
+  const queued = []
+  p.live.engineSession.push = event => queued.push(event)
+  const opts = ['a', 'b'].map(value => ({ name: value, value }))
+  const select = currentValue => p.update({
+    sessionUpdate: 'config_option_update',
+    configOptions: [{ id: 'model', category: 'model', name: 'Model', currentValue, options: opts }],
+  })
+  select('a')
+  p.usage(509_000)
+  select('b')
+  p.usage(50_000)
+  for (const event of queued) p.adapter.observe(p.live, event)
+  assert.equal(p.live.compactions, 0)
+  assert.deepEqual(p.callbacks, [])
+
+  // 2. Unknown baseline window or omitted size must not infer a same-window compaction.
+  const unknownBase = compactionProbe()
+  unknownBase.update({ sessionUpdate: 'usage_update', used: 509_863 })
+  unknownBase.update({ sessionUpdate: 'usage_update', used: 53_457, size: 200_000 })
+  assert.equal(unknownBase.live.compactions, 0)
+
+  const omittedNext = compactionProbe()
+  omittedNext.update({ sessionUpdate: 'usage_update', used: 509_863, size: acpWindow })
+  omittedNext.update({ sessionUpdate: 'usage_update', used: 53_457 })
+  assert.equal(omittedNext.live.compactions, 0)
+})
+
 test('dispose() unblocks when a non-isolated ACP ask() is stuck waiting in engine.open()', async (t) => {
   const hangOpenScript = `
     let buf = ''
