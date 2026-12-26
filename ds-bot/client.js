@@ -1862,6 +1862,7 @@ var init_zh = __esm({
       "Search or enter address": "搜索或输入网址",
       "This page didn’t load": "页面没有加载出来",
       "Try again": "重试",
+      "Use Bot Browser": "使用 Bot Browser",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "在这里打开网页，{name} 就能和你一起读。登录状态和 cookie 只属于 {name}，其他 Bot 看不到。",
       "Only http and https addresses open here.": "这里只能打开 http 和 https 地址。",
       "The page crashed.": "页面崩溃了。",
@@ -3661,7 +3662,11 @@ var init_zh = __esm({
       [/^A theme needs a name and its light and dark colors$/, "这个主题缺少名称或浅色、深色的颜色"],
       [/^A theme needs a name$/, "主题需要一个名称"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "主题 $1.$2 必须是 #rrggbb 颜色"],
-      [/^You can keep at most (\d+) themes of your own$/, "自己的主题最多 $1 套"]
+      [/^You can keep at most (\d+) themes of your own$/, "自己的主题最多 $1 套"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "插件「$1」未安装在当前配置中。"],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "插件「$1」已在引擎插件中停用。"],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "插件「$1」尚未加载。"]
     ];
     LOCAL_AGENT_HOST_ERRORS = [
       [/^(.+?) did not switch to the model (.+?): ([\s\S]+?)(?:\.\s*Pick another model in the Bot's settings\.?)?$/, "$1 无法切换模型 $2：$3。请在 Bot 设置中更换模型"],
@@ -6105,6 +6110,7 @@ var init_ja = __esm({
       "Search or enter address": "検索またはアドレスを入力",
       "This page didn’t load": "このページを読み込めませんでした",
       "Try again": "再試行",
+      "Use Bot Browser": "Bot Browser を使用",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "ここでページを開くと、{name} と一緒に閲覧できます。ログイン状態や Cookie は {name} 専用で、他の Bot からは見えません。",
       "Only http and https addresses open here.": "ここでは http と https のアドレスのみ開けます。",
       "The page crashed.": "ページがクラッシュしました。",
@@ -8484,7 +8490,11 @@ var init_ja = __esm({
       [/^A theme needs a name and its light and dark colors$/, "テーマには名前とライト・ダークの色が必要です"],
       [/^A theme needs a name$/, "テーマには名前が必要です"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "テーマ $1.$2 は #rrggbb 形式の色にしてください"],
-      [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"]
+      [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "プラグイン「$1」はこのプロファイルにインストールされていません。"],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "プラグイン「$1」はエンジンプラグインで無効になっています。"],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "プラグイン「$1」はまだ読み込まれていません。"]
     ];
     DSH_JA = {
       "common": {
@@ -10890,6 +10900,7 @@ var init_ko = __esm({
       "Search or enter address": "검색 또는 주소 입력",
       "This page didn’t load": "페이지를 불러오지 못했습니다",
       "Try again": "재시도",
+      "Use Bot Browser": "Bot Browser 사용",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "여기서 웹페이지를 열면 {name}이(가) 함께 읽을 수 있습니다. 로그인 상태와 쿠키는 {name}에게만 유지되며 다른 Bot은 볼 수 없습니다.",
       "Only http and https addresses open here.": "여기서는 http 및 https 주소만 열 수 있습니다.",
       "The page crashed.": "페이지에 오류가 발생했습니다.",
@@ -13279,7 +13290,11 @@ var init_ko = __esm({
       [/^A theme needs a name and its light and dark colors$/, "테마에는 이름과 라이트·다크 색상이 필요합니다"],
       [/^A theme needs a name$/, "테마에는 이름이 필요합니다"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "테마 $1.$2 은(는) #rrggbb 색상이어야 합니다"],
-      [/^You can keep at most (\d+) themes of your own$/, "내 테마는 최대 $1개까지입니다"]
+      [/^You can keep at most (\d+) themes of your own$/, "내 테마는 최대 $1개까지입니다"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, '플러그인 "$1"이(가) 이 프로필에 설치되어 있지 않습니다.'],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, '플러그인 "$1"이(가) 엔진 플러그인에서 비활성화되어 있습니다.'],
+      [/^Plugin "(.+)" is not loaded yet\.$/, '플러그인 "$1"이(가) 아직 로드되지 않았습니다.']
     ];
     DSH_KO = {
       common: {
@@ -15685,6 +15700,7 @@ var init_es = __esm({
       "Search or enter address": "Buscar o introducir dirección",
       "This page didn’t load": "Esta página no se cargó",
       "Try again": "Intentar de nuevo",
+      "Use Bot Browser": "Usar Bot Browser",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "Abre una página aquí y {name} podrá leerla contigo. Los inicios de sesión y las cookies se quedan en {name}; otros Bots nunca los ven.",
       "Only http and https addresses open here.": "Aquí solo se abren direcciones http y https.",
       "The page crashed.": "La página falló.",
@@ -18074,7 +18090,11 @@ var init_es = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Un tema necesita un nombre y sus colores claros y oscuros"],
       [/^A theme needs a name$/, "Un tema necesita un nombre"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "El color $1.$2 del tema debe ser #rrggbb"],
-      [/^You can keep at most (\d+) themes of your own$/, "Puedes tener como máximo $1 temas propios"]
+      [/^You can keep at most (\d+) themes of your own$/, "Puedes tener como máximo $1 temas propios"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "El plugin «$1» no está instalado en este perfil."],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "El plugin «$1» está desactivado en Plugins del motor."],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "El plugin «$1» aún no se ha cargado."]
     ];
     DSH_ES = {
       common: {
@@ -20445,6 +20465,7 @@ var init_fr = __esm({
       "Search or enter address": "Rechercher ou saisir une adresse",
       "This page didn’t load": "Cette page ne s’est pas chargée",
       "Try again": "Réessayer",
+      "Use Bot Browser": "Utiliser Bot Browser",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "Ouvrez une page ici pour que {name} puisse la lire avec vous. Les identifiants et les cookies restent propres à {name} ; les autres Bots n’y ont jamais accès.",
       "Only http and https addresses open here.": "Seules les adresses http et https s’ouvrent ici.",
       "The page crashed.": "La page a planté.",
@@ -22824,7 +22845,11 @@ var init_fr = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Un thème a besoin d'un nom et de ses couleurs claires et sombres"],
       [/^A theme needs a name$/, "Un thème a besoin d'un nom"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "La couleur $1.$2 du thème doit être au format #rrggbb"],
-      [/^You can keep at most (\d+) themes of your own$/, "Vous pouvez garder au plus $1 thèmes à vous"]
+      [/^You can keep at most (\d+) themes of your own$/, "Vous pouvez garder au plus $1 thèmes à vous"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "L’extension « $1 » n’est pas installée dans ce profil."],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "L’extension « $1 » est désactivée dans Extensions du moteur."],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "L’extension « $1 » n’est pas encore chargée."]
     ];
     DSH_FR = {
       "common": {
@@ -25230,6 +25255,7 @@ var init_de = __esm({
       "Search or enter address": "Suchen oder Adresse eingeben",
       "This page didn’t load": "Diese Seite konnte nicht geladen werden",
       "Try again": "Erneut versuchen",
+      "Use Bot Browser": "Bot Browser verwenden",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "Öffne hier eine Webseite, damit {name} sie gemeinsam mit dir lesen kann. Anmeldungen und Cookies gehören nur {name}; andere Bots sehen sie nie.",
       "Only http and https addresses open here.": "Hier können nur http- und https-Adressen geöffnet werden.",
       "The page crashed.": "Die Seite ist abgestürzt.",
@@ -27619,7 +27645,11 @@ var init_de = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Ein Design braucht einen Namen und seine hellen und dunklen Farben"],
       [/^A theme needs a name$/, "Ein Design braucht einen Namen"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "Die Designfarbe $1.$2 muss eine #rrggbb-Farbe sein"],
-      [/^You can keep at most (\d+) themes of your own$/, "Du kannst höchstens $1 eigene Designs behalten"]
+      [/^You can keep at most (\d+) themes of your own$/, "Du kannst höchstens $1 eigene Designs behalten"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "Das Plugin „$1“ ist in diesem Profil nicht installiert."],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "Das Plugin „$1“ ist in den Engine-Plugins deaktiviert."],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "Das Plugin „$1“ wurde noch nicht geladen."]
     ];
     DSH_DE = {
       common: {
@@ -41871,7 +41901,16 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     groupRelayReplies: (sessionId, preview) => call2("group-relay-replies", { sessionId, preview }).catch(() => null),
     earlier: (sessionId, cursor, deliverables = false) => call2("earlier", { sessionId, cursor: cursor ?? null, ...deliverables ? { deliverables: true } : {} }),
     // Hours come back in this browser's time zone, so days start at local midnight.
-    usage: () => call2("usage", { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+    usage: (options) => call2("usage", {
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      ...options && typeof options === "object" ? {
+        ...Number.isFinite(options.sinceMs) ? { sinceMs: options.sinceMs } : {},
+        ...Number.isFinite(options.untilMs) ? { untilMs: options.untilMs } : {},
+        ...typeof options.ownerKey === "string" && options.ownerKey !== "" ? { ownerKey: options.ownerKey } : {},
+        ...typeof options.focusKey === "string" && options.focusKey !== "" ? { focusKey: options.focusKey } : {},
+        ...options.includeMeta === true ? { includeMeta: true } : {}
+      } : {}
+    }),
     // The details panel's status line: turns, speed, cache hits and context for one Bot.
     runStats: (botId) => call2("run-stats", { botId }),
     // `summarize` starts a summary when the entries changed; `regenerate` always does.
@@ -46389,10 +46428,10 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-plg-grid>.bt-plg-tile{margin:0;padding:10px 12px;border:.5px solid var(--bt-glass-rim);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
 .bt-plg-grid>.bt-plg-tile:hover{border-color:var(--bt-line-2);background:color-mix(in srgb,var(--bt-hover) 40%,var(--bt-card))}
 @container (max-width:520px){.bt-plg-grid{grid-template-columns:minmax(0,1fr)}.bt-plg-stage-body{flex-wrap:wrap;gap:12px}.bt-plg-stage-main{flex:1 1 220px}.bt-plg-stage-end{margin-left:auto}.bt-plg-stage-alert{flex-wrap:wrap}.bt-plg-search{max-width:none}.bt-plg-sources{margin-left:0}}
-.bt-plg-tile{position:relative;overflow:hidden;box-sizing:border-box;display:flex;align-items:center;gap:10px;min-height:56px;padding:10px 12px;border-radius:12px;transition:background-color .12s ease,border-color .12s ease}
+.bt-plg-tile{position:relative;overflow:hidden;box-sizing:border-box;display:flex;align-items:center;gap:10px;min-height:60px;padding:10px 12px;border-radius:12px;transition:background-color .12s ease,border-color .12s ease}
 .bt-plg-tile:hover{background:color-mix(in srgb,var(--bt-hover) 55%,transparent)}
 .bt-plg-main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
-:is(.bt-plg-main,.bt-plg-cats button,.bt-plg-sources button,.bt-plg-search-clear,.bt-plg-summary,.bt-plg-btn,.bt-plg-engine-link,.bt-plg-all,.bt-plg-adv-toggle):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+:is(.bt-plg-main,.bt-plg-back,.bt-plg-cats button,.bt-plg-sources button,.bt-plg-search-clear,.bt-plg-summary,.bt-plg-btn,.bt-plg-engine-link,.bt-plg-all,.bt-plg-adv-toggle):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-plg-icon{--bt-mark-ink:var(--bt-ink);flex:none;width:36px;height:36px;display:inline-flex;align-items:center;justify-content:center;border-radius:10px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
 .bt-plg-icon svg{width:22px;height:22px;transition:filter .6s ease,opacity .6s ease}
 .bt-plg-mono{width:22px;height:22px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:12px;font-weight:600;line-height:1;filter:hue-rotate(calc(var(--bt-hue,0)*1deg));transition:filter .6s ease,opacity .6s ease}
@@ -46422,20 +46461,24 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-tag[data-tone=warn]{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
 .bt-plg-note{margin:4px 2px 0;font-size:12px;line-height:18px;color:var(--bt-ink-3)}
 .bt-plg-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
-.bt-plg-subview{display:flex;flex-direction:column;gap:14px}
-.bt-plg-sub-head{display:flex;align-items:center;gap:6px;margin-left:-6px}
+.bt-plg-subview{display:flex;flex-direction:column;gap:12px}
+.bt-plg-subview>.bt-set-section{margin-top:6px}
+.bt-plg-sub-head{display:flex;align-items:center;gap:4px;margin-left:-10px}
 .bt-plg-sub-head h3{margin:0;font-size:15px;line-height:20px;font-weight:600;color:var(--bt-ink)}
+.bt-plg-back{align-self:flex-start;display:inline-flex;align-items:center;gap:4px;margin:0;padding:4px 10px 4px 6px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-plg-back:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-plg-back>svg{width:14px;height:14px}
 .bt-plg-sub-end{margin-left:auto;display:flex;align-items:center;gap:8px}
 .bt-plg-detail-hero{padding:14px 16px;display:flex;flex-direction:column;gap:10px}
-.bt-plg-detail-top{display:flex;align-items:center;gap:12px}
+.bt-plg-detail-top{display:flex;align-items:center;gap:14px}
 .bt-plg-detail-top .bt-plg-icon svg{width:26px;height:26px}
 .bt-plg-detail-top .bt-plg-mono{width:26px;height:26px;font-size:14px}
 .bt-plg-detail-title{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
-.bt-plg-detail-name{font-size:15px;line-height:20px;font-weight:600;color:var(--bt-ink)}
+.bt-plg-detail-name{font-size:16px;line-height:22px;font-weight:600;color:var(--bt-ink)}
 .bt-plg-detail-meta{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-plg-detail-err{font-size:12px;line-height:16px;color:var(--bt-danger);overflow-wrap:anywhere}
 .bt-plg-about{margin:0;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
-.bt-plg-code{font-family:var(--bt-mono);font-size:12px;line-height:16px;padding:2px 6px;border-radius:6px;background:var(--bt-tag-bg);color:var(--bt-ink);max-width:360px;overflow-wrap:anywhere}
+.bt-plg-code{font-family:var(--bt-mono);font-size:12px;line-height:16px;padding:3px 8px;border-radius:6px;background:var(--bt-tag-bg);color:var(--bt-ink);max-width:360px;overflow-wrap:anywhere}
 .bt-plg-link{color:var(--bt-accent);text-decoration:none;font-size:13px;font-weight:500;max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-plg-link:hover{text-decoration:underline}
 .bt-plg-bot-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
@@ -94801,7 +94844,7 @@ var CONNECTORS_PAGE_CSS = `
 .bt-app[data-signing] .bt-connector-form-row>.bt-connector-wait{flex-basis:100%}
 .bt-app-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
 .bt-app-sub{display:flex;flex-direction:column;gap:16px;container-type:inline-size}
-.bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-6px}
+.bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-10px}
 .bt-app-sub-head h3{margin:0;font-size:14px;line-height:20px;font-weight:600}
 .bt-conn-detail{display:flex;flex-direction:column;gap:16px}
 .bt-conn-hero{display:flex;align-items:center;gap:14px;padding:4px 2px}
@@ -100136,7 +100179,7 @@ function PluginIcon({ plugin, size = 36 }) {
     "aria-hidden": true
   }, (0, import_react99.createElement)(PluginMark, { plugin }));
 }
-function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, toggleDisabled = false, onRetry = null, retryDisabled = false, onOpen }) {
+function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, toggleDisabled = false, onRetry = null, onUseBotBrowser = null, retryDisabled = false, onOpen }) {
   const fresh = useJustSwitched(isOff ? "off" : plugin?.id ?? "");
   if (!plugin) return null;
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
@@ -100196,12 +100239,22 @@ function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onT
       "div",
       { className: "bt-plg-stage-alert", role: "alert" },
       (0, import_react99.createElement)("span", { className: "bt-plg-stage-alert-text" }, slotError),
-      onRetry ? (0, import_react99.createElement)("button", {
-        type: "button",
-        className: "bt-soft bt-soft-sm",
-        disabled: retryDisabled,
-        onClick: onRetry
-      }, t("Try again")) : null
+      onUseBotBrowser || onRetry ? (0, import_react99.createElement)(
+        "div",
+        { className: "bt-plg-banner-actions" },
+        onUseBotBrowser ? (0, import_react99.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: retryDisabled,
+          onClick: onUseBotBrowser
+        }, t("Use Bot Browser")) : null,
+        onRetry ? (0, import_react99.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: retryDisabled,
+          onClick: onRetry
+        }, t("Try again")) : null
+      ) : null
     ) : null
   );
 }
@@ -100214,15 +100267,15 @@ function RefreshGlyph({ spinning }) {
     (0, import_react99.createElement)("path", { d: "M16 3.5v4h-4" })
   );
 }
-function Subview3({ title, onBack, end = null, children }) {
+function Subview3({ title = null, backLabel = null, onBack, end = null, children }) {
   return (0, import_react99.createElement)(
     "div",
     { className: "bt-plg-subview" },
     (0, import_react99.createElement)(
       "div",
       { className: "bt-plg-sub-head" },
-      (0, import_react99.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), onClick: onBack }, (0, import_react99.createElement)(ChevronLeftIcon)),
-      (0, import_react99.createElement)("h3", null, title),
+      backLabel ? (0, import_react99.createElement)("button", { type: "button", className: "bt-plg-back", onClick: onBack }, (0, import_react99.createElement)(ChevronLeftIcon), backLabel) : (0, import_react99.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), onClick: onBack }, (0, import_react99.createElement)(ChevronLeftIcon)),
+      title ? (0, import_react99.createElement)("h3", null, title) : null,
       end ? (0, import_react99.createElement)("div", { className: "bt-plg-sub-end" }, end) : null
     ),
     children
@@ -100312,7 +100365,7 @@ function PluginAction({ plugin, singleBrowser = false, managerAvailable, busyId,
     onChange: (next) => onToggle(plugin.id, next)
   });
 }
-function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
+function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, hint = null, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
   const isActive = Boolean(plugin.slot ? plugin.active && plugin.desired !== false : plugin.installed && plugin.enabled);
@@ -100325,7 +100378,7 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, man
   const unsupportedSuppressesConsentError = unsupportedBlocked && plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable";
   const tileSourceKey = sourceKeyOf(plugin);
   const sourceBadge = showSourceMeta && !plugin.installed && !plugin.slot && tileSourceKey && tileSourceKey !== "official" && tileSourceKey !== "bundled-community" ? plugin.sourceName || plugin.sourceId : "";
-  const subtitle = unsupportedSuppressesConsentError ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : plugin.status === "restart-required" ? t("Restart required") : sourceBadge;
+  const subtitle = unsupportedSuppressesConsentError ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : plugin.status === "restart-required" ? t("Restart required") : sourceBadge || hint || "";
   const tone = plugin.status === "error" || plugin.status === "unavailable" && (plugin.installed || plugin.desired || plugin.error) || plugin.killed || plugin.status === "unverifiable" || unsupportedPlatform || plugin.error && !showConsentNeeded ? "error" : plugin.status === "restart-required" || showConsentNeeded ? "warn" : void 0;
   const blockedTag = plugin.killed || showConsentNeeded || plugin.status === "unverifiable" || unsupportedPlatform;
   return (0, import_react99.createElement)(
@@ -100366,7 +100419,7 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, man
     (0, import_react99.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
   );
 }
-function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4 }) {
+function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroError = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4 }) {
   const [confirmRemove, setConfirmRemove] = (0, import_react99.useState)(false);
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
@@ -100393,7 +100446,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
   const detailErrText = unsupportedBlocked && plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable" ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : "";
   return (0, import_react99.createElement)(
     Subview3,
-    { title: name, onBack },
+    { backLabel: t("Plugins"), onBack },
     (0, import_react99.createElement)(
       "div",
       { className: "bt-set-card bt-plg-detail-hero" },
@@ -100409,7 +100462,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
         ),
         showConsentBanner ? null : (0, import_react99.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
       ),
-      detailErrText && !showConsentBanner ? (0, import_react99.createElement)("div", { className: "bt-plg-detail-err", role: "alert" }, detailErrText) : null
+      detailErrText && !showConsentBanner && !suppressHeroError ? (0, import_react99.createElement)("div", { className: "bt-plg-detail-err", role: "alert" }, detailErrText) : null
     ),
     showConsentBanner ? (0, import_react99.createElement)(
       "div",
@@ -101010,8 +101063,11 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   );
   const singleBrowserMode = allVisibleBrowsers.length <= 1;
   const stagePlugin = activeBrowserPlugin && activeBrowserPlugin.id !== "builtin:readonly" ? activeBrowserPlugin : desiredBrowserPlugin && desiredBrowserPlugin.id !== "builtin:readonly" ? desiredBrowserPlugin : botBrowserPlugin ?? activeBrowserPlugin;
+  const stageIsFallbackForUnlistedDesired = Boolean(
+    !desiredBrowserPlugin && browserSlot?.desired && stagePlugin?.id === "builtin:bot-browser" && browserSlot.desired !== "builtin:bot-browser" && browserSlot.desired !== "builtin:readonly"
+  );
   const stageIsOff = Boolean(
-    stagePlugin?.id === "builtin:bot-browser" && browserSlot?.active === "builtin:readonly" && (!browserSlot?.desired || browserSlot.desired === "builtin:readonly")
+    stagePlugin?.id === "builtin:bot-browser" && browserSlot?.active === "builtin:readonly" && (!browserSlot?.desired || browserSlot.desired === "builtin:readonly" || stageIsFallbackForUnlistedDesired)
   );
   const stageSlotStatus = stageIsOff ? "ready" : browserSlot?.status;
   const installedAll = (0, import_react99.useMemo)(
@@ -101074,13 +101130,34 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     () => generalDiscover.filter((p) => !isRecommendedPlugin(p)),
     [generalDiscover]
   );
+  (0, import_react99.useEffect)(() => {
+    if (!view || loading || !subview?.plugin) return;
+    if (!plugins.some((p) => p.id === subview.plugin)) setSubview(null);
+  }, [view, loading, subview, plugins]);
+  const onlyPlugin = only !== null ? plugins.find((entry) => entry.id === only) ?? null : null;
   const detailPlugin = subview?.plugin ? plugins.find((p) => p.id === subview.plugin) : null;
+  const focusedPlugin = detailPlugin ?? onlyPlugin;
   const inMainView = only === null && !detailPlugin && subview !== "add" && subview !== "installed";
   const showBrowserSection = (category === "all" || category === "browser") && browserList.length > 0;
   const stageShownInMain = inMainView && showBrowserSection && Boolean(stagePlugin) && !normalizedQuery && sourceFilter === "all";
   const browserSlotError = browserSlot?.status === "error" || browserSlot?.status === "unavailable" ? pluginErrorText(browserSlot.error || t("Active browser plugin failed to load.")) : null;
+  const canFallbackToBotBrowser = Boolean(
+    browserSlotError && botBrowserPlugin && botBrowserPlugin.available !== false && !botBrowserPlugin.killed && botBrowserPlugin.status !== "unverifiable" && browserSlot?.desired && browserSlot.desired !== "builtin:bot-browser" && browserSlot.desired !== "builtin:readonly"
+  );
+  const handleUseBotBrowser = canFallbackToBotBrowser ? () => handleActivateSlot("browser", "builtin:bot-browser") : null;
+  const focusedMatchesBrowserSlot = Boolean(
+    focusedPlugin?.slot === "browser" && (focusedPlugin.id === browserSlot?.desired || !desiredBrowserPlugin && focusedPlugin.id === stagePlugin?.id)
+  );
+  const showSlotErrorBanner = Boolean(
+    browserSlotError && !stageShownInMain && (focusedPlugin ? focusedMatchesBrowserSlot : only === null && subview !== "add" && (subview === "installed" || category === "all" || category === "browser"))
+  );
+  const showRestartBanner = Boolean(
+    only === null ? hasPendingRestart : focusedPlugin?.status === "restart-required" || focusedPlugin?.slot === "browser" && browserSlot?.status === "restart-required" && browserSlot?.desired === focusedPlugin.id
+  );
+  const showReadOnlyBanner = Boolean(readOnly && only === null);
+  const showCatalogErrorsBanner = Boolean(catalogErrors.length > 0 && only === null && !detailPlugin);
   const banners = [
-    readOnly ? (0, import_react99.createElement)(
+    showReadOnlyBanner ? (0, import_react99.createElement)(
       "div",
       { key: "ro", className: "bt-plg-banner", "data-tone": "warn", role: "status" },
       (0, import_react99.createElement)("span", null, hostText(roster.readOnly))
@@ -101102,18 +101179,23 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         (0, import_react99.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleApproveBuilds }, t("Approve & install"))
       )
     ) : null,
-    browserSlotError && !stageShownInMain ? (0, import_react99.createElement)(
+    showSlotErrorBanner ? (0, import_react99.createElement)(
       "div",
-      { key: "slot-err", className: "bt-plg-banner", "data-tone": "error" },
+      { key: "slot-err", className: "bt-plg-banner", "data-tone": "error", role: "alert" },
       (0, import_react99.createElement)("span", null, browserSlotError),
-      (0, import_react99.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleRetry }, t("Try again"))
+      (0, import_react99.createElement)(
+        "div",
+        { className: "bt-plg-banner-actions" },
+        handleUseBotBrowser ? (0, import_react99.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleUseBotBrowser }, t("Use Bot Browser")) : null,
+        (0, import_react99.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleRetry }, t("Try again"))
+      )
     ) : null,
-    hasPendingRestart ? (0, import_react99.createElement)(
+    showRestartBanner ? (0, import_react99.createElement)(
       "div",
       { key: "restart", className: "bt-plg-banner", "data-tone": "warn" },
-      (0, import_react99.createElement)("span", null, browserSlot?.status === "restart-required" ? t("Restart DS Bot to finish loading the selected browser plugin.") : t("Restart DS Bot to finish applying plugin changes."))
+      (0, import_react99.createElement)("span", null, browserSlot?.status === "restart-required" && (only === null || focusedPlugin?.slot === "browser") ? t("Restart DS Bot to finish loading the selected browser plugin.") : t("Restart DS Bot to finish applying plugin changes."))
     ) : null,
-    catalogErrors.length > 0 ? (0, import_react99.createElement)(
+    showCatalogErrorsBanner ? (0, import_react99.createElement)(
       "div",
       { key: "cat-err", className: "bt-plg-banner", "data-tone": "warn" },
       (0, import_react99.createElement)("span", null, t("Catalog sync failed: {details}", { details: catalogErrors.map((e) => `${e.sourceId}: ${e.message}`).join("; ") }))
@@ -101129,6 +101211,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         plugin: detailPlugin,
         bots,
         singleBrowser: singleBrowserMode,
+        suppressHeroError: showSlotErrorBanner && focusedMatchesBrowserSlot,
         managerAvailable: view?.managerAvailable === true,
         busyId,
         readOnly,
@@ -101232,19 +101315,25 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   }
   if (only !== null) {
     const plugin = plugins.find((entry) => entry.id === only);
-    return (0, import_react99.createElement)("div", { className: "bt-plugins-page" }, banners, plugin ? (0, import_react99.createElement)(PluginTile, {
-      plugin,
-      singleBrowser: singleBrowserMode,
-      managerAvailable: view?.managerAvailable === true,
-      busyId,
-      readOnly,
-      onOpen: (id) => setSubview({ plugin: id }),
-      onActivateSlot: handleActivateSlot,
-      onInstall: handleInstall,
-      onToggle: handleToggle,
-      onCopy: handleCopy,
-      onConsent: handleConsent
-    }) : null);
+    return (0, import_react99.createElement)(
+      "div",
+      { className: "bt-plugins-page" },
+      banners,
+      plugin ? (0, import_react99.createElement)("div", { className: "bt-plg-grid" }, (0, import_react99.createElement)(PluginTile, {
+        plugin,
+        singleBrowser: singleBrowserMode,
+        hint: plugin.slot === "browser" ? t("Browser plugin") : t("Plugin"),
+        managerAvailable: view?.managerAvailable === true,
+        busyId,
+        readOnly,
+        onOpen: (id) => setSubview({ plugin: id }),
+        onActivateSlot: handleActivateSlot,
+        onInstall: handleInstall,
+        onToggle: handleToggle,
+        onCopy: handleCopy,
+        onConsent: handleConsent
+      })) : null
+    );
   }
   const showCategories = availableCategories.length > 2 || category !== "all";
   const visibleCatalogCount = plugins.filter((p) => p.id !== "builtin:readonly").length;
@@ -101352,6 +101441,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           onToggle: !stagePlugin.killed && stagePlugin.status !== "unverifiable" && !stagePlugin.consentRequired && (stagePlugin.id === "builtin:bot-browser" || !stageIsOff) ? handleToggle : null,
           toggleDisabled: readOnly || busyId !== null,
           onRetry: handleRetry,
+          onUseBotBrowser: handleUseBotBrowser,
           retryDisabled: readOnly || busyId !== null,
           onOpen: (id) => setSubview({ plugin: id })
         }) : null,
@@ -107299,7 +107389,7 @@ function useWeek(actions, wanted) {
     if (!wanted || typeof actions.usage !== "function") return void 0;
     let stopped = false;
     let timer3;
-    const load = () => Promise.resolve(actions.usage()).then((view) => {
+    const load = () => Promise.resolve(actions.usage({ sinceMs: Date.now() - 7 * DAY_MS })).then((view) => {
       if (stopped || !view?.rows) return;
       const range = RANGES.find((entry) => entry.id === "7d");
       const sum = summarize(view, range);
@@ -109207,7 +109297,7 @@ function SpanPicker({ span, today, oldest, active, near, onPick, onClose }) {
   );
 }
 var HEAT_LEVELS = [0.3, 0.52, 0.76, 1];
-var Heat = memo(function Heat2({ view, ownerAt, modelAt, paint, index }) {
+var Heat = memo(function Heat2({ view, ownerAt, modelAt, focusId = null, paint, index }) {
   const [hover, setHover] = (0, import_react110.useState)(null);
   const activeCell = (0, import_react110.useRef)(null);
   const wrapRef = (0, import_react110.useRef)(null);
@@ -109217,10 +109307,17 @@ var Heat = memo(function Heat2({ view, ownerAt, modelAt, paint, index }) {
     const first = mondayOf(day) - (HEAT_WEEKS - 1) * 7 * DAY_MS;
     const from = dayKey(first);
     const map = /* @__PURE__ */ new Map();
-    for (const row of view.rows) {
-      if (ownerAt >= 0 ? row[OWNER] !== ownerAt : modelAt >= 0 && row[MODEL] !== modelAt) continue;
-      const k = row[HOUR].slice(0, 10);
-      if (k >= from) map.set(k, (map.get(k) ?? 0) + tokensOf(row));
+    const useMetaDaily = view.dailyTotals && typeof view.dailyTotals === "object" && (view.metaFocus === void 0 || view.metaFocus === (focusId ?? null));
+    if (useMetaDaily) {
+      for (const [k, value] of Object.entries(view.dailyTotals)) {
+        if (k >= from && value > 0) map.set(k, value);
+      }
+    } else {
+      for (const row of view.rows) {
+        if (ownerAt >= 0 ? row[OWNER] !== ownerAt : modelAt >= 0 && row[MODEL] !== modelAt) continue;
+        const k = row[HOUR].slice(0, 10);
+        if (k >= from) map.set(k, (map.get(k) ?? 0) + tokensOf(row));
+      }
     }
     const peak = Math.max(0, ...map.values());
     const monthLabels = [];
@@ -109239,7 +109336,7 @@ var Heat = memo(function Heat2({ view, ownerAt, modelAt, paint, index }) {
     }
     const count = [...map.values()].filter((value) => value > 0).length;
     return { today: day, daily: map, months: monthLabels, gridData: items, active: count };
-  }, [view.now, view.rows, ownerAt, modelAt]);
+  }, [view.now, view.rows, view.dailyTotals, view.metaFocus, ownerAt, modelAt, focusId]);
   (0, import_react110.useEffect)(() => {
     if (activeCell.current) {
       activeCell.current.removeAttribute("data-on");
@@ -109323,9 +109420,34 @@ function Skeleton3() {
   );
 }
 var focusOf = (id) => typeof id !== "string" ? null : id.startsWith("model:") ? { kind: "model", key: id.slice("model:".length) } : id.startsWith("owner:") ? { kind: "owner", key: id.slice("owner:".length) } : null;
-function UsagePage({ roster, actions, focusId }) {
-  const [view, setView] = (0, import_react110.useState)(null);
-  const [error, setError] = (0, import_react110.useState)("");
+function usageQuery(rangeId, span, focusId) {
+  const query = { includeMeta: true };
+  if (typeof focusId === "string" && focusId !== "") query.focusKey = focusId;
+  if (rangeId === "custom" && span) {
+    const fromMs = hourMs(span.from);
+    const toMs = hourMs(span.to);
+    const [low, high] = fromMs <= toMs ? [fromMs, toMs] : [toMs, fromMs];
+    const days = Math.round((high - low) / DAY_MS) + 1;
+    query.sinceMs = low - days * DAY_MS;
+    query.untilMs = high + DAY_MS;
+    return query;
+  }
+  const nowMs = Date.now();
+  if (rangeId === "24h") query.sinceMs = nowMs - 48 * HOUR_MS;
+  else if (rangeId === "7d") query.sinceMs = nowMs - 14 * DAY_MS;
+  else if (rangeId === "30d") query.sinceMs = nowMs - 60 * DAY_MS;
+  else if (rangeId === "12w") query.sinceMs = nowMs - (24 * 7 + 7) * DAY_MS;
+  else if (rangeId === "12m") {
+    const d = new Date(nowMs);
+    query.sinceMs = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 24, 1);
+  }
+  return query;
+}
+function UsagePage({ roster, actions, focusId, active = true }) {
+  const [loaded, setLoaded] = (0, import_react110.useState)(null);
+  const view = loaded?.view ?? null;
+  const [failed, setFailed] = (0, import_react110.useState)({ key: "", message: "" });
+  const [loading, setLoading] = (0, import_react110.useState)(false);
   const [rangeId, setRangeId] = (0, import_react110.useState)("7d");
   const [span, setSpan] = (0, import_react110.useState)(null);
   const [picking, setPicking] = (0, import_react110.useState)(false);
@@ -109340,7 +109462,13 @@ function UsagePage({ roster, actions, focusId }) {
   const actionsRef = (0, import_react110.useRef)(actions);
   actionsRef.current = actions;
   const tabs = (0, import_react110.useRef)(null);
-  const focus = focusOf(focusId);
+  const normalizedFocusId = typeof focusId === "string" && focusId !== "" ? focusId : null;
+  const queryKey = `${rangeId}
+${span?.from ?? ""}
+${span?.to ?? ""}
+${normalizedFocusId ?? ""}`;
+  const queryFailed = failed.key === queryKey && failed.message !== "";
+  const error = failed.key === null || failed.key === queryKey ? failed.message : "";
   const readOnly = Boolean(roster?.readOnly);
   const canEditColors = !readOnly && typeof actions?.setPrefs === "function";
   const showColorEditor = editingColors && canEditColors;
@@ -109376,7 +109504,7 @@ function UsagePage({ roster, actions, focusId }) {
       for (const [k, v] of job.patch) next.patch.set(k, v);
       colorConfirmed.current = next;
     }, (failure) => {
-      if (!unmounted.current) setError(failure?.message ?? String(failure));
+      if (!unmounted.current) setFailed({ key: null, message: failure?.message ?? String(failure) });
     }).finally(() => {
       colorInFlight.current = null;
       if (!unmounted.current) setColorRev((n) => n + 1);
@@ -109433,46 +109561,72 @@ function UsagePage({ roster, actions, focusId }) {
     flushModelColors();
   };
   (0, import_react110.useEffect)(() => {
+    if (!active) {
+      setLoading(false);
+      return void 0;
+    }
     let stopped = false;
     let timer3;
+    const isHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
     const schedule = (ms) => {
       clearTimeout(timer3);
-      if (stopped || typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (stopped || isHidden()) return;
       timer3 = setTimeout(load, ms);
     };
+    const queryRangeId = rangeId;
+    const querySpan = span ? { from: span.from, to: span.to } : null;
+    const queryFocusId = normalizedFocusId;
     const load = async () => {
+      setLoading(true);
       try {
-        const value = await actions.usage();
+        const value = await actionsRef.current.usage(usageQuery(queryRangeId, querySpan, queryFocusId));
         if (stopped) return;
-        (0, import_react110.startTransition)(() => setView(value));
-        setError("");
+        (0, import_react110.startTransition)(() => setLoaded({ view: value, rangeId: queryRangeId, span: querySpan, focusId: queryFocusId }));
+        setFailed({ key: "", message: "" });
+        setLoading(false);
         schedule(value.scanning ? 3e3 : 2e4);
       } catch (failure) {
         if (stopped) return;
-        setError(failure?.message ?? String(failure));
+        setFailed({ key: queryKey, message: failure?.message ?? String(failure) });
+        setLoading(false);
         schedule(1e4);
       }
     };
     const onVisibility3 = () => {
-      if (document.visibilityState === "hidden") clearTimeout(timer3);
+      if (isHidden()) clearTimeout(timer3);
       else if (!stopped) void load();
     };
     if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility3);
-    void load();
+    if (!isHidden()) void load();
     return () => {
       stopped = true;
       clearTimeout(timer3);
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility3);
     };
-  }, []);
+  }, [active, rangeId, span?.from, span?.to, normalizedFocusId]);
+  const loadedRangeId = loaded?.rangeId ?? rangeId;
+  const loadedSpan = loaded?.span ?? span;
+  const loadedFocusId = loaded ? loaded.focusId : normalizedFocusId;
+  const focus = focusOf(loadedFocusId);
+  const rangePending = loaded !== null && (loaded.rangeId !== rangeId || loaded.span?.from !== span?.from || loaded.span?.to !== span?.to || loaded.focusId !== normalizedFocusId);
   const today = view?.now.slice(0, 10);
-  const range = rangeId === "custom" && span ? { ...spanRange(span.from, span.to), ends: span.to >= today } : RANGES.find((item) => item.id === rangeId);
+  const range = loadedRangeId === "custom" && loadedSpan ? { ...spanRange(loadedSpan.from, loadedSpan.to), ends: loadedSpan.to >= today } : RANGES.find((item) => item.id === loadedRangeId);
   const shaped = (0, import_react110.useMemo)(() => {
     if (!view) return null;
     const faces2 = view.owners.map((owner) => ownerFace(owner, roster));
-    const lifetime = /* @__PURE__ */ new Map();
-    for (const row of view.rows) lifetime.set(row[MODEL], (lifetime.get(row[MODEL]) ?? 0) + tokensOf(row));
-    const autoInk = new Map([...lifetime].sort((a, b2) => b2[1] - a[1]).map(([model], rank) => [model, MODEL_INKS[rank % MODEL_INKS.length]]));
+    let autoInk;
+    if (view.modelTotals && typeof view.modelTotals === "object") {
+      const byKey = new Map(Object.entries(view.modelTotals).filter(([, total]) => total > 0).sort((a, b2) => b2[1] - a[1]).map(([key], rank) => [key, MODEL_INKS[rank % MODEL_INKS.length]]));
+      autoInk = /* @__PURE__ */ new Map();
+      view.models.forEach((model, at3) => {
+        const ink = byKey.get(model.key);
+        if (ink !== void 0) autoInk.set(at3, ink);
+      });
+    } else {
+      const lifetime = /* @__PURE__ */ new Map();
+      for (const row of view.rows) lifetime.set(row[MODEL], (lifetime.get(row[MODEL]) ?? 0) + tokensOf(row));
+      autoInk = new Map([...lifetime].sort((a, b2) => b2[1] - a[1]).map(([model], rank) => [model, MODEL_INKS[rank % MODEL_INKS.length]]));
+    }
     const models3 = view.models.map((model, at3) => {
       const name = model.name || model.model || t("Unknown model");
       const defaultInk = autoInk.get(at3) ?? MODEL_INKS[at3 % MODEL_INKS.length];
@@ -109496,11 +109650,19 @@ function UsagePage({ roster, actions, focusId }) {
     const keep = ownerAt2 >= 0 ? (row) => row[OWNER] === ownerAt2 : modelAt2 >= 0 ? (row) => row[MODEL] === modelAt2 : () => true;
     const face3 = ownerAt2 >= 0 ? faces2[ownerAt2] : modelAt2 >= 0 ? models3[modelAt2] : null;
     const part2 = face3 ? summarize(view, range, keep) : all2;
-    const activeDays2 = /* @__PURE__ */ new Set();
+    let activeDays2;
     let first = view.now;
-    for (const row of view.rows) {
-      if (row[HOUR] < first) first = row[HOUR];
-      if (keep(row) && tokensOf(row) > 0) activeDays2.add(row[HOUR].slice(0, 10));
+    const effectiveFocusId = face3 ? loadedFocusId : null;
+    if (Array.isArray(view.activeDays) && (view.metaFocus === void 0 || view.metaFocus === effectiveFocusId)) {
+      activeDays2 = new Set(view.activeDays);
+      if (typeof view.firstHour === "string" && view.firstHour < first) first = view.firstHour;
+    } else {
+      activeDays2 = /* @__PURE__ */ new Set();
+      for (const row of view.rows) {
+        if (row[HOUR] < first) first = row[HOUR];
+        if (keep(row) && tokensOf(row) > 0) activeDays2.add(row[HOUR].slice(0, 10));
+      }
+      if (typeof view.firstHour === "string" && view.firstHour < first) first = view.firstHour;
     }
     const oldest2 = Math.min(monthOf(hourMs(first)), addMonths(monthOf(hourMs(view.now)), -12));
     const ranked2 = (map) => [...map].filter(([, sum]) => sum.total > 0).sort((a, b2) => b2[1].total - a[1].total);
@@ -109534,7 +109696,7 @@ function UsagePage({ roster, actions, focusId }) {
       return { key: bucket.key, tick: tickOf(range, bucket), title: titleOf2(range, bucket), total: bucket.sum.total, parts, tip };
     });
     return { faces: faces2, models: models3, ownerAt: ownerAt2, modelAt: modelAt2, face: face3, keep, all: all2, part: part2, series: series2, tipSeries: tipSeries2, fillOf: fillOf2, columns: columns3, ranked: ranked2, isBot: isBot2, activeDays: activeDays2, oldest: oldest2 };
-  }, [view, rangeId, span, by, focusId, roster, modelColors]);
+  }, [view, loadedRangeId, loadedSpan, by, loadedFocusId, roster, modelColors]);
   const root = (0, import_react110.useRef)(null);
   (0, import_react110.useEffect)(() => {
     root.current?.closest(".bt-settings-scroll")?.scrollTo?.({ top: 0 });
@@ -109542,7 +109704,8 @@ function UsagePage({ roster, actions, focusId }) {
   if (!view) {
     return error ? (0, import_react110.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, error) : (0, import_react110.createElement)("div", { className: "bt-us", "aria-busy": true }, (0, import_react110.createElement)(Skeleton3));
   }
-  if (view.rows.length === 0) {
+  const hasUsage = view.firstHour !== void 0 ? view.firstHour !== null : view.rows.length > 0;
+  if (!hasUsage) {
     return (0, import_react110.createElement)(
       "div",
       { className: "bt-us", "data-tour": "usage-tabs" },
@@ -109643,7 +109806,7 @@ function UsagePage({ roster, actions, focusId }) {
             kinds.length > 0 ? kinds.map(([at3, sum], index) => (0, import_react110.createElement)(Row3, { key: at3, name: kindLabel(view.kinds[at3], ownerAt >= 0 && isBot(ownerAt)), sum, whole: whole2, index, fill: soften(face2.paint, 0.8) })) : nothing
           )
         ),
-        (0, import_react110.createElement)(Heat, { key: "heat", view, ownerAt, modelAt, paint: face2.paint, index: 4 })
+        (0, import_react110.createElement)(Heat, { key: "heat", view, ownerAt, modelAt, focusId: loadedFocusId, paint: face2.paint, index: 4 })
       )
     ];
   } else {
@@ -109670,14 +109833,14 @@ function UsagePage({ roster, actions, focusId }) {
           ),
           (0, import_react110.createElement)(ListCard, { title: t("Models"), count: usedModels.length, aside: modelCardAside(usedModels.length), index: 3 }, usedModels.length > 0 ? usedModels.map(modelRow) : nothing)
         ),
-        (0, import_react110.createElement)(Heat, { key: "heat", view, ownerAt: -1, modelAt: -1, paint: "var(--bt-accent)", index: 4 }),
+        (0, import_react110.createElement)(Heat, { key: "heat", view, ownerAt: -1, modelAt: -1, focusId: null, paint: "var(--bt-accent)", index: 4 }),
         (0, import_react110.createElement)(UsageQuotasCard, { key: "quotas" })
       )
     ];
   }
   return (0, import_react110.createElement)(
     "div",
-    { ref: root, className: "bt-us", key: focusId ?? "all" },
+    { ref: root, className: "bt-us", key: loadedFocusId ?? "all", "aria-busy": active && rangePending && (loading || !queryFailed) || void 0 },
     (0, import_react110.createElement)(
       "div",
       { className: "bt-us-top", "data-tour": "usage-tabs" },
@@ -111241,7 +111404,7 @@ function LiveSettings({ hits, env }) {
   const alone = !live2.moved && found !== "";
   return (0, import_react113.createElement)(
     "div",
-    { className: "bt-live", "data-live": scope, "data-wait": !live2.moved && found === "" && !late ? "" : void 0, "aria-busy": found === "" && !late ? true : void 0 },
+    { className: "bt-live", "data-live": scope, "data-moved": live2.moved ? "" : void 0, "data-wait": !live2.moved && found === "" && !late ? "" : void 0, "aria-busy": found === "" && !late ? true : void 0 },
     alone ? (0, import_react113.createElement)("style", null, aloneStyle(scope, found)) : null,
     (0, import_react113.createElement)(Trail, { live: live2, title: first.title }),
     live2.error,
@@ -111254,7 +111417,7 @@ function LiveThing({ hit, env }) {
   const live2 = useLive2({ env, start });
   return (0, import_react113.createElement)(
     "div",
-    { className: "bt-live" },
+    { className: "bt-live", "data-moved": live2.moved ? "" : void 0 },
     (0, import_react113.createElement)(Trail, { live: live2, title: hit.title }),
     live2.error,
     (0, import_react113.createElement)("div", { className: "bt-live-page" }, (0, import_react113.createElement)(PageBoundary, null, (0, import_react113.createElement)(LivePage, { live: live2, only: hit.only })))
@@ -111298,15 +111461,21 @@ var SETTINGS_LIVE_CSS = `
 .bt-live-page{display:flex;flex-direction:column;gap:24px;min-width:0;container-type:inline-size}
 .bt-live>.bt-live-page{padding:4px 16px}
 .bt-live>.bt-live-page:has(h3){padding-block:12px 4px}
+.bt-live[data-moved]>.bt-live-page{padding:6px 16px 14px}
+.bt-live:has(>.bt-live-page :is(.bt-plg-subview,.bt-app-sub))>.bt-live-page{padding:10px 16px 14px}
+.bt-live:has(>.bt-live-page :is(.bt-plg-sub-head,.bt-app-sub-head))>.bt-live-back,.bt-live-body:has(>.bt-live-page :is(.bt-plg-sub-head,.bt-app-sub-head))>.bt-live-back{display:none}
 .bt-live-page :is(.bt-app-grid,.bt-plg-grid):has(>:only-child){grid-template-columns:minmax(0,1fr)}
 .bt-live[data-wait]>.bt-live-page{position:absolute;visibility:hidden;pointer-events:none}
 .bt-live-wait{padding:14px 16px;font-size:13px;line-height:18px}
-.bt-live-back{align-self:flex-start;display:inline-flex;align-items:center;gap:4px;margin:6px 0 6px 8px;padding:4px 10px 4px 6px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer}
+.bt-live-back{align-self:flex-start;display:inline-flex;align-items:center;gap:4px;margin:10px 0 2px 6px;padding:4px 10px 4px 6px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-live-body>.bt-live-back{margin:0 0 8px -10px}
 .bt-live-back:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-live-back>svg{width:14px;height:14px}
 .bt-live-body{padding:8px 16px 20px;animation:bt-veil-in .2s ease-out}
 .bt-live .bt-error{margin:8px 16px}
 .bt-live-body .bt-error{margin:0 0 12px}
+.bt-intent-item:not(:only-child):has(>.bt-live:is([data-moved],[data-open]),>.bt-live>.bt-live-page :is(.bt-plg-subview,.bt-app-sub)){margin-block:6px 10px;border-radius:12px;border-top:0;background:color-mix(in srgb,var(--bt-card) 72%,var(--bt-main));box-shadow:inset 0 0 0 .5px var(--bt-line)}
+.bt-intent-item:not(:only-child):has(>.bt-live:is([data-moved],[data-open]),>.bt-live>.bt-live-page :is(.bt-plg-subview,.bt-app-sub))+.bt-intent-item{border-top:0}
 `;
 
 // src/client/settings.js
@@ -112177,7 +112346,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
         "div",
         { key: "usage", className: "bt-settings-scroll bt-settings-usage", "data-off": shown === "usage" ? void 0 : "", "aria-hidden": shown === "usage" ? void 0 : true, inert: shown !== "usage" },
         shown === "usage" ? errorLine : null,
-        (0, import_react114.createElement)(PageBoundary, { reset: shown }, (0, import_react114.createElement)(UsagePage, { roster, actions, focusId: usageFocus }))
+        (0, import_react114.createElement)(PageBoundary, { reset: shown }, (0, import_react114.createElement)(UsagePage, { roster, actions, focusId: usageFocus, active: shown === "usage" }))
       ) : null
     ),
     searchSpot && !tour && !leaving ? (0, import_react114.createElement)("div", {
@@ -112865,7 +113034,7 @@ var SETTINGS_LOOK_CSS = `
 .bt-intent .bt-set-row,.bt-intent ${CARD}>.bt-set-row:is(:first-child,:last-child),.bt-intent ${CARD}>:is(:first-child,:last-child)>.bt-set-row{border-radius:10px}
 /* Three sizes of heading and no more: the page, a part of it, a group of rows. */
 .bt-intent ${GROUP}{margin:0;padding:0;font-size:13px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2)}
-.bt-intent :is(.bt-part-head,.bt-ov-head,.bt-about-ask){margin:0;padding-inline:0}
+.bt-intent :is(.bt-part-head,.bt-ov-head,.bt-about-ask,.bt-plg-sec-head){margin:0;padding-inline:0}
 .bt-intent :is(.bt-set-section,.bt-app-section,.bt-plg-section){gap:4px;margin-top:0}
 .bt-intent .bt-settings-scroll{gap:28px}
 .bt-intent .bt-set-part{gap:24px}
@@ -112883,12 +113052,16 @@ var SETTINGS_LOOK_CSS = `
 .bt-intent .bt-create-looks .bt-colors{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}
 .bt-intent .bt-pv-row-name{font-size:13px;line-height:18px}
 /* Apps and plugins: a list in two columns, each a name and what can be done with it. */
-.bt-intent :is(.bt-app,.bt-plg-tile){border-color:transparent;background:none;box-shadow:none}
+.bt-intent :is(.bt-app,.bt-plg-tile){border:0;background:none;box-shadow:none}
 .bt-intent :is(.bt-app,.bt-plg-tile):hover{background:var(--bt-hover)}
 .bt-intent :is(.bt-app-grid,.bt-plg-grid){gap:2px 20px;margin-inline:-12px}
 .bt-intent .bt-plg-stage{margin-inline:-12px;border:0;background:none;box-shadow:none;overflow:visible}
 .bt-intent .bt-plg-stage-body{padding:10px 12px;border-radius:12px;transition:background-color .12s ease}
 .bt-intent .bt-plg-stage-body:hover{background:var(--bt-hover)}
+.bt-intent .bt-plg-stage-alert{margin-inline:12px}
+.bt-intent .bt-plg-detail-hero{margin-inline:0;padding:2px 0}
+.bt-intent .bt-plg-detail-hero>*+*{border-top:0}
+.bt-intent .bt-app-only .bt-connector-actions>.bt-soft-sm{min-width:72px;height:28px;padding:0 14px;font-size:13px}
 .bt-intent .bt-plg-list{margin-inline:-12px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
 .bt-intent .bt-plg-list>.bt-plg-tile{padding:10px 12px;border-radius:12px}
 .bt-intent .bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:0}
