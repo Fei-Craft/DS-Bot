@@ -87,14 +87,16 @@ export function install(rt) {
     const existingById = new Map(existing.map(entry => [entry.id, entry]))
     const index = [...existing]
     const stagedById = new Map()
+    const createdFiles = new Set()
     const outcomes = []
     let dirty = false
     let flushed = false
     let writeError
     const rollbackStagedFiles = async () => {
-      for (const entry of stagedById.values()) {
-        await rm(fileOf(entry), { force: true }).catch(() => {})
+      for (const path of createdFiles) {
+        await rm(path, { force: true }).catch(() => {})
       }
+      createdFiles.clear()
     }
     try {
       for (const item of items) {
@@ -112,13 +114,31 @@ export function install(rt) {
           }
           const knownStaged = stagedById.get(id)
           if (knownStaged) {
-            if (!await there(fileOf(knownStaged))) await writeImage(knownStaged, bytes)
+            const stagedPath = fileOf(knownStaged)
+            if (!await there(stagedPath)) {
+              await writeImage(knownStaged, bytes)
+              createdFiles.add(stagedPath)
+            }
             outcomes.push({ kind: 'staged-dup', itemName: name, id: knownStaged.id, name: knownStaged.name })
             continue
           }
           if (index.length >= MAX_PHOTOS) throw new Error(`The avatar library holds at most ${MAX_PHOTOS} photos.`)
           const entry = { id, name: name || 'photo', mime, bytes: bytes.length, createdAt: Date.now() }
-          await writeImage(entry, bytes)
+          const destPath = fileOf(entry)
+          // Files are content-addressed by SHA-256: if this exact file already exists on
+          // disk (for example when readIndex() failed transiently), do not overwrite it or
+          // register it for rollback so a failed writeIndex() can never delete a saved photo.
+          const existedBefore = await stat(destPath).then(
+            info => info.isFile(),
+            (error) => {
+              if (error?.code === 'ENOENT') return false
+              throw error
+            },
+          )
+          if (!existedBefore) {
+            await writeImage(entry, bytes)
+            createdFiles.add(destPath)
+          }
           index.push(entry)
           stagedById.set(id, entry)
           outcomes.push({ kind: 'staged-import', itemName: name, entry })

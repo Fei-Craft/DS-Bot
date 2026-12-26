@@ -337,6 +337,78 @@ test('avatar-library: importPhotos flushes index.json once per batch, preserves 
   )
 })
 
+test('avatar-library: rollbackStagedFiles never unlinks pre-existing saved photo when readIndex and writeIndex fail', async (t) => {
+  const home = makeHome('avlib-preserve-existing')
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+
+  const rt = { home, warn() {} }
+  installAvatarLibrary(rt)
+
+  // Seed saved photo a.png so both index.json and files/<hash>.png exist on disk.
+  const aUrl = asPngDataUrl(777)
+  const bUrl = asPngDataUrl(888)
+  const seeded = await rt.avatarLibraryImport([{ name: 'a.png', image: aUrl }])
+  assert.equal(seeded.imported.length, 1)
+  const aId = seeded.imported[0].id
+  const aFile = join(home, 'avatars', 'files', `${aId}.png`)
+  const aBytesBefore = readFileSync(aFile)
+  assert.equal(existsSync(join(home, 'avatars', 'index.json')), true)
+  assert.equal(existsSync(aFile), true)
+
+  // Make index.json unreadable AND unwritable (EACCES) while files/ stays writable.
+  const indexPath = join(home, 'avatars', 'index.json')
+  const origReadFile = fsp.readFile
+  const origWriteFile = fsp.writeFile
+  const eacces = (op, p) => Object.assign(new Error(`EACCES: permission denied, ${op} '${p}'`), { code: 'EACCES' })
+  fsp.readFile = async (path, ...rest) => {
+    if (String(path) === indexPath) throw eacces('open', path)
+    return origReadFile(path, ...rest)
+  }
+  fsp.writeFile = async (path, ...rest) => {
+    if (String(path).startsWith(indexPath)) throw eacces('open', path)
+    return origWriteFile(path, ...rest)
+  }
+  syncBuiltinESMExports()
+  const restoreFs = () => {
+    fsp.readFile = origReadFile
+    fsp.writeFile = origWriteFile
+    syncBuiltinESMExports()
+  }
+  t.after(restoreFs)
+
+  // Re-import a.png (plus intra-batch dup) alongside brand-new b.png.
+  const res = await rt.avatarLibraryImport([
+    { name: 'a.png', image: aUrl },
+    { name: 'a-dup.png', image: aUrl },
+    { name: 'b.png', image: bUrl },
+  ])
+  assert.equal(res.imported.length, 0)
+  assert.equal(res.duplicates.length, 0)
+  assert.deepEqual(res.failed.map(f => f.name), ['a.png', 'a-dup.png', 'b.png'])
+
+  // Pre-existing a.png MUST remain intact on disk while newly staged orphan b.png WAS rolled back and deleted.
+  assert.equal(existsSync(aFile), true, 'rollbackStagedFiles must NEVER delete a pre-existing saved photo')
+  assert.deepEqual(readFileSync(aFile), aBytesBefore, 'pre-existing saved photo bytes must remain intact')
+  assert.deepEqual(
+    readdirSync(join(home, 'avatars', 'files')),
+    [`${aId}.png`],
+    'brand-new orphan b.png must be rolled back while pre-existing a.png remains',
+  )
+  assert.deepEqual(
+    readdirSync(join(home, 'avatars')).filter(name => name.endsWith('.tmp')),
+    [],
+    'no orphan .tmp files may remain after failed writeIndex',
+  )
+
+  // Once transient index.json permission error clears, the original library view still serves a.png intact.
+  restoreFs()
+  const view = await rt.avatarLibraryView()
+  assert.equal(view.total, 1)
+  assert.equal(view.items.length, 1)
+  assert.equal(view.items[0].id, aId)
+  assert.equal(view.items[0].image, aUrl)
+})
+
 test('channel: waitForHandoffSettlement polls at 150ms, wakes immediately on session/event, and caches unchanged session event replays', async (t) => {
   const home = makeHome('channel-handoff')
   const ctx = fakeContext()
