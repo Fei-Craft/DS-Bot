@@ -1324,25 +1324,30 @@ test('profile rename/remove records retiredProfileNames before closeRoute, scrub
     probeSignIn: async () => true,
   })
   await rt.localAgentsEndpoint('local-agents', {})
+  const oldCustomDir = join(root, 'secret-codex-profile-v1')
+  const newCustomDir = join(root, 'secret-codex-profile-v2')
   await rt.localAgentsEndpoint('local-agent-profile-add', {
     baseRoute: 'local-codex-cli',
     id: 'work',
     name: 'Work Account',
+    configDir: oldCustomDir,
   })
 
-  // 1. Failed rename must roll back retiredProfileNames cleanly.
+  // 1. Failed rename/configDir update must roll back retiredProfileNames & retiredProfileDirs cleanly.
   failNextSave = true
   await assert.rejects(
-    rt.localAgentsEndpoint('local-agent-profile-update', { route: 'local-codex-cli@work', name: 'Renamed Account' }),
+    rt.localAgentsEndpoint('local-agent-profile-update', { route: 'local-codex-cli@work', name: 'Renamed Account', configDir: newCustomDir }),
     /disk full/,
   )
   assert.equal(rt.state.localAgents.retiredProfileNames, undefined)
+  assert.equal(rt.state.localAgents.retiredProfileDirs, undefined)
 
-  // 2. Successful rename preserves the former display name.
-  await rt.localAgentsEndpoint('local-agent-profile-update', { route: 'local-codex-cli@work', name: 'Client Account' })
+  // 2. Successful rename and configDir change preserves former display name and former custom directory.
+  await rt.localAgentsEndpoint('local-agent-profile-update', { route: 'local-codex-cli@work', name: 'Client Account', configDir: newCustomDir })
   assert.deepEqual(rt.state.localAgents.retiredProfileNames?.['local-codex-cli@work'], ['Work Account'])
+  assert.deepEqual(rt.state.localAgents.retiredProfileDirs?.['local-codex-cli@work'], [oldCustomDir])
 
-  // 3. Failed remove rolls back the newly added display name without losing earlier ones.
+  // 3. Failed remove rolls back the newly added display name and dir without losing earlier ones.
   failNextSave = true
   await assert.rejects(
     rt.localAgentsEndpoint('local-agent-profile-remove', { route: 'local-codex-cli@work' }),
@@ -1350,31 +1355,36 @@ test('profile rename/remove records retiredProfileNames before closeRoute, scrub
   )
   assert.equal(rt.state.localAgents.retiredProfiles.includes('local-codex-cli@work'), false)
   assert.deepEqual(rt.state.localAgents.retiredProfileNames?.['local-codex-cli@work'], ['Work Account'])
+  assert.deepEqual(rt.state.localAgents.retiredProfileDirs?.['local-codex-cli@work'], [oldCustomDir])
 
-  // 4. Successful remove records current display name BEFORE closeRoute while keeping retiredProfiles as string[].
+  // 4. Successful remove records current display name and custom dir BEFORE closeRoute while keeping retiredProfiles as string[].
   let namesBeforeCloseRoute
+  let dirsBeforeCloseRoute
   rt.contextRuntime = {
     clearWindowCache: () => {
       namesBeforeCloseRoute = [...(rt.state.localAgents.retiredProfileNames?.['local-codex-cli@work'] ?? [])]
+      dirsBeforeCloseRoute = [...(rt.state.localAgents.retiredProfileDirs?.['local-codex-cli@work'] ?? [])]
     },
   }
   await rt.localAgentsEndpoint('local-agent-profile-remove', { route: 'local-codex-cli@work' })
   assert.deepEqual(namesBeforeCloseRoute, ['Work Account', 'Client Account'])
+  assert.deepEqual(dirsBeforeCloseRoute, [oldCustomDir, newCustomDir])
   assert.equal(rt.state.localAgents.retiredProfiles.includes('local-codex-cli@work'), true)
   assert.deepEqual(rt.state.localAgents.retiredProfileNames?.['local-codex-cli@work'], ['Work Account', 'Client Account'])
+  assert.deepEqual(rt.state.localAgents.retiredProfileDirs?.['local-codex-cli@work'], [oldCustomDir, newCustomDir])
 
-  // 5. Close/turn failures naming either the removed or earlier display name are scrubbed cleanly.
+  // 5. Close/turn failures naming removed/earlier display names or custom configDirs are scrubbed cleanly.
   rt.noteFailure({
     source: 'turn',
-    text: 'Codex CLI (Client Account) stopped: the local agent profile was removed.',
+    text: `Codex CLI (Client Account) stopped: the local agent profile was removed (${newCustomDir}/auth.json).`,
     code: 'LOCAL_AGENT_MISSING',
   })
   rt.noteFailure({
     source: 'turn',
-    text: 'Previous warning for Codex CLI (Work Account) outside lifecycle predicate',
+    text: `Previous warning for Codex CLI (Work Account) reading ${oldCustomDir}/config.toml`,
   })
   const report = await rt.diagnostics.report()
-  assert.equal(report.entries[1].text, 'Codex CLI stopped: the local agent profile was removed.')
-  assert.equal(report.entries[0].text, 'Previous warning for Codex CLI outside lifecycle predicate')
-  assert.doesNotMatch(JSON.stringify(report), /Work Account|Client Account/)
+  assert.equal(report.entries[1].text, 'Codex CLI stopped: the local agent profile was removed ([dsh-profile]/auth.json).')
+  assert.equal(report.entries[0].text, 'Previous warning for Codex CLI reading [dsh-profile]/config.toml')
+  assert.doesNotMatch(JSON.stringify(report), /Work Account|Client Account|secret-codex-profile-v1|secret-codex-profile-v2/)
 })

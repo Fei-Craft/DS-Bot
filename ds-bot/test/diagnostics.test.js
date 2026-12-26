@@ -765,6 +765,18 @@ test('top-level catalog gateway providers stay hidden while public CLI upstreams
     })
     rt.noteFailure({ bot: 'CodexBot', provider: 'local-codex-cli', model: 'gpt-5', text: 'Codex CLI did not switch to the model gpt-5' })
     rt.noteFailure({
+      source: 'turn',
+      bot: 'OpenCodeBot',
+      code: 'LOCAL_AGENT_MODEL',
+      text: "OpenCode did not switch to the model github-copilot/gpt-5: Unknown model ID: github-copilot/gpt-5. Pick another model in the Bot's settings.",
+    })
+    rt.noteFailure({
+      bot: 'TopDirBot',
+      source: 'turn',
+      code: 'BAD_REQUEST',
+      text: `Sibling variants ${ref}-mini and ${ref}.1 stay distinct, while sentence end ${ref}. scrubs cleanly.`,
+    })
+    rt.noteFailure({
       bot: 'OpenCodeBot',
       provider: 'local-opencode',
       model: 'local-opencode/github-copilot/gpt-5',
@@ -774,24 +786,33 @@ test('top-level catalog gateway providers stay hidden while public CLI upstreams
     const report = await rt.diagnostics.report()
     assert.equal(report.facts.models, 'custom/[hidden], local-codex-cli/gpt-5, local-opencode/github-copilot/gpt-5')
     const topEntries = report.entries.filter(entry => entry.bot === 'TopDirBot')
-    const topEntry = topEntries.find(entry => entry.code !== 'MAX_TOKENS')
+    const topEntry = topEntries.find(entry => entry.code === undefined)
     const cutOffEntry = topEntries.find(entry => entry.code === 'MAX_TOKENS')
+    const boundaryEntry = topEntries.find(entry => entry.code === 'BAD_REQUEST')
     const codexEntry = report.entries.find(entry => entry.bot === 'CodexBot')
-    const openCodeEntry = report.entries.find(entry => entry.bot === 'OpenCodeBot')
+    const openCodeEntries = report.entries.filter(entry => entry.bot === 'OpenCodeBot')
+    const openCodeEntry = openCodeEntries.find(entry => entry.code !== 'LOCAL_AGENT_MODEL')
+    const openCodeBareEntry = openCodeEntries.find(entry => entry.code === 'LOCAL_AGENT_MODEL')
     assert.equal(topEntry.provider, 'custom/[hidden]')
     assert.equal(topEntry.model, 'custom/[hidden]')
     assert.equal(topEntry.modelRef, 'custom/[hidden]')
     assert.equal(topEntry.text, 'Top-level custom/[hidden] (custom/[hidden]) failed')
     assert.equal(cutOffEntry.text, 'the turn was cut off at the output limit (custom/[hidden], 120 tokens in)')
-    assert.doesNotMatch(report.markdown, new RegExp(`(?<!/)${ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
+    assert.equal(boundaryEntry.text, `Sibling variants ${ref}-mini and ${ref}.1 stay distinct, while sentence end custom/[hidden]. scrubs cleanly.`)
+    assert.match(report.markdown, /Top-level custom\/\[hidden\] \(custom\/\[hidden\]\) failed/)
+    assert.match(report.markdown, /output limit \(custom\/\[hidden\], 120 tokens in\)/)
     if (provider === 'cerebras') {
-      assert.doesNotMatch(report.markdown, /cerebras|acme-internal-llm/)
+      assert.doesNotMatch(report.markdown, /cerebras\/acme-internal-llm\b(?![.-])/)
     }
     assert.equal(codexEntry.model, 'gpt-5')
     assert.equal(codexEntry.text, 'Codex CLI did not switch to the model gpt-5')
     assert.equal(openCodeEntry.model, 'local-opencode/github-copilot/gpt-5')
     assert.equal(openCodeEntry.modelRef, 'github-copilot/gpt-5')
     assert.equal(openCodeEntry.text, 'Switch failed for local-opencode/github-copilot/gpt-5 (local-opencode%2Fgithub-copilot%2Fgpt-5)')
+    assert.equal(
+      openCodeBareEntry.text,
+      "OpenCode did not switch to the model github-copilot/gpt-5: Unknown model ID: github-copilot/gpt-5. Pick another model in the Bot's settings.",
+    )
   }
   rt.state.bots = { a: { id: 'a', name: 'Chief', model: 'deepseek-official/deepseek-chat' } }
 
