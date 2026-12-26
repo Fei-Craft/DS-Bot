@@ -134,7 +134,7 @@ const WELL_FORMED_QUERY_KEY_RE = /^[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*$/
 // still scan nested secrets while hyphenated non-flag keys (e.g. `non-secret=ok`) stay intact.
 // Percent-encoded whitespace and delimiter escapes (`%20`, `%09`, `%0A`, `%0D`, `%3F`, `%26`,
 // `%23`, `%3B`, `%2C`, `%22`, `%27`, `%3A`) are also valid left boundaries.
-const KEY_VALUE_CANDIDATE_RE = /(?:(?<![A-Za-z0-9_?&#])(?<![A-Za-z0-9_]-)|(?<=%(?:20|09|0[AaDd]|3[FfBbAa]|2[63Cc27])-?))((?:\\{0,3}["'])?)([A-Za-z][A-Za-z0-9_-]{1,40})\1\s*[:=]\s*((?:\\{0,3}["'])?)/g
+const KEY_VALUE_CANDIDATE_RE = /(?:(?<![A-Za-z0-9_?&#])(?<![A-Za-z0-9_]-)|(?<=%(?:20|09|0[AaDd]|3[FfBbAa]|2[63Cc27])-?))((?:\\{0,3}["'])?)([A-Za-z][A-Za-z0-9_-]{1,40})\1[ \t\u00A0]*[:=][ \t\u00A0]*((?:\\{0,3}["'])?)/g
 const KEY_VALUE_BREAK = /[\s"',}]/
 const COOKIE_PAIR_START_RE = /^[A-Za-z0-9_!#$%&'*+.^`|~-]+=/
 // Standard RFC 9110 / proxy / cloud HTTP authentication schemes whose prefix may be preserved
@@ -587,16 +587,11 @@ function scanQueryAuthParamListEnd(text: string, start: number, encoded: boolean
   return cursor
 }
 
-function scanQueryAuthPayloadEnd(text: string, start: number, isAuthKey: boolean, encoded: boolean): number {
-  if (start >= text.length) return start
-  if (isAuthKey) {
-    const paramEnd = scanQueryAuthParamListEnd(text, start, encoded)
-    if (paramEnd > start) return paramEnd
-  }
+function scanQueryQuotedValueEnd(text: string, start: number, encoded: boolean): number {
   const openQuote = readQuoteDelimiter(text, start)
   if (openQuote !== '') {
     const innerStart = start + openQuote.length
-    // Avoid swallowing the closing quote of an outer JSON/log string (e.g. `{"url": "...?auth=Bearer ", "ok": 1}`).
+    // Avoid swallowing the closing quote of an outer JSON/log string (e.g. `{"url": "...?token=", "ok": 1}`).
     if (openQuote.length === 1 && (innerStart >= text.length || /[\s,})\];]/.test(text[innerStart]!))) {
       return start
     }
@@ -616,10 +611,23 @@ function scanQueryAuthPayloadEnd(text: string, start: number, isAuthKey: boolean
       return fallbackEnd > innerStart ? fallbackEnd : start
     }
   }
+  return start
+}
+
+function scanQueryAuthPayloadEnd(text: string, start: number, isAuthKey: boolean, encoded: boolean): number {
+  if (start >= text.length) return start
+  if (isAuthKey) {
+    const paramEnd = scanQueryAuthParamListEnd(text, start, encoded)
+    if (paramEnd > start) return paramEnd
+  }
+  const quotedEnd = scanQueryQuotedValueEnd(text, start, encoded)
+  if (quotedEnd > start) return quotedEnd
   return encoded ? scanEncodedQueryValueEnd(text, start) : scanQueryValueEnd(text, start)
 }
 
 function scanQueryAuthValueEnd(text: string, valueStart: number, isAuthKey: boolean, encoded: boolean): number {
+  const quotedEnd = scanQueryQuotedValueEnd(text, valueStart, encoded)
+  if (quotedEnd > valueStart) return quotedEnd
   const baseEnd = encoded ? scanEncodedQueryValueEnd(text, valueStart) : scanQueryValueEnd(text, valueStart)
   let schemeEnd = valueStart
   while (schemeEnd < text.length && schemeEnd - valueStart < 32 && /[A-Za-z0-9._-]/.test(text[schemeEnd]!)) {
@@ -753,10 +761,10 @@ function redactQueryCredentials(text: string): { text: string; keySpans: Array<r
       key = decodeURIComponent(rawKey)
     } catch {}
     const sensitive = isSensitiveCredentialKey(key, 'query')
-    if (sensitive || (boundary !== '#' && rawKey.length <= 64 && WELL_FORMED_QUERY_KEY_RE.test(rawKey))) {
-      keySpans.push([outPos(keyStart), outPos(eqPos + 1)])
-    }
     if (!sensitive) {
+      if (boundary !== '#' && rawKey.length <= 64 && WELL_FORMED_QUERY_KEY_RE.test(rawKey)) {
+        keySpans.push([outPos(keyStart), outPos(eqPos + 1)])
+      }
       i = eqPos + 1
       continue
     }
@@ -765,8 +773,11 @@ function redactQueryCredentials(text: string): { text: string; keySpans: Array<r
     const isAuthKey = normalizedKey === 'authorization' || normalizedKey === 'proxyauthorization'
     const valueEnd = scanQueryAuthValueEnd(text, valueStart, isAuthKey, false)
     if (valueEnd > valueStart) {
+      keySpans.push([outPos(keyStart), outPos(eqPos + 1)])
       out += text.slice(copied, valueStart) + '[hidden]'
       copied = valueEnd
+    } else if (valueStart >= text.length || QUERY_VALUE_BREAK.test(text[valueStart]!) || text[valueStart] === ')') {
+      keySpans.push([outPos(keyStart), outPos(eqPos + 1)])
     }
     i = valueEnd
   }
@@ -798,6 +809,22 @@ function scanUnquotedKeyValueEnd(text: string, valueStart: number, isCookie: boo
   let bracketDepth = 0
   while (valueEnd < text.length) {
     const ch = text[valueEnd]!
+    if (isCookie && valueEnd > valueStart && text[valueEnd - 1] === '=') {
+      const openQuote = readQuoteDelimiter(text, valueEnd)
+      if (openQuote !== '') {
+        const innerStart = valueEnd + openQuote.length
+        if (openQuote.length === 1 && (innerStart >= text.length || /[\s,})\];]/.test(text[innerStart]!))) {
+          break
+        }
+        const quotedEnd = scanQuotedEnd(text, innerStart, openQuote)
+        if (quotedEnd !== undefined) {
+          valueEnd = quotedEnd.closeEnd
+          continue
+        }
+        valueEnd = innerStart
+        continue
+      }
+    }
     if (KEY_VALUE_BREAK.test(ch)) break
     if (ch === '\\') {
       let bs = 1
@@ -932,6 +959,10 @@ function redactKeyValueCredentials(text: string, keySpans: ReadonlyArray<readonl
     const normalizedKey = normalizeSensitiveKey(rawKey)
     const isAuthHeader = normalizedKey === 'authorization' || normalizedKey === 'proxyauthorization'
     const valueStart = match.index + match[0].length
+    if (openQuote === '' && HEADER_NAME_START_RE.test(text.slice(valueStart, valueStart + 48))) {
+      KEY_VALUE_CANDIDATE_RE.lastIndex = valueStart
+      continue
+    }
     const scanned = scanKeyValueEnd(text, valueStart, openQuote, normalizedKey)
     let valueEnd = scanned.valueEnd
     const quoted = scanned.quoted

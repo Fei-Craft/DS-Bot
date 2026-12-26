@@ -1810,15 +1810,16 @@ export function install(rt, {
     if (!diagnostic || typeof diagnostic !== 'object') return
     if (typeof diagnostic.code === 'string' && RELAY_DIAG_SKIP_AUTH_CODES.has(diagnostic.code)) return
     const now = Date.now()
-    const key = [
-      diagnostic.kind,
+    const key = JSON.stringify([
+      diagnostic.kind ?? '',
       diagnostic.code ?? '',
       diagnostic.detail ?? '',
       diagnostic.closeCode ?? '',
       diagnostic.closeReason ?? '',
-      diagnostic.accepted ? '1' : '0',
+      diagnostic.wasClean ?? null,
+      diagnostic.accepted ? 1 : 0,
       diagnostic.message ?? '',
-    ].join('|')
+    ])
     const prev = relayDiagRecent.get(key)
     if (prev !== undefined && now - prev.at < relayDiagCooldownMs) {
       prev.suppressed += 1

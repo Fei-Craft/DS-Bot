@@ -1645,15 +1645,15 @@ test('cleanText closes keySpans punctuation/entity bypasses and percent-encoded 
     assert.equal(cleanText(out, { home: '' }), expected)
   }
 
-  // 3. Multiline and NBSP whitespace around `:`/`=` (matching origin/dev `\s*[:=]\s*`) plus NBSP Authorization separators.
+  // 3. Horizontal whitespace (including NBSP) around `:`/`=` prevents empty multiline headers
+  //    from consuming the next line's header name while still redacting NBSP & Bearer values.
   const wsCases = [
-    ['token:\n secret123', ['secret123'], 'token:\n [hidden]'],
-    ['password:\r\n  hunter2', ['hunter2'], 'password:\r\n  [hidden]'],
-    ['api_key\n=\nmlSecret456', ['mlSecret456'], 'api_key\n=\n[hidden]'],
+    ['Authorization:\r\nX-Api-Key: supersecret123', ['supersecret123'], 'Authorization:\r\nX-Api-Key: [hidden]'],
+    ['Authorization: X-Api-Key: supersecret123', ['supersecret123'], 'Authorization: X-Api-Key: [hidden]'],
+    ['token:\nX-Auth-Token: supersecret123', ['supersecret123'], 'token:\nX-Auth-Token: [hidden]'],
+    ['Authorization:\r\nX-Api-Key:supersecret123', ['supersecret123'], 'Authorization:\r\nX-Api-Key:[hidden]'],
     ['token:\u00A0nbspSecret789', ['nbspSecret789'], 'token:\u00A0[hidden]'],
-    ['{"token":\n  "jsonMlSecret"}', ['jsonMlSecret'], '{"token":\n  "[hidden]"}'],
     ['Authorization:\n  Bearer mlBearerTok', ['mlBearerTok'], 'Authorization:\n  Bearer [hidden]'],
-    ['Authorization:\n  Token mlTokenScheme', ['mlTokenScheme'], 'Authorization:\n  Token [hidden]'],
     ['Authorization: Bearer\u00A0nbspBearerTok', ['nbspBearerTok'], 'Authorization: Bearer\u00A0[hidden]'],
     ['Authorization: Token\u00A0nbspTokenScheme', ['nbspTokenScheme'], 'Authorization: Token\u00A0[hidden]'],
     ['[secret:a[secret:b] token=afterNestedSecret', ['afterNestedSecret'], '[secret:[hidden] token=[hidden]'],
@@ -1789,4 +1789,114 @@ test('cleanText redacts multi-param auth schemes and quoted Bearer/Basic values 
   cleanText(`${'%3Fauthorization%3DDigest%20u%3D%22a%26'.repeat(5_000)}ok%3D1`, { home: '' })
   const elapsed = performance.now() - started
   assert.ok(elapsed < 150, `query auth cleanText must finish in linear time (<150ms), took ${elapsed.toFixed(1)}ms`)
+})
+
+test('cleanText redacts quoted cookies, prevents empty-header bleed, and redacts quoted query/fragment values', () => {
+  const cases = [
+    [
+      'Cookie: sid="super_secret_session_id"; csrf=tok456',
+      ['super_secret_session_id', 'tok456'],
+      'Cookie: [hidden]',
+    ],
+    [
+      'Set-Cookie: session="super_secret_session_id"; HttpOnly; Path=/',
+      ['super_secret_session_id'],
+      'Set-Cookie: [hidden]; HttpOnly; Path=/',
+    ],
+    [
+      'Cookie: a=1; sid="secret1"; csrf="secret2"',
+      ['secret1', 'secret2'],
+      'Cookie: [hidden]',
+    ],
+    [
+      '{"msg": "Cookie: sid=\\"escSecret\\"; csrf=tok789"}',
+      ['escSecret', 'tok789'],
+      '{"msg": "Cookie: [hidden]"}',
+    ],
+    [
+      'Cookie: sid="unclosedSecret; csrf=tok999',
+      ['unclosedSecret', 'tok999'],
+      'Cookie: [hidden]',
+    ],
+    [
+      'Cookie: sid=""; csrf=tok000',
+      ['tok000'],
+      'Cookie: [hidden]',
+    ],
+    [
+      '{"msg": "Cookie: sid="}',
+      [],
+      '{"msg": "Cookie: [hidden]"}',
+    ],
+    [
+      'Authorization:\r\nX-Api-Key: supersecret123',
+      ['supersecret123'],
+      'Authorization:\r\nX-Api-Key: [hidden]',
+    ],
+    [
+      'Authorization: X-Api-Key: supersecret123',
+      ['supersecret123'],
+      'Authorization: X-Api-Key: [hidden]',
+    ],
+    [
+      'token:\nX-Auth-Token: supersecret123',
+      ['supersecret123'],
+      'token:\nX-Auth-Token: [hidden]',
+    ],
+    [
+      'Authorization: Token: supersecret123',
+      ['supersecret123'],
+      'Authorization: Token: [hidden]',
+    ],
+    [
+      'https://example.com/ws?token="supersecret123"',
+      ['supersecret123'],
+      'https://example.com/ws?token=[hidden]',
+    ],
+    [
+      'GET /ws?password=\'my_secret\'&ok=1',
+      ['my_secret'],
+      'GET /ws?password=[hidden]&ok=1',
+    ],
+    [
+      'GET /ws#token="fragSecret"',
+      ['fragSecret'],
+      'GET /ws#token=[hidden]',
+    ],
+    [
+      '{"url": "https://example.com/ws?token=\\"escQuerySec\\"&ok=1"}',
+      ['escQuerySec'],
+      '{"url": "https://example.com/ws?token=[hidden]&ok=1"}',
+    ],
+    [
+      '{"url": "https://example.com/ws?token=", "safe": "visible"}',
+      [],
+      '{"url": "https://example.com/ws?token=", "safe": "visible"}',
+    ],
+    [
+      '{"url": "https://example.com/ws?a=1&amp;token=", "safe": "visible"}',
+      [],
+      '{"url": "https://example.com/ws?a=1&amp;token=", "safe": "visible"}',
+    ],
+    [
+      'next=https%3A%2F%2Fexample.com%2Fws%3Ftoken%3D%22encQuotedSec%22%26ok%3D1',
+      ['encQuotedSec'],
+      'next=https%3A%2F%2Fexample.com%2Fws%3Ftoken%3D[hidden]%26ok%3D1',
+    ],
+  ]
+
+  for (const [input, forbidden, expected] of cases) {
+    const out = cleanText(input, { home: '' })
+    for (const secret of forbidden) {
+      assert.equal(out.includes(secret), false, `cleanText cookie/header/query case leaked ${secret}: ${out}`)
+    }
+    assert.equal(out, expected)
+    assert.equal(cleanText(out, { home: '' }), expected)
+  }
+
+  // Linear-time ReDoS check for repeated quoted cookies.
+  const started = performance.now()
+  cleanText(`${'Cookie: a="x; b=1\n'.repeat(5_000)}`, { home: '' })
+  const elapsed = performance.now() - started
+  assert.ok(elapsed < 150, `quoted cookie cleanText must finish in linear time (<150ms), took ${elapsed.toFixed(1)}ms`)
 })

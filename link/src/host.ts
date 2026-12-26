@@ -828,6 +828,7 @@ export class HostLink {
         if (!opened && this.options.probeCapacity !== false && this.lastErrorCode === undefined && info.code === undefined) {
           deferredDiagnostic = { localEntry, reportEntry }
         } else {
+          if (!opened) skipCapacityProbe = true
           this.lastError = message
           this.reportDiagnostic(localEntry, reportEntry)
         }

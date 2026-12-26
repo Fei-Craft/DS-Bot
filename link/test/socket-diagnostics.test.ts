@@ -1749,6 +1749,119 @@ test('sanitizeSocketDiagnosticText redacts multi-param auth schemes and quoted B
   assert.ok(redosElapsed < 150, `query auth scanning must run in linear time (<150ms), took ${redosElapsed.toFixed(1)}ms`)
 })
 
+test('sanitizeSocketDiagnosticText redacts quoted cookies, prevents empty-header bleed, and redacts quoted query/fragment values', () => {
+  const cases: Array<[string, string[], string]> = [
+    // 1. P1-1: RFC 6265 quoted Cookie / Set-Cookie values and trailing cookie pairs.
+    [
+      'Cookie: sid="super_secret_session_id"; csrf=tok456',
+      ['super_secret_session_id', 'tok456'],
+      'Cookie: [hidden]',
+    ],
+    [
+      'Set-Cookie: session="super_secret_session_id"; HttpOnly; Path=/',
+      ['super_secret_session_id'],
+      'Set-Cookie: [hidden]; HttpOnly; Path=/',
+    ],
+    [
+      'Cookie: a=1; sid="secret1"; csrf="secret2"',
+      ['secret1', 'secret2'],
+      'Cookie: [hidden]',
+    ],
+    [
+      '{"msg": "Cookie: sid=\\"escSecret\\"; csrf=tok789"}',
+      ['escSecret', 'tok789'],
+      '{"msg": "Cookie: [hidden]"}',
+    ],
+    [
+      'Cookie: sid="unclosedSecret; csrf=tok999',
+      ['unclosedSecret', 'tok999'],
+      'Cookie: [hidden]',
+    ],
+    [
+      'Cookie: sid=""; csrf=tok000',
+      ['tok000'],
+      'Cookie: [hidden]',
+    ],
+    [
+      '{"msg": "Cookie: sid="}',
+      [],
+      '{"msg": "Cookie: [hidden]"}',
+    ],
+    // 2. P1-2: Empty sensitive header followed by newline or space and another sensitive header.
+    [
+      'Authorization:\r\nX-Api-Key: supersecret123',
+      ['supersecret123'],
+      'Authorization: X-Api-Key: [hidden]',
+    ],
+    [
+      'Authorization: X-Api-Key: supersecret123',
+      ['supersecret123'],
+      'Authorization: X-Api-Key: [hidden]',
+    ],
+    [
+      'token:\nX-Auth-Token: supersecret123',
+      ['supersecret123'],
+      'token: X-Auth-Token: [hidden]',
+    ],
+    [
+      'Authorization: Token: supersecret123',
+      ['supersecret123'],
+      'Authorization: Token: [hidden]',
+    ],
+    // 3. P2-1: Quoted URL query/fragment credential values without swallowing outer JSON quotes.
+    [
+      'https://example.com/ws?token="supersecret123"',
+      ['supersecret123'],
+      'https://example.com/ws?token=[hidden]',
+    ],
+    [
+      'GET /ws?password=\'my_secret\'&ok=1',
+      ['my_secret'],
+      'GET /ws?password=[hidden]&ok=1',
+    ],
+    [
+      'GET /ws#token="fragSecret"',
+      ['fragSecret'],
+      'GET /ws#token=[hidden]',
+    ],
+    [
+      '{"url": "https://example.com/ws?token=\\"escQuerySec\\"&ok=1"}',
+      ['escQuerySec'],
+      '{"url": "https://example.com/ws?token=[hidden]&ok=1"}',
+    ],
+    [
+      '{"url": "https://example.com/ws?token=", "safe": "visible"}',
+      [],
+      '{"url": "https://example.com/ws?token=", "safe": "visible"}',
+    ],
+    [
+      '{"url": "https://example.com/ws?a=1&amp;token=", "safe": "visible"}',
+      [],
+      '{"url": "https://example.com/ws?a=1&amp;token=", "safe": "visible"}',
+    ],
+    [
+      'next=https%3A%2F%2Fexample.com%2Fws%3Ftoken%3D%22encQuotedSec%22%26ok%3D1',
+      ['encQuotedSec'],
+      'next=https%3A%2F%2Fexample.com%2Fws%3Ftoken%3D[hidden]%26ok%3D1',
+    ],
+  ]
+
+  for (const [input, forbidden, expected] of cases) {
+    const out = sanitizeSocketDiagnosticText(input, 1024)
+    for (const secret of forbidden) {
+      assert.equal(out.includes(secret), false, `cookie/header/query case leaked ${secret}: ${out}`)
+    }
+    assert.equal(out, expected)
+    assert.equal(sanitizeSocketDiagnosticText(out, 1024), expected)
+  }
+
+  // Linear-time ReDoS check for repeated quoted cookies.
+  const redosStart = performance.now()
+  sanitizeSocketDiagnosticText(`${'Cookie: a="x; b=1 '.repeat(5_000)}`, 1024)
+  const redosElapsed = performance.now() - redosStart
+  assert.ok(redosElapsed < 150, `quoted cookie scanning must run in linear time (<150ms), took ${redosElapsed.toFixed(1)}ms`)
+})
+
 test('HostLink defers pre-open generic onerror without code until capacity probe finishes, and emits explicit finishEmptyError closeReason immediately', async (t) => {
   // 1. Pre-open generic onerror (non-empty detail, no info.code, no literal 429/503) + capacity probe hit
   //    emits ONLY SERVER_FULL without a duplicate generic error.

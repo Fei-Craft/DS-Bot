@@ -674,3 +674,47 @@ test('phone relay avoids duplicate diagnostics on pre-open generic onerror with 
   assert.equal(probeCalls, 0)
   assert.equal((await rt2.diagnostics.entries()).length, 1)
 })
+
+test('phone relay skips capacity probe on coded pre-open socket errors and dedupe key separates wasClean and pipe characters', async (t) => {
+  // 1. Pre-open coded transport error (ECONNREFUSED) emits once and never triggers a duplicate SERVER_FULL probe.
+  clearRelayCapacityProbeCache()
+  let probeCalls = 0
+  const { rt, sockets } = makeHarness(t, {
+    relayDiagCooldownMs: 60_000,
+    relayRetryMs: [500, 1_000],
+    fetchFn: async () => {
+      probeCalls += 1
+      return new Response(JSON.stringify({ capacityCode: 'SERVER_FULL' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    },
+  })
+  await rt.phoneEndpoint('phone-set', { mode: 'official', on: true })
+  await waitFor(() => sockets.length === 1)
+  sockets[0].onerror?.({ error: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:443'), { code: 'ECONNREFUSED' }) })
+
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(probeCalls, 0, 'coded pre-open transport error must skip capacity probe')
+  const entries = await rt.diagnostics.entries()
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0].code, 'ECONNREFUSED')
+  assert.equal(rt.phoneView().errorCode, undefined)
+
+  // 2. Dedupe key distinguishes wasClean and does not collide when closeReason contains `|`.
+  const { rt: rt2, sockets: sockets2 } = makeHarness(t, {
+    relayDiagCooldownMs: 60_000,
+    relayRetryMs: [20, 40],
+  })
+  await rt2.phoneEndpoint('phone-set', { mode: 'official', on: true })
+
+  await waitFor(() => sockets2.length === 1)
+  sockets2[0].onclose?.({ code: 1008, reason: 'a|b', wasClean: true })
+  await waitFor(() => sockets2.length === 2)
+  sockets2[1].onclose?.({ code: 1008, reason: 'a|b', wasClean: false })
+
+  const dedupeEntries = await rt2.diagnostics.entries()
+  assert.equal(dedupeEntries.length, 2, 'diagnostics with different wasClean values must not collide in cooldown dedupe')
+  assert.equal(dedupeEntries[0].wasClean, true)
+  assert.equal(dedupeEntries[1].wasClean, false)
+})
