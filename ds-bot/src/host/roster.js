@@ -596,7 +596,7 @@ export function install(rt) {
   // the room record leaves the state, and a concurrent save() — which re-indexes the
   // still-present room — would otherwise resurrect them mid-deletion. The post-delete
   // re-archive pass below finishes the job once restoreCurrent() can no longer fire.
-  const deletingRooms = new Set()
+  const deletingRooms = rt.deletingRooms instanceof Set ? rt.deletingRooms : new Set()
   const botDeleteHooks = []
   const botAfterDeleteHooks = []
   const botUpdateHooks = []
@@ -971,8 +971,8 @@ export function install(rt) {
     }
     const codeModePick = patch.codeMode === undefined ? undefined
       : patch.codeMode === null || patch.codeMode === '' ? null
-      : ['off', 'hybrid', 'script', 'code-only'].includes(patch.codeMode) ? patch.codeMode
-      : (() => { throw new Error('Choose codeMode "off", "hybrid", "script", or "code-only"') })()
+      : ['off', 'layered', 'hybrid', 'script', 'code-only'].includes(patch.codeMode) ? patch.codeMode
+      : (() => { throw new Error('Choose codeMode "off", "layered", "hybrid", "script", or "code-only"') })()
     const checkTokensPick = patch.checkTokens === undefined ? undefined : cleanCheckTokens(patch.checkTokens)
     const checkRatioPick = patch.checkRatio === undefined ? undefined : cleanCheckRatio(patch.checkRatio)
     checkAccess()
@@ -1631,7 +1631,11 @@ export function install(rt) {
   // admin may change its own group but not delete it. Only a member can be admin.
 
   const roomBusy = id => [...rt.roomProgress.values()].some(round => round.roomId === id)
-  const autoRoomName = members => ['You', ...members.map(id => rt.botOf(id)?.name).filter(Boolean)].join(', ')
+  const autoRoomName = members => (
+    typeof rt.autoRoomName === 'function'
+      ? rt.autoRoomName(members)
+      : ['You', ...(Array.isArray(members) ? members : []).map(id => rt.botOf(id)?.name).filter(Boolean)].join(', ')
+  )
   // A notice past the limit is refused rather than silently cut (#710).
   const cleanNotice = (text) => {
     const notice = String(text ?? '').trim()
@@ -1720,7 +1724,7 @@ export function install(rt) {
       state.rooms[id] = room
       await rt.save()
       // A new Session starts on DSH's default, which may be a model no longer served.
-      await rt.selectRoomSession(id)
+      await rt.selectRoomSession(id, room)
       // The Session was resolved before the group owned it, so its relay tool lands now.
       const roomAgent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(id)
       if (roomAgent !== undefined) rt.hideBotUnusedTools?.(roomAgent)
@@ -2473,8 +2477,14 @@ export function install(rt) {
     ensureWorkspace, keepTeamFolder, createSession, createBot, duplicateBot, updateBot, setFlags,
     agentPresetRows, agentPresetFits: presetFits, botPresetOf, resolveOwnedPreset, presetProblem,
     saveSection, reorderSections, reorderPinned, deleteSection, deleteEmptySection, sectionEntryCounts,
-    roomBusy, autoRoomName, retitleRoom, createRoom, updateRoom, deleteRoom, deletingBots: deleting, deletingRooms,
+    roomBusy, retitleRoom, createRoom, updateRoom, deleteRoom, deletingBots: deleting,
     addRoomTodo, setRoomTodoDone, removeRoomTodo, clearDoneRoomTodos,
     setMain, deleteBot, bootstrap, releaseKickoff, greetingOut, holdKickoffAgain, clearSentKickoff, userWrote, userAnswered,
+  })
+
+  // Not awaited: renaming a session must not hold up the first roster read.
+  rt.onStoreLoaded?.(({ readOnly = false, staleRooms = [] } = {}) => {
+    if (readOnly) return
+    for (const room of staleRooms) void retitleRoom(room)
   })
 }
