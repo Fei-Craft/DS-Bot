@@ -17,6 +17,7 @@ import {
   refreshSearchDirs,
   resetSearchDirCache,
 } from '../src/host/local-agents/discover.js'
+import { convertOfficeToPdf } from '../src/host/workspace-panel.js'
 
 function tempDir(t, prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix))
@@ -64,19 +65,51 @@ function fakeContext() {
 test('cache-prefix createPrefixTracker isolates concurrent runtimes and clears state on dispose', () => {
   const trackerA = createPrefixTracker()
   const trackerB = createPrefixTracker()
+  const now = Date.now()
+  const routeMessage = { source: { provider: 'openai', model: 'gpt-4o-dispose-test' } }
 
-  trackerA.noteSentRequest('sess-shared', {
-    provider: 'openai',
-    model: 'gpt-4o',
-    messages: [{ role: 'user', content: 'hello from A' }],
+  // Populate sentBySession, retentionByRoute (via an expiry sample), and cacheReadsByRoute (via cacheReadTokens > 0) on trackerA.
+  const msgs1 = [{ role: 'user', content: 'hello from A' }]
+  const msgs2 = [...msgs1, { role: 'assistant', content: 'reply 1' }, { role: 'user', content: 'turn 2' }]
+  const msgs3 = [...msgs2, { role: 'assistant', content: 'reply 2' }, { role: 'user', content: 'turn 3' }]
+  trackerA.noteSentRequest('sess-shared', { provider: 'openai', model: 'gpt-4o-dispose-test', messages: msgs1 }, { now: now - 30 * 60 * 1000, atSeq: 1 })
+  trackerA.noteSentRequest('sess-shared', { provider: 'openai', model: 'gpt-4o-dispose-test', messages: msgs2 }, { now: now - 15 * 60 * 1000, atSeq: 3 })
+  trackerA.noteSentRequest('sess-shared', { provider: 'openai', model: 'gpt-4o-dispose-test', messages: msgs3 }, { now: now - 10 * 60 * 1000, atSeq: 5 })
+
+  const events = [
+    { type: 'system/message', time: now - 32 * 60 * 1000 },
+    { type: 'step/start', time: now - 30 * 60 * 1000 },
+    { type: 'assistant/message', time: now - 29 * 60 * 1000, data: { message: routeMessage, usage: { inputTokens: 12_000, cacheReadTokens: 0 } } },
+    { type: 'step/start', time: now - 15 * 60 * 1000 },
+    { type: 'assistant/message', time: now - 14 * 60 * 1000, data: { message: routeMessage, usage: { inputTokens: 12_000, cacheReadTokens: 0 } } },
+    { type: 'step/start', time: now - 10 * 60 * 1000 },
+    { type: 'assistant/message', time: now - 9 * 60 * 1000, data: { message: routeMessage, usage: { inputTokens: 12_000, cacheReadTokens: 4_000 } } },
+  ]
+  trackerA.observeCacheRetention({
+    id: 'sess-shared',
+    seq: events.length,
+    eventAt: seq => events[seq],
   })
 
-  assert.equal(trackerA.stats().sessions, 1)
-  assert.equal(trackerB.stats().sessions, 0)
+  const statsABefore = trackerA.stats()
+  const statsBBefore = trackerB.stats()
+  assert.equal(statsABefore.sessions, 1)
+  assert.equal(statsABefore.retentionRoutes, 1)
+  assert.equal(statsABefore.cacheReadRoutes, 1)
+  assert.ok(statsABefore.sendSeq > 0)
+  assert.equal(statsBBefore.sessions, 0)
+  assert.equal(statsBBefore.retentionRoutes, 0)
+  assert.equal(statsBBefore.cacheReadRoutes, 0)
 
   trackerA.dispose()
-  assert.equal(trackerA.stats().sessions, 0)
-  assert.equal(trackerA.stats().retentionRoutes, 0)
+  const statsAAfter = trackerA.stats()
+  assert.equal(statsAAfter.sessions, 0)
+  assert.equal(statsAAfter.pendingReal, 0)
+  assert.equal(statsAAfter.pendingStone, 0)
+  assert.equal(statsAAfter.retentionRoutes, 0)
+  assert.equal(statsAAfter.cacheReadRoutes, 0)
+  assert.equal(statsAAfter.sendSeq, 0)
+  assert.equal(statsAAfter.bytes, 0)
 })
 
 test('api/routes.js body budget is scoped per runtime instance without cross-runtime interference', async () => {
@@ -156,13 +189,50 @@ test('weixin.js QR login state is isolated per runtime via env.logins and clears
   assert.deepEqual(waitAfterClear, { status: 'expired' })
 })
 
-test('workspace-panel.js has no module-level mutable activeOfficeConversions singleton', () => {
+test('workspace-panel.js scopes office conversion concurrency state per runtime without module-level counters', async () => {
   const src = readFileSync(new URL('../src/host/workspace-panel.js', import.meta.url), 'utf8')
-  assert.equal(
-    /^\s*let\s+activeOfficeConversions\b/m.test(src),
-    false,
-    'activeOfficeConversions must be scoped inside install(rt), not at module scope',
+  const allowedLazyProbeCaches = new Set([
+    'cachedKoffi',
+    'cachedDarwinProbe',
+    'cachedWinProbe',
+    'cachedWinOpener',
+  ])
+  const topLevelMutables = []
+  for (const line of src.split('\n')) {
+    const match = line.match(/^(?:export\s+)?(?:let|var)\s+([A-Za-z_$][\w$]*)\b/)
+    if (match && !allowedLazyProbeCaches.has(match[1])) {
+      topLevelMutables.push(match[1])
+    }
+  }
+  assert.deepEqual(
+    topLevelMutables,
+    [],
+    `workspace-panel.js must not declare module-level mutable runtime state (found: ${topLevelMutables.join(', ')})`,
   )
+
+  // Behavioral isolation: saturating runtime A's officeConversionState returns 'busy',
+  // while runtime B's independent officeConversionState is not blocked as 'busy'
+  // (it proceeds past the concurrency gate and either fails on the missing file or
+  // reports 'unavailable' if libreoffice-kit is absent, always settling active back to 0).
+  const stateA = { active: 2 }
+  const stateB = { active: 0 }
+  const resA = await convertOfficeToPdf('/nonexistent/file.doc', '.doc', undefined, null, stateA)
+  assert.equal(resA.status, 'unavailable')
+  assert.equal(resA.reason, 'busy')
+
+  let resB
+  let errB
+  try {
+    resB = await convertOfficeToPdf('/nonexistent/file.doc', '.doc', undefined, null, stateB)
+  } catch (err) {
+    errB = err
+  }
+  if (errB) {
+    assert.equal(errB.code, 'ENOENT', 'runtime B proceeded past concurrency gate to open the input file')
+  } else {
+    assert.notEqual(resB.reason, 'busy', 'runtime B must not be blocked by runtime A office conversion concurrency')
+  }
+  assert.equal(stateB.active, 0, 'runtime B active conversion count must settle back to 0')
 })
 
 test('local-agents/discover.js createSearchDirCache isolates search directory caches', async () => {
