@@ -293,19 +293,21 @@ function nextModelMismatchState(options, live, { recordLive = true } = {}) {
 // Wakes the next non-cancelled queued post-switch stream in FIFO order and
 // forwards remaining queued switch entries as its followups so streams recycle
 // the session one at a time without liveFor() or double-close races.
-function wakeNextHandoff(entries) {
+function wakeNextHandoff(entries, { preferInterrupt = false } = {}) {
   if (!Array.isArray(entries) || entries.length === 0) return false
-  const snapshot = entries.splice(0)
-  for (let i = 0; i < snapshot.length; i += 1) {
-    const entry = snapshot[i]
-    if (entry?.handoff === undefined || entry.cancelled === true || entry.handoffSettled === true) continue
-    entry.handoffSettled = true
-    entry.queueLive = undefined
-    const followups = snapshot.slice(i + 1).filter(next => next?.handoff !== undefined && next.cancelled !== true && next.handoffSettled !== true)
-    entry.handoff.resolve({ followups })
-    return true
-  }
-  return false
+  const snapshot = entries
+    .splice(0)
+    .filter(entry => entry?.handoff !== undefined && entry.cancelled !== true && entry.handoffSettled !== true)
+  if (snapshot.length === 0) return false
+  const pickIndex = preferInterrupt
+    ? snapshot.findIndex(entry => entry.interruptAcpSwitch === true)
+    : 0
+  const index = pickIndex === -1 ? 0 : pickIndex
+  const [entry] = snapshot.splice(index, 1)
+  entry.handoffSettled = true
+  entry.queueLive = undefined
+  entry.handoff.resolve({ followups: snapshot })
+  return true
 }
 
 // Re-attaches carried post-switch followups onto an active or suspended live's
@@ -1216,7 +1218,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       live.pending.clear()
     }
-    this.discardTurnOutput(live)
+    this.clearCancelledEvents(live)
     live.state = 'idle'
     live.scheduleIdle?.()
     return true
@@ -2489,7 +2491,9 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (hasActiveOwnerOrPending) {
         requeueFollowups(currentLive, entries)
       } else {
-        wakeNextHandoff(entries)
+        wakeNextHandoff(entries, {
+          preferInterrupt: unownedInterruptReady && currentLive.state !== 'idle',
+        })
       }
     }
     const forwardFollowupsOption = () => {
@@ -2664,6 +2668,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     let waitingForOtherDrain = false
     let queuedRouteSwitchRetry
     let yieldedFromDrain = false
+    let enteredDrain = false
+    let resumedSuspendedTurn = false
     const consumedPending = new Map()
     const deferredInterruptPending = []
     const settleDeferredInterruptPending = (reason = 'interrupted by user') => {
@@ -2871,7 +2877,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     const openCall = isOwnedByOtherDrain() ? undefined : [...live.pending.entries()].find(([, entry]) => entry.name !== APPROVE_TOOL)
     const remaining = []
     let answered = openCall === undefined
-    let resumedSuspendedTurn = false
+    resumedSuspendedTurn = false
     for (const message of unmatchedUsers) {
       const receiptIds = receiptCallIds(message.source)
       const cardTools = allowedCardToolsFor(message.source)
@@ -3275,6 +3281,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       waitingForOtherDrain = isQueuedHandoff && (
         queuedFromSendInput.handoffSettled === true
         || isOwnedByOtherDrain()
+        || (!live.dead && live.state !== 'idle')
         || (hasConcurrentLiveClaim() && !resumedSuspendedTurn && (
           (live.state === 'idle' && needsSwitchNow())
           || isAcpSwitchInterrupt()
@@ -3336,6 +3343,17 @@ export class LocalAgentAdapter extends LlmAdapter {
             }
           } else {
             throw toLlmError(live.closeFailure?.error ?? new LlmError(`the ${live.spec.name} session closed before its prompt was sent`, 'LOCAL_AGENT_EXIT'), live)
+          }
+        } else if (isQueuedHandoff) {
+          abandonQueuedHandoffEntry(queuedFromSendInput)
+          if (options.signal?.aborted) options.signal.throwIfAborted()
+          if (mismatchHopCount(options) >= MAX_MODEL_MISMATCH_HOPS) {
+            throw new LlmError('model switch handoff exceeded retry limit', 'LOCAL_AGENT_ERROR')
+          }
+          queuedRouteSwitchRetry = {
+            nextIndex: options[STREAM_START_INDEX] ?? 0,
+            usage: options[STREAM_PRIOR_USAGE],
+            recordLive: false,
           }
         } else {
 
@@ -3450,12 +3468,16 @@ export class LocalAgentAdapter extends LlmAdapter {
         && live.queue.some(queued => queued?.handoff !== undefined && queued.cancelled !== true && queued.handoffSettled !== true)
       ) {
         this.settleUnownedEndedLive(live)
-        const hasInterruptAcpSwitch = live.queue.some(
-          queued => queued?.handoff !== undefined && queued.cancelled !== true && queued.handoffSettled !== true && queued.interruptAcpSwitch === true,
-        )
-        if ((live.state === 'idle' && live.pending.size === 0) || hasInterruptAcpSwitch) {
+        const isInterruptEntry = queued => queued?.handoff !== undefined && queued.cancelled !== true && queued.handoffSettled !== true && queued.interruptAcpSwitch === true
+        const hasInterruptAcpSwitch = live.queue.some(isInterruptEntry) || pendingFollowups.some(isInterruptEntry)
+        const isUnownedIdle = live.state === 'idle' && live.pending.size === 0
+        if (isUnownedIdle || hasInterruptAcpSwitch) {
           const queued = this.takeQueuedHandoffs(live)
-          if (queued.length > 0) wakeNextHandoff([...pendingFollowups.splice(0), ...queued])
+          if (queued.length > 0) {
+            wakeNextHandoff([...pendingFollowups.splice(0), ...queued], {
+              preferInterrupt: !isUnownedIdle && hasInterruptAcpSwitch,
+            })
+          }
         }
       }
       let onAbort
@@ -3533,6 +3555,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         live.state = 'running'
         live.scheduleIdle()
       }
+      enteredDrain = true
       for await (const chunk of this.drain(live, effectiveOptions, {
         onReplaceLive: (nextLive) => {
           releaseClaim()
@@ -3725,7 +3748,13 @@ export class LocalAgentAdapter extends LlmAdapter {
             exclude: nextTried,
           })
           if (next?.route && !nextTried.has(next.route)) {
-            if (live !== undefined) live.recycledForSwitch = true
+            if (live !== undefined) {
+              const foreignHandoffs = this.takeQueuedHandoffs(live, { excludeOwner: streamOwner })
+              if (foreignHandoffs.length > 0) pendingFollowups.push(...foreignHandoffs)
+              if (live.queue.length > 0) this.stashQueuedContext(sessionId, live.queue.splice(0), live)
+              this.stashCarriedState(live)
+              live.recycledForSwitch = true
+            }
             releaseClaim()
             if (live !== undefined) await this.closeLive(live, { idle: true })
             this.deps.onQuotaFailover?.({
@@ -3783,6 +3812,19 @@ export class LocalAgentAdapter extends LlmAdapter {
           this.stopTurn(live, 'the turn was stopped')
         }
         settleDeferredInterruptPending('the turn was stopped')
+      }
+      if (
+        resumedSuspendedTurn
+        && !enteredDrain
+        && queuedRouteSwitchRetry === undefined
+        && live !== undefined
+        && !live.dead
+        && live.state !== 'idle'
+        && live.drainOwner === streamOwner
+      ) {
+        const foreignHandoffs = this.takeQueuedHandoffs(live, { excludeOwner: streamOwner })
+        if (foreignHandoffs.length > 0) pendingFollowups.push(...foreignHandoffs)
+        this.stopTurn(live, 'the turn was stopped')
       }
       releaseDrainOwner()
       const ownQueuedEntry = queuedFromSendInput ?? (attemptQueuedEntry?.ownerStream === streamOwner ? attemptQueuedEntry : undefined)
@@ -4725,7 +4767,6 @@ export class LocalAgentAdapter extends LlmAdapter {
             const body = stagedText !== '' ? `${stagedText}\n\n${continuation}` : continuation
             if (
               typeof onModelSwitchRetry === 'function'
-              && canRetryModelMismatch(options, live)
               && !options.signal?.aborted
             ) {
               if (this.needsRouteSwitch(live, options.model, requestedRoute) || this.needsQuotaReResolve(live, options.model, requestedRoute)) {
@@ -4735,6 +4776,15 @@ export class LocalAgentAdapter extends LlmAdapter {
                 if (live.queue.length > 0) this.stashQueuedContext(live.sessionId, live.queue.splice(0), live)
                 onRewindHanded?.()
                 this.stashCarriedState(live)
+                if (!canRetryModelMismatch(options, live)) {
+                  await this.closeLive(live, live.secretsStale ? { idle: true, releaseMcp: true, retainOnUnloadFailure: false } : { idle: true }).catch(() => {})
+                  if (foreignHandoffs.length > 0) {
+                    if (typeof onAdoptFollowups === 'function') onAdoptFollowups(foreignHandoffs)
+                    else if (typeof onReleaseFollowups === 'function') onReleaseFollowups(foreignHandoffs)
+                    else wakeNextHandoff(foreignHandoffs)
+                  }
+                  throw new LlmError('model switch handoff exceeded retry limit', 'LOCAL_AGENT_ERROR')
+                }
                 live.recycledForSwitch = true
                 await this.closeLive(live, live.secretsStale ? { idle: true, releaseMcp: true, retainOnUnloadFailure: false } : { idle: true }).catch(() => {})
                 onModelSwitchRetry({ nextIndex: index, usage, carryPending: true, followups: foreignHandoffs, retriedLive: live })
@@ -4882,12 +4932,20 @@ export class LocalAgentAdapter extends LlmAdapter {
             if (
               headNeedsSwitch
               && typeof onModelSwitchRetry === 'function'
-              && canRetryModelMismatch(options, live)
               && !options.signal?.aborted
             ) {
               const queuedItems = live.queue.splice(0)
               this.stashQueuedContext(live.sessionId, queuedItems, live)
               this.stashCarriedState(live)
+              if (!canRetryModelMismatch(options, live)) {
+                await this.closeLive(live, { idle: true, releaseMcp: true, retainOnUnloadFailure: false }).catch(() => {})
+                if (foreignHandoffs.length > 0) {
+                  if (typeof onAdoptFollowups === 'function') onAdoptFollowups(foreignHandoffs)
+                  else if (typeof onReleaseFollowups === 'function') onReleaseFollowups(foreignHandoffs)
+                  else wakeNextHandoff(foreignHandoffs)
+                }
+                throw new LlmError('model switch handoff exceeded retry limit', 'LOCAL_AGENT_ERROR')
+              }
               live.recycledForSwitch = true
               await this.closeLive(live, { idle: true, releaseMcp: true, retainOnUnloadFailure: false }).catch(() => {})
               onModelSwitchRetry({ nextIndex: index, usage, followups: foreignHandoffs, retriedLive: live })
@@ -4946,13 +5004,21 @@ export class LocalAgentAdapter extends LlmAdapter {
             if (
               needsRouteSwitch
               && typeof onModelSwitchRetry === 'function'
-              && canRetryModelMismatch(options, live)
               && !options.signal?.aborted
             ) {
               const foreignHandoffs = this.takeQueuedHandoffs(live, { excludeOwner: ownerStream })
               const queuedItems = live.queue.splice(0)
               this.stashQueuedContext(live.sessionId, queuedItems, live)
               this.stashCarriedState(live)
+              if (!canRetryModelMismatch(options, live)) {
+                await this.closeLive(live, { idle: true }).catch(() => {})
+                if (foreignHandoffs.length > 0) {
+                  if (typeof onAdoptFollowups === 'function') onAdoptFollowups(foreignHandoffs)
+                  else if (typeof onReleaseFollowups === 'function') onReleaseFollowups(foreignHandoffs)
+                  else wakeNextHandoff(foreignHandoffs)
+                }
+                throw new LlmError('model switch handoff exceeded retry limit', 'LOCAL_AGENT_ERROR')
+              }
               live.recycledForSwitch = true
               await this.closeLive(live, { idle: true }).catch(() => {})
               onModelSwitchRetry({ nextIndex: index, usage, followups: foreignHandoffs, retriedLive: live })

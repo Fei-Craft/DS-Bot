@@ -1575,8 +1575,10 @@ export function install(rt) {
           throw error
         }
       }
-      const fallbackBefore = serviceOf(ctx, 'agents')?.get?.(sessionId)?.session?.requestHeader?.()?.config
+      const fallbackAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
+      const fallbackBefore = fallbackAgent?.model?.current?.()
         ?? stepSelections.get(sessionId)
+        ?? fallbackAgent?.session?.requestHeader?.()?.config
       // DSH validates the model and level again inside selectModel / selectOnAgent.
       const result = await withSessionModelScope(provider, model, modelScope, select)
       if (llm() === undefined || readOnly()) return result
@@ -1678,12 +1680,36 @@ export function install(rt) {
     return true
   }
 
+  // Per-bot target-version epoch: advances whenever a Bot's configured (model, effort)
+  // changes across edits or applyModel passes so an older pass (even across a rapid
+  // A -> B -> A round-trip) can never overwrite a newer selection, clear a newer
+  // sessionRetry barrier, or revert appliedModel, while concurrent passes for the
+  // same unchanged (model, effort) (e.g. a newly added background task) coexist cleanly.
+  const applyTargetEpochs = new Map()
+  const syncApplyTargetEpoch = (botId, model, effort) => {
+    const prev = applyTargetEpochs.get(botId)
+    if (prev !== undefined && prev.model === model && prev.effort === effort) return prev.epoch
+    const epoch = (prev?.epoch ?? 0) + 1
+    applyTargetEpochs.set(botId, { model, effort, epoch })
+    return epoch
+  }
+
   // `force` re-selects even when the record says it is applied: the composer's own
   // model picker can move the Session without telling this plugin. `forceSessions` does
   // the same for the named Sessions only, which is how a retry touches nothing else
   // (#2002 review).
   async function applyModel(bot, { force = false, forceSessions, syncGroups = true, modelScope = { cwd: bot.workDir }, movingFolder = false } = {}) {
     if (llm() === undefined || readOnly()) return undefined
+    const startModel = bot.model
+    const startEffort = bot.effort
+    const registeredAtStart = state.bots?.[bot.id] === bot
+    const passEpoch = syncApplyTargetEpoch(bot.id, startModel, startEffort)
+    const passCurrent = () => llm() !== undefined
+      && !readOnly()
+      && (!registeredAtStart || state.bots?.[bot.id] === bot)
+      && applyTargetEpochs.get(bot.id)?.epoch === passEpoch
+      && bot.model === startModel
+      && bot.effort === startEffort
     let coveredSessions = null
     const applyDone = Promise.withResolvers()
     const inFlightEntry = {
@@ -1703,6 +1729,7 @@ export function install(rt) {
     }
     try {
     const ref = await desiredModel(bot)
+    if (!passCurrent()) return undefined
     if (ref === undefined) {
       settleInFlightApply()
       if (syncGroups) await syncBotRooms(bot.id)
@@ -1712,7 +1739,7 @@ export function install(rt) {
     const destination = movingFolder ? modelScope : undefined
     const foreground = await botSessionRoute(bot, ref, currentChat, modelScope, destination)
     const effort = foreground?.route.reasoningEffort
-    if (llm() === undefined || readOnly()) return
+    if (!passCurrent()) return undefined
     const ownChanged = force || bot.appliedModel !== ref || (bot.appliedEffort ?? undefined) !== effort
     const own = ownChatSessions(bot)
     const groups = rt.groupSessionsOf(bot.id)
@@ -1757,7 +1784,7 @@ export function install(rt) {
     )
     if (mayHeal) {
       const records = await listedSessions({ fresh: true }).catch(() => undefined)
-      if (llm() === undefined || readOnly()) return ref
+      if (!passCurrent()) return undefined
       if (records !== undefined) {
         if (bot.sessionMissing !== undefined && records.has(bot.sessionMissing)) {
           delete bot.sessionMissing
@@ -1769,6 +1796,7 @@ export function install(rt) {
       }
     }
     for (const sessionId of own) {
+      if (!passCurrent()) return undefined
       // A Session the library no longer holds cannot take a model, and retrying it
       // would repeat the same not-found on every sync. The Bot keeps the marker so the
       // client can offer a new Session, and a fresh part that replaces the lost one
@@ -1787,13 +1815,16 @@ export function install(rt) {
         const fixedFolder = destination !== undefined && (task?.workDir !== undefined || roomId !== undefined)
           && (fallback.cwd ?? rt.teamFolder?.()) !== destination.cwd
         const picked = sessionId === currentChat ? foreground : await botSessionRoute(bot, ref, sessionId, fallback, destination, fixedFolder)
+        if (!passCurrent()) return undefined
         if (picked === undefined) continue
         sessionForced ||= await needsEffortReset(sessionId, ref, picked.modelScope)
+        if (!passCurrent()) return undefined
         if (!sessionForced && !owesWrite(sessionId, picked.route)) continue
-        await selectSessionModel(sessionId, picked.route, { force: sessionForced, modelScope: picked.modelScope })
-        if (llm() === undefined || readOnly()) return
+        await selectSessionModel(sessionId, picked.route, { force: sessionForced, modelScope: picked.modelScope, guard: passCurrent })
+        if (!passCurrent()) return undefined
         settleSessionRetry(sessionId, sessionForced)
       } catch (error) {
+        if (!passCurrent()) return undefined
         if (isMissingSessionError(error)) {
           sessionRetry.delete(sessionId)
           if (sessionId === currentChat) {
@@ -1815,6 +1846,7 @@ export function install(rt) {
     // cannot take it keeps its own record, so the Bot's retry looks done only when every
     // Session it wrote did succeed (#1937, #2002 review).
     for (const sessionId of groups) {
+      if (!passCurrent()) return undefined
       if (goneParts.has(sessionId)) {
         sessionRetry.delete(sessionId)
         continue
@@ -1824,14 +1856,17 @@ export function install(rt) {
         const owner = rt.groupOwners?.get(sessionId)
         const fallback = owner === undefined ? modelScope : { cwd: rt.workDirOf?.(owner) }
         const picked = await botSessionRoute(bot, ref, sessionId, fallback, destination)
+        if (!passCurrent()) return undefined
         if (picked === undefined) continue
         sessionForced ||= await needsEffortReset(sessionId, ref, picked.modelScope)
+        if (!passCurrent()) return undefined
         const applied = sessionSelections.get(sessionId)
         if (!sessionForced && applied !== undefined && sameSelection(applied, picked.route)) { settleSessionRetry(sessionId, false); continue }
-        await selectSessionModel(sessionId, picked.route, { force: sessionForced, modelScope: picked.modelScope })
-        if (llm() === undefined || readOnly()) return
+        await selectSessionModel(sessionId, picked.route, { force: sessionForced, modelScope: picked.modelScope, guard: passCurrent })
+        if (!passCurrent()) return undefined
         settleSessionRetry(sessionId, sessionForced)
       } catch (error) {
+        if (!passCurrent()) return undefined
         if (isMissingSessionError(error)) {
           sessionRetry.delete(sessionId)
           goneParts.add(sessionId)
@@ -1845,8 +1880,8 @@ export function install(rt) {
     // All own + group session selection writes for this pass have settled;
     // release waiting retryModel barriers before post-write hooks (releaseKickoff / syncBotRooms).
     settleInFlightApply()
+    if (!passCurrent()) return undefined
     if (failure !== undefined) throw failure
-    if (llm() === undefined || readOnly()) return ref
     if (ownChanged && !currentMissed) {
       bot.appliedModel = ref
       if (effort === undefined) delete bot.appliedEffort
@@ -1858,7 +1893,7 @@ export function install(rt) {
     if (healedCurrent && bot.sessionMissing === undefined && bot.blocked === undefined && !readOnly()) {
       await rt.releaseKickoff?.(bot).catch(error => rt.warn('ds-bot: greeting for %s not sent: %s', bot.name, error))
     }
-    if (ownChanged && syncGroups) await syncBotRooms(bot.id)
+    if (ownChanged && syncGroups && passCurrent()) await syncBotRooms(bot.id)
     return ref
     } finally {
       settleInFlightApply()
@@ -2525,6 +2560,12 @@ export function install(rt) {
     hostClosing: () => llm() === undefined,
     catalog, prepareStateCatalog, cachedCatalog: () => answerable(visibleCatalog()), cachedDefault: () => pickDefault(visibleCatalog()),
     defaultRef, defaultModel, defaultBotModel, defaultEffort, isUsable, resolveModel, desiredModel, reasoningOf, resolveEffort, desiredEffort,
-    sessionModelScope, withSessionModelScope, selectSessionModel, applyModel, selectRoomSession, syncRoomSessions, waitForModel, syncModels, retryModel, reapplyModel, noteSessionModelRetry: noteSessionRetry, routeRefused, dropCatalog, assembleLlm, forgetSessionModel, noteProviderStreamDispatch,
+    sessionModelScope, withSessionModelScope, selectSessionModel, applyModel, selectRoomSession, syncRoomSessions, waitForModel, syncModels, retryModel, reapplyModel,
+    noteSessionModelRetry: (botId, sessionId, force) => {
+      const bot = state.bots?.[botId]
+      if (bot !== undefined) syncApplyTargetEpoch(botId, bot.model, bot.effort)
+      noteSessionRetry(botId, sessionId, force)
+    },
+    routeRefused, dropCatalog, assembleLlm, forgetSessionModel, noteProviderStreamDispatch,
   })
 }

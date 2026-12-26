@@ -757,3 +757,105 @@ test('editBot arms retryModel and clears failover before awaiting save or post-s
     'retryModel after a failed post-save editBot hook must still switch groupMemberSid to v4-max',
   )
 })
+
+test('rapid consecutive model switches (A -> B -> C) prevent an earlier in-flight applyModel pass from clearing sessionRetry or reverting group sessions to B', async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-apply-epoch-abc-')))
+  const home = join(root, 'bot')
+  mkdirSync(home, { recursive: true })
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  const ctx = fakeContext()
+  let sessions = 0
+  let groupMemberSid
+  let pauseDmPro = false
+  const dmProEntered = Promise.withResolvers()
+  const releaseDmPro = Promise.withResolvers()
+  const selected = []
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'deepseek' }],
+      listModels: async () => [
+        { id: 'v4-flash', name: 'v4-flash' },
+        { id: 'v4-pro', name: 'v4-pro' },
+        { id: 'v4-max', name: 'v4-max' },
+      ],
+    },
+    workspaceRegistry: {
+      get: id => (id === 'w1' ? { id: 'w1', path: home } : undefined),
+      resolveByPath: async () => undefined,
+      create: async path => ({ id: 'w1', path }),
+      archiveSession: async () => {},
+    },
+    sessionController: {
+      create: async () => ({ sessionId: `s${++sessions}` }),
+      resolveAgent: async sessionId => ({ agent: { id: sessionId, session: { id: sessionId }, followup() {} } }),
+      selectModel: async ({ sessionId, provider, model }) => {
+        if (pauseDmPro && sessionId === 'b' && model === 'v4-pro') {
+          pauseDmPro = false
+          dmProEntered.resolve()
+          await releaseDmPro.promise
+        }
+        selected.push(`${sessionId}:${provider}/${model}`)
+      },
+    },
+    sessionTitle: { rename: async () => {} },
+    sessions: { flush: async () => {} },
+  })
+  const rt = createRuntime(ctx, { home })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await rt.load()
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  groupMemberSid = (await rt.ensureGroupMemberSession(room, rt.botOf('b'))).id
+  assert.equal(selected.filter(s => s.startsWith(`${groupMemberSid}:`)).at(-1), `${groupMemberSid}:deepseek/v4-flash`)
+
+  // 1) Start switching Bot b from A (v4-flash) -> B (v4-pro), pausing Pass 1 on DM session 'b'
+  //    before Pass 1 reaches groupMemberSid.
+  pauseDmPro = true
+  const updateB = rt.updateBot('b', { model: 'deepseek/v4-pro' })
+  await dmProEntered.promise
+
+  // 2) Before Pass 1 finishes, switch Bot b again from B (v4-pro) -> C (v4-max), pausing Pass 2
+  //    inside rt.save() (AFTER roster.js armed sessionRetry for C, BEFORE Pass 2 calls applyModel).
+  const origSave = rt.save.bind(rt)
+  let pauseSaveMax = true
+  const saveMaxEntered = Promise.withResolvers()
+  const releaseSaveMax = Promise.withResolvers()
+  rt.save = async (...args) => {
+    if (pauseSaveMax && rt.botOf('b')?.model === 'deepseek/v4-max') {
+      pauseSaveMax = false
+      saveMaxEntered.resolve()
+      await releaseSaveMax.promise
+    }
+    return origSave(...args)
+  }
+  const updateC = rt.updateBot('b', { model: 'deepseek/v4-max' })
+  await saveMaxEntered.promise
+
+  // 3) Release Pass 1 (v4-pro): Pass 1 MUST see bot.model !== startModel, skip writing stale v4-pro
+  //    to groupMemberSid, preserve C's sessionRetry barrier, and NOT overwrite bot.appliedModel to v4-pro!
+  releaseDmPro.resolve()
+  await updateB
+  assert.equal(
+    selected.filter(s => s.startsWith(`${groupMemberSid}:`)).includes(`${groupMemberSid}:deepseek/v4-pro`),
+    false,
+    'superseded Pass 1 must NOT write stale v4-pro to groupMemberSid',
+  )
+  assert.notEqual(rt.botOf('b').appliedModel, 'deepseek/v4-pro', 'superseded Pass 1 must NOT overwrite bot.appliedModel with stale v4-pro')
+
+  // 4) While Pass 2 is STILL paused in rt.save(), concurrent retryModel('b', groupMemberSid) must
+  //    still see C's sessionRetry barrier intact and switch groupMemberSid to v4-max immediately!
+  await rt.retryModel('b', groupMemberSid)
+  assert.equal(
+    selected.filter(s => s.startsWith(`${groupMemberSid}:`)).at(-1),
+    `${groupMemberSid}:deepseek/v4-max`,
+    'group retryModel must see C barrier preserved and switch to v4-max',
+  )
+
+  // 5) Release Pass 2 -> final state stays cleanly on v4-max.
+  releaseSaveMax.resolve()
+  await updateC
+  assert.equal(selected.filter(s => s.startsWith(`${groupMemberSid}:`)).at(-1), `${groupMemberSid}:deepseek/v4-max`)
+  assert.equal(rt.botOf('b').appliedModel, 'deepseek/v4-max')
+})
