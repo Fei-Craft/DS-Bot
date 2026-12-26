@@ -175,7 +175,7 @@ export function install(rt) {
       step: entry.step,
       committedSeq,
       matchedSeq: entry.matchedSeq,
-      afterUserMessage: false,
+      afterUserMessage: Boolean(entry.afterUserMessage),
       endedAt: now,
     })
     if (list.length > 8) list.shift()
@@ -387,6 +387,9 @@ export function install(rt) {
 
   ctx.on('session/event', (session, event) => {
     if (event?.type === 'user/message' && session?.id) {
+      for (const entry of writing.values()) {
+        if (entry.sessionId === session.id) entry.afterUserMessage = true
+      }
       const ended = recentEndedAttempts.get(session.id)
       if (ended) for (const entry of ended) entry.afterUserMessage = true
     }
@@ -429,6 +432,7 @@ export function install(rt) {
         turn: Number.isInteger(frame.turn) ? frame.turn : undefined,
         step: Number.isInteger(frame.step) ? frame.step : undefined,
         matchedSeq: undefined,
+        afterUserMessage: false,
         updatedAt: now,
       }
       writing.set(frame.attemptId, entry)

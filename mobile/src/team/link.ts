@@ -381,6 +381,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     let leftForeground = false
     let hadLink = false
     let failStreak = 0
+    let capacityStreak = 0
+    let linkedAt = 0
     // Set for the dial after the app comes back to the foreground; cleared once used.
     let resumeBudget: number | undefined
     let bgDisconnectPending = false
@@ -428,8 +430,18 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       }
     }
     const scheduleReconnect = (authFailed = false, capacityFailed = false) => {
-      const delay = reconnectDelayMs(hadLink, failStreak, authFailed, capacityFailed)
-      failStreak += 1
+      if (capacityFailed && linkedAt > 0 && Date.now() - linkedAt >= RATE_LIMIT_MAX_RETRY_MS) {
+        capacityStreak = 0
+      }
+      const streak = capacityFailed ? capacityStreak : failStreak
+      const delay = reconnectDelayMs(hadLink, streak, authFailed, capacityFailed)
+      if (capacityFailed) {
+        capacityStreak += 1
+      } else {
+        capacityStreak = 0
+        failStreak += 1
+      }
+      linkedAt = 0
       later(() => void connect(), delay)
     }
     const disconnectForBackground = () => {
@@ -625,6 +637,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         }
         hadLink = true
         failStreak = 0
+        linkedAt = Date.now()
         activeBoot = helloResult.boot
         // The computer restarted or adopted an older team file on disk while the link
         // was down: it may now serve a lower revision than the phone took before. Void
@@ -767,6 +780,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           if (reconnectAfterConnect || (budget !== undefined && !authFailed && !capacityFailed)) {
             reconnectAfterConnect = false
             failStreak = 0
+            capacityStreak = 0
+            linkedAt = 0
             // Never re-enter connect() from inside this dial: the outer finally would reset
             // `connecting` while the retry is still in flight and a second trigger could then
             // start a parallel dial, leaving one client unreachable and never closed.
@@ -784,6 +799,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           reconnectAfterConnect = false
           pendingReconnect = false
           failStreak = 0
+          capacityStreak = 0
+          linkedAt = 0
           clearTimeout(timer)
           const current = activeClient
           if (current !== undefined) {
@@ -811,6 +828,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       if (stopped || configBlocked) return
       setAuthError(null)
       failStreak = 0
+      capacityStreak = 0
+      linkedAt = 0
       clearTimeout(timer)
       if (connecting) {
         reconnectAfterConnect = true
@@ -853,6 +872,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       }
       if (configBlocked) return
       failStreak = 0
+      capacityStreak = 0
+      linkedAt = 0
       const client = clientRef.current
       if (client === undefined) {
         clearTimeout(timer)

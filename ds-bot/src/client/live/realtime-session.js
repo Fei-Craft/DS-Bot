@@ -89,11 +89,10 @@ export function createRealtimeLiveSession({
   let cancelHandshake = null
   let connectTimer = null
   let geminiTurnInFlight = false
-  let geminiToolCallsInFlight = 0
   let geminiAwaitingReply = false
   let silencedGeminiTurn = false
-  const pendingGeminiToolCalls = new Set()
-  const isGeminiGenerationActive = () => geminiTurnInFlight || geminiToolCallsInFlight > 0 || geminiAwaitingReply
+  const activeGeminiToolCalls = new Set()
+  const isGeminiGenerationActive = () => geminiTurnInFlight || activeGeminiToolCalls.size > 0 || geminiAwaitingReply
 
   const clearConnectTimer = () => {
     if (connectTimer !== null) {
@@ -139,10 +138,9 @@ export function createRealtimeLiveSession({
   const teardownTransport = () => {
     connected = false
     geminiTurnInFlight = false
-    geminiToolCallsInFlight = 0
     geminiAwaitingReply = false
     silencedGeminiTurn = false
-    pendingGeminiToolCalls.clear()
+    activeGeminiToolCalls.clear()
     clearConnectTimer()
     sessionCtl?.abort()
     sessionCtl = null
@@ -485,14 +483,23 @@ export function createRealtimeLiveSession({
         if (msg.serverContent?.interrupted) {
           geminiTurnInFlight = false
           geminiAwaitingReply = false
-          if (geminiToolCallsInFlight === 0) silencedGeminiTurn = false
+          if (activeGeminiToolCalls.size === 0) silencedGeminiTurn = false
           clearGeminiAudio()
           emitPhase(muted ? 'muted' : 'listening')
           return
         }
         const cancelledIds = msg.toolCallCancellation?.ids
-        if (Array.isArray(cancelledIds)) {
-          for (const id of cancelledIds) pendingGeminiToolCalls.delete(id)
+        if (Array.isArray(cancelledIds) && cancelledIds.length > 0) {
+          const cancelled = new Set(cancelledIds)
+          for (const entry of activeGeminiToolCalls) {
+            if (entry.id !== null && cancelled.has(entry.id)) {
+              activeGeminiToolCalls.delete(entry)
+            }
+          }
+          if (!isGeminiGenerationActive()) {
+            silencedGeminiTurn = false
+            if (phase === 'thinking') emitPhase(muted ? 'muted' : 'listening')
+          }
         }
         const parts = msg.serverContent?.modelTurn?.parts
         if (Array.isArray(parts)) {
@@ -512,27 +519,30 @@ export function createRealtimeLiveSession({
         if (msg.serverContent?.turnComplete) {
           geminiTurnInFlight = false
           geminiAwaitingReply = false
-          if (geminiToolCallsInFlight === 0) silencedGeminiTurn = false
+          if (activeGeminiToolCalls.size === 0) silencedGeminiTurn = false
           if (activeSources.size === 0 && (phase === 'thinking' || phase === 'speaking')) {
             emitPhase(muted ? 'muted' : 'listening')
           }
         }
         const calls = msg.toolCall?.functionCalls
         if (Array.isArray(calls) && calls.length > 0) {
-          for (const call of calls) {
-            if (call?.id) pendingGeminiToolCalls.add(call.id)
-          }
-          geminiToolCallsInFlight += 1
+          const entries = calls.map(call => ({ id: call?.id ?? null, call }))
+          for (const entry of entries) activeGeminiToolCalls.add(entry)
           geminiAwaitingReply = false
           if (!muted && !suspendedByReadAloud && !silencedGeminiTurn) emitPhase('thinking')
-          void Promise.all(calls.map(async (call) => ({
-            id: call.id,
-            name: call.name,
-            response: await executeBridgeTool(call.name, call.args).catch(err => ({ ok: false, error: err?.message ?? String(err) })),
-          }))).then((responses) => {
+          void Promise.all(entries.map(async (entry) => ({
+            entry,
+            id: entry.call.id,
+            name: entry.call.name,
+            response: await executeBridgeTool(entry.call.name, entry.call.args).catch(err => ({ ok: false, error: err?.message ?? String(err) })),
+          }))).then((results) => {
             if (!active || ownStart !== startGen || ws !== socket) return
-            geminiToolCallsInFlight = Math.max(0, geminiToolCallsInFlight - 1)
-            const liveResponses = responses.filter(res => !res.id || pendingGeminiToolCalls.delete(res.id))
+            const liveResponses = []
+            for (const { entry, id, name, response } of results) {
+              if (activeGeminiToolCalls.delete(entry)) {
+                liveResponses.push({ id, name, response })
+              }
+            }
             if (liveResponses.length === 0) {
               if (!isGeminiGenerationActive()) silencedGeminiTurn = false
               if (phase === 'thinking') emitPhase(muted ? 'muted' : 'listening')

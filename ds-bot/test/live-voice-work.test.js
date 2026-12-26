@@ -5681,3 +5681,339 @@ test('R9 P1-1, P1-2, P2-1, P2-2: multi-block pre-end dedup, recordingUtterance s
     if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
   }
 })
+
+test('klarkxy fixes: decoupled activeAttemptId on leftover cover, Gemini toolCallCancellation release, inline code image syntax, privateArchives, benign aria-hidden, and subagent scroll ownership', async () => {
+  // 1. speech-playback: inline code `![alt]` and prose `![alt] ...` are NOT truncated, while
+  //    real mid-stream unclosed images still strip cleanly.
+  assert.equal(plainSpeakableText('Use `![alt]` to add an image.'), 'Use ![alt] to add an image.')
+  assert.equal(plainSpeakableText('Use ![alt] to add an image.'), 'Use ![alt] to add an image.')
+  assert.equal(plainSpeakableText('Check `![img](https://example.com/a.png)` syntax.'), 'Check ![img](https://example.com/a.png) syntax.')
+  assert.equal(plainSpeakableText('Intro.\n![Arch'), 'Intro.')
+  assert.equal(plainSpeakableText('Intro.\n![Arch diagram]'), 'Intro.')
+  assert.equal(plainSpeakableText('Intro.\n![Arch diagram](https://example.com/a.png'), 'Intro.')
+
+  // 2. context-collector: roster.privateArchives blocks deleted private Bot directories,
+  //    benign aria-hidden code-preview line numbers / KaTeX / SVG do not kill selections,
+  //    hidden aria-hidden parents & .dsb-secret stay blocked, and [data-bt-scroll data-bt-session]
+  //    keeps subagent bubbles and thinking/tool rows consistent.
+  const matchesSimple = (el, rawSel) => {
+    const sel = rawSel.trim()
+    if (!sel) return false
+    const tokens = sel.match(/(?:^[a-zA-Z0-9-]+|\.[a-zA-Z0-9_-]+|\[[^\]]+\])/g)
+    if (!tokens || tokens.join('') !== sel) return false
+    for (const tok of tokens) {
+      if (tok.startsWith('.')) { if (!el.classes.has(tok.slice(1))) return false }
+      else if (tok.startsWith('[')) {
+        const inner = tok.slice(1, -1)
+        const eq = inner.indexOf('=')
+        if (eq === -1) { if (!(inner in el.attrs) || el.attrs[inner] == null) return false }
+        else {
+          const k = inner.slice(0, eq)
+          const v = inner.slice(eq + 1).replace(/^["']|["']$/g, '')
+          if (el.attrs[k] !== v) return false
+        }
+      } else if (el.tag !== tok.toLowerCase()) return false
+    }
+    return true
+  }
+  const makeEl = ({ tag = 'div', classes = [], attrs = {}, parent = null } = {}) => {
+    const el = {
+      tag: tag.toLowerCase(),
+      classes: new Set(classes),
+      attrs: { ...attrs },
+      parentElement: parent,
+      children: [],
+      getAttribute(name) { return name in this.attrs ? this.attrs[name] : null },
+      closest(selector) {
+        const parts = selector.split(',')
+        let cur = this
+        while (cur) {
+          if (parts.some(p => matchesSimple(cur, p))) return cur
+          cur = cur.parentElement
+        }
+        return null
+      },
+      querySelector(selector) {
+        const parts = selector.split(',')
+        const stack = [...this.children]
+        while (stack.length > 0) {
+          const node = stack.shift()
+          if (parts.some(p => matchesSimple(node, p))) return node
+          stack.push(...node.children)
+        }
+        return null
+      },
+      querySelectorAll(selector) {
+        const parts = selector.split(',')
+        const out = []
+        const stack = [...this.children]
+        while (stack.length > 0) {
+          const node = stack.shift()
+          if (parts.some(p => matchesSimple(node, p))) out.push(node)
+          stack.push(...node.children)
+        }
+        return out
+      },
+    }
+    if (parent) parent.children.push(el)
+    return el
+  }
+
+  const roster = {
+    bots: [{ id: 'bot-pub', name: 'Public', sessionId: 'bot-pub', private: false, workDir: '/work/public' }],
+    byId: { 'bot-pub': { id: 'bot-pub', name: 'Public', sessionId: 'bot-pub', private: false, workDir: '/work/public' } },
+    privateArchives: [{ id: 'bot-deleted-priv', name: 'Deleted Private', workDir: '/work/deleted-private' }],
+  }
+
+  const prevWin = globalThis.window
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevAudioCtx = globalThis.AudioContext
+  const prevWs = globalThis.WebSocket
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+
+  try {
+    // 2a. Deleted Private Bot workDir in roster.privateArchives MUST be blocked even on owned preview entry!
+    globalThis.window = {}
+    const archivedLeak = collectWorkspaceContext({
+      sessionId: 'bot-pub',
+      roster,
+      ui: {
+        details: 'bot-pub',
+        view: 'workspace',
+        rightPanel: {
+          tab: 'preview:/work/deleted-private/secret.md',
+          previews: {
+            'preview:/work/deleted-private/secret.md': {
+              path: '/work/deleted-private/secret.md',
+              sessionId: 'bot-pub',
+              botId: 'bot-pub',
+            },
+          },
+        },
+      },
+      panelVisible: true,
+    })
+    assert.equal(archivedLeak, null, 'roster.privateArchives workDir must never leak into another Bot Live context')
+
+    // 2b. Multi-line code selection spanning aria-hidden="true" .dsb-pv-ln gutter cell IS ALLOWED,
+    //     while a hidden parent aria-hidden="true" wrapper around .dsb-pv-ln IS REJECTED!
+    const panel = makeEl({ classes: ['bt-panel'], attrs: { 'data-bt-subject': 'bot-pub' } })
+    const wsBody = makeEl({ classes: ['dsb-ws-body'], attrs: { 'data-bt-session': 'bot-pub' }, parent: panel })
+    const previewPane = makeEl({
+      classes: ['dsb-ws-pane'],
+      attrs: { 'data-preview-tab': 'preview:/work/public/app.js', 'data-bt-session': 'bot-pub', 'data-bt-bot': 'bot-pub' },
+      parent: wsBody,
+    })
+    const table = makeEl({ tag: 'table', parent: previewPane })
+    const line1 = makeEl({ tag: 'td', classes: ['dsb-pv-code'], parent: table })
+    const lineNum2 = makeEl({ tag: 'td', classes: ['dsb-pv-ln'], attrs: { 'aria-hidden': 'true' }, parent: table })
+    const line2 = makeEl({ tag: 'td', classes: ['dsb-pv-code'], parent: table })
+    const makeRange = (start, end, common, intersecting) => ({
+      startContainer: { parentElement: start },
+      endContainer: { parentElement: end },
+      commonAncestorContainer: common,
+      intersectsNode: node => intersecting.includes(node),
+      cloneContents: () => ({
+        querySelectorAll: sel => intersecting.filter(n => sel.split(',').some(p => matchesSimple(n, p))),
+      }),
+    })
+    globalThis.window = {
+      getSelection: () => ({
+        isCollapsed: false,
+        anchorNode: { parentElement: line1 },
+        focusNode: { parentElement: line2 },
+        rangeCount: 1,
+        getRangeAt: () => makeRange(line1, line2, table, [lineNum2]),
+        toString: () => 'const a = 1\nconst b = 2',
+      }),
+    }
+    const multiLineCode = collectWorkspaceContext({
+      sessionId: 'bot-pub',
+      roster,
+      ui: {
+        details: 'bot-pub',
+        view: 'workspace',
+        rightPanel: {
+          tab: 'preview:/work/public/app.js',
+          previews: { 'preview:/work/public/app.js': { path: '/work/public/app.js', sessionId: 'bot-pub', botId: 'bot-pub' } },
+        },
+      },
+      panelVisible: true,
+    })
+    assert.equal(multiLineCode?.selection, 'const a = 1 const b = 2', 'multi-line code selection across aria-hidden .dsb-pv-ln must be allowed')
+
+    // .dsb-secret inside .katex-html MUST still be blocked!
+    const chat = makeEl({ classes: ['dsb-chat'], attrs: { 'data-bt-session': 'bot-pub' } })
+    const msg = makeEl({ attrs: { 'data-bt-message-session': 'bot-pub' }, parent: chat })
+    const katex = makeEl({ tag: 'span', classes: ['katex-html'], attrs: { 'aria-hidden': 'true' }, parent: msg })
+    const secretInKatex = makeEl({ tag: 'span', classes: ['dsb-secret'], parent: katex })
+    globalThis.window = {
+      getSelection: () => ({
+        isCollapsed: false,
+        anchorNode: { parentElement: msg },
+        focusNode: { parentElement: msg },
+        rangeCount: 1,
+        getRangeAt: () => makeRange(msg, msg, msg, [katex, secretInKatex]),
+        toString: () => 'Equation sk-secret-token',
+      }),
+    }
+    assert.equal(collectWorkspaceContext({ sessionId: 'bot-pub', roster, ui: { details: null }, panelVisible: false }), null, '.dsb-secret inside .katex-html must stay blocked')
+
+    // 2c. Subagent view: [data-bt-scroll data-bt-session="sub-s1"] inside parent [data-bt-center]
+    //     whose .bt-head has data-bt-session="bot-pub" rejects BOTH subagent chat bubbles AND thinking/tool rows!
+    const center = makeEl({ attrs: { 'data-bt-center': '' } })
+    makeEl({ classes: ['bt-head'], attrs: { 'data-bt-session': 'bot-pub' }, parent: center })
+    const subScroll = makeEl({ classes: ['dsb-scroll'], attrs: { 'data-bt-scroll': '', 'data-bt-session': 'sub-s1' }, parent: center })
+    const subBubble = makeEl({ attrs: { 'data-bt-message-session': 'sub-s1' }, parent: subScroll })
+    const subToolRow = makeEl({ classes: ['dsb-tool-out'], parent: subScroll })
+    for (const [label, el] of [['subagent bubble', subBubble], ['subagent tool/thinking row', subToolRow]]) {
+      globalThis.window = {
+        getSelection: () => ({
+          isCollapsed: false,
+          anchorNode: { parentElement: el },
+          focusNode: { parentElement: el },
+          toString: () => `Selected text from ${label}`,
+        }),
+      }
+      assert.equal(
+        collectWorkspaceContext({ sessionId: 'bot-pub', roster, ui: { details: null }, panelVisible: false }),
+        null,
+        `${label} inside subagent scroll container must be consistently rejected`,
+      )
+    }
+
+    // 3. cascade-session: decoupled activeAttemptId when settled block 0 arrives before phase:'end'
+    //    with non-empty leftover cover (e.g. host stripped streamed tool tags): next tool step
+    //    starting while block 0 is STILL playing MUST NOT call stopPlayback() and cut off speech!
+    setupAudioEnv()
+    const recognizers = []
+    class FakeRecKlarkxy {
+      constructor() { recognizers.push(this) }
+      start() {} stop() {} abort() {}
+    }
+    globalThis.window = { SpeechRecognition: FakeRecKlarkxy }
+    Object.defineProperty(globalThis, 'navigator', { value: { language: 'en-US' }, configurable: true })
+    globalThis.requestAnimationFrame = () => 1
+    globalThis.cancelAnimationFrame = () => {}
+
+    const cascadeListeners = new Set()
+    const cascadeSpoken = []
+    const cascade = createCascadeLiveSession({
+      sessionId: 'b-klarkxy',
+      actions: {
+        send: async () => {},
+        synthesizeSpeech: async ({ text }) => { cascadeSpoken.push(text); return clip() },
+        watchStream: (_sid, fn) => { cascadeListeners.add(fn); return () => cascadeListeners.delete(fn) },
+      },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella' } }),
+      getRunning: () => true,
+    })
+    const emitC = (ev, data) => { for (const fn of cascadeListeners) fn(ev, data) }
+    await cascade.start()
+
+    emitC('stream', { sessionId: 'b-klarkxy', attemptId: 'step-1', phase: 'start', turn: 1, step: 0 })
+    // Stream emits valid spoken sentence + leaked markup paragraph that host strips from settled text.
+    emitC('stream', { sessionId: 'b-klarkxy', attemptId: 'step-1', text: 'I will check that.\n\nLeaked tool marker.' })
+    await tick()
+    const firstClip = FakeAudio.all.at(-1)
+    assert.ok(firstClip, 'first spoken clip started')
+    assert.equal(firstClip.paused, false, 'first spoken clip is still playing')
+    // Host delivers settled block 0 (stripped of leaked marker) BEFORE phase:'end' -> leftover is non-empty!
+    emitC('message', { sessionId: 'b-klarkxy', item: { kind: 'bot', seq: 10, block: 0, turn: 1, step: 0, attemptId: 'step-1', text: 'I will check that.' } })
+    emitC('stream', { sessionId: 'b-klarkxy', attemptId: 'step-1', phase: 'end', turn: 1, step: 0 })
+    // Tool step 2 starts IMMEDIATELY while firstClip is STILL PLAYING!
+    emitC('stream', { sessionId: 'b-klarkxy', attemptId: 'step-2', phase: 'start', turn: 1, step: 1 })
+    assert.equal(firstClip.paused, false, 'next tool step MUST NOT abort still-playing speech from settled step-1')
+    firstClip.end()
+    await tick()
+    emitC('stream', { sessionId: 'b-klarkxy', attemptId: 'step-2', text: 'All checks passed.' })
+    emitC('stream', { sessionId: 'b-klarkxy', attemptId: 'step-2', phase: 'end', turn: 1, step: 1 })
+    await tick()
+    assert.equal(cascadeSpoken.at(-1), 'All checks passed.')
+    FakeAudio.all.at(-1)?.end()
+    await tick()
+    cascade.stop()
+
+    // 4. realtime-session: toolCallCancellation releases activeGeminiToolCalls immediately so
+    //    silencedGeminiTurn clears and subsequent Gemini replies play even while the cancelled
+    //    local bridge Promise is still pending!
+    const track = { enabled: true, stop() {} }
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { language: 'en-US', mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }) } },
+      configurable: true,
+    })
+    let startedSources = 0
+    globalThis.AudioContext = class FakeAudioCtxCancel {
+      constructor() { this.sampleRate = 24000; this.currentTime = 0; this.destination = {} }
+      createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+      createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} } }
+      createScriptProcessor() { return { connect() {}, disconnect() {} } }
+      createBuffer(_ch, len) { return { duration: len / 24000, copyToChannel() {} } }
+      createBufferSource() { return { connect() {}, start() { startedSources += 1 }, stop() {} } }
+      close() { return Promise.resolve() }
+    }
+    const sockets = []
+    globalThis.WebSocket = class FakeWsCancel {
+      constructor() { this.readyState = 1; this.sent = []; sockets.push(this) }
+      send(d) { this.sent.push(JSON.parse(d)) }
+      close() { this.readyState = 3 }
+    }
+    globalThis.WebSocket.OPEN = 1
+
+    let resolveCancelledTool = null
+    const gemCaptions = []
+    const gemPhases = []
+    const gem = createRealtimeLiveSession({
+      provider: 'gemini',
+      sessionId: 'b-gem-cancel',
+      actions: {
+        createRealtimeSession: async () => ({ token: 'tok', wsUrl: 'wss://example.test/ws', instructions: 'hi' }),
+        send: () => new Promise(r => { resolveCancelledTool = r }),
+      },
+      onState: p => gemPhases.push(p),
+      onCaption: c => gemCaptions.push(c),
+    })
+    const gemStart = gem.start()
+    await tick()
+    sockets[0].onopen?.()
+    await gemStart
+    sockets[0].onmessage?.({ data: JSON.stringify({ setupComplete: {} }) })
+    await tick()
+
+    const pcmChunk = Buffer.from(new Int16Array([1000, -1000, 1000, -1000]).buffer).toString('base64')
+    sockets[0].onmessage?.({ data: JSON.stringify({ toolCall: { functionCalls: [{ id: 'tc-cancel', name: 'dispatch_work', args: { instruction: 'long task' } }] } }) })
+    await tick()
+    assert.equal(gemPhases.at(-1), 'thinking')
+    // Mute -> unmute latches silencedGeminiTurn while tool call is pending.
+    gem.mute()
+    gem.unmute()
+    // Gemini cancels tc-cancel and interrupts old turn while bridge Promise is STILL pending!
+    sockets[0].onmessage?.({ data: JSON.stringify({ toolCallCancellation: { ids: ['tc-cancel'] } }) })
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { interrupted: true } }) })
+    await tick()
+    assert.equal(gemPhases.at(-1), 'listening')
+    // New reply arrives BEFORE the cancelled bridge Promise settles -> MUST play audio + caption!
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ text: 'New reply after cancel', inlineData: { data: pcmChunk } }] } } }) })
+    await tick()
+    assert.equal(startedSources, 1, 'audio must play immediately after toolCallCancellation even while cancelled bridge Promise is pending')
+    assert.equal(gemCaptions.at(-1)?.text, 'New reply after cancel')
+    // When the stale cancelled bridge Promise finally resolves, it must NOT send a stale toolResponse.
+    const sentBeforeStaleResolve = sockets[0].sent.length
+    resolveCancelledTool({ ok: true })
+    await tick()
+    await tick()
+    assert.equal(sockets[0].sent.length, sentBeforeStaleResolve, 'cancelled bridge Promise must not send stale toolResponse')
+    gem.stop()
+  } finally {
+    globalThis.window = prevWin
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.AudioContext = prevAudioCtx
+    globalThis.WebSocket = prevWs
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})

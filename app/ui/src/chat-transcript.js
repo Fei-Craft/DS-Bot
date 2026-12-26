@@ -2319,6 +2319,7 @@ export const Transcript = memo(function Transcript({
       ref: scrollerRef,
       className: 'dsb-scroll',
       'data-bt-scroll': '',
+      'data-bt-session': (isRoom ? sessionId : (dmChat.displaySessionId ?? viewedSessionId)) || undefined,
       'data-bt-following-tail': following ? 'true' : 'false',
       'data-empty-hero': !viewingSubagent && showAgentHero ? '' : undefined,
       tabIndex: -1,

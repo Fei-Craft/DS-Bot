@@ -55,6 +55,7 @@ export function createCascadeLiveSession({
   let awaitingNewAttempt = false
   let activeAttemptId = null
   let activeAttemptMeta = { turn: null, step: null }
+  let lastEndedAttempt = null
   let silencedAttemptId = null
   const retiredAttempts = new Map()
   let lastUserMessageSeq = null
@@ -137,10 +138,13 @@ export function createCascadeLiveSession({
     if (silenceCurrent && (activeReplyTurn || streamInFlight || Boolean(streamedCoverText))) {
       replySilenced = true
       const covered = plainSpeakableText(lastStreamRaw) || streamedCoverText
-      if (activeAttemptId !== null) {
-        silencedAttemptId = activeAttemptId
-        retireAttempt(activeAttemptId, covered, activeAttemptMeta)
+      const targetAttemptId = activeAttemptId ?? lastEndedAttempt?.id ?? null
+      const targetAttemptMeta = activeAttemptId !== null ? activeAttemptMeta : (lastEndedAttempt?.meta ?? null)
+      if (targetAttemptId !== null) {
+        silencedAttemptId = targetAttemptId
+        retireAttempt(targetAttemptId, covered, targetAttemptMeta)
       }
+      lastEndedAttempt = null
       steerUserMessageSeq = null
       sawSteerUserMessage = false
       if (covered) silencedCoverText = covered
@@ -285,8 +289,8 @@ export function createCascadeLiveSession({
     // unsettled Turn 1 reply to drop when an assistant stream is actually in flight
     // (not merely when tools are running with no open assistant stream).
     const priorInFlight = streamInFlight || activeReplyTurn || replySilenced
-    const priorAttempt = activeAttemptId ?? silencedAttemptId
-    const priorMeta = activeAttemptId !== null ? activeAttemptMeta : null
+    const priorAttempt = activeAttemptId ?? lastEndedAttempt?.id ?? silencedAttemptId
+    const priorMeta = activeAttemptId !== null ? activeAttemptMeta : (lastEndedAttempt?.meta ?? null)
     const priorRaw = lastStreamRaw
     const priorCover = (priorRaw && !SILENT_SENTINEL.test(priorRaw) ? plainSpeakableText(priorRaw) : '') || silencedCoverText
     stopPlayback({ silenceCurrent: true })
@@ -309,9 +313,10 @@ export function createCascadeLiveSession({
       sawSteerUserMessage = false
       awaitingNewAttempt = true
       activeReplyTurn = false
+      lastEndedAttempt = null
     } else {
       replySilenced = false
-      const hadUnsettledAttempt = activeAttemptId !== null || Boolean(priorCover)
+      const hadUnsettledAttempt = activeAttemptId !== null || lastEndedAttempt !== null || Boolean(priorCover)
       silencedAttemptId = hadUnsettledAttempt ? priorAttempt : null
       if (hadUnsettledAttempt) retireAttempt(priorAttempt, priorCover, priorMeta)
       silencedCoverText = priorCover
@@ -321,6 +326,7 @@ export function createCascadeLiveSession({
       awaitingNewAttempt = false
       activeAttemptId = null
       activeAttemptMeta = { turn: null, step: null }
+      lastEndedAttempt = null
       activeReplyTurn = false
     }
     sawRunning = getRunning?.() === true
@@ -423,6 +429,7 @@ export function createCascadeLiveSession({
           turn: Number.isInteger(data.turn) ? data.turn : null,
           step: Number.isInteger(data.step) ? data.step : null,
         }
+        lastEndedAttempt = null
         activeReplyTurn = false
         lastStreamRaw = ''
         streamedCoverText = ''
@@ -462,6 +469,18 @@ export function createCascadeLiveSession({
           }
         }
         streamInFlight = false
+        // Decouple active-attempt lifecycle from settled multi-block dedup cover: once a
+        // non-recording stream ends cleanly, clear activeAttemptId so a subsequent tool
+        // step starting while TTS is still playing never calls stopPlayback() and cuts off
+        // legitimate speech. Keep lastEndedAttempt so user barge-in before settlement can
+        // still retire the attempt by ID.
+        if (!recordingUtterance && (data.attemptId === undefined || data.attemptId === activeAttemptId)) {
+          if (activeAttemptId !== null) {
+            lastEndedAttempt = { id: activeAttemptId, meta: activeAttemptMeta }
+          }
+          activeAttemptId = null
+          activeAttemptMeta = { turn: null, step: null }
+        }
         return
       }
       if (data.phase !== undefined) return
@@ -489,6 +508,7 @@ export function createCascadeLiveSession({
           turn: Number.isInteger(data.turn) ? data.turn : null,
           step: Number.isInteger(data.step) ? data.step : null,
         }
+        lastEndedAttempt = null
         activeReplyTurn = false
         lastStreamRaw = ''
         streamedCoverText = ''
@@ -594,6 +614,11 @@ export function createCascadeLiveSession({
         && (retiredAttempts.size > 0 || silencedAttemptId !== null)
       ) {
         silencedMessageSeq = msgSeq
+        if (pendingZeroTextSilence) {
+          clearZeroTextSilence()
+          steerUserMessageSeq = null
+          sawSteerUserMessage = false
+        }
         return
       }
       if (!belongsToCurrent && itemAttemptId === null && retiredAttempts.size > 0) {
@@ -767,18 +792,22 @@ export function createCascadeLiveSession({
         }
       }
       let remaining = []
+      lastEndedAttempt = null
       if (activeReplyTurn) {
         const priorSpoken = splitter.spokenSoFar()
         if (canonicalBlock && priorSpoken && priorSpoken.includes(canonicalBlock)) {
           // Multi-block assistant/message arriving before stream phase:'end': preserve the
           // remaining already-spoken cover for block 1+ instead of truncating baselineChunks
-          // via splitter.flush(block0).
+          // via splitter.flush(block0), while always clearing activeAttemptId so a later
+          // tool step cannot treat leftover cover (e.g. stripped tool markup) as an active
+          // attempt and call stopPlayback() on still-playing speech.
           const idx = priorSpoken.indexOf(canonicalBlock)
           const leftover = priorSpoken.slice(idx + canonicalBlock.length).trim()
           streamedCoverText = leftover
           streamedCoverSeq = leftover && msgSeq !== null ? msgSeq : null
           activeReplyTurn = false
-          if (!leftover) activeAttemptId = null
+          activeAttemptId = null
+          activeAttemptMeta = { turn: null, step: null }
           splitter.reset()
         } else {
           remaining = splitter.flush(text)
@@ -786,6 +815,7 @@ export function createCascadeLiveSession({
           streamedCoverSeq = msgSeq
           activeReplyTurn = false
           activeAttemptId = null
+          activeAttemptMeta = { turn: null, step: null }
           splitter.reset()
         }
       } else if (
@@ -801,7 +831,8 @@ export function createCascadeLiveSession({
         const leftover = streamedCoverText.slice(idx + canonicalBlock.length).trim()
         streamedCoverText = leftover
         streamedCoverSeq = leftover && msgSeq !== null ? msgSeq : null
-        if (!leftover) activeAttemptId = null
+        activeAttemptId = null
+        activeAttemptMeta = { turn: null, step: null }
         remaining = []
       } else if (
         canonicalBlock
@@ -1056,6 +1087,7 @@ export function createCascadeLiveSession({
     streamInFlight = false
     activeAttemptId = null
     activeAttemptMeta = { turn: null, step: null }
+    lastEndedAttempt = null
     silencedAttemptId = null
     retiredAttempts.clear()
     lastUserMessageSeq = null
@@ -1237,6 +1269,7 @@ export function createCascadeLiveSession({
       sawSteerUserMessage = false
       clearZeroTextSilence()
       activeAttemptMeta = { turn: null, step: null }
+      lastEndedAttempt = null
       onLevel?.(0)
       emitPhase('idle')
     },

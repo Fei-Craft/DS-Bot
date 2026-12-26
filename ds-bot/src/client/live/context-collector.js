@@ -6,10 +6,9 @@ const MAX_SELECTION = 400
 const MAX_TITLE = 120
 const MAX_URL = 240
 
-const BLOCKED_SELECTION_SELECTOR = [
+const HARD_BLOCKED_SELECTION_SELECTOR = [
   '[hidden]',
   '[inert]',
-  '[aria-hidden="true"]',
   '[data-leaving]',
   '[role="dialog"]',
   '[role="alertdialog"]',
@@ -32,6 +31,38 @@ const BLOCKED_SELECTION_SELECTOR = [
   '.dsb-secret',
   'input[type="password"]',
 ].join(',')
+
+const BLOCKED_SELECTION_SELECTOR = `${HARD_BLOCKED_SELECTION_SELECTOR},[aria-hidden="true"]`
+
+// Trusted decorative or non-selectable gutter chrome carrying aria-hidden="true" inside
+// code previews, diffs, KaTeX math, and inline icons so multi-line code or math selections
+// are not discarded while genuine hidden content and .dsb-secret remain strictly blocked.
+const BENIGN_ARIA_HIDDEN_SELECTOR = [
+  '.dsb-pv-ln',
+  '.dsb-code-num',
+  '.dsb-diff-num',
+  '.katex-html',
+  'svg',
+].join(',')
+
+const isBenignAriaHiddenNode = (node) => {
+  if (!node || typeof node !== 'object' || typeof node.closest !== 'function') return false
+  if (node.closest(HARD_BLOCKED_SELECTION_SELECTOR)) return false
+  return Boolean(node.closest(BENIGN_ARIA_HIDDEN_SELECTOR))
+}
+
+const hasBlockedSelectionAncestor = (el) => {
+  if (!el || typeof el !== 'object' || typeof el.closest !== 'function') return true
+  if (el.closest(HARD_BLOCKED_SELECTION_SELECTOR)) return true
+  let cur = el
+  while (cur && typeof cur.closest === 'function') {
+    const ariaHidden = cur.closest('[aria-hidden="true"]')
+    if (!ariaHidden) return false
+    if (!isBenignAriaHiddenNode(ariaHidden)) return true
+    cur = ariaHidden.parentElement ?? ariaHidden.parentNode ?? null
+  }
+  return false
+}
 
 const toElement = (node) => {
   if (!node || typeof node !== 'object') return null
@@ -146,14 +177,24 @@ const allRosterBots = (roster) => {
 
 const isOtherPrivatePath = (filePath, root, roster, targetBotId) => {
   if (!filePath) return false
-  for (const bot of allRosterBots(roster)) {
-    if (bot?.private !== true) continue
-    if (targetBotId && bot.id === targetBotId) continue
-    if (bot.workDir && isPathWithinDir(filePath, bot.workDir, root)) return true
-    if (Array.isArray(bot.extraDirs)) {
-      for (const dir of bot.extraDirs) {
+  const matchesProtectedEntry = (entry) => {
+    if (!entry || typeof entry !== 'object') return false
+    if (targetBotId && entry.id && entry.id === targetBotId) return false
+    if (entry.workDir && isPathWithinDir(filePath, entry.workDir, root)) return true
+    if (Array.isArray(entry.extraDirs)) {
+      for (const dir of entry.extraDirs) {
         if (dir && isPathWithinDir(filePath, dir, root)) return true
       }
+    }
+    return false
+  }
+  for (const bot of allRosterBots(roster)) {
+    if (bot?.private !== true) continue
+    if (matchesProtectedEntry(bot)) return true
+  }
+  if (Array.isArray(roster?.privateArchives)) {
+    for (const archive of roster.privateArchives) {
+      if (matchesProtectedEntry(archive)) return true
     }
   }
   return false
@@ -366,8 +407,8 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
   const isAllowedPair = (elA, elB, expectedRegion = null) => {
     if (
       !elA || !elB
-      || elA.closest(BLOCKED_SELECTION_SELECTOR)
-      || elB.closest(BLOCKED_SELECTION_SELECTOR)
+      || hasBlockedSelectionAncestor(elA)
+      || hasBlockedSelectionAncestor(elB)
     ) {
       return null
     }
@@ -422,11 +463,12 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
       const commonEl = toElement(range.commonAncestorContainer)
       if (!startEl || !endEl) return false
       if (!isAllowedPair(startEl, endEl, region)) return false
-      if (commonEl?.closest?.(BLOCKED_SELECTION_SELECTOR)) return false
+      if (commonEl && hasBlockedSelectionAncestor(commonEl)) return false
       if (commonEl && typeof commonEl.querySelectorAll === 'function') {
         const blockedNodes = commonEl.querySelectorAll(BLOCKED_SELECTION_SELECTOR)
         if (blockedNodes && blockedNodes.length > 0) {
           for (const node of blockedNodes) {
+            if (isBenignAriaHiddenNode(node)) continue
             if (typeof range.intersectsNode === 'function') {
               let hits = true
               try { hits = Boolean(range.intersectsNode(node)) } catch { hits = true }
@@ -440,7 +482,14 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
       if (typeof range.cloneContents === 'function') {
         try {
           const frag = range.cloneContents()
-          if (frag?.querySelector?.(BLOCKED_SELECTION_SELECTOR)) return false
+          if (frag && typeof frag.querySelectorAll === 'function') {
+            for (const node of frag.querySelectorAll(BLOCKED_SELECTION_SELECTOR)) {
+              if (!isBenignAriaHiddenNode(node)) return false
+            }
+          } else if (frag?.querySelector?.(BLOCKED_SELECTION_SELECTOR)) {
+            const hit = frag.querySelector(BLOCKED_SELECTION_SELECTOR)
+            if (!isBenignAriaHiddenNode(hit)) return false
+          }
         } catch {
           return false
         }

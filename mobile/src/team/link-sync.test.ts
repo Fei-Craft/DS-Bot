@@ -2142,6 +2142,62 @@ test('errorText and useTeamLink surface friendly relay capacity copy and back of
   assert.equal(openAttempts, 3)
   const thirdRetry = scheduled.find(entry => inJitterRange(entry.ms, rateLimitMaxRetryMs) && !timers.get(entry.id)?.cleared)
   assert.ok(thirdRetry, 'third consecutive RATE_LIMITED failure must back off to capped ~60s ±20%')
+
+  // 3. Dedicated capacityStreak: repeated hello -> mid-session SLOW_CONSUMER drops STILL escalate
+  //    (15s -> 30s -> 60s) instead of resetting on hello, AND prior non-capacity failures do NOT
+  //    inflate the first capacity backoff beyond ~15s!
+  scheduled.length = 0
+  let isoAttempts = 0
+  const hIso = mountUseTeamLink({
+    async onOpen(attempt) {
+      isoAttempts = attempt
+      if (attempt <= 2) throw new Error('offline')
+      if (attempt === 3) throw Object.assign(new Error('RATE_LIMITED'), { code: 'RATE_LIMITED' })
+      // Attempts 4, 5, 6 succeed hello cleanly, then drop with SLOW_CONSUMER.
+    },
+    async onStateCall() {
+      return { revision: 1, liveKey: 'ok', bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }], questions: {} } as TeamState
+    },
+  })
+  t.after(hIso.cleanup)
+  hIso.render()
+  await new Promise(resolve => origSetTimeout(resolve, 20))
+  assert.equal(isoAttempts, 1)
+  // Attempt 1 failed non-capacity (2000ms) -> run attempt 2 (also non-capacity, failStreak becomes 2).
+  const nonCap1 = scheduled.find(entry => entry.ms === 2_000 && !timers.get(entry.id)?.cleared)
+  assert.ok(nonCap1)
+  scheduled.length = 0
+  nonCap1.run()
+  await new Promise(resolve => origSetTimeout(resolve, 20))
+  assert.equal(isoAttempts, 2)
+  const nonCap2 = scheduled.find(entry => entry.ms === 2_000 && !timers.get(entry.id)?.cleared)
+  assert.ok(nonCap2)
+  scheduled.length = 0
+  nonCap2.run()
+  await new Promise(resolve => origSetTimeout(resolve, 20))
+  assert.equal(isoAttempts, 3)
+  // First capacity failure AFTER 2 non-capacity failures MUST start at ~15s (not 60s!).
+  const capAfterNonCap = scheduled.find(entry => inJitterRange(entry.ms, rateLimitRetryMs) && !timers.get(entry.id)?.cleared)
+  assert.ok(capAfterNonCap, 'prior non-capacity failStreak must not inflate first capacity backoff')
+
+  // Attempt 4 succeeds hello, then immediately drops with SLOW_CONSUMER -> MUST escalate to ~30s (NOT reset to 15s on hello!).
+  scheduled.length = 0
+  capAfterNonCap.run()
+  await new Promise(resolve => origSetTimeout(resolve, 20))
+  assert.equal(isoAttempts, 4)
+  assert.equal(hIso.render().online, true)
+  hIso.dropLink(Object.assign(new Error('SLOW_CONSUMER'), { code: 'SLOW_CONSUMER' }))
+  const capAfterHello1 = scheduled.find(entry => inJitterRange(entry.ms, rateLimitRetryMs * 2) && !timers.get(entry.id)?.cleared)
+  assert.ok(capAfterHello1, 'hello followed by immediate SLOW_CONSUMER drop must escalate capacityStreak to ~30s')
+
+  // Attempt 5 succeeds hello, then immediately drops with SLOW_CONSUMER -> MUST cap at ~60s!
+  scheduled.length = 0
+  capAfterHello1.run()
+  await new Promise(resolve => origSetTimeout(resolve, 20))
+  assert.equal(isoAttempts, 5)
+  hIso.dropLink(Object.assign(new Error('SLOW_CONSUMER'), { code: 'SLOW_CONSUMER' }))
+  const capAfterHello2 = scheduled.find(entry => inJitterRange(entry.ms, rateLimitMaxRetryMs) && !timers.get(entry.id)?.cleared)
+  assert.ok(capAfterHello2, 'repeated hello -> SLOW_CONSUMER loop must escalate to capped ~60s')
 })
 
 test('useTeamLink preserves capacity and auth closeReason errors when link drops while initial hello RPC is in flight', async (t) => {

@@ -52858,12 +52858,20 @@ function plainSpeakableText(text) {
   s = s.replace(/```[\s\S]*?```/g, " ");
   const openFence = s.indexOf("```");
   if (openFence !== -1) s = s.slice(0, openFence);
+  const codeSpans = [];
+  s = s.replace(/(`+)([^`\r\n]+?)\1/g, (_, _ticks, inner) => {
+    const idx = codeSpans.push(inner) - 1;
+    return `${idx}`;
+  });
   s = s.replace(/^\s*\|.*\|\s*$/gm, " ");
   s = s.replace(/(?:^|\r?\n)[ \t]*\|[^\r\n]*$/, "");
   s = s.replace(/!\[[^\]]*\]\([^)]*\)/g, " ");
-  s = s.replace(/!\[[^\r\n]*$/, "");
+  s = s.replace(/!\[[^\]\r\n]*(?:\](?:\([^)\r\n]*)?)?$/, "");
   s = s.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
   s = s.replace(/https?:\/\/\S+/g, " ");
+  if (codeSpans.length > 0) {
+    s = s.replace(/\uE000(\d+)\uE001/g, (_, idx) => codeSpans[Number(idx)] ?? "");
+  }
   s = s.replace(/`([^`]+)`/g, "$1");
   s = s.replace(/[*_~]+/g, "");
   s = s.replace(/[#>|]+/g, " ");
@@ -53044,7 +53052,7 @@ function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
         baselineChunks = [];
         return [];
       }
-      const hasTrailingSpace = /\s$/.test(rawBuffer) || !rawBuffer.trimEnd().endsWith(".") || /(?:```[^\r\n]*|(?:^|\r?\n)[ \t]*\|[^\r\n]*|!\[[^\r\n]*)$/.test(rawBuffer);
+      const hasTrailingSpace = /\s$/.test(rawBuffer) || !rawBuffer.trimEnd().endsWith(".") || /(?:```[^\r\n]*|(?:^|\r?\n)[ \t]*\|[^\r\n]*|!\[[^\]\r\n]*(?:\](?:\([^)\r\n]*)?)?)$/.test(rawBuffer);
       const all = extractComplete(clean, { hasTrailingSpace });
       const { fresh, nextBaseline } = diffChunks(baselineChunks, all);
       baselineChunks = nextBaseline;
@@ -118818,10 +118826,9 @@ var isSameLiveTarget = (roster, sessionId, voiceTarget) => {
 var MAX_SELECTION = 400;
 var MAX_TITLE = 120;
 var MAX_URL = 240;
-var BLOCKED_SELECTION_SELECTOR = [
+var HARD_BLOCKED_SELECTION_SELECTOR = [
   "[hidden]",
   "[inert]",
-  '[aria-hidden="true"]',
   "[data-leaving]",
   '[role="dialog"]',
   '[role="alertdialog"]',
@@ -118844,6 +118851,31 @@ var BLOCKED_SELECTION_SELECTOR = [
   ".dsb-secret",
   'input[type="password"]'
 ].join(",");
+var BLOCKED_SELECTION_SELECTOR = `${HARD_BLOCKED_SELECTION_SELECTOR},[aria-hidden="true"]`;
+var BENIGN_ARIA_HIDDEN_SELECTOR = [
+  ".dsb-pv-ln",
+  ".dsb-code-num",
+  ".dsb-diff-num",
+  ".katex-html",
+  "svg"
+].join(",");
+var isBenignAriaHiddenNode = (node) => {
+  if (!node || typeof node !== "object" || typeof node.closest !== "function") return false;
+  if (node.closest(HARD_BLOCKED_SELECTION_SELECTOR)) return false;
+  return Boolean(node.closest(BENIGN_ARIA_HIDDEN_SELECTOR));
+};
+var hasBlockedSelectionAncestor = (el) => {
+  if (!el || typeof el !== "object" || typeof el.closest !== "function") return true;
+  if (el.closest(HARD_BLOCKED_SELECTION_SELECTOR)) return true;
+  let cur = el;
+  while (cur && typeof cur.closest === "function") {
+    const ariaHidden = cur.closest('[aria-hidden="true"]');
+    if (!ariaHidden) return false;
+    if (!isBenignAriaHiddenNode(ariaHidden)) return true;
+    cur = ariaHidden.parentElement ?? ariaHidden.parentNode ?? null;
+  }
+  return false;
+};
 var toElement = (node) => {
   if (!node || typeof node !== "object") return null;
   if (typeof node.closest === "function") return node;
@@ -118942,14 +118974,24 @@ var allRosterBots = (roster) => {
 };
 var isOtherPrivatePath = (filePath, root, roster, targetBotId) => {
   if (!filePath) return false;
-  for (const bot of allRosterBots(roster)) {
-    if (bot?.private !== true) continue;
-    if (targetBotId && bot.id === targetBotId) continue;
-    if (bot.workDir && isPathWithinDir(filePath, bot.workDir, root)) return true;
-    if (Array.isArray(bot.extraDirs)) {
-      for (const dir of bot.extraDirs) {
+  const matchesProtectedEntry = (entry) => {
+    if (!entry || typeof entry !== "object") return false;
+    if (targetBotId && entry.id && entry.id === targetBotId) return false;
+    if (entry.workDir && isPathWithinDir(filePath, entry.workDir, root)) return true;
+    if (Array.isArray(entry.extraDirs)) {
+      for (const dir of entry.extraDirs) {
         if (dir && isPathWithinDir(filePath, dir, root)) return true;
       }
+    }
+    return false;
+  };
+  for (const bot of allRosterBots(roster)) {
+    if (bot?.private !== true) continue;
+    if (matchesProtectedEntry(bot)) return true;
+  }
+  if (Array.isArray(roster?.privateArchives)) {
+    for (const archive of roster.privateArchives) {
+      if (matchesProtectedEntry(archive)) return true;
     }
   }
   return false;
@@ -119106,7 +119148,7 @@ function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVis
     return Boolean(anchorMsgSession && focusMsgSession);
   };
   const isAllowedPair = (elA, elB, expectedRegion = null) => {
-    if (!elA || !elB || elA.closest(BLOCKED_SELECTION_SELECTOR) || elB.closest(BLOCKED_SELECTION_SELECTOR)) {
+    if (!elA || !elB || hasBlockedSelectionAncestor(elA) || hasBlockedSelectionAncestor(elB)) {
       return null;
     }
     const panelA = elA.closest(".bt-panel");
@@ -119147,11 +119189,12 @@ function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVis
       const commonEl = toElement(range.commonAncestorContainer);
       if (!startEl || !endEl) return false;
       if (!isAllowedPair(startEl, endEl, region)) return false;
-      if (commonEl?.closest?.(BLOCKED_SELECTION_SELECTOR)) return false;
+      if (commonEl && hasBlockedSelectionAncestor(commonEl)) return false;
       if (commonEl && typeof commonEl.querySelectorAll === "function") {
         const blockedNodes = commonEl.querySelectorAll(BLOCKED_SELECTION_SELECTOR);
         if (blockedNodes && blockedNodes.length > 0) {
           for (const node of blockedNodes) {
+            if (isBenignAriaHiddenNode(node)) continue;
             if (typeof range.intersectsNode === "function") {
               let hits = true;
               try {
@@ -119169,7 +119212,14 @@ function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVis
       if (typeof range.cloneContents === "function") {
         try {
           const frag = range.cloneContents();
-          if (frag?.querySelector?.(BLOCKED_SELECTION_SELECTOR)) return false;
+          if (frag && typeof frag.querySelectorAll === "function") {
+            for (const node of frag.querySelectorAll(BLOCKED_SELECTION_SELECTOR)) {
+              if (!isBenignAriaHiddenNode(node)) return false;
+            }
+          } else if (frag?.querySelector?.(BLOCKED_SELECTION_SELECTOR)) {
+            const hit = frag.querySelector(BLOCKED_SELECTION_SELECTOR);
+            if (!isBenignAriaHiddenNode(hit)) return false;
+          }
         } catch {
           return false;
         }
@@ -119275,6 +119325,7 @@ function createCascadeLiveSession({
   let awaitingNewAttempt = false;
   let activeAttemptId = null;
   let activeAttemptMeta = { turn: null, step: null };
+  let lastEndedAttempt = null;
   let silencedAttemptId = null;
   const retiredAttempts = /* @__PURE__ */ new Map();
   let lastUserMessageSeq = null;
@@ -119349,10 +119400,13 @@ function createCascadeLiveSession({
     if (silenceCurrent && (activeReplyTurn || streamInFlight || Boolean(streamedCoverText))) {
       replySilenced = true;
       const covered = plainSpeakableText(lastStreamRaw) || streamedCoverText;
-      if (activeAttemptId !== null) {
-        silencedAttemptId = activeAttemptId;
-        retireAttempt(activeAttemptId, covered, activeAttemptMeta);
+      const targetAttemptId = activeAttemptId ?? lastEndedAttempt?.id ?? null;
+      const targetAttemptMeta = activeAttemptId !== null ? activeAttemptMeta : lastEndedAttempt?.meta ?? null;
+      if (targetAttemptId !== null) {
+        silencedAttemptId = targetAttemptId;
+        retireAttempt(targetAttemptId, covered, targetAttemptMeta);
       }
+      lastEndedAttempt = null;
       steerUserMessageSeq = null;
       sawSteerUserMessage = false;
       if (covered) silencedCoverText = covered;
@@ -119489,8 +119543,8 @@ function createCascadeLiveSession({
       return;
     }
     const priorInFlight = streamInFlight || activeReplyTurn || replySilenced;
-    const priorAttempt = activeAttemptId ?? silencedAttemptId;
-    const priorMeta = activeAttemptId !== null ? activeAttemptMeta : null;
+    const priorAttempt = activeAttemptId ?? lastEndedAttempt?.id ?? silencedAttemptId;
+    const priorMeta = activeAttemptId !== null ? activeAttemptMeta : lastEndedAttempt?.meta ?? null;
     const priorRaw = lastStreamRaw;
     const priorCover = (priorRaw && !SILENT_SENTINEL.test(priorRaw) ? plainSpeakableText(priorRaw) : "") || silencedCoverText;
     stopPlayback({ silenceCurrent: true });
@@ -119513,9 +119567,10 @@ function createCascadeLiveSession({
       sawSteerUserMessage = false;
       awaitingNewAttempt = true;
       activeReplyTurn = false;
+      lastEndedAttempt = null;
     } else {
       replySilenced = false;
-      const hadUnsettledAttempt = activeAttemptId !== null || Boolean(priorCover);
+      const hadUnsettledAttempt = activeAttemptId !== null || lastEndedAttempt !== null || Boolean(priorCover);
       silencedAttemptId = hadUnsettledAttempt ? priorAttempt : null;
       if (hadUnsettledAttempt) retireAttempt(priorAttempt, priorCover, priorMeta);
       silencedCoverText = priorCover;
@@ -119525,6 +119580,7 @@ function createCascadeLiveSession({
       awaitingNewAttempt = false;
       activeAttemptId = null;
       activeAttemptMeta = { turn: null, step: null };
+      lastEndedAttempt = null;
       activeReplyTurn = false;
     }
     sawRunning = getRunning?.() === true;
@@ -119615,6 +119671,7 @@ function createCascadeLiveSession({
           turn: Number.isInteger(data.turn) ? data.turn : null,
           step: Number.isInteger(data.step) ? data.step : null
         };
+        lastEndedAttempt = null;
         activeReplyTurn = false;
         lastStreamRaw = "";
         streamedCoverText = "";
@@ -119645,6 +119702,13 @@ function createCascadeLiveSession({
           }
         }
         streamInFlight = false;
+        if (!recordingUtterance && (data.attemptId === void 0 || data.attemptId === activeAttemptId)) {
+          if (activeAttemptId !== null) {
+            lastEndedAttempt = { id: activeAttemptId, meta: activeAttemptMeta };
+          }
+          activeAttemptId = null;
+          activeAttemptMeta = { turn: null, step: null };
+        }
         return;
       }
       if (data.phase !== void 0) return;
@@ -119670,6 +119734,7 @@ function createCascadeLiveSession({
           turn: Number.isInteger(data.turn) ? data.turn : null,
           step: Number.isInteger(data.step) ? data.step : null
         };
+        lastEndedAttempt = null;
         activeReplyTurn = false;
         lastStreamRaw = "";
         streamedCoverText = "";
@@ -119756,6 +119821,11 @@ function createCascadeLiveSession({
       const belongsToCurrent = Boolean(cleanPreview) && (activeClean && (cleanPreview.startsWith(activeClean) || activeClean.includes(cleanPreview)) || streamedCoverText && (streamedCoverText.includes(canonicalPreview) || canonicalPreview.startsWith(streamedCoverText)));
       if (!belongsToCurrent && msgSeq !== null && lastUserMessageSeq !== null && msgSeq < lastUserMessageSeq && (retiredAttempts.size > 0 || silencedAttemptId !== null)) {
         silencedMessageSeq = msgSeq;
+        if (pendingZeroTextSilence) {
+          clearZeroTextSilence();
+          steerUserMessageSeq = null;
+          sawSteerUserMessage = false;
+        }
         return;
       }
       if (!belongsToCurrent && itemAttemptId === null && retiredAttempts.size > 0) {
@@ -119892,6 +119962,7 @@ function createCascadeLiveSession({
         }
       }
       let remaining = [];
+      lastEndedAttempt = null;
       if (activeReplyTurn) {
         const priorSpoken = splitter.spokenSoFar();
         if (canonicalBlock && priorSpoken && priorSpoken.includes(canonicalBlock)) {
@@ -119900,7 +119971,8 @@ function createCascadeLiveSession({
           streamedCoverText = leftover;
           streamedCoverSeq = leftover && msgSeq !== null ? msgSeq : null;
           activeReplyTurn = false;
-          if (!leftover) activeAttemptId = null;
+          activeAttemptId = null;
+          activeAttemptMeta = { turn: null, step: null };
           splitter.reset();
         } else {
           remaining = splitter.flush(text);
@@ -119908,6 +119980,7 @@ function createCascadeLiveSession({
           streamedCoverSeq = msgSeq;
           activeReplyTurn = false;
           activeAttemptId = null;
+          activeAttemptMeta = { turn: null, step: null };
           splitter.reset();
         }
       } else if (canonicalBlock && streamedCoverText && (streamedCoverSeq === null || msgSeq !== null && msgSeq === streamedCoverSeq) && streamedCoverText.includes(canonicalBlock)) {
@@ -119915,7 +119988,8 @@ function createCascadeLiveSession({
         const leftover = streamedCoverText.slice(idx + canonicalBlock.length).trim();
         streamedCoverText = leftover;
         streamedCoverSeq = leftover && msgSeq !== null ? msgSeq : null;
-        if (!leftover) activeAttemptId = null;
+        activeAttemptId = null;
+        activeAttemptMeta = { turn: null, step: null };
         remaining = [];
       } else if (canonicalBlock && streamedCoverText && (streamedCoverSeq === null || msgSeq !== null && msgSeq === streamedCoverSeq) && canonicalBlock.startsWith(streamedCoverText)) {
         const rawSuffix = canonicalBlock.slice(streamedCoverText.length);
@@ -120150,6 +120224,7 @@ function createCascadeLiveSession({
     streamInFlight = false;
     activeAttemptId = null;
     activeAttemptMeta = { turn: null, step: null };
+    lastEndedAttempt = null;
     silencedAttemptId = null;
     retiredAttempts.clear();
     lastUserMessageSeq = null;
@@ -120328,6 +120403,7 @@ function createCascadeLiveSession({
       sawSteerUserMessage = false;
       clearZeroTextSilence();
       activeAttemptMeta = { turn: null, step: null };
+      lastEndedAttempt = null;
       onLevel?.(0);
       emitPhase("idle");
     }
@@ -120415,11 +120491,10 @@ function createRealtimeLiveSession({
   let cancelHandshake = null;
   let connectTimer = null;
   let geminiTurnInFlight = false;
-  let geminiToolCallsInFlight = 0;
   let geminiAwaitingReply = false;
   let silencedGeminiTurn = false;
-  const pendingGeminiToolCalls = /* @__PURE__ */ new Set();
-  const isGeminiGenerationActive = () => geminiTurnInFlight || geminiToolCallsInFlight > 0 || geminiAwaitingReply;
+  const activeGeminiToolCalls = /* @__PURE__ */ new Set();
+  const isGeminiGenerationActive = () => geminiTurnInFlight || activeGeminiToolCalls.size > 0 || geminiAwaitingReply;
   const clearConnectTimer = () => {
     if (connectTimer !== null) {
       clearTimeout(connectTimer);
@@ -120462,10 +120537,9 @@ function createRealtimeLiveSession({
   const teardownTransport = () => {
     connected = false;
     geminiTurnInFlight = false;
-    geminiToolCallsInFlight = 0;
     geminiAwaitingReply = false;
     silencedGeminiTurn = false;
-    pendingGeminiToolCalls.clear();
+    activeGeminiToolCalls.clear();
     clearConnectTimer();
     sessionCtl?.abort();
     sessionCtl = null;
@@ -120812,14 +120886,23 @@ function createRealtimeLiveSession({
         if (msg.serverContent?.interrupted) {
           geminiTurnInFlight = false;
           geminiAwaitingReply = false;
-          if (geminiToolCallsInFlight === 0) silencedGeminiTurn = false;
+          if (activeGeminiToolCalls.size === 0) silencedGeminiTurn = false;
           clearGeminiAudio();
           emitPhase(muted ? "muted" : "listening");
           return;
         }
         const cancelledIds = msg.toolCallCancellation?.ids;
-        if (Array.isArray(cancelledIds)) {
-          for (const id of cancelledIds) pendingGeminiToolCalls.delete(id);
+        if (Array.isArray(cancelledIds) && cancelledIds.length > 0) {
+          const cancelled = new Set(cancelledIds);
+          for (const entry of activeGeminiToolCalls) {
+            if (entry.id !== null && cancelled.has(entry.id)) {
+              activeGeminiToolCalls.delete(entry);
+            }
+          }
+          if (!isGeminiGenerationActive()) {
+            silencedGeminiTurn = false;
+            if (phase === "thinking") emitPhase(muted ? "muted" : "listening");
+          }
         }
         const parts = msg.serverContent?.modelTurn?.parts;
         if (Array.isArray(parts)) {
@@ -120839,27 +120922,30 @@ function createRealtimeLiveSession({
         if (msg.serverContent?.turnComplete) {
           geminiTurnInFlight = false;
           geminiAwaitingReply = false;
-          if (geminiToolCallsInFlight === 0) silencedGeminiTurn = false;
+          if (activeGeminiToolCalls.size === 0) silencedGeminiTurn = false;
           if (activeSources.size === 0 && (phase === "thinking" || phase === "speaking")) {
             emitPhase(muted ? "muted" : "listening");
           }
         }
         const calls = msg.toolCall?.functionCalls;
         if (Array.isArray(calls) && calls.length > 0) {
-          for (const call2 of calls) {
-            if (call2?.id) pendingGeminiToolCalls.add(call2.id);
-          }
-          geminiToolCallsInFlight += 1;
+          const entries3 = calls.map((call2) => ({ id: call2?.id ?? null, call: call2 }));
+          for (const entry of entries3) activeGeminiToolCalls.add(entry);
           geminiAwaitingReply = false;
           if (!muted && !suspendedByReadAloud && !silencedGeminiTurn) emitPhase("thinking");
-          void Promise.all(calls.map(async (call2) => ({
-            id: call2.id,
-            name: call2.name,
-            response: await executeBridgeTool(call2.name, call2.args).catch((err) => ({ ok: false, error: err?.message ?? String(err) }))
-          }))).then((responses) => {
+          void Promise.all(entries3.map(async (entry) => ({
+            entry,
+            id: entry.call.id,
+            name: entry.call.name,
+            response: await executeBridgeTool(entry.call.name, entry.call.args).catch((err) => ({ ok: false, error: err?.message ?? String(err) }))
+          }))).then((results) => {
             if (!active || ownStart !== startGen || ws !== socket) return;
-            geminiToolCallsInFlight = Math.max(0, geminiToolCallsInFlight - 1);
-            const liveResponses = responses.filter((res) => !res.id || pendingGeminiToolCalls.delete(res.id));
+            const liveResponses = [];
+            for (const { entry, id, name, response } of results) {
+              if (activeGeminiToolCalls.delete(entry)) {
+                liveResponses.push({ id, name, response });
+              }
+            }
             if (liveResponses.length === 0) {
               if (!isGeminiGenerationActive()) silencedGeminiTurn = false;
               if (phase === "thinking") emitPhase(muted ? "muted" : "listening");

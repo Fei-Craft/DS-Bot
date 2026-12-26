@@ -31,17 +31,27 @@ export function plainSpeakableText(text) {
   // Unclosed trailing fence (mid-stream)
   const openFence = s.indexOf('```')
   if (openFence !== -1) s = s.slice(0, openFence)
+  // Protect inline code spans before stripping Markdown tables/images/links so prose
+  // explaining syntax like ``Use `![alt]` to add an image.`` is never truncated.
+  const codeSpans = []
+  s = s.replace(/(`+)([^`\r\n]+?)\1/g, (_, _ticks, inner) => {
+    const idx = codeSpans.push(inner) - 1
+    return `\uE000${idx}\uE001`
+  })
   // Markdown tables (complete rows + unclosed trailing table row mid-stream)
   s = s.replace(/^\s*\|.*\|\s*$/gm, ' ')
   s = s.replace(/(?:^|\r?\n)[ \t]*\|[^\r\n]*$/, '')
   // Markdown links & images: keep readable label for links, drop image syntax
-  // (including unclosed trailing image syntax mid-stream so '!'/alt text is never spoken)
+  // (including unclosed trailing image syntax mid-stream: `![alt`, `![alt]`, `![alt](url`)
   s = s.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
-  s = s.replace(/!\[[^\r\n]*$/, '')
+  s = s.replace(/!\[[^\]\r\n]*(?:\](?:\([^)\r\n]*)?)?$/, '')
   s = s.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
   // Bare URLs
   s = s.replace(/https?:\/\/\S+/g, ' ')
-  // Inline code & formatting tokens (drop emphasis markers without inserting spaces before punctuation)
+  // Restore protected inline code spans & strip remaining backtick / formatting tokens
+  if (codeSpans.length > 0) {
+    s = s.replace(/\uE000(\d+)\uE001/g, (_, idx) => codeSpans[Number(idx)] ?? '')
+  }
   s = s.replace(/`([^`]+)`/g, '$1')
   s = s.replace(/[*_~]+/g, '')
   s = s.replace(/[#>|]+/g, ' ')
@@ -268,7 +278,7 @@ export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
       }
       const hasTrailingSpace = /\s$/.test(rawBuffer)
         || !rawBuffer.trimEnd().endsWith('.')
-        || /(?:```[^\r\n]*|(?:^|\r?\n)[ \t]*\|[^\r\n]*|!\[[^\r\n]*)$/.test(rawBuffer)
+        || /(?:```[^\r\n]*|(?:^|\r?\n)[ \t]*\|[^\r\n]*|!\[[^\]\r\n]*(?:\](?:\([^)\r\n]*)?)?)$/.test(rawBuffer)
       const all = extractComplete(clean, { hasTrailingSpace })
       const { fresh, nextBaseline } = diffChunks(baselineChunks, all)
       baselineChunks = nextBaseline

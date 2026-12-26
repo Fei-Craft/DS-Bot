@@ -984,4 +984,40 @@ test('HTTP feed correlates attemptId onto settled bot messages across steer user
   assert.equal(exactSeqA.data.item.attemptId, 'att-cseq-a')
   emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-cseq-b', outcome: { kind: 'abandoned' } } })
   assert.equal((await next()).data.phase, 'end')
+
+  // 5. Steer user/message arriving BEFORE an in-flight stream ends via dropWriting/end without
+  //    committedSeq MUST mark the recorded ended attempt as afterUserMessage=true so a subsequent
+  //    same-(turn, step) non-streamed reply is NOT mis-tagged with the stale attemptId, while an
+  //    explicit committedSeq match still resolves cleanly.
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-pre-user', turn: 24, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitSessionEvent(ctx, { id: 'm1c' }, { ...userMessage('steer while writing', 240), seq: 240 })
+  assert.equal((await next()).data.item.kind, 'user')
+  emitAgentEvent(ctx, 'agent/status', { agent, status: 'idle' })
+  assert.deepEqual(await next(), { event: 'stream', data: { botId: 'm1', sessionId: 'm1c', attemptId: 'att-pre-user', phase: 'end', turn: 24, step: 1 } })
+  emitSessionEvent(ctx, { id: 'm1c' }, {
+    type: 'assistant/message',
+    seq: 241,
+    time: 241,
+    data: { turn: 24, step: 1, message: { content: [{ type: 'text', text: 'Post-steer reply after pre-end user message' }] } },
+  })
+  const postPreUser = await next()
+  assert.equal(postPreUser.data.item.kind, 'bot')
+  assert.equal(postPreUser.data.item.attemptId, undefined, 'attempt ended after user/message must not tag subsequent non-streamed reply')
+
+  // Committed outcome.seq STILL matches even when user/message arrived before stream end.
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-pre-user-committed', turn: 25, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitSessionEvent(ctx, { id: 'm1c' }, { ...userMessage('steer before committed end', 250), seq: 250 })
+  assert.equal((await next()).data.item.kind, 'user')
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-pre-user-committed', outcome: { kind: 'committed', eventType: 'assistant/message', seq: 249 } } })
+  assert.equal((await next()).data.phase, 'end')
+  emitSessionEvent(ctx, { id: 'm1c' }, {
+    type: 'assistant/message',
+    seq: 249,
+    time: 251,
+    data: { turn: 25, step: 1, message: { content: [{ type: 'text', text: 'Late committed pre-steer reply' }] } },
+  })
+  const lateCommitted = await next()
+  assert.equal(lateCommitted.data.item.attemptId, 'att-pre-user-committed')
 })
