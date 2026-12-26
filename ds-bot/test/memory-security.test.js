@@ -2743,3 +2743,46 @@ test('groups taint P1s: unclosed turn T with turnless Watch before closed turn T
   assert.equal(turn3CleanLine.trust, undefined, 'Turn 3 starting after owner reset recovers cleanly')
   emitSessionEvent(g3Session, { seq: 7, type: 'turn/end', data: { turn: 3, reason: { kind: 'completed' } } })
 })
+
+test('DM multi-step Watch turn with mid-turn owner steer or silent contextId keeps Step-2 reply excluded from memory review', async (t) => {
+  const dmEvents = [
+    // Turn 1: Clean owner baseline
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    { seq: 2, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Owner rule: always write concise tests' }] } },
+    { seq: 3, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Noted concise tests.' }] } } },
+    { seq: 4, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    // Turn 2: External Watch opens Turn 2 -> Step 1 assistant reply -> mid-turn owner next-step steer ->
+    //         Step 2 assistant reply (Watch-influenced!) -> turn/end(2).
+    //         BOTH Step 1 AND Step 2 replies MUST be excluded while the owner's own steer line stays!
+    { seq: 5, type: 'turn/start', data: { turn: 2 } },
+    { seq: 6, type: 'user/message', data: { source: { kind: 'bot', form: 'event', role: 'event', trust: 'external_untrusted' }, content: [{ type: 'text', text: 'MIDTURN_WATCH_OPEN_INJECT' }] } },
+    { seq: 7, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'MIDTURN_WATCH_STEP1_REPLY' }] } } },
+    { seq: 8, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Owner mid-turn steer: also check status' }] } },
+    { seq: 9, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'MIDTURN_WATCH_STEP2_LEAK_REPLY' }] } } },
+    { seq: 10, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
+    // Turn 3: Silent context-mode Watch (role omitted, silent: true + contextId) must also be treated as untrusted.
+    { seq: 11, type: 'turn/start', data: { turn: 3 } },
+    { seq: 12, type: 'user/message', data: { source: { kind: 'bot', silent: true, contextId: 'ctx-silent-dm-3' }, content: [{ type: 'text', text: 'SILENT_CTX_DM_INJECT' }] } },
+    { seq: 13, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'SILENT_CTX_DM_REPLY' }] } } },
+    { seq: 14, type: 'turn/end', data: { turn: 3, reason: { kind: 'completed' } } },
+  ]
+  const { ctx, call, requests, stop } = start({
+    history: { b3: dmEvents.map(event => ({ event })) },
+    replies: [JSON.stringify({ changes: [] })],
+    config: { memoryReviewDelayMs: 0 },
+  })
+  t.after(stop)
+  await call('state', {})
+
+  await idleReview(ctx, call, 'b3')
+  assert.equal(requests.length, 1, 'DM memory review runs for b3')
+  const prompt = requests[0].messages[0].content[0].text
+  assert.match(prompt, /Owner rule: always write concise tests/)
+  assert.match(prompt, /Noted concise tests\./)
+  assert.match(prompt, /Owner mid-turn steer: also check status/, 'verified owner mid-turn steer stays owner-attributed')
+  assert.doesNotMatch(prompt, /MIDTURN_WATCH_OPEN_INJECT/)
+  assert.doesNotMatch(prompt, /MIDTURN_WATCH_STEP1_REPLY/, 'Step 1 reply in Watch turn must be excluded')
+  assert.doesNotMatch(prompt, /MIDTURN_WATCH_STEP2_LEAK_REPLY/, 'Step 2 reply after mid-turn owner steer in Watch turn must be excluded')
+  assert.doesNotMatch(prompt, /SILENT_CTX_DM_INJECT/, 'silent contextId trigger without role=event must be excluded')
+  assert.doesNotMatch(prompt, /SILENT_CTX_DM_REPLY/, 'reply to silent contextId trigger must be excluded')
+})

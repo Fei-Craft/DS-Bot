@@ -1993,3 +1993,59 @@ test('partLines preserves external Watch taint across skipped keepAnswers:false 
     assert.doesNotMatch(body, /EXT_WATCH_BEFORE_INTERNAL_REPLY/)
   }
 })
+
+test('partLines marks Step-2 reply after mid-turn owner steer in Watch-tainted turn and silent contextId triggers as external', async t => {
+  const folder = projectFolder(t)
+  const seed = JSON.parse(JSON.stringify(TEAM))
+  seed.bots.b2.workDir = folder
+  const history = {
+    b2: [
+      { event: { seq: 1, type: 'turn/start', data: { turn: 1 } } },
+      { event: { seq: 2, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Owner clean baseline' }] } } },
+      { event: { seq: 3, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Clean baseline reply.' }] } } } },
+      { event: { seq: 4, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } } },
+      { event: { seq: 5, type: 'turn/start', data: { turn: 2 } } },
+      { event: { seq: 6, type: 'user/message', data: { source: { kind: 'bot', form: 'event', role: 'event', trust: 'external_untrusted' }, content: [{ type: 'text', text: 'LEARN_MIDTURN_WATCH' }] } } },
+      { event: { seq: 7, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'LEARN_MIDTURN_STEP1' }] } } } },
+      { event: { seq: 8, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Owner mid-turn steer' }] } } },
+      { event: { seq: 9, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'LEARN_MIDTURN_STEP2' }] } } } },
+      { event: { seq: 10, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } } },
+      { event: { seq: 11, type: 'turn/start', data: { turn: 3 } } },
+      { event: { seq: 12, type: 'user/message', data: { source: { kind: 'bot', silent: true, contextClaimId: 'claim-learn-3' }, content: [{ type: 'text', text: 'LEARN_SILENT_CLAIM_INJECT' }] } } },
+      { event: { seq: 13, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'LEARN_SILENT_CLAIM_REPLY' }] } } } },
+      { event: { seq: 14, type: 'turn/end', data: { turn: 3, reason: { kind: 'completed' } } } },
+    ],
+  }
+  const runtime = await startRuntime({
+    seed,
+    history,
+    replies: [noneReply, noneReply],
+    config: { learningTimes: { tickMs: 100_000 } },
+  })
+  t.after(() => runtime.stop())
+
+  const tracked = []
+  for await (const line of runtime.rt.partLines('b2', AbortSignal.timeout(5_000), { pages: 10, trackExternal: true })) {
+    tracked.push(line)
+  }
+  const bySeq = new Map(tracked.map(line => [line.seq, line]))
+  assert.equal(bySeq.get(7)?.external, true, 'Step 1 reply in Watch turn marked external')
+  assert.equal(bySeq.get(8)?.external, undefined, 'verified owner mid-turn steer remains owner-attributed')
+  assert.equal(bySeq.get(9)?.external, true, 'Step 2 reply after mid-turn steer in Watch turn marked external')
+  assert.equal(bySeq.get(12)?.external, true, 'silent contextClaimId trigger marked external')
+  assert.equal(bySeq.get(13)?.external, true, 'reply to silent contextClaimId trigger marked external')
+
+  await finishTurn(runtime.ctx)
+  await runtime.rt.learningRun()
+
+  assert.equal(runtime.requests.length, 2)
+  for (const req of runtime.requests) {
+    const body = req.messages[0].content[0].text
+    assert.match(body, /Owner clean baseline/)
+    assert.match(body, /Owner mid-turn steer/)
+    assert.doesNotMatch(body, /LEARN_MIDTURN_STEP1/)
+    assert.doesNotMatch(body, /LEARN_MIDTURN_STEP2/)
+    assert.doesNotMatch(body, /LEARN_SILENT_CLAIM_INJECT/)
+    assert.doesNotMatch(body, /LEARN_SILENT_CLAIM_REPLY/)
+  }
+})

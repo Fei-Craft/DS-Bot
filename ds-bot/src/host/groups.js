@@ -1175,22 +1175,20 @@ export function install(rt) {
   }
   const isSessionActiveTurnTainted = (sessionId, room) => {
     if (typeof sessionId !== 'string' || sessionId === '') return false
+    const openTurn = sessionOpenTurn.get(sessionId)
+    const liveTurn = rt.live?.get?.(sessionId)?.turn
+    const activeTurn = Number.isInteger(openTurn)
+      ? openTurn
+      : (Number.isInteger(liveTurn) && liveTurn >= 0 ? liveTurn : undefined)
+    if (activeTurn !== undefined && taintedSessionTurns.get(sessionId)?.has(activeTurn) === true) {
+      return true
+    }
     const pendingState = pendingUntrustedWatchState(sessionId, room)
     if (pendingState === 'tainted') return true
     if (pendingState === 'reset') return false
-    const openTurn = sessionOpenTurn.get(sessionId)
-    if (Number.isInteger(openTurn)) {
-      if (taintedSessionTurns.get(sessionId)?.has(openTurn) === true) return true
-      if (sessionCleanObservedTurns.get(sessionId)?.has(openTurn) === true) return false
-      return sessionSnapshotHasUntrustedEvent(sessionId, openTurn)
-    }
-    const liveTurn = rt.live?.get?.(sessionId)?.turn
-    if (Number.isInteger(liveTurn) && liveTurn >= 0) {
-      if (taintedSessionTurns.get(sessionId)?.has(liveTurn) === true) return true
-      if (sessionCleanObservedTurns.get(sessionId)?.has(liveTurn) === true) return false
-      return sessionSnapshotHasUntrustedEvent(sessionId, liveTurn)
-    }
-    return false
+    if (activeTurn === undefined) return false
+    if (sessionCleanObservedTurns.get(sessionId)?.has(activeTurn) === true) return false
+    return sessionSnapshotHasUntrustedEvent(sessionId, activeTurn)
   }
 
   // Read-only observation point for tests: it only reads the keys already in the table, never
