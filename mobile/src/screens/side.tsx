@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useTeam } from '../team/context.tsx'
 import { t } from '../ui/i18n.ts'
-import { ArrowUpIcon, ChevronLeftIcon, CloseIcon } from '../ui/icons.tsx'
-import { radius, shadow, type as typeScale, useTheme } from '../ui/tokens.ts'
-import { Avatar } from '../ui/marks.tsx'
+import { ArrowUpIcon, CloseIcon } from '../ui/icons.tsx'
+import { IconButton } from '../ui/press.tsx'
+import { TopBar } from '../ui/top-bar.tsx'
+import { radius, type as typeScale, useTheme } from '../ui/tokens.ts'
 import type { Bot } from '../connection.ts'
 import { Markdown } from './chat/markdown.tsx'
 import { startChainedPoll, type ChainedPoller } from './chat/polling.ts'
@@ -101,23 +102,15 @@ export function Side({ bot, sessionId, initialChatId, navigation }: { bot: Bot; 
     setError(null)
   }
   return (
-    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: p.main }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} keyboardVerticalOffset={insets.top}>
+    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: p.main }} behavior="padding" keyboardVerticalOffset={-insets.bottom}>
       <View style={{ paddingTop: insets.top }}>
-        <View style={styles.head}>
-          <Pressable accessibilityRole="button" accessibilityLabel={t('Back')} onPress={() => navigation.goBack()} hitSlop={8} style={styles.headBtn}><ChevronLeftIcon size={20} color={p.ink2} /></Pressable>
-          <Avatar bot={bot} dark={dark} size={28} ring={p.main} />
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={[typeScale.rowName, { color: p.ink }]} numberOfLines={1}>{bot.name}</Text>
-            <Text style={[typeScale.caption, { color: p.ink3 }]} numberOfLines={1}>{t('Side chat')}</Text>
-          </View>
-          {chat !== undefined ? (
-            <Pressable accessibilityRole="button" accessibilityLabel={t('Close')} onPress={() => { void call('side-close', { chatId: activeChatId }).then(() => setOpenId(null)).catch(() => {}) }} style={styles.headBtn}>
-              <CloseIcon size={18} color={p.ink2} />
-            </Pressable>
-          ) : <View style={styles.headBtn} />}
-        </View>
+        <TopBar title={t('Side chat')} onBack={() => navigation.goBack()} end={chat === undefined ? undefined : (
+          <IconButton label={t('Close side chat')} onPress={() => { void call('side-close', { chatId: activeChatId }).then(() => setOpenId(null)).catch(() => {}) }}>
+            <CloseIcon size={20} color={p.ink2} />
+          </IconButton>
+        )} />
       </View>
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 14, paddingBottom: 10 }}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: 10 }}>
         {chat === undefined ? (
           <>
             {chats.map(item => {
@@ -170,9 +163,9 @@ export function Side({ bot, sessionId, initialChatId, navigation }: { bot: Bot; 
       <View style={[styles.composer, { borderTopColor: p.line, backgroundColor: p.main, paddingBottom: insets.bottom + 8 }]}>
         <TextInput style={[styles.input, { color: p.ink, borderColor: p.line }]} value={draft} onChangeText={updateDraft}
           placeholder={t('Ask about the work so far')} placeholderTextColor={p.ink3} multiline />
-        <Pressable accessibilityRole="button" disabled={draft.trim() === '' || busy || blocked} onPress={() => void send()}
-          style={[styles.send, { backgroundColor: p.accent, opacity: draft.trim() === '' || busy || blocked ? 0.4 : 1 }]}>
-          <ArrowUpIcon size={18} color={p.accentInk} />
+        <Pressable accessibilityRole="button" accessibilityLabel={t('Send')} disabled={draft.trim() === '' || busy || blocked} onPress={() => void send()}
+          style={[styles.send, { backgroundColor: draft.trim() === '' || busy || blocked ? p.hover : p.accent }]}>
+          <ArrowUpIcon size={18} color={draft.trim() === '' || busy || blocked ? p.ink3 : p.accentInk} />
         </Pressable>
       </View>
     </KeyboardAvoidingView>
@@ -180,11 +173,9 @@ export function Side({ bot, sessionId, initialChatId, navigation }: { bot: Bot; 
 }
 
 const styles = StyleSheet.create({
-  head: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 10, paddingVertical: 8 },
-  headBtn: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
-  card: { borderRadius: radius.card, borderWidth: 1, padding: 14, marginBottom: 10, ...shadow(1) },
-  bubble: { borderRadius: radius.card, paddingHorizontal: 12, paddingVertical: 8, maxWidth: '85%' },
-  composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, paddingHorizontal: 12, paddingTop: 8, borderTopWidth: 1 },
-  input: { flex: 1, borderWidth: 1, borderRadius: 20, paddingHorizontal: 14, paddingTop: 10, paddingBottom: 10, maxHeight: 120, fontSize: 15 },
-  send: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+  card: { borderRadius: radius.dialog, borderWidth: StyleSheet.hairlineWidth, padding: 16, marginBottom: 10 },
+  bubble: { borderRadius: radius.bubble, paddingHorizontal: 14, paddingVertical: 9, maxWidth: '85%' },
+  composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, paddingHorizontal: 12, paddingTop: 8, borderTopWidth: StyleSheet.hairlineWidth },
+  input: { flex: 1, borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.composer, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 10, minHeight: 44, maxHeight: 120, fontSize: 16 },
+  send: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
 })

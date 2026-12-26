@@ -13,6 +13,7 @@ import { ComputersCtx, type ComputerActions } from './src/nav/computers.ts'
 import { startAppUpdateMonitor } from './src/team/app-update-store.ts'
 import { currentAppVersion } from './src/team/app-version.ts'
 import { checkMobileReleaseNotes, openMobileReleaseNotes, seedFreshInstallReleaseNotes } from './src/team/release-notes.ts'
+import { ConfirmHost } from './src/nav/ConfirmHost.tsx'
 import { ReleaseNotesModal } from './src/ui/ReleaseNotesModal.tsx'
 import { stopBackgroundSync, stopHeadlessKeepalive } from './src/team/background-task.ts'
 import { errorText } from './src/team/link.ts'
@@ -112,6 +113,7 @@ function ThemedShell({ lang, openLink, onOpenLinkHandled }: { lang?: string; ope
         <ErrorBoundary>
           <ShellB openLink={openLink} onOpenLinkHandled={onOpenLinkHandled} />
           <ReleaseNotesModal host="auto" />
+          <ConfirmHost />
         </ErrorBoundary>
       </NavigationContainer>
     </ThemeContext.Provider>

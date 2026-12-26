@@ -13,9 +13,12 @@ import {
 const ZH = DESKTOP_ZH as Record<string, string>
 const LOCAL_AGENT_HOST_ZH = DESKTOP_LOCAL_AGENT_HOST_ERRORS as unknown as readonly (readonly [RegExp, string])[]
 // Words the desktop uses in another sense (its "New" badge, "Light" motion, the
-// browser's "Back", the "Not parsed" meaning of "Unknown", OAuth "Verified");
+// browser's "Back", the "Not parsed" meaning of "Unknown", OAuth "Verified", the
+// "Files" tree, an "Active" run, a "Blocked" task, a "Month" to
+// pick, "Steps" to follow, the "System" itself, "Private" as a topic, a run's "Status");
 // the phone's own meaning wins for these.
-const MOBILE_SENSE = new Set(['New', 'Light', 'Back', 'Unknown', 'Verified'])
+const MOBILE_SENSE = new Set(['New', 'Light', 'Back', 'Unknown', 'Verified',
+  'Files', 'Active', 'Blocked', 'Month', 'Steps', 'System', 'Private', 'Status'])
 
 const MOBILE_ZH: Record<string, string> = {
   'queued': '排队中',
@@ -99,6 +102,11 @@ const MOBILE_ZH: Record<string, string> = {
   'stopped': '停下了',
   'Details': '详情',
   'Edit Bot': '编辑 Bot',
+  'Yesterday': '昨天',
+  'Add instructions in Bot settings': '在 Bot 设置里写下它的职责', 'This image cannot be saved or shared': '这张图片无法保存或分享',
+  'Records': '记录', 'Summary': '概要', 'Value': '值', 'Provider': '服务商', 'Edit memory': '编辑记忆', 'Add to memory': '添加记忆',
+  'DS Bot account': 'DS Bot 账号',
+  'Close side chat': '关闭旁聊',
   'Group settings': '群设置',
   'Bot': 'Bot',
   'Main Bot': '主 Bot',
@@ -108,7 +116,6 @@ const MOBILE_ZH: Record<string, string> = {
   'Folder': '文件夹',
   'More': '更多',
   'Memory': '记忆',
-  'Schedules': '定时任务',
   'Usage': '用量',
   'Actions': '操作',
   'Duplicate': '复制',
@@ -158,6 +165,7 @@ const MOBILE_ZH: Record<string, string> = {
   'This file is too large to preview': '文件太大，无法预览',
   'Save {name}': '保存 {name}',
   'Saving to the device is not available on this phone': '这台手机还不能保存到本机',
+  'Not saved': '没有保存',
   'Could not save this file': '保存这个文件失败',
   'Share': '分享', 'Sharing…': '正在分享…', 'Could not share this photo': '分享这张图片失败',
   'Save to gallery': '保存到相册', 'Saving…': '正在保存…', 'Saved to the gallery': '已保存到相册',
@@ -579,5 +587,15 @@ export function clockLabel(time: number, now = Date.now()): string {
   const d = new Date(time)
   const year = d.getFullYear() === new Date(now).getFullYear() ? '' : isZh() ? `${d.getFullYear()}年` : `, ${d.getFullYear()}`
   return isZh() ? `${year}${d.getMonth() + 1}月${d.getDate()}日 ${WEEK_ZH[d.getDay()]} ${clock(time)}` : `${WEEK_EN[d.getDay()]}, ${MONTHS[d.getMonth()].slice(0, 3)} ${d.getDate()}${year} ${clock(time)}`
+}
+// A chat list's stamp: the hour today, then the day, then the date.
+export function rowClock(time: number, now = Date.now()): string {
+  const days = daysBefore(time, now)
+  if (days <= 0) return clock(time)
+  if (days === 1) return t('Yesterday')
+  const d = new Date(time)
+  if (days < 7) return (isZh() ? WEEK_ZH : WEEK_EN)[d.getDay()]
+  if (d.getFullYear() !== new Date(now).getFullYear()) return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`
+  return isZh() ? `${d.getMonth() + 1}月${d.getDate()}日` : `${MONTHS[d.getMonth()].slice(0, 3)} ${d.getDate()}`
 }
 export const messageClock = (time: number, now = Date.now()) => (daysBefore(time, now) === 0 ? clock(time) : clockLabel(time, now))

@@ -14,11 +14,14 @@ import { connectorCanConnectOnMobile } from '../team/connectors.ts'
 import { onPrefsChange, peekPrefs, readPrefs } from '../store.ts'
 import { enterMode, sendsOnEnter } from './chat/enter-key.ts'
 import { useTeam } from '../team/context.tsx'
+import { Sheet } from '../nav/sheet.tsx'
 import { computerAsksForChat, questionsForChat, viewsForChat } from '../nav/pending.ts'
 import { markSeen } from '../team/seen.ts'
 import { t } from '../ui/i18n.ts'
 import { ErrorBoundary } from '../ui/error-boundary.tsx'
+import { afterSheets } from '../ui/sheet-exit.ts'
 import { shadow, useTheme } from '../ui/tokens.ts'
+import { TopBar } from '../ui/top-bar.tsx'
 import { Avatar, RoomAvatar } from '../ui/marks.tsx'
 import { ArrowDownIcon, FishLogo } from '../ui/icons.tsx'
 import { roomTitle, workPhrase } from '../ui/phrases.ts'
@@ -45,7 +48,7 @@ import { Actions, Item, PhotoViewer, PhotoViewerCtx, type ChatItem, type ImageRe
 import { bumpMarkdownImageCache } from './chat/markdown.tsx'
 import { isComputerHandoff } from '../../../ds-bot/src/shared/mark-states.js'
 import { directChatBlock, ownWorkOf, workMarkState } from '../team/mark-state.ts'
-import { ModelSheetContent } from './model-menu.tsx'
+import { ModelSheet } from './model-menu.tsx'
 import { currentChatFailure } from './chat/failure-copy.ts'
 
 // Feed events refresh the chat as things happen; the poll only catches what a
@@ -465,8 +468,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const [chatWidth, setChatWidth] = useState(() => Math.max(0, Dimensions.get('window').width - 24))
   const [menuText, setMenuText] = useState<string | null>(null)
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
-  const [modelPickerBusy, setModelPickerBusy] = useState(false)
-  useEffect(() => { setModelPickerOpen(false); setModelPickerBusy(false) }, [chatKey])
+  useEffect(() => { setModelPickerOpen(false) }, [chatKey])
   const [readerText, setReaderText] = useState<string | null>(null)
   const [readerTitle, setReaderTitle] = useState<string | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
@@ -1209,27 +1211,19 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       />
       <Actions visible={menuText !== null} text={menuText ?? ''} p={p}
         onClose={() => setMenuText(null)}
-        onSelect={() => { setReaderTitle(null); setReaderText(menuText); setMenuText(null) }} />
+        onSelect={() => { const text = menuText; setMenuText(null); afterSheets(() => { setReaderTitle(null); setReaderText(text) }) }} />
       <Modal visible={readerText !== null} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setReaderText(null)}>
-        <View style={[styles.reader, { backgroundColor: p.main }]}>
-          <ScrollView contentContainerStyle={{ padding: 20, paddingTop: 24, paddingBottom: 100 }}>
-            {readerTitle !== null ? <Text style={[type.caption, { color: p.ink3, marginBottom: 10 }]}>{readerTitle}</Text> : null}
+        <Sheet>
+          <TopBar title={readerTitle ?? t('Select text')} leave="close" onBack={() => setReaderText(null)} />
+          <ScrollView contentContainerStyle={{ padding: 20, paddingTop: 8, paddingBottom: insets.bottom + 24 }}>
             <Text selectable style={[type.bubble, { color: p.ink, fontFamily: readerTitle === null || readerTitle.match(/\.(md|markdown|txt)$/i) ? undefined : 'monospace' }]}>{readerText ?? ''}</Text>
           </ScrollView>
-          <Pressable accessibilityRole="button" onPress={() => setReaderText(null)} style={[styles.readerClose, { backgroundColor: p.card, borderColor: p.line, bottom: insets.bottom + 16 }]}>
-            <Text style={[type.settingsRow, { color: p.accent }]}>{t('Done')}</Text>
-          </Pressable>
-        </View>
+        </Sheet>
       </Modal>
       <Modal visible={preview !== null} animationType="slide" onRequestClose={closePreview}>
         {preview !== null ? (
           <View style={[styles.reader, { backgroundColor: p.main, paddingTop: insets.top, paddingBottom: insets.bottom }]}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingTop: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: p.line }}>
-              <Text accessibilityRole="header" numberOfLines={1} style={[type.settingsRow, { color: p.ink, flex: 1 }]}>{preview.name}</Text>
-              <Pressable accessibilityRole="button" onPress={closePreview} style={{ minHeight: 44, paddingLeft: 16, justifyContent: 'center' }}>
-                <Text style={[type.settingsRow, { color: p.accent }]}>{t('Done')}</Text>
-              </Pressable>
-            </View>
+            <TopBar title={preview.name} leave="close" onBack={closePreview} />
             {preview.error !== undefined ? <Text accessibilityRole="alert" style={[type.bubble, { color: p.ink, margin: 20 }]}>{preview.error}</Text>
               : preview.body === undefined ? <ActivityIndicator style={styles.loading} color={p.accent} />
                 : preview.body.kind === 'html' ? <DocumentView content={preview.body.content} p={p} />
@@ -1237,17 +1231,8 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           </View>
         ) : null}
       </Modal>
-      <Modal visible={modelPickerOpen && bot !== undefined} transparent animationType="slide" onRequestClose={() => { if (!modelPickerBusy) setModelPickerOpen(false) }}>
-        {modelPickerOpen && bot !== undefined ? (
-          <ModelSheetContent
-            bot={bot}
-            fallback={team?.defaultModel}
-            onManage={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })}
-            onBusyChange={setModelPickerBusy}
-            onClose={() => setModelPickerOpen(false)}
-          />
-        ) : null}
-      </Modal>
+      <ModelSheet visible={modelPickerOpen && bot !== undefined} bot={bot} fallback={team?.defaultModel} onClose={() => setModelPickerOpen(false)}
+        onManage={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })} />
       <PhotoViewer open={photos} onClose={() => setPhotos(null)} />
     </KeyboardAvoidingView>
     </PhotoViewerCtx.Provider>
@@ -1430,5 +1415,4 @@ const styles = StyleSheet.create({
   alertToast: { position: 'absolute', top: 6, left: 16, right: 16, zIndex: 8, flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, paddingLeft: 12, paddingRight: 4, paddingVertical: 8 },
   alertAction: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6 },
   goal: { marginHorizontal: 12, marginBottom: 6, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14, paddingVertical: 10 },
-  readerClose: { position: 'absolute', bottom: 30, alignSelf: 'center', paddingHorizontal: 24, paddingVertical: 10, borderRadius: 20, borderWidth: 1 },
 })
