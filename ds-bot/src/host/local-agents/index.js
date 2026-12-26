@@ -709,7 +709,7 @@ export function install(rt, {
         peekQuota: candidate => peekQuotaFor(candidate, cwdOpts),
       })
     },
-    onQuotaExhausted: (route, { error, customProvider, cwd } = {}) => {
+    onQuotaExhausted: (route, { model, error, customProvider, cwd } = {}) => {
       if (disposed || typeof route !== 'string' || route === '') return
       const cwdOpts = typeof cwd === 'string' && cwd !== '' ? { cwd } : undefined
       const routeLevelCustom = isCustomRoute(route)
@@ -721,7 +721,7 @@ export function install(rt, {
       // A 429 from a turn that started while pointing at a custom endpoint must not
       // poison the official subscription pool after a mid-turn config edit.
       if (customProvider === true) return
-      quotaFailover.markExhausted(route, { error, quotaView: peekQuotaFor(route, cwdOpts) })
+      quotaFailover.markExhausted(route, { model, error, quotaView: peekQuotaFor(route, cwdOpts) })
       if (routeLevelCustom) {
         projectOfficialCooldownRoutes.add(route)
         return
@@ -729,18 +729,18 @@ export function install(rt, {
       quotaProbes.invalidate(route, { dropLastGood: false })
       void readRouteQuota(route, { refresh: true }).catch(() => {})
     },
-    onQuotaHealthy: (route, { generation, customProvider, cwd } = {}) => {
+    onQuotaHealthy: (route, { model, generation, customProvider, cwd } = {}) => {
       if (disposed || typeof route !== 'string' || route === '') return
       const cwdOpts = typeof cwd === 'string' && cwd !== '' ? { cwd } : undefined
       if (customProvider === true || isCustomRoute(route, cwdOpts)) {
         if (isCustomRoute(route)) releaseCustomRouteCooldown(route)
         return
       }
-      quotaFailover.markHealthy(route, { generation })
+      quotaFailover.markHealthy(route, { model, generation })
       pruneProjectOfficialCooldown(route)
     },
-    quotaEpochOf: route => quotaFailover.generationOf(route),
-    onQuotaFailover: ({ sessionId, requestedRoute, fromRoute, toRoute, fromCooldown, armedForNextTurn }) => {
+    quotaEpochOf: (route, opts) => quotaFailover.generationOf(route, opts),
+    onQuotaFailover: ({ sessionId, requestedRoute, model, fromRoute, toRoute, fromCooldown, armedForNextTurn }) => {
       if (disposed) return
       const fromName = adapter.providerInfo(fromRoute)?.name ?? fromRoute
       const toName = adapter.providerInfo(toRoute)?.name ?? toRoute
@@ -749,6 +749,7 @@ export function install(rt, {
           requestedRoute,
           activeRoute: toRoute,
           fromRoute,
+          model,
           cooldownUntil: fromCooldown?.cooldownUntil ?? null,
         })
       }
@@ -762,14 +763,14 @@ export function install(rt, {
       rt.warn?.('ds-bot: local-agent failover on %s: %s', sessionId, statusText)
       rt.noteLocalAgentEvent?.(sessionId, { type: 'status', text: statusText })
     },
-    formatQuotaExhausted: (requestedRoute, { triedRoutes, error, cwd } = {}) => {
+    formatQuotaExhausted: (requestedRoute, { model, triedRoutes, error, cwd } = {}) => {
       const baseRoute = baseRouteOf(requestedRoute)
       const cwdOpts = typeof cwd === 'string' && cwd !== '' ? { cwd } : undefined
       let earliestResetAt = null
       if (!isCustomRoute(requestedRoute, cwdOpts)) {
         const candidates = sameEngineCandidates(requestedRoute).filter(candidate => !isCustomRoute(candidate, cwdOpts))
         for (const candidate of candidates) {
-          const active = quotaFailover.cooldownOf(candidate, { quotaView: peekQuotaFor(candidate, cwdOpts) })
+          const active = quotaFailover.cooldownOf(candidate, { model, quotaView: peekQuotaFor(candidate, cwdOpts) })
           if (active?.cooldownUntil !== undefined && active.cooldownUntil !== null) {
             if (earliestResetAt === null || active.cooldownUntil < earliestResetAt) earliestResetAt = active.cooldownUntil
           }
@@ -1986,6 +1987,7 @@ export function install(rt, {
     ensureLocalAgentForkCapability,
     forkLocalAgentSession: (fromSessionId, toSessionId, options) => adapter.forkSession(fromSessionId, toSessionId, options),
     forgetLocalAgentSession,
+    clearSessionQuotaFailover: sessionId => quotaFailover.clearSessionFailover(sessionId),
     pruneLocalAgentSessions,
     retainLocalAgentSession,
     engineNameOf: ref => (isLocalAgentRef(ref) ? adapter.providerInfo(splitRef(ref).provider).name : `the model ${ref}`),
