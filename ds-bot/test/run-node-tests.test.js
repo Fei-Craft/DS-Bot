@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { constants as osConstants, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -63,9 +64,54 @@ test('hasTestConcurrencyArg detects both = and space-separated forms while ignor
   assert.equal(hasTestConcurrencyArg(['--test', 'test/*.test.js']), false)
   assert.equal(hasTestConcurrencyArg(['--test', '--test-concurrency=3', 'test/*.test.js']), true)
   assert.equal(hasTestConcurrencyArg(['--test', '--test-concurrency', '3', 'test/*.test.js']), true)
+  assert.equal(hasTestConcurrencyArg(['--test', '--test_concurrency', '3', 'test/*.test.js']), true)
   assert.equal(hasTestConcurrencyArg(['--test', 'test/*.test.js', '--test-concurrency=2']), true)
   assert.equal(hasTestConcurrencyArg(['--test', '--test-name-pattern', '--test-concurrency', 'test/*.test.js']), false)
+  assert.equal(hasTestConcurrencyArg(['--test', '--test-random-seed', '--test-concurrency', 'test/*.test.js']), false)
+  assert.equal(hasTestConcurrencyArg(['--test', '--experimental-test-isolation', '--test-concurrency', 'test/*.test.js']), false)
   assert.equal(hasTestConcurrencyArg(['--test', '--', '--test-concurrency=3']), false)
+})
+
+test('buildNodeTestArgs keeps all space-separated Node 24 value options paired with their values when hoisted ahead of positionals', () => {
+  const sys24 = { availableParallelism: 10, totalmem: 24 * GiB, platform: 'darwin' }
+
+  const pairs = [
+    ['--test-random-seed', '12345'],
+    ['--experimental-test-isolation', 'none'],
+    ['--test-isolation', 'none'],
+    ['--experimental-test-tag-filter', 'smoke'],
+    ['--test-timeout', '60000'],
+    ['--test-shard', '1/2'],
+    ['--test-name-pattern', 'memory'],
+    ['--test-skip-pattern', 'flaky'],
+    ['--test-reporter', 'spec'],
+    ['--test-reporter-destination', 'stdout'],
+    ['--test-global-setup', './setup.mjs'],
+    ['--test-rerun-failures', './rerun.json'],
+    ['--import', './preload.mjs'],
+    ['--require', './preload.cjs'],
+    ['-r', './preload.cjs'],
+    ['--loader', './loader.mjs'],
+    ['--conditions', 'development'],
+    ['-C', 'development'],
+    ['--env-file', '.env'],
+    ['--env-file-if-exists', '.env.local'],
+    ['--test_random_seed', '999'],
+  ]
+
+  for (const [flag, value] of pairs) {
+    assert.deepEqual(
+      buildNodeTestArgs(['--test', 'test/*.test.js', flag, value], { env: {}, system: sys24 }),
+      ['--test', '--test-concurrency=4', flag, value, 'test/*.test.js'],
+      `expected ${flag} ${value} to stay paired when hoisted before positionals`,
+    )
+  }
+
+  // Flag value equal to `--test` must not be mistaken for the `--test` option itself.
+  assert.deepEqual(
+    buildNodeTestArgs(['--test-name-pattern', '--test', 'test/a.test.js'], { env: {}, system: sys24 }),
+    ['--test-name-pattern', '--test', '--test', '--test-concurrency=4', 'test/a.test.js'],
+  )
 })
 
 test('buildNodeTestArgs injects computed concurrency, honors DSB_TEST_CONCURRENCY, and never duplicates explicit --test-concurrency', () => {
@@ -118,26 +164,71 @@ test('buildNodeTestArgs injects computed concurrency, honors DSB_TEST_CONCURRENC
   )
 })
 
-test('runNodeTests delegates cleanly to spawnImpl and CLI executes real node --test runs with exit propagation', (t) => {
+test('runNodeTests delegates cleanly to spawnImpl, forwards signals, cleans up listeners, and runs real node --test with space-separated options', async (t) => {
   const seen = []
-  const stubRes = runNodeTests(['--test', 'test/sample.test.js'], {
+  const signalTarget = new EventEmitter()
+  const stubRes = await runNodeTests(['--test', 'test/sample.test.js'], {
     env: { DSB_TEST_CONCURRENCY: '3' },
+    signalTarget,
     spawnImpl: (exe, args, opts) => {
+      const child = Object.assign(new EventEmitter(), { kill() { return true } })
       seen.push({ exe, args, opts })
-      return { status: 0, signal: null }
+      queueMicrotask(() => child.emit('exit', 0, null))
+      return child
     },
   })
   assert.equal(stubRes.status, 0)
+  assert.equal(stubRes.signal, null)
   assert.equal(seen.length, 1)
   assert.equal(seen[0].exe, process.execPath)
   assert.deepEqual(seen[0].args, ['--test', '--test-concurrency=3', 'test/sample.test.js'])
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+    assert.equal(signalTarget.listenerCount(sig), 0, `${sig} listener must be removed after exit`)
+  }
 
-  // End-to-end execution against a tiny temp test file.
+  // Verify signal forwarding to child.kill(sig), 128 + signum status, and listener cleanup.
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+    const target = new EventEmitter()
+    const killed = []
+    let fakeChild
+    const pending = runNodeTests(['--test', 'test/sample.test.js'], {
+      env: { DSB_TEST_CONCURRENCY: '2' },
+      signalTarget: target,
+      spawnImpl: () => {
+        fakeChild = Object.assign(new EventEmitter(), {
+          kill(s) {
+            killed.push(s)
+            // Simulate Node --test catching SIGTERM/SIGINT and exiting with code 1 (signal=null)
+            // or dying directly on SIGHUP (code=null, signal=SIGHUP).
+            if (s === 'SIGHUP') fakeChild.emit('exit', null, 'SIGHUP')
+            else fakeChild.emit('exit', 1, null)
+            return true
+          },
+        })
+        return fakeChild
+      },
+    })
+    assert.equal(target.listenerCount(sig), 1)
+    target.emit(sig)
+    const sigOutcome = await pending
+    assert.deepEqual(killed, [sig])
+    assert.equal(sigOutcome.signal, sig)
+    assert.equal(sigOutcome.status, 128 + osConstants.signals[sig])
+    for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+      assert.equal(target.listenerCount(s), 0, `${s} listener must be cleaned up after ${sig}`)
+    }
+  }
+
+  // End-to-end execution against tiny temp test files.
   const dir = mkdtempSync(join(tmpdir(), 'dsb-launcher-test-'))
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
   const passFile = join(dir, 'ok.test.mjs')
   const failFile = join(dir, 'fail.test.mjs')
-  writeFileSync(passFile, "import { test } from 'node:test'; import assert from 'node:assert/strict'; test('passes', () => { assert.equal(1 + 1, 2) })\n")
+  const markerFile = join(dir, 'ran.txt')
+  writeFileSync(
+    passFile,
+    `import { test } from 'node:test'\nimport assert from 'node:assert/strict'\nimport { appendFileSync } from 'node:fs'\ntest('passes', () => { appendFileSync(${JSON.stringify(markerFile)}, 'ok\\n'); assert.equal(1 + 1, 2) })\n`,
+  )
   writeFileSync(failFile, "import { test } from 'node:test'; import assert from 'node:assert/strict'; test('fails', () => { assert.equal(1, 2) })\n")
 
   // Strip parent test runner context so the nested `node --test` owns its own exit code.
@@ -149,6 +240,26 @@ test('runNodeTests delegates cleanly to spawnImpl and CLI executes real node --t
     env: { ...childEnv, DSB_TEST_CONCURRENCY: '2' },
   })
   assert.equal(ok.status, 0, `${ok.stdout}\n${ok.stderr}`)
+
+  // Space-separated `--test-random-seed` and `--experimental-test-isolation` passed AFTER the file path
+  // must stay paired with their values so Node actually executes the selected test instead of aborting.
+  writeFileSync(markerFile, '')
+  const withSeed = spawnSync(
+    process.execPath,
+    [LAUNCHER, '--test', '--test-timeout=30000', passFile, '--test-random-seed', '12345'],
+    { encoding: 'utf8', env: { ...childEnv, DSB_TEST_CONCURRENCY: '2' } },
+  )
+  assert.equal(withSeed.status, 0, `expected --test-random-seed 12345 to pass:\n${withSeed.stdout}\n${withSeed.stderr}`)
+  assert.equal(readFileSync(markerFile, 'utf8').trim(), 'ok')
+
+  writeFileSync(markerFile, '')
+  const withIsolation = spawnSync(
+    process.execPath,
+    [LAUNCHER, '--test', '--test-timeout=30000', passFile, '--experimental-test-isolation', 'none'],
+    { encoding: 'utf8', env: { ...childEnv, DSB_TEST_CONCURRENCY: '2' } },
+  )
+  assert.equal(withIsolation.status, 0, `expected --experimental-test-isolation none to pass:\n${withIsolation.stdout}\n${withIsolation.stderr}`)
+  assert.equal(readFileSync(markerFile, 'utf8').trim(), 'ok')
 
   const failed = spawnSync(process.execPath, [LAUNCHER, '--test', '--test-timeout=30000', failFile], {
     encoding: 'utf8',
@@ -162,6 +273,102 @@ test('runNodeTests delegates cleanly to spawnImpl and CLI executes real node --t
   })
   assert.equal(invalidEnv.status, 2)
   assert.match(invalidEnv.stderr, /Invalid DSB_TEST_CONCURRENCY/u)
+})
+
+test('run-node-tests CLI forwards SIGTERM to terminate both the child node --test runner and its worker process', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-launcher-sigterm-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const pidsFile = join(dir, 'pids.json')
+  const slowFile = join(dir, 'slow.test.mjs')
+  writeFileSync(
+    slowFile,
+    `import { test } from 'node:test'
+import { writeFileSync } from 'node:fs'
+test('waits until cancelled', async () => {
+  writeFileSync(${JSON.stringify(pidsFile)}, JSON.stringify({ workerPid: process.pid, runnerPid: process.ppid }))
+  await new Promise(resolve => setTimeout(resolve, 60_000))
+})
+`,
+  )
+
+  const childEnv = { ...process.env, DSB_TEST_CONCURRENCY: '2' }
+  delete childEnv.NODE_TEST_CONTEXT
+
+  const launcher = spawn(process.execPath, [LAUNCHER, '--test', '--test-timeout=60000', slowFile], {
+    env: childEnv,
+    stdio: 'pipe',
+  })
+
+  let recordedPids = null
+  const isAlive = (pid) => {
+    if (!Number.isInteger(pid) || pid <= 0) return false
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  t.after(() => {
+    if (launcher.exitCode === null && launcher.signalCode === null) {
+      try { launcher.kill('SIGKILL') } catch {}
+    }
+    if (recordedPids) {
+      for (const pid of [recordedPids.workerPid, recordedPids.runnerPid]) {
+        if (isAlive(pid)) {
+          try { process.kill(pid, 'SIGKILL') } catch {}
+        }
+      }
+    }
+  })
+
+  const exitPromise = new Promise((resolveExit) => {
+    launcher.once('exit', (code, signal) => resolveExit({ code, signal }))
+  })
+
+  // Wait for the child `node --test` runner to spawn the worker and enter the test body.
+  const waitStart = Date.now()
+  while (Date.now() - waitStart < 10_000) {
+    try {
+      const raw = readFileSync(pidsFile, 'utf8').trim()
+      if (raw) {
+        recordedPids = JSON.parse(raw)
+        break
+      }
+    } catch {}
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  assert.ok(recordedPids, 'expected slow test worker to start and write PIDs')
+  assert.notEqual(recordedPids.runnerPid, launcher.pid, 'expected runner PID to be a child of launcher')
+  assert.equal(isAlive(recordedPids.runnerPid), true)
+  assert.equal(isAlive(recordedPids.workerPid), true)
+
+  // Send SIGTERM ONLY to the launcher PID (the exact supervisor cancellation path).
+  launcher.kill('SIGTERM')
+
+  const outcome = await Promise.race([
+    exitPromise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('launcher did not exit promptly after SIGTERM')), 5_000)),
+  ])
+
+  if (process.platform === 'win32') {
+    assert.notEqual(outcome.code, 0)
+  } else {
+    assert.ok(
+      outcome.signal === 'SIGTERM' || outcome.code === 128 + osConstants.signals.SIGTERM,
+      `expected SIGTERM termination or exit 143, got ${JSON.stringify(outcome)}`,
+    )
+  }
+
+  // Allow a brief grace window for kernel process reaping, then verify neither runner nor worker survived.
+  const reapDeadline = Date.now() + 2_000
+  while ((isAlive(recordedPids.runnerPid) || isAlive(recordedPids.workerPid)) && Date.now() < reapDeadline) {
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  assert.equal(isAlive(recordedPids.runnerPid), false, `child node --test runner pid=${recordedPids.runnerPid} must not survive SIGTERM`)
+  assert.equal(isAlive(recordedPids.workerPid), false, `test worker pid=${recordedPids.workerPid} must not survive SIGTERM`)
 })
 
 test('ds-bot/package.json and app/package.json wire npm test through scripts/run-node-tests.mjs with exact preloads and globs', () => {

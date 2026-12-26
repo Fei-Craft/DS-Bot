@@ -3,26 +3,67 @@
 // Computes a safe default `--test-concurrency` from the host's CPU count,
 // total RAM, and platform whenever neither `--test-concurrency` nor
 // `DSB_TEST_CONCURRENCY` is explicitly supplied.
-import { spawnSync } from 'node:child_process'
-import os from 'node:os'
+import { spawn } from 'node:child_process'
+import os, { constants as osConstants } from 'node:os'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const BYTES_PER_WORKER = 5 * 1024 ** 3
 
-// Node / `node --test` options that consume the next argv token when not written as `--flag=value`.
+const FORWARDED_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP']
+
+// Documented Node 24 CLI options and aliases (including `node --test` flags) that consume
+// the next argv token when written space-separated instead of `--flag=value`.
 const VALUE_FLAGS = new Set([
   '-C',
+  '-e',
   '-r',
+  '--allow-fs-read',
+  '--allow-fs-write',
+  '--build-snapshot-config',
   '--conditions',
+  '--cpu-prof-dir',
+  '--cpu-prof-interval',
+  '--cpu-prof-name',
+  '--debug-port',
+  '--diagnostic-dir',
+  '--disable-proto',
+  '--disable-warning',
+  '--dns-result-order',
   '--env-file',
   '--env-file-if-exists',
+  '--eval',
+  '--experimental-default-type',
   '--experimental-loader',
+  '--experimental-package-map',
+  '--experimental-sea-config',
+  '--experimental-test-isolation',
+  '--experimental-test-tag-filter',
+  '--heap-prof-dir',
+  '--heap-prof-interval',
+  '--heap-prof-name',
+  '--heapsnapshot-near-heap-limit',
+  '--heapsnapshot-signal',
+  '--icu-data-dir',
   '--import',
   '--input-type',
+  '--inspect-port',
+  '--inspect-publish-uid',
   '--loader',
-  '--max-old-space-size',
+  '--localstorage-file',
+  '--max-http-header-size',
+  '--max-old-space-size-percentage',
+  '--network-family-autoselection-attempt-timeout',
+  '--openssl-config',
+  '--redirect-warnings',
+  '--report-dir',
+  '--report-directory',
+  '--report-filename',
+  '--report-signal',
   '--require',
+  '--secure-heap',
+  '--secure-heap-min',
+  '--snapshot-blob',
   '--test-concurrency',
   '--test-coverage-branches',
   '--test-coverage-exclude',
@@ -32,13 +73,38 @@ const VALUE_FLAGS = new Set([
   '--test-global-setup',
   '--test-isolation',
   '--test-name-pattern',
+  '--test-random-seed',
   '--test-reporter',
   '--test-reporter-destination',
   '--test-rerun-failures',
   '--test-shard',
   '--test-skip-pattern',
+  '--test-tag-filter',
   '--test-timeout',
+  '--title',
+  '--tls-cipher-list',
+  '--tls-keylog',
+  '--trace-event-categories',
+  '--trace-event-file-pattern',
+  '--trace-require-module',
+  '--unhandled-rejections',
+  '--use-largepages',
+  '--v8-pool-size',
+  '--watch-kill-signal',
+  '--watch-path',
 ])
+
+const normalizeFlagName = flag => (flag.startsWith('--') ? `--${flag.slice(2).replaceAll('_', '-')}` : flag)
+
+function takesSeparateValue(arg) {
+  if (!arg.startsWith('-') || arg === '-' || arg.includes('=')) return false
+  return VALUE_FLAGS.has(normalizeFlagName(arg))
+}
+
+function signalExitCode(signal) {
+  const num = typeof signal === 'string' ? osConstants.signals?.[signal] : undefined
+  return Number.isInteger(num) ? 128 + num : 1
+}
 
 /**
  * Compute a portable default `--test-concurrency` without hardcoding any machine profile.
@@ -98,7 +164,7 @@ function partitionArgs(argv) {
     }
     if (arg.startsWith('-') && arg !== '-') {
       flags.push(arg)
-      if (!arg.includes('=') && VALUE_FLAGS.has(arg) && i + 1 < argv.length) {
+      if (takesSeparateValue(arg) && i + 1 < argv.length) {
         flags.push(argv[i + 1])
         i += 1
       }
@@ -120,8 +186,10 @@ export function hasTestConcurrencyArg(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     if (arg === '--') break
-    if (arg === '--test-concurrency' || arg.startsWith('--test-concurrency=')) return true
-    if (arg.startsWith('-') && !arg.includes('=') && VALUE_FLAGS.has(arg)) {
+    const eqIdx = arg.indexOf('=')
+    const flagName = normalizeFlagName(eqIdx === -1 ? arg : arg.slice(0, eqIdx))
+    if (flagName === '--test-concurrency') return true
+    if (takesSeparateValue(arg)) {
       i += 1
     }
   }
@@ -140,7 +208,14 @@ export function buildNodeTestArgs(argv, { env = process.env, system } = {}) {
   const { flags, positionals, afterDashDash } = partitionArgs(argv)
   const finalFlags = [...flags]
 
-  let testIdx = finalFlags.indexOf('--test')
+  let testIdx = -1
+  for (let i = 0; i < finalFlags.length; i += 1) {
+    if (finalFlags[i] === '--test') {
+      testIdx = i
+      break
+    }
+    if (takesSeparateValue(finalFlags[i])) i += 1
+  }
   if (testIdx === -1) {
     testIdx = finalFlags.length
     finalFlags.push('--test')
@@ -158,32 +233,84 @@ export function buildNodeTestArgs(argv, { env = process.env, system } = {}) {
 }
 
 /**
- * Spawn `node` with computed memory-aware `--test-concurrency` and return its exit outcome.
+ * Spawn `node` with computed memory-aware `--test-concurrency`, forward cancellation
+ * signals (`SIGTERM`, `SIGINT`, `SIGHUP`) to the child process, and resolve with its exit outcome.
  * @param {string[]} argv
- * @param {{ cwd?: string, env?: Record<string, string | undefined>, system?: object, spawnImpl?: typeof spawnSync }} [options]
- * @returns {{ status: number, signal: NodeJS.Signals | null, args: string[], error?: Error }}
+ * @param {{ cwd?: string, env?: Record<string, string | undefined>, system?: object, spawnImpl?: typeof spawn, signalTarget?: NodeJS.EventEmitter }} [options]
+ * @returns {Promise<{ status: number, signal: NodeJS.Signals | null, args: string[], error?: Error }>}
  */
-export function runNodeTests(argv, {
+export async function runNodeTests(argv, {
   cwd = process.cwd(),
   env = process.env,
   system,
-  spawnImpl = spawnSync,
+  spawnImpl = spawn,
+  signalTarget = process,
 } = {}) {
   const args = buildNodeTestArgs(argv, { env, system })
-  const res = spawnImpl(process.execPath, args, { cwd, env, stdio: 'inherit' })
-  if (res.error) {
-    return { status: 1, signal: null, args, error: res.error }
-  }
-  if (res.signal) {
-    return { status: 1, signal: res.signal, args }
-  }
-  return { status: res.status ?? 1, signal: null, args }
+  return await new Promise((resolveOutcome) => {
+    let child
+    try {
+      child = spawnImpl(process.execPath, args, { cwd, env, stdio: 'inherit' })
+    } catch (error) {
+      resolveOutcome({ status: 1, signal: null, args, error })
+      return
+    }
+
+    let settled = false
+    let forwardedSignal = null
+    const handlers = []
+
+    const cleanup = () => {
+      const remove = signalTarget?.off ?? signalTarget?.removeListener
+      for (const [sig, handler] of handlers) {
+        remove?.call(signalTarget, sig, handler)
+      }
+      handlers.length = 0
+    }
+
+    const finish = (outcome) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolveOutcome(outcome)
+    }
+
+    for (const sig of FORWARDED_SIGNALS) {
+      const handler = () => {
+        forwardedSignal ??= sig
+        try {
+          child.kill(sig)
+        } catch {
+          // Child already exited or cannot be signaled.
+        }
+      }
+      try {
+        signalTarget?.on?.(sig, handler)
+        handlers.push([sig, handler])
+      } catch {
+        // Ignore signals unsupported by the current platform or target.
+      }
+    }
+
+    child.once('error', (error) => {
+      finish({ status: 1, signal: null, args, error })
+    })
+
+    child.once('exit', (code, signal) => {
+      const effectiveSignal = signal ?? forwardedSignal
+      if (effectiveSignal) {
+        finish({ status: signalExitCode(effectiveSignal), signal: effectiveSignal, args })
+        return
+      }
+      finish({ status: code ?? 1, signal: null, args })
+    })
+  })
 }
 
-function main(argv) {
+async function main(argv) {
   let outcome
   try {
-    outcome = runNodeTests(argv)
+    outcome = await runNodeTests(argv)
   } catch (err) {
     console.error(`run-node-tests: ${err instanceof Error ? err.message : String(err)}`)
     process.exit(2)
@@ -193,16 +320,18 @@ function main(argv) {
     process.exit(1)
   }
   if (outcome.signal) {
-    try {
-      process.kill(process.pid, outcome.signal)
-    } catch {
-      process.exit(1)
+    if (process.platform !== 'win32') {
+      try {
+        process.kill(process.pid, outcome.signal)
+      } catch {
+        // Fall through to POSIX 128 + signum exit status below.
+      }
     }
-    return
+    process.exit(outcome.status)
   }
   process.exit(outcome.status)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main(process.argv.slice(2))
+  await main(process.argv.slice(2))
 }
