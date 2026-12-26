@@ -82,6 +82,7 @@ function normalizeScrollAnchor(value) {
   if (value.kind === 'vrow') {
     if (typeof value.msgKey === 'string' && value.msgKey !== '') out.msgKey = value.msgKey
     if (typeof value.msgSession === 'string' && value.msgSession !== '') out.msgSession = value.msgSession
+    if (Number.isFinite(value.msgOffset)) out.msgOffset = value.msgOffset
   } else if (typeof value.session === 'string' && value.session !== '') {
     out.session = value.session
   }
@@ -134,6 +135,8 @@ function captureScrollAnchor(node) {
     const out = { kind: 'vrow', key, offset: picked.rect.top - top }
     if (msgKey) out.msgKey = msgKey
     if (msgSession) out.msgSession = msgSession
+    // A Bot's message starts below the top of its row; the message found on its own aligns by this.
+    if (msgKey && msgEl !== picked.el) out.msgOffset = msgEl.getBoundingClientRect().top - top
     return out
   }
   const session = picked.el.getAttribute?.('data-bt-message-session') || undefined
@@ -1315,7 +1318,9 @@ export const Transcript = memo(function Transcript({
         let nextTop
         if (found.el) {
           const currentOffset = found.el.getBoundingClientRect().top - node.getBoundingClientRect().top
-          nextTop = (node.scrollTop ?? 0) + currentOffset - target.anchor.offset
+          const { offset, msgOffset } = target.anchor
+          const byMessage = target.anchor.kind === 'vrow' && found.el.getAttribute('data-bt-vrow') !== target.anchor.key
+          nextTop = (node.scrollTop ?? 0) + currentOffset - (byMessage ? msgOffset ?? offset : offset)
         } else if (Number.isFinite(found.top)) {
           nextTop = found.top
         }
