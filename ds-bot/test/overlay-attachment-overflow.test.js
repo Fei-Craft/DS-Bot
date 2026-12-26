@@ -2,11 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { runInNewContext } from 'node:vm'
 
-const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+const PLUGIN = dirname(import.meta.dirname)
 const ROOT = dirname(PLUGIN)
 
 const { outputFiles } = await build({

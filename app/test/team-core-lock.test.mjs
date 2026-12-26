@@ -6,11 +6,10 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const __dirname = import.meta.dirname
 const REPO_ROOT = path.resolve(__dirname, '../..')
 const CLIENT_DIR = path.join(REPO_ROOT, 'ds-bot/src/client')
 const APP_UI_DIR = path.join(REPO_ROOT, 'app/ui/src')

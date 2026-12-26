@@ -3,11 +3,10 @@
 // so esbuild (ds-bot), Vite (app/ui), Metro (mobile), and Node (host) all import offline data directly.
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { cleanSemver, compareSemver } from '../src/shared/semver.js'
 import { safeHttpsUrl, SPONSOR_PROVIDER_ID } from '../src/shared/release-notes.js'
 
-const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+const PLUGIN = dirname(import.meta.dirname)
 const REPO_ROOT = dirname(PLUGIN)
 export const RELEASE_NOTES_SOURCE = join(PLUGIN, 'src', 'shared', 'release-notes.json')
 export const CHANGELOG_SOURCE = join(REPO_ROOT, 'CHANGELOG.md')

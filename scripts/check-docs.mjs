@@ -8,9 +8,9 @@
 //   4. Every present .agents/skills/*/SKILL.md has valid frontmatter (name, description).
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 
-const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const DEFAULT_ROOT = resolve(import.meta.dirname, '..')
 
 export const EN_ZH_PAIRS = Object.freeze([
   ['README.md', 'README.zh.md'],

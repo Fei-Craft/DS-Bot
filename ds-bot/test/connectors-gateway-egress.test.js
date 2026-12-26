@@ -11,13 +11,13 @@ import { createSecureServer as createHttp2 } from 'node:http2'
 import { createServer as createHttps } from 'node:https'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import { createGateway } from '../src/host/connectors/gateway.js'
 import { selfSigned } from './fixtures/self-signed.mjs'
 
-const here = dirname(fileURLToPath(import.meta.url))
+const here = import.meta.dirname
 const decode = chunk => new TextDecoder().decode(chunk)
 const within = (promise, ms, what) => Promise.race([
   promise,

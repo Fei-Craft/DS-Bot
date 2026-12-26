@@ -9,11 +9,10 @@
 // react-dom, ui-primitives, ...), which therefore stay external.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { generateReleaseNotesModule, RELEASE_NOTES_OUTPUT } from './build-release-notes.mjs'
 
-const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+const PLUGIN = dirname(import.meta.dirname)
 const OUTPUT = join(PLUGIN, 'client.js')
 const DEEP_VIEW_RICH_OUTPUT = join(PLUGIN, 'assets', 'deep-view-rich.js')
 const RICH_LAZY_PLUGIN = join(PLUGIN, 'src', 'deep-view', 'react', 'rich-lazy-plugin.jsx')
@@ -131,7 +130,7 @@ function writeIfChanged(path, content) {
   writeFileSync(path, content)
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] === import.meta.filename) {
   const releaseNotes = bundleReleaseNotes()
   if (process.argv.includes('--check')) {
     let currentNotes = null, current = null, currentRich = null, currentOffice = null

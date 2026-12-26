@@ -8,10 +8,9 @@
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { generateReleaseNotesModule, validateReleaseNotes } from '../ds-bot/scripts/build-release-notes.mjs'
 
-const __filename = fileURLToPath(import.meta.url)
+const __filename = import.meta.filename
 const __dirname = dirname(__filename)
 const DEFAULT_ROOT = resolve(__dirname, '..')
 

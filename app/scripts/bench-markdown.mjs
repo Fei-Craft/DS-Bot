@@ -15,14 +15,14 @@
 //   node app/scripts/bench-markdown.mjs
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import { installMiniDom } from '../test/mini-dom.mjs'
 
 installMiniDom()
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
+const __dirname = import.meta.dirname
 const appDir = join(__dirname, '..')
 const reactEntry = fileURLToPath(import.meta.resolve('react'))
 const reactDomEntry = fileURLToPath(import.meta.resolve('react-dom'))

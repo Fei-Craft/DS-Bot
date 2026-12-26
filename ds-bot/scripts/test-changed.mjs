@@ -3,11 +3,10 @@
 import { spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { parse, tokenizer } from 'acorn'
 import { discoverTopLevelTests } from './run-tests-shard.mjs'
 
-const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const PLUGIN_ROOT = resolve(import.meta.dirname, '..')
 const DEFAULT_CONCURRENCY = 2
 const DEFAULT_TIMEOUT_MS = 120_000
 const CODE_EXTENSIONS = ['.js', '.mjs', '.cjs', '.jsx']
@@ -637,6 +636,6 @@ function main(argv) {
   return runTestProcess(tests, options)
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   process.exitCode = main(process.argv.slice(2))
 }

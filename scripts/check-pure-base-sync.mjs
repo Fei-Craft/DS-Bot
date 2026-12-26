@@ -10,7 +10,6 @@
 import { spawnSync } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
 const SHA_RE = /^[0-9a-f]{40}$/i
 const UNSAFE_REF_RE = /[\s\x00-\x1f\x7f~^:?*[\\]|\.\./
@@ -371,7 +370,7 @@ function safeRealpath(p) {
   }
 }
 
-const isDirectRun = process.argv[1] && safeRealpath(fileURLToPath(import.meta.url)) === safeRealpath(process.argv[1])
+const isDirectRun = process.argv[1] && safeRealpath(import.meta.filename) === safeRealpath(process.argv[1])
 if (isDirectRun) {
   const result = checkPureBaseSync(parseCliArgs(process.argv.slice(2)))
   process.stdout.write(`${JSON.stringify(result)}\n`)

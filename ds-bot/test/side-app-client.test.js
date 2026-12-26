@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { dirname } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import {
@@ -30,7 +29,7 @@ import { changeRuns, diffLines, foldRows } from '../src/client/line-diff.js'
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 const flush = async (rounds = 4) => { for (let i = 0; i < rounds; i += 1) await tick() }
 
-const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+const PLUGIN = dirname(import.meta.dirname)
 
 // Canvas and Reader components are client modules that import host-provided UI
 // primitives, so their pure constants are probed through the same esbuild boundary

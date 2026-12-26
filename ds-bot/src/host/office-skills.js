@@ -12,8 +12,8 @@ import { fileURLToPath } from 'node:url'
 const PROVIDER = 'ds-bot-office'
 const FALLBACK_OFFICE_RANK = 650
 const RANK = { office: 550, 'office-tools': 600 }
-const ASSETS = join(dirname(fileURLToPath(import.meta.url)), '..', 'office', 'skills')
-const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'office.js')
+const ASSETS = join(import.meta.dirname, '..', 'office', 'skills')
+const CLI = join(import.meta.dirname, '..', '..', 'office.js')
 const hostRequire = createRequire(import.meta.url)
 
 // DSH 0.3.0 collapsed `office-docx`/`office-pptx`/`office-xlsx` into a single `office`

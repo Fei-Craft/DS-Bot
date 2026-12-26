@@ -2,13 +2,12 @@
 import assert from 'node:assert/strict'
 import { after, afterEach, test } from 'node:test'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { build } from 'esbuild'
 import React, { act } from 'react'
 import ReactDOM from 'react-dom'
 
-const pluginDir = dirname(dirname(fileURLToPath(import.meta.url)))
+const pluginDir = dirname(import.meta.dirname)
 const req = createRequire(import.meta.url)
 const harnessReq = createRequire(join(process.env.DSH_HARNESS ?? join(pluginDir, 'dev', 'harness'), 'package.json'))
 const { JSDOM } = harnessReq('jsdom')

@@ -3,7 +3,6 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createScope } from '@deepseek-ai/dsh-scope'
@@ -25,7 +24,7 @@ import { compactStructuredValue } from '../src/host/code-mode/structured-truncat
 import { ScriptSessionStore } from '../src/host/code-mode/session-store.js'
 import { ScriptOutputLedger } from '../src/host/code-mode/output.js'
 
-const DS_BOT_DIR = dirname(dirname(fileURLToPath(import.meta.url)))
+const DS_BOT_DIR = dirname(import.meta.dirname)
 
 function walkFiles(dir, out = []) {
   if (!existsSync(dir)) return out

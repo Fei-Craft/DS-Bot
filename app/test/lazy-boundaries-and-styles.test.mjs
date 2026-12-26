@@ -2577,7 +2577,7 @@ async function buildSettingsEntryBundle() {
 }
 
 test('PR #4185 R3 P1-1: the settings entry test never resolves packages from ds-bot/node_modules', () => {
-  const testSrc = readFileSync(fileURLToPath(import.meta.url), 'utf8')
+  const testSrc = readFileSync(import.meta.filename, 'utf8')
   const forbidden = ['../ui/src/settings', '-entry-lazy.js'].join('')
   assert.doesNotMatch(
     testSrc,

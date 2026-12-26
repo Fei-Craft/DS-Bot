@@ -5,9 +5,9 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { describe, it } from 'node:test'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
+const __dirname = import.meta.dirname
 const PLUGIN_ROOT = join(__dirname, '..')
 const REPO_ROOT = join(PLUGIN_ROOT, '..')
 const WORKFLOWS_DIR = join(REPO_ROOT, '.github', 'workflows')
@@ -1165,9 +1165,19 @@ describe('CI workflow separation and path classification', () => {
       'scripts/check-release-milestone.mjs',
       'scripts/release-auto-fixes.mjs',
       'scripts/issue-housekeeping.mjs',
+      'scripts/scan.mjs',
+      'mobile/scripts/gen-island-avatar-shapes.mjs',
+      'browser-plugins/bench/run.mjs',
     ]) {
       const fast = runClassifier('test.yml', [file])
       assert.equal(fast.ds_bot, 'true', `${file} must run ds_bot tests in test.yml`)
+    }
+    for (const file of [
+      'mobile/scripts/ios-archive.sh',
+      'browser-plugins/bench/upstream_browser_use.py',
+    ]) {
+      const fast = runClassifier('test.yml', [file])
+      assert.equal(fast.ds_bot, 'false', `${file} must not unnecessarily trigger ds_bot tests in test.yml`)
     }
   })
 

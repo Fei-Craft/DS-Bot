@@ -23,7 +23,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
 import SessionStore from '@deepseek-ai/dsh-session'
@@ -41,7 +41,7 @@ import { install as installGroups } from '../src/host/groups.js'
 import { install as installResume } from '../src/host/resume.js'
 import { textOf } from '../src/host/text.js'
 
-const THIS_FILE = fileURLToPath(import.meta.url)
+const THIS_FILE = import.meta.filename
 const HARNESS_RESOLVE = resolve(dirname(THIS_FILE), 'harness-resolve.mjs')
 
 function appendLog(home, file, entry) {

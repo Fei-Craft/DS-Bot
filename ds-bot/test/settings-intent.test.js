@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { build } from 'esbuild'
 import React from 'react'
@@ -11,7 +10,7 @@ import { INTENT_TEXT_MAX, acceptValue, cleanSpecs, readPlan } from '../src/share
 import { INTENT_SYSTEM, planSettings } from '../src/host/settings-intent.js'
 import { redactor } from '../src/host/secrets.js'
 
-const pluginDir = dirname(dirname(fileURLToPath(import.meta.url)))
+const pluginDir = dirname(import.meta.dirname)
 const req = createRequire(import.meta.url)
 const { outputFiles: clientFiles } = await build({
   stdin: {

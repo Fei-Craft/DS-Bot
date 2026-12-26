@@ -16,7 +16,7 @@ import { createSource } from '../src/client/sources.js'
 import { teamActions } from '../src/client/team-core/actions.js'
 import { fakeContext } from './fake-ctx.js'
 
-const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+const PLUGIN = dirname(import.meta.dirname)
 const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, 'dev', 'harness'), 'package.json'))('jsdom')
 
 const tempDirs = []

@@ -7,9 +7,8 @@
 import { spawn } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { fileURLToPath } from 'node:url'
 import { mockKeychainArgs } from '../src/legacy.mjs'
 
 const [out = 'shot.png', wait = '20'] = process.argv.slice(2)
@@ -17,7 +16,7 @@ if (!process.env.DS_BOT_HOME || !process.env.DS_BOT_SHELL_DATA) {
   console.error('shot: set DS_BOT_HOME and DS_BOT_SHELL_DATA to throwaway folders')
   process.exit(2)
 }
-const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const root = join(import.meta.dirname, '..')
 const electron = createRequire(import.meta.url)('electron')
 const port = 9300 + Math.floor(Math.random() * 600)
 // A terminal inside an Electron-based editor may set ELECTRON_RUN_AS_NODE, which turns the app into plain Node.

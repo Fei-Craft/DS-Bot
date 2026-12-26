@@ -4,7 +4,6 @@ import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { install as installParts } from '../src/host/parts.js'
 import { manifestEntry } from '../src/host/storage-manifest.js'
 import { fakeContext } from './fake-ctx.js'
@@ -37,7 +36,7 @@ const fsPromises = createRequire(import.meta.url)('node:fs/promises')
 
 // Holds the Nth FileHandle#stat call (1-based) until `release()`, to open a window after an awaited fstat.
 const pauseFileHandleStat = async (t, pauseAt = 1) => {
-  const probe = await fsPromises.open(fileURLToPath(import.meta.url), 'r')
+  const probe = await fsPromises.open(import.meta.filename, 'r')
   const proto = Object.getPrototypeOf(probe)
   await probe.close()
   const realStat = proto.stat
@@ -1650,7 +1649,7 @@ test('a write lease lost during the temp file chmod never writes chat plaintext 
   await new Promise(resolve => setTimeout(resolve, 20))
 
   // The lease goes away while the temp file is being tightened, right before its contents are written.
-  const probe = await fsPromises.open(fileURLToPath(import.meta.url), 'r')
+  const probe = await fsPromises.open(import.meta.filename, 'r')
   const proto = Object.getPrototypeOf(probe)
   await probe.close()
   const realChmod = proto.chmod
@@ -2302,7 +2301,7 @@ test('P3 (tightenExistingTails swap window): swapping chat-tails to an empty dir
     b2: { id: 'b2', sessionId: 's2', name: 'Beta', segments: [] },
   }
 
-  const probe = await fsPromises.open(fileURLToPath(import.meta.url), 'r')
+  const probe = await fsPromises.open(import.meta.filename, 'r')
   const proto = Object.getPrototypeOf(probe)
   await probe.close()
   const realChmod = proto.chmod

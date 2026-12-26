@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os'
 import { test } from 'node:test'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import { Context } from '@deepseek-ai/cordis'
@@ -17,7 +16,7 @@ import { install as installLocalAgents } from '../src/host/local-agents/index.js
 import { fakeContext } from './fake-ctx.js'
 
 // jsdom comes from the harness that test/harness-resolve.mjs found, like the dsh packages.
-const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+const PLUGIN = dirname(import.meta.dirname)
 const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, '..', 'deepseek-harness'), 'package.json'))('jsdom')
 
 // The sign-in row of the Local agents page, bundled once and rendered with a minimal

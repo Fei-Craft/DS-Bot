@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { after, before, describe, test } from 'node:test'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import { inspect } from 'node:util'
 import { canonical, serve } from '../src/host.mjs'
 
@@ -774,7 +774,7 @@ describe('the entrypoint canonicalization', () => {
 
 // The same lifecycle in real forked children: actual process exit codes, actual IPC channels,
 // and the real wiring of process.exitCode that no in-process double can prove.
-const appDir = dirname(dirname(fileURLToPath(import.meta.url)))
+const appDir = dirname(import.meta.dirname)
 const hostUrl = pathToFileURL(join(appDir, 'src', 'host.mjs')).href
 
 const fixtureSource = () => `// The Host fixture: a controlled engine behind the real serve() of src/host.mjs,

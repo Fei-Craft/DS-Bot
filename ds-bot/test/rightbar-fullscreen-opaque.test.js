@@ -3,7 +3,6 @@ import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { appearanceCss, backgroundShown } from '../src/client/appearance.js'
 import { parseColor, skinSurfaceVars } from '../src/client/skin.js'
 import { DSH_SHELL_CSS } from '../src/client/styles-dsh.js'
@@ -11,7 +10,7 @@ import { SHELL_CSS, botOwnCss } from '../src/client/styles.js'
 import { allThemes, shellTokens, surfaceColors, themeCss, themeVars } from '../src/client/themes.js'
 import { derivePaletteTokens } from '../src/shared/theme-palette.js'
 
-const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+const PLUGIN = dirname(import.meta.dirname)
 const harness = process.env.DSH_HARNESS
   ?? (existsSync(join(PLUGIN, 'dev', 'harness', 'node_modules'))
     ? join(PLUGIN, 'dev', 'harness')

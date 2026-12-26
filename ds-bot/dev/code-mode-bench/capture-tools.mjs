@@ -9,7 +9,6 @@
 // It also prints the bytes each mode sends on that host, to check run-bench.mjs against.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { modelsFor } from '../../src/shared/agent-routes.js'
 
@@ -18,7 +17,7 @@ if (!name || !port) {
   console.error('usage: node dev/code-mode-bench/capture-tools.mjs <bench-name> <web-port>')
   process.exit(2)
 }
-const HERE = dirname(fileURLToPath(import.meta.url))
+const HERE = import.meta.dirname
 const PLUGIN = dirname(dirname(HERE))
 const HOME = join(dirname(PLUGIN), `.dsh-test-${name}`)
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'))

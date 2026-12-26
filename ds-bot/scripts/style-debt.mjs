@@ -10,7 +10,6 @@
 // --write only lowers counts. A new entry is added by hand, so it shows in review.
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
 const PLUGIN = resolve(import.meta.dirname, '..')
 const REPO = resolve(PLUGIN, '..')
@@ -171,7 +170,7 @@ const sorted = item => (typeof item === 'object'
   : item)
 const format = debt => `${JSON.stringify(sorted(debt), null, 2)}\n`
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] === import.meta.filename) {
   const found = findStyles()
   if (process.argv.includes('--write')) writeFileSync(DEBT, format(lowered(readDebt(), found)))
   else process.stdout.write(format(found))

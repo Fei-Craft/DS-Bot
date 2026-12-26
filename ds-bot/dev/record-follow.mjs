@@ -6,14 +6,13 @@
 // opening and reads one earlier page. Paths and ids are rewritten to fixed ones.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
 const [name, port, out = 'test/fixtures/recorded/dsh-follow-0.2.2-rc.1.json'] = process.argv.slice(2)
 if (!name || !port) {
   console.error('usage: node dev/record-follow.mjs <bench-name> <web-port> [out.json]')
   process.exit(2)
 }
-const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
+const ROOT = dirname(dirname(import.meta.dirname))
 const HOME = join(ROOT, `.dsh-test-${name}`)
 const BASE = `http://127.0.0.1:${port}`
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))

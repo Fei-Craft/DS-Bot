@@ -5,7 +5,6 @@ import { createRequire } from 'node:module'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { classify, isComputerTool, PROVIDERS } from '../src/host/computer/catalog.js'
@@ -28,7 +27,7 @@ import { createSessionStatusSource } from '../src/client/host-service.js'
 import { makeTailContext } from '../src/client/request-registry.js'
 import { fakeContext } from './fake-ctx.js'
 
-const PLUGIN_DIR = dirname(dirname(fileURLToPath(import.meta.url)))
+const PLUGIN_DIR = dirname(import.meta.dirname)
 const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN_DIR, '..', 'deepseek-harness'), 'package.json'))('jsdom')
 
 // --- 1. Computer Use 0.3.0-rc.2 catalog, helper, consent & provider mount ---
