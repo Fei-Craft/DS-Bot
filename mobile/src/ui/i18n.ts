@@ -100,7 +100,7 @@ const MOBILE_ZH: Record<string, string> = {
   'Details': '详情',
   'Edit Bot': '编辑 Bot',
   'Yesterday': '昨天',
-  'Add instructions in Bot settings': '在 Bot 设置里写下它的职责', '{provider} API key': '{provider} 的 API key', 'This image cannot be saved or shared': '这张图片无法保存或分享',
+  'Add instructions in Bot settings': '在 Bot 设置里写下它的职责', 'This image cannot be saved or shared': '这张图片无法保存或分享',
   'Records': '记录', 'Summary': '概要', 'Value': '值', 'Provider': '服务商', 'Edit memory': '编辑记忆', 'Add to memory': '添加记忆',
   'DS Bot account': 'DS Bot 账号',
   'Close side chat': '关闭旁聊',
