@@ -411,10 +411,14 @@ export class LocalAgentAdapter extends LlmAdapter {
         contextList.push({ ...entry })
       }
     }
-    if (orphanedPending !== undefined || contextList.length > 0) {
+    const forkFallbackContext = live.applyForkFallback === true && typeof live.forkFallbackContext === 'string' && live.forkFallbackContext !== ''
+      ? live.forkFallbackContext
+      : prev?.forkFallbackContext
+    if (orphanedPending !== undefined || contextList.length > 0 || forkFallbackContext !== undefined) {
       this.carriedSessionState.set(key, {
         ...(orphanedPending !== undefined ? { orphanedPending } : {}),
         ...(contextList.length > 0 ? { pendingContext: contextList } : {}),
+        ...(forkFallbackContext !== undefined ? { forkFallbackContext } : {}),
       })
     }
   }
@@ -467,6 +471,19 @@ export class LocalAgentAdapter extends LlmAdapter {
       return (resolved.route != null && resolved.route !== live.route) || resolved.allExhausted === true
     }
     return true
+  }
+
+  needsQuotaReResolve(live, targetModel, targetRequestedRoute) {
+    if (typeof this.deps.resolveQuotaRoute !== 'function') return false
+    const resolved = this.deps.resolveQuotaRoute(targetRequestedRoute ?? live.route, {
+      sessionId: String(live.sessionId),
+      model: targetModel ?? live.model,
+      warmRoute: live.engineSession !== undefined ? live.route : undefined,
+      warmBusy: false,
+      preserveSessionBinding: true,
+    })
+    if (resolved === undefined || resolved === null) return false
+    return (resolved.route != null && resolved.route !== live.route) || resolved.allExhausted === true
   }
 
   pruneCancelledHandoffs(live) {
@@ -971,7 +988,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
   }
 
-  createLive({ sessionId, route, spec, engine, secrets = {}, record, effectivePreset, model, carriedContext, orphanedPending }) {
+  createLive({ sessionId, route, spec, engine, secrets = {}, record, effectivePreset, model, carriedContext, orphanedPending, carriedForkFallback }) {
     // A persisted CLI session belongs strictly to the account route that created
     // it; when failing over to a sibling account of the same engine, keep the
     // workspace folder and staged context but start a clean CLI thread so the
@@ -1051,8 +1068,11 @@ export class LocalAgentAdapter extends LlmAdapter {
       model,
       preset: effectivePreset,
       forkFrom: resumableRecord?.forkFrom === true,
-      forkFallbackContext: typeof record?.forkFallbackContext === 'string' && record.forkFallbackContext !== '' ? record.forkFallbackContext : undefined,
-      applyForkFallback: resumableRecord === undefined && record?.forkFrom === true && typeof record?.forkFallbackContext === 'string' && record.forkFallbackContext !== '',
+      forkFallbackContext: (typeof carriedForkFallback === 'string' && carriedForkFallback !== '')
+        ? carriedForkFallback
+        : (typeof record?.forkFallbackContext === 'string' && record.forkFallbackContext !== '' ? record.forkFallbackContext : undefined),
+      applyForkFallback: (typeof carriedForkFallback === 'string' && carriedForkFallback !== '')
+        || (resumableRecord === undefined && record?.forkFrom === true && typeof record?.forkFallbackContext === 'string' && record.forkFallbackContext !== ''),
       // What the CLI reported of its own context ({used, size, stale}) and how often
       // it condensed in this Session; the parts module decides with them.
       context: resumableRecord?.context,
@@ -1215,6 +1235,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     let preparedSecrets = false
     let orphanedPending
     let carriedContext
+    let carriedForkFallback
     const cleanedOtherEngines = new Set()
     const absorbStashed = () => {
       const stashed = this.takeCarriedState(sessionId)
@@ -1232,6 +1253,9 @@ export class LocalAgentAdapter extends LlmAdapter {
         for (const [id, entry] of stashed.orphanedPending) {
           if (!orphanedPending.has(id)) orphanedPending.set(id, entry)
         }
+      }
+      if (typeof stashed.forkFallbackContext === 'string' && stashed.forkFallbackContext !== '') {
+        carriedForkFallback ??= stashed.forkFallbackContext
       }
     }
     const mergeCarriedInto = (target) => {
@@ -1251,6 +1275,13 @@ export class LocalAgentAdapter extends LlmAdapter {
           if (!target.orphanedPending.has(id)) target.orphanedPending.set(id, entry)
         }
         orphanedPending = undefined
+      }
+      if (carriedForkFallback !== undefined) {
+        if (typeof target.forkFallbackContext !== 'string' || target.forkFallbackContext === '') {
+          target.forkFallbackContext = carriedForkFallback
+        }
+        target.applyForkFallback = true
+        carriedForkFallback = undefined
       }
     }
 
@@ -1447,6 +1478,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         model: options.model,
         carriedContext,
         orphanedPending,
+        carriedForkFallback,
       })
       live._registered = true
       this.live.set(sessionId, live)
@@ -2859,9 +2891,9 @@ export class LocalAgentAdapter extends LlmAdapter {
       && live.engine.canSteer?.(live.engineSession) !== false
       && remaining.some(message => message.role === 'user' && message.source?.kind === 'user')
       && !settled.some(entry => entry.name === APPROVE_TOOL)
-    if (!resumedSuspendedTurn && live.state === 'suspended' && settled.length > 0 && live.pending.size === 0 && !isOwnedByOtherDrain()) {
+    if (!resumedSuspendedTurn && !willInterruptAcp && live.state === 'suspended' && settled.length > 0 && live.pending.size === 0 && !isOwnedByOtherDrain()) {
       resumedSuspendedTurn = true
-      if (!willInterruptAcp && live.drainOwner === undefined) live.drainOwner = streamOwner
+      if (live.drainOwner === undefined) live.drainOwner = streamOwner
     }
     for (const entry of resolvedPending) {
       if (willInterruptAcp) {
@@ -2959,8 +2991,14 @@ export class LocalAgentAdapter extends LlmAdapter {
             includeSystem: live.spec.kind === 'acp',
           })
         : await renderDelta(contextText, remaining, resolveImage)
-      if (forkFallback !== undefined) {
+      let pendingForkFallback
+      if (forkFallback !== undefined && !shouldQueueForHandoff()) {
         promptBlocks = mergeTextBlocks([{ type: 'text', text: forkFallback }, ...promptBlocks])
+        pendingForkFallback = forkFallback
+      }
+      const consumeForkFallback = () => {
+        if (pendingForkFallback === undefined) return
+        pendingForkFallback = undefined
         live.applyForkFallback = false
         live.forkFallbackContext = undefined
       }
@@ -3130,7 +3168,10 @@ export class LocalAgentAdapter extends LlmAdapter {
           handedFlushedContext = true
         }
         const startResult = await this.startTurn(live, blocks, options.signal, options.reasoningEffort, { preserveReadOnlyRetry: live.readOnlyContinued === true })
-        if (startResult?.started !== false) attemptDispatchedToCli = true
+        if (startResult?.started !== false) {
+          attemptDispatchedToCli = true
+          consumeForkFallback()
+        }
         sentFreshPrompt = true
       } else if (!queueForHandoff && settledText !== '') {
         // The turn still looks alive; keep any staged context in `live.pendingContext`
@@ -3154,6 +3195,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         const inputResult = await this.sendInput(live, promptBlocks, options.signal, options.reasoningEffort, settledText, flushedContext, {
           interruptAcp: hasUserSteer && !otherDrainOwnsLive,
           interruptAcpSwitch: queueForHandoff && isAcpSwitchInterrupt(),
+          hasForkFallback: pendingForkFallback !== undefined && !queueForHandoff,
           onInterruptPending: deferredInterruptPending.length > 0 ? settleDeferredInterruptPending : undefined,
           delivery: queuedDelivery,
           targetModel: requestedModel,
@@ -3163,8 +3205,16 @@ export class LocalAgentAdapter extends LlmAdapter {
           queueForHandoff,
           onQueued: (entry) => { queuedFromSendInput = entry },
         })
+        if (queuedFromSendInput !== undefined && deferredInterruptPending.length > 0) {
+          for (const entry of deferredInterruptPending.splice(0)) {
+            entry.pending.resolve({ text: entry.text, isError: entry.isError })
+          }
+        }
         if (queuedFromSendInput !== undefined || inputResult?.started === true) handedFlushedContext = true
-        if (inputResult?.started === true) attemptDispatchedToCli = true
+        if (inputResult?.started === true) {
+          attemptDispatchedToCli = true
+          consumeForkFallback()
+        }
         if (sentInstructions) nextPromptHash = promptHash
         // ACP only counts instructions once they reach the agent with a prompt.
         if (live.spec.kind === 'acp' && (startedFreshCli || sentInstructions)) nextPromptHash = promptHash
@@ -3212,14 +3262,15 @@ export class LocalAgentAdapter extends LlmAdapter {
         ))
         || (live.state === 'suspended' && live.pending.size > 0 && !resumedSuspendedTurn)
       )
-      if (
-        queuedFromSendInput !== undefined
+      const isUnparkedIdleHandoff = queuedFromSendInput !== undefined
         && queuedFromSendInput.dispatched !== true
         && !waitingForOtherDrain
         && live.state === 'idle'
         && live.pending.size === 0
         && (live.drainOwner === undefined || live.drainOwner === streamOwner)
         && !options.signal?.aborted
+      if (
+        isUnparkedIdleHandoff
         && ((needsSwitchNow() && canRetryModelMismatch(options, live)) || (isQueuedHandoff && mismatchHopCount(options) < MAX_MODEL_MISMATCH_HOPS))
       ) {
         // An overlapping drain finished the old turn during the sendInput() microtask
@@ -3242,6 +3293,9 @@ export class LocalAgentAdapter extends LlmAdapter {
           retriedLive: shouldCloseIdleLive ? live : undefined,
           recordLive: shouldCloseIdleLive,
         }
+      } else if (isUnparkedIdleHandoff && isQueuedHandoff) {
+        abandonQueuedHandoffEntry(queuedFromSendInput)
+        throw new LlmError('model switch handoff exceeded retry limit', 'LOCAL_AGENT_ERROR')
       } else if (!waitingForOtherDrain) {
         if (live.dead && !options.signal?.aborted) {
           if (
@@ -3292,6 +3346,26 @@ export class LocalAgentAdapter extends LlmAdapter {
     } catch (error) {
       if (!handedFlushedContext && flushedContext !== undefined && flushedContext.length > 0) {
         this.stashQueuedContext(sessionId, [{ flushedContext }], live)
+      }
+      if (
+        live.dead
+        && live.recycledForSwitch === true
+        && live.closeFailure === undefined
+        && canRetryModelMismatch(options, live)
+        && !options.signal?.aborted
+      ) {
+        if (queuedFromSendInput !== undefined && queuedFromSendInput.dispatched !== true) {
+          abandonQueuedHandoffEntry(queuedFromSendInput)
+        }
+        releaseClaim()
+        yield* this.stream({
+          ...options,
+          [FAILOVER_ROUTE]: undefined,
+          [MODEL_MISMATCH_RETRIED]: nextModelMismatchState(options, live),
+          ...forwardFollowupsOption(),
+          ...(consumedPending.size > 0 ? { [EXIT_ORPHANED]: consumedPending } : {}),
+        })
+        return
       }
       if (canRetrySecrets(error)) {
         releaseClaim()
@@ -3600,6 +3674,7 @@ export class LocalAgentAdapter extends LlmAdapter {
               if (foreignHandoffs.length > 0) pendingFollowups.push(...foreignHandoffs)
               if (live.queue.length > 0) this.stashQueuedContext(sessionId, live.queue.splice(0), live)
               this.stashCarriedState(live)
+              live.recycledForSwitch = true
             }
             releaseClaim()
             if (live !== undefined) await this.closeLive(live, { idle: true })
@@ -3629,6 +3704,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             exclude: nextTried,
           })
           if (next?.route && !nextTried.has(next.route)) {
+            if (live !== undefined) live.recycledForSwitch = true
             releaseClaim()
             if (live !== undefined) await this.closeLive(live, { idle: true })
             this.deps.onQuotaFailover?.({
@@ -3766,7 +3842,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   // started, or the prompt is away. The caller waits for it before reading the CLI,
   // so a steer that fails after the finished turn's `done` arrived still gets a turn
   // of its own instead of being read as this turn's end (#1513).
-  sendInput(live, input, signal, effort, settled, flushedContext, { onDispatch, onQueued, interruptAcp = false, interruptAcpSwitch = false, onInterruptPending, fromDrain = false, delivery, queuedPromptHash, recoveryBlocks, targetModel, requestedRoute, ownerStream, needsSwitch = false, queueForHandoff = false } = {}) {
+  sendInput(live, input, signal, effort, settled, flushedContext, { onDispatch, onQueued, interruptAcp = false, interruptAcpSwitch = false, hasForkFallback = false, onInterruptPending, fromDrain = false, delivery, queuedPromptHash, recoveryBlocks, targetModel, requestedRoute, ownerStream, needsSwitch = false, queueForHandoff = false } = {}) {
     if (live.dead || signal?.aborted) return Promise.resolve({ started: false, queued: false })
     const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
     const steerInput = typeof input === 'string' ? input : blocks
@@ -3782,6 +3858,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         ...(ownerStream !== undefined ? { ownerStream } : {}),
         ...(needsSwitch === true ? { needsSwitch: true } : {}),
         ...(interruptAcpSwitch === true ? { interruptAcpSwitch: true } : {}),
+        ...(hasForkFallback === true ? { hasForkFallback: true } : {}),
         ...(handoff !== undefined ? { handoff, queueLive: live } : {}),
       }
       live.queue.push(entry)
@@ -3799,7 +3876,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       : mergeTextBlocks([{ type: 'text', text: settled }, ...blocks])
     if (live.state !== 'idle') {
       if (live.spec.kind === 'acp') {
-        if (interruptAcp) {
+        if (interruptAcp && (fromDrain || needsSwitch !== true)) {
           if (live.dead || signal?.aborted) return Promise.resolve({ started: false, queued: false })
           // A human user steered while this ACP turn was suspended on a bridged
           // tool call: cancel the stale turn now and start the steered prompt
@@ -3833,7 +3910,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           }
           onInterruptPending?.('interrupted by user')
           if (combinedContext.length > 0) live.flushedContext = combinedContext
-          return this.startTurn(live, combinedBlocks, signal, effort, { onDispatch, fromDrain, delivery, recoveryBlocks })
+          return this.startTurn(live, combinedBlocks, signal, effort, { onDispatch, fromDrain, delivery, recoveryBlocks, targetModel, requestedRoute })
         }
         return enqueue(blocks)
       }
@@ -3857,14 +3934,14 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (live.engine.canSteer?.(live.engineSession) === false) {
         this.discardTurnOutput(live)
         live.continuation = undefined
-        return this.startTurn(live, body, signal, effort, { onDispatch, fromDrain, delivery, recoveryBlocks })
+        return this.startTurn(live, body, signal, effort, { onDispatch, fromDrain, delivery, recoveryBlocks, targetModel, requestedRoute })
       }
       // The turn's id has to be known before the stream reads the CLI, or the finished
       // turn's own `done` would be read as this turn's end.
       const recover = () => {
         this.discardTurnOutput(live)
         live.continuation = undefined
-        return this.startTurn(live, body, signal, effort, { onDispatch, fromDrain, delivery, recoveryBlocks })
+        return this.startTurn(live, body, signal, effort, { onDispatch, fromDrain, delivery, recoveryBlocks, targetModel, requestedRoute })
       }
       const steerPreDispatch = new AbortController()
       live.steerPreDispatchAbort = steerPreDispatch
@@ -3942,7 +4019,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       this.clearCancelledEvents(live)
     }
     if (flushedContext !== undefined && flushedContext.length > 0) live.flushedContext = flushedContext
-    return this.startTurn(live, hadDeferred ? body : blocks, signal, effort, { onDispatch, fromDrain, delivery, recoveryBlocks })
+    return this.startTurn(live, hadDeferred ? body : blocks, signal, effort, { onDispatch, fromDrain, delivery, recoveryBlocks, targetModel, requestedRoute })
   }
 
   discardTurnOutput(live) {
@@ -3951,7 +4028,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   // Codex resolves on acceptance; ACP resolves only when the entire turn ends.
-  startTurn(live, input, signal, effort, { preserveReadOnlyRetry = false, onDispatch, fromDrain = false, delivery, recoveryBlocks } = {}) {
+  startTurn(live, input, signal, effort, { preserveReadOnlyRetry = false, onDispatch, fromDrain = false, delivery, recoveryBlocks, targetModel, requestedRoute } = {}) {
     if (live.dead || signal?.aborted) return Promise.resolve({ started: false, queued: false })
     const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
     const attemptBlocks = recoveryBlocks ?? blocks
@@ -3967,7 +4044,15 @@ export class LocalAgentAdapter extends LlmAdapter {
       live.state = 'running'
       live.turnConfirmed = false
       live.dispatched = false
-      live.pendingAttempt = { blocks: attemptBlocks, flushedContext: live.flushedContext, preserveReadOnlyRetry, fromDrain, delivery }
+      live.pendingAttempt = {
+        blocks: attemptBlocks,
+        flushedContext: live.flushedContext,
+        preserveReadOnlyRetry,
+        fromDrain,
+        delivery,
+        ...(targetModel !== undefined ? { targetModel } : {}),
+        ...(requestedRoute !== undefined ? { requestedRoute } : {}),
+      }
       live.push({
         type: 'error',
         error: Object.assign(new LlmError('secret access changed before prompt dispatch', 'LOCAL_AGENT_EXIT'), { secretsStaleRetry: true }),
@@ -3996,7 +4081,15 @@ export class LocalAgentAdapter extends LlmAdapter {
     const preDispatch = new AbortController()
     live.preDispatchAbort = preDispatch
     live.staleRecovery = undefined
-    const attempt = { blocks: attemptBlocks, flushedContext: live.flushedContext, preserveReadOnlyRetry, fromDrain, delivery }
+    const attempt = {
+      blocks: attemptBlocks,
+      flushedContext: live.flushedContext,
+      preserveReadOnlyRetry,
+      fromDrain,
+      delivery,
+      ...(targetModel !== undefined ? { targetModel } : {}),
+      ...(requestedRoute !== undefined ? { requestedRoute } : {}),
+    }
     live.pendingAttempt = attempt
     const promptSignal = signal === undefined ? preDispatch.signal : AbortSignal.any([signal, preDispatch.signal])
     const beforeDispatch = (commit = false) => {
@@ -4607,14 +4700,15 @@ export class LocalAgentAdapter extends LlmAdapter {
               && canRetryModelMismatch(options, live)
               && !options.signal?.aborted
             ) {
-              if (this.needsRouteSwitch(live, options.model, requestedRoute)) {
+              if (this.needsRouteSwitch(live, options.model, requestedRoute) || this.needsQuotaReResolve(live, options.model, requestedRoute)) {
                 const foreignHandoffs = this.takeQueuedHandoffs(live, { excludeOwner: ownerStream })
                 live.state = 'idle'
                 if (staged.length > 0) this.stashQueuedContext(live.sessionId, [{ flushedContext: staged }], live)
                 if (live.queue.length > 0) this.stashQueuedContext(live.sessionId, live.queue.splice(0), live)
                 onRewindHanded?.()
                 this.stashCarriedState(live)
-                await this.closeLive(live, { idle: true }).catch(() => {})
+                live.recycledForSwitch = true
+                await this.closeLive(live, live.secretsStale ? { idle: true, releaseMcp: true, retainOnUnloadFailure: false } : { idle: true }).catch(() => {})
                 onModelSwitchRetry({ nextIndex: index, usage, carryPending: true, followups: foreignHandoffs, retriedLive: live })
                 return
               }
@@ -4657,6 +4751,22 @@ export class LocalAgentAdapter extends LlmAdapter {
             const continuation = `Read-only mode blocked these actions: ${actions}${more}. Do not run commands or modify files. Continue the user's request using information already read or read-only tools within the working directory, and give a direct answer explaining any limitations.`
             const body = stagedText !== '' ? `${stagedText}\n\n${continuation}` : continuation
             if (live.secretsStale) {
+              if (
+                (this.needsRouteSwitch(live, options.model, requestedRoute) || this.needsQuotaReResolve(live, options.model, requestedRoute))
+                && typeof onModelSwitchRetry === 'function'
+                && canRetryModelMismatch(options, live)
+                && !options.signal?.aborted
+              ) {
+                const foreignHandoffs = this.takeQueuedHandoffs(live, { excludeOwner: ownerStream })
+                live.state = 'idle'
+                if (staged.length > 0) this.stashQueuedContext(live.sessionId, [{ flushedContext: staged }], live)
+                onRewindHanded?.()
+                this.stashCarriedState(live)
+                live.recycledForSwitch = true
+                await this.closeLive(live, { idle: true, releaseMcp: true, retainOnUnloadFailure: false }).catch(() => {})
+                onModelSwitchRetry({ nextIndex: index, usage, followups: foreignHandoffs, retriedLive: live })
+                return
+              }
               const queuedItems = [{ blocks: [{ type: 'text', text: body }], ...(staged.length > 0 ? { flushedContext: staged } : {}) }]
               live.state = 'idle'
               this.stashCarriedState(live)
@@ -4708,9 +4818,30 @@ export class LocalAgentAdapter extends LlmAdapter {
               yield { type: 'finish', reason: { kind: 'stop' } }
               return
             }
-            const foreignHandoffs = this.takeQueuedHandoffs(live, { excludeOwner: ownerStream })
             if (live.queue.length === 0) {
               this.stashCarriedState(live)
+              await this.closeLive(live, { idle: true, releaseMcp: true, retainOnUnloadFailure: false }).catch(() => {})
+              yield { type: 'finish', reason: { kind: 'stop' } }
+              return
+            }
+            const head = live.queue[0]
+            const isForeignOwner = head.ownerStream !== undefined && head.ownerStream !== ownerStream
+            const headTargetModel = head.targetModel ?? options.model
+            const headRequestedRoute = head.requestedRoute ?? requestedRoute
+            const headNeedsSwitch = this.needsRouteSwitch(live, headTargetModel, headRequestedRoute)
+              || this.needsQuotaReResolve(live, headTargetModel, headRequestedRoute)
+            const foreignHandoffs = this.takeQueuedHandoffs(live, { excludeOwner: ownerStream })
+            if (live.queue.length === 0 || (isForeignOwner && (head.handoff !== undefined || headNeedsSwitch))) {
+              if (ownerStream !== undefined && live.drainOwner === ownerStream) live.drainOwner = undefined
+              if (live.queue.length > 0) this.stashQueuedContext(live.sessionId, live.queue.splice(0), live)
+              this.stashCarriedState(live)
+              if (
+                headNeedsSwitch
+                || foreignHandoffs.some(entry => this.needsRouteSwitch(live, entry.targetModel, entry.requestedRoute)
+                  || this.needsQuotaReResolve(live, entry.targetModel, entry.requestedRoute))
+              ) {
+                live.recycledForSwitch = true
+              }
               await this.closeLive(live, { idle: true, releaseMcp: true, retainOnUnloadFailure: false }).catch(() => {})
               if (foreignHandoffs.length > 0) {
                 if (typeof onAdoptFollowups === 'function') onAdoptFollowups(foreignHandoffs)
@@ -4718,6 +4849,20 @@ export class LocalAgentAdapter extends LlmAdapter {
                 else wakeNextHandoff(foreignHandoffs)
               }
               yield { type: 'finish', reason: { kind: 'stop' } }
+              return
+            }
+            if (
+              headNeedsSwitch
+              && typeof onModelSwitchRetry === 'function'
+              && canRetryModelMismatch(options, live)
+              && !options.signal?.aborted
+            ) {
+              const queuedItems = live.queue.splice(0)
+              this.stashQueuedContext(live.sessionId, queuedItems, live)
+              this.stashCarriedState(live)
+              live.recycledForSwitch = true
+              await this.closeLive(live, { idle: true, releaseMcp: true, retainOnUnloadFailure: false }).catch(() => {})
+              onModelSwitchRetry({ nextIndex: index, usage, followups: foreignHandoffs, retriedLive: live })
               return
             }
             if (foreignHandoffs.length > 0) onAdoptFollowups?.(foreignHandoffs)
@@ -4774,6 +4919,10 @@ export class LocalAgentAdapter extends LlmAdapter {
           const next = live.queue.shift()
           if (next !== undefined) {
             next.dispatched = true
+            if (next.hasForkFallback === true) {
+              live.applyForkFallback = false
+              live.forkFallbackContext = undefined
+            }
             const nextPromptHash = next.delivery?.promptHash ?? next.promptHash
             this.sendInput(live, next.blocks, options.signal, options.reasoningEffort, undefined, next.flushedContext, {
               fromDrain: true,
@@ -4828,17 +4977,37 @@ export class LocalAgentAdapter extends LlmAdapter {
             live.flushedContext = undefined
             this.rollbackUnread(live, live.sessionId)
             const foreignHandoffs = this.takeQueuedHandoffs(live, { excludeOwner: ownerStream })
-            if (foreignHandoffs.length > 0) onAdoptFollowups?.(foreignHandoffs)
-            this.stashCarriedState(live)
             const queuedItems = [
               {
                 blocks: staleAttempt.blocks,
                 ...(staleAttempt.flushedContext !== undefined && staleAttempt.flushedContext.length > 0 ? { flushedContext: staleAttempt.flushedContext } : {}),
                 ...(staleAttempt.delivery !== undefined ? { delivery: staleAttempt.delivery } : {}),
+                ...(staleAttempt.targetModel !== undefined ? { targetModel: staleAttempt.targetModel } : {}),
+                ...(staleAttempt.requestedRoute !== undefined ? { requestedRoute: staleAttempt.requestedRoute } : {}),
               },
               ...(stashedStaleQueue ?? []),
               ...live.queue.splice(0),
             ]
+            const firstItem = queuedItems[0]
+            const firstTargetModel = firstItem?.targetModel ?? options.model
+            const firstRequestedRoute = firstItem?.requestedRoute ?? requestedRoute
+            const staleNeedsSwitch = this.needsRouteSwitch(live, firstTargetModel, firstRequestedRoute)
+              || this.needsQuotaReResolve(live, firstTargetModel, firstRequestedRoute)
+            if (
+              staleNeedsSwitch
+              && typeof onModelSwitchRetry === 'function'
+              && canRetryModelMismatch(options, live)
+            ) {
+              yield* closeBlocks()
+              this.stashQueuedContext(live.sessionId, queuedItems, live)
+              this.stashCarriedState(live)
+              live.recycledForSwitch = true
+              await (live._closeLivePromise ?? this.closeLive(live, { idle: true, releaseMcp: true, retainOnUnloadFailure: false })).catch(() => {})
+              onModelSwitchRetry({ nextIndex: index, usage, followups: foreignHandoffs, retriedLive: live, fromError: true })
+              return
+            }
+            if (foreignHandoffs.length > 0) onAdoptFollowups?.(foreignHandoffs)
+            this.stashCarriedState(live)
             await (live._closeLivePromise ?? this.closeLive(live, { idle: true, releaseMcp: true, retainOnUnloadFailure: false })).catch(() => {})
             if (!(await reopenOrAbort(queuedItems, { onReplaceLive, preserveReadOnlyRetry: staleAttempt.preserveReadOnlyRetry === true }))) {
               yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'the turn was stopped' } } }
