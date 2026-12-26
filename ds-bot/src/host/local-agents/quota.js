@@ -178,6 +178,11 @@ export function isCodexCustomProvider(spec, { env = process.env, home = homedir(
     const codexHome = resolveEnvConfigDir(spec, specEnv, env, 'CODEX_HOME', platform)
     const fileEnv = codexHome === '' ? {} : { CODEX_HOME: codexHome }
     const info = inspectCodexProviderConfig(home, platform, fileEnv, isolated, { cwd, version })
+    // Fail closed to official quota protection when config.toml cannot be parsed or
+    // CODEX_HOME is relative: Codex rejects broken config.toml on startup, and when
+    // CODEX_HOME is relative (or a trusted project layer is malformed) we cannot inspect
+    // `$CODEX_HOME/.env` or custom provider tables that may clear/override OPENAI_BASE_URL.
+    // Matches discover.js (#4080) fail-closed semantics.
     if (info.status === 'malformed' || info.status === 'relative-override') return false
 
     // Codex loads `$CODEX_HOME/.env` after spawning, overriding inherited env values.

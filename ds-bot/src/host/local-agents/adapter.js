@@ -2319,13 +2319,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           ? await Promise.resolve(this.deps.cwdFor(sessionId, options.session)).catch(() => existingLive?.cwd)
           : existingLive?.cwd)
     }
-    if (quotaCwd !== undefined && routeSpec?.kind === 'codex') {
-      const baseRoute = routeSpec.baseRoute ?? effectiveRoute
-      if (this.deps.versionForBase?.(baseRoute) === undefined
-        && this.deps.needsCodexVersionForCwd?.(effectiveRoute, routeSpec, { cwd: quotaCwd }) === true) {
-        await this.deps.ensureVersionForBase?.(baseRoute)?.catch(() => {})
-      }
-    }
+    await this.ensureCodexVersionForCwd(effectiveRoute, routeSpec, quotaCwd)
     let resolution
     if (options[FAILOVER_ROUTE] === undefined && typeof this.deps.resolveQuotaRoute === 'function') {
       const warmRoute = existingLive !== undefined && !existingLive.dead && existingLive.engineSession !== undefined
@@ -2836,6 +2830,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           && !options.signal?.aborted
           && typeof this.deps.resolveQuotaRoute === 'function'
         ) {
+          await this.ensureCodexVersionForCwd(requestedRoute, routeSpec, effectiveCwd)
           const nextTried = new Set([...triedRoutes, effectiveRoute])
           const next = this.deps.resolveQuotaRoute(requestedRoute, {
             sessionId: String(sessionId),
@@ -2874,6 +2869,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             }
           }
         } else if (!customTurn && yieldedFromDrain && typeof this.deps.resolveQuotaRoute === 'function') {
+          await this.ensureCodexVersionForCwd(requestedRoute, routeSpec, effectiveCwd)
           const standby = this.deps.resolveQuotaRoute(requestedRoute, {
             sessionId: String(sessionId),
             exclude: new Set([effectiveRoute]),
@@ -4982,6 +4978,15 @@ export class LocalAgentAdapter extends LlmAdapter {
   // cooldown: names the pool members that are actually usable (signed in), carries
   // the earliest known recovery moment, and falls back to the generic quota wording
   // when the pool data is thin.
+  async ensureCodexVersionForCwd(route, spec, cwd) {
+    if (cwd === undefined || spec?.kind !== 'codex') return
+    const baseRoute = spec.baseRoute ?? route
+    if (this.deps.versionForBase?.(baseRoute) === undefined
+      && this.deps.needsCodexVersionForCwd?.(route, spec, { cwd }) === true) {
+      await this.deps.ensureVersionForBase?.(baseRoute)?.catch(() => {})
+    }
+  }
+
   allExhaustedMessage(requestedRoute, resolution, triedRoutes = new Set(), cwd) {
     if (typeof this.deps.formatQuotaExhausted === 'function') {
       const poolTried = resolution.signedInPool !== undefined && resolution.signedInPool.length > 0
@@ -5075,6 +5080,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     try {
       effectiveSignal.throwIfAborted()
       probeDir = this.deps.probeCwd()
+      await this.ensureCodexVersionForCwd(route, spec, probeDir)
       if (typeof this.deps.isCustomProviderRoute === 'function' && probeDir !== undefined) {
         quotaCustomProvider = this.deps.isCustomProviderRoute(route, spec, { cwd: probeDir })
       }
@@ -5125,11 +5131,19 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
         if (quotaCustomProvider !== true && !effectiveSignal.aborted && typeof this.deps.resolveQuotaRoute === 'function') {
           const nextTried = new Set([...tried, route])
-          const next = this.deps.resolveQuotaRoute(requestedRoute, { sessionId: String(sessionId), exclude: nextTried })
+          const next = this.deps.resolveQuotaRoute(requestedRoute, {
+            sessionId: String(sessionId),
+            exclude: nextTried,
+            ...(probeDir === undefined ? {} : { cwd: probeDir }),
+          })
           if (next?.route && !nextTried.has(next.route)) {
             failoverNext = { route: next.route, tried: nextTried }
           } else if (nextTried.size > 1 && typeof this.deps.formatQuotaExhausted === 'function') {
-            const enriched = this.deps.formatQuotaExhausted(requestedRoute, { triedRoutes: nextTried, error: llmError })
+            const enriched = this.deps.formatQuotaExhausted(requestedRoute, {
+              triedRoutes: nextTried,
+              error: llmError,
+              ...(probeDir === undefined ? {} : { cwd: probeDir }),
+            })
             if (typeof enriched === 'string' && enriched !== '') {
               throw new LlmError(enriched, 'LOCAL_AGENT_QUOTA', llmError.status === undefined ? {} : { status: llmError.status })
             }

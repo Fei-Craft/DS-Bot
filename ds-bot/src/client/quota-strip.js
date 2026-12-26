@@ -51,9 +51,16 @@ const SILENT_UNSUPPORTED = new Set(['not-signed-in', 'api-key', 'custom-provider
 const quotaSilent = result => result?.status === 'unsupported' && SILENT_UNSUPPORTED.has(result.unsupportedReason)
 
 function invalidateUnsupportedQuota(route) {
-  if (!route || (!quotaCache.has(route) && !quotaInFlight.has(route))) return false
-  invalidateClientQuotas([route])
-  return true
+  if (!route) return false
+  if (quotaCache.has(route) || quotaInFlight.has(route)) {
+    invalidateClientQuotas([route])
+    return true
+  }
+  // A bulk warmClientQuotas() call may be in flight without populating quotaInFlight;
+  // advance the per-route fence silently so its pre-flip response cannot backfill quotaCache.
+  routeMinSeq.set(route, nextQuotaSeq++)
+  routeInvalidatedAt.set(route, Date.now())
+  return false
 }
 
 function seedQuotaEntry(route, value) {

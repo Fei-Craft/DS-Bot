@@ -90091,9 +90091,14 @@ var notifyQuotaListeners = () => {
 var SILENT_UNSUPPORTED = /* @__PURE__ */ new Set(["not-signed-in", "api-key", "custom-provider"]);
 var quotaSilent = (result) => result?.status === "unsupported" && SILENT_UNSUPPORTED.has(result.unsupportedReason);
 function invalidateUnsupportedQuota(route) {
-  if (!route || !quotaCache.has(route) && !quotaInFlight.has(route)) return false;
-  invalidateClientQuotas([route]);
-  return true;
+  if (!route) return false;
+  if (quotaCache.has(route) || quotaInFlight.has(route)) {
+    invalidateClientQuotas([route]);
+    return true;
+  }
+  routeMinSeq.set(route, nextQuotaSeq++);
+  routeInvalidatedAt.set(route, Date.now());
+  return false;
 }
 function seedQuotaEntry(route, value) {
   if (!route || value === null || value === void 0) return false;

@@ -520,7 +520,32 @@ export function install(rt, {
     if (customProxy ?? isCustomRoute(route)) return null
     return quotaFailover.statusOf(route, { quotaView: quota === undefined ? quotaProbes.peek(route) : quota })
   }
-  const unblockSameEngineBots = (route, { includeSignIn = false, exactRoute = false } = {}) => {
+  const blockedBotCwd = (bot, blocked) => {
+    try {
+      const sessionId = typeof blocked?.sessionId === 'string' && blocked.sessionId !== '' ? blocked.sessionId : undefined
+      if (sessionId !== undefined) {
+        const live = adapter.live.get(sessionId)
+        if (live !== undefined && !live.dead && typeof live.cwd === 'string' && live.cwd !== '') return live.cwd
+      }
+      const fromSession = sessionId !== undefined && typeof rt.sessionFolder === 'function'
+        ? rt.sessionFolder({ id: sessionId })
+        : undefined
+      const fromWorkDir = typeof rt.workDirOf === 'function'
+        ? rt.workDirOf({ botId: bot?.id, roomId: blocked?.roomId })
+        : (typeof blocked?.roomId === 'string' ? rt.roomOf?.(blocked.roomId)?.workDir : undefined) ?? bot?.workDir
+      const team = rt.teamFolder?.()
+      if (typeof fromSession === 'string' && fromSession !== '') {
+        if (typeof fromWorkDir !== 'string' || fromWorkDir === '' || fromSession !== team || blocked?.roomId !== undefined) {
+          return fromSession
+        }
+      }
+      if (typeof fromWorkDir === 'string' && fromWorkDir !== '') return fromWorkDir
+      return typeof team === 'string' && team !== '' ? team : undefined
+    } catch {
+      return undefined
+    }
+  }
+  const unblockSameEngineBots = (route, { includeSignIn = false, exactRoute = false, customOnly = false } = {}) => {
     if (disposed || rt.readOnly?.() !== undefined) return
     const baseRoute = baseRouteOf(route)
     if (baseRoute === null) return
@@ -531,7 +556,12 @@ export function install(rt, {
       const blocked = bot?.blocked
       if (blocked == null) return false
       if (blocked.code === 'LOCAL_AGENT_QUOTA') {
-        if (exact ? blocked.provider === route : baseRouteOf(blocked.provider) === baseRoute) return true
+        const matchesRoute = exact ? blocked.provider === route : baseRouteOf(blocked.provider) === baseRoute
+        if (matchesRoute) {
+          if (!customOnly) return true
+          const cwd = blockedBotCwd(bot, blocked)
+          return cwd !== undefined && isCustomRoute(blocked.provider, { cwd })
+        }
       }
       if (includeSignIn && blocked.code === 'LOCAL_AGENT_SIGNIN' && blocked.provider === route) return true
       return false
@@ -545,17 +575,20 @@ export function install(rt, {
   }
   const releaseCustomRouteCooldown = (route, { force = false } = {}) => {
     if (!isCustomRoute(route)) return false
-    // Protection in projectOfficialCooldownRoutes only preserves quotaFailover's
-    // official cooldown for project-override turns; exact-route bots on a custom
-    // route must still be unblocked immediately.
-    unblockSameEngineBots(route, { exactRoute: true })
     if (!force && projectOfficialCooldownRoutes.has(route)) {
-      if (quotaFailover.isCoolingDown(route, { quotaView: quotaProbes.peek(route) })) return true
+      if (quotaFailover.isCoolingDown(route, { quotaView: quotaProbes.peek(route) })) {
+        // Official cooldown is still active for project-override turns on this route:
+        // only unblock bots whose effective workspace resolves to the custom provider,
+        // keeping official-override (and unresolved) bots blocked.
+        unblockSameEngineBots(route, { exactRoute: true, customOnly: true })
+        return true
+      }
       projectOfficialCooldownRoutes.delete(route)
     }
     projectOfficialCooldownRoutes.delete(route)
     quotaFailover.clear(route)
     quotaProbes.invalidate(route, { dropLastGood: true })
+    unblockSameEngineBots(route, { exactRoute: true })
     return true
   }
 
@@ -616,7 +649,11 @@ export function install(rt, {
     versionForBase: baseRoute => found.get(baseRoute)?.version,
     ensureVersionForBase,
     primeVersionForBase: primeAntigravityVersion,
-    needsCodexVersionForCwd: (route, spec, opts) => needsCodexVersionForProjectConfig(spec ?? adapter.specOf(route), { platform, ...opts }),
+    needsCodexVersionForCwd: (route, spec, opts) => {
+      if (spec !== undefined && needsCodexVersionForProjectConfig(spec, { platform, ...opts })) return true
+      const candidates = typeof route === 'string' ? sameEngineCandidates(route) : []
+      return candidates.some(candidate => needsCodexVersionForProjectConfig(adapter.specOf(candidate), { platform, ...opts }))
+    },
     isCustomProviderRoute: (route, spec, options) => isCustomRoute(spec ?? route, {
       ...options,
       ...(typeof route === 'string' ? { route } : {}),
@@ -680,7 +717,7 @@ export function install(rt, {
       if (disposed || typeof route !== 'string' || route === '') return
       const cwdOpts = typeof cwd === 'string' && cwd !== '' ? { cwd } : undefined
       if (customProvider === true || isCustomRoute(route, cwdOpts)) {
-        if (isCustomRoute(route)) unblockSameEngineBots(route, { exactRoute: true })
+        if (isCustomRoute(route)) releaseCustomRouteCooldown(route)
         return
       }
       quotaFailover.markHealthy(route, { generation })

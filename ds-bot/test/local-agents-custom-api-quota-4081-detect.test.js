@@ -199,9 +199,11 @@ base_url = "http://127.0.0.1:8080/v1"
 `)
   assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), true)
 
-  // Malformed TOML fails closed to official protection.
+  // Malformed TOML fails closed to official protection, even with third-party OPENAI_BASE_URL.
   writeFresh(file, 'model_provider = "custom"\nmodel_providers.custom = { base_url = \n')
   assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), false)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: { OPENAI_BASE_URL: 'http://127.0.0.1:7777/v1' } }), false)
+  assert.equal(isCodexCustomProvider(codexSpec({ env: { OPENAI_BASE_URL: 'http://127.0.0.1:7777/v1' } }), { home, env: {} }), false)
 })
 
 test('Codex OPENAI_BASE_URL precedence, platform case rules, host checks, and hot-edit cache invalidation', (t) => {
@@ -241,8 +243,10 @@ test('Codex OPENAI_BASE_URL precedence, platform case rules, host checks, and ho
     true,
   )
 
-  // Relative CODEX_HOME fails closed.
+  // Relative CODEX_HOME fails closed even with third-party OPENAI_BASE_URL (cannot inspect $CODEX_HOME/.env or config.toml).
   assert.equal(isCodexCustomProvider(codexSpec(), { home, env: { CODEX_HOME: 'relative-codex' } }), false)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: { CODEX_HOME: 'relative-codex', OPENAI_BASE_URL: 'http://127.0.0.1:7777/v1' } }), false)
+  assert.equal(isCodexCustomProvider(codexSpec({ env: { OPENAI_BASE_URL: 'http://127.0.0.1:7777/v1' } }), { home, env: { CODEX_HOME: 'relative-codex' } }), false)
 
   // Hot-edit toggles cache cleanly between custom and official.
   writeFresh(file, 'model_provider = "openai"\n')
