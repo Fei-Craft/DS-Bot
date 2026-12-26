@@ -446,12 +446,7 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       - name: Build desktop UI bundle (Windows)
         run: npm run build
-      # On the daily dev Nightly (schedule), publish-docker.yml triggers test.yml at the same
-      # cron tick and runs app-windows (npm test on windows-latest), so skip the duplicate pass
-      # here while keeping Windows unit tests on PRs (ci/full-package, release/hotfix) and
-      # workflow_dispatch runs that can execute independently of test.yml's app-windows job.
       - name: Run desktop app unit tests (Windows)
-        if: github.event_name != 'schedule'
         run: npm test
       - run: node scripts/seed-electron-checksums.mjs
       - name: Restore the locked runtime archives

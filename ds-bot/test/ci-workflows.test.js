@@ -390,15 +390,16 @@ describe('CI workflow separation and path classification', () => {
 
     // app/package.json keeps predist for standalone `npm run dist`; CI packaging jobs that already
     // ran `npm run build` pass `--ignore-scripts` so vite never builds twice while staying
-    // backwards-compatible with older workflow_dispatch refs.
+    // backwards-compatible with older workflow_dispatch refs. Guard postdist so future hooks
+    // cannot be silently bypassed by `--ignore-scripts`.
     const appPkg = JSON.parse(readFileSync(join(REPO_ROOT, 'app', 'package.json'), 'utf8'))
     assert.equal(appPkg.scripts.predist, 'npm run build')
     assert.equal(appPkg.scripts.dist, 'node scripts/dist.mjs')
+    assert.equal(appPkg.scripts.postdist, undefined)
     assert.equal(appPkg.scripts['dist:nobuild'], undefined)
 
-    // app-package (Windows) builds UI once, skips duplicate nightly npm test (covered by
-    // test.yml app-windows via publish-docker.yml on the same schedule cron), and packages via
-    // `npm --ignore-scripts run dist` to skip predist.
+    // app-package (Windows) builds UI once, runs desktop unit tests unconditionally, and packages
+    // via `npm --ignore-scripts run dist` to skip predist.
     const winSteps = pkgWf.jobs['app-package'].steps
     const winBuildIdx = winSteps.findIndex((s) => s.name === 'Build desktop UI bundle (Windows)')
     const winTestStep = winSteps.find((s) => s.name === 'Run desktop app unit tests (Windows)')
@@ -408,8 +409,8 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(String(winSteps[winBuildIdx].run || '').trim(), 'npm run build')
     assert.equal(winSteps.some((s) => String(s.run || '').trim() === 'npm run dist'), false, 'app-package must not re-run vite build via npm run dist')
     assert.equal(winSteps.some((s) => String(s.run || '').includes('dist:nobuild')), false, 'app-package must not depend on newer dist:nobuild script for older dispatch refs')
-    assert.equal(winTestStep?.if, "github.event_name != 'schedule'", 'app-package must skip duplicate Windows unit tests on schedule while keeping them on PRs/dispatch')
-    assert.deepEqual(pkgWf.on.schedule, publishWf.on.schedule, 'package.yml and publish-docker.yml must share the nightly schedule that runs test.yml app-windows')
+    assert.ok(winTestStep, 'app-package must keep Run desktop app unit tests (Windows)')
+    assert.equal(winTestStep.if, undefined, 'app-package must run Windows desktop unit tests unconditionally')
 
     // app-package-macos builds UI once for both arm64 and x64, packages via `npm --ignore-scripts run dist`,
     // keeps full install + codesign + arch + check-packed verification on x64, and gates the second
