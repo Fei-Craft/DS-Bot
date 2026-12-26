@@ -15,10 +15,10 @@ const LOCAL_AGENT_HOST_ZH = DESKTOP_LOCAL_AGENT_HOST_ERRORS as unknown as readon
 // Words the desktop uses in another sense (its "New" badge, "Light" motion, the
 // browser's "Back", the "Not parsed" meaning of "Unknown", OAuth "Verified", the
 // "Files" tree, the "Schedules" list, an "Active" run, a "Blocked" task, a "Month" to
-// pick, "Steps" to follow, the "System" itself, "Private" as a topic); the phone's own
-// meaning wins for these.
+// pick, "Steps" to follow, the "System" itself, "Private" as a topic, a run's "Status");
+// the phone's own meaning wins for these.
 const MOBILE_SENSE = new Set(['New', 'Light', 'Back', 'Unknown', 'Verified',
-  'Files', 'Schedules', 'Active', 'Blocked', 'Month', 'Steps', 'System', 'Private'])
+  'Files', 'Schedules', 'Active', 'Blocked', 'Month', 'Steps', 'System', 'Private', 'Status'])
 
 const MOBILE_ZH: Record<string, string> = {
   'queued': '排队中',

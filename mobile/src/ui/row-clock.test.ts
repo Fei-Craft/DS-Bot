@@ -21,7 +21,7 @@ test('a chat row says when in as few characters as the distance needs', context 
 test('words the desktop uses in another sense keep the phone meaning in Chinese', () => {
   setLang('zh')
   try {
-    const words = ['Files', 'Schedules', 'Active', 'Blocked', 'Month', 'Steps', 'System', 'Private']
-    assert.deepEqual(words.map(word => t(word)), ['文件', '定时任务', '已启用', '已拦截', '本月', '步数', '跟随系统', '私有'])
+    const words = ['Files', 'Schedules', 'Active', 'Blocked', 'Month', 'Steps', 'System', 'Private', 'Status']
+    assert.deepEqual(words.map(word => t(word)), ['文件', '定时任务', '已启用', '已拦截', '本月', '步数', '跟随系统', '私有', '状态'])
   } finally { setLang('system') }
 })
