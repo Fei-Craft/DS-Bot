@@ -254,11 +254,18 @@ test('targeted reduced-motion rules override base animations in cascade order', 
   }
 
   const settingsShellSrc = readFileSync(join(PLUGIN, 'src/client/settings-shell.js'), 'utf8')
+  const spinBase = /\.bt-spin\{[^}]*animation:/
   assertRuleAfter(
     settingsShellSrc,
-    /\.bt-spin\{[^}]*animation:/,
+    spinBase,
     findMediaRuleIndex(settingsShellSrc, /\.bt-spin\{[^}]*animation-duration:\s*2s;\s*animation-timing-function:\s*steps\(8\)/),
     'settings-shell .bt-spin @media',
+  )
+  assertRuleAfter(
+    settingsShellSrc,
+    spinBase,
+    settingsShellSrc.search(/body\[data-bt-effects=reduced\]\s+\.bt-spin\{[^}]*animation-duration:\s*2s;\s*animation-timing-function:\s*steps\(8\)/),
+    'settings-shell .bt-spin effects=reduced',
   )
 
   const appCss = readFileSync(join(PLUGIN, '../app/ui/src/app.css'), 'utf8')

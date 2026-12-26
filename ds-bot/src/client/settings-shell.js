@@ -885,4 +885,5 @@ export const SETTINGS_SHELL_CSS = `
 .bt-release-line{position:relative;height:0;border-top:1px dashed currentColor;opacity:.5}
 .bt-release-line.bt-release-done{border-top-style:solid;color:var(--bt-green);opacity:1}
 @media (prefers-reduced-motion:reduce){.bt-spin{animation-duration:2s;animation-timing-function:steps(8)}}
+body[data-bt-effects=reduced] .bt-spin{animation-duration:2s;animation-timing-function:steps(8)}
 `
