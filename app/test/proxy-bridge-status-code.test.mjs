@@ -76,7 +76,9 @@ function requestThroughBridge(port, authHeader, targetUrl, timeoutMs = 600) {
       res.on('data', chunk => chunks.push(chunk))
       res.once('end', () => finish({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }))
       res.once('error', error => finish({ responseError: error.code }))
-      res.once('aborted', () => finish({ aborted: true }))
+      res.once('close', () => {
+        if (!res.complete) finish({ aborted: true })
+      })
     })
     req.once('error', error => finish({ error: error.code }))
     timer = setTimeout(() => {

@@ -4,7 +4,7 @@ import { createServer, request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { createXaiPlanRelay, isPinnedXaiUrl } from '../src/host/xai-plan-relay.js'
+import { createXaiPlanRelay, isPinnedXaiUrl, readBody } from '../src/host/xai-plan-relay.js'
 import {
   XAI_PLAN_KEY_REF,
   XAI_PLAN_PROVIDER,
@@ -363,6 +363,49 @@ test('loopback relay enforces Host/auth/routes/body cap/no-redirects, streams SS
   })
   assert.equal(afterAbort.status, 200)
   assert.match(await afterAbort.text(), /response\.output_text\.delta/)
+})
+
+test('readBody rejects with status 499 xai_plan_aborted on premature mid-body disconnect', async (t) => {
+  let bodyPromise
+  let serverReceivedChunk
+  const chunkReceived = new Promise((resolve) => { serverReceivedChunk = resolve })
+  const server = createServer((req, res) => {
+    req.once('data', () => serverReceivedChunk())
+    bodyPromise = readBody(req, 1024)
+    bodyPromise.then(() => {
+      res.writeHead(200)
+      res.end('ok')
+    }).catch(() => {})
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise((resolve) => {
+    server.closeAllConnections?.()
+    server.close(() => resolve())
+  }))
+
+  const { port } = server.address()
+  await new Promise((resolve) => {
+    const req = httpRequest({
+      host: '127.0.0.1',
+      port,
+      method: 'POST',
+      path: '/v1/responses',
+      headers: {
+        'content-type': 'application/json',
+        'content-length': '100',
+      },
+    })
+    req.on('error', () => resolve())
+    req.on('close', () => resolve())
+    req.write('{"partial":')
+    chunkReceived.then(() => req.destroy())
+  })
+
+  await assert.rejects(
+    bodyPromise,
+    err => err?.status === 499 && err?.code === 'xai_plan_aborted',
+    'readBody must reject with 499/xai_plan_aborted instead of hanging or leaking ECONNRESET',
+  )
 })
 
 test('device code sign-in polls pending/slow_down, persists encrypted tokens, creates xai-plan route, and protects providers guards', async (t) => {

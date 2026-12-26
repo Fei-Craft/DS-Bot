@@ -40,7 +40,7 @@ function constantEqual(a, b) {
 }
 
 function jsonError(res, status, code, message, extraHeaders = {}) {
-  if (res.headersSent || res.writableEnded) return
+  if (res.headersSent || res.writableEnded || res.destroyed) return
   const payload = JSON.stringify({ error: { code, message } })
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
@@ -50,7 +50,7 @@ function jsonError(res, status, code, message, extraHeaders = {}) {
   res.end(payload)
 }
 
-function readBody(req, limitBytes = MAX_BODY_BYTES) {
+export function readBody(req, limitBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = []
     let total = 0
@@ -60,6 +60,7 @@ function readBody(req, limitBytes = MAX_BODY_BYTES) {
       done = true
       reject(err)
     }
+    const abortError = () => Object.assign(new Error('Client aborted.'), { status: 499, code: 'xai_plan_aborted' })
     req.on('data', (chunk) => {
       if (done) return
       total += chunk.length
@@ -75,9 +76,15 @@ function readBody(req, limitBytes = MAX_BODY_BYTES) {
       done = true
       resolve(Buffer.concat(chunks))
     })
-    req.on('error', fail)
+    req.on('error', (err) => {
+      if (!req.complete && (err?.code === 'ECONNRESET' || req.socket?.destroyed)) {
+        fail(abortError())
+        return
+      }
+      fail(err)
+    })
     req.on('close', () => {
-      if (!req.complete) fail(Object.assign(new Error('Client aborted.'), { status: 499, code: 'xai_plan_aborted' }))
+      if (!req.complete) fail(abortError())
     })
   })
 }
