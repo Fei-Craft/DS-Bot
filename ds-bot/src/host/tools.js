@@ -2271,10 +2271,13 @@ export function install(rt) {
       const call = { turn, step: rt.callStep?.(id, exec.callId), callTime: rt.callTime?.(id, exec.callId), revision, viewId, baseRevision, callId: exec.callId }
       const placeable = viewId !== undefined && Boolean(exec.callId) && Number.isInteger(turn)
       const inPlace = placeable && !checked.interactive
-      const redrawn = inPlace && isDrawn(rt.own(rt.own(state.resolvedViews, id), placedViewKey(turn, viewId)))
-      let recordedView = false
-      if (placeable || (baseRevision !== undefined && exec.callId)) {
-        const saved = rt.own(state.resolvedViews, id)
+      const needsStore = placeable || (baseRevision !== undefined && exec.callId)
+      if (needsStore) await rt.loadResolvedViews?.(id)
+      const existingSaved = needsStore ? (rt.resolvedViewsOf?.(id) ?? rt.own(state.resolvedViews, id)) : undefined
+      const redrawn = inPlace && isDrawn(rt.own(existingSaved, placedViewKey(turn, viewId)))
+      let recordedInline = false
+      if (needsStore) {
+        const saved = existingSaved
         let next = saved
         if (inPlace) next = placeView(saved, { ...call, title, view, hidden: rt.isHiddenNow?.(id) === true })
         else {
@@ -2282,9 +2285,14 @@ export function install(rt) {
           if (baseRevision !== undefined) next = { ...next, [savedCallKey(call)]: savedCallView(call, { title, view, interactive: checked.interactive }) }
         }
         if (next !== saved) {
-          state.resolvedViews ??= {}
-          state.resolvedViews[id] = trimSavedCalls(next, 64)
-          recordedView = true
+          const trimmed = trimSavedCalls(next, 64)
+          if (typeof rt.setResolvedViews === 'function') {
+            await rt.setResolvedViews(id, trimmed)
+          } else {
+            state.resolvedViews ??= {}
+            state.resolvedViews[id] = trimmed
+            recordedInline = true
+          }
         }
       }
       const revisionNote = viewId !== undefined ? viewRevisionNote(viewId, revision) : ''
@@ -2296,7 +2304,7 @@ export function install(rt) {
           if (typeof rt.withRoomImText === 'function') rt.withRoomImText(owner.roomId, owner.botId, imText, log)
           else log()
           await rt.save()
-        } else if (recordedView) {
+        } else if (recordedInline) {
           await rt.save()
         }
         // A phone drew the call when it started; the card it updated is further up.

@@ -67,6 +67,8 @@ export function frameDocument(html, vars = {}, nonce = '') {
 function SrcDocHtmlFrame({ node, tr, initialHeight, onHeight }) {
   const frame = useRef(null)
   const loads = useRef(0)
+  const onHeightRef = useRef(onHeight)
+  onHeightRef.current = onHeight
   const [height, setHeight] = useState(initialHeight)
   const [stopped, setStopped] = useState(false)
   const frameNonce = useMemo(() => `dvf-${Math.random().toString(36).slice(2)}`, [])
@@ -91,8 +93,9 @@ function SrcDocHtmlFrame({ node, tr, initialHeight, onHeight }) {
       clearTimeout(leaving)
       const next = Number(event.data.height)
       if (!Number.isFinite(next)) return
-      setHeight(clampFrameHeight(next))
-      onHeight(clampFrameHeight(next))
+      const clamped = clampFrameHeight(next)
+      setHeight(clamped)
+      onHeightRef.current?.(clamped)
     }
     window.addEventListener('message', onMessage)
     const observer = typeof MutationObserver === 'function' && typeof document !== 'undefined'

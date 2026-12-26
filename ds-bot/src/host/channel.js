@@ -32,6 +32,7 @@ import { REMOTE_CORRUPT_SESSION_MESSAGE } from '../shared/session-corruption.js'
 import { sessionRecoveryRoutes } from './session-recovery.js'
 import { settingsIntentRoutes } from './settings-intent.js'
 import { inboxRoutes } from './inbox.js'
+import { resolvedViewsRoutes } from './resolved-views.js'
 import { formatLiveContextHeader, liveVoiceRoutes } from './live-realtime.js'
 
 // Remaining inline `switch (endpoint)` cases in `handle()` below. Kept in exact parity with
@@ -605,7 +606,6 @@ export function install(rt) {
       return imWithheld === undefined ? undefined : { imWithheld }
     }),
     views: publicCards(state.views),
-    resolvedViews: state.resolvedViews ?? {},
     closedCards: state.closedCards ?? {},
     closedCardSeqs: state.closedCardSeqs ?? {},
     // Aside answers of each Bot's current part, newest first. Not part of the
@@ -753,6 +753,8 @@ export function install(rt) {
       sideAppOpens: rt.sideAppOpensView?.() ?? {},
       // Local-only quarantine records for corrupt v4 session logs (stripped from remoteLive).
       corruptSessions: rt.corruptSessionsView?.() ?? {},
+      // Per-active-session revision counter for on-demand resolved show_view loading.
+      resolvedViewsRev: rt.resolvedViewsRevView?.() ?? {},
     })
   }
   // The live fields' sources are spread across the host with no single change
@@ -819,6 +821,7 @@ export function install(rt) {
   registerChannelRoutes('parts', partsRoutes(rt))
   registerChannelRoutes('script-schedules', scheduleScriptRoutes(rt))
   registerChannelRoutes('inbox', inboxRoutes(rt))
+  registerChannelRoutes('resolved-views', resolvedViewsRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
   const liveVoiceLifetime = new AbortController()

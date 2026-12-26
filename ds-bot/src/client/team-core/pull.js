@@ -50,6 +50,7 @@ export const LIVE_ROSTER_FIELDS = [
   { key: 'telemetryPrompt', mode: 'boolean', fallback: false },
   { key: 'releaseNotes', mode: 'json', fallback: null },
   { key: 'corruptSessions', mode: 'json', fallback: {} },
+  { key: 'resolvedViewsRev', mode: 'json', fallback: {} },
 ]
 
 export function diffLiveRosterFields(value, base) {
