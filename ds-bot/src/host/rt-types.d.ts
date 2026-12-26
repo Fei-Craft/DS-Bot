@@ -958,6 +958,8 @@ export interface HostRuntime {
   isMovingInboxMessage: any
   /** @owner src/host/dsh-adapter.js */
   isPendingAttachWork: any
+  /** @owner src/host/chatgpt.js */
+  isPiAiProvider: any
   /** @owner src/host/plugins/index.js */
   isPluginToolBlockedForBot: any
   /** @owner src/host/parts.js */
