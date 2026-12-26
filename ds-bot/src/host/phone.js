@@ -55,6 +55,7 @@ import {
   relayAuthInfoUrl,
 } from '../shared/cloud-auth-issuer.js'
 import { computerOnlyError, unclassifiedRemoteError } from '../shared/remote-endpoints.js'
+import { sanitizeSessionQueues } from '../shared/queue.js'
 
 const RAW_BYTES = Symbol.for('dsbot.host.rawBytes')
 
@@ -257,7 +258,7 @@ export function remoteAccessError(device, endpoint, { allowBrowserAgents = false
 
 // Paired browsers may never target unadopted standalone DSH sessions; in plugin mode
 // (non-desktop-app hosts), they are also isolated from Classic DSH Agent chats, media,
-// approvals/cards, and state/feed events.
+// queues, approvals/cards, and state/feed events.
 const BROWSER_DENIED = { code: 'bot/refused', message: 'Not available from a browser. Use the phone app or the computer.', details: {} }
 const BROWSER_PLUGIN_HIDDEN_CAPABILITIES = new Set(['agents', 'stop-agent'])
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
@@ -267,7 +268,6 @@ const REMOTE_LOCAL_FIELDS = [
   'telemetryPrompt',
   'releaseNotes',
   'userQuestions',
-  'sessionQueues',
   'sideAppOpens',
   'corruptSessions',
   'cloudAuth',
@@ -301,6 +301,8 @@ const BROWSER_SESSION_ENDPOINTS = new Set([
   'view-reply',
   'dismiss-view',
   'btw-delete',
+  'bot-queue-update',
+  'bot-steer-queue',
   'side-new',
   'side-ask',
   'schedule-delete',
@@ -523,6 +525,13 @@ export function remoteState(state, { browser = false, allowBrowserAgents = false
         ? (id) => !isAgent(id) && isAllowedTeamSession !== undefined && isAllowedTeamSession(id) !== true
         : (id) => isAgent(id) || (isAllowedTeamSession !== undefined && isAllowedTeamSession(id) !== true))
     : () => false
+  if (Object.hasOwn(next, 'sessionQueues')) {
+    ensureCopy()
+    next.sessionQueues = sanitizeSessionQueues(next.sessionQueues, {
+      browser,
+      isAgentSession: omitForBrowser,
+    })
+  }
   const hasTeamOwnership = isKnownTeamBot !== undefined || isKnownTeamRoom !== undefined || isAllowedTeamSession !== undefined
   if (browser && isPlainObject(next.activity)) {
     const filteredActivity = omitKeys(next.activity, (key) => (
@@ -1430,6 +1439,12 @@ export function install(rt, {
             ? isBrowserAllowedChatTarget(payload.sessionId)
             : isBrowserAllowedSession(payload.sessionId)
           if (!allowed) return BROWSER_DENIED
+        }
+        if (endpoint === 'bot-steer-queue'
+          && typeof payload?.parent === 'string'
+          && payload.parent.trim() !== ''
+          && !isBrowserAllowedSession(payload.parent)) {
+          return BROWSER_DENIED
         }
         if (typeof payload?.ownerSessionId === 'string' && payload.ownerSessionId.trim() !== ''
           && !isBrowserAllowedSession(payload.ownerSessionId)) {

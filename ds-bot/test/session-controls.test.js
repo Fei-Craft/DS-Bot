@@ -758,11 +758,18 @@ test('desktop window claims user-questions/request, handles timed attachWait, pl
   await Promise.all([disposeCheck, disposeTimedCheck])
 })
 
-test('remote state strips userQuestions and sessionQueues across channel, phone, and remote browser paths', async (t) => {
+test('remote state strips userQuestions and exposes sanitized sessionQueues (hiding Classic Agent queues from browsers)', async (t) => {
   const h = makeHarness({
     ownWindow: true,
     inboxBySession: {
-      'classic-1': [{ id: 'q-secret', content: [{ type: 'text', text: 'private draft queue' }], source: { kind: 'user' } }],
+      'classic-1': [
+        { id: 'q-secret', content: [{ type: 'text', text: 'private draft queue' }], source: { kind: 'user' } },
+        { id: 'q-relay', content: [{ type: 'text', text: 'internal peer relay' }], source: { kind: 'bot' } },
+      ],
+      m1: [
+        { id: 'q-bot-user', content: [{ type: 'text', text: 'bot follow up' }], source: { kind: 'user' } },
+        { id: 'q-bot-relay', content: [{ type: 'text', text: 'internal peer relay' }], source: { kind: 'bot' } },
+      ],
     },
     continued: [{
       callId: 'call-private',
@@ -775,23 +782,30 @@ test('remote state strips userQuestions and sessionQueues across channel, phone,
 
   const localState = (await h.call('state', {})).body.value
   assert.equal(localState.userQuestions.length, 1)
-  assert.equal(localState.sessionQueues['classic-1'].length, 1)
+  assert.deepEqual(localState.sessionQueues['classic-1'].map(r => r.id), ['q-secret'])
+  assert.deepEqual(localState.sessionQueues.m1.map(r => r.id), ['q-bot-user'])
 
   // 1. channelCall(..., remote = true) used by phoneServe:
   const channelRemote = (await h.rt.channelCall('state', {}, undefined, true)).value
   assert.equal('userQuestions' in channelRemote, false, 'channel remote state must omit userQuestions')
-  assert.equal('sessionQueues' in channelRemote, false, 'channel remote state must omit sessionQueues')
+  assert.deepEqual(channelRemote.sessionQueues.m1.map(r => r.id), ['q-bot-user'])
 
   // 2. phone.js remoteState():
   const phoneView = remoteState(localState)
   assert.equal('userQuestions' in phoneView, false, 'phone remoteState must omit userQuestions')
-  assert.equal('sessionQueues' in phoneView, false, 'phone remoteState must omit sessionQueues')
+  assert.deepEqual(phoneView.sessionQueues.m1.map(r => r.id), ['q-bot-user'])
+  assert.deepEqual(phoneView.sessionQueues['classic-1'].map(r => r.id), ['q-secret'])
 
-  // 3. remote.js DsBotRemote.call('state') used by remote browser:
+  const browserView = remoteState(localState, { browser: true, isAgentSession: sid => sid === 'classic-1' })
+  assert.equal('userQuestions' in browserView, false, 'browser remoteState must omit userQuestions')
+  assert.deepEqual(browserView.sessionQueues.m1.map(r => r.id), ['q-bot-user'])
+  assert.equal(Object.hasOwn(browserView.sessionQueues, 'classic-1'), false, 'browser remoteState must omit Classic Agent queues')
+
+  // 3. remote.js DsBotRemote.call('state'):
   const RemoteClass = createRemoteService(h.rt)
   const browserRemote = (await RemoteClass.prototype.call.call({}, 'state', {})).value
-  assert.equal('userQuestions' in browserRemote, false, 'remote browser state must omit userQuestions')
-  assert.equal('sessionQueues' in browserRemote, false, 'remote browser state must omit sessionQueues')
+  assert.equal('userQuestions' in browserRemote, false, 'remote state must omit userQuestions')
+  assert.deepEqual(browserRemote.sessionQueues.m1.map(r => r.id), ['q-bot-user'])
 })
 
 test('continued (timed-out) questions appear for both live and cold sessions and enforce ownership checks', async (t) => {
@@ -1626,4 +1640,33 @@ test('session-queue-update send and send-all wake idle sessions, preserve FIFO/u
   assert.equal(failed.body.ok, false)
   assert.deepEqual(botAgent.inbox.nextTurn.map(m => m.id), ['b1', 'u5', 'u6'], 'throw during wake restores all unclaimed rows in FIFO order')
   botAgent.send = origSend
+})
+
+test('session-queue-update fails closed on remove and edit when inbox projection snapshot throws', async (t) => {
+  const h = makeHarness()
+  t.after(h.stop)
+  // Remove live agent while keeping the retained session so lookup falls back to sessionProjections.snapshot.
+  h.liveAgents.delete('m1')
+  h.ctx.get('sessions').list = () => [{ id: 'm1' }]
+  h.ctx.get('sessionProjections').snapshot = () => {
+    throw new Error('corrupt projection snapshot')
+  }
+  const beforeCalls = h.updateQueueCalls.length
+
+  const removed = await h.call('session-queue-update', {
+    sessionId: 'm1',
+    itemId: 'q-any',
+    action: { kind: 'remove' },
+  })
+  assert.equal(removed.body.ok, true)
+  assert.deepEqual(removed.body.value, { accepted: false, code: 'session/queue-item-not-found' })
+
+  const edited = await h.call('session-queue-update', {
+    sessionId: 'm1',
+    itemId: 'q-any',
+    action: { kind: 'edit', text: 'new text' },
+  })
+  assert.equal(edited.body.ok, true)
+  assert.deepEqual(edited.body.value, { accepted: false, code: 'session/queue-item-not-found' })
+  assert.equal(h.updateQueueCalls.length, beforeCalls, 'controller.updateQueue must not be called when projection snapshot fails')
 })

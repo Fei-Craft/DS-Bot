@@ -852,7 +852,7 @@ test('dsBot Remote RPC refuses Always allow and subagent parent image reads, str
   await assert.rejects(() => iter.next(), error => error?.code === 'gateway/cancelled')
 })
 
-test('dsBot Remote RPC state and live feed strip cloudAuth and sensitive phone transport fields', async (t) => {
+test('dsBot Remote RPC state and live feed strip cloudAuth and sensitive phone transport fields and sanitize sessionQueues', async (t) => {
   const root = new Context()
   await startGatewayHost(root)
   t.after(async () => { await root.fiber.dispose() })
@@ -901,7 +901,12 @@ test('dsBot Remote RPC state and live feed strip cloudAuth and sensitive phone t
     cloudAuth: sensitiveCloudAuth,
     phone: sensitivePhone,
     userQuestions: [{ id: 'uq-1' }],
-    sessionQueues: { s1: [{ id: 'q-1' }] },
+    sessionQueues: {
+      s1: [
+        { id: 'u1', content: [{ type: 'text', text: 'user queued' }], source: { kind: 'user', rpcId: 'r1' }, extra: 'strip' },
+        { id: 'bot-1', content: [{ type: 'text', text: 'internal relay' }], source: { kind: 'bot' } },
+      ],
+    },
     api: { on: true, tokens: [{ id: 't1' }] },
     work: { approvals: [{ id: 'ap-1', botId: 'm1', alwaysAllow: { kind: 'all' } }] },
   }
@@ -926,7 +931,9 @@ test('dsBot Remote RPC state and live feed strip cloudAuth and sensitive phone t
   const assertSanitized = (view, label) => {
     assert.equal(Object.hasOwn(view, 'cloudAuth'), false, `${label}: cloudAuth must be stripped`)
     assert.equal(Object.hasOwn(view, 'userQuestions'), false, `${label}: userQuestions must be stripped`)
-    assert.equal(Object.hasOwn(view, 'sessionQueues'), false, `${label}: sessionQueues must be stripped`)
+    assert.deepEqual(view.sessionQueues, {
+      s1: [{ id: 'u1', content: [{ type: 'text', text: 'user queued' }], source: { kind: 'user', rpcId: 'r1' } }],
+    }, `${label}: sessionQueues must expose only sanitized OWN_QUEUE_KINDS rows`)
     assert.equal(Object.hasOwn(view, 'api'), false, `${label}: api must be stripped`)
     assert.ok(view.phone && typeof view.phone === 'object', `${label}: public phone summary kept`)
     for (const secretField of ['pairing', 'customServer', 'ssh', 'probe', 'tailscale', 'listening']) {
@@ -942,7 +949,7 @@ test('dsBot Remote RPC state and live feed strip cloudAuth and sensitive phone t
   }
 
   // 1. `dsBot/call('state')` and view-returning mutations (`set-main`, `delete-bot`, `delete-room`, `pin-order`)
-  //    all strip sensitive cloudAuth and phone transport fields.
+  //    all strip sensitive cloudAuth and phone transport fields and sanitize sessionQueues.
   for (const endpoint of ['state', 'set-main', 'delete-bot', 'delete-room', 'pin-order']) {
     const viewReply = await gateway.dispatchRpc(
       `${RPC_NAMESPACE}/call`,

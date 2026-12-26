@@ -1,4 +1,4 @@
-import type { Approval, Bot, ConnectorRequest, MailRequest, Question, SecretRequest, ShownView } from '../../connection.ts'
+import type { Approval, Bot, ConnectorRequest, MailRequest, Question, QueuedMessage, SecretRequest, ShownView } from '../../connection.ts'
 import type { ChatItem } from './items.tsx'
 import type { LearningProposal } from './learning.ts'
 
@@ -26,6 +26,7 @@ export type TailCardSpec =
   | { kind: 'view'; id: string; focusKey: string; sessionId: string; view: ShownView }
   | { kind: 'view-jump'; id: string; focusKey: string; rowKey: string; label: string }
   | { kind: 'btw'; id: string; focusKey: string; card: TailBtwCard; sessionId: string }
+  | { kind: 'queued'; id: 'queued'; focusKey: 'queued'; queue: QueuedMessage[] }
 
 export interface TailInput {
   blocked?: { bot: Bot; providerName?: string }
@@ -44,14 +45,16 @@ export interface TailInput {
   views?: { sessionId: string; view: ShownView }[]
   jumpRows?: { rowKey: string; label: string; viewId: string; sessionId: string }[]
   btw?: TailBtwCard[]
+  queued?: QueuedMessage[]
   sessionId: string
 }
 
-// Visual order, newest message upward: the seam holds the streaming bubble, then the
-// tail cards walk away from the composer — what blocks the Bot first, the computer
-// and browser handoffs, the decisions, the open view cards, the jump reminders, and
-// the passive asides last. Ids carry their session so two group members asking the
-// same-shaped question never share a key; the final pass dedupes first-come-first.
+// Visual order from the newest message downward toward the composer: the seam holds
+// the streaming bubble, then what blocks the Bot first, the computer and browser
+// handoffs, the decisions, the open view cards, the jump reminders, the passive
+// asides (`btw`), and the queued-messages dock last (closest to the composer, index 0
+// once reversed in `buildChatRows`). Ids carry their session so two group members
+// asking the same-shaped question never share a key; the final pass dedupes first-come-first.
 export function buildTailCards(input: TailInput): TailCardSpec[] {
   const cards: TailCardSpec[] = []
   if (input.blocked !== undefined) cards.push({ kind: 'blocked', id: 'blocked', focusKey: 'blocked', bot: input.blocked.bot, ...(input.blocked.providerName !== undefined ? { providerName: input.blocked.providerName } : {}) })
@@ -95,6 +98,9 @@ export function buildTailCards(input: TailInput): TailCardSpec[] {
   }
   for (const card of input.btw ?? []) {
     cards.push({ kind: 'btw', id: `btw:${card.id}`, focusKey: `btw:${card.id}`, card, sessionId: input.sessionId })
+  }
+  if ((input.queued?.length ?? 0) > 0) {
+    cards.push({ kind: 'queued', id: 'queued', focusKey: 'queued', queue: input.queued! })
   }
   const seen = new Set<string>()
   return cards.filter(card => {

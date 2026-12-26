@@ -29,6 +29,7 @@ import { localAgentAccountRoutes } from './local-agents/index.js'
 import { xaiPlanRoutes } from './xai-plan.js'
 import { scheduleScriptRoutes } from './script-schedules.js'
 import { REMOTE_CORRUPT_SESSION_MESSAGE } from '../shared/session-corruption.js'
+import { sanitizeSessionQueues } from '../shared/queue.js'
 import { sessionRecoveryRoutes } from './session-recovery.js'
 import { settingsIntentRoutes } from './settings-intent.js'
 import { inboxRoutes } from './inbox.js'
@@ -822,6 +823,16 @@ export function install(rt) {
   registerChannelRoutes('inbox', inboxRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
+  registerChannelRoutes('bot-queue', {
+    'bot-queue-update': {
+      handler: async ({ body, signal }) => {
+        if (typeof rt.sessionControlsEndpoint !== 'function') {
+          throw Object.assign(new Error('Queue actions are unavailable on this host'), { code: 'bot/refused' })
+        }
+        return await rt.sessionControlsEndpoint('queue-update', body, signal)
+      },
+    },
+  })
   const liveVoiceLifetime = new AbortController()
   registerChannelRoutes('live-voice', liveVoiceRoutes(rt, { signal: liveVoiceLifetime.signal }))
 
@@ -1113,10 +1124,13 @@ export function install(rt) {
           await rt.prepareStateCatalog()
           await rt.loadSecrets()
           const answer = liveAnswer()
-          const { api: _, telemetryPrompt: _tp, releaseNotes: _rn, userQuestions: _uq, sessionQueues: _sq, sideAppOpens: _sao, corruptSessions: _cs, ...remoteLive } = answer.value
+          const { api: _, telemetryPrompt: _tp, releaseNotes: _rn, userQuestions: _uq, sideAppOpens: _sao, corruptSessions: _cs, ...remoteLive } = answer.value
           const liveValue = remote
             ? {
               ...remoteLive,
+              ...(Object.hasOwn(remoteLive, 'sessionQueues')
+                ? { sessionQueues: sanitizeSessionQueues(remoteLive.sessionQueues) }
+                : {}),
               ...(Array.isArray(remoteLive.work?.approvals)
                 ? {
                   work: {

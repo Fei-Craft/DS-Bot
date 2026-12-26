@@ -19,6 +19,8 @@ const MOBILE_SENSE = new Set(['New', 'Light', 'Back', 'Unknown', 'Verified'])
 
 const MOBILE_ZH: Record<string, string> = {
   'queued': '排队中',
+  'Steer now': '立即插队引导',
+  'Queue message': '加入排队',
   'answer': '回答',
   'view': '卡片',
   'note': '笔记',
