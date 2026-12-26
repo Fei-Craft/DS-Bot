@@ -1242,7 +1242,7 @@ export function install(rt) {
     return true
   }
 
-  async function disposeOwned(sessionId, handle, { archived = false, force = false, allowFollowed = false, graceMs = idleUnloadMs } = {}) {
+  async function disposeOwned(sessionId, handle, { archived = false, force = false, allowFollowed = false, graceMs = idleUnloadMs, onDeferred } = {}) {
     const opts = { archived, force, allowFollowed, graceMs }
     if (!canDisposeSync(sessionId, handle, opts)) return false
     if (!archived) {
@@ -1279,6 +1279,14 @@ export function install(rt) {
     const disposePromise = (async () => {
       try {
         rt.releaseSession?.(sessionId, { reason: archived ? 'archived' : 'idle-unload', force: true })
+        if (rt.isSessionReleaseDeferred?.(sessionId) === true) {
+          onDeferred?.()
+          if (ownerAgents()?.get?.(sessionId) === handle.agent) {
+            owned.set(sessionId, handle)
+            if (!stopped) touchSession(sessionId)
+          }
+          return false
+        }
         await rt.awaitSessionRelease?.(sessionId)
         await handle.dispose()
         // Drain any deferred sibling cleanup triggered by `agent/disposed` inside `handle.dispose()`
@@ -1360,6 +1368,7 @@ export function install(rt) {
       let disposedOk = false
       let latest
       let wasEligible = false
+      let deferredByRelease = false
       try {
         await Promise.resolve()
         if (stopped) return
@@ -1378,13 +1387,19 @@ export function install(rt) {
         if (stopped || !isArchivedSession(sessionId)) return
         latest = owned.get(sessionId)
         wasEligible = latest !== undefined && canDisposeSync(sessionId, latest, { archived: true, allowFollowed: true })
-        if (latest !== undefined) disposedOk = await disposeOwned(sessionId, latest, { archived: true, allowFollowed: true })
+        if (latest !== undefined) {
+          disposedOk = await disposeOwned(sessionId, latest, {
+            archived: true,
+            allowFollowed: true,
+            onDeferred: () => { deferredByRelease = true },
+          })
+        }
       } finally {
         archivedDisposing.delete(sessionId)
         if (!disposedOk && !stopped && owned.has(sessionId) && isArchivedSession(sessionId)) {
           const latestAfter = owned.get(sessionId)
           if (latestAfter !== undefined
-            && (!wasEligible || latestAfter !== latest)
+            && (!wasEligible || deferredByRelease || latestAfter !== latest)
             && canDisposeSync(sessionId, latestAfter, { archived: true, allowFollowed: true })) {
             scheduleArchivedDispose(sessionId)
           }

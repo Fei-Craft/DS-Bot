@@ -2445,31 +2445,6 @@ export function install(rt) {
     const justEvicted = clearSessionSchedulingState(sessionId)
     const deferredEvicted = deferredEvictedHeldAdoptions.get(sessionId)
     deferredEvictedHeldAdoptions.delete(sessionId)
-    const preservedYieldTurn = deferPostTurnCleanup ? recentFallbackYieldTurns.get(sessionId) : undefined
-    const preservedObserved = deferPostTurnCleanup ? latestObservedTurn.get(sessionId) : undefined
-    const keepObserved = preservedObserved !== undefined && preservedObserved.active === false
-    clearSessionLiveTurnAuxiliaryState(sessionId, {
-      preserveRecentFallbackYield: preservedYieldTurn !== undefined,
-      preserveLatestObservedTurn: keepObserved,
-    })
-
-    if (preservedYieldTurn !== undefined || keepObserved) {
-      queueMicrotask(() => {
-        if (disposed) return
-        const currentObserved = latestObservedTurn.get(sessionId)
-        const newerTurnStarted = keepObserved
-          ? (currentObserved !== undefined && currentObserved !== preservedObserved)
-          : (currentObserved !== undefined)
-        if (preservedYieldTurn !== undefined
-          && !newerTurnStarted
-          && recentFallbackYieldTurns.get(sessionId) === preservedYieldTurn) {
-          recentFallbackYieldTurns.delete(sessionId)
-        }
-        if (keepObserved && currentObserved === preservedObserved) {
-          latestObservedTurn.delete(sessionId)
-        }
-      })
-    }
 
     const liveAgentForEvicted = serviceOf(ctx, 'agents')?.get?.(sessionId)
     const evictedByWork = new Map()
@@ -2521,6 +2496,30 @@ export function install(rt) {
         releaseReason: effectiveReleaseReason,
       })
       return
+    }
+    const preservedYieldTurn = deferPostTurnCleanup ? recentFallbackYieldTurns.get(sessionId) : undefined
+    const preservedObserved = deferPostTurnCleanup ? latestObservedTurn.get(sessionId) : undefined
+    const keepObserved = preservedObserved !== undefined && preservedObserved.active === false
+    clearSessionLiveTurnAuxiliaryState(sessionId, {
+      preserveRecentFallbackYield: preservedYieldTurn !== undefined,
+      preserveLatestObservedTurn: keepObserved,
+    })
+    if (preservedYieldTurn !== undefined || keepObserved) {
+      queueMicrotask(() => {
+        if (disposed) return
+        const currentObserved = latestObservedTurn.get(sessionId)
+        const newerTurnStarted = keepObserved
+          ? (currentObserved !== undefined && currentObserved !== preservedObserved)
+          : (currentObserved !== undefined)
+        if (preservedYieldTurn !== undefined
+          && !newerTurnStarted
+          && recentFallbackYieldTurns.get(sessionId) === preservedYieldTurn) {
+          recentFallbackYieldTurns.delete(sessionId)
+        }
+        if (keepObserved && currentObserved === preservedObserved) {
+          latestObservedTurn.delete(sessionId)
+        }
+      })
     }
     turnDeliveryEvidence.delete(sessionId)
     claimedInboxEvidence.delete(sessionId)
@@ -2740,14 +2739,16 @@ export function install(rt) {
     const initialMs = Math.max(10, Number(rt.schedulerRetryInitialMs) || SCHEDULER_RETRY_INITIAL_MS)
     const maxMs = Math.max(initialMs, Number(rt.schedulerRetryMaxMs) || SCHEDULER_RETRY_MAX_MS)
     const delayMs = Math.min(initialMs * (2 ** Math.min(attempts - 1, 6)), maxMs)
+    const isCapped = attempts > 6
     const entry = {
       sessionId,
       attempts,
-      nextRetryAt: Date.now() + delayMs,
+      nextRetryAt: isCapped ? Infinity : Date.now() + delayMs,
       timer: undefined,
+      ...(isCapped ? { terminal: true } : {}),
     }
     unarchivedHeldRetryState.set(workId, entry)
-    if (attempts <= 6) {
+    if (!isCapped) {
       const timer = setTimeout(() => {
         if (entry.timer === timer) entry.timer = undefined
         if (disposed || unarchivedHeldRetryState.get(workId) !== entry) return
@@ -2872,6 +2873,16 @@ export function install(rt) {
         return 'terminal'
       }
 
+      const markUnarchivedHeldTerminal = () => {
+        clearUnarchivedHeldRetry(workId)
+        unarchivedHeldRetryState.set(workId, {
+          sessionId,
+          attempts: 0,
+          nextRetryAt: Infinity,
+          timer: undefined,
+          terminal: true,
+        })
+      }
       let safeToResume = false
       let agent = serviceOf(ctx, 'agents')?.get?.(sessionId)
       if (agent === undefined && typeof rt.resolveAgent === 'function') {
@@ -2889,14 +2900,7 @@ export function install(rt) {
           if (!disposed && sessionGuard.isValid() && !isWriteLeaseLossError(error)) {
             warnPersistenceError(rt, `hydrating unarchived session ${sessionId} for held work ${workId}`, error, { disposed })
             if (isNotFoundSessionError(error) && error?.archived !== true) {
-              clearUnarchivedHeldRetry(workId)
-              unarchivedHeldRetryState.set(workId, {
-                sessionId,
-                attempts: 0,
-                nextRetryAt: Infinity,
-                timer: undefined,
-                terminal: true,
-              })
+              markUnarchivedHeldTerminal()
             } else {
               scheduleUnarchivedHeldRetry(sessionId, workId)
               return 'retryable'
@@ -3011,6 +3015,11 @@ export function install(rt) {
             || reconciled.action === 'excluded'
             || reconciled.action === 'keep_paused'
             || recRes?.aborted !== undefined) {
+            if ((reconciled?.action === 'keep_paused' || reconciled?.action === 'excluded')
+              && sessionGuard.isValid()
+              && !isSessionKnownArchived(sessionId)) {
+              markUnarchivedHeldTerminal()
+            }
             return 'skipped'
           }
           clearUnarchivedHeldRetry(workId)
@@ -3075,7 +3084,11 @@ export function install(rt) {
       }
 
       if (!safeToResume) {
-        clearUnarchivedHeldRetry(workId)
+        if (sessionGuard.isValid() && !isSessionKnownArchived(sessionId)) {
+          markUnarchivedHeldTerminal()
+        } else {
+          clearUnarchivedHeldRetry(workId)
+        }
         return 'skipped'
       }
       if (!sessionGuard.isValid() || !hasDispatchLease(coordDb, dispatchLease) || isSessionKnownArchived(sessionId)) return 'skipped'
@@ -8750,6 +8763,45 @@ export function install(rt) {
     activeClaims.set(sessionId, claimRecord)
     activeWorkClaims.set(work.workId, sessionId)
 
+    const handlePostEnqueueSessionRelease = () => {
+      if (sessionGuard.isValid() && !deferredReleaseSessions.has(sessionId) && !isSessionKnownArchived(sessionId)) {
+        return false
+      }
+      const liveAgentNow = serviceOf(ctx, 'agents')?.get?.(sessionId)
+      const liveTurnRunning = liveAgentNow !== undefined
+        && (liveAgentNow.status === 'running' || rt.live?.get?.(sessionId)?.turn !== undefined)
+      const hasLiveEvidence = hasOpenTurnDeliveryEvidence(sessionId, deliveryKey)
+        || hasOpenClaimedInboxEvidence(sessionId, deliveryKey)
+      if (activeClaims.get(sessionId) === claimRecord && !hasLiveEvidence && !liveTurnRunning) {
+        const releaseReason = deferredReleaseSessions.get(sessionId)
+          ?? (isSessionKnownArchived(sessionId) ? 'archived' : 'released')
+        let byWork = deferredEvictedHeldAdoptions.get(sessionId)
+        if (byWork === undefined) deferredEvictedHeldAdoptions.set(sessionId, byWork = new Map())
+        byWork.set(work.workId, {
+          work: { ...work, claimToken, activeDeliveryKey: deliveryKey, status: 'running', sessionId },
+          deliveryStatus: { status: 'queued' },
+          releaseReason,
+          parkedInLiveInbox: isDeliveryQueuedInLiveInbox(sessionId, claimRecord, liveAgentNow),
+        })
+        recordDeferredReleaseSession(sessionId, releaseReason)
+        releaseClaimRecord(sessionId, claimRecord, { deferFinalize: true })
+        queueMicrotask(() => {
+          if (!disposed && deferredReleaseSessions.has(sessionId)) {
+            maybeFinalizeDeferredSessionRelease(sessionId)
+          }
+        })
+        return true
+      }
+      if (activeClaims.get(sessionId) !== claimRecord && deferredReleaseSessions.has(sessionId)) {
+        queueMicrotask(() => {
+          if (!disposed && deferredReleaseSessions.has(sessionId)) {
+            maybeFinalizeDeferredSessionRelease(sessionId)
+          }
+        })
+      }
+      return false
+    }
+
     const reconcileRetiredDispatchBeforeSend = () => {
       releaseClaimRecord(sessionId, claimRecord)
       if (!hasDispatchLease(coordDb, dispatchLease)) return 'stopped'
@@ -8941,33 +8993,37 @@ export function install(rt) {
       sendAttempted = true
       claimRecord.admitted = true
       claimRecord.verifyingSend = true
-      try {
-        if (useSteer && typeof agent.steer === 'function') {
-          agent.steer(partMessage, { idempotencyKey: deliveryKey })
-        } else {
-          agent.followup(partMessage, { idempotencyKey: deliveryKey })
-        }
-        enqueued = true
-      } finally {
-        if (enqueued) claimRecord.verifyingSend = false
+      if (useSteer && typeof agent.steer === 'function') {
+        agent.steer(partMessage, { idempotencyKey: deliveryKey })
+      } else {
+        agent.followup(partMessage, { idempotencyKey: deliveryKey })
       }
+      enqueued = true
       await boundedDispatchStage(
         Promise.resolve().then(() => ctx.sessions?.flush?.(agent.session)),
         'session flush',
         sessionId,
         flushTimeoutMs(),
       )
+      claimRecord.verifyingSend = false
       if (!hasDispatchLease(coordDb, dispatchLease)) {
         releaseClaimRecord(sessionId, claimRecord)
         return 'stopped'
       }
+      if (handlePostEnqueueSessionRelease()) return 'deferred'
       markBatchPairExchangesDelivered(work, partMessages, sessionId)
       return 'dispatched'
     } catch (error) {
       if (enqueued) {
+        claimRecord.verifyingSend = false
         if (!hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(error)) {
           releaseClaimRecord(sessionId, claimRecord)
           return 'stopped'
+        }
+        if (handlePostEnqueueSessionRelease()) {
+          rt.warn?.('ds-bot: post-enqueue flush for work %s on %s failed: %s', work.workId, sessionId, error?.message ?? error)
+          onError?.(work.workId, error)
+          return 'deferred'
         }
         // Message was already enqueued into DSH live inbox before flush threw:
         // keep activeClaims & coordDb delivery intact (never drop or double-deliver).
