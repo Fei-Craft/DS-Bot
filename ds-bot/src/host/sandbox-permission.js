@@ -3,18 +3,56 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { basename, dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+const SELF_PATH = fileURLToPath(import.meta.url)
 const DS_BOT_ROOT = resolve(import.meta.dirname, '..', '..')
-const QUICKJS_PACKAGES = [
+export const QUICKJS_PACKAGES = [
   'quickjs-emscripten-core',
   '@jitl/quickjs-ng-wasmfile-release-sync',
   '@jitl/quickjs-ffi-types',
 ]
 const MAX_RESOLVED_PACKAGES = 32
-const ASAR_SEGMENT = `${sep}app.asar${sep}`
-const ASAR_UNPACKED_SEGMENT = `${sep}app.asar.unpacked${sep}`
+
+function toUnpackedAsarCandidate(filePath) {
+  if (typeof filePath !== 'string' || filePath.length === 0) return null
+  // Replace the innermost `/app.asar/` or `\app.asar\` segment symmetrically so both
+  // POSIX and Windows paths preserve their separator style (including cross-platform tests).
+  let lastMatch = null
+  for (const match of filePath.matchAll(/([\\/])app\.asar(?=[\\/])/g)) {
+    lastMatch = match
+  }
+  if (!lastMatch) return null
+  const index = lastMatch.index
+  const prefixSep = lastMatch[1]
+  return `${filePath.slice(0, index)}${prefixSep}app.asar.unpacked${filePath.slice(index + prefixSep.length + 'app.asar'.length)}`
+}
+
+// The reverse twin: an allowlist dir under `app.asar.unpacked` also grants its
+// `app.asar` spelling, because the packaged worker reads sibling modules through
+// the asar layer (#4688). Same innermost-match and separator-style rules.
+function toAsarCandidate(filePath) {
+  if (typeof filePath !== 'string' || filePath.length === 0) return null
+  let lastMatch = null
+  for (const match of filePath.matchAll(/([\\/])app\.asar\.unpacked(?=[\\/])/g)) {
+    lastMatch = match
+  }
+  if (!lastMatch) return null
+  const index = lastMatch.index
+  const prefixSep = lastMatch[1]
+  return `${filePath.slice(0, index)}${prefixSep}app.asar${filePath.slice(index + prefixSep.length + 'app.asar.unpacked'.length)}`
+}
+
+export function unpackedAsarPath(filePath, { exists = existsSync } = {}) {
+  const candidate = toUnpackedAsarCandidate(filePath)
+  if (!candidate) return filePath
+  try {
+    return exists(candidate) ? candidate : filePath
+  } catch {
+    return filePath
+  }
+}
 
 function enclosingNodeModules(filePath) {
   let cur = dirname(filePath)
@@ -32,12 +70,17 @@ function addReadableDir(dirs, dir) {
   // Packaged Electron builds unpack QuickJS WASM and worker modules beside app.asar,
   // where this module itself loads from app.asar.unpacked (#4688); the worker it spawns
   // then reads sibling modules through the asar layer, so each packaged spelling of an
-  // allowed package dir grants its twin.
-  if (dir.includes(ASAR_SEGMENT)) {
-    dirs.add(dir.replace(ASAR_SEGMENT, ASAR_UNPACKED_SEGMENT))
-  } else if (dir.includes(ASAR_UNPACKED_SEGMENT)) {
-    dirs.add(dir.replace(ASAR_UNPACKED_SEGMENT, ASAR_SEGMENT))
+  // allowed package dir grants its twin, in both directions.
+  const unpacked = toUnpackedAsarCandidate(dir)
+  if (unpacked) {
+    dirs.add(unpacked)
+    try {
+      const realUnpacked = realpathSync(unpacked)
+      if (realUnpacked) dirs.add(realUnpacked)
+    } catch {}
   }
+  const asar = toAsarCandidate(dir)
+  if (asar) dirs.add(asar)
 }
 
 function isPackageManifest(parsed) {
@@ -163,24 +206,92 @@ export function workerReadAllowArgs({ rootDir = DS_BOT_ROOT, packages = QUICKJS_
   return [...dirs].map(dir => `--allow-fs-read=${dir}`)
 }
 
-let cachedPermissionSupport = null
+const permissionSupportCache = new Map()
 
-export function probePermissionFlag(env = {}) {
-  if (cachedPermissionSupport !== null) return cachedPermissionSupport
+function defaultProbeFiles() {
+  const candidates = [
+    unpackedAsarPath(join(DS_BOT_ROOT, 'package.json')),
+    unpackedAsarPath(SELF_PATH),
+  ]
+  const rootAnchor = join(DS_BOT_ROOT, 'package.json')
+  for (const specifier of QUICKJS_PACKAGES) {
+    let resolved
+    try {
+      resolved = fileURLToPath(import.meta.resolve(specifier))
+    } catch {
+      resolved = resolveDependencyFrom(specifier, rootAnchor)
+    }
+    if (resolved) candidates.push(unpackedAsarPath(resolved))
+  }
+  return [...new Set(candidates.filter(file => {
+    try {
+      return existsSync(file)
+    } catch {
+      return false
+    }
+  }))]
+}
+
+function summarizeProbeFailure(res) {
+  if (res?.error?.message) return res.error.message
+  const stderr = String(res?.stderr ?? '').trim()
+  if (stderr) {
+    const lines = stderr.split('\n').map(line => line.trim()).filter(Boolean)
+    const errLine = lines.find(line => /(?:Error\b|ERR_[A-Z_]+)/.test(line))
+    if (errLine) return errLine.slice(0, 240)
+    return lines.slice(0, 3).join(' | ').slice(0, 240)
+  }
+  return `exit ${res?.status}`
+}
+
+export function probePermissionFlag(env = {}, options) {
+  const useCache = options === undefined
+  const cacheKey = String(Boolean(env?.ELECTRON_RUN_AS_NODE))
+  if (useCache && permissionSupportCache.has(cacheKey)) {
+    return permissionSupportCache.get(cacheKey)
+  }
+
+  const allowArgs = options?.allowArgs ?? workerReadAllowArgs()
+  const probeFiles = options?.probeFiles ?? defaultProbeFiles()
+  const spawn = options?.spawn ?? spawnSync
+  const warn = options?.warn ?? console.warn
+
+  const record = result => {
+    if (useCache) permissionSupportCache.set(cacheKey, result)
+    return result
+  }
+
+  // Probe real file reads under `--permission` using the exact allowlist args
+  // we will pass to child workers (each path in its own `--allow-fs-read=`
+  // flag, which Node 20.7+ / Electron 44 treats literally even when paths
+  // contain commas like `C:\Projects\Smith, John\...`). Any runtime where a path
+  // is unreadable (e.g., older Node splitting on `,` or broken package layout)
+  // fails the probe and falls back cleanly with a warning.
+  const probeCode = probeFiles.length > 0
+    ? `const fs = require('node:fs'); for (const p of ${JSON.stringify(probeFiles)}) fs.readFileSync(p)`
+    : ''
+
+  let supported = false
   try {
-    const res = spawnSync(
+    const res = spawn(
       process.execPath,
-      ['--permission', ...workerReadAllowArgs(), '-e', ''],
+      ['--permission', ...allowArgs, '-e', probeCode],
       {
         env,
-        stdio: 'ignore',
+        stdio: ['ignore', 'ignore', 'pipe'],
+        encoding: 'utf8',
         timeout: 5000,
         windowsHide: true,
       },
     )
-    cachedPermissionSupport = res.status === 0 && !res.error
-  } catch {
-    cachedPermissionSupport = false
+    supported = res.status === 0 && !res.error
+    if (!supported) {
+      const reason = summarizeProbeFailure(res)
+      warn(`[sandbox-permission] Disabling Node --permission: allowlist read probe failed (${reason}); running QuickJS WASM sandbox without --permission.`)
+    }
+  } catch (err) {
+    warn(`[sandbox-permission] Disabling Node --permission: allowlist read probe threw (${err?.message ?? err}); running QuickJS WASM sandbox without --permission.`)
+    supported = false
   }
-  return cachedPermissionSupport
+  return record(supported)
 }
