@@ -1,6 +1,6 @@
 import { Context } from '@deepseek-ai/cordis'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
-import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { LlmAdapter, LlmError, createUserMessage } from '@deepseek-ai/dsh-llm'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -285,6 +285,13 @@ describe('orderToolsByStability (cross-Bot prefix cache sharing)', () => {
 
     const seenRequests = []
     class CaptureAdapter extends LlmAdapter {
+      providerInfo(provider) { return { id: provider, name: provider === 'order-test' ? 'Order Test' : provider } }
+      imageRequestTarget(provider, model, image) {
+        if (provider === 'order-test' && model === '') {
+          throw new LlmError(`pi-ai provider "${provider}" has no configured model ""`, 'UNKNOWN_MODEL')
+        }
+        return super.imageRequestTarget(provider, model, image)
+      }
       async resolveModel(provider, id) {
         return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100_000 } }
       }
@@ -294,6 +301,9 @@ describe('orderToolsByStability (cross-Bot prefix cache sharing)', () => {
       }
     }
     root.llm.registerAdapter(['order-test', 'local-codex-cli'], new CaptureAdapter())
+    root.llm.registerConfigurableProviders([
+      { provider: 'order-test', displayName: 'Order Test', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'order-test'], declared: true },
+    ])
 
     const rt = createRuntime(root, { home, mcpToolLoading: 'eager', browserExecutablePath: process.execPath })
     await rt.load()
