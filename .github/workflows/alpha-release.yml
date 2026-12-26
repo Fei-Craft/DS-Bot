@@ -795,6 +795,8 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     env:
       GH_TOKEN: ${{ github.token }}
       ALPHA_VERSION: ${{ needs.plan.outputs.version }}
@@ -901,6 +903,20 @@ jobs:
               --notes-file "$RUNNER_TEMP/body.md"
           fi
           node scripts/release-upload.mjs "$ALPHA_TAG" "$RUNNER_TEMP"/packages/* "$RUNNER_TEMP"/attach/*
+      - name: Attest Alpha release binaries provenance
+        # Only attest when the workflow OIDC subject (github.sha) matches dev_sha.
+        # Scheduled runs start on the default branch (main) while building dev_sha,
+        # so attesting them would bind Alpha binaries to main's commit.
+        if: github.event_name != 'schedule' && needs.plan.outputs.dev_sha == github.sha
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/packages/ds-bot-*.tgz
+            ${{ runner.temp }}/packages/DS-Bot-*.exe
+            ${{ runner.temp }}/packages/DS-Bot-*.zip
+            ${{ runner.temp }}/packages/DS-Bot-*.AppImage
+            ${{ runner.temp }}/packages/DS-Bot-*.deb
+            ${{ runner.temp }}/packages/DS-Bot-*.apk
 
   publish-npm:
     name: Publish ds-bot@alpha to npm
@@ -951,6 +967,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     defaults:
       run:
         shell: bash
@@ -991,4 +1009,11 @@ jobs:
           set -euo pipefail
           node scripts/release-upload.mjs "$ALPHA_TAG" "$RUNNER_TEMP"/attach/*
           node scripts/release-upload.mjs "$ALPHA_TAG" "$RUNNER_TEMP"/packages/*
-          gh release edit "$ALPHA_TAG" --notes-file "$RUNNER_TEMP/body.md"
+      - name: Attest Alpha macOS x64 archive provenance
+        # Only attest when the workflow OIDC subject (github.sha) matches dev_sha.
+        if: github.event_name != 'schedule' && needs.plan.outputs.dev_sha == github.sha
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ runner.temp }}/packages/DS-Bot-*-mac-x64.zip
+      - name: Refresh the download table on the Alpha release
+        run: gh release edit "$ALPHA_TAG" --notes-file "$RUNNER_TEMP/body.md"
