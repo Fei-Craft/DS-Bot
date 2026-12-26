@@ -557,6 +557,58 @@ test('skillProblem re-validates edit permission for updates when an editable che
   assert.equal(skillProblem(create, { skills, learned, editable: () => false }), undefined)
 })
 
+test('skillProblem rejects non-string names (including arrays of grandfathered skills) and allows retiring grandfathered skills', async () => {
+  const { CONNECTOR_IDS } = await import('../src/host/capabilities.js')
+  const hadFeishu = CONNECTOR_IDS.has('feishu')
+  CONNECTOR_IDS.add('feishu')
+  try {
+    const skills = {
+      feishu: { kind: 'skill', name: 'feishu', description: 'Old Feishu SOP', content: 'Follow old checklist.' },
+    }
+    const learned = ['feishu']
+    for (const badName of [['feishu'], { toString: null }, 123, null, undefined]) {
+      assert.equal(
+        skillProblem({
+          action: 'update',
+          name: badName,
+          description: 'Updated Feishu SOP',
+          content: 'Follow new checklist.',
+          why: 'New step observed.',
+        }, { skills, learned }),
+        'the skill name must be a string',
+      )
+      assert.equal(
+        skillProblem({
+          action: 'retire',
+          name: badName,
+          why: 'Superseded by AGENTS.md.',
+        }, { skills, learned }),
+        'the skill name must be a string',
+      )
+    }
+    assert.equal(
+      skillProblem({
+        action: 'update',
+        name: 'feishu',
+        description: 'Updated Feishu SOP',
+        content: 'Follow new checklist.',
+        why: 'New step observed.',
+      }, { skills, learned }),
+      undefined,
+    )
+    assert.equal(
+      skillProblem({
+        action: 'retire',
+        name: 'feishu',
+        why: 'Superseded by AGENTS.md.',
+      }, { skills, learned }),
+      undefined,
+    )
+  } finally {
+    if (!hadFeishu) CONNECTOR_IDS.delete('feishu')
+  }
+})
+
 test('short turns do not mark a Bot chat; a longer turn marks it for review', async t => {
   const short = await startRuntime({ config: { learningTimes: { minTurnMs: 60_000, idleMs: 60_000 } } })
   t.after(() => short.stop())

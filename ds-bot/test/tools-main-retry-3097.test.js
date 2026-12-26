@@ -15,6 +15,7 @@ import {
   BOT_TOOLS_RETRY_MAX_MS,
   retryBotToolsDelayMs,
 } from '../src/host/tools.js'
+import { cleanup } from './cleanup.js'
 import { fakeContext } from './fake-ctx.js'
 
 const MAIN_ADMIN_TOOLS = ['create_bot', 'stop_bot', 'create_group', 'delete_group']
@@ -353,10 +354,10 @@ test('#3097 lock takeover refresh and adoptLiveWork resync Main Bot tools even a
     token: 'test-lock-holder',
     since: Date.now(),
   }))
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+  cleanup(t, () => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
 
   const hostB = startHost({ home: dir })
-  t.after(hostB.stop)
+  cleanup(t, hostB.stop)
   await hostB.rt.load()
   assert.notEqual(hostB.rt.readOnly(), undefined, 'host B starts read-only while another host holds state.lock')
 
