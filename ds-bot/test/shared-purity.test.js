@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { accentInk, accentIn, BUILT_IN_THEMES, darkAccent, derivePaletteTokens, DARK_INK, lightAccent, resolveInkColor, resolveThemes, rgba } from '../src/shared/theme-palette.js'
-import { ACCENTS, INKS, isAccent } from '../src/shared/inks.js'
+import { accentInk, accentIn, botTintStyle, bubbleTint, BUILT_IN_THEMES, darkAccent, derivePaletteTokens, DARK_INK, lightAccent, resolveInkColor, resolveThemes, rgba } from '../src/shared/theme-palette.js'
+import { ACCENT_INKS, accentPreset, ACCENTS, INKS, isAccent } from '../src/shared/inks.js'
 import { acceptValue } from '../src/shared/settings-intent.js'
 import { SPRINGS, springOf } from '../src/shared/motion-springs.js'
 import { canCallEndpoint } from '../src/shared/browser-endpoints.js'
 import { contrast } from '../src/shared/appearance.js'
-import { themesOf, themeVars } from '../src/client/themes.js'
+import { themeCss, themesOf, themeVars } from '../src/client/themes.js'
+import { remoteState } from '../src/host/phone.js'
 
 // The shared/ modules the phone imports must stay platform-pure: Metro and React
 // Native have no Node builtins, and Node tests have no DOM. A leak either way breaks
@@ -185,4 +186,52 @@ test('canCallEndpoint allows everything natively and only allowlisted endpoints 
   assert.equal(canCallEndpoint('secret-cancel', 'web'), true)
   assert.equal(canCallEndpoint('learning-answer', 'web'), false)
   assert.equal(canCallEndpoint('anything', undefined), true)
+})
+
+test('your bubble follows a picked accent only in a theme whose bubble is the tint of its accent', () => {
+  for (const [modeName, dark] of [['light', false], ['dark', true]]) {
+    const deepseek = BUILT_IN_THEMES.deepseek[modeName]
+    assert.equal(derivePaletteTokens(deepseek, dark).user, deepseek.user)
+    for (const id of ACCENT_INKS) {
+      const { user, userInk } = derivePaletteTokens(deepseek, dark, ACCENTS[id][dark ? 1 : 0])
+      assert.ok(contrast(userInk, user) >= 4.5, `${id} ${modeName}`)
+      if (id !== 'deepseek') assert.notEqual(user, deepseek.user, id)
+    }
+    const mono = BUILT_IN_THEMES.mono[modeName]
+    assert.equal(derivePaletteTokens(mono, dark, ACCENTS.rose[0]).user, mono.user)
+  }
+})
+
+test('a phone gets a preset accent as a color, which reads back as the preset', () => {
+  for (const id of ACCENT_INKS) {
+    const state = { prefs: { theme: 'deepseek', accent: id } }
+    const sent = remoteState(state).prefs.accent
+    assert.match(sent, /^#[0-9A-F]{6}$/)
+    assert.equal(accentPreset(sent), id)
+    assert.equal(state.prefs.accent, id)
+    assert.equal(remoteState(state, { browser: true }).prefs.accent, id)
+  }
+  assert.equal(remoteState({ prefs: { accent: '#123456' } }).prefs.accent, '#123456')
+})
+
+test('in a chat with a Bot your bubble takes its color, equally strong and readable for every color', () => {
+  for (const name of [...Object.keys(INKS), 'kimi', undefined, '#ffff00', '#0000ff', '#ffffff', '#000000']) {
+    const tint = botTintStyle(name)
+    for (const slot of ['light', 'dark']) {
+      assert.ok(contrast('#141414', tint[`--bt-bot-${slot}-pale`]) >= 10, `${name} ${slot} pale`)
+      assert.ok(contrast('#f2f2f2', tint[`--bt-bot-${slot}-deep`]) >= 7, `${name} ${slot} deep`)
+    }
+  }
+  assert.notEqual(botTintStyle('rose')['--bt-bot-light-pale'], botTintStyle('sky')['--bt-bot-light-pale'])
+  assert.equal(botTintStyle('deepseek')['--bt-bot-light-pale'], BUILT_IN_THEMES.deepseek.light.user)
+  const css = themeCss(BUILT_IN_THEMES.deepseek)
+  assert.ok(css.includes('html body .bt-bot-tint{--bt-user:var(--bt-bot-light-pale)}'))
+  assert.ok(css.includes('html body[data-ds-dark-theme] .bt-bot-tint{--bt-user:var(--bt-bot-dark-deep)}'))
+  // A theme that names its own bubble color keeps it.
+  assert.ok(!themeCss(BUILT_IN_THEMES.mono).includes('bt-bot-tint'))
+  // One mode with its own bubble color keeps it while the other follows the Bot.
+  const { deepseek } = BUILT_IN_THEMES
+  const mixed = themeCss({ ...deepseek, dark: { ...deepseek.dark, user: '#445566' } })
+  assert.ok(mixed.includes('html body[data-ds-dark-theme] .bt-bot-tint{--bt-user:#445566}'))
+  assert.equal(bubbleTint(deepseek.dark.accent, true), deepseek.dark.user)
 })

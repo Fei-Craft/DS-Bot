@@ -78,6 +78,8 @@ function GoalPanel({ goal, view, room, roster, actions, working }) {
   const sec = (key, label, ...body) => h('div', { key, className: 'bt-goal-sec' },
     h('div', { className: 'bt-goal-sub' }, label), ...body.map((line, i) => h('div', { key: i, className: 'bt-goal-text' }, line)))
   const hasChecks = goal.objective !== undefined || goal.acceptance !== undefined || goal.constraints?.length > 0
+  // A reached goal opens on its result; the stages behind it wait with the checks.
+  const showStages = view.stages.length > 0 && (view.status !== 'complete' || checks || !hasChecks)
   const admin = roster.byId?.[room.admin]?.name ?? t('a Bot')
   const stopWork = () => void Promise.resolve(actions.stopRoomWork(room.id)).catch(error => actions.reportError(error, 'stop'))
   return h('div', { className: 'bt-goal-panel', role: 'region', 'aria-label': view.title },
@@ -90,7 +92,7 @@ function GoalPanel({ goal, view, room, roster, actions, working }) {
           goal.evidence ? h('div', { className: 'bt-goal-line' }, goal.evidence) : null,
           view.status === 'stopped' && goal.reason ? h('div', { className: 'bt-goal-line' }, goal.reason) : null)
         : null,
-    view.stages.length > 0 ? h('div', { className: 'bt-goal-stages', role: 'group', 'aria-label': t('Stages') },
+    showStages ? h('div', { className: 'bt-goal-stages', role: 'group', 'aria-label': t('Stages') },
       view.stages.map((stage, i) => h('div', {
         key: stage.n, className: 'bt-goal-stage',
         'data-step': stage.kind === 'current' && (view.status === 'paused' || view.idle === true) ? 'waiting' : stage.kind,
@@ -102,7 +104,7 @@ function GoalPanel({ goal, view, room, roster, actions, working }) {
       },
       h('span', { className: 'bt-goal-node', 'aria-hidden': true }, stage.status === 'passed' ? h(CheckIcon) : null),
       h('span', { className: 'bt-goal-stitle' }, stage.title)),
-      i === selected ? h('div', { className: 'bt-goal-bstage' },
+      i === selected && (stage.acceptance || stage.tasks.length > 0 || (stage.evidence !== undefined && stage.status === 'passed') || (i === at && stage.reworks > 0 && stage.feedback)) ? h('div', { className: 'bt-goal-bstage' },
         stage.acceptance ? h('div', { className: 'bt-goal-line' }, t('Done when: {text}', { text: stage.acceptance })) : null,
         i === at && stage.reworks > 0 && stage.feedback
           ? h('div', { className: 'bt-goal-rw' }, stage.reworks > 1
@@ -306,7 +308,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-goal-lead{display:flex;flex-direction:column;gap:2px;padding:2px 16px 8px 39.5px;font-size:13px;line-height:18px}
 /* The stages by name; the selected one unfolds under its own row. */
 .bt-goal-stages{display:flex;flex-direction:column;padding:0 6px 8px}
-.bt-goal-step{display:flex;align-items:center;gap:12px;width:100%;min-height:32px;padding:6px 10px 6px 5.5px;border:0;border-radius:10px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease}
+.bt-goal-step{display:flex;align-items:center;gap:12px;width:100%;min-height:28px;padding:5px 10px 5px 5.5px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease}
 .bt-goal-step:hover{background:var(--bt-hover)}
 .bt-goal-step:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-goal-step[aria-current]{color:var(--bt-ink);font-weight:500}
@@ -318,7 +320,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-goal-stage[data-step=current] .bt-goal-node::before{border:0;background:var(--bt-accent)}
 .bt-goal-stage[data-step=waiting] .bt-goal-node::before{border:0;background:var(--bt-ink-3)}
 .bt-island[data-idle] .bt-goal-stage[data-step=waiting] .bt-goal-node::before{background:var(--bt-star)}
-.bt-goal-bstage{display:flex;flex-direction:column;gap:4px;padding:0 10px 10px 33.5px;font-size:13px;line-height:18px;animation:bt-veil-in .22s ease-out backwards}
+.bt-goal-bstage{display:flex;flex-direction:column;gap:2px;padding:0 10px 8px 33.5px;font-size:13px;line-height:18px;animation:bt-veil-in .22s ease-out backwards}
 .bt-goal-back{flex:none;border:0;background:none;padding:0;font:inherit;font-size:12px;line-height:16px;color:var(--bt-accent);cursor:pointer}
 .bt-goal-btext{overflow-wrap:anywhere}
 .bt-goal-line{min-width:0;font-size:12px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
@@ -327,7 +329,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-goal-rw{font-size:12px;line-height:18px;color:var(--bt-ink);overflow-wrap:anywhere}
 .bt-goal-text{overflow-wrap:anywhere}
 .bt-goal-rules{margin:0;padding-left:18px}
-.bt-goal-tasks{display:flex;flex-direction:column;gap:8px;margin-top:6px}
+.bt-goal-tasks{display:flex;flex-direction:column;gap:5px;margin-top:5px}
 .bt-goal-task{display:flex;align-items:flex-start;gap:8px;min-width:0}
 .bt-goal-task[data-task=pending]{opacity:.55}
 .bt-goal-tav{position:relative;flex:none;display:inline-flex;margin-top:1px}

@@ -293,6 +293,8 @@ test('the bottom row offers the right controls per goal state', () => {
   assert.equal(complete.includes('Clear'), true)
   assert.equal(complete.includes('all done'), true)
   assert.equal(complete.includes('Pause'), false)
+  // A reached goal opens on its result; its stages wait with the checks.
+  assert.equal(all(panel({ status: 'complete', stages: stages().map(stage => ({ ...stage, status: 'passed' })), current: 4, summary: 'all done' }), 'bt-goal-step').length, 0)
   const drafting = text(panel({ status: 'drafting', stages: [], current: -1, brief: 'ship v2' }))
   assert.equal(drafting.includes('Cancel'), true)
   assert.equal(drafting.includes('ship v2'), true)
@@ -382,4 +384,11 @@ test('the ring says how far the goal is, and turns into a check once it is reach
 test('the closed bar shows only the members at work; the pill already shows everyone', () => {
   const node = renderHeader(team(running()), {}, { rooms: { r1: [] }, bots: {}, approvals: [] })
   assert.equal(all(node, 'bt-goal-face').length, 1)
+})
+
+test('a stage with nothing to tell unfolds no empty space', () => {
+  const bare = stages().map(stage => ({ ...stage, acceptance: '', evidence: undefined, feedback: undefined, reworks: 0, tasks: [] }))
+  const panel = find(renderHeader(team(running({ stages: bare })), { goalOpen: 'r1' }), 'bt-goal-panel')
+  assert.equal(all(panel, 'bt-goal-step').length, 4)
+  assert.equal(find(panel, 'bt-goal-bstage'), null)
 })

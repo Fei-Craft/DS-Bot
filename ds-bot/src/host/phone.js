@@ -54,6 +54,7 @@ import {
   normalizeStrictIssuer,
   relayAuthInfoUrl,
 } from '../shared/cloud-auth-issuer.js'
+import { ACCENT_INKS, legacyAccent } from '../shared/inks.js'
 import { computerOnlyError, unclassifiedRemoteError } from '../shared/remote-endpoints.js'
 
 const RAW_BYTES = Symbol.for('dsbot.host.rawBytes')
@@ -243,6 +244,9 @@ const invalid = message => Object.assign(new Error(message), { code: 'bot/invali
 export function remoteState(state, { browser = false } = {}) {
   if (!state || typeof state !== 'object') return state
   let next = state
+  if (!browser && ACCENT_INKS.includes(next.prefs?.accent)) {
+    next = { ...next, prefs: { ...next.prefs, accent: legacyAccent(next.prefs.accent) } }
+  }
   if (Object.hasOwn(next, 'userQuestions') || Object.hasOwn(next, 'sessionQueues') || Object.hasOwn(next, 'cloudAuth')) {
     next = { ...next }
     delete next.userQuestions

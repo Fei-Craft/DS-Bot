@@ -16,9 +16,9 @@ export const ACCENT_INKS = ['deepseek', 'charcoal', 'graphite', 'rose', 'sky', '
 // screen, so past the brand blue the hues share one lightness and chroma per mode, and
 // white text reads on each light value.
 export const ACCENTS = {
-  deepseek: INKS.deepseek, charcoal: ['#202225', '#E7E8EB'], graphite: ['#586478', '#A4AEC2'],
-  rose: ['#D43665', '#F17993'], sky: ['#007DA4', '#54C1E3'], tangerine: ['#C6501A', '#F59359'],
-  cobalt: ['#204CA4', '#639AE4'],
+  deepseek: INKS.deepseek, charcoal: ['#202225', '#E7E8EB'], graphite: ['#5B6678', '#A9B2C3'],
+  rose: ['#E11D62', '#FF7D97'], sky: ['#0A7FBF', '#45C1F0'], tangerine: ['#D04500', '#FF9A57'],
+  cobalt: ['#1D4ED8', '#5FA0FF'],
 }
 // The preset a saved accent names. A preset is saved as its id; before that, Settings
 // saved the ink's exact uppercase light value (LEGACY: INKS light values), which still
@@ -26,6 +26,9 @@ export const ACCENTS = {
 export const accentPreset = accent => (typeof accent !== 'string' ? undefined
   : ACCENT_INKS.includes(accent) ? accent
   : ACCENT_INKS.find(id => INKS[id][0] === accent))
+// Phone apps from before preset ids take a saved accent as a color. The preset's old
+// saved value is one, and accentPreset reads it back as the preset.
+export const legacyAccent = accent => (ACCENT_INKS.includes(accent) ? INKS[accent][0] : accent)
 // Renamed ink ids still found in saved Bots and Bot-to-Bot replies (LEGACY: old id → new id).
 const LEGACY_INKS = { kimi: 'charcoal', zai: 'graphite', minimax: 'rose', stepfun: 'sky', mimo: 'tangerine', qwen: 'cobalt' }
 export const isHex = color => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)

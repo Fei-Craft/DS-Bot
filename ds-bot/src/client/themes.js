@@ -1,11 +1,11 @@
-import { isHex } from '../shared/inks.js'
+import { isHex, luminance } from '../shared/inks.js'
 import { SHAPES, markupCache, maskCache, bumpShapeRevision } from '../shared/characters.js'
 import { createSource } from './sources.js'
 import { BASE_KEYS, contrast, READABLE, THEME_KEYS } from '../shared/appearance.js'
 import { FONT_RANGES, FONT_ROUTE, REPLY_FACES, REPLY_FAMILY } from '../shared/reply-fonts.js'
-import { accentIn, accentInk, BUILT_IN_THEMES, darkAccent, derivePaletteTokens, lightAccent, rgba, resolveThemes } from '../shared/theme-palette.js'
+import { accentInk, bubbleFollows, bubbleTint, BUILT_IN_THEMES, darkAccent, derivePaletteTokens, lightAccent, rgba, resolveThemes } from '../shared/theme-palette.js'
 
-export { accentIn, darkAccent }
+export { accentIn, botTintStyle, darkAccent } from '../shared/theme-palette.js'
 
 // -------------------------------------------------------------------------
 // Themes. A theme names eight colors per mode; every `--bt-*` variable and the shell
@@ -81,6 +81,13 @@ export function followBasics(mode, change) {
   if (user !== userText || user === undefined) {
     if (user !== undefined) next.user = next[user]
     if (userText !== undefined) next.userText = next[userText]
+  }
+  // A bubble that is the tint of the accent (DeepSeek) stays one, for the new text color.
+  if (bubbleFollows(mode)) {
+    const onDark = luminance(next.text) > 0.4
+    next.user = bubbleTint(next.accent, onDark)
+    next.userText = [next.text, onDark ? '#ffffff' : '#141414'].find(color => contrast(color, next.user) >= READABLE)
+    return next
   }
   // One of the pair keeps its own color (Moonlight's blue bubble): the other one follows
   // whichever basic color reads on it, when the one it sat on no longer does.
@@ -189,9 +196,19 @@ export function themeVars(mode, dark, accent = mode.accent) {
 }
 const declarations = vars => Object.entries(vars).map(([name, value]) => `${name}:${value}`).join(';')
 // `html body` outranks the base sheet's `body` rules without !important.
+// In a chat with one Bot your bubble takes that Bot's color, in the modes whose bubble follows
+// (bubbleFollows). The chat's root carries the Bot's tints (botTintStyle).
+const botBubbleCss = ({ light, dark }) => {
+  if (!bubbleFollows(light) && !bubbleFollows(dark)) return ''
+  const rule = (mode, scope, slot) => {
+    const { user, userOnDark, userFollows } = derivePaletteTokens(mode, scope !== '')
+    return `html body${scope}.bt-bot-tint,html body${scope} .bt-bot-tint{--bt-user:${userFollows ? `var(--bt-bot-${slot}-${userOnDark ? 'deep' : 'pale'})` : user}}\n`
+  }
+  return rule(light, '', 'light') + rule(dark, '[data-ds-dark-theme]', 'dark')
+}
 export const themeCss = (theme, accent) => `html body{${declarations(themeVars(theme.light, false, lightAccent(accent) ?? theme.light.accent))}}
 html body[data-ds-dark-theme]{${declarations(themeVars(theme.dark, true, darkAccent(accent) ?? theme.dark.accent))}}
-${theme.css ?? ''}`
+${botBubbleCss(theme)}${theme.css ?? ''}`
 // `surfaces` replaces the base and sidebar fills, so a background shows through DSH's frame too.
 export const shellTokens = ({ light, dark }, surfaces = { light, dark }) => ({
   '--dsw-alias-bg-base': { light: surfaces.light.bg, dark: surfaces.dark.bg },

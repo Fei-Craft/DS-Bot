@@ -1,4 +1,4 @@
-import { accentIn, DANGER_DARK, derivePaletteTokens, resolveInkColor, resolveThemes, rgba } from '../../../ds-bot/src/shared/theme-palette.js'
+import { accentIn, bubbleTint, DANGER_DARK, derivePaletteTokens, resolveInkColor, resolveThemes, rgba } from '../../../ds-bot/src/shared/theme-palette.js'
 import { springOf, SPRINGS } from '../../../ds-bot/src/shared/motion-springs.js'
 
 // The phone palette derives from the same eight theme colors as the desktop team
@@ -24,7 +24,7 @@ export interface Palette {
   line: string; line2: string; lineWeak: string
   hover: string; active: string
   accent: string; accentInk: string
-  user: string; userInk: string
+  user: string; userInk: string; userFollows: boolean; userOnDark: boolean
   tagBg: string; tagInk: string
   warn: string
   knob: string
@@ -43,7 +43,7 @@ export function palette(dark: boolean, prefs?: ThemePrefs): Palette {
     line: tokens.line, line2: tokens.line2, lineWeak: rgba(mode.text, 0.1),
     hover: tokens.hover, active: tokens.active,
     accent: tokens.accent, accentInk: tokens.accentInk,
-    user: tokens.user, userInk: tokens.userInk,
+    user: tokens.user, userInk: tokens.userInk, userFollows: tokens.userFollows, userOnDark: tokens.userOnDark,
     tagBg: tokens.tagBg, tagInk: tokens.tagInk,
     warn: tokens.warn,
     knob: '#ffffff',
@@ -51,6 +51,12 @@ export function palette(dark: boolean, prefs?: ThemePrefs): Palette {
     green: dark ? '#57cb8d' : '#158d57',
     star: dark ? '#f1b047' : '#f29d1f',
   }
+}
+
+// In a chat with one Bot your bubble takes that Bot's color, when the theme's bubble follows
+// (shared/theme-palette.js bubbleFollows), as on the desktop.
+export function botPalette(p: Palette, color: string | undefined, dark: boolean): Palette {
+  return p.userFollows ? { ...p, user: bubbleTint(resolveInkColor(color, dark), p.userOnDark) } : p
 }
 
 // A Bot's color, resolved the way names and marks do on the desktop (shared/inks.js

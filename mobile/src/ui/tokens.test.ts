@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { inkColor, palette, springOf, SPRING_LIST, SPRING_POP, SPRING_SHAPE, SPRING_STRETCH, SPRING_TAP, SHARED_SPRINGS } from './tokens-core.ts'
-import { accentIn, accentInk, BUILT_IN_THEMES, DARK_INK, darkAccent, resolveThemes } from '../../../ds-bot/src/shared/theme-palette.js'
+import { botPalette, inkColor, palette, springOf, SPRING_LIST, SPRING_POP, SPRING_SHAPE, SPRING_STRETCH, SPRING_TAP, SHARED_SPRINGS } from './tokens-core.ts'
+import { accentIn, accentInk, botTintStyle, BUILT_IN_THEMES, DARK_INK, darkAccent, resolveThemes } from '../../../ds-bot/src/shared/theme-palette.js'
 import { SPRINGS } from '../../../ds-bot/src/shared/motion-springs.js'
 
 const deepseekTheme = { light: { accent: '#4d6bfe' }, dark: { accent: '#4d6bfe' } }
@@ -15,7 +15,7 @@ test('accentInk keeps 4.2 white contrast or falls back to dark ink, like the des
 
 test('darkAccent lifts preset identities and legacy preset values to their dark palette, as on the desktop', () => {
   assert.equal(darkAccent('charcoal'), '#E7E8EB')
-  assert.equal(darkAccent('graphite'), '#A4AEC2')
+  assert.equal(darkAccent('graphite'), '#A9B2C3')
   // Legacy saves hold the uppercase ink light value; a lowercase variant is a custom color.
   assert.equal(darkAccent('#4D6BFE'), '#6A84FF')
   assert.equal(darkAccent('#4d6bfe'), '#4d6bfe')
@@ -110,4 +110,14 @@ test('the phone no longer reads the desktop client theme module', async () => {
   const shell = readFileSync(new URL('./tokens.ts', import.meta.url), 'utf8')
   assert.doesNotMatch(shell, /client\/themes/)
   assert.match(shell, /export \* from '\.\/tokens-core\.ts'/)
+})
+
+test('in a chat with a Bot your bubble takes its color, as on the desktop', () => {
+  for (const [dark, name] of [[false, '--bt-bot-light-pale'], [true, '--bt-bot-dark-deep']] as const) {
+    const p = palette(dark)
+    for (const color of ['rose', 'sky', undefined]) assert.equal(botPalette(p, color, dark).user, botTintStyle(color)[name])
+    // A theme that names its own bubble color keeps it.
+    const mono = palette(dark, { theme: 'mono' })
+    assert.equal(botPalette(mono, 'rose', dark).user, mono.user)
+  }
 })

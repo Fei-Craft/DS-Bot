@@ -18,6 +18,7 @@ import { isSameLiveTarget, resolveRosterBot } from './live/target.js'
 import { EarlierUserAttachments } from './user-message.js'
 import { IslandNotice, IslandPod } from './ui/island.js'
 import { viewBottom } from './motion.js'
+import { botTintStyle } from '../shared/theme-palette.js'
 import { t } from './i18n.js'
 
 // -------------------------------------------------------------------------
@@ -415,6 +416,16 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     document.body.dataset.btRoom = ''
     return () => { delete document.body.dataset.btRoom }
   }, [isRoomHeader])
+  // The app puts the Bot's tint on `.dsb-chat` (app/ui/src/chat.js); here the body carries it.
+  const tintColor = bot === undefined ? undefined : bot.color ?? 'gray'
+  useEffect(() => {
+    if (tintColor === undefined || typeof document === 'undefined' || document.documentElement?.hasAttribute?.('data-dsb-desktop')) return undefined
+    const { classList, style } = document.body
+    if (!classList || !style?.setProperty) return undefined
+    for (const [name, value] of Object.entries(botTintStyle(tintColor))) style.setProperty(name, value)
+    classList.add('bt-bot-tint')
+    return () => { classList.remove('bt-bot-tint') }
+  }, [tintColor])
   const memoryNotice = !away && notice && changed !== null && roster.memory !== false
   const showGoal = room !== undefined && !away && (goal !== undefined || goalCompose)
   const showApprovals = approvalTargetId !== undefined && !away && approvals.length > 0
