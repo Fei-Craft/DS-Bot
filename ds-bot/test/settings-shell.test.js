@@ -1253,6 +1253,94 @@ test('installSettingsShell mounts open-document on late-arriving DSH 0.4 remote:
   assert.ok(disposedCount >= 2)
 })
 
+test('settings.open shortcut and mirror close are blocked while settingsSaving is true', () => {
+  let command = null
+  let mirrorStore = null
+  const slots = {
+    inject: (_name, fn) => {
+      const off = fn()
+      return () => off?.()
+    },
+    register: (entry) => {
+      if (entry.name === 'sidebar.settings' && entry.store?.create) {
+        mirrorStore = entry.store.create()
+      }
+      return () => {}
+    },
+    entries: () => [],
+    getVersion: () => 0,
+    subscribe: () => () => {},
+    declare: () => () => {},
+  }
+  const ctx = {
+    slots,
+    reflect: { props: {} },
+    get: () => undefined,
+    inject: (deps, fn) => {
+      const cleanups = []
+      if (deps.includes('shortcuts')) {
+        fn({
+          shortcuts: {
+            register: (spec) => { command = spec; return () => {} },
+          },
+          effect: (cb) => {
+            const off = cb()
+            if (typeof off === 'function') cleanups.push(off)
+          },
+        })
+      }
+      return { dispose: () => { for (const c of cleanups.reverse()) c() } }
+    },
+    effect: (fn) => {
+      const off = fn()
+      return typeof off === 'function' ? off : () => {}
+    },
+  }
+  let closeCalls = 0
+  let snap = { settings: { page: 'appearance', id: null }, settingsSaving: true, releaseNotes: null }
+  const listeners = new Set()
+  const ui = {
+    getSnapshot: () => snap,
+    subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn) },
+    set: (next) => { snap = next; for (const fn of listeners) fn() },
+  }
+  const actions = {
+    openSettings: () => {},
+    closeSettings: () => {
+      closeCalls += 1
+      if (!snap.settingsSaving) ui.set({ ...snap, settings: null })
+    },
+  }
+  const installed = shell.installSettingsShell(ctx, {
+    face: () => ({}),
+    actions,
+    ui,
+    held: { set: () => {} },
+  })
+  try {
+    assert.ok(command, 'settings.open shortcut must register')
+    assert.ok(mirrorStore, 'sidebar.settings mirror store must be created')
+
+    // While saving: global shortcut is blocked and mirror close is a no-op.
+    const blocked = command.resolve({ modal: 'settings' })
+    assert.equal(blocked.status, 'blocked')
+    assert.equal(blocked.reason, 'modal')
+    mirrorStore.actions.close()
+    assert.equal(closeCalls, 0)
+    assert.notEqual(ui.getSnapshot().settings, null)
+
+    // Once saving settles: both global shortcut and mirror close dismiss Settings.
+    ui.set({ ...snap, settingsSaving: false })
+    const res = command.resolve({ modal: 'settings' })
+    assert.equal(res.status, 'handled')
+    res.run()
+    assert.equal(closeCalls, 1)
+    assert.equal(ui.getSnapshot().settings, null)
+  } finally {
+    installed.dispose()
+  }
+})
+
 test('DSH plugin mode with native ui-settings-general active never crashes companion fibers on duplicate registrations', () => {
   const makeFullRig = ({ preRegisterDsh = true, ready = true } = {}) => {
     const declared = new Map(ready ? [['sidebar.settings', {}], ['shell.overlay', { kind: 'list' }]] : [])

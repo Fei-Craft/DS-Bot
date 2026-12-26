@@ -21,11 +21,14 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   const [arrival, setArrival] = useState(null)
   const frameRef = useRef(null)
   const pagesRef = useRef(null)
+  const savingRef = useRef(false)
+  const onSavingChange = useCallback((saving) => { savingRef.current = saving }, [])
   const open = useCallback((hit) => {
     setArrival(hit === null ? null : { ...hit })
     setOpened(true)
   }, [])
   const close = useCallback(() => {
+    if (savingRef.current) return
     pagesRef.current?.dismissTour()
     actions.closeSettings()
   }, [actions])
@@ -33,7 +36,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
     roster, actions, dsh, extra: dshPages(dsh), hasSurface: typeof actions.setSurface === 'function', pageAvailable: settingsPageAvailable({ actions, dsh }),
   }), [roster, actions, dsh])
   return h(SettingsIntent, {
-    context, useUpdate, leaving, frameRef, pagesRef, onOpen: open, onClose: close,
+    context, useUpdate, leaving, frameRef, pagesRef, onOpen: open, onClose: close, onSavingChange,
     pages: opened || direct
       ? ({ covered, leave, deviceSaves }) => h(MemoSettingsPages, { deviceSaves, handleRef: pagesRef, frameRef, page, id, roster, actions, useUpdate, leaving, dsh, arrival, covered, onMove: leave, close })
       : null,

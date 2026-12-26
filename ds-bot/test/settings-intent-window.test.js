@@ -22,7 +22,7 @@ const { outputFiles } = await build({
       export { searchHits } from './src/client/settings-palette.js'
       export { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, evalCssLength, pagesBox, raceWith, readCssLength } from './src/client/settings-intent.js'
       export { intentCatalog, intentSpecs, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls } from './src/client/settings-intent-model.js'
-      export { liveBlocks } from './src/client/settings-live.js'
+      export { LiveSettings, liveBlocks, settingSelector } from './src/client/settings-live.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
       export { drawRimMap } from './src/client/ui/liquid.js'
       export { installLastStyles, installStyles } from './src/client/style-install.js'
@@ -49,10 +49,28 @@ globalThis.matchMedia = window.matchMedia
 window.HTMLElement.prototype.scrollIntoView = () => {}
 after(() => window.close())
 
+let onStateUpdate = null
+const wrappedSetters = new WeakMap()
+const trackedReact = {
+  ...React,
+  useState(initial) {
+    const [value, setValue] = React.useState(initial)
+    let wrapped = wrappedSetters.get(setValue)
+    if (!wrapped) {
+      wrapped = (...args) => {
+        onStateUpdate?.()
+        return setValue(...args)
+      }
+      wrappedSetters.set(setValue, wrapped)
+    }
+    return [value, wrapped]
+  },
+}
+
 const loaded = { exports: {} }
 new Function('module', 'exports', 'require', outputFiles[0].text)(loaded, loaded.exports, id => (
-  id === 'react' ? React : id === 'react-dom' ? ReactDOM : id === '@deepseek-ai/dsh-client-ui-primitives' ? { IconSettingsOutlineMedium: () => null } : req(id)))
-const { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, SettingsDialog, SettingsPages, TOUR_SEEN_KEY, disposeManagedStyles, drawRimMap, ensureManagedStyle, evalCssLength, installLastStyles, installStyles, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, pagesBox, planRows, previewRows, proposedChanges, raceWith, readCssLength, saveChanges, searchHits, settingControls, settingsRoute, settingsRoutePage } = loaded.exports
+  id === 'react' ? trackedReact : id === 'react-dom' ? ReactDOM : id === '@deepseek-ai/dsh-client-ui-primitives' ? { IconSettingsOutlineMedium: () => null } : req(id)))
+const { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, LiveSettings, SettingsDialog, SettingsPages, TOUR_SEEN_KEY, disposeManagedStyles, drawRimMap, ensureManagedStyle, evalCssLength, installLastStyles, installStyles, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, pagesBox, planRows, previewRows, proposedChanges, raceWith, readCssLength, saveChanges, searchHits, settingControls, settingSelector, settingsRoute, settingsRoutePage } = loaded.exports
 window.localStorage.setItem(TOUR_SEEN_KEY, '1')
 const { createRoot } = await import('react-dom/client')
 
@@ -691,6 +709,291 @@ test('the rim map bends only the edge, toward the middle', () => {
   assert.deepEqual(at(50, 20), [128, 128])
   assert.ok(at(0, 20)[0] > 128 && at(99, 20)[0] < 128)
   assert.ok(at(50, 0)[1] > 128 && at(50, 39)[1] < 128)
+})
+
+test('in paged mode, the close button and shared saving lock block closing while a save is under way and keep failure alerts and Undo', async () => {
+  let failBot
+  const savingLog = []
+  const ui = await open({
+    page: 'appearance',
+    plan: () => ({ items: [{ id: 'color-mode', value: 'dark' }, { id: 'bot:chief:role', value: 'Boss' }], note: '' }),
+    more: {
+      updateBot: () => new Promise((_, fail) => { failBot = () => fail(new Error('Not now')) }),
+      setSettingsSaving: value => savingLog.push(value),
+    },
+  })
+  await ui.type('dark, and call Chief the boss')
+  await ui.enter()
+  await ui.wait(400)
+  await ui.enter()
+  assert.equal(ui.phase(), 'saving')
+  assert.equal(savingLog.at(-1), true, 'saving state is published to host/store close paths')
+  const closeBtn = ui.$('.bt-settings-close')
+  assert.equal(closeBtn.disabled, true)
+  await ui.click('.bt-settings-close')
+  assert.equal(ui.closed(), 0)
+  await act(async () => failBot())
+  assert.equal(ui.phase(), 'plan')
+  assert.equal(savingLog.at(-1), false, 'saving state clears once save settles')
+  assert.deepEqual(ui.text('.bt-intent-item [role=alert]'), ['Not now'])
+  assert.ok(ui.$('.bt-intent-foot .bt-intent-said button'), 'Undo stays available after partial failure')
+  assert.equal(ui.$('.bt-settings-close').disabled, false)
+  await ui.click('.bt-settings-close')
+  assert.equal(ui.closed(), 1)
+})
+
+test('unmounting Settings while saving releases the shared settingsSaving lock', async () => {
+  const savingLog = []
+  const ui = await open({
+    page: 'appearance',
+    plan: () => ({ items: [{ id: 'color-mode', value: 'dark' }, { id: 'bot:chief:role', value: 'Boss' }], note: '' }),
+    more: {
+      updateBot: () => new Promise(() => {}),
+      setSettingsSaving: value => savingLog.push(value),
+    },
+  })
+  await ui.type('dark, and call Chief the boss')
+  await ui.enter()
+  await ui.wait(400)
+  await ui.enter()
+  assert.equal(ui.phase(), 'saving')
+  assert.equal(savingLog.at(-1), true)
+  await ui.close()
+  assert.equal(savingLog.at(-1), false, 'unmounting releases settingsSaving so closeSettings never sticks')
+})
+
+test('LiveSettings resets late across same-page queries after timeout and disconnects MutationObserver on direct resolution', async (t) => {
+  const RealObserver = globalThis.MutationObserver
+  const created = []
+  class TrackingObserver extends RealObserver {
+    constructor(callback) {
+      super(callback)
+      this.disconnected = false
+      created.push(this)
+    }
+    disconnect() {
+      this.disconnected = true
+      return super.disconnect()
+    }
+  }
+  globalThis.MutationObserver = TrackingObserver
+  window.MutationObserver = TrackingObserver
+  t.after(() => {
+    globalThis.MutationObserver = RealObserver
+    window.MutationObserver = RealObserver
+  })
+
+  const host = window.document.createElement('div')
+  window.document.body.append(host)
+  const root = createRoot(host)
+  cleanups.push(async () => { await act(async () => root.unmount()); host.remove() })
+
+  const env = {
+    roster: makeRoster(),
+    actions: { openSettings() {}, closeSettings() {}, setPrefs: async () => {}, folders: async () => ({ team: '/work' }) },
+    dsh: { items: [{ id: 'composer-enter' }], sections: [], renderSlot: () => null },
+  }
+  const renderLive = hits => act(async () => root.render(React.createElement(LiveSettings, { hits, env })))
+  const wait = ms => act(async () => { await new Promise(done => setTimeout(done, ms)) })
+
+  // 1. Direct match on initial render skips attaching a MutationObserver.
+  await renderLive([{ page: 'general', settingId: 'enter-send', title: 'Enter sends message' }])
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), false)
+  assert.equal(created.length, 0, 'no MutationObserver attached when all requested IDs match directly')
+
+  // 2. STAND_INS match keeps observer active even past GIVE_UP_MS until direct row arrives, then disconnects.
+  created.length = 0
+  await renderLive([{ page: 'general', settingId: 'enter-while-running', title: 'Enter while running' }])
+  assert.equal(settingSelector(host.querySelector('.bt-live-page'), 'enter-while-running'), '[data-item="composer-enter"]')
+  assert.equal(created.length, 1, 'STAND_INS fallback keeps observer active for direct upgrade')
+  assert.equal(created[0].disconnected, false)
+  await wait(2_600)
+  assert.equal(created[0].disconnected, false, 'observer stays active past GIVE_UP_MS while still on STAND_INS')
+  await act(async () => {
+    const directRow = window.document.createElement('div')
+    directRow.setAttribute('data-setting', 'enter-while-running')
+    host.querySelector('.bt-live-page').append(directRow)
+    await new Promise(done => setTimeout(done, 10))
+  })
+  assert.equal(created[0].disconnected, true, 'observer disconnects once direct selector resolves')
+  assert.match(host.querySelector('.bt-live > style')?.textContent ?? '', /data-setting="enter-while-running"/, 'aloneStyle upgrades from stand-in to direct selector')
+
+  // 3. After GIVE_UP_MS (2500 ms), late becomes true without disconnecting observer so late-arriving rows still isolate,
+  //    and switching to another setting on the same page resets late to false.
+  created.length = 0
+  await renderLive([{ page: 'general', settingId: 'missing-first', title: 'Missing first' }])
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), true)
+  assert.equal(created.length, 1)
+  await wait(2_600)
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), false, 'gives up after 2500 ms')
+  assert.equal(created[0].disconnected, false, 'keeps observer active after give-up so late rows can still isolate')
+  await act(async () => {
+    const lateRow = window.document.createElement('div')
+    lateRow.setAttribute('data-setting', 'missing-first')
+    host.querySelector('.bt-live-page').append(lateRow)
+    await new Promise(done => setTimeout(done, 10))
+  })
+  assert.equal(host.querySelector('.bt-live-page').hasAttribute('data-alone'), true, 'late-arriving row is isolated after GIVE_UP_MS')
+  assert.equal(created[0].disconnected, true, 'disconnects observer once late-arriving direct row resolves')
+
+  await renderLive([{ page: 'general', settingId: 'missing-second', title: 'Missing second' }])
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), true, 'late resets to false on same-page query change')
+  assert.equal(created.length, 2)
+  assert.equal(created[1].disconnected, false)
+
+  // Resolving via mutation disconnects the observer and clears data-wait.
+  await act(async () => {
+    const row = window.document.createElement('div')
+    row.setAttribute('data-setting', 'missing-second')
+    host.querySelector('.bt-live-page').append(row)
+    await new Promise(done => setTimeout(done, 10))
+  })
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), false)
+  assert.equal(created[1].disconnected, true)
+})
+
+test('unmounting Settings while async saves or fetches are in flight causes no post-unmount updates', async (t) => {
+  let resolveProxySet
+  let proxySetCalls = 0
+  let resolveFolders
+  let resolveDataLocation
+  const prefResolvers = []
+  globalThis.dsBotApp = {
+    dataLocation: () => new Promise((done) => { resolveDataLocation = () => done({ path: '/data', fixed: false }) }),
+    proxy: {
+      get: async () => ({ mode: 'system', url: '', bypass: '' }),
+      set: next => new Promise((done) => {
+        proxySetCalls += 1
+        resolveProxySet = () => done(next)
+      }),
+    },
+  }
+  t.after(() => { delete globalThis.dsBotApp })
+
+  const consoleErrors = []
+  const origError = console.error
+  console.error = (...args) => { consoleErrors.push(args.join(' ')) }
+  t.after(() => { console.error = origError })
+  t.after(() => { onStateUpdate = null })
+
+  const ui = await open({
+    page: 'general',
+    plan: () => ({ items: [{ id: 'color-mode', value: 'dark' }, { id: 'network-proxy-address', value: 'http://new.test:7890' }], note: '' }),
+    more: {
+      folders: () => new Promise((done) => { resolveFolders = () => done({ team: '/work', data: '/data' }) }),
+      setPrefs: () => new Promise((done) => { prefResolvers.push(done) }),
+    },
+  })
+  // Trigger a paged SettingsPages.run() async call as well.
+  await act(async () => {
+    ui.$('[data-setting="enter-send"] [role="switch"]').click()
+  })
+  assert.equal(prefResolvers.length, 1, 'paged page switch triggers SettingsPages.run')
+
+  // Trigger a multi-batch SettingsIntent save (prefs batch followed serially by proxy batch).
+  await ui.type('dark and proxy')
+  await ui.enter()
+  await ui.wait(400)
+  await ui.enter()
+  assert.equal(ui.phase(), 'saving')
+  assert.equal(prefResolvers.length, 2, 'first saveChanges batch starts setPrefs')
+  assert.equal(proxySetCalls, 0, 'second saveChanges batch waits for first batch to settle')
+
+  await ui.close()
+
+  let postUnmountSetStates = 0
+  onStateUpdate = () => { postUnmountSetStates += 1 }
+
+  // Step 1: Resolve folders, dataLocation, and both setPrefs calls so saveChanges advances to proxy.set.
+  await act(async () => {
+    resolveFolders()
+    resolveDataLocation()
+    while (prefResolvers.length > 0) prefResolvers.shift()()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(proxySetCalls, 1, 'second saveChanges batch (proxy.set) actually runs after prefs batch settles')
+  assert.equal(typeof resolveProxySet, 'function')
+
+  // Step 2: Resolve proxy.set so useDevice.proxy.save and SettingsIntent.commit finish after unmount.
+  await act(async () => {
+    resolveProxySet()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(postUnmountSetStates, 0, 'no React state setters are called after unmount')
+  assert.deepEqual(consoleErrors, [])
+})
+
+test('unmounting LiveSettings while useLive.run and LocationsSection.pickTeam are in flight causes no post-unmount updates', async (t) => {
+  let rejectPrefs
+  let resolveTeam
+  const teamNotified = []
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', fixed: false }),
+    teamWorkspaceChanged: team => teamNotified.push(team),
+  }
+  t.after(() => { delete globalThis.dsBotApp })
+  t.after(() => { onStateUpdate = null })
+
+  const host = window.document.createElement('div')
+  window.document.body.append(host)
+  const root = createRoot(host)
+  cleanups.push(async () => { await act(async () => root.unmount()); host.remove() })
+
+  const env = {
+    roster: makeRoster(),
+    actions: {
+      openSettings() {},
+      closeSettings() {},
+      folders: async () => ({ team: '/work', folders: ['/work', '/work-next'], data: '/data' }),
+      setPrefs: () => new Promise((_, reject) => { rejectPrefs = () => reject(new Error('prefs failed')) }),
+      setTeamWorkspace: path => new Promise((done) => { resolveTeam = () => done({ team: path }) }),
+    },
+    dsh: { items: [], sections: [], renderSlot: () => null },
+  }
+
+  await act(async () => {
+    root.render(React.createElement(LiveSettings, {
+      hits: [
+        { page: 'general', settingId: 'enter-send', title: 'Enter sends message' },
+        { page: 'general', settingId: 'team-workspace', title: 'Team workspace' },
+      ],
+      env,
+    }))
+    await new Promise(done => setTimeout(done, 20))
+  })
+
+  // Trigger useLive.run via a switch on the live General page.
+  await act(async () => {
+    host.querySelector('[data-setting="enter-send"] [role="switch"]').click()
+  })
+  assert.equal(typeof rejectPrefs, 'function', 'live switch triggers useLive.run(setPrefs)')
+
+  // Trigger LocationsSection.pickTeam (also wrapped in useLive.run) via FolderMenu.
+  await act(async () => {
+    host.querySelector('[data-setting="team-workspace"] .bt-folder-trigger').click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  const nextOption = [...window.document.querySelectorAll('.bt-folder-menu [role="menuitemradio"]')]
+    .find(item => item.getAttribute('title') === '/work-next')
+  assert.ok(nextOption, 'FolderMenu lists alternate workspace folder')
+  await act(async () => {
+    nextOption.click()
+  })
+  assert.equal(typeof resolveTeam, 'function', 'selecting a workspace triggers LocationsSection.pickTeam')
+
+  // Unmount LiveSettings while both async calls are still in flight.
+  await act(async () => { root.unmount() })
+
+  let postUnmountSetStates = 0
+  onStateUpdate = () => { postUnmountSetStates += 1 }
+
+  await act(async () => {
+    rejectPrefs()
+    resolveTeam()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.deepEqual(teamNotified, ['/work-next'], 'teamWorkspaceChanged still fires when pickTeam settles')
+  assert.equal(postUnmountSetStates, 0, 'no React state setters run after LiveSettings unmounts')
 })
 
 test('private Bots stay out of remote intentSpecs while remaining searchable locally', async () => {

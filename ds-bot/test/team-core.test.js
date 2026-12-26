@@ -1797,3 +1797,31 @@ test('followWork and pruneSessions clear running/tool on terminal task leaves wi
     stopWork()
   }
 })
+
+test('closeSettings is blocked while settingsSaving is active and resumes once cleared', () => {
+  const store = createTeamStore({ storage: makeStorage() })
+  const actions = teamActions({
+    call: async () => ({}),
+    after: p => p,
+    partFor: store.partFor,
+    roster: store.roster,
+    ui: store.ui,
+    live: store.live,
+    cards: store.cards,
+    heldCards: store.heldCards,
+    turnClock: store.turnClock,
+  })
+  actions.openSettings('appearance')
+  assert.deepEqual(store.ui.getSnapshot().settings, { page: 'appearance', id: null })
+  assert.equal(store.ui.getSnapshot().settingsSaving, false)
+
+  actions.setSettingsSaving(true)
+  assert.equal(store.ui.getSnapshot().settingsSaving, true)
+  actions.closeSettings()
+  assert.deepEqual(store.ui.getSnapshot().settings, { page: 'appearance', id: null }, 'closeSettings must not dismiss mid-save')
+
+  actions.setSettingsSaving(false)
+  assert.equal(store.ui.getSnapshot().settingsSaving, false)
+  actions.closeSettings()
+  assert.equal(store.ui.getSnapshot().settings, null)
+})
