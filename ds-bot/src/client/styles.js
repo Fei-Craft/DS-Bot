@@ -355,7 +355,8 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-fold-code>.bt-fold-pre{margin:0;padding:10px 12px;border-radius:10px;background:color-mix(in srgb,currentColor 6%,transparent);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:20px;overflow-x:auto}
 .bt-fold-code>*+.bt-fold-pre{margin-top:6px}
 .bt-fold-note{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
-[data-folded] .bt-fold-body{-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 40px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 40px),transparent)}
+.bt-fold-body{max-width:100%;min-width:0;box-sizing:border-box}
+[data-folded] .bt-fold-body{-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - min(40px,35%)),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - min(40px,35%)),transparent)}
 .bt-ubody .bt-fold .bt-more,.bt-ububble .bt-fold .bt-more,.bt-ubody .bt-fold-note,.bt-ububble .bt-fold-note{color:inherit;opacity:.7}
 .bt-ubody .bt-fold .bt-more:hover,.bt-ububble .bt-fold .bt-more:hover{opacity:1}
 .bt-ubody .bt-fold-code>.bt-tool,.bt-ububble .bt-fold-code>.bt-tool{color:inherit;opacity:.7}
@@ -2018,7 +2019,14 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-tools{top:100%;bottom:auto;left:auto;right:4px;margin-left:0;margin-top:2px;border-radius:999px;padding:2px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2),0 4px 14px rgba(0,0,0,.14)}
 .bt-bubble{max-width:100%;overflow-wrap:anywhere;word-break:break-word}
 .bt-group-msg,.bt-group-name{max-width:100%}
-.bt-q .bt-q-opt,.bt-q button,.dv-seg.dv-view-seg button{min-height:44px}
+.bt-q .bt-q-opt,.bt-q button:not([role=switch]),.dv-seg.dv-view-seg button{min-height:44px}
+/* Icon buttons keep their shape and take the 44px as an invisible tap area. */
+.bt-q button:is(.bt-q-x,.dv-view-more){position:relative;min-height:0}
+.bt-q .bt-q-x::after{inset:-12px}
+.bt-q .dv-view-more::after{content:"";position:absolute;inset:-8px}
+/* Side by side, the two tap areas meet and do not overlap. */
+.bt-q .bt-q-head:has(>.bt-q-x) .dv-view-tools{margin-right:12px}
+.bt-q button.react-flow__controls-button{width:36px;height:36px;min-height:0}
 .bt-q-opt-label,.bt-q .dv-q-label{white-space:normal;overflow-wrap:anywhere}
 .bt-dialog-log{padding-left:12px;padding-right:12px}
 .bt-exchange .bt-dialog-log{padding-left:12px;padding-right:12px}

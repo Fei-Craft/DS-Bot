@@ -130,7 +130,9 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
             disabled: readOnly,
             pick: runningEnter => run(actions.setPrefs({ runningEnter })),
           }))
-        : dshItem(dsh, 'composer-enter')),
+        : dshItem(dsh, 'composer-enter'),
+      h(SetRow, { label: t('Always open full settings'), settingId: 'settings-expanded' },
+        h(Switch, { label: t('Always open full settings'), on: prefs.settingsExpanded === true, disabled: readOnly, onChange: settingsExpanded => run(actions.setPrefs({ settingsExpanded })) }))),
     h(SetSection, { key: 'approvals', title: t('Approvals') },
       h(SetRow, { label: t('Approval model'), className: 'bt-set-model', settingId: 'approval-model' },
         h(ModelMenu, {
@@ -575,5 +577,9 @@ export function settingsRoutePage(route, env) {
   if (route.connector) return h(ConnectorsPage, { key: route.connector, route: route.connector, routeStateRef: env.connectorStateRef, actions, roster })
   if (bot) return h('div', { className: 'bt-settings-form' }, h(BotSettingsForm, { key: bot.id, bot, roster, actions, run }))
   if (room) return h('div', { className: 'bt-settings-form' }, h(GroupSettingsForm, { key: room.id, room, roster, actions, run }))
-  return settingsPage(route.shown, route.shown === 'groups' || route.shown === 'bots' ? null : route.id, { ...env, diagnostics: route.diagnostics })
+  return settingsPage(route.shown, route.shown === 'groups' || route.shown === 'bots' ? null : route.id, {
+    ...env,
+    diagnostics: route.diagnostics,
+    ...(route.diagnostics !== null ? { diagnosticsToken: env.diagnosticsToken || env.jump || 1 } : {}),
+  })
 }

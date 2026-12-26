@@ -1722,6 +1722,9 @@ test('an attached MCP capability sharing a disabled custom connector prefix does
     ...TEAM,
     bots: { ...TEAM.bots, b: { ...TEAM.bots.b, capabilities: ['shared'] } },
     capabilities: { items: { shared: { name: 'shared', kind: 'mcp', transport: 'stdio', command: 'test', approved: true } } },
+    // Seed a legacy pre-existing custom connector sharing the capability's ID;
+    // `connector-add` now avoids minting IDs that collide with saved MCP capabilities.
+    connectors: { shared: { custom: { name: 'Shared', url: 'https://example.invalid/mcp' } } },
   }, { systemPrompt: root.systemPrompt, loader })
   t.after(async () => {
     await root.fiber.dispose()
@@ -1747,8 +1750,7 @@ test('an attached MCP capability sharing a disabled custom connector prefix does
   const agent = await root.agentLoop.create(SessionId('b'), { provider: 'connector-collision-test', model: 'test' })
   await host.ctx.listeners.get('agent/created').find(listener => listener.name === 'prepareCapabilities')({ agent })
   assert.ok(readCollisionDefs(agent).some(tool => tool.name === name))
-  await host.call('connector-add', { name: 'Shared', url: 'https://example.invalid/mcp' })
-  await host.call('connector-set', { id: 'shared', offFor: ['b'] })
+  assert.equal((await host.call('connector-set', { id: 'shared', offFor: ['b'] })).ok, true)
   assert.deepEqual(rt.connectorOffFor('b'), ['mcp__shared__'])
 
   assert.ok(readCollisionDefs(agent).some(tool => tool.name === name), 'the capability stays registered while disabled')
@@ -1761,7 +1763,7 @@ test('an attached MCP capability sharing a disabled custom connector prefix does
   await agent.whenIdle()
   assert.ok(offered?.includes('list_bots'), 'the turn reaches the model with its usual tools')
   assert.equal(offered.includes(name), false, 'the model does not receive the denied schema')
-  await host.call('connector-set', { id: 'shared', offFor: [] })
+  assert.equal((await host.call('connector-set', { id: 'shared', offFor: [] })).ok, true)
   const restored = await assemble()
   assert.ok(restored.tools.some(tool => tool.name === 'mcp_search') && restored.tools.some(tool => tool.name === 'mcp_call'), 'switching on exposes lazy MCP tools')
   assert.ok(
