@@ -230,15 +230,17 @@ export function install(rt) {
       openedFor.delete(id)
       changedIn.delete(id)
       endedAt.set(id, Date.now())
+      if (givenIn.has(id) && givenIn.get(id) !== data?.turn) givenIn.delete(id)
     } else if (type === 'job/registered') {
       if (data?.owner === id) launches(id, `job:${data.jobId}`)
     } else if (type === 'user/message') {
       const { source } = data ?? {}
       // Tried again, gone on with after a failure or in a new part, it is still the same turn.
-      const from = [id, source?.handoffFrom].find(part => givenIn.has(part))
-      if (from !== undefined && (from !== id || givenIn.get(id) !== rt.live?.get(id)?.turn)) {
+      // A note or a reading of the time can come into the chat before that message.
+      const from = source?.byUser === true ? [id, source.handoffFrom].find(part => givenIn.has(part)) : undefined
+      if (from !== undefined) {
         givenIn.delete(from)
-        if (source?.byUser === true) givenIn.set(id, rt.live?.get(id)?.turn)
+        givenIn.set(id, rt.live?.get(id)?.turn)
       }
       const ended = source?.kind === 'tool-jobs' ? `job:${extractToolJobId(source, data.content)}`
         : source?.kind === 'subagent-settled' ? `helper:${source.senderSessionId}` : undefined
@@ -400,7 +402,10 @@ export function install(rt) {
         } else if (look.held === true) {
           // What it started before the user stopped it came back. It stays stopped.
         } else if (failed) {
+          // Not sooner than it planned itself.
+          const planned = look.at ?? 0
           if (looked || look.at === undefined) rest(bot, look, now)
+          look.at = Math.max(look.at, planned)
         } else if (passed || (silent && !seen)) {
           // The time it named holds. One that names none rests, longer each time: also when
           // looking opened a page or left a file, or it would never come to rest. A look that was

@@ -5443,6 +5443,8 @@ export function install(rt) {
               // flush error; retain the active claim and let the queued retry turn settle it.
               return
             }
+            // No second try comes, so the turn ends here, as one that failed.
+            rt.initiativeTurnEnded?.({ id, info, userTurn, byItself, worked, silent: true, seen: false, failed: true })
             if (typeof info?.coordWorkId === 'string' && info.coordWorkId !== '') {
               try {
                 const work = rt.coordDb?.getWork?.(info.coordWorkId)

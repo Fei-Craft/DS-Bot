@@ -590,13 +590,20 @@ test('a watch set for a new duty goes with it, also when that turn is cut in two
   await gives(); host.say('b', UNFINISHED_CALL); host.end('b')
   host.open('b', (await host.until(() => host.started('retry')[0], 'the second try')).message)
   await watches(); host.end('b')
+  // Also when a note comes in between, or first in that turn.
+  const note = { id: 'note', content: textBlock('For later'), source: { kind: SOURCE_KIND, role: 'note', senderSessionId: 'a' } }
+  await gives(); host.say('b', UNFINISHED_CALL); host.end('b')
+  host.emit('b', 'user/message', note)
+  const { message: again } = await host.until(() => host.started('retry')[1], 'the second try')
+  host.open('b', note); host.emit('b', 'user/message', { ...again, id: 'again' })
+  await watches(); host.end('b')
   // In a new part of the chat (`handoffSource`), which counts its turns from the start.
   const number = host.open('b', host.userWrites('b', 'Take care of the checks'))
   await host.call('update_bot', { duty: DUTY }); host.movesOn('b')
   host.bot().sessionId = 'b2'; host.rt.chatOwners.set('b2', 'b')
   host.open('b2', { content: textBlock('What was said so far'), source: { kind: SOURCE_KIND, role: 'handoff', handoff: true, resume: true, exchangeId: 'over', handoffFrom: 'b', byUser: true } }, number)
   await watches('b2'); host.end('b2')
-  assert.deepEqual(duties, ['b', 'b', 'b', 'b'])
+  assert.deepEqual(duties, ['b', 'b', 'b', 'b', 'b'])
   // The next thing the user asks for is another matter.
   host.open('b2', host.userWrites('b2', 'Tell me when Chief is done'))
   await watches('b2'); host.end('b2')
@@ -649,6 +656,37 @@ test('a look cut off at the output limit is no result: the Bot rests', async (t)
   const { done, today, look } = host.bot().pace
   assert.deepEqual([done, today?.done ?? 0, look.idle], [undefined, 0, 1])
   assert.ok(look.at > Date.now() + HOUR / 2)
+})
+
+test('a Bot goes on when its second try does not get into the chat', async (t) => {
+  for (const kind of ['a look', 'a return']) {
+    const host = await start(t, { bot: CARES, times: { minWaitMs: 60_000, lostMs: HOUR } })
+    if (kind === 'a look') await host.look()
+    else {
+      host.open('b', host.userWrites('b'))
+      await host.comeBack({ in_minutes: 5, for: 'See the build' }); host.end('b')
+      host.bot().pace.next.at = Date.now()
+      host.open('b', (await host.until(() => host.started('come-back')[0], 'the return')).message)
+    }
+    const { followup } = host.agentOf('b')
+    host.agentOf('b').followup = () => { throw new Error('not now') }
+    host.say('b', UNFINISHED_CALL); host.end('b')
+    await host.until(() => host.bot().pace.turn === undefined, `${kind} is given up`)
+    host.agentOf('b').followup = followup
+    const { look } = host.bot().pace
+    if (kind === 'a look') assert.ok(look.idle === 1 && look.at > Date.now() + 30_000 && look.at < Date.now() + 2 * HOUR)
+    else await host.look()
+  }
+})
+
+test('a look that fails is not made again sooner than the Bot planned', async (t) => {
+  const host = await start(t, { bot: CARES })
+  await host.look()
+  await host.comeBack({ in_minutes: 300, for: 'See the release' })
+  host.end('b', { kind: 'error', error: { message: 'x' } })
+  const { look } = host.bot().pace
+  assert.deepEqual([look.for, look.idle], ['See the release', 1])
+  assert.ok(look.at > Date.now() + 4 * HOUR)
 })
 
 test('what another Bot asks for does not undo the return the user was told of', async (t) => {
