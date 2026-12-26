@@ -248,8 +248,10 @@ export function install(rt) {
     return { url, headers }
   }
 
+  const stoppedError = () => Object.assign(new Error('Connectors stopped'), { code: 'bot/connectors-stopped' })
+
   const gateway = async () => {
-    if (stopped) throw new Error('Connectors stopped')
+    if (stopped) throw stoppedError()
     const gw = (gateways.gw ??= createGateway({
       credential: upstreamOf,
       readOnly: id => state.connectors?.[id]?.readOnly === true,
@@ -267,7 +269,7 @@ export function install(rt) {
     if (stopped) {
       if (gateways.gw === gw) gateways.gw = null
       await gw.close()
-      throw new Error('Connectors stopped')
+      throw stoppedError()
     }
     return gw
   }
@@ -641,7 +643,10 @@ export function install(rt) {
     }
   }
   const enqueue = (work) => {
-    queue = queue.then(work).catch(error => rt.warn('ds-bot: connectors: %s', reason(error)))
+    queue = queue.then(work).catch((error) => {
+      if (stopped && error?.code === 'bot/connectors-stopped') return
+      rt.warn('ds-bot: connectors: %s', reason(error))
+    })
     return queue
   }
   const sync = (force = false) => {

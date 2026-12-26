@@ -1784,11 +1784,13 @@ test('cleanText redacts multi-param auth schemes and quoted Bearer/Basic values 
   }
 
   // Linear-time ReDoS check for repeated unclosed quoted query auth params.
+  // 340 KiB of linear-time cleanText runs ~120-170ms on Linux and >150ms under Windows CI load,
+  // while quadratic backtracking takes tens of seconds; match the 1000ms ReDoS budget above.
   const started = performance.now()
   cleanText(`${'?authorization=Bearer "a&'.repeat(5_000)}ok=1`, { home: '' })
   cleanText(`${'%3Fauthorization%3DDigest%20u%3D%22a%26'.repeat(5_000)}ok%3D1`, { home: '' })
   const elapsed = performance.now() - started
-  assert.ok(elapsed < 150, `query auth cleanText must finish in linear time (<150ms), took ${elapsed.toFixed(1)}ms`)
+  assert.ok(elapsed < 1000, `query auth cleanText must finish in linear time (<1000ms), took ${elapsed.toFixed(1)}ms`)
 })
 
 test('cleanText redacts quoted cookies, prevents empty-header bleed, and redacts quoted query/fragment values', () => {
