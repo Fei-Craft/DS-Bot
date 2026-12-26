@@ -57,7 +57,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'schedule' && 'dev' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref || '') }}
-          fetch-depth: 0
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: .github
       - name: Classify changed paths
         id: filter
         env:
@@ -111,14 +113,29 @@ jobs:
           fi
 
           changed=""
+          base_commit="origin/$BASE_REF"
           if [ "$full" = "false" ] && [ "$main_push" = "false" ]; then
             if [ "$EVENT" = "pull_request" ]; then
-              if ! changed="$(git -c core.quotepath=false diff --name-only "origin/$BASE_REF...HEAD")"; then
+              if git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
+                base_commit="HEAD^1"
+                if ! changed="$(git -c core.quotepath=false diff --name-only HEAD^1 HEAD)"; then
+                  full=true
+                fi
+              elif ! changed="$(git -c core.quotepath=false diff --name-only "origin/$BASE_REF...HEAD")"; then
                 full=true
               fi
             elif [ "$EVENT" = "push" ]; then
-              if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
-                changed="$(git -c core.quotepath=false diff --name-only "$BEFORE" "$SHA")"
+              if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
+                if ! GIT_NO_LAZY_FETCH=1 git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+                  git fetch --no-tags --depth=1 --filter=blob:none origin "$BEFORE" 2>/dev/null || true
+                fi
+                if GIT_NO_LAZY_FETCH=1 git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+                  if ! changed="$(git -c core.quotepath=false diff --name-only "$BEFORE" "$SHA")"; then
+                    full=true
+                  fi
+                else
+                  full=true
+                fi
               else
                 full=true
               fi
@@ -131,10 +148,10 @@ jobs:
           # package-lock.json must not force 24m iOS, 14m Android, or 4-OS Electron packaging.
           effective_changed="$changed"
           if [ "$hotfix" = "true" ] && [ "$full" = "false" ] && [ -n "$changed" ]; then
-            effective_changed="$(BASE_REF="$BASE_REF" CHANGED_FILES="$changed" node -e '
+            effective_changed="$(BASE_REF="$BASE_REF" BASE_COMMIT="$base_commit" CHANGED_FILES="$changed" node -e '
               const { execFileSync } = require("node:child_process");
               const fs = require("node:fs");
-              const baseRef = process.env.BASE_REF;
+              const baseCommit = process.env.BASE_COMMIT || `origin/${process.env.BASE_REF}`;
               const files = process.env.CHANGED_FILES.split(/\r?\n/).filter(Boolean);
               const VERSION_BUMP_FILES = new Set([
                 "ds-bot/package.json",
@@ -155,11 +172,16 @@ jobs:
               }
               function isVersionOnlyChange(file) {
                 try {
-                  const baseRaw = execFileSync("git", ["show", `origin/${baseRef}:${file}`], {
+                  const baseRaw = execFileSync("git", ["show", `${baseCommit}:${file}`], {
                     encoding: "utf8",
                     maxBuffer: 16 * 1024 * 1024,
                   });
-                  const headRaw = fs.readFileSync(file, "utf8");
+                  const headRaw = fs.existsSync(file)
+                    ? fs.readFileSync(file, "utf8")
+                    : execFileSync("git", ["show", `HEAD:${file}`], {
+                        encoding: "utf8",
+                        maxBuffer: 16 * 1024 * 1024,
+                      });
                   return JSON.stringify(stripVersion(file, JSON.parse(baseRaw))) === JSON.stringify(stripVersion(file, JSON.parse(headRaw)));
                 } catch {
                   return false;

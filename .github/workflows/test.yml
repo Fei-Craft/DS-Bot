@@ -89,7 +89,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'schedule' && 'dev' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref || '') }}
-          fetch-depth: 0
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: .github
       - name: Classify changed paths
         id: filter
         env:
@@ -144,17 +146,28 @@ jobs:
 
           changed=""
           before_valid=false
-          if [ "$EVENT" = "push" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
-            before_valid=true
+          if [ "$EVENT" = "push" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            if ! GIT_NO_LAZY_FETCH=1 git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 --filter=blob:none origin "$BEFORE" 2>/dev/null || true
+            fi
+            if GIT_NO_LAZY_FETCH=1 git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+              before_valid=true
+            fi
           fi
           if [ "$full" = "false" ] && [ "$main_push" = "false" ]; then
             if [ "$EVENT" = "pull_request" ]; then
-              if ! changed="$(git -c core.quotepath=false diff --name-only "origin/$BASE_REF...HEAD")"; then
+              if git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
+                if ! changed="$(git -c core.quotepath=false diff --name-only HEAD^1 HEAD)"; then
+                  full=true
+                fi
+              elif ! changed="$(git -c core.quotepath=false diff --name-only "origin/$BASE_REF...HEAD")"; then
                 full=true
               fi
             elif [ "$EVENT" = "push" ]; then
               if [ "$before_valid" = "true" ]; then
-                changed="$(git -c core.quotepath=false diff --name-only "$BEFORE" "$SHA")"
+                if ! changed="$(git -c core.quotepath=false diff --name-only "$BEFORE" "$SHA")"; then
+                  full=true
+                fi
               else
                 full=true
               fi
@@ -162,7 +175,9 @@ jobs:
               full=true
             fi
           elif [ "$main_push" = "true" ] && [ "$before_valid" = "true" ]; then
-            changed="$(git -c core.quotepath=false diff --name-only "$BEFORE" "$SHA")"
+            if ! changed="$(git -c core.quotepath=false diff --name-only "$BEFORE" "$SHA")"; then
+              before_valid=false
+            fi
           fi
 
           has() {
@@ -211,7 +226,11 @@ jobs:
             docker=false
             if has '^(ds-bot/|link/|cloud-auth/|start\.(ps1|cmd|sh|command)$|CHANGELOG\.md$|\.agents/skills/.*\.mjs$|scripts/(start|alpha-version|check-docs|check-pr-hygiene|check-pure-base-sync|check-release-milestone|release-auto-fixes|issue-housekeeping)\.mjs$|\.github/workflows/(package|full-package|pr-triage-labels|pr-merge-guard|release|alpha-release|cut-release|run-draft|publish-docker|release-auto-fixes|issue-housekeeping)\.yml$)'; then ds_bot=true; fi
             if has '^(ds-bot/(src/client/|src/host/browser/|src/host/fonts\.js$|src/shared/|assets/|test/(browser/|harness-resolve\.mjs$)|scripts/|dev/harness/|package\.json$|package-lock\.json$)|app/ui/src/html-preview\.js$)'; then ds_bot_browser=true; fi
-            if has '^(app/|ds-bot/|link/|README\.md$|README\.zh\.md$|scripts/check-desktop-selectors\.mjs$|\.github/workflows/release\.yml$)'; then app_unit=true; fi
+            # Desktop app tests never import ds-bot/test/*.test.js or ds-bot/test/browser/*.test.js
+            # (they only read ds-bot/test/fixtures/ and JSON allowlist/debt baselines), so pure
+            # ds-bot unit/browser test PRs skip the Desktop app profile job.
+            app_changed="$(grep -Ev '^ds-bot/test/(browser/)?[^/]+\.test\.js$' <<< "$changed" || true)"
+            if grep -qE '^(app/|ds-bot/|link/|README\.md$|README\.zh\.md$|scripts/check-desktop-selectors\.mjs$|\.github/workflows/release\.yml$)' <<< "$app_changed"; then app_unit=true; fi
             if has '^(mobile/|link/|cloud-auth/|CHANGELOG\.md$|ds-bot/(package\.json|link\.js)$|ds-bot/src/shared/|ds-bot/src/deep-view/(core|lang)/|ds-bot/src/deep-view/(core-lite|answer-text|contracts|fence-languages|reply|tool-schema)\.js$|ds-bot/src/host/(files|phone(-transports)?)\.js$|ds-bot/src/client/(i18n|themes|sources|inks|characters|usage-data|lru|learning-card-model|mark-states|motion-rest|inbox-text|effects|provider-logo-data|agent-logos)\.js$|ds-bot/src/client/(avatar|locales)/)'; then mobile=true; fi
             if has '^link/'; then link=true; fi
             if has '^cloud-auth/'; then cloud_auth=true; fi
@@ -315,7 +334,9 @@ jobs:
           path: ds-bot/dev/harness/node_modules
           key: ${{ steps.harness-cache.outputs.cache-primary-key }}
       - name: Run unit tests (shard ${{ matrix.shard }}/3)
-        run: node --import ./test/harness-resolve.mjs --test --test-shard=${{ matrix.shard }}/3 --test-timeout=120000 --test-force-exit "test/*.test.js"
+        env:
+          MATRIX_SHARD: ${{ matrix.shard }}
+        run: npm run test:shard -- --shard "${MATRIX_SHARD}/3" --concurrency 3 --timeout 120000
       - name: Lint
         if: matrix.shard == 1
         run: npm run lint
@@ -560,7 +581,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.changes.outputs.checkout_ref }}
-          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+          fetch-depth: 1
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -578,16 +599,53 @@ jobs:
           PR_HEAD_REF: ${{ github.head_ref }}
           PR_BASE_REF: ${{ github.base_ref }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           RELEASE_PR: ${{ needs.changes.outputs.release_pr }}
         run: |
+          set -euo pipefail
           args=(--branch "$PR_HEAD_REF" --base-branch "$PR_BASE_REF")
           if [ "$RELEASE_PR" = "true" ]; then
             args+=(--release)
           fi
+          # Unshallow commit + tree history via advertised refs (never raw synthetic merge SHAs,
+          # which GitHub upload-pack rejects once refs/pull/<n>/merge moves or is deleted) without
+          # downloading historical file blobs so PR hygiene inspects every PR commit while
+          # `git archive HEAD` stayed on a fast depth-1 clone.
+          if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+            pr_merge_ref="${GITHUB_REF:-}"
+            if [ -z "$pr_merge_ref" ] && [ -n "${PR_NUMBER:-}" ]; then
+              pr_merge_ref="refs/pull/${PR_NUMBER}/merge"
+            fi
+            pr_head_ref=""
+            if [ -n "${PR_NUMBER:-}" ]; then
+              pr_head_ref="refs/pull/${PR_NUMBER}/head"
+            fi
+            if [ -n "$pr_merge_ref" ] && git fetch --no-tags --filter=blob:none --unshallow origin "+${pr_merge_ref}:refs/remotes/origin/pr-merge" 2>/dev/null; then
+              :
+            elif [ -n "$pr_head_ref" ]; then
+              git fetch --no-tags --filter=blob:none --unshallow origin "+refs/heads/${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}" "+${pr_head_ref}:refs/remotes/origin/pr-head"
+            else
+              git fetch --no-tags --filter=blob:none --unshallow origin "+refs/heads/${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}"
+            fi
+          fi
           if git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
             node scripts/check-pr-hygiene.mjs --base HEAD^1 --head HEAD^2 "${args[@]}"
+          elif [ -n "${PR_BASE_SHA:-}" ] && [ -n "${PR_HEAD_SHA:-}" ] && GIT_NO_LAZY_FETCH=1 git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null && GIT_NO_LAZY_FETCH=1 git cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null; then
+            node scripts/check-pr-hygiene.mjs --base "$PR_BASE_SHA" --head "$PR_HEAD_SHA" "${args[@]}"
+          elif git rev-parse --verify -q refs/remotes/origin/pr-merge^2 >/dev/null 2>&1; then
+            node scripts/check-pr-hygiene.mjs --base refs/remotes/origin/pr-merge^1 --head refs/remotes/origin/pr-merge^2 "${args[@]}"
+          elif git rev-parse --verify -q "refs/remotes/origin/${PR_BASE_REF}" >/dev/null 2>&1 && git rev-parse --verify -q refs/remotes/origin/pr-head >/dev/null 2>&1; then
+            node scripts/check-pr-hygiene.mjs --base "refs/remotes/origin/${PR_BASE_REF}" --head refs/remotes/origin/pr-head "${args[@]}"
           else
-            node scripts/check-pr-hygiene.mjs --base "$PR_BASE_SHA" --head HEAD "${args[@]}"
+            if ! GIT_NO_LAZY_FETCH=1 git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --filter=blob:none origin "+refs/heads/${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}"
+            fi
+            base_ref="$PR_BASE_SHA"
+            if ! GIT_NO_LAZY_FETCH=1 git cat-file -e "${base_ref}^{commit}" 2>/dev/null; then
+              base_ref="refs/remotes/origin/${PR_BASE_REF}"
+            fi
+            node scripts/check-pr-hygiene.mjs --base "$base_ref" --head HEAD "${args[@]}"
           fi
 
   app:

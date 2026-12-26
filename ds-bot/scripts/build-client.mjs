@@ -7,8 +7,8 @@
 // a classic script; the wrapper mirrors packages/client/tsdown.client.ts in
 // deepseek-harness: `require` resolves the shell-seeded platform modules (react,
 // react-dom, ui-primitives, ...), which therefore stay external.
-import { readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { generateReleaseNotesModule, RELEASE_NOTES_OUTPUT } from './build-release-notes.mjs'
@@ -124,6 +124,67 @@ export async function bundleOffice() {
   return result.outputFiles[0].text
 }
 
+export function normalizeLineEndings(text) {
+  return text.replace(/\r\n/g, '\n')
+}
+
+function canonicalPath(filePath, platform = process.platform) {
+  let resolved
+  try {
+    resolved = realpathSync.native(filePath)
+  } catch {
+    resolved = resolve(filePath)
+  }
+  return platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+export function isMainEntry(argv1, moduleUrl = import.meta.url, platform = process.platform) {
+  if (!argv1) return false
+  return canonicalPath(argv1, platform) === canonicalPath(fileURLToPath(moduleUrl), platform)
+}
+
+export async function bundleTargets(builders = [bundleClient, bundleDeepViewRich, bundleOffice]) {
+  const results = await Promise.allSettled(builders.map(fn => fn()))
+  const rejected = results.filter(result => result.status === 'rejected')
+  if (rejected.length === 1) throw rejected[0].reason
+  if (rejected.length > 1) {
+    throw new AggregateError(
+      rejected.map(result => result.reason),
+      `${rejected.length} bundle targets failed:\n${rejected.map(result => result.reason?.message ?? String(result.reason)).join('\n')}`,
+    )
+  }
+  return results.map(result => result.value)
+}
+
+export function checkCommittedTargets(targets) {
+  const stale = []
+  for (const { label, outFile, built } of targets) {
+    let existing = null
+    try { existing = readFileSync(outFile, 'utf8') } catch { /* missing counts as stale */ }
+    if (existing === null || normalizeLineEndings(existing) !== normalizeLineEndings(built)) {
+      stale.push(label)
+    }
+  }
+  return stale
+}
+
+export async function runCheck(paths = {
+  releaseNotes: RELEASE_NOTES_OUTPUT,
+  client: OUTPUT,
+  deepViewRich: DEEP_VIEW_RICH_OUTPUT,
+  office: OFFICE_OUTPUT,
+}) {
+  const releaseNotes = bundleReleaseNotes()
+  const [next, rich, office] = await bundleTargets()
+  const stale = checkCommittedTargets([
+    { label: 'release-notes-generated.js', outFile: paths.releaseNotes, built: releaseNotes },
+    { label: 'client.js', outFile: paths.client, built: next },
+    { label: 'assets/deep-view-rich.js', outFile: paths.deepViewRich, built: rich },
+    { label: 'office.js', outFile: paths.office, built: office },
+  ])
+  return { ok: stale.length === 0, stale }
+}
+
 function writeIfChanged(path, content) {
   try {
     if (readFileSync(path, 'utf8') === content) return
@@ -131,26 +192,17 @@ function writeIfChanged(path, content) {
   writeFileSync(path, content)
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const releaseNotes = bundleReleaseNotes()
+if (isMainEntry(process.argv[1])) {
   if (process.argv.includes('--check')) {
-    let currentNotes = null, current = null, currentRich = null, currentOffice = null
-    try { currentNotes = readFileSync(RELEASE_NOTES_OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
-    const next = await bundleClient()
-    const rich = await bundleDeepViewRich()
-    const office = await bundleOffice()
-    try { current = readFileSync(OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
-    try { currentRich = readFileSync(DEEP_VIEW_RICH_OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
-    try { currentOffice = readFileSync(OFFICE_OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
-    if (currentNotes !== releaseNotes || current !== next || currentRich !== rich || currentOffice !== office) {
-      console.error('release-notes-generated.js, client.js, assets/deep-view-rich.js or office.js is stale: run `npm run build` in ds-bot and commit the result')
+    const { ok, stale } = await runCheck()
+    if (!ok) {
+      console.error(`${stale.join(', ')} is stale: run \`npm run build\` in ds-bot and commit the result`)
       process.exit(1)
     }
   } else {
+    const releaseNotes = bundleReleaseNotes()
     writeIfChanged(RELEASE_NOTES_OUTPUT, releaseNotes)
-    const next = await bundleClient()
-    const rich = await bundleDeepViewRich()
-    const office = await bundleOffice()
+    const [next, rich, office] = await bundleTargets()
     writeIfChanged(OUTPUT, next)
     writeIfChanged(DEEP_VIEW_RICH_OUTPUT, rich)
     writeIfChanged(OFFICE_OUTPUT, office)
