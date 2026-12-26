@@ -202,3 +202,126 @@ test('renaming a Bot also retitles its member worker Session in named groups (#4
     { sessionId: 'g3', title: 'Builder · Launch' },
   ])
 })
+
+test('renaming a group or Bot retitles live member Sessions without waking hibernated ones, and syncs cold ones on resume (#4432)', async (t) => {
+  const team = JSON.parse(JSON.stringify(TEAM))
+  team.rooms.r1.sessions = { b2: 'g2-cold', b3: 'g3-live' }
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-update-live-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(team))
+  const renamed = []
+  const titles = new Map([
+    ['r1', 'Launch'],
+    ['g2-cold', 'Writer · Launch'],
+    ['g3-live', 'Coder · Launch'],
+  ])
+  const liveAgents = new Map([
+    ['r1', { session: { id: 'r1', seq: 1 } }],
+    ['b3', { session: { id: 'b3', seq: 1 } }],
+    ['g3-live', { session: { id: 'g3-live', seq: 1 } }],
+  ])
+  let resumeCalls = 0
+  const agents = {
+    get: id => liveAgents.get(id),
+    resume: async () => { resumeCalls += 1; throw new Error('must not wake cold member session') },
+  }
+  const ctx = fakeContext({ services: { agents } })
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
+      listModels: async () => [{ id: 'v4' }],
+      resolveModelInfo: async () => ({}),
+    },
+    sessionController: {
+      resolveAgent: async (sessionId) => {
+        const existing = liveAgents.get(sessionId)
+        if (existing) return { agent: existing }
+        resumeCalls += 1
+        return { error: { code: 'session/not-found', message: `cold ${sessionId}` } }
+      },
+      selectModel: async () => {},
+    },
+    sessionTitle: {
+      get: session => (titles.has(session.id) ? { title: titles.get(session.id) } : undefined),
+      rename: async (session, title) => {
+        titles.set(session.id, title)
+        renamed.push({ sessionId: session.id, title })
+      },
+    },
+    sessions: { get: id => liveAgents.get(id)?.session, flush: async () => {} },
+    workspaceRegistry: { archiveSession: async () => {} },
+  })
+  let route
+  const register = ctx.connection.fetch.register
+  ctx.connection.fetch.register = (options) => { route = options; return register(options) }
+  const runtime = createRuntime(ctx, { home })
+  const call = async (endpoint, payload) => (await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))).json()
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const res = await call('update-room', { id: 'r1', name: 'Shipped' })
+  assert.equal(res.ok, true)
+  assert.equal(resumeCalls, 0, 'update-room must not wake hibernated member worker Sessions')
+  assert.deepEqual(renamed, [
+    { sessionId: 'r1', title: 'Shipped' },
+    { sessionId: 'g3-live', title: 'Coder · Shipped' },
+  ])
+
+  // Later, when the hibernated member Session wakes via agent/created, its stale title syncs automatically.
+  await ctx.emitAsync('agent/created', { agent: { session: { id: 'g2-cold', seq: 1 } } })
+  assert.deepEqual(renamed.at(-1), { sessionId: 'g2-cold', title: 'Writer · Shipped' })
+  // Already-synced Session does not trigger redundant rename on a subsequent resume.
+  const countAfterSync = renamed.length
+  await ctx.emitAsync('agent/created', { agent: { session: { id: 'g2-cold', seq: 1 } } })
+  assert.equal(renamed.length, countAfterSync)
+
+  // Startup stale unnamed-room repair also retitles live member Sessions without waking cold ones.
+  const staleTeam = JSON.parse(JSON.stringify(TEAM))
+  staleTeam.rooms.r1 = {
+    ...staleTeam.rooms.r1,
+    named: false,
+    name: 'You, OldWriter, OldCoder',
+    sessions: { b2: 'g2-cold', b3: 'g3-live' },
+  }
+  const staleHome = mkdtempSync(join(tmpdir(), 'ds-bot-stale-repair-'))
+  writeFileSync(join(staleHome, 'state.json'), JSON.stringify(staleTeam))
+  const staleRenamed = []
+  let staleResumeCalls = 0
+  const staleLive = new Map([
+    ['r1', { session: { id: 'r1', seq: 1 } }],
+    ['g3-live', { session: { id: 'g3-live', seq: 1 } }],
+  ])
+  const staleCtx = fakeContext({
+    services: {
+      agents: {
+        get: id => staleLive.get(id),
+        resume: async () => { staleResumeCalls += 1; throw new Error('must not wake cold member session on startup') },
+      },
+    },
+  })
+  Object.assign(staleCtx, {
+    llm: { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) },
+    sessionController: {
+      resolveAgent: async (sessionId) => (staleLive.has(sessionId) ? { agent: staleLive.get(sessionId) } : { error: { code: 'session/not-found', message: 'cold' } }),
+      selectModel: async () => {},
+    },
+    sessionTitle: { rename: async (session, title) => { staleRenamed.push({ sessionId: session.id, title }) } },
+    sessions: { get: id => staleLive.get(id)?.session, flush: async () => {} },
+    workspaceRegistry: { archiveSession: async () => {} },
+  })
+  const staleRt = createRuntime(staleCtx, { home: staleHome })
+  t.after(async () => {
+    await staleCtx.dispose()
+    rmSync(staleHome, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await staleRt.load()
+  // Allow background non-awaited retitleRoom from store.js to settle.
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(staleResumeCalls, 0, 'startup stale room repair must not wake cold member Sessions')
+  assert.deepEqual(staleRenamed, [
+    { sessionId: 'r1', title: 'You, Writer, Coder' },
+    { sessionId: 'g3-live', title: 'Coder · You, Writer, Coder' },
+  ])
+  assert.equal(typeof runtime.retitleRoom, 'function')
+})

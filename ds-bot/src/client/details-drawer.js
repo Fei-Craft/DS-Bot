@@ -285,7 +285,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
     handoff,
     pending: botPendingOf(roster, bot),
   }) : 'idle'
-  const usage = useSessions(list => usageOf(list, [part, ...(bot?.parts ?? room?.parts ?? [])]))
+  const usage = useSessions(list => usageOf(list, [...new Set([part, ...(bot?.parts ?? room?.parts ?? [])])]))
   const run = promise => Promise.resolve(promise)
     .then(() => { setError(''); return true })
     .catch(failure => { setError(failure?.message ?? String(failure)); return false })

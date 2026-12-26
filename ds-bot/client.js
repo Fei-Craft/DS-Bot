@@ -117243,7 +117243,7 @@ function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVis
         }
       }
     } else if (ui.fileTab && ui.fileTabs && typeof ui.fileTabs === "object") {
-      const ownerId = ui.details ? resolveRosterBot(roster, ui.details)?.id ?? roster?.roomsById?.[ui.details]?.id ?? ui.details : sessionId ? resolveRosterBot(roster, sessionId)?.id ?? sessionId : null;
+      const ownerId = ui.details ? resolveRosterBot(roster, ui.details)?.id ?? roster?.roomsById?.[ui.details]?.id ?? roomOfMemberSession(roster, ui.details)?.id ?? ui.details : sessionId ? resolveRosterBot(roster, sessionId)?.id ?? roster?.roomsById?.[sessionId]?.id ?? roomOfMemberSession(roster, sessionId)?.id ?? sessionId : null;
       const list = ownerId && Array.isArray(ui.fileTabs[ownerId]) ? ui.fileTabs[ownerId] : [];
       const activeFile = list.find((item) => item?.key === ui.fileTab && (!ui.view || item?.app === ui.view));
       if (activeFile) {
@@ -126023,7 +126023,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
     handoff,
     pending: botPendingOf(roster, bot)
   }) : "idle";
-  const usage = useSessions((list) => usageOf(list, [part, ...bot?.parts ?? room2?.parts ?? []]));
+  const usage = useSessions((list) => usageOf(list, [.../* @__PURE__ */ new Set([part, ...bot?.parts ?? room2?.parts ?? []])]));
   const run2 = (promise) => Promise.resolve(promise).then(() => {
     setError("");
     return true;

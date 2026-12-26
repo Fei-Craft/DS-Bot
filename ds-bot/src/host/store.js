@@ -1192,7 +1192,7 @@ export function install(rt) {
     if (!stopped) queueMicrotask(() => { if (!stopped) void preloadSegmentNotes() })
     scheduleLedgerPreload()
     // Not awaited: renaming a session must not hold up the first roster read.
-    for (const room of stale) void rt.retitleRoom(room)
+    for (const room of stale) void rt.retitleRoom(room, { includeMembers: true })
   })()
 
   const runLoadHook = (entry) => {

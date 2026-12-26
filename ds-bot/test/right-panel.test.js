@@ -46,9 +46,9 @@ const bot = { id: 'a', name: 'Chief', sessionId: 'a' }
 const room = { id: 'g', name: 'Writers', named: true, members: ['a'] }
 const roster = { byId: { a: bot }, roomsById: { g: room }, bots: [], exchangeTurns: {}, questions: {}, memory: false }
 const hook = value => select => select(value)
-const drawer = (sessionId, actions, liveRoster = roster) => DetailsDrawer({
+const drawer = (sessionId, actions, liveRoster = roster, sessionsList = { byId: {} }) => DetailsDrawer({
   sessionId, roster: liveRoster, actions,
-  useSessions: hook({ byId: {} }),
+  useSessions: hook(sessionsList),
   useSessionStatus: hook(new Map()),
   useActivity: hook({}),
   useWork: hook({ bots: {}, approvals: [] }),
@@ -414,6 +414,18 @@ test('DetailsDrawer resolves hidden group member Sessions and archived parts to 
     assert.doesNotMatch(rendered, /not part of your Bot team/)
     assert.match(rendered, /Shipped/)
   }
+
+  // Group usage must deduplicate member session id when it is already listed in room.parts.
+  const usageTree = drawer('g-member-a', {}, indexed, {
+    byId: {},
+    projectionsBySession: {
+      'g-member-a': { values: { tokenUsage: { uncachedInputTokens: 1000, outputTokens: 200 } } },
+      'g-member-a-old': { values: { tokenUsage: { uncachedInputTokens: 300, outputTokens: 100 } } },
+    },
+  })
+  const usageText = textOf(usageTree)
+  assert.match(usageText, /1\.6K tok/)
+  assert.doesNotMatch(usageText, /2\.8K tok/)
 })
 
 test('navigateToChangesReview closes the drawer before switching Sessions so the review column is not collapsed in the switch window (#4432)', () => {
