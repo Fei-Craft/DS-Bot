@@ -14,6 +14,12 @@ async function loadBundle(contents) {
     platform: 'browser',
     write: false,
     logLevel: 'silent',
+    plugins: [{
+      name: 'mock-folder-picker',
+      setup(builder) {
+        builder.onResolve({ filter: /^\.\/folder-menu\.js$/ }, args => ({ path: args.path, external: true }))
+      },
+    }],
     external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
   })
   return outputFiles[0].text
@@ -101,6 +107,11 @@ function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions
   const mod = { exports: {} }
   new Function('module', 'exports', 'require', bundleCode)(mod, mod.exports, (id) => {
     if (id === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+    if (id === './folder-menu.js') return {
+      FolderMenu: ({ pickerLabel, disabled, onPick }) => React.createElement('button', {
+        disabled, onClick: () => onPick('/selected'),
+      }, pickerLabel),
+    }
     return React
   })
   const { PluginsPage } = mod.exports
@@ -155,6 +166,126 @@ function textOf(node) {
 }
 
 const flush = () => new Promise(r => setTimeout(r, 0))
+
+test('managed installation confirms the preview, discards stale previews and shows persisted conflicts', async () => {
+  const installs = []
+  let fingerprint = 'before'
+  const managed = [{
+    sourceId: 'local-tools', packageId: 'toolkit', version: '1.0', fingerprint: 'after',
+    components: [{ type: 'skill', id: 'notes', shortName: 'notes-2', conflict: { kind: 'managed', owner: 'other-toolkit', component: 'notes' } }],
+  }]
+  const { draw, calls } = mountPluginsPage({ actions: {
+    pluginsPreview: async () => ({ preview: {
+      sourceCandidate: '/canonical', fingerprint, name: 'toolkit', schemaVersion: 1,
+      components: fingerprint === 'empty' ? [] : [{ type: 'skill', id: 'notes', dependencies: [] }], diagnostics: [],
+    } }),
+    pluginsInstallManaged: async body => {
+      installs.push(body)
+      if (body.fingerprint === 'before') throw new Error('Preview again')
+      return { managed, installation: { sourceId: 'local-tools', generation: 2, durabilityPending: true } }
+    },
+  } })
+  const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
+  draw()
+  await flush()
+  button('Custom').props.onClick()
+  await button('Choose a folder…').props.onClick()
+  button('Cancel').props.onClick()
+  fingerprint = 'empty'
+  await button('Choose a folder…').props.onClick()
+  assert.equal(button('Confirm installation'), undefined)
+  button('Cancel').props.onClick()
+  assert.deepEqual(installs, [])
+  fingerprint = 'before'
+  await button('Choose a folder…').props.onClick()
+  await button('Confirm installation').props.onClick()
+  assert.match(textOf(draw()), /Preview again/)
+  assert.equal(button('Confirm installation'), undefined)
+  button('Cancel').props.onClick()
+  fingerprint = 'after'
+  await button('Choose a folder…').props.onClick()
+  await button('Confirm installation').props.onClick()
+  assert.deepEqual(installs, [{ path: '/canonical', fingerprint: 'before' }, { path: '/canonical', fingerprint: 'after' }])
+  assert.deepEqual(calls, [])
+  assert.ok(textOf(draw()).includes('Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.'))
+  assert.match(textOf(draw()), /toolkit.*Not authorized.*local-tools.*notes-2.*This name is used by notes in other-toolkit\./)
+
+  const reopened = mountPluginsPage({ view: { ...SAMPLE_VIEW, plugins: [], managed }, roster: { readOnly: true } })
+  reopened.draw()
+  await flush()
+  assert.doesNotMatch(textOf(reopened.draw()), /No matching plugins/)
+  findAll(reopened.draw(), n => n.type === 'button' && textOf(n) === '1 installed')[0].props.onClick()
+  assert.match(textOf(reopened.draw()), /toolkit.*Not authorized/)
+  assert.equal(findAll(reopened.draw(), n => n.props?.role === 'switch').length, 0)
+})
+
+test('managed update uses the previewed generation and disables navigation while saving', async () => {
+  const managed = [{ sourceId: 'local-tools', generation: 3, packageId: 'toolkit', components: [] }]
+  const cache = { current: null }
+  const requests = []
+  let complete
+  const { draw } = mountPluginsPage({ viewCache: cache, actions: {
+    pluginsPreview: async () => ({
+      preview: {
+        sourceCandidate: '/selected', fingerprint: 'next', name: 'toolkit', schemaVersion: 1,
+        components: [{ type: 'skill', id: 'notes', dependencies: [] }], diagnostics: [],
+      },
+      managedSource: { sourceId: 'local-tools', generation: 2 },
+    }),
+    pluginsInstallManaged: body => {
+      requests.push(body)
+      return new Promise(resolve => { complete = resolve })
+    },
+  } })
+  const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
+  draw()
+  await flush()
+  button('Custom').props.onClick()
+  await button('Choose a folder…').props.onClick()
+  assert.equal(button('Confirm installation'), undefined)
+  const request = button('Confirm update or repair').props.onClick()
+  assert.deepEqual(requests, [{ path: '/selected', fingerprint: 'next', sourceId: 'local-tools', expectedGeneration: 2 }])
+  const cancel = button('Cancel')
+  const back = findAll(draw(), n => n.type === 'button' && n.props['aria-label'] === 'Back')[0]
+  assert.equal(cancel.props.disabled, true)
+  assert.equal(back.props.disabled, true)
+  cancel.props.onClick()
+  back.props.onClick()
+  assert.match(textOf(draw()), /Preview local plugin/)
+  complete({ managed })
+  await request
+  assert.match(textOf(draw()), /Installed.*Managed plugins/)
+  assert.equal(cache.current.plugins, SAMPLE_VIEW.plugins)
+  assert.deepEqual(cache.current.managed, managed)
+})
+
+test('a migration candidate permits a fresh installation or an explicitly confirmed move', async () => {
+  const requests = []
+  for (const move of [false, true]) {
+    const { draw } = mountPluginsPage({ actions: {
+      pluginsPreview: async () => ({
+        preview: { sourceCandidate: '/new', fingerprint: 'next', name: 'toolkit', schemaVersion: 1,
+          components: [{ type: 'skill', id: 'notes', dependencies: [] }], diagnostics: [] },
+        migrationCandidate: { sourceId: 'local-tools', generation: 2, packageId: 'toolkit' },
+      }),
+      pluginsInstallManaged: async body => { requests.push(body); return { managed: [] } },
+    } })
+    const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
+    draw()
+    await flush()
+    button('Custom').props.onClick()
+    await button('Choose a folder…').props.onClick()
+    const rows = findAll(draw(), n => n.props?.className?.split(' ').includes('bt-q-foot'))
+    assert.deepEqual(rows.map(row => findAll(row, n => n.type === 'button').map(textOf)), [
+      ['Move existing installation'], ['Confirm installation'],
+    ])
+    await button(move ? 'Move existing installation' : 'Confirm installation').props.onClick()
+  }
+  assert.deepEqual(requests, [
+    { path: '/new', fingerprint: 'next' },
+    { path: '/new', fingerprint: 'next', sourceId: 'local-tools', expectedGeneration: 2, confirmMigration: true },
+  ])
+})
 
 test('Plugins displays its previous list immediately on return while refreshing it (#2618)', async () => {
   const viewCache = { current: null }

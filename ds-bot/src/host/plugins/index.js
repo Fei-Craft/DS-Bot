@@ -4,7 +4,7 @@
 // general plugins, remote plugin registry catalogs, and clean rollback on failed mounts.
 import { readFileSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { gunzip } from 'node:zlib'
@@ -25,6 +25,9 @@ import {
   validateRegistryUrl,
 } from './catalog.js'
 import { CONTENT_HASH_LIMITS, hashPluginTreeWithRetry, isAsarPath, isOversizedHashError, isTransientHashReadError, localPluginDirOf } from './content-hash.js'
+import { BUILTIN_CAPABILITIES } from '../catalog-skills.js'
+import { createManagedInstallStore } from './managed-install.js'
+import { previewPluginDirectory } from './preview-directory.js'
 import { consentFingerprint, evaluateConsent } from './consent.js'
 import { envNullificationOverlay, sanitizePluginEnv } from './env.js'
 import { refreshUserPathDirs, transportPathEnv, userPathDirs } from './user-path.js'
@@ -535,6 +538,47 @@ export function install(rt) {
       state.plugins.trustedOfficialBundles = {}
     }
     return state.plugins
+  }
+
+  function managedStore(lease) {
+    return createManagedInstallStore({
+      root: join(rt.home, 'managed-plugins'),
+      assertWritable: () => rt.assertTeamWriteLease(lease, 'managed plugin installation'),
+      async occupied() {
+        const catalog = await hydrateCatalog()
+        const names = []
+        for (const [owner, items] of [['builtin', BUILTIN_CAPABILITIES], ['manual', state.capabilities?.items]]) {
+          for (const [id, item] of Object.entries(items ?? {})) names.push({ type: item?.kind, id, owner })
+        }
+        const store = pluginStore()
+        for (const entries of [store.custom, store.snapshots, catalog.entries]) {
+          for (const entry of Object.values(entries ?? {})) {
+            if (!entry || typeof entry !== 'object') continue
+            if (entry.install?.mcp ?? entry.mcp) names.push({ type: 'mcp', id: mcpServerNameOf(entry.id), owner: entry.id })
+          }
+        }
+        return names
+      },
+    })
+  }
+
+  async function managedView() {
+    const records = await managedStore().list()
+    const managedOwners = new Map()
+    for (const { packageId, components, tombstones } of records) {
+      for (const { key, id } of [...components, ...tombstones]) {
+        managedOwners.set(key, { kind: 'managed', owner: packageId, component: id })
+      }
+    }
+    const conflictView = conflict => {
+      if (!conflict) return null
+      if (['connector', 'manual', 'builtin'].includes(conflict)) return { kind: conflict }
+      return managedOwners.get(conflict) ?? { kind: 'plugin' }
+    }
+    return records.map(({ sourceId, packageId, version, fingerprint, generation, components }) => ({
+      sourceId, packageId, version, fingerprint, generation,
+      components: components.map(({ type, id, shortName, conflict }) => ({ type, id, shortName, conflict: conflictView(conflict) })),
+    }))
   }
 
   const catalogManager = createCatalogManager({
@@ -5903,6 +5947,10 @@ function oversizedConsentMessage(hashError) {
         offline: catalogSnapshot.offline,
         errors: catalogSnapshot.errors,
       },
+      managed: await managedView().catch(() => {
+        rt.warn?.('ds-bot: could not read the managed plugin registry')
+        return []
+      }),
       sources: store.sources.map(s => ({ ...s })),
       slots: {
         browser: {
@@ -8223,6 +8271,37 @@ function oversizedConsentMessage(hashError) {
       case 'list':
         await rt.load()
         return buildPluginsView({ refreshCatalog: body.refresh === true, signal })
+      case 'install-managed': {
+        await rt.load()
+        ensureWritable()
+        const { path, fingerprint, sourceId, expectedGeneration, confirmMigration } = body
+        const updating = sourceId !== undefined || expectedGeneration !== undefined
+        if (typeof fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(fingerprint) ||
+          (updating && (typeof sourceId !== 'string' || !sourceId.trim() ||
+            !Number.isSafeInteger(expectedGeneration) || expectedGeneration < 1)) ||
+          (confirmMigration !== undefined && (typeof confirmMigration !== 'boolean' || (confirmMigration && !updating)))) {
+          throw Object.assign(new Error('Invalid managed plugin installation request'), { code: 'bot/invalid' })
+        }
+        const store = managedStore(rt.teamWriteLease())
+        const installed = await store.install({ path, fingerprint, sourceId, expectedGeneration, confirmMigration: confirmMigration === true }, signal)
+        return {
+          managed: await managedView(),
+          installation: {
+            sourceId: installed.sourceId, generation: installed.generation,
+            durabilityPending: installed.durabilityPending === true,
+          },
+        }
+      }
+      case 'preview': {
+        const { canonicalSourcePath, ...preview } = await previewPluginDirectory(body.path, signal)
+        const records = await managedStore().list()
+        const existing = records.find(record => !relative(record.sourcePath, canonicalSourcePath))
+        if (existing) return { preview, managedSource: { sourceId: existing.sourceId, generation: existing.generation } }
+        const candidates = records.filter(record => record.packageId === preview.name)
+        if (candidates.length !== 1) return { preview }
+        const { sourceId, generation, packageId } = candidates[0]
+        return { preview, migrationCandidate: { sourceId, generation, packageId } }
+      }
       case 'catalog-refresh':
         await rt.load()
         return buildPluginsView({ refreshCatalog: true, signal })
