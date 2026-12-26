@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { AppState, PermissionsAndroid, Platform, ScrollView } from 'react-native'
+import { AppState, PermissionsAndroid, Platform } from 'react-native'
 import { useTeam } from '../team/context.tsx'
 import { useAppUpdate } from '../team/app-update-store.ts'
 import { loadCloudSession, onCloudAuthChange, type StoredCloudSession } from '../team/cloud-auth.ts'
@@ -13,7 +13,7 @@ import { t, getLang, setLang } from '../ui/i18n.ts'
 import { onPrefsChange, readPrefs, writePrefs } from '../store.ts'
 import { enterMode } from './chat/enter-key.ts'
 import { useTheme } from '../ui/tokens.ts'
-import { ChoiceRow, Row, Section, SwitchRow } from '../ui/form.tsx'
+import { PageScroll, ChoiceRow, Row, Section, SwitchRow } from '../ui/form.tsx'
 
 export function Settings({ navigation }: { navigation?: any }) {
   const { p } = useTheme()
@@ -87,7 +87,7 @@ export function Settings({ navigation }: { navigation?: any }) {
     ? (cloudSession.user?.displayName || cloudSession.user?.email || t('Signed in'))
     : (authError ? t('Sign in required') : t('Sign in'))
   return (
-    <ScrollView contentContainerStyle={{ paddingBottom: 48 }}>
+    <PageScroll>
       <Section>
         <Row label={t('Computers')} value={computer?.name ?? ''} onPress={() => navigation?.navigate('Computers')} />
         <Row
@@ -136,6 +136,6 @@ export function Settings({ navigation }: { navigation?: any }) {
         <Row label={t('Updates & diagnostics')} onPress={() => navigation?.navigate('Updates')} />
         <Row label={t('About DS Bot')} onPress={() => navigation?.navigate('About')} />
       </Section>
-    </ScrollView>
+    </PageScroll>
   )
 }

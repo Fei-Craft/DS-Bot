@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { BackHandler, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native'
+import { BackHandler, Keyboard, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native'
 import { Gesture, GestureDetector } from 'react-native-gesture-handler'
 import Animated, { runOnJS, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from 'react-native-reanimated'
 import { ErrorBoundary } from '../ui/error-boundary.tsx'
@@ -34,6 +34,9 @@ export function Drawer({ width, edgeEnabled = true, backOpens = true, content, c
   // Opened again just as it came to rest: it stays.
   const rest = useCallback(() => { if (!isOpenRef.current) setShown(false) }, [])
   const snapTo = useCallback((to: number) => {
+    // The keyboard belongs to the side it was opened on: the chat's would cover the list,
+    // and the search field's the chat.
+    if ((to === 0) !== isOpenRef.current) Keyboard.dismiss()
     const opening = to === 0
     isOpenRef.current = opening
     setHoldsTouch(opening)

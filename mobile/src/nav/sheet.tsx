@@ -20,7 +20,13 @@ function SheetBody({ children }: { children: ReactNode }) {
   const style = { flex: 1, backgroundColor: dark ? p.main : p.sidebar, paddingTop: Platform.OS === 'ios' ? 0 : insets.top }
   return Platform.OS === 'android'
     ? <KeyboardAvoidingView behavior="padding" style={style}>{children}</KeyboardAvoidingView>
-    : <View style={style}>{children}</View>
+    : (
+        <View style={style}>
+          {/* The sheet's own, so it stays put while pages slide inside it. */}
+          {Platform.OS === 'ios' ? <View style={[styles.grab, { backgroundColor: p.line2 }]} /> : null}
+          {children}
+        </View>
+      )
 }
 
 // The sheet's bar: what it is, a close button to leave and, for a form, the action that
@@ -28,14 +34,11 @@ function SheetBody({ children }: { children: ReactNode }) {
 export function SheetHeader({ title, onClose, action }: { title: string; onClose: () => void; action?: { label: string; onPress: () => void; disabled?: boolean } }) {
   const { p } = useTheme()
   return (
-    <View>
-      {Platform.OS === 'ios' ? <View style={[styles.grab, { backgroundColor: p.line2 }]} /> : null}
-      <TopBar title={title} leave="close" onBack={onClose} end={action === undefined ? undefined : (
-        <Press clip={styles.actionShape} accessibilityState={{ disabled: action.disabled }} disabled={action.disabled} onPress={action.onPress} style={styles.action}>
-          <Text style={[typeScale.settingsRow, { color: action.disabled ? p.ink3 : p.accent, fontWeight: '600' }]}>{action.label}</Text>
-        </Press>
-      )} />
-    </View>
+    <TopBar title={title} leave="close" onBack={onClose} end={action === undefined ? undefined : (
+      <Press clip={styles.actionShape} accessibilityState={{ disabled: action.disabled }} disabled={action.disabled} onPress={action.onPress} style={styles.action}>
+        <Text style={[typeScale.settingsRow, { color: action.disabled ? p.ink3 : p.accent, fontWeight: '600' }]}>{action.label}</Text>
+      </Press>
+    )} />
   )
 }
 

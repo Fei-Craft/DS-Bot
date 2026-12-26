@@ -16,3 +16,16 @@ test('what a sheet leads to waits until every sheet window is gone, and runs onc
   sheetUp()()
   assert.deepEqual(ran, ['none up', 'page'])
 })
+
+test('one that fails neither stops the others nor goes unseen', t => {
+  const later: (() => void)[] = []
+  t.mock.method(globalThis, 'setTimeout', ((run: () => void) => { later.push(run) }) as never)
+  const ran: string[] = []
+  const gone = sheetUp()
+  afterSheets(() => { throw new Error('broken') })
+  afterSheets(() => ran.push('page'))
+  gone()
+  assert.deepEqual(ran, ['page'])
+  assert.equal(later.length, 1)
+  assert.throws(() => later[0]!(), /broken/)
+})

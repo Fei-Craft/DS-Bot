@@ -15,7 +15,10 @@ export function sheetUp(): () => void {
     if (up > 0) return
     const due = waiting
     waiting = []
-    for (const run of due) run()
+    // One that fails must not take the others with it, nor fail unseen.
+    for (const run of due) {
+      try { run() } catch (failure) { setTimeout(() => { throw failure }) }
+    }
   }
 }
 

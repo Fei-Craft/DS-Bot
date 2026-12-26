@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useTeam } from '../team/context.tsx'
 import { t } from '../ui/i18n.ts'
@@ -83,7 +83,7 @@ export function Side({ bot, sessionId, initialChatId, navigation }: { bot: Bot; 
     setError(null)
   }
   return (
-    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: p.main }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} keyboardVerticalOffset={insets.top}>
+    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: p.main }} behavior="padding" keyboardVerticalOffset={-insets.bottom}>
       <View style={{ paddingTop: insets.top }}>
         <TopBar title={t('Side chat')} onBack={() => navigation.goBack()} end={chat === undefined ? undefined : (
           <IconButton label={t('Close side chat')} onPress={() => { void call('side-close', { chatId: activeChatId }).then(() => setOpenId(null)).catch(() => {}) }}>

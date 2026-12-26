@@ -11,7 +11,7 @@ import { currentAppVersion } from '../team/app-version.ts'
 import { openMobileReleaseNotes } from '../team/release-notes.ts'
 import { ReleaseNotesModal } from '../ui/ReleaseNotesModal.tsx'
 import { t } from '../ui/i18n.ts'
-import { Button, ButtonRow, ChoiceRow, ErrorNote, InputRow, Page, Row, Section, Segmented } from '../ui/form.tsx'
+import { Button, ButtonRow, ChoiceRow, ErrorNote, InputRow, Page, PageScroll, Row, Section, Segmented } from '../ui/form.tsx'
 import { CheckIcon, ChevronRightIcon } from '../ui/icons.tsx'
 import { Press } from '../ui/press.tsx'
 import { TopBar } from '../ui/top-bar.tsx'
@@ -86,7 +86,7 @@ export function Providers({ navigation }: any) {
   return (
     <Page>
       <TopBar title={t('Model providers')} onBack={() => navigation.goBack()} />
-      <ScrollView contentContainerStyle={{ paddingBottom: 48 }}>
+      <PageScroll>
         {view?.available === false ? <Text style={[typeScale.small, { color: p.ink3, marginHorizontal: 32, marginTop: 12 }]}>{t('This DSH cannot set up model providers.')}</Text> : null}
         <ErrorNote text={error} />
         {view === null && loadError !== null ? (
@@ -185,7 +185,7 @@ export function Providers({ navigation }: any) {
         )}
         </Fragment>
         )}
-      </ScrollView>
+      </PageScroll>
     </Page>
   )
 }
@@ -266,7 +266,7 @@ export function Connectors({ navigation, route }: any) {
 
   return (
     <Page><TopBar title={t('Connectors')} onBack={() => navigation.goBack()} />
-      <ScrollView contentContainerStyle={{ paddingBottom: 48 }} keyboardShouldPersistTaps="handled">
+      <PageScroll>
         <ErrorNote text={error} />
         <Section>
           {connectors.map(item => {
@@ -376,7 +376,7 @@ export function Connectors({ navigation, route }: any) {
           })}
           {connectors.length === 0 ? <Row label={t('No connectors')} /> : null}
         </Section>
-      </ScrollView>
+      </PageScroll>
     </Page>
   )
 }
@@ -418,7 +418,7 @@ export function Capabilities({ navigation }: any) {
   const mapText = (map?: Record<string, string>) => (map && Object.keys(map).length > 0 ? JSON.stringify(map, null, 2) : '')
   return (
     <Page><TopBar title={t('Capabilities')} onBack={() => navigation.goBack()} />
-      <ScrollView contentContainerStyle={{ paddingBottom: 48 }} keyboardShouldPersistTaps="handled">
+      <PageScroll>
         <ErrorNote text={error} />
         <Section>
           {items.map(item => {
@@ -503,7 +503,7 @@ export function Capabilities({ navigation }: any) {
             </ButtonRow>
           </Section>
         )}
-      </ScrollView>
+      </PageScroll>
     </Page>
   )
 }
@@ -520,12 +520,12 @@ export function Location({ navigation }: any) {
   const dataPath = (team as { dataPath?: string } | null)?.dataPath
   return (
     <Page><TopBar title={t('Location')} onBack={() => navigation.goBack()} />
-      <ScrollView contentContainerStyle={{ paddingBottom: 48 }}>
+      <PageScroll>
         <Section>
           <Row label={t('Team workspace')} hint={workspace} onPress={() => navigation.navigate('Folder', { current: workspace, onPick: 'team' })} />
           {dataPath !== undefined ? <Row label={t('Data location')} hint={dataPath} /> : null}
         </Section>
-      </ScrollView>
+      </PageScroll>
     </Page>
   )
 }
@@ -571,7 +571,7 @@ export function Updates({ navigation }: any) {
   const clearDiag = () => { void call('diagnostics-clear').catch(() => {}) }
   return (
     <Page><TopBar title={t('Updates & diagnostics')} onBack={() => navigation.goBack()} />
-      <ScrollView contentContainerStyle={{ paddingBottom: 48 }}>
+      <PageScroll>
         <Section>
           <Row label={update?.current ? `DS Bot ${update.current}` : t('DS Bot')} hint={updateText(update)} />
           {update?.notes ? <Row label={t('What is new')} hint={update.notes} /> : null}
@@ -596,7 +596,7 @@ export function Updates({ navigation }: any) {
           ) : null}
           <Row danger label={t('Clear diagnostics')} onPress={() => confirmDanger(t('Clear diagnostics?'), t('Clear'), clearDiag)} />
         </Section>
-      </ScrollView>
+      </PageScroll>
     </Page>
   )
 }
@@ -617,7 +617,7 @@ export function About({ navigation }: any) {
     : appVersion
   return (
     <Page><TopBar title={t('About')} onBack={() => navigation.goBack()} />
-      <ScrollView contentContainerStyle={{ paddingBottom: 48 }}>
+      <PageScroll>
         <Section>
           <Row label={t('DS Bot')} value={version} />
           {dsh !== undefined ? <Row label={t('DSH')} value={dsh} /> : null}
@@ -633,7 +633,7 @@ export function About({ navigation }: any) {
           <Row label={t('DS Bot')} hint={t('Apache License 2.0')} onPress={() => void Linking.openURL('https://github.com/Fei-Craft/DS-Bot/blob/main/LICENSE')} />
           <Row label={t('Repository')} hint="github.com/Fei-Craft/DS-Bot" onPress={() => void Linking.openURL('https://github.com/Fei-Craft/DS-Bot')} />
         </Section>
-      </ScrollView>
+      </PageScroll>
       <ReleaseNotesModal host="manual" />
     </Page>
   )

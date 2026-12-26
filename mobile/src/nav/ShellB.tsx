@@ -20,7 +20,7 @@ import { isZh, t } from '../ui/i18n.ts'
 import { roomTitle } from '../ui/phrases.ts'
 import { IconButton, Press } from '../ui/press.tsx'
 import { afterSheets } from '../ui/sheet-exit.ts'
-import { radius, shadow, type as typeScale, useTheme } from '../ui/tokens.ts'
+import { radius, shadow, type as typeScale, typedRow, useTheme } from '../ui/tokens.ts'
 import { Avatar, RoomAvatar } from '../ui/marks.tsx'
 import { CloseIcon, FishLogo, GearIcon, InboxIcon, MenuIcon, PeopleIcon, PlusIcon, SearchIcon, SideIcon } from '../ui/icons.tsx'
 import { Account } from '../screens/Account.tsx'
@@ -93,6 +93,9 @@ function DrawerContent() {
   // Settings slide up over the chat and go back down to it.
   const open = (target: ChatTarget | { kind: 'needs' } | { kind: 'settings' }) => {
     drawer.close()
+    // Found: the next look at the list starts whole again.
+    setSearching(false)
+    setQuery('')
     if (target.kind === 'needs') navigation.navigate('Needs')
     else if (target.kind === 'settings') navigation.navigate('Settings')
     else openChat(navigation, target)
@@ -113,7 +116,7 @@ function DrawerContent() {
         <View style={[styles.search, { backgroundColor: p.hover }]}>
           <SearchIcon size={17} color={p.ink3} />
           <TextInput value={query} onChangeText={setQuery} placeholder={t('Search the team')} placeholderTextColor={p.ink3} selectionColor={p.accent} cursorColor={p.accent} autoFocus
-            style={[typeScale.settingsRow, styles.searchInput, { color: p.ink }]} autoCapitalize="none" autoCorrect={false} />
+            style={[typedRow, styles.searchInput, { color: p.ink }]} autoCapitalize="none" autoCorrect={false} />
           {query !== '' ? <IconButton label={t('Clear')} onPress={() => setQuery('')}><CloseIcon size={16} color={p.ink3} /></IconButton> : null}
         </View>
       ) : null}
@@ -279,20 +282,25 @@ function ChatScreenB({ route, navigation }: any) {
   useEffect(() => { if (linked === true && team === null && params !== undefined) prefetchChat(call, computer?.hostDeviceId ?? '', params) }, [linked, team === null])
   useEffect(() => { if (params) void SecureStore.setItemAsync(LAST_KEY, JSON.stringify({ kind: params.kind, id: params.id })) }, [params?.kind, params?.id])
   const fallback = team?.bots?.find(b => b.id === team?.mainBotId) ?? team?.bots?.[0]
-  const kind = params?.kind ?? 'bot'
-  const id = params?.id ?? fallback?.id ?? ''
+  // A saved chat that the team no longer has is dropped and falls back to the
+  // first Main Bot instead of opening an empty screen.
+  const missing = team !== null && params !== undefined
+    && ((params.kind === 'bot' && !team.bots?.some(b => b.id === params.id)) || (params.kind === 'room' && !team.rooms?.some(r => r.id === params.id)))
+  const target = missing ? undefined : params
+  const kind = target?.kind ?? 'bot'
+  const id = target?.id ?? fallback?.id ?? ''
   const bot = kind === 'bot' ? team?.bots?.find(b => b.id === id) : undefined
   const room = kind === 'room' ? team?.rooms?.find(r => r.id === id) : undefined
   // A DSH Agent just added may not be in the team state yet; its chat read says
   // whether it exists.
   const agent: Agent | undefined = kind === 'agent' ? team?.agents?.find(a => a.id === id) ?? { id, name: 'DSH Agent', sessions: [] } : undefined
-  // A saved chat that the team no longer has is dropped and falls back to the
-  // first Main Bot instead of opening an empty screen.
-  const missing = team !== null && params !== undefined && ((kind === 'bot' && bot === undefined) || (kind === 'room' && room === undefined))
   useEffect(() => {
     if (!missing) return
     void SecureStore.deleteItemAsync(LAST_KEY)
-    if (fallback !== undefined) navigation.setParams({ kind: 'bot', id: fallback.id })
+    if (fallback === undefined) return
+    // On the first render the navigator is still settling its own state, and would undo this.
+    const late = setTimeout(() => navigation.setParams({ kind: 'bot', id: fallback.id }))
+    return () => clearTimeout(late)
   }, [missing])
   const openAccount = () => navigation.navigate('Settings', { screen: 'Account', initial: false })
   const header = <Header title={bot?.name ?? (room && roomTitle(room)) ?? agent?.name ?? ''} bot={bot} room={room} agent={agent} bots={team?.bots ?? []} onMenu={() => drawer.open()} onPill={agent !== undefined ? undefined : () => { if (bot) navigation.navigate('BotDetails', { botId: bot.id }); else if (room) navigation.navigate('GroupDetails', { roomId: room.id }) }} onSide={bot !== undefined && bot.sessionId !== undefined ? () => navigation.navigate('Side', { bot, sessionId: bot.sessionId }) : undefined} onSignIn={openAccount} />
@@ -308,7 +316,7 @@ function ChatScreenB({ route, navigation }: any) {
     </View>
   )
   const onMissing = () => { void SecureStore.deleteItemAsync(LAST_KEY); if (fallback !== undefined) navigation.setParams({ kind: 'bot', id: fallback.id }) }
-  return <ChatView key={`${computer?.hostDeviceId ?? ''}:${kind}:${id}`} bot={bot} room={room} agent={agent} focus={params?.focus} focusToken={params} header={header} onMissing={onMissing} />
+  return <ChatView key={`${computer?.hostDeviceId ?? ''}:${kind}:${id}`} bot={bot} room={room} agent={agent} focus={target?.focus} focusToken={params} header={header} onMissing={onMissing} />
 }
 
 function NeedsSheet({ navigation }: any) {

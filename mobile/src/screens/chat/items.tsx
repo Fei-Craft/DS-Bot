@@ -11,7 +11,7 @@ import type { Bot, ShownView } from '../../connection.ts'
 import { imPlatform } from '../../../../ds-bot/src/shared/im-platforms.js'
 import { inkColor, radius, type as typeScale, useTheme, type Palette } from '../../ui/tokens.ts'
 import { DeepViewBadge, DeepViewCard } from '../../ui/DeepViewCard.tsx'
-import { Markdown, hasBlockContent } from './markdown.tsx'
+import { Markdown, Selecting, hasBlockContent } from './markdown.tsx'
 import { useTeam } from '../../team/context.tsx'
 import { fetchChatImageEntry, originalImageCache, photoFromCachedImage, previewImageCache, retainImageEntry, type CachedImage } from '../../team/image-cache.ts'
 import { formatBytes } from '../../team/upload.ts'
@@ -222,7 +222,11 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
           <View key={i} style={{ gap: 4 }}>
             {reply.title ? <Text style={[type.small, { color: p.ink2, fontWeight: '500' }]}>{reply.title}</Text> : null}
             <Text style={[type.small, { color: p.ink }]}>{reply.detail !== '' ? reply.detail : source}</Text>
-            {reply.view !== undefined ? <ViewBlueprintBody sessionId={rowSessionId ?? ''} root={reply.view} settledAnswer={reply.answer} p={p} readOnly /> : null}
+            {reply.view !== undefined ? (
+              <Selecting.Provider value={false}>
+                <ViewBlueprintBody sessionId={rowSessionId ?? ''} root={reply.view} settledAnswer={reply.answer} p={p} readOnly />
+              </Selecting.Provider>
+            ) : null}
           </View>
         ))}
       </DeepViewCard>
@@ -265,7 +269,7 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
       <Pressable onLongPress={longPress} onPress={item.local === 'failed' && item.localId !== undefined ? () => onRetry?.(item.localId!) : undefined}
         style={[styles.bubble, styles.userBubble, { backgroundColor: p.user, maxWidth, width: wide ? maxWidth : undefined, opacity: item.local === 'sending' ? 0.7 : 1 },
           photosOnly ? { backgroundColor: 'transparent', paddingHorizontal: 0, paddingVertical: 0 } : null]}>
-        {item.text ? <Markdown text={item.text} p={p} textColor={p.userInk} bg={p.user} sessionId={rowSessionId} botId={authorBotId} /> : null}
+        {item.text ? <Markdown text={item.text} p={p} textColor={p.userInk} bg={p.user} selectable={false} sessionId={rowSessionId} botId={authorBotId} /> : null}
         {chips}
         {item.localImages !== undefined && item.localImages.length > 0
           ? <LocalImages uris={item.localImages} />
@@ -310,7 +314,7 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
             const last = bi === bodyTexts.length - 1
             return (
               <View key={bi} style={[styles.bubble, { backgroundColor: p.bubble, alignSelf: hasBlockContent(partText) || (last && hasImages) ? 'stretch' : 'flex-start', maxWidth: '100%' }]}>
-                <Markdown text={partText} p={p} textColor={p.ink} bg={p.bubble} sessionId={rowSessionId} botId={authorBotId} />
+                <Markdown text={partText} p={p} textColor={p.ink} bg={p.bubble} selectable={false} sessionId={rowSessionId} botId={authorBotId} />
                 {last && hasImages ? <ImageGrid refs={item.imageRefs!} sessionId={rowSessionId!} p={p} /> : null}
                 {last ? chips : null}
                 {last ? fullMessageLink : null}
@@ -334,7 +338,7 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
     return (
       <Pressable onLongPress={longPress} style={{ alignSelf: 'stretch', marginVertical: 4 }}>
         {name}
-        {bodyTexts.length > 0 ? <Markdown text={bodyJoined} p={p} textColor={p.ink} bg={p.main} sessionId={rowSessionId} botId={authorBotId} /> : null}
+        {bodyTexts.length > 0 ? <Markdown text={bodyJoined} p={p} textColor={p.ink} bg={p.main} selectable={false} sessionId={rowSessionId} botId={authorBotId} /> : null}
         {hasImages ? <ImageGrid refs={item.imageRefs!} sessionId={rowSessionId!} p={p} /> : null}
         {chips}
         {fullMessageLink}
@@ -345,7 +349,7 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
     <Pressable onLongPress={longPress} style={{ alignSelf: 'flex-start', maxWidth, width: wide ? maxWidth : undefined }}>
       {name}
       <View style={[styles.bubble, { backgroundColor: p.bubble, maxWidth: '100%' }]}>
-        {bodyTexts.length > 0 ? <Markdown text={bodyJoined} p={p} textColor={p.ink} bg={p.bubble} sessionId={rowSessionId} botId={authorBotId} /> : null}
+        {bodyTexts.length > 0 ? <Markdown text={bodyJoined} p={p} textColor={p.ink} bg={p.bubble} selectable={false} sessionId={rowSessionId} botId={authorBotId} /> : null}
         {hasImages ? <ImageGrid refs={item.imageRefs!} sessionId={rowSessionId!} p={p} /> : null}
         {chips}
         {fullMessageLink}

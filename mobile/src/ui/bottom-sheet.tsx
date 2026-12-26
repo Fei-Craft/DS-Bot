@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native'
+import { AppState, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native'
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler'
 import Animated, { interpolate, runOnJS, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -14,9 +14,10 @@ const GLIDE = { ...SPRING_SHAPE, overshootClamping: true }
 // The one panel that rises from the bottom edge: menus, pickers, short forms and
 // confirmations. The scrim fades while the panel slides, so the dark never moves with it.
 // A drag on the head, a tap outside or the back button puts it away; `locked` holds it
-// while a write is in flight.
-export function BottomSheet({ visible, onClose, title, locked = false, children }: {
-  visible: boolean; onClose: () => void; title?: string; locked?: boolean; children: ReactNode
+// while a write is in flight. `onWindow` (Android) comes once its window has
+// taken the focus from the page: only from then on can a field in it open the keyboard.
+export function BottomSheet({ visible, onClose, onWindow, title, locked = false, children }: {
+  visible: boolean; onClose: () => void; onWindow?: () => void; title?: string; locked?: boolean; children: ReactNode
 }) {
   const { p, dark } = useTheme()
   const insets = useSafeAreaInsets()
@@ -50,6 +51,25 @@ export function BottomSheet({ visible, onClose, title, locked = false, children 
     return () => clearTimeout(late)
   }, [mounted, gone])
   useEffect(() => gone, [gone])
+  // Over a keyboard the panel no longer reaches the home indicator, and keeps no room for it.
+  const [typing, setTyping] = useState(false)
+  useEffect(() => {
+    if (Platform.OS !== 'ios' || !mounted) return
+    const subs = [Keyboard.addListener('keyboardWillShow', () => setTyping(true)), Keyboard.addListener('keyboardWillHide', () => setTyping(false))]
+    return () => { for (const sub of subs) sub.remove(); setTyping(false) }
+  }, [mounted])
+  const entered = useRef(onWindow)
+  entered.current = onWindow
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !mounted) return
+    let turn: ReturnType<typeof setTimeout> | undefined
+    const sub = AppState.addEventListener('blur', () => {
+      sub.remove()
+      // The change of window puts the keyboard away itself, just after it is told of.
+      turn = setTimeout(() => { if (wanted.current) entered.current?.() }, 150)
+    })
+    return () => { sub.remove(); clearTimeout(turn) }
+  }, [mounted])
   const windowed = useRef(mounted)
   windowed.current = mounted
   const open = useSharedValue(visible)
@@ -101,15 +121,18 @@ export function BottomSheet({ visible, onClose, title, locked = false, children 
         <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: dark ? 'rgba(0,0,0,0.56)' : 'rgba(0,0,0,0.36)' }, scrim]} />
         <KeyboardAvoidingView behavior="padding" style={[styles.fill, { paddingTop: insets.top + 8 }]} pointerEvents="box-none">
           <Pressable style={StyleSheet.absoluteFill} disabled={locked} onPress={onClose} accessibilityRole="button" accessibilityLabel={t('Close')} />
-          <Animated.View accessibilityViewIsModal onLayout={event => onLayout(event.nativeEvent.layout.height)}
-            style={[styles.panel, { backgroundColor: p.card, borderColor: p.line, maxHeight: screen * 0.86, paddingBottom: Math.max(insets.bottom, 12) + 4 }, panel]}>
-            <GestureDetector gesture={drag}>
-              <View collapsable={false} style={styles.head}>
-                <View style={[styles.grip, { backgroundColor: p.line2 }]} />
-                {view.title !== undefined ? <Text accessibilityRole="header" style={[typeScale.headerTitle, styles.title, { color: p.ink }]}>{view.title}</Text> : null}
-              </View>
-            </GestureDetector>
-            <Fragment key={opening.current.count}>{view.children}</Fragment>
+          <Animated.View accessibilityViewIsModal onLayout={event => onLayout(event.nativeEvent.layout.height)} style={[styles.hold, { maxHeight: screen * 0.86 }, panel]}>
+            {/* Runs on behind the keyboard, whose glass and round corners show what is under them. */}
+            <View pointerEvents="none" style={[styles.under, { height: screen, backgroundColor: p.card }]} />
+            <View style={[styles.panel, { backgroundColor: p.card, borderColor: p.line, paddingBottom: Math.max(typing ? 0 : insets.bottom, 12) + 4 }]}>
+              <GestureDetector gesture={drag}>
+                <View collapsable={false} style={styles.head}>
+                  <View style={[styles.grip, { backgroundColor: p.line2 }]} />
+                  {view.title !== undefined ? <Text accessibilityRole="header" style={[typeScale.headerTitle, styles.title, { color: p.ink }]}>{view.title}</Text> : null}
+                </View>
+              </GestureDetector>
+              <Fragment key={opening.current.count}>{view.children}</Fragment>
+            </View>
           </Animated.View>
         </KeyboardAvoidingView>
       </GestureHandlerRootView>
@@ -156,9 +179,11 @@ export function OptionSheet<T extends string>({ visible, title, options, value, 
 
 const styles = StyleSheet.create({
   fill: { flex: 1, justifyContent: 'flex-end' },
+  // Shrinks to what the keyboard leaves, so its head never goes off the top.
+  hold: { flexShrink: 1, alignSelf: 'center', width: '100%', maxWidth: 560 },
+  under: { position: 'absolute', top: '100%', left: 0, right: 0, marginTop: -1 },
   panel: {
-    // Shrinks to what the keyboard leaves, so its head never goes off the top.
-    flexShrink: 1, alignSelf: 'center', width: '100%', maxWidth: 560, overflow: 'hidden',
+    flexShrink: 1, overflow: 'hidden',
     borderTopLeftRadius: radius.sheet, borderTopRightRadius: radius.sheet, borderCurve: 'continuous',
     borderTopWidth: Platform.OS === 'android' ? 0 : StyleSheet.hairlineWidth,
   },

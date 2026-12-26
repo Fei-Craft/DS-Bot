@@ -768,7 +768,7 @@ export function ModelPicker({ current, onPick }: { current?: string; onPick: (re
   const chosen = current ? modelOf({ id: '', name: '', model: current }, models) : undefined
   return (
     <>
-      <Press accessibilityLabel={t('Model')} onPress={() => setOpen(true)} style={styles.trigger}>
+      <Press accessibilityLabel={[t('Model'), chosen?.name ?? t('Choose a model'), chosen?.provider].filter(Boolean).join(', ')} onPress={() => setOpen(true)} style={styles.trigger}>
         {chosen?.local ? <AgentMark route={routeOf(chosen.ref)} name={chosen.provider} size={22} /> : null}
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={[typeScale.settingsRow, { color: p.ink, fontWeight: '500' }]} numberOfLines={1}>{chosen?.name ?? t('Choose a model')}</Text>
@@ -817,15 +817,17 @@ export function ModelMenu({ bot, onManage, inlineEffort = false }: { bot: Bot; o
     )
   }
 
+  const under = model === undefined ? undefined
+    : missing ? t('{provider} · not available', { provider: model.provider }) : [model.provider, level].filter(Boolean).join(' · ')
   return (
     <>
-      <Press accessibilityLabel={t('Model')} onPress={() => { setError(null); setOpen(true) }} style={styles.trigger}>
+      <Press accessibilityLabel={[t('Model'), model?.name ?? t('Choose a model'), under].filter(Boolean).join(', ')} onPress={() => { setError(null); setOpen(true) }} style={styles.trigger}>
         {model?.local ? <AgentMark route={routeOf(model.ref)} name={model.provider} size={22} /> : null}
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={[typeScale.settingsRow, { color: p.ink, fontWeight: '500' }]} numberOfLines={1}>{model?.name ?? t('Choose a model')}</Text>
           {model ? (
             <Text style={[typeScale.caption, { color: missing ? p.danger : p.ink3 }]} numberOfLines={1}>
-              {missing ? t('{provider} · not available', { provider: model.provider }) : [model.provider, level].filter(Boolean).join(' · ')}
+              {under}
             </Text>
           ) : null}
         </View>

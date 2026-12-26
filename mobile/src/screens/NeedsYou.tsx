@@ -577,6 +577,7 @@ export function NeedsYou({ onOpen, onOpenConnector }: {
           sections={sections}
           stickySectionHeadersEnabled={false}
           keyboardShouldPersistTaps="handled"
+          automaticallyAdjustKeyboardInsets
           keyExtractor={row => row.key}
           renderSectionHeader={({ section }) => (
             <View style={styles.sectionHead}>

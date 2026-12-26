@@ -21,7 +21,7 @@ export function TopBar({ title, onBack, leave = 'back', end }: { title: string; 
     return (
       <View style={styles.bar}>
         {out}
-        <Text accessibilityRole="header" style={[typeScale.pageTitle, styles.title, { color: p.ink }]} numberOfLines={1}>{title}</Text>
+        <Text accessibilityRole={title === '' ? undefined : 'header'} style={[typeScale.pageTitle, styles.title, { color: p.ink }]} numberOfLines={1}>{title}</Text>
         {end}
       </View>
     )
@@ -29,7 +29,7 @@ export function TopBar({ title, onBack, leave = 'back', end }: { title: string; 
   return (
     <View style={styles.bar}>
       <View style={styles.side}>{out}</View>
-      <Text accessibilityRole="header" style={[typeScale.headerTitle, styles.centered, { color: p.ink }]} numberOfLines={1}>{title}</Text>
+      <Text accessibilityRole={title === '' ? undefined : 'header'} style={[typeScale.headerTitle, styles.centered, { color: p.ink }]} numberOfLines={1}>{title}</Text>
       <View style={[styles.side, styles.trailing]}>{end}</View>
     </View>
   )

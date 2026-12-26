@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ActivityIndicator, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native'
 import { useTeam } from '../team/context.tsx'
 import {
   beginCloudSignIn,
@@ -20,7 +20,7 @@ import { t } from '../ui/i18n.ts'
 import { CloudProviderIcon } from '../ui/icons.tsx'
 import { radius, type as typeScale, useTheme } from '../ui/tokens.ts'
 import { CloudSignInPending } from './CloudSignInPending.tsx'
-import { Page, Row, Section } from '../ui/form.tsx'
+import { Page, PageScroll, Row, Section } from '../ui/form.tsx'
 import { TopBar } from '../ui/top-bar.tsx'
 
 const PROVIDER_LABELS: Record<CloudAuthProviderId, string> = {
@@ -132,7 +132,7 @@ export function Account({ navigation }: { navigation?: any }) {
   return (
     <Page>
       <TopBar title={t('DS Bot account')} onBack={() => navigation?.goBack()} />
-      <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
+      <PageScroll>
         {session ? (
           <Section label={t('Account')}>
             <Row
@@ -186,7 +186,7 @@ export function Account({ navigation }: { navigation?: any }) {
             {error ?? linkError}
           </Text>
         ) : null}
-      </ScrollView>
+      </PageScroll>
     </Page>
   )
 }

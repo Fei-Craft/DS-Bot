@@ -14,6 +14,7 @@ import { connectorCanConnectOnMobile } from '../team/connectors.ts'
 import { onPrefsChange, peekPrefs, readPrefs } from '../store.ts'
 import { enterMode, sendsOnEnter } from './chat/enter-key.ts'
 import { useTeam } from '../team/context.tsx'
+import { Sheet } from '../nav/sheet.tsx'
 import { computerAsksForChat, questionsForChat, viewsForChat } from '../nav/pending.ts'
 import { markSeen } from '../team/seen.ts'
 import { t } from '../ui/i18n.ts'
@@ -1213,12 +1214,12 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         onClose={() => setMenuText(null)}
         onSelect={() => { const text = menuText; setMenuText(null); afterSheets(() => { setReaderTitle(null); setReaderText(text) }) }} />
       <Modal visible={readerText !== null} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setReaderText(null)}>
-        <View style={[styles.reader, { backgroundColor: p.main, paddingTop: Platform.OS === 'ios' ? 8 : insets.top }]}>
+        <Sheet>
           <TopBar title={readerTitle ?? t('Select text')} leave="close" onBack={() => setReaderText(null)} />
           <ScrollView contentContainerStyle={{ padding: 20, paddingTop: 8, paddingBottom: insets.bottom + 24 }}>
             <Text selectable style={[type.bubble, { color: p.ink, fontFamily: readerTitle === null || readerTitle.match(/\.(md|markdown|txt)$/i) ? undefined : 'monospace' }]}>{readerText ?? ''}</Text>
           </ScrollView>
-        </View>
+        </Sheet>
       </Modal>
       <Modal visible={preview !== null} animationType="slide" onRequestClose={closePreview}>
         {preview !== null ? (

@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
-import { ActivityIndicator, Linking, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Linking, StyleSheet, Text, View } from 'react-native'
 import { readPrefs, writePrefs } from '../store.ts'
 import { defaultUpdateChannel, formatMegabytes, LATEST_RELEASE_URL, normalizeUpdateChannel, type UpdateChannel } from '../team/app-update.ts'
 import { saveUpdateChannel, saveUpdateMirror, useAppUpdate } from '../team/app-update-store.ts'
 import { t } from '../ui/i18n.ts'
 import { type as typeScale, useTheme } from '../ui/tokens.ts'
-import { Button, ButtonRow, ChoiceRow, InputRow, Page, Row, Section, SwitchRow } from '../ui/form.tsx'
+import { Button, ButtonRow, ChoiceRow, InputRow, Page, PageScroll, Row, Section, SwitchRow } from '../ui/form.tsx'
 import { TopBar } from '../ui/top-bar.tsx'
 
 export function AppUpdate({ navigation }: any) {
@@ -122,7 +122,7 @@ export function AppUpdate({ navigation }: any) {
   return (
     <Page>
       <TopBar title={t('App update')} onBack={() => navigation.goBack()} />
-      <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
+      <PageScroll>
         <Section label={t('Phone app')}>
           <Row label={t('Current version')} value={`v${update.currentVersion}`} />
           <Row
@@ -200,7 +200,7 @@ export function AppUpdate({ navigation }: any) {
           ) : null}
           <Row label={t('Open release page')} onPress={openReleasePage} />
         </Section>
-      </ScrollView>
+      </PageScroll>
     </Page>
   )
 }

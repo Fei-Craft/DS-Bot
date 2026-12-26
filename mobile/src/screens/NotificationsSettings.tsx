@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AppState, Linking, PermissionsAndroid, Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { AppState, Linking, PermissionsAndroid, Platform, StyleSheet, Text, View } from 'react-native'
 import { readPrefs, writePrefs } from '../store.ts'
 import { useTeam } from '../team/context.tsx'
 import { describeLiveActivityStatus, type LiveActivityStatus } from '../team/live-activity.ts'
@@ -37,7 +37,7 @@ import {
 import { t } from '../ui/i18n.ts'
 import { type as typeScale, useTheme } from '../ui/tokens.ts'
 import { OptionSheet } from '../ui/bottom-sheet.tsx'
-import { ChoiceRow, Page, Row, Section, SwitchRow } from '../ui/form.tsx'
+import { ChoiceRow, Page, PageScroll, Row, Section, SwitchRow } from '../ui/form.tsx'
 import { TopBar } from '../ui/top-bar.tsx'
 
 export function NotificationsSettings({ navigation }: any) {
@@ -224,7 +224,7 @@ export function NotificationsSettings({ navigation }: any) {
   return (
     <Page>
       <TopBar title={t('Notifications')} onBack={() => navigation.goBack()} />
-      <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
+      <PageScroll>
         {isAndroid || isIos ? (
           <Section label={t('System permission')}>
             <Row
@@ -364,7 +364,7 @@ export function NotificationsSettings({ navigation }: any) {
             />
           </Section>
         ) : null}
-      </ScrollView>
+      </PageScroll>
       <OptionSheet repick visible={pickingDistributor} title={t('Offline push (UnifiedPush)')} value={bgStatus?.unifiedPushDistributor ?? undefined} onClose={() => setPickingDistributor(false)}
         options={[
           ...distributors.map(dist => ({ id: dist.packageName, label: dist.label })),

@@ -8,7 +8,7 @@ import { botMarkState, botPreviewKind, hasUnreadBotReply } from '../team/mark-st
 import { isUnread, seenVersion, subscribeSeen } from '../team/seen.ts'
 import { getLang, rowClock, t } from '../ui/i18n.ts'
 import { Press } from '../ui/press.tsx'
-import { type as typeScale, useTheme } from '../ui/tokens.ts'
+import { over, type as typeScale, useTheme } from '../ui/tokens.ts'
 import { Avatar, RoomAvatar } from '../ui/marks.tsx'
 import { MarksShown } from '../ui/avatar/LiveMark.tsx'
 import { FishLogo, MainStarIcon, PinMarkIcon } from '../ui/icons.tsx'
@@ -96,6 +96,8 @@ export function TeamList({ onOpen, query = '', current }: { onOpen: (target: Cha
         renderItem={({ item: entry }) => {
           const { id } = entry.item
           const selected = current === id
+          // The badge and the avatars in front are ringed in what the row lies on.
+          const under = selected ? over(p.active, p.sidebar) : p.sidebar
           const live = shown && (inView === null || inView.has(`${entry.kind}-${id}`))
           const tap = () => onOpen({ kind: entry.kind, id })
           if (entry.kind === 'agent') {
@@ -107,7 +109,7 @@ export function TeamList({ onOpen, query = '', current }: { onOpen: (target: Cha
             const replied = hasUnreadBotReply(bot, isUnread(hostId, id, bot.lastBotAt, selected))
             return <ChatRow name={bot.name} main={mains.has(id)} pinned={bot.pinned === true} at={bot.lastAt} line={botLine(bot)} selected={selected} onPress={tap}
               unread={isUnread(hostId, id, bot.lastAt, selected)}
-              mark={<MarksShown.Provider value={live}><Avatar bot={bot} dark={dark} size={AVATAR} ring={p.sidebar} state={botMarkState(team, bot, { replied })} live /></MarksShown.Provider>} />
+              mark={<MarksShown.Provider value={live}><Avatar bot={bot} dark={dark} size={AVATAR} ring={under} state={botMarkState(team, bot, { replied })} live /></MarksShown.Provider>} />
           }
           const room = entry.item
           const waiting = roomHasPending(team, room)
@@ -115,9 +117,9 @@ export function TeamList({ onOpen, query = '', current }: { onOpen: (target: Cha
           return <ChatRow name={roomTitle(room)} pinned={room.pinned === true} at={room.lastAt} line={roomLine(room)} selected={selected} onPress={tap}
             unread={isUnread(hostId, id, room.lastAt, selected)}
             mark={<View>
-              <RoomAvatar room={room} bots={bots} dark={dark} size={AVATAR} ring={p.sidebar} />
-              {waiting ? <View style={[styles.badge, { borderColor: p.sidebar, backgroundColor: p.accent }]}><Text style={[styles.badgeText, { color: p.accentInk }]}>?</Text></View>
-                : working ? <View style={[styles.badge, styles.badgeSmall, { borderColor: p.sidebar, backgroundColor: p.green }]} /> : null}
+              <RoomAvatar room={room} bots={bots} dark={dark} size={AVATAR} ring={under} />
+              {waiting ? <View style={[styles.badge, { borderColor: under, backgroundColor: p.accent }]}><Text style={[styles.badgeText, { color: p.accentInk }]}>?</Text></View>
+                : working ? <View style={[styles.badge, styles.badgeSmall, { borderColor: under, backgroundColor: p.green }]} /> : null}
             </View>} />
         }}
         ListEmptyComponent={emptyMessage === null ? undefined : (
@@ -137,7 +139,7 @@ function ChatRow({ mark, name, main = false, pinned = false, at, line, unread = 
 }) {
   const { p } = useTheme()
   return (
-    <Press clip={[styles.rowShape, selected ? { backgroundColor: p.active } : null]} accessibilityLabel={main ? [name, t('Main Bot'), at !== undefined && at > 0 ? rowClock(at) : '', line?.text].filter(Boolean).join(', ') : undefined} accessibilityState={{ selected }} onPress={onPress} style={styles.row}>
+    <Press clip={[styles.rowShape, selected ? { backgroundColor: p.active } : null]} accessibilityLabel={[name, main ? t('Main Bot') : '', at !== undefined && at > 0 ? rowClock(at) : '', line?.text].filter(Boolean).join(', ')} accessibilityState={{ selected }} onPress={onPress} style={styles.row}>
       {mark}
       <View style={styles.rowBody}>
         <View style={styles.line}>

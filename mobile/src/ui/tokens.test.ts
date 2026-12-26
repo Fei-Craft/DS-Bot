@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { inkColor, palette, springOf, SPRING_LIST, SPRING_POP, SPRING_SHAPE, SPRING_STRETCH, SPRING_TAP, SHARED_SPRINGS } from './tokens-core.ts'
+import { inkColor, over, palette, springOf, SPRING_LIST, SPRING_POP, SPRING_SHAPE, SPRING_STRETCH, SPRING_TAP, SHARED_SPRINGS } from './tokens-core.ts'
 import { accentIn, accentInk, BUILT_IN_THEMES, DARK_INK, darkAccent, resolveThemes } from '../../../ds-bot/src/shared/theme-palette.js'
 import { SPRINGS } from '../../../ds-bot/src/shared/motion-springs.js'
 
@@ -101,4 +101,11 @@ test('the phone no longer reads the desktop client theme module', async () => {
   const shell = readFileSync(new URL('./tokens.ts', import.meta.url), 'utf8')
   assert.doesNotMatch(shell, /client\/themes/)
   assert.match(shell, /export \* from '\.\/tokens-core\.ts'/)
+})
+
+test('a tint over a surface comes out solid, and an unknown color leaves the surface', () => {
+  assert.equal(over('rgba(160,160,160,.2)', '#1b1b1b'), 'rgb(54,54,54)')
+  assert.equal(over('rgba(119, 119, 119, 0.5)', '#ffffff'), 'rgb(187,187,187)')
+  assert.equal(over('#333333', '#f7f7f7'), '#f7f7f7')
+  for (const dark of [false, true]) assert.match(over(palette(dark).active, palette(dark).sidebar), /^rgb\(/)
 })

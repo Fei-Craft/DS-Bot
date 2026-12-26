@@ -1,12 +1,12 @@
-import { Children, Fragment, isValidElement, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-native'
+import { Children, Fragment, isValidElement, useCallback, useEffect, useRef, useState, type ReactNode, type ComponentProps } from 'react'
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ScrollViewProps, type TextInputProps } from 'react-native'
 import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useInSheet } from '../nav/in-sheet.ts'
 import { OptionSheet, type SheetOption } from './bottom-sheet.tsx'
 import { CheckIcon, ChevronRightIcon } from './icons.tsx'
 import { Press } from './press.tsx'
-import { radius, shadow, SPRING_SHAPE, SPRING_TAP, type as typeScale, useTheme } from './tokens.ts'
+import { radius, shadow, SPRING_SHAPE, SPRING_TAP, type as typeScale, typedRow, useTheme } from './tokens.ts'
 
 // The pages behind the chat — settings, details, forms — are built from the pieces in
 // this file and nothing else: a page, grouped cards of rows, and the few controls a row
@@ -25,6 +25,12 @@ export function Page({ children, plain = false }: { children: ReactNode; plain?:
   return Platform.OS === 'android' && !inSheet
     ? <KeyboardAvoidingView behavior="padding" style={style}>{children}</KeyboardAvoidingView>
     : <View style={style}>{children}</View>
+}
+
+// What a page holds. On iOS the keyboard slides over the page, so the scroll itself makes
+// room and brings the field being typed in above it; a drag down puts the keyboard away.
+export function PageScroll({ contentContainerStyle, ...rest }: ScrollViewProps) {
+  return <ScrollView automaticallyAdjustKeyboardInsets keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.page, contentContainerStyle]} {...rest} />
 }
 
 // Rows given through fragments and conditions still count one by one, so every pair of
@@ -170,14 +176,14 @@ export function Segmented<T extends string>({ options, value, disabled, onPick }
 }
 
 // A line of a form that takes text. The label stays above what is typed.
-export function InputRow({ label, error, end, multiline, disabled, style, ...input }: TextInputProps & { label?: string; error?: string; end?: ReactNode; disabled?: boolean }) {
+export function InputRow({ label, error, end, multiline, disabled, style, ...input }: TextInputProps & { ref?: ComponentProps<typeof TextInput>['ref']; label?: string; error?: string; end?: ReactNode; disabled?: boolean }) {
   const { p } = useTheme()
   return (
     <View style={[styles.row, disabled ? styles.off : null]}>
       <View style={styles.rowText}>
         {label !== undefined ? <Text style={[typeScale.small, { color: p.ink3, marginBottom: 2 }]}>{label}</Text> : null}
         <TextInput {...input} multiline={multiline} editable={!disabled && input.editable !== false} placeholderTextColor={p.ink3} selectionColor={p.accent} cursorColor={p.accent}
-          style={[typeScale.settingsRow, styles.input, { color: p.ink }, multiline ? styles.inputMulti : null, style]} />
+          style={[multiline ? typeScale.settingsRow : typedRow, styles.input, { color: p.ink }, multiline ? styles.inputMulti : null, style]} />
         {error !== undefined && error !== '' ? <Text accessibilityRole="alert" style={[typeScale.small, { color: p.danger, marginTop: 4 }]}>{error}</Text> : null}
       </View>
       {end}
@@ -250,6 +256,7 @@ export function ErrorNote({ text }: { text?: string | null }) {
 export const PAGE_INSET = 16
 
 const styles = StyleSheet.create({
+  page: { paddingBottom: 48 },
   section: { marginTop: 24 },
   label: { marginHorizontal: PAGE_INSET + 16, marginBottom: 8, fontWeight: '500' },
   footer: { marginHorizontal: PAGE_INSET + 16, marginTop: 8 },

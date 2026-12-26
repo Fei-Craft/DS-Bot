@@ -1,7 +1,7 @@
 // Bot and group management screens, mirroring the desktop details drawer and
 // settings forms: Bot details, Edit Bot, Create Bot, group settings, and the
 // "new" sheet. Every write goes through the same endpoints the desktop calls.
-import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState, type ComponentRef } from 'react'
 import { useIsFocused } from '@react-navigation/native'
 import { Alert, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -20,13 +20,13 @@ import { MarksShown } from '../ui/avatar/LiveMark.tsx'
 import { t, timeLabel, weekdayShort } from '../ui/i18n.ts'
 import { roomTitle } from '../ui/phrases.ts'
 import { BottomSheet } from '../ui/bottom-sheet.tsx'
-import { Button, ChoiceRow, ErrorNote, Field, InputRow, Page, PAGE_INSET, RadioRow, Row, Section, Segmented, SwitchRow } from '../ui/form.tsx'
+import { Button, ChoiceRow, ErrorNote, Field, InputRow, Page, PageScroll, PAGE_INSET, RadioRow, Row, Section, Segmented, SwitchRow } from '../ui/form.tsx'
 import { CheckIcon, ChevronRightIcon, FolderIcon, GearIcon, PauseIcon, PlayIcon, TrashIcon } from '../ui/icons.tsx'
 import { IconButton, Press } from '../ui/press.tsx'
 import { TopBar } from '../ui/top-bar.tsx'
-import { lookOf, PICKER_SHAPES } from '../../../ds-bot/src/shared/characters.js'
+import { lookOf, PICKER_SHAPES, SHAPES as CHARACTERS } from '../../../ds-bot/src/shared/characters.js'
 import { Avatar, COLOR_PAINT, RoomAvatar } from '../ui/marks.tsx'
-import { inkColor, radius, type as typeScale, useTheme } from '../ui/tokens.ts'
+import { inkColor, radius, type as typeScale, typedRow, useTheme } from '../ui/tokens.ts'
 import type { Bot, Room, TeamState } from '../connection.ts'
 import { capabilityStatusText } from '../team/capabilities.ts'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
@@ -66,6 +66,7 @@ function useWrite(navigation: any) {
       if (code === 'unlock/canceled') return false
       const reason = t((failure as Error)?.message ?? String(failure))
       if (here.current) setError(reason)
+      else if (Platform.OS === 'web') window.alert(`${t('Not saved')}\n\n${reason}`)
       else Alert.alert(t('Not saved'), reason)
       return false
     }
@@ -129,7 +130,7 @@ export function BotDetails({ route, navigation }: any) {
       <TopBar title="" onBack={() => navigation.goBack()} end={
         <IconButton label={t('Edit Bot')} onPress={() => navigation.navigate('BotEdit', { botId: bot.id })}><GearIcon size={22} color={p.ink} /></IconButton>
       } />
-      <ScrollView key={bot.id} contentContainerStyle={{ paddingBottom: 48 }} onScroll={onScroll} scrollEventThrottle={100}>
+      <PageScroll key={bot.id} onScroll={onScroll} scrollEventThrottle={100}>
         <View style={{ alignItems: 'center' }} onLayout={event => { avatarBottom.current = event.nativeEvent.layout.y + event.nativeEvent.layout.height; syncAvatarInView() }}>
           <MarksShown.Provider value={shown && avatarInView}>
             <Avatar bot={bot} dark={dark} size={80} ring={dark ? p.main : p.sidebar} state={botMarkState(team, bot)} badge={false} live pokeable />
@@ -162,7 +163,7 @@ export function BotDetails({ route, navigation }: any) {
               onPress={() => void once('new-part', { botId: bot.id, ...(bot.sessionId ? { sessionId: bot.sessionId } : {}), manual: true, clean: true }, () => { refresh?.(); navigation.goBack() })} />
           </Section>
         ) : null}
-      </ScrollView>
+      </PageScroll>
     </Page>
   )
 }
@@ -318,7 +319,7 @@ export function BotEdit({ route, navigation }: any) {
   return (
     <Page>
       <TopBar title={t('Edit Bot')} onBack={() => navigation.goBack()} />
-      <ScrollView key={bot.id} contentContainerStyle={{ paddingBottom: 48 }} keyboardShouldPersistTaps="handled">
+      <PageScroll key={bot.id}>
         <View style={{ alignItems: 'center', paddingTop: 4 }}>
           <Avatar bot={bot} dark={dark} size={72} ring={dark ? p.main : p.sidebar} live />
         </View>
@@ -332,11 +333,11 @@ export function BotEdit({ route, navigation }: any) {
           <ModelMenu bot={bot} onManage={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })} />
         </Section>
         <Section label={t('Character shape')}>
-          <PickGrid columns={5} ids={SHAPES} picked={shape} onPick={id => save({ avatar: { ...bot.avatar, shape: id } })}
+          <PickGrid columns={5} ids={SHAPES} name={shapeName} picked={shape} onPick={id => save({ avatar: { ...bot.avatar, shape: id } })}
             draw={(id, size) => <Avatar bot={{ ...bot, avatar: { ...bot.avatar, shape: id }, color } as Bot} dark={dark} size={size * 0.72} ring={p.card} />} />
         </Section>
         <Section label={t('Character color')}>
-          <PickGrid columns={6} ids={COLORS} picked={color} onPick={id => save({ color: id })}
+          <PickGrid columns={6} ids={COLORS} name={colorName} picked={color} onPick={id => save({ color: id })}
             draw={(id, size) => <View style={{ width: size * 0.52, height: size * 0.52, borderRadius: size, backgroundColor: COLOR_PAINT[id] ?? inkColor(id, dark) }} />} />
         </Section>
         <Section label={t('Photo')}>
@@ -356,15 +357,19 @@ export function BotEdit({ route, navigation }: any) {
           {bot.private === true ? null : <Row action label={t('Duplicate')} hint={t('A copy with the same job and model, and fresh memory.')} onPress={() => void run('duplicate-bot', { id: bot.id }, value => open({ kind: 'bot', id: (value as Bot).id }))} />}
           <Row danger label={t('Delete Bot')} onPress={() => confirmDanger(t('Delete {name}?', { name: bot.name }), t('Delete Bot'), remove)} />
         </Section>
-      </ScrollView>
+      </PageScroll>
     </Page>
   )
 }
 
 // ------------------------------------------------------------ Create Bot
 
+// What the desktop calls each choice, for who cannot see it.
+const shapeName = (id: string) => t((CHARACTERS as Record<string, { label: string }>)[id]?.label ?? id)
+const colorName = (id: string) => t(id.charAt(0).toUpperCase() + id.slice(1))
+
 // Square choices in even columns that fill the card's width.
-function PickGrid({ columns, ids, picked, onPick, draw }: { columns: number; ids: string[]; picked: string; onPick: (id: string) => void; draw: (id: string, size: number) => React.ReactNode }) {
+function PickGrid({ columns, ids, name, picked, onPick, draw }: { columns: number; ids: string[]; name: (id: string) => string; picked: string; onPick: (id: string) => void; draw: (id: string, size: number) => React.ReactNode }) {
   const { p } = useTheme()
   const [width, setWidth] = useState(0)
   const gap = 8
@@ -372,7 +377,7 @@ function PickGrid({ columns, ids, picked, onPick, draw }: { columns: number; ids
   return (
     <View onLayout={event => setWidth(event.nativeEvent.layout.width - 24)} style={[styles.grid, { gap }]}>
       {size > 0 ? ids.map(id => (
-        <Pressable key={id} accessibilityRole="radio" accessibilityState={{ checked: picked === id }} onPress={() => onPick(id)}
+        <Pressable key={id} accessibilityRole="radio" accessibilityLabel={name(id)} accessibilityState={{ checked: picked === id }} onPress={() => onPick(id)}
           style={({ pressed }) => [styles.cell, { width: size, height: size, borderColor: picked === id ? p.accent : 'transparent', backgroundColor: pressed || picked === id ? p.hover : 'transparent' }]}>
           {draw(id, size)}
         </Pressable>
@@ -384,7 +389,7 @@ function PickGrid({ columns, ids, picked, onPick, draw }: { columns: number; ids
 export function NewBot({ navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const { run, error } = useWrite(navigation)
+  const { once, error, busy } = useWrite(navigation)
   const [name, setName] = useState('')
   const [shape, setShape] = useState('star')
   const [color, setColor] = useState('blue')
@@ -393,21 +398,18 @@ export function NewBot({ navigation }: any) {
     const usable = models.filter(m => !isLocalRoute(m.ref) && !m.needsKey)
     return (usable.find(m => m.ref === team?.defaultModel) ?? usable[0])?.ref
   })
-  const [busy, setBusy] = useState(false)
   const open = useOpenWhenListed(navigation)
   const finalName = name.trim() || t('New Bot')
   const clash = (team?.bots ?? []).some(bot => bot.name.toLowerCase() === finalName.toLowerCase())
-  const create = async () => {
-    if (busy || clash) return
-    setBusy(true)
-    await run('create-bot', { name: finalName, color, avatar: { shape }, ...(model !== undefined ? { model } : {}) },
+  const create = () => {
+    if (clash) return
+    void once('create-bot', { name: finalName, color, avatar: { shape }, ...(model !== undefined ? { model } : {}) },
       value => open({ kind: 'bot', id: (value as Bot).id }))
-    setBusy(false)
   }
   return (
     <Sheet>
-      <SheetHeader title={t('Create new Bot')} onClose={() => navigation.goBack()} action={{ label: t('Create'), onPress: () => void create(), disabled: busy || clash }} />
-      <ScrollView contentContainerStyle={{ paddingBottom: 48 }} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets keyboardDismissMode="interactive">
+      <SheetHeader title={t('Create new Bot')} onClose={() => navigation.goBack()} action={{ label: t('Create'), onPress: create, disabled: busy || clash }} />
+      <PageScroll>
         <ErrorNote text={error} />
         {/* The Bot as it will look, over its name, as the picks change. */}
         <View style={{ alignItems: 'center', marginTop: 8 }}>
@@ -420,14 +422,14 @@ export function NewBot({ navigation }: any) {
           <ModelPicker current={model} onPick={setModel} />
         </Section>
         <Section label={t('Character shape')}>
-          <PickGrid columns={5} ids={SHAPES} picked={shape} onPick={setShape}
+          <PickGrid columns={5} ids={SHAPES} name={shapeName} picked={shape} onPick={setShape}
             draw={(id, size) => <Avatar bot={{ id: '', name: finalName, avatar: { shape: id }, color } as Bot} dark={dark} size={size * 0.72} ring={p.card} />} />
         </Section>
         <Section label={t('Character color')}>
-          <PickGrid columns={6} ids={COLORS} picked={color} onPick={setColor}
+          <PickGrid columns={6} ids={COLORS} name={colorName} picked={color} onPick={setColor}
             draw={(id, size) => <View style={{ width: size * 0.52, height: size * 0.52, borderRadius: size, backgroundColor: COLOR_PAINT[id] ?? inkColor(id, dark) }} />} />
         </Section>
-      </ScrollView>
+      </PageScroll>
     </Sheet>
   )
 }
@@ -459,7 +461,7 @@ export function GroupDetails({ route, navigation }: any) {
       <TopBar title="" onBack={() => navigation.goBack()} end={
         <IconButton label={t('Group settings')} onPress={() => navigation.navigate('GroupSettings', { roomId: room.id })}><GearIcon size={22} color={p.ink} /></IconButton>
       } />
-      <ScrollView contentContainerStyle={{ paddingBottom: 48 }}>
+      <PageScroll>
         <View style={{ alignItems: 'center' }}>
           <RoomAvatar room={room} bots={bots} dark={dark} size={80} ring={dark ? p.main : p.sidebar} />
         </View>
@@ -485,7 +487,7 @@ export function GroupDetails({ route, navigation }: any) {
           {hasRoomPermission(room) ? <Row label={t('Permissions')} value={presetLabel(room.permission ?? '', team?.permissions?.options)} valueColor={room.permission === 'danger-full-access' ? p.danger : undefined} /> : null}
           {team?.memory === false ? null : <Row label={t('Memory')} onPress={() => navigation.navigate('Memory', { id: room.id, name: title, group: true })} />}
         </Section>
-      </ScrollView>
+      </PageScroll>
     </Page>
   )
 }
@@ -538,7 +540,7 @@ export function GroupSettings({ route, navigation }: any) {
   return (
     <Page>
       <TopBar title={t('Group settings')} onBack={() => navigation.goBack()} />
-      <ScrollView key={room.id} contentContainerStyle={{ paddingBottom: 48 }}>
+      <PageScroll key={room.id}>
         <ErrorNote text={error || photoError} />
         <View style={{ alignItems: 'center', paddingVertical: 16 }}>
           <Pressable accessibilityRole="button" accessibilityLabel={t('Edit group avatar')} disabled={!canSetAvatar || readOnly} accessibilityState={{ disabled: !canSetAvatar || readOnly }} onPress={() => { void upload() }}>
@@ -603,7 +605,7 @@ export function GroupSettings({ route, navigation }: any) {
                     <Text style={[typeScale.small, { color: p.ink3, paddingHorizontal: 6, paddingVertical: 8 }]}>{t('Make admin')}</Text>
                   </Pressable>
                 ) : null}
-                <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: inRoom, disabled: readOnly }} disabled={readOnly} onPress={toggleMember} hitSlop={8}
+                <Pressable accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" disabled={readOnly} onPress={toggleMember} hitSlop={8}
                   style={[styles.check, { marginLeft: 4, flexShrink: 0, borderColor: inRoom ? p.accent : p.line2, backgroundColor: inRoom ? p.accent : 'transparent' }]}>
                   {inRoom ? <CheckIcon size={14} color={p.accentInk} /> : null}
                 </Pressable>
@@ -614,7 +616,7 @@ export function GroupSettings({ route, navigation }: any) {
         <Section>
           <Row danger label={t('Delete group')} disabled={readOnly} onPress={() => confirmDanger(t('Delete {name}?', { name: title }), t('Delete group'), remove)} />
         </Section>
-      </ScrollView>
+      </PageScroll>
     </Page>
   )
 }
@@ -639,7 +641,7 @@ export function NewGroup({ navigation }: any) {
   return (
     <Sheet>
       <SheetHeader title={t('Create group chat')} onClose={() => navigation.goBack()} action={{ label: t('Create'), onPress: create, disabled: !ready || busy }} />
-      <ScrollView contentContainerStyle={{ paddingBottom: 48 }}>
+      <PageScroll>
         <ErrorNote text={error} />
         {/* One list: tick the members; among them, the admin is marked and another
             member can take the role. */}
@@ -661,7 +663,7 @@ export function NewGroup({ navigation }: any) {
                       <Text style={[typeScale.small, { color: p.ink3, paddingHorizontal: 6, paddingVertical: 8 }]}>{t('Make admin')}</Text>
                     </Pressable>
                   ) : null}
-                <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: on }} onPress={togglePick} hitSlop={8}
+                <Pressable accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" onPress={togglePick} hitSlop={8}
                   style={[styles.check, { marginLeft: 4, flexShrink: 0, borderColor: on ? p.accent : p.line2, backgroundColor: on ? p.accent : 'transparent' }]}>
                   {on ? <CheckIcon size={14} color={p.accentInk} /> : null}
                 </Pressable>
@@ -669,7 +671,7 @@ export function NewGroup({ navigation }: any) {
             )
           })}
         </Section>
-      </ScrollView>
+      </PageScroll>
     </Sheet>
   )
 }
@@ -688,6 +690,7 @@ export function Memory({ route, navigation }: any) {
   const [question, setQuestion] = useState('')
   const [answer, setAnswer] = useState<string | null>(null)
   const [editor, setEditor] = useState<{ index: number | null; scope: string; topic: string; text: string } | null>(null)
+  const words = useRef<ComponentRef<typeof TextInput>>(null)
   const owner = isGroup ? { roomId: id } : { botId: id }
   const load = useCallback(() => {
     void call('memory-view', isGroup ? { roomId: id } : { botId: id }).then(v => setView(v as typeof view)).catch(() => {})
@@ -709,7 +712,7 @@ export function Memory({ route, navigation }: any) {
   return (
     <Page>
       <TopBar title={t('Memory')} onBack={() => navigation.goBack()} />
-      <ScrollView contentContainerStyle={{ paddingBottom: 48 }}>
+      <PageScroll>
         <Section>
           <InputRow value={question} onChangeText={setQuestion} placeholder={t('Ask memory')} returnKeyType="search" onSubmitEditing={ask}
             end={<Button label={t('Ask')} busy={asking} disabled={!question.trim()} onPress={ask} />} />
@@ -734,11 +737,12 @@ export function Memory({ route, navigation }: any) {
           {view !== null && (view.entries ?? []).length === 0 ? <Row label={t('Nothing saved yet')} disabled /> : null}
           <Row action label={t('Add')} onPress={() => setEditor({ index: null, scope: 'own', topic: '', text: '' })} />
         </Section>
-      </ScrollView>
-      <BottomSheet visible={editor !== null} title={editor?.index === null ? t('Add to memory') : t('Edit memory')} onClose={() => setEditor(null)}>
+      </PageScroll>
+      <BottomSheet visible={editor !== null} title={editor?.index === null ? t('Add to memory') : t('Edit memory')}
+        onWindow={() => words.current?.focus()} onClose={() => setEditor(null)}>
         <ScrollView style={styles.sheetForm} bounces={false} keyboardShouldPersistTaps="handled">
           <InputRow label={t('Topic')} value={editor?.topic ?? ''} onChangeText={topic => setEditor(prev => prev === null ? null : { ...prev, topic })} />
-          <InputRow label={t('Text')} value={editor?.text ?? ''} onChangeText={text => setEditor(prev => prev === null ? null : { ...prev, text })} multiline autoFocus style={{ maxHeight: 180 }} />
+          <InputRow label={t('Text')} value={editor?.text ?? ''} onChangeText={text => setEditor(prev => prev === null ? null : { ...prev, text })} multiline ref={words} autoFocus={Platform.OS !== 'android'} style={{ maxHeight: 180 }} />
         </ScrollView>
         <View style={styles.sheetCta}><Button wide variant="primary" label={t('Save')} disabled={!editor?.text.trim()} onPress={saveEditor} /></View>
       </BottomSheet>
@@ -813,7 +817,7 @@ export function Schedules({ route, navigation }: any) {
   return (
     <Page>
       <TopBar title={t('Scheduled tasks')} onBack={() => navigation.goBack()} />
-      <ScrollView contentContainerStyle={{ paddingBottom: 48 }}>
+      <PageScroll>
         <Section>
           {tasks.map(task => (
             <View key={task.id} style={styles.row}>
@@ -840,8 +844,8 @@ export function Schedules({ route, navigation }: any) {
           </View>
           {kind === 'at' ? (
             <View style={styles.row}>
-              <TextInput style={[typeScale.settingsRow, styles.bareInput, { color: p.ink, flex: 1 }]} value={atDate} onChangeText={setAtDate} placeholder="YYYY-MM-DD" placeholderTextColor={p.ink3} autoCapitalize="none" />
-              <TextInput style={[typeScale.settingsRow, styles.bareInput, { color: p.ink, width: 70, textAlign: 'right' }]} value={atTime} onChangeText={setAtTime} placeholder="09:00" placeholderTextColor={p.ink3} autoCapitalize="none" />
+              <TextInput style={[typedRow, styles.bareInput, { color: p.ink, flex: 1 }]} value={atDate} onChangeText={setAtDate} placeholder="YYYY-MM-DD" placeholderTextColor={p.ink3} autoCapitalize="none" />
+              <TextInput style={[typedRow, styles.bareInput, { color: p.ink, width: 70, textAlign: 'right' }]} value={atTime} onChangeText={setAtTime} placeholder="09:00" placeholderTextColor={p.ink3} autoCapitalize="none" />
             </View>
           ) : null}
           {kind === 'weekly' ? (
@@ -856,13 +860,13 @@ export function Schedules({ route, navigation }: any) {
           ) : null}
           {kind === 'daily' || kind === 'weekly' ? (
             <View style={styles.row}><Text style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]}>{t('Time')}</Text>
-              <TextInput style={[typeScale.settingsRow, styles.bareInput, { color: p.ink2, minWidth: 70, textAlign: 'right' }]} value={time} onChangeText={setTime} placeholder="09:00" placeholderTextColor={p.ink3} autoCapitalize="none" /></View>
+              <TextInput style={[typedRow, styles.bareInput, { color: p.ink2, minWidth: 70, textAlign: 'right' }]} value={time} onChangeText={setTime} placeholder="09:00" placeholderTextColor={p.ink3} autoCapitalize="none" /></View>
           ) : null}
           {kind === 'every' ? (
             <View style={[styles.control, { gap: 10 }]}>
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                 <Text style={[typeScale.settingsRow, { color: p.ink }]}>{t('Every')}</Text>
-                <TextInput style={[typeScale.settingsRow, styles.count, { color: p.ink, backgroundColor: p.hover }]} value={count} onChangeText={setCount} placeholder="1" placeholderTextColor={p.ink3} keyboardType="number-pad" />
+                <TextInput style={[typedRow, styles.count, { color: p.ink, backgroundColor: p.hover }]} value={count} onChangeText={setCount} placeholder="1" placeholderTextColor={p.ink3} keyboardType="number-pad" />
               </View>
               <Segmented value={unit} onPick={setUnit} options={UNITS.map(([id, , label]) => ({ id, label: t(label) }))} />
             </View>
@@ -870,7 +874,7 @@ export function Schedules({ route, navigation }: any) {
         </Section>
         <ErrorNote text={error} />
         <View style={styles.cta}><Button wide variant="primary" label={t('Create task')} disabled={!title.trim() || !prompt.trim()} busy={adding} onPress={create} /></View>
-      </ScrollView>
+      </PageScroll>
     </Page>
   )
 }
@@ -929,7 +933,7 @@ export function Folder({ route, navigation }: any) {
   return (
     <Page>
       <TopBar title={t('Working folder')} onBack={() => navigation.goBack()} />
-      <ScrollView contentContainerStyle={{ paddingBottom: 48 }} keyboardShouldPersistTaps="handled">
+      <PageScroll>
         <ErrorNote text={error} />
         {listingError ? <View style={{ marginHorizontal: 32, marginTop: 12 }}>
           <Text style={[typeScale.small, { color: p.danger }]}>{listingError}</Text>
@@ -957,7 +961,7 @@ export function Folder({ route, navigation }: any) {
             {listing?.truncated ? <Row label={t('Some folders are not shown.')} disabled /> : null}
           </Section>
         )}
-      </ScrollView>
+      </PageScroll>
       <View style={[styles.footBar, { borderTopColor: p.line, paddingBottom: insets.bottom + 12 }]}>
         <Button wide variant="primary" label={t('Use this folder')} disabled={typed === '' || busy || readOnly} onPress={() => { if (typed !== '') choose(typed) }} />
       </View>
@@ -986,7 +990,7 @@ export function Usage({ route, navigation }: any) {
   return (
     <Page>
       <TopBar title={t('Usage')} onBack={() => navigation.goBack()} />
-      <ScrollView contentContainerStyle={{ paddingBottom: 48 }}>
+      <PageScroll>
         <Section label={t('Usage')}>
           <Row label={t('Day')} value={total(summary?.day)} />
           <Row label={t('Week')} value={total(summary?.week)} />
@@ -1000,7 +1004,7 @@ export function Usage({ route, navigation }: any) {
           <Row label={t('Steps')} value={String(stats?.sessionStats?.steps ?? '—')} />
           <Row label={t('Context used')} value={context} />
         </Section>
-      </ScrollView>
+      </PageScroll>
     </Page>
   )
 }
@@ -1028,7 +1032,7 @@ export function Computers({ navigation }: any) {
   return (
     <Page>
       <TopBar title={t('Computers')} onBack={() => navigation.goBack()} />
-      <ScrollView contentContainerStyle={{ paddingBottom: 48 }}>
+      <PageScroll>
         <Section>
           {list.map(item => {
             const active = item.hostDeviceId === computer?.hostDeviceId
@@ -1045,7 +1049,7 @@ export function Computers({ navigation }: any) {
           })}
           <Row action label={t('Add a computer')} onPress={actions.add} />
         </Section>
-      </ScrollView>
+      </PageScroll>
     </Page>
   )
 }
@@ -1063,7 +1067,7 @@ export function Secrets({ navigation }: any) {
   return (
     <Page>
       <TopBar title={t('Secrets')} onBack={() => navigation.goBack()} />
-      <ScrollView contentContainerStyle={{ paddingBottom: 48 }}>
+      <PageScroll>
         <ErrorNote text={error} />
         <Section>
           {secrets.map(secret => (
@@ -1082,7 +1086,7 @@ export function Secrets({ navigation }: any) {
           <InputRow label={t('Value')} value={value} onChangeText={setValue} placeholder={t('Paste or type the key')} autoCapitalize="none" autoCorrect={false} secureTextEntry />
         </Section>
         <View style={styles.cta}><Button wide variant="primary" label={t('Save')} disabled={!name.trim() || !value} onPress={save} /></View>
-      </ScrollView>
+      </PageScroll>
     </Page>
   )
 }

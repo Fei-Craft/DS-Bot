@@ -85,6 +85,14 @@ export const type = {
   caption: { fontSize: 12, lineHeight: 16, fontWeight: '400' as const },
 }
 
+// The solid color a see-through tint makes over a surface, for what must hide what is behind it.
+export function over(tint: string, surface: string): string {
+  const [r, g, b, a] = (/^rgba\(([^)]+)\)$/.exec(tint)?.[1] ?? '').split(',').map(Number)
+  const base = /^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(surface)?.slice(1).map(part => parseInt(part, 16))
+  if (base === undefined || a === undefined || ![r, g, b, a].every(Number.isFinite)) return surface
+  return `rgb(${[r, g, b].map((part, i) => Math.round(part! * a + base[i]! * (1 - a))).join(',')})`
+}
+
 export const radius = { tag: 4, item: 6, input: 8, row: 10, card: 12, option: 12, dialog: 16, sheet: 20, bubble: 18, composer: 22, composerLong: 18, pill: 999 }
 
 export const MONO = 'monospace'

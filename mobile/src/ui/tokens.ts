@@ -1,11 +1,16 @@
 import { createContext, useContext } from 'react'
-import { Platform, type ViewStyle } from 'react-native'
+import { Platform, type TextStyle, type ViewStyle } from 'react-native'
 import type { Palette } from './tokens-core.ts'
 
 // The pure half — palette, inks, springs, type scale, radii — lives in tokens-core.ts
 // with zero react/react-native imports, so the contract tests run it under plain Node.
 export * from './tokens-core.ts'
-import { palette } from './tokens-core.ts'
+import { palette, type as typeScale } from './tokens-core.ts'
+
+// A row's text when it is typed on one line. iOS sets such text on the floor of its line
+// box, below the label beside it; without the box it stands in the middle of the field.
+const { lineHeight: _box, ...unboxed } = typeScale.settingsRow
+export const typedRow: TextStyle = Platform.OS === 'ios' ? unboxed : typeScale.settingsRow
 
 // Shadow levels 0-4 from the standard. Android's `elevation` lights a view from above and
 // draws a hard grey rim under it, which doubles the hairline a card already has, so a
