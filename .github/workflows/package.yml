@@ -526,7 +526,8 @@ jobs:
               Where-Object { $_.DisplayName -like 'DS Bot*' } |
               Select-Object -ExpandProperty DisplayVersion
           }
-          $deadline = (Get-Date).AddSeconds(240)
+          # A silent install takes about four minutes on these runners.
+          $deadline = (Get-Date).AddSeconds(600)
           while ((Installed-Version) -ne $env:NEXT_VERSION -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 3 }
           if ((Installed-Version) -ne $env:NEXT_VERSION) { throw "The installed version is $(Installed-Version), not $env:NEXT_VERSION" }
           while ((Get-Process | Where-Object { $_.Path -like '*dsbot-updater*' }) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
