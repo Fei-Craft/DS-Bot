@@ -5,6 +5,7 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, statSync, unlinkSync } from 'node:fs'
 import { rm, writeFile } from 'node:fs/promises'
+import { isIP } from 'node:net'
 import { join } from 'node:path'
 import { replaceFile } from './files.js'
 import { proxyBypassed } from './im/platforms/socket.js'
@@ -106,15 +107,19 @@ export const encodeName = name => (name.startsWith('@') ? `@${encodeURIComponent
 // Never pass malformed proxy URLs (which may contain credentials) to error logs.
 const proxyUrl = raw => {
   if (!raw) return ''
-  // Reject numeric/port host forms (e.g. `HTTP_PROXY=7890` or `http://7890`)
-  // that WHATWG URL would otherwise parse as IPv4 `0.0.30.210`.
-  const authority = raw.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split(/[/?#]/, 1)[0]
-  const host = authority.replace(/^.*@/, '').split(':', 1)[0].replace(/\.$/, '')
-  if (/^(?:\d+|0x[0-9a-f]+)$/i.test(host)) return ''
+  const input = String(raw).trim()
+  if (!input) return ''
   try {
-    const url = new URL(raw.includes('://') ? raw : `http://${raw}`)
+    const url = new URL(input.includes('://') ? input : `http://${input}`)
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return ''
     if (!url.hostname) return ''
+    // Reject non-canonical IPv4 spellings (e.g. bare ports `7890`, shorthand
+    // `0.7890`/`127.0.7897`, octal/hex `0x1ed2`, percent-encoded `%37%38%39%30`,
+    // or extra slashes `http:////7890`) that WHATWG URL normalizes into an IPv4 address.
+    const afterScheme = input.includes('://') ? input.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '') : input
+    const authority = afterScheme.split(/[/?#\\]/, 1)[0]
+    const rawHost = authority.replace(/^.*@/, '').replace(/:\d*$/, '').replace(/\.$/, '')
+    if (isIP(url.hostname) === 4 && rawHost !== url.hostname) return ''
     // Undici decodes proxy userinfo before constructing Proxy-Authorization.
     decodeURIComponent(url.username)
     decodeURIComponent(url.password)

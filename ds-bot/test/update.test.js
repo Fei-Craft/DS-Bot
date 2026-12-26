@@ -85,14 +85,15 @@ test('plugin update checks use the HTTP proxy on each request, bypass loopback, 
   assert.equal(await fetchJson(remoteUrl), 'proxied')
   assert.equal(await fetchJson(localUrl), 'direct', 'blank lowercase no_proxy still keeps loopback direct')
   assert.equal(requests.length, 6)
-  // Numeric/port proxy values (bare or with scheme/userinfo) must be rejected instead of parsed as IPv4 `0.0.30.210`.
-  for (const bad of ['7890', 'http://7890', 'http://user:pass@7890', 'http://0x1ed2']) {
+  // Non-canonical numeric/port proxy values (bare, shorthand IPv4, percent-encoded, or multi-slash)
+  // must be rejected instead of normalized by WHATWG URL into `0.0.30.210` / `127.0.30.217`.
+  const badProxyPred = err => err?.name !== 'TimeoutError'
+    && err?.name !== 'AbortError'
+    && err?.cause?.address !== '0.0.30.210'
+    && err?.cause?.address !== '127.0.30.217'
+  for (const bad of ['7890', 'http://7890', 'http://user:pass@7890', 'http://0x1ed2', '0.7890', 'http://127.0.7897', 'http://%37%38%39%30', 'http:////7890']) {
     process.env.HTTP_PROXY = bad
-    await assert.rejects(
-      fetchJson(remoteUrl),
-      err => err?.name !== 'TimeoutError' && err?.name !== 'AbortError' && err?.cause?.address !== '0.0.30.210',
-      `${bad} must not dial 0.0.30.210`,
-    )
+    await assert.rejects(fetchJson(remoteUrl), badProxyPred, `${bad} must not dial a normalized numeric IPv4`)
   }
   assert.equal(requests.length, 6)
   // Blank lowercase http_proxy shadows HTTP_PROXY even for remote (non-loopback) targets.
@@ -112,10 +113,15 @@ test('HTTPS update checks pick the HTTPS proxy or fall back to HTTP, rejecting b
   await assert.rejects(fetchJson(url))
   assert.equal(https.connects[0]?.authority, 'registry.example.test:8443')
   assert.equal(http.connects.length, 0)
-  // An explicit numeric/port HTTPS_PROXY (bare or with scheme) is rejected and must not fall back to HTTP_PROXY.
-  for (const bad of ['7890', 'http://7890', 'http://user:pass@7890']) {
+  // An explicit non-canonical numeric/port HTTPS_PROXY is rejected before dialing and must not fall back to HTTP_PROXY.
+  const badProxyPred = err => err?.name !== 'TimeoutError'
+    && err?.name !== 'AbortError'
+    && err?.cause?.address !== '0.0.30.210'
+    && err?.cause?.address !== '127.0.30.217'
+  for (const bad of ['7890', 'http://7890', 'http://user:pass@7890', '0.7890', 'http://127.0.7897', 'http://%37%38%39%30', 'http:////7890']) {
     process.env.HTTPS_PROXY = bad
-    await assert.rejects(fetchJson(url))
+    await assert.rejects(fetchJson(url), badProxyPred, `${bad} must not dial a normalized numeric IPv4`)
+    assert.equal(https.connects.length, 1, `${bad} must not hit the previous HTTPS proxy`)
     assert.equal(http.connects.length, 0, `${bad} must not fall back to HTTP_PROXY`)
   }
   delete process.env.HTTPS_PROXY
