@@ -56,6 +56,7 @@ import { viaOf } from '../shared/im-platforms.js'
 import { foregroundAddress, isMissingSessionError, ownChatSessions, pushThreadPart, roomMemberAddress, successorOfMovedPart, taskAddress, threadCurrent, threadCurrentOfPart, threadOf, threadOfPart } from './threads.js'
 import { isScheduleChangeNotice } from './schedules.js'
 import { findMalformedToolHistory, isCorruptSessionError } from './session-log-repair.js'
+import { hasExplicitCorruptSessionCode, isForeignSessionError, isPersistenceWrappedCorruptSessionError } from '../shared/session-corruption.js'
 import { normalizeView, readViewReply, resolveViewInput, viewCardText, viewReply, viewReplyText } from '../deep-view/core.js'
 import { viewCardImText } from '../deep-view/im-format.js'
 
@@ -10080,10 +10081,127 @@ export function install(rt) {
       await groupNewPartLocks.get(lockKey)
     }
   }
+  const isExplicitMissingCode = error => error?.code === 'session/not-found'
+    || error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND'
+  const isExplicitMissingError = error => isExplicitMissingCode(error)
+    || error?.name === 'SessionPersistenceNotFoundError'
+  const isArchivedInWorkspace = (sessionId) => {
+    try {
+      const archived = serviceOf(ctx, 'workspaceRegistry')?.archivedSessionIds
+      if (typeof archived?.has === 'function') return archived.has(sessionId)
+      if (Array.isArray(archived)) return archived.includes(sessionId)
+      if (typeof archived?.[Symbol.iterator] === 'function') {
+        for (const item of archived) if (item === sessionId) return true
+      }
+      return false
+    } catch {
+      return false
+    }
+  }
+  const isInspectionFailure = rec => rec.status === 'unrepairable'
+    && Array.isArray(rec.violations)
+    && rec.violations.length > 0
+    && rec.violations.every(v => v?.code === 'inspection-error')
+  const isStructuralCorrupt = rec => rec !== undefined
+    && (rec.status === 'repairable' || rec.status === 'unrepairable' || rec.status === 'parse-error')
+    && !isInspectionFailure(rec)
   const isLostGroupSessionError = error => isMissingSessionError(error)
-    || error?.code === 'SESSION_QUERY_CORRUPT_SESSION'
+    || hasExplicitCorruptSessionCode(error)
     || isCorruptSessionError(error)
     || rt.isCorruptSessionError?.(error) === true
+
+  const closeProbeQuietly = (resource) => {
+    try {
+      const result = typeof resource?.dispose === 'function'
+        ? resource.dispose()
+        : (typeof resource?.[Symbol.asyncDispose] === 'function'
+            ? resource[Symbol.asyncDispose]()
+            : resource?.[Symbol.dispose]?.())
+      if (typeof result?.then === 'function') result.catch(() => {})
+    } catch {}
+  }
+
+  // Verify that `sessionId` itself is actually missing or corrupt via live passive
+  // read-only inspection before retiring or replacing it. Never short-circuit on cached
+  // quarantine records, workspace archive membership (which refuses activation while
+  // startup `restoreCurrent()` is still unarchiving a readable session), bare `error.name`,
+  // loose message matches, synthetic `inspection-error` records, or errors thrown for a
+  // different session during startup.
+  async function verifyLostOrCorruptSession(sessionId, resolveError) {
+    const controller = serviceOf(ctx, 'sessionController')
+    const persistence = serviceOf(ctx, 'sessionPersistence')
+    const query = serviceOf(ctx, 'sessionQuery')
+    const hasExistenceVerifier = typeof controller?.events === 'function'
+      || typeof persistence?.stat === 'function'
+      || typeof query?.observeSession === 'function'
+    const hasCorruptionVerifier = typeof controller?.events === 'function'
+      || typeof persistence?.open === 'function'
+      || typeof query?.observeSession === 'function'
+
+    let missing = false
+    if (isMissingSessionError(resolveError)) {
+      if (typeof controller?.events === 'function') {
+        try {
+          await controller.events({ address: { kind: 'session', sessionId }, maxMessages: 1 }, AbortSignal.timeout(4_000))
+          missing = false
+          rt.clearCorruptSession?.(sessionId)
+        } catch (probeError) {
+          missing = !isForeignSessionError(probeError, sessionId)
+            && probeError?.archived !== true
+            && (isExplicitMissingError(probeError)
+              || String(probeError?.message ?? '') === `session "${sessionId}" not found`)
+        }
+      } else if (typeof persistence?.stat === 'function') {
+        try {
+          const stat = await persistence.stat(sessionId)
+          missing = stat === undefined
+        } catch (statError) {
+          missing = !isForeignSessionError(statError, sessionId)
+            && statError?.archived !== true
+            && (statError?.code === 'ENOENT' || isExplicitMissingError(statError))
+        }
+      } else if (typeof query?.observeSession === 'function') {
+        let obs
+        try {
+          obs = await query.observeSession(sessionId, { projectionMode: 'none', signal: AbortSignal.timeout(4_000) })
+          missing = false
+          rt.clearCorruptSession?.(sessionId)
+        } catch (probeError) {
+          missing = !isForeignSessionError(probeError, sessionId)
+            && probeError?.archived !== true
+            && (isExplicitMissingError(probeError)
+              || String(probeError?.message ?? '') === `session "${sessionId}" not found`)
+        } finally {
+          closeProbeQuietly(obs)
+        }
+      } else if (!hasExistenceVerifier
+        && isExplicitMissingCode(resolveError)
+        && resolveError?.archived !== true
+        && !isArchivedInWorkspace(sessionId)
+        && !isForeignSessionError(resolveError, sessionId)) {
+        missing = true
+      }
+    }
+    if (missing) return { missing: true, corrupt: false }
+
+    let corrupt = false
+    const hasExplicitCode = hasExplicitCorruptSessionCode(resolveError)
+    const isPersistenceCorrupt = isPersistenceWrappedCorruptSessionError(resolveError)
+    if (hasExplicitCode
+      || isPersistenceCorrupt
+      || isCorruptSessionError(resolveError)
+      || rt.isCorruptSessionError?.(resolveError) === true) {
+      const confirmed = await rt.inspectCorruptSession?.(sessionId, { bypassCache: true })
+      corrupt = confirmed !== undefined && (confirmed.confirmedByDsh === true || isStructuralCorrupt(confirmed))
+      // Only fall back to trusting an explicit DSH corruption error when the host provides
+      // no parse-capable verifier (`events`, `persistence.open`, or `query.observeSession`)
+      // and the error does not identify a different sessionId, quoted session, or foreign log path.
+      if (!corrupt && !hasCorruptionVerifier && (hasExplicitCode || isPersistenceCorrupt) && !isForeignSessionError(resolveError, sessionId)) {
+        corrupt = true
+      }
+    }
+    return { missing: false, corrupt }
+  }
 
   async function persistGroupNewPartMutation({ isStale, snapshot, apply }) {
     if (isStale()) return { committed: false, stale: true }
@@ -10277,6 +10395,8 @@ export function install(rt) {
           agent = await rt.resolveAgent(targetSid)
         } catch (error) {
           if (!isLostGroupSessionError(error)) throw error
+          const verified = await verifyLostOrCorruptSession(targetSid, error)
+          if (!verified.missing && !verified.corrupt) throw error
           if (memberGone(botId) || room.sessions?.[botId] !== targetSid) {
             skipped.push({ botId, name: bot.name, reason: 'failed' })
             continue
@@ -10291,14 +10411,11 @@ export function install(rt) {
           }
           rt.ensureRoomLog?.(room)
           const anchorSeq = Number.isSafeInteger(room.seq) ? room.seq : 0
-          const isCorrupt = error?.code === 'SESSION_QUERY_CORRUPT_SESSION'
-            || isCorruptSessionError(error)
-            || rt.isCorruptSessionError?.(error) === true
           const retiredSegment = {
             sessionId: targetSid,
             endedAt: Date.now(),
             cleanPart: true,
-            ...(isCorrupt ? { corrupt: true } : { missing: true }),
+            ...(verified.corrupt ? { corrupt: true } : { missing: true }),
           }
           const outcome = await persistGroupNewPartMutation({
             isStale: () => readOnly() || memberGone(botId) || room.sessions?.[botId] !== targetSid || switches.has(targetSid) || rt.isRoomMemberActive?.(room.id, botId) === true,
@@ -10411,7 +10528,7 @@ export function install(rt) {
                 roomId: room.id,
                 archiveOnly: true,
                 since: Date.now(),
-                ...(isCorrupt ? { sourceCorrupt: true } : { missing: true }),
+                ...(verified.corrupt ? { sourceCorrupt: true } : { missing: true }),
               }
             },
           })
@@ -10526,9 +10643,15 @@ export function install(rt) {
     const run = (async () => {
       const lostId = rt.chatOf(bot.id)
       if (switches.has(lostId)) throw Object.assign(new Error('This conversation is already moving to a new part'), { code: 'bot/busy' })
-      let sourceCorrupt = false
+      let resolveFailed = false
+      let resolveError
       try {
         await rt.resolveAgent(lostId)
+      } catch (error) {
+        resolveFailed = true
+        resolveError = error
+      }
+      if (!resolveFailed) {
         if (rt.botOf(bot.id) !== bot || rt.chatOf(bot.id) !== lostId) {
           return { sessionId: rt.chatOf(bot.id), recovered: false }
         }
@@ -10542,12 +10665,9 @@ export function install(rt) {
           }
         }
         return { sessionId: lostId, recovered: false }
-      } catch (error) {
-        sourceCorrupt = error?.code === 'SESSION_QUERY_CORRUPT_SESSION'
-          || isCorruptSessionError(error)
-          || rt.isCorruptSessionError?.(error) === true
-        if (!isMissingSessionError(error) && !sourceCorrupt) throw error
       }
+      const verified = await verifyLostOrCorruptSession(lostId, resolveError)
+      if (!verified.missing && !verified.corrupt) throw resolveError
       if (readOnly()) throw Object.assign(new Error('DS Bot is read-only in this window'), { code: 'bot/read-only' })
       if (rt.botOf(bot.id) !== bot || rt.chatOf(bot.id) !== lostId) {
         return { sessionId: rt.chatOf(bot.id), recovered: false }
@@ -10588,7 +10708,7 @@ export function install(rt) {
       state.switching[lostId] = {
         botId: bot.id,
         missing: true,
-        ...(sourceCorrupt ? { sourceCorrupt: true } : {}),
+        ...(verified.corrupt ? { sourceCorrupt: true } : {}),
         since: Date.now(),
       }
       rt.chatOwners.set(freshId, bot.id)
