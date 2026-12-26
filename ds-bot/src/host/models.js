@@ -2351,8 +2351,9 @@ export function install(rt) {
           if (readOnly() || llm() === undefined || state.bots?.[botId] !== bot) return false
           const waited = await waitForInFlightApplyModels(botId, sessionId)
           if (waited) return true
-          return sessionRetry.get(sessionId) !== undefined
-            && (writeGenerationOf(sessionId) !== expectedWriteGen || bot.model !== startModel || bot.effort !== startEffort)
+          const latest = sessionRetry.get(sessionId)
+          return latest !== undefined
+            && (latest !== record || writeGenerationOf(sessionId) !== expectedWriteGen || bot.model !== startModel || bot.effort !== startEffort)
         }
         const ref = await desiredModel(bot).catch(() => undefined)
         if (!stillCurrent()) {

@@ -859,3 +859,71 @@ test('rapid consecutive model switches (A -> B -> C) prevent an earlier in-fligh
   assert.equal(selected.filter(s => s.startsWith(`${groupMemberSid}:`)).at(-1), `${groupMemberSid}:deepseek/v4-max`)
   assert.equal(rt.botOf('b').appliedModel, 'deepseek/v4-max')
 })
+
+test('retryModel re-loops and applies the model when sessionRetry record is replaced for the same model/effort before applyModel starts', async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-retry-record-replace-')))
+  const home = join(root, 'bot')
+  mkdirSync(home, { recursive: true })
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  const ctx = fakeContext()
+  let sessions = 0
+  let groupMemberSid
+  let rt
+  let replaceRetryOnce = false
+  const selected = []
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'deepseek' }],
+      listModels: async () => {
+        if (replaceRetryOnce) {
+          replaceRetryOnce = false
+          // Replace the sessionRetry record object with a new record for the exact same
+          // (model, effort) without advancing writeGeneration or entering inFlightApplyModels.
+          rt.noteSessionModelRetry('b', groupMemberSid, true)
+        }
+        return [
+          { id: 'v4-flash', name: 'v4-flash' },
+          { id: 'v4-pro', name: 'v4-pro' },
+        ]
+      },
+    },
+    workspaceRegistry: {
+      get: id => (id === 'w1' ? { id: 'w1', path: home } : undefined),
+      resolveByPath: async () => undefined,
+      create: async path => ({ id: 'w1', path }),
+      archiveSession: async () => {},
+    },
+    sessionController: {
+      create: async () => ({ sessionId: `s${++sessions}` }),
+      resolveAgent: async sessionId => ({ agent: { id: sessionId, session: { id: sessionId }, followup() {} } }),
+      selectModel: async ({ sessionId, provider, model }) => {
+        selected.push(`${sessionId}:${provider}/${model}`)
+      },
+    },
+    sessionTitle: { rename: async () => {} },
+    sessions: { flush: async () => {} },
+  })
+  rt = createRuntime(ctx, { home })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await rt.load()
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  groupMemberSid = (await rt.ensureGroupMemberSession(room, rt.botOf('b'))).id
+  assert.equal(selected.filter(s => s.startsWith(`${groupMemberSid}:`)).at(-1), `${groupMemberSid}:deepseek/v4-flash`)
+
+  // Mutate bot.model to v4-pro and arm sessionRetry (simulating editBot before applyModel starts).
+  rt.botOf('b').model = 'deepseek/v4-pro'
+  rt.noteSessionModelRetry('b', groupMemberSid, false)
+  rt.dropCatalog()
+  replaceRetryOnce = true
+
+  await rt.retryModel('b', groupMemberSid)
+  assert.equal(replaceRetryOnce, false, 'test hook must have replaced sessionRetry record during desiredModel')
+  assert.equal(
+    selected.filter(s => s.startsWith(`${groupMemberSid}:`)).at(-1),
+    `${groupMemberSid}:deepseek/v4-pro`,
+    'retryModel must re-loop and apply v4-pro when sessionRetry record identity is replaced for the same model/effort',
+  )
+})

@@ -9621,3 +9621,231 @@ test('drain() fails closed when model-switch hop limit is reached and quota fail
     }
   }
 })
+
+test('concurrent switched stream during mid-openLiveSession on failover sibling pins and queues without killing Stream 1', async () => {
+  // (a) Stream 1 opens on failover sibling local-claude-code@work (model-A) and pauses inside
+  //     engine.open(); Stream 2 arrives for local-claude-code (model-B) -> must pin live1 and
+  //     park in handoff instead of closing live1 with LOCAL_AGENT_EXIT, then switch cleanly.
+  for (const stream1FailsOpen of [false, true]) {
+    const home = mkdtempSync(join(tmpdir(), `dsb-mid-open-pin-${stream1FailsOpen ? 'fail' : 'ok'}-`))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const promptsByRouteModel = []
+    const openEntered = Promise.withResolvers()
+    const releaseOpen = Promise.withResolvers()
+    const sid = `mid-open-pin-${stream1FailsOpen ? 'fail' : 'ok'}-sess`
+
+    // Cool down primary for model-A only so Stream 1 opens on @work while model-B is healthy on primary.
+    pool.markExhausted('local-claude-code', { model: 'claude-haiku-4-5', error: { message: 'Resets in 20m' } })
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      idleCloseMs: 60_000,
+      idleSessionCloseMs: 60_000,
+      profiles: () => [{ id: 'work', name: 'Work', baseRoute: 'local-claude-code' }],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/claude',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session, blocks) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          const text = Array.isArray(blocks) ? blocks.map(b => b.text ?? '').join('\n') : String(blocks ?? '')
+          promptsByRouteModel.push({ route, model, text })
+          session.push({ type: 'text', text: `${route}:${model}:${text.includes('turn2') ? 't2' : 't1'}` })
+          session.push({ type: 'done' })
+        })
+        const origOpen = eng.open.bind(eng)
+        let pausedWorkOpen = false
+        eng.open = async (sessionId, opts) => {
+          if (route === 'local-claude-code@work' && !pausedWorkOpen) {
+            pausedWorkOpen = true
+            openEntered.resolve()
+            await releaseOpen.promise
+            if (stream1FailsOpen) throw new Error('simulated @work open failure')
+          }
+          return origOpen(sessionId, opts)
+        }
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-claude-code', 'local-claude-code@work'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: id => records.get(id),
+      saveRecord: (id, rec) => records.set(id, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const m1 = { id: 'mo1', role: 'user', content: [{ type: 'text', text: 'turn1-on-work' }] }
+      const s1Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-haiku-4-5',
+        messages: [m1],
+      }))
+      await openEntered.promise
+      const live1 = adapter.live.get(sid)
+      assert.equal(live1?.route, 'local-claude-code@work')
+      assert.equal(live1?.state, 'idle')
+      assert.equal(live1?.engineSession, undefined)
+      assert.equal(live1?.activeStreams, 1)
+      assert.ok((live1?.openingCount ?? 0) >= 1)
+
+      // Stream 2 arrives for primary local-claude-code / model-B while Stream 1 is mid-open.
+      const m2 = { id: 'mo2', role: 'user', content: [{ type: 'text', text: 'turn2-on-primary' }] }
+      const s2Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-opus-4-6',
+        messages: [m1, m2],
+      }))
+      await waitUntil(() => live1.queue.some(entry => entry.handoff !== undefined), 'Stream 2 parked in handoff behind opening live1')
+      await sleep(15)
+      assert.equal(live1.dead, false, 'Stream 2 must NOT close live1 while Stream 1 is mid-openLiveSession')
+      assert.equal(adapter.live.get(sid), live1)
+
+      releaseOpen.resolve()
+      if (stream1FailsOpen) {
+        await assert.rejects(() => s1Promise, /simulated @work open failure/)
+        const chunks2 = await Promise.race([
+          s2Promise,
+          sleep(2_000).then(() => { throw new Error('Stream 2 deadlocked after Stream 1 open failure') }),
+        ])
+        assert.equal(chunks2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'local-claude-code:claude-opus-4-6:t2')
+        assert.deepEqual(promptsByRouteModel.map(p => `${p.route}:${p.model}`), ['local-claude-code:claude-opus-4-6'])
+      } else {
+        const [chunks1, chunks2] = await Promise.race([
+          Promise.all([s1Promise, s2Promise]),
+          sleep(2_000).then(() => { throw new Error('Stream 1 or Stream 2 deadlocked after mid-open handoff') }),
+        ])
+        assert.equal(chunks1.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'local-claude-code@work:claude-haiku-4-5:t1')
+        assert.equal(chunks2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'local-claude-code:claude-opus-4-6:t2')
+        assert.deepEqual(
+          promptsByRouteModel.map(p => `${p.route}:${p.model}`),
+          ['local-claude-code@work:claude-haiku-4-5', 'local-claude-code:claude-opus-4-6'],
+        )
+      }
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+})
+
+test('liveFor preserves forkFallbackContext, orphanedPending, and pendingContext across idle model switch, envOrArgsChanged, and cross-route recycle', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-livefor-carry-state-'))
+  const records = new Map()
+  let currentSecrets = { API_KEY: 'v1' }
+
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {} },
+    idleCloseMs: 60_000,
+    idleSessionCloseMs: 60_000,
+    profiles: () => [{ id: 'work', name: 'Work', baseRoute: 'local-claude-code' }],
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/claude',
+    secretEnvForSession: () => currentSecrets,
+    spawnEngine: (_kind, route) => fakeEngine(route, async (session) => {
+      session.push({ type: 'done' })
+    }),
+    record: id => records.get(id),
+    saveRecord: (id, rec) => records.set(id, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+
+  try {
+    // (a) Same-route idle model switch recycle.
+    {
+      const sid = 'carry-same-route-model'
+      const live1 = await adapter.liveFor({ sessionId: sid, provider: 'local-claude-code', model: 'claude-haiku-4-5' })
+      live1.applyForkFallback = true
+      live1.forkFallbackContext = 'Fork fallback across idle model switch.'
+      live1.orphanedPending = new Map([['orph-a1', { name: 'ask_user' }]])
+      live1.pendingContext = [{ id: 'ctx-a1', text: 'staged-a1' }]
+
+      const live2 = await adapter.liveFor({ sessionId: sid, provider: 'local-claude-code', model: 'claude-opus-4-6' })
+      assert.notEqual(live2, live1)
+      assert.equal(live2.applyForkFallback, true)
+      assert.equal(live2.forkFallbackContext, 'Fork fallback across idle model switch.')
+      assert.deepEqual([...(live2.orphanedPending?.entries() ?? [])], [['orph-a1', { name: 'ask_user' }]])
+      assert.deepEqual(live2.pendingContext.map(e => e.id), ['ctx-a1'])
+    }
+
+    // (b) envOrArgsChanged recycle (secret rotation while pending + orphanedPending + applyForkFallback exist).
+    {
+      const sid = 'carry-env-changed'
+      const live1 = await adapter.liveFor({ sessionId: sid, provider: 'local-claude-code', model: 'claude-sonnet-4-6' })
+      live1.state = 'suspended'
+      live1.applyForkFallback = true
+      live1.forkFallbackContext = 'Fork fallback across envOrArgsChanged.'
+      live1.orphanedPending = new Map([['orph-b0', { name: 'prev_tool' }]])
+      live1.pending.set('pend-b1', { name: 'open_tool', resolve: () => {} })
+      live1.pendingContext = [{ id: 'ctx-b1', text: 'staged-b1' }]
+
+      currentSecrets = { API_KEY: 'v2' }
+      const live2 = await adapter.liveFor({ sessionId: sid, provider: 'local-claude-code', model: 'claude-sonnet-4-6' })
+      assert.notEqual(live2, live1)
+      assert.equal(live2.applyForkFallback, true)
+      assert.equal(live2.forkFallbackContext, 'Fork fallback across envOrArgsChanged.')
+      assert.deepEqual(
+        [...(live2.orphanedPending?.entries() ?? [])],
+        [['orph-b0', { name: 'prev_tool' }], ['pend-b1', { name: 'open_tool' }]],
+      )
+      assert.deepEqual(live2.pendingContext.map(e => e.id), ['ctx-b1'])
+    }
+
+    // (c) Cross-route recycle + abort safety during closeLive().
+    {
+      const sid = 'carry-cross-route'
+      const live1 = await adapter.liveFor({ sessionId: sid, provider: 'local-claude-code', model: 'claude-sonnet-4-6' })
+      live1.applyForkFallback = true
+      live1.forkFallbackContext = 'Fork fallback across cross-route failover.'
+      live1.orphanedPending = new Map([['orph-c1', { name: 'bridge_tool' }]])
+      live1.pendingContext = [{ id: 'ctx-c1', text: 'staged-c1' }]
+
+      // Abort the first cross-route liveFor() right after closeLive() runs -> carried state must
+      // remain stashed (not eagerly consumed) and land intact on the next liveFor()!
+      const ac = new AbortController()
+      const origCloseLive = adapter.closeLive.bind(adapter)
+      let abortedOnce = false
+      adapter.closeLive = async (target, opts) => {
+        const res = await origCloseLive(target, opts)
+        if (!abortedOnce && target === live1) {
+          abortedOnce = true
+          ac.abort(new DOMException('aborted during closeLive', 'AbortError'))
+        }
+        return res
+      }
+      await assert.rejects(
+        () => adapter.liveFor({ sessionId: sid, provider: 'local-claude-code@work', model: 'claude-sonnet-4-6', signal: ac.signal }),
+        err => err?.name === 'AbortError',
+      )
+      adapter.closeLive = origCloseLive
+
+      const live2 = await adapter.liveFor({ sessionId: sid, provider: 'local-claude-code@work', model: 'claude-sonnet-4-6' })
+      assert.notEqual(live2, live1)
+      assert.equal(live2.route, 'local-claude-code@work')
+      assert.equal(live2.applyForkFallback, true)
+      assert.equal(live2.forkFallbackContext, 'Fork fallback across cross-route failover.')
+      assert.deepEqual([...(live2.orphanedPending?.entries() ?? [])], [['orph-c1', { name: 'bridge_tool' }]])
+      assert.deepEqual(live2.pendingContext.map(e => e.id), ['ctx-c1'])
+    }
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
