@@ -417,7 +417,7 @@ test('font sizes are whole pixels', () => {
       if (!exts.some(ext => name.endsWith(ext))) continue
       const lines = readFileSync(join(dir, name), 'utf8').split(/\r?\n/)
       lines.forEach((line, i) => {
-        if (/\bfont(?:-size)?\s*:\s*(?:\d{3}\s+)?[1-9]\d\.\d+px/.test(line)) hits.push(`${prefix}/${name.replaceAll('\\', '/')}:${i + 1}`)
+        if (/\bfont(?:-size)?\s*:[^;{}'"`]*?(?<![\d./])[1-9]\d+\.\d+px/.test(line)) hits.push(`${prefix}/${name.replaceAll('\\', '/')}:${i + 1}`)
       })
     }
   }
