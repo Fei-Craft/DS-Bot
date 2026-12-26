@@ -46694,6 +46694,7 @@ body[data-ds-dark-theme] .bt-menu{background:color-mix(in srgb,var(--bt-card) 96
 .bt-menu[data-leaving]{pointer-events:none;animation:bt-pop-out .12s cubic-bezier(.4,0,1,1) forwards}
 .bt-menu-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-menu-hint{flex:none;color:var(--bt-ink-3);font-size:12px;font-variant-numeric:tabular-nums}
+.bt-model-group-toggle .bt-menu-hint,.bt-cli-group-toggle .bt-menu-hint{max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-menu-sub{z-index:calc(var(--bt-z-popover) + 1);min-width:184px;max-width:260px;--bt-origin:top left}
 .bt-menu-sub[data-side=left]{--bt-origin:top right}
 .bt-menu button[data-sub-open]{background:var(--bt-hover)}
@@ -72126,7 +72127,7 @@ function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, cu
   const filtering = trimmed2.length > 0;
   const groups = merged.length > 0 ? filterLocalAgents(merged, rosterModels, trimmed2) : [];
   const manual = state.opening === opening ? state.manual : NO_MANUAL;
-  const autoExpandedRoute = !filtering && !currentEngine && groups.length === 1 && manual[groups[0].agent.route] === void 0 ? groups[0].agent.route : void 0;
+  const autoExpandedRoute = !filtering && !currentEngine && groups.length === 1 && (groups[0].models?.length ?? 0) <= 50 && manual[groups[0].agent.route] === void 0 ? groups[0].agent.route : void 0;
   (0, import_react48.useEffect)(() => {
     if (!autoExpandedRoute) return;
     const key = `${opening}:${autoExpandedRoute}`;
@@ -72164,14 +72165,15 @@ function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, cu
     }));
     if (next) onExpand?.(route);
   };
-  const openOf = (route) => {
+  const openOf = (route, size) => {
     if (filtering) return true;
     if (manual[route] !== void 0) return manual[route];
-    if (currentEngine) return route === currentEngine;
-    return groups.length === 1;
+    if (currentEngine) return route === currentEngine && size <= 50;
+    return groups.length === 1 && size <= 50;
   };
   return groups.map(({ agent, models: models2 }) => {
-    const open = openOf(agent.route);
+    const open = openOf(agent.route, models2.length);
+    const active = !open && models2.some((model) => model.ref === current2) ? models2.find((model) => model.ref === current2) : void 0;
     const statusLabel = agent.signedIn === true || agent.signedIn === false ? t(SIGNED_IN[agent.signedIn]) : "";
     return (0, import_react48.createElement)(
       import_react48.Fragment,
@@ -72198,6 +72200,7 @@ function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, cu
           (0, import_react48.createElement)(MenuCaret),
           (0, import_react48.createElement)(AgentLogo, { route: agent.route, name: agent.name, size: 16, className: "bt-cli-menu-logo" }),
           (0, import_react48.createElement)("span", { className: "bt-menu-label" }, agent.name),
+          active ? (0, import_react48.createElement)("span", { className: "bt-menu-hint" }, localModelLabel(active)) : null,
           statusLabel ? (0, import_react48.createElement)("span", { className: "bt-cli-menu-dot", "data-state": String(agent.signedIn), title: statusLabel, "aria-label": statusLabel }) : null
         ),
         agent.signedIn === false && agent.signIn ? (0, import_react48.createElement)(CliGroupSignIn, { command: agent.signIn }) : null
@@ -72518,17 +72521,19 @@ function currentGroupId(groups, current2) {
   const found = groups.find(([, list]) => list.some((model) => model.ref === current2));
   return found === void 0 ? void 0 : groupIdOf(found[1]);
 }
-function groupOpen({ id, index, currentId, filtering, manual }) {
+function groupOpen({ id, index, currentId, filtering, manual, size = 0 }) {
   if (filtering) return true;
   const chosen = manual[id];
   if (chosen !== void 0) return chosen;
-  return currentId === void 0 ? index === 0 : id === currentId;
+  if (currentId === void 0) return index === 0 && size <= 50;
+  return id === currentId && size <= 50;
 }
 var toggledGroup = (manual, id, open) => ({ ...manual, [id]: !open });
 function ModelGroupList({ groups, current: current2, currentId, defaultModel, onPick, manual, onToggle, filtering = false }) {
   return groups.map(([provider, list], index) => {
     const id = groupIdOf(list);
-    const open = groupOpen({ id, index, currentId, filtering, manual });
+    const open = groupOpen({ id, index, currentId, filtering, manual, size: list.length });
+    const active = !open && currentId === id ? list.find((model) => model.ref === current2) : void 0;
     return (0, import_react49.createElement)(
       import_react49.Fragment,
       { key: `group:${id || provider}` },
@@ -72543,7 +72548,8 @@ function ModelGroupList({ groups, current: current2, currentId, defaultModel, on
           onClick: () => onToggle(id, open)
         },
         (0, import_react49.createElement)(Caret),
-        (0, import_react49.createElement)("span", { className: "bt-menu-label" }, provider)
+        (0, import_react49.createElement)("span", { className: "bt-menu-label" }, provider),
+        active ? (0, import_react49.createElement)("span", { className: "bt-menu-hint" }, nameOf(active)) : null
       ),
       open ? list.map((model) => (0, import_react49.createElement)(
         "button",

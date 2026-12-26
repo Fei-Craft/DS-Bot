@@ -19,6 +19,7 @@ import { GROUP_MEMORY_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, OWN_HE
 import { textOf } from '../text.js'
 import { httpStatusOfError, INPUT_CONTENT_BLOCKED, isLocalAgentInputBlockCode, isOutputConfigLimitMessage, isOverloadFailure, normalizeFailureCode } from '../overload.js'
 import { engineOf, cliMode, grokSocketIsolationAvailable, localTeamCall, MIN_GROK_SOCKET_VERSION, signInFor, sortEfforts, supportsSecretEnv } from './engines.js'
+import { normalizeCliEffort } from './claude.js'
 import { PROBE_FORCE_KILL_AFTER_MS } from './discover.js'
 import { LoopbackMcp, toolSignature } from './mcp.js'
 
@@ -1141,6 +1142,15 @@ export class LocalAgentAdapter extends LlmAdapter {
         const needsToolRefresh = canRecycleForTools
           && toolSignature(this.deps.toolsFor?.(options, sessionId)) !== servedSig
         const currentPreset = resolvePreset()
+        const liveRouteEngine = this.engines.get(route)
+        // Rebuild only when the live process actually runs --effort or the route
+        // still supports it. A process started without --effort on a route that
+        // no longer accepts it has nothing to change.
+        const effortChanged = existing.spec?.kind === 'claude'
+          && normalizeCliEffort(existing.effort) !== normalizeCliEffort(options.reasoningEffort)
+          && (existing.engineSession?.usedEffort === true || liveRouteEngine?.noEffort !== true)
+        // Effort is a Claude-only lifecycle change, handled like a model change:
+        // it never force-stops an in-flight turn and never borrows the secrets text.
         const envOrArgsChanged = existing.secretsStale === true
           || supportsSecretEnv(existing.spec) !== supportsSecretEnv(spec)
           || !isDeepStrictEqual(existing.secrets, resolveSecrets())
@@ -1148,7 +1158,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           || !isDeepStrictEqual(existing.spec?.env ?? {}, spec.env ?? {})
           || !isDeepStrictEqual(existing.spec?.args ?? [], spec.args ?? [])
         if (!envOrArgsChanged) {
-          if ((existing.model === options.model && existing.preset === currentPreset && !needsToolRefresh) || existing.state !== 'idle') {
+          if ((existing.model === options.model && existing.preset === currentPreset && !needsToolRefresh && !effortChanged) || existing.state !== 'idle') {
             if (this.closingRoutes.get(route) !== undefined || this.hasRouteGate(route) || this.hasSessionBarriers(sessionId, { skipMaintainBarrier })) {
               continue
             }
@@ -1280,6 +1290,12 @@ export class LocalAgentAdapter extends LlmAdapter {
   // window; a compaction makes the last figure stale until the CLI reports again,
   // except where it reported during the compaction itself (Codex).
   observe(live, event) {
+    if (event?.type === 'capabilities') {
+      // The CLI refused --effort (or one level): the probe cache still carries the
+      // old levels, so drop it and let the next probe rebuild from listModels().
+      this.dropModelCache(live.route)
+      return
+    }
     if (event?.type === 'models') {
       if (Array.isArray(event.models) && event.models.length > 0) this.recordDiscoveredModels(live.route, event.models, { cwd: live.cwd, liveModel: event.liveModel })
       return
@@ -4036,7 +4052,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             const nextSpec = nextRoute === undefined ? undefined : this.specOf(nextRoute)
             if (live === undefined && nextSpec?.kind === 'acp' && !nextSpec.sessionPerProcess && supportsSecretEnv(nextSpec) && hasSecretEnv(this.deps.secretEnvForSession?.(key))) {
               coldSharedAcpPrepared = true
-              live = await this.liveFor({ sessionId: key, provider: nextRoute, model: latestRecord?.model, signal: effectiveSignal }, undefined, { skipMaintainBarrier: true })
+              live = await this.liveFor({ sessionId: key, provider: nextRoute, model: latestRecord?.model, reasoningEffort: latestRecord?.effort, signal: effectiveSignal }, undefined, { skipMaintainBarrier: true })
               throwIfCancelled()
               if (live.state !== 'idle' || live.pending.size > 0 || live.activeStreams > 0) {
                 throw new LlmError('the local agent is in the middle of a turn', 'LOCAL_AGENT_BUSY')
@@ -4046,7 +4062,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
         if (!coldSharedAcpPrepared && live !== undefined && supportsSecretEnv(live.spec) && live.state === 'idle' && live.pending.size === 0) {
           const maintainPreset = live.spec.kind === 'codex' ? undefined : live.preset
-          live = await this.liveFor({ sessionId: key, provider: live.route, model: live.model, signal: effectiveSignal }, maintainPreset, { skipMaintainBarrier: true })
+          live = await this.liveFor({ sessionId: key, provider: live.route, model: live.model, reasoningEffort: live.effort, signal: effectiveSignal }, maintainPreset, { skipMaintainBarrier: true })
           throwIfCancelled()
         }
 
@@ -4116,7 +4132,7 @@ export class LocalAgentAdapter extends LlmAdapter {
 
         let opened = false
         if (live === undefined || live.engineSession === undefined || live.engineSession.dead === true) {
-          live ??= await this.liveFor({ sessionId: key, provider: route, model: latestRecord?.model, signal: effectiveSignal }, undefined, { skipMaintainBarrier: true })
+          live ??= await this.liveFor({ sessionId: key, provider: route, model: latestRecord?.model, reasoningEffort: latestRecord?.effort, signal: effectiveSignal }, undefined, { skipMaintainBarrier: true })
           throwIfCancelled()
           if (!nonEmptyString(live.cliSessionId) && effectiveCliSessionId !== undefined) {
             live.cliSessionId = effectiveCliSessionId
@@ -4308,13 +4324,18 @@ export class LocalAgentAdapter extends LlmAdapter {
       model, codexInstructions, claudeSystem, expectedPeer, expectedRetainedEntry,
     } = opts
     const defaultEffort = Object.hasOwn(opts, 'defaultEffort') ? opts.defaultEffort : live.defaultEffort
+    // Claude records the thinking level only after spawn, so the value handed to a
+    // fresh open must be the one this turn asked for; ACP keeps its session-level one.
+    const effort = live.spec.kind === 'claude'
+      ? (Object.hasOwn(opts, 'effort') ? opts.effort : live.effort)
+      : live.effort
     return permissionArgs => ({
       cwd, extraDirs, mcp, resumeId, resumeOnly,
       ...(forkSession === undefined ? {} : { forkSession }),
       ...(expectedPeer === undefined ? {} : { expectedPeer }),
       ...(expectedRetainedEntry === undefined ? {} : { expectedRetainedEntry }),
       ...permissionArgs,
-      model, defaultEffort, effort: live.effort,
+      model, defaultEffort, effort,
       // Codex carries the team instructions as developer config on a new
       // thread (including when thread/resume falls back to thread/start, where
       // the callback refreshes memory before thread/start sends startup config;
@@ -4453,6 +4474,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             cwd, extraDirs, mcp, resumeId: priorCliId, forkSession: isForkOpen,
             resumeOnly: switchOnResumeLost && priorCliId !== undefined && !isForkOpen,
             model: options.model,
+            effort: options.reasoningEffort,
             codexInstructions: () => { if (!freshCli) refreshMemory(); return instructions },
             claudeSystem: instructions,
           }), {
@@ -4504,6 +4526,9 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (live.spec.kind === 'acp') {
           if (live.engineSession.defaultEffort !== undefined) live.defaultEffort = live.engineSession.defaultEffort
           live.effort = live.engineSession.effort
+        } else if (live.spec.kind === 'claude') {
+          // Claude has no effort event: the flag in the spawn args is the truth.
+          live.effort = options.reasoningEffort
         }
         const discovered = live.engine.discoveredModels?.(live.engineSession)
         if (Array.isArray(discovered) && discovered.length > 0) {
@@ -4953,8 +4978,13 @@ export class LocalAgentAdapter extends LlmAdapter {
     try {
       effectiveSignal.throwIfAborted()
       probeDir = this.deps.probeCwd()
+      // Claude carries its thinking level in the process arguments, so the level
+      // must be known before open(); ACP and Codex take it per prompt below.
+      const effortLevels = (this.modelCache.get(route) ?? []).find(model => model.id === record.model)?.reasoning?.efforts ?? []
+      const sideEffort = effortLevels.some(entry => entry.id === 'off') ? 'off' : effortLevels[0]?.id
       session = await engine.open(sideId, {
         cwd: probeDir, mcp: undefined, mode: cliMode(spec.kind, 'read-only'), preset: 'read-only', model: record.model, ephemeral: true,
+        ...(spec.kind === 'claude' && sideEffort !== undefined ? { effort: sideEffort } : {}),
         ...(spec.kind === 'acp' && spec.sessionPerProcess === true ? { signal: effectiveSignal } : {}),
         instructions: spec.kind === 'codex' ? system : undefined,
         system: spec.kind === 'claude' ? system : undefined,
@@ -4965,16 +4995,19 @@ export class LocalAgentAdapter extends LlmAdapter {
       effectiveSignal.throwIfAborted()
       const side = { state: 'running', pending: new Map(), spec, route, _signInVersion: signInVersion }
       // A decision needs no long thinking: the least the model offers, when it lists any.
-      const efforts = (this.modelCache.get(route) ?? []).find(model => model.id === record.model)?.reasoning?.efforts ?? []
-      const effort = efforts.some(entry => entry.id === 'off') ? 'off' : efforts[0]?.id
+      const effort = sideEffort
       // An ACP prompt resolves only when its turn ends, and its events wait in the
       // queue; a prompt the CLI refuses ends the request at once.
       const refused = Promise.resolve(engine.prompt(session, [{ type: 'text', text: spec.kind === 'acp' ? `${system}\n\n${effectivePrompt}` : effectivePrompt }], { signal: effectiveSignal, effort }))
         .then(() => new Promise(() => {}), error => ({ type: 'error', error }))
       const result = await this.collect(side, () => ({ event: Promise.race([session.next(), refused]), drop: () => {} }), effectiveSignal)
+      // A side session bypasses live.push/observe, so its 'capabilities' event is
+      // dropped by collect; refresh the probe cache here when it refused a level.
+      if (session?.effortUnsupported === true || session?.effortValueRejected === true) this.dropModelCache(route)
       this.deps.onQuotaHealthy?.(route, { generation: quotaEpoch })
       return this.meter({ sessionId, route, model: record.model }, result, kind).text
     } catch (error) {
+      if (session?.effortUnsupported === true || session?.effortValueRejected === true) this.dropModelCache(route)
       const llmError = toLlmError(error, { spec, route, _signInVersion: signInVersion })
       if (llmError?.code === 'LOCAL_AGENT_QUOTA') {
         if (llmError[QUOTA_REPORTED] !== true) {

@@ -2441,6 +2441,62 @@ test('claude: a retry after a pre-init exit starts a new CLI', async (t) => {
 
 // The failed prompt was handed but never read: the retry must send it again,
 // not only what came after it.
+// An older CLI build rejects `--effort` before init: the turn must retry without
+// the flag in the same request, not fail the user's first message outright.
+test('claude: a CLI that rejects --effort retries the turn without it', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-claude-effort-'))
+  const runs = join(dir, 'runs')
+  const adapter = makeAdapter({ claude: FIXTURE('fake-claude-no-effort.mjs'), claudeArgs: [runs, `${runs}.argv`] })
+  t.after(() => { adapter.dispose(); rmSync(dir, { recursive: true, force: true }) })
+  const out = await collect(adapter.stream(options('s1', [user('m1', 'hello')], { provider: 'local-claude-code', reasoningEffort: 'high' })))
+  assert.equal(out.finish.kind, 'stop')
+  assert.match(out.text, /hello/)
+  assert.equal(readFileSync(runs, 'utf8'), '2')
+  const argvs = readFileSync(`${runs}.argv`, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(argvs.length, 2, 'the retry stays inside the same request')
+  assert.equal(argvs[0][argvs[0].indexOf('--effort') + 1], 'high', 'the first run tries --effort')
+  assert.equal(argvs[1].includes('--effort'), false, 'the retry drops the flag the CLI refused')
+  // The engine remembers the refusal, so later turns never try again: a switch
+  // to another level reuses this very process instead of spawning one that
+  // would have the flag dropped anyway.
+  const engine = adapter.engines.get('local-claude-code')
+  assert.equal(engine.noEffort, true)
+  const kept = adapter.live.get('s1').engineSession
+  const again = await collect(adapter.stream(options('s1', [user('m2', 'again')], { provider: 'local-claude-code', reasoningEffort: 'max' })))
+  assert.equal(adapter.live.get('s1').engineSession, kept)
+  assert.match(again.text, /again/)
+  const argvsAfter = readFileSync(`${runs}.argv`, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(argvsAfter.length, 2, 'no further spawn, so --effort is never retried')
+})
+
+// The stored effort and a newly requested one are compared as CLI stops: two
+// spellings of the same level (`High` vs `high`) must not reopen the process.
+test('claude: switching between spellings of the same effort stop keeps the process', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  await collect(adapter.stream(options('s1', [user('m1', 'hello')], { provider: 'local-claude-code', reasoningEffort: 'High' })))
+  const first = adapter.live.get('s1').engineSession
+  await collect(adapter.stream(options('s1', [user('m2', 'again')], { provider: 'local-claude-code', reasoningEffort: 'high' })))
+  assert.equal(adapter.live.get('s1').engineSession, first, 'same normalized stop, same process')
+  // But a genuinely different stop still reopens it.
+  await collect(adapter.stream(options('s1', [user('m3', 'third')], { provider: 'local-claude-code', reasoningEffort: 'max' })))
+  assert.notEqual(adapter.live.get('s1').engineSession, first, 'a real change reopens the process')
+})
+
+// Once the CLI proved it takes no `--effort`, switching thinking levels must
+// not rebuild a process that would ignore the flag anyway.
+test('claude: an engine without --effort keeps its process across thinking-level switches', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  await collect(adapter.stream(options('s1', [user('m1', 'hello')], { provider: 'local-claude-code', reasoningEffort: 'high' })))
+  const first = adapter.live.get('s1').engineSession
+  first.engine.noEffort = true
+  // A process spawned without the flag never used it.
+  first.usedEffort = false
+  await collect(adapter.stream(options('s1', [user('m2', 'again')], { provider: 'local-claude-code', reasoningEffort: 'max' })))
+  assert.equal(adapter.live.get('s1').engineSession, first, 'no --effort, no rebuild for a level change')
+})
+
 test('claude: the retry replays the input the dead CLI never read', async (t) => {
   const runs = join(mkdtempSync(join(tmpdir(), 'dsb-claude-')), 'runs')
   const adapter = makeAdapter({ claude: FIXTURE('fake-claude-flaky.mjs'), claudeArgs: [runs, '1'] })
@@ -5613,4 +5669,44 @@ test('Codex message IDs are local to the thread and missing IDs never collapse e
     }
     assert.deepEqual(pushed, ['OK', 'OK', 'OK'])
   }
+})
+
+// A CLI that knows --effort but rejects one specific level must not poison the
+// whole route: only that level is dropped, other levels keep sending the flag.
+test('claude: a rejected effort value is dropped without disabling effort on the route', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-claude-bad-effort-'))
+  const runs = join(dir, 'runs')
+  const adapter = makeAdapter({ claude: FIXTURE('fake-claude-bad-effort-value.mjs'), claudeArgs: [runs, `${runs}.argv`] })
+  t.after(() => { adapter.dispose(); rmSync(dir, { recursive: true, force: true }) })
+  const out = await collect(adapter.stream(options('s1', [user('m1', 'hello')], { provider: 'local-claude-code', reasoningEffort: 'max' })))
+  assert.equal(out.finish.kind, 'stop')
+  assert.match(out.text, /hello/)
+  const argvs = readFileSync(`${runs}.argv`, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(argvs.length, 2, 'the retry stays inside the same request')
+  assert.equal(argvs[0][argvs[0].indexOf('--effort') + 1], 'max', 'the first run tries the requested level')
+  assert.equal(argvs[1].includes('--effort'), false, 'the retry drops only the refused value')
+  const engine = adapter.engines.get('local-claude-code')
+  assert.equal(engine.noEffort, false, 'one bad value must not disable --effort route-wide')
+  assert.deepEqual([...engine.rejectedEfforts.values()].map(set => [...set]), [['max']], 'the refused level is remembered for that model')
+  // Another valid level still reaches the CLI with the flag.
+  const again = await collect(adapter.stream(options('s1', [user('m2', 'again')], { provider: 'local-claude-code', reasoningEffort: 'high' })))
+  assert.equal(again.finish.kind, 'stop')
+  assert.match(again.text, /again/)
+  const argvs2 = readFileSync(`${runs}.argv`, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  const last = argvs2[argvs2.length - 1]
+  assert.equal(last[last.indexOf('--effort') + 1], 'high', 'another level still uses --effort')
+  assert.equal(engine.noEffort, false, 'the route still has effort enabled')
+})
+
+// A host-side compact/note runs through maintain -> liveFor without a per-turn
+// reasoningEffort; it must pass the live effort back so an idle Claude process
+// that still carries --effort is reused, not torn down and resumed.
+test('claude: maintenance keeps the idle effort-bearing process instead of reopening it', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  await collect(adapter.stream(options('s1', [user('m1', 'hello')], { provider: 'local-claude-code', reasoningEffort: 'high' })))
+  const first = adapter.live.get('s1').engineSession
+  assert.ok(first !== undefined)
+  assert.equal(await adapter.compact('s1'), 'done')
+  assert.equal(adapter.live.get('s1').engineSession, first, 'compact must not reopen an idle claude process that already carries --effort')
 })

@@ -121,6 +121,7 @@ const renderTree = (tree) => {
 }
 
 const nodes = (tree, match) => {
+  if (Array.isArray(tree)) return tree.flatMap(child => nodes(child, match))
   if (!tree || typeof tree !== 'object') return []
   return [...(match(tree) ? [tree] : []), ...(tree.children ?? []).flatMap(child => nodes(child, match))]
 }
@@ -389,6 +390,34 @@ test('LocalAgentMenuList keeps hook order stable across loading, empty, auto-exp
     query: '',
   })
   view.unmount()
+})
+
+test('LocalAgentMenuList collapses an oversized local group until opened and shows the current model in the heading', () => {
+  const makeModels = count => Array.from({ length: count }, (_, i) => ({
+    ref: `local-claude-code/model-${i}`, id: `model-${i}`, provider: 'local-claude-code', providerName: 'Claude Code', name: `Model ${i}`,
+  }))
+  const base = { agents: [{ route: 'local-claude-code', name: 'Claude Code', signedIn: true }], known: true, scanning: false, refresh: () => {}, onPick: () => {}, readingRoute: '', opening: 1 }
+
+  // A CLI exposing hundreds of models (e.g. Claude Code modelPicker rows) for the current
+  // engine must stay collapsed on the first frame — matching ModelGroupList's 50-row gate —
+  // and its heading must hint the selected model instead of burying it in a huge list.
+  const view = mount(LocalAgentMenuList, { ...base, rosterModels: makeModels(60), current: 'local-claude-code/model-7', currentEngine: 'local-claude-code', query: '' })
+  assert.equal(nodes(view.tree, n => n.props.role === 'menuitemradio').length, 0, 'oversized group renders no model rows while collapsed')
+  const heading = nodes(view.tree, n => typeof n.props.className === 'string' && n.props.className.includes('bt-cli-group-toggle'))[0]
+  assert.ok(heading, 'oversized group renders a toggle heading')
+  assert.equal(heading.props['aria-expanded'], false, 'oversized group is collapsed')
+  assert.ok(nodes(view.tree, n => n.props.className === 'bt-menu-hint' && (n.children ?? []).includes('Model 7')).length >= 1, 'collapsed heading shows the current model name')
+  view.unmount()
+
+  // A group at or below the gate still opens for the current engine and lists its models.
+  const view2 = mount(LocalAgentMenuList, { ...base, rosterModels: makeModels(10), current: 'local-claude-code/model-3', currentEngine: 'local-claude-code', query: '' })
+  assert.ok(nodes(view2.tree, n => n.props.role === 'menuitemradio').length >= 10, 'a normal-sized group still lists its models')
+  view2.unmount()
+
+  // A search always reveals matches regardless of group size.
+  const view3 = mount(LocalAgentMenuList, { ...base, rosterModels: makeModels(60), current: 'local-claude-code/model-0', currentEngine: 'local-claude-code', query: 'Model 42' })
+  assert.ok(nodes(view3.tree, n => n.props.role === 'menuitemradio').length >= 1, 'a search opens the oversized group and shows matches')
+  view3.unmount()
 })
 
 test('EngineSwitchConfirm keeps origin/dev default card layout and scopes integrated compact layout to the right drawer', () => {
