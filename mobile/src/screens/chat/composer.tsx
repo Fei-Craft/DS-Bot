@@ -1,5 +1,5 @@
 import * as Haptics from 'expo-haptics'
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentRef } from 'react'
 import { ActivityIndicator, Alert, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import type { Bot, CapabilityItem, Room } from '../../connection.ts'
@@ -38,6 +38,7 @@ import {
   subscribeDraftText,
   type DraftSnapshot,
 } from './draft-text.ts'
+import { clearDraftQuotes, composeQuotedMessage, draftQuotesOf, quotePreviewText, removeDraftQuote, subscribeDraftQuotes } from './quote.ts'
 
 export interface DraftAttachmentHandle {
   uploadId?: string
@@ -121,6 +122,9 @@ export function Composer({
   dark?: boolean
 }) {
   const { call, callBinary } = useTeam()
+  const subscribeQuotes = useCallback((listener: () => void) => subscribeDraftQuotes(chatKey, listener), [chatKey])
+  const readQuotes = useCallback(() => draftQuotesOf(chatKey), [chatKey])
+  const quotes = useSyncExternalStore(subscribeQuotes, readQuotes, readQuotes)
   const [initialDraft] = useState(() => draftSnapshotOf(chatKey))
   const [text, setText] = useState(initialDraft.text)
   const [caret, setCaret] = useState(initialDraft.text.length)
@@ -146,7 +150,7 @@ export function Composer({
   const bottom = Math.max(insets.bottom, 10)
   const canAttach = canAttachImages || canAttachFiles
   const draft = text.trim()
-  const ready = (draft !== '' || attachments.length > 0) && !preparing
+  const ready = (draft !== '' || quotes.length > 0 || attachments.length > 0) && !preparing
 
   // Abort and clean up any unsent draft attachments on unmount.
   useEffect(() => {
@@ -500,9 +504,11 @@ export function Composer({
   const send = () => {
     const currentText = textRef.current
     const currentDraft = currentText.trim()
+    const stagedQuotes = readQuotes()
+    const message = composeQuotedMessage(stagedQuotes, currentDraft)
     const sending = attachmentsRef.current
-    if ((currentDraft === '' && sending.length === 0) || preparing) return
-    const command = onCommand?.(currentDraft, sending.length) ?? 'none'
+    if ((message === '' && sending.length === 0) || preparing) return
+    const command = onCommand?.(currentDraft, sending.length + stagedQuotes.length) ?? 'none'
     if (command === 'kept') return
     if (command !== 'none') {
       // The draft stays until the host accepts the command, and only if it was not edited meanwhile.
@@ -522,7 +528,7 @@ export function Composer({
         room,
         bots,
         capabilities,
-        hasAttachments: sending.length > 0,
+        hasAttachments: sending.length > 0 || stagedQuotes.length > 0,
         canSide,
         canSchedules,
         canDetails,
@@ -590,8 +596,9 @@ export function Composer({
     setPickError(null)
     setMenuOpen(false)
     changeText('', 0)
+    clearDraftQuotes(chatKey)
     commitAttachments([])
-    void onSend(currentDraft, sending)
+    void onSend(message, sending)
   }
 
   const runPick = async (kind: 'images' | 'files') => {
@@ -627,7 +634,7 @@ export function Composer({
     }
   }
 
-  const multi = text.includes('\n') || text.length > 80 || attachments.length > 0 || menuOpen || pickerOpen || pickError !== null || dragging
+  const multi = text.includes('\n') || text.length > 80 || quotes.length > 0 || attachments.length > 0 || menuOpen || pickerOpen || pickError !== null || dragging
   return (
     <View style={{ marginBottom: bottom }}>
       <View style={[styles.card, { backgroundColor: p.card, borderRadius: multi ? radius.composerLong : radius.composer, borderColor: dragging ? p.accent : p.line2 }]}>
@@ -767,6 +774,21 @@ export function Composer({
             {preparing ? <View style={[styles.photoBox, { backgroundColor: p.hover, borderColor: p.line, alignItems: 'center', justifyContent: 'center' }]}><ActivityIndicator color={p.ink3} /></View> : null}
           </ScrollView>
         ) : null}
+        {quotes.length > 0 ? (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.quotes} contentContainerStyle={styles.quoteItems} keyboardShouldPersistTaps="handled">
+            {quotes.map(item => (
+              <View key={item.id} style={[styles.quoteItem, { backgroundColor: p.hover, borderStartColor: p.accent }]}>
+                <View style={styles.quoteText}>
+                  <Text numberOfLines={2} style={[typeScale.small, { color: p.ink2 }]}>{quotePreviewText(item.quote)}</Text>
+                  {item.note ? <Text numberOfLines={2} style={[typeScale.small, { color: p.ink }]}>{item.note}</Text> : null}
+                </View>
+                <Pressable accessibilityRole="button" accessibilityLabel={t('Remove quote')} onPress={() => removeDraftQuote(chatKey, item.id)} style={styles.quoteRemove}>
+                  <CloseIcon size={14} color={p.ink2} />
+                </Pressable>
+              </View>
+            ))}
+          </ScrollView>
+        ) : null}
         <View style={styles.line}>
           {canAttach ? (
             <Pressable
@@ -849,6 +871,11 @@ const styles = StyleSheet.create({
   attachMenuItem: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: 44, borderRadius: 10 },
   attachMenuDivider: { width: StyleSheet.hairlineWidth, height: 18 },
   card: { marginHorizontal: 12, paddingHorizontal: 7.5, paddingVertical: 7.5, borderWidth: 0.5, ...shadow(1) },
+  quotes: { flexGrow: 0, marginBottom: 4 },
+  quoteItems: { gap: 6 },
+  quoteItem: { width: 224, flexDirection: 'row', alignItems: 'center', borderStartWidth: 2, borderRadius: 8, paddingStart: 8 },
+  quoteText: { flex: 1, paddingVertical: 6, gap: 2 },
+  quoteRemove: { width: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   line: { flexDirection: 'row', alignItems: 'flex-end' },
   attachments: { gap: 10, paddingHorizontal: 6, paddingTop: 8, paddingBottom: 8, alignItems: 'center' },
   thumbWrap: { position: 'relative' },

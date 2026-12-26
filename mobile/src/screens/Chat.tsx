@@ -40,6 +40,7 @@ import { queueStagedSend } from './chat/staged-send.ts'
 import { createOutboxHistory, keysOf, outboxWindow, reconcileOutbox, sendBaseline, type Outgoing } from './chat/rows.ts'
 import { DocumentView } from './chat/document-view'
 import { Actions, Item, PhotoViewer, PhotoViewerCtx, type ChatItem, type ImageRef } from './chat/items.tsx'
+import { addDraftQuote } from './chat/quote.ts'
 import { bumpMarkdownImageCache } from './chat/markdown.tsx'
 import { isComputerHandoff } from '../../../ds-bot/src/shared/mark-states.js'
 import { directChatBlock, ownWorkOf, workMarkState } from '../team/mark-state.ts'
@@ -465,7 +466,10 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const flat = team?.prefs?.layout === 'flat'
   const width = Math.min(100, Math.max(50, team?.prefs?.width ?? 80))
   const [chatWidth, setChatWidth] = useState(() => Math.max(0, Dimensions.get('window').width - 24))
-  const [menuText, setMenuText] = useState<string | null>(null)
+  const [messageAction, setMessageAction] = useState<{ chatKey: string; text: string; annotating: boolean } | null>(null)
+  const activeMessageAction = messageAction?.chatKey === chatKey ? messageAction : null
+  const openMessageActions = useCallback((text: string) => setMessageAction({ chatKey, text, annotating: false }), [chatKey])
+  useEffect(() => { setMessageAction(null) }, [chatKey])
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
   const [modelPickerBusy, setModelPickerBusy] = useState(false)
   useEffect(() => { setModelPickerOpen(false); setModelPickerBusy(false) }, [chatKey])
@@ -1077,10 +1081,10 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         <Item rowKey={row.rawKey} author={inRoom && item.botId !== undefined ? botsById.get(item.botId) : undefined} admin={inRoom && item.botId !== undefined && item.botId === admin}
           item={item} p={p} flat={flat} maxWidth={item.kind === 'bot' || item.kind === 'post' ? botMax : userMax} inRoom={inRoom} sessionId={sessionId}
           pendingView={inlineByKey.get(row.rawKey)} onViewSettled={handleViewSettled}
-          onLongPress={setMenuText} onOpenFile={openFile} onReadLongMessage={readLongMessage} onSaveFile={saveFile} onRetry={retry} open={openSteps[skey]} onToggle={toggleOf(skey)} />
+          onLongPress={openMessageActions} onOpenFile={openFile} onReadLongMessage={readLongMessage} onSaveFile={saveFile} onRetry={retry} open={openSteps[skey]} onToggle={toggleOf(skey)} />
       </ErrorBoundary>
     )
-  }, [inRoom, flat, p, call, handleViewSettled, jumpToRowKey, navigation, bot, botsById, admin, botMax, userMax, sessionId, inlineByKey, streamStore, openFile, readLongMessage, saveFile, retry, openSteps])
+  }, [inRoom, flat, p, call, handleViewSettled, jumpToRowKey, navigation, bot, botsById, admin, botMax, userMax, sessionId, inlineByKey, streamStore, openMessageActions, openFile, readLongMessage, saveFile, retry, openSteps])
 
   const empty = emptyOf(page !== null, messageRows.length, tailSpecs.length, streamActive)
   return (
@@ -1208,9 +1212,22 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         p={p}
         dark={dark}
       />
-      <Actions visible={menuText !== null} text={menuText ?? ''} p={p}
-        onClose={() => setMenuText(null)}
-        onSelect={() => { setReaderTitle(null); setReaderText(menuText); setMenuText(null) }} />
+      <Actions visible={activeMessageAction !== null} text={activeMessageAction?.text ?? ''} annotating={activeMessageAction?.annotating === true} p={p}
+        onClose={() => setMessageAction(null)}
+        onSelect={() => { setReaderTitle(null); setReaderText(activeMessageAction?.text ?? null); setMessageAction(null) }}
+        onQuote={() => {
+          if (activeMessageAction === null) return
+          addDraftQuote(chatKey, activeMessageAction.text)
+          setMessageAction(null)
+        }}
+        onAnnotate={() => {
+          if (activeMessageAction !== null) setMessageAction({ ...activeMessageAction, annotating: true })
+        }}
+        onAddAnnotation={note => {
+          if (activeMessageAction === null) return
+          addDraftQuote(chatKey, activeMessageAction.text, note)
+          setMessageAction(null)
+        }} />
       <Modal visible={readerText !== null} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setReaderText(null)}>
         <View style={[styles.reader, { backgroundColor: p.main }]}>
           <ScrollView contentContainerStyle={{ padding: 20, paddingTop: 24, paddingBottom: 100 }}>
