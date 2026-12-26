@@ -287,11 +287,14 @@ test('HeaderPill + InlineCleanHistory real DOM lifecycle: isolates centers, trac
 
   const deferred = new Map()
   const earlierCalls = []
+  const openedFiles = []
   const actions = {
     beginVisit() {},
     endVisit() {},
     clearLive() {},
-    earlier: (sid, cursor) => {
+    openFile: target => openedFiles.push(target),
+    earlier: (sid, cursor, deliverables) => {
+      assert.equal(deliverables, true, 'inline Bot history requests earlier deliverables')
       earlierCalls.push(cursor ? `${sid}:${cursor.before}` : sid)
       return new Promise((resolve) => { deferred.set(cursor ? `${sid}:${cursor.before}` : sid, resolve) })
     },
@@ -351,6 +354,7 @@ test('HeaderPill + InlineCleanHistory real DOM lifecycle: isolates centers, trac
       items: [
         { kind: 'user', seq: 1, text: 'Earlier question from p1', time: openingAt - 120_000 },
         { kind: 'bot', seq: 2, text: 'Earlier answer from p1', time: openingAt - 110_000 },
+        { kind: 'deliverables', sessionId: 'p1', seq: 3, files: [{ path: '/earlier/report.md', index: 0 }] },
       ],
       cursor: { part: 0, before: 1 },
       startedAt: openingAt,
@@ -362,6 +366,11 @@ test('HeaderPill + InlineCleanHistory real DOM lifecycle: isolates centers, trac
   assert.ok(anchor1.querySelector('.bt-part-line'), 'renders clean-part divider line inline')
   assert.ok(activeScroll.scrollHeight > heightBefore, 'scrollHeight grew after earlier rows mounted')
   assert.equal(activeScroll.scrollHeight - activeScroll.scrollTop, fromEndBefore, 'preserves scroll position from bottom after async prepend')
+  const earlierReport = anchor1.querySelector('button[aria-label="Open report.md"]')
+  assert.ok(earlierReport, 'presented file appears in inline history')
+  await act(async () => { earlierReport.click() })
+  assert.equal(openedFiles[0]?.sessionId, 'p1')
+  assert.equal(openedFiles[0]?.path, '/earlier/report.md')
   const observerOnOldScroll = intersectionObservers.at(-1)
   assert.equal(observerOnOldScroll?.root, activeScroll, 'auto-pagination binds IntersectionObserver to current scroller')
 

@@ -84122,7 +84122,7 @@ function PresentedFiles({ files, openFile, actions }) {
     const icon4 = import_dsh_client_ui_primitives.FileTypeIcon ? (0, import_react70.createElement)(import_dsh_client_ui_primitives.FileTypeIcon, { path: name, className: "dsb-deliverable-icon" }) : null;
     const target = typeof file.sessionId === "string" && file.sessionId !== "" && Number.isInteger(file.seq) && Number.isInteger(file.index) ? { sessionId: file.sessionId, seq: file.seq, index: file.index } : null;
     return {
-      key: `${file.path}:${index}`,
+      key: target === null ? `${file.path}:${index}` : JSON.stringify([target.sessionId, target.seq, target.index]),
       name,
       path: file.path,
       description: meta || "",
@@ -85277,11 +85277,17 @@ function earlierCursorKey(cursor) {
   }
 }
 function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot = null, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, restoreRef = null, onRestoreState = null, onProgrammaticScroll = null }) {
-  const closedEarlier = earlierClosedKey(roster.byId[sessionId]?.parts, sessionId, roster.closedCards);
-  const ownerId = roster.byId[sessionId]?.id ?? roster.roomsById[sessionId]?.id ?? null;
+  const bot = roster.byId[sessionId];
+  const room2 = roster.roomsById[sessionId];
+  const closedEarlier = earlierClosedKey(bot?.parts, sessionId, roster.closedCards);
+  const ownerId = bot?.id ?? room2?.id ?? null;
+  const renderFiles = renderDeliverables ?? (bot !== void 0 && room2 === void 0 ? (row) => (0, import_react71.createElement)(PresentedFiles, {
+    actions,
+    files: (Array.isArray(row.files) ? row.files : []).filter((file) => typeof file?.path === "string" && file.path.trim() !== "").map((file) => ({ ...file, sessionId: row.sessionId ?? sessionId, seq: row.seq }))
+  }) : void 0);
+  const includeDeliverables = typeof renderFiles === "function";
   const partIndexFor = (cursor) => {
-    const room2 = roster.roomsById[sessionId];
-    const owner = roster.byId[sessionId] ?? (room2 === void 0 ? void 0 : { parts: room2.ownParts, sessionId: room2.sessionId });
+    const owner = bot ?? (room2 === void 0 ? void 0 : { parts: room2.ownParts, sessionId: room2.sessionId });
     return partIndexOf(owner, sessionId, cursor);
   };
   const initialPrimed = (0, import_react71.useRef)(void 0);
@@ -85316,7 +85322,7 @@ function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot 
     if (!auto) autoScan.current = { empty: 0, tried: /* @__PURE__ */ new Set() };
     busy.current = true;
     if (!silent) setView((current2) => ({ ...current2, loading: true, failed: false }));
-    actions.earlier(sessionId, cursor, typeof renderDeliverables === "function").then((page) => {
+    actions.earlier(sessionId, cursor, includeDeliverables).then((page) => {
       if (mine !== generation.current) return;
       busy.current = false;
       const hasVisible = Array.isArray(page?.items) && page.items.some((item) => item?.kind !== "divider") || Array.isArray(page?.btw) && page.btw.length > 0;
@@ -85388,7 +85394,7 @@ function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot 
     return () => {
       generation.current += 1;
     };
-  }, [sessionId, closedEarlier]);
+  }, [sessionId, closedEarlier, includeDeliverables]);
   (0, import_react71.useEffect)(() => {
     if (jumpState === null || jumpDoneFor.current === jumpState) return void 0;
     if (view.sessionId !== sessionId || busy.current) return void 0;
@@ -85487,7 +85493,7 @@ function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot 
       { ref: top, className: "bt-earlier-top" },
       view.loading ? (0, import_react71.createElement)(Shimmer, null, t("Loading earlier messages…")) : view.failed ? (0, import_react71.createElement)("button", { type: "button", className: "bt-soft", onClick: () => load(view.cursor) }, t("Couldn’t load earlier messages · Retry")) : view.cursor ? (0, import_react71.createElement)("button", { type: "button", className: "bt-soft", onClick: () => load(view.cursor) }, t("Load earlier")) : null
     ),
-    (0, import_react71.createElement)(ChatRows, { items, sessionId, roster, actions, useUi, openFile, onBtwDelete: removeBtw, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply }),
+    (0, import_react71.createElement)(ChatRows, { items, sessionId, roster, actions, useUi, openFile, onBtwDelete: removeBtw, renderUserAttachments, renderUserText, renderDeliverables: renderFiles, wrapBotReply }),
     hasContent ? (0, import_react71.createElement)(PartLine, { time: view.startedAt }) : null
   );
 }
@@ -85907,7 +85913,10 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
   return unreadOpening ? (0, import_react71.createElement)(import_react71.Fragment, null, (0, import_react71.createElement)("div", { className: "bt-open-new" }, (0, import_react71.createElement)(NewDivider), (0, import_react71.createElement)("div", { className: "bt-time-sep", role: "separator" }, unreadOpening)), body) : body ?? (0, import_react71.createElement)(CellEmpty);
   function triggerBody() {
     if (source.kind === "bot") {
-      if (source.handoff === true) return (0, import_react71.createElement)(EarlierParts, { sessionId, roster, actions, openFile, useUi, renderUserAttachments: renderEarlierAttachments });
+      if (source.handoff === true) {
+        if (!roster.byId[sessionId] && !roster.roomsById[sessionId]) return null;
+        return (0, import_react71.createElement)(EarlierParts, { sessionId, roster, actions, openFile, useUi, renderUserAttachments: renderEarlierAttachments });
+      }
       if (source.role === "kickoff" || source.role === "room" || source.role === "goal" || source.role === "task-handoff" || source.role === "handback") return null;
       if (source.role === "secret" || deferred) return null;
       if (source.role === "update") return (0, import_react71.createElement)(ProfileUpdateCell, { node });
