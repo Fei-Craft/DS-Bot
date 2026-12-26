@@ -265,22 +265,23 @@ function Boot({ lang }: { lang?: string }) {
     }
   }, [])
 
+  const appMountedRef = useRef(true)
+  useEffect(() => () => { appMountedRef.current = false }, [])
+
   const shellMounted = !DEMO && identity !== null && hadExistingIdentity !== null && computer !== null && computer !== undefined && !adding && lang !== undefined && seenReady
   useEffect(() => {
     if (!shellMounted || releaseNotesCheckedRef.current) return
     releaseNotesCheckedRef.current = true
-    let active = true
     void checkMobileReleaseNotes({
       currentVersion: currentAppVersion(),
       hadExistingIdentity,
     }).then((result) => {
-      if (active && result.show) {
+      if (appMountedRef.current && result.show) {
         openMobileReleaseNotes({ mode: 'auto', current: result.current })
       }
     }).catch(() => {}).finally(() => {
-      if (active) setReleaseNotesSettled(true)
+      if (appMountedRef.current) setReleaseNotesSettled(true)
     })
-    return () => { active = false }
   }, [shellMounted, hadExistingIdentity])
 
   // Start remote announcements only after onboarding finishes and the post-upgrade

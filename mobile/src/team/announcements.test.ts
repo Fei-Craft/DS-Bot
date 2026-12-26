@@ -221,3 +221,63 @@ test('mobile store deduplicates concurrent load(), respects timer vs resume cool
   await store.refresh({ force: false, autoOpen: false, respectPollCooldown: false })
   assert.equal(fetchCalls, 3)
 })
+
+test('mobile setEnabled cancels synchronously and serializes rapid OFF->ON toggles without aborting newer fetch', async () => {
+  const { storage } = makeMemoryStorage()
+  const written: boolean[] = []
+  let markFirstWriteStarted!: () => void
+  const firstWriteStarted = new Promise<void>(resolve => { markFirstWriteStarted = resolve })
+  let releaseFirstWrite!: () => void
+  const firstWriteGate = new Promise<void>(resolve => { releaseFirstWrite = resolve })
+  let fetchCalls = 0
+  let firstFetchAborted = false
+  let markFirstFetchStarted!: () => void
+  const firstFetchStarted = new Promise<void>(resolve => { markFirstFetchStarted = resolve })
+  const store = createMobileAnnouncementStore({
+    storage,
+    readEnabled: async () => true,
+    writeEnabled: async (value) => {
+      if (written.length === 0) {
+        markFirstWriteStarted()
+        await firstWriteGate
+      }
+      written.push(value)
+    },
+    getVersion: () => '0.4.15',
+    getPlatform: () => ['mobile', 'ios'],
+    env: { EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_URL: 'https://primary.example/announcements.json' },
+    fetchImpl: async (_url, init) => {
+      fetchCalls += 1
+      if (fetchCalls === 1) {
+        markFirstFetchStarted()
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            firstFetchAborted = true
+            reject(new Error('aborted'))
+          }, { once: true })
+        })
+      }
+      return new Response(JSON.stringify(MOBILE_FEED), { status: 200 })
+    },
+    now: () => Date.parse('2026-12-26T00:00:00Z'),
+  })
+
+  await store.load()
+  const inflight = store.refresh({ force: true, autoOpen: false })
+  await firstFetchStarted
+  // Toggle OFF: in-flight fetch must abort BEFORE writeEnabled(false) finishes.
+  const offPromise = store.setEnabled(false)
+  await firstWriteStarted
+  assert.equal(firstFetchAborted, true)
+  // Rapidly toggle ON while writeEnabled(false) is still pending on disk.
+  const onPromise = store.setEnabled(true)
+  releaseFirstWrite()
+  await Promise.all([inflight, offPromise, onPromise])
+  for (let i = 0; i < 40 && store.getSnapshot().pending.length === 0; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.deepEqual(written, [false, true])
+  assert.equal(store.getSnapshot().enabled, true)
+  assert.equal(fetchCalls, 2)
+  assert.equal(store.getSnapshot().pending.length, 1)
+})

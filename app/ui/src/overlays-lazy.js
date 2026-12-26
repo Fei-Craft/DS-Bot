@@ -283,10 +283,23 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const announcementsTarget = manualAnnouncements ?? autoAnnouncements
   const [announcementsOpen, announcementsLeaving] = useLinger(announcementsTarget, DIALOG_EXIT_MS)
   useEffect(() => {
-    if (shellHeld && ui.announcements && autoAnnouncements !== null) {
+    if (autoAnnouncements === null) return
+    if (shellHeld && ui.announcements) {
+      setAutoAnnouncements(null)
+      return
+    }
+    if (anState?.effectiveEnabled === false || Boolean(anState?.disabledByEnv)) {
+      setAutoAnnouncements(null)
+      return
+    }
+    const pendingIds = new Set(anPending.map(item => item?.id).filter(Boolean))
+    const remaining = Array.isArray(autoAnnouncements.items)
+      ? autoAnnouncements.items.filter(item => item?.id && pendingIds.has(item.id))
+      : []
+    if (remaining.length === 0) {
       setAutoAnnouncements(null)
     }
-  }, [shellHeld, ui.announcements, autoAnnouncements])
+  }, [shellHeld, ui.announcements, autoAnnouncements, anState?.effectiveEnabled, anState?.disabledByEnv, anPending])
   const closeAnnouncements = () => {
     if (manualAnnouncements) {
       actions.closeAnnouncements?.()

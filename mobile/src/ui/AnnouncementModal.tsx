@@ -49,12 +49,10 @@ export function AnnouncementModal({
   const dismissedIdsRef = useRef<Set<string>>(new Set())
 
   useEffect(() => {
-    if (visible) {
-      setIndex(0)
-      setLinkError('')
-      visitedIdsRef.current = new Set()
-      dismissedIdsRef.current = new Set()
-    }
+    setIndex(0)
+    setLinkError('')
+    visitedIdsRef.current = new Set()
+    dismissedIdsRef.current = new Set()
   }, [visible, modal.mode])
 
   useEffect(() => () => {
@@ -63,9 +61,12 @@ export function AnnouncementModal({
 
   const clampedIndex = items.length === 0 ? 0 : Math.min(index, items.length - 1)
   const entry = items[clampedIndex] ?? null
-  if (visible && modal.mode === 'auto' && entry?.id) {
-    visitedIdsRef.current.add(entry.id)
-  }
+
+  useEffect(() => {
+    if (visible && modal.mode === 'auto' && entry?.id) {
+      visitedIdsRef.current.add(entry.id)
+    }
+  }, [visible, modal.mode, entry?.id])
   const block = useMemo(
     () => (entry ? selectAnnouncementLocale(entry, locale) : null),
     [entry, locale],
@@ -196,7 +197,10 @@ export function AnnouncementModal({
                     accessibilityRole="button"
                     accessibilityLabel={t('Previous announcement')}
                     disabled={clampedIndex === 0}
-                    onPress={() => setIndex(Math.max(0, clampedIndex - 1))}
+                    onPress={() => {
+                      if (modal.mode === 'auto' && entry?.id) visitedIdsRef.current.add(entry.id)
+                      setIndex(Math.max(0, clampedIndex - 1))
+                    }}
                     style={({ pressed }) => [styles.pagerBtn, pressed && { backgroundColor: p.hover }, clampedIndex === 0 && { opacity: 0.35 }]}
                   >
                     <Text style={{ color: p.ink2, fontSize: 15 }}>‹</Text>
@@ -206,7 +210,10 @@ export function AnnouncementModal({
                     accessibilityRole="button"
                     accessibilityLabel={t('Next announcement')}
                     disabled={clampedIndex >= items.length - 1}
-                    onPress={() => setIndex(Math.min(items.length - 1, clampedIndex + 1))}
+                    onPress={() => {
+                      if (modal.mode === 'auto' && entry?.id) visitedIdsRef.current.add(entry.id)
+                      setIndex(Math.min(items.length - 1, clampedIndex + 1))
+                    }}
                     style={({ pressed }) => [styles.pagerBtn, pressed && { backgroundColor: p.hover }, clampedIndex >= items.length - 1 && { opacity: 0.35 }]}
                   >
                     <Text style={{ color: p.ink2, fontSize: 15 }}>›</Text>

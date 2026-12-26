@@ -132934,10 +132934,21 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
   const announcementsTarget = manualAnnouncements ?? autoAnnouncements;
   const [announcementsOpen, announcementsLeaving] = useLinger(announcementsTarget, DIALOG_EXIT_MS2);
   (0, import_react154.useEffect)(() => {
-    if (shellHeld && ui.announcements && autoAnnouncements !== null) {
+    if (autoAnnouncements === null) return;
+    if (shellHeld && ui.announcements) {
+      setAutoAnnouncements(null);
+      return;
+    }
+    if (anState?.effectiveEnabled === false || Boolean(anState?.disabledByEnv)) {
+      setAutoAnnouncements(null);
+      return;
+    }
+    const pendingIds = new Set(anPending.map((item) => item?.id).filter(Boolean));
+    const remaining = Array.isArray(autoAnnouncements.items) ? autoAnnouncements.items.filter((item) => item?.id && pendingIds.has(item.id)) : [];
+    if (remaining.length === 0) {
       setAutoAnnouncements(null);
     }
-  }, [shellHeld, ui.announcements, autoAnnouncements]);
+  }, [shellHeld, ui.announcements, autoAnnouncements, anState?.effectiveEnabled, anState?.disabledByEnv, anPending]);
   const closeAnnouncements = () => {
     if (manualAnnouncements) {
       actions.closeAnnouncements?.();
@@ -132952,9 +132963,9 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
   };
   const [noticeDismissed, setNoticeDismissed] = (0, import_react154.useState)(false);
   const releaseNotesPendingHere = roster.ready === true && !roster.readOnly && rnCurrent !== null && rnPending.length > 0 && settledClaimVersion !== rnCurrent && typeof actions.claimReleaseNotes === "function";
-  const showNotice = roster.ready === true && roster.telemetryPrompt === true && !noticeDismissed && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.palette && !ui.inbox && !ui.exchange && !ui.groupSearch && !ui.shortcuts && !opening && !ui.releaseNotes && !releaseNotesOpen && !releaseNotesTarget && !releaseNotesPendingHere && !ui.announcements && !announcementsOpen && !announcementsTarget;
+  const showNotice = roster.ready === true && roster.telemetryPrompt === true && !noticeDismissed && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.palette && !ui.inbox && !ui.exchange && !ui.groupSearch && !ui.groupActivity && !ui.shortcuts && !opening && !ui.releaseNotes && !releaseNotesOpen && !releaseNotesTarget && !releaseNotesPendingHere && !ui.announcements && !announcementsOpen && !announcementsTarget;
   const [noticeOpen, noticeLeaving] = useLinger(showNotice ? "notice" : null, DIALOG_EXIT_MS2);
-  const canAutoRelease = roster.ready === true && !roster.readOnly && pageVisible && rnCurrent !== null && rnPending.length > 0 && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.inbox && !ui.palette && !ui.groupSearch && !ui.exchange && !ui.shortcuts && !opening && !noticeOpen && !ui.releaseNotes && !ui.announcements && !announcementsOpen && autoReleaseNotes === null && claimedVersionRef.current !== rnCurrent && typeof actions.claimReleaseNotes === "function";
+  const canAutoRelease = roster.ready === true && !roster.readOnly && pageVisible && rnCurrent !== null && rnPending.length > 0 && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.inbox && !ui.palette && !ui.groupSearch && !ui.exchange && !ui.groupActivity && !ui.shortcuts && !opening && !noticeOpen && !ui.releaseNotes && !ui.announcements && !announcementsOpen && autoReleaseNotes === null && claimedVersionRef.current !== rnCurrent && typeof actions.claimReleaseNotes === "function";
   (0, import_react154.useEffect)(() => {
     if (!canAutoRelease) return void 0;
     const version2 = rnCurrent;
@@ -133023,7 +133034,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
   }, [canAutoRelease, rnCurrent, actions]);
   const unseenAnnouncements = anPending.filter((item) => item?.id && !snoozedAnnouncementIdsRef.current.has(item.id));
   const unseenAnnouncementKey = unseenAnnouncements.map((item) => item.id).join(",");
-  const canAutoAnnouncements = roster.ready === true && !roster.readOnly && pageVisible && unseenAnnouncements.length > 0 && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.inbox && !ui.palette && !ui.groupSearch && !ui.exchange && !ui.shortcuts && !opening && !noticeOpen && !showNotice && !ui.releaseNotes && !releaseNotesOpen && !releaseNotesTarget && !releaseNotesPendingHere && !ui.announcements && autoAnnouncements === null;
+  const canAutoAnnouncements = roster.ready === true && !roster.readOnly && pageVisible && unseenAnnouncements.length > 0 && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.inbox && !ui.palette && !ui.groupSearch && !ui.exchange && !ui.groupActivity && !ui.shortcuts && !opening && !noticeOpen && !showNotice && !ui.releaseNotes && !releaseNotesOpen && !releaseNotesTarget && !releaseNotesPendingHere && !ui.announcements && autoAnnouncements === null;
   (0, import_react154.useEffect)(() => {
     if (!canAutoAnnouncements) return void 0;
     const queue2 = unseenAnnouncements;

@@ -127,13 +127,26 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const manualAnnouncements = shellHeld ? null : ui.announcements
   const announcementsTarget = manualAnnouncements ?? autoAnnouncements
   const [announcementsOpen, announcementsLeaving] = useLinger(announcementsTarget, DIALOG_EXIT_MS)
-  // If SettingsShell owns a manual announcements dialog while autoAnnouncements is open,
-  // drop autoAnnouncements immediately so two focus-trapped AnnouncementDialogs never stack.
+  // Drop autoAnnouncements immediately if SettingsShell owns a manual announcements dialog,
+  // if notices were disabled/env-locked, or if every queued notice was withdrawn/dismissed elsewhere.
   useEffect(() => {
-    if (shellHeld && ui.announcements && autoAnnouncements !== null) {
+    if (autoAnnouncements === null) return
+    if (shellHeld && ui.announcements) {
+      setAutoAnnouncements(null)
+      return
+    }
+    if (anState?.effectiveEnabled === false || Boolean(anState?.disabledByEnv)) {
+      setAutoAnnouncements(null)
+      return
+    }
+    const pendingIds = new Set(anPending.map(item => item?.id).filter(Boolean))
+    const remaining = Array.isArray(autoAnnouncements.items)
+      ? autoAnnouncements.items.filter(item => item?.id && pendingIds.has(item.id))
+      : []
+    if (remaining.length === 0) {
       setAutoAnnouncements(null)
     }
-  }, [shellHeld, ui.announcements, autoAnnouncements])
+  }, [shellHeld, ui.announcements, autoAnnouncements, anState?.effectiveEnabled, anState?.disabledByEnv, anPending])
   const closeAnnouncements = () => {
     if (manualAnnouncements) {
       actions.closeAnnouncements?.()
@@ -155,7 +168,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     && settledClaimVersion !== rnCurrent
     && typeof actions.claimReleaseNotes === 'function'
   const showNotice = roster.ready === true && roster.telemetryPrompt === true && !noticeDismissed
-    && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.palette && !ui.inbox && !ui.exchange && !ui.groupSearch && !ui.shortcuts && !opening
+    && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.palette && !ui.inbox && !ui.exchange && !ui.groupSearch && !ui.groupActivity && !ui.shortcuts && !opening
     && !ui.releaseNotes && !releaseNotesOpen && !releaseNotesTarget && !releaseNotesPendingHere
     && !ui.announcements && !announcementsOpen && !announcementsTarget
   const [noticeOpen, noticeLeaving] = useLinger(showNotice ? 'notice' : null, DIALOG_EXIT_MS)
@@ -174,6 +187,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     && !ui.palette
     && !ui.groupSearch
     && !ui.exchange
+    && !ui.groupActivity
     && !ui.shortcuts
     && !opening
     && !noticeOpen
@@ -261,6 +275,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     && !ui.palette
     && !ui.groupSearch
     && !ui.exchange
+    && !ui.groupActivity
     && !ui.shortcuts
     && !opening
     && !noticeOpen

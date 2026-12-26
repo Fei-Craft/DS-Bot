@@ -3,9 +3,12 @@
 // Usage: node scripts/validate-announcements.mjs [path/to/announcements.json]
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { MAX_ANNOUNCEMENTS_BYTES, parseAnnouncementsDocument } from '../ds-bot/src/shared/announcements.js'
 
-const target = resolve(process.argv[2] ?? new URL('../announcements.json', import.meta.url).pathname)
+const target = process.argv[2]
+  ? resolve(process.argv[2])
+  : fileURLToPath(new URL('../announcements.json', import.meta.url))
 
 let rawText
 try {

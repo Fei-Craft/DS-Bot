@@ -720,3 +720,16 @@ test('team-core pull propagates announcements on unchanged-revision polls, index
   assert.equal(isSessionNavigationBlocked({ ui: { announcements: { mode: 'manual' } }, doc: null, isRecording: () => false }), true)
   assert.equal(isSessionNavigationBlocked({ ui: { announcements: null }, doc: null, isRecording: () => false }), false)
 })
+
+test('host announcements blocks IPv6 transition prefixes (NAT64, 6to4, IPv4-compatible) in DNS and literals', async (t) => {
+  for (const addr of ['64:ff9b::7f00:1', '64:ff9b:1::1', '2002:7f00:1::', '::7f00:1']) {
+    const { call } = startHost(t, {
+      appVersion: '0.4.15',
+      announcementsUrl: 'https://notices.example/announcements.json',
+      announcementsDnsLookup: async () => [{ address: addr, family: 6 }],
+    })
+    const res = await call('announcement-refresh', { force: true })
+    assert.equal(res.value.checkedAt, null, `expected ${addr} to be blocked`)
+    assert.deepEqual(res.value.pending, [])
+  }
+})

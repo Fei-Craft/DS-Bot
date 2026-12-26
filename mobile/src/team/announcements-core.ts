@@ -205,6 +205,8 @@ export function createMobileAnnouncementStore({
   let loaded = false
   let loadPromise: Promise<MobileAnnouncementSnapshot> | null = null
   let persistQueue: Promise<void> = Promise.resolve()
+  let enabledWriteQueue: Promise<void> = Promise.resolve()
+  let enabledSeq = 0
   let enabled = true
   let checking = false
   let lastManualCheckAt = 0
@@ -394,9 +396,10 @@ export function createMobileAnnouncementStore({
   }
 
   const setEnabled = async (nextEnabled: boolean): Promise<MobileAnnouncementSnapshot> => {
+    const seq = ++enabledSeq
     await load()
+    if (seq !== enabledSeq) return snapshot
     enabled = nextEnabled
-    await writeEnabled(nextEnabled).catch(() => {})
     if (!nextEnabled) {
       inFlightController?.abort()
       inFlightController = null
@@ -407,7 +410,11 @@ export function createMobileAnnouncementStore({
       }
     }
     publish()
-    if (nextEnabled && effectiveEnabled()) {
+    const runWrite = () => writeEnabled(nextEnabled).catch(() => {})
+    const writePromise = enabledWriteQueue.then(runWrite, runWrite)
+    enabledWriteQueue = writePromise
+    await writePromise
+    if (seq === enabledSeq && enabled && effectiveEnabled()) {
       void refresh({ force: false, autoOpen: true, respectPollCooldown: false })
     }
     return snapshot

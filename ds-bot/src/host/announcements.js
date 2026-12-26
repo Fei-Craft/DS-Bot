@@ -22,6 +22,7 @@ import {
   parseAnnouncementsDocument,
 } from '../shared/announcements.js'
 import { readBoundedText } from '../shared/http-bounded-text.js'
+import { isPublicIpAddress } from '../../link.js'
 import { replaceFile } from './files.js'
 import { isDesktopAppHost } from './phone.js'
 import { resolveCurrentVersion } from './release-notes.js'
@@ -56,39 +57,8 @@ export function automatedEnvReason(env = process.env) {
   return null
 }
 
-function isPrivateIpv4(host) {
-  const parts = host.split('.').map(Number)
-  if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return true
-  const [a, b] = parts
-  if (a === 0 || a === 10 || a === 127) return true
-  if (a === 169 && b === 254) return true
-  if (a === 172 && b >= 16 && b <= 31) return true
-  if (a === 192 && b === 168) return true
-  if (a === 100 && b >= 64 && b <= 127) return true
-  if (a >= 224) return true
-  return false
-}
-
-function isPrivateIpv6(raw) {
-  const host = raw.toLowerCase().replace(/^\[|\]$/g, '').split('%')[0]
-  if (host === '::' || host === '::1') return true
-  if (host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe8') || host.startsWith('fe9') || host.startsWith('fea') || host.startsWith('feb') || host.startsWith('ff')) return true
-  const mapped = host.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/)
-  if (mapped) return isPrivateIpv4(mapped[1])
-  const mappedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)
-  if (mappedHex) {
-    const hi = parseInt(mappedHex[1], 16)
-    const lo = parseInt(mappedHex[2], 16)
-    return isPrivateIpv4(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`)
-  }
-  return false
-}
-
 function isPrivateIpAddress(address) {
-  const version = isIP(address)
-  if (version === 4) return isPrivateIpv4(address)
-  if (version === 6) return isPrivateIpv6(address)
-  return true
+  return !isPublicIpAddress(String(address ?? ''))
 }
 
 function envLookup(env, key) {
