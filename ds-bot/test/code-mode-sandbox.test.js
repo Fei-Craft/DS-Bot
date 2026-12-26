@@ -1024,6 +1024,71 @@ describe('code-mode sandbox host and worker', () => {
     assert.equal(electronHost.ELECTRON_RUN_AS_NODE, '1')
   })
 
+  it('charges UTF-8 byte length in fromGuestHandle and caps oversized done frames without crashing or dropping storeOps', async () => {
+    // 1. CJK string (250 UTF-16 code units < 512, but 750 UTF-8 bytes > 512) must be rejected by fromGuestHandle.
+    const cjkInputRes = await pool.run({
+      code: `
+        let errMsg = null
+        try {
+          tools.send({ data: '中'.repeat(250) })
+        } catch (e) {
+          errMsg = e.message
+        }
+        return errMsg
+      `,
+      bindings: [{ path: ['send'], toolName: 'send' }],
+      limits: { maxInflightInputBytes: 512 },
+      onToolCall: async () => assert.fail('oversized CJK input must be rejected before dispatch'),
+    }).result
+    assert.equal(cjkInputRes.status, 'completed')
+    assert.match(cjkInputRes.returnValue, /In-flight tool input size \(more than 512 bytes\) exceeds limit/)
+
+    // 2. Large returnValue + valid storeOps whose combined slots exceed 32 MiB must gracefully truncate
+    //    returnValue and commit storeOps cleanly without crashing the worker.
+    const combinedOversized = await pool.run({
+      code: `
+        store('saved', 'a'.repeat(15 * 1024 * 1024), 'keep-me')
+        return 'b'.repeat(20 * 1024 * 1024)
+      `,
+      storeLimits: { maxEntryBytes: 16 * 1024 * 1024, maxTotalBytes: 24 * 1024 * 1024, maxKeys: 16 },
+      limits: { heapBytes: 96 * 1024 * 1024 },
+    }).result
+    assert.equal(combinedOversized.status, 'completed', JSON.stringify(combinedOversized.error))
+    assert.equal(combinedOversized.storeOpsError, undefined)
+    assert.equal(combinedOversized.storeOps?.length, 1)
+    assert.equal(combinedOversized.storeOps[0].op, 'set')
+    assert.equal(combinedOversized.storeOps[0].key, 'saved')
+    assert.equal(JSON.parse(combinedOversized.storeOps[0].json).length, 15 * 1024 * 1024)
+    assert.match(combinedOversized.returnValue, /return value truncated to fit 32 MiB IPC frame limit/)
+
+    // 3. CJK returnValue exceeding 32 MiB UTF-8 (12M chars = 36 MiB UTF-8, only 12M UTF-16 code units)
+    //    with storeOps must preserve storeOps; without storeOps must fail cleanly without crashing the worker.
+    const cjkWithStore = await pool.run({
+      code: `
+        store('keep', { ok: true })
+        return '中'.repeat(12 * 1024 * 1024)
+      `,
+      limits: { heapBytes: 96 * 1024 * 1024 },
+    }).result
+    assert.equal(cjkWithStore.status, 'completed', JSON.stringify(cjkWithStore.error))
+    assert.deepEqual(cjkWithStore.storeOps, [{ op: 'set', key: 'keep', json: '{"ok":true}', desc: '' }])
+    assert.match(cjkWithStore.returnValue, /return value omitted/)
+
+    const cjkNoStore = await pool.run({
+      code: `return '中'.repeat(12 * 1024 * 1024)`,
+      limits: { heapBytes: 96 * 1024 * 1024 },
+    }).result
+    assert.equal(cjkNoStore.status, 'failed')
+    assert.equal(cjkNoStore.error.origin, 'program')
+    assert.match(cjkNoStore.error.message, /too large to leave the script/)
+    assert.doesNotMatch(cjkNoStore.error.message, /crashed/i)
+
+    // Worker pool stays healthy after all oversized return cases.
+    const healthy = await pool.run({ code: `return 'ok'` }).result
+    assert.equal(healthy.status, 'completed')
+    assert.equal(healthy.returnValue, 'ok')
+  })
+
   it('matches Windows env keys case-insensitively in minimalWorkerEnv and enables windowsHide in workerSpawnOptions', () => {
     const winEnv = minimalWorkerEnv({
       windir: 'C:\\Windows',
