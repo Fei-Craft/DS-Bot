@@ -231,14 +231,18 @@ const PLACE_NAMES = {
   im: name => `IM platform: ${name}, connect a Bot to it`,
   provider: name => `Model provider: ${name}, API key and models`,
 }
-/** The catalog as the model reads it. A value that holds a credential (a proxy address with a password) stays here. */
+/** The catalog as the model reads it. Credentials and private Bots stay on this computer. */
 export function intentSpecs({ controls, places }) {
   return [
-    ...[...controls.values()].map(({ id, kind, label, source, group, value, options, min, max, step, nullable }) => ({
-      id, kind, name: `${group}: ${both(source, label)}`, ...(typeof value === 'string' && holdsSecret(value) ? {} : { value }),
-      ...(options ? { options } : {}), ...(kind === 'number' ? { min, max, step } : {}), ...(nullable ? { nullable } : {}),
-    })),
-    ...[...places].filter(([, hit]) => !hit.isShortcut).map(([id, hit]) => ({ id, kind: 'open', name: PLACE_NAMES[hit.kind]?.(hit.title) ?? both(hit.label, hit.title) })),
+    ...[...controls.values()]
+      .filter(control => control.bot?.private !== true)
+      .map(({ id, kind, label, source, group, value, options, min, max, step, nullable }) => ({
+        id, kind, name: `${group}: ${both(source, label)}`, ...(typeof value === 'string' && holdsSecret(value) ? {} : { value }),
+        ...(options ? { options } : {}), ...(kind === 'number' ? { min, max, step } : {}), ...(nullable ? { nullable } : {}),
+      })),
+    ...[...places]
+      .filter(([, hit]) => !hit.isShortcut && hit.bot?.private !== true)
+      .map(([id, hit]) => ({ id, kind: 'open', name: PLACE_NAMES[hit.kind]?.(hit.title) ?? both(hit.label, hit.title) })),
   ]
 }
 

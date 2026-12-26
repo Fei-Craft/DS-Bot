@@ -194,7 +194,8 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     if (!covered) return
     closeActiveQuotaPopover()
     clearSearchHighlight()
-  }, [covered, clearSearchHighlight])
+    if (tourRef.current) dismissTour()
+  }, [covered, clearSearchHighlight, dismissTour])
   const go = useCallback((nextPage, nextId) => navigate(nextId === undefined ? [nextPage] : [nextPage, nextId], true), [navigate])
   const [narrowNav, setNarrowNav] = useState(() => (typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 768px)').matches : false))
   useEffect(() => {
