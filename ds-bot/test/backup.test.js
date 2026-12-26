@@ -2292,8 +2292,11 @@ test('backup excludes non-canonical session repair artifacts and OS junk, and fo
     const sameTime = new Date('2026-04-05T12:34:56.789Z')
     const f1 = formatBackupFilename(sameTime)
     const f2 = formatBackupFilename(sameTime)
+    const f3 = formatBackupFilename(new Date('2026-04-05T12:34:56.790Z'))
     assert.notEqual(f1, f2, 'consecutive filenames at identical timestamp must not collide')
-    assert.match(f1, /^ds-bot-2026-04-05-123456-789(?:-\d+)?\.zip$/)
+    assert.match(f1, /^ds-bot-2026-04-05-123456-789(?:-\d+)?-[0-9a-f]{6}\.zip$/)
+    assert.match(f2, /^ds-bot-2026-04-05-123456-789-\d+-[0-9a-f]{6}\.zip$/)
+    assert.match(f3, /^ds-bot-2026-04-05-123456-790-[0-9a-f]{6}\.zip$/)
   } finally {
     rmSync(dshRoot, { recursive: true, force: true })
     rmSync(dstDsh, { recursive: true, force: true })

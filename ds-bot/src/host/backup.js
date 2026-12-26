@@ -3,6 +3,7 @@
 // while skipping state.lock, temporary files, rebuildable caches/SQLite indexes,
 // and secrets.json (unless explicitly opted in with an archive encryption passphrase).
 // Uses SQLite VACUUM INTO for consistent WAL-safe snapshots and streaming file-backed ZIP I/O.
+import { randomBytes } from 'node:crypto'
 import { createWriteStream, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { chmod, copyFile, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { hostname, tmpdir } from 'node:os'
@@ -427,13 +428,14 @@ export function formatBackupFilename(date = new Date()) {
   const d = date instanceof Date ? date : new Date(date)
   const pad = (n, width = 2) => String(n).padStart(width, '0')
   const stamp = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}-${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}-${pad(d.getUTCMilliseconds(), 3)}`
+  const nonce = randomBytes(3).toString('hex')
   if (stamp === lastFilenameStamp) {
     sameStampSeq += 1
-    return `${BACKUP_ARCHIVE_PREFIX}${stamp}-${sameStampSeq}.zip`
+    return `${BACKUP_ARCHIVE_PREFIX}${stamp}-${sameStampSeq}-${nonce}.zip`
   }
   lastFilenameStamp = stamp
   sameStampSeq = 0
-  return `${BACKUP_ARCHIVE_PREFIX}${stamp}.zip`
+  return `${BACKUP_ARCHIVE_PREFIX}${stamp}-${nonce}.zip`
 }
 
 /**
