@@ -1,7 +1,7 @@
 // Unified expandable `EventGroup`, `RelayEvent`, `MemoryEvent`, and `GroupReplies`
 // components shared by DM `SessionTranscript`, `ChatRows`, and `ToolCell`.
 // Re-exports pure compaction helpers from `./transcript-compaction.js`.
-import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
 import { CellEmpty } from './cell-empty.js'
 import { ChangesCard } from './changes-card.js'
 import { goalEventText } from './goal-model.js'
@@ -9,7 +9,7 @@ import { t } from './i18n.js'
 import { ChevronDownIcon, GoalIcon, MemoryIcon } from './icons.js'
 import { BotMark, toolState } from './mark.js'
 import { lruGet, lruSet } from './memo.js'
-import { SPRING_SHAPE, reducedMotion, useLinger } from './motion.js'
+import { SPRING_SLIDE, reducedMotion, useLinger, useMorph } from './motion.js'
 import { postReactionIdentity } from './reaction-key.js'
 import { contentText, isScheduleChangeText, toolArgs, toolName } from './text.js'
 import { GroupFailureEvent } from './turn-error.js'
@@ -320,7 +320,7 @@ function revealExpandedGroup(root) {
   if (typeof requestAnimationFrame === 'function') {
     raf = requestAnimationFrame(() => { if (!stopped) adjust() })
   }
-  const settleMs = reducedMotion() ? 60 : SPRING_SHAPE.duration + 120
+  const settleMs = reducedMotion() ? 60 : SPRING_SLIDE.duration + 80
   timer = setTimeout(() => {
     if (!stopped) adjust()
     stop()
@@ -330,12 +330,12 @@ function revealExpandedGroup(root) {
 
 export function EventGroup({ groupKey, items, roster = null, sessionId = '', actions = null, align = 'center', count, bots, preview, className = '', children }) {
   const [open, setOpen] = useState(() => Boolean(groupKey && expandedEventGroups.has(groupKey)))
-  const [shownBody] = useLinger(open, SPRING_SHAPE.duration)
-  const [expanded, setExpanded] = useState(open)
+  const [shownBody, leaving] = useLinger(open, SPRING_SLIDE.duration)
   const rootRef = useRef(null)
-  const collapseRef = useRef(null)
+  const toggleRef = useRef(null)
   const scrollRef = useRef(null)
   const justOpenedRef = useRef(false)
+  const closingRef = useRef({ width: 0, headHeight: 28 })
   const list = Array.isArray(items) ? items : null
   const derived = list !== null && bots === undefined && preview === undefined
     ? summarizeEventGroup(list, { roster, sessionId })
@@ -350,10 +350,7 @@ export function EventGroup({ groupKey, items, roster = null, sessionId = '', act
   const isChips = Boolean(batchChips && batchChips.length >= 2 && (typeof actions?.openSession === 'function' || typeof actions?.openExchange === 'function'))
   const selfId = roster?.byId?.[sessionId]?.id ?? sessionId
 
-  useLayoutEffect(() => {
-    if (open) void collapseRef.current?.offsetHeight
-    setExpanded(open)
-  }, [open])
+  useMorph(rootRef, open, { width: true, curve: SPRING_SLIDE, preserveScroll: true })
 
   useEffect(() => {
     if (!open || !justOpenedRef.current) return undefined
@@ -363,22 +360,43 @@ export function EventGroup({ groupKey, items, roster = null, sessionId = '', act
 
   useScrollFade(scrollRef, { axis: 'y', active: open, syncKey: `${total}:${isChips}` })
 
-  const toggle = () => setOpen((prev) => {
-    const next = !prev
-    if (next) justOpenedRef.current = true
-    if (groupKey) {
-      if (next) {
-        expandedEventGroups.delete(groupKey)
-        expandedEventGroups.add(groupKey)
-        if (expandedEventGroups.size > MAX_EXPANDED_GROUPS) {
-          expandedEventGroups.delete(expandedEventGroups.values().next().value)
-        }
-      } else {
-        expandedEventGroups.delete(groupKey)
+  const persistOpen = (next) => {
+    if (!groupKey) return
+    if (next) {
+      expandedEventGroups.delete(groupKey)
+      expandedEventGroups.add(groupKey)
+      if (expandedEventGroups.size > MAX_EXPANDED_GROUPS) {
+        expandedEventGroups.delete(expandedEventGroups.values().next().value)
       }
+    } else {
+      expandedEventGroups.delete(groupKey)
     }
-    return next
-  })
+  }
+
+  const toggle = () => {
+    const next = !open
+    if (next) {
+      justOpenedRef.current = true
+    } else {
+      const morphW = Number.parseFloat(rootRef.current?.style?.getPropertyValue?.('--bt-morph-w') || '')
+      const width = (Number.isFinite(morphW) && morphW > 0 ? morphW : 0)
+        || scrollRef.current?.offsetWidth
+        || rootRef.current?.offsetWidth
+        || 0
+      const headHeight = toggleRef.current?.offsetHeight ?? 28
+      closingRef.current = { width, headHeight: headHeight > 0 ? headHeight : 28 }
+    }
+    persistOpen(next)
+    setOpen(next)
+  }
+
+  const onKeyDown = (event) => {
+    if (event.key !== 'Escape' || !open) return
+    event.preventDefault()
+    event.stopPropagation()
+    toggle()
+    toggleRef.current?.focus?.()
+  }
 
   const openChip = (chip) => {
     const bot = chip?.bot
@@ -390,40 +408,52 @@ export function EventGroup({ groupKey, items, roster = null, sessionId = '', act
     }
   }
 
+  const panelStyle = leaving && closingRef.current.width > 0
+    ? { '--bt-eg-close-w': `${closingRef.current.width}px`, '--bt-eg-head': `${closingRef.current.headHeight}px` }
+    : undefined
+
   return h('div', {
     ref: rootRef,
     className: className ? `bt-event-group ${className}` : 'bt-event-group',
     'data-align': align === 'start' ? 'start' : undefined,
     'data-open': open ? '' : undefined,
+    'data-leaving': leaving ? '' : undefined,
     'data-mode': isChips ? 'chips' : 'list',
     'data-event-count': String(total),
+    onKeyDown,
   },
-  h('button', { type: 'button', className: 'bt-event-group-toggle', 'aria-expanded': open, onClick: toggle },
+  h('button', { ref: toggleRef, type: 'button', className: 'bt-event-group-toggle', 'aria-expanded': open, onClick: toggle },
     shown.length > 0 ? h('span', { className: 'bt-event-group-marks', 'aria-hidden': true }, shown.map((bot, i) => h('span', { key: bot.id ?? bot.name ?? i, className: 'bt-event-group-mark' }, h(BotMark, { bot, size: 15 })))) : null,
     h('span', { className: 'bt-event-group-label' }, headline),
     labelPreview ? h('span', { className: 'bt-event-group-sep', 'aria-hidden': true }, '·') : null,
     labelPreview ? h('span', { className: 'bt-event-group-preview' }, labelPreview) : null,
     h('span', { className: 'bt-event-group-chev', 'aria-hidden': true }, h(ChevronDownIcon))),
   shownBody
-    ? h('div', { ref: collapseRef, className: 'bt-event-group-collapse', 'data-open': expanded ? '' : undefined },
-      h('div', { className: 'bt-event-group-collapse-in' },
-        h('div', {
-          ref: scrollRef,
-          className: isChips ? 'bt-event-group-list bt-event-group-chips' : 'bt-event-group-list',
-          role: 'region',
-          'aria-label': headline,
-        },
-        isChips
-          ? batchChips.map(chip => h('button', {
-            key: chip.key,
-            type: 'button',
-            className: 'bt-event-chip',
-            title: chip.title,
-            onClick: () => openChip(chip),
-          },
-          h(BotMark, { bot: chip.bot, size: 15 }),
-          h('span', { className: 'bt-event-chip-name' }, chip.bot.name)))
-          : children)))
+    ? h('div', {
+      ref: (node) => { if (node && 'inert' in node) node.inert = leaving },
+      className: 'bt-event-group-panel',
+      'data-leaving': leaving ? '' : undefined,
+      'aria-hidden': leaving || undefined,
+      style: panelStyle,
+    },
+    h('div', {
+      ref: scrollRef,
+      className: isChips ? 'bt-event-group-list bt-event-group-chips' : 'bt-event-group-list',
+      role: 'region',
+      'aria-label': headline,
+    },
+    isChips
+      ? batchChips.map(chip => h('button', {
+        key: chip.key,
+        type: 'button',
+        className: 'bt-event-chip',
+        title: chip.title,
+        tabIndex: leaving ? -1 : undefined,
+        onClick: () => openChip(chip),
+      },
+      h(BotMark, { bot: chip.bot, size: 15 }),
+      h('span', { className: 'bt-event-chip-name' }, chip.bot.name)))
+      : children))
     : null)
 }
 

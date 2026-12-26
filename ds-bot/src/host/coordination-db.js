@@ -6335,9 +6335,11 @@ export function install(rt) {
     refreshCoordDb()
   }
   const offAdopted = rt.onAdopted?.(() => { refreshCoordDb() })
+  const offStoreSync = rt.onStoreSync?.(() => { refreshCoordDb() })
   rt.ctx?.effect?.(() => () => {
     disposed = true
     offAdopted?.()
+    offStoreSync?.()
     closeHandle()
     lastError = null
     lastErrorIsReadOnly = null

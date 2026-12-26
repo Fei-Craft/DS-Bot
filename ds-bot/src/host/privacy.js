@@ -8,8 +8,9 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { GROUP_SECRET_REF_PREFIXES, SECRET_FILE_ENV_PREFIX, VAULT_SHELL_TOOL } from './constants.js'
 import { manualDirectory } from './manual-skills.js'
 import { within } from './folders.js'
+import { receivedAttachmentAtPath } from './received-attachments.js'
 import { unquote } from './text.js'
-import { openSessions, retiredTaskSessionIds } from './threads.js'
+import { openSessions, retiredTaskSessionIds, toolCallerBotId } from './threads.js'
 import { derivePrivacyLists } from './storage-manifest.js'
 
 const PRIVACY_LISTS = derivePrivacyLists()
@@ -18,7 +19,31 @@ const joinManifestPath = (base, rel) => join(base, ...rel.split('/'))
 // Older DSH releases lack @deepseek-ai/dsh-fs-patch; patchPathsOf also scans headers directly.
 const { parsePatch } = await import('@deepseek-ai/dsh-fs-patch').catch(() => ({}))
 
-const FILE_TOOLS = { read: 'file_path', write: 'file_path', edit: 'file_path', read_image: 'file_path', str_replace_editor: 'path', read_document: 'path', open_canvas: 'path', open_reader: 'path' }
+const FILE_TOOLS = {
+  read: 'file_path',
+  write: 'file_path',
+  edit: 'file_path',
+  read_image: 'file_path',
+  str_replace_editor: 'path',
+  read_document: 'path',
+  open_canvas: 'path',
+  open_reader: 'path',
+  office_render: 'input',
+  office_convert: 'input',
+  office_recalculate: 'input',
+  document_render: 'input',
+  document_convert: 'input',
+  document_recalculate: 'input',
+}
+const ATTACHMENT_READ_TOOLS = new Set([
+  'read',
+  'read_image',
+  'read_document',
+  'office_render',
+  'office_convert',
+  'document_render',
+  'document_convert',
+])
 const WRITE_TOOLS = ['write', 'edit', 'str_replace_editor']
 const SEARCH_TOOLS = ['glob', 'grep']
 const CODE_EXEC_TOOLS = new Set(['run_code', 'cua_run_code'])
@@ -5411,25 +5436,6 @@ export function install(rt) {
     }
   }
 
-  // The Bot a call speaks for. A subagent speaks for the Bot at the root of its
-  // parent chain, however many subagents sit between them.
-  const callerOf = async (exec) => {
-    const own = rt.selfOf(exec.agent?.id) ?? rt.selfOf(exec.agent?.session?.id)
-    if (own !== undefined) return own
-    let parent = exec.agent?.session?.header?.parentSession
-    const seen = new Set()
-    while (parent !== undefined && !seen.has(parent)) {
-      seen.add(parent)
-      const owner = rt.selfOf(parent)
-      if (owner !== undefined) return owner
-      const header = rt.readSessionHeader !== undefined
-        ? await rt.readSessionHeader(parent).catch(() => undefined)
-        : (await rt.resolveAgent(parent).catch(() => undefined))?.session?.header
-      parent = header?.parentSession
-    }
-    return undefined
-  }
-
   const teamFolder = () => rt.teamFolder() ?? resolve(rt.defaultTeamFolder())
   const teamMemory = join(rt.home, 'memory', 'team')
   // The memory of deleted Bots and groups. What a private Bot left there is a region of
@@ -5737,7 +5743,7 @@ export function install(rt) {
   // The private Bot that `path` belongs to, other than `self`; undefined when it is open.
   // `search` is for tools that walk a folder: a folder that holds a closed one is closed
   // too, and so are the data folders, where the walk cannot be told which files to skip.
-  async function ownerOfPath(path, { self, search = false, globDir = false, base, memo = new Map(), lexical = false } = {}) {
+  async function ownerOfPath(path, { self, search = false, globDir = false, base, memo = new Map(), lexical = false, readAttachment } = {}) {
     const bots = protectedBots()
     if (bots.length === 0) return undefined
     const expanded = expandHome(path)
@@ -5776,6 +5782,7 @@ export function install(rt) {
         for (const root of roots) {
           if (within(key, root)) {
             if (!search && !globDir && matchesOwnIdUnderRoot(key, root, ownIds)) continue
+            if (!search && !globDir && await readAttachment?.()) continue
             return other
           }
           if (search && within(root, key)) return other
@@ -6513,6 +6520,26 @@ export function install(rt) {
     const cache = execCache ?? createExecCache()
     const memo = cache.memo
     const target = cache.getTarget(exec)
+    const attachmentLookups = new Map()
+    const makeReadAttachment = (rawPath, base) => {
+      if (self === undefined) return undefined
+      let pending
+      return () => (pending ??= (async () => {
+        const expanded = expandHome(rawPath)
+        if (!isAbsolute(expanded) && (typeof base !== 'string' || !isAbsolute(base))) return undefined
+        const absolute = resolve(base ?? '.', expanded)
+        if (hasDotDotSegment(expanded) || hasDotDotSegment(base)) {
+          const physical = walkRealPosixSync(expanded, base)
+          if (physical !== undefined && fold(physical) !== fold(await rt.real(absolute))) return undefined
+        }
+        let cached = attachmentLookups.get(absolute)
+        if (cached === undefined) {
+          cached = receivedAttachmentAtPath(rt, exec, absolute, self)
+          attachmentLookups.set(absolute, cached)
+        }
+        return cached
+      })())
+    }
     if (target.kind === 'present') {
       const base = folder()
       for (const path of target.paths) {
@@ -6523,12 +6550,15 @@ export function install(rt) {
     }
     if (target.kind === 'file') {
       if (target.expandedPath === '') return
-      const bot = await ownerOfPath(target.expandedPath, { self, base: folder(), memo })
+      const base = folder()
+      const allowAttachmentRead = ATTACHMENT_READ_TOOLS.has(name)
+        || (name === 'str_replace_editor' && args.command === 'view')
+      const readAttachment = allowAttachmentRead ? makeReadAttachment(target.expandedPath, base) : undefined
+      const bot = await ownerOfPath(target.expandedPath, { self, base, memo, readAttachment })
       if (bot) refuse(bot)
       // A private Bot's file changes stay in its own folder unless the user allows them.
-      if (isPrivate(self) && target.isWrite) {
+      if (isPrivate(self) && target.isWrite && !(name === 'str_replace_editor' && args.command === 'view')) {
         const own = await spellings(rt.botOf(self).workDir, memo)
-        const base = folder()
         const expanded = target.expandedPath
         if (!isAbsolute(expanded) && (typeof base !== 'string' || !isAbsolute(base))) throw new Error('The file destination cannot be determined, so it was not changed.')
         const absolute = resolve(base ?? '.', expanded)
@@ -6659,7 +6689,10 @@ export function install(rt) {
       if (bot) refuse(bot)
       if (target.isCode) {
         await checkCodePathCandidates(cmd, shellDirs, cache, async (resolved, baseDir) => {
-          const targetBot = await ownerOfPath(resolved, { self, base: baseDir, memo })
+          // Only `run_code` (QuickJS sandbox with no host fs; nested `tools.*` calls
+          // re-enter `guardFiles`) gets the received-attachment read exception.
+          const readAttachment = name === 'run_code' ? makeReadAttachment(resolved, baseDir) : undefined
+          const targetBot = await ownerOfPath(resolved, { self, base: baseDir, memo, readAttachment })
           if (targetBot) refuse(targetBot)
         })
         const otherPrivate = protectedBots().find(found => found.id !== self)
@@ -7469,7 +7502,9 @@ export function install(rt) {
 
   // Before the tools' own hooks, so that a closed call never reaches a card they show.
   ctx.on('tools/execute', async (exec, next) => {
-    const self = await callerOf(exec)
+    // Throws (failing closed before next()) if parent resolution stops early on depth cap,
+    // cycle, abort, or unreadable parent, so `self === undefined` is only a verified non-Bot.
+    const self = await toolCallerBotId(rt, exec)
     const runExecution = async () => {
       const execCache = createExecCache()
       const termCtx = exec.name === 'terminal_send'

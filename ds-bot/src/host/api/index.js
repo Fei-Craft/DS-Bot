@@ -5,9 +5,10 @@
 //   - Serves /v1/* REST + SSE, /mcp Streamable HTTP, and opt-in /compat/openai/v1/*
 //   - Read-only hosts never listen; taking over state.lock automatically reconciles and starts it.
 import { randomBytes } from 'node:crypto'
-import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { replaceFileSync } from '../files.js'
 import { ALL_SCOPES, createApiAuth, isLoopbackHost } from './auth.js'
 import { createMcpHandler } from './mcp.js'
 import { createOpenAiHandler } from './openai.js'
@@ -17,12 +18,20 @@ import { createSseLeaseManager } from './sse-leases.js'
 
 const ENDPOINT_FILE = 'api-endpoint.json'
 
-function writeEndpointAtomic(path, data) {
-  mkdirSync(join(path, '..'), { recursive: true })
+export function writeEndpointAtomic(path, data, { replace = replaceFileSync } = {}) {
+  mkdirSync(dirname(path), { recursive: true })
   const temp = `${path}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`
-  writeFileSync(temp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
-  try { chmodSync(temp, 0o600) } catch { /* windows */ }
-  renameSync(temp, path)
+  let replaced = false
+  try {
+    writeFileSync(temp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
+    try { chmodSync(temp, 0o600) } catch { /* windows */ }
+    replace(temp, path)
+    replaced = true
+  } finally {
+    if (!replaced) {
+      try { unlinkSync(temp) } catch { /* absent or already removed */ }
+    }
+  }
 }
 
 export function install(rt, deps = {}) {
@@ -355,7 +364,7 @@ export function install(rt, deps = {}) {
   }
 
   // Reconcile on startup and whenever state.lock ownership changes (read-only takeover).
-  rt.onApiStoreSync = () => { void reconcile() }
+  const offStoreSync = rt.onStoreSync?.(() => { void reconcile() })
   rt.apiView = apiView
   rt.apiViaView = () => runs.apiViaView()
   rt.apiEndpoint = apiEndpoint
@@ -368,6 +377,7 @@ export function install(rt, deps = {}) {
   ctx.effect(() => {
     void rt.load().then(() => reconcile(), () => {})
     return async () => {
+      offStoreSync?.()
       process.removeListener('exit', onProcessExit)
       runs.dispose()
       // Stop accepting/serving first so closing SSE streams emit their final

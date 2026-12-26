@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -437,22 +436,38 @@ test('#3534: local PDF and skill guidance matches the route and chat scope', asy
   const section = (result, name) => result.sections.find(item => item.name === name).text
   const teamRulesOf = result => section(result, 'bot-team-rules')
   const identityOf = result => section(result, 'bot-identity')
-  const nativeMain = await promptFor('m1', 'deepseek', 'v4')
-  assert.ok(nativeMain.sections.some(item => item.name === officeTool))
-  assert.match(teamRulesOf(nativeMain), /\bdocument_render or office_render\b/)
-  // Recorded from origin/dev cd0756c79c98f0c74549cea86daf51f6c0af1cf8 native Main prompt
-  // (after upstream TEAM_RULES tightening for show_view, update_bot, request_secret, and
-  // read_own_chat). The existing manual path differs between checkouts, so normalize that one path.
   const manualPath = JSON.stringify(join(manualDirectory(), 'SKILL.md'))
-  const nativeSections = [teamRulesOf(nativeMain), identityOf(nativeMain)].map(text => text.replace(manualPath, '"<manual-path>"'))
-  assert.equal(createHash('sha256').update(JSON.stringify(nativeSections)).digest('hex'),
-    '4e189afcb2a4ceeb14ab976962c235656b8fffedaa1185f2b5718c1eca797428')
-
   const adminPaths = (await maintenanceProvider().list()).map(skill => JSON.stringify(skill.locator))
   const reportPath = JSON.stringify((await goalProvider().list()).find(skill => skill.name === 'report-ds-bot-issue').locator)
+
+  const nativeById = new Map()
+  for (const id of ['m1', 'b3', 'gm1', 'gb3']) {
+    const native = await promptFor(id, 'deepseek', 'v4')
+    nativeById.set(id, native)
+    assert.ok(native.sections.some(item => item.name === officeTool))
+    const rules = teamRulesOf(native)
+    assert.match(rules, /\bdocument_render or office_render\b/)
+    assert.ok(rules.includes(manualPath))
+    assert.doesNotMatch(rules, /file or PDF tools|text or page images/)
+    const identity = identityOf(native)
+    for (const path of adminPaths) assert.equal(identity.includes(path), false)
+    assert.equal(identity.includes(reportPath), false)
+    assert.equal(identity.includes('prepare_ds_bot_issue'), false)
+    assert.doesNotMatch(identity, /if you have no skill loader/i)
+  }
+
+  // Native routes keep shared static rules and own-chat/group identity byte-identical
+  // across roles and chat scopes (no local-only guidance leaking into native prefixes).
+  const nativeMain = nativeById.get('m1')
   const nativeRules = teamRulesOf(nativeMain).split('\n')
+  for (const id of ['b3', 'gm1', 'gb3']) {
+    assert.equal(teamRulesOf(nativeById.get(id)), teamRulesOf(nativeMain))
+  }
+  assert.equal(identityOf(nativeById.get('gm1')), identityOf(nativeMain))
+  assert.equal(identityOf(nativeById.get('gb3')), identityOf(nativeById.get('b3')))
+
   for (const [provider, model] of [['local-antigravity', 'antigravity-default'], ['local-codex-cli', 'gpt-5.1-codex']]) {
-    for (const id of ['m1', 'b3', 'gm1']) {
+    for (const id of ['m1', 'b3', 'gm1', 'gb3']) {
       const local = await promptFor(id, provider, model)
       assert.ok(local.sections.every(item => item.name !== officeTool))
       const teamRules = teamRulesOf(local)
@@ -465,13 +480,25 @@ test('#3534: local PDF and skill guidance matches the route and chat scope', asy
       assert.match(lines[attachmentLine], /file or PDF tools/)
       assert.match(lines[attachmentLine], /text or page images/)
       assert.deepEqual(lines.filter((_, i) => i !== attachmentLine), nativeRules.filter((_, i) => i !== attachmentLine))
-      const identity = identityOf(local)
-      for (const path of adminPaths) assert.equal(identity.includes(path), id !== 'b3')
-      assert.equal(identity.includes(reportPath), id !== 'gm1')
-      assert.equal(identity.includes('prepare_ds_bot_issue'), id !== 'gm1')
+
+      const nativeIdentityLines = identityOf(nativeById.get(id)).split('\n')
+      const localIdentityLines = identityOf(local).split('\n')
+      assert.deepEqual(localIdentityLines.slice(0, nativeIdentityLines.length), nativeIdentityLines)
+      const extraLines = localIdentityLines.slice(nativeIdentityLines.length)
+      const expectAdmin = id === 'm1' || id === 'gm1'
+      const expectReport = id === 'm1' || id === 'b3'
+      assert.equal(extraLines.length, Number(expectAdmin) + Number(expectReport))
+      const extraText = extraLines.join('\n')
+      for (const path of adminPaths) assert.equal(extraText.includes(path), expectAdmin)
+      assert.equal(extraText.includes(reportPath), expectReport)
+      assert.equal(extraText.includes('prepare_ds_bot_issue'), expectReport)
+      if (extraLines.length > 0) assert.match(extraText, /if you have no skill loader/i)
     }
   }
-  assert.deepEqual(await promptFor('m1', 'deepseek', 'v4'), nativeMain)
+
+  for (const [id, baseline] of nativeById) {
+    assert.deepEqual(await promptFor(id, 'deepseek', 'v4'), baseline)
+  }
 })
 
 test('L2: Codex and Claude receive instructions via their native channel without duplicating them in replay prompt, while ACP keeps prompt instructions', async (t) => {
