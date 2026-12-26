@@ -11,7 +11,7 @@ import { TokenMeter } from '@deepseek-ai/dsh-token-meter'
 import { createRuntime } from '../index.js'
 import { install as installModels } from '../src/host/models.js'
 import { install as installProviders } from '../src/host/providers.js'
-import { fakeContext } from './fake-ctx.js'
+import { fakeContext, fakePiAiImageRequestTarget } from './fake-ctx.js'
 import { stableCacheKey } from '../src/host/cache-key.js'
 import { isPrefixReusableCompaction } from '../src/host/cache-prefix.js'
 
@@ -79,6 +79,10 @@ function start({ summarize = true, outlet = false, stream, messages = [{ role: '
   Object.assign(ctx, {
     llm: {
       listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
+      listConfigurableProviders: () => ['deepseek', 'old', 'small'].map(provider => ({
+        provider, displayName: ({ deepseek: 'DeepSeek', old: 'Old', small: 'Small' })[provider] ?? provider, settingsNs: 'llm-pi-ai', settingsPath: ['providers', provider], declared: true,
+      })),
+      imageRequestTarget: fakePiAiImageRequestTarget(['deepseek', 'old', 'small']),
       listModels: async () => [{ id: 'v4' }],
       resolveModelInfo: async () => ({ context: { contextWindow: 100_000 }, defaultMaxTokens: 8_000 }),
       stream(options) {
@@ -441,6 +445,7 @@ test('model switch through real BasicCompactionEngine succeeds after boot repair
       listProviders: () => [{ id: 'gw', name: 'Gateway' }],
       listModels: async () => stored.providers.gw.models,
       listConfigurableProviders: () => [{ provider: 'gw', displayName: 'Gateway', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'gw'], declared: true }],
+      imageRequestTarget: fakePiAiImageRequestTarget(['gw']),
       discoverModels: async () => [],
     },
   }
