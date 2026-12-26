@@ -2436,7 +2436,7 @@ export const JA = {
   "Only a Main Bot can be replaced": "交代できるのはメイン Bot のみです",
   "A Main Bot cannot be deleted; remove its Main Bot role first": "メイン Bot は削除できません。先にメイン Bot の役割を解除してください",
   "Unknown theme": "不明なテーマです",
-  "Accent must be a #rrggbb color": "アクセントカラーは #rrggbb 形式で指定してください",
+  "Accent must be a preset name or a #rrggbb color": "アクセントカラーはプリセット名または #rrggbb 形式で指定してください",
   "Type the key first": "先にシークレットを入力してください",
   "A key cannot contain null bytes": "シークレットに NULL バイトを含めることはできません",
   "Choose every Bot or a list of Bots": "すべての Bot または特定の Bot を選択してください",

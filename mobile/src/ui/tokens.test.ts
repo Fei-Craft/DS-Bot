@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { inkColor, palette, springOf, SPRING_LIST, SPRING_POP, SPRING_SHAPE, SPRING_STRETCH, SPRING_TAP, SHARED_SPRINGS } from './tokens-core.ts'
-import { accentIn, accentInk, BUILT_IN_THEMES, DARK_INK, darkAccent, resolveThemes } from '../../../ds-bot/src/shared/theme-palette.js'
+import { botPalette, inBubble, inkColor, palette, springOf, SPRING_LIST, SPRING_POP, SPRING_SHAPE, SPRING_STRETCH, SPRING_TAP, SHARED_SPRINGS } from './tokens-core.ts'
+import { accentIn, accentInk, botTintStyle, BUILT_IN_THEMES, DARK_INK, darkAccent, resolveThemes } from '../../../ds-bot/src/shared/theme-palette.js'
+import { contrast } from '../../../ds-bot/src/shared/appearance.js'
 import { SPRINGS } from '../../../ds-bot/src/shared/motion-springs.js'
 
 const deepseekTheme = { light: { accent: '#4d6bfe' }, dark: { accent: '#4d6bfe' } }
@@ -13,16 +14,18 @@ test('accentInk keeps 4.2 white contrast or falls back to dark ink, like the des
   assert.equal(accentInk('#4d6bfe'), '#ffffff')
 })
 
-test('darkAccent lifts only preset accents to their dark value, as on the desktop', () => {
-  // The deepseek preset is saved as its light value and lifts in dark mode.
+test('darkAccent lifts preset identities and legacy preset values to their dark palette, as on the desktop', () => {
+  assert.equal(darkAccent('charcoal'), '#E7E8EB')
+  assert.equal(darkAccent('graphite'), '#A9B2C3')
+  // Legacy saves hold the uppercase ink light value; a lowercase variant is a custom color.
   assert.equal(darkAccent('#4D6BFE'), '#6A84FF')
-  // The preset is stored as its exact light value; a lowercase variant is a custom color.
   assert.equal(darkAccent('#4d6bfe'), '#4d6bfe')
-  // A custom accent is the same in both modes.
-  assert.equal(darkAccent('#123456'), '#123456')
-  // accentIn composes: dark mode with the preset picks the lifted value.
+  // A custom accent is the same in both modes, including all-digit preset light values.
+  for (const custom of ['#123456', '#202225', '#586478']) assert.equal(darkAccent(custom), custom)
+  // accentIn composes: dark mode with a preset picks the lifted value.
   assert.equal(accentIn(deepseekTheme, 'dark', '#4D6BFE'), '#6A84FF')
   assert.equal(accentIn(deepseekTheme, 'light', '#4D6BFE'), '#4D6BFE')
+  assert.equal(accentIn(deepseekTheme, 'dark', 'charcoal'), '#E7E8EB')
   // No accent picked: the theme's own wins.
   assert.equal(accentIn(deepseekTheme, 'light', undefined), '#4d6bfe')
 })
@@ -76,6 +79,13 @@ test('the mobile springs are the shared table exactly, no drift', () => {
   assert.equal(springOf(20, 0.78).damping, 31.2)
 })
 
+test('status colors match the desktop base tokens in both modes', () => {
+  assert.deepEqual(
+    [false, true].map(dark => { const p = palette(dark); return [p.green, p.star, p.danger] }),
+    [['#158d57', '#f29d1f', '#e02135'], ['#57cb8d', '#f1b047', '#ff6b72']],
+  )
+})
+
 test('the palette carries every token the carrier and cards read', () => {
   for (const dark of [false, true]) {
     const p = palette(dark)
@@ -101,4 +111,18 @@ test('the phone no longer reads the desktop client theme module', async () => {
   const shell = readFileSync(new URL('./tokens.ts', import.meta.url), 'utf8')
   assert.doesNotMatch(shell, /client\/themes/)
   assert.match(shell, /export \* from '\.\/tokens-core\.ts'/)
+})
+
+test('in a chat with a Bot your bubble takes its color, as on the desktop', () => {
+  for (const [dark, name] of [[false, '--bt-bot-light-pale'], [true, '--bt-bot-dark-deep']] as const) {
+    const p = palette(dark)
+    for (const color of ['rose', 'sky', undefined]) assert.equal(botPalette(p, color, dark).user, botTintStyle(color)[name])
+    for (const color of ['deepseek', 'rose', 'sky']) {
+      const row = inBubble(botPalette(p, color, dark))
+      assert.ok(contrast(row.accent, row.user) >= 4.5, `a link in the ${color} bubble`)
+    }
+    // A theme that names its own bubble color keeps it.
+    const mono = palette(dark, { theme: 'mono' })
+    assert.equal(botPalette(mono, 'rose', dark).user, mono.user)
+  }
 })

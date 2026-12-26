@@ -18,7 +18,7 @@ import { computerAsksForChat, questionsForChat, viewsForChat } from '../nav/pend
 import { markSeen } from '../team/seen.ts'
 import { t } from '../ui/i18n.ts'
 import { ErrorBoundary } from '../ui/error-boundary.tsx'
-import { shadow, useTheme } from '../ui/tokens.ts'
+import { botPalette, shadow, useTheme } from '../ui/tokens.ts'
 import { Avatar, RoomAvatar } from '../ui/marks.tsx'
 import { ArrowDownIcon, FishLogo } from '../ui/icons.tsx'
 import { roomTitle, workPhrase } from '../ui/phrases.ts'
@@ -1051,6 +1051,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const canStop = room !== undefined ? roomWork.length > 0 : running
   const inRoom = room !== undefined
   const admin = room?.admin
+  const rowP = useMemo(() => (bot === undefined ? p : botPalette(p, bot.color, dark)), [p, dark, bot === undefined, bot?.color])
 
   const renderRow = useCallback<ListRenderItem<ChatRow<ChatItem>>>(({ item: row }) => {
     if (row.kind === 'tail') {
@@ -1074,12 +1075,12 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     return (
       <ErrorBoundary inline>
         <Item rowKey={row.rawKey} author={inRoom && item.botId !== undefined ? botsById.get(item.botId) : undefined} admin={inRoom && item.botId !== undefined && item.botId === admin}
-          item={item} p={p} flat={flat} maxWidth={item.kind === 'bot' || item.kind === 'post' ? botMax : userMax} inRoom={inRoom} sessionId={sessionId}
+          item={item} p={rowP} flat={flat} maxWidth={item.kind === 'bot' || item.kind === 'post' ? botMax : userMax} inRoom={inRoom} sessionId={sessionId}
           pendingView={inlineByKey.get(row.rawKey)} onViewSettled={handleViewSettled}
           onLongPress={setMenuText} onOpenFile={openFile} onReadLongMessage={readLongMessage} onSaveFile={saveFile} onRetry={retry} open={openSteps[skey]} onToggle={toggleOf(skey)} />
       </ErrorBoundary>
     )
-  }, [inRoom, flat, p, call, handleViewSettled, jumpToRowKey, navigation, bot, botsById, admin, botMax, userMax, sessionId, inlineByKey, streamStore, openFile, readLongMessage, saveFile, retry, openSteps])
+  }, [inRoom, flat, p, rowP, call, handleViewSettled, jumpToRowKey, navigation, bot, botsById, admin, botMax, userMax, sessionId, inlineByKey, streamStore, openFile, readLongMessage, saveFile, retry, openSteps])
 
   const empty = emptyOf(page !== null, messageRows.length, tailSpecs.length, streamActive)
   return (

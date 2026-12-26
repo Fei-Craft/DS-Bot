@@ -54,6 +54,7 @@ import {
   normalizeStrictIssuer,
   relayAuthInfoUrl,
 } from '../shared/cloud-auth-issuer.js'
+import { ACCENT_INKS, legacyAccent } from '../shared/inks.js'
 import { computerOnlyError, unclassifiedRemoteError } from '../shared/remote-endpoints.js'
 
 const RAW_BYTES = Symbol.for('dsbot.host.rawBytes')
@@ -436,6 +437,10 @@ export function remoteState(state, { browser = false, allowBrowserAgents = false
   let next = state
   const ensureCopy = () => {
     if (next === state) next = { ...state }
+  }
+  if (!browser && ACCENT_INKS.includes(next.prefs?.accent)) {
+    ensureCopy()
+    next.prefs = { ...next.prefs, accent: legacyAccent(next.prefs.accent) }
   }
   for (const field of REMOTE_LOCAL_FIELDS) {
     if (Object.hasOwn(next, field)) {

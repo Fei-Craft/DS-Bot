@@ -154,9 +154,9 @@ body[data-ds-dark-theme] .dsb-dsh-user-bubble .dsb-uquote{
   vertical-align:baseline;
   padding:1px 6px;
   margin:0 1px;
-  border:.5px solid color-mix(in srgb,currentColor 20%,transparent);
+  border:.5px solid transparent;
   border-radius:6px;
-  background:color-mix(in srgb,currentColor 6%,transparent);
+  background:color-mix(in srgb,currentColor 8%,transparent);
   color:inherit;
   font:inherit;
   font-size:.9em;
@@ -175,8 +175,7 @@ body[data-ds-dark-theme] .dsb-dsh-user-bubble .dsb-uquote{
   color:var(--bt-accent);
 }
 :is(.bt-ubody,.bt-ububble) .dsb-file-ref{
-  border-color:color-mix(in srgb,currentColor 26%,transparent);
-  background:color-mix(in srgb,currentColor 12%,transparent);
+  background:color-mix(in srgb,currentColor 10%,transparent);
 }
 :is(.bt-ubody,.bt-ububble) .dsb-file-ref:hover{
   background:color-mix(in srgb,currentColor 22%,transparent);
@@ -449,9 +448,7 @@ body[data-ds-dark-theme] .dsb-dsh-user-bubble .dsb-uquote{
   line-height:1;
   letter-spacing:.02em;
   color:var(--bt-ink-3);
-  padding:3px 6px;
-  border-radius:6px;
-  background:color-mix(in srgb,var(--bt-main) 68%,transparent);
+  padding:3px 0;
   user-select:none;
 }
 .md_markdown .md-code[data-has-lang] pre{

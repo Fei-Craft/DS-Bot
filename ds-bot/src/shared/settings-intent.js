@@ -3,6 +3,8 @@
 // these rules. A value that does not fit its setting is dropped here and never reaches a
 // control or a save (docs/plans/2026-12-18-settings-intent.md).
 
+import { accentPreset } from './inks.js'
+
 export const INTENT_TEXT_MAX = 2_000
 export const INTENT_SPECS_MAX = 600
 const ID_MAX = 200
@@ -37,6 +39,10 @@ export function cleanSpec(raw) {
     Object.assign(spec, { min: raw.min, max: raw.max, step: Number.isFinite(raw.step) && raw.step > 0 ? raw.step : 1 })
   }
   if (raw.nullable === true) spec.nullable = true
+  if (raw.kind === 'color' && Array.isArray(raw.presets)) {
+    const presets = raw.presets.filter(id => typeof id === 'string' && id !== '')
+    if (presets.length > 0) spec.presets = presets
+  }
   if (isScalar(raw.value)) spec.value = typeof raw.value === 'string' ? raw.value.slice(0, TEXT_VALUE_MAX) : raw.value
   return spec
 }
@@ -72,7 +78,15 @@ export function acceptValue(spec, value, models = []) {
       return { value: Number((steps * spec.step + spec.min).toFixed(decimals)) }
     }
     case 'color':
-      return typeof value === 'string' && HEX.test(value) ? { value: value.toLowerCase() } : undefined
+      if (typeof value !== 'string') return undefined
+      // A preset is asked for by its id; a hex is the color itself, in any case. A hex with no
+      // letters has one spelling, so it can still read back as the preset it once stood for.
+      if (HEX.test(value)) {
+        const color = value.toLowerCase()
+        const preset = accentPreset(color)
+        return { value: spec.presets?.includes(preset) ? preset : color }
+      }
+      return spec.presets?.includes(value) ? { value } : undefined
     case 'text': {
       if (typeof value !== 'string' || value.length > TEXT_VALUE_MAX) return undefined
       const text = value.trim()

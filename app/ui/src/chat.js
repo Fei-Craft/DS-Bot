@@ -5,6 +5,7 @@ import { lruSet } from '../../../ds-bot/src/shared/lru.js'
 import { DELIVERY_PHASE, deliveryPhaseOf } from '../../../ds-bot/src/client/rpc-error.js'
 import { newSendRequestId, updateSendRequest } from '../../../ds-bot/src/client/send-request.js'
 import { currentPart } from '../../../ds-bot/src/client/text.js'
+import { botTintStyle } from '../../../ds-bot/src/client/themes.js'
 import { Transcript, adaptRoomItem, adaptRoomItems, mergeIncrementalItems, mergeLatestPage } from './chat-transcript.js'
 import { ChatTail } from './chat-tail.js'
 import {
@@ -908,6 +909,8 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
   return h('div', {
     ref: chatRef,
     className: isClassic ? 'dsb-chat dsb-classic-chat' : 'dsb-chat',
+    'data-bt-bot-tint': bot ? '' : undefined,
+    style: bot ? botTintStyle(bot.color) : undefined,
     'data-classic': isClassic ? '' : undefined,
     'data-bt-room': isRoom ? '' : undefined,
     'data-dragging': dragging || undefined,

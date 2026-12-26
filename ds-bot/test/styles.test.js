@@ -369,15 +369,15 @@ test('trigger menu descriptions stay beside their row labels', () => {
   assert.match(css, /\[data-trigger-menu\] \[role=option\]>span\{text-align:left\}/)
 })
 
-test('send and voice buttons tint background-color on hover, matching their transition', () => {
+test('send and voice buttons tint background-color on hover, matching their transition; only send wears the accent', () => {
   const css = readFileSync(new URL('../src/client/styles.js', import.meta.url), 'utf8')
   const dshCss = readFileSync(new URL('../src/client/styles-dsh.js', import.meta.url), 'utf8')
   const send = '[data-composer-card] button[class*="_primary"]'
-  for (const [sheet, selector] of [[dshCss, `${send}:hover:not(:disabled)`], [css, '.bt-voice:hover']]) {
+  for (const [sheet, selector, paint] of [[dshCss, `${send}:hover:not(:disabled)`, 'accent\\) 90%'], [css, '.bt-voice:hover', 'ink\\) 13%']]) {
     const start = sheet.indexOf(`${selector}{`)
     assert.ok(start >= 0, `${selector} rule exists`)
     const body = sheet.slice(start + selector.length + 1, sheet.indexOf('}', start))
-    assert.match(body, /(^|;)background-color:color-mix\(in srgb,var\(--bt-accent\) 90%,transparent\)/)
+    assert.match(body, new RegExp(`(^|;)background-color:color-mix\\(in srgb,var\\(--bt-${paint},transparent\\)`))
     assert.doesNotMatch(body, /(^|;)background:/)
     assert.doesNotMatch(body, /opacity/)
   }

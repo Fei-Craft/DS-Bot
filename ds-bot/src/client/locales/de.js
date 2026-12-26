@@ -2469,7 +2469,7 @@ export const DE = {
   'Only a Main Bot can be replaced': 'Nur ein Haupt-Bot kann ersetzt werden',
   'A Main Bot cannot be deleted; remove its Main Bot role first': 'Ein Haupt-Bot kann nicht gelöscht werden; entferne zuerst seine Haupt-Bot-Rolle',
   'Unknown theme': 'Unbekanntes Design',
-  'Accent must be a #rrggbb color': 'Die Akzentfarbe muss im Format #rrggbb angegeben werden',
+  'Accent must be a preset name or a #rrggbb color': 'Die Akzentfarbe muss ein Voreinstellungsname oder eine Farbe im Format #rrggbb sein',
   'Type the key first': 'Gib zuerst den Schlüssel ein',
   'A key cannot contain null bytes': 'Ein Schlüssel darf keine Nullbytes enthalten',
   'Choose every Bot or a list of Bots': 'Wähle alle Bots oder bestimmte Bots aus',

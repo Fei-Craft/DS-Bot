@@ -235,7 +235,6 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-motion=quiet]) 
 /* An empty idle composer offers voice chat where the send button goes; a group chat, dictation. */
 [data-bt-composer]:has(.dsb-send:disabled:not([data-blocked]):not([data-sending])):not([data-running]):not(:has(.dsb-continue-btn)) .bt-voice{display:inline-grid}
 [data-bt-composer][data-running] .bt-voice{display:none!important}
-:is(body[data-bt-room],.dsb-chat[data-bt-room]) [data-bt-composer]:has(.dsb-send:disabled:not([data-blocked]):not([data-sending])):not([data-running]) .bt-mic:not([aria-pressed=true]){background:var(--bt-accent);color:var(--bt-accent-ink)}
 .dsb-composer-error{margin:0 0 6px 4px;font-size:12px;line-height:16px;color:var(--bt-danger)}
 
 /* User image attachments and click-to-zoom lightbox. */
@@ -263,8 +262,8 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-motion=quiet]) 
 /* Markdown in the bubbles, Classic prose, and file preview (primitives.js). */
 .md_markdown{overflow-wrap:anywhere}
 .md_markdown h1,.md_markdown h2,.md_markdown h3,.md_markdown h4,.md_markdown h5,.md_markdown h6{margin:0;font-size:inherit;font-weight:650;color:var(--bt-ink);letter-spacing:-.01em}
-.md_markdown h1{font-size:1.32em;line-height:1.35;font-weight:700;letter-spacing:-.015em;padding-bottom:.28em;border-bottom:1px solid var(--bt-line)}
-.md_markdown h2{font-size:1.18em;line-height:1.38;padding-bottom:.2em;border-bottom:1px solid var(--bt-line)}
+.md_markdown h1{font-size:1.32em;line-height:1.35;font-weight:700;letter-spacing:-.015em}
+.md_markdown h2{font-size:1.18em;line-height:1.38}
 .md_markdown h3{font-size:1.07em;line-height:1.42}
 .md_markdown h4{font-size:1em;line-height:1.45}
 .md_markdown h5,.md_markdown h6{font-size:.94em;line-height:1.45;font-weight:600;color:var(--bt-ink-2)}
@@ -272,8 +271,9 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-motion=quiet]) 
 .md_markdown strong{font-weight:650;color:var(--bt-ink)}
 .md_markdown del{color:var(--bt-ink-3);text-decoration-thickness:1px}
 .md_markdown a{color:var(--bt-accent);font-weight:500;text-decoration:none;text-underline-offset:3px;text-decoration-thickness:1px}
+body[data-ds-dark-theme] .md_markdown a{color:color-mix(in srgb,var(--bt-accent) 78%,var(--bt-ink))}
 .md_markdown a:hover{text-decoration:underline}
-.md_markdown blockquote{margin:0;padding:8px 12px;border-left:3px solid var(--bt-line-2);border-radius:0 8px 8px 0;background:color-mix(in srgb,var(--bt-ink) 3.5%,transparent);color:var(--bt-ink-2)}
+.md_markdown blockquote{margin:0;padding:0 0 0 12px;border-left:2px solid var(--bt-line-2);color:var(--bt-ink-2)}
 .md_markdown blockquote>p{margin:0}
 .md_markdown blockquote>*+*{margin-top:6px}
 .md_markdown hr{border:0;border-top:1px solid var(--bt-line-2);margin:14px 0}
@@ -285,14 +285,12 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-motion=quiet]) 
 .bt-think-text .md_markdown blockquote{padding:2px 0 2px 10px;border-left-width:2px;border-radius:0;background:none}
 .bt-think-text .md_markdown hr{margin:8px 0}
 .bt-ububble .md_markdown :is(strong,h1,h2,h3,h4,h5,h6){color:inherit}
-.bt-ububble .md_markdown :is(h1,h2){border-bottom-color:color-mix(in srgb,currentColor 20%,transparent)}
+body :is(.bt-ububble,.bt-ubody) .md_markdown a{color:inherit}
 .bt-ububble .md_markdown del{color:color-mix(in srgb,currentColor 62%,transparent)}
-.bt-ububble .md_markdown blockquote{border-left-color:color-mix(in srgb,currentColor 35%,transparent);background:color-mix(in srgb,currentColor 8%,transparent);color:inherit}
+.bt-ububble .md_markdown blockquote{border-left-color:color-mix(in srgb,currentColor 35%,transparent);color:inherit}
 .bt-ububble .md_markdown :not(pre)>code{background:color-mix(in srgb,currentColor 14%,transparent);box-shadow:inset 0 0 0 .5px color-mix(in srgb,currentColor 20%,transparent);color:inherit}
-.bt-ububble .md_markdown .md-table-wrap{border-color:color-mix(in srgb,currentColor 22%,transparent)}
 .bt-ububble .md_markdown :is(th,td){border-color:color-mix(in srgb,currentColor 20%,transparent)}
-.bt-ububble .md_markdown thead th{background:color-mix(in srgb,currentColor 12%,transparent);color:inherit}
-.bt-ububble .md_markdown tbody tr:nth-child(even){background:color-mix(in srgb,currentColor 6%,transparent)}
+.bt-ububble .md_markdown thead th{color:inherit}
 .bt-ububble .md_markdown hr{border-top-color:color-mix(in srgb,currentColor 24%,transparent)}
 .dsb-md-img-btn{padding:0;margin:0;border:0;background:none;font:inherit;color:inherit;cursor:zoom-in;display:inline-block;max-width:100%;line-height:0;border-radius:6px;vertical-align:bottom}
 .dsb-md-img-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
@@ -309,17 +307,16 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-motion=quiet]) 
 .md_markdown a>code{color:inherit}
 .md_markdown a.dsb-code-url{color:var(--bt-accent);text-decoration:none}
 .md_markdown a.dsb-code-url:hover{text-decoration:underline}
-.md-table-wrap{max-width:100%;overflow-x:auto;border-radius:10px;border:1px solid var(--bt-line);outline:none}
+.md-table-wrap{max-width:100%;overflow-x:auto;outline:none}
 .md-table-wrap:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .md_markdown table{border-collapse:collapse;width:100%;font-size:.93em;line-height:1.5;font-variant-numeric:tabular-nums}
-.md_markdown th,.md_markdown td{padding:7px 12px;border-bottom:1px solid var(--bt-line);border-right:1px solid var(--bt-line);text-align:left;vertical-align:top}
+.md_markdown th,.md_markdown td{padding:7px 16px 7px 0;border-bottom:1px solid var(--bt-line);text-align:left;vertical-align:top}
 .md_markdown td{min-width:72px}
-.md_markdown :is(th,td):last-child{border-right:0}
+.md_markdown :is(th,td):last-child{padding-right:0}
 .md_markdown tbody tr:last-child td{border-bottom:0}
-.md_markdown thead th{background:color-mix(in srgb,var(--bt-ink) 5%,transparent);color:var(--bt-ink);font-weight:600;white-space:nowrap}
-.md_markdown tbody tr:nth-child(even){background:color-mix(in srgb,var(--bt-ink) 2%,transparent)}
+.md_markdown thead th{border-bottom-color:var(--bt-line-2);color:var(--bt-ink-2);font-weight:500;white-space:nowrap}
 .md-code{position:relative}
-.md-code pre{margin:0;padding:10px 12px;border-radius:10px;background:color-mix(in srgb,var(--bt-ink) 5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);overflow-x:auto;font-size:13px;line-height:20px}
+.md-code pre{margin:0;padding:10px 12px;border-radius:10px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2);overflow-x:auto;font-size:13px;line-height:20px}
 .md-copy,.md-wrap{position:absolute;top:6px;right:6px;padding:2px 8px;border:0;border-radius:6px;background:var(--bt-main);color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:18px;cursor:pointer;opacity:0;transition:opacity .12s ease}
 .md-code:hover :is(.md-copy,.md-wrap),.md-copy:focus-visible,.md-wrap:focus-visible{opacity:1}
 @media (hover:none){.md-copy,.md-wrap{opacity:1;min-height:32px;padding:4px 10px}}

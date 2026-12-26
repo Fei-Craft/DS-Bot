@@ -2469,7 +2469,7 @@ export const KO = {
   'Only a Main Bot can be replaced': '메인 Bot만 교체할 수 있습니다',
   'A Main Bot cannot be deleted; remove its Main Bot role first': '메인 Bot은 삭제할 수 없습니다. 먼저 메인 Bot 역할을 해제하세요',
   'Unknown theme': '알 수 없는 테마',
-  'Accent must be a #rrggbb color': '강조 색상은 #rrggbb 형식이어야 합니다',
+  'Accent must be a preset name or a #rrggbb color': '강조 색상은 사전 설정 이름이거나 #rrggbb 형식이어야 합니다',
   'Type the key first': '먼저 시크릿을 입력하세요',
   'A key cannot contain null bytes': '시크릿에는 널 바이트를 포함할 수 없습니다',
   'Choose every Bot or a list of Bots': '모든 Bot 또는 지정된 Bot 목록을 선택하세요',
