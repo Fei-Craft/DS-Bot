@@ -188,13 +188,21 @@ function patchManifest(manifest) {
 }
 
 const TEST_DEPENDENCIES = [
-  { pattern: /testImplementation\s+['"]junit:junit:[^'"]+['"]/u, line: "    testImplementation 'junit:junit:4.13.2'" },
-  { pattern: /testImplementation\s+['"]org\.json:json:[^'"]+['"]/u, line: "    testImplementation 'org.json:json:20240303'" },
+  { pattern: /^[ \t]*testImplementation(?:[ \t]+|[ \t]*\([ \t]*)(['"])junit:junit:[^'"]+\1/mu, line: "    testImplementation 'junit:junit:4.13.2'" },
+  { pattern: /^[ \t]*testImplementation(?:[ \t]+|[ \t]*\([ \t]*)(['"])org\.json:json:[^'"]+\1/mu, line: "    testImplementation 'org.json:json:20240303'" },
 ]
+
+function stripGradleComments(contents) {
+  return contents.replace(
+    /(['"])(?:\\.|(?!\1)[^\\\r\n])*\1|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/gu,
+    (match, quote) => (quote ? match : match.replace(/[^\r\n]/gu, '')),
+  )
+}
 
 function patchAppBuildGradle(contents) {
   let next = contents
-  if (!next.includes('unitTests.returnDefaultValues = true')) {
+  const active = stripGradleComments(next)
+  if (!active.includes('unitTests.returnDefaultValues = true')) {
     const androidAnchor = /(^[ \t]*androidResources\s*\{[\s\S]*?^[ \t]*\})/mu
     if (!androidAnchor.test(next)) {
       throw new Error('android-native: app/build.gradle has an unexpected android block layout')
@@ -204,7 +212,7 @@ function patchAppBuildGradle(contents) {
       '$1\n    testOptions {\n        unitTests.returnDefaultValues = true\n    }',
     )
   }
-  const missingDeps = TEST_DEPENDENCIES.filter(({ pattern }) => !pattern.test(next))
+  const missingDeps = TEST_DEPENDENCIES.filter(({ pattern }) => !pattern.test(active))
   if (missingDeps.length > 0) {
     const depsAnchor = /(^dependencies\s*\{)/mu
     if (!depsAnchor.test(next)) {

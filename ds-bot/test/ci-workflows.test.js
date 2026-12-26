@@ -1354,11 +1354,13 @@ describe('CI workflow separation and path classification', () => {
       'mobile/plugins/android-native-test/DsBotRelaySocketsTest.kt',
       'mobile/plugins/android-native.js',
       'mobile/plugins/android-release-signing.js',
+      'mobile/assets/icon.png',
       'mobile/app.json',
       'mobile/app.config.js',
       'mobile/package.json',
       'mobile/package-lock.json',
       'link/package-lock.json',
+      'ds-bot/package.json',
     ]) {
       const fast = runClassifier('test.yml', [file])
       assert.equal(fast.mobile_android_native, 'true', `${file} must trigger mobile_android_native`)
