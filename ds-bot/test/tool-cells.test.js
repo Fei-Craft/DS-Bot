@@ -58,7 +58,7 @@ class ClipboardItem {
 const module = { exports: {} }
 runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
-  document: { hidden: false }, TextEncoder, MutationObserver: FakeObserver,
+  document: { hidden: false, addEventListener() {}, removeEventListener() {} }, TextEncoder, MutationObserver: FakeObserver,
   navigator: { clipboard }, ClipboardItem, Blob,
   setTimeout: (fn) => { const timer = { fn }; timers.add(timer); return timer },
   clearTimeout: timer => timers.delete(timer),
@@ -659,7 +659,7 @@ const cardStore = () => {
 }
 const draw = (root, store, options = {}) => {
   effects = []
-  ToolCell(props(root, { ...options, actions: { noteCards: store.noteCards } }))
+  ToolCell(props(root, { ...options, actions: { noteLive() {}, noteCards: store.noteCards } }))
   const unmount = mount()
   return { out: show(root, options), unmount }
 }
@@ -778,7 +778,7 @@ test('the question tail calls the same hooks whether its card shows or not', () 
   assert.notEqual(waiting.out, null)
   assert.equal(waiting.calls, empty.calls)
   // The transcript drew the call: the dock steps back, still on the same hooks.
-  store.state = { chief: { 'program:ptc:1': 1 } }
+  store.state = { chief: { [roster.questions.chief.id]: 1 } }
   const drawn = render(roster)
   assert.equal(drawn.out, null)
   assert.equal(drawn.calls, empty.calls)
@@ -1189,6 +1189,110 @@ test('a hidden-turn card floats in the dock while pending, then leaves the dock 
   assert.ok(find(show(call('show_view', 'same-call', { args: pick }), { roster: carriedRoster }), each => each.props?.className === 'bt-q-gone') !== undefined)
 })
 
+test("on DSH's own page a waiting card goes to the dock while an earlier call with its id is on screen", () => {
+  const pick = { title: 'Pick a lane', view: { type: 'options', id: 'lane', options: [{ label: 'Ship now' }] } }
+  const waiting = { callId: 'call_0', callSeq: 9, callTime: 2000 }
+  for (const [roster, Tail, wanted] of [
+    [team({ questions: { [chief.id]: { id: 'q', question: 'Which draft?', options: [{ label: 'Short' }], ...waiting } } }), QuestionTail, /Which draft\?/],
+    [team({ views: { [chief.id]: { id: 'v', ...pick, ...waiting } } }), ViewTail, /Pick a lane/],
+  ]) {
+    for (const earlier of [call('show_view', 'call_0', { args: { view: { type: 'text', text: 'Done' } } }), call('ask_user', 'call_0', { args: { question: 'First?', options: [] } })]) {
+      const store = cardStore()
+      const cell = draw({ ...earlier, callTime: 1000 }, store, { roster })
+      assert.match(text(expand(Tail(dockProps(store, roster)))), wanted)
+      cell.unmount()
+    }
+    // The call that asked shows it, so the dock does not.
+    const store = cardStore()
+    const own = draw({ ...call(Tail === QuestionTail ? 'ask_user' : 'show_view', 'call_0', { args: pick }), callTime: 2000 }, store, { roster })
+    assert.match(text(own.out), wanted)
+    assert.equal(expand(Tail(dockProps(store, roster))), null)
+    own.unmount()
+  }
+})
+
+test('a waiting card whose call cannot be told is in the dock, not at another call with its id', () => {
+  const ask = { question: 'Which draft?', options: [{ label: 'Short' }] }
+  for (const [known, seen] of [[{ callSeq: 3 }, { callTime: 1009 }], [{ callTime: 1003 }, { callSeq: 9 }], [{ callSeq: 3 }, {}]]) {
+    const roster = team({ questions: { [chief.id]: { id: 'q', ...ask, callId: 'call_0', ...known } } })
+    const store = cardStore()
+    const cell = draw({ ...call('ask_user', 'call_0', { args: { question: 'First?', options: [] } }), ...seen }, store, { roster })
+    assert.doesNotMatch(text(cell.out), /Which draft/)
+    assert.match(text(expand(QuestionTail(dockProps(store, roster)))), /Which draft\?/)
+    cell.unmount()
+  }
+})
+
+test('a card that still waits stays at its call when a later call takes its id', () => {
+  const pick = { title: 'Pick a lane', view: { type: 'options', id: 'lane', options: [{ label: 'Ship now' }] } }
+  const ask = { question: 'Which draft?', options: [{ label: 'Short' }] }
+  const later = [
+    { ...call('show_view', 'call_0', { args: { view: { type: 'text', text: 'All done' } } }), callSeq: 9, callTime: 1009 },
+    { ...call('ask_user', 'call_0', { args: { question: 'Second?', options: [{ label: 'No' }] } }), callSeq: 9, callTime: 1009 },
+    { ...call('request_secret', 'call_0', { args: { name: 'KEY' } }), callSeq: 9, callTime: 1009 },
+    // Still being written, so the log does not have it.
+    { phase: 'args', name: 'show_view', callId: 'call_0', argsRaw: '', subCalls: [] },
+  ]
+  for (const [tool, args, records, Tail, wanted] of [
+    ['show_view', pick, record => ({ views: { [chief.id]: { ...pick, ...record } } }), ViewTail, /Pick a lane/],
+    ['ask_user', ask, record => ({ questions: { [chief.id]: { ...ask, ...record } } }), QuestionTail, /Which draft\?/],
+  ]) {
+    const roster = team(records({ id: 'card', callId: 'call_0', callSeq: 3, callTime: 1003 }))
+    const first = { ...call(tool, 'call_0@1.1', { args }), modelCallId: 'call_0', callSeq: 3, callTime: 1003 }
+    for (const next of later) {
+      const store = cardStore()
+      const newest = draw(next, store, { roster })
+      assert.doesNotMatch(text(newest.out), wanted, `${tool} then ${next.name}`)
+      // The first call is outside the loaded window: the dock has the card.
+      assert.match(text(expand(Tail(dockProps(store, roster)))), wanted)
+      const own = draw(first, store, { roster })
+      assert.match(text(own.out), wanted)
+      assert.equal(expand(Tail(dockProps(store, roster))), null)
+      own.unmount()
+      newest.unmount()
+    }
+  }
+  // A question and a view that wait at once under one id do not hide each other.
+  const both = team({
+    questions: { [chief.id]: { id: 'q', ...ask, callId: 'call_0', callSeq: 9, callTime: 1009 } },
+    views: { [chief.id]: { id: 'v', ...pick, callId: 'call_0', callSeq: 3, callTime: 1003 } },
+  })
+  const store = cardStore()
+  draw({ ...call('ask_user', 'call_0', { args: ask }), callSeq: 9, callTime: 1009 }, store, { roster: both })
+  assert.equal(expand(QuestionTail(dockProps(store, both))), null)
+  assert.match(text(expand(ViewTail(dockProps(store, both)))), /Pick a lane/)
+  const shownText = show(later[0], { roster: team({ views: { [chief.id]: { id: 'card', ...pick, callId: 'call_0', callSeq: 3, callTime: 1003 } } }) })
+  assert.match(text(shownText), /All done/)
+})
+
+test('cards that share a call id each keep their own outcome, and stay mounted', () => {
+  const ask = (question, ids) => ({ ...call('ask_user', 'call_0', { args: { question, options: [{ label: 'Yes' }] } }), ...ids })
+  const roster = team({
+    questions: { [chief.id]: { id: 'q-3', callId: 'call_0', callSeq: 9, question: 'Third?', options: [{ label: 'Yes' }] } },
+    views: {},
+    closedCards: { [chief.id]: { call_0: 'replied' } },
+    closedCardSeqs: { [chief.id]: { 'call_0@3': 'dismissed', 'call_0@6': 'replied' } },
+  })
+  // The chat hands the id to the newest call; the others are found by their place in the log.
+  const first = ask('First?', { callId: 'call_0@1.1', modelCallId: 'call_0', callSeq: 3 })
+  const second = ask('Second?', { callId: 'call_0@2.1', modelCallId: 'call_0', callSeq: 6 })
+  assert.equal(text(show(first, { roster })), 'First?Dismissed')
+  assert.equal(text(show(second, { roster })), 'Second?Answered by message')
+  const answeredOnCard = ask('Fourth?', { callId: 'call_0@4.1', modelCallId: 'call_0', callSeq: 8 })
+  assert.doesNotMatch(text(show(answeredOnCard, { roster })), /Answered by message|Third/)
+  // Cards closed before the exact outcome was saved go by the bare id, which the newest call has.
+  const older = team({ questions: {}, views: {}, closedCards: { [chief.id]: { call_0: 'dismissed' } } })
+  assert.equal(text(show(first, { roster: older })), '')
+  assert.equal(text(show(ask('Fifth?', { callSeq: 11 }), { roster: older })), 'Fifth?Dismissed')
+  const keyOf = (node) => {
+    const [card] = [ToolCell(props(node, { roster })).props.children].flat(Infinity)
+    effects = []
+    return card.props.key
+  }
+  assert.equal(keyOf(first), 'call_0', 'the key from before the id moved on')
+  assert.equal(keyOf(ask('First?', { callSeq: 3 })), 'call_0')
+})
+
 test('an answered question card keeps only the chosen rows, each under its card letter, and the own answer after them', () => {
   const question = { id: 'q', question: 'Which draft?', options: [{ label: 'Short' }, { label: 'Long' }, { label: 'None' }] }
   const out = expand(SettledQuestion({ question, answer: { selected: ['Long'], custom: 'Both, really' } }))
@@ -1487,6 +1591,13 @@ test('settled and answered views summarize every outcome cleanly and derive fall
   const mdPrompt = expandCard(ClosedView, { title: '', view: { type: 'stack', children: [{ type: 'text', text: '# **Review plan**\nMore lines' }, confirmView] }, closed: 'replied' })
   assert.equal(text(find(mdPrompt, node => node.props?.className === 'bt-q-title')), 'Review plan')
   assert.equal(text(find(mdPrompt, node => node.props?.className === 'bt-q-badge')), 'Answered by message')
+  const numbersCard = expandCard(SettledView, {
+    title: 'Rates',
+    view: { type: 'stack', children: [{ type: 'number', id: 'rate', label: 'Rate' }, { type: 'slider', id: 'req', label: 'Requests', min: 0, max: 5000 }, { type: 'submit', id: 'go', label: 'Go' }] },
+    answer: { action: 'go', values: { inputs: { rate: 0.0000001234, req: 1500 } } },
+  })
+  assert.match(JSON.stringify(numbersCard), /1\.234e-7/, 'a number field repeats what was typed')
+  assert.match(JSON.stringify(numbersCard), /1,500/, 'a slider repeats the number it showed')
   const calloutPrompt = expandCard(SettledView, { title: '', view: { type: 'callout', text: '`heads up` details' }, closed: 'dismissed' })
   assert.equal(text(find(calloutPrompt, node => node.props?.className === 'bt-q-title')), 'heads up details')
   const formPrompt = expandCard(SettledView, { title: '', view: formView, closed: 'dismissed' })
