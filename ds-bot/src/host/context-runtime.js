@@ -14,6 +14,7 @@ import {
   isCombinedOverflowMessage,
   isContextOverflowMessage,
   isOutputConfigLimitMessage,
+  isRateLimitFailure,
   parseCombinedOutputReserve,
   parseContextWindowLimit,
 } from './overload.js'
@@ -30,6 +31,7 @@ const DSH_SYNTHETIC_PI_AI_WINDOW = 1_000_000
 const DSH_SYNTHETIC_PI_AI_MAX_TOKENS = 128_000
 
 const PROMPT_TOKEN_OVERFLOW = /\b(?:prompt|input)\s+(?:is\s+)?too\s+long\b|\btoo\s+many\s+(?:input|prompt|context)\s+tokens\b|\b(?:context|prompt|input)\s+token\s+limit\s+exceeded\b/i
+const NON_CONTEXT_OVERFLOW = /(?<![a-z0-9])(?:rate[\s_-]*limit(?:ed|ing|er|s|error|exceeded|exception)?|too[\s_-]*many[\s_-]*requests(?:exception|error)?|throttling[\s_-]*exception|resource[\s_-]*exhausted|tokens?\s+per\s+(?:minute|second|hour|day)|tpm|rpm|tpd|rpd|quota|output\s+tokens?\s+limit|completion\s+tokens?\s+limit)(?![a-z0-9])/i
 const BYTE_PAYLOAD_OVERFLOW = /(?:^|\b)(?:413(?:\s|:|$|\))|http\s*413\b|status(?:\s+code)?\s*413\b)|(?<![a-z0-9_])request_too_large(?![a-z0-9_])|\b(?:payload|request\s+entity|entity|request\s+body|body|content|upload)\s+(?:is\s+)?too\s+large\b|\bfailed\s+to\s+buffer\s+the\s+request\s+body\b|\b(?:body|payload|request|content)\s+size\b[^.\n;]{0,40}\b(?:exceed(?:s|ed)?|limit|too\s+large)\b|\b\d+(?:[.,]\d+)?\s*(?:bytes?|octets?|kib|mib|gib|kb|mb|gb|tb)\b/i
 
 function collectErrorMessages(errorOrFailure, fallbackMessage) {
@@ -57,6 +59,7 @@ function collectErrorMessages(errorOrFailure, fallbackMessage) {
 }
 
 function hasRateOrOutputConfigRejection(errorOrFailure, fallbackMessage) {
+  if (isRateLimitFailure(errorOrFailure)) return true
   const messages = collectErrorMessages(errorOrFailure, fallbackMessage)
   if (httpStatusOfError(errorOrFailure, fallbackMessage) === 429) return true
   if (errorOrFailure && typeof errorOrFailure === 'object') {
@@ -78,7 +81,7 @@ function hasRateOrOutputConfigRejection(errorOrFailure, fallbackMessage) {
       current = typeof current === 'object' ? (current.cause ?? current.failure?.cause) : undefined
     }
   }
-  return messages.some(msg => RATE_OR_QUOTA_LIMIT.test(msg) || isOutputConfigLimitMessage(msg))
+  return messages.some(msg => isOutputConfigLimitMessage(msg) || (RATE_OR_QUOTA_LIMIT.test(msg) && !isContextOverflowMessage(msg) && parseContextWindowLimit(msg) === undefined))
 }
 
 // Distinguishes genuine token/context-window overflow evidence from HTTP
@@ -87,6 +90,7 @@ function hasRateOrOutputConfigRejection(errorOrFailure, fallbackMessage) {
 // rate-limit, periodic-quota, or standalone/unrecoverable output-token errors.
 export function isTokenContextOverflow(errorOrFailure) {
   if (errorOrFailure === undefined || errorOrFailure === null) return false
+  if (isRateLimitFailure(errorOrFailure)) return false
   let sawContextCode = false
   let sawByteOr413 = false
   let sawNonContext = false
@@ -97,13 +101,24 @@ export function isTokenContextOverflow(errorOrFailure) {
   const inspectMessage = (msg) => {
     if (msg === '') return
     if (BYTE_PAYLOAD_OVERFLOW.test(msg)) sawByteOr413 = true
-    if (RATE_OR_QUOTA_LIMIT.test(msg) || isOutputConfigLimitMessage(msg)) {
+    if (isOutputConfigLimitMessage(msg)) {
       sawNonContext = true
       return
     }
     if (parseContextWindowLimit(msg) !== undefined) {
       sawParsedLimit = true
-    } else if (isContextOverflowMessage(msg) || isContextWindowExceededError(msg)) {
+      return
+    }
+    if (isContextOverflowMessage(msg)) {
+      sawClassifierMatch = true
+      if (/\btokens?\b/i.test(msg)) sawTokenPromptOverflow = true
+      return
+    }
+    if (NON_CONTEXT_OVERFLOW.test(msg) || RATE_OR_QUOTA_LIMIT.test(msg)) {
+      sawNonContext = true
+      return
+    }
+    if (isContextWindowExceededError(msg)) {
       sawClassifierMatch = true
       if (/\btokens?\b/i.test(msg)) sawTokenPromptOverflow = true
     } else if (PROMPT_TOKEN_OVERFLOW.test(msg)) {
@@ -571,7 +586,7 @@ export function install(rt) {
     const failureSignal = error !== undefined && error !== null
       ? { code, status, message, cause: error }
       : { code, status, message }
-    if (hasRateOrOutputConfigRejection(failureSignal, message)) return undefined
+    if (isRateLimitFailure(failureSignal) || hasRateOrOutputConfigRejection(failureSignal, message)) return undefined
     const parsed = parseContextWindowLimitFromError(error, message)
     const parsedReserve = parseCombinedOutputReserveFromError(error, message)
     if (parsed !== undefined && parsedReserve !== undefined && (parsedReserve >= parsed || parsed - parsedReserve < MIN_LEARNED_WINDOW)) {

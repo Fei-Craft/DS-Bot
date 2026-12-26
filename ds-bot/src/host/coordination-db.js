@@ -11,6 +11,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { isSqliteBusyError } from './errors.js'
 import { homeLock, processStartDefault } from './home-lock.js'
+import { normalizeFailureCode } from './overload.js'
 import { terminalWorkResultText } from './work-result.js'
 
 export { isSqliteBusyError }
@@ -98,8 +99,10 @@ export const isPermanentTurnFailure = (failure) => {
 }
 
 export const isTransientTurnFailure = (failure) => {
-  const code = failure?.code
-  if (typeof code !== 'string' || code === '' || BLOCKING_FAILURE_CODES.has(code) || code === 'CONTEXT_WINDOW_EXCEEDED') return false
+  const rawCode = failure?.code
+  if (typeof rawCode !== 'string' || rawCode === '') return false
+  const code = normalizeFailureCode(failure)
+  if (BLOCKING_FAILURE_CODES.has(code) || code === 'CONTEXT_WINDOW_EXCEEDED') return false
   if (isPermanentTurnFailure(failure)) return false
   if (TRANSIENT_FAILURE_CODES.has(code) || TRANSIENT_HTTP_STATUSES.has(httpStatusOfFailure(failure))) return true
   return TRANSIENT_CAPACITY_MESSAGE.test(failure?.message ?? '')
