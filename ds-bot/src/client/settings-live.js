@@ -67,6 +67,7 @@ function useLive({ env, start }) {
   const [error, setError] = useState('')
   const pluginsView = useRef(env.plugins ?? null)
   const connectorStateRef = useRef({ nav: null, scrollTop: null })
+  const [createBotDraft, setCreateBotDraft] = useState(null)
   const at = trail.at(-1)
   const go = useCallback((page, id = null) => setTrail((list) => {
     // Back to a place already on the way there, rather than the same place twice.
@@ -81,7 +82,7 @@ function useLive({ env, start }) {
     .catch((failure) => { setError(failure?.message ?? String(failure)); return false }), [])
   return {
     at, moved: trail.length > 1, back: () => { setError(''); setTrail(list => list.slice(0, -1)) },
-    env: { ...env, actions, run, pluginsView, connectorStateRef, jump: trail.length },
+    env: { ...env, actions, run, pluginsView, connectorStateRef, createBotDraft, setCreateBotDraft, jump: trail.length },
     error: error ? h('div', { className: 'bt-error', role: 'alert' }, error) : null,
   }
 }

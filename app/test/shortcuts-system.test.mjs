@@ -217,7 +217,7 @@ function loadUi() {
     if (Array.isArray(node)) return node.map(textOf).join(' ')
     return textOf(node.props?.children)
   }
-  return { exports: sandbox.module.exports, mount, all, textOf, winListeners, docCaptureListeners, docBubbleListeners }
+  return { exports: sandbox.module.exports, mount, all, textOf, winListeners, docCaptureListeners, docBubbleListeners, doc }
 }
 
 test('matchForwardedShortcut and BotViews forward matching whitelist shortcuts and return focus safely', async () => {
@@ -637,7 +637,7 @@ test('useCloseLayer closes Lightbox -> Child Modal -> Shortcuts -> Palette -> Se
 })
 
 test('closeActiveSurface closes lightbox, terminal sub-tabs, workspace tabs, browser tabs, side chat, and details before allowing window close', () => {
-  const { exports } = loadUi()
+  const { exports, doc } = loadUi()
   const { closeActiveSurface, reloadActiveSurface, isSurfaceCloseKeyEvent, isSurfaceReloadKeyEvent } = exports
 
   // 1. Shortcut recording suppresses close without closing window.
@@ -732,6 +732,72 @@ test('closeActiveSurface closes lightbox, terminal sub-tabs, workspace tabs, bro
     closeTopOverlay: () => false,
   }), true)
   assert.deepEqual(calls, [['closeSettings']])
+
+  // 8b. A leaving modal dialog (e.g. Settings during its 160ms exit animation) absorbs
+  // Cmd/Ctrl+W instead of falling through to close an underlying kept-alive newChat overlay.
+  calls.length = 0
+  const actionsWithOverlay = {
+    ...actions,
+    closeOverlay: () => calls.push(['closeOverlay']),
+    closeNewChat: () => calls.push(['closeNewChat']),
+  }
+  assert.equal(closeActiveSurface({
+    uiSnap: { newChat: 'create' },
+    actions: actionsWithOverlay,
+    closeTopOverlay: () => false,
+    isModalLeaving: () => true,
+  }), true)
+  assert.deepEqual(calls, [])
+
+  // Modal with data-leaving on itself or an ancestor mask (e.g. .bt-ui-dialog-mask[data-leaving] > .bt-priv-dialog)
+  // is detected via querySelectorAll + closest('[data-leaving]').
+  const leavingMask = { tagName: 'DIV' }
+  const activeModal = { tagName: 'DIV', closest: () => null }
+  const leavingModal = { tagName: 'DIV', closest: selector => (selector === '[data-leaving]' ? leavingMask : null) }
+  let queriedModals = [activeModal, leavingModal]
+  doc.querySelectorAll = selector => (selector === '[aria-modal="true"], [role="alertdialog"]' ? queriedModals : [])
+  try {
+    assert.equal(closeActiveSurface({
+      uiSnap: { newChat: 'create' },
+      actions: actionsWithOverlay,
+      closeTopOverlay: () => false,
+    }), true)
+    assert.deepEqual(calls, [])
+
+    // Once only non-leaving modals remain, Cmd/Ctrl+W closes newChat normally.
+    queriedModals = [activeModal]
+    assert.equal(closeActiveSurface({
+      uiSnap: { newChat: 'create' },
+      actions: actionsWithOverlay,
+      closeTopOverlay: () => false,
+    }), true)
+    assert.deepEqual(calls, [['closeNewChat']])
+  } finally {
+    delete doc.querySelectorAll
+  }
+
+  // Fallback when querySelectorAll is unavailable but querySelector is present.
+  calls.length = 0
+  let leavingDialog = { tagName: 'DIV' }
+  doc.querySelector = selector => (selector.includes('[data-leaving]') ? leavingDialog : null)
+  try {
+    assert.equal(closeActiveSurface({
+      uiSnap: { newChat: 'create' },
+      actions: actionsWithOverlay,
+      closeTopOverlay: () => false,
+    }), true)
+    assert.deepEqual(calls, [])
+  } finally {
+    leavingDialog = null
+    delete doc.querySelector
+  }
+
+  assert.equal(closeActiveSurface({
+    uiSnap: { newChat: 'create' },
+    actions: actionsWithOverlay,
+    closeTopOverlay: () => false,
+  }), true)
+  assert.deepEqual(calls, [['closeNewChat']])
 
   // 9. Plain chat view with no overlay or right panel returns false so macOS closes/hides window.
   assert.equal(closeActiveSurface({

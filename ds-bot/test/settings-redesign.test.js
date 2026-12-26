@@ -346,12 +346,15 @@ test('Create Bot shows the inherited preset but only submits an explicit overrid
     const draw = () => harness.render(harness.React.createElement(CreateBot, {
       roster: { ...baseRoster, prefs: { defaultBotPreset: 'research' } }, actions, onCreated: () => {},
     }))
+    const moreToggle = tree => findAll(tree, n => n.type === 'button' && n.props.className?.includes('bt-create-more-toggle'))[0]
     const presetButton = tree => findAll(tree, n => n.type === 'button' && n.props.className?.includes('bt-preset-trigger'))[0]
     const create = tree => findAll(tree, n => n.type === 'button' && textOf(n) === 'Create')[0].props.onClick()
     const open = async () => {
-      draw()
+      let tree = draw()
       await new Promise(resolve => setImmediate(resolve))
-      const tree = draw()
+      tree = draw()
+      moreToggle(tree).props.onClick()
+      tree = draw()
       assert.equal(presetButton(tree).props['aria-label'], 'Agent preset: Research')
       return tree
     }
@@ -393,10 +396,13 @@ test('Create Bot shows the host default when the inherited preset is unavailable
       const draw = () => harness.render(harness.React.createElement(CreateBot, {
         roster: { ...baseRoster, prefs: { defaultBotPreset: 'research' } }, actions, onCreated: () => {},
       }))
+      const moreToggle = tree => findAll(tree, n => n.type === 'button' && n.props.className?.includes('bt-create-more-toggle'))[0]
       const presetField = tree => findAll(tree, n => n.props?.className === 'bt-field' && n.children.some(c => c.props?.className === 'bt-field-label' && textOf(c) === 'Agent preset'))[0]
+      let tree = draw()
+      moreToggle(tree).props.onClick()
       assert.match(textOf(presetField(draw())), /Loading…/)
       await new Promise(resolve => setImmediate(resolve))
-      const tree = draw()
+      tree = draw()
       const field = presetField(tree)
       assert.ok(findAll(field, n => n.type === 'button' && n.props['aria-label'] === 'Agent preset: DS Bot default (Standard)').length)
       const hint = findAll(field, n => n.props?.className?.startsWith('bt-note'))[0]
@@ -408,6 +414,43 @@ test('Create Bot shows the host default when the inherited preset is unavailable
       }
       findAll(tree, n => n.type === 'button' && textOf(n) === 'Create')[0].props.onClick()
       assert.equal(Object.hasOwn(saves.at(-1), 'agentPreset'), false)
+      harness.unmount()
+    }
+  })
+})
+
+test('Create Bot surfaces preset errors while More options is collapsed without duplicating when expanded', async () => {
+  const code = await loadBundle("export { CreateBot } from './src/client/create-bot.js'")
+  await withGlobals(async () => {
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const { CreateBot } = mod.exports
+    const standard = { id: 'standard', name: 'Standard' }
+    for (const [presetsAction, expected] of [
+      [async () => { throw new Error('network failed') }, 'The preset list could not be loaded.'],
+      [async () => ({ presets: [], dsBotDefault: { ...standard, effective: { ...standard, usable: false, problem: 'No usable default preset' } } }), 'No usable default preset'],
+    ]) {
+      const draw = () => harness.render(harness.React.createElement(CreateBot, {
+        roster: { ...baseRoster, prefs: {} }, actions: { presets: presetsAction }, onCreated: () => {},
+      }))
+      const moreToggle = tree => findAll(tree, n => n.type === 'button' && n.props.className?.includes('bt-create-more-toggle'))[0]
+      const alerts = tree => findAll(tree, n => n.props?.role === 'alert')
+
+      draw()
+      await new Promise(resolve => setImmediate(resolve))
+      const collapsed = draw()
+      assert.equal(moreToggle(collapsed).props['aria-expanded'], false)
+      assert.equal(alerts(collapsed).length, 1)
+      assert.equal(textOf(alerts(collapsed)[0]), expected)
+
+      moreToggle(collapsed).props.onClick()
+      const expanded = draw()
+      assert.equal(moreToggle(expanded).props['aria-expanded'], true)
+      assert.equal(alerts(expanded).length, 1)
+      assert.equal(textOf(alerts(expanded)[0]), expected)
       harness.unmount()
     }
   })
@@ -2537,3 +2580,12 @@ test('the look shared by settings pages leaves the Usage page as it is', async (
   const { SETTINGS_LOOK_CSS } = await import('../src/client/settings-look.js')
   assert.doesNotMatch(SETTINGS_LOOK_CSS, /\.bt-us[-\s{.>]/)
 })
+
+test('inline CreateBot More options uses frameless settings look and spring chevron motion', async () => {
+  const { SETTINGS_LOOK_CSS } = await import('../src/client/settings-look.js')
+  const { SHELL_CSS } = await import('../src/client/styles.js')
+  assert.match(SETTINGS_LOOK_CSS, /\.bt-intent\s+:is\([^)]*\.bt-create-more[^)]*\)\{[^}]*border:0[^}]*background:none/)
+  assert.match(SETTINGS_LOOK_CSS, /\.bt-intent\s+\.bt-create-more-body\{[^}]*border-top:0/)
+  assert.match(SHELL_CSS, /\.bt-create-more-chevron\{[^}]*transition:transform \d+ms linear\(/)
+})
+

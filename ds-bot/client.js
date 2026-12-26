@@ -1044,6 +1044,10 @@ var init_zh = __esm({
       "Back to new chat": "返回新对话",
       Look: "形象",
       Shuffle: "随机",
+      "More options": "更多选项",
+      "Configure a model": "配置模型",
+      "Or pick a model in chat later.": "也可以稍后在对话中选择模型。",
+      "Select a local agent in More options.": "请在“更多选项”中选择一个本地 Agent。",
       "Replace photo": "更换照片",
       "Upload photo": "上传照片",
       "A Bot named {name} already exists": "已经有叫 {name} 的 Bot 了",
@@ -5484,6 +5488,10 @@ var init_ja = __esm({
       "Back to new chat": "新しいチャットに戻る",
       "Look": "外観",
       "Shuffle": "シャッフル",
+      "More options": "その他のオプション",
+      "Configure a model": "モデルを設定",
+      "Or pick a model in chat later.": "または後でチャット内でモデルを選択できます。",
+      "Select a local agent in More options.": "「その他のオプション」でローカルエージェントを選択してください。",
       "Replace photo": "写真を変更",
       "Upload photo": "写真をアップロード",
       "A Bot named {name} already exists": "{name} という名前の Bot はすでに存在します",
@@ -10239,6 +10247,10 @@ var init_ko = __esm({
       "Back to new chat": "새 대화로 돌아가기",
       Look: "외형",
       Shuffle: "무작위",
+      "More options": "추가 옵션",
+      "Configure a model": "모델 구성",
+      "Or pick a model in chat later.": "또는 나중에 채팅에서 모델을 선택할 수 있습니다.",
+      "Select a local agent in More options.": "추가 옵션에서 로컬 에이전트를 선택하세요.",
       "Replace photo": "사진 교체",
       "Upload photo": "사진 업로드",
       "A Bot named {name} already exists": "이름이 {name}인 Bot이 이미 있습니다",
@@ -15025,6 +15037,10 @@ var init_es = __esm({
       "Back to new chat": "Volver a nuevo chat",
       Look: "Apariencia",
       Shuffle: "Aleatorio",
+      "More options": "Más opciones",
+      "Configure a model": "Configurar un modelo",
+      "Or pick a model in chat later.": "O elige un modelo en el chat más tarde.",
+      "Select a local agent in More options.": "Selecciona un agente local en Más opciones.",
       "Replace photo": "Reemplazar foto",
       "Upload photo": "Subir foto",
       "A Bot named {name} already exists": "Ya existe un Bot llamado {name}",
@@ -19797,6 +19813,10 @@ var init_fr = __esm({
       "Back to new chat": "Retour à la nouvelle discussion",
       "Look": "Apparence",
       "Shuffle": "Aléatoire",
+      "More options": "Plus d’options",
+      "Configure a model": "Configurer un modèle",
+      "Or pick a model in chat later.": "Ou choisissez un modèle dans le chat plus tard.",
+      "Select a local agent in More options.": "Sélectionnez un agent local dans Plus d’options.",
       "Replace photo": "Remplacer la photo",
       "Upload photo": "Téléverser une photo",
       "A Bot named {name} already exists": "Un Bot nommé {name} existe déjà",
@@ -24552,6 +24572,10 @@ var init_de = __esm({
       "Back to new chat": "Zurück zum neuen Chat",
       Look: "Aussehen",
       Shuffle: "Zufällig",
+      "More options": "Weitere Optionen",
+      "Configure a model": "Modell konfigurieren",
+      "Or pick a model in chat later.": "Oder wähle später im Chat ein Modell.",
+      "Select a local agent in More options.": "Wähle unter „Weitere Optionen“ einen lokalen Agenten aus.",
       "Replace photo": "Foto ersetzen",
       "Upload photo": "Foto hochladen",
       "A Bot named {name} already exists": "Ein Bot namens {name} existiert bereits",
@@ -41154,8 +41178,15 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     ui.set((state) => ({ ...state, details: sessionId, view: "side", side: chatId ?? null, renaming: false, tab: null, panelYield: yieldTo(state, "side") }));
   };
   const clearShortcutsPatch = (state) => state.shortcuts ? { shortcuts: false } : {};
-  const openSettings = (page = "overview", id = null) => {
-    ui.set((state) => ({ ...state, ...clearShortcutsPatch(state), settings: { page, id }, menu: null, palette: null, newChat: null }));
+  const openSettings = (page = "overview", id = null, options = null) => {
+    ui.set((state) => ({
+      ...state,
+      ...clearShortcutsPatch(state),
+      settings: { page, id },
+      menu: null,
+      palette: null,
+      ...options?.keepNewChat || state.settings ? {} : { newChat: null, newChatSection: null }
+    }));
   };
   const MAX_TURN_CLOCK_SESSIONS = 40;
   const turnClockOrder = /* @__PURE__ */ new Set();
@@ -41317,7 +41348,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     openSettings,
     // DS Bot's own Models page: the providers DSH serves, their keys and models.
-    openModels: () => openSettings("models"),
+    openModels: (options) => openSettings("models", null, options),
     closeSettings: () => {
       ui.set((state) => state.settings ? { ...state, settings: null } : state);
     },
@@ -41334,9 +41365,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     closeMemory: () => {
       ui.set((state) => state.memory ? { ...state, memory: null } : state);
     },
-    openConnectors: () => {
-      ui.set((state) => ({ ...state, ...clearShortcutsPatch(state), settings: { page: "connectors", id: null }, menu: null, palette: null, newChat: null }));
-    },
+    openConnectors: () => openSettings("connectors"),
     hasPlugins: () => true,
     openPlugins: (focus = null) => openSettings("plugins", focus),
     signIn: () => ui.set((state) => ({ ...state, signIn: (state.signIn ?? 0) + 1 })),
@@ -45652,25 +45681,42 @@ body[data-bt-layout=flat] .bt-claim{margin-left:0}
 .bt-create-body{flex:1;overflow-y:auto;padding:24px 16px 36px;display:flex;justify-content:center;align-items:flex-start}
 .bt-create-card{width:100%;max-width:440px;display:flex;flex-direction:column;gap:16px;animation:bt-q-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} both,bt-veil-in .22s ease-out both}
 .bt-create-section{display:flex;flex-direction:column;gap:14px;padding:16px;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card);box-sizing:border-box}
-.bt-create-section .bt-field{gap:6px}
-.bt-create-section .bt-field-label{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink)}
-.bt-create-section .bt-input{padding:0 12px;font-size:13px;background:var(--bt-main)}
+.bt-create-section .bt-field,.bt-create-more-body .bt-field{gap:6px}
+.bt-create-section .bt-field-label,.bt-create-more-body .bt-field-label{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink)}
+.bt-create-section .bt-input,.bt-create-more-body .bt-input{padding:0 12px;font-size:13px;background:var(--bt-main)}
 .bt-create-section .bt-input-area.bt-create-instructions{min-height:76px;padding:9px 12px;line-height:19px}
-.bt-create-section .bt-model-trigger[data-wide]{height:36px;min-height:36px;border:1px solid var(--bt-line);background:var(--bt-main)}
-.bt-create-section .bt-model-trigger[data-wide]:hover,.bt-create-section .bt-model-trigger[data-wide][aria-expanded=true]{background:var(--bt-hover)}
-.bt-create-section .bt-seg{width:100%}
-.bt-create-section .bt-seg button{flex:1 1 0;min-width:0;min-height:32px;line-height:32px}
+.bt-create-section .bt-model-trigger[data-wide],.bt-create-more-body .bt-model-trigger[data-wide]{height:36px;min-height:36px;border:1px solid var(--bt-line);background:var(--bt-main)}
+.bt-create-section .bt-model-trigger[data-wide]:hover,.bt-create-section .bt-model-trigger[data-wide][aria-expanded=true],.bt-create-more-body .bt-model-trigger[data-wide]:hover,.bt-create-more-body .bt-model-trigger[data-wide][aria-expanded=true]{background:var(--bt-hover)}
+.bt-create-section .bt-seg,.bt-create-more-body .bt-seg{width:100%}
+.bt-create-section .bt-seg button,.bt-create-more-body .bt-seg button{flex:1 1 0;min-width:0;min-height:32px;line-height:32px}
+.bt-create-model-row{display:flex;align-items:center;gap:8px}
+.bt-create-model-row .bt-model-trigger[data-wide]{flex:1;min-width:0;width:auto}
+.bt-create-model-configure{flex:none;height:36px;padding:0 12px;white-space:nowrap}
+@media (max-width:440px){.bt-create-model-row{flex-direction:column;align-items:stretch}.bt-create-model-row .bt-model-trigger[data-wide]{width:100%}}
 .bt-create-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
 @media (max-width:440px){.bt-create-row{grid-template-columns:minmax(0,1fr)}}
 .bt-create-preview{display:flex;flex-direction:column;align-items:center;gap:10px}
+.bt-create-preview-row{display:flex;align-items:center;justify-content:center;gap:8px;max-width:100%}
+.bt-create-shuffle{flex:none}
 .bt-create-pop{display:inline-flex;animation:bt-create-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} both}
 @keyframes bt-create-pop{from{transform:scale(.72);opacity:.4}}
 .bt-create-name{font-size:17px;line-height:24px;font-weight:500;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-create-more{border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card);overflow:hidden;box-sizing:border-box}
+.bt-create-more-toggle{width:100%;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border:0;background:none;color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .14s ease}
+.bt-create-more-toggle:hover{background:var(--bt-hover)}
+.bt-create-more-toggle:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-create-more-lead{display:inline-flex;align-items:center;gap:8px;flex:none}
+.bt-create-more-chevron{display:inline-flex;color:var(--bt-ink-2);transition:${spring(SPRING_TAP, "transform")}}
+.bt-create-more-chevron[data-open]{transform:rotate(90deg)}
+.bt-create-more-title{font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink)}
+.bt-create-more-summary{font-size:12px;line-height:16px;color:var(--bt-ink-2);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-create-more-body{display:flex;flex-direction:column;gap:14px;padding:16px;border-top:1px solid var(--bt-line);box-sizing:border-box}
 .bt-create-looks{display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card);box-sizing:border-box}
+.bt-create-more-body .bt-create-looks{padding:0;border:0;border-radius:0;background:none}
 .bt-create-lookbar{justify-content:center}
 .bt-create-foot{display:flex;justify-content:flex-end;gap:10px;padding-top:4px}
 .bt-create-go{height:36px;padding:0 20px}
-@media (prefers-reduced-motion:reduce){.bt-create-card,.bt-create-pop{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-create-card,.bt-create-pop{animation:none}.bt-create-more-chevron{transition:none}}
 .bt-send{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;height:40px;min-width:40px;border-radius:999px;border:0;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:14px;padding:0 14px;text-decoration:none;cursor:pointer;flex:none;white-space:nowrap}
 .bt-send:disabled{opacity:.35;cursor:default}
 .bt-error{padding:0 14px 10px;color:var(--bt-danger);font-size:12px}
@@ -94401,18 +94447,21 @@ var randomLook = (avoid = {}) => {
   const colors = DEFAULT_COLORS.filter((color) => color !== avoid.color);
   return { shape: pick(shapes), color: pick(colors) };
 };
-function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCreated, inline = false }) {
-  const [look, setLook] = (0, import_react88.useState)(() => randomLook());
-  const [image, setImage] = (0, import_react88.useState)(null);
+function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCreated, inline = false, modal = true, initialDraft: initialDraft2 = null, onDraftChange = null }) {
+  const [look, setLook] = (0, import_react88.useState)(() => initialDraft2?.look ?? randomLook());
+  const [image, setImage] = (0, import_react88.useState)(() => initialDraft2?.image ?? null);
   const [library, setLibrary] = (0, import_react88.useState)(false);
-  const [name, setName] = (0, import_react88.useState)(start?.name ?? "");
-  const [mode, setMode] = (0, import_react88.useState)("model");
-  const [model, setModel] = (0, import_react88.useState)(() => startModel(roster));
-  const [agentModel, setAgentModel] = (0, import_react88.useState)("");
-  const [ownLook, setOwnLook] = (0, import_react88.useState)(false);
-  const [effort, setEffort] = (0, import_react88.useState)(void 0);
-  const [agentEffort, setAgentEffort] = (0, import_react88.useState)(void 0);
-  const [pickedPreset, setPickedPreset] = (0, import_react88.useState)(void 0);
+  const [moreOpen, setMoreOpen] = (0, import_react88.useState)(() => Boolean(initialDraft2?.moreOpen));
+  const moreId = (0, import_react88.useId)();
+  const [name, setName] = (0, import_react88.useState)(() => initialDraft2?.name ?? start?.name ?? "");
+  const [mode, setMode] = (0, import_react88.useState)(() => initialDraft2?.mode ?? "model");
+  const defaultModel = startModel(roster);
+  const [model, setModel] = (0, import_react88.useState)(() => initialDraft2?.model || defaultModel);
+  const [agentModel, setAgentModel] = (0, import_react88.useState)(() => initialDraft2?.agentModel ?? "");
+  const [ownLook, setOwnLook] = (0, import_react88.useState)(() => Boolean(initialDraft2?.ownLook));
+  const [effort, setEffort] = (0, import_react88.useState)(() => initialDraft2?.effort);
+  const [agentEffort, setAgentEffort] = (0, import_react88.useState)(() => initialDraft2?.agentEffort);
+  const [pickedPreset, setPickedPreset] = (0, import_react88.useState)(() => initialDraft2?.pickedPreset);
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions);
   const inheritedPreset = presetState(roster.prefs?.defaultBotPreset, presets, dsBotDefault);
   const usableInheritedPreset = !inheritedPreset.pending && !inheritedPreset.missing && inheritedPreset.broken === void 0;
@@ -94424,15 +94473,24 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const portalRef = inline ? void 0 : dialogRef;
   const localAgents = useLocalAgents(mode === "local");
   const [reading, readModels] = useAgentModels(actions);
-  const [role, setRole] = (0, import_react88.useState)("");
-  const [instructions, setInstructions] = (0, import_react88.useState)("");
-  const [workDir, setWorkDir] = (0, import_react88.useState)("");
-  const [extraDirs, setExtraDirs] = (0, import_react88.useState)([]);
+  const [role, setRole] = (0, import_react88.useState)(() => initialDraft2?.role ?? "");
+  const [instructions, setInstructions] = (0, import_react88.useState)(() => initialDraft2?.instructions ?? "");
+  const [workDir, setWorkDir] = (0, import_react88.useState)(() => initialDraft2?.workDir ?? "");
+  const [extraDirs, setExtraDirs] = (0, import_react88.useState)(() => initialDraft2?.extraDirs ?? []);
   const local = mode === "local";
-  const chosen = local ? agentModel : model;
+  const activeModel = model || defaultModel;
+  const chosen = local ? agentModel : activeModel;
   const chosenEffort = local ? agentEffort : effort;
-  useEscape(onBack);
-  useCloseLayer(onBack);
+  const cancel = () => {
+    onDraftChange?.(null);
+    onBack?.();
+  };
+  const closeSheet = () => {
+    onDraftChange?.(null);
+    actions.closeOverlay();
+  };
+  useEscape(cancel, inline || modal);
+  useCloseLayer(cancel, inline || modal);
   const fallbackName = freshBotName(roster, t("New Bot"));
   const finalName = name.trim() || fallbackName;
   const clash = roster.bots.some((bot) => bot.name.toLowerCase() === finalName.toLowerCase());
@@ -94448,6 +94506,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
     setBusy(true);
     try {
       const bot = await actions.createBot(createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? void 0 : pickedPreset, ownLook, sectionId: start?.sectionId }));
+      onDraftChange?.(null);
       onCreated(bot);
     } catch (failure) {
       setError(failure?.message ?? String(failure));
@@ -94478,6 +94537,64 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const createPresetNote = presetError ? t("The preset list could not be loaded.") : pickedPreset === void 0 && inheritedPreset.pending ? t("Loading…") : !agentPreset && (defaultInfo.fallback || defaultInfo.error) ? defaultInfo.description : null;
   const worn = local && chosen !== "" && !ownLook ? agentAvatar(routeOf(chosen))?.image : void 0;
   const previewLook = image ? { ...look, image } : worn ? { ...look, image: worn } : look;
+  const hasApiModels = modelsFor(roster.models).length > 0;
+  const openModels = manageModels(actions);
+  const showConfigureModel = !local && !chosen && !hasApiModels && Boolean(openModels);
+  const configureModel = () => {
+    if (!openModels) return;
+    if (inline) {
+      onDraftChange?.({
+        look,
+        image,
+        moreOpen,
+        name,
+        mode,
+        model: activeModel,
+        agentModel,
+        ownLook,
+        effort,
+        agentEffort,
+        pickedPreset,
+        role,
+        instructions,
+        workDir,
+        extraDirs
+      });
+      openModels();
+      return;
+    }
+    if (actions.openModels) {
+      actions.openModels({ keepNewChat: true });
+      return;
+    }
+    actions.openSettings?.("models", null, { keepNewChat: true });
+  };
+  const collapsedLocalScanning = !moreOpen && local && chosen === "" && (!localAgents.known || localAgents.scanning);
+  const collapsedLocalNote = !moreOpen && local && chosen === "" ? collapsedLocalScanning ? t("Looking for agent CLIs…") : localAgents.agents.length === 0 ? t("No agent CLIs found") : t("Select a local agent in More options.") : null;
+  const presetSummary = pickedPreset === void 0 && inheritedPreset.pending ? t("Loading…") : presetState(agentPreset, presets, dsBotDefault).name;
+  const selectedAgent = local && chosen !== "" ? localAgents.agents.find((agent) => agent.route === routeOf(chosen))?.name ?? (roster.models ?? []).find((item) => routeOf(item.ref) === routeOf(chosen))?.providerName : void 0;
+  const moreSummary = local ? selectedAgent ? `${t("Local agent")} · ${selectedAgent}` : t("Local agent") : `${t("Model API")} · ${presetSummary}`;
+  const modelMenu = (0, import_react88.createElement)(ModelMenu, {
+    bot: { id: "new-bot", name: finalName, model: chosen || void 0, effort: chosenEffort },
+    roster,
+    actions,
+    wide: true,
+    portalRef,
+    onPick: (ref) => {
+      if (local) {
+        if (ref !== agentModel) {
+          setAgentModel(ref);
+          setAgentEffort(void 0);
+        }
+        return;
+      }
+      if (ref !== activeModel) {
+        setModel(ref);
+        setEffort(void 0);
+      }
+    },
+    onPickEffort: (picked) => local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null)
+  });
   const card = (0, import_react88.createElement)(
     "div",
     { className: "bt-create-card" },
@@ -94490,76 +94607,39 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
         { key: `${look.shape}:${look.color}:${previewLook.image ? "photo" : ""}`, className: "bt-create-pop" },
         (0, import_react88.createElement)(BotMark, { look: previewLook, bot: { id: "new-bot" }, size: 88, live: true, gaze: true, pokeable: true })
       ),
-      (0, import_react88.createElement)("span", { className: "bt-create-name" }, finalName)
-    ),
-    (0, import_react88.createElement)(
-      "div",
-      { className: "bt-create-looks" },
-      (0, import_react88.createElement)(CharacterGrid, {
-        look,
-        hasPhoto: Boolean(image),
-        onShape: (shape) => {
-          setImage(null);
-          setOwnLook(true);
-          setLook((current2) => ({ ...current2, shape }));
-        },
-        onColor: (color) => {
-          setImage(null);
-          setOwnLook(true);
-          setLook((current2) => ({ ...current2, color }));
-        }
-      }),
       (0, import_react88.createElement)(
         "div",
-        { className: "bt-actions bt-create-lookbar" },
-        (0, import_react88.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
-          setImage(null);
-          setOwnLook(true);
-          setLook((current2) => randomLook(current2));
-        } }, t("Shuffle")),
-        (0, import_react88.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => fileRef.current?.click() }, image ? t("Replace photo") : t("Upload photo")),
-        (0, import_react88.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", "aria-expanded": library, onClick: () => setLibrary((value) => !value) }, t("Library")),
-        image ? (0, import_react88.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setImage(null) }, t("Remove photo")) : null,
-        (0, import_react88.createElement)("input", { ref: fileRef, type: "file", accept: "image/png,image/jpeg,image/webp,image/gif", hidden: true, onChange: (event) => {
-          const file = event.target.files?.[0];
-          event.target.value = "";
-          upload(file);
-        } })
+        { className: "bt-create-preview-row" },
+        (0, import_react88.createElement)("span", { className: "bt-create-name" }, finalName),
+        !image ? (0, import_react88.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm bt-create-shuffle",
+          onClick: () => {
+            setImage(null);
+            setOwnLook(true);
+            setLook((current2) => randomLook(current2));
+          }
+        }, t("Shuffle")) : null
       )
     ),
-    // The library is a block of its own under the look, not a part of the button row.
-    library ? (0, import_react88.createElement)(AvatarLibraryPanel, { actions, onPick: (entry) => {
-      setImage(entry.image);
-      setLibrary(false);
-    } }) : null,
     (0, import_react88.createElement)(
       "div",
       { className: "bt-create-section" },
       (0, import_react88.createElement)(
-        "div",
-        { className: "bt-create-row" },
-        (0, import_react88.createElement)(
-          "label",
-          { className: "bt-field" },
-          (0, import_react88.createElement)("span", { className: "bt-field-label" }, t("Name")),
-          (0, import_react88.createElement)("input", {
-            className: "bt-input",
-            autoFocus: !inline,
-            value: name,
-            placeholder: fallbackName,
-            maxLength: 40,
-            "aria-label": t("Name"),
-            onChange: (event) => setName(event.target.value),
-            onKeyDown: createOnEnter
-          }),
-          problem2 ? (0, import_react88.createElement)("span", { className: "bt-note bt-danger" }, hostText(problem2)) : clash ? (0, import_react88.createElement)("span", { className: "bt-note bt-danger" }, t("A Bot named {name} already exists", { name: finalName })) : null
-        ),
-        (0, import_react88.createElement)(
-          "label",
-          { className: "bt-field" },
-          (0, import_react88.createElement)("span", { className: "bt-field-label" }, t("Label")),
-          (0, import_react88.createElement)("input", { className: "bt-input", value: role, placeholder: t("Research, admin…"), maxLength: 24, "aria-label": t("Label"), onChange: (event) => setRole(event.target.value), onKeyDown: createOnEnter })
-        )
+        "label",
+        { className: "bt-field" },
+        (0, import_react88.createElement)("span", { className: "bt-field-label" }, t("Name")),
+        (0, import_react88.createElement)("input", {
+          className: "bt-input",
+          autoFocus: !inline,
+          value: name,
+          placeholder: fallbackName,
+          maxLength: 40,
+          "aria-label": t("Name"),
+          onChange: (event) => setName(event.target.value),
+          onKeyDown: createOnEnter
+        }),
+        problem2 ? (0, import_react88.createElement)("span", { className: "bt-note bt-danger" }, hostText(problem2)) : clash ? (0, import_react88.createElement)("span", { className: "bt-note bt-danger" }, t("A Bot named {name} already exists", { name: finalName })) : null
       ),
       (0, import_react88.createElement)(
         "label",
@@ -94567,80 +94647,137 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
         (0, import_react88.createElement)("span", { className: "bt-field-label" }, t("Instructions")),
         (0, import_react88.createElement)("textarea", { className: "bt-input bt-input-area bt-create-instructions", value: instructions, placeholder: t("What this Bot is responsible for…"), "aria-label": t("Instructions"), onChange: (event) => setInstructions(event.target.value) })
       ),
-      (0, import_react88.createElement)(
-        "div",
-        { className: "bt-field" },
-        (0, import_react88.createElement)("span", { className: "bt-field-label" }, t("Working folder")),
-        (0, import_react88.createElement)(FolderMenu, {
-          value: workDir || void 0,
-          extraDirs,
-          multiple: true,
-          wide: true,
-          portalRef,
-          actions,
-          run: runFolder,
-          onCommit: ({ workDir: nextDir = "", extraDirs: nextExtras = [] }) => {
-            setWorkDir(nextDir);
-            setExtraDirs(nextExtras);
-          }
-        })
-      )
-    ),
-    (0, import_react88.createElement)(
-      "div",
-      { className: "bt-create-section" },
-      (0, import_react88.createElement)(RunModeSwitch, { mode, setMode }),
-      local ? (0, import_react88.createElement)(
-        "div",
-        { className: "bt-field" },
-        (0, import_react88.createElement)("span", { className: "bt-field-label" }, t("Local agent")),
-        (0, import_react88.createElement)(CliList, { ...localAgents, selected: routeOf(chosen), onPick: pickAgent, actions })
-      ) : null,
       !local || chosen !== "" ? (0, import_react88.createElement)(
         "div",
         { className: "bt-field" },
         (0, import_react88.createElement)("span", { className: "bt-field-label" }, t("Model"), local && reading ? (0, import_react88.createElement)(ReadingModels) : null),
-        (0, import_react88.createElement)(ModelMenu, { bot: { id: "new-bot", name: finalName, model: chosen || void 0, effort: chosenEffort }, roster, actions, wide: true, portalRef, onPick: (ref) => {
-          if (local) {
-            if (ref !== agentModel) {
-              setAgentModel(ref);
-              setAgentEffort(void 0);
-            }
-            return;
-          }
-          if (ref !== model) {
-            setModel(ref);
-            setEffort(void 0);
-          }
-        }, onPickEffort: (picked) => local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null) }),
-        !chosen ? (0, import_react88.createElement)("span", { className: "bt-note" }, modelsFor(roster.models).length > 0 ? t("Pick a model here, or the Bot asks for one in its chat.") : t("Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later.")) : null
-      ) : null,
-      !local ? (0, import_react88.createElement)(
-        "div",
-        { className: "bt-field" },
-        (0, import_react88.createElement)("span", { className: "bt-field-label" }, t("Agent preset")),
-        (0, import_react88.createElement)(AgentPresetMenu, { value: agentPreset, presets, dsBotDefault, error: presetError, onPick: setPickedPreset, onRefresh: refreshPresets, allowReselect: true, wide: true, portalRef }),
-        createPresetNote ? (0, import_react88.createElement)("span", { className: createPresetError ? "bt-note bt-danger" : "bt-note", role: createPresetError ? "alert" : void 0 }, createPresetNote) : null
+        showConfigureModel ? (0, import_react88.createElement)(
+          "div",
+          { className: "bt-create-model-row" },
+          modelMenu,
+          (0, import_react88.createElement)("button", { type: "button", className: "bt-soft bt-create-model-configure", onClick: configureModel }, t("Configure a model"))
+        ) : modelMenu,
+        !chosen ? (0, import_react88.createElement)("span", { className: "bt-note" }, hasApiModels ? t("Pick a model here, or the Bot asks for one in its chat.") : openModels ? t("Or pick a model in chat later.") : t("Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later.")) : null
       ) : null
     ),
+    (0, import_react88.createElement)(
+      "div",
+      { className: "bt-create-more" },
+      (0, import_react88.createElement)(
+        "button",
+        {
+          type: "button",
+          className: "bt-create-more-toggle",
+          "aria-expanded": moreOpen,
+          "aria-controls": moreOpen ? moreId : void 0,
+          onClick: () => setMoreOpen((open) => !open)
+        },
+        (0, import_react88.createElement)(
+          "span",
+          { className: "bt-create-more-lead" },
+          (0, import_react88.createElement)("span", { className: "bt-create-more-chevron", "data-open": moreOpen || void 0, "aria-hidden": true }, (0, import_react88.createElement)(ChevronRightIcon)),
+          (0, import_react88.createElement)("span", { className: "bt-create-more-title" }, t("More options"))
+        ),
+        !moreOpen ? (0, import_react88.createElement)("span", { className: "bt-create-more-summary" }, moreSummary) : null
+      ),
+      moreOpen ? (0, import_react88.createElement)(
+        "div",
+        { id: moreId, className: "bt-create-more-body" },
+        (0, import_react88.createElement)(
+          "div",
+          { className: "bt-create-looks" },
+          (0, import_react88.createElement)(CharacterGrid, {
+            look,
+            hasPhoto: Boolean(image),
+            onShape: (shape) => {
+              setImage(null);
+              setOwnLook(true);
+              setLook((current2) => ({ ...current2, shape }));
+            },
+            onColor: (color) => {
+              setImage(null);
+              setOwnLook(true);
+              setLook((current2) => ({ ...current2, color }));
+            }
+          }),
+          (0, import_react88.createElement)(
+            "div",
+            { className: "bt-actions bt-create-lookbar" },
+            (0, import_react88.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => fileRef.current?.click() }, image ? t("Replace photo") : t("Upload photo")),
+            (0, import_react88.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", "aria-expanded": library, onClick: () => setLibrary((value) => !value) }, t("Library")),
+            image ? (0, import_react88.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setImage(null) }, t("Remove photo")) : null,
+            (0, import_react88.createElement)("input", { ref: fileRef, type: "file", accept: "image/png,image/jpeg,image/webp,image/gif", hidden: true, onChange: (event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              upload(file);
+            } })
+          )
+        ),
+        // The library is a block of its own under the look, not a part of the button row.
+        library ? (0, import_react88.createElement)(AvatarLibraryPanel, { actions, onPick: (entry) => {
+          setImage(entry.image);
+          setLibrary(false);
+        } }) : null,
+        (0, import_react88.createElement)(
+          "label",
+          { className: "bt-field" },
+          (0, import_react88.createElement)("span", { className: "bt-field-label" }, t("Label")),
+          (0, import_react88.createElement)("input", { className: "bt-input", value: role, placeholder: t("Research, admin…"), maxLength: 24, "aria-label": t("Label"), onChange: (event) => setRole(event.target.value), onKeyDown: createOnEnter })
+        ),
+        (0, import_react88.createElement)(
+          "div",
+          { className: "bt-field" },
+          (0, import_react88.createElement)("span", { className: "bt-field-label" }, t("Working folder")),
+          (0, import_react88.createElement)(FolderMenu, {
+            value: workDir || void 0,
+            extraDirs,
+            multiple: true,
+            wide: true,
+            portalRef,
+            actions,
+            run: runFolder,
+            onCommit: ({ workDir: nextDir = "", extraDirs: nextExtras = [] }) => {
+              setWorkDir(nextDir);
+              setExtraDirs(nextExtras);
+            }
+          })
+        ),
+        (0, import_react88.createElement)(RunModeSwitch, { mode, setMode }),
+        local ? (0, import_react88.createElement)(
+          "div",
+          { className: "bt-field" },
+          (0, import_react88.createElement)("span", { className: "bt-field-label" }, t("Local agent")),
+          (0, import_react88.createElement)(CliList, { ...localAgents, selected: routeOf(chosen), onPick: pickAgent, actions })
+        ) : null,
+        !local ? (0, import_react88.createElement)(
+          "div",
+          { className: "bt-field" },
+          (0, import_react88.createElement)("span", { className: "bt-field-label" }, t("Agent preset")),
+          (0, import_react88.createElement)(AgentPresetMenu, { value: agentPreset, presets, dsBotDefault, error: presetError, onPick: setPickedPreset, onRefresh: refreshPresets, allowReselect: true, wide: true, portalRef }),
+          createPresetNote ? (0, import_react88.createElement)("span", { className: createPresetError ? "bt-note bt-danger" : "bt-note", role: createPresetError ? "alert" : void 0 }, createPresetNote) : null
+        ) : null
+      ) : null
+    ),
+    !moreOpen && !local && createPresetError && createPresetNote ? (0, import_react88.createElement)("span", { className: "bt-note bt-danger", role: "alert" }, createPresetNote) : null,
+    collapsedLocalNote ? (0, import_react88.createElement)("span", { className: collapsedLocalScanning ? "bt-note" : "bt-note bt-danger", role: "alert" }, collapsedLocalNote) : null,
     error ? (0, import_react88.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, error) : null,
     (0, import_react88.createElement)(
       "div",
       { className: "bt-create-foot" },
-      (0, import_react88.createElement)("button", { type: "button", className: "bt-soft", onClick: onBack }, canGoBack ? t("Back") : t("Cancel")),
+      (0, import_react88.createElement)("button", { type: "button", className: "bt-soft", onClick: cancel }, canGoBack ? t("Back") : t("Cancel")),
       (0, import_react88.createElement)("button", { type: "button", className: "bt-send bt-create-go", disabled: blocked, onClick: () => void create() }, busy ? t("Creating…") : t("Create"))
     )
   );
   if (inline) return (0, import_react88.createElement)("div", { className: "bt-create-inline", role: "group", "aria-label": t("Create Bot") }, card);
   return (0, import_react88.createElement)(
     Dialog,
-    { variant: "sheet", ariaModal: true, dismiss: "none", dialogRef, label: t("Create Bot"), className: "bt-create" },
+    { variant: "sheet", ariaModal: modal, dismiss: "none", dialogRef, label: t("Create Bot"), className: "bt-create" },
     (0, import_react88.createElement)(
       "div",
       { className: "bt-create-head" },
-      canGoBack ? (0, import_react88.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back to new chat"), onClick: onBack }, (0, import_react88.createElement)(ChevronLeftIcon)) : (0, import_react88.createElement)("span", { className: "bt-create-gap" }),
+      canGoBack ? (0, import_react88.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back to new chat"), onClick: cancel }, (0, import_react88.createElement)(ChevronLeftIcon)) : (0, import_react88.createElement)("span", { className: "bt-create-gap" }),
       (0, import_react88.createElement)("span", { className: "bt-create-title" }, t("Create Bot")),
-      (0, import_react88.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Close"), onClick: () => actions.closeOverlay() }, (0, import_react88.createElement)(CloseIcon))
+      (0, import_react88.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Close"), onClick: closeSheet }, (0, import_react88.createElement)(CloseIcon))
     ),
     (0, import_react88.createElement)("div", { className: "bt-create-body" }, card)
   );
@@ -110636,7 +110773,7 @@ function settingsRoutePage(route, env) {
   const { bot, room: room2, section, provider } = route;
   if (section) return (0, import_react111.createElement)("div", { className: "bt-dsh-section", "data-page": section.id }, dsh.renderSlot("settings.section", { close, subTarget: route.sub, openModels: () => actions.openSettings("models") }, { only: section.id }));
   if (route.engine) return (0, import_react111.createElement)("div", { className: "bt-dsh-section" }, dsh.renderSlot("settings.section", { close, subTarget: route.sub, jump: env.jump }, { only: "plugins" }));
-  if (route.creatingBot) return (0, import_react111.createElement)("div", { className: "bt-settings-form" }, (0, import_react111.createElement)(CreateBot, { roster, actions, inline: true, onBack: () => actions.openSettings("bots"), onCreated: (created) => actions.openSettings("bots", created.id) }));
+  if (route.creatingBot) return (0, import_react111.createElement)("div", { className: "bt-settings-form" }, (0, import_react111.createElement)(CreateBot, { roster, actions, inline: true, initialDraft: env.createBotDraft, onDraftChange: env.setCreateBotDraft, onBack: () => actions.openSettings("bots"), onCreated: (created) => actions.openSettings("bots", created.id) }));
   if (provider) return (0, import_react111.createElement)(ProviderPage, { key: provider, route: provider, actions, roster });
   if (route.connector) return (0, import_react111.createElement)(ConnectorsPage, { key: route.connector, route: route.connector, routeStateRef: env.connectorStateRef, actions, roster });
   if (bot) return (0, import_react111.createElement)("div", { className: "bt-settings-form" }, (0, import_react111.createElement)(BotSettingsForm, { key: bot.id, bot, roster, actions, run: run2 }));
@@ -110694,6 +110831,7 @@ function useLive2({ env, start }) {
   const [error, setError] = (0, import_react112.useState)("");
   const pluginsView = (0, import_react112.useRef)(env.plugins ?? null);
   const connectorStateRef = (0, import_react112.useRef)({ nav: null, scrollTop: null });
+  const [createBotDraft, setCreateBotDraft] = (0, import_react112.useState)(null);
   const at3 = trail.at(-1);
   const go = (0, import_react112.useCallback)((page, id = null) => setTrail((list) => {
     const back = list.findIndex((one) => one.page === page && (one.id ?? null) === id);
@@ -110716,7 +110854,7 @@ function useLive2({ env, start }) {
       setError("");
       setTrail((list) => list.slice(0, -1));
     },
-    env: { ...env, actions, run: run2, pluginsView, connectorStateRef, jump: trail.length },
+    env: { ...env, actions, run: run2, pluginsView, connectorStateRef, createBotDraft, setCreateBotDraft, jump: trail.length },
     error: error ? (0, import_react112.createElement)("div", { className: "bt-error", role: "alert" }, error) : null
   };
 }
@@ -110905,6 +111043,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   const scrollRef = (0, import_react113.useRef)(null);
   const pluginsView = (0, import_react113.useRef)(null);
   const connectorStateRef = (0, import_react113.useRef)({ nav: null, scrollTop: null });
+  const [createBotDraft, setCreateBotDraft] = (0, import_react113.useState)(null);
   const tourNonceRef = (0, import_react113.useRef)(1);
   const tourRef = (0, import_react113.useRef)(tour);
   tourRef.current = tour;
@@ -110954,6 +111093,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     setTour(null);
   }, []);
   const close = (0, import_react113.useCallback)(() => {
+    setCreateBotDraft(null);
     connectorStateRef.current.nav = null;
     connectorStateRef.current.scrollTop = null;
     dismissTour();
@@ -111081,6 +111221,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   (0, import_react113.useEffect)(() => {
     if (leaving) {
       pendingSettingRef.current = null;
+      setCreateBotDraft(null);
       connectorStateRef.current.nav = null;
       connectorStateRef.current.scrollTop = null;
       clearSearchHighlight();
@@ -111526,6 +111667,8 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     jump,
     pluginsView,
     connectorStateRef,
+    createBotDraft,
+    setCreateBotDraft,
     startTour: () => startTour("full"),
     openAdvanced: advancedToken,
     openMoreColors: moreColorsToken,
@@ -112391,7 +112534,10 @@ var SETTINGS_LOOK_CSS = `
 .bt-intent .bt-about-hero{padding:4px 0;border:0;background:none;box-shadow:none}
 .bt-intent :is(.bt-plugins-page,.bt-apps){gap:24px}
 /* The form for a new Bot: its looks in two lines instead of a screen of them. */
-.bt-intent :is(.bt-create-looks,.bt-create-section){padding:0;border:0;border-radius:0;background:none}
+.bt-intent :is(.bt-create-looks,.bt-create-section,.bt-create-more){padding:0;border:0;border-radius:0;background:none}
+.bt-intent .bt-create-more{padding-top:4px;border-top:1px solid var(--bt-line);overflow:visible}
+.bt-intent .bt-create-more-toggle{width:calc(100% + 24px);margin-inline:-12px;padding:12px;border-radius:10px}
+.bt-intent .bt-create-more-body{padding:12px 0 0;border-top:0}
 .bt-intent .bt-create-looks .bt-shapes{grid-template-columns:repeat(auto-fill,minmax(80px,1fr))}
 .bt-intent .bt-create-looks .bt-colors{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}
 .bt-intent .bt-pv-row-name{font-size:13px;line-height:18px}
@@ -125186,7 +125332,7 @@ var PASTE_CSS = `
 // src/client/new-chat.js
 var import_react139 = require("react");
 init_i18n();
-function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
+function NewChat({ mode, sectionId = null, paneLeft, modal = true, roster, actions }) {
   const [query, setQuery] = (0, import_react139.useState)("");
   const [picked, setPicked] = (0, import_react139.useState)([]);
   const [group, setGroup] = (0, import_react139.useState)(mode === "group");
@@ -125267,9 +125413,8 @@ function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
     setDraft({ name: query.trim() !== "" && !exact ? query.trim() : "", fromList: true, sectionId });
   };
   const created = (bot) => {
-    close();
     actions.openSession(bot.id);
-    actions.showDetails(bot.id, "settings");
+    close();
   };
   const makeGroup = async () => {
     if (admin === null || picked.length === 0) return;
@@ -125344,6 +125489,7 @@ ${listed}`, { axis: "y", ...QUICK_EDGES });
         start: draft,
         brief: draftText().trim(),
         canGoBack: draft.fromList,
+        modal,
         onBack: draft.fromList ? () => {
           setDraft(null);
           setTimeout(() => inputRef.current?.focus());
@@ -125364,7 +125510,7 @@ ${listed}`, { axis: "y", ...QUICK_EDGES });
     { className: "bt-pane", style: { left: paneLeft } },
     (0, import_react139.createElement)(
       Dialog,
-      { variant: "sheet", ariaModal: true, label: mode === "search" ? t("Search") : t("New chat"), onClose: close, className: "bt-newchat" },
+      { variant: "sheet", ariaModal: modal, label: mode === "search" ? t("Search") : t("New chat"), onClose: close, className: "bt-newchat" },
       (0, import_react139.createElement)(
         "div",
         { className: "bt-to-wrap" },
@@ -132273,7 +132419,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
       reset: `${ui.newChat}:${ui.newChatSection ?? ""}`,
       onDismiss: () => (actions.closeNewChat ?? actions.closeOverlay)?.(),
       actions
-    }, (0, import_react_dom26.createPortal)((0, import_react153.createElement)(NewChat, { key: `${ui.newChat}:${ui.newChatSection ?? ""}`, mode: ui.newChat, sectionId: ui.newChatSection ?? null, paneLeft: layout.column, roster, actions }), document.body)) : null,
+    }, (0, import_react_dom26.createPortal)((0, import_react153.createElement)(NewChat, { key: `${ui.newChat}:${ui.newChatSection ?? ""}`, mode: ui.newChat, sectionId: ui.newChatSection ?? null, paneLeft: layout.column, modal: !ui.settings && !settings, roster, actions }), document.body)) : null,
     ui.inbox === true && !ui.newChat ? (0, import_react153.createElement)(OverlayBoundary, {
       name: "inbox",
       reset: "inbox",
