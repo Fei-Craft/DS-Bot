@@ -1224,8 +1224,9 @@ export function install(rt) {
       lastActiveAt.delete(sessionId)
       return false
     }
+    if (rt.isSessionReleaseDeferred?.(sessionId) === true) return false
     if (archived) {
-      return handle.agent?.status === 'idle' && rt.isSessionReleaseDeferred?.(sessionId) !== true
+      return handle.agent?.status === 'idle'
     }
     if (isSessionBusySync(sessionId, handle.agent)) return false
     // Actively viewed UI sessions stay warm even under `forceIds` unless explicitly
@@ -1396,7 +1397,7 @@ export function install(rt) {
     if (reason !== 'idle-unload' && owned.has(id) && isArchivedSession(id)) {
       scheduleArchivedDispose(id)
     }
-  }, { includeActiveOwnerOnArchive: true })
+  }, { includeActiveOwnerOnArchive: true, notifyOnRetroactiveFlush: true })
 
   ctx.on?.('session/event', (session) => {
     const id = session?.id

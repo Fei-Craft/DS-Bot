@@ -8,7 +8,7 @@ import { serviceOf } from './services.js'
 export function install(rt) {
   const { ctx } = rt
   const preListeners = new Set()
-  /** @type {Map<Function, {includeActiveOwnerOnArchive: boolean}>} */
+  /** @type {Map<Function, {includeActiveOwnerOnArchive: boolean, notifyOnRetroactiveFlush: boolean}>} */
   const listeners = new Map()
   const unarchivingListeners = new Set()
   const pendingReleases = new Map()
@@ -73,15 +73,18 @@ export function install(rt) {
   /**
    * Subscribe to permanent or idle session release.
    * @param {(sessionId: string, info: { agent: any, reason: string }) => any} listener
-   * @param {{ beforeSiblings?: boolean, includeActiveOwnerOnArchive?: boolean }} [options]
+   * @param {{ beforeSiblings?: boolean, includeActiveOwnerOnArchive?: boolean, notifyOnRetroactiveFlush?: boolean }} [options]
    */
-  function onSessionReleased(listener, { beforeSiblings = false, includeActiveOwnerOnArchive = false } = {}) {
+  function onSessionReleased(listener, { beforeSiblings = false, includeActiveOwnerOnArchive = false, notifyOnRetroactiveFlush = false } = {}) {
     if (disposed || typeof listener !== 'function') return () => {}
     if (beforeSiblings) {
       preListeners.add(listener)
       return () => { preListeners.delete(listener) }
     }
-    listeners.set(listener, { includeActiveOwnerOnArchive: Boolean(includeActiveOwnerOnArchive) })
+    listeners.set(listener, {
+      includeActiveOwnerOnArchive: Boolean(includeActiveOwnerOnArchive),
+      notifyOnRetroactiveFlush: Boolean(notifyOnRetroactiveFlush),
+    })
     return () => { listeners.delete(listener) }
   }
 
@@ -165,7 +168,33 @@ export function install(rt) {
   function flushDeferredSessionRelease(sessionId, { deferMicrotask = false, reason } = {}) {
     if (disposed || typeof sessionId !== 'string' || sessionId === '') return false
     const deferred = deferredSiblingReleases.get(sessionId)
-    if (deferred === undefined) return false
+    if (deferred === undefined) {
+      const selectRetroactive = () => {
+        const selected = []
+        for (const [listener, meta] of listeners.entries()) {
+          if (meta?.notifyOnRetroactiveFlush === true) selected.push(listener)
+        }
+        return selected
+      }
+      const retroactiveListeners = selectRetroactive()
+      if (retroactiveListeners.length === 0) return false
+      const effectiveReason = reason ?? 'released'
+      if (deferMicrotask) {
+        const scheduled = Promise.resolve().then(() => {
+          if (disposed || rt.isSessionReleaseDeferred?.(sessionId) === true) return
+          const toDispatch = selectRetroactive()
+          if (toDispatch.length === 0) return
+          const agent = liveAgentOf(sessionId)
+          return dispatchListeners(toDispatch, sessionId, { agent, reason: effectiveReason })
+        })
+        trackPendingRelease(sessionId, scheduled)
+        return true
+      }
+      markPreListenerFlushed(sessionId, retroactiveListeners, effectiveReason)
+      const agent = liveAgentOf(sessionId)
+      dispatchListeners(retroactiveListeners, sessionId, { agent, reason: effectiveReason })
+      return true
+    }
     const effectiveReason = resolveFlushReason(deferred.reason, reason)
     if (deferMicrotask) {
       const entry = deferred

@@ -1843,6 +1843,12 @@ export function install(rt) {
     clearPreStepAcceptedContinuations(sessionId)
   }
 
+  const isUnarchivableReleaseReason = (releaseReason) => (
+    releaseReason === undefined
+    || releaseReason === 'archived'
+    || releaseReason === 'task-archived'
+  )
+
   function cancelPendingReleaseReconciles(sessionId) {
     const tokens = pendingReleaseReconciles.get(sessionId)
     if (tokens === undefined) return
@@ -2095,7 +2101,10 @@ export function install(rt) {
               }
               if (paused !== undefined) {
                 if (paused.wokenParents?.length > 0) kickSchedulerSafe()
-                if (!archiveRelease && (entry?.flushFailed === true || entry?.removeFailed === true)) {
+                if (entry?.unarchivedAfterRelease === true
+                  && !isSessionKnownArchived(sessionId)
+                  && isUnarchivableReleaseReason(effectiveReason)
+                  && (entry?.flushFailed === true || entry?.removeFailed === true)) {
                   scheduleUnarchivedHeldRetry(sessionId, workId)
                 }
               }
@@ -2369,7 +2378,11 @@ export function install(rt) {
             }
             if (paused !== undefined) {
               if (paused.wokenParents?.length > 0) kickSchedulerSafe()
-              if (!isSessionKnownArchived(sessionId) && (flushFailed || removeFailed)) {
+              const effectiveEntryReason = entry?.releaseReason ?? releaseReason
+              if (entry?.unarchivedAfterRelease === true
+                && !isSessionKnownArchived(sessionId)
+                && isUnarchivableReleaseReason(effectiveEntryReason)
+                && (flushFailed || removeFailed)) {
                 scheduleUnarchivedHeldRetry(sessionId, workId)
               }
             }
@@ -2407,12 +2420,7 @@ export function install(rt) {
     if (!deferredReleaseSessions.has(sessionId)) return false
     if ((unwindingCancelledSessions.get(sessionId)?.size ?? 0) > 0) return false
     if ((pendingDeferredEvictionSweeps.get(sessionId)?.size ?? 0) > 0) return false
-    const preWakeEntries = inFlightPreWakeAdoptions.get(sessionId)
-    if (preWakeEntries !== undefined
-      && serviceOf(ctx, 'agents')?.get?.(sessionId) !== undefined
-      && [...preWakeEntries].some(entry => entry.parkedInLiveInbox === true)) {
-      return false
-    }
+    if ((inFlightPreWakeAdoptions.get(sessionId)?.size ?? 0) > 0) return false
     if (activeClaims.get(sessionId) !== undefined) return false
     return !hasOpenDirectTurnEvidenceOnLiveAgent(sessionId, endedTurn, { ignoreDeliveryKey })
   }
@@ -2669,11 +2677,9 @@ export function install(rt) {
     const evictionSweepActive = (pendingDeferredEvictionSweeps.get(sessionId)?.size ?? 0) > 0
     const deferredDirectTurnActive = deferredReleaseSessions.has(sessionId)
       && hasOpenDirectTurnEvidenceOnLiveAgent(sessionId)
-    const preWakeParkedActive = liveAgent !== undefined
-      && preWakeEntries !== undefined
-      && [...preWakeEntries].some(entry => entry.parkedInLiveInbox === true)
+    const preWakeActive = (preWakeEntries?.size ?? 0) > 0
 
-    if (retainClaim !== undefined || retainTurnEvidence || unwindingCancelActive || evictionSweepActive || deferredDirectTurnActive || preWakeParkedActive) {
+    if (retainClaim !== undefined || retainTurnEvidence || unwindingCancelActive || evictionSweepActive || deferredDirectTurnActive || preWakeActive) {
       recordDeferredReleaseSession(sessionId, reason ?? 'released')
       // Clear unrelated claims, note cache, held adoptions, and retry timers at once
       // without triggering `retryHeldAdoptions(sessionId)` on the retired session,
@@ -2791,6 +2797,10 @@ export function install(rt) {
     if (typeof workId !== 'string' || workId === '' || typeof deliveryKey !== 'string' || deliveryKey === '') {
       return Promise.resolve('skipped')
     }
+    if (!isUnarchivableReleaseReason(work?.pauseDetail?.releaseReason)) {
+      clearUnarchivedHeldRetry(workId)
+      return Promise.resolve('skipped')
+    }
     const existing = inFlightUnarchivedHeldRecoveries.get(workId)
     if (existing !== undefined) {
       if (existing.sessionGuard?.isValid?.() === true || !sessionGuard?.isValid?.()) {
@@ -2843,6 +2853,7 @@ export function install(rt) {
         && row.status === 'needs_verification'
         && row.pauseReason === 'session_released_while_held'
         && row.pauseDetail?.sessionId === sessionId
+        && isUnarchivableReleaseReason(row.pauseDetail?.releaseReason)
         && (row.pauseDetail?.deliveryKey ?? row.activeDeliveryKey) === deliveryKey
       )
       let currentRow
@@ -3124,7 +3135,11 @@ export function install(rt) {
         continue
       }
       const releaseReason = work.pauseDetail?.releaseReason
-      const archivePaused = releaseReason === undefined || releaseReason === 'archived' || releaseReason === 'task-archived'
+      const archivePaused = isUnarchivableReleaseReason(releaseReason)
+      if (!archivePaused) {
+        clearUnarchivedHeldRetry(work.workId)
+        continue
+      }
       let retry = unarchivedHeldRetryState.get(work.workId)
       let retryClearedForForce = false
       if (retry?.terminal === true) {
@@ -7748,6 +7763,7 @@ export function install(rt) {
                         work: { ...latest },
                         deliveryStatus: status ?? { status: 'queued' },
                         releaseReason: 'archived',
+                        unarchivedAfterRelease: true,
                         parkedInLiveInbox: false,
                         ...detailFlag,
                       }], { releaseReason: 'archived' })
@@ -10507,6 +10523,17 @@ export function install(rt) {
     let preWakeSet = inFlightPreWakeAdoptions.get(sessionId)
     if (preWakeSet === undefined) inFlightPreWakeAdoptions.set(sessionId, preWakeSet = new Set())
     preWakeSet.add(preWakeRelease)
+    let preWakeRegistered = true
+    const clearPreWakeRegistration = () => {
+      if (!preWakeRegistered) return false
+      preWakeRegistered = false
+      preWakeRelease.parkedInLiveInbox = false
+      preWakeSet.delete(preWakeRelease)
+      if (preWakeSet.size === 0 && inFlightPreWakeAdoptions.get(sessionId) === preWakeSet) {
+        inFlightPreWakeAdoptions.delete(sessionId)
+      }
+      return true
+    }
 
     // Pre-wake permanent release while awaiting capabilities/hydration: retain ONLY when
     // THIS work provably owns a live turn on `sessionId` (committed delivery evidence,
@@ -10516,7 +10543,7 @@ export function install(rt) {
     // if removal/flush fails or the live Agent has already started draining it, retain
     // deferred-release ownership instead of pausing live execution into a zombie turn.
     const releasePreWakeClaimAndMaybeFinalize = ({ deferFinalize = false } = {}) => {
-      preWakeRelease.parkedInLiveInbox = false
+      clearPreWakeRegistration()
       if (activeClaims.get(sessionId) === claimRecord) {
         claimRecord.admitted = false
         claimRecord.preWakeAdoption = false
@@ -10582,14 +10609,17 @@ export function install(rt) {
         }
       }
       const routePauseBusy = (entry) => {
+        const taggedEntry = preWakeRelease.unarchivedAfterRelease === true
+          ? { ...entry, unarchivedAfterRelease: true }
+          : entry
         if (deferredReleaseSessions.has(sessionId)) {
           let byWork = deferredEvictedHeldAdoptions.get(sessionId)
           if (byWork === undefined) deferredEvictedHeldAdoptions.set(sessionId, byWork = new Map())
-          byWork.set(work.workId, entry)
+          byWork.set(work.workId, taggedEntry)
           releasePreWakeClaimAndMaybeFinalize({ deferFinalize: true })
         } else {
           releasePreWakeClaimAndMaybeFinalize()
-          pendingBusyReleaseReconcile = entry
+          pendingBusyReleaseReconcile = taggedEntry
         }
       }
       let liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
@@ -11098,6 +11128,7 @@ export function install(rt) {
         const msg = createUserMessage({ content: parked.content, source: parked.source })
         const caps = dshCapabilities(agent)
         preWakePhase = false
+        clearPreWakeRegistration()
         sendAttempted = true
         claimRecord.admitted = true
         claimRecord.verifyingSend = true
@@ -11138,12 +11169,14 @@ export function install(rt) {
       releaseClaimRecord(sessionId, claimRecord, { deferFinalize: true })
       if (!hasDispatchLease(coordDb, dispatchLease)) {
         preWakePhase = false
+        clearPreWakeRegistration()
         maybeFinalizeDeferredSessionRelease(sessionId)
         return { adopted: false, woken: false }
       }
       const rechecked = await queryDeliveryStatusCancellable(sessionId, { idempotencyKey: key }, activationTimeoutMs())
       if (!sessionGuard.isValid() || isSessionKnownArchived(sessionId)) return await handleArchivedOrReleasedPreWake(rechecked)
       preWakePhase = false
+      clearPreWakeRegistration()
       if (!hasDispatchLease(coordDb, dispatchLease)) {
         maybeFinalizeDeferredSessionRelease(sessionId)
         return { adopted: false, woken: false }
@@ -11495,15 +11528,10 @@ export function install(rt) {
       }
       return { adopted: false, woken: false }
     } finally {
-      const wasHoldingPreWake = preWakeRelease.parkedInLiveInbox === true
-      preWakeRelease.parkedInLiveInbox = false
-      preWakeSet.delete(preWakeRelease)
-      if (preWakeSet.size === 0 && inFlightPreWakeAdoptions.get(sessionId) === preWakeSet) {
-        inFlightPreWakeAdoptions.delete(sessionId)
-      }
+      const wasRegistered = clearPreWakeRegistration()
       claimRecord.verifyingSend = false
       endWorkDispatch(work.workId)
-      if ((pendingFinalizeAfterDispatch || wasHoldingPreWake) && !disposed && deferredReleaseSessions.has(sessionId)) {
+      if ((pendingFinalizeAfterDispatch || wasRegistered) && !disposed && deferredReleaseSessions.has(sessionId)) {
         maybeFinalizeDeferredSessionRelease(sessionId)
       }
       if (pendingBusyReleaseReconcile !== undefined && !disposed) {

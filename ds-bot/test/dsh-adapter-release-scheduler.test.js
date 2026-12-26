@@ -8053,7 +8053,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     rt.coordDb.pauseWork(work.workId, {
       status: 'needs_verification',
       reason: 'session_released_while_held',
-      detail: { sessionId: sid, deliveryKey: 'dk-r8-p13', releaseReason: 'released', deliveryStatus: 'queued' },
+      detail: { sessionId: sid, deliveryKey: 'dk-r8-p13', releaseReason: 'archived', deliveryStatus: 'queued' },
     })
 
     // 1. First unarchive launches recoverUnarchivedHeldWork (run1) and blocks in resolveAgent.
@@ -8098,7 +8098,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     rt.coordDb.pauseWork(wRun.workId, {
       status: 'needs_verification',
       reason: 'session_released_while_held',
-      detail: { sessionId: sidRun, deliveryKey: 'dk-r8-p21', releaseReason: 'released', deliveryStatus: 'queued', removeFailed: true },
+      detail: { sessionId: sidRun, deliveryKey: 'dk-r8-p21', releaseReason: 'archived', deliveryStatus: 'queued', removeFailed: true },
     })
     await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sidRun })
     await new Promise(resolve => setTimeout(resolve, 30))
@@ -8323,7 +8323,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       rt.coordDb.pauseWork(w.workId, {
         status: 'needs_verification',
         reason: 'session_released_while_held',
-        detail: { sessionId: sid, deliveryKey: dk, releaseReason: 'released', deliveryStatus: 'queued', removeFailed: true },
+        detail: { sessionId: sid, deliveryKey: dk, releaseReason: 'archived', deliveryStatus: 'queued', removeFailed: true },
       })
     }
 
@@ -8342,13 +8342,13 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     await rt.reconcileScheduler()
     await new Promise(resolve => setTimeout(resolve, 30))
 
-    // Prove w1's stale retry entry was pruned: re-pause w1 as non-archive 'released' without workspaceRegistry.
-    // Because hasRegistry is false and releaseReason is 'released', recoverUnarchivedHeldWorks ONLY polls
+    // Prove w1's stale retry entry was pruned: re-pause w1 without workspaceRegistry.
+    // Because hasRegistry is false, recoverUnarchivedHeldWorks ONLY polls
     // works that still have a stale entry in unarchivedHeldRetryState.
     rt.coordDb.pauseWork(w1.workId, {
       status: 'needs_verification',
       reason: 'session_released_while_held',
-      detail: { sessionId: sid, deliveryKey: 'dk-r9-d1', releaseReason: 'released', deliveryStatus: 'queued' },
+      detail: { sessionId: sid, deliveryKey: 'dk-r9-d1', releaseReason: 'archived', deliveryStatus: 'queued' },
     })
 
     const callsBefore = d2Calls
@@ -9639,5 +9639,327 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(after.pauseReason, 'session_released_while_held')
     assert.equal(after.pauseDetail?.inboxRemoved, true, 'preserving release reconcile sweep must keep inboxRemoved: true on pauseWork')
     assert.equal(ag.inbox.nextTurn.length, 0)
+  })
+
+  it('Round 14 P1-1: cold pre-wake adoption defers sibling release across archive and retroactive flush notifies session-pool without double-firing siblings', async () => {
+    // Subcase A: Cold/non-parked inFlightPreWakeAdoptions defers sibling release across workspace/session-archived.
+    {
+      const agents = new Map()
+      const { ctx, rt } = makeHarness({ agents })
+      const archivedSet = new Set()
+      ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+      ctx.sessionController.deliveryStatus = async () => ({ status: 'not_found', consumed: false })
+      const siblingCalls = []
+      rt.onSessionReleased((sid, info) => { siblingCalls.push({ sid, reason: info.reason }) })
+
+      const sidCold = 'sess-r14-p11-cold'
+      let signalResolveEntered
+      let releaseResolve
+      const resolveEntered = new Promise(resolve => { signalResolveEntered = resolve })
+      const resolveGate = new Promise(resolve => { releaseResolve = resolve })
+      rt.resolveAgent = async (id) => {
+        if (id === sidCold) {
+          signalResolveEntered()
+          await resolveGate
+        }
+        const ag = makeFakeAgent(id, { status: 'idle', queueInInbox: true })
+        agents.set(id, ag)
+        return ag
+      }
+
+      const { work: wCold } = createStrandedRunningWork(rt.coordDb, {
+        botId: 'b-r14-cold',
+        sessionId: sidCold,
+        deliveryKey: 'dk-r14-cold',
+        withUnreadFollowUp: false,
+      })
+      const adoptPromise = rt.adoptActiveDelivery(wCold, sidCold, { status: 'queued' })
+      await resolveEntered
+
+      // Archive while cold pre-wake hydration is in flight (no liveAgent, parkedInLiveInbox === false).
+      archivedSet.add(sidCold)
+      ctx.emit('workspace/session-archived', { sessionId: sidCold })
+      assert.equal(rt.isSessionReleaseDeferred(sidCold), true, 'cold pre-wake adoption must defer archive release')
+      assert.equal(siblingCalls.filter(c => c.sid === sidCold).length, 0, 'sibling release must wait for cold pre-wake decision')
+
+      releaseResolve()
+      await adoptPromise
+      await new Promise(resolve => setTimeout(resolve, 40))
+
+      assert.equal(rt.isSessionReleaseDeferred(sidCold), false, 'deferred release must finalize once cold pre-wake completes')
+      assert.deepEqual(siblingCalls.filter(c => c.sid === sidCold), [{ sid: sidCold, reason: 'archived' }])
+    }
+
+    // Subcase B: Retroactive flushDeferredSessionRelease notifies session-pool without double-firing regular siblings.
+    {
+      const agents = new Map()
+      const { home, ctx, rt } = makeHarness({ agents })
+      const archivedSet = new Set()
+      ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+      ctx.sessionController = { capabilities: {}, deliveryStatus: async () => ({ status: 'not_found', consumed: false }) }
+      const disposedIds = []
+      const agentsSvc = {
+        get: id => agents.get(id),
+        list: () => [...agents.values()],
+        async create({ sessionId }) {
+          const ag = makeFakeAgent(sessionId, { status: 'running', queueInInbox: true })
+          agents.set(sessionId, ag)
+          return {
+            agent: ag,
+            async dispose() {
+              disposedIds.push(sessionId)
+              agents.delete(sessionId)
+              ctx.emit('agent/disposed', { agent: ag })
+            },
+          }
+        },
+        async resume() { throw new Error('unexpected resume') },
+      }
+      const origGet = ctx.get.bind(ctx)
+      ctx.get = (name) => {
+        if (name === 'agents') return agentsSvc
+        if (name === 'sessions') return ctx.sessions
+        if (name === 'sessionQuery') return { async observeSession() { return {} } }
+        if (name === 'agentDefaultModel') return { currentSelection: () => undefined }
+        return origGet(name)
+      }
+      installSessionPool(rt)
+
+      const regularCalls = []
+      rt.onSessionReleased((sid, info) => { regularCalls.push({ sid, reason: info.reason }) })
+      const retroactiveCalls = []
+      rt.onSessionReleased((sid, info) => { retroactiveCalls.push({ sid, reason: info.reason }) }, { notifyOnRetroactiveFlush: true })
+
+      const { sessionId } = await rt.createManagedSession({ cwd: home })
+      const ag = agents.get(sessionId)
+      archivedSet.add(sessionId)
+
+      // Initial archive release runs while agent is running without deferredSiblingReleases;
+      // regular sibling listener fires once and session-pool skips disposal because agent is running.
+      rt.releaseSession(sessionId, { reason: 'archived' })
+      await new Promise(resolve => setTimeout(resolve, 20))
+      assert.equal(regularCalls.filter(c => c.sid === sessionId).length, 1)
+      assert.equal(retroactiveCalls.filter(c => c.sid === sessionId).length, 1)
+      assert.equal(disposedIds.includes(sessionId), false)
+
+      // Agent becomes idle and a retroactive flushDeferredSessionRelease fires with no deferredSiblingReleases entry:
+      // session-pool + notifyOnRetroactiveFlush listeners are notified, while regular siblings are NOT dispatched by the flush.
+      ag.status = 'idle'
+      assert.equal(rt.flushDeferredSessionRelease(sessionId, { reason: 'archived' }), true)
+      assert.equal(regularCalls.filter(c => c.sid === sessionId).length, 1, 'retroactive flush must NOT double-fire regular sibling listeners')
+      assert.equal(retroactiveCalls.filter(c => c.sid === sessionId).length, 2, 'retroactive flush must notify notifyOnRetroactiveFlush listeners')
+      await new Promise(resolve => setTimeout(resolve, 40))
+
+      assert.equal(disposedIds.includes(sessionId), true, 'retroactive flush must notify session-pool to dispose idle archived handle')
+
+      // Also verify deferMicrotask: true retroactive flush dispatches ONLY notifyOnRetroactiveFlush listeners.
+      const otherSid = 'sess-r14-p11-microtask'
+      assert.equal(rt.flushDeferredSessionRelease(otherSid, { deferMicrotask: true, reason: 'archived' }), true)
+      await rt.awaitSessionRelease(otherSid)
+      assert.equal(regularCalls.filter(c => c.sid === otherSid).length, 0, 'deferred microtask retroactive flush must NOT fire regular listeners')
+      assert.deepEqual(retroactiveCalls.filter(c => c.sid === otherSid), [{ sid: otherSid, reason: 'archived' }])
+    }
+  })
+
+  it('Round 14 P1-2: flush_failed on task-pruned, bot-deleted, or post-clear task-archived never schedules unarchived retry and recoverUnarchivedHeldWork skips retired releaseReasons', async () => {
+    // Subcase A: task-pruned and bot-deleted with flush_failed never schedule retry and are skipped on unarchive/recover.
+    {
+      const agents = new Map()
+      const { ctx, rt } = makeHarness({ agents })
+      rt.schedulerRetryInitialMs = 15
+      rt.schedulerRetryMaxMs = 25
+      ctx.workspaceRegistry = { archivedSessionIds: new Set() }
+      ctx.sessionController.deliveryStatus = async () => ({ status: 'queued', consumed: false })
+      let failFlush = false
+      ctx.sessions = { async flush() { return !failFlush } }
+
+      const retiredCases = [
+        { sid: 'sess-r14-pruned', botId: 'b-r14-pruned', dk: 'dk-r14-pruned', reason: 'task-pruned' },
+        { sid: 'sess-r14-deleted', botId: 'b-r14-deleted', dk: 'dk-r14-deleted', reason: 'bot-deleted' },
+      ]
+      const works = []
+      for (const tc of retiredCases) {
+        const ag = makeFakeAgent(tc.sid, { status: 'running', queueInInbox: true })
+        agents.set(tc.sid, ag)
+        const { work } = createStrandedRunningWork(rt.coordDb, { botId: tc.botId, sessionId: tc.sid, deliveryKey: tc.dk, withUnreadFollowUp: false })
+        ag.inbox.nextTurn.push({
+          id: `m-${tc.botId}`,
+          content: 'queued retired',
+          source: { idempotencyKey: tc.dk, coordWorkId: work.workId, coordClaimToken: work.claimToken, coordDeliveryKey: tc.dk },
+        })
+        assert.equal((await rt.adoptActiveDelivery(work, tc.sid, { status: 'queued' })).adopted, true)
+        works.push({ ...tc, work, ag })
+      }
+      failFlush = true
+      for (const tc of works) {
+        tc.ag.status = 'idle'
+        assert.equal(rt.releaseSession(tc.sid, { reason: tc.reason }), true)
+      }
+      await new Promise(resolve => setTimeout(resolve, 90))
+
+      for (const tc of works) {
+        const row = rt.coordDb.getWork(tc.work.workId)
+        assert.equal(row.status, 'needs_verification')
+        assert.equal(row.pauseReason, 'session_released_while_held')
+        assert.equal(row.pauseDetail?.flushFailed, true)
+        assert.equal(row.pauseDetail?.releaseReason, tc.reason)
+        agents.delete(tc.sid)
+      }
+
+      let resolveCalls = 0
+      rt.resolveAgent = async (id) => {
+        resolveCalls += 1
+        const ag = makeFakeAgent(id, { status: 'idle', queueInInbox: true })
+        agents.set(id, ag)
+        return ag
+      }
+
+      // Neither periodic recoverUnarchivedHeldWorks (even forced) nor session-unarchiving may hydrate or resume permanently retired sessions.
+      const forced = rt.recoverUnarchivedHeldWorks({ coordDb: rt.coordDb, force: true })
+      assert.equal(forced.launched, 0)
+      assert.equal(forced.pending, 0)
+      await forced.promise
+      for (const tc of works) {
+        await ctx.emitAsync('workspace/session-unarchiving', { sessionId: tc.sid })
+      }
+      await new Promise(resolve => setTimeout(resolve, 50))
+      assert.equal(resolveCalls, 0, 'permanently retired releaseReasons must never call resolveAgent')
+      for (const tc of works) {
+        assert.equal(rt.coordDb.getWork(tc.work.workId).status, 'needs_verification', `${tc.reason} work must never be resumed by unarchive recovery`)
+      }
+    }
+
+    // Subcase B: post-clear task-archived sweep hitting flush_failed (without unarchivedAfterRelease) does NOT schedule unarchived retry.
+    {
+      const agents = new Map()
+      const { ctx, rt } = makeHarness({ agents })
+      rt.schedulerRetryInitialMs = 15
+      rt.schedulerRetryMaxMs = 25
+      ctx.sessionController.deliveryStatus = async () => ({ status: 'queued', consumed: false })
+      let failFlush = false
+      ctx.sessions = { async flush() { return !failFlush } }
+
+      const sidArch = 'sess-r14-task-arch-flushfail'
+      const agArch = makeFakeAgent(sidArch, { status: 'running', queueInInbox: true })
+      agents.set(sidArch, agArch)
+      const { work: wArch } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r14-tarch', sessionId: sidArch, deliveryKey: 'dk-r14-tarch', withUnreadFollowUp: false })
+      agArch.inbox.nextTurn.push({
+        id: 'm-r14-tarch',
+        content: 'queued task-archived',
+        source: { idempotencyKey: 'dk-r14-tarch', coordWorkId: wArch.workId, coordClaimToken: wArch.claimToken, coordDeliveryKey: 'dk-r14-tarch' },
+      })
+      assert.equal((await rt.adoptActiveDelivery(wArch, sidArch, { status: 'queued' })).adopted, true)
+      failFlush = true
+      agArch.status = 'idle'
+      assert.equal(rt.releaseSession(sidArch, { reason: 'task-archived' }), true)
+      await new Promise(resolve => setTimeout(resolve, 90))
+
+      const afterArch = rt.coordDb.getWork(wArch.workId)
+      assert.equal(afterArch.status, 'needs_verification')
+      assert.equal(afterArch.pauseDetail?.flushFailed, true)
+      assert.equal(afterArch.pauseDetail?.releaseReason, 'task-archived')
+      agents.delete(sidArch)
+
+      let resolveCalls = 0
+      rt.resolveAgent = async (id) => {
+        resolveCalls += 1
+        return makeFakeAgent(id, { status: 'idle', queueInInbox: true })
+      }
+
+      // Without workspaceRegistry, recoverUnarchivedHeldWorks only launches if scheduleUnarchivedHeldRetry populated unarchivedHeldRetryState.
+      const scan = rt.recoverUnarchivedHeldWorks({ coordDb: rt.coordDb })
+      assert.equal(scan.launched, 0, 'post-clear task-archived flush_failed must NOT schedule unarchivedHeldRetryState')
+      assert.equal(scan.pending, 0)
+      await scan.promise
+      assert.equal(resolveCalls, 0)
+    }
+  })
+
+  it('Round 14 P2: non-archived evictIdleSessions skips disposal while rt.isSessionReleaseDeferred(sessionId) is true', async () => {
+    const agents = new Map()
+    const { home, ctx, rt } = makeHarness({ agents })
+    const archivedSet = new Set()
+    ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+    ctx.sessionController = { capabilities: {}, deliveryStatus: async () => ({ status: 'queued', consumed: false }) }
+
+    let signalFlushStarted
+    let releaseFlush
+    const flushStarted = new Promise(resolve => { signalFlushStarted = resolve })
+    const flushGate = new Promise(resolve => { releaseFlush = resolve })
+    let armFlushGate = false
+    let gatedFirstFlush = false
+    ctx.sessions = {
+      async flush() {
+        if (armFlushGate && !gatedFirstFlush) {
+          gatedFirstFlush = true
+          signalFlushStarted()
+          await flushGate
+        }
+        return true
+      },
+    }
+
+    const disposedIds = []
+    const agentsSvc = {
+      get: id => agents.get(id),
+      list: () => [...agents.values()],
+      async create({ sessionId }) {
+        const ag = makeFakeAgent(sessionId, { status: 'running', queueInInbox: true })
+        agents.set(sessionId, ag)
+        return {
+          agent: ag,
+          async dispose() {
+            disposedIds.push(sessionId)
+            agents.delete(sessionId)
+            ctx.emit('agent/disposed', { agent: ag })
+          },
+        }
+      },
+      async resume() { throw new Error('unexpected resume') },
+    }
+    const origGet = ctx.get.bind(ctx)
+    ctx.get = (name) => {
+      if (name === 'agents') return agentsSvc
+      if (name === 'sessions') return ctx.sessions
+      if (name === 'sessionQuery') return { async observeSession() { return {} } }
+      if (name === 'agentDefaultModel') return { currentSelection: () => undefined }
+      return origGet(name)
+    }
+    installSessionPool(rt)
+
+    const { sessionId } = await rt.createManagedSession({ cwd: home })
+    const ag = agents.get(sessionId)
+    const { work } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-r14-p2',
+      sessionId,
+      deliveryKey: 'dk-r14-p2',
+      withUnreadFollowUp: false,
+    })
+    ag.inbox.nextTurn.push({
+      id: 'm-r14-p2',
+      content: 'parked non-archived',
+      source: { idempotencyKey: 'dk-r14-p2', coordWorkId: work.workId, coordClaimToken: work.claimToken, coordDeliveryKey: 'dk-r14-p2' },
+    })
+    assert.equal((await rt.adoptActiveDelivery(work, sessionId, { status: 'queued' })).adopted, true)
+
+    // Trigger non-archived release while idle -> eviction sweep blocks on flush and keeps session release deferred.
+    armFlushGate = true
+    ag.status = 'idle'
+    assert.equal(archivedSet.has(sessionId), false)
+    assert.equal(rt.releaseSession(sessionId, { reason: 'released' }), true)
+    await flushStarted
+    assert.equal(rt.isSessionReleaseDeferred(sessionId), true)
+
+    // Non-archived forced idle eviction must NOT dispose the live Agent while deferred release is active.
+    await rt.evictIdleSessions({ forceIds: [sessionId], allowFollowed: true })
+    assert.equal(disposedIds.includes(sessionId), false, 'non-archived evictIdleSessions must skip disposal while isSessionReleaseDeferred is true')
+
+    // Once the sweep completes and deferred release finalizes, non-archived idle eviction disposes cleanly.
+    releaseFlush()
+    await new Promise(resolve => setTimeout(resolve, 60))
+    assert.equal(rt.isSessionReleaseDeferred(sessionId), false)
+
+    await rt.evictIdleSessions({ forceIds: [sessionId], allowFollowed: true })
+    assert.equal(disposedIds.includes(sessionId), true, 'non-archived evictIdleSessions must dispose once deferred release clears')
   })
 })
