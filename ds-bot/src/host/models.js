@@ -1474,7 +1474,7 @@ export function install(rt) {
   // through to the user's profile default model or races with Cordis HMR writes (#606).
   // Returns `undefined` when the host does not expose `agent.model.select` / `resolveCallConfig`,
   // letting `selectSessionModel` fall back to `sessionController.selectModel`.
-  async function selectOnAgent(sessionId, route, { onWriteGeneration } = {}) {
+  async function selectOnAgent(sessionId, route, { guard, onWriteGeneration } = {}) {
     const service = llm()
     if (typeof service?.resolveCallConfig !== 'function') return undefined
     bumpWriteGeneration(sessionId, onWriteGeneration)
@@ -1507,6 +1507,7 @@ export function install(rt) {
         throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), { code: 'session/model-unavailable', provider: route.provider, model: route.model })
       }
       if (llm() === undefined || readOnly()) return { selected: { ...selected } }
+      if (guard !== undefined && !guard()) return { superseded: true }
       const beforeSelect = agent.model.current?.() ?? sessionSelections.get(sessionId) ?? stepSelections.get(sessionId)
       bumpWriteGeneration(sessionId, onWriteGeneration)
       withActiveWriteListener(sessionId, onWriteGeneration, () => {
@@ -1537,6 +1538,7 @@ export function install(rt) {
         const resolved = witnessed?.resolved ?? witnessed
         if (requested !== undefined && sameSelection(requested, route)) {
           const recorded = selectedSessions.has(sessionId) ? undefined : await recordedSelection(sessionId)
+          if (guard !== undefined && !guard()) return undefined
           if (recorded !== undefined && (sameSelection(recorded, resolved) || sameSelection(recorded, route))) {
             sessionSelections.set(sessionId, route)
             // Even a byte-identical re-assertion is someone's explicit pick — counting
@@ -1549,6 +1551,7 @@ export function install(rt) {
           // Prune stale durable witnesses once per host lifetime without repeating full
           // persistence listings on every subsequent model switch or fresh Session.
           await listedSessions().catch(() => undefined)
+          if (guard !== undefined && !guard()) return undefined
         }
       }
       const defaults = ctx.get?.('agentDefaultModel')
@@ -1558,12 +1561,13 @@ export function install(rt) {
       const select = async () => {
         try {
           bumpWriteGeneration(sessionId, onWriteGeneration)
-          const applied = await selectOnAgent(sessionId, route, { onWriteGeneration })
+          const applied = await selectOnAgent(sessionId, route, { guard, onWriteGeneration })
           if (applied !== undefined) {
             direct = true
             return applied
           }
           if (llm() === undefined || readOnly()) return { selected: route }
+          if (guard !== undefined && !guard()) return { superseded: true }
           return await withActiveWriteListener(sessionId, onWriteGeneration, () => ctx.sessionController.selectModel({
             sessionId, provider, model,
             ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
@@ -1581,7 +1585,9 @@ export function install(rt) {
         ?? fallbackAgent?.session?.requestHeader?.()?.config
       // DSH validates the model and level again inside selectModel / selectOnAgent.
       const result = await withSessionModelScope(provider, model, modelScope, select)
+      if (result?.superseded === true) return undefined
       if (llm() === undefined || readOnly()) return result
+      if (guard !== undefined && !guard()) return undefined
       const previousSelection = sessionSelections.get(sessionId)
       const witnessedBefore = state.sessionModelSelections?.[sessionId]
       const saved = result?.selected ?? route
@@ -1601,7 +1607,7 @@ export function install(rt) {
         await defaults.saveSelection(before).catch(error => rt.warn('ds-bot: the default model was not restored: %s', error))
       }
       await rt.save().catch(error => rt.warn?.('ds-bot: the model selection of %s was not saved: %s', sessionId, error))
-      if (llm() === undefined) return result
+      if (llm() === undefined || (guard !== undefined && !guard())) return result
       sessionSelections.set(sessionId, { provider, model, reasoningEffort })
       return result
     })
@@ -2394,7 +2400,10 @@ export function install(rt) {
             force: sessionForced,
             modelScope: picked.modelScope,
             guard: () => {
-              if (!stillCurrent()) return false
+              if (!stillCurrent()) {
+                admitted = false
+                return false
+              }
               admitted = true
               return true
             },

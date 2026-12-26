@@ -9849,3 +9849,267 @@ test('liveFor preserves forkFallbackContext, orphanedPending, and pendingContext
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('carried pendingFollowups handoff wakes cleanly when an unowned suspended live ends with empty live.queue', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r11-p1-1-carried-ended-'))
+  const records = new Map()
+  let live1Session
+  let live2Session
+  let live2Ref
+  let openCount = 0
+  const live1Started = Promise.withResolvers()
+  const stream2PausedOnLive2 = Promise.withResolvers()
+  const releaseStream2OnLive2 = Promise.withResolvers()
+  const sid = 'r11-p1-1-carried-ended-sess'
+
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {} },
+    callBatchWindowMs: 0,
+    idleCloseMs: 60_000,
+    idleSessionCloseMs: 60_000,
+    profiles: () => [],
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/claude',
+    spawnEngine: (_kind, route) => {
+      const eng = fakeEngine(route, async (session, blocks) => {
+        const model = eng.opens.at(-1)?.opts?.model
+        const text = Array.isArray(blocks) ? blocks.map(b => b.text ?? '').join('\n') : String(blocks ?? '')
+        openCount += 1
+        if (openCount === 1) {
+          live1Session = session
+          session.push({ type: 'text', text: 't1-out' })
+          live1Started.resolve()
+          return
+        }
+        if (text.includes('seed-suspended-live2')) {
+          live2Session = session
+          session.push({ type: 'call', name: 'ask_user', args: {}, dshCallId: 'susp_call_2' })
+          return
+        }
+        session.push({ type: 'text', text: `woke-s3:${model}` })
+        session.push({ type: 'done' })
+      })
+      eng.canSteer = () => true
+      eng.steer = async () => {}
+      return eng
+    },
+    record: id => records.get(id),
+    saveRecord: (id, rec) => records.set(id, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+
+  try {
+    const m1 = { id: 'ce1', role: 'user', content: [{ type: 'text', text: 'turn-1' }] }
+    const s1Promise = collectStream(adapter.stream({
+      sessionId: sid,
+      provider: 'local-claude-code',
+      model: 'claude-haiku-4-5',
+      messages: [m1],
+    }))
+    await live1Started.promise
+    const live1 = adapter.live.get(sid)
+    await waitUntil(() => live1.waiters.length === 1, 'Stream 1 draining live1')
+
+    // Queue Stream 2 (M2) and Stream 3 (M3, non-interrupt) behind live1.
+    const s2Promise = collectStream(adapter.stream({
+      sessionId: sid,
+      provider: 'local-claude-code',
+      model: 'claude-opus-4-6',
+      messages: [m1, { id: 'ce2', role: 'user', content: [{ type: 'text', text: 'turn-2' }] }],
+    }))
+    await waitUntil(() => live1.queue.length === 1, 'Stream 2 queued')
+
+    const s3Promise = collectStream(adapter.stream({
+      sessionId: sid,
+      provider: 'local-claude-code',
+      model: 'claude-sonnet-4-6',
+      messages: [m1, { id: 'ce3', role: 'user', content: [{ type: 'text', text: 'turn-3' }] }],
+    }))
+    await waitUntil(() => live1.queue.length === 2, 'Stream 3 queued behind Stream 2')
+
+    // Right when Stream 2 closes live1 and re-enters stream() carrying [entry3] in pendingFollowups,
+    // seed a fresh suspended live2 (pending.size === 1, live2.queue EMPTY) before Stream 2 acquires live2,
+    // then pause Stream 2 in ensureMcp so live2 emits `done` while activeStreams === 1.
+    const origCloseLive = adapter.closeLive.bind(adapter)
+    let seededLive2 = false
+    adapter.closeLive = async (target, opts) => {
+      const res = await origCloseLive(target, opts)
+      if (!seededLive2 && target === live1) {
+        seededLive2 = true
+        const seedP = collectStream(adapter.stream({
+          sessionId: sid,
+          provider: 'local-claude-code',
+          model: 'claude-opus-4-6',
+          messages: [{ id: 'ce_seed', role: 'user', content: [{ type: 'text', text: 'seed-suspended-live2' }] }],
+        }))
+        await waitUntil(() => adapter.live.get(sid) !== undefined && live2Session !== undefined, 'live2 seeded')
+        live2Ref = adapter.live.get(sid)
+        live2Ref.pending.set('susp_call_2', { name: 'ask_user', resolve: () => {} })
+        await seedP
+        assert.equal(live2Ref.state, 'suspended')
+        assert.equal(live2Ref.pending.size, 1)
+        assert.equal(live2Ref.queue.length, 0)
+      }
+      return res
+    }
+    const origEnsureMcp = adapter.ensureMcp.bind(adapter)
+    let pausedStream2 = false
+    adapter.ensureMcp = async (target, ...rest) => {
+      if (!pausedStream2 && live2Ref !== undefined && target === live2Ref) {
+        pausedStream2 = true
+        stream2PausedOnLive2.resolve()
+        await releaseStream2OnLive2.promise
+        throw new Error('stream 2 aborted before drain on live2')
+      }
+      return origEnsureMcp(target, ...rest)
+    }
+
+    // Finish Turn 1 -> Stream 2 wakes carrying [entry3] in pendingFollowups and attaches to suspended live2.
+    live1Session.push({ type: 'done' })
+    await s1Promise
+    await stream2PausedOnLive2.promise
+    assert.equal(live2Ref.queue.length, 0, 'live2.queue must be empty (entry3 lives only in Stream 2 pendingFollowups)')
+
+    // While Stream 2 holds activeStreams=1, live2 CLI terminates with done -> buffered in live2.events.
+    live2Session.push({ type: 'done' })
+    await waitUntil(() => live2Ref.events.some(e => e?.type === 'done'), 'done buffered in live2.events')
+    assert.equal(live2Ref.state, 'suspended')
+
+    // Fail Stream 2 -> finally drops activeStreams to 0 with empty live2.queue and [entry3] in pendingFollowups ->
+    // must settle live2 and wake Stream 3 cleanly instead of requeuing entry3 onto deadlocked live2!
+    releaseStream2OnLive2.resolve()
+    await assert.rejects(() => s2Promise, /stream 2 aborted before drain on live2/)
+
+    const chunks3 = await Promise.race([
+      s3Promise,
+      sleep(2_000).then(() => { throw new Error('Stream 3 deadlocked in carried pendingFollowups on ended suspended live') }),
+    ])
+    assert.equal(chunks3.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'woke-s3:claude-sonnet-4-6')
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('aborted post-switch stream arriving while Stream A drains live throws AbortError without touching Stream A state or stopTurn', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r11-p1-2-abort-post-switch-'))
+  const records = new Map()
+  let turn1Session
+  let streamAFollowupRan = false
+  let stopTurnCalls = 0
+  const turn1Started = Promise.withResolvers()
+  const sid = 'r11-p1-2-abort-post-switch-sess'
+
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {} },
+    idleCloseMs: 60_000,
+    idleSessionCloseMs: 60_000,
+    profiles: () => [],
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/claude',
+    spawnEngine: (_kind, route) => {
+      const eng = fakeEngine(route, async (session, blocks) => {
+        const text = Array.isArray(blocks) ? blocks.map(b => b.text ?? '').join('\n') : String(blocks ?? '')
+        if (text.includes('streamA-turn1')) {
+          turn1Session = session
+          session.push({ type: 'text', text: 'streamA-part1-' })
+          turn1Started.resolve()
+          return
+        }
+        if (text.includes('streamA-queued-next')) {
+          streamAFollowupRan = true
+          session.push({ type: 'text', text: 'streamA-queued-ok' })
+          session.push({ type: 'done' })
+          return
+        }
+        session.push({ type: 'text', text: 'unexpected-streamB' })
+        session.push({ type: 'done' })
+      })
+      eng.canSteer = () => true
+      eng.steer = async () => {}
+      return eng
+    },
+    record: id => records.get(id),
+    saveRecord: (id, rec) => records.set(id, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+
+  try {
+    const m1 = { id: 'ab_m1', role: 'user', content: [{ type: 'text', text: 'streamA-turn1' }] }
+    const sAPromise = collectStream(adapter.stream({
+      sessionId: sid,
+      provider: 'local-claude-code',
+      model: 'claude-sonnet-4-6',
+      messages: [m1],
+    }))
+    await turn1Started.promise
+    const live1 = adapter.live.get(sid)
+    await waitUntil(() => live1.waiters.length === 1, 'Stream A actively draining live1')
+    live1.turnConfirmed = true
+    live1.orphanedPending = new Map([['orph-keep', { name: 'keep_tool' }]])
+    const ownedEntry = {
+      blocks: [{ type: 'text', text: 'streamA-queued-next' }],
+      ownerStream: live1.drainOwner,
+      targetModel: 'claude-sonnet-4-6',
+      requestedRoute: 'local-claude-code',
+    }
+    live1.queue.push(ownedEntry)
+    assert.equal(live1.handed, 'ab_m1')
+
+    const origStopTurn = adapter.stopTurn.bind(adapter)
+    adapter.stopTurn = (...args) => {
+      stopTurnCalls += 1
+      return origStopTurn(...args)
+    }
+
+    // Abort Stream B's signal right as openLiveSession finishes (so sendInput sees signal.aborted
+    // and returns { started: false, queued: false } without calling onQueued).
+    const acB = new AbortController()
+    const origOpen = adapter.openLiveSession.bind(adapter)
+    let abortedStreamB = false
+    adapter.openLiveSession = async (target, sessionId, opts, extra) => {
+      const res = await origOpen(target, sessionId, opts, extra)
+      if (!abortedStreamB && opts.model === 'claude-opus-4-6') {
+        abortedStreamB = true
+        acB.abort(new DOMException('aborted before sendInput', 'AbortError'))
+      }
+      return res
+    }
+
+    await assert.rejects(
+      () => collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-opus-4-6',
+        signal: acB.signal,
+        messages: [m1, { id: 'ab_m2', role: 'user', content: [{ type: 'text', text: 'streamB-aborted' }] }],
+      })),
+      err => err?.name === 'AbortError',
+    )
+
+    assert.equal(abortedStreamB, true)
+    assert.equal(stopTurnCalls, 0, 'aborted post-switch Stream B must NEVER call stopTurn on Stream A')
+    assert.equal(live1.handed, 'ab_m1', 'aborted post-switch Stream B must NEVER advance live.handed')
+    assert.equal(live1.orphanedPending?.has('orph-keep'), true, 'aborted post-switch Stream B must NEVER clear live.orphanedPending')
+    assert.deepEqual(live1.queue, [ownedEntry], 'aborted post-switch Stream B must NEVER hijack or mutate Stream A queue')
+    assert.equal(ownedEntry.targetModel, 'claude-sonnet-4-6')
+    assert.equal(live1.waiters.length, 1, 'aborted post-switch Stream B must NEVER enter Stream A drain()')
+
+    turn1Session.push({ type: 'text', text: 'part2-' })
+    turn1Session.push({ type: 'done' })
+    const chunksA = await sAPromise
+    assert.equal(streamAFollowupRan, true)
+    assert.equal(chunksA.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'streamA-part1-part2-streamA-queued-ok')
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})

@@ -2549,9 +2549,14 @@ export class LocalAgentAdapter extends LlmAdapter {
     const sessionId = options?.sessionId
     let live
     let followupsOwnedByStream = true
+    const hasActiveUnsettledHandoff = list => Array.isArray(list)
+      && list.some(entry => entry?.handoff !== undefined && entry.cancelled !== true && entry.handoffSettled !== true)
     const releaseOrRequeueList = (entries) => {
       if (!Array.isArray(entries) || entries.length === 0) return
       const currentLive = (sessionId !== undefined ? this.live.get(String(sessionId)) : undefined) ?? live
+      if (currentLive !== undefined && !currentLive.dead && hasActiveUnsettledHandoff(entries)) {
+        this.settleUnownedEndedLive(currentLive)
+      }
       const unownedInterruptReady = currentLive !== undefined
         && !currentLive.dead
         && currentLive.drainOwner === undefined
@@ -3417,6 +3422,10 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (queuedFromSendInput !== undefined && handoffContext !== undefined) handedFlushedContext = true
       }
 
+      if (!attemptDispatchedToCli && queuedFromSendInput === undefined && options.signal?.aborted && (queueForHandoff || shouldQueueForHandoff() || isOwnedByOtherDrain())) {
+        options.signal.throwIfAborted()
+      }
+
       const isQueuedHandoff = queuedFromSendInput?.handoff !== undefined
       waitingForOtherDrain = isQueuedHandoff && (
         queuedFromSendInput.handoffSettled === true
@@ -3570,7 +3579,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       releaseClaim()
       const entry = queuedFromSendInput
       const adoptLeftoverIfUnownedIdle = () => {
-        if (live.queue.some(queued => queued?.handoff !== undefined && queued.cancelled !== true && queued.handoffSettled !== true)) {
+        if (hasActiveUnsettledHandoff(live.queue) || hasActiveUnsettledHandoff(pendingFollowups)) {
           this.settleUnownedEndedLive(live)
         }
         if (
@@ -3999,7 +4008,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (
         queuedRouteSwitchRetry === undefined
         && live !== undefined
-        && live.queue.some(entry => entry?.handoff !== undefined && entry.cancelled !== true && entry.handoffSettled !== true)
+        && (hasActiveUnsettledHandoff(live.queue) || hasActiveUnsettledHandoff(pendingFollowups))
       ) {
         this.settleUnownedEndedLive(live)
       }

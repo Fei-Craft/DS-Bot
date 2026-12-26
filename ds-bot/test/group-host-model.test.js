@@ -927,3 +927,106 @@ test('retryModel re-loops and applies the model when sessionRetry record is repl
     'retryModel must re-loop and apply v4-pro when sessionRetry record identity is replaced for the same model/effort',
   )
 })
+
+test('superseded retryModel whose guard flips false during selectOnAgent skips agent.model.select, fallback selectModel, and state overwrite', async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-select-on-agent-guard-')))
+  const home = join(root, 'bot')
+  mkdirSync(home, { recursive: true })
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  const ctx = fakeContext()
+  let sessions = 0
+  let groupMemberSid
+  let rt
+  const agentSelectCalls = []
+  const controllerSelectCalls = []
+  let currentGroupSelection = { provider: 'deepseek', model: 'v4-flash' }
+  const pauseProResolve = Promise.withResolvers()
+  const releaseProResolve = Promise.withResolvers()
+  let pausedOnce = false
+
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'deepseek' }],
+      listModels: async () => [
+        { id: 'v4-flash', name: 'v4-flash' },
+        { id: 'v4-pro', name: 'v4-pro' },
+        { id: 'v4-max', name: 'v4-max' },
+      ],
+      resolveCallConfig: async (sel) => {
+        if (!pausedOnce && sel.model === 'v4-pro') {
+          pausedOnce = true
+          pauseProResolve.resolve()
+          await releaseProResolve.promise
+        }
+        return sel
+      },
+    },
+    workspaceRegistry: {
+      get: id => (id === 'w1' ? { id: 'w1', path: home } : undefined),
+      resolveByPath: async () => undefined,
+      create: async path => ({ id: 'w1', path }),
+      archiveSession: async () => {},
+    },
+    sessionController: {
+      create: async () => ({ sessionId: `s${++sessions}` }),
+      resolveAgent: async sessionId => ({
+        agent: {
+          id: sessionId,
+          session: { id: sessionId },
+          followup() {},
+          model: {
+            current: () => (sessionId === groupMemberSid ? currentGroupSelection : undefined),
+            select: (sel) => {
+              agentSelectCalls.push(`${sessionId}:${sel.provider}/${sel.model}`)
+              if (sessionId === groupMemberSid) currentGroupSelection = { ...sel }
+            },
+          },
+        },
+      }),
+      selectModel: async ({ sessionId, provider, model }) => {
+        controllerSelectCalls.push(`${sessionId}:${provider}/${model}`)
+      },
+    },
+    sessionTitle: { rename: async () => {} },
+    sessions: { flush: async () => {} },
+  })
+  rt = createRuntime(ctx, { home })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await rt.load()
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  groupMemberSid = (await rt.ensureGroupMemberSession(room, rt.botOf('b'))).id
+  agentSelectCalls.length = 0
+  controllerSelectCalls.length = 0
+
+  // Start retryModel targeting v4-pro; pause inside selectOnAgent's await resolveCallConfig.
+  rt.botOf('b').model = 'deepseek/v4-pro'
+  rt.noteSessionModelRetry('b', groupMemberSid, true)
+  const retryP = rt.retryModel('b', groupMemberSid)
+  await pauseProResolve.promise
+
+  // While selectOnAgent is awaiting resolveCallConfig for v4-pro, supersede bot.model to v4-max.
+  rt.botOf('b').model = 'deepseek/v4-max'
+  rt.noteSessionModelRetry('b', groupMemberSid, true)
+  releaseProResolve.resolve()
+  await retryP
+
+  assert.equal(
+    agentSelectCalls.includes(`${groupMemberSid}:deepseek/v4-pro`),
+    false,
+    'superseded selectOnAgent must NOT call agent.model.select with stale v4-pro',
+  )
+  assert.deepEqual(
+    controllerSelectCalls,
+    [],
+    'superseded selectOnAgent must return { superseded: true } instead of falling back to sessionController.selectModel',
+  )
+  assert.equal(
+    agentSelectCalls.at(-1),
+    `${groupMemberSid}:deepseek/v4-max`,
+    'retryModel must re-loop and apply the newer v4-max selection',
+  )
+  assert.equal(rt.state.sessionModelSelections?.[groupMemberSid]?.resolved?.model, 'v4-max')
+})
