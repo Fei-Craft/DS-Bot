@@ -51,7 +51,7 @@ test('a Settings page change keeps the old page up until the new one lands (#261
   try {
     browser = await launchBrowser()
   } catch (error) {
-    if (!isCi && /not found|doesn't exist|not installed/i.test(error.message)) {
+    if (!isCi && !process.env.BROWSER_EXECUTABLE_PATH?.trim() && /not found|doesn't exist|not installed/i.test(error.message)) {
       t.skip('Chromium or Chrome is required for the settings transition check')
       return
     }
