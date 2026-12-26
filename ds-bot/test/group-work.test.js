@@ -11722,3 +11722,107 @@ test('an empty or blank confirm is treated as no confirmation and yields a recei
     assert.ok(receipt, 'a blank confirm still yields a receipt')
   }
 })
+
+async function adoptedTurnFixture(t) {
+  let host
+  host = await start(t, {}, { agents: { get: id => host?.agentOf(id) } })
+  const room = rt.roomOf('r1')
+  const opened = rt.openRoomCall(room, 'a', [rt.botOf('b')])
+  const workId = opened.children[0].work.workId
+  const parentId = opened.parentWork.workId
+  const key = `room-call:${workId}:live`
+  rt.coordDb.recordDirectDeliveryAttempt({ workId, idempotencyKey: key, sessionId: 'gb' })
+  const worker = host.agentOf('gb')
+  worker.status = 'running'
+  worker.session.snapshotEvents = () => [
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    { seq: 2, type: 'user/message', data: { source: { idempotencyKey: key } } },
+  ]
+  const delivery = await rt.queryDeliveryStatus('gb', { idempotencyKey: key })
+  assert.equal(delivery.status, 'running')
+  await rt.settleRoomBatches()
+  host.emit('gb', 'turn/start', { turn: 1 })
+  host.emit('gb', 'user/message', { source: { idempotencyKey: key }, content: [{ type: 'text', text: 'adopted' }] })
+  return { host, key, workId, parentId }
+}
+const parentWorked = parentId => rt.coordDb.getWork(parentId)?.apiMeta?.worked === true
+
+test('an adopted turn where a confirmed guarded call ran is worked', async (t) => {
+  const { host, workId, parentId } = await adoptedTurnFixture(t)
+  host.emit('gb', 'tool/call', { callId: 'ad-ok', name: 'group_goal', arguments: '{"action":"stop"}' })
+  host.emit('gb', 'tool/result', { message: { toolCallId: 'ad-ok', isError: false, content: [{ type: 'text', text: 'Goal "Ship" was stopped: tidy.\nStopped.' }] } })
+  host.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await settle(() => rt.coordDb.getWork(workId)?.status === 'done')
+  assert.equal(parentWorked(parentId), true, 'the parent work records worked')
+})
+
+test('an adopted turn with only a guarded receipt is not worked, nor is a message.isError result', async (t) => {
+  const { host, workId, parentId } = await adoptedTurnFixture(t)
+  host.emit('gb', 'tool/call', { callId: 'ad-receipt', name: 'group_goal', arguments: '{"action":"stop"}' })
+  host.emit('gb', 'tool/result', { message: { toolCallId: 'ad-receipt', isError: false, content: [{ type: 'text', text: 'This will do more than it looks like it does.\n\n- nothing is running\n\nIf that is what you want, call the same tool again with confirm: "receipt-0123".' }] } })
+  host.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await settle(() => rt.coordDb.getWork(workId)?.status === 'done')
+  assert.equal(parentWorked(parentId), false, 'a receipt is not work in an adopted turn')
+})
+
+test('an adopted turn with a failed guarded result in message.isError is not worked', async (t) => {
+  const { host, workId, parentId } = await adoptedTurnFixture(t)
+  host.emit('gb', 'tool/call', { callId: 'ad-err', name: 'group_goal', arguments: '{"action":"stop"}' })
+  host.emit('gb', 'tool/result', { message: { toolCallId: 'ad-err', isError: true, content: [{ type: 'text', text: 'Goal "Ship" was stopped: tidy.\nStopped.' }] } })
+  host.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await settle(() => rt.coordDb.getWork(workId)?.status === 'done')
+  assert.equal(parentWorked(parentId), false, 'message.isError fails the work, not marks it worked')
+})
+
+test('an adopted turn with a confirmed PTC delete_group call is worked', async (t) => {
+  const { host, workId, parentId } = await adoptedTurnFixture(t)
+  host.emit('gb', 'tool/ptc-dispatch-start', { subCallId: 'ptc-1', name: 'delete_group' })
+  host.emit('gb', 'tool/ptc-dispatch', { subCallId: 'ptc-1', isError: false, content: [{ type: 'text', text: 'Deleted "Ops". Its history is archived.' }] })
+  host.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await settle(() => rt.coordDb.getWork(workId)?.status === 'done')
+  assert.equal(parentWorked(parentId), true, 'PTC success records worked')
+})
+
+test('a non-guarded tool whose result starts with the gate sentence still counts as work', async (t) => {
+  const host = await start(t)
+  let workTurns = 0
+  const realWork = rt.workRoomTurn
+  rt.workRoomTurn = (...args) => { workTurns += 1; return realWork?.apply(rt, args) }
+  t.after(() => { rt.workRoomTurn = realWork })
+  const round = host.round('c1', host.say('@Writer 收尾'))
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  host.emit('gb', 'tool/call', { callId: 'b-1', name: 'bash', arguments: '{"command":"cat reply.txt"}' })
+  host.emit('gb', 'tool/result', { callId: 'b-1', name: 'bash', isError: false, content: [{ type: 'text', text: 'This will do more than it looks like it does.\n\noutput of cat\n\nIf that is what you want, call the same tool again with confirm: "receipt-0123".' }] })
+  host.finish('gb', 'Done.')
+  await waitRound(round)
+  assert.ok(workTurns >= 1, 'bash output that happens to look like a receipt is real work')
+})
+
+test('authorize and precheck refusals are not counted as work progress', async (t) => {
+  const host = await start(t)
+  let unblocks = 0
+  let workTurns = 0
+  const realUnblock = rt.unblockTasks
+  const realWork = rt.workRoomTurn
+  rt.unblockTasks = (...args) => { unblocks += 1; return realUnblock?.apply(rt, args) }
+  rt.workRoomTurn = (...args) => { workTurns += 1; return realWork?.apply(rt, args) }
+  t.after(() => { rt.unblockTasks = realUnblock; rt.workRoomTurn = realWork })
+  const round = host.round('c1', host.say('@Writer 收尾'))
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  const del = rt.teamTools.find(tool => tool.name === 'delete_group')
+  const busy = await del.execute({ group: 'Ops' }, { agent: { id: 'a' }, callId: 'c-ref-1' })
+  assert.match(String(busy), /in the middle of a round/)
+  host.emit('gb', 'tool/call', { callId: 'c-ref-1', name: 'delete_group', arguments: '{"group":"Ops"}' })
+  host.emit('gb', 'tool/result', { callId: 'c-ref-1', name: 'delete_group', isError: false, content: [{ type: 'text', text: String(busy) }] })
+  const goal = rt.teamTools.find(tool => tool.name === 'group_goal')
+  const denied = await goal.execute({ action: 'stop' }, { agent: { id: 'gb' }, callId: 'c-ref-2' })
+  assert.match(String(denied), /Only .*changes its goal|Only a Main Bot changes the goal/)
+  host.emit('gb', 'tool/call', { callId: 'c-ref-2', name: 'group_goal', arguments: '{"action":"stop"}' })
+  host.emit('gb', 'tool/result', { callId: 'c-ref-2', name: 'group_goal', isError: false, content: [{ type: 'text', text: String(denied) }] })
+  host.finish('gb', '[PASS]')
+  await waitRound(round)
+  assert.equal(workTurns, 0, 'a refused guarded call did not do work')
+  assert.equal(unblocks, 0, 'the [PASS] stays a pure pass')
+})

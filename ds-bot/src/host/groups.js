@@ -13,6 +13,7 @@
 //     directed wait-cycle detection, single-settlement barrier back to the fixed caller,
 //     and hard-signal no-progress pause (no fixed round/text heuristics).
 import { createHash, randomUUID } from 'node:crypto'
+import { GUARDED_TOOL_NAMES, gateNonExecution } from './tool-guard.js'
 import { guardOutcomeOf } from '../shared/tool-guard-copy.js'
 import { readFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
@@ -474,9 +475,6 @@ const postDigestOf = (post) => {
   return createHash('sha256').update(JSON.stringify(shape)).digest('hex').slice(0, 16)
 }
 
-// The tools whose first call is answered by the gate with a receipt. Their `tool/call`
-// is not work by itself; an adopted round counts them when the result is not a refusal.
-const GUARDED_WORK_TOOLS = new Set(['group_goal', 'delete_group', 'stop_bot', 'cancel_work'])
 
 export function install(rt) {
   const { ctx } = rt
@@ -6736,6 +6734,9 @@ export function install(rt) {
     let openTurn
     let lastText = ''
     let worked = false
+    // Real `tool/result` events carry only the call id (message.toolCallId /
+    // message.source.callId), not the tool name: remember the name from `tool/call`.
+    const callTools = new Map()
     let settled = false
     let handledByLiveTurn = false
 
@@ -6774,18 +6775,27 @@ export function install(rt) {
       if (matchedTurn === undefined || openTurn !== matchedTurn) return
       if (event.type === 'tool/call' || event.type === 'tool/ptc-dispatch-start') {
         const name = String(event.data?.name ?? '')
-        if (isWorkTool(name) && !GUARDED_WORK_TOOLS.has(name)) worked = true
+        const callId = event.type === 'tool/call'
+          ? (event.data?.callId ?? event.data?.toolCallId ?? event.data?.id)
+          : (event.data?.subCallId ?? event.data?.callId ?? event.data?.toolCallId)
+        if (name !== '' && (typeof callId === 'string' || typeof callId === 'number')) callTools.set(callId, name)
+        if (isWorkTool(name) && !GUARDED_TOOL_NAMES.has(name)) worked = true
         return
       }
       if (event.type === 'tool/result' || event.type === 'tool/ptc-dispatch') {
-        const name = String(event.data?.message?.source?.toolName ?? event.data?.name ?? '')
-        const isError = event.data?.isError === true || event.data?.ok === false || event.data?.error !== undefined
-        if (!isError && isWorkTool(name) && GUARDED_WORK_TOOLS.has(name)) {
+        const callId = event.type === 'tool/result'
+          ? (event.data?.message?.toolCallId ?? event.data?.message?.source?.callId ?? event.data?.callId)
+          : (event.data?.subCallId ?? event.data?.parentCallId ?? event.data?.callId)
+        const name = String(callTools.get(callId) ?? event.data?.message?.source?.toolName ?? event.data?.name ?? '')
+        if (callId !== undefined) callTools.delete(callId)
+        const isError = event.data?.isError === true || event.data?.message?.isError === true
+          || event.data?.ok === false || event.data?.error !== undefined || event.data?.message?.error !== undefined
+        if (!isError && isWorkTool(name)) {
           const content = event.data?.message?.content ?? event.data?.content
           const text = typeof content === 'string'
             ? content
             : (Array.isArray(content) ? content.map(part => (part?.type === 'text' && typeof part.text === 'string' ? part.text : '')).join('\n') : '')
-          if (guardOutcomeOf(text) === undefined) worked = true
+          if (!gateNonExecution(rt, callId, name, text)) worked = true
         }
         return
       }

@@ -32,7 +32,7 @@
 // gated, which is why the shape of the table is kept boring: a reader can check the
 // four entries and know the set is complete.
 import { createHash, randomBytes } from 'node:crypto'
-import { GUARD_INVALID_PREFIX, GUARD_RECEIPT_PREFIX, GUARD_STALE_PREFIX } from '../shared/tool-guard-copy.js'
+import { GUARD_INVALID_PREFIX, GUARD_RECEIPT_PREFIX, GUARD_STALE_PREFIX, guardOutcomeOf } from '../shared/tool-guard-copy.js'
 
 export const NEEDS_RECEIPT = new Map([
   ['group_goal', {
@@ -53,6 +53,61 @@ export const NEEDS_RECEIPT = new Map([
   ['delete_group', { when: () => true, what: 'deletes the group chat' }],
   ['cancel_work', { when: () => true, what: 'cancels the work and everything it is waiting on' }],
 ])
+
+// The tools the gate covers, exported so callers that count real work skip results
+// from these tools when the gate did not run them.
+export const GUARDED_TOOL_NAMES = new Set(NEEDS_RECEIPT.keys())
+
+// A call id the gate refused or answered without running the tool. The value is a
+// timestamp so the marks stay bounded and short-lived, and they live on the runtime so
+// an in-place reload keeps them for the reconstruction path.
+const GATE_SKIPPED = Symbol.for('ds-bot.tool-guard.gate-skipped')
+const GATE_SKIPPED_MAX = 1024
+const GATE_SKIPPED_TTL_MS = 5 * 60 * 1000
+const gateSkippedOf = (rt) => {
+  if (rt === null || typeof rt !== 'object') return undefined
+  let marks = rt[GATE_SKIPPED]
+  if (!(marks instanceof Map)) {
+    marks = new Map()
+    rt[GATE_SKIPPED] = marks
+  }
+  return marks
+}
+export const markGateSkipped = (rt, callId) => {
+  if (typeof callId !== 'string' && typeof callId !== 'number') return
+  if (callId === '') return
+  const marks = gateSkippedOf(rt)
+  if (marks === undefined) return
+  const now = Date.now()
+  for (const [id, at] of marks) {
+    if (now - at <= GATE_SKIPPED_TTL_MS) break
+    marks.delete(id)
+  }
+  if (marks.has(callId)) marks.delete(callId)
+  if (marks.size >= GATE_SKIPPED_MAX) marks.delete(marks.keys().next().value)
+  marks.set(callId, now)
+}
+export const isGateSkipped = (rt, callId) => {
+  if (rt === null || typeof rt !== 'object') return false
+  if (typeof callId !== 'string' && typeof callId !== 'number') return false
+  const marks = rt[GATE_SKIPPED]
+  if (!(marks instanceof Map)) return false
+  const at = marks.get(callId)
+  if (at === undefined) return false
+  if (Date.now() - at > GATE_SKIPPED_TTL_MS) {
+    marks.delete(callId)
+    return false
+  }
+  return true
+}
+// Whether a tool result came from the gate refusing or answering instead of running
+// the tool: either the call id was marked as skipped, or the tool is guarded and the
+// text is one of the gate's three openings. A non-guarded tool's output that happens
+// to start with the same sentence is real work.
+export const gateNonExecution = (rt, callId, name, text) => {
+  if (isGateSkipped(rt, callId)) return true
+  return GUARDED_TOOL_NAMES.has(name) && guardOutcomeOf(text) !== undefined
+}
 
 // Receipts live in memory only. A restart drops them, which is correct: the impact
 // snapshot they were issued for is gone with the process, and a caller that comes back
@@ -556,6 +611,10 @@ export const guardTool = (rt, def) => {
       pruneExpired(receipts, now)
       // An empty or whitespace-only confirmation is no confirmation: a client that
       // fills the optional field with "" must still get the first-call receipt.
+      const skipped = (value) => {
+        markGateSkipped(rt, exec?.callId)
+        return value
+      }
       const rawConfirm = typeof args?.confirm === 'string' ? args.confirm.trim() : undefined
       const given = rawConfirm === undefined || rawConfirm === '' ? undefined : rawConfirm
       let presented = given === undefined ? undefined : receipts.get(given)
@@ -566,7 +625,7 @@ export const guardTool = (rt, def) => {
       // A receipt belongs to the tool that issued it. Presenting it to another tool is
       // invalid rather than stale, and leaves it usable for its own tool.
       if (presented !== undefined && presented.tool !== def.name) {
-        return `${GUARD_INVALID_PREFIX} It was issued for another tool. Ask that tool to show its list, or call this tool again without confirm.`
+        return skipped(`${GUARD_INVALID_PREFIX} It was issued for another tool. Ask that tool to show its list, or call this tool again without confirm.`)
       }
       // A presented receipt is spent by the attempt itself, before any refusal is
       // decided: a refused attempt must not leave a receipt that works once the state
@@ -576,11 +635,13 @@ export const guardTool = (rt, def) => {
       // who cannot run this call must not be able to read it by asking for a receipt.
       const denied = authorizeOf(rt, def.name, args, exec)
       if (denied !== undefined) {
+        markGateSkipped(rt, exec?.callId)
         if (denied.throw !== undefined) throw new Error(denied.throw)
         return denied
       }
       const blocked = precheckOf(rt, def.name, args, exec)
       if (blocked !== undefined) {
+        markGateSkipped(rt, exec?.callId)
         if (typeof blocked === 'object' && blocked.throw !== undefined) throw new Error(blocked.throw)
         return blocked
       }
@@ -599,23 +660,23 @@ export const guardTool = (rt, def) => {
         // burst of unconfirmed calls cannot grow it without limit.
         if (receipts.size >= RECEIPT_MAX) receipts.delete(receipts.keys().next().value)
         receipts.set(receipt, { snapshot, at: now, tool: def.name })
-        return receiptLine(receipt, lines)
+        return skipped(receiptLine(receipt, lines))
       }
       if (presented === undefined) {
-        return `${GUARD_INVALID_PREFIX} It was already used, or it was issued more than a few `
-          + 'minutes ago. Call the tool again without confirm to see what it will do.'
+        return skipped(`${GUARD_INVALID_PREFIX} It was already used, or it was issued more than a few `
+          + 'minutes ago. Call the tool again without confirm to see what it will do.')
       }
       if (presented.snapshot !== snapshot) {
         // The room moved while the caller was reading. The list they saw is no longer
         // the list this call would act on, so the receipt does not transfer.
-        return [
+        return skipped([
           GUARD_STALE_PREFIX,
           '',
           'It would now do this:',
           ...lines.map(line => `- ${line}`),
           '',
           'Read that and send the call again with a fresh confirmation.',
-        ].join('\n')
+        ].join('\n'))
       }
       return original.call(def, args, exec)
     },
