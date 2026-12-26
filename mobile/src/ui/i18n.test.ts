@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
 import {
   clockLabel,
   dayLabel,
@@ -146,17 +148,28 @@ test('no-op setLang with unchanged active locale does not cancel in-flight selec
 })
 
 test('mobile-only packs cover all keys with matching placeholders and zero Simplified leaks in zh-TW', async () => {
-  const [tw, ja, ko, es, fr, de, { toTraditional }] = await Promise.all([
+  const [tw, ja, ko, es, fr, de, { ZH }, { toTraditional }] = await Promise.all([
     import('./locales/zh-tw.ts'),
     import('./locales/ja.ts'),
     import('./locales/ko.ts'),
     import('./locales/es.ts'),
     import('./locales/fr.ts'),
     import('./locales/de.ts'),
+    import('../../../ds-bot/src/shared/locales/zh.js'),
     import('../../../ds-bot/src/shared/locales/zh-tw.js'),
   ])
 
-  const referenceKeys = Object.keys(ja.MOBILE_JA).sort()
+  // Anchor key parity directly to MOBILE_ZH + MOBILE_SENSE in mobile/src/ui/i18n.ts so
+  // mobile-only PRs catch missing/stale keys in zh-tw.ts and every other locale pack.
+  const i18nSource = readFileSync(new URL('./i18n.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+  const mobileZhMatch = i18nSource.match(/const MOBILE_ZH:\s*Record<string,\s*string>\s*=\s*(\{[\s\S]*?\n\})/)
+  assert.ok(mobileZhMatch, 'expected MOBILE_ZH dictionary in mobile/src/ui/i18n.ts')
+  const allMobileZh = runInNewContext(`(${mobileZhMatch[1]})`, Object.create(null)) as Record<string, string>
+  const senseMatch = i18nSource.match(/const MOBILE_SENSE\s*=\s*new Set\((\[[\s\S]*?\])\)/)
+  const mobileSense = new Set<string>(senseMatch ? (runInNewContext(senseMatch[1], Object.create(null)) as string[]) : [])
+  const referenceKeys = Object.keys(allMobileZh)
+    .filter(k => !Object.hasOwn(ZH, k) || mobileSense.has(k))
+    .sort()
   assert.ok(referenceKeys.length >= 332, `expected at least 332 mobile-only keys, got ${referenceKeys.length}`)
   assert.ok(referenceKeys.includes('Matches device language'))
 
