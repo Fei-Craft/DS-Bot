@@ -46,6 +46,7 @@ import {
   needsCodexVersionForProjectConfig,
   parseClaudeRateLimitEvent,
   parseCodexRateLimits,
+  sweepOrphanStagedAntigravityHomes,
   unsupportedQuota,
 } from './quota.js'
 
@@ -862,6 +863,7 @@ export function install(rt, {
   // Custom agents hold a route whether or not their command resolves yet; a
   // missing one fails at prompt time with a typed error.
   try { applyRoutes() } catch (error) { rt.warn?.('ds-bot: initial local agent registration failed: %s', error) }
+  try { sweepOrphanStagedAntigravityHomes() } catch {}
   const initialScan = scan().catch(error => rt.warn?.('ds-bot: initial local agent scan failed: %s', error))
   // Custom agents arrive with the state load; their routes register then too.
   void rt.load?.().then(() => { if (!disposed) applyRoutes() }).catch(() => {})
@@ -1193,10 +1195,21 @@ export function install(rt, {
           }
           detectedVersion = version.version
         }
+        if (target.spec.profile === true && target.spec.id === 'antigravity'
+          && (typeof target.spec.profileDir !== 'string' || target.spec.profileDir.trim() === '')) {
+          return { status: 'unsupported', unsupportedReason: 'not-signed-in' }
+        }
         return quota.probe(entry.path, {
           signal,
           env: target.spec.env ?? {},
           version: detectedVersion,
+          // A named account's probe must never see the global credential store:
+          // engines.js keeps profileDir on the profile spec, and the probe stages
+          // exactly that account's token into a throwaway HOME (Antigravity) or
+          // binds the isolated socket dir (Grok). Always pass profileDir for
+          // named profiles so an empty/missing path fails closed instead of
+          // falling back to the global account.
+          ...(target.spec.profile === true ? { profileDir: typeof target.spec.profileDir === 'string' ? target.spec.profileDir : '' } : {}),
           ...(target.spec.socketDir ? { socketDir: target.spec.socketDir } : {}),
           readLive: target.spec.kind === 'codex'
             ? (sig) => adapter.readLiveQuota(route, { signal: sig })
