@@ -4,8 +4,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { createRuntime } from '../index.js'
-import { hashPluginTree, isReliableCtimePlatform } from '../src/host/plugins/content-hash.js'
+import { createRuntime, defineBotPlugin } from '../index.js'
+import * as contentHash from '../src/host/plugins/content-hash.js'
 import { fakeContext } from './fake-ctx.js'
 
 const OLD_SEC = Math.floor((Date.now() - 120_000) / 1000)
@@ -38,7 +38,7 @@ function trackFileReads(t) {
   }
 }
 
-function setupBundlesEnv(t, { pkgNames, foreignNames = [], initialKillEntries = () => [] } = {}) {
+function setupBundlesEnv(t, { pkgNames, foreignNames = [], plugins = {}, initialKillEntries = () => [] } = {}) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-plugins-4239-')))
   const home = join(root, 'home')
   const profileDir = join(root, 'profile')
@@ -80,12 +80,13 @@ function setupBundlesEnv(t, { pkgNames, foreignNames = [], initialKillEntries = 
     questions: {},
     prefs: {},
     revision: 0,
-    plugins: { managedBundles },
+    plugins: { managedBundles, ...plugins },
   }))
 
   let listBundlesCalls = 0
   let setBundleEnabledCalls = 0
   let catalogFetchCalls = 0
+  let offline = false
   let killIssuedAt = Date.now() - 60_000
 
   const fakePm = {
@@ -135,6 +136,7 @@ function setupBundlesEnv(t, { pkgNames, foreignNames = [], initialKillEntries = 
       home,
       pluginFetch: async () => {
         catalogFetchCalls += 1
+        if (offline) throw new Error('registry offline')
         const entries = initialKillEntries()
         return new Response(JSON.stringify({
           schemaVersion: 1,
@@ -160,6 +162,8 @@ function setupBundlesEnv(t, { pkgNames, foreignNames = [], initialKillEntries = 
     home,
     dirs,
     bundles,
+    fakePm,
+    goOffline: () => { offline = true },
     async restartRuntime() {
       await current.ctx.dispose()
       current = launch()
@@ -209,7 +213,8 @@ test('approving one managed bundle only hashes the target and deduplicates bundl
 
 // win32 / non-reliable ctime platforms intentionally disable metadata-only cache hits by design;
 // platform-injected cache-hit logic is covered in content-hash-cache-4239.test.js.
-test('repeated reconciles on aged unchanged bundles hit stat-verified content-hash cache (#4239)', { skip: !isReliableCtimePlatform() }, async (t) => {
+test('repeated reconciles on aged unchanged bundles hit stat-verified content-hash cache (#4239)', async (t) => {
+  if (!contentHash.isReliableCtimePlatform()) return t.skip('requires reliable ctime')
   const pkgNames = ['pkg-target', 'pkg-other-1', 'pkg-other-2', 'pkg-other-3', 'pkg-other-4']
   const env = setupBundlesEnv(t, { pkgNames })
   const reader = trackFileReads(t)
@@ -331,7 +336,7 @@ test('hash-based kill-list revocations still disable foreign shared bundles imme
   await env.call('plugins-list', {})
   assert.equal(env.bundles.get('pkg-foreign').enabled, true)
 
-  const foreignHash = (await hashPluginTree(env.dirs.get('pkg-foreign'))).hash
+  const foreignHash = (await contentHash.hashPluginTree(env.dirs.get('pkg-foreign'))).hash
   env.bumpKillClock()
   killEntries = [{ id: 'dsh:pkg-foreign', contentHashes: [foreignHash], reason: 'Compromised foreign build' }]
 
@@ -381,4 +386,143 @@ test('cold-start direct plugins-consent (without prior plugins-list) runs full r
   const warm = await restarted.call('plugins-consent', { id: 'dsh:pkg-target' })
   assert.equal(warm.ok, true)
   assert.equal(reader.countFor(otherDir), 0, 'after full reconcile baseline exists, warm approval must stay scoped')
+})
+
+test('a read-only list cannot consume the initial consent check on a writable restart (#4239)', async t => {
+  const env = setupBundlesEnv(t, { pkgNames: ['pkg-other'] })
+  await env.rt.load()
+  await env.rt.pluginEndpoint('consent', { id: 'dsh:pkg-other' })
+  assert.equal(env.bundles.get('pkg-other').enabled, true)
+  writeFileSync(join(env.dirs.get('pkg-other'), 'index.js'), 'export default "changed"\n')
+  const { rt } = await env.restartRuntime()
+  const readOnly = rt.readOnly
+  rt.readOnly = () => 'locked'
+  await rt.load()
+  await rt.plugins.buildPluginsView()
+  assert.equal(env.bundles.get('pkg-other').enabled, true)
+  rt.readOnly = readOnly
+  await rt.plugins.buildPluginsView()
+  assert.equal(env.bundles.get('pkg-other').enabled, false)
+})
+
+test('approving a builtin enforces a newly fetched kill list before returning (#4239)', async t => {
+  let entries = []
+  const env = setupBundlesEnv(t, {
+    pkgNames: [], foreignNames: ['pkg-foreign'], initialKillEntries: () => entries,
+  })
+  await env.rt.load()
+  await env.rt.plugins.buildPluginsView()
+  const hash = (await contentHash.hashPluginTree(env.dirs.get('pkg-foreign'))).hash
+  entries = [{ id: 'dsh:pkg-foreign', contentHashes: [hash], reason: 'Revoked' }]
+  env.bumpKillClock()
+  // Change the source set to invalidate the warm registry snapshot without a list request.
+  env.rt.state.plugins.sources = [{ id: 'extra', url: 'https://example.org/registry.json' }]
+  const result = await env.rt.pluginEndpoint('consent', { id: 'builtin:readonly' })
+  assert.equal(result.granted, true)
+  assert.equal(env.bundles.get('pkg-foreign').enabled, false)
+  assert.equal(result.view.plugins.find(p => p.id === 'dsh:pkg-foreign').killed, true)
+})
+
+test('approving updated slot bytes also refreshes the consented general provider in that bundle (#4239)', async t => {
+  const id = 'dsh:combo-pkg'
+  const env = setupBundlesEnv(t, {
+    pkgNames: ['combo-pkg'],
+    plugins: {
+      slots: { browser: id },
+      snapshots: {
+        [id]: {
+          id, name: 'Combo Browser', category: 'browser', slot: 'browser', kind: 'dsh',
+          toolPrefixes: ['combo_b_'], install: { packageName: 'combo-pkg', spec: 'combo-pkg' },
+        },
+      },
+    },
+  })
+  const { rt } = env
+  rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:combo-notes', name: 'Combo Notes', packageName: 'combo-pkg', category: 'tools',
+    mount: () => ({ dispose() {} }),
+  }))
+  await rt.load()
+  await rt.reconcilePlugins()
+  await rt.pluginEndpoint('consent', { id })
+  await rt.reconcilePlugins()
+  const before = rt.plugins.getActiveMount('plugin:ext:combo-notes')
+  assert.ok(before)
+  writeFileSync(join(env.dirs.get('combo-pkg'), 'index.js'), 'export default "updated"\n')
+  const result = await rt.pluginEndpoint('consent', { id })
+  assert.equal(result.granted, true)
+  assert.ok(rt.state.plugins.consent['ext:combo-notes'])
+  const after = rt.plugins.getActiveMount('plugin:ext:combo-notes')
+  assert.ok(after)
+  assert.notEqual(after.securityFingerprint, before.securityFingerprint)
+})
+
+test('warm approval unmounts an externally disabled provider from a different package (#4239)', async t => {
+  const env = setupBundlesEnv(t, { pkgNames: ['pkg-target', 'pkg-other'] })
+  const { rt } = env
+  rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:notes', name: 'Notes', packageName: 'pkg-other', category: 'tools',
+    mount: () => ({ dispose() {} }),
+  }))
+  await rt.load()
+  await rt.pluginEndpoint('consent', { id: 'dsh:pkg-other' })
+  await rt.reconcilePlugins()
+  assert.ok(rt.plugins.getActiveMount('plugin:ext:notes'))
+  env.bundles.get('pkg-other').enabled = false
+  await rt.pluginEndpoint('consent', { id: 'dsh:pkg-target' })
+  assert.equal(rt.plugins.getActiveMount('plugin:ext:notes'), null)
+})
+
+test('a failed scoped reconcile retries on the next unchanged store sync (#4239)', async t => {
+  const env = setupBundlesEnv(t, { pkgNames: ['pkg-target'] })
+  const { rt } = env
+  let armed = false
+  let failed = false
+  const reapply = rt.reapplyToolMasks
+  rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:notes', name: 'Notes', packageName: 'pkg-target', category: 'tools',
+    mount() {
+      if (armed) {
+        armed = false
+        rt.reapplyToolMasks = () => {
+          rt.reapplyToolMasks = reapply
+          failed = true
+          throw new Error('transient mask failure')
+        }
+      }
+      return { dispose() {} }
+    },
+  }))
+  await rt.load()
+  await rt.reconcilePlugins()
+  await rt.pluginEndpoint('consent', { id: 'dsh:pkg-target' })
+  await rt.reconcilePlugins()
+  armed = true
+  writeFileSync(join(env.dirs.get('pkg-target'), 'index.js'), 'export default "updated"\n')
+  const generation = rt.plugins.enforcementGeneration()
+  await rt.pluginEndpoint('consent', { id: 'dsh:pkg-target' })
+  assert.equal(failed, true)
+  assert.equal(rt.plugins.enforcementGeneration(), generation)
+  await rt.onPluginsStoreSync()
+  assert.ok(rt.plugins.enforcementGeneration() > generation)
+})
+
+test('approval returns the catalog refreshed during bundle activation (#4239)', async t => {
+  const env = setupBundlesEnv(t, { pkgNames: ['pkg-target'] })
+  env.bundles.get('pkg-target').enabled = false
+  await env.rt.load()
+  const original = await env.rt.plugins.buildPluginsView()
+  const enable = env.fakePm.setBundleEnabled
+  let refreshed
+  env.fakePm.setBundleEnabled = async (name, enabled) => {
+    if (enabled) {
+      env.goOffline()
+      refreshed = await env.rt.pluginEndpoint('catalog-refresh')
+    }
+    return enable(name, enabled)
+  }
+  const result = await env.rt.pluginEndpoint('consent', { id: 'dsh:pkg-target' })
+  assert.equal(original.catalog.offline, false)
+  assert.equal(refreshed.catalog.offline, true)
+  assert.deepEqual(result.view.catalog, refreshed.catalog)
 })

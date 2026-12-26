@@ -713,6 +713,7 @@ export function install(rt) {
   const isReadOnly = () => rt.readOnly?.() !== undefined
   const markReadOnlyAbort = () => {
     readOnlyAbortEpoch += 1
+    lastReconciledCatalogInputsSig = null
     lastSyncSignature = null
   }
   const checkStoppedOrReadOnly = () => {
@@ -5093,24 +5094,43 @@ function oversizedConsentMessage(hashError) {
         lastSyncSignature = null
         return
       }
-      if (slot && !slotsSuspended()) {
-        await reconcileSlotInner(slot)
-        if (await abortPassIfReadOnly()) return
-      } else if (!slot && (onlyIds.size > 0 || onlyPackages.size > 0)) {
-        await reconcileGeneralPluginsInner({ onlyIds, onlyPackages })
-        if (await abortPassIfReadOnly()) return
-      }
-      if (onlyPackages.size > 0) {
-        await enforceBundleGateAlignment({ onlyPackages })
-        if (await abortPassIfReadOnly()) return
-      }
-      if (slot && !slotsSuspended()) {
-        await disableInactiveSlotBundles(slot)
+      // A single bundle can back both a slot and general native providers.
+      let completed = false
+      try {
+        const slots = new Set()
+        if (!slotsSuspended()) {
+          if (slot) slots.add(slot)
+          for (const name of new Set([...slotDefaults.keys(), ...Object.keys(pluginStore().slots)])) {
+            if (onlyPackages.has(packageForTarget(desiredSlotTarget(name)))
+              || onlyPackages.has(activeMounts.get(`slot:${name}`)?.packageName)) slots.add(name)
+          }
+        }
+        for (const name of slots) {
+          await reconcileSlotInner(name)
+          if (await abortPassIfReadOnly()) return
+        }
+        if (onlyIds.size || onlyPackages.size) {
+          await reconcileGeneralPluginsInner({ onlyIds, onlyPackages })
+          if (await abortPassIfReadOnly()) return
+        }
+        if (onlyPackages.size) {
+          await enforceBundleGateAlignment({ onlyPackages })
+          if (await abortPassIfReadOnly()) return
+        }
+        for (const name of slots) {
+          if (slotsSuspended()) break
+          await disableInactiveSlotBundles(name)
+          if (await abortPassIfReadOnly()) return
+        }
+        completed = true
+      } finally {
+        // Consent was persisted before queueing. Let an unchanged store sync retry a failed pass.
+        if (!completed && !stopped && !isReadOnly()) lastSyncSignature = null
       }
     })
   }
 
-  function reconcileAll({ preloadedBundles = false, preloadedCatalog = null } = {}) {
+  function reconcileAll({ preloadedBundles = false } = {}) {
     return enqueueReconcile(async () => {
       if (stopped) return
       const abortEpochAtStart = readOnlyAbortEpoch
@@ -5147,7 +5167,7 @@ function oversizedConsentMessage(hashError) {
       try {
         const [, snapshot] = await Promise.all([
           preloadedBundles ? Promise.resolve(cachedBundles) : refreshBundles(),
-          preloadedCatalog ? Promise.resolve(preloadedCatalog) : hydrateCatalog(),
+          hydrateCatalog(),
           killListStore.load(),
         ])
         if (await abortPassIfReadOnly()) return
@@ -5541,13 +5561,20 @@ function oversizedConsentMessage(hashError) {
     }
   }
 
-  // Build the unified list of all plugins (built-ins + catalog + custom + installed DSH bundles + standalone native providers).
-  async function buildPluginsView({ refreshCatalog = false, signal, bundlesSnapshot = null, catalogSnapshot: preloadedCatalog = null, skipReconcile = false } = {}) {
+  const activeMountBundleDrifted = () => [...activeMounts.values()].some(mount => (
+    (mount.kind === 'provider' && nativeBackingBundleState(mount.descriptor) !== null)
+    || (mount.kind === 'dsh' && mount.packageName
+      && (!isBundleResolvable(cachedBundles.get(mount.packageName)) || !cachedBundles.get(mount.packageName)?.enabled))
+  ))
+
+  // Approval already refreshed bundles. Read the current registry snapshot so a
+  // forced refresh during hashing or activation is visible in the returned view.
+  async function buildPluginsView({ refreshCatalog = false, signal, afterApproval = false } = {}) {
     const store = pluginStore()
-    const useSnapshots = !refreshCatalog
+    const reuse = afterApproval && !refreshCatalog
     const [, catalogSnapshot] = await Promise.all([
-      (useSnapshots && bundlesSnapshot) ? Promise.resolve(bundlesSnapshot) : refreshBundles(),
-      (useSnapshots && preloadedCatalog) ? Promise.resolve(preloadedCatalog) : catalogManager.load({ sources: store.sources, force: refreshCatalog, signal }),
+      reuse ? cachedBundles : refreshBundles(),
+      reuse ? peekCatalog() : catalogManager.load({ sources: store.sources, force: refreshCatalog, signal }),
     ])
     // A catalog fetch may carry newer kills OR changed launch args / capabilities /
     // secret references for installed targets. Re-reconcile once before building the
@@ -5563,15 +5590,12 @@ function oversizedConsentMessage(hashError) {
         || [...cachedBundles.values()].some(bundle => !isSystemBundle(bundle, catalogSnapshot.entries)
           && isManagedBundle(bundle, catalogSnapshot.entries)
           && isDsBotManagedBundle(bundle, catalogSnapshot.entries)))
-    const activeMountBundleDrifted = [...activeMounts.values()].some(mount => (
-      (mount.kind === 'provider' && nativeBackingBundleState(mount.descriptor) !== null)
-      || (mount.kind === 'dsh' && mount.packageName
-        && (!isBundleResolvable(cachedBundles.get(mount.packageName)) || !cachedBundles.get(mount.packageName)?.enabled))
-    ))
-    if (!skipReconcile && (killChanged || killListGeneration > lastReconciledKillGen || catalogInputsChanged || needsInitialConsentCheck || activeMountBundleDrifted) && !stopped && !isReadOnly()) {
-      await reconcileAll({ preloadedBundles: true, preloadedCatalog: catalogSnapshot })
-    } else if (!skipReconcile && lastReconciledCatalogInputsSig === null) {
-      lastReconciledCatalogInputsSig = nextCatalogInputsSig
+    if (!stopped && !isReadOnly()) {
+      if (killChanged || killListGeneration > lastReconciledKillGen || catalogInputsChanged || needsInitialConsentCheck || activeMountBundleDrifted()) {
+        await reconcileAll({ preloadedBundles: !reuse })
+      } else if (lastReconciledCatalogInputsSig === null) {
+        lastReconciledCatalogInputsSig = nextCatalogInputsSig
+      }
     }
     const bundles = cachedBundles
     const items = []
@@ -7929,10 +7953,10 @@ function oversizedConsentMessage(hashError) {
       // so approval can never start a freshly revoked plugin.
       const catalogSnapshot = await loadCatalogFresh()
       const liveCatalogEntries = catalogSnapshot?.entries ?? peekCatalog().entries
-      const catalogInputsSig = installedCatalogInputsSignature(liveCatalogEntries)
       const needsFullReconcile = () => lastReconciledCatalogInputsSig === null
         || killListGeneration > lastReconciledKillGen
-        || catalogInputsSig !== lastReconciledCatalogInputsSig
+        || installedCatalogInputsSignature() !== lastReconciledCatalogInputsSig
+        || activeMountBundleDrifted()
       if (reconcileIsolatedBundleKeys(liveCatalogEntries)) {
         syncSignatureAfterStoreWrite(pluginStore())
         await rt.save()
@@ -7950,7 +7974,7 @@ function oversizedConsentMessage(hashError) {
         return {
           granted: true,
           fingerprint: null,
-          view: await buildPluginsView({ bundlesSnapshot: cachedBundles, catalogSnapshot: catalogSnapshot ?? peekCatalog(), skipReconcile: lastReconciledCatalogInputsSig !== null }),
+          view: await buildPluginsView({ afterApproval: true }),
         }
       }
       const backingBundle = backingBundleOfSpec(targetId, spec)
@@ -7969,7 +7993,7 @@ function oversizedConsentMessage(hashError) {
         const check = await evaluateHostTrustedKill(targetId, spec, backingBundle, { bypassCache: true })
         if (check.blocked) {
           if (check.kill && killListGeneration > lastReconciledKillGen && !stopped && !isReadOnly()) {
-            await reconcileAll({ preloadedBundles: true, preloadedCatalog: catalogSnapshot })
+            await reconcileAll()
           }
           throw Object.assign(new Error(check.blocked.error), { code: 'bot/refused' })
         }
@@ -8015,7 +8039,7 @@ function oversizedConsentMessage(hashError) {
             nativeId: lateCheck.inputs?.nativeId ?? null,
           })
           if (lateSyncBlock) {
-            await reconcileAll({ preloadedBundles: true, preloadedCatalog: catalogSnapshot })
+            await reconcileAll()
             throw Object.assign(new Error(lateSyncBlock.error), { code: 'bot/refused' })
           }
           try {
@@ -8043,7 +8067,7 @@ function oversizedConsentMessage(hashError) {
         }
         if (hostBundleMutated) await refreshBundles()
         if (needsFullReconcile()) {
-          await reconcileAll({ preloadedBundles: true, preloadedCatalog: catalogSnapshot })
+          await reconcileAll()
         } else {
           await reconcileApprovedTarget({
             targetIds: clearedKeys,
@@ -8054,7 +8078,7 @@ function oversizedConsentMessage(hashError) {
         return {
           granted: true,
           fingerprint: null,
-          view: await buildPluginsView({ bundlesSnapshot: cachedBundles, catalogSnapshot: catalogSnapshot ?? peekCatalog(), skipReconcile: lastReconciledCatalogInputsSig !== null }),
+          view: await buildPluginsView({ afterApproval: true }),
         }
       }
       // Explicit approval opts into a full unbounded content hash so oversized trees
@@ -8089,7 +8113,7 @@ function oversizedConsentMessage(hashError) {
       const kill = killHitForInputs(targetId, inputs)
       if (kill) {
         if (killListGeneration > lastReconciledKillGen && !stopped && !isReadOnly()) {
-          await reconcileAll({ preloadedBundles: true, preloadedCatalog: catalogSnapshot })
+          await reconcileAll()
         }
         throw Object.assign(
           new Error(kill.reason ? `Plugin disabled by the kill list: ${kill.reason}` : 'Plugin disabled by the kill list.'),
@@ -8176,7 +8200,7 @@ function oversizedConsentMessage(hashError) {
             nativeId: spec.descriptor?.id ?? null,
           })
           if (lateBlock) {
-            await reconcileAll({ preloadedBundles: true, preloadedCatalog: catalogSnapshot })
+            await reconcileAll()
             throw Object.assign(new Error(lateBlock.error), { code: 'bot/refused' })
           }
           try {
@@ -8212,7 +8236,7 @@ function oversizedConsentMessage(hashError) {
         if (alias && cachedBundles.has(alias)) scopedPackages.add(alias)
       }
       if (needsFullReconcile()) {
-        await reconcileAll({ preloadedBundles: true, preloadedCatalog: catalogSnapshot })
+        await reconcileAll()
       } else {
         await reconcileApprovedTarget({
           targetIds: clearedKeys,
@@ -8223,7 +8247,7 @@ function oversizedConsentMessage(hashError) {
       return {
         granted: true,
         fingerprint: fp,
-        view: await buildPluginsView({ bundlesSnapshot: cachedBundles, catalogSnapshot: catalogSnapshot ?? peekCatalog(), skipReconcile: lastReconciledCatalogInputsSig !== null }),
+        view: await buildPluginsView({ afterApproval: true }),
       }
     })
   }
