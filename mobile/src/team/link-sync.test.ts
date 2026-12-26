@@ -2191,3 +2191,153 @@ test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wip
   assert.equal(h.openArgs.length, 1, 'foreground wake must not retry ANDROID_RELAY_TLS_REQUIRED')
   assert.equal(scheduledMs.length, timersAfterBg, 'foreground wake must not schedule reconnect timers')
 })
+
+test('useTeamLink awaits hooks.onBeforeClose before closing RpcClient on host switch, cloud-auth, and unmount', async (t) => {
+  const events: string[] = []
+  let closed = false
+  let pendingReject: ((err: Error) => void) | undefined
+  let resolveAbort: (() => void) | undefined
+  let cloudAuthListener: (() => void) | undefined
+
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      return { revision: 1, bots: [] }
+    },
+    async onRawCallBot(endpoint, payload) {
+      if (closed) {
+        events.push(`rejected-closed:${endpoint}`)
+        throw Object.assign(new Error('CLIENT_CLOSED'), { code: 'CLIENT_CLOSED' })
+      }
+      events.push(`rpc-start:${endpoint}:${JSON.stringify(payload)}`)
+      await new Promise<void>((resolve, reject) => {
+        pendingReject = reject
+        resolveAbort = () => {
+          pendingReject = undefined
+          events.push(`rpc-done:${endpoint}`)
+          resolve()
+        }
+      })
+      return {}
+    },
+    onClose() {
+      closed = true
+      events.push('client-close')
+      pendingReject?.(Object.assign(new Error('CLIENT_CLOSED'), { code: 'CLIENT_CLOSED' }))
+      pendingReject = undefined
+    },
+    linkHooks: {
+      subscribeCloudAuth(listener: () => void) {
+        cloudAuthListener = listener
+        return () => { cloudAuthListener = undefined }
+      },
+      onBeforeClose(hostId: string, rawCall: (ep: string, payload?: unknown) => Promise<unknown>, reason: string) {
+        events.push(`before-close:${reason}:${hostId}`)
+        return rawCall('stage-upload-abort', { id: `staged-${reason}-${hostId}` }).then(() => {})
+      },
+    },
+  })
+  t.after(h.cleanup)
+
+  // Mount and let initial link connect on h1.
+  const first = h.render({ server: 's', hostDeviceId: 'h1', hostKey: 'k1', name: 'PC 1' })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(h.openArgs.length, 1)
+
+  // 1. Host switch from h1 to h2: clientRef is detached immediately, abort RPC runs on h1 before close().
+  const switched = h.render({ server: 's', hostDeviceId: 'h2', hostKey: 'k2', name: 'PC 2' })
+  const callOld = first.call('state', { since: -1 })
+  const callNewBeforeConnect = switched.call('state', { since: -1 })
+  await assert.rejects(() => callOld, { code: 'link/offline' })
+  await assert.rejects(() => callNewBeforeConnect, { code: 'link/offline' })
+  assert.equal(closed, false, 'client.close() must wait for onBeforeClose abort RPC to settle')
+  assert.ok(events.includes('before-close:host-switch:h1'))
+  assert.ok(events.some(e => e.startsWith('rpc-start:stage-upload-abort:')))
+  resolveAbort?.()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(closed, true)
+  assert.ok(events.indexOf('rpc-done:stage-upload-abort') < events.indexOf('client-close'))
+
+  // Wait for h2 to connect, then test cloud-auth teardown.
+  closed = false
+  events.length = 0
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const openCountBeforeCloudAuth = h.openArgs.length
+  cloudAuthListener?.()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(closed, false, 'cloud-auth close must wait for onBeforeClose')
+  assert.equal(h.openArgs.length, openCountBeforeCloudAuth, 'cloud-auth must not dial replacement connection before old client closes')
+  assert.ok(events.includes('before-close:cloud-auth:h2'))
+  resolveAbort?.()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(closed, true)
+  assert.ok(events.indexOf('rpc-done:stage-upload-abort') < events.indexOf('client-close'))
+  assert.equal(h.openArgs.length, openCountBeforeCloudAuth + 1, 'cloud-auth dials replacement connection after old client closes')
+
+  // Wait for h2 to reconnect, then test unmount teardown.
+  closed = false
+  events.length = 0
+  await new Promise(resolve => setTimeout(resolve, 30))
+  h.cleanup()
+  assert.equal(closed, false, 'unmount close must wait for onBeforeClose')
+  assert.ok(events.includes('before-close:unmount:h2'))
+  resolveAbort?.()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(closed, true)
+  assert.ok(events.indexOf('rpc-done:stage-upload-abort') < events.indexOf('client-close'))
+})
+
+test('useTeamLink does not bypass closingClientsRef when hello settles during graceful onBeforeClose', async (t) => {
+  const events: string[] = []
+  let closed = false
+  let resolveHello: ((val: { api: number; capabilities: string[]; boot: string; seq: number }) => void) | undefined
+  let resolveAbort: (() => void) | undefined
+
+  const h = mountUseTeamLink({
+    onHelloCall: () => new Promise(resolve => { resolveHello = resolve }),
+    async onStateCall() {
+      return { revision: 1, bots: [] }
+    },
+    async onRawCallBot(endpoint) {
+      if (closed) throw Object.assign(new Error('CLIENT_CLOSED'), { code: 'CLIENT_CLOSED' })
+      events.push(`rpc-start:${endpoint}`)
+      await new Promise<void>(resolve => {
+        resolveAbort = () => {
+          events.push(`rpc-done:${endpoint}`)
+          resolve()
+        }
+      })
+      return {}
+    },
+    onClose() {
+      closed = true
+      events.push('client-close')
+    },
+    linkHooks: {
+      onBeforeClose(_hostId: string, rawCall: (ep: string, payload?: unknown) => Promise<unknown>) {
+        return rawCall('stage-upload-abort', { id: 'staged-mid-hello' }).then(() => {})
+      },
+    },
+  })
+  t.after(h.cleanup)
+
+  h.render({ server: 's', hostDeviceId: 'h1', hostKey: 'k1', name: 'PC 1' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(resolveHello, 'hello RPC should be in flight')
+
+  // Unmount while hello is still pending: closeClientGracefully starts onBeforeClose on client.
+  h.cleanup()
+  assert.equal(closed, false)
+  assert.ok(events.includes('rpc-start:stage-upload-abort'))
+
+  // Now hello resolves late on the superseded client: must NOT call client.close() directly.
+  resolveHello!({ api: 1, capabilities: [], boot: 'b1', seq: 0 })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(closed, false, 'late hello resolution must not bypass closingClientsRef and kill onBeforeClose')
+
+  // Once onBeforeClose finishes, client closes cleanly.
+  resolveAbort?.()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(closed, true)
+  assert.ok(events.indexOf('rpc-done:stage-upload-abort') < events.indexOf('client-close'))
+})
+

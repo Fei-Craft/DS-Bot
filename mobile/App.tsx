@@ -118,14 +118,6 @@ function ThemedShell({ lang, openLink, onOpenLinkHandled }: { lang?: string; ope
   )
 }
 
-function Linked({ computer, identity, lang, openLink, onOpenLinkHandled }: { computer: SavedComputer; identity: PhoneIdentity; lang?: string; openLink?: OpenChatLink | null; onOpenLinkHandled?: () => void }) {
-  return (
-    <TeamProvider computer={computer} identity={identity}>
-      <ThemedShell lang={lang} openLink={openLink} onOpenLinkHandled={onOpenLinkHandled} />
-    </TeamProvider>
-  )
-}
-
 function Boot({ lang }: { lang?: string }) {
   const { p } = useTheme()
   const [identity, setIdentity] = useState<PhoneIdentity | null>(null)
@@ -297,8 +289,20 @@ function Boot({ lang }: { lang?: string }) {
   }
   if (bootError !== null) return <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: p.main }}><Text style={{ color: p.danger }}>{bootError}</Text></View>
   if (identity === null || computer === undefined || lang === undefined || !seenReady) return <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: p.main }}><ActivityIndicator color={p.accent} /></View>
-  if (computer === null || adding) return <ThemeProvider><Pair identity={identity} offer={offer} onPaired={paired} onCancel={computer !== null ? () => { setAdding(false); setOffer(null) } : undefined} /></ThemeProvider>
-  return <ComputersCtx.Provider value={actions}><Linked computer={computer} identity={identity} lang={lang} openLink={openLink} onOpenLinkHandled={clearOpenLink} /></ComputersCtx.Provider>
+  if (computer === null) return <ThemeProvider><Pair identity={identity} offer={offer} onPaired={paired} /></ThemeProvider>
+  return (
+    <ComputersCtx.Provider value={actions}>
+      <TeamProvider computer={computer} identity={identity}>
+        {adding ? (
+          <ThemeProvider>
+            <Pair identity={identity} offer={offer} onPaired={paired} onCancel={() => { setAdding(false); setOffer(null) }} />
+          </ThemeProvider>
+        ) : (
+          <ThemedShell lang={lang} openLink={openLink} onOpenLinkHandled={clearOpenLink} />
+        )}
+      </TeamProvider>
+    </ComputersCtx.Provider>
+  )
 }
 
 export default function App() {

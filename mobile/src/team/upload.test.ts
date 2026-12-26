@@ -130,3 +130,64 @@ test('uploadAttachment falls back to legacy stage-image / stage-file when host l
   assert.equal(formatBytes(1536), '2 KB')
   assert.equal(formatBytes(2.5 * 1024 * 1024), '2.5 MB')
 })
+
+test('uploadAttachment re-checks signal.aborted after raceAbort/onProgress and aborts committed staged id', async () => {
+  // 1-RTT fast path: abort fires synchronously inside final onProgress after RPC settles.
+  const fastController = new AbortController()
+  const fastAborts: Array<{ uploadId?: string; id?: string }> = []
+  let fastProgressCalls = 0
+  await assert.rejects(
+    uploadAttachment(makeItem(new Uint8Array(128), 'image', 'fast.png'), {
+      canChunkUpload: true,
+      signal: fastController.signal,
+      call: async () => ({ id: 'staged-fast-race', size: 128 }),
+      onProgress: (loaded, total) => {
+        fastProgressCalls += 1
+        if (fastProgressCalls === 2 && loaded === total) fastController.abort()
+      },
+      abortStaged: (target) => { fastAborts.push(target) },
+    }),
+    /aborted/i,
+  )
+  assert.deepEqual(fastAborts, [{ id: 'staged-fast-race' }])
+
+  // Chunked final chunk path: abort fires synchronously inside final onProgress after ack.done.
+  const chunkController = new AbortController()
+  const chunkAborts: Array<{ uploadId?: string; id?: string }> = []
+  const twoChunks = new Uint8Array(UPLOAD_CHUNK_BYTES + 64)
+  await assert.rejects(
+    uploadAttachment(makeItem(twoChunks, 'file', 'two.bin'), {
+      canChunkUpload: true,
+      signal: chunkController.signal,
+      call: async (endpoint) => {
+        if (endpoint === 'stage-upload-start') return { uploadId: 'up-race', offset: UPLOAD_CHUNK_BYTES, chunkBytes: UPLOAD_CHUNK_BYTES }
+        return { id: 'staged-chunk-race', offset: twoChunks.byteLength, done: true, size: twoChunks.byteLength }
+      },
+      onProgress: (loaded, total) => {
+        if (loaded === total) chunkController.abort()
+      },
+      abortStaged: (target) => { chunkAborts.push(target) },
+    }),
+    /aborted/i,
+  )
+  assert.deepEqual(chunkAborts, [{ id: 'staged-chunk-race' }])
+
+  // Legacy path: abort fires synchronously inside final onProgress after stage-file settles.
+  const legacyController = new AbortController()
+  const legacyAborts: Array<{ uploadId?: string; id?: string }> = []
+  await assert.rejects(
+    uploadAttachment(makeItem(new Uint8Array(64), 'file', 'legacy.txt'), {
+      canChunkUpload: false,
+      signal: legacyController.signal,
+      call: async () => ({ id: 'staged-legacy-race' }),
+      onProgress: (loaded, total) => {
+        if (loaded === total) legacyController.abort()
+      },
+      abortStaged: (target) => { legacyAborts.push(target) },
+    }),
+    /aborted/i,
+  )
+  assert.deepEqual(legacyAborts, [{ id: 'staged-legacy-race' }])
+  assert.equal(hasActiveTransferHolds(), false)
+})
+

@@ -1,7 +1,23 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { clearDrafts, keepDrafts } from './draft-state.ts'
+import {
+  CARD_DRAFTS_KEPT,
+  chatDraftsVersion,
+  clearAllChatDrafts,
+  clearDrafts,
+  clearHostDrafts,
+  draftsForChat,
+  hasChatDrafts,
+  hostIdOfChatKey,
+  inboxRowDraftKey,
+  keepDrafts,
+  keepHostDrafts,
+  retainChatDrafts,
+  subscribeChatDrafts,
+  viewDraftIdentity,
+  viewDraftKey,
+} from './draft-state.ts'
 
 const store = () => new Map<string, unknown>([
   ['view:s:1/form', { name: 'x' }],
@@ -38,10 +54,229 @@ test('secret plaintext never enters the draft store', () => {
   assert.match(question, /`question:\$\{sessionId\}:\$\{question.id\}`/)
 })
 
-test('past cards are told apart by their row, and no store outlives its chat', () => {
-  const read = (name: string) => readFileSync(new URL(name, import.meta.url), 'utf8')
-  assert.match(read('./items.tsx'), /draftId=\{rowKey\}/)
-  assert.match(read('../Chat.tsx'), /<Item rowKey=\{row\.rawKey\}/)
-  assert.match(read('../Chat.tsx'), /useMemo<Drafts>\(\(\) => new Map\(\), \[chatKey\]\)/)
-  assert.doesNotMatch(read('./draft-state.ts'), /^const \w+ = new Map/m)
+test('per-chat card drafts persist across chat switches and stay isolated per chatKey', () => {
+  clearAllChatDrafts()
+  const chatA = 'host-a:bot:chief'
+  const chatB = 'host-a:bot:coder'
+
+  const draftsA = draftsForChat(chatA)
+  draftsA.set('question:s1:q1/picked', new Set(['Option A']))
+  draftsA.set('view:s1:v1/form', { title: 'Draft' })
+
+  const draftsB = draftsForChat(chatB)
+  assert.equal(draftsB.size, 0)
+  draftsB.set('question:s2:q2/custom', 'Other chat')
+
+  // Returning to chat A reuses the same map with all unfinished card inputs intact.
+  const restoredA = draftsForChat(chatA)
+  assert.equal(restoredA, draftsA)
+  assert.deepEqual(restoredA.get('view:s1:v1/form'), { title: 'Draft' })
+  assert.equal(draftsForChat(chatB).get('question:s2:q2/custom'), 'Other chat')
+  clearAllChatDrafts()
 })
+
+test('card drafts enforce LRU eviction at CARD_DRAFTS_KEPT', () => {
+  clearAllChatDrafts()
+  assert.equal(CARD_DRAFTS_KEPT, 16)
+
+  for (let i = 0; i < CARD_DRAFTS_KEPT; i += 1) {
+    draftsForChat(`host-a:bot:b${i}`).set(`question:s:q${i}/custom`, `v${i}`)
+  }
+  // Touch b0 so b1 becomes the least recently used entry.
+  assert.equal(draftsForChat('host-a:bot:b0').get('question:s:q0/custom'), 'v0')
+
+  // Opening a 17th chat evicts b1 while keeping b0 and b2..b15.
+  draftsForChat('host-a:bot:b16').set('question:s:q16/custom', 'v16')
+  assert.equal(hasChatDrafts('host-a:bot:b1'), false)
+  assert.equal(hasChatDrafts('host-a:bot:b0'), true)
+  assert.equal(hasChatDrafts('host-a:bot:b2'), true)
+  assert.equal(hasChatDrafts('host-a:bot:b16'), true)
+  clearAllChatDrafts()
+})
+
+test('host switch clears only that host card drafts and sign-out clears all', () => {
+  clearAllChatDrafts()
+  assert.equal(hostIdOfChatKey('host-a:bot:chief'), 'host-a')
+  assert.equal(hostIdOfChatKey('host-a:room:r1'), 'host-a')
+  assert.equal(hostIdOfChatKey('host:with:colon:agent:a1'), 'host:with:colon')
+
+  const a1 = draftsForChat('host-a:bot:chief')
+  const a2 = draftsForChat('host-a:room:design')
+  const b1 = draftsForChat('host-b:bot:chief')
+  a1.set('question:s1:q1/custom', 'host a bot')
+  a2.set('view:r1:v1/form', { note: 'host a room' })
+  b1.set('question:s2:q2/custom', 'host b bot')
+
+  clearHostDrafts('host-a')
+  assert.equal(hasChatDrafts('host-a:bot:chief'), false)
+  assert.equal(hasChatDrafts('host-a:room:design'), false)
+  assert.equal(a1.size, 0)
+  assert.equal(a2.size, 0)
+  assert.equal(hasChatDrafts('host-b:bot:chief'), true)
+  assert.equal(b1.get('question:s2:q2/custom'), 'host b bot')
+
+  clearAllChatDrafts()
+  assert.equal(hasChatDrafts('host-b:bot:chief'), false)
+  assert.equal(b1.size, 0)
+})
+
+test('unified view identity retains keyless pending views across live updates and prunes when settled', () => {
+  assert.equal(viewDraftIdentity({ id: 'v-1', callId: 'c-1' }, 'row-1'), 'v-1')
+  assert.equal(viewDraftIdentity({ callId: 'c-1' }, 'row-1'), 'c-1')
+  assert.equal(viewDraftIdentity({}, 'row-1'), 'row-1')
+  assert.equal(viewDraftIdentity({}, undefined), undefined)
+
+  const drafts = new Map<string, unknown>()
+  const callIdKey = viewDraftKey('s1', { callId: 'c-1' }, 'row-1')!
+  const rowOnlyKey = viewDraftKey('s1', {}, 'row-2')!
+  const idKey = viewDraftKey('s1', { id: 'v-3', callId: 'c-3' }, 'row-3')!
+  drafts.set(`${callIdKey}/form`, { name: 'callId draft' })
+  drafts.set(`${rowOnlyKey}/custom`, 'rowKey draft')
+  drafts.set(`${idKey}/picked`, new Set(['Yes']))
+
+  // Another view arrives or settles: keyless views still waiting keep their drafts.
+  keepDrafts(drafts, 'view:', [callIdKey, rowOnlyKey])
+  assert.equal(drafts.has(`${callIdKey}/form`), true)
+  assert.equal(drafts.has(`${rowOnlyKey}/custom`), true)
+  assert.equal(drafts.has(`${idKey}/picked`), false)
+
+  // Once the keyless view itself settles, its draft is pruned.
+  keepDrafts(drafts, 'view:', [callIdKey])
+  assert.equal(drafts.has(`${callIdKey}/form`), true)
+  assert.equal(drafts.has(`${rowOnlyKey}/custom`), false)
+})
+
+test('clearHostDrafts and clearAllChatDrafts notify subscribers and replace chat draft maps', () => {
+  clearAllChatDrafts()
+  let notifications = 0
+  const unsub = subscribeChatDrafts(() => { notifications += 1 })
+  try {
+    const v0 = chatDraftsVersion()
+    const d1 = draftsForChat('host-a:bot:1')
+    d1.set('question:s1:q1', { text: 'hello' })
+
+    clearHostDrafts('host-a')
+    assert.equal(notifications, 1)
+    assert.equal(chatDraftsVersion(), v0 + 1)
+    const d1After = draftsForChat('host-a:bot:1')
+    assert.notEqual(d1After, d1, 'cleared chat gets a fresh Map instance so mounted cards reset')
+    assert.equal(d1After.size, 0)
+
+    d1After.set('view:s1:tail/field', 'abc')
+    clearAllChatDrafts()
+    assert.equal(notifications, 2)
+    assert.equal(chatDraftsVersion(), v0 + 2)
+    assert.equal(draftsForChat('host-a:bot:1').size, 0)
+  } finally {
+    unsub()
+    clearAllChatDrafts()
+  }
+})
+
+test('ChatView uses external per-chat drafts, keeps secrets local, and unifies view identity', () => {
+  const read = (name: string) => readFileSync(new URL(name, import.meta.url), 'utf8')
+  const chat = read('../Chat.tsx')
+  assert.match(chat, /<Item rowKey=\{row\.rawKey\}/)
+  assert.match(chat, /useChatDrafts\(chatKey\)/)
+  assert.match(chat, /useMemo\(createSensitiveWipeRegistry, \[chatKey\]\)/)
+  assert.match(chat, /viewDraftKey\(/)
+  assert.match(read('./items.tsx'), /viewDraftIdentity\(pendingView\.view, rowKey\)/)
+  assert.match(read('./items.tsx'), /draftId=\{rowKey\}/)
+  assert.match(read('./pending-cards.tsx'), /viewDraftIdentity\(spec\.view, 'tail'\)/)
+  assert.match(read('../NeedsYou.tsx'), /viewDraftIdentity\(view, 'tail'\)/)
+  assert.match(read('../NeedsYou.tsx'), /inboxRowDraftKey\(hostId, row, bot\?\.sessionId, target\)/)
+  assert.match(read('../NeedsYou.tsx'), /keepHostDrafts\(hostId, 'question:'/)
+  assert.match(read('./view.tsx'), /viewDraftKey\(sessionId, \{ id \}, draftId\)/)
+})
+
+test('inbox background task cards use isolated :inbox: maps so ChatView keepDrafts cannot evict them', () => {
+  clearAllChatDrafts()
+  const hostId = 'host-a'
+  const botTarget = { kind: 'bot' as const, id: 'botA' }
+  const roomTarget = { kind: 'room' as const, id: 'room1' }
+
+  // Background task question/view (sessionId differs from bot main session) gets isolated :inbox: key.
+  const taskQuestionKey = inboxRowDraftKey(
+    hostId,
+    { kind: 'question', botId: 'botA', sessionId: 'task-s1' },
+    'main-s1',
+    botTarget,
+  )
+  assert.equal(taskQuestionKey, 'host-a:inbox:task-s1')
+  assert.equal(hostIdOfChatKey(taskQuestionKey!), 'host-a')
+
+  const taskViewKey = inboxRowDraftKey(
+    hostId,
+    { kind: 'view', botId: 'botA', sessionId: 'task-s2' },
+    'main-s1',
+    botTarget,
+  )
+  assert.equal(taskViewKey, 'host-a:inbox:task-s2')
+
+  // Main-session bot card and room card still share their chat's Map.
+  assert.equal(
+    inboxRowDraftKey(hostId, { kind: 'question', botId: 'botA', sessionId: 'main-s1' }, 'main-s1', botTarget),
+    'host-a:bot:botA',
+  )
+  assert.equal(
+    inboxRowDraftKey(hostId, { kind: 'question', botId: 'botA', roomId: 'room1', sessionId: 'room-s1' }, 'main-s1', roomTarget),
+    'host-a:room:room1',
+  )
+
+  // Write drafts into both main chat Map and background task Map.
+  const mainDrafts = draftsForChat('host-a:bot:botA')
+  mainDrafts.set('question:main-s1:q-main/custom', 'main answer')
+  mainDrafts.set('view:main-s1:inline-row-1/form', { note: 'inline draft' })
+
+  const taskDrafts = draftsForChat(taskQuestionKey!)
+  taskDrafts.set('question:task-s1:q-task/custom', 'task answer')
+  const taskViewDrafts = draftsForChat(taskViewKey!)
+  taskViewDrafts.set('view:task-s2:tail/form', { step: 2 })
+
+  // ChatView running keepDrafts on the bot's main Map only affects mainDrafts, not taskDrafts.
+  keepDrafts(mainDrafts, 'question:', [])
+  assert.equal(mainDrafts.has('question:main-s1:q-main/custom'), false)
+  assert.equal(taskDrafts.get('question:task-s1:q-task/custom'), 'task answer')
+
+  // NeedsYou keepHostDrafts prunes settled questions across host maps and settled views in :inbox: maps
+  // without clobbering ChatView's inline views in :bot: maps.
+  keepHostDrafts(hostId, 'question:', ['question:task-s1:q-task'])
+  assert.equal(taskDrafts.get('question:task-s1:q-task/custom'), 'task answer')
+  keepHostDrafts(hostId, 'question:', [])
+  assert.equal(taskDrafts.has('question:task-s1:q-task/custom'), false)
+
+  keepHostDrafts(hostId, 'view:', [], { inboxOnly: true })
+  assert.equal(taskViewDrafts.has('view:task-s2:tail/form'), false)
+  assert.deepEqual(mainDrafts.get('view:main-s1:inline-row-1/form'), { note: 'inline draft' })
+
+  // Host switch clears isolated :inbox: maps as well.
+  clearHostDrafts(hostId)
+  assert.equal(hasChatDrafts(taskQuestionKey!), false)
+  assert.equal(hasChatDrafts(taskViewKey!), false)
+})
+
+test('retainChatDrafts prevents LRU eviction of mounted draft maps and trims once unmounted', () => {
+  clearAllChatDrafts()
+  const activeKey = 'host-a:bot:active'
+  const activeMap = draftsForChat(activeKey)
+  activeMap.set('question:s1:q1/custom', 'typing in ChatView')
+  const releaseActive = retainChatDrafts(activeKey)
+
+  try {
+    // Opening more than CARD_DRAFTS_KEPT other maps (e.g. >16 Inbox rows over mounted ChatView)
+    // must never evict the retained active chat map.
+    for (let i = 0; i < CARD_DRAFTS_KEPT + 4; i += 1) {
+      draftsForChat(`host-a:inbox:task-${i}`).set(`question:t${i}:q/custom`, `row-${i}`)
+    }
+    assert.equal(hasChatDrafts(activeKey), true)
+    assert.equal(draftsForChat(activeKey), activeMap)
+    assert.equal(activeMap.get('question:s1:q1/custom'), 'typing in ChatView')
+  } finally {
+    releaseActive()
+  }
+
+  // After unmounting, activeKey was refreshed as MRU and inactive entries are trimmed to CARD_DRAFTS_KEPT.
+  assert.equal(hasChatDrafts(activeKey), true)
+  clearAllChatDrafts()
+})
+

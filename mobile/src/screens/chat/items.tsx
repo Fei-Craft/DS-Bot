@@ -15,6 +15,7 @@ import { useTeam } from '../../team/context.tsx'
 import { fetchChatImageEntry, originalImageCache, photoFromCachedImage, previewImageCache, retainImageEntry, type CachedImage } from '../../team/image-cache.ts'
 import { formatBytes } from '../../team/upload.ts'
 import { ViewBlueprintBody, ViewCard } from './view.tsx'
+import { viewDraftIdentity } from './draft-state.ts'
 import { viewHasControls } from './inline-views.ts'
 import { handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, settledViewReplies, stripLongNote, type RelayReplyData, type SettledQuestionData } from './settled.ts'
 import type { FileRef } from '../../team/file-preview.ts'
@@ -169,7 +170,7 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
         <ViewCard
           sessionId={pendingView.sessionId}
           id={pendingView.view.id}
-          draftId={rowKey}
+          draftId={viewDraftIdentity(pendingView.view, rowKey)}
           title={pendingView.view.title ?? item.title}
           root={pendingView.view.view ?? item.view}
           p={p}

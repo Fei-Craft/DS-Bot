@@ -28,14 +28,24 @@ import { PendingTailCard } from './chat/pending-cards.tsx'
 import { buildChatRows, buildTailCards, emptyOf, focusSettled, resolveFocusTarget, tailScrollDecision, withTimeDividers, type ChatRow } from './chat/tail-model.ts'
 import { feedStreamingStores, streamingStoreFor } from './chat/streaming-store.ts'
 import { createSensitiveWipeRegistry, SensitiveWipeProvider } from './chat/sensitive-wipe.ts'
-import { DraftProvider, keepDrafts, type Drafts } from './chat/draft-state.ts'
+import { DraftProvider, keepDrafts, useChatDrafts, viewDraftKey } from './chat/draft-state.ts'
 import { splitChatViews, viewFocusKey, viewReminderLabel } from './chat/inline-views.ts'
 import { learningForChat } from './chat/learning.ts'
 import { Composer, type DraftAttachment } from './chat/composer.tsx'
+import {
+  abortHostStagedAttachment,
+  abortOutboxAttachments,
+  hostTeardownGeneration,
+  isOutboxAttachmentTracked,
+  markOutboxAttachmentStaged,
+  onClearAllDraftAttachments,
+  releaseOutboxAttachments,
+  trackOutboxAttachments,
+} from './chat/draft-attachments.ts'
 import { newPartCommand, pageArchived, sendPart } from './chat/new-part.ts'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { shouldOpenSideAfterSubmit, type LocalSlashAction } from './chat/composer-picker.ts'
-import { abortStagedAttachment, uploadAttachment } from '../team/upload.ts'
+import { uploadAttachment } from '../team/upload.ts'
 import { queueStagedSend } from './chat/staged-send.ts'
 import { createOutboxHistory, keysOf, outboxWindow, reconcileOutbox, sendBaseline, type Outgoing } from './chat/rows.ts'
 import { DocumentView } from './chat/document-view'
@@ -153,10 +163,22 @@ function cleanupSettled(prev: Outgoing[], next: Outgoing[]) {
   const kept = new Set(next.map(o => o.item.localId))
   for (const entry of prev) {
     if (!kept.has(entry.item.localId)) {
+      releaseOutboxAttachments(entry.attachments)
       for (const att of entry.attachments) att.item.cleanup?.()
     }
   }
 }
+
+onClearAllDraftAttachments(() => {
+  if (outbox.size === 0) return
+  const cleared = [...outbox.values()].flat()
+  outbox.clear()
+  for (const entry of cleared) {
+    releaseOutboxAttachments(entry.attachments)
+    for (const att of entry.attachments) att.item.cleanup?.()
+  }
+  for (const listener of outboxListeners) listener()
+})
 
 // The shared chat body for both shells: an inverted list (newest at the bottom, older
 // pages load as it scrolls up), the pending dock and the composer. `header` is the
@@ -375,9 +397,10 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const streamStore = useMemo(() => streamingStoreFor(sessionId), [sessionId])
   const streamActive = useSyncExternalStore(streamStore.subscribeActive, streamStore.getActive)
 
-  // The in-memory draft store of this chat's interactive cards (questions and view
-  // inputs) and the wipe registry of its secret fields: both die with the chat.
-  const drafts = useMemo<Drafts>(() => new Map(), [chatKey])
+  // Non-sensitive interactive card drafts (questions and view inputs) live in a
+  // bounded external per-chat store so switching chats preserves unfinished answers.
+  // Secret fields stay in an instance-local wipe registry that clears on every exit.
+  const drafts = useChatDrafts(chatKey)
   const wipeRegistry = useMemo(createSensitiveWipeRegistry, [chatKey])
   useEffect(() => () => wipeRegistry.wipeAll(), [wipeRegistry])
   // A dropped link or a move to background wipes every typed-but-unsent secret at once.
@@ -616,52 +639,118 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const pending = useSyncExternalStore(subscribeOutbox, () => outboxOf(chatKey))
   const deliver = useCallback(async (key: string, entry: Outgoing) => {
     const localId = entry.item.localId!
+    const startGen = hostTeardownGeneration(hostId)
+    const tornDown = () => hostTeardownGeneration(hostId) !== startGen
     const mark = (local: ChatItem['local']) => setOutbox(key, list => list.map(o => o.item.localId === localId ? { ...o, item: { ...o.item, local } } : o))
     mark('sending')
     const sendMessage = async () => {
       const images: string[] = []
       const files: string[] = []
+      const abortAbandoned = () => {
+        void abortOutboxAttachments(hostId, entry.attachments, call, true)
+      }
       for (const att of entry.attachments) {
+        if (!outboxOf(key).some(o => o.item.localId === localId)) {
+          abortAbandoned()
+          return
+        }
+        if (tornDown()) throw new Error('Cancelled')
         const handle = att.handle ?? (att.handle = {})
         let stagedId = handle.stagedId ?? att.stagedId
         const inflight = handle.promise ?? att.promise
+        const inflightAbort = handle.abort ?? att.abort
         if (stagedId === undefined && inflight !== undefined) {
           try {
             stagedId = (await inflight).id
-            handle.stagedId = stagedId
-            att.stagedId = stagedId
-          } catch {
-            // Fall through to a fresh upload attempt.
+            if (tornDown() || !isOutboxAttachmentTracked(att)) {
+              if (stagedId) void abortHostStagedAttachment(hostId, { id: stagedId }, call)
+              stagedId = undefined
+              throw new Error('Cancelled')
+            }
+            markOutboxAttachmentStaged(att, stagedId)
+          } catch (err) {
+            // Clear stale handle/snapshot so a fallback upload records the pool of the
+            // fresh upload below, or release quota immediately if aborted or torn down.
+            handle.promise = undefined
+            handle.uploadId = undefined
+            att.promise = undefined
+            att.uploadId = undefined
+            att.pool = undefined
+            att.stagedBytes = undefined
+            if (inflightAbort?.signal.aborted || tornDown() || !isOutboxAttachmentTracked(att)) {
+              releaseOutboxAttachments([att])
+              throw err
+            }
           }
         }
+        if (!outboxOf(key).some(o => o.item.localId === localId)) {
+          abortAbandoned()
+          return
+        }
+        if (tornDown() || !isOutboxAttachmentTracked(att)) throw new Error('Cancelled')
         if (stagedId === undefined) {
+          const tracked = trackOutboxAttachments(key, [att], { call, canChunkUpload, translate: t })
+          if (!tracked.ok) {
+            throw new Error(tracked.error ?? t('Too much attachment data is currently sending. Try again in a moment.'))
+          }
           const abort = new AbortController()
           handle.abort = abort
           handle.uploadId = undefined
-          const uploaded = await uploadAttachment(att.item, {
-            call,
-            callBinary,
-            canChunkUpload,
-            signal: abort.signal,
-            onUploadId: (uploadId) => {
-              handle.uploadId = uploadId
-              att.uploadId = uploadId
-            },
-          })
-          stagedId = uploaded.id
-          handle.stagedId = stagedId
-          handle.uploadId = undefined
-          att.stagedId = stagedId
-          att.uploadId = undefined
+          try {
+            const uploaded = await uploadAttachment(att.item, {
+              call,
+              callBinary,
+              canChunkUpload,
+              signal: abort.signal,
+              abortStaged: (target) => abortHostStagedAttachment(hostId, target, call),
+              onUploadId: (uploadId) => {
+                handle.uploadId = uploadId
+                att.uploadId = uploadId
+              },
+            })
+            stagedId = uploaded.id
+            handle.uploadId = undefined
+            att.uploadId = undefined
+            if (abort.signal.aborted || tornDown() || !isOutboxAttachmentTracked(att)) {
+              if (stagedId) void abortHostStagedAttachment(hostId, { id: stagedId }, call)
+              stagedId = undefined
+              throw new Error('Cancelled')
+            }
+            markOutboxAttachmentStaged(att, stagedId)
+          } catch (err) {
+            handle.uploadId = undefined
+            att.uploadId = undefined
+            handle.promise = undefined
+            att.promise = undefined
+            att.pool = undefined
+            att.stagedBytes = undefined
+            releaseOutboxAttachments([att])
+            throw err
+          }
         }
+        if (!outboxOf(key).some(o => o.item.localId === localId)) {
+          abortAbandoned()
+          return
+        }
+        if (tornDown() || !isOutboxAttachmentTracked(att)) throw new Error('Cancelled')
         if (att.item.kind === 'image') images.push(stagedId)
         else files.push(stagedId)
       }
       const target = entry.sessionId !== '' || entry.agentId === undefined ? entry.sessionId : await agentSession(call, entry.agentId)
+      if (!outboxOf(key).some(o => o.item.localId === localId)) {
+        abortAbandoned()
+        return
+      }
+      if (tornDown() || entry.attachments.some(att => !isOutboxAttachmentTracked(att))) throw new Error('Cancelled')
       // A poll can show the host's copy before send returns. Keep the first
       // attempt's baseline across retries, including a lost acknowledgment.
       if (entry.attempt === undefined) {
         const before = await readChat(call, kind, id)
+        if (!outboxOf(key).some(o => o.item.localId === localId)) {
+          abortAbandoned()
+          return
+        }
+        if (tornDown() || entry.attachments.some(att => !isOutboxAttachmentTracked(att))) throw new Error('Cancelled')
         const attempt = sendBaseline(before.items, pageWindow(kind, before))
         setOutbox(key, list => list.map(o => o.item.localId === localId ? { ...o, attempt } : o))
       }
@@ -672,14 +761,20 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         ...(images.length > 0 ? { images } : {}),
         ...(files.length > 0 ? { files } : {}),
       })
+      releaseOutboxAttachments(entry.attachments)
       if (saved === true) setOutbox(key, list => list.map(o => o.item.localId === localId ? { ...o, confirmedAfter: lastRead } : o))
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
       if (key === latestKey.current) void latest.current(generation.current)
     }
     try {
       if (entry.attachments.length > 0) {
+        const tracked = trackOutboxAttachments(key, entry.attachments, { call, canChunkUpload, translate: t })
+        if (!tracked.ok) {
+          throw new Error(tracked.error ?? t('Too much attachment data is currently sending. Try again in a moment.'))
+        }
         await queueStagedSend(hostId, async () => {
           if (!outboxOf(key).some(o => o.item.localId === localId)) return
+          if (tornDown()) throw new Error('Cancelled')
           const release = acquireTransferHold()
           try { await sendMessage() } finally { release() }
         })
@@ -687,17 +782,14 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         await sendMessage()
       }
     } catch (failure) {
-      if (!outboxOf(key).some(o => o.item.localId === localId)) return
-      if ((failure as { code?: string })?.code === 'bot/stale') {
-        for (const att of entry.attachments) {
-          att.stagedId = undefined
-          att.promise = undefined
-          if (att.handle !== undefined) {
-            att.handle.stagedId = undefined
-            att.handle.promise = undefined
-          }
-        }
+      if (!outboxOf(key).some(o => o.item.localId === localId)) {
+        void abortOutboxAttachments(hostId, entry.attachments, call, true)
+        return
       }
+      // Release host quota and abort staged uploads on any send failure (queuing
+      // aborts for reconnect if offline) while keeping local cached files intact
+      // so the failed outbox bubble can be retried cleanly.
+      void abortOutboxAttachments(hostId, entry.attachments, call, false)
       mark('failed')
       if (key === latestKey.current) setLoadError(failure instanceof Error ? failure.message : String(failure))
     }
@@ -747,15 +839,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     const entry = outboxOf(chatKey).find(o => o.item.localId === localId)
     if (entry === undefined) return
     if (discard === true) {
-      for (const att of entry.attachments) {
-        ;(att.handle?.abort ?? att.abort)?.abort()
-        const uploadId = att.handle?.uploadId ?? att.uploadId
-        const stagedId = att.handle?.stagedId ?? att.stagedId
-        if (uploadId || stagedId) {
-          void abortStagedAttachment(call, { uploadId, id: stagedId })
-        }
-        att.item.cleanup?.()
-      }
+      void abortOutboxAttachments(hostId, entry.attachments, call, true)
       setOutbox(chatKey, list => list.filter(o => o !== entry))
       return
     }
@@ -981,11 +1065,23 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   }, [tailSpecs])
 
   // The draft of an answered or withdrawn card goes with it; what is still open stays.
+  const waitingViewKeys = useMemo(() => {
+    const keys: string[] = []
+    for (const entry of inlineViews) {
+      const key = viewDraftKey(entry.sessionId, entry.view, entry.rowKey)
+      if (key !== undefined) keys.push(key)
+    }
+    for (const entry of tailViews) {
+      const key = viewDraftKey(entry.sessionId, entry.view, 'tail')
+      if (key !== undefined) keys.push(key)
+    }
+    return keys
+  }, [inlineViews, tailViews])
   const questionsSig = questions.map(q => `${q.sessionId}:${q.question.id}`).join()
-  const viewsSig = shownViews.map(v => `${v.sessionId}:${v.view.id ?? ''}`).join()
+  const viewsSig = waitingViewKeys.join()
   useEffect(() => {
     keepDrafts(drafts, 'question:', questions.map(q => `question:${q.sessionId}:${q.question.id}`))
-    keepDrafts(drafts, 'view:', shownViews.map(v => `view:${v.sessionId}:${v.view.id ?? ''}`))
+    keepDrafts(drafts, 'view:', waitingViewKeys)
   }, [drafts, questionsSig, viewsSig])
 
   const rowsRef = useRef(rows)

@@ -5,7 +5,9 @@ import { listComputers, onPrefsChange, readPrefs } from '../store.ts'
 import * as SecureStore from '../storage'
 import type { TeamState } from '../connection.ts'
 import { offline, useTeamLink, type TeamLinkHooks } from './link.ts'
-import { onCloudAuthChange } from './cloud-auth.ts'
+import { loadCloudSession, onCloudAuthChange } from './cloud-auth.ts'
+import { clearAllDraftAttachments, clearHostDraftAttachments, flushPendingHostAborts } from '../screens/chat/draft-attachments.ts'
+import { clearAllChatDrafts, clearHostDrafts } from '../screens/chat/draft-state.ts'
 import { loadNoticeCursor, saveNoticeCursor } from './notice-cursor-store.ts'
 import { registerHostPushEndpoint, setForegroundLinkDialing, setForegroundLinkOnline, syncBackgroundConnectionSubtitle, syncPushEndpointWithHost, unregisterHostPushEndpoint } from './notification-bridge.ts'
 import { readNotifyPrefsFromRecord } from './notifications.ts'
@@ -60,21 +62,48 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
       setForegroundLinkOnline(computer.hostDeviceId, true)
       void syncBackgroundConnectionSubtitle(true, computer.name)
       void syncPushEndpointWithHost(computer.hostDeviceId, rawCall, hello.capabilities)
+      void flushPendingHostAborts(computer.hostDeviceId, rawCall)
     },
     onDisconnected: () => {
       setForegroundLinkOnline(computer.hostDeviceId, false)
       void syncBackgroundConnectionSubtitle(false, computer.name)
+    },
+    onBeforeClose: (hostId, rawCall, reason) => {
+      if (reason === 'cloud-auth') {
+        return loadCloudSession().then(session => {
+          if (session !== null) return
+          clearAllChatDrafts()
+          return clearHostDraftAttachments(hostId, rawCall).then(() => clearAllDraftAttachments())
+        }).catch(() => {})
+      }
+      clearHostDrafts(hostId)
+      return clearHostDraftAttachments(hostId, rawCall)
     },
     loadCursor: () => loadNoticeCursor(computer.hostDeviceId),
     onCursor: (boot, seq) => {
       void saveNoticeCursor(computer.hostDeviceId, boot, seq)
     },
   }), [computer.hostDeviceId, computer.name])
-  useEffect(() => () => {
-    setForegroundLinkDialing(computer.hostDeviceId, false)
-    setForegroundLinkOnline(computer.hostDeviceId, false)
-  }, [computer.hostDeviceId])
   const link = useTeamLink(computer, identity, hooks)
+  // Fallback cleanup for offline host switches/unmounts when useTeamLink had no open
+  // client to pass to `onBeforeClose`. Registered AFTER useTeamLink so `useTeamLink`'s
+  // cleanup runs first and flushes `stage-upload-abort` on the open client.
+  useEffect(() => {
+    const hostId = computer.hostDeviceId
+    return () => {
+      void clearHostDraftAttachments(hostId)
+      clearHostDrafts(hostId)
+      setForegroundLinkDialing(hostId, false)
+      setForegroundLinkOnline(hostId, false)
+    }
+  }, [computer.hostDeviceId])
+  useEffect(() => onCloudAuthChange(() => {
+    void loadCloudSession().then(session => {
+      if (session !== null) return
+      void clearAllDraftAttachments()
+      clearAllChatDrafts()
+    }).catch(() => {})
+  }), [computer.hostDeviceId])
   useEffect(() => {
     if (Platform.OS !== 'android') return
     return onUnifiedPushEvent(event => {
