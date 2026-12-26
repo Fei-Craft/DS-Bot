@@ -60,6 +60,21 @@ export interface Bot {
   preview?: string
 }
 
+export interface RoomGoalStage {
+  title?: string
+  status?: string
+  acceptance?: string
+}
+
+export interface RoomGoal {
+  id?: string
+  title?: string
+  status?: 'drafting' | 'active' | 'paused' | 'complete' | 'stopped' | string
+  idle?: boolean
+  current?: number
+  stages?: RoomGoalStage[]
+}
+
 export interface Room {
   id: string
   name: string
@@ -74,6 +89,7 @@ export interface Room {
   permission?: string
   named?: boolean
   sessionId?: string
+  goal?: RoomGoal
   pinned?: boolean
   pinOrder?: number
   sectionId?: string

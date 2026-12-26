@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { INBOX_SECTIONS, inboxTag } from '../../../ds-bot/src/shared/inbox-text.js'
 import { isComputerHandoff } from '../../../ds-bot/src/shared/mark-states.js'
-import type { Bot, Room, TeamState } from '../connection.ts'
+import type { Bot, Room, RoomGoal, TeamState } from '../connection.ts'
 import {
   chatTargetOf,
   filterInboxItems,
@@ -54,6 +54,7 @@ interface Section {
 }
 
 const GONE_MS = 900
+const STOP_ARM_MS = 3000
 
 // An answered item shows a quiet Handled strip for a brief grace period before leaving
 // so the next card does not jump away under the user's finger (mirrors desktop inbox.js).
@@ -119,7 +120,7 @@ function useClock(timestamps: number[]): number {
   return now
 }
 
-function hasOwnAction(item: PendingItem, bot: Bot | undefined, team: TeamState | null): boolean {
+export function hasOwnAction(item: PendingItem, bot: Bot | undefined, team: TeamState | null, hasOpenBotDetails = false): boolean {
   if (team === null) return false
   switch (item.kind) {
     case 'approval':
@@ -144,7 +145,16 @@ function hasOwnAction(item: PendingItem, bot: Bot | undefined, team: TeamState |
     case 'room-paused':
       return Boolean(item.roomId)
     case 'blocked':
-      return Boolean(item.botId && canCallEndpoint('resume', Platform.OS))
+      return Boolean(item.botId && (canCallEndpoint('resume', Platform.OS) || canCallEndpoint('dismiss-blocked', Platform.OS)))
+    case 'goal': {
+      if (!item.roomId || !canCallEndpoint('goal-control', Platform.OS)) return false
+      const room = (team.rooms ?? []).find(entry => entry.id === item.roomId)
+      const goalId = room?.goal?.id ?? item.ref
+      const status = room?.goal?.status
+      return Boolean(goalId && (status === 'active' || status === 'paused'))
+    }
+    case 'model':
+      return Boolean(item.botId && hasOpenBotDetails)
     case 'learning':
       return Boolean(item.botId && (team.learning?.[item.botId] ?? []).some(entry => entry.id === item.ref))
     default:
@@ -164,42 +174,164 @@ function groupTagColor(group: PendingGroup, p: Palette, dark: boolean): string {
   return p.accent
 }
 
-function CompactAction({ text, label, onPress, disabled = false, error, p }: {
-  text: string
+interface CompactButton {
   label: string
   onPress: () => void
   disabled?: boolean
+}
+
+function dismissedIdsOf(res: unknown): string[] | null {
+  if (typeof res !== 'object' || res === null || !Array.isArray((res as { dismissed?: unknown }).dismissed)) return null
+  return (res as { dismissed: unknown[] }).dismissed.filter((id): id is string => typeof id === 'string')
+}
+
+function batchKeyOf(list: PendingItem[]): string {
+  return list.map(item => item.key).join('\0')
+}
+
+function CompactAction({ text, label, onPress, disabled = false, secondary, error, p }: {
+  text: string
+  label?: string
+  onPress?: () => void
+  disabled?: boolean
+  secondary?: CompactButton
   error?: string | null
   p: Palette
 }) {
   return (
     <View style={{ gap: 6 }}>
       <View style={styles.compactRow}>
-        <Text style={[typeScale.rowPreview, { color: p.ink, fontWeight: '500', flex: 1, minWidth: 0 }]}>{text}</Text>
-        <Pressable
-          accessibilityRole="button"
-          disabled={disabled}
-          onPress={onPress}
-          style={({ pressed }) => [
-            styles.compactBtn,
-            { backgroundColor: p.accent, opacity: disabled ? 0.35 : pressed ? 0.85 : 1 },
-          ]}
-        >
-          <Text style={[typeScale.small, { color: p.accentInk, fontWeight: '600' }]}>{label}</Text>
-        </Pressable>
+        <Text style={[typeScale.rowPreview, { color: p.ink, fontWeight: '500', flexGrow: 1, flexShrink: 1, minWidth: 140 }]}>{text}</Text>
+        <View style={styles.compactActions}>
+          {secondary ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={secondary.disabled}
+              onPress={secondary.onPress}
+              style={({ pressed }) => [
+                styles.compactBtn,
+                { backgroundColor: p.hover, opacity: secondary.disabled ? 0.35 : pressed ? 0.7 : 1 },
+              ]}
+            >
+              <Text style={[typeScale.small, { color: p.ink, fontWeight: '500' }]}>{secondary.label}</Text>
+            </Pressable>
+          ) : null}
+          {label !== undefined && onPress !== undefined ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={disabled}
+              onPress={onPress}
+              style={({ pressed }) => [
+                styles.compactBtn,
+                { backgroundColor: p.accent, opacity: disabled ? 0.35 : pressed ? 0.85 : 1 },
+              ]}
+            >
+              <Text style={[typeScale.small, { color: p.accentInk, fontWeight: '600' }]}>{label}</Text>
+            </Pressable>
+          ) : null}
+        </View>
       </View>
       {error ? <Text accessibilityRole="alert" style={[typeScale.caption, { color: p.danger }]}>{error}</Text> : null}
     </View>
   )
 }
 
-function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onSettled, p }: {
+function GoalBody({ row, goalId, goal, busy, readOnly, error, onControl, p }: {
+  row: PendingItem
+  goalId: string
+  goal: RoomGoal
+  busy: boolean
+  readOnly: boolean
+  error: string | null
+  onControl: (action: 'pause' | 'resume' | 'stop') => void
+  p: Palette
+}) {
+  const [armed, setArmed] = useState(false)
+  useEffect(() => {
+    setArmed(false)
+  }, [goalId, goal.status])
+  useEffect(() => {
+    if (!armed) return undefined
+    const timer = setTimeout(() => setArmed(false), STOP_ARM_MS)
+    return () => clearTimeout(timer)
+  }, [armed])
+
+  const stage = typeof goal.current === 'number' ? goal.stages?.[goal.current] : undefined
+  const title = goal.title || row.summary
+  const stageText = stage?.title
+    ? (goal.status === 'paused' ? t('Paused · {title}', { title: stage.title }) : t('Waiting for you · {title}', { title: stage.title }))
+    : (goal.status === 'paused' ? t('Paused') : row.summary)
+  const locked = busy || readOnly
+
+  return (
+    <View style={styles.bodyStack}>
+      <Text style={[styles.cardTitle, { color: p.ink }]}>{title}</Text>
+      {stageText !== '' && stageText !== title ? (
+        <Text style={[typeScale.small, { color: p.ink2 }]}>{stageText}</Text>
+      ) : null}
+      <View style={styles.goalActions}>
+        {goal.status === 'active' ? (
+          <Pressable
+            accessibilityRole="button"
+            disabled={locked}
+            onPress={() => onControl('pause')}
+            style={({ pressed }) => [
+              styles.compactBtn,
+              { backgroundColor: p.hover, opacity: locked ? 0.35 : pressed ? 0.7 : 1 },
+            ]}
+          >
+            <Text style={[typeScale.small, { color: p.ink, fontWeight: '500' }]}>{t('Pause')}</Text>
+          </Pressable>
+        ) : null}
+        {goal.status === 'paused' ? (
+          <Pressable
+            accessibilityRole="button"
+            disabled={locked}
+            onPress={() => onControl('resume')}
+            style={({ pressed }) => [
+              styles.compactBtn,
+              { backgroundColor: p.accent, opacity: locked ? 0.35 : pressed ? 0.85 : 1 },
+            ]}
+          >
+            <Text style={[typeScale.small, { color: p.accentInk, fontWeight: '600' }]}>{t('Resume')}</Text>
+          </Pressable>
+        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          disabled={locked}
+          onPress={() => {
+            if (armed) {
+              setArmed(false)
+              onControl('stop')
+            } else {
+              setArmed(true)
+            }
+          }}
+          style={({ pressed }) => [
+            styles.compactBtn,
+            { backgroundColor: p.hover, opacity: locked ? 0.35 : pressed ? 0.7 : 1 },
+          ]}
+        >
+          <Text style={[typeScale.small, { color: p.danger, fontWeight: armed ? '600' : '500' }]}>
+            {armed ? t('Stop the goal?') : t('Stop')}
+          </Text>
+        </Pressable>
+      </View>
+      {error ? <Text accessibilityRole="alert" style={[typeScale.caption, { color: p.danger, marginTop: 4 }]}>{error}</Text> : null}
+    </View>
+  )
+}
+
+function ItemBody({ row, bot, room, team, call, onOpen, onOpenConnector, onViewBrowser, onOpenBotDetails, onSettled, p }: {
   row: PendingItem
   bot: Bot | undefined
+  room: Room | undefined
   team: TeamState | null
   call: Call
   onOpen: (target: ChatTarget) => void
   onOpenConnector?: (connectorId: string) => void
+  onViewBrowser?: (bot: Bot) => void
+  onOpenBotDetails?: (botId: string) => void
   onSettled: () => void
   p: Palette
 }) {
@@ -210,14 +342,20 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onSettled, p 
   const openInChat = () => {
     if (target !== null) onOpen(target)
   }
-  const runAction = (fn: () => Promise<unknown>) => {
+  const runAction = (fn: () => Promise<unknown>, check?: (res: unknown) => string | null) => {
     if (busyRef.current) return
     busyRef.current = true
     setBusy(true)
     setError(null)
     void Promise.resolve()
       .then(fn)
-      .then(() => {
+      .then(res => {
+        const notice = check ? check(res) : null
+        if (notice !== null) {
+          setError(notice)
+          onSettled()
+          return
+        }
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
         onSettled()
       })
@@ -330,7 +468,13 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onSettled, p 
       return (
         <View style={styles.bodyStack}>
           <Text style={[styles.cardTitle, { color: p.ink }]}>{t('Browser handoff')}</Text>
-          <HandoffBody handoff={{ callId: hold.callId, reason: hold.reason, note: hold.note }} botId={row.botId} call={call} p={p} />
+          <HandoffBody
+            handoff={{ callId: hold.callId, reason: hold.reason, note: hold.note }}
+            botId={row.botId}
+            onView={onViewBrowser ? () => onViewBrowser(bot) : undefined}
+            call={call}
+            p={p}
+          />
         </View>
       )
     }
@@ -341,7 +485,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onSettled, p 
         <CompactAction
           text={row.summary}
           label={t('Continue')}
-          disabled={busy}
+          disabled={busy || Boolean(team.readOnly)}
           error={error}
           onPress={() => runAction(() => call('resume-room-pause', { roomId }))}
           p={p}
@@ -349,19 +493,66 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onSettled, p 
       )
     }
     case 'blocked': {
-      if (!row.botId || !canCallEndpoint('resume', Platform.OS)) return fallback
+      const canRetry = canCallEndpoint('resume', Platform.OS)
+      const canDismiss = canCallEndpoint('dismiss-blocked', Platform.OS)
+      if (!row.botId || (!canRetry && !canDismiss)) return fallback
+      const botId = row.botId
+      const locked = busy || Boolean(team.readOnly)
+      return (
+        <CompactAction
+          text={row.summary}
+          label={canRetry ? t('Retry') : undefined}
+          disabled={locked}
+          error={error}
+          onPress={canRetry ? () => runAction(() => call('resume', {
+            botId,
+            ...(row.sessionId !== undefined ? { sessionId: row.sessionId } : {}),
+            ...(row.roomId !== undefined ? { roomId: row.roomId } : {}),
+          })) : undefined}
+          secondary={canDismiss ? {
+            label: t('Dismiss'),
+            disabled: locked,
+            onPress: () => runAction(
+              () => call('dismiss-blocked', { botId, at: row.at }),
+              res => {
+                const dismissed = dismissedIdsOf(res)
+                return dismissed !== null && !dismissed.includes(botId)
+                  ? t('This item updated. Review it and try again.')
+                  : null
+              },
+            ),
+          } : undefined}
+          p={p}
+        />
+      )
+    }
+    case 'goal': {
+      if (!row.roomId || !canCallEndpoint('goal-control', Platform.OS)) return fallback
+      const goal = room?.goal
+      const goalId = goal?.id ?? row.ref
+      if (!goal || !goalId || (goal.status !== 'active' && goal.status !== 'paused')) return fallback
+      const roomId = row.roomId
+      return (
+        <GoalBody
+          row={row}
+          goalId={goalId}
+          goal={goal}
+          busy={busy}
+          readOnly={Boolean(team.readOnly)}
+          error={error}
+          onControl={action => runAction(() => call('goal-control', { roomId, goalId, action }))}
+          p={p}
+        />
+      )
+    }
+    case 'model': {
+      if (!row.botId || !onOpenBotDetails) return fallback
       const botId = row.botId
       return (
         <CompactAction
           text={row.summary}
-          label={t('Retry')}
-          disabled={busy}
-          error={error}
-          onPress={() => runAction(() => call('resume', {
-            botId,
-            ...(row.sessionId !== undefined ? { sessionId: row.sessionId } : {}),
-            ...(row.roomId !== undefined ? { roomId: row.roomId } : {}),
-          }))}
+          label={t('Choose a model')}
+          onPress={() => onOpenBotDetails(botId)}
           p={p}
         />
       )
@@ -395,9 +586,11 @@ function EmptyState({ text, p }: { text: string; p: Palette }) {
 // Unified Inbox screen aligned with desktop ds-bot/src/client/inbox.js:
 // "Waiting for you" (filterable single-column direct triage cards across decide / fix / suggest,
 // with a brief Handled grace period) + "New replies" (unread Bot DMs and group chats).
-export function NeedsYou({ onOpen, onOpenConnector }: {
+export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser, onOpenBotDetails }: {
   onOpen: (target: ChatTarget) => void
   onOpenConnector?: (connectorId: string) => void
+  onViewBrowser?: (bot: Bot) => void
+  onOpenBotDetails?: (botId: string) => void
 }) {
   const { team, call, refresh, computer, online, onFeed } = useTeam()
   const { p, dark } = useTheme()
@@ -405,6 +598,9 @@ export function NeedsYou({ onOpen, onOpenConnector }: {
   const hostId = computer?.hostDeviceId ?? ''
   const [tab, setTab] = useState<Tab>('wait')
   const [who, setWho] = useState<string>('all')
+  const [dismissingAll, setDismissingAll] = useState(false)
+  const [dismissAllError, setDismissAllError] = useState<{ message: string; batchKey: string } | null>(null)
+  const dismissingAllRef = useRef(false)
   const seenVer = useSyncExternalStore(subscribeSeen, seenVersion)
   useEffect(() => { refresh?.() }, [refresh])
 
@@ -489,8 +685,50 @@ export function NeedsYou({ onOpen, onOpenConnector }: {
     const room = roomById.get(id)
     return room ? roomTitle(room) : ''
   }
-  const onSettled = () => { refresh?.() }
+  const onSettled = () => {
+    setDismissAllError(null)
+    refresh?.()
+  }
   const count = items.length
+  const canDismissBlocked = canCallEndpoint('dismiss-blocked', Platform.OS)
+  const fixDismissible = useMemo(() => {
+    const fixSection = sections.find(section => section.group === 'fix')
+    if (!fixSection) return []
+    return fixSection.data.filter(item => !gone.has(item.key) && item.kind === 'blocked' && item.botId !== undefined)
+  }, [sections, gone])
+  const fixDismissBatchKey = fixDismissible.length >= 2 && canDismissBlocked ? batchKeyOf(fixDismissible) : null
+  useEffect(() => {
+    if (dismissAllError !== null && (fixDismissBatchKey === null || dismissAllError.batchKey !== fixDismissBatchKey)) {
+      setDismissAllError(null)
+    }
+  }, [dismissAllError, fixDismissBatchKey])
+  const dismissAllBlocked = (targets: PendingItem[]) => {
+    if (dismissingAllRef.current || Boolean(team?.readOnly) || !canDismissBlocked || targets.length === 0) return
+    const batchKey = batchKeyOf(targets)
+    const expectedIds = [...new Set(targets.map(item => item.botId).filter((id): id is string => typeof id === 'string' && id !== ''))]
+    dismissingAllRef.current = true
+    setDismissingAll(true)
+    setDismissAllError(null)
+    void Promise.resolve()
+      .then(() => call('dismiss-blocked', { items: targets.map(item => ({ botId: item.botId, at: item.at })) }))
+      .then(res => {
+        const dismissed = dismissedIdsOf(res)
+        if (dismissed !== null && expectedIds.some(id => !dismissed.includes(id))) {
+          setDismissAllError({ message: t('Some items updated. Review them and try again.'), batchKey })
+          refresh?.()
+          return
+        }
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
+        onSettled()
+      })
+      .catch((failure: unknown) => {
+        setDismissAllError({ message: failure instanceof Error ? failure.message : String(failure), batchKey })
+      })
+      .finally(() => {
+        dismissingAllRef.current = false
+        setDismissingAll(false)
+      })
+  }
 
   return (
     <DraftProvider value={drafts}>
@@ -578,15 +816,46 @@ export function NeedsYou({ onOpen, onOpenConnector }: {
           stickySectionHeadersEnabled={false}
           keyboardShouldPersistTaps="handled"
           keyExtractor={row => row.key}
-          renderSectionHeader={({ section }) => (
-            <View style={styles.sectionHead}>
-              <View style={[styles.sectionDot, { backgroundColor: groupDotColor(section.group, p) }]} />
-              <Text style={[typeScale.caption, { color: p.ink2, fontWeight: '600' }]}>{section.title}</Text>
-              {section.left > 0 ? (
-                <Text style={[typeScale.caption, { color: p.ink3, fontVariant: ['tabular-nums'] }]}>{section.left}</Text>
-              ) : null}
-            </View>
-          )}
+          renderSectionHeader={({ section }) => {
+            const dismissible = section.group === 'fix' ? fixDismissible : []
+            const showDismissAll = section.group === 'fix' && fixDismissBatchKey !== null
+            const activeDismissAllError = showDismissAll && dismissAllError !== null && dismissAllError.batchKey === fixDismissBatchKey
+              ? dismissAllError.message
+              : null
+            return (
+              <View style={styles.sectionHeadWrap}>
+                <View style={styles.sectionHead}>
+                  <View style={styles.sectionHeadTitle}>
+                    <View style={[styles.sectionDot, { backgroundColor: groupDotColor(section.group, p) }]} />
+                    <Text style={[typeScale.caption, { color: p.ink2, fontWeight: '600' }]}>{section.title}</Text>
+                    {section.left > 0 ? (
+                      <Text style={[typeScale.caption, { color: p.ink3, fontVariant: ['tabular-nums'] }]}>{section.left}</Text>
+                    ) : null}
+                  </View>
+                  {showDismissAll ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={dismissingAll || Boolean(team?.readOnly)}
+                      hitSlop={6}
+                      onPress={() => dismissAllBlocked(dismissible)}
+                      style={({ pressed }) => [
+                        styles.sectionAction,
+                        { opacity: dismissingAll || Boolean(team?.readOnly) ? 0.35 : pressed ? 0.7 : 1 },
+                        pressed && { backgroundColor: p.hover },
+                      ]}
+                    >
+                      <Text style={[typeScale.caption, { color: p.ink2, fontWeight: '500' }]}>{t('Dismiss all')}</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+                {activeDismissAllError !== null ? (
+                  <Text accessibilityRole="alert" style={[typeScale.caption, { color: p.danger, paddingHorizontal: 2, paddingBottom: 6 }]}>
+                    {activeDismissAllError}
+                  </Text>
+                ) : null}
+              </View>
+            )
+          }}
           renderItem={({ item: row }) => {
             const room = row.roomId ? roomById.get(row.roomId) : undefined
             const bot = row.botId ? botById.get(row.botId) : undefined
@@ -595,7 +864,7 @@ export function NeedsYou({ onOpen, onOpenConnector }: {
             const showBot = Boolean(bot && !(row.kind === 'room-paused' || row.kind === 'goal'))
             const isGone = gone.has(row.key)
             const target = chatTargetOf(row)
-            const showOpenLink = !isGone && target !== null && !isInboxOnlySecret(team, row) && hasOwnAction(row, bot, team)
+            const showOpenLink = !isGone && target !== null && !isInboxOnlySecret(team, row) && hasOwnAction(row, bot, team, onOpenBotDetails !== undefined)
             const elapsed = !isGone && row.at > 0 ? formatInboxElapsed(Math.max(1_000, now - row.at)) : null
             return (
               <View style={[styles.card, { backgroundColor: p.card, borderColor: p.line }, isGone && { opacity: 0.52 }]}>
@@ -645,10 +914,13 @@ export function NeedsYou({ onOpen, onOpenConnector }: {
                     <ItemBody
                       row={row}
                       bot={bot}
+                      room={room}
                       team={team}
                       call={call}
                       onOpen={onOpen}
                       onOpenConnector={onOpenConnector}
+                      onViewBrowser={onViewBrowser}
+                      onOpenBotDetails={onOpenBotDetails}
                       onSettled={onSettled}
                       p={p}
                     />
@@ -714,7 +986,10 @@ const styles = StyleSheet.create({
   pill: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 28, paddingHorizontal: 10, borderRadius: radius.pill },
   list: { flex: 1 },
   listContent: { paddingHorizontal: 14, paddingTop: 6 },
-  sectionHead: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 2, paddingTop: 14, paddingBottom: 8 },
+  sectionHeadWrap: { paddingTop: 14 },
+  sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 2, paddingBottom: 8 },
+  sectionHeadTitle: { flexDirection: 'row', alignItems: 'center', gap: 7, flexShrink: 1 },
+  sectionAction: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: radius.item, flexShrink: 0 },
   sectionDot: { width: 6, height: 6, borderRadius: 3 },
   card: { borderRadius: radius.card, borderWidth: StyleSheet.hairlineWidth, marginBottom: 10, overflow: 'hidden' },
   cardBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 38, paddingHorizontal: 12, paddingVertical: 7, borderBottomWidth: StyleSheet.hairlineWidth },
@@ -726,8 +1001,10 @@ const styles = StyleSheet.create({
   bodyStack: { gap: 4 },
   cardTitle: { fontSize: 15, lineHeight: 21, fontWeight: '600' },
   goneSummary: { paddingHorizontal: 14, paddingVertical: 10 },
-  compactRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  compactRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', rowGap: 8, columnGap: 12 },
+  compactActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 8, flexShrink: 1 },
   compactBtn: { minHeight: 34, paddingHorizontal: 14, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+  goalActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 6 },
   repliesContent: { paddingHorizontal: 8, paddingTop: 8, gap: 2 },
   replyRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, paddingVertical: 11, borderRadius: radius.row },
   replyCopy: { flex: 1, minWidth: 0, gap: 3 },

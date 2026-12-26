@@ -468,6 +468,8 @@ const MOBILE_ZH: Record<string, string> = {
   '1 Bot also working': '还有 1 个 Bot 也在跑',
   '{count} Bots also working': '还有 {count} 个 Bot 也在跑',
   'Stuck': '卡住',
+  'This item updated. Review it and try again.': '该条目已更新，请查看后重试。',
+  'Some items updated. Review them and try again.': '部分条目已更新，请查看后重试。',
 }
 
 const systemZh = (): boolean => {
