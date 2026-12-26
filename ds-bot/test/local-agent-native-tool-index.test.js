@@ -1623,6 +1623,70 @@ test('browseOwnChat keeps all same-seq native tool rows in chronological order w
   }
 })
 
+for (const blockSqlite of [false, true]) {
+  test(`after_seq returns all 520 native tools at the boundary in ${blockSqlite ? 'fallback' : 'SQLite'} (#3821)`, async (t) => {
+    const sid = 'dm-large-page'
+    const { rt } = await makeArchiveEnv(t, {
+      bots: { b1: { id: 'b1', name: 'PageBot', sessionId: sid, createdAt: 1, segments: [], tasks: [] } },
+      sessionEvents: new Map([[sid, [
+        { seq: 0, time: 1, type: 'turn/start', data: { turn: 1 } },
+        { seq: 1, time: 2, type: 'turn/start', data: { turn: 2 } },
+        { seq: 2, time: 600, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'next page' }] } },
+      ]]]),
+      blockSqlite,
+    })
+    const ids = Array.from({ length: 520 }, (_, i) => `cli-batch-${i}`)
+    ids.forEach((callId, i) => {
+      rt.recordLocalAgentTool(sid, { callId, seq: 1, time: 3 + i, name: 'read_file', ok: true, output: 'ok' })
+    })
+    const browse = afterSeq => rt.browseOwnChat('b1', { afterSeq, includeTools: true, limit: 10 })
+    const page = await browse(0)
+    assert.equal(page.lines.length, ids.length)
+    assert.deepEqual(page.lines.map(line => line.match(/cli-batch-\d+/)?.[0]), ids)
+    assert.equal(page.lastSeq, 1)
+    assert.equal(page.hasLater, true)
+    const next = await browse(page.lastSeq)
+    assert.equal(next.lines.length, 1)
+    assert.match(next.lines[0], /next page/)
+    assert.equal(next.hasLater, false)
+  })
+}
+
+test('tool catch-up gap reports failedParts without an unhandled rejection and allows retry (#3821)', async (t) => {
+  const sid = 'dm-tool-gap'
+  const events = [0, 1, 2].map(seq => ({ seq, time: seq + 1, type: 'turn/start', data: { turn: seq + 1 } }))
+  const sessionEvents = new Map([[sid, events]])
+  const { home, rt } = await makeArchiveEnv(t, {
+    bots: { b1: { id: 'b1', name: 'GapBot', sessionId: sid, createdAt: 1, segments: [], tasks: [] } },
+    sessionEvents,
+  })
+  const browse = () => rt.browseOwnChat('b1', { includeTools: true })
+  assert.deepEqual((await browse()).failedParts, [])
+  // Leave message indexing current so only the tool scan needs the missing seq 1.
+  const db = new DatabaseSync(join(home, 'chat-index.sqlite'))
+  try {
+    assert.equal(db.prepare('UPDATE tool_marks SET through = 0 WHERE session = ?').run(sid).changes, 1)
+  } finally {
+    db.close()
+  }
+  sessionEvents.set(sid, events.slice(2))
+  const unhandled = []
+  const onRejection = reason => unhandled.push(reason)
+  process.on('unhandledRejection', onRejection)
+  try {
+    assert.deepEqual((await browse()).failedParts, [1])
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(unhandled, [])
+  } finally {
+    process.off('unhandledRejection', onRejection)
+  }
+  sessionEvents.set(sid, events)
+  rt.recordLocalAgentTool(sid, { callId: 'retry', seq: 2, time: 4, name: 'read_file', ok: true, output: 'ok' })
+  const retry = await browse()
+  assert.deepEqual(retry.failedParts, [])
+  assert.match(retry.lines.join('\n'), /cli-retry/)
+})
+
 test('forgetChatIndexSession during in-flight catchUpToolOutputs retries catch-up for the new generation (#3821)', async (t) => {
   const sid = 'dm-forget-race'
   let releaseScan

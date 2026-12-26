@@ -26,7 +26,6 @@ const NATIVE_TOOL_REDACT_SLACK = 1_024
 const NATIVE_TOOL_PRE_REDACT_MAX = NATIVE_TOOL_TEXT_MAX + NATIVE_TOOL_REDACT_SLACK
 const NATIVE_TOOL_HEAD_HASH_MAX = 256
 const NATIVE_TOOL_FALLBACK_MAX_BYTES = 4 * 1024 * 1024
-const NATIVE_SAME_SEQ_MAX = 500
 const SAFE_SIDECAR_ID = /^[a-z0-9_-]{1,120}$/
 const WIN_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 const VIA_SCANS_MAX = 100
@@ -820,12 +819,12 @@ export function install(rt) {
         between: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq >= ? AND seq <= ? ORDER BY seq, id LIMIT ?'),
         after: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq > ? ORDER BY seq, id LIMIT ?'),
         afterBounded: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq > ? AND seq <= ? ORDER BY seq, id LIMIT ?'),
-        messagesAtSeq: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq = ? ORDER BY time ASC, id ASC LIMIT ?'),
+        messagesAtSeq: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq = ? ORDER BY time ASC, id ASC'),
         exact: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq = ? LIMIT 1'),
         toolsBefore: db.prepare(`SELECT id, call_id, session, seq, time, name, ok, args, files, text FROM tool_outputs WHERE session = ? AND seq < ? AND name != '${ARCHIVE_LOOKUP_TOOL}' ORDER BY seq DESC, time DESC, id DESC LIMIT ?`),
         toolsAfter: db.prepare(`SELECT id, call_id, session, seq, time, name, ok, args, files, text FROM tool_outputs WHERE session = ? AND seq > ? AND name != '${ARCHIVE_LOOKUP_TOOL}' ORDER BY seq ASC, time ASC, id ASC LIMIT ?`),
         toolsAfterBounded: db.prepare(`SELECT id, call_id, session, seq, time, name, ok, args, files, text FROM tool_outputs WHERE session = ? AND seq > ? AND seq <= ? AND name != '${ARCHIVE_LOOKUP_TOOL}' ORDER BY seq ASC, time ASC, id ASC LIMIT ?`),
-        toolsAtSeq: db.prepare(`SELECT id, call_id, session, seq, time, name, ok, args, files, text FROM tool_outputs WHERE session = ? AND seq = ? AND name != '${ARCHIVE_LOOKUP_TOOL}' ORDER BY time ASC, id ASC LIMIT ?`),
+        toolsAtSeq: db.prepare(`SELECT id, call_id, session, seq, time, name, ok, args, files, text FROM tool_outputs WHERE session = ? AND seq = ? AND name != '${ARCHIVE_LOOKUP_TOOL}' ORDER BY time ASC, id ASC`),
         countMessages: db.prepare('SELECT count(*) AS n FROM messages WHERE session = ? AND seq <= ?'),
         countTools: db.prepare(`SELECT count(*) AS total, SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS errors FROM tool_outputs WHERE session = ? AND seq <= ? AND name != '${ARCHIVE_LOOKUP_TOOL}'`),
       }
@@ -1315,9 +1314,10 @@ export function install(rt) {
       return { rolledBack: false }
     })
     catchingUpTools.set(part.sessionId, job)
-    job.finally(() => {
+    const clearJob = () => {
       if (catchingUpTools.get(part.sessionId) === job) catchingUpTools.delete(part.sessionId)
-    })
+    }
+    job.then(clearJob, clearJob)
     const outcome = await job
     if (disposed || index !== chatIndex) return
     if (outcome?.rolledBack === true && attempt < 2) {
@@ -1693,11 +1693,11 @@ export function install(rt) {
         : entries[entries.length - cappedLimit - 1]?.seq === boundarySeq
       if (spilled && Number.isInteger(boundarySeq)) {
         const cluster = []
-        for (const row of index.messagesAtSeq.all(part.sessionId, boundarySeq, NATIVE_SAME_SEQ_MAX)) {
+        for (const row of index.messagesAtSeq.all(part.sessionId, boundarySeq)) {
           cluster.push({ seq: row.seq, kind: 'message', row })
         }
         if (includeTools) {
-          for (const toolRow of index.toolsAtSeq.all(part.sessionId, boundarySeq, NATIVE_SAME_SEQ_MAX)) {
+          for (const toolRow of index.toolsAtSeq.all(part.sessionId, boundarySeq)) {
             cluster.push({ seq: toolRow.seq, kind: 'tool', row: toolRow })
           }
         }
@@ -1896,7 +1896,7 @@ export function install(rt) {
         ? inRange[limit]?.seq === boundarySeq
         : inRange[inRange.length - limit - 1]?.seq === boundarySeq
       if (spilled && Number.isInteger(boundarySeq)) {
-        const cluster = inRange.filter(item => item.seq === boundarySeq).slice(0, NATIVE_SAME_SEQ_MAX)
+        const cluster = inRange.filter(item => item.seq === boundarySeq)
         page = forward
           ? [...page.filter(item => item.seq < boundarySeq), ...cluster]
           : [...cluster, ...page.filter(item => item.seq > boundarySeq)]
