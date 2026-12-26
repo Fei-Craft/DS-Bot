@@ -300,10 +300,17 @@ test('the title cache is bounded: the least recently used channel is read again'
   t.after(() => { handle.stop(); fake.close() })
   const ws = await until(() => fake.sockets[0])
   // 501 distinct channels overflow the 500-entry cache, evicting C0 — the oldest.
-  for (let index = 0; index <= 500; index += 1) {
-    fake.push(ws, mention(`C${index}`, `<@U81> m${index}`, `${index}.0`))
+  // Send in bounded batches because Slack serializes inbound events per channel:
+  // pushing all 501 distinct channels at once fires 501 concurrent loopback HTTP
+  // requests, which can overflow Windows's TCP listen backlog or time out under load.
+  const batchSize = 25
+  for (let start = 0; start <= 500; start += batchSize) {
+    const end = Math.min(start + batchSize, 501)
+    for (let index = start; index < end; index += 1) {
+      fake.push(ws, mention(`C${index}`, `<@U81> m${index}`, `${index}.0`))
+    }
+    await until(() => messages.length === end, 200)
   }
-  await until(() => messages.length === 501, 200)
   assert.equal(lookups(fake).length, 501, 'every new channel is read once')
   // A repeat of the newest channel hits the cache; a repeat of the evicted
   // oldest one is read again.
