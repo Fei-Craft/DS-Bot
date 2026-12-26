@@ -1577,7 +1577,7 @@ function codexAllowsProjectProviderConfig(version) {
 }
 
 function stripWindowsUncPrefix(filePath) {
-  if (filePath.startsWith('\\\\?\\UNC\\')) return `\\\\${filePath.slice(8)}`
+  if (filePath.slice(0, 8).toUpperCase() === '\\\\?\\UNC\\') return `\\\\${filePath.slice(8)}`
   if (filePath.startsWith('\\\\?\\')) return filePath.slice(4)
   return filePath
 }
@@ -1617,7 +1617,7 @@ function lookupProjectTrust(projectsTrust, lookupKey, platform) {
   let bestKey
   let bestLevel
   for (const [candidate, level] of projectsTrust) {
-    if (candidate.toLowerCase() !== lookupKey) continue
+    if (stripWindowsUncPrefix(candidate).toLowerCase() !== lookupKey) continue
     if (bestKey === undefined || candidate < bestKey) {
       bestKey = candidate
       bestLevel = level

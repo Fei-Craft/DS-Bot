@@ -2407,7 +2407,7 @@ trust_level = "trusted"
     bots.bOffProf.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli@proxy', sessionId: 'ref-prof-off', at: clock }
     bots.bCustProf.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli@proxy', sessionId: 'ref-cust', at: clock }
 
-    // 2) Flip both routes to signed out and click Refresh in Settings -> Local agents:
+    // 2) Flip both routes to signed out (and sign-in unknown) and click Refresh in Settings -> Local agents:
     // custom-cwd bots unblock, while official-override bots stay blocked and official 429 cooldowns stay active!
     signedInState = false
     const refreshedOut = await rt.localAgentsEndpoint('local-agent-refresh', {})
@@ -2419,15 +2419,14 @@ trust_level = "trusted"
     assert.equal(bots.bOffBase.blocked?.provider, 'local-codex-cli', 'official-override base bot must stay blocked on refresh when signed out')
     assert.equal(bots.bOffProf.blocked?.provider, 'local-codex-cli@proxy', 'official-override profile bot must stay blocked on refresh when signed out')
 
-    // Also verify refresh while signedIn === true still preserves active projectOfficialCooldownRoutes.
-    signedInState = true
+    // With sign-in unknown (null), candidates remain eligible in failover, so rejecting with zero new CLI calls
+    // proves the 429 cooldown itself survived refresh while not verified signed in.
+    signedInState = null
     kickoffs.length = 0
-    const refreshedIn = await rt.localAgentsEndpoint('local-agent-refresh', {})
-    assert.equal(refreshedIn.detected.find(a => a.route === 'local-codex-cli')?.signedIn, true)
-    assert.equal(refreshedIn.profiles.find(p => p.route === 'local-codex-cli@proxy')?.signedIn, true)
+    await rt.localAgentsEndpoint('local-agent-refresh', {})
     assert.deepEqual(kickoffs, [])
-    assert.equal(bots.bOffBase.blocked?.provider, 'local-codex-cli', 'official-override base bot must stay blocked on refresh while cooling down')
-    assert.equal(bots.bOffProf.blocked?.provider, 'local-codex-cli@proxy', 'official-override profile bot must stay blocked on refresh while cooling down')
+    assert.equal(bots.bOffBase.blocked?.provider, 'local-codex-cli')
+    assert.equal(bots.bOffProf.blocked?.provider, 'local-codex-cli@proxy')
 
     const callsBefore = officialCalls
     await assert.rejects(
@@ -2448,14 +2447,47 @@ trust_level = "trusted"
       })),
       err => err.code === 'LOCAL_AGENT_QUOTA',
     )
-    assert.equal(officialCalls, callsBefore, 'refresh must not clear active projectOfficialCooldownRoutes cooldowns')
+    assert.equal(officialCalls, callsBefore, 'refresh when signed out/unknown must not clear active projectOfficialCooldownRoutes cooldowns')
 
-    // 3) Once cooldown naturally expires, refresh cleans up and unblocks official-override bots.
+    // 3) Manual refresh while verified signed in (signedIn === true) clears active projectOfficialCooldownRoutes
+    // and unblocks official-override bots, allowing subsequent official turns to run immediately.
+    signedInState = true
+    kickoffs.length = 0
+    const refreshedIn = await rt.localAgentsEndpoint('local-agent-refresh', {})
+    assert.equal(refreshedIn.detected.find(a => a.route === 'local-codex-cli')?.signedIn, true)
+    assert.equal(refreshedIn.profiles.find(p => p.route === 'local-codex-cli@proxy')?.signedIn, true)
+    assert.equal(bots.bOffBase.blocked, undefined, 'manual refresh while signed in must unblock official-override base bot')
+    assert.equal(bots.bOffProf.blocked, undefined, 'manual refresh while signed in must unblock official-override profile bot')
+    assert.deepEqual(kickoffs.sort(), ['bOffBase', 'bOffProf'])
+    assert.equal(
+      await collectText(adapter.stream({
+        provider: 'local-codex-cli',
+        model: 'default',
+        sessionId: 'ref-off',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'after-manual-refresh' }] }],
+      })),
+      'ok',
+    )
+    assert.equal(officialCalls, callsBefore + 1, 'official-override turn must proceed after signed-in manual refresh clears cooldown')
+
+    // 4) Re-arm active 429 cooldown, stay signed out, and advance past expiry: refresh cleans up expired cooldown cleanly.
+    await assert.rejects(
+      () => collectText(adapter.stream({
+        provider: 'local-codex-cli',
+        model: 'default',
+        sessionId: 'ref-off',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'off-429' }] }],
+      })),
+      err => err.code === 'LOCAL_AGENT_QUOTA',
+    )
+    bots.bOffBase.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli', sessionId: 'ref-off', at: clock }
+    bots.bOffProf.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli@proxy', sessionId: 'ref-prof-off', at: clock }
+    signedInState = false
     clock += 10 * 60_000
     kickoffs.length = 0
     await rt.localAgentsEndpoint('local-agent-refresh', {})
-    assert.equal(bots.bOffBase.blocked, undefined, 'expired base official cooldown should clear on refresh')
-    assert.equal(bots.bOffProf.blocked, undefined, 'expired profile official cooldown should clear on refresh')
+    assert.equal(bots.bOffBase.blocked, undefined, 'expired base official cooldown should clear on refresh even when signed out')
+    assert.equal(bots.bOffProf.blocked, undefined, 'expired profile official cooldown should clear on refresh even when signed out')
     assert.deepEqual(kickoffs.sort(), ['bOffBase', 'bOffProf'])
     assert.ok(codexHome)
   })
@@ -2945,4 +2977,116 @@ test('local-agent-profile-update only calls releaseCustomRouteCooldown after rt.
   })
   assert.equal(bots.bWork.blocked, undefined, 'successful profile update to custom provider must unblock bot')
   assert.deepEqual(kickoffs, ['bWork'])
+})
+
+test('Official route cooldown expiry preserves runtime entry until observeQuota unblocks blocked Bots', async (t) => {
+  await t.test('readRouteQuota after runtime cooldown expiry still triggers observeQuota and unblocks Bot', async (st) => {
+    let clock = 1_760_000_000_000
+    let returnHealthy = false
+    patchPrototypeEngine(st, CodexEngine.prototype, {
+      async onPrompt(_engine, session) {
+        session.push({ type: 'error', error: Object.assign(new Error('429 official limit; resets in 1m'), { status: 429 }) })
+      },
+      onReadRateLimits() {
+        if (!returnHealthy) return exhaustedCodexPayload(Math.floor((clock + 60_000) / 1000))
+        return {
+          rateLimits: {
+            limitId: 'codex',
+            planType: 'plus',
+            primary: { usedPercent: 10, resetsAt: Math.floor((clock + 3_600_000) / 1000), windowDurationMins: 300 },
+          },
+        }
+      },
+    })
+
+    const kickoffs = []
+    const bots = {
+      bOfficial: { id: 'bOfficial', name: 'OfficialBot' },
+    }
+    const { adapter, rt } = await setupHost(st, {
+      codexConfig: OFFICIAL_CODEX_TOML,
+      bots,
+      now: () => clock,
+      releaseKickoff: async (bot) => { kickoffs.push(bot.id) },
+    })
+    // Seed warm official driver so readRouteQuota reads via live peer.
+    assert.ok(adapter.engine('local-codex-cli'))
+
+    // 1) Official route hits 429 -> arms 1m runtime cooldown and Bot is blocked.
+    await assert.rejects(
+      () => collectText(adapter.stream({
+        provider: 'local-codex-cli',
+        model: 'default',
+        sessionId: 'exp-unblock-1',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'hit-429' }] }],
+      })),
+      err => err.code === 'LOCAL_AGENT_QUOTA',
+    )
+    bots.bOfficial.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli', sessionId: 'exp-unblock-1', at: clock }
+
+    // 2) Advance clock past cooldownUntil; readRouteQuota returns healthy snapshot.
+    // Entry check must NOT prune this.cooldowns before observeQuota(route, view) sees recovery!
+    clock += 120_000
+    returnHealthy = true
+    const view = await rt.localAgentsEndpoint('local-agent-quota', { route: 'local-codex-cli', refresh: true })
+    assert.equal(view.status, 'ok')
+    assert.equal(bots.bOfficial.blocked, undefined, 'readRouteQuota must unblock Bot when healthy quota arrives after cooldown expiry')
+    assert.deepEqual(kickoffs, ['bOfficial'])
+  })
+
+  await t.test('onQuotaUpdate non-recovering reading after expiry does not erase cooldown before healthy reading unblocks Bot', async (st) => {
+    let clock = 1_760_000_000_000
+    let capturedOnQuotaUpdate
+    patchPrototypeEngine(st, CodexEngine.prototype, {
+      onOpen(engine) {
+        capturedOnQuotaUpdate = engine.onQuotaUpdate
+      },
+      async onPrompt(_engine, session) {
+        session.push({ type: 'error', error: Object.assign(new Error('429 official limit; resets in 1m'), { status: 429 }) })
+      },
+    })
+
+    const kickoffs = []
+    const bots = {
+      bOfficial: { id: 'bOfficial', name: 'OfficialBot' },
+    }
+    const { adapter } = await setupHost(st, {
+      codexConfig: OFFICIAL_CODEX_TOML,
+      bots,
+      now: () => clock,
+      releaseKickoff: async (bot) => { kickoffs.push(bot.id) },
+    })
+
+    // 1) Official route hits 429 -> arms 1m runtime cooldown and Bot is blocked.
+    await assert.rejects(
+      () => collectText(adapter.stream({
+        provider: 'local-codex-cli',
+        model: 'default',
+        sessionId: 'exp-unblock-2',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'hit-429' }] }],
+      })),
+      err => err.code === 'LOCAL_AGENT_QUOTA',
+    )
+    assert.equal(typeof capturedOnQuotaUpdate, 'function')
+    bots.bOfficial.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli', sessionId: 'exp-unblock-2', at: clock }
+
+    // 2) Advance clock past cooldownUntil; intermediate non-recovering reading (100% used, past resetAt)
+    // must NOT delete the runtime cooldown entry from quotaFailover.
+    clock += 120_000
+    capturedOnQuotaUpdate('local-codex-cli', exhaustedCodexPayload(Math.floor((clock - 10_000) / 1000)))
+    assert.equal(bots.bOfficial.blocked?.provider, 'local-codex-cli', 'non-recovering reading must leave Bot blocked')
+    assert.deepEqual(kickoffs, [])
+
+    // 3) Subsequent healthy reading must still observe the runtime cooldown entry and unblock Bot!
+    clock += 5_000
+    capturedOnQuotaUpdate('local-codex-cli', {
+      rateLimits: {
+        limitId: 'codex',
+        planType: 'plus',
+        primary: { usedPercent: 15, resetsAt: Math.floor((clock + 3_600_000) / 1000), windowDurationMins: 300 },
+      },
+    })
+    assert.equal(bots.bOfficial.blocked, undefined, 'healthy live quota update after expired cooldown must unblock Bot')
+    assert.deepEqual(kickoffs, ['bOfficial'])
+  })
 })

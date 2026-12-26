@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -566,7 +566,8 @@ trust_level = "trusted"
 `)
   assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {}, cwd: wtDir, version: 'codex-cli 0.128.0' }), true)
 
-  // Windows trust keys match case-insensitively while POSIX stays case-sensitive.
+  // Windows trust keys match case-insensitively (including \\?\ verbatim prefixes) while POSIX stays exact.
+  const realRepoDir = realpathSync(repoDir)
   writeFresh(join(repoDir, '.codex', 'config.toml'), 'model_provider = "ollama"\n')
   writeFresh(userConfig, `model_provider = "openai"
 [projects.${JSON.stringify(repoDir.toUpperCase())}]
@@ -574,6 +575,15 @@ trust_level = "trusted"
 `)
   assert.equal(isCodexCustomProvider(codexSpec(), { home, platform: 'linux', env: {}, cwd: repoDir, version: 'codex-cli 0.128.0' }), false)
   assert.equal(isCodexCustomProvider(codexSpec(), { home, platform: 'win32', env: {}, cwd: repoDir, version: 'codex-cli 0.128.0' }), true)
+
+  for (const verbatimKey of [`\\\\?\\${realRepoDir}`, `\\\\?\\${realRepoDir.toUpperCase()}`]) {
+    writeFresh(userConfig, `model_provider = "openai"
+[projects.${JSON.stringify(verbatimKey)}]
+trust_level = "trusted"
+`)
+    assert.equal(isCodexCustomProvider(codexSpec(), { home, platform: 'linux', env: {}, cwd: repoDir, version: 'codex-cli 0.128.0' }), false, verbatimKey)
+    assert.equal(isCodexCustomProvider(codexSpec(), { home, platform: 'win32', env: {}, cwd: repoDir, version: 'codex-cli 0.128.0' }), true, verbatimKey)
+  }
 })
 
 test('Codex TOML inline tables parse arrays, nested structures, depth limits, and fail closed on malformed arrays', (t) => {

@@ -573,10 +573,17 @@ export function install(rt, {
       void rt.releaseKickoff?.(bot)?.catch?.(error => rt.warn?.('ds-bot: greeting of %s not sent again: %s', bot.name, error))
     }
   }
+  const hasActiveCooldownNonMutating = (route, quotaView = quotaProbes.peek(route)) =>
+    quotaFailover.isCoolingDown(route, { quotaView, prune: false })
+  const pruneProjectOfficialCooldown = (route, quotaView = quotaProbes.peek(route)) => {
+    if (projectOfficialCooldownRoutes.has(route) && !hasActiveCooldownNonMutating(route, quotaView)) {
+      projectOfficialCooldownRoutes.delete(route)
+    }
+  }
   const releaseCustomRouteCooldown = (route) => {
     if (!isCustomRoute(route)) return false
     if (projectOfficialCooldownRoutes.has(route)) {
-      if (quotaFailover.isCoolingDown(route, { quotaView: quotaProbes.peek(route) })) {
+      if (hasActiveCooldownNonMutating(route)) {
         // Official cooldown is still active for project-override turns on this route:
         // only unblock bots whose effective workspace resolves to the custom provider,
         // keeping official-override (and unresolved) bots blocked.
@@ -619,12 +626,12 @@ export function install(rt, {
     }
     if (view !== null) {
       if (quotaFailover.observeQuota(route, view)) {
-        if (!quotaFailover.isCoolingDown(route, { quotaView: view })) projectOfficialCooldownRoutes.delete(route)
+        pruneProjectOfficialCooldown(route, view)
         unblockSameEngineBots(route)
-      } else if (routeLevelCustom && quotaFailover.statusOf(route, { quotaView: view }) !== null) {
+      } else if (routeLevelCustom && hasActiveCooldownNonMutating(route, view)) {
         projectOfficialCooldownRoutes.add(route)
-      } else if (!quotaFailover.isCoolingDown(route, { quotaView: view })) {
-        projectOfficialCooldownRoutes.delete(route)
+      } else {
+        pruneProjectOfficialCooldown(route, view)
       }
     }
   }
@@ -719,7 +726,7 @@ export function install(rt, {
         return
       }
       quotaFailover.markHealthy(route, { generation })
-      if (!quotaFailover.isCoolingDown(route, { quotaView: quotaProbes.peek(route) })) projectOfficialCooldownRoutes.delete(route)
+      pruneProjectOfficialCooldown(route)
     },
     quotaEpochOf: route => quotaFailover.generationOf(route),
     onQuotaFailover: ({ sessionId, requestedRoute, fromRoute, toRoute, fromCooldown, armedForNextTurn }) => {
@@ -1206,9 +1213,7 @@ export function install(rt, {
       if (!projectOfficialCooldownRoutes.has(route)) quotaProbes.invalidate(route, { dropLastGood: true })
       return unsupportedQuota('custom-provider')
     }
-    if (!quotaFailover.isCoolingDown(route, { quotaView: quotaProbes.peek(route) })) {
-      projectOfficialCooldownRoutes.delete(route)
-    }
+    pruneProjectOfficialCooldown(route)
     await initialScan
     const entry = found.get(target.baseRoute)
     if (disposed || entry === undefined || !registeredRoutes.has(route)) return unsupportedQuota('unavailable')
@@ -1261,7 +1266,7 @@ export function install(rt, {
       return unsupportedQuota('custom-provider')
     }
     if (quotaFailover.observeQuota(route, view)) {
-      if (!quotaFailover.isCoolingDown(route, { quotaView: view })) projectOfficialCooldownRoutes.delete(route)
+      pruneProjectOfficialCooldown(route, view)
       unblockSameEngineBots(route)
     }
     return view
@@ -1299,13 +1304,23 @@ export function install(rt, {
         await rt.catalog?.({ fresh: true })
         const list = await freshList({ forceSignIn: true, forceVersion: true })
         const refreshEntry = (entry) => {
-          if (releaseCustomRouteCooldown(entry.route)) return
+          if (isCustomRoute(entry.route)) {
+            if (entry.signedIn === true && projectOfficialCooldownRoutes.has(entry.route)) {
+              projectOfficialCooldownRoutes.delete(entry.route)
+              quotaFailover.clear(entry.route)
+              quotaProbes.invalidate(entry.route, { dropLastGood: true })
+              unblockSameEngineBots(entry.route, { exactRoute: true })
+              return
+            }
+            releaseCustomRouteCooldown(entry.route)
+            return
+          }
           quotaProbes.invalidate(entry.route, { dropLastGood: entry.signedIn === false })
           if (entry.signedIn === true) {
             quotaFailover.clear(entry.route)
             projectOfficialCooldownRoutes.delete(entry.route)
-          } else if (!quotaFailover.isCoolingDown(entry.route, { quotaView: quotaProbes.peek(entry.route) })) {
-            projectOfficialCooldownRoutes.delete(entry.route)
+          } else {
+            pruneProjectOfficialCooldown(entry.route)
           }
           entry.quota = quotaProbes.peek(entry.route)
           entry.cooldown = cooldownStatusFor(entry.route, { customProxy: false, quota: entry.quota })
