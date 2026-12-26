@@ -172,7 +172,7 @@ test('a reasoning row the reader opened stays open when the turn moves it to a l
   assert.equal(ThinkingRow({ text: 'other', viewKey: 's:8' }).props.open, false)
 })
 
-test('the reasoning row is a closed details with latest paragraph preview and renders Markdown when opened', () => {
+test('the reasoning row is a closed details without inline preview and renders Markdown when opened', () => {
   const row = ThinkingRow({ text: 'first paragraph\n\n**Latest** reasoning\nsecond line' })
   assert.equal(row.type, 'details')
   assert.equal(row.props.className, 'bt-think')
@@ -181,12 +181,11 @@ test('the reasoning row is a closed details with latest paragraph preview and re
   const [title, box] = row.children
   assert.equal(title.type, 'summary')
   assert.equal(title.children[0], 'Thought it through')
-  const preview = title.children.find(child => child?.props?.className === 'bt-think-preview')
-  assert.equal(preview?.children.join(''), 'Latest reasoning')
+  assert.equal(title.children.find(child => child?.props?.className === 'bt-think-preview'), undefined)
   assert.equal(box.props.className, 'bt-think-text')
   assert.equal(box.children.filter(Boolean).length, 0, 'collapsed reasoning defers Markdown rendering until expanded')
 
-  // Opening hides the collapsed preview and renders MarkdownText inside .bt-think-text.
+  // Opening renders MarkdownText inside .bt-think-text.
   const opened = ThinkingRow({ text: 'first paragraph\n\n**Latest** reasoning\nsecond line', viewKey: 's:open-md' })
   opened.props.onToggle({ currentTarget: { open: true } })
   const expanded = ThinkingRow({ text: 'first paragraph\n\n**Latest** reasoning\nsecond line', viewKey: 's:open-md' })

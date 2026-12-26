@@ -1134,12 +1134,12 @@ test('a Bot a post called by name gets no delegate_work in that turn', async (t)
   const host = await start(t)
   host.emit('a', 'turn/start', { turn: 1 })
   await host.tool('post_to_group', { group: 'Ops', message: '@Writer 整理文档' }, 'a')
-  await assert.rejects(host.tool('delegate_work', { to: 'Writer', goal: '整理文档' }, 'a'), /^Error: Not sent: you called Writer in "Ops" in this turn/)
+  await assert.rejects(host.tool('delegate_work', { to: 'Writer', goal: '整理文档', deliver_to: 'me' }, 'a'), /^Error: Not sent: you called Writer in "Ops" in this turn/)
   assert.deepEqual(host.agentOf('b').calls, [])
-  assert.match(await host.tool('delegate_work', { to: 'Tester', goal: '准备测试' }, 'a'), /^Delegated work #W\d+ to Tester/)
+  assert.match(await host.tool('delegate_work', { to: 'Tester', goal: '准备测试', deliver_to: 'me' }, 'a'), /^Delegated work #W\d+ to Tester/)
   host.emit('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
   host.emit('a', 'turn/start', { turn: 2 })
-  assert.match(await host.tool('delegate_work', { to: 'Writer', goal: '进度如何？' }, 'a'), /^Delegated work #W\d+ to Writer/)
+  assert.match(await host.tool('delegate_work', { to: 'Writer', goal: '进度如何？', deliver_to: 'me' }, 'a'), /^Delegated work #W\d+ to Writer/)
 })
 
 test('read_group_chat shows a Bot named "User" apart from the user', async (t) => {
@@ -1236,7 +1236,7 @@ test('late work the user asked for directly ends without a post once its result 
 
 test('replies a post waits for are work handed on: the answer to the Bot that asked waits for them and carries them', async (t) => {
   const host = await start(t)
-  await host.tool('delegate_work', { to: 'Chief', goal: '让群里看一下文档' }, 'c')
+  await host.tool('delegate_work', { to: 'Chief', goal: '让群里看一下文档', deliver_to: 'me' }, 'c')
   host.begin('a')
   const before = Date.now()
   const posted = await host.tool('post_to_group', { group: 'Ops', message: '@Writer 看一下文档', report_back: true }, 'a')
@@ -1268,7 +1268,7 @@ test('replies a post waits for are work handed on: the answer to the Bot that as
 // wakes without waiting further, and late replies from the group do not resurrect the wait.
 test('giving up a wait for a group settles the wait immediately and late replies do not resurrect it', async (t) => {
   const host = await start(t)
-  await host.tool('delegate_work', { to: 'Chief', goal: '让群里看一下文档' }, 'c')
+  await host.tool('delegate_work', { to: 'Chief', goal: '让群里看一下文档', deliver_to: 'me' }, 'c')
   host.begin('a')
   await host.tool('post_to_group', { group: 'Ops', message: '@Writer 看一下文档', report_back: true }, 'a')
   host.finish('a', '已经让 Writer 去看了。')
@@ -1318,7 +1318,7 @@ test('a report-back post a Bot wrote from another group comes back to that conve
 // foreground chat is permanent, so the result re-anchors there and Chief still consumes it.
 test('a report-back result reaches the caller chat even when its delegated parent work ended stopped (#3965)', async (t) => {
   const host = await start(t)
-  await host.tool('delegate_work', { to: 'Chief', goal: '让群里看一下文档' }, 'c')
+  await host.tool('delegate_work', { to: 'Chief', goal: '让群里看一下文档', deliver_to: 'me' }, 'c')
   host.begin('a')
   await host.tool('post_to_group', { group: 'Ops', message: '@Writer 看一下文档', report_back: true }, 'a')
   host.finish('a', '已经让 Writer 去看了。')
@@ -1358,7 +1358,7 @@ test('a report-back result reaches the caller chat even when its delegated paren
 
 test('a report-back result is not duplicated when the parent ended terminal and foreground already runs (#3965)', async (t) => {
   const host = await start(t)
-  await host.tool('delegate_work', { to: 'Chief', goal: '让群里看一下文档' }, 'c')
+  await host.tool('delegate_work', { to: 'Chief', goal: '让群里看一下文档', deliver_to: 'me' }, 'c')
   host.begin('a')
   await host.tool('post_to_group', { group: 'Ops', message: '@Writer 看一下文档', report_back: true }, 'a')
   host.finish('a', '已经让 Writer 去看了。')
@@ -1388,7 +1388,7 @@ test('a report-back result is not duplicated when the parent ended terminal and 
 
 test('a report-back result reaches the caller chat normally while its delegated parent work is still waiting (#3965 baseline)', async (t) => {
   const host = await start(t)
-  await host.tool('delegate_work', { to: 'Chief', goal: '让群里看一下文档' }, 'c')
+  await host.tool('delegate_work', { to: 'Chief', goal: '让群里看一下文档', deliver_to: 'me' }, 'c')
   host.begin('a')
   await host.tool('post_to_group', { group: 'Ops', message: '@Writer 看一下文档', report_back: true }, 'a')
   host.finish('a', '已经让 Writer 去看了。')
@@ -1434,7 +1434,7 @@ test('a caller deleted during long-report attachment is never re-anchored onto a
   }
   t.after(() => { delete rt.attachLong })
 
-  await host.tool('delegate_work', { to: 'Tester', goal: '让群里整理长报告' }, 'a')
+  await host.tool('delegate_work', { to: 'Tester', goal: '让群里整理长报告', deliver_to: 'me' }, 'a')
   host.begin('c')
   await host.tool('post_to_group', { group: 'Ops', message: '@Writer 看一下文档', report_back: true }, 'c')
   host.finish('c', '已经让 Writer 去看了。')
@@ -1495,7 +1495,7 @@ test('a report delivered live then orphaned by cancel_work wakes the caller fore
   assert.ok(fgBefore, 'the foreground row exists')
   const fgSessionBefore = fgBefore.sessionId
 
-  await host.tool('delegate_work', { to: 'Chief', goal: '让群里看一下文档' }, 'c')
+  await host.tool('delegate_work', { to: 'Chief', goal: '让群里看一下文档', deliver_to: 'me' }, 'c')
   host.begin('a')
   await host.tool('post_to_group', { group: 'Ops', message: '@Writer 看一下文档', report_back: true }, 'a')
   // Deliberately do NOT finish Chief's turn: the delegated parent stays RUNNING, so the
@@ -1615,7 +1615,7 @@ test('deleting the caller Bot never creates or wakes its foreground row through 
   // behind P1-2's never-fabricate rule, since there would be no row to re-anchor into.
   rt.coordDb.ensureForegroundWork({ botId: 'c', sessionId: 'c' })
   assert.ok(rt.coordDb.getForegroundWork('c'), 'the caller foreground row exists upfront')
-  await host.tool('delegate_work', { to: 'Tester', goal: '让群里看一下文档' }, 'a')
+  await host.tool('delegate_work', { to: 'Tester', goal: '让群里看一下文档', deliver_to: 'me' }, 'a')
   host.begin('c')
   await host.tool('post_to_group', { group: 'Ops', message: '@Writer 看一下文档', report_back: true }, 'c')
   host.finish('c', '已经让 Writer 去看了。')
@@ -2421,7 +2421,7 @@ test('a long post calls a member named past the preview, and the preview stays t
   assert.equal(message.indexOf('@Tester'), LONG_HEAD)
   assert.ok(message.length > MESSAGE_INLINE_MAX)
   await host.tool('post_to_group', { group: 'Ops', message }, 'a')
-  await assert.rejects(host.tool('delegate_work', { to: 'Tester', goal: '再看一眼' }, 'a'), /^Error: Not sent: you called Tester in "Ops" in this turn/)
+  await assert.rejects(host.tool('delegate_work', { to: 'Tester', goal: '再看一眼', deliver_to: 'me' }, 'a'), /^Error: Not sent: you called Tester in "Ops" in this turn/)
   const post = host.takePost()
   assert.deepEqual(post.source.mentions, { ids: ['c'], all: false })
   assert.equal(post.source.length, message.length)
@@ -4659,7 +4659,7 @@ test('deleting a working Bot clears its activity and tells the Bots waiting for 
   host.emit('b', 'user/message', { content: [{ type: 'text', text: '[Message from Chief]\nwrite the docs' }], source: { kind: 'bot', role: 'request', senderSessionId: 'a', senderName: 'Chief', exchangeId: 'x1', hop: 1 } })
   host.emit('b', 'tool/call', { callId: 'k1', name: 'pwsh', arguments: '{}' })
   // A second delegated work tracked in SQLite that Writer has not finished yet.
-  await host.tool('delegate_work', { to: 'Writer', goal: 'run the checks' }, 'c')
+  await host.tool('delegate_work', { to: 'Writer', goal: 'run the checks', deliver_to: 'me' }, 'c')
   assert.equal((await host.call('state', {})).value.activity.b, 'working')
 
   const deleted = await host.call('delete-bot', { id: 'b' })
@@ -4753,6 +4753,70 @@ test('a member\'s reply to the user that asks for a confirmation does not call t
 // Parallel fan-in barrier: when Chief delegates to Writer and Tester in one turn and both go
 // past the 15s grace, Writer's early result logs at once without waking Chief, and
 // Tester's final result wakes Chief once with both results.
+for (const stale of [false, true]) {
+  test(`a new group turn wakes its own caller with ${stale ? 'a stale relay parent' : 'a slow earlier child'} (#4498)`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const host = await start(t)
+    const first = host.round('slow', host.say('@Chief check the draft'))
+    await settle(() => host.agentOf('ga').calls.length === 1)
+    const slow = host.begin('ga')
+    await host.tool('delegate_work', { to: 'Writer', goal: 'check the draft' }, 'ga')
+    const prior = rt.activeRoomBatchKey('ga', rt.live.get('ga').info)
+    assert.ok(prior)
+    host.finish('ga', '[PASS]')
+    await settle(() => host.agentOf('gb').calls.length === 1)
+    host.begin('gb')
+    host.emit('gb', 'tool/call', { callId: 'reading', name: 'read', arguments: '{}' })
+    t.mock.timers.tick(ROOM_WORK_GRACE_MS)
+    await waitRound(first)
+    assert.equal(rt.resolveWorkForSession('ga', { ensureForeground: false })?.workId, prior, 'idle lookup still works')
+
+    const second = host.round('fast', host.say('@Chief check tests'))
+    await settle(() => host.agentOf('ga').calls.length === 2)
+    const fast = host.begin('ga')
+    assert.notEqual(fast.source.exchangeId, slow.source.exchangeId)
+    const info = rt.live.get('ga').info
+    assert.equal(rt.activeRoomBatchKey('ga', info), undefined)
+    assert.notEqual(rt.resolveWorkForSession('ga', { ensureForeground: false })?.workId, prior)
+    if (stale) {
+      // A persisted relay from an older host may still name the previous parent.
+      const post = rt.postToRoom
+      t.mock.method(rt, 'postToRoom', (room, bot, body, extra) =>
+        post(room, bot, body, { ...extra, parentWorkId: prior }), { times: 1 })
+    }
+    await host.tool('delegate_work', { to: 'Tester', goal: 'check tests' }, 'ga')
+    const current = rt.activeRoomBatchKey('ga', info)
+    assert.ok(current && current !== prior)
+    assert.equal(rt.resolveWorkForSession('ga', { ensureForeground: false })?.workId, current)
+    assert.equal(rt.coordDb.getWork(current).meta.callerExchangeId, fast.source.exchangeId)
+    host.finish('ga', '[PASS]')
+    await settle(() => host.agentOf('gc').calls.length === 1)
+    host.begin('gc')
+    host.emit('gc', 'tool/call', { callId: 'testing', name: 'read', arguments: '{}' })
+    t.mock.timers.tick(ROOM_WORK_GRACE_MS)
+    await waitRound(second)
+    host.emit('gc', 'tool/result', { callId: 'testing' })
+    host.finish('gc', 'Tests passed.')
+    await settle(() => host.agentOf('r1').calls.length === 1)
+    const wake = host.round('wake', host.takePost())
+    await settle(() => host.agentOf('ga').calls.length === 3)
+    assert.match(text(host.begin('ga')), /Tests passed/)
+    assert.equal(rt.coordDb.getWork(prior).status, 'waiting')
+    host.finish('ga', 'All tests passed.')
+    await waitRound(wake)
+
+    host.emit('gb', 'tool/result', { callId: 'reading' })
+    host.finish('gb', 'Draft ready.')
+    await settle(() => host.agentOf('r1').calls.length === 1)
+    const last = host.round('last', host.takePost())
+    await settle(() => host.agentOf('ga').calls.length === 4)
+    assert.match(text(host.begin('ga')), /Draft ready/)
+    host.finish('ga', 'The draft is ready.')
+    await waitRound(last)
+    assert.deepEqual(host.agentOf('r1').calls, [])
+  })
+}
+
 test('parallel batch barrier posts each late reply at once and wakes the caller once when all finish', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const host = await start(t)
@@ -6167,8 +6231,8 @@ test('post_to_group from Chief outside a group waits across >15s parallel work, 
   const round1 = host.round('l1', { content: opening.content, source: opening.source }, 'r2')
   await settle(() => host.agentOf('lb').calls.length === 1)
   host.begin('lb')
-  await host.tool('delegate_work', { to: 'Tester', goal: '跑测试' }, 'lb')
-  await host.tool('delegate_work', { to: 'Reviewer', goal: '做代码审查' }, 'lb')
+  await host.tool('delegate_work', { to: 'Tester', goal: '跑测试', deliver_to: 'me' }, 'lb')
+  await host.tool('delegate_work', { to: 'Reviewer', goal: '做代码审查', deliver_to: 'me' }, 'lb')
   host.finish('lb', '[PASS]')
   await settle(() => host.agentOf('lc').calls.length === 1 && host.agentOf('ld').calls.length === 1)
   host.begin('lc')
@@ -8649,7 +8713,7 @@ test('stopMemberWork/stopRoomWork surface resolveAgent failures after running cl
 test('#2551: post_to_group with @mention of a member already executing the same task privately wakes nobody and merges the input', async (t) => {
   const host = await start(t)
   // Private entry point first: Tester delegates the exact task to Writer directly.
-  await host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好' }, 'c')
+  await host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好', deliver_to: 'me' }, 'c')
   const privateWork = rt.coordDb.listWorks({ botId: 'b', activeOnly: true, limit: 100 })
     .find(work => work.kind !== 'foreground' && !work.roomId)
   assert.ok(privateWork !== undefined, 'the private delegation opened a tracked work')
@@ -8680,7 +8744,7 @@ test('#2551: post_to_group with @mention of a member already executing the same 
 test('#2551: a fully duplicate delegate_work in a group honestly says no result returns, never promising one', async (t) => {
   const host = await start(t)
   // Writer already executes the exact task from a private delegation.
-  await host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好' }, 'a')
+  await host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好', deliver_to: 'me' }, 'a')
   const privateWork = rt.coordDb.listWorks({ botId: 'b', activeOnly: true, limit: 100 })
     .find(work => work.kind !== 'foreground' && !work.roomId)
   assert.ok(privateWork !== undefined)
@@ -8707,7 +8771,7 @@ test('#2551: a fully duplicate delegate_work in a group honestly says no result 
 test('#2551: a cold-round post_to_group mention of a member already executing the task wakes nobody when the round starts and never double-merges', async (t) => {
   const host = await start(t)
   // Private entry point first: Tester delegates the exact task to Writer directly.
-  await host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好' }, 'c')
+  await host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好', deliver_to: 'me' }, 'c')
   const privateWork = rt.coordDb.listWorks({ botId: 'b', activeOnly: true, limit: 100 })
     .find(work => work.kind !== 'foreground' && !work.roomId)
   assert.ok(privateWork !== undefined, 'the private delegation opened a tracked work')
@@ -8744,7 +8808,7 @@ test('#2551: an active group invite is visible to private dedup — a repeat pri
   // A peer privately repeats the exact same task. Before the fix nothing matched the active
   // invite (no work row exists for it), so a second, parallel execution launched.
   await assert.rejects(
-    host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好' }, 'c'),
+    host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好', deliver_to: 'me' }, 'c'),
     (error) => {
       assert.equal(error.code, 'coordination/duplicate_goal', `expected duplicate_goal, got: ${error.message}`)
       assert.equal(error.details?.merged, false, 'nothing can merge into a group invite execution')
@@ -8760,7 +8824,7 @@ test('#2551: an active group invite is visible to private dedup — a repeat pri
   host.finish('gb', '整理好了。')
   await waitRound(first)
   await settle(() => true, 300)
-  const admitted = await host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好' }, 'c')
+  const admitted = await host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好', deliver_to: 'me' }, 'c')
   assert.match(admitted, /Delegated/, 'after the invite execution finished, re-assignment is a fresh task')
 })
 
@@ -8777,7 +8841,7 @@ test('#2551: a queued cold-round group invite is visible to private dedup before
   // A private repeat of the exact task while the invite is still queued must not launch a
   // parallel execution — the queued post already carries the assignment.
   await assert.rejects(
-    host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好' }, 'a'),
+    host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好', deliver_to: 'me' }, 'a'),
     (error) => error.code === 'coordination/duplicate_goal',
   )
   const privateWorks = rt.coordDb.listWorks({ botId: 'b', activeOnly: true, limit: 100 })
@@ -8795,7 +8859,7 @@ test('#2551: a queued cold-round group invite is visible to private dedup before
 test('#2551: a cold-round duplicate delegate_work in a group persists the accurate receipt and its request_id replay repeats it, never the false promise', async (t) => {
   const host = await start(t)
   // Writer already executes the exact task from a private delegation.
-  await host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好' }, 'a')
+  await host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好', deliver_to: 'me' }, 'a')
   const privateWork = rt.coordDb.listWorks({ botId: 'b', activeOnly: true, limit: 100 })
     .find(work => work.kind !== 'foreground' && !work.roomId)
   assert.ok(privateWork !== undefined)
@@ -8851,7 +8915,7 @@ test('#2551: a Bot-sent cold-round @mention registers as an active invite — pr
   assert.equal(roomChildren.length, 0, 'an invite opens no work row of its own')
 
   await assert.rejects(
-    host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好' }, 'a'),
+    host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好', deliver_to: 'me' }, 'a'),
     (error) => {
       assert.equal(error.code, 'coordination/duplicate_goal', `expected duplicate_goal, got: ${error.message}`)
       assert.match(error.message, /already executing this exact task/)
@@ -8884,7 +8948,7 @@ test('#2551: round-end cleanup never erases a newer round\'s invite — the same
   host.begin('gb')
 
   await assert.rejects(
-    host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好' }, 'c'),
+    host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好', deliver_to: 'me' }, 'c'),
     (error) => {
       assert.equal(error.code, 'coordination/duplicate_goal', `round 2's active invite must be visible: ${error.message}`)
       return true
@@ -8955,7 +9019,7 @@ test('#2551: an all-deduplicated cold-round nested delegation never strands the 
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const host = await start(t)
   // Tester already executes the exact task privately, so any group delegation of it dedups.
-  await host.tool('delegate_work', { to: 'Tester', goal: '核对数据' }, 'a')
+  await host.tool('delegate_work', { to: 'Tester', goal: '核对数据', deliver_to: 'me' }, 'a')
   const privateChild = rt.coordDb.listWorks({ botId: 'c', activeOnly: true, limit: 100 })
     .find(work => work.kind !== 'foreground' && !work.roomId)
   assert.ok(privateChild !== undefined, 'the private delegation opened a tracked work')
@@ -9006,7 +9070,7 @@ test('#2551: an all-deduplicated cold-round nested delegation never strands the 
 test('#2551: a partially deduped cold-round Bot invite registers the surviving Bot as an active invite', async (t) => {
   const host = await start(t)
   // Writer already executes the exact task privately: it dedups out of the cold-round post.
-  await host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好' }, 'a')
+  await host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好', deliver_to: 'me' }, 'a')
   const privateWork = rt.coordDb.listWorks({ botId: 'b', activeOnly: true, limit: 100 })
     .find(work => work.kind !== 'foreground' && !work.roomId)
   assert.ok(privateWork !== undefined)
@@ -9027,7 +9091,7 @@ test('#2551: a partially deduped cold-round Bot invite registers the surviving B
   assert.equal(rt.coordDb.listWorks({ botId: 'c', roomId: 'r1', activeOnly: true, limit: 100 })
     .filter(work => work.meta?.kind === 'room_call').length, 0, 'an invite opens no work row of its own')
   await assert.rejects(
-    host.tool('delegate_work', { to: 'Tester', goal: '把文档整理好' }, 'a'),
+    host.tool('delegate_work', { to: 'Tester', goal: '把文档整理好', deliver_to: 'me' }, 'a'),
     (error) => {
       assert.equal(error.code, 'coordination/duplicate_goal', `the surviving Bot's invite must be visible: ${error.message}`)
       assert.match(error.message, /already executing this exact task/)
@@ -9058,7 +9122,7 @@ test('#2551: a work-grace timeout while the invited Bot still runs keeps the inv
   // would reopen the duplicate window for the rest of the turn — a private repeat right
   // here must be refused as a duplicate, never spawn a parallel execution.
   await assert.rejects(
-    host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好' }, 'a'),
+    host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好', deliver_to: 'me' }, 'a'),
     (error) => {
       assert.equal(error.code, 'coordination/duplicate_goal', `the invite must stay active while the turn runs: ${error.message}`)
       assert.match(error.message, /already executing this exact task/)
@@ -9073,7 +9137,7 @@ test('#2551: a work-grace timeout while the invited Bot still runs keeps the inv
   host.emit('gb', 'tool/result', { callId: 'k-grace' })
   host.finish('gb', '整理好了，在 docs/ 下。')
   await settle(() => true, 500)
-  const admitted = await host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好' }, 'a')
+  const admitted = await host.tool('delegate_work', { to: 'Writer', goal: '把文档整理好', deliver_to: 'me' }, 'a')
   assert.match(admitted, /Delegated/, 'after the invited turn finished, re-assignment is a fresh task')
 })
 
@@ -9223,7 +9287,7 @@ test('#2551: an all-deduplicated relay clearing during the parent late-reply sav
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const host = await start(t)
   // Tester already executes the exact task privately, so any group delegation of it dedups.
-  await host.tool('delegate_work', { to: 'Tester', goal: '核对数据' }, 'a')
+  await host.tool('delegate_work', { to: 'Tester', goal: '核对数据', deliver_to: 'me' }, 'a')
   const privateChild = rt.coordDb.listWorks({ botId: 'c', activeOnly: true, limit: 100 })
     .find(work => work.kind !== 'foreground' && !work.roomId)
   assert.ok(privateChild !== undefined)
@@ -9302,7 +9366,7 @@ test('#2551: a busy-delivered invite survives the older turn ending and retires 
   host.emit('gb', 'user/message', { source: handbackCall.source, content: handbackCall.content })
 
   await assert.rejects(
-    host.tool('delegate_work', { to: 'Writer', goal: '整理这份周报' }, 'a'),
+    host.tool('delegate_work', { to: 'Writer', goal: '整理这份周报', deliver_to: 'me' }, 'a'),
     (error) => {
       assert.equal(error.code, 'coordination/duplicate_goal', `old turn ending must not retire the invite while Turn 2 is still executing it: ${error.message}`)
       return true
@@ -9312,7 +9376,7 @@ test('#2551: a busy-delivered invite survives the older turn ending and retires 
   // Once Turn 2 actually finishes (`info.exchangeId === inviteExchangeId`), the invite
   // retires and a fresh private delegation is admitted normally.
   host.emit('gb', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
-  const afterTurn2 = await host.tool('delegate_work', { to: 'Writer', goal: '整理这份周报' }, 'a')
+  const afterTurn2 = await host.tool('delegate_work', { to: 'Writer', goal: '整理这份周报', deliver_to: 'me' }, 'a')
   assert.match(afterTurn2, /Delegated/, 'once Turn 2 completes, the invite retires cleanly')
 })
 
@@ -9334,7 +9398,7 @@ test('#2551: a turn abort racing the work-grace timer never strands a zombie inv
 
   // The aborted turn's exchange was already recorded as ended, so `deferInvitesForLateTurn`
   // consumed the invite immediately: re-dispatching the task privately MUST succeed.
-  const redelivery = await host.tool('delegate_work', { to: 'Writer', goal: '跑一下构建检查' }, 'a')
+  const redelivery = await host.tool('delegate_work', { to: 'Writer', goal: '跑一下构建检查', deliver_to: 'me' }, 'a')
   assert.match(redelivery, /Delegated/, 'an aborted grace-expired invite must never block re-admission forever')
 })
 
@@ -9357,7 +9421,7 @@ test('#2551: opening rt.save() rejection sweeps inflightDequeuedPosts so later d
 
   // Because `startRound`'s finally swept `inflightDequeuedPosts(holder)`, a subsequent
   // private delegation for the same task is admitted instead of falsely deduped.
-  const next = await host.tool('delegate_work', { to: 'Writer', goal: '清理缓存' }, 'a')
+  const next = await host.tool('delegate_work', { to: 'Writer', goal: '清理缓存', deliver_to: 'me' }, 'a')
   assert.match(next, /Delegated/, 'a failed opening save must sweep dequeued posts so later delegations are not falsely deduped')
 })
 
@@ -9401,7 +9465,7 @@ test('#2551: a post-enqueue flush failure (delivered: true) during busy handback
   host.emit('gb', 'turn/start', { turn: 2 })
   host.emit('gb', 'user/message', { source: handbackCall.source, content: handbackCall.content })
   await assert.rejects(
-    host.tool('delegate_work', { to: 'Writer', goal: '核对发布清单' }, 'a'),
+    host.tool('delegate_work', { to: 'Writer', goal: '核对发布清单', deliver_to: 'me' }, 'a'),
     (error) => {
       assert.equal(error.code, 'coordination/duplicate_goal', `post-enqueue flush error must not retire a live handed-back invite: ${error.message}`)
       return true
@@ -9409,7 +9473,7 @@ test('#2551: a post-enqueue flush failure (delivered: true) during busy handback
   )
 
   host.emit('gb', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
-  const afterTurn2 = await host.tool('delegate_work', { to: 'Writer', goal: '核对发布清单' }, 'a')
+  const afterTurn2 = await host.tool('delegate_work', { to: 'Writer', goal: '核对发布清单', deliver_to: 'me' }, 'a')
   assert.match(afterTurn2, /Delegated/, 'once Turn 2 finishes, the invite retires cleanly')
 })
 

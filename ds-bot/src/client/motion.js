@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createElement as h, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { effectsTier, PAGE_LOADING, reducedEffects, reducedMotion } from './effects.js'
 import { SPRING_SHAPE, SPRING_SLIDE } from './springs.js'
 
@@ -114,7 +114,7 @@ export function restoreClampedScrollTop(scroller, savedTop, shrunkMax = null) {
 // 2D capsule morphs (`width: true`) keep SPRING_SHAPE. A change that comes mid-morph starts
 // from the height on screen. The box clips its content meanwhile. The resting height comes
 // from a ResizeObserver: reading it on every render would lay out the page once per render.
-export function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SPRING_SHAPE : SPRING_SLIDE } = {}) {
+export function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SPRING_SHAPE : SPRING_SLIDE, preserveScroll = !morphWidth } = {}) {
   const last = useRef({ key, height: null, width: null, node: null, observer: null, scroller: null, scrollerChecked: false, releaseScroll: null })
   useLayoutEffect(() => {
     const node = box.current
@@ -122,7 +122,7 @@ export function useMorph(box, key, { width: morphWidth = false, curve = morphWid
     if (node !== state.node) {
       state.observer?.disconnect()
       state.releaseScroll?.()
-      const scroller = node && !morphWidth ? findScrollParent(node) : null
+      const scroller = node && preserveScroll ? findScrollParent(node) : null
       Object.assign(state, {
         key,
         height: node ? node.offsetHeight : null,
@@ -130,7 +130,7 @@ export function useMorph(box, key, { width: morphWidth = false, curve = morphWid
         node,
         observer: null,
         scroller,
-        scrollerChecked: Boolean(node),
+        scrollerChecked: Boolean(node?.isConnected),
         releaseScroll: scroller ? retainScrollTracker(scroller) : null,
       })
       if (!node || typeof ResizeObserver !== 'function') return
@@ -144,14 +144,16 @@ export function useMorph(box, key, { width: morphWidth = false, curve = morphWid
       return
     }
     if (!node || key === state.key) return
-    if (!morphWidth && (!state.scrollerChecked || (state.scroller !== null && !state.scroller.isConnected))) {
+    if (preserveScroll && (!state.scrollerChecked || (state.scroller !== null && !state.scroller.isConnected))) {
       state.releaseScroll?.()
       state.scroller = findScrollParent(node)
       state.scrollerChecked = true
       state.releaseScroll = state.scroller ? retainScrollTracker(state.scroller) : null
     }
-    const scroller = morphWidth ? null : state.scroller
-    const running = node.getAnimations().filter(animation => animation.id === 'bt-morph')
+    const scroller = preserveScroll ? state.scroller : null
+    const running = typeof node.getAnimations === 'function'
+      ? node.getAnimations().filter(animation => animation.id === 'bt-morph')
+      : []
     // When mid-morph, the live animation still holds `node`'s height, so `scroller.scrollTop`
     // is unclamped; otherwise read the cached pre-mutation offset without forcing a flush.
     const savedTop = scroller
@@ -161,6 +163,7 @@ export function useMorph(box, key, { width: morphWidth = false, curve = morphWid
     const fromW = running.length ? node.offsetWidth : state.width
     for (const animation of running) animation.cancel()
     delete node.dataset.morph
+    if (morphWidth) node.style?.removeProperty?.('--bt-morph-w')
     const toH = node.offsetHeight
     const toW = node.offsetWidth
     const dh = fromH !== null && Math.abs(fromH - toH) >= 1
@@ -169,16 +172,24 @@ export function useMorph(box, key, { width: morphWidth = false, curve = morphWid
       ? Math.max(0, (scroller.scrollHeight ?? 0) - (scroller.clientHeight ?? 0))
       : null
     Object.assign(state, { key, height: toH, width: toW })
-    if ((!dh && !dw) || reducedEffects()) return
+    if ((!dh && !dw) || reducedEffects() || typeof node.animate !== 'function') return
     const start = {}
     const end = {}
     if (dh) { start.height = `${fromH}px`; end.height = `${toH}px` }
-    if (dw) { start.width = `${fromW}px`; end.width = `${toW}px` }
+    if (dw) {
+      start.width = `${fromW}px`
+      end.width = `${toW}px`
+      node.style?.setProperty?.('--bt-morph-w', `${toW}px`)
+    }
     node.dataset.morph = ''
+    const clearMorph = () => {
+      delete node.dataset.morph
+      if (morphWidth) node.style?.removeProperty?.('--bt-morph-w')
+    }
     const animation = node.animate([start, end], { duration: curve.duration, easing: curve.easing, id: 'bt-morph' })
     if (dh && toH < fromH && savedTop !== null) restoreClampedScrollTop(scroller, savedTop, shrunkMax)
-    animation.onfinish = () => { delete node.dataset.morph }
-    animation.oncancel = () => { if (!node.getAnimations().some(other => other.id === 'bt-morph' && other !== animation)) delete node.dataset.morph }
+    animation.onfinish = clearMorph
+    animation.oncancel = () => { if (!node.getAnimations().some(other => other.id === 'bt-morph' && other !== animation)) clearMorph() }
   })
   useEffect(() => () => {
     const state = last.current
@@ -244,6 +255,48 @@ export function useAutoHideScrollbar(delayMs = 900) {
       if (state.node === el && el.dataset) delete el.dataset.scrolling
     }, delayMs)
   }, [delayMs])
+}
+
+// Content that grows from nothing and shrinks back to nothing in the flow on
+// SPRING_SLIDE (zero overshoot), fading gently without layout bounce.
+// Closing lingers stay aria-hidden + inert so Tab/screen readers never reach stale controls,
+// and settled open panels release overflow clipping for shadows and sticky descendants.
+export function Collapse({ open, className = '', innerClassName = '', children }) {
+  const [shown] = useLinger(open, SPRING_SLIDE.duration)
+  const [expanded, setExpanded] = useState(open)
+  const [settled, setSettled] = useState(open)
+  const box = useRef(null)
+  const last = useRef(children)
+  if (open) last.current = children
+  useLayoutEffect(() => {
+    if (open) void box.current?.offsetHeight
+    setExpanded(open)
+    if (!open) setSettled(false)
+  }, [open])
+  useEffect(() => {
+    if (!open) return undefined
+    const ms = reducedMotion() ? 0 : SPRING_SLIDE.duration
+    if (ms === 0) { setSettled(true); return undefined }
+    const timer = setTimeout(() => setSettled(true), ms)
+    return () => clearTimeout(timer)
+  }, [open])
+  if (!shown) {
+    last.current = null
+    return null
+  }
+  const closing = !open
+  return h('div', {
+    ref: (node) => {
+      box.current = node
+      if (node && 'inert' in node) node.inert = closing
+    },
+    className: className ? `bt-collapse ${className}` : 'bt-collapse',
+    'data-open': expanded || undefined,
+    'data-settled': settled && open ? '' : undefined,
+    'aria-hidden': closing || undefined,
+  }, h('div', {
+    className: innerClassName ? `bt-collapse-in ${innerClassName}` : 'bt-collapse-in',
+  }, open ? children : last.current))
 }
 
 const MENU_ITEMS = 'button[role^="menuitem"]:not(:disabled), a[role^="menuitem"]:not([aria-disabled="true"]), button[role="switch"]:not(:disabled)'
