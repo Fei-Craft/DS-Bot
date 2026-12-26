@@ -3517,6 +3517,103 @@ test('restoreBot, purgeDeletedBot, emptyDeletedBots, and Undo toast enforce dele
   ])
 })
 
+test('finishPurgeCleanup skips avatar and segment-note deletion when write lease is lost', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      helper: {
+        id: 'helper',
+        name: 'Helper',
+        role: '',
+        instructions: '',
+        avatar: { image: `data:image/png;base64,${'A'.repeat(5000)}` },
+        capabilities: [],
+        packs: [],
+      },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  await host.rt.deleteBot('helper')
+  const entry = host.rt.state.deletedBots.find(e => e.id === 'helper')
+  assert.ok(entry?.avatarImageFile, 'large avatar should be offloaded to deleted-avatars')
+  const avatarPath = join(host.home, 'deleted-avatars', entry.avatarImageFile)
+  assert.equal(existsSync(avatarPath), true)
+
+  let currentLease = 1
+  host.rt.teamWriteLease = () => currentLease
+  host.rt.assertTeamWriteLease = (lease) => {
+    if (lease !== currentLease) throw Object.assign(new Error('lock lost'), { code: 'ELOCKLOST' })
+  }
+  const origSave = host.rt.save
+  host.rt.save = async (opts) => origSave({ ...opts, lease: undefined })
+  const deletedSegmentNotes = []
+  host.rt.deleteSegmentNotes = async (sids) => { deletedSegmentNotes.push(...sids) }
+  // Simulate losing the write lease during purgeBotMemory before finishPurgeCleanup runs.
+  host.rt.purgeBotMemory = async () => {
+    currentLease = 2
+    return true
+  }
+
+  await host.rt.purgeDeletedBot('helper')
+  assert.equal(existsSync(avatarPath), true, 'offloaded avatar must not be removed after lease loss')
+  assert.deepEqual(deletedSegmentNotes, [], 'segment notes must not be deleted after lease loss')
+})
+
+test('drainPendingPurges distinguishes archivePath-less generations by deletedAt and protects shared avatar files', async (t) => {
+  const now = Date.now()
+  const gen1At = now - 60_000
+  const gen2At = now
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      {
+        id: 'ghost',
+        name: 'Ghost',
+        role: '',
+        instructions: '',
+        deletedAt: gen2At,
+        sessionId: 'ghost-gen2',
+        sessionIds: ['ghost-gen2'],
+        avatarImageFile: '0123456789abcdef0123456789abcdef.txt',
+      },
+    ],
+    pendingPurges: [
+      {
+        id: 'ghost',
+        deletedAt: gen1At,
+        sessionIds: ['ghost-gen1-old'],
+        avatarImageFile: '0123456789abcdef0123456789abcdef.txt',
+      },
+    ],
+  }, { memory: false })
+  t.after(() => host.stop())
+
+  const avatarsDir = join(host.home, 'deleted-avatars')
+  mkdirSync(avatarsDir, { recursive: true })
+  const sharedAvatar = join(avatarsDir, '0123456789abcdef0123456789abcdef.txt')
+  writeFileSync(sharedAvatar, 'gen2-avatar-data')
+
+  const deletedSegmentNotes = []
+  host.rt.deleteSegmentNotes = async (sids) => { deletedSegmentNotes.push(...sids) }
+
+  await host.rt.load()
+  await host.rt.whenMemoryReady()
+  await host.rt.purgeExpiredDeletedBots(now)
+
+  assert.deepEqual(deletedSegmentNotes, ['ghost-gen1-old'], 'gen1 pending purge without archivePath must still clean up its unreferenced segment notes despite gen2 in deletedBots')
+  assert.equal(existsSync(sharedAvatar), true, 'avatar sidecar still referenced by gen2 in deletedBots must not be deleted')
+  assert.equal(host.rt.state.pendingPurges, undefined, 'completed gen1 pending purge should be cleared')
+  assert.equal(host.rt.state.deletedBots.some(e => e.id === 'ghost' && e.deletedAt === gen2At), true, 'gen2 deletedBot entry must remain intact')
+})
+
 
 
 

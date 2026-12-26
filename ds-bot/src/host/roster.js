@@ -3073,12 +3073,16 @@ export function install(rt) {
 
   async function finishPurgeCleanup(record, lease) {
     const purgedEntries = new Map([[record.id, record]])
-    if (isSameLease(lease)) {
-      removePendingPurge(record)
-      clearPurgedPrivateArchivePaths(purgedEntries)
-      await rt.save().catch(err => rt.warn('ds-bot: could not persist purge cleanup for %s: %s', record.name || record.id, err))
+    if (!isSameLease(lease)) return
+    removePendingPurge(record)
+    clearPurgedPrivateArchivePaths(purgedEntries)
+    await rt.save().catch(err => rt.warn('ds-bot: could not persist purge cleanup for %s: %s', record.name || record.id, err))
+    if (!isSameLease(lease)) return
+    if (record.avatarImageFile !== undefined) {
+      const avatarStillReferenced = (state.deletedBots ?? []).some(item => item?.avatarImageFile === record.avatarImageFile)
+      if (!avatarStillReferenced) await removeDeletedAvatarImage(record.avatarImageFile)
     }
-    if (record.avatarImageFile !== undefined) await removeDeletedAvatarImage(record.avatarImageFile)
+    if (!isSameLease(lease)) return
     if (Array.isArray(record.sessionIds) && record.sessionIds.length > 0) {
       const stillReferenced = collectReferencedSegmentSessionIds()
       const unreferenced = record.sessionIds.filter(sid => typeof sid === 'string' && sid !== '' && !stillReferenced.has(sid))
@@ -3148,7 +3152,9 @@ export function install(rt) {
       const lease = captureWriteLease('roster/drain-pending-purges')
       // If the Bot is now active or has a matching recycle-bin entry again, drop the stale intent.
       const stillActive = Object.hasOwn(state.bots ?? {}, record.id)
-      const readdedSame = (state.deletedBots ?? []).some(item => item.id === record.id && item.archivePath === record.archivePath)
+      const readdedSame = (state.deletedBots ?? []).some(item =>
+        samePendingPurge(item, record)
+        || (record.archivePath !== undefined && item.id === record.id && item.archivePath === record.archivePath))
       if (stillActive || readdedSame) {
         removePendingPurge(record)
         await rt.save().catch(() => {})
