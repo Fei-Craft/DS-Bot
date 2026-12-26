@@ -120,7 +120,16 @@ async function start(seed, { home: existingHome, keepHome = false } = {}) {
       listener({ ...exec, agent: { id: sessionId, session: { id: sessionId } } }, result)
     }
   }
-  const tool = (name, args, sessionId) => rt.teamTools.find(d => d.name === name).execute(args, { agent: { id: sessionId } })
+  const rawTool = (name, args, sessionId) => rt.teamTools.find(d => d.name === name).execute(args, { agent: { id: sessionId } })
+  // A guarded tool (cancel_work here) asks first: its first call returns the impact list
+  // and a receipt, and only the call with the receipt back runs. Send it back once so the
+  // tests still exercise what cancel_work does rather than the asking.
+  const tool = async (name, args, sessionId) => {
+    const shown = await rawTool(name, args, sessionId)
+    const receipt = String(shown).match(/confirm: "([^"]+)"/)?.[1]
+    if (receipt === undefined) return shown
+    return rawTool(name, { ...args, confirm: receipt }, sessionId)
+  }
   const stop = async ({ removeHome = !keepHome } = {}) => {
     await ctx.dispose()
     if (removeHome) rmSync(home, { recursive: true, force: true, maxRetries: 5 })
