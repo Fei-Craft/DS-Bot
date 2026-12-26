@@ -141,7 +141,7 @@ async function start(t, { bot, home: at, times, refuse = false, running = [], lo
   let given = 0
   const gives = async () => {
     given += 1
-    assert.match(await call('delegate_work', { to: 'Chief', goal: `Fix the links on page ${given}` }), /^Delegated work/)
+    assert.match(await call('delegate_work', { to: 'Chief', deliver_to: 'me', goal: `Fix the links on page ${given}` }), /^Delegated work/)
     const { source } = await until(() => steps.findLast(({ sessionId }) => sessionId === 'a'), 'the work given').then(step => step.message)
     const back = (role, text, rest) => ({ content: textBlock(text), source: { kind: SOURCE_KIND, role, exchangeId: `${role}-${source.work}`, senderSessionId: 'a', ...rest } })
     return { asks: back('ask_back', 'Which links?', { askWork: source.work }), answers: back('reply', 'The links are fixed', { replyTo: source.work }) }
@@ -734,7 +734,7 @@ test('a Bot does not have a teammate set in its place what it may not schedule i
       await act()
       return (await host.until(() => host.steps.slice(before).find(step => step.sessionId === id), what)).message
     }
-    const given = (from, to, id) => next(`the work for ${to}`, id, async () => assert.match(await host.call('delegate_work', { to, goal: 'Remind them every morning', ...rest }, from), /^Delegated (work|to)/))
+    const given = (from, to, id) => next(`the work for ${to}`, id, async () => assert.match(await host.call('delegate_work', { to, deliver_to: 'me', goal: 'Remind them every morning', ...rest }, from), /^Delegated (work|to)/))
     if (own) await host.look()
     else host.open('b', host.userWrites('b', 'Have them remind me every morning'))
     const first = await given('b', 'Chief', 'a')
@@ -786,7 +786,7 @@ test('nor has it a group do that', async (t) => {
     if (own) await host.look()
     else host.open('b', host.userWrites('b', 'Have the group remind me every morning'))
     if (from === 'a') {
-      await host.call('delegate_work', { to: 'Chief', goal: 'Have the group remind them every morning' })
+      await host.call('delegate_work', { to: 'Chief', deliver_to: 'me', goal: 'Have the group remind them every morning' })
       host.end('b')
       host.open('a', (await next('the work for Chief', step => step.sessionId === 'a')).message)
     }
@@ -1149,12 +1149,12 @@ test('nor does anything that comes back for what a teammate asked', async (t) =>
     await host.comeBack({ in_minutes: 30, for: 'See the build' }); host.end('b')
     const set = structuredClone(host.bot().pace.next)
     host.open('a', host.userWrites('a', 'Have the links fixed'))
-    const asked = await next('the work', 'b', () => host.call('delegate_work', { to: 'Writer', goal: 'Fix the links', ...rest }, 'a'))
+    const asked = await next('the work', 'b', () => host.call('delegate_work', { to: 'Writer', deliver_to: 'me', goal: 'Fix the links', ...rest }, 'a'))
     host.end('a')
     host.open('b', asked)
     await stands()
     const job = host.runs()
-    const passed = await next('the rest of it', third, () => host.call('delegate_work', { to: 'Tester', goal: 'Check the links' }))
+    const passed = await next('the rest of it', third, () => host.call('delegate_work', { to: 'Tester', deliver_to: 'me', goal: 'Check the links' }))
     host.end('b')
     host.open('b', job); await stands()
     host.say('b', UNFINISHED_CALL)
@@ -1190,7 +1190,7 @@ test('a return set for a teammate\'s work can still be called off once the teamm
     return (await host.until(() => host.steps.slice(before).find(step => step.sessionId === id), what)).message
   }
   host.open('a', host.userWrites('a', 'Have the links fixed'))
-  const asked = await next('the work', 'b', () => host.call('delegate_work', { to: 'Writer', goal: 'Fix the links' }, 'a'))
+  const asked = await next('the work', 'b', () => host.call('delegate_work', { to: 'Writer', deliver_to: 'me', goal: 'Fix the links' }, 'a'))
   host.end('a')
   host.open('b', asked)
   await host.comeBack({ in_minutes: 30, for: 'See the links' })

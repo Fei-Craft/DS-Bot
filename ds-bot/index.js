@@ -144,6 +144,14 @@ export function createRuntime(ctx, config = {}, codeMode) {
   // A live Agent can be scoped before the last module has added its tools (the memory
   // module starts a load during install): complete the scope now that every tool is in.
   rt.syncScopedTools?.()
+  // `memory.install` starts `rt.load()` -> `notifyStoreSync()` earlier in MODULES than
+  // `plugins` and `browserPlugins`, so `rt.onPluginsStoreSync` missed the initial store
+  // sync. Replay it once `rt.load()` settles, after every module has installed.
+  if (typeof rt.onPluginsStoreSync === 'function') {
+    const replayPluginsSync = () => { void rt.onPluginsStoreSync?.() }
+    if (typeof rt.load === 'function') void rt.load().then(replayPluginsSync, () => {})
+    else if (rt.hasLoaded?.()) queueMicrotask(replayPluginsSync)
+  }
   // dsh can load this plugin again in place, its files replaced while it runs: dsh
   // keeps the turns and child agents it had, while this runtime starts with empty
   // maps. Adopt them now, so Stop, the group view and a late child settle still see
