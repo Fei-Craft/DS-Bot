@@ -288,7 +288,7 @@ export function createCascadeLiveSession({
     const priorAttempt = activeAttemptId ?? silencedAttemptId
     const priorMeta = activeAttemptId !== null ? activeAttemptMeta : null
     const priorRaw = lastStreamRaw
-    const priorCover = plainSpeakableText(priorRaw) || silencedCoverText
+    const priorCover = (priorRaw && !SILENT_SENTINEL.test(priorRaw) ? plainSpeakableText(priorRaw) : '') || silencedCoverText
     stopPlayback({ silenceCurrent: true })
     onCaption?.({ role: 'user', text: clean })
     splitter.reset()
@@ -311,8 +311,9 @@ export function createCascadeLiveSession({
       activeReplyTurn = false
     } else {
       replySilenced = false
-      silencedAttemptId = priorCover ? priorAttempt : null
-      if (priorCover) retireAttempt(priorAttempt, priorCover, priorMeta)
+      const hadUnsettledAttempt = activeAttemptId !== null || Boolean(priorCover)
+      silencedAttemptId = hadUnsettledAttempt ? priorAttempt : null
+      if (hadUnsettledAttempt) retireAttempt(priorAttempt, priorCover, priorMeta)
       silencedCoverText = priorCover
       clearZeroTextSilence()
       steerUserMessageSeq = null
@@ -498,8 +499,8 @@ export function createCascadeLiveSession({
         return
       }
       streamInFlight = true
+      if (data.text) lastStreamRaw = String(data.text)
       if (replySilenced || turnTtsFailed || muted || suspendedByReadAloud || recordingUtterance || !data.text) return
-      lastStreamRaw = String(data.text)
       if (SILENT_SENTINEL.test(lastStreamRaw)) return
       if (!activeReplyTurn) {
         activeReplyTurn = true
@@ -767,12 +768,26 @@ export function createCascadeLiveSession({
       }
       let remaining = []
       if (activeReplyTurn) {
-        remaining = splitter.flush(text)
-        streamedCoverText = splitter.spokenSoFar()
-        streamedCoverSeq = msgSeq
-        activeReplyTurn = false
-        activeAttemptId = null
-        splitter.reset()
+        const priorSpoken = splitter.spokenSoFar()
+        if (canonicalBlock && priorSpoken && priorSpoken.includes(canonicalBlock)) {
+          // Multi-block assistant/message arriving before stream phase:'end': preserve the
+          // remaining already-spoken cover for block 1+ instead of truncating baselineChunks
+          // via splitter.flush(block0).
+          const idx = priorSpoken.indexOf(canonicalBlock)
+          const leftover = priorSpoken.slice(idx + canonicalBlock.length).trim()
+          streamedCoverText = leftover
+          streamedCoverSeq = leftover && msgSeq !== null ? msgSeq : null
+          activeReplyTurn = false
+          if (!leftover) activeAttemptId = null
+          splitter.reset()
+        } else {
+          remaining = splitter.flush(text)
+          streamedCoverText = splitter.spokenSoFar()
+          streamedCoverSeq = msgSeq
+          activeReplyTurn = false
+          activeAttemptId = null
+          splitter.reset()
+        }
       } else if (
         canonicalBlock
         && streamedCoverText

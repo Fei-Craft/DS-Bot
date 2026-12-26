@@ -30,7 +30,7 @@ export const stripLongNote = (text: string) => text.replace(/^\[A long message: 
 // "[Browser handoff] …" or "[Answer to question card] …" for compaction context.
 export function cleanPreview(raw?: string): string | undefined {
   if (raw === undefined || raw.trim() === '') return undefined
-  const text = stripLongNote(stripLiveVoiceHeader(raw)).trim()
+  const text = stripLiveVoiceHeader(stripLongNote(raw)).trim()
   const handoff = /^\[Browser handoff\]\s*([^\s—]+)(?:\s*—\s*(.+?))?\s+Answer:\s*\S+$/s.exec(text)
   if (handoff !== null) {
     const title = handoffTitleOf(handoff[1])

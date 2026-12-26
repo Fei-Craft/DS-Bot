@@ -4,6 +4,7 @@
 // queues, and mutual exclusion across message read-aloud and Live voice.
 import { createSource } from './sources.js'
 import { stripHeader } from './text.js'
+import { stripLiveVoiceHeader } from '../shared/live-voice-header.js'
 
 // Han script, supplementary planes included — the same rule the host bills by.
 const CJK = /\p{Script=Han}/u
@@ -18,14 +19,13 @@ const HAS_SPEAKABLE = /[\p{L}\p{N}]/u
 // A cut inside a long run steps back to the last pause in its tail when one is
 // near the end, so chunks break at clause bounds instead of mid-word.
 const SOFT = /[\s,，、：:—–-][^,，、：:—–-\s]*$/
-const LIVE_HEADER_RE = /^\[Live(?:\s+voice)?[^\r\n]*\]\s*(?:\r?\n+|$)/i
 
 // Clean Markdown/code/tables/URLs into natural spoken text. Unclosed fenced
 // blocks (mid-stream) are stripped from their opening fence onward so code is
 // never read aloud while a reply streams.
 export function plainSpeakableText(text) {
   if (typeof text !== 'string' || text === '') return ''
-  let s = stripHeader(text).replace(LIVE_HEADER_RE, '')
+  let s = stripLiveVoiceHeader(stripHeader(text))
   // Complete fenced code blocks
   s = s.replace(/```[\s\S]*?```/g, ' ')
   // Unclosed trailing fence (mid-stream)

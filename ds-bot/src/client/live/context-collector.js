@@ -178,8 +178,18 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
   const subjectId = typeof ui?.subject === 'string' && ui.subject.trim() !== ''
     ? ui.subject.trim()
     : null
-  const panelOwnerId = detailsId ?? rightPanelSessionId ?? subjectId
-  const panelMatchesTarget = !sessionId || !panelOwnerId || matchesLiveTarget(roster, sessionId, panelOwnerId)
+  const readingRightPanel = Boolean(
+    ui && typeof ui === 'object'
+    && (ui.view === undefined || ui.view === 'workspace')
+    && ui.rightPanel && typeof ui.rightPanel === 'object'
+  )
+  const applicableOwners = [
+    detailsId,
+    ...(readingRightPanel || !detailsId ? [rightPanelSessionId] : []),
+    subjectId,
+  ].filter(Boolean)
+  const panelOwnerId = applicableOwners[0] ?? null
+  const panelMatchesTarget = !sessionId || applicableOwners.every(owner => matchesLiveTarget(roster, sessionId, owner))
 
   const isPreviewEntryAllowed = (entry) => {
     if (!entry || typeof entry !== 'object') return false

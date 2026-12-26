@@ -5446,3 +5446,238 @@ test('R8 P1: retiredAttempts and silencedCoverText heuristics never swallow expl
     if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
   }
 })
+
+test('R9 P1-1, P1-2, P2-1, P2-2: multi-block pre-end dedup, recordingUtterance stream capture, multi-owner panel check, and strict live header regex', async () => {
+  // P2-2: speech-playback plainSpeakableText preserves ordinary [Live ...] lines while stripping [Live voice · ...].
+  assert.equal(plainSpeakableText('[Live demo]\nReady'), '[Live demo]\nReady')
+  assert.equal(plainSpeakableText('[Live update]\nDone'), '[Live update]\nDone')
+  assert.equal(plainSpeakableText('[LIVE]\nNow playing'), '[LIVE]\nNow playing')
+  assert.equal(plainSpeakableText('[Live voice · speak short]\nReady'), 'Ready')
+
+  // P2-1: context-collector validates EVERY non-null panel owner (detailsId, rightPanel.sessionId, subject)
+  //       instead of letting matching ui.details shadow a mismatched rightPanel.sessionId or ui.subject.
+  const roster = {
+    bots: [
+      { id: 'bot-pub', name: 'Public', sessionId: 'bot-pub', private: false, workDir: '/work/public' },
+      { id: 'bot-priv', name: 'Private', sessionId: 'bot-priv', private: true, workDir: '/work/private' },
+    ],
+    byId: {
+      'bot-pub': { id: 'bot-pub', name: 'Public', sessionId: 'bot-pub', private: false, workDir: '/work/public' },
+      'bot-priv': { id: 'bot-priv', name: 'Private', sessionId: 'bot-priv', private: true, workDir: '/work/private' },
+    },
+  }
+  const shadowedRightPanel = collectWorkspaceContext({
+    sessionId: 'bot-pub',
+    roster,
+    browserPages: { 'bot-pub': { url: 'https://pub.example', title: 'Pub' } },
+    ui: {
+      details: 'bot-pub',
+      view: 'workspace',
+      rightPanel: { tab: 'files', sessionId: 'bot-priv' },
+    },
+    panelVisible: true,
+  })
+  assert.equal(shadowedRightPanel, null, 'mismatched rightPanel.sessionId must fail closed even when ui.details matches sessionId')
+
+  const shadowedSubject = collectWorkspaceContext({
+    sessionId: 'bot-pub',
+    roster,
+    ui: {
+      details: 'bot-pub',
+      subject: 'bot-priv',
+      view: 'workspace',
+      rightPanel: { tab: 'files' },
+    },
+    panelVisible: true,
+  })
+  assert.equal(shadowedSubject, null, 'mismatched ui.subject must fail closed even when ui.details matches sessionId')
+
+  setupAudioEnv()
+  const prevWin = globalThis.window
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevAudioCtx = globalThis.AudioContext
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+
+  const recognizers = []
+  class FakeRecognitionR9 {
+    constructor() { recognizers.push(this) }
+    start() {} stop() {} abort() {}
+  }
+  globalThis.window = { SpeechRecognition: FakeRecognitionR9 }
+  Object.defineProperty(globalThis, 'navigator', { value: { language: 'en-US' }, configurable: true })
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  try {
+    // P1-1: Multi-block assistant/message arriving BEFORE stream phase:'end' must speak block 1 ONCE (not twice!)
+    //       and still speak any unspoken tail on block 1 without re-speaking already-spoken sentences.
+    const streamListeners = new Set()
+    const spoken = []
+    const session = createCascadeLiveSession({
+      sessionId: 'b-r9-mb',
+      actions: {
+        send: async () => {},
+        synthesizeSpeech: async ({ text }) => { spoken.push(text); return clip() },
+        watchStream: (_sid, fn) => { streamListeners.add(fn); return () => streamListeners.delete(fn) },
+      },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella' } }),
+      getRunning: () => true,
+    })
+    const emit = (ev, data) => { for (const fn of streamListeners) fn(ev, data) }
+    await session.start()
+
+    // (a1) Both blocks streamed completely before block 0 & block 1 settle ahead of phase:'end'.
+    emit('stream', { sessionId: 'b-r9-mb', attemptId: 'mb-1', phase: 'start', turn: 1, step: 0 })
+    emit('stream', { sessionId: 'b-r9-mb', attemptId: 'mb-1', text: 'Block zero complete. Block one complete. ' })
+    await tick()
+    assert.deepEqual(spoken, ['Block zero complete.', 'Block one complete.'])
+    FakeAudio.all.at(-1).end()
+    await tick()
+    FakeAudio.all.at(-1).end()
+    await tick()
+    emit('message', { sessionId: 'b-r9-mb', item: { kind: 'bot', seq: 10, block: 0, turn: 1, step: 0, attemptId: 'mb-1', text: 'Block zero complete.' } })
+    emit('message', { sessionId: 'b-r9-mb', item: { kind: 'bot', seq: 10, block: 1, turn: 1, step: 0, attemptId: 'mb-1', text: 'Block one complete.' } })
+    emit('stream', { sessionId: 'b-r9-mb', attemptId: 'mb-1', phase: 'end', turn: 1, step: 0 })
+    await tick()
+    assert.deepEqual(spoken, ['Block zero complete.', 'Block one complete.'], 'block 1 arriving before stream end must NOT be double-spoken')
+
+    // (a2) Block 0 and first sentence of block 1 streamed; trailing sentence of block 1 unstreamed;
+    //      block 0 & block 1 arrive BEFORE phase:'end' -> only the unspoken tail speaks!
+    emit('stream', { sessionId: 'b-r9-mb', attemptId: 'mb-2', phase: 'start', turn: 2, step: 0 })
+    emit('stream', { sessionId: 'b-r9-mb', attemptId: 'mb-2', text: 'Part A ready. Part B started. ' })
+    await tick()
+    assert.deepEqual(spoken.slice(-2), ['Part A ready.', 'Part B started.'])
+    FakeAudio.all.at(-1).end()
+    await tick()
+    FakeAudio.all.at(-1).end()
+    await tick()
+    emit('message', { sessionId: 'b-r9-mb', item: { kind: 'bot', seq: 20, block: 0, turn: 2, step: 0, attemptId: 'mb-2', text: 'Part A ready.' } })
+    emit('message', { sessionId: 'b-r9-mb', item: { kind: 'bot', seq: 20, block: 1, turn: 2, step: 0, attemptId: 'mb-2', text: 'Part B started. Part B finished!' } })
+    emit('stream', { sessionId: 'b-r9-mb', attemptId: 'mb-2', phase: 'end', turn: 2, step: 0 })
+    await tick()
+    assert.equal(spoken.at(-1), 'Part B finished!', 'unspoken tail of block 1 must speak once without re-speaking Part B started')
+    assert.equal(spoken.filter(s => s.includes('Part B started.')).length, 1)
+    FakeAudio.all.at(-1).end()
+    await tick()
+    session.stop()
+
+    // P1-2: Stream chunks arriving during recordingUtterance === true must update lastStreamRaw,
+    //       and submitSpoken must retire activeAttemptId even when streamInFlight flipped false on end
+    //       during recordingUtterance, so Turn 1 never leaks AND pendingZeroTextSilence is NOT falsely armed.
+    let audioCb = null
+    const track = { enabled: true, stop() {} }
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { language: 'en-US', mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }) } },
+      configurable: true,
+    })
+    globalThis.AudioContext = class FakeAudioCtxRec {
+      constructor() { this.sampleRate = 16000; this.destination = {} }
+      createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+      createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} } }
+      createScriptProcessor() {
+        const node = { connect() {}, disconnect() {} }
+        Object.defineProperty(node, 'onaudioprocess', { set(fn) { audioCb = fn }, get() { return audioCb } })
+        return node
+      }
+      close() { return Promise.resolve() }
+    }
+    globalThis.window = { AudioContext: globalThis.AudioContext }
+
+    const recListeners = new Set()
+    const recSpoken = []
+    let nextAsrText = 'Check the new build'
+    const recSession = createCascadeLiveSession({
+      sessionId: 'b-r9-rec',
+      actions: {
+        speech: () => ({
+          catalog: async () => ({
+            ok: true,
+            value: {
+              selection: { mode: 'auto', providerId: 'local' },
+              providers: [{ id: 'local', preparation: { phase: 'ready' } }],
+              maxDurationSeconds: 60,
+            },
+          }),
+          transcribe: async () => ({ ok: true, value: { text: nextAsrText } }),
+        }),
+        send: async () => {},
+        synthesizeSpeech: async ({ text }) => { recSpoken.push(text); return clip() },
+        watchStream: (_sid, fn) => { recListeners.add(fn); return () => recListeners.delete(fn) },
+      },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella', asr: false } }),
+      getRunning: () => true,
+    })
+    const emitRec = (ev, data) => { for (const fn of recListeners) fn(ev, data) }
+    await recSession.start()
+    await tick()
+
+    const pushRec = (amp) => {
+      const buf = new Float32Array(1024).fill(amp)
+      audioCb({ inputBuffer: { getChannelData: () => buf } })
+    }
+    const prevPerf = performance.now
+    let fakeNow = 30_000
+    performance.now = () => fakeNow
+    try {
+      // (b1) att-rec-1 starts, user begins speaking (recordingUtterance=true), chunks + end arrive
+      //      DURING recordingUtterance, then user finishes speaking -> submitSpoken retires att-rec-1
+      //      with cover populated so BOTH attributed & unattributed stale messages are swallowed!
+      emitRec('stream', { sessionId: 'b-r9-rec', attemptId: 'att-rec-1', phase: 'start', turn: 10, step: 0 })
+      for (let i = 0; i < 6; i += 1) { fakeNow += 60; pushRec(0.25) }
+      // Now recordingUtterance === true!
+      emitRec('stream', { sessionId: 'b-r9-rec', attemptId: 'att-rec-1', text: 'Stale pre-steer answer during recording.' })
+      emitRec('stream', { sessionId: 'b-r9-rec', attemptId: 'att-rec-1', phase: 'end', turn: 10, step: 0 })
+      // User finishes speaking -> ASR resolves -> submitSpoken runs!
+      for (let i = 0; i < 25; i += 1) { fakeNow += 80; pushRec(0.001) }
+    } finally {
+      performance.now = prevPerf
+    }
+    await tick()
+    await tick()
+    // Unattributed settled message from att-rec-1 arrives after submitSpoken -> MUST be swallowed via captured cover!
+    emitRec('message', { sessionId: 'b-r9-rec', item: { kind: 'bot', seq: 100, text: 'Stale pre-steer answer during recording.' } })
+    await tick()
+    assert.equal(recSpoken.length, 0, 'stale pre-steer reply streamed during recordingUtterance must be retired and swallowed')
+    // Non-streamed Turn 2 reply speaks cleanly afterward!
+    emitRec('message', { sessionId: 'b-r9-rec', item: { kind: 'bot', seq: 101, turn: 11, step: 0, text: 'New build is green.' } })
+    await tick()
+    assert.deepEqual(recSpoken, ['New build is green.'])
+    FakeAudio.all.at(-1).end()
+    await tick()
+
+    // (b2) att-rec-2 streams chunks during recordingUtterance WITHOUT ending yet; submitSpoken runs
+    //      with cover populated -> when att-rec-2 ends afterward, pendingZeroTextSilence is NOT armed
+    //      so a non-streamed Turn 3 reply speaks even if att-rec-2 never emits a settled message!
+    performance.now = () => fakeNow
+    try {
+      emitRec('stream', { sessionId: 'b-r9-rec', attemptId: 'att-rec-2', phase: 'start', turn: 12, step: 0 })
+      for (let i = 0; i < 6; i += 1) { fakeNow += 60; pushRec(0.25) }
+      emitRec('stream', { sessionId: 'b-r9-rec', attemptId: 'att-rec-2', text: 'Aborted reply streamed while user spoke.' })
+      nextAsrText = 'Skip that and check staging'
+      for (let i = 0; i < 25; i += 1) { fakeNow += 80; pushRec(0.001) }
+    } finally {
+      performance.now = prevPerf
+    }
+    await tick()
+    await tick()
+    emitRec('stream', { sessionId: 'b-r9-rec', attemptId: 'att-rec-2', phase: 'end', turn: 12, step: 0 })
+    // att-rec-2 never commits a settled message; non-streamed Turn 3 arrives without seq/turn ->
+    // MUST speak because att-rec-2 had non-empty cover and did NOT falsely arm pendingZeroTextSilence!
+    emitRec('message', { sessionId: 'b-r9-rec', item: { kind: 'bot', text: 'Staging looks healthy.' } })
+    await tick()
+    assert.equal(recSpoken.at(-1), 'Staging looks healthy.', 'captured cover during recordingUtterance must prevent false pendingZeroTextSilence')
+    FakeAudio.all.at(-1).end()
+    await tick()
+    recSession.stop()
+  } finally {
+    globalThis.window = prevWin
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.AudioContext = prevAudioCtx
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})

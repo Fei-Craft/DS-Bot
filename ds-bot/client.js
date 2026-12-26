@@ -52571,6 +52571,7 @@ function AgentBadge({ engine, size = 15 }) {
 
 // src/client/speech-playback.js
 init_text();
+init_live_voice_header();
 var CJK = /\p{Script=Han}/u;
 var JP_KANA = /[\u3040-\u30ff]/;
 var KO_HANGUL = /[\uac00-\ud7af]/;
@@ -52581,10 +52582,9 @@ var ABBREV = /(?:^|[\s(["'“‘])(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e
 var LIST_NUM = /(?:^|\s)\d{1,3}$/;
 var HAS_SPEAKABLE = /[\p{L}\p{N}]/u;
 var SOFT = /[\s,，、：:—–-][^,，、：:—–-\s]*$/;
-var LIVE_HEADER_RE = /^\[Live(?:\s+voice)?[^\r\n]*\]\s*(?:\r?\n+|$)/i;
 function plainSpeakableText(text) {
   if (typeof text !== "string" || text === "") return "";
-  let s = stripHeader(text).replace(LIVE_HEADER_RE, "");
+  let s = stripLiveVoiceHeader(stripHeader(text));
   s = s.replace(/```[\s\S]*?```/g, " ");
   const openFence = s.indexOf("```");
   if (openFence !== -1) s = s.slice(0, openFence);
@@ -118538,8 +118538,16 @@ function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVis
   const detailsId = typeof ui?.details === "string" && ui.details.trim() !== "" ? ui.details.trim() : null;
   const rightPanelSessionId = typeof ui?.rightPanel?.sessionId === "string" && ui.rightPanel.sessionId.trim() !== "" ? ui.rightPanel.sessionId.trim() : null;
   const subjectId = typeof ui?.subject === "string" && ui.subject.trim() !== "" ? ui.subject.trim() : null;
-  const panelOwnerId = detailsId ?? rightPanelSessionId ?? subjectId;
-  const panelMatchesTarget = !sessionId || !panelOwnerId || matchesLiveTarget(roster, sessionId, panelOwnerId);
+  const readingRightPanel = Boolean(
+    ui && typeof ui === "object" && (ui.view === void 0 || ui.view === "workspace") && ui.rightPanel && typeof ui.rightPanel === "object"
+  );
+  const applicableOwners = [
+    detailsId,
+    ...readingRightPanel || !detailsId ? [rightPanelSessionId] : [],
+    subjectId
+  ].filter(Boolean);
+  const panelOwnerId = applicableOwners[0] ?? null;
+  const panelMatchesTarget = !sessionId || applicableOwners.every((owner) => matchesLiveTarget(roster, sessionId, owner));
   const isPreviewEntryAllowed = (entry) => {
     if (!entry || typeof entry !== "object") return false;
     const entryBotId = typeof entry.botId === "string" && entry.botId.trim() !== "" ? entry.botId.trim() : null;
@@ -119060,7 +119068,7 @@ function createCascadeLiveSession({
     const priorAttempt = activeAttemptId ?? silencedAttemptId;
     const priorMeta = activeAttemptId !== null ? activeAttemptMeta : null;
     const priorRaw = lastStreamRaw;
-    const priorCover = plainSpeakableText(priorRaw) || silencedCoverText;
+    const priorCover = (priorRaw && !SILENT_SENTINEL.test(priorRaw) ? plainSpeakableText(priorRaw) : "") || silencedCoverText;
     stopPlayback({ silenceCurrent: true });
     onCaption?.({ role: "user", text: clean });
     splitter.reset();
@@ -119083,8 +119091,9 @@ function createCascadeLiveSession({
       activeReplyTurn = false;
     } else {
       replySilenced = false;
-      silencedAttemptId = priorCover ? priorAttempt : null;
-      if (priorCover) retireAttempt(priorAttempt, priorCover, priorMeta);
+      const hadUnsettledAttempt = activeAttemptId !== null || Boolean(priorCover);
+      silencedAttemptId = hadUnsettledAttempt ? priorAttempt : null;
+      if (hadUnsettledAttempt) retireAttempt(priorAttempt, priorCover, priorMeta);
       silencedCoverText = priorCover;
       clearZeroTextSilence();
       steerUserMessageSeq = null;
@@ -119246,8 +119255,8 @@ function createCascadeLiveSession({
         return;
       }
       streamInFlight = true;
+      if (data.text) lastStreamRaw = String(data.text);
       if (replySilenced || turnTtsFailed || muted || suspendedByReadAloud || recordingUtterance || !data.text) return;
-      lastStreamRaw = String(data.text);
       if (SILENT_SENTINEL.test(lastStreamRaw)) return;
       if (!activeReplyTurn) {
         activeReplyTurn = true;
@@ -119460,12 +119469,23 @@ function createCascadeLiveSession({
       }
       let remaining = [];
       if (activeReplyTurn) {
-        remaining = splitter.flush(text);
-        streamedCoverText = splitter.spokenSoFar();
-        streamedCoverSeq = msgSeq;
-        activeReplyTurn = false;
-        activeAttemptId = null;
-        splitter.reset();
+        const priorSpoken = splitter.spokenSoFar();
+        if (canonicalBlock && priorSpoken && priorSpoken.includes(canonicalBlock)) {
+          const idx = priorSpoken.indexOf(canonicalBlock);
+          const leftover = priorSpoken.slice(idx + canonicalBlock.length).trim();
+          streamedCoverText = leftover;
+          streamedCoverSeq = leftover && msgSeq !== null ? msgSeq : null;
+          activeReplyTurn = false;
+          if (!leftover) activeAttemptId = null;
+          splitter.reset();
+        } else {
+          remaining = splitter.flush(text);
+          streamedCoverText = splitter.spokenSoFar();
+          streamedCoverSeq = msgSeq;
+          activeReplyTurn = false;
+          activeAttemptId = null;
+          splitter.reset();
+        }
       } else if (canonicalBlock && streamedCoverText && (streamedCoverSeq === null || msgSeq !== null && msgSeq === streamedCoverSeq) && streamedCoverText.includes(canonicalBlock)) {
         const idx = streamedCoverText.indexOf(canonicalBlock);
         const leftover = streamedCoverText.slice(idx + canonicalBlock.length).trim();
