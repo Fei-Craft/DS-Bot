@@ -765,3 +765,119 @@ test('burst coalescing, synchronous mountReady barrier, commandShield:false, and
     assert.equal(listCalls, 0, 'a disposed plugin must not resync on tools/change')
   }
 })
+
+test('external commands/change during an applying pass is queued and coalesced into one trailing resync', async (t) => {
+  const w = await createRealDshWorld(t)
+  w.globalCtx.commands.register({
+    name: 'base',
+    description: 'Global base',
+    handler: () => ({ kind: 'success', text: 'base' }),
+  })
+  const bot = w.makeAgent('pending-commands-bot', { covered: 'bot' })
+  await w.ctx.serial('agent/created', { agent: bot.agent })
+  await flushMicrotasks()
+
+  const signal = new AbortController().signal
+  assert.equal((await w.commands.execute(bot.agent, '/base', [], signal)).result.kind, 'error')
+
+  let listCalls = 0
+  let injected = false
+  const originalList = w.commands.list.bind(w.commands)
+  w.commands.list = (...args) => {
+    listCalls += 1
+    const result = originalList(...args)
+    if (!injected) {
+      injected = true
+      // These synchronous external registrations fire commands/change while the pass
+      // is inside applying > 0; they must be remembered, not dropped, and coalesce.
+      for (let i = 0; i < 3; i += 1) {
+        w.globalCtx.commands.register({
+          name: `late${i}`,
+          description: `Late ${i}`,
+          handler: () => ({ kind: 'success', text: `late${i}` }),
+        })
+      }
+    }
+    return result
+  }
+
+  w.ctx.emit('commands/change')
+  await flushMicrotasks(10)
+
+  assert.equal(injected, true)
+  assert.equal(listCalls, 2, 'the applying pass plus exactly one trailing resync pass')
+  for (let i = 0; i < 3; i += 1) {
+    assert.match(w.commands.find(bot.agent, `late${i}`).description, /Not available/, `late${i} must be shadowed`)
+  }
+})
+
+test('external tools/change during an applying pass is queued and coalesced into one trailing resync', async (t) => {
+  const w = await createRealDshWorld(t)
+  w.globalCtx.commands.register({
+    name: 'base',
+    description: 'Global base',
+    handler: () => ({ kind: 'success', text: 'base' }),
+  })
+  const bot = w.makeAgent('pending-tools-bot', { covered: 'bot' })
+  await w.ctx.serial('agent/created', { agent: bot.agent })
+  await flushMicrotasks()
+
+  let listCalls = 0
+  let injected = false
+  const originalList = w.commands.list.bind(w.commands)
+  w.commands.list = (...args) => {
+    listCalls += 1
+    const result = originalList(...args)
+    if (!injected) {
+      injected = true
+      // A preset rebind emits only tools/change; firing it while applying must not be
+      // dropped, and multiple notifications in one pass must coalesce.
+      for (let i = 0; i < 3; i += 1) w.ctx.emit('tools/change')
+    }
+    return result
+  }
+
+  w.ctx.emit('tools/change')
+  await flushMicrotasks(10)
+
+  assert.equal(injected, true)
+  assert.equal(listCalls, 2, 'one applying pass plus exactly one coalesced trailing pass')
+})
+
+test('shield-owned command registrations and lifts do not schedule echo resyncs', async (t) => {
+  const w = await createRealDshWorld(t)
+  for (let i = 0; i < 3; i += 1) {
+    w.globalCtx.commands.register({
+      name: `base${i}`,
+      description: `Global base${i}`,
+      handler: () => ({ kind: 'success', text: `base${i}` }),
+    })
+  }
+
+  let listCalls = 0
+  const originalList = w.commands.list.bind(w.commands)
+  w.commands.list = (...args) => { listCalls += 1; return originalList(...args) }
+
+  const bot = w.makeAgent('echo-bot', { covered: 'bot' })
+  await w.ctx.serial('agent/created', { agent: bot.agent })
+  await flushMicrotasks(10)
+  assert.equal(listCalls, 1, 'mount registers its shadows without queuing an echo resync')
+
+  // One external command registration: one resync pass, no echo follow-up from the
+  // shadow registration it triggers.
+  const liftExtra = w.globalCtx.commands.register({
+    name: 'extra',
+    description: 'Global extra',
+    handler: () => ({ kind: 'success', text: 'extra' }),
+  })
+  await flushMicrotasks(10)
+  assert.equal(listCalls, 2, 'one external change must produce exactly one resync pass')
+  assert.match(w.commands.find(bot.agent, 'extra').description, /Not available/)
+
+  // Removing the global command triggers one pass; lifting its shadow inside that
+  // pass must not queue yet another echo pass.
+  liftExtra()
+  await flushMicrotasks(10)
+  assert.equal(listCalls, 3, 'one external removal must produce exactly one resync pass')
+  assert.equal(w.commands.find(bot.agent, 'extra'), undefined)
+})
