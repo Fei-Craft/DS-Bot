@@ -2885,7 +2885,6 @@ function oversizedConsentMessage(hashError) {
     targetId,
     activateFallback,
     abortSlotIfStoppedOrReadOnly,
-    checkSlotsSuspendedAfterHash = false,
     spec,
     preInputs,
     nativeId = null,
@@ -2911,7 +2910,7 @@ function oversizedConsentMessage(hashError) {
       packageName: pkgName,
       nativeId,
     })
-    if (await abortSlotIfStoppedOrReadOnly() || (checkSlotsSuspendedAfterHash && slotsSuspended())) return null
+    if (await abortSlotIfStoppedOrReadOnly() || slotsSuspended()) return null
     const lateBlock = syncKillBlockBeforeEnable(targetId, spec, enableInputs, {
       packageName: pkgName,
       nativeId: enableInputs?.nativeId ?? nativeId,
@@ -3230,7 +3229,6 @@ function oversizedConsentMessage(hashError) {
               targetId,
               activateFallback,
               abortSlotIfStoppedOrReadOnly,
-              checkSlotsSuspendedAfterHash: true,
               spec: providerSpec,
               preInputs: gate?.inputs ?? {
                 kind: 'provider',
@@ -3372,7 +3370,7 @@ function oversizedConsentMessage(hashError) {
               nativeId: slotPreInputs.nativeId ?? null,
               pendingRestart: pending ?? null,
             })
-            return res ? true : null
+            return res ? { securityInputs: res.enableInputs } : null
           }
           : null,
         getPendingRestart: () => pendingRestartPackages.get(actualPkg) ?? pendingRestartPackages.get(pkgName),
