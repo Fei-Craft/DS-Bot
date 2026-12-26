@@ -262,6 +262,9 @@ const FAILOVER_IDENTITY_CHANGED = Symbol('failover identity changed')
 const FAILOVER_ORIGIN_EPOCH = Symbol('failover origin epoch')
 const FAILOVER_ORIGIN_GATED = Symbol('failover origin gated')
 const QUOTA_REPORTED = Symbol('quota reported')
+// One main.log line per failed turn, however many times the retryable paths inside
+// one stream() re-throw the same error (#3871).
+const FAILURE_LOGGED = Symbol('failure logged')
 const MODEL_MISMATCH_RETRIED = Symbol('model mismatch retried')
 const MAX_MODEL_MISMATCH_HOPS = 8
 const SWITCH_HANDED_OFF = Symbol('switch handed off')
@@ -2749,7 +2752,11 @@ export class LocalAgentAdapter extends LlmAdapter {
     // multi-account pool (custom/ACP/unknown) never reaches this branch: its
     // resolution is not `route: null` but its own name or nothing at all.
     if (resolution?.route == null && resolution?.allExhausted === true) {
-      throw new LlmError(this.allExhaustedMessage(requestedRoute, resolution, triedRoutes, { model: requestedModel, cwd: quotaCwd }), 'LOCAL_AGENT_QUOTA')
+      const quotaError = new LlmError(this.allExhaustedMessage(requestedRoute, resolution, triedRoutes, { model: requestedModel, cwd: quotaCwd }), 'LOCAL_AGENT_QUOTA')
+      // The caller still sees a failed local-agent turn: name the route and session in the
+      // log even though no CLI was started for it.
+      this.noteFailedTurn(undefined, quotaError, effectiveRoute, sessionId, options)
+      throw quotaError
     }
     let effectiveOptions = effectiveRoute === options.provider ? options : { ...options, provider: effectiveRoute }
     // The cooldown generation of the route/model this attempt runs on, noted before any CLI
@@ -3868,7 +3875,9 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (switchOnResumeLost) {
           releaseClaim()
           await this.closeLive(live)
-          throw new LlmError(`${live.spec.name} no longer has this conversation`, 'LOCAL_AGENT_SESSION_LOST')
+          const lost = new LlmError(`${live.spec.name} no longer has this conversation`, 'LOCAL_AGENT_SESSION_LOST')
+          this.noteFailedTurn(live, lost, effectiveRoute, sessionId, options)
+          throw lost
         }
         if (options[RESUME_RETRIED] !== true) {
           releaseClaim()
@@ -3994,7 +4003,13 @@ export class LocalAgentAdapter extends LlmAdapter {
               ...(effectiveCwd === undefined ? {} : { cwd: effectiveCwd }),
             })
             if (typeof enriched === 'string' && enriched !== '') {
-              throw new LlmError(enriched, 'LOCAL_AGENT_QUOTA', llmError.status === undefined ? {} : { status: llmError.status })
+              const quotaError = new LlmError(enriched, 'LOCAL_AGENT_QUOTA', llmError.status === undefined ? {} : { status: llmError.status })
+              // A failover chain re-wraps the quota error at each layer: carry the reported
+              // and logged marks so an outer layer neither calls the hook nor logs again.
+              if (llmError[QUOTA_REPORTED] === true) quotaError[QUOTA_REPORTED] = true
+              if (llmError[FAILURE_LOGGED] === true) quotaError[FAILURE_LOGGED] = true
+              this.noteFailedTurn(live, quotaError, effectiveRoute, sessionId, options)
+              throw quotaError
             }
           }
         } else if (!customTurn && yieldedFromDrain && llmError[SWITCH_HANDED_OFF] !== true && typeof this.deps.resolveQuotaRoute === 'function') {
@@ -4018,6 +4033,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           }
         }
       }
+      this.noteFailedTurn(live, llmError, effectiveRoute, sessionId, options, error)
       throw error
     } finally {
       if (deferredInterruptPending.length > 0) {
@@ -4104,6 +4120,28 @@ export class LocalAgentAdapter extends LlmAdapter {
       followupsOwnedByStream = false
       if (pendingFollowups.length > 0) releaseOrRequeueFollowups()
     }
+  }
+
+  // A failed local-agent turn leaves exactly one line in main.log: the route and engine
+  // that served it, the HTTP status it reported, the normalised code, and the local
+  // session id. Never the prompt, the request body or a credential (#3871). A turn the
+  // user stopped is not a failure, and the retryable paths inside one stream() re-throw
+  // the same error, so the marker keeps it to one line per real failure.
+  noteFailedTurn(live, error, route, sessionId, options, rawError) {
+    if (options?.signal?.aborted === true) return
+    if (error === null || typeof error !== 'object') return
+    if (error[FAILURE_LOGGED] === true || rawError?.[FAILURE_LOGGED] === true) return
+    const code = typeof error.code === 'string' && error.code !== '' ? error.code : 'LOCAL_AGENT_ERROR'
+    if (code === 'ABORTED' || code === 'LOCAL_AGENT_STOPPED') return
+    // A retried turn re-throws the original error while the log below describes the
+    // wrapper `toLlmError` built from it, so both carry the marker: a recursive
+    // `yield* this.stream(...)` retry that fails still writes exactly one line.
+    error[FAILURE_LOGGED] = true
+    if (rawError !== null && typeof rawError === 'object') rawError[FAILURE_LOGGED] = true
+    const status = Number.isInteger(error.failure?.status) ? error.failure.status
+      : Number.isInteger(error.status) ? error.status : undefined
+    this.deps.rt?.warn?.('local-agents: turn failed on %s (%s): status %s, code %s, session %s',
+      route, live?.spec?.kind ?? 'local', status === undefined ? 'none' : status, code, String(sessionId))
   }
 
   markHanded(live, id, promptHash, prevPromptHash = live.promptHash) {
