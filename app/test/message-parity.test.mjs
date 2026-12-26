@@ -2110,3 +2110,111 @@ test('desktop GFM terminates URL tokens and fallback links at full-width punctua
     }
   }
 })
+
+test('group inline filenames resolve only against this reply, preserving line ranges (#4455)', async () => {
+  const opened = []
+  const render = groupFiles => mountDom(React.createElement(MarkdownText, {
+    text: '`Panel.test.js:12` `report.md#L3-L7` `shared.js` `unknown.js` `src/explicit.js`',
+    groupFiles,
+    onOpenFile: target => opened.push(target),
+  }))
+  const view = render({
+    changes: { total: 3, files: [{ path: 'src/Panel.test.js' }, { path: 'a/shared.js' }, { path: 'b/shared.js' }] },
+    files: [{ path: 'src/Panel.test.js' }, { path: 'C:\\docs\\report.md' }],
+  })
+  try {
+    const chips = Array.from(view.host.querySelectorAll('.dsb-file-ref'))
+    assert.deepEqual(chips.map(el => el.getAttribute('data-file-ref')), ['src/Panel.test.js', 'C:\\docs\\report.md', 'src/explicit.js'])
+    for (const chip of chips) await React.act(async () => { clickEl(chip) })
+    assert.deepEqual(plain(opened), [
+      { path: 'src/Panel.test.js', line: 12 },
+      { path: 'C:\\docs\\report.md', line: 3, endLine: 7 },
+      { path: 'src/explicit.js' },
+    ])
+  } finally { view.unmount() }
+  for (const groupFiles of [{}, { changes: { total: 9, files: [{ path: 'other/Panel.test.js' }] } }]) {
+    const other = render(groupFiles)
+    try {
+      assert.deepEqual(Array.from(other.host.querySelectorAll('.dsb-file-ref'), el => el.getAttribute('data-file-ref')), ['src/explicit.js'])
+    } finally { other.unmount() }
+  }
+})
+
+test('a truncated group change list still resolves unique deliveries but not change-only names (#4455)', () => {
+  const groupFiles = {
+    changes: { total: 10, files: [{ path: 'src/only.js' }, { path: 'test/conflict.js' }] },
+    files: [{ path: 'out/summary.js' }, { path: 'src/conflict.js' }],
+  }
+  const view = mountDom(React.createElement(MarkdownText, {
+    text: '`only.js` `summary.js` `conflict.js`', groupFiles, onOpenFile: () => {},
+  }))
+  try {
+    assert.deepEqual(Array.from(view.host.querySelectorAll('.dsb-file-ref'), el => el.getAttribute('data-file-ref')), ['out/summary.js'])
+  } finally { view.unmount() }
+})
+
+test('an unknown root never joins relative and absolute paths by suffix (#4455)', async () => {
+  const opened = []
+  const groupFiles = {
+    changes: { files: [
+      { path: 'src/summary.js' }, { path: 'lib\\win.js' }, { path: 'src/other.js' },
+      { path: '/left/src/shared.js' }, { path: 'a/b/short.js' }, { path: 'ui/partial.js' },
+    ] },
+    files: [
+      { path: '/work/src/summary.js' }, { path: 'C:\\work\\lib\\win.js' }, { path: '/work/mysrc/other.js' },
+      { path: '/right/src/shared.js' }, { path: 'b/short.js' }, { path: 'ui\\partial.js' },
+    ],
+  }
+  const view = mountDom(React.createElement(MarkdownText, {
+    text: '`summary.js:7` `win.js` `other.js` `shared.js` `short.js` `partial.js`',
+    groupFiles, onOpenFile: target => opened.push(target),
+  }))
+  try {
+    for (const chip of view.host.querySelectorAll('.dsb-file-ref')) await React.act(async () => { clickEl(chip) })
+    assert.deepEqual(plain(opened), [
+      { path: 'ui/partial.js' },
+    ])
+  } finally { view.unmount() }
+})
+
+test('a known group root rules out an absolute namesake in a different project (#4455)', () => {
+  const view = mountDom(React.createElement(MarkdownText, {
+    text: '`summary.js` `report.js`', onOpenFile: () => {},
+    groupFiles: {
+      workDir: '/work/',
+      changes: { files: [{ path: 'src/summary.js' }, { path: 'src/report.js' }] },
+      files: [{ path: '/other/src/summary.js' }, { path: '/work/src/report.js' }],
+    },
+  }))
+  try {
+    assert.deepEqual(Array.from(view.host.querySelectorAll('.dsb-file-ref'), el => el.getAttribute('data-file-ref')), ['/work/src/report.js'])
+  } finally { view.unmount() }
+})
+
+test('a known Windows root preserves the unique group target and line (#4455)', async () => {
+  const opened = []
+  const view = mountDom(React.createElement(MarkdownText, {
+    text: '`win.js:7`', onOpenFile: target => opened.push(target),
+    groupFiles: {
+      workDir: 'C:\\work',
+      changes: { files: [{ path: 'lib/win.js' }] },
+      files: [{ path: 'C:\\work\\lib\\win.js' }],
+    },
+  }))
+  try {
+    await React.act(async () => { clickEl(view.host.querySelector('.dsb-file-ref')) })
+    assert.deepEqual(plain(opened), [{ path: 'C:\\work\\lib\\win.js', line: 7 }])
+  } finally { view.unmount() }
+})
+
+test('explicit Windows paths stay clickable without group evidence (#4455)', async () => {
+  const opened = []
+  const view = mountDom(React.createElement(MarkdownText, {
+    text: '`src\\explicit.js` `C:\\docs\\report.md:7`',
+    groupFiles: {}, onOpenFile: target => opened.push(target),
+  }))
+  try {
+    for (const chip of view.host.querySelectorAll('.dsb-file-ref')) await React.act(async () => { clickEl(chip) })
+    assert.deepEqual(plain(opened), [{ path: 'src/explicit.js' }, { path: 'C:/docs/report.md', line: 7 }])
+  } finally { view.unmount() }
+})
