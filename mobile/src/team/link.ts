@@ -129,7 +129,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const [authError, setAuthError] = useState<string | null>(null)
   const [hello, setHello] = useState<Hello | null>(null)
   const clientRef = useRef<RpcClient | undefined>(undefined)
-  const pendingImages = useRef(0)
+  const pendingAttachmentReads = useRef(0)
   // The newest revision the phone has taken. It only goes up for one computer.
   const revision = useRef<number>(-1)
   // Set when the phone may show a guess the computer never took (a refused write, or
@@ -269,11 +269,11 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
 
   function holdTransfer(client: RpcClient, endpoint: string) {
     if (TRANSFER_ENDPOINTS.has(endpoint)) return acquireTransferHold()
-    // Image reads defer silent-link recovery only, never the background disconnect.
-    if (endpoint !== 'image' && endpoint !== 'markdown-image') return
-    pendingImages.current += 1
+    // These attachment reads defer silent-link recovery only, never the background disconnect.
+    if (endpoint !== 'image' && endpoint !== 'markdown-image' && endpoint !== 'file-text') return
+    pendingAttachmentReads.current += 1
     return () => {
-      if (clientRef.current === client) pendingImages.current -= 1
+      if (clientRef.current === client) pendingAttachmentReads.current -= 1
     }
   }
 
@@ -523,7 +523,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         // Relay heartbeats do not prove the computer is replying. Only reconnect after
         // two foreground timeouts with no incoming payload between them.
         const timeout = (failure as { code?: unknown })?.code === 'RPC_TIMEOUT'
-        const bytes = timeout && appStatus === 'active' && !connecting && !hasActiveTransferHolds() && pendingImages.current === 0
+        const bytes = timeout && appStatus === 'active' && !connecting && !hasActiveTransferHolds() && pendingAttachmentReads.current === 0
           ? client.getStats().bytesReceived : undefined
         if (bytes !== undefined && bytes === timedOutAtBytes) {
           void client.close().catch(() => {})
@@ -573,7 +573,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         }
         activeClient = client
         clientRef.current = client
-        pendingImages.current = 0
+        pendingAttachmentReads.current = 0
         timedOutAtBytes = undefined
         setLinked(true)
         setSupportsBinary(typeof client.supportsBinary === 'function' ? client.supportsBinary() : false)

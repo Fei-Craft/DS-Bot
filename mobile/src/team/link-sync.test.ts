@@ -702,14 +702,15 @@ for (const silent of [false, true]) test(`equal hello.revision rebuilds after ${
   assert.deepEqual(writes, ['update-bot'])
 })
 
-for (const method of ['call', 'callBinary']) {
-  for (const endpoint of ['image', 'markdown-image']) test(`a pending ${method}(${endpoint}) survives a second silent state timeout`, async (t) => {
+for (const endpoint of ['image', 'markdown-image', 'file-text']) {
+  const methods = endpoint === 'file-text' ? ['call'] : ['call', 'callBinary']
+  for (const method of methods) test(`a pending ${method}(${endpoint}) survives a second silent state timeout`, async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] })
     const tick = async (ms: number) => { t.mock.timers.tick(ms); await new Promise(resolve => setImmediate(resolve)) }
     const poll = async () => { await tick(15_000); await tick(30_000) }
-    const image = Promise.withResolvers<{ value: unknown }>()
+    const response = Promise.withResolvers<{ value: unknown }>()
     const requests: string[] = []
-    const read = (name: string) => { requests.push(name); return image.promise }
+    const read = (name: string) => { requests.push(name); return response.promise }
     const h = mountUseTeamLink({
       onCallBotState: method === 'call' ? read : undefined,
       onCallBotBinary: method === 'callBinary' ? read : undefined,
@@ -726,17 +727,20 @@ for (const method of ['call', 'callBinary']) {
     await poll()
     await tick(15_000)
     await tick(29_000)
-    const pending = h.render()[method](endpoint, { chunkable: true })
+    const pending = endpoint === 'file-text'
+      ? h.render().call('file-text', { file: { name: 'notes.md', attachmentId: 'att-1' }, sessionId: 's1' })
+      : h.render()[method](endpoint, { chunkable: true })
     await tick(0)
     assert.deepEqual(requests, [endpoint])
     await tick(1_000)
-    assert.equal(h.render().online, true, 'the image has not received its first response yet')
-    if (endpoint === 'image') {
-      image.resolve({ value: { done: true } })
-      await pending
-    } else {
-      image.reject(new Error('Download failed'))
+    assert.equal(h.render().online, true, 'the attachment read has not received its first response yet')
+    if (endpoint === 'markdown-image') {
+      response.reject(new Error('Download failed'))
       await assert.rejects(pending, /Download failed/)
+    } else {
+      const value = endpoint === 'file-text' ? { text: 'Notes', truncated: false } : { done: true }
+      response.resolve({ value })
+      assert.deepEqual(await pending, method === 'call' ? value : { value })
     }
     await poll()
     assert.equal(h.render().online, true, 'the first unprotected timeout starts a new streak')
@@ -748,13 +752,14 @@ for (const method of ['call', 'callBinary']) {
   })
 }
 
-test('an old image read neither defers background disconnect nor protects the replacement client', async (t) => {
+test('old image and file-text reads neither defer background disconnect nor protect the replacement client', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const tick = async (ms: number) => { t.mock.timers.tick(ms); await new Promise(resolve => setImmediate(resolve)) }
   const image = Promise.withResolvers<{ value: unknown }>()
+  const text = Promise.withResolvers<{ value: unknown }>()
   let silent = false
   const h = mountUseTeamLink({
-    onCallBotState: () => image.promise,
+    onCallBotState: endpoint => endpoint === 'file-text' ? text.promise : image.promise,
     onClose() { h.dropLink() },
     async onStateCall() {
       if (silent) throw Object.assign(new Error('No reply'), { code: 'RPC_TIMEOUT' })
@@ -764,7 +769,8 @@ test('an old image read neither defers background disconnect nor protects the re
   t.after(h.cleanup)
   h.render()
   await tick(0)
-  const old = h.render().call('image')
+  const oldImage = h.render().call('image')
+  const oldText = h.render().call('file-text', { file: { name: 'notes.md', attachmentId: 'att-1' }, sessionId: 's1' })
   await tick(0)
   h.appState('background')
   await tick(bgDisconnectMs)
@@ -776,7 +782,8 @@ test('an old image read neither defers background disconnect nor protects the re
   await tick(15_000)
   assert.equal(h.render().online, true)
   image.resolve({ value: { done: true } })
-  await old
+  text.resolve({ value: { text: 'Notes' } })
+  await Promise.all([oldImage, oldText])
   await tick(15_000)
   assert.equal(h.render().online, false, 'a late completion must not change the replacement client’s count')
 })
