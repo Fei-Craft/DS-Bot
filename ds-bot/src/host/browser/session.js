@@ -1203,13 +1203,18 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
             }
           }
         }
-        const matchedAccounts = await vaultHintForOrigin(pageOrigin).catch(() => null)
-        if (Array.isArray(matchedAccounts)) {
+        const hintData = await vaultHintForOrigin(pageOrigin).catch(() => null)
+        const matchedAccounts = Array.isArray(hintData)
+          ? hintData
+          : (Array.isArray(hintData?.accounts) ? hintData.accounts : null)
+        const isGroup = Boolean(!Array.isArray(hintData) && hintData?.isGroup === true)
+        if (matchedAccounts) {
           const hint = formatVaultHint({
             origin: pageOrigin,
             accounts: matchedAccounts,
             hasPasswordField,
             hasOtpField,
+            isGroup,
           })
           if (hint) lines.push('', hint)
         }
@@ -1859,8 +1864,9 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
   // Layer 3 text defense: Playwright's ariaSnapshot({ mode: 'ai' }) reads input.value
   // directly (even for type="password" and when a "show password" eye icon switches type
   // to "text"). Once a page has received a blind secret fill, temporarily replace masked
-  // input values with fixed-length bullets via the native prototype setter (zero DOM events,
-  // zero globals via JSHandle closure) during ariaSnapshot and restore synchronously in finally.
+  // input values across document and every open shadowRoot with fixed-length bullets via
+  // the native prototype setter (zero DOM events, zero globals via JSHandle closure) during
+  // ariaSnapshot and restore synchronously in finally.
   async function withMaskedAriaInputs(target, fn) {
     if (!target || !secretMaskedPages.has(target)) return fn()
     const frames = framesOf(target)
@@ -1884,25 +1890,38 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
             'input[type="text"][aria-label*="密码"]',
             'input[type="text"][placeholder*="密码"]',
           ].join(',')
+          const seenRoots = new Set()
+          const stack = [document]
           const saved = []
-          for (const el of document.querySelectorAll(selector)) {
-            if (String(el.tagName || '').toLowerCase() !== 'input') continue
-            const val = desc.get.call(el)
-            const origVt = el.hasAttribute('aria-valuetext') ? el.getAttribute('aria-valuetext') : null
-            if (!val && origVt === null) continue
-            let ss = null
-            let se = null
-            try { ss = el.selectionStart; se = el.selectionEnd } catch {}
-            saved.push([el, val, ss, se, origVt])
-            if (val) desc.set.call(el, '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022')
-            if (origVt !== null) el.removeAttribute('aria-valuetext')
+          const seenEls = new Set()
+          while (stack.length > 0) {
+            const root = stack.pop()
+            if (!root || seenRoots.has(root)) continue
+            seenRoots.add(root)
+            for (const el of root.querySelectorAll(selector)) {
+              if (seenEls.has(el) || String(el.tagName || '').toLowerCase() !== 'input') continue
+              seenEls.add(el)
+              const val = desc.get.call(el)
+              const origVt = el.hasAttribute('aria-valuetext') ? el.getAttribute('aria-valuetext') : null
+              if (!val && origVt === null) continue
+              let ss = null
+              let se = null
+              try { ss = el.selectionStart; se = el.selectionEnd } catch {}
+              saved.push([el, val, ss, se, origVt])
+              if (val) desc.set.call(el, '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022')
+              if (origVt !== null) el.removeAttribute('aria-valuetext')
+            }
+            for (const node of root.querySelectorAll('*')) {
+              if (node.shadowRoot && !seenRoots.has(node.shadowRoot)) stack.push(node.shadowRoot)
+            }
           }
           return () => {
             for (const [el, val, ss, se, origVt] of saved) {
               try {
                 if (val) desc.set.call(el, val)
                 if (origVt !== null) el.setAttribute('aria-valuetext', origVt)
-                if (document.activeElement === el && ss !== null && se !== null) {
+                const activeEl = el.getRootNode?.()?.activeElement ?? document.activeElement
+                if (activeEl === el && ss !== null && se !== null) {
                   el.setSelectionRange(ss, se)
                 }
               } catch {}
@@ -1920,12 +1939,22 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
             'input[autocomplete~="current-password"]',
             'input[autocomplete~="new-password"]',
           ].join(',')
-          for (const el of document.querySelectorAll(selector)) {
-            if (String(el.tagName || '').toLowerCase() !== 'input') continue
-            if (el.type !== 'password') {
-              el.setAttribute('data-dsbot-aria-tok', tok)
-              el.setAttribute('data-dsbot-aria-orig-type', el.getAttribute('type') ?? '')
-              el.type = 'password'
+          const seenRoots = new Set()
+          const stack = [document]
+          while (stack.length > 0) {
+            const root = stack.pop()
+            if (!root || seenRoots.has(root)) continue
+            seenRoots.add(root)
+            for (const el of root.querySelectorAll(selector)) {
+              if (String(el.tagName || '').toLowerCase() !== 'input') continue
+              if (el.type !== 'password') {
+                el.setAttribute('data-dsbot-aria-tok', tok)
+                el.setAttribute('data-dsbot-aria-orig-type', el.getAttribute('type') ?? '')
+                el.type = 'password'
+              }
+            }
+            for (const node of root.querySelectorAll('*')) {
+              if (node.shadowRoot && !seenRoots.has(node.shadowRoot)) stack.push(node.shadowRoot)
             }
           }
         }, token)).catch(() => {})
@@ -1940,14 +1969,24 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
           try { await handle.dispose?.() } catch {}
         }),
         ...fallbackFrames.map(frame => bounded(frame.evaluate(tok => {
-          for (const el of document.querySelectorAll(`[data-dsbot-aria-tok="${tok}"]`)) {
-            if (el.hasAttribute('data-dsbot-aria-orig-type')) {
-              const orig = el.getAttribute('data-dsbot-aria-orig-type')
-              if (orig) el.setAttribute('type', orig)
-              else el.removeAttribute('type')
-              el.removeAttribute('data-dsbot-aria-orig-type')
+          const seenRoots = new Set()
+          const stack = [document]
+          while (stack.length > 0) {
+            const root = stack.pop()
+            if (!root || seenRoots.has(root)) continue
+            seenRoots.add(root)
+            for (const el of root.querySelectorAll(`[data-dsbot-aria-tok="${tok}"]`)) {
+              if (el.hasAttribute('data-dsbot-aria-orig-type')) {
+                const orig = el.getAttribute('data-dsbot-aria-orig-type')
+                if (orig) el.setAttribute('type', orig)
+                else el.removeAttribute('type')
+                el.removeAttribute('data-dsbot-aria-orig-type')
+              }
+              el.removeAttribute('data-dsbot-aria-tok')
             }
-            el.removeAttribute('data-dsbot-aria-tok')
+            for (const node of root.querySelectorAll('*')) {
+              if (node.shadowRoot && !seenRoots.has(node.shadowRoot)) stack.push(node.shadowRoot)
+            }
           }
         }, token)).catch(() => {})),
       ])
@@ -1955,24 +1994,54 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
   }
 
   // Layer 3 visual defense: temporarily apply CSS blur/masking to password & blind-filled
-  // inputs across all frames before browser_screenshot captures pixels.
+  // inputs across all frames and every open shadowRoot before browser_screenshot captures pixels.
   async function withMaskedScreenshotCss(target, fn) {
     if (!target || !secretMaskedPages.has(target)) return fn()
     const frames = framesOf(target).filter(f => typeof f?.evaluate === 'function')
     const styleId = `dsbot-shot-mask-${randomUUID()}`
     await Promise.all(frames.map(frame => bounded(frame.evaluate(({ id, css }) => {
       try { window.getSelection?.()?.removeAllRanges?.() } catch {}
-      const style = document.createElement('style')
-      style.id = id
-      style.setAttribute('data-dsbot-shot-mask', '1')
-      style.textContent = css
-      ;(document.head || document.documentElement || document.body)?.appendChild(style)
+      const seenRoots = new Set()
+      const stack = [document]
+      while (stack.length > 0) {
+        const root = stack.pop()
+        if (!root || seenRoots.has(root)) continue
+        seenRoots.add(root)
+        try { root.getSelection?.()?.removeAllRanges?.() } catch {}
+        const container = root === document
+          ? (document.head || document.documentElement || document.body)
+          : root
+        if (container) {
+          const style = document.createElement('style')
+          if (root === document) style.id = id
+          style.setAttribute('data-dsbot-shot-mask', '1')
+          style.setAttribute('data-dsbot-shot-mask-id', id)
+          style.textContent = css
+          container.appendChild(style)
+        }
+        for (const node of root.querySelectorAll('*')) {
+          if (node.shadowRoot && !seenRoots.has(node.shadowRoot)) stack.push(node.shadowRoot)
+        }
+      }
     }, { id: styleId, css: SECRET_MASK_CSS })).catch(() => {})))
     try {
       return await fn()
     } finally {
       await Promise.all(frames.map(frame => bounded(frame.evaluate(id => {
         document.getElementById(id)?.remove()
+        const seenRoots = new Set()
+        const stack = [document]
+        while (stack.length > 0) {
+          const root = stack.pop()
+          if (!root || seenRoots.has(root)) continue
+          seenRoots.add(root)
+          for (const el of root.querySelectorAll(`[data-dsbot-shot-mask-id="${id}"]`)) {
+            el.remove()
+          }
+          for (const node of root.querySelectorAll('*')) {
+            if (node.shadowRoot && !seenRoots.has(node.shadowRoot)) stack.push(node.shadowRoot)
+          }
+        }
       }, styleId)).catch(() => {})))
     }
   }

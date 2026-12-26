@@ -458,7 +458,7 @@ test('4-state signup approval policy works for allow-once, always-allow, deny-on
   assert.match(thirdPrep, /Prepared pending signup account acct_/)
   assert.deepEqual(bench.rt.vaultSignupAsksView(), {})
 
-  // HTTPS-to-HTTP scheme boundary: always-allow for HTTPS `alpha.example.com` MUST NOT auto-approve `http://alpha.example.com` in prepare or update!
+  // HTTPS-to-HTTP scheme boundary: always-allow for HTTPS `alpha.example.com` MUST NOT auto-approve `http://alpha.example.com` in prepare!
   const httpPrep = bench.tool({ action: 'prepare', origins: ['http://alpha.example.com'] }, 'b2')
   const httpAsk = await waitForSignupAsk(bench.rt)
   assert.equal(httpAsk.site, 'http://alpha.example.com')
@@ -466,28 +466,55 @@ test('4-state signup approval policy works for allow-once, always-allow, deny-on
   assert.equal((await bench.callVault('vault-signup-answer', { id: httpAsk.id, choice: 'deny-once' }, { remote: true })).ok, true)
   assert.match(await httpPrep, /denied/i)
 
-  const httpUpdate = bench.tool({ action: 'update', accountId: acct1Id, origins: ['alpha.example.com', 'http://alpha.example.com'] }, 'b2')
-  const httpUpdateAsk = await waitForSignupAsk(bench.rt)
-  assert.equal(httpUpdateAsk.site, 'http://alpha.example.com')
-  assert.equal((await bench.callVault('vault-signup-answer', { id: httpUpdateAsk.id, choice: 'deny-once' })).ok, true)
-  assert.match(await httpUpdate, /denied/i)
+  // Agents can NEVER expand origins on an existing account via update — even when an always-allow rule exists!
+  const betaPrep = bench.tool({ action: 'prepare', origins: ['beta.example.com'] }, 'b2')
+  const betaAsk = await waitForSignupAsk(bench.rt)
+  assert.equal((await bench.callVault('vault-signup-answer', { id: betaAsk.id, choice: 'always-allow' })).ok, true)
+  await betaPrep
 
-  // TOCTOU guard in action='update': if an origin is removed concurrently while update waits on approval
-  // for another origin, re-adding the concurrently removed origin must be refused inside mutateVault.
-  assert.equal((await bench.callVault('vault-account-update', { id: acct1Id, origins: ['alpha.example.com', 'beta.example.com'] })).ok, true)
-  const racedUpdate = bench.tool({
+  const expandAllowed = await bench.tool({
     action: 'update',
     accountId: acct1Id,
-    origins: ['alpha.example.com', 'beta.example.com', 'gamma.example.com'],
+    origins: ['alpha.example.com', 'beta.example.com'],
   }, 'b2')
-  const gammaAsk = await waitForSignupAsk(bench.rt)
-  assert.equal(gammaAsk.site, 'gamma.example.com')
-  // Concurrently remove beta.example.com before answering gamma's prompt.
-  assert.equal((await bench.callVault('vault-account-update', { id: acct1Id, origins: ['alpha.example.com'] })).ok, true)
-  assert.equal((await bench.callVault('vault-signup-answer', { id: gammaAsk.id, choice: 'allow-once' })).ok, true)
-  const racedUpdateRes = await racedUpdate
-  assert.match(racedUpdateRes, /not authorized/i)
+  assert.match(expandAllowed, /Cannot add new origins/i)
   assert.deepEqual((await bench.callVault('vault-accounts-list')).value.accounts.find(a => a.id === acct1Id).origins, ['alpha.example.com'])
+
+  const expandHttp = await bench.tool({
+    action: 'update',
+    accountId: acct1Id,
+    origins: ['alpha.example.com', 'http://alpha.example.com'],
+  }, 'b2')
+  assert.match(expandHttp, /Cannot add new origins/i)
+  assert.deepEqual(bench.rt.vaultSignupAsksView(), {})
+
+  // Narrowing existing origins via update is still allowed.
+  assert.equal((await bench.callVault('vault-account-update', { id: acct1Id, origins: ['alpha.example.com', 'beta.example.com'] })).ok, true)
+  const narrowed = await bench.tool({ action: 'update', accountId: acct1Id, origins: ['alpha.example.com'] }, 'b2')
+  assert.match(narrowed, /Updated account/)
+  assert.deepEqual((await bench.callVault('vault-accounts-list')).value.accounts.find(a => a.id === acct1Id).origins, ['alpha.example.com'])
+
+  // Atomic cancellation vs rule persistence in answerVaultSignupAsk:
+  // If cancelled before the queued mutation writes, bot/stale is returned AND zero rules are persisted.
+  const racePrep = bench.tool({ action: 'prepare', origins: ['race.example.com'] }, 'b2')
+  const raceAsk = await waitForSignupAsk(bench.rt)
+  const releaseBlocker = Promise.withResolvers()
+  const blockerStarted = Promise.withResolvers()
+  const blocker = bench.rt.vaultStorage.mutate(async () => {
+    blockerStarted.resolve()
+    await releaseBlocker.promise
+  })
+  await blockerStarted.promise
+  const answerRace = bench.callVault('vault-signup-answer', { id: raceAsk.id, choice: 'always-allow' })
+  assert.equal(bench.rt.cancelApprovals('b2'), true)
+  releaseBlocker.resolve()
+  await blocker
+  const raceAnswerRes = await answerRace
+  assert.equal(raceAnswerRes.ok, false)
+  assert.equal(raceAnswerRes.error.code, 'bot/stale')
+  assert.match(await racePrep, /cancelled/i)
+  const rulesAfterRace = (await bench.callVault('vault-accounts-list')).value.signupRules
+  assert.equal(rulesAfterRace.some(r => r.site === 'race.example.com'), false, 'cancelled ask must not persist a signup rule')
 
   // Multi-origin defense: always-allow on alpha.example.com must NOT auto-allow adding evil.example.com!
   const multiPrep = bench.tool({ action: 'prepare', origins: ['alpha.example.com', 'evil.example.com'] }, 'b2')
@@ -511,13 +538,13 @@ test('4-state signup approval policy works for allow-once, always-allow, deny-on
   assert.match(hardRejected, /permanently denied/i)
   assert.deepEqual(bench.rt.vaultSignupAsksView(), {})
 
-  // Attempt to sneak blocked.example.com via vault_account(update) on existing agent-owned account is also hard-rejected!
+  // Attempt to sneak blocked.example.com via vault_account(update) on existing agent-owned account is unconditionally refused!
   const sneaked = await bench.tool({
     action: 'update',
     accountId: acct1Id,
     origins: ['alpha.example.com', 'blocked.example.com'],
   }, 'b2')
-  assert.match(sneaked, /permanently denied/i)
+  assert.match(sneaked, /Cannot add new origins/i)
 
   // Revoking the deny rule removes it from signupRules.
   const rulesNow = (await bench.callVault('vault-accounts-list')).value.signupRules
@@ -590,15 +617,44 @@ test('capture_totp and capture_recovery bridge Worker -> Host storage without ev
   assert.equal(resolvedTotp.ok, true)
   assert.match(resolvedTotp.value, /^\d{6}$/)
 
-  const resolvedRec = await bench.rt.vaultResolveCredential({
+  // Sequential recovery_code fills consume code 0, then code 1, then report exhausted —
+  // while spent codes remain permanently redacted and flagged by containsVaultPlaintext.
+  const resolvedRec1 = await bench.rt.vaultResolveCredential({
     botId: 'b2',
     accountId,
     field: 'recovery_code',
     pageOrigin: 'https://work.example.com',
     frameOrigin: 'https://work.example.com',
   })
-  assert.equal(resolvedRec.ok, true)
-  assert.equal(resolvedRec.value, rec1)
+  assert.equal(resolvedRec1.ok, true)
+  assert.equal(resolvedRec1.value, rec1)
+
+  const resolvedRec2 = await bench.rt.vaultResolveCredential({
+    botId: 'b2',
+    accountId,
+    field: 'recovery_code',
+    pageOrigin: 'https://work.example.com',
+    frameOrigin: 'https://work.example.com',
+  })
+  assert.equal(resolvedRec2.ok, true)
+  assert.equal(resolvedRec2.value, rec2)
+
+  const resolvedRec3 = await bench.rt.vaultResolveCredential({
+    botId: 'b2',
+    accountId,
+    field: 'recovery_code',
+    pageOrigin: 'https://work.example.com',
+    frameOrigin: 'https://work.example.com',
+  })
+  assert.equal(resolvedRec3.ok, false)
+  assert.equal(resolvedRec3.code, 'recovery_codes_exhausted')
+  assert.match(resolvedRec3.message, /already been used/i)
+
+  // Spent recovery codes stay redacted and detected by containsVaultPlaintext.
+  assert.equal(bench.rt.redactSecrets(`spent ${rec1} and ${rec2}`), 'spent [secret:VAULT_RECOVERY] and [secret:VAULT_RECOVERY]')
+  assert.equal(bench.rt.containsVaultPlaintext(`spent ${rec1}`), true)
+  assert.equal(bench.rt.containsVaultPlaintext(`spent ${rec2}`), true)
+  assert.equal((await bench.callVault('vault-accounts-list')).value.accounts.find(a => a.id === accountId).recoveryCodesCount, 0)
 
   // Cross-origin iframe, phishing page, non-HTTPS, and unauthorized Bot are all hard-rejected.
   assert.equal((await bench.rt.vaultResolveCredential({

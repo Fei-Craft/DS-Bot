@@ -298,6 +298,16 @@ export function install(rt) {
         const ids = [exec?.agent?.id, exec?.agent?.session?.id]
         return !ids.some(id => id !== undefined && rt.taskOwners?.has(id) === true) && rt.inScheduledCheck?.() !== true
       },
+      isGroupSession: exec => {
+        const ids = [exec?.agent?.id, exec?.agent?.session?.header?.id, exec?.agent?.session?.id]
+          .filter(id => id !== undefined && id !== null)
+        return ids.some(id => (
+          rt.isGroupSession?.(id) === true
+          || rt.groupOwners?.has?.(id) === true
+          || rt.taskOwners?.get?.(id)?.roomId !== undefined
+          || rt.pastOwners?.get?.(id)?.roomId !== undefined
+        ))
+      },
       completeFor: rt.config.browserComplete
         ? () => rt.config.browserComplete
         : exec => sessionComplete(rt.ctx, exec, rt),
@@ -306,11 +316,21 @@ export function install(rt) {
           ? rt.vaultResolveCredential(req)
           : Promise.resolve({ ok: false, code: 'unavailable', message: 'Account vault is unavailable.' })
       ),
-      vaultHintForOrigin: (botId, origin) => (
-        typeof rt.vaultAccountsForOrigin === 'function'
-          ? rt.vaultAccountsForOrigin(botId, origin)
-          : Promise.resolve(null)
-      ),
+      vaultHintForOrigin: async (botId, origin, callCtx) => {
+        if (typeof rt.vaultAccountsForOrigin !== 'function') return null
+        const accounts = await rt.vaultAccountsForOrigin(botId, origin)
+        if (!Array.isArray(accounts)) return null
+        if (callCtx?.isGroup === true) {
+          // Strip parent origins before crossing Worker IPC in group sessions so group transcripts never expose parent domains.
+          return {
+            isGroup: true,
+            accounts: accounts.map(acct => (
+              acct?.parent ? { ...acct, parent: { ...acct.parent, origins: [] } } : acct
+            )),
+          }
+        }
+        return accounts
+      },
       keyOf,
       ...(resolvedOpenSession ? { openSession: resolvedOpenSession } : {}),
     })

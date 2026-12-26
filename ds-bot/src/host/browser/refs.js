@@ -73,18 +73,18 @@ export const toolDefs = [
   {
     name: 'browser_type',
     needsBrowser: true,
-    description: 'Fill an element by its ARIA ref with text or a saved vault credential (mutually exclusive), optionally pressing Enter.',
+    description: 'Fill an element by ARIA ref with text or a vault credential, optionally pressing Enter.',
     parameters: {
       ref: REF,
-      text: { type: 'string', description: 'Text to enter (mutually exclusive with credential)' },
+      text: { type: 'string', description: 'Text to enter (omit with credential)' },
       credential: {
         type: 'object',
         additionalProperties: false,
         properties: {
-          accountId: { type: 'string', required: true, description: 'Vault account id' },
-          field: { type: 'string', required: true, enum: ['username', 'password', 'totp', 'recovery_code'], description: 'Credential field to blind-fill' },
+          accountId: { type: 'string', required: true, description: 'Account id' },
+          field: { type: 'string', required: true, enum: ['username', 'password', 'totp', 'recovery_code'], description: 'Field' },
         },
-        description: 'Blind-fill a saved vault account field instead of text (mutually exclusive with text).',
+        description: 'Vault credential to blind-fill instead of text',
       },
       submit: { type: 'boolean', description: 'Press Enter after filling' },
     },

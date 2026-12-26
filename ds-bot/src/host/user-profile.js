@@ -995,7 +995,7 @@ export function install(rt) {
       if (!hit.hasSpecificHit) continue
       const qualified = hit.hits >= 2
         ? (hit.covers >= 0.25 || hit.queryCover >= 0.25 || hit.score >= 1.5)
-        : (hit.bestDf <= 2 && (hit.covers >= 0.2 || hit.score >= 0.5))
+        : (hit.bestDf <= 2 && (hit.covers >= 0.2 || hit.queryCover >= 0.25 || hit.score >= 0.5))
       if (!qualified) continue
       const textLen = hit.entry.key.length + formatProfileValue(hit.entry.value).length + 4
       if (picked.length > 0 && usedChars + textLen > maxChars) continue
@@ -1164,14 +1164,21 @@ export function install(rt) {
       }
 
       // 2. Converge unpinned synonym keys onto canonical keys.
+      // Track each canonical entry's original source `updatedAt` so migrating an older
+      // alias first never stamps `at` over it and blocks a newer second alias from winning.
+      const effectiveUpdatedAt = new Map(
+        Array.from(draft.entries(), ([k, entry]) => [k, entry.updatedAt ?? 0]),
+      )
       for (const [key, entry] of Array.from(draft.entries())) {
         if (entry.pinned === true) continue
         const canonical = canonicalizeSynonymKey(key)
         if (canonical === undefined || canonical === key) continue
         const { at, time } = nextJournalStamp()
         const aliasSnap = cloneEntry(entry)
+        const aliasTime = effectiveUpdatedAt.get(key) ?? aliasSnap.updatedAt ?? 0
         const target = draft.get(canonical)
         draft.delete(key)
+        effectiveUpdatedAt.delete(key)
         retiredRows.push({ id: randomUUID(), time, at, key, why: 'merged', into: canonical, record: aliasSnap })
         if (target === undefined) {
           const moved = {
@@ -1182,6 +1189,7 @@ export function install(rt) {
             revision: (aliasSnap.revision ?? 0) + 1,
           }
           draft.set(canonical, moved)
+          effectiveUpdatedAt.set(canonical, aliasTime)
           journalRows.push({
             id: randomUUID(),
             time,
@@ -1208,14 +1216,18 @@ export function install(rt) {
           })
         } else {
           const targetBefore = cloneEntry(target)
+          const targetTime = effectiveUpdatedAt.get(canonical) ?? target.updatedAt ?? 0
           const combinedTags = normalizeTags([...(target.tags ?? []), ...(aliasSnap.tags ?? [])])
           let nextValue = target.value
           let nextKind = target.kind
+          let nextEffectiveTime = targetTime
           if (target.kind === 'list' && aliasSnap.kind === 'list') {
             nextValue = normalizeProfileValue(mergeBoundedList(target.value, aliasSnap.value), 'list', canonical).value
-          } else if ((aliasSnap.updatedAt ?? 0) > (target.updatedAt ?? 0)) {
+            nextEffectiveTime = Math.max(targetTime, aliasTime)
+          } else if (aliasTime > targetTime) {
             nextValue = aliasSnap.value
             nextKind = aliasSnap.kind
+            nextEffectiveTime = aliasTime
           }
           const combined = {
             ...targetBefore,
@@ -1237,6 +1249,7 @@ export function install(rt) {
             }
           }
           draft.set(canonical, combined)
+          effectiveUpdatedAt.set(canonical, nextEffectiveTime)
           journalRows.push({
             id: randomUUID(),
             time,
@@ -1353,17 +1366,17 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'user_profile',
-    description: 'Read, search, set, or delete structured cross-Bot User Profile KV entries about the human user (canonical namespaces: identity.*, work.*, prefs.*, boundaries.*; open facets: interests.<slug>, context.<slug>, facts.<domain>.<slug>). Call get with no filters to inspect top-level namespace counts. Never store passwords, API keys, tokens, TOTP seeds, or credentials here.',
+    description: 'Read, search, set, or delete cross-Bot User Profile facts (identity.*, work.*, prefs.*, boundaries.*, interests.*, context.*, facts.*). Omit get filters for counts. Never store secrets.',
     parameters: {
-      action: { type: 'string', enum: ['get', 'search', 'set', 'delete'], required: true, description: 'get (exact key, prefix, tags, or namespace directory), search (Chinese/English BM25), set (create/update), or delete (remove)' },
-      key: { type: 'string', description: 'Hierarchical key (e.g. identity.language, work.os, prefs.communication.style, interests.tea, context.travel, facts.diet.allergies)' },
-      prefix: { type: 'string', description: 'Namespace prefix for action="get" (e.g. "prefs.", "work.")' },
-      query: { type: 'string', description: 'Search query for action="search"' },
-      tags: { type: 'array', items: { type: 'string' }, description: 'Filter tags for get/search, or tags to attach on set' },
-      value: { oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }], description: 'Value for action="set" (string for scalar/note, string[] for list)' },
-      kind: { type: 'string', enum: ['scalar', 'list', 'note'], description: 'Value kind for action="set" (inferred if omitted)' },
-      until: { oneOf: [{ type: 'string' }, { type: 'null' }], description: 'Optional YYYY-MM-DD expiry date for temporary context.* entries; pass "" or null to clear' },
-      reason: { type: 'string', description: 'Brief reason recorded in journal.jsonl for user review/undo' },
+      action: { type: 'string', enum: ['get', 'search', 'set', 'delete'], required: true },
+      key: { type: 'string', description: 'e.g. identity.language' },
+      prefix: { type: 'string', description: 'Prefix for get' },
+      query: { type: 'string', description: 'Search query' },
+      tags: { type: 'array', items: { type: 'string' }, description: 'Filter/set tags' },
+      value: { oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }], description: 'Value for set' },
+      kind: { type: 'string', enum: ['scalar', 'list', 'note'] },
+      until: { oneOf: [{ type: 'string' }, { type: 'null' }], description: 'YYYY-MM-DD' },
+      reason: { type: 'string', description: 'Journal reason' },
     },
     output,
     async execute(args, exec) {

@@ -97,6 +97,9 @@ export function scrubSecretText(text, secret) {
   try {
     const encoded = encodeURIComponent(secret)
     if (encoded.length >= 4) variants.add(encoded)
+    // Match RFC 3986 / secrets.js encodeUrlComponent so URL-encoded !'()* forms are also scrubbed.
+    const rfc3986 = encoded.replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+    if (rfc3986.length >= 4) variants.add(rfc3986)
   } catch {}
   let out = text
   for (const variant of [...variants].sort((a, b) => b.length - a.length)) {
@@ -186,6 +189,63 @@ export function inspectCredentialTarget(el, { field }) {
         reason: `Refused to fill "${field}" into <input type="${effectiveType}">.`,
         docOrigin,
         docUrl,
+      }
+    }
+    if (field === 'recovery_code') {
+      const nonAuthTypes = new Set(['search', 'url', 'email', 'tel'])
+      if (nonAuthTypes.has(effectiveType)) {
+        return {
+          ok: false,
+          code: 'invalid-target',
+          reason: `Refused to fill recovery_code into <input type="${effectiveType}">. Use a recovery/2FA code input or call browser_handoff.`,
+          docOrigin,
+          docUrl,
+        }
+      }
+      const recoveryRe = /(?:recovery|backup|scratch|emergency|2fa|mfa|totp|otp|one.?time|passcode|verif(?:y|ication)|auth(?:enticat|code)|security.?code|\bcode\b|恢复码|备用码|备用|验证码|动态码|安全码|两步|双因素)/i
+      const attrsText = [
+        el.getAttribute('autocomplete') ?? '',
+        el.getAttribute('name') ?? '',
+        el.getAttribute('id') ?? '',
+        el.getAttribute('placeholder') ?? '',
+        el.getAttribute('aria-label') ?? '',
+        el.getAttribute('title') ?? '',
+        el.getAttribute('data-testid') ?? '',
+      ].join(' ')
+      let labelText = ''
+      if (el.labels) {
+        try { labelText += ' ' + Array.from(el.labels).map(n => n?.innerText || n?.textContent || '').join(' ') } catch {}
+      }
+      const closestLabel = el.closest?.('label')
+      if (closestLabel) labelText += ' ' + (closestLabel.innerText || closestLabel.textContent || '')
+      const labelledBy = String(el.getAttribute('aria-labelledby') ?? '').trim()
+      if (labelledBy && el.ownerDocument?.getElementById) {
+        for (const lid of labelledBy.split(/\s+/)) {
+          const refNode = el.ownerDocument.getElementById(lid)
+          if (refNode) labelText += ' ' + (refNode.innerText || refNode.textContent || '')
+        }
+      }
+      const formCtx = el.closest?.('form, fieldset, [role="dialog"]')
+      let formText = ''
+      if (formCtx?.querySelectorAll) {
+        formText = Array.from(formCtx.querySelectorAll('legend, h1, h2, h3, h4'))
+          .slice(0, 6)
+          .map(n => n?.innerText || n?.textContent || '')
+          .join(' ')
+          .slice(0, 300)
+      }
+      const hasRecoverySemantics = acTokens.includes('one-time-code')
+        || recoveryRe.test(attrsText)
+        || recoveryRe.test(labelText)
+        || recoveryRe.test(formText)
+      if (!hasRecoverySemantics) {
+        return {
+          ok: false,
+          code: 'invalid-target',
+          reason: 'Refused to fill recovery_code into an input without recovery/backup/2FA code semantics. Use a recovery code field or call browser_handoff.',
+          docOrigin,
+          docUrl,
+        }
       }
     }
   }
@@ -367,7 +427,7 @@ function oneLine(value) {
  * saved accounts match the current page origin OR the page has password/2FA inputs.
  * Returns empty string on ordinary pages (0 extra tokens).
  */
-export function formatVaultHint({ origin, accounts = [], hasPasswordField = false, hasOtpField = false }) {
+export function formatVaultHint({ origin, accounts = [], hasPasswordField = false, hasOtpField = false, isGroup = false }) {
   const list = Array.isArray(accounts) ? accounts : []
   if (list.length === 0 && !hasPasswordField && !hasOtpField) return ''
   let host = ''
@@ -378,7 +438,7 @@ export function formatVaultHint({ origin, accounts = [], hasPasswordField = fals
       const id = oneLine(acct.id)
       const parts = [oneLine(acct.authMethod || 'password')]
       if (acct.parentAccountId) {
-        const parentOrigin = Array.isArray(acct.parent?.origins) && acct.parent.origins[0]
+        const parentOrigin = !isGroup && Array.isArray(acct.parent?.origins) && acct.parent.origins[0]
           ? `(${oneLine(acct.parent.origins[0])})`
           : ''
         parts.push(`parent=${oneLine(acct.parentAccountId)}${parentOrigin}`)

@@ -506,8 +506,10 @@ export function install(rt) {
           }
         }
       }
-      if (Array.isArray(creds.recoveryCodes)) {
-        for (const code of creds.recoveryCodes) {
+      const pushRecoveryCodes = (codes) => {
+        if (!Array.isArray(codes)) return
+        for (const item of codes) {
+          const code = typeof item === 'string' ? item : item?.code
           if (typeof code === 'string' && code.length >= MIN_VALUE) {
             out.push({ name: 'VAULT_RECOVERY', value: code })
             const compact = code.replace(/[\s-]+/g, '')
@@ -517,6 +519,8 @@ export function install(rt) {
           }
         }
       }
+      pushRecoveryCodes(creds.recoveryCodes)
+      pushRecoveryCodes(creds.usedRecoveryCodes)
     }
     return out
   }
@@ -529,13 +533,17 @@ export function install(rt) {
         const compact = creds.totp.secret.replace(/[\s-]+/g, '').toUpperCase().replace(/=+$/, '')
         if (compact.length >= WHOLE_VALUE) out.add(compact)
       }
-      if (Array.isArray(creds.recoveryCodes)) {
-        for (const code of creds.recoveryCodes) {
+      const pushCompactRecovery = (codes) => {
+        if (!Array.isArray(codes)) return
+        for (const item of codes) {
+          const code = typeof item === 'string' ? item : item?.code
           if (typeof code !== 'string') continue
           const compact = code.replace(/[\s-]+/g, '').toUpperCase()
           if (compact.length >= WHOLE_VALUE) out.add(compact)
         }
       }
+      pushCompactRecovery(creds.recoveryCodes)
+      pushCompactRecovery(creds.usedRecoveryCodes)
     }
     return [...out]
   }

@@ -570,25 +570,6 @@ export function install(rt) {
     [...pendingSignupAsks.values()].map(ask => [ask.id, publicAskOf(ask)]),
   )
 
-  const upsertSignupRules = async (botId, sites, decision) => mutateVault(({ signupRules, setSignupRules }) => {
-    const now = Date.now()
-    const siteSet = new Set(sites)
-    const next = signupRules.filter(rule => !(rule.botId === botId && siteSet.has(rule.site)))
-    for (const site of sites) {
-      const existing = signupRules.find(rule => rule.botId === botId && rule.site === site)
-      next.push({
-        id: existing?.id ?? `rule_${randomBytes(6).toString('hex')}`,
-        botId,
-        site,
-        decision,
-        createdAt: existing?.createdAt ?? now,
-        updatedAt: now,
-      })
-    }
-    setSignupRules(next)
-    return next
-  })
-
   async function answerVaultSignupAsk(askId, choice) {
     const normalizedChoice = String(choice ?? '').trim()
     if (!SIGNUP_CHOICE_SET.has(normalizedChoice)) {
@@ -600,24 +581,46 @@ export function install(rt) {
       throw codedError('bot/stale', 'This signup approval request is no longer open.')
     }
     ask.answering = true
-    try {
-      if (normalizedChoice === 'always-allow' || normalizedChoice === 'always-deny') {
-        await upsertSignupRules(
-          ask.botId,
-          ask.sites,
-          normalizedChoice === 'always-allow' ? 'allow' : 'deny',
-        )
+    if (normalizedChoice === 'always-allow' || normalizedChoice === 'always-deny') {
+      const decision = normalizedChoice === 'always-allow' ? 'allow' : 'deny'
+      try {
+        await mutateVault(({ signupRules, setSignupRules }) => {
+          // Check cancellation inside the serialized mutation right before writing so a
+          // cancellation before commit aborts with bot/stale without persisting any rule.
+          if (pendingSignupAsks.get(key) !== ask) {
+            throw codedError('bot/stale', 'This signup approval request is no longer open.')
+          }
+          const now = Date.now()
+          const siteSet = new Set(ask.sites)
+          const next = signupRules.filter(rule => !(rule.botId === ask.botId && siteSet.has(rule.site)))
+          for (const site of ask.sites) {
+            const existing = signupRules.find(rule => rule.botId === ask.botId && rule.site === site)
+            next.push({
+              id: existing?.id ?? `rule_${randomBytes(6).toString('hex')}`,
+              botId: ask.botId,
+              site,
+              decision,
+              createdAt: existing?.createdAt ?? now,
+              updatedAt: now,
+            })
+          }
+          setSignupRules(next)
+          return next
+        })
+      } catch (error) {
+        if (pendingSignupAsks.get(key) === ask) {
+          ask.answering = false
+        }
+        throw error
       }
-    } catch (error) {
-      if (pendingSignupAsks.get(key) === ask) ask.answering = false
-      throw error
     }
-    if (pendingSignupAsks.get(key) !== ask) {
-      throw codedError('bot/stale', 'This signup approval request is no longer open.')
+    // Once a persistent rule has committed, never throw bot/stale even if cancellation
+    // raced during disk persistence; settle the ask if it is still open.
+    if (pendingSignupAsks.get(key) === ask) {
+      pendingSignupAsks.delete(key)
+      rt.inboxChanged?.()
+      ask.resolve({ choice: normalizedChoice })
     }
-    pendingSignupAsks.delete(key)
-    rt.inboxChanged?.()
-    ask.resolve({ choice: normalizedChoice })
   }
 
   const cancelPendingAsk = (ask) => {
@@ -803,10 +806,63 @@ export function install(rt) {
         return { ok: false, code: 'totp_error', message: 'Could not compute a TOTP code for this account.' }
       }
     } else if (field === 'recovery_code') {
-      if (!Array.isArray(creds.recoveryCodes) || creds.recoveryCodes.length === 0) {
-        return { ok: false, code: 'missing_credential', message: 'No recovery codes are saved on this account.' }
+      // Consume one single-use recovery code atomically inside the serialized vault
+      // mutation and move it to `usedRecoveryCodes` so spent codes stay redacted forever.
+      try {
+        return await mutateVault(({ accounts, setAccounts }) => {
+          const idx = accounts.findIndex(acc => acc.id === accountId)
+          if (idx === -1) return { ok: false, code: 'not_found', message: 'Account not found.' }
+          const current = accounts[idx]
+          if (!canAccessAccount(current, botId)) {
+            return { ok: false, code: 'forbidden', message: 'This Bot is not authorized to use this account.' }
+          }
+          if (current.status === 'disabled') {
+            return { ok: false, code: 'account_disabled', message: 'This account is disabled.' }
+          }
+          if (!originMatchesAccount(pageOrigin, current.origins) || !originMatchesAccount(frameOrigin, current.origins)) {
+            return {
+              ok: false,
+              code: 'origin_mismatch',
+              message: 'Current page origin or frame origin does not match the domains bound to this account.',
+            }
+          }
+          const currentCreds = current.credentials ?? {}
+          const remaining = Array.isArray(currentCreds.recoveryCodes) ? currentCreds.recoveryCodes : []
+          const used = Array.isArray(currentCreds.usedRecoveryCodes) ? [...currentCreds.usedRecoveryCodes] : []
+          if (remaining.length === 0) {
+            if (used.length > 0) {
+              return {
+                ok: false,
+                code: 'recovery_codes_exhausted',
+                message: 'All recovery codes for this account have already been used. Add fresh recovery codes in Settings → Secrets.',
+              }
+            }
+            return { ok: false, code: 'missing_credential', message: 'No recovery codes are saved on this account.' }
+          }
+          const [consumed, ...rest] = remaining
+          if (!used.includes(consumed)) used.push(consumed)
+          const now = Date.now()
+          const nextAccount = {
+            ...current,
+            updatedAt: now,
+            lastUsedAt: now,
+            credentials: {
+              ...currentCreds,
+              recoveryCodes: rest,
+              usedRecoveryCodes: used,
+            },
+          }
+          const nextAccounts = [...accounts]
+          nextAccounts[idx] = nextAccount
+          setAccounts(nextAccounts)
+          return { ok: true, value: consumed, accountId: current.id, field }
+        })
+      } catch (error) {
+        if (error?.code === 'bot/read-only') {
+          return { ok: false, code: 'vault_read_only', message: error.message }
+        }
+        return { ok: false, code: 'vault_unavailable', message: error?.message ?? 'Could not consume recovery code.' }
       }
-      value = creds.recoveryCodes[0]
     }
     noteAccountUsed(account.id)
     return { ok: true, value, accountId: account.id, field }
@@ -816,23 +872,21 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'vault_account',
-    description: 'Manage opaque website/service account handles in Account Vault without ever seeing passwords or 2FA seeds. Actions: "list" (list accounts you can use), "prepare" (request signup approval if needed, generate a blind password, and save as pending_signup before filling forms), "confirm" (promote pending_signup to active), "update" (update metadata/derivation on an agent-owned account), "capture_totp" (blind-capture a 2FA QR/setup key from the browser directly into encrypted storage), "capture_recovery" (blind-capture recovery codes from the browser). Use browser_type with credential: { accountId, field } to blind-fill.',
+    description: 'Manage blind website account handles (no secrets exposed). Actions: list, prepare (approval + blind password), confirm, update (agent accounts; cannot add origins), capture_totp, capture_recovery. Fill via browser_type credential.',
     parameters: {
       action: {
         type: 'string',
         required: true,
         enum: ['list', 'prepare', 'confirm', 'update', 'capture_totp', 'capture_recovery'],
-        description: 'Vault account operation to perform',
       },
-      accountId: { type: 'string', description: 'Account handle (for confirm, update, capture_totp, capture_recovery)' },
-      origins: { type: 'array', items: { type: 'string' }, description: 'Bound domains/origins (for prepare, update, or optional filter for list)' },
-      identifier: { type: 'string', description: 'Username or email identifier (for prepare, confirm, update)' },
-      label: { type: 'string', description: 'Short label for the account (for prepare, confirm, update)' },
-      authMethod: { type: 'string', enum: ACCOUNT_AUTH_METHODS, description: 'Authentication method: password (default), oauth, or magic_link' },
-      parentAccountId: { type: 'string', description: 'Parent account handle (e.g. email account used to register, or OAuth identity provider account)' },
+      accountId: { type: 'string', description: 'Account handle' },
+      origins: { type: 'array', items: { type: 'string' }, description: 'Site origins (update cannot add)' },
+      identifier: { type: 'string', description: 'Username/email' },
+      label: { type: 'string' },
+      authMethod: { type: 'string', enum: ACCOUNT_AUTH_METHODS },
+      parentAccountId: { type: 'string', description: 'Parent handle' },
       passwordPolicy: {
         type: 'object',
-        description: 'Optional password policy for prepare: { length?, symbols?, requireClasses? }',
         additionalProperties: false,
         properties: {
           length: { type: 'integer' },
@@ -840,7 +894,7 @@ export function install(rt) {
           requireClasses: { type: 'array', items: { type: 'string' } },
         },
       },
-      ref: { type: 'string', description: 'Optional browser ARIA ref for capture_totp / capture_recovery (omit to auto-scan the active page)' },
+      ref: { type: 'string', description: 'ARIA ref for capture_*' },
     },
     output,
     async execute(args, exec) {
@@ -1051,28 +1105,13 @@ export function install(rt) {
         } catch (error) {
           return error.message
         }
-        // Any newly added origin on an existing account must pass the 4-state policy so
-        // prompt injection cannot expand an account's bound origins to an attacker site.
-        const authorizedAddedOrigins = new Set()
+        // Agents may never expand bound origins on an existing account via update
+        // (even with an always-allow signup rule); only the user can add origins in Settings.
         if (nextOrigins !== undefined) {
           const existingSet = new Set(snapshot.origins)
           const addedOrigins = nextOrigins.filter(origin => !existingSet.has(origin))
           if (addedOrigins.length > 0) {
-            const auth = await authorizeSites({
-              botId,
-              sessionId,
-              roomId,
-              callId: exec.callId,
-              activityTurn,
-              origins: addedOrigins,
-              identifier: inGroup ? '' : snapshot.identifier,
-              label: inGroup ? '' : snapshot.label,
-              parentAccountId: snapshot.parentAccountId,
-              authMethod: nextAuthMethod ?? snapshot.authMethod,
-              signal: exec.signal,
-            })
-            if (!auth.allowed) return auth.reason
-            for (const origin of addedOrigins) authorizedAddedOrigins.add(origin)
+            return `Cannot add new origins (${addedOrigins.join(', ')}) to an existing account via update. Only the user can expand bound origins in Settings → Secrets.`
           }
         }
         try {
@@ -1085,14 +1124,13 @@ export function install(rt) {
             if (current.owner !== 'agent') {
               throw codedError('bot/refused', 'Only the user can edit user-owned accounts in Settings → Secrets.')
             }
-            // Re-verify inside the serialized mutation so a concurrent origin removal
-            // cannot be silently re-added without passing signup authorization.
+            // Re-verify inside the serialized mutation so concurrent origin narrowing
+            // can never be undone by an agent update.
             if (nextOrigins !== undefined) {
               const currentOriginSet = new Set(current.origins)
-              for (const origin of nextOrigins) {
-                if (!currentOriginSet.has(origin) && !authorizedAddedOrigins.has(origin)) {
-                  throw codedError('bot/refused', `Origin "${origin}" was not authorized for this account update.`)
-                }
+              const addedOrigins = nextOrigins.filter(origin => !currentOriginSet.has(origin))
+              if (addedOrigins.length > 0) {
+                throw codedError('bot/refused', `Cannot add new origins (${addedOrigins.join(', ')}) to an existing account via update. Only the user can expand bound origins in Settings → Secrets.`)
               }
             }
             let nextParent = current.parentAccountId ?? null

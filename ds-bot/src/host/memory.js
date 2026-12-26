@@ -2624,7 +2624,7 @@ export function install(rt) {
       picked.push({ line, id, shownKey: shownKeyOf(entry.scopeKey, id, entry.text) })
     }
     if (typeof rt.userProfileRecall === 'function') {
-      const profileHits = await rt.userProfileRecall(query, { maxEntries: AUTO_RECALL_MAX, maxChars: 800 }).catch(() => [])
+      const profileHits = await rt.userProfileRecall(query, { maxEntries: AUTO_RECALL_MAX, maxChars: 800, excludeAlways: true }).catch(() => [])
       for (const hit of profileHits) {
         const valueText = Array.isArray(hit.value) ? hit.value.join(', ') : String(hit.value ?? '')
         if (ownSnap.includes(`- ${hit.key}: ${valueText}`)) continue

@@ -3,7 +3,7 @@
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { openIsolatedBotBrowser } from './worker-client.js'
-import { gateScope } from './gate.js'
+import { callContextScope, gateScope } from './gate.js'
 
 export const browserOutput = {
   schema: {
@@ -69,9 +69,9 @@ const DEFAULT_CAP_RECLAIM_DELAY_MS = 30_000
 
 /**
  * @param {any} ctx
- * @param {{ toolDefs: any[], defineTool: Function, keyOf: (exec: any) => Promise<string|undefined>, profileRoot: string, downloadRoot?: string, downloadRoots?: (botId: string) => Promise<string[]>, uploadRoots?: (botId: string) => Promise<string[]>, headless: boolean, playwrightUrl?: string, executablePath?: string, actionTimeout?: number, downloadGraceMs?: number, idleTimeoutMs?: number, maxSessions?: number, capReclaimDelayMs?: number, authorize?: (exec: any, botId: string, action: any) => Promise<void>, canHandoff?: (exec: any) => boolean, completeFor?: (exec: any) => Function, connect?: (botId: string, downloadRoots?: string[]) => Promise<string>, getHold?: (botId: string) => any, onHold?: (botId: string, hold: any) => void, subscribeHolds?: (listener: (botId: string, hold: any) => void) => (() => void) | undefined, onPreStep?: (fn: (payload: { agent: any, signal?: AbortSignal }) => Promise<void>) => (() => void) | undefined, resolveCredential?: (req: { botId: string, accountId: string, field: string, pageOrigin: string, frameOrigin: string, signal?: AbortSignal }) => Promise<any>, vaultHintForOrigin?: (botId: string, origin: string) => Promise<any>, openSession?: typeof openIsolatedBotBrowser, api?: object, register?: (tool: any) => void }} options
+ * @param {{ toolDefs: any[], defineTool: Function, keyOf: (exec: any) => Promise<string|undefined>, profileRoot: string, downloadRoot?: string, downloadRoots?: (botId: string) => Promise<string[]>, uploadRoots?: (botId: string) => Promise<string[]>, headless: boolean, playwrightUrl?: string, executablePath?: string, actionTimeout?: number, downloadGraceMs?: number, idleTimeoutMs?: number, maxSessions?: number, capReclaimDelayMs?: number, authorize?: (exec: any, botId: string, action: any) => Promise<void>, canHandoff?: (exec: any) => boolean, isGroupSession?: (exec: any) => boolean, completeFor?: (exec: any) => Function, connect?: (botId: string, downloadRoots?: string[]) => Promise<string>, getHold?: (botId: string) => any, onHold?: (botId: string, hold: any) => void, subscribeHolds?: (listener: (botId: string, hold: any) => void) => (() => void) | undefined, onPreStep?: (fn: (payload: { agent: any, signal?: AbortSignal }) => Promise<void>) => (() => void) | undefined, resolveCredential?: (req: { botId: string, accountId: string, field: string, pageOrigin: string, frameOrigin: string, signal?: AbortSignal }) => Promise<any>, vaultHintForOrigin?: (botId: string, origin: string, callCtx?: { isGroup?: boolean }) => Promise<any>, openSession?: typeof openIsolatedBotBrowser, api?: object, register?: (tool: any) => void }} options
  */
-export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRoot, downloadRoot, downloadRoots, uploadRoots, headless, playwrightUrl, executablePath, actionTimeout, downloadGraceMs, idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS, maxSessions = DEFAULT_MAX_SESSIONS, capReclaimDelayMs = Math.min(idleTimeoutMs || DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_CAP_RECLAIM_DELAY_MS), authorize, canHandoff, completeFor, connect, getHold, onHold, subscribeHolds, onPreStep, resolveCredential, vaultHintForOrigin, openSession = openIsolatedBotBrowser, api, register }) {
+export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRoot, downloadRoot, downloadRoots, uploadRoots, headless, playwrightUrl, executablePath, actionTimeout, downloadGraceMs, idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS, maxSessions = DEFAULT_MAX_SESSIONS, capReclaimDelayMs = Math.min(idleTimeoutMs || DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_CAP_RECLAIM_DELAY_MS), authorize, canHandoff, isGroupSession, completeFor, connect, getHold, onHold, subscribeHolds, onPreStep, resolveCredential, vaultHintForOrigin, openSession = openIsolatedBotBrowser, api, register }) {
   const sessions = new Map()
   const closingSessions = new Map()
   const openedSessions = new Map()
@@ -439,7 +439,7 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
                     ? (req, cbSignal) => resolveCredential({ ...req, botId, ...(cbSignal ? { signal: cbSignal } : {}) })
                     : undefined,
                   vaultHintForOrigin: vaultHintForOrigin
-                    ? origin => vaultHintForOrigin(botId, origin)
+                    ? (origin, callCtx) => vaultHintForOrigin(botId, origin, callCtx ?? callContextScope.getStore())
                     : undefined,
                   logger: ctx?.logger,
                 })
@@ -516,7 +516,8 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
               if (disposed) throw new Error('The browser plugin is closed.')
               if (getHold?.(botId)?.by === 'user') throw new Error('The user has taken over this browser. Wait for them to give it back.')
               if (sessionEntry !== undefined && sessions.get(botId) !== sessionEntry) throw new Error('The browser session is closed.')
-              return saveShot(ctx, await gateScope.run(gate, () => spec.execute(args ?? {}, {
+              const callCtx = { isGroup: isGroupSession?.(exec) === true }
+              return saveShot(ctx, await callContextScope.run(callCtx, () => gateScope.run(gate, () => spec.execute(args ?? {}, {
                 botId,
                 profileDir: join(profileRoot, botId),
                 session,
@@ -528,7 +529,7 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
                   ...(canHandoff && !canHandoff(exec) ? { allowHandoff: false } : {}),
                 },
                 signal: exec.signal,
-              })))
+              }))))
             })
             pendingCalls.set(botId, running)
             try {

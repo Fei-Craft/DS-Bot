@@ -797,3 +797,86 @@ test('userProfileRoutes refuse remote === true on all 5 computer-only endpoints'
     )
   }
 })
+
+test('userProfileTidy preserves original updatedAt across multi-synonym merges so the newer alias wins', async (t) => {
+  const { home, rt, readJson, stop } = start()
+  t.after(() => stop())
+
+  // Seed two unpinned synonyms directly on disk with explicit original timestamps:
+  // `identity.city` sorts first alphabetically (older: updatedAt=100), while
+  // `identity.living_in` sorts second (newer: updatedAt=200).
+  mkdirSync(join(home, 'user-profile'), { recursive: true })
+  writeFileSync(join(home, 'user-profile', 'profile.json'), JSON.stringify({
+    version: 1,
+    entries: {
+      'identity.city': {
+        key: 'identity.city',
+        value: 'OldCity',
+        kind: 'scalar',
+        always: false,
+        tags: ['old'],
+        confidence: 0.9,
+        pinned: false,
+        until: null,
+        updatedAt: 100,
+        updatedBy: { kind: 'bot', botId: 'b2' },
+        revision: 1,
+      },
+      'identity.living_in': {
+        key: 'identity.living_in',
+        value: 'NewCity',
+        kind: 'scalar',
+        always: false,
+        tags: ['new'],
+        confidence: 0.9,
+        pinned: false,
+        until: null,
+        updatedAt: 200,
+        updatedBy: { kind: 'bot', botId: 'm1' },
+        revision: 1,
+      },
+    },
+  }, null, 2))
+
+  const res = await rt.tidyMemoryNow('user-profile')
+  assert.deepEqual(res, { expired: 0, merged: 2 })
+
+  const disk = readJson('profile.json')
+  assert.equal(disk.entries['identity.city'], undefined)
+  assert.equal(disk.entries['identity.living_in'], undefined)
+  assert.equal(disk.entries['identity.location'].value, 'NewCity')
+  assert.deepEqual(disk.entries['identity.location'].tags.sort(), ['new', 'old'])
+})
+
+test('autoRecall excludes always:true profile entries so they never starve non-always recall slots', async (t) => {
+  const { ctx, callRoute, stop } = start()
+  t.after(() => stop())
+
+  // Fill all 5 always:true slots with entries matching "kubernetes"
+  for (let i = 1; i <= ALWAYS_MAX_ENTRIES; i += 1) {
+    await callRoute('user-profile-set', {
+      key: `facts.k8s.rule_${i}`,
+      value: `kubernetes rule ${i}`,
+      always: true,
+    })
+  }
+  // Add a 6th non-always entry also matching "kubernetes"
+  await callRoute('user-profile-set', {
+    key: 'facts.k8s.cluster_region',
+    value: 'kubernetes production cluster runs in Tokyo',
+    tags: ['kubernetes'],
+    always: false,
+  })
+
+  const step = await runPreStep(ctx, 'b2', [
+    { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Check kubernetes deployment setup' }] },
+  ])
+  const ownMsg = step.messages.find(m => m.source?.kind === 'ds-bot-own-memory')
+  assert.ok(ownMsg)
+  assert.match(textOf(ownMsg), /facts\.k8s\.rule_1: kubernetes rule 1/)
+
+  const recallMsg = step.messages.find(m => m.source?.kind === 'ds-bot-memory-recall')
+  assert.ok(recallMsg, 'non-always matching profile entry must not be starved by 5 always:true entries')
+  assert.match(textOf(recallMsg), /\(user-profile · facts\.k8s\.cluster_region\) kubernetes production cluster runs in Tokyo/)
+  assert.doesNotMatch(textOf(recallMsg), /facts\.k8s\.rule_1/)
+})

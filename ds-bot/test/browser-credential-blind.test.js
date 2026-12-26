@@ -94,12 +94,12 @@ function mockCredentialPage({
     goto: async next => { currentUrl = next },
     evaluate: async (fn, arg) => {
       const src = String(fn)
-      if (src.includes('data-dsbot-shot-mask')) {
-        injectedStyles.push({ op: 'add', id: arg?.id, css: arg?.css })
-        return null
-      }
       if (src.includes('getElementById(id)?.remove()')) {
         injectedStyles.push({ op: 'remove', id: arg })
+        return null
+      }
+      if (src.includes('data-dsbot-shot-mask')) {
+        injectedStyles.push({ op: 'add', id: arg?.id, css: arg?.css })
         return null
       }
       if (src.includes('data-dsbot-aria-tok')) {
@@ -291,6 +291,14 @@ test('Layer 1 + Layer 2 + Layer 5: origin, frame chain, DOM semantics, payment, 
     tagName: tag.toUpperCase(),
     type: attrs.type ?? (tag === 'input' ? 'text' : undefined),
     isContentEditable: Boolean(opts.contentEditable),
+    labels: opts.labels ?? [],
+    closest: sel => {
+      if (sel === 'label' && opts.closestLabel) return { innerText: opts.closestLabel }
+      if (sel.includes('form') && opts.formHeading) {
+        return { querySelectorAll: () => [{ innerText: opts.formHeading }] }
+      }
+      return null
+    },
     getAttribute: name => (Object.hasOwn(attrs, name) ? attrs[name] : null),
     ownerDocument: { defaultView: { origin: 'https://app.example.test', location: { href: 'https://app.example.test/login' } } },
   })
@@ -303,6 +311,22 @@ test('Layer 1 + Layer 2 + Layer 5: origin, frame chain, DOM semantics, payment, 
   assert.equal(inspectCredentialTarget(fakeEl('div', { contenteditable: 'true' }, { contentEditable: true }), { field: 'password' }).ok, false)
   assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'hidden' }), { field: 'username' }).ok, false)
   assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text' }), { field: 'totp' }).ok, true)
+
+  // recovery_code semantics: reject non-auth types and arbitrary text inputs; allow recovery/backup/2FA/OTP inputs.
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', name: 'recovery_code' }), { field: 'recovery_code' }).ok, true)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', autocomplete: 'one-time-code' }), { field: 'recovery_code' }).ok, true)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', 'aria-label': 'Backup code' }), { field: 'recovery_code' }).ok, true)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', placeholder: 'Enter 2FA verification code' }), { field: 'recovery_code' }).ok, true)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'password', id: 'backupCode' }), { field: 'recovery_code' }).ok, true)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text' }, { closestLabel: '恢复码' }), { field: 'recovery_code' }).ok, true)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text' }, { formHeading: 'Use a recovery code' }), { field: 'recovery_code' }).ok, true)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'search', name: 'recovery_code' }), { field: 'recovery_code' }).ok, false)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'email', name: 'recovery_code' }), { field: 'recovery_code' }).ok, false)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'url', name: 'recovery_code' }), { field: 'recovery_code' }).ok, false)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'tel', name: 'recovery_code' }), { field: 'recovery_code' }).ok, false)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', name: 'q', placeholder: 'Search' }), { field: 'recovery_code' }).ok, false)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', name: 'title', 'aria-label': 'Post title' }), { field: 'recovery_code' }).ok, false)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', id: 'comment' }), { field: 'recovery_code' }).ok, false)
 
   page.setDomInfo(arg => inspectCredentialTarget(fakeEl('input', { type: 'text' }), arg))
   await assert.rejects(
@@ -400,6 +424,10 @@ test('Layer 3: error scrubbing, snapshot scrubbing, ARIA masking, and temporary 
   )
 
   assert.equal(scrubSecretText(`err ${encodeURIComponent(secret)} ok`, secret), 'err [redacted] ok')
+  // RFC 3986 percent-encoding of !'()* characters must also be scrubbed.
+  const rfcSecret = "Pw!a'b(c)d*e"
+  assert.equal(scrubSecretText('url=https://x.test/?p=Pw%21a%27b%28c%29d%2Ae&ok=1', rfcSecret), 'url=https://x.test/?p=[redacted]&ok=1')
+  assert.equal(scrubSecretText(`raw ${rfcSecret} end`, rfcSecret), 'raw [redacted] end')
 
   await errSession.close()
   await session.close()
@@ -466,10 +494,17 @@ test('Zero-bloat JIT Vault hint: 0 extra bytes on normal pages, compact 1-line h
   const signupSnap = await session.snapshotText()
   assert.match(signupSnap, /\[Vault: no saved account for newsite\.example\.test — .*vault_account\(prepare\)/)
 
-  // 4. Pure helper check for 2FA-only page.
+  // 4. Pure helper check for 2FA-only page and group-chat parent-origin redaction.
   const otpHint = formatVaultHint({ origin: 'https://sso.example.test', accounts: [], hasPasswordField: false, hasOtpField: true })
   assert.match(otpHint, /^\[Vault: 2FA field on sso\.example\.test/)
   assert.equal(formatVaultHint({ origin: 'https://plain.test', accounts: [], hasPasswordField: false, hasOtpField: false }), '')
+  const groupHint = formatVaultHint({
+    origin: 'https://vercel.example.test',
+    accounts: accountsByOrigin['https://vercel.example.test'],
+    isGroup: true,
+  })
+  assert.match(groupHint, /acct_vc_1\[oauth, parent=acct_gh_1\]/)
+  assert.doesNotMatch(groupHint, /github\.example\.test/, 'group-chat JIT hint must omit parent origin')
 
   await session.close()
 })
@@ -775,10 +810,21 @@ export const chromium = {
       if (req.field === 'totp') return { ok: true, value: '482910', accountId: req.accountId, field: req.field }
       return { ok: false, code: 'unknown', message: 'Unknown field' }
     },
-    vaultHintForOrigin: async (botId, origin) => {
+    isGroupSession: exec => exec?.isGroup === true,
+    vaultHintForOrigin: async (botId, origin, callCtx) => {
       assert.equal(botId, 'bot-isolated')
       if (origin === 'https://vault-demo.test') {
-        return [{ id: 'acct_demo', authMethod: 'password', parentAccountId: null, status: 'active', hasPassword: true, hasTotp: true, hasRecoveryCodes: false }]
+        const list = [{
+          id: 'acct_demo',
+          authMethod: 'oauth',
+          parentAccountId: 'acct_parent',
+          status: 'active',
+          hasPassword: true,
+          hasTotp: true,
+          hasRecoveryCodes: false,
+          parent: { id: 'acct_parent', origins: callCtx?.isGroup ? [] : ['parent-idp.example.test'], authMethod: 'password' },
+        }]
+        return callCtx?.isGroup ? { isGroup: true, accounts: list } : list
       }
       return []
     },
@@ -788,9 +834,14 @@ export const chromium = {
   const beforeOpen = await api.captureTotp('bot-isolated')
   assert.equal(beforeOpen.ok, false)
 
-  // Open page -> snapshot includes JIT [Vault: ...] hint.
-  const openRes = await tools.get('browser_open').execute({ url: 'https://vault-demo.test/login' }, {})
-  assert.match(openRes, /\[Vault: acct_demo\[password, has=password\+totp\]/)
+  // Open page from private session -> snapshot includes JIT [Vault: ...] hint with parent origin.
+  const openRes = await tools.get('browser_open').execute({ url: 'https://vault-demo.test/login' }, { isGroup: false })
+  assert.match(openRes, /\[Vault: acct_demo\[oauth, parent=acct_parent\(parent-idp\.example\.test\), has=password\+totp\]/)
+
+  // Snapshot on same shared Bot browser from a group session omits parent origin.
+  const groupSnap = await tools.get('browser_snapshot').execute({}, { isGroup: true })
+  assert.match(groupSnap, /\[Vault: acct_demo\[oauth, parent=acct_parent, has=password\+totp\]/)
+  assert.doesNotMatch(groupSnap, /parent-idp\.example\.test/)
 
   // 1. Direct browser_type blind password fill via Worker IPC (Host binds botId = 'bot-isolated').
   const typeRes = await tools.get('browser_type').execute({
@@ -951,6 +1002,40 @@ test('Real Chromium E2E: blind password fill, show-password eye attack blocked i
         <h1>Manual 2FA Setup</h1>
         <p>Enter this setup key into your authenticator app:</p>
         <code id="setup-key">JBSW Y3DP EHPK 3PXP</code>
+      </body></html>`)
+      return
+    }
+    if (req.url === '/shadow-login') {
+      res.setHeader('content-type', 'text/html; charset=utf-8')
+      res.end(`<!doctype html><html><body style="background:#fff;font-family:monospace">
+        <div id="shadow-host"></div>
+        <button id="check-shadow" type="button">Check shadow state</button>
+        <p id="shadow-status">idle</p>
+        <script>
+          const host = document.getElementById('shadow-host');
+          const sr = host.attachShadow({ mode: 'open' });
+          sr.innerHTML = '<input id="spw" type="password" aria-label="Shadow password" style="font-size:24px;width:360px;height:44px"><button id="seye" type="button">Show shadow password</button>';
+          let sawMaskCss = false;
+          const observer = new MutationObserver(muts => {
+            for (const m of muts) {
+              for (const n of m.addedNodes) {
+                if (n.nodeName === 'STYLE' && n.getAttribute('data-dsbot-shot-mask') === '1' && n.textContent.includes('filter: blur')) {
+                  sawMaskCss = true;
+                }
+              }
+            }
+          });
+          observer.observe(sr, { childList: true });
+          sr.getElementById('seye').addEventListener('click', () => {
+            const p = sr.getElementById('spw');
+            p.type = p.type === 'password' ? 'text' : 'password';
+          });
+          document.getElementById('check-shadow').addEventListener('click', () => {
+            const p = sr.getElementById('spw');
+            const remaining = sr.querySelectorAll('[data-dsbot-shot-mask]').length;
+            document.getElementById('shadow-status').textContent = 'shadow:sawMask=' + sawMaskCss + ':remaining=' + remaining + ':len=' + p.value.length;
+          });
+        </script>
       </body></html>`)
       return
     }
@@ -1119,4 +1204,21 @@ test('Real Chromium E2E: blind password fill, show-password eye attack blocked i
   assert.equal(blockedOtpAuto.ok, false)
   const blockedRecAuto = await session.captureRecovery()
   assert.equal(blockedRecAuto.ok, false)
+
+  // 11. Real Chromium open Shadow DOM Layer-3 defense: blind fill + show-password toggle masked in ARIA snapshot, browser_exec, AND screenshot CSS injected & removed inside shadowRoot!
+  const shadowSnap = await session.open(`${mainOrigin}/shadow-login`)
+  const shadowPwRef = refOf(shadowSnap, 'Shadow password')
+  const shadowEyeRef = refOf(shadowSnap, 'Show shadow password')
+  const checkShadowRef = refOf(shadowSnap, 'Check shadow state')
+  const afterShadowFill = await session.fillCredential(shadowPwRef, { accountId: 'acct_e2e', field: 'password' })
+  assert.doesNotMatch(afterShadowFill, /E2E-Blind-Pw!8842/)
+  const afterShadowEye = await session.click(shadowEyeRef)
+  assert.doesNotMatch(afterShadowEye, /E2E-Blind-Pw!8842/, 'open Shadow DOM show-password toggle must not leak in snapshot')
+  assert.match(afterShadowEye, /••••••••/, 'open Shadow DOM password input must show fixed bullets in ARIA snapshot')
+  const shadowExec = await session.runScript('const s = await snapshot(); const it = await items(); return JSON.stringify({ s, it })')
+  assert.doesNotMatch(shadowExec, /E2E-Blind-Pw!8842/, 'browser_exec must not read back Shadow DOM shown password')
+  const shadowShot = await session.shot()
+  assert.ok(shadowShot.image && shadowShot.image.length > 100)
+  const shadowState = await session.click(checkShadowRef)
+  assert.match(shadowState, /shadow:sawMask=true:remaining=0:len=17/, 'screenshot must inject & cleanly remove blur/text-security <style> inside open shadowRoot while preserving input.value')
 })

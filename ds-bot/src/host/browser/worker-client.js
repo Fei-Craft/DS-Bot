@@ -3,7 +3,7 @@
 // keeps Playwright's CDP event loop isolated from the DSH Host process.
 import { fork, spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { gateScope } from './gate.js'
+import { callContextScope, gateScope } from './gate.js'
 import { redactBrowserDiagnosticUrl } from './url-safety.js'
 
 const WORKER_ENTRY = fileURLToPath(new URL('./worker.js', import.meta.url))
@@ -163,6 +163,7 @@ export async function openIsolatedBotBrowser({
   let unsubscribeHold = null
   const pending = new Map()
   const activeGates = new Map()
+  const activeCallContexts = new Map()
   const pendingCbAborts = new Map()
   const childExited = new Promise(resolve => {
     if (child.exitCode !== null || child.signalCode !== null) {
@@ -318,6 +319,7 @@ export async function openIsolatedBotBrowser({
       entry.reject(error)
     }
     activeGates.clear()
+    activeCallContexts.clear()
   }
 
   let postExitTimer = null
@@ -451,7 +453,9 @@ export async function openIsolatedBotBrowser({
               value = await resolveCredential(args[0], cbAbort.signal)
             }
           } else if (name === 'vaultHintForOrigin') {
-            value = typeof vaultHintForOrigin === 'function' ? await vaultHintForOrigin(args[0]) : null
+            value = typeof vaultHintForOrigin === 'function'
+              ? await vaultHintForOrigin(args[0], activeCallContexts.get(callId))
+              : null
           } else {
             throw new Error(`Unknown browser worker callback: ${String(name)}`)
           }
@@ -470,6 +474,7 @@ export async function openIsolatedBotBrowser({
       const entry = pending.get(message.id)
       if (!entry) return
       pending.delete(message.id)
+      activeCallContexts.delete(message.id)
       entry.cleanup?.()
       if (typeof message.url === 'string' && message.url !== '') currentUrl = message.url
       if (message.hasLastImage) lastImage = typeof message.lastImage === 'string' ? message.lastImage : ''
@@ -587,6 +592,8 @@ export async function openIsolatedBotBrowser({
     const id = `req-${++nextReqId}`
     const gate = gateScope.getStore()
     if (gate) rememberGate(id, gate)
+    const callCtx = callContextScope.getStore()
+    if (callCtx) activeCallContexts.set(id, callCtx)
     return new Promise((resolve, reject) => {
       let onAbort
       const cleanup = () => {
@@ -595,6 +602,7 @@ export async function openIsolatedBotBrowser({
       if (signal) {
         if (signal.aborted) {
           activeGates.delete(id)
+          activeCallContexts.delete(id)
           reject(signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason || 'The browser action was aborted.')))
           return
         }
@@ -624,6 +632,7 @@ export async function openIsolatedBotBrowser({
       if (!ok) {
         pending.delete(id)
         activeGates.delete(id)
+        activeCallContexts.delete(id)
         cleanup()
         reject(new Error('The browser session is closed.'))
       }
