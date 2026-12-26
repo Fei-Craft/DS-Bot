@@ -12249,7 +12249,7 @@ var KNOWN_HTTP_HEADER_NAMES = /* @__PURE__ */ new Set([
   "transfer-encoding"
 ]);
 var ALREADY_REDACTED_VALUE_RE = /^(?:\[hidden\]|(?:Bearer|Basic)(?:[ \t\u00A0]|%20|\+)+\[hidden\])$/i;
-var ATOMIC_PLACEHOLDER_RE = /\[(?:private Bot|private group|bot workspace|group workspace|extra folder|private archive|dsh-home|bot-home|dsh-profile|workspace|plugin|cwd|path|hidden|custom-relay|secret:[^\s\[\]"'=\r\n]+|redacted:[^\s\[\]"'=\r\n]+)\]/g;
+var ATOMIC_PLACEHOLDER_RE = /\[(?:private Bot|private group|bot workspace|group workspace|extra folder|private archive|dsh-home|bot-home|dsh-profile|workspace|plugin|cwd|path|hidden|custom-relay|secret:[^\s[\]"'=\r\n]+|redacted:[^\s[\]"'=\r\n]+)\]/g;
 function startsWithNextHeader(slice) {
   const match = HEADER_NAME_START_RE.exec(slice);
   if (match === null) return false;
