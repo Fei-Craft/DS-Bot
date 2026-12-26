@@ -244,3 +244,77 @@ test('#3871 Nit-1: corrupt far-future persisted `at` clamps dueAt to now + holdM
   assert.equal(host.room.goal.nudges, 1)
   assert.equal(clock.live().length, 0, 'no infinite re-arm timer left behind')
 })
+
+test('#3871 R2: refresh keeps the first deadline for a future failure timestamp', async t => {
+  const start = 600_000_000
+  const clock = withManualTimers(t, start)
+  let saves = 0
+  const host = makeHarness({ saveImpl: async () => { saves += 1 } })
+  t.after(host.cleanup)
+  const { goal } = host.room
+  goal.failureHold = {
+    goalId: goal.id, adminId: 'chief', sessionId: 'gc', count: 1,
+    at: start + 600_000, dueAt: start + 660_000,
+  }
+  host.trigger('adopted')
+  const [timer] = clock.live()
+  for (let i = 0; i < 3; i += 1) {
+    clock.advance(15_000)
+    host.trigger('refresh')
+  }
+  assert.equal(clock.live()[0], timer, 'refresh must not restart the hold')
+  assert.equal(goal.failureHold.at, start)
+  assert.equal(goal.failureHold.dueAt, start + 60_000)
+  assert.equal(saves, 1, 'persist the corrected timestamps only once')
+  clock.advance(15_000)
+  clock.fire(timer)
+  await flush()
+  host.trigger('refresh')
+  await flush()
+  assert.equal(host.goalChecks().length, 1)
+  assert.equal(clock.live().length, 0)
+})
+
+test('#3871 R2: an interim working round preserves backoff until the slow admin turn fails', async t => {
+  const clock = withManualTimers(t, 700_000_000)
+  const host = makeHarness()
+  t.after(host.cleanup)
+  const { rt, room } = host
+  rt.noteGoalTurnFailure(room.id, { by: 'chief', sessionId: 'gc', failureId: 'first' })
+  clock.advance(60_000)
+  clock.fire(clock.live()[0])
+  await flush()
+  assert.equal(host.goalChecks().length, 1)
+  rt.workingInRoom = () => ['chief']
+  clock.advance(16_000)
+  await rt.goalDrive(room, { slots: [{ id: 'chief', status: 'working', worked: true }] })
+  assert.equal(room.goal.failureHold?.count, 1)
+  rt.noteGoalTurnFailure(room.id, { by: 'chief', sessionId: 'gc', failureId: 'second' })
+  const hold = room.goal.failureHold
+  assert.equal(hold.count, 2)
+  assert.equal(hold.dueAt - hold.at, 120_000)
+  assert.equal(clock.live()[0].ms, 120_000)
+})
+
+test('#3871 R2: an ordinary expiry drive excludes refresh and concurrent settlement during save', async t => {
+  const clock = withManualTimers(t, 800_000_000)
+  const gate = deferred()
+  const host = makeHarness()
+  t.after(host.cleanup)
+  const { rt, room } = host
+  rt.noteGoalTurnFailure(room.id, { by: 'chief', sessionId: 'gc', failureId: 'ex-c' })
+  clock.advance(60_000)
+  rt.save = () => gate.promise
+  const drive = rt.goalDrive(room, { slots: [{ id: 'writer', status: 'passed' }] })
+  assert.equal(room.goal.nudges, 1)
+  host.trigger('refresh')
+  await flush()
+  const concurrent = rt.goalSettled(room)
+  gate.resolve()
+  await Promise.all([drive, concurrent])
+  await flush()
+  assert.equal(host.goalChecks().length, 1)
+  assert.equal(room.goal.nudges, 1)
+  assert.equal(room.goal.idle, undefined)
+  assert.equal(room.goal.failureHold.woke, true)
+})

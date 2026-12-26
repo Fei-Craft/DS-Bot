@@ -787,15 +787,16 @@ export function install(rt) {
     if (typeof raw.at !== 'number' || !Number.isFinite(raw.at)) return undefined
     const count = Math.min(raw.count, GOAL_FAILURE_MAX_COUNT)
     const holdMs = failureHoldOf({ count })
+    const at = Math.min(raw.at, Date.now())
     const dueAt = typeof raw.dueAt === 'number' && Number.isFinite(raw.dueAt)
-      ? Math.min(raw.dueAt, raw.at + holdMs, Date.now() + holdMs)
-      : Math.min(raw.at + holdMs, Date.now() + holdMs)
+      ? Math.min(raw.dueAt, at + holdMs)
+      : at + holdMs
     return {
       goalId: goal.id,
       adminId: room.admin,
       sessionId: adminSession,
       count,
-      at: raw.at,
+      at,
       dueAt,
       ...(typeof raw.failureId === 'string' ? { failureId: raw.failureId } : {}),
       ...(raw.woke === true ? { woke: true } : {}),
@@ -837,13 +838,10 @@ export function install(rt) {
         else clearGoalTurnFailures(room.id)
         return
       }
-      // Keep wakePending true until goalSettled settles so onAdopted/onLoad/onRefresh
-      // firing back to back cannot schedule a duplicate check while rt.save() awaits.
+      // Hand the queued wake to goalDrive, which claims it before its first await.
+      entry.wakePending = false
       void goalSettled(current)
         .catch(error => rt.warn('ds-bot: goal failure wake in %s failed: %s', current.name, error))
-        .finally(() => {
-          if (goalFailures.get(room.id) === entry) entry.wakePending = false
-        })
     })
   }
 
@@ -878,9 +876,9 @@ export function install(rt) {
   const adminFailedSlot = (admin, round) => round.slots.find(slot => slot.id === admin.id && slot.status === 'failed')
 
   // A round ends the pause only when it is real evidence the admin works again: its own
-  // posted/passed/working/waiting reply, a user message, or a member's actual work. A
-  // settlement, a member's failure or a bare [PASS] prove nothing and keep the pause.
-  const ADMIN_BACK_STATUSES = ['posted', 'working', 'waiting-approval', 'waiting-answer']
+  // posted or waiting reply, a user message, or a member's actual work. A slow
+  // turn can still fail after its round closes with an interim working status.
+  const ADMIN_BACK_STATUSES = ['posted', 'waiting-approval', 'waiting-answer']
   const roundClearsFailure = (admin, round) => round.userMessage === true
     || round.slots.some(slot => slot.worked === true && slot.id !== admin.id)
     || round.slots.some(slot => slot.id === admin.id && ADMIN_BACK_STATUSES.includes(slot.status))
@@ -986,6 +984,11 @@ export function install(rt) {
         continue
       }
       const existing = goalFailures.get(room.id)
+      // Anchor a future timestamp once so each refresh cannot restart the pause.
+      if (goal.failureHold.at !== parsed.at || goal.failureHold.dueAt !== parsed.dueAt) {
+        goal.failureHold = serializeFailureHold(parsed)
+        dirty = true
+      }
       if (sameHold(existing, parsed)) {
         if (existing.woke !== true) {
           if (Date.now() >= existing.dueAt) scheduleExpiredWake(room, existing)
@@ -1065,6 +1068,8 @@ export function install(rt) {
     }
     if (round.settle !== true && roundClearsFailure(admin, round)) clearGoalTurnFailures(room.id)
     if (goalFailureHeld(room)) return
+    const activeEntry = goalFailures.get(room.id)
+    if (activeEntry?.wakePending === true) return
     if (round.userMessage === true || round.slots.some(slot => slot.worked === true && slot.id !== admin.id)) goal.nudges = 0
     if (round.goalNudge === true && round.slots.some(slot => slot.id === admin.id && slot.status === 'passed')) {
       goal.idle = true
@@ -1089,6 +1094,18 @@ export function install(rt) {
       notifyMainGoalOutcome(room, goal, { by: 'system', parked: true })
       return
     }
+    // A normal round can reach expiry before the timer. Reserve that same wake
+    // while saving and queuing the check so refresh cannot issue a second one.
+    const wake = activeEntry?.woke === true ? undefined : activeEntry
+    if (wake !== undefined) wake.wakePending = true
+    try {
+      await sendGoalCheck(room, goal, wake)
+    } finally {
+      if (wake !== undefined) wake.wakePending = false
+    }
+  }
+
+  async function sendGoalCheck(room, goal, activeEntry) {
     const entryStopGen = rt.roomStopGenOf?.(room.id) ?? 0
     const goalId = goal.id
     goal.nudges += 1
@@ -1097,11 +1114,8 @@ export function install(rt) {
     await rt.save()
     try {
       await queueGoalRelay(room, 'nudge', '[Goal check]', 'DS Bot', undefined, { stopGen: entryStopGen, goalId })
-      const activeEntry = goalFailures.get(room.id)
-      if (activeEntry !== undefined
-        && isCurrentFailureHold(room, goal, activeEntry)
-        && activeEntry.woke !== true
-        && Date.now() >= activeEntry.dueAt) {
+      if (activeEntry !== undefined && goalFailures.get(room.id) === activeEntry
+        && isCurrentFailureHold(room, goal, activeEntry)) {
         activeEntry.woke = true
         if (goal.failureHold !== undefined
           && goal.failureHold.at === activeEntry.at
