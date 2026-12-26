@@ -14120,6 +14120,18 @@ export function install(rt) {
         ? (rt.groupOwners.get(sid) ?? rt.pastOwners?.get?.(sid))
         : undefined
       if (owner?.roomId !== undefined && owner?.botId !== undefined) {
+        const room = rt.roomOf?.(owner.roomId)
+        const member = rt.botOf?.(owner.botId)
+        if (room !== undefined && member !== undefined && agent.session !== undefined && rt.readOnly?.() === undefined) {
+          const expectedTitle = `${member.name} · ${room.name}`
+          if (typeof ctx.sessionTitle?.get === 'function' && ctx.sessionTitle.get(agent.session)?.title !== expectedTitle) {
+            try {
+              await ctx.sessionTitle?.rename?.(agent.session, expectedTitle)
+            } catch (error) {
+              rt.warn('ds-bot: group member title for %s not synced on resume: %s', expectedTitle, error)
+            }
+          }
+        }
         if (pruneCancelledMemberRoomInbox(owner.roomId, owner.botId, agent) > 0) {
           try {
             await ctx.sessions?.flush?.(agent.session)

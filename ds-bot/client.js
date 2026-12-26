@@ -31241,6 +31241,10 @@ function isAgentSession(roster, cache2, sessionId) {
   if (roster.ready) return roster.agentOf[sessionId] !== void 0;
   return cache2.has(sessionId);
 }
+function roomOfMemberSession(roster, sessionId) {
+  if (!roster || !sessionId) return void 0;
+  return (roster.rooms ?? []).find((room2) => Object.values(room2.memberSessions ?? {}).includes(sessionId) || (room2.parts ?? []).includes(sessionId));
+}
 var heldCardKey = (kind, requestId) => JSON.stringify([kind, requestId]);
 function countCards(state, sessionId, callIds, delta) {
   const own = { ...state[sessionId] };
@@ -34024,6 +34028,37 @@ function writeFileTabs(all, storage) {
   } catch {
   }
 }
+function migrateMemberFileTabs(fileTabs, snap) {
+  if (!fileTabs || typeof fileTabs !== "object" || !snap) return fileTabs;
+  const entries3 = Object.entries(fileTabs);
+  if (entries3.length === 0) return fileTabs;
+  let changed = false;
+  for (const [subject] of entries3) {
+    const target = snap.byId?.[subject]?.id ?? snap.roomsById?.[subject]?.id ?? roomOfMemberSession(snap, subject)?.id ?? subject;
+    if (target !== subject) {
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) return fileTabs;
+  const next = {};
+  const legacy = [];
+  for (const [subject, tabs] of entries3) {
+    if (!Array.isArray(tabs) || tabs.length === 0) continue;
+    const target = snap.byId?.[subject]?.id ?? snap.roomsById?.[subject]?.id ?? roomOfMemberSession(snap, subject)?.id ?? subject;
+    if (target === subject) next[subject] = tabs;
+    else legacy.push([target, tabs]);
+  }
+  for (const [target, tabs] of legacy) {
+    const base = next[target] ? [...next[target]] : [];
+    for (const tab of tabs) {
+      if (base.length >= FILE_TABS_MAX) break;
+      if (!base.some((known) => known.key === tab.key)) base.push(tab);
+    }
+    if (base.length > 0) next[target] = base;
+  }
+  return next;
+}
 function createTeamStore({
   storage = globalThis.localStorage,
   extraUi = null,
@@ -34086,6 +34121,14 @@ function createTeamStore({
       writeFileTabs(next, storage);
     });
   }
+  roster.subscribe(() => {
+    const snap = roster.getSnapshot();
+    if (!snap || (snap.rooms?.length ?? 0) === 0 && (snap.bots?.length ?? 0) === 0) return;
+    ui.set((state) => {
+      const migrated = migrateMemberFileTabs(state.fileTabs, snap);
+      return migrated === state.fileTabs ? state : { ...state, fileTabs: migrated };
+    });
+  });
   let sidebarSaved = readSidebar(storage);
   const sidebarPref = createSource(sidebarSaved.pref);
   const layout = createSource({ ...sidebarSaved, wide: sidebarSaved.pref === "open" });
@@ -41146,7 +41189,7 @@ function sectionFoldWrites() {
 }
 function teamActions({ call: call2, after, partFor, roster, ui, live: live2, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites, earlierMounted }) {
   const memoryOf = (id) => roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id };
-  const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id;
+  const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? roomOfMemberSession(snap, id)?.id ?? id;
   let pastes = 0;
   const pasteState = (state, sessionId, blocks2) => ({ ...state, paste: { ...state.paste, [sessionId]: blocks2 } });
   const yieldTo = (state, view) => state.panelYield === true || panelFolded?.(view) === true;
@@ -41297,7 +41340,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       ui.set((state) => {
         if (!state.details || state.details === id) return state;
         const snap = roster.getSnapshot();
-        const hasSubject = snap.byId[id] !== void 0 || snap.roomsById?.[id] !== void 0;
+        const hasSubject = snap.byId[id] !== void 0 || snap.roomsById?.[id] !== void 0 || roomOfMemberSession(snap, id) !== void 0;
         const hasWorkspace = (state.rightPanel?.tabs?.length ?? 0) > 0;
         if (!hasSubject) {
           if (hasWorkspace) return { ...state, details: id, view: "workspace", task: null, renaming: false, tab: null, side: null };
@@ -42311,7 +42354,7 @@ function createBrowserController({
           return;
         }
         const state = ui.getSnapshot();
-        const sameOwner = target.isClassic ? !snap.byId?.[state.details] && !snap.roomsById?.[state.details] : (snap.byId?.[state.details]?.id ?? state.details) === target.ownerId;
+        const sameOwner = target.isClassic ? !snap.byId?.[state.details] && !snap.roomsById?.[state.details] && !roomOfMemberSession(snap, state.details) : (snap.byId?.[state.details]?.id ?? state.details) === target.ownerId;
         if (state.details && state.view === "browser" && sameOwner) {
           clearPendingOpen();
           onClosePanel?.();
@@ -118680,7 +118723,7 @@ function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVis
         }
       }
     } else if (ui.fileTab && ui.fileTabs && typeof ui.fileTabs === "object") {
-      const ownerId = ui.details ? resolveRosterBot(roster, ui.details)?.id ?? roster?.roomsById?.[ui.details]?.id ?? ui.details : sessionId ? resolveRosterBot(roster, sessionId)?.id ?? sessionId : null;
+      const ownerId = ui.details ? resolveRosterBot(roster, ui.details)?.id ?? roster?.roomsById?.[ui.details]?.id ?? roomOfMemberSession(roster, ui.details)?.id ?? ui.details : sessionId ? resolveRosterBot(roster, sessionId)?.id ?? roster?.roomsById?.[sessionId]?.id ?? roomOfMemberSession(roster, sessionId)?.id ?? sessionId : null;
       const list = ownerId && Array.isArray(ui.fileTabs[ownerId]) ? ui.fileTabs[ownerId] : [];
       const activeFile = list.find((item) => item?.key === ui.fileTab && (!ui.view || item?.app === ui.view));
       if (activeFile) {
@@ -127807,10 +127850,10 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
   const [tab, setTab] = (0, import_react145.useState)(
     startTab === "computer" && owner && roster.computer?.enabled === true ? "computer" : startTab === "browser" && owner ? "browser" : "details"
   );
-  const room2 = roster.roomsById[sessionId];
+  const room2 = roster.roomsById[sessionId] ?? roomOfMemberSession(roster, sessionId);
   const [view, setView] = (0, import_react145.useState)(startTab === "settings" && (owner || room2) ? "settings" : "overview");
-  const [editing, setEditing] = (0, import_react145.useState)(Boolean(startRenaming && (roster.byId[sessionId] || roster.roomsById[sessionId])));
-  const [draftName, setDraftName] = (0, import_react145.useState)(roster.byId[sessionId]?.name ?? (roster.roomsById[sessionId]?.named ? roster.roomsById[sessionId].name : ""));
+  const [editing, setEditing] = (0, import_react145.useState)(Boolean(startRenaming && (owner || room2)));
+  const [draftName, setDraftName] = (0, import_react145.useState)(owner?.name ?? (room2?.named ? room2.name : ""));
   const cancellingRename = (0, import_react145.useRef)(false);
   const cancelRename = () => {
     cancellingRename.current = true;
@@ -127849,7 +127892,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
     handoff,
     pending: botPendingOf(roster, bot)
   }) : "idle";
-  const usage = useSessions((list) => usageOf(list, [part, ...bot?.parts ?? room2?.parts ?? []]));
+  const usage = useSessions((list) => usageOf(list, [.../* @__PURE__ */ new Set([part, ...bot?.parts ?? room2?.parts ?? []])]));
   const run2 = (promise) => Promise.resolve(promise).then(() => {
     setError("");
     return true;
@@ -131124,7 +131167,7 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
 function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer, workspace, fileTabs = [] }) {
   (0, import_react150.useSyncExternalStore)(subscribeSideApps, sideAppsVersion, sideAppsVersion);
   const bot = roster.byId[pane.id];
-  const roomSubject = roster.roomsById?.[pane.id];
+  const roomSubject = roster.roomsById?.[pane.id] ?? roomOfMemberSession(roster, pane.id);
   const subjectId = bot?.id ?? roomSubject?.id ?? pane.id;
   const hasSubjectDetails = Boolean(bot || roomSubject);
   const wsTabs = workspace?.tabs ?? [];
@@ -132145,6 +132188,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
   }, [canAutoRelease, rnCurrent, actions]);
   const paletteToken = ui.palette?.token;
   const groupSearchToken = ui.groupSearch?.token;
+  const paneSubjectId = pane ? roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? roomOfMemberSession(roster, pane.id)?.id ?? pane.id : null;
   return (0, import_react153.createElement)(
     import_react153.Fragment,
     null,
@@ -132167,10 +132211,10 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
       name: "panel",
       active: shown !== null,
       notify: shown !== null,
-      reset: `${roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id}:${pane.view}:${pane.tab ?? ""}:${pane.side ?? ""}:${pane.task?.botId ?? ""}:${pane.task?.taskId ?? ""}:${pane.fileTab ?? ""}:${workspace?.active ?? ""}`,
+      reset: `${paneSubjectId}:${pane.view}:${pane.tab ?? ""}:${pane.side ?? ""}:${pane.task?.botId ?? ""}:${pane.task?.taskId ?? ""}:${pane.fileTab ?? ""}:${workspace?.active ?? ""}`,
       onDismiss: () => actions.closePanel?.(),
       actions
-    }, (0, import_react_dom26.createPortal)((0, import_react153.createElement)(BotPanel, { pane, leaving: shown === null, covered: coversConversation(ui), room: layout.room, overlay: layout.panel === "overlay", roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace, fileTabs: ui.fileTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS }), document.body)) : null,
+    }, (0, import_react_dom26.createPortal)((0, import_react153.createElement)(BotPanel, { pane, leaving: shown === null, covered: coversConversation(ui), room: layout.room, overlay: layout.panel === "overlay", roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace, fileTabs: ui.fileTabs?.[paneSubjectId] ?? NO_TABS }), document.body)) : null,
     ui.newChat ? (0, import_react153.createElement)(OverlayBoundary, {
       name: "new-chat",
       reset: `${ui.newChat}:${ui.newChatSection ?? ""}`,
@@ -133001,6 +133045,10 @@ function createSwitchWindow(settle) {
       return token !== null;
     }
   };
+}
+function navigateToChangesReview({ closePanel, openSession }, sessionId) {
+  closePanel?.();
+  openSession(sessionId);
 }
 
 // src/client/user-text-rule.js
@@ -134710,7 +134758,7 @@ ${rules.join("\n")}` : rules.join("\n");
   ctx.effect(() => cancelChangesReview, "ds-bot: changes review");
   const openChangesReview = (changes, tries = 60) => {
     cancelChangesReview();
-    actions.openSession(changes.sessionId);
+    navigateToChangesReview(actions, changes.sessionId);
     let left = tries;
     const finish = (timer4) => {
       if (changesReviewTimer === timer4) changesReviewTimer = 0;

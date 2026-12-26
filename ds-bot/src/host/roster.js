@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { agentAvatar } from '../shared/agent-routes.js'
 import { cleanAvatarImage } from './avatar.js'
-import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO_MAX, ROOM_TODO_TEXT_MAX, ROLE_MAX, SECTION_COLORS, SECTION_NAME_MAX } from './constants.js'
+import { DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO_MAX, ROOM_TODO_TEXT_MAX, ROLE_MAX, SECTION_COLORS, SECTION_NAME_MAX } from './constants.js'
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { comparePinOrder, reorderIdList } from '../shared/conversation-order.js'
 import { nameProblem } from '../shared/mentions.js'
@@ -1126,7 +1126,15 @@ export function install(rt) {
     if (bot.name !== nameBefore || bot.role !== roleBefore || bot.instructions !== instructionsBefore || bot.workDir !== workDirBefore) {
       await notifyBotUpdate(bot, { name: nameBefore, role: roleBefore, instructions: instructionsBefore, workDir: workDirBefore, hidden: bot.hidden === true })
     }
-    for (const room of renamedRooms) await retitleRoom(room)
+    const retitles = renamedRooms.map(room => retitleRoom(room, { includeMembers: true }))
+    if (bot.name !== nameBefore) {
+      const retitled = new Set(renamedRooms.map(room => room.id))
+      for (const room of Object.values(state.rooms)) {
+        if (retitled.has(room.id) || !room.members.includes(id)) continue
+        retitles.push(retitleMemberGroupSession(room, id, room.sessions?.[id]))
+      }
+    }
+    if (retitles.length > 0) await Promise.allSettled(retitles)
     // The system prompt reads the live profile every turn, but a Session with
     // several rounds behind it follows the old kickoff's pull until a message
     // lands; notify the Bot's chat so the next turn honors the new profile.
@@ -1594,13 +1602,49 @@ export function install(rt) {
     return next
   }
 
-  async function retitleRoom(room) {
+  const retitleActivationOptions = () => {
+    const activationTimeoutMs = Math.max(1, Number(rt.dispatchActivationTimeoutMs) || DISPATCH_ACTIVATION_TIMEOUT_MS)
+    const activationCancelTimeoutMs = Math.max(1, Number(rt.dispatchActivationCancelTimeoutMs) || DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS)
+    return { activationTimeoutMs, activationCancelTimeoutMs }
+  }
+
+  async function retitleMemberGroupSession(room, botId, sessionId, { liveOnly = false } = {}) {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    const member = rt.botOf(botId)
+    if (member === undefined) return
+    const title = `${member.name} · ${room.name}`
     try {
-      const agent = await rt.resolveAgent(rt.sessionOfRoom(room))
-      await ctx.sessionTitle.rename(agent.session, room.name)
+      await (rt.withSessionLease ?? ((_id, fn) => fn()))(sessionId, async () => {
+        const agent = liveOnly
+          ? ctx.get?.('agents')?.get?.(sessionId)
+          : await (rt.resolveLiveAgent ?? rt.resolveAgent)(sessionId, retitleActivationOptions())
+        if (agent?.session === undefined) return
+        if (ctx.sessionTitle?.get?.(agent.session)?.title === title) return
+        await ctx.sessionTitle.rename(agent.session, title)
+      })
+    } catch (error) {
+      rt.warn('ds-bot: group member title for %s in %s not updated: %s', member.name, room.name, error)
+    }
+  }
+
+  async function retitleRoom(room, { includeMembers = false, liveOnlyMembers = false } = {}) {
+    const roomSessionId = rt.sessionOfRoom(room)
+    try {
+      await (rt.withSessionLease ?? ((_id, fn) => fn()))(roomSessionId, async () => {
+        const agent = await rt.resolveAgent(roomSessionId, retitleActivationOptions())
+        if (agent?.session === undefined) return
+        if (ctx.sessionTitle?.get?.(agent.session)?.title === room.name) return
+        await ctx.sessionTitle.rename(agent.session, room.name)
+      })
     } catch (error) {
       rt.warn('ds-bot: group title for %s not updated: %s', room.name, error)
     }
+    if (!includeMembers) return
+    const entries = Object.entries(room.sessions ?? {})
+    if (entries.length === 0) return
+    await Promise.allSettled(
+      entries.map(([botId, sessionId]) => retitleMemberGroupSession(room, botId, sessionId, { liveOnly: liveOnlyMembers })),
+    )
   }
 
   // Groups without a chosen name are named after their members, so they follow renames.
@@ -1615,7 +1659,8 @@ export function install(rt) {
   }
 
   async function followMemberNames(rooms) {
-    for (const room of updateMemberNames(rooms)) await retitleRoom(room)
+    const renamed = [...updateMemberNames(rooms)]
+    if (renamed.length > 0) await Promise.allSettled(renamed.map(room => retitleRoom(room, { includeMembers: true })))
   }
 
   function checkMembers(members) {
@@ -1845,7 +1890,7 @@ export function install(rt) {
     }
     if (title !== undefined) {
       changes.push(`renamed it "${title}"`)
-      await retitleRoom(room)
+      await retitleRoom(room, { includeMembers: true })
     }
     if (sectionChange !== undefined) changes.push(sectionChange)
     if (coordStopPromise !== undefined) await coordStopPromise.catch(() => {})
@@ -2430,6 +2475,6 @@ export function install(rt) {
   // Not awaited: renaming a session must not hold up the first roster read.
   rt.onStoreLoaded?.(({ readOnly = false, staleRooms = [] } = {}) => {
     if (readOnly) return
-    for (const room of staleRooms) void retitleRoom(room)
+    for (const room of staleRooms) void retitleRoom(room, { includeMembers: true, liveOnlyMembers: true })
   })
 }

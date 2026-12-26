@@ -988,6 +988,79 @@ test('createTeam carries side-app opens on an unchanged state answer and persist
   }
 })
 
+test('createTeam keeps group member details open across roster refreshes and migrates legacy member file tabs', async () => {
+  const { sandbox, exports, readHook, storageMap } = createHarness()
+  const bridge = createMockBridge()
+  let revision = 1
+  let rooms = [{
+    id: 'room-1',
+    name: 'Launch',
+    sessionId: 'room-1',
+    members: ['b1'],
+    memberSessions: { b1: 'g-member-a' },
+  }]
+  storageMap.set('ds-bot:side-apps', JSON.stringify({
+    'g-member-a': [{
+      app: 'reader',
+      workspaceTag: 'tag',
+      displayPath: 'docs/member.md',
+      sessionId: 'g-member-a',
+      mode: 'preview',
+    }],
+  }))
+  sandbox.__testCall = async (endpoint, _payload, signal) => {
+    if (endpoint === 'state') {
+      return {
+        revision,
+        modelsKey: 'm1',
+        browser: true,
+        mainBotId: 'b1',
+        mainBotIds: ['b1'],
+        bots: [{ id: 'b1', name: 'Alpha', sessionId: 'b1', parts: ['b1'] }],
+        rooms,
+        agents: [],
+        prefs: {},
+      }
+    }
+    if (endpoint === 'browser-wait') {
+      return new Promise((_resolve, reject) => {
+        if (signal?.aborted) { reject(new Error('aborted')); return }
+        signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+      })
+    }
+    if (endpoint === 'update-check') return { available: false, phase: 'idle' }
+    return {}
+  }
+  sandbox.dsBotApp = { browser: bridge }
+
+  const team = exports.createTeam()
+  const stop = team.start()
+  try {
+    await tick(); await tick()
+    const migrated = plain(readHook(team.hooks.useUi).fileTabs)
+    assert.equal(migrated['g-member-a'], undefined)
+    assert.equal(migrated['room-1']?.[0]?.displayPath, 'docs/member.md')
+    assert.equal(migrated['room-1']?.[0]?.sessionId, 'g-member-a')
+
+    // Opening details on a hidden group member worker session survives subsequent roster refreshes.
+    team.actions.toggleDetails('g-member-a')
+    assert.equal(readHook(team.hooks.useUi).details, 'g-member-a')
+    revision = 2
+    await team.actions.refreshLocale()
+    await tick()
+    assert.equal(readHook(team.hooks.useUi).details, 'g-member-a')
+
+    // Deleting the owning group closes the stale member details drawer cleanly.
+    rooms = []
+    revision = 3
+    await team.actions.refreshLocale()
+    await tick()
+    assert.equal(readHook(team.hooks.useUi).details, null)
+  } finally {
+    stop()
+  }
+})
+
 test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores focus only on dismiss', async () => {
   const appStubs = {
     'characters.js': 'export const maskOf = () => ""',

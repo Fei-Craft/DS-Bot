@@ -386,6 +386,26 @@ test('toggleDetails closes the details panel when toggled with another part of t
   assert.equal(ui.getSnapshot().details, 'chief-p2')
 })
 
+test('followPanel and toggleDetails keep the same group subject across a group member worker Session (#4432)', () => {
+  const room = { id: 'room-1', sessionId: 'room-main', ownParts: ['room-1'], memberSessions: { chief: 'g-chief' }, parts: ['g-chief'] }
+  const ui = createSource({ details: 'g-chief', view: 'details', renaming: false, tab: 'settings', task: null, side: null, panelYield: false, leftDrawer: false })
+  const roster = createSource({
+    byId: {},
+    rooms: [room],
+    roomsById: { 'room-1': room, 'room-main': room },
+    sideChats: {},
+  })
+  const actions = teamActions({
+    call: () => Promise.resolve(null), after: promise => promise, partFor: id => id,
+    roster, ui, panelFolded: () => false,
+  })
+  actions.followPanel('room-main')
+  assert.equal(ui.getSnapshot().details, 'room-main')
+  assert.equal(ui.getSnapshot().tab, 'settings')
+  actions.toggleDetails('g-chief')
+  assert.equal(ui.getSnapshot().details, null)
+})
+
 test('Canvas and Reader use the unified panel layout rules and minimums from the Side App registry', () => {
   assert.equal(PANEL_MIN.canvas, 400)
   assert.equal(PANEL_MIN.reader, 360)

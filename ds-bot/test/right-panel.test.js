@@ -5,7 +5,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
-import { columnOpened, createSwitchWindow, drawerOpened, rightColumnOpen } from '../src/client/right-panel.js'
+import { columnOpened, createSwitchWindow, drawerOpened, navigateToChangesReview, rightColumnOpen } from '../src/client/right-panel.js'
+import { indexRoster, partForRoster } from '../src/client/team-core/roster.js'
 
 // jsdom comes from the harness that test/harness-resolve.mjs found, like the dsh packages.
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -45,9 +46,9 @@ const bot = { id: 'a', name: 'Chief', sessionId: 'a' }
 const room = { id: 'g', name: 'Writers', named: true, members: ['a'] }
 const roster = { byId: { a: bot }, roomsById: { g: room }, bots: [], exchangeTurns: {}, questions: {}, memory: false }
 const hook = value => select => select(value)
-const drawer = (sessionId, actions, liveRoster = roster) => DetailsDrawer({
+const drawer = (sessionId, actions, liveRoster = roster, sessionsList = { byId: {} }) => DetailsDrawer({
   sessionId, roster: liveRoster, actions,
-  useSessions: hook({ byId: {} }),
+  useSessions: hook(sessionsList),
   useSessionStatus: hook(new Map()),
   useActivity: hook({}),
   useWork: hook({ bots: {}, approvals: [] }),
@@ -387,4 +388,63 @@ test('the Bot status line needs the runStats action and then draws turns, speed,
   assert.match(line, /Context 41%/)
   // Moving to another part clears the previous part's figures until the new read finishes.
   assert.equal(RunStats({ bot, part: 'a-2', running: false, actions: { runStats: () => ({ then() {} }) } }), null)
+})
+
+test('DetailsDrawer resolves hidden group member Sessions and archived parts to their group without indexing them in roomsById (#4432)', () => {
+  const indexed = indexRoster({
+    bots: [{ id: 'a', name: 'Chief', sessionId: 'a', parts: ['a'] }],
+    rooms: [{
+      id: 'g',
+      sessionId: 'g-main',
+      ownParts: ['g'],
+      name: 'Shipped',
+      named: true,
+      members: ['a'],
+      memberSessions: { a: 'g-member-a' },
+      parts: ['g-member-a', 'g-member-a-old'],
+    }],
+  })
+  // Hidden member worker Sessions must stay out of roomsById so partForRoster still opens them directly.
+  assert.equal(indexed.roomsById['g-member-a'], undefined)
+  assert.equal(indexed.roomsById['g-member-a-old'], undefined)
+  assert.equal(partForRoster(indexed, 'g-member-a'), 'g-member-a')
+  for (const sid of ['g-member-a', 'g-member-a-old']) {
+    const tree = drawer(sid, {}, indexed)
+    const rendered = textOf(tree)
+    assert.doesNotMatch(rendered, /not part of your Bot team/)
+    assert.match(rendered, /Shipped/)
+  }
+
+  // Group usage must deduplicate member session id when it is already listed in room.parts.
+  const usageTree = drawer('g-member-a', {}, indexed, {
+    byId: {},
+    projectionsBySession: {
+      'g-member-a': { values: { tokenUsage: { uncachedInputTokens: 1000, outputTokens: 200 } } },
+      'g-member-a-old': { values: { tokenUsage: { uncachedInputTokens: 300, outputTokens: 100 } } },
+    },
+  })
+  const usageText = textOf(usageTree)
+  assert.match(usageText, /1\.6K tok/)
+  assert.doesNotMatch(usageText, /2\.8K tok/)
+})
+
+test('navigateToChangesReview closes the drawer before switching Sessions so the review column is not collapsed in the switch window (#4432)', () => {
+  const order = []
+  let drawerOpen = true
+  const settles = []
+  const switchWindow = createSwitchWindow(done => settles.push(done))
+  navigateToChangesReview({
+    closePanel: () => {
+      order.push('closePanel')
+      drawerOpen = false
+    },
+    openSession: (sid) => {
+      order.push(`openSession:${sid}`)
+      switchWindow.moved()
+    },
+  }, 'g-member-a')
+  assert.deepEqual(order, ['closePanel', 'openSession:g-member-a'])
+  assert.equal(switchWindow.pending, true)
+  // Inside the 400ms Session-switch window, the right-panel MutationObserver evaluates columnOpened.
+  assert.equal(columnOpened(drawerOpen, switchWindow.pending), null)
 })

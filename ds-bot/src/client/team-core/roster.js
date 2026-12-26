@@ -8,6 +8,7 @@ export {
   sectionCollapsed,
   indexRoster,
   isAgentSession,
+  roomOfMemberSession,
   heldCardKey,
   countCards,
 } from '../sources.js'

@@ -28,6 +28,7 @@ import {
 } from '../src/client/team-core/index.js'
 import { sectionFoldWrites } from '../src/client/team-actions.js'
 import { readRescuedForChat } from '../src/client/question-draft.js'
+import { FILE_TABS_MAX } from '../src/client/side-apps.js'
 import { legacyKeys, STORAGE } from '../src/client/storage.js'
 import { selectTrayBots } from '../src/client/tray-status.js'
 
@@ -1796,4 +1797,85 @@ test('followWork and pruneSessions clear running/tool on terminal task leaves wi
     stopRoster()
     stopWork()
   }
+})
+
+test('createTeamStore migrates persisted group member fileTabs onto room.id on roster load', () => {
+  const makeTab = (app, displayPath, sessionId, mode = 'preview') => ({
+    app,
+    workspaceTag: 'tag',
+    displayPath,
+    sessionId,
+    mode,
+  })
+  // Place legacy member-session entries BEFORE the canonical room key to verify canonical
+  // entries win key collisions and retain priority within FILE_TABS_MAX.
+  const initialTabs = {
+    'g-member-a': [
+      makeTab('reader', 'docs/shared.md', 'g-member-a', 'source'),
+      makeTab('canvas', 'ui/member-a.html', 'g-member-a', 'preview'),
+    ],
+    'g-old-part': [
+      makeTab('reader', 'docs/archived.md', 'g-old-part', 'preview'),
+      ...Array.from({ length: FILE_TABS_MAX }, (_, i) => makeTab('reader', `docs/extra-${i}.md`, 'g-old-part', 'preview')),
+    ],
+    'room-1': [
+      makeTab('reader', 'docs/shared.md', 'g-member-b', 'preview'),
+    ],
+    'bot-1': [
+      makeTab('reader', 'docs/bot.md', 'bot-1', 'preview'),
+    ],
+  }
+  const storage = makeStorage({ [STORAGE.sideApps]: JSON.stringify(initialTabs) })
+  const store = createTeamStore({ storage })
+
+  // Before roster arrives, legacy entries stay untouched.
+  assert.ok(store.ui.getSnapshot().fileTabs['g-member-a'])
+
+  const rosterSnap = indexRoster({
+    revision: 1,
+    bots: [{ id: 'bot-1', name: 'Alpha', sessionId: 'bot-1', parts: ['bot-1'] }],
+    rooms: [{
+      id: 'room-1',
+      name: 'Launch',
+      sessionId: 'room-1-p2',
+      ownParts: ['room-1'],
+      parts: ['g-old-part'],
+      memberSessions: { 'bot-1': 'g-member-a' },
+    }],
+  })
+  store.roster.set(rosterSnap)
+
+  const migrated = store.ui.getSnapshot().fileTabs
+  assert.equal(migrated['g-member-a'], undefined)
+  assert.equal(migrated['g-old-part'], undefined)
+  assert.equal(migrated['bot-1']?.length, 1)
+  assert.equal(migrated['room-1']?.length, FILE_TABS_MAX)
+  // Canonical room-1 entry wins collision on docs/shared.md while member-a and archived entries migrate with their own sessionId intact.
+  assert.equal(migrated['room-1'][0].displayPath, 'docs/shared.md')
+  assert.equal(migrated['room-1'][0].mode, 'preview')
+  assert.equal(migrated['room-1'][0].sessionId, 'g-member-b')
+  assert.equal(migrated['room-1'][1].displayPath, 'ui/member-a.html')
+  assert.equal(migrated['room-1'][1].sessionId, 'g-member-a')
+  assert.equal(migrated['room-1'][2].displayPath, 'docs/archived.md')
+  assert.equal(migrated['room-1'][2].sessionId, 'g-old-part')
+
+  const persisted = JSON.parse(storage.getItem(STORAGE.sideApps))
+  assert.equal(persisted['g-member-a'], undefined)
+  assert.equal(persisted['g-old-part'], undefined)
+  assert.equal(persisted['room-1']?.length, FILE_TABS_MAX)
+
+  // A subsequent roster update with no remaining legacy keys keeps fileTabs referentially stable.
+  store.roster.set(indexRoster({
+    revision: 2,
+    bots: [{ id: 'bot-1', name: 'Alpha', sessionId: 'bot-1', parts: ['bot-1'] }],
+    rooms: [{
+      id: 'room-1',
+      name: 'Launch',
+      sessionId: 'room-1-p2',
+      ownParts: ['room-1'],
+      parts: ['g-old-part'],
+      memberSessions: { 'bot-1': 'g-member-a' },
+    }],
+  }))
+  assert.equal(store.ui.getSnapshot().fileTabs, migrated)
 })

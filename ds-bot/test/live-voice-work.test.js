@@ -769,6 +769,28 @@ test('collectWorkspaceContext respects panelVisible=false (folded workspace) and
   })
   assert.equal(switchedToDetails.filePath, undefined)
   assert.equal(switchedToDetails.tab, 'memory')
+
+  // Opening a Side App file tab from a hidden group member worker Session stores it under room.id.
+  const memberSessionWs = collectWorkspaceContext({
+    sessionId: 'g-member-a',
+    roster: {
+      byId: {},
+      roomsById: { 'room-1': { id: 'room-1', name: 'Shipped', memberSessions: { a: 'g-member-a' }, parts: ['g-member-a'] } },
+      rooms: [{ id: 'room-1', name: 'Shipped', memberSessions: { a: 'g-member-a' }, parts: ['g-member-a'] }],
+    },
+    ui: {
+      details: 'g-member-a',
+      view: 'office',
+      fileTab: 'office\u0000ws\u0000docs/spec.md',
+      fileTabs: {
+        'room-1': [{ key: 'office\u0000ws\u0000docs/spec.md', app: 'office', displayPath: 'docs/spec.md' }],
+      },
+    },
+    panelVisible: true,
+  })
+  assert.equal(memberSessionWs.tab, 'office')
+  assert.equal(memberSessionWs.filePath, 'docs/spec.md')
+  assert.equal(memberSessionWs.label, 'spec.md')
 })
 
 test('createStreamingSpeechQueue clears prefetched items on failure and wakes on synchronous idle-callback enqueue', async () => {

@@ -91,7 +91,7 @@ import { noteClientError, quietly } from './diagnostics.js'
 import { steerQueued } from './enter-steer.js'
 import { installCommandActions } from './command-actions.js'
 import { newPartSource } from './new-part-source.js'
-import { RIGHTBAR_ATTRIBUTES, columnOpened, createSwitchWindow, drawerOpened, rightColumnOpen } from './right-panel.js'
+import { RIGHTBAR_ATTRIBUTES, columnOpened, createSwitchWindow, drawerOpened, navigateToChangesReview, rightColumnOpen } from './right-panel.js'
 import { ErrorToast, FEEDBACK_CSS } from './feedback.js'
 import { PRIVACY_CSS } from './privacy-page.js'
 import { ABOUT_CSS } from './about.js'
@@ -547,11 +547,12 @@ export function apply(ctx) {
   }
   ctx.effect(() => cancelChangesReview, 'ds-bot: changes review')
   // The one jump into the review: DSH's tab belongs to the Session the shell shows, so the
-  // member's Session opens first, and the tab is asked for once its column is mounted.
-  // Keeping it here means a future review that can stay in the group replaces one function.
+  // Bot panel closes first, the member's Session opens, and the tab is asked for once its
+  // column is mounted. Keeping it here means a future review that can stay in the group
+  // replaces one function.
   const openChangesReview = (changes, tries = 60) => {
     cancelChangesReview()
-    actions.openSession(changes.sessionId)
+    navigateToChangesReview(actions, changes.sessionId)
     let left = tries
     const finish = (timer) => {
       if (changesReviewTimer === timer) changesReviewTimer = 0
