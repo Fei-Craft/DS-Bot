@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import { createLocale, pickPreferredLanguageTag } from '../ui/src/locale.js'
@@ -209,9 +209,16 @@ test('isAllowedWindowTitle accepts DS Bot titles and rejects blank, whitespace-o
   assert.equal(isAllowedWindowTitle('Sign in — DeepSeek'), false)
 })
 
-test('main.mjs never imports unshipped renderer sources under ../ui/src/ and locale-match.mjs ships under app/src/', async () => {
-  const mainSrc = readFileSync(new URL('../src/main.mjs', import.meta.url), 'utf8')
-  assert.doesNotMatch(mainSrc, /from\s+['"]\.\.\/ui\/src\//, 'main process must not import renderer source excluded by electron-builder.yml')
+test('app/src/*.mjs never import unshipped renderer sources under ../ui/src/ and locale-match.mjs ships under app/src/', async () => {
+  const srcDir = new URL('../src/', import.meta.url)
+  const files = readdirSync(srcDir).filter(name => name.endsWith('.mjs')).sort()
+  assert.ok(files.includes('main.mjs'))
+  assert.ok(files.includes('main-window.mjs'))
+  assert.ok(files.includes('ipc-shell.mjs'))
+  for (const name of files) {
+    const source = readFileSync(new URL(name, srcDir), 'utf8')
+    assert.doesNotMatch(source, /from\s+['"]\.\.\/ui\/src\//, `${name} must not import renderer source excluded by electron-builder.yml`)
+  }
   const shared = await import('../src/locale-match.mjs')
   assert.equal(shared.pickPreferredLanguageTag(['pt-BR', 'zh-Hans-CN', 'en-US'], 'en-US'), 'zh-Hans-CN')
   assert.equal(shared.resolveLocale('zh-Hant-TW'), 'zh-TW')

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { test } from 'node:test'
@@ -13,7 +13,16 @@ test('the import, the data move and the data location stay off Electron\'s fs', 
     const source = readFileSync(new URL(`../src/${name}.mjs`, import.meta.url), 'utf8')
     assert.doesNotMatch(source, /from 'node:fs(\/promises)?'/u, name)
   }
-  assert.doesNotMatch(readFileSync(new URL('../src/main.mjs', import.meta.url), 'utf8'), /import \{[^}]*\brm\b[^}]*\} from 'node:fs/u)
+  const srcDir = new URL('../src/', import.meta.url)
+  const mainModules = readdirSync(srcDir)
+    .filter(name => name === 'main.mjs' || name === 'main-window.mjs' || /^ipc-.*\.mjs$/u.test(name))
+    .sort()
+  assert.ok(mainModules.includes('main.mjs'))
+  assert.ok(mainModules.includes('main-window.mjs'))
+  assert.ok(mainModules.includes('ipc-shell.mjs'))
+  for (const name of mainModules) {
+    assert.doesNotMatch(readFileSync(new URL(name, srcDir), 'utf8'), /import \{[^}]*\brm\b[^}]*\} from 'node:fs/u, name)
+  }
 })
 
 test('outside Electron the disk is plain fs', () => {

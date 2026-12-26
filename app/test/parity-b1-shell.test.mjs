@@ -445,7 +445,13 @@ test('preload.cjs samples rightmost column on Windows 10 (non-Mica), watches dat
   off()
   assert.equal(ipcListeners.get('ds-bot:open-session')?.size, 0)
 
-  // main.mjs must not import or reference ClipboardItem.
-  const mainSrc = readFileSync(`${APP_DIR}/src/main.mjs`, 'utf8')
-  assert.equal(mainSrc.includes('ClipboardItem'), false)
+  // Main-process modules under app/src/*.mjs must not import or reference ClipboardItem.
+  const srcFiles = readdirSync(`${APP_DIR}/src`).filter(name => name.endsWith('.mjs')).sort()
+  assert.ok(srcFiles.includes('main.mjs'))
+  assert.ok(srcFiles.includes('main-window.mjs'))
+  assert.ok(srcFiles.includes('ipc-shell.mjs'))
+  for (const name of srcFiles) {
+    const source = readFileSync(`${APP_DIR}/src/${name}`, 'utf8')
+    assert.equal(source.includes('ClipboardItem'), false, `${name} must not reference ClipboardItem`)
+  }
 })
