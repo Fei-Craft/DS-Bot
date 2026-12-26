@@ -2894,10 +2894,14 @@ const goodQuotaResult = good => ({
 export const unsupportedQuota = unsupportedReason => quotaView({ status: 'unsupported', unsupportedReason })
 
 // Live notices may contain only one of several windows with the same duration.
+function sameQuotaWindow(a, b) {
+  return a.window === b.window && (a.label ?? null) === (b.label ?? null)
+}
+
 function mergeQuotaWindows(previous, incoming) {
   const merged = [...previous]
   for (const win of incoming) {
-    const index = merged.findIndex(w => w.window === win.window && (w.label ?? null) === (win.label ?? null))
+    const index = merged.findIndex(w => sameQuotaWindow(w, win))
     if (index === -1) merged.push(win)
     else merged[index] = win
   }
@@ -2943,10 +2947,13 @@ export class QuotaProbes {
     // turn the other half of that snapshot back into fresh evidence.
     const stale = !prevCached || prevCached.view.stale === true
     const resolvedCredits = hasCreditsSignal ? creditsAvailable : stale ? undefined : prev?.creditsAvailable
-    // Credits-only updates refresh credits freshness (TTL via checkedAt) without restamping
-    // the window timestamp or erasing a failed refresh's stale flag on reused windows.
-    const windowFetchedAt = incomingWindows.length === 0 && prev?.fetchedAt != null ? prev.fetchedAt : checkedAt
-    const keepStaleWindows = incomingWindows.length === 0 && stale && mergedWindows.length > 0
+    // A reused stale window cannot prove recovery from a runtime 429.
+    const allWindowsFresh = incomingWindows.length > 0 &&
+      mergedWindows.every(win => incomingWindows.some(w => sameQuotaWindow(w, win)))
+    const keepStaleWindows = stale && mergedWindows.length > 0 && !allWindowsFresh
+    const windowFetchedAt = (incomingWindows.length === 0 || keepStaleWindows) && prev?.fetchedAt != null
+      ? prev.fetchedAt
+      : checkedAt
     const resolvedSource = incomingWindows.length === 0 && prev?.source ? prev.source : 'live'
     const good = {
       fetchedAt: windowFetchedAt,

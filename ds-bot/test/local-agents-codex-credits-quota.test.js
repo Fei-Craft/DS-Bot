@@ -914,6 +914,52 @@ test('credit-only updates after invalidation keep old windows stale and eligible
   assert.equal(fresh.stale, undefined)
 })
 
+for (const recovery of ['live', 'rpc']) {
+  test('a partial live window after a failed refresh preserves 429 cooldown until full ' + recovery + ' recovery', async () => {
+    let clock = BASE_NOW_MS
+    const probes = new QuotaProbes(() => clock)
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const probe = () => parseCodexRateLimits(codexPayload({
+      usedPercent: 20,
+      secondary: { usedPercent: 20, windowDurationMins: 10_080, resetsAt: FUTURE_RESET_EPOCH_S },
+    }), { source: 'rpc' })
+    const initial = await probes.read(ROUTE, { probe })
+    clock += 10_000
+    pool.markExhausted(ROUTE, { error: { status: 429, message: 'Rate limit reached' } })
+    probes.invalidate(ROUTE, { dropLastGood: false })
+    clock += 5_000
+    const timeout = () => ({ status: 'error', error: 'timeout' })
+    const failed = await probes.read(ROUTE, { refresh: true, probe: timeout })
+    assert.equal(failed.stale, true)
+    clock += 40_000
+    assert.equal(pool.isCoolingDown(ROUTE), true)
+    const partial = probes.ingestLive(ROUTE, parseCodexRateLimits(codexPayload({ usedPercent: 5 })).groups[0].windows)
+    assert.deepEqual(partial.groups[0].windows.map(w => [w.window, w.remainingFraction]), [['5h', 0.95], ['weekly', 0.8]])
+    assert.equal(partial.stale, true)
+    assert.equal(partial.staleError, 'timeout')
+    assert.equal(partial.fetchedAt, initial.fetchedAt)
+    assert.equal(pool.observeQuota(ROUTE, partial), false)
+    assert.equal(pool.isCoolingDown(ROUTE), true)
+
+    // The original retry deadline still applies, and a second timeout doubles the backoff.
+    clock += 19_999
+    assert.equal(await probes.read(ROUTE, { probe }), partial)
+    clock++
+    const retry = await probes.read(ROUTE, { probe: timeout })
+    assert.notEqual(retry, partial)
+    clock += 119_999
+    assert.equal(await probes.read(ROUTE, { probe }), retry)
+    clock++
+    const fresh = recovery === 'live'
+      ? probes.ingestLive(ROUTE, probe().groups[0].windows)
+      : await probes.read(ROUTE, { probe })
+    assert.equal(fresh.stale, undefined)
+    assert.equal(fresh.fetchedAt, clock)
+    assert.equal(pool.observeQuota(ROUTE, fresh), true)
+    assert.equal(pool.isCoolingDown(ROUTE), false)
+  })
+}
+
 for (const outcome of ['success', 'timeout']) {
   test('a credit-only update preserves an in-flight post-429 window refresh: ' + outcome, async () => {
     let clock = BASE_NOW_MS
