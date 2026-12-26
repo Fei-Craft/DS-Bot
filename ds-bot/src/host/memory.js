@@ -3271,7 +3271,7 @@ export function install(rt) {
     const timeout = AbortSignal.timeout(modelTimeoutMs)
     return signal === undefined ? timeout : AbortSignal.any([signal, timeout])
   }
-  async function oneShot(route, system, text, tag, signal) {
+  async function oneShot(route, system, text, tag, signal, purpose) {
     signal?.throwIfAborted()
     const info = await ctx.llm.resolveModelInfo(route.provider, route.model).catch(() => undefined)
     const efforts = info?.reasoning?.efforts ?? []
@@ -3299,6 +3299,7 @@ export function install(rt) {
         provider: route.provider,
         model: route.model,
         ...(cacheSessionId === undefined ? {} : { sessionId: cacheSessionId }),
+        ...(typeof purpose === 'string' && purpose !== '' ? { purpose } : {}),
         ...(effort === undefined ? {} : { reasoningEffort: effort }),
         system,
         messages,
@@ -3349,7 +3350,7 @@ export function install(rt) {
   // A served model can still refuse the call (a key without access, say), and
   // desiredModel only falls back for models that are not served; so a failed call
   // is tried once more on the profile default.
-  async function botShot(bot, system, text, tag, { reviewRoute, signal, crossProviderText, onCrossProvider, forbidCrossProvider = false } = {}) {
+  async function botShot(bot, system, text, tag, { reviewRoute, signal, crossProviderText, onCrossProvider, forbidCrossProvider = false, purpose } = {}) {
     const { route, authorizedProvider } = await resolveShotRoute(bot, reviewRoute)
     signal?.throwIfAborted()
     const payloadFor = (target) => {
@@ -3389,16 +3390,16 @@ export function install(rt) {
       if (reply === '') throw new Error(`${route.provider}/${route.model} wrote nothing; no answer was written`)
       return reply
     }
-    if (reviewRoute !== undefined) return oneShot(route, system, payloadFor(route), tag, signal)
+    if (reviewRoute !== undefined) return oneShot(route, system, payloadFor(route), tag, signal, purpose)
     try {
-      return await oneShot(route, system, payloadFor(route), tag, signal)
+      return await oneShot(route, system, payloadFor(route), tag, signal, purpose)
     } catch (error) {
       signal?.throwIfAborted()
       if (error?.code === 'MEMORY_CROSS_PROVIDER_SKIPPED') throw error
       const fallback = splitRef(await rt.defaultModel())
       if (fallback === undefined || (fallback.provider === route.provider && fallback.model === route.model)) throw error
       try {
-        return await oneShot(fallback, system, payloadFor(fallback), tag, signal)
+        return await oneShot(fallback, system, payloadFor(fallback), tag, signal, purpose)
       } catch (again) {
         signal?.throwIfAborted()
         if (again?.code === 'MEMORY_CROSS_PROVIDER_SKIPPED') throw again
@@ -3745,7 +3746,7 @@ export function install(rt) {
       if (attemptedAskJson(trimmed) && parsed.reply === trimmed) return false
       return parsed.reply !== ''
     }
-    const answer = parseAsk(await auxiliaryShot(panel.keeper, askSystem(panel.group), request, panel.tag, { validate: isUsableAskReply, fallbackText, onFallback, roomId }))
+    const answer = parseAsk(await auxiliaryShot(panel.keeper, askSystem(panel.group), request, panel.tag, { validate: isUsableAskReply, fallbackText, onFallback, roomId, purpose: 'memory-ask' }))
     const meta = { source: 'memory panel', by: 'user', added: today() }
     const home = panel.group ? 'group' : 'own'
     const changes = []
