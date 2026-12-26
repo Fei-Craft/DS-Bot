@@ -18,7 +18,7 @@ test('LocalAgentsPage prefetches quotas on mount and shows one right-aligned flo
   const resolvers = new Map()
   const ok = value => ({ ok: true, json: async () => ({ ok: true, value }) })
   runInNewContext(code, {
-    module, exports: module.exports, btoa, setTimeout, clearTimeout,
+    module, exports: module.exports, btoa, TextEncoder, setTimeout, clearTimeout,
     require: name => (name === 'react' ? harness.React : name === 'react-dom' ? { createPortal: node => node } : {}),
     fetch: async (_url, init) => {
       const request = JSON.parse(init.body)
@@ -219,7 +219,7 @@ test('forced Refresh supersedes in-flight prefetch, readOnly disables Refresh, a
   let profileDir = '/tmp/codex-old'
   const ok = value => ({ ok: true, json: async () => ({ ok: true, value }) })
   runInNewContext(code, {
-    module, exports: module.exports, btoa, setTimeout, clearTimeout,
+    module, exports: module.exports, btoa, TextEncoder, setTimeout, clearTimeout,
     require: name => (name === 'react' ? harness.React : name === 'react-dom' ? { createPortal: node => node } : {}),
     fetch: async (_url, init) => {
       const request = JSON.parse(init.body)
@@ -488,7 +488,7 @@ test('out-of-order LocalAgentsPage reload response cannot resurrect removed acco
   const viewAfterBoth = { detected: viewTwo.detected, profiles: [], custom: [] }
   let loadCount = 0
   runInNewContext(code, {
-    module, exports: module.exports, btoa, setTimeout, clearTimeout,
+    module, exports: module.exports, btoa, TextEncoder, setTimeout, clearTimeout,
     require: name => (name === 'react' ? harness.React : name === 'react-dom' ? { createPortal: node => node } : {}),
     fetch: async (_url, init) => {
       const request = JSON.parse(init.body)
@@ -559,7 +559,7 @@ test('overlapping Refresh + account removal still force-refreshes remaining rout
   const afterRemoveView = { detected: initialView.detected, profiles: [], custom: [] }
   let loadCount = 0
   runInNewContext(code, {
-    module, exports: module.exports, btoa, setTimeout, clearTimeout,
+    module, exports: module.exports, btoa, TextEncoder, setTimeout, clearTimeout,
     require: name => (name === 'react' ? harness.React : name === 'react-dom' ? { createPortal: node => node } : {}),
     fetch: async (_url, init) => {
       const request = JSON.parse(init.body)
@@ -631,7 +631,7 @@ test('overlapping Refresh resolving BEFORE newer account-removal reload waits fo
   const afterRemoveView = { detected: initialView.detected, profiles: [], custom: [] }
   let loadCount = 0
   runInNewContext(code, {
-    module, exports: module.exports, btoa, setTimeout, clearTimeout,
+    module, exports: module.exports, btoa, TextEncoder, setTimeout, clearTimeout,
     require: name => (name === 'react' ? harness.React : name === 'react-dom' ? { createPortal: node => node } : {}),
     fetch: async (_url, init) => {
       const request = JSON.parse(init.body)
@@ -693,7 +693,7 @@ test('UsageQuotasCard auto-loads quotas, supports multi-account labels, and stay
     const harness = makeStatefulReact()
     const mod = { exports: {} }
     runInNewContext(code, {
-      module: mod, exports: mod.exports, btoa,
+      module: mod, exports: mod.exports, btoa, TextEncoder,
       require: name => name === 'react' ? harness.React : {},
       fetch: async (_url, init) => {
         const req = JSON.parse(init.body)
@@ -713,7 +713,7 @@ test('UsageQuotasCard auto-loads quotas, supports multi-account labels, and stay
     const mod = { exports: {} }
     const quotaRoutes = []
     runInNewContext(code, {
-      module: mod, exports: mod.exports, btoa,
+      module: mod, exports: mod.exports, btoa, TextEncoder,
       require: name => name === 'react' ? harness.React : {},
       fetch: async (_url, init) => {
         const req = JSON.parse(init.body)
@@ -758,4 +758,164 @@ test('UsageQuotasCard auto-loads quotas, supports multi-account labels, and stay
     assert.ok(findAll(tree, node => text(node) === '90%').length > 0)
     assert.ok(findAll(tree, node => text(node) === '65%').length > 0)
   }
+})
+
+test('QuotaStrip and UsageQuotasCard stay silent on custom-provider and QuotaHoverRow invalidates cached and in-flight entries only when supportsQuota becomes false', async () => {
+  const code = await loadClientBundle("export { QuotaStrip, QuotaHoverRow, UsageQuotasCard, invalidateClientQuotas, closeActiveQuotaPopover } from './src/client/quota-strip.js'")
+  const ok = value => ({ ok: true, json: async () => ({ ok: true, value }) })
+  const notFound = () => ({ ok: false, status: 404, json: async () => ({ ok: false, error: { code: 'bot/not-found', message: 'Not found' } }) })
+  const harness = makeStatefulReact()
+  const mod = { exports: {} }
+  const lateResolvers = []
+  let quotaCalls = 0
+  runInNewContext(code, {
+    module: mod, exports: mod.exports, btoa, TextEncoder, setTimeout, clearTimeout,
+    require: name => (name === 'react' ? harness.React : name === 'react-dom' ? { createPortal: node => node } : {}),
+    fetch: async (_url, init) => {
+      const req = JSON.parse(init.body)
+      if (req.endpoint === 'local-agents') {
+        return ok({
+          available: true,
+          detected: [{ route: 'local-codex-cli', name: 'Codex CLI', version: '1.0.0', path: '/bin/codex', signedIn: true, supportsQuota: true }],
+          profiles: [],
+          custom: [],
+        })
+      }
+      if (req.endpoint === 'local-agent-accounts') return notFound()
+      if (req.endpoint === 'local-agent-quota') {
+        quotaCalls += 1
+        if (req.payload.route === 'local-codex-cli') {
+          return ok({ status: 'unsupported', unsupportedReason: 'custom-provider', fetchedAt: null, groups: [], error: null })
+        }
+        return new Promise((resolve) => { lateResolvers.push(value => resolve(ok(value))) })
+      }
+      return ok({})
+    },
+  })
+  const { QuotaStrip, QuotaHoverRow, UsageQuotasCard, invalidateClientQuotas, closeActiveQuotaPopover } = mod.exports
+
+  // QuotaStrip stays completely silent for custom-provider.
+  const stripTree = harness.render(harness.React.createElement(QuotaStrip, {
+    result: { status: 'unsupported', unsupportedReason: 'custom-provider', fetchedAt: null, groups: [], error: null },
+    loading: false,
+  }))
+  assert.equal(stripTree, null)
+
+  // UsageQuotasCard stays hidden when its only route reports custom-provider.
+  const drawCard = () => harness.render(harness.React.createElement(UsageQuotasCard))
+  drawCard()
+  await new Promise(resolve => setImmediate(resolve))
+  drawCard()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(drawCard(), null)
+
+  const route = 'local-codex-cli@switch'
+  invalidateClientQuotas([route])
+  const okQuota = {
+    status: 'ok',
+    fetchedAt: Date.now() + 10_000,
+    groups: [{ label: null, description: null, windows: [{ window: '5h', remainingFraction: 0.75, resetAt: null, disabled: false }] }],
+  }
+  const drawHover = props => harness.render(harness.React.createElement(
+    QuotaHoverRow,
+    { route, paths: ['/bin/codex'], ...props },
+    harness.React.createElement('div', { className: 'bt-la-row' }, 'Row'),
+  ))
+  const openHover = (props) => {
+    closeActiveQuotaPopover()
+    let tree = drawHover(props)
+    tree.props.ref.current = { getBoundingClientRect: () => ({ top: 100, bottom: 140, left: 200, right: 700, width: 500, height: 40 }) }
+    tree.props.onClick({ target: { closest: () => null } })
+    return drawHover(props)
+  }
+
+  // Seed cache via unmanaged mount with supportsQuota: true.
+  quotaCalls = 0
+  drawHover({ supportsQuota: true, initialQuota: okQuota })
+  // Remount with supportsQuota: true and initialQuota: null must KEEP the cached 75% reading.
+  const keptTree = openHover({ supportsQuota: true, initialQuota: null })
+  assert.ok(findAll(keptTree, node => text(node) === '75%').length > 0, 'supportsQuota:true with null initialQuota must preserve cached reading')
+  assert.equal(quotaCalls, 0, 'cache hit must not refetch')
+
+  // Start an in-flight read by invalidating once and opening unmanaged.
+  invalidateClientQuotas([route])
+  const loadingTree = openHover({ supportsQuota: true, initialQuota: null })
+  assert.ok(loadingTree !== null)
+  assert.equal(lateResolvers.length, 1, 'unmanaged mount without cache starts a fetch')
+
+  // Managed flip to supportsQuota: false (exact production LocalAgentsPage path) invalidates cache and in-flight read.
+  drawHover({ supportsQuota: false, quota: null, loading: false, onRefresh: () => {} })
+
+  // Late response from before the flip must NOT backfill stale 75% into cache.
+  lateResolvers[0](okQuota)
+  await new Promise(resolve => setImmediate(resolve))
+  const afterFlipTree = openHover({ supportsQuota: true, initialQuota: null })
+  assert.equal(findAll(afterFlipTree, node => text(node) === '75%').length, 0, 'late pre-flip response must not backfill after supportsQuota:false invalidation')
+  assert.equal(lateResolvers.length, 2, 'opening after invalidation starts a fresh request rather than serving stale cache')
+  harness.unmount()
+})
+
+test('invalidateUnsupportedQuota fences an in-flight warmClientQuotas response even on a cold per-route cache', async () => {
+  const code = await loadClientBundle("export { QuotaHoverRow, warmClientQuotas, closeActiveQuotaPopover } from './src/client/quota-strip.js'")
+  const ok = value => ({ ok: true, json: async () => ({ ok: true, value }) })
+  const harness = makeStatefulReact()
+  const mod = { exports: {} }
+  let resolveWarm
+  let singleRouteCalls = 0
+  runInNewContext(code, {
+    module: mod, exports: mod.exports, btoa, TextEncoder, setTimeout, clearTimeout,
+    window: { location: { origin: 'http://127.0.0.1:3000' } },
+    document: { visibilityState: 'visible' },
+    require: name => (name === 'react' ? harness.React : name === 'react-dom' ? { createPortal: node => node } : {}),
+    fetch: async (_url, init) => {
+      const req = JSON.parse(init.body)
+      if (req.endpoint === 'local-agent-quotas') {
+        return new Promise((resolve) => { resolveWarm = value => resolve(ok(value)) })
+      }
+      if (req.endpoint === 'local-agent-quota') {
+        singleRouteCalls += 1
+        return new Promise(() => {})
+      }
+      return ok({})
+    },
+  })
+  const { QuotaHoverRow, warmClientQuotas, closeActiveQuotaPopover } = mod.exports
+  const route = 'local-codex-cli@cold-warm'
+  const drawHover = props => harness.render(harness.React.createElement(
+    QuotaHoverRow,
+    { route, paths: ['/bin/codex'], ...props },
+    harness.React.createElement('div', { className: 'bt-la-row' }, 'Row'),
+  ))
+  const openHover = (props) => {
+    closeActiveQuotaPopover()
+    const tree = drawHover(props)
+    tree.props.ref.current = { getBoundingClientRect: () => ({ top: 100, bottom: 140, left: 200, right: 700, width: 500, height: 40 }) }
+    tree.props.onClick({ target: { closest: () => null } })
+    return drawHover(props)
+  }
+
+  // 1) Start bulk warmClientQuotas() on a completely cold per-route cache/in-flight map.
+  warmClientQuotas()
+  assert.equal(typeof resolveWarm, 'function', 'warmClientQuotas must issue local-agent-quotas RPC')
+
+  // 2) Before warmClientQuotas resolves, route flips to supportsQuota: false and renders QuotaHoverRow.
+  drawHover({ supportsQuota: false, quota: null, loading: false, onRefresh: () => {} })
+
+  // 3) Pre-flip bulk warm response resolves with a future-stamped ok snapshot for the route.
+  resolveWarm({
+    quotas: {
+      [route]: {
+        status: 'ok',
+        fetchedAt: Date.now() + 10_000,
+        groups: [{ label: null, description: null, windows: [{ window: '5h', remainingFraction: 0.75, resetAt: null, disabled: false }] }],
+      },
+    },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+
+  // 4) Pre-flip warm snapshot must NOT have populated quotaCache; opening after flipping back must refetch.
+  const afterTree = openHover({ supportsQuota: true, initialQuota: null })
+  assert.equal(findAll(afterTree, node => text(node) === '75%').length, 0, 'in-flight warmClientQuotas must not backfill quotaCache after cold supportsQuota:false')
+  assert.equal(singleRouteCalls, 1, 'opening after cold invalidation must trigger a fresh per-route fetch')
+  harness.unmount()
 })

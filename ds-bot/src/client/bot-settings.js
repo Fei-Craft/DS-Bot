@@ -1,6 +1,6 @@
 import { createElement as h, Fragment, useCallback, useEffect, useRef, useState } from 'react'
-import { paintCss } from './inks.js'
-import { CHARACTERS, PICKER_SHAPES, CHARACTER_COLORS, SHAPES, hasShape, shapeOf, bodyOf, maskBox, holes, nextMarkSerial } from './characters.js'
+import { paintCss } from '../shared/inks.js'
+import { CHARACTERS, PICKER_SHAPES, CHARACTER_COLORS, SHAPES, hasShape, shapeOf, bodyOf, maskBox, holes, nextMarkSerial } from '../shared/characters.js'
 import { isMainOf } from './sources.js'
 import { PencilIcon, ChevronRightIcon } from './icons.js'
 import { lookOf, BotMark } from './mark.js'
@@ -9,7 +9,7 @@ import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { presetHint, presetState, presetUpdate } from './agent-preset.js'
 import { CodeModeMenu, codeModeHint } from './code-mode-menu.js'
 import { EngineSwitchConfirm } from './agent-cards.js'
-import { botEngineOf } from './agent-routes.js'
+import { botEngineOf } from '../shared/agent-routes.js'
 import { engineSwitchPatch } from './bot-draft.js'
 import { Collapse } from './ui/popover.js'
 import { WorkingFolders } from './folder-menu.js'
@@ -279,7 +279,7 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
           value: bot.agentPreset, presets, dsBotDefault, error: presetError, onRefresh: refreshPresets,
           disabled: readOnly || savingPreset, onPick: savePreset,
         }))) : null,
-    !botEngineOf(bot) ? h(Card, { title: t('Code mode') },
+    !botEngineOf(bot) && roster?.codeModeAvailable !== false ? h(Card, { title: t('Code mode') },
       h('div', { className: 'bt-set-row bt-bs-row' },
         h('span', { className: 'bt-set-copy' },
           h('span', { className: 'bt-bs-label' }, t('Code mode')),

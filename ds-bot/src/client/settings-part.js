@@ -7,11 +7,12 @@ import { CheckIcon, ChevronDownIcon, ChevronRightIcon, PlusIcon } from './icons.
 import { AdminStar, BotAvatar, RoomAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { modelLine } from './bot-models-page.js'
+import { Collapse } from './ui/collapse.js'
 import { Choice, Segmented, SelectMenu, SettingRow as SetRow, SettingSection as SetSection, Switch } from './ui/controls.js'
 import { FolderMenu } from './folder-menu.js'
 import { ModelMenu } from './model-menu.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
-import { isLocalRoute } from './agent-routes.js'
+import { isLocalRoute } from '../shared/agent-routes.js'
 import { noteClientError } from './diagnostics.js'
 import { t } from './i18n.js'
 import { runningEnterMode } from './enter-key.js'
@@ -129,7 +130,9 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
             disabled: readOnly,
             pick: runningEnter => run(actions.setPrefs({ runningEnter })),
           }))
-        : dshItem(dsh, 'composer-enter')),
+        : dshItem(dsh, 'composer-enter'),
+      h(SetRow, { label: t('Always open full settings'), settingId: 'settings-expanded' },
+        h(Switch, { label: t('Always open full settings'), on: prefs.settingsExpanded === true, disabled: readOnly, onChange: settingsExpanded => run(actions.setPrefs({ settingsExpanded })) }))),
     h(SetSection, { key: 'approvals', title: t('Approvals') },
       h(SetRow, { label: t('Approval model'), className: 'bt-set-model', settingId: 'approval-model' },
         h(ModelMenu, {
@@ -155,7 +158,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
         h('span', { className: 'bt-set-collapse-title' }, t('Advanced')),
         !advancedOpen ? h('span', { className: 'bt-set-hint' }, advancedSummary) : null),
       h('span', { className: 'bt-chevron bt-collapse-chevron', 'data-open': advancedOpen || undefined }, h(ChevronDownIcon))),
-      advancedOpen ? [
+      h(Collapse, { open: advancedOpen }, advancedOpen ? [
         h(SetRow, { key: 'recall', label: t('Bring up related memory'), settingId: 'memory-recall' },
           h(Switch, { label: t('Bring up related memory'), on: prefs.memoryAutoRecall !== false, disabled: readOnly, onChange: memoryAutoRecall => run(actions.setPrefs({ memoryAutoRecall })) })),
         roster.memoryReviewAvailable === true ? h(SetRow, { key: 'memory-review', label: t('Automatic memory review'), settingId: 'memory-review' },
@@ -171,6 +174,16 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
           unsetLabel: t('Use Bot model'),
           onPick: ref => run(actions.setPrefs({ memoryReviewModel: ref })),
         })) : null,
+        h(SetRow, {
+          key: 'auxiliary-model', label: t('Auxiliary tasks model'), className: 'bt-set-model', settingId: 'auxiliary-model',
+        },
+        h(ModelMenu, {
+          bot: { id: 'auxiliary-model', name: t('Auxiliary tasks model'), model: prefs.auxiliaryModel },
+          roster: { models: (roster.models ?? []).filter(model => !isLocalRoute(model.ref)) },
+          actions, run, wide: true, withEfforts: false, disabled: readOnly,
+          unsetLabel: t('Use Bot model'),
+          onPick: ref => run(actions.setPrefs({ auxiliaryModel: ref })),
+        })),
         roster.learningAvailable === true ? h(SetRow, { key: 'learning', label: t('Automatic skill & AGENTS.md suggestions'), settingId: 'learning' },
           h(Switch, { label: t('Automatic skill & AGENTS.md suggestions'), on: roster.learningEnabled === true, disabled: readOnly, onChange: learning => run(actions.setPrefs({ learning })) })) : null,
         ...MEMORY_SIZES.map(({ scope, label, size }) => h(SetRow, { key: scope, label: t(label), settingId: `memory-limit-${scope}` },
@@ -178,7 +191,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
         h(SetRow, { key: 'bg', label: t('Background commands after (seconds)'), settingId: 'background-after' },
           h(SecondsField, { label: t('Background commands after (seconds)'), value: prefs.backgroundAfterSec ?? BACKGROUND_AFTER_SEC, disabled: readOnly, save: backgroundAfterSec => run(actions.setPrefs({ backgroundAfterSec })) })),
         ...more.map(id => dshItem(dsh, id)),
-      ] : null),
+      ] : null)),
   ]
 }
 
@@ -564,5 +577,9 @@ export function settingsRoutePage(route, env) {
   if (route.connector) return h(ConnectorsPage, { key: route.connector, route: route.connector, routeStateRef: env.connectorStateRef, actions, roster })
   if (bot) return h('div', { className: 'bt-settings-form' }, h(BotSettingsForm, { key: bot.id, bot, roster, actions, run }))
   if (room) return h('div', { className: 'bt-settings-form' }, h(GroupSettingsForm, { key: room.id, room, roster, actions, run }))
-  return settingsPage(route.shown, route.shown === 'groups' || route.shown === 'bots' ? null : route.id, { ...env, diagnostics: route.diagnostics })
+  return settingsPage(route.shown, route.shown === 'groups' || route.shown === 'bots' ? null : route.id, {
+    ...env,
+    diagnostics: route.diagnostics,
+    ...(route.diagnostics !== null ? { diagnosticsToken: env.diagnosticsToken || env.jump || 1 } : {}),
+  })
 }
