@@ -50311,7 +50311,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
         })
       )
     ) : null,
-    !botEngineOf(bot) ? (0, import_react62.createElement)(
+    !botEngineOf(bot) && roster?.codeModeAvailable !== false ? (0, import_react62.createElement)(
       SettingCard,
       { title: t("Code mode") },
       (0, import_react62.createElement)(
@@ -72215,7 +72215,33 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
   const [sourceName, setSourceName] = (0, import_react99.useState)("");
   const [sourceUrl, setSourceUrl] = (0, import_react99.useState)("");
   const [localError, setLocalError] = (0, import_react99.useState)("");
+  const mountedRef = (0, import_react99.useRef)(true);
+  const specRef = (0, import_react99.useRef)(spec);
+  specRef.current = spec;
+  (0, import_react99.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const disabled = readOnly || busy || !view;
+  const clearLocalError = () => {
+    if (mountedRef.current) setLocalError("");
+  };
+  const resetCustomForm = (expectedSpec = null) => {
+    if (!mountedRef.current) return;
+    setLocalError("");
+    if (expectedSpec !== null && specRef.current.trim() !== expectedSpec) return;
+    specRef.current = "";
+    setName("");
+    setSpec("");
+    setPrefixes("");
+    setCommand("");
+    setArgs("");
+    setEnvText("");
+    setUrl("");
+    setHeadersText("");
+  };
   const submitCustom = async (event) => {
     event.preventDefault();
     if (disabled) return;
@@ -72232,7 +72258,7 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
         const visiblePrefixes = showAdvanced ? prefixes : "";
         const hasMeta = Boolean(visibleName || visibleSlot || visiblePrefixes.trim());
         if (view?.managerAvailable) {
-          await onInstallDirect({
+          const result = await onInstallDirect({
             spec: cleanSpec2,
             ...hasMeta ? {
               customMeta: {
@@ -72241,7 +72267,8 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
                 toolPrefixes: visiblePrefixes
               }
             } : {}
-          });
+          }, { onApprovedSuccess: () => resetCustomForm(cleanSpec2), onClearError: clearLocalError });
+          if (result?.pendingApproval) return;
         } else {
           await onSaveCustom({
             kind: "dsh",
@@ -72263,14 +72290,7 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
         };
         await onSaveCustom(body);
       }
-      setName("");
-      setSpec("");
-      setPrefixes("");
-      setCommand("");
-      setArgs("");
-      setEnvText("");
-      setUrl("");
-      setHeadersText("");
+      resetCustomForm();
     } catch (error) {
       setLocalError(hostText(error?.message ?? String(error)));
     }
@@ -72312,7 +72332,10 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
             disabled,
             value: spec,
             placeholder: "npm-package / github:owner/repo",
-            onChange: (e) => setSpec(e.target.value)
+            onChange: (e) => {
+              specRef.current = e.target.value;
+              setSpec(e.target.value);
+            }
           }),
           (0, import_react99.createElement)(
             "button",
@@ -72576,19 +72599,28 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       if (aliveRef.current && busySeq === busySeqRef.current) setBusyId(null);
     });
   };
-  const runInstall = (body, busyKey) => exec(busyKey, actions.pluginsInstall(body), {
-    onError(failure) {
-      const pending = failure?.details?.pendingBuilds;
-      if (Array.isArray(pending) && pending.length > 0) {
-        setPendingApproval({ body, busyKey, packages: pending });
-        return true;
+  const runInstall = (body, busyKey, { suppressError = false, onApprovedSuccess = null, onClearError = null } = {}) => {
+    if (!body?.approvedBuilds) setPendingApproval(null);
+    let pendingTriggered = false;
+    return exec(busyKey, actions.pluginsInstall(body), {
+      onError(failure) {
+        const pending = failure?.details?.pendingBuilds;
+        if (Array.isArray(pending) && pending.length > 0) {
+          pendingTriggered = true;
+          setPendingApproval({ body, busyKey, packages: pending, onApprovedSuccess, onClearError });
+          return true;
+        }
+        setPendingApproval(null);
+        return suppressError;
       }
-      return false;
-    }
-  }).then((res) => {
-    if (aliveRef.current) setPendingApproval(null);
-    return res;
-  });
+    }).then((res) => {
+      if (aliveRef.current) setPendingApproval(null);
+      return res;
+    }, (failure) => {
+      if (pendingTriggered) return { pendingApproval: true };
+      throw failure;
+    });
+  };
   const handleActivateSlot = (slot, id) => {
     void exec(id, actions.pluginsSlotSet(slot, id)).catch(() => {
       void load(false, { keepError: true });
@@ -72604,8 +72636,11 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   };
   const handleApproveBuilds = () => {
     if (!pendingApproval) return;
-    const { body, busyKey, packages } = pendingApproval;
-    void runInstall({ ...body, approvedBuilds: packages }, busyKey).catch(() => {
+    const { body, busyKey, packages, onApprovedSuccess, onClearError } = pendingApproval;
+    onClearError?.();
+    void runInstall({ ...body, approvedBuilds: packages }, busyKey, { onApprovedSuccess, onClearError }).then((res) => {
+      if (aliveRef.current && !res?.pendingApproval) onApprovedSuccess?.();
+    }, () => {
     });
   };
   const handleToggle = (id, enabled) => {
@@ -72824,7 +72859,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         readOnly,
         onBack: () => setSubview(null),
         onSaveCustom: (body) => exec("custom", actions.pluginsCustomSave(body), { onError: () => true }),
-        onInstallDirect: (body) => runInstall(body, "custom"),
+        onInstallDirect: (body, hooks) => runInstall(body, "custom", { suppressError: true, ...hooks }),
         onSaveSource: (body) => exec("source", actions.pluginsSourceSave(body), { onError: () => true }),
         onRemoveSource: (id) => exec("source", actions.pluginsSourceRemove(id)).catch(() => {
         }),
@@ -82789,7 +82824,11 @@ function settingsRoutePage(route, env) {
   if (route.connector) return (0, import_react112.createElement)(ConnectorsPage, { key: route.connector, route: route.connector, routeStateRef: env.connectorStateRef, actions, roster });
   if (bot) return (0, import_react112.createElement)("div", { className: "bt-settings-form" }, (0, import_react112.createElement)(BotSettingsForm, { key: bot.id, bot, roster, actions, run: run2 }));
   if (room2) return (0, import_react112.createElement)("div", { className: "bt-settings-form" }, (0, import_react112.createElement)(GroupSettingsForm, { key: room2.id, room: room2, roster, actions, run: run2 }));
-  return settingsPage(route.shown, route.shown === "groups" || route.shown === "bots" ? null : route.id, { ...env, diagnostics: route.diagnostics });
+  return settingsPage(route.shown, route.shown === "groups" || route.shown === "bots" ? null : route.id, {
+    ...env,
+    diagnostics: route.diagnostics,
+    ...route.diagnostics !== null ? { diagnosticsToken: env.diagnosticsToken || env.jump || 1 } : {}
+  });
 }
 
 // src/client/settings-live.js
@@ -83049,7 +83088,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     highlightedRef.current = { el: null, pageKey: null, fadeTimer: 0, clearTimer: 0, stopTrack: null };
     setSearchSpot(null);
   }, []);
-  const [tour, setTour] = (0, import_react114.useState)(() => !leaving && !arrival?.page && (!page || page === "overview" || page === "general" || page === "guide") && !id && canAutoStartTour() ? { mode: "full", nonce: 1 } : null);
+  const [tour, setTour] = (0, import_react114.useState)(() => !leaving && !covered && !arrival?.page && (!page || page === "overview" || page === "general" || page === "guide") && !id && canAutoStartTour() ? { mode: "full", nonce: 1 } : null);
   const scrollRef = (0, import_react114.useRef)(null);
   const pluginsView = (0, import_react114.useRef)(null);
   const connectorStateRef = (0, import_react114.useRef)({ nav: null, scrollTop: null });
@@ -83118,7 +83157,8 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     if (!covered) return;
     closeActiveQuotaPopover();
     clearSearchHighlight();
-  }, [covered, clearSearchHighlight]);
+    if (tourRef.current) dismissTour();
+  }, [covered, clearSearchHighlight, dismissTour]);
   const go = (0, import_react114.useCallback)((nextPage, nextId) => navigate(nextId === void 0 ? [nextPage] : [nextPage, nextId], true), [navigate]);
   const [narrowNav, setNarrowNav] = (0, import_react114.useState)(() => typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 768px)").matches : false);
   (0, import_react114.useEffect)(() => {
@@ -85216,7 +85256,7 @@ var PLACE_NAMES = {
 };
 function intentSpecs({ controls: controls2, places }) {
   return [
-    ...[...controls2.values()].map(({ id, kind, label, source, group, value, options, min, max, step, nullable }) => ({
+    ...[...controls2.values()].filter((control) => control.bot?.private !== true).map(({ id, kind, label, source, group, value, options, min, max, step, nullable }) => ({
       id,
       kind,
       name: `${group}: ${both2(source, label)}`,
@@ -85225,7 +85265,7 @@ function intentSpecs({ controls: controls2, places }) {
       ...kind === "number" ? { min, max, step } : {},
       ...nullable ? { nullable } : {}
     })),
-    ...[...places].filter(([, hit]) => !hit.isShortcut).map(([id, hit]) => ({ id, kind: "open", name: PLACE_NAMES[hit.kind]?.(hit.title) ?? both2(hit.label, hit.title) }))
+    ...[...places].filter(([, hit]) => !hit.isShortcut && hit.bot?.private !== true).map(([id, hit]) => ({ id, kind: "open", name: PLACE_NAMES[hit.kind]?.(hit.title) ?? both2(hit.label, hit.title) }))
   ];
 }
 function impliedChange({ control, value }, catalog) {
@@ -86129,7 +86169,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const drop = !paged && (phase === "thinking" || phase === "done" || phase === "saving" && !filled);
   const full2 = Math.min(NARROW, screen.width - 24);
   const blocks2 = liveBlocks(rows2, catalog);
-  const isOpen = (block) => block.hit?.page !== "overview" && (folds[block.key] ?? blocks2.length === 1);
+  const isOpen = (block) => block.hit?.page !== "overview" && (folds[block.key] ?? (blocks2.length === 1 && blocks2[0]?.key === block.key));
   const roomy = blocks2.some((block) => block.kind === "page" && isOpen(block));
   const dropRef = (0, import_react116.useRef)(null);
   const [dropWidth, setDropWidth] = (0, import_react116.useState)(220);
@@ -88641,6 +88681,30 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
   };
   const BoundSettingsShell = (props) => (0, import_react121.createElement)(SettingsShell, { ...props, actions: resolveActions(props.actions) });
   BoundSettingsShell.displayName = "DsBot(SettingsShell)";
+  let dshOwnsShell = false;
+  const companionCleanups = /* @__PURE__ */ new Set();
+  const trackCompanion = (off) => {
+    if (typeof off !== "function") return () => {
+    };
+    let done = false;
+    const cleanup = () => {
+      if (done) return;
+      done = true;
+      companionCleanups.delete(cleanup);
+      off();
+    };
+    companionCleanups.add(cleanup);
+    return cleanup;
+  };
+  const registerSlotIfFree = (options, component, label) => {
+    try {
+      return slots.register(options, component);
+    } catch (error) {
+      console.warn(`[ds-bot] ${label} is already registered; keeping existing entry`, error);
+      return () => {
+      };
+    }
+  };
   const disposers = [
     () => update.dispose(),
     // A profile that turned DSH's shell back on keeps it: the seat's child slots are then
@@ -88658,10 +88722,13 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         }, BoundSettingsShell);
       } catch (error) {
         mirror2.dispose();
+        dshOwnsShell = true;
+        for (const cleanup of [...companionCleanups]) cleanup();
         console.warn("[ds-bot] DSH settings shell is on; DS Bot settings show its own pages only", error);
         return () => {
         };
       }
+      dshOwnsShell = false;
       let trigger;
       try {
         trigger = slots.inject("settings.trigger", () => slots.register({ name: "settings.trigger" }, TriggerContent));
@@ -88700,37 +88767,51 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
   }
   const fibers = [
     ctx.inject(["shortcuts"], (scope) => {
-      scope.effect(() => scope.shortcuts.register({
-        id: "settings.open",
-        label: () => t("Open settings"),
-        aliases: ["settings", "preferences"],
-        defaults: {
-          "desktop:macos": { code: "Comma", modifiers: ["primary"] },
-          "desktop:windows": { code: "Comma", modifiers: ["primary"] },
-          "desktop:linux": { code: "Comma", modifiers: ["primary"] },
-          "web:macos": { code: "Comma", modifiers: ["primary", "alt"] },
-          "web:windows": { code: "Comma", modifiers: ["primary", "alt"] }
-        },
-        regions: ["page", "editable", "terminal"],
-        modals: ["settings"],
-        resolve: ({ modal }) => {
-          if (ui.getSnapshot().releaseNotes) return { status: "blocked", reason: "modal" };
-          if (ui.getSnapshot().settings) return { status: "handled", run: () => actions.closeSettings() };
-          if (modal !== null && modal !== "settings") return { status: "blocked", reason: "modal" };
-          return { status: "handled", run: () => actions.openSettings("overview") };
+      scope.effect(() => {
+        if (dshOwnsShell) return () => {
+        };
+        try {
+          return trackCompanion(scope.shortcuts.register({
+            id: "settings.open",
+            label: () => t("Open settings"),
+            aliases: ["settings", "preferences"],
+            defaults: {
+              "desktop:macos": { code: "Comma", modifiers: ["primary"] },
+              "desktop:windows": { code: "Comma", modifiers: ["primary"] },
+              "desktop:linux": { code: "Comma", modifiers: ["primary"] },
+              "web:macos": { code: "Comma", modifiers: ["primary", "alt"] },
+              "web:windows": { code: "Comma", modifiers: ["primary", "alt"] }
+            },
+            regions: ["page", "editable", "terminal"],
+            modals: ["settings"],
+            resolve: ({ modal }) => {
+              if (ui.getSnapshot().releaseNotes) return { status: "blocked", reason: "modal" };
+              if (ui.getSnapshot().settings) return { status: "handled", run: () => actions.closeSettings() };
+              if (modal !== null && modal !== "settings") return { status: "blocked", reason: "modal" };
+              return { status: "handled", run: () => actions.openSettings("overview") };
+            }
+          }));
+        } catch (error) {
+          console.warn("[ds-bot] settings.open shortcut is already registered; keeping existing command", error);
+          return () => {
+          };
         }
-      }), "ds-bot: settings command");
+      }, "ds-bot: settings command");
     }),
     ctx.inject(["modules"], (scope) => {
-      scope.effect(() => slots.inject("shell.overlay", () => slots.register({
-        name: "shell.overlay",
-        id: "host-release-change",
-        inject: () => ({
-          dismissRelease: () => scope.modules.entries.dismissRelease(),
-          reloadPage: () => globalThis.location.reload(),
-          hooks: { releaseChange: scope.modules.entries.releaseChange }
-        })
-      }, HostReleasePrompt)), "ds-bot: host release prompt");
+      scope.effect(() => slots.inject("shell.overlay", () => {
+        if (dshOwnsShell) return () => {
+        };
+        return trackCompanion(registerSlotIfFree({
+          name: "shell.overlay",
+          id: "host-release-change",
+          inject: () => ({
+            dismissRelease: () => scope.modules.entries.dismissRelease(),
+            reloadPage: () => globalThis.location.reload(),
+            hooks: { releaseChange: scope.modules.entries.releaseChange }
+          })
+        }, HostReleasePrompt, "shell.overlay/host-release-change"));
+      }), "ds-bot: host release prompt");
     }),
     // Notifications are this window's own switches, so the row registers without a form.
     // Register reactively on both legacy `settings.general.item` (DSH 0.2.2) and the 0.3.0
@@ -88741,11 +88822,11 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
       const offs = [];
       try {
         for (const name of ["settings.general.item", "settings.general.group.notifications.item"]) {
-          offs.push(slots.inject(name, () => slots.register({
+          offs.push(slots.inject(name, () => registerSlotIfFree({
             name,
             id: "notifications",
             order: 5
-          }, NotificationsRow)));
+          }, NotificationsRow, `${name}/notifications`)));
         }
       } catch (error) {
         for (const off of offs.reverse()) off();
@@ -88772,12 +88853,16 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         const offs = [];
         try {
           for (const name of ["settings.general.item", "settings.general.group.display.item"]) {
-            offs.push(slots.inject(name, () => slots.register({
-              name,
-              id: "developer-tools",
-              order: 15,
-              inject: injectDev
-            }, DeveloperToolsRow)));
+            offs.push(slots.inject(name, () => {
+              if (dshOwnsShell) return () => {
+              };
+              return trackCompanion(registerSlotIfFree({
+                name,
+                id: "developer-tools",
+                order: 15,
+                inject: injectDev
+              }, DeveloperToolsRow, `${name}/developer-tools`));
+            }));
           }
         } catch (error) {
           for (const off of offs.reverse()) off();
@@ -88800,7 +88885,7 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         off?.();
       };
       const rebind = () => {
-        if (disposed) return;
+        if (disposed || dshOwnsShell) return;
         const nextBinding = bindings.get("remote:settings") ?? bindings.get("remote.settings") ?? null;
         if (nextBinding?.settings === activeBinding?.settings && nextBinding?.configForms === activeBinding?.configForms) return;
         releaseAction();
@@ -88808,16 +88893,20 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         activeBinding = nextBinding;
         const { configForms, settings } = nextBinding;
         const doc = documentSource(configForms.describe(), () => settings.openSettingsDocument());
-        const off = slots.inject("settings.action", () => slots.register({
-          name: "settings.action",
-          id: "open-document",
-          order: 0,
-          inject: () => ({ hooks: { document: doc.store }, openDocument: () => {
-            void doc.open();
-          }, loadDocument: () => {
-            void doc.load();
-          } })
-        }, OpenDocumentAction));
+        const off = slots.inject("settings.action", () => {
+          if (dshOwnsShell) return () => {
+          };
+          return trackCompanion(registerSlotIfFree({
+            name: "settings.action",
+            id: "open-document",
+            order: 0,
+            inject: () => ({ hooks: { document: doc.store }, openDocument: () => {
+              void doc.open();
+            }, loadDocument: () => {
+              void doc.load();
+            } })
+          }, OpenDocumentAction, "settings.action/open-document"));
+        });
         cleanupAction = () => {
           off();
           doc.dispose();
