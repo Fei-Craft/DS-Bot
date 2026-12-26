@@ -1155,3 +1155,100 @@ test('sidebar.toggle.badge registers at a free positive fallback priority and ne
     inst5.dispose()
   })
 })
+
+test('installSettingsShell mounts open-document on late-arriving DSH 0.4 remote:settings and deduplicates dual-key activation', async () => {
+  const registered = []
+  const slots = {
+    inject: (_name, fn) => {
+      const off = fn()
+      return () => off?.()
+    },
+    register: (entry) => {
+      registered.push(entry)
+      return () => {
+        const idx = registered.indexOf(entry)
+        if (idx >= 0) registered.splice(idx, 1)
+      }
+    },
+    entries: name => registered.filter(e => e.name === name).map(options => ({ options })),
+    subscribe: () => () => {},
+    declare: () => () => {},
+  }
+  const injectCallbacks = []
+  let disposedCount = 0
+  const ctx = {
+    slots,
+    reflect: { props: {} },
+    get: () => undefined,
+    inject: (deps, fn) => {
+      const record = { deps, fn, cleanups: [] }
+      injectCallbacks.push(record)
+      return {
+        dispose: () => {
+          disposedCount += 1
+          for (const cleanup of record.cleanups.splice(0).reverse()) cleanup()
+        },
+      }
+    },
+    effect: (fn) => {
+      const off = fn()
+      return typeof off === 'function' ? off : () => {}
+    },
+  }
+  const ui = shell.snapshotStore({ settings: null })
+  const installed = shell.installSettingsShell(ctx, {
+    face: () => ({}),
+    actions: { openSettings: () => {}, closeSettings: () => {} },
+    ui,
+    held: { set: () => {} },
+  })
+
+  const colonFiber = injectCallbacks.find(r => r.deps.includes('remote:settings'))
+  const dottedFiber = injectCallbacks.find(r => r.deps.includes('remote.settings'))
+  assert.ok(colonFiber, 'must register a child fiber for late-arriving remote:settings')
+  assert.ok(dottedFiber, 'must register a child fiber for legacy remote.settings')
+
+  let openDocumentCalls = 0
+  const remoteSettings = {
+    openSettingsDocument: async () => { openDocumentCalls += 1; return { ok: true } },
+  }
+  const configForms = {
+    describe: () => ({
+      getSnapshot: () => ({ view: { hasDocument: true }, error: null }),
+      subscribe: () => () => {},
+      ensure: async () => {},
+    }),
+  }
+  const activate = (record, key) => {
+    record.fn({
+      remote: { $host: { isLoopback: true } },
+      [key]: remoteSettings,
+      configForms,
+      effect: (fn) => {
+        const cleanup = fn()
+        if (typeof cleanup === 'function') record.cleanups.push(cleanup)
+      },
+    })
+  }
+
+  // Simulate late-arriving DSH 0.4 colon-only remote:settings service.
+  activate(colonFiber, 'remote:settings')
+  const openDocEntries = () => registered.filter(e => e.name === 'settings.action' && e.id === 'open-document')
+  assert.equal(openDocEntries().length, 1)
+
+  // If both fibers activate for the same underlying service (e.g. Cordis 4.2.2 P19 normalization),
+  // open-document stays mounted once without duplicate registration or thrashing.
+  activate(dottedFiber, 'remote.settings')
+  assert.equal(openDocEntries().length, 1)
+
+  const props = openDocEntries()[0].inject()
+  props.loadDocument()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  props.openDocument()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(openDocumentCalls, 1)
+
+  installed.dispose()
+  assert.equal(openDocEntries().length, 0)
+  assert.ok(disposedCount >= 2)
+})

@@ -140,6 +140,7 @@ function useTheme(prefs, chat, actions, registryVersion) {
   const pinnedPicture = pinnedBackground?.kind === 'image' ? pinnedBackground.image : undefined
   const styleRef = useRef(null)
   const lastCssRef = useRef(null)
+  const lastUserCssRef = useRef(null)
   const lastBodyRef = useRef(null)
   useEffect(() => onSafeAppearance((on) => {
     setSafe(on)
@@ -172,6 +173,7 @@ function useTheme(prefs, chat, actions, registryVersion) {
       style.remove()
       if (styleRef.current === style) styleRef.current = null
       lastCssRef.current = null
+      lastUserCssRef.current = null
       lastBodyRef.current = null
     }
   }, [])
@@ -185,10 +187,16 @@ function useTheme(prefs, chat, actions, registryVersion) {
       appearance: prefs?.appearance, theme, background: chat?.background, fonts: true, safe,
       pictureUrl: resolvePicture,
     })
-    if (css !== lastCssRef.current) {
+    const cssChanged = css !== lastCssRef.current
+    if (cssChanged) {
       style.textContent = css
       lastCssRef.current = css
     }
+    const nextUserCss = safe ? '' : (appearance.css ?? '')
+    if (lastUserCssRef.current !== null && nextUserCss !== lastUserCssRef.current && !cssChanged && typeof document.dispatchEvent === 'function' && typeof Event === 'function') {
+      document.dispatchEvent(new Event('ds-bot:user-stylesheet'))
+    }
+    lastUserCssRef.current = nextUserCss
     const through = backgroundShown({ appearance: prefs?.appearance, background: chat?.background, pictureUrl: resolvePicture, safe })
     const nextMaterial = (appearance.material === false || through) ? 'off' : 'on'
     const nextMotion = prefs?.motion === 'quiet' || prefs?.motion === 'lively' ? prefs.motion : 'normal'

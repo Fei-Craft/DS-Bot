@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { pageByMessageBudget } from './helpers/page-by-message-budget.mjs'
 
 const assistantStream = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/assistant-stream'))
 const utilValues = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-util-values'))
@@ -1124,22 +1125,6 @@ test('DM empty auto-fill uses larger EMPTY_AUTO_FILL_PAGE_SIZE to recover past l
   fullRecords.push({ type: 'event', event: { seq: seq++, time: 998, type: 'assistant/message', data: { turn: 1, step: 252, message: { role: 'assistant', content: [{ type: 'tool-call', id: 'rgc-live', name: 'read_group_chat', arguments: { group: 'Fullstack' } }] } } } })
   fullRecords.push({ type: 'event', event: { seq: seq++, time: 999, type: 'tool/call', data: { turn: 1, step: 252, callId: 'rgc-live', name: 'read_group_chat', arguments: { group: 'Fullstack' } } } })
 
-  // Match DSH sessionController.page contract: count append-origin user/assistant messages toward `maxMessages`,
-  // returning interleaved tool/call and tool/result records alongside them.
-  const pageByMessageBudget = (records, maxMessages) => {
-    let counted = 0
-    let startIdx = records.length
-    for (let i = records.length - 1; i >= 0; i -= 1) {
-      startIdx = i
-      const type = records[i].event.type
-      if (type === 'user/message' || type === 'assistant/message') {
-        counted += 1
-        if (counted >= maxMessages) break
-      }
-    }
-    return { records: records.slice(startIdx), hasMore: startIdx > 0 }
-  }
-
   sandbox.__testCall = async (endpoint, body) => {
     assert.equal(endpoint, 'session-page')
     pageCalls.push(plain(body))
@@ -1691,6 +1676,301 @@ test('empty-room full refresh failure with a resumable cursor surfaces Retry ins
     await tick()
     const afterTree = inst.render()
     assert.ok(JSON.stringify(afterTree).includes('recovered after retry'), 'clicking Retry reloads room and recovers history')
+  } finally {
+    inst.unmount()
+  }
+})
+
+test('non-empty underfilled DM escalates to EMPTY_AUTO_FILL_PAGE_SIZE after a stalled page and crosses >320 counted messages', async () => {
+  sse.reset()
+  const scroller = { ...makeField(), clientHeight: 800, scrollHeight: 220, scrollTop: 0 }
+  defaultField = scroller
+  const allRecords = []
+  let seq = 1
+  const push = (type, data) => allRecords.push({ type: 'event', event: { seq: seq++, time: seq * 1000, type, data } })
+  // Older visible turn far above the hidden tool gap.
+  push('turn/start', { turn: 1 })
+  push('user/message', { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: 'older prompt' }] })
+  push('assistant/message', { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'older reply' }] } })
+  push('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  // 420 hidden tool-call assistant messages (>320 remaining after the 40-message opening tail).
+  push('turn/start', { turn: 2 })
+  for (let i = 0; i < 420; i += 1) {
+    const callId = `tc-${i}`
+    push('assistant/message', { turn: 2, step: i + 1, message: { role: 'assistant', content: [{ type: 'tool-call', id: callId, name: 'edit_file', arguments: { path: `f${i}.js` } }] } })
+    push('tool/call', { turn: 2, step: i + 1, callId, name: 'edit_file', arguments: { path: `f${i}.js` } })
+    push('tool/result', { turn: 2, step: i + 1, callId, message: { source: { callId }, content: [{ type: 'text', text: 'ok' }] } })
+  }
+  push('assistant/message', { turn: 2, step: 421, message: { role: 'assistant', content: [{ type: 'text', text: 'opening reply' }] } })
+  const openingTail = pageByMessageBudget(allRecords, 40).records
+  const pageCalls = []
+  let filledOnce = false
+  sandbox.__testCall = async (endpoint, body) => {
+    assert.equal(endpoint, 'session-page')
+    pageCalls.push(plain(body))
+    const beforeSeq = body.beforeSeq ?? Infinity
+    const maxMessages = body.maxMessages ?? 40
+    const older = allRecords.filter(r => r.event.seq < beforeSeq)
+    const page = pageByMessageBudget(older, maxMessages)
+    if (!filledOnce && page.records.some(r => r.event.data?.turn === 1)) {
+      filledOnce = true
+      scroller.scrollHeight = 1200
+    }
+    return page
+  }
+  const bot = { id: 'b-uf', name: 'Chief', color: 'blue', sessionId: 'b-uf', parts: [] }
+  const roster = {
+    ready: true,
+    prefs: { showThinking: false },
+    bots: [bot],
+    byId: { 'b-uf': bot },
+    rooms: [],
+    roomsById: {},
+    questions: {},
+    exchangeTurns: {},
+  }
+  const team = {
+    actions: { canReferenceChat: () => false, speech: () => undefined },
+    hooks: {
+      useRoster: s => s(roster),
+      useUi: s => s({}),
+      useTurnClock: s => s({}),
+      useSessionStatus: s => s(new Map()),
+    },
+  }
+  const inst = mount({ sessionId: 'b-uf', team })
+  try {
+    inst.render()
+    await tick()
+    sse.get('b-uf').push('frame', {
+      type: 'snapshot',
+      header: { id: 'b-uf' },
+      cursor: allRecords.at(-1).event.seq,
+      hasMore: true,
+      records: openingTail,
+    })
+    for (let i = 0; i < MAX_AUTO_FILL_PAGES + 2; i += 1) {
+      await tick()
+      inst.render()
+      if (filledOnce) break
+    }
+    assert.equal(filledOnce, true, 'must cross >320 counted hidden tool messages and load older turn within MAX_AUTO_FILL_PAGES')
+    assert.equal(pageCalls[0].maxMessages, 40, 'first underfilled non-empty page keeps default page size')
+    assert.ok(pageCalls.length >= 2 && pageCalls.length <= MAX_AUTO_FILL_PAGES)
+    assert.ok(pageCalls.slice(1).every(c => c.maxMessages === EMPTY_AUTO_FILL_PAGE_SIZE), `subsequent stalled pages must escalate to 200 (got ${JSON.stringify(pageCalls.map(c => c.maxMessages))})`)
+  } finally {
+    inst.unmount()
+    sse.reset()
+  }
+})
+
+test('completed classic turn with collapsed TurnProcessBar and text progress rows escalates to EMPTY_AUTO_FILL_PAGE_SIZE', async () => {
+  sse.reset()
+  const scroller = { ...makeField(), clientHeight: 800, scrollHeight: 240, scrollTop: 0 }
+  defaultField = scroller
+  const allRecords = []
+  let seq = 1
+  const push = (type, data) => allRecords.push({ type: 'event', event: { seq: seq++, time: seq * 1000, type, data } })
+  push('turn/start', { turn: 1 })
+  push('user/message', { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: 'older classic prompt' }] })
+  push('assistant/message', { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'older classic reply' }] } })
+  push('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  push('turn/start', { turn: 2 })
+  for (let i = 0; i < 420; i += 1) {
+    if (i > 0 && i % 10 === 0) {
+      push('assistant/message', { turn: 2, step: i + 1, message: { role: 'assistant', content: [{ type: 'text', text: `progress update ${i}` }] } })
+    }
+    const callId = `cl-tc-${i}`
+    push('assistant/message', { turn: 2, step: i + 1, message: { role: 'assistant', content: [{ type: 'tool-call', id: callId, name: 'edit_file', arguments: { path: `c${i}.js` } }] } })
+    push('tool/call', { turn: 2, step: i + 1, callId, name: 'edit_file', arguments: { path: `c${i}.js` } })
+    push('tool/result', { turn: 2, step: i + 1, callId, message: { source: { callId }, content: [{ type: 'text', text: 'ok' }] } })
+  }
+  push('assistant/message', { turn: 2, step: 421, message: { role: 'assistant', content: [{ type: 'text', text: 'closing classic reply' }] } })
+  push('turn/end', { turn: 2, reason: { kind: 'completed' } })
+  const openingTail = pageByMessageBudget(allRecords, 40).records
+  const pageCalls = []
+  let filledOnce = false
+  sandbox.__testCall = async (endpoint, body) => {
+    assert.equal(endpoint, 'session-page')
+    pageCalls.push(plain(body))
+    const beforeSeq = body.beforeSeq ?? Infinity
+    const maxMessages = body.maxMessages ?? 40
+    const older = allRecords.filter(r => r.event.seq < beforeSeq)
+    const page = pageByMessageBudget(older, maxMessages)
+    if (!filledOnce && page.records.some(r => r.event.data?.turn === 1)) {
+      filledOnce = true
+      scroller.scrollHeight = 1200
+    }
+    return page
+  }
+  const bot = { id: 'b-classic-uf', name: 'Agent', color: 'blue', sessionId: 'b-classic-uf', parts: [] }
+  const roster = {
+    ready: true,
+    prefs: { showThinking: false },
+    bots: [bot],
+    byId: { 'b-classic-uf': bot },
+    rooms: [],
+    roomsById: {},
+    questions: {},
+    exchangeTurns: {},
+  }
+  const team = {
+    actions: { canReferenceChat: () => false, speech: () => undefined },
+    hooks: {
+      useRoster: s => s(roster),
+      useUi: s => s({}),
+      useTurnClock: s => s({}),
+      useSessionStatus: s => s(new Map()),
+    },
+  }
+  const inst = mount({ sessionId: 'b-classic-uf', team, classic: true })
+  try {
+    inst.render()
+    await tick()
+    sse.get('b-classic-uf').push('frame', {
+      type: 'snapshot',
+      header: { id: 'b-classic-uf' },
+      cursor: allRecords.at(-1).event.seq,
+      hasMore: true,
+      records: openingTail,
+    })
+    let tree
+    for (let i = 0; i < MAX_AUTO_FILL_PAGES + 2; i += 1) {
+      await tick()
+      tree = inst.render()
+      if (filledOnce) break
+    }
+    const procBars = all(tree, n => n.props?.['data-turn-process'] === '2')
+    assert.ok(procBars.some(p => !p.props['data-running'] && !p.props['data-errored'] && !p.props['data-open']), 'turn 2 process bar must stay completed and collapsed')
+    assert.equal(filledOnce, true, `collapsed turn-process text progress rows must not block escalation to 200/page (pages=${JSON.stringify(pageCalls.map(c => c.maxMessages))})`)
+    assert.equal(pageCalls[0].maxMessages, 40, 'first underfilled page keeps default page size')
+    assert.ok(pageCalls.length >= 2 && pageCalls.length <= MAX_AUTO_FILL_PAGES, `expected <= ${MAX_AUTO_FILL_PAGES} pages, got ${pageCalls.length}`)
+    assert.ok(pageCalls.slice(1).every(c => c.maxMessages === EMPTY_AUTO_FILL_PAGE_SIZE), `stalled pages must escalate to 200 (got ${JSON.stringify(pageCalls.map(c => c.maxMessages))})`)
+  } finally {
+    inst.unmount()
+    sse.reset()
+  }
+})
+
+test('ordinary non-empty underfilled DM keeps default page size while each page adds visible rows, and resets scan state once filled', async () => {
+  sse.reset()
+  const scroller = { ...makeField(), clientHeight: 800, scrollHeight: 200, scrollTop: 0 }
+  defaultField = scroller
+  const pageCalls = []
+  let phase = 0
+  const resizeCallbacks = []
+  const origRO = sandbox.ResizeObserver
+  sandbox.ResizeObserver = class FakeRO {
+    constructor(cb) { resizeCallbacks.push(cb) }
+    observe() {}
+    disconnect() {}
+  }
+  sandbox.__testCall = async (endpoint, body) => {
+    assert.equal(endpoint, 'session-page')
+    pageCalls.push(plain(body))
+    phase += 1
+    if (phase === 1) {
+      return {
+        records: [{ type: 'event', event: { seq: 99, time: 99, type: 'user/message', data: { turn: 9, source: { kind: 'user' }, content: [{ type: 'text', text: 'visible page 1' }] } } }],
+        hasMore: true,
+      }
+    }
+    if (phase === 2) {
+      // Hidden page (no new visible rows) while still underfilled -> page 3 escalates to 200.
+      return {
+        records: [{ type: 'event', event: { seq: 98, time: 98, type: 'tool/result', data: { turn: 8, callId: 'c1', message: { source: { callId: 'c1' }, content: [{ type: 'text', text: 'ok' }] } } } }],
+        hasMore: true,
+      }
+    }
+    if (phase === 3) {
+      scroller.scrollHeight = 1100
+      return {
+        records: [{ type: 'event', event: { seq: 97, time: 97, type: 'user/message', data: { turn: 7, source: { kind: 'user' }, content: [{ type: 'text', text: 'fills viewport' }] } } }],
+        hasMore: true,
+      }
+    }
+    return {
+      records: [{ type: 'event', event: { seq: 96, time: 96, type: 'user/message', data: { turn: 6, source: { kind: 'user' }, content: [{ type: 'text', text: 'after resize' }] } } }],
+      hasMore: false,
+    }
+  }
+  const bot = { id: 'b-ord', name: 'Chief', color: 'blue', sessionId: 'b-ord', parts: [] }
+  const roster = {
+    ready: true,
+    prefs: { showThinking: false },
+    bots: [bot],
+    byId: { 'b-ord': bot },
+    rooms: [],
+    roomsById: {},
+    questions: {},
+    exchangeTurns: {},
+  }
+  const team = {
+    actions: { canReferenceChat: () => false, speech: () => undefined },
+    hooks: {
+      useRoster: s => s(roster),
+      useUi: s => s({}),
+      useTurnClock: s => s({}),
+      useSessionStatus: s => s(new Map()),
+    },
+  }
+  const inst = mount({ sessionId: 'b-ord', team })
+  try {
+    inst.render()
+    await tick()
+    sse.get('b-ord').push('frame', {
+      type: 'snapshot',
+      header: { id: 'b-ord' },
+      cursor: 100,
+      hasMore: true,
+      records: [{ type: 'event', event: { seq: 100, time: 100, type: 'user/message', data: { turn: 10, source: { kind: 'user' }, content: [{ type: 'text', text: 'opening visible' }] } } }],
+    })
+    for (let i = 0; i < 4; i += 1) {
+      await tick()
+      inst.render()
+    }
+    assert.deepEqual(pageCalls.map(c => c.maxMessages), [40, 40, EMPTY_AUTO_FILL_PAGE_SIZE])
+
+    // Grow viewport taller after viewport had been filled -> emptyScanActive must reset so next fill requests 40 again.
+    scroller.clientHeight = 1500
+    for (const cb of resizeCallbacks) cb()
+    await tick()
+    inst.render()
+    assert.deepEqual(pageCalls.map(c => c.maxMessages), [40, 40, EMPTY_AUTO_FILL_PAGE_SIZE, 40])
+  } finally {
+    inst.unmount()
+    sandbox.ResizeObserver = origRO
+    sse.reset()
+  }
+})
+
+test('group room underfilled empty pages never request EMPTY_AUTO_FILL_PAGE_SIZE', async () => {
+  const scroller = { ...makeField(), clientHeight: 800, scrollHeight: 200, scrollTop: 0 }
+  defaultField = scroller
+  const calls = []
+  let seq = 100
+  sandbox.__testCall = async (_endpoint, body) => {
+    calls.push(plain(body))
+    seq -= 10
+    if (!body.cursor) {
+      return {
+        roomId: 'r1',
+        tip: { boot: 'b1', sessionId: 'r1', part: 0, seq: 100, roomSeq: 1, openCounts: {} },
+        items: [{ id: '100', sessionId: 'r1', kind: 'user', text: 'opening', time: 100 }],
+        cursor: { part: 0, beforeSeq: 100 },
+      }
+    }
+    return { roomId: 'r1', items: [], cursor: seq > 60 ? { part: 0, beforeSeq: seq } : null }
+  }
+  const { team } = makeRoomTeam()
+  const inst = mount({ sessionId: 'r1', team })
+  try {
+    for (let i = 0; i < 6; i += 1) {
+      inst.render()
+      await tick()
+    }
+    assert.ok(calls.length >= 3)
+    assert.ok(calls.every(c => c.maxMessages === undefined), `group room must never pass maxMessages (got ${JSON.stringify(calls)})`)
   } finally {
     inst.unmount()
   }
