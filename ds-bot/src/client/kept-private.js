@@ -5,7 +5,8 @@ import { t } from './i18n.js'
 // one stays closed until the user lets it go here; the files themselves are not touched.
 export function KeptPrivateSection({ roster, actions, run, Section, Row }) {
   const readOnly = Boolean(roster?.readOnly)
-  const kept = roster.privateArchives ?? []
+  const deletedIds = new Set((roster.deletedBots ?? []).map(entry => entry.id))
+  const kept = (roster.privateArchives ?? []).filter(entry => !deletedIds.has(entry.id))
   const [confirming, setConfirming] = useState(null)
   useEffect(() => {
     if (confirming === null) return undefined

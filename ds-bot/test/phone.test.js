@@ -2124,7 +2124,7 @@ test('every channel.js endpoint that returns view() is listed in STATE_VIEW_ENDP
     }
     if (currentCase !== null && (/\bok\(\s*view\(\s*\)\s*\)/.test(line) || /\.\.\.\s*view\(\s*\)/.test(line))) {
       discovered.add(currentCase)
-    } else if (currentRoute !== null && /\breturn\s+view\(\s*\)/.test(line)) {
+    } else if (currentRoute !== null && (/\breturn\s+view\(\s*\)/.test(line) || /\.\.\.\s*view\(\s*\)/.test(line))) {
       discovered.add(currentRoute)
     }
   }

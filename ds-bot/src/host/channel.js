@@ -597,6 +597,8 @@ export function install(rt) {
       const lastBody = last ? (last.text || (Array.isArray(last.presented) ? last.presented.map(file => presentedFileName(file.path)).join(', ') : '')) : ''
       return { ...room, sessionId: rt.sessionOfRoom(room), ownParts: (ownParts ?? []).map(segment => segment.sessionId), parts, memberSessions, ...cleanPartsView(archived), ...(last ? { lastAt: last.time, preview: last.who === 'User' ? lastBody : `${last.who}：${lastBody}` } : {}) }
     }),
+    // Soft-deleted Bots waiting in the recycle bin until restored or purged.
+    deletedBots: rt.deletedBotsView?.() ?? [],
     // Deleted private Bots whose folder, memory and chats stay closed to the others.
     privateArchives: rt.archivesView(),
     exchangeTurns: state.exchangeTurns,
@@ -821,6 +823,51 @@ export function install(rt) {
   registerChannelRoutes('script-schedules', scheduleScriptRoutes(rt))
   registerChannelRoutes('inbox', inboxRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
+  registerChannelRoutes('recycle-bin', {
+    'restore-bot': {
+      handler: async ({ body }) => {
+        await rt.load()
+        const deletedAt = typeof body?.deletedAt === 'number' && Number.isFinite(body.deletedAt) ? body.deletedAt : undefined
+        const { bot, renamed, droppedCapabilities = [], sessionWarning = false } = await rt.restoreBot(
+          String(body.id ?? ''),
+          deletedAt === undefined ? undefined : { deletedAt },
+        )
+        return {
+          ...view(),
+          restoredBot: {
+            id: bot.id,
+            name: bot.name,
+            renamed,
+            ...(droppedCapabilities.length > 0 ? { droppedCapabilities } : {}),
+            ...(sessionWarning ? { sessionWarning: true } : {}),
+          },
+        }
+      },
+    },
+    'purge-deleted-bot': {
+      handler: async ({ body }) => {
+        await rt.load()
+        const deletedAt = typeof body?.deletedAt === 'number' && Number.isFinite(body.deletedAt) ? body.deletedAt : undefined
+        await rt.purgeDeletedBot(
+          String(body.id ?? ''),
+          deletedAt === undefined ? undefined : { deletedAt },
+        )
+        return view()
+      },
+    },
+    'empty-deleted-bots': {
+      handler: async ({ body }) => {
+        await rt.load()
+        const opts = Array.isArray(body?.entries)
+          ? { entries: body.entries }
+          : Array.isArray(body?.ids)
+            ? { ids: body.ids }
+            : undefined
+        await rt.emptyDeletedBots(opts)
+        return view()
+      },
+    },
+  })
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
   const liveVoiceLifetime = new AbortController()
   registerChannelRoutes('live-voice', liveVoiceRoutes(rt, { signal: liveVoiceLifetime.signal }))
@@ -879,7 +926,18 @@ export function install(rt) {
       })
     }
     if (body.appearance !== undefined || body.themes !== undefined) void rt.backgroundSweep()
+    let recycleBinCleanup
+    if (body.deletedBotRetentionDays !== undefined && before.deletedBotRetentionDays !== state.prefs.deletedBotRetentionDays) {
+      try {
+        const res = await rt.purgeExpiredDeletedBots?.()
+        if (res !== undefined) recycleBinCleanup = { purged: res.purged ?? 0, skipped: res.skipped ?? 0, failed: false }
+      } catch (error) {
+        rt.warn('ds-bot: recycle bin cleanup after retention change failed: %s', error?.message ?? error)
+        recycleBinCleanup = { purged: 0, skipped: 0, failed: true }
+      }
+    }
     if (body.defaultBotModel !== undefined) await rt.syncRoomSessions?.()
+    return recycleBinCleanup === undefined ? undefined : { recycleBinCleanup }
   }
 
   // The model new Bots start on when a create names none. It resolves now, so the
@@ -975,6 +1033,12 @@ export function install(rt) {
       if (seconds === null) delete state.prefs.backgroundAfterSec
       else if (Number.isInteger(seconds) && seconds >= 0 && seconds <= BACKGROUND_AFTER_MAX_SEC) state.prefs.backgroundAfterSec = seconds
       else throw invalid(`The background wait is 0 to ${BACKGROUND_AFTER_MAX_SEC} seconds`)
+    }
+    if (body.deletedBotRetentionDays !== undefined) {
+      const days = body.deletedBotRetentionDays
+      if (days === null || days === 30) delete state.prefs.deletedBotRetentionDays
+      else if (Number.isInteger(days) && days >= 1 && days <= 365) state.prefs.deletedBotRetentionDays = days
+      else throw invalid('Retention period must be between 1 and 365 days')
     }
     if (body.memoryAutoRecall !== undefined) {
       if (body.memoryAutoRecall === false) state.prefs.memoryAutoRecall = false
@@ -1185,10 +1249,13 @@ export function install(rt) {
         case 'duplicate-bot':
           await rt.load()
           return ok(await rt.duplicateBot(body.id))
-        case 'set-prefs':
+        case 'set-prefs': {
           await rt.load()
-          await setPrefs(body, requests, { remote })
-          return ok(state.prefs)
+          const prefResult = await setPrefs(body, requests, { remote })
+          return ok(prefResult?.recycleBinCleanup === undefined
+            ? state.prefs
+            : { ...state.prefs, recycleBinCleanup: prefResult.recycleBinCleanup })
+        }
         case 'exchange': {
           await rt.load()
           return ok(rt.exchangesOf(body.a, body.b))
@@ -1380,7 +1447,8 @@ export function install(rt) {
         case 'recover-session': {
           await rt.load()
           const botId = String(body.botId ?? '')
-          return ok(await rt.recoverMissingSession(botId))
+          const mode = body.mode === 'retry' || body.mode === 'fresh' ? body.mode : undefined
+          return ok(await rt.recoverMissingSession(botId, mode ? { mode } : undefined))
         }
         // Background pictures and a chat's own background (appearance.js).
         case 'background-add':
@@ -1401,10 +1469,11 @@ export function install(rt) {
         case 'avatar-delete':
           await rt.load()
           return ok(await rt.avatarLibraryDelete(String(body.id ?? '')))
-        case 'delete-bot':
+        case 'delete-bot': {
           await rt.load()
-          await rt.deleteBot(body.id)
-          return ok(view())
+          const deleted = await rt.deleteBot(body.id)
+          return ok({ ...view(), ...(deleted?.warnings?.length ? { warnings: deleted.warnings } : {}) })
+        }
         case 'private-release':
           await rt.load()
           await rt.releaseArchive(String(body.id ?? ''))

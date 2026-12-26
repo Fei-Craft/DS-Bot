@@ -1042,7 +1042,7 @@ export function install(rt) {
   rt.onBotDelete?.((id) => {
     router.handleTargetRemoved('bot', id)
     clearPauseAlerts(a => (a.botId === id && a.roomId === undefined) || (a.ref && router.getWatch(a.ref)?.pauseReason === 'bot_deleted'))
-  })
+  }, { after: true })
   rt.onRoomDelete?.((id) => {
     router.handleTargetRemoved('room', id)
     clearPauseAlerts(a => a.roomId === id || (a.ref && router.getWatch(a.ref)?.pauseReason === 'room_deleted'))

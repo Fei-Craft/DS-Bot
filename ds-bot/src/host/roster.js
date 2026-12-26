@@ -1,10 +1,13 @@
 // Roster: creating, changing, and deleting Bots and group chats, the Main Bot role, and
 // the first Main Bot of a new team.
 import { foregroundAddress, isMissingSessionError, openSessions, ownChatSessions, retiredTaskSessionIds } from './threads.js'
-import { randomUUID } from 'node:crypto'
-import { mkdir } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import { agentAvatar } from '../shared/agent-routes.js'
 import { cleanAvatarImage } from './avatar.js'
+import { mergeCapabilityLibrary } from './catalog-skills.js'
+import { replaceFile } from './files.js'
 import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO_MAX, ROOM_TODO_TEXT_MAX, ROLE_MAX, SECTION_COLORS, SECTION_NAME_MAX } from './constants.js'
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { comparePinOrder, reorderIdList } from '../shared/conversation-order.js'
@@ -565,6 +568,7 @@ export function install(rt) {
   const deletingRooms = rt.deletingRooms instanceof Set ? rt.deletingRooms : new Set()
   const botDeleteHooks = []
   const botAfterDeleteHooks = []
+  const botRestoreHooks = []
   const botUpdateHooks = []
   const roomDeleteHooks = []
   const notifyBotUpdate = async (bot, prev) => {
@@ -574,7 +578,9 @@ export function install(rt) {
         .catch(error => rt.warn('ds-bot: onBotUpdate hook failed for %s: %s', bot?.name ?? bot?.id, error?.message ?? error))
     )))
   }
-  const liveBot = id => (deleting.has(id) ? undefined : rt.botOf(id))
+  const restoring = new Set()
+  const purging = new Set()
+  const liveBot = id => (deleting.has(id) || restoring.has(id) ? undefined : rt.botOf(id))
   const isHeld = (kind, name) => held[kind].has(normalize(name))
   async function holdName(kind, name, work) {
     const key = normalize(name)
@@ -2246,11 +2252,23 @@ export function install(rt) {
     const bot = liveBot(id)
     if (bot === undefined) throw new Error('Unknown Bot')
     if (rt.isMain(id)) throw new Error('A Main Bot cannot be deleted; remove its Main Bot role first')
+    const deleteLease = captureWriteLease('roster/delete-bot')
     deleting.add(id)
+    let archivePath
+    let committedToDeleted = false
+    let deleteHooksRan = false
     try {
+      // Archive the Bot's memory FIRST and confirm success before running any irreversible
+      // teardown (`botDeleteHooks`, `stopCoordWorks`, `forgetBotTasks`, `forgetBotPermissions`,
+      // `releaseBot`, or state mutations), so an archive failure aborts cleanly and leaves the
+      // Bot and all its ancillary data intact in `state.bots`.
+      archivePath = await Promise.resolve(rt.archiveBotMemory(id))
+      assertWriteLease(deleteLease, 'roster/delete-bot')
+      deleteHooksRan = true
+      for (const entry of [...botDeleteHooks]) await entry.hook(id)
+      assertWriteLease(deleteLease, 'roster/delete-bot')
       sentKickoffs.delete(id)
       clearPresetWarnings(id)
-      for (const entry of [...botDeleteHooks]) await entry.hook(id)
       // Atomically stop all coordination works/calls/waits for this Bot and notify upstream
       // BEFORE releasing turns, dropping state, or archiving Sessions.
       // #3975-R3/P1-1: pass the deleted Bot's id down the whole cascade so the zombie
@@ -2258,32 +2276,61 @@ export function install(rt) {
       // belong to a dead roster entry) while cascade-stopped children of other, living
       // bots still re-anchor their reports normally.
       await stopCoordWorks({ botId: id, reason: `${bot.name} was deleted from the team before it could finish.`, by: 'roster:deleteBot', deletingBotId: id })
+      assertWriteLease(deleteLease, 'roster/delete-bot')
       rt.forgetBotTasks?.(bot)
       rt.forgetBotPermissions?.(id)
-      // Before the Bot and its group Sessions leave the state, which the archive reads.
-      const archived = rt.archiveBotMemory(id)
       const current = rt.chatOf(id)
       // Questions and exchange turns are kept per Session, so every part of the chat is cleared.
       const parts = new Set([id, current, ...(bot.segments ?? []).map(segment => segment.sessionId), ...openSessions(bot)])
-      // `archiving` stands until the archive's path is known: the memory may already be
-      // there, and no region of its own closes it yet.
       const closedArchive = bot.private === true ? {
         id: bot.id,
         name: bot.name,
         ...(bot.workDir === undefined ? {} : { workDir: bot.workDir }),
         sessionIds: [...parts, ...rt.groupSessionsOf(id), ...retiredTaskSessionIds(bot)],
-        archiving: true,
+        ...(archivePath === undefined ? {} : { archivePath }),
       } : undefined
       await rt.releaseBot(id, [...parts, ...rt.groupSessionsOf(id)])
+      assertWriteLease(deleteLease, 'roster/delete-bot')
       const releaseRetains = bot.private === true
         ? []
         : [...parts].map(part => rt.retainLocalAgentSession?.(part))
       try {
-        if (closedArchive !== undefined) state.privateArchives = [...(state.privateArchives ?? []).filter(entry => entry.id !== id), closedArchive]
+        const snapshot = structuredClone(bot)
+        const { avatar: deletedAvatar, avatarImageFile } = await offloadDeletedAvatar(bot.id, snapshot.avatar)
+        assertWriteLease(deleteLease, 'roster/delete-bot')
+        if (deletedAvatar === undefined) delete snapshot.avatar
+        else snapshot.avatar = deletedAvatar
+        const sessionState = captureDeletedSessionState(parts)
+        const deletedRecord = {
+          ...snapshot,
+          id: bot.id,
+          name: bot.name,
+          role: bot.role ?? '',
+          instructions: bot.instructions ?? '',
+          deletedAt: Date.now(),
+          sessionId: current,
+          sessionIds: [...new Set([
+            ...parts,
+            ...rt.groupSessionsOf(id),
+            ...retiredTaskSessionIds(bot),
+          ].filter(sessionId => typeof sessionId === 'string' && sessionId !== ''))],
+          ...(archivePath === undefined ? {} : { archivePath }),
+          ...(avatarImageFile === undefined ? {} : { avatarImageFile }),
+          ...(sessionState === undefined ? {} : { sessionState }),
+        }
+        const prevBot = state.bots[id]
+        const prevDeletedBots = state.deletedBots
+        const prevPrivateArchives = state.privateArchives
+        if (closedArchive !== undefined) {
+          state.privateArchives = [...(state.privateArchives ?? []).filter(entry => entry.id !== id), closedArchive]
+        }
         delete state.bots[id]
+        state.deletedBots = [...(state.deletedBots ?? []).filter(entry => entry.id !== id), deletedRecord]
         rt.forgetBotRequests?.(id)
         rt.dropBotLedgers?.(id)
-        const noteCleanups = [rt.deleteSegmentNotes?.([...parts])]
+        // Keep external segment notes while the Bot sits in Recently deleted so Undo/Restore
+        // preserves handover notes; they are removed on permanent purge/expiration.
+        const noteCleanups = [rt.deleteSegmentNotes?.([])]
         // The shared capability list is the user's and keeps its items; only a
         // still-unapproved local MCP this Bot alone asked for leaves with it.
         const orphanCleanup = rt.dropOrphanCapabilities?.(bot)
@@ -2343,29 +2390,73 @@ export function install(rt) {
         await Promise.allSettled(noteCleanups)
         await rt.forgetBotRoomReports?.(id, touched)
           .catch(error => rt.warn('ds-bot: cleaning group reports for deleted Bot %s failed: %s', bot.name, error))
-        await followMemberNames(touched)
-        await rt.forgetBotSecrets(id)
-        const archivePath = await archived
-        if (closedArchive !== undefined) {
-          // No path means nothing was moved: a memory that stayed in place is a region already.
-          if (archivePath !== undefined) closedArchive.archivePath = archivePath
-          delete closedArchive.archiving
+        const cleanupWarnings = []
+        try {
+          await followMemberNames(touched)
+        } catch (error) {
+          rt.warn('ds-bot: updating group names after deleting %s failed: %s', bot.name, error)
+          cleanupWarnings.push(error?.message ?? String(error))
         }
-        const failed = await saveForDelete()
-        for (const room of touched) await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
-        // Same as deleteRoom: stopActivity removes the Session's armed scheduled tasks.
-        // Past parts are archived too: a part move can leave tasks on the old Session,
-        // which otherwise stays armed and invisible. Already-archived ids are a no-op.
-        for (const part of parts) {
-          await ctx.workspaceRegistry.archiveSession(part, { stopActivity: true })
-            .catch(error => rt.warn('ds-bot: Bot %s not archived: %s', bot.name, error))
-          rt.releaseSession?.(part, { reason: 'bot-deleted' })
+        try {
+          await rt.forgetBotSecrets(id)
+        } catch (error) {
+          rt.warn('ds-bot: removing secrets for deleted Bot %s failed: %s', bot.name, error)
+          cleanupWarnings.push(error?.message ?? String(error))
+        }
+        let failed
+        try {
+          failed = await saveForDelete(deleteLease)
+        } catch (lockError) {
+          if (isSameLease(deleteLease) && !Object.hasOwn(state.bots, id)) {
+            Object.defineProperty(state.bots, id, { value: prevBot, writable: true, enumerable: true, configurable: true })
+            state.deletedBots = prevDeletedBots
+            state.privateArchives = prevPrivateArchives
+          }
+          throw lockError
+        }
+        committedToDeleted = true
+        if (failed !== undefined) {
+          rt.warn('ds-bot: saving team state after deleting %s failed (will persist on next save): %s', bot.name, failed)
+        }
+        if (isSameLease(deleteLease)) {
+          for (const room of touched) await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
+          // Same as deleteRoom: stopActivity removes the Session's armed scheduled tasks.
+          // Past parts are archived too: a part move can leave tasks on the old Session,
+          // which otherwise stays armed and invisible. Already-archived ids are a no-op.
+          for (const part of parts) {
+            await ctx.workspaceRegistry.archiveSession(part, { stopActivity: true })
+              .catch(error => rt.warn('ds-bot: Bot %s not archived: %s', bot.name, error))
+            rt.releaseSession?.(part, { reason: 'bot-deleted' })
+          }
+          for (const entry of [...botAfterDeleteHooks]) await entry.hook(id, bot)
         }
         if (failed !== undefined) throw failed
-        for (const entry of [...botAfterDeleteHooks]) await entry.hook(id)
+        return cleanupWarnings.length > 0 ? { warnings: cleanupWarnings } : undefined
       } finally {
         for (const release of releaseRetains) release?.()
       }
+    } catch (error) {
+      if (!committedToDeleted) {
+        if (archivePath !== undefined && typeof rt.rollbackBotMemoryArchive === 'function') {
+          const rolledBack = await rt.rollbackBotMemoryArchive(id, archivePath)
+            .catch((rbError) => {
+              rt.warn('ds-bot: rollback of archived memory for %s failed: %s', bot.name, rbError)
+              return false
+            })
+          if (!rolledBack) {
+            rt.warn('ds-bot: rollback of archived memory for %s was skipped or failed; archived memory remains at %s until reconciliation', bot.name, archivePath)
+          }
+        }
+        // If any pre-commit delete hooks ran before an abort, invoke restore hooks so
+        // in-process delete tombstones (chat-tails, side chats, btw cards) are cleared.
+        if (deleteHooksRan && isSameLease(deleteLease) && Object.hasOwn(state.bots, id)) {
+          for (const hookEntry of botRestoreHooks.slice()) {
+            await Promise.resolve(hookEntry.hook(id, state.bots[id]))
+              .catch(rbErr => rt.warn('ds-bot: restore hook rollback for %s failed: %s', bot.name, rbErr))
+          }
+        }
+      }
+      throw error
     } finally {
       deleting.delete(id)
     }
@@ -2375,15 +2466,854 @@ export function install(rt) {
   // Sessions are stopped anyway: left armed, their scheduled tasks would keep running
   // with nothing in the team to show or delete them. Only a host that lost the team
   // to another dsh keeps them, since the other host's copy still has them.
-  async function saveForDelete() {
+  async function saveForDelete(lease) {
     try {
-      await rt.save({ required: true })
+      await rt.save({ required: true, ...(lease === undefined ? {} : { lease }) })
       return undefined
     } catch (error) {
       if (error?.code === 'ELOCKLOST' || rt.readOnly() !== undefined) throw error
       return error
     }
   }
+
+  const DEFAULT_RECYCLE_BIN_DAYS = 30
+  const DAY_MS = 24 * 60 * 60 * 1000
+  const MAX_INLINE_DELETED_AVATAR = 4096
+  const DELETED_AVATAR_FILE_RE = /^[0-9a-f]{32}\.txt$/
+  const DELETED_SESSION_STATE_KEYS = ['questions', 'views', 'resolvedViews', 'closedCards', 'closedCardSeqs', 'exchangeTurns']
+
+  function captureDeletedSessionState(sessionIds) {
+    const captured = {}
+    let hasAny = false
+    for (const key of DELETED_SESSION_STATE_KEYS) {
+      const table = state[key]
+      if (table === undefined || table === null || typeof table !== 'object') continue
+      const picked = {}
+      let count = 0
+      for (const sid of sessionIds) {
+        if (typeof sid !== 'string' || sid === '' || !Object.hasOwn(table, sid) || table[sid] === undefined) continue
+        picked[sid] = structuredClone(table[sid])
+        count += 1
+      }
+      if (count > 0) {
+        captured[key] = picked
+        hasAny = true
+      }
+    }
+    return hasAny ? captured : undefined
+  }
+
+  const FORBIDDEN_BOT_IDS = new Set(['__proto__', 'constructor', 'prototype'])
+
+  function collectActiveOwnedSessionIds(excludeBotId) {
+    const owned = new Set()
+    const addId = (sid) => {
+      if (typeof sid === 'string' && sid.trim() !== '') owned.add(sid)
+    }
+    const addSegments = (segments) => {
+      if (!Array.isArray(segments)) return
+      for (const seg of segments) addId(seg?.sessionId)
+    }
+    for (const [botId, bot] of Object.entries(state.bots ?? {})) {
+      if (botId === excludeBotId || !bot || typeof bot !== 'object') continue
+      addId(botId)
+      addId(bot.id)
+      addId(bot.sessionId)
+      addSegments(bot.segments)
+      for (const task of Array.isArray(bot.tasks) ? bot.tasks : []) {
+        addId(task?.sessionId)
+        addSegments(task?.inheritedSegments)
+        addSegments(task?.segments)
+      }
+    }
+    for (const room of Object.values(state.rooms ?? {})) {
+      if (!room || typeof room !== 'object') continue
+      addId(room.id)
+      addId(room.sessionId)
+      addSegments(room.parts)
+      for (const sid of Object.values(room.sessions ?? {})) addId(sid)
+      for (const segments of Object.values(room.segments ?? {})) addSegments(segments)
+    }
+    return owned
+  }
+
+  function collectBotOwnSessionIds(entry, bot) {
+    const allowed = new Set()
+    const addId = (sid) => {
+      if (typeof sid === 'string' && sid.trim() !== '' && !FORBIDDEN_BOT_IDS.has(sid)) allowed.add(sid)
+    }
+    const addSegments = (segments) => {
+      if (!Array.isArray(segments)) return
+      for (const seg of segments) addId(seg?.sessionId)
+    }
+    addId(bot?.id)
+    addId(bot?.sessionId)
+    addSegments(bot?.segments)
+    for (const task of Array.isArray(bot?.tasks) ? bot.tasks : []) {
+      addId(task?.sessionId)
+      addSegments(task?.inheritedSegments)
+      addSegments(task?.segments)
+    }
+    if (Array.isArray(entry?.sessionIds)) {
+      for (const sid of entry.sessionIds) addId(sid)
+    }
+    return allowed
+  }
+
+  function isValidSessionStateValue(key, value) {
+    const isPlainObj = v => v !== null && typeof v === 'object' && !Array.isArray(v)
+    const isNonEmptyStr = v => typeof v === 'string' && v.trim() !== ''
+    if (key === 'exchangeTurns') {
+      return Array.isArray(value) && value.every(n => Number.isFinite(n))
+    }
+    if (!isPlainObj(value)) return false
+    if (key === 'questions') {
+      if (!isNonEmptyStr(value.id) && !isNonEmptyStr(value.callId)) return false
+      if (value.question !== undefined && typeof value.question !== 'string') return false
+      if (value.prompt !== undefined && typeof value.prompt !== 'string') return false
+      if (value.options !== undefined) {
+        if (!Array.isArray(value.options)) return false
+        if (!value.options.every(opt => typeof opt === 'string' || (isPlainObj(opt) && typeof opt.label === 'string'))) return false
+      }
+      return true
+    }
+    if (key === 'views') {
+      if (!isNonEmptyStr(value.id) && !isNonEmptyStr(value.callId)) return false
+      if (value.title !== undefined && typeof value.title !== 'string') return false
+      if (value.view !== undefined && !isPlainObj(value.view)) return false
+      return true
+    }
+    if (key === 'resolvedViews') {
+      const entries = Object.entries(value)
+      return entries.length > 0 && entries.every(([k, v]) => isNonEmptyStr(k) && !FORBIDDEN_BOT_IDS.has(k) && isPlainObj(v))
+    }
+    if (key === 'closedCards' || key === 'closedCardSeqs') {
+      const entries = Object.entries(value)
+      return entries.length > 0 && entries.every(([k, v]) => isNonEmptyStr(k) && !FORBIDDEN_BOT_IDS.has(k) && (isNonEmptyStr(v) || isPlainObj(v)))
+    }
+    return false
+  }
+
+  function applyRestoredSessionState(sessionState, allowedSessionIds, ownedByOthers) {
+    const rollback = []
+    if (sessionState === undefined || sessionState === null || typeof sessionState !== 'object' || Array.isArray(sessionState)) return rollback
+    for (const key of DELETED_SESSION_STATE_KEYS) {
+      const entries = sessionState[key]
+      if (entries === undefined || entries === null || typeof entries !== 'object' || Array.isArray(entries)) continue
+      if (state[key] === undefined || state[key] === null || typeof state[key] !== 'object' || Array.isArray(state[key])) state[key] = {}
+      const table = state[key]
+      for (const [sid, value] of Object.entries(entries)) {
+        if (typeof sid !== 'string' || sid.trim() === '' || FORBIDDEN_BOT_IDS.has(sid)) continue
+        if (allowedSessionIds !== undefined && !allowedSessionIds.has(sid)) continue
+        if (ownedByOthers !== undefined && ownedByOthers.has(sid)) continue
+        if (!isValidSessionStateValue(key, value)) continue
+        const hadPrev = Object.hasOwn(table, sid)
+        rollback.push({ key, sid, hadPrev, prev: hadPrev ? table[sid] : undefined })
+        Object.defineProperty(table, sid, { value: structuredClone(value), writable: true, enumerable: true, configurable: true })
+      }
+    }
+    return rollback
+  }
+
+  function revertRestoredSessionState(rollback) {
+    for (let i = rollback.length - 1; i >= 0; i -= 1) {
+      const { key, sid, hadPrev, prev } = rollback[i]
+      const table = state[key]
+      if (table === undefined || table === null || typeof table !== 'object') continue
+      if (hadPrev) Object.defineProperty(table, sid, { value: prev, writable: true, enumerable: true, configurable: true })
+      else delete table[sid]
+    }
+  }
+
+  const deletedAvatarsDir = () => (typeof rt.home === 'string' && rt.home !== '' ? join(rt.home, 'deleted-avatars') : undefined)
+  const deletedAvatarFileName = id => `${createHash('sha256').update(String(id)).digest('hex').slice(0, 32)}.txt`
+
+  // Keep large base64 avatar data URLs out of `state.json` while a Bot sits in the recycle bin.
+  async function offloadDeletedAvatar(botId, avatar) {
+    if (avatar === undefined || avatar === null || typeof avatar !== 'object') {
+      return { avatar: undefined, avatarImageFile: undefined }
+    }
+    const copy = structuredClone(avatar)
+    if (typeof copy.image !== 'string' || copy.image === '' || copy.image.length <= MAX_INLINE_DELETED_AVATAR) {
+      return { avatar: copy, avatarImageFile: undefined }
+    }
+    const dir = deletedAvatarsDir()
+    if (dir === undefined) {
+      return { avatar: copy, avatarImageFile: undefined }
+    }
+    const image = copy.image
+    const fileName = deletedAvatarFileName(botId)
+    try {
+      await mkdir(dir, { recursive: true })
+      const target = join(dir, fileName)
+      const temp = `${target}.${process.pid}.${randomUUID()}.tmp`
+      await writeFile(temp, image, 'utf8')
+      await replaceFile(temp, target)
+      delete copy.image
+      return { avatar: Object.keys(copy).length > 0 ? copy : undefined, avatarImageFile: fileName }
+    } catch (error) {
+      rt.warn('ds-bot: could not offload deleted avatar for %s: %s', botId, error)
+      return { avatar: copy, avatarImageFile: undefined }
+    }
+  }
+
+  async function loadDeletedAvatarImage(fileName) {
+    if (typeof fileName !== 'string' || fileName === '') return undefined
+    const dir = deletedAvatarsDir()
+    if (dir === undefined) return undefined
+    const safe = basename(fileName)
+    if (safe !== fileName || !DELETED_AVATAR_FILE_RE.test(safe)) return undefined
+    return readFile(join(dir, safe), 'utf8').catch(() => undefined)
+  }
+
+  async function removeDeletedAvatarImage(fileName) {
+    if (typeof fileName !== 'string' || fileName === '') return
+    const dir = deletedAvatarsDir()
+    if (dir === undefined) return
+    const safe = basename(fileName)
+    if (safe !== fileName || !DELETED_AVATAR_FILE_RE.test(safe)) return
+    await rm(join(dir, safe), { force: true }).catch(() => {})
+  }
+
+  const retentionDays = () => {
+    const raw = state.prefs?.deletedBotRetentionDays
+    return Number.isInteger(raw) && raw >= 1 && raw <= 365 ? raw : DEFAULT_RECYCLE_BIN_DAYS
+  }
+
+  function assertWritable() {
+    if (rt.readOnly?.() !== undefined) throw new Error('This window is read-only')
+  }
+
+  const leaseAware = () => typeof rt.teamWriteLease === 'function' && typeof rt.assertTeamWriteLease === 'function'
+  const captureWriteLease = (context) => {
+    assertWritable()
+    if (!leaseAware()) return undefined
+    const lease = rt.teamWriteLease()
+    rt.assertTeamWriteLease(lease, context)
+    return lease
+  }
+  const assertWriteLease = (lease, context) => {
+    assertWritable()
+    if (leaseAware()) rt.assertTeamWriteLease(lease, context)
+  }
+  const isSameLease = (lease) => {
+    if (!leaseAware()) return rt.readOnly?.() === undefined
+    try {
+      rt.assertTeamWriteLease(lease)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  // Purging a deleted private Bot removes its archived memory directory, NOT its workDir
+  // or session protection in `state.privateArchives` (which stays closed until explicit
+  // `private-release`). Only clear the purged `archivePath` pointer without mutating in place,
+  // returning cleared paths so rollback restores only those entries without clobbering concurrent edits.
+  function clearPurgedPrivateArchivePaths(purgedEntries) {
+    const cleared = new Map()
+    if (!Array.isArray(state.privateArchives) || purgedEntries.size === 0) return cleared
+    state.privateArchives = state.privateArchives.map((item) => {
+      const purged = purgedEntries.get(item.id)
+      if (purged === undefined || item.archivePath === undefined) return item
+      if (purged.archivePath !== undefined && item.archivePath !== purged.archivePath) return item
+      cleared.set(item.id, item)
+      const { archivePath: _purged, ...rest } = item
+      return rest
+    })
+    return cleared
+  }
+
+  const sameDeletedEntry = (a, b) => a !== undefined && b !== undefined
+    && a.id === b.id
+    && a.deletedAt === b.deletedAt
+    && a.archivePath === b.archivePath
+
+  /** @type {Map<string, Promise<unknown>>} */
+  const purgingOps = new Map()
+
+  async function restoreBot(id, { deletedAt } = {}) {
+    assertWritable()
+    const targetId = String(id ?? '')
+    if (targetId === '' || FORBIDDEN_BOT_IDS.has(targetId)) throw new Error('Deleted Bot not found')
+    const expectedDeletedAt = deletedAt === undefined ? undefined : (Number.isFinite(deletedAt) ? deletedAt : NaN)
+    if (expectedDeletedAt !== undefined && Number.isNaN(expectedDeletedAt)) throw new Error('Deleted Bot changed; refresh Recently deleted and try again')
+    if (deleting.has(targetId)) throw new Error('Bot is currently being deleted; try again in a moment')
+    if (restoring.has(targetId)) throw new Error('Bot is already being restored')
+    if (purging.has(targetId)) throw new Error('Bot is currently being permanently deleted')
+    const entry = (state.deletedBots ?? []).find(item => item.id === targetId)
+    if (entry === undefined) throw new Error('Deleted Bot not found')
+    if (expectedDeletedAt !== undefined && entry.deletedAt !== expectedDeletedAt) {
+      throw new Error('Deleted Bot changed; refresh Recently deleted and try again')
+    }
+    if (rt.botOf(targetId) !== undefined) throw new Error('Bot already exists')
+    const baseName = typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name : 'Bot'
+    const restoredName = !botNameTaken(baseName) ? baseName : freshName(baseName)
+    restoring.add(targetId)
+    try {
+      return await holdName('bot', restoredName, async () => {
+        if (deleting.has(targetId)) throw new Error('Bot is currently being deleted; try again in a moment')
+        if (purging.has(targetId)) throw new Error('Bot is currently being permanently deleted')
+        const lease = captureWriteLease('roster/restore-bot')
+        const stillThere = (state.deletedBots ?? []).find(item => item.id === targetId)
+        if (stillThere === undefined) throw new Error('Deleted Bot not found')
+        if (expectedDeletedAt !== undefined && stillThere.deletedAt !== expectedDeletedAt) {
+          throw new Error('Deleted Bot changed; refresh Recently deleted and try again')
+        }
+        if (rt.botOf(targetId) !== undefined) throw new Error('Bot already exists')
+        const sectionExists = stillThere.sectionId !== undefined && (state.sections ?? []).some(sec => sec.id === stillThere.sectionId)
+        const {
+          deletedAt: _deletedAt,
+          archivePath: _archivePath,
+          sessionIds: _sessionIds,
+          sessionState: restoredSessionState,
+          avatarImageFile,
+          kickoff: _kickoff,
+          sessionMissing: _sessionMissing,
+          failures: _failures,
+          ...restoredFields
+        } = structuredClone(stillThere)
+        // Group memberships were stripped on delete, so any room-scoped `blocked` state is orphaned.
+        if (restoredFields.blocked?.roomId !== undefined) delete restoredFields.blocked
+        if (restoredFields.model !== undefined && (typeof restoredFields.model !== 'string' || restoredFields.model.trim() === '')) {
+          delete restoredFields.model
+        }
+        if (restoredFields.appliedModel !== undefined && (typeof restoredFields.appliedModel !== 'string' || restoredFields.appliedModel.trim() === '')) {
+          delete restoredFields.appliedModel
+        }
+        if (restoredFields.agentPreset !== undefined && (typeof restoredFields.agentPreset !== 'string' || restoredFields.agentPreset.trim() === '')) {
+          delete restoredFields.agentPreset
+        }
+        if (restoredFields.agentPresetDefault !== undefined && (restoredFields.agentPresetDefault !== true || typeof restoredFields.agentPreset === 'string')) {
+          delete restoredFields.agentPresetDefault
+        }
+        if (restoredFields.agentPresetDefaultPending !== undefined && (restoredFields.agentPresetDefault !== true
+          || !Array.isArray(restoredFields.agentPresetDefaultPending)
+          || restoredFields.agentPresetDefaultPending.some(item => typeof item !== 'string' || item === ''))) {
+          delete restoredFields.agentPresetDefaultPending
+        }
+        if (restoredFields.segments !== undefined) {
+          if (!Array.isArray(restoredFields.segments)) delete restoredFields.segments
+          else {
+            restoredFields.segments = restoredFields.segments.filter(
+              seg => seg !== null && typeof seg === 'object' && !Array.isArray(seg) && typeof seg.sessionId === 'string' && seg.sessionId.trim() !== '' && !FORBIDDEN_BOT_IDS.has(seg.sessionId),
+            )
+          }
+        }
+        if (restoredFields.mentionNames !== undefined) {
+          if (!Array.isArray(restoredFields.mentionNames)) delete restoredFields.mentionNames
+          else {
+            restoredFields.mentionNames = restoredFields.mentionNames.filter(
+              item => item !== null && typeof item === 'object' && !Array.isArray(item) && typeof item.name === 'string' && item.name.trim() !== '' && (item.until === undefined || Number.isFinite(item.until)),
+            )
+          }
+        }
+        if (restoredFields.tasks !== undefined && !Array.isArray(restoredFields.tasks)) {
+          delete restoredFields.tasks
+        }
+        // Background tasks were stopped and their sessions archived on delete; filter out
+        // corrupted non-object entries, sanitize nested segment arrays, and normalize
+        // non-terminal task records to `stopped`.
+        if (Array.isArray(restoredFields.tasks)) {
+          const TERMINAL_TASK_STATUSES = new Set(['done', 'completed', 'cancelled', 'failed', 'interrupted', 'stopped'])
+          const stoppedAt = Number.isFinite(stillThere.deletedAt) ? stillThere.deletedAt : Date.now()
+          const isValidSeg = seg => seg !== null && typeof seg === 'object' && !Array.isArray(seg) && typeof seg.sessionId === 'string' && seg.sessionId.trim() !== '' && !FORBIDDEN_BOT_IDS.has(seg.sessionId)
+          restoredFields.tasks = restoredFields.tasks
+            .filter(task => task !== null && typeof task === 'object' && !Array.isArray(task))
+            .map((task) => {
+              const cleaned = TERMINAL_TASK_STATUSES.has(task.status)
+                ? { ...task }
+                : { ...task, status: 'stopped', endedAt: task.endedAt ?? stoppedAt }
+              if (cleaned.sessionId !== undefined && (typeof cleaned.sessionId !== 'string' || cleaned.sessionId.trim() === '' || FORBIDDEN_BOT_IDS.has(cleaned.sessionId))) {
+                delete cleaned.sessionId
+              }
+              if (cleaned.segments !== undefined) {
+                if (!Array.isArray(cleaned.segments)) delete cleaned.segments
+                else cleaned.segments = cleaned.segments.filter(isValidSeg)
+              }
+              if (cleaned.inheritedSegments !== undefined) {
+                if (!Array.isArray(cleaned.inheritedSegments)) delete cleaned.inheritedSegments
+                else cleaned.inheritedSegments = cleaned.inheritedSegments.filter(isValidSeg)
+              }
+              return cleaned
+            })
+        }
+        const restoredAvatarImage = await loadDeletedAvatarImage(avatarImageFile)
+        assertWriteLease(lease, 'roster/restore-bot')
+        if (restoredAvatarImage !== undefined) {
+          restoredFields.avatar = { ...restoredFields.avatar, image: restoredAvatarImage }
+        }
+        const capabilityLibrary = mergeCapabilityLibrary(state.capabilities?.items)
+        const hasCapability = name => typeof name === 'string' && Object.hasOwn(capabilityLibrary, name)
+        const rawCapabilities = Array.isArray(restoredFields.capabilities) ? restoredFields.capabilities : []
+        const rawPacks = Array.isArray(restoredFields.packs) ? restoredFields.packs : []
+        const droppedCapabilities = [...new Set([
+          ...rawCapabilities.filter(name => !hasCapability(name)),
+          ...rawPacks.filter(name => !hasCapability(name)),
+        ])]
+        const bot = {
+          ...restoredFields,
+          id: stillThere.id,
+          name: restoredName,
+          role: typeof stillThere.role === 'string' ? stillThere.role : '',
+          instructions: typeof stillThere.instructions === 'string' ? stillThere.instructions : '',
+          createdAt: Number.isFinite(stillThere.createdAt) ? stillThere.createdAt : Date.now(),
+          createdBy: stillThere.createdBy ?? null,
+          capabilities: rawCapabilities.filter(hasCapability),
+          packs: rawPacks.filter(hasCapability),
+        }
+        if (stillThere.sectionId !== undefined && !sectionExists) {
+          delete bot.sectionId
+          // Drop section-local pinOrder along with an orphan sectionId so it does not leak into ungrouped.
+          delete bot.pinOrder
+        } else if (!sectionExists) {
+          delete bot.sectionId
+        }
+        if (stillThere.private === true) bot.private = true
+        else delete bot.private
+        if (typeof stillThere.sessionId === 'string' && stillThere.sessionId.trim() !== '' && stillThere.sessionId !== stillThere.id && !FORBIDDEN_BOT_IDS.has(stillThere.sessionId)) {
+          bot.sessionId = stillThere.sessionId
+        } else {
+          delete bot.sessionId
+        }
+        // Enforce folder-overlap privacy invariants before touching archived memory, and
+        // re-verify synchronously with `defer: true` immediately before writing `state.bots`
+        // so no concurrent create/update can introduce an overlap across the restore await.
+        const privacySpec = {
+          flag: bot.private === true,
+          moving: true,
+          workDir: bot.workDir,
+          extraDirs: bot.extraDirs,
+        }
+        if (typeof rt.checkPrivacyChange === 'function') {
+          await rt.checkPrivacyChange(bot, privacySpec)
+        }
+        assertWriteLease(lease, 'roster/restore-bot')
+        if (purging.has(targetId)) throw new Error('Bot is currently being permanently deleted')
+        let memoryRestored = false
+        if (stillThere.archivePath !== undefined && typeof rt.restoreBotMemory === 'function') {
+          let restoredMemory = false
+          try {
+            restoredMemory = await rt.restoreBotMemory(targetId, stillThere.archivePath)
+          } catch (memoryError) {
+            if (memoryError?.code === 'bot/memory-conflict') {
+              throw new Error(`Could not restore archived memory for ${stillThere.name || targetId}: an active memory folder already exists. The Bot remains in Recently deleted.`)
+            }
+            throw memoryError
+          }
+          if (!restoredMemory) {
+            throw new Error(`Could not restore archived memory for ${stillThere.name || targetId}. The Bot remains in Recently deleted.`)
+          }
+          memoryRestored = true
+        }
+        try {
+          if (typeof rt.checkPrivacyChange === 'function') {
+            const verifyPrivacy = await rt.checkPrivacyChange(bot, { ...privacySpec, defer: true })
+            verifyPrivacy?.()
+          }
+          assertWriteLease(lease, 'roster/restore-bot')
+          if (purging.has(targetId)) throw new Error('Bot is currently being permanently deleted')
+          if (Object.hasOwn(state.bots, targetId)) throw new Error('Bot already exists')
+          if (!(state.deletedBots ?? []).some(item => sameDeletedEntry(item, stillThere))) {
+            throw new Error('Deleted Bot not found')
+          }
+        } catch (preCommitError) {
+          if (memoryRestored && typeof rt.rollbackBotMemoryRestore === 'function') {
+            await rt.rollbackBotMemoryRestore(targetId, stillThere.archivePath).catch(() => false)
+          }
+          throw preCommitError
+        }
+        // Prevent a corrupted or stale recycle-bin entry from hijacking a session ID
+        // currently owned by another active Bot or group room.
+        const ownedByOthers = collectActiveOwnedSessionIds(targetId)
+        const originalSessionId = bot.sessionId ?? targetId
+        let sessionConflict = false
+        if (bot.sessionId !== undefined && ownedByOthers.has(bot.sessionId)) {
+          delete bot.sessionId
+          sessionConflict = true
+        }
+        if (Array.isArray(bot.segments)) {
+          bot.segments = bot.segments.filter(seg => !ownedByOthers.has(seg.sessionId) && seg.sessionId !== bot.sessionId)
+        }
+        if (Array.isArray(bot.tasks)) {
+          for (const task of bot.tasks) {
+            if (task.sessionId !== undefined && ownedByOthers.has(task.sessionId)) {
+              delete task.sessionId
+            }
+            if (Array.isArray(task.segments)) {
+              task.segments = task.segments.filter(seg => !ownedByOthers.has(seg.sessionId))
+            }
+            if (Array.isArray(task.inheritedSegments)) {
+              task.inheritedSegments = task.inheritedSegments.filter(seg => !ownedByOthers.has(seg.sessionId))
+            }
+          }
+        }
+        const primarySessionId = bot.sessionId ?? targetId
+        if (ownedByOthers.has(primarySessionId)) {
+          sessionConflict = true
+        }
+        if (sessionConflict) {
+          bot.sessionMissing = originalSessionId
+        }
+        const allowedSessionIds = collectBotOwnSessionIds(stillThere, bot)
+        const removedPrivateArchive = (state.privateArchives ?? []).find(item => item.id === targetId)
+        Object.defineProperty(state.bots, targetId, { value: bot, writable: true, enumerable: true, configurable: true })
+        if (!Object.hasOwn(state.bots, targetId)) throw new Error('Could not restore Bot record')
+        const sessionStateRollback = applyRestoredSessionState(restoredSessionState, allowedSessionIds, ownedByOthers)
+        state.deletedBots = (state.deletedBots ?? []).filter(item => item !== stillThere && item.id !== targetId)
+        state.privateArchives = (state.privateArchives ?? []).filter(item => item.id !== targetId)
+        try {
+          await rt.save({ required: true, ...(lease === undefined ? {} : { lease }) })
+        } catch (saveError) {
+          // Only revert in-memory state if this host is still on the same write-lease
+          // generation; if `adopt` replaced `state`, never clobber the adopted state.
+          if (isSameLease(lease) && Object.hasOwn(state.bots, targetId) && state.bots[targetId] === bot) {
+            delete state.bots[targetId]
+            revertRestoredSessionState(sessionStateRollback)
+            if (!(state.deletedBots ?? []).some(item => item.id === targetId)) {
+              state.deletedBots = [...(state.deletedBots ?? []), stillThere]
+            }
+            if (removedPrivateArchive !== undefined && !(state.privateArchives ?? []).some(item => item.id === targetId)) {
+              state.privateArchives = [...(state.privateArchives ?? []), removedPrivateArchive]
+            }
+          }
+          if (memoryRestored && typeof rt.rollbackBotMemoryRestore === 'function') {
+            const rolledBack = await rt.rollbackBotMemoryRestore(targetId, stillThere.archivePath)
+              .catch((rbError) => {
+                rt.warn('ds-bot: rollback of restored memory for %s failed: %s', restoredName, rbError)
+                return false
+              })
+            if (!rolledBack) {
+              rt.warn('ds-bot: rollback of restored memory for %s was skipped or failed; reconciliation will handle it on reload', restoredName)
+            }
+          }
+          throw saveError
+        }
+        if (avatarImageFile !== undefined && restoredAvatarImage !== undefined) {
+          void removeDeletedAvatarImage(avatarImageFile)
+        }
+        // Only unarchive the Bot's current chat session (when it does not conflict with
+        // another live owner); earlier segments and retired task sessions stay archived.
+        let sessionWarning = sessionConflict
+        if (!sessionConflict && typeof ctx.workspaceRegistry?.unarchiveSession === 'function') {
+          try {
+            await ctx.workspaceRegistry.unarchiveSession(primarySessionId)
+          } catch (error) {
+            sessionWarning = true
+            bot.sessionMissing = primarySessionId
+            await rt.save().catch(saveErr => rt.warn('ds-bot: could not persist sessionMissing for restored Bot %s: %s', restoredName, saveErr))
+            rt.warn('ds-bot: session %s for restored Bot %s could not be unarchived: %s', primarySessionId, restoredName, error)
+          }
+        }
+        // Only rename an already-live session so restoring never wakes a cold or local CLI agent.
+        if (!sessionConflict && restoredName !== stillThere.name && typeof ctx.sessionTitle?.rename === 'function') {
+          try {
+            const liveSession = ctx.sessions?.get?.(primarySessionId) ?? rt.liveAgent?.(primarySessionId)?.session
+            if (liveSession !== undefined) await ctx.sessionTitle.rename(liveSession, restoredName)
+          } catch (error) {
+            rt.warn('ds-bot: title for restored Bot %s not updated: %s', restoredName, error)
+          }
+        }
+        // Clear in-process delete tombstones (chat-tails, side chats, btw cards) so a Bot
+        // restored in the same host process immediately recovers sidebar previews and side chats.
+        for (const hookEntry of [...botRestoreHooks]) {
+          await Promise.resolve(hookEntry.hook(targetId, bot))
+            .catch(error => rt.warn('ds-bot: restore hook for %s failed: %s', restoredName, error))
+        }
+        return { bot, renamed: restoredName !== stillThere.name, droppedCapabilities, ...(sessionWarning ? { sessionWarning: true } : {}) }
+      })
+    } finally {
+      restoring.delete(targetId)
+    }
+  }
+
+  function collectReferencedSegmentSessionIds() {
+    const refs = new Set()
+    const addId = (sid) => {
+      if (typeof sid === 'string' && sid !== '') refs.add(sid)
+    }
+    const addSegments = (segments) => {
+      if (!Array.isArray(segments)) return
+      for (const seg of segments) addId(seg?.sessionId)
+    }
+    for (const bot of Object.values(state.bots ?? {})) {
+      if (!bot || typeof bot !== 'object') continue
+      addId(bot.id)
+      addId(bot.sessionId)
+      addSegments(bot.segments)
+      for (const task of Array.isArray(bot.tasks) ? bot.tasks : []) {
+        addId(task?.sessionId)
+        addSegments(task?.inheritedSegments)
+        addSegments(task?.segments)
+      }
+    }
+    for (const deleted of state.deletedBots ?? []) {
+      if (!deleted || typeof deleted !== 'object') continue
+      addId(deleted.id)
+      addId(deleted.sessionId)
+      if (Array.isArray(deleted.sessionIds)) {
+        for (const sid of deleted.sessionIds) addId(sid)
+      }
+      addSegments(deleted.segments)
+      for (const task of Array.isArray(deleted.tasks) ? deleted.tasks : []) {
+        addId(task?.sessionId)
+        addSegments(task?.inheritedSegments)
+        addSegments(task?.segments)
+      }
+    }
+    for (const room of Object.values(state.rooms ?? {})) {
+      if (!room || typeof room !== 'object') continue
+      addId(room.id)
+      addId(room.sessionId)
+      addSegments(room.parts)
+      for (const sid of Object.values(room.sessions ?? {})) addId(sid)
+      for (const segments of Object.values(room.segments ?? {})) addSegments(segments)
+    }
+    return refs
+  }
+
+  const samePendingPurge = (a, b) => a !== undefined && b !== undefined
+    && a.id === b.id
+    && a.deletedAt === b.deletedAt
+    && a.archivePath === b.archivePath
+
+  function toPendingPurge(entry) {
+    return {
+      id: entry.id,
+      ...(entry.archivePath === undefined ? {} : { archivePath: entry.archivePath }),
+      ...(entry.avatarImageFile === undefined ? {} : { avatarImageFile: entry.avatarImageFile }),
+      ...(Array.isArray(entry.sessionIds) && entry.sessionIds.length > 0 ? { sessionIds: entry.sessionIds } : {}),
+      ...(Number.isFinite(entry.deletedAt) ? { deletedAt: entry.deletedAt } : {}),
+    }
+  }
+
+  function removePendingPurge(record) {
+    if (!Array.isArray(state.pendingPurges)) return
+    const next = state.pendingPurges.filter(item => !samePendingPurge(item, record))
+    if (next.length === 0) delete state.pendingPurges
+    else state.pendingPurges = next
+  }
+
+  async function finishPurgeCleanup(record, lease) {
+    const purgedEntries = new Map([[record.id, record]])
+    if (!isSameLease(lease)) return
+    removePendingPurge(record)
+    clearPurgedPrivateArchivePaths(purgedEntries)
+    await rt.save().catch(err => rt.warn('ds-bot: could not persist purge cleanup for %s: %s', record.name || record.id, err))
+    if (!isSameLease(lease)) return
+    if (record.avatarImageFile !== undefined) {
+      const avatarStillReferenced = (state.deletedBots ?? []).some(item => item?.avatarImageFile === record.avatarImageFile)
+      if (!avatarStillReferenced) await removeDeletedAvatarImage(record.avatarImageFile)
+    }
+    if (!isSameLease(lease)) return
+    if (Array.isArray(record.sessionIds) && record.sessionIds.length > 0) {
+      const stillReferenced = collectReferencedSegmentSessionIds()
+      const unreferenced = record.sessionIds.filter(sid => typeof sid === 'string' && sid !== '' && !stillReferenced.has(sid))
+      if (unreferenced.length > 0) {
+        await rt.deleteSegmentNotes?.(unreferenced)
+      }
+    }
+  }
+
+  // Persists the removal of a single recycle-bin entry (along with a durable pending-purge
+  // intent in `state.pendingPurges`) BEFORE deleting its archived memory directory on disk.
+  // - If Phase 1 `rt.save` fails, `state.deletedBots` and `state.pendingPurges` roll back
+  //   with zero disk mutations.
+  // - If the process crashes between Phase 1 `rt.save` and `purgeBotMemory`, `state.pendingPurges`
+  //   drives idempotent compensation on startup/sweep so no orphaned archive remains on disk.
+  // - Private Bot `archivePath` pointers in `state.privateArchives` remain intact until AFTER
+  //   `purgeBotMemory` confirms disk deletion so hashed-ID archive folders stay protected.
+  async function commitPurgedEntry(entry) {
+    const targetId = entry.id
+    const lease = captureWriteLease('roster/purge-deleted-bot')
+    if (!(state.deletedBots ?? []).some(item => sameDeletedEntry(item, entry))) return true
+    const pendingRecord = toPendingPurge(entry)
+    state.deletedBots = (state.deletedBots ?? []).filter(item => !sameDeletedEntry(item, entry))
+    state.pendingPurges = [...(state.pendingPurges ?? []).filter(item => !samePendingPurge(item, pendingRecord)), pendingRecord]
+    const rollbackEntry = () => {
+      if (!isSameLease(lease)) return false
+      removePendingPurge(pendingRecord)
+      if (Object.hasOwn(state.bots ?? {}, targetId)) return false
+      if (!(state.deletedBots ?? []).some(item => item.id === targetId)) {
+        state.deletedBots = [...(state.deletedBots ?? []), entry]
+      }
+      return true
+    }
+    try {
+      await rt.save({ required: true, ...(lease === undefined ? {} : { lease }) })
+    } catch (saveError) {
+      rollbackEntry()
+      throw saveError
+    }
+    if (typeof rt.purgeBotMemory === 'function') {
+      let purged = false
+      try {
+        purged = await rt.purgeBotMemory(entry.archivePath, targetId)
+      } catch (purgeError) {
+        rt.warn('ds-bot: purging archived memory for %s threw: %s', entry.name || targetId, purgeError)
+        purged = false
+      }
+      if (!purged) {
+        if (rollbackEntry()) {
+          await rt.save({ required: true, ...(lease === undefined ? {} : { lease }) })
+            .catch(err => rt.warn('ds-bot: could not roll back failed memory purge for %s: %s', entry.name || targetId, err))
+        }
+        return false
+      }
+    }
+    await finishPurgeCleanup({ ...pendingRecord, name: entry.name }, lease)
+    return true
+  }
+
+  async function drainPendingPurges() {
+    if (rt.readOnly?.() !== undefined) return
+    const pending = Array.isArray(state.pendingPurges) ? [...state.pendingPurges] : []
+    if (pending.length === 0) return
+    for (const record of pending) {
+      if (rt.readOnly?.() !== undefined) return
+      if (deleting.has(record.id) || restoring.has(record.id) || purging.has(record.id)) continue
+      const lease = captureWriteLease('roster/drain-pending-purges')
+      // If the Bot is now active or has a matching recycle-bin entry again, drop the stale intent.
+      const stillActive = Object.hasOwn(state.bots ?? {}, record.id)
+      const readdedSame = (state.deletedBots ?? []).some(item =>
+        samePendingPurge(item, record)
+        || (record.archivePath !== undefined && item.id === record.id && item.archivePath === record.archivePath))
+      if (stillActive || readdedSame) {
+        removePendingPurge(record)
+        await rt.save().catch(() => {})
+        continue
+      }
+      await runTrackedPurge(record.id, async () => {
+        if (typeof rt.purgeBotMemory === 'function') {
+          const purged = await rt.purgeBotMemory(record.archivePath, record.id).catch(() => false)
+          if (!purged) return
+        }
+        await finishPurgeCleanup(record, lease)
+      }).catch(err => rt.warn('ds-bot: pending purge compensation for %s failed: %s', record.id, err))
+    }
+  }
+
+  function runTrackedPurge(targetId, work) {
+    purging.add(targetId)
+    const run = Promise.resolve().then(work).finally(() => {
+      purging.delete(targetId)
+      if (purgingOps.get(targetId) === run) purgingOps.delete(targetId)
+    })
+    purgingOps.set(targetId, run)
+    return run
+  }
+
+  async function purgeDeletedBot(id, { deletedAt } = {}) {
+    assertWritable()
+    const targetId = String(id ?? '')
+    const expectedDeletedAt = deletedAt === undefined ? undefined : (Number.isFinite(deletedAt) ? deletedAt : NaN)
+    if (expectedDeletedAt !== undefined && Number.isNaN(expectedDeletedAt)) throw new Error('Deleted Bot changed; refresh Recently deleted and try again')
+    if (deleting.has(targetId)) throw new Error('Bot is currently being deleted; try again in a moment')
+    if (restoring.has(targetId)) throw new Error('Bot is currently being restored; try again in a moment')
+    if (purging.has(targetId)) throw new Error('Bot is already being permanently deleted')
+    const entry = (state.deletedBots ?? []).find(item => item.id === targetId)
+    if (entry === undefined) throw new Error('Deleted Bot not found')
+    if (expectedDeletedAt !== undefined && entry.deletedAt !== expectedDeletedAt) {
+      throw new Error('Deleted Bot changed; refresh Recently deleted and try again')
+    }
+    const purged = await runTrackedPurge(targetId, () => commitPurgedEntry(entry))
+    if (!purged) {
+      throw new Error(`Could not permanently delete archived memory for ${entry.name || targetId}. Try again.`)
+    }
+    return { id: targetId }
+  }
+
+  async function emptyDeletedBots({ ids, entries: targetEntries } = {}) {
+    assertWritable()
+    let entries
+    if (Array.isArray(targetEntries)) {
+      const targetGenerations = new Map()
+      for (const item of targetEntries) {
+        if (item === null || typeof item !== 'object') continue
+        const id = String(item.id ?? '')
+        if (id !== '' && Number.isFinite(item.deletedAt)) {
+          targetGenerations.set(id, item.deletedAt)
+        }
+      }
+      entries = [...(state.deletedBots ?? [])].filter(entry => targetGenerations.has(entry.id) && entry.deletedAt === targetGenerations.get(entry.id))
+    } else {
+      const filterIds = Array.isArray(ids) ? new Set(ids.map(id => String(id ?? '')).filter(Boolean)) : undefined
+      entries = [...(state.deletedBots ?? [])].filter(entry => filterIds === undefined || filterIds.has(entry.id))
+    }
+    if (entries.length === 0) return { purged: 0 }
+    let purgedCount = 0
+    const failedNames = []
+    for (const entry of entries) {
+      if (purgingOps.has(entry.id)) {
+        await purgingOps.get(entry.id).catch(() => {})
+        const afterConcurrent = (state.deletedBots ?? []).find(item => item.id === entry.id)
+        if (!sameDeletedEntry(afterConcurrent, entry)) continue
+      }
+      if (deleting.has(entry.id) || restoring.has(entry.id) || purging.has(entry.id)) {
+        failedNames.push(entry.name || entry.id)
+        continue
+      }
+      const current = (state.deletedBots ?? []).find(item => item.id === entry.id)
+      if (!sameDeletedEntry(current, entry)) continue
+      const purged = await runTrackedPurge(entry.id, () => commitPurgedEntry(current))
+      if (!purged) {
+        failedNames.push(entry.name || entry.id)
+        continue
+      }
+      purgedCount += 1
+    }
+    if (failedNames.length > 0) {
+      throw new Error(`Could not permanently delete archived memory for ${failedNames.join(', ')}. Kept in Recently deleted to retry.`)
+    }
+    return { purged: purgedCount }
+  }
+
+  async function purgeExpiredDeletedBots(now = Date.now()) {
+    if (rt.readOnly?.() !== undefined) return { purged: 0, skipped: 0 }
+    await drainPendingPurges()
+    const entries = state.deletedBots ?? []
+    if (entries.length === 0) return { purged: 0, skipped: 0 }
+    const cutoff = now - retentionDays() * DAY_MS
+    const expired = entries.filter(entry => Number.isFinite(entry.deletedAt) && entry.deletedAt <= cutoff)
+    if (expired.length === 0) return { purged: 0, skipped: 0 }
+    let purgedCount = 0
+    let skipped = 0
+    for (const entry of expired) {
+      if (purgingOps.has(entry.id)) {
+        await purgingOps.get(entry.id).catch(() => {})
+        const afterConcurrent = (state.deletedBots ?? []).find(item => item.id === entry.id)
+        if (!sameDeletedEntry(afterConcurrent, entry)) continue
+      }
+      if (deleting.has(entry.id) || restoring.has(entry.id) || purging.has(entry.id)) {
+        skipped += 1
+        continue
+      }
+      const current = (state.deletedBots ?? []).find(item => item.id === entry.id)
+      if (!sameDeletedEntry(current, entry)) continue
+      const purged = await runTrackedPurge(entry.id, () => commitPurgedEntry(current))
+      if (!purged) {
+        skipped += 1
+        continue
+      }
+      purgedCount += 1
+    }
+    return { purged: purgedCount, skipped }
+  }
+
+  const deletedBotsView = () => [...(state.deletedBots ?? [])]
+    .sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0))
+    .map(entry => ({
+      id: entry.id,
+      name: typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name : 'Bot',
+      role: typeof entry.role === 'string' ? entry.role : '',
+      deletedAt: entry.deletedAt,
+      ...(entry.avatar === undefined ? {} : { avatar: entry.avatar }),
+      ...(entry.color === undefined ? {} : { color: entry.color }),
+      ...(entry.private === true ? { private: true } : {}),
+      ...(entry.workDir === undefined ? {} : { workDir: entry.workDir }),
+      hasMemory: Boolean(entry.archivePath),
+      hasSessions: Array.isArray(entry.sessionIds) && entry.sessionIds.length > 0,
+    }))
 
   async function bootstrap() {
     await rt.load()
@@ -2420,6 +3350,18 @@ export function install(rt) {
         if (idx >= 0) list.splice(idx, 1)
       }
     },
+    onBotRestore: (hook) => {
+      if (typeof hook !== 'function') return () => {}
+      const entry = { hook }
+      botRestoreHooks.push(entry)
+      let active = true
+      return () => {
+        if (!active) return
+        active = false
+        const idx = botRestoreHooks.indexOf(entry)
+        if (idx >= 0) botRestoreHooks.splice(idx, 1)
+      }
+    },
     onBotUpdate: (hook) => {
       const entry = { hook }
       botUpdateHooks.push(entry)
@@ -2445,9 +3387,9 @@ export function install(rt) {
     ensureWorkspace, keepTeamFolder, createSession, createBot, duplicateBot, updateBot, setFlags,
     agentPresetRows, agentPresetFits: presetFits, botPresetOf, resolveOwnedPreset, presetProblem,
     saveSection, reorderSections, reorderPinned, deleteSection, deleteEmptySection, sectionEntryCounts,
-    roomBusy, retitleRoom, createRoom, updateRoom, deleteRoom, deletingBots: deleting,
+    roomBusy, retitleRoom, createRoom, updateRoom, deleteRoom, deletingBots: deleting, restoringBots: restoring, purgingBots: purging,
     addRoomTodo, setRoomTodoDone, removeRoomTodo, clearDoneRoomTodos,
-    setMain, deleteBot, bootstrap, releaseKickoff, greetingOut, holdKickoffAgain, clearSentKickoff, userWrote, userAnswered,
+    setMain, deleteBot, restoreBot, purgeDeletedBot, emptyDeletedBots, purgeExpiredDeletedBots, deletedBotsView, bootstrap, releaseKickoff, greetingOut, holdKickoffAgain, clearSentKickoff, userWrote, userAnswered,
   })
 
   // Not awaited: renaming a session must not hold up the first roster read.

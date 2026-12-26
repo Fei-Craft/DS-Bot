@@ -487,6 +487,8 @@ export interface HostRuntime {
   /** @owner src/host/roster.js */
   deleteBot: any
   /** @owner src/host/roster.js */
+  deletedBotsView: any
+  /** @owner src/host/roster.js */
   deleteEmptySection: any
   /** @owner src/host/roster.js */
   deleteRoom: any
@@ -574,6 +576,8 @@ export interface HostRuntime {
   effortReplayTurn: any
   /** @owner src/host/dsh-adapter.js */
   emitWorkSettled: any
+  /** @owner src/host/roster.js */
+  emptyDeletedBots: any
   /** @owner src/host/providers.js */
   enableAdaptiveCompat: any
   /** @owner src/host/room-reports.js */
@@ -1235,6 +1239,8 @@ export interface HostRuntime {
   /** @owner src/host/roster.js */
   onBotDelete: any
   /** @owner src/host/roster.js */
+  onBotRestore: any
+  /** @owner src/host/roster.js */
   onBotUpdate: any
   /** @owner src/host/capabilities.js */
   onCapabilityDelete: any
@@ -1424,10 +1430,18 @@ export interface HostRuntime {
   publishFeed: any
   /** @owner src/host/feed.js */
   publishLocalFeed: any
+  /** @owner src/host/memory.js */
+  purgeBotMemory: any
+  /** @owner src/host/roster.js */
+  purgeDeletedBot: any
+  /** @owner src/host/roster.js */
+  purgeExpiredDeletedBots: any
   /** @owner src/host/secrets.js */
   purgeGroupTombstones: any
   /** @owner src/host/secrets.js */
   purgeRemovedRoomTombstones: any
+  /** @owner src/host/roster.js */
+  purgingBots: any
   /** @owner src/host/dsh-adapter.js */
   queryDeliveryStatus: any
   /** @owner src/host/im/index.js */
@@ -1610,8 +1624,14 @@ export interface HostRuntime {
   resolveWorkspaceRoots: any
   /** @owner src/host/workspace-panel.js */
   resolveWorkspaceTarget: any
+  /** @owner src/host/roster.js */
+  restoreBot: any
+  /** @owner src/host/memory.js */
+  restoreBotMemory: any
   /** @owner src/host/parts.js */
   restoreStepInput: any
+  /** @owner src/host/roster.js */
+  restoringBots: any
   /** @owner src/host/turns.js */
   resumeBot: any
   /** @owner src/host/tools.js */
@@ -1642,6 +1662,10 @@ export interface HostRuntime {
   retryStalledPartSwitches: any
   /** @owner src/host/threads.js */
   returnAddress: any
+  /** @owner src/host/memory.js */
+  rollbackBotMemoryArchive: any
+  /** @owner src/host/memory.js */
+  rollbackBotMemoryRestore: any
   /** @owner src/host/events/index.js */
   rollbackEventsPreStep: any
   /** @owner src/host/groups.js */
@@ -2058,6 +2082,8 @@ export interface HostRuntime {
   wasFallbackYielded: any
   /** @owner src/host/delivery.js */
   wasReplyDelivered: any
+  /** @owner src/host/memory.js */
+  whenMemoryReady: any
   /** @owner src/host/local-agents/index.js */
   withLocalAgentWorkspaceModels: any
   /** @owner src/host/turns.js */

@@ -76,8 +76,8 @@ async function eachLimited(items, limit, work) {
 export function install(rt) {
   const { ctx, home, statePath } = rt
 
-  /** @type {{version:1, lastSeenVersion?:string, workspaceId?:string, mainBotIds:string[], bots:Record<string,any>, privateArchives:any[], rooms:Record<string,any>, agents:Record<string,any>, sections:any[], capabilities:{items:Record<string,any>}, exchanges:any[], exchangeTurns:Record<string,number[]>, contextParts:Record<string,any>, revision:number}} */
-  const state = { version: 1, mainBotIds: [], bots: {}, privateArchives: [], rooms: {}, agents: {}, sections: [], capabilities: { items: {} }, plugins: { slots: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, knownTools: {}, bundleTools: {} }, exchanges: [], exchangeTurns: {}, works: {}, closedWorks: {}, pairLoops: {}, workSeq: 0, requests: {}, questions: {}, views: {}, resolvedViews: {}, closedCards: {}, closedCardSeqs: {}, prefs: {}, switching: {}, contextParts: {}, revision: 0 }
+  /** @type {{version:1, lastSeenVersion?:string, workspaceId?:string, mainBotIds:string[], bots:Record<string,any>, deletedBots:any[], privateArchives:any[], rooms:Record<string,any>, agents:Record<string,any>, sections:any[], capabilities:{items:Record<string,any>}, exchanges:any[], exchangeTurns:Record<string,number[]>, contextParts:Record<string,any>, revision:number}} */
+  const state = { version: 1, mainBotIds: [], bots: {}, deletedBots: [], privateArchives: [], rooms: {}, agents: {}, sections: [], capabilities: { items: {} }, plugins: { slots: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, knownTools: {}, bundleTools: {} }, exchanges: [], exchangeTurns: {}, works: {}, closedWorks: {}, pairLoops: {}, workSeq: 0, requests: {}, questions: {}, views: {}, resolvedViews: {}, closedCards: {}, closedCardSeqs: {}, prefs: {}, switching: {}, contextParts: {}, revision: 0 }
   let loaded = null
   let storeReady = false
   let hadPersistedTeam = false
@@ -348,6 +348,14 @@ export function install(rt) {
         pushList(task?.segments)
       }
     }
+    for (const bot of Array.isArray(state.deletedBots) ? state.deletedBots : []) {
+      if (bot === null || typeof bot !== 'object') continue
+      pushList(bot.segments)
+      for (const task of Array.isArray(bot.tasks) ? bot.tasks : []) {
+        pushList(task?.inheritedSegments)
+        pushList(task?.segments)
+      }
+    }
     for (const room of Object.values(state.rooms ?? {})) {
       if (room === null || typeof room !== 'object') continue
       pushList(room.parts)
@@ -360,13 +368,25 @@ export function install(rt) {
   async function migrateSegmentNotes() {
     if (stopped || readOnly() !== undefined) return false
     const epoch = lockEpoch
+    const segments = allStateSegments()
+    const externalSids = new Set()
+    for (const segment of segments) {
+      if (segment.hasNote === true && typeof segment.note !== 'string') {
+        const sid = sessionIdOf(segment.sessionId)
+        if (sid !== undefined) externalSids.add(sid)
+      }
+    }
     const writtenNotes = new Map()
     let changed = false
-    for (const segment of allStateSegments()) {
+    for (const segment of segments) {
       if (stopped || readOnly() !== undefined || lockEpoch !== epoch) break
       const sid = sessionIdOf(segment.sessionId)
       if (sid === undefined || typeof segment.note !== 'string') continue
       const note = segment.note
+      if (externalSids.has(sid) || (writtenNotes.has(sid) && writtenNotes.get(sid) !== note)) {
+        // Keep conflicting inline notes intact instead of clobbering another segment's note file.
+        continue
+      }
       let ok = writtenNotes.get(sid) === note
       if (!ok) {
         ok = await writeSegmentNote(sid, note)
@@ -954,6 +974,295 @@ export function install(rt) {
       migrated = true
     }
     state.mainBotIds = state.mainBotIds.filter(id => state.bots[id])
+    if (!Array.isArray(state.deletedBots)) state.deletedBots = []
+    else {
+      const forbiddenDeletedIds = new Set(['__proto__', 'constructor', 'prototype'])
+      const seenDeleted = new Set()
+      const cleanDeleted = []
+      const nowMs = Date.now()
+      for (const entry of state.deletedBots) {
+        if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+          migrated = true
+          continue
+        }
+        if (typeof entry.id !== 'string' || entry.id.trim() === '' || forbiddenDeletedIds.has(entry.id) || seenDeleted.has(entry.id)) {
+          migrated = true
+          continue
+        }
+        seenDeleted.add(entry.id)
+        if (!Number.isFinite(entry.deletedAt)) {
+          entry.deletedAt = nowMs
+          migrated = true
+        }
+        if (typeof entry.name !== 'string' || entry.name.trim() === '') {
+          entry.name = 'Bot'
+          migrated = true
+        }
+        if (entry.role !== undefined && typeof entry.role !== 'string') {
+          entry.role = ''
+          migrated = true
+        }
+        if (entry.instructions !== undefined && typeof entry.instructions !== 'string') {
+          entry.instructions = ''
+          migrated = true
+        }
+        if (entry.segments !== undefined) {
+          if (!Array.isArray(entry.segments)) {
+            delete entry.segments
+            migrated = true
+          } else {
+            const validSegments = entry.segments.filter(seg => seg !== null && typeof seg === 'object' && !Array.isArray(seg) && typeof seg.sessionId === 'string' && seg.sessionId.trim() !== '')
+            if (validSegments.length !== entry.segments.length) {
+              entry.segments = validSegments
+              migrated = true
+            }
+          }
+        }
+        if (entry.mentionNames !== undefined) {
+          if (!Array.isArray(entry.mentionNames)) {
+            delete entry.mentionNames
+            migrated = true
+          } else {
+            const validMentions = entry.mentionNames.filter(item => item !== null && typeof item === 'object' && !Array.isArray(item) && typeof item.name === 'string' && item.name.trim() !== '' && (item.until === undefined || Number.isFinite(item.until)))
+            if (validMentions.length !== entry.mentionNames.length) {
+              entry.mentionNames = validMentions
+              migrated = true
+            }
+          }
+        }
+        if (entry.tasks !== undefined) {
+          if (!Array.isArray(entry.tasks)) {
+            delete entry.tasks
+            migrated = true
+          } else {
+            const validTasks = entry.tasks.filter(task => task !== null && typeof task === 'object' && !Array.isArray(task))
+            if (validTasks.length !== entry.tasks.length) {
+              entry.tasks = validTasks
+              migrated = true
+            }
+            for (const task of entry.tasks) {
+              if (task.sessionId !== undefined && (typeof task.sessionId !== 'string' || task.sessionId.trim() === '' || forbiddenDeletedIds.has(task.sessionId))) {
+                delete task.sessionId
+                migrated = true
+              }
+              if (task.segments !== undefined) {
+                if (!Array.isArray(task.segments)) {
+                  delete task.segments
+                  migrated = true
+                } else {
+                  const validSegs = task.segments.filter(seg => seg !== null && typeof seg === 'object' && !Array.isArray(seg) && typeof seg.sessionId === 'string' && seg.sessionId.trim() !== '' && !forbiddenDeletedIds.has(seg.sessionId))
+                  if (validSegs.length !== task.segments.length) {
+                    task.segments = validSegs
+                    migrated = true
+                  }
+                }
+              }
+              if (task.inheritedSegments !== undefined) {
+                if (!Array.isArray(task.inheritedSegments)) {
+                  delete task.inheritedSegments
+                  migrated = true
+                } else {
+                  const validInherited = task.inheritedSegments.filter(seg => seg !== null && typeof seg === 'object' && !Array.isArray(seg) && typeof seg.sessionId === 'string' && seg.sessionId.trim() !== '' && !forbiddenDeletedIds.has(seg.sessionId))
+                  if (validInherited.length !== task.inheritedSegments.length) {
+                    task.inheritedSegments = validInherited
+                    migrated = true
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (entry.model !== undefined && (typeof entry.model !== 'string' || entry.model.trim() === '')) {
+          delete entry.model
+          migrated = true
+        }
+        if (entry.appliedModel !== undefined && (typeof entry.appliedModel !== 'string' || entry.appliedModel.trim() === '')) {
+          delete entry.appliedModel
+          migrated = true
+        }
+        if (entry.agentPreset !== undefined && (typeof entry.agentPreset !== 'string' || entry.agentPreset.trim() === '')) {
+          delete entry.agentPreset
+          migrated = true
+        }
+        if (entry.agentPresetDefault !== undefined && (entry.agentPresetDefault !== true || typeof entry.agentPreset === 'string')) {
+          delete entry.agentPresetDefault
+          migrated = true
+        }
+        if (entry.agentPresetDefaultPending !== undefined && (entry.agentPresetDefault !== true
+          || !Array.isArray(entry.agentPresetDefaultPending)
+          || entry.agentPresetDefaultPending.some(id => typeof id !== 'string' || id === ''))) {
+          delete entry.agentPresetDefaultPending
+          migrated = true
+        }
+        if (entry.sessionId !== undefined && (typeof entry.sessionId !== 'string' || entry.sessionId.trim() === '')) {
+          delete entry.sessionId
+          migrated = true
+        }
+        if (entry.sessionIds !== undefined) {
+          if (!Array.isArray(entry.sessionIds)) {
+            delete entry.sessionIds
+            migrated = true
+          } else {
+            const validIds = entry.sessionIds.filter(sid => typeof sid === 'string' && sid.trim() !== '')
+            if (validIds.length !== entry.sessionIds.length) {
+              entry.sessionIds = validIds
+              migrated = true
+            }
+          }
+        }
+        if (entry.sessionState !== undefined) {
+          if (entry.sessionState === null || typeof entry.sessionState !== 'object' || Array.isArray(entry.sessionState)) {
+            delete entry.sessionState
+            migrated = true
+          } else {
+            const allowedSids = new Set([
+              entry.id,
+              ...(typeof entry.sessionId === 'string' ? [entry.sessionId] : []),
+              ...(Array.isArray(entry.sessionIds) ? entry.sessionIds : []),
+              ...(Array.isArray(entry.segments) ? entry.segments.map(seg => seg.sessionId) : []),
+              ...(Array.isArray(entry.tasks) ? entry.tasks.flatMap(task => [
+                ...(typeof task.sessionId === 'string' ? [task.sessionId] : []),
+                ...(Array.isArray(task.segments) ? task.segments.map(seg => seg?.sessionId) : []),
+                ...(Array.isArray(task.inheritedSegments) ? task.inheritedSegments.map(seg => seg?.sessionId) : []),
+              ]) : []),
+            ].filter(sid => typeof sid === 'string' && sid.trim() !== '' && !forbiddenDeletedIds.has(sid)))
+            const validSessionStateKeys = ['questions', 'views', 'resolvedViews', 'closedCards', 'closedCardSeqs', 'exchangeTurns']
+            const cleanedSessionState = {}
+            let keptAnyTable = false
+            let changedSessionState = false
+            for (const key of Object.keys(entry.sessionState)) {
+              if (!validSessionStateKeys.includes(key)) {
+                changedSessionState = true
+                continue
+              }
+              const rawTable = entry.sessionState[key]
+              if (rawTable === null || typeof rawTable !== 'object' || Array.isArray(rawTable)) {
+                changedSessionState = true
+                continue
+              }
+              const cleanedTable = {}
+              let keptAnyEntry = false
+              for (const [sid, value] of Object.entries(rawTable)) {
+                if (typeof sid !== 'string' || sid.trim() === '' || forbiddenDeletedIds.has(sid) || !allowedSids.has(sid)) {
+                  changedSessionState = true
+                  continue
+                }
+                const isPlainObj = v => v !== null && typeof v === 'object' && !Array.isArray(v)
+                const isNonEmptyStr = v => typeof v === 'string' && v.trim() !== ''
+                const validValue = (() => {
+                  if (key === 'exchangeTurns') return Array.isArray(value) && value.every(n => Number.isFinite(n))
+                  if (!isPlainObj(value)) return false
+                  if (key === 'questions') {
+                    if (!isNonEmptyStr(value.id) && !isNonEmptyStr(value.callId)) return false
+                    if (value.question !== undefined && typeof value.question !== 'string') return false
+                    if (value.prompt !== undefined && typeof value.prompt !== 'string') return false
+                    if (value.options !== undefined) {
+                      if (!Array.isArray(value.options)) return false
+                      if (!value.options.every(opt => typeof opt === 'string' || (isPlainObj(opt) && typeof opt.label === 'string'))) return false
+                    }
+                    return true
+                  }
+                  if (key === 'views') {
+                    if (!isNonEmptyStr(value.id) && !isNonEmptyStr(value.callId)) return false
+                    if (value.title !== undefined && typeof value.title !== 'string') return false
+                    if (value.view !== undefined && !isPlainObj(value.view)) return false
+                    return true
+                  }
+                  if (key === 'resolvedViews') {
+                    const entries = Object.entries(value)
+                    return entries.length > 0 && entries.every(([k, v]) => isNonEmptyStr(k) && !forbiddenDeletedIds.has(k) && isPlainObj(v))
+                  }
+                  if (key === 'closedCards' || key === 'closedCardSeqs') {
+                    const entries = Object.entries(value)
+                    return entries.length > 0 && entries.every(([k, v]) => isNonEmptyStr(k) && !forbiddenDeletedIds.has(k) && (isNonEmptyStr(v) || isPlainObj(v)))
+                  }
+                  return false
+                })()
+                if (!validValue) {
+                  changedSessionState = true
+                  continue
+                }
+                Object.defineProperty(cleanedTable, sid, { value, writable: true, enumerable: true, configurable: true })
+                keptAnyEntry = true
+              }
+              if (keptAnyEntry) {
+                cleanedSessionState[key] = cleanedTable
+                keptAnyTable = true
+              } else {
+                changedSessionState = true
+              }
+            }
+            if (!keptAnyTable) {
+              delete entry.sessionState
+              migrated = true
+            } else if (changedSessionState) {
+              entry.sessionState = cleanedSessionState
+              migrated = true
+            }
+          }
+        }
+        if (entry.workDir !== undefined && (typeof entry.workDir !== 'string' || entry.workDir.trim() === '')) {
+          delete entry.workDir
+          migrated = true
+        }
+        if (entry.extraDirs !== undefined) {
+          if (!Array.isArray(entry.extraDirs)) {
+            delete entry.extraDirs
+            migrated = true
+          } else {
+            const validDirs = entry.extraDirs.filter(dir => typeof dir === 'string' && dir.trim() !== '')
+            if (validDirs.length !== entry.extraDirs.length) {
+              entry.extraDirs = validDirs
+              migrated = true
+            }
+          }
+        }
+        if (entry.archivePath !== undefined && (typeof entry.archivePath !== 'string' || entry.archivePath.trim() === '')) {
+          delete entry.archivePath
+          migrated = true
+        }
+        cleanDeleted.push(entry)
+      }
+      if (cleanDeleted.length !== state.deletedBots.length) {
+        state.deletedBots = cleanDeleted
+        migrated = true
+      }
+    }
+    if (state.pendingPurges !== undefined) {
+      if (!Array.isArray(state.pendingPurges)) {
+        delete state.pendingPurges
+        migrated = true
+      } else {
+        const forbiddenPurgeIds = new Set(['__proto__', 'constructor', 'prototype'])
+        const cleanPending = []
+        for (const item of state.pendingPurges) {
+          if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+            migrated = true
+            continue
+          }
+          if (typeof item.id !== 'string' || item.id.trim() === '' || forbiddenPurgeIds.has(item.id)) {
+            migrated = true
+            continue
+          }
+          const next = { id: item.id }
+          if (typeof item.archivePath === 'string' && item.archivePath.trim() !== '') next.archivePath = item.archivePath
+          if (typeof item.avatarImageFile === 'string' && item.avatarImageFile.trim() !== '') next.avatarImageFile = item.avatarImageFile
+          if (Array.isArray(item.sessionIds)) {
+            const validSids = item.sessionIds.filter(sid => typeof sid === 'string' && sid.trim() !== '')
+            if (validSids.length > 0) next.sessionIds = validSids
+          }
+          if (Number.isFinite(item.deletedAt)) next.deletedAt = item.deletedAt
+          cleanPending.push(next)
+        }
+        if (cleanPending.length === 0) {
+          delete state.pendingPurges
+          migrated = true
+        } else if (cleanPending.length !== state.pendingPurges.length) {
+          state.pendingPurges = cleanPending
+          migrated = true
+        }
+      }
+    }
     if (!Array.isArray(state.privateArchives)) state.privateArchives = []
     if (!Array.isArray(state.sections)) state.sections = []
     else {

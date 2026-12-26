@@ -9166,12 +9166,9 @@ export function install(rt) {
     }
   }
   const dropBotTail = async (botId) => {
-    // Capture the write lease BEFORE awaiting any queued writes so a lock takeover
-    // while draining cannot delete files written by the new owner.
-    const lease = captureTailLease()
-    // Keep botId marked as deleting for the rest of this runtime's lifetime: roster.js
-    // still stops turns and releases sessions after delete hooks return, so late events
-    // must never recreate the deleted Bot's plaintext preview file.
+    // Keep botId marked as deleting while roster.js stops turns and releases sessions so
+    // late events never recreate the deleted Bot's plaintext preview file. Disk removal
+    // runs in the post-commit hook so pre-commit aborts leave persisted previews intact.
     deletingBots.add(botId)
     pendingTailSnapshots.delete(botId)
     tailWriteSeq.delete(botId)
@@ -9184,6 +9181,13 @@ export function install(rt) {
     for (const id of ids) clearTailState(id)
     const pending = tailWrites.get(botId)
     if (pending !== undefined) await pending
+  }
+  const removeBotTailDisk = async (botId) => {
+    // Capture the write lease BEFORE awaiting any queued writes so a lock takeover
+    // while draining cannot delete files written by the new owner.
+    const lease = captureTailLease()
+    const pending = tailWrites.get(botId)
+    if (pending !== undefined) await pending
     if (lease === undefined) return
     try {
       await removeTailArtifacts(botId, lease)
@@ -9193,7 +9197,18 @@ export function install(rt) {
       }
     }
   }
-  rt.onBotDelete?.(dropBotTail)
+  const restoreBotTail = (botId) => {
+    deletingBots.delete(botId)
+    const sessionId = rt.chatOf?.(botId)
+    if (typeof sessionId === 'string' && sessionId !== '') {
+      clearTailState(sessionId)
+      tails.set(sessionId, null)
+      void fillTail(sessionId)
+    }
+  }
+  const offBotDelete = rt.onBotDelete?.(dropBotTail)
+  const offBotAfterDelete = rt.onBotDelete?.(removeBotTailDisk, { after: true })
+  const offBotRestore = rt.onBotRestore?.(restoreBotTail)
   const offTailAdopted = rt.onAdopted?.(() => {
     tails.clear()
     fillingTails.clear()
@@ -9254,6 +9269,9 @@ export function install(rt) {
     // Stop accepting new tail writes and synchronously commit any queued snapshots
     // before store.js flips `stopped = true` during parallel Cordis disposal.
     tailsAcceptingWrites = false
+    offBotDelete?.()
+    offBotAfterDelete?.()
+    offBotRestore?.()
     offTailAdopted?.()
     clearAllPendingVerifies()
     flushPendingTailsSync()
@@ -9653,7 +9671,7 @@ export function install(rt) {
   }
 
   function finishPresetClear(bot, sessionId, replacement) {
-    if (!bot?.agentPresetDefaultPending?.includes(sessionId)) return false
+    if (!Array.isArray(bot?.agentPresetDefaultPending) || !bot.agentPresetDefaultPending.includes(sessionId)) return false
     bot.agentPresetDefaultPending.splice(bot.agentPresetDefaultPending.indexOf(sessionId), 1, ...(replacement === undefined ? [] : [replacement]))
     if (bot.agentPresetDefaultPending.length === 0) delete bot.agentPresetDefaultPending
     return true
@@ -9718,7 +9736,7 @@ export function install(rt) {
     // A clear still needs a default-composed part when DSH cannot name that default.
     // Background threads are own chats too, so a live one recorded at the clear qualifies.
     if (wanted === undefined) {
-      const recorded = bot.agentPresetDefaultPending ?? []
+      const recorded = Array.isArray(bot.agentPresetDefaultPending) ? bot.agentPresetDefaultPending : []
       if (!recorded.includes(agent.id)) return undefined
       return presetSessionsOf(bot).includes(agent.id) ? botId : undefined
     }
@@ -10709,7 +10727,7 @@ export function install(rt) {
   // keeps the Bot's continuous conversation intact. Never mutates or deletes the raw
   // corrupt log file on disk.
   const recoveringMissing = new Map()
-  async function recoverMissingSession(botId) {
+  async function recoverMissingSession(botId, { mode } = {}) {
     await rt.load()
     if (readOnly()) throw Object.assign(new Error('DS Bot is read-only in this window'), { code: 'bot/read-only' })
     const bot = rt.botOf(botId)
@@ -10719,15 +10737,8 @@ export function install(rt) {
     const run = (async () => {
       const lostId = rt.chatOf(bot.id)
       if (switches.has(lostId)) throw Object.assign(new Error('This conversation is already moving to a new part'), { code: 'bot/busy' })
-      let resolveFailed = false
-      let resolveError
-      try {
-        await rt.resolveAgent(lostId)
-      } catch (error) {
-        resolveFailed = true
-        resolveError = error
-      }
-      if (!resolveFailed) {
+      let unarchiveSucceeded = false
+      const finishRestoredExisting = async () => {
         if (rt.botOf(bot.id) !== bot || rt.chatOf(bot.id) !== lostId) {
           return { sessionId: rt.chatOf(bot.id), recovered: false }
         }
@@ -10742,7 +10753,69 @@ export function install(rt) {
         }
         return { sessionId: lostId, recovered: false }
       }
-      const verified = await verifyLostOrCorruptSession(lostId, resolveError)
+      let resolveFailed = false
+      let resolveError
+      // Fast path when the session is already live in memory: verify workspace archive state
+      // first so a live handle whose session is still archived in `workspaceRegistry` is
+      // explicitly unarchived (or replaced when `mode === 'fresh'`) instead of silently
+      // clearing `sessionMissing` while remaining archived.
+      if (rt.liveAgent?.(lostId) !== undefined) {
+        if (!isArchivedInWorkspace(lostId)) {
+          return await finishRestoredExisting()
+        }
+        if (mode === 'fresh' || typeof ctx.workspaceRegistry?.unarchiveSession !== 'function') {
+          resolveFailed = true
+          resolveError = Object.assign(new Error(`session "${lostId}" is no longer resumable`), { code: 'session/not-found', archived: true })
+        } else {
+          try {
+            await ctx.workspaceRegistry.unarchiveSession(lostId)
+            unarchiveSucceeded = true
+          } catch (unarchiveError) {
+            if (!isMissingSessionError(unarchiveError)) throw unarchiveError
+            resolveFailed = true
+            resolveError = unarchiveError
+          }
+          if (!resolveFailed && rt.liveAgent?.(lostId) !== undefined && !isArchivedInWorkspace(lostId)) {
+            return await finishRestoredExisting()
+          }
+        }
+      }
+      if (!resolveFailed) {
+        try {
+          await rt.resolveAgent(lostId)
+        } catch (error) {
+          if (mode !== 'fresh' && !unarchiveSucceeded && error?.archived === true && typeof ctx.workspaceRegistry?.unarchiveSession === 'function') {
+            try {
+              await ctx.workspaceRegistry.unarchiveSession(lostId)
+              unarchiveSucceeded = true
+            } catch (unarchiveError) {
+              if (!isMissingSessionError(unarchiveError)) throw unarchiveError
+              resolveFailed = true
+              resolveError = unarchiveError
+            }
+            if (!resolveFailed) {
+              try {
+                await rt.resolveAgent(lostId)
+              } catch (retryError) {
+                resolveFailed = true
+                resolveError = retryError
+              }
+            }
+          } else {
+            resolveFailed = true
+            resolveError = error
+          }
+        }
+      }
+      if (!resolveFailed) {
+        return await finishRestoredExisting()
+      }
+      if (mode === 'retry') {
+        throw resolveError
+      }
+      const verified = mode === 'fresh' && resolveError?.archived === true
+        ? { missing: true, corrupt: false }
+        : await verifyLostOrCorruptSession(lostId, resolveError)
       if (!verified.missing && !verified.corrupt) throw resolveError
       if (readOnly()) throw Object.assign(new Error('DS Bot is read-only in this window'), { code: 'bot/read-only' })
       if (rt.botOf(bot.id) !== bot || rt.chatOf(bot.id) !== lostId) {
@@ -10808,6 +10881,19 @@ export function install(rt) {
       // moving or removing silent notes from `lostId`, so a crash before `rt.save()`
       // never strands persisted silent notes under an unowned `freshId`.
       await rt.save({ required: true })
+      let rearchiveFailed = false
+      let rearchiveError
+      if (unarchiveSucceeded && typeof ctx.workspaceRegistry?.archiveSession === 'function') {
+        try {
+          await ctx.workspaceRegistry.archiveSession(lostId, { stopActivity: true })
+        } catch (error) {
+          if (!isSessionArchiveTerminal(lostId, error)) {
+            rearchiveFailed = true
+            rearchiveError = error
+            rt.warn('ds-bot: replaced session %s of %s not re-archived: %s', lostId, bot.name, error)
+          }
+        }
+      }
       rt.clearCorruptSession?.(lostId)
       migrateOwnChatTail(bot.id, lostId, freshId, prevLostTail)
       try {
@@ -10818,8 +10904,18 @@ export function install(rt) {
         }
         await rt.moveSilentNotes?.(lostId, freshId, { awaitFlush: true, rethrow: true })
         await rt.moveSchedules?.(lostId, freshId, { resolveTarget: () => rt.chatOf(bot.id) })
-        delete state.switching[lostId]
-        await rt.save()
+        if (rearchiveFailed) {
+          const sw = state.switching[lostId]
+          if (sw !== undefined) {
+            sw.archiveOnly = true
+            recordSwitchingFailure(lostId, sw, rearchiveError ?? new Error('replaced session re-archive failed'), { surfaceOnStall: false })
+          }
+          await rt.save().catch(() => {})
+          scheduleHeldBackRetry()
+        } else {
+          delete state.switching[lostId]
+          await rt.save()
+        }
       } catch (error) {
         rt.warn('ds-bot: recovery cleanup for %s to %s failed: %s', lostId, freshId, error)
         scheduleHeldBackRetry()
