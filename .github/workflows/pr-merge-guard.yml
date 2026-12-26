@@ -14,11 +14,28 @@ on:
 permissions:
   contents: read
 
+# Route irrelevant PR events (closed PRs, title/body-only edits, labels other than
+# needs-product-ok / ui-slot-approved) to a per-run noop lane so they never allocate
+# a runner or evict a pending synchronize/milestoned/guard-label run. Skipping them
+# preserves the existing "PR merge guard" commit status already published on HEAD.
 concurrency:
   group: >-
-    ${{ github.event_name == 'milestone'
+    ${{
+      github.event_name == 'milestone'
         && 'pr-merge-guard-milestone'
-        || format('pr-merge-guard-pr-{0}', github.event.pull_request.number) }}
+      || (github.event_name == 'pull_request_target'
+          && github.event.pull_request.state == 'open'
+          && (github.event.action == 'opened'
+            || github.event.action == 'reopened'
+            || github.event.action == 'synchronize'
+            || github.event.action == 'milestoned'
+            || github.event.action == 'demilestoned'
+            || (github.event.action == 'edited' && github.event.changes.base != null)
+            || ((github.event.action == 'labeled' || github.event.action == 'unlabeled')
+                && (github.event.label.name == 'needs-product-ok' || github.event.label.name == 'ui-slot-approved'))))
+        && format('pr-merge-guard-pr-{0}', github.event.pull_request.number)
+      || format('pr-merge-guard-noop-{0}', github.run_id)
+    }}
   cancel-in-progress: false
 
 jobs:
@@ -31,6 +48,18 @@ jobs:
       issues: read
       pull-requests: read
       statuses: write
+    if: >-
+      github.event_name == 'milestone' ||
+      (github.event_name == 'pull_request_target'
+        && github.event.pull_request.state == 'open'
+        && (github.event.action == 'opened'
+          || github.event.action == 'reopened'
+          || github.event.action == 'synchronize'
+          || github.event.action == 'milestoned'
+          || github.event.action == 'demilestoned'
+          || (github.event.action == 'edited' && github.event.changes.base != null)
+          || ((github.event.action == 'labeled' || github.event.action == 'unlabeled')
+              && (github.event.label.name == 'needs-product-ok' || github.event.label.name == 'ui-slot-approved'))))
     steps:
       - name: Checkout trusted guard script and dev version
         uses: actions/checkout@v4

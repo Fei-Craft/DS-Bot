@@ -8446,6 +8446,15 @@ var init_ja = __esm({
       [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 はプライベート Bot「$2」のフォルダ内またはその上位にあるため、$3 はそこで作業できません"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 はプライベート Bot「$2」のフォルダ内またはその上位にあるため、グループチャットはそこで作業できません"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 はプライベート Bot「$2」のフォルダ内またはその上位にあるため、チームワークスペースには設定できません"],
+      [/^A Bot or a group can have at most (\d+) extra folders$/, "Bot またはグループチャットに追加できる追加フォルダは最大 $1 個までです"],
+      [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1 は独自のファイル権限を管理するローカルエージェント上で動作しているため、追加フォルダは設定できません"],
+      [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1 には追加フォルダが設定されていますが、プライベート Bot は専用フォルダ内でのみ作業できます。先に追加フォルダを外してください"],
+      // DeepSeek services: host status reasons, shown where the capability is not ready.
+      [/^The DeepSeek API key \((.+)\) is not set$/, "DeepSeek API キー（$1）が設定されていません"],
+      [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "この DSH には音声認識サービスがありません（音声入力プラグインが読み込まれていません）"],
+      [/^The speech provider is registering$/, "音声プロバイダーを登録しています"],
+      [/^This DSH has no credential store\.$/, "この DSH には認証情報ストアがありません。"],
+      [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot は DeepSeek キーと他のサーバーのキーを区別できないため、これらのサービスはオフのままになっています。"],
       [/^This looks like a key, token, or password[\s\S]*$/, "シークレット、トークン、またはパスワードのように見えるため、メモリには保存されません"],
       [/^An entry holds at most (\d+) characters; this one has (\d+)\.[\s\S]*$/, "1 つのメモリ項目は最大 $1 文字までですが、$2 文字あります"],
       [/^[\s\S]*'s MEMORY\.md would have (\d+) of its (\d+) characters\.[\s\S]*$/, "メインメモリが上限の $2 文字を超えてしまいます（$1 文字）。先に不要な項目を削除してください"],
@@ -13231,6 +13240,15 @@ var init_ko = __esm({
       [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 $3이(가) 여기서 작업할 수 없습니다'],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 그룹 채팅에서 이 폴더를 사용할 수 없습니다'],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 팀 작업 공간으로 설정할 수 없습니다'],
+      [/^A Bot or a group can have at most (\d+) extra folders$/, "Bot 또는 그룹 채팅에는 최대 $1개의 추가 폴더만 지정할 수 있습니다"],
+      [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1은(는) 자체 파일 권한을 관리하는 로컬 에이전트에서 실행되므로 추가 폴더를 사용할 수 없습니다"],
+      [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1에 추가 폴더가 설정되어 있지만, 비공개 Bot은 전용 폴더에서만 작업할 수 있습니다. 먼저 추가 폴더를 제거하세요"],
+      // DeepSeek services: host status reasons, shown where the capability is not ready.
+      [/^The DeepSeek API key \((.+)\) is not set$/, "DeepSeek API 키($1)가 설정되어 있지 않습니다"],
+      [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "이 DSH에는 음성 인식 서비스가 없습니다(음성 입력 플러그인이 마운트되지 않음)"],
+      [/^The speech provider is registering$/, "음성 제공자를 등록하는 중입니다"],
+      [/^This DSH has no credential store\.$/, "이 DSH에는 자격 증명 저장소가 없습니다."],
+      [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot이 DeepSeek 키와 다른 서버의 키를 구분할 수 없어 이 서비스들은 꺼진 상태로 유지됩니다."],
       // Memory changes the memory panel asked for; the whole message is matched.
       [/^This looks like a key, token, or password[\s\S]*$/, "키, 토큰 또는 비밀번호로 보이는 내용은 메모리에 저장하지 않습니다"],
       [/^An entry holds at most (\d+) characters; this one has (\d+)\.[\s\S]*$/, "메모리 항목 하나는 최대 $1자까지 저장할 수 있으며 현재 $2자입니다"],
@@ -18017,6 +18035,15 @@ var init_es = __esm({
       [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 está dentro o alrededor de la carpeta de $2, un Bot privado, por lo que $3 no puede trabajar ahí"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 está dentro o alrededor de la carpeta de $2, un Bot privado, por lo que un grupo no puede trabajar ahí"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 está dentro o alrededor de la carpeta de $2, un Bot privado, por lo que no puede ser el espacio de trabajo del equipo"],
+      [/^A Bot or a group can have at most (\d+) extra folders$/, "Un Bot o un grupo puede tener como máximo $1 carpetas adicionales"],
+      [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1 se ejecuta en un agente local que gestiona sus propios permisos de archivos, por lo que no tiene carpetas adicionales"],
+      [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1 trabaja en carpetas adicionales, pero un Bot privado solo trabaja en su propia carpeta. Quita primero sus carpetas adicionales"],
+      // DeepSeek services: host status reasons, shown where the capability is not ready.
+      [/^The DeepSeek API key \((.+)\) is not set$/, "La clave API de DeepSeek ($1) no está configurada"],
+      [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "Este DSH no tiene servicio de voz a texto (la entrada de voz no está montada)"],
+      [/^The speech provider is registering$/, "El proveedor de voz se está registrando"],
+      [/^This DSH has no credential store\.$/, "Este DSH no tiene almacén de credenciales."],
+      [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot no puede distinguir la clave de DeepSeek de la de otro servidor, por lo que estos servicios permanecen desactivados."],
       // Memory changes the memory panel asked for; the whole message is matched.
       [/^This looks like a key, token, or password[\s\S]*$/, "Esto parece una clave, token o contraseña; la memoria no guarda este tipo de contenido"],
       [/^An entry holds at most (\d+) characters; this one has (\d+)\.[\s\S]*$/, "Una entrada admite como máximo $1 caracteres; esta tiene $2."],
@@ -22759,6 +22786,15 @@ var init_fr = __esm({
       [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 se trouve dans ou englobe le dossier du Bot privé « $2 » ; $3 ne peut pas y travailler"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 se trouve dans ou englobe le dossier du Bot privé « $2 » ; un groupe ne peut pas y travailler"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 se trouve dans ou englobe le dossier du Bot privé « $2 » et ne peut donc pas servir d’espace de travail de l’équipe"],
+      [/^A Bot or a group can have at most (\d+) extra folders$/, "Un Bot ou un groupe peut avoir au maximum $1 dossiers supplémentaires"],
+      [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1 s’exécute sur un agent local qui gère ses propres permissions de fichiers et n’a donc pas de dossiers supplémentaires"],
+      [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1 travaille dans des dossiers supplémentaires, alors qu’un Bot privé ne travaille que dans son propre dossier. Retirez d’abord ses dossiers supplémentaires"],
+      // DeepSeek services: host status reasons, shown where the capability is not ready.
+      [/^The DeepSeek API key \((.+)\) is not set$/, "La clé API DeepSeek ($1) n’est pas définie"],
+      [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "Ce DSH ne dispose d’aucun service de transcription vocale (l’entrée vocale n’est pas montée)"],
+      [/^The speech provider is registering$/, "Le fournisseur vocal est en cours d’enregistrement"],
+      [/^This DSH has no credential store\.$/, "Ce DSH ne dispose d’aucun stockage d’identifiants."],
+      [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot ne peut pas distinguer la clé DeepSeek de celle d’un autre serveur ; ces services restent désactivés."],
       [/^This looks like a key, token, or password[\s\S]*$/, "Cela ressemble à une clé, un jeton ou un mot de passe ; la mémoire n’enregistre pas ce type d’information"],
       [/^An entry holds at most (\d+) characters; this one has (\d+)\.[\s\S]*$/, "Une entrée peut contenir au maximum $1 caractères ; celle-ci en compte $2."],
       [/^[\s\S]*'s MEMORY\.md would have (\d+) of its (\d+) characters\.[\s\S]*$/, "MEMORY.md atteindrait $1 caractères sur la limite de $2. Supprimez d’abord certaines entrées."],
@@ -27544,6 +27580,15 @@ var init_de = __esm({
       [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“, daher kann $3 dort nicht arbeiten"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“, daher kann ein Gruppenchat dort nicht arbeiten"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“ und kann nicht als Team-Arbeitsbereich genutzt werden"],
+      [/^A Bot or a group can have at most (\d+) extra folders$/, "Ein Bot oder ein Gruppenchat kann höchstens $1 zusätzliche Ordner haben"],
+      [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1 läuft auf einem lokalen Agenten, der seine eigenen Dateiberechtigungen verwaltet, und hat daher keine zusätzlichen Ordner"],
+      [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1 arbeitet in zusätzlichen Ordnern, aber ein privater Bot arbeitet nur in seinem eigenen Ordner. Entferne zuerst die zusätzlichen Ordner"],
+      // DeepSeek services: host status reasons, shown where the capability is not ready.
+      [/^The DeepSeek API key \((.+)\) is not set$/, "Der DeepSeek-API-Schlüssel ($1) ist nicht festgelegt"],
+      [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "Dieses DSH verfügt über keinen Sprache-zu-Text-Dienst (Spracheingabe ist nicht eingebunden)"],
+      [/^The speech provider is registering$/, "Der Sprachanbieter wird gerade registriert"],
+      [/^This DSH has no credential store\.$/, "Dieses DSH verfügt über keinen Anmeldedatenspeicher."],
+      [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot kann den DeepSeek-Schlüssel nicht von dem eines anderen Servers unterscheiden; diese Dienste bleiben daher deaktiviert."],
       // Memory changes the memory panel asked for; the whole message is matched.
       [/^This looks like a key, token, or password[\s\S]*$/, "Dies sieht wie ein Schlüssel, Token oder Passwort aus; solche Daten werden nicht im Gedächtnis gespeichert"],
       [/^An entry holds at most (\d+) characters; this one has (\d+)\.[\s\S]*$/, "Ein Eintrag darf höchstens $1 Zeichen lang sein; dieser hat $2 Zeichen"],
@@ -41558,6 +41603,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     // Dismiss one blocked-Bot failure notice (`botId`, optional `at`) or a batch (`[{ botId, at }]`).
     dismissBlocked: (botIdOrItems, at3) => after(call2("dismiss-blocked", Array.isArray(botIdOrItems) ? { items: botIdOrItems } : { botId: botIdOrItems, ...typeof at3 === "number" && Number.isFinite(at3) ? { at: at3 } : {} })),
+    // Dismiss one event-alert inbox notice (`ref`, optional `at`) or a batch (`[{ ref, at }]`).
+    dismissEventAlert: (refOrItems, at3) => after(call2("dismiss-event-alert", Array.isArray(refOrItems) ? { items: refOrItems } : { ref: refOrItems, ...typeof at3 === "number" && Number.isFinite(at3) ? { at: at3 } : {} })),
     // Escape hatch when continuous context overflow prevents auto-switching, or manual `/new-part`.
     newPart: (botId, sessionId, options) => after(call2("new-part", {
       botId,
@@ -78832,7 +78879,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
         })
       )
     ) : null,
-    !botEngineOf(bot) ? (0, import_react63.createElement)(
+    !botEngineOf(bot) && roster?.codeModeAvailable !== false ? (0, import_react63.createElement)(
       SettingCard,
       { title: t("Code mode") },
       (0, import_react63.createElement)(
@@ -100736,7 +100783,33 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
   const [sourceName, setSourceName] = (0, import_react100.useState)("");
   const [sourceUrl, setSourceUrl] = (0, import_react100.useState)("");
   const [localError, setLocalError] = (0, import_react100.useState)("");
+  const mountedRef = (0, import_react100.useRef)(true);
+  const specRef = (0, import_react100.useRef)(spec);
+  specRef.current = spec;
+  (0, import_react100.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const disabled = readOnly || busy || !view;
+  const clearLocalError = () => {
+    if (mountedRef.current) setLocalError("");
+  };
+  const resetCustomForm = (expectedSpec = null) => {
+    if (!mountedRef.current) return;
+    setLocalError("");
+    if (expectedSpec !== null && specRef.current.trim() !== expectedSpec) return;
+    specRef.current = "";
+    setName("");
+    setSpec("");
+    setPrefixes("");
+    setCommand("");
+    setArgs("");
+    setEnvText("");
+    setUrl("");
+    setHeadersText("");
+  };
   const submitCustom = async (event) => {
     event.preventDefault();
     if (disabled) return;
@@ -100753,7 +100826,7 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
         const visiblePrefixes = showAdvanced ? prefixes : "";
         const hasMeta = Boolean(visibleName || visibleSlot || visiblePrefixes.trim());
         if (view?.managerAvailable) {
-          await onInstallDirect({
+          const result = await onInstallDirect({
             spec: cleanSpec2,
             ...hasMeta ? {
               customMeta: {
@@ -100762,7 +100835,8 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
                 toolPrefixes: visiblePrefixes
               }
             } : {}
-          });
+          }, { onApprovedSuccess: () => resetCustomForm(cleanSpec2), onClearError: clearLocalError });
+          if (result?.pendingApproval) return;
         } else {
           await onSaveCustom({
             kind: "dsh",
@@ -100784,14 +100858,7 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
         };
         await onSaveCustom(body);
       }
-      setName("");
-      setSpec("");
-      setPrefixes("");
-      setCommand("");
-      setArgs("");
-      setEnvText("");
-      setUrl("");
-      setHeadersText("");
+      resetCustomForm();
     } catch (error) {
       setLocalError(hostText(error?.message ?? String(error)));
     }
@@ -100833,7 +100900,10 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
             disabled,
             value: spec,
             placeholder: "npm-package / github:owner/repo",
-            onChange: (e) => setSpec(e.target.value)
+            onChange: (e) => {
+              specRef.current = e.target.value;
+              setSpec(e.target.value);
+            }
           }),
           (0, import_react100.createElement)(
             "button",
@@ -101097,19 +101167,28 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       if (aliveRef.current && busySeq === busySeqRef.current) setBusyId(null);
     });
   };
-  const runInstall = (body, busyKey) => exec(busyKey, actions.pluginsInstall(body), {
-    onError(failure) {
-      const pending = failure?.details?.pendingBuilds;
-      if (Array.isArray(pending) && pending.length > 0) {
-        setPendingApproval({ body, busyKey, packages: pending });
-        return true;
+  const runInstall = (body, busyKey, { suppressError = false, onApprovedSuccess = null, onClearError = null } = {}) => {
+    if (!body?.approvedBuilds) setPendingApproval(null);
+    let pendingTriggered = false;
+    return exec(busyKey, actions.pluginsInstall(body), {
+      onError(failure) {
+        const pending = failure?.details?.pendingBuilds;
+        if (Array.isArray(pending) && pending.length > 0) {
+          pendingTriggered = true;
+          setPendingApproval({ body, busyKey, packages: pending, onApprovedSuccess, onClearError });
+          return true;
+        }
+        setPendingApproval(null);
+        return suppressError;
       }
-      return false;
-    }
-  }).then((res) => {
-    if (aliveRef.current) setPendingApproval(null);
-    return res;
-  });
+    }).then((res) => {
+      if (aliveRef.current) setPendingApproval(null);
+      return res;
+    }, (failure) => {
+      if (pendingTriggered) return { pendingApproval: true };
+      throw failure;
+    });
+  };
   const handleActivateSlot = (slot, id) => {
     void exec(id, actions.pluginsSlotSet(slot, id)).catch(() => {
       void load(false, { keepError: true });
@@ -101125,8 +101204,11 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   };
   const handleApproveBuilds = () => {
     if (!pendingApproval) return;
-    const { body, busyKey, packages } = pendingApproval;
-    void runInstall({ ...body, approvedBuilds: packages }, busyKey).catch(() => {
+    const { body, busyKey, packages, onApprovedSuccess, onClearError } = pendingApproval;
+    onClearError?.();
+    void runInstall({ ...body, approvedBuilds: packages }, busyKey, { onApprovedSuccess, onClearError }).then((res) => {
+      if (aliveRef.current && !res?.pendingApproval) onApprovedSuccess?.();
+    }, () => {
     });
   };
   const handleToggle = (id, enabled) => {
@@ -101345,7 +101427,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         readOnly,
         onBack: () => setSubview(null),
         onSaveCustom: (body) => exec("custom", actions.pluginsCustomSave(body), { onError: () => true }),
-        onInstallDirect: (body) => runInstall(body, "custom"),
+        onInstallDirect: (body, hooks) => runInstall(body, "custom", { suppressError: true, ...hooks }),
         onSaveSource: (body) => exec("source", actions.pluginsSourceSave(body), { onError: () => true }),
         onRemoveSource: (id) => exec("source", actions.pluginsSourceRemove(id)).catch(() => {
         }),
@@ -111310,7 +111392,11 @@ function settingsRoutePage(route, env) {
   if (route.connector) return (0, import_react113.createElement)(ConnectorsPage, { key: route.connector, route: route.connector, routeStateRef: env.connectorStateRef, actions, roster });
   if (bot) return (0, import_react113.createElement)("div", { className: "bt-settings-form" }, (0, import_react113.createElement)(BotSettingsForm, { key: bot.id, bot, roster, actions, run: run2 }));
   if (room2) return (0, import_react113.createElement)("div", { className: "bt-settings-form" }, (0, import_react113.createElement)(GroupSettingsForm, { key: room2.id, room: room2, roster, actions, run: run2 }));
-  return settingsPage(route.shown, route.shown === "groups" || route.shown === "bots" ? null : route.id, { ...env, diagnostics: route.diagnostics });
+  return settingsPage(route.shown, route.shown === "groups" || route.shown === "bots" ? null : route.id, {
+    ...env,
+    diagnostics: route.diagnostics,
+    ...route.diagnostics !== null ? { diagnosticsToken: env.diagnosticsToken || env.jump || 1 } : {}
+  });
 }
 
 // src/client/settings-live.js
@@ -111570,7 +111656,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     highlightedRef.current = { el: null, pageKey: null, fadeTimer: 0, clearTimer: 0, stopTrack: null };
     setSearchSpot(null);
   }, []);
-  const [tour, setTour] = (0, import_react115.useState)(() => !leaving && !arrival?.page && (!page || page === "overview" || page === "general" || page === "guide") && !id && canAutoStartTour() ? { mode: "full", nonce: 1 } : null);
+  const [tour, setTour] = (0, import_react115.useState)(() => !leaving && !covered && !arrival?.page && (!page || page === "overview" || page === "general" || page === "guide") && !id && canAutoStartTour() ? { mode: "full", nonce: 1 } : null);
   const scrollRef = (0, import_react115.useRef)(null);
   const pluginsView = (0, import_react115.useRef)(null);
   const connectorStateRef = (0, import_react115.useRef)({ nav: null, scrollTop: null });
@@ -111639,7 +111725,8 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     if (!covered) return;
     closeActiveQuotaPopover();
     clearSearchHighlight();
-  }, [covered, clearSearchHighlight]);
+    if (tourRef.current) dismissTour();
+  }, [covered, clearSearchHighlight, dismissTour]);
   const go = (0, import_react115.useCallback)((nextPage, nextId) => navigate(nextId === void 0 ? [nextPage] : [nextPage, nextId], true), [navigate]);
   const [narrowNav, setNarrowNav] = (0, import_react115.useState)(() => typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 768px)").matches : false);
   (0, import_react115.useEffect)(() => {
@@ -113737,7 +113824,7 @@ var PLACE_NAMES = {
 };
 function intentSpecs({ controls: controls2, places }) {
   return [
-    ...[...controls2.values()].map(({ id, kind, label, source, group, value, options, min, max, step, nullable }) => ({
+    ...[...controls2.values()].filter((control) => control.bot?.private !== true).map(({ id, kind, label, source, group, value, options, min, max, step, nullable }) => ({
       id,
       kind,
       name: `${group}: ${both2(source, label)}`,
@@ -113746,7 +113833,7 @@ function intentSpecs({ controls: controls2, places }) {
       ...kind === "number" ? { min, max, step } : {},
       ...nullable ? { nullable } : {}
     })),
-    ...[...places].filter(([, hit]) => !hit.isShortcut).map(([id, hit]) => ({ id, kind: "open", name: PLACE_NAMES[hit.kind]?.(hit.title) ?? both2(hit.label, hit.title) }))
+    ...[...places].filter(([, hit]) => !hit.isShortcut && hit.bot?.private !== true).map(([id, hit]) => ({ id, kind: "open", name: PLACE_NAMES[hit.kind]?.(hit.title) ?? both2(hit.label, hit.title) }))
   ];
 }
 function impliedChange({ control, value }, catalog) {
@@ -114650,7 +114737,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const drop = !paged && (phase === "thinking" || phase === "done" || phase === "saving" && !filled);
   const full2 = Math.min(NARROW, screen.width - 24);
   const blocks2 = liveBlocks(rows2, catalog);
-  const isOpen = (block) => block.hit?.page !== "overview" && (folds[block.key] ?? blocks2.length === 1);
+  const isOpen = (block) => block.hit?.page !== "overview" && (folds[block.key] ?? (blocks2.length === 1 && blocks2[0]?.key === block.key));
   const roomy = blocks2.some((block) => block.kind === "page" && isOpen(block));
   const dropRef = (0, import_react117.useRef)(null);
   const [dropWidth, setDropWidth] = (0, import_react117.useState)(220);
@@ -117163,6 +117250,30 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
   };
   const BoundSettingsShell = (props) => (0, import_react122.createElement)(SettingsShell, { ...props, actions: resolveActions(props.actions) });
   BoundSettingsShell.displayName = "DsBot(SettingsShell)";
+  let dshOwnsShell = false;
+  const companionCleanups = /* @__PURE__ */ new Set();
+  const trackCompanion = (off) => {
+    if (typeof off !== "function") return () => {
+    };
+    let done = false;
+    const cleanup = () => {
+      if (done) return;
+      done = true;
+      companionCleanups.delete(cleanup);
+      off();
+    };
+    companionCleanups.add(cleanup);
+    return cleanup;
+  };
+  const registerSlotIfFree = (options, component, label) => {
+    try {
+      return slots.register(options, component);
+    } catch (error) {
+      console.warn(`[ds-bot] ${label} is already registered; keeping existing entry`, error);
+      return () => {
+      };
+    }
+  };
   const disposers = [
     () => update.dispose(),
     // A profile that turned DSH's shell back on keeps it: the seat's child slots are then
@@ -117180,10 +117291,13 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         }, BoundSettingsShell);
       } catch (error) {
         mirror2.dispose();
+        dshOwnsShell = true;
+        for (const cleanup of [...companionCleanups]) cleanup();
         console.warn("[ds-bot] DSH settings shell is on; DS Bot settings show its own pages only", error);
         return () => {
         };
       }
+      dshOwnsShell = false;
       let trigger;
       try {
         trigger = slots.inject("settings.trigger", () => slots.register({ name: "settings.trigger" }, TriggerContent));
@@ -117222,37 +117336,51 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
   }
   const fibers = [
     ctx.inject(["shortcuts"], (scope) => {
-      scope.effect(() => scope.shortcuts.register({
-        id: "settings.open",
-        label: () => t("Open settings"),
-        aliases: ["settings", "preferences"],
-        defaults: {
-          "desktop:macos": { code: "Comma", modifiers: ["primary"] },
-          "desktop:windows": { code: "Comma", modifiers: ["primary"] },
-          "desktop:linux": { code: "Comma", modifiers: ["primary"] },
-          "web:macos": { code: "Comma", modifiers: ["primary", "alt"] },
-          "web:windows": { code: "Comma", modifiers: ["primary", "alt"] }
-        },
-        regions: ["page", "editable", "terminal"],
-        modals: ["settings"],
-        resolve: ({ modal }) => {
-          if (ui.getSnapshot().releaseNotes) return { status: "blocked", reason: "modal" };
-          if (ui.getSnapshot().settings) return { status: "handled", run: () => actions.closeSettings() };
-          if (modal !== null && modal !== "settings") return { status: "blocked", reason: "modal" };
-          return { status: "handled", run: () => actions.openSettings("overview") };
+      scope.effect(() => {
+        if (dshOwnsShell) return () => {
+        };
+        try {
+          return trackCompanion(scope.shortcuts.register({
+            id: "settings.open",
+            label: () => t("Open settings"),
+            aliases: ["settings", "preferences"],
+            defaults: {
+              "desktop:macos": { code: "Comma", modifiers: ["primary"] },
+              "desktop:windows": { code: "Comma", modifiers: ["primary"] },
+              "desktop:linux": { code: "Comma", modifiers: ["primary"] },
+              "web:macos": { code: "Comma", modifiers: ["primary", "alt"] },
+              "web:windows": { code: "Comma", modifiers: ["primary", "alt"] }
+            },
+            regions: ["page", "editable", "terminal"],
+            modals: ["settings"],
+            resolve: ({ modal }) => {
+              if (ui.getSnapshot().releaseNotes) return { status: "blocked", reason: "modal" };
+              if (ui.getSnapshot().settings) return { status: "handled", run: () => actions.closeSettings() };
+              if (modal !== null && modal !== "settings") return { status: "blocked", reason: "modal" };
+              return { status: "handled", run: () => actions.openSettings("overview") };
+            }
+          }));
+        } catch (error) {
+          console.warn("[ds-bot] settings.open shortcut is already registered; keeping existing command", error);
+          return () => {
+          };
         }
-      }), "ds-bot: settings command");
+      }, "ds-bot: settings command");
     }),
     ctx.inject(["modules"], (scope) => {
-      scope.effect(() => slots.inject("shell.overlay", () => slots.register({
-        name: "shell.overlay",
-        id: "host-release-change",
-        inject: () => ({
-          dismissRelease: () => scope.modules.entries.dismissRelease(),
-          reloadPage: () => globalThis.location.reload(),
-          hooks: { releaseChange: scope.modules.entries.releaseChange }
-        })
-      }, HostReleasePrompt)), "ds-bot: host release prompt");
+      scope.effect(() => slots.inject("shell.overlay", () => {
+        if (dshOwnsShell) return () => {
+        };
+        return trackCompanion(registerSlotIfFree({
+          name: "shell.overlay",
+          id: "host-release-change",
+          inject: () => ({
+            dismissRelease: () => scope.modules.entries.dismissRelease(),
+            reloadPage: () => globalThis.location.reload(),
+            hooks: { releaseChange: scope.modules.entries.releaseChange }
+          })
+        }, HostReleasePrompt, "shell.overlay/host-release-change"));
+      }), "ds-bot: host release prompt");
     }),
     // Notifications are this window's own switches, so the row registers without a form.
     // Register reactively on both legacy `settings.general.item` (DSH 0.2.2) and the 0.3.0
@@ -117263,11 +117391,11 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
       const offs = [];
       try {
         for (const name of ["settings.general.item", "settings.general.group.notifications.item"]) {
-          offs.push(slots.inject(name, () => slots.register({
+          offs.push(slots.inject(name, () => registerSlotIfFree({
             name,
             id: "notifications",
             order: 5
-          }, NotificationsRow)));
+          }, NotificationsRow, `${name}/notifications`)));
         }
       } catch (error) {
         for (const off of offs.reverse()) off();
@@ -117294,12 +117422,16 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         const offs = [];
         try {
           for (const name of ["settings.general.item", "settings.general.group.display.item"]) {
-            offs.push(slots.inject(name, () => slots.register({
-              name,
-              id: "developer-tools",
-              order: 15,
-              inject: injectDev
-            }, DeveloperToolsRow)));
+            offs.push(slots.inject(name, () => {
+              if (dshOwnsShell) return () => {
+              };
+              return trackCompanion(registerSlotIfFree({
+                name,
+                id: "developer-tools",
+                order: 15,
+                inject: injectDev
+              }, DeveloperToolsRow, `${name}/developer-tools`));
+            }));
           }
         } catch (error) {
           for (const off of offs.reverse()) off();
@@ -117322,7 +117454,7 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         off?.();
       };
       const rebind = () => {
-        if (disposed) return;
+        if (disposed || dshOwnsShell) return;
         const nextBinding = bindings.get("remote:settings") ?? bindings.get("remote.settings") ?? null;
         if (nextBinding?.settings === activeBinding?.settings && nextBinding?.configForms === activeBinding?.configForms) return;
         releaseAction();
@@ -117330,16 +117462,20 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         activeBinding = nextBinding;
         const { configForms, settings } = nextBinding;
         const doc = documentSource(configForms.describe(), () => settings.openSettingsDocument());
-        const off = slots.inject("settings.action", () => slots.register({
-          name: "settings.action",
-          id: "open-document",
-          order: 0,
-          inject: () => ({ hooks: { document: doc.store }, openDocument: () => {
-            void doc.open();
-          }, loadDocument: () => {
-            void doc.load();
-          } })
-        }, OpenDocumentAction));
+        const off = slots.inject("settings.action", () => {
+          if (dshOwnsShell) return () => {
+          };
+          return trackCompanion(registerSlotIfFree({
+            name: "settings.action",
+            id: "open-document",
+            order: 0,
+            inject: () => ({ hooks: { document: doc.store }, openDocument: () => {
+              void doc.open();
+            }, loadDocument: () => {
+              void doc.load();
+            } })
+          }, OpenDocumentAction, "settings.action/open-document"));
+        });
         cleanupAction = () => {
           off();
           doc.dispose();
@@ -126192,7 +126328,8 @@ var TAGS = {
   model: "No model",
   paused: "Paused",
   "room-paused": "Paused",
-  learning: "Proposal"
+  learning: "Proposal",
+  "event-alert": "Alert"
 };
 var inboxTag = (item) => TAGS[item?.kind] ?? "Alert";
 function inboxSummary(item, t2, nameOf2 = () => void 0) {
@@ -126224,6 +126361,8 @@ function inboxSummary(item, t2, nameOf2 = () => void 0) {
     }
     case "room-paused":
       return t2("Paused after {count} relays", { count: item.count ?? item.limit ?? 0 });
+    case "event-alert":
+      return text || t2("Alert");
     default:
       return text;
   }
@@ -126291,6 +126430,7 @@ function resolvePayload(item, bot, roster, hooks) {
     }
     case "room-paused":
     case "blocked":
+    case "event-alert":
       return true;
     case "learning":
       return (roster.learning?.[item.botId] ?? NONE4).find((entry) => entry.id === item.ref) ?? null;
@@ -126420,6 +126560,18 @@ function ItemBody({ item, bot, payload, locked, summary, roster, actions, hooks,
           } : null
         }
       );
+    case "event-alert":
+      return typeof actions.dismissEventAlert === "function" ? compact2(
+        "Dismiss",
+        () => {
+          if (!readOnly) void run2(() => actions.dismissEventAlert(item.ref, item.at), { outcome: DEFAULT_OUTCOME });
+        },
+        {
+          disabled: busy || readOnly,
+          primary: false,
+          dotTone: item.group === "fix" ? "warn" : null
+        }
+      ) : openFallback();
     case "learning":
       return payload ? (0, import_react142.createElement)(ProposalCard, { proposal: payload, actions, onFailure: () => {
       }, onResolved: () => {
@@ -126460,7 +126612,8 @@ function TriageCard({ item, bot, room: room2, livePayload, generation, leavePhas
   const scrub = locked && SCRUB_ON_LOCK.has(item.kind);
   const frozenMinHeight = scrub && heightRef.current > 0 ? `${heightRef.current}px` : void 0;
   const shownOutcome = outcome ?? DEFAULT_OUTCOME;
-  const showOpenLink = !locked && !isInboxOnlySecret(roster, item) && livePayload !== null;
+  const hasChatTarget = item.botId !== void 0 || item.roomId !== void 0;
+  const showOpenLink = !locked && !isInboxOnlySecret(roster, item) && livePayload !== null && (item.kind !== "event-alert" || hasChatTarget && typeof actions.dismissEventAlert === "function");
   return (0, import_react142.createElement)(
     "div",
     {
@@ -126855,11 +127008,25 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
     target?.scrollIntoView?.({ block: "nearest" });
   };
   const count = items.length;
-  const dismissAllBlocked = (targets) => {
-    if (readOnly || dismissingAllRef.current || targets.length === 0 || typeof actions.dismissBlocked !== "function") return;
+  const dismissAllItems = (targets) => {
+    if (readOnly || dismissingAllRef.current || targets.length === 0) return;
+    const blockedTargets = targets.filter((item) => item.kind === "blocked");
+    const alertTargets = targets.filter((item) => item.kind === "event-alert");
+    const calls = [];
+    if (blockedTargets.length > 0 && typeof actions.dismissBlocked === "function") {
+      calls.push(() => actions.dismissBlocked(blockedTargets.map((item) => ({ botId: item.botId, at: item.at }))));
+    }
+    if (alertTargets.length > 0 && typeof actions.dismissEventAlert === "function") {
+      calls.push(() => actions.dismissEventAlert(alertTargets.map((item) => ({ ref: item.ref, at: item.at }))));
+    }
+    if (calls.length === 0) return;
     dismissingAllRef.current = true;
     setDismissingAll(true);
-    void Promise.resolve().then(() => actions.dismissBlocked(targets.map((item) => ({ botId: item.botId, at: item.at })))).catch((error) => actions.reportError?.(error, "inbox")).finally(() => {
+    void Promise.allSettled(calls.map((fn2) => Promise.resolve().then(fn2))).then((results) => {
+      for (const result of results) {
+        if (result.status === "rejected") actions.reportError?.(result.reason, "inbox");
+      }
+    }).finally(() => {
       dismissingAllRef.current = false;
       setDismissingAll(false);
     });
@@ -126967,8 +127134,9 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
           tab === "wait" ? shown.length === 0 ? (0, import_react142.createElement)(Empty, { text: t("Nothing waits for you"), soft: softEmpty }) : (0, import_react142.createElement)("div", { className: "bt-ib-sections" }, sections.map(({ group, title, rows: rows2 }) => {
             const left = rows2.filter((item) => !gone.has(item.id)).length;
             const sectionExiting = rows2.length > 0 && rows2.every((item) => gone.get(item.id)?.phase === "exiting");
-            const dismissible = group === "fix" ? rows2.filter((item) => !gone.has(item.id) && item.kind === "blocked") : NONE4;
-            const showDismissAll = dismissible.length >= 2 && typeof actions.dismissBlocked === "function";
+            const canDismissItem = (item) => item.kind === "blocked" && typeof actions.dismissBlocked === "function" || item.kind === "event-alert" && typeof actions.dismissEventAlert === "function";
+            const dismissible = group === "fix" || group === "suggest" ? rows2.filter((item) => !gone.has(item.id) && canDismissItem(item)) : NONE4;
+            const showDismissAll = dismissible.length >= 2;
             return (0, import_react142.createElement)(
               "div",
               { key: group, className: "bt-ib-sec-slot", "data-exiting": sectionExiting || void 0 },
@@ -126995,7 +127163,7 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
                         type: "button",
                         className: "bt-ib-sec-act",
                         disabled: dismissingAll || readOnly,
-                        onClick: () => dismissAllBlocked(dismissible)
+                        onClick: () => dismissAllItems(dismissible)
                       }, t("Dismiss all")) : null
                     )
                   )
