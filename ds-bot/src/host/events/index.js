@@ -1013,6 +1013,17 @@ export function install(rt) {
     }
   }
 
+  // One that rests with its duty and that the user switches themselves is theirs from then on.
+  const userToggles = (id, enabled) => {
+    const watch = router.toggleWatch(id, enabled, { isUser: true })
+    const pace = rt.botOf(watch.duty)?.pace
+    if (pace?.resting?.includes(id)) {
+      if (pace.resting.length > 1) pace.resting = pace.resting.filter(other => other !== id)
+      else delete pace.resting
+      void rt.save().catch(() => {})
+    }
+    return watch
+  }
   const loadSecretsForWatch = async (id) => {
     const existing = router.getWatch?.(id)
     if (existing && (existing.kind === 'github' || existing.kind === 'http')) {
@@ -1065,7 +1076,7 @@ export function install(rt) {
         const id = String(body?.id ?? '')
         const enabled = Boolean(body?.enabled)
         if (enabled) await loadSecretsForWatch(id)
-        const watch = router.toggleWatch(id, enabled, { isUser: true })
+        const watch = userToggles(id, enabled)
         return { watch }
       },
     },
@@ -1174,7 +1185,7 @@ export function install(rt) {
         const id = String(body?.id ?? '')
         const enabled = Boolean(body?.enabled)
         if (enabled) await loadSecretsForWatch(id)
-        const watch = router.toggleWatch(id, enabled, { isUser: true })
+        const watch = userToggles(id, enabled)
         return { ...watch, runtime: probes.readRuntime(watch.id) }
       },
     },

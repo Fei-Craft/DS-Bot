@@ -70,14 +70,19 @@ export function registerWatchTools(rt, { saveWatch, deleteWatch, router, eventLe
         const { botId, roomId, sessionId } = callerOf(exec)
         const over = rt.dutyOver?.(sessionId)
         if (over !== undefined) throw invalid(over)
-        // Whoever ends the duty would not know of a watch that a teammate keeps for it.
-        if (rt.askedByOwn?.(sessionId) === true && args.once !== true && args.persistent !== false) {
-          throw invalid('The Bot that asked for this did so in its own time, not for the user, so it may leave nothing that goes on waking Bots. Wait for what this work needs with once: true. If a lasting watch would serve the user, answer that this is for the user to decide.')
+        // What a Bot starts in its own time wakes nobody but itself: whoever ends the duty would
+        // not know of the rest.
+        if (rt.askedByOwn?.(sessionId) === true) {
+          throw invalid('The Bot that asked for this did so in its own time, not for the user, so set nothing that wakes Bots later. Do what can be done now and answer with what is still to wait for. If a watch would serve the user, answer that this is for the user to decide.')
         }
         const config = parseMaybeJsonObject(args.config)
         const defaultTarget = roomId ? { kind: 'room', roomId } : { kind: 'bot', botId }
         const target = args.target !== undefined ? args.target : defaultTarget
-        const duty = rt.watchesForDuty?.(sessionId) === true
+        const elsewhere = target?.kind !== 'bot'
+        if (elsewhere && rt.startedItself?.(sessionId) === true) {
+          throw invalid('In your own time a watch can only wake you, in your own chat. Leave target out, and pass on what it finds when it wakes you.')
+        }
+        const duty = !elsewhere && rt.watchesForDuty?.(sessionId) === true
         const watch = await saveWatch({
           kind: args.kind,
           name: args.name,

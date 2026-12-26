@@ -183,7 +183,7 @@ export function install(rt) {
     const entry = rt.live?.get(id)
     if (entry?.turn === undefined || rt.userInTurn?.(id) === true) return false
     const { info } = entry
-    // In a group, the last one who asked it for something decides (`noteAsker` in groups.js).
+    // In a group, whoever the round is for decides (`noteAskers` in groups.js).
     const roomId = rt.groupOwners?.get(id)?.roomId
     if (roomId !== undefined && info?.userOriginated !== true && rt.roomOf?.(roomId)?.forDuty === true) return true
     if (info === undefined) return entry.opened !== true && openedFor.get(id)?.forDuty === true

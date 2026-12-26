@@ -4818,12 +4818,13 @@ export function install(rt) {
     return seq
   }
 
-  // The last one who asked the group for something decides whom it works for: `forDuty` when that
-  // was a Bot in its own time. The user's word (`noteRoomUserOrigin`) always ends that.
-  const noteAsker = (room, post) => {
-    if (post.externalPost !== true || post.quiet === true) return
-    if (post.forDuty === true) room.forDuty = true
-    else delete room.forDuty
+  // Whom a round works for: `forDuty` when a Bot in its own time asked the group for something.
+  // What opens a round decides that anew. What joins one can only add it, so nothing that comes
+  // in between lifts it but the user's word (`noteRoomUserOrigin`).
+  const noteAskers = (room, posts, { opens = false } = {}) => {
+    const asking = posts.filter(post => (post.externalPost === true && post.quiet !== true) || post.eventSource === true || post.goal !== undefined)
+    if (asking.some(post => post.forDuty === true)) room.forDuty = true
+    else if (opens && asking.length > 0) delete room.forDuty
   }
   const namedExternalPost = post => post.externalPost === true && isCallRoute(post.route) && (post.mentions?.ids?.length ?? 0) > 0
   const visibleInvitePost = (room, postSeq, posterId, botId, persisted = undefined) => {
@@ -9169,7 +9170,7 @@ export function install(rt) {
       }
       const sender = post.botId === undefined ? undefined : rt.botOf(post.botId)
       if (sender !== undefined) {
-        noteAsker(room, post)
+        noteAskers(room, [post])
         const text = [post.text, ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
         let loggedSeq
         if (post.failed !== undefined) round.failed.push(sender.name)
@@ -9674,7 +9675,7 @@ export function install(rt) {
 
     const userPosts = posts.filter(userPost)
     const hasUserPost = userPosts.length > 0
-    for (const post of posts) noteAsker(room, post)
+    noteAskers(room, posts, { opens: true })
     if (hasUserPost) {
       const roomIm = rt.captureImOrigin?.(rt.sessionOfRoom(room))
       for (const post of userPosts) noteRoomUserOrigin(room, viaIsIm(post.via) ? roomIm : undefined)
@@ -10675,7 +10676,7 @@ export function install(rt) {
           }
           drawLine(room, record)
           loggedSeq = record.seq
-          noteAsker(room, postExtra)
+          noteAskers(room, [postExtra])
           // The round can close while that write is awaited. `running` is the snapshot found
           // above, so a round that closed meanwhile still reads as open here: ask the live map.
           const live = runningRound(room.id)

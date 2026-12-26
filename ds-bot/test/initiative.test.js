@@ -73,10 +73,11 @@ async function start(t, { bot, home: at, times, refuse = false, running = [], lo
     rt.adoptLiveTurnMaps = async () => { await loading; return adoptLiveTurnMaps() }
   }
   // What the windows are told of a Bot.
-  const shown = async (id = 'b') => {
-    const response = await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint: 'state', payload: {} }) }))
-    return (await response.json()).value.bots.find(bot => bot.id === id)
+  const api = async (endpoint, payload = {}) => {
+    const response = await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
+    return (await response.json()).value
   }
+  const shown = async (id = 'b') => (await api('state')).bots.find(bot => bot.id === id)
   let closed = false
   const close = async () => { if (!closed) { closed = true; await ctx.dispose() } }
   t.after(async () => {
@@ -154,7 +155,7 @@ async function start(t, { bot, home: at, times, refuse = false, running = [], lo
   const quiet = async (ms = 120) => { const before = steps.length; await delay(ms); assert.equal(steps.length, before, 'nothing starts') }
   const stop = (id = 'b') => finish(id, { kind: 'aborted', reason: { kind: 'user' } })
   const comeBack = (args, id) => call('come_back', args, id)
-  return { ctx, rt, home, gate, steps, started, until, look, runs, gives, posts, quiet, open, say, end: finish, stop, movesOn, userWrites, joins, worked, call, comeBack, emit, agentOf, close, shown, bot: () => rt.botOf('b'), view: () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')) }
+  return { ctx, rt, home, gate, steps, started, until, look, api, runs, gives, posts, quiet, open, say, end: finish, stop, movesOn, userWrites, joins, worked, call, comeBack, emit, agentOf, close, shown, bot: () => rt.botOf('b'), view: () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')) }
 }
 
 test('a Bot goes from one result to the next, and stops when nothing is worth doing', async (t) => {
@@ -725,6 +726,23 @@ test('what another Bot asks for does not undo the return the user was told of', 
   host.end('b')
 })
 
+test('nor does what a Bot started for another one\'s duty, when it comes back', async (t) => {
+  const host = await start(t, { bot: CARES, times: { minWaitMs: 60_000 } })
+  host.open('a', host.userWrites('a'))
+  await host.comeBack({ in_minutes: 60, for: 'See the build' }, 'a')
+  host.end('a')
+  await host.look()
+  await host.call('delegate_work', { to: 'Chief', deliver_to: 'me', goal: 'Fix the links' })
+  host.end('b')
+  host.open('a', (await host.until(() => host.steps.find(step => step.sessionId === 'a'), 'the work')).message)
+  const job = host.runs('a')
+  host.say('a', 'It runs.', 'bash'); host.end('a')
+  host.open('a', job)
+  await assert.rejects(host.comeBack({ in_minutes: 0 }, 'a'), /that stands/)
+  await assert.rejects(host.comeBack({ in_minutes: 5, for: 'See the links' }, 'a'), /that stands/)
+  host.end('a')
+})
+
 test('a watch that rests again while the others start is not forgotten', async (t) => {
   const host = await start(t, { bot: CARES })
   const { router } = host.rt.events
@@ -794,14 +812,12 @@ test('a Bot does not have a teammate set in its place what it may not schedule i
     host.end('b')
     host.open('a', first)
     assert.equal(refused('a'), own)
-    // Nor a watch that would outlast the duty. One that waits for something once ends by itself.
-    const watch = async (args) => {
-      const { watch: { id } } = await host.call('watch', { kind: 'session', name: 'The links', config: { botId: third }, ...args }, 'a')
-      await host.call('unwatch', { id }, 'a')
+    // Nor anything that wakes it later, for good or once: that would not go with the duty.
+    for (const once of [false, true]) {
+      const watch = host.call('watch', { kind: 'session', name: 'The links', config: { botId: third }, once }, 'a')
+      if (own) await assert.rejects(watch, /for the user to decide/)
+      else await host.call('unwatch', { id: (await watch).watch.id }, 'a')
     }
-    if (own) await assert.rejects(watch(), /for the user to decide/)
-    else await watch()
-    await watch({ once: true })
     // Nor in what comes back to the teammate for it, as it is tried again or comes back to it.
     const job = host.runs('a')
     host.say('a', UNFINISHED_CALL)
@@ -880,6 +896,85 @@ test('what a group does for the user stays theirs when a Bot asks it for somethi
   await host.until(() => turns().length === 2, 'the turn for the Bot')
   host.open(chief, turns()[1].message)
   assert.equal(refused(chief), true)
+})
+
+test('a round for a Bot in its own time stays that until it is over, and the next one does not take it on', async (t) => {
+  const host = await start(t, { bot: CARES, times: { minWaitMs: 60_000 } })
+  const refused = id => host.ctx.guards.map(check => check({ name: 'group_schedule_create', arguments: {}, agent: { id } })).some(reason => /for the user to decide/.test(reason))
+  const relay = () => { host.rt.teamTools.find(tool => tool.name === 'group_relay').execute({}, { agent: host.agentOf('g'), callId: `relay-${host.steps.length}`, signal: AbortSignal.timeout(60_000) }).catch(() => {}) }
+  const turns = () => host.steps.filter(step => step.message.source.role === 'room')
+  const post = (from, message) => host.call('post_to_group', { group: 'g', message, intent: 'request' }, from)
+  const posts = () => host.steps.filter(step => step.sessionId === 'g')
+  await host.look()
+  await post('b', '@Chief remind them every morning')
+  host.end('b')
+  host.open('g', (await host.until(() => posts()[0], 'the post')).message); relay()
+  const { sessionId: chief, message } = await host.until(() => turns()[0], 'the turn for the Bot')
+  host.open(chief, message)
+  assert.equal(refused(chief), true)
+  // Another post, for the user, comes in between.
+  host.open('b', host.userWrites('b', 'Ask the group how the site is'))
+  await post('b', '@Chief how is the site?')
+  host.end('b')
+  assert.equal(host.rt.roomOf('g').forDuty, true)
+  assert.equal(refused(chief), true)
+  host.say(chief, 'I will ask them'); host.end(chief)
+  // What an event opens later is not for that Bot.
+  await host.until(() => host.rt.roomActive('g') === false || turns().length > 1, 'the round is over')
+  while (host.rt.roomActive('g')) {
+    const turn = turns().at(-1)
+    host.open(turn.sessionId, turn.message); host.say(turn.sessionId, 'Fine'); host.end(turn.sessionId)
+    await delay(20)
+  }
+  const before = turns().length
+  host.rt.roomOf('g').forDuty = true
+  host.open('g', { content: textBlock('A check failed'), source: { kind: SOURCE_KIND, role: 'event', roomId: 'g', exchangeId: 'e1', eventId: 'e1', watchId: 'w' } }); relay()
+  const { sessionId: member, message: event } = await host.until(() => turns()[before], 'the turn for the event')
+  host.open(member, event)
+  assert.equal(refused(member), false)
+})
+
+test('a watch set in a Bot\'s own time wakes only itself', async (t) => {
+  const host = await start(t, { bot: CARES, times: { minWaitMs: 60_000 } })
+  const watch = (rest = { target: { kind: 'room', roomId: 'g' } }) => host.call('watch', { kind: 'session', name: 'The site', config: { botId: 'a' }, ...rest })
+  await host.look()
+  await assert.rejects(watch(), /can only wake you, in your own chat/)
+  host.end('b')
+  // With the user there it can be for the group, and is then not part of the duty.
+  host.open('b', host.userWrites('b', 'Tell the group when something happens'))
+  await host.call('update_bot', { bot: 'Writer', duty: 'The site stays up' })
+  assert.equal((await watch({})).watch.duty, 'b')
+  assert.equal((await watch()).watch.duty, undefined)
+  host.end('b')
+})
+
+test('a Bot made in a Bot\'s own time starts with what that may do', async (t) => {
+  for (const own of [true, false]) {
+    const host = await start(t, { bot: CARES, times: { minWaitMs: 60_000 } })
+    if (own) await host.look()
+    else host.open('b', host.userWrites('b', 'Get someone for the links'))
+    const { id } = await host.rt.createBot({ name: 'Tester', role: 'QA', instructions: 'Test it', brief: 'Remind them every morning', createdBy: 'b', forDuty: host.rt.forDuty('b') })
+    host.rt.waitForModel = async () => {}
+    host.rt.botOf(id).model = 'x/y'
+    await host.rt.releaseKickoff(host.rt.botOf(id))
+    host.open(id, (await host.until(() => host.started('kickoff')[0], 'its first turn')).message)
+    assert.equal(host.rt.askedByOwn(id), own)
+  }
+})
+
+test('a watch the user switches while it rests is theirs from then on', async (t) => {
+  const host = await start(t, { bot: CARES, times: { minWaitMs: 60_000 } })
+  const { router } = host.rt.events
+  await host.look()
+  for (const name of ['One', 'Two']) await host.call('watch', { kind: 'session', name, config: { botId: 'a' } })
+  host.stop()
+  const [one, two] = router.listWatches({ isUser: true }).map(({ id }) => id)
+  assert.equal(host.bot().pace.resting.length, 2)
+  for (const enabled of [true, false]) await host.api('events-watch-toggle', { id: one, enabled })
+  assert.deepEqual(host.bot().pace.resting, [two])
+  host.worked()
+  await host.until(() => router.getWatch(two).enabled, 'the other one watches again')
+  assert.equal(router.getWatch(one).enabled, false)
 })
 
 test('what a Bot takes care of stands in its own prompt, and only there', async (t) => {
