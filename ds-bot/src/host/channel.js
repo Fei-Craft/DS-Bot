@@ -799,11 +799,14 @@ export function install(rt) {
   registerChannelRoutes('usage', {
     'usage-session': {
       readOnly: true,
-      handler: async ({ body }) => {
+      handler: async ({ body, signal }) => {
         await rt.load()
         return await rt.sessionUsage(
           typeof body.sessionId === 'string' ? body.sessionId : '',
-          { timeZone: typeof body.timeZone === 'string' ? body.timeZone.slice(0, 64) : undefined },
+          {
+            timeZone: typeof body.timeZone === 'string' ? body.timeZone.slice(0, 64) : undefined,
+            signal,
+          },
         )
       },
     },

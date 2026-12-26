@@ -20,7 +20,7 @@ export const BROWSER_AGENT_ENDPOINTS = new Set([
 export const BROWSER_ALLOWED = new Set([
   // Team state, metadata, diagnostics, and read-only views
   'hello', 'state', 'notices', 'avatar', 'models', 'efforts', 'providers',
-  'usage', 'usage-session', 'usage-summary', 'run-stats', 'update-check',
+  'usage', 'usage-summary', 'run-stats', 'update-check',
   'diagnostics', 'diagnostics-log', 'diagnostics-clear',
   // Chat, group chat, DS Bot DSH Agent (desktop app host only), attachments, cards, and safe cancellations
   'chat', 'room-chat', ...BROWSER_AGENT_ENDPOINTS, 'send', 'stage-image', 'stage-file',

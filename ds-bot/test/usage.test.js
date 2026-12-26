@@ -2151,9 +2151,9 @@ test('earlier-started listing finishing second merges newly observed live subage
 
   const slowSessionUsage = host.rt.sessionUsage('bot-1', { timeZone: 'UTC' })
   await sessionListEnteredPromise
-  // A second `sessionUsage` starts later and finishes first before `bot-1-sub-2` appears.
-  const fastSessionUsage = await host.rt.sessionUsage('bot-1', { timeZone: 'UTC' })
-  assert.equal(fastSessionUsage.calls, 2)
+  // A second `sessionUsage` for another session starts later and finishes first before `bot-1-sub-2` appears.
+  const fastSessionUsage = await host.rt.sessionUsage('bot-2', { timeZone: 'UTC' })
+  assert.equal(fastSessionUsage.calls, 0)
 
   // `bot-1-sub-2` enters `liveSessions.list()` before the earlier-started `sessionUsage` resumes.
   sessions['bot-1-sub-2'] = {
@@ -2593,4 +2593,147 @@ test('deleted-parent child session resolves inherited owner via single-row looku
     verifyDb.close()
   }
 })
+
+test('sessionUsage coalesces concurrent calls, honors external AbortSignal, and skips unchanged cold sessions via seal', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-coalesce-'))
+  const now = Date.now()
+  const sessions = {
+    'bot-1': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now - 60_000,
+      events: [
+        header('anthropic', 'claude-sonnet-4'),
+        message(1, 0, usage(1_000_000, 100_000), now - 60_000),
+      ],
+    },
+    'bot-1-sub': {
+      revision: '1:2:100:1000:1000',
+      updatedAt: now - 30_000,
+      parentSessionId: 'bot-1',
+      origin: 'subagent',
+      events: [
+        header('ollama', 'qwen3:32b'),
+        message(1, 0, usage(500_000, 50_000), now - 30_000),
+      ],
+    },
+    'bot-1-seg0': {
+      revision: '1:3:100:1000:1000',
+      updatedAt: now - 600_000,
+      events: [
+        header('deepseek', 'deepseek-chat'),
+        message(1, 0, usage(100_000, 10_000), now - 600_000),
+      ],
+    },
+  }
+  const host = startWithPersistence(home, { sessions, config: { usageViewWaitMs: 5_000 } })
+  t.after(async () => {
+    await host.ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  host.rt.state.bots = {
+    'bot-1': {
+      id: 'bot-1',
+      name: 'Ops',
+      sessionId: 'bot-1',
+      segments: [{ sessionId: 'bot-1-seg0', endedAt: now - 600_000 }],
+    },
+  }
+  host.rt.botOf = id => host.rt.state.bots[id]
+
+  const origPersistence = host.ctx.get('sessionPersistence')
+  const origQuery = host.ctx.get('sessionQuery')
+  const origGet = host.ctx.get.bind(host.ctx)
+  let listCalls = 0
+  let observeCalls = 0
+  let listGate = null
+  let listEntered = null
+  let lastListSignal = null
+  const wrappedPersistence = {
+    ...origPersistence,
+    list: async (options) => {
+      listCalls += 1
+      lastListSignal = options?.signal ?? null
+      if (listEntered) {
+        const notify = listEntered
+        listEntered = null
+        notify()
+      }
+      if (listGate) await listGate
+      if (options?.signal?.aborted) throw new Error('aborted')
+      return await origPersistence.list(options)
+    },
+  }
+  const wrappedQuery = {
+    ...origQuery,
+    observeSession: async (id, options) => {
+      observeCalls += 1
+      return await origQuery.observeSession(id, options)
+    },
+  }
+  host.ctx.get = (name) => {
+    if (name === 'sessionPersistence') return wrappedPersistence
+    if (name === 'sessionQuery') return wrappedQuery
+    return origGet(name)
+  }
+
+  // 1. Pre-aborted signal returns immediately with zero listing or session reads.
+  const preAborted = new AbortController()
+  preAborted.abort()
+  const abortedRes = await host.rt.sessionUsage('bot-1', { timeZone: 'UTC', signal: preAborted.signal })
+  assert.equal(abortedRes.calls, 0)
+  assert.equal(listCalls, 0)
+  assert.equal(observeCalls, 0)
+
+  // 2. Single caller aborting cancels the in-flight sync signal and skips scanning.
+  let releaseAbortGate
+  listGate = new Promise((resolve) => { releaseAbortGate = resolve })
+  const abortEntered = new Promise((resolve) => { listEntered = resolve })
+  const singleAbort = new AbortController()
+  const cancelledCall = host.rt.sessionUsage('bot-1', { timeZone: 'UTC', signal: singleAbort.signal })
+  await abortEntered
+  singleAbort.abort()
+  const cancelledRes = await cancelledCall
+  assert.equal(cancelledRes.calls, 0)
+  assert.equal(lastListSignal?.aborted, true, 'aborting sole caller must abort underlying sync signal')
+  releaseAbortGate()
+  listGate = null
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(observeCalls, 0, 'aborted listing must not proceed to observeSession')
+
+  // 3. Concurrent calls for the same sessionId coalesce into one listing/scan pass;
+  //    aborting one waiter does NOT abort the shared sync for remaining waiters.
+  listCalls = 0
+  observeCalls = 0
+  let releaseCoalesceGate
+  listGate = new Promise((resolve) => { releaseCoalesceGate = resolve })
+  const coalesceEntered = new Promise((resolve) => { listEntered = resolve })
+  const waiter1Abort = new AbortController()
+  const waiter2Abort = new AbortController()
+  const p1 = host.rt.sessionUsage('bot-1', { timeZone: 'UTC', signal: waiter1Abort.signal })
+  await coalesceEntered
+  const p2 = host.rt.sessionUsage('bot-1', { timeZone: 'UTC', signal: waiter2Abort.signal })
+  const p3 = host.rt.sessionUsage('bot-1', { timeZone: 'UTC' })
+
+  waiter1Abort.abort()
+  const res1 = await p1
+  assert.equal(res1.calls, 0)
+  assert.equal(lastListSignal?.aborted, false, 'aborting one of multiple waiters must keep shared sync alive')
+
+  releaseCoalesceGate()
+  listGate = null
+  const [res2, res3] = await Promise.all([p2, p3])
+  assert.equal(listCalls, 1, 'concurrent same-sessionId calls must share one persistence.list()')
+  assert.equal(observeCalls, 3, 'each conversation session should be observed once')
+  assert.equal(res2.calls, 3)
+  assert.equal(res3.calls, 3)
+  assert.equal(res2.totalTokens, 1_760_000)
+
+  // 4. Subsequent call with unchanged cold sessions hits seal cache: zero observeSession calls.
+  observeCalls = 0
+  const cachedRes = await host.rt.sessionUsage('bot-1', { timeZone: 'UTC' })
+  assert.equal(cachedRes.calls, 3)
+  assert.equal(cachedRes.totalTokens, 1_760_000)
+  assert.equal(observeCalls, 0, 'unchanged cold sessions must be skipped via persisted revision/ended seal')
+})
+
 

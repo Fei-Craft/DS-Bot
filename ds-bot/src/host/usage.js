@@ -605,6 +605,7 @@ export function install(rt) {
   let opening
   let disposed = false
   let scanAbort
+  const inFlightSessionSyncs = new Map()
   // Metered calls that finish before the ledger opens.
   const early = []
   const TURN_SYNC_DELAY_MS = 250
@@ -694,6 +695,8 @@ export function install(rt) {
       turnSyncAbort.abort()
       scanAbort?.abort()
       scanAbort = undefined
+      for (const entry of inFlightSessionSyncs.values()) entry.abort.abort()
+      inFlightSessionSyncs.clear()
       const pending = opening
       opening = undefined
       ledger?.close()
@@ -1760,26 +1763,59 @@ export function install(rt) {
     return ids
   }
 
-  async function syncConversationSessions(book, sessionId) {
-    if (disposed || book !== ledger) return
-    const signal = AbortSignal.timeout(viewWaitMs)
+  const endedSegments = () => {
+    const ended = new Set()
+    const longAgo = Date.now() - SEAL_AFTER_MS
+    for (const bot of Object.values(state.bots)) {
+      for (const segment of bot.segments ?? []) {
+        if (segment.endedAt < longAgo && rt.isRetiring?.(segment.sessionId) !== true) ended.add(segment.sessionId)
+      }
+    }
+    for (const room of Object.values(state.rooms)) {
+      for (const segments of Object.values(room.segments ?? {})) {
+        for (const segment of segments) {
+          if (segment.endedAt < longAgo) ended.add(segment.sessionId)
+        }
+      }
+    }
+    return ended
+  }
+
+  async function runSyncConversationSessions(book, sessionId, signal) {
+    if (disposed || book !== ledger || signal.aborted) return
     const itemById = new Map()
+    const persistedRevisions = new Map()
+    const persistedHeaders = new Map()
     const persistence = optionalService('sessionPersistence')
     const liveSessions = optionalService('sessions')
+    const projectionCache = optionalService('sessionProjectionCache')
+    const projectionRegistry = optionalService('sessionProjections')
     let startPublishSeq = listPublishSeq
     let items = []
     let listSucceeded = false
+    const recordSnapshots = (snaps) => {
+      for (const snap of Array.isArray(snaps) ? snaps : []) {
+        const header = snap?.header
+        const id = header?.id
+        if (typeof id !== 'string' || id === '') continue
+        persistedHeaders.set(id, header)
+        if (typeof snap.revision === 'string' && snap.revision !== '') persistedRevisions.set(id, snap.revision)
+      }
+    }
     const canListDirectly = typeof persistence?.list === 'function' && typeof liveSessions?.list === 'function'
     if (canListDirectly) {
       try {
         const snaps = await persistence.list({ signal })
+        const snapList = Array.isArray(snaps) ? snaps : []
+        recordSnapshots(snapList)
         const byId = new Map()
-        for (const snap of Array.isArray(snaps) ? snaps : []) {
+        for (const snap of snapList) {
           const header = snap?.header
           const id = header?.id
           if (typeof id !== 'string' || id === '') continue
           byId.set(id, {
             sessionId: id,
+            agentAvailable: false,
             ...(header.parentSession === undefined ? {} : { parentSessionId: header.parentSession }),
             ...(header.origin === undefined ? {} : { origin: header.origin }),
           })
@@ -1800,6 +1836,7 @@ export function install(rt) {
         items = [...byId.values()]
         listSucceeded = true
       } catch {
+        if (disposed || book !== ledger || signal.aborted) return
         if (typeof ctx.sessionController?.list === 'function') {
           try {
             startPublishSeq = listPublishSeq
@@ -1810,11 +1847,16 @@ export function install(rt) {
         }
       }
     } else if (typeof ctx.sessionController?.list === 'function') {
-      try {
-        const result = await ctx.sessionController.list({}, signal)
+      const listTask = ctx.sessionController.list({}, signal).then((result) => {
         items = result?.items ?? []
         listSucceeded = true
-      } catch { /* best-effort */ }
+      }, () => { /* best-effort */ })
+      const persistenceTask = typeof persistence?.list === 'function'
+        ? persistence.list({ signal }).then((snaps) => {
+            recordSnapshots(snaps)
+          }, () => { /* optional fast-path */ })
+        : Promise.resolve()
+      await Promise.all([listTask, persistenceTask])
     }
     if (disposed || book !== ledger || signal.aborted) return
     if (listSucceeded) {
@@ -1827,70 +1869,231 @@ export function install(rt) {
     const hasReader = typeof optionalService('sessionQuery')?.observeSession === 'function'
       || (typeof ctx.sessionController?.projections === 'function' && typeof ctx.sessionController?.page === 'function')
     if (!hasReader) return
+
+    const ended = endedSegments()
+    const isLive = (item, id) => item?.agentAvailable === true
+      || item?.running === true
+      || liveSessions?.get?.(id) !== undefined
+    const listedCursor = item => (item?.projections?.kind === 'sequenced' && Number.isSafeInteger(item.projections.asOfSeq) ? item.projections.asOfSeq : undefined)
+    let summaryKeys
+    let summaryKeysLoaded = false
+    const coldProjectionFor = (id) => {
+      const header = persistedHeaders.get(id)
+      if (!header) return undefined
+      if (!summaryKeysLoaded) {
+        summaryKeysLoaded = true
+        try {
+          summaryKeys = typeof projectionRegistry?.summaryKeys === 'function' ? projectionRegistry.summaryKeys() : undefined
+        } catch { /* optional projection metadata */ }
+      }
+      let cached
+      if (typeof projectionRegistry?.getProjectionsFromCache === 'function') {
+        try { cached = projectionRegistry.getProjectionsFromCache(header, summaryKeys) } catch { /* ignore unready cache */ }
+      } else if (typeof projectionCache?.cachedSnapshot === 'function') {
+        try { cached = projectionCache.cachedSnapshot(header, summaryKeys) } catch { /* ignore unready cache */ }
+      }
+      if (cached !== undefined && Number.isSafeInteger(cached.asOfSeq) && Object.keys(cached.values ?? {}).length > 0) {
+        return { kind: 'cached', asOfSeq: cached.asOfSeq, values: cached.values }
+      }
+      return undefined
+    }
+    const coldWatermark = (item, id) => {
+      if (isLive(item, id)) return null
+      const projections = item?.projections ?? coldProjectionFor(id)
+      return projections?.kind === 'cached' && Number.isSafeInteger(projections.asOfSeq)
+        ? projections.asOfSeq
+        : null
+    }
+    const sealOf = (id, item) => {
+      if (isLive(item, id)) return undefined
+      const revision = persistedRevisions.get(id) ?? null
+      if (ended.has(id)) return { ended: true, listed: null, revision }
+      const listedSeq = coldWatermark(item, id)
+      return revision !== null || listedSeq !== null ? { listed: listedSeq, revision } : undefined
+    }
+
     const sessionIds = conversationSessionsOf(sessionId)
-    const syncOneSession = async (id, address, asOfSeq, attempt = 0) => {
+    const existingMarks = book.marks()
+    const backfill = []
+    const pendingCommits = []
+    const targetsById = new Map()
+    const flushPending = () => {
+      if (disposed || book !== ledger) return []
+      if (backfill.length > 0) {
+        const freshBackfill = backfill
+          .splice(0)
+          .filter(([id, , gen]) => sessionGenOf(id) === gen)
+          .map(([id, nextMark]) => [id, nextMark])
+        if (freshBackfill.length > 0) {
+          book.backfillMarks(freshBackfill)
+          for (const [id] of freshBackfill) bumpSessionGen(id)
+        }
+      }
+      if (pendingCommits.length === 0) return []
+      const raw = pendingCommits.splice(0)
+      const batch = []
+      const conflictedIds = []
+      const seen = new Set()
+      for (const entry of raw) {
+        if (seen.has(entry.session)) continue
+        seen.add(entry.session)
+        if (sessionGenOf(entry.session) !== entry.expectedGen) {
+          conflictedIds.push(entry.session)
+          continue
+        }
+        batch.push(entry)
+      }
+      if (batch.length > 0) {
+        book.commitBatch(batch)
+        for (const entry of batch) bumpSessionGen(entry.session)
+      }
+      return conflictedIds
+    }
+
+    const scanTarget = async ({ id, address, asOfSeq, seal }, mark) => {
       if (disposed || book !== ledger || signal.aborted) return
       const gen = sessionGenOf(id)
-      const mark = book.mark(id)
-      if (asOfSeq !== undefined && mark !== undefined && mark.through === asOfSeq) return
-      let conflicted = false
-      await scanSession(book, address, asOfSeq, undefined, signal, mark, (entry) => {
-        if (disposed || book !== ledger) return
-        if (sessionGenOf(entry.session) !== gen) {
-          conflicted = true
-          return
-        }
-        book.commit(entry.session, entry)
-        bumpSessionGen(entry.session)
-      })
-      if (conflicted && attempt === 0 && !disposed && book === ledger && !signal.aborted) {
-        await syncOneSession(id, address, asOfSeq, 1)
+      const stateHit = cacheState(mark, asOfSeq, seal)
+      if (stateHit === 'hit') return
+      if (stateHit === 'backfill') {
+        backfill.push([id, { ...mark, ...sealFields(seal) }, gen])
+        return
+      }
+      if (seal?.revision !== null && seal?.revision !== undefined && corruptRevisions.get(id) === seal.revision) {
+        return
+      }
+      try {
+        await scanSession(book, address, asOfSeq, seal, signal, mark, (entry) => {
+          pendingCommits.push({ ...entry, expectedGen: gen })
+        })
+      } catch (error) {
+        if (disposed || book !== ledger || signal.aborted) return
+        if (isNotFoundError(error)) return
+        if (address.kind === 'subagent' && error?.code === 'subagent/catalog-diagnostic' && error.details?.reason === 'unsupported') return
       }
     }
-    for (const id of sessionIds) {
-      if (disposed || book !== ledger || signal.aborted) break
-      if (unreadable.has(id)) continue
-      const item = itemById.get(id)
-      const address = item !== undefined ? addressOf(item) : { kind: 'session', sessionId: id }
-      if (address === undefined) continue
-      const asOfSeq = item?.projections?.kind === 'sequenced' && Number.isSafeInteger(item.projections.asOfSeq)
-        ? item.projections.asOfSeq
-        : undefined
-      try {
-        await syncOneSession(id, address, asOfSeq)
-      } catch (error) {
+
+    try {
+      for (const id of sessionIds) {
         if (disposed || book !== ledger || signal.aborted) break
-        if (isNotFoundError(error)) continue
-        if (address.kind === 'subagent' && error?.code === 'subagent/catalog-diagnostic' && error.details?.reason === 'unsupported') continue
+        if (unreadable.has(id)) continue
+        const item = itemById.get(id)
+        const address = item !== undefined ? addressOf(item) : { kind: 'session', sessionId: id }
+        if (address === undefined) continue
+        const asOfSeq = listedCursor(item)
+        const seal = sealOf(id, item)
+        const target = { id, address, asOfSeq, seal }
+        targetsById.set(id, target)
+        await scanTarget(target, existingMarks.get(id))
       }
+      const conflictedIds = flushPending()
+      if (conflictedIds.length > 0 && !disposed && book === ledger && !signal.aborted) {
+        for (const id of conflictedIds) {
+          if (disposed || book !== ledger || signal.aborted) break
+          const target = targetsById.get(id)
+          if (target) await scanTarget(target, book.mark(id))
+        }
+        flushPending()
+      }
+    } finally {
+      flushPending()
     }
   }
 
-  async function sessionUsage(sessionId, { timeZone } = {}) {
-    const baseUrls = providerBaseUrls()
-    if (disposed || typeof sessionId !== 'string' || sessionId === '') {
-      return {
-        sessionId: sessionId ?? '',
-        calls: 0,
-        totalTokens: 0,
-        localTokens: 0,
-        localShare: 0,
-        cloudSpend: 0,
-        avoidedCost: 0,
-        unpricedCount: 0,
-        unpricedTokens: 0,
-        models: [],
-        dailyBudget: computeDailyBudget(undefined, { timeZone, emit: false, baseUrls }),
+  async function syncConversationSessions(book, sessionId, externalSignal) {
+    if (disposed || book !== ledger || externalSignal?.aborted) return
+    let entry = inFlightSessionSyncs.get(sessionId)
+    if (!entry) {
+      const controller = new AbortController()
+      const syncSignal = AbortSignal.any([AbortSignal.timeout(viewWaitMs), controller.signal])
+      entry = { abort: controller, waiters: 0, done: false, promise: null }
+      entry.promise = runSyncConversationSessions(book, sessionId, syncSignal).finally(() => {
+        entry.done = true
+        if (inFlightSessionSyncs.get(sessionId) === entry) inFlightSessionSyncs.delete(sessionId)
+      })
+      inFlightSessionSyncs.set(sessionId, entry)
+    }
+    entry.waiters += 1
+    let released = false
+    const release = () => {
+      if (released) return
+      released = true
+      entry.waiters -= 1
+      if (!entry.done && entry.waiters <= 0) entry.abort.abort()
+    }
+    if (!(externalSignal instanceof AbortSignal)) {
+      try {
+        await entry.promise
+      } finally {
+        release()
       }
+      return
+    }
+    if (externalSignal.aborted) {
+      release()
+      return
+    }
+    let onAbort
+    try {
+      await Promise.race([
+        entry.promise,
+        new Promise((resolve) => {
+          onAbort = () => {
+            release()
+            resolve()
+          }
+          externalSignal.addEventListener('abort', onAbort, { once: true })
+        }),
+      ])
+    } finally {
+      if (onAbort) externalSignal.removeEventListener('abort', onAbort)
+      release()
+    }
+  }
+
+  async function sessionUsage(sessionId, { timeZone, signal } = {}) {
+    const baseUrls = providerBaseUrls()
+    const emptySummary = () => ({
+      sessionId: sessionId ?? '',
+      calls: 0,
+      totalTokens: 0,
+      localTokens: 0,
+      localShare: 0,
+      cloudSpend: 0,
+      avoidedCost: 0,
+      unpricedCount: 0,
+      unpricedTokens: 0,
+      models: [],
+      dailyBudget: computeDailyBudget(undefined, { timeZone, emit: false, baseUrls }),
+    })
+    if (disposed || typeof sessionId !== 'string' || sessionId === '' || signal?.aborted) {
+      return emptySummary()
     }
     if (scanning !== undefined) {
       let timer
-      await Promise.race([scanning.catch(() => {}), new Promise((resolve) => { timer = setTimeout(resolve, viewWaitMs) })])
-      clearTimeout(timer)
+      let onAbort
+      try {
+        await Promise.race([
+          scanning.catch(() => {}),
+          new Promise((resolve) => {
+            timer = setTimeout(resolve, viewWaitMs)
+            if (signal instanceof AbortSignal) {
+              onAbort = resolve
+              signal.addEventListener('abort', onAbort, { once: true })
+            }
+          }),
+        ])
+      } finally {
+        clearTimeout(timer)
+        if (onAbort) signal.removeEventListener('abort', onAbort)
+      }
+      if (disposed || signal?.aborted) return emptySummary()
     }
-    const opened = await openLedger().catch(() => memoryLedger())
+    const opened = ledger !== undefined ? ledger : await openLedger().catch(() => memoryLedger())
+    if (disposed || signal?.aborted) return emptySummary()
     const book = (disposed || opened !== ledger) ? memoryLedger() : opened
-    await syncConversationSessions(book, sessionId)
+    await syncConversationSessions(book, sessionId, signal)
+    if (disposed || signal?.aborted) return emptySummary()
     const sessionIds = conversationSessionsOf(sessionId)
     const catalog = rt.cachedCatalog()
     const customPricing = state.prefs?.usagePricing ?? null
