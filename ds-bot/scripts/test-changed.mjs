@@ -346,7 +346,7 @@ function alwaysFullReason(repoPath) {
   if (/(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|\.npmrc)$/u.test(path)) return `package manifest or lockfile changed: ${path}`
   if (path.startsWith('ds-bot/dev/harness/')) return `test harness changed: ${path}`
   if (path === 'ds-bot/test/harness-resolve.mjs') return `test harness loader changed: ${path}`
-  if (path === 'ds-bot/scripts/run-tests-shard.mjs' || path === 'ds-bot/scripts/test-changed.mjs') return `test runner changed: ${path}`
+  if (path === 'scripts/run-node-tests.mjs' || path === 'ds-bot/scripts/run-tests-shard.mjs' || path === 'ds-bot/scripts/test-changed.mjs') return `test runner changed: ${path}`
   if (path.startsWith('ds-bot/scripts/build-')) return `build infrastructure changed: ${path}`
   if (path.startsWith('ds-bot/test/') && !/^ds-bot\/test\/[^/]+\.test\.js$/u.test(path)) return `test support file changed: ${path}`
   if (path.startsWith('ds-bot/dev/') && !path.startsWith('ds-bot/dev/harness/')) return `test development tooling changed: ${path}`

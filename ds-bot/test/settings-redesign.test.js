@@ -6,18 +6,35 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 
 const repoRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
+const bundleCache = new Map()
 
-async function loadBundle(contents) {
-  const { outputFiles } = await build({
-    stdin: { contents, resolveDir: join(repoRoot, 'ds-bot') },
-    bundle: true,
-    format: 'cjs',
-    platform: 'browser',
-    write: false,
-    logLevel: 'silent',
-    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
-  })
-  return outputFiles[0].text
+// Shared entry for every test that evaluates `./src/client/settings.js` (which already
+// bundles `settings-tour.js` and `settings-part.js`), so the heavy settings graph builds
+// once while each test still evaluates the immutable JS string in a fresh module scope.
+const SETTINGS_BUNDLE_ENTRY = [
+  "export { GeneralPage, SettingsPages as SettingsDialog } from './src/client/settings.js'",
+  "export { searchHits } from './src/client/settings-palette.js'",
+  "export { SettingsTour, TOUR_SEEN_KEY, placeCard, stepsForTour } from './src/client/settings-tour.js'",
+].join('\n')
+
+function loadBundle(contents, extraOptions = {}) {
+  const key = `${contents}\0${JSON.stringify(extraOptions)}`
+  let pending = bundleCache.get(key)
+  if (!pending) {
+    pending = build({
+      stdin: { contents, resolveDir: join(repoRoot, 'ds-bot') },
+      bundle: true,
+      format: 'cjs',
+      platform: 'browser',
+      write: false,
+      logLevel: 'silent',
+      external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+      ...extraOptions,
+    }).then(({ outputFiles }) => outputFiles[0].text)
+    pending.catch(() => { bundleCache.delete(key) })
+    bundleCache.set(key, pending)
+  }
+  return pending
 }
 
 function makeStatefulReact() {
@@ -221,7 +238,7 @@ const withGlobals = async (fn) => {
 }
 
 test('General settings use the effective review state and protect unavailable or read-only profiles', async () => {
-  const code = await loadBundle("export { GeneralPage } from './src/client/settings.js'; export { searchHits } from './src/client/settings-palette.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
@@ -276,7 +293,7 @@ test('General settings use the effective review state and protect unavailable or
 })
 
 test('New Bots settings save, reset, and show refusals for the team Agent preset', async () => {
-  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
@@ -487,7 +504,7 @@ test('group settings distinguish user mentions from admin assignments', async ()
 })
 
 test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discrete domain tabs for every legacy deep link', async () => {
-  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
@@ -690,7 +707,7 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
 })
 
 test('A searched hit opens its page: settings, Bots, a model for Bot models, and Advanced unfolded every time', async () => {
-  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'; export { searchHits } from './src/client/settings-palette.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
@@ -762,7 +779,7 @@ test('A searched hit opens its page: settings, Bots, a model for Bot models, and
 })
 
 test('SettingsTour auto-runs once on first open, catches Escape before Settings, and replays from About and per-section header', async () => {
-  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'; export { TOUR_SEEN_KEY, placeCard, stepsForTour } from './src/client/settings-tour.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async (listeners) => {
     const store = new Map()
     globalThis.window.localStorage = {
@@ -882,7 +899,7 @@ test('SettingsTour auto-runs once on first open, catches Escape before Settings,
 })
 
 test('SettingsTour replays from step 0 without unmounting, ends when the input is asked for, and avoids snap-back', async () => {
-  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'; export { SettingsTour, TOUR_SEEN_KEY } from './src/client/settings-tour.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const store = new Map()
     globalThis.window.localStorage = {
@@ -1358,7 +1375,7 @@ test('BrowserPage collapses Allow an action form behind Allow action toggle and 
 })
 
 test('Overview fixes a missing API key in place, marks the Bots it stops, and sums the last 7 days', async () => {
-  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
@@ -1443,7 +1460,7 @@ test('Overview fixes a missing API key in place, marks the Bots it stops, and su
 })
 
 test('Overview lists a Bot the model stopped once, and the Bots list shows engine, privacy, fix and model from the roster', async () => {
-  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
@@ -1546,7 +1563,7 @@ test('Overview lists a Bot the model stopped once, and the Bots list shows engin
 })
 
 test('General Locations shows Data location from folders() fallback when dsBotApp is absent', async () => {
-  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const prevApp = globalThis.dsBotApp
     delete globalThis.dsBotApp
@@ -1580,7 +1597,7 @@ test('General Locations shows Data location from folders() fallback when dsBotAp
 })
 
 test('a part keeps the request it opened with while the user moves between anchors of its domain', async () => {
-  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
@@ -1626,7 +1643,7 @@ test('a part keeps the request it opened with while the user moves between ancho
 })
 
 test('Scheduled tasks "Show all" clears a Bot filter, while an anchor round trip keeps it', async () => {
-  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
@@ -1854,7 +1871,7 @@ test('PrivacyPage displays Saved confirmation when session log upload succeeds a
 })
 
 test('SettingsDialog passes dsh?.ownWindow to PluginsPage so plugin fallback without dsh keeps all DSH bundles visible while desktop hides disabled ones', async () => {
-  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const prevApp = globalThis.dsBotApp
     delete globalThis.dsBotApp
@@ -1932,7 +1949,7 @@ test('SettingsDialog passes dsh?.ownWindow to PluginsPage so plugin fallback wit
 })
 
 test('readOnly roster disables mutating controls across all Settings pages while preserving navigation and inspection', async () => {
-  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const readOnlyRoster = {
       ...baseRoster,
@@ -2128,7 +2145,7 @@ test('readOnly roster disables mutating controls across all Settings pages while
 })
 
 test('An Advanced jump from the input stays anchored when ResizeObserver fires past 450 ms and works when parts === null after prior scroll', async () => {
-  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'; export { searchHits } from './src/client/settings-palette.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const origRO = globalThis.ResizeObserver
     const roCallbacks = []
@@ -2232,7 +2249,7 @@ test('An Advanced jump from the input stays anchored when ResizeObserver fires p
 })
 
 test('Overview tiles/links and anchor bar goPart dismiss an active walkthrough tour', async () => {
-  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
@@ -2293,7 +2310,7 @@ test('Overview tiles/links and anchor bar goPart dismiss an active walkthrough t
 })
 
 test('General and Shortcuts switch as discrete tabs instead of stacking on one scrolling page', async () => {
-  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
@@ -2358,7 +2375,7 @@ test('General and Shortcuts switch as discrete tabs instead of stacking on one s
 })
 
 test('SettingsDialog only embeds inline windowPlugins slot on desktop ownWindow, never in DSH Web', async () => {
-  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
@@ -2438,7 +2455,7 @@ test('SettingsDialog only embeds inline windowPlugins slot on desktop ownWindow,
 })
 
 test('SettingsDialog opens connector detail as a clean depth-1 subpage without sibling sections', async () => {
-  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
