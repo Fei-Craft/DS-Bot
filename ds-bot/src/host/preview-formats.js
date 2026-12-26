@@ -262,7 +262,7 @@ function canExtractRaster(entries, memberPath, imageBudget) {
     return false
   }
   const entry = entries.get(memberPath)
-  if (!entry || entry.isDir || entry.uncompSize <= 0 || entry.uncompSize > MAX_DOC_SINGLE_IMAGE_BYTES) return false
+  if (!entry || entry.isDir || entry.encrypted || entry.uncompSize <= 0 || entry.uncompSize > MAX_DOC_SINGLE_IMAGE_BYTES) return false
   if (imageBudget && imageBudget.bytes + entry.uncompSize > imageBudget.maxBytes) return false
   return RASTER_MIMES.has(extname(memberPath).toLowerCase())
 }
@@ -294,7 +294,7 @@ async function extractRasterDataUrl(buf, entries, memberPath, zipBudget, imageBu
     return null
   }
   const entry = entries.get(memberPath)
-  if (!entry || entry.isDir || entry.uncompSize <= 0 || entry.uncompSize > MAX_DOC_SINGLE_IMAGE_BYTES) return null
+  if (!entry || entry.isDir || entry.encrypted || entry.uncompSize <= 0 || entry.uncompSize > MAX_DOC_SINGLE_IMAGE_BYTES) return null
   if (imageBudget.bytes + entry.uncompSize > imageBudget.maxBytes) return null
   const mime = RASTER_MIMES.get(extname(memberPath).toLowerCase())
   if (!mime) return null
@@ -1525,7 +1525,7 @@ export async function parseEpubBuffer(buf) {
             curRuns.push(part)
           }
         }
-        if (curRuns.length > 0 && blocks.length < MAX_DOC_BLOCKS) {
+        if (curRuns.length > 0) {
           flushRuns()
         }
       } else {

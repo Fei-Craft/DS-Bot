@@ -1395,6 +1395,100 @@ test('Deferred image queuing stays bounded under image-only tag floods across DO
   assert.equal(parsedOdp.slides[0].images.length, 24)
 })
 
+test('Pending image queue enforces per-member/8x caps on corrupt floods, skips encrypted entries, and flags EPUB 800-block trailing text', async () => {
+  // 1. Per-member cap (24): 1,000 references to 1 corrupt PNG only reserve 24 of 192 slots, so a trailing valid PNG still extracts
+  const singleCorruptDocx = Buffer.from(buildZip({
+    'word/_rels/document.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rBad" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/bad.png"/>
+      <Relationship Id="rOk" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/ok.png"/>
+    </Relationships>`,
+    'word/media/bad.png': Buffer.alloc(512, 0x42),
+    'word/media/ok.png': TINY_PNG,
+    'word/document.xml': `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+      <w:body>${'<w:p><w:r><w:drawing><a:blip r:embed="rBad"/></w:drawing></w:r></w:p>'.repeat(1000)}<w:p><w:r><w:drawing><a:blip r:embed="rOk"/></w:drawing></w:r></w:p></w:body>
+    </w:document>`,
+  }))
+  const badEntry = readZipDirectory(singleCorruptDocx).get('word/media/bad.png')
+  singleCorruptDocx.fill(0xff, badEntry.dataStart, badEntry.dataEnd)
+  const parsedSingleCorrupt = await parseDocxBuffer(singleCorruptDocx)
+  assert.equal(parsedSingleCorrupt.blocks.filter(b => b.type === 'image').length, 1)
+
+  // 2. Total 8x cap (192 = 8 * 24): 8 distinct corrupt PNGs * 24 refs each fill all 192 slots, rejecting a 193rd valid PNG during XML scan
+  const corruptRels = []
+  const corruptFiles = {}
+  const corruptBody = []
+  for (let i = 0; i < 8; i += 1) {
+    corruptRels.push(`<Relationship Id="rBad${i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/bad${i}.png"/>`)
+    corruptFiles[`word/media/bad${i}.png`] = Buffer.alloc(512, 0x40 + i)
+    corruptBody.push(`<w:p><w:r><w:drawing><a:blip r:embed="rBad${i}"/></w:drawing></w:r></w:p>`.repeat(24))
+  }
+  corruptRels.push('<Relationship Id="rOk" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/ok.png"/>')
+  corruptFiles['word/media/ok.png'] = TINY_PNG
+  corruptBody.push('<w:p><w:r><w:drawing><a:blip r:embed="rOk"/></w:drawing></w:r></w:p>')
+  const cappedCorruptDocx = Buffer.from(buildZip({
+    'word/_rels/document.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${corruptRels.join('')}</Relationships>`,
+    ...corruptFiles,
+    'word/document.xml': `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+      <w:body>${corruptBody.join('')}</w:body>
+    </w:document>`,
+  }))
+  const cappedDir = readZipDirectory(cappedCorruptDocx)
+  for (let i = 0; i < 8; i += 1) {
+    const e = cappedDir.get(`word/media/bad${i}.png`)
+    cappedCorruptDocx.fill(0xff, e.dataStart, e.dataEnd)
+  }
+  const parsedCappedCorrupt = await parseDocxBuffer(cappedCorruptDocx)
+  assert.equal(parsedCappedCorrupt.blocks.filter(b => b.type === 'image').length, 0)
+
+  // 3. Encrypted entries are excluded by canExtractRaster and cannot exhaust the 192-slot pending queue
+  const encRels = []
+  const encSpecs = []
+  const encBody = []
+  for (let i = 0; i < 8; i += 1) {
+    encRels.push(`<Relationship Id="rEnc${i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/enc${i}.png"/>`)
+    encSpecs.push({ name: `word/media/enc${i}.png`, data: TINY_PNG, flags: 0x0801 })
+    encBody.push(`<w:p><w:r><w:drawing><a:blip r:embed="rEnc${i}"/></w:drawing></w:r></w:p>`.repeat(24))
+  }
+  encRels.push('<Relationship Id="rOk" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/ok.png"/>')
+  encSpecs.push({ name: 'word/media/ok.png', data: TINY_PNG })
+  encBody.push('<w:p><w:r><w:drawing><a:blip r:embed="rOk"/></w:drawing></w:r></w:p>')
+  encSpecs.push({
+    name: 'word/_rels/document.xml.rels',
+    data: `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${encRels.join('')}</Relationships>`,
+  })
+  encSpecs.push({
+    name: 'word/document.xml',
+    data: `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+      <w:body>${encBody.join('')}</w:body>
+    </w:document>`,
+  })
+  const parsedEncryptedFlood = await parseDocxBuffer(buildZip(encSpecs))
+  assert.equal(parsedEncryptedFlood.blocks.filter(b => b.type === 'image').length, 1)
+
+  // 4. EPUB trailing text after an inline image that fills block #800 sets truncated=true (whitespace-only stays false)
+  const epub798 = Array.from({ length: 798 }, (_, i) => `<p>Line ${i}</p>`).join('')
+  const makeBoundaryEpub = (tail) => buildZip({
+    'META-INF/container.xml': '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>',
+    'OEBPS/content.opf': `<package xmlns="http://www.idpf.org/2007/opf">
+      <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Boundary</dc:title></metadata>
+      <manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+      <spine><itemref idref="c1"/></spine>
+    </package>`,
+    'OEBPS/a.png': TINY_PNG,
+    'OEBPS/ch1.xhtml': `<html xmlns="http://www.w3.org/1999/xhtml"><body>${epub798}<p>Before <img src="a.png"/>${tail}</p></body></html>`,
+  })
+  const parsedTrailingText = await parseEpubBuffer(makeBoundaryEpub(' After'))
+  assert.equal(parsedTrailingText.blocks.length, 800)
+  assert.equal(parsedTrailingText.blocks[798].type, 'paragraph')
+  assert.equal(parsedTrailingText.blocks[799].type, 'image')
+  assert.equal(parsedTrailingText.truncated, true)
+
+  const parsedTrailingWs = await parseEpubBuffer(makeBoundaryEpub('   '))
+  assert.equal(parsedTrailingWs.blocks.length, 800)
+  assert.equal(parsedTrailingWs.blocks[799].type, 'image')
+  assert.equal(parsedTrailingWs.truncated, false)
+})
+
 test('inflateRawExact validates expectedSize/budget upfront and handles empty & corrupt high-declared-size entries without churn', async () => {
   const messages = {
     overDeclared: 'overDeclared',
