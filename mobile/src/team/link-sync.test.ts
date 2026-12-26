@@ -2191,3 +2191,53 @@ test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wip
   assert.equal(h.openArgs.length, 1, 'foreground wake must not retry ANDROID_RELAY_TLS_REQUIRED')
   assert.equal(scheduledMs.length, timersAfterBg, 'foreground wake must not schedule reconnect timers')
 })
+
+test('useTeamLink clears photoCache on host switch and ignores stale avatar replies from the old host', async (t) => {
+  const hostA = { server: 's-a', hostDeviceId: 'host-a', hostKey: 'ka', name: 'Mac A' }
+  const hostB = { server: 's-b', hostDeviceId: 'host-b', hostKey: 'kb', name: 'Mac B' }
+  let currentHost = 'host-a'
+  const avatarFetches: string[] = []
+  let resolveStaleHostAAvatar: ((val: { ref: string; image: string }) => void) | undefined
+
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      return {
+        revision: 1,
+        bots: [
+          { id: 'b1', name: 'Chief', avatar: { imageRef: 'shared-ref' } },
+          ...(currentHost === 'host-a' ? [{ id: 'b2', name: 'Slow', avatar: { imageRef: 'slow-ref' } }] : []),
+        ],
+      } as TeamState
+    },
+    async onRawCallBot(endpoint, payload) {
+      if (endpoint !== 'avatar') return {}
+      const botId = (payload as { botId?: string }).botId ?? ''
+      avatarFetches.push(`${currentHost}:${botId}`)
+      if (botId === 'b2') {
+        return await new Promise(resolve => { resolveStaleHostAAvatar = resolve })
+      }
+      return { ref: 'shared-ref', image: `img-from-${currentHost}` }
+    },
+  })
+  t.after(h.cleanup)
+
+  h.render(hostA)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const teamA = h.render(hostA).team as TeamState
+  assert.equal(teamA.bots[0].avatar?.image, 'img-from-host-a')
+  assert.deepEqual(avatarFetches, ['host-a:b1', 'host-a:b2'])
+
+  // Switch to host B: photoCache clears, so `shared-ref` fetches host B's image rather than reusing host A's.
+  currentHost = 'host-b'
+  h.render(hostB)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const teamB = h.render(hostB).team as TeamState
+  assert.equal(teamB.bots[0].avatar?.image, 'img-from-host-b')
+  assert.deepEqual(avatarFetches, ['host-a:b1', 'host-a:b2', 'host-b:b1'])
+
+  // Late avatar response from host A must be ignored and must not overwrite host B's state or cache.
+  resolveStaleHostAAvatar?.({ ref: 'shared-ref', image: 'poison-from-host-a' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const teamBAfterStale = h.render(hostB).team as TeamState
+  assert.equal(teamBAfterStale.bots[0].avatar?.image, 'img-from-host-b')
+})
