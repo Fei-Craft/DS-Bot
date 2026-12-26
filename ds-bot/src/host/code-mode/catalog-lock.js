@@ -215,6 +215,14 @@ export class SessionCatalogLock {
     return this._invalidations.get(String(sessionId ?? '')) ?? null
   }
 
+  forgetSession(sessionId) {
+    const key = String(sessionId ?? '')
+    const removedLock = this._locks.delete(key)
+    const removedUnlocked = this._unlocked.delete(key)
+    const removedInvalidation = this._invalidations.delete(key)
+    return removedLock || removedUnlocked || removedInvalidation
+  }
+
   clear() {
     this._locks.clear()
     this._unlocked.clear()
