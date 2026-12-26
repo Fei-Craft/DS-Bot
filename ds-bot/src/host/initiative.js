@@ -63,6 +63,8 @@ const span = (ms) => {
   return hours < 48 ? `${hours} h` : `${Math.round(hours / 2.4) / 10} days`
 }
 
+const sentence = (start, list, end = '') => (list.length > 0 ? [`${start}: ${list.join('; ')}.${end}`] : [])
+
 const NOTHING_TO_SAY = 'reply with exactly [PASS]; the user then sees nothing'
 
 // The part of a Bot's prompt that makes the duty its own (prompt.js). It stands there and not
@@ -81,12 +83,16 @@ export const dutyRules = duty => [
   'An event or a result that belongs to this is yours to handle the same way.',
 ].join('\n')
 
-export const ownTimeText = ({ plan, done = [], question, watches = [] } = {}) => [
+// `asked`: what the user was asked for with a card and has not given yet. `watches`: `watchesFor`.
+export const ownTimeText = ({ plan, done = [], question, asked = [], watches = [] } = {}) => [
   ...(plan ? [`What you planned for your next look: ${plan}`] : []),
   plan ? 'See how that stands now and go on with it, or with what matters more by now.' : 'Look at what you take care of and do the next thing.',
   ...(done.length > 0 ? [`What you handed over last:\n${done.map(entry => `- ${entry.when} ${entry.text}`).join('\n')}`] : []),
   ...(question ? [`The user has not answered your question yet: "${question}". Leave it open: ask nothing new, and go on with what does not depend on it.`] : []),
-  watches.length > 0 ? `What wakes you when something happens: ${watches.join('; ')}.` : 'You watch nothing yet, so nothing wakes you when something happens here.',
+  ...(asked.length > 0 ? [`You asked the user for this, and they have not answered yet: ${asked.join('; ')}. Do not ask again, and go on with what works without it.`] : []),
+  ...(watches.length === 0 ? ['You watch nothing yet, so nothing wakes you when something happens here.'] : []),
+  ...sentence('What wakes you when something happens', watches.filter(watch => watch.fails === undefined).map(watch => watch.name)),
+  ...sentence('These watches do not work, so they do not wake you', watches.filter(watch => watch.fails !== undefined).map(watch => `${watch.name}: ${watch.fails}`), ' Set right or unwatch those you set, and watch where else it shows.'),
   'If nothing is worth their time now, your whole reply is [PASS], without a word on what you looked at.',
 ].join('\n\n')
 
@@ -454,6 +460,17 @@ export function install(rt) {
     else delete bot.pace.next
   }
 
+  // The cards for a connection, a secret or a mail that still wait for the user in the Bot's chat.
+  function askedFor(bot) {
+    const chat = rt.chatOf(bot.id)
+    const waiting = (map, name) => (rt.own(map, bot.id) ?? []).filter(request => request.status === 'pending' && request.sessionId === chat).map(name)
+    return [
+      ...waiting(state.connectorRequests, request => `to connect ${request.name}`),
+      ...waiting(state.secretRequests, request => `the secret ${request.name}`),
+      ...waiting(state.mailRequests, request => `to send the mail "${request.subject}"`),
+    ]
+  }
+
   function textFor(bot, back, look, now) {
     if (back !== undefined) return comeBackText(back, now)
     if (bot.duty.text === '') return findDutyText()
@@ -461,6 +478,7 @@ export function install(rt) {
       plan: look?.for,
       done: (bot.pace.done ?? []).map(({ at, text }) => ({ when: clock(at), text })),
       question: rt.own(state.questions, rt.chatOf(bot.id))?.question,
+      asked: askedFor(bot),
       watches: rt.watchesFor?.(bot.id),
     })
   }

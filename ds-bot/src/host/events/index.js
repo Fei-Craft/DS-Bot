@@ -16,6 +16,7 @@ import { createEventLedger, MAX_EVENT_PAYLOAD_BYTES, normalizeEventPayload, slic
 import { createProbeRunner, EXTERNAL_WATCH_KINDS } from './probes.js'
 import { createEventRouter, normalizeMode, WATCH_KIND_SET } from './router.js'
 import { registerWatchTools } from './tools.js'
+import { headOf } from '../text.js'
 
 const LOCK_SYNC_MS = 5_000
 const PAUSE_ALERTS_MAX = 40
@@ -1286,8 +1287,12 @@ export function install(rt) {
     if (state === 'on') void rt.save().catch(() => {})
   }
 
-  // What wakes a Bot in its chat, by name.
-  const watchesFor = botId => router.listWatches({ status: 'active', targetKey: `bot:${botId}` }).map(watch => `${watch.name} (${watch.kind})`)
+  // What is set to wake a Bot in its chat, by name. `fails`: why it cannot at the moment. One
+  // that was switched off is left out.
+  const watchesFor = botId => router.listWatches({ targetKey: `bot:${botId}` }).filter(watch => watch.status !== 'disabled' && watch.status !== 'completed').map((watch) => {
+    const fails = watch.status === 'active' ? (watch.kind === 'mail' ? probes.mailBlocked(watch) : undefined) : headOf(watch.lastError || watch.pauseReason || watch.status, 140)
+    return { name: `${watch.name} (${watch.kind})`, ...(fails === undefined ? {} : { fails }) }
+  })
 
   Object.assign(rt, {
     eventsIngest,

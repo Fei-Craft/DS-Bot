@@ -990,6 +990,40 @@ test('a look says what wakes the Bot already, and what it does in a folder it wa
   assert.equal((await events.pollWatch(asked.id, { manual: true })).emitted, 1)
 })
 
+test('a Bot is told when a watch cannot wake it, instead of counting on it', async (t) => {
+  const host = await start(t, { bot: CARES, times: { quietMs: 5 } })
+  const { router } = host.rt.events
+  const { state } = host.rt
+  const mail = () => host.call('watch', { kind: 'mail', name: 'The inbox' })
+  const next = async () => { host.say('b', '[PASS]'); host.end('b'); host.bot().pace.look.at = Date.now(); return (await host.look()).content[0].text }
+  await host.look()
+  // Without a mailbox it would never fire.
+  await assert.rejects(mail(), /No mailbox is connected, so this would never wake you\..*request_connector/)
+  assert.deepEqual(router.listWatches({ isUser: true }), [])
+  assert.match(await next(), /You watch nothing yet/)
+  // What it asked the user for is not asked for again while the card waits.
+  state.connectorRequests = { b: [{ id: 'r1', sessionId: 'b', connectorId: 'mail', name: 'Mail', status: 'pending' }, { id: 'r0', sessionId: 'b', connectorId: 'x', name: 'X', status: 'canceled' }] }
+  state.secretRequests = { b: [{ id: 'r2', sessionId: 'b', name: 'BUILD_KEY', status: 'pending' }, { id: 'r3', sessionId: 'gb', name: 'GROUP_KEY', status: 'pending' }] }
+  assert.match(await next(), /they have not answered yet: to connect Mail; the secret BUILD_KEY\. Do not ask again/)
+  state.connectorRequests = {}; state.secretRequests = {}
+  // With one it does, until the mailbox is taken away.
+  state.connectors = { mail: { accounts: { m1: { id: 'm1', address: 'me@example.com', provider: 'imap', auth: 'password' } } } }
+  await mail()
+  assert.match(await next(), /What wakes you when something happens: The inbox \(mail\)\.\n/)
+  state.connectors.mail.accounts = {}
+  const without = await next()
+  assert.match(without, /These watches do not work, so they do not wake you: The inbox \(mail\): no mailbox is connected\./)
+  assert.doesNotMatch(without, /What wakes you|You watch nothing yet/)
+  // One that stopped after errors says why, one the user switched off is not mentioned.
+  await host.call('watch', { kind: 'session', name: 'The checks', config: { botId: 'a' } })
+  const [inbox, checks] = ['The inbox', 'The checks'].map(name => router.listWatches({ isUser: true }).find(watch => watch.name === name).id)
+  router.pauseWatch(checks, 'consecutive_errors', { status: 'error', lastError: 'GitHub API returned 404' })
+  router.toggleWatch(inbox, false, { isUser: true })
+  const stopped = await next()
+  assert.match(stopped, /do not wake you: The checks \(session\): GitHub API returned 404\./)
+  assert.doesNotMatch(stopped, /The inbox/)
+})
+
 test('what the user changes while the Bot looks is looked at next, however that turn ends', async (t) => {
   for (const [name, ends] of [
     ['failed', host => host.end('b', { kind: 'error', error: { message: 'x' } })],

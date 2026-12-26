@@ -508,6 +508,14 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     return { allowed: true }
   }
 
+  // Why a Mail Watch that is on sees no mail. A poll skips it then and calls that no error.
+  function mailBlocked({ target, createdBy }) {
+    const access = checkMailOffForAccess({ target, createdBy })
+    if (!access.allowed) return access.reason
+    if (typeof eventsCfg().mailSearch === 'function' || rt.mailView === undefined) return undefined
+    return rt.mailView().accounts.length === 0 ? 'no mailbox is connected' : undefined
+  }
+
   function verifyWatchEnable(watchObj, { isUser = true, callerBotId } = {}) {
     if (!watchObj) return
     if (watchObj.kind === 'mail') {
@@ -850,6 +858,10 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       const mailAccess = checkMailOffForAccess({ target: ctx.target, createdBy: creator })
       if (!mailAccess.allowed) {
         throw forbidden(mailAccess.reason)
+      }
+      // A Bot would count on it. The user may set one up before they connect the mailbox.
+      if (ctx.isUser === false && !ctx.existing && mailBlocked({ target: ctx.target, createdBy: creator }) !== undefined) {
+        throw invalid('No mailbox is connected, so this would never wake you. When you cannot do without mail, ask the user for it with request_connector (id "mail"); otherwise watch where else it shows, or come_back.')
       }
       const folder = String(cfg.folder ?? 'INBOX').trim().slice(0, 80) || 'INBOX'
       const account = typeof cfg.account === 'string' && cfg.account.trim() !== '' ? cfg.account.trim().slice(0, 120) : ''
@@ -2420,6 +2432,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
 
   return {
     validateConfig,
+    mailBlocked,
     verifyWatchEnable,
     verifyWatchSecretAtRuntime,
     assertSafeFolderPath,
