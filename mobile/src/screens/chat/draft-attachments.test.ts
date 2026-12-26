@@ -7,6 +7,7 @@ import {
   HOST_STAGED_DISK_QUOTA_BYTES,
   HOST_STAGED_MEMORY_QUOTA_BYTES,
   HOST_STAGED_TTL_MS,
+  abortHostStagedAttachment,
   abortOutboxAttachments,
   clearAllDraftAttachments,
   clearHostDraftAttachments,
@@ -18,6 +19,8 @@ import {
   hostAttachmentCount,
   hostOutboxAttachmentCount,
   hostTeardownGeneration,
+  isOutboxAttachmentTracked,
+  markOutboxAttachmentStaged,
   onClearAllDraftAttachments,
   pendingHostAbortCount,
   pruneExpiredOutbox,
@@ -1145,9 +1148,151 @@ test('pruneExpiredOutbox releases entries past 30-min TTL and abortOutboxAttachm
 test('Chat.tsx deliver guards teardown generation, outbox quota rejection, failure abort, and post-readChat outbox presence', () => {
   const src = readFileSync(new URL('../Chat.tsx', import.meta.url), 'utf8')
   assert.match(src, /const startGen = hostTeardownGeneration\(hostId\)/)
-  assert.match(src, /if \(inflightAbort\?\.signal\.aborted \|\| tornDown\(\)\)/)
+  assert.match(src, /if \(inflightAbort\?\.signal\.aborted \|\| tornDown\(\) \|\| !isOutboxAttachmentTracked\(att\)\)/)
   assert.match(src, /const tracked = trackOutboxAttachments\([\s\S]*?if \(!tracked\.ok\)/)
+  assert.match(src, /abortStaged: \(target\) => abortHostStagedAttachment\(hostId, target, call\)/)
+  assert.match(src, /markOutboxAttachmentStaged\(att, stagedId\)/)
   assert.match(src, /await readChat\(call, kind, id\)[\s\S]*?if \(!outboxOf\(key\)\.some\(o => o\.item\.localId === localId\)\)/)
   assert.match(src, /void abortOutboxAttachments\(hostId, entry\.attachments, call, false\)/)
+})
+
+test('pruneExpiredOutbox does not expire uncommitted in-flight uploads, anchors TTL to commit time, and aborts host on expiry', async () => {
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  const hostA = 'host-a'
+  const chatA = `${hostA}:bot:a`
+
+  let online = false
+  const sentAborts: Array<Record<string, unknown>> = []
+  const call: AttachmentCall = async (endpoint, payload) => {
+    if (endpoint === 'stage-upload-abort') {
+      if (!online) throw new Error('offline')
+      sentAborts.push(payload as Record<string, unknown>)
+    }
+    return {}
+  }
+
+  const { uploads, baseOptions } = createHarness()
+  const opts = { ...baseOptions, call, abortFn: undefined }
+
+  const item = makeItem('slow-50m', { kind: 'file', size: 50 * 1024 * 1024 })
+  enqueueDraftAttachments(chatA, [item], opts)
+  await flush()
+  assert.equal(uploads.length, 1)
+
+  // Send while pre-upload is still in flight (not yet committed on host).
+  const taken = takeDraftAttachments(chatA)
+  assert.equal(taken.length, 1)
+  assert.equal(isOutboxAttachmentTracked(taken[0]!), true)
+
+  // Even 31 minutes after takeDraftAttachments, an uncommitted in-flight upload must NOT be pruned.
+  const t0 = Date.now()
+  pruneExpiredOutbox(t0 + HOST_STAGED_TTL_MS + 60_000)
+  assert.equal(hostOutboxAttachmentCount(hostA), 1)
+  assert.equal(isOutboxAttachmentTracked(taken[0]!), true)
+
+  // Upload commits at t0 + 29 minutes: TTL is anchored to commit time (t0 + 29m -> t0 + 59m).
+  const commitAt = t0 + 29 * 60 * 1000
+  markOutboxAttachmentStaged(taken[0]!, 'staged-slow-50m', commitAt)
+
+  // At t0 + 31m (only 2m after commit), must still be tracked and occupy quota.
+  pruneExpiredOutbox(t0 + 31 * 60 * 1000)
+  assert.equal(hostOutboxAttachmentCount(hostA), 1)
+  assert.equal(isOutboxAttachmentTracked(taken[0]!), true)
+
+  // At commitAt + 30m + 1s, entry expires: removed from inflightOutbox, local file preserved,
+  // and abort is queued for reconnect because the host link is currently offline.
+  pruneExpiredOutbox(commitAt + HOST_STAGED_TTL_MS + 1_000)
+  await flush()
+  assert.equal(hostOutboxAttachmentCount(hostA), 0)
+  assert.equal(isOutboxAttachmentTracked(taken[0]!), false)
+  assert.equal(taken[0]!.stagedId, undefined)
+  assert.equal(item.cleaned, false)
+  assert.equal(pendingHostAbortCount(hostA), 1)
+
+  // Reconnect flushes the expired outbox abort to the host.
+  online = true
+  await flushPendingHostAborts(hostA, call)
+  assert.equal(pendingHostAbortCount(hostA), 0)
+  assert.deepEqual(sentAborts, [{ uploadId: undefined, id: 'staged-slow-50m' }])
+
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+})
+
+test('uploadAttachment routes late-resolving aborts through abortStaged into pendingHostAborts when offline', async () => {
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  const hostA = 'host-a'
+
+  let online = false
+  const sentAborts: Array<Record<string, unknown>> = []
+  let resolveChunkStart!: (v: { uploadId: string; offset: number }) => void
+  let resolveFastStart!: (v: { id: string; size: number }) => void
+
+  const call: AttachmentCall = async (endpoint, payload) => {
+    if (endpoint === 'stage-upload-start') {
+      const p = payload as { final?: boolean }
+      if (p.final) return await new Promise(r => { resolveFastStart = r })
+      return await new Promise(r => { resolveChunkStart = r })
+    }
+    if (endpoint === 'stage-upload-abort') {
+      if (!online) throw new Error('link/offline')
+      sentAborts.push(payload as Record<string, unknown>)
+    }
+    return {}
+  }
+
+  // 1. Chunked upload aborted before stage-upload-start returns while link is offline.
+  const chunkAbort = new AbortController()
+  const chunkItem = makeItem('late-chunk', {
+    kind: 'file',
+    size: 512 * 1024,
+    readSlice: async (_o, len) => new Uint8Array(len),
+  })
+  const chunkPromise = uploadAttachment(chunkItem, {
+    call,
+    canChunkUpload: true,
+    signal: chunkAbort.signal,
+    abortStaged: (target) => abortHostStagedAttachment(hostA, target, call),
+  })
+  await flush()
+  chunkAbort.abort()
+  await assert.rejects(chunkPromise, /Upload aborted/)
+  resolveChunkStart({ uploadId: 'late-up-offline', offset: 256 * 1024 })
+  await flush()
+  assert.equal(sentAborts.length, 0)
+  assert.equal(pendingHostAbortCount(hostA), 1)
+
+  // 2. 1-RTT fast upload aborted before stage-upload-start returns while link is offline.
+  const fastAbort = new AbortController()
+  const fastItem = makeItem('late-fast', {
+    kind: 'image',
+    size: 1024,
+    readSlice: async (_o, len) => new Uint8Array(len),
+  })
+  const fastPromise = uploadAttachment(fastItem, {
+    call,
+    canChunkUpload: true,
+    signal: fastAbort.signal,
+    abortStaged: (target) => abortHostStagedAttachment(hostA, target, call),
+  })
+  await flush()
+  fastAbort.abort()
+  await assert.rejects(fastPromise, /Upload aborted/)
+  resolveFastStart({ id: 'late-staged-offline', size: 1024 })
+  await flush()
+  assert.equal(pendingHostAbortCount(hostA), 2)
+
+  // 3. Reconnect flushes both late aborts to the host.
+  online = true
+  await flushPendingHostAborts(hostA, call)
+  assert.equal(pendingHostAbortCount(hostA), 0)
+  assert.deepEqual(sentAborts, [
+    { uploadId: 'late-up-offline', id: undefined },
+    { uploadId: undefined, id: 'late-staged-offline' },
+  ])
+
+  clearPendingHostAborts()
 })
 

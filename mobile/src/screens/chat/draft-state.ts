@@ -27,10 +27,38 @@ export function chatDraftsVersion(): number {
 }
 
 export function hostIdOfChatKey(chatKey: string): string {
-  const match = chatKey.match(/^(.*?):(?:bot|room|agent):/)
+  const match = chatKey.match(/^(.*?):(?:bot|room|agent|inbox):/)
   if (match !== null) return match[1]
   const colon = chatKey.indexOf(':')
   return colon >= 0 ? chatKey.slice(0, colon) : ''
+}
+
+// Resolves which external draft Map an Inbox row writes to.
+// Room cards and bot main-session cards share the chat's Map so unfinished input
+// carries across "Open in chat"; background-task question/view cards use an
+// isolated `:inbox:${sessionId}` Map so ChatView's keepDrafts on the bot's main
+// chat Map cannot evict them while the Inbox modal sits over ChatView.
+export function inboxRowDraftKey(
+  hostId: string,
+  row: { kind: string; roomId?: string; botId?: string; sessionId?: string },
+  botSessionId?: string,
+  target?: { kind: 'bot' | 'room'; id: string } | null,
+): string | null {
+  if (hostId === '') return null
+  if (row.kind === 'question' || row.kind === 'view') {
+    if (row.roomId !== undefined && row.roomId !== '') return `${hostId}:room:${row.roomId}`
+    if (
+      row.botId !== undefined
+      && row.botId !== ''
+      && botSessionId !== undefined
+      && botSessionId !== ''
+      && row.sessionId === botSessionId
+    ) {
+      return `${hostId}:bot:${row.botId}`
+    }
+    if (row.sessionId !== undefined && row.sessionId !== '') return `${hostId}:inbox:${row.sessionId}`
+  }
+  return target !== null && target !== undefined ? `${hostId}:${target.kind}:${target.id}` : null
 }
 
 export function draftsForChat(chatKey: string, limit = CARD_DRAFTS_KEPT): Drafts {
@@ -135,5 +163,23 @@ export function clearDrafts(drafts: Drafts | null, prefix: string | undefined): 
 export function keepDrafts(drafts: Drafts, kind: string, waiting: string[]): void {
   for (const key of [...drafts.keys()]) {
     if (key.startsWith(kind) && !waiting.some(prefix => under(key, prefix))) drafts.delete(key)
+  }
+}
+
+// Prunes settled drafts of one kind across cached per-chat Maps belonging to hostId.
+// When inboxOnly is true, only isolated `:inbox:` Maps are pruned so ChatView's
+// inline view drafts in `:bot:`/`:room:` Maps are not disturbed.
+export function keepHostDrafts(
+  hostId: string,
+  kind: string,
+  waiting: string[],
+  options?: { inboxOnly?: boolean },
+): void {
+  if (hostId === '') return
+  const inboxPrefix = `${hostId}:inbox:`
+  for (const [key, map] of chatDrafts.entries()) {
+    if (hostIdOfChatKey(key) !== hostId) continue
+    if (options?.inboxOnly === true && !key.startsWith(inboxPrefix)) continue
+    keepDrafts(map, kind, waiting)
   }
 }

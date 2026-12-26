@@ -33,8 +33,11 @@ import { splitChatViews, viewFocusKey, viewReminderLabel } from './chat/inline-v
 import { learningForChat } from './chat/learning.ts'
 import { Composer, type DraftAttachment } from './chat/composer.tsx'
 import {
+  abortHostStagedAttachment,
   abortOutboxAttachments,
   hostTeardownGeneration,
+  isOutboxAttachmentTracked,
+  markOutboxAttachmentStaged,
   onClearAllDraftAttachments,
   releaseOutboxAttachments,
   trackOutboxAttachments,
@@ -659,8 +662,8 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         if (stagedId === undefined && inflight !== undefined) {
           try {
             stagedId = (await inflight).id
-            handle.stagedId = stagedId
-            att.stagedId = stagedId
+            if (!isOutboxAttachmentTracked(att)) throw new Error('Cancelled')
+            markOutboxAttachmentStaged(att, stagedId)
           } catch (err) {
             // Clear stale handle/snapshot so a fallback upload records the pool of the
             // fresh upload below, or release quota immediately if aborted or torn down.
@@ -670,7 +673,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
             att.uploadId = undefined
             att.pool = undefined
             att.stagedBytes = undefined
-            if (inflightAbort?.signal.aborted || tornDown()) {
+            if (inflightAbort?.signal.aborted || tornDown() || !isOutboxAttachmentTracked(att)) {
               releaseOutboxAttachments([att])
               throw err
             }
@@ -680,7 +683,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           abortAbandoned()
           return
         }
-        if (tornDown()) throw new Error('Cancelled')
+        if (tornDown() || !isOutboxAttachmentTracked(att)) throw new Error('Cancelled')
         if (stagedId === undefined) {
           const tracked = trackOutboxAttachments(key, [att], { call, canChunkUpload, translate: t })
           if (!tracked.ok) {
@@ -695,16 +698,17 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
               callBinary,
               canChunkUpload,
               signal: abort.signal,
+              abortStaged: (target) => abortHostStagedAttachment(hostId, target, call),
               onUploadId: (uploadId) => {
                 handle.uploadId = uploadId
                 att.uploadId = uploadId
               },
             })
             stagedId = uploaded.id
-            handle.stagedId = stagedId
             handle.uploadId = undefined
-            att.stagedId = stagedId
             att.uploadId = undefined
+            if (!isOutboxAttachmentTracked(att)) throw new Error('Cancelled')
+            markOutboxAttachmentStaged(att, stagedId)
           } catch (err) {
             handle.uploadId = undefined
             att.uploadId = undefined
@@ -720,7 +724,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           abortAbandoned()
           return
         }
-        if (tornDown()) throw new Error('Cancelled')
+        if (tornDown() || !isOutboxAttachmentTracked(att)) throw new Error('Cancelled')
         if (att.item.kind === 'image') images.push(stagedId)
         else files.push(stagedId)
       }
@@ -729,7 +733,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         abortAbandoned()
         return
       }
-      if (tornDown()) throw new Error('Cancelled')
+      if (tornDown() || entry.attachments.some(att => !isOutboxAttachmentTracked(att))) throw new Error('Cancelled')
       // A poll can show the host's copy before send returns. Keep the first
       // attempt's baseline across retries, including a lost acknowledgment.
       if (entry.attempt === undefined) {
@@ -738,7 +742,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           abortAbandoned()
           return
         }
-        if (tornDown()) throw new Error('Cancelled')
+        if (tornDown() || entry.attachments.some(att => !isOutboxAttachmentTracked(att))) throw new Error('Cancelled')
         const attempt = sendBaseline(before.items, pageWindow(kind, before))
         setOutbox(key, list => list.map(o => o.item.localId === localId ? { ...o, attempt } : o))
       }

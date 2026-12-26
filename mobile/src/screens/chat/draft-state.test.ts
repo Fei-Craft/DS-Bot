@@ -10,7 +10,9 @@ import {
   draftsForChat,
   hasChatDrafts,
   hostIdOfChatKey,
+  inboxRowDraftKey,
   keepDrafts,
+  keepHostDrafts,
   subscribeChatDrafts,
   viewDraftIdentity,
   viewDraftKey,
@@ -181,5 +183,73 @@ test('ChatView uses external per-chat drafts, keeps secrets local, and unifies v
   assert.match(read('./items.tsx'), /draftId=\{rowKey\}/)
   assert.match(read('./pending-cards.tsx'), /viewDraftIdentity\(spec\.view, 'tail'\)/)
   assert.match(read('../NeedsYou.tsx'), /viewDraftIdentity\(view, 'tail'\)/)
+  assert.match(read('../NeedsYou.tsx'), /inboxRowDraftKey\(hostId, row, bot\?\.sessionId, target\)/)
+  assert.match(read('../NeedsYou.tsx'), /keepHostDrafts\(hostId, 'question:'/)
   assert.match(read('./view.tsx'), /viewDraftKey\(sessionId, \{ id \}, draftId\)/)
+})
+
+test('inbox background task cards use isolated :inbox: maps so ChatView keepDrafts cannot evict them', () => {
+  clearAllChatDrafts()
+  const hostId = 'host-a'
+  const botTarget = { kind: 'bot' as const, id: 'botA' }
+  const roomTarget = { kind: 'room' as const, id: 'room1' }
+
+  // Background task question/view (sessionId differs from bot main session) gets isolated :inbox: key.
+  const taskQuestionKey = inboxRowDraftKey(
+    hostId,
+    { kind: 'question', botId: 'botA', sessionId: 'task-s1' },
+    'main-s1',
+    botTarget,
+  )
+  assert.equal(taskQuestionKey, 'host-a:inbox:task-s1')
+  assert.equal(hostIdOfChatKey(taskQuestionKey!), 'host-a')
+
+  const taskViewKey = inboxRowDraftKey(
+    hostId,
+    { kind: 'view', botId: 'botA', sessionId: 'task-s2' },
+    'main-s1',
+    botTarget,
+  )
+  assert.equal(taskViewKey, 'host-a:inbox:task-s2')
+
+  // Main-session bot card and room card still share their chat's Map.
+  assert.equal(
+    inboxRowDraftKey(hostId, { kind: 'question', botId: 'botA', sessionId: 'main-s1' }, 'main-s1', botTarget),
+    'host-a:bot:botA',
+  )
+  assert.equal(
+    inboxRowDraftKey(hostId, { kind: 'question', botId: 'botA', roomId: 'room1', sessionId: 'room-s1' }, 'main-s1', roomTarget),
+    'host-a:room:room1',
+  )
+
+  // Write drafts into both main chat Map and background task Map.
+  const mainDrafts = draftsForChat('host-a:bot:botA')
+  mainDrafts.set('question:main-s1:q-main/custom', 'main answer')
+  mainDrafts.set('view:main-s1:inline-row-1/form', { note: 'inline draft' })
+
+  const taskDrafts = draftsForChat(taskQuestionKey!)
+  taskDrafts.set('question:task-s1:q-task/custom', 'task answer')
+  const taskViewDrafts = draftsForChat(taskViewKey!)
+  taskViewDrafts.set('view:task-s2:tail/form', { step: 2 })
+
+  // ChatView running keepDrafts on the bot's main Map only affects mainDrafts, not taskDrafts.
+  keepDrafts(mainDrafts, 'question:', [])
+  assert.equal(mainDrafts.has('question:main-s1:q-main/custom'), false)
+  assert.equal(taskDrafts.get('question:task-s1:q-task/custom'), 'task answer')
+
+  // NeedsYou keepHostDrafts prunes settled questions across host maps and settled views in :inbox: maps
+  // without clobbering ChatView's inline views in :bot: maps.
+  keepHostDrafts(hostId, 'question:', ['question:task-s1:q-task'])
+  assert.equal(taskDrafts.get('question:task-s1:q-task/custom'), 'task answer')
+  keepHostDrafts(hostId, 'question:', [])
+  assert.equal(taskDrafts.has('question:task-s1:q-task/custom'), false)
+
+  keepHostDrafts(hostId, 'view:', [], { inboxOnly: true })
+  assert.equal(taskViewDrafts.has('view:task-s2:tail/form'), false)
+  assert.deepEqual(mainDrafts.get('view:main-s1:inline-row-1/form'), { note: 'inline draft' })
+
+  // Host switch clears isolated :inbox: maps as well.
+  clearHostDrafts(hostId)
+  assert.equal(hasChatDrafts(taskQuestionKey!), false)
+  assert.equal(hasChatDrafts(taskViewKey!), false)
 })

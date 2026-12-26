@@ -22,6 +22,7 @@ export type AttachmentQuotaPool = 'memory' | 'disk'
 export interface DraftAttachmentHandle {
   uploadId?: string
   stagedId?: string
+  stagedAt?: number
   abort?: AbortController
   promise?: Promise<UploadedStage>
 }
@@ -75,6 +76,7 @@ interface InflightOutboxEntry {
   pool: AttachmentQuotaPool
   stagedBytes: number
   trackedAt: number
+  committedAt?: number
   call?: AttachmentCall
   abortFn?: AttachmentAbortFn
 }
@@ -239,16 +241,56 @@ function sendAbortWithRetry(
   })
 }
 
+export function abortHostStagedAttachment(
+  hostId: string,
+  target: { uploadId?: string; id?: string },
+  call?: AttachmentCall,
+  abortFn?: AttachmentAbortFn,
+): Promise<void> {
+  return sendAbortWithRetry(hostId, target, call, abortFn)
+}
+
+export function isOutboxAttachmentTracked(attachment: DraftAttachment): boolean {
+  return inflightOutbox.has(attachment)
+}
+
+export function markOutboxAttachmentStaged(
+  attachment: DraftAttachment,
+  stagedId: string,
+  now = Date.now(),
+): void {
+  attachment.stagedId = stagedId
+  if (attachment.handle !== undefined) {
+    attachment.handle.stagedId = stagedId
+    attachment.handle.stagedAt = now
+  }
+  const info = inflightOutbox.get(attachment)
+  if (info !== undefined) {
+    info.committedAt = now
+    info.trackedAt = now
+  }
+}
+
+function hasActiveInflightUpload(attachment: DraftAttachment): boolean {
+  return Boolean(
+    attachment.handle?.promise
+    ?? attachment.promise
+    ?? attachment.handle?.uploadId
+    ?? attachment.uploadId
+    ?? (attachment.status === 'uploading' ? true : undefined),
+  )
+}
+
 export function pruneExpiredOutbox(now = Date.now()): void {
   for (const [attachment, info] of [...inflightOutbox.entries()]) {
-    if (now - info.trackedAt < HOST_STAGED_TTL_MS) continue
+    const committedAt = info.committedAt ?? attachment.handle?.stagedAt
+    if (committedAt === undefined && hasActiveInflightUpload(attachment)) continue
+    const referenceTime = committedAt ?? info.trackedAt
+    if (now - referenceTime < HOST_STAGED_TTL_MS) continue
     inflightOutbox.delete(attachment)
-    attachment.stagedId = undefined
-    attachment.pool = undefined
-    attachment.stagedBytes = undefined
-    if (attachment.handle !== undefined) {
-      attachment.handle.stagedId = undefined
-    }
+    // Abort any host-side staged entry or in-flight upload (queuing for reconnect
+    // if offline) while keeping local cached files intact so the user can retry.
+    void abortAndCleanup(attachment, info.call, info.abortFn, false, info.hostId)
   }
 }
 
@@ -312,6 +354,7 @@ function abortAndCleanup(
   if (attachment.handle !== undefined) {
     attachment.handle.uploadId = undefined
     attachment.handle.stagedId = undefined
+    attachment.handle.stagedAt = undefined
     attachment.handle.promise = undefined
   }
   attachment.uploadId = undefined
@@ -610,6 +653,7 @@ function pumpUploads(): void {
       callBinary: transport.callBinary,
       canChunkUpload,
       signal: abort.signal,
+      abortStaged: (target) => sendAbortWithRetry(chatEntry.hostId, target, transport.call, abortFn),
       onUploadId: (uploadId) => {
         handle.uploadId = uploadId
         patchAttachment(job.chatKey, job.id, { uploadId })
@@ -636,7 +680,17 @@ function pumpUploads(): void {
         if (staged.id) void sendAbortWithRetry(chatEntry.hostId, { id: staged.id }, transport.call, abortFn)
         return
       }
+      const committedAt = Date.now()
       handle.stagedId = staged.id
+      handle.stagedAt = committedAt
+      // If this attachment was already handed off to inflightOutbox while uploading,
+      // anchor its 30-min host TTL to the actual host commit timestamp.
+      for (const [outboxAttachment, info] of inflightOutbox.entries()) {
+        if (outboxAttachment.handle === handle) {
+          info.committedAt = committedAt
+          info.trackedAt = committedAt
+        }
+      }
       patchAttachment(job.chatKey, job.id, { status: 'ready', progress: 1, stagedId: staged.id, uploadId: undefined })
     }, (failure) => {
       handle.uploadId = undefined
@@ -777,12 +831,15 @@ export function trackOutboxAttachments(
   for (const { attachment, prev, pool, stagedBytes } of planned) {
     attachment.pool = pool
     attachment.stagedBytes = stagedBytes
+    const hasStagedId = Boolean(attachment.handle?.stagedId ?? attachment.stagedId)
+    const committedAt = prev?.committedAt ?? attachment.handle?.stagedAt ?? (hasStagedId ? now : undefined)
     inflightOutbox.set(attachment, {
       hostId,
       kind: attachment.item.kind,
       pool,
       stagedBytes,
       trackedAt: prev?.trackedAt ?? now,
+      committedAt,
       call: transport?.call ?? prev?.call,
       abortFn: transport?.abortFn ?? prev?.abortFn,
     })
@@ -1093,12 +1150,15 @@ export function takeDraftAttachments(chatKey: string): DraftAttachment[] {
     const stagedBytes = attachmentStagedBytesOf(attachment, chatEntry.transport.canChunkUpload)
     attachment.pool = pool
     attachment.stagedBytes = stagedBytes
+    const hasStagedId = Boolean(attachment.handle?.stagedId ?? attachment.stagedId)
+    const committedAt = attachment.handle?.stagedAt ?? (hasStagedId ? now : undefined)
     inflightOutbox.set(attachment, {
       hostId: chatEntry.hostId,
       kind: attachment.item.kind,
       pool,
       stagedBytes,
       trackedAt: now,
+      committedAt,
       call: chatEntry.transport.call,
       abortFn: chatEntry.transport.abortFn,
     })

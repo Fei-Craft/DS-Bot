@@ -38,7 +38,16 @@ import {
   learningTitle,
   secretTitle,
 } from './chat/pending-cards.tsx'
-import { DraftProvider, keepDrafts, useChatDrafts, viewDraftIdentity, viewDraftKey, type Drafts } from './chat/draft-state.ts'
+import {
+  DraftProvider,
+  inboxRowDraftKey,
+  keepDrafts,
+  keepHostDrafts,
+  useChatDrafts,
+  viewDraftIdentity,
+  viewDraftKey,
+  type Drafts,
+} from './chat/draft-state.ts'
 import { createSensitiveWipeRegistry, SensitiveWipeProvider } from './chat/sensitive-wipe.ts'
 import { cleanPreview } from './chat/settled.ts'
 import { ViewBlueprintBody } from './chat/view.tsx'
@@ -456,9 +465,15 @@ export function NeedsYou({ onOpen, onOpenConnector }: {
     .filter((key): key is string => key !== undefined)
   const viewDraftSig = viewDraftKeys.join()
   useEffect(() => {
-    keepDrafts(drafts, 'question:', Object.entries(team?.questions ?? {}).map(([sid, q]) => `question:${sid}:${q.id}`))
+    if (team === null) return
+    const waitingQuestions = Object.entries(team.questions ?? {}).map(([sid, q]) => `question:${sid}:${q.id}`)
+    keepDrafts(drafts, 'question:', waitingQuestions)
     keepDrafts(drafts, 'view:', viewDraftKeys)
-  }, [drafts, questionDraftSig, viewDraftSig])
+    if (hostId !== '') {
+      keepHostDrafts(hostId, 'question:', waitingQuestions)
+      keepHostDrafts(hostId, 'view:', viewDraftKeys, { inboxOnly: true })
+    }
+  }, [team, hostId, drafts, questionDraftSig, viewDraftSig])
   const gone = useLeaving(items)
   const visible = useMemo(() => {
     const seenKeys = new Set<string>()
@@ -655,7 +670,7 @@ export function NeedsYou({ onOpen, onOpenConnector }: {
                   </Text>
                 ) : (
                   <View style={styles.cardBody}>
-                    <InboxDraftScope chatKey={target !== null ? `${hostId}:${target.kind}:${target.id}` : null} fallback={drafts}>
+                    <InboxDraftScope chatKey={inboxRowDraftKey(hostId, row, bot?.sessionId, target)} fallback={drafts}>
                       <ItemBody
                         row={row}
                         bot={bot}
