@@ -1017,6 +1017,18 @@ export function install(rt) {
             }
           }
         }
+        if (entry.mentionNames !== undefined) {
+          if (!Array.isArray(entry.mentionNames)) {
+            delete entry.mentionNames
+            migrated = true
+          } else {
+            const validMentions = entry.mentionNames.filter(item => item !== null && typeof item === 'object' && !Array.isArray(item) && typeof item.name === 'string' && item.name.trim() !== '' && (item.until === undefined || Number.isFinite(item.until)))
+            if (validMentions.length !== entry.mentionNames.length) {
+              entry.mentionNames = validMentions
+              migrated = true
+            }
+          }
+        }
         if (entry.tasks !== undefined) {
           if (!Array.isArray(entry.tasks)) {
             delete entry.tasks
@@ -1026,6 +1038,36 @@ export function install(rt) {
             if (validTasks.length !== entry.tasks.length) {
               entry.tasks = validTasks
               migrated = true
+            }
+            for (const task of entry.tasks) {
+              if (task.sessionId !== undefined && (typeof task.sessionId !== 'string' || task.sessionId.trim() === '' || forbiddenDeletedIds.has(task.sessionId))) {
+                delete task.sessionId
+                migrated = true
+              }
+              if (task.segments !== undefined) {
+                if (!Array.isArray(task.segments)) {
+                  delete task.segments
+                  migrated = true
+                } else {
+                  const validSegs = task.segments.filter(seg => seg !== null && typeof seg === 'object' && !Array.isArray(seg) && typeof seg.sessionId === 'string' && seg.sessionId.trim() !== '' && !forbiddenDeletedIds.has(seg.sessionId))
+                  if (validSegs.length !== task.segments.length) {
+                    task.segments = validSegs
+                    migrated = true
+                  }
+                }
+              }
+              if (task.inheritedSegments !== undefined) {
+                if (!Array.isArray(task.inheritedSegments)) {
+                  delete task.inheritedSegments
+                  migrated = true
+                } else {
+                  const validInherited = task.inheritedSegments.filter(seg => seg !== null && typeof seg === 'object' && !Array.isArray(seg) && typeof seg.sessionId === 'string' && seg.sessionId.trim() !== '' && !forbiddenDeletedIds.has(seg.sessionId))
+                  if (validInherited.length !== task.inheritedSegments.length) {
+                    task.inheritedSegments = validInherited
+                    migrated = true
+                  }
+                }
+              }
             }
           }
         }
@@ -1104,9 +1146,37 @@ export function install(rt) {
                   changedSessionState = true
                   continue
                 }
-                const validValue = key === 'exchangeTurns'
-                  ? Array.isArray(value) && value.every(n => Number.isFinite(n))
-                  : value !== null && typeof value === 'object' && !Array.isArray(value)
+                const isPlainObj = v => v !== null && typeof v === 'object' && !Array.isArray(v)
+                const isNonEmptyStr = v => typeof v === 'string' && v.trim() !== ''
+                const validValue = (() => {
+                  if (key === 'exchangeTurns') return Array.isArray(value) && value.every(n => Number.isFinite(n))
+                  if (!isPlainObj(value)) return false
+                  if (key === 'questions') {
+                    if (!isNonEmptyStr(value.id) && !isNonEmptyStr(value.callId)) return false
+                    if (value.question !== undefined && typeof value.question !== 'string') return false
+                    if (value.prompt !== undefined && typeof value.prompt !== 'string') return false
+                    if (value.options !== undefined) {
+                      if (!Array.isArray(value.options)) return false
+                      if (!value.options.every(opt => typeof opt === 'string' || (isPlainObj(opt) && typeof opt.label === 'string'))) return false
+                    }
+                    return true
+                  }
+                  if (key === 'views') {
+                    if (!isNonEmptyStr(value.id) && !isNonEmptyStr(value.callId)) return false
+                    if (value.title !== undefined && typeof value.title !== 'string') return false
+                    if (value.view !== undefined && !isPlainObj(value.view)) return false
+                    return true
+                  }
+                  if (key === 'resolvedViews') {
+                    const entries = Object.entries(value)
+                    return entries.length > 0 && entries.every(([k, v]) => isNonEmptyStr(k) && !forbiddenDeletedIds.has(k) && isPlainObj(v))
+                  }
+                  if (key === 'closedCards' || key === 'closedCardSeqs') {
+                    const entries = Object.entries(value)
+                    return entries.length > 0 && entries.every(([k, v]) => isNonEmptyStr(k) && !forbiddenDeletedIds.has(k) && (isNonEmptyStr(v) || isPlainObj(v)))
+                  }
+                  return false
+                })()
                 if (!validValue) {
                   changedSessionState = true
                   continue
@@ -1155,6 +1225,41 @@ export function install(rt) {
       if (cleanDeleted.length !== state.deletedBots.length) {
         state.deletedBots = cleanDeleted
         migrated = true
+      }
+    }
+    if (state.pendingPurges !== undefined) {
+      if (!Array.isArray(state.pendingPurges)) {
+        delete state.pendingPurges
+        migrated = true
+      } else {
+        const forbiddenPurgeIds = new Set(['__proto__', 'constructor', 'prototype'])
+        const cleanPending = []
+        for (const item of state.pendingPurges) {
+          if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+            migrated = true
+            continue
+          }
+          if (typeof item.id !== 'string' || item.id.trim() === '' || forbiddenPurgeIds.has(item.id)) {
+            migrated = true
+            continue
+          }
+          const next = { id: item.id }
+          if (typeof item.archivePath === 'string' && item.archivePath.trim() !== '') next.archivePath = item.archivePath
+          if (typeof item.avatarImageFile === 'string' && item.avatarImageFile.trim() !== '') next.avatarImageFile = item.avatarImageFile
+          if (Array.isArray(item.sessionIds)) {
+            const validSids = item.sessionIds.filter(sid => typeof sid === 'string' && sid.trim() !== '')
+            if (validSids.length > 0) next.sessionIds = validSids
+          }
+          if (Number.isFinite(item.deletedAt)) next.deletedAt = item.deletedAt
+          cleanPending.push(next)
+        }
+        if (cleanPending.length === 0) {
+          delete state.pendingPurges
+          migrated = true
+        } else if (cleanPending.length !== state.pendingPurges.length) {
+          state.pendingPurges = cleanPending
+          migrated = true
+        }
       }
     }
     if (!Array.isArray(state.privateArchives)) state.privateArchives = []

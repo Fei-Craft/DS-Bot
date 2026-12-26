@@ -10645,7 +10645,7 @@ export function install(rt) {
   // keeps the Bot's continuous conversation intact. Never mutates or deletes the raw
   // corrupt log file on disk.
   const recoveringMissing = new Map()
-  async function recoverMissingSession(botId) {
+  async function recoverMissingSession(botId, { mode } = {}) {
     await rt.load()
     if (readOnly()) throw Object.assign(new Error('DS Bot is read-only in this window'), { code: 'bot/read-only' })
     const bot = rt.botOf(botId)
@@ -10671,12 +10671,17 @@ export function install(rt) {
         }
         return { sessionId: lostId, recovered: false }
       }
+      // Fast path: if the session is already live in memory, clear any stale missing marker
+      // without calling `unarchiveSession` or creating a replacement session.
+      if (rt.liveAgent?.(lostId) !== undefined) {
+        return await finishRestoredExisting()
+      }
       let resolveFailed = false
       let resolveError
       try {
         await rt.resolveAgent(lostId)
       } catch (error) {
-        if (error?.archived === true && typeof ctx.workspaceRegistry?.unarchiveSession === 'function') {
+        if (mode !== 'fresh' && error?.archived === true && typeof ctx.workspaceRegistry?.unarchiveSession === 'function') {
           try {
             await ctx.workspaceRegistry.unarchiveSession(lostId)
             unarchiveSucceeded = true
@@ -10701,7 +10706,12 @@ export function install(rt) {
       if (!resolveFailed) {
         return await finishRestoredExisting()
       }
-      const verified = await verifyLostOrCorruptSession(lostId, resolveError)
+      if (mode === 'retry') {
+        throw resolveError
+      }
+      const verified = mode === 'fresh' && resolveError?.archived === true
+        ? { missing: true, corrupt: false }
+        : await verifyLostOrCorruptSession(lostId, resolveError)
       if (!verified.missing && !verified.corrupt) throw resolveError
       if (readOnly()) throw Object.assign(new Error('DS Bot is read-only in this window'), { code: 'bot/read-only' })
       if (rt.botOf(bot.id) !== bot || rt.chatOf(bot.id) !== lostId) {
@@ -10767,9 +10777,18 @@ export function install(rt) {
       // moving or removing silent notes from `lostId`, so a crash before `rt.save()`
       // never strands persisted silent notes under an unowned `freshId`.
       await rt.save({ required: true })
+      let rearchiveFailed = false
+      let rearchiveError
       if (unarchiveSucceeded && typeof ctx.workspaceRegistry?.archiveSession === 'function') {
-        await ctx.workspaceRegistry.archiveSession(lostId, { stopActivity: true })
-          .catch(error => rt.warn('ds-bot: replaced session %s of %s not re-archived: %s', lostId, bot.name, error))
+        try {
+          await ctx.workspaceRegistry.archiveSession(lostId, { stopActivity: true })
+        } catch (error) {
+          if (!isSessionArchiveTerminal(lostId, error)) {
+            rearchiveFailed = true
+            rearchiveError = error
+            rt.warn('ds-bot: replaced session %s of %s not re-archived: %s', lostId, bot.name, error)
+          }
+        }
       }
       rt.clearCorruptSession?.(lostId)
       migrateOwnChatTail(bot.id, lostId, freshId, prevLostTail)
@@ -10781,8 +10800,18 @@ export function install(rt) {
         }
         await rt.moveSilentNotes?.(lostId, freshId, { awaitFlush: true, rethrow: true })
         await rt.moveSchedules?.(lostId, freshId, { resolveTarget: () => rt.chatOf(bot.id) })
-        delete state.switching[lostId]
-        await rt.save()
+        if (rearchiveFailed) {
+          const sw = state.switching[lostId]
+          if (sw !== undefined) {
+            sw.archiveOnly = true
+            recordSwitchingFailure(lostId, sw, rearchiveError ?? new Error('replaced session re-archive failed'), { surfaceOnStall: false })
+          }
+          await rt.save().catch(() => {})
+          scheduleHeldBackRetry()
+        } else {
+          delete state.switching[lostId]
+          await rt.save()
+        }
       } catch (error) {
         rt.warn('ds-bot: recovery cleanup for %s to %s failed: %s', lostId, freshId, error)
         scheduleHeldBackRetry()

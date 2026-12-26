@@ -79,17 +79,23 @@ export function OpeningCover({ model, column, onNewSession, onRetry, actions }) 
   const recover = onNewSession ?? actions?.recoverOpening
   const retry = onRetry ?? actions?.retryOpening
   const timedOut = model.failed && model.reason === 'timeout'
+  const canRetryMissing = model.failed && !timedOut && model.bot !== undefined && model.bot.sessionMissing === model.target && recover
   const buttons = []
   if (timedOut && retry) {
     buttons.push(h('button', {
       key: 'retry', type: 'button', className: 'bt-soft bt-soft-sm bt-opening-retry',
       onClick: () => retry(model.target),
     }, t('Try again')))
+  } else if (canRetryMissing) {
+    buttons.push(h('button', {
+      key: 'retry', type: 'button', className: 'bt-soft bt-soft-sm bt-opening-retry',
+      onClick: () => recover(model.bot.id, { mode: 'retry' }),
+    }, t('Try again')))
   }
   if (model.failed && model.bot !== undefined) {
     buttons.push(h('button', {
       key: 'new', type: 'button', className: 'bt-soft bt-soft-sm bt-opening-new',
-      onClick: () => recover?.(model.bot.id),
+      onClick: () => (canRetryMissing ? recover?.(model.bot.id, { mode: 'fresh' }) : recover?.(model.bot.id)),
     }, t('New session')))
   }
   const controls = buttons.length === 0 ? null : buttons.length === 1 ? buttons[0] : h('div', { className: 'bt-opening-actions' }, buttons)

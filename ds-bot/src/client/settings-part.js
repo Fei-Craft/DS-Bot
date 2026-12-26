@@ -437,17 +437,18 @@ function RecentlyDeletedSection({ roster, actions, run }) {
   const [confirmAction, setConfirmAction] = useState(null)
   const [pendingRetention, setPendingRetention] = useState(null)
   const [busy, setBusy] = useState(null)
-  const liveEmptyIds = confirmAction?.kind === 'empty'
-    ? confirmAction.ids.filter(id => deleted.some(item => item.id === id))
+  const sameDeletedGen = (a, b) => a?.id === b?.id && a?.deletedAt === b?.deletedAt
+  const liveEmptyEntries = confirmAction?.kind === 'empty'
+    ? confirmAction.entries.filter(target => deleted.some(item => sameDeletedGen(item, target)))
     : []
   useEffect(() => {
     if (confirmAction === null) return
-    if (confirmAction.kind === 'empty' && liveEmptyIds.length === 0) {
+    if (confirmAction.kind === 'empty' && liveEmptyEntries.length === 0) {
       setConfirmAction(null)
-    } else if (confirmAction.kind === 'purge' && !deleted.some(item => item.id === confirmAction.entry.id)) {
+    } else if (confirmAction.kind === 'purge' && !deleted.some(item => sameDeletedGen(item, confirmAction.entry))) {
       setConfirmAction(null)
     }
-  }, [confirmAction, deleted, liveEmptyIds.length])
+  }, [confirmAction, deleted, liveEmptyEntries.length])
   const retentionOptions = useMemo(() => {
     const daysList = RECYCLE_BIN_RETENTION_CHOICES.includes(retentionDays)
       ? RECYCLE_BIN_RETENTION_CHOICES
@@ -490,7 +491,7 @@ function RecentlyDeletedSection({ roster, actions, run }) {
     setConfirmAction(null)
     setPendingRetention(null)
     setBusy(`restore:${entry.id}`)
-    void Promise.resolve(run(actions.restoreBot(entry.id).then((restored) => {
+    void Promise.resolve(run(actions.restoreBot(entry.id, entry.deletedAt).then((restored) => {
       const restoredName = restored?.restoredBot?.name ?? entry.name
       const dropped = Array.isArray(restored?.restoredBot?.droppedCapabilities) ? restored.restoredBot.droppedCapabilities : []
       const sessionWarning = restored?.restoredBot?.sessionWarning === true
@@ -507,14 +508,14 @@ function RecentlyDeletedSection({ roster, actions, run }) {
     if (readOnly || busy !== null) return
     setConfirmAction(null)
     setBusy(`purge:${entry.id}`)
-    void Promise.resolve(run(actions.purgeDeletedBot(entry.id))).finally(() => setBusy(null))
+    void Promise.resolve(run(actions.purgeDeletedBot(entry.id, entry.deletedAt))).finally(() => setBusy(null))
   }
   const confirmEmptyNow = () => {
-    if (readOnly || busy !== null || liveEmptyIds.length === 0) return
-    const idsToEmpty = [...liveEmptyIds]
+    if (readOnly || busy !== null || liveEmptyEntries.length === 0) return
+    const entriesToEmpty = [...liveEmptyEntries]
     setConfirmAction(null)
     setBusy('empty')
-    void Promise.resolve(run(actions.emptyDeletedBots(idsToEmpty))).finally(() => setBusy(null))
+    void Promise.resolve(run(actions.emptyDeletedBots(entriesToEmpty))).finally(() => setBusy(null))
   }
   const headerActions = h('div', { className: 'bt-la-sec-actions bt-trash-head-actions' },
     h(SelectMenu, {
@@ -543,7 +544,7 @@ function RecentlyDeletedSection({ roster, actions, run }) {
       onClick: () => {
         if (readOnly || busy !== null) return
         setPendingRetention(null)
-        setConfirmAction({ kind: 'empty', ids: deleted.map(item => item.id) })
+        setConfirmAction({ kind: 'empty', entries: deleted.map(item => ({ id: item.id, deletedAt: item.deletedAt })) })
       },
     }, t('Empty bin')) : null)
   const title = deleted.length > 0 ? t('Recently deleted · {count}', { count: deleted.length }) : t('Recently deleted')
@@ -563,9 +564,9 @@ function RecentlyDeletedSection({ roster, actions, run }) {
           : t('Permanently delete {name}?', { name: confirmAction.entry.name })),
       h('p', { className: 'bt-set-hint bt-trash-confirm-body' },
         confirmAction.kind === 'empty'
-          ? (liveEmptyIds.length === 1
+          ? (liveEmptyEntries.length === 1
             ? t('This permanently removes 1 Bot in Recently deleted and its archived memory. This cannot be undone.')
-            : t('This permanently removes all {count} Bots in Recently deleted and their archived memory. This cannot be undone.', { count: liveEmptyIds.length }))
+            : t('This permanently removes all {count} Bots in Recently deleted and their archived memory. This cannot be undone.', { count: liveEmptyEntries.length }))
           : t('This permanently removes {name}, its archived memory, and saved settings. This cannot be undone.', { name: confirmAction.entry.name })),
       h('div', { className: 'bt-trash-confirm-actions' },
         h('button', {

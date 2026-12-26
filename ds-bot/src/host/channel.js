@@ -825,7 +825,11 @@ export function install(rt) {
     'restore-bot': {
       handler: async ({ body }) => {
         await rt.load()
-        const { bot, renamed, droppedCapabilities = [], sessionWarning = false } = await rt.restoreBot(String(body.id ?? ''))
+        const deletedAt = typeof body?.deletedAt === 'number' && Number.isFinite(body.deletedAt) ? body.deletedAt : undefined
+        const { bot, renamed, droppedCapabilities = [], sessionWarning = false } = await rt.restoreBot(
+          String(body.id ?? ''),
+          deletedAt === undefined ? undefined : { deletedAt },
+        )
         return {
           ...view(),
           restoredBot: {
@@ -841,14 +845,23 @@ export function install(rt) {
     'purge-deleted-bot': {
       handler: async ({ body }) => {
         await rt.load()
-        await rt.purgeDeletedBot(String(body.id ?? ''))
+        const deletedAt = typeof body?.deletedAt === 'number' && Number.isFinite(body.deletedAt) ? body.deletedAt : undefined
+        await rt.purgeDeletedBot(
+          String(body.id ?? ''),
+          deletedAt === undefined ? undefined : { deletedAt },
+        )
         return view()
       },
     },
     'empty-deleted-bots': {
       handler: async ({ body }) => {
         await rt.load()
-        await rt.emptyDeletedBots(Array.isArray(body?.ids) ? { ids: body.ids } : undefined)
+        const opts = Array.isArray(body?.entries)
+          ? { entries: body.entries }
+          : Array.isArray(body?.ids)
+            ? { ids: body.ids }
+            : undefined
+        await rt.emptyDeletedBots(opts)
         return view()
       },
     },
@@ -1432,7 +1445,8 @@ export function install(rt) {
         case 'recover-session': {
           await rt.load()
           const botId = String(body.botId ?? '')
-          return ok(await rt.recoverMissingSession(botId))
+          const mode = body.mode === 'retry' || body.mode === 'fresh' ? body.mode : undefined
+          return ok(await rt.recoverMissingSession(botId, mode ? { mode } : undefined))
         }
         // Background pictures and a chat's own background (appearance.js).
         case 'background-add':

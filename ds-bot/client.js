@@ -83983,6 +83983,27 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     return next;
   };
   const sectionSaves = /* @__PURE__ */ new Map();
+  let offUndoWatch;
+  const watchUndoGeneration = (token, targetId, targetDeletedAt) => {
+    offUndoWatch?.();
+    offUndoWatch = void 0;
+    if (targetDeletedAt === void 0 || typeof roster?.subscribe !== "function") return;
+    const check = () => {
+      const curToast = ui.getSnapshot?.()?.toast;
+      if (curToast?.token !== token) {
+        offUndoWatch?.();
+        offUndoWatch = void 0;
+        return;
+      }
+      const deletedList = roster.getSnapshot?.()?.deletedBots;
+      if (Array.isArray(deletedList) && !deletedList.some((item) => item.id === targetId && item.deletedAt === targetDeletedAt)) {
+        offUndoWatch?.();
+        offUndoWatch = void 0;
+        ui.set((cur) => cur.toast?.token === token ? { ...cur, toast: null } : cur);
+      }
+    };
+    offUndoWatch = roster.subscribe(check);
+  };
   const saveSection = async (payload) => {
     const { id, collapsed } = payload;
     if (typeof id !== "string" || !id || typeof collapsed !== "boolean" || Object.keys(payload).some((key) => key !== "id" && key !== "collapsed")) {
@@ -84404,6 +84425,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
         throw error;
       }
       const hasWarnings = Array.isArray(result?.warnings) && result.warnings.length > 0;
+      const deletedEntry = (result?.deletedBots ?? roster.getSnapshot().deletedBots ?? []).find((item) => item.id === id);
+      const deletedAt = Number.isFinite(deletedEntry?.deletedAt) ? deletedEntry.deletedAt : void 0;
       const undoToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       ui.set((state) => ({
         ...state,
@@ -84413,7 +84436,16 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
           action: {
             label: t("Undo"),
             run: () => {
-              void after(call2("restore-bot", { id })).then((restored) => {
+              offUndoWatch?.();
+              offUndoWatch = void 0;
+              if (deletedAt !== void 0) {
+                const currentDeleted = roster.getSnapshot().deletedBots;
+                if (Array.isArray(currentDeleted) && !currentDeleted.some((item) => item.id === id && item.deletedAt === deletedAt)) {
+                  ui.set((cur) => cur.toast?.token === undoToken ? { ...cur, toast: null } : cur);
+                  return;
+                }
+              }
+              void after(call2("restore-bot", deletedAt === void 0 ? { id } : { id, deletedAt })).then((restored) => {
                 const restoredName = restored?.restoredBot?.name ?? roster.getSnapshot().byId?.[id]?.name ?? botName;
                 const dropped = Array.isArray(restored?.restoredBot?.droppedCapabilities) ? restored.restoredBot.droppedCapabilities : [];
                 const sessionWarning = restored?.restoredBot?.sessionWarning === true;
@@ -84439,13 +84471,15 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
           token: undoToken
         }
       }));
+      watchUndoGeneration(undoToken, id, deletedAt);
       return result;
     },
-    restoreBot: (id) => after(call2("restore-bot", { id })),
-    purgeDeletedBot: (id) => after(call2("purge-deleted-bot", { id })),
-    emptyDeletedBots: async (ids) => {
+    restoreBot: (id, deletedAt) => after(call2("restore-bot", Number.isFinite(deletedAt) ? { id, deletedAt } : { id })),
+    purgeDeletedBot: (id, deletedAt) => after(call2("purge-deleted-bot", Number.isFinite(deletedAt) ? { id, deletedAt } : { id })),
+    emptyDeletedBots: async (targets) => {
       try {
-        return await after(call2("empty-deleted-bots", Array.isArray(ids) ? { ids } : void 0));
+        const body = Array.isArray(targets) ? targets.every((item) => item !== null && typeof item === "object") ? { entries: targets } : { ids: targets } : void 0;
+        return await after(call2("empty-deleted-bots", body));
       } catch (error) {
         await after(Promise.resolve()).catch(() => {
         });
@@ -84839,12 +84873,13 @@ function createNavigationActions({
         if (!target) return;
         onRetry(target);
       },
-      recoverOpening: async (botId) => {
+      recoverOpening: async (botId, options) => {
         if (!botId || recovering.has(botId)) return;
         recovering.add(botId);
         const mySeq = ++seq;
         try {
-          await after(call2("recover-session", { botId }));
+          const mode = options?.mode === "retry" || options?.mode === "fresh" ? options.mode : void 0;
+          await after(call2("recover-session", mode ? { botId, mode } : { botId }));
           if (mySeq !== seq) return;
           const bot = roster.getSnapshot().byId?.[botId];
           if (bot === void 0) {
@@ -112514,15 +112549,16 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
   const [confirmAction, setConfirmAction] = (0, import_react110.useState)(null);
   const [pendingRetention, setPendingRetention] = (0, import_react110.useState)(null);
   const [busy, setBusy] = (0, import_react110.useState)(null);
-  const liveEmptyIds = confirmAction?.kind === "empty" ? confirmAction.ids.filter((id) => deleted.some((item) => item.id === id)) : [];
+  const sameDeletedGen = (a, b2) => a?.id === b2?.id && a?.deletedAt === b2?.deletedAt;
+  const liveEmptyEntries = confirmAction?.kind === "empty" ? confirmAction.entries.filter((target) => deleted.some((item) => sameDeletedGen(item, target))) : [];
   (0, import_react110.useEffect)(() => {
     if (confirmAction === null) return;
-    if (confirmAction.kind === "empty" && liveEmptyIds.length === 0) {
+    if (confirmAction.kind === "empty" && liveEmptyEntries.length === 0) {
       setConfirmAction(null);
-    } else if (confirmAction.kind === "purge" && !deleted.some((item) => item.id === confirmAction.entry.id)) {
+    } else if (confirmAction.kind === "purge" && !deleted.some((item) => sameDeletedGen(item, confirmAction.entry))) {
       setConfirmAction(null);
     }
-  }, [confirmAction, deleted, liveEmptyIds.length]);
+  }, [confirmAction, deleted, liveEmptyEntries.length]);
   const retentionOptions = (0, import_react110.useMemo)(() => {
     const daysList = RECYCLE_BIN_RETENTION_CHOICES.includes(retentionDays) ? RECYCLE_BIN_RETENTION_CHOICES : [retentionDays, ...RECYCLE_BIN_RETENTION_CHOICES];
     return daysList.map((days) => ({ value: String(days), label: t("Keep {days} days", { days }) }));
@@ -112561,7 +112597,7 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
     setConfirmAction(null);
     setPendingRetention(null);
     setBusy(`restore:${entry.id}`);
-    void Promise.resolve(run2(actions.restoreBot(entry.id).then((restored) => {
+    void Promise.resolve(run2(actions.restoreBot(entry.id, entry.deletedAt).then((restored) => {
       const restoredName = restored?.restoredBot?.name ?? entry.name;
       const dropped = Array.isArray(restored?.restoredBot?.droppedCapabilities) ? restored.restoredBot.droppedCapabilities : [];
       const sessionWarning = restored?.restoredBot?.sessionWarning === true;
@@ -112574,14 +112610,14 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
     if (readOnly || busy !== null) return;
     setConfirmAction(null);
     setBusy(`purge:${entry.id}`);
-    void Promise.resolve(run2(actions.purgeDeletedBot(entry.id))).finally(() => setBusy(null));
+    void Promise.resolve(run2(actions.purgeDeletedBot(entry.id, entry.deletedAt))).finally(() => setBusy(null));
   };
   const confirmEmptyNow = () => {
-    if (readOnly || busy !== null || liveEmptyIds.length === 0) return;
-    const idsToEmpty = [...liveEmptyIds];
+    if (readOnly || busy !== null || liveEmptyEntries.length === 0) return;
+    const entriesToEmpty = [...liveEmptyEntries];
     setConfirmAction(null);
     setBusy("empty");
-    void Promise.resolve(run2(actions.emptyDeletedBots(idsToEmpty))).finally(() => setBusy(null));
+    void Promise.resolve(run2(actions.emptyDeletedBots(entriesToEmpty))).finally(() => setBusy(null));
   };
   const headerActions = (0, import_react110.createElement)(
     "div",
@@ -112612,7 +112648,7 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
       onClick: () => {
         if (readOnly || busy !== null) return;
         setPendingRetention(null);
-        setConfirmAction({ kind: "empty", ids: deleted.map((item) => item.id) });
+        setConfirmAction({ kind: "empty", entries: deleted.map((item) => ({ id: item.id, deletedAt: item.deletedAt })) });
       }
     }, t("Empty bin")) : null
   );
@@ -112641,7 +112677,7 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
       (0, import_react110.createElement)(
         "p",
         { className: "bt-set-hint bt-trash-confirm-body" },
-        confirmAction.kind === "empty" ? liveEmptyIds.length === 1 ? t("This permanently removes 1 Bot in Recently deleted and its archived memory. This cannot be undone.") : t("This permanently removes all {count} Bots in Recently deleted and their archived memory. This cannot be undone.", { count: liveEmptyIds.length }) : t("This permanently removes {name}, its archived memory, and saved settings. This cannot be undone.", { name: confirmAction.entry.name })
+        confirmAction.kind === "empty" ? liveEmptyEntries.length === 1 ? t("This permanently removes 1 Bot in Recently deleted and its archived memory. This cannot be undone.") : t("This permanently removes all {count} Bots in Recently deleted and their archived memory. This cannot be undone.", { count: liveEmptyEntries.length }) : t("This permanently removes {name}, its archived memory, and saved settings. This cannot be undone.", { name: confirmAction.entry.name })
       ),
       (0, import_react110.createElement)(
         "div",
@@ -134535,6 +134571,7 @@ function OpeningCover({ model, column, onNewSession, onRetry, actions }) {
   const recover = onNewSession ?? actions?.recoverOpening;
   const retry = onRetry ?? actions?.retryOpening;
   const timedOut = model.failed && model.reason === "timeout";
+  const canRetryMissing = model.failed && !timedOut && model.bot !== void 0 && model.bot.sessionMissing === model.target && recover;
   const buttons = [];
   if (timedOut && retry) {
     buttons.push((0, import_react151.createElement)("button", {
@@ -134543,13 +134580,20 @@ function OpeningCover({ model, column, onNewSession, onRetry, actions }) {
       className: "bt-soft bt-soft-sm bt-opening-retry",
       onClick: () => retry(model.target)
     }, t("Try again")));
+  } else if (canRetryMissing) {
+    buttons.push((0, import_react151.createElement)("button", {
+      key: "retry",
+      type: "button",
+      className: "bt-soft bt-soft-sm bt-opening-retry",
+      onClick: () => recover(model.bot.id, { mode: "retry" })
+    }, t("Try again")));
   }
   if (model.failed && model.bot !== void 0) {
     buttons.push((0, import_react151.createElement)("button", {
       key: "new",
       type: "button",
       className: "bt-soft bt-soft-sm bt-opening-new",
-      onClick: () => recover?.(model.bot.id)
+      onClick: () => canRetryMissing ? recover?.(model.bot.id, { mode: "fresh" }) : recover?.(model.bot.id)
     }, t("New session")));
   }
   const controls2 = buttons.length === 0 ? null : buttons.length === 1 ? buttons[0] : (0, import_react151.createElement)("div", { className: "bt-opening-actions" }, buttons);

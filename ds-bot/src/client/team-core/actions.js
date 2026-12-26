@@ -66,6 +66,27 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     return next
   }
   const sectionSaves = new Map()
+  let offUndoWatch
+  const watchUndoGeneration = (token, targetId, targetDeletedAt) => {
+    offUndoWatch?.()
+    offUndoWatch = undefined
+    if (targetDeletedAt === undefined || typeof roster?.subscribe !== 'function') return
+    const check = () => {
+      const curToast = ui.getSnapshot?.()?.toast
+      if (curToast?.token !== token) {
+        offUndoWatch?.()
+        offUndoWatch = undefined
+        return
+      }
+      const deletedList = roster.getSnapshot?.()?.deletedBots
+      if (Array.isArray(deletedList) && !deletedList.some(item => item.id === targetId && item.deletedAt === targetDeletedAt)) {
+        offUndoWatch?.()
+        offUndoWatch = undefined
+        ui.set(cur => (cur.toast?.token === token ? { ...cur, toast: null } : cur))
+      }
+    }
+    offUndoWatch = roster.subscribe(check)
+  }
   const saveSection = async (payload) => {
     const { id, collapsed } = payload
     if (typeof id !== 'string' || !id || typeof collapsed !== 'boolean' || Object.keys(payload).some(key => key !== 'id' && key !== 'collapsed')) {
@@ -458,6 +479,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         throw error
       }
       const hasWarnings = Array.isArray(result?.warnings) && result.warnings.length > 0
+      const deletedEntry = (result?.deletedBots ?? roster.getSnapshot().deletedBots ?? []).find(item => item.id === id)
+      const deletedAt = Number.isFinite(deletedEntry?.deletedAt) ? deletedEntry.deletedAt : undefined
       const undoToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
       ui.set(state => ({
         ...state,
@@ -469,7 +492,16 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
           action: {
             label: t('Undo'),
             run: () => {
-              void after(call('restore-bot', { id })).then((restored) => {
+              offUndoWatch?.()
+              offUndoWatch = undefined
+              if (deletedAt !== undefined) {
+                const currentDeleted = roster.getSnapshot().deletedBots
+                if (Array.isArray(currentDeleted) && !currentDeleted.some(item => item.id === id && item.deletedAt === deletedAt)) {
+                  ui.set(cur => (cur.toast?.token === undoToken ? { ...cur, toast: null } : cur))
+                  return
+                }
+              }
+              void after(call('restore-bot', deletedAt === undefined ? { id } : { id, deletedAt })).then((restored) => {
                 const restoredName = restored?.restoredBot?.name ?? roster.getSnapshot().byId?.[id]?.name ?? botName
                 const dropped = Array.isArray(restored?.restoredBot?.droppedCapabilities) ? restored.restoredBot.droppedCapabilities : []
                 const sessionWarning = restored?.restoredBot?.sessionWarning === true
@@ -499,13 +531,17 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
           token: undoToken,
         },
       }))
+      watchUndoGeneration(undoToken, id, deletedAt)
       return result
     },
-    restoreBot: id => after(call('restore-bot', { id })),
-    purgeDeletedBot: id => after(call('purge-deleted-bot', { id })),
-    emptyDeletedBots: async (ids) => {
+    restoreBot: (id, deletedAt) => after(call('restore-bot', Number.isFinite(deletedAt) ? { id, deletedAt } : { id })),
+    purgeDeletedBot: (id, deletedAt) => after(call('purge-deleted-bot', Number.isFinite(deletedAt) ? { id, deletedAt } : { id })),
+    emptyDeletedBots: async (targets) => {
       try {
-        return await after(call('empty-deleted-bots', Array.isArray(ids) ? { ids } : undefined))
+        const body = Array.isArray(targets)
+          ? (targets.every(item => item !== null && typeof item === 'object') ? { entries: targets } : { ids: targets })
+          : undefined
+        return await after(call('empty-deleted-bots', body))
       } catch (error) {
         // Partial empty commits successfully purged entries before throwing for failed ones;
         // refresh the roster so already-deleted items disappear from Recently deleted.
@@ -900,12 +936,13 @@ export function createNavigationActions({
         if (!target) return
         onRetry(target)
       },
-      recoverOpening: async (botId) => {
+      recoverOpening: async (botId, options) => {
         if (!botId || recovering.has(botId)) return
         recovering.add(botId)
         const mySeq = ++seq
         try {
-          await after(call('recover-session', { botId }))
+          const mode = options?.mode === 'retry' || options?.mode === 'fresh' ? options.mode : undefined
+          await after(call('recover-session', mode ? { botId, mode } : { botId }))
           if (mySeq !== seq) return
           const bot = roster.getSnapshot().byId?.[botId]
           if (bot === undefined) {
