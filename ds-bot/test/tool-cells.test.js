@@ -1623,3 +1623,30 @@ test('#3204: only a profile update gets a visible event in the passive context c
   assert.ok(emptied(render('note')))
   assert.ok(emptied(expand(ProfileUpdateCell({ node: {} }))))
 })
+
+// The gate refuses to act until the caller confirms. Such a result is not the action
+// having happened: the cell must say it was not executed, never paint Stopped / Cancelled.
+test('a guarded refusal is shown as not executed, not as the action having happened', () => {
+  const receipt = 'This will do more than it looks like it does.\n\n- stops Writer and drops work in flight\n\nIf that is what you want, call the same tool again with confirm: "receipt-abc".'
+  const stale = 'The group changed since you read the list, so that confirmation no longer applies.\n\nIt would now do this:\n- stops Writer'
+  const invalid = 'That confirmation is not valid for this call. It was already used, or it was issued more than a few minutes ago.'
+  const cases = [
+    ['stop_bot', { args: { bot: 'Writer' }, content: receipt }, /Needs confirmation — not executed.*Writer/],
+    ['stop_bot', { args: { bot: 'Writer' }, content: stale }, /Not executed — ask again.*Writer/],
+    ['stop_bot', { args: { bot: 'Writer' }, content: invalid }, /Not executed — ask again.*Writer/],
+    ['cancel_work', { args: { target: 'Writer' }, content: receipt }, /Needs confirmation — not executed.*Writer/],
+    ['cancel_work', { args: { target: 'Writer' }, content: invalid }, /Not executed — ask again.*Writer/],
+    ['delete_group', { args: { group: 'Ops' }, content: receipt }, /Needs confirmation — not executed/],
+    ['delete_group', { args: { group: 'Ops' }, content: stale }, /Not executed — ask again/],
+    ['delete_group', { args: { group: 'Ops' }, content: invalid }, /Not executed — ask again/],
+  ]
+  for (const [name, options, expected] of cases) {
+    const out = shown(call(name, 'direct', options))
+    assert.match(out, expected, `${name} shows the pending outcome`)
+    assert.doesNotMatch(out, /Stopped|Cancelled work|Deleted group|Couldn't delete|Couldn't stop|Couldn't cancel/, `${name} does not claim it ran`)
+  }
+  // A real run keeps its existing wording.
+  assert.match(shown(call('stop_bot', 'direct', { args: { bot: 'Writer' }, content: 'Stopped Writer in its session.' })), /Stopped.*Writer/)
+  assert.match(shown(call('cancel_work', 'direct', { args: { target: 'Writer' }, content: 'Cancelled #W1 silently.' })), /Cancelled work for.*Writer/)
+  assert.match(shown(call('delete_group', 'direct', { content: 'Deleted "Ops". Its history is archived.' })), /Deleted group.*Ops/)
+})

@@ -4014,6 +4014,8 @@ export const KO = {
   "Preparing card…": "카드 준비 중…",
   "Loading card…": "카드 불러오는 중…",
   "Search plugins": "플러그인 검색",
+  "Needs confirmation — not executed": "확인 필요 — 실행되지 않음",
+  "Not executed — ask again": "실행되지 않음 — 다시 확인하세요",
 }
 
 export const HOST_ERRORS_KO = [

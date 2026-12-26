@@ -3981,6 +3981,8 @@ export const FR = {
   "Preparing card…": "Préparation de la carte…",
   "Loading card…": "Chargement de la carte…",
   "Search plugins": "Rechercher des extensions",
+  "Needs confirmation — not executed": "Confirmation requise — non exécuté",
+  "Not executed — ask again": "Non exécuté — demandez à nouveau",
 }
 
 export const HOST_ERRORS_FR = [

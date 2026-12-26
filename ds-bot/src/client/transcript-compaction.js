@@ -4,6 +4,7 @@
 //   2. Group runs of >= 2 consecutive quiet system/collaboration events into one `event-group`.
 //   3. Attach a same-turn DM `changes` row to its owning assistant reply as one changes group.
 import { extractProviderReason, shouldShowProviderReason } from './diagnostics.js'
+import { guardOutcomeOf } from '../shared/tool-guard-copy.js'
 import { contentText, isHiddenTurn, isScheduleChangeText, toolArgs, toolName } from './text.js'
 
 const GAP_MS = 18e5
@@ -63,6 +64,10 @@ function isEventOnlyTool(block, roster, sid, turn) {
     if (!isDone(c) || c.isError === true) return false
     const { text: arg } = toolArgs(c)
     const res = contentText(c.content)
+    // A guarded refusal means the call did not run. Folding it into a quiet activity
+    // group lets the group's last preview speak for it ("Messaged Coder"), so the row
+    // stays a normal tool row where its not-executed wording is visible on its own.
+    if (guardOutcomeOf(res) !== undefined) return false
     if (n === 'create_bot') { if (findBot(roster, arg('name'))) vis += 1 }
     else if (n === 'update_bot') { if (!res.startsWith('Updated ')) return false; if (findBot(roster, arg('name')) || findBot(roster, arg('bot')) || (!arg('bot') && roster?.byId?.[sid])) vis += 1 }
     else if (n === 'read_group_chat') { if (roster?.rooms?.some(r => r?.name === arg('group'))) vis += 1 }

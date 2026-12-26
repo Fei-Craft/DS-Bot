@@ -113,6 +113,8 @@ export interface HostRuntime {
   /** @owner src/host/approvals.js */
   approvalReviewsView: any
   /** @owner src/host/approvals.js */
+  approvalSourcePendingIds: any
+  /** @owner src/host/approvals.js */
   approvalsView: any
   /** @owner src/host/extra-folders.js */
   approveExtraDirs: any
@@ -706,6 +708,8 @@ export interface HostRuntime {
   forkManagedSession: any
   /** @owner src/host/memory.js */
   freshMemoryView: any
+  /** @owner src/host/tool-guard.js */
+  gateSkippedCalls: any
   /** @owner src/host/goals.js */
   goalAdminCleared: any
   /** @owner src/host/goals.js */
@@ -722,6 +726,8 @@ export interface HostRuntime {
   goalMemberRemoved: any
   /** @owner src/host/goals.js */
   goalSettled: any
+  /** @owner src/host/goals.js */
+  goalStopPrecheck: any
   /** @owner src/host/goals.js */
   goalTaskReported: any
   /** @owner src/host/goals.js */
@@ -768,6 +774,8 @@ export interface HostRuntime {
   groupVaultUnavailable: any
   /** @owner src/host/folders.js */
   guarded: any
+  /** @owner src/host/tools.js */
+  guardPrecheck: any
   /** @owner src/host/bot-tasks.js */
   guardTaskInputPreStep: any
   /** @owner src/host/bot-tasks.js */
@@ -840,6 +848,8 @@ export interface HostRuntime {
   holdImOrigin: any
   /** @owner src/host/roster.js */
   holdKickoffAgain: any
+  /** @owner src/host/groups.js */
+  holdRoomPostsForNextRound: any
   /** @owner src/host/handoffs.js */
   holdWork: any
   /** @owner index.js */
@@ -1642,6 +1652,8 @@ export interface HostRuntime {
   roomBusy: any
   /** @owner src/host/groups.js */
   roomDelegationsView: any
+  /** @owner src/host/roster.js */
+  roomDeletePreview: any
   /** @owner src/host/secrets.js */
   roomFileTextMask: any
   /** @owner src/host/groups.js */
@@ -1650,6 +1662,8 @@ export interface HostRuntime {
   roomHasImOrigin: any
   /** @owner src/host/turns.js */
   roomInbox: any
+  /** @owner src/host/groups.js */
+  roomInviteExchangeIds: any
   /** @owner src/host/groups.js */
   roomLedgerGen: any
   /** @owner src/host/mobile.js */
@@ -1664,6 +1678,8 @@ export interface HostRuntime {
   roomOwners: any
   /** @owner src/host/turns.js */
   roomProgress: any
+  /** @owner src/host/groups.js */
+  roomQueuedPostKeys: any
   /** @owner src/host/room-reports.js */
   roomRelayDiscarded: any
   /** @owner src/host/room-reports.js */
@@ -1684,6 +1700,12 @@ export interface HostRuntime {
   roomStepText: any
   /** @owner src/host/groups.js */
   roomStopGenOf: any
+  /** @owner src/host/groups.js */
+  roomStopPrepare: any
+  /** @owner src/host/groups.js */
+  roomStopPreview: any
+  /** @owner src/host/groups.js */
+  roomStopPreviewAsync: any
   /** @owner src/host/turns.js */
   roomWaiters: any
   /** @owner src/host/turns.js */

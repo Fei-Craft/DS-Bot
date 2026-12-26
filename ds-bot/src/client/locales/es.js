@@ -4014,6 +4014,8 @@ export const ES = {
   "Preparing card…": "Preparando tarjeta…",
   "Loading card…": "Cargando tarjeta…",
   "Search plugins": "Buscar plugins",
+  "Needs confirmation — not executed": "Necesita confirmación — no ejecutado",
+  "Not executed — ask again": "No ejecutado — vuelve a pedir confirmación",
 }
 
 export const HOST_ERRORS_ES = [

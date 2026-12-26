@@ -15,6 +15,7 @@ import { contentText, isScheduleChangeText, toolArgs, toolName } from './text.js
 import { GroupFailureEvent } from './turn-error.js'
 import { useScrollFade } from './ui/scroll-fade.js'
 import { compressedRelayPreview, parseReplies, relayRange, stackReplies } from '../shared/group-replies.js'
+import { guardOutcomeOf } from '../shared/tool-guard-copy.js'
 import { compactGroupReplies, walkCalls } from './transcript-compaction.js'
 export {
   compactChatRows,
@@ -71,6 +72,10 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
     bots.push(bot)
   }
   let preview = ''
+  // Guarded refusals are not activity: keep their wording sticky so later rows cannot
+  // overwrite the folded group's preview into what looks like a completed action.
+  let guardCount = 0
+  let guardPreview = ''
   let batchTool = null
   let homogeneous = true
   const batchEntries = []
@@ -159,6 +164,16 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
           case 'cancel_work': {
             const raw = arg('target')
             const target = findRosterBot(roster, raw)
+            const guarded = guardOutcomeOf(res)
+            if (guarded !== undefined) {
+              homogeneous = false
+              preview = t(guarded === 'receipt' ? 'Needs confirmation — not executed' : 'Not executed — ask again')
+              if (target?.name) preview = joinLabel(preview, target.name)
+              guardCount += 1
+              guardPreview = preview
+              itemCalls += 1
+              break
+            }
             if (target) {
               addBot(target); preview = joinLabel(t('Cancelled work for'), target.name)
               recordBatch(tool, target, entryKey)
@@ -173,6 +188,15 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
           case 'answer_work': homogeneous = false; preview = t('Answered teammate'); break
           case 'stop_bot': {
             const target = findRosterBot(roster, arg('bot')) ?? { name: arg('bot') ?? '…', color: 'gray' }
+            const guarded = guardOutcomeOf(res)
+            if (guarded !== undefined) {
+              homogeneous = false
+              preview = joinLabel(t(guarded === 'receipt' ? 'Needs confirmation — not executed' : 'Not executed — ask again'), target.name)
+              guardCount += 1
+              guardPreview = preview
+              itemCalls += 1
+              break
+            }
             addBot(target); preview = joinLabel(t('Stopped'), target.name)
             recordBatch(tool, target, entryKey)
             itemCalls += 1
@@ -201,6 +225,13 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
           case 'delete_group':
           case 'post_to_group': {
             homogeneous = false
+            const guarded = guardOutcomeOf(res)
+            if (guarded !== undefined) {
+              preview = t(guarded === 'receipt' ? 'Needs confirmation — not executed' : 'Not executed — ask again')
+              guardCount += 1
+              guardPreview = preview
+              break
+            }
             const m = GROUP_ACTION_RE.exec(res)
             const verb = { create_group: 'Created group', update_group: 'Updated group', delete_group: 'Deleted group', post_to_group: 'Posted in' }[tool]
             if (m) preview = joinLabel(t(verb), m[2])
@@ -241,6 +272,10 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
       else if (bot?.name) preview = bot.name
       addBot(bot)
     }
+  }
+  if (guardCount > 0) {
+    homogeneous = false
+    preview = guardCount === 1 ? guardPreview : `${guardPreview} (+${guardCount - 1})`
   }
   const hasBatch = homogeneous && batchTool !== null && batchEntries.length >= 2
   const headline = hasBatch ? t(BATCH_ACTIONS[batchTool].headline, { count: batchEntries.length }) : null

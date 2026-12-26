@@ -190,3 +190,100 @@ test('查能力 reports the skills of the last full catalog with the later chang
   assert.equal(await seen(full, changes, buildSkillCatalogDiffText(second, [skill('other', 'Not asked for')])), '无')
   assert.equal(await seen(full, changes, full), 'demo-a（First）, demo-b（Second）')
 })
+
+// A guarded tool answers the first call with a receipt, not with the action. The scripted
+// commands must confirm it once with the same tool so a bench run actually executes.
+test('a guarded tool receipt is confirmed once, then its result is reported', async (t) => {
+  const url = await startMock(t)
+  const tools = ['delete_group']
+  const messages = [{ role: 'user', content: '调用 delete_group {"group":"Ops"}' }]
+  const first = await call(url, messages, tools)
+  assert.deepEqual(first.tools.map(used => used.name), ['delete_group'])
+  assert.deepEqual(first.tools[0].input, { group: 'Ops' })
+  const receipt = 'This will do more than it looks like it does.\n\n- deletes the group chat "Ops"\n\nIf that is what you want, call the same tool again with confirm: "receipt-0123456789abcdef".\nIt is good for this one call and this exact state of the group.'
+  messages.push(
+    { role: 'assistant', content: first.tools.map(used => ({ type: 'tool_use', id: used.id, name: used.name, input: used.input })) },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: first.tools[0].id, content: receipt }] },
+  )
+  const second = await call(url, messages, tools)
+  assert.equal(second.tools.length, 1, 'the mock re-sends the confirmed call once')
+  assert.equal(second.tools[0].name, 'delete_group')
+  assert.deepEqual(second.tools[0].input, { group: 'Ops', confirm: 'receipt-0123456789abcdef' })
+  // The confirmed call's own result is reported normally and is not confirmed again.
+  messages.push(
+    { role: 'assistant', content: second.tools.map(used => ({ type: 'tool_use', id: used.id, name: used.name, input: used.input })) },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: second.tools[0].id, content: 'Deleted "Ops". Its history is archived.' }] },
+  )
+  const done = await call(url, messages, tools)
+  assert.equal(done.tools.length, 0)
+  assert.match(done.text, /办好了：Deleted "Ops"/)
+})
+
+const RECEIPT_SAMPLE = 'This will do more than it looks like it does.\n\n- does the guarded thing\n\nIf that is what you want, call the same tool again with confirm: "receipt-0123456789abcdef".\nIt is good for this one call and this exact state of the group.'
+const toolPair = (used, content) => ([
+  { role: 'assistant', content: [{ type: 'tool_use', id: used.id, name: used.name, input: used.input }] },
+  { role: 'user', content: [{ type: 'tool_result', tool_use_id: used.id, content }] },
+])
+
+test('a receipt-like result from an unguarded tool is never auto-confirmed', async (t) => {
+  const url = await startMock(t)
+  const messages = [{ role: 'user', content: '调用 bash {"command":"echo receipt"}' }]
+  const first = await call(url, messages, ['bash'])
+  assert.deepEqual(first.tools.map(used => used.name), ['bash'])
+  messages.push(...toolPair(first.tools[0], RECEIPT_SAMPLE))
+  const second = await call(url, messages, ['bash'])
+  assert.equal(second.tools.length, 0, 'bash is not a guarded tool, so the receipt text is just output')
+})
+
+test('a group_goal show result is not treated as a guarded stop receipt', async (t) => {
+  const url = await startMock(t)
+  const messages = [{ role: 'user', content: '调用 group_goal {"action":"show"}' }]
+  const first = await call(url, messages, ['group_goal'])
+  assert.deepEqual(first.tools.map(used => used.name), ['group_goal'])
+  assert.equal(first.tools[0].input.action, 'show')
+  messages.push(...toolPair(first.tools[0], RECEIPT_SAMPLE))
+  const second = await call(url, messages, ['group_goal'])
+  assert.equal(second.tools.length, 0, 'only group_goal with action stop is confirmed on a receipt')
+})
+
+test('a refused cancel_work or stop_bot confirmation is reported as not done', async (t) => {
+  const url = await startMock(t)
+  const refusal = 'Writer is not running right now, so there is nothing to stop. Use delegate_work to assign work.'
+  for (const [command, toolName, successText] of [
+    ['撤单 W1', 'cancel_work', '已静默取消该任务。'],
+    ['叫停 Writer: 收尾', 'stop_bot', null],
+  ]) {
+    const messages = [{ role: 'user', content: command }]
+    const first = await call(url, messages, [toolName])
+    assert.deepEqual(first.tools.map(used => used.name), [toolName])
+    messages.push(...toolPair(first.tools[0], RECEIPT_SAMPLE))
+    const confirmed = await call(url, messages, [toolName])
+    assert.equal(confirmed.tools.length, 1, `${toolName}: the mock confirms the receipt once`)
+    assert.equal(confirmed.tools[0].input.confirm, 'receipt-0123456789abcdef')
+    messages.push(...toolPair(confirmed.tools[0], refusal))
+    const reported = await call(url, messages, [toolName])
+    assert.match(reported.text, /没办成/, `${toolName}: the refusal is reported as not done`)
+    if (successText !== null) assert.doesNotMatch(reported.text, new RegExp(successText), `${toolName}: no success wording for a refusal`)
+    assert.doesNotMatch(reported.text, /已叫停/, 'stop_bot: no success wording for a refusal')
+  }
+})
+
+test('a group_goal stop success says stopped and a failure says not done', async (t) => {
+  const url = await startMock(t)
+  const run = async (final) => {
+    const messages = [{ role: 'user', content: '调用 group_goal {"action":"stop","reason":"tidy"}' }]
+    const first = await call(url, messages, ['group_goal'])
+    assert.deepEqual(first.tools.map(used => used.name), ['group_goal'])
+    messages.push(...toolPair(first.tools[0], RECEIPT_SAMPLE))
+    const confirmed = await call(url, messages, ['group_goal'])
+    assert.equal(confirmed.tools[0].input.confirm, 'receipt-0123456789abcdef')
+    messages.push(...toolPair(confirmed.tools[0], final))
+    return call(url, messages, ['group_goal'])
+  }
+  const success = await run('Goal "Ship" was stopped: tidy.\nStopped.')
+  assert.match(success.text, /已停止该目标/, 'a successful stop is reported as stopped')
+  const stale = await run('The group changed since you read the list, so that confirmation no longer applies.')
+  assert.match(stale.text, /没办成/, 'a stale confirmation is reported as not done')
+  const refused = await run('reason is required for stop.')
+  assert.match(refused.text, /没办成/, 'a precheck refusal is reported as not done')
+})

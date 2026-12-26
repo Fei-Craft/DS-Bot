@@ -36,6 +36,7 @@ import { compactToolSchema, inlineToolSchemaRefs, plainToolSchema } from './tool
 import { orderToolsByStability } from './tool-bucket-order.js'
 import { deepViewErrorHint, resolveViewInput, showViewDescription, showViewParameters, viewCardText } from '../deep-view/core.js'
 import { viewCardImText } from '../deep-view/im-format.js'
+import { guardTool } from './tool-guard.js'
 import { BUILTIN_PACKS, install as installBuiltinPacks } from './builtin-packs.js'
 import { mergeCapabilityLibrary } from './catalog-skills.js'
 
@@ -450,6 +451,84 @@ export function install(rt) {
     return 'its own chat'
   }
   const refuse = (message) => { throw new Error(message) }
+
+  // Read-only preconditions for the guarded tools, shared with the tool gate so an
+  // impossible or unauthorized call is refused with the tool's own wording before any
+  // receipt is issued. `refusal` is a string (the tool returns it) or `{ throw: text }`.
+  const cancelWorkPrecheck = (args, exec) => {
+    const sender = callerBot(exec)
+    if (sender === undefined) return { refusal: 'Only Bots on the team can use cancel_work.' }
+    const key = String(args.target ?? '').trim()
+    if (key === '') return { refusal: 'Specify a work ref (e.g. W1) or Bot name to cancel.' }
+    const byRef = rt.resolveWork?.(key)
+    let matches = []
+    if (byRef !== undefined) {
+      if (byRef.work.from !== sender.id && !rt.isMain(sender.id)) {
+        return { refusal: { throw: `Only ${rt.botOf(byRef.work.from)?.name ?? 'the caller'} or a Main Bot can cancel work #${byRef.work.ref ?? byRef.id}.` } }
+      }
+      matches = [byRef]
+    } else {
+      const closed = rt.closedWorkOf?.(key)
+      if (closed !== undefined) return { refusal: `Work #${closed.ref ?? closed.id} is already ${closed.status}; nothing left to cancel.` }
+      const bot = rt.findBot(key)
+      if (bot === undefined) return { refusal: `No open work or Bot named "${key}".` }
+      matches = rt.openWorksBetween?.(sender.id, bot.id) ?? []
+      if (matches.length === 0 && rt.isMain(sender.id) && hasCoordDb()) {
+        matches = rt.coordDb.listWorks({ botId: bot.id, activeOnly: true, limit: 100 })
+          .filter(w => w.kind !== 'foreground' && w.originKind !== 'request_dedup')
+          .map(w => rt.resolveWork?.(w.workId))
+          .filter(Boolean)
+      }
+      if (matches.length === 0) return { refusal: `No open delegated work for ${bot.name}; nothing to cancel (do not send a wrap-up request).` }
+    }
+    // The works a cancel cascades into: open descendants of every matched work, read
+    // through the same rule `stopWork({ cascadeChildren: true })` follows.
+    const descendants = hasCoordDb()
+      ? [...new Map(matches.flatMap(item => rt.coordDb.openDescendants?.(item.work?.workId ?? item.id) ?? [])
+          .map(work => [work.workId, work])).values()].sort((a, b) => String(a.workId).localeCompare(String(b.workId)))
+      : []
+    return { sender, matches, descendants }
+  }
+
+  const stopBotPrecheck = (args, exec) => {
+    const sender = callerBot(exec)
+    if (sender === undefined || !rt.isMain(sender.id)) return { refusal: { throw: 'Only a Main Bot can stop other Bots.' } }
+    const target = rt.findBot(args.bot)
+    if (target === undefined) return { refusal: { throw: `No Bot named ${args.bot}. Team: ${Object.values(state.bots).map(bot => bot.name).join(', ')}` } }
+    if (target.id === sender.id) return { refusal: { throw: 'You cannot stop yourself.' } }
+    const { running } = activeSessions(target.id)
+    const activeTasks = (target.tasks ?? []).filter(task => task && ['running', 'waiting_work', 'waiting_approval'].includes(task.status))
+    const openWorks = hasCoordDb()
+      ? rt.coordDb.listWorks({ botId: target.id, activeOnly: true, limit: 200 })
+          .filter(w => w.kind !== 'foreground' && w.originKind !== 'request_dedup')
+      : []
+    if (running.length === 0 && activeTasks.length === 0 && openWorks.length === 0) {
+      return { refusal: { throw: `${target.name} is not running right now, so there is nothing to stop. Use delegate_work to assign work.` } }
+    }
+    // Open descendants of the stopped works: stop_bot cascades through them, so the
+    // gate lists and binds them without adding them to the execution's own list.
+    const openDescendants = hasCoordDb()
+      ? [...new Map(openWorks.flatMap(work => rt.coordDb.openDescendants?.(work.workId) ?? [])
+          .map(work => [work.workId, work])).values()].sort((a, b) => String(a.workId).localeCompare(String(b.workId)))
+      : []
+    return { sender, target, running, activeTasks, openWorks, openDescendants }
+  }
+
+  const deleteGroupPrecheck = (args, exec) => {
+    const self = rt.selfOf(exec.agent?.id)
+    if (!rt.isMain(self)) return { refusal: 'Only a Main Bot can delete group chats.' }
+    const { room, error } = pickRoom(args.group, self)
+    if (error) return { refusal: error }
+    if (rt.roomBusy(room.id)) return { refusal: `"${room.name}" is in the middle of a round. Delete it after the round ends.` }
+    return { self, room }
+  }
+
+  rt.guardPrecheck = (tool, args, exec) => {
+    if (tool === 'cancel_work') return cancelWorkPrecheck(args, exec)
+    if (tool === 'stop_bot') return stopBotPrecheck(args, exec)
+    if (tool === 'delete_group') return deleteGroupPrecheck(args, exec)
+    return {}
+  }
 
   // Active works in `rt.coordDb` that the calling turn is executing.
   const worksOf = (exec) => {
@@ -1364,32 +1443,13 @@ export function install(rt) {
     output,
     async execute(args, exec) {
       await rt.load()
-      const sender = callerBot(exec)
-      if (sender === undefined) return 'Only Bots on the team can use cancel_work.'
-      const key = String(args.target ?? '').trim()
-      if (key === '') return 'Specify a work ref (e.g. W1) or Bot name to cancel.'
-      const reason = String(args.reason ?? '').trim()
-      const byRef = rt.resolveWork?.(key)
-      let matches = []
-      if (byRef !== undefined) {
-        if (byRef.work.from !== sender.id && !rt.isMain(sender.id)) {
-          refuse(`Only ${rt.botOf(byRef.work.from)?.name ?? 'the caller'} or a Main Bot can cancel work #${byRef.work.ref ?? byRef.id}.`)
-        }
-        matches = [byRef]
-      } else {
-        const closed = rt.closedWorkOf?.(key)
-        if (closed !== undefined) return `Work #${closed.ref ?? closed.id} is already ${closed.status}; nothing left to cancel.`
-        const bot = rt.findBot(key)
-        if (bot === undefined) return `No open work or Bot named "${key}".`
-        matches = rt.openWorksBetween?.(sender.id, bot.id) ?? []
-        if (matches.length === 0 && rt.isMain(sender.id) && hasCoordDb()) {
-          matches = rt.coordDb.listWorks({ botId: bot.id, activeOnly: true, limit: 100 })
-            .filter(w => w.kind !== 'foreground' && w.originKind !== 'request_dedup')
-            .map(w => rt.resolveWork?.(w.workId))
-            .filter(Boolean)
-        }
-        if (matches.length === 0) return `No open delegated work for ${bot.name}; nothing to cancel (do not send a wrap-up request).`
+      const pre = cancelWorkPrecheck(args, exec)
+      if (pre.refusal !== undefined) {
+        if (typeof pre.refusal === 'object' && pre.refusal.throw !== undefined) refuse(pre.refusal.throw)
+        return pre.refusal
       }
+      const { sender, matches } = pre
+      const reason = String(args.reason ?? '').trim()
       const cancelledRefs = []
       const senderAddr = rt.returnAddress?.({ sessionId: exec.agent?.id, botId: sender.id })
       for (const item of matches) {
@@ -1464,20 +1524,9 @@ export function install(rt) {
     output,
     async execute(args, exec) {
       await rt.load()
-      const sender = callerBot(exec)
-      if (sender === undefined || !rt.isMain(sender.id)) refuse('Only a Main Bot can stop other Bots.')
-      const target = rt.findBot(args.bot)
-      if (target === undefined) refuse(`No Bot named ${args.bot}. Team: ${Object.values(state.bots).map(bot => bot.name).join(', ')}`)
-      if (target.id === sender.id) refuse('You cannot stop yourself.')
-      const { running } = activeSessions(target.id)
-      const activeTasks = (target.tasks ?? []).filter(task => task && ['running', 'waiting_work', 'waiting_approval'].includes(task.status))
-      const openWorks = hasCoordDb()
-        ? rt.coordDb.listWorks({ botId: target.id, activeOnly: true, limit: 200 })
-            .filter(w => w.kind !== 'foreground' && w.originKind !== 'request_dedup')
-        : []
-      if (running.length === 0 && activeTasks.length === 0 && openWorks.length === 0) {
-        refuse(`${target.name} is not running right now, so there is nothing to stop. Use delegate_work to assign work.`)
-      }
+      const pre = stopBotPrecheck(args, exec)
+      if (pre.refusal !== undefined) refuse(pre.refusal.throw ?? pre.refusal)
+      const { sender, target, running, activeTasks, openWorks } = pre
       const nonTaskRunning = running.filter(sessionId => !rt.taskOwners?.has(sessionId))
       const originalTurns = new Map(nonTaskRunning.map(sessionId => [sessionId, rt.live.get(sessionId)?.turn]))
       const why = String(args.reason ?? '').trim() || `Stopped by ${sender.name}; previous turn was ended on purpose.`
@@ -1987,11 +2036,9 @@ export function install(rt) {
     output,
     async execute(args, exec) {
       await rt.load()
-      const self = rt.selfOf(exec.agent?.id)
-      if (!rt.isMain(self)) return 'Only a Main Bot can delete group chats.'
-      const { room, error } = pickRoom(args.group, self)
-      if (error) return error
-      if (rt.roomBusy(room.id)) return `"${room.name}" is in the middle of a round. Delete it after the round ends.`
+      const pre = deleteGroupPrecheck(args, exec)
+      if (pre.refusal !== undefined) return pre.refusal
+      const { room } = pre
       await rt.deleteRoom(room.id)
       return `Deleted "${room.name}". Its history is archived.`
     },
@@ -2820,7 +2867,7 @@ export function install(rt) {
       const connectorDenied = name => connectorOffPrefixes.some(prefix => prefix && name.startsWith(prefix))
       const hiddenScoped = relayOnly ? null : hiddenTeamToolsFor(id, agent)
       const scopeKey = relayOnly ? 'relay' : scopeKeyOf(id, agent)
-      const candidateTools = [...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : [])]
+      const candidateTools = [...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : [])].map(def => guardTool(rt, def))
       const hasMissingRetryableTool = () => candidateTools.some(def => (
         (!relayOnly || def.name === 'group_relay')
         && (relayOnly || !hiddenScoped.has(def.name))
@@ -2948,8 +2995,12 @@ export function install(rt) {
   // Tools joined after the first scoping (mail tools appear when the first
   // account is added) register into every held Agent and are offered once.
   let teamToolsVersion = 0
-  const addTeamTool = (def) => {
-    if (rt.teamTools.some(tool => tool.name === def.name)) return
+  const addTeamTool = (raw) => {
+    if (rt.teamTools.some(tool => tool.name === raw.name)) return
+    // Guarded here rather than at each `register`: a tool added after the first scoping
+    // is pushed first and registered from the array, so wrapping only the registration
+    // would leave the array — and every later re-registration from it — unguarded.
+    const def = guardTool(rt, raw)
     rt.teamTools.push(def)
     teamToolsVersion += 1
     withToolMutation(undefined, () => {

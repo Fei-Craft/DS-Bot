@@ -7,6 +7,7 @@ import { messageAnchor, sessionEventMessageId } from './message-jump.js'
 import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon, StopIcon, VolumeIcon } from './icons.js'
 import { speechController } from './speech.js'
 import { detectSecrets, projectSecretsToSlice } from '../shared/secret-mask.js'
+import { guardOutcomeOf } from '../shared/tool-guard-copy.js'
 import { ChangesCard } from './changes-card.js'
 import { SideAppCard } from './side-app-card.js'
 import { colorOf, toolState, BotMark, RoomAvatar } from './mark.js'
@@ -2289,6 +2290,14 @@ function renderCall(call, { sessionId, roster, actions, useRoster, useUi, useWor
       const rawTarget = arg('target')
       const target = findBot(rawTarget)
       if (done && call.isError) return eventText(t("Couldn't cancel work"))
+      // The gate's answer means nothing was cancelled: say so instead of painting
+      // the work as gone.
+      const guarded = done ? guardOutcomeOf(contentText(call.content)) : undefined
+      if (guarded !== undefined) {
+        const prefix = t(guarded === 'receipt' ? 'Needs confirmation — not executed' : 'Not executed — ask again')
+        if (target) return h(EventLine, { prefix, bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
+        return eventText(rawTarget ? `${prefix} · ${rawTarget}` : prefix)
+      }
       if (target) return h(EventLine, { prefix: t('Cancelled work for'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
       return eventText(rawTarget ? t('Cancelled work {ref}', { ref: rawTarget }) : t('Cancelled work'))
     }
@@ -2303,6 +2312,10 @@ function renderCall(call, { sessionId, roster, actions, useRoster, useUi, useWor
     case 'stop_bot': {
       const target = findBot(arg('bot')) ?? { name: arg('bot') ?? '…', color: 'gray' }
       if (done && call.isError) return eventText(t("Couldn't stop {name}", { name: target.name }))
+      const guarded = done ? guardOutcomeOf(contentText(call.content)) : undefined
+      if (guarded !== undefined) {
+        return h(EventLine, { prefix: t(guarded === 'receipt' ? 'Needs confirmation — not executed' : 'Not executed — ask again'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
+      }
       return h(EventLine, { prefix: t('Stopped'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
     }
     case 'create_bot': {
@@ -2332,8 +2345,14 @@ function renderCall(call, { sessionId, roster, actions, useRoster, useUi, useWor
         post_to_group: ['Posted in', "Couldn't post in the group"],
       }[tool]
       if (!done) return h(CellEmpty)
-      // Tool results quote the group's name; anything else is a refusal.
+      // Tool results quote the group's name; anything else is a refusal. A guarded
+      // refusal is not a failed delete either — the gate stopped before deleting.
       const result = contentText(call.content)
+      const guarded = guardOutcomeOf(result)
+      if (guarded !== undefined) {
+        return h('div', { className: 'bt-event', title: result },
+          t(guarded === 'receipt' ? 'Needs confirmation — not executed' : 'Not executed — ask again'))
+      }
       const named = /^(Created group|Updated|Nothing changed in|Deleted|Posted in) "([^"]+)"/.exec(result)
       if (call.isError || !named) return h('div', { className: 'bt-event', title: result }, t(verbs[1]))
       const name = named[2]

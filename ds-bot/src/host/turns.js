@@ -1,6 +1,14 @@
 // Turns: live Session activity & mascot views, group round waiters/inboxes, failure
 // diagnostics, and normalized turn lifecycle forwarding to `dsh-adapter.js` (`coordDb`).
 import { createHash, randomUUID } from 'node:crypto'
+
+// The text of a tool result event, from either the message-shaped or the flat event data.
+const toolResultTextOf = (data) => {
+  const content = data?.message?.content ?? data?.content
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content.map(part => (part?.type === 'text' && typeof part.text === 'string' ? part.text : '')).join('\n')
+}
 import { symbols as cordisSymbols } from '@deepseek-ai/cordis'
 import { createUserMessage, LlmError } from '@deepseek-ai/dsh-llm'
 import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
@@ -8,6 +16,7 @@ import { CONSECUTIVE_TOOL_ERROR_PAUSE, HANDOFF_ACK, isSilentTurnText, isWorkTool
 import { cleanText } from './diagnostics.js'
 import { absoluteLinks } from './links.js'
 import { splitRef, stripReasoning, textOf } from './text.js'
+import { gateNonExecution } from './tool-guard.js'
 import { threadCurrentOfPart } from './threads.js'
 import { viaOf } from '../shared/im-platforms.js'
 import { presentedFiles } from '../shared/group-replies.js'
@@ -2505,6 +2514,7 @@ export function install(rt) {
         const folder = rt.sessionFolder?.(agent.session)
         let opened = false
         let bareHandoffSource
+        const callTools = new Map()
         for (const ev of activeEvents.slice(1)) {
           if (ev?.type === 'user/message') {
             const source = ev.data?.source
@@ -2547,6 +2557,8 @@ export function install(rt) {
             }
           } else if (ev?.type === 'tool/call') {
             const name = String(ev.data?.name ?? '')
+            const callId = ev.data?.callId ?? ev.data?.toolCallId ?? ev.data?.id
+            if (name !== '' && callId !== undefined) callTools.set(callId, name)
             if (!PROGRAM_TOOLS.has(name)) {
               entry.toolCount = (entry.toolCount ?? 0) + 1
               if (name !== '') (entry.toolNames ??= []).push(name)
@@ -2554,13 +2566,20 @@ export function install(rt) {
             }
           } else if (ev?.type === 'tool/ptc-dispatch-start') {
             const name = String(ev.data?.name ?? '')
+            const callId = ev.data?.subCallId ?? ev.data?.callId
+            if (name !== '' && callId !== undefined) callTools.set(callId, name)
             entry.toolCount = (entry.toolCount ?? 0) + 1
             if (name !== '') (entry.toolNames ??= []).push(name)
             if (USER_UI_TOOLS.has(name)) entry.uiToolCount = (entry.uiToolCount ?? 0) + 1
           } else if (ev?.type === 'tool/result' || ev?.type === 'tool/ptc-dispatch') {
-            const isError = ev.data?.isError === true || ev.data?.ok === false || ev.data?.error !== undefined
-            const name = String(ev.data?.message?.source?.toolName ?? ev.data?.name ?? '')
-            if (!isError && isWorkTool(name)) entry.workToolCount = (entry.workToolCount ?? 0) + 1
+            const isError = ev.data?.isError === true || ev.data?.message?.isError === true
+              || ev.data?.ok === false || ev.data?.error !== undefined || ev.data?.message?.error !== undefined
+            const callId = ev.type === 'tool/result'
+              ? (ev.data?.message?.toolCallId ?? ev.data?.message?.source?.callId ?? ev.data?.callId)
+              : (ev.data?.subCallId ?? ev.data?.parentCallId ?? ev.data?.callId)
+            const name = String(callTools.get(callId) ?? ev.data?.message?.source?.toolName ?? ev.data?.name ?? '')
+            if (callId !== undefined) callTools.delete(callId)
+            if (!isError && isWorkTool(name) && !gateNonExecution(rt, callId, name, toolResultTextOf(ev.data))) entry.workToolCount = (entry.workToolCount ?? 0) + 1
           } else if (collectTexts && ev?.type === 'assistant/message') {
             const said = textOf(ev.data?.message?.content).trim()
             if (said !== '' && said !== HANDOFF_ACK) entry.texts.push(absoluteLinks(said, folder))
@@ -4317,7 +4336,7 @@ export function install(rt) {
               noteGuardError(guard, meta.name, toolErrorReasonOf(event.data?.content))
             }
           }
-          if (!isError && isWorkTool(meta.name)) {
+          if (!isError && isWorkTool(meta.name) && !gateNonExecution(rt, event.data?.subCallId ?? event.data?.callId, meta.name, toolResultTextOf(event.data))) {
             entry.workToolCount = (entry.workToolCount ?? 0) + 1
             const activeWork = rt.workOf?.(entry.info)
             if (activeWork !== undefined && rt.ownsWork?.(rt.selfOf(id), activeWork)) rt.markWorkWorked?.(activeWork)
@@ -4402,7 +4421,7 @@ export function install(rt) {
                 noteGuardError(guard, meta.name, reason)
               }
             }
-            if (!isError && isWorkTool(meta.name)) {
+            if (!isError && isWorkTool(meta.name) && !gateNonExecution(rt, callId, meta.name, toolResultTextOf(event.data))) {
               entry.workToolCount = (entry.workToolCount ?? 0) + 1
               const activeWork = rt.workOf?.(entry.info)
               if (activeWork !== undefined && rt.ownsWork?.(rt.selfOf(id), activeWork)) rt.markWorkWorked?.(activeWork)

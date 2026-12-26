@@ -400,15 +400,25 @@ export function resumeGoal(room, by, now = Date.now()) {
   return { goal, reply: { event: 'resume', title: goal.title, count: goal.stages.length } }
 }
 
-export function stopGoal(room, reason, by, now = Date.now()) {
+// Pure: whether a stop may run, with the same refusal the action would give. Shared
+// with the gate so an impossible stop is refused before it ever gets a receipt.
+export function stopGoalError(room, reason) {
   const goal = room.goal
-  if (goal === undefined) return { error: noGoal(room) }
+  if (goal === undefined) return noGoal(room)
   if (!['drafting', 'active', 'paused'].includes(goal.status)) {
-    return { error: wrongState(room, goal, 'stop', 'drafting, active or paused') }
+    return wrongState(room, goal, 'stop', 'drafting, active or paused')
   }
   const text = String(reason ?? '').trim()
-  if (text === '') return { error: required('reason', 'stop') }
-  if (text.length > REASON_MAX) return { error: tooLong('reason', REASON_MAX) }
+  if (text === '') return required('reason', 'stop')
+  if (text.length > REASON_MAX) return tooLong('reason', REASON_MAX)
+  return undefined
+}
+
+export function stopGoal(room, reason, by, now = Date.now()) {
+  const check = stopGoalError(room, reason)
+  if (check !== undefined) return { error: check }
+  const goal = room.goal
+  const text = String(reason ?? '').trim()
   goal.status = 'stopped'
   goal.reason = text
   goal.endedAt = now
@@ -1046,6 +1056,7 @@ export function install(rt) {
   }))
 
   Object.assign(rt, {
+    goalStopPrecheck: (room, args) => stopGoalError(room, args?.reason),
     goalBlock, goalLedger, goalDraft, goalControl, goalDrive, goalSettled, goalUserMessage, goalUserStopped,
     goalAdminCleared, goalMemberRemoved,
     goalTaskWorking: (roomId, botId) => mark(roomId, botId, 'pending', 'working'),

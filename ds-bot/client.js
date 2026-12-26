@@ -3544,7 +3544,9 @@ var init_zh = __esm({
       "The interface could not be shown": "无法显示界面",
       "Preparing card…": "正在准备卡片…",
       "Loading card…": "正在加载卡片…",
-      "Search plugins": "搜索插件"
+      "Search plugins": "搜索插件",
+      "Needs confirmation — not executed": "需要确认 — 未执行",
+      "Not executed — ask again": "未执行 — 请重新确认"
     };
     HOST_ERRORS = [
       [/^No model is available yet\. Add one in Settings\.$/, "还没有可用的模型，请在设置里添加。"],
@@ -8368,7 +8370,9 @@ var init_ja = __esm({
       "The interface could not be shown": "インターフェースを表示できませんでした",
       "Preparing card…": "カードを準備中…",
       "Loading card…": "カードを読み込み中…",
-      "Search plugins": "プラグインを検索"
+      "Search plugins": "プラグインを検索",
+      "Needs confirmation — not executed": "確認が必要 — 未実行",
+      "Not executed — ask again": "未実行 — もう一度確認してください"
     };
     HOST_ERRORS_JA = [
       [/^No model is available yet\. Add one in Settings\.$/, "使えるモデルがまだありません。設定で追加してください。"],
@@ -13153,7 +13157,9 @@ var init_ko = __esm({
       "The interface could not be shown": "인터페이스를 표시할 수 없습니다",
       "Preparing card…": "카드 준비 중…",
       "Loading card…": "카드 불러오는 중…",
-      "Search plugins": "플러그인 검색"
+      "Search plugins": "플러그인 검색",
+      "Needs confirmation — not executed": "확인 필요 — 실행되지 않음",
+      "Not executed — ask again": "실행되지 않음 — 다시 확인하세요"
     };
     HOST_ERRORS_KO = [
       [/^No model is available yet\. Add one in Settings\.$/, "아직 사용할 수 있는 모델이 없습니다. 설정에서 추가하세요."],
@@ -17939,7 +17945,9 @@ var init_es = __esm({
       "The interface could not be shown": "No se pudo mostrar la interfaz",
       "Preparing card…": "Preparando tarjeta…",
       "Loading card…": "Cargando tarjeta…",
-      "Search plugins": "Buscar plugins"
+      "Search plugins": "Buscar plugins",
+      "Needs confirmation — not executed": "Necesita confirmación — no ejecutado",
+      "Not executed — ask again": "No ejecutado — vuelve a pedir confirmación"
     };
     HOST_ERRORS_ES = [
       [/^No model is available yet\. Add one in Settings\.$/, "Aún no hay ningún modelo disponible. Añade uno en Ajustes."],
@@ -22681,7 +22689,9 @@ var init_fr = __esm({
       "The interface could not be shown": "Impossible d’afficher l’interface",
       "Preparing card…": "Préparation de la carte…",
       "Loading card…": "Chargement de la carte…",
-      "Search plugins": "Rechercher des extensions"
+      "Search plugins": "Rechercher des extensions",
+      "Needs confirmation — not executed": "Confirmation requise — non exécuté",
+      "Not executed — ask again": "Non exécuté — demandez à nouveau"
     };
     HOST_ERRORS_FR = [
       [/^No model is available yet\. Add one in Settings\.$/, "Aucun modèle n’est encore disponible. Ajoutez-en un dans les réglages."],
@@ -27466,7 +27476,9 @@ var init_de = __esm({
       "The interface could not be shown": "Die Oberfläche konnte nicht angezeigt werden",
       "Preparing card…": "Karte wird vorbereitet…",
       "Loading card…": "Karte wird geladen…",
-      "Search plugins": "Plugins durchsuchen"
+      "Search plugins": "Plugins durchsuchen",
+      "Needs confirmation — not executed": "Bestätigung nötig — nicht ausgeführt",
+      "Not executed — ask again": "Nicht ausgeführt — bitte erneut anfragen"
     };
     HOST_ERRORS_DE = [
       [/^No model is available yet\. Add one in Settings\.$/, "Noch kein Modell verfügbar. Füge eines in den Einstellungen hinzu."],
@@ -53838,6 +53850,18 @@ function redactSecretsForLog(text) {
   if (cursor < text.length) out += text.slice(cursor);
   return out;
 }
+
+// src/shared/tool-guard-copy.js
+var GUARD_RECEIPT_PREFIX = "This will do more than it looks like it does.";
+var GUARD_STALE_PREFIX = "The group changed since you read the list, so that confirmation no longer applies.";
+var GUARD_INVALID_PREFIX = "That confirmation is not valid for this call.";
+var guardOutcomeOf = (text) => {
+  const value = String(text ?? "");
+  if (value.startsWith(GUARD_RECEIPT_PREFIX)) return "receipt";
+  if (value.startsWith(GUARD_STALE_PREFIX)) return "stale";
+  if (value.startsWith(GUARD_INVALID_PREFIX)) return "invalid";
+  return void 0;
+};
 
 // src/client/changes-card.js
 var import_react22 = require("react");
@@ -81466,6 +81490,7 @@ function isEventOnlyTool(block, roster, sid, turn) {
     if (!isDone(c) || c.isError === true) return false;
     const { text: arg } = toolArgs(c);
     const res = contentText(c.content);
+    if (guardOutcomeOf(res) !== void 0) return false;
     if (n === "create_bot") {
       if (findBot(roster, arg("name"))) vis += 1;
     } else if (n === "update_bot") {
@@ -82459,6 +82484,8 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
     bots.push(bot);
   };
   let preview = "";
+  let guardCount = 0;
+  let guardPreview = "";
   let batchTool = null;
   let homogeneous = true;
   const batchEntries = [];
@@ -82571,6 +82598,16 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
           case "cancel_work": {
             const raw = arg("target");
             const target = findRosterBot(roster, raw);
+            const guarded = guardOutcomeOf(res);
+            if (guarded !== void 0) {
+              homogeneous = false;
+              preview = t(guarded === "receipt" ? "Needs confirmation — not executed" : "Not executed — ask again");
+              if (target?.name) preview = joinLabel(preview, target.name);
+              guardCount += 1;
+              guardPreview = preview;
+              itemCalls += 1;
+              break;
+            }
             if (target) {
               addBot(target);
               preview = joinLabel(t("Cancelled work for"), target.name);
@@ -82592,6 +82629,15 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
             break;
           case "stop_bot": {
             const target = findRosterBot(roster, arg("bot")) ?? { name: arg("bot") ?? "…", color: "gray" };
+            const guarded = guardOutcomeOf(res);
+            if (guarded !== void 0) {
+              homogeneous = false;
+              preview = joinLabel(t(guarded === "receipt" ? "Needs confirmation — not executed" : "Not executed — ask again"), target.name);
+              guardCount += 1;
+              guardPreview = preview;
+              itemCalls += 1;
+              break;
+            }
             addBot(target);
             preview = joinLabel(t("Stopped"), target.name);
             recordBatch(tool, target, entryKey2);
@@ -82623,6 +82669,13 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
           case "delete_group":
           case "post_to_group": {
             homogeneous = false;
+            const guarded = guardOutcomeOf(res);
+            if (guarded !== void 0) {
+              preview = t(guarded === "receipt" ? "Needs confirmation — not executed" : "Not executed — ask again");
+              guardCount += 1;
+              guardPreview = preview;
+              break;
+            }
             const m = GROUP_ACTION_RE.exec(res);
             const verb = { create_group: "Created group", update_group: "Updated group", delete_group: "Deleted group", post_to_group: "Posted in" }[tool];
             if (m) preview = joinLabel(t(verb), m[2]);
@@ -82667,6 +82720,10 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
       else if (bot?.name) preview = bot.name;
       addBot(bot);
     }
+  }
+  if (guardCount > 0) {
+    homogeneous = false;
+    preview = guardCount === 1 ? guardPreview : `${guardPreview} (+${guardCount - 1})`;
   }
   const hasBatch = homogeneous && batchTool !== null && batchEntries.length >= 2;
   const headline = hasBatch ? t(BATCH_ACTIONS[batchTool].headline, { count: batchEntries.length }) : null;
@@ -86415,6 +86472,12 @@ function renderCall(call2, { sessionId, roster, actions, useRoster, useUi, useWo
       const rawTarget = arg("target");
       const target = findBot2(rawTarget);
       if (done && call2.isError) return eventText(t("Couldn't cancel work"));
+      const guarded = done ? guardOutcomeOf(contentText(call2.content)) : void 0;
+      if (guarded !== void 0) {
+        const prefix = t(guarded === "receipt" ? "Needs confirmation — not executed" : "Not executed — ask again");
+        if (target) return (0, import_react71.createElement)(EventLine, { prefix, bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
+        return eventText(rawTarget ? `${prefix} · ${rawTarget}` : prefix);
+      }
       if (target) return (0, import_react71.createElement)(EventLine, { prefix: t("Cancelled work for"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
       return eventText(rawTarget ? t("Cancelled work {ref}", { ref: rawTarget }) : t("Cancelled work"));
     }
@@ -86429,6 +86492,10 @@ function renderCall(call2, { sessionId, roster, actions, useRoster, useUi, useWo
     case "stop_bot": {
       const target = findBot2(arg("bot")) ?? { name: arg("bot") ?? "…", color: "gray" };
       if (done && call2.isError) return eventText(t("Couldn't stop {name}", { name: target.name }));
+      const guarded = done ? guardOutcomeOf(contentText(call2.content)) : void 0;
+      if (guarded !== void 0) {
+        return (0, import_react71.createElement)(EventLine, { prefix: t(guarded === "receipt" ? "Needs confirmation — not executed" : "Not executed — ask again"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
+      }
       return (0, import_react71.createElement)(EventLine, { prefix: t("Stopped"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
     }
     case "create_bot": {
@@ -86459,6 +86526,14 @@ function renderCall(call2, { sessionId, roster, actions, useRoster, useUi, useWo
       }[tool];
       if (!done) return (0, import_react71.createElement)(CellEmpty);
       const result = contentText(call2.content);
+      const guarded = guardOutcomeOf(result);
+      if (guarded !== void 0) {
+        return (0, import_react71.createElement)(
+          "div",
+          { className: "bt-event", title: result },
+          t(guarded === "receipt" ? "Needs confirmation — not executed" : "Not executed — ask again")
+        );
+      }
       const named = /^(Created group|Updated|Nothing changed in|Deleted|Posted in) "([^"]+)"/.exec(result);
       if (call2.isError || !named) return (0, import_react71.createElement)("div", { className: "bt-event", title: result }, t(verbs[1]));
       const name = named[2];

@@ -13,6 +13,7 @@
 //     directed wait-cycle detection, single-settlement barrier back to the fixed caller,
 //     and hard-signal no-progress pause (no fixed round/text heuristics).
 import { createHash, randomUUID } from 'node:crypto'
+import { GUARDED_TOOL_NAMES, gateNonExecution } from './tool-guard.js'
 import { readFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -451,6 +452,28 @@ export function alignGroupSessionLines(sessionLines, kept) {
   }
   return undefined
 }
+
+// The stable identity of a queued room post, shared by the stop and delete previews
+// and by the queue stamping. A post has no single required id: relay posts carry an
+// exchangeId, room inbox entries a message/rpc id, ledger-bound posts a dispatch seq
+// and `holdForNextRound` posts a `logged` seq or a freshly stamped `queueId`.
+const postIdentityOf = (post) => {
+  if (typeof post?.exchangeId === 'string' && post.exchangeId !== '') return `exchange:${post.exchangeId}`
+  if (typeof post?.reportId === 'string' && post.reportId !== '') return `report:${post.reportId}`
+  if (typeof post?.messageId === 'string' && post.messageId !== '') return `message:${post.messageId}`
+  if (typeof post?.rpcId === 'string' && post.rpcId !== '') return `rpc:${post.rpcId}`
+  if (Number.isInteger(post?.ledgerDispatchSeq)) return `seq:${post.ledgerDispatchSeq}`
+  if (Number.isInteger(post?.logged)) return `logged:${post.logged}`
+  if (typeof post?.queueId === 'string' && post.queueId !== '') return `queue:${post.queueId}`
+  return undefined
+}
+// Last resort for a post that carries none of the ids above: content plus its bot,
+// which is stable for the same post but tells two identical-looking posts apart.
+const postDigestOf = (post) => {
+  const shape = [post?.botId ?? null, post?.name ?? null, post?.text ?? null, post?.goal ?? null, post?.goalId ?? null, post?.route?.reportId ?? null]
+  return createHash('sha256').update(JSON.stringify(shape)).digest('hex').slice(0, 16)
+}
+
 
 export function install(rt) {
   const { ctx } = rt
@@ -6542,6 +6565,7 @@ export function install(rt) {
     recordRoundOnReports,
     settleRoomReports,
     stopRoomReports,
+    listActiveReports,
   } = roomReports
 
   // Dedicated group-owned adoption monitors for `queued` / `running` room_work deliveries
@@ -6728,6 +6752,9 @@ export function install(rt) {
     let openTurn
     let lastText = ''
     let worked = false
+    // Real `tool/result` events carry only the call id (message.toolCallId /
+    // message.source.callId), not the tool name: remember the name from `tool/call`.
+    const callTools = new Map()
     let settled = false
     let handledByLiveTurn = false
 
@@ -6765,7 +6792,29 @@ export function install(rt) {
       }
       if (matchedTurn === undefined || openTurn !== matchedTurn) return
       if (event.type === 'tool/call' || event.type === 'tool/ptc-dispatch-start') {
-        if (isWorkTool(String(event.data?.name ?? ''))) worked = true
+        const name = String(event.data?.name ?? '')
+        const callId = event.type === 'tool/call'
+          ? (event.data?.callId ?? event.data?.toolCallId ?? event.data?.id)
+          : (event.data?.subCallId ?? event.data?.callId ?? event.data?.toolCallId)
+        if (name !== '' && (typeof callId === 'string' || typeof callId === 'number')) callTools.set(callId, name)
+        if (isWorkTool(name) && !GUARDED_TOOL_NAMES.has(name)) worked = true
+        return
+      }
+      if (event.type === 'tool/result' || event.type === 'tool/ptc-dispatch') {
+        const callId = event.type === 'tool/result'
+          ? (event.data?.message?.toolCallId ?? event.data?.message?.source?.callId ?? event.data?.callId)
+          : (event.data?.subCallId ?? event.data?.parentCallId ?? event.data?.callId)
+        const name = String(callTools.get(callId) ?? event.data?.message?.source?.toolName ?? event.data?.name ?? '')
+        if (callId !== undefined) callTools.delete(callId)
+        const isError = event.data?.isError === true || event.data?.message?.isError === true
+          || event.data?.ok === false || event.data?.error !== undefined || event.data?.message?.error !== undefined
+        if (!isError && isWorkTool(name)) {
+          const content = event.data?.message?.content ?? event.data?.content
+          const text = typeof content === 'string'
+            ? content
+            : (Array.isArray(content) ? content.map(part => (part?.type === 'text' && typeof part.text === 'string' ? part.text : '')).join('\n') : '')
+          if (!gateNonExecution(rt, callId, name, text)) worked = true
+        }
         return
       }
       if (event.type === 'assistant/message') {
@@ -8892,7 +8941,16 @@ export function install(rt) {
 
   const holdForNextRound = async (room, posts) => {
     const gen = roomStopGen.get(room.id) ?? 0
-    const stamped = posts.map(post => (post && typeof post === 'object' && !Number.isInteger(post.stopGen) ? { ...post, stopGen: gen } : post))
+    const stamped = posts.map(post => {
+      if (!post || typeof post !== 'object') return post
+      let next = post
+      if (!Number.isInteger(next.stopGen)) next = { ...next, stopGen: gen }
+      // A queued post that carries none of the relay/ledger ids still needs a stable
+      // identity for the stop receipt. `laterPosts` is an in-memory Map, so a random
+      // per-enqueue id needs no migration and does not change once stamped.
+      if (typeof next.queueId !== 'string' || next.queueId === '') next = { ...next, queueId: randomUUID() }
+      return next
+    })
     laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...stamped])
     // Wait for any round still in `roomProgress` (including a closed/aborted round draining
     // its in-flight turns) or currently finalizing; its `runRoundFrom` finally block will
@@ -11447,8 +11505,312 @@ export function install(rt) {
       approvalsPending,
       approvalIds,
       secretRequestIds,
+      effortReplay: sessionId !== undefined && rt.effortReplayTurn?.(sessionId) !== undefined,
     }
   }
+
+  // Read-only: what stopping the room would cancel right now, for the gate's impact
+  // list. `keepBotId` set mirrors stopOtherRoomWork (that member, usually the caller
+  // inside the room, survives; external invite slots and pending ledger dispatches
+  // are not touched there). Unset mirrors stopRoomWork: every member, the round,
+  // invite slots and pending ledger dispatches. Reads only the sources those paths
+  // read; nothing is cancelled, marked, or flushed.
+  // Read-only: the queued user messages (`source.kind === 'user'`) a full-room stop
+  // cancels by inbox/rpc identity, from the same sources
+  // `cancelAllPendingRoomLedgerDispatches` reads. Nothing is changed here: a message
+  // with a matched ledger row is already listed by `dispatchSeqs`, the rest by key.
+  const collectPendingUserCancels = (room, { extraRoomEvents } = {}) => {
+    if (room === undefined) return []
+    const found = new Map()
+    const add = ({ inboxId, rpcId } = {}) => {
+      const msg = typeof inboxId === 'string' && inboxId.trim() !== '' ? inboxId.trim() : undefined
+      const rpc = typeof rpcId === 'string' && rpcId.trim() !== '' ? rpcId.trim() : undefined
+      if (msg === undefined && rpc === undefined) return
+      const key = msg !== undefined ? `user:${msg}` : `userrpc:${rpc}`
+      if (!found.has(key)) found.set(key, { key, inboxId: msg, rpcId: rpc })
+    }
+    const visitPost = (post) => {
+      if (post === null || typeof post !== 'object' || post.botId !== undefined) return
+      add({ inboxId: post.messageId, rpcId: post.rpcId })
+    }
+    for (const list of [laterPosts.get(room.id), rt.roomInbox.get(room.id)]) {
+      for (const post of list ?? []) visitPost(post)
+    }
+    for (const byRoom of inflightDequeuedPosts.values()) {
+      for (const post of byRoom.get(room.id) ?? []) visitPost(post)
+    }
+    const liveRoomAgent = ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room))
+    if (liveRoomAgent?.inbox !== undefined) {
+      for (const lane of [liveRoomAgent.inbox.nextStep, liveRoomAgent.inbox.nextTurn]) {
+        for (const message of Array.from(lane ?? [])) {
+          if (message?.source?.kind !== 'user') continue
+          add({
+            inboxId: typeof message.id === 'string' ? message.id : undefined,
+            rpcId: typeof message.source?.rpcId === 'string' ? message.source.rpcId : undefined,
+          })
+        }
+      }
+    }
+    const preStepSet = inFlightPreStepRoomMessages.get(room.id)
+    if (preStepSet !== undefined) for (const identity of preStepSet) add(identity)
+    const liveRoomSession = liveSessionOf(rt.sessionOfRoom(room))
+    const usingLive = typeof liveRoomSession?.snapshotEvents === 'function'
+    const sessionEvents = usingLive ? liveRoomSession.snapshotEvents() : (Array.isArray(extraRoomEvents) ? extraRoomEvents : undefined)
+    if (Array.isArray(sessionEvents) && sessionEvents.length > 0) {
+      for (const identity of [
+        ...collectUnlandedSessionInboxUserMessages(sessionEvents),
+        ...collectAbortedStoppedUnlandedRoomClaims(sessionEvents),
+      ]) add(identity)
+      for (const turn of collectUnhandledNativeRoomTurns(sessionEvents, {
+        includeOpenTurn: true,
+        includeAsyncRelayed: true,
+        session: usingLive ? liveRoomSession : undefined,
+      })) add({ inboxId: turn.inboxId, rpcId: turn.rpcId })
+    }
+    return [...found.values()].sort((a, b) => a.key.localeCompare(b.key))
+  }
+
+  // Read-only prefetch for a cold room Session's inbox: when the room agent is not
+  // live, await readSessionInbox (with events, so claimed-but-unlanded user messages
+  // are visible) and the persisted evidence when the projection has no events. This
+  // reads no goal/member/work state — those are measured together in the synchronous
+  // preview after the await.
+  const roomStopPrepare = async (roomId) => {
+    const room = rt.roomOf?.(roomId)
+    if (room === undefined) return undefined
+    const registry = ctx.get?.('agents')
+    if (typeof registry?.get !== 'function') return { live: true }
+    const sessionId = rt.sessionOfRoom(room)
+    const liveRoomAgent = registry.get(sessionId)
+    if (liveRoomAgent?.inbox !== undefined) return { live: true }
+    const reader = rt.readSessionInbox
+    if (typeof reader !== 'function') return { live: false, unreadable: true }
+    try {
+      const snap = await reader.call(rt, sessionId, { includeEvents: true })
+      if (snap === undefined) return { live: false, unreadable: true }
+      let events = Array.isArray(snap.events) ? snap.events : undefined
+      if (events === undefined && typeof rt.readSessionEvidence === 'function') {
+        try {
+          const evidence = await rt.readSessionEvidence(sessionId, AbortSignal.timeout(2_000), { preferPersisted: true })
+          if (evidence?.status === 'ok' && Array.isArray(evidence.events)) events = evidence.events
+        } catch { /* evidence unreadable: inboxUnknown stays true below */ }
+      }
+      return { live: false, snap, ...(events !== undefined ? { events } : {}) }
+    } catch {
+      return { live: false, unreadable: true }
+    }
+  }
+  rt.roomStopPrepare = roomStopPrepare
+
+  // One synchronous measurement of everything a stop would cancel. `cold` is the
+  // prefetched cold Session inbox from roomStopPrepare; all other state (goal, member
+  // scopes, works, queues, reports, invites) is read now, in this tick.
+  const roomStopPreview = (roomId, { keepBotId, cold } = {}) => {
+    const room = rt.roomOf(roomId)
+    if (room === undefined) return undefined
+    const round = runningRound(room.id)
+    const members = []
+    for (const botId of room.members) {
+      if (keepBotId !== undefined && botId === keepBotId) continue
+      const scope = snapshotMemberStopScope(room, botId, round)
+      if (!scope.active) continue
+      members.push({
+        botId,
+        sessionId: scope.sessionId,
+        turn: scope.turn,
+        since: scope.since,
+        childIds: [...scope.childIds].sort(),
+        entrySessionTurnSeq: scope.entrySessionTurnSeq,
+        subRunning: scope.subRunning,
+        taskRunning: scope.taskRunning,
+        workIds: [...scope.workIds].sort(),
+        jobIds: [...scope.jobIds].sort(),
+        approvalIds: [...scope.approvalIds].sort(),
+        approvalSourceIds: [...(scope.sessionId === undefined ? [] : (rt.approvalSourcePendingIds?.(scope.sessionId) ?? []))].sort(),
+        approvalsPending: scope.approvalsPending === true,
+        effortReplay: scope.effortReplay === true,
+        effortReplayTurn: scope.sessionId === undefined ? undefined : rt.effortReplayTurn?.(scope.sessionId),
+        secretRequestIds: [...scope.secretRequestIds].sort(),
+      })
+    }
+    // `keepBotId` stays alive when the caller stops from inside the room, so its own
+    // active work is not something the stop would take away.
+    const works = listActiveRoomWorks(room.id)
+      .filter(work => keepBotId === undefined || work.botId !== keepBotId)
+      .map(work => ({ workId: work.workId, botId: work.botId, workRef: work.workRef ?? work.workId }))
+      .sort((a, b) => String(a.workId).localeCompare(String(b.workId)))
+    // A waiting round slot that no member scope reports (the member has no live turn
+    // yet) is still cancelled by `stopOtherRoomWork`.
+    const waitingSlotBotIds = [...new Set((round?.slots ?? [])
+      .filter(slot => slot?.status === 'waiting' && slot.id !== undefined && slot.id !== keepBotId)
+      .map(slot => slot.id))].sort()
+    const digestCounts = new Map()
+    const keyOfPost = (post) => {
+      const key = postIdentityOf(post)
+      if (key !== undefined) return key
+      const base = `digest:${postDigestOf(post)}`
+      const ordinal = (digestCounts.get(base) ?? 0) + 1
+      digestCounts.set(base, ordinal)
+      return `${base}:${ordinal}`
+    }
+    const queuedPosts = []
+    const seen = new Set()
+    const addPosts = list => {
+      for (const post of list ?? []) {
+        if (!isBotPendingPost(post)) continue
+        const key = keyOfPost(post)
+        if (seen.has(key)) continue
+        seen.add(key)
+        queuedPosts.push({ key, botId: post.botId })
+      }
+    }
+    addPosts(laterPosts.get(room.id))
+    addPosts(rt.roomInbox?.get(room.id))
+    for (const byRoom of inflightDequeuedPosts.values()) addPosts(byRoom.get(room.id))
+    // The room Session's own inbox: live when the agent is live, otherwise the cold
+    // snapshot/events prefetched by roomStopPrepare. When neither the inbox projection
+    // nor events could be read, `inboxUnknown` stays true so the gate does not claim
+    // the room is empty.
+    const registry = ctx.get?.('agents')
+    const liveRoomAgent = registry?.get?.(rt.sessionOfRoom(room))
+    const liveInbox = liveRoomAgent?.inbox
+    const coldSnap = liveInbox === undefined && cold?.snap !== undefined ? cold.snap : undefined
+    const coldEvents = liveInbox === undefined && Array.isArray(cold?.events) ? cold.events : undefined
+    const inboxReadable = liveInbox !== undefined
+      || (coldSnap !== undefined && coldSnap.inboxPresent !== false)
+      || coldEvents !== undefined
+    const inboxUnknown = typeof registry?.get === 'function' && !inboxReadable
+    const goalRelays = []
+    const seenGoalRelays = new Set()
+    for (const lane of [liveInbox?.nextStep ?? coldSnap?.nextStep, liveInbox?.nextTurn ?? coldSnap?.nextTurn]) {
+      for (const message of Array.from(lane ?? [])) {
+        const src = message?.source
+        if (src?.kind !== SOURCE_KIND) continue
+        if (!((src.role === 'post' && src.stopped !== true) || (src.role === 'goal' && src.goal !== 'draft'))) continue
+        const key = postIdentityOf(src) ?? `inbox:${message.id}`
+        if (src.role === 'goal') {
+          if (seenGoalRelays.has(key)) continue
+          seenGoalRelays.add(key)
+          goalRelays.push({ key, botId: src.botId })
+        } else if (!seen.has(key)) {
+          seen.add(key)
+          queuedPosts.push({ key, botId: src.botId ?? src.senderBotId })
+        }
+      }
+    }
+    // Queued user messages are only cancelled by a full-room stop (`stopRoomWork`);
+    // `stopOtherRoomWork` keeps them in `cancelRoomQueues`. Cold events are fed to the
+    // same collector so claimed-but-unlanded user messages are listed.
+    const userMessages = keepBotId === undefined
+      ? collectPendingUserCancels(room, coldEvents !== undefined ? { extraRoomEvents: coldEvents } : undefined)
+      : []
+    if (keepBotId === undefined && coldSnap !== undefined) {
+      const seenUsers = new Set(userMessages.map(message => message.key))
+      const addUserMessage = ({ inboxId, rpcId } = {}) => {
+        const msg = typeof inboxId === 'string' && inboxId.trim() !== '' ? inboxId.trim() : undefined
+        const rpc = typeof rpcId === 'string' && rpcId.trim() !== '' ? rpcId.trim() : undefined
+        if (msg === undefined && rpc === undefined) return
+        const key = msg !== undefined ? `user:${msg}` : `userrpc:${rpc}`
+        if (seenUsers.has(key)) return
+        seenUsers.add(key)
+        userMessages.push({ key, inboxId: msg, rpcId: rpc })
+      }
+      for (const lane of [coldSnap.nextStep, coldSnap.nextTurn]) {
+        for (const message of Array.from(lane ?? [])) {
+          const src = message?.source
+          if (src?.kind !== 'user') continue
+          addUserMessage({ inboxId: message.id, rpcId: src.rpcId })
+        }
+      }
+    }
+    // `stopRoomWork` settles active reports (`stopRoomReports`); the inside-room stop
+    // path leaves them alone, so only a full-room stop lists them.
+    let reports = []
+    if (keepBotId === undefined) {
+      try {
+        reports = (listActiveReports?.(room.id) ?? [])
+          .map(report => ({ id: report.id, botId: report.botId, status: report.status }))
+          .sort((a, b) => String(a.id).localeCompare(String(b.id)))
+      } catch { reports = [] }
+    }
+    // External invites: the in-memory exchanges plus the DB rows `stopRoomWork` stops
+    // (`stopRunningExternalGroupInvites`), which may exist without an in-memory slot.
+    let invites = []
+    let invitesUnknown = false
+    if (keepBotId === undefined) {
+      const memoryInvites = [...externalInviteExchanges.entries()]
+        .filter(([, invite]) => invite.roomId === room.id)
+        .map(([exchangeId]) => exchangeId)
+      try {
+        const db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+        const dbInvites = db && !db.isClosed?.()
+          ? (db.listExternalGroupInvites?.(room.id, { active: true, limit: 1000 }) ?? [])
+            .map(row => row.workId ?? `room-invite:${room.id}:${row.postSeq}:${row.botId}`)
+          : []
+        invites = [...new Set([...memoryInvites, ...dbInvites])].sort()
+      } catch {
+        invitesUnknown = true
+        invites = memoryInvites.sort()
+      }
+    }
+    const dispatchSeqs = []
+    if (keepBotId === undefined) {
+      try {
+        const book = bookOf(room.id)
+        const records = rt.ledger?.records?.(book) ?? []
+        const derived = getPendingLedgerState(records)
+        for (const seq of derived.openPendingBySeq.keys()) {
+          if (derived.dispatchedAll?.has(seq) === true) continue
+          dispatchSeqs.push(seq)
+        }
+      } catch { /* unreadable ledger: the preview says nothing rather than guessing */ }
+    }
+    return {
+      roomId: room.id,
+      round: round !== undefined || finalizing.has(room.id),
+      waitingSlotBotIds,
+      members,
+      works,
+      queuedPosts: queuedPosts.sort((a, b) => a.key.localeCompare(b.key)),
+      userMessages: userMessages.sort((a, b) => a.key.localeCompare(b.key)),
+      goalRelays: goalRelays.sort((a, b) => a.key.localeCompare(b.key)),
+      inboxUnknown,
+      reports,
+      invites,
+      invitesUnknown,
+      dispatchSeqs: dispatchSeqs.sort((a, b) => a - b),
+    }
+  }
+  rt.roomStopPreview = roomStopPreview
+  // Queue room posts for the next round (the same path `postToRoom` uses when it
+  // cannot admit a line to the running round).
+  rt.holdRoomPostsForNextRound = holdForNextRound
+  // Compatibility wrapper: prefetch the cold inbox, then measure synchronously.
+  rt.roomStopPreviewAsync = async (roomId, opts = {}) => {
+    const cold = await roomStopPrepare(roomId, opts)
+    return roomStopPreview(roomId, { ...opts, cold })
+  }
+  rt.roomQueuedPostKeys = (roomId) => {
+    const digestCounts = new Map()
+    const keys = []
+    for (const post of [...(rt.roomInbox?.get(roomId) ?? []), ...(laterPosts.get(roomId) ?? [])]) {
+      if (!isBotPendingPost(post)) continue
+      let key = postIdentityOf(post)
+      if (key === undefined) {
+        const base = `digest:${postDigestOf(post)}`
+        const ordinal = (digestCounts.get(base) ?? 0) + 1
+        digestCounts.set(base, ordinal)
+        key = `${base}:${ordinal}`
+      }
+      keys.push(key)
+    }
+    return [...new Set(keys)].sort()
+  }
+  // Invite exchanges the groups layer tracks in memory, for the delete preview.
+  rt.roomInviteExchangeIds = (roomId) => [...externalInviteExchanges.entries()]
+    .filter(([, invite]) => invite.roomId === roomId)
+    .map(([exchangeId]) => exchangeId)
+    .sort()
 
   async function stopMemberWork(roomId, botId, { wake = true, scope } = {}) {
     await rt.load()

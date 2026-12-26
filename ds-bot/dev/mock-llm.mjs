@@ -60,6 +60,7 @@
 // POST /api/web_search is an Ollama-shaped search API for the searchApis config.
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
+import { GUARD_RECEIPT_PREFIX } from '../src/shared/tool-guard-copy.js'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -293,6 +294,19 @@ function decideCalls(body) {
     const resultText = typeof result.content === 'string' ? result.content : textOf(result.content)
     const call = [...messages].reverse().find(m => m.role === 'assistant' && Array.isArray(m.content) && m.content.some(b => b.type === 'tool_use'))
     const used = call?.content.find(b => b.type === 'tool_use' && b.id === result.tool_use_id) ?? call?.content.find(b => b.type === 'tool_use')
+    // A guarded tool answers the first call with a receipt instead of acting. Confirm it
+    // once with the exact call and the receipt it issued, so a scripted run actually
+    // executes the action; a stale or invalid answer carries no receipt to send back.
+    // Only the tools the gate actually holds are confirmed this way: their first call
+    // is answered with a receipt. Another tool's output that happens to look like one
+    // (a file read, a shell `cat`) must not be re-sent with an invented confirm field.
+    const guardedCall = used?.name === 'stop_bot' || used?.name === 'delete_group' || used?.name === 'cancel_work'
+      || (used?.name === 'group_goal' && used.input?.action === 'stop')
+    if (guardedCall && resultText.startsWith(GUARD_RECEIPT_PREFIX)
+      && (used.input === undefined || used.input.confirm === undefined)) {
+      const gateReceipt = /confirm: "(receipt-[0-9a-f]+)"/.exec(resultText)
+      if (gateReceipt !== null) return [tool(used.name, { ...used.input, confirm: gateReceipt[1] })]
+    }
     if (used?.name === 'run_code') return [text(`Code-mode ${result.is_error ? 'failed' : 'ok'}: ${resultText}`)]
     if (['tool_search', 'mcp_search'].includes(used?.name)) return [text(capabilityReport(me, tools, messages, used.input.query, resultText))]
     // "长任务 N [K]": N steps in one turn, each adding about K thousand characters (default 4).
@@ -346,7 +360,10 @@ function decideCalls(body) {
       case 'message_bot':
       case 'delegate_work': return [text((used.input.deliver_to ?? used.input.reply_to) === 'user' ? `去 ${used.input.to} 的对话框看它说吧。` : '我已经把需求转过去了，有结果我马上告诉你。')]
       case 'note_bot': return [text(`已给 ${used.input.to} 留了静默备注。`)]
-      case 'cancel_work': return [text('已静默取消该任务。')]
+      case 'cancel_work':
+        return [text(resultText.startsWith('Cancelled ') ? '已静默取消该任务。' : `没办成：${resultText}`)]
+      case 'stop_bot':
+        return [text(resultText.startsWith('Stopped ') ? `已叫停 ${used.input?.bot ?? ''}。` : `没办成：${resultText}`)]
       case 'ask_back': return [text('已向派活方追问，等它答复。')]
       case 'answer_work': return [text('[PASS]')]
       // The user's answer can ride in the same message as the card's tool result.
@@ -360,6 +377,11 @@ function decideCalls(body) {
       }
       case 'list_bots': return [text(`现在的班底：\n${resultText}`)]
       case 'cua': return [text(`cua 结果：${resultText.slice(0, 400)}`)]
+      case 'group_goal':
+        if (used.input?.action === 'stop') {
+          return [text(/(?:^|\n)Stopped\.\s*$/.test(resultText) ? '已停止该目标。' : `没办成：${resultText}`)]
+        }
+        return [text(`结果：${resultText}`)]
       case 'create_group':
       case 'update_group':
       case 'delete_group':

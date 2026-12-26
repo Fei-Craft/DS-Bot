@@ -3981,6 +3981,8 @@ export const JA = {
   "Preparing card…": "カードを準備中…",
   "Loading card…": "カードを読み込み中…",
   "Search plugins": "プラグインを検索",
+  "Needs confirmation — not executed": "確認が必要 — 未実行",
+  "Not executed — ask again": "未実行 — もう一度確認してください",
 }
 
 export const HOST_ERRORS_JA = [
