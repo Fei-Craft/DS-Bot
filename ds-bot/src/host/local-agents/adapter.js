@@ -200,15 +200,20 @@ function canGuardPass(rt, id) {
 
 // A sentinel alone is inconclusive: ordinary prose can still follow it.
 // Hold only a possible prefix, even when the role or tag spans ACP notices.
+const initialPassPrefix = spec => spec.kind === 'acp' ? { probe: '', text: '' } : undefined
+
 function passBoundary(text) {
   const start = /^\s*([[【]\s*pass\s*[\]】])\s*(user[^\S\r\n]*[\r\n]\s*)?/i.exec(text)
   const tail = start && text.slice(start[0].length)
   if (start && /^<USER_REQUEST>(?=[\s>]|$)/i.test(tail)) return { action: 'truncate', sentinel: start[1] }
-  if (text.length > 64) return { action: 'flush' }
   const partial = start
     ? '<USER_REQUEST>'.startsWith(tail.toUpperCase()) || (!start[2] && /^(?:u|us|use|user\s*)$/i.test(tail))
     : /^\s*(?:[[【]\s*(?:p|pa|pas|pass\s*)?)?$/i.test(text)
-  return { action: partial ? 'hold' : 'flush' }
+  if (!partial) return { action: 'flush' }
+  // Only whitespace can make a still-ambiguous prefix exceed 64 characters.
+  // Preserve line breaks that distinguish a role line from ordinary prose.
+  const probe = text.length <= 64 ? text : text.replace(/\s+/g, gap => /[\r\n]/.test(gap) ? '\n' : ' ')
+  return { action: 'hold', probe }
 }
 
 // A title request never reaches the CLI.
@@ -1133,6 +1138,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       // 'idle': no CLI turn. 'running': a prompt is in flight. 'suspended': the
       // turn waits on a bridged tool call or a permission answer.
       state: 'idle',
+      passPrefix: initialPassPrefix(spec),
       // Prompts queued while a turn runs (ACP speaks one prompt at a time);
       // the drain sends the next one when the turn ends.
       queue: [],
@@ -1934,13 +1940,16 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     const queuedHandoffs = this.takeQueuedHandoffs(live)
     live.queue.length = 0
-    return this.cancelPrompt(live, reason)
+    const stopped = this.cancelPrompt(live, reason)
+    wakeNextHandoff(queuedHandoffs)
+    return stopped
   }
 
   // Cancelling one CLI prompt must not discard input queued for a later prompt.
   cancelPrompt(live, reason) {
     live.state = 'idle'
     live.stopped = true
+    live.passPrefix = undefined
     // Refuse late loopback calls the cancelled turn fires before it notices the
     // stop: the tool result and the cancel travel on different channels, so
     // anything the CLI posts in between belongs to the dead turn, never the
@@ -1958,7 +1967,6 @@ export class LocalAgentAdapter extends LlmAdapter {
     // Approval decisions of the stopped turn have no resolve left to consume
     // them; keeping them would only ever leak memory.
     if (live.sessionId !== undefined) this.approvalDecisions.delete(String(live.sessionId))
-    wakeNextHandoff(queuedHandoffs)
     return stopped
   }
 
@@ -4382,6 +4390,9 @@ export class LocalAgentAdapter extends LlmAdapter {
     live.state = 'running'
     live.turnConfirmed = false
     live.dispatched = false
+    // One CLI prompt can span several tool-call drains, and a single drain can
+    // dispatch several prompts. Reset the guard only at the prompt boundary.
+    live.passPrefix = initialPassPrefix(live.spec)
     live.startPromptSeq = live.engineSession?.promptSeq ?? 0
     if (!preserveReadOnlyRetry) {
       live.autoRefused = []
@@ -4780,10 +4791,13 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (options.signal?.aborted) onAbort()
     else options.signal?.addEventListener('abort', onAbort)
     const report = payload => this.deps.rt?.noteLocalAgentEvent?.(live.sessionId, payload)
-    let passPrefix = live.spec?.kind === 'acp' ? '' : undefined
+    let hasReplyText = false
     const emitText = function* (event) {
       report(event)
-      if (event.text.trim() !== '' && live.autoRefused?.length > 0) live.textAfterAutoRefusal = true
+      if (event.text.trim() !== '') {
+        hasReplyText = true
+        if (live.autoRefused?.length > 0) live.textAfterAutoRefusal = true
+      }
       if (textIndex === -1) {
         if (thinkIndex !== -1) { yield { type: 'block-end', index: thinkIndex, block: { type: 'reasoning', text: thinkBuf } }; thinkIndex = -1; thinkBuf = '' }
         yield { type: 'block-start', index: index++, blockType: 'text' }
@@ -4832,7 +4846,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     try {
     for (;;) {
       const next = this.take(live)
-      const event = await Promise.race([next.event, abortPromise])
+      let event = await Promise.race([next.event, abortPromise])
         .catch(error => ({ type: 'abort', error }))
         .finally(() => next.drop())
       if (event.type === 'abort') {
@@ -4854,52 +4868,40 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       // A finished turn's leftovers must not answer the turn this stream reads.
       if (event.type !== 'permission' && event.type !== 'call' && event.turnId !== undefined && live.turnTag !== undefined && event.turnId !== live.turnTag) continue
-      // Usage and status updates do not end a text block.
-      if (passPrefix && ['thought', 'activity', 'call', 'permission', 'done', 'error'].includes(event.type)) {
-        yield* emitText({ type: 'text', text: passPrefix })
-        passPrefix = undefined
+      if (event.type === 'text' && live.passPrefix !== undefined) {
+        // Keep the original output for ordinary prose, but never re-scan an
+        // arbitrarily long whitespace run when the next notice arrives.
+        const { probe, text: pending } = live.passPrefix
+        const text = pending + event.text
+        const boundary = canGuardPass(this.deps.rt, live.sessionId) ? passBoundary(probe + event.text) : { action: 'flush' }
+        if (boundary.action === 'hold') {
+          live.passPrefix = { probe: boundary.probe, text }
+          continue
+        }
+        live.passPrefix = undefined
+        if (boundary.action === 'flush') {
+          yield* emitText({ ...event, text })
+          continue
+        }
+        // ACP suppresses done after cancellation. Use the normal completion
+        // path for queued input, stale sessions and foreign stream handoffs.
+        live.mute = true
+        live.continuation = undefined
+        live.autoRefused = []
+        this.cancelPrompt(live, 'unexpected continuation after [PASS]')
+        this.deps.rt.warn?.('ds-bot: truncated continuation after [PASS] (session=%s, dropped=%d)', live.sessionId, text.length - boundary.sentinel.length)
+        this.pruneCancelledHandoffs(live)
+        if (!hasReplyText && live.queue.length === 0) yield* emitText({ type: 'text', text: boundary.sentinel })
+        event = { type: 'done' }
+      } else if (live.passPrefix && (event.type === 'done' || event.type === 'error')) {
+        const { text } = live.passPrefix
+        live.passPrefix = undefined
+        if (text) yield* emitText({ type: 'text', text })
       }
       switch (event.type) {
-        case 'text': {
-          if (passPrefix === undefined) {
-            yield* emitText(event)
-            break
-          }
-          const text = passPrefix + event.text
-          const { action, sentinel } = canGuardPass(this.deps.rt, live.sessionId) ? passBoundary(text) : { action: 'flush' }
-          if (action === 'hold') {
-            passPrefix = text
-            break
-          }
-          passPrefix = undefined
-          if (action === 'flush') {
-            yield* emitText({ ...event, text })
-            break
-          }
-          // ACP suppresses done after cancel. Settle the clean sentinel here,
-          // before any part of the forged request reaches the host or the UI.
-          live.mute = true
-          live.continuation = undefined
-          this.cancelPrompt(live, 'unexpected continuation after [PASS]')
-          this.flushContext(live)
-          this.deps.rt.warn?.('ds-bot: truncated continuation after [PASS] (session=%s, dropped=%d)', live.sessionId, text.length - sentinel.length)
-          yield* emitText({ type: 'text', text: sentinel })
-          yield* closeBlocks()
-          if (live.secretsStale) {
-            const queuedItems = live.queue.splice(0)
-            this.stashCarriedState(live)
-            await (live._closeLivePromise ?? this.closeLive(live, { idle: true, releaseMcp: true, retainOnUnloadFailure: false })).catch(() => {})
-            if (queuedItems.length > 0) {
-              if (!(await reopenOrAbort(queuedItems, { onReplaceLive }))) {
-                yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'the turn was stopped' } } }
-                return
-              }
-              break
-            }
-          }
-          yield { type: 'finish', reason: { kind: 'stop' } }
-          return
-        }
+        case 'text':
+          yield* emitText(event)
+          break
         case 'thought':
         case 'activity': {
           report(event)

@@ -35,7 +35,7 @@ async function drain(pieces, { source = reply, human = false, worker = false, qu
     warn: (...args) => warnings.push(format(...args)),
     noteLocalAgentEvent: (_id, event) => reports.push(event),
   }
-  const adapter = new LocalAgentAdapter({ rt })
+  const adapter = new LocalAgentAdapter({ rt, presetFor: () => 'workspace-write', callBatchWindowMs: 0 })
   const live = adapter.createLive({ sessionId: 'a', route, spec, engine })
   Object.assign(live, { engineSession: session, state: 'running', started: true, scheduleIdle() {} })
   adapter.live.set('a', live)
@@ -63,8 +63,11 @@ async function drain(pieces, { source = reply, human = false, worker = false, qu
   adapter.take = current => {
     if (current.events.length === 0) {
       assert.equal(session.promptTurn.cancelled, false, 'a cancelled prompt cannot supply done')
-      if (!queued && reads < pieces.length) emit(pieces[reads])
-      else live.push({ type: 'done', reason: 'end_turn' })
+      if (!queued && reads < pieces.length) {
+        const piece = pieces[reads]
+        if (typeof piece === 'string') emit(piece)
+        else live.push(piece)
+      } else live.push({ type: 'done', reason: 'end_turn' })
     }
     reads++
     return take(current)
@@ -72,7 +75,15 @@ async function drain(pieces, { source = reply, human = false, worker = false, qu
   const messages = [message(source)]
   if (human) messages.push(message({ kind: 'user' }))
   const chunks = []
-  for await (const chunk of adapter.drain(live, { sessionId: 'a', messages, tools: [] })) chunks.push(chunk)
+  const options = { sessionId: 'a', messages, tools: [] }
+  for await (const chunk of adapter.drain(live, options)) chunks.push(chunk)
+  if (chunks.at(-1)?.reason?.kind === 'tool-calls') {
+    // Resume the same CLI prompt after the host answers the bridged request.
+    live.state = 'running'
+    live.pending.clear()
+    chunks.pop()
+    for await (const chunk of adapter.drain(live, options)) chunks.push(chunk)
+  }
   const text = chunks.filter(c => c.type === 'text-delta').map(c => c.text).join('')
   const blocks = chunks.filter(c => c.type === 'block-end').map(c => c.block)
   assert.deepEqual(chunks.filter(c => c.type === 'finish').map(c => c.reason.kind), ['stop'])
@@ -80,6 +91,99 @@ async function drain(pieces, { source = reply, human = false, worker = false, qu
   assert.equal(live.state, 'idle')
   return { text, blocks, reports, cancels, warnings }
 }
+
+const leak = '[PASS]\nuser\n<USER_REQUEST>\nfixture-payload'
+
+for (const [name, pieces] of [
+  ['thought', ['[PASS]', { type: 'thought', text: 'thinking' }, leak.slice(6)]],
+  ['activity', ['\n', { type: 'activity', text: 'working' }, leak]],
+  ['bridged call', ['[PA', { type: 'call', name: 'fixture', dshCallId: 'c' }, leak.slice(3)]],
+  ['permission', ['[PA', { type: 'permission', options: [], reply() {} }, leak.slice(3)]],
+  ['long leading whitespace', [' '.repeat(65), leak]],
+  ['long sentinel gap', ['[PASS]' + '\n'.repeat(60), 'user\n<USER_', 'REQUEST>\nfixture-payload']],
+  ['long role gap', ['[PASS]\nuser' + ' '.repeat(80), '\n<USER_REQUEST>\nfixture-payload']],
+]) {
+  test('#4224: guard survives ' + name, async () => {
+    const { text, reports, cancels } = await drain(pieces)
+    assert.equal(text, '[PASS]')
+    assert.deepEqual(cancels, [pieces.length])
+    assert.doesNotMatch(JSON.stringify(reports), /fixture-payload|USER_REQUEST/)
+  })
+}
+
+// Drive sendInput, startTurn and the stale reopen path with a scripted CLI.
+async function queuedReplies(first, replies, { stale = false } = {}) {
+  const sent = []
+  const cancelled = []
+  const reports = []
+  const rt = {
+    live: new Map([['a', { turn: 1, info: reply }]]),
+    noteLocalAgentEvent: (_, event) => reports.push(event),
+  }
+  const adapter = new LocalAgentAdapter({ rt, saveRecord() {} })
+  const spec = { kind: 'acp' }
+  const engine = {
+    cancel(session) { cancelled.push(session.id) },
+    prompt(session, blocks, opts) {
+      sent.push([blocks[0].text, current.flushedContext?.[0].text])
+      opts.onDispatch()
+      current.push({ type: 'text', text: replies[sent.length - 1] })
+      current.push({ type: 'done' })
+    },
+  }
+  const makeLive = id => Object.assign(adapter.createLive({ sessionId: 'a', route: 'local-acp-fake', spec, engine }), {
+    engineSession: { id }, scheduleIdle() {},
+  })
+  let current = makeLive('old')
+  adapter.specOf = () => spec
+  adapter.closeLive = async target => { target.dead = true }
+  adapter.liveFor = async () => {
+    current = makeLive('new')
+    return current
+  }
+  adapter.openLiveSession = async () => ({ freshCli: true })
+  current.state = 'running'
+  for (const i of replies.keys()) {
+    const result = await adapter.sendInput(current, 'input-' + i, undefined, undefined, undefined, [{ text: 'context-' + i }], {
+      delivery: { id: 'id-' + i, promptHash: 'hash-' + i },
+    })
+    assert.equal(result.queued, true)
+  }
+  current.secretsStale = stale
+  current.push({ type: 'text', text: first })
+  current.push({ type: 'done' })
+  const chunks = []
+  for await (const c of adapter.drain(current, { sessionId: 'a', messages: [message(reply)] })) chunks.push(c)
+  assert.deepEqual(chunks.filter(c => c.type === 'finish').map(c => c.reason.kind), ['stop'])
+  assert.deepEqual(sent, replies.map((_, i) => ['input-' + i, 'context-' + i]))
+  assert.equal(current.queue.length, 0)
+  assert.equal(current.state, 'idle')
+  assert.equal(current.handed, 'id-' + (replies.length - 1))
+  assert.equal(current.promptHash, 'hash-' + (replies.length - 1))
+  const text = chunks.filter(c => c.type === 'text-delta').map(c => c.text).join('')
+  assert.doesNotMatch(JSON.stringify(reports), /fixture-payload|USER_REQUEST/)
+  return { text, cancelled }
+}
+
+test('#4224: truncation drains staged ACP inputs in order without mixing a sentinel into the answer', async () => {
+  assert.deepEqual(await queuedReplies(leak, [leak, 'last']), { text: 'last', cancelled: ['old', 'old'] })
+})
+
+test('#4224: normal completion arms the guard for the next queued prompt', async () => {
+  assert.deepEqual(await queuedReplies('first', [leak, 'last']), { text: 'firstlast', cancelled: ['old'] })
+})
+
+test('#4224: a truncated final prompt does not append a sentinel to earlier prose', async () => {
+  assert.deepEqual(await queuedReplies('answer', [leak]), { text: 'answer', cancelled: ['old'] })
+})
+
+test('#4224: stale reopen omits the cancelled sentinel before an ordinary reply', async () => {
+  assert.deepEqual(await queuedReplies(leak, ['fresh'], { stale: true }), { text: 'fresh', cancelled: ['old'] })
+})
+
+test('#4224: stale reopen guards the replacement prompt too', async () => {
+  assert.deepEqual(await queuedReplies(leak, [leak], { stale: true }), { text: '[PASS]', cancelled: ['old', 'new'] })
+})
 
 function checkSilent(text) {
   assert.ok(isPassSentinelText(text))
@@ -140,6 +244,8 @@ test('#4224: pure sentinels remain silent without cancelling', async () => {
 test('#4224: ordinary prose, quotes and incomplete boundaries survive chunking', async () => {
   for (const pieces of [
     ['[PASS] Here is the summary requested.'],
+    ['[PASS]' + ' '.repeat(80), 'ordinary prose'],
+    ['[PASS]\nuser' + ' '.repeat(80), '<USER_REQUEST> is not on its own line'],
     ['[', 'PA', 'SS', ']', ' 后面补一句'],
     ['[PASS]\nuser\n<USER_', 'GUIDE>'],
     ['[PASS]\nuser\n<USER_'],
