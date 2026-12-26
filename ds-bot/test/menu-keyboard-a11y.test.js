@@ -1185,3 +1185,106 @@ test('JSDOM: ContextMenu and SectionMenu restore focus to explicit menu.trigger 
     cleanup()
   }
 })
+
+test('JSDOM: useAnchoredMenu non-menu role="region" popover allows Tab into plain buttons (ContextMeter Compact conversation)', () => {
+  const { doc, win, exports: { useAnchoredMenu }, render, cleanup } = loadJsdomHarness()
+  try {
+    const beforeBtn = doc.createElement('button')
+    beforeBtn.textContent = 'Model'
+    const triggerBtn = doc.createElement('button')
+    triggerBtn.setAttribute('aria-haspopup', 'dialog')
+    triggerBtn.textContent = 'Context usage: 45%'
+    triggerBtn.getBoundingClientRect = () => ({ left: 100, right: 220, top: 40, bottom: 72, width: 120, height: 32 })
+    const afterBtn = doc.createElement('button')
+    afterBtn.textContent = 'Send'
+
+    const regionEl = doc.createElement('div')
+    regionEl.setAttribute('role', 'region')
+    regionEl.setAttribute('aria-label', 'Context usage')
+    const compactBtn = doc.createElement('button')
+    compactBtn.type = 'button'
+    compactBtn.textContent = 'Compact conversation'
+    regionEl.append(compactBtn)
+    doc.body.append(beforeBtn, triggerBtn, afterBtn, regionEl)
+
+    const reasons = []
+    let api
+    function ContextMeterHarness() {
+      api = useAnchoredMenu(256, 'left', (reason) => { reasons.push(reason) })
+      api.button.current = triggerBtn
+      api.menu.current = regionEl
+      return null
+    }
+    const openPopover = () => {
+      api.open()
+      render(ContextMeterHarness, {})
+      render(ContextMeterHarness, {})
+    }
+
+    render(ContextMeterHarness, {})
+    triggerBtn.focus()
+    assert.equal(doc.activeElement, triggerBtn)
+
+    // Opening the region popover keeps focus on the trigger (plain button is not a menuitem).
+    openPopover()
+    assert.equal(api.isOpen, true)
+    assert.equal(regionEl.inert, false)
+    assert.equal(doc.activeElement, triggerBtn)
+
+    // Tab from trigger moves focus into Compact conversation without dismissing the popover.
+    const tabInto = new win.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    triggerBtn.dispatchEvent(tabInto)
+    assert.equal(tabInto.defaultPrevented, true, 'Tab from trigger enters non-menu popover control')
+    assert.equal(api.isOpen, true, 'popover stays open while focusing its button')
+    assert.equal(regionEl.inert, false)
+    assert.equal(doc.activeElement, compactBtn, 'Compact conversation button receives focus')
+
+    // Shift+Tab from first control in non-menu popover returns to trigger without dismissing.
+    const shiftTabBack = new win.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+    compactBtn.dispatchEvent(shiftTabBack)
+    assert.equal(shiftTabBack.defaultPrevented, true)
+    assert.equal(api.isOpen, true)
+    assert.equal(doc.activeElement, triggerBtn)
+
+    // Shift+Tab from trigger dismisses popover so browser default Shift+Tab moves to previous control.
+    const shiftTabOut = new win.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+    triggerBtn.dispatchEvent(shiftTabOut)
+    render(ContextMeterHarness, {})
+    assert.equal(shiftTabOut.defaultPrevented, false)
+    assert.equal(api.isOpen, false)
+    assert.deepEqual(reasons, ['tab'])
+    assert.equal(regionEl.inert, true)
+    assert.equal(doc.activeElement, triggerBtn)
+
+    // Reopen -> Tab into Compact conversation -> Tab past last control dismisses and advances past trigger.
+    openPopover()
+    assert.equal(api.isOpen, true)
+    assert.equal(regionEl.inert, false)
+    triggerBtn.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    assert.equal(doc.activeElement, compactBtn)
+
+    const tabPastEnd = new win.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    compactBtn.dispatchEvent(tabPastEnd)
+    render(ContextMeterHarness, {})
+    assert.equal(tabPastEnd.defaultPrevented, false)
+    assert.equal(api.isOpen, false)
+    assert.deepEqual(reasons, ['tab', 'tab'])
+    assert.equal(regionEl.inert, true)
+    assert.equal(doc.activeElement, triggerBtn)
+
+    // When the non-menu popover has no enabled controls (e.g. compact disabled), Tab from trigger dismisses cleanly.
+    compactBtn.disabled = true
+    openPopover()
+    assert.equal(api.isOpen, true)
+    const tabDisabled = new win.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    triggerBtn.dispatchEvent(tabDisabled)
+    render(ContextMeterHarness, {})
+    assert.equal(tabDisabled.defaultPrevented, false)
+    assert.equal(api.isOpen, false)
+    assert.deepEqual(reasons, ['tab', 'tab', 'tab'])
+    assert.equal(regionEl.inert, true)
+  } finally {
+    cleanup()
+  }
+})
+

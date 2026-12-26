@@ -329,11 +329,15 @@ test('MarkdownImage lazy wrapper recovers from missing-export pick failure via R
     {
       const { MarkdownImage, createElement: h, act, createRoot } = await loadLazyWrapper()
       let calls = 0
+      let renders = 0
       globalThis.__mdImgLazyLoad = async () => {
         calls += 1
         if (calls === 1) return {}
         return {
-          MarkdownImage: ({ src, alt }) => h('img', { className: 'pick-remount-img', src, alt }),
+          MarkdownImage: ({ src, alt }) => {
+            renders += 1
+            return h('img', { className: 'pick-remount-img', src, alt })
+          },
         }
       }
       const host = document.createElement('div')
@@ -351,6 +355,7 @@ test('MarkdownImage lazy wrapper recovers from missing-export pick failure via R
           root.render(h('div', null, h(MarkdownImage, { src: 'same.png', alt: 'Same' })))
         })
         assert.equal(calls, 2, 'unmounting all instances resets loader after missing-export failure')
+        assert.equal(renders, 1, 'unmount cleanup clears hadFailure so remount renders once without extra loadEpoch broadcast')
         assert.equal(host.querySelectorAll('[role="alert"]').length, 0, 'remount clears error boundary')
         assert.equal(host.querySelectorAll('.pick-remount-img').length, 1, 'remount renders recovered image')
       } finally {

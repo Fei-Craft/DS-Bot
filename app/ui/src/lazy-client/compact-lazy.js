@@ -64,7 +64,10 @@ export function createCompactLazy({
       onRecover(loadEpoch)
       return () => {
         recoveryListeners.delete(onRecover)
-        if (recoveryListeners.size === 0 && loadFailed) resetLoader()
+        if (recoveryListeners.size === 0) {
+          if (loadFailed) resetLoader()
+          hadFailure = false
+        }
       }
     }, [])
     if (shouldRender && !shouldRender(props)) {

@@ -21,6 +21,8 @@ export function handleMenuTab(menuEl, triggerEl, event, onDismiss) {
   const active = doc?.activeElement ?? null
   const inMenu = Boolean(active && menuEl && (active === menuEl || menuEl.contains?.(active)))
   const inTrigger = Boolean(active && triggerEl && (active === triggerEl || triggerEl.contains?.(active)))
+  const role = menuEl?.getAttribute?.('role') ?? menuEl?.role ?? ''
+  const isMenu = role === 'menu' || role === 'menubar' || Boolean(menuEl?.querySelector?.(MENU_ITEM_SELECTOR))
   if (inMenu) {
     const isItem = (el) => Boolean(el && (typeof el.matches === 'function' ? el.matches(MENU_ITEM_SELECTOR) : Array.from(menuEl.querySelectorAll?.(MENU_ITEM_SELECTOR) ?? []).includes(el)))
     const controls = collectFocusableControls([menuEl], doc).filter(el => el !== menuEl)
@@ -32,6 +34,20 @@ export function handleMenuTab(menuEl, triggerEl, event, onDismiss) {
       event.preventDefault()
       event.stopPropagation()
       neighbor.focus?.({ preventScroll: true })
+      return true
+    }
+    if (!isMenu && event.shiftKey && idx === 0 && triggerEl && triggerEl.isConnected !== false) {
+      event.preventDefault()
+      event.stopPropagation()
+      restoreFocus(triggerEl)
+      return true
+    }
+  } else if (inTrigger && !isMenu && !event.shiftKey && menuEl) {
+    const first = collectFocusableControls([menuEl], doc).find(el => el !== menuEl)
+    if (first) {
+      event.preventDefault()
+      event.stopPropagation()
+      first.focus?.({ preventScroll: true })
       return true
     }
   }
