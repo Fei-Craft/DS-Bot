@@ -107,6 +107,7 @@ export function install(rt) {
   const pauseAlerts = []
   const activeSessionCausal = new Map() // sessionId -> { chain, botId, roomId }
   const activeBotCausal = new Map() // botId -> { sessionId, roomId, chain }
+  const activeAgentSessions = new Set() // sessionIds currently in a non-terminal agent/status
   let recoveryInFlight = null
   let recoveryInFlightGen = null
   let recoveredGeneration = null
@@ -159,11 +160,22 @@ export function install(rt) {
   function clearBotCausal(botId) {
     if (!botId) return
     const entry = activeBotCausal.get(botId)
-    if (entry?.sessionId) activeSessionCausal.delete(entry.sessionId)
+    if (entry?.sessionId) {
+      activeSessionCausal.delete(entry.sessionId)
+      activeAgentSessions.delete(entry.sessionId)
+    }
     activeBotCausal.delete(botId)
+    activeAgentSessions.delete(botId)
     for (const [sid, meta] of Array.from(activeSessionCausal.entries())) {
       const owner = meta?.botId ?? rt.selfOf?.(sid) ?? rt.chatOwners?.get(sid)
-      if (owner === botId || sid === botId) activeSessionCausal.delete(sid)
+      if (owner === botId || sid === botId) {
+        activeSessionCausal.delete(sid)
+        activeAgentSessions.delete(sid)
+      }
+    }
+    for (const sid of Array.from(activeAgentSessions)) {
+      const owner = rt.selfOf?.(sid) ?? rt.chatOwners?.get(sid)
+      if (owner === botId || sid === botId) activeAgentSessions.delete(sid)
     }
   }
 
@@ -171,11 +183,20 @@ export function install(rt) {
     if (!roomId) return
     for (const [sid, meta] of Array.from(activeSessionCausal.entries())) {
       if (meta?.roomId === roomId || rt.groupOwners?.get(sid)?.roomId === roomId || rt.roomOwners?.get?.(sid) === roomId || sid === roomId) {
+        activeAgentSessions.delete(sid)
         clearSessionCausal(sid, { botId: meta?.botId ?? undefined })
       }
     }
     for (const [bid, entry] of Array.from(activeBotCausal.entries())) {
-      if (entry?.roomId === roomId) activeBotCausal.delete(bid)
+      if (entry?.roomId === roomId) {
+        if (entry.sessionId) activeAgentSessions.delete(entry.sessionId)
+        activeBotCausal.delete(bid)
+      }
+    }
+    for (const sid of Array.from(activeAgentSessions)) {
+      if (rt.groupOwners?.get(sid)?.roomId === roomId || rt.roomOwners?.get?.(sid) === roomId || sid === roomId) {
+        activeAgentSessions.delete(sid)
+      }
     }
   }
 
@@ -309,6 +330,7 @@ export function install(rt) {
     nextRecoveryRetryAt = 0
     activeSessionCausal.clear()
     activeBotCausal.clear()
+    activeAgentSessions.clear()
     router.reloadForLease(token)
     probes?.reloadForLease(token)
     internal?.reloadForLease(token)
@@ -321,6 +343,7 @@ export function install(rt) {
     nextRecoveryRetryAt = 0
     activeSessionCausal.clear()
     activeBotCausal.clear()
+    activeAgentSessions.clear()
     probes?.stopForLostLease()
     internal?.stopForLostLease()
     router.stopForLostLease()
@@ -714,6 +737,7 @@ export function install(rt) {
     leaseFence,
     getActiveCausalChain,
     onPartSwitch: ({ botId, previousSessionId }) => {
+      if (previousSessionId) activeAgentSessions.delete(previousSessionId)
       clearSessionCausal(previousSessionId, { botId })
     },
     onEvent: async (ev, watchObj, opts) => {
@@ -1125,18 +1149,23 @@ export function install(rt) {
       scheduleSessionContextReconcile(session.id)
     }
     internal.onSessionEvent({ session, event })
-    if (isTurnEnd && session?.id) {
+    if (isTurnEnd && session?.id && !activeAgentSessions.has(session.id)) {
       scheduleClearSessionCausal(session.id)
     }
   })
   ctx.on('agent/status', ({ agent, status } = {}) => {
+    const sid = agent?.id ?? agent?.session?.id
     const isTerminalStatus = status === 'idle' || status === 'error' || status === 'aborted' || status === 'stopped'
-    if (agent?.id && isTerminalStatus) {
-      scheduleSessionContextReconcile(agent.id)
+    if (sid) {
+      if (isTerminalStatus) activeAgentSessions.delete(sid)
+      else if (typeof status === 'string' && status !== '') activeAgentSessions.add(sid)
+    }
+    if (sid && isTerminalStatus) {
+      scheduleSessionContextReconcile(sid)
     }
     internal.onAgentStatus({ agent, status })
-    if (agent?.id && isTerminalStatus) {
-      clearSessionCausal(agent.id)
+    if (sid && isTerminalStatus) {
+      clearSessionCausal(sid)
     }
   })
   ctx.on('agent/assistant-stream', ({ agent } = {}) => {
@@ -1145,6 +1174,7 @@ export function install(rt) {
   ctx.on('agent/disposed', ({ agent } = {}) => {
     const sid = agent?.id ?? agent?.session?.id
     if (!sid) return
+    activeAgentSessions.delete(sid)
     clearSessionCausal(sid)
     internal.onSessionReleased(sid)
   })
@@ -1409,6 +1439,7 @@ export function install(rt) {
     })
     const offSessionReleased = rt.onSessionReleased?.((sessionId) => {
       if (effectDisposed) return
+      activeAgentSessions.delete(sessionId)
       clearSessionCausal(sessionId)
       internal.onSessionReleased(sessionId)
     })
@@ -1447,6 +1478,7 @@ export function install(rt) {
       nextRecoveryRetryAt = 0
       activeSessionCausal.clear()
       activeBotCausal.clear()
+      activeAgentSessions.clear()
       probes.dispose()
       internal.dispose()
       router.dispose()

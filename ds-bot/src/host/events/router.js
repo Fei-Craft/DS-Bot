@@ -3883,12 +3883,48 @@ export function createEventRouter(rt, eventLedger, {
             drained += cbItems.length
           }
         }
-        const staleKeys = new Set(staleItems.map(item => item.deliveryKey).filter(Boolean))
+        const staleKeys = new Set()
+        const retainedStaleItems = []
+        let abortedOnStale = false
+        for (const item of staleItems) {
+          const dKey = item?.deliveryKey
+          if (!dKey) continue
+          if (item?.event?.id && !eventLedger.hasTerminalDecision?.(dKey, {
+            eventId: item.event.id,
+            watchId,
+            privateBotId: item.privateBotId ?? undefined,
+            nowMs,
+            includeFolded: false,
+          })) {
+            try {
+              await eventLedger.recordDecision({
+                eventId: item.event.id,
+                deliveryKey: dKey,
+                watchId,
+                subId: watchId,
+                outcome: 'skipped_stale_watch',
+                reason: 'Watch disabled, deleted, or modified before deferred drain',
+                target: liveWatch?.target ?? null,
+              }, { privateBotId: item.privateBotId ?? undefined, nowMs })
+            } catch (err) {
+              if (err?.code === 'ELOCKLOST' || err?.code === 'bot/read-only' || !isTokenValid(token)) {
+                abortedOnStale = true
+                break
+              }
+              rt.warn?.('ds-bot: failed to record skipped_stale_watch for deferred %s: %s', dKey, err?.message ?? err)
+              retainedStaleItems.push(item)
+              continue
+            }
+          }
+          staleKeys.add(dKey)
+        }
+        if (abortedOnStale) break
         if (staleKeys.size > 0) {
           removePendingKeys(staleKeys, token)
         }
-        if (retainCbItems) {
-          deferredQueue.set(watchId, cbItems)
+        const retainedItems = [...(retainCbItems ? cbItems : []), ...retainedStaleItems]
+        if (retainedItems.length > 0) {
+          deferredQueue.set(watchId, retainedItems)
         } else {
           deferredQueue.delete(watchId)
         }
@@ -5823,6 +5859,7 @@ export function createEventRouter(rt, eventLedger, {
     clearRuntimeTimers()
     claimedOneShot.clear()
     inFlightDeliveries.clear()
+    flushingCoalescedKeys.clear()
     inFlightDeadLetterReplays.clear()
     activeInFlightContextClaims.clear()
     reconcilingContextClaims.clear()

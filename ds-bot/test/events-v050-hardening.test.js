@@ -3154,3 +3154,147 @@ test('PR4697-R5-3: deleteWatch, toggleWatch, saveWatch(disabled), and handleTarg
     )
   }
 })
+
+// =============================================================================
+// PR #4697 R6-1 (P1): turn/end does not strip causalChain before async
+// agent/status='idle', preserving detectCausalLoop for session.idle watches
+// =============================================================================
+test('PR4697-R6-1: active session preserves causalChain across turn/end and async ticks until agent/status idle enforces detectCausalLoop then clears cleanly', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const emitSessionEvent = (session, event) => {
+    for (const fn of h.ctx.listeners.get('session/event') ?? []) {
+      fn(session, event)
+    }
+  }
+
+  // Watch observes b2 becoming idle -> wakes b1
+  const wIdle = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Session idle b2->b1 loop watch',
+      kind: 'session',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { botId: 'b2', events: ['idle'], fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  // 1) Start active turn on b2 triggered by causalChain containing b1
+  h.ctx.emit('agent/status', { agent: { id: 'b2' }, status: 'running' })
+  await h.runPreStep('b2', [{
+    role: 'user',
+    content: [{ type: 'text', text: '[Internal Event] wake from b1' }],
+    source: {
+      kind: 'bot',
+      role: 'event',
+      watchId: 'w_upstream_idle',
+      causalChain: { hopCount: 1, watchIds: ['w_upstream_idle'], botIds: ['b1', 'b2'], roomIds: [] },
+    },
+  }])
+
+  // 2) turn/end fires, followed by async microtask + macrotask ticks BEFORE agent/status='idle'
+  emitSessionEvent({ id: 'b2' }, { type: 'turn/end' })
+  await Promise.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  const midTeardownChain = h.rt.events.getActiveCausalChain({ sessionId: 'b2', botId: 'b2' })
+  assert.ok(midTeardownChain, 'causalChain must survive turn/end async teardown while session is still active')
+  assert.ok(midTeardownChain.botIds.includes('b1'))
+
+  // 3) Async teardown completes and emits agent/status='idle' -> session.idle MUST observe chain,
+  //    enforce detectCausalLoop (pause wIdle, 0 wakes to b1), AND clear causalChain immediately!
+  h.ctx.emit('agent/status', { agent: { id: 'b2' }, status: 'idle' })
+  assert.equal(h.rt.events.getActiveCausalChain({ sessionId: 'b2', botId: 'b2' }), null, 'agent/status=idle must clear causalChain synchronously after reading it')
+
+  const deadline = Date.now() + 2_000
+  while (h.rt.events.router.getWatch(wIdle.id)?.status !== 'paused' && Date.now() < deadline) {
+    await delay(10)
+  }
+  assert.equal(h.rt.events.router.getWatch(wIdle.id).status, 'paused', 'session.idle watch must detect causal loop across async turn/end -> idle')
+  assert.equal(h.rt.events.router.getWatch(wIdle.id).pauseReason, 'causal_loop')
+  assert.equal(h.followups.filter(f => f.sessionId === 'b1').length, 0, 'looping session.idle must NOT wake b1')
+
+  // 4) Resume wIdle and run a subsequent unrelated clean turn -> MUST NOT inherit prior causalChain!
+  await h.call('events-watch-resume', { id: wIdle.id })
+  h.ctx.emit('agent/status', { agent: { id: 'b2' }, status: 'running' })
+  await h.runPreStep('b2', [{
+    role: 'user',
+    content: [{ type: 'text', text: 'Fresh human turn' }],
+    source: { kind: 'user' },
+  }])
+  emitSessionEvent({ id: 'b2' }, { type: 'turn/end' })
+  await new Promise(resolve => setImmediate(resolve))
+  h.ctx.emit('agent/status', { agent: { id: 'b2' }, status: 'idle' })
+
+  const wakeDeadline = Date.now() + 2_000
+  while (h.followups.filter(f => f.sessionId === 'b1').length === 0 && Date.now() < wakeDeadline) {
+    await delay(10)
+  }
+  assert.equal(h.rt.events.router.getWatch(wIdle.id).status, 'active', 'unrelated clean turn must not inherit old causalChain')
+  assert.equal(h.followups.filter(f => f.sessionId === 'b1').length, 1, 'clean session.idle must deliver normally to b1')
+})
+
+// =============================================================================
+// PR #4697 R6-2 (P2-1): drainDeferred records terminal skipped_stale_watch
+// ledger decision before removing pending for inactive/deleted watches
+// =============================================================================
+test('PR4697-R6-2: drainDeferred records terminal skipped_stale_watch decision before removing pending for stale deferred items', async (t) => {
+  const h = createHost(t, { eventsConfig: { quietDrainMs: 60_000 } })
+  await h.rt.load()
+
+  const wStale = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Stale deferred ledger watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: {
+        match: { sourceId: 'r6-stale-defer' },
+        fastPath: { coalesceMs: 0, quietHours: { start: '23:00', end: '07:00', tz: 'UTC', action: 'defer' } },
+      },
+    },
+  })).value.watch
+
+  const quietTs = Date.UTC(2026, 11, 14, 23, 30)
+  const ev = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r6-stale-defer', name: 'R6StaleDefer' },
+    eventType: 'alert',
+    entityKey: 'ent-stale',
+    summary: 'Deferred event on soon-disabled watch',
+    dedupeKey: 'pr4697-r6-stale-1',
+  }, { nowMs: quietTs })
+  const dKey = h.rt.events.router.deliveryKeyOf(ev.event.id, wStale.id, 'bot:b1')
+
+  // Simulate disabled watch on disk while deferred pending entry remained persisted
+  const watchesPath = join(h.home, 'events', 'watches.json')
+  const rawWatches = JSON.parse(readFileSync(watchesPath, 'utf8'))
+  const rec = rawWatches.find(x => x.id === wStale.id)
+  rec.enabled = false
+  rec.status = 'disabled'
+  rec.version += 1
+  writeFileSync(watchesPath, JSON.stringify(rawWatches, null, 2))
+  h.rt.events.router.reloadForLease(h.rt.events.leaseFence.sync())
+
+  // If recordDecision fails transiently, pending entry must be retained rather than silently dropped!
+  const origRecordDecision = h.rt.events.ledger.recordDecision
+  let failStaleDecision = true
+  h.rt.events.ledger.recordDecision = async (d, opts) => {
+    if (failStaleDecision && d?.deliveryKey === dKey && d?.outcome === 'skipped_stale_watch') {
+      throw new Error('EIO: transient ledger failure on skipped_stale_watch')
+    }
+    return await origRecordDecision(d, opts)
+  }
+  const morningTs = Date.UTC(2026, 11, 15, 10, 0)
+  await h.rt.events.router.drainDeferred(morningTs)
+  assert.equal(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === dKey), true, 'must retain pending entry when skipped_stale_watch decision write fails')
+  assert.equal(h.rt.events.router.bufferStats().deferredItems, 1)
+
+  // Clear ledger failure -> drainDeferred records skipped_stale_watch and removes pending!
+  failStaleDecision = false
+  h.rt.events.ledger.recordDecision = origRecordDecision
+  await h.rt.events.router.drainDeferred(morningTs + 1_000)
+  assert.equal(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === dKey), false)
+  assert.equal(h.rt.events.router.bufferStats().deferredItems, 0)
+  assert.ok(
+    h.rt.events.ledger.readEvent(ev.event.id).decisions.some(d => d.deliveryKey === dKey && d.outcome === 'skipped_stale_watch'),
+    'drainDeferred must record terminal skipped_stale_watch ledger decision before removing pending',
+  )
+})
