@@ -3087,8 +3087,6 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       },
     })
 
-    const gateUser = makeGate()
-    capGates.set('sess-unrel-user', gateUser)
     // First populate heldAdoptions with wHeld via an activation timeout retry (so activeClaims is empty
     // while heldAdoptions holds wHeld with a retry timer), matching Slot A's trigger trace verbatim.
     let failFirstResolve = true
@@ -3096,7 +3094,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     rt.resolveAgent = async (sid, opts) => {
       if (sid === 'sess-unrel-user' && failFirstResolve) {
         failFirstResolve = false
-        throw Object.assign(new Error('transient activation timeout'), { code: 'SESSION_ACTIVATION_TIMEOUT' })
+        throw Object.assign(new Error('transient activation timeout'), { code: 'session/activation-timeout' })
       }
       return origResolve(sid, opts)
     }
@@ -3105,6 +3103,8 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(rt.hasActiveSessionClaim('sess-unrel-user'), false)
     rt.resolveAgent = origResolve
 
+    const gateUser = makeGate()
+    capGates.set('sess-unrel-user', gateUser)
     const adoptPrePromise = rt.adoptActiveDelivery(wPre, 'sess-unrel-user', { status: 'queued', consumed: false })
     await gateUser.entered
 
@@ -4086,5 +4086,603 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     ctx.emit('workspace/session-archived', { sessionId: 'sess-dc-um-admit' })
     assert.equal(rt.hasActiveSessionClaim('sess-dc-um-admit'), true, 'direct continuation adopted on turn/user-message must set admitted=true and survive permanent release')
     assert.equal(rt.hasActiveWorkClaim(dcC.work.workId), true)
+  })
+
+  it('Slot A P1 #1 (heldAdoptions): removes and flushes parked inbox entry before pauseWork, and retains deferred ownership when removal/flush fails or liveAgent already popped it', async () => {
+    const agentOk = makeFakeAgent('sess-held-clean', { status: 'running', queueInInbox: true })
+    const agentRemoveFail = makeFakeAgent('sess-held-rm-fail', { status: 'running', queueInInbox: true })
+    const agentFlushFail = makeFakeAgent('sess-held-fl-fail', { status: 'running', queueInInbox: true })
+    const agentPoppedPreCommit = makeFakeAgent('sess-held-popped', { status: 'running', queueInInbox: true })
+    const agentPoppedD2 = makeFakeAgent('sess-held-d2-run', { status: 'running', queueInInbox: true })
+    const agentClaimedEvent = makeFakeAgent('sess-held-claimed', { status: 'running', queueInInbox: true })
+    const agentUnrelSpec = makeFakeAgent('sess-held-unrel-spec', { status: 'running', queueInInbox: true })
+    const agents = new Map([
+      ['sess-held-clean', agentOk],
+      ['sess-held-rm-fail', agentRemoveFail],
+      ['sess-held-fl-fail', agentFlushFail],
+      ['sess-held-popped', agentPoppedPreCommit],
+      ['sess-held-d2-run', agentPoppedD2],
+      ['sess-held-claimed', agentClaimedEvent],
+      ['sess-held-unrel-spec', agentUnrelSpec],
+    ])
+
+    const { ctx, rt } = makeHarness({ agents })
+    const orderEvents = []
+    const origRemoveOk = agentOk.inbox.remove.bind(agentOk.inbox)
+    agentOk.inbox.remove = (id) => {
+      orderEvents.push(`remove:${id}:status=${rt.coordDb.getWork(wOk2.workId)?.status}`)
+      return origRemoveOk(id)
+    }
+    agentRemoveFail.inbox.remove = () => false
+
+    const d2Overrides = new Map()
+    ctx.sessionController.deliveryStatus = async ({ sessionId, idempotencyKey }) => {
+      if (d2Overrides.has(idempotencyKey)) return d2Overrides.get(idempotencyKey)
+      const ag = agents.get(sessionId)
+      const inInbox = ag && [...ag.inbox.nextStep, ...ag.inbox.nextTurn].some(m => m?.source?.idempotencyKey === idempotencyKey)
+      return inInbox ? { status: 'queued', consumed: false } : { status: 'queued', consumed: false }
+    }
+    ctx.sessions = {
+      async flush(session) {
+        if (session?.id === 'sess-held-clean') {
+          orderEvents.push(`flush:${session.id}:status=${rt.coordDb.getWork(wOk2.workId)?.status}`)
+          return true
+        }
+        if (session?.id === 'sess-held-fl-fail') return false
+        return true
+      },
+    }
+
+    const setupPair = async (sid, suffix, { parkW2 = true } = {}) => {
+      const ag = agents.get(sid)
+      const { work: w1 } = createStrandedRunningWork(rt.coordDb, {
+        botId: `b-${suffix}-1`,
+        sessionId: sid,
+        deliveryKey: `dk-${suffix}-1`,
+        withUnreadFollowUp: false,
+      })
+      const { work: w2 } = createStrandedRunningWork(rt.coordDb, {
+        botId: `b-${suffix}-2`,
+        sessionId: sid,
+        deliveryKey: `dk-${suffix}-2`,
+        withUnreadFollowUp: false,
+      })
+      if (parkW2) {
+        ag.inbox.nextTurn.push({
+          id: `parked-${suffix}-2`,
+          content: [{ type: 'text', text: `parked ${suffix}` }],
+          source: {
+            kind: SOURCE_KIND,
+            coordWorkId: w2.workId,
+            idempotencyKey: `dk-${suffix}-2`,
+            coordClaimToken: w2.claimToken,
+            coordDeliveryKey: `dk-${suffix}-2`,
+          },
+        })
+      }
+      assert.equal((await rt.adoptActiveDelivery(w1, sid, { status: 'running', consumed: true, turn: 1 })).adopted, true)
+      rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: sid, turn: 1 })
+      rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: sid, turn: 1, source: { idempotencyKey: `dk-${suffix}-1` } })
+      assert.equal((await rt.adoptActiveDelivery(w2, sid, { status: 'queued', consumed: false })).held, true)
+      return { w1, w2, ag }
+    }
+
+    // 1A: Happy path — parked W2 is removed from liveAgent.inbox and flushed BEFORE pauseWork runs.
+    const { w2: wOk2 } = await setupPair('sess-held-clean', 'clean')
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-held-clean' })
+    agentOk.status = 'idle'
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-held-clean', turn: 1, reasonKind: 'completed', text: 'W1 done' })
+    await new Promise(resolve => setTimeout(resolve, 40))
+
+    assert.equal(agentOk.inbox.nextTurn.length, 0, 'parked W2 must be removed from liveAgent.inbox before pausing')
+    assert.deepEqual(orderEvents, [
+      'remove:parked-clean-2:status=running',
+      'flush:sess-held-clean:status=running',
+    ], 'inbox.remove and sessions.flush must both complete while W2 is still running (before pauseWork)')
+    const pausedOk2 = rt.coordDb.getWork(wOk2.workId)
+    assert.equal(pausedOk2.status, 'needs_verification')
+    assert.equal(pausedOk2.pauseReason, 'session_released_while_held')
+    assert.equal(pausedOk2.pauseDetail?.inboxRemoved, true)
+
+    // 1B-i: inbox.remove() returns false -> MUST NOT pause W2; restore deferred ownership so live turn settles cleanly.
+    const { w2: wRmFail2 } = await setupPair('sess-held-rm-fail', 'rm-fail')
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-held-rm-fail' })
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-held-rm-fail', turn: 1, reasonKind: 'completed', text: 'W1 done' })
+    await new Promise(resolve => setTimeout(resolve, 40))
+
+    const rowRmFail = rt.coordDb.getWork(wRmFail2.workId)
+    assert.equal(rowRmFail.status, 'running', 'remove() === false must NOT pause W2 into a zombie turn')
+    assert.equal(rowRmFail.claimToken, wRmFail2.claimToken, 'claimToken must stay intact when removal fails')
+    assert.equal(rt.hasActiveSessionClaim('sess-held-rm-fail'), true, 'deferred ownership must re-attach activeClaims')
+    assert.equal(rt.hasActiveWorkClaim(wRmFail2.workId), true)
+    // Live Agent drains W2 as Turn 2 -> result is settled cleanly instead of dropped!
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-held-rm-fail', turn: 2 })
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-held-rm-fail',
+      turn: 2,
+      source: { kind: SOURCE_KIND, coordWorkId: wRmFail2.workId, idempotencyKey: 'dk-rm-fail-2', coordClaimToken: wRmFail2.claimToken, coordDeliveryKey: 'dk-rm-fail-2' },
+    })
+    agentRemoveFail.status = 'idle'
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-held-rm-fail', turn: 2, reasonKind: 'completed', text: 'W2 ran after remove failure' })
+    assert.equal(rt.coordDb.getWork(wRmFail2.workId).status, 'done', 'tracked W2 turn must settle done instead of being silently dropped')
+    assert.equal(rt.hasActiveSessionClaim('sess-held-rm-fail'), false)
+
+    // 1B-ii: sessions.flush() returns false -> MUST NOT pause W2; restore deferred ownership.
+    const { w2: wFlFail2 } = await setupPair('sess-held-fl-fail', 'fl-fail')
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-held-fl-fail' })
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-held-fl-fail', turn: 1, reasonKind: 'completed', text: 'W1 done' })
+    await new Promise(resolve => setTimeout(resolve, 40))
+
+    const rowFlFail = rt.coordDb.getWork(wFlFail2.workId)
+    assert.equal(rowFlFail.status, 'running', 'flush() === false must NOT pause W2')
+    assert.equal(rowFlFail.claimToken, wFlFail2.claimToken)
+    assert.equal(rt.hasActiveSessionClaim('sess-held-fl-fail'), true)
+    assert.equal(rt.hasActiveWorkClaim(wFlFail2.workId), true)
+
+    // 1C-i: liveAgent already popped W2 from inbox.nextTurn (pre-commit window, agent.status === 'running') before reconcile runs.
+    const { w2: wPopped2 } = await setupPair('sess-held-popped', 'popped')
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-held-popped' })
+    // Simulate ReactLoop keeping agent.status === 'running' and popping W2 synchronously when Turn 1 ends (before Turn 2 user/message).
+    agentPoppedPreCommit.inbox.nextTurn.length = 0
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-held-popped', turn: 1, reasonKind: 'completed', text: 'W1 done' })
+    await new Promise(resolve => setTimeout(resolve, 40))
+
+    assert.equal(rt.coordDb.getWork(wPopped2.workId).status, 'running', 'already-popped W2 on running liveAgent must NOT be paused as a zombie')
+    assert.equal(rt.coordDb.getWork(wPopped2.workId).claimToken, wPopped2.claimToken)
+    assert.equal(rt.hasActiveSessionClaim('sess-held-popped'), true)
+    assert.equal(rt.hasActiveWorkClaim(wPopped2.workId), true)
+    // Turn 2 commits user/message -> abortWorkExecution(W2) retains full cancel authority!
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-held-popped', turn: 2 })
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-held-popped', turn: 2, source: { idempotencyKey: 'dk-popped-2' } })
+    await rt.abortWorkExecution(wPopped2.workId, { reason: 'cancel popped W2' })
+    assert.equal(agentPoppedPreCommit.cancelled.length, 1, 'abortWorkExecution must cancel popped live W2 turn')
+    assert.equal(rt.coordDb.getWork(wPopped2.workId).status, 'stopped')
+    assert.equal(rt.hasActiveSessionClaim('sess-held-popped'), false)
+
+    // 1C-ii: D2 switches from queued to running after W2 leaves inbox -> MUST NOT pause W2; seeds turn evidence & stays cancellable.
+    const { w2: wD2Run } = await setupPair('sess-held-d2-run', 'd2-run', { parkW2: false })
+    d2Overrides.set('dk-d2-run-2', { status: 'running', consumed: true, turn: 2 })
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-held-d2-run' })
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-held-d2-run', turn: 1, reasonKind: 'completed', text: 'W1 done' })
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-held-d2-run', turn: 2 })
+    await new Promise(resolve => setTimeout(resolve, 40))
+
+    assert.equal(rt.coordDb.getWork(wD2Run.workId).status, 'running', 'D2 running delivery must NOT be paused')
+    assert.equal(rt.hasActiveSessionClaim('sess-held-d2-run'), true)
+    await rt.abortWorkExecution(wD2Run.workId, { reason: 'cancel D2 running W2' })
+    assert.equal(agentPoppedD2.cancelled.length, 1, 'seeded D2 running turn must retain cancel authority')
+    assert.equal(rt.coordDb.getWork(wD2Run.workId).status, 'stopped')
+
+    // 1C-iii: Real DSH `agent/inbox/claimed` event proves liveAgent popped W2 into Turn 2 before user/message commits.
+    const { w2: wClaimed2 } = await setupPair('sess-held-claimed', 'claimed')
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-held-claimed' })
+    const claimedMsg = agentClaimedEvent.inbox.nextTurn.shift()
+    ctx.emit('agent/inbox/claimed', { agent: agentClaimedEvent, message: claimedMsg, turn: 2 })
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-held-claimed', turn: 1, reasonKind: 'completed', text: 'W1 done' })
+    await new Promise(resolve => setTimeout(resolve, 40))
+
+    assert.equal(rt.coordDb.getWork(wClaimed2.workId).status, 'running', 'agent/inbox/claimed delivery must NOT be paused')
+    assert.equal(rt.hasActiveSessionClaim('sess-held-claimed'), true)
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-held-claimed', turn: 2 })
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-held-claimed', turn: 2, source: claimedMsg.source })
+    agentClaimedEvent.status = 'idle'
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-held-claimed', turn: 2, reasonKind: 'completed', text: 'claimed W2 done' })
+    assert.equal(rt.coordDb.getWork(wClaimed2.workId).status, 'done')
+    assert.equal(rt.hasActiveSessionClaim('sess-held-claimed'), false)
+
+    // 1C-iv: Speculative pre-commit retain when liveAgent actually ran an unrelated user Turn 2 ->
+    // once that unrelated user Turn 2 finishes and liveAgent becomes idle, W2 reconciles out of running with zero leaks.
+    const { w2: wUnrelSpec } = await setupPair('sess-held-unrel-spec', 'unrel-spec')
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-held-unrel-spec' })
+    agentUnrelSpec.inbox.nextTurn.length = 0
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-held-unrel-spec', turn: 1, reasonKind: 'completed', text: 'W1 done' })
+    await new Promise(resolve => setTimeout(resolve, 40))
+    assert.equal(rt.coordDb.getWork(wUnrelSpec.workId).status, 'running')
+    assert.equal(rt.hasActiveSessionClaim('sess-held-unrel-spec'), true)
+
+    // Unrelated user Turn 2 commits & ends, leaving liveAgent idle.
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-held-unrel-spec', turn: 2 })
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-held-unrel-spec', turn: 2, source: { kind: 'user' } })
+    agentUnrelSpec.status = 'idle'
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-held-unrel-spec', turn: 2, reasonKind: 'completed', isUserTurn: true, hadUserMessage: true, text: 'user answer' })
+    await new Promise(resolve => setTimeout(resolve, 40))
+
+    assert.equal(rt.hasActiveSessionClaim('sess-held-unrel-spec'), false, 'unrelated user turn end must release speculative deferred claim')
+    assert.equal(rt.coordDb.getWork(wUnrelSpec.workId).status, 'needs_verification', 'W2 must reconcile out of running once unrelated turn finishes')
+    assert.equal(rt.coordDb.getWork(wUnrelSpec.workId).pauseReason, 'session_released_while_held')
+  })
+
+  it('Slot A P1 #1 (preWakeAdoption): handlePreWakeSessionRelease removes and flushes liveAgent.inbox before pauseWork, and retains deferred ownership on remove/flush failure or pop', async () => {
+    const capGates = new Map()
+    const makeGate = () => {
+      let resolve
+      let enteredResolve
+      const entered = new Promise(r => { enteredResolve = r })
+      const promise = new Promise(r => { resolve = r })
+      return { entered, enter() { enteredResolve(); return promise }, resolve }
+    }
+
+    const agentClean = makeFakeAgent('sess-pw-clean', { status: 'running', queueInInbox: true })
+    const agentRmFail = makeFakeAgent('sess-pw-rm-fail', { status: 'running', queueInInbox: true })
+    const agentFlFail = makeFakeAgent('sess-pw-fl-fail', { status: 'idle', queueInInbox: true })
+    const agentPopped = makeFakeAgent('sess-pw-popped', { status: 'running', queueInInbox: true })
+    const agents = new Map([
+      ['sess-pw-clean', agentClean],
+      ['sess-pw-rm-fail', agentRmFail],
+      ['sess-pw-fl-fail', agentFlFail],
+      ['sess-pw-popped', agentPopped],
+    ])
+
+    const { ctx, rt } = makeHarness({
+      agents,
+      overrides: {
+        async ensureCapabilities(sid) {
+          const gate = capGates.get(sid)
+          if (gate) {
+            capGates.delete(sid)
+            await gate.enter()
+          }
+        },
+      },
+    })
+
+    const cleanOrder = []
+    let wCleanRef
+    const origRemoveClean = agentClean.inbox.remove.bind(agentClean.inbox)
+    agentClean.inbox.remove = (id) => {
+      cleanOrder.push(`remove:${id}:status=${rt.coordDb.getWork(wCleanRef.workId)?.status}`)
+      return origRemoveClean(id)
+    }
+    agentRmFail.inbox.remove = () => false
+    ctx.sessions = {
+      async flush(session) {
+        if (session?.id === 'sess-pw-clean') {
+          cleanOrder.push(`flush:${session.id}:status=${rt.coordDb.getWork(wCleanRef.workId)?.status}`)
+          return true
+        }
+        if (session?.id === 'sess-pw-fl-fail') return false
+        return true
+      },
+    }
+
+    const seedParked = (sid, suffix) => {
+      const ag = agents.get(sid)
+      const { work } = createStrandedRunningWork(rt.coordDb, {
+        botId: `b-pw-${suffix}`,
+        sessionId: sid,
+        deliveryKey: `dk-pw-${suffix}`,
+        withUnreadFollowUp: false,
+      })
+      ag.inbox.nextTurn.push({
+        id: `parked-pw-${suffix}`,
+        content: [{ type: 'text', text: `pre-wake ${suffix}` }],
+        source: {
+          kind: SOURCE_KIND,
+          coordWorkId: work.workId,
+          idempotencyKey: `dk-pw-${suffix}`,
+          coordClaimToken: work.claimToken,
+          coordDeliveryKey: `dk-pw-${suffix}`,
+        },
+      })
+      return work
+    }
+
+    // 2A: Unrelated user turn running on archived live Agent -> handlePreWakeSessionRelease removes & flushes
+    // parked W2 BEFORE pauseWork so liveAgent cannot execute W2 as a zombie when user turn finishes.
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-pw-clean', turn: 1 })
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-pw-clean', turn: 1, source: { kind: 'user' } })
+    const wClean = seedParked('sess-pw-clean', 'clean')
+    wCleanRef = wClean
+    const gateClean = makeGate()
+    capGates.set('sess-pw-clean', gateClean)
+    const pClean = rt.adoptActiveDelivery(wClean, 'sess-pw-clean', { status: 'queued', consumed: false })
+    await gateClean.entered
+
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-pw-clean' })
+    assert.equal(rt.hasActiveSessionClaim('sess-pw-clean'), false, 'releaseSessionState must not retain unwoken preWakeAdoption claim')
+    gateClean.resolve()
+    const resClean = await pClean
+
+    assert.equal(resClean.adopted, false)
+    assert.equal(agentClean.inbox.nextTurn.length, 0, 'handlePreWakeSessionRelease must remove parked W2 from liveAgent.inbox')
+    assert.deepEqual(cleanOrder, [
+      'remove:parked-pw-clean:status=running',
+      'flush:sess-pw-clean:status=running',
+    ], 'inbox.remove and sessions.flush must run before pauseWork')
+    const pausedClean = rt.coordDb.getWork(wClean.workId)
+    assert.equal(pausedClean.status, 'needs_verification')
+    assert.equal(pausedClean.pauseReason, 'session_released_while_held')
+    assert.equal(pausedClean.pauseDetail?.inboxRemoved, true)
+
+    // 2B-i: inbox.remove() fails while unrelated user turn 1 is running -> DO NOT pause W2; restore deferred ownership
+    // so when turn 1 ends and liveAgent drains W2 as turn 2, W2 is tracked and settles cleanly!
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-pw-rm-fail', turn: 1 })
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-pw-rm-fail', turn: 1, source: { kind: 'user' } })
+    const wRmFail = seedParked('sess-pw-rm-fail', 'rm-fail')
+    const gateRmFail = makeGate()
+    capGates.set('sess-pw-rm-fail', gateRmFail)
+    const pRmFail = rt.adoptActiveDelivery(wRmFail, 'sess-pw-rm-fail', { status: 'queued', consumed: false })
+    await gateRmFail.entered
+
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-pw-rm-fail' })
+    gateRmFail.resolve()
+    await pRmFail
+
+    assert.equal(rt.coordDb.getWork(wRmFail.workId).status, 'running', 'remove() === false must NOT pause pre-wake W2')
+    assert.equal(rt.coordDb.getWork(wRmFail.workId).claimToken, wRmFail.claimToken)
+    assert.equal(rt.hasActiveSessionClaim('sess-pw-rm-fail'), true)
+    assert.equal(rt.hasActiveWorkClaim(wRmFail.workId), true)
+
+    // Unrelated user turn 1 ends while W2 is still parked -> W2 claim survives; then W2 drains as turn 2 and settles done!
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-pw-rm-fail', turn: 1, reasonKind: 'completed', isUserTurn: true, hadUserMessage: true, text: 'user done' })
+    assert.equal(rt.hasActiveSessionClaim('sess-pw-rm-fail'), true, 'parked W2 claim must survive unrelated user turn 1 end')
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-pw-rm-fail', turn: 2 })
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-pw-rm-fail', turn: 2, source: { idempotencyKey: 'dk-pw-rm-fail' } })
+    agentRmFail.inbox.nextTurn.length = 0
+    agentRmFail.status = 'idle'
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-pw-rm-fail', turn: 2, reasonKind: 'completed', text: 'W2 done' })
+    assert.equal(rt.coordDb.getWork(wRmFail.workId).status, 'done')
+    assert.equal(rt.hasActiveSessionClaim('sess-pw-rm-fail'), false)
+
+    // 2B-ii: sessions.flush() returns false during handlePreWakeSessionRelease -> DO NOT pause W2.
+    const wFlFail = seedParked('sess-pw-fl-fail', 'fl-fail')
+    const gateFlFail = makeGate()
+    capGates.set('sess-pw-fl-fail', gateFlFail)
+    const pFlFail = rt.adoptActiveDelivery(wFlFail, 'sess-pw-fl-fail', { status: 'queued', consumed: false })
+    await gateFlFail.entered
+
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-pw-fl-fail' })
+    gateFlFail.resolve()
+    await pFlFail
+
+    assert.equal(rt.coordDb.getWork(wFlFail.workId).status, 'running', 'flush() === false must NOT pause pre-wake W2')
+    assert.equal(rt.coordDb.getWork(wFlFail.workId).claimToken, wFlFail.claimToken)
+    assert.equal(rt.hasActiveSessionClaim('sess-pw-fl-fail'), true)
+
+    // 2C: liveAgent already popped W2 from inbox.nextTurn during pre-wake await (pre-commit window before user/message).
+    const wPopped = seedParked('sess-pw-popped', 'popped')
+    const gatePopped = makeGate()
+    capGates.set('sess-pw-popped', gatePopped)
+    const pPopped = rt.adoptActiveDelivery(wPopped, 'sess-pw-popped', { status: 'queued', consumed: false })
+    await gatePopped.entered
+
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-pw-popped' })
+    agentPopped.inbox.nextTurn.length = 0
+    gatePopped.resolve()
+    await pPopped
+
+    assert.equal(rt.coordDb.getWork(wPopped.workId).status, 'running', 'already-popped pre-wake W2 must NOT be paused')
+    assert.equal(rt.coordDb.getWork(wPopped.workId).claimToken, wPopped.claimToken)
+    assert.equal(rt.hasActiveSessionClaim('sess-pw-popped'), true)
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-pw-popped', turn: 3 })
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-pw-popped', turn: 3, source: { idempotencyKey: 'dk-pw-popped' } })
+    await rt.abortWorkExecution(wPopped.workId, { reason: 'cancel popped pre-wake W2' })
+    assert.equal(agentPopped.cancelled.length, 1, 'abortWorkExecution must cancel popped pre-wake W2')
+    assert.equal(rt.coordDb.getWork(wPopped.workId).status, 'stopped')
+    assert.equal(rt.hasActiveSessionClaim('sess-pw-popped'), false)
+  })
+
+  it('Slot A P1 #2: abortWorkExecution(W1) on a deferred-release session preserves open direct-turn turnDeliveryEvidence for W_direct', async () => {
+    const agent = makeFakeAgent('sess-abort-direct-keep', { status: 'running', queueInInbox: true })
+    const agentDirectUncond = makeFakeAgent('sess-abort-uncond', { status: 'running' })
+    const agents = new Map([
+      ['sess-abort-direct-keep', agent],
+      ['sess-abort-uncond', agentDirectUncond],
+    ])
+    const { ctx, rt } = makeHarness({ agents })
+
+    // 1. W_direct (`groups:round`) is running Turn 1 with open turnDeliveryEvidence (no activeClaims entry).
+    const { work: wDirect } = rt.coordDb.createWork({
+      botId: 'b-abort-dir',
+      kind: 'room_work',
+      sessionId: 'sess-abort-direct-keep',
+      claimOwner: 'groups:round',
+    })
+    rt.coordDb.recordDirectDeliveryAttempt({
+      workId: wDirect.workId,
+      idempotencyKey: 'dk-direct-live-turn',
+      sessionId: 'sess-abort-direct-keep',
+    })
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-abort-direct-keep', turn: 1 })
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-abort-direct-keep',
+      turn: 1,
+      source: { idempotencyKey: 'dk-direct-live-turn', exchangeId: wDirect.workId },
+    })
+    rt.yieldToolTurn({ sessionId: 'sess-abort-direct-keep' }, 'wait_peer')
+
+    // 2. W1 is dispatched onto the same session (sets activeClaims + queues in liveAgent.inbox).
+    const { work: w1 } = rt.coordDb.createWork({
+      botId: 'b-abort-w1',
+      kind: 'task',
+      sessionId: 'sess-abort-direct-keep',
+      logicalAddress: 'task:abort-w1',
+      priority: 'interactive',
+    })
+    rt.coordDb.receiveMessage({
+      workId: w1.workId,
+      kind: 'request',
+      bodyPreview: 'queued behind direct turn',
+      payload: { text: 'queued behind direct turn' },
+      wake: true,
+    })
+    await rt.kickScheduler({ workId: w1.workId })
+    assert.equal(rt.coordDb.getWork(w1.workId).status, 'running')
+    assert.equal(rt.hasActiveSessionClaim('sess-abort-direct-keep'), true)
+    assert.equal(rt.hasActiveWorkClaim(w1.workId), true)
+    assert.equal(agent.inbox.nextTurn.length, 1)
+
+    // 3. Archive fires -> releaseSessionState retains claimW1 and adds session to deferredReleaseSessions.
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-abort-direct-keep' })
+    assert.equal(rt.hasActiveSessionClaim('sess-abort-direct-keep'), true)
+
+    // 4. abortWorkExecution(W1) stops W1 and sweeps its queued inbox entry, MUST NOT cancel W_direct,
+    //    and MUST NOT finalize deferred release or wipe W_direct's turnDeliveryEvidence / auxiliary state!
+    await rt.abortWorkExecution(w1.workId, { reason: 'stop queued W1' })
+    assert.equal(rt.coordDb.getWork(w1.workId).status, 'stopped')
+    assert.equal(agent.inbox.nextTurn.length, 0, 'W1 queued inbox entry must be swept')
+    assert.equal(agent.cancelled.length, 0, 'abortWorkExecution(W1) must not cancel W_direct running turn')
+    assert.equal(rt.hasActiveSessionClaim('sess-abort-direct-keep'), false)
+    assert.equal(rt.wasFallbackYielded('sess-abort-direct-keep', 1), true, 'live-turn auxiliary state must survive W1 abort while W_direct is still running')
+
+    // 5. Subsequent abortWorkExecution(W_direct) MUST still retain full cancellation authority over W_direct,
+    //    and once W_direct is cancelled, deferred release finalizes cleanly!
+    await rt.abortWorkExecution(wDirect.workId, { reason: 'stop live W_direct' })
+    assert.equal(agent.cancelled.length, 1, 'W_direct must still have cancellation authority after W1 was aborted')
+    assert.equal(rt.coordDb.getWork(wDirect.workId).status, 'stopped')
+    assert.equal(rt.wasFallbackYielded('sess-abort-direct-keep', 1), false, 'deferred release must finalize once W_direct is cancelled')
+
+    // Probe that turnDeliveryEvidence is completely cleared after W_direct cancellation.
+    const cancelsBeforeProbe = agent.cancelled.length
+    const { work: probe } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-abort-probe',
+      sessionId: 'sess-abort-direct-keep',
+      deliveryKey: 'dk-direct-live-turn',
+      withUnreadFollowUp: false,
+    })
+    rt.coordDb.recordActiveTurn(probe.workId, 1, { claimToken: probe.claimToken })
+    await rt.abortWorkExecution(probe.workId, { reason: 'probe cleared evidence' })
+    assert.equal(agent.cancelled.length, cancelsBeforeProbe, 'turnDeliveryEvidence must be completely cleared after W_direct abort')
+
+    // 6. Control: session-level abortWorkExecution({ sessionId }) (workId === undefined) still finalizes
+    //    deferred release when it actually cancels the live Agent.
+    const { work: wUncond } = rt.coordDb.createWork({
+      botId: 'b-uncond',
+      kind: 'room_work',
+      sessionId: 'sess-abort-uncond',
+      claimOwner: 'groups:round',
+    })
+    rt.coordDb.recordDirectDeliveryAttempt({
+      workId: wUncond.workId,
+      idempotencyKey: 'dk-uncond-1',
+      sessionId: 'sess-abort-uncond',
+    })
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-abort-uncond', turn: 1 })
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-abort-uncond', turn: 1, source: { idempotencyKey: 'dk-uncond-1' } })
+    rt.yieldToolTurn({ sessionId: 'sess-abort-uncond' }, 'wait_uncond')
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-abort-uncond' })
+
+    await rt.abortWorkExecution({ sessionId: 'sess-abort-uncond' }, { reason: 'session cancel' })
+    assert.equal(agentDirectUncond.cancelled.length, 1)
+    assert.equal(rt.wasFallbackYielded('sess-abort-uncond', 1), false, 'unconditional session cancel must finalize deferred release')
+  })
+
+  it('DSH workspaceRegistry contract: isSessionKnownArchived does not falsely suppress unarchive retry while workspace/session-unarchiving runs before setState clears archivedSessionIds', async () => {
+    const capGates = new Map()
+    const makeGate = () => {
+      let resolve
+      let enteredResolve
+      const entered = new Promise(r => { enteredResolve = r })
+      const promise = new Promise(r => { resolve = r })
+      return { entered, enter() { enteredResolve(); return promise }, resolve }
+    }
+
+    const agent1 = makeFakeAgent('sess-dsh-unarch-timing', { status: 'idle', queueInInbox: true })
+    const agent2 = makeFakeAgent('sess-dsh-rearch-array', { status: 'idle', queueInInbox: true })
+    const agents = new Map([
+      ['sess-dsh-unarch-timing', agent1],
+      ['sess-dsh-rearch-array', agent2],
+    ])
+    const resolveCounts = new Map()
+    let archivedList = []
+
+    const { ctx, rt } = makeHarness({
+      agents,
+      overrides: {
+        async ensureCapabilities(sid) {
+          const gate = capGates.get(sid)
+          if (gate) {
+            capGates.delete(sid)
+            await gate.enter()
+          }
+        },
+        async resolveAgent(sid) {
+          resolveCounts.set(sid, (resolveCounts.get(sid) ?? 0) + 1)
+          return agents.get(sid)
+        },
+      },
+    })
+    ctx.workspaceRegistry = {
+      get archivedSessionIds() { return archivedList },
+    }
+
+    const seedWork = (sid, suffix) => {
+      const ag = agents.get(sid)
+      const { work } = createStrandedRunningWork(rt.coordDb, {
+        botId: `b-dsh-${suffix}`,
+        sessionId: sid,
+        deliveryKey: `dk-dsh-${suffix}`,
+        withUnreadFollowUp: false,
+      })
+      ag.inbox.nextTurn.push({
+        id: `parked-dsh-${suffix}`,
+        content: [{ type: 'text', text: `work ${suffix}` }],
+        source: {
+          kind: SOURCE_KIND,
+          coordWorkId: work.workId,
+          idempotencyKey: `dk-dsh-${suffix}`,
+          coordClaimToken: work.claimToken,
+          coordDeliveryKey: `dk-dsh-${suffix}`,
+        },
+      })
+      return work
+    }
+
+    // 1. Real DSH unarchiveSession order: archivedSessionIds STILL includes sid during
+    //    `workspace/session-unarchiving` and until async `setState` replaces the array!
+    const w1 = seedWork('sess-dsh-unarch-timing', 'timing')
+    const gate1 = makeGate()
+    capGates.set('sess-dsh-unarch-timing', gate1)
+    const p1 = rt.adoptActiveDelivery(w1, 'sess-dsh-unarch-timing', { status: 'queued', consumed: false })
+    await gate1.entered
+
+    // DSH archiveSession writes setState FIRST, then emits workspace/session-archived.
+    archivedList = ['sess-dsh-unarch-timing']
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-dsh-unarch-timing' })
+
+    // DSH unarchiveSession emits workspace/session-unarchiving BEFORE setState removes sid!
+    await ctx.emitAsync('workspace/session-unarchiving', { sessionId: 'sess-dsh-unarch-timing' })
+    // Resolve pre-wake await BEFORE setState replaces archivedList (archivedList STILL contains sid!).
+    gate1.resolve()
+    await p1
+    await new Promise(resolve => setTimeout(resolve, 30))
+
+    assert.equal(resolveCounts.get('sess-dsh-unarch-timing'), 1, 'unarchive retry microtask must NOT be falsely suppressed while archivedSessionIds still holds pre-setState snapshot')
+    assert.equal(agent1.followups.length, 1, 'unarchived work must wake cleanly without waiting for setState')
+    assert.equal(rt.hasActiveWorkClaim(w1.workId), true)
+
+    // 2. Subsequent re-archive replaces archivedSessionIds with a new array BEFORE workspace/session-archived fires:
+    //    isSessionKnownArchived must detect the replaced snapshot and suppress any stale retry microtask.
+    const w2 = seedWork('sess-dsh-rearch-array', 'rearch')
+    const gate2 = makeGate()
+    capGates.set('sess-dsh-rearch-array', gate2)
+    const p2 = rt.adoptActiveDelivery(w2, 'sess-dsh-rearch-array', { status: 'queued', consumed: false })
+    await gate2.entered
+
+    archivedList = ['sess-dsh-rearch-array']
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-dsh-rearch-array' })
+    await ctx.emitAsync('workspace/session-unarchiving', { sessionId: 'sess-dsh-rearch-array' })
+    // Capture the retry microtask before it runs.
+    const captured = []
+    const origQueueMicrotask = globalThis.queueMicrotask
+    globalThis.queueMicrotask = (fn) => { captured.push(fn) }
+    try {
+      gate2.resolve()
+      await p2
+    } finally {
+      globalThis.queueMicrotask = origQueueMicrotask
+    }
+    assert.equal(captured.length, 1)
+
+    // Simulate unarchive setState completing -> new re-archive setState writing a fresh array containing sid
+    // BEFORE workspace/session-archived fires.
+    archivedList = ['sess-dsh-rearch-array']
+    for (const fn of captured) fn()
+    await new Promise(resolve => setTimeout(resolve, 25))
+
+    assert.equal(resolveCounts.get('sess-dsh-rearch-array') ?? 0, 0, 'fresh re-archive archivedSessionIds array must suppress stale pre-wake retry microtask')
+    assert.equal(agent2.followups.length, 0)
   })
 })
