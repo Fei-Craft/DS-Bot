@@ -1,7 +1,7 @@
 import { Avatar } from './engine.js'
 import { rigFor, rigJob, rigReady } from './rig.js'
 import { drawShapes, shapesOf } from './render.js'
-import { GRADIENTS, INKS, inkName, isHex } from '../inks.js'
+import { GRADIENTS, INKS, inkName, isHex } from '../../shared/inks.js'
 import { reducedEffects, reducedMotion } from '../effects.js'
 import { REST_MS } from '../motion-rest.js'
 import { CONFETTI_INKS, DOZE_MS, FLAT_ORIGIN, flatPose, MARGIN } from './stage.js'

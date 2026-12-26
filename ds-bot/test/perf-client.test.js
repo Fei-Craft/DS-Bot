@@ -14,7 +14,7 @@ import { createAppViewProxy, createBotBrowsers } from '../src/client/bot-browser
 import { installAgentForks } from '../src/client/agent-fork.js'
 import { teamActions } from '../src/client/team-actions.js'
 import { createSource } from '../src/client/sources.js'
-import { characterMarkup, markupCache, maskCache, maskOf } from '../src/client/characters.js'
+import { characterMarkup, markupCache, maskCache, maskOf } from '../src/shared/characters.js'
 import { readSkinSurfaceVars, writeSkinSurfaceVars } from '../src/client/skin.js'
 import { STORAGE } from '../src/client/storage.js'
 import { install as installMobile } from '../src/host/mobile.js'

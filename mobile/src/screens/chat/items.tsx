@@ -3,7 +3,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { ActivityIndicator, Dimensions, Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import * as Haptics from 'expo-haptics'
-import { t, clockLabel, messageClock } from '../../ui/i18n.ts'
+import { t, clockLabel } from '../../ui/i18n.ts'
 import { CheckIcon } from '../../ui/icons.tsx'
 import { Avatar } from '../../ui/marks.tsx'
 import type { Bot, ShownView } from '../../connection.ts'
@@ -75,7 +75,7 @@ export interface ChatItem {
 // One displayItems row (parts.js). Bubbles: radius 18, padding 7×12, Bot on the
 // theme's bubble color, the user on user/userInk. `prefs.width` caps the Bot
 // bubble at min(width%, 100% - 40); flat layout draws Bot text full width.
-export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom, sessionId, open, onToggle, onLongPress, onOpenFile, onReadLongMessage, onSaveFile, onRetry, stamp, author, admin, pendingView, onViewSettled }: { item: ChatItem; rowKey?: string; p: Palette; flat: boolean; maxWidth: number | string; inRoom: boolean; sessionId?: string; open?: boolean; onToggle?: () => void; stamp?: string; author?: Bot; admin?: boolean; pendingView?: { sessionId: string; view: ShownView }; onViewSettled?: () => void; onLongPress?: (text: string) => void; onOpenFile?: (file: FileRef) => void; onReadLongMessage?: (file: FileRef) => void; onSaveFile?: (file: FileRef) => void; onRetry?: (localId: string, discard?: boolean) => void }) {
+export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom, sessionId, open, onToggle, onLongPress, onOpenFile, onReadLongMessage, onSaveFile, onRetry, author, admin, pendingView, onViewSettled }: { item: ChatItem; rowKey?: string; p: Palette; flat: boolean; maxWidth: number | string; inRoom: boolean; sessionId?: string; open?: boolean; onToggle?: () => void; author?: Bot; admin?: boolean; pendingView?: { sessionId: string; view: ShownView }; onViewSettled?: () => void; onLongPress?: (text: string) => void; onOpenFile?: (file: FileRef) => void; onReadLongMessage?: (file: FileRef) => void; onSaveFile?: (file: FileRef) => void; onRetry?: (localId: string, discard?: boolean) => void }) {
   const { dark } = useTheme()
   const rowSessionId = item.sessionId ?? sessionId
   const authorBotId = item.botId ?? author?.id
@@ -282,21 +282,19 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
         </View>
       </View>
     )
-    // user-message.js: the time under the bubble, after an IM message's platform tag.
-    return stamp || item.via ? (
+    // user-message.js: only an IM message's platform tag stays under the bubble.
+    return item.via ? (
       <View style={{ alignSelf: 'flex-end', alignItems: 'flex-end', maxWidth }}>
         {bubble}
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2, marginRight: 2 }}>
-          {item.via ? <Text style={[styles.via, { backgroundColor: p.hover, color: p.ink3 }]}>{t('via {platform}', { platform: imPlatform(item.via)?.name ?? item.via })}</Text> : null}
-          {stamp ? <Text style={[type.caption, { color: p.ink3 }]}>{stamp}</Text> : null}
+          <Text style={[styles.via, { backgroundColor: p.hover, color: p.ink3 }]}>{t('via {platform}', { platform: imPlatform(item.via)?.name ?? item.via })}</Text>
         </View>
       </View>
     ) : bubble
   }
   const hasImages = item.imageRefs !== undefined && item.imageRefs.length > 0 && rowSessionId !== undefined
   if (bodyTexts.length === 0 && !hasImages && chips.length === 0 && fullMessageLink === null) return null
-  // In a group each reply carries its member: avatar, name in the member's color, the
-  // admin tag and the time, as the desktop's group rows do.
+  // In a group each reply carries its member: avatar, name in the member's color, and the admin tag.
   if (inRoom && !flat) {
     const wide = bodyTexts.some(hasBlockContent) || hasImages
     return (
@@ -306,7 +304,6 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 3, marginLeft: 2 }}>
             <Text style={[type.caption, { color: author !== undefined ? inkColor(author.color, dark) : p.ink2, fontWeight: '500', flexShrink: 1 }]} numberOfLines={1}>{item.name ?? author?.name ?? ''}</Text>
             {admin ? <Text style={[styles.via, { backgroundColor: p.hover, color: p.ink3 }]}>{t('Admin')}</Text> : null}
-            {typeof item.time === 'number' ? <Text style={[type.caption, { color: p.ink3 }]}>{messageClock(item.time)}</Text> : null}
           </View>
           {bodyTexts.map((partText, bi) => {
             const last = bi === bodyTexts.length - 1
@@ -340,7 +337,6 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
         {hasImages ? <ImageGrid refs={item.imageRefs!} sessionId={rowSessionId!} p={p} /> : null}
         {chips}
         {fullMessageLink}
-        {stamp ? <Text style={[type.caption, { color: p.ink3, marginTop: 4 }]}>{stamp}</Text> : null}
       </Pressable>
     )
   }
@@ -353,7 +349,6 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
         {chips}
         {fullMessageLink}
       </View>
-      {stamp ? <Text style={[type.caption, { color: p.ink3, marginTop: 2, marginLeft: 4 }]}>{stamp}</Text> : null}
     </Pressable>
   )
 })

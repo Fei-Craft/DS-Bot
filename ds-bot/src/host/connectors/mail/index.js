@@ -1764,12 +1764,123 @@ export function install(rt, host) {
     ...(googlePendings.size > 0 ? { pending: [...googlePendings.values()].map(p => ({ kind: 'browser', url: p.url, address: p.address })) } : {}),
   })
 
+  const searchUnread = async ({ botId, account: accountArg, folder = 'INBOX', from, subject, unread = true, limit = 20, perAccount = false } = {}) => {
+    await rt.load()
+    await rt.loadSecrets?.()
+    if (rt.secretStoreStatus?.().locked === true) {
+      return { ok: false, skipped: 'vault_locked', messages: [] }
+    }
+    if (botId && (state.connectors?.mail?.offFor ?? []).includes(botId)) {
+      return { ok: false, skipped: 'mail_off_for_bot', messages: [] }
+    }
+    const list = accountList()
+    if (list.length === 0) {
+      return { ok: false, skipped: 'mail_not_configured', messages: [] }
+    }
+    const hasExplicitAccount = typeof accountArg === 'string' && accountArg.trim() !== ''
+    let targets = []
+    if (hasExplicitAccount) {
+      const account = accountOf(accountArg)
+      if (account === undefined) {
+        return { ok: false, error: `Unknown mail account "${accountArg.trim()}"`, messages: [] }
+      }
+      targets = [account]
+    } else {
+      targets = list
+    }
+    const parseMailDateMs = (value) => {
+      if (typeof value === 'number' && Number.isFinite(value)) return value
+      if (value instanceof Date) {
+        const ms = value.getTime()
+        return Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY
+      }
+      if (typeof value === 'string' && value.trim() !== '') {
+        const ms = Date.parse(value)
+        return Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY
+      }
+      return Number.NEGATIVE_INFINITY
+    }
+    const compareDateDesc = (a, b) => {
+      const aMs = parseMailDateMs(a?.date)
+      const bMs = parseMailDateMs(b?.date)
+      return bMs === aMs ? 0 : (bMs > aMs ? 1 : -1)
+    }
+    const maxRows = Math.max(1, Number.isFinite(Number(limit)) ? Math.floor(Number(limit)) : 20)
+    const buckets = []
+    let lastError = null
+    for (const account of targets) {
+      let session
+      try {
+        session = await connect(account)
+        const rows = await session.search({
+          folder: folder || 'INBOX',
+          ...(from ? { from } : {}),
+          ...(subject ? { subject } : {}),
+          ...(unread !== false ? { unread: true } : { unread: false }),
+          limit: maxRows,
+        })
+        if (Array.isArray(rows) && rows.length > 0) {
+          const annotated = targets.length > 1
+            ? rows.map(row => ({
+                ...row,
+                accountId: row?.accountId ?? account.id,
+                accountEmail: row?.accountEmail ?? account.address,
+              }))
+            : rows
+          if (targets.length > 1) {
+            annotated.sort(compareDateDesc)
+          }
+          buckets.push(annotated)
+        }
+      } catch (error) {
+        const stale = session ?? sessions.get(account.id)
+        if (sessions.get(account.id) === stale) sessions.delete(account.id)
+        void stale?.close?.().catch(() => {})
+        lastError = error
+        if (targets.length === 1) throw error
+      }
+    }
+    if (buckets.length === 0) {
+      if (lastError !== null) throw lastError
+      return { ok: true, messages: [] }
+    }
+    if (targets.length === 1) {
+      return { ok: true, messages: buckets[0].slice(0, maxRows) }
+    }
+    // Prioritize accounts with fresher top mail when maxRows < buckets.length.
+    buckets.sort((a, b) => compareDateDesc(a[0], b[0]))
+    if (perAccount === true) {
+      // Return bounded per-account candidates without cross-account truncation so callers
+      // like probeMail can filter already-seen UIDs BEFORE applying the fair global limit.
+      const allCandidates = buckets.flatMap(bucket => bucket.slice(0, maxRows))
+      allCandidates.sort(compareDateDesc)
+      return { ok: true, messages: allCandidates }
+    }
+    // Default fair multi-account aggregation: round-robin across all non-empty accounts so
+    // a busy first account never starves subsequent accounts, and return sorted newest-first.
+    const merged = []
+    for (let round = 0; merged.length < maxRows; round += 1) {
+      let progressed = false
+      for (const bucket of buckets) {
+        if (round < bucket.length) {
+          merged.push(bucket[round])
+          progressed = true
+          if (merged.length >= maxRows) break
+        }
+      }
+      if (!progressed) break
+    }
+    merged.sort(compareDateDesc)
+    return { ok: true, messages: merged }
+  }
+
   syncTools()
   if (rt.hasLoaded?.() !== false) reconcileStrandedMailSends()
 
   return {
     hasAccounts,
     mailView,
+    searchUnread,
     connect,
     async endpoint(name, body) {
       if (disposed) throw new Error('Mail connector is closed')

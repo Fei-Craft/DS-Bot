@@ -470,14 +470,14 @@ export function AskUserCell({ sessionId, callId, arg, argValue, roster, actions,
 }
 
 // Tail renderer for questions whose tool call is not drawn inline in the transcript.
-export function QuestionTail({ ctx }) {
+export function QuestionTail({ ctx, inlineCards = true }) {
   const { sessionId, actions, use } = ctx
   const question = use.roster(value => value.questions?.[sessionId])
   const enterToSend = use.roster(value => sendsOnEnter(value.prefs))
   const drawn = ctx.useDrawn(question?.callId)
   const held = ctx.useHeld('question', question?.id)
   const inPart = (question?.callSessionId ?? sessionId) === sessionId
-  const handedOff = inPart && Boolean(question?.callId) && drawn && !held
+  const handedOff = inlineCards && inPart && Boolean(question?.callId) && drawn && !held
   const visible = question !== undefined && !handedOff
   const [exiting, setExiting] = useState(null)
   const prevRef = useRef({ sessionId, question: undefined, handedOff: false })

@@ -19,8 +19,8 @@ import { LoopbackMcp, flattenSchema } from '../src/host/local-agents/mcp.js'
 import { cleanEnv, refreshSearchDirs } from '../src/host/local-agents/discover.js'
 import { ENGINES, validateCustom, isLocalAgentRoute, cliMode, acpMode, sortEfforts, isMetaToolCall, localTeamCall } from '../src/host/local-agents/engines.js'
 import { install as installLocalAgents } from '../src/host/local-agents/index.js'
-import { AGENT_BADGES, agentAvatar, badgeOf, isLocalRoute } from '../src/client/agent-routes.js'
-import { INKS } from '../src/client/inks.js'
+import { AGENT_BADGES, agentAvatar, badgeOf, isLocalRoute } from '../src/shared/agent-routes.js'
+import { INKS } from '../src/shared/inks.js'
 import { install as partsInstall } from '../src/host/parts.js'
 import { install as modelsInstall } from '../src/host/models.js'
 import { install as rosterInstall } from '../src/host/roster.js'
@@ -34,7 +34,7 @@ const system = (id, text) => ({ id, role: 'system', content: [{ type: 'text', te
 const toolResult = (id, callId, text, isError = false) => ({ id, role: 'tool', content: [{ type: 'text', text }], toolCallId: callId, isError, source: { kind: 'tool', callId } })
 
 // An adapter wired to the fake CLIs: every engine route spawns `node fixture`.
-function makeAdapter({ records = {}, preset = 'workspace-write', review = false, acp = FIXTURES.acp, acpArgs = [], cancelAckTimeoutMs, codex = FIXTURES.codex, codexArgs = [], claude = FIXTURES.claude, claudeArgs = [], cwdFor, attachments, fs, rt, freshMemoryView, secretEnvForSession, idleCloseMs, activeToolCloseMs, toolsFor, switchOnResumeLost, setTimeout, clearTimeout } = {}) {
+function makeAdapter({ records = {}, preset = 'workspace-write', review = false, acp = FIXTURES.acp, acpArgs = [], cancelAckTimeoutMs, codex = FIXTURES.codex, codexArgs = [], claude = FIXTURES.claude, claudeArgs = [], cwdFor, attachments, fs, rt, freshMemoryView, secretEnvForSession, idleCloseMs, activeToolCloseMs, toolsFor, versionForBase, switchOnResumeLost, setTimeout, clearTimeout } = {}) {
   const files = { acp, codex, claude }
   const spawned = []
   const adapter = new LocalAgentAdapter({
@@ -64,6 +64,7 @@ function makeAdapter({ records = {}, preset = 'workspace-write', review = false,
     cwdFor: cwdFor ?? (async () => mkdtempSync(join(tmpdir(), 'dsb-cwd-'))),
     probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
     toolsFor: toolsFor ?? (() => [{ name: 'message_bot', description: 'Message another Bot', parameters: { type: 'object', properties: { bot: { type: 'string' }, text: { type: 'string' } } } }]),
+    versionForBase,
   })
   adapter._spawned = spawned
   return adapter
@@ -2901,11 +2902,23 @@ test('replacing a completed Codex turn retains another queued approval', { timeo
   assert.notEqual(second.calls[0].id, first.calls[0].id)
 })
 
+test('opening an Antigravity session primes its base-route version probe', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const primed = []
+  adapter.deps.primeVersionForBase = baseRoute => primed.push(baseRoute)
+  adapter.createLive({
+    sessionId: 's-prime', route: 'local-antigravity', spec: ENGINES['local-antigravity'], engine: {},
+    secrets: {}, record: undefined, effectivePreset: 'workspace-write', model: 'fake-large',
+  })
+  assert.deepEqual(primed, ['local-antigravity'])
+})
+
 test('antigravity route, badge, avatar, modes, sign-in hint, and env stripping', async (t) => {
   const spec = ENGINES['local-antigravity']
   assert.equal(spec.command, 'agy')
   assert.deepEqual(spec.args, ['acp'])
-  assert.equal(spec.signIn, 'agy acp --login')
+  assert.equal(spec.signIn, 'agy login')
   assert.equal(spec.cwdPerProcess, true)
   assert.equal(spec.sessionPerProcess, true)
   const listedModes = ['default', 'accept-edits', 'auto', 'plan'].map(id => ({ id }))
@@ -2932,7 +2945,20 @@ test('antigravity route, badge, avatar, modes, sign-in hint, and env stripping',
   t.after(() => adapter.dispose())
   await assert.rejects(
     collect(adapter.stream(options('s1', [user('m1', 'hi')], { provider: 'local-antigravity' }))),
-    err => err.code === 'LOCAL_AGENT_SIGNIN' && /agy acp --login/.test(err.message),
+    err => err.code === 'LOCAL_AGENT_SIGNIN' && /agy login/.test(err.message),
+  )
+
+  let agyVersion = 'agy 1.5.29'
+  const versioned = makeAdapter({ acpArgs: ['--omit-mcp-caps', '--auth-required'], versionForBase: () => agyVersion })
+  t.after(() => versioned.dispose())
+  await assert.rejects(
+    collect(versioned.stream(options('s-old', [user('m1', 'hi')], { provider: 'local-antigravity' }))),
+    err => err.code === 'LOCAL_AGENT_SIGNIN' && /Sign in with: agy acp --login\./.test(err.message),
+  )
+  agyVersion = 'agy 1.5.32'
+  await assert.rejects(
+    collect(versioned.stream(options('s-new', [user('m1', 'hi')], { provider: 'local-antigravity' }))),
+    err => err.code === 'LOCAL_AGENT_SIGNIN' && /Sign in with: agy login\./.test(err.message),
   )
 })
 
@@ -3197,6 +3223,27 @@ test('every built-in CLI in ENGINES has valid metadata, badge, valid ink, avatar
     } else {
       assert.equal(typeof cliMode(spec.kind, 'workspace-write'), 'string')
     }
+  }
+})
+
+test('agentAvatar encodes ASCII and non-ASCII SVG text into byte-identical UTF-8 base64 data URIs', () => {
+  const prefix = 'data:image/svg+xml;base64,'
+  const custom = agentAvatar('local-acp-custom')
+  assert.ok(custom?.image?.startsWith(prefix))
+  const customSvg = Buffer.from(custom.image.slice(prefix.length), 'base64').toString('utf8')
+  assert.ok(customSvg.includes('>AC</text>'))
+  assert.equal(custom.image, `${prefix}${Buffer.from(customSvg, 'utf8').toString('base64')}`)
+
+  const utf8Key = '__utf8-avatar-test__'
+  AGENT_BADGES[utf8Key] = ['中é🚀', 'blue']
+  try {
+    const utf8Avatar = agentAvatar(`local-${utf8Key}`)
+    assert.ok(utf8Avatar?.image?.startsWith(prefix))
+    const decodedSvg = Buffer.from(utf8Avatar.image.slice(prefix.length), 'base64').toString('utf8')
+    assert.ok(decodedSvg.includes('>中é🚀</text>'))
+    assert.equal(utf8Avatar.image, `${prefix}${Buffer.from(decodedSvg, 'utf8').toString('base64')}`)
+  } finally {
+    delete AGENT_BADGES[utf8Key]
   }
 })
 
@@ -4165,15 +4212,17 @@ test('codex retries an unsent image prompt after a secret change closes the brid
   await collect(adapter.stream(options('s1', messages, route)))
   const request = options('s1', [...messages, imageMsg('m2', 'describe this', ref)], route)
   const pending = collect(adapter.stream(request))
-  const rejected = assert.rejects(pending, { code: 'LOCAL_AGENT_EXIT' })
   await reading.promise
+  const oldLive = adapter.live.get('s1')
   secrets = {}
   await adapter.secretsChanged()
-  image.resolve({ ref, data: bytes })
-  await rejected
+  assert.equal(oldLive.dead, true)
+  assert.equal(oldLive.closeFailure?.error?.secretsStaleRetry, true)
   assert.equal(records.s1.handedId, 'm1')
+  image.resolve({ ref, data: bytes })
 
-  const retried = await collect(adapter.stream(request))
+  const retried = await pending
+  assert.notEqual(adapter.live.get('s1'), oldLive)
   assert.match(retried.text, new RegExp(`data:image/png;base64,${bytes.toString('base64')}`))
   assert.equal(records.s1.handedId, 'm2')
 })
@@ -5089,7 +5138,7 @@ test('failed CLI resume preserves a >2000-char request followed by a clock messa
   // doubled injection or a hash over the pre-refresh system both fail.
   assert.equal(freshPrompt.split('## Working inside DS Bot').length - 1, 1, 'bridge rules appear exactly once after the memory refresh')
   assert.equal(freshPrompt.split('schedule_create / schedule_list / schedule_view / schedule_edit').length - 1, 1, 'the schedule bridge line is not duplicated after the memory refresh')
-  const refreshedInstructions = `You are Kai.\n\n${currentSnap}\n## Working inside DS Bot\n- The tools of the user's team reach you through the MCP server named "dsbot". If they are not listed up front, discover and activate them with your tool-search facilities (such as search_tool/use_tool) before assuming they are missing.\n- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit, or group_schedule_create to post to the current group. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user's team, and the user can neither see nor manage what they create.`
+  const refreshedInstructions = `You are Kai.\n\n${currentSnap}\n## Working inside DS Bot\n- The tools of the user's team reach you through the MCP server named "dsbot". If they are not listed up front, discover and activate them with your tool-search facilities (such as search_tool/use_tool) before assuming they are missing.\n- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit, or group_schedule_create to post to the current group. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user's team, and the user can neither see nor manage what they create.\n- Shell environment injection for DS Bot Secrets ($DSH_SECRET_* / $DSH_SECRET_FILE_*) is unavailable on this local agent; use request_secret with delivery="ref" for Bot host tools or delivery="file" for a private 0600 temporary file instead.`
   assert.equal(records.s1.promptHash, createHash('sha256').update(refreshedInstructions).digest('hex'), 'promptHash covers the refreshed instructions exactly once')
 
   // On Codex fallback thread/start (after thread/resume fails), startup developerInstructions
@@ -5161,7 +5210,7 @@ test('bridge rules reach ACP prompts exactly once with a matching promptHash, an
   // The recorded hash describes exactly what the prompt carried: the team's words
   // plus one copy of the rules — recomputed here byte for byte, so a doubled
   // injection or a hash over different content both fail.
-  const expectedInstructions = `${sysText}\n## Working inside DS Bot\n- The tools of the user's team reach you through the MCP server named "dsbot". If they are not listed up front, discover and activate them with your tool-search facilities (such as search_tool/use_tool) before assuming they are missing.\n- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit, or group_schedule_create to post to the current group. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user's team, and the user can neither see nor manage what they create.`
+  const expectedInstructions = `${sysText}\n## Working inside DS Bot\n- The tools of the user's team reach you through the MCP server named "dsbot". If they are not listed up front, discover and activate them with your tool-search facilities (such as search_tool/use_tool) before assuming they are missing.\n- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit, or group_schedule_create to post to the current group. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user's team, and the user can neither see nor manage what they create.\n- Shell environment injection for DS Bot Secrets ($DSH_SECRET_* / $DSH_SECRET_FILE_*) is unavailable on this local agent; use request_secret with delivery="ref" for Bot host tools or delivery="file" for a private 0600 temporary file instead.`
   assert.equal(records.s1.promptHash, createHash('sha256').update(expectedInstructions).digest('hex'), 'promptHash covers the instructions exactly once')
 
   // Codex and Claude native channels stay verbatim after the same instructions.
@@ -5322,7 +5371,7 @@ test('acp: stderr causes classify Antigravity exit(1) into sign-in, quota, overl
 
   await assert.rejects(
     () => collect(adapter.stream(options('s-auth', [user('m1', 'crash-stderr:unauthenticated')], { provider: 'local-antigravity' }))),
-    err => err.code === 'LOCAL_AGENT_SIGNIN' && /OAuth token has expired/.test(err.message) && /Sign in with: agy acp --login\./.test(err.message),
+    err => err.code === 'LOCAL_AGENT_SIGNIN' && /OAuth token has expired/.test(err.message) && /Sign in with: agy login\./.test(err.message),
   )
 
   await assert.rejects(
@@ -5529,4 +5578,39 @@ test('an answered offloaded position in a delta-bearing history keeps the delive
   const input = bench.readInput()
   assert.match(input, /was delivered to you as an image on its original turn/, 'the answered position keeps the delivered wording')
   assert.doesNotMatch(input, /omitted/i)
+})
+
+test('Codex publishes a completed assistant item once, not its start snapshot or replay (#4562)', () => {
+  const engine = new CodexEngine('local-codex-cli', { name: 'Codex' }, { findExecutable: () => undefined })
+  const thread = engine.threadFor('s1')
+  thread.threadId = 't1'
+  const pushed = []
+  thread.push = event => pushed.push(event)
+  const notify = (method, item, turnId = 'u1') => engine.onNotice(method, { threadId: 't1', turnId, item })
+  const reply = { type: 'agentMessage', id: 'm1', text: 'Final answer' }
+  notify('item/started', { ...reply, text: 'Partial' })
+  notify('item/completed', reply)
+  notify('item/completed', { ...reply, type: 'agent_message' })
+  assert.deepEqual(pushed, [{ type: 'text', turnId: 'u1', text: 'Final answer' }])
+  // Equal text is intentional when the item or turn differs. An empty
+  // completion must not reserve an id before a usable response arrives.
+  notify('item/completed', { ...reply, id: 'm2', text: '' })
+  notify('item/completed', { ...reply, id: 'm2' })
+  notify('item/completed', reply, 'u2')
+  notify('item/completed', reply)
+  assert.deepEqual(pushed.map(event => event.turnId), ['u1', 'u1', 'u2'])
+})
+
+test('Codex message IDs are local to the thread and missing IDs never collapse equal replies (#4562)', () => {
+  const engine = new CodexEngine('local-codex-cli', { name: 'Codex' }, { findExecutable: () => undefined })
+  for (const id of ['one', 'two']) {
+    const thread = engine.threadFor(id)
+    thread.threadId = id
+    const pushed = []
+    thread.push = event => pushed.push(event.text)
+    for (const itemId of ['i1', 'i1', undefined, undefined]) {
+      engine.onNotice('item/completed', { threadId: id, turnId: 'u1', item: { type: 'agent_message', id: itemId, text: 'OK' } })
+    }
+    assert.deepEqual(pushed, ['OK', 'OK', 'OK'])
+  }
 })

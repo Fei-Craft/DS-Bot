@@ -333,7 +333,7 @@ test('every DSH volatile settings schema package, field, and parity capability i
   // Track every field of every non-excluded volatile package + watched non-volatile packages.
   const discoveredFields = new Set()
   for (const [pkg, info] of volatilePackages) {
-    if (Object.prototype.hasOwnProperty.call(excludedPackages, pkg)) continue
+    if (Object.hasOwn(excludedPackages, pkg)) continue
     for (const field of info.fields) discoveredFields.add(`${pkg}::${field}`)
   }
   for (const [pkg, info] of watchPackages) {

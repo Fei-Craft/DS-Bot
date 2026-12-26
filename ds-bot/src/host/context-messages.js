@@ -12,6 +12,7 @@ export const CLOCK_SOURCE_KINDS = new Set([
 
 export const FORWARDED_UNKNOWN_SOURCE_KIND = 'ds-bot-forwarded'
 export const IM_CHANNEL_SOURCE_KIND = 'ds-bot-im-channel'
+export const FEATURE_PACKS_UPDATE_SOURCE_KIND = 'ds-bot-feature-packs-update'
 
 // The privacy-safe label of the IM platform a user message arrived on. `viaOf`
 // parses only the platform segment of im:<platform>:<id>; transport ids, chat keys,
@@ -33,6 +34,7 @@ export const CONTEXT_ONLY_SOURCE_KINDS = new Set([
   'snapshot',
   FORWARDED_UNKNOWN_SOURCE_KIND,
   IM_CHANNEL_SOURCE_KIND,
+  FEATURE_PACKS_UPDATE_SOURCE_KIND,
   OWN_MEMORY_SOURCE,
   GROUP_MEMORY_SOURCE,
   MEMORY_UPDATE_SOURCE,
@@ -58,6 +60,7 @@ const INCREMENTAL_CONTEXT_KINDS = new Set([
   MEMORY_UPDATE_SOURCE,
   MEMORY_RECALL_SOURCE,
   IM_CHANNEL_SOURCE_KIND,
+  FEATURE_PACKS_UPDATE_SOURCE_KIND,
 ])
 
 export const isSnapshotContextSource = source => !INCREMENTAL_CONTEXT_KINDS.has(source?.kind) && (

@@ -18,7 +18,7 @@ test('LocalAgentsPage prefetches quotas on mount and shows one right-aligned flo
   const resolvers = new Map()
   const ok = value => ({ ok: true, json: async () => ({ ok: true, value }) })
   runInNewContext(code, {
-    module, exports: module.exports, btoa, setTimeout, clearTimeout,
+    module, exports: module.exports, btoa, TextEncoder, setTimeout, clearTimeout,
     require: name => (name === 'react' ? harness.React : name === 'react-dom' ? { createPortal: node => node } : {}),
     fetch: async (_url, init) => {
       const request = JSON.parse(init.body)
@@ -219,7 +219,7 @@ test('forced Refresh supersedes in-flight prefetch, readOnly disables Refresh, a
   let profileDir = '/tmp/codex-old'
   const ok = value => ({ ok: true, json: async () => ({ ok: true, value }) })
   runInNewContext(code, {
-    module, exports: module.exports, btoa, setTimeout, clearTimeout,
+    module, exports: module.exports, btoa, TextEncoder, setTimeout, clearTimeout,
     require: name => (name === 'react' ? harness.React : name === 'react-dom' ? { createPortal: node => node } : {}),
     fetch: async (_url, init) => {
       const request = JSON.parse(init.body)
@@ -488,7 +488,7 @@ test('out-of-order LocalAgentsPage reload response cannot resurrect removed acco
   const viewAfterBoth = { detected: viewTwo.detected, profiles: [], custom: [] }
   let loadCount = 0
   runInNewContext(code, {
-    module, exports: module.exports, btoa, setTimeout, clearTimeout,
+    module, exports: module.exports, btoa, TextEncoder, setTimeout, clearTimeout,
     require: name => (name === 'react' ? harness.React : name === 'react-dom' ? { createPortal: node => node } : {}),
     fetch: async (_url, init) => {
       const request = JSON.parse(init.body)
@@ -559,7 +559,7 @@ test('overlapping Refresh + account removal still force-refreshes remaining rout
   const afterRemoveView = { detected: initialView.detected, profiles: [], custom: [] }
   let loadCount = 0
   runInNewContext(code, {
-    module, exports: module.exports, btoa, setTimeout, clearTimeout,
+    module, exports: module.exports, btoa, TextEncoder, setTimeout, clearTimeout,
     require: name => (name === 'react' ? harness.React : name === 'react-dom' ? { createPortal: node => node } : {}),
     fetch: async (_url, init) => {
       const request = JSON.parse(init.body)
@@ -631,7 +631,7 @@ test('overlapping Refresh resolving BEFORE newer account-removal reload waits fo
   const afterRemoveView = { detected: initialView.detected, profiles: [], custom: [] }
   let loadCount = 0
   runInNewContext(code, {
-    module, exports: module.exports, btoa, setTimeout, clearTimeout,
+    module, exports: module.exports, btoa, TextEncoder, setTimeout, clearTimeout,
     require: name => (name === 'react' ? harness.React : name === 'react-dom' ? { createPortal: node => node } : {}),
     fetch: async (_url, init) => {
       const request = JSON.parse(init.body)
@@ -693,7 +693,7 @@ test('UsageQuotasCard auto-loads quotas, supports multi-account labels, and stay
     const harness = makeStatefulReact()
     const mod = { exports: {} }
     runInNewContext(code, {
-      module: mod, exports: mod.exports, btoa,
+      module: mod, exports: mod.exports, btoa, TextEncoder,
       require: name => name === 'react' ? harness.React : {},
       fetch: async (_url, init) => {
         const req = JSON.parse(init.body)
@@ -713,7 +713,7 @@ test('UsageQuotasCard auto-loads quotas, supports multi-account labels, and stay
     const mod = { exports: {} }
     const quotaRoutes = []
     runInNewContext(code, {
-      module: mod, exports: mod.exports, btoa,
+      module: mod, exports: mod.exports, btoa, TextEncoder,
       require: name => name === 'react' ? harness.React : {},
       fetch: async (_url, init) => {
         const req = JSON.parse(init.body)

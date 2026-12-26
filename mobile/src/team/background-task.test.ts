@@ -761,3 +761,23 @@ test('keepalive serializes overlapping settle timer and state poll Live Activity
   await runPromise
   assert.equal(mocks.liveClears, 1)
 })
+
+test('keepalive exits immediately on ANDROID_RELAY_TLS_REQUIRED without looping to Reconnecting', async () => {
+  resetMocks()
+  mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'instant' }
+  mocks.savedCursor = { boot: 'boot-1', seq: 1 }
+
+  let openCount = 0
+  mocks.openImpl = async () => {
+    openCount += 1
+    throw Object.assign(new Error('TLS is required for nonlocal Android relay addresses'), { code: 'ANDROID_RELAY_TLS_REQUIRED' })
+  }
+
+  const finished = await Promise.race([
+    bgMod.runBackgroundTask({ kind: 'keepalive' }).then(() => 'exited'),
+    new Promise(resolve => setTimeout(() => resolve('hung'), 500)),
+  ])
+  assert.equal(finished, 'exited')
+  assert.equal(openCount, 1, 'keepalive must not retry ANDROID_RELAY_TLS_REQUIRED')
+  assert.ok(!mocks.statusTexts.includes('Reconnecting…'), 'keepalive must not cycle notification to Reconnecting…')
+})

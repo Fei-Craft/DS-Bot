@@ -17,10 +17,13 @@ const { outputFiles } = await build({
   stdin: {
     contents: `
       export { SettingsDialog, isFrontPage } from './src/client/settings-home.js'
+      export { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, evalCssLength, pagesBox, raceWith, readCssLength } from './src/client/settings-intent.js'
       export { intentCatalog, intentSpecs, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls } from './src/client/settings-intent-model.js'
       export { liveBlocks } from './src/client/settings-live.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
       export { drawRimMap } from './src/client/ui/liquid.js'
+      export { installLastStyles, installStyles } from './src/client/style-install.js'
+      export { disposeManagedStyles, ensureManagedStyle } from './src/client/managed-style.js'
     `,
     resolveDir: pluginDir,
   },
@@ -46,7 +49,7 @@ after(() => window.close())
 const loaded = { exports: {} }
 new Function('module', 'exports', 'require', outputFiles[0].text)(loaded, loaded.exports, id => (
   id === 'react' ? React : id === 'react-dom' ? ReactDOM : id === '@deepseek-ai/dsh-client-ui-primitives' ? { IconSettingsOutlineMedium: () => null } : req(id)))
-const { SettingsDialog, TOUR_SEEN_KEY, drawRimMap, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls } = loaded.exports
+const { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, SettingsDialog, TOUR_SEEN_KEY, disposeManagedStyles, drawRimMap, ensureManagedStyle, evalCssLength, installLastStyles, installStyles, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, pagesBox, planRows, previewRows, proposedChanges, raceWith, readCssLength, saveChanges, settingControls } = loaded.exports
 window.localStorage.setItem(TOUR_SEEN_KEY, '1')
 const { createRoot } = await import('react-dom/client')
 
@@ -70,8 +73,10 @@ async function open({ plan = () => ({ items: [], note: '' }), roster = makeRoste
   window.document.body.append(host)
   const root = createRoot(host)
   let state = roster
+  let currentPage = page
   const actions = {
-    openSettings() {}, closeSettings: () => { closed += 1 }, setSurface() {}, folders: async () => ({ team: '/work' }),
+    openSettings(nextPage) { if (nextPage) { currentPage = nextPage; draw() } },
+    closeSettings: () => { closed += 1 }, setSurface() {}, folders: async () => ({ team: '/work' }),
     planSettings: async (request, signal) => { asked.push(request); return plan(request, signal) },
     setPrefs: async (patch) => {
       const reason = refuse(patch)
@@ -82,7 +87,7 @@ async function open({ plan = () => ({ items: [], note: '' }), roster = makeRoste
     },
     ...more,
   }
-  const draw = () => root.render(React.createElement(SettingsDialog, { page, id: null, roster: state, actions }))
+  const draw = () => root.render(React.createElement(SettingsDialog, { page: currentPage, id: null, roster: state, actions }))
   await act(async () => draw())
   const $ = selector => window.document.querySelector(selector)
   const wait = ms => act(async () => { await new Promise(done => setTimeout(done, ms)) })
@@ -683,4 +688,658 @@ test('the rim map bends only the edge, toward the middle', () => {
   assert.deepEqual(at(50, 20), [128, 128])
   assert.ok(at(0, 20)[0] > 128 && at(99, 20)[0] < 128)
   assert.ok(at(50, 0)[1] > 128 && at(50, 39)[1] < 128)
+})
+
+test('full settings keeps a fixed console height across pages and never uses SVG refraction', async () => {
+  const prevWidth = window.innerWidth
+  const prevHeight = window.innerHeight
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 })
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 })
+  try {
+    const ui = await open({ page: 'appearance' })
+    const pane = ui.$('.bt-liquid')
+    const sheet = ui.$('.bt-intent-sheet.bt-settings')
+    assert.ok(pane.hasAttribute('data-plain'), 'full settings uses a plain solid surface without backdrop blur')
+    assert.equal(ui.$('.bt-liquid-defs'), null, 'no SVG displacement filter overhead')
+    assert.equal(ui.$('.bt-intent-aura'), null, 'no hidden blurred aura layer in full settings mode')
+    const initialHeight = sheet.style.height
+    assert.equal(initialHeight, '820px')
+    assert.equal(pane.style.width, '1100px')
+    assert.equal(pane.style.height, '820px')
+    assert.equal(pane.style.top, '40px')
+    // Switching across multiple sidebar pages never changes the console frame or LiquidSurface geometry.
+    for (const label of ['General', 'Models', 'Appearance']) {
+      const btn = [...window.document.querySelectorAll('.bt-settings-rail button')].find(b => b.textContent.includes(label))
+      assert.ok(btn, `rail button for ${label} exists`)
+      await act(async () => { btn.click() })
+      assert.equal(sheet.style.height, initialHeight, `sheet height stays fixed at ${initialHeight} on ${label}`)
+      assert.equal(pane.style.width, '1100px', `pane width stays fixed on ${label}`)
+      assert.equal(pane.style.height, '820px', `pane height stays fixed on ${label}`)
+      assert.equal(pane.style.top, '40px', `pane top stays fixed on ${label}`)
+    }
+    // Typing and clearing in full settings never changes the console frame or pane geometry.
+    await ui.type('show thinking')
+    await ui.wait(220)
+    assert.equal(sheet.style.height, initialHeight)
+    assert.equal(pane.style.width, '1100px')
+    assert.equal(pane.style.height, '820px')
+    assert.equal(pane.style.top, '40px')
+    await ui.escape()
+    assert.equal(sheet.style.height, initialHeight)
+    assert.equal(pane.style.width, '1100px')
+    assert.equal(pane.style.height, '820px')
+    assert.equal(pane.style.top, '40px')
+    // Resizing the viewport updates both LiquidSurface geometry and sheet height to match pagesBox().
+    await act(async () => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1000 })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 700 })
+      window.dispatchEvent(new window.Event('resize'))
+    })
+    assert.equal(pane.style.width, '952px')
+    assert.equal(pane.style.height, '636px')
+    assert.equal(pane.style.top, '32px')
+    assert.equal(sheet.style.height, '636px')
+    // Short desktop viewport clamps height to 120px and keeps top offset non-negative.
+    await act(async () => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1000 })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 150 })
+      window.dispatchEvent(new window.Event('resize'))
+    })
+    assert.equal(pane.style.width, '952px')
+    assert.equal(pane.style.height, '120px')
+    assert.equal(pane.style.top, '15px')
+    assert.equal(sheet.style.height, '120px')
+    // Phone-width viewport fills the viewport cleanly from top 0.
+    await act(async () => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+      window.dispatchEvent(new window.Event('resize'))
+    })
+    assert.equal(pane.style.width, '390px')
+    assert.equal(pane.style.height, '844px')
+    assert.equal(pane.style.top, '0px')
+    assert.equal(sheet.style.height, '844px')
+    // Restore desktop viewport for subsequent reopen check.
+    await act(async () => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 })
+      window.dispatchEvent(new window.Event('resize'))
+    })
+    // Stylesheet is installed once in document.head synchronously before child layout effects
+    // measure DOM, carries ds-bot ownership, stays after lazy page sheets and before
+    // user-stylesheet, refreshes on upgrade, and cleans up via disposeManagedStyles.
+    const managedByTag = tag => [...window.document.head.querySelectorAll('style[data-plugin="ds-bot"]')]
+      .filter(el => el.dataset.dshBot === tag)
+    assert.equal(managedByTag('settings-intent').length, 1)
+    assert.equal(managedByTag('liquid-property').length, 1)
+
+    const userSheet = installLastStyles('user-stylesheet')
+    const lazySheet = installStyles('.bt-lazy-test{color:red}', 'lazy-test')
+    try {
+      const nodes = [...window.document.head.querySelectorAll('style[data-plugin="ds-bot"]')]
+      const lazyIdx = nodes.indexOf(lazySheet)
+      const intentIdx = nodes.indexOf(managedByTag('settings-intent')[0])
+      const userIdx = nodes.indexOf(userSheet)
+      assert.ok(lazyIdx >= 0 && intentIdx > lazyIdx, 'settings-intent stays after lazy page stylesheets')
+      assert.ok(userIdx > intentIdx, 'user-stylesheet stays last after settings-intent')
+
+      ensureManagedStyle('.bt-upgraded{opacity:1}', 'settings-intent', { afterLazy: true })
+      assert.match(managedByTag('settings-intent')[0].textContent, /\.bt-upgraded/)
+    } finally {
+      lazySheet.remove()
+      userSheet.remove()
+    }
+
+    disposeManagedStyles(window.document)
+    assert.equal(managedByTag('settings-intent').length, 0)
+    assert.equal(managedByTag('liquid-property').length, 0)
+    let stylePresentBeforeLiquidLayout = false
+    const origHasAttribute = window.Element.prototype.hasAttribute
+    window.Element.prototype.hasAttribute = function (name) {
+      if (name === 'data-moving' && this.classList?.contains('bt-liquid') && !stylePresentBeforeLiquidLayout) {
+        stylePresentBeforeLiquidLayout = managedByTag('settings-intent').length === 1 && managedByTag('liquid-property').length === 1
+      }
+      return origHasAttribute.call(this, name)
+    }
+    try {
+      const reopened = await open({ page: 'appearance' })
+      assert.equal(stylePresentBeforeLiquidLayout, true, 'stylesheet must be connected before LiquidSurface useLayoutEffect paints .bt-liquid')
+      assert.equal(managedByTag('settings-intent').length, 1)
+      assert.equal(managedByTag('liquid-property').length, 1)
+      await reopened.close()
+    } finally {
+      window.Element.prototype.hasAttribute = origHasAttribute
+    }
+  } finally {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevWidth })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevHeight })
+  }
+})
+
+test('full Settings loads proxy/telemetry on mount so slow IPC still refreshes preview and clearing input avoids extra fetches', async (t) => {
+  let getCalls = 0
+  const resolvers = []
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data' }),
+    proxy: {
+      get: () => {
+        getCalls += 1
+        return new Promise((resolve) => { resolvers.push(() => resolve({ mode: 'system', url: '', bypass: '' })) })
+      },
+      set: async next => next,
+    },
+  }
+  t.after(() => { delete globalThis.dsBotApp })
+  // Appearance page does not mount NetworkSection, isolating SettingsIntent's own useDevice reads.
+  const ui = await open({ page: 'appearance' })
+  assert.equal(getCalls, 1)
+  await ui.type('proxy')
+  await ui.wait(200)
+  // Resolve after PREVIEW_DELAY (140ms): preview must refresh with the real control.
+  await act(async () => { for (const done of resolvers.splice(0)) done() })
+  await ui.wait(200)
+  assert.ok(ui.$('.bt-intent-cover .bt-intent-item .bt-seg'), 'late-resolving proxy refreshes preview rows')
+  const callsAfterTyping = getCalls
+  // Clearing input must not re-fetch proxy.
+  await ui.escape()
+  await ui.wait(50)
+  assert.equal(getCalls, callsAfterTyping)
+})
+
+test('intentCatalog builds a reusable searchIndex shared by previewRows', () => {
+  const context = { roster: makeRoster(withApps), actions: { providers: async () => {} }, extra: [], hasSurface: true, pageAvailable: () => true }
+  const catalog = intentCatalog(context)
+  assert.ok(Array.isArray(catalog.searchIndex?.settings) && catalog.searchIndex.settings.length > 0)
+  assert.ok(Array.isArray(catalog.searchIndex?.entities) && catalog.searchIndex.entities.length > 0)
+  assert.ok(Array.isArray(catalog.namedEntries) && catalog.namedEntries.length > 0)
+  const ids = previewRows('font size 16, github', context, catalog).map(row => row.id)
+  assert.deepEqual(ids, ['font-size', 'go:app:github'])
+})
+
+test('fast paste + Enter waits briefly for pending proxy and plugins before planning', async (t) => {
+  let resolveProxy
+  let resolvePlugins
+  let receivedSpecs = null
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data' }),
+    proxy: {
+      get: () => new Promise((resolve) => { resolveProxy = () => resolve({ mode: 'system', url: '', bypass: '' }) }),
+      set: async next => next,
+    },
+  }
+  t.after(() => { delete globalThis.dsBotApp })
+  const ui = await open({
+    page: 'appearance',
+    more: {
+      pluginsList: () => new Promise((resolve) => {
+        resolvePlugins = () => resolve({ plugins: [{ id: 'acme-sync', name: 'Acme Sync', state: 'on', enabled: true, installed: true }] })
+      }),
+    },
+    plan: async ({ settings }) => {
+      receivedSpecs = settings
+      return { items: [{ id: 'network', value: 'custom' }] }
+    },
+  })
+  await ui.type('set proxy to custom')
+  await ui.enter()
+  // Both proxy and plugins are still in flight; resolve them within DEVICE_SETTLE_MS.
+  await act(async () => {
+    resolveProxy?.()
+    resolvePlugins?.()
+  })
+  await ui.wait(30)
+  assert.ok(Array.isArray(receivedSpecs), 'planSettings ran after device snapshots settled')
+  assert.ok(receivedSpecs.some(spec => spec.id === 'network'), 'settled proxy control is included in model specs')
+  assert.ok(receivedSpecs.some(spec => spec.id === 'go:plugin:acme-sync'), 'settled plugin entry is included in model specs')
+  assert.equal(ui.phase(), 'plan')
+})
+
+test('fast paste + Enter uses freshly settled proxy/telemetry over stale rendered snapshots and works under StrictMode', async (t) => {
+  let edited = false
+  let resolveSecondProxy
+  let resolveSecondTelemetry
+  let receivedSpecs = null
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data' }),
+    proxy: {
+      get: () => {
+        if (!edited) return Promise.resolve({ mode: 'system', url: '', bypass: '' })
+        return new Promise((resolve) => { resolveSecondProxy = () => resolve({ mode: 'direct', url: '', bypass: '' }) })
+      },
+      set: async next => next,
+    },
+  }
+  t.after(() => { delete globalThis.dsBotApp })
+
+  // Mount inside React.StrictMode so useHeld's mountedRef reset on double-effect is exercised.
+  const host = window.document.createElement('div')
+  window.document.body.append(host)
+  const root = createRoot(host)
+  t.after(async () => { await act(async () => root.unmount()); host.remove() })
+  const actions = {
+    openSettings() {}, closeSettings() {}, setSurface() {}, folders: async () => ({ team: '/work' }),
+    telemetryStatus: () => {
+      if (!edited) return Promise.resolve({ noticeAccepted: true, usage: true, errors: false })
+      return new Promise((resolve) => { resolveSecondTelemetry = () => resolve({ noticeAccepted: true, usage: false, errors: false }) })
+    },
+    telemetryUpdate: async patch => ({ noticeAccepted: true, usage: false, errors: false, ...patch }),
+    planSettings: async ({ settings }) => {
+      receivedSpecs = settings
+      return { items: [{ id: 'privacy-usage', value: false }] }
+    },
+    setPrefs: async () => {},
+  }
+  await act(async () => root.render(React.createElement(React.StrictMode, null,
+    React.createElement(SettingsDialog, { page: 'appearance', id: null, roster: makeRoster(), actions }))))
+  // Wait for mount reads (initial non-null stale snapshots: proxy=system, usage=true).
+  await act(async () => { await new Promise(done => setTimeout(done, 20)) })
+  // Simulate user editing underneath (next reads will return direct / usage=false), then fast paste+Enter.
+  edited = true
+  await act(async () => {
+    const input = window.document.querySelector('.bt-intent-input')
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, 'turn off anonymous usage')
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  await act(async () => {
+    window.document.querySelector('.bt-intent-ask').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+  })
+  await act(async () => {
+    resolveSecondProxy?.()
+    resolveSecondTelemetry?.()
+  })
+  await act(async () => { await new Promise(done => setTimeout(done, 30)) })
+  assert.ok(Array.isArray(receivedSpecs), 'planSettings ran after StrictMode mount and settle')
+  assert.equal(receivedSpecs.find(spec => spec.id === 'network')?.value, 'direct', 'fresh proxy overrides stale non-null snapshot')
+  assert.equal(receivedSpecs.find(spec => spec.id === 'privacy-usage')?.value, false, 'fresh telemetry overrides stale non-null snapshot')
+  // Because usage is already false in the fresh snapshot, the Apply button must not offer a redundant save.
+  assert.equal(window.document.querySelector('.bt-intent-apply'), null)
+})
+
+test('editing or pressing Escape during settleDevice aborts ask() and Escape preserves text; transient pluginsList error retries on Enter', async () => {
+  let resolvePlugins
+  let pluginCalls = 0
+  let planCalls = 0
+  const ui = await open({
+    page: 'appearance',
+    more: {
+      pluginsList: () => {
+        pluginCalls += 1
+        if (pluginCalls === 1) return Promise.reject(new Error('transient ipc hiccup'))
+        return new Promise((resolve) => {
+          resolvePlugins = () => resolve({ plugins: [{ id: 'retry-plug', name: 'Retry Plug', state: 'on', enabled: true, installed: true }] })
+        })
+      },
+    },
+    plan: async ({ settings }) => {
+      planCalls += 1
+      return { items: settings.some(s => s.id === 'go:plugin:retry-plug') ? [{ id: 'go:plugin:retry-plug' }] : [] }
+    },
+  })
+  // First pluginsList fails during typing; pressing Enter kicks a retry that stays pending while settling.
+  await ui.type('find retry plug')
+  await ui.wait(20)
+  assert.equal(pluginCalls, 1)
+  await ui.enter()
+  assert.equal(pluginCalls, 2, 'Enter retries pluginsList after a transient failure')
+  // Pressing Escape while settleDevice is pending cancels without clearing the input.
+  await ui.escape()
+  assert.equal(ui.$('.bt-intent-input').value, 'find retry plug')
+  await act(async () => { resolvePlugins?.() })
+  await ui.wait(30)
+  assert.equal(planCalls, 0, 'aborted settle never triggers planSettings')
+
+  // Editing text while settleDevice is pending also cancels the stale Enter request.
+  let resolveSlowProxy
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data' }),
+    proxy: { get: () => new Promise((resolve) => { resolveSlowProxy = () => resolve({ mode: 'system', url: '', bypass: '' }) }), set: async next => next },
+  }
+  try {
+    const ui2 = await open({
+      page: 'appearance',
+      plan: async () => { planCalls += 1; return { items: [] } },
+    })
+    await ui2.type('stale query')
+    await ui2.enter()
+    await ui2.type('edited query')
+    await act(async () => { resolveSlowProxy?.() })
+    await ui2.wait(30)
+    assert.equal(planCalls, 0, 'editing during settle aborts stale ask()')
+    assert.equal(ui2.$('.bt-intent-input').value, 'edited query')
+  } finally {
+    delete globalThis.dsBotApp
+  }
+})
+
+test('settingsExpanded pref opens Settings directly in full mode and is toggleable from General and intent search', async () => {
+  // Default (unset): opens compact input bar on overview.
+  const compact = await open({ page: 'overview' })
+  assert.equal(compact.$('.bt-settings'), null)
+  assert.equal(compact.$('.bt-intent').dataset.entry, 'input')
+  await compact.close()
+
+  // With settingsExpanded: true, overview opens directly into full expanded Settings.
+  const expanded = await open({
+    page: 'overview',
+    roster: makeRoster({ prefs: { appearance: { mode: 'light', fontSize: 14 }, settingsExpanded: true } }),
+  })
+  assert.ok(expanded.$('.bt-settings'), 'full settings pages render immediately when settingsExpanded is enabled')
+  assert.equal(expanded.$('.bt-intent').dataset.entry, 'pages')
+  assert.ok(expanded.$('.bt-intent').hasAttribute('data-pages'))
+  await expanded.close()
+
+  // Toggle from General -> Basics saves settingsExpanded without collapsing the open window.
+  const gen = await open({ page: 'general' })
+  const toggle = gen.$('[data-setting="settings-expanded"] [role="switch"]')
+  assert.ok(toggle, 'General page renders Always open full settings switch')
+  assert.equal(toggle.getAttribute('aria-checked'), 'false')
+  await act(async () => { toggle.click() })
+  assert.deepEqual(gen.saved, [{ settingsExpanded: true }])
+  assert.ok(gen.$('.bt-settings'), 'window stays open after toggling')
+  await act(async () => { toggle.click() })
+  assert.deepEqual(gen.saved.at(-1), { settingsExpanded: false })
+  assert.ok(gen.$('.bt-settings'), 'disabling does not collapse the currently open dialog')
+  await gen.close()
+
+  // Searchable via Settings Intent by English and Chinese keywords.
+  const search = await open({ page: 'overview' })
+  await search.type('传统模式')
+  await search.wait(220)
+  assert.ok(search.$('.bt-intent-found [role="switch"]'), 'intent search finds settings-expanded switch')
+})
+
+test('pre-effect paste + Enter reuses kicked pluginsList without duplicate RPC and waits past 150ms for slow plugins', async () => {
+  let pluginCalls = 0
+  let resolvePlugins
+  const ui = await open({
+    page: 'appearance',
+    more: {
+      pluginsList: () => {
+        pluginCalls += 1
+        return new Promise((resolve) => {
+          resolvePlugins = () => resolve({ plugins: [{ id: 'acme-sync', name: 'Acme Sync', state: 'on', enabled: true, installed: true }] })
+        })
+      },
+    },
+  })
+  assert.equal(pluginCalls, 0, 'full Settings defers pluginsList until typing starts')
+  // Commit input change synchronously via flushSync and submit Enter BEFORE passive useEffect runs.
+  await act(async () => {
+    ReactDOM.flushSync(() => {
+      const input = ui.$('.bt-intent-input')
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, 'Acme Sync')
+      input.dispatchEvent(new window.Event('input', { bubbles: true }))
+    })
+    // Submit immediately before passive effects flush; kickPlugins() starts the request and records startedEpoch.
+    ui.$('.bt-intent-ask').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+  })
+  // Wait past the old 150ms cutoff while passive effects have flushed; must still have only 1 RPC.
+  await ui.wait(200)
+  assert.equal(pluginCalls, 1, 'passive useEffect reuses kicked pluginsList request without duplicate RPC')
+  // Resolving after >150ms still completes the pending settle and matches the plugin by name.
+  await act(async () => { resolvePlugins?.() })
+  await ui.wait(30)
+  assert.equal(ui.phase(), 'preview')
+  assert.ok(ui.$('.bt-intent-cover .bt-intent-item'), 'late-resolving plugin matches namedRows without 150ms cutoff')
+})
+
+test('pagesBox and full Settings resolve calc() --bt-overlay-top and --bt-chrome-top without overlapping Electron titlebar', async (t) => {
+  const prevWidth = window.innerWidth
+  const prevHeight = window.innerHeight
+  const root = window.document.documentElement
+  const prevBand = root.style.getPropertyValue('--dsb-band')
+  const prevOverlay = root.style.getPropertyValue('--bt-overlay-top')
+  const prevChrome = root.style.getPropertyValue('--bt-chrome-top')
+  const styleEl = window.document.createElement('style')
+  styleEl.textContent = ':root{--dsb-band:52px;--bt-overlay-top:calc(var(--dsb-band) + 8px);--bt-chrome-top:0px}'
+  window.document.head.append(styleEl)
+  t.after(() => {
+    styleEl.remove()
+    if (prevBand) root.style.setProperty('--dsb-band', prevBand)
+    else root.style.removeProperty('--dsb-band')
+    if (prevOverlay) root.style.setProperty('--bt-overlay-top', prevOverlay)
+    else root.style.removeProperty('--bt-overlay-top')
+    if (prevChrome) root.style.setProperty('--bt-chrome-top', prevChrome)
+    else root.style.removeProperty('--bt-chrome-top')
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevWidth })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevHeight })
+  })
+
+  // Exact Electron frameless titlebar rule (`--dsb-band: 52px; --bt-overlay-top: calc(var(--dsb-band) + 8px)`).
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1200 })
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
+  const ui = await open({ page: 'appearance' })
+  const propSheet = [...window.document.head.querySelectorAll('style[data-plugin="ds-bot"]')]
+    .find(el => el.dataset.dshBot === 'liquid-property')
+  assert.ok(propSheet, 'liquid-property managed stylesheet is mounted')
+  assert.match(propSheet.textContent, /@property --bt-overlay-top\{syntax:"<length>";inherits:true;initial-value:32px\}/)
+  assert.match(propSheet.textContent, /@property --bt-chrome-top\{syntax:"<length>";inherits:true;initial-value:0px\}/)
+  assert.equal(INTENT_PROPERTY_CSS.includes('--bt-overlay-top'), true)
+
+  const pane = ui.$('.bt-liquid')
+  const sheet = ui.$('.bt-intent-sheet.bt-settings')
+  assert.equal(pane.style.top, '60px', '1200x800 keeps 60px top clearance above 52px frameless titlebar')
+  assert.equal(pane.style.height, '680px', '1200x800 shrinks pane height so bottom clearance stays inside viewport')
+  assert.equal(sheet.style.height, '680px')
+
+  // Laptop 1440x900 (<= 940px tall) also keeps y >= 60 and stays within viewport height.
+  await act(async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 })
+    window.dispatchEvent(new window.Event('resize'))
+  })
+  assert.equal(pane.style.top, '60px')
+  assert.equal(pane.style.height, '780px')
+  assert.equal(sheet.style.height, '780px')
+
+  // Short desktop window (210px tall) still respects y >= 60 while keeping y + height <= 210.
+  await act(async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1000 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 210 })
+    window.dispatchEvent(new window.Event('resize'))
+  })
+  assert.equal(pane.style.top, '60px')
+  assert.equal(pane.style.height, '120px')
+
+  // Unresolved calc() string (as returned by Chromium for unregistered custom properties).
+  root.style.setProperty('--bt-overlay-top', 'calc(52px + 8px)')
+  root.style.setProperty('--bt-chrome-top', 'calc(20px + 12px)')
+  assert.deepEqual(pagesBox({ width: 1200, height: 800 }), { width: 1100, height: 648, y: 60, radius: 26 })
+  // Mobile viewport (<= 768px) remains full-screen from y = 0 and only subtracts resolved --bt-chrome-top.
+  assert.deepEqual(pagesBox({ width: 390, height: 844 }), { width: 390, height: 812, y: 0, radius: 0 })
+
+  // Real-browser CSSOM layout probe path (e.g. env(safe-area-inset-top) without @property).
+  root.style.setProperty('--bt-overlay-top', 'env(safe-area-inset-top, 0px)')
+  root.style.setProperty('--bt-chrome-top', '0px')
+  const origGetComputedStyle = globalThis.getComputedStyle
+  globalThis.getComputedStyle = (el) => {
+    const computed = origGetComputedStyle(el)
+    if (el !== window.document.body && el !== window.document.documentElement && el?.style?.top?.includes('--bt-overlay-top')) {
+      return { top: '60px', getPropertyValue: prop => computed.getPropertyValue(prop) }
+    }
+    return computed
+  }
+  try {
+    assert.deepEqual(pagesBox({ width: 1200, height: 800 }), { width: 1100, height: 680, y: 60, radius: 26 })
+  } finally {
+    globalThis.getComputedStyle = origGetComputedStyle
+  }
+
+  // Cyclic / invalid custom properties safely fall back to 32px without throwing or looping.
+  root.style.setProperty('--bt-a', 'var(--bt-b)')
+  root.style.setProperty('--bt-b', 'var(--bt-a)')
+  root.style.setProperty('--bt-overlay-top', 'calc(var(--bt-a) + 8px)')
+  assert.equal(readCssLength('--bt-overlay-top', window.getComputedStyle(window.document.body), { width: 1200, height: 800 }), 0)
+  assert.deepEqual(pagesBox({ width: 1200, height: 800 }), { width: 1100, height: 736, y: 32, radius: 26 })
+  root.style.removeProperty('--bt-a')
+  root.style.removeProperty('--bt-b')
+  assert.equal(evalCssLength('max(32px, calc(52px + 8px))', window.getComputedStyle(window.document.body), { width: 1200, height: 800 }), 60)
+})
+
+test('hung proxy.get / telemetryStatus / pluginsList never blocks exact local namedRows and settles within bounded timeout for model and fallback queries', async (t) => {
+  let settleTimers = 0
+  const origSetTimeout = globalThis.setTimeout
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms === DEVICE_SETTLE_TIMEOUT_MS) settleTimers += 1
+    return origSetTimeout(fn, ms, ...args)
+  }
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data' }),
+    proxy: {
+      get: () => new Promise(() => {}),
+      set: async next => next,
+    },
+  }
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout
+    delete globalThis.dsBotApp
+  })
+  const hungMore = {
+    telemetryStatus: () => new Promise(() => {}),
+    pluginsList: () => new Promise(() => {}),
+  }
+
+  // 1. Exact local built-in page hit in full Settings resolves synchronously (never awaits hung IPCs).
+  const full = await open({ page: 'general', more: hungMore })
+  await full.type('Appearance')
+  await full.enter()
+  assert.equal(settleTimers, 0, 'exact local page hit bypasses settleDevice completely')
+  assert.equal(full.asked.length, 0)
+  assert.equal(full.$('.bt-intent-input').value, '', 'open() cleared the input immediately without waiting on hung IPC')
+  assert.equal(full.$('.bt-intent-cover'), null)
+  assert.ok(full.$('.bt-settings-page[data-page="appearance"]'), 'Appearance page opened immediately')
+  await full.close()
+
+  // 2. Exact local non-device control hit in compact Settings resolves synchronously too.
+  const compact = await open({ page: 'overview', more: hungMore })
+  await compact.type('Font size')
+  await compact.enter()
+  assert.equal(settleTimers, 0, 'exact local setting hit bypasses settleDevice completely')
+  assert.equal(compact.asked.length, 0)
+  assert.equal(compact.phase(), 'preview')
+  assert.equal(compact.text('.bt-intent-item').length, 1)
+  await compact.close()
+
+  // 3. Natural-language query with all three IPCs hung settles within DEVICE_SETTLE_TIMEOUT_MS and plans.
+  const withModel = await open({ page: 'appearance', more: hungMore, plan: DARK_16 })
+  await withModel.type('make it dark')
+  await withModel.enter()
+  assert.equal(settleTimers, 1, 'non-local query waits via bounded settleDevice timeout')
+  await withModel.wait(DEVICE_SETTLE_TIMEOUT_MS + 100)
+  assert.equal(withModel.asked.length, 1, 'planSettings runs after bounded settle timeout')
+  assert.equal(withModel.phase(), 'plan')
+  // Subsequent Enter on the same hung epoch still settles within bounded timeout instead of hanging.
+  await withModel.type('make text larger')
+  await withModel.enter()
+  assert.equal(settleTimers, 2)
+  await withModel.wait(DEVICE_SETTLE_TIMEOUT_MS + 100)
+  assert.equal(withModel.asked.length, 2, 'cached hung pending promise still respects bounded timeout on subsequent Enter')
+  assert.equal(withModel.phase(), 'plan')
+  await withModel.close()
+
+  // 4. Local fallback without a model still runs after bounded timeout when IPCs hang.
+  const noModel = await open({ page: 'overview', roster: makeRoster({ models: [] }), more: hungMore })
+  await noModel.type('font size please')
+  await noModel.enter()
+  assert.equal(settleTimers, 3)
+  await noModel.wait(DEVICE_SETTLE_TIMEOUT_MS + 100)
+  assert.equal(noModel.phase(), 'plan')
+  assert.ok(noModel.text('.bt-intent-item').length > 0, 'local fallback shows matching settings despite hung IPC')
+  await noModel.close()
+})
+
+test('aborting settleDevice via Escape or leaving clears the bounded timeout synchronously with zero dangling timers', async (t) => {
+  const activeSettleTimers = new Set()
+  const origSetTimeout = globalThis.setTimeout
+  const origClearTimeout = globalThis.clearTimeout
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    const id = origSetTimeout(() => {
+      activeSettleTimers.delete(id)
+      fn(...args)
+    }, ms)
+    if (ms === DEVICE_SETTLE_TIMEOUT_MS) activeSettleTimers.add(id)
+    return id
+  }
+  globalThis.clearTimeout = (id) => {
+    activeSettleTimers.delete(id)
+    return origClearTimeout(id)
+  }
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data' }),
+    proxy: { get: () => new Promise(() => {}), set: async next => next },
+  }
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout
+    globalThis.clearTimeout = origClearTimeout
+    delete globalThis.dsBotApp
+  })
+
+  let planCalls = 0
+  const host = window.document.createElement('div')
+  window.document.body.append(host)
+  const root = createRoot(host)
+  t.after(async () => { await act(async () => root.unmount()); host.remove() })
+  const actions = {
+    openSettings() {}, closeSettings() {}, setSurface() {}, folders: async () => ({ team: '/work' }),
+    pluginsList: () => new Promise(() => {}),
+    planSettings: async () => { planCalls += 1; return DARK_16() },
+    setPrefs: async () => {},
+  }
+  const render = (leaving = false) => act(async () => {
+    root.render(React.createElement(SettingsDialog, { page: 'appearance', id: null, roster: makeRoster(), actions, leaving }))
+  })
+  await render(false)
+  const type = value => act(async () => {
+    const input = window.document.querySelector('.bt-intent-input')
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, value)
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  const enter = () => act(async () => {
+    window.document.querySelector('.bt-intent-ask').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+  })
+
+  // Pressing Escape while settleDevice is waiting clears the settle timeout immediately.
+  await type('hung query one')
+  await enter()
+  assert.equal(activeSettleTimers.size, 1, 'settleDevice registers one bounded timeout')
+  await act(async () => {
+    window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  })
+  assert.equal(activeSettleTimers.size, 0, 'Escape synchronously clears settleDevice timer')
+
+  // Closing the dialog (`leaving = true`) while settleDevice is waiting also aborts and clears timer.
+  await type('hung query two')
+  await enter()
+  assert.equal(activeSettleTimers.size, 1)
+  await render(true)
+  assert.equal(activeSettleTimers.size, 0, 'leaving=true synchronously clears settleDevice timer')
+  await act(async () => { await new Promise(done => origSetTimeout(done, DEVICE_SETTLE_TIMEOUT_MS + 80)) })
+  assert.equal(planCalls, 0, 'aborted settleDevice never calls planSettings')
+})
+
+test('raceWith clears its timeout cleanly on fast settlement and abort', async () => {
+  const active = new Set()
+  const origSetTimeout = globalThis.setTimeout
+  const origClearTimeout = globalThis.clearTimeout
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    const id = origSetTimeout(() => { active.delete(id); fn(...args) }, ms)
+    if (ms === 5_000) active.add(id)
+    return id
+  }
+  globalThis.clearTimeout = (id) => { active.delete(id); return origClearTimeout(id) }
+  try {
+    const controller1 = new AbortController()
+    await raceWith(Promise.resolve('fast'), controller1.signal, 5_000)
+    assert.equal(active.size, 0, 'fast settlement clears timeout')
+
+    const controller2 = new AbortController()
+    const racing = raceWith(new Promise(() => {}), controller2.signal, 5_000)
+    assert.equal(active.size, 1)
+    controller2.abort()
+    assert.equal(active.size, 0, 'abort clears timeout synchronously')
+    await racing
+  } finally {
+    globalThis.setTimeout = origSetTimeout
+    globalThis.clearTimeout = origClearTimeout
+  }
 })

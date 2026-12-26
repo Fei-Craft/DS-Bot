@@ -22,7 +22,7 @@ import { useLinger } from './motion.js'
 import { t } from './i18n.js'
 import { createConnectionFeedback } from './connection-feedback.js'
 import { settingsPreferences } from './settings-preferences.js'
-import { callServiceMethod, readServiceMember } from './host-service.js'
+import { callServiceMethod, readServiceMember, resolveServiceInjectKeys } from './host-service.js'
 
 // The child slots of the seat, as ui-settings declares their types.
 // The row that holds the settings trigger. `bt-host-triggerRow` is an external anchor,
@@ -657,9 +657,28 @@ export function installSettingsShell(ctx, { face, actions, ui, held }) {
     }),
   ]
   if (carrier?.protocolVersion === 1) {
-    disposers.push(slots.inject('sidebar.toggle.badge', () => slots.register({
-      name: 'sidebar.toggle.badge', inject: () => ({ hooks: { desktopUpdate: update.store, connectionState } }),
-    }, DesktopUpdateBadge)))
+    disposers.push(slots.inject('sidebar.toggle.badge', () => {
+      // Single slot (`lowest renders`, throws on duplicate priority): register at a free
+      // positive fallback priority so DSH Desktop's built-in badge (priority 0) keeps
+      // precedence regardless of plugin load order, while DS Bot still supplies the badge
+      // when DSH's settings shell is disabled (#4537).
+      try {
+        const rawEntries = typeof slots.entries === 'function' ? slots.entries('sidebar.toggle.badge') : []
+        const existing = Array.isArray(rawEntries) ? rawEntries : []
+        const priority = Math.max(
+          100,
+          ...existing.map(entry => (Number.isFinite(entry?.options?.priority) ? entry.options.priority + 1 : 1)),
+        )
+        return slots.register({
+          name: 'sidebar.toggle.badge',
+          priority,
+          inject: () => ({ hooks: { desktopUpdate: update.store, connectionState } }),
+        }, DesktopUpdateBadge)
+      } catch (error) {
+        console.warn('[ds-bot] sidebar.toggle.badge is already occupied; keeping existing badge', error)
+        return () => {}
+      }
+    }))
   }
   const fibers = [
     ctx.inject(['shortcuts'], (scope) => {
@@ -741,17 +760,53 @@ export function installSettingsShell(ctx, { face, actions, ui, held }) {
         return () => { for (const off of offs.reverse()) off() }
       }, 'ds-bot: code work view row')
     }),
-    ctx.inject(['remote', 'remote.settings', 'configForms'], (scope) => {
-      if (!scope.remote.$host?.isLoopback) return
-      scope.effect(() => {
-        const doc = documentSource(scope.configForms.describe(), () => scope.remote.settings.openSettingsDocument())
+    (() => {
+      const bindings = new Map()
+      let activeBinding = null
+      let cleanupAction = null
+      let disposed = false
+      const releaseAction = () => {
+        const off = cleanupAction
+        cleanupAction = null
+        activeBinding = null
+        off?.()
+      }
+      const rebind = () => {
+        if (disposed) return
+        const nextBinding = bindings.get('remote:settings') ?? bindings.get('remote.settings') ?? null
+        if (nextBinding?.settings === activeBinding?.settings && nextBinding?.configForms === activeBinding?.configForms) return
+        releaseAction()
+        if (!nextBinding) return
+        activeBinding = nextBinding
+        const { configForms, settings } = nextBinding
+        const doc = documentSource(configForms.describe(), () => settings.openSettingsDocument())
         const off = slots.inject('settings.action', () => slots.register({
           name: 'settings.action', id: 'open-document', order: 0,
           inject: () => ({ hooks: { document: doc.store }, openDocument: () => { void doc.open() }, loadDocument: () => { void doc.load() } }),
         }, OpenDocumentAction))
-        return () => { off(); doc.dispose() }
-      }, 'ds-bot: settings file action')
-    }),
+        cleanupAction = () => { off(); doc.dispose() }
+      }
+      const subFibers = resolveServiceInjectKeys(ctx, 'remote', 'settings').map(key => ctx.inject(['remote', key, 'configForms'], (scope) => {
+        if (!scope.remote.$host?.isLoopback) return
+        scope.effect(() => {
+          if (disposed) return () => {}
+          const settings = scope[key] ?? readServiceMember(scope, 'remote', 'settings')
+          if (!settings || typeof settings.openSettingsDocument !== 'function') return () => {}
+          bindings.set(key, { configForms: scope.configForms, settings })
+          rebind()
+          return () => {
+            bindings.delete(key)
+            rebind()
+          }
+        }, `ds-bot: settings file action (${key})`)
+      }))
+      return () => {
+        disposed = true
+        bindings.clear()
+        releaseAction()
+        for (const fiber of subFibers) fiber?.dispose?.()
+      }
+    })(),
   ]
   return {
     openOnboarding,

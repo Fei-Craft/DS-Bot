@@ -129,6 +129,7 @@ function createApiHarness({ config, holdListen = false, holdClose = false } = {}
   if (config) writeFileSync(join(home, 'api-config.json'), JSON.stringify(config))
   const ctx = fakeContext()
   const loadGate = deferred()
+  const syncListeners = new Set()
   const rt = {
     home,
     ctx,
@@ -136,13 +137,18 @@ function createApiHarness({ config, holdListen = false, holdClose = false } = {}
     readOnly: () => undefined,
     refresh: async () => {},
     load: () => loadGate.promise,
-    onSaved: () => {},
+    onSaved: () => () => {},
+    onStoreSync: (fn) => {
+      syncListeners.add(fn)
+      return () => syncListeners.delete(fn)
+    },
   }
   const servers = createServerControl({ holdListen, holdClose })
   return {
     home,
     ctx,
     rt,
+    emitStoreSync: () => { for (const fn of [...syncListeners]) fn() },
     servers,
     endpointPath: join(home, ENDPOINT_FILE),
     gates: { load: loadGate },
@@ -305,7 +311,7 @@ test('back-to-back startup reconciles and an unrelated config change bind exactl
   // suspended inside listen(). A generation fence would invalidate #1's bind
   // and force a second server onto a fresh port; the desired-state fence must
   // adopt #1's and let #2 recognize it as its own.
-  h.rt.onApiStoreSync()
+  h.emitStoreSync()
   h.gates.load.resolve()
   await h.servers.listenInvoked
 

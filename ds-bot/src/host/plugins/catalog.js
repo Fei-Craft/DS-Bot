@@ -2,12 +2,16 @@
 // and MCP argument/security validation for DS Bot's plugin system.
 import { isIP } from 'node:net'
 import { lookup } from 'node:dns/promises'
+import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
+import { checkServerIdentity, connect as tlsConnect } from 'node:tls'
 import { randomUUID } from 'node:crypto'
 import { accessSync, constants, statSync } from 'node:fs'
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { dirname, posix, win32 } from 'node:path'
+import { isBlockedEngineBundle } from '../../shared/engine-bundles.js'
 import { replaceFile } from '../files.js'
+import { readBoundedText } from '../../shared/http-bounded-text.js'
 import { childPathEntry, transportPathEnv, userPathDirs } from './user-path.js'
 import { BUNDLED_PLUGIN_CATALOG, defaultRegistryUrl } from './registry-url.js'
 import { PLUGIN_CATEGORIES } from './sdk.js'
@@ -16,14 +20,54 @@ import { validateKillListDocument } from './kill-list.js'
 
 const CATALOG_CACHE_TTL_MS = 60 * 60 * 1000
 const FETCH_TIMEOUT_MS = 10_000
-const MAX_REGISTRY_BYTES = 1024 * 1024
+const MAX_REGISTRY_BYTES = 8 * 1024 * 1024
+const MAX_REGISTRY_MB_LABEL = `${Math.round(MAX_REGISTRY_BYTES / (1024 * 1024))} MB`
 const MAX_REDIRECTS = 3
-const MAX_ENTRIES_PER_SOURCE = 500
+const MAX_ENTRIES_PER_SOURCE = 5000
 const SECRET_REF_GLOBAL = /\$DSH_SECRET_([A-Z][A-Z0-9_]*)/g
 const SAFE_AUTH_PREFIX_RE = /^(?:(?:Bearer|Basic|Token|ApiKey|Api-Key)\s+)?$/i
 const SENSITIVE_KEY_RE = /(?:^|[_-])(auth|authorization|cookie|token|secret|password|passwd|pass|api[_-]?key|access[_-]?key|private[_-]?key|credential|session)(?:$|[_-])/i
 const ENTRY_ID_RE = /^[a-z0-9][a-z0-9:._/@-]{1,120}$/i
 const SLOT_RE = /^[a-z][a-z0-9-]{0,31}$/
+const NPM_PACKAGE_NAME_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i
+const EXACT_SEMVER_RE = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$/
+const GIT_SHA40_RE = /^[0-9a-f]{40}$/i
+const SUBPATH_SEG_RE = /^[A-Za-z0-9._-]+$/
+const FORMAT1_EXCLUDED_PACKAGES = new Set([
+  'ds-bot',
+  '@deepseek-ai/ds-bot',
+  '@deepseek-ai/dsh-cua-bundle',
+  '@deepseek-ai/dsh-computer-use',
+  '@deepseek-ai/dsh-experimental-cua-macos',
+  '@deepseek-ai/dsh-cua',
+  '@deepseek-ai/dsh-cua-macos',
+  '@deepseek-ai/dsh-cua-windows',
+  '@deepseek-ai/dsh-desktop-host',
+  '@deepseek-ai/dsh-experimental-voice-input-bundle',
+])
+const FORMAT1_CATEGORY_MAP = Object.freeze(Object.assign(Object.create(null), {
+  browser: 'browser',
+  workflow: 'productivity',
+  productivity: 'productivity',
+  automation: 'productivity',
+  sessions: 'productivity',
+  interface: 'productivity',
+  appearance: 'productivity',
+  dev: 'dev',
+  development: 'dev',
+  code: 'dev',
+  memory: 'data',
+  data: 'data',
+  knowledge: 'data',
+  usage: 'data',
+  tools: 'tools',
+  skills: 'tools',
+  integrations: 'tools',
+  providers: 'tools',
+  models: 'tools',
+  search: 'tools',
+  im: 'tools',
+}))
 
 function isPrivateIpv4(host) {
   const parts = host.split('.').map(Number)
@@ -559,12 +603,224 @@ export function analyzePackageSpecPin(spec) {
   return { pinned: null, floating: true }
 }
 
+function localizedFieldFrom(value, fallback = '') {
+  if (typeof value === 'string') return value.trim() || fallback
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const pick = value.en ?? value['en-US'] ?? Object.values(value).find(v => typeof v === 'string' && v.trim())
+    if (typeof pick === 'string' && pick.trim()) return pick.trim()
+  }
+  return fallback
+}
+
+function localesFromDshFields(title, description) {
+  const out = {}
+  const collect = (field, raw) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return
+    for (const [lang, text] of Object.entries(raw)) {
+      if (!/^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$/i.test(lang)) continue
+      if (typeof text !== 'string' || !text.trim()) continue
+      const key = lang.toLowerCase()
+      out[key] ??= {}
+      out[key][field] = text.trim().slice(0, field === 'name' ? 120 : 600)
+    }
+  }
+  collect('name', title)
+  collect('description', description)
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+function cleanSafeSubpath(raw) {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim().replace(/^\/+|\/+$/g, '')
+  if (!trimmed || trimmed.includes('\\')) return null
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i)
+    if (code <= 0x20 || code === 0x7f) return null
+  }
+  const segs = trimmed.split('/')
+  if (segs.some(seg => !seg || seg === '.' || seg === '..' || !SUBPATH_SEG_RE.test(seg))) return null
+  return segs.join('/')
+}
+
+const GITHUB_SLUG_RE = /^[A-Za-z0-9_.-]+$/
+const SEMVER_PARTS_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/
+
+function parseSemverParts(raw) {
+  const m = SEMVER_PARTS_RE.exec(String(raw ?? '').trim())
+  if (!m) return null
+  const major = Number(m[1])
+  const minor = Number(m[2])
+  const patch = Number(m[3])
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) return null
+  const prerelease = m[4] ? m[4].split('.') : []
+  return { major, minor, patch, prerelease }
+}
+
+function compareExactSemver(a, b) {
+  const pa = parseSemverParts(a)
+  const pb = parseSemverParts(b)
+  if (!pa && !pb) return 0
+  if (!pa) return -1
+  if (!pb) return 1
+  if (pa.major !== pb.major) return pa.major - pb.major
+  if (pa.minor !== pb.minor) return pa.minor - pb.minor
+  if (pa.patch !== pb.patch) return pa.patch - pb.patch
+  const aPre = pa.prerelease
+  const bPre = pb.prerelease
+  if (aPre.length === 0 && bPre.length === 0) return 0
+  if (aPre.length === 0) return 1
+  if (bPre.length === 0) return -1
+  const len = Math.max(aPre.length, bPre.length)
+  for (let i = 0; i < len; i += 1) {
+    if (i >= aPre.length) return -1
+    if (i >= bPre.length) return 1
+    const ai = aPre[i]
+    const bi = bPre[i]
+    if (ai === bi) continue
+    const aNum = /^\d+$/.test(ai)
+    const bNum = /^\d+$/.test(bi)
+    if (aNum && bNum) return Number(ai) - Number(bi)
+    if (aNum) return -1
+    if (bNum) return 1
+    return ai < bi ? -1 : 1
+  }
+  return 0
+}
+
+function format1InstallSpec(pkgName, versions) {
+  if (!Array.isArray(versions) || versions.length === 0) return null
+  const ordered = [...versions]
+    .filter(v => v && typeof v === 'object')
+    .sort((a, b) => compareExactSemver(b.version, a.version))
+  for (const item of ordered) {
+    const rawVer = typeof item.version === 'string' ? item.version.trim() : ''
+    const exactMatch = EXACT_SEMVER_RE.exec(rawVer)
+    const version = exactMatch ? exactMatch[1] : undefined
+    const src = item.source
+    const type = typeof src?.type === 'string' ? src.type.trim().toLowerCase() : 'npm'
+    if (type === 'npm') {
+      if (!exactMatch) continue
+      let registry
+      if (src?.registry !== undefined && String(src.registry).trim() !== '') {
+        try {
+          registry = validateRegistryUrl(String(src.registry).trim())
+        } catch {
+          continue
+        }
+      }
+      return {
+        spec: `${pkgName}@${exactMatch[1]}`,
+        version,
+        ...(registry ? { registry } : {}),
+      }
+    }
+    if (type === 'git') {
+      let urlText
+      try {
+        urlText = validateRegistryUrl(src?.url)
+      } catch {
+        continue
+      }
+      const commit = typeof src?.commit === 'string' ? src.commit.trim() : ''
+      if (!GIT_SHA40_RE.test(commit)) continue
+      // Canonical DSH format-1 field is `source.path`; tolerate legacy `source.directory`.
+      const rawDir = src?.path !== undefined ? src.path : src?.directory
+      const hasDir = rawDir != null && String(rawDir).trim() !== ''
+      const subpath = hasDir ? cleanSafeSubpath(String(rawDir)) : null
+      if (hasDir && !subpath) continue
+      const parsed = new URL(urlText)
+      const suffix = subpath ? `&path:${subpath}` : ''
+      if (parsed.hostname.toLowerCase() === 'github.com') {
+        const parts = parsed.pathname.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '').split('/')
+        if (
+          parts.length === 2
+          && GITHUB_SLUG_RE.test(parts[0]) && parts[0] !== '.' && parts[0] !== '..'
+          && GITHUB_SLUG_RE.test(parts[1]) && parts[1] !== '.' && parts[1] !== '..'
+        ) {
+          return { spec: `github:${parts[0]}/${parts[1]}#${commit}${suffix}`, version }
+        }
+        continue
+      }
+      const cleanGitUrl = urlText.split('#')[0].split('?')[0]
+      return { spec: `git+${cleanGitUrl}#${commit}${suffix}`, version }
+    }
+  }
+  return null
+}
+
+function parseDshFormat1Registry(doc, { sourceId = 'custom', sourceName = 'Community', sourceUrl = null } = {}) {
+  const plugins = []
+  const seen = new Set()
+  for (const raw of doc.plugins.slice(0, MAX_ENTRIES_PER_SOURCE)) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const pkgName = String(raw.name ?? '').trim()
+    if (!pkgName || pkgName.length > 214 || pkgName.includes('..') || !NPM_PACKAGE_NAME_RE.test(pkgName)) continue
+    if (FORMAT1_EXCLUDED_PACKAGES.has(pkgName.toLowerCase()) || isBlockedEngineBundle(pkgName.toLowerCase(), { desktop: false })) continue
+    const id = `dsh:${pkgName}`
+    if (!ENTRY_ID_RE.test(id) || seen.has(id)) continue
+    const resolved = format1InstallSpec(pkgName, raw.versions)
+    if (!resolved) continue
+    seen.add(id)
+    const rawCat = String(raw.metadata?.category ?? '').trim().toLowerCase()
+    const mappedCat = FORMAT1_CATEGORY_MAP[rawCat] ?? (PLUGIN_CATEGORIES.includes(rawCat) ? rawCat : 'other')
+    const name = localizedFieldFrom(raw.title, pkgName).slice(0, 120)
+    const description = localizedFieldFrom(raw.description, '').slice(0, 600)
+    const author = typeof raw.author === 'string'
+      ? raw.author.trim().slice(0, 80) || undefined
+      : (typeof raw.author?.name === 'string' ? raw.author.name.trim().slice(0, 80) || undefined : undefined)
+    const repoUrl = typeof raw.repository === 'string'
+      ? cleanSafeHttpUrl(raw.repository)
+      : cleanSafeHttpUrl(raw.repository?.url)
+    plugins.push({
+      id,
+      name,
+      description,
+      author,
+      version: resolved.version,
+      category: mappedCat,
+      slot: null,
+      kind: 'dsh',
+      execution: 'trusted-worker',
+      capabilities: ['entry', 'process', 'worker'],
+      featured: false,
+      verified: false,
+      tags: cleanStringList(raw.metadata?.keywords, 12),
+      toolPrefixes: cleanStringList(raw.toolPrefixes ?? raw.metadata?.toolPrefixes, 16),
+      install: {
+        packageName: pkgName,
+        spec: resolved.spec,
+        ...(resolved.registry ? { registry: resolved.registry } : {}),
+      },
+      replaces: [],
+      homepage: cleanSafeHttpUrl(raw.homepage),
+      repository: repoUrl,
+      locales: localesFromDshFields(raw.title, raw.description),
+      sourceId,
+      sourceName,
+      sourceUrl,
+    })
+  }
+  return {
+    schemaVersion: 1,
+    updatedAt: typeof doc.updatedAt === 'string' ? doc.updatedAt : null,
+    plugins,
+    killList: null,
+  }
+}
+
 /**
- * Parse and validate a DS Bot plugin registry document (schemaVersion: 1).
+ * Parse and validate a DS Bot plugin registry document (schemaVersion: 1)
+ * or a DSH standard plugin index document (format: 1).
  */
 export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = 'Official', sourceUrl = null } = {}) {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
     throw new Error('Registry document must be a JSON object.')
+  }
+  if (doc.schemaVersion == null && doc.format === 1) {
+    if (!Array.isArray(doc.plugins)) {
+      throw new Error('Registry document must contain a "plugins" array.')
+    }
+    return parseDshFormat1Registry(doc, { sourceId, sourceName, sourceUrl })
   }
   if (doc.schemaVersion !== 1) {
     throw new Error(`Unsupported plugin registry schemaVersion: ${doc.schemaVersion}.`)
@@ -592,6 +848,13 @@ export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = '
       if (!spec || !packageName) continue
       install.spec = spec
       install.packageName = packageName
+      if (raw.install?.registry !== undefined && String(raw.install.registry).trim() !== '') {
+        try {
+          install.registry = validateRegistryUrl(String(raw.install.registry).trim())
+        } catch {
+          continue
+        }
+      }
       const aliases = cleanStringList(raw.install?.aliases, 10)
       if (aliases.length > 0) install.aliases = aliases
     } else {
@@ -625,8 +888,8 @@ export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = '
       kind,
       execution: normalizedExecution.execution,
       capabilities: normalizedExecution.capabilities,
-      featured: raw.featured === true,
-      verified: sourceId === 'official' && raw.verified === true,
+      featured: (sourceId === 'official' || sourceId === 'bundled') && raw.featured === true,
+      verified: (sourceId === 'official' || sourceId === 'bundled') && raw.verified === true,
       tags: cleanStringList(raw.tags, 12),
       toolPrefixes: cleanStringList(raw.toolPrefixes, 24),
       install,
@@ -656,36 +919,226 @@ export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = '
   }
 }
 
-async function readBoundedText(response, maxBytes) {
-  const lengthHeader = Number(response.headers?.get?.('content-length'))
-  if (Number.isFinite(lengthHeader) && lengthHeader > maxBytes) {
-    await response.body?.cancel?.().catch(() => {})
-    throw new Error('Plugin registry response exceeds 1 MB limit.')
-  }
-  if (response.body && typeof response.body.getReader === 'function') {
-    const reader = response.body.getReader()
-    const chunks = []
-    let total = 0
-    try {
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        const bytes = value instanceof Uint8Array ? value : Buffer.from(value)
-        total += bytes.byteLength
-        if (total > maxBytes) {
-          await reader.cancel().catch(() => {})
-          throw new Error('Plugin registry response exceeds 1 MB limit.')
-        }
-        chunks.push(bytes)
+function shouldBypassProxy(hostname, port, noProxyRaw) {
+  const raw = String(noProxyRaw ?? '').trim()
+  if (!raw) return false
+  const host = String(hostname ?? '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  const targetPort = String(port || '443')
+  for (const part of raw.split(',')) {
+    const token = part.trim().toLowerCase()
+    if (!token) continue
+    if (token === '*') return true
+    let patternHost = token
+    let patternPort = ''
+    if (token.startsWith('[')) {
+      const end = token.indexOf(']')
+      if (end !== -1) {
+        patternHost = token.slice(1, end)
+        if (token[end + 1] === ':') patternPort = token.slice(end + 2)
       }
-    } finally {
-      reader.releaseLock?.()
+    } else {
+      const colon = token.lastIndexOf(':')
+      if (colon > 0 && token.indexOf(':') === colon) {
+        patternHost = token.slice(0, colon)
+        patternPort = token.slice(colon + 1)
+      }
     }
-    return Buffer.concat(chunks, total).toString('utf8')
+    if (patternPort && patternPort !== targetPort) continue
+    const clean = patternHost.replace(/^\.+/, '').replace(/\.$/, '')
+    if (!clean) continue
+    if (host === clean || host.endsWith(`.${clean}`)) return true
   }
-  const buffer = Buffer.from(await response.arrayBuffer())
-  if (buffer.byteLength > maxBytes) throw new Error('Plugin registry response exceeds 1 MB limit.')
-  return buffer.toString('utf8')
+  return false
+}
+
+export function resolveProxyForUrl(urlText, env = process.env) {
+  if (!env || typeof env !== 'object') return null
+  const parsed = new URL(urlText)
+  if (shouldBypassProxy(parsed.hostname, parsed.port || (parsed.protocol === 'https:' ? '443' : '80'), envLookup(env, 'NO_PROXY'))) {
+    return null
+  }
+  const candidates = parsed.protocol === 'https:'
+    ? ['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY']
+    : ['HTTP_PROXY', 'ALL_PROXY']
+  for (const key of candidates) {
+    const raw = String(envLookup(env, key) ?? '').trim()
+    if (!raw) continue
+    try {
+      const proxyUrl = new URL(raw)
+      if ((proxyUrl.protocol === 'http:' || proxyUrl.protocol === 'https:') && proxyUrl.hostname) {
+        return proxyUrl
+      }
+    } catch { /* ignore malformed proxy string */ }
+  }
+  return null
+}
+
+function collectHttpsResponse(res, maxBytes, finish) {
+  const status = res.statusCode ?? 0
+  if (status >= 300 && status < 400) {
+    const location = typeof res.headers.location === 'string' ? res.headers.location : null
+    res.resume()
+    finish(null, { status, location, text: '' })
+    return
+  }
+  if (status < 200 || status >= 300) {
+    res.resume()
+    finish(new Error(`Registry responded with HTTP ${status}.`))
+    return
+  }
+  const lengthHeader = Number(res.headers['content-length'])
+  if (Number.isFinite(lengthHeader) && lengthHeader > maxBytes) {
+    res.destroy()
+    finish(new Error(`Plugin registry response exceeds ${MAX_REGISTRY_MB_LABEL} limit.`))
+    return
+  }
+  const chunks = []
+  let total = 0
+  res.on('data', (chunk) => {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    total += bytes.byteLength
+    if (total > maxBytes) {
+      res.destroy()
+      finish(new Error(`Plugin registry response exceeds ${MAX_REGISTRY_MB_LABEL} limit.`))
+      return
+    }
+    chunks.push(bytes)
+  })
+  res.on('end', () => {
+    finish(null, { status, location: null, text: Buffer.concat(chunks, total).toString('utf8') })
+  })
+  res.on('error', err => finish(err))
+}
+
+function safeDecodeUriComponent(value) {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+// Perform an HTTPS GET through an explicit HTTP(S) CONNECT proxy (such as DS Bot desktop's
+// local proxy-bridge or a corporate proxy). Target URL validation (HTTPS-only, public host)
+// has already run before this function is called; if local DNS resolves the target to a
+// private IP, fail closed before asking the proxy to connect.
+async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, signal, maxBytes = MAX_REGISTRY_BYTES } = {}) {
+  const parsed = new URL(urlText)
+  const targetPort = Number(parsed.port) || 443
+  const bareHost = parsed.hostname.replace(/^\[|\]$/g, '')
+  const targetAuthority = `${parsed.hostname}:${targetPort}`
+  if (!isIP(bareHost)) {
+    try {
+      const records = await dnsLookup(bareHost, { all: true })
+      if (Array.isArray(records)) {
+        for (const rec of records) {
+          if (isPrivateIpAddress(rec.address)) {
+            throw new Error(`Registry host "${bareHost}" resolved to a private IP address.`)
+          }
+        }
+      }
+    } catch (err) {
+      if (err?.message?.includes('private IP')) throw err
+      // Ignore local DNS lookup misses (e.g. corporate proxies resolving external DNS on behalf of host).
+    }
+  }
+  const servername = isIP(bareHost) ? undefined : bareHost
+  const proxyPort = Number(proxyUrl.port) || (proxyUrl.protocol === 'https:' ? 443 : 80)
+  const proxyAuth = (proxyUrl.username || proxyUrl.password)
+    ? `Basic ${Buffer.from(`${safeDecodeUriComponent(proxyUrl.username)}:${safeDecodeUriComponent(proxyUrl.password)}`).toString('base64')}`
+    : null
+  const connectImpl = proxyUrl.protocol === 'https:' ? httpsRequest : httpRequest
+
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error('Aborted'))
+      return
+    }
+    let settled = false
+    let activeTunnel = null
+    let activeTls = null
+    let activeReq = null
+    let connectReq = null
+    const cleanup = () => {
+      try { activeReq?.destroy() } catch { /* ignore */ }
+      try { activeTls?.destroy() } catch { /* ignore */ }
+      try { activeTunnel?.destroy() } catch { /* ignore */ }
+      try { connectReq?.destroy() } catch { /* ignore */ }
+    }
+    const onAbort = () => finish(signal.reason ?? new Error('Aborted'))
+    const finish = (err, value) => {
+      if (settled) return
+      settled = true
+      signal?.removeEventListener?.('abort', onAbort)
+      cleanup()
+      if (err) reject(err)
+      else resolve(value)
+    }
+    signal?.addEventListener?.('abort', onAbort, { once: true })
+
+    connectReq = connectImpl({
+      hostname: proxyUrl.hostname.replace(/^\[|\]$/g, ''),
+      port: proxyPort,
+      method: 'CONNECT',
+      path: targetAuthority,
+      agent: false,
+      headers: {
+        Host: targetAuthority,
+        ...(proxyAuth ? { 'Proxy-Authorization': proxyAuth } : {}),
+      },
+      signal,
+    })
+
+    connectReq.once('response', (proxyRes) => {
+      proxyRes.resume()
+      finish(new Error(`Proxy refused CONNECT tunnel (HTTP ${proxyRes.statusCode ?? 0}).`))
+    })
+
+    connectReq.once('connect', (proxyRes, tunnelSocket, head) => {
+      if (settled || signal?.aborted) {
+        try { tunnelSocket.destroy() } catch { /* ignore */ }
+        finish(signal?.reason ?? new Error('Aborted'))
+        return
+      }
+      activeTunnel = tunnelSocket
+      tunnelSocket.on('error', err => finish(err))
+      if (proxyRes.statusCode !== 200) {
+        finish(new Error(`Proxy refused CONNECT tunnel (HTTP ${proxyRes.statusCode ?? 0}).`))
+        return
+      }
+      if (head && head.length > 0) tunnelSocket.unshift(head)
+      const tlsSocket = tlsConnect({
+        socket: tunnelSocket,
+        ...(servername
+          ? { servername }
+          : { host: bareHost, checkServerIdentity: (_host, cert) => checkServerIdentity(bareHost, cert) }),
+      })
+      activeTls = tlsSocket
+      tlsSocket.on('error', err => finish(err))
+      // Omit `agent` (do NOT pass `agent: false`, which Node.js replaces with a new `https.Agent()`
+      // that ignores `createConnection` and bypasses the CONNECT tunnel).
+      activeReq = httpsRequest({
+        protocol: 'https:',
+        hostname: bareHost,
+        port: targetPort,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: 'GET',
+        createConnection: () => tlsSocket,
+        headers: {
+          Host: parsed.host,
+          Accept: 'application/json',
+          Connection: 'close',
+          'User-Agent': 'DS-Bot-Plugin-Catalog/1',
+        },
+        signal,
+      }, res => collectHttpsResponse(res, maxBytes, finish))
+      activeReq.on('error', err => finish(err))
+      activeReq.end()
+    })
+
+    connectReq.on('error', err => finish(err))
+    connectReq.end()
+  })
 }
 
 // Perform an HTTPS GET whose TCP socket connects strictly to a DNS-validated public IP
@@ -741,63 +1194,33 @@ function httpsGetPinned(urlText, { dnsLookup = lookup, signal, maxBytes = MAX_RE
       method: 'GET',
       servername: parsed.hostname,
       lookup: pinnedLookup,
+      agent: false,
       headers: {
         Host: parsed.host,
         Accept: 'application/json',
         'User-Agent': 'DS-Bot-Plugin-Catalog/1',
       },
       signal,
-    }, (res) => {
-      const status = res.statusCode ?? 0
-      if (status >= 300 && status < 400) {
-        const location = typeof res.headers.location === 'string' ? res.headers.location : null
-        res.resume()
-        finish(null, { status, location, text: '' })
-        return
-      }
-      if (status < 200 || status >= 300) {
-        res.resume()
-        finish(new Error(`Registry responded with HTTP ${status}.`))
-        return
-      }
-      const lengthHeader = Number(res.headers['content-length'])
-      if (Number.isFinite(lengthHeader) && lengthHeader > maxBytes) {
-        res.destroy()
-        finish(new Error('Plugin registry response exceeds 1 MB limit.'))
-        return
-      }
-      const chunks = []
-      let total = 0
-      res.on('data', (chunk) => {
-        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-        total += bytes.byteLength
-        if (total > maxBytes) {
-          res.destroy()
-          finish(new Error('Plugin registry response exceeds 1 MB limit.'))
-          return
-        }
-        chunks.push(bytes)
-      })
-      res.on('end', () => {
-        finish(null, { status, location: null, text: Buffer.concat(chunks, total).toString('utf8') })
-      })
-      res.on('error', err => finish(err))
-    })
+    }, res => collectHttpsResponse(res, maxBytes, finish))
 
     req.on('error', err => finish(err))
     req.end()
   })
 }
 
-async function fetchJsonWithGuard(rawUrl, { fetchImpl = globalThis.fetch, dnsLookup = lookup, signal, allowHttp = false } = {}) {
+async function fetchJsonWithGuard(rawUrl, { fetchImpl = globalThis.fetch, dnsLookup = lookup, signal, allowHttp = false, env = process.env } = {}) {
   let currentUrl = validateRegistryUrl(rawUrl, { allowHttp })
   for (let hops = 0; hops <= MAX_REDIRECTS; hops += 1) {
     const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS)
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
 
-    // Real HTTPS traffic uses pinned-DNS `https.request` so the validated IP is the exact IP connected to.
+    // Real HTTPS traffic routes through the configured HTTP(S) proxy (e.g. desktop proxy-bridge)
+    // when present, or uses pinned-DNS `https.request` directly so the validated IP is connected to.
     if (!allowHttp && fetchImpl === globalThis.fetch) {
-      const res = await httpsGetPinned(currentUrl, { dnsLookup, signal: combined, maxBytes: MAX_REGISTRY_BYTES })
+      const proxyUrl = resolveProxyForUrl(currentUrl, env)
+      const res = proxyUrl
+        ? await httpsGetViaProxy(currentUrl, proxyUrl, { dnsLookup, signal: combined, maxBytes: MAX_REGISTRY_BYTES })
+        : await httpsGetPinned(currentUrl, { dnsLookup, signal: combined, maxBytes: MAX_REGISTRY_BYTES })
       if (res.status >= 300 && res.status < 400) {
         if (!res.location || hops === MAX_REDIRECTS) throw new Error('Too many redirects while fetching plugin registry.')
         currentUrl = validateRegistryUrl(new URL(res.location, currentUrl).toString(), { allowHttp })
@@ -826,7 +1249,9 @@ async function fetchJsonWithGuard(rawUrl, { fetchImpl = globalThis.fetch, dnsLoo
       await response.body?.cancel?.().catch(() => {})
       throw new Error(`Registry responded with HTTP ${response.status}.`)
     }
-    const text = await readBoundedText(response, MAX_REGISTRY_BYTES)
+    const text = await readBoundedText(response, MAX_REGISTRY_BYTES, {
+      overflowError: () => new Error(`Plugin registry response exceeds ${MAX_REGISTRY_MB_LABEL} limit.`),
+    })
     return JSON.parse(text)
   }
   throw new Error('Could not fetch plugin registry.')
@@ -989,6 +1414,7 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
 
       const errors = []
       let officialList = []
+      let officialReached = false
       const customLists = []
       const killLists = []
       // A source counts as reached only when its document fetched AND parsed: an empty
@@ -997,22 +1423,37 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
       // Offline fallback is reserved for actual request failures — otherwise a stale
       // cached catalog (and its stale kill lists) would resurrect revoked plugins.
       let reachedSources = 0
-      for (const src of activeSources) {
+      const results = await Promise.all(activeSources.map(async (src) => {
         try {
-          const json = await fetchJsonWithGuard(src.url, { fetchImpl, dnsLookup, allowHttp })
+          const json = await fetchJsonWithGuard(src.url, { fetchImpl, dnsLookup, allowHttp, env })
           const parsed = parsePluginRegistry(json, { sourceId: src.id, sourceName: src.name || src.id, sourceUrl: src.url })
-          reachedSources += 1
-          if (src.official) officialList = parsed.plugins
-          else customLists.push(parsed.plugins)
-          if (parsed.killList) killLists.push({ sourceId: src.id, killList: parsed.killList })
+          return { src, ok: true, parsed }
         } catch (error) {
-          errors.push({ sourceId: src.id, url: src.url, message: error?.message ?? String(error) })
+          return { src, ok: false, error }
+        }
+      }))
+      for (const item of results) {
+        if (item.ok) {
+          reachedSources += 1
+          if (item.src.official) {
+            officialReached = true
+            officialList = item.parsed.plugins
+          } else {
+            customLists.push(item.parsed.plugins)
+          }
+          if (item.parsed.killList) killLists.push({ sourceId: item.src.id, killList: item.parsed.killList })
+        } else {
+          errors.push({ sourceId: item.src.id, url: item.src.url, message: item.error?.message ?? String(item.error) })
         }
       }
 
-      // Precedence: live official registry > bundled curated snapshot > third-party custom sources,
-      // so a third-party source cannot hijack official/curated plugin IDs when the official registry is offline.
-      const entries = mergeEntries([officialList, bundledEntries(), ...customLists])
+      // Precedence: live official registry (when reachable) > bundled curated snapshot (when
+      // official is offline) > third-party custom sources, so a third-party source cannot
+      // hijack official/curated plugin IDs when the official registry is offline, while entries
+      // intentionally removed from the live official registry do not resurrect from the bundle.
+      const entries = officialReached
+        ? mergeEntries([officialList, ...customLists])
+        : mergeEntries([bundledEntries(), ...customLists])
       let snapshot = {
         fetchedAt: now(),
         signature: sourceSignature,

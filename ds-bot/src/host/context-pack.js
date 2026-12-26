@@ -1,15 +1,13 @@
 // Unified context rebuilder for DS Bot (D3 / B5).
 //
-// Consolidates the six context-packing paths across parts.js, local-agents/adapter.js,
-// bot-tasks.js, and chat-index.js onto one budget-aware, recency-first foundation:
+// Consolidates the active context-packing paths across parts.js, local-agents/adapter.js,
+// and chat-index.js onto one budget-aware, recency-first foundation:
 //   - extractToolTrail: redacted recent tool calls + outcomes (with call_id for recall)
-//   - buildHandoffPack: part-switch recent messages + earlier anchored list
 //   - buildCheckpointPack: checkpoint verbatim recent tail + messages to the Bot
 //   - buildReplayPack: local CLI fresh-session replay blocks
 //   - buildCompactDigest: deterministic fallback compaction digest for local CLIs
-//   - buildFallbackContext: non-forked background task recent-context summary
 //   - formatOwnChatBrief: private-chat brief injected into a fresh group session
-import { REPLY_KIND, VAULT_SHELL_TOOL } from './constants.js'
+import { VAULT_SHELL_TOOL } from './constants.js'
 import { isContextOnlyMessage } from './context-messages.js'
 import { utf8Bytes } from './handoff-budget.js'
 import { clip as clipText, estimateTokens as defaultEstimateTokens, textOf } from './text.js'
@@ -28,12 +26,6 @@ export function clipHeadTail(text, max, note) {
   const head = Math.ceil(keep * 0.65)
   const tail = keep - head
   return `${s.slice(0, head)}${marker}${s.slice(s.length - tail)}`
-}
-
-export function normalizeSingleLine(text, maxChars = 1_000) {
-  const flat = String(text ?? '').replace(/\s+/g, ' ').trim()
-  if (flat.length <= maxChars) return flat
-  return `${flat.slice(0, Math.max(0, maxChars))}…`
 }
 
 export function toolArgSummary(rawArgs, { redact = value => String(value ?? ''), argKeys = DEFAULT_TOOL_ARG_KEYS } = {}) {
@@ -106,52 +98,6 @@ export async function extractToolTrail(events, {
     return entries.reverse()
   }
   return entries.reverse()
-}
-
-// Part-switch handoff packer: newest messages verbatim within `budget`, followed
-// (in own chat) by an anchored list of earlier messages to the Bot within `listBudget`.
-export async function buildHandoffPack({
-  lines,
-  budget,
-  listBudget,
-  recentLineMax = 4_000,
-  listLineMax = 400,
-  group = false,
-  number = 1,
-  clock = () => '',
-  clip = clipHeadTail,
-  estimateTokens = defaultEstimateTokens,
-}) {
-  const recent = []
-  const earlier = []
-  let used = 0
-  let full = false
-  let listed = 0
-  let unlisted = 0
-  const stamp = line => (group ? `[${clock(line.time)}]` : `[part ${number} #${line.seq} · ${clock(line.time)}]`)
-  for await (const line of lines) {
-    if (!full) {
-      const text = clip(line.text, recentLineMax, group ? 'the full text is in the saved record' : `read_own_chat around "part ${number} #${line.seq}" shows all of it`)
-      const cost = estimateTokens(text)
-      if (recent.length === 0 || used + cost <= budget) {
-        recent.push(`${stamp(line)} ${text}`)
-        used += cost
-        continue
-      }
-      full = true
-    }
-    if (group) break
-    if (line.who === 'you') continue
-    const text = clip(line.text, listLineMax, `read_own_chat around "part ${number} #${line.seq}" shows all of it`)
-    const cost = estimateTokens(text)
-    if (unlisted > 0 || listed + cost > listBudget) {
-      unlisted += 1
-      continue
-    }
-    earlier.push(`${stamp(line)} ${text}`)
-    listed += cost
-  }
-  return { recent: recent.reverse(), earlier: earlier.reverse(), unlisted, full }
 }
 
 // Checkpoint packer: preserves messages to the Bot (and optionally the latest
@@ -354,157 +300,6 @@ export function buildCompactDigest(messages, { maxBytes = 8 * 1024, maxLineChars
     used += line.length
   }
   return `[Earlier conversation, condensed]\n${lines.reverse().join('\n')}`
-}
-
-function clipRecentText(text, max) {
-  const value = String(text ?? '').trim()
-  if (value.length <= max) return value
-  if (max <= 0) return ''
-  const lines = value.split('\n')
-  const kept = []
-  let chars = 0
-  let truncated = false
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const line = lines[i]
-    const extra = kept.length === 0 ? line.length : line.length + 1
-    if (kept.length > 0 && chars + extra > max) {
-      truncated = true
-      break
-    }
-    const entry = kept.length === 0 && line.length > max
-      ? `…${line.slice(Math.max(0, line.length - Math.max(1, max - 1)))}`
-      : line
-    if (entry !== line) truncated = true
-    kept.push(entry)
-    chars += kept.length === 1 ? entry.length : entry.length + 1
-  }
-  const body = kept.reverse().join('\n')
-  return truncated && !body.startsWith('…') ? `…\n${body}` : body
-}
-
-// Bounded recent-context note for non-forked background tasks and local CLI
-// foreground-to-background handoffs, preserving the latest [Handoff]/[Checkpoint]
-// structured note with headings intact alongside the most recent messages.
-export function buildFallbackContext({
-  events,
-  label = 'your own chat',
-  maxChars = 4_000,
-  noteMinChars = 1_500,
-  maxItems = 8,
-  lineMax = 1_000,
-  maxSeq,
-  excludeTurns,
-  sourceKind,
-  handoffAck = '',
-  cleanStructuredNote = value => String(value ?? '').trim(),
-  clipStructuredNote = (note, max) => (note.length <= max ? note : `${note.slice(0, max)}…`),
-}) {
-  if (!Array.isArray(events) || events.length === 0) return ''
-  const excluded = excludeTurns instanceof Set && excludeTurns.size > 0 ? excludeTurns : undefined
-  const boundedEvents = Number.isInteger(maxSeq)
-    ? events.filter(event => !Number.isInteger(event?.seq) || event.seq <= maxSeq)
-    : events
-  if (boundedEvents.length === 0) return ''
-  let latestNote = ''
-  let latestNoteStructured = false
-  let shadowedEnd = -1
-  for (const event of boundedEvents) {
-    if (event.type === 'compaction/summary') {
-      const cleaned = cleanStructuredNote(event.data?.summary)
-      if (cleaned !== '') {
-        latestNote = cleaned
-        latestNoteStructured = true
-      }
-      if (Number.isInteger(event.data?.shadowedRange?.end) && event.data.shadowedRange.end > shadowedEnd) {
-        shadowedEnd = event.data.shadowedRange.end
-      }
-    } else if (event.type === 'user/message' && event.data?.source?.kind === sourceKind && event.data.source.handoff === true) {
-      const raw = textOf(event.data?.message?.content ?? event.data?.content ?? '').trim()
-      const cleaned = cleanStructuredNote(raw, { handoff: true })
-      if (cleaned !== '') {
-        latestNote = cleaned
-        latestNoteStructured = true
-      }
-    } else if (event.type === 'user/message' && event.data?.source?.kind === sourceKind && event.data.source.carriedContext === true) {
-      const raw = textOf(event.data?.message?.content ?? event.data?.content ?? '').trim()
-      const marker = raw.match(/\[Recent context from [^\]]+\]\s*/i)
-      const stripped = (marker ? raw.slice(marker.index + marker[0].length) : raw).trim()
-      if (stripped !== '') {
-        latestNote = stripped
-        latestNoteStructured = /^##\s+/m.test(stripped)
-      }
-    }
-  }
-  const lines = []
-  let activeTurn
-  for (const event of boundedEvents) {
-    if (event.type === 'turn/start' && Number.isInteger(event.data?.turn)) {
-      activeTurn = event.data.turn
-      continue
-    }
-    if (event.type === 'turn/end') {
-      activeTurn = undefined
-      continue
-    }
-    if (excluded !== undefined && activeTurn !== undefined && excluded.has(activeTurn)) continue
-    if (shadowedEnd >= 0 && Number.isInteger(event.seq) && event.seq <= shadowedEnd) continue
-    if (event.type === 'user/message') {
-      const source = event.data?.source
-      const kind = source?.kind
-      // Only carry real conversation messages: skip DSH/plugin context injections
-      // (memory snapshots/updates/recalls, clock/time samples, workspace instructions,
-      // skill catalogs, runtime-context, compact-checkpoint) and internal notices.
-      const allowed = kind === undefined || kind === 'user' || kind === REPLY_KIND || kind === 'schedule' || kind === sourceKind
-      if (!allowed) continue
-      if (kind === sourceKind && (source.handoff === true || source.role === 'task-handoff' || source.role === 'kickoff' || source.role === 'goal' || (source.role === 'request' && source.audience !== 'user'))) continue
-      const text = textOf(event.data?.message?.content ?? event.data?.content ?? '').trim()
-      if (text !== '' && !text.startsWith('<system-reminder>')) lines.push(`User: ${normalizeSingleLine(text, lineMax)}`)
-    } else if (event.type === 'assistant/message') {
-      const text = textOf(event.data?.message?.content ?? []).trim()
-      if (text !== '' && text !== handoffAck) lines.push(`Assistant: ${normalizeSingleLine(text, lineMax)}`)
-    }
-  }
-  if (latestNote === '' && lines.length === 0) return ''
-  const tailBudget = latestNote === ''
-    ? maxChars
-    : Math.max(0, maxChars - Math.min(latestNote.length, noteMinChars) - 2)
-  const selected = []
-  let chars = 0
-  let truncated = false
-  const tail = lines.slice(-maxItems)
-  for (let i = tail.length - 1; i >= 0; i -= 1) {
-    const line = tail[i]
-    const extra = selected.length === 0 ? line.length : line.length + 1
-    if (tailBudget === 0) {
-      truncated = true
-      break
-    }
-    if (selected.length > 0 && chars + extra > tailBudget) {
-      truncated = true
-      break
-    }
-    const kept = selected.length === 0 && line.length > tailBudget
-      ? `${line.slice(0, tailBudget)}…`
-      : line
-    selected.push(kept)
-    chars += selected.length === 1 ? kept.length : kept.length + 1
-  }
-  truncated ||= lines.length > maxItems
-  const tailBody = selected.reverse().join('\n')
-  const clippedTail = tailBody === '' ? '' : (truncated ? `…\n${tailBody}` : tailBody)
-  let body
-  if (latestNote !== '') {
-    const noteBudget = clippedTail === ''
-      ? maxChars
-      : Math.max(noteMinChars, maxChars - clippedTail.length - 2)
-    const keptNote = latestNoteStructured
-      ? clipStructuredNote(latestNote, noteBudget)
-      : clipRecentText(latestNote, noteBudget)
-    body = clippedTail === '' ? keptNote : `${keptNote}\n\n${clippedTail}`
-  } else {
-    body = clippedTail
-  }
-  return `\n\n[Recent context from ${label}]\n${body}`
 }
 
 // Private-chat brief injected when opening a member's fresh group Session.

@@ -576,6 +576,7 @@ button.bt-q-opt:disabled:not([aria-busy]){opacity:.5}
 .bt-q-fields{display:flex;flex-direction:column;gap:8px;min-width:0}
 .bt-q-fields-dense{gap:6px}
 .bt-q-field-row{display:flex;flex-direction:column;gap:4px;min-width:0}
+.bt-q-field-row>.bt-q-field{flex:none}
 .bt-q-field-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
 .bt-q-field-label{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
 .bt-q-field-inline{display:flex;align-items:center;gap:8px;min-width:0}

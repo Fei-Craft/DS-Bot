@@ -354,7 +354,7 @@ body[data-ds-dark-theme] .dsb-dsh-user-bubble .dsb-uquote{
   border:0;
   border-radius:999px;
   background:var(--bt-accent);
-  color:var(--bt-accent-ink,#ffffff);
+  color:var(--bt-accent-ink);
   font:inherit;
   font-size:14px;
   font-weight:450;

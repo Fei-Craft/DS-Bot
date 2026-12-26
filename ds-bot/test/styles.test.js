@@ -259,6 +259,8 @@ test('on touch, the message toolbar sits below the message and is shorter', () =
   assert.doesNotMatch(touch, /\.bt-tool\{width:44px;height:44px\}/)
   // The open pill is 36px plus a 4px gap; reserve it so the next message's text stays clear.
   assert.match(touch, /\.bt-msg:has\(>\.bt-msg-line>\.bt-tools\[data-open\]\)\{margin-bottom:40px\}/)
+  // The empty assistant hover strip is only useful with hover, so touch hides it.
+  assert.match(touch, /\.bt-astack>\.bt-utime:empty\{display:none\}/)
 })
 
 test('an active message toolbar stacks above the next message', () => {

@@ -14,7 +14,15 @@ Agent: <Agent> (<Model>)
 
 ## What changed / 改了什么
 
+<!-- Clearly describe what changed and why. For UI changes, state the affected surface, components, and user-visible behavior. / 写清改了什么以及原因；前端界面改动请写明影响的区域、组件与交互变化。 -->
 
+## Screenshots (Before / After) / 前后对比截图
+
+<!-- Required for user-visible UI changes (write "N/A" for non-UI changes). Attach genuine Before and After comparison screenshots of the affected area. / 用户可见界面改动必填（非 UI 改动写「无 / N/A」），请附实际改动区域的改前/改后对比截图。 -->
+
+| Before / 改前 | After / 改后 |
+| --- | --- |
+| <!-- attach before screenshot --> | <!-- attach after screenshot --> |
 
 ## Changelog
 
@@ -29,7 +37,7 @@ Agent: <Agent> (<Model>)
 - [ ] `npm run lint`
 - [ ] Other touched packages tested (`app/`, `link/`, `mobile/`, `cloud-auth/`, `telemetry/`, `scripts/check-desktop-selectors.mjs`) / 涉及的其他包均已自测
 - [ ] Smoke test (for `ds-bot/index.js` or `src/host/`) or `npm run test:browser` (for `src/host/browser/`) / 改了服务端或浏览器时跑冒烟/浏览器测试
-- [ ] Screenshot or preview attached, for interface changes / 界面改动已附截图或预览
+- [ ] Before/After comparison screenshots attached, for interface changes / 界面改动已附改前/改后对比截图
 
 ## Checklist / 检查
 

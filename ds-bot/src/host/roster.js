@@ -562,9 +562,18 @@ export function install(rt) {
   // the room record leaves the state, and a concurrent save() — which re-indexes the
   // still-present room — would otherwise resurrect them mid-deletion. The post-delete
   // re-archive pass below finishes the job once restoreCurrent() can no longer fire.
-  const deletingRooms = new Set()
+  const deletingRooms = rt.deletingRooms instanceof Set ? rt.deletingRooms : new Set()
   const botDeleteHooks = []
+  const botAfterDeleteHooks = []
+  const botUpdateHooks = []
   const roomDeleteHooks = []
+  const notifyBotUpdate = async (bot, prev) => {
+    await Promise.allSettled([...botUpdateHooks].map(entry => (
+      Promise.resolve()
+        .then(() => entry.hook({ bot, prev }))
+        .catch(error => rt.warn('ds-bot: onBotUpdate hook failed for %s: %s', bot?.name ?? bot?.id, error?.message ?? error))
+    )))
+  }
   const liveBot = id => (deleting.has(id) ? undefined : rt.botOf(id))
   const isHeld = (kind, name) => held[kind].has(normalize(name))
   async function holdName(kind, name, work) {
@@ -917,8 +926,8 @@ export function install(rt) {
     }
     const codeModePick = patch.codeMode === undefined ? undefined
       : patch.codeMode === null || patch.codeMode === '' ? null
-      : ['off', 'hybrid', 'script', 'code-only'].includes(patch.codeMode) ? patch.codeMode
-      : (() => { throw new Error('Choose codeMode "off", "hybrid", "script", or "code-only"') })()
+      : ['off', 'layered', 'hybrid', 'script', 'code-only'].includes(patch.codeMode) ? patch.codeMode
+      : (() => { throw new Error('Choose codeMode "off", "layered", "hybrid", "script", or "code-only"') })()
     checkAccess()
     // Checked first, so a pick that is gone or broken leaves everything else unchanged.
     const presetPick = cleanPreset(patch.agentPreset)
@@ -1031,12 +1040,14 @@ export function install(rt) {
     } finally {
       permission?.dispose()
     }
+    const nameBefore = bot.name
+    const workDirBefore = bot.workDir
+    const roleBefore = bot.role
+    const instructionsBefore = bot.instructions
     if (nextName !== undefined) {
       if (nextName !== bot.name) bot.mentionNames = [...(bot.mentionNames ?? []), { name: bot.name, until: Date.now() }]
       bot.name = nextName
     }
-    const roleBefore = bot.role
-    const instructionsBefore = bot.instructions
     if (patch.role !== undefined) bot.role = String(patch.role).trim().slice(0, ROLE_MAX)
     if (patch.instructions !== undefined) bot.instructions = String(patch.instructions).trim()
     let modelChanged = false
@@ -1112,6 +1123,9 @@ export function install(rt) {
     const renamedRooms = nextName === undefined ? [] : [...updateMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))]
     await rt.save()
     if (permissionRestarts !== undefined) await permissionRestarts
+    if (bot.name !== nameBefore || bot.role !== roleBefore || bot.instructions !== instructionsBefore || bot.workDir !== workDirBefore) {
+      await notifyBotUpdate(bot, { name: nameBefore, role: roleBefore, instructions: instructionsBefore, workDir: workDirBefore, hidden: bot.hidden === true })
+    }
     for (const room of renamedRooms) await retitleRoom(room)
     // The system prompt reads the live profile every turn, but a Session with
     // several rounds behind it follows the old kickoff's pull until a message
@@ -1207,6 +1221,7 @@ export function install(rt) {
       else if (typeof sectionId === 'string' && (state.sections ?? []).some(sec => sec.id === sectionId)) nextSec = sectionId
       else throw new Error('Unknown section')
     }
+    const wasHidden = entry.hidden === true
     const wasPinned = entry.pinned === true
     const prevSec = entry.sectionId ?? null
     if (typeof pinned === 'boolean') entry.pinned = pinned
@@ -1222,6 +1237,9 @@ export function install(rt) {
       placePinnedInSection(entry, currentSec)
     }
     await rt.save()
+    if (typeof hidden === 'boolean' && entry === rt.botOf(id) && wasHidden !== (entry.hidden === true)) {
+      notifyBotUpdate(entry, { name: entry.name, role: entry.role, instructions: entry.instructions, workDir: entry.workDir, hidden: wasHidden })
+    }
     return entry
   })
 
@@ -1558,7 +1576,11 @@ export function install(rt) {
   // admin may change its own group but not delete it. Only a member can be admin.
 
   const roomBusy = id => [...rt.roomProgress.values()].some(round => round.roomId === id)
-  const autoRoomName = members => ['You', ...members.map(id => rt.botOf(id)?.name).filter(Boolean)].join(', ')
+  const autoRoomName = members => (
+    typeof rt.autoRoomName === 'function'
+      ? rt.autoRoomName(members)
+      : ['You', ...(Array.isArray(members) ? members : []).map(id => rt.botOf(id)?.name).filter(Boolean)].join(', ')
+  )
   // A notice past the limit is refused rather than silently cut (#710).
   const cleanNotice = (text) => {
     const notice = String(text ?? '').trim()
@@ -1647,7 +1669,7 @@ export function install(rt) {
       state.rooms[id] = room
       await rt.save()
       // A new Session starts on DSH's default, which may be a model no longer served.
-      await rt.selectRoomSession(id)
+      await rt.selectRoomSession(id, room)
       // The Session was resolved before the group owned it, so its relay tool lands now.
       const roomAgent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(id)
       if (roomAgent !== undefined) rt.hideBotUnusedTools?.(roomAgent)
@@ -2317,6 +2339,7 @@ export function install(rt) {
           rt.releaseSession?.(part, { reason: 'bot-deleted' })
         }
         if (failed !== undefined) throw failed
+        for (const entry of [...botAfterDeleteHooks]) await entry.hook(id)
       } finally {
         for (const release of releaseRetains) release?.()
       }
@@ -2360,15 +2383,29 @@ export function install(rt) {
     agentPresetCatalog,
     checkedPreset,
     // Reverse install order (side before BTW) matches the old delete wrappers.
-    onBotDelete: (hook) => {
+    onBotDelete: (hook, { after = false } = {}) => {
+      if (typeof hook !== 'function') return () => {}
+      const list = after ? botAfterDeleteHooks : botDeleteHooks
       const entry = { hook }
-      botDeleteHooks.unshift(entry)
+      if (after) list.push(entry)
+      else list.unshift(entry)
       let active = true
       return () => {
         if (!active) return
         active = false
-        const idx = botDeleteHooks.indexOf(entry)
-        if (idx >= 0) botDeleteHooks.splice(idx, 1)
+        const idx = list.indexOf(entry)
+        if (idx >= 0) list.splice(idx, 1)
+      }
+    },
+    onBotUpdate: (hook) => {
+      const entry = { hook }
+      botUpdateHooks.push(entry)
+      let active = true
+      return () => {
+        if (!active) return
+        active = false
+        const idx = botUpdateHooks.indexOf(entry)
+        if (idx >= 0) botUpdateHooks.splice(idx, 1)
       }
     },
     onRoomDelete: (hook) => {
@@ -2385,8 +2422,14 @@ export function install(rt) {
     ensureWorkspace, keepTeamFolder, createSession, createBot, duplicateBot, updateBot, setFlags,
     agentPresetRows, agentPresetFits: presetFits, botPresetOf, resolveOwnedPreset, presetProblem,
     saveSection, reorderSections, reorderPinned, deleteSection, deleteEmptySection, sectionEntryCounts,
-    roomBusy, autoRoomName, retitleRoom, createRoom, updateRoom, deleteRoom, deletingBots: deleting, deletingRooms,
+    roomBusy, retitleRoom, createRoom, updateRoom, deleteRoom, deletingBots: deleting,
     addRoomTodo, setRoomTodoDone, removeRoomTodo, clearDoneRoomTodos,
     setMain, deleteBot, bootstrap, releaseKickoff, greetingOut, holdKickoffAgain, clearSentKickoff, userWrote, userAnswered,
+  })
+
+  // Not awaited: renaming a session must not hold up the first roster read.
+  rt.onStoreLoaded?.(({ readOnly = false, staleRooms = [] } = {}) => {
+    if (readOnly) return
+    for (const room of staleRooms) void retitleRoom(room)
   })
 }

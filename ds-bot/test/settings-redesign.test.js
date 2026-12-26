@@ -413,6 +413,36 @@ test('Create Bot shows the host default when the inherited preset is unavailable
   })
 })
 
+test('shared to-do rows keep labeled native checkboxes beneath the custom indicator', async () => {
+  const code = await loadBundle("export { GroupTodos } from './src/client/group-settings.js'")
+  const harness = makeStatefulReact()
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+    id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+  ))
+  const calls = []
+  const render = todos => harness.render(harness.React.createElement(mod.exports.GroupTodos, {
+    room: { id: 'room', todos },
+    actions: { roomTodoCheck: async (...args) => { calls.push(args); throw new Error('offline') } },
+  }))
+  assert.equal(findAll(render([]), node => node.type === 'input').length, 0)
+  const tree = render([{ id: 'open', text: 'Open task' }, { id: 'done', text: 'Done task', done: true }])
+  const labels = findAll(tree, node => node.type === 'label')
+  assert.equal(labels.length, 2)
+  for (const [index, label] of labels.entries()) {
+    const [input] = findAll(label, node => node.type === 'input')
+    const [indicator] = findAll(label, node => node.props?.className === 'bt-gt-box')
+    assert.equal(input.props.type, 'checkbox')
+    assert.equal(input.props.checked, index === 1)
+    assert.equal(indicator.props['aria-hidden'], true)
+    assert.equal(findAll(indicator, node => node.type === 'svg').length, index)
+    assert.equal(textOf(label), index === 0 ? 'Open task' : 'Done task')
+    input.props.onChange()
+  }
+  assert.deepEqual(calls, [['room', 'open', true], ['room', 'done', false]])
+  harness.unmount()
+})
+
 test('group settings distinguish user mentions from admin assignments', async () => {
   const code = await loadBundle(`
     export { GroupSettingsForm } from './src/client/group-settings.js'
@@ -1151,6 +1181,47 @@ test('PhonePage supports 4 connection modes, one-click Turn on & pair, and relay
     assert.deepEqual(calls, [['probe']])
     assert.match(textOf(tree), /Tailscale HTTPS/)
     assert.match(textOf(tree), /wss:\/\/mac\.tail123\.ts\.net:8443\/v1\/link/)
+
+    // When Tailscale probe reports httpsEnabled === false while Tailscale HTTPS is enabled (#4520),
+    // surface actionable guidance next to the HTTPS switch and the disabled QR row.
+    phone = {
+      ...phone,
+      mode: 'tailscale',
+      on: true,
+      status: 'offline',
+      error: 'Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS',
+      tailscale: { useServe: true, servePort: 8443, localPort: 8789, publicUrl: '' },
+      probe: { tailscale: { running: true, ip: '100.64.0.1', dnsName: 'mac.tail123.ts.net', httpsEnabled: false } },
+    }
+    tree = draw()
+    assert.match(textOf(tree), /HTTPS Certificates not enabled in Tailscale DNS/)
+    assert.match(textOf(tree), /Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS/)
+
+    // Missing CLI (cliPath: null) or disabled MagicDNS (dnsName: null) must NOT show misleading HTTPS-cert hints.
+    phone = {
+      ...phone,
+      probe: { tailscale: { running: true, ip: '100.64.0.1', cliPath: null, dnsName: 'mac.tail123.ts.net', httpsEnabled: false } },
+    }
+    tree = draw()
+    assert.doesNotMatch(textOf(tree), /HTTPS Certificates not enabled in Tailscale DNS/)
+
+    phone = {
+      ...phone,
+      probe: { tailscale: { running: true, ip: '100.64.0.1', cliPath: '/usr/bin/tailscale', dnsName: null, httpsEnabled: false } },
+    }
+    tree = draw()
+    assert.doesNotMatch(textOf(tree), /HTTPS Certificates not enabled in Tailscale DNS/)
+
+    // Turning off Tailscale HTTPS clears the missing-certificate warning.
+    phone = {
+      ...phone,
+      status: 'online',
+      error: undefined,
+      tailscale: { useServe: false, servePort: 8443, localPort: 8789, publicUrl: '' },
+    }
+    tree = draw()
+    assert.doesNotMatch(textOf(tree), /HTTPS Certificates not enabled in Tailscale DNS/)
+    assert.match(textOf(tree), /Direct IP/)
 
     // SSH mode displays copyable ssh command and reverse tunnel toggle.
     phone = {
