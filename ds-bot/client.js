@@ -44194,6 +44194,9 @@ var LAZY_LINE_UNITS = 78;
 var LAZY_LINE_HEIGHT = 24;
 var LAZY_BUBBLE_PADDING = 14;
 var LAZY_FOLD_CONTROL = 30;
+var LAZY_CODE_LINE_HEIGHT = 20;
+var LAZY_CODE_PADDING = 20;
+var LAZY_CODE_GAP = 6;
 var lazyTexts = /* @__PURE__ */ new WeakMap();
 function rememberLazyText(node, text) {
   if (node && typeof text === "string") lazyTexts.set(node, text);
@@ -44208,7 +44211,31 @@ function rowSearchText(row) {
 function plainSearchText(text) {
   return String(text ?? "").replace(/^[ \t]{0,3}(`{3,}|~{3,})[^\n]*$/gm, "").replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, "").replace(/^[ \t]{0,3}(?:[-*+]|\d+[.)])[ \t]+/gm, "").replace(/^[ \t]{0,3}>[ \t]?/gm, "").replace(/\*\*([^\n]+?)\*\*/g, "$1").replace(/(^|[^\p{L}\p{N}_])__([^_\n]+?)__(?![\p{L}\p{N}_])/gu, "$1$2").replace(/\*([^*\n]+?)\*/g, "$1").replace(/(^|[^\p{L}\p{N}_])_([^_\n]+?)_(?![\p{L}\p{N}_])/gu, "$1$2").replace(/~~(.*?)~~/g, "$1").replace(/`/g, "");
 }
-function estimateBubbleSize(text, { folded = false } = {}) {
+var LAZY_FENCE_OPEN = /^[ \t]{0,3}(`{3,}|~{3,})/;
+var LAZY_FENCE_CLOSE = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/;
+function lazyFallbackText(text) {
+  const out = [];
+  let fence = null;
+  for (const line of String(text ?? "").split("\n")) {
+    if (fence === null) {
+      const open = LAZY_FENCE_OPEN.exec(line);
+      if (open !== null) {
+        fence = open[1];
+        continue;
+      }
+      out.push(line.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^[ \t]{0,3}(?:>[ \t]?)+/, "").replace(/^[ \t]{0,3}#{1,6}[ \t]+/, ""));
+    } else {
+      const close = LAZY_FENCE_CLOSE.exec(line);
+      if (close !== null && close[1][0] === fence[0] && close[1].length >= fence.length) {
+        fence = null;
+        continue;
+      }
+      out.push(line);
+    }
+  }
+  return out.join("\n");
+}
+function estimateBubbleSize(text, { folded = false, codeHead = "" } = {}) {
   const value = typeof text === "string" ? text : "";
   let lines = 0;
   let longest = 0;
@@ -44224,7 +44251,11 @@ function estimateBubbleSize(text, { folded = false } = {}) {
   }
   lines += Math.max(1, Math.ceil(units / LAZY_LINE_UNITS));
   if (units > longest) longest = units;
-  const height = Math.min(12e3, Math.max(38, lines * LAZY_LINE_HEIGHT + LAZY_BUBBLE_PADDING + (folded ? LAZY_FOLD_CONTROL : 0)));
+  let height = Math.max(38, lines * LAZY_LINE_HEIGHT + LAZY_BUBBLE_PADDING + (folded ? LAZY_FOLD_CONTROL : 0));
+  if (typeof codeHead === "string" && codeHead !== "") {
+    height += codeHead.split("\n").length * LAZY_CODE_LINE_HEIGHT + LAZY_CODE_PADDING + (value !== "" ? LAZY_CODE_GAP : 0);
+  }
+  height = Math.min(12e3, height);
   const width = Math.min(600, Math.max(72, 24 + longest * 7));
   return { height, width };
 }
@@ -44232,7 +44263,7 @@ function estimateBubbleSize(text, { folded = false } = {}) {
 // src/client/message-jump.js
 var HIGHLIGHT_MS = 1800;
 var RECENTER_RETRY_MS = 80;
-var RECENTER_TIMEOUT_MS = 2e3;
+var RECENTER_TIMEOUT_MS = 1500;
 var HIGHLIGHT_CLASS = "bt-message-jump";
 var hasMessageId = (target) => typeof target?.messageId === "string" && target.messageId !== "";
 var messageJumpTarget = (sessionId, target) => (Number.isInteger(target?.turn) || hasMessageId(target)) && !(target.group && target.synthetic && !hasMessageId(target)) ? {
@@ -44274,6 +44305,7 @@ function findMessageRow(root, { sessionId, sessionIds, turn, snippet, synthetic,
   return matches[0] ?? (allowFallback ? preferred[0] ?? rows2[0] : void 0);
 }
 var highlights = /* @__PURE__ */ new WeakMap();
+var activeRecenter = null;
 function rowOnScreen(row) {
   if (typeof row?.getBoundingClientRect !== "function") return true;
   const rect = row.getBoundingClientRect();
@@ -44292,12 +44324,14 @@ function rowOnScreen(row) {
 }
 function highlightMessage(row, onClear) {
   highlights.get(row)?.();
+  activeRecenter?.();
   row.scrollIntoView({ block: "center", behavior: "instant" });
   row.classList.add(HIGHLIGHT_CLASS);
   let recenterObserver = null;
   let recenterTimer = 0;
   let recenterDeadline = 0;
   let recenterDone = false;
+  let cancelRecenter = null;
   const hasLazy = () => typeof row.querySelector === "function" && Boolean(row.querySelector("[data-bt-lazy]"));
   const stopRecenter = () => {
     if (recenterObserver) {
@@ -44313,6 +44347,7 @@ function highlightMessage(row, onClear) {
     if (recenterDone) return;
     recenterDone = true;
     stopRecenter();
+    if (cancelRecenter !== null && activeRecenter === cancelRecenter) activeRecenter = null;
     row.scrollIntoView({ block: "center", behavior: "instant" });
   };
   const retryRecenter = () => {
@@ -44323,13 +44358,22 @@ function highlightMessage(row, onClear) {
       return;
     }
     if (Date.now() >= recenterDeadline) {
-      recenterDone = true;
-      stopRecenter();
+      if (rowOnScreen(row)) finishRecenter();
+      else {
+        recenterDone = true;
+        stopRecenter();
+      }
       return;
     }
     recenterTimer = setTimeout(retryRecenter, RECENTER_RETRY_MS);
   };
   if (hasLazy()) {
+    cancelRecenter = () => {
+      recenterDone = true;
+      stopRecenter();
+      if (activeRecenter === cancelRecenter) activeRecenter = null;
+    };
+    activeRecenter = cancelRecenter;
     recenterDeadline = Date.now() + RECENTER_TIMEOUT_MS;
     if (typeof MutationObserver === "function") {
       recenterObserver = new MutationObserver(() => {
@@ -44341,8 +44385,7 @@ function highlightMessage(row, onClear) {
   }
   const clear = () => {
     clearTimeout(timer3);
-    recenterDone = true;
-    stopRecenter();
+    cancelRecenter?.();
     row.classList.remove(HIGHLIGHT_CLASS);
     highlights.delete(row);
     onClear?.();
@@ -84648,11 +84691,14 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
     }),
     [lazy, linked, live2, labels2, mentions, mediaSessionId, selfId, openFile, revealFolder, openPreviewUrl]
   );
-  const size = (0, import_react71.useMemo)(() => lazy ? estimateBubbleSize(shown, { folded }) : null, [lazy, shown, folded]);
-  const fallbackText = (0, import_react71.useMemo)(() => lazy ? plainSearchText(shown) : "", [lazy, shown]);
+  const size = (0, import_react71.useMemo)(() => lazy ? estimateBubbleSize(shown, { folded, codeHead }) : null, [lazy, shown, folded, codeHead]);
+  const fallbackText = (0, import_react71.useMemo)(
+    () => lazy ? [lazyFallbackText(shown), codeHead].filter(Boolean).join("\n") : "",
+    [lazy, shown, codeHead]
+  );
   (0, import_react71.useLayoutEffect)(() => {
-    rememberLazyText(bubble.current, text);
-  }, [text]);
+    rememberLazyText(bubble.current, folded ? text : shown);
+  }, [text, folded, shown]);
   const [toolsOpen, setToolsOpen] = (0, import_react71.useState)(false);
   useDismiss(toolsOpen, () => setToolsOpen(false), [row]);
   const tapTools = (event) => {
@@ -85229,9 +85275,18 @@ function GroupEvent({ prefix, room: room2, name, roster, actions }) {
 function PartLine({ time }) {
   return (0, import_react71.createElement)("div", { className: "bt-part-line", role: "separator" }, Number.isFinite(time) ? (0, import_react71.createElement)("span", null, dayLabel(time)) : null);
 }
-var scrollParent = (node) => {
+var lazyRootOverflow = (root, verified) => {
+  if (verified === void 0) return getComputedStyle(root).overflowY;
+  let overflow = verified.get(root);
+  if (overflow === void 0) {
+    overflow = getComputedStyle(root).overflowY;
+    verified.set(root, overflow);
+  }
+  return overflow;
+};
+var scrollParent = (node, verified) => {
   for (let at3 = node.parentElement; at3; at3 = at3.parentElement) {
-    if (/(auto|scroll)/.test(getComputedStyle(at3).overflowY)) return at3;
+    if (/(auto|scroll)/.test(lazyRootOverflow(at3, verified))) return at3;
   }
   return null;
 };
@@ -85246,14 +85301,13 @@ var lazyCheckScheduled = false;
 var lazyRootCheckScheduled = false;
 var lazyRootListenersBound = false;
 var lazyGlobalListenersBound = false;
-var lazySelectionQueued = false;
 var lazyPrinting = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("print").matches;
-var lazyRootUsable = (root, node) => root.isConnected !== false && (typeof root.contains !== "function" || root.contains(node)) && /(auto|scroll)/.test(getComputedStyle(root).overflowY);
-var lazyScrollRootOf = (node) => {
+var lazyRootUsable = (root, node, verified) => root.isConnected !== false && (typeof root.contains !== "function" || root.contains(node)) && /(auto|scroll)/.test(lazyRootOverflow(root, verified));
+var lazyScrollRootOf = (node, verified) => {
   if (!node) return null;
   const cached = lazyScrollRoots.get(node);
-  if (cached !== void 0 && cached.parent === node.parentElement && cached.root !== null && lazyRootUsable(cached.root, node)) return cached.root;
-  const root = scrollParent(node);
+  if (cached !== void 0 && cached.parent === node.parentElement && cached.root !== null && lazyRootUsable(cached.root, node, verified)) return cached.root;
+  const root = scrollParent(node, verified);
   lazyScrollRoots.set(node, { root, parent: node.parentElement });
   return root;
 };
@@ -85333,8 +85387,8 @@ var lazyObserve = (node, margin2, callback) => {
   };
   bind();
   const binding = {
-    checkRoot: () => {
-      const root = lazyScrollRootOf(node);
+    checkRoot: (verified) => {
+      const root = lazyScrollRootOf(node, verified);
       const nextKey = root ?? (typeof document !== "undefined" ? document : null);
       if (current2 && nextKey === current2.key) return;
       unbind();
@@ -85372,7 +85426,8 @@ var scheduleLazyCheck = (task) => {
   });
 };
 var lazyCheckRoots = () => {
-  for (const binding of lazyBindings) binding.checkRoot();
+  const verified = /* @__PURE__ */ new Map();
+  for (const binding of lazyBindings) binding.checkRoot(verified);
 };
 var scheduleLazyRootCheck = () => {
   if (lazyRootCheckScheduled) return;
@@ -85400,32 +85455,9 @@ var lazyForceRow = (row) => {
 var lazyMountAll = () => {
   for (const listener of lazyMountAllListeners) listener();
 };
-var lazySelectionRows = () => {
-  if (typeof document === "undefined" || typeof document.getSelection !== "function") return;
-  const selection = document.getSelection();
-  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
-  const rows2 = document.querySelectorAll("[data-bt-message-session]");
-  for (let i = 0; i < selection.rangeCount; i += 1) {
-    const range = selection.getRangeAt(i);
-    for (const row of rows2) {
-      if (!row.querySelector?.("[data-bt-lazy]")) continue;
-      if (typeof range.intersectsNode === "function" && range.intersectsNode(row)) lazyForceRow(row);
-    }
-  }
-};
 var lazyBindGlobalListeners = () => {
   if (lazyGlobalListenersBound || typeof document === "undefined") return;
   lazyGlobalListenersBound = true;
-  document.addEventListener("selectionchange", () => {
-    if (lazySelectionQueued) return;
-    lazySelectionQueued = true;
-    const run2 = () => {
-      lazySelectionQueued = false;
-      lazySelectionRows();
-    };
-    if (typeof requestAnimationFrame === "function") requestAnimationFrame(run2);
-    else run2();
-  });
   document.addEventListener("focusin", (event) => {
     const row = event.target?.closest?.("[data-bt-message-session]");
     if (row?.querySelector?.("[data-bt-lazy]")) lazyForceRow(row);
@@ -85433,7 +85465,7 @@ var lazyBindGlobalListeners = () => {
   if (typeof window !== "undefined") {
     window.addEventListener("beforeprint", () => {
       lazyPrinting = true;
-      lazyMountAll();
+      (0, import_react_dom13.flushSync)(lazyMountAll);
     });
     window.addEventListener("afterprint", () => {
       lazyPrinting = false;
@@ -85443,20 +85475,20 @@ var lazyBindGlobalListeners = () => {
       if (media?.matches) lazyPrinting = true;
       media?.addEventListener?.("change", (event) => {
         lazyPrinting = event.matches;
-        if (event.matches) lazyMountAll();
+        if (event.matches) (0, import_react_dom13.flushSync)(lazyMountAll);
       });
     }
   }
 };
 function useNearViewport(ref, { eager = false, margin: margin2 = 800 } = {}) {
-  const bypass = eager || lazyPrinting || typeof IntersectionObserver !== "function" || typeof document === "undefined" || (document.documentElement?.clientHeight ?? 0) === 0 || document.documentElement?.dataset?.dsbDesktop !== void 0;
-  const [state, setState] = (0, import_react71.useState)(() => ({ mounted: bypass, visible: bypass }));
+  const ungated = eager || typeof IntersectionObserver !== "function" || typeof document === "undefined" || (document.documentElement?.clientHeight ?? 0) === 0 || document.documentElement?.dataset?.dsbDesktop !== void 0;
+  const [state, setState] = (0, import_react71.useState)(() => ({ mounted: ungated || lazyPrinting, visible: false }));
   (0, import_react71.useLayoutEffect)(() => {
     const node = ref.current;
     if (!node) return void 0;
     const rowNode = node.closest?.("[data-bt-message-session]") ?? node;
-    if (bypass || lazyForced.has(rowNode)) {
-      setState((prev) => prev.mounted && prev.visible ? prev : { mounted: true, visible: true });
+    if (ungated) {
+      setState((prev) => prev.mounted && !prev.visible ? prev : { mounted: true, visible: false });
       return void 0;
     }
     let cancelled = false;
@@ -85480,16 +85512,13 @@ function useNearViewport(ref, { eager = false, margin: margin2 = 800 } = {}) {
     };
     const task = (lastByFlow, rootRects) => {
       if (cancelled) return;
-      if (lazyIsLastMessageRow(node, lastByFlow)) {
-        mountVisible();
-        return;
-      }
-      if (lazyWithinMargin(node, margin2, rootRects)) mountVisible();
       if (!stopObserve) stopObserve = lazyObserve(node, margin2, onIntersect);
+      if (lazyForced.has(rowNode) || lazyIsLastMessageRow(node, lastByFlow) || lazyWithinMargin(node, margin2, rootRects)) mountVisible();
     };
     lazyForceListeners.add(onForce);
     lazyMountAllListeners.add(mountOnly);
     lazyBindGlobalListeners();
+    if (lazyForced.has(rowNode)) mountVisible();
     scheduleLazyCheck(task);
     return () => {
       cancelled = true;
@@ -85498,7 +85527,7 @@ function useNearViewport(ref, { eager = false, margin: margin2 = 800 } = {}) {
       lazyMountAllListeners.delete(mountOnly);
       stopObserve?.();
     };
-  }, [bypass, margin2]);
+  }, [ungated, margin2]);
   return state;
 }
 function MaskedUserInline({ text, spans, revealed: controlledRevealed = null, onToggle = null }) {
@@ -85609,8 +85638,11 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   const area = foldArea(body, code, codeHead, actions, uiPlaceholder);
   const attachments = hasRich ? renderUserAttachments(row) : null;
   const showBubble = Boolean(hasBody || code !== void 0 || uiPlaceholder !== void 0 || !hasRich && (row.images || fileNames));
-  const size = (0, import_react71.useMemo)(() => lazy ? estimateBubbleSize(shown, { folded }) : null, [lazy, shown, folded]);
-  const fallbackText = (0, import_react71.useMemo)(() => lazy && hasBody ? plainSearchText(shown) : "", [lazy, hasBody, shown]);
+  const size = (0, import_react71.useMemo)(() => lazy ? estimateBubbleSize(shown, { folded, codeHead }) : null, [lazy, shown, folded, codeHead]);
+  const fallbackText = (0, import_react71.useMemo)(
+    () => lazy && (hasBody || code !== void 0) ? [lazyFallbackText(shown), codeHead].filter(Boolean).join("\n") : "",
+    [lazy, hasBody, code, shown, codeHead]
+  );
   (0, import_react71.useLayoutEffect)(() => {
     rememberLazyText(bubbleRef.current, fullText);
   }, [fullText]);

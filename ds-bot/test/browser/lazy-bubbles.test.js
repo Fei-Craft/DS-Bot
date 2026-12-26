@@ -66,6 +66,19 @@ const getBundle = () => (bundlePromise ??= build({
 
       window.__MD_MOUNTS__ = 0
       window.__lazy = { findMessageRow, highlightMessage, jumpToMountedMessage, messageJumpTarget }
+      window.__mountBubbles = (props, options = {}) => {
+        const host = document.createElement('div')
+        host.id = options.id || 'bubbles-host'
+        if (options.spacerHeight) {
+          const spacer = document.createElement('div')
+          spacer.style.height = options.spacerHeight + 'px'
+          document.body.appendChild(spacer)
+        }
+        document.body.appendChild(host)
+        const root = createRoot(host)
+        flushSync(() => { root.render(h(Bubbles, props)) })
+        return root
+      }
       window.__mountExchange = (entries) => {
         const host = document.createElement('div')
         host.id = 'exchange-host'
@@ -193,7 +206,7 @@ test('only bubbles near the viewport and the newest row render Markdown; scrolli
         timing: window.__timing,
         lazy: document.querySelectorAll('.bt-bubble[data-bt-lazy], .bt-ububble[data-bt-lazy]').length,
         rendered: document.querySelectorAll('.bt-bubble[data-bt-rendered], .bt-ububble[data-bt-rendered]').length,
-        lastRendered: !!row(lastTurn)?.querySelector('.bt-bubble[data-bt-rendered], .bt-ububble[data-bt-rendered]'),
+        lastMounted: !!row(lastTurn)?.querySelector('.bt-md') && !row(lastTurn)?.querySelector('[data-bt-lazy]'),
         lazyOffscreen: !!row(lazyTurn)?.querySelector('.bt-bubble[data-bt-lazy], .bt-ububble[data-bt-lazy]'),
         lazyOffscreenHasMarkdown: !!row(lazyTurn)?.querySelector('.bt-md'),
         lazyAriaHidden: row(lazyTurn)?.querySelector('.bt-bubble[data-bt-lazy], .bt-ububble[data-bt-lazy]')?.getAttribute('aria-hidden') ?? null,
@@ -202,7 +215,7 @@ test('only bubbles near the viewport and the newest row render Markdown; scrolli
           const bubble = row(lazyTurn)?.querySelector('.bt-bubble[data-bt-lazy], .bt-ububble[data-bt-lazy]')
           return bubble ? getComputedStyle(bubble).backgroundColor : null
         })(),
-        liveRendered: !!document.querySelector('#live-row .bt-bubble[data-bt-rendered] .bt-md'),
+        liveMounted: !!document.querySelector('#live-row .bt-bubble .bt-md') && !document.querySelector('#live-row [data-bt-lazy]'),
         liveOffscreen: document.querySelector('#live-row').getBoundingClientRect().top > window.innerHeight,
         totalRows: document.querySelectorAll('[data-bt-message-session]').length,
       }
@@ -210,37 +223,41 @@ test('only bubbles near the viewport and the newest row render Markdown; scrolli
     t.diagnostic(`initial: ${initial.mounts} MarkdownText mounts of ${initial.totalRows} rows, ${initial.lazy} lazy, ${initial.rendered} rendered, sync ${initial.timing.syncMs.toFixed(1)}ms, settled ${initial.timing.settledMs.toFixed(1)}ms`)
     assert.ok(initial.mounts > 0 && initial.mounts < 60, `only near + last rows mount, got ${initial.mounts}`)
     assert.ok(initial.lazy > 100, `most rows stay lazy, got ${initial.lazy}`)
-    assert.equal(initial.lastRendered, true, 'the newest message row always renders')
+    assert.equal(initial.lastMounted, true, 'the newest message row always mounts')
     assert.equal(initial.lazyOffscreen, true, 'an offscreen row keeps a lazy placeholder')
     assert.equal(initial.lazyOffscreenHasMarkdown, false, 'a lazy row mounts no MarkdownText')
     assert.equal(initial.lazyAriaHidden, null, 'a lazy placeholder is not hidden from assistive tech')
     assert.ok(initial.lazyFallback.includes('needle-turn-50'), `a lazy row exposes a readable plain-text fallback, got ${JSON.stringify(initial.lazyFallback)}`)
     assert.equal(initial.lazyBackground, 'rgba(0, 0, 0, 0)', 'a lazy placeholder paints no bubble background')
-    assert.equal(initial.liveRendered, true, 'the live streaming bubble always renders')
+    assert.equal(initial.liveMounted, true, 'the live streaming bubble always mounts')
     assert.equal(initial.liveOffscreen, true, 'the live bubble is far outside the viewport')
 
-    // A text selection intersecting a lazy row forces it to mount so copy/quote keeps its text.
-    const selected = await tab.evaluate(() => {
-      const row = document.querySelector('[data-bt-message-turn="50"]')
-      const bubble = row?.querySelector('.bt-bubble[data-bt-lazy], .bt-ububble[data-bt-lazy]')
-      const fallback = bubble?.querySelector('.bt-lazy-fallback')
-      if (!fallback) return { hadLazy: !!bubble, hadFallback: false }
+    // Select-all / cross-row selection keeps the lazy placeholders mounted as visible
+    // fallback text: no bulk mount and the selection is not lost when DOM is replaced.
+    const selected = await tab.evaluate(async () => {
+      const flow = document.getElementById('flow')
       const range = document.createRange()
-      range.selectNodeContents(fallback)
+      range.selectNodeContents(flow)
       const selection = window.getSelection()
       selection.removeAllRanges()
       selection.addRange(range)
       document.dispatchEvent(new Event('selectionchange'))
-      return { hadLazy: true, hadFallback: true }
-    })
-    assert.equal(selected.hadLazy, true, 'the selection target starts lazy')
-    assert.equal(selected.hadFallback, true, 'the lazy selection target has a fallback text node')
-    await tab.waitForFunction(() => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      await window.__idle()
       const row = document.querySelector('[data-bt-message-turn="50"]')
-      return !!row && !row.querySelector('[data-bt-lazy]') && !!row.querySelector('.bt-md')
-    }, null, { timeout: 5000 })
-    await tab.evaluate(() => window.getSelection().removeAllRanges())
-    assert.equal(await tab.evaluate(() => !!document.querySelector('[data-bt-message-turn="50"] .bt-md')), true, 'selection intersecting a lazy row mounts its Markdown')
+      const result = {
+        lazyCount: document.querySelectorAll('.bt-bubble[data-bt-lazy], .bt-ububble[data-bt-lazy]').length,
+        stillLazy: !!row?.querySelector('.bt-bubble[data-bt-lazy], .bt-ububble[data-bt-lazy]'),
+        collapsed: selection.isCollapsed,
+        hasNeedle: selection.toString().includes('needle-turn-50'),
+      }
+      selection.removeAllRanges()
+      return result
+    })
+    assert.equal(selected.stillLazy, true, 'select-all keeps the lazy placeholder without forcing a bulk mount')
+    assert.equal(selected.lazyCount, initial.lazy, 'cross-row selection does not mount lazy bubbles')
+    assert.equal(selected.collapsed, false, 'the selection stays active after selectionchange')
+    assert.ok(selected.hasNeedle, 'selection text includes the lazy fallback plain text')
 
     // Scrolling an old message into view mounts it.
     const beforeScroll = await tab.evaluate(() => window.__MD_MOUNTS__)
@@ -407,6 +424,47 @@ test('only bubbles near the viewport and the newest row render Markdown; scrolli
     await tab.evaluate(() => document.querySelector('[data-bt-message-turn="100"]').scrollIntoView({ block: 'center' }))
     await tab.waitForFunction(() => !!document.querySelector('[data-bt-message-turn="100"] .bt-bubble[data-bt-rendered], [data-bt-message-turn="100"] .bt-ububble[data-bt-rendered]'), null, { timeout: 5000 })
     assert.equal(await tab.evaluate(() => document.querySelector('[data-bt-message-turn="100"] .bt-md')?.dataset.mountMarker === 'kept'), true, 'scrolling back reuses the mounted bubble instead of remounting it')
+
+    // P1 regression: the newest row mounts eagerly but is still observed, so scrolling it
+    // far away drops data-bt-rendered and restores content-visibility:auto while keeping Markdown.
+    await tab.evaluate(() => {
+      const scroller = document.getElementById('scroller')
+      scroller.scrollTop = scroller.scrollHeight
+    })
+    await tab.waitForFunction(() => !!document.querySelector('[data-bt-message-turn="180"] [data-bt-rendered]'), null, { timeout: 5000 })
+    await tab.evaluate(() => window.__idle())
+    const lastAtBottom = await tab.evaluate(() => {
+      const bubble = document.querySelector('[data-bt-message-turn="180"] .bt-bubble, [data-bt-message-turn="180"] .bt-ububble')
+      return {
+        rendered: !!bubble?.hasAttribute('data-bt-rendered'),
+        contentVisibility: bubble ? getComputedStyle(bubble).contentVisibility : null,
+      }
+    })
+    assert.equal(lastAtBottom.rendered, true, 'scrolling to the newest row marks it rendered')
+    assert.equal(lastAtBottom.contentVisibility, 'visible', 'the newest row near the viewport stays content-visibility:visible')
+    await tab.evaluate(() => {
+      // Move the newest row out of the CSS newest-12 window so data-bt-rendered alone governs it.
+      const flow = document.getElementById('flow')
+      for (let i = 0; i < 12; i += 1) flow.appendChild(document.createElement('div'))
+      const scroller = document.getElementById('scroller')
+      scroller.scrollTop = 0
+    })
+    await tab.waitForFunction(() => !document.querySelector('[data-bt-message-turn="180"] [data-bt-rendered]'), null, { timeout: 5000 })
+    await tab.evaluate(() => window.__idle())
+    const lastOffscreen = await tab.evaluate(() => {
+      const row = document.querySelector('[data-bt-message-turn="180"]')
+      const bubble = row?.querySelector('.bt-bubble, .bt-ububble')
+      return {
+        lazy: !!row?.querySelector('[data-bt-lazy]'),
+        mounted: !!row?.querySelector('.bt-md'),
+        rendered: !!bubble?.hasAttribute('data-bt-rendered'),
+        contentVisibility: bubble ? getComputedStyle(bubble).contentVisibility : null,
+      }
+    })
+    assert.equal(lastOffscreen.lazy, false, 'the newest row stays mounted after scrolling away')
+    assert.equal(lastOffscreen.mounted, true, 'the newest row keeps its Markdown after scrolling away')
+    assert.equal(lastOffscreen.rendered, false, 'an offscreen newest row drops data-bt-rendered')
+    assert.equal(lastOffscreen.contentVisibility, 'auto', 'an offscreen newest row restores content-visibility:auto')
     assert.deepEqual(pageErrors, [], 'lazy bubble page must not throw during scrolling or jumping')
   } finally {
     await tab.close()
@@ -440,14 +498,20 @@ test('DS Bot Desktop keeps every bubble eager', async (t) => {
       lazy: document.querySelectorAll('.bt-bubble[data-bt-lazy], .bt-ububble[data-bt-lazy]').length,
       rendered: document.querySelectorAll('.bt-bubble[data-bt-rendered], .bt-ububble[data-bt-rendered]').length,
       totalRows: document.querySelectorAll('[data-bt-message-session]').length,
-      lastRendered: !!document.querySelector(`[data-bt-message-turn="${lastTurn}"] .bt-bubble[data-bt-rendered]`),
-      liveRendered: !!document.querySelector('#live-row .bt-bubble[data-bt-rendered] .bt-md'),
+      lastMounted: !!document.querySelector(`[data-bt-message-turn="${lastTurn}"] .bt-md`) && !document.querySelector(`[data-bt-message-turn="${lastTurn}"] [data-bt-lazy]`),
+      liveMounted: !!document.querySelector('#live-row .bt-bubble .bt-md') && !document.querySelector('#live-row [data-bt-lazy]'),
+      turn50ContentVisibility: (() => {
+        const bubble = document.querySelector('[data-bt-message-turn="50"] .bt-bubble, [data-bt-message-turn="50"] .bt-ububble')
+        return bubble ? getComputedStyle(bubble).contentVisibility : null
+      })(),
     }), ROWS)
     t.diagnostic(`desktop: ${desktop.mounts} MarkdownText mounts of ${desktop.totalRows} rows, ${desktop.lazy} lazy, ${desktop.rendered} rendered`)
     assert.equal(desktop.lazy, 0, 'desktop bypasses lazy placeholders entirely')
+    assert.equal(desktop.rendered, 0, 'desktop rows never output data-bt-rendered')
     assert.ok(desktop.mounts >= ROWS, `desktop renders every message eagerly, got ${desktop.mounts}`)
-    assert.equal(desktop.lastRendered, true, 'the newest message row renders')
-    assert.equal(desktop.liveRendered, true, 'the live streaming bubble renders')
+    assert.equal(desktop.lastMounted, true, 'the newest message row mounts')
+    assert.equal(desktop.liveMounted, true, 'the live streaming bubble mounts')
+    assert.equal(desktop.turn50ContentVisibility, 'auto', 'desktop offscreen rows keep content-visibility:auto')
     assert.deepEqual(pageErrors, [], 'desktop page must not throw')
   } finally {
     await tab.close()
@@ -475,6 +539,15 @@ test('lazy placeholders keep readable text in print and beforeprint mounts pendi
     await tab.addScriptTag({ content: bundle })
     await tab.waitForFunction(() => window.__ready === true, null, { timeout: 15000 })
     await tab.evaluate(() => window.__idle())
+    // beforeprint must commit the mounted state synchronously: a print snapshot taken in
+    // the same task sees no lazy placeholders left.
+    const beforePrintLazy = await tab.evaluate(() => {
+      window.dispatchEvent(new Event('beforeprint'))
+      const remaining = document.querySelectorAll('[data-bt-lazy]').length
+      window.dispatchEvent(new Event('afterprint'))
+      return remaining
+    })
+    assert.equal(beforePrintLazy, 0, 'beforeprint synchronously mounts every lazy row')
     await tab.emulateMedia({ media: 'print' })
     await tab.waitForTimeout(120)
     const printCss = await tab.evaluate(() => {
@@ -519,9 +592,7 @@ test('lazy placeholders keep readable text in print and beforeprint mounts pendi
     if (printState.fallbackPresent) assert.ok(printState.fallbackText.includes('needle-turn-50'))
     else assert.ok(printState.markdownPresent && printState.markdownText.includes('needle-turn-50'), 'printed lazy row shows its text')
     await tab.emulateMedia({ media: 'screen' })
-    await tab.evaluate(() => window.dispatchEvent(new Event('beforeprint')))
-    await tab.waitForFunction(() => document.querySelectorAll('[data-bt-lazy]').length === 0, null, { timeout: 5000 })
-    assert.equal(await tab.evaluate(() => document.querySelectorAll('[data-bt-lazy]').length), 0, 'beforeprint mounts every lazy row')
+    assert.equal(await tab.evaluate(() => document.querySelectorAll('[data-bt-lazy]').length), 0, 'lazy rows stay mounted after printing')
     assert.deepEqual(pageErrors, [], 'print/beforeprint must not throw')
   } finally {
     await tab.close()
@@ -710,6 +781,188 @@ test('lazy jump recentering waits for mount and centers the target instead of en
     assert.ok(result.rowHeight >= 1500, `the target grew after mounting, got ${result.rowHeight}`)
     assert.ok(result.centerDelta < 80, `the mounted row stays centered, delta=${result.centerDelta}`)
     assert.deepEqual(pageErrors, [], 'lazy jump recentering must not throw')
+  } finally {
+    await tab.close()
+    await browser.close()
+  }
+})
+
+test('lazy jump recentering still centers a multi-bubble row when a sibling bubble stays lazy', async (t) => {
+  let browser
+  try {
+    browser = await launchBrowser()
+  } catch (error) {
+    if (!process.env.CI && /not found|doesn't exist|not installed/i.test(error.message)) {
+      t.skip('Chromium or Chrome is required for the lazy bubble browser regression')
+      return
+    }
+    throw error
+  }
+  const bundle = await getBundle()
+  const tab = await browser.newPage({ viewport: VIEWPORT })
+  const pageErrors = []
+  tab.on('pageerror', error => pageErrors.push(error))
+  try {
+    await tab.setContent('<!doctype html><html><head></head><body><div id="root"></div></body></html>')
+    await tab.addScriptTag({ content: bundle })
+    await tab.waitForFunction(() => window.__ready === true, null, { timeout: 15000 })
+    await tab.evaluate(() => window.__idle())
+    const result = await tab.evaluate(async () => {
+      const scroller = document.getElementById('scroller')
+      const row = document.createElement('div')
+      row.setAttribute('data-bt-message-session', 's1')
+      row.setAttribute('data-bt-message-turn', '9998')
+      row.className = 'bt-msg'
+      const line = document.createElement('div')
+      line.className = 'bt-msg-line'
+      const mounted = document.createElement('div')
+      mounted.className = 'bt-bubble'
+      mounted.style.height = '1600px'
+      mounted.style.width = '480px'
+      const lazy = document.createElement('div')
+      lazy.className = 'bt-bubble'
+      lazy.setAttribute('data-bt-lazy', '')
+      lazy.style.setProperty('--bt-lazy-height', '400px')
+      lazy.style.setProperty('--bt-lazy-width', '480px')
+      line.appendChild(mounted)
+      line.appendChild(lazy)
+      row.appendChild(line)
+      const spacer = document.createElement('div')
+      spacer.style.height = '4000px'
+      scroller.appendChild(row)
+      scroller.appendChild(spacer)
+      let scrollCalls = 0
+      const original = row.scrollIntoView.bind(row)
+      row.scrollIntoView = (...args) => { scrollCalls += 1; original(...args) }
+      window.__lazy.highlightMessage(row)
+      const firstCalls = scrollCalls
+      await new Promise(resolve => setTimeout(resolve, 400))
+      const callsAt400 = scrollCalls
+      const deadline = performance.now() + 3000
+      while (scrollCalls < 2 && performance.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 20))
+      }
+      const rect = row.getBoundingClientRect()
+      const view = scroller.getBoundingClientRect()
+      const centerDelta = Math.abs((rect.top + rect.height / 2) - (view.top + view.height / 2))
+      return { firstCalls, callsAt400, callsAfterDeadline: scrollCalls, centerDelta, rowHeight: rect.height }
+    })
+    assert.equal(result.firstCalls, 1, 'highlighting starts with one scrollIntoView')
+    assert.equal(result.callsAt400, 1, 'recentering keeps waiting while the sibling bubble is still lazy')
+    assert.ok(result.callsAfterDeadline >= 2, 'the deadline still centers the row when a sibling stays lazy')
+    assert.ok(result.rowHeight >= 1500, `the mounted sibling keeps its height, got ${result.rowHeight}`)
+    assert.ok(result.centerDelta < 80, `the row is centered at the deadline, delta=${result.centerDelta}`)
+    assert.deepEqual(pageErrors, [], 'multi-bubble lazy recentering must not throw')
+  } finally {
+    await tab.close()
+    await browser.close()
+  }
+})
+
+test('a file-backed bubble expanded with Show all is searchable by its loaded tail text', async (t) => {
+  let browser
+  try {
+    browser = await launchBrowser()
+  } catch (error) {
+    if (!process.env.CI && /not found|doesn't exist|not installed/i.test(error.message)) {
+      t.skip('Chromium or Chrome is required for the lazy bubble browser regression')
+      return
+    }
+    throw error
+  }
+  const bundle = await getBundle()
+  const tab = await browser.newPage({ viewport: VIEWPORT })
+  const pageErrors = []
+  tab.on('pageerror', error => pageErrors.push(error))
+  try {
+    await tab.setContent('<!doctype html><html><head></head><body><div id="root"></div></body></html>')
+    await tab.addScriptTag({ content: bundle })
+    await tab.waitForFunction(() => window.__ready === true, null, { timeout: 15000 })
+    await tab.evaluate(() => window.__idle())
+    const result = await tab.evaluate(async () => {
+      const full = 'prefix-only-start ' + 'body '.repeat(600) + ' TAIL-UNIQUE-SNIPPET-4356'
+      const prefix = full.slice(0, 140)
+      const roster = { bots: [], byId: { s1: { id: 's1', name: 'Bot', color: 'gray' } }, roomsById: {}, prefs: {} }
+      const actions = { openSession() {}, openFile() {}, toggleReaction() {}, reportError() {} }
+      window.__mountBubbles({
+        texts: [prefix], roster, selfId: 's1', actions, sessionId: 's1', turn: 2001, msgKey: 'whole-key', eager: true,
+        whole: { length: full.length, displayLength: full.length, load: async () => ({ text: full, whole: true }) },
+      }, { id: 'bubbles-host' })
+      await window.__idle()
+      const host = document.getElementById('bubbles-host')
+      const target = window.__lazy.messageJumpTarget('s1', { turn: 2001, snippet: 'TAIL-UNIQUE-SNIPPET-4356', role: 'response' })
+      const before = window.__lazy.findMessageRow(host, target, false)
+      const more = host.querySelector('.bt-more')
+      const hadMore = !!more
+      if (more) more.click()
+      await new Promise((resolve) => {
+        const wait = () => {
+          if (host.querySelector('.bt-md')?.textContent.includes('TAIL-UNIQUE-SNIPPET-4356')) resolve()
+          else setTimeout(wait, 20)
+        }
+        wait()
+      })
+      await window.__idle()
+      const after = window.__lazy.findMessageRow(host, target, false)
+      return {
+        hadMore,
+        beforeTurn: before?.getAttribute('data-bt-message-turn') ?? null,
+        afterTurn: after?.getAttribute('data-bt-message-turn') ?? null,
+        expanded: host.querySelector('.bt-md')?.textContent.includes('TAIL-UNIQUE-SNIPPET-4356') ?? false,
+      }
+    })
+    assert.equal(result.hadMore, true, 'the long file-backed message starts folded with Show all')
+    assert.equal(result.beforeTurn, null, 'the loaded tail is not searchable before Show all')
+    assert.equal(result.expanded, true, 'Show all renders the whole loaded message')
+    assert.equal(result.afterTurn, '2001', 'findMessageRow matches the expanded tail text after Show all')
+    assert.deepEqual(pageErrors, [], 'file-backed Show all search must not throw')
+  } finally {
+    await tab.close()
+    await browser.close()
+  }
+})
+
+test('a folded code-fence placeholder reserves the preview height and keeps its code in the fallback', async (t) => {
+  let browser
+  try {
+    browser = await launchBrowser()
+  } catch (error) {
+    if (!process.env.CI && /not found|doesn't exist|not installed/i.test(error.message)) {
+      t.skip('Chromium or Chrome is required for the lazy bubble browser regression')
+      return
+    }
+    throw error
+  }
+  const bundle = await getBundle()
+  const tab = await browser.newPage({ viewport: VIEWPORT })
+  const pageErrors = []
+  tab.on('pageerror', error => pageErrors.push(error))
+  try {
+    await tab.setContent('<!doctype html><html><head></head><body><div id="root"></div></body></html>')
+    await tab.addScriptTag({ content: bundle })
+    await tab.waitForFunction(() => window.__ready === true, null, { timeout: 15000 })
+    await tab.evaluate(() => window.__idle())
+    const result = await tab.evaluate(async () => {
+      const lines = Array.from({ length: 60 }, (_, i) => 'CODE_HEAD_LINE_' + i + ' = ' + i)
+      const text = '```js\n' + lines.join('\n') + '\n```'
+      const roster = { bots: [], byId: { s1: { id: 's1', name: 'Bot', color: 'gray' } }, roomsById: {}, prefs: {} }
+      const actions = { openSession() {}, openFile() {}, toggleReaction() {}, reportError() {} }
+      window.__mountBubbles({
+        texts: [text], roster, selfId: 's1', actions, sessionId: 's1', turn: 3001, msgKey: 'code-key',
+      }, { id: 'code-host', spacerHeight: 5000 })
+      await window.__idle()
+      const host = document.getElementById('code-host')
+      const bubble = host.querySelector('.bt-bubble')
+      return {
+        lazy: !!bubble?.hasAttribute('data-bt-lazy'),
+        height: bubble ? parseFloat(getComputedStyle(bubble).height) : 0,
+        fallback: bubble?.querySelector('.bt-lazy-fallback')?.textContent ?? '',
+      }
+    })
+    assert.equal(result.lazy, true, 'an offscreen folded code bubble stays lazy')
+    assert.ok(result.height > 150, `the placeholder reserves the folded code preview height, got ${result.height}`)
+    assert.ok(result.fallback.includes('CODE_HEAD_LINE_0'), `the lazy fallback includes the preview code, got ${JSON.stringify(result.fallback)}`)
+    assert.deepEqual(pageErrors, [], 'folded code placeholder must not throw')
   } finally {
     await tab.close()
     await browser.close()

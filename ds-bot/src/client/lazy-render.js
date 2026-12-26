@@ -7,6 +7,9 @@ const LAZY_LINE_UNITS = 78
 const LAZY_LINE_HEIGHT = 24
 const LAZY_BUBBLE_PADDING = 14
 const LAZY_FOLD_CONTROL = 30
+const LAZY_CODE_LINE_HEIGHT = 20
+const LAZY_CODE_PADDING = 20
+const LAZY_CODE_GAP = 6
 
 const lazyTexts = new WeakMap()
 
@@ -41,7 +44,35 @@ export function plainSearchText(text) {
     .replace(/`/g, '')
 }
 
-export function estimateBubbleSize(text, { folded = false } = {}) {
+// Lossless plain text for a lazy placeholder: what the user selects/copies and assistive
+// tech reads. Fence lines are dropped, code lines stay verbatim, and outside fences only
+// link/image targets and heading/quote prefixes are stripped (never `*`, `_`, list
+// numbers or backticks).
+const LAZY_FENCE_OPEN = /^[ \t]{0,3}(`{3,}|~{3,})/
+const LAZY_FENCE_CLOSE = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/
+
+export function lazyFallbackText(text) {
+  const out = []
+  let fence = null
+  for (const line of String(text ?? '').split('\n')) {
+    if (fence === null) {
+      const open = LAZY_FENCE_OPEN.exec(line)
+      if (open !== null) { fence = open[1]; continue }
+      out.push(line
+        .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .replace(/^[ \t]{0,3}(?:>[ \t]?)+/, '')
+        .replace(/^[ \t]{0,3}#{1,6}[ \t]+/, ''))
+    } else {
+      const close = LAZY_FENCE_CLOSE.exec(line)
+      if (close !== null && close[1][0] === fence[0] && close[1].length >= fence.length) { fence = null; continue }
+      out.push(line)
+    }
+  }
+  return out.join('\n')
+}
+
+export function estimateBubbleSize(text, { folded = false, codeHead = '' } = {}) {
   const value = typeof text === 'string' ? text : ''
   let lines = 0
   let longest = 0
@@ -57,7 +88,12 @@ export function estimateBubbleSize(text, { folded = false } = {}) {
   }
   lines += Math.max(1, Math.ceil(units / LAZY_LINE_UNITS))
   if (units > longest) longest = units
-  const height = Math.min(12000, Math.max(38, lines * LAZY_LINE_HEIGHT + LAZY_BUBBLE_PADDING + (folded ? LAZY_FOLD_CONTROL : 0)))
+  let height = Math.max(38, lines * LAZY_LINE_HEIGHT + LAZY_BUBBLE_PADDING + (folded ? LAZY_FOLD_CONTROL : 0))
+  if (typeof codeHead === 'string' && codeHead !== '') {
+    height += codeHead.split('\n').length * LAZY_CODE_LINE_HEIGHT + LAZY_CODE_PADDING
+      + (value !== '' ? LAZY_CODE_GAP : 0)
+  }
+  height = Math.min(12000, height)
   const width = Math.min(600, Math.max(72, 24 + longest * 7))
   return { height, width }
 }

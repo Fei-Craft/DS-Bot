@@ -2,7 +2,7 @@ import { plainSearchText, rowSearchText } from './lazy-render.js'
 
 const HIGHLIGHT_MS = 1800
 const RECENTER_RETRY_MS = 80
-const RECENTER_TIMEOUT_MS = 2000
+const RECENTER_TIMEOUT_MS = 1500
 const HIGHLIGHT_CLASS = 'bt-message-jump'
 
 const hasMessageId = target => typeof target?.messageId === 'string' && target.messageId !== ''
@@ -62,6 +62,7 @@ export function findMessageRow(root, { sessionId, sessionIds, turn, snippet, syn
 }
 
 const highlights = new WeakMap()
+let activeRecenter = null
 
 function rowOnScreen(row) {
   if (typeof row?.getBoundingClientRect !== 'function') return true
@@ -82,12 +83,14 @@ function rowOnScreen(row) {
 
 export function highlightMessage(row, onClear) {
   highlights.get(row)?.()
+  activeRecenter?.()
   row.scrollIntoView({ block: 'center', behavior: 'instant' })
   row.classList.add(HIGHLIGHT_CLASS)
   let recenterObserver = null
   let recenterTimer = 0
   let recenterDeadline = 0
   let recenterDone = false
+  let cancelRecenter = null
   const hasLazy = () => typeof row.querySelector === 'function' && Boolean(row.querySelector('[data-bt-lazy]'))
   const stopRecenter = () => {
     if (recenterObserver) { recenterObserver.disconnect(); recenterObserver = null }
@@ -97,16 +100,27 @@ export function highlightMessage(row, onClear) {
     if (recenterDone) return
     recenterDone = true
     stopRecenter()
+    if (cancelRecenter !== null && activeRecenter === cancelRecenter) activeRecenter = null
     row.scrollIntoView({ block: 'center', behavior: 'instant' })
   }
   const retryRecenter = () => {
     recenterTimer = 0
     if (recenterDone) return
     if (!hasLazy() && rowOnScreen(row)) { finishRecenter(); return }
-    if (Date.now() >= recenterDeadline) { recenterDone = true; stopRecenter(); return }
+    if (Date.now() >= recenterDeadline) {
+      if (rowOnScreen(row)) finishRecenter()
+      else { recenterDone = true; stopRecenter() }
+      return
+    }
     recenterTimer = setTimeout(retryRecenter, RECENTER_RETRY_MS)
   }
   if (hasLazy()) {
+    cancelRecenter = () => {
+      recenterDone = true
+      stopRecenter()
+      if (activeRecenter === cancelRecenter) activeRecenter = null
+    }
+    activeRecenter = cancelRecenter
     recenterDeadline = Date.now() + RECENTER_TIMEOUT_MS
     if (typeof MutationObserver === 'function') {
       recenterObserver = new MutationObserver(() => {
@@ -118,8 +132,7 @@ export function highlightMessage(row, onClear) {
   }
   const clear = () => {
     clearTimeout(timer)
-    recenterDone = true
-    stopRecenter()
+    cancelRecenter?.()
     row.classList.remove(HIGHLIGHT_CLASS)
     highlights.delete(row)
     onClear?.()

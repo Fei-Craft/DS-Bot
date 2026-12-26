@@ -114,6 +114,7 @@ test('every --bt-* CSS variable referenced in client styles is defined or an all
     '--bt-fx-blur-5', '--bt-fx-blur-6', '--bt-browser-bar', '--bt-col-w',
     '--bt-tint', '--bt-bg', '--bt-fg', '--bt-ink-mix', '--bt-ring',
     '--bt-hue', '--bt-im-', '--bt-effort-p', '--bt-dot-p',
+    '--bt-lazy-height', '--bt-lazy-width',
     '--bt-skin-sidebar', '--bt-skin-main', '--bt-skin-card',
   ])
   const used = new Map()
