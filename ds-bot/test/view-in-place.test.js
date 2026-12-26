@@ -308,6 +308,15 @@ test('an update in a turn taken over after a reload stays in place when its call
   assert.deepEqual(web(), ['2', null])
 })
 
+test('a refused call whose log entry has no call id draws nothing', async (t) => {
+  const { rt } = await bot(t)
+  const update = { view_id: 'report', base_revision: 4, view: metric(1) }
+  assert.deepEqual(rt.displayItems('s1', [
+    { type: 'tool/call', seq: 1, time: 1001, data: { name: 'show_view', turn: 1, arguments: update } },
+    { type: 'tool/result', seq: 2, time: 1002, data: { turn: 1, message: { content: [{ type: 'text', text: 'View "report" is at revision 2, not 4.' }] } } },
+  ]), [])
+})
+
 test('a refused call without a step does not draw the card again', async (t) => {
   const { show, web } = await bot(t)
   await show(1, 'call_0', { view_id: 'report', view: metric(1) })

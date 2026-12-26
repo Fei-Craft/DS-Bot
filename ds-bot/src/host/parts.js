@@ -8035,7 +8035,7 @@ export function install(rt) {
           if (vid !== '' && left !== undefined) {
             viewSnapshots.set(vid, { ...left.shown, revision: (viewSnapshots.get(vid)?.revision ?? 0) + 1, ...(left.source !== undefined ? { source: left.source } : {}) })
           }
-          if (savedResolved === null) continue
+          if (refused || savedResolved === null) continue
           const resolved = savedResolved !== undefined ? { shown: savedResolved } : own
           const shown = resolved.error === undefined ? resolved.shown : { error: resolved.error }
           const view = resolved.error === undefined ? resolved.shown.view : normalizeView(args?.view)
