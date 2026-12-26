@@ -92,6 +92,38 @@ function commandText(content) {
 const systemText = system => typeof system === 'string' ? system
   : Array.isArray(system) ? system.map(block => block.text ?? '').join('\n') : ''
 
+// A report after `done` of its steps, for show_view.
+const livePage = (state, percent) => ({
+  type: 'html', summary: state, height: 96,
+  html: `<style>.t{height:8px;border-radius:4px;background:var(--bt-hover)}.t i{display:block;height:8px;border-radius:4px;background:var(--bt-accent)}</style><p style="margin:0 0 8px">${state}</p><div class="t"><i style="width:${percent}%"></i></div>`,
+})
+
+const REPORT_STEPS = [['Collect runs', '1,200 runs read'], ['Compute percentiles', 'p50 2s, p90 5s, p99 9s'], ['Draw charts', '3 charts drawn'], ['Write the report', 'Took 2s']]
+const reportView = (done) => {
+  const finished = done === REPORT_STEPS.length
+  return {
+    title: 'Weekly test report', await_reply: false,
+    view: {
+      type: 'stack',
+      children: [
+        { type: 'text', text: 'Weekly test report' },
+        { type: 'progress', label: `Step ${Math.min(done + 1, REPORT_STEPS.length)} of ${REPORT_STEPS.length}`, percent: Math.round((done / REPORT_STEPS.length) * 100), ...(finished ? { tone: 'good' } : {}) },
+        { type: 'steps', items: REPORT_STEPS.map(([label, detail], index) => (index < done ? { label, detail, status: 'done' } : { label, status: index === done ? 'active' : 'pending' })) },
+        ...(finished
+          ? [
+              { type: 'row', children: [
+                { type: 'metric', label: 'Runs', value: '1,200' },
+                { type: 'metric', label: 'Passed', value: '98.5%', tone: 'good' },
+                { type: 'metric', label: 'p50', value: '2 s', tone: 'warn' },
+                { type: 'metric', label: 'Failed', value: 18 },
+              ] },
+              { type: 'callout', tone: 'good', text: 'The suite is healthy. Most failures come from two slow tests that hit their time limit; the other tests passed on the first try.' },
+            ]
+          : []),
+      ],
+    },
+  }
+}
 const text = value => ({ type: 'text', text: value })
 // ask_user takes options as { label } objects; the scenarios below list plain labels.
 const tool = (name, input) => ({
@@ -352,7 +384,16 @@ function decideCalls(body) {
       // The user's answer can ride in the same message as the card's tool result.
       case 'ask_user': if (textOf(last.content).trim() === '') return [text('')]
         break
-      case 'show_view': return [text(resultText.startsWith('The view is on screen') ? '这些都是示例数据，换成你的数据我再画一次。' : `没画成：${resultText}`)]
+      case 'show_view': {
+        // 视图更新 starts at step 0 on whatever revision the view has by then.
+        const revision = used.input.view_id === 'weekly-report' ? Number(/revision: (\d+)\)/.exec(resultText)?.[1]) : NaN
+        // 视图同号 goes on with a refused update, then the same one corrected.
+        if (used.input.view_id === 'live-page' && used.input.base_revision === undefined) return [{ ...tool('show_view', { view_id: 'live-page', base_revision: Number(/revision: (\d+)\)/.exec(resultText)?.[1]), view: { type: 'unknown' } }), id: 'call_0' }]
+        if (used.input.view_id === 'live-page' && used.input.view.type === 'unknown') return [{ ...tool('show_view', { view_id: 'live-page', base_revision: used.input.base_revision, view: livePage('Complete', 100) }), id: 'call_0' }]
+        const done = (used.input.view?.children?.[2]?.items ?? []).filter(item => item.status === 'done').length
+        if (Number.isInteger(revision) && done < REPORT_STEPS.length) return [tool('show_view', { view_id: 'weekly-report', base_revision: revision, ...reportView(done + 1) })]
+        return [text(resultText.startsWith('The view is on screen') ? '这些都是示例数据，换成你的数据我再画一次。' : `没画成：${resultText}`)]
+      }
       case 'ask_user_question': {
         let picked = ''
         try { picked = JSON.parse(resultText).answers?.[0]?.selected?.[0] ?? '' } catch {}
@@ -696,6 +737,10 @@ function decideCalls(body) {
     // blueprint just under the byte limit.
     return [tool('show_view', { title: 'A long note', view: { type: 'stack', children: [0, 1, 2, 3].map(() => ({ type: 'text', text: 'x'.repeat(1900) })) }, await_reply: false })]
   }
+  // 视图报告: a finished report whose first line repeats the card title. 视图更新: the same
+  // report, updated in place step by step (the later calls follow each tool result).
+  if (/^\s*视图报告/.test(userText) && tools.has('show_view')) return [tool('show_view', reportView(REPORT_STEPS.length))]
+  if (/^\s*视图更新/.test(userText) && tools.has('show_view')) return [text('开始生成报告。'), tool('show_view', { view_id: 'weekly-report', ...reportView(0) })]
   // 视图图表, 视图计算器 and 视图网页 cover the chart kinds, inputs with formulas
   // and a submit, and the sandboxed html frame.
   if (/^\s*视图图表/.test(userText) && tools.has('show_view')) {
@@ -751,6 +796,47 @@ function decideCalls(body) {
       },
     })]
   }
+  // 视图组件 shows the components the other scenes leave out; 视图流程 the flow and math
+  // canvases; 视图地图 the map; 视图内联 the same engine drawn from a fence inside the reply.
+  if (/^\s*视图组件/.test(userText) && tools.has('show_view')) {
+    return [tool('show_view', {
+      title: 'Release plan',
+      view: {
+        type: 'stack',
+        children: [
+          { type: 'row', children: [{ type: 'badge', text: 'Healthy', tone: 'good' }, { type: 'badge', text: 'Watch', tone: 'warn' }, { type: 'badge', text: 'Failed', tone: 'bad' }, { type: 'badge', text: 'New', tone: 'accent' }] },
+          { type: 'steps', items: [{ label: 'Collect', status: 'done', detail: 'Three sources' }, { label: 'Verify', status: 'active', time: '10:20' }, { label: 'Publish', status: 'pending' }, { label: 'Notify', status: 'blocked' }] },
+          { type: 'row', children: [{ type: 'metric', label: 'Revenue', value: 1200, unit: '$', delta: 12, deltaLabel: 'vs last week', trend: [3, 5, 4, 8, 9], target: 1500 }, { type: 'progress', label: 'Coverage', percent: 64, variant: 'ring', tone: 'good' }] },
+          { type: 'progress', label: 'Traffic', segments: [{ label: 'Web', value: 40 }, { label: 'App', value: 35 }, { label: 'API', value: 25 }] },
+          { type: 'choice', id: 'targets', label: 'Targets', multi: true, options: ['macOS', 'Windows', 'Linux'], value: ['macOS'] },
+          { type: 'toggle', id: 'notes', label: 'Include release notes', value: true },
+          { type: 'input', id: 'memo', label: 'Memo', placeholder: 'Anything to add' },
+          { type: 'submit', id: 'go' },
+        ],
+      },
+    })]
+  }
+  if (/^\s*视图流程/.test(userText) && tools.has('show_view')) {
+    return [tool('show_view', {
+      title: 'Request path', await_reply: false,
+      view: {
+        type: 'stack',
+        children: [
+          { type: 'flow', id: 'path', nodes: [{ id: 'a', label: 'Client' }, { id: 'b', label: 'Gateway', tone: 'accent' }, { id: 'c', label: 'Worker', tone: 'success' }, { id: 'd', label: 'Queue', tone: 'warn' }], edges: [{ source: 'a', target: 'b' }, { source: 'b', target: 'c' }, { source: 'b', target: 'd' }] },
+          { type: 'math', id: 'plane', mathPoints: [{ id: 'p', label: 'P', x: 1, y: 1 }], curves: [{ expression: 'x ^ 2 / 2', label: 'cost' }] },
+        ],
+      },
+    })]
+  }
+  if (/^\s*视图地图/.test(userText) && tools.has('show_view')) {
+    return [tool('show_view', {
+      title: 'Offices', await_reply: false,
+      view: { type: 'map', id: 'office', locations: [{ id: 'pvg', label: 'Shanghai', coordinates: [121.47, 31.23] }, { id: 'sin', label: 'Singapore', coordinates: [103.82, 1.35] }] },
+    })]
+  }
+  if (/^\s*视图内联/.test(userText)) {
+    return [text('先看结论：\n\n```deepui\ntitle = "Quarterly KPI"\nroot = Stack([kpi, steps])\nkpi = Row([Metric("Revenue", 1200, "$"), Metric("Orders", 86)])\nsteps = Steps([{ label: "Collect", status: "done" }, { label: "Verify", status: "active" }])\n```\n\n下一步继续核对。')]
+  }
   if (/^\s*视图网页/.test(userText) && tools.has('show_view')) {
     return [tool('show_view', {
       view: {
@@ -759,6 +845,8 @@ function decideCalls(body) {
       },
     })]
   }
+  // 视图同号: an html page updated in place by calls that all share one id, as some models send.
+  if (/^\s*视图同号/.test(userText) && tools.has('show_view')) return [{ ...tool('show_view', { view_id: 'live-page', view: livePage('Collecting data', 30) }), id: 'call_0' }]
   // Streams slowly, then checks the team: exercises the activity row stepping aside
   // for a streaming reply and coming back for the tool.
   if (/^\s*慢慢说/.test(userText) && tools.has('list_bots')) {
@@ -988,7 +1076,7 @@ const server = createServer((req, res) => {
           sse(res, { type: 'content_block_delta', index, delta: { type: 'signature_delta', signature: 'mock' } })
         } else {
           usedTool = true
-          sse(res, { type: 'content_block_start', index, content_block: { type: 'tool_use', id: `call-${BOOT_ID}-${id}-${index}`, name: block.name, input: {} } })
+          sse(res, { type: 'content_block_start', index, content_block: { type: 'tool_use', id: block.id ?? `call-${BOOT_ID}-${id}-${index}`, name: block.name, input: {} } })
           sse(res, { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } })
         }
         sse(res, { type: 'content_block_stop', index })

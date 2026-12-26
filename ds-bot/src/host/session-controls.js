@@ -18,9 +18,9 @@ const LIST_FILES_MAX_RESULTS = 200
 const LIST_FILES_MAX_WALKED = 4000
 const LIST_FILES_BATCH_SIZE = 16
 
-function withinRootDir(target, root) {
+export function withinRootDir(target, root) {
   const rel = relative(root, target)
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('../') && !isAbsolute(rel))
 }
 
 async function defaultProtectedCheck(rt, target) {
