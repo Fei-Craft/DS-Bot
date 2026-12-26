@@ -341,7 +341,7 @@ function decideCalls(body) {
       case 'group_relay': return [text('')]
       case 'create_bot': {
         const name = used.input.name
-        return [text(`${name} 已就位。`), tool('delegate_work', { to: name, goal: `用户刚让我建了你。请用三条要点回我：你打算先做什么、需要用户提供什么、第一周节奏。没有的写“尚未聊过”。` })]
+        return [text(`${name} 已就位。`), tool('delegate_work', { to: name, goal: `用户刚让我建了你。请用三条要点回我：你打算先做什么、需要用户提供什么、第一周节奏。没有的写“尚未聊过”。`, deliver_to: 'me' })]
       }
       case 'message_bot':
       case 'delegate_work': return [text((used.input.deliver_to ?? used.input.reply_to) === 'user' ? `去 ${used.input.to} 的对话框看它说吧。` : '我已经把需求转过去了，有结果我马上告诉你。')]
@@ -592,9 +592,9 @@ function decideCalls(body) {
     return [tool('update_group', { group: order[1], ...field })]
   }
   if ((order = /^删群\s*(\S+)$/.exec(userText))) return [tool('delete_group', { group: order[1] })]
-  if ((order = /^转告\s*(\S+?)\s*[:：]\s*([\s\S]+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2] })]
-  if ((order = /^插话\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2], when: 'now' })]
-  if ((order = /^排队\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2], when: 'queue' })]
+  if ((order = /^转告\s*(\S+?)\s*[:：]\s*([\s\S]+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2], deliver_to: 'me' })]
+  if ((order = /^插话\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2], deliver_to: 'me', when: 'now' })]
+  if ((order = /^排队\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2], deliver_to: 'me', when: 'queue' })]
   if ((order = /^留条\s*(\S+?)\s*[:：]\s*([\s\S]+)$/.exec(userText))) return [tool('note_bot', { to: order[1], note: order[2] })]
   if ((order = /^撤单\s*(\S+?)(?:\s*[:：]\s*(.+))?$/.exec(userText))) return [tool('cancel_work', { target: order[1], ...(order[2] ? { reason: order[2] } : {}) })]
   if ((order = /^叫停\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('stop_bot', { bot: order[1], reason: order[2] })]
@@ -631,14 +631,14 @@ function decideCalls(body) {
   let match
   if (/^\[Work #W\d+ from [^\n]+\]\nroute-contract: check backup/.test(userText)) return [text('route-contract: backup complete')]
   if ((match = /^\[Work #W\d+ completed by (.+?) · [^\n]+\]\nroute-contract: backup complete/.exec(userText))) {
-    return [tool('delegate_work', { to: match[1], goal: 'route-contract: acknowledgement' })]
+    return [tool('delegate_work', { to: match[1], goal: 'route-contract: acknowledgement', deliver_to: 'me' })]
   }
   if ((match = /^\[(?:Message|Work) from ([^\]·]+?) · the user sees your reply here\]/.exec(userText))) {
     const asked = userText.split('\n').slice(1).join(' ').trim().replace(/[。.!！?？]+$/u, '')
     return [text(`${match[1]} 转来一句话：「${asked}」。我先说打算：把手头已有的材料理一遍，列出还缺什么，再和你确认先后顺序；你确认之前我不会动手。`)]
   }
   if ((match = /^\[(?:Message|Work(?:\s+#W\d+)?) from ([^\]·]+?)(?: · [^\]]*)?\]\n(?:转告\s*(\S+?)\s*[:：]\s*([\s\S]+)|慢慢做\s*(\d+))/.exec(userText))) {
-    if (match[2] && tools.has('delegate_work')) return [tool('delegate_work', { to: match[2], goal: match[3].trim() })]
+    if (match[2] && tools.has('delegate_work')) return [tool('delegate_work', { to: match[2], goal: match[3].trim(), deliver_to: 'me' })]
     if (match[4]) return Object.assign([text(`给 ${match[1]} 的回复：做完了，用了 ${match[4]} 秒。`)], { delay: Number(match[4]) * 1000 })
   }
   if ((match = /^\[(?:Message|Work(?:\s+#W\d+)?) from ([^\]·]+?)(?: · [^\]]*)?\]/.exec(userText))) {
@@ -696,6 +696,32 @@ function decideCalls(body) {
     // blueprint just under the byte limit.
     return [tool('show_view', { title: 'A long note', view: { type: 'stack', children: [0, 1, 2, 3].map(() => ({ type: 'text', text: 'x'.repeat(1900) })) }, await_reply: false })]
   }
+  // 视图报告: a finished report whose first line repeats the card title.
+  if (/^\s*视图报告/.test(userText) && tools.has('show_view')) {
+    return [tool('show_view', {
+      title: 'Weekly test report', await_reply: false,
+      view: {
+        type: 'stack',
+        children: [
+          { type: 'text', text: 'Weekly test report' },
+          { type: 'progress', label: 'Step 4 of 4', percent: 100, tone: 'good' },
+          { type: 'steps', items: [
+            { label: 'Collect runs', detail: '1,200 runs read', status: 'done' },
+            { label: 'Compute percentiles', detail: 'p50 2s, p90 5s, p99 9s', status: 'done' },
+            { label: 'Draw charts', detail: '3 charts drawn', status: 'done' },
+            { label: 'Write the report', detail: 'Took 2s', status: 'done' },
+          ] },
+          { type: 'row', children: [
+            { type: 'metric', label: 'Runs', value: '1,200' },
+            { type: 'metric', label: 'Passed', value: '98.5%', tone: 'good' },
+            { type: 'metric', label: 'p50', value: '2 s', tone: 'warn' },
+            { type: 'metric', label: 'Failed', value: 18 },
+          ] },
+          { type: 'callout', tone: 'good', text: 'The suite is healthy. Most failures come from two slow tests that hit their time limit; the other tests passed on the first try.' },
+        ],
+      },
+    })]
+  }
   // 视图图表, 视图计算器 and 视图网页 cover the chart kinds, inputs with formulas
   // and a submit, and the sandboxed html frame.
   if (/^\s*视图图表/.test(userText) && tools.has('show_view')) {
@@ -750,6 +776,47 @@ function decideCalls(body) {
         ],
       },
     })]
+  }
+  // 视图组件 shows the components the other scenes leave out; 视图流程 the flow and math
+  // canvases; 视图地图 the map; 视图内联 the same engine drawn from a fence inside the reply.
+  if (/^\s*视图组件/.test(userText) && tools.has('show_view')) {
+    return [tool('show_view', {
+      title: 'Release plan',
+      view: {
+        type: 'stack',
+        children: [
+          { type: 'row', children: [{ type: 'badge', text: 'Healthy', tone: 'good' }, { type: 'badge', text: 'Watch', tone: 'warn' }, { type: 'badge', text: 'Failed', tone: 'bad' }, { type: 'badge', text: 'New', tone: 'accent' }] },
+          { type: 'steps', items: [{ label: 'Collect', status: 'done', detail: 'Three sources' }, { label: 'Verify', status: 'active', time: '10:20' }, { label: 'Publish', status: 'pending' }, { label: 'Notify', status: 'blocked' }] },
+          { type: 'row', children: [{ type: 'metric', label: 'Revenue', value: 1200, unit: '$', delta: 12, deltaLabel: 'vs last week', trend: [3, 5, 4, 8, 9], target: 1500 }, { type: 'progress', label: 'Coverage', percent: 64, variant: 'ring', tone: 'good' }] },
+          { type: 'progress', label: 'Traffic', segments: [{ label: 'Web', value: 40 }, { label: 'App', value: 35 }, { label: 'API', value: 25 }] },
+          { type: 'choice', id: 'targets', label: 'Targets', multi: true, options: ['macOS', 'Windows', 'Linux'], value: ['macOS'] },
+          { type: 'toggle', id: 'notes', label: 'Include release notes', value: true },
+          { type: 'input', id: 'memo', label: 'Memo', placeholder: 'Anything to add' },
+          { type: 'submit', id: 'go' },
+        ],
+      },
+    })]
+  }
+  if (/^\s*视图流程/.test(userText) && tools.has('show_view')) {
+    return [tool('show_view', {
+      title: 'Request path', await_reply: false,
+      view: {
+        type: 'stack',
+        children: [
+          { type: 'flow', id: 'path', nodes: [{ id: 'a', label: 'Client' }, { id: 'b', label: 'Gateway', tone: 'accent' }, { id: 'c', label: 'Worker', tone: 'success' }, { id: 'd', label: 'Queue', tone: 'warn' }], edges: [{ source: 'a', target: 'b' }, { source: 'b', target: 'c' }, { source: 'b', target: 'd' }] },
+          { type: 'math', id: 'plane', mathPoints: [{ id: 'p', label: 'P', x: 1, y: 1 }], curves: [{ expression: 'x ^ 2 / 2', label: 'cost' }] },
+        ],
+      },
+    })]
+  }
+  if (/^\s*视图地图/.test(userText) && tools.has('show_view')) {
+    return [tool('show_view', {
+      title: 'Offices', await_reply: false,
+      view: { type: 'map', id: 'office', locations: [{ id: 'pvg', label: 'Shanghai', coordinates: [121.47, 31.23] }, { id: 'sin', label: 'Singapore', coordinates: [103.82, 1.35] }] },
+    })]
+  }
+  if (/^\s*视图内联/.test(userText)) {
+    return [text('先看结论：\n\n```deepui\ntitle = "Quarterly KPI"\nroot = Stack([kpi, steps])\nkpi = Row([Metric("Revenue", 1200, "$"), Metric("Orders", 86)])\nsteps = Steps([{ label: "Collect", status: "done" }, { label: "Verify", status: "active" }])\n```\n\n下一步继续核对。')]
   }
   if (/^\s*视图网页/.test(userText) && tools.has('show_view')) {
     return [tool('show_view', {
