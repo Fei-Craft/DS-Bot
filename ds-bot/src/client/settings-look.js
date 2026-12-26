@@ -38,4 +38,10 @@ export const SETTINGS_LOOK_CSS = `
 .bt-intent :is(.bt-app,.bt-plg-tile){border-color:transparent;background:none;box-shadow:none}
 .bt-intent :is(.bt-app,.bt-plg-tile):hover{background:var(--bt-hover)}
 .bt-intent :is(.bt-app-grid,.bt-plg-grid){gap:2px 20px;margin-inline:-12px}
+.bt-intent .bt-plg-stage{margin-inline:-12px;border:0;background:none;box-shadow:none;overflow:visible}
+.bt-intent .bt-plg-stage-body{padding:10px 12px;border-radius:12px;transition:background-color .12s ease}
+.bt-intent .bt-plg-stage-body:hover{background:var(--bt-hover)}
+.bt-intent .bt-plg-list{margin-inline:-12px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
+.bt-intent .bt-plg-list>.bt-plg-tile{padding:10px 12px;border-radius:12px}
+.bt-intent .bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:0}
 `

@@ -3,9 +3,25 @@
 // section fold writes, persists cold-start prefs, and reports removed chats.
 import { createAvatarRefCache } from '../avatar-refs.js'
 import { language } from '../i18n.js'
-import { deepEqual } from '../sources.js'
+import { batchSources, deepEqual, shareMap, shareScopedMap } from '../sources.js'
 import { indexRoster } from './roster.js'
 import { persistPrefs } from './store.js'
+
+const WORK_MAP_KEYS = new Set(['bots', 'agents', 'rooms', 'delegations', 'waiting', 'turns', 'steered', 'canBackground'])
+const COMPUTER_MAP_KEYS = new Set(['bots', 'asks', 'holds'])
+
+function hasNonTailRosterDiff(changed, prevTails) {
+  const keys = Object.keys(changed)
+  if (keys.length === 0) return false
+  if (keys.some(key => key !== 'botTails')) return true
+  const nextTails = changed.botTails
+  if (!nextTails || typeof nextTails !== 'object') return true
+  if (!prevTails || typeof prevTails !== 'object') return true
+  for (const id of Object.keys(nextTails)) {
+    if (!Object.hasOwn(prevTails, id)) return true
+  }
+  return false
+}
 
 // Live roster fields sent by `ds-bot/src/host/channel.js` that can change without
 // bumping `state.revision`. Each entry specifies its comparison mode and default.
@@ -85,6 +101,7 @@ export function createTeamPull({
   let avatarIncomplete = false
   let liveKey
   let appliedRosterLiveKey
+  let lastSessionQueues
 
   const pull = async () => {
     const order = ++pulls
@@ -100,34 +117,76 @@ export function createTeamPull({
     if (order < applied) return false
     applied = order
 
-    const prevLiveKey = appliedRosterLiveKey
-    const liveSame = liveKey !== undefined && value.liveKey !== undefined && value.liveKey === liveKey
-    if (value.liveKey !== undefined) liveKey = value.liveKey
+    const applyLive = () => {
+      const liveSame = liveKey !== undefined && value.liveKey !== undefined && value.liveKey === liveKey
+      if (value.liveKey !== undefined) liveKey = value.liveKey
+      if (liveSame) return false
+      let changed = false
+      if (value.activity !== undefined) {
+        const prevActivity = activity.getSnapshot()
+        const nextActivity = shareMap(value.activity, prevActivity)
+        if (nextActivity !== prevActivity) {
+          activity.set(nextActivity)
+          changed = true
+        }
+      }
+      if (value.work !== undefined) {
+        const prevWork = work.getSnapshot()
+        const nextWork = shareScopedMap(value.work, prevWork, WORK_MAP_KEYS)
+        if (nextWork !== prevWork) {
+          work.set(nextWork)
+          changed = true
+        }
+      }
+      if (value.computerLive !== undefined) {
+        const prevComputer = computer.getSnapshot()
+        const nextComputer = shareScopedMap(value.computerLive, prevComputer, COMPUTER_MAP_KEYS)
+        if (nextComputer !== prevComputer) {
+          computer.set(nextComputer)
+          changed = true
+        }
+      }
+      if (value.memoryNews !== undefined && store.noteMemoryNews(value.memoryNews) === true) {
+        changed = true
+      }
+      let nextLiveValue = value
+      if (value.sessionQueues !== undefined) {
+        const nextQueues = shareMap(value.sessionQueues, lastSessionQueues)
+        if (nextQueues !== lastSessionQueues) {
+          lastSessionQueues = nextQueues
+          changed = true
+        }
+        nextLiveValue = { ...value, sessionQueues: nextQueues }
+      } else {
+        lastSessionQueues = undefined
+      }
+      onLiveValue?.(nextLiveValue)
+      return changed
+    }
 
-    if (!liveSame) {
-      if (value.activity !== undefined && !deepEqual(value.activity, activity.getSnapshot())) {
-        activity.set(value.activity)
-      }
-      if (value.work !== undefined && !deepEqual(value.work, work.getSnapshot())) {
-        work.set(value.work)
-      }
-      if (value.computerLive !== undefined && !deepEqual(value.computerLive, computer.getSnapshot())) {
-        computer.set(value.computerLive)
-      }
-      if (value.memoryNews !== undefined) store.noteMemoryNews(value.memoryNews)
-      onLiveValue?.(value)
+    const applyLiveOnly = (baseRoster) => {
+      const prevLiveKey = appliedRosterLiveKey
+      const liveChanged = value.liveKey !== undefined && value.liveKey !== prevLiveKey
+      const rosterLiveSame = appliedRosterLiveKey !== undefined && value.liveKey !== undefined && value.liveKey === appliedRosterLiveKey
+      let nonTailLiveChanged = false
+      let rosterUrgent = false
+      batchSources(() => {
+        if (!rosterLiveSame) {
+          const changed = diffLiveRosterFields(value, baseRoster)
+          if (Object.keys(changed).length > 0 && baseRoster.ready) {
+            rosterUrgent = hasNonTailRosterDiff(changed, baseRoster.botTails)
+            roster.set({ ...baseRoster, ...changed })
+          }
+          if (value.liveKey !== undefined && baseRoster.ready) appliedRosterLiveKey = value.liveKey
+        }
+        nonTailLiveChanged = applyLive()
+      })
+      return liveChanged ? (nonTailLiveChanged || rosterUrgent) : false
     }
 
     const current = roster.getSnapshot()
-    const liveChanged = value.liveKey !== undefined && value.liveKey !== prevLiveKey
-    const rosterLiveSame = appliedRosterLiveKey !== undefined && value.liveKey !== undefined && value.liveKey === appliedRosterLiveKey
     if (value.unchanged || (!avatarIncomplete && value.revision === current.revision && value.modelsKey === current.modelsKey)) {
-      if (!rosterLiveSame) {
-        const changed = diffLiveRosterFields(value, current)
-        if (Object.keys(changed).length > 0 && current.ready) roster.set({ ...current, ...changed })
-        if (value.liveKey !== undefined && current.ready) appliedRosterLiveKey = value.liveKey
-      }
-      return liveChanged
+      return applyLiveOnly(current)
     }
 
     const { state: hydrated, incomplete } = await avatarRefs.hydrate(value)
@@ -141,13 +200,7 @@ export function createTeamPull({
       || (hydrated.rooms ?? []).some(room => room?.avatar?.image !== latest.roomsById?.[room.id]?.avatar?.image)
     )
     if (sameState && !avatarsChanged) {
-      const latestRosterLiveSame = appliedRosterLiveKey !== undefined && value.liveKey !== undefined && value.liveKey === appliedRosterLiveKey
-      if (!latestRosterLiveSame) {
-        const changed = diffLiveRosterFields(value, latest)
-        if (Object.keys(changed).length > 0) roster.set({ ...latest, ...changed })
-        if (value.liveKey !== undefined) appliedRosterLiveKey = value.liveKey
-      }
-      return liveChanged
+      return applyLiveOnly(latest)
     }
 
     // In a window with no visit record yet, everything already there counts as seen.
@@ -160,8 +213,14 @@ export function createTeamPull({
     const removed = collectRemovedChatIds(latest, indexed)
     if (removed.length > 0) onChatsRemoved?.(removed, latest, indexed)
 
-    roster.set(indexed)
-    if (value.liveKey !== undefined) appliedRosterLiveKey = value.liveKey
+    // Commit `roster` and `work`/live updates together inside one batch so subscribers
+    // (especially `followWork`) never see a new `work` snapshot paired with an old `roster`
+    // (or vice versa) across foreground-to-task handoffs or part switches.
+    batchSources(() => {
+      roster.set(indexed)
+      if (value.liveKey !== undefined) appliedRosterLiveKey = value.liveKey
+      applyLive()
+    })
     persistPrefs(indexed.prefs, storage)
     onHydrated?.(indexed, latest)
     return true
@@ -172,6 +231,7 @@ export function createTeamPull({
     avatarIncomplete = false
     liveKey = undefined
     appliedRosterLiveKey = undefined
+    lastSessionQueues = undefined
   }
 
   return { pull, reset, avatarRefs }
