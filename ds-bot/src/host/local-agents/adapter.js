@@ -169,7 +169,17 @@ const LOCAL_BRIDGE_RULES = [
   '- The tools of the user\'s team reach you through the MCP server named "dsbot". If they are not listed up front, discover and activate them with your tool-search facilities (such as search_tool/use_tool) before assuming they are missing.',
   '- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit, or group_schedule_create to post to the current group. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user\'s team, and the user can neither see nor manage what they create.',
 ].join('\n')
-const withBridgeRules = text => (typeof text !== 'string' || text === '' ? text : `${text}${LOCAL_BRIDGE_RULES}`)
+const ALIASED_BRIDGE_RULES = [
+  '',
+  '## Working inside DS Bot',
+  '- The tools of the user\'s team reach you through the session\'s DS Bot MCP server (named "dsbot_<id>"). If they are not listed up front, discover and activate them with your tool-search facilities (such as search_tool/use_tool) before assuming they are missing.',
+  '- Scheduled tasks, reminders and recurring automation for the user are created ONLY with the dsbot tools schedule_create / schedule_list / schedule_view / schedule_edit, or group_schedule_create to post to the current group. Never use your own built-in scheduler, cron, reminder, tasks or automation tools for them: those run outside the user\'s team, and the user can neither see nor manage what they create.',
+].join('\n')
+const withBridgeRules = (text, spec) => (
+  typeof text !== 'string' || text === ''
+    ? text
+    : `${text}${spec?.fingerprintedMcpAlias === true ? ALIASED_BRIDGE_RULES : LOCAL_BRIDGE_RULES}`
+)
 const NO_SECRET_ENV_RULE = '\n- Shell environment injection for DS Bot Secrets ($DSH_SECRET_* / $DSH_SECRET_FILE_*) is unavailable on this local agent; use request_secret with delivery="ref" for Bot host tools or delivery="file" for a private 0600 temporary file instead.'
 const GROUP_NO_SECRET_ENV_RULE = '\n- Shell environment injection for DS Bot Secrets ($DSH_SECRET_* / $DSH_SECRET_FILE_*) is unavailable for local agents in group sessions; use them in your own chat instead.'
 const hasSecretEnv = secrets => secrets !== undefined && secrets !== null && Object.keys(secrets).length > 0
@@ -311,7 +321,7 @@ export class LocalAgentAdapter extends LlmAdapter {
 
   scopeSystem(live, sessionId, text) {
     if (typeof text !== 'string' || text === '') return text
-    const scoped = live.spec.kind === 'acp' ? withBridgeRules(text) : text
+    const scoped = live.spec.kind === 'acp' ? withBridgeRules(text, live.spec) : text
     if (!supportsSecretEnv(live.spec)) return `${scoped}${NO_SECRET_ENV_RULE}`
     if (this.isGroupSession(sessionId)) return `${scoped}${GROUP_NO_SECRET_ENV_RULE}`
     return scoped
@@ -2240,6 +2250,12 @@ export class LocalAgentAdapter extends LlmAdapter {
     // waiting on; that request would queue behind the very turn it reviews.
     if (options.purpose === 'auto-review') {
       throw new LlmError('Auto review needs a model API; a local agent cannot review its own actions', 'INVALID_REQUEST')
+    }
+    // browser_task runs a nested function-calling loop over ref driver tools;
+    // routing it onto the live CLI bridge would collide with the suspended turn
+    // waiting on the browser_task tool call.
+    if (options.purpose === 'browser-task') {
+      throw new LlmError('browser_task needs a model API; a local agent cannot drive browser_task on its live session', 'INVALID_REQUEST')
     }
     const sessionId = options.sessionId
     if (sessionId === undefined) throw new LlmError('a local agent request needs a session', 'INVALID_REQUEST')
