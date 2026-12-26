@@ -2352,6 +2352,27 @@ const TEAM_MODEL = {
   questions: {},
 }
 
+test('the roster publishes the configured name alongside a custom CLI route', async (t) => {
+  const engine = 'local-acp-agent-abc123'
+  const { call, stop } = start({
+    ...TEAM_MODEL,
+    bots: {
+      ...TEAM_MODEL.bots,
+      coder: { id: 'coder', name: 'Coder', instructions: '', createdAt: 2, model: `${engine}/default` },
+    },
+    localAgents: { custom: [{ id: 'agent-abc123', name: 'Build Reviewer', command: process.execPath, args: [] }] },
+  }, { models: ['deepseek-v4-pro'] })
+  t.after(stop)
+
+  const { bots } = (await call('state', {})).value
+  const coder = bots.find(bot => bot.id === 'coder')
+  assert.equal(coder.engine, engine)
+  assert.equal(coder.engineName, 'Build Reviewer')
+  const chief = bots.find(bot => bot.id === 'chief')
+  assert.equal(Object.hasOwn(chief, 'engine'), false)
+  assert.equal(Object.hasOwn(chief, 'engineName'), false)
+})
+
 const createBotAs = async (name, args = {}, exec = { agent: { id: 'chief' } }) =>
   rt.teamTools.find(d => d.name === 'create_bot').execute({ name, role: 'R', instructions: '', ...args }, exec)
 const botNamed = async name => Object.values(rt.state.bots).find(bot => bot.name === name)

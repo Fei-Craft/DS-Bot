@@ -9,9 +9,9 @@ const badgeColor = (hex) => {
   return isHex(full) && luminance(full) < 0.05 ? 'var(--bt-ink, currentColor)' : full
 }
 
-export function AgentBadge({ engine, size = 15 }) {
+export function AgentBadge({ engine, size = 15, marginLeft = 4 }) {
   const logo = logoOf(engine)
-  const style = { flexShrink: 0, marginLeft: 4, verticalAlign: -2 }
+  const style = { flexShrink: 0, marginLeft, verticalAlign: -2 }
   if (logo?.kind === 'image') {
     return h('img', { src: logo.src, width: size, height: size, alt: '', title: logo.title, className: 'bt-agent-badge', style: { ...style, borderRadius: 4 } })
   }
