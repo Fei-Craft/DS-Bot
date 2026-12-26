@@ -39,12 +39,19 @@ const dialog = `<div class="bt-settings-layer"><div class="bt-settings">
   </div>
 </div></div>`
 
+const isCi = (() => {
+  const raw = process.env.CI
+  if (typeof raw !== 'string') return Boolean(raw)
+  const trimmed = raw.trim()
+  return trimmed !== '' && !/^(?:0|false)$/iu.test(trimmed)
+})()
+
 test('a Settings page change keeps the old page up until the new one lands (#2618)', async (t) => {
   let browser
   try {
     browser = await launchBrowser()
   } catch (error) {
-    if (!process.env.CI && /not found|doesn't exist|not installed/i.test(error.message)) {
+    if (!isCi && /not found|doesn't exist|not installed/i.test(error.message)) {
       t.skip('Chromium or Chrome is required for the settings transition check')
       return
     }
@@ -59,7 +66,7 @@ test('a Settings page change keeps the old page up until the new one lands (#261
         await page.addScriptTag({ content: moduleScript })
         const supported = await page.evaluate(() => typeof document.startViewTransition === 'function')
         if (!supported) {
-          assert.ok(!process.env.CI, 'the CI Chromium must support view transitions')
+          assert.ok(!isCi, 'the CI Chromium must support view transitions')
           t.skip('this Chromium has no view transitions')
           return
         }

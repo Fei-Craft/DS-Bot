@@ -9,7 +9,10 @@ const launch = async options => options
 
 test('a missing browser skips locally and fails in CI', async () => {
   assert.equal(await launchTestBrowser({ env: {}, exists: none, launch }), null)
+  assert.equal(await launchTestBrowser({ env: { CI: 'false' }, exists: none, launch }), null)
+  assert.equal(await launchTestBrowser({ env: { CI: '0' }, exists: none, launch }), null)
   await assert.rejects(launchTestBrowser({ env: { CI: 'true' }, exists: none, launch }), /playwright-core install/)
+  await assert.rejects(launchTestBrowser({ env: { CI: '1' }, exists: none, launch }), /playwright-core install/)
   await assert.rejects(launchTestBrowser({ env: { DSB_REQUIRE_BROWSER: '1' }, exists: none, launch }), /playwright-core install/)
   await assert.rejects(launchTestBrowser({ env: { BROWSER_EXECUTABLE_PATH: '/none' }, exists: none, launch }), /does not exist: \/none/)
 })

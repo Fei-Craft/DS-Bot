@@ -1,0 +1,50 @@
+// Runs the desktop unit tests in parallel, then serializes the Chromium/Vite
+// browser suites (`--test-concurrency=1`, matching ds-bot's `test:browser`) so
+// launching multiple headless browsers and Vite builds concurrently does not
+// starve runners or trip the per-file timeout.
+import { spawnSync } from 'node:child_process'
+import { readdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const APP_ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
+const TEST_DIR = join(APP_ROOT, 'test')
+const BASE_ARGS = ['--import', './test/reset-env.mjs', '--test', '--test-timeout=120000', '--test-force-exit']
+
+const args = new Set(process.argv.slice(2))
+const browserOnly = args.has('--browser-only')
+const unitOnly = args.has('--unit-only')
+
+const allFiles = readdirSync(TEST_DIR)
+  .filter(name => name.endsWith('.test.mjs'))
+  .sort()
+
+const unitFiles = []
+const browserFiles = []
+for (const name of allFiles) {
+  const rel = `test/${name}`
+  const source = readFileSync(join(TEST_DIR, name), 'utf8')
+  const isBrowserSuite = name !== 'test-browser.test.mjs'
+    && /from\s+['"]\.\/helpers\/test-browser\.mjs['"]/u.test(source)
+  if (isBrowserSuite) browserFiles.push(rel)
+  else unitFiles.push(rel)
+}
+
+function runBatch(files, extraArgs = []) {
+  if (files.length === 0) return 0
+  const result = spawnSync(process.execPath, [...BASE_ARGS, ...extraArgs, ...files], {
+    cwd: APP_ROOT,
+    stdio: 'inherit',
+  })
+  if (result.error) throw result.error
+  return result.status ?? (result.signal ? 1 : 0)
+}
+
+if (!browserOnly) {
+  const unitStatus = runBatch(unitFiles)
+  if (unitStatus !== 0) process.exit(unitStatus)
+}
+if (!unitOnly) {
+  const browserStatus = runBatch(browserFiles, ['--test-concurrency=1'])
+  if (browserStatus !== 0) process.exit(browserStatus)
+}

@@ -7,6 +7,13 @@ import { resolveBrowserLaunch } from '../../../ds-bot/src/host/browser/executabl
 
 export const NO_TEST_BROWSER = 'No Chromium for the browser tests. Run "npx playwright-core install --only-shell chromium" in app/.'
 
+export function isCiEnvironment(env = process.env) {
+  const raw = env?.CI
+  if (typeof raw !== 'string') return Boolean(raw)
+  const trimmed = raw.trim()
+  return trimmed !== '' && !/^(?:0|false)$/iu.test(trimmed)
+}
+
 // Returns null only when a local run has no browser. A browser that is there but fails to start throws.
 export async function launchTestBrowser({
   env = process.env,
@@ -17,6 +24,6 @@ export async function launchTestBrowser({
   const found = resolveBrowserLaunch({ executablePath, playwrightExecutablePath: chromium.executablePath(), env, exists })
   if (found.ok) return launch({ headless: true, executablePath: found.executablePath })
   if (executablePath) throw new Error(`BROWSER_EXECUTABLE_PATH does not exist: ${executablePath}`)
-  if (env.CI || env.DSB_REQUIRE_BROWSER === '1') throw new Error(NO_TEST_BROWSER)
+  if (isCiEnvironment(env) || env.DSB_REQUIRE_BROWSER === '1') throw new Error(NO_TEST_BROWSER)
   return null
 }
