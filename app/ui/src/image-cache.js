@@ -446,16 +446,22 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
     },
     clear() {
       const stale = [...entries.values()]
+      const listeners = [...invalidationListeners.values()].flatMap(bucket => [...bucket])
       entries.clear()
       keyGenerations.clear()
       invalidationWatermarks.clear()
       tombstoneCount = 0
-      invalidationFloorGen = 0
+      // Keep the invalidation floor strictly monotonic across `clear()` so in-flight loads
+      // that started before `clear()` observe `getInvalidatedGen(key) > reqGen` and cannot
+      // repopulate or display cleared data.
+      const floor = ++nextGen
+      invalidationFloorGen = floor
       totalBytes = 0
       for (const pinnedKey of pinnedKeyCounts.keys()) {
-        keyGenerations.set(pinnedKey, { gen: 0, fp: BASELINE_FP, rev: null, lastInvalidatedGen: 0 })
+        keyGenerations.set(pinnedKey, { gen: floor, fp: BASELINE_FP, rev: null, lastInvalidatedGen: floor })
       }
       for (const entry of stale) retire(entry)
+      for (const listener of listeners) listener()
     },
   }
 }

@@ -58,7 +58,7 @@ class ClipboardItem {
 const module = { exports: {} }
 runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
-  document: { hidden: false }, TextEncoder, MutationObserver: FakeObserver,
+  document: { hidden: false, addEventListener() {}, removeEventListener() {} }, TextEncoder, MutationObserver: FakeObserver,
   navigator: { clipboard }, ClipboardItem, Blob,
   setTimeout: (fn) => { const timer = { fn }; timers.add(timer); return timer },
   clearTimeout: timer => timers.delete(timer),
@@ -1308,7 +1308,9 @@ test('a view works its formulas out, draws a chart, and keeps html in a sandboxe
   const frame = find(cell({ type: 'html', html: '<b>hi</b>', summary: 'A greeting' }), item => item.type === 'iframe')
   assert.equal(frame.props.sandbox, 'allow-scripts')
   assert.match(frame.props.srcDoc, /Content-Security-Policy" content="default-src 'none'/)
-  assert.ok(frame.props.srcDoc.indexOf('Content-Security-Policy') < frame.props.srcDoc.indexOf('<b>hi</b>'), 'the policy comes before the markup')
+  const written = frame.props.srcDoc.indexOf('b>hi')
+  assert.ok(written > frame.props.srcDoc.lastIndexOf('Content-Security-Policy'), 'both policies come before the markup')
+  assert.doesNotMatch(frame.props.srcDoc, /<b>hi/, 'the markup is text to the shell')
   assert.equal(frame.props.title, 'A greeting')
 })
 
@@ -1485,6 +1487,13 @@ test('settled and answered views summarize every outcome cleanly and derive fall
   const mdPrompt = expandCard(ClosedView, { title: '', view: { type: 'stack', children: [{ type: 'text', text: '# **Review plan**\nMore lines' }, confirmView] }, closed: 'replied' })
   assert.equal(text(find(mdPrompt, node => node.props?.className === 'bt-q-title')), 'Review plan')
   assert.equal(text(find(mdPrompt, node => node.props?.className === 'bt-q-badge')), 'Answered by message')
+  const numbersCard = expandCard(SettledView, {
+    title: 'Rates',
+    view: { type: 'stack', children: [{ type: 'number', id: 'rate', label: 'Rate' }, { type: 'slider', id: 'req', label: 'Requests', min: 0, max: 5000 }, { type: 'submit', id: 'go', label: 'Go' }] },
+    answer: { action: 'go', values: { inputs: { rate: 0.0000001234, req: 1500 } } },
+  })
+  assert.match(JSON.stringify(numbersCard), /1\.234e-7/, 'a number field repeats what was typed')
+  assert.match(JSON.stringify(numbersCard), /1,500/, 'a slider repeats the number it showed')
   const calloutPrompt = expandCard(SettledView, { title: '', view: { type: 'callout', text: '`heads up` details' }, closed: 'dismissed' })
   assert.equal(text(find(calloutPrompt, node => node.props?.className === 'bt-q-title')), 'heads up details')
   const formPrompt = expandCard(SettledView, { title: '', view: formView, closed: 'dismissed' })
@@ -1622,26 +1631,50 @@ test('#3204: only a profile update gets a visible event in the passive context c
   assert.ok(emptied(expand(ProfileUpdateCell({ node: {} }))))
 })
 
-test('TriggerCell hides internal code-mode soft reminders instead of leaking raw English text', () => {
-  const out = expand(TriggerCell({
-    node: {
-      key: 'cm-reminder',
-      kind: 'turn-trigger',
-      location: { turn: { turn: 2 } },
-      data: {
-        seq: 12,
-        content: text$('[code-mode] Note: "bot_search" is bound inside run_code as tools.bot.search(args). Next time, call it inside run_code to batch related steps in one turn.'),
-        source: { kind: 'code-mode', internal: true },
+test('TriggerCell hides internal code-mode soft reminders while keeping background script notices visible', () => {
+  const renderCodeMode = (key, content, source = { kind: 'code-mode', internal: true }) => {
+    const out = expand(TriggerCell({
+      node: {
+        key,
+        kind: 'turn-trigger',
+        location: { turn: { turn: 2 } },
+        data: { seq: 12, content: text$(content), source },
       },
-    },
-    sessionId: 'writer',
-    actions: {},
-    useRoster: select => select(team()),
-    useSessions: select => select({ byId: {} }),
-    useTurnClock: select => select({}),
-    useUi: select => select({ visits: {}, reactions: {} }),
-  }))
-  effects = []
-  assert.ok(emptied(out), 'code-mode internal reminders must render CellEmpty')
-  assert.equal(text(out), '', 'raw [code-mode] reminder text must not leak into chat stream')
+      sessionId: 'writer',
+      actions: {},
+      useRoster: select => select(team()),
+      useSessions: select => select({ byId: {} }),
+      useTurnClock: select => select({}),
+      useUi: select => select({ visits: {}, reactions: {} }),
+    }))
+    effects = []
+    return out
+  }
+
+  const scriptReminder = renderCodeMode(
+    'cm-reminder-script',
+    '[code-mode] Note: "bot_search" is bound inside run_code as tools.bot.search(args). Next time, call it inside run_code to batch related steps in one turn.',
+  )
+  assert.ok(emptied(scriptReminder), 'script-mode [code-mode] Note reminder must render CellEmpty')
+  assert.equal(text(scriptReminder), '', 'raw [code-mode] Note reminder text must not leak into chat stream')
+
+  const layeredReminder = renderCodeMode(
+    'cm-reminder-layered',
+    '[code-mode] "bot_search" is available inside run_code as tools.bot.search(args). Next time batch it in run_code to save turns.',
+  )
+  assert.ok(emptied(layeredReminder), 'layered-mode [code-mode] soft reminder must render CellEmpty')
+
+  const bgComplete = renderCodeMode(
+    'cm-bg-complete',
+    '[Background script rc-bg-1 completed]\nall green\n[Script completed · 1.0 s · 1 call]',
+  )
+  assert.ok(!emptied(bgComplete), 'background script completion trigger must remain visible')
+  assert.match(text(bgComplete), /\[Background script rc-bg-1 completed\]/, 'background script completion summary stays visible')
+
+  const scriptNotify = renderCodeMode(
+    'cm-script-notify',
+    '[Script notify (rc-bg-1)]\nBuild 50% complete',
+  )
+  assert.ok(!emptied(scriptNotify), 'background script notify trigger must remain visible')
+  assert.match(text(scriptNotify), /\[Script notify \(rc-bg-1\)\]/, 'script notify summary stays visible')
 })

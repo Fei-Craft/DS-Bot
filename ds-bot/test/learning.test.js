@@ -1924,3 +1924,72 @@ test('external Watch event coalesced before an owner message taints the shared a
     assert.doesNotMatch(body, /COALESCED_WATCH_LEARNING_SHARED_REPLY/)
   }
 })
+
+test('partLines preserves external Watch taint across skipped keepAnswers:false bot events and honors turn/end boundaries for separate owner and internal Watch turns', async t => {
+  const folder = projectFolder(t)
+  const seed = JSON.parse(JSON.stringify(TEAM))
+  seed.bots.b2.workDir = folder
+  const history = {
+    b2: [
+      { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Owner baseline preference' }] } } },
+      { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Baseline acknowledged.' }] } } } },
+      { event: { seq: 12, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } } },
+      // 1) External Watch followed by a skipped keepAnswers:false goal message and then a Bot relay + summary:
+      //    the skipped goal message must NOT flush the trailing relay/summary as clean!
+      { event: { seq: 13, type: 'user/message', data: { source: { kind: 'bot', form: 'event', role: 'event', trust: 'external_untrusted' }, content: [{ type: 'text', text: 'WATCH_SKIP_LEAK_TRIGGER' }] } } },
+      { event: { seq: 14, type: 'user/message', data: { source: { kind: 'bot', role: 'goal' }, content: [{ type: 'text', text: 'Continue goal' }] } } },
+      { event: { seq: 15, type: 'user/message', data: { source: { kind: 'bot', role: 'reply' }, content: [{ type: 'text', text: 'WATCH_SKIP_LEAK_RELAY' }] } } },
+      { event: { seq: 16, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'WATCH_SKIP_LEAK_SUMMARY' }] } } } },
+      { event: { seq: 17, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } } },
+      // 2) External Watch turn that ends with NO transcript answer, followed by a separate owner turn:
+      //    turn/end separates the ended Watch turn so the separate owner reply stays clean!
+      { event: { seq: 18, type: 'user/message', data: { source: { kind: 'bot', form: 'event', role: 'event', trust: 'external_untrusted' }, content: [{ type: 'text', text: 'ENDED_EMPTY_WATCH_TURN' }] } } },
+      { event: { seq: 19, type: 'turn/end', data: { turn: 3, reason: { kind: 'aborted' } } } },
+      { event: { seq: 20, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Separate owner turn after ended watch' }] } } },
+      { event: { seq: 21, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'SEPARATE_OWNER_CLEAN_REPLY' }] } } } },
+      { event: { seq: 22, type: 'turn/end', data: { turn: 4, reason: { kind: 'completed' } } } },
+      // 3) External Watch turn followed by an independent internal Watch turn:
+      //    the independent internal Watch turn stays clean!
+      { event: { seq: 23, type: 'user/message', data: { source: { kind: 'bot', form: 'event', role: 'event', trust: 'external_untrusted' }, content: [{ type: 'text', text: 'EXT_WATCH_BEFORE_INTERNAL' }] } } },
+      { event: { seq: 24, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'EXT_WATCH_BEFORE_INTERNAL_REPLY' }] } } } },
+      { event: { seq: 25, type: 'turn/end', data: { turn: 5, reason: { kind: 'completed' } } } },
+      { event: { seq: 26, type: 'user/message', data: { source: { kind: 'bot', form: 'event', role: 'event', trust: 'internal' }, content: [{ type: 'text', text: 'INTERNAL_RECOVERY_WATCH_EVENT' }] } } },
+      { event: { seq: 27, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'INTERNAL_RECOVERY_WATCH_REPLY' }] } } } },
+      { event: { seq: 28, type: 'turn/end', data: { turn: 6, reason: { kind: 'completed' } } } },
+    ],
+  }
+  const runtime = await startRuntime({
+    seed,
+    history,
+    replies: [noneReply, noneReply],
+    config: { learningTimes: { tickMs: 100_000 } },
+  })
+  t.after(() => runtime.stop())
+
+  const tracked = []
+  for await (const line of runtime.rt.partLines('b2', AbortSignal.timeout(5_000), { pages: 10, trackExternal: true })) {
+    tracked.push(line)
+  }
+  const bySeq = new Map(tracked.map(line => [line.seq, line]))
+  assert.equal(bySeq.get(15)?.external, true, 'Bot relay after skipped role=goal behind external Watch must stay external')
+  assert.equal(bySeq.get(16)?.external, true, 'Assistant summary after skipped role=goal behind external Watch must stay external')
+  assert.equal(bySeq.get(20)?.external, undefined, 'separate owner prompt stays clean')
+  assert.equal(bySeq.get(21)?.external, undefined, 'separate owner reply after ended empty Watch turn stays clean')
+  assert.equal(bySeq.get(24)?.external, true, 'external Watch reply stays external')
+  assert.equal(bySeq.get(26)?.external, undefined, 'independent internal Watch after ended external Watch stays clean')
+  assert.equal(bySeq.get(27)?.external, undefined, 'reply to independent internal Watch stays clean')
+
+  await finishTurn(runtime.ctx)
+  await runtime.rt.learningRun()
+
+  assert.equal(runtime.requests.length, 2)
+  for (const req of runtime.requests) {
+    const body = req.messages[0].content[0].text
+    assert.match(body, /SEPARATE_OWNER_CLEAN_REPLY/)
+    assert.match(body, /INTERNAL_RECOVERY_WATCH_EVENT/)
+    assert.match(body, /INTERNAL_RECOVERY_WATCH_REPLY/)
+    assert.doesNotMatch(body, /WATCH_SKIP_LEAK_RELAY/)
+    assert.doesNotMatch(body, /WATCH_SKIP_LEAK_SUMMARY/)
+    assert.doesNotMatch(body, /EXT_WATCH_BEFORE_INTERNAL_REPLY/)
+  }
+})

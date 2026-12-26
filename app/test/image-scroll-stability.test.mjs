@@ -1905,12 +1905,16 @@ test('WorkspaceImage onError drops its own cache ref immediately so deferred doe
     const defKeepGen = previewImageCache.getGen(deferredKeepKey)
     previewImageCache.delete(deferredKeepKey)
     const tombKeepGen = previewImageCache.invalidate(tombKeepKey)
+    const baselineFloorGen = previewImageCache.getGen('md-img:s-ws-unseen-baseline')
+    let flood0Gen = 0
     for (let i = 0; i < 2060; i += 1) {
       const k = `md-img:s-ws-flood::${i}.png`
       previewImageCache.set(k, { url: `blob:http://localhost/flood-${i}`, bytes: 1, isBlob: false, rev: `f${i}` })
+      if (i === 0) flood0Gen = previewImageCache.getGen(k)
       previewImageCache.delete(k)
     }
-    assert.equal(previewImageCache.getGen('md-img:s-ws-flood::0.png'), 0, 'oldest unpinned non-tombstone entry was actually pruned')
+    assert.ok(flood0Gen > baselineFloorGen, 'flood-0 initially got a distinct generation above the monotonic floor')
+    assert.equal(previewImageCache.getGen('md-img:s-ws-flood::0.png'), baselineFloorGen, 'oldest unpinned non-tombstone entry was actually pruned')
     assert.equal(previewImageCache.getGen(liveKeepKey), liveKeepGen, 'live key generation survives real pruning')
     assert.equal(previewImageCache.getGen(deferredKeepKey), defKeepGen, 'deferred key generation survives real pruning')
     assert.equal(previewImageCache.getGen(tombKeepKey), tombKeepGen, 'invalidation tombstone survives real pruning')
@@ -2442,10 +2446,27 @@ test('createImageCache bounds invalidationWatermarks and tombstones while preser
   const freshInvGen = cache.invalidate('brand-new-key')
   assert.ok(freshInvGen > freshReqGen)
 
-  // clear() resets the monotonic floor alongside the maps.
+  // clear() keeps the monotonic floor strictly advancing (never resetting to 0) and
+  // notifies active invalidation listeners so in-flight loads before clear() cannot
+  // repopulate the cleared cache.
+  const preClearPinnedUnpin = cache.pinKey('inflight-before-clear')
+  const preClearReqGen = cache.getGen('inflight-before-clear')
+  let listenerNotified = 0
+  const unsubPreClear = cache.subscribeInvalidation('inflight-before-clear', () => { listenerNotified += 1 })
   cache.clear()
-  assert.equal(cache.getGen('evicted-0'), 0)
-  assert.equal(cache.getInvalidatedGen('evicted-0'), 0)
+  assert.equal(listenerNotified, 1, 'clear() notifies subscribed invalidation listeners')
+  assert.ok(cache.getGen('evicted-0') > freshInvGen, 'clear() advances monotonic floor beyond previous generations')
+  assert.ok(cache.getInvalidatedGen('evicted-0') > freshInvGen, 'clear() advances invalidation floor monotonically')
+  assert.ok(
+    cache.getInvalidatedGen('inflight-before-clear') > preClearReqGen,
+    'in-flight load started before clear() sees getInvalidatedGen > reqGen and drops stale data',
+  )
+  // Brand-new load started AFTER clear() sees getInvalidatedGen <= newReqGen and works normally.
+  const postClearReqGen = cache.getGen('inflight-before-clear')
+  assert.ok(postClearReqGen > preClearReqGen)
+  assert.ok(cache.getInvalidatedGen('inflight-before-clear') <= postClearReqGen)
+  unsubPreClear()
+  preClearPinnedUnpin()
 })
 
 test('steady-state 2048 invalidation cap keeps pinned cold loads stable and 403/404 revocations fail-closed', async () => {

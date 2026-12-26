@@ -367,3 +367,68 @@ test('LiveVoicePod startSetup ignores late prepare() settlement after unmount', 
   assert.equal(pod.stateUpdatesAfterUnmount(), 0, 'unmounted LiveVoicePod must not call setState after prepare() settles')
   assert.deepEqual(rejections, [], 'late prepare() rejection after unmount must not leak unhandledRejection')
 })
+
+test('LiveVoicePod ignores slow prepare() false/rejection after polling already exited preparing into connecting', async (t) => {
+  const rejections = []
+  const onRejection = (error) => { rejections.push(error) }
+  process.on('unhandledRejection', onRejection)
+  t.after(() => process.off('unhandledRejection', onRejection))
+
+  let modelReady = false
+  const speech = {
+    catalog: async () => ({
+      ok: true,
+      value: {
+        providers: [{
+          id: 'local',
+          available: modelReady,
+          preparation: { phase: modelReady ? 'ready' : 'unprepared' },
+        }],
+        selection: { providerId: 'local' },
+      },
+    }),
+  }
+
+  for (const outcome of ['false', 'reject']) {
+    modelReady = false
+    const deferred = Promise.withResolvers()
+    const pod = mountPod({
+      sessionId: 'b1',
+      open: true,
+      roster: { byId: { b1: { id: 'b1', name: 'Chief' } }, prefs: {} },
+      actions: {
+        speech: () => speech,
+        voiceSetup: () => ({ prepare: () => deferred.promise }),
+      },
+    })
+    t.after(() => pod.unmount())
+
+    pod.render()
+    await new Promise(resolve => setTimeout(resolve, 25))
+    pod.render()
+    assert.equal(pod.phase(), 'setup')
+
+    const setupBtn = pod.find(node => node.type === 'button' && node.props?.children === 'Set up voice input')
+    setupBtn.props.onClick()
+    assert.equal(pod.phase(), 'preparing')
+    // Render while preparing so the polling useEffect arms its 800ms timer.
+    pod.render()
+
+    // Background download completes before slow openSetup.prepare() settles; polling switches
+    // phase to 'connecting' (and starts the live session).
+    modelReady = true
+    await new Promise(resolve => setTimeout(resolve, 900))
+    assert.notEqual(pod.phase(), 'preparing', `${outcome}: polling exited preparing once model became usable`)
+    assert.notEqual(pod.phase(), 'setup', `${outcome}: polling switched into connecting/live session`)
+    const activePhase = pod.phase()
+
+    // Now the stale slow prepare() RPC finally resolves `false` or rejects.
+    if (outcome === 'false') deferred.resolve(false)
+    else deferred.reject(new Error('late rpc timeout'))
+    await new Promise(resolve => setTimeout(resolve, 25))
+
+    assert.equal(pod.phase(), activePhase, `${outcome}: stale prepare() result must not overwrite active session back to setup`)
+    pod.unmount()
+  }
+  assert.deepEqual(rejections, [], 'late prepare() rejection must not leak unhandledRejection')
+})

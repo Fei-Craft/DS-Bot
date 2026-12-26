@@ -171,6 +171,7 @@ export function installReview(rt, memory) {
   const isUntrustedEventSource = (source) => source?.trust === 'external'
     || source?.trust === 'external_untrusted'
     || (source?.role === 'event' && source?.trust !== 'internal')
+  const isInternalEventSource = source => source?.role === 'event' && source?.trust === 'internal'
 
   const trustOf = (who, source) => {
     if (isUntrustedEventSource(source)) return 'external'
@@ -219,10 +220,16 @@ export function installReview(rt, memory) {
         if (scan.newestSeq === undefined || event.seq > scan.newestSeq) scan.newestSeq = event.seq
         if (scan.oldestSeq === undefined || event.seq < scan.oldestSeq) scan.oldestSeq = event.seq
       }
-      if (event.type === 'turn/end' && event.data?.reason?.kind === 'error'
-        && normalizeFailureCode(event.data.reason.error ?? event.data.reason.failure) === INPUT_CONTENT_BLOCKED) {
-        yield BLOCKED_TRANSCRIPT
-        return
+      if (event.type === 'turn/end') {
+        if (event.data?.reason?.kind === 'error'
+          && normalizeFailureCode(event.data.reason.error ?? event.data.reason.failure) === INPUT_CONTENT_BLOCKED) {
+          yield BLOCKED_TRANSCRIPT
+          return
+        }
+        // A completed turn boundary separates a newer owner or internal-Watch turn
+        // from an earlier Watch turn that ended with no transcript answer.
+        if (pendingUsers.length > 0) yield* flushCluster()
+        continue
       }
       const entry = rt.historyEntry(event, false)
       if (entry === undefined) continue
@@ -232,8 +239,11 @@ export function installReview(rt, memory) {
         continue
       }
       const trust = trustOf(entry.who, event.data?.source)
-      if (entry.who === 'user' && entry.keepAnswers) {
-        const line = entry.text !== '' ? { text: `User: ${entry.text}`, time: event.time, seq: event.seq, who: 'user', trust } : undefined
+      const internalEvent = entry.who === 'bot' && entry.keepAnswers && isInternalEventSource(event.data?.source)
+      if ((entry.who === 'user' && entry.keepAnswers) || internalEvent) {
+        const line = entry.text !== ''
+          ? { text: entry.who === 'user' ? `User: ${entry.text}` : entry.text, time: event.time, seq: event.seq, who: entry.who, trust }
+          : undefined
         pendingUsers.push({ trust, keepAnswers: true, line })
         continue
       }
@@ -260,6 +270,18 @@ export function installReview(rt, memory) {
         pendingTail.push(...answers)
         answers = []
         if (entry.text !== '') pendingTail.push({ text: entry.text, time: event.time, seq: event.seq, who: entry.who, trust })
+        continue
+      }
+      if (entry.who === 'bot' && !entry.keepAnswers) {
+        // Skipped non-external bot messages (`role: 'goal'`, `handoff: true`, `[Group chat...`)
+        // must NOT flush `pendingTail` as clean before we reach the real initiating user/external
+        // boundary behind them.
+        if (trust === 'external' && pendingTail.length > 0) {
+          yield* markExternal(pendingTail)
+          pendingTail = []
+        }
+        answers = []
+        if (entry.text !== '') yield { text: entry.text, time: event.time, seq: event.seq, who: entry.who, trust }
         continue
       }
       if (pendingTail.length > 0) {
@@ -431,10 +453,11 @@ export function installReview(rt, memory) {
     for (const entry of reached) {
       const line = rt.projectRoomLine?.(rt.roomOf(room.id) ?? room, entry) ?? entry
       if (isEventEntry(entry) || entry.trust === 'external' || entry.trust === 'external_untrusted') {
-        if (entry.trust !== 'internal') {
-          externalTurn = true
-        } else if (!externalTurn) {
+        if (entry.trust === 'internal' && entry.botId === undefined) {
+          externalTurn = false
           log.push(line)
+        } else {
+          externalTurn = true
         }
       } else if (entry.botId === undefined && entry.who === 'User') {
         externalTurn = entry.via !== undefined

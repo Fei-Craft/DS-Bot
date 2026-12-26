@@ -271,14 +271,14 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
     const seq = (noteSeq.get(sid) ?? 0) + 1
     noteSeq.set(sid, seq)
     return queueNoteOp(sid, async () => {
-      if (readOnly() !== undefined || lockEpoch !== epoch) return false
+      if (lockReleased || readOnly() !== undefined || lockEpoch !== epoch) return false
       const target = join(notesDir, segmentNoteFile(sid))
       const temp = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
       try {
         await mkdir(notesDir, { recursive: true })
-        if (readOnly() !== undefined || lockEpoch !== epoch) return false
+        if (lockReleased || readOnly() !== undefined || lockEpoch !== epoch) return false
         await writeFile(temp, text, 'utf8')
-        if (readOnly() !== undefined || lockEpoch !== epoch) {
+        if (lockReleased || readOnly() !== undefined || lockEpoch !== epoch) {
           await unlink(temp).catch(() => {})
           return false
         }
@@ -313,7 +313,7 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
       const seq = (noteSeq.get(sid) ?? 0) + 1
       noteSeq.set(sid, seq)
       return queueNoteOp(sid, async () => {
-        if (readOnly() !== undefined || lockEpoch !== epoch) return
+        if (lockReleased || readOnly() !== undefined || lockEpoch !== epoch) return
         let deleteFailed = false
         await unlink(join(notesDir, segmentNoteFile(sid))).catch((error) => {
           if (error?.code !== 'ENOENT') {
@@ -1559,6 +1559,11 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
       try {
         await mkdir(home, { recursive: true })
         const ensureLock = () => {
+          if (lockReleased) {
+            const error = new Error('ds-bot lost the state lock during shutdown')
+            error.code = 'ELOCKLOST'
+            throw error
+          }
           if (lease !== undefined) assertTeamWriteLease(lease)
           if (lockEpoch !== epoch) throw adoptedSaveError()
           if (expectedSerial !== undefined && !lockBroken && lockLeaseSerial !== expectedSerial) {
@@ -1741,7 +1746,8 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
     }
   }
 
-  const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS = 5_000
+  // Cover `local-agents` account manager's 8_000ms child/settlement cleanup budget with margin.
+  const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS = 10_000
   const shutdownDrainTimeoutMs = Number.isFinite(explicitDrainTimeoutMs) && explicitDrainTimeoutMs > 0
     ? explicitDrainTimeoutMs
     : DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS
@@ -1818,17 +1824,23 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
       }
     }
     const businessDrains = [
-      writing,
-      retiring,
-      sweeping,
       ...lockHooks.map(invokeLockHook),
-      ...noteOps.values(),
       ...activePreloads,
       ...noteReads.values(),
       ...drains.map(invoke),
     ]
+    // Keep already-submitted state/note filesystem publishes outside the business drain
+    // timeout race: `state.lock` must NEVER be released while an async `replaceFile`/rename
+    // or note mutation is still in flight, or an old rename could overwrite a new host's save.
+    const settleSubmittedWrites = () => Promise.allSettled([
+      writing,
+      retiring,
+      sweeping,
+      ...noteOps.values(),
+    ])
     shutdownPromise = settleShutdownPhase(businessDrains, shutdownDrainTimeoutMs, 'shutdown drains')
       .then(() => settleShutdownPhase(closers.map(invoke), shutdownDrainTimeoutMs, 'storage close'))
+      .then(settleSubmittedWrites)
       .finally(() => {
         lockReleased = true
         lockOwned = false

@@ -1270,6 +1270,13 @@ export function install(rt) {
         || ((event.type === 'assistant/message' || event.type === 'tool/result') && hasImageBlock(event.data?.message?.content))) {
         scan.hasImages = true
       }
+      if (event.type === 'turn/end') {
+        if (pendingUsers.length > 0) {
+          yield* flushCluster()
+          if (atOrBeforeSince) break
+        }
+        continue
+      }
       const raw = historyEntry(event, group)
       const entry = raw === undefined || !group ? raw : { ...raw, text: rt.redactGroupVault?.(sessionId, raw.text) ?? raw.text }
       if (entry === undefined) continue
@@ -1288,6 +1295,7 @@ export function install(rt) {
         || (source?.role === 'event' && source?.trust !== 'internal')
       const externalUser = entry.who === 'user' && (rpcId.startsWith('im:') || rpcId.startsWith('api:') || externalTrust)
       const externalRelay = entry.who === 'bot' && (source?.imOrigin !== undefined || externalTrust)
+      const internalEvent = entry.who === 'bot' && entry.keepAnswers && source?.role === 'event' && source?.trust === 'internal'
       const external = externalUser || externalRelay
       const attachments = event.type === 'user/message' ? countMessageAttachments([{ content: event.data?.content }]) : 0
       const line = entry.text !== ''
@@ -1302,7 +1310,7 @@ export function install(rt) {
         : (attachments > 0 && entry.who === 'user' && event.data?.source?.kind === 'user'
             ? { text: userAttachmentText(entry), time: event.time, seq: event.seq, who: 'user', ...(external ? { external: true } : {}), attachments }
             : undefined)
-      if (entry.who === 'user' && entry.keepAnswers) {
+      if ((entry.who === 'user' && entry.keepAnswers) || internalEvent) {
         pendingUsers.push({ external: externalUser, keepAnswers: true, line })
         continue
       }
@@ -1332,6 +1340,20 @@ export function install(rt) {
           pendingTail = []
           if (atOrBeforeSince) break
         }
+        continue
+      }
+      if (entry.who === 'bot' && !entry.keepAnswers) {
+        // Skipped non-external bot messages (`role: 'goal'`, `handoff: true`, `[Group chat...`)
+        // must NOT flush `pendingTail` as clean before reaching the initiating user/external
+        // boundary behind them.
+        if (external && pendingTail.length > 0) {
+          yield* markExternal(pendingTail)
+          pendingTail = []
+          if (atOrBeforeSince) break
+        }
+        answers = []
+        if (line !== undefined) yield line
+        if (atOrBeforeSince) break
         continue
       }
       if (pendingTail.length > 0) {
@@ -3558,13 +3580,14 @@ export function install(rt) {
   })
 
   function followupPartInput(agent, message, heldSessionId) {
-    const restoreClaim = rt.movePartDeliveryClaim?.(message, agent.id, heldSessionId)
+    const restoreClaim = rt.movePartDeliveryClaim?.(message, agent.id, heldSessionId, { explicitCommit: true })
     try {
       agent.followup(message)
     } catch (error) {
       restoreClaim?.()
       throw error
     }
+    restoreClaim?.commit?.()
   }
 
   // Input for an earlier part goes on in the current one: a browser may still show the
@@ -5966,8 +5989,11 @@ export function install(rt) {
     // The group's own Session never asks the model, so selectRoomSession picks an
     // image-capable route when available; the earlier part's route may no longer be served (#1310).
     if (bot === undefined) await rt.selectRoomSession(freshId, room)
+    const modelAtFreshSelect = bot?.model
+    const effortAtFreshSelect = bot?.effort
     const picked = bot === undefined ? undefined : await freshRoute(bot, session, freshId, intended)
-    if (picked !== undefined && !await selectRoute({ name }, freshId, picked) && job.engine) engineRetry.set(freshId, Date.now() + FOLDER_RETRY_MS)
+    const freshModelApplied = picked === undefined ? true : await selectRoute({ name }, freshId, picked)
+    if (!freshModelApplied && job.engine) engineRetry.set(freshId, Date.now() + FOLDER_RETRY_MS)
     if (bot !== undefined) await rt.applyPermission(bot, freshId, effectiveRoom)
       .catch(error => rt.warn('ds-bot: permission for the fresh part of %s not applied: %s', name, error))
     // The fresh part took several awaits: a Bot or group deleted meanwhile, a member that
@@ -6334,6 +6360,15 @@ export function install(rt) {
           rt.peekImOrigin?.(freshId, job.resumeOrigin)
         } catch (error) {
           rt.warn('ds-bot: IM origin for %s was not carried: %s', name, error)
+        }
+      }
+    }
+    if (bot !== undefined) {
+      const modelDriftedDuringMove = bot.model !== modelAtFreshSelect || bot.effort !== effortAtFreshSelect
+      if (!freshModelApplied || modelDriftedDuringMove) {
+        rt.noteSessionModelRetry?.(bot.id, freshId, true)
+        if (modelDriftedDuringMove) {
+          await rt.retryModel?.(bot.id, freshId).catch(() => {})
         }
       }
     }

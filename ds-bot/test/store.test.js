@@ -1430,3 +1430,70 @@ test('store migration hooks, part retirement hooks, and onBeforeLockRelease run 
   offLateHydration()
   offRetire()
 })
+
+test('shutdown keeps state.lock held until an in-flight state publish settles even when business drain times out', async (t) => {
+  const home = fs.mkdtempSync(join(tmpdir(), 'ds-bot-store-publish-barrier-'))
+  const statePath = join(home, 'state.json')
+  const lockPath = join(home, 'state.lock')
+  const warnings = []
+  const disposers = []
+  const ctx = {
+    logger: { warn: (...args) => warnings.push(args) },
+    provide: () => {},
+    workspaceRegistry: { archiveSession: async () => {} },
+    effect(execute) {
+      const dispose = execute()
+      if (typeof dispose === 'function') disposers.push(dispose)
+    },
+  }
+  const rt = {
+    ctx,
+    home,
+    statePath,
+    autoRoomName: () => 'Room',
+    retitleRoom: async () => {},
+    warn: (...args) => warnings.push(args),
+  }
+  install(rt, { shutdownDrainTimeoutMs: 40 })
+  t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+
+  await rt.load()
+  assert.equal(fs.existsSync(lockPath), true)
+
+  const slowWrite = rt.save({
+    stage: () => {
+      rt.state.publishBarrierMarker = 'v1'
+      return () => { delete rt.state.publishBarrierMarker }
+    },
+    commit: () => { rt.state.publishBarrierMarker = 'v1' },
+  })
+  await slowWrite
+  rt.state.bots.b1 = { id: 'b1', name: 'Chief', sessionId: 'b1-now' }
+  rt.state.retiredParts = [{ sessionId: 'b1-old', botId: 'b1' }]
+  let releaseRetire
+  const retireGate = new Promise((resolve) => { releaseRetire = resolve })
+  let retireEntered
+  const retireEnteredPromise = new Promise((resolve) => { retireEntered = resolve })
+  rt.registerPartRetirementHook({
+    isPending: () => false,
+    prepare: async () => {
+      retireEntered()
+      await retireGate
+      return async () => {}
+    },
+  })
+  const retiringRun = rt.retireParts()
+  await retireEnteredPromise
+  rt.registerShutdownDrain(() => new Promise(() => {}))
+
+  const shuttingDown = Promise.all(disposers.splice(0).reverse().map(fn => fn()))
+  // Wait well past the 40ms business drain timeout: state.lock MUST STILL BE HELD because
+  // `settleSubmittedWrites` (writing / retiring / sweeping / noteOps) is outside the timeout race!
+  await new Promise(resolve => setTimeout(resolve, 110))
+  assert.ok(warnings.some(args => String(args[0]).includes('timed out')), 'business drain timed out after 40ms')
+  assert.equal(fs.existsSync(lockPath), true, 'state.lock must remain held while submitted store writes/retirements are still in flight')
+
+  releaseRetire()
+  await Promise.all([retiringRun, shuttingDown])
+  assert.equal(fs.existsSync(lockPath), false, 'state.lock releases only after submitted writes settle')
+})
