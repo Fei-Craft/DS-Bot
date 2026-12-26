@@ -223,9 +223,16 @@ describe('code-mode perf regressions: output.js lazy session log eviction', () =
     assert.equal(ScriptOutputLedger._trackedSessionDirCount, 0, 'no-log ledger must not leak shared dir state')
   })
 
-  it('shares sessionLogDir byte accounting across concurrent ledgers so crossing writes evict immediately, preserves surviving log on close, and cleans up map entries', (t) => {
+  it('protects ALL open ledgers activePaths during concurrent eviction, evicts closed older logs immediately, evicts newly closed log on close(), and cleans up map entries', (t) => {
     const logDir = fs.mkdtempSync(join(tmpdir(), 'dsb-cm-out-overlap-'))
     t.after(() => { try { fs.rmSync(logDir, { recursive: true, force: true }) } catch {} })
+
+    // Seed a closed older log C in the same sessionLogDir before A and B open.
+    const sessionDir = join(logDir, 'overlap-session')
+    fs.mkdirSync(sessionDir, { recursive: true })
+    const closedLogC = join(sessionDir, 'closed-old.log')
+    fs.writeFileSync(closedLogC, 'z'.repeat(300), 'utf8')
+    fs.utimesSync(closedLogC, new Date(500), new Date(500))
 
     const cap = 1000
     const ledgerA = new ScriptOutputLedger({
@@ -247,57 +254,63 @@ describe('code-mode perf regressions: output.js lazy session log eviction', () =
 
     const readdirSpy = t.mock.method(fs, 'readdirSync')
 
-    // 1. Script A starts its log (~100 B). Dir is fresh -> 0 scans.
-    ledgerA.writeLogSection('a1', 'a'.repeat(80))
-    const aInitialBytes = ledgerA.activeLogBytes
-    assert.ok(aInitialBytes > 80 && aInitialBytes < 200)
-    assert.equal(readdirSpy.mock.callCount(), 0)
+    // 1. Script A starts its log (~300 B). Pre-existing dir -> 1 lazy scan; C + A (~600 B <= 1000 B).
+    ledgerA.writeLogSection('a1', 'a'.repeat(280))
+    const aFirstBytes = ledgerA.activeLogBytes
+    assert.ok(aFirstBytes > 280 && aFirstBytes < 350)
+    assert.equal(readdirSpy.mock.callCount(), 1)
     assert.equal(ScriptOutputLedger._trackedSessionDirCount, 1)
+    assert.equal(fs.existsSync(closedLogC), true)
 
-    // 2. Script B writes past half-cap (~550 B) while combined bytes stay under cap (~650 B <= 1000 B).
-    // Shared state already tracks the directory -> zero extra readdirSync scan!
-    ledgerB.writeLogSection('b1', 'b'.repeat(530))
+    // 2. Script B writes ~480 B: C + A + B (~1080 B > 1000 B) -> triggers immediate eviction!
+    // Shared state already tracks the directory -> zero extra scan before the crossing eviction.
+    // Closed older log C MUST be evicted immediately, while BOTH open logs A and B stay intact!
+    ledgerB.writeLogSection('b1', 'b'.repeat(460))
     const bFirstBytes = ledgerB.activeLogBytes
-    assert.ok(bFirstBytes > 500 && bFirstBytes < 650)
-    assert.equal(readdirSpy.mock.callCount(), 0, 'concurrent ledger in tracked dir must reuse shared byte state without rescanning')
-    assert.equal(ledgerA._sessionDirBytes, aInitialBytes + bFirstBytes)
-    assert.equal(ledgerB._sessionDirBytes, aInitialBytes + bFirstBytes)
-    assert.equal(fs.existsSync(ledgerA.logPath), true)
-    assert.equal(fs.existsSync(ledgerB.logPath), true)
+    assert.ok(bFirstBytes > 460 && bFirstBytes < 540)
+    assert.equal(readdirSpy.mock.callCount(), 2, 'crossing write must immediately trigger eviction')
+    assert.equal(fs.existsSync(closedLogC), false, 'closed older log C must be evicted immediately when A+B cross cap')
+    assert.equal(fs.existsSync(ledgerA.logPath), true, 'open sibling log A must remain protected')
+    assert.equal(fs.existsSync(ledgerB.logPath), true, 'open active log B must remain protected')
+    assert.equal(ledgerA._sessionDirBytes, aFirstBytes + bFirstBytes)
+    assert.equal(ledgerB._sessionDirBytes, aFirstBytes + bFirstBytes)
 
-    // Pin B's mtime strictly older than A's upcoming write so write-time eviction targets B deterministically.
+    // Pin B's mtime strictly older than A's upcoming write so peer eviction WOULD have targeted B
+    // if activePaths protection were missing.
     fs.utimesSync(ledgerB.logPath, new Date(1000), new Date(1000))
 
-    // 3. Script A grows its log past cap (combined ~1150 B > 1000 B) -> eviction MUST run immediately
-    // on A's crossing write, evicting B's older log while keeping A's active log intact!
-    ledgerA.writeLogSection('a2', 'c'.repeat(480))
-    assert.equal(readdirSpy.mock.callCount(), 1, 'crossing write must immediately trigger eviction')
-    assert.equal(fs.existsSync(ledgerA.logPath), true, 'active crossing writer A must survive')
-    assert.equal(fs.existsSync(ledgerB.logPath), false, 'older sibling B must be evicted immediately at the crossing write')
-    assert.equal(ledgerA._sessionDirBytes, ledgerA.activeLogBytes)
-    assert.equal(ledgerB._sessionDirBytes, ledgerA.activeLogBytes)
+    // 3. Script A grows its log so A + B ALONE cross cap (~1150 B > 1000 B):
+    // BOTH A and B are open in state.activePaths -> NEITHER is unlinked and NEITHER loses earlier output!
+    ledgerA.writeLogSection('a2', 'c'.repeat(350))
+    assert.equal(fs.existsSync(ledgerA.logPath), true, 'open log A must stay intact')
+    assert.equal(fs.existsSync(ledgerB.logPath), true, 'open sibling log B must NOT be unlinked while still open')
+    assert.equal(ledgerA._sessionDirBytes, ledgerA.activeLogBytes + ledgerB.activeLogBytes)
+    assert.equal(ledgerB._sessionDirBytes, ledgerA.activeLogBytes + ledgerB.activeLogBytes)
 
-    // Pin A's mtime older than B's upcoming final append: if eviction had been delayed until B.close(),
-    // B.close() would now delete A's larger log instead of keeping it!
-    fs.utimesSync(ledgerA.logPath, new Date(2000), new Date(2000))
+    // Script B appends a final section -> B retains BOTH b1 and b2 (zero lost earlier output!).
+    ledgerB.writeLogSection('b2', 'tail-from-b')
+    const bContent = fs.readFileSync(ledgerB.logPath, 'utf8')
+    assert.match(bContent, /## b1/, 'open sibling B must retain its earlier output b1')
+    assert.match(bContent, /tail-from-b/, 'open sibling B must retain its later output b2')
+    const aContent = fs.readFileSync(ledgerA.logPath, 'utf8')
+    assert.match(aContent, /## a1/, 'open sibling A must retain its earlier output a1')
+    assert.match(aContent, /## a2/, 'open sibling A must retain its later output a2')
+    assert.ok(ledgerA.activeLogBytes + ledgerB.activeLogBytes > cap)
 
-    // 4. Script B appends a small final chunk (recreating a small B.log with newer mtime) and closes.
-    ledgerB.writeLogSection('b2', 'tail')
-    fs.utimesSync(ledgerB.logPath, new Date(5000), new Date(5000))
-    const bTailSize = fs.statSync(ledgerB.logPath).size
-    assert.equal(ledgerB.activeLogBytes, bTailSize, 'evicted sibling ledger must reset activeLogBytes when recreating its log')
-    assert.equal(ledgerB._sessionDirBytes, ledgerA.activeLogBytes + bTailSize)
-    assert.ok(ledgerA.activeLogBytes + bTailSize <= cap)
-
+    // 4. Script B calls close(): B is removed from activePaths FIRST and evicted promptly since A+B > cap,
+    // while still-open Script A stays completely protected and intact!
     ledgerB.close()
-    assert.equal(fs.existsSync(ledgerA.logPath), true, 'B.close() must NOT delete A.log after write-time eviction already reconciled disk usage')
-    assert.equal(fs.existsSync(ledgerB.logPath), true)
+    assert.equal(fs.existsSync(ledgerB.logPath), false, 'newly closed B.log must be evicted promptly when over cap')
+    assert.equal(fs.existsSync(ledgerA.logPath), true, 'still-open A.log must remain protected when B closes')
+    assert.equal(fs.readFileSync(ledgerA.logPath, 'utf8'), aContent, 'still-open A.log content must remain completely intact')
+    assert.equal(ledgerA._sessionDirBytes, ledgerA.activeLogBytes)
     assert.equal(ScriptOutputLedger._trackedSessionDirCount, 1, 'shared dir state remains active while ledger A is open')
 
-    // 5. Closing the last active ledger deletes the shared map entry (zero memory leak).
+    // 5. Closing the last active ledger A keeps A.log (under cap) and deletes the shared map entry.
     ledgerA.close()
+    assert.equal(fs.existsSync(ledgerA.logPath), true, 'A.log is under cap and must remain readable after close')
     assert.equal(ScriptOutputLedger._trackedSessionDirCount, 0, 'shared dir map entry must be deleted when activeCount reaches 0')
-    assert.equal(ledgerA._sessionDirBytes, ledgerA.activeLogBytes + bTailSize)
+    assert.equal(ledgerA._sessionDirBytes, ledgerA.activeLogBytes)
 
     // 6. External directory deletion mid-run across two concurrent ledgers reconciles both cleanly.
     const ledgerC = new ScriptOutputLedger({ logDir, sessionId: 'overlap-enoent', callId: 'c1', maxSessionLogBytes: 4096 })
@@ -314,13 +327,20 @@ describe('code-mode perf regressions: output.js lazy session log eviction', () =
     ledgerD.close()
     assert.equal(ScriptOutputLedger._trackedSessionDirCount, 0)
 
-    // 7. No-log ledger closing when shared state already exceeds its cap reconciles without corrupting sibling activeCount.
+    // 7. No-log ledger closing when shared state exceeds its cap evicts closed logs while protecting
+    // still-open sibling active logs and keeping sibling activeCount intact.
+    const noLogDir = join(logDir, 'overlap-nolog')
+    fs.mkdirSync(noLogDir, { recursive: true })
+    const closedNoLog = join(noLogDir, 'closed-prior.log')
+    fs.writeFileSync(closedNoLog, 'q'.repeat(300), 'utf8')
+    fs.utimesSync(closedNoLog, new Date(1000), new Date(1000))
     const ledgerE = new ScriptOutputLedger({ logDir, sessionId: 'overlap-nolog', callId: 'e1', maxSessionLogBytes: 2000 })
     const ledgerF = new ScriptOutputLedger({ logDir, sessionId: 'overlap-nolog', callId: 'e2', maxSessionLogBytes: 200 })
     ledgerE.writeLogSection('r1', 'x'.repeat(500))
     assert.equal(ScriptOutputLedger._trackedSessionDirCount, 1)
     ledgerF.close()
-    assert.equal(fs.existsSync(ledgerE.logPath), false, 'no-log ledger close() evicts when shared bytes exceed its cap')
+    assert.equal(fs.existsSync(closedNoLog), false, 'no-log ledger close() must evict closed logs when shared bytes exceed its cap')
+    assert.equal(fs.existsSync(ledgerE.logPath), true, 'no-log ledger close() must NEVER unlink still-open sibling log E')
     assert.equal(ScriptOutputLedger._trackedSessionDirCount, 1, 'closing unbound no-log ledger must not decrement active sibling count')
     ledgerE.close()
     assert.equal(ScriptOutputLedger._trackedSessionDirCount, 0)
