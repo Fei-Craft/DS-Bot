@@ -6441,6 +6441,13 @@ export function install(rt) {
         if (bot) throw closed(bot, 'turns')
         return
       }
+      case 'delete_bot': {
+        const bot = target(args.bot)
+        // The deletion has its own refusal copy: a generic "cannot reach its profile"
+        // would mislead a user who just asked to remove the Bot entirely.
+        if (bot) throw new Error(`${bot.name} is a private Bot, and other Bots cannot delete it.`)
+        return
+      }
       case 'attach_capability':
       case 'detach_capability': {
         const bot = target(args.bot)

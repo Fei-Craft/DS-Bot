@@ -9,7 +9,7 @@ const { outputFiles } = await build({
   stdin: {
     contents: [
       "import './src/client/locales/all.js'",
-      "export { EventGroup, compactChatRows, compactGroupReplies, readComposerInset, summarizeEventGroup, turnErrorSignature } from './src/client/transcript-grouping.js'",
+      "export { EventGroup, compactChatRows, compactGroupReplies, compactSessionRows, readComposerInset, summarizeEventGroup, turnErrorSignature } from './src/client/transcript-grouping.js'",
       "export { EVENT_TOOLS } from './src/client/transcript-compaction.js'",
       "export { ChangesCard, CHANGES_CSS } from './src/client/changes-card.js'",
       "export { FailureCell, GroupFailureEvent, TURN_ERROR_CSS } from './src/client/turn-error.js'",
@@ -82,6 +82,7 @@ const {
   EventGroup,
   compactChatRows,
   compactGroupReplies,
+  compactSessionRows,
   readComposerInset,
   summarizeEventGroup,
   EVENT_TOOLS,
@@ -662,4 +663,56 @@ test('unified disclosure polish: eager Collapse CSS, Escape collapse on EventGro
   const earlier = new Date(2026, 11, 17, 23, 4, 0).getTime()
   assert.ok(clockTitle(today, messageClock(today, now), now), 'today short clock keeps full date tooltip')
   assert.equal(clockTitle(earlier, messageClock(earlier, now), now), undefined, 'earlier day stamp already shows full date and omits duplicate native tooltip')
+})
+
+test('delete_bot folds only on the exact success sentence and previews the outcome', () => {
+  const refusedBlock = {
+    kind: 'tool-result',
+    callId: 'd1',
+    name: 'delete_bot',
+    argsRaw: JSON.stringify({ bot: 'Coder' }),
+    content: [{ type: 'text', text: 'The user did not allow deleting Coder, so nothing was deleted.' }],
+  }
+  const okBlock = {
+    kind: 'tool-result',
+    callId: 'd2',
+    name: 'delete_bot',
+    argsRaw: JSON.stringify({ bot: 'Coder' }),
+    content: [{ type: 'text', text: 'Deleted Coder. Its open work was stopped and its memory and history are archived.' }],
+  }
+
+  assert.equal(summarizeEventGroup([{ kind: 'tool', key: 'd:1', block: refusedBlock }], { roster, sessionId: 'self' }).preview, "Couldn't delete the Bot")
+  const okSummary = summarizeEventGroup([{ kind: 'tool', key: 'd:2', block: okBlock }], { roster, sessionId: 'self' })
+  assert.equal(okSummary.preview, 'Deleted Coder')
+  assert.deepEqual([...okSummary.bots].map(bot => bot.name), ['Coder'])
+
+  // The sentence's captured name survives even when the roster no longer lists the Bot.
+  const ghostBlock = {
+    kind: 'tool-result',
+    callId: 'd5',
+    name: 'delete_bot',
+    argsRaw: JSON.stringify({ bot: 'Ghost' }),
+    content: [{ type: 'text', text: 'Deleted Ghost. Its open work was stopped and its memory and history are archived.' }],
+  }
+  assert.equal(summarizeEventGroup([{ kind: 'tool', key: 'd:5', block: ghostBlock }], { roster, sessionId: 'self' }).preview, 'Deleted Ghost')
+
+  const refusedRows = compactSessionRows(
+    [
+      { kind: 'tool', key: 'd:1', time: 1000, block: refusedBlock },
+      { kind: 'tool', key: 'd:3', time: 1010, block: { ...refusedBlock, callId: 'd3' } },
+    ],
+    { roster, sessionId: 'self' },
+  )
+  assert.equal(refusedRows.some(row => row.kind === 'event-group'), false, 'refused deletes never fold into an event group')
+
+  const okRows = compactSessionRows(
+    [
+      { kind: 'tool', key: 'd:2', time: 1000, block: okBlock },
+      { kind: 'tool', key: 'd:4', time: 1010, block: { ...okBlock, callId: 'd4' } },
+    ],
+    { roster, sessionId: 'self' },
+  )
+  const group = okRows.find(row => row.kind === 'event-group')
+  assert.notEqual(group, undefined, 'successful deletes still fold as quiet events')
+  assert.equal(group.items.length, 2)
 })

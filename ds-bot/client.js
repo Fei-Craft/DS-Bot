@@ -1585,6 +1585,8 @@ var init_zh = __esm({
       "Asking {name}": "询问 {name}",
       "Asking another Bot": "询问其他 Bot",
       "Stopping {name}": "叫停 {name}",
+      "Deleting {name}": "删除 {name}",
+      "Deleting a Bot": "删除 Bot",
       "Stopping another Bot": "叫停其他 Bot",
       "Creating {name}": "创建 {name}",
       "Updating {name}": "更新 {name}",
@@ -1669,6 +1671,7 @@ var init_zh = __esm({
       "Couldn't create the group": "没能创建群聊",
       "Updated group": "已更新群聊",
       "Couldn't update the Bot": "没能更新 Bot",
+      "Couldn't delete the Bot": "无法删除 Bot",
       "Couldn't update the group": "没能更新群聊",
       "Deleted group": "已删除群聊",
       "Couldn't delete the group": "没能删除群聊",
@@ -5834,6 +5837,8 @@ var init_ja = __esm({
       "Asking {name}": "{name} に確認中",
       "Asking another Bot": "他の Bot に確認中",
       "Stopping {name}": "{name} を停止中",
+      "Deleting {name}": "{name} を削除中",
+      "Deleting a Bot": "Bot を削除中",
       "Stopping another Bot": "他の Bot を停止中",
       "Creating {name}": "{name} を作成中",
       "Updating {name}": "{name} を更新中",
@@ -5917,6 +5922,7 @@ var init_ja = __esm({
       "Couldn't create the group": "グループを作成できませんでした",
       "Updated group": "グループを更新しました",
       "Couldn't update the Bot": "Bot を更新できませんでした",
+      "Couldn't delete the Bot": "Bot を削除できませんでした",
       "Couldn't update the group": "グループを更新できませんでした",
       "Deleted group": "グループを削除しました",
       "Couldn't delete the group": "グループを削除できませんでした",
@@ -10604,6 +10610,8 @@ var init_ko = __esm({
       "Asking {name}": "{name}에게 질문 중",
       "Asking another Bot": "다른 Bot에게 질문 중",
       "Stopping {name}": "{name} 중지하는 중",
+      "Deleting {name}": "{name} 삭제하는 중",
+      "Deleting a Bot": "Bot 삭제하는 중",
       "Stopping another Bot": "다른 Bot 중지하는 중",
       "Creating {name}": "{name} 만드는 중",
       "Updating {name}": "{name} 업데이트 중",
@@ -10688,6 +10696,7 @@ var init_ko = __esm({
       "Couldn't create the group": "그룹 채팅을 만들지 못했습니다",
       "Updated group": "그룹 채팅 업데이트됨",
       "Couldn't update the Bot": "Bot을 업데이트하지 못했습니다",
+      "Couldn't delete the Bot": "Bot을 삭제하지 못했습니다",
       "Couldn't update the group": "그룹 채팅을 업데이트하지 못했습니다",
       "Deleted group": "그룹 채팅 삭제됨",
       "Couldn't delete the group": "그룹 채팅을 삭제하지 못했습니다",
@@ -15390,6 +15399,8 @@ var init_es = __esm({
       "Asking {name}": "Preguntando a {name}",
       "Asking another Bot": "Preguntando a otro Bot",
       "Stopping {name}": "Deteniendo a {name}",
+      "Deleting {name}": "Eliminando a {name}",
+      "Deleting a Bot": "Eliminando un Bot",
       "Stopping another Bot": "Deteniendo a otro Bot",
       "Creating {name}": "Creando a {name}",
       "Updating {name}": "Actualizando a {name}",
@@ -15474,6 +15485,7 @@ var init_es = __esm({
       "Couldn't create the group": "No se pudo crear el grupo",
       "Updated group": "Grupo actualizado",
       "Couldn't update the Bot": "No se pudo actualizar el Bot",
+      "Couldn't delete the Bot": "No se pudo eliminar el Bot",
       "Couldn't update the group": "No se pudo actualizar el grupo",
       "Deleted group": "Grupo eliminado",
       "Couldn't delete the group": "No se pudo eliminar el grupo",
@@ -20147,6 +20159,8 @@ var init_fr = __esm({
       "Asking {name}": "Demande à {name}",
       "Asking another Bot": "Demande à un autre Bot",
       "Stopping {name}": "Arrêt de {name}",
+      "Deleting {name}": "Suppression de {name}",
+      "Deleting a Bot": "Suppression d’un Bot",
       "Stopping another Bot": "Arrêt d’un autre Bot",
       "Creating {name}": "Création de {name}",
       "Updating {name}": "Mise à jour de {name}",
@@ -20230,6 +20244,7 @@ var init_fr = __esm({
       "Couldn't create the group": "Impossible de créer le groupe",
       "Updated group": "Groupe mis à jour",
       "Couldn't update the Bot": "Impossible de mettre à jour le Bot",
+      "Couldn't delete the Bot": "Impossible de supprimer le Bot",
       "Couldn't update the group": "Impossible de mettre à jour le groupe",
       "Deleted group": "Groupe supprimé",
       "Couldn't delete the group": "Impossible de supprimer le groupe",
@@ -24918,6 +24933,8 @@ var init_de = __esm({
       "Asking another Bot": "Fragt einen anderen Bot",
       "Stopping {name}": "Stoppt {name}",
       "Stopping another Bot": "Stoppt einen anderen Bot",
+      "Deleting {name}": "Löscht {name}",
+      "Deleting a Bot": "Löscht einen Bot",
       "Creating {name}": "Erstellt {name}",
       "Updating {name}": "Aktualisiert {name}",
       "Checking the team": "Prüft das Team",
@@ -25001,6 +25018,7 @@ var init_de = __esm({
       "Couldn't create the group": "Gruppenchat konnte nicht erstellt werden",
       "Updated group": "Gruppenchat aktualisiert",
       "Couldn't update the Bot": "Bot konnte nicht aktualisiert werden",
+      "Couldn't delete the Bot": "Bot konnte nicht gelöscht werden",
       "Couldn't update the group": "Gruppenchat konnte nicht aktualisiert werden",
       "Deleted group": "Gruppenchat gelöscht",
       "Couldn't delete the group": "Gruppenchat konnte nicht gelöscht werden",
@@ -37959,7 +37977,7 @@ var MARK_STATES = ["idle", "thinking", "searching", "working", "sending", "orbit
 var RUNNING_STATES = /* @__PURE__ */ new Set(["thinking", "searching", "working", "sending", "orbit", "done"]);
 var BETWEEN = /* @__PURE__ */ new Set(["waiting", "background", "failed", "replied"]);
 var botState = (running, activity, alert, { failed = false, background = false, replied = false } = {}) => running ? MARK_STATES.includes(activity) && !BETWEEN.has(activity) ? activity : "working" : alert ? "alert" : failed ? "failed" : activity === "waiting" ? "waiting" : background ? "background" : replied ? "replied" : "idle";
-var toolState = (name) => /^(message_bot|delegate_work|ask_back|answer_work|cancel_work|note_bot|stop_bot|create_bot|update_bot|create_group|update_group|delete_group|post_to_group)$/.test(name) ? "sending" : /search|fetch|browse|read|grep|glob|list|recall/i.test(name) ? "searching" : "working";
+var toolState = (name) => /^(message_bot|delegate_work|ask_back|answer_work|cancel_work|note_bot|stop_bot|create_bot|update_bot|delete_bot|create_group|update_group|delete_group|post_to_group)$/.test(name) ? "sending" : /search|fetch|browse|read|grep|glob|list|recall/i.test(name) ? "searching" : "working";
 var avatarBadge = (state, { main = false, admin = false, badge = true } = {}) => !badge ? null : state === "alert" ? "alert" : RUNNING_STATES.has(state) ? "working" : admin ? "admin" : main ? "main" : null;
 var isBrowserHandoff = (hold) => hold?.callId !== void 0;
 var isComputerHandoff = (hold) => hold != null && (hold.by === "bot" || hold.fromBot === true || hold.callId !== void 0 || typeof hold.reason === "string" && hold.reason !== "" && hold.reason !== "takeover");
@@ -81426,12 +81444,13 @@ function peekEarlierPage(sessionId) {
 // src/client/transcript-compaction.js
 init_text();
 var GAP_MS = 18e5;
-var EVENT_TOOLS = new Set("message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script,tool_search".split(","));
+var EVENT_TOOLS = new Set("message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,delete_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script,tool_search".split(","));
 var CARD_TOOLS = new Set("group_relay,ask_user,request_secret,request_connector,mail_send,ask_user_question,show_view,browser_handoff,computer_handoff,open_canvas,open_reader".split(","));
 var FOLD_EVENTS = new Set("update,resume,retry,continue,schedule,report,request,reply,stopped,cancelled,note,ask_back,answer".split(","));
 var FOLD_RELAYS = new Set("goal,lookup,missed,admin-passed,resumed,cut,approval,working,folder,schedule,stopped,done".split(","));
 var MEM_OK = /^(?:Saved to|Updated in|Removed from|Already in) /;
 var GRP_OK = /^(?:Created group|Updated|Nothing changed in|Deleted|Posted in) "([^"]+)"/;
+var DELETE_BOT_OK = /^Deleted ([\s\S]+)\. Its open work was stopped and its memory and history are archived\.$/;
 var REQ_ID_TAIL = /\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i;
 var isCua = (n) => n === "cua" || n === "cua_run_code" || n?.startsWith("cua_driver_native__") === true;
 var isDone = (c) => c?.kind === "tool-result" || c?.phase === "result";
@@ -81482,6 +81501,9 @@ function isEventOnlyTool(block, roster, sid, turn) {
     } else if (n === "update_bot") {
       if (!res.startsWith("Updated ")) return false;
       if (findBot(roster, arg("name")) || findBot(roster, arg("bot")) || !arg("bot") && roster?.byId?.[sid]) vis += 1;
+    } else if (n === "delete_bot") {
+      if (!DELETE_BOT_OK.test(res)) return false;
+      vis += 1;
     } else if (n === "read_group_chat") {
       if (roster?.rooms?.some((r) => r?.name === arg("group"))) vis += 1;
     } else if (n.endsWith("_group") || n === "post_to_group") {
@@ -82627,6 +82649,18 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
               recordBatch(tool, target, entryKey2, changedBotFields(argValue));
             } else homogeneous = false;
             itemCalls += 1;
+            break;
+          }
+          case "delete_bot": {
+            homogeneous = false;
+            const deletedName = (res.match(DELETE_BOT_OK) ?? [])[1];
+            if (deletedName === void 0) {
+              preview = t("Couldn't delete the Bot");
+              break;
+            }
+            const target = findRosterBot(roster, deletedName);
+            if (target) addBot(target);
+            preview = joinLabel(t("Deleted"), target?.name ?? deletedName);
             break;
           }
           case "create_group":
@@ -84958,15 +84992,17 @@ var activityParts = (line) => line.split("`").map((part, index) => index % 2 ===
 var eventText = (text) => (0, import_react72.createElement)("div", { className: "bt-event" }, text);
 function EventLine({ prefix, bots, joiner = t("and"), onOpen, whole: whole2 = false }) {
   if (whole2 && bots.length === 1) {
+    const line = (0, import_react72.createElement)("span", null, prefix), mark2 = (0, import_react72.createElement)(BotMark, { bot: bots[0], size: 16 }), name = (0, import_react72.createElement)("span", { className: "bt-event-name" }, bots[0].name);
+    if (!onOpen) return (0, import_react72.createElement)("div", { className: "bt-event" }, line, mark2, name);
     return (0, import_react72.createElement)(
       "div",
       { className: "bt-event" },
       (0, import_react72.createElement)(
         "button",
         { type: "button", className: "bt-event-whole", title: bots[0].name, onClick: () => onOpen?.(bots[0]) },
-        (0, import_react72.createElement)("span", null, prefix),
-        (0, import_react72.createElement)(BotMark, { bot: bots[0], size: 16 }),
-        (0, import_react72.createElement)("span", { className: "bt-event-name" }, bots[0].name)
+        line,
+        mark2,
+        name
       )
     );
   }
@@ -86297,6 +86333,10 @@ function toolActivity(name, arg, findBot2, self) {
     }
     case "create_bot":
       return { label: t("Creating {name}", { name: arg("name") ?? t("a Bot") }), state: "sending" };
+    case "delete_bot": {
+      const target = findBot2(arg("bot"));
+      return { label: target ? t("Deleting {name}", { name: target.name }) : t("Deleting a Bot"), state: "sending" };
+    }
     case "update_bot": {
       const target = findBot2(arg("name")) ?? findBot2(arg("bot")) ?? (!arg("bot") ? self : void 0);
       return { label: t("Updating {name}", { name: target?.name ?? t("a Bot") }), state: "sending" };
@@ -86446,6 +86486,13 @@ function renderCall(call2, { sessionId, roster, actions, useRoster, useUi, useWo
       const created = findBot2(arg("name"));
       if (!done || created === void 0) return (0, import_react72.createElement)(CellEmpty);
       return (0, import_react72.createElement)(EventLine, { prefix: t("Created"), bots: [created], onOpen: (bot) => actions.openSession(bot.id) });
+    }
+    case "delete_bot": {
+      if (!done) return (0, import_react72.createElement)(CellEmpty);
+      const result = contentText(call2.content);
+      const deletedName = call2.isError ? void 0 : (result.match(DELETE_BOT_OK) ?? [])[1];
+      if (deletedName === void 0) return (0, import_react72.createElement)("div", { className: "bt-event" }, t("Couldn't delete the Bot"));
+      return (0, import_react72.createElement)(EventLine, { prefix: t("Deleted"), bots: [{ name: deletedName, color: "gray" }], whole: true });
     }
     case "update_bot": {
       if (!done) return (0, import_react72.createElement)(CellEmpty);

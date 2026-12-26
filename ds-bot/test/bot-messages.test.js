@@ -441,6 +441,157 @@ test('stop_bot belongs to a Main Bot', async (t) => {
   await assert.rejects(tool('stop_bot', { bot: 'Writer' }, 'a'), { message: 'Writer is not running right now, so there is nothing to stop. Use delegate_work to assign work.' })
 })
 
+test('delete_bot removes a Bot and takes it out of every group, Main Bot only', async (t) => {
+  const { rt, tool, stop } = await start(team({ group: true }))
+  t.after(stop)
+  let approvals = 0
+  rt.requestActionApproval = async () => { approvals += 1; return 'allowed-once' }
+
+  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'b'), /^Only a Main Bot can delete Bots\./)
+  assert.match(await tool('delete_bot', { bot: 'Nobody' }, 'a'), /^No Bot named Nobody\. Team: Chief, Writer$/)
+  assert.match(await tool('delete_bot', { bot: 'Chief' }, 'a'), /^Could not delete the Bot: A Main Bot cannot be deleted/)
+  assert.equal(approvals, 0, 'a Main Bot target is refused before any approval card')
+  const out = await tool('delete_bot', { bot: 'Writer' }, 'a')
+  assert.equal(approvals, 1)
+  assert.match(out, /^Deleted Writer\. Its open work was stopped and its memory and history are archived\.$/)
+  assert.equal(rt.findBot('Writer'), undefined)
+  assert.equal(rt.state.rooms.r1.members.includes('b'), false)
+})
+
+test('deleteBot re-asserts the captured lease before the irreversible mutation', async (t) => {
+  const { rt, stop } = await start(team())
+  t.after(stop)
+  const origAssert = rt.assertTeamWriteLease
+  let deleteBotAsserts = 0
+  rt.assertTeamWriteLease = (lease, context) => {
+    if (context === 'deleteBot') {
+      deleteBotAsserts += 1
+      if (deleteBotAsserts >= 2) throw Object.assign(new Error('ds-bot lost the state lock to another dsh (deleteBot)'), { code: 'ELOCKLOST' })
+    }
+    return origAssert(lease, context)
+  }
+  await assert.rejects(rt.deleteBot('b'), { code: 'ELOCKLOST' })
+  assert.ok(deleteBotAsserts >= 2, 'the lease is re-asserted after the entry fence')
+  assert.equal(rt.findBot('b') !== undefined, true, 'the mid-flight lease loss aborts with the Bot intact')
+})
+
+test('delete_bot asks the user first and refuses a private Bot', async (t) => {
+  const { rt, tool, stop } = await start(team({ group: true }))
+  t.after(stop)
+  let decided
+  rt.requestActionApproval = async request => { decided = request.reason; return 'rejected' }
+
+  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^The user did not allow deleting Writer, so nothing was deleted\.$/)
+  assert.match(decided, /^Delete the Bot Writer from the team\?/)
+  assert.equal(rt.findBot('Writer') !== undefined, true, 'a rejected approval must leave the Bot in place')
+  assert.equal(rt.state.rooms.r1.members.includes('b'), true)
+
+  rt.state.bots.b.private = true
+  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^Writer is a private Bot, and other Bots cannot delete it\.$/)
+  assert.equal(rt.findBot('Writer') !== undefined, true)
+})
+
+test('the privacy guard refuses a private Bot target with the deletion copy before the tool runs', async (t) => {
+  const { ctx, rt, stop } = await start(team())
+  t.after(stop)
+  rt.state.bots.b.private = true
+  const guard = ctx.listeners.get('tools/execute')[0]
+  let ran = false
+  const error = await guard(
+    { name: 'delete_bot', arguments: { bot: 'Writer' }, agent: { id: 'a' }, callId: 'c1' },
+    async () => { ran = true },
+  ).then(() => null, e => e)
+  assert.match(error.message, /^Writer is a private Bot, and other Bots cannot delete it\.$/)
+  assert.equal(ran, false, 'the guard refuses before the tool executes')
+  assert.equal(rt.findBot('Writer') !== undefined, true)
+})
+
+test('delete_bot changes nothing when the team write lease is lost', async (t) => {
+  const { rt, tool, stop } = await start(team({ group: true }))
+  t.after(stop)
+  rt.requestActionApproval = async () => 'allowed-once'
+  rt.teamWriteLease = () => undefined
+
+  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^Could not delete the Bot: ds-bot lost the state lock/)
+  assert.equal(rt.findBot('Writer') !== undefined, true, 'an ELOCKLOST host must leave the Bot in the state')
+  assert.equal(rt.state.rooms.r1.members.includes('b'), true)
+})
+
+test('delete_bot stops the in-flight work of the deleted Bot', async (t) => {
+  const { rt, tool, stop } = await start(team())
+  t.after(stop)
+  rt.requestActionApproval = async () => 'allowed-once'
+  await tool('delegate_work', { to: 'Writer', goal: 'check it', when: 'queue', deliver_to: 'me' }, 'a')
+  assert.equal(rt.coordDb.listWorks({ botId: 'b', activeOnly: true }).length, 1)
+
+  const out = await tool('delete_bot', { bot: 'Writer' }, 'a')
+  assert.match(out, /^Deleted Writer\./)
+  assert.equal(rt.coordDb.listWorks({ botId: 'b', activeOnly: true }).length, 0, 'the in-flight work was aborted by the deletion')
+})
+
+test('delete_bot re-checks the fences after the approval card comes back', async (t) => {
+  const { rt, tool, stop } = await start(team())
+  t.after(stop)
+  rt.requestActionApproval = async () => {
+    // The approval card hangs: while it is open, the target goes private, then the caller
+    // loses its Main role. Each flip must stop the deletion with nothing touched.
+    rt.state.bots.b.private = true
+    return 'allowed-once'
+  }
+  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^Writer became a private Bot while the approval was open/)
+  assert.equal(rt.findBot('Writer') !== undefined, true)
+
+  rt.state.bots.b.private = false
+  rt.requestActionApproval = async () => {
+    delete rt.state.mainBotIds[rt.state.mainBotIds.indexOf('a')]
+    return 'allowed-once'
+  }
+  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^Only a Main Bot can delete Bots, and this caller is not a Main Bot anymore/)
+  assert.equal(rt.findBot('Writer') !== undefined, true)
+
+  rt.state.mainBotIds = ['a']
+  rt.requestActionApproval = async () => {
+    rt.state.bots.b.name = 'Editor'
+    return 'allowed-once'
+  }
+  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^The Bot confirmed as Writer was renamed to Editor while the approval was open/)
+  assert.equal(rt.findBot('Editor') !== undefined, true, 'a renamed target must stay in the team')
+  rt.state.bots.b.name = 'Writer'
+
+  rt.requestActionApproval = async () => {
+    delete rt.state.bots.b
+    return 'allowed-once'
+  }
+  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^Writer was already deleted/)
+})
+
+test('create_bot surfaces delete_bot in the same turn when it creates the first deletable Bot', async (t) => {
+  const { rt, emit, tool, stop } = await start(team())
+  t.after(stop)
+  rt.state.bots.b.private = true
+  emit('a', 'turn/start', { turn: 1 })
+  assert.equal(rt.hiddenSessionTools('a').has('delete_bot'), true, 'the frozen turn scope hides delete_bot with no deletable Bot')
+  const out = await tool('create_bot', { name: 'Painter', role: 'Paint', instructions: 'Paint things.' }, 'a')
+  assert.match(out, /^Created Painter/)
+  assert.equal(rt.hiddenSessionTools('a').has('delete_bot'), false, 'the same turn can delete the Bot it just created')
+  emit('a', 'turn/end', { turn: 1 })
+})
+
+test('create_bot refreshes a frozen no-deletable scope when a deletable Bot appeared mid-turn', async (t) => {
+  const { rt, emit, tool, stop } = await start(team())
+  t.after(stop)
+  rt.state.bots.b.private = true
+  emit('a', 'turn/start', { turn: 1 })
+  assert.equal(rt.hiddenSessionTools('a').has('delete_bot'), true, 'the frozen turn scope hides delete_bot with no deletable Bot')
+  // A deletable Bot appears mid-turn through the GUI or another Main Bot: the live team
+  // has one before create_bot runs, so a live-state check alone would skip the refresh.
+  rt.state.bots.b.private = false
+  const out = await tool('create_bot', { name: 'Painter', role: 'Paint', instructions: 'Paint things.' }, 'a')
+  assert.match(out, /^Created Painter/)
+  assert.equal(rt.hiddenSessionTools('a').has('delete_bot'), false, 'the frozen scope must not keep hiding delete_bot after create_bot')
+  emit('a', 'turn/end', { turn: 1 })
+})
+
 function turnsHost() {
   let listener
   const delivered = []

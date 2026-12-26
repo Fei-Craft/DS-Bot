@@ -96,7 +96,7 @@ test('contract: every CONTROL_PLANE_TOOLS, HOT_DATA_PLANE_TOOLS, and TOP_LEVEL_O
   // A team tool leaves the prompt only by decision: these follow an explicit request from the user.
   const allowedLongTailTeamTools = new Set([
     'read_browser', 'read_document',
-    'update_bot', 'list_bot_models', 'create_group', 'update_group', 'delete_group', 'delete_section',
+    'update_bot', 'list_bot_models', 'create_group', 'update_group', 'delete_group', 'delete_section', 'delete_bot',
     'list_capabilities', 'save_capability', 'delete_capability', 'attach_capability', 'detach_capability',
     'list_connectors', 'retry_connector', 'list_secrets',
     'group_schedule_create', 'schedule_script', 'prepare_ds_bot_issue',
