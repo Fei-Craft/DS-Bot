@@ -355,10 +355,10 @@ export async function probeHttpModel({ provider, baseURL, api, apiKey, headers: 
   return { ok: false, code: 'INVALID_REQUEST', error: 'HTTP 400' }
 }
 
-export async function probeStreamModel({ llm, provider, model, signal, secret }) {
+export async function probeStreamModel({ llm, provider, model, signal, secret, isPiAi = false }) {
   let sawOutput = false
   let finish
-  const sessionId = probeSessionId(provider, model)
+  const sessionId = isPiAi === true ? probeSessionId(provider, model) : undefined
   const iterable = llm.stream({
     provider,
     model,

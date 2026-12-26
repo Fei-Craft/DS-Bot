@@ -48,9 +48,9 @@ function referencedSecretNames(item) {
 // Connector ids are reserved: a capability named like one would collide with
 // its mcp__<id>__* tool prefix. The connectors module registers its ids here.
 export const CONNECTOR_IDS = new Set(['github', 'mail', 'x'])
-export function validateCapabilityName(value, reserved = CONNECTOR_IDS) {
+export function validateCapabilityName(value, reserved = CONNECTOR_IDS, { allowExisting = false } = {}) {
   const name = String(value ?? '').trim()
-  if (name.length > 32 || !NAME.test(name) || name === 'github' || reserved.has(name)) {
+  if (name.length > 32 || !NAME.test(name) || (!allowExisting && (name === 'github' || reserved.has(name)))) {
     throw new Error('Use a capability name with lowercase letters, digits, and single hyphens; connector names are reserved.')
   }
   return name
@@ -567,12 +567,15 @@ export function install(rt) {
     if (blocker === 'shared') throw new Error(`Another Bot uses ${item.name}, so only a Main Bot can ${verb} it.`)
   }
   const buildItemInput = (body, { botId, ui }) => {
-    const name = validateCapabilityName(body.name)
+    const rawName = String(body.name ?? '').trim()
+    const items = ensureLibrary()
+    const previous = own(items, rawName)
+    // Allow updating a pre-existing saved capability even if a later catalog
+    // expansion reserved its name; brand-new capabilities still reject reserved IDs.
+    const name = validateCapabilityName(rawName, CONNECTOR_IDS, { allowExisting: previous !== undefined })
     const kind = body.kind
     if (!['mcp', 'skill', 'pack'].includes(kind)) throw new Error('Choose an MCP server, skill, or pack.')
     if (builtinOnly(name)) throw new Error(`${name} is a built-in DS Bot capability and cannot be changed. Save a copy under another name.`)
-    const items = ensureLibrary()
-    const previous = own(items, name)
     if (previous && !ui) editCheck(previous, botId, 'change')
     if (previous && previous.kind !== kind) throw new Error('A capability cannot change its kind. Delete it and save a new one.')
     const now = Date.now()
@@ -2192,9 +2195,10 @@ export function install(rt) {
       agent.ctx.effect(() => () => releaseTrackedSession(sessionId, agent), `ds-bot: capabilities ${sessionId}`)
     }
   }
-  const offReleased = rt.onSessionReleased?.((sessionId, { agent } = {}) => releaseTrackedSession(sessionId, agent))
+  const offReleased = rt.onSessionReleased?.((sessionId, { agent } = {}) => releaseTrackedSession(sessionId, agent), { includeActiveOwnerOnArchive: true })
   const offArchived = ctx.on?.('workspace/session-archived', ({ sessionId } = {}) => {
     if (typeof sessionId !== 'string') return
+    if (rt.isSessionReleaseDeferred?.(sessionId) === true) return
     const tracked = agents.get(sessionId)?.deref()
     agents.delete(sessionId)
     clearSession(sessionId)
