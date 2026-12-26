@@ -1448,9 +1448,10 @@ test('Claude subagent native tools pair with parent_tool_use_id tool_result with
 
 test('recordLocalAgentTool withholds >1,024-char secrets straddling the pre-redaction boundary via pendingAt (#3821)', async (t) => {
   const sid = 'dm-long-pem-secret'
-  const longPem = `-----BEGIN PRIVATE KEY-----\n${'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7'.repeat(60)}\n-----END PRIVATE KEY-----`
-  assert.ok(longPem.length > 3_000)
-  const mask = redactor([{ name: 'DEPLOY_KEY', value: longPem }])
+  const longSecretBody = '0123456789abcdefABCDEF'.repeat(140)
+  const longSecret = `FAKE_LONG_CREDENTIAL_START_${longSecretBody}_END`
+  assert.ok(longSecret.length > 3_000)
+  const mask = redactor([{ name: 'DEPLOY_KEY', value: longSecret }])
   const sessionEvents = new Map([[sid, [
     { seq: 0, time: 8000, type: 'turn/start', data: { turn: 1 } },
     { seq: 1, time: 8001, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'check key' }] } },
@@ -1461,7 +1462,7 @@ test('recordLocalAgentTool withholds >1,024-char secrets straddling the pre-reda
     redactSecrets: mask,
   })
   // Secret starts at 63,000 and ends past 65,024 (pre-redaction cap).
-  const payload = `${'A'.repeat(63_000)}${longPem}${'B'.repeat(40_000)}`
+  const payload = `${'A'.repeat(63_000)}${longSecret}${'B'.repeat(40_000)}`
   rt.recordLocalAgentTool(sid, {
     callId: 'pem-1',
     seq: 1,
@@ -1474,8 +1475,8 @@ test('recordLocalAgentTool withholds >1,024-char secrets straddling the pre-reda
   const sidecarDir = join(home, 'local-agent-tools')
   const [file] = readdirSync(sidecarDir)
   const entry = JSON.parse(readFileSync(join(sidecarDir, file), 'utf8').trim())
-  assert.equal(entry.text.includes('BEGIN PRIVATE KEY'), false, 'must not persist unredacted prefix of >1,024-char secret straddling 65,024')
-  assert.equal(entry.text.includes('MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7'), false)
+  assert.equal(entry.text.includes('FAKE_LONG_CREDENTIAL_START_'), false, 'must not persist unredacted prefix of >1,024-char secret straddling 65,024')
+  assert.equal(entry.text.includes('0123456789abcdefABCDEF'), false)
   assert.ok(entry.text.length <= 63_000)
 })
 
