@@ -1153,50 +1153,42 @@ function skipTomlInlineTrivia(text, start) {
 }
 
 const TOML_INLINE_NUMBER = /^(?:[+-]?(?:\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?|inf|nan)|0x[0-9A-Fa-f_]+|0o[0-7_]+|0b[01_]+)$/u
-const TOML_INLINE_DATETIME = /^(?:\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:\d{2})?)?|\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)$/u
+const TOML_INLINE_DATETIME = /^(?:(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:[Zz]|([+-])(\d{2}):(\d{2}))?)?|(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?)$/u
+const MAX_TOML_NESTING_DEPTH = 64
+
+function isValidTomlDateTime(raw) {
+  const match = TOML_INLINE_DATETIME.exec(raw)
+  if (match === null) return false
+  if (match[1] !== undefined) {
+    const year = Number(match[1])
+    const month = Number(match[2])
+    const day = Number(match[3])
+    if (month < 1 || month > 12) return false
+    const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0
+    const maxDay = month === 2 ? (leap ? 29 : 28) : (month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31)
+    if (day < 1 || day > maxDay) return false
+    if (match[4] !== undefined) {
+      const hour = Number(match[4])
+      const minute = Number(match[5])
+      const second = match[6] === undefined ? 0 : Number(match[6])
+      if (hour > 23 || minute > 59 || second > 60) return false
+      if (match[7] !== undefined && (Number(match[8]) > 23 || Number(match[9]) > 59)) return false
+    }
+    return true
+  }
+  const hour = Number(match[10])
+  const minute = Number(match[11])
+  const second = match[12] === undefined ? 0 : Number(match[12])
+  return hour <= 23 && minute <= 59 && second <= 60
+}
 
 function parseTomlInlineScalarAt(text, start) {
   const len = text.length
-  let i = start
+  const i = start
   if (text[i] === '"' || text[i] === "'") {
     const parsed = parseTomlStringAt(text, i)
     if (parsed === undefined) return undefined
     return { value: parsed.value, end: parsed.end }
-  }
-  if (text[i] === '[') {
-    let depth = 0
-    while (i < len) {
-      const ch = text[i]
-      if (ch === '#') {
-        while (i < len && text[i] !== '\n' && text[i] !== '\r') i += 1
-        continue
-      }
-      if (ch === '"' || ch === "'") {
-        const parsed = parseTomlStringAt(text, i)
-        if (parsed === undefined) return undefined
-        i = parsed.end
-        continue
-      }
-      if (ch === '[') {
-        depth += 1
-        i += 1
-        continue
-      }
-      if (ch === ']') {
-        if (depth <= 0) return undefined
-        depth -= 1
-        i += 1
-        if (depth === 0) return { value: undefined, end: i }
-        continue
-      }
-      if (ch === '\r') {
-        if (text[i + 1] !== '\n') return undefined
-        i += 2
-        continue
-      }
-      i += 1
-    }
-    return undefined
   }
   for (const word of ['true', 'false']) {
     if (text.startsWith(word, i) && !isTomlBareKeyChar(text[i + word.length])) {
@@ -1210,11 +1202,12 @@ function parseTomlInlineScalarAt(text, start) {
     end += 1
   }
   const raw = text.slice(i, end).trimEnd()
-  if (raw === '' || (!TOML_INLINE_NUMBER.test(raw) && !TOML_INLINE_DATETIME.test(raw))) return undefined
+  if (raw === '' || (!TOML_INLINE_NUMBER.test(raw) && !isValidTomlDateTime(raw))) return undefined
   return { value: undefined, end: i + raw.length }
 }
 
-function parseTomlArrayAt(text, start) {
+function parseTomlArrayAt(text, start, depth = 0) {
+  if (depth >= MAX_TOML_NESTING_DEPTH) return undefined
   const len = text.length
   let i = skipTomlInlineTrivia(text, start + 1)
   if (i === undefined || i >= len) return undefined
@@ -1230,12 +1223,12 @@ function parseTomlArrayAt(text, start) {
       i = parsed.end
     } else if (text[i] === '[') {
       allStrings = false
-      const nested = parseTomlArrayAt(text, i)
+      const nested = parseTomlArrayAt(text, i, depth + 1)
       if (nested === undefined) return undefined
       i = nested.end
     } else if (text[i] === '{') {
       allStrings = false
-      const nested = parseTomlInlineTableAt(text, i)
+      const nested = parseTomlInlineTableAt(text, i, depth + 1)
       if (nested === undefined) return undefined
       i = nested.end
     } else {
@@ -1254,7 +1247,8 @@ function parseTomlArrayAt(text, start) {
   }
 }
 
-function parseTomlInlineTableAt(text, start) {
+function parseTomlInlineTableAt(text, start, depth = 0) {
+  if (depth >= MAX_TOML_NESTING_DEPTH) return undefined
   const len = text.length
   let i = skipTomlInlineTrivia(text, start + 1)
   if (i === undefined || i >= len) return undefined
@@ -1269,11 +1263,16 @@ function parseTomlInlineTableAt(text, start) {
     i = skipTomlInlineTrivia(text, i + 1)
     if (i === undefined || i >= len) return undefined
     if (text[i] === '{') {
-      const nested = parseTomlInlineTableAt(text, i)
+      const nested = parseTomlInlineTableAt(text, i, depth + 1)
       if (nested === undefined) return undefined
       entries.push({ path: [...key.path] })
       for (const entry of nested.entries) entries.push({ path: [...key.path, ...entry.path], value: entry.value })
       i = nested.end
+    } else if (text[i] === '[') {
+      const arr = parseTomlArrayAt(text, i, depth + 1)
+      if (arr === undefined) return undefined
+      entries.push({ path: [...key.path], value: arr.value })
+      i = arr.end
     } else {
       const parsed = parseTomlInlineScalarAt(text, i)
       if (parsed === undefined) return undefined
@@ -1543,7 +1542,7 @@ function readCodexConfigRecord(file) {
     }
     if (!info.isFile() || Number(info.size) > CODEX_CONFIG_MAX_BYTES) {
       codexConfigCache.delete(file)
-      return { status: 'unreadable', summary: { status: 'missing', skipsOpenAiAuth: false } }
+      return { status: 'unreadable', summary: { status: 'unreadable', skipsOpenAiAuth: false } }
     }
     const stamp = `${info.mtimeNs}:${info.ctimeNs}:${info.size}:${info.ino}`
     const cached = codexConfigCache.get(file)
@@ -1563,9 +1562,10 @@ function readCodexConfigRecord(file) {
     codexConfigCache.set(file, { stamp, record })
     if (codexConfigCache.size > CONFIG_CACHE_MAX) codexConfigCache.delete(codexConfigCache.keys().next().value)
     return record
-  } catch {
+  } catch (error) {
     codexConfigCache.delete(file)
-    return { status: 'missing', summary: { status: 'missing', skipsOpenAiAuth: false } }
+    const status = error?.code === 'ENOENT' || error?.code === 'ENOTDIR' ? 'missing' : 'unreadable'
+    return { status, summary: { status, skipsOpenAiAuth: false } }
   }
 }
 
@@ -1855,6 +1855,9 @@ export function inspectCodexProviderConfig(home, platform, fileEnv, isolated, { 
   return dotEnvOpenAiBaseUrl === undefined ? summary : { ...summary, dotEnvOpenAiBaseUrl }
 }
 
+// Sign-in check (#4080) asks whether Codex skips OpenAI auth (`requires_openai_auth`),
+// not whether it bypasses ChatGPT subscription quota (#4081): redirecting `OPENAI_BASE_URL`
+// (via env or `$CODEX_HOME/.env`) keeps OpenAI auth required unless the provider opts out.
 function codexConfigSkipsOpenAiAuth(home, platform, fileEnv, isolated) {
   return inspectCodexProviderConfig(home, platform, fileEnv, isolated).skipsOpenAiAuth === true
 }

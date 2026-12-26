@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -171,6 +171,7 @@ async function setupHost(t, {
   profiles = [],
   bots = {},
   signInMap = {},
+  probeSignIn,
   engineKey = 'local-codex-cli',
   version = '9.9.9',
   now,
@@ -250,7 +251,8 @@ async function setupHost(t, {
       onProbeVersion?.(...args)
       return { ok: true, version }
     },
-    probeSignIn: async (_exe, _check, opts) => {
+    probeSignIn: async (exe, check, opts) => {
+      if (typeof probeSignIn === 'function') return probeSignIn(exe, check, opts)
       const dir = opts?.extraEnv?.CODEX_HOME ?? opts?.extraEnv?.CLAUDE_CONFIG_DIR
       if (dir && Object.hasOwn(signInMap, dir)) return signInMap[dir]
       return true
@@ -2317,6 +2319,9 @@ test('adapter.ask() passes cwd: probeDir to resolveQuotaRoute and formatQuotaExh
     err => err.code === 'LOCAL_AGENT_QUOTA',
   )
 
+  const preflightResolves = resolveCalls.filter(call => (call.opts?.exclude?.size ?? 0) === 0)
+  assert.equal(preflightResolves.length, 1, 'ask() should run pre-flight resolveQuotaRoute once')
+  assert.equal(preflightResolves[0].opts?.cwd, probeRoot, 'ask() pre-flight resolveQuotaRoute must receive cwd: probeDir')
   const reactiveResolves = resolveCalls.filter(call => call.opts?.exclude?.size > 0)
   assert.ok(reactiveResolves.length >= 2, 'ask() should attempt reactive failover across both routes')
   for (const call of reactiveResolves) {
@@ -2324,4 +2329,620 @@ test('adapter.ask() passes cwd: probeDir to resolveQuotaRoute and formatQuotaExh
   }
   assert.equal(formatCalls.length, 1, 'ask() all-exhausted reactive path must call formatQuotaExhausted')
   assert.equal(formatCalls[0].opts?.cwd, probeRoot, 'ask() formatQuotaExhausted must receive cwd: probeDir')
+})
+
+test('local-agent-refresh preserves active projectOfficialCooldownRoutes and keeps official-override bots blocked (even when signed out)', async (t) => {
+  await t.test('Codex base route and profile preserve active 429 cooldown across refresh', async (st) => {
+    const officialRepo = mkdtempSync(join(tmpdir(), 'dsb-4081-ref-off-'))
+    const customRepo = mkdtempSync(join(tmpdir(), 'dsb-4081-ref-cust-'))
+    st.after(() => {
+      rmSync(officialRepo, { recursive: true, force: true })
+      rmSync(customRepo, { recursive: true, force: true })
+    })
+    mkdirSync(join(officialRepo, '.git'), { recursive: true })
+    mkdirSync(join(officialRepo, '.codex'), { recursive: true })
+    writeFresh(join(officialRepo, '.codex', 'config.toml'), OFFICIAL_CODEX_TOML)
+    mkdirSync(join(customRepo, '.git'), { recursive: true })
+
+    let clock = 1_760_000_000_000
+    let officialCalls = 0
+    const cwdBySession = { 'ref-off': officialRepo, 'ref-prof-off': officialRepo, 'ref-cust': customRepo }
+    patchPrototypeEngine(st, CodexEngine.prototype, {
+      async onPrompt(_engine, session, blocks) {
+        const text = blocks?.[0]?.text ?? ''
+        if (session.quotaCwd === officialRepo) officialCalls += 1
+        if (text.includes('off-429')) {
+          session.push({ type: 'error', error: Object.assign(new Error('429 official limit; resets in 5m'), { status: 429 }) })
+          return
+        }
+        session.push({ type: 'text', text: 'ok' })
+        session.push({ type: 'done' })
+      },
+    })
+
+    const kickoffs = []
+    const bots = {
+      bOffBase: { id: 'bOffBase', name: 'OffBase', workDir: officialRepo },
+      bCustBase: { id: 'bCustBase', name: 'CustBase', workDir: customRepo },
+      bOffProf: { id: 'bOffProf', name: 'OffProf', workDir: officialRepo },
+      bCustProf: { id: 'bCustProf', name: 'CustProf', workDir: customRepo },
+    }
+    const userToml = `${CUSTOM_CODEX_TOML}
+[projects.${JSON.stringify(officialRepo)}]
+trust_level = "trusted"
+`
+    const profileDir = mkdtempSync(join(tmpdir(), 'dsb-4081-ref-prof-'))
+    st.after(() => rmSync(profileDir, { recursive: true, force: true }))
+    writeFresh(join(profileDir, 'config.toml'), userToml)
+
+    let signedInState = true
+    const { codexHome, adapter, rt } = await setupHost(st, {
+      codexConfig: userToml,
+      profiles: [{ id: 'proxy', baseRoute: 'local-codex-cli', name: 'Proxy', configDir: profileDir }],
+      bots,
+      version: 'codex-cli 0.128.0',
+      now: () => clock,
+      probeSignIn: async () => signedInState,
+      releaseKickoff: async (bot) => { kickoffs.push(bot.id) },
+    })
+    rt.sessionFolder = session => cwdBySession[session?.id] ?? customRepo
+    rt.isFolder = async () => true
+    rt.resolveAgent = async id => ({ session: { id, header: { cwd: cwdBySession[id] ?? customRepo } } })
+
+    // 1) Arm project-official 429 cooldowns on BOTH base route and named profile while signed in.
+    // A single stream from base route hits 429 on base, fails over to @proxy, and hits 429 on @proxy too,
+    // arming projectOfficialCooldownRoutes on BOTH routes!
+    await assert.rejects(
+      () => collectText(adapter.stream({
+        provider: 'local-codex-cli',
+        model: 'default',
+        sessionId: 'ref-off',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'off-429' }] }],
+      })),
+      err => err.code === 'LOCAL_AGENT_QUOTA',
+    )
+    assert.equal(officialCalls, 2, 'both base route and @proxy must have run and hit 429 to arm cooldowns')
+    bots.bOffBase.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli', sessionId: 'ref-off', at: clock }
+    bots.bCustBase.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli', sessionId: 'ref-cust', at: clock }
+    bots.bOffProf.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli@proxy', sessionId: 'ref-prof-off', at: clock }
+    bots.bCustProf.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli@proxy', sessionId: 'ref-cust', at: clock }
+
+    // 2) Flip both routes to signed out and click Refresh in Settings -> Local agents:
+    // custom-cwd bots unblock, while official-override bots stay blocked and official 429 cooldowns stay active!
+    signedInState = false
+    const refreshedOut = await rt.localAgentsEndpoint('local-agent-refresh', {})
+    assert.equal(refreshedOut.detected.find(a => a.route === 'local-codex-cli')?.signedIn, false)
+    assert.equal(refreshedOut.profiles.find(p => p.route === 'local-codex-cli@proxy')?.signedIn, false)
+    assert.equal(bots.bCustBase.blocked, undefined, 'custom-cwd base bot should unblock on refresh')
+    assert.equal(bots.bCustProf.blocked, undefined, 'custom-cwd profile bot should unblock on refresh')
+    assert.deepEqual(kickoffs.sort(), ['bCustBase', 'bCustProf'])
+    assert.equal(bots.bOffBase.blocked?.provider, 'local-codex-cli', 'official-override base bot must stay blocked on refresh when signed out')
+    assert.equal(bots.bOffProf.blocked?.provider, 'local-codex-cli@proxy', 'official-override profile bot must stay blocked on refresh when signed out')
+
+    // Also verify refresh while signedIn === true still preserves active projectOfficialCooldownRoutes.
+    signedInState = true
+    kickoffs.length = 0
+    const refreshedIn = await rt.localAgentsEndpoint('local-agent-refresh', {})
+    assert.equal(refreshedIn.detected.find(a => a.route === 'local-codex-cli')?.signedIn, true)
+    assert.equal(refreshedIn.profiles.find(p => p.route === 'local-codex-cli@proxy')?.signedIn, true)
+    assert.deepEqual(kickoffs, [])
+    assert.equal(bots.bOffBase.blocked?.provider, 'local-codex-cli', 'official-override base bot must stay blocked on refresh while cooling down')
+    assert.equal(bots.bOffProf.blocked?.provider, 'local-codex-cli@proxy', 'official-override profile bot must stay blocked on refresh while cooling down')
+
+    const callsBefore = officialCalls
+    await assert.rejects(
+      () => collectText(adapter.stream({
+        provider: 'local-codex-cli',
+        model: 'default',
+        sessionId: 'ref-off',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'still-cooling' }] }],
+      })),
+      err => err.code === 'LOCAL_AGENT_QUOTA',
+    )
+    await assert.rejects(
+      () => collectText(adapter.stream({
+        provider: 'local-codex-cli@proxy',
+        model: 'default',
+        sessionId: 'ref-prof-off',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'still-cooling' }] }],
+      })),
+      err => err.code === 'LOCAL_AGENT_QUOTA',
+    )
+    assert.equal(officialCalls, callsBefore, 'refresh must not clear active projectOfficialCooldownRoutes cooldowns')
+
+    // 3) Once cooldown naturally expires, refresh cleans up and unblocks official-override bots.
+    clock += 10 * 60_000
+    kickoffs.length = 0
+    await rt.localAgentsEndpoint('local-agent-refresh', {})
+    assert.equal(bots.bOffBase.blocked, undefined, 'expired base official cooldown should clear on refresh')
+    assert.equal(bots.bOffProf.blocked, undefined, 'expired profile official cooldown should clear on refresh')
+    assert.deepEqual(kickoffs.sort(), ['bOffBase', 'bOffProf'])
+    assert.ok(codexHome)
+  })
+
+  await t.test('Claude globally-custom route preserves active passive project-official meter across refresh when signed out', async (st) => {
+    const officialRepo = mkdtempSync(join(tmpdir(), 'dsb-4081-ref-cl-off-'))
+    st.after(() => rmSync(officialRepo, { recursive: true, force: true }))
+    mkdirSync(join(officialRepo, '.git'), { recursive: true })
+    mkdirSync(join(officialRepo, '.claude'), { recursive: true })
+    writeFresh(join(officialRepo, '.claude', 'settings.local.json'), JSON.stringify({
+      env: { ANTHROPIC_BASE_URL: '', ANTHROPIC_AUTH_TOKEN: '' },
+    }))
+
+    let clock = 1_760_000_000_000
+    let promptCalls = 0
+    patchPrototypeEngine(st, ClaudeEngine.prototype, {
+      async onPrompt(engine, session) {
+        promptCalls += 1
+        engine.onQuotaUpdate?.(engine.route, exhaustedClaudeEvent(clock + 60_000), { customProvider: false, cwd: officialRepo })
+        session.push({ type: 'text', text: 'seeded' })
+        session.push({ type: 'done' })
+      },
+    })
+
+    const bots = {
+      bOff: { id: 'bOff', name: 'ClaudeOffBot', workDir: officialRepo },
+    }
+    let signedInState = true
+    const { claudeHome, adapter, rt } = await setupHost(st, {
+      claudeSettings: CUSTOM_CLAUDE_SETTINGS,
+      engineKey: 'local-claude-code',
+      bots,
+      now: () => clock,
+      probeSignIn: async () => signedInState,
+    })
+    rt.sessionFolder = () => officialRepo
+    rt.isFolder = async () => true
+    rt.resolveAgent = async id => ({ session: { id, header: { cwd: officialRepo } } })
+
+    assert.equal(
+      await collectText(adapter.stream({
+        provider: 'local-claude-code',
+        model: 'default',
+        sessionId: 'cl-ref-off',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'seed' }] }],
+      })),
+      'seeded',
+    )
+    bots.bOff.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: 'local-claude-code', sessionId: 'cl-ref-off', at: clock }
+
+    // Refresh while signed out must preserve the passive exhausted meter and keep bOff blocked.
+    signedInState = false
+    clock += 10_000
+    const refreshed = await rt.localAgentsEndpoint('local-agent-refresh', {})
+    assert.equal(refreshed.detected.find(a => a.route === 'local-claude-code')?.signedIn, false)
+    assert.equal(bots.bOff.blocked?.provider, 'local-claude-code', 'passive project-official cooldown must keep official bot blocked on refresh')
+    const callsBefore = promptCalls
+    await assert.rejects(
+      () => collectText(adapter.stream({
+        provider: 'local-claude-code',
+        model: 'default',
+        sessionId: 'cl-ref-off',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'still-exhausted' }] }],
+      })),
+      err => err.code === 'LOCAL_AGENT_QUOTA',
+    )
+    assert.equal(promptCalls, callsBefore, 'refresh must not wipe passive quotaProbes cooldown while projectOfficialCooldownRoutes is active')
+
+    // Once passive resetAt passes, refresh cleans up and unblocks bOff.
+    signedInState = true
+    clock += 120_000
+    await rt.localAgentsEndpoint('local-agent-refresh', {})
+    assert.equal(bots.bOff.blocked, undefined, 'expired passive cooldown should unblock on refresh')
+    assert.ok(claudeHome)
+  })
+})
+
+test('adapter.ask() pre-flight quota routing, allExhaustedMessage, and cold-start Codex version check agree with probeDir', async (t) => {
+  await t.test('project-custom probeDir bypasses official cooldown on pre-flight and matches post-open customProvider', async (st) => {
+    const customProbe = mkdtempSync(join(tmpdir(), 'dsb-4081-ask-custom-'))
+    const officialRepo = mkdtempSync(join(tmpdir(), 'dsb-4081-ask-off-'))
+    st.after(() => {
+      rmSync(customProbe, { recursive: true, force: true })
+      rmSync(officialRepo, { recursive: true, force: true })
+    })
+    mkdirSync(join(customProbe, '.git'), { recursive: true })
+    mkdirSync(join(customProbe, '.claude'), { recursive: true })
+    writeFresh(join(customProbe, '.claude', 'settings.json'), CUSTOM_CLAUDE_SETTINGS)
+    mkdirSync(join(officialRepo, '.git'), { recursive: true })
+
+    const openedCustomFlags = []
+    patchPrototypeEngine(st, ClaudeEngine.prototype, {
+      onOpen(_engine, _session, opts) {
+        openedCustomFlags.push(opts?.customProvider)
+      },
+      async onPrompt(_engine, session, blocks) {
+        const text = blocks?.[0]?.text ?? ''
+        if (text.includes('cool-official')) {
+          session.push({ type: 'error', error: Object.assign(new Error('429 official limit; resets in 5h'), { status: 429 }) })
+          return
+        }
+        session.push({ type: 'text', text: 'ask-custom-ok' })
+        session.push({ type: 'done' })
+      },
+    })
+
+    const { adapter, rt } = await setupHost(st, {
+      claudeSettings: OFFICIAL_CLAUDE_SETTINGS,
+      engineKey: 'local-claude-code',
+    })
+    rt.sessionFolder = () => officialRepo
+    rt.isFolder = async () => true
+    rt.resolveAgent = async id => ({ session: { id, header: { cwd: officialRepo } } })
+    adapter.deps.probeCwd = () => customProbe
+
+    // Arm official cooldown on the global official Claude route.
+    await assert.rejects(
+      () => collectText(adapter.stream({
+        provider: 'local-claude-code',
+        model: 'default',
+        sessionId: 'ask-preflight-off',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'cool-official' }] }],
+      })),
+      err => err.code === 'LOCAL_AGENT_QUOTA',
+    )
+
+    // Pre-flight ask() sees cwd=customProbe -> bypasses official cooldown and opens with customProvider:true.
+    const out = await adapter.ask('ask-preflight-custom', {
+      route: 'local-claude-code',
+      model: 'default',
+      system: 'sys',
+      prompt: 'hi',
+    })
+    assert.equal(out, 'ask-custom-ok')
+    assert.equal(openedCustomFlags.at(-1), true)
+
+    // With a fresh ephemeral dsb-probe-* dir (no custom override), pre-flight throws LOCAL_AGENT_QUOTA and cleans up the dir.
+    let ephemeralDir
+    adapter.deps.probeCwd = () => {
+      ephemeralDir = mkdtempSync(join(tmpdir(), 'dsb-probe-'))
+      return ephemeralDir
+    }
+    await assert.rejects(
+      () => adapter.ask('ask-preflight-clean', {
+        route: 'local-claude-code',
+        model: 'default',
+        system: 'sys',
+        prompt: 'hi',
+      }),
+      err => err.code === 'LOCAL_AGENT_QUOTA',
+    )
+    assert.ok(ephemeralDir)
+    assert.equal(existsSync(ephemeralDir), false, 'pre-flight allExhausted must clean up its ephemeral probeDir')
+  })
+
+  await t.test('project-official probeDir enforces pre-flight allExhausted with cwd and cleans up probeDir on early throw', async (st) => {
+    const officialParent = mkdtempSync(join(tmpdir(), 'dsb-4081-ask-parent-'))
+    st.after(() => rmSync(officialParent, { recursive: true, force: true }))
+    mkdirSync(join(officialParent, '.git'), { recursive: true })
+    mkdirSync(join(officialParent, '.claude'), { recursive: true })
+    writeFresh(join(officialParent, '.claude', 'settings.local.json'), JSON.stringify({
+      env: { ANTHROPIC_BASE_URL: '', ANTHROPIC_AUTH_TOKEN: '' },
+    }))
+
+    let promptCalls = 0
+    patchPrototypeEngine(st, ClaudeEngine.prototype, {
+      async onPrompt(_engine, session) {
+        promptCalls += 1
+        session.push({ type: 'error', error: Object.assign(new Error('429 official limit; resets in 5h'), { status: 429 }) })
+      },
+    })
+
+    const { adapter, rt } = await setupHost(st, {
+      claudeSettings: CUSTOM_CLAUDE_SETTINGS,
+      engineKey: 'local-claude-code',
+    })
+    rt.sessionFolder = () => officialParent
+    rt.isFolder = async () => true
+    rt.resolveAgent = async id => ({ session: { id, header: { cwd: officialParent } } })
+    adapter.deps.probeCwd = () => officialParent
+
+    const formatCalls = []
+    const origFormat = adapter.deps.formatQuotaExhausted
+    adapter.deps.formatQuotaExhausted = (route, opts) => {
+      formatCalls.push({ route, opts })
+      return origFormat(route, opts)
+    }
+
+    // First ask() hits official 429 in officialParent and arms projectOfficialCooldownRoutes.
+    await assert.rejects(
+      () => adapter.ask('ask-off-1', { route: 'local-claude-code', model: 'default', system: 'sys', prompt: 'first' }),
+      err => err.code === 'LOCAL_AGENT_QUOTA',
+    )
+    assert.equal(promptCalls, 1)
+
+    // Second ask() must fail fast in pre-flight (without calling engine.open/prompt) and pass cwd: probeDir to formatQuotaExhausted.
+    await assert.rejects(
+      () => adapter.ask('ask-off-2', { route: 'local-claude-code', model: 'default', system: 'sys', prompt: 'second' }),
+      err => err.code === 'LOCAL_AGENT_QUOTA',
+    )
+    assert.equal(promptCalls, 1, 'pre-flight resolveQuotaRoute must pre-block official-override probeDir')
+    assert.equal(formatCalls.at(-1)?.opts?.cwd, officialParent, 'pre-flight allExhaustedMessage must pass cwd: probeDir')
+  })
+
+  await t.test('cold-start Codex >= 0.129.0 probes CLI version before ask() pre-flight resolveQuotaRoute', async (st) => {
+    const trustedProbe = mkdtempSync(join(tmpdir(), 'dsb-4081-ask-codex-'))
+    st.after(() => rmSync(trustedProbe, { recursive: true, force: true }))
+    mkdirSync(join(trustedProbe, '.git'), { recursive: true })
+    mkdirSync(join(trustedProbe, '.codex'), { recursive: true })
+    writeFresh(join(trustedProbe, '.codex', 'config.toml'), CUSTOM_CODEX_TOML)
+
+    const openCustomFlags = []
+    patchPrototypeEngine(st, CodexEngine.prototype, {
+      onOpen(_engine, _session, opts) {
+        openCustomFlags.push(opts?.customProvider)
+      },
+      async onPrompt(_engine, session) {
+        session.push({ type: 'text', text: 'codex-ask-ok' })
+        session.push({ type: 'done' })
+      },
+    })
+
+    let versionProbes = 0
+    const userToml = `${OFFICIAL_CODEX_TOML}
+[projects.${JSON.stringify(trustedProbe)}]
+trust_level = "trusted"
+`
+    const { adapter } = await setupHost(st, {
+      codexConfig: userToml,
+      version: 'codex-cli 0.179.0',
+      skipFreshList: true,
+      onProbeVersion: () => { versionProbes += 1 },
+    })
+    adapter.deps.probeCwd = () => trustedProbe
+    assert.equal(versionProbes, 0)
+
+    let probesAtResolve = -1
+    const origResolve = adapter.deps.resolveQuotaRoute
+    adapter.deps.resolveQuotaRoute = (route, opts) => {
+      probesAtResolve = versionProbes
+      return origResolve(route, opts)
+    }
+
+    const out = await adapter.ask('ask-codex-cold', {
+      route: 'local-codex-cli',
+      model: 'default',
+      system: 'sys',
+      prompt: 'hi',
+    })
+    assert.equal(out, 'codex-ask-ok')
+    assert.equal(probesAtResolve, 1, 'ask() must probe Codex version before pre-flight resolveQuotaRoute')
+    assert.equal(openCustomFlags.at(-1), false, 'Codex >= 0.129.0 denylist must classify trusted project custom override as official')
+  })
+})
+
+test('Temporary global-official toggle does not erase active projectOfficialCooldownRoutes', async (t) => {
+  const officialRepo = mkdtempSync(join(tmpdir(), 'dsb-4081-toggle-off-'))
+  const customRepo = mkdtempSync(join(tmpdir(), 'dsb-4081-toggle-cust-'))
+  t.after(() => {
+    rmSync(officialRepo, { recursive: true, force: true })
+    rmSync(customRepo, { recursive: true, force: true })
+  })
+  mkdirSync(join(officialRepo, '.git'), { recursive: true })
+  mkdirSync(join(officialRepo, '.codex'), { recursive: true })
+  writeFresh(join(officialRepo, '.codex', 'config.toml'), OFFICIAL_CODEX_TOML)
+  mkdirSync(join(customRepo, '.git'), { recursive: true })
+
+  let clock = 1_760_000_000_000
+  let officialCalls = 0
+  let capturedOnQuotaUpdate
+  const cwdBySession = { 'tog-off': officialRepo, 'tog-cust': customRepo }
+  patchPrototypeEngine(t, CodexEngine.prototype, {
+    onOpen(engine) {
+      capturedOnQuotaUpdate = engine.onQuotaUpdate
+    },
+    async onPrompt(_engine, session, blocks) {
+      const text = blocks?.[0]?.text ?? ''
+      if (session.quotaCwd === officialRepo) officialCalls += 1
+      if (text.includes('off-429')) {
+        session.push({ type: 'error', error: Object.assign(new Error('429 official limit; resets in 5m'), { status: 429 }) })
+        return
+      }
+      session.push({ type: 'text', text: 'custom-ok' })
+      session.push({ type: 'done' })
+    },
+    onReadRateLimits() {
+      return exhaustedCodexPayload(Math.floor((clock + 5 * 60_000) / 1000))
+    },
+  })
+
+  const customUserToml = `${CUSTOM_CODEX_TOML}
+[projects.${JSON.stringify(officialRepo)}]
+trust_level = "trusted"
+`
+  const bots = {
+    bOfficial: { id: 'bOfficial', name: 'OfficialBot', workDir: officialRepo },
+  }
+  let signedInState = true
+  const { codexHome, adapter, rt } = await setupHost(t, {
+    codexConfig: customUserToml,
+    bots,
+    version: 'codex-cli 0.128.0',
+    now: () => clock,
+    probeSignIn: async () => signedInState,
+  })
+  rt.sessionFolder = session => cwdBySession[session?.id] ?? customRepo
+  rt.isFolder = async () => true
+  rt.resolveAgent = async id => ({ session: { id, header: { cwd: cwdBySession[id] ?? customRepo } } })
+
+  // 1) Official project-override turn hits 429 -> arms projectOfficialCooldownRoutes.
+  await assert.rejects(
+    () => collectText(adapter.stream({
+      provider: 'local-codex-cli',
+      model: 'default',
+      sessionId: 'tog-off',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'off-429' }] }],
+    })),
+    err => err.code === 'LOCAL_AGENT_QUOTA',
+  )
+  assert.equal(officialCalls, 1)
+  bots.bOfficial.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli', sessionId: 'tog-off', at: clock }
+
+  // 2) Temporarily toggle global config to official and run readRouteQuota, onQuotaUpdate,
+  // and signed-out refresh — none may erase projectOfficialCooldownRoutes while cooling down.
+  writeFresh(join(codexHome, 'config.toml'), OFFICIAL_CODEX_TOML)
+  await rt.localAgentsEndpoint('local-agent-quota', { route: 'local-codex-cli' })
+  capturedOnQuotaUpdate?.('local-codex-cli', exhaustedCodexPayload(Math.floor((clock + 5 * 60_000) / 1000)), { customProvider: false, cwd: officialRepo })
+  signedInState = false
+  await rt.localAgentsEndpoint('local-agent-refresh', {})
+
+  // 3) Toggle global config back to custom -> custom turn runs, while official bot and cooldown remain intact!
+  signedInState = true
+  writeFresh(join(codexHome, 'config.toml'), customUserToml)
+  assert.equal(
+    await collectText(adapter.stream({
+      provider: 'local-codex-cli',
+      model: 'default',
+      sessionId: 'tog-cust',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'cust-run' }] }],
+    })),
+    'custom-ok',
+  )
+  await rt.localAgentsEndpoint('local-agent-quota', { route: 'local-codex-cli' })
+  assert.equal(bots.bOfficial.blocked?.provider, 'local-codex-cli', 'temporary global-official toggle must not let custom turns unblock official bot')
+  await assert.rejects(
+    () => collectText(adapter.stream({
+      provider: 'local-codex-cli',
+      model: 'default',
+      sessionId: 'tog-off',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'still-cooling' }] }],
+    })),
+    err => err.code === 'LOCAL_AGENT_QUOTA',
+  )
+  assert.equal(officialCalls, 1, 'official cooldown must remain active after temporary global-official toggle')
+})
+
+test('readLiveQuota and cold forkSession track cached Codex driver in engineInUse across hot config flips', async (t) => {
+  await t.test('readLiveQuota retires driver on hot-flip and closes only after RPC settles', async (st) => {
+    const closedDrivers = []
+    let releaseRead
+    const readStarted = new Promise((resolve) => {
+      patchPrototypeEngine(st, CodexEngine.prototype, {
+        async onPrompt(_engine, session) {
+          session.push({ type: 'text', text: 'ok' })
+          session.push({ type: 'done' })
+        },
+        async onReadRateLimits() {
+          resolve()
+          await new Promise((done) => { releaseRead = done })
+          return exhaustedCodexPayload()
+        },
+        onClose(engine) {
+          closedDrivers.push(engine)
+        },
+      })
+    })
+
+    const { codexHome, adapter } = await setupHost(st, { codexConfig: OFFICIAL_CODEX_TOML })
+    const driverA = adapter.engine('local-codex-cli')
+    const reading = adapter.readLiveQuota('local-codex-cli')
+    await readStarted
+
+    // Hot-flip config and request engine -> driverA must retire, NOT close mid-RPC.
+    writeFresh(join(codexHome, 'config.toml'), CUSTOM_CODEX_TOML)
+    const driverB = adapter.engine('local-codex-cli')
+    assert.notEqual(driverB, driverA)
+    assert.equal(adapter.retiredDrivers.has(driverA), true, 'readLiveQuota must keep driverA in engineInUse so hot-flip retires it')
+    assert.equal(closedDrivers.includes(driverA), false, 'driverA must stay open while readRateLimits RPC is in flight')
+
+    releaseRead()
+    const out = await reading
+    assert.ok(out?.rateLimits)
+    assert.equal(closedDrivers.includes(driverA), true, 'retired driverA must close once readLiveQuota settles')
+    assert.equal(adapter.retiredDrivers.has(driverA), false)
+  })
+
+  await t.test('cold forkSession retires driver on hot-flip and closes only after fork RPC settles', async (st) => {
+    const closedDrivers = []
+    patchPrototypeEngine(st, CodexEngine.prototype, {
+      async onPrompt(_engine, session) {
+        session.push({ type: 'text', text: 'ok' })
+        session.push({ type: 'done' })
+      },
+      onClose(engine) {
+        closedDrivers.push(engine)
+      },
+    })
+
+    const { root, codexHome, adapter, rt } = await setupHost(st, { codexConfig: OFFICIAL_CODEX_TOML })
+    const driverA = adapter.engine('local-codex-cli')
+    let releaseFork
+    const forkStarted = new Promise((resolve) => {
+      driverA.fork = async () => {
+        resolve()
+        await new Promise((done) => { releaseFork = done })
+        return { cliSessionId: 'forked-cli-1' }
+      }
+    })
+    rt.state.localAgents.sessions['parent-cold'] = {
+      route: 'local-codex-cli',
+      cliSessionId: 'parent-cli-1',
+      cwd: root,
+      model: 'default',
+    }
+
+    const forking = adapter.forkSession('parent-cold', 'child-fork', { cwd: root, model: 'default' })
+    await forkStarted
+
+    // Hot-flip config and request engine -> driverA must retire, NOT close mid-fork.
+    writeFresh(join(codexHome, 'config.toml'), CUSTOM_CODEX_TOML)
+    const driverB = adapter.engine('local-codex-cli')
+    assert.notEqual(driverB, driverA)
+    assert.equal(adapter.retiredDrivers.has(driverA), true, 'cold forkSession must keep driverA in engineInUse so hot-flip retires it')
+    assert.equal(closedDrivers.includes(driverA), false, 'driverA must stay open while fork RPC is in flight')
+
+    releaseFork()
+    const result = await forking
+    assert.equal(result?.cliSessionId, 'forked-cli-1')
+    assert.equal(closedDrivers.includes(driverA), true, 'retired driverA must close once cold forkSession settles')
+    assert.equal(adapter.retiredDrivers.has(driverA), false)
+  })
+})
+
+test('local-agent-profile-update only calls releaseCustomRouteCooldown after rt.save() succeeds', async (t) => {
+  const kickoffs = []
+  const bots = {
+    bWork: { id: 'bWork', name: 'WorkBot', blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli@work', at: Date.now() } },
+  }
+  const officialDir = mkdtempSync(join(tmpdir(), 'dsb-4081-upd-off-'))
+  const customDir = mkdtempSync(join(tmpdir(), 'dsb-4081-upd-cust-'))
+  t.after(() => {
+    rmSync(officialDir, { recursive: true, force: true })
+    rmSync(customDir, { recursive: true, force: true })
+  })
+  writeFresh(join(officialDir, 'config.toml'), OFFICIAL_CODEX_TOML)
+  writeFresh(join(customDir, 'config.toml'), CUSTOM_CODEX_TOML)
+
+  const { rt } = await setupHost(t, {
+    codexConfig: OFFICIAL_CODEX_TOML,
+    profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: officialDir }],
+    bots,
+    releaseKickoff: async (bot) => { kickoffs.push(bot.id) },
+  })
+
+  // 1) When rt.save() fails during profile update, rollback must leave bWork blocked and never fire kickoff.
+  const origSave = rt.save
+  let failSave = true
+  rt.save = async () => {
+    if (failSave) throw new Error('disk full')
+    return origSave()
+  }
+  await assert.rejects(
+    () => rt.localAgentsEndpoint('local-agent-profile-update', {
+      route: 'local-codex-cli@work',
+      configDir: customDir,
+    }),
+    /disk full/,
+  )
+  assert.equal(bots.bWork.blocked?.provider, 'local-codex-cli@work', 'failed save must not unblock bot before persistence')
+  assert.deepEqual(kickoffs, [], 'failed save must not trigger releaseKickoff')
+
+  // 2) Once rt.save() succeeds, profile update unblocks bWork and triggers kickoff cleanly.
+  failSave = false
+  await rt.localAgentsEndpoint('local-agent-profile-update', {
+    route: 'local-codex-cli@work',
+    configDir: customDir,
+  })
+  assert.equal(bots.bWork.blocked, undefined, 'successful profile update to custom provider must unblock bot')
+  assert.deepEqual(kickoffs, ['bWork'])
 })

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { parseTomlDocument } from '../src/host/local-agents/discover.js'
 import {
   isClaudeCustomProvider,
   isCodexCustomProvider,
@@ -264,16 +265,22 @@ test('Codex oversized or non-file config.toml fails closed and isolated profile 
   // Isolated profile without profileDir or CODEX_HOME never reads global ~/.codex.
   assert.equal(isCodexCustomProvider(codexSpec({ profile: true }), { home, env: {} }), false)
 
-  // Oversized config.toml fails closed.
+  // Oversized config.toml fails closed even when third-party OPENAI_BASE_URL is set in env or .env.
   const bigDir = join(root, 'big-codex')
   mkdirSync(bigDir, { recursive: true })
   writeFresh(join(bigDir, 'config.toml'), `model_provider = "custom"\n[model_providers.custom]\nbase_url = "http://127.0.0.1:5000/v1"\n# ${'a'.repeat(256 * 1024)}\n`)
+  writeFresh(join(bigDir, '.env'), 'OPENAI_BASE_URL=http://127.0.0.1:5001/v1\n')
   assert.equal(isCodexCustomProvider(codexSpec({ profile: true, profileDir: bigDir }), { home, env: {} }), false)
+  assert.equal(isCodexCustomProvider(codexSpec({ profile: true, profileDir: bigDir }), { home, env: { OPENAI_BASE_URL: 'http://127.0.0.1:5002/v1' } }), false)
+  assert.equal(isCodexCustomProvider(codexSpec({ profile: true, profileDir: bigDir, env: { OPENAI_BASE_URL: 'http://127.0.0.1:5003/v1' } }), { home, env: {} }), false)
 
-  // Directory named config.toml fails closed.
+  // Directory named config.toml fails closed even when third-party OPENAI_BASE_URL is set in env or .env.
   const dirConfig = join(root, 'dir-codex')
   mkdirSync(join(dirConfig, 'config.toml'), { recursive: true })
+  writeFresh(join(dirConfig, '.env'), 'OPENAI_BASE_URL=http://127.0.0.1:5004/v1\n')
   assert.equal(isCodexCustomProvider(codexSpec({ profile: true, profileDir: dirConfig }), { home, env: {} }), false)
+  assert.equal(isCodexCustomProvider(codexSpec({ profile: true, profileDir: dirConfig }), { home, env: { OPENAI_BASE_URL: 'http://127.0.0.1:5005/v1' } }), false)
+  assert.equal(isCodexCustomProvider(codexSpec({ profile: true, profileDir: dirConfig, env: { OPENAI_BASE_URL: 'http://127.0.0.1:5006/v1' } }), { home, env: {} }), false)
 })
 
 test('Claude custom provider detection inspects spec.env and settings.json while ignoring stripped host ANTHROPIC_* env', (t) => {
@@ -567,4 +574,158 @@ trust_level = "trusted"
 `)
   assert.equal(isCodexCustomProvider(codexSpec(), { home, platform: 'linux', env: {}, cwd: repoDir, version: 'codex-cli 0.128.0' }), false)
   assert.equal(isCodexCustomProvider(codexSpec(), { home, platform: 'win32', env: {}, cwd: repoDir, version: 'codex-cli 0.128.0' }), true)
+})
+
+test('Codex TOML inline tables parse arrays, nested structures, depth limits, and fail closed on malformed arrays', (t) => {
+  const { home, codexHome } = makeSandbox(t, 'dsb-4081-toml-inline-arr-')
+  const file = join(codexHome, 'config.toml')
+
+  // Real Codex config.toml shapes: MCP server args and sandbox writable_roots in inline tables.
+  const mcpInline = `model_provider = "openrouter"
+mcp_servers.fs = { command = "npx", args = ["-y", "srv"] }
+sandbox_workspace_write = { writable_roots = ["/work", "/tmp/out"], network_access = false }
+
+[model_providers.openrouter]
+base_url = "https://openrouter.ai/api/v1"
+`
+  writeFresh(file, mcpInline)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), true)
+  const parsedMcp = parseTomlDocument(mcpInline)
+  assert.ok(Array.isArray(parsedMcp))
+  assert.deepEqual(
+    parsedMcp.find(e => e.path?.join('.') === 'mcp_servers.fs.args')?.value,
+    ['-y', 'srv'],
+  )
+  assert.deepEqual(
+    parsedMcp.find(e => e.path?.join('.') === 'sandbox_workspace_write.writable_roots')?.value,
+    ['/work', '/tmp/out'],
+  )
+
+  // Multiline arrays with comments, trailing commas, nested arrays, and inline tables inside arrays.
+  writeFresh(file, `model_provider = "openrouter"
+mcp_servers.fs = { command = "npx", args = [
+  "-y", # auto confirm
+  "server",
+] }
+complex = { matrix = [[1, 2], [3, 4]], items = [{ name = "a", tags = ["x", "y"] }, { name = "b", tags = [] }] }
+[model_providers.openrouter]
+base_url = "https://openrouter.ai/api/v1"
+`)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), true)
+
+  // Malformed arrays inside inline tables must fail closed as malformed (not silently accepted).
+  const malformedCases = [
+    'model_provider = "openrouter"\nmcp_servers.fs = { command = "npx", args = [1 2] }\n[model_providers.openrouter]\nbase_url = "https://openrouter.ai/api/v1"\n',
+    'model_provider = "openrouter"\nmcp_servers.fs = { command = "npx", args = [not_valid] }\n[model_providers.openrouter]\nbase_url = "https://openrouter.ai/api/v1"\n',
+    'model_provider = "openrouter"\nmcp_servers.fs = { command = "npx", args = [{ bad = }] }\n[model_providers.openrouter]\nbase_url = "https://openrouter.ai/api/v1"\n',
+    'model_provider = "openrouter"\nmcp_servers.fs = { command = "npx", args = [1, , 2] }\n[model_providers.openrouter]\nbase_url = "https://openrouter.ai/api/v1"\n',
+    'model_provider = "openrouter"\nmcp_servers.fs = { command = "npx", args = ["unterminated }\n[model_providers.openrouter]\nbase_url = "https://openrouter.ai/api/v1"\n',
+  ]
+  for (const bad of malformedCases) {
+    assert.equal(parseTomlDocument(bad), undefined, bad)
+    writeFresh(file, bad)
+    assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), false, bad)
+  }
+
+  // Valid leap-year dates, timezone offsets, and HH:MM times parse cleanly;
+  // impossible calendar dates and out-of-range times fail closed as malformed.
+  writeFresh(file, `model_provider = "openrouter"
+meta = { leap = 2024-02-29, tz = 2026-01-01T12:00:00+08:30, short = 12:34 }
+[model_providers.openrouter]
+base_url = "https://openrouter.ai/api/v1"
+`)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), true)
+
+  const invalidDates = [
+    '2026-13-01',
+    '2026-00-10',
+    '2026-02-30',
+    '2025-02-29',
+    '2026-04-31',
+    '2026-01-01T24:00:00Z',
+    '2026-01-01T12:60:00Z',
+    '2026-01-01T12:00:00+24:00',
+    '25:00:00',
+    '12:99:00',
+  ]
+  for (const badDate of invalidDates) {
+    const badToml = `model_provider = "openrouter"\nmeta = { at = ${badDate} }\n[model_providers.openrouter]\nbase_url = "https://openrouter.ai/api/v1"\n`
+    assert.equal(parseTomlDocument(badToml), undefined, badDate)
+    writeFresh(file, badToml)
+    assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), false, badDate)
+  }
+
+  // Excessive nesting depth fails closed cleanly without overflowing the call stack.
+  const deepArrays = `model_provider = "openrouter"\na = ${'['.repeat(70)}${']'.repeat(70)}\n[model_providers.openrouter]\nbase_url = "https://openrouter.ai/api/v1"\n`
+  const deepTables = `model_provider = "openrouter"\na = ${'{ b = '.repeat(70)}1${' }'.repeat(70)}\n[model_providers.openrouter]\nbase_url = "https://openrouter.ai/api/v1"\n`
+  assert.equal(parseTomlDocument(deepArrays), undefined)
+  assert.equal(parseTomlDocument(deepTables), undefined)
+  writeFresh(file, deepArrays)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), false)
+  writeFresh(file, deepTables)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), false)
+})
+
+test('Claude custom provider detects Bedrock/Vertex/Foundry flags and home-cwd settings.local.json', (t) => {
+  const { root, home, claudeHome } = makeSandbox(t, 'dsb-4081-claude-cloud-')
+  const userSettings = join(claudeHome, 'settings.json')
+  const homeLocalSettings = join(claudeHome, 'settings.local.json')
+  writeFresh(userSettings, JSON.stringify({ env: {} }))
+
+  // Truthy cloud backend env flags (which survive cleanEnv()) classify as custom; falsy values stay official.
+  for (const key of ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY']) {
+    for (const truthy of ['1', 'true', 'TRUE', 'True', 'yes', 'on']) {
+      assert.equal(isClaudeCustomProvider(claudeSpec(), { home, env: { [key]: truthy } }), true, `${key}=${truthy}`)
+      assert.equal(isClaudeCustomProvider(claudeSpec({ env: { [key]: truthy } }), { home, env: {} }), true, `spec ${key}=${truthy}`)
+    }
+    for (const falsy of ['0', 'false', 'FALSE', 'no', 'off', '', '  ', '2']) {
+      assert.equal(isClaudeCustomProvider(claudeSpec(), { home, env: { [key]: falsy } }), false, `${key}=${falsy}`)
+      assert.equal(isClaudeCustomProvider(claudeSpec({ env: { [key]: falsy } }), { home, env: {} }), false, `spec ${key}=${falsy}`)
+    }
+  }
+
+  // Precedence: spec.env overrides host env, settings.json overrides env, project settings.local.json overrides settings.json.
+  assert.equal(
+    isClaudeCustomProvider(claudeSpec({ env: { CLAUDE_CODE_USE_BEDROCK: '0' } }), { home, env: { CLAUDE_CODE_USE_BEDROCK: '1' } }),
+    false,
+  )
+  assert.equal(
+    isClaudeCustomProvider(claudeSpec({ env: { CLAUDE_CODE_USE_BEDROCK: '' } }), { home, env: { CLAUDE_CODE_USE_BEDROCK: '1' } }),
+    false,
+  )
+  assert.equal(
+    isClaudeCustomProvider(claudeSpec({ env: { CLAUDE_CODE_USE_VERTEX: 'true' } }), { home, env: { CLAUDE_CODE_USE_VERTEX: '0' } }),
+    true,
+  )
+  writeFresh(userSettings, JSON.stringify({ env: { CLAUDE_CODE_USE_FOUNDRY: 'false' } }))
+  assert.equal(
+    isClaudeCustomProvider(claudeSpec(), { home, env: { CLAUDE_CODE_USE_FOUNDRY: '1' } }),
+    false,
+  )
+  writeFresh(userSettings, JSON.stringify({ env: { CLAUDE_CODE_USE_VERTEX: '1' } }))
+  assert.equal(isClaudeCustomProvider(claudeSpec(), { home, env: {} }), true)
+
+  // Platform case rules for cloud flags.
+  writeFresh(userSettings, JSON.stringify({ env: {} }))
+  assert.equal(isClaudeCustomProvider(claudeSpec(), { home, platform: 'linux', env: { claude_code_use_bedrock: '1' } }), false)
+  assert.equal(isClaudeCustomProvider(claudeSpec(), { home, platform: 'win32', env: { claude_code_use_bedrock: '1' } }), true)
+
+  // cwd === homedir(): reads ~/.claude/settings.local.json with precedence over ~/.claude/settings.json
+  // without walking above home or affecting subdirectories under home.
+  mkdirSync(join(root, '.claude'), { recursive: true })
+  writeFresh(join(root, '.claude', 'settings.json'), JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://above-home.example/v1' } }))
+  writeFresh(userSettings, JSON.stringify({ env: {} }))
+  assert.equal(isClaudeCustomProvider(claudeSpec(), { home, env: {}, cwd: home }), false, 'must not walk above home')
+
+  writeFresh(homeLocalSettings, JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://home-local.example/v1' } }))
+  assert.equal(isClaudeCustomProvider(claudeSpec(), { home, env: {}, cwd: home }), true)
+  assert.equal(isClaudeCustomProvider(claudeSpec(), { home, env: {} }), false, 'route-level check without cwd must not read settings.local.json')
+  const nonGitSub = join(home, 'scratch')
+  mkdirSync(nonGitSub, { recursive: true })
+  assert.equal(isClaudeCustomProvider(claudeSpec(), { home, env: {}, cwd: nonGitSub }), false, 'subdir under home must not inherit ~/.claude/settings.local.json')
+
+  // ~/.claude/settings.local.json overrides ~/.claude/settings.json back to official when cwd === home.
+  writeFresh(userSettings, JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://user-proxy.example/v1', CLAUDE_CODE_USE_BEDROCK: '1' } }))
+  writeFresh(homeLocalSettings, JSON.stringify({ env: { ANTHROPIC_BASE_URL: '', CLAUDE_CODE_USE_BEDROCK: '0' } }))
+  assert.equal(isClaudeCustomProvider(claudeSpec(), { home, env: {}, cwd: home }), false)
 })

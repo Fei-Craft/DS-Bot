@@ -178,12 +178,12 @@ export function isCodexCustomProvider(spec, { env = process.env, home = homedir(
     const codexHome = resolveEnvConfigDir(spec, specEnv, env, 'CODEX_HOME', platform)
     const fileEnv = codexHome === '' ? {} : { CODEX_HOME: codexHome }
     const info = inspectCodexProviderConfig(home, platform, fileEnv, isolated, { cwd, version })
-    // Fail closed to official quota protection when config.toml cannot be parsed or
-    // CODEX_HOME is relative: Codex rejects broken config.toml on startup, and when
-    // CODEX_HOME is relative (or a trusted project layer is malformed) we cannot inspect
-    // `$CODEX_HOME/.env` or custom provider tables that may clear/override OPENAI_BASE_URL.
+    // Fail closed to official quota protection when config.toml cannot be parsed, cannot
+    // be read (directory / >256 KiB / EACCES), or CODEX_HOME is relative: Codex rejects
+    // broken config.toml on startup, and when config.toml is unreadable or CODEX_HOME is
+    // relative we cannot inspect overrides that may govern OPENAI_BASE_URL or provider auth.
     // Matches discover.js (#4080) fail-closed semantics.
-    if (info.status === 'malformed' || info.status === 'relative-override') return false
+    if (info.status === 'malformed' || info.status === 'relative-override' || info.status === 'unreadable') return false
 
     // Codex loads `$CODEX_HOME/.env` after spawning, overriding inherited env values.
     const envBaseUrl = info.dotEnvOpenAiBaseUrl !== undefined
@@ -216,6 +216,24 @@ export function isCodexCustomProvider(spec, { env = process.env, home = homedir(
   }
 }
 
+const CLAUDE_CLOUD_PROVIDER_ENV_KEYS = [
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_USE_FOUNDRY',
+]
+const CLAUDE_SETTINGS_ENV_KEYS = [
+  'ANTHROPIC_BASE_URL',
+  'ANTHROPIC_AUTH_TOKEN',
+  'ANTHROPIC_API_KEY',
+  ...CLAUDE_CLOUD_PROVIDER_ENV_KEYS,
+]
+
+const isTruthyEnvFlag = (value) => {
+  if (typeof value !== 'string') return false
+  const normalized = value.trim().toLowerCase()
+  return normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'on'
+}
+
 const normPathForCompare = (filePath, platform) => {
   const abs = platform === 'win32' ? win32.resolve(filePath) : resolve(filePath)
   return platform === 'win32' ? abs.toLowerCase() : abs
@@ -227,7 +245,10 @@ function collectClaudeProjectSettingsDirs(cwd, home, platform) {
   const homeNorm = typeof home === 'string' && home !== '' ? normPathForCompare(home, platform) : undefined
   let cursor = platform === 'win32' ? win32.resolve(cwd) : resolve(cwd)
   for (;;) {
-    if (homeNorm !== undefined && normPathForCompare(cursor, platform) === homeNorm) break
+    if (homeNorm !== undefined && normPathForCompare(cursor, platform) === homeNorm) {
+      if (dirs.length === 0) dirs.push(cursor)
+      break
+    }
     dirs.push(cursor)
     if (existsSync(join(cursor, '.git'))) break
     const parent = platform === 'win32' ? win32.dirname(cursor) : dirname(cursor)
@@ -243,7 +264,7 @@ function applyClaudeSettings(target, settings) {
     target.apiKeyHelper = settings.apiKeyHelper.trim()
   }
   if (!isRecord(settings.env)) return
-  for (const key of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY']) {
+  for (const key of CLAUDE_SETTINGS_ENV_KEYS) {
     if (Object.hasOwn(settings.env, key) && typeof settings.env[key] === 'string') {
       target[key] = settings.env[key].trim()
     }
@@ -251,11 +272,13 @@ function applyClaudeSettings(target, settings) {
 }
 
 /**
- * Whether a Claude Code route targets a third-party/API-key endpoint rather than an
- * official Claude subscription. Host `process.env.ANTHROPIC_*` variables are stripped
- * by `discover.js` `cleanEnv()` before spawn and are intentionally NOT read here; only
- * `spec.env`, `$CLAUDE_CONFIG_DIR/settings.json`, and (when `cwd` is supplied) project
- * `.claude/settings.json` / `.claude/settings.local.json` actually reach the CLI.
+ * Whether a Claude Code route targets a third-party/cloud/API-key endpoint rather than an
+ * official Claude subscription. Host `process.env.ANTHROPIC_*` variables are stripped by
+ * `discover.js` `cleanEnv()` before spawn and are intentionally NOT read here; cloud
+ * backend flags (`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`,
+ * `CLAUDE_CODE_USE_FOUNDRY`) survive `cleanEnv()` so they are read from effective env
+ * (`spec.env` over host `env`) as well as `$CLAUDE_CONFIG_DIR/settings.json` and (when
+ * `cwd` is supplied) project `.claude/settings.json` / `.claude/settings.local.json`.
  */
 export function isClaudeCustomProvider(spec, { env = process.env, home = homedir(), platform = process.platform, cwd } = {}) {
   try {
@@ -265,6 +288,9 @@ export function isClaudeCustomProvider(spec, { env = process.env, home = homedir
       ANTHROPIC_BASE_URL: envString(specEnv, 'ANTHROPIC_BASE_URL', platform) ?? '',
       ANTHROPIC_AUTH_TOKEN: envString(specEnv, 'ANTHROPIC_AUTH_TOKEN', platform) ?? '',
       ANTHROPIC_API_KEY: envString(specEnv, 'ANTHROPIC_API_KEY', platform) ?? '',
+      CLAUDE_CODE_USE_BEDROCK: resolveEffectiveEnvValue(specEnv, env, 'CLAUDE_CODE_USE_BEDROCK', platform) ?? '',
+      CLAUDE_CODE_USE_VERTEX: resolveEffectiveEnvValue(specEnv, env, 'CLAUDE_CODE_USE_VERTEX', platform) ?? '',
+      CLAUDE_CODE_USE_FOUNDRY: resolveEffectiveEnvValue(specEnv, env, 'CLAUDE_CODE_USE_FOUNDRY', platform) ?? '',
       apiKeyHelper: '',
     }
 
@@ -292,6 +318,7 @@ export function isClaudeCustomProvider(spec, { env = process.env, home = homedir
     if (effective.apiKeyHelper !== '') return true
     if (effective.ANTHROPIC_AUTH_TOKEN !== '') return true
     if (effective.ANTHROPIC_API_KEY !== '') return true
+    if (CLAUDE_CLOUD_PROVIDER_ENV_KEYS.some(key => isTruthyEnvFlag(effective[key]))) return true
     if (effective.ANTHROPIC_BASE_URL !== '') return isCustomAnthropicUrl(effective.ANTHROPIC_BASE_URL)
     return false
   } catch {
