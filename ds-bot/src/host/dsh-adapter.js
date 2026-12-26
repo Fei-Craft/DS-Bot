@@ -4798,6 +4798,7 @@ export function install(rt) {
     ].filter(s => typeof s === 'string' && s !== ''))
     for (const sid of sessionIds) {
       const closedSubagents = closedSubagentsFor(work, sid)
+      if (rt.hasPendingApproval?.(sid, { workId: work.workId })) return true
       if (needsSessionFallback
         && fallbackSids.has(sid)
         && ((rt.runningJobs?.(sid)?.length ?? 0) > 0
@@ -6968,7 +6969,8 @@ export function install(rt) {
           rt.hydrateDispatchedSessions?.()
           hasActiveDispatchedSessions = rt.hasDispatchedSessions?.(undefined, active.workId) === true
         }
-        if (openReqWaits.length > 0 || externalActivity.length > 0 || hasActiveDispatchedSessions) {
+        const pendingApproval = rt.hasPendingApproval?.(sessionId, { workId: active.workId })
+        if (openReqWaits.length > 0 || pendingApproval || externalActivity.length > 0 || hasActiveDispatchedSessions) {
           if (activeAuth) {
             ackExactDeliveryIfNeeded(coordDb, active, event.turn)
             const { yielded } = coordDb.yieldWork({
@@ -6982,6 +6984,7 @@ export function install(rt) {
             })
             if (yielded) {
               const reasons = [...new Set(openReqWaits.map(wait => wait.kind))]
+              if (pendingApproval && !reasons.includes('approval')) reasons.push('approval')
               if (externalActivity.some(({ jobIds }) => jobIds.length > 0)) reasons.push('job')
               if (externalActivity.some(({ subagentIds }) => subagentIds.length > 0)) reasons.push('subagent')
               if (hasActiveDispatchedSessions) reasons.push('dispatched-session')
@@ -7630,12 +7633,8 @@ export function install(rt) {
           }
           return claim === undefined && hasOpenTurnDeliveryEvidence(sessionId, directDeliveryKey)
         }
-        // Verify ownership BEFORE touching subagents: when this work owns the live turn, stop
-        // the session's subagents; otherwise (e.g. parent turn finished and work is `waiting`
-        // on its background helper), stop ONLY subagents provably owned by this work so
-        // helpers belonging to another turn are never interrupted.
-        const preAuthorized = directAuthority || ownsLiveCommittedTurn()
-        if (preAuthorized) {
+        // Owning the live turn does not authorize stopping a waiting sibling's helpers.
+        if (directAuthority) {
           await rt.stopSubagents?.(sessionId).catch((error) => {
             warnPersistenceError(rt, `stopping subagents for ${sessionId}`, error, { disposed })
           })
@@ -7648,8 +7647,10 @@ export function install(rt) {
             .flatMap(record => Array.isArray(record.subagentIds) ? record.subagentIds : [])
           const savedIds = [...new Set([...saved, ...historicalSubagentIds])]
           const excludedIds = closedSubagentsFor({ workId }, sessionId, { excludeCancelled: true })
-          const childIds = (rt.subagentsForWork?.(sessionId, workId, { savedIds, excludedIds }) ?? []).filter(id => !stoppedElsewhere.has(id))
-          if (childIds.length > 0) {
+          const ownsTurn = ownsLiveCommittedTurn()
+          const turn = ownsTurn ? rt.live?.get?.(sessionId)?.turn : undefined
+          const childIds = (rt.subagentsForWork?.(sessionId, workId, { turn, savedIds, excludedIds }) ?? []).filter(id => !stoppedElsewhere.has(id))
+          if (ownsTurn || childIds.length > 0) {
             await rt.stopSubagents?.(sessionId, { workId, childIds }).catch((error) => {
               warnPersistenceError(rt, `stopping subagents for ${sessionId} (${workId})`, error, { disposed })
             })

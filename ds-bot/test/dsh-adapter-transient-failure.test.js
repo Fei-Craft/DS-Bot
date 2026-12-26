@@ -829,7 +829,8 @@ describe('dsh-adapter transient turn failure retry', () => {
         assert.equal(rt.coordDb.getWork(workId).status, 'stopped')
         const cancelled = scenario === 'committed' || scenario === 'group round token'
         assert.equal(agent.cancelled.length, cancelled ? 1 : 0)
-        assert.deepEqual(subagentStops, cancelled || scenario === 'replaced during subagent stop' ? [[sessionId]] : [])
+        assert.deepEqual(subagentStops, cancelled || scenario === 'replaced during subagent stop'
+          ? [[sessionId, { workId, childIds: [] }]] : [])
         assert.ok(claimsDuringStop.every(active => !active), 'group dispatch must stay outside scheduler claims')
         if (competingWork !== undefined) assert.equal(rt.hasActiveWorkClaim(competingWork.workId), true)
         assert.deepEqual(agent.inbox.nextTurn, [])

@@ -1279,17 +1279,23 @@ export function install(rt) {
       try {
         rt.hydrateDispatchedSessions?.()
         const busySessionIds = new Set()
-        const busyWorkIds = new Set()
+        // An absent probe must leave the DB's recorded-wait fallback enabled.
+        const busyWorkIds = typeof rt.hasWorkExternalWaits === 'function' ? new Set() : undefined
         const agents = rt.ctx?.get?.('agents')
         for (const work of coordDb.listWorks({ statuses: ['running', 'waiting', 'idle'], limit: null })) {
           const sid = work.sessionId
-          const agentStatus = sid ? agents?.get?.(sid)?.status : undefined
-          if (agentStatus !== undefined && agentStatus !== 'idle') busySessionIds.add(sid)
-          if (work.kind !== 'foreground'
-            && (rt.hasWorkExternalWaits?.(work)
-              || (sid && rt.hasDispatchedSessions?.(sid, work.workId) === true)
-              || rt.hasDispatchedSessions?.(undefined, work.workId) === true)) {
-            busyWorkIds.add(work.workId)
+          try {
+            const agentStatus = sid ? agents?.get?.(sid)?.status : undefined
+            if (agentStatus !== undefined && agentStatus !== 'idle') busySessionIds.add(sid)
+            if (busyWorkIds && work.kind !== 'foreground'
+              && (rt.hasWorkExternalWaits(work)
+                || (sid && rt.hasDispatchedSessions?.(sid, work.workId) === true)
+                || rt.hasDispatchedSessions?.(undefined, work.workId) === true)) {
+              busyWorkIds.add(work.workId)
+            }
+          } catch (error) {
+            busyWorkIds?.add(work.workId)
+            rt.warn?.('ds-bot: startup activity check failed for %s: %s', work.workId, error?.message ?? error)
           }
         }
         const pendingSecretTargetIds = new Set()

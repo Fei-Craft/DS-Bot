@@ -5737,6 +5737,144 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     await approvalPromise.catch(() => {})
   })
 
+  it('#3532 R6 #1: aborting a live turn leaves its waiting sibling’s helper running', async (t) => {
+    const { rt, callee, start, begin, end, emitCatalog, childAgent, ownChildAgent } = continuableSubagentRig(t)
+    const first = await start()
+    begin(1)
+    emitCatalog(childAgent.id)
+    end(1, 'Still waiting')
+    assert.equal(rt.coordDb.getWork(first.workId).status, 'waiting')
+    const second = await start()
+    assert.equal(begin(2).coordWorkId, second.workId)
+    emitCatalog(ownChildAgent.id)
+    await rt.abortWorkExecution(second.workId)
+    assert.equal(ownChildAgent.cancelled.length, 1)
+    assert.equal(childAgent.cancelled.length, 0)
+    assert.deepEqual(rt.subagentsForWork(callee.id, first.workId), [childAgent.id])
+    assert.equal(rt.hasWorkExternalWaits(rt.coordDb.getWork(first.workId)), true)
+  })
+
+  it('#3532 R6 #2: a waking conflict preserves the adopted job for the next turn', async (t) => {
+    const jobs = [{ id: 'adopted-job', status: 'running', startedAt: 1500 }]
+    const { rt, callee, start, begin, end, caller } = delegationWaitRig(t, { jobs })
+    const { workId } = await start()
+    begin(1)
+    Object.assign(rt.liveOf(callee.id), { adopted: true, since: 1000 })
+    rt.coordDb.receiveMessage({ workId, kind: 'request', bodyPreview: 'Another request', wake: true })
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: callee.id, turn: 1, reasonKind: 'completed', text: 'Partial' })
+    rt.live.delete(callee.id)
+    const queued = rt.coordDb.getWork(workId)
+    assert.equal(queued.status, 'queued')
+    assert.deepEqual(queued.meta?.externalWaits?.jobIds, ['adopted-job'])
+    assert.equal(queued.meta.externalWaitsStale, true)
+    await rt.kickScheduler()
+    begin(2)
+    end(2, 'Still running')
+    const waiting = rt.coordDb.getWork(workId)
+    assert.equal(waiting.status, 'waiting')
+    assert.deepEqual(waiting.meta.externalWaits.jobIds, ['adopted-job'])
+    assert.equal(waiting.meta.externalWaitsStale, undefined)
+    assert.equal(caller.followups.length, 0)
+  })
+
+  it('#3532 R6 #3: a new turn start cannot mask the last adopted turn’s jobs', (t) => {
+    const jobs = [{ id: 'older', startedAt: 500 }, { id: 'adopted', startedAt: 1500 }]
+    const { rt, callee } = delegationWaitRig(t, { jobs })
+    const live = Object.assign(rt.liveOf(callee.id), { turn: 2, since: 5000, lastAdoptedTurn: 1, lastTurnSince: 1000 })
+    const owned = turn => rt.jobsForWork(callee.id, 'adopter', { turn, adopted: true })
+    assert.deepEqual(owned(1), ['adopted'])
+    assert.deepEqual(owned(2), [])
+    delete live.lastTurnSince
+    live.since = 100
+    assert.deepEqual(owned(1), [])
+    live.turn = undefined
+    live.since = 1000
+    assert.deepEqual(owned(1), ['adopted'])
+  })
+
+  for (const mode of ['absent', 'throwing']) {
+    it('#3532 R6 #4: startup repairs the healthy sibling when the activity probe is ' + mode, async (t) => {
+      const jobs = []
+      const { rt, start, begin, registerJob, end } = delegationWaitRig(t, { jobs })
+      const park = async turn => {
+        const { workId } = await start()
+        begin(turn)
+        const id = 'job-' + turn
+        jobs.push({ id, status: 'running' })
+        registerJob(id)
+        end(turn, 'Waiting')
+        assert.equal(rt.coordDb.getWork(workId).status, 'waiting')
+        return workId
+      }
+      const protectedId = await park(1)
+      const healthyId = await park(2)
+      jobs.pop()
+      installResume(rt)
+      rt.kickScheduler = async () => {}
+      if (mode === 'absent') {
+        rt.coordDb.updateWorkMeta(healthyId, meta => ({ ...meta, externalWaits: [] }))
+        delete rt.hasWorkExternalWaits
+      } else {
+        rt.hasWorkExternalWaits = work => {
+          if (work.workId === protectedId) throw new Error('probe unavailable')
+          return false
+        }
+      }
+      await rt.adoptLiveWork()
+      assert.equal(rt.coordDb.getWork(protectedId).status, 'waiting')
+      assert.equal(rt.coordDb.getWork(healthyId).status, 'queued')
+    })
+  }
+
+  it('#3532 R6 #5: a failed approval wait insert still protects only the requesting work through sweep', async (t) => {
+    const { rt, ctx, callee, start, begin, end, caller } = continuableSubagentRig(t)
+    rt.hasLoaded = () => true
+    installApprovals(rt)
+    const { workId } = await start()
+    begin(1)
+    const failInsert = async callId => {
+      const ac = new AbortController()
+      const addWait = rt.coordDb.addWait
+      let attempted = false
+      rt.coordDb.addWait = () => {
+        attempted = true
+        throw new Error('approval insert failed')
+      }
+      const pending = ctx.listeners.get('approval/request')[0]({
+        agent: callee, callId, toolName: 'bash', reason: 'run command', signal: ac.signal,
+      }, () => new Promise(resolve => ac.signal.addEventListener('abort', () => resolve('cancelled'), { once: true })))
+      const close = async () => {
+        ac.abort()
+        await pending.catch(() => {})
+      }
+      t.after(close)
+      await new Promise(resolve => setImmediate(resolve))
+      rt.coordDb.addWait = addWait
+      assert.equal(attempted, true)
+      assert.equal(rt.hasPendingApproval(callee.id), true)
+      return close
+    }
+    const close = await failInsert('approval-failed')
+    assert.equal(rt.coordDb.listWaits({ workId, status: 'open' }).length, 0)
+    end(1, 'Not the final answer')
+    assert.equal(rt.coordDb.getWork(workId).status, 'waiting')
+    rt.reconcileScheduler({ kick: false })
+    assert.equal(rt.coordDb.getWork(workId).status, 'waiting')
+    assert.equal(caller.followups.length, 0)
+    const sibling = await start()
+    assert.equal(begin(2).coordWorkId, sibling.workId)
+    end(2, 'Independent reply')
+    assert.equal(rt.coordDb.getWork(sibling.workId).status, 'done')
+    assert.equal(rt.coordDb.getWork(workId).status, 'waiting')
+    await close()
+    // A new user turn on the same session cannot inherit the parked work's ownership.
+    Object.assign(rt.liveOf(callee.id), { turn: 3, userInput: true })
+    await failInsert('user-approval')
+    rt.live.delete(callee.id)
+    rt.reconcileScheduler({ kick: false })
+    assert.equal(rt.coordDb.getWork(workId).status, 'queued')
+  })
+
   it('#3532 R5 #1: dropEmptyShell rolls back atomically when hasWorkExternalWaits throws during caller unstarve while non-strict callers stay tolerant', async (t) => {
     const home = makeHome()
     const rig = delegationWaitRig(t, { home, jobs: [] })

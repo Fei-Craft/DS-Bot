@@ -269,9 +269,10 @@ export function install(rt) {
 
   const openCoordWait = (entry, owner) => {
     const db = writableCoordDb()
-    if (!db) return undefined
-    const work = coordWorkOf(owner)
-    if (!work) return undefined
+    const live = owner.sessionId === owner.ownerSessionId ? rt.live?.get(owner.sessionId) : undefined
+    const liveWorkId = live?.info?.coordWorkId
+    const work = db && coordWorkOf(owner)
+    if (!work) return liveWorkId ? { workId: liveWorkId } : undefined
     const waitId = `wt_appr_${entry.id}`
     try {
       db.addWait({
@@ -299,13 +300,17 @@ export function install(rt) {
       return { waitId, workId: work.workId, botId: work.botId }
     } catch (error) {
       rt.warn?.('ds-bot: failed to record approval wait %s: %s', entry.id, error?.message ?? error)
-      return undefined
+      // Keep ownership on the pending entry until it closes, even without a SQLite wait.
+      // Session lookup can point at a parked delegation during a plain user turn.
+      if (liveWorkId) return { workId: liveWorkId }
+      if (live?.userInput === true) return undefined
+      return { workId: work.workId }
     }
   }
 
   const settleCoordWait = (coordWait, entry, outcome, reviewed) => {
     const db = writableCoordDb()
-    if (!db || !coordWait) return
+    if (!db || !coordWait?.waitId) return
     try {
       db.transaction(() => {
         const summary = `[Approval ${outcome}] ${entry.tool || 'tool'}${entry.reason ? `: ${entry.reason}` : ''}`
@@ -1091,11 +1096,10 @@ export function install(rt) {
     }
     return false
   }
-  const hasPendingApproval = sessionId => [...pending.values()].some(
-    entry => entry.sessionId === sessionId
-      || entry.ownerSessionId === sessionId
-      || entry.lineageSessionIds?.includes(sessionId),
-  )
+  const hasPendingApproval = (sessionId, { workId } = {}) => [...pending.values()].some(entry => {
+    if (workId !== undefined && (entry.coordWait?.workId !== workId || entry.coordWait.waitId !== undefined)) return false
+    return entry.sessionId === sessionId || entry.ownerSessionId === sessionId || entry.lineageSessionIds?.includes(sessionId)
+  })
   function answerApproval(id, choice, options) {
     const key = String(id ?? '')
     const channel = options?.channel

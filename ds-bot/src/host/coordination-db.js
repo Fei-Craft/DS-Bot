@@ -1714,7 +1714,8 @@ export function openCoordinationDb({
     }
     if (hasWorkExternalWaits === undefined) return hasRecordedExternalActivity(work)
     try {
-      return Boolean(hasWorkExternalWaits(mapWork(work)))
+      const busy = hasWorkExternalWaits(mapWork(work))
+      return busy === undefined ? hasRecordedExternalActivity(work) : Boolean(busy)
     } catch (error) {
       onWarn?.('coordination-db: external wait check failed for %s: %s', work.work_id, error?.message ?? error)
       if (throwOnError) throw error
@@ -3656,15 +3657,17 @@ export function openCoordinationDb({
             : stmt.hasUnreadInterruptingAfter.get(workId, checkSeq))
         : stmt.hasUnreadWakingAfter.get(workId, checkSeq)
 
-      // Silent notes never block yield; only revision changes or unread waking messages do.
-      // For recovery fallback claims (`hasRequeuedClaim` or `respectConflictOnHold`), transient
-      // retry backoff (`paused`) and normal yields must not override newer revisions or unread
-      // waking messages, and we never ack on conflict. After-tool `needs_verification` holds
-      // are NEVER bypassed when the claim still matches, so unknown tool side effects cannot be
-      // re-executed automatically while newer unread inbox rows remain preserved for resume.
-      if ((hasRequeuedClaim || respectConflictOnHold) && (revisionChanged || unreadWaking) && nextStatus !== 'needs_verification') {
+      // A requeued turn loses its live ownership maps. Keep any IDs it just discovered
+      // as provenance for the retry, without treating the snapshot as authoritative.
+      const recordIds = hasRecordedExternalWaitIds(externalWaits)
+      const onConflict = () => {
         const latestWakingSeq = stmt.maxWakingInboxSeq.get(workId).max_seq
-        if (!hasRequeuedClaim && releaseOnConflict && work.status === 'running') {
+        const metaJson = recordIds
+          ? toJson({ ...fromJson(work.meta_json), externalWaits, externalWaitsStale: true })
+          : work.meta_json
+        if (hasRequeuedClaim) {
+          if (recordIds) db.prepare('UPDATE works SET meta_json = ?, updated_at = ? WHERE work_id = ?').run(metaJson, ts, workId)
+        } else if (releaseOnConflict) {
           db.prepare(`
             UPDATE works
             SET status = 'queued',
@@ -3673,9 +3676,10 @@ export function openCoordinationDb({
                 claimed_at = NULL,
                 active_delivery_key = NULL,
                 active_turn = NULL,
+                meta_json = ?,
                 updated_at = ?
             WHERE work_id = ?
-          `).run(ts, workId)
+          `).run(metaJson, ts, workId)
           const refreshed = stmt.getWork.get(workId)
           enqueueReadyInternal(refreshed, refreshed.kind === 'foreground' ? 'foreground' : 'interactive', 'requeue', ts)
         }
@@ -3683,11 +3687,21 @@ export function openCoordinationDb({
           yielded: false,
           conflict: true,
           reason: revisionChanged ? 'revision_changed' : 'unread_inbox',
-          requeued: hasRequeuedClaim || (releaseOnConflict && work.status === 'running'),
+          requeued: hasRequeuedClaim || releaseOnConflict,
           currentRevision: work.revision,
           latestWakingSeq,
           work: mapWork(stmt.getWork.get(workId)),
         }
+      }
+
+      // Silent notes never block yield; only revision changes or unread waking messages do.
+      // For recovery fallback claims (`hasRequeuedClaim` or `respectConflictOnHold`), transient
+      // retry backoff (`paused`) and normal yields must not override newer revisions or unread
+      // waking messages, and we never ack on conflict. After-tool `needs_verification` holds
+      // are NEVER bypassed when the claim still matches, so unknown tool side effects cannot be
+      // re-executed automatically while newer unread inbox rows remain preserved for resume.
+      if ((hasRequeuedClaim || respectConflictOnHold) && (revisionChanged || unreadWaking) && nextStatus !== 'needs_verification') {
+        return onConflict()
       }
 
       if (ackThroughSeq !== undefined) {
@@ -3705,31 +3719,7 @@ export function openCoordinationDb({
       }
 
       if (!hasRequeuedClaim && (revisionChanged || unreadWaking) && nextStatus !== 'paused' && nextStatus !== 'needs_verification') {
-        const latestWakingSeq = stmt.maxWakingInboxSeq.get(workId).max_seq
-        if (releaseOnConflict) {
-          db.prepare(`
-            UPDATE works
-            SET status = 'queued',
-                claim_token = NULL,
-                claim_owner = NULL,
-                claimed_at = NULL,
-                active_delivery_key = NULL,
-                active_turn = NULL,
-                updated_at = ?
-            WHERE work_id = ?
-          `).run(ts, workId)
-          const refreshed = stmt.getWork.get(workId)
-          enqueueReadyInternal(refreshed, refreshed.kind === 'foreground' ? 'foreground' : 'interactive', 'requeue', ts)
-        }
-        return {
-          yielded: false,
-          conflict: true,
-          reason: revisionChanged ? 'revision_changed' : 'unread_inbox',
-          requeued: releaseOnConflict,
-          currentRevision: work.revision,
-          latestWakingSeq,
-          work: mapWork(stmt.getWork.get(workId)),
-        }
+        return onConflict()
       }
 
       let targetStatus = nextStatus
@@ -3740,13 +3730,15 @@ export function openCoordinationDb({
       }
 
       let nextMetaJson = work.meta_json
-      const recordExternalWaits = targetStatus === 'waiting' && externalWaits !== undefined
+      const recordExternalWaits = targetStatus !== 'idle' && externalWaits !== undefined
+        && (targetStatus === 'waiting' || recordIds)
       if (recordExternalWaits || (hasRequeuedClaim && existingMeta?.requeuedClaim !== undefined)) {
         const meta = existingMeta ?? fromJson(work.meta_json) ?? {}
         if (hasRequeuedClaim) delete meta.requeuedClaim
         if (recordExternalWaits) {
           meta.externalWaits = externalWaits
-          delete meta.externalWaitsStale
+          if (targetStatus === 'waiting') delete meta.externalWaitsStale
+          else meta.externalWaitsStale = true
         }
         nextMetaJson = Object.keys(meta).length > 0 ? toJson(meta) : null
       }

@@ -1749,9 +1749,12 @@ export function install(rt) {
     if (typeof workId !== 'string' || workId === '') return []
     const jobs = sessionJobs.get(sessionId)
     const entry = live.get(sessionId)
-    const turnSince = turn !== undefined && (entry?.turn === turn || entry?.lastAdoptedTurn === turn) && Number.isFinite(entry?.since)
-      ? entry.since
-      : (turn !== undefined && entry?.lastAdoptedTurn === turn && Number.isFinite(entry?.lastTurnSince) ? entry.lastTurnSince : undefined)
+    // A newer live turn owns entry.since, even while the previous turn is settling.
+    let turnSince
+    if (turn !== undefined && entry?.turn === turn) turnSince = entry.since
+    else if (turn !== undefined && entry?.lastAdoptedTurn === turn) {
+      turnSince = entry.lastTurnSince ?? (entry.turn === undefined ? entry.since : undefined)
+    }
     const unknownAdoptedSince = adopted && (
       (entry?.adopted === true && entry.adoptedUnknownSince === true && (turn === undefined || entry.turn === turn || entry.turn === RECOVERED_TURN))
       || (turn !== undefined && entry?.lastAdoptedTurn === turn && entry?.lastAdoptedUnknownSince === true)
@@ -1771,7 +1774,7 @@ export function install(rt) {
         if (adopted && activity === undefined) {
           if (unknownAdoptedSince) return true
           const startedAt = Number.isFinite(job?.startedAt) ? job.startedAt : (Number.isFinite(job?.since) ? job.since : undefined)
-          return turnSince !== undefined && startedAt !== undefined && startedAt >= turnSince
+          return Number.isFinite(turnSince) && startedAt !== undefined && startedAt >= turnSince
         }
         return false
       })
