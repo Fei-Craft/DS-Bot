@@ -280,13 +280,13 @@ describe('#1656 real-runtime: interrupted delegated bot must not strand sibling 
       llmHandler(options, entry) {
         if (options.sessionId === 'sess-main') {
           if (entry.callIndex === 1) {
-            return toolCallStream('tc-a', 'delegate_work', { to: 'Writer', goal: 'Slow task A' })
+            return toolCallStream('tc-a', 'delegate_work', { to: 'Writer', goal: 'Slow task A', deliver_to: 'me' })
           }
           if (entry.callIndex === 2) {
             return textStream('Delegated A.')
           }
           if (entry.callIndex === 3) {
-            return toolCallStream('tc-b', 'delegate_work', { to: 'Writer', goal: 'Follow-up task B', when: 'queue' })
+            return toolCallStream('tc-b', 'delegate_work', { to: 'Writer', goal: 'Follow-up task B', when: 'queue', deliver_to: 'me' })
           }
           return textStream('ok')
         }

@@ -279,6 +279,24 @@ test('adapters: bash 3-branch union normalization, formatExecuteValue, web_fetch
     truncated: false,
   })
 
+  const mcp = value => adaptToolResult('mcp__tracker__list', {}, { isError: false, value, content: [] }).value
+  const block = text => ({ type: 'text', text })
+  assert.deepEqual(mcp({ content: [block('{"issues":[{"id":1}]}')] }), { issues: [{ id: 1 }] })
+  assert.equal(mcp({ content: [block('Created issue 7.')] }), 'Created issue 7.')
+  assert.equal(mcp({ content: [block('one'), block('two')] }), 'one\ntwo')
+  assert.equal(mcp({ content: [] }), '')
+  assert.deepEqual(mcp({ content: [block('{"id":1}')], structuredContent: { id: 1 } }), { id: 1 })
+  assert.deepEqual(mcp({ content: [], structuredContent: { id: 1 } }), { id: 1 })
+  assert.deepEqual(mcp({ content: [block('{"id":1}')], structuredContent: { id: 1, state: 'open' } }), { id: 1, state: 'open' })
+  assert.deepEqual(mcp({ content: [block('[{"id":1}]')], structuredContent: { result: [{ id: 1 }] } }), { result: [{ id: 1 }] })
+  // Unwrapping these would lose the text or the image.
+  for (const whole of [
+    { content: [block('Found one, but the index is stale.')], structuredContent: { id: 1 } },
+    { content: [block('{"id":1,"warning":"The index is stale."}')], structuredContent: { id: 1 } },
+    { content: [block('{"items":[{"id":1},{"id":2}]}')], structuredContent: { items: [{ id: 1 }] } },
+    { content: [block('A chart'), { type: 'image', data: 'AAAA', mimeType: 'image/png' }] },
+  ]) assert.deepEqual(mcp(whole), whole)
+
   const globbed = adaptToolResult('glob', { pattern: '**/*.js' }, {
     isError: false,
     value: { paths: ['a.js', 'b.js'] },
@@ -293,7 +311,7 @@ test('adapters: bash 3-branch union normalization, formatExecuteValue, web_fetch
   })
   assert.deepEqual(grepped.value, [{ path: 'a.js', lineNumber: 3, line: '// TODO' }])
 
-  const imgBlock = { type: 'image', source: { type: 'attachment', attachmentId: 'att-1', mediaType: 'image/png' } }
+  const imgBlock = { type: 'image', attachment: { attachmentId: 'att-1', mediaType: 'image/png' } }
   const imgResult = adaptToolResult('read_image', { file_path: 'shot.png' }, {
     isError: false,
     value: { path: '/repo/shot.png' },
@@ -301,6 +319,11 @@ test('adapters: bash 3-branch union normalization, formatExecuteValue, web_fetch
   })
   assert.deepEqual(imgResult.value, { ...imgBlock, path: '/repo/shot.png' })
   assert.equal(imgResult.imageBlocks.length, 1)
+  assert.deepEqual(adaptToolResult('read_image', { file_path: 'shot.png' }, {
+    isError: false,
+    value: { path: '/repo/shot.png', image: imgBlock.attachment },
+    content: [],
+  }).value, { ...imgBlock, path: '/repo/shot.png' })
 
   assert.throws(
     () => adaptToolResult('bash', { command: 'false' }, { isError: true, error: { message: 'boom', code: 'E_FAIL' }, content: [] }),
@@ -326,6 +349,8 @@ test('dispatcher: parallel glob/grep concurrency and per-file canonical write ba
     // Verify extractMutatedPaths canonicalizes symlinks & apply_patch headers
     const p1 = extractMutatedPaths('edit', { path: 'target.txt' }, dir)
     const p2 = extractMutatedPaths('write', { file_path: 'target-link.txt' }, dir)
+    assert.deepEqual(extractMutatedPaths('str_replace_editor', { command: 'insert', path: 'target.txt' }, dir), p1)
+    assert.deepEqual(extractMutatedPaths('str_replace_editor', { command: 'view', path: 'target.txt' }, dir), [])
     assert.deepEqual(p1, p2)
 
     const patchPaths = extractMutatedPaths('apply_patch', {
@@ -457,6 +482,15 @@ test('output: SHA-1 echo detection, read exemption, 64 KiB shared cap, secret re
     assert.match(echoCut.entry.text, /## r1 in /)
     assert.ok(Buffer.byteLength(echoCut.entry.text, 'utf8') <= 33_000)
 
+    // A secret in a key is replaced before the result is shortened, so the result keeps its shape.
+    const keyed = new ScriptOutputLedger({ logDir: dir, sessionId: 'sess2', callId: 'keyed', sharedTextBudget: 600, redact })
+    const shortened = JSON.parse(keyed.admitText({ value: { [secret]: 'ok', body: 'D'.repeat(5000) } }).entry.text)
+    assert.equal(shortened['[REDACTED]'], 'ok')
+    assert.ok(shortened.body.length > 100)
+    keyed.recordLateErrors(`write: ${secret} is not writable`)
+    assert.match(keyed.formatClosingLine({ dispatchedCalls: 3, inFlightCalls: 2 }), / · 3 calls · .*2 unfinished calls cancelled · failed after the script returned: write: \[REDACTED\] is not writable · /)
+    keyed.close()
+
     // 2) Non-read tool returning 4 KiB (<= 32 KiB) -> unfilteredEchoBytes tracked
     const smallEcho = 'B'.repeat(4096)
     ledger.recordNestedResult({ handle: 'r2', toolName: 'grep', label: 'pattern', value: smallEcho })
@@ -502,6 +536,11 @@ test('output: SHA-1 echo detection, read exemption, 64 KiB shared cap, secret re
     assert.equal(blocks[2].type, 'text')
     assert.equal(blocks[2].text, 'ping [REDACTED]')
     assert.deepEqual(ledger.drainBufferedBlocks(), [])
+    // Cancelled while an image is being stored: what is left does not wait for it.
+    const cut = new ScriptOutputLedger({ storeImage: () => new Promise(() => {}) })
+    cut.admitImage({ source: { type: 'base64', mediaType: 'image/png', data: 'AAAA' } })
+    assert.deepEqual(cut.drainBufferedBlocks({ running: true }), [])
+    assert.deepEqual(cut.drainBufferedBlocks(), [{ type: 'text', text: '[Image not shown: the script ended before it was saved]' }])
 
     // Verify log contents: secret redacted, read stub present, r1/text/error sections present
     const logContent = readFileSync(ledger.logPath, 'utf8')
@@ -531,6 +570,7 @@ test('output: SHA-1 echo detection, read exemption, 64 KiB shared cap, secret re
     })
     assert.match(failedLine, /\[Script failed · 0\.8 s · after call 2 \(read foo\.js\) · 1 call in flight · log: /)
 
+    assert.equal(new ScriptOutputLedger({ logDir: dir, sessionId: '..', callId: 'c' }).logPath, join(dir, 'session', 'c.log'))
     const noLogLedger = new ScriptOutputLedger({ logDir: dir, sessionId: 'sess2', callId: 'clean' })
     assert.equal(
       noLogLedger.formatClosingLine({ status: 'completed', elapsedMs: 500, dispatchedCalls: 1 }),
@@ -666,7 +706,7 @@ test('manager: foreground timeout -> background completion wakeup, approval paus
 
   try {
     // 1) Foreground timeout promotes cleanly -> fires notify() and onBackgroundComplete() once detached
-    const ledger1 = new ScriptOutputLedger({ logDir: dir, sessionId: 's2', callId: 'slow_run_1' })
+    const ledger1 = new ScriptOutputLedger({ logDir: dir, sessionId: 's2', callId: 'slow_run_1', redact: text => text.replaceAll('s3cret', '[masked]') })
     const startRes = await manager.startRun({
       sessionId: 's2',
       toolCallId: 'slow_run_1',
@@ -675,6 +715,7 @@ test('manager: foreground timeout -> background completion wakeup, approval paus
         notify('foreground-note') // Active foreground waiter -> should NOT trigger onNotify
         await delay(110)
         notify('background-note') // Detached -> SHOULD trigger onNotify
+        notify({ token: 's3cret' })
         ledger1.admitText({ value: 'finished in background' })
         return { status: 'completed', dispatchedCalls: 1, settledCalls: 1 }
       },
@@ -684,8 +725,10 @@ test('manager: foreground timeout -> background completion wakeup, approval paus
 
     // Wait for background run to finish
     await delay(120)
-    assert.equal(notifyEvents.length, 1)
-    assert.deepEqual(notifyEvents[0], { sessionId: 's2', toolCallId: 'slow_run_1', message: 'background-note' })
+    assert.deepEqual(notifyEvents, [
+      { sessionId: 's2', toolCallId: 'slow_run_1', message: 'background-note' },
+      { sessionId: 's2', toolCallId: 'slow_run_1', message: '{"token":"[masked]"}' },
+    ])
     assert.equal(completedEvents.length, 1)
     assert.equal(completedEvents[0].status, 'completed')
     assert.equal(completedEvents[0].toolCallId, 'slow_run_1')

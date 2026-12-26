@@ -8,6 +8,7 @@
 // host can kill a non-yielding script and an OOM only ends this worker.
 import { newQuickJSWASMModuleFromVariant } from 'quickjs-emscripten-core'
 import variant from '@jitl/quickjs-ng-wasmfile-release-sync'
+import { readMemoryAfterGrowth } from '../code-mode/quickjs-memory.js'
 
 const HEAP_LIMIT_BYTES = 128 * 1024 * 1024
 const STACK_LIMIT_BYTES = 1024 * 1024
@@ -338,6 +339,7 @@ const start = async ({ body, names, wait }) => {
   try {
     const quickjs = await quickjsPromise
     qjsRuntime = quickjs.newRuntime()
+    readMemoryAfterGrowth(qjsRuntime)
     qjsRuntime.setMemoryLimit(HEAP_LIMIT_BYTES)
     qjsRuntime.setMaxStackSize(STACK_LIMIT_BYTES)
     ctx = qjsRuntime.newContext()

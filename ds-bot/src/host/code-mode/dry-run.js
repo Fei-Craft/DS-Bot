@@ -1,4 +1,5 @@
 import { TOP_LEVEL_ONLY_TOOLS, adaptToolInputSchema, safeIdent } from './sdk-gen.js'
+import { stripTypeScriptSyntax } from './ts-strip.js'
 import {
   CLOSING_LINE,
   classifyJsValue,
@@ -280,27 +281,67 @@ function formatErrors(errors) {
   return lines.join('\n')
 }
 
+function expandBindingsWithFlatMcpAliases(bindings) {
+  const list = Array.isArray(bindings) ? bindings : []
+  const effective = list.slice()
+  const existingFlat = new Set()
+  const flatAliases = new Map()
+
+  for (const binding of list) {
+    if (Array.isArray(binding?.path) && binding.path.length === 1) {
+      existingFlat.add(String(binding.path[0]))
+    }
+  }
+
+  for (const binding of list) {
+    if (typeof binding?.toolName !== 'string' || !binding.toolName.startsWith('mcp__')) continue
+    if (flatAliases.has(binding.toolName)) continue
+    flatAliases.set(binding.toolName, binding)
+    if (!existingFlat.has(binding.toolName)) {
+      existingFlat.add(binding.toolName)
+      effective.push({
+        path: [binding.toolName],
+        toolName: binding.toolName,
+        dotPath: binding.toolName,
+      })
+    }
+  }
+
+  return { effectiveBindings: effective, flatAliases }
+}
+
 export async function dryRunScript({
   workerPool,
   code,
   inputs,
   bindings = [],
+  catalog,
+  toolDocs,
+  storeKeysMeta,
   toolSchemas,
   topLevelTools,
   unloadedPacks = [],
   timeoutMs = 500,
   signal,
+  alreadyStripped = false,
 } = {}) {
   if (!workerPool || typeof workerPool.runDryRun !== 'function') {
     return { ok: true, truncated: true, errors: [], calls: [], message: '' }
   }
 
+  const source = typeof code === 'string' ? code : ''
+  const jsCode = alreadyStripped ? source : stripTypeScriptSyntax(source).code
+  const { effectiveBindings, flatAliases } = expandBindingsWithFlatMcpAliases(bindings)
+
   let dryRes
   try {
     dryRes = await workerPool.runDryRun({
-      code,
+      code: jsCode,
       inputs,
-      bindings,
+      bindings: effectiveBindings,
+      ...(catalog !== undefined ? { catalog } : {}),
+      ...(toolDocs !== undefined ? { toolDocs } : {}),
+      ...(storeKeysMeta !== undefined ? { storeKeysMeta } : {}),
       timeoutMs,
       signal,
     })
@@ -332,6 +373,7 @@ export async function dryRunScript({
       : String(entry.dotPath ?? '').split('.').filter(Boolean)
     const dotPath = entry.dotPath || segments.join('.')
     if (!dotPath) continue
+    if (segments.length === 1 && flatAliases.has(segments[0])) continue
     const toolLabel = `tools.${dotPath}`
 
     if (segments.length === 1 && topLevelSet.has(segments[0])) {

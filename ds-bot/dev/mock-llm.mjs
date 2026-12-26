@@ -20,6 +20,8 @@
 //   看群 名 (read_group_chat) · 转告 名: 消息, also over several lines (message_bot) · 搜索：查询1 | 查询2 (web_search)
 //   进目录 路径 (working_directory with cd)
 //   代码模式烟测 (run_code prints CODE_MODE_OK through bash, if offered)
+//   脚本看图 (run_code shows a small image)
+// Tools that Code Mode keeps for scripts are called through run_code in every scenario.
 //   插话 名: 消息 (message_bot when "now") · 排队 名: 消息 (message_bot when "queue") · 叫停 名: 原因 (stop_bot)
 //   In a message from a Bot: 转告 名: 消息 (hands it on with message_bot) · 慢慢做 N (answers after N seconds)
 //   长文 N / long N (N×1000 characters) · 长任务 N [K] (N steps of K×1000, default 4)
@@ -52,7 +54,8 @@
 // Secret cards: 要密钥 [NAME] calls request_secret (default DEMO_TOKEN); once a key is
 // saved or allowed the Bot echoes it in its shell and quotes what the output showed it.
 // MOCK_WATCH=<value> adds "watchHit" to each log entry: whether that value is anywhere
-// in the model input. MOCK_LOG_TOOLS=1 records each request's tool names as toolNames.
+// in the model input. MOCK_LOG_TOOLS=1 records each request's tool names as toolNames;
+// MOCK_LOG_TOOLS=schemas records their whole definitions too, as toolSchemas.
 // Non-streaming requests with web_search_* tools are treated as native search, and
 // POST /api/web_search is an Ollama-shaped search API for the searchApis config.
 import { createServer } from 'node:http'
@@ -74,7 +77,8 @@ const LOG_CHARS = Number(process.env.MOCK_LOG_CHARS ?? 160)
 const WATCH = process.env.MOCK_WATCH ?? ''
 const REJECT_IMAGES = process.env.MOCK_REJECT_IMAGES === '1'
 // MOCK_LOG_TOOLS=1 records the request's tool names, to compare two Sessions' tool views.
-const LOG_TOOLS = process.env.MOCK_LOG_TOOLS === '1'
+const LOG_TOOLS = ['1', 'schemas'].includes(process.env.MOCK_LOG_TOOLS)
+const LOG_TOOL_SCHEMAS = process.env.MOCK_LOG_TOOLS === 'schemas'
 const BOOT_ID = Date.now().toString(36)
 let seq = 0
 
@@ -88,6 +92,38 @@ function commandText(content) {
 const systemText = system => typeof system === 'string' ? system
   : Array.isArray(system) ? system.map(block => block.text ?? '').join('\n') : ''
 
+// A report after `done` of its steps, for show_view.
+const livePage = (state, percent) => ({
+  type: 'html', summary: state, height: 96,
+  html: `<style>.t{height:8px;border-radius:4px;background:var(--bt-hover)}.t i{display:block;height:8px;border-radius:4px;background:var(--bt-accent)}</style><p style="margin:0 0 8px">${state}</p><div class="t"><i style="width:${percent}%"></i></div>`,
+})
+
+const REPORT_STEPS = [['Collect runs', '1,200 runs read'], ['Compute percentiles', 'p50 2s, p90 5s, p99 9s'], ['Draw charts', '3 charts drawn'], ['Write the report', 'Took 2s']]
+const reportView = (done) => {
+  const finished = done === REPORT_STEPS.length
+  return {
+    title: 'Weekly test report', await_reply: false,
+    view: {
+      type: 'stack',
+      children: [
+        { type: 'text', text: 'Weekly test report' },
+        { type: 'progress', label: `Step ${Math.min(done + 1, REPORT_STEPS.length)} of ${REPORT_STEPS.length}`, percent: Math.round((done / REPORT_STEPS.length) * 100), ...(finished ? { tone: 'good' } : {}) },
+        { type: 'steps', items: REPORT_STEPS.map(([label, detail], index) => (index < done ? { label, detail, status: 'done' } : { label, status: index === done ? 'active' : 'pending' })) },
+        ...(finished
+          ? [
+              { type: 'row', children: [
+                { type: 'metric', label: 'Runs', value: '1,200' },
+                { type: 'metric', label: 'Passed', value: '98.5%', tone: 'good' },
+                { type: 'metric', label: 'p50', value: '2 s', tone: 'warn' },
+                { type: 'metric', label: 'Failed', value: 18 },
+              ] },
+              { type: 'callout', tone: 'good', text: 'The suite is healthy. Most failures come from two slow tests that hit their time limit; the other tests passed on the first try.' },
+            ]
+          : []),
+      ],
+    },
+  }
+}
 const text = value => ({ type: 'text', text: value })
 // ask_user takes options as { label } objects; the scenarios below list plain labels.
 const tool = (name, input) => ({
@@ -145,8 +181,40 @@ function planSettings(content) {
   return JSON.stringify({ items, note: /天气/.test(request) ? '这里只能改设置，天气可以直接问 Bot。' : '' })
 }
 
+const systemOf = body => systemText(body.system) + '\n' + (body.messages ?? []).filter(m => m.role === 'system').map(m => textOf(m.content)).join('\n')
+
+// With Code Mode on, a request offers few tools; the prompt describes the others as functions
+// for a `run_code` script. The scenarios below know nothing of that: a call to such a tool
+// leaves here as a one-line script, and on the next request reads as the plain call again.
+const SCRIPTED_CALL = /^return await tools\.(\w+)\((.*)\)$/s
 function decide(body) {
-  const system = systemText(body.system) + '\n' + (body.messages ?? []).filter(m => m.role === 'system').map(m => textOf(m.content)).join('\n')
+  const offered = new Set((body.tools ?? []).map(entry => entry.name))
+  if (!offered.has('run_code')) return decideCalls(body)
+  const prompt = [systemOf(body), ...body.tools.map(entry => entry.description ?? '')].join('\n')
+  const scripted = new Set([...prompt.matchAll(/^ {2}(\w+)\(input\??: /gm)].map(match => match[1]).filter(name => !offered.has(name)))
+  const unwrapped = new Set()
+  const plain = block => {
+    const call = block.type === 'tool_use' && block.name === 'run_code' ? SCRIPTED_CALL.exec(block.input?.code ?? '') : null
+    if (call !== null) {
+      unwrapped.add(block.id)
+      return { ...block, name: call[1], input: JSON.parse(call[2]) }
+    }
+    if (block.type !== 'tool_result' || !unwrapped.has(block.tool_use_id)) return block
+    return { ...block, content: textOf(block.content).replace(/\n*\[Script completed · [^\n]*\]\s*$/, '') }
+  }
+  const messages = (body.messages ?? []).map(message => (Array.isArray(message.content) ? { ...message, content: message.content.map(plain) } : message))
+  const out = decideCalls({ ...body, messages, tools: [...body.tools, ...[...scripted].map(name => ({ name }))] })
+  // In place: the list can carry a delay or a stop reason of its own.
+  if (Array.isArray(out)) {
+    out.forEach((block, index) => {
+      if (block.type === 'tool_use' && scripted.has(block.name)) out[index] = tool('run_code', { code: `return await tools.${block.name}(${JSON.stringify(block.input)})`, description: block.name })
+    })
+  }
+  return out
+}
+
+function decideCalls(body) {
+  const system = systemOf(body)
   if (system.startsWith('You are the Settings page of DS Bot')) return [text(planSettings(textOf(body.messages?.at(-1)?.content)))]
   const tools = new Set((body.tools ?? []).map(entry => entry.name))
   // Clock snapshots and conversation-layer memory snapshots/updates are context, not a new scripted user command.
@@ -165,9 +233,25 @@ function decide(body) {
   const last = messages.at(-1)
   const blocks = Array.isArray(last?.content) ? last.content : []
   const userText = commandText(last?.content)
+  if (last?.role === 'user' && userText === '脚本看图') {
+    return [tool('run_code', { code: "image('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')" })]
+  }
   if (last?.role === 'user' && userText === '代码模式烟测') {
     return tools.has('run_code')
       ? [tool('run_code', { code: 'console.log((await tools.bash({command: "printf CODE_MODE_OK", description: "Code-mode smoke"})).stdout.text)', description: 'Code-mode smoke' })]
+      : [text('Code-mode is off.')]
+  }
+  if (last?.role === 'user' && userText === '后台脚本烟测') {
+    return tools.has('run_code')
+      ? [tool('run_code', {
+        code: [
+          '// @script: {"startInBackground": true}',
+          'await new Promise(r => setTimeout(r, 1200))',
+          'const r = await tools.bot_recall({ query: "smoke-bg" })',
+          'text("BG_SCRIPT_OK:" + (typeof r === "string" && r.includes("Nothing in your memory") ? "recall" : "bad:" + String(r).slice(0, 40)))',
+        ].join('\n'),
+        description: 'Background code-mode smoke',
+      })]
       : [text('Code-mode is off.')]
   }
   // A side-chat question (side.js). The first line is the marker; the reply is
@@ -242,6 +326,7 @@ function decide(body) {
     const call = [...messages].reverse().find(m => m.role === 'assistant' && Array.isArray(m.content) && m.content.some(b => b.type === 'tool_use'))
     const used = call?.content.find(b => b.type === 'tool_use' && b.id === result.tool_use_id) ?? call?.content.find(b => b.type === 'tool_use')
     if (used?.name === 'run_code') return [text(`Code-mode ${result.is_error ? 'failed' : 'ok'}: ${resultText}`)]
+    if (['tool_search', 'mcp_search'].includes(used?.name)) return [text(capabilityReport(me, tools, messages, used.input.query, resultText))]
     // "长任务 N [K]": N steps in one turn, each adding about K thousand characters (default 4).
     const openerAt = messages.findLastIndex(m => m.role === 'user' && !isResults(m) && /^长任务\s*\d+/.test(commandText(m.content)))
     if (openerAt !== -1 && used?.name === 'list_bots') {
@@ -288,7 +373,7 @@ function decide(body) {
       case 'group_relay': return [text('')]
       case 'create_bot': {
         const name = used.input.name
-        return [text(`${name} 已就位。`), tool('delegate_work', { to: name, goal: `用户刚让我建了你。请用三条要点回我：你打算先做什么、需要用户提供什么、第一周节奏。没有的写“尚未聊过”。` })]
+        return [text(`${name} 已就位。`), tool('delegate_work', { to: name, goal: `用户刚让我建了你。请用三条要点回我：你打算先做什么、需要用户提供什么、第一周节奏。没有的写“尚未聊过”。`, deliver_to: 'me' })]
       }
       case 'message_bot':
       case 'delegate_work': return [text((used.input.deliver_to ?? used.input.reply_to) === 'user' ? `去 ${used.input.to} 的对话框看它说吧。` : '我已经把需求转过去了，有结果我马上告诉你。')]
@@ -299,7 +384,16 @@ function decide(body) {
       // The user's answer can ride in the same message as the card's tool result.
       case 'ask_user': if (textOf(last.content).trim() === '') return [text('')]
         break
-      case 'show_view': return [text(resultText.startsWith('The view is on screen') ? '这些都是示例数据，换成你的数据我再画一次。' : `没画成：${resultText}`)]
+      case 'show_view': {
+        // 视图更新 starts at step 0 on whatever revision the view has by then.
+        const revision = used.input.view_id === 'weekly-report' ? Number(/revision: (\d+)\)/.exec(resultText)?.[1]) : NaN
+        // 视图同号 goes on with a refused update, then the same one corrected.
+        if (used.input.view_id === 'live-page' && used.input.base_revision === undefined) return [{ ...tool('show_view', { view_id: 'live-page', base_revision: Number(/revision: (\d+)\)/.exec(resultText)?.[1]), view: { type: 'unknown' } }), id: 'call_0' }]
+        if (used.input.view_id === 'live-page' && used.input.view.type === 'unknown') return [{ ...tool('show_view', { view_id: 'live-page', base_revision: used.input.base_revision, view: livePage('Complete', 100) }), id: 'call_0' }]
+        const done = (used.input.view?.children?.[2]?.items ?? []).filter(item => item.status === 'done').length
+        if (Number.isInteger(revision) && done < REPORT_STEPS.length) return [tool('show_view', { view_id: 'weekly-report', base_revision: revision, ...reportView(done + 1) })]
+        return [text(resultText.startsWith('The view is on screen') ? '这些都是示例数据，换成你的数据我再画一次。' : `没画成：${resultText}`)]
+      }
       case 'ask_user_question': {
         let picked = ''
         try { picked = JSON.parse(resultText).answers?.[0]?.selected?.[0] ?? '' } catch {}
@@ -442,7 +536,7 @@ function decide(body) {
     if ((ask = /^User: 忘掉\s*[:：]?\s*(.+)$/.exec(userLine)) && tools.has('bot_forget')) return leads ? [tool('bot_forget', { entry: ask[1].trim() })] : [text('[PASS]')]
     if ((ask = /^User: 回忆(?:\s+(.+))?$/.exec(userLine)) && tools.has('bot_recall')) return [tool('bot_recall', ask[1] ? { query: ask[1].trim() } : {})]
     // Group Sessions: the frozen brief is in the Session's first message, the lookup a tool.
-    if ((ask = /查能力\s*(\S*)/.exec(userLine))) return [text(capabilityReport(me, tools, messages, ask[1]))]
+    if ((ask = /查能力\s*(\S*)/.exec(userLine))) return [capabilityLookup(tools, ask[1]) ?? text(capabilityReport(me, tools, messages, ask[1]))]
     if ((ask = /查私聊\s*(\S*)/.exec(userLine))) return [tool('read_own_chat', ask[1] ? { query: ask[1] } : {})]
     if (/私聊聊了啥/.test(userLine)) {
       const all = messages.map(m => textOf(m.content)).join('\n')
@@ -539,9 +633,9 @@ function decide(body) {
     return [tool('update_group', { group: order[1], ...field })]
   }
   if ((order = /^删群\s*(\S+)$/.exec(userText))) return [tool('delete_group', { group: order[1] })]
-  if ((order = /^转告\s*(\S+?)\s*[:：]\s*([\s\S]+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2] })]
-  if ((order = /^插话\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2], when: 'now' })]
-  if ((order = /^排队\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2], when: 'queue' })]
+  if ((order = /^转告\s*(\S+?)\s*[:：]\s*([\s\S]+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2], deliver_to: 'me' })]
+  if ((order = /^插话\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2], deliver_to: 'me', when: 'now' })]
+  if ((order = /^排队\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2], deliver_to: 'me', when: 'queue' })]
   if ((order = /^留条\s*(\S+?)\s*[:：]\s*([\s\S]+)$/.exec(userText))) return [tool('note_bot', { to: order[1], note: order[2] })]
   if ((order = /^撤单\s*(\S+?)(?:\s*[:：]\s*(.+))?$/.exec(userText))) return [tool('cancel_work', { target: order[1], ...(order[2] ? { reason: order[2] } : {}) })]
   if ((order = /^叫停\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('stop_bot', { bot: order[1], reason: order[2] })]
@@ -570,7 +664,7 @@ function decide(body) {
   if ((order = /^查记录\s*([^\n]+)/.exec(userText))) return [tool('read_own_chat', { query: order[1].trim() })]
   if ((order = /^查锚点\s*([^\n]+)/.exec(userText))) return [tool('read_own_chat', { around: order[1].trim() })]
   if ((order = /^查第\s*(\d+)\s*段/.exec(userText))) return [tool('read_own_chat', { part: Number(order[1]) })]
-  if ((order = /^查能力\s*(\S*)/.exec(userText))) return [text(capabilityReport(me, tools, messages, order[1]))]
+  if ((order = /^查能力\s*(\S*)/.exec(userText))) return [capabilityLookup(tools, order[1]) ?? text(capabilityReport(me, tools, messages, order[1]))]
   if ((order = /^上下文里有\s*(\S+)/.exec(userText))) {
     const all = messages.slice(0, -1).map(m => textOf(m.content)).join('\n')
     return [text(all.includes(order[1]) ? `上下文里有「${order[1]}」。` : `上下文里没有「${order[1]}」。`)]
@@ -578,14 +672,14 @@ function decide(body) {
   let match
   if (/^\[Work #W\d+ from [^\n]+\]\nroute-contract: check backup/.test(userText)) return [text('route-contract: backup complete')]
   if ((match = /^\[Work #W\d+ completed by (.+?) · [^\n]+\]\nroute-contract: backup complete/.exec(userText))) {
-    return [tool('delegate_work', { to: match[1], goal: 'route-contract: acknowledgement' })]
+    return [tool('delegate_work', { to: match[1], goal: 'route-contract: acknowledgement', deliver_to: 'me' })]
   }
   if ((match = /^\[(?:Message|Work) from ([^\]·]+?) · the user sees your reply here\]/.exec(userText))) {
     const asked = userText.split('\n').slice(1).join(' ').trim().replace(/[。.!！?？]+$/u, '')
     return [text(`${match[1]} 转来一句话：「${asked}」。我先说打算：把手头已有的材料理一遍，列出还缺什么，再和你确认先后顺序；你确认之前我不会动手。`)]
   }
   if ((match = /^\[(?:Message|Work(?:\s+#W\d+)?) from ([^\]·]+?)(?: · [^\]]*)?\]\n(?:转告\s*(\S+?)\s*[:：]\s*([\s\S]+)|慢慢做\s*(\d+))/.exec(userText))) {
-    if (match[2] && tools.has('delegate_work')) return [tool('delegate_work', { to: match[2], goal: match[3].trim() })]
+    if (match[2] && tools.has('delegate_work')) return [tool('delegate_work', { to: match[2], goal: match[3].trim(), deliver_to: 'me' })]
     if (match[4]) return Object.assign([text(`给 ${match[1]} 的回复：做完了，用了 ${match[4]} 秒。`)], { delay: Number(match[4]) * 1000 })
   }
   if ((match = /^\[(?:Message|Work(?:\s+#W\d+)?) from ([^\]·]+?)(?: · [^\]]*)?\]/.exec(userText))) {
@@ -643,6 +737,10 @@ function decide(body) {
     // blueprint just under the byte limit.
     return [tool('show_view', { title: 'A long note', view: { type: 'stack', children: [0, 1, 2, 3].map(() => ({ type: 'text', text: 'x'.repeat(1900) })) }, await_reply: false })]
   }
+  // 视图报告: a finished report whose first line repeats the card title. 视图更新: the same
+  // report, updated in place step by step (the later calls follow each tool result).
+  if (/^\s*视图报告/.test(userText) && tools.has('show_view')) return [tool('show_view', reportView(REPORT_STEPS.length))]
+  if (/^\s*视图更新/.test(userText) && tools.has('show_view')) return [text('开始生成报告。'), tool('show_view', { view_id: 'weekly-report', ...reportView(0) })]
   // 视图图表, 视图计算器 and 视图网页 cover the chart kinds, inputs with formulas
   // and a submit, and the sandboxed html frame.
   if (/^\s*视图图表/.test(userText) && tools.has('show_view')) {
@@ -698,6 +796,47 @@ function decide(body) {
       },
     })]
   }
+  // 视图组件 shows the components the other scenes leave out; 视图流程 the flow and math
+  // canvases; 视图地图 the map; 视图内联 the same engine drawn from a fence inside the reply.
+  if (/^\s*视图组件/.test(userText) && tools.has('show_view')) {
+    return [tool('show_view', {
+      title: 'Release plan',
+      view: {
+        type: 'stack',
+        children: [
+          { type: 'row', children: [{ type: 'badge', text: 'Healthy', tone: 'good' }, { type: 'badge', text: 'Watch', tone: 'warn' }, { type: 'badge', text: 'Failed', tone: 'bad' }, { type: 'badge', text: 'New', tone: 'accent' }] },
+          { type: 'steps', items: [{ label: 'Collect', status: 'done', detail: 'Three sources' }, { label: 'Verify', status: 'active', time: '10:20' }, { label: 'Publish', status: 'pending' }, { label: 'Notify', status: 'blocked' }] },
+          { type: 'row', children: [{ type: 'metric', label: 'Revenue', value: 1200, unit: '$', delta: 12, deltaLabel: 'vs last week', trend: [3, 5, 4, 8, 9], target: 1500 }, { type: 'progress', label: 'Coverage', percent: 64, variant: 'ring', tone: 'good' }] },
+          { type: 'progress', label: 'Traffic', segments: [{ label: 'Web', value: 40 }, { label: 'App', value: 35 }, { label: 'API', value: 25 }] },
+          { type: 'choice', id: 'targets', label: 'Targets', multi: true, options: ['macOS', 'Windows', 'Linux'], value: ['macOS'] },
+          { type: 'toggle', id: 'notes', label: 'Include release notes', value: true },
+          { type: 'input', id: 'memo', label: 'Memo', placeholder: 'Anything to add' },
+          { type: 'submit', id: 'go' },
+        ],
+      },
+    })]
+  }
+  if (/^\s*视图流程/.test(userText) && tools.has('show_view')) {
+    return [tool('show_view', {
+      title: 'Request path', await_reply: false,
+      view: {
+        type: 'stack',
+        children: [
+          { type: 'flow', id: 'path', nodes: [{ id: 'a', label: 'Client' }, { id: 'b', label: 'Gateway', tone: 'accent' }, { id: 'c', label: 'Worker', tone: 'success' }, { id: 'd', label: 'Queue', tone: 'warn' }], edges: [{ source: 'a', target: 'b' }, { source: 'b', target: 'c' }, { source: 'b', target: 'd' }] },
+          { type: 'math', id: 'plane', mathPoints: [{ id: 'p', label: 'P', x: 1, y: 1 }], curves: [{ expression: 'x ^ 2 / 2', label: 'cost' }] },
+        ],
+      },
+    })]
+  }
+  if (/^\s*视图地图/.test(userText) && tools.has('show_view')) {
+    return [tool('show_view', {
+      title: 'Offices', await_reply: false,
+      view: { type: 'map', id: 'office', locations: [{ id: 'pvg', label: 'Shanghai', coordinates: [121.47, 31.23] }, { id: 'sin', label: 'Singapore', coordinates: [103.82, 1.35] }] },
+    })]
+  }
+  if (/^\s*视图内联/.test(userText)) {
+    return [text('先看结论：\n\n```deepui\ntitle = "Quarterly KPI"\nroot = Stack([kpi, steps])\nkpi = Row([Metric("Revenue", 1200, "$"), Metric("Orders", 86)])\nsteps = Steps([{ label: "Collect", status: "done" }, { label: "Verify", status: "active" }])\n```\n\n下一步继续核对。')]
+  }
   if (/^\s*视图网页/.test(userText) && tools.has('show_view')) {
     return [tool('show_view', {
       view: {
@@ -706,6 +845,8 @@ function decide(body) {
       },
     })]
   }
+  // 视图同号: an html page updated in place by calls that all share one id, as some models send.
+  if (/^\s*视图同号/.test(userText) && tools.has('show_view')) return [{ ...tool('show_view', { view_id: 'live-page', view: livePage('Collecting data', 30) }), id: 'call_0' }]
   // Streams slowly, then checks the team: exercises the activity row stepping aside
   // for a streaming reply and coming back for the tool.
   if (/^\s*慢慢说/.test(userText) && tools.has('list_bots')) {
@@ -773,13 +914,34 @@ function memoryReview(request) {
   return { changes }
 }
 
-// The MCP tools in this request and the entries of the latest skill catalog, both limited
-// to names that contain `filter`.
-function capabilityReport(me, tools, messages, filter) {
-  const catalogs = messages.flatMap(m => textBlocks(m.content)).flatMap(value => [...value.matchAll(/<available_skills>([\s\S]*?)<\/available_skills>/g)])
-  const skills = (catalogs.at(-1)?.[1] ?? '').split('\n').map(line => /^- `([^`]+)`: (.*)$/.exec(line))
-    .filter(entry => entry && entry[1].includes(filter)).map(entry => `${entry[1]}（${entry[2]}）`)
-  const mcp = [...tools].filter(name => name.startsWith('mcp__') && name.includes(filter)).sort()
+// Schemas of MCP tools are not sent with Code Mode on or while they load on demand, so look
+// them up first, the way a model would.
+function capabilityLookup(tools, filter) {
+  const name = ['tool_search', 'mcp_search'].find(entry => tools.has(entry))
+  return name && tool(name, { query: filter })
+}
+
+// The skills a model would know of: the latest full catalog with the later changes applied
+// (src/host/skill-catalog-diff.js writes both).
+function visibleSkills(messages) {
+  const skills = new Map()
+  const add = lines => { for (const [, name, description] of lines.matchAll(/^- `([^`]+)`: (.*)$/gm)) skills.set(name, description) }
+  for (const value of messages.flatMap(m => textBlocks(m.content))) {
+    for (const [, full, changes] of value.matchAll(/<available_skills>([\s\S]*?)<\/available_skills>|The available skill catalog changed relative to([\s\S]*?)<\/system-reminder>/g)) {
+      if (full !== undefined) skills.clear()
+      add(full ?? changes)
+      const removed = /^Removed skills[^:]*: (.*)$/m.exec(changes ?? '')?.[1] ?? ''
+      for (const [, name] of removed.matchAll(/`([^`]+)`/g)) skills.delete(name)
+    }
+  }
+  return skills
+}
+
+// The MCP tools in this request or found by the lookup, and the skills, both limited to
+// names that contain `filter`.
+function capabilityReport(me, tools, messages, filter, found = '') {
+  const skills = [...visibleSkills(messages)].filter(([name]) => name.includes(filter)).map(([name, description]) => `${name}（${description}）`)
+  const mcp = [...new Set([...tools, ...found.match(/mcp__[\w-]+/g) ?? []])].filter(name => name.startsWith('mcp__') && name.includes(filter)).sort()
   return `${me} 能力：工具 ${mcp.join(', ') || '无'}；技能 ${skills.join(', ') || '无'}`
 }
 
@@ -883,7 +1045,7 @@ const server = createServer((req, res) => {
     // Hashes of the system prompt and tools show whether two Sessions share a cacheable prefix.
     const digest = value => createHash('sha256').update(JSON.stringify(value ?? null)).digest('hex').slice(0, 12)
     const watch = WATCH ? { watchHit: JSON.stringify([body.system, body.tools, body.messages]).includes(WATCH) } : {}
-    appendFileSync(LOG, JSON.stringify({ t: new Date().toISOString(), id, tokens, images, session: req.headers['x-deepseek-harness-session-id'] ?? null, ...watch, ...LOG_TOOLS ? { toolNames: (body.tools ?? []).map(entry => entry.name ?? entry.type) } : {}, ...search ? { nativeSearch: { model: body.model, tools: body.tools, auth: [req.headers['x-api-key'] ? 'x-api-key' : '', req.headers.authorization ? 'bearer' : ''].filter(Boolean) } } : {}, system: digest(body.system), tools: digest(body.tools), messages: body.messages?.length ?? 0, first: textOf(body.messages?.[0]?.content).slice(0, 60), last: textOf(body.messages?.at(-1)?.content).slice(0, LOG_CHARS), out: out.map(block => (block.type === 'text' && block.text.length > 200 ? { ...block, text: `${block.text.slice(0, 200)}…(${block.text.length})` } : block)) }) + '\n')
+    appendFileSync(LOG, JSON.stringify({ t: new Date().toISOString(), id, tokens, images, session: req.headers['x-deepseek-harness-session-id'] ?? null, ...watch, ...LOG_TOOLS ? { toolNames: (body.tools ?? []).map(entry => entry.name ?? entry.type) } : {}, ...LOG_TOOL_SCHEMAS ? { toolSchemas: body.tools ?? [], systemBytes: Buffer.byteLength(systemText(body.system)) } : {}, ...search ? { nativeSearch: { model: body.model, tools: body.tools, auth: [req.headers['x-api-key'] ? 'x-api-key' : '', req.headers.authorization ? 'bearer' : ''].filter(Boolean) } } : {}, system: digest(body.system), tools: digest(body.tools), messages: body.messages?.length ?? 0, first: textOf(body.messages?.[0]?.content).slice(0, 60), last: textOf(body.messages?.at(-1)?.content).slice(0, LOG_CHARS), out: out.map(block => (block.type === 'text' && block.text.length > 200 ? { ...block, text: `${block.text.slice(0, 200)}…(${block.text.length})` } : block)) }) + '\n')
     if (search) {
       setTimeout(() => {
         res.writeHead(200, { 'content-type': 'application/json' })
@@ -914,7 +1076,7 @@ const server = createServer((req, res) => {
           sse(res, { type: 'content_block_delta', index, delta: { type: 'signature_delta', signature: 'mock' } })
         } else {
           usedTool = true
-          sse(res, { type: 'content_block_start', index, content_block: { type: 'tool_use', id: `call-${BOOT_ID}-${id}-${index}`, name: block.name, input: {} } })
+          sse(res, { type: 'content_block_start', index, content_block: { type: 'tool_use', id: block.id ?? `call-${BOOT_ID}-${id}-${index}`, name: block.name, input: {} } })
           sse(res, { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } })
         }
         sse(res, { type: 'content_block_stop', index })
