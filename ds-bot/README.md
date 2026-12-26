@@ -44,7 +44,9 @@ npx ds-bot doctor        # list pinned DSH packages incompatible with running DS
 npx ds-bot doctor --fix  # remove incompatible DSH pins and run pnpm install
 ```
 
-If another plugin brings an incompatible transitive DSH dependency, the report prints `pnpm why @deepseek-ai/<package>` instead of removing it.
+Doctor also checks the DSH peers DS Bot actually loads, including pnpm virtual-store copies. For a missing export such as `createSystemMessage`, check the reported package path and versions. If necessary, update DSH or reinstall DS Bot through the DSH plugin manager, then run doctor again.
+
+Doctor leaves plugin dependencies in place. For incompatible transitive dependencies, it suggests `pnpm why @deepseek-ai/<package>`.
 
 **Upgrading from legacy `dsh-bot`**: remove the legacy `dsh-bot` package from the profile before adding `ds-bot` (both use plugin id `bot`). Team data in `bot/` stays in place; browser settings, theme, and Bot colors migrate on first start.
 
