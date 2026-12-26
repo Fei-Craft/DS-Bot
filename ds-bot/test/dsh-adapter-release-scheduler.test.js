@@ -10232,4 +10232,428 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(disposeCalls, 1, 'session-pool must dispose restored owned handle once deferred release flushes')
     assert.equal(agents.has(sessionId), false)
   })
+
+  it('Round 16 Neon P1: adoptActiveDelivery flushes unflushedRemovedInboxKeys before requeuing on recheckedDead and pauses with flushFailed if flush fails', async () => {
+    // Subcase A: cancelled archive sweep leaves unflushedRemovedInboxKeys; adoptActiveDelivery flushes before requeuing on aborted/unconsumed.
+    {
+      const agents = new Map()
+      const { ctx, rt } = makeHarness({ agents })
+      const archivedSet = new Set()
+      ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+      let d2Mode = 'queued'
+      ctx.sessionController.deliveryStatus = async () => (
+        d2Mode === 'queued'
+          ? { status: 'queued', consumed: false }
+          : { status: 'aborted', consumed: false }
+      )
+
+      let signalSweepFlush
+      let releaseSweepFlush
+      const sweepFlushStarted = new Promise(resolve => { signalSweepFlush = resolve })
+      const sweepFlushGate = new Promise(resolve => { releaseSweepFlush = resolve })
+      let sweepFlushSettledResolve
+      const sweepFlushSettled = new Promise(resolve => { sweepFlushSettledResolve = resolve })
+      let flushStage = 'init'
+      let adoptFlushCalls = 0
+      ctx.sessions = {
+        async flush() {
+          if (flushStage === 'sweep') {
+            signalSweepFlush()
+            await sweepFlushGate
+            queueMicrotask(() => sweepFlushSettledResolve())
+            return false
+          }
+          if (flushStage === 'adopt') adoptFlushCalls += 1
+          return true
+        },
+      }
+
+      const sid = 'sess-r16-p1-flush-ok'
+      const ag = makeFakeAgent(sid, { status: 'running', queueInInbox: true })
+      agents.set(sid, ag)
+      const { work } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r16-p1a', sessionId: sid, deliveryKey: 'dk-r16-p1a', withUnreadFollowUp: false })
+      ag.inbox.nextTurn.push({
+        id: 'm-r16-p1a',
+        content: 'queued p1a',
+        source: { idempotencyKey: 'dk-r16-p1a', coordWorkId: work.workId, coordClaimToken: work.claimToken, coordDeliveryKey: 'dk-r16-p1a' },
+      })
+      assert.equal((await rt.adoptActiveDelivery(work, sid, { status: 'queued' })).adopted, true)
+      assert.equal(ag.followups.length, 0)
+
+      // Start archive sweep that removes inbox entry in memory (marking unflushedRemovedInboxKeys) and blocks in flush.
+      flushStage = 'sweep'
+      ag.status = 'idle'
+      archivedSet.add(sid)
+      ctx.emit('workspace/session-archived', { sessionId: sid })
+      await sweepFlushStarted
+      assert.equal(ag.inbox.nextTurn.length, 0)
+
+      // Hold adoptActiveDelivery's resolveAgent until the cancelled sweep's failed flush finishes settling,
+      // leaving the work still `running` with `dk-r16-p1a` dirty in unflushedRemovedInboxKeys.
+      const origResolve = rt.resolveAgent
+      rt.resolveAgent = async (id, opts) => {
+        if (id === sid) await sweepFlushSettled
+        return origResolve(id, opts)
+      }
+      d2Mode = 'aborted'
+      archivedSet.delete(sid)
+      await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sid })
+      flushStage = 'adopt'
+      releaseSweepFlush()
+      await new Promise(resolve => setTimeout(resolve, 80))
+
+      assert.ok(adoptFlushCalls >= 1, 'adoptActiveDelivery on recheckedDead must flush unflushedRemovedInboxKeys before requeuing')
+      assert.equal(ag.followups.length, 1, 'work must requeue and dispatch fresh turn after pending removal is flushed')
+    }
+
+    // Subcase B: when flushing unflushedRemovedInboxKeys fails on recheckedDead, adoptActiveDelivery pauses with flushFailed and schedules retry.
+    {
+      const agents = new Map()
+      const { ctx, rt } = makeHarness({ agents })
+      rt.schedulerRetryInitialMs = 200
+      rt.schedulerRetryMaxMs = 250
+      const archivedSet = new Set()
+      ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+      let d2Mode = 'queued'
+      ctx.sessionController.deliveryStatus = async () => (
+        d2Mode === 'queued'
+          ? { status: 'queued', consumed: false }
+          : { status: 'aborted', consumed: false }
+      )
+
+      let signalSweepFlush
+      let releaseSweepFlush
+      const sweepFlushStarted = new Promise(resolve => { signalSweepFlush = resolve })
+      const sweepFlushGate = new Promise(resolve => { releaseSweepFlush = resolve })
+      let flushStage = 'init'
+      ctx.sessions = {
+        async flush() {
+          if (flushStage === 'sweep') {
+            signalSweepFlush()
+            await sweepFlushGate
+            return false
+          }
+          if (flushStage === 'fail') return false
+          return true
+        },
+      }
+
+      const sid = 'sess-r16-p1-flush-fail'
+      const ag = makeFakeAgent(sid, { status: 'running', queueInInbox: true })
+      agents.set(sid, ag)
+      const { work } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r16-p1b', sessionId: sid, deliveryKey: 'dk-r16-p1b', withUnreadFollowUp: false })
+      ag.inbox.nextTurn.push({
+        id: 'm-r16-p1b',
+        content: 'queued p1b',
+        source: { idempotencyKey: 'dk-r16-p1b', coordWorkId: work.workId, coordClaimToken: work.claimToken, coordDeliveryKey: 'dk-r16-p1b' },
+      })
+      assert.equal((await rt.adoptActiveDelivery(work, sid, { status: 'queued' })).adopted, true)
+
+      flushStage = 'sweep'
+      ag.status = 'idle'
+      archivedSet.add(sid)
+      ctx.emit('workspace/session-archived', { sessionId: sid })
+      await sweepFlushStarted
+
+      d2Mode = 'aborted'
+      flushStage = 'fail'
+      archivedSet.delete(sid)
+      await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sid })
+      releaseSweepFlush()
+      await new Promise(resolve => setTimeout(resolve, 60))
+
+      const after = rt.coordDb.getWork(work.workId)
+      assert.equal(after.status, 'needs_verification', 'failed flush of unflushedRemovedInboxKeys on recheckedDead must pause instead of requeuing')
+      assert.equal(after.pauseReason, 'session_released_while_held')
+      assert.equal(after.pauseDetail?.flushFailed, true)
+      assert.equal(after.pauseDetail?.deliveryStatus, 'aborted')
+      // Confirm scheduleUnarchivedHeldRetry was scheduled (pending >= 1 before timer elapses).
+      const retryScan = rt.recoverUnarchivedHeldWorks({ coordDb: rt.coordDb })
+      assert.equal(retryScan.pending, 1, 'failed recheckedDead pending-removal flush must schedule unarchivedHeldRetryState')
+    }
+  })
+
+  it('Round 16 Devin Review: archive + restore during dispatchClaimedWork sessions.flush does not recreate a cancelled release or pause work as released', async () => {
+    const agents = new Map()
+    const { ctx, rt } = makeHarness({ agents })
+    const archivedSet = new Set()
+    ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+    ctx.sessionController.deliveryStatus = async () => ({ status: 'queued', consumed: false })
+    const deliveredPairIds = []
+    rt.markPairExchangeDelivered = ({ id }) => { deliveredPairIds.push(id) }
+
+    let signalFlushStarted
+    let releaseFlush
+    const flushStarted = new Promise(resolve => { signalFlushStarted = resolve })
+    const flushGate = new Promise(resolve => { releaseFlush = resolve })
+    let flushCount = 0
+    ctx.sessions = {
+      async flush() {
+        flushCount += 1
+        if (flushCount === 1) {
+          signalFlushStarted()
+          await flushGate
+        }
+        return true
+      },
+    }
+
+    const sid = 'sess-r16-devin-restore'
+    const ag = makeFakeAgent(sid, { status: 'idle', queueInInbox: true })
+    agents.set(sid, ag)
+    const { work } = rt.coordDb.createWork({ botId: 'b-r16-dev', kind: 'task', sessionId: sid, priority: 'interactive' })
+    rt.coordDb.receiveMessage({
+      workId: work.workId,
+      kind: 'request',
+      bodyPreview: 'archive then restore mid-flush',
+      payload: { text: 'archive then restore mid-flush', pairExchange: { id: 'pe-r16-devin', from: 'bot-a', to: 'bot-b' } },
+      wake: true,
+    })
+
+    const kickPromise = rt.kickScheduler({ workId: work.workId })
+    await flushStarted
+
+    // Archive and immediately restore while dispatchClaimedWork is still inside sessions.flush.
+    archivedSet.add(sid)
+    ctx.emit('workspace/session-archived', { sessionId: sid })
+    assert.equal(rt.isSessionReleaseDeferred(sid), true)
+    archivedSet.delete(sid)
+    await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sid })
+    assert.equal(rt.isSessionReleaseDeferred(sid), false)
+
+    releaseFlush()
+    await kickPromise
+    await new Promise(resolve => setTimeout(resolve, 60))
+
+    assert.equal(rt.isSessionReleaseDeferred(sid), false, 'restored session must NOT recreate deferredReleaseSessions')
+    assert.equal(rt.hasActiveWorkClaim(work.workId), true, 'restored dispatch must retain active claim')
+    assert.equal(rt.coordDb.getWork(work.workId).status, 'running', 'restored work must stay running instead of pausing as released')
+    assert.equal(ag.inbox.nextTurn.length, 1)
+    assert.deepEqual(deliveredPairIds, ['pe-r16-devin'])
+  })
+
+  it('Round 16 P2-2 + Helium P2-1/P2-2: adoptActiveDeliveryInner and sendDirectContinuation hold verifyingSend across sessions.flush and evict cleanly on archive (flush ok and throw)', async () => {
+    // Subcase A: adoptActiveDeliveryInner (flush resolves AND flush throws).
+    for (const shouldThrow of [false, true]) {
+      const agents = new Map()
+      const { ctx, rt } = makeHarness({ agents })
+      const archivedSet = new Set()
+      ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+      ctx.sessionController.deliveryStatus = async () => ({ status: 'queued', consumed: false })
+      const deliveredPairIds = []
+      rt.markPairExchangeDelivered = ({ id }) => { deliveredPairIds.push(id) }
+
+      let signalFlushStarted
+      let releaseFlush
+      const flushStarted = new Promise(resolve => { signalFlushStarted = resolve })
+      const flushGate = new Promise(resolve => { releaseFlush = resolve })
+      let flushCalls = 0
+      ctx.sessions = {
+        async flush() {
+          flushCalls += 1
+          if (flushCalls === 1) {
+            signalFlushStarted()
+            await flushGate
+            if (shouldThrow) throw new Error('adopt flush boom')
+          }
+          return true
+        },
+      }
+
+      const sid = `sess-r16-adopt-${shouldThrow ? 'err' : 'ok'}`
+      const ag = makeFakeAgent(sid, { status: 'idle', queueInInbox: true })
+      agents.set(sid, ag)
+      const { work } = rt.coordDb.createWork({ botId: `b-r16-ad-${shouldThrow}`, kind: 'task', sessionId: sid, priority: 'interactive' })
+      rt.coordDb.receiveMessage({
+        workId: work.workId,
+        kind: 'request',
+        bodyPreview: 'adopt flush window',
+        payload: { text: 'adopt flush window', pairExchange: { id: `pe-adopt-${shouldThrow}`, from: 'bot-a', to: 'bot-b' } },
+        wake: true,
+      })
+      const claim = rt.coordDb.claimReady({ workId: work.workId })
+      rt.coordDb.beginDeliveryAttempt({ workId: work.workId, claimToken: claim.claimToken, idempotencyKey: `dk-adopt-${shouldThrow}`, sessionId: sid })
+      const row = rt.coordDb.getWork(work.workId)
+      ag.inbox.nextTurn.push({
+        id: `m-adopt-${shouldThrow}`,
+        content: 'adopt parked',
+        source: { idempotencyKey: `dk-adopt-${shouldThrow}`, coordWorkId: row.workId, coordClaimToken: row.claimToken, coordDeliveryKey: `dk-adopt-${shouldThrow}` },
+      })
+
+      const adoptPromise = rt.adoptActiveDelivery(row, sid, { status: 'queued' })
+      await flushStarted
+
+      archivedSet.add(sid)
+      ctx.emit('workspace/session-archived', { sessionId: sid })
+      assert.equal(rt.isSessionReleaseDeferred(sid), true, 'adoptActiveDeliveryInner must keep verifyingSend=true across sessions.flush')
+
+      releaseFlush()
+      const adoptRes = await adoptPromise
+      await new Promise(resolve => setTimeout(resolve, 60))
+
+      assert.equal(adoptRes.adopted, false)
+      assert.equal(adoptRes.woken, false)
+      assert.deepEqual(deliveredPairIds, [], 'evicted post-wake adoption must NOT mark pair exchanges delivered')
+      assert.equal(ag.inbox.nextTurn.length, 0)
+      assert.equal(rt.isSessionReleaseDeferred(sid), false)
+      const after = rt.coordDb.getWork(work.workId)
+      assert.equal(after.status, 'needs_verification')
+      assert.equal(after.pauseReason, 'session_released_while_held')
+      assert.equal(after.pauseDetail?.inboxRemoved, true)
+    }
+
+    // Subcase B: sendDirectContinuation (flush resolves AND flush throws).
+    for (const shouldThrow of [false, true]) {
+      const agents = new Map()
+      const { ctx, rt } = makeHarness({ agents })
+      const archivedSet = new Set()
+      ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+      ctx.sessionController.deliveryStatus = async () => ({ status: 'queued', consumed: false })
+
+      let signalFlushStarted
+      let releaseFlush
+      const flushStarted = new Promise(resolve => { signalFlushStarted = resolve })
+      const flushGate = new Promise(resolve => { releaseFlush = resolve })
+      let flushCalls = 0
+      ctx.sessions = {
+        async flush() {
+          flushCalls += 1
+          if (flushCalls === 1) {
+            signalFlushStarted()
+            await flushGate
+            if (shouldThrow) throw new Error('cont flush boom')
+          }
+          return true
+        },
+      }
+
+      const sid = `sess-r16-cont-${shouldThrow ? 'err' : 'ok'}`
+      const ag = makeFakeAgent(sid, { status: 'idle', queueInInbox: true })
+      agents.set(sid, ag)
+      const { work } = rt.coordDb.createWork({ botId: `b-r16-ct-${shouldThrow}`, kind: 'task', sessionId: sid, priority: 'interactive' })
+      rt.coordDb.parkWaiting(work.workId)
+
+      const sendPromise = rt.sendDirectContinuation({
+        sessionId: sid,
+        workId: work.workId,
+        content: [{ type: 'text', text: 'continuation card' }],
+        source: {},
+        idempotencyKey: `dk-cont-${shouldThrow}`,
+      })
+      await flushStarted
+
+      archivedSet.add(sid)
+      ctx.emit('workspace/session-archived', { sessionId: sid })
+      assert.equal(rt.isSessionReleaseDeferred(sid), true, 'sendDirectContinuation must keep verifyingSend=true across sessions.flush')
+
+      releaseFlush()
+      const sendRes = await sendPromise
+      await new Promise(resolve => setTimeout(resolve, 60))
+
+      assert.equal(sendRes.sent, false)
+      assert.equal(sendRes.held, false)
+      assert.equal(ag.inbox.nextTurn.length, 0)
+      assert.equal(rt.isSessionReleaseDeferred(sid), false)
+      const after = rt.coordDb.getWork(work.workId)
+      assert.equal(after.status, 'needs_verification')
+      assert.equal(after.pauseReason, 'session_released_while_held')
+      assert.equal(after.pauseDetail?.inboxRemoved, true)
+      const pendingCont = (after.meta?.pendingDirectContinuations ?? []).find(c => c.idempotencyKey === `dk-cont-${shouldThrow}`)
+      assert.equal(pendingCont?.state, 'pending', 'evicted continuation during flush must NOT be marked enqueued')
+    }
+  })
+
+  it('Round 16 Neon P2-1 + P2-3: adoptActiveDelivery kicks scheduler after D2 requeue/settled and offSessionUnarchiving preserves unwindingCancelledSessions until whenIdle', async () => {
+    // Subcase A (P2-1): adoptActiveDelivery D2 requeue and settled wake scheduler cleanly.
+    {
+      const agents = new Map()
+      const { ctx, rt } = makeHarness({ agents })
+      const archivedSet = new Set()
+      ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+
+      const sidReq = 'sess-r16-p21-req'
+      const agReq = makeFakeAgent(sidReq, { status: 'idle', queueInInbox: true })
+      agents.set(sidReq, agReq)
+      const { work: wReq } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r16-p21r', sessionId: sidReq, deliveryKey: 'dk-r16-p21r', withUnreadFollowUp: false })
+
+      const sidParent = 'sess-r16-p21-parent'
+      const sidChild = 'sess-r16-p21-child'
+      const agParent = makeFakeAgent(sidParent, { status: 'idle', queueInInbox: true })
+      const agChild = makeFakeAgent(sidChild, { status: 'idle', queueInInbox: true })
+      agents.set(sidParent, agParent)
+      agents.set(sidChild, agChild)
+      const { work: wParent } = rt.coordDb.createWork({ botId: 'b-r16-parent', kind: 'task', sessionId: sidParent, priority: 'interactive' })
+      rt.coordDb.parkWaiting(wParent.workId)
+      const { work: wChild } = rt.coordDb.createWork({ botId: 'b-r16-child', kind: 'task', sessionId: sidChild, parentWorkId: wParent.workId, priority: 'interactive' })
+      rt.coordDb.createCall({
+        callId: 'call-r16-child',
+        parentWorkId: wParent.workId,
+        childWorkId: wChild.workId,
+        callerBotId: wParent.botId,
+        calleeBotId: wChild.botId,
+      })
+      rt.coordDb.receiveMessage({ workId: wChild.workId, kind: 'request', bodyPreview: 'child task', payload: { text: 'child task' }, wake: true })
+      const childClaim = rt.coordDb.claimReady({ workId: wChild.workId })
+      rt.coordDb.beginDeliveryAttempt({ workId: wChild.workId, claimToken: childClaim.claimToken, idempotencyKey: 'dk-r16-child', sessionId: sidChild })
+      const wChildRunning = rt.coordDb.getWork(wChild.workId)
+
+      ctx.sessionController.deliveryStatus = async ({ idempotencyKey } = {}) => (
+        idempotencyKey === 'dk-r16-child'
+          ? { status: 'completed', consumed: true, turn: 1, assistantText: 'child done' }
+          : { status: 'not_found', consumed: false }
+      )
+
+      const resReq = await rt.adoptActiveDelivery(wReq, sidReq, { status: 'queued' })
+      assert.equal(resReq.reconciled?.action, 'requeue')
+      const resChild = await rt.adoptActiveDelivery(wChildRunning, sidChild, { status: 'queued' })
+      assert.equal(resChild.reconciled?.action, 'settled')
+      await new Promise(resolve => setTimeout(resolve, 60))
+
+      assert.equal(agReq.followups.length, 1, 'adoptActiveDelivery D2 requeue must kick scheduler to dispatch fresh turn')
+      assert.equal(agParent.followups.length, 1, 'adoptActiveDelivery D2 settled must kick scheduler to dispatch woken parent')
+    }
+
+    // Subcase B (P2-3): offSessionUnarchiving must NOT clear unwindingCancelledSessions while whenIdle() is still in flight.
+    {
+      const agents = new Map()
+      const { ctx, rt } = makeHarness({ agents })
+      const archivedSet = new Set()
+      ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+
+      const sid = 'sess-r16-p23-unwind'
+      const ag = makeFakeAgent(sid, { status: 'running', queueInInbox: true })
+      let releaseWhenIdle
+      const whenIdleGate = new Promise(resolve => { releaseWhenIdle = resolve })
+      ag.whenIdle = () => whenIdleGate
+      agents.set(sid, ag)
+
+      const { work } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r16-p23', sessionId: sid, deliveryKey: 'dk-r16-p23', withUnreadFollowUp: false })
+      assert.equal((await rt.adoptActiveDelivery(work, sid, { status: 'running', consumed: true, turn: 1 })).adopted, true)
+      rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: sid, turn: 1 })
+      rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: sid, turn: 1, source: { idempotencyKey: 'dk-r16-p23' } })
+
+      await rt.abortWorkExecution(work.workId, { reason: 'stop while unwinding' })
+      assert.equal(ag.cancelled.length, 1)
+
+      // Archive -> unarchive -> re-archive while whenIdle() has not resolved yet:
+      // activeClaims is already cleared and work is stopped, so unwindingCancelledSessions is
+      // the sole guard that must survive offSessionUnarchiving and keep re-archive deferred!
+      archivedSet.add(sid)
+      ctx.emit('workspace/session-archived', { sessionId: sid })
+      assert.equal(rt.isSessionReleaseDeferred(sid), true)
+
+      archivedSet.delete(sid)
+      await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sid })
+      assert.equal(rt.isSessionReleaseDeferred(sid), false)
+
+      archivedSet.add(sid)
+      ctx.emit('workspace/session-archived', { sessionId: sid })
+      assert.equal(rt.isSessionReleaseDeferred(sid), true, 'unwindingCancelledSessions token must survive unarchiving until whenIdle() settles')
+
+      ag.status = 'idle'
+      releaseWhenIdle()
+      await new Promise(resolve => setTimeout(resolve, 40))
+      assert.equal(rt.isSessionReleaseDeferred(sid), false, 'deferred release must finalize once whenIdle() completes')
+    }
+  })
 })

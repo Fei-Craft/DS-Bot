@@ -2704,6 +2704,45 @@ export function install(rt) {
     finalizeDeferredSessionRelease(sessionId, { releaseReason: reason ?? 'released' })
   }
 
+  function reconcilePostEnqueueSessionRelease(sessionId, claimRecord, { work, claimToken, deliveryKey }) {
+    if (!deferredReleaseSessions.has(sessionId) && !isSessionKnownArchived(sessionId)) {
+      return false
+    }
+    const liveAgentNow = serviceOf(ctx, 'agents')?.get?.(sessionId)
+    const liveTurnRunning = liveAgentNow !== undefined
+      && (liveAgentNow.status === 'running' || rt.live?.get?.(sessionId)?.turn !== undefined)
+    const hasLiveEvidence = hasOpenTurnDeliveryEvidence(sessionId, deliveryKey)
+      || hasOpenClaimedInboxEvidence(sessionId, deliveryKey)
+    if (activeClaims.get(sessionId) === claimRecord && !hasLiveEvidence && !liveTurnRunning) {
+      const releaseReason = deferredReleaseSessions.get(sessionId)
+        ?? (isSessionKnownArchived(sessionId) ? 'archived' : 'released')
+      let byWork = deferredEvictedHeldAdoptions.get(sessionId)
+      if (byWork === undefined) deferredEvictedHeldAdoptions.set(sessionId, byWork = new Map())
+      byWork.set(work.workId, {
+        work: { ...work, claimToken, activeDeliveryKey: deliveryKey, status: 'running', sessionId },
+        deliveryStatus: { status: 'queued' },
+        releaseReason,
+        parkedInLiveInbox: isDeliveryQueuedInLiveInbox(sessionId, claimRecord, liveAgentNow),
+      })
+      recordDeferredReleaseSession(sessionId, releaseReason)
+      releaseClaimRecord(sessionId, claimRecord, { deferFinalize: true })
+      queueMicrotask(() => {
+        if (!disposed && deferredReleaseSessions.has(sessionId)) {
+          maybeFinalizeDeferredSessionRelease(sessionId)
+        }
+      })
+      return true
+    }
+    if (activeClaims.get(sessionId) !== claimRecord && deferredReleaseSessions.has(sessionId)) {
+      queueMicrotask(() => {
+        if (!disposed && deferredReleaseSessions.has(sessionId)) {
+          maybeFinalizeDeferredSessionRelease(sessionId)
+        }
+      })
+    }
+    return false
+  }
+
   function clearUnarchivedHeldRetry(workId) {
     const entry = unarchivedHeldRetryState.get(workId)
     if (entry === undefined) return
@@ -3299,7 +3338,6 @@ export function install(rt) {
       unarchivingSessions.delete(sessionId)
     }
     deferredReleaseSessions.delete(sessionId)
-    unwindingCancelledSessions.delete(sessionId)
     pendingDeferredEvictionSweeps.delete(sessionId)
     deferredEvictedHeldAdoptions.delete(sessionId)
     cancelPendingReleaseReconciles(sessionId)
@@ -6429,24 +6467,24 @@ export function install(rt) {
         sendAttempted = true
         claimRecord.admitted = true
         claimRecord.verifyingSend = true
-        try {
-          agent.followup(createUserMessage({
-            content: item.content,
-            source: { ...source, coordClaimToken: claim.claimToken, coordDeliveryKey: claim.deliveryKey },
-          }), { idempotencyKey: item.idempotencyKey })
-          enqueued = true
-        } finally {
-          if (enqueued) claimRecord.verifyingSend = false
-        }
+        agent.followup(createUserMessage({
+          content: item.content,
+          source: { ...source, coordClaimToken: claim.claimToken, coordDeliveryKey: claim.deliveryKey },
+        }), { idempotencyKey: item.idempotencyKey })
+        enqueued = true
         await boundedDispatchStage(
           Promise.resolve().then(() => ctx.sessions?.flush?.(agent.session)),
           'session flush',
           targetSessionId,
           flushTimeoutMs(),
         )
+        claimRecord.verifyingSend = false
         if (!hasDispatchLease(coordDb, dispatchLease)) {
           releaseClaimRecord(targetSessionId, claimRecord)
           return { sent: false, held: false, stopped: true }
+        }
+        if (reconcilePostEnqueueSessionRelease(targetSessionId, claimRecord, { work, claimToken: claim.claimToken, deliveryKey: claim.deliveryKey })) {
+          return { sent: false, held: false }
         }
       } catch (error) {
         if (!enqueued) {
@@ -6605,9 +6643,13 @@ export function install(rt) {
           if (!sessionGuard.isValid()) return { sent: false, held: true, status: 'session_released' }
           if (isActivationClassDispatchError(error)) schedulePendingContinuationRetry()
         } else {
+          claimRecord.verifyingSend = false
           if (!hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(error)) {
             releaseClaimRecord(targetSessionId, claimRecord)
             return { sent: false, held: false, stopped: true }
+          }
+          if (reconcilePostEnqueueSessionRelease(targetSessionId, claimRecord, { work, claimToken: claim.claimToken, deliveryKey: claim.deliveryKey })) {
+            return { sent: false, held: false, error }
           }
           try {
             markPendingContinuationEnqueued(coordDb, workId, item.idempotencyKey, item.continuationToken, claim)
@@ -8763,45 +8805,6 @@ export function install(rt) {
     activeClaims.set(sessionId, claimRecord)
     activeWorkClaims.set(work.workId, sessionId)
 
-    const handlePostEnqueueSessionRelease = () => {
-      if (sessionGuard.isValid() && !deferredReleaseSessions.has(sessionId) && !isSessionKnownArchived(sessionId)) {
-        return false
-      }
-      const liveAgentNow = serviceOf(ctx, 'agents')?.get?.(sessionId)
-      const liveTurnRunning = liveAgentNow !== undefined
-        && (liveAgentNow.status === 'running' || rt.live?.get?.(sessionId)?.turn !== undefined)
-      const hasLiveEvidence = hasOpenTurnDeliveryEvidence(sessionId, deliveryKey)
-        || hasOpenClaimedInboxEvidence(sessionId, deliveryKey)
-      if (activeClaims.get(sessionId) === claimRecord && !hasLiveEvidence && !liveTurnRunning) {
-        const releaseReason = deferredReleaseSessions.get(sessionId)
-          ?? (isSessionKnownArchived(sessionId) ? 'archived' : 'released')
-        let byWork = deferredEvictedHeldAdoptions.get(sessionId)
-        if (byWork === undefined) deferredEvictedHeldAdoptions.set(sessionId, byWork = new Map())
-        byWork.set(work.workId, {
-          work: { ...work, claimToken, activeDeliveryKey: deliveryKey, status: 'running', sessionId },
-          deliveryStatus: { status: 'queued' },
-          releaseReason,
-          parkedInLiveInbox: isDeliveryQueuedInLiveInbox(sessionId, claimRecord, liveAgentNow),
-        })
-        recordDeferredReleaseSession(sessionId, releaseReason)
-        releaseClaimRecord(sessionId, claimRecord, { deferFinalize: true })
-        queueMicrotask(() => {
-          if (!disposed && deferredReleaseSessions.has(sessionId)) {
-            maybeFinalizeDeferredSessionRelease(sessionId)
-          }
-        })
-        return true
-      }
-      if (activeClaims.get(sessionId) !== claimRecord && deferredReleaseSessions.has(sessionId)) {
-        queueMicrotask(() => {
-          if (!disposed && deferredReleaseSessions.has(sessionId)) {
-            maybeFinalizeDeferredSessionRelease(sessionId)
-          }
-        })
-      }
-      return false
-    }
-
     const reconcileRetiredDispatchBeforeSend = () => {
       releaseClaimRecord(sessionId, claimRecord)
       if (!hasDispatchLease(coordDb, dispatchLease)) return 'stopped'
@@ -9010,7 +9013,7 @@ export function install(rt) {
         releaseClaimRecord(sessionId, claimRecord)
         return 'stopped'
       }
-      if (handlePostEnqueueSessionRelease()) return 'deferred'
+      if (reconcilePostEnqueueSessionRelease(sessionId, claimRecord, { work, claimToken, deliveryKey })) return 'deferred'
       markBatchPairExchangesDelivered(work, partMessages, sessionId)
       return 'dispatched'
     } catch (error) {
@@ -9020,7 +9023,7 @@ export function install(rt) {
           releaseClaimRecord(sessionId, claimRecord)
           return 'stopped'
         }
-        if (handlePostEnqueueSessionRelease()) {
+        if (reconcilePostEnqueueSessionRelease(sessionId, claimRecord, { work, claimToken, deliveryKey })) {
           rt.warn?.('ds-bot: post-enqueue flush for work %s on %s failed: %s', work.workId, sessionId, error?.message ?? error)
           onError?.(work.workId, error)
           return 'deferred'
@@ -11188,28 +11191,27 @@ export function install(rt) {
         sendAttempted = true
         claimRecord.admitted = true
         claimRecord.verifyingSend = true
-        try {
-          if (caps.idempotency && typeof agent.send === 'function') {
-            agent.send(msg, target, true, { idempotencyKey: key })
-          } else {
-            agent.inbox?.remove?.(parked.id)
-            if (target === 'next-step' && typeof agent.steer === 'function') agent.steer(msg)
-            else agent.followup(msg)
-          }
-          wakeEnqueued = true
-          claimRecord.preWakeAdoption = false
-        } finally {
-          if (wakeEnqueued) claimRecord.verifyingSend = false
+        if (caps.idempotency && typeof agent.send === 'function') {
+          agent.send(msg, target, true, { idempotencyKey: key })
+        } else {
+          agent.inbox?.remove?.(parked.id)
+          if (target === 'next-step' && typeof agent.steer === 'function') agent.steer(msg)
+          else agent.followup(msg)
         }
+        wakeEnqueued = true
+        claimRecord.preWakeAdoption = false
         await boundedDispatchStage(
           Promise.resolve().then(() => ctx.sessions?.flush?.(agent.session)),
           'session flush',
           sessionId,
           flushTimeoutMs(),
         )
-        if (!sessionGuard.isValid()) return { adopted: false, woken: false }
+        claimRecord.verifyingSend = false
         if (!hasDispatchLease(coordDb, dispatchLease)) {
           releaseClaimRecord(sessionId, claimRecord)
+          return { adopted: false, woken: false }
+        }
+        if (reconcilePostEnqueueSessionRelease(sessionId, claimRecord, { work, claimToken: claimRecord.claimToken, deliveryKey: key })) {
           return { adopted: false, woken: false }
         }
         markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox, exactSeq: claimRecord.exactSeq })
@@ -11280,6 +11282,48 @@ export function install(rt) {
         (rechecked.status === 'not_found' && rechecked.truncated !== true)
         || ((rechecked.status === 'aborted' || rechecked.status === 'failed') && rechecked.consumed === false)
       )
+      if (recheckedDead && !isSessionKnownArchived(sessionId) && hasUnflushedRemovedInboxKey(agent, key)) {
+        const flushRes = await removeAndFlushParkedInboxDelivery(sessionId, agent, key, {
+          claim: claimRecord,
+          isStillValid: () => sessionGuard.isValid(),
+          logContext: `flushing pending inbox removal on ${sessionId} before requeuing ${work.workId}`,
+          flushPendingIfMissing: true,
+        })
+        if (!sessionGuard.isValid() || isSessionKnownArchived(sessionId)) {
+          return await handleArchivedOrReleasedPreWake(rechecked)
+        }
+        if (!hasDispatchLease(coordDb, dispatchLease)) {
+          claimRecord.admitted = false
+          claimRecord.preWakeAdoption = false
+          maybeFinalizeDeferredSessionRelease(sessionId)
+          return { adopted: false, woken: false }
+        }
+        if (flushRes.status === 'flush_failed' || flushRes.status === 'remove_failed') {
+          const detailFlag = flushRes.status === 'flush_failed' ? { flushFailed: true } : { removeFailed: true }
+          claimRecord.admitted = false
+          claimRecord.preWakeAdoption = false
+          maybeFinalizeDeferredSessionRelease(sessionId)
+          const paused = coordDb.transaction(() => {
+            if (!sessionGuard.isValid() || !snapshotStillMatches() || pendingAttachWorks.has(work.workId)) return undefined
+            return coordDb.pauseWork(work.workId, {
+              status: 'needs_verification',
+              reason: 'session_released_while_held',
+              detail: {
+                sessionId,
+                deliveryKey: key,
+                releaseReason: 'archived',
+                deliveryStatus: rechecked.status,
+                ...detailFlag,
+              },
+            })
+          })
+          if (paused === undefined || !sessionGuard.isValid()) return { adopted: false, woken: false }
+          clearAdoptionRecovery(work.workId)
+          if (paused.wokenParents?.length > 0) kickSchedulerSafe()
+          scheduleUnarchivedHeldRetry(sessionId, work.workId)
+          return { adopted: false, woken: false, paused }
+        }
+      }
       if (recheckedDead && isSessionKnownArchived(sessionId)) {
         claimRecord.admitted = false
         claimRecord.preWakeAdoption = false
@@ -11358,6 +11402,13 @@ export function install(rt) {
             outcome: reconciled.action === 'settled' ? 'done' : reconciled.action,
             ...reconciled,
           })
+          kickSchedulerSafe()
+        } else if ((reconciled.action === 'requeue' || reconciled.work?.status === 'queued') && !isSessionKnownArchived(sessionId)) {
+          kickSchedulerSafe({ workId: work.workId })
+        } else if (reconciled.action === 'needs_verification') {
+          kickSchedulerSafe()
+        } else if (reconciled.action === 'yielded' && hasPendingOtherContinuation(reconciled.work ?? work, key)) {
+          scanPendingDirectContinuationsSafe()
         }
       }
       return { adopted: reconciled.action === 'adopt_live', woken: false, reconciled }
@@ -11367,6 +11418,10 @@ export function install(rt) {
         if (!hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(error)) {
           releaseClaimRecord(sessionId, claimRecord)
           return { adopted: false, woken: false }
+        }
+        if (reconcilePostEnqueueSessionRelease(sessionId, claimRecord, { work, claimToken: claimRecord.claimToken, deliveryKey: key })) {
+          rt.warn?.('ds-bot: post-wake flush for adopted delivery %s on %s failed: %s', work.workId, sessionId, error?.message ?? error)
+          return { adopted: false, woken: false, flushError: error }
         }
         // The parked input has already been re-admitted to the live Agent. A flush
         // timeout is a durability signal, not a wake failure: the running turn keeps
