@@ -160,12 +160,13 @@ export async function planSettings(rt, body, signal) {
   if (rt.redactSecrets && userTexts.some(text => typeof text === 'string' && rt.redactSecrets(text) !== text)) throw refused('The request contains a saved secret')
   const info = await rt.ctx.llm.resolveModelInfo(route.provider, route.model).catch(() => undefined)
   const messages = rt.tagUsage([createUserMessage({ content: [{ type: 'text', text: input }], source: { kind: 'user' } })], { sessionId: '', kind: 'settings' })
+  const settingsSessionId = rt.isPiAiProvider?.(route.provider) === true ? stableCacheKey('settings', ref) : undefined
   const assembler = await rt.assembleLlm({
     ...route,
     system: INTENT_SYSTEM,
     messages,
     tools: [],
-    sessionId: stableCacheKey('settings', ref),
+    ...(settingsSessionId === undefined ? {} : { sessionId: settingsSessionId }),
     maxTokens: Math.min(info?.defaultMaxTokens ?? ANSWER_TOKENS, ANSWER_TOKENS),
     signal,
   })

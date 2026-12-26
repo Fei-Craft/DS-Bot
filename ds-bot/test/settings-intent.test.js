@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import { build } from 'esbuild'
 import React from 'react'
 import ReactDOM from 'react-dom'
+import { stableCacheKey } from '../src/host/cache-key.js'
 import { INTENT_TEXT_MAX, acceptValue, cleanSpecs, readPlan } from '../src/shared/settings-intent.js'
 import { INTENT_SYSTEM, planSettings } from '../src/host/settings-intent.js'
 import { redactor } from '../src/host/secrets.js'
@@ -99,6 +100,14 @@ test('the host asks the default model once, counts it as Settings and saves noth
   const sent = JSON.parse(call.messages[0].content[0].text)
   assert.equal(sent.request, 'go dark')
   assert.deepEqual(sent.settings.map(spec => spec.id), SPECS.map(spec => spec.id))
+  assert.equal(call.sessionId, undefined, 'non-pi-ai routes omit synthetic settings sessionId')
+
+  const piAi = host({
+    answer: '{"items":[{"id":"color-mode","value":"dark"}],"note":""}',
+    isPiAiProvider: provider => provider === 'deepseek',
+  })
+  await planSettings(piAi, { text: 'go dark', settings: SPECS, models: MODELS }, signal)
+  assert.equal(piAi.calls[1].sessionId, stableCacheKey('settings', 'deepseek/chat'), 'active llm-pi-ai routes keep isolated settings cache key')
 })
 
 test('the host refuses what it cannot plan, before any model call where it can', async () => {
