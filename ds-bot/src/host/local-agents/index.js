@@ -177,6 +177,30 @@ export function install(rt, {
     const windows = store().windows
     if (Object.hasOwn(windows, route)) delete windows[route]
   }
+  // Preserves former display names for renamed or removed profiles so diagnostics
+  // can scrub `${engine.name} (${profile.name})` during `closeRoute` and after restart,
+  // while keeping `retiredProfiles` as `string[]` for backward compatibility.
+  const rememberRetiredProfileEntry = (field, route, value) => {
+    if (typeof value !== 'string' || value.trim() === '') return () => {}
+    const live = store()
+    const hadMap = Boolean(live[field] && typeof live[field] === 'object' && !Array.isArray(live[field]))
+    const map = hadMap ? live[field] : (live[field] = {})
+    const existed = Object.hasOwn(map, route)
+    const list = Array.isArray(map[route]) ? map[route] : (map[route] = [])
+    if (list.includes(value)) return () => {}
+    list.push(value)
+    return () => {
+      const currentMap = store()[field]
+      const current = currentMap?.[route]
+      if (!Array.isArray(current)) return
+      const at = current.indexOf(value)
+      if (at !== -1) current.splice(at, 1)
+      if (!existed && current.length === 0) delete currentMap[route]
+      if (!hadMap && Object.keys(currentMap).length === 0) delete store()[field]
+    }
+  }
+  const rememberRetiredProfileName = (route, name) => rememberRetiredProfileEntry('retiredProfileNames', route, name)
+  const rememberRetiredProfileDir = (route, dir) => rememberRetiredProfileEntry('retiredProfileDirs', route, dir)
 
   const customAgents = () => store().custom
   const profiles = () => store().profiles
@@ -1500,6 +1524,8 @@ export function install(rt, {
           sessions: Object.fromEntries(Object.entries(store().sessions).filter(([, record]) => record?.route === route)),
         }
         let healed = false
+        let undoRetiredName = () => {}
+        let undoRetiredDir = () => {}
         try {
           await manager.cancelLogin(route)
           try {
@@ -1511,6 +1537,10 @@ export function install(rt, {
             )
           }
           ensureProfileDir(newDir, { managed })
+          if (clean.name !== snapshot.name) undoRetiredName = rememberRetiredProfileName(route, snapshot.name)
+          if (snapshot.configDir !== undefined && clean.configDir !== snapshot.configDir) {
+            undoRetiredDir = rememberRetiredProfileDir(route, snapshot.configDir)
+          }
           entry.name = clean.name
           if (clean.configDir !== undefined) entry.configDir = clean.configDir
           else delete entry.configDir
@@ -1529,6 +1559,8 @@ export function install(rt, {
           await rt.catalog?.({ fresh: true })
           await rt.save()
         } catch (error) {
+          undoRetiredName()
+          undoRetiredDir()
           entry.name = snapshot.name
           if (snapshot.hadConfigDir) entry.configDir = snapshot.configDir
           else delete entry.configDir
@@ -1574,6 +1606,8 @@ export function install(rt, {
           sessions: Object.fromEntries(Object.entries(store().sessions).filter(([, record]) => record?.route === route)),
         }
         let healed = false
+        let undoRetiredName = () => {}
+        let undoRetiredDir = () => {}
         try {
           await manager.cancelLogin(route)
           try {
@@ -1587,6 +1621,8 @@ export function install(rt, {
           store().profiles.splice(index, 1)
           const retired = store().retiredProfiles
           if (!retired.includes(route)) retired.push(route)
+          undoRetiredName = rememberRetiredProfileName(route, entry.name)
+          undoRetiredDir = rememberRetiredProfileDir(route, entry.configDir)
           dropPersistedWindows(route)
           adapter.dropWindows(route)
           rt.contextRuntime?.clearWindowCache?.()
@@ -1604,6 +1640,8 @@ export function install(rt, {
             const at = retired.indexOf(route)
             if (at !== -1) retired.splice(at, 1)
           }
+          undoRetiredName()
+          undoRetiredDir()
           if (!healed) {
             const sessions = store().sessions
             for (const sessionId of Object.keys(sessions)) {
