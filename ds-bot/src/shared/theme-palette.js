@@ -83,6 +83,7 @@ export function resolveInkColor(color, dark, fallback = 'gray') {
  * @param {string} [accent] - the accent override; the mode's own accent by default
  */
 export function derivePaletteTokens(mode, dark, accent = mode.accent) {
+  const danger = dark ? DANGER_DARK : '#c01427'
   return {
     ink: mode.text, ink2: rgba(mode.text, 0.6), ink3: rgba(mode.text, 0.36),
     bubble: mode.bubble, sidebar: mode.sidebar, main: mode.bg, card: mode.card,
@@ -92,10 +93,13 @@ export function derivePaletteTokens(mode, dark, accent = mode.accent) {
     accent, accentInk: accentInk(accent),
     user: mode.user, userInk: mode.userText,
     tagBg: rgba(mode.text, dark ? 0.09 : 0.06), tagInk: rgba(mode.text, 0.58),
-    // Warning text and icon: readable on the card in both modes (ui-standard 2.3).
-    warn: dark ? '#f0b84a' : '#8a5a00',
+    // Mode-aware semantic status colors: WCAG 2.2 AA readable on main and card in both modes.
+    green: dark ? '#00c972' : '#007a45',
+    star: dark ? '#ff9800' : '#a65c00',
+    danger,
     // Text and icons on a --bt-danger fill, computed for contrast in both modes.
-    dangerInk: accentInk(dark ? DANGER_DARK : INKS.red[1]),
+    dangerInk: accentInk(danger),
+    warn: dark ? '#f0b84a' : '#8a5a00',
   }
 }
 

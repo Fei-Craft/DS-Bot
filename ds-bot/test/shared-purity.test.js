@@ -57,6 +57,10 @@ test('derivePaletteTokens and the desktop themeVars carry the same colors for ev
       assert.equal(vars['--bt-user-ink'], tokens.userInk)
       assert.equal(vars['--bt-tag-bg'], tokens.tagBg)
       assert.equal(vars['--bt-tag-ink'], tokens.tagInk)
+      assert.equal(vars['--bt-green'], tokens.green, `${id}.${modeName} green`)
+      assert.equal(vars['--bt-star'], tokens.star, `${id}.${modeName} star`)
+      assert.equal(vars['--bt-danger'], tokens.danger, `${id}.${modeName} danger`)
+      assert.equal(vars['--bt-danger-ink'], tokens.dangerInk, `${id}.${modeName} dangerInk`)
       assert.equal(vars['--bt-warn'], tokens.warn, `${id}.${modeName} warn`)
       // The desktop wraps its surfaces in skin fallbacks; the colors inside them are the tokens'.
       assert.ok(vars['--bt-sidebar'].includes(tokens.sidebar))

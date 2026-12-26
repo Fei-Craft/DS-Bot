@@ -189,7 +189,7 @@ body[data-ds-dark-theme] .dsb-quote-row[data-editing],body[data-ds-dark-theme] .
 .dsb-attach-thumb[data-status=uploading] img{opacity:.62}
 .dsb-attach-prog{position:absolute;left:0;right:0;bottom:0;height:3px;background:color-mix(in srgb,var(--bt-ink) 14%,transparent);overflow:hidden}
 .dsb-attach-prog-bar{display:block;height:100%;background:var(--bt-accent);transition:width .16s ease}
-.dsb-attach-thumb .dsb-attach-retry{position:absolute;left:3px;bottom:3px;min-height:20px;padding:0 6px;border:0;border-radius:999px;background:var(--bt-danger);color:var(--bt-knob,var(--bt-main));font-size:10px;line-height:20px;font-weight:600;cursor:pointer}
+.dsb-attach-thumb .dsb-attach-retry{position:absolute;left:3px;bottom:3px;min-height:20px;padding:0 6px;border:0;border-radius:999px;background:var(--bt-danger);color:var(--bt-danger-ink);font-size:10px;line-height:20px;font-weight:600;cursor:pointer}
 .dsb-attach-thumb .dsb-attach-x{position:absolute;top:2px;right:2px;width:22px;height:22px;border-radius:50%;background:color-mix(in srgb,var(--bt-main) 86%,transparent);color:var(--bt-ink);box-shadow:0 1px 4px rgba(0,0,0,.22)}
 .dsb-attach-thumb .dsb-attach-x::after{content:"";position:absolute;inset:-3px}
 .dsb-attach-chip{position:relative;overflow:hidden;display:inline-flex;align-items:center;gap:8px;max-width:260px;min-height:36px;padding:4px 4px 4px 8px;border-radius:10px;border:1px solid var(--bt-line);background:var(--bt-card);box-sizing:border-box}
