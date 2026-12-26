@@ -34,7 +34,7 @@ const CREDENTIALS = [
   [/\bAIza[A-Za-z0-9_-]{20,}/g, '[hidden]'],
   // JSON web tokens: three base64url parts, the first always starting eyJ.
   [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g, '[hidden]'],
-  [/\b(Bearer|Basic)((?:[ \t]|%20|\+)+)(?!\[hidden\])(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=*-]){4,}/gi, '$1$2[hidden]'],
+  [/\b(Bearer|Basic)((?:[ \t\u00A0]|%20|\+)+)(?!\[hidden\])(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=*-]){4,}/gi, '$1$2[hidden]'],
 ]
 // Normalized (lowercase, `_` and `-` stripped) credential keys shared by URL query,
 // percent-encoded query, and standalone key=value / header / JSON redaction (kept aligned
@@ -87,10 +87,11 @@ const isSensitiveCredentialKey = (rawKey, mode) => {
 
 // Runs after `redactQueryCredentials`, skipping matches whose key starts inside a
 // parsed URL query key span or atomic placeholder while standalone key/password fields
-// (including CLI `--flag=` and backslash-escaped JSON/quoted forms) still consume `&`
-// and `#` inside the credential value instead of leaking suffixes, keeping hyphenated
-// non-flag keys (e.g. `non-secret=ok`) intact.
-const KEY_VALUE_CANDIDATE_RE = /(?<![A-Za-z0-9_?&#])(?<![A-Za-z0-9_]-)((?:\\{0,3}["'])?)([A-Za-z][A-Za-z0-9_-]{1,40})\1[ \t]*[:=][ \t]*((?:\\{0,3}["'])?)/g
+// (including CLI `--flag=`, backslash-escaped JSON/quoted forms, and keys after
+// percent-encoded whitespace/delimiter escapes) still consume `&` and `#` inside the
+// credential value instead of leaking suffixes, keeping hyphenated non-flag keys
+// (e.g. `non-secret=ok`) intact.
+const KEY_VALUE_CANDIDATE_RE = /(?:(?<![A-Za-z0-9_?&#])(?<![A-Za-z0-9_]-)|(?<=%(?:20|09|0[AaDd]|3[FfBbAa]|2[63Cc27])-?))((?:\\{0,3}["'])?)([A-Za-z][A-Za-z0-9_-]{1,40})\1\s*[:=]\s*((?:\\{0,3}["'])?)/g
 const KEY_VALUE_BREAK = /[\s"',}]/
 const COOKIE_PAIR_START_RE = /^[A-Za-z0-9_!#$%&'*+.^`|~-]+=/
 // Standard RFC 9110 / proxy / cloud HTTP authentication schemes (kept aligned with
@@ -125,24 +126,26 @@ const KNOWN_AUTH_SCHEMES = new Set([
   'mac',
 ])
 const AUTH_SCHEME_TOKEN_RE = /^[A-Za-z][A-Za-z0-9._-]{1,31}$/
-const QUOTED_AUTH_SCHEME_RE = /^([A-Za-z][A-Za-z0-9._-]{1,31})[ \t]+/
-const AUTH_PARAM_KEY_RE = /^([A-Za-z][A-Za-z0-9_.-]{0,40})[ \t]*=[ \t]*/
-const HEADER_NAME_START_RE = /^[A-Za-z][A-Za-z0-9_-]{0,40}:(?:[ \t]|$)/
-const ALREADY_REDACTED_VALUE_RE = /^(?:\[hidden\]|(?:Bearer|Basic)(?:[ \t]|%20|\+)+\[hidden\])$/i
+const QUOTED_AUTH_SCHEME_RE = /^([A-Za-z][A-Za-z0-9._-]{1,31})[ \t\u00A0]+/
+const AUTH_PARAM_KEY_RE = /^([A-Za-z][A-Za-z0-9_.-]{0,40})[ \t\u00A0]*=[ \t\u00A0]*/
+const HEADER_NAME_START_RE = /^[A-Za-z][A-Za-z0-9_-]{0,40}:(?:[ \t\u00A0]|$)/
+const ALREADY_REDACTED_VALUE_RE = /^(?:\[hidden\]|(?:Bearer|Basic)(?:[ \t\u00A0]|%20|\+)+\[hidden\])$/i
 const ENCODED_SCHEME_SEP_RE = /%3[Aa]%2[Ff]%2[Ff]/g
 
-const QUERY_KEY_BREAK = /[\s=&?#"'`()<>\]{}[]/
+const QUERY_KEY_BREAK = /[\s=&?#;:,/"'`()<>\]{}[]/
 // Brackets and balanced parentheses stay inside query values: RFC 3986 allows
 // `(` and `)` in query values (`?token=demo(tail)&v=1`), while an unmatched outer
 // `)` closing a parenthesized URL `(https://example.test?token=abc)` ends the value.
 const QUERY_VALUE_BREAK = /[\s&#"'`<>{}]/
+const WELL_FORMED_QUERY_KEY_RE = /^[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*$/
 const isHexCharCode = code => (code >= 0x30 && code <= 0x39)
   || (code >= 0x41 && code <= 0x46)
   || (code >= 0x61 && code <= 0x66)
 const hexPairAt = (text, pos) => (pos + 1 < text.length && isHexCharCode(text.charCodeAt(pos)) && isHexCharCode(text.charCodeAt(pos + 1))
   ? text.slice(pos, pos + 2).toLowerCase()
   : undefined)
-const isWhitespaceChar = ch => ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\v' || ch === '\f'
+const isWhitespaceChar = ch => ch !== undefined && /\s/.test(ch)
+const isHorizontalSpace = ch => ch === ' ' || ch === '\t' || ch === '\u00a0'
 const skipWhitespace = (text, pos) => {
   let next = pos
   while (next < text.length && isWhitespaceChar(text[next])) next += 1
@@ -291,7 +294,15 @@ const redactEncodedQueryCredentials = (text) => {
       i += 1
       continue
     }
-    let keyEnd = i + 3
+    let keyStart = i + 3
+    if (boundaryHex === '26' && text.slice(keyStart, keyStart + 3).toLowerCase() === 'amp') {
+      if (text[keyStart + 3] === '%' && hexPairAt(text, keyStart + 4) === '3b') {
+        keyStart += 6
+      } else if (text[keyStart + 3] === ';') {
+        keyStart += 4
+      }
+    }
+    let keyEnd = keyStart
     let keyUnits = 0
     while (keyEnd < text.length && keyUnits < 64) {
       const ch = text[keyEnd]
@@ -300,6 +311,7 @@ const redactEncodedQueryCredentials = (text) => {
         if (
           hex === undefined || hex === '3d' || hex === '3f' || hex === '26' || hex === '23'
           || hex === '20' || hex === '09' || hex === '0a' || hex === '0d'
+          || hex === '3b' || hex === '3a' || hex === '2c' || hex === '2f'
         ) {
           break
         }
@@ -315,7 +327,7 @@ const redactEncodedQueryCredentials = (text) => {
       break
     }
     if (keyUnits === 0) {
-      i += 3
+      i = keyStart
       continue
     }
     const eqPos = skipEncodedWhitespace(text, keyEnd)
@@ -323,7 +335,7 @@ const redactEncodedQueryCredentials = (text) => {
       i = keyEnd
       continue
     }
-    const rawKey = text.slice(i + 3, keyEnd)
+    const rawKey = text.slice(keyStart, keyEnd)
     const afterEq = eqPos + 3
     let key = rawKey
     try {
@@ -376,24 +388,30 @@ const redactQueryCredentials = (text) => {
       i += 1
       continue
     }
-    let keyEnd = i + 1
+    const keyStart = boundary === '&' && text.slice(i, i + 5).toLowerCase() === '&amp;'
+      ? i + 5
+      : i + 1
+    let keyEnd = keyStart
     while (keyEnd < text.length && !QUERY_KEY_BREAK.test(text[keyEnd])) keyEnd += 1
-    if (keyEnd === i + 1) {
-      i += 1
+    if (keyEnd === keyStart) {
+      i = keyStart
       continue
     }
     const eqPos = skipWhitespace(text, keyEnd)
     if (text[eqPos] !== '=') {
-      i += 1
+      i = keyEnd
       continue
     }
-    keySpans.push([outPos(i), outPos(eqPos + 1)])
-    const rawKey = text.slice(i + 1, keyEnd)
+    const rawKey = text.slice(keyStart, keyEnd)
     let key = rawKey
     try {
       key = decodeURIComponent(rawKey)
     } catch {}
-    if (!isSensitiveCredentialKey(key, 'query')) {
+    const sensitive = isSensitiveCredentialKey(key, 'query')
+    if (sensitive || (boundary !== '#' && rawKey.length <= 64 && WELL_FORMED_QUERY_KEY_RE.test(rawKey))) {
+      keySpans.push([outPos(keyStart), outPos(eqPos + 1)])
+    }
+    if (!sensitive) {
       i = eqPos + 1
       continue
     }
@@ -631,10 +649,10 @@ const redactKeyValueCredentials = (text, keySpans) => {
     } else {
       const firstWordRaw = text.slice(valueStart, valueEnd)
       const firstWord = firstWordRaw.toLowerCase()
-      const hasSpaceAfter = text[valueEnd] === ' ' || text[valueEnd] === '\t'
+      const hasSpaceAfter = isHorizontalSpace(text[valueEnd])
       if (hasSpaceAfter && firstWord !== '[hidden]') {
         let afterSpace = valueEnd
-        while (text[afterSpace] === ' ' || text[afterSpace] === '\t') afterSpace += 1
+        while (isHorizontalSpace(text[afterSpace])) afterSpace += 1
         const isNextHeader = HEADER_NAME_START_RE.test(text.slice(afterSpace, afterSpace + 48))
         if (!isNextHeader) {
           if (firstWord === 'bearer' || firstWord === 'basic' || (isAuthHeader && KNOWN_AUTH_SCHEMES.has(firstWord))) {
@@ -691,10 +709,12 @@ const ASCII_WORD = /^[A-Za-z0-9_]+$/
 // inside a quoted or unquoted path must not cut the scan short and exempt the
 // remainder of the path from redaction.
 const PATH_BREAK = (char) => char === undefined || /[\s"'`()<>{}]/.test(char)
-const PLACEHOLDER_RE = /\[(?:private Bot|private group|bot workspace|group workspace|extra folder|private archive|dsh-home|bot-home|dsh-profile|workspace|plugin|cwd|path|hidden|custom-relay|secret:[^\s\]"'=\r\n]+|redacted:[^\s\]"'=\r\n]+)\]/g
+// Exclude `[` from dynamic `secret:`/`redacted:` labels so nested unclosed brackets
+// (e.g. `[secret:[secret:...`) scan disjoint spans in strictly O(n) linear time.
+const PLACEHOLDER_RE = /\[(?:private Bot|private group|bot workspace|group workspace|extra folder|private archive|dsh-home|bot-home|dsh-profile|workspace|plugin|cwd|path|hidden|custom-relay|secret:[^\s\[\]"'=\r\n]+|redacted:[^\s\[\]"'=\r\n]+)\]/g
 const HTTP_ROUTE_RE = /\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)[ \t]+\/[^\s"'`()<>\]{}[]+/g
 const API_ROUTE_SPAN_RE = /(?<![A-Za-z0-9_])\/(?:api|v\d+)(?=\/|$|[\s"'`()<>\]{}[])(?:\/[^\s"'`()<>\]{}[]+)?/g
-const REDACTED_QUERY_RE = /[?&#][^\s=&?#"'`()<>\]{}[]+[ \t\r\n]*=[ \t\r\n]*\[hidden\]/g
+const REDACTED_QUERY_RE = /(?:[?&#]|&[Aa][Mm][Pp];)[^\s=&?#;:,/"'`()<>\]{}[]+\s*=\s*\[hidden\]/g
 
 const mergeSpans = (spans) => {
   const sorted = spans.filter(([start, end]) => end > start).sort((a, b) => a[0] - b[0] || a[1] - b[1])

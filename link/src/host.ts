@@ -249,7 +249,8 @@ export class HostLink {
     while (this.running) {
       this.immediateReconnect = false
       this.setStatus('connecting')
-      const { reachedServer, upgradeFailed } = await this.connectOnce().catch(() => ({ reachedServer: false, upgradeFailed: false }))
+      const { reachedServer, upgradeFailed, deferredDiagnostic } = await this.connectOnce()
+        .catch(() => ({ reachedServer: false, upgradeFailed: false, deferredDiagnostic: undefined }))
       this.dropAll()
       if (!this.running) break
       if (this.immediateReconnect) {
@@ -259,23 +260,20 @@ export class HostLink {
         delay = min
         continue
       }
+      let probedCapacity = false
       if (!reachedServer && upgradeFailed && this.lastErrorCode === undefined
         && this.options.probeCapacity !== false) {
         const probeController = new AbortController()
         const abortProbe = (): void => probeController.abort()
         this.endAttempt = abortProbe
+        let probed: string | undefined
         try {
-          const probed = await probeRelayCapacity(this.options.url, {
+          probed = await probeRelayCapacity(this.options.url, {
             fetchFn: this.options.fetch,
             signal: probeController.signal,
           })
-          if (probed !== undefined && this.running && !this.immediateReconnect) {
-            this.recordServerError(probed, undefined, {
-              kind: 'error',
-              accepted: false,
-              url: sanitizeRelayUrl(this.options.url),
-            })
-          }
+        } catch {
+          probed = undefined
         } finally {
           if (this.endAttempt === abortProbe) this.endAttempt = undefined
         }
@@ -287,6 +285,18 @@ export class HostLink {
           delay = min
           continue
         }
+        if (probed !== undefined) {
+          probedCapacity = true
+          this.recordServerError(probed, undefined, {
+            kind: 'error',
+            accepted: false,
+            url: sanitizeRelayUrl(this.options.url),
+          })
+        }
+      }
+      if (!probedCapacity && deferredDiagnostic !== undefined && this.running && !this.immediateReconnect) {
+        this.lastError = deferredDiagnostic.localEntry.message
+        this.reportDiagnostic(deferredDiagnostic.localEntry, deferredDiagnostic.reportEntry)
       }
       this.setStatus('offline')
       const capacityBackoff = isRelayBackoffCode(this.lastErrorCode)
@@ -314,7 +324,14 @@ export class HostLink {
   }
 
   /** One control connection; resolves when it closes, with whether the Server accepted us. */
-  private async connectOnce(): Promise<{ reachedServer: boolean; upgradeFailed: boolean }> {
+  private async connectOnce(): Promise<{
+    reachedServer: boolean
+    upgradeFailed: boolean
+    deferredDiagnostic?: {
+      localEntry: Omit<HostLinkDiagnostic, 'at'>
+      reportEntry: Omit<HostLinkDiagnostic, 'at'>
+    }
+  }> {
     const forceRefresh = this.forceRefreshNext
     this.forceRefreshNext = false
     let prefetchedToken: string | undefined = this.options.accountToken
@@ -345,6 +362,10 @@ export class HostLink {
       let opened = false
       let ended = false
       let attemptReported = false
+      let deferredDiagnostic: {
+        localEntry: Omit<HostLinkDiagnostic, 'at'>
+        reportEntry: Omit<HostLinkDiagnostic, 'at'>
+      } | undefined
       let lastHeard = Date.now()
       let lastTick = lastHeard
       let probeAt = 0
@@ -427,7 +448,11 @@ export class HostLink {
         socket.onclose = null
         if (this.socket === socket) this.socket = undefined
         if (this.endAttempt === end) this.endAttempt = undefined
-        resolve({ reachedServer: accepted, upgradeFailed: !opened })
+        resolve({
+          reachedServer: accepted,
+          upgradeFailed: !opened,
+          ...(deferredDiagnostic !== undefined ? { deferredDiagnostic } : {}),
+        })
       }
       let closing = false
       this.endAttempt = end
@@ -460,7 +485,6 @@ export class HostLink {
           this.clearAuthError()
           this.lastErrorCode = undefined
           const message = formatSocketErrorMessage({}, closeInfo)
-          this.lastError = message
           attemptReported = true
           const localEntry: Omit<HostLinkDiagnostic, 'at'> = {
             kind: 'error',
@@ -484,7 +508,12 @@ export class HostLink {
                 accepted,
                 url: sanitizedUrl,
               }
-          this.reportDiagnostic(localEntry, reportEntry)
+          if (!opened && this.options.probeCapacity !== false && this.lastErrorCode === undefined) {
+            deferredDiagnostic = { localEntry, reportEntry }
+          } else {
+            this.lastError = message
+            this.reportDiagnostic(localEntry, reportEntry)
+          }
         }
         end()
         closeSocketWithHardDeadline(socket, 1000, 'error', SOCKET_CLOSE_DEADLINE_MS)
@@ -756,7 +785,9 @@ export class HostLink {
         this.clearAuthError()
         this.lastErrorCode = undefined
         if (info.detail === undefined && info.code === undefined) {
-          this.lastError = formatSocketErrorMessage(info)
+          if (opened || this.options.probeCapacity === false) {
+            this.lastError = formatSocketErrorMessage(info)
+          }
           pendingEmptyError = true
           errorCloseTimer = setTimeout(() => finishEmptyError(), EMPTY_ERROR_CLOSE_GRACE_MS)
           ;(errorCloseTimer as { unref?: () => void }).unref?.()
@@ -823,7 +854,6 @@ export class HostLink {
             this.clearAuthError()
             this.lastErrorCode = undefined
             const message = formatSocketCloseMessage(closeInfo)
-            this.lastError = message
             attemptReported = true
             const localEntry: Omit<HostLinkDiagnostic, 'at'> = {
               kind: 'close',
@@ -847,7 +877,18 @@ export class HostLink {
                   accepted,
                   url: sanitizedUrl,
                 }
-            this.reportDiagnostic(localEntry, reportEntry)
+            if (
+              !opened
+              && this.options.probeCapacity !== false
+              && this.lastErrorCode === undefined
+              && closeInfo.closeReason === undefined
+              && closeInfo.wasClean !== true
+            ) {
+              deferredDiagnostic = { localEntry, reportEntry }
+            } else {
+              this.lastError = message
+              this.reportDiagnostic(localEntry, reportEntry)
+            }
           }
         }
         end()

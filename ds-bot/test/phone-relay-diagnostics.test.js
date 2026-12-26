@@ -214,36 +214,68 @@ test('phone relay deduplicates identical failures during cooldown, logs changed 
   assert.equal(entries.length, 3, 'returning online must reset relay diagnostic deduplication')
 })
 
-test('phone relay deduplicates alternating socket close and capacity probe diagnostics across retries', async (t) => {
+test('phone relay suppresses premature WS_CLOSE_1006 on capacity probe and deduplicates alternating diagnostics across retries', async (t) => {
   clearRelayCapacityProbeCache()
+  let returnCapacity = true
   const { rt, sockets } = makeHarness(t, {
     relayDiagCooldownMs: 60_000,
-    fetchFn: async () => new Response(JSON.stringify({ capacityCode: 'SERVER_FULL' }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    }),
+    fetchFn: async () => (returnCapacity
+      ? new Response(JSON.stringify({ capacityCode: 'SERVER_FULL' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      : new Response('', { status: 404 })),
   })
   await rt.phoneEndpoint('phone-set', { mode: 'official', on: true })
 
-  // Retry 1: empty onerror + close 1006, then capacity probe discovers SERVER_FULL.
+  // Retry 1: empty onerror + close 1006, then capacity probe discovers SERVER_FULL -> logs ONLY SERVER_FULL.
   await waitFor(() => sockets.length === 1)
   sockets[0].onerror?.({ message: '', error: new TypeError('') })
   sockets[0].onclose?.({ code: 1006, reason: '', wasClean: false })
   await waitFor(() => rt.phoneView().errorCode === 'SERVER_FULL')
 
   const entriesAfterFirst = await rt.diagnostics.entries()
-  assert.equal(entriesAfterFirst.length, 2)
-  assert.equal(entriesAfterFirst[0].code, 'WS_CLOSE_1006')
-  assert.equal(entriesAfterFirst[1].code, 'SERVER_FULL')
+  assert.equal(entriesAfterFirst.length, 1, 'capacity probe must not emit a premature WS_CLOSE_1006 before SERVER_FULL')
+  assert.equal(entriesAfterFirst[0].code, 'SERVER_FULL')
 
-  // Retry 2 within cooldown: alternating WS_CLOSE_1006 + SERVER_FULL must both stay suppressed.
+  // Retry 2 within cooldown: repeating SERVER_FULL stays suppressed.
   await waitFor(() => sockets.length === 2)
   sockets[1].onerror?.({ message: '', error: new TypeError('') })
   sockets[1].onclose?.({ code: 1006, reason: '', wasClean: false })
   await waitFor(() => rt.phoneView().status === 'offline' && rt.phoneView().errorCode === 'SERVER_FULL')
 
   const entriesAfterSecond = await rt.diagnostics.entries()
-  assert.equal(entriesAfterSecond.length, 2, 'alternating WS_CLOSE_1006 and SERVER_FULL must remain deduplicated during cooldown')
+  assert.equal(entriesAfterSecond.length, 1, 'repeated SERVER_FULL must remain deduplicated during cooldown')
+
+  // Retry 3: probe returns 404 (cannot classify) -> emits deferred WS_CLOSE_1006 once.
+  clearRelayCapacityProbeCache()
+  returnCapacity = false
+  await waitFor(() => sockets.length === 3)
+  sockets[2].onerror?.({ message: '', error: new TypeError('') })
+  sockets[2].onclose?.({ code: 1006, reason: '', wasClean: false })
+  await waitFor(() => rt.phoneView().status === 'offline' && rt.phoneView().diagnostic?.code === 'WS_CLOSE_1006')
+
+  const entriesAfterThird = await rt.diagnostics.entries()
+  assert.equal(entriesAfterThird.length, 2)
+  assert.equal(entriesAfterThird[1].code, 'WS_CLOSE_1006')
+
+  // Retry 4 & 5: alternating back to SERVER_FULL then WS_CLOSE_1006 within cooldown stays deduplicated.
+  clearRelayCapacityProbeCache()
+  returnCapacity = true
+  await waitFor(() => sockets.length === 4)
+  sockets[3].onerror?.({ message: '', error: new TypeError('') })
+  sockets[3].onclose?.({ code: 1006, reason: '', wasClean: false })
+  await waitFor(() => rt.phoneView().status === 'offline' && rt.phoneView().errorCode === 'SERVER_FULL')
+
+  clearRelayCapacityProbeCache()
+  returnCapacity = false
+  await waitFor(() => sockets.length === 5)
+  sockets[4].onerror?.({ message: '', error: new TypeError('') })
+  sockets[4].onclose?.({ code: 1006, reason: '', wasClean: false })
+  await waitFor(() => rt.phoneView().status === 'offline' && rt.phoneView().diagnostic?.code === 'WS_CLOSE_1006')
+
+  const entriesAfterAlternating = await rt.diagnostics.entries()
+  assert.equal(entriesAfterAlternating.length, 2, 'alternating SERVER_FULL and WS_CLOSE_1006 must remain deduplicated during cooldown')
 })
 
 test('short custom relay hostname does not corrupt prose while redacting custom host, full URL, and non-default path prefix', async (t) => {
@@ -544,4 +576,53 @@ test('phone relay diagnostics redact CLI flag and escaped JSON/quoted credential
   }
   assert.ok(report.markdown.includes('--token=[hidden] --password=[hidden] --api-key=[hidden] -password=[hidden] non-secret=ok'), report.markdown)
   assert.ok(report.markdown.includes('{\\"token\\":\\"[hidden]\\",\\"password\\":\\"[hidden]\\"} token=\\"[hidden]\\" password=\\\'[hidden]\\\''), report.markdown)
+})
+
+test('remoteState strips non-enum phone.errorCode even without diagnostic, and phoneView gates stale errorCode when blocked', async (t) => {
+  // 1. remoteState strips non-enum errorCode regardless of whether diagnostic is present.
+  const withoutDiag = remoteState({
+    phone: {
+      mode: 'custom-relay',
+      on: true,
+      status: 'offline',
+      errorCode: 'relay.corp.internal:denied',
+      error: 'Another dsh has this Bot team open, so phones connect to that one',
+    },
+  })
+  assert.equal(Object.hasOwn(withoutDiag.phone, 'errorCode'), false, 'non-enum errorCode must be stripped even without diagnostic')
+  assert.equal(withoutDiag.phone.error, 'Another dsh has this Bot team open, so phones connect to that one')
+
+  const emptyCode = remoteState({
+    phone: { mode: 'custom-relay', on: true, status: 'offline', errorCode: '' },
+  })
+  assert.equal(Object.hasOwn(emptyCode.phone, 'errorCode'), false)
+
+  // Uppercase enum codes remain intact without diagnostic.
+  const validEnum = remoteState({
+    phone: { mode: 'official', on: true, status: 'offline', errorCode: 'SERVER_FULL' },
+  })
+  assert.equal(validEnum.phone.errorCode, 'SERVER_FULL')
+
+  // 2. rt.phoneView omits stale link.errorCode alongside diagnostic when blocked is active.
+  let readOnlyReason
+  const { rt, sockets } = makeHarness(t)
+  rt.readOnly = () => readOnlyReason
+  await rt.phoneEndpoint('phone-set', { server: 'wss://relay.corp.internal/v1/link', on: true })
+  await waitFor(() => sockets.length === 1)
+  sockets[0].readyState = 1
+  sockets[0].onopen?.()
+  sockets[0].onmessage?.({
+    data: JSON.stringify(createControlFrame('error', {
+      code: 'relay.corp.internal:denied',
+      message: 'rejected',
+    })),
+  })
+  assert.equal(rt.phoneView().errorCode, 'relay.corp.internal:denied')
+  assert.equal(Object.hasOwn(remoteState({ phone: rt.phoneView() }).phone, 'errorCode'), false)
+
+  readOnlyReason = 'Another dsh holds the team'
+  const blockedView = rt.phoneView()
+  assert.equal(blockedView.diagnostic, undefined)
+  assert.equal(blockedView.errorCode, undefined, 'blocked phoneView must not expose stale link errorCode')
+  assert.equal(Object.hasOwn(remoteState({ phone: blockedView }).phone, 'errorCode'), false)
 })

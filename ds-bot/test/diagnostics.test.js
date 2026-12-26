@@ -1510,3 +1510,177 @@ test('cleanText redacts CLI flag credentials and backslash-escaped JSON/quoted c
   const elapsed = performance.now() - started
   assert.ok(elapsed < 100, `escaped-quote cleanText must finish in linear time (<100ms), took ${elapsed.toFixed(1)}ms`)
 })
+
+test('cleanText closes keySpans punctuation/entity bypasses and percent-encoded key=value boundaries', () => {
+  // 1. HTML entities (&amp; / %26amp%3B), punctuation delimiters (;, :, ,, /), and # prose
+  //    must never poison keySpans or bypass redaction.
+  const p1Cases = [
+    [
+      'https://relay.example.com/v1/link?a=1&amp;token=supersecret123',
+      ['supersecret123'],
+      'https://relay.example.com/v1/link?a=1&amp;token=[hidden]',
+    ],
+    [
+      'https://relay.example.com/v1/link?a=1&amp;api_key=my_secret_key',
+      ['my_secret_key'],
+      'https://relay.example.com/v1/link?a=1&amp;api_key=[hidden]',
+    ],
+    [
+      'https://relay.example.com/v1/link?a=1&amp;key=supersecret123',
+      ['supersecret123'],
+      'https://relay.example.com/v1/link?a=1&amp;key=[hidden]',
+    ],
+    [
+      'https://relay.example.com/v1/link?a=1&amp;auth=supersecret123',
+      ['supersecret123'],
+      'https://relay.example.com/v1/link?a=1&amp;auth=[hidden]',
+    ],
+    [
+      'https://relay.example.com/v1/link?a=1&AMP;token=upperAmpTok&AMP;key=upperAmpKey&AMP;ok=1',
+      ['upperAmpTok', 'upperAmpKey'],
+      'https://relay.example.com/v1/link?a=1&AMP;token=[hidden]&AMP;key=[hidden]&AMP;ok=1',
+    ],
+    [
+      'https://relay.example.com/v1/link?a=1;access_token=supersecret123',
+      ['supersecret123'],
+      'https://relay.example.com/v1/link?a=1;access_token=[hidden]',
+    ],
+    [
+      'https://relay.example.com/v1/link?a=1&foo;access_token=semiPoison123',
+      ['semiPoison123'],
+      'https://relay.example.com/v1/link?a=1&foo;access_token=[hidden]',
+    ],
+    [
+      'https://relay.example.com/v1/link#v1/token=supersecret123',
+      ['supersecret123'],
+      'https://relay.example.com/v1/link#v1/token=[hidden]',
+    ],
+    [
+      'upstream error #502:password=hunter2',
+      ['hunter2'],
+      'upstream error #502:password=[hidden]',
+    ],
+    [
+      'retry #3,token=supersecret123',
+      ['supersecret123'],
+      'retry #3,token=[hidden]',
+    ],
+    [
+      'JSON {"a":"#1","token":"supersecret123"}',
+      ['supersecret123'],
+      'JSON {"a":"#1","token":"[hidden]"}',
+    ],
+    [
+      'upstream error #502.password=dotPass123 and ?a=1&foo!token=bangTok123 and ?foo%20token=pctKeyTok123',
+      ['dotPass123', 'bangTok123', 'pctKeyTok123'],
+      'upstream error #502.password=[hidden] and ?a=1&foo!token=[hidden] and ?foo%20token=[hidden]',
+    ],
+    [
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fa%3D1%26amp%3Btoken%3DencAmpTok%26AMP%3Bkey%3DencAmpKey%26amp;auth%3DmixAmpAuth%26amp%3Bnext%3D1',
+      ['encAmpTok', 'encAmpKey', 'mixAmpAuth'],
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fa%3D1%26amp%3Btoken%3D[hidden]%26AMP%3Bkey%3D[hidden]%26amp;auth%3D[hidden]%26amp%3Bnext%3D1',
+    ],
+    [
+      'https://relay.example.com/v1/link?a=1&amp;token=  &amp;ok=1',
+      [],
+      'https://relay.example.com/v1/link?a=1&amp;token=  &amp;ok=1',
+    ],
+    [
+      'https://relay.example.com/v1/link?foo=1&bar=2&public_key=ok&show_password=false&my.password=false&amp;my.password=false&amp;public_key=ok',
+      [],
+      'https://relay.example.com/v1/link?foo=1&bar=2&public_key=ok&show_password=false&my.password=false&amp;my.password=false&amp;public_key=ok',
+    ],
+  ]
+  for (const [input, forbidden, expected] of p1Cases) {
+    const out = cleanText(input, { home: '' })
+    for (const secret of forbidden) {
+      assert.equal(out.includes(secret), false, `cleanText P1 leaked ${secret}: ${out}`)
+    }
+    assert.equal(out, expected)
+    assert.equal(cleanText(out, { home: '' }), expected)
+  }
+
+  // Redacted `&amp;x-api-key=[hidden]` remains atomic during private-name replacement.
+  assert.equal(
+    cleanText('https://relay.example.com/v1/link?a=1&amp;x-api-key=secret123', {
+      home: '',
+      replacements: [['api', '[private Bot]', 'name']],
+    }),
+    'https://relay.example.com/v1/link?a=1&amp;x-api-key=[hidden]',
+  )
+
+  // 2. Percent-encoded whitespace and delimiter escapes act as valid left boundaries for KEY_VALUE_CANDIDATE_RE.
+  const pctDelims = ['%20', '%09', '%0A', '%0a', '%0D', '%0d', '%3F', '%3f', '%26', '%23', '%3B', '%3b', '%2C', '%2c', '%22', '%27', '%3A', '%3a']
+  for (const delim of pctDelims) {
+    const sample = `err${delim}token=pctSecret_${delim.slice(1)}`
+    const out = cleanText(sample, { home: '' })
+    assert.equal(out.includes('pctSecret_'), false, `cleanText leaked after ${delim}: ${out}`)
+    assert.equal(out, `err${delim}token=[hidden]`)
+    assert.equal(cleanText(out, { home: '' }), out)
+  }
+
+  const p2Cases = [
+    [
+      'https://relay.example.com/err?msg=failed%20token=supersecret123',
+      ['supersecret123'],
+      'https://relay.example.com/err?msg=failed%20token=[hidden]',
+    ],
+    [
+      'next=wss%3A%2F%2Frelay.example.com%3Ftoken=supersecret123',
+      ['supersecret123'],
+      'next=wss%3A%2F%2Frelay.example.com%3Ftoken=[hidden]',
+    ],
+    [
+      'cmd%20-password=hunter2 err%20code=1006 err%20non-secret=ok err%20public_key=ok err%20show_token=false',
+      ['hunter2'],
+      'cmd%20-password=[hidden] err%20code=1006 err%20non-secret=ok err%20public_key=ok err%20show_token=false',
+    ],
+  ]
+  for (const [input, forbidden, expected] of p2Cases) {
+    const out = cleanText(input, { home: '' })
+    for (const secret of forbidden) {
+      assert.equal(out.includes(secret), false, `cleanText P2-1 leaked ${secret}: ${out}`)
+    }
+    assert.equal(out, expected)
+    assert.equal(cleanText(out, { home: '' }), expected)
+  }
+
+  // 3. Multiline and NBSP whitespace around `:`/`=` (matching origin/dev `\s*[:=]\s*`) plus NBSP Authorization separators.
+  const wsCases = [
+    ['token:\n secret123', ['secret123'], 'token:\n [hidden]'],
+    ['password:\r\n  hunter2', ['hunter2'], 'password:\r\n  [hidden]'],
+    ['api_key\n=\nmlSecret456', ['mlSecret456'], 'api_key\n=\n[hidden]'],
+    ['token:\u00A0nbspSecret789', ['nbspSecret789'], 'token:\u00A0[hidden]'],
+    ['{"token":\n  "jsonMlSecret"}', ['jsonMlSecret'], '{"token":\n  "[hidden]"}'],
+    ['Authorization:\n  Bearer mlBearerTok', ['mlBearerTok'], 'Authorization:\n  Bearer [hidden]'],
+    ['Authorization:\n  Token mlTokenScheme', ['mlTokenScheme'], 'Authorization:\n  Token [hidden]'],
+    ['Authorization: Bearer\u00A0nbspBearerTok', ['nbspBearerTok'], 'Authorization: Bearer\u00A0[hidden]'],
+    ['Authorization: Token\u00A0nbspTokenScheme', ['nbspTokenScheme'], 'Authorization: Token\u00A0[hidden]'],
+    ['[secret:a[secret:b] token=afterNestedSecret', ['afterNestedSecret'], '[secret:[hidden] token=[hidden]'],
+    ['prefix [foo[secret:DEMO] [redacted:x] token=afterNestedSecret', ['afterNestedSecret'], 'prefix [foo[secret:DEMO] [redacted:x] token=[hidden]'],
+  ]
+  for (const [input, forbidden, expected] of wsCases) {
+    const out = cleanText(input, { home: '' })
+    for (const secret of forbidden) {
+      assert.equal(out.includes(secret), false, `cleanText whitespace case leaked ${secret}: ${out}`)
+    }
+    assert.equal(out, expected)
+    assert.equal(cleanText(out, { home: '' }), expected)
+  }
+
+  // 4. Linear-time ReDoS check for percent escapes, HTML entities, whitespace, and nested unclosed placeholder brackets.
+  const started = performance.now()
+  cleanText(`${'%20'.repeat(16_000)}token=ok`, { home: '' })
+  cleanText(`${'%20-'.repeat(16_000)}token=ok`, { home: '' })
+  cleanText(`${'&amp;'.repeat(8_000)}token=ok`, { home: '' })
+  cleanText(`${'a'.repeat(40)}${'\n'.repeat(16_000)}`, { home: '' })
+  cleanText(`token${'\u00A0'.repeat(16_000)}!`, { home: '' })
+  const nestedSecretOut = cleanText(`${'[secret:'.repeat(10_000)} token=unclosedBracketSecret`, { home: '', maxLength: 200_000 })
+  const nestedRedactedOut = cleanText(`${'[redacted:'.repeat(10_000)} password=unclosedRedactedPass`, { home: '', maxLength: 200_000 })
+  const elapsed = performance.now() - started
+  assert.ok(elapsed < 200, `percent/entity/placeholder cleanText must finish in linear time (<200ms), took ${elapsed.toFixed(1)}ms`)
+  assert.equal(nestedSecretOut.includes('unclosedBracketSecret'), false)
+  assert.equal(nestedRedactedOut.includes('unclosedRedactedPass'), false)
+  assert.ok(nestedSecretOut.endsWith(' token=[hidden]'))
+  assert.ok(nestedRedactedOut.endsWith(' password=[hidden]'))
+})

@@ -65,7 +65,7 @@ const CREDENTIAL_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bAIza[A-Za-z0-9_-]{20,}/g, '[hidden]'],
   [/\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}/g, '[hidden]'],
   [/\bwhsec_[A-Za-z0-9]{16,}/g, '[hidden]'],
-  [/\b(Bearer|Basic)((?:[ \t]|%20|\+)+)(?!\[hidden\])(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=*-]){4,}/gi, '$1$2[hidden]'],
+  [/\b(Bearer|Basic)((?:[ \t\u00A0]|%20|\+)+)(?!\[hidden\])(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=*-]){4,}/gi, '$1$2[hidden]'],
 ]
 
 // Normalized (lowercase, `_` and `-` stripped) sensitive credential keys shared by URL query,
@@ -123,13 +123,18 @@ function isSensitiveCredentialKey(rawKey: string, mode: 'query' | 'keyValue'): b
   return mode === 'query' && QUERY_ONLY_SENSITIVE_KEYS.has(normalized)
 }
 
-const QUERY_KEY_BREAK = /[\s=&?#"'`()<>\]{}[]/
+const QUERY_KEY_BREAK = /[\s=&?#;:,/"'`()<>\]{}[]/
 const QUERY_VALUE_BREAK = /[\s&#"'`<>{}]/
+// Single-token URL query key (no composite punctuation or percent escapes) eligible to
+// suppress `redactKeyValueCredentials` for non-sensitive dotted keys like `my.password`.
+const WELL_FORMED_QUERY_KEY_RE = /^[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*$/
 
 // Matches candidate key=value / "key": "value" / \"key\":\"value\" / --flag=value / Header: value
 // prefixes without consuming the value, so non-sensitive outer fields (e.g. `detail="auth_token=..."`)
 // still scan nested secrets while hyphenated non-flag keys (e.g. `non-secret=ok`) stay intact.
-const KEY_VALUE_CANDIDATE_RE = /(?<![A-Za-z0-9_?&#])(?<![A-Za-z0-9_]-)((?:\\{0,3}["'])?)([A-Za-z][A-Za-z0-9_-]{1,40})\1[ \t]*[:=][ \t]*((?:\\{0,3}["'])?)/g
+// Percent-encoded whitespace and delimiter escapes (`%20`, `%09`, `%0A`, `%0D`, `%3F`, `%26`,
+// `%23`, `%3B`, `%2C`, `%22`, `%27`, `%3A`) are also valid left boundaries.
+const KEY_VALUE_CANDIDATE_RE = /(?:(?<![A-Za-z0-9_?&#])(?<![A-Za-z0-9_]-)|(?<=%(?:20|09|0[AaDd]|3[FfBbAa]|2[63Cc27])-?))((?:\\{0,3}["'])?)([A-Za-z][A-Za-z0-9_-]{1,40})\1\s*[:=]\s*((?:\\{0,3}["'])?)/g
 const KEY_VALUE_BREAK = /[\s"',}]/
 const COOKIE_PAIR_START_RE = /^[A-Za-z0-9_!#$%&'*+.^`|~-]+=/
 // Standard RFC 9110 / proxy / cloud HTTP authentication schemes whose prefix may be preserved
@@ -164,11 +169,13 @@ const KNOWN_AUTH_SCHEMES = new Set([
   'mac',
 ])
 const AUTH_SCHEME_TOKEN_RE = /^[A-Za-z][A-Za-z0-9._-]{1,31}$/
-const QUOTED_AUTH_SCHEME_RE = /^([A-Za-z][A-Za-z0-9._-]{1,31})[ \t]+/
-const AUTH_PARAM_KEY_RE = /^([A-Za-z][A-Za-z0-9_.-]{0,40})[ \t]*=[ \t]*/
-const HEADER_NAME_START_RE = /^[A-Za-z][A-Za-z0-9_-]{0,40}:(?:[ \t]|$)/
-const ALREADY_REDACTED_VALUE_RE = /^(?:\[hidden\]|(?:Bearer|Basic)(?:[ \t]|%20|\+)+\[hidden\])$/i
-const ATOMIC_PLACEHOLDER_RE = /\[(?:private Bot|private group|bot workspace|group workspace|extra folder|private archive|dsh-home|bot-home|dsh-profile|workspace|plugin|cwd|path|hidden|custom-relay|secret:[^\s\]"'=\r\n]+|redacted:[^\s\]"'=\r\n]+)\]/g
+const QUOTED_AUTH_SCHEME_RE = /^([A-Za-z][A-Za-z0-9._-]{1,31})[ \t\u00A0]+/
+const AUTH_PARAM_KEY_RE = /^([A-Za-z][A-Za-z0-9_.-]{0,40})[ \t\u00A0]*=[ \t\u00A0]*/
+const HEADER_NAME_START_RE = /^[A-Za-z][A-Za-z0-9_-]{0,40}:(?:[ \t\u00A0]|$)/
+const ALREADY_REDACTED_VALUE_RE = /^(?:\[hidden\]|(?:Bearer|Basic)(?:[ \t\u00A0]|%20|\+)+\[hidden\])$/i
+// Exclude `[` from dynamic `secret:`/`redacted:` labels so nested unclosed brackets
+// (e.g. `[secret:[secret:...`) scan disjoint spans in strictly O(n) linear time.
+const ATOMIC_PLACEHOLDER_RE = /\[(?:private Bot|private group|bot workspace|group workspace|extra folder|private archive|dsh-home|bot-home|dsh-profile|workspace|plugin|cwd|path|hidden|custom-relay|secret:[^\s\[\]"'=\r\n]+|redacted:[^\s\[\]"'=\r\n]+)\]/g
 
 function isHexCharCode(code: number): boolean {
   return (code >= 0x30 && code <= 0x39)
@@ -183,7 +190,11 @@ function hexPairAt(text: string, pos: number): string | undefined {
 }
 
 function isWhitespaceChar(ch: string | undefined): boolean {
-  return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\v' || ch === '\f'
+  return ch !== undefined && /\s/.test(ch)
+}
+
+function isHorizontalSpace(ch: string | undefined): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\u00a0'
 }
 
 function skipWhitespace(text: string, pos: number): number {
@@ -352,7 +363,15 @@ function redactEncodedQueryCredentials(text: string): string {
       i += 1
       continue
     }
-    let keyEnd = i + 3
+    let keyStart = i + 3
+    if (boundaryHex === '26' && text.slice(keyStart, keyStart + 3).toLowerCase() === 'amp') {
+      if (text[keyStart + 3] === '%' && hexPairAt(text, keyStart + 4) === '3b') {
+        keyStart += 6
+      } else if (text[keyStart + 3] === ';') {
+        keyStart += 4
+      }
+    }
+    let keyEnd = keyStart
     let keyUnits = 0
     while (keyEnd < text.length && keyUnits < 64) {
       const ch = text[keyEnd]!
@@ -361,6 +380,7 @@ function redactEncodedQueryCredentials(text: string): string {
         if (
           hex === undefined || hex === '3d' || hex === '3f' || hex === '26' || hex === '23'
           || hex === '20' || hex === '09' || hex === '0a' || hex === '0d'
+          || hex === '3b' || hex === '3a' || hex === '2c' || hex === '2f'
         ) {
           break
         }
@@ -376,7 +396,7 @@ function redactEncodedQueryCredentials(text: string): string {
       break
     }
     if (keyUnits === 0) {
-      i += 3
+      i = keyStart
       continue
     }
     const eqPos = skipEncodedWhitespace(text, keyEnd)
@@ -384,7 +404,7 @@ function redactEncodedQueryCredentials(text: string): string {
       i = keyEnd
       continue
     }
-    const rawKey = text.slice(i + 3, keyEnd)
+    const rawKey = text.slice(keyStart, keyEnd)
     const afterEq = eqPos + 3
     let key = rawKey
     try {
@@ -440,24 +460,30 @@ function redactQueryCredentials(text: string): { text: string; keySpans: Array<r
       i += 1
       continue
     }
-    let keyEnd = i + 1
+    const keyStart = boundary === '&' && text.slice(i, i + 5).toLowerCase() === '&amp;'
+      ? i + 5
+      : i + 1
+    let keyEnd = keyStart
     while (keyEnd < text.length && !QUERY_KEY_BREAK.test(text[keyEnd]!)) keyEnd += 1
-    if (keyEnd === i + 1) {
-      i += 1
+    if (keyEnd === keyStart) {
+      i = keyStart
       continue
     }
     const eqPos = skipWhitespace(text, keyEnd)
     if (text[eqPos] !== '=') {
-      i += 1
+      i = keyEnd
       continue
     }
-    keySpans.push([outPos(i), outPos(eqPos + 1)])
-    const rawKey = text.slice(i + 1, keyEnd)
+    const rawKey = text.slice(keyStart, keyEnd)
     let key = rawKey
     try {
       key = decodeURIComponent(rawKey)
     } catch {}
-    if (!isSensitiveCredentialKey(key, 'query')) {
+    const sensitive = isSensitiveCredentialKey(key, 'query')
+    if (sensitive || (boundary !== '#' && rawKey.length <= 64 && WELL_FORMED_QUERY_KEY_RE.test(rawKey))) {
+      keySpans.push([outPos(keyStart), outPos(eqPos + 1)])
+    }
+    if (!sensitive) {
       i = eqPos + 1
       continue
     }
@@ -727,10 +753,10 @@ function redactKeyValueCredentials(text: string, keySpans: ReadonlyArray<readonl
     } else {
       const firstWordRaw = text.slice(valueStart, valueEnd)
       const firstWord = firstWordRaw.toLowerCase()
-      const hasSpaceAfter = text[valueEnd] === ' ' || text[valueEnd] === '\t'
+      const hasSpaceAfter = isHorizontalSpace(text[valueEnd])
       if (hasSpaceAfter && firstWord !== '[hidden]') {
         let afterSpace = valueEnd
-        while (text[afterSpace] === ' ' || text[afterSpace] === '\t') afterSpace += 1
+        while (isHorizontalSpace(text[afterSpace])) afterSpace += 1
         const isNextHeader = HEADER_NAME_START_RE.test(text.slice(afterSpace, afterSpace + 48))
         if (!isNextHeader) {
           if (firstWord === 'bearer' || firstWord === 'basic' || (isAuthHeader && KNOWN_AUTH_SCHEMES.has(firstWord))) {

@@ -454,17 +454,15 @@ export function remoteState(state, { browser = false, allowBrowserAgents = false
       }
     }
     // `phone.error` mirrors local transport diagnostics (which may include private custom relay
-    // hostnames, internal IPs, or close reasons), and non-enum `errorCode` values can carry
-    // custom relay hostnames; omit them from remote state whenever `diagnostic` was stripped.
-    if (hadDiagnostic) {
-      if (Object.hasOwn(phone, 'error')) {
-        delete phone.error
-        phoneChanged = true
-      }
-      if (typeof phone.errorCode === 'string' && !/^[A-Z][A-Z0-9_]*$/.test(phone.errorCode)) {
-        delete phone.errorCode
-        phoneChanged = true
-      }
+    // hostnames, internal IPs, or close reasons); omit it from remote state whenever `diagnostic`
+    // was stripped, and always strip non-enum `errorCode` values regardless of `diagnostic`.
+    if (hadDiagnostic && Object.hasOwn(phone, 'error')) {
+      delete phone.error
+      phoneChanged = true
+    }
+    if (Object.hasOwn(phone, 'errorCode') && (typeof phone.errorCode !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(phone.errorCode))) {
+      delete phone.errorCode
+      phoneChanged = true
     }
     if (phoneChanged) {
       ensureCopy()
@@ -2281,7 +2279,8 @@ export function install(rt, {
     const authError = link?.authError
     const authRequired = authError === 'ACCOUNT_AUTH_REQUIRED' || authError === 'ACCOUNT_AUTH_INVALID'
     const reason = blocked ?? transportError ?? link?.error
-    const rawDiag = blocked === undefined && transportError === undefined ? link?.diagnostic : undefined
+    const linkErrorVisible = blocked === undefined && transportError === undefined
+    const rawDiag = linkErrorVisible ? link?.diagnostic : undefined
     const diagnostic = rawDiag ? {
       kind: rawDiag.kind,
       accepted: rawDiag.accepted,
@@ -2319,7 +2318,7 @@ export function install(rt, {
       ...(probeSnapshot !== null ? { probe: probeSnapshot } : {}),
       ...(authRequired ? { authRequired: true } : {}),
       ...(authError ? { authError } : {}),
-      ...(link?.errorCode ? { errorCode: link.errorCode } : {}),
+      ...(linkErrorVisible && link?.errorCode ? { errorCode: link.errorCode } : {}),
       ...(reason === undefined ? {} : { error: reason }),
       ...(diagnostic === undefined ? {} : { diagnostic }),
       phones: [

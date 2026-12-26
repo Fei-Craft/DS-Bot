@@ -620,10 +620,13 @@ test('HostLink reports capacity errors from upgrade probes, close reasons, and m
   host.start()
   await waitFor(() => sockets.length === 1)
 
-  // 1. Pre-open empty onerror + close 1006 triggers capacity probe -> updates errorCode, friendly error, and diagnostic.
+  // 1. Pre-open empty onerror + close 1006 triggers capacity probe -> updates errorCode, friendly error, and diagnostic
+  //    without emitting a premature WS_CLOSE_1006 diagnostic first.
   sockets[0]!.onerror?.({ message: '', error: new TypeError('') })
   sockets[0]!.onclose?.({ code: 1006, reason: '', wasClean: false })
   await waitFor(() => host.errorCode === 'SERVER_FULL')
+  assert.equal(diagnostics.length, 1, 'capacity probe must suppress premature WS_CLOSE_1006')
+  assert.equal(diagnostics[0]!.code, 'SERVER_FULL')
   assert.equal(host.diagnostic?.code, 'SERVER_FULL')
   assert.equal(host.diagnostic?.kind, 'error')
   assert.equal(host.diagnostic?.accepted, false)
@@ -1369,4 +1372,272 @@ test('sanitizeSocketDiagnosticText redacts CLI flag credentials and backslash-es
   sanitizeSocketDiagnosticText(`${'\\\\\\'.repeat(8_000)}token=ok`, 1024)
   const redosElapsed = performance.now() - redosStart
   assert.ok(redosElapsed < 100, `escaped-quote sanitization must run in linear time (<100ms), took ${redosElapsed.toFixed(1)}ms`)
+})
+
+test('sanitizeSocketDiagnosticText closes keySpans punctuation/entity bypasses and percent-encoded key=value boundaries', () => {
+  // 1. HTML entities (&amp; / %26amp%3B), punctuation delimiters (;, :, ,, /), and # prose
+  //    must never poison keySpans or bypass redaction.
+  const p1Cases: Array<[string, string[], string]> = [
+    [
+      'https://relay.example.com/v1/link?a=1&amp;token=supersecret123',
+      ['supersecret123'],
+      'https://relay.example.com/v1/link?a=1&amp;token=[hidden]',
+    ],
+    [
+      'https://relay.example.com/v1/link?a=1&amp;api_key=my_secret_key',
+      ['my_secret_key'],
+      'https://relay.example.com/v1/link?a=1&amp;api_key=[hidden]',
+    ],
+    [
+      'https://relay.example.com/v1/link?a=1&amp;key=supersecret123',
+      ['supersecret123'],
+      'https://relay.example.com/v1/link?a=1&amp;key=[hidden]',
+    ],
+    [
+      'https://relay.example.com/v1/link?a=1&amp;auth=supersecret123',
+      ['supersecret123'],
+      'https://relay.example.com/v1/link?a=1&amp;auth=[hidden]',
+    ],
+    [
+      'https://relay.example.com/v1/link?a=1&AMP;token=upperAmpTok&AMP;key=upperAmpKey&AMP;ok=1',
+      ['upperAmpTok', 'upperAmpKey'],
+      'https://relay.example.com/v1/link?a=1&AMP;token=[hidden]&AMP;key=[hidden]&AMP;ok=1',
+    ],
+    [
+      'https://relay.example.com/v1/link?a=1;access_token=supersecret123',
+      ['supersecret123'],
+      'https://relay.example.com/v1/link?a=1;access_token=[hidden]',
+    ],
+    [
+      'https://relay.example.com/v1/link?a=1&foo;access_token=semiPoison123',
+      ['semiPoison123'],
+      'https://relay.example.com/v1/link?a=1&foo;access_token=[hidden]',
+    ],
+    [
+      'https://relay.example.com/v1/link#v1/token=supersecret123',
+      ['supersecret123'],
+      'https://relay.example.com/v1/link#v1/token=[hidden]',
+    ],
+    [
+      'upstream error #502:password=hunter2',
+      ['hunter2'],
+      'upstream error #502:password=[hidden]',
+    ],
+    [
+      'retry #3,token=supersecret123',
+      ['supersecret123'],
+      'retry #3,token=[hidden]',
+    ],
+    [
+      'JSON {"a":"#1","token":"supersecret123"}',
+      ['supersecret123'],
+      'JSON {"a":"#1","token":"[hidden]"}',
+    ],
+    [
+      'upstream error #502.password=dotPass123 and ?a=1&foo!token=bangTok123 and ?foo%20token=pctKeyTok123',
+      ['dotPass123', 'bangTok123', 'pctKeyTok123'],
+      'upstream error #502.password=[hidden] and ?a=1&foo!token=[hidden] and ?foo%20token=[hidden]',
+    ],
+    [
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fa%3D1%26amp%3Btoken%3DencAmpTok%26AMP%3Bkey%3DencAmpKey%26amp;auth%3DmixAmpAuth%26amp%3Bnext%3D1',
+      ['encAmpTok', 'encAmpKey', 'mixAmpAuth'],
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fa%3D1%26amp%3Btoken%3D[hidden]%26AMP%3Bkey%3D[hidden]%26amp;auth%3D[hidden]%26amp%3Bnext%3D1',
+    ],
+    [
+      'https://relay.example.com/v1/link?a=1&amp;token= &amp;ok=1',
+      [],
+      'https://relay.example.com/v1/link?a=1&amp;token= &amp;ok=1',
+    ],
+    [
+      'https://relay.example.com/v1/link?foo=1&bar=2&public_key=ok&show_password=false&my.password=false&amp;my.password=false&amp;public_key=ok',
+      [],
+      'https://relay.example.com/v1/link?foo=1&bar=2&public_key=ok&show_password=false&my.password=false&amp;my.password=false&amp;public_key=ok',
+    ],
+  ]
+  for (const [input, forbidden, expected] of p1Cases) {
+    const out = sanitizeSocketDiagnosticText(input, 1024)
+    for (const secret of forbidden) {
+      assert.equal(out.includes(secret), false, `P1 leaked ${secret}: ${out}`)
+    }
+    assert.equal(out, expected)
+    assert.equal(sanitizeSocketDiagnosticText(out, 1024), expected, 'P1 redaction must be idempotent')
+  }
+
+  // 2. Percent-encoded whitespace and delimiter escapes act as valid left boundaries for KEY_VALUE_CANDIDATE_RE.
+  const pctDelims = ['%20', '%09', '%0A', '%0a', '%0D', '%0d', '%3F', '%3f', '%26', '%23', '%3B', '%3b', '%2C', '%2c', '%22', '%27', '%3A', '%3a']
+  for (const delim of pctDelims) {
+    const sample = `err${delim}token=pctSecret_${delim.slice(1)}`
+    const out = sanitizeSocketDiagnosticText(sample, 512)
+    assert.equal(out.includes('pctSecret_'), false, `leaked after ${delim}: ${out}`)
+    assert.equal(out, `err${delim}token=[hidden]`)
+    assert.equal(sanitizeSocketDiagnosticText(out, 512), out, `idempotency failed for ${delim}`)
+  }
+
+  const p2Cases: Array<[string, string[], string]> = [
+    [
+      'https://relay.example.com/err?msg=failed%20token=supersecret123',
+      ['supersecret123'],
+      'https://relay.example.com/err?msg=failed%20token=[hidden]',
+    ],
+    [
+      'next=wss%3A%2F%2Frelay.example.com%3Ftoken=supersecret123',
+      ['supersecret123'],
+      'next=wss%3A%2F%2Frelay.example.com%3Ftoken=[hidden]',
+    ],
+    [
+      'cmd%20-password=hunter2 err%20code=1006 err%20non-secret=ok err%20public_key=ok err%20show_token=false',
+      ['hunter2'],
+      'cmd%20-password=[hidden] err%20code=1006 err%20non-secret=ok err%20public_key=ok err%20show_token=false',
+    ],
+  ]
+  for (const [input, forbidden, expected] of p2Cases) {
+    const out = sanitizeSocketDiagnosticText(input, 1024)
+    for (const secret of forbidden) {
+      assert.equal(out.includes(secret), false, `P2-1 leaked ${secret}: ${out}`)
+    }
+    assert.equal(out, expected)
+    assert.equal(sanitizeSocketDiagnosticText(out, 1024), expected, 'P2-1 redaction must be idempotent')
+  }
+
+  // 3. Multiline and NBSP whitespace around `:`/`=` plus NBSP Authorization scheme separators.
+  const wsCases: Array<[string, string[], string]> = [
+    ['token:\n secret123', ['secret123'], 'token: [hidden]'],
+    ['password:\r\n  hunter2', ['hunter2'], 'password: [hidden]'],
+    ['api_key\n=\nmlSecret456', ['mlSecret456'], 'api_key = [hidden]'],
+    ['token:\u00A0nbspSecret789', ['nbspSecret789'], 'token: [hidden]'],
+    ['{"token":\n  "jsonMlSecret"}', ['jsonMlSecret'], '{"token": "[hidden]"}'],
+    ['Authorization:\n  Bearer mlBearerTok', ['mlBearerTok'], 'Authorization: Bearer [hidden]'],
+    ['Authorization:\n  Token mlTokenScheme', ['mlTokenScheme'], 'Authorization: Token [hidden]'],
+    ['Authorization: Bearer\u00A0nbspBearerTok', ['nbspBearerTok'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Token\u00A0nbspTokenScheme', ['nbspTokenScheme'], 'Authorization: Token [hidden]'],
+    ['[secret:a[secret:b] token=afterNestedSecret', ['afterNestedSecret'], '[secret:[hidden] token=[hidden]'],
+    ['prefix [foo[secret:DEMO] [redacted:x] token=afterNestedSecret', ['afterNestedSecret'], 'prefix [foo[secret:DEMO] [redacted:x] token=[hidden]'],
+  ]
+  for (const [input, forbidden, expected] of wsCases) {
+    const out = sanitizeSocketDiagnosticText(input, 512)
+    for (const secret of forbidden) {
+      assert.equal(out.includes(secret), false, `whitespace case leaked ${secret}: ${out}`)
+    }
+    assert.equal(out, expected)
+    assert.equal(sanitizeSocketDiagnosticText(out, 512), expected)
+  }
+
+  // 4. Linear-time ReDoS check for percent escapes, HTML entities, whitespace, and nested unclosed placeholder brackets.
+  const redosStart = performance.now()
+  sanitizeSocketDiagnosticText(`${'%20'.repeat(16_000)}token=ok`, 1024)
+  sanitizeSocketDiagnosticText(`${'%20-'.repeat(16_000)}token=ok`, 1024)
+  sanitizeSocketDiagnosticText(`${'&amp;'.repeat(8_000)}token=ok`, 1024)
+  sanitizeSocketDiagnosticText(`${'a'.repeat(40)}${'\n'.repeat(16_000)}`, 1024)
+  sanitizeSocketDiagnosticText(`token${'\u00A0'.repeat(16_000)}!`, 1024)
+  const nestedSecretOut = sanitizeSocketDiagnosticText(`${'[secret:'.repeat(10_000)} token=unclosedBracketSecret`, 1024)
+  const nestedRedactedOut = sanitizeSocketDiagnosticText(`${'[redacted:'.repeat(10_000)} password=unclosedRedactedPass`, 1024)
+  const redosElapsed = performance.now() - redosStart
+  assert.ok(redosElapsed < 150, `percent/entity/placeholder sanitization must run in linear time (<150ms), took ${redosElapsed.toFixed(1)}ms`)
+  assert.equal(nestedSecretOut.includes('unclosedBracketSecret'), false)
+  assert.equal(nestedRedactedOut.includes('unclosedRedactedPass'), false)
+})
+
+test('HostLink defers pre-open WS_CLOSE_1006 until capacity probe finishes so HTTP 429/503 never emit duplicate diagnostics', async (t) => {
+  // 1. Real loopback HTTP 429 and 503 upgrade rejections using built-in WebSocket emit ONLY RATE_LIMITED / SERVER_FULL.
+  for (const [status, expectedCode] of [[429, 'RATE_LIMITED'], [503, 'SERVER_FULL']] as const) {
+    clearRelayCapacityProbeCache()
+    const httpServer = createServer((_req, res) => {
+      res.writeHead(status)
+      res.end(expectedCode)
+    })
+    await new Promise<void>(resolve => httpServer.listen(0, '127.0.0.1', resolve))
+    const address = httpServer.address()
+    assert.ok(address && typeof address === 'object')
+    const url = `ws://127.0.0.1:${address.port}/v1/link`
+
+    const diagnostics: HostLinkDiagnostic[] = []
+    const observedErrors: Array<string | undefined> = []
+    const host = new HostLink({
+      url,
+      identity: identity(),
+      accessToken: randomToken(),
+      admits: () => false,
+      authorize: () => false,
+      handle: async () => null,
+      retryMs: [500, 1_000],
+      onError: diag => {
+        diagnostics.push(diag)
+        observedErrors.push(host.error)
+      },
+    })
+    try {
+      host.start()
+      await waitFor(() => diagnostics.length >= 1)
+      await new Promise(resolve => setTimeout(resolve, 60))
+      assert.equal(diagnostics.length, 1, `HTTP ${status} must emit only ${expectedCode}, got ${diagnostics.map(d => d.code).join(',')}`)
+      assert.equal(diagnostics[0]!.code, expectedCode)
+      assert.equal(host.errorCode, expectedCode)
+      assert.equal(observedErrors.some(msg => msg?.includes('code 1006')), false)
+    } finally {
+      await host.stop()
+      await new Promise<void>(resolve => httpServer.close(() => resolve()))
+    }
+  }
+
+  // 2. When capacity probe throws/cannot classify, the deferred WS_CLOSE_1006 fallback IS emitted once.
+  clearRelayCapacityProbeCache()
+  const fallbackSockets: MockSocket[] = []
+  const fallbackDiagnostics: HostLinkDiagnostic[] = []
+  const fallbackHost = new HostLink({
+    url: 'wss://relay-probe-fail.example.test/v1/link',
+    identity: identity(),
+    accessToken: randomToken(),
+    admits: () => false,
+    authorize: () => false,
+    handle: async () => null,
+    retryMs: [500, 1_000],
+    fetch: async () => { throw new Error('network down') },
+    onError: diag => fallbackDiagnostics.push(diag),
+    createSocket: () => {
+      const s = new MockSocket()
+      fallbackSockets.push(s)
+      return s as unknown as WebSocket
+    },
+  })
+  t.after(() => fallbackHost.stop())
+  fallbackHost.start()
+  await waitFor(() => fallbackSockets.length === 1)
+  fallbackSockets[0]!.onerror?.({ message: '', error: new TypeError('') })
+  fallbackSockets[0]!.onclose?.({ code: 1006, reason: '', wasClean: false })
+  await waitFor(() => fallbackDiagnostics.length === 1)
+  assert.equal(fallbackDiagnostics[0]!.code, 'WS_CLOSE_1006')
+  assert.equal(fallbackHost.errorCode, undefined)
+  assert.equal(fallbackHost.error, 'The Server did not answer the connection (code 1006).')
+
+  // 3. Aborting an in-flight capacity probe via stop() drops the deferred diagnostic cleanly.
+  clearRelayCapacityProbeCache()
+  const abortSockets: MockSocket[] = []
+  const abortDiagnostics: HostLinkDiagnostic[] = []
+  let probeStarted = false
+  const abortHost = new HostLink({
+    url: 'wss://relay-probe-abort.example.test/v1/link',
+    identity: identity(),
+    accessToken: randomToken(),
+    admits: () => false,
+    authorize: () => false,
+    handle: async () => null,
+    retryMs: [500, 1_000],
+    fetch: (_input, init) => new Promise((_resolve, reject) => {
+      probeStarted = true
+      init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+    }),
+    onError: diag => abortDiagnostics.push(diag),
+    createSocket: () => {
+      const s = new MockSocket()
+      abortSockets.push(s)
+      return s as unknown as WebSocket
+    },
+  })
+  abortHost.start()
+  await waitFor(() => abortSockets.length === 1)
+  abortSockets[0]!.onerror?.({ message: '', error: new TypeError('') })
+  abortSockets[0]!.onclose?.({ code: 1006, reason: '', wasClean: false })
+  await waitFor(() => probeStarted)
+  await abortHost.stop()
+  assert.equal(abortDiagnostics.length, 0, 'stopping during capacity probe must not emit deferred WS_CLOSE_1006')
 })

@@ -12133,7 +12133,7 @@ var CREDENTIAL_PATTERNS = [
   [/\bAIza[A-Za-z0-9_-]{20,}/g, "[hidden]"],
   [/\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}/g, "[hidden]"],
   [/\bwhsec_[A-Za-z0-9]{16,}/g, "[hidden]"],
-  [/\b(Bearer|Basic)((?:[ \t]|%20|\+)+)(?!\[hidden\])(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=*-]){4,}/gi, "$1$2[hidden]"]
+  [/\b(Bearer|Basic)((?:[ \t\u00A0]|%20|\+)+)(?!\[hidden\])(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=*-]){4,}/gi, "$1$2[hidden]"]
 ];
 var SHARED_SENSITIVE_KEYS = /* @__PURE__ */ new Set([
   "token",
@@ -12182,9 +12182,10 @@ function isSensitiveCredentialKey(rawKey, mode) {
   if (SHARED_SENSITIVE_KEYS.has(normalized)) return true;
   return mode === "query" && QUERY_ONLY_SENSITIVE_KEYS.has(normalized);
 }
-var QUERY_KEY_BREAK = /[\s=&?#"'`()<>\]{}[]/;
+var QUERY_KEY_BREAK = /[\s=&?#;:,/"'`()<>\]{}[]/;
 var QUERY_VALUE_BREAK = /[\s&#"'`<>{}]/;
-var KEY_VALUE_CANDIDATE_RE = /(?<![A-Za-z0-9_?&#])(?<![A-Za-z0-9_]-)((?:\\{0,3}["'])?)([A-Za-z][A-Za-z0-9_-]{1,40})\1[ \t]*[:=][ \t]*((?:\\{0,3}["'])?)/g;
+var WELL_FORMED_QUERY_KEY_RE = /^[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*$/;
+var KEY_VALUE_CANDIDATE_RE = /(?:(?<![A-Za-z0-9_?&#])(?<![A-Za-z0-9_]-)|(?<=%(?:20|09|0[AaDd]|3[FfBbAa]|2[63Cc27])-?))((?:\\{0,3}["'])?)([A-Za-z][A-Za-z0-9_-]{1,40})\1\s*[:=]\s*((?:\\{0,3}["'])?)/g;
 var KEY_VALUE_BREAK = /[\s"',}]/;
 var COOKIE_PAIR_START_RE = /^[A-Za-z0-9_!#$%&'*+.^`|~-]+=/;
 var KNOWN_AUTH_SCHEMES = /* @__PURE__ */ new Set([
@@ -12217,11 +12218,11 @@ var KNOWN_AUTH_SCHEMES = /* @__PURE__ */ new Set([
   "mac"
 ]);
 var AUTH_SCHEME_TOKEN_RE = /^[A-Za-z][A-Za-z0-9._-]{1,31}$/;
-var QUOTED_AUTH_SCHEME_RE = /^([A-Za-z][A-Za-z0-9._-]{1,31})[ \t]+/;
-var AUTH_PARAM_KEY_RE = /^([A-Za-z][A-Za-z0-9_.-]{0,40})[ \t]*=[ \t]*/;
-var HEADER_NAME_START_RE = /^[A-Za-z][A-Za-z0-9_-]{0,40}:(?:[ \t]|$)/;
-var ALREADY_REDACTED_VALUE_RE = /^(?:\[hidden\]|(?:Bearer|Basic)(?:[ \t]|%20|\+)+\[hidden\])$/i;
-var ATOMIC_PLACEHOLDER_RE = /\[(?:private Bot|private group|bot workspace|group workspace|extra folder|private archive|dsh-home|bot-home|dsh-profile|workspace|plugin|cwd|path|hidden|custom-relay|secret:[^\s\]"'=\r\n]+|redacted:[^\s\]"'=\r\n]+)\]/g;
+var QUOTED_AUTH_SCHEME_RE = /^([A-Za-z][A-Za-z0-9._-]{1,31})[ \t\u00A0]+/;
+var AUTH_PARAM_KEY_RE = /^([A-Za-z][A-Za-z0-9_.-]{0,40})[ \t\u00A0]*=[ \t\u00A0]*/;
+var HEADER_NAME_START_RE = /^[A-Za-z][A-Za-z0-9_-]{0,40}:(?:[ \t\u00A0]|$)/;
+var ALREADY_REDACTED_VALUE_RE = /^(?:\[hidden\]|(?:Bearer|Basic)(?:[ \t\u00A0]|%20|\+)+\[hidden\])$/i;
+var ATOMIC_PLACEHOLDER_RE = /\[(?:private Bot|private group|bot workspace|group workspace|extra folder|private archive|dsh-home|bot-home|dsh-profile|workspace|plugin|cwd|path|hidden|custom-relay|secret:[^\s\[\]"'=\r\n]+|redacted:[^\s\[\]"'=\r\n]+)\]/g;
 function isHexCharCode(code) {
   return code >= 48 && code <= 57 || code >= 65 && code <= 70 || code >= 97 && code <= 102;
 }
@@ -12231,7 +12232,10 @@ function hexPairAt(text, pos) {
   return text.slice(pos, pos + 2).toLowerCase();
 }
 function isWhitespaceChar(ch) {
-  return ch === " " || ch === "	" || ch === "\r" || ch === "\n" || ch === "\v" || ch === "\f";
+  return ch !== void 0 && /\s/.test(ch);
+}
+function isHorizontalSpace(ch) {
+  return ch === " " || ch === "	" || ch === " ";
 }
 function skipWhitespace(text, pos) {
   let next = pos;
@@ -12386,13 +12390,21 @@ function redactEncodedQueryCredentials(text) {
       i += 1;
       continue;
     }
-    let keyEnd = i + 3;
+    let keyStart = i + 3;
+    if (boundaryHex === "26" && text.slice(keyStart, keyStart + 3).toLowerCase() === "amp") {
+      if (text[keyStart + 3] === "%" && hexPairAt(text, keyStart + 4) === "3b") {
+        keyStart += 6;
+      } else if (text[keyStart + 3] === ";") {
+        keyStart += 4;
+      }
+    }
+    let keyEnd = keyStart;
     let keyUnits = 0;
     while (keyEnd < text.length && keyUnits < 64) {
       const ch = text[keyEnd];
       if (ch === "%") {
         const hex = hexPairAt(text, keyEnd + 1);
-        if (hex === void 0 || hex === "3d" || hex === "3f" || hex === "26" || hex === "23" || hex === "20" || hex === "09" || hex === "0a" || hex === "0d") {
+        if (hex === void 0 || hex === "3d" || hex === "3f" || hex === "26" || hex === "23" || hex === "20" || hex === "09" || hex === "0a" || hex === "0d" || hex === "3b" || hex === "3a" || hex === "2c" || hex === "2f") {
           break;
         }
         keyEnd += 3;
@@ -12407,7 +12419,7 @@ function redactEncodedQueryCredentials(text) {
       break;
     }
     if (keyUnits === 0) {
-      i += 3;
+      i = keyStart;
       continue;
     }
     const eqPos = skipEncodedWhitespace(text, keyEnd);
@@ -12415,7 +12427,7 @@ function redactEncodedQueryCredentials(text) {
       i = keyEnd;
       continue;
     }
-    const rawKey = text.slice(i + 3, keyEnd);
+    const rawKey = text.slice(keyStart, keyEnd);
     const afterEq = eqPos + 3;
     let key = rawKey;
     try {
@@ -12469,25 +12481,29 @@ function redactQueryCredentials(text) {
       i += 1;
       continue;
     }
-    let keyEnd = i + 1;
+    const keyStart = boundary === "&" && text.slice(i, i + 5).toLowerCase() === "&amp;" ? i + 5 : i + 1;
+    let keyEnd = keyStart;
     while (keyEnd < text.length && !QUERY_KEY_BREAK.test(text[keyEnd])) keyEnd += 1;
-    if (keyEnd === i + 1) {
-      i += 1;
+    if (keyEnd === keyStart) {
+      i = keyStart;
       continue;
     }
     const eqPos = skipWhitespace(text, keyEnd);
     if (text[eqPos] !== "=") {
-      i += 1;
+      i = keyEnd;
       continue;
     }
-    keySpans.push([outPos(i), outPos(eqPos + 1)]);
-    const rawKey = text.slice(i + 1, keyEnd);
+    const rawKey = text.slice(keyStart, keyEnd);
     let key = rawKey;
     try {
       key = decodeURIComponent(rawKey);
     } catch {
     }
-    if (!isSensitiveCredentialKey(key, "query")) {
+    const sensitive = isSensitiveCredentialKey(key, "query");
+    if (sensitive || boundary !== "#" && rawKey.length <= 64 && WELL_FORMED_QUERY_KEY_RE.test(rawKey)) {
+      keySpans.push([outPos(keyStart), outPos(eqPos + 1)]);
+    }
+    if (!sensitive) {
       i = eqPos + 1;
       continue;
     }
@@ -12733,10 +12749,10 @@ function redactKeyValueCredentials(text, keySpans) {
     } else {
       const firstWordRaw = text.slice(valueStart, valueEnd);
       const firstWord = firstWordRaw.toLowerCase();
-      const hasSpaceAfter = text[valueEnd] === " " || text[valueEnd] === "	";
+      const hasSpaceAfter = isHorizontalSpace(text[valueEnd]);
       if (hasSpaceAfter && firstWord !== "[hidden]") {
         let afterSpace = valueEnd;
-        while (text[afterSpace] === " " || text[afterSpace] === "	") afterSpace += 1;
+        while (isHorizontalSpace(text[afterSpace])) afterSpace += 1;
         const isNextHeader = HEADER_NAME_START_RE.test(text.slice(afterSpace, afterSpace + 48));
         if (!isNextHeader) {
           if (firstWord === "bearer" || firstWord === "basic" || isAuthHeader && KNOWN_AUTH_SCHEMES.has(firstWord)) {
@@ -13163,7 +13179,7 @@ var HostLink = class {
     while (this.running) {
       this.immediateReconnect = false;
       this.setStatus("connecting");
-      const { reachedServer, upgradeFailed } = await this.connectOnce().catch(() => ({ reachedServer: false, upgradeFailed: false }));
+      const { reachedServer, upgradeFailed, deferredDiagnostic } = await this.connectOnce().catch(() => ({ reachedServer: false, upgradeFailed: false, deferredDiagnostic: void 0 }));
       this.dropAll();
       if (!this.running) break;
       if (this.immediateReconnect) {
@@ -13173,22 +13189,19 @@ var HostLink = class {
         delay = min;
         continue;
       }
+      let probedCapacity = false;
       if (!reachedServer && upgradeFailed && this.lastErrorCode === void 0 && this.options.probeCapacity !== false) {
         const probeController = new AbortController();
         const abortProbe = () => probeController.abort();
         this.endAttempt = abortProbe;
+        let probed;
         try {
-          const probed = await probeRelayCapacity(this.options.url, {
+          probed = await probeRelayCapacity(this.options.url, {
             fetchFn: this.options.fetch,
             signal: probeController.signal
           });
-          if (probed !== void 0 && this.running && !this.immediateReconnect) {
-            this.recordServerError(probed, void 0, {
-              kind: "error",
-              accepted: false,
-              url: sanitizeRelayUrl(this.options.url)
-            });
-          }
+        } catch {
+          probed = void 0;
         } finally {
           if (this.endAttempt === abortProbe) this.endAttempt = void 0;
         }
@@ -13200,6 +13213,18 @@ var HostLink = class {
           delay = min;
           continue;
         }
+        if (probed !== void 0) {
+          probedCapacity = true;
+          this.recordServerError(probed, void 0, {
+            kind: "error",
+            accepted: false,
+            url: sanitizeRelayUrl(this.options.url)
+          });
+        }
+      }
+      if (!probedCapacity && deferredDiagnostic !== void 0 && this.running && !this.immediateReconnect) {
+        this.lastError = deferredDiagnostic.localEntry.message;
+        this.reportDiagnostic(deferredDiagnostic.localEntry, deferredDiagnostic.reportEntry);
       }
       this.setStatus("offline");
       const capacityBackoff = isRelayBackoffCode(this.lastErrorCode);
@@ -13248,6 +13273,7 @@ var HostLink = class {
       let opened = false;
       let ended = false;
       let attemptReported = false;
+      let deferredDiagnostic;
       let lastHeard = Date.now();
       let lastTick = lastHeard;
       let probeAt = 0;
@@ -13333,7 +13359,11 @@ var HostLink = class {
         socket.onclose = null;
         if (this.socket === socket) this.socket = void 0;
         if (this.endAttempt === end) this.endAttempt = void 0;
-        resolve({ reachedServer: accepted, upgradeFailed: !opened });
+        resolve({
+          reachedServer: accepted,
+          upgradeFailed: !opened,
+          ...deferredDiagnostic !== void 0 ? { deferredDiagnostic } : {}
+        });
       };
       let closing = false;
       this.endAttempt = end;
@@ -13357,7 +13387,6 @@ var HostLink = class {
           this.clearAuthError();
           this.lastErrorCode = void 0;
           const message = formatSocketErrorMessage({}, closeInfo);
-          this.lastError = message;
           attemptReported = true;
           const localEntry = {
             kind: "error",
@@ -13379,7 +13408,12 @@ var HostLink = class {
             accepted,
             url: sanitizedUrl
           };
-          this.reportDiagnostic(localEntry, reportEntry);
+          if (!opened && this.options.probeCapacity !== false && this.lastErrorCode === void 0) {
+            deferredDiagnostic = { localEntry, reportEntry };
+          } else {
+            this.lastError = message;
+            this.reportDiagnostic(localEntry, reportEntry);
+          }
         }
         end();
         closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS);
@@ -13647,7 +13681,9 @@ var HostLink = class {
         this.clearAuthError();
         this.lastErrorCode = void 0;
         if (info.detail === void 0 && info.code === void 0) {
-          this.lastError = formatSocketErrorMessage(info);
+          if (opened || this.options.probeCapacity === false) {
+            this.lastError = formatSocketErrorMessage(info);
+          }
           pendingEmptyError = true;
           errorCloseTimer = setTimeout(() => finishEmptyError(), EMPTY_ERROR_CLOSE_GRACE_MS);
           errorCloseTimer.unref?.();
@@ -13714,7 +13750,6 @@ var HostLink = class {
             this.clearAuthError();
             this.lastErrorCode = void 0;
             const message = formatSocketCloseMessage(closeInfo);
-            this.lastError = message;
             attemptReported = true;
             const localEntry = {
               kind: "close",
@@ -13736,7 +13771,12 @@ var HostLink = class {
               accepted,
               url: sanitizedUrl
             };
-            this.reportDiagnostic(localEntry, reportEntry);
+            if (!opened && this.options.probeCapacity !== false && this.lastErrorCode === void 0 && closeInfo.closeReason === void 0 && closeInfo.wasClean !== true) {
+              deferredDiagnostic = { localEntry, reportEntry };
+            } else {
+              this.lastError = message;
+              this.reportDiagnostic(localEntry, reportEntry);
+            }
           }
         }
         end();
