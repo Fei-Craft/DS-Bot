@@ -12133,7 +12133,8 @@ var CREDENTIAL_PATTERNS = [
   [/\bAIza[A-Za-z0-9_-]{20,}/g, "[hidden]"],
   [/\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}/g, "[hidden]"],
   [/\bwhsec_[A-Za-z0-9]{16,}/g, "[hidden]"],
-  [/\b(Bearer|Basic)((?:[ \t\u00A0]|%20|\+)+)(?!\[hidden\])(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=*-]){4,}/gi, "$1$2[hidden]"]
+  [/\b(Bearer|Basic)((?:[ \t\u00A0]|%20)+)(?!\[hidden\])(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=*-]){4,}/gi, "$1$2[hidden]"],
+  [/\b(Bearer|Basic)(\++)(?!\[hidden\])(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9._~/=*-]){4,}/gi, "$1$2[hidden]"]
 ];
 var SHARED_SENSITIVE_KEYS = /* @__PURE__ */ new Set([
   "token",
@@ -12372,11 +12373,12 @@ var JSON_LITERAL_PREFIX_RE = /^(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+
 var ENCODED_JSON_LITERAL_PREFIX_RE = /^(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?:$|[\s,;:})\]>]|%(?:20|09|0[AaDd]|2[Cc]|3[BbAaEe]|7[Dd]|29|5[Dd]|26|23))/i;
 var CONTRACTION_SUFFIX_RE = /^(?:s|re|ve|ll|d|t|m)(?:$|[^A-Za-z0-9_'])/i;
 var JSON_GAP_RE = /^[\s,;:})\]][\s,;:})[\]{}]*(?:(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)[\s,;:})[\]{}]+)*$/;
-var TRAILING_ASSIGNMENT_IN_GAP_RE = /[\s,;]["']?[A-Za-z][A-Za-z0-9_.-]{0,40}["']?[ \t\u00A0]*[:=][ \t\u00A0]*$/;
+var TRAILING_ASSIGNMENT_IN_GAP_RE = /[\s,;]["']?([A-Za-z][A-Za-z0-9_.-]{0,40})["']?[ \t\u00A0]*[:=][ \t\u00A0]*$/;
 var PYTHON_STR_PREFIX_2_RE = /^(?:rb|br|rf|fr)$/i;
+var PURE_GAP_PUNCT_RE = /^[,;:{})[\]>+.!?/—–-]+$/;
 var ENCODED_CLOSING_HEX = /* @__PURE__ */ new Set(["20", "09", "0a", "0d", "2c", "3b", "3a", "7d", "29", "5d", "3e", "2e", "21", "3f", "2b", "2f", "2d"]);
 var ENCODED_HARD_CLOSER_HEX = /* @__PURE__ */ new Set(["7d", "29", "5d", "3b", "3e", "2e", "21", "3f", "2b", "2f", "2d"]);
-var ENCODED_NON_NEXT_HEX = /* @__PURE__ */ new Set(["20", "09", "0a", "0d", "2c", "3b", "3a", "7d", "29", "5d", "3e", "26", "23", "5c"]);
+var ENCODED_NON_NEXT_HEX = /* @__PURE__ */ new Set(["20", "09", "0a", "0d", "2c", "3b", "3a", "7d", "29", "5d", "3e", "26", "23", "5c", "22", "27"]);
 var UNQUOTED_NON_AUTH_KEYS = /* @__PURE__ */ new Set([
   "status",
   "statuscode",
@@ -12539,15 +12541,48 @@ function decodePercentGap(raw) {
 function scanQueryValueEnd(text, valueStart, tracker, advanceTo = valueStart) {
   let valueEnd = valueStart;
   let parenDepth = 0;
+  let queryTracker;
   while (valueEnd < text.length) {
     const ch = text[valueEnd];
+    if (valueEnd > valueStart && text[valueEnd - 1] === "=") {
+      const openQuote = readQuoteDelimiter(text, valueEnd);
+      if (openQuote !== "") {
+        const innerStart = valueEnd + openQuote.length;
+        const quotedEnd = scanQuotedEnd(text, innerStart, openQuote, "raw");
+        if (quotedEnd !== void 0) {
+          const inner = text.slice(innerStart, quotedEnd.valueEnd);
+          let enclosingOpen;
+          const getEnclosingOpen = () => {
+            if (enclosingOpen === void 0) {
+              if (tracker !== void 0 && queryTracker === void 0) {
+                if (tracker.cursor < advanceTo) advanceQuoteTracker(tracker, text, advanceTo);
+                queryTracker = { cursor: tracker.cursor, stack: tracker.stack.slice() };
+              }
+              enclosingOpen = isEnclosingQuoteAt(text, valueEnd, openQuote, queryTracker, valueEnd);
+            }
+            return enclosingOpen;
+          };
+          if (isClosedOuterQuoteGap(text, inner, quotedEnd.closeEnd, openQuote, getEnclosingOpen, "raw") === "value") {
+            valueEnd = quotedEnd.closeEnd;
+            continue;
+          }
+        }
+      }
+    }
     if (QUERY_VALUE_BREAK.test(ch)) break;
     if (ch === "\\") {
       let bs = 1;
       while (valueEnd + bs < text.length && text[valueEnd + bs] === "\\") bs += 1;
       const afterBs = text[valueEnd + bs];
       if (afterBs === '"' || afterBs === "'") {
-        const preserveBs = enclosingDelimiterBackslashes(text, valueEnd, bs, afterBs, tracker, advanceTo);
+        const preserveBs = enclosingDelimiterBackslashes(
+          text,
+          valueEnd,
+          bs,
+          afterBs,
+          queryTracker ?? tracker,
+          queryTracker !== void 0 ? valueEnd : advanceTo
+        );
         valueEnd += bs - preserveBs;
         break;
       }
@@ -12573,6 +12608,27 @@ function scanEncodedQueryValueEnd(text, valueStart, tracker, advanceTo = valueSt
   let parenDepth = 0;
   while (valueEnd < text.length) {
     const ch = text[valueEnd];
+    if (valueEnd > valueStart && text[valueEnd - 1] === "=") {
+      const openQuote = readQuoteDelimiter(text, valueEnd);
+      if (openQuote !== "") {
+        const innerStart = valueEnd + openQuote.length;
+        const quotedEnd = scanQuotedEnd(text, innerStart, openQuote, "raw");
+        if (quotedEnd !== void 0) {
+          const inner = text.slice(innerStart, quotedEnd.valueEnd);
+          let enclosingOpen;
+          const getEnclosingOpen = () => {
+            if (enclosingOpen === void 0) {
+              enclosingOpen = isEnclosingQuoteAt(text, valueEnd, openQuote, tracker, advanceTo);
+            }
+            return enclosingOpen;
+          };
+          if (isClosedOuterQuoteGap(text, inner, quotedEnd.closeEnd, openQuote, getEnclosingOpen, "raw") === "value") {
+            valueEnd = quotedEnd.closeEnd;
+            continue;
+          }
+        }
+      }
+    }
     if (QUERY_VALUE_BREAK.test(ch)) break;
     if (ch === "\\") {
       let bs = 1;
@@ -12741,16 +12797,13 @@ function isAfterClosedString(text, pos, queryDelim) {
   if (pos >= text.length) return true;
   const ch = text[pos];
   if (CLOSING_QUOTE_FOLLOW_RE.test(ch) || ch === '"' || ch === "'" || ch === "\\") return true;
-  if (queryDelim !== void 0) {
-    if (ch === "&" || ch === "#") return true;
-    if (queryDelim === "encoded" && ch === "%") {
-      const hex = hexPairAt(text, pos + 1);
-      if (hex !== void 0 && (hex === "26" || hex === "23" || ENCODED_CLOSING_HEX.has(hex))) return true;
-    }
+  if (queryDelim === "encoded" && ch === "%") {
+    const hex = hexPairAt(text, pos + 1);
+    if (hex !== void 0 && ENCODED_CLOSING_HEX.has(hex)) return true;
   }
   return false;
 }
-function startsWithQuotedKey(text, pos, openQuote) {
+function startsWithQuotedKey(text, pos, openQuote, allowEquals = true) {
   let i = pos;
   const limit = Math.min(text.length, pos + 64);
   let hasWordChar = false;
@@ -12768,7 +12821,22 @@ function startsWithQuotedKey(text, pos, openQuote) {
   if (!text.startsWith(openQuote, i)) return false;
   let after = i + openQuote.length;
   while (isHorizontalSpace(text[after])) after += 1;
-  return text[after] === ":" || text[after] === "=";
+  return text[after] === ":" || allowEquals && text[after] === "=";
+}
+function isKnownOuterFieldKey(key) {
+  return isSensitiveCredentialKey(key, "keyValue") || UNQUOTED_NON_AUTH_KEYS.has(normalizeSensitiveKey(key));
+}
+function isValidOuterGapInner(inner, enclosingOpen, startsKey, queryDelim) {
+  if (!/\s/.test(inner)) {
+    if (JSON_GAP_RE.test(inner) && STRUCTURAL_GAP_CHAR_RE.test(inner)) return true;
+    return PURE_GAP_PUNCT_RE.test(inner) && (enclosingOpen || startsKey || STRUCTURAL_GAP_CHAR_RE.test(inner));
+  }
+  if (startsKey || enclosingOpen) return true;
+  if (JSON_GAP_RE.test(inner) && STRUCTURAL_GAP_CHAR_RE.test(inner)) return true;
+  if (/[{}[\]]/.test(inner)) return true;
+  if (STRUCTURAL_GAP_CHAR_RE.test(inner) && /^[.!?;:]/.test(inner)) return true;
+  if (queryDelim === void 0 && /\S\s+\S/.test(inner.trim())) return true;
+  return false;
 }
 function q2OpensFollowingString(text, inner, q2Close, openQuote, getEnclosingOpen, queryDelim) {
   if (startsWithQuotedKey(text, q2Close, openQuote)) {
@@ -12779,7 +12847,7 @@ function q2OpensFollowingString(text, inner, q2Close, openQuote, getEnclosingOpe
   }
   if (text.startsWith(openQuote, q2Close)) {
     const afterEmpty = q2Close + openQuote.length;
-    const isEmptyString = (STRUCTURAL_GAP_CHAR_RE.test(inner) || TRAILING_ASSIGNMENT_IN_GAP_RE.test(inner)) && isAfterClosedString(text, afterEmpty, queryDelim);
+    const isEmptyString = getEnclosingOpen() && (STRUCTURAL_GAP_CHAR_RE.test(inner) && JSON_GAP_RE.test(inner) || TRAILING_ASSIGNMENT_IN_GAP_RE.test(inner)) && isAfterClosedString(text, afterEmpty, queryDelim);
     return { startsKey: false, opensString: isEmptyString, opensToken: isEmptyString };
   }
   const nextCh = text[q2Close];
@@ -12809,17 +12877,30 @@ function isClosedOuterQuoteGap(text, inner, q2Close, openQuote, getEnclosingOpen
   const startsClosing = CLOSING_QUOTE_FOLLOW_RE.test(inner[0]);
   const lastCh = inner[inner.length - 1];
   const endsOpening = OPENING_QUOTE_PRECEDE_RE.test(lastCh) || openQuote === "'" && PYTHON_OPEN_PRECEDE_RE.test(inner);
-  const hasTrailingAssignment = TRAILING_ASSIGNMENT_IN_GAP_RE.test(inner);
+  const trailingMatch = TRAILING_ASSIGNMENT_IN_GAP_RE.exec(inner);
+  const hasTrailingAssignment = trailingMatch !== null;
   if (!(startsClosing && endsOpening) && !hasTrailingAssignment) return "value";
   const q2 = q2OpensFollowingString(text, inner, q2Close, openQuote, getEnclosingOpen, queryDelim);
   if (hasTrailingAssignment && !q2.startsKey && (q2.opensString || q2.opensToken && getEnclosingOpen())) {
-    if (!startsClosing) return "opened-neighbor";
-    if (isHorizontalSpace(inner[0]) && !OUTER_FIELD_START_RE.test(inner.trimStart()) && !STRUCTURAL_GAP_CHAR_RE.test(inner) && !getEnclosingOpen()) {
-      return "opened-neighbor";
+    const trailingKey = trailingMatch[1];
+    const enclosingOpen = getEnclosingOpen();
+    const knownOuterKey = isKnownOuterFieldKey(trailingKey);
+    if (!startsClosing) {
+      return enclosingOpen || knownOuterKey ? "opened-neighbor" : "value";
     }
-    return "gap";
+    if (isHorizontalSpace(inner[0]) && !OUTER_FIELD_START_RE.test(inner.trimStart()) && !STRUCTURAL_GAP_CHAR_RE.test(inner) && !enclosingOpen) {
+      return knownOuterKey ? "opened-neighbor" : "value";
+    }
+    if (enclosingOpen || knownOuterKey || isValidOuterGapInner(inner, enclosingOpen, false, queryDelim)) {
+      return "gap";
+    }
+    return "value";
   }
-  if (startsClosing && endsOpening && q2.opensString) return "gap";
+  if (startsClosing && endsOpening && q2.opensString) {
+    const enclosingOpen = q2.startsKey ? false : getEnclosingOpen();
+    if (isValidOuterGapInner(inner, enclosingOpen, q2.startsKey, queryDelim)) return "gap";
+    if (q2.startsKey && getEnclosingOpen()) return "gap";
+  }
   if (startsClosing && endsOpening && q2.opensToken && (STRUCTURAL_GAP_CHAR_RE.test(inner) && JSON_GAP_RE.test(inner) || /[{}[\]]/.test(inner)) && getEnclosingOpen()) {
     return "gap";
   }
@@ -12828,12 +12909,12 @@ function isClosedOuterQuoteGap(text, inner, q2Close, openQuote, getEnclosingOpen
 function isAfterEncodedClosedString(text, pos, encoded) {
   if (pos >= text.length) return true;
   const ch = text[pos];
-  if (CLOSING_QUOTE_FOLLOW_RE.test(ch) || ch === '"' || ch === "'" || ch === "\\" || ch === "&" || ch === "#") {
+  if (CLOSING_QUOTE_FOLLOW_RE.test(ch) || ch === '"' || ch === "'" || ch === "\\") {
     return true;
   }
   if (ch === "%") {
     const hex = hexPairAt(text, pos + 1);
-    if (hex !== void 0 && (hex === "26" || hex === "23" || hex === "22" || hex === "27" || hex === "5c" || ENCODED_CLOSING_HEX.has(hex))) {
+    if (hex !== void 0 && (hex === "22" || hex === "27" || hex === "5c" || ENCODED_CLOSING_HEX.has(hex))) {
       return true;
     }
   }
@@ -12881,7 +12962,8 @@ function isEncodedClosedOuterQuoteGap(text, inner, q2Close, quoteHex, encoded) {
   const startsClosing = CLOSING_QUOTE_FOLLOW_RE.test(inner[0]);
   const lastCh = inner[inner.length - 1];
   const endsOpening = OPENING_QUOTE_PRECEDE_RE.test(lastCh) || quoteHex === "27" && PYTHON_OPEN_PRECEDE_RE.test(inner);
-  const hasTrailingAssignment = TRAILING_ASSIGNMENT_IN_GAP_RE.test(inner);
+  const trailingMatch = TRAILING_ASSIGNMENT_IN_GAP_RE.exec(inner);
+  const hasTrailingAssignment = trailingMatch !== null;
   if (!(startsClosing && endsOpening) && !hasTrailingAssignment) return "value";
   let startsKey = false;
   let opensString = false;
@@ -12892,17 +12974,20 @@ function isEncodedClosedOuterQuoteGap(text, inner, q2Close, quoteHex, encoded) {
     const q3 = scanEncodedQuotedEnd(text, q2Close, quoteHex, encoded);
     if (q3 !== void 0) {
       const q3Inner = decodePercentGap(text.slice(q2Close, q3 - 3));
-      opensString = !TRAILING_ASSIGNMENT_IN_GAP_RE.test(q3Inner) && isAfterEncodedClosedString(text, q3, encoded);
+      opensString = q3Inner !== "" && !TRAILING_ASSIGNMENT_IN_GAP_RE.test(q3Inner) && isAfterEncodedClosedString(text, q3, encoded);
     }
   }
   if (hasTrailingAssignment && !startsKey && opensString) {
-    if (!startsClosing) return "opened-neighbor";
+    const knownOuterKey = isKnownOuterFieldKey(trailingMatch[1]);
+    if (!startsClosing) return knownOuterKey ? "opened-neighbor" : "value";
     if (isHorizontalSpace(inner[0]) && !OUTER_FIELD_START_RE.test(inner.trimStart()) && !STRUCTURAL_GAP_CHAR_RE.test(inner)) {
-      return "opened-neighbor";
+      return knownOuterKey ? "opened-neighbor" : "value";
     }
+    return knownOuterKey || isValidOuterGapInner(inner, false, false, "encoded") ? "gap" : "value";
+  }
+  if (startsClosing && endsOpening && opensString && isValidOuterGapInner(inner, false, startsKey, "encoded")) {
     return "gap";
   }
-  if (startsClosing && endsOpening && opensString) return "gap";
   return "value";
 }
 function unclosedQuotedFallbackStart(text, innerStart, getEnclosingOpen, encoded = false) {
@@ -13015,6 +13100,90 @@ function hasGluedEncodedTail(text, pos) {
   }
   return true;
 }
+function extendGluedRawTail(text, start, openQuote, queryDelim, getEnclosingOpen, tracker, advanceTo, scanTail) {
+  let end = start;
+  let enclosingOpen;
+  let tailTracker;
+  const getTailTracker = () => {
+    if (tracker === void 0) return void 0;
+    if (tailTracker === void 0) {
+      const safeAdvance = Math.min(advanceTo, start);
+      if (tracker.cursor < safeAdvance) advanceQuoteTracker(tracker, text, safeAdvance);
+      tailTracker = { cursor: tracker.cursor, stack: tracker.stack.slice() };
+    }
+    return tailTracker;
+  };
+  while (end < text.length) {
+    if (hasGluedRawTail(text, end, queryDelim)) {
+      const nextEnd = scanTail(end, getTailTracker());
+      if (nextEnd <= end) break;
+      end = nextEnd;
+      continue;
+    }
+    if (text.startsWith(openQuote, end)) {
+      const afterQ = end + openQuote.length;
+      if (enclosingOpen === void 0) enclosingOpen = getEnclosingOpen();
+      if (enclosingOpen) {
+        if (queryDelim !== void 0 && (text[afterQ] === "&" || text[afterQ] === "#" || queryDelim === "encoded" && text[afterQ] === "%" && (hexPairAt(text, afterQ + 1) === "26" || hexPairAt(text, afterQ + 1) === "23") || hasGluedRawTail(text, afterQ, queryDelim))) {
+          end = afterQ;
+          continue;
+        }
+        break;
+      }
+      if (afterQ >= text.length || CLOSING_QUOTE_FOLLOW_RE.test(text[afterQ]) || text[afterQ] === "&" || text[afterQ] === "#" || openQuote.length > 1 && (text[afterQ] === '"' || text[afterQ] === "'") || text.startsWith(openQuote, afterQ) || hasGluedRawTail(text, afterQ, queryDelim)) {
+        end = afterQ;
+        continue;
+      }
+    }
+    break;
+  }
+  return end;
+}
+function extendGluedEncodedTail(text, start, quoteHex, scanTail) {
+  let end = start;
+  while (end < text.length) {
+    if (hasGluedEncodedTail(text, end)) {
+      const nextEnd = scanTail(end);
+      if (nextEnd <= end) break;
+      end = nextEnd;
+      continue;
+    }
+    if (text[end] === "%" && hexPairAt(text, end + 1) === quoteHex) {
+      const afterQ = end + 3;
+      const nextCh = text[afterQ];
+      const nextHex = nextCh === "%" ? hexPairAt(text, afterQ + 1) : void 0;
+      if (afterQ >= text.length || nextCh === "&" || nextCh === "#" || nextHex === "26" || nextHex === "23" || nextHex === quoteHex || hasGluedEncodedTail(text, afterQ)) {
+        end = afterQ;
+        continue;
+      }
+    }
+    break;
+  }
+  return end;
+}
+function isAlreadyRedactedQueryValue(text, valueStart, encoded) {
+  if (!text.startsWith("[hidden]", valueStart)) return false;
+  const after = valueStart + 8;
+  if (after >= text.length) return true;
+  const ch = text[after];
+  if (QUERY_VALUE_BREAK.test(ch) || ch === ")") return true;
+  if (ch === "," && isHorizontalSpace(text[after + 1])) return true;
+  if (encoded && ch === "%") {
+    const hex = hexPairAt(text, after + 1);
+    if (hex === "26" || hex === "23" || hex === "20" || hex === "09" || hex === "0a" || hex === "0d" || (hex === "22" || hex === "27") && isEncodedClosingFollow(text, after + 3)) {
+      return true;
+    }
+    if (hex === "2c") {
+      const afterComma = after + 3;
+      if (isHorizontalSpace(text[afterComma])) return true;
+      if (text[afterComma] === "%") {
+        const nextHex = hexPairAt(text, afterComma + 1);
+        if (nextHex === "20" || nextHex === "09") return true;
+      }
+    }
+  }
+  return false;
+}
 function scanQueryAuthParamValueEnd(text, valueStart, encoded, tracker, advanceTo = valueStart) {
   let valueEnd = valueStart;
   let parenDepth = 0;
@@ -13074,9 +13243,11 @@ function scanSingleQueryAuthParam(text, pos, encoded, getTracker) {
   }
   const valStart = skipQueryAuthSpaces(text, afterEq);
   if (valStart >= text.length) return -1;
+  const hasSpaceAfterEq = valStart > afterEq;
   const openQuote = readQuoteDelimiter(text, valStart);
   if (openQuote !== "") {
     const innerStart = valStart + openQuote.length;
+    if (startsWithQuotedKey(text, innerStart, openQuote, hasSpaceAfterEq)) return -1;
     const queryDelim = encoded ? "encoded" : "raw";
     let enclosingOpen;
     const getEnclosingOpen = () => {
@@ -13091,13 +13262,16 @@ function scanSingleQueryAuthParam(text, pos, encoded, getTracker) {
       const verdict = isClosedOuterQuoteGap(text, inner, quotedEnd.closeEnd, openQuote, getEnclosingOpen, queryDelim);
       if (verdict === "gap") return valStart;
       if (verdict === "value") {
-        if (hasGluedRawTail(text, quotedEnd.closeEnd, queryDelim)) {
-          return Math.max(
-            quotedEnd.closeEnd,
-            scanQueryAuthParamValueEnd(text, quotedEnd.closeEnd, encoded, getTracker?.(), pos)
-          );
-        }
-        return quotedEnd.closeEnd;
+        return extendGluedRawTail(
+          text,
+          quotedEnd.closeEnd,
+          openQuote,
+          queryDelim,
+          getEnclosingOpen,
+          getTracker?.(),
+          pos,
+          (tailPos, tailTracker) => scanQueryAuthParamValueEnd(text, tailPos, encoded, tailTracker, tailPos)
+        );
       }
     }
     const fallbackStart = unclosedQuotedFallbackStart(text, innerStart, getEnclosingOpen, false);
@@ -13109,19 +13283,19 @@ function scanSingleQueryAuthParam(text, pos, encoded, getTracker) {
     const quoteHex = hexPairAt(text, valStart + 1);
     if (quoteHex === "22" || quoteHex === "27") {
       const innerStart = valStart + 3;
+      if (startsWithEncodedQuotedKey(text, innerStart, quoteHex)) return -1;
       const quotedEnd = scanEncodedQuotedEnd(text, innerStart, quoteHex, encoded);
       if (quotedEnd !== void 0) {
         const inner = decodePercentGap(text.slice(innerStart, quotedEnd - 3));
         const verdict = isEncodedClosedOuterQuoteGap(text, inner, quotedEnd, quoteHex, encoded);
         if (verdict === "gap") return valStart;
         if (verdict === "value") {
-          if (hasGluedEncodedTail(text, quotedEnd)) {
-            return Math.max(
-              quotedEnd,
-              scanQueryAuthParamValueEnd(text, quotedEnd, encoded, getTracker?.(), pos)
-            );
-          }
-          return quotedEnd;
+          return extendGluedEncodedTail(
+            text,
+            quotedEnd,
+            quoteHex,
+            (tailPos) => scanQueryAuthParamValueEnd(text, tailPos, encoded, getTracker?.(), pos)
+          );
         }
       }
       const fallbackStart = unclosedQuotedFallbackStart(text, innerStart, () => false, true);
@@ -13130,10 +13304,13 @@ function scanSingleQueryAuthParam(text, pos, encoded, getTracker) {
       return unquotedEnd > fallbackStart ? unquotedEnd : valStart;
     }
   }
+  if (hasSpaceAfterEq) return -1;
+  if (startsWithNextHeader(text.slice(valStart, valStart + 48))) return -1;
   const ch = text[valStart];
   if (ch === "=" || ch === "," || ch === ";" || ch === ")" || ch === "]" || QUERY_VALUE_BREAK.test(ch)) return -1;
   const end = scanQueryAuthParamValueEnd(text, valStart, encoded, getTracker?.(), pos);
-  return end > valStart ? end : -1;
+  if (end <= valStart || text[end - 1] === ":") return -1;
+  return end;
 }
 function scanQueryAuthParamListEnd(text, start, encoded, tracker, advanceTo = start) {
   let paramTracker;
@@ -13182,13 +13359,16 @@ function scanQueryQuotedValueEnd(text, start, encoded, tracker, advanceTo = star
       const verdict = isClosedOuterQuoteGap(text, inner, quotedEnd.closeEnd, openQuote, getEnclosingOpen, queryDelim);
       if (verdict === "gap") return start;
       if (verdict === "value") {
-        if (hasGluedRawTail(text, quotedEnd.closeEnd, queryDelim)) {
-          return Math.max(
-            quotedEnd.closeEnd,
-            encoded ? scanEncodedQueryValueEnd(text, quotedEnd.closeEnd, tracker, advanceTo) : scanQueryValueEnd(text, quotedEnd.closeEnd, tracker, advanceTo)
-          );
-        }
-        return quotedEnd.closeEnd;
+        return extendGluedRawTail(
+          text,
+          quotedEnd.closeEnd,
+          openQuote,
+          queryDelim,
+          getEnclosingOpen,
+          tracker,
+          advanceTo,
+          (tailPos, tailTracker) => encoded ? scanEncodedQueryValueEnd(text, tailPos, tailTracker, tailPos) : scanQueryValueEnd(text, tailPos, tailTracker, tailPos)
+        );
       }
     }
     const fallbackStart = unclosedQuotedFallbackStart(text, innerStart, getEnclosingOpen, false);
@@ -13206,13 +13386,12 @@ function scanQueryQuotedValueEnd(text, start, encoded, tracker, advanceTo = star
         const verdict = isEncodedClosedOuterQuoteGap(text, inner, quotedEnd, quoteHex, encoded);
         if (verdict === "gap") return start;
         if (verdict === "value") {
-          if (hasGluedEncodedTail(text, quotedEnd)) {
-            return Math.max(
-              quotedEnd,
-              encoded ? scanEncodedQueryValueEnd(text, quotedEnd, tracker, advanceTo) : scanQueryValueEnd(text, quotedEnd, tracker, advanceTo)
-            );
-          }
-          return quotedEnd;
+          return extendGluedEncodedTail(
+            text,
+            quotedEnd,
+            quoteHex,
+            (tailPos) => encoded ? scanEncodedQueryValueEnd(text, tailPos, tracker, advanceTo) : scanQueryValueEnd(text, tailPos, tracker, advanceTo)
+          );
         }
       }
       const fallbackStart = unclosedQuotedFallbackStart(text, innerStart, () => false, true);
@@ -13246,7 +13425,8 @@ function scanQueryAuthValueEnd(text, valueStart, isAuthKey, encoded, tracker) {
     if (schemeLower === "bearer" || schemeLower === "basic" || isAuthKey && KNOWN_AUTH_SCHEMES.has(schemeLower)) {
       const afterSep = skipQueryAuthSpaces(text, schemeEnd);
       if (afterSep > schemeEnd) {
-        const payloadEnd = scanQueryAuthPayloadEnd(text, afterSep, isAuthKey, encoded, tracker, valueStart);
+        const allowParamList = isAuthKey || schemeLower === "bearer" || schemeLower === "basic";
+        const payloadEnd = scanQueryAuthPayloadEnd(text, afterSep, allowParamList, encoded, tracker, valueStart);
         if (payloadEnd > afterSep) return Math.max(baseEnd, payloadEnd);
       }
     }
@@ -13318,6 +13498,10 @@ function redactEncodedQueryCredentials(text) {
       continue;
     }
     const valueStart = skipEncodedWhitespace(text, afterEq);
+    if (isAlreadyRedactedQueryValue(text, valueStart, true)) {
+      i = valueStart + 8;
+      continue;
+    }
     const normalizedKey = normalizeSensitiveKey(key);
     const isAuthKey = normalizedKey === "authorization" || normalizedKey === "proxyauthorization";
     const valueEnd = scanQueryAuthValueEnd(text, valueStart, isAuthKey, true, tracker);
@@ -13371,6 +13555,11 @@ function redactQueryCredentials(text) {
       continue;
     }
     const valueStart = skipWhitespace(text, eqPos + 1);
+    if (isAlreadyRedactedQueryValue(text, valueStart, false)) {
+      keySpans.push([outPos(keyStart), outPos(eqPos + 1)]);
+      i = valueStart + 8;
+      continue;
+    }
     const normalizedKey = normalizeSensitiveKey(key);
     const isAuthKey = normalizedKey === "authorization" || normalizedKey === "proxyauthorization";
     const valueEnd = scanQueryAuthValueEnd(text, valueStart, isAuthKey, false, tracker);
@@ -13378,8 +13567,11 @@ function redactQueryCredentials(text) {
       keySpans.push([outPos(keyStart), outPos(eqPos + 1)]);
       out += text.slice(copied, valueStart) + "[hidden]";
       copied = valueEnd;
-    } else if (valueStart >= text.length || QUERY_VALUE_BREAK.test(text[valueStart]) || text[valueStart] === ")" || readQuoteDelimiter(text, valueStart) !== "") {
-      keySpans.push([outPos(keyStart), outPos(eqPos + 1)]);
+    } else {
+      const openQuote = readQuoteDelimiter(text, valueStart);
+      if (valueStart >= text.length || text[valueStart] === ")" || (openQuote !== "" ? isEnclosingQuoteAt(text, valueStart, openQuote, tracker, valueStart) : QUERY_VALUE_BREAK.test(text[valueStart]))) {
+        keySpans.push([outPos(keyStart), outPos(eqPos + 1)]);
+      }
     }
     i = valueEnd;
   }
@@ -13429,7 +13621,16 @@ function scanUnquotedKeyValueEnd(text, valueStart, isCookie, tracker, advanceTo 
           const verdict = isClosedOuterQuoteGap(text, inner, quotedEnd.closeEnd, openQuote, getEnclosingOpen);
           if (verdict === "gap") break;
           if (verdict === "value") {
-            valueEnd = quotedEnd.closeEnd;
+            valueEnd = extendGluedRawTail(
+              text,
+              quotedEnd.closeEnd,
+              openQuote,
+              void 0,
+              getEnclosingOpen,
+              cookieTracker ?? tracker,
+              cookieTracker !== void 0 ? valueEnd : advanceTo,
+              (tailPos, tailTracker) => scanUnquotedKeyValueEnd(text, tailPos, false, tailTracker, tailPos)
+            );
             continue;
           }
         }
@@ -13510,11 +13711,16 @@ function scanNestedQuotedValueEnd(text, quotePos, openQuote, tracker, advanceTo 
     const verdict = isClosedOuterQuoteGap(text, inner, quotedEnd.closeEnd, openQuote, getEnclosingOpen, queryDelim);
     if (verdict === "gap") return -1;
     if (verdict === "value") {
-      if (hasGluedRawTail(text, quotedEnd.closeEnd, queryDelim)) {
-        const tailEnd = queryDelim !== void 0 ? scanQueryAuthParamValueEnd(text, quotedEnd.closeEnd, queryDelim === "encoded", tracker, advanceTo) : scanUnquotedKeyValueEnd(text, quotedEnd.closeEnd, false, tracker, advanceTo);
-        return Math.max(quotedEnd.closeEnd, tailEnd);
-      }
-      return quotedEnd.closeEnd;
+      return extendGluedRawTail(
+        text,
+        quotedEnd.closeEnd,
+        openQuote,
+        queryDelim,
+        getEnclosingOpen,
+        tracker,
+        advanceTo,
+        (tailPos, tailTracker) => queryDelim !== void 0 ? scanQueryAuthParamValueEnd(text, tailPos, queryDelim === "encoded", tailTracker, tailPos) : scanUnquotedKeyValueEnd(text, tailPos, false, tailTracker, tailPos)
+      );
     }
   }
   const fallbackStart = unclosedQuotedFallbackStart(text, innerStart, getEnclosingOpen, false);
@@ -13525,16 +13731,22 @@ function scanNestedQuotedValueEnd(text, quotePos, openQuote, tracker, advanceTo 
 function scanSingleAuthParam(text, pos, getTracker) {
   const keyMatch = AUTH_PARAM_KEY_RE.exec(text.slice(pos, pos + 64));
   if (keyMatch === null) return -1;
+  const eqIdx = keyMatch[0].indexOf("=");
   const valStart = pos + keyMatch[0].length;
   if (valStart >= text.length) return -1;
+  const hasSpaceAfterEq = keyMatch[0].length > eqIdx + 1;
   const openQuote = readQuoteDelimiter(text, valStart);
   if (openQuote !== "") {
+    if (startsWithQuotedKey(text, valStart + openQuote.length, openQuote, hasSpaceAfterEq)) return -1;
     return scanNestedQuotedValueEnd(text, valStart, openQuote, getTracker?.(), pos);
   }
+  if (hasSpaceAfterEq) return -1;
+  if (startsWithNextHeader(text.slice(valStart, valStart + 48))) return -1;
   const ch = text[valStart];
   if (ch === "=" || KEY_VALUE_BREAK.test(ch) || ch === ";" || ch === ")" || ch === "]") return -1;
   const end = scanUnquotedKeyValueEnd(text, valStart, false, getTracker?.(), pos);
-  return end > valStart ? end : -1;
+  if (end <= valStart || text[end - 1] === ":") return -1;
+  return end;
 }
 function scanAuthParamListEnd(text, start, tracker, advanceTo = start) {
   let paramTracker;
@@ -13576,20 +13788,55 @@ function scanAuthPayloadEnd(text, start, tracker, advanceTo = start) {
   );
 }
 function scanKeyValueEnd(text, valueStart, openQuote, normalizedKey, tracker) {
+  const isCookie = normalizedKey === "cookie" || normalizedKey === "setcookie";
   if (openQuote !== "") {
+    const quotePos = valueStart - openQuote.length;
+    let enclosingOpen;
+    const getEnclosingOpen = () => {
+      if (enclosingOpen === void 0) {
+        enclosingOpen = isEnclosingQuoteAt(text, quotePos, openQuote, tracker, quotePos);
+      }
+      return enclosingOpen;
+    };
     const quotedEnd = scanQuotedEnd(text, valueStart, openQuote);
     if (quotedEnd !== void 0) {
       const inner = text.slice(valueStart, quotedEnd.valueEnd);
-      if (isClosedOuterQuoteGap(text, inner, quotedEnd.closeEnd, openQuote, () => false) !== "opened-neighbor") {
+      const verdict = isClosedOuterQuoteGap(text, inner, quotedEnd.closeEnd, openQuote, getEnclosingOpen);
+      if (verdict === "gap") {
+        return { valueEnd: valueStart, closeEnd: valueStart, quoted: false };
+      }
+      if (verdict === "value") {
+        if (hasGluedRawTail(text, quotedEnd.closeEnd)) {
+          const tailEnd = extendGluedRawTail(
+            text,
+            quotedEnd.closeEnd,
+            openQuote,
+            void 0,
+            getEnclosingOpen,
+            tracker,
+            quotePos,
+            (tailPos, tailTracker) => scanUnquotedKeyValueEnd(text, tailPos, false, tailTracker, tailPos)
+          );
+          if (tailEnd >= quotedEnd.closeEnd + openQuote.length && text.slice(tailEnd - openQuote.length, tailEnd) === openQuote) {
+            return { valueEnd: tailEnd - openQuote.length, closeEnd: tailEnd, quoted: true };
+          }
+          return { valueEnd: tailEnd, closeEnd: tailEnd, quoted: false };
+        }
         return { valueEnd: quotedEnd.valueEnd, closeEnd: quotedEnd.closeEnd, quoted: true };
       }
+    } else {
+      const fallbackStart = unclosedQuotedFallbackStart(text, valueStart, getEnclosingOpen, false);
+      if (fallbackStart === -1) {
+        return { valueEnd: valueStart, closeEnd: valueStart, quoted: false };
+      }
+      const valueEnd2 = scanUnquotedKeyValueEnd(text, fallbackStart, isCookie, tracker, valueStart);
+      return valueEnd2 > fallbackStart ? { valueEnd: valueEnd2, closeEnd: valueEnd2, quoted: false } : { valueEnd: valueStart, closeEnd: valueStart, quoted: false };
     }
   }
-  const isCookie = normalizedKey === "cookie" || normalizedKey === "setcookie";
   const valueEnd = scanUnquotedKeyValueEnd(text, valueStart, isCookie, tracker, valueStart);
   return { valueEnd, closeEnd: valueEnd, quoted: false };
 }
-var NESTED_ASSIGNMENT_PREFIX_RE = /[ \t\u00A0]*[A-Za-z][A-Za-z0-9_.-]{0,40}[ \t\u00A0]*[:=][ \t\u00A0]*/y;
+var NESTED_ASSIGNMENT_PREFIX_RE = /[ \t\u00A0]*([A-Za-z][A-Za-z0-9_.-]{0,40})[ \t\u00A0]*[:=][ \t\u00A0]*/y;
 function scanNestedQuotedAssignmentEnd(text, start, tracker, advanceTo = start, queryDelim) {
   NESTED_ASSIGNMENT_PREFIX_RE.lastIndex = start;
   const prefix = NESTED_ASSIGNMENT_PREFIX_RE.exec(text);
@@ -13597,16 +13844,36 @@ function scanNestedQuotedAssignmentEnd(text, start, tracker, advanceTo = start, 
   const quotePos = start + prefix[0].length;
   const openQuote = readQuoteDelimiter(text, quotePos);
   if (openQuote === "") return -1;
+  const sepIdx = Math.max(prefix[0].indexOf("="), prefix[0].indexOf(":"));
+  const hasSpaceAfterSep = prefix[0].length > sepIdx + 1;
+  if (startsWithQuotedKey(text, quotePos + openQuote.length, openQuote, hasSpaceAfterSep)) return -1;
   return scanNestedQuotedValueEnd(text, quotePos, openQuote, tracker, advanceTo, queryDelim);
 }
-var BEARER_PREFIX_RE = /\b(?:Bearer|Basic)(?:[ \t\u00A0]|%20|\+)+/gi;
+var BEARER_PREFIX_RE = /(?:(?<![A-Za-z0-9_])|(?<=%(?:3[DdAa]|20|09|0[AaDd]|22|27)))(?:Bearer|Basic)(?:[ \t\u00A0]|%20|\+)+/gi;
 var RAW_AUTH_QUERY_PREFIX_RE = /(?:[?&#]|&amp;)(?:proxy[-_]?)?authorization[ \t\u00A0]*=[ \t\u00A0]*$/i;
 var ENCODED_AUTH_QUERY_PREFIX_RE = /%(?:3[Ff]|26|23)(?:amp(?:%3[Bb]|;))?(?:proxy(?:[-_]|%5[Ff]|%2[Dd])?)?authorization(?:[ \t\u00A0]|%20|%09|%0[AaDd])*%3[Dd](?:[ \t\u00A0]|%20|%09|%0[AaDd])*$/i;
 var AUTH_HEADER_PREFIX_RE = /(?:^|[\s,{(["'])((?:\\{0,3}["'])?)(?:proxy[-_]?)?authorization\1[ \t\u00A0]*[:=][ \t\u00A0]*(?:\\{0,3}["'])?$/i;
-function scanBearerQuotedAssignmentListEnd(text, start, querySep, tracker) {
-  const queryDelim = querySep ? "raw" : void 0;
-  let end = scanNestedQuotedAssignmentEnd(text, start, tracker, start, queryDelim);
-  if (end <= start) return -1;
+function scanSingleEncodedQuotedAuthParam(text, pos, getTracker) {
+  const nameMatch = AUTH_PARAM_NAME_RE.exec(text.slice(pos, pos + 48));
+  if (nameMatch === null) return -1;
+  const eqPos = skipQueryAuthSpaces(text, pos + nameMatch[0].length);
+  let afterEq;
+  if (text[eqPos] === "=") {
+    afterEq = eqPos + 1;
+  } else if (text[eqPos] === "%" && hexPairAt(text, eqPos + 1) === "3d") {
+    afterEq = eqPos + 3;
+  } else {
+    return -1;
+  }
+  const valStart = skipQueryAuthSpaces(text, afterEq);
+  if (valStart >= text.length) return -1;
+  const hasRawQuote = readQuoteDelimiter(text, valStart) !== "";
+  const hasEncodedQuote = text[valStart] === "%" && (hexPairAt(text, valStart + 1) === "22" || hexPairAt(text, valStart + 1) === "27");
+  if (!hasRawQuote && !hasEncodedQuote) return -1;
+  return scanSingleQueryAuthParam(text, pos, true, getTracker);
+}
+function scanBearerQuotedAssignmentListEnd(text, start, querySep, tracker, encoded = false) {
+  const queryDelim = querySep ? encoded ? "encoded" : "raw" : void 0;
   let listTracker;
   const getListTracker = () => {
     if (listTracker === void 0) {
@@ -13615,8 +13882,16 @@ function scanBearerQuotedAssignmentListEnd(text, start, querySep, tracker) {
     }
     return listTracker;
   };
-  while (end < text.length) {
-    let next = end;
+  let end = scanNestedQuotedAssignmentEnd(text, start, tracker, start, queryDelim);
+  if (end <= start && encoded) {
+    end = scanSingleEncodedQuotedAuthParam(text, start, getListTracker);
+  }
+  if (end <= start) return -1;
+  let committedEnd = end;
+  let cursor = end;
+  let skippedNonAuth = 0;
+  while (cursor < text.length) {
+    let next = cursor;
     if (querySep) {
       next = skipQueryAuthSpaces(text, next);
     } else {
@@ -13634,20 +13909,23 @@ function scanBearerQuotedAssignmentListEnd(text, start, querySep, tracker) {
     } else {
       while (isHorizontalSpace(text[next])) next += 1;
     }
+    const nameMatch = AUTH_PARAM_NAME_RE.exec(text.slice(next, next + 48));
+    const keyName = nameMatch?.[0];
     let nextEnd = scanNestedQuotedAssignmentEnd(text, next, getListTracker(), next, queryDelim);
     if (nextEnd <= next) {
-      const keyMatch = (querySep ? AUTH_PARAM_NAME_RE : AUTH_PARAM_KEY_RE).exec(text.slice(next, next + 64));
-      if (keyMatch !== null) {
-        const keyName = querySep ? keyMatch[0] : keyMatch[1];
-        if (!UNQUOTED_NON_AUTH_KEYS.has(normalizeSensitiveKey(keyName))) {
-          nextEnd = querySep ? scanSingleQueryAuthParam(text, next, false, getListTracker) : scanSingleAuthParam(text, next, getListTracker);
-        }
-      }
+      nextEnd = querySep ? scanSingleQueryAuthParam(text, next, encoded, getListTracker) : scanSingleAuthParam(text, next, getListTracker);
     }
     if (nextEnd <= next) break;
-    end = nextEnd;
+    cursor = nextEnd;
+    if (keyName !== void 0 && UNQUOTED_NON_AUTH_KEYS.has(normalizeSensitiveKey(keyName))) {
+      skippedNonAuth += 1;
+      if (skippedNonAuth > 4) break;
+      continue;
+    }
+    skippedNonAuth = 0;
+    committedEnd = cursor;
   }
-  return end;
+  return committedEnd;
 }
 function redactBearerNestedAssignments(text) {
   BEARER_PREFIX_RE.lastIndex = 0;
@@ -13657,25 +13935,26 @@ function redactBearerNestedAssignments(text) {
   for (let match = BEARER_PREFIX_RE.exec(text); match !== null; match = BEARER_PREFIX_RE.exec(text)) {
     const start = match.index + match[0].length;
     const leftSlice = text.slice(Math.max(0, match.index - 80), match.index);
-    const querySep = match[0].includes("+") || match[0].includes("%");
+    const hasPercentSep = match[0].includes("%");
+    const querySep = match[0].includes("+") || hasPercentSep;
     let end;
     if (RAW_AUTH_QUERY_PREFIX_RE.test(leftSlice)) {
       end = Math.max(
         scanQueryAuthParamListEnd(text, start, false, tracker, start),
-        scanBearerQuotedAssignmentListEnd(text, start, true, tracker)
+        scanBearerQuotedAssignmentListEnd(text, start, true, tracker, hasPercentSep)
       );
     } else if (ENCODED_AUTH_QUERY_PREFIX_RE.test(leftSlice)) {
       end = Math.max(
         scanQueryAuthParamListEnd(text, start, true, tracker, start),
-        scanBearerQuotedAssignmentListEnd(text, start, true, tracker)
+        scanBearerQuotedAssignmentListEnd(text, start, true, tracker, true)
       );
     } else if (AUTH_HEADER_PREFIX_RE.test(leftSlice)) {
       end = Math.max(
         scanAuthParamListEnd(text, start, tracker, start),
-        scanBearerQuotedAssignmentListEnd(text, start, querySep, tracker)
+        scanBearerQuotedAssignmentListEnd(text, start, querySep, tracker, hasPercentSep)
       );
     } else {
-      end = scanBearerQuotedAssignmentListEnd(text, start, querySep, tracker);
+      end = scanBearerQuotedAssignmentListEnd(text, start, querySep, tracker, hasPercentSep);
     }
     if (end <= start) continue;
     out += text.slice(copied, match.index) + match[0] + "[hidden]";
@@ -13705,14 +13984,53 @@ function redactKeyValueCredentials(text, keySpans, preserveSchemeBeforeNewline =
       KEY_VALUE_CANDIDATE_RE.lastIndex = valueStart;
       continue;
     }
-    const scanned = scanKeyValueEnd(text, valueStart, openQuote, normalizedKey, tracker);
-    let valueEnd = scanned.valueEnd;
-    const quoted = scanned.quoted;
-    if (valueEnd === valueStart) {
-      if (quoted) KEY_VALUE_CANDIDATE_RE.lastIndex = scanned.closeEnd;
-      continue;
-    }
     let authSchemePrefix = "";
+    let valueEnd = valueStart;
+    let quoted = false;
+    let scannedCloseEnd = valueStart;
+    if (openQuote === "" && isAuthHeader && (text[valueStart] === "\n" || text[valueStart] === "\r")) {
+      const afterNl = text[valueStart] === "\r" && text[valueStart + 1] === "\n" ? valueStart + 2 : valueStart + 1;
+      let foldStart = afterNl;
+      while (isHorizontalSpace(text[foldStart])) foldStart += 1;
+      const hasIndent = foldStart > afterNl;
+      if (foldStart < text.length && text[foldStart] !== "\n" && text[foldStart] !== "\r" && !startsWithNextHeader(text.slice(foldStart, foldStart + 48))) {
+        const foldWordEnd = scanUnquotedKeyValueEnd(text, foldStart, false, tracker, foldStart);
+        const foldWordRaw = text.slice(foldStart, foldWordEnd);
+        const foldWord = foldWordRaw.toLowerCase();
+        if (foldWordEnd > foldStart && foldWord !== "[hidden]") {
+          if (KNOWN_AUTH_SCHEMES.has(foldWord) || hasIndent && AUTH_SCHEME_TOKEN_RE.test(foldWordRaw)) {
+            let afterFoldSpace = foldWordEnd;
+            while (isHorizontalSpace(text[afterFoldSpace])) afterFoldSpace += 1;
+            if (afterFoldSpace > foldWordEnd && !startsWithNextHeader(text.slice(afterFoldSpace, afterFoldSpace + 48))) {
+              const nextEnd = scanAuthPayloadEnd(text, afterFoldSpace, tracker, foldStart);
+              if (nextEnd > afterFoldSpace) {
+                authSchemePrefix = KNOWN_AUTH_SCHEMES.has(foldWord) ? text.slice(valueStart, afterFoldSpace) : text.slice(valueStart, foldStart);
+                valueEnd = nextEnd;
+                scannedCloseEnd = nextEnd;
+              }
+            }
+          }
+          if (valueEnd === valueStart && hasIndent && !KNOWN_AUTH_SCHEMES.has(foldWord)) {
+            authSchemePrefix = text.slice(valueStart, foldStart);
+            valueEnd = foldWordEnd;
+            scannedCloseEnd = foldWordEnd;
+          }
+        }
+      }
+      if (valueEnd === valueStart) {
+        KEY_VALUE_CANDIDATE_RE.lastIndex = valueStart;
+        continue;
+      }
+    } else {
+      const scanned = scanKeyValueEnd(text, valueStart, openQuote, normalizedKey, tracker);
+      valueEnd = scanned.valueEnd;
+      quoted = scanned.quoted;
+      scannedCloseEnd = scanned.closeEnd;
+      if (valueEnd === valueStart) {
+        if (quoted) KEY_VALUE_CANDIDATE_RE.lastIndex = scannedCloseEnd;
+        continue;
+      }
+    }
     if (quoted) {
       const quotedRaw = text.slice(valueStart, valueEnd);
       const schemeMatch = QUOTED_AUTH_SCHEME_RE.exec(quotedRaw);
@@ -13722,17 +14040,47 @@ function redactKeyValueCredentials(text, keySpans, preserveSchemeBeforeNewline =
           authSchemePrefix = schemeMatch[0];
         }
       }
-    } else {
+    } else if (authSchemePrefix === "") {
       const firstWordRaw = text.slice(valueStart, valueEnd);
       const firstWord = firstWordRaw.toLowerCase();
       const hasSpaceAfter = isHorizontalSpace(text[valueEnd]);
-      if (preserveSchemeBeforeNewline && !hasSpaceAfter && (text[valueEnd] === "\n" || text[valueEnd] === "\r") && (firstWord === "bearer" || firstWord === "basic" || isAuthHeader && KNOWN_AUTH_SCHEMES.has(firstWord))) {
-        KEY_VALUE_CANDIDATE_RE.lastIndex = valueEnd;
-        continue;
+      let afterSpace = valueEnd;
+      while (isHorizontalSpace(text[afterSpace])) afterSpace += 1;
+      const isAuthSchemeWord = firstWord === "bearer" || firstWord === "basic" || isAuthHeader && (KNOWN_AUTH_SCHEMES.has(firstWord) || AUTH_SCHEME_TOKEN_RE.test(firstWordRaw));
+      if (firstWord !== "[hidden]" && isAuthSchemeWord && (text[afterSpace] === "\n" || text[afterSpace] === "\r")) {
+        const afterNl = text[afterSpace] === "\r" && text[afterSpace + 1] === "\n" ? afterSpace + 2 : afterSpace + 1;
+        let contStart = afterNl;
+        while (isHorizontalSpace(text[contStart])) contStart += 1;
+        const nextIsHeader = startsWithNextHeader(text.slice(contStart, contStart + 48));
+        if (contStart > afterNl && contStart < text.length && text[contStart] !== "\n" && text[contStart] !== "\r" && !nextIsHeader) {
+          let nextEnd;
+          if (isAuthHeader) {
+            nextEnd = scanAuthPayloadEnd(text, contStart, tracker, contStart);
+          } else {
+            const contQuote = readQuoteDelimiter(text, contStart);
+            if (contQuote !== "") {
+              const nestedEnd = scanNestedQuotedValueEnd(text, contStart, contQuote, tracker, contStart);
+              nextEnd = nestedEnd > contStart ? nestedEnd : contStart;
+            } else {
+              nextEnd = Math.max(
+                scanUnquotedKeyValueEnd(text, contStart, false, tracker, contStart),
+                scanNestedQuotedAssignmentEnd(text, contStart, tracker, contStart)
+              );
+            }
+          }
+          if (nextEnd > contStart) {
+            if (firstWord === "bearer" || firstWord === "basic" || isAuthHeader && KNOWN_AUTH_SCHEMES.has(firstWord)) {
+              authSchemePrefix = text.slice(valueStart, contStart);
+            }
+            valueEnd = nextEnd;
+          }
+        }
+        if (valueEnd === valueStart + firstWordRaw.length && preserveSchemeBeforeNewline && !nextIsHeader) {
+          KEY_VALUE_CANDIDATE_RE.lastIndex = afterSpace;
+          continue;
+        }
       }
-      if (hasSpaceAfter && firstWord !== "[hidden]") {
-        let afterSpace = valueEnd;
-        while (isHorizontalSpace(text[afterSpace])) afterSpace += 1;
+      if (authSchemePrefix === "" && hasSpaceAfter && firstWord !== "[hidden]") {
         const isNextHeader = startsWithNextHeader(text.slice(afterSpace, afterSpace + 48));
         if (!isNextHeader) {
           if (firstWord === "bearer" || firstWord === "basic" || isAuthHeader && KNOWN_AUTH_SCHEMES.has(firstWord)) {
@@ -13789,7 +14137,7 @@ function redactKeyValueCredentials(text, keySpans, preserveSchemeBeforeNewline =
       }
     }
     const rawValue = text.slice(valueStart, valueEnd);
-    const nextIndex = quoted ? scanned.closeEnd : valueEnd;
+    const nextIndex = quoted ? scannedCloseEnd : valueEnd;
     if (ALREADY_REDACTED_VALUE_RE.test(rawValue) || authSchemePrefix !== "" && rawValue.slice(authSchemePrefix.length) === "[hidden]") {
       KEY_VALUE_CANDIDATE_RE.lastIndex = nextIndex;
       continue;

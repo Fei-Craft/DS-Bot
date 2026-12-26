@@ -2253,6 +2253,70 @@ test('sanitizeSocketDiagnosticText redacts nested quoted assignments without swa
     ['password: token="" api_key="API_SECRET"', ['API_SECRET'], 'password: [hidden] api_key="[hidden]"'],
     ['Authorization: Bearer id="", sig="SIG_SECRET"', ['SIG_SECRET'], 'Authorization: Bearer [hidden]'],
     ['{"url": "https://x/?authorization=Digest username=\\"alice\\", realm=", "api_key": "SUPER_SECRET"}', ['alice', 'SUPER_SECRET'], '{"url": "https://x/?authorization=[hidden]", "api_key": "[hidden]"}'],
+    // Folded Authorization headers (Devin RED + P2-1/P2-4).
+    ['Authorization: Bearer \n SECRET', ['SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer \nSECRET', ['SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer\n  SUPER_SECRET_TOKEN', ['SUPER_SECRET_TOKEN'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer \n  SUPER_SECRET_TOKEN', ['SUPER_SECRET_TOKEN'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Token\n  SUPER_SECRET_TOKEN', ['SUPER_SECRET_TOKEN'], 'Authorization: Token [hidden]'],
+    ['Authorization: CustomScheme \n  SUPER_SECRET_TOKEN', ['SUPER_SECRET_TOKEN'], 'Authorization: [hidden]'],
+    ['Authorization:\nBearer "MY_SECRET"', ['MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization:\r\n  Bearer "MY_SECRET"', ['MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization:\n  SUPER_SECRET_TOKEN', ['SUPER_SECRET_TOKEN'], 'Authorization: [hidden]'],
+    ['Proxy-Authorization: Basic\n  Ym9iOnNlY3JldDE=', ['Ym9iOnNlY3JldDE='], 'Proxy-Authorization: Basic [hidden]'],
+    ['Authorization: Bearer\nX-Api-Key: supersecret123', ['supersecret123'], 'Authorization: [hidden] X-Api-Key: [hidden]'],
+    // Base64 single-'=' tokens must not be misparsed as auth-params (P1-2 + Devin Yellow).
+    ['Authorization: Basic ZGVtbzpwd2Q= rejected by proxy', ['ZGVtbzpwd2Q='], 'Authorization: Basic [hidden] rejected by proxy'],
+    ['Authorization: Basic Ym9iOnNlY3JldDE= api_key="SUPER_SECRET"', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], 'Authorization: Basic [hidden] api_key="[hidden]"'],
+    ['Authorization: Basic Ym9iOnNlY3JldDE= X-Api-Key: MY_API_KEY_999', ['Ym9iOnNlY3JldDE=', 'MY_API_KEY_999'], 'Authorization: Basic [hidden] X-Api-Key: [hidden]'],
+    ['Authorization: Basic Ym9iOnNlY3JldDE= Cookie: session="MY_COOKIE"', ['Ym9iOnNlY3JldDE=', 'MY_COOKIE'], 'Authorization: Basic [hidden] Cookie: [hidden]'],
+    ['Authorization: Basic Ym9iOnNlY3JldDE= Authorization: Token MY_OTHER_SECRET', ['Ym9iOnNlY3JldDE=', 'MY_OTHER_SECRET'], 'Authorization: Basic [hidden] Authorization: Token [hidden]'],
+    ['Authorization: Basic Ym9iOnNlY3JldDE= Proxy-Authorization: Digest username="alice", response="DEAD_BEEF"', ['Ym9iOnNlY3JldDE=', 'alice', 'DEAD_BEEF'], 'Authorization: Basic [hidden] Proxy-Authorization: Digest [hidden]'],
+    ['Authorization: Bearer AbCdEfGh1234567= password="MY_PASSWORD"', ['AbCdEfGh1234567=', 'MY_PASSWORD'], 'Authorization: Bearer [hidden] password="[hidden]"'],
+    ['https://example.com/?authorization=Basic+Ym9iOnNlY3JldDE=+api_key="SUPER_SECRET"', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], 'https://example.com/?authorization=[hidden]'],
+    ['https://example.com/?authorization=Basic%20Ym9iOnNlY3JldDE=%20api_key="SUPER_SECRET"', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], 'https://example.com/?authorization=[hidden]'],
+    ['https://example.com/?x=Basic+Ym9iOnNlY3JldDE=+api_key="SUPER_SECRET"&ok=1', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], 'https://example.com/?x=Basic+[hidden]+api_key="[hidden]"&ok=1'],
+    ['Basic Ym9iOnNlY3JldDE= "password": "SUPER_SECRET"', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], 'Basic [hidden] "password": "[hidden]"'],
+    ['Authorization: Basic Ym9iOnNlY3JldDE= "api_key"="SUPER_SECRET"', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], 'Authorization: Basic [hidden] "api_key"="[hidden]"'],
+    // scanKeyValueEnd outer-quote gap handling (P1-1).
+    ['{"msg": "failed token=", "password": "SECRET1"}', ['SECRET1'], '{"msg": "failed token=", "password": "[hidden]"}'],
+    ['detail="token=" password="SECRET2"', ['SECRET2'], 'detail="token=" password="[hidden]"'],
+    ['{"msg": "failed token=\\"", "password": "SECRET3"}', ['SECRET3'], '{"msg": "failed token=\\"", "password": "[hidden]"}'],
+    ['{"msg": "failed token=\\", \\"password\\": \\"SECRET3\\""}', ['SECRET3'], '{"msg": "failed token=\\", \\"password\\": \\"[hidden]\\""}'],
+    // Punctuation-bounded Base64 / quoted query / malformed inner quotes / idempotency (P1-3, P1-4, P2-2, P2-5).
+    ['https://x/?token="+abc123def="x"', ['abc123def'], 'https://x/?token=[hidden]'],
+    ['https://x/?token="/abc123def="x"', ['abc123def'], 'https://x/?token=[hidden]'],
+    ['Authorization: Digest realm="r", response="+abc123def="x"', ['abc123def'], 'Authorization: Digest [hidden]'],
+    ['Authorization: Bearer id="k1", sig="/abc123def="x"', ['k1', 'abc123def'], 'Authorization: Bearer [hidden]'],
+    ['password: foo="+abc123def="x"', ['abc123def'], 'password: [hidden]'],
+    ['https://x/?token=",SECRET,""&ok=1', ['SECRET'], 'https://x/?token=[hidden]&ok=1'],
+    ['https://x/?token=",foo="MY_REAL_SECRET"&ok=1', ['MY_REAL_SECRET'], 'https://x/?token=[hidden]&ok=1'],
+    ['next=https%3A%2F%2Fx%2F%3Ftoken%3D%22%20SECRET%20%22%22%26ok%3D1', ['SECRET'], 'next=https%3A%2F%2Fx%2F%3Ftoken%3D[hidden]%26ok%3D1'],
+    ['next=https%3A%2F%2Fx%2F%3Ftoken%3D%22%2CSECRET%2C%22%22%26ok%3D1', ['SECRET'], 'next=https%3A%2F%2Fx%2F%3Ftoken%3D[hidden]%26ok%3D1'],
+    ['next=https%3A%2F%2Fx%2F%3Ftoken%3D%22%2Cfoo%3D%22MY_REAL_SECRET%22%26ok%3D1', ['MY_REAL_SECRET'], 'next=https%3A%2F%2Fx%2F%3Ftoken%3D[hidden]%26ok%3D1'],
+    ['next=https%3A%2F%2Fx%2F%3Ftoken%3D%22%2C%20%22SECRET%22%26ok%3D1', ['SECRET'], 'next=https%3A%2F%2Fx%2F%3Ftoken%3D[hidden]%26ok%3D1'],
+    ['password="foo bar="MY_SECRET""', ['foo', 'MY_SECRET'], 'password="[hidden]"'],
+    ['password="foo bar="MY_SECRET"" status=500', ['foo', 'MY_SECRET'], 'password="[hidden]" status=500'],
+    ['password="realm="MY_SECRET""', ['realm', 'MY_SECRET'], 'password="[hidden]"'],
+    ['password="a, b="MY_SECRET""', ['MY_SECRET'], 'password="[hidden]"'],
+    ['password: token=" foo="MY_REAL_SECRET"', ['MY_REAL_SECRET'], 'password: [hidden]'],
+    ['Cookie: a=",foo="SECRET""; b=OK', ['SECRET', 'b=OK'], 'Cookie: [hidden]'],
+    ['Authorization: Digest username="alice", response=",foo="SECRET""', ['alice', 'SECRET'], 'Authorization: Digest [hidden]'],
+    ['next=https%3A%2F%2Fx%2F%3Ftoken%3D%22%20SECRET%22%22%26ok%3D1', ['SECRET'], 'next=https%3A%2F%2Fx%2F%3Ftoken%3D[hidden]%26ok%3D1'],
+    ['next=https%3A%2F%2Fx%2F%3Ftoken%3D%22%20MY_REAL_SECRET%20%22%22a%26ok%3D1', ['MY_REAL_SECRET'], 'next=https%3A%2F%2Fx%2F%3Ftoken%3D[hidden]%26ok%3D1'],
+    ['next=https%3A%2F%2Fx%2F%3Fauthorization%3DBearer%20%22%20SECRET%22%2C%20%22x%22%26ok%3D1', ['SECRET'], 'next=https%3A%2F%2Fx%2F%3Fauthorization%3D[hidden]%2C%20%22x%22%26ok%3D1'],
+    ['https://x/?token=%22%20SECRET%20%22%22x&ok=1', ['SECRET'], 'https://x/?token=[hidden]&ok=1'],
+    // Percent-encoded Bearer%20 non-Authorization params & UNQUOTED_NON_AUTH_KEYS consistency (P1-5, P2-3).
+    ['next=https%3A%2F%2Fx%2F%3Ftoken%3DBearer%20id%3D%22k1%22%2C%20sig%3D%22MY_SECRET%22', ['k1', 'MY_SECRET'], 'next=https%3A%2F%2Fx%2F%3Ftoken%3D[hidden]'],
+    ['next=https%3A%2F%2Fx%2F%3Fauth%3DBearer%20id%3D%22k1%22%2C%20sig%3D%22MY_SECRET%22', ['k1', 'MY_SECRET'], 'next=https%3A%2F%2Fx%2F%3Fauth%3D[hidden]'],
+    ['next=https%3A%2F%2Fx%2F%3Ftoken%3DBearer%20id%3D%22k1%22%2C%20code%3D401%2C%20sig%3D%22MY_SECRET%22%26ok%3D1', ['k1', 'MY_SECRET'], 'next=https%3A%2F%2Fx%2F%3Ftoken%3D[hidden]%26ok%3D1'],
+    ['detail="Bearer%20id=%22k1%22%2C%20sig=%22MY_SECRET%22"', ['k1', 'MY_SECRET'], 'detail="Bearer%20[hidden]"'],
+    ['Bearer id="k1", code=401, sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Bearer [hidden]'],
+    ['Bearer id="k1", error=invalid, sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Bearer [hidden]'],
+    ['detail="Bearer id=\\"k1\\", code=401, sig=\\"MY_SECRET\\""', ['k1', 'MY_SECRET'], 'detail="Bearer [hidden]"'],
+    ['https://example.com/?x=Bearer+id="k1",+code=401,+sig="MY_SECRET"&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
+    ['Bearer a="1", detail="Bad Gateway"', ['"1"'], 'Bearer [hidden], detail="Bad Gateway"'],
+    ['Bearer id="k1", code=401, status=500', ['k1'], 'Bearer [hidden], code=401, status=500'],
     ['non-credential detail="foo" and status=500', [], 'non-credential detail="foo" and status=500'],
   ]
   for (const [input, forbidden, expected] of cases) {
@@ -2283,6 +2347,8 @@ test('sanitizeSocketDiagnosticText redacts nested quoted assignments without swa
   sanitizeSocketDiagnosticText(`https://x/?token=" 987654 "abc&`.repeat(3_000), 1024)
   sanitizeSocketDiagnosticText(`["Basic a=", 502, " `.repeat(5_000), 1024)
   sanitizeSocketDiagnosticText(`password: a=\\" password: b=\\\\\\" `.repeat(3_000), 1024)
+  sanitizeSocketDiagnosticText(`https://x/?token=" a ""`.repeat(5_000), 1024)
+  sanitizeSocketDiagnosticText(`Bearer id="k1", ${'code=401, '.repeat(5_000)}`, 1024)
   const elapsed = performance.now() - started
   assert.ok(elapsed < 500, `nested quoted assignment redaction must run in linear time (<500ms), took ${elapsed.toFixed(1)}ms`)
 })
