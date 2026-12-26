@@ -560,8 +560,14 @@ export function createBackupScheduler({
       })
       saveQueue = recordRun.catch(() => {})
       await recordRun
-      if (normalizedTrigger === 'scheduled' && config.schedule.enabled) {
-        reconcileSchedule()
+      if (normalizedTrigger === 'scheduled' || pendingTimerKind === 'retry' || pendingTimerKind === 'defer' || pendingRetryKind !== null) {
+        pendingRetryDelayMs = null
+        pendingRetryKind = null
+        if (config.schedule.enabled) {
+          reconcileSchedule()
+        } else {
+          clearTimer()
+        }
       }
 
       return {

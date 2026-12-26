@@ -3079,6 +3079,98 @@ test('saveConfig rolls back secret even when writeSecret/deleteSecret fails afte
   }
 })
 
+test('manual backup success immediately reconciles pending retry and defer timers', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-sched-manual-reconcile-'))
+  try {
+    writeFileSync(join(home, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+    const now = Date.UTC(2026, 4, 5, 10, 0, 0)
+    let readOnly = false
+    let failRemote = true
+    const scheduler = createBackupScheduler({
+      home,
+      isReadOnly: () => readOnly,
+      retryDelaysMs: [5_000],
+      deferDelayMs: 4_000,
+      nowFn: () => now,
+      fetchImpl: async (url, init) => {
+        if (failRemote) throw new Error('simulated webdav outage')
+        const method = init?.method ?? 'GET'
+        if (method === 'PUT' || method === 'MKCOL') return new Response(null, { status: 201 })
+        if (method === 'PROPFIND') {
+          return new Response('<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"></d:multistatus>', { status: 207 })
+        }
+        return new Response(null, { status: 200 })
+      },
+    })
+    await scheduler.saveConfig({
+      target: 'webdav',
+      webdav: { url: 'https://dav.example.com/backups/', username: 'u' },
+      schedule: { enabled: true, interval: 'daily', anchorHour: 2, anchorMinute: 0 },
+    })
+
+    // 1. Scheduled backup fails -> arms 5s retry timer.
+    await assert.rejects(() => scheduler.runBackup({ trigger: 'scheduled' }), /simulated webdav outage/)
+    assert.equal(scheduler.status().scheduler.consecutiveFailures, 1)
+    assert.equal(scheduler.status().scheduler.nextRunAt, now + 5_000)
+
+    // Manual backup succeeds -> resets failures AND replaces pending retry timer with anchored schedule.
+    failRemote = false
+    const manualAfterRetry = await scheduler.runBackup({ trigger: 'manual' })
+    assert.equal(manualAfterRetry.ok, true)
+    assert.equal(scheduler.status().scheduler.consecutiveFailures, 0)
+    assert.ok(
+      scheduler.status().scheduler.nextRunAt > now + 60_000,
+      `expected retry timer to be replaced by anchored schedule, got nextRunAt=${scheduler.status().scheduler.nextRunAt}`,
+    )
+
+    // 2. Scheduled backup defers -> arms 4s defer timer.
+    readOnly = true
+    const deferred = await scheduler.runBackup({ trigger: 'scheduled' })
+    assert.equal(deferred.deferred, true)
+    assert.equal(scheduler.status().scheduler.nextRunAt, now + 4_000)
+
+    // Manual backup succeeds once writable -> replaces pending defer timer with anchored schedule.
+    readOnly = false
+    const manualAfterDefer = await scheduler.runBackup({ trigger: 'manual' })
+    assert.equal(manualAfterDefer.ok, true)
+    assert.ok(
+      scheduler.status().scheduler.nextRunAt > now + 60_000,
+      `expected defer timer to be replaced by anchored schedule, got nextRunAt=${scheduler.status().scheduler.nextRunAt}`,
+    )
+
+    scheduler.dispose()
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('readZipFile and readZipBuffer reject central directory entries whose variable fields exceed central directory bounds', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-zip-cd-bounds-'))
+  try {
+    const valid = createZipBuffer([{ name: 'note.txt', data: Buffer.from('hello') }])
+    const eocdOffset = valid.length - 22
+    const centralOffset = valid.readUInt32LE(eocdOffset + 16)
+
+    // Inflate commentLen on the last central directory entry so 46 + nameLen + extraLen + commentLen > centralSize.
+    const corrupt = Buffer.from(valid)
+    corrupt.writeUInt16LE(10, centralOffset + 32)
+
+    assert.throws(
+      () => readZipBuffer(corrupt),
+      /truncated central directory entry/i,
+    )
+
+    const zipPath = join(dir, 'corrupt-cd.zip')
+    writeFileSync(zipPath, corrupt)
+    await assert.rejects(
+      () => readZipFile(zipPath),
+      /truncated central directory entry/i,
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 
 
 

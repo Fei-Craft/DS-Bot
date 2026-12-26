@@ -559,6 +559,9 @@ export async function readZipFile(
       const extraLen = centralBuf.readUInt16LE(cursor + 30)
       const commentLen = centralBuf.readUInt16LE(cursor + 32)
       let localOffset = centralBuf.readUInt32LE(cursor + 42)
+      if (cursor + 46 + nameLen + extraLen + commentLen > centralBuf.length) {
+        throw new Error('Invalid ZIP archive: truncated central directory entry')
+      }
 
       const rawNameBytes = centralBuf.subarray(cursor + 46, cursor + 46 + nameLen)
       const extraBuf = centralBuf.subarray(cursor + 46 + nameLen, cursor + 46 + nameLen + extraLen)
@@ -898,6 +901,9 @@ export function readZipBuffer(
     const extraLen = buf.readUInt16LE(cursor + 30)
     const commentLen = buf.readUInt16LE(cursor + 32)
     const localOffset = buf.readUInt32LE(cursor + 42)
+    if (cursor + 46 + nameLen + extraLen + commentLen > centralOffset + centralSize) {
+      throw new Error('Invalid ZIP archive: truncated central directory entry')
+    }
 
     const rawNameBytes = buf.subarray(cursor + 46, cursor + 46 + nameLen)
     const extraBuf = buf.subarray(cursor + 46 + nameLen, cursor + 46 + nameLen + extraLen)
