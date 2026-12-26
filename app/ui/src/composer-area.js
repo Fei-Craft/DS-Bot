@@ -31,7 +31,7 @@ import { mergeRescuedDraft, readRescuedForChat } from '../../../ds-bot/src/clien
 import { DELIVERY_PHASE, classifyRpcFailure } from '../../../ds-bot/src/client/rpc-error.js'
 import { newSendRequestId } from '../../../ds-bot/src/client/send-request.js'
 import { STORAGE } from '../../../ds-bot/src/client/storage.js'
-import { parseNewPartLine } from '../../../ds-bot/src/shared/new-part-syntax.js'
+import { NEW_PART_ALIASES, parseNewPartLine } from '../../../ds-bot/src/shared/new-part-syntax.js'
 import { composeQuotedMessage } from '../../../ds-bot/src/client/text-annotation.js'
 import { ClassicControls, ContextMeter } from './classic-controls.js'
 import { ClassicSessionFeedbackDialog } from './classic-feedback.js'
@@ -1280,6 +1280,11 @@ export const Composer = memo(function Composer({
     }
     if (text === '' && quotes.length === 0 && lastSavedTextKeyRef.current === textKey) {
       keepDraftFiles({ chatId: draftScopeId, part: sessionId, files })
+      // Invalidate pending restores without writing empty text over another window's draft.
+      const previous = draftRevisions.get(draftScopeId)
+      if (previous && !sameDraftFiles(previous.files ?? [], files)) {
+        draftRevisions.set(draftScopeId, { ...previous, files, revision: nextDraftRevision() })
+      }
       return
     }
     lastSavedTextKeyRef.current = textKey
@@ -1997,7 +2002,9 @@ export const Composer = memo(function Composer({
     const originChatKey = chatKey
     const originSessionId = sessionId
     const submitEditSeq = draftEditSeqRef.current
-    const isOrigin = () => mountedRef.current && chatKeyRef.current === originChatKey && sessionIdRef.current === originSessionId
+    const originView = draftViewRef.current
+    const isOrigin = () => mountedRef.current && draftViewRef.current === originView
+      && chatKeyRef.current === originChatKey && sessionIdRef.current === originSessionId
     const saveCommandDraft = value => originDraftId && writeDraft({
       chatId: originDraftId, part: originSessionId, text: value, quotes: stagedQuotes, files: draftFilesOf(items),
     })
@@ -2007,6 +2014,7 @@ export const Composer = memo(function Composer({
       setCaret(value.length)
       return saveCommandDraft(value)
     }
+    lastSubmitAtRef.current = Date.now()
     const clearedDraftRev = setCommandDraft('')
     const restoreCommandDraft = (errMsg = null) => {
       if (isOrigin()) {
@@ -2121,8 +2129,12 @@ export const Composer = memo(function Composer({
     const value = composeQuotedMessage(stagedQuotes, rawValue)
     const items = (attachmentsRef.current ?? []).slice()
     if ((value === '' && items.length === 0) || disabled) return
-    if (menuItems.length > 0 && menuItems[clampedMenuIndex]?.key === 'cmd:new-part') {
-      selectMenuItem(menuItems[clampedMenuIndex], { via: 'click' })
+    // Direct sends only confirm a command prefix, never a description match or stale menu.
+    const highlighted = menuItems[clampedMenuIndex]
+    const prefix = trigger?.query.toLowerCase()
+    if (rawText === text && highlighted?.key === 'cmd:new-part' && prefix
+      && ('new-part'.startsWith(prefix) || NEW_PART_ALIASES.some(alias => alias.startsWith(prefix)))) {
+      selectMenuItem(highlighted, { via: 'click' })
       return
     }
     const uploadingItems = items.filter(item => item.status === 'uploading')
@@ -2193,7 +2205,7 @@ export const Composer = memo(function Composer({
     // `@Bot` targets in groups) before generic bare-command or plain-message dispatch so
     // `/new-part @Bot` executes cleanly and validation/busy refusals preserve the draft.
     if (!isAgentChat && parseNewPartLine(rawValue) !== null) {
-      if (await executeNewPart(text)) return
+      if (await executeNewPart(rawText)) return
     }
     // In Bot & group chats, submitting a bare local slash command (e.g. `/goal`,
     // `/new-part`, `/scheduled-task`, `/details`, `/shortcuts`) executes its action directly
@@ -2646,32 +2658,18 @@ export const Composer = memo(function Composer({
         && (quotesRef.current ?? []).length === 0
         && (attachmentsRef.current ?? []).length === 0,
       isTextEmpty: () => (textRef.current ?? '') === '',
-      restoreCommand({ text: nextText, quotes: nextQuotes = [], items: nextItems = [] }) {
-        const scopeId = draftScopeIdRef.current
-        const currentItems = attachmentsRef.current ?? []
-        const mergedItems = nextItems.map((item) => {
-          const existing = currentItems.find(cur => cur.file === item.file || cur.id === item.id)
-          if (existing) return existing
-          const copy = { ...item, id: `att-${++seqRef.current}` }
-          if (copy.previewUrl) ownedUrlsRef.current.add(copy.previewUrl)
-          return copy
-        })
+      restoreCommand({ text: nextText, quotes: submittedQuotes, items }) {
+        // An attachment may already be staged before the draft effect sees it.
+        const files = draftFilesOf(attachmentsRef.current ?? [])
+        const quotes = quotesRef.current ?? []
+        if (!sameDraftFiles(files, draftFilesOf(items)) || !sameDraftQuotesByContent(quotes, submittedQuotes)) return
         textRef.current = nextText
-        quotesRef.current = nextQuotes
-        attachmentsRef.current = mergedItems
         setText(nextText)
         setCaret(nextText.length)
-        setQuotes(nextQuotes)
-        setAttachments(mergedItems)
+        const scopeId = draftScopeIdRef.current
         if (scopeId) {
           if (hydratedChatRef.current === scopeId) skipNextSaveRef.current = true
-          writeDraft({
-            chatId: scopeId,
-            part: sessionIdRef.current,
-            text: nextText,
-            quotes: nextQuotes,
-            files: draftFilesOf(mergedItems),
-          })
+          writeDraft({ chatId: scopeId, part: sessionIdRef.current, text: nextText, quotes, files })
         }
       },
       restoreFailed({ text: restoreText, quotes: restoreQuotes, items: restoreItems, draft: failedDraft, errMsg, pendingSend }) {
@@ -3022,7 +3020,7 @@ export const Composer = memo(function Composer({
             selectMenuItem(menuItems[clampedMenuIndex], { via: 'tab' })
             return
           }
-          if (plainEnter || (modEnter && submitMode !== null && menuItems[clampedMenuIndex].key === 'cmd:new-part')) {
+          if (plainEnter) {
             event.preventDefault()
             selectMenuItem(menuItems[clampedMenuIndex], { via: 'enter' })
             return

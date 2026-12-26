@@ -1636,3 +1636,131 @@ test('P1 R2b: /new-part with attachment restores command text, keeps attachment 
   assert.equal(all(tree, n => n.props?.className === 'dsb-attach-chip').length, 1, 'remounted composer must retain exactly one attachment')
   assert.match(textOf(tree), /attachments/, 'attachment refusal error must be displayed on remounted instance')
 })
+
+for (const route of ['rollover', 'remount', 'leaving again', 'selection before save']) {
+  test(`new-part retry preserves a newer file-only draft after ${route}`, async (t) => {
+    const env = mountDirectNewPartComposer()
+    env.type('/new-part')
+    composerSend(env.inst.render()).props.onClick()
+    await tick()
+    let view = env.inst
+    t.after(() => { view.unmount(); storageMap.clear(); forgetKeptFiles() })
+    if (route === 'rollover') {
+      env.bot.sessionId = 'S2'
+      view.render(env.makeProps('S2'))
+    } else {
+      view.unmount()
+      view = env.mountAnother('S1')
+    }
+    assert.equal(composerInput(view.render()).props.value, '')
+    addComposerFile(view, 'new-note.txt')
+    if (route !== 'selection before save') assert.equal(attachChips(view.render()).length, 1)
+    if (route === 'leaving again') view.unmount()
+    env.newPartCalls[0].deferred.reject(new Error('switch failed'))
+    await tick()
+    if (route === 'leaving again') {
+      view = env.mountAnother('S1')
+      view.render()
+    }
+    const tree = view.render()
+    assert.equal(attachChips(tree).length, 1, 'keep the newly selected file')
+    assert.equal(composerInput(tree).props.value, '')
+    if (route !== 'leaving again') assert.match(textOf(tree), /switch failed/)
+  })
+}
+
+test('new-part retry restores A after editing B in the same composer', async (t) => {
+  const env = mountDirectNewPartComposer()
+  t.after(env.close)
+  const other = { id: 'other', sessionId: 'B', name: 'Other' }
+  env.roster.bots.push(other)
+  env.roster.byId.B = other
+  env.type('/new-part')
+  composerSend(env.inst.render()).props.onClick()
+  await tick()
+  env.inst.render(env.makeProps('B'))
+  env.type('draft for B')
+  env.inst.render()
+  env.inst.render(env.makeProps('S1'))
+  assert.equal(composerInput(env.inst.render()).props.value, '')
+  env.newPartCalls[0].deferred.reject(new Error('switch failed'))
+  await tick()
+  assert.equal(composerInput(env.inst.render()).props.value, '/new-part')
+  env.inst.render(env.makeProps('B'))
+  assert.equal(composerInput(env.inst.render()).props.value, 'draft for B')
+})
+
+for (const prior of ['/new-part @Chief', '/new']) {
+  test(`new-part retry uses the current target before React renders an edit to ${prior}`, async (t) => {
+    const { inst, type, groupCalls, sent, close } = mountNewPartComposer()
+    t.after(close)
+    type(prior)
+    const tree = inst.render()
+    composerInput(tree).props.onChange({ target: { value: '/new-part @Writer', selectionStart: 17 } })
+    composerSend(tree).props.onClick()
+    await tick()
+    assert.deepEqual(plain(groupCalls), [['r1', { botIds: ['b2'] }]])
+    assert.deepEqual(sent, [])
+  })
+}
+
+for (const via of ['Send', 'metaKey', 'ctrlKey']) {
+  test(`new-part retry leaves description-only /idle as chat on ${via}`, async (t) => {
+    const { inst, type, press, groupCalls, sent, close } = mountNewPartComposer()
+    t.after(close)
+    type('/idle')
+    const tree = inst.render()
+    assert.match(textOf(all(tree, n => n.props?.role === 'option')[0]), /\/new-part/)
+    if (via === 'Send') composerSend(tree).props.onClick()
+    else press('Enter', { [via]: true })
+    await tick()
+    assert.deepEqual(groupCalls, [])
+    assert.equal(sent.length, 1)
+    assert.match(JSON.stringify(sent[0]), /\/idle/)
+  })
+}
+
+test('new-part retry blocks bounce Enter but lets a later Enter steer', async (t) => {
+  let now = 10000
+  sandbox.Date = class extends Date { static now() { return now } }
+  t.after(() => { delete sandbox.Date })
+  const { type, press, groupCalls, steered, close } = mountNewPartComposer({
+    queued: [{ id: 'queued-user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Already queued' }] }],
+  })
+  t.after(close)
+  type('/new')
+  press()
+  await tick()
+  assert.equal(groupCalls.length, 1)
+  now += 20
+  press()
+  assert.deepEqual(steered, [])
+  now += 300
+  press()
+  assert.deepEqual(plain(steered), [['r1', ['queued-user']]])
+})
+
+for (const enterToSend of [true, false]) {
+  test(`new-part pending keeps the menu retryable on plain Enter with enterToSend=${enterToSend}`, async (t) => {
+    const { inst, type, press, groupCalls, sent, setOutcome, close } = mountNewPartComposer({ enterToSend })
+    t.after(close)
+    const pending = Promise.withResolvers()
+    setOutcome(pending.promise)
+    type('/new')
+    press()
+    await tick()
+    type('/new')
+    let prevented = false
+    press('Enter', { preventDefault() { prevented = true } })
+    assert.equal(prevented, true)
+    assert.equal(composerInput(inst.render()).props.value, '/new')
+    assert.match(textOf(all(inst.render(), n => n.props?.role === 'option')[0]), /\/new-part/)
+    pending.resolve({ switched: [], alreadyClean: [], skipped: [] })
+    await tick()
+    assert.equal(groupCalls.length, 1)
+    press()
+    await tick()
+    assert.equal(groupCalls.length, 2)
+    assert.deepEqual(sent, [])
+  })
+}
