@@ -1168,3 +1168,32 @@ test('#3337: replay keeps current-turn workspace instructions whole alongside a 
   assert.ok(text.includes(longInstructions), 'workspace instructions must not be truncated at lineMax')
   assert.ok(text.includes(longSkill), 'skill invocation instructions must not be truncated at lineMax')
 })
+
+test('recoverNewPart ignores a persisted status-less rate limit mislabeled as overflow', async () => {
+  const { rt, bot } = makePartsHarness({ local: false })
+  bot.failures = { s1: { code: 'CONTEXT_WINDOW_EXCEEDED', message: '{"error":{"type":"rate_limit_error","message":"Too many tokens"}}' } }
+  await assert.rejects(rt.recoverNewPart('b1', 's1'), /does not need a recovery switch/)
+  assert.equal(bot.sessionId, 's1')
+  assert.deepEqual(await rt.recoverNewPart('b1', 's1', { manual: true }), { sessionId: 's2' })
+  assert.equal(bot.segments.at(-1).cleanPart, true)
+})
+
+test('parts distinguishes a status-less rate limit from real overflow with a separate RPM hint', async () => {
+  for (const [message, overflow] of [
+    ['{"error":{"code":"rate_limit_exceeded","message":"Too many tokens"}}', false],
+    ['Daily usage limit exceeded. Maximum input tokens allowed is 30000.', false],
+    ['prompt is too long: 210500 tokens > 200000 maximum. Rate limit: 60 RPM.', true],
+  ]) {
+    // A fresh part containing only its handoff has nothing left to compact.
+    const { rt, ctx, agent } = makePartsHarness({
+      context: { size: 262_000, compactions: 0 },
+      messages: [user('h1', '[Handoff · part 2]', { kind: 'bot', role: 'handoff', handoff: true })],
+    })
+    const failure = { code: 'CONTEXT_WINDOW_EXCEEDED', message }
+    for (const listener of ctx.listeners.get('agent/request-error')) {
+      await listener({ agent, failure }, () => 'next')
+    }
+    assert.equal(rt.liveOf('s1').overflowFailure === true, overflow, message)
+    assert.equal(rt.contextRuntime.learnedCeilingOf('local-devin-cli', 'default'), overflow ? 200_000 : undefined, message)
+  }
+})

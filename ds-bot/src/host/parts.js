@@ -24,7 +24,7 @@ import { LlmError, createAssistantMessage, createSystemMessage, createUserMessag
 import { openTurnAt } from './btw.js'
 import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, STEER_CUT, VAULT_SHELL_TOOL } from './constants.js'
 import { BLOCKING_CODES, PAUSED_CODES } from './turns.js'
-import { INPUT_CONTENT_BLOCKED, RATE_OR_QUOTA_LIMIT, httpStatusOfError, isContentModerationFailure, isContextOverflowMessage, isImageUrlRejection, isOffEffortRefusal, isOutputConfigLimitMessage, isRateLimitFailure, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
+import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMessage, isImageUrlRejection, isOffEffortRefusal, isOutputConfigLimitMessage, isRateLimitFailure, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
 import { DEFAULT_BYTES_PER_TOKEN, DEFAULT_MIN_WORK_RESERVE_BYTES, DEFAULT_WORK_RESERVE_RATIO, computeHandoffBudget, countMessageAttachments, fitHandoffHistory, measureMessagesBytes, utf8Bytes } from './handoff-budget.js'
 import { FORWARDED_UNKNOWN_SOURCE_KIND, imChannelNameOfSource, isContextOnlyMessage, isContextOnlySource, isSilentBotSource, isSnapshotContextSource } from './context-messages.js'
@@ -1631,7 +1631,6 @@ export function install(rt) {
       const status = current?.status ?? current?.failure?.status
       const message = String(current?.message ?? current?.failure?.message ?? current ?? '')
       if (isImageUrlRejection(current?.failure ?? current, message)) return false
-      if (status === 429 || httpStatusOfError(current?.failure ?? current, message) === 429 || RATE_OR_QUOTA_LIMIT.test(message)) return false
       if (!isOutputConfigLimitMessage(message) && (code === OVERFLOW || code === REQUEST_TOO_LARGE || status === 413 || TOO_LARGE.test(message) || isContextWindowExceededError(message) || isContextOverflowMessage(message) || isRequestTooLargeMessage(current, message))) return true
       current = typeof current === 'object' ? (current.cause ?? current.failure?.cause) : undefined
     }
@@ -7263,7 +7262,6 @@ export function install(rt) {
   async function overflowed(agent, failure) {
     if (isContentModerationFailure(failure) || isImageUrlRejection(failure) || isRateLimitFailure(failure)) return false
     const message = String(failure?.message ?? '')
-    if (httpStatusOfError(failure, message) === 429 || RATE_OR_QUOTA_LIMIT.test(message)) return false
     if (isOutputConfigLimitMessage(message)) return false
     if (failure?.code === OVERFLOW || failure?.code === REQUEST_TOO_LARGE) return true
     const normalized = failure === undefined || failure === null ? undefined : normalizeFailureCode(failure)
@@ -10077,11 +10075,12 @@ export function install(rt) {
     const lastFailure = reason?.kind === 'error' ? (reason.error ?? reason.failure) : undefined
     const recorded = bot.failures?.[targetId]
     const normalizedLast = lastFailure === undefined ? undefined : normalizeFailureCode(lastFailure)
+    const recordedCode = normalizeFailureCode(recorded)
     const canUseRecorded = end === undefined || reason?.kind === 'error'
     const contentBlocked = normalizedLast === INPUT_CONTENT_BLOCKED
-      || (end === undefined && normalizeFailureCode(recorded) === INPUT_CONTENT_BLOCKED)
+      || (end === undefined && recordedCode === INPUT_CONTENT_BLOCKED)
     const overflow = !contentBlocked
-      && ((canUseRecorded && (recorded?.code === OVERFLOW || recorded?.code === REQUEST_TOO_LARGE)) || await overflowed(agent, lastFailure))
+      && ((canUseRecorded && (recordedCode === OVERFLOW || recordedCode === REQUEST_TOO_LARGE)) || await overflowed(agent, lastFailure))
     const toolHistoryBroken = !contentBlocked && !overflow && (
       normalizedLast === TOOL_HISTORY_INVALID
       || (canUseRecorded && recorded?.code === TOOL_HISTORY_INVALID)

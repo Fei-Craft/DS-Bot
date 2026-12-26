@@ -11,9 +11,11 @@ import { install as installContextRuntime, isTokenContextOverflow, parseContextW
 import { isTransientTurnFailure } from '../src/host/coordination-db.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { assembleLlmStream, install as installModels } from '../src/host/models.js'
-import { httpStatusOfError, isContextOverflowMessage, isRateLimitFailure, normalizeFailureCode } from '../src/host/overload.js'
+import * as overload from '../src/host/overload.js'
 import { install as installParts } from '../src/host/parts.js'
 import { fakeContext } from './fake-ctx.js'
+
+const { httpStatusOfError, isContextOverflowMessage, isRateLimitFailure, normalizeFailureCode } = overload
 
 const RATE_LIMIT_BODY = JSON.stringify({
   error: {
@@ -579,3 +581,124 @@ test('local-agents adapter toLlmError classifies status-less rate_limit_error/in
     return true
   })
 })
+
+test('periodic and quota ceilings in another sentence cannot lower the shared model window', () => {
+  const cr = installContextRuntime({ ctx: fakeContext(), config: {}, state: {} })
+  const route = { provider: 'gateway', model: 'shared' }
+  for (const message of [
+    'Daily usage limit exceeded. Maximum input tokens allowed is 30000.',
+    'Quota: maximum input tokens allowed is 128000',
+    'Monthly quota for the entire organization including active and inactive workspaces: maximum input tokens allowed is 30000.',
+    'Exceeded 30000 tokens/min for your tier. Input token limit is 30000.',
+    'Your account quota is exhausted. Input token limit is 50000.',
+    'Maximum input tokens allowed is 30000. Daily quota reached.',
+    'Usage limit reached. Maximum input tokens allowed is 30000.',
+    'Rate limit reached. Maximum input tokens allowed is 30000.',
+  ]) {
+    const error = { code: 'CONTEXT_WINDOW_EXCEEDED', message }
+    assert.equal(cr.learnWindowCeiling(route, { error, lastInputTokens: 200_000 }), undefined, message)
+    assert.equal(cr.learnedCeilingOf(route.provider, route.model), undefined)
+    assert.equal(parseContextWindowLimit(message), undefined)
+    assert.equal(isTokenContextOverflow(error), false)
+    assert.equal(isContextOverflowMessage(message), false)
+  }
+})
+
+test('a distinct prompt overflow clause wins over RPM metadata without a status', () => {
+  const text = 'prompt is too long: 210500 tokens > 200000 maximum. Rate limit: 60 RPM.'
+  for (const message of [text, JSON.stringify({ error: { message: text } })]) {
+    const failure = { code: 'CONTEXT_WINDOW_EXCEEDED', message }
+    assert.equal(isContextOverflowMessage(message), true)
+    assert.equal(parseContextWindowLimit(message), 200_000)
+    assert.equal(isRateLimitFailure(failure), false)
+    assert.equal(isRateLimitFailure(message), false)
+    assert.equal(isTokenContextOverflow(failure), true)
+    assert.equal(isRateLimitFailure({ ...failure, status: 429 }), true)
+  }
+})
+
+test('JSON and plain 400/413 errors learn the same context limit despite a separate TPM hint', () => {
+  const text = "This model's maximum context length is 128000 tokens. Account rate limit is 800000 TPM."
+  for (const status of [400, 413]) {
+    for (const message of [status + ' ' + JSON.stringify({ error: { code: 'context_length_exceeded', message: text } }), text]) {
+      const error = { code: 'CONTEXT_WINDOW_EXCEEDED', status, message }
+      const cr = installContextRuntime({ ctx: fakeContext(), config: {}, state: {} })
+      assert.equal(parseContextWindowLimit(message), 128_000)
+      assert.equal(isContextOverflowMessage(message), true)
+      assert.equal(isTokenContextOverflow(error), true)
+      assert.equal(cr.learnWindowCeiling({ provider: 'gw', model: 'm' }, { error, lastInputTokens: 210_500 }), 128_000)
+    }
+  }
+})
+
+test('429 help text, quota metadata and per-minute exhaustion do not block a Bot', () => {
+  for (const message of [
+    'Too many tokens per minute. See billing to upgrade your quota.',
+    'Quota exceeded for tokens per minute. Retry in 2 seconds.',
+    '{"error":{"code":"quota_exceeded","message":"Quota exceeded for requests per minute"}}',
+    '{"error":{"type":"rate_limit_error","code":"quota_exceeded","message":"Too many tokens"}}',
+    '{"error":{"code":"rate_limit_exceeded","message":"Too many tokens"},"quota":10000}',
+    '{"error":{"status":"RESOURCE_EXHAUSTED","message":"You exceeded your current quota, please check your plan and billing details."}}',
+  ]) {
+    const failure = { code: 'CONTEXT_WINDOW_EXCEEDED', status: 429, message }
+    assert.equal(normalizeFailureCode(failure), 'RATE_LIMIT', message)
+    assert.equal(isTransientTurnFailure(failure), true, message)
+  }
+})
+
+test('quota exhaustion on a nested cause outranks a generic 429', () => {
+  const cause = { code: 'insufficient_quota', message: 'insufficient_quota: billing hard limit reached' }
+  for (const nested of [{ cause }, { failure: { cause } }, { details: { cause } }]) {
+    const failure = { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'Too many tokens', ...nested }
+    assert.equal(normalizeFailureCode(failure), 'QUOTA')
+    assert.equal(normalizeFailureCode({ ...failure, status: 429 }), 'QUOTA')
+    assert.equal(isTransientTurnFailure(failure), false)
+  }
+})
+
+test('transient recovery does not reinterpret unrelated local or pi-ai 503 errors', () => {
+  for (const code of ['LOCAL_AGENT_ERROR', 'PI_AI_ERROR']) {
+    assert.equal(isTransientTurnFailure({ code, message: '503 Service Unavailable' }), false)
+  }
+})
+
+test('request-finish exposes the corrected code to retry middleware and restores the input', async () => {
+  const ctx = fakeContext()
+  const retryPolicy = resolveRetryPolicy({ mode: 'normal', maxRetries: 1 }, 'gw')
+  installModels({ ctx, config: {}, state: { bots: {} }, groupOwners: new Map(), isBotSession: () => true })
+  for (const mode of ['normal', 'always']) {
+    const failure = { code: 'CONTEXT_WINDOW_EXCEEDED', message: RATE_LIMIT_BODY }
+    const reason = { kind: 'error', failure }
+    const payload = { agent: { id: 'dm', session: {} }, turn: 1, step: 1, reason, config: { provider: 'gw' }, retryPolicy: { ...retryPolicy, mode } }
+    const handler = ctx.listeners.get('agent/request-finish').at(-1)
+    const decision = await handler(payload, async () => {
+      assert.equal(payload.reason.failure.code, 'RATE_LIMIT')
+      return { kind: 'retry' }
+    })
+    assert.equal(decision?.kind, 'retry')
+    assert.equal(payload.reason, reason)
+    assert.equal(payload.failure, undefined)
+  }
+})
+
+for (const code of ['CONTEXT_WINDOW_EXCEEDED', 'RATE_LIMIT']) {
+  test('assembleLlmStream preserves thrown status and Retry-After for ' + code, async () => {
+    const backoff = { initialDelayMs: 1, maxDelayMs: 5, jitterRatio: 0 }
+    let attempts = 0
+    const thrown = Object.assign(new Error('Too many tokens'), { code, status: 429 })
+    const ctx = { llm: {
+      providerRetryPolicy: () => resolveRetryPolicy({ mode: 'normal', maxRetries: 1, backoff }, 'gw'),
+      async *stream() {
+        if (++attempts === 1) throw thrown
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    } }
+    const run = () => assembleLlmStream(ctx, { provider: 'gw', model: 'm', messages: [] }, { backoff })
+    assert.equal((await run()).finish.kind, 'stop')
+    assert.equal(attempts, 2)
+    attempts = 0
+    thrown.providerRetryAfterMs = 60_000
+    await assert.rejects(run(), err => err === thrown)
+    assert.equal(attempts, 1)
+  })
+}

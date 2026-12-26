@@ -586,7 +586,7 @@ export function install(rt) {
     const failureSignal = error !== undefined && error !== null
       ? { code, status, message, cause: error }
       : { code, status, message }
-    if (isRateLimitFailure(failureSignal) || hasRateOrOutputConfigRejection(failureSignal, message)) return undefined
+    if (hasRateOrOutputConfigRejection(failureSignal, message)) return undefined
     const parsed = parseContextWindowLimitFromError(error, message)
     const parsedReserve = parseCombinedOutputReserveFromError(error, message)
     if (parsed !== undefined && parsedReserve !== undefined && (parsedReserve >= parsed || parsed - parsedReserve < MIN_LEARNED_WINDOW)) {

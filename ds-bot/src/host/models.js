@@ -209,7 +209,7 @@ export async function assembleLlmStream(ctx, options, { signal, backoff, random 
       thrown = error
     }
     if (thrown !== undefined) {
-      const failure = thrown?.failure ?? { code: thrown?.code, message: thrown?.message || String(thrown) }
+      const failure = thrown?.failure ?? thrown
       const code = failureCode(failure) ?? thrown?.code
       if (fused?.aborted || !TRANSIENT_LLM_CODES.has(code)) throw thrown
       const policy = retryPolicyOf(ctx, options.provider)
@@ -798,12 +798,13 @@ export function install(rt) {
       singleToolRetries.set(signal, agent.id)
     }
   }
-  onAgentRequestFailure(ctx, async (payload, next, { failure, provider, withFailure }) => {
+  onAgentRequestFailure(ctx, async (payload, proceed, { failure, provider, withFailure }) => {
     const { agent, turn, step, signal } = payload
     const code = failureCode(failure)
-    if (failure !== null && typeof failure === 'object' && failure.code === 'CONTEXT_WINDOW_EXCEEDED' && (code === 'RATE_LIMIT' || code === 'QUOTA')) {
-      payload.failure = { ...failure, code }
-    }
+    // Expose the corrected code only while downstream retry middleware runs.
+    const next = failure?.code === 'CONTEXT_WINDOW_EXCEEDED' && (code === 'RATE_LIMIT' || code === 'QUOTA')
+      ? () => withFailure({ ...failure, code }, proceed)
+      : proceed
     const captured = stepSelections.get(agent?.id)
     const stepSnapshot = captured?.turn === turn && captured?.step === step ? captured : undefined
     const failedConfig = (payload.modelSelection?.provider && payload.modelSelection?.model ? payload.modelSelection : undefined)

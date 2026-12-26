@@ -95,13 +95,15 @@ export const isPermanentTurnFailure = (failure) => {
   const code = failure?.code
   if (typeof code === 'string' && PERMANENT_FAILURE_CODES.has(code)) return true
   if (PERMANENT_HTTP_STATUSES.has(httpStatusOfFailure(failure))) return true
+  // A 429 may include a billing help link even when the request can retry.
+  if (code === 'CONTEXT_WINDOW_EXCEEDED' && normalizeFailureCode(failure) === 'RATE_LIMIT') return false
   return PERMANENT_FAILURE_MESSAGE.test(failureTextOf(failure))
 }
 
 export const isTransientTurnFailure = (failure) => {
   const rawCode = failure?.code
   if (typeof rawCode !== 'string' || rawCode === '') return false
-  const code = normalizeFailureCode(failure)
+  const code = rawCode === 'CONTEXT_WINDOW_EXCEEDED' ? normalizeFailureCode(failure) : rawCode
   if (BLOCKING_FAILURE_CODES.has(code) || code === 'CONTEXT_WINDOW_EXCEEDED') return false
   if (isPermanentTurnFailure(failure)) return false
   if (TRANSIENT_FAILURE_CODES.has(code) || TRANSIENT_HTTP_STATUSES.has(httpStatusOfFailure(failure))) return true
