@@ -1056,7 +1056,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     if (row.kind === 'tail') {
       return (
         <ErrorBoundary inline>
-          <PendingTailCard spec={row.card} p={p} indent={inRoom && !flat} call={call}
+          <PendingTailCard spec={row.card} p={p} indent={inRoom && !flat} readOnly={Boolean(team?.readOnly)} call={call}
             onOpenConnector={connectorId => { if (connectorCanConnectOnMobile(connectorId)) navigation.navigate('Settings', { screen: 'Connectors', params: { focusId: connectorId }, initial: false }) }}
             onViewSettled={handleViewSettled}
             onJumpToRow={jumpToRowKey}
@@ -1079,7 +1079,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           onLongPress={setMenuText} onOpenFile={openFile} onReadLongMessage={readLongMessage} onSaveFile={saveFile} onRetry={retry} open={openSteps[skey]} onToggle={toggleOf(skey)} />
       </ErrorBoundary>
     )
-  }, [inRoom, flat, p, call, handleViewSettled, jumpToRowKey, navigation, bot, botsById, admin, botMax, userMax, sessionId, inlineByKey, streamStore, openFile, readLongMessage, saveFile, retry, openSteps])
+  }, [inRoom, flat, p, team?.readOnly, call, handleViewSettled, jumpToRowKey, navigation, bot, botsById, admin, botMax, userMax, sessionId, inlineByKey, streamStore, openFile, readLongMessage, saveFile, retry, openSteps])
 
   const empty = emptyOf(page !== null, messageRows.length, tailSpecs.length, streamActive)
   return (

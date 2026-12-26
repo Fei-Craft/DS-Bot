@@ -345,6 +345,19 @@ function ChatScreenB({ route, navigation }: any) {
 }
 
 function NeedsSheet({ navigation }: any) {
+  const pushingBrowserRef = useRef(false)
+  useEffect(() => {
+    const reset = () => { pushingBrowserRef.current = false }
+    return navigation?.addListener?.('focus', reset)
+  }, [navigation])
+  const onViewBrowser = (bot: Bot) => {
+    if (pushingBrowserRef.current) return
+    const state = navigation?.getState?.()
+    const topRoute = state?.routes?.[state.index ?? -1]
+    if (topRoute?.name === 'BotBrowser') return
+    pushingBrowserRef.current = true
+    navigation.push('BotBrowser', { bot })
+  }
   return (
     <Sheet>
       <SheetHeader title={t('Inbox')} right={{ label: t('Done'), onPress: () => navigation.goBack(), strong: true }} />
@@ -355,6 +368,7 @@ function NeedsSheet({ navigation }: any) {
             navigation.navigate('Settings', { screen: 'Connectors', params: { focusId: connectorId }, initial: false })
           }
         }}
+        onViewBrowser={onViewBrowser}
       />
     </Sheet>
   )

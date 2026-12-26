@@ -25,24 +25,72 @@ const type = typeScale
 // ---------------------------------------------------------------------------
 // Question (ask_user): options, multi-select and a custom answer, drafted so a row
 // virtualized away mid-scroll keeps what the user typed.
-export function QuestionBody({ question, sessionId, call, p }: { question: Question; sessionId: string; call: Call; p: Palette }) {
+export function QuestionBody({ question, sessionId, call, p, readOnly = false }: { question: Question; sessionId: string; call: Call; p: Palette; readOnly?: boolean }) {
   const draftKey = `question:${sessionId}:${question.id}`
   const drafts = useDrafts()
   const [picked, setPicked] = usePersistentState<Set<string>>(`${draftKey}/picked`, () => new Set())
   const [custom, setCustom] = usePersistentState<string>(`${draftKey}/custom`, '')
   const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const busyRef = useRef(false)
+  const mountedRef = useRef(true)
+  useEffect(() => () => { mountedRef.current = false }, [])
+  const [settledKey, setSettledKey] = useState<string | null>(null)
+  const [error, setError] = useState<{ key: string; message: string } | null>(null)
   const options = question.options ?? []
+  const canDismiss = canCallEndpoint('dismiss-question', Platform.OS)
+  const settled = settledKey === draftKey
+  const disabled = busy || settled || readOnly
+  const visibleError = error !== null && error.key === draftKey ? error.message : null
+
+  const clearLocalDraft = () => {
+    clearDrafts(drafts, draftKey)
+    if (!mountedRef.current) return
+    setPicked(new Set())
+    setCustom('')
+  }
 
   const send = async (selected: string[]) => {
-    setBusy(true); setFailed(false)
+    if (busyRef.current || settled || readOnly) return
+    const actionKey = draftKey
+    busyRef.current = true
+    setBusy(true); setError(null)
     try {
       await call('answer-question', { sessionId, questionId: question.id, answer: { selected, custom: custom.trim() } })
-      clearDrafts(drafts, draftKey)
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
-    } catch { setFailed(true) } finally { setBusy(false) }
+      clearLocalDraft()
+      if (mountedRef.current) {
+        setSettledKey(actionKey)
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
+      }
+    } catch {
+      if (mountedRef.current) setError({ key: actionKey, message: t('This question is no longer open.') })
+    } finally {
+      busyRef.current = false
+      if (mountedRef.current) setBusy(false)
+    }
+  }
+  const dismiss = async () => {
+    if (busyRef.current || settled || readOnly || !canDismiss) return
+    const actionKey = draftKey
+    busyRef.current = true
+    setBusy(true); setError(null)
+    try {
+      await call('dismiss-question', { sessionId, questionId: question.id })
+      clearLocalDraft()
+      if (mountedRef.current) {
+        setSettledKey(actionKey)
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
+      }
+    } catch (failure) {
+      if (mountedRef.current) {
+        setError({ key: actionKey, message: failure instanceof Error && failure.message ? failure.message : t('This question is no longer open.') })
+      }
+    } finally {
+      busyRef.current = false
+      if (mountedRef.current) setBusy(false)
+    }
   }
   const toggle = (label: string) => {
+    if (disabled) return
     if (question.multiSelect !== true) { void send([label]); return }
     const next = new Set(picked)
     if (next.has(label)) next.delete(label); else next.add(label)
@@ -55,7 +103,7 @@ export function QuestionBody({ question, sessionId, call, p }: { question: Quest
       {options.length > 0 ? (
         <View style={{ marginTop: 4, borderRadius: radius.option, borderWidth: 1, borderColor: p.line, overflow: 'hidden' }}>
           {options.map((option, index) => (
-            <Pressable key={option.label} accessibilityRole="button" disabled={busy} onPress={() => toggle(option.label)}
+            <Pressable key={option.label} accessibilityRole="button" disabled={disabled} onPress={() => toggle(option.label)}
               style={({ pressed }) => [styles.option, index > 0 && { borderTopWidth: 1, borderTopColor: p.line }, pressed && { backgroundColor: p.hover }]}>
               <Text style={[type.settingsRow, { color: picked.has(option.label) ? p.accent : p.ink }]}>{option.label}</Text>
             </Pressable>
@@ -64,13 +112,20 @@ export function QuestionBody({ question, sessionId, call, p }: { question: Quest
       ) : null}
       {question.multiSelect === true || options.length === 0
         ? <View style={styles.answerRow}>
-            <TextInput value={custom} onChangeText={setCustom} placeholder={t('Your answer')} placeholderTextColor={p.ink3}
+            <TextInput value={custom} editable={!disabled} onChangeText={setCustom} placeholder={t('Your answer')} placeholderTextColor={p.ink3}
               style={[styles.answerInput, { color: p.ink, backgroundColor: p.hover }]} />
-            <DeepViewButton label={t('Submit')} variant="primary" disabled={busy || (picked.size === 0 && custom.trim() === '')}
+            {canDismiss
+              ? <DeepViewButton label={t('Dismiss')} variant="secondary" disabled={disabled} flex={false} onPress={() => void dismiss()} p={p} />
+              : null}
+            <DeepViewButton label={t('Submit')} variant="primary" disabled={disabled || (picked.size === 0 && custom.trim() === '')}
               flex={false} onPress={() => void send([...picked])} p={p} />
           </View>
-        : null}
-      {failed ? <Text accessibilityRole="alert" style={[type.small, { color: p.danger, marginTop: 8 }]}>{t('This question is no longer open.')}</Text> : null}
+        : canDismiss
+          ? <View style={styles.answerRow}>
+              <DeepViewButton label={t('Dismiss')} variant="secondary" disabled={disabled} flex={false} onPress={() => void dismiss()} p={p} />
+            </View>
+          : null}
+      {visibleError ? <Text accessibilityRole="alert" style={[type.small, { color: p.danger, marginTop: 8 }]}>{visibleError}</Text> : null}
     </View>
   )
 }
@@ -545,10 +600,11 @@ export function ViewJumpBody({ label, onJump, p }: { label: string; onJump: () =
 // The one composition of tail card specs into framed cards: DeepViewCard owns the
 // frame, the title row and the geometry; the bodies own the content. Chat.tsx
 // renders spec rows through this and nothing else.
-export function PendingTailCard({ spec, p, indent = false, onOpenConnector, onViewBrowser, onViewSettled, onJumpToRow, onOpenProviders, onOpenBotDetails, onTopUp, call }: {
+export function PendingTailCard({ spec, p, indent = false, readOnly = false, onOpenConnector, onViewBrowser, onViewSettled, onJumpToRow, onOpenProviders, onOpenBotDetails, onTopUp, call }: {
   spec: TailCardSpec
   p: Palette
   indent?: boolean
+  readOnly?: boolean
   onOpenConnector?: (connectorId: string) => void
   onViewBrowser?: () => void
   onViewSettled?: () => void
@@ -606,7 +662,7 @@ export function PendingTailCard({ spec, p, indent = false, onOpenConnector, onVi
       return (
         <DeepViewCard variant="active" indent={indent} p={p}
           title={spec.botName !== undefined ? `${spec.botName} · ${spec.question.question ?? t('Question')}` : spec.question.question ?? t('Question')}>
-          <QuestionBody question={spec.question} sessionId={spec.sessionId} call={call} p={p} />
+          <QuestionBody question={spec.question} sessionId={spec.sessionId} call={call} p={p} readOnly={readOnly} />
         </DeepViewCard>
       )
     case 'secret':

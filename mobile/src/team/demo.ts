@@ -108,6 +108,31 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
         touch()
         return true
       }
+      case 'dismiss-blocked': {
+        const rawItems = Array.isArray(body.items)
+          ? body.items as { botId?: unknown; at?: unknown }[]
+          : [{ botId: body.botId, at: body.at }]
+        const dismissed: string[] = []
+        for (const entry of rawItems) {
+          const botId = String(entry?.botId ?? '')
+          if (botId === '') continue
+          const bot = state.bots.find(b => b.id === botId)
+          if (bot?.blocked === undefined) continue
+          const at = typeof entry?.at === 'number' && Number.isFinite(entry.at) ? entry.at : undefined
+          if (at !== undefined && typeof bot.blocked.at === 'number' && Number.isFinite(bot.blocked.at) && bot.blocked.at > at) continue
+          delete bot.blocked
+          dismissed.push(botId)
+        }
+        if (dismissed.length > 0) {
+          if (state.inbox) {
+            const removed = new Set(dismissed)
+            const items = state.inbox.items.filter(item => !(item.kind === 'blocked' && typeof item.botId === 'string' && removed.has(item.botId)))
+            state.inbox = { ...state.inbox, items, count: items.length }
+          }
+          touch()
+        }
+        return { dismissed }
+      }
       case 'resume-room-pause': {
         if (state.inbox) {
           const items = state.inbox.items.filter(item => !(item.kind === 'room-paused' && item.roomId === body.roomId))
@@ -335,6 +360,18 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
           pages[0] = { ...pages[0], items: [...pages[0].items, item] }
         }
         touch()
+        return true
+      }
+      case 'dismiss-question': {
+        const sid = String(body.sessionId ?? '')
+        if (state.questions?.[sid] !== undefined) {
+          delete state.questions[sid]
+          if (state.inbox) {
+            const items = state.inbox.items.filter(item => !(item.kind === 'question' && item.sessionId === sid))
+            state.inbox = { ...state.inbox, items, count: items.length }
+          }
+          touch()
+        }
         return true
       }
       case 'approval-answer': {

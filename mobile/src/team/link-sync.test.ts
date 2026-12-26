@@ -88,6 +88,7 @@ function mountUseTeamLink(options: {
   platform?: string
   onStateCall: (payload: { since?: number; live?: string; models?: string }) => Promise<TeamState>
   onCallBotState?: (endpoint: string, payload: unknown, state: unknown) => Promise<{ value: unknown; state?: TeamState }>
+  onCallBotBinary?: (endpoint: string, payload: unknown, binary?: Uint8Array) => Promise<{ value: unknown; binary?: Uint8Array }>
   onHelloCall?: () => Promise<{ api: number | null; capabilities: string[]; boot: string; seq: number }>
   onNoticesCall?: (payload: any) => Promise<any>
   onRawCallBot?: (endpoint: string, payload: unknown) => Promise<unknown>
@@ -157,6 +158,7 @@ function mountUseTeamLink(options: {
         onClose(fn: () => void) { closeListener = fn },
         close: async () => { options.onClose?.() },
         probe(timeoutMs?: number) { options.onProbe?.(timeoutMs) },
+        supportsBinary() { return options.onCallBotBinary !== undefined },
       }
       activeClientMock = clientMock
       return clientMock
@@ -167,6 +169,10 @@ function mountUseTeamLink(options: {
       if (endpoint === 'notices') return options.onNoticesCall ? options.onNoticesCall(payload) : { reset: false, notices: [] }
       if (options.onRawCallBot) return options.onRawCallBot(endpoint, payload)
       return {}
+    },
+    callBotBinary: async (_client: unknown, endpoint: string, payload: unknown, binary?: Uint8Array) => {
+      if (options.onCallBotBinary) return options.onCallBotBinary(endpoint, payload, binary)
+      return { value: true }
     },
     callBotState: async (_client: unknown, endpoint: string, payload: unknown, state: unknown) => {
       if (options.onCallBotState) return options.onCallBotState(endpoint, payload, state)
@@ -949,6 +955,11 @@ test('useTeamLink reports onDialState while dialing and polls after inbox-mutati
   await h.render().call('connector-request-cancel', { requestId: 'c1' })
   await new Promise(resolve => setTimeout(resolve, 25))
   assert.ok(stateCalls > before, 'inbox-mutating endpoints trigger state poll when revision is unchanged')
+
+  const beforeDismiss = stateCalls
+  await h.render().call('dismiss-blocked', { botId: 'b1', at: 123 })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.ok(stateCalls > beforeDismiss, 'dismiss-blocked triggers state poll when revision is unchanged')
 })
 
 test('a refused write keeps asking for the whole state when an older read answers unchanged after it', async (t) => {
@@ -2190,6 +2201,240 @@ test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wip
   await new Promise(resolve => origSetTimeout(resolve, 30))
   assert.equal(h.openArgs.length, 1, 'foreground wake must not retry ANDROID_RELAY_TLS_REQUIRED')
   assert.equal(scheduledMs.length, timersAfterBg, 'foreground wake must not schedule reconnect timers')
+})
+
+test('useTeamLink maps bot/read-only errors to a short localized message without host path or pid and refreshes readOnly immediately', async (t) => {
+  let stateCalls = 0
+  let readOnlyNow = false
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      stateCalls += 1
+      return readOnlyNow
+        ? { revision: 1, bots: [], readOnly: 'Opened in another window' }
+        : { revision: 1, bots: [] }
+    },
+    async onCallBotState() {
+      readOnlyNow = true
+      throw Object.assign(
+        new Error('The Bot team in /Users/<user>/team is open in another dsh (pid 4821 on host).'),
+        { code: 'bot/read-only' },
+      )
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const callsBefore = stateCalls
+  assert.equal(h.render().team?.readOnly, undefined)
+
+  await assert.rejects(
+    h.render().call('dismiss-blocked', { botId: 'b1', at: 100 }),
+    (err: any) => {
+      assert.equal(err?.code, 'bot/read-only')
+      assert.equal(err?.message, 'This window is read-only. Close the other DS Bot window to make changes here.')
+      assert.doesNotMatch(err?.message ?? '', /\/Users\/|pid 4821/)
+      return true
+    },
+  )
+  assert.ok(h.render().team?.readOnly, 'team.readOnly becomes truthy immediately after bot/read-only refusal')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(stateCalls > callsBefore, 'bot/read-only refusal immediately triggers a fresh state poll')
+  assert.equal(h.render().team?.readOnly, 'Opened in another window')
+})
+
+test('useTeamLink callBinary and stage-upload bot/read-only refusals mark team.readOnly and refresh immediately', async (t) => {
+  let stateCalls = 0
+  let readOnlyNow = false
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      stateCalls += 1
+      return readOnlyNow
+        ? { revision: 1, bots: [], readOnly: 'Opened in another window' }
+        : { revision: 1, bots: [] }
+    },
+    async onCallBotBinary() {
+      readOnlyNow = true
+      throw Object.assign(
+        new Error('The Bot team in /Users/<user>/team is open in another dsh (pid 4821 on host).'),
+        { code: 'bot/read-only' },
+      )
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const callsBefore = stateCalls
+  assert.equal(h.render().team?.readOnly, undefined)
+
+  await assert.rejects(
+    h.render().callBinary('stage-upload-start', { name: 'photo.png', size: 1024 }),
+    (err: any) => {
+      assert.equal(err?.code, 'bot/read-only')
+      assert.equal(err?.message, 'This window is read-only. Close the other DS Bot window to make changes here.')
+      return true
+    },
+  )
+  assert.ok(h.render().team?.readOnly, 'callBinary bot/read-only refusal immediately marks team.readOnly')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(stateCalls > callsBefore, 'callBinary bot/read-only refusal immediately triggers a fresh state poll')
+  assert.equal(h.render().team?.readOnly, 'Opened in another window')
+
+  // Also verify non-binary stage-upload-* fallback via call().
+  let rawStateCalls = 0
+  let rawReadOnlyNow = false
+  const h2 = mountUseTeamLink({
+    async onStateCall() {
+      rawStateCalls += 1
+      return rawReadOnlyNow
+        ? { revision: 1, bots: [], readOnly: 'Opened in another window' }
+        : { revision: 1, bots: [] }
+    },
+    async onRawCallBot() {
+      rawReadOnlyNow = true
+      throw Object.assign(new Error('raw read-only'), { code: 'bot/read-only' })
+    },
+  })
+  t.after(h2.cleanup)
+  h2.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const rawCallsBefore = rawStateCalls
+  await assert.rejects(
+    h2.render().call('stage-upload-start', { name: 'photo.png', size: 1024 }),
+    (err: any) => err?.code === 'bot/read-only',
+  )
+  assert.ok(h2.render().team?.readOnly, 'stage-upload-* bot/read-only refusal immediately marks team.readOnly')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(rawStateCalls > rawCallsBefore, 'stage-upload-* bot/read-only refusal immediately triggers a fresh state poll')
+})
+
+test('useTeamLink ignores stale client bot/read-only refusal after reconnect without poisoning readOnly or forcing rebuild', async (t) => {
+  let opens = 0
+  let stateCalls = 0
+  let rejectStaleWrite: ((err: unknown) => void) | undefined
+  let releaseFirstNewWrite: (() => void) | undefined
+  const newClientWriteSinces: number[] = []
+  let newClientWrites = 0
+  const h = mountUseTeamLink({
+    onOpen(attempt) { opens = attempt },
+    async onStateCall() {
+      stateCalls += 1
+      return opens === 1
+        ? { revision: 1, bots: [{ id: 'b1', name: 'Chief', model: 'm0' }] }
+        : { revision: 2, bots: [{ id: 'b1', name: 'Chief', model: 'm0' }] }
+    },
+    async onCallBotState(endpoint, _payload, state) {
+      if (endpoint === 'dismiss-blocked') {
+        return await new Promise((_, reject) => { rejectStaleWrite = reject })
+      }
+      newClientWrites += 1
+      newClientWriteSinces.push((state as { since?: number })?.since ?? -999)
+      if (newClientWrites === 1) {
+        await new Promise<void>(resolve => { releaseFirstNewWrite = resolve })
+      }
+      return { value: true, state: { revision: 2 + newClientWrites, bots: [{ id: 'b1', name: 'Chief', model: `m${newClientWrites}` }] } }
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(opens, 1)
+
+  // Start a write on client 1 and hold it in flight across a reconnect to client 2.
+  const staleWrite = h.render().call('dismiss-blocked', { botId: 'b1', at: 100 })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.ok(rejectStaleWrite, 'stale write on client 1 is in flight')
+
+  h.dropLink()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(opens, 2)
+  assert.equal(h.render().team?.revision, 2)
+  assert.equal(h.render().team?.readOnly, undefined)
+  const stateCallsAfterReconnect = stateCalls
+
+  // Late bot/read-only refusal from client 1 must not mutate client 2's readOnly or force rebuild.
+  rejectStaleWrite!(Object.assign(new Error('stale read-only'), { code: 'bot/read-only' }))
+  await assert.rejects(staleWrite, (err: any) => err?.code === 'bot/read-only')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(h.render().team?.readOnly, undefined, 'stale client refusal must not mark new client team.readOnly')
+  assert.equal(stateCalls, stateCallsAfterReconnect, 'stale client refusal must not trigger a poll on the new client')
+
+  // Verify on client 2 that neither rebuild() (since === -1) nor readOnly.current === true was poisoned:
+  // two serialized optimistic writes on the same bot must both succeed and use incremental since === 2.
+  const w1 = h.render().call('update-bot', { id: 'b1', model: 'm1' })
+  const w2 = h.render().call('update-bot', { id: 'b1', model: 'm2' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.ok(releaseFirstNewWrite, 'first optimistic write on client 2 is in flight')
+  releaseFirstNewWrite!()
+  await Promise.all([w1, w2])
+  assert.equal(newClientWrites, 2, 'queued optimistic write on client 2 must not abort with READ_ONLY')
+  assert.equal(newClientWriteSinces[0], 2, 'stale client refusal must not call rebuild() and reset since to -1 on client 2')
+})
+
+test('useTeamLink detach baseline rollback preserves readOnly after bot/read-only refusal while another optimistic write is in flight', async (t) => {
+  let stateCalls = 0
+  let rejectFirstWrite: ((err: unknown) => void) | undefined
+  let rejectSecondWrite: ((err: unknown) => void) | undefined
+  let blockFollowupPoll = false
+  let releasePoll: (() => void) | undefined
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      stateCalls += 1
+      if (blockFollowupPoll) {
+        await new Promise<void>(resolve => { releasePoll = resolve })
+      }
+      return {
+        revision: 1,
+        bots: [
+          { id: 'b1', name: 'Chief', model: 'm0' },
+          { id: 'b2', name: 'Helper', model: 'm0' },
+        ],
+      } as TeamState
+    },
+    async onCallBotState(_endpoint, payload) {
+      const id = (payload as { id?: string })?.id
+      if (id === 'b1') {
+        return await new Promise((_, reject) => { rejectFirstWrite = reject })
+      }
+      return await new Promise((_, reject) => { rejectSecondWrite = reject })
+    },
+  })
+  t.after(() => {
+    releasePoll?.()
+    h.cleanup()
+  })
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(stateCalls, 1)
+  assert.equal(h.render().team?.readOnly, undefined)
+
+  // Two optimistic writes on different bots are in flight concurrently.
+  blockFollowupPoll = true
+  const w1 = h.render().call('update-bot', { id: 'b1', model: 'm1' })
+  const w2 = h.render().call('update-bot', { id: 'b2', model: 'm2' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.ok(rejectFirstWrite && rejectSecondWrite, 'both optimistic writes are in flight')
+
+  // First write is refused with bot/read-only -> markReadOnly marks team.readOnly immediately.
+  rejectFirstWrite!(Object.assign(new Error('host read-only'), { code: 'bot/read-only' }))
+  await assert.rejects(w1, (err: any) => err?.code === 'bot/read-only')
+  assert.equal(
+    h.render().team?.readOnly,
+    'This window is read-only. Close the other DS Bot window to make changes here.',
+    'markReadOnly sets localized readOnly copy immediately',
+  )
+
+  // Link drops while second optimistic write is still in writes.current -> detach rolls back to confirmed baseline.
+  h.dropLink()
+  rejectSecondWrite!(Object.assign(new Error('closed'), { code: 'TRANSPORT_CLOSED' }))
+  await assert.rejects(w2, (err: any) => err?.code === 'link/offline')
+
+  const afterDetach = h.render().team
+  assert.equal(
+    afterDetach?.readOnly,
+    'This window is read-only. Close the other DS Bot window to make changes here.',
+    'detach baseline rollback must preserve readOnly when readOnly.current is true',
+  )
+  assert.equal(afterDetach?.bots.find((b: any) => b.id === 'b2')?.model, 'm0', 'detach rolls back in-flight optimistic edit')
 })
 
 test('useTeamLink clears photoCache on host switch and ignores stale avatar replies from the old host', async (t) => {

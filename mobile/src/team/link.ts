@@ -43,6 +43,7 @@ const PENDING_MUTATING = new Set([
   'view-reply',
   'dismiss-question',
   'dismiss-view',
+  'dismiss-blocked',
   'secret-set',
   'secret-allow',
   'secret-cancel',
@@ -265,12 +266,28 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     requireFull()
     baselineGen.current = forceFullGen.current
   }
+  const withReadOnly = (snapped: TeamState): TeamState => (
+    readOnly.current && !snapped.readOnly ? { ...snapped, readOnly: t(READ_ONLY_COPY) } : snapped
+  )
+  const markReadOnly = (client: typeof clientRef.current, failure: unknown) => {
+    const code = (failure as { code?: unknown } | null)?.code
+    if (code !== 'bot/read-only' && code !== 'READ_ONLY') return
+    if (clientRef.current !== client) return
+    // Record read-only BEFORE releasing any queue so queued writes immediately abort
+    // without hitting the wire, and void older in-flight replies so a stale reply
+    // cannot clear read-only before a fresh full state arrives.
+    readOnly.current = true
+    rebuild()
+    setTeam(prev => (prev === null || prev.readOnly ? prev : { ...prev, readOnly: t(READ_ONLY_COPY) }))
+    pollRef.current()
+  }
 
   const call = useCallback(async (endpoint: string, payload: unknown = {}) => {
     const client = clientRef.current
     if (client === undefined || hostRef.current !== computer.hostDeviceId) throw offline()
     const releaseTransfer = TRANSFER_ENDPOINTS.has(endpoint) ? acquireTransferHold() : undefined
     let guessed = false
+    let handledReadOnly = false
     try {
       await ensureUnlock(endpoint)
       if (clientRef.current !== client) throw offline()
@@ -331,14 +348,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         }
         return answer.value
       } catch (writeFailure) {
-        const code = (writeFailure as { code?: unknown } | null)?.code
-        if (code === 'bot/read-only' || code === 'READ_ONLY') {
-          // Record read-only BEFORE releasing the queue in `finally` so queued writes
-          // immediately abort without hitting the wire, and void older in-flight replies
-          // so a stale reply cannot clear read-only before a fresh full state arrives.
-          readOnly.current = true
-          rebuild()
-        }
+        handledReadOnly = true
+        markReadOnly(client, writeFailure)
         throw writeFailure
       } finally {
         writes.current = writes.current.filter(entry => entry !== write)
@@ -348,13 +359,14 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         releaseQueue?.()
       }
     } catch (failure) {
+      if (!handledReadOnly) markReadOnly(client, failure)
       // Snap back to the computer's truth immediately (dropping the failed optimistic
       // guess) and re-read the whole state. When the link dropped first, dropping it
       // already asked the next link for the whole state.
       if (guessed && OPTIMISTIC.has(endpoint) && clientRef.current === client) {
         if (confirmed.current !== null) {
           const baseline = confirmed.current
-          setTeam(prev => fillPhotos(withWrites(baseline, writes.current), prev))
+          setTeam(prev => withReadOnly(fillPhotos(withWrites(baseline, writes.current), prev)))
         }
         requireFull()
         pollRef.current()
@@ -382,6 +394,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       if (clientRef.current !== client) throw offline()
       return await callBotBinary<T>(client, endpoint, payload, binary, options?.signal)
     } catch (failure) {
+      markReadOnly(client, failure)
       throw localized(failure)
     } finally {
       releaseTransfer?.()
@@ -441,7 +454,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         writes.current = []
         if (confirmed.current !== null) {
           const baseline = confirmed.current
-          setTeam(prev => fillPhotos(baseline, prev))
+          setTeam(prev => withReadOnly(fillPhotos(baseline, prev)))
         }
         requireFull()
       }
@@ -962,10 +975,20 @@ export function errorText(error: unknown): string {
 
 export const offline = () => Object.assign(new Error(t('Not connected to the computer yet.')), { code: 'link/offline' })
 
+const READ_ONLY_COPY = 'This window is read-only. Close the other DS Bot window to make changes here.'
+
 // Host errors arrive in the plugin's English; screens show error.message as is.
 function localized(failure: unknown): unknown {
   // The link dropping mid-call is the same state as being offline.
   if ((failure as { code?: unknown })?.code === 'TRANSPORT_CLOSED') return offline()
+  const code = (failure as { code?: unknown })?.code
+  if (code === 'bot/read-only' || code === 'READ_ONLY') {
+    if (failure instanceof Error) {
+      failure.message = t(READ_ONLY_COPY)
+      return failure
+    }
+    return Object.assign(new Error(t(READ_ONLY_COPY)), { code })
+  }
   if (failure instanceof Error) failure.message = t(failure.message)
   return failure
 }
