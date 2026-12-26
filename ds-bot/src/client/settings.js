@@ -48,6 +48,7 @@ const NAV_GROUPS = [
     section: 'team',
   },
   { id: 'usage', label: 'Usage', icon: 'usage', pages: [['usage', 'Usage']], section: 'more' },
+  { id: 'backup', label: 'Backup & export', icon: 'backup', pages: [['backup', 'Backup & export']], section: 'more' },
   {
     id: 'about',
     label: 'About DS Bot',
@@ -57,8 +58,15 @@ const NAV_GROUPS = [
   },
 ]
 
+function BackupIcon() {
+  return h('svg', { width: 16, height: 16, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+    h('path', { d: 'M6.2 14.5H5a3 3 0 0 1-.4-5.97A4.75 4.75 0 0 1 13.8 7a3.25 3.25 0 0 1 1.7 6.02' }),
+    h('path', { d: 'M10 10.5v6' }),
+    h('path', { d: 'M7.75 12.75L10 10.5l2.25 2.25' }))
+}
+
 const DSH_ICONS = { account: IconUserOutlineMedium, 'agent-presets': IconAgentPresetOutlineMedium, plugins: PuzzleIcon, 'archived-sessions': IconArchiveOutlineMedium }
-const PAGE_ICONS = { guide: CompassIcon, general: GearIcon, bots: PeopleIcon, groups: ChatsIcon, usage: GaugeIcon, overview: OverviewIcon, account: PersonIcon, shortcuts: KeyboardIcon, appearance: PaletteIcon, models: SlidersIcon, 'bot-models': LayersIcon, 'local-agents': TerminalIcon, connectors: ConnectorIcon, im: SendIcon, phone: PhoneIcon, api: ApiIcon, capabilities: BlocksIcon, 'deepseek-services': WaveIcon, browser: GlobeIcon, 'web-search': SearchIcon, plugins: PuzzleIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon }
+const PAGE_ICONS = { guide: CompassIcon, general: GearIcon, bots: PeopleIcon, groups: ChatsIcon, usage: GaugeIcon, overview: OverviewIcon, account: PersonIcon, shortcuts: KeyboardIcon, appearance: PaletteIcon, models: SlidersIcon, 'bot-models': LayersIcon, 'local-agents': TerminalIcon, connectors: ConnectorIcon, im: SendIcon, phone: PhoneIcon, api: ApiIcon, capabilities: BlocksIcon, 'deepseek-services': WaveIcon, browser: GlobeIcon, 'web-search': SearchIcon, plugins: PuzzleIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, backup: BackupIcon, privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon }
 
 // Where a part of a scrolling page sits, for the anchor row: the last part whose top
 // has passed the top of the box, or the last one once the box is scrolled to its end.

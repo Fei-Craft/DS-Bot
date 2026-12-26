@@ -30,6 +30,7 @@ const ALLOWED_CROSS_PACKAGE_TARGETS = [
   'ds-bot/src/client/at-menu.js',
   'ds-bot/src/client/avatar/live.js',
   'ds-bot/src/client/avatar/stage.js',
+  'ds-bot/src/client/backup-page.js',
   'ds-bot/src/client/bot-browsers.js',
   'ds-bot/src/client/bot-completions.js',
   'ds-bot/src/client/bot-models-page.js',

@@ -164,6 +164,10 @@ export interface HostRuntime {
   backgroundSweep: any
   /** @owner src/host/steer.js */
   backgroundWaitMs: any
+  /** @owner src/host/backup-scheduler.js */
+  backupEndpoint: any
+  /** @owner src/host/backup-scheduler.js */
+  backupScheduler: any
   /** @owner src/host/mcp-lazy.js */
   beginLazyMcpAssembly: any
   /** @owner src/host/turns.js */
@@ -1548,6 +1552,10 @@ export interface HostRuntime {
   releaseNotesView: any
   /** @owner src/host/session-lifecycle.js */
   releaseSession: any
+  /** @owner src/host/secrets.js */
+  reloadSecretsFromDisk: any
+  /** @owner src/host/store.js */
+  reloadStateFromDisk: any
   /** @owner src/host/handoffs.js */
   rememberImReplyOrigin: any
   /** @owner src/host/remote.js */
@@ -2068,10 +2076,14 @@ export interface HostRuntime {
   withRoomImText: any
   /** @owner src/host/groups.js */
   withRoomSteps: any
+  /** @owner src/host/secrets.js */
+  withSecretsWriteLock: any
   /** @owner src/host/session-pool.js */
   withSessionLease: any
   /** @owner src/host/models.js */
   withSessionModelScope: any
+  /** @owner src/host/store.js */
+  withStateWriteLock: any
   /** @owner src/host/handoffs.js */
   workAsker: any
   /** @owner src/host/folders.js */

@@ -274,6 +274,23 @@ export const STORAGE_MANIFEST = Object.freeze([
     privacyShared: true,
   }),
 
+  // --- Backup scheduler configuration & recent backup history ---
+  entry({
+    name: 'backup-config.json',
+    scope: 'bot-home',
+    kind: 'file',
+    owner: 'src/host/backup-scheduler.js',
+    writeDiscipline: 'atomic-replace',
+    writeLeaseRequired: true,
+    recovery: 'Atomic backup destination, schedule, retention, and recent history metadata (never stores remote passwords or S3 keys, which live in secrets.json); falls back to disabled defaults when absent.',
+    rebuildable: false,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyClass: 'unambiguous',
+    privacyTier: 'host',
+    privacyShared: true,
+  }),
+
   // --- Unified Event-Driven Watch Engine ---
   entry({
     name: 'events',
@@ -944,6 +961,20 @@ export const STORAGE_MANIFEST = Object.freeze([
     rebuildable: false,
     hideFromBots: false,
     moveWithData: false,
+  }),
+  entry({
+    name: 'backups',
+    scope: 'bot-home',
+    kind: 'dir',
+    owner: 'src/host/backup-scheduler.js',
+    writeDiscipline: 'dir-entries',
+    writeLeaseRequired: false,
+    recovery: 'Default local backup archive directory (<bot-home>/backups); preserved across replace restores and excluded from portable archives to prevent recursive self-backup.',
+    rebuildable: false,
+    hideFromBots: true,
+    moveWithData: false,
+    privacyTier: 'host',
+    excludeRunCodeBareName: true,
   }),
   entry({
     name: '.env',

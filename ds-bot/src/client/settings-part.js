@@ -18,13 +18,13 @@ import { t } from './i18n.js'
 import { runningEnterMode } from './enter-key.js'
 import { PREFERENCE_ITEMS, SettingsPreferences } from './settings-preferences.js'
 import {
-  AboutPage, ApiPage, AppearancePage, BotModelsPage, BotSettingsForm, BrowserPage, CapabilitiesPage, CloudAccountPage, ComputerPage, ConnectorsPage,
+  AboutPage, ApiPage, AppearancePage, BackupPage, BotModelsPage, BotSettingsForm, BrowserPage, CapabilitiesPage, CloudAccountPage, ComputerPage, ConnectorsPage,
   CreateBot, DeepSeekServicesPage, FeedbackPage, GroupSettingsForm, ImPage, KeptPrivateSection, LocalAgentsPage, NewGroupForm, PhonePage, PluginsPage,
   PrivacyPage, ProviderPage, ProvidersPage, SchedulesPage, SecretsPage, ShortcutsPage, UsagePage,
 } from './settings-pages.js'
 
 // Every page with a place of its own, beside the engine's sections (`dsh`).
-const PAGES = new Set(['overview', 'account', 'general', 'shortcuts', 'appearance', 'models', 'local-agents', 'bot-models', 'deepseek-services', 'bots', 'groups', 'schedules', 'connectors', 'plugins', 'im', 'phone', 'api', 'computer', 'browser', 'web-search', 'capabilities', 'secrets', 'usage', 'about', 'privacy', 'feedback'])
+const PAGES = new Set(['overview', 'account', 'general', 'shortcuts', 'appearance', 'models', 'local-agents', 'bot-models', 'deepseek-services', 'bots', 'groups', 'schedules', 'connectors', 'plugins', 'im', 'phone', 'api', 'computer', 'browser', 'web-search', 'capabilities', 'secrets', 'usage', 'backup', 'about', 'privacy', 'feedback'])
 // A domain's name opens its first page. `guide` was the landing page before Overview.
 const ALIASES = { team: 'bots', extensions: 'plugins', connect: 'im', tools: 'computer', guide: 'overview' }
 // DSH sections DS Bot's own pages already hold.
@@ -559,6 +559,7 @@ export function settingsPage(page, id, env) {
     case 'capabilities': return h(CapabilitiesPage, { roster, actions, run })
     case 'secrets': return h(SecretsPage, { roster, actions, run, Section: SetSection })
     case 'usage': return h(UsagePage, { roster, actions, focusId: id })
+    case 'backup': return h(BackupPage, { roster, actions, run, ...parts, readOnly })
     case 'privacy': return h(PrivacyPage, { key: deviceSaves, actions, run, ...parts, readOnly })
     case 'feedback': return h(FeedbackPage, { actions, run, ...parts })
     case 'about': return h(AboutPage, { useUpdate, actions, run, ...parts, Switch, onStartTour: env.startTour, inlineFeedback: false })

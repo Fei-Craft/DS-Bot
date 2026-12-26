@@ -108,7 +108,136 @@
     },
     "bundle": {
       "patch": "./cordis.patch.yml"
-    }
+    },
+    "dataDirsVersion": 1,
+    "dataDirs": [
+      {
+        "id": "dsbot-dsh-home",
+        "path": ".dsh",
+        "env": [
+          "DSH_HOME"
+        ],
+        "allowOutsideHome": true,
+        "backup": "skip",
+        "children": [
+          {
+            "id": "bot-home",
+            "path": "bot",
+            "role": "config",
+            "label": {
+              "zh": "DS Bot 团队数据",
+              "en": "DS Bot team data"
+            },
+            "exclude": [
+              "state.lock",
+              "secrets.lock",
+              "secret-refs",
+              "secret-files",
+              "secrets.json",
+              "secrets.json.*",
+              "*.tmp",
+              "*.tmp.*",
+              "*.broken-*",
+              "*.replaced-*",
+              "api-endpoint.json",
+              "api-tokens.json",
+              "api-token-usage.json",
+              "mcp.json",
+              "phone.json",
+              "connectors",
+              "chat-tails",
+              "chat-index.sqlite*",
+              "usage.sqlite*",
+              "logs",
+              "telemetry.json",
+              "update.json",
+              "ocr.json",
+              "plugin-catalog-cache.json",
+              "plugin-kill-list.json",
+              "ui-plugin-consent.json",
+              "chat-map",
+              "inflight.json",
+              "transfer-wal",
+              "workspace",
+              ".env",
+              "events/rate-hits.json",
+              "memory/pending.json",
+              "memory/reviewed.json",
+              "browser-profiles/*/cookies.json",
+              "browser-profiles/*/cookies.json.*",
+              "browser-profiles/*/Default/Cookies*",
+              "browser-profiles/*/Default/Network/Cookies*",
+              "browser-profiles/*/Default/Login Data*",
+              "*.partial",
+              "backups"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "dsbot-desktop-home",
+        "path": ".ds-bot",
+        "env": [
+          "DS_BOT_HOME"
+        ],
+        "allowOutsideHome": true,
+        "backup": "skip",
+        "children": [
+          {
+            "id": "bot-home-desktop",
+            "path": "bot",
+            "role": "config",
+            "label": {
+              "zh": "DS Bot 团队数据（Desktop App）",
+              "en": "DS Bot team data (Desktop App)"
+            },
+            "exclude": [
+              "state.lock",
+              "secrets.lock",
+              "secret-refs",
+              "secret-files",
+              "secrets.json",
+              "secrets.json.*",
+              "*.tmp",
+              "*.tmp.*",
+              "*.broken-*",
+              "*.replaced-*",
+              "api-endpoint.json",
+              "api-tokens.json",
+              "api-token-usage.json",
+              "mcp.json",
+              "phone.json",
+              "connectors",
+              "chat-tails",
+              "chat-index.sqlite*",
+              "usage.sqlite*",
+              "logs",
+              "telemetry.json",
+              "update.json",
+              "ocr.json",
+              "plugin-catalog-cache.json",
+              "plugin-kill-list.json",
+              "ui-plugin-consent.json",
+              "chat-map",
+              "inflight.json",
+              "transfer-wal",
+              "workspace",
+              ".env",
+              "events/rate-hits.json",
+              "memory/pending.json",
+              "memory/reviewed.json",
+              "browser-profiles/*/cookies.json",
+              "browser-profiles/*/cookies.json.*",
+              "browser-profiles/*/Default/Cookies*",
+              "browser-profiles/*/Default/Network/Cookies*",
+              "browser-profiles/*/Default/Login Data*",
+              "*.partial",
+              "backups"
+            ]
+          }
+        ]
+      }
+    ]
   },
   "devDependencies": {
     "@xmldom/xmldom": "0.9.12",

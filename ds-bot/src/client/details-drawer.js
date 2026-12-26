@@ -22,6 +22,8 @@ import { GroupDelegations } from './group-delegations.js'
 import { BotConnectors } from './connectors.js'
 import { ComputerView } from './computer.js'
 import { useEscape } from './overlay-hooks.js'
+import { call } from './api.js'
+import { triggerBase64Download } from './download.js'
 import { t } from './i18n.js'
 
 const TAB_LABELS = { details: 'Details', tasks: 'Tasks', browser: 'Browser', computer: 'Computer' }
@@ -29,6 +31,37 @@ const TAB_LABELS = { details: 'Details', tasks: 'Tasks', browser: 'Browser', com
 const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, '') } catch { return '' } }
 const shortUrl = url => String(url ?? '').replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/$/, '')
 const EMPTY_TABS = { ids: [], active: null }
+
+function ExportConversationRow({ targetId, kind, onError }) {
+  const [busy, setBusy] = useState('')
+  const runExport = async (format) => {
+    if (busy) return
+    setBusy(format)
+    try {
+      const result = await call('chat-export', { targetId, kind, format })
+      if (result?.dataBase64 && result?.filename) {
+        triggerBase64Download({
+          dataBase64: result.dataBase64,
+          mime: result.mime,
+          filename: result.filename,
+        })
+      }
+    } catch (failure) {
+      onError?.(failure?.message ?? String(failure))
+    } finally {
+      setBusy('')
+    }
+  }
+  return h('div', { className: 'bt-drawer-export' },
+    h('div', { className: 'bt-section-title' }, t('Export conversation')),
+    h('div', { className: 'bt-drawer-export-btns' },
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy !== '', onClick: () => runExport('md') },
+        busy === 'md' ? t('Exporting…') : t('Markdown')),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy !== '', onClick: () => runExport('json') },
+        busy === 'json' ? t('Exporting…') : t('JSON')),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy !== '', onClick: () => runExport('docx') },
+        busy === 'docx' ? t('Exporting…') : t('Word (.docx)'))))
+}
 
 // The Bot's permission preset, from the presets DeepSeek Harness offers.
 function PermissionRow({ bot, roster, actions, run }) {
@@ -189,7 +222,7 @@ function MemberRow({ member, entry, room, roster, actions }) {
 
 // A group's overview: what members read, who is in it, who answers, and what it
 // remembers. Changes are made in its settings.
-function GroupOverview({ room, roster, actions, usage, useWork, useComputer, openSettings }) {
+function GroupOverview({ room, roster, actions, usage, useWork, useComputer, openSettings, onError }) {
   const members = room.members.map(id => roster.byId[id]).filter(Boolean)
   const { entries } = useMemberWork(room, useWork, useComputer)
   return [
@@ -228,6 +261,7 @@ function GroupOverview({ room, roster, actions, usage, useWork, useComputer, ope
     room.permission ? h('div', { key: 'permission' }, h('div', { className: 'bt-section-title' }, t('Permissions')),
       h('div', { className: 'bt-kv' }, h('span', { className: presetDanger(room.permission) ? 'bt-perm-danger' : undefined }, presetName(room.permission, roster.permissions)))) : null,
     roster.memory === false ? null : h(MemoryRow, { key: 'memory', owner: { id: room.id, name: room.name, group: true }, actions }),
+    h(ExportConversationRow, { key: 'export', targetId: room.id, kind: 'group', onError }),
     usage ? h('div', { key: 'usage' }, h('div', { className: 'bt-section-title' }, t('Usage')),
       h('div', { className: 'bt-kv' }, h('span', null, room.name), h('span', null, usage))) : null,
   ]
@@ -366,7 +400,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
         t(TAB_LABELS[key])))) : null,
     h('div', { key: `body:${activeTab}`, className: 'bt-drawer-body', 'data-move': move },
       errorLine,
-      room && activeTab === 'details' ? h(GroupOverview, { room, roster, actions, usage, useWork, useComputer, openSettings: () => setView('settings') }) : null,
+      room && activeTab === 'details' ? h(GroupOverview, { room, roster, actions, usage, useWork, useComputer, openSettings: () => setView('settings'), onError: setError }) : null,
       bot && activeTab === 'computer' ? h(ComputerView, { bot, actions, hooks: { useComputer } }) : null,
       bot && activeTab === 'details' ? [
         h(RunStats, { key: 'stats', bot, part, running, actions }),
@@ -397,6 +431,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
               onSave: instructions => run(actions.updateBot(bot.id, { instructions })),
             }),
         roster.memory === false ? null : h(MemoryRow, { key: 'memory', owner: { id: bot.id, name: bot.name }, actions }),
+        h(ExportConversationRow, { key: 'export', targetId: bot.id, kind: 'bot', onError: setError }),
         usage ? h('div', { key: 'usage' }, h('div', { className: 'bt-section-title' }, t('Usage')),
           h('div', { className: 'bt-kv' }, h('span', null, bot.name), h('span', null, usage))) : null,
         h(ScheduleSummary, { key: 'routines', bot, actions }),

@@ -1015,7 +1015,7 @@ export function install(rt) {
           // archived part behind an empty head would return an older part to
           // `mergeLatestPage`, which can invert order (`[B, A]`) or replace
           // already-rendered messages.
-          const canSkipUnreadable = cursor !== undefined
+          const canSkipUnreadable = cursor !== undefined && body?.strictHistory !== true
           if (!canSkipUnreadable || !isUnreadableHistoryPartError(error, deadline, curPart.sessionId)) throw error
           rt.warn?.('ds-bot: skipping unreadable room history part %s of %s: %s', curPart.sessionId, room.id, error?.message ?? error)
           nextCursor = curIndex > 0 ? { part: curIndex - 1 } : null

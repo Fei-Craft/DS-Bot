@@ -254,6 +254,19 @@ test('searchHits finds real granular settings across pages in both Chinese and E
   assert.equal(searchHits('approval model', { roster, dsh: dshDesktop })[0]?.id, 'approval-model')
   assert.equal(searchHits('openai compatibility', { roster, dsh: dshDesktop })[0]?.id, 'api-openai-compat')
   assert.equal(searchHits('toggle sidebar', { roster, dsh: dshDesktop })[0]?.id, 'shortcut:sidebar')
+  assert.equal(searchHits('backup', { roster, dsh: dshDesktop }).some(h => h.page === 'backup'), true)
+  const restoreHit = searchHits('restore archive', { roster, dsh: dshDesktop }).find(h => h.id === 'backup-restore')
+  assert.equal(restoreHit?.page, 'backup')
+  assert.equal(restoreHit?.settingId, 'backup-restore')
+  const destHit = searchHits('backup destination', { roster, dsh: dshDesktop }).find(h => h.id === 'backup-destination')
+  assert.equal(destHit?.settingId, 'backup-destination')
+  const schedHit = searchHits('automatic schedule', { roster, dsh: dshDesktop }).find(h => h.id === 'backup-schedule')
+  assert.equal(schedHit?.settingId, 'backup-schedule')
+  const exportHit = searchHits('conversation export', { roster, dsh: dshDesktop }).find(h => h.id === 'backup-export')
+  assert.equal(exportHit?.settingId, 'backup-export')
+  setLocale('zh')
+  assert.equal(searchHits('备份', { roster, dsh: dshDesktop }).some(h => h.page === 'backup'), true)
+  setLocale('en')
 
   // Desktop-only items stay hidden when ownWindow is false, unless hosted by a matching DSH item.
   const webDsh = { ...dshDesktop, ownWindow: false, items: [{ id: 'language' }] }
@@ -317,6 +330,7 @@ test('every settingId declared in SEARCH_ENTRIES has a matching anchor in client
     'ds-bot/src/client/privacy-page.js',
     'ds-bot/src/client/feedback.js',
     'ds-bot/src/client/cloud-account.js',
+    'ds-bot/src/client/backup-page.js',
     'app/ui/src/engine-settings/web-search.js',
   ]
   const corpus = sourceFiles.map(rel => readFileSync(join(REPO_ROOT, rel), 'utf8')).join('\n')

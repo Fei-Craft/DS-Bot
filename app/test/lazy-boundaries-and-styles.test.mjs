@@ -675,6 +675,7 @@ test('a Settings page that fails to load leaves the window, its input and the ot
               export const ApiPage = ok('api')
               const Broken = () => { if (globalThis.__pageFail) throw new Error('appearance-page chunk failed'); return h('div', { 'data-page': 'appearance' }, 'Appearance ready') }
               export const AppearancePage = () => h(SlotErrorBoundary, { slotName: 'settings:AppearancePage', resetKey: 'AppearancePage' }, h(Broken))
+              export const BackupPage = ok('backup')
               export const BotModelsPage = ok('bot-models')
               export const BotSettingsForm = ok('bot-settings')
               export const BrowserPage = ok('browser')
