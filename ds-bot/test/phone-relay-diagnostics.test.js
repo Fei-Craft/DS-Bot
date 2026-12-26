@@ -626,3 +626,51 @@ test('remoteState strips non-enum phone.errorCode even without diagnostic, and p
   assert.equal(blockedView.errorCode, undefined, 'blocked phoneView must not expose stale link errorCode')
   assert.equal(Object.hasOwn(remoteState({ phone: blockedView }).phone, 'errorCode'), false)
 })
+
+test('phone relay avoids duplicate diagnostics on pre-open generic onerror with capacity hit and preserves explicit finishEmptyError closeReason', async (t) => {
+  // 1. Pre-open generic onerror (no code, no literal 429/503) + capacity probe hit logs ONLY SERVER_FULL.
+  clearRelayCapacityProbeCache()
+  const { rt, sockets } = makeHarness(t, {
+    relayDiagCooldownMs: 60_000,
+    relayRetryMs: [500, 1_000],
+    fetchFn: async () => new Response(JSON.stringify({ capacityCode: 'SERVER_FULL' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }),
+  })
+  await rt.phoneEndpoint('phone-set', { mode: 'official', on: true })
+  await waitFor(() => sockets.length === 1)
+  sockets[0].onerror?.({ error: new Error('WebSocket handshake failed') })
+  await waitFor(() => rt.phoneView().errorCode === 'SERVER_FULL')
+
+  const entries1 = await rt.diagnostics.entries()
+  assert.equal(entries1.length, 1, 'generic pre-open onerror must not log RELAY_CONNECT_FAILED alongside SERVER_FULL')
+  assert.equal(entries1[0].code, 'SERVER_FULL')
+
+  // 2. Empty onerror + immediate onclose with explicit closeReason logs WS_CLOSE_1008 immediately without probe overwrite.
+  clearRelayCapacityProbeCache()
+  let probeCalls = 0
+  const { rt: rt2, sockets: sockets2 } = makeHarness(t, {
+    relayDiagCooldownMs: 60_000,
+    relayRetryMs: [500, 1_000],
+    fetchFn: async () => {
+      probeCalls += 1
+      return new Response(JSON.stringify({ capacityCode: 'SERVER_FULL' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    },
+  })
+  await rt2.phoneEndpoint('phone-set', { mode: 'official', on: true })
+  await waitFor(() => sockets2.length === 1)
+  sockets2[0].onerror?.({ message: '', error: new TypeError('') })
+  sockets2[0].onclose?.({ code: 1008, reason: 'custom policy rejection', wasClean: true })
+
+  const entries2 = await rt2.diagnostics.entries()
+  assert.equal(entries2.length, 1)
+  assert.equal(entries2[0].code, 'WS_CLOSE_1008')
+  assert.equal(entries2[0].closeReason, 'custom policy rejection')
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(probeCalls, 0)
+  assert.equal((await rt2.diagnostics.entries()).length, 1)
+})

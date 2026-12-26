@@ -362,6 +362,7 @@ export class HostLink {
       let opened = false
       let ended = false
       let attemptReported = false
+      let skipCapacityProbe = false
       let deferredDiagnostic: {
         localEntry: Omit<HostLinkDiagnostic, 'at'>
         reportEntry: Omit<HostLinkDiagnostic, 'at'>
@@ -450,7 +451,7 @@ export class HostLink {
         if (this.endAttempt === end) this.endAttempt = undefined
         resolve({
           reachedServer: accepted,
-          upgradeFailed: !opened,
+          upgradeFailed: !opened && !skipCapacityProbe,
           ...(deferredDiagnostic !== undefined ? { deferredDiagnostic } : {}),
         })
       }
@@ -508,9 +509,18 @@ export class HostLink {
                 accepted,
                 url: sanitizedUrl,
               }
-          if (!opened && this.options.probeCapacity !== false && this.lastErrorCode === undefined) {
+          if (
+            !opened
+            && this.options.probeCapacity !== false
+            && this.lastErrorCode === undefined
+            && closeInfo?.closeReason === undefined
+            && closeInfo?.wasClean !== true
+          ) {
             deferredDiagnostic = { localEntry, reportEntry }
           } else {
+            if (!opened && (closeInfo?.closeReason !== undefined || closeInfo?.wasClean === true)) {
+              skipCapacityProbe = true
+            }
             this.lastError = message
             this.reportDiagnostic(localEntry, reportEntry)
           }
@@ -794,7 +804,6 @@ export class HostLink {
           return
         }
         const message = formatSocketErrorMessage(info)
-        this.lastError = message
         attemptReported = true
         const localEntry: Omit<HostLinkDiagnostic, 'at'> = {
           kind: 'error',
@@ -816,7 +825,12 @@ export class HostLink {
             url: sanitizedUrl,
           }
         }
-        this.reportDiagnostic(localEntry, reportEntry)
+        if (!opened && this.options.probeCapacity !== false && this.lastErrorCode === undefined && info.code === undefined) {
+          deferredDiagnostic = { localEntry, reportEntry }
+        } else {
+          this.lastError = message
+          this.reportDiagnostic(localEntry, reportEntry)
+        }
         end()
         closeSocketWithHardDeadline(socket, 1000, 'error', SOCKET_CLOSE_DEADLINE_MS)
       }
@@ -886,6 +900,9 @@ export class HostLink {
             ) {
               deferredDiagnostic = { localEntry, reportEntry }
             } else {
+              if (!opened && (closeInfo.closeReason !== undefined || closeInfo.wasClean === true)) {
+                skipCapacityProbe = true
+              }
               this.lastError = message
               this.reportDiagnostic(localEntry, reportEntry)
             }

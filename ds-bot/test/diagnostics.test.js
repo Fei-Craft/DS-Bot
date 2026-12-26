@@ -1684,3 +1684,109 @@ test('cleanText closes keySpans punctuation/entity bypasses and percent-encoded 
   assert.ok(nestedSecretOut.endsWith(' token=[hidden]'))
   assert.ok(nestedRedactedOut.endsWith(' password=[hidden]'))
 })
+
+test('cleanText redacts multi-param auth schemes and quoted Bearer/Basic values in raw and percent-encoded query/fragment params', () => {
+  const cases = [
+    [
+      'https://relay.example.com/v1/link?authorization=Digest username="alice", realm="corp", nonce="dcd98b71", uri="/v1/link", response="deadbeef123456"&ok=1',
+      ['alice', 'dcd98b71', 'deadbeef123456'],
+      'https://relay.example.com/v1/link?authorization=[hidden]&ok=1',
+    ],
+    [
+      'https://relay.example.com/v1/link?authorization=Digest username=alice, response=deadbeef123456&ok=1',
+      ['alice', 'deadbeef123456'],
+      'https://relay.example.com/v1/link?authorization=[hidden]&ok=1',
+    ],
+    [
+      'https://relay.example.com/v1/link?authorization=OAuth oauth_consumer_key="ck123", oauth_token="tok456", oauth_signature="sig789"&ok=1',
+      ['ck123', 'tok456', 'sig789'],
+      'https://relay.example.com/v1/link?authorization=[hidden]&ok=1',
+    ],
+    [
+      'https://relay.example.com/v1/link?authorization=Hawk id="dh37fgj492je", ts="1353832234", nonce="j4h3g2", mac="6R4rV5iE="&ok=1',
+      ['dh37fgj492je', 'j4h3g2', '6R4rV5iE'],
+      'https://relay.example.com/v1/link?authorization=[hidden]&ok=1',
+    ],
+    [
+      'https://relay.example.com/v1/link?authorization=AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261225/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=fe5f80f77d5fa3beca038a248ff027d0&ok=1',
+      ['AKIAIOSFODNN7EXAMPLE', 'aws4_request', 'fe5f80f77d5fa3beca038a248ff027d0'],
+      'https://relay.example.com/v1/link?authorization=[hidden]&ok=1',
+    ],
+    [
+      'https://relay.example.com/v1/link?authorization=Bearer "MY_SECRET_TOKEN"&ok=1',
+      ['MY_SECRET_TOKEN'],
+      'https://relay.example.com/v1/link?authorization=[hidden]&ok=1',
+    ],
+    [
+      'https://relay.example.com/v1/link?token=Bearer "MY_SECRET_TOKEN"&auth=Basic \'YTox\'&ok=1',
+      ['MY_SECRET_TOKEN', 'YTox'],
+      'https://relay.example.com/v1/link?token=[hidden]&auth=[hidden]&ok=1',
+    ],
+    [
+      'https://relay.example.com/v1/link?authorization=Bearer+"PLUS_QUOTED_TOK"&proxy_authorization=Token "TOK_SCHEME_VAL"&amp;ok=1',
+      ['PLUS_QUOTED_TOK', 'TOK_SCHEME_VAL'],
+      'https://relay.example.com/v1/link?authorization=[hidden]&proxy_authorization=[hidden]&amp;ok=1',
+    ],
+    [
+      'https://relay.example.com/v1/link?authorization=Bearer "unclosed_secret&ok=1',
+      ['unclosed_secret'],
+      'https://relay.example.com/v1/link?authorization=[hidden]&ok=1',
+    ],
+    [
+      'https://relay.example.com/v1/link#authorization=Digest username="alice", response="fragbeef99"',
+      ['alice', 'fragbeef99'],
+      'https://relay.example.com/v1/link#authorization=[hidden]',
+    ],
+    [
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3DDigest%20username%3Dalice%2C%20response%3Ddeadbeef123456%26ok%3D1',
+      ['alice', 'deadbeef123456'],
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3D[hidden]%26ok%3D1',
+    ],
+    [
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3DDigest%20username%3D%22alice%22%2C%20response%3D%22deadbeef123456%22%26ok%3D1',
+      ['alice', 'deadbeef123456'],
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3D[hidden]%26ok%3D1',
+    ],
+    [
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3DOAuth%20oauth_consumer_key%3D%22ck123%22%2C%20oauth_token%3D%22tok456%22%2C%20oauth_signature%3D%22sig789%22%26ok%3D1',
+      ['ck123', 'tok456', 'sig789'],
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3D[hidden]%26ok%3D1',
+    ],
+    [
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3DHawk%20id%3D%22dh37fgj492je%22%2C%20mac%3D%226R4rV5iE%3D%22%26ok%3D1',
+      ['dh37fgj492je', '6R4rV5iE'],
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3D[hidden]%26ok%3D1',
+    ],
+    [
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3DAWS4-HMAC-SHA256%20Credential%3DAKIAIOSFODNN7EXAMPLE%2F20261225%2Fus-east-1%2Fs3%2Faws4_request%2C%20SignedHeaders%3Dhost%3Bx-amz-date%2C%20Signature%3Dfe5f80f77d5fa3beca038a248ff027d0%26ok%3D1',
+      ['AKIAIOSFODNN7EXAMPLE', 'aws4_request', 'fe5f80f77d5fa3beca038a248ff027d0'],
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3D[hidden]%26ok%3D1',
+    ],
+    [
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3DBearer%20%22ENC_BEARER_TOK%22%26token%3DBasic%20%27ENC_BASIC_TOK%27%26amp%3Bok%3D1',
+      ['ENC_BEARER_TOK', 'ENC_BASIC_TOK'],
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3D[hidden]%26token%3D[hidden]%26amp%3Bok%3D1',
+    ],
+    [
+      '{"url": "https://relay.example.com/v1/link?authorization=Bearer ", "safe": "visible"}',
+      [],
+      '{"url": "https://relay.example.com/v1/link?authorization=[hidden] ", "safe": "visible"}',
+    ],
+  ]
+
+  for (const [input, forbidden, expected] of cases) {
+    const out = cleanText(input, { home: '' })
+    for (const secret of forbidden) {
+      assert.equal(out.includes(secret), false, `cleanText query auth leaked ${secret}: ${out}`)
+    }
+    assert.equal(out, expected)
+    assert.equal(cleanText(out, { home: '' }), expected)
+  }
+
+  // Linear-time ReDoS check for repeated unclosed quoted query auth params.
+  const started = performance.now()
+  cleanText(`${'?authorization=Bearer "a&'.repeat(5_000)}ok=1`, { home: '' })
+  cleanText(`${'%3Fauthorization%3DDigest%20u%3D%22a%26'.repeat(5_000)}ok%3D1`, { home: '' })
+  const elapsed = performance.now() - started
+  assert.ok(elapsed < 150, `query auth cleanText must finish in linear time (<150ms), took ${elapsed.toFixed(1)}ms`)
+})

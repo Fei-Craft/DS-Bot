@@ -12219,6 +12219,7 @@ var KNOWN_AUTH_SCHEMES = /* @__PURE__ */ new Set([
 ]);
 var AUTH_SCHEME_TOKEN_RE = /^[A-Za-z][A-Za-z0-9._-]{1,31}$/;
 var QUOTED_AUTH_SCHEME_RE = /^([A-Za-z][A-Za-z0-9._-]{1,31})[ \t\u00A0]+/;
+var AUTH_PARAM_NAME_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,40}/;
 var AUTH_PARAM_KEY_RE = /^([A-Za-z][A-Za-z0-9_.-]{0,40})[ \t\u00A0]*=[ \t\u00A0]*/;
 var HEADER_NAME_START_RE = /^[A-Za-z][A-Za-z0-9_-]{0,40}:(?:[ \t\u00A0]|$)/;
 var ALREADY_REDACTED_VALUE_RE = /^(?:\[hidden\]|(?:Bearer|Basic)(?:[ \t\u00A0]|%20|\+)+\[hidden\])$/i;
@@ -12375,6 +12376,272 @@ function scanEncodedQueryValueEnd(text, valueStart) {
   }
   return valueEnd;
 }
+function readQuoteDelimiter(text, pos) {
+  let bs = 0;
+  while (bs < 3 && text[pos + bs] === "\\") bs += 1;
+  const ch = text[pos + bs];
+  if (ch === '"' || ch === "'") return text.slice(pos, pos + bs + 1);
+  return "";
+}
+function scanQuotedEnd(text, valueStart, openQuote, queryDelim) {
+  const bsLen = openQuote.length - 1;
+  const quoteChar = openQuote[bsLen];
+  let j = valueStart;
+  while (j < text.length) {
+    const ch = text[j];
+    if (ch === "\r" || ch === "\n") return void 0;
+    if (queryDelim !== void 0) {
+      if (ch === "&" || ch === "#") return void 0;
+      if (queryDelim === "encoded" && ch === "%") {
+        const hex = hexPairAt(text, j + 1);
+        if (hex === "26" || hex === "23") return void 0;
+      }
+    }
+    if (ch === "\\") {
+      let bs = 1;
+      while (j + bs < text.length && text[j + bs] === "\\") bs += 1;
+      const quotePos = j + bs;
+      if (text[quotePos] !== quoteChar) {
+        j = quotePos;
+        continue;
+      }
+      if (bsLen === 0) {
+        if (bs % 2 === 0) return { valueEnd: quotePos, closeEnd: quotePos + 1 };
+        j = quotePos + 1;
+        continue;
+      }
+      if (bsLen === 1) {
+        if (bs % 4 === 1) return { valueEnd: quotePos - 1, closeEnd: quotePos + 1 };
+        if (bs % 4 === 3) {
+          j = quotePos + 1;
+          continue;
+        }
+        return void 0;
+      }
+      if (bsLen === 2) {
+        if (bs < 2) return void 0;
+        if (bs % 2 === 1 || bs % 8 === 6) {
+          j = quotePos + 1;
+          continue;
+        }
+        return { valueEnd: quotePos - 2, closeEnd: quotePos + 1 };
+      }
+      if (bs % 8 === 3) return { valueEnd: quotePos - 3, closeEnd: quotePos + 1 };
+      if (bs % 8 === 7) {
+        j = quotePos + 1;
+        continue;
+      }
+      return void 0;
+    }
+    if (ch === quoteChar) {
+      if (bsLen === 0) return { valueEnd: j, closeEnd: j + 1 };
+      return void 0;
+    }
+    j += 1;
+  }
+  return void 0;
+}
+function skipQueryAuthSpaces(text, pos) {
+  let next = pos;
+  while (next < text.length) {
+    const ch = text[next];
+    if (ch === " " || ch === "	" || ch === " " || ch === "+") {
+      next += 1;
+      continue;
+    }
+    if (ch === "%") {
+      const hex = hexPairAt(text, next + 1);
+      if (hex === "20" || hex === "09") {
+        next += 3;
+        continue;
+      }
+    }
+    break;
+  }
+  return next;
+}
+function scanEncodedQuotedEnd(text, valueStart, quoteHex, encoded) {
+  let j = valueStart;
+  while (j < text.length) {
+    const ch = text[j];
+    if (ch === "\r" || ch === "\n" || ch === "&" || ch === "#") return void 0;
+    if (ch === "%") {
+      const hex = hexPairAt(text, j + 1);
+      if (hex === void 0) {
+        j += 1;
+        continue;
+      }
+      if (hex === "0a" || hex === "0d" || encoded && (hex === "26" || hex === "23")) return void 0;
+      if (hex === "5c") {
+        let bs = 1;
+        while (text[j + bs * 3] === "%" && hexPairAt(text, j + bs * 3 + 1) === "5c") bs += 1;
+        const afterPos = j + bs * 3;
+        if (text[afterPos] === "%" && hexPairAt(text, afterPos + 1) === quoteHex) {
+          if (bs % 2 === 0) return afterPos + 3;
+          j = afterPos + 3;
+          continue;
+        }
+        j = afterPos;
+        continue;
+      }
+      if (hex === quoteHex) return j + 3;
+      j += 3;
+      continue;
+    }
+    if (ch === "\\") {
+      let bs = 1;
+      while (j + bs < text.length && text[j + bs] === "\\") bs += 1;
+      const afterPos = j + bs;
+      if (text[afterPos] === "%" && hexPairAt(text, afterPos + 1) === quoteHex) {
+        if (bs % 2 === 0) return afterPos + 3;
+        j = afterPos + 3;
+        continue;
+      }
+      j = afterPos;
+      continue;
+    }
+    j += 1;
+  }
+  return void 0;
+}
+function scanQueryAuthParamValueEnd(text, valueStart, encoded) {
+  let valueEnd = valueStart;
+  let parenDepth = 0;
+  while (valueEnd < text.length) {
+    const ch = text[valueEnd];
+    if (QUERY_VALUE_BREAK.test(ch) || ch === "," || ch === "+") break;
+    if (ch === "%") {
+      const hex = hexPairAt(text, valueEnd + 1);
+      if (hex === void 0) {
+        if (encoded) break;
+        valueEnd += 1;
+        continue;
+      }
+      if (hex === "26" || hex === "23" || hex === "20" || hex === "09" || hex === "0a" || hex === "0d" || hex === "2c" || encoded && (hex === "22" || hex === "27")) {
+        break;
+      }
+      valueEnd += 3;
+      continue;
+    }
+    if (ch === "(") {
+      parenDepth += 1;
+    } else if (ch === ")") {
+      if (parenDepth === 0) {
+        const after = text[valueEnd + 1];
+        if (after === void 0 || /[\s"'`<>{}.,;:]/.test(after)) break;
+      } else {
+        parenDepth -= 1;
+      }
+    }
+    valueEnd += 1;
+  }
+  return valueEnd;
+}
+function scanSingleQueryAuthParam(text, pos, encoded) {
+  const nameMatch = AUTH_PARAM_NAME_RE.exec(text.slice(pos, pos + 48));
+  if (nameMatch === null) return -1;
+  const eqPos = skipQueryAuthSpaces(text, pos + nameMatch[0].length);
+  let afterEq;
+  if (text[eqPos] === "=") {
+    afterEq = eqPos + 1;
+  } else if (text[eqPos] === "%" && hexPairAt(text, eqPos + 1) === "3d") {
+    afterEq = eqPos + 3;
+  } else {
+    return -1;
+  }
+  const valStart = skipQueryAuthSpaces(text, afterEq);
+  if (valStart >= text.length) return -1;
+  const openQuote = readQuoteDelimiter(text, valStart);
+  if (openQuote !== "") {
+    const innerStart = valStart + openQuote.length;
+    const quotedEnd = scanQuotedEnd(text, innerStart, openQuote, encoded ? "encoded" : "raw");
+    if (quotedEnd !== void 0) return quotedEnd.closeEnd;
+    const unquotedEnd = scanQueryAuthParamValueEnd(text, innerStart, encoded);
+    return unquotedEnd > innerStart ? unquotedEnd : -1;
+  }
+  if (text[valStart] === "%") {
+    const quoteHex = hexPairAt(text, valStart + 1);
+    if (quoteHex === "22" || quoteHex === "27") {
+      const innerStart = valStart + 3;
+      const quotedEnd = scanEncodedQuotedEnd(text, innerStart, quoteHex, encoded);
+      if (quotedEnd !== void 0) return quotedEnd;
+      const unquotedEnd = scanQueryAuthParamValueEnd(text, innerStart, encoded);
+      return unquotedEnd > innerStart ? unquotedEnd : -1;
+    }
+  }
+  const ch = text[valStart];
+  if (ch === "=" || ch === "," || ch === ";" || ch === ")" || ch === "]" || QUERY_VALUE_BREAK.test(ch)) return -1;
+  const end = scanQueryAuthParamValueEnd(text, valStart, encoded);
+  return end > valStart ? end : -1;
+}
+function scanQueryAuthParamListEnd(text, start, encoded) {
+  const firstEnd = scanSingleQueryAuthParam(text, start, encoded);
+  if (firstEnd <= start) return -1;
+  let cursor = firstEnd;
+  while (cursor < text.length) {
+    let next = skipQueryAuthSpaces(text, cursor);
+    if (text[next] === ",") {
+      next += 1;
+    } else if (text[next] === "%" && hexPairAt(text, next + 1) === "2c") {
+      next += 3;
+    } else {
+      break;
+    }
+    next = skipQueryAuthSpaces(text, next);
+    const nextEnd = scanSingleQueryAuthParam(text, next, encoded);
+    if (nextEnd <= next) break;
+    cursor = nextEnd;
+  }
+  return cursor;
+}
+function scanQueryAuthPayloadEnd(text, start, isAuthKey, encoded) {
+  if (start >= text.length) return start;
+  if (isAuthKey) {
+    const paramEnd = scanQueryAuthParamListEnd(text, start, encoded);
+    if (paramEnd > start) return paramEnd;
+  }
+  const openQuote = readQuoteDelimiter(text, start);
+  if (openQuote !== "") {
+    const innerStart = start + openQuote.length;
+    if (openQuote.length === 1 && (innerStart >= text.length || /[\s,})\];]/.test(text[innerStart]))) {
+      return start;
+    }
+    const quotedEnd = scanQuotedEnd(text, innerStart, openQuote, encoded ? "encoded" : "raw");
+    if (quotedEnd !== void 0) return quotedEnd.closeEnd;
+    const fallbackEnd = encoded ? scanEncodedQueryValueEnd(text, innerStart) : scanQueryValueEnd(text, innerStart);
+    return fallbackEnd > innerStart ? fallbackEnd : start;
+  }
+  if (text[start] === "%") {
+    const quoteHex = hexPairAt(text, start + 1);
+    if (quoteHex === "22" || quoteHex === "27") {
+      const innerStart = start + 3;
+      if (innerStart >= text.length || /[\s,})\];]/.test(text[innerStart])) return start;
+      const quotedEnd = scanEncodedQuotedEnd(text, innerStart, quoteHex, encoded);
+      if (quotedEnd !== void 0) return quotedEnd;
+      const fallbackEnd = encoded ? scanEncodedQueryValueEnd(text, innerStart) : scanQueryValueEnd(text, innerStart);
+      return fallbackEnd > innerStart ? fallbackEnd : start;
+    }
+  }
+  return encoded ? scanEncodedQueryValueEnd(text, start) : scanQueryValueEnd(text, start);
+}
+function scanQueryAuthValueEnd(text, valueStart, isAuthKey, encoded) {
+  const baseEnd = encoded ? scanEncodedQueryValueEnd(text, valueStart) : scanQueryValueEnd(text, valueStart);
+  let schemeEnd = valueStart;
+  while (schemeEnd < text.length && schemeEnd - valueStart < 32 && /[A-Za-z0-9._-]/.test(text[schemeEnd])) {
+    schemeEnd += 1;
+  }
+  if (schemeEnd > valueStart && /[A-Za-z]/.test(text[valueStart])) {
+    const schemeLower = text.slice(valueStart, schemeEnd).toLowerCase();
+    if (schemeLower === "bearer" || schemeLower === "basic" || isAuthKey && KNOWN_AUTH_SCHEMES.has(schemeLower)) {
+      const afterSep = skipQueryAuthSpaces(text, schemeEnd);
+      if (afterSep > schemeEnd) {
+        const payloadEnd = scanQueryAuthPayloadEnd(text, afterSep, isAuthKey, encoded);
+        if (payloadEnd > afterSep) return Math.max(baseEnd, payloadEnd);
+      }
+    }
+  }
+  return baseEnd;
+}
 function redactEncodedQueryCredentials(text) {
   if (!text.includes("%")) return text;
   let out = "";
@@ -12439,26 +12706,9 @@ function redactEncodedQueryCredentials(text) {
       continue;
     }
     const valueStart = skipEncodedWhitespace(text, afterEq);
-    let valueEnd = scanEncodedQueryValueEnd(text, valueStart);
     const normalizedKey = normalizeSensitiveKey(key);
     const isAuthKey = normalizedKey === "authorization" || normalizedKey === "proxyauthorization";
-    const firstWord = text.slice(valueStart, valueEnd).toLowerCase();
-    if (firstWord === "bearer" || firstWord === "basic" || isAuthKey && KNOWN_AUTH_SCHEMES.has(firstWord)) {
-      let afterSep = valueEnd;
-      while (afterSep < text.length) {
-        if (text[afterSep] === " " || text[afterSep] === "	" || text[afterSep] === "+") {
-          afterSep += 1;
-        } else if (text[afterSep] === "%" && hexPairAt(text, afterSep + 1) === "20") {
-          afterSep += 3;
-        } else {
-          break;
-        }
-      }
-      if (afterSep > valueEnd) {
-        const nextEnd = scanEncodedQueryValueEnd(text, afterSep);
-        if (nextEnd > afterSep) valueEnd = nextEnd;
-      }
-    }
+    const valueEnd = scanQueryAuthValueEnd(text, valueStart, isAuthKey, true);
     if (valueEnd > valueStart) {
       out += text.slice(copied, valueStart) + "[hidden]";
       copied = valueEnd;
@@ -12508,16 +12758,9 @@ function redactQueryCredentials(text) {
       continue;
     }
     const valueStart = skipWhitespace(text, eqPos + 1);
-    let valueEnd = scanQueryValueEnd(text, valueStart);
     const normalizedKey = normalizeSensitiveKey(key);
     const isAuthKey = normalizedKey === "authorization" || normalizedKey === "proxyauthorization";
-    const firstWord = text.slice(valueStart, valueEnd).toLowerCase();
-    if ((firstWord === "bearer" || firstWord === "basic" || isAuthKey && KNOWN_AUTH_SCHEMES.has(firstWord)) && (text[valueEnd] === " " || text[valueEnd] === "	")) {
-      let afterSpace = valueEnd;
-      while (text[afterSpace] === " " || text[afterSpace] === "	") afterSpace += 1;
-      const nextEnd = scanQueryValueEnd(text, afterSpace);
-      if (nextEnd > afterSpace) valueEnd = nextEnd;
-    }
+    const valueEnd = scanQueryAuthValueEnd(text, valueStart, isAuthKey, false);
     if (valueEnd > valueStart) {
       out += text.slice(copied, valueStart) + "[hidden]";
       copied = valueEnd;
@@ -12541,64 +12784,6 @@ function insideAnySpan(spans, offset) {
     if (offset >= start && offset < end) return true;
   }
   return false;
-}
-function readQuoteDelimiter(text, pos) {
-  let bs = 0;
-  while (bs < 3 && text[pos + bs] === "\\") bs += 1;
-  const ch = text[pos + bs];
-  if (ch === '"' || ch === "'") return text.slice(pos, pos + bs + 1);
-  return "";
-}
-function scanQuotedEnd(text, valueStart, openQuote) {
-  const bsLen = openQuote.length - 1;
-  const quoteChar = openQuote[bsLen];
-  let j = valueStart;
-  while (j < text.length) {
-    const ch = text[j];
-    if (ch === "\r" || ch === "\n") return void 0;
-    if (ch === "\\") {
-      let bs = 1;
-      while (j + bs < text.length && text[j + bs] === "\\") bs += 1;
-      const quotePos = j + bs;
-      if (text[quotePos] !== quoteChar) {
-        j = quotePos;
-        continue;
-      }
-      if (bsLen === 0) {
-        if (bs % 2 === 0) return { valueEnd: quotePos, closeEnd: quotePos + 1 };
-        j = quotePos + 1;
-        continue;
-      }
-      if (bsLen === 1) {
-        if (bs % 4 === 1) return { valueEnd: quotePos - 1, closeEnd: quotePos + 1 };
-        if (bs % 4 === 3) {
-          j = quotePos + 1;
-          continue;
-        }
-        return void 0;
-      }
-      if (bsLen === 2) {
-        if (bs < 2) return void 0;
-        if (bs % 2 === 1 || bs % 8 === 6) {
-          j = quotePos + 1;
-          continue;
-        }
-        return { valueEnd: quotePos - 2, closeEnd: quotePos + 1 };
-      }
-      if (bs % 8 === 3) return { valueEnd: quotePos - 3, closeEnd: quotePos + 1 };
-      if (bs % 8 === 7) {
-        j = quotePos + 1;
-        continue;
-      }
-      return void 0;
-    }
-    if (ch === quoteChar) {
-      if (bsLen === 0) return { valueEnd: j, closeEnd: j + 1 };
-      return void 0;
-    }
-    j += 1;
-  }
-  return void 0;
 }
 function scanUnquotedKeyValueEnd(text, valueStart, isCookie) {
   let valueEnd = valueStart;
@@ -13273,6 +13458,7 @@ var HostLink = class {
       let opened = false;
       let ended = false;
       let attemptReported = false;
+      let skipCapacityProbe = false;
       let deferredDiagnostic;
       let lastHeard = Date.now();
       let lastTick = lastHeard;
@@ -13361,7 +13547,7 @@ var HostLink = class {
         if (this.endAttempt === end) this.endAttempt = void 0;
         resolve({
           reachedServer: accepted,
-          upgradeFailed: !opened,
+          upgradeFailed: !opened && !skipCapacityProbe,
           ...deferredDiagnostic !== void 0 ? { deferredDiagnostic } : {}
         });
       };
@@ -13408,9 +13594,12 @@ var HostLink = class {
             accepted,
             url: sanitizedUrl
           };
-          if (!opened && this.options.probeCapacity !== false && this.lastErrorCode === void 0) {
+          if (!opened && this.options.probeCapacity !== false && this.lastErrorCode === void 0 && closeInfo?.closeReason === void 0 && closeInfo?.wasClean !== true) {
             deferredDiagnostic = { localEntry, reportEntry };
           } else {
+            if (!opened && (closeInfo?.closeReason !== void 0 || closeInfo?.wasClean === true)) {
+              skipCapacityProbe = true;
+            }
             this.lastError = message;
             this.reportDiagnostic(localEntry, reportEntry);
           }
@@ -13690,7 +13879,6 @@ var HostLink = class {
           return;
         }
         const message = formatSocketErrorMessage(info);
-        this.lastError = message;
         attemptReported = true;
         const localEntry = {
           kind: "error",
@@ -13712,7 +13900,12 @@ var HostLink = class {
             url: sanitizedUrl
           };
         }
-        this.reportDiagnostic(localEntry, reportEntry);
+        if (!opened && this.options.probeCapacity !== false && this.lastErrorCode === void 0 && info.code === void 0) {
+          deferredDiagnostic = { localEntry, reportEntry };
+        } else {
+          this.lastError = message;
+          this.reportDiagnostic(localEntry, reportEntry);
+        }
         end();
         closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS);
       };
@@ -13774,6 +13967,9 @@ var HostLink = class {
             if (!opened && this.options.probeCapacity !== false && this.lastErrorCode === void 0 && closeInfo.closeReason === void 0 && closeInfo.wasClean !== true) {
               deferredDiagnostic = { localEntry, reportEntry };
             } else {
+              if (!opened && (closeInfo.closeReason !== void 0 || closeInfo.wasClean === true)) {
+                skipCapacityProbe = true;
+              }
               this.lastError = message;
               this.reportDiagnostic(localEntry, reportEntry);
             }

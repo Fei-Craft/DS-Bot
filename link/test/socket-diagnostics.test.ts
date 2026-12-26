@@ -1641,3 +1641,220 @@ test('HostLink defers pre-open WS_CLOSE_1006 until capacity probe finishes so HT
   await abortHost.stop()
   assert.equal(abortDiagnostics.length, 0, 'stopping during capacity probe must not emit deferred WS_CLOSE_1006')
 })
+
+test('sanitizeSocketDiagnosticText redacts multi-param auth schemes and quoted Bearer/Basic values in raw and percent-encoded query/fragment params', () => {
+  const cases: Array<[string, string[], string]> = [
+    [
+      'https://relay.example.com/v1/link?authorization=Digest username="alice", realm="corp", nonce="dcd98b71", uri="/v1/link", response="deadbeef123456"&ok=1',
+      ['alice', 'dcd98b71', 'deadbeef123456'],
+      'https://relay.example.com/v1/link?authorization=[hidden]&ok=1',
+    ],
+    [
+      'https://relay.example.com/v1/link?authorization=Digest username=alice, response=deadbeef123456&ok=1',
+      ['alice', 'deadbeef123456'],
+      'https://relay.example.com/v1/link?authorization=[hidden]&ok=1',
+    ],
+    [
+      'https://relay.example.com/v1/link?authorization=OAuth oauth_consumer_key="ck123", oauth_token="tok456", oauth_signature="sig789"&ok=1',
+      ['ck123', 'tok456', 'sig789'],
+      'https://relay.example.com/v1/link?authorization=[hidden]&ok=1',
+    ],
+    [
+      'https://relay.example.com/v1/link?authorization=Hawk id="dh37fgj492je", ts="1353832234", nonce="j4h3g2", mac="6R4rV5iE="&ok=1',
+      ['dh37fgj492je', 'j4h3g2', '6R4rV5iE'],
+      'https://relay.example.com/v1/link?authorization=[hidden]&ok=1',
+    ],
+    [
+      'https://relay.example.com/v1/link?authorization=AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261225/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=fe5f80f77d5fa3beca038a248ff027d0&ok=1',
+      ['AKIAIOSFODNN7EXAMPLE', 'aws4_request', 'fe5f80f77d5fa3beca038a248ff027d0'],
+      'https://relay.example.com/v1/link?authorization=[hidden]&ok=1',
+    ],
+    [
+      'https://relay.example.com/v1/link?authorization=Bearer "MY_SECRET_TOKEN"&ok=1',
+      ['MY_SECRET_TOKEN'],
+      'https://relay.example.com/v1/link?authorization=[hidden]&ok=1',
+    ],
+    [
+      'https://relay.example.com/v1/link?token=Bearer "MY_SECRET_TOKEN"&auth=Basic \'YTox\'&ok=1',
+      ['MY_SECRET_TOKEN', 'YTox'],
+      'https://relay.example.com/v1/link?token=[hidden]&auth=[hidden]&ok=1',
+    ],
+    [
+      'https://relay.example.com/v1/link?authorization=Bearer+"PLUS_QUOTED_TOK"&proxy_authorization=Token "TOK_SCHEME_VAL"&amp;ok=1',
+      ['PLUS_QUOTED_TOK', 'TOK_SCHEME_VAL'],
+      'https://relay.example.com/v1/link?authorization=[hidden]&proxy_authorization=[hidden]&amp;ok=1',
+    ],
+    [
+      'https://relay.example.com/v1/link?authorization=Bearer "unclosed_secret&ok=1',
+      ['unclosed_secret'],
+      'https://relay.example.com/v1/link?authorization=[hidden]&ok=1',
+    ],
+    [
+      'https://relay.example.com/v1/link#authorization=Digest username="alice", response="fragbeef99"',
+      ['alice', 'fragbeef99'],
+      'https://relay.example.com/v1/link#authorization=[hidden]',
+    ],
+    [
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3DDigest%20username%3Dalice%2C%20response%3Ddeadbeef123456%26ok%3D1',
+      ['alice', 'deadbeef123456'],
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3D[hidden]%26ok%3D1',
+    ],
+    [
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3DDigest%20username%3D%22alice%22%2C%20response%3D%22deadbeef123456%22%26ok%3D1',
+      ['alice', 'deadbeef123456'],
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3D[hidden]%26ok%3D1',
+    ],
+    [
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3DOAuth%20oauth_consumer_key%3D%22ck123%22%2C%20oauth_token%3D%22tok456%22%2C%20oauth_signature%3D%22sig789%22%26ok%3D1',
+      ['ck123', 'tok456', 'sig789'],
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3D[hidden]%26ok%3D1',
+    ],
+    [
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3DHawk%20id%3D%22dh37fgj492je%22%2C%20mac%3D%226R4rV5iE%3D%22%26ok%3D1',
+      ['dh37fgj492je', '6R4rV5iE'],
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3D[hidden]%26ok%3D1',
+    ],
+    [
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3DAWS4-HMAC-SHA256%20Credential%3DAKIAIOSFODNN7EXAMPLE%2F20261225%2Fus-east-1%2Fs3%2Faws4_request%2C%20SignedHeaders%3Dhost%3Bx-amz-date%2C%20Signature%3Dfe5f80f77d5fa3beca038a248ff027d0%26ok%3D1',
+      ['AKIAIOSFODNN7EXAMPLE', 'aws4_request', 'fe5f80f77d5fa3beca038a248ff027d0'],
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3D[hidden]%26ok%3D1',
+    ],
+    [
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3DBearer%20%22ENC_BEARER_TOK%22%26token%3DBasic%20%27ENC_BASIC_TOK%27%26amp%3Bok%3D1',
+      ['ENC_BEARER_TOK', 'ENC_BASIC_TOK'],
+      'next=https%3A%2F%2Frelay.example.com%2Fv1%2Flink%3Fauthorization%3D[hidden]%26token%3D[hidden]%26amp%3Bok%3D1',
+    ],
+    // Trailing empty Bearer inside JSON must not consume the enclosing JSON closing quote.
+    [
+      '{"url": "https://relay.example.com/v1/link?authorization=Bearer ", "safe": "visible"}',
+      [],
+      '{"url": "https://relay.example.com/v1/link?authorization=[hidden] ", "safe": "visible"}',
+    ],
+  ]
+
+  for (const [input, forbidden, expected] of cases) {
+    const out = sanitizeSocketDiagnosticText(input, 1024)
+    for (const secret of forbidden) {
+      assert.equal(out.includes(secret), false, `query auth leaked ${secret}: ${out}`)
+    }
+    assert.equal(out, expected)
+    assert.equal(sanitizeSocketDiagnosticText(out, 1024), expected, 'query auth redaction must be idempotent')
+  }
+
+  // Linear-time ReDoS check for repeated unclosed quoted query auth params.
+  const redosStart = performance.now()
+  sanitizeSocketDiagnosticText(`${'?authorization=Bearer "a&'.repeat(5_000)}ok=1`, 1024)
+  sanitizeSocketDiagnosticText(`${'%3Fauthorization%3DDigest%20u%3D%22a%26'.repeat(5_000)}ok%3D1`, 1024)
+  const redosElapsed = performance.now() - redosStart
+  assert.ok(redosElapsed < 150, `query auth scanning must run in linear time (<150ms), took ${redosElapsed.toFixed(1)}ms`)
+})
+
+test('HostLink defers pre-open generic onerror without code until capacity probe finishes, and emits explicit finishEmptyError closeReason immediately', async (t) => {
+  // 1. Pre-open generic onerror (non-empty detail, no info.code, no literal 429/503) + capacity probe hit
+  //    emits ONLY SERVER_FULL without a duplicate generic error.
+  clearRelayCapacityProbeCache()
+  const capSockets: MockSocket[] = []
+  const capDiagnostics: HostLinkDiagnostic[] = []
+  const capHost = new HostLink({
+    url: 'wss://relay-generic-cap.example.test/v1/link',
+    identity: identity(),
+    accessToken: randomToken(),
+    admits: () => false,
+    authorize: () => false,
+    handle: async () => null,
+    retryMs: [500, 1_000],
+    fetch: async () => new Response(JSON.stringify({ capacityCode: 'SERVER_FULL' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }),
+    onError: diag => capDiagnostics.push(diag),
+    createSocket: () => {
+      const s = new MockSocket()
+      capSockets.push(s)
+      return s as unknown as WebSocket
+    },
+  })
+  t.after(() => capHost.stop())
+  capHost.start()
+  await waitFor(() => capSockets.length === 1)
+  capSockets[0]!.onerror?.({ error: new Error('WebSocket handshake failed') })
+  await waitFor(() => capDiagnostics.length >= 1)
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(capDiagnostics.length, 1, 'generic pre-open onerror must not emit a duplicate diagnostic before SERVER_FULL')
+  assert.equal(capDiagnostics[0]!.code, 'SERVER_FULL')
+  assert.equal(capHost.errorCode, 'SERVER_FULL')
+
+  // 2. Same pre-open generic onerror when capacity probe returns 404 emits the deferred generic diagnostic once.
+  clearRelayCapacityProbeCache()
+  const missSockets: MockSocket[] = []
+  const missDiagnostics: HostLinkDiagnostic[] = []
+  const missHost = new HostLink({
+    url: 'wss://relay-generic-miss.example.test/v1/link',
+    identity: identity(),
+    accessToken: randomToken(),
+    admits: () => false,
+    authorize: () => false,
+    handle: async () => null,
+    retryMs: [500, 1_000],
+    fetch: async () => new Response('', { status: 404 }),
+    onError: diag => missDiagnostics.push(diag),
+    createSocket: () => {
+      const s = new MockSocket()
+      missSockets.push(s)
+      return s as unknown as WebSocket
+    },
+  })
+  t.after(() => missHost.stop())
+  missHost.start()
+  await waitFor(() => missSockets.length === 1)
+  missSockets[0]!.onerror?.({ error: new Error('WebSocket handshake failed') })
+  await waitFor(() => missDiagnostics.length === 1)
+  assert.equal(missDiagnostics[0]!.code, undefined)
+  assert.equal(missDiagnostics[0]!.detail, 'WebSocket handshake failed')
+  assert.equal(missHost.error, 'The Server did not answer the connection (WebSocket handshake failed).')
+
+  // 3. Empty onerror followed by onclose carrying an explicit closeReason (or wasClean: true)
+  //    records immediately and is never delayed or overwritten by a capacity probe hit.
+  clearRelayCapacityProbeCache()
+  let probeCalls = 0
+  const explicitSockets: MockSocket[] = []
+  const explicitDiagnostics: HostLinkDiagnostic[] = []
+  const explicitHost = new HostLink({
+    url: 'wss://relay-explicit-close.example.test/v1/link',
+    identity: identity(),
+    accessToken: randomToken(),
+    admits: () => false,
+    authorize: () => false,
+    handle: async () => null,
+    retryMs: [500, 1_000],
+    fetch: async () => {
+      probeCalls += 1
+      return new Response(JSON.stringify({ capacityCode: 'SERVER_FULL' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    },
+    onError: diag => explicitDiagnostics.push(diag),
+    createSocket: () => {
+      const s = new MockSocket()
+      explicitSockets.push(s)
+      return s as unknown as WebSocket
+    },
+  })
+  t.after(() => explicitHost.stop())
+  explicitHost.start()
+  await waitFor(() => explicitSockets.length === 1)
+  explicitSockets[0]!.onerror?.({ message: '', error: new TypeError('') })
+  explicitSockets[0]!.onclose?.({ code: 1008, reason: 'custom policy rejection', wasClean: true })
+
+  // Emitted synchronously without waiting for capacity probe.
+  assert.equal(explicitDiagnostics.length, 1)
+  assert.equal(explicitDiagnostics[0]!.code, 'WS_CLOSE_1008')
+  assert.equal(explicitDiagnostics[0]!.closeReason, 'custom policy rejection')
+  assert.equal(explicitDiagnostics[0]!.wasClean, true)
+  assert.equal(explicitHost.error, 'The Server did not answer the connection (code 1008: custom policy rejection).')
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(probeCalls, 0, 'explicit closeReason / wasClean=true must not trigger or be overwritten by capacity probe')
+  assert.equal(explicitDiagnostics.length, 1)
+  assert.equal(explicitHost.errorCode, undefined)
+})
