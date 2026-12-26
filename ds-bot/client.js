@@ -90173,6 +90173,18 @@ var minSeqFor = (route) => Math.max(globalMinSeq, routeMinSeq.get(route) ?? 0);
 var notifyQuotaListeners = () => {
   for (const listener of [...quotaListeners]) listener();
 };
+var SILENT_UNSUPPORTED = /* @__PURE__ */ new Set(["not-signed-in", "api-key", "custom-provider"]);
+var quotaSilent = (result) => result?.status === "unsupported" && SILENT_UNSUPPORTED.has(result.unsupportedReason);
+function invalidateUnsupportedQuota(route) {
+  if (!route) return false;
+  if (quotaCache.has(route) || quotaInFlight.has(route)) {
+    invalidateClientQuotas([route]);
+    return true;
+  }
+  routeMinSeq.set(route, nextQuotaSeq++);
+  routeInvalidatedAt.set(route, Date.now());
+  return false;
+}
 function seedQuotaEntry(route, value) {
   if (!route || value === null || value === void 0) return false;
   const invalidatedAt = Math.max(globalInvalidatedAt, routeInvalidatedAt.get(route) ?? 0);
@@ -90407,9 +90419,7 @@ function QuotaStrip({ result, loading, onRefresh, compact: compact2 = false }) {
   const locale = dateLocale();
   const datetime = (0, import_react79.useMemo)(() => new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }), [locale]);
   const percent3 = (0, import_react79.useMemo)(() => new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 }), [locale]);
-  if (!loading && result?.status === "unsupported" && (result.unsupportedReason === "not-signed-in" || result.unsupportedReason === "api-key")) {
-    return null;
-  }
+  if (!loading && quotaSilent(result)) return null;
   if (!loading && (result === null || result === void 0)) return null;
   const refreshBtn = onRefresh ? (0, import_react79.createElement)("button", {
     type: "button",
@@ -90595,9 +90605,7 @@ function closeActiveQuotaPopover() {
 function quotaVisible(result, loading) {
   if (loading) return true;
   if (result === null || result === void 0) return false;
-  if (result.status === "unsupported" && (result.unsupportedReason === "not-signed-in" || result.unsupportedReason === "api-key")) {
-    return false;
-  }
+  if (quotaSilent(result)) return false;
   return true;
 }
 function computePopoverPlace(rect, pathsOnly = false) {
@@ -90682,6 +90690,10 @@ function QuotaHoverRow({
       quotaListeners.delete(onChange);
     };
   }, [managed]);
+  (0, import_react79.useEffect)(() => {
+    if (!route || supportsQuota !== false) return;
+    invalidateUnsupportedQuota(route);
+  }, [route, supportsQuota]);
   (0, import_react79.useEffect)(() => {
     if (managed || !supportsQuota || !route || initialQuota === null || initialQuota === void 0) return;
     if (seededInitial.current === initialQuota) return;
@@ -90917,7 +90929,7 @@ function UsageQuotasCard() {
     const q2 = quotas[item.route];
     if (loadingByRoute[item.route]) return true;
     if (!q2) return true;
-    return !(q2.status === "unsupported" && (q2.unsupportedReason === "not-signed-in" || q2.unsupportedReason === "api-key"));
+    return !quotaSilent(q2);
   });
   if (visible.length === 0) return null;
   const anyLoading = visible.some((item) => loadingByRoute[item.route] === true);
