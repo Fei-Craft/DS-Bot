@@ -22,7 +22,7 @@ export const TEAM_ENDPOINTS = new Set([
   'connector-sign-in-code', 'create-bot', 'create-room', 'deepseek-services',
   'deepseek-services-config', 'deepseek-synthesize', 'delete-bot', 'delete-room',
   'diagnostics', 'diagnostics-clear', 'diagnostics-log', 'dismiss-blocked',
-  'dismiss-question', 'dismiss-view', 'dsh-update-install', 'duplicate-bot', 'earlier',
+  'dismiss-event-alert', 'dismiss-question', 'dismiss-view', 'dsh-update-install', 'duplicate-bot', 'earlier',
   'efforts', 'empty-deleted-bots', 'exchange', 'exchange-text', 'file-download',
   'file-text', 'folder-list', 'folder-mkdir', 'folders', 'goal-control',
   'goal-draft', 'group-new-part', 'group-relay-replies', 'group-rows', 'group-search',

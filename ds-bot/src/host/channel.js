@@ -609,6 +609,7 @@ export function install(rt) {
     views: publicCards(state.views),
     resolvedViews: state.resolvedViews ?? {},
     closedCards: state.closedCards ?? {},
+    closedCardSeqs: state.closedCardSeqs ?? {},
     // Aside answers of each Bot's current part, newest first. Not part of the
     // model-visible history; earlier parts send their cards on their own pages.
     btwCards: rt.btwView?.() ?? {},
@@ -672,6 +673,7 @@ export function install(rt) {
     memoryReviewAvailable: rt.memoryEnabled === true && rt.config?.memoryReview !== false,
     learningEnabled: rt.learningEnabled?.() === true,
     learningAvailable: rt.learningAvailable?.() === true,
+    codeModeAvailable: typeof rt.codeModeFor === 'function',
     // Set while another dsh host holds the team (store.js): why this one cannot change it.
     readOnly: rt.readOnly() ?? null,
     // IM connections (settings → IM): one per chat-app bot the user added.
