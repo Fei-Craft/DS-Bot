@@ -8,12 +8,12 @@ import { chmod, copyFile, cp, mkdir, readdir, readFile, rename, rm, stat, writeF
 import { hostname, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { zstdDecompressSync } from 'node:zlib'
 import { STORAGE_MANIFEST, SQLITE_SIDECAR_SUFFIXES } from './storage-manifest.js'
 import { homeLock, pidAlive, processStartDefault } from './home-lock.js'
 import { expandHome, within } from './folders.js'
 import { cleanPassphrase, decryptSecrets, encryptSecrets, isEncryptedSecretsFile } from './secrets-crypto.js'
 import { replaceFile, writeFileFlushed } from './files.js'
+import { parseSessionLogBuffer } from './session-log-repair.js'
 import { createZipFile, normalizeZipPath, readZipFile, verifyZipFile } from './zip.js'
 
 export const BACKUP_MANIFEST_VERSION = 1
@@ -161,27 +161,17 @@ async function validateStagedSessionFile(filePath, { groupDir, sessionDirName, f
   } catch (err) {
     throw new Error(`Invalid session log "${archivePath}": cannot read staged file (${err?.message ?? err})`)
   }
-  let text
-  if (isZstd) {
-    try {
-      text = zstdDecompressSync(rawBytes).toString('utf8')
-    } catch (err) {
-      throw new Error(`Invalid session log "${archivePath}": failed to decompress zstd frames (${err?.message ?? err})`)
-    }
-  } else {
-    text = rawBytes.toString('utf8')
-  }
-  const nl = text.indexOf('\n')
-  const firstLine = (nl === -1 ? text : text.slice(0, nl)).trim()
-  if (!firstLine) {
-    throw new Error(`Invalid session log "${archivePath}": empty or header-less log`)
-  }
-  let header
+  let parsed
   try {
-    header = JSON.parse(firstLine)
-  } catch {
-    throw new Error(`Invalid session log "${archivePath}": first line is not valid JSON`)
+    parsed = parseSessionLogBuffer(rawBytes, { compressed: isZstd })
+  } catch (err) {
+    throw new Error(`Invalid session log "${archivePath}": ${err?.message ?? err}`)
   }
+  if (Array.isArray(parsed.frameIssues) && parsed.frameIssues.length > 0) {
+    const first = parsed.frameIssues[0]
+    throw new Error(`Invalid session log "${archivePath}": ${first?.message ?? first?.code ?? 'corrupt frames or event records'}`)
+  }
+  const { header } = parsed
   if (!isPlainObject(header) || header.type !== 'session') {
     throw new Error(`Invalid session log "${archivePath}": first line must be a session header with type "session"`)
   }

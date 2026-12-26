@@ -5,6 +5,7 @@ import http from 'node:http'
 import { hostname, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { zstdCompressSync } from 'node:zlib'
 import { createZipBuffer, createZipFile, normalizeZipPath, readZipBuffer, readZipFile } from '../src/host/zip.js'
 import { decryptSecrets, encryptSecrets, isEncryptedSecretsFile } from '../src/host/secrets-crypto.js'
 import { createRuntime } from '../index.js'
@@ -2412,6 +2413,85 @@ test('backup scheduler snapshots secrets alongside config and cancels pending qu
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('restore validates multi-frame zstd session logs and every JSONL event row', async () => {
+  const dshRoot = mkdtempSync(join(tmpdir(), 'ds-bot-session-multiframe-'))
+  const targetHome = join(dshRoot, 'bot')
+  mkdirSync(targetHome, { recursive: true })
+  try {
+    const manifest = JSON.stringify({ format: 'ds-bot-backup-v1', version: 1 })
+    const baseState = JSON.stringify({ version: 1, bots: {}, rooms: {} })
+    const headerLine = `${JSON.stringify({ type: 'session', version: 4, id: 'sess-mf', createdAt: 1736931600000 })}\n`
+    const validEventLine = `${JSON.stringify({
+      seq: 0,
+      type: 'user/message',
+      time: 1736931600001,
+      data: { content: [{ type: 'text', text: 'hello' }] },
+    })}\n`
+    const frame0 = zstdCompressSync(Buffer.from(headerLine, 'utf8'))
+    const frame1 = zstdCompressSync(Buffer.from(validEventLine, 'utf8'))
+
+    // 1. Multi-frame zstd with truncated trailing zstd frame must be rejected.
+    const truncatedTail = Buffer.concat([frame0, frame1.subarray(0, Math.max(1, frame1.length - 5))])
+    const truncatedZip = createZipBuffer([
+      { name: 'manifest.json', data: manifest },
+      { name: 'bot-home/state.json', data: baseState },
+      { name: 'dsh-home/sessions/_no-cwd/sess-mf/session.v4.jsonl.zstd', data: truncatedTail },
+    ])
+    await assert.rejects(
+      () => restoreBackupArchive({ home: targetHome, dshHome: dshRoot, archiveBuffer: truncatedZip, mode: 'merge' }),
+      /Invalid session log/i,
+    )
+
+    // 2. Multi-frame zstd with corrupt JSON event row in a later frame must be rejected.
+    const badJsonFrame = zstdCompressSync(Buffer.from('{not valid json\n', 'utf8'))
+    const badJsonZip = createZipBuffer([
+      { name: 'manifest.json', data: manifest },
+      { name: 'bot-home/state.json', data: baseState },
+      { name: 'dsh-home/sessions/_no-cwd/sess-mf/session.v4.jsonl.zstd', data: Buffer.concat([frame0, badJsonFrame]) },
+    ])
+    await assert.rejects(
+      () => restoreBackupArchive({ home: targetHome, dshHome: dshRoot, archiveBuffer: badJsonZip, mode: 'merge' }),
+      /Invalid session log.*unparsable JSON/i,
+    )
+
+    // 3. Multi-frame zstd with invalid event envelope (frameIssues) must be rejected.
+    const badEnvelopeFrame = zstdCompressSync(Buffer.from(`${JSON.stringify({ type: 'user/message' })}\n`, 'utf8'))
+    const badEnvelopeZip = createZipBuffer([
+      { name: 'manifest.json', data: manifest },
+      { name: 'bot-home/state.json', data: baseState },
+      { name: 'dsh-home/sessions/_no-cwd/sess-mf/session.v4.jsonl.zstd', data: Buffer.concat([frame0, badEnvelopeFrame]) },
+    ])
+    await assert.rejects(
+      () => restoreBackupArchive({ home: targetHome, dshHome: dshRoot, archiveBuffer: badEnvelopeZip, mode: 'merge' }),
+      /Invalid session log.*envelope/i,
+    )
+
+    // 4. Plain JSONL with corrupt event line or unterminated trailing record must be rejected.
+    const badPlainZip = createZipBuffer([
+      { name: 'manifest.json', data: manifest },
+      { name: 'bot-home/state.json', data: baseState },
+      { name: 'dsh-home/sessions/_no-cwd/sess-mf/session.v4.jsonl', data: `${headerLine}${validEventLine}{corrupt` },
+    ])
+    await assert.rejects(
+      () => restoreBackupArchive({ home: targetHome, dshHome: dshRoot, archiveBuffer: badPlainZip, mode: 'merge' }),
+      /Invalid session log/i,
+    )
+
+    // 5. Valid multi-frame zstd log restores cleanly.
+    const validZip = createZipBuffer([
+      { name: 'manifest.json', data: manifest },
+      { name: 'bot-home/state.json', data: baseState },
+      { name: 'dsh-home/sessions/_no-cwd/sess-mf/session.v4.jsonl.zstd', data: Buffer.concat([frame0, frame1]) },
+    ])
+    const res = await restoreBackupArchive({ home: targetHome, dshHome: dshRoot, archiveBuffer: validZip, mode: 'merge' })
+    assert.equal(res.ok, true)
+    assert.equal(existsSync(join(dshRoot, 'sessions', '_no-cwd', 'sess-mf', 'session.v4.jsonl.zstd')), true)
+  } finally {
+    rmSync(dshRoot, { recursive: true, force: true })
+  }
+})
+
 
 
 

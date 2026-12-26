@@ -38,8 +38,8 @@ function makeCliHome() {
   // Real canonical DSH v4 session log file for Bot CLI export
   const cliHeader = { type: 'session', version: 4, id: 'part-cli', createdAt: 1736931600000 }
   const cliEvents = [
-    { seq: 1, type: 'user/message', time: '2026-01-15T09:00:00Z', data: { source: { kind: 'user' }, content: 'Hello from DSH session' } },
-    { seq: 2, type: 'assistant/message', time: '2026-01-15T09:00:03Z', data: { message: { content: 'Reply from CliBot' } } },
+    { seq: 1, type: 'user/message', time: Date.parse('2026-01-15T09:00:00Z'), data: { source: { kind: 'user' }, content: 'Hello from DSH session' } },
+    { seq: 2, type: 'assistant/message', time: Date.parse('2026-01-15T09:00:03Z'), data: { message: { content: 'Reply from CliBot' } } },
   ]
   writeFileSync(
     join(dshRoot, 'sessions', '_no-cwd', 'part-cli', 'session.v4.jsonl'),
