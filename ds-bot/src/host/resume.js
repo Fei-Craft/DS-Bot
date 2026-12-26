@@ -1301,6 +1301,13 @@ export function install(rt) {
       } catch (error) {
         rt.warn?.('ds-bot: starved-waiter invariant sweep failed: %s', error?.message ?? error)
       }
+      try {
+        const heldRecovery = rt.recoverUnarchivedHeldWorks?.({ coordDb, force: true, concurrency: deliveryConcurrency })
+        if (heldRecovery?.promise !== undefined) await heldRecovery.promise
+      } catch (error) {
+        rt.warn?.('ds-bot: recovering unarchived held works on startup failed: %s', error?.message ?? error)
+      }
+      if (disposed || coordDb.isClosed() || rt.readOnly?.() !== undefined) return
       await rt.kickScheduler?.()
     })().finally(() => {
       if (startupRecovery === recovery) startupRecovery = null

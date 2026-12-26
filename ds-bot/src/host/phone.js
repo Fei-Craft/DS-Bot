@@ -69,6 +69,7 @@ const PUSH_TIMEOUT_MS = 5_000
 const PUSH_TEXT_MAX_BYTES = 600
 const PUSH_NAME_MAX_BYTES = 120
 const PUSH_HOST_MAX_BYTES = 80
+const RELAY_DIAG_COOLDOWN_MS = 5 * 60_000
 export const DEFAULT_SERVER = `wss://relay.dsbot.app${LINK_PATH}`
 export { BROWSER_AGENT_ENDPOINTS, BROWSER_ALLOWED, canSendCloudTokenToRelay }
 
@@ -271,8 +272,8 @@ const REMOTE_LOCAL_FIELDS = [
   'corruptSessions',
   'cloudAuth',
 ]
-const REMOTE_PHONE_LOCAL_FIELDS = ['pairing', 'customServer', 'ssh', 'probe', 'tailscale', 'listening']
-const BROWSER_SESSION_CARD_MAPS = ['questions', 'views', 'resolvedViews', 'closedCards']
+const REMOTE_PHONE_LOCAL_FIELDS = ['pairing', 'customServer', 'ssh', 'probe', 'tailscale', 'listening', 'diagnostic']
+const BROWSER_SESSION_CARD_MAPS = ['questions', 'views', 'resolvedViews', 'closedCards', 'closedCardSeqs']
 export const STATE_VIEW_ENDPOINTS = new Set([
   'state',
   'pin-order',
@@ -445,11 +446,23 @@ export function remoteState(state, { browser = false, allowBrowserAgents = false
   if (next.phone && typeof next.phone === 'object') {
     let phoneChanged = false
     const phone = { ...next.phone }
+    const hadDiagnostic = Object.hasOwn(phone, 'diagnostic')
     for (const field of REMOTE_PHONE_LOCAL_FIELDS) {
       if (Object.hasOwn(phone, field)) {
         delete phone[field]
         phoneChanged = true
       }
+    }
+    // `phone.error` mirrors local transport diagnostics (which may include private custom relay
+    // hostnames, internal IPs, or close reasons); omit it from remote state whenever `diagnostic`
+    // was stripped, and always strip non-enum `errorCode` values regardless of `diagnostic`.
+    if (hadDiagnostic && Object.hasOwn(phone, 'error')) {
+      delete phone.error
+      phoneChanged = true
+    }
+    if (Object.hasOwn(phone, 'errorCode') && (typeof phone.errorCode !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(phone.errorCode))) {
+      delete phone.errorCode
+      phoneChanged = true
     }
     if (phoneChanged) {
       ensureCopy()
@@ -645,6 +658,10 @@ export function install(rt, {
   execFileFn,
   spawnFn,
   sshReadyGraceMs,
+  createSocketFn,
+  relayRetryMs,
+  relayDiagCooldownMs = RELAY_DIAG_COOLDOWN_MS,
+  relayDiagStableOnlineMs = 30_000,
 } = {}) {
   const path = join(rt.home, FILE)
   let data
@@ -1535,9 +1552,332 @@ export function install(rt, {
     directRetryTimer.unref?.()
   }
   const authInfoCache = new Map()
+  const MAX_RELAY_DIAG_DEDUP_KEYS = 16
+  const RELAY_DIAG_SKIP_AUTH_CODES = new Set([
+    'ACCOUNT_AUTH_REQUIRED',
+    'ACCOUNT_AUTH_INVALID',
+    'ACCOUNT_AUTH_EXPIRED',
+  ])
+  const relayDiagRecent = new Map()
+  let relayDiagStableTimer = null
+  let relayWasOnline = false
+  let relayHadErrorSinceOnline = false
+  const clearRelayDiagStableTimer = () => {
+    if (relayDiagStableTimer !== null) {
+      clearTimeout(relayDiagStableTimer)
+      relayDiagStableTimer = null
+    }
+  }
+  const resetRelayDiagDedup = () => {
+    clearRelayDiagStableTimer()
+    relayDiagRecent.clear()
+  }
+  const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const redactTruncatedCustomPrefix = (text, candidates) => {
+    if (!text.includes('…') || candidates.length === 0) return text
+    return text.replace(/([A-Za-z0-9_.:/\[\]%-]{4,})…/g, (match, token) => {
+      const lower = token.toLowerCase()
+      for (const candidate of candidates) {
+        if (candidate.startsWith(lower)) return '[custom-relay]…'
+      }
+      return match
+    })
+  }
+  const redactCustomRelayHost = (text, rawUrl) => {
+    if (typeof text !== 'string' || text === '' || isOfficialRelayUrl(rawUrl)) return text
+    try {
+      const parsed = new URL(rawUrl)
+      const rawHostBare = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+      const hostBare = rawHostBare.replace(/\.+$/, '')
+      if (hostBare === '') return text
+      const isLoopback = hostBare === 'localhost' || hostBare === '127.0.0.1' || hostBare === '::1'
+      const isIpv6 = hostBare.includes(':')
+      const isMultiLabel = isIpv6 || hostBare.includes('.')
+
+      const hostForms = new Set([parsed.hostname])
+      if (rawHostBare !== parsed.hostname.toLowerCase()) hostForms.add(rawHostBare)
+      if (hostBare !== parsed.hostname.toLowerCase()) hostForms.add(hostBare)
+      const orderedHosts = [...hostForms].filter(Boolean).sort((a, b) => b.length - a.length)
+      const hostAlt = orderedHosts.map(escapeRegExp).join('|')
+
+      const encodedHostForms = new Set(orderedHosts)
+      for (const hostForm of orderedHosts) {
+        try {
+          const encoded = encodeURIComponent(hostForm)
+          if (encoded !== hostForm) encodedHostForms.add(encoded)
+        } catch {}
+      }
+      const orderedEncodedHosts = [...encodedHostForms].filter(Boolean).sort((a, b) => b.length - a.length)
+      const encodedHostAlt = orderedEncodedHosts.map(escapeRegExp).join('|')
+
+      const rawPath = parsed.pathname.replace(/\/+$/, '')
+      const defaultLinkPath = LINK_PATH.replace(/\/+$/, '')
+      const customPaths = new Set()
+      const addCustomPath = (candidate) => {
+        const clean = typeof candidate === 'string' ? candidate.replace(/\/+$/, '') : ''
+        if (clean === '' || clean === '/' || clean === defaultLinkPath || clean === '/v1' || clean === '/api') return
+        customPaths.add(clean)
+        try {
+          const decoded = decodeURIComponent(clean)
+          if (decoded !== clean && decoded !== '' && decoded !== '/' && decoded !== defaultLinkPath && decoded !== '/v1' && decoded !== '/api') {
+            customPaths.add(decoded)
+          }
+        } catch {}
+      }
+      if (rawPath !== '' && rawPath !== defaultLinkPath) {
+        addCustomPath(rawPath)
+        if (rawPath.endsWith(defaultLinkPath)) {
+          addCustomPath(rawPath.slice(0, -defaultLinkPath.length))
+        }
+      }
+      const orderedPaths = [...customPaths].sort((a, b) => b.length - a.length)
+      const encodedPaths = new Set()
+      for (const pathCandidate of orderedPaths) {
+        try {
+          const encoded = encodeURIComponent(pathCandidate)
+          if (encoded !== pathCandidate) encodedPaths.add(encoded)
+        } catch {}
+      }
+      const orderedEncodedPaths = [...encodedPaths].sort((a, b) => b.length - a.length)
+      const encodedDefaultLinkPath = encodeURIComponent(defaultLinkPath)
+
+      const urlPathPart = '(?:\\/(?:[^\\s?#"\'`<>()[\\]{}.,;!?]|[.,;!?](?=[^\\s?#"\'`<>()[\\]{}]))*)'
+      const urlEndBoundary = '(?=$|[\\s?#"\'`<>()[\\]{},;!?]|\\.(?=$|[\\s"\'`<>()[\\]{}]))'
+      const encodedUrlPathChar = '(?:%(?!(?:3[BbCcEeFf]|2[023679Cc]|0[9AaDd]|5[Dd]|7[Dd]))[0-9A-Fa-f]{2}|[^\\s?#&"\'`<>()[\\]{}%.,;!?]|[.,;!?](?=[^\\s?#&"\'`<>()[\\]{}]))'
+      const encodedUrlPathPart = `(?:(?:%2F|\\/)${encodedUrlPathChar}*)`
+      const encodedUrlEndBoundary = '(?=$|[\\s?#&"\'`<>()[\\]{},;!?]|%(?:3[BbCcEeFf]|2[023679Cc]|0[9AaDd]|5[Dd]|7[Dd])|\\.(?=$|[\\s"\'`<>()[\\]{}]))'
+      const pathEndBoundary = '(?=$|[/&\\s?#"\'`<>),;:}\\]]|\\.(?=$|[\\s"\'`<>),;:}\\]]))'
+      const encodedPathEndBoundary = '(?=$|[/&\\s?#"\'`<>),;:}\\]]|%(?:2[023679CF]|3[ABCEF]|0[9AD]|5D|7D)|\\.(?=$|[\\s"\'`<>),;:}\\]]))'
+      const encodedStandaloneLeft = '(?:(?<=^|[\\s"\'`([{:;,=\\]&?])|(?<=%[0-9A-Fa-f]{2}))'
+
+      let out = text
+
+      if (isLoopback) {
+        if (orderedPaths.length === 0) return out
+        // Loopback exempts the local host itself, but private custom path prefixes
+        // (e.g. `ws://127.0.0.1:8787/private-org/v1/link`) must still be redacted.
+        for (const pathCandidate of orderedPaths) {
+          const hostPathRe = new RegExp(`((?:${hostAlt})(?::\\d{1,5})?)${escapeRegExp(pathCandidate)}${pathEndBoundary}`, 'gi')
+          out = out.replace(hostPathRe, '$1/[custom-relay]')
+        }
+        for (const encodedPath of orderedEncodedPaths) {
+          const encHostPathRe = new RegExp(`((?:${encodedHostAlt})(?:(?::|%3A)\\d{1,5})?)${escapeRegExp(encodedPath)}${encodedPathEndBoundary}`, 'gi')
+          out = out.replace(encHostPathRe, '$1%2F[custom-relay]')
+        }
+        for (const pathCandidate of orderedPaths) {
+          const pathRe = new RegExp(`(?<=^|[\\s"'\`([{:;,=\\]])${escapeRegExp(pathCandidate)}${pathEndBoundary}`, 'gi')
+          out = out.replace(pathRe, '[custom-relay]')
+        }
+        for (const encodedPath of orderedEncodedPaths) {
+          const encPathRe = new RegExp(`${encodedStandaloneLeft}${escapeRegExp(encodedPath)}${encodedPathEndBoundary}`, 'gi')
+          out = out.replace(encPathRe, '[custom-relay]')
+        }
+        out = redactTruncatedCustomPrefix(out, [
+          ...orderedPaths.map(p => p.toLowerCase()),
+          ...orderedEncodedPaths.map(p => p.toLowerCase()),
+        ])
+        return out
+      }
+
+      // 1. Full custom relay URLs (`scheme://[userinfo@]host[:port][/path...]` and percent-encoded forms).
+      const urlRe = new RegExp(
+        `\\b(?:wss?|https?):\\/\\/(?:[^\\s/?#"\`<>']+@)?(?:${hostAlt})(?::\\d{1,5})?(?:${urlPathPart}|${urlEndBoundary})`,
+        'gi',
+      )
+      out = out.replace(urlRe, '[custom-relay]')
+      const encodedUrlLeft = '(?:(?<![A-Za-z0-9_])|(?<=%[0-9A-Fa-f]{2}))'
+      const encodedUrlRe = new RegExp(
+        `${encodedUrlLeft}(?:wss?|https?)%3A%2F%2F(?:(?:%(?!2[0237F]|3[CcEeFf]|0[9AD])[0-9A-Fa-f]{2}|[^\\s/?#&"\`<>'%@])*(?:@|%40))?(?:${encodedHostAlt})(?:(?::|%3A)\\d{1,5})?(?:${encodedUrlPathPart}|${encodedUrlEndBoundary})`,
+        'gi',
+      )
+      out = out.replace(encodedUrlRe, '[custom-relay]')
+
+      // 2. Explicit `host:port` (including unbracketed IPv6 `fd00::5:8443`, percent-encoded ports) and `host/path` forms.
+      const hostLeft = isIpv6
+        ? '(?:(?<![0-9A-Fa-f:])|(?<=%[0-9A-Fa-f]{2}))'
+        : '(?:(?<![A-Za-z0-9_.-])|(?<=%[0-9A-Fa-f]{2}))'
+      const bracketedHostLeft = '(?:(?<![A-Za-z0-9_.:-])|(?<=%[0-9A-Fa-f]{2}))'
+      const hostPortTargets = new Set()
+      if (parsed.port) {
+        hostPortTargets.add(parsed.host)
+        if (rawHostBare !== parsed.hostname.toLowerCase()) hostPortTargets.add(`${rawHostBare}:${parsed.port}`)
+        if (hostBare !== parsed.hostname.toLowerCase()) hostPortTargets.add(`${hostBare}:${parsed.port}`)
+      }
+      for (const target of [...hostPortTargets].sort((a, b) => b.length - a.length)) {
+        const left = target.startsWith('[') ? bracketedHostLeft : hostLeft
+        const targetRe = new RegExp(`${left}${escapeRegExp(target)}${urlPathPart}?(?![0-9A-Za-z_])`, 'gi')
+        out = out.replace(targetRe, '[custom-relay]')
+      }
+      const anyPortRe = new RegExp(`${hostLeft}(?:${encodedHostAlt})(?::|%3A)\\d{1,5}(?:${urlPathPart}|${encodedUrlPathPart})?(?![0-9A-Za-z_])`, 'gi')
+      out = out.replace(anyPortRe, '[custom-relay]')
+
+      const hostPathCandidates = orderedPaths.length > 0 ? [...orderedPaths, defaultLinkPath] : [defaultLinkPath]
+      for (const pathCandidate of hostPathCandidates) {
+        const hostPathRe = new RegExp(`${hostLeft}(?:${hostAlt})${escapeRegExp(pathCandidate)}${pathEndBoundary}`, 'gi')
+        out = out.replace(hostPathRe, '[custom-relay]')
+      }
+      const encodedHostPathCandidates = orderedEncodedPaths.length > 0
+        ? [...orderedEncodedPaths, encodedDefaultLinkPath]
+        : [encodedDefaultLinkPath]
+      for (const encodedPath of encodedHostPathCandidates) {
+        const encHostPathRe = new RegExp(`${hostLeft}(?:${encodedHostAlt})${escapeRegExp(encodedPath)}${encodedPathEndBoundary}`, 'gi')
+        out = out.replace(encHostPathRe, '[custom-relay]')
+      }
+
+      // 3. Standalone non-default custom path and prefix (literal and percent-encoded, e.g. `/private-org`, `%2Fprivate-org`).
+      for (const pathCandidate of orderedPaths) {
+        const pathRe = new RegExp(`(?<=^|[\\s"'\`([{:;,=\\]])${escapeRegExp(pathCandidate)}${pathEndBoundary}`, 'gi')
+        out = out.replace(pathRe, '[custom-relay]')
+      }
+      for (const encodedPath of orderedEncodedPaths) {
+        const encPathRe = new RegExp(`${encodedStandaloneLeft}${escapeRegExp(encodedPath)}${encodedPathEndBoundary}`, 'gi')
+        out = out.replace(encPathRe, '[custom-relay]')
+      }
+
+      // 4. Bare hostname: boundary-aware anywhere for multi-label FQDNs/IPs;
+      // for single-label hostnames (e.g. `server`), require an explicit DNS/network/host
+      // marker so ordinary English prose like "The Server did not answer" stays intact.
+      if (isMultiLabel) {
+        const bareRight = isIpv6 ? '(?![0-9A-Fa-f:])' : '(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-])'
+        for (const hostForm of orderedEncodedHosts) {
+          const left = hostForm.startsWith('[') ? bracketedHostLeft : hostLeft
+          const right = hostForm.endsWith(']') || hostForm.toLowerCase().endsWith('%5d') ? '(?![0-9A-Za-z_:])' : bareRight
+          out = out.replace(new RegExp(`${left}${escapeRegExp(hostForm)}${right}`, 'gi'), '[custom-relay]')
+        }
+      } else {
+        const contextualRe = new RegExp(
+          `(?<=\\b(?:ENOTFOUND|EAI_AGAIN|EAI_NONAME|EAI_NODATA|EAI_FAIL|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|host|hostname|servername|address)(?:[:=][ \\t]*|[ \\t]+|%20|%3A|%3D))(?:${hostAlt})(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-])`,
+          'gi',
+        )
+        out = out.replace(contextualRe, '[custom-relay]')
+      }
+
+      // 5. Defense-in-depth for externally truncated strings ending in `…`.
+      const fullCleanUrl = `${parsed.protocol}//${parsed.host}${parsed.pathname}`
+      const prefixCandidates = [
+        ...orderedPaths.map(p => p.toLowerCase()),
+        ...orderedEncodedPaths.map(p => p.toLowerCase()),
+        ...(isMultiLabel ? orderedEncodedHosts.map(h => h.toLowerCase()) : []),
+        ...(isMultiLabel ? [...hostPortTargets].map(h => h.toLowerCase()) : []),
+        fullCleanUrl.toLowerCase(),
+        encodeURIComponent(fullCleanUrl).toLowerCase(),
+      ]
+      out = redactTruncatedCustomPrefix(out, prefixCandidates)
+      if (!isMultiLabel && hostPortTargets.size > 0 && out.includes('…')) {
+        const singleLabelHostPorts = [
+          ...[...hostPortTargets].map(h => h.toLowerCase()),
+          ...[...hostPortTargets].map(h => encodeURIComponent(h).toLowerCase()),
+        ]
+        out = out.replace(/([A-Za-z0-9_.-]+(?::|%3[Aa])[0-9]{0,5})…/g, (match, token) => {
+          const lower = token.toLowerCase()
+          for (const candidate of singleLabelHostPorts) {
+            if (candidate.startsWith(lower)) return '[custom-relay]…'
+          }
+          return match
+        })
+      }
+
+      return out
+    } catch {
+      const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : ''
+      if (trimmed === '') return text
+      const sanitizedRaw = trimmed.replace(/\b([a-z][a-z0-9+.-]{1,30}:\/\/)[^\s/?#"'`<>]+@/gi, '$1[hidden]@')
+      let out = text
+      for (const candidate of new Set([trimmed, sanitizedRaw])) {
+        if (candidate.length < 4) continue
+        out = out.replace(new RegExp(escapeRegExp(candidate), 'gi'), '[custom-relay]')
+      }
+      return out
+    }
+  }
+  const relayTargetLabel = (rawUrl, fallbackUrl) => {
+    const candidate = rawUrl || fallbackUrl || ''
+    if (isOfficialRelayUrl(candidate)) return fallbackUrl || DEFAULT_SERVER
+    try {
+      const parsed = new URL(candidate)
+      const hostBare = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+      if (hostBare === 'localhost' || hostBare === '127.0.0.1' || hostBare === '::1') {
+        const rawPath = parsed.pathname.replace(/\/+$/, '')
+        const defaultLinkPath = LINK_PATH.replace(/\/+$/, '')
+        if (rawPath === '' || rawPath === '/' || rawPath === defaultLinkPath) {
+          return `${parsed.protocol}//${parsed.host}${parsed.pathname}`
+        }
+        return `${parsed.protocol}//${parsed.host}/[custom-relay]`
+      }
+      return `custom relay (${parsed.protocol.replace(/:$/, '')})`
+    } catch {
+      return 'custom relay'
+    }
+  }
+  const recordRelayDiagnostic = (diagnostic, targetServer) => {
+    if (!diagnostic || typeof diagnostic !== 'object') return
+    if (typeof diagnostic.code === 'string' && RELAY_DIAG_SKIP_AUTH_CODES.has(diagnostic.code)) return
+    const now = Date.now()
+    const key = JSON.stringify([
+      diagnostic.kind ?? '',
+      diagnostic.code ?? '',
+      diagnostic.detail ?? '',
+      diagnostic.closeCode ?? '',
+      diagnostic.closeReason ?? '',
+      diagnostic.wasClean ?? null,
+      diagnostic.accepted ? 1 : 0,
+      diagnostic.message ?? '',
+    ])
+    const prev = relayDiagRecent.get(key)
+    if (prev !== undefined && now - prev.at < relayDiagCooldownMs) {
+      prev.suppressed += 1
+      return
+    }
+    const repeatSuffix = prev !== undefined && prev.suppressed > 0
+      ? ` (repeated ${prev.suppressed + 1} times)`
+      : ''
+    relayDiagRecent.delete(key)
+    relayDiagRecent.set(key, { at: now, suppressed: 0 })
+    while (relayDiagRecent.size > MAX_RELAY_DIAG_DEDUP_KEYS) {
+      const oldest = relayDiagRecent.keys().next().value
+      if (oldest === undefined) break
+      relayDiagRecent.delete(oldest)
+    }
+
+    const stage = diagnostic.accepted ? 'connected' : 'handshake'
+    const target = relayTargetLabel(targetServer, diagnostic.url)
+    const message = redactCustomRelayHost(diagnostic.message, targetServer)
+    const detail = diagnostic.detail !== undefined
+      ? redactCustomRelayHost(diagnostic.detail, targetServer)
+      : undefined
+    const detailSuffix = detail && !message.toLowerCase().includes(detail.toLowerCase())
+      ? ` (${detail})`
+      : ''
+    const meta = [target]
+    if (diagnostic.closeCode !== undefined) meta.push(`code=${diagnostic.closeCode}`)
+    if (diagnostic.wasClean !== undefined) meta.push(`clean=${diagnostic.wasClean}`)
+    const action = diagnostic.kind === 'close' ? 'closed' : 'failed'
+    const text = `relay ${stage} ${action} (${meta.join(', ')}): ${message}${detailSuffix}${repeatSuffix}`
+    const rawCode = diagnostic.code
+      ?? (diagnostic.closeCode !== undefined ? `WS_CLOSE_${diagnostic.closeCode}` : 'RELAY_CONNECT_FAILED')
+    const code = redactCustomRelayHost(rawCode, targetServer)
+    const closeReason = diagnostic.closeReason !== undefined
+      ? redactCustomRelayHost(diagnostic.closeReason, targetServer)
+      : undefined
+    rt.noteFailure?.({
+      level: 'warn',
+      source: 'host',
+      where: 'phone-relay',
+      code,
+      text,
+      stage,
+      ...(detail !== undefined && detail !== '' ? { detail } : {}),
+      ...(diagnostic.closeCode !== undefined ? { closeCode: diagnostic.closeCode } : {}),
+      ...(closeReason !== undefined ? { closeReason } : {}),
+      ...(diagnostic.wasClean !== undefined ? { wasClean: diagnostic.wasClean } : {}),
+    })
+  }
   const stop = ({ resetRetry = true } = {}) => {
     runGen += 1
     clearDirectRetry()
+    relayWasOnline = false
+    relayHadErrorSinceOnline = false
+    resetRelayDiagDedup()
     if (resetRetry) directRetryDelayMs = 5_000
     const running = link
     const runningServe = serveBridge
@@ -1584,8 +1924,27 @@ export function install(rt, {
       if (count <= 0) clearStreamBuffers()
       reconcileFeed(joined)
     },
-    onStatus: () => {
+    onStatus: (status) => {
       if (myGen !== runGen) return
+      if (status === 'online') {
+        relayWasOnline = true
+        relayHadErrorSinceOnline = false
+        clearRelayDiagStableTimer()
+        if (relayDiagStableOnlineMs <= 0) {
+          resetRelayDiagDedup()
+        } else {
+          relayDiagStableTimer = setTimeout(() => {
+            relayDiagStableTimer = null
+            if (myGen !== runGen) return
+            resetRelayDiagDedup()
+          }, relayDiagStableOnlineMs)
+          relayDiagStableTimer.unref?.()
+        }
+      } else if (status === 'offline') {
+        clearRelayDiagStableTimer()
+        if (relayWasOnline && !relayHadErrorSinceOnline) resetRelayDiagDedup()
+        relayWasOnline = false
+      }
       rt.notifyLive?.()
     },
   })
@@ -1603,6 +1962,8 @@ export function install(rt, {
       url: targetServer,
       accessToken: data.accessToken,
       ...(fetchFn ? { fetch: fetchFn } : {}),
+      ...(createSocketFn ? { createSocket: createSocketFn } : {}),
+      ...(relayRetryMs ? { retryMs: relayRetryMs } : {}),
       ...(allowCloudToken ? {
         getAccountToken: async (opts) => {
           const view = rt.cloudAuthView?.()
@@ -1617,6 +1978,16 @@ export function install(rt, {
           return rt.cloudAuthToken?.({ ...opts, issuer: expectedIssuer })
         },
       } : {}),
+      ...(!isOfficialRelayUrl(targetServer) ? {
+        redactDiagnosticText: (text) => redactCustomRelayHost(text, targetServer),
+      } : {}),
+      onError: (diagnostic) => {
+        if (myGen !== runGen) return
+        clearRelayDiagStableTimer()
+        relayHadErrorSinceOnline = true
+        recordRelayDiagnostic(diagnostic, targetServer)
+        rt.notifyLive?.()
+      },
       onAuthError: () => {
         if (myGen !== runGen) return
         authInfoCache.clear()
@@ -1912,6 +2283,18 @@ export function install(rt, {
     const authError = link?.authError
     const authRequired = authError === 'ACCOUNT_AUTH_REQUIRED' || authError === 'ACCOUNT_AUTH_INVALID'
     const reason = blocked ?? transportError ?? link?.error
+    const linkErrorVisible = blocked === undefined && transportError === undefined
+    const rawDiag = linkErrorVisible ? link?.diagnostic : undefined
+    const diagnostic = rawDiag ? {
+      kind: rawDiag.kind,
+      accepted: rawDiag.accepted,
+      at: rawDiag.at,
+      ...(rawDiag.code !== undefined ? { code: rawDiag.code } : {}),
+      ...(rawDiag.detail !== undefined ? { detail: rawDiag.detail } : {}),
+      ...(rawDiag.closeCode !== undefined ? { closeCode: rawDiag.closeCode } : {}),
+      ...(rawDiag.closeReason !== undefined ? { closeReason: rawDiag.closeReason } : {}),
+      ...(rawDiag.wasClean !== undefined ? { wasClean: rawDiag.wasClean } : {}),
+    } : undefined
     const effectivePort = link?.listeningPort ?? ssh.localPort
     return {
       mode,
@@ -1939,8 +2322,9 @@ export function install(rt, {
       ...(probeSnapshot !== null ? { probe: probeSnapshot } : {}),
       ...(authRequired ? { authRequired: true } : {}),
       ...(authError ? { authError } : {}),
-      ...(link?.errorCode ? { errorCode: link.errorCode } : {}),
+      ...(linkErrorVisible && link?.errorCode ? { errorCode: link.errorCode } : {}),
       ...(reason === undefined ? {} : { error: reason }),
+      ...(diagnostic === undefined ? {} : { diagnostic }),
       phones: [
         ...registry.list().map(({ deviceId, name, pairedAt, kind, push }) => ({
           id: deviceId,
