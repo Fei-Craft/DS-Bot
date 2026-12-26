@@ -908,7 +908,8 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
     }))
   return h('div', {
     ref: chatRef,
-    className: isClassic ? 'dsb-chat dsb-classic-chat' : bot ? 'dsb-chat bt-bot-tint' : 'dsb-chat',
+    className: isClassic ? 'dsb-chat dsb-classic-chat' : 'dsb-chat',
+    'data-bt-bot-tint': bot ? '' : undefined,
     style: bot ? botTintStyle(bot.color) : undefined,
     'data-classic': isClassic ? '' : undefined,
     'data-bt-room': isRoom ? '' : undefined,

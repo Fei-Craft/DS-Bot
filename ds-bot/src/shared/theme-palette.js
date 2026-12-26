@@ -111,10 +111,11 @@ export const bubbleFollows = mode => mode.user.toLowerCase() === bubbleTint(mode
 const tints = new Map()
 export function botTintStyle(color) {
   if (!tints.has(color)) {
-    tints.set(color, Object.fromEntries([['light', false], ['dark', true]].flatMap(([slot, dark]) => {
-      const ink = resolveInkColor(color, dark)
-      return [[`--bt-bot-${slot}-pale`, bubbleTint(ink, false)], [`--bt-bot-${slot}-deep`, bubbleTint(ink, true)]]
-    })))
+    const [light, dark] = [resolveInkColor(color, false), resolveInkColor(color, true)]
+    tints.set(color, {
+      '--bt-bot-light-pale': bubbleTint(light, false), '--bt-bot-light-deep': bubbleTint(light, true),
+      '--bt-bot-dark-pale': bubbleTint(dark, false), '--bt-bot-dark-deep': bubbleTint(dark, true),
+    })
   }
   return tints.get(color)
 }

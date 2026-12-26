@@ -43176,10 +43176,13 @@ var bubbleFollows = (mode) => mode.user.toLowerCase() === bubbleTint(mode.accent
 var tints = /* @__PURE__ */ new Map();
 function botTintStyle(color) {
   if (!tints.has(color)) {
-    tints.set(color, Object.fromEntries([["light", false], ["dark", true]].flatMap(([slot, dark]) => {
-      const ink = resolveInkColor(color, dark);
-      return [[`--bt-bot-${slot}-pale`, bubbleTint(ink, false)], [`--bt-bot-${slot}-deep`, bubbleTint(ink, true)]];
-    })));
+    const [light, dark] = [resolveInkColor(color, false), resolveInkColor(color, true)];
+    tints.set(color, {
+      "--bt-bot-light-pale": bubbleTint(light, false),
+      "--bt-bot-light-deep": bubbleTint(light, true),
+      "--bt-bot-dark-pale": bubbleTint(dark, false),
+      "--bt-bot-dark-deep": bubbleTint(dark, true)
+    });
   }
   return tints.get(color);
 }
@@ -43360,12 +43363,12 @@ function themeVars(mode, dark, accent = mode.accent) {
 var declarations = (vars) => Object.entries(vars).map(([name, value]) => `${name}:${value}`).join(";");
 var botBubbleCss = ({ light, dark }) => {
   if (!bubbleFollows(light) && !bubbleFollows(dark)) return "";
-  const rule = (mode, scope, slot) => {
+  const rule = (mode, scope, pale, deep) => {
     const { user, userOnDark, userFollows } = derivePaletteTokens(mode, scope !== "");
-    return `html body${scope}.bt-bot-tint,html body${scope} .bt-bot-tint{--bt-user:${userFollows ? `var(--bt-bot-${slot}-${userOnDark ? "deep" : "pale"})` : user}}
+    return `html body${scope}[data-bt-bot-tint],html body${scope} [data-bt-bot-tint]{--bt-user:${userFollows ? userOnDark ? deep : pale : user}}
 `;
   };
-  return rule(light, "", "light") + rule(dark, "[data-ds-dark-theme]", "dark");
+  return rule(light, "", "var(--bt-bot-light-pale)", "var(--bt-bot-light-deep)") + rule(dark, "[data-ds-dark-theme]", "var(--bt-bot-dark-pale)", "var(--bt-bot-dark-deep)");
 };
 var themeCss = (theme, accent) => `html body{${declarations(themeVars(theme.light, false, lightAccent(accent) ?? theme.light.accent))}}
 html body[data-ds-dark-theme]{${declarations(themeVars(theme.dark, true, darkAccent(accent) ?? theme.dark.accent))}}
@@ -121259,12 +121262,12 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const tintColor = bot === void 0 ? void 0 : bot.color ?? "gray";
   (0, import_react128.useEffect)(() => {
     if (tintColor === void 0 || typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop")) return void 0;
-    const { classList, style } = document.body;
-    if (!classList || !style?.setProperty) return void 0;
+    const { dataset, style } = document.body;
+    if (!dataset || !style?.setProperty) return void 0;
     for (const [name2, value] of Object.entries(botTintStyle(tintColor))) style.setProperty(name2, value);
-    classList.add("bt-bot-tint");
+    dataset.btBotTint = "";
     return () => {
-      classList.remove("bt-bot-tint");
+      delete dataset.btBotTint;
     };
   }, [tintColor]);
   const memoryNotice = !away && notice && changed !== null && roster.memory !== false;
@@ -122855,7 +122858,7 @@ function SideChatView({ subject, chat, roster, actions }) {
   const bot = roster?.byId?.[subject];
   return (0, import_react130.createElement)(
     "div",
-    { className: bot ? "bt-sidechat bt-bot-tint" : "bt-sidechat", style: bot ? botTintStyle(bot.color) : void 0 },
+    { className: "bt-sidechat", "data-bt-bot-tint": bot ? "" : void 0, style: bot ? botTintStyle(bot.color) : void 0 },
     (0, import_react130.createElement)("p", { className: "bt-side-note" }, t("Answered from progress so far; nothing was run")),
     (0, import_react130.createElement)(
       "div",

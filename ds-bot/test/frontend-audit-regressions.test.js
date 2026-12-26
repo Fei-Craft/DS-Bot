@@ -115,6 +115,7 @@ test('every --bt-* CSS variable referenced in client styles is defined or an all
     '--bt-tint', '--bt-bg', '--bt-fg', '--bt-ink-mix', '--bt-ring',
     '--bt-hue', '--bt-im-', '--bt-preset-', '--bt-effort-p', '--bt-dot-p',
     '--bt-skin-sidebar', '--bt-skin-main', '--bt-skin-card',
+    '--bt-bot-light-pale', '--bt-bot-light-deep', '--bt-bot-dark-pale', '--bt-bot-dark-deep',
   ])
   const used = new Map()
   for (const file of files) {

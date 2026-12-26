@@ -225,13 +225,13 @@ test('in a chat with a Bot your bubble takes its color, equally strong and reada
   assert.notEqual(botTintStyle('rose')['--bt-bot-light-pale'], botTintStyle('sky')['--bt-bot-light-pale'])
   assert.equal(botTintStyle('deepseek')['--bt-bot-light-pale'], BUILT_IN_THEMES.deepseek.light.user)
   const css = themeCss(BUILT_IN_THEMES.deepseek)
-  assert.ok(css.includes('html body .bt-bot-tint{--bt-user:var(--bt-bot-light-pale)}'))
-  assert.ok(css.includes('html body[data-ds-dark-theme] .bt-bot-tint{--bt-user:var(--bt-bot-dark-deep)}'))
+  assert.ok(css.includes('html body [data-bt-bot-tint]{--bt-user:var(--bt-bot-light-pale)}'))
+  assert.ok(css.includes('html body[data-ds-dark-theme] [data-bt-bot-tint]{--bt-user:var(--bt-bot-dark-deep)}'))
   // A theme that names its own bubble color keeps it.
-  assert.ok(!themeCss(BUILT_IN_THEMES.mono).includes('bt-bot-tint'))
+  assert.ok(!themeCss(BUILT_IN_THEMES.mono).includes('data-bt-bot-tint'))
   // One mode with its own bubble color keeps it while the other follows the Bot.
   const { deepseek } = BUILT_IN_THEMES
   const mixed = themeCss({ ...deepseek, dark: { ...deepseek.dark, user: '#445566' } })
-  assert.ok(mixed.includes('html body[data-ds-dark-theme] .bt-bot-tint{--bt-user:#445566}'))
+  assert.ok(mixed.includes('html body[data-ds-dark-theme] [data-bt-bot-tint]{--bt-user:#445566}'))
   assert.equal(bubbleTint(deepseek.dark.accent, true), deepseek.dark.user)
 })

@@ -200,11 +200,12 @@ const declarations = vars => Object.entries(vars).map(([name, value]) => `${name
 // (bubbleFollows). The chat's root carries the Bot's tints (botTintStyle).
 const botBubbleCss = ({ light, dark }) => {
   if (!bubbleFollows(light) && !bubbleFollows(dark)) return ''
-  const rule = (mode, scope, slot) => {
+  const rule = (mode, scope, pale, deep) => {
     const { user, userOnDark, userFollows } = derivePaletteTokens(mode, scope !== '')
-    return `html body${scope}.bt-bot-tint,html body${scope} .bt-bot-tint{--bt-user:${userFollows ? `var(--bt-bot-${slot}-${userOnDark ? 'deep' : 'pale'})` : user}}\n`
+    return `html body${scope}[data-bt-bot-tint],html body${scope} [data-bt-bot-tint]{--bt-user:${userFollows ? (userOnDark ? deep : pale) : user}}\n`
   }
-  return rule(light, '', 'light') + rule(dark, '[data-ds-dark-theme]', 'dark')
+  return rule(light, '', 'var(--bt-bot-light-pale)', 'var(--bt-bot-light-deep)')
+    + rule(dark, '[data-ds-dark-theme]', 'var(--bt-bot-dark-pale)', 'var(--bt-bot-dark-deep)')
 }
 export const themeCss = (theme, accent) => `html body{${declarations(themeVars(theme.light, false, lightAccent(accent) ?? theme.light.accent))}}
 html body[data-ds-dark-theme]{${declarations(themeVars(theme.dark, true, darkAccent(accent) ?? theme.dark.accent))}}

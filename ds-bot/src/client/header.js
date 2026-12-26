@@ -420,11 +420,11 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const tintColor = bot === undefined ? undefined : bot.color ?? 'gray'
   useEffect(() => {
     if (tintColor === undefined || typeof document === 'undefined' || document.documentElement?.hasAttribute?.('data-dsb-desktop')) return undefined
-    const { classList, style } = document.body
-    if (!classList || !style?.setProperty) return undefined
+    const { dataset, style } = document.body
+    if (!dataset || !style?.setProperty) return undefined
     for (const [name, value] of Object.entries(botTintStyle(tintColor))) style.setProperty(name, value)
-    classList.add('bt-bot-tint')
-    return () => { classList.remove('bt-bot-tint') }
+    dataset.btBotTint = ''
+    return () => { delete dataset.btBotTint }
   }, [tintColor])
   const memoryNotice = !away && notice && changed !== null && roster.memory !== false
   const showGoal = room !== undefined && !away && (goal !== undefined || goalCompose)

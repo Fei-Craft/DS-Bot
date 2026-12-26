@@ -101,7 +101,7 @@ export function SideChatView({ subject, chat, roster, actions }) {
     })
   }
   const bot = roster?.byId?.[subject]
-  return h('div', { className: bot ? 'bt-sidechat bt-bot-tint' : 'bt-sidechat', style: bot ? botTintStyle(bot.color) : undefined },
+  return h('div', { className: 'bt-sidechat', 'data-bt-bot-tint': bot ? '' : undefined, style: bot ? botTintStyle(bot.color) : undefined },
     h('p', { className: 'bt-side-note' }, t('Answered from progress so far; nothing was run')),
     h('div', { className: 'bt-side-scroll', ref: scroll },
       entries.map(entry => h(SideEntry, { key: entry.id, chatId: chat.id, sessionId: subject, entry, actions }))),
