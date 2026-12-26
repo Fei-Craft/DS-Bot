@@ -1582,9 +1582,14 @@ test('PR #3859 R11b: a synchronous programmatic scroll event does not cancel the
   }
   await page.locator('.dsb-scroll').evaluate(node => { node.scrollTop = Math.round(node.scrollHeight * 0.5) })
   await position(page)
+  // A far jump saves its anchor before the rows there mount. This test is about restoring, so end
+  // with the small scroll a reader makes and start from an anchor that is on screen.
+  await page.locator('.dsb-scroll').evaluate(node => { node.scrollTop += 1 })
+  await position(page)
   const cachedBefore = await page.evaluate(() => window.cached('A'))
   assert.ok(cachedBefore?.anchor, `expected a saved anchor: ${JSON.stringify(cachedBefore)}`)
   const anchor = cachedBefore.anchor
+  assert.ok(Math.abs(anchor.offset) < 600, `the saved anchor must be on screen: ${JSON.stringify(anchor)}`)
   await openChat(page, 'B')
   await deliver(page, historyOf(4))
   await page.setViewportSize({ width: 520, height: 600 })

@@ -13,7 +13,7 @@ export async function launchTestBrowser({
   exists = existsSync,
   launch = options => chromium.launch(options),
 } = {}) {
-  const executablePath = env.BROWSER_EXECUTABLE_PATH
+  const executablePath = env.BROWSER_EXECUTABLE_PATH?.trim()
   const found = resolveBrowserLaunch({ executablePath, playwrightExecutablePath: chromium.executablePath(), env, exists })
   if (found.ok) return launch({ headless: true, executablePath: found.executablePath })
   if (executablePath) throw new Error(`BROWSER_EXECUTABLE_PATH does not exist: ${executablePath}`)
