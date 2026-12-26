@@ -54051,16 +54051,22 @@ function closedCardKeys({ callId, callSeq, callTime }) {
 }
 function closedOutcome(roster, sessionId, { callId, modelCallId = callId, callSeq, callTime }) {
   if (typeof modelCallId !== "string" || modelCallId === "") return void 0;
-  const bySeq = Number.isInteger(callSeq);
-  const exact = bySeq || Number.isFinite(callTime) ? roster?.closedCardSeqs?.[sessionId] : void 0;
-  if (exact !== void 0 && exact !== null) {
-    const key = bySeq ? `${modelCallId}@${callSeq}` : timeKey(modelCallId, callTime);
-    if (Object.hasOwn(exact, key)) return exact[key];
-    if (Object.keys(exact).some((item) => item.startsWith(bySeq ? `${modelCallId}@` : `${modelCallId}@t`))) return void 0;
-  }
+  const exact = roster?.closedCardSeqs?.[sessionId] ?? {};
+  const keys = closedCardKeys({ callId: modelCallId, callSeq, callTime });
+  const key = keys.find((item) => Object.hasOwn(exact, item));
+  if (key !== void 0) return exact[key];
+  const noted2 = Object.keys(exact).filter((item) => item.startsWith(`${modelCallId}@`));
+  const isUntimed = !Number.isInteger(callSeq) && noted2.length === 1 && !noted2[0].startsWith(`${modelCallId}@t`);
+  if (keys.length > 0 && noted2.length > 0 && !isUntimed) return void 0;
   if (modelCallId !== callId) return void 0;
   const byId = roster?.closedCards?.[sessionId];
   return byId !== void 0 && byId !== null && Object.hasOwn(byId, modelCallId) ? byId[modelCallId] : void 0;
+}
+function untimedCards(exact) {
+  return Object.keys(exact ?? {}).flatMap((key) => {
+    const [, callId, seq] = /^(.+)@(\d+)$/.exec(key) ?? [];
+    return callId === void 0 ? [] : [{ callId, seq: Number(seq), outcome: exact[key] }];
+  }).filter(({ callId }, _, cards) => cards.filter((card) => card.callId === callId).length > Object.keys(exact).filter((key) => key.startsWith(`${callId}@t`)).length);
 }
 var isWaitingCall = (record, { callId, callSeq, callTime }) => record.callId === callId && (Number.isInteger(callSeq) || !Number.isFinite(callTime) || !Number.isFinite(record.callTime) || record.callTime === callTime);
 
@@ -86659,7 +86665,9 @@ function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHel
   const running = !safeRoot || safeRoot.kind === "tool-result" && !Array.isArray(safeRoot.computerGroup) ? void 0 : calls.findLast((call2) => !isSettledCall(call2));
   const note = running ? toolActivity(toolName(running), toolArgs(running).text, findBot2, bot) : null;
   useLiveNote(actions, sessionId, `tool:${safeRoot?.callId ?? node?.key ?? ""}`, note);
-  useShownCards(actions, sessionId, drawn.filter((call2) => (CARDS.has(toolName(call2)) || isCua(toolName(call2))) && call2.callId).map((call2) => call2.callId));
+  const waiting = [roster?.questions?.[sessionId], roster?.views?.[sessionId]].filter(Boolean);
+  const isAnother = (call2) => waiting.some((record) => record.callId === call2.callId && !isWaitingCall(record, { callId: call2.callId, callSeq: call2.callSeq, callTime: callTimeOf(call2) }));
+  useShownCards(actions, sessionId, drawn.filter((call2) => (CARDS.has(toolName(call2)) || isCua(toolName(call2))) && call2.callId && !isAnother(call2)).map((call2) => call2.callId));
   const visibleCalls = inlineApprovals.length === 0 ? drawn : calls.filter((call2) => DRAWN.has(toolName(call2)) || isCua(toolName(call2)) || !isSettledCall(call2) && matchCallApprovals(inlineApprovals, { sessionId, botId: bot?.id, callId: call2.callId, turn }).length > 0);
   if (visibleCalls.length === 0) return (0, import_react72.createElement)(CellEmpty);
   const env = { sessionId, turn, roster, actions, useRoster, useUi, useWork, findBot: findBot2, heldCards, openFile, hooks: { useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer } };

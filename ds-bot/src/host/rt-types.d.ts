@@ -230,6 +230,8 @@ export interface HostRuntime {
   callStep: any
   /** @owner src/host/turns.js */
   callTime: any
+  /** @owner src/host/turns.js */
+  callTurn: any
   /** @owner src/host/bot-tasks.js */
   canBackgroundView: any
   /** @owner src/host/approvals.js */

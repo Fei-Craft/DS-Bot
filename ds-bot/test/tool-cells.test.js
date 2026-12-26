@@ -1189,6 +1189,28 @@ test('a hidden-turn card floats in the dock while pending, then leaves the dock 
   assert.ok(find(show(call('show_view', 'same-call', { args: pick }), { roster: carriedRoster }), each => each.props?.className === 'bt-q-gone') !== undefined)
 })
 
+test("on DSH's own page a waiting card goes to the dock while an earlier call with its id is on screen", () => {
+  const pick = { title: 'Pick a lane', view: { type: 'options', id: 'lane', options: [{ label: 'Ship now' }] } }
+  const waiting = { callId: 'call_0', callSeq: 9, callTime: 2000 }
+  for (const [roster, Tail, wanted] of [
+    [team({ questions: { [chief.id]: { id: 'q', question: 'Which draft?', options: [{ label: 'Short' }], ...waiting } } }), QuestionTail, /Which draft\?/],
+    [team({ views: { [chief.id]: { id: 'v', ...pick, ...waiting } } }), ViewTail, /Pick a lane/],
+  ]) {
+    for (const earlier of [call('show_view', 'call_0', { args: { view: { type: 'text', text: 'Done' } } }), call('ask_user', 'call_0', { args: { question: 'First?', options: [] } })]) {
+      const store = cardStore()
+      const cell = draw({ ...earlier, callTime: 1000 }, store, { roster })
+      assert.match(text(expand(Tail(dockProps(store, roster)))), wanted)
+      cell.unmount()
+    }
+    // The call that asked shows it, so the dock does not.
+    const store = cardStore()
+    const own = draw({ ...call(Tail === QuestionTail ? 'ask_user' : 'show_view', 'call_0', { args: pick }), callTime: 2000 }, store, { roster })
+    assert.match(text(own.out), wanted)
+    assert.equal(expand(Tail(dockProps(store, roster))), null)
+    own.unmount()
+  }
+})
+
 test('cards that share a call id each keep their own outcome, and stay mounted', () => {
   const ask = (question, ids) => ({ ...call('ask_user', 'call_0', { args: { question, options: [{ label: 'Yes' }] } }), ...ids })
   const roster = team({

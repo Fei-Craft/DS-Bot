@@ -341,9 +341,9 @@ function turnEndFailure(reason) {
 }
 
 // Some models use the same short call ids again and again. A call from another turn, or a settled
-// one from another step, is an earlier one, so a new call with its id gets a row of its own. The id goes to the new call:
-// a form that waits, a request or an approval is looked up by it. The earlier one takes an id
-// with its turn and step, and keeps what the model sent as `modelCallId`.
+// one from another step, is an earlier one, so a new call with its id gets a row of its own. The
+// id goes to the new call: a form that waits, a request or an approval is looked up by it. The
+// earlier one takes an id with its turn and step, and keeps what the model sent as `modelCallId`.
 const isEarlierCall = (handle, { turn, step }) => (
   Number.isInteger(turn) && Number.isInteger(step) && Number.isInteger(handle.turn)
     && (handle.turn !== turn || (handle.phase === 'result' && handle.step !== step))
@@ -742,7 +742,8 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
 
   const releaseCallId = (handle) => {
     const { block } = handle
-    const callId = `${block.callId}@${handle.turn}.${handle.step}`
+    // A result whose call is before the loaded window has no step.
+    const callId = `${block.callId}@${handle.turn}.${handle.step ?? `r${block.seq}`}`
     callsById.delete(block.callId)
     releasedIds.add(block.callId)
     handle.update({ ...block, callId, modelCallId: block.callId })
@@ -1209,7 +1210,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       const earlier = known !== undefined && isEarlierCall(known, { turn, step })
       if (earlier) releaseCallId(known)
       const existing = earlier ? undefined : known
-      if (hidden(turn, item) && !isClosedCard(name, callId, { callSeq: item.seq })) continue
+      if (hidden(turn, item) && !isClosedCard(name, callId, { callSeq: item.seq, callTime: item.time })) continue
       const argsRaw = stringifyArgs(item.data?.arguments)
       const block = {
         phase: 'start',

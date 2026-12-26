@@ -2264,8 +2264,8 @@ export function install(rt) {
           ...(resolved.source !== undefined ? { source: resolved.source } : {}),
         })
       }
-      // A turn taken over after a reload can be without its number; its log has the real one.
-      const liveTurn = rt.live?.get(id)?.turn
+      // A turn taken over after a reload can be without its number; the call has it from the log.
+      const liveTurn = rt.callTurn?.(id, exec.callId) ?? rt.live?.get(id)?.turn
       const turn = Number.isInteger(liveTurn) && liveTurn >= 0 ? liveTurn : undefined
       const call = { turn, step: rt.callStep?.(id, exec.callId), callTime: rt.callTime?.(id, exec.callId), revision, viewId, baseRevision, callId: exec.callId }
       const placeable = viewId !== undefined && Boolean(exec.callId) && Number.isInteger(turn)

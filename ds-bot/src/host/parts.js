@@ -52,7 +52,7 @@ import { onAgentRequestFailure, serviceOf } from './services.js'
 import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, stripReasoning, textOf } from './text.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
 import { isViewRefusal, savedView } from '../shared/view-in-place.js'
-import { closedOutcome } from '../shared/closed-cards.js'
+import { closedCardKeys, closedOutcome, untimedCards } from '../shared/closed-cards.js'
 import { pageThinkingMs } from './thinking.js'
 import { viaOf } from '../shared/im-platforms.js'
 import { foregroundAddress, isMissingSessionError, ownChatSessions, pushThreadPart, roomMemberAddress, successorOfMovedPart, taskAddress, threadCurrent, threadCurrentOfPart, threadOf, threadOfPart } from './threads.js'
@@ -1059,6 +1059,25 @@ export function install(rt) {
     }
     adoptedEngines.add(engine)
   }
+  // Cards closed before their time was saved get it from the log when their chat opens: it is
+  // what DSH's own page knows a call by.
+  async function timeClosedCards(sessionId) {
+    const untimed = untimedCards(rt.own(state.closedCardSeqs, sessionId))
+    if (untimed.length === 0 || rt.readOnly?.() !== undefined) return
+    const timed = await rt.observeSession?.(sessionId, ({ events }) => {
+      const cards = new Map(untimed.map(card => [card.seq, card]))
+      return (Array.isArray(events) ? events : []).flatMap((event) => {
+        const card = event.type === 'tool/call' ? cards.get(event.seq) : undefined
+        return card === undefined || event.data?.callId !== card.callId
+          ? []
+          : closedCardKeys({ callId: card.callId, callTime: event.time }).map(key => [key, card.outcome])
+      })
+    }, { projectionMode: 'none' })
+    const saved = rt.own(state.closedCardSeqs, sessionId)
+    if (timed === undefined || timed.length === 0 || saved === undefined) return
+    state.closedCardSeqs[sessionId] = { ...Object.fromEntries(timed), ...saved }
+    await rt.save()
+  }
   let offSessionForgotten
   ctx.effect(() => () => {
     offSessionForgotten?.()
@@ -1071,7 +1090,10 @@ export function install(rt) {
     }
     adoptedEngines.clear()
   }, 'ds-bot: Bot compaction')
-  ctx.on('agent/created', ({ agent }) => { adoptCompaction(agent) })
+  ctx.on('agent/created', ({ agent }) => {
+    adoptCompaction(agent)
+    void timeClosedCards(agent?.session?.id).catch(() => {})
+  })
   // Every written answer feeds the per-route prefix-retention evidence that decides
   // when a wakeup counts as cold (see isSessionPrefixWarm).
   ctx.on('session/event', (session, event) => {
@@ -7955,7 +7977,7 @@ export function install(rt) {
           if (typeof args === 'string') { try { args = JSON.parse(args) } catch { args = undefined } }
           args = rt.redactGroupVault?.(partId, args) ?? args
           const callId = event.data?.callId ?? null
-          const closed = callId === null ? undefined : closedOutcome(state, partId, { callId, callSeq: event.seq })
+          const closed = callId === null ? undefined : closedOutcome(state, partId, { callId, callSeq: event.seq, callTime: event.time })
           if (named === 'ask_user') {
             const waiting = rt.own(state.questions, partId)
             // One kept from before its place was saved can be any call with this id that is not closed.

@@ -16,17 +16,28 @@ export function closedCardKeys({ callId, callSeq, callTime }) {
 
 export function closedOutcome(roster, sessionId, { callId, modelCallId = callId, callSeq, callTime }) {
   if (typeof modelCallId !== 'string' || modelCallId === '') return undefined
-  const bySeq = Number.isInteger(callSeq)
-  const exact = bySeq || Number.isFinite(callTime) ? roster?.closedCardSeqs?.[sessionId] : undefined
-  if (exact !== undefined && exact !== null) {
-    const key = bySeq ? `${modelCallId}@${callSeq}` : timeKey(modelCallId, callTime)
-    if (Object.hasOwn(exact, key)) return exact[key]
-    // What the bare id tells is about another call with this id.
-    if (Object.keys(exact).some(item => item.startsWith(bySeq ? `${modelCallId}@` : `${modelCallId}@t`))) return undefined
-  }
+  const exact = roster?.closedCardSeqs?.[sessionId] ?? {}
+  const keys = closedCardKeys({ callId: modelCallId, callSeq, callTime })
+  const key = keys.find(item => Object.hasOwn(exact, item))
+  if (key !== undefined) return exact[key]
+  // What the bare id tells is about another call with this id. One record without its time can
+  // still be this call when only the time is known.
+  const noted = Object.keys(exact).filter(item => item.startsWith(`${modelCallId}@`))
+  const isUntimed = !Number.isInteger(callSeq) && noted.length === 1 && !noted[0].startsWith(`${modelCallId}@t`)
+  if (keys.length > 0 && noted.length > 0 && !isUntimed) return undefined
   if (modelCallId !== callId) return undefined
   const byId = roster?.closedCards?.[sessionId]
   return byId !== undefined && byId !== null && Object.hasOwn(byId, modelCallId) ? byId[modelCallId] : undefined
+}
+
+// Records with a number in the log but no time: they were saved before the time was.
+export function untimedCards(exact) {
+  return Object.keys(exact ?? {}).flatMap((key) => {
+    const [, callId, seq] = /^(.+)@(\d+)$/.exec(key) ?? []
+    return callId === undefined ? [] : [{ callId, seq: Number(seq), outcome: exact[key] }]
+  }).filter(({ callId }, _, cards) => (
+    cards.filter(card => card.callId === callId).length > Object.keys(exact).filter(key => key.startsWith(`${callId}@t`)).length
+  ))
 }
 
 // Whether a question or view waits for its answer at this call. Where the chat hands a repeated

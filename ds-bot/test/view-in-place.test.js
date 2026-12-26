@@ -44,9 +44,9 @@ async function bot(t) {
   const feed = []
   rt.publishFeed = (event, data) => feed.push([event, data])
   // Every call runs in a step of its own, as it does when the model waits for the result.
-  const show = async (turn, callId, args) => {
+  const show = async (turn, callId, args, { liveTurn = turn } = {}) => {
     const step = calls.length + 1
-    rt.live.set('s1', { texts: [], shown: 0, turn, calls: new Map([[callId, { name: 'show_view', step, seq: step, since: 1000 + step }]]) })
+    rt.live.set('s1', { texts: [], shown: 0, turn: liveTurn, calls: new Map([[callId, { name: 'show_view', ...(liveTurn === turn ? {} : { turn }), step, seq: step, since: 1000 + step }]]) })
     calls.push({ turn, step, callId, args })
     const result = await tool.execute(args, { agent: { id: 's1' }, callId })
     calls.at(-1).result = result
@@ -234,6 +234,15 @@ test('an update in a turn taken over after a reload still has its content', asyn
   assert.deepEqual(web(), ['1', '2'])
 })
 
+test('an update in a turn taken over after a reload stays in place when its call tells the turn', async (t) => {
+  const { rt, show, phone, web } = await bot(t)
+  await show(7, 'a', { view_id: 'report', view: metric(1) }, { liveTurn: -1 })
+  await show(7, 'b', { view_id: 'report', base_revision: 1, view: metric(2) }, { liveTurn: -1 })
+  assert.deepEqual(Object.keys(rt.state.resolvedViews.s1), ['@7:report'])
+  assert.deepEqual(phone(), [2])
+  assert.deepEqual(web(), ['2', null])
+})
+
 test('a refused call without a step does not draw the card again', async (t) => {
   const { show, web } = await bot(t)
   await show(1, 'call_0', { view_id: 'report', view: metric(1) })
@@ -312,4 +321,40 @@ test('an earlier question closed exactly stays while one without its place waits
   ))).filter(item => item.kind === 'closed').map(item => item.question.question)
   assert.deepEqual(closed, ['Question 5'])
   assert.notEqual(earlierClosedKey(['p1', 's1'], 's1', {}, { p1: { 'call_0@5': 'dismissed' } }), earlierClosedKey(['p1', 's1'], 's1', {}, {}))
+})
+
+test('cards closed before their time was saved get it from the log when the chat opens', async (t) => {
+  const { rt } = await bot(t)
+  const open = () => Promise.all(rt.ctx.listeners.get('agent/created').filter(listener => listener.length < 2).map(listener => listener({ agent: rt.ctx.scopeAgent('s1') })))
+  let reads = 0
+  const events = [
+    { type: 'tool/call', seq: 5, time: 1005, data: { callId: 'call_0', name: 'ask_user' } },
+    { type: 'tool/result', seq: 6, time: 1006, data: {} },
+    { type: 'tool/call', seq: 15, time: 1015, data: { callId: 'call_0', name: 'ask_user' } },
+    { type: 'tool/call', seq: 25, time: 1025, data: { callId: 'other', name: 'ask_user' } },
+  ]
+  rt.observeSession = async (id, read) => { reads += 1; return read({ events }) }
+  const outcome = callTime => closedOutcome(rt.state, 's1', { callId: 'call_0', callTime })
+  rt.state.closedCards.s1 = { call_0: 'dismissed', other: 'replied' }
+  // The id was used once more: until the log is read, one record can be either call.
+  rt.state.closedCardSeqs.s1 = { 'call_0@5': 'dismissed', 'other@24': 'replied' }
+  assert.deepEqual([1005, 1015].map(outcome), ['dismissed', 'dismissed'])
+  await open()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual([1005, 1015].map(outcome), ['dismissed', undefined])
+  assert.equal(Object.keys(rt.state.closedCardSeqs.s1).some(key => key.startsWith('other@t')), false, 'the log has another call there')
+  assert.equal(closedOutcome(rt.state, 's1', { callId: 'other', callTime: 1024 }), 'replied', 'a card whose call is not found keeps its label')
+  delete rt.state.closedCardSeqs.s1['other@24']
+  reads = 0
+  await open()
+  assert.equal(reads, 0, 'nothing left to look up')
+})
+
+test('a closed card is found by its number or its time, never by another record of its id', () => {
+  const outcome = (seqs, call) => closedOutcome({ closedCards: { s1: { call_0: 'bare' } }, closedCardSeqs: { s1: seqs } }, 's1', { callId: 'call_0', ...call })
+  assert.equal(outcome({ 'call_0@t1005': 'dismissed' }, { callSeq: 5, callTime: 1005 }), 'dismissed')
+  assert.equal(outcome({ 'call_0@t1005': 'dismissed' }, { callSeq: 15, callTime: 1015 }), undefined)
+  assert.equal(outcome({ 'call_0@5': 'dismissed', 'call_0@9': 'replied' }, { callTime: 1015 }), undefined)
+  assert.equal(outcome({ 'call_0@5': 'dismissed' }, { callSeq: 15, callTime: 1015 }), undefined)
+  assert.equal(outcome({}, { callTime: 1015 }), 'bare')
 })

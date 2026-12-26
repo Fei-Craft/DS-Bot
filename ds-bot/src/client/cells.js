@@ -13,7 +13,7 @@ import { colorOf, toolState, BotMark, RoomAvatar } from './mark.js'
 import { CellEmpty } from './cell-empty.js'
 import { syncHostAncestors } from './chat-room.js'
 import { AskUserCell, SettledQuestion } from './questions.js'
-import { closedOutcome } from '../shared/closed-cards.js'
+import { closedOutcome, isWaitingCall } from '../shared/closed-cards.js'
 import { isViewRefusal, viewRevisionOf } from '../shared/view-in-place.js'
 import { AnsweredReply, ClosedView, TranscriptView, WidgetCell } from './widget-cell.js'
 import { SecretToolCell } from './secret-card.js'
@@ -2431,7 +2431,10 @@ export function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork,
   const note = running ? toolActivity(toolName(running), toolArgs(running).text, findBot, bot) : null
   // A running tool shows only as the activity row's phrase.
   useLiveNote(actions, sessionId, `tool:${safeRoot?.callId ?? node?.key ?? ''}`, note)
-  useShownCards(actions, sessionId, drawn.filter(call => (CARDS.has(toolName(call)) || isComputerCall(toolName(call))) && call.callId).map(call => call.callId))
+  // A question or view that waits under this call's id, but was asked by another call, is not here.
+  const waiting = [roster?.questions?.[sessionId], roster?.views?.[sessionId]].filter(Boolean)
+  const isAnother = call => waiting.some(record => record.callId === call.callId && !isWaitingCall(record, { callId: call.callId, callSeq: call.callSeq, callTime: callTimeOf(call) }))
+  useShownCards(actions, sessionId, drawn.filter(call => (CARDS.has(toolName(call)) || isComputerCall(toolName(call))) && call.callId && !isAnother(call)).map(call => call.callId))
   const visibleCalls = inlineApprovals.length === 0
     ? drawn
     : calls.filter(call => DRAWN.has(toolName(call)) || isComputerCall(toolName(call))
