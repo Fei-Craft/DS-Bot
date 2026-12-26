@@ -458,7 +458,7 @@ const connectAgentClass = (base) => class extends base {
   }
   createSocket(req, options, callback) {
     const { proxy, secureTarget } = this.proxyTarget
-    if (req.destroyed || req.aborted) {
+    if (req.destroyed) {
       callback(new Error('the proxy CONNECT request was aborted'))
       return
     }
@@ -484,7 +484,7 @@ const connectAgentClass = (base) => class extends base {
     req.once('socket', onAssigned)
     dialTunnel(proxy, options, secureTarget, options, state).then(
       (socket) => {
-        if (req.destroyed || req.aborted) {
+        if (req.destroyed) {
           release()
           socket.destroy()
           callback(new Error('the proxy CONNECT request was aborted'))
@@ -510,7 +510,7 @@ const connectAgentClass = (base) => class extends base {
         socket.once('free', onFree)
         req.once('socket', clearFree)
         callback(null, socket)
-        if (!adopted && (req.destroyed || req.aborted)) {
+        if (!adopted && req.destroyed) {
           release()
           socket.destroy()
         }
