@@ -191,6 +191,7 @@ const SCOPED_LAZY_ALIASES = new Map([
   ['voice.js', lazyTarget('voice-lazy.js')],
   ['transcript-grouping.js', lazyTarget('transcript-grouping-lazy.js')],
   ['turn-error.js', lazyTarget('turn-error-lazy.js')],
+  ['ui/island.js', lazyTarget('island-lazy.js')],
 ])
 const UI_LAZY_ALIASES = new Map([
   ['approval-tail.js', lazyTarget('approval-tail-lazy.js')],

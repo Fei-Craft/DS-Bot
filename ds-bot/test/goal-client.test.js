@@ -206,18 +206,20 @@ test('a group without a goal renders today\'s pill with no island', () => {
   assert.equal(find(node, 'bt-goal-pod'), null)
 })
 
-test('an active goal wraps the pill in the island: title, count and the stage bar', () => {
+test('an active goal keeps the group name visible in the pill and shows goal title, stage, and count in the goal bar', () => {
   const node = renderHeader(team(running()), {}, { rooms: { r1: [{ botId: 'c', since: 1 }] }, bots: {}, approvals: [] })
   const island = find(node, 'bt-island')
   assert.ok(island)
   assert.equal(island.props['data-goal'], 'active')
-  assert.equal(find(island, 'bt-pill-swap') !== null, true)
-  assert.equal(text(find(island, 'bt-pill-title')), 'Ship it')
-  assert.equal(text(find(island, 'bt-pill-count')), '2/4')
+  assert.equal(find(island, 'bt-pill-swap'), null)
+  assert.equal(text(find(island, 'bt-pill-name')), 'Ops')
   const bar = find(island, 'bt-goal-bar')
   assert.ok(bar)
+  assert.equal(text(find(bar, 'bt-goal-title')), 'Ship it')
+  assert.equal(text(find(bar, 'bt-goal-count')), '2/4')
   assert.equal(text(bar).includes('Second'), true)
   assert.equal(find(island, 'bt-goal-panel'), null)
+  assert.doesNotMatch(goal.GOAL_CSS, /\.bt-pill-swap>\.bt-pill-name\{[^}]*opacity:0/)
 })
 
 test('the open island draws a stepper, the current stage and the goal controls, no chips', () => {

@@ -11,13 +11,28 @@ import { ESCAPE_PRIORITY, useEscape } from '../overlay-hooks.js'
 import { t } from '../i18n.js'
 
 // Transient horizontal stretch notice inside the main capsule (e.g. "Memory updated").
-// Measures its real scrollWidth so the capsule's SPRING_STRETCH runs between true widths.
-export function IslandNotice({ shown, icon = null, label, className = '' }) {
+// When `onClick` is provided, renders as an independent focusable button chip beside
+// the primary conversation button instead of hijacking its click target.
+export function IslandNotice({ shown, icon = null, label, onClick = null, ariaLabel = null, className = '' }) {
   const inner = useRef(null)
   const [width, setWidth] = useState(0)
+  const interactive = typeof onClick === 'function'
   useLayoutEffect(() => {
-    if (shown) setWidth(inner.current?.scrollWidth ?? 0)
-  }, [label, shown])
+    if (!interactive && shown) setWidth(inner.current?.scrollWidth ?? 0)
+  }, [interactive, label, shown])
+  if (interactive) {
+    if (!shown) return null
+    return h(Fragment, null,
+      h('span', { className: 'bt-pill-mem-sep', 'aria-hidden': true }),
+      h('button', {
+        type: 'button',
+        className: className ? `bt-pill-mem-btn ${className}` : 'bt-pill-mem-btn',
+        'aria-label': ariaLabel || label,
+        onClick,
+      },
+      icon ? h('span', { className: 'bt-pill-mem-ico', 'aria-hidden': true }, icon) : null,
+      h('span', { className: 'bt-pill-mem-lbl' }, label)))
+  }
   return h('span', {
     className: className ? `bt-pill-mem ${className}` : 'bt-pill-mem',
     'aria-hidden': true,
@@ -214,11 +229,18 @@ function IslandDismiss({ island, close }) {
 }
 
 // The single canonical morphing top surface of DS Bot.
-// Accepts the primary `pill` plus an ordered list of active `pods`:
+// Accepts the primary `pill`, optional `topActions` (e.g. independent MemoryNotice button),
+// plus an ordered list of active `pods`:
 //   { id: string, node: ReactNode, open?: boolean, hoverOnly?: boolean }
+// When `maxVisiblePods > 0`, caps visible collapsed pod rows strictly to the first
+// `maxVisiblePods` pods in priority order and reveals remaining pods in-place without
+// unmounting or reparenting them when the `+N more` chip is toggled (or when an
+// overflow pod is open).
 export function DynamicIsland({
   pill,
+  topActions = null,
   pods = [],
+  maxVisiblePods = 0,
   compactBadge = null,
   hoverReveal = false,
   expanded = false,
@@ -231,17 +253,37 @@ export function DynamicIsland({
   const island = useRef(null)
   const leaveTimer = useRef(null)
   const [hovered, setHovered] = useState(false)
+  const [overflowOpen, setOverflowOpen] = useState(false)
   const visiblePods = pods.filter(entry => entry && entry.node !== null && entry.node !== undefined)
-  const hasPods = visiblePods.length > 0
-  const anyOpen = expanded || visiblePods.some(entry => entry.open === true)
-  const compact = hoverReveal && hasPods && !anyOpen && !hovered
-  const resolvedMorphKey = compact ? `compact:${morphKey}` : morphKey
+  const cap = Number.isInteger(maxVisiblePods) && maxVisiblePods > 0 ? maxVisiblePods : visiblePods.length
+  const primaryPods = visiblePods.slice(0, cap)
+  const overflowPods = visiblePods.slice(cap)
+  const hasPods = primaryPods.length > 0
+  const hasOverflow = overflowPods.length > 0
+  const primaryOpen = primaryPods.some(entry => entry.open === true)
+  const overflowPodOpen = overflowPods.some(entry => entry.open === true)
+  const showOverflowPanel = hasOverflow && !primaryOpen && (overflowOpen || overflowPodOpen)
+  const anyOpen = expanded || primaryOpen || showOverflowPanel
+  const compact = hoverReveal && hasPods && !anyOpen && !hovered && !hasOverflow
+  const hasTopActions = topActions !== null && topActions !== undefined && topActions !== false
+  const resolvedMorphKey = compact
+    ? `compact:${morphKey}:ta:${hasTopActions ? 1 : 0}`
+    : `${morphKey}:ta:${hasTopActions ? 1 : 0}:ho:${hasOverflow ? 1 : 0}:ov:${showOverflowPanel ? overflowPods.length : 0}`
   useMorph(island, resolvedMorphKey, { width: true, curve: anyOpen ? SPRING_SHAPE : SPRING_SLIDE })
 
   useEffect(() => () => { if (leaveTimer.current) clearTimeout(leaveTimer.current) }, [])
   useEffect(() => {
     if (!hoverReveal || !hasPods) setHovered(false)
   }, [hoverReveal, hasPods])
+  useEffect(() => {
+    if (!hasOverflow && overflowOpen) setOverflowOpen(false)
+  }, [hasOverflow, overflowOpen])
+  const prevPrimaryOpen = useRef(primaryOpen)
+  useEffect(() => {
+    const wasOpen = prevPrimaryOpen.current
+    prevPrimaryOpen.current = primaryOpen
+    if (!wasOpen && primaryOpen && overflowOpen) setOverflowOpen(false)
+  }, [primaryOpen, overflowOpen])
 
   const onEnter = hoverReveal ? () => {
     if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
@@ -252,8 +294,43 @@ export function DynamicIsland({
     leaveTimer.current = setTimeout(() => { leaveTimer.current = null; setHovered(false) }, 180)
   } : undefined
 
-  const canDismiss = (anyOpen || dismissible) && typeof onClose === 'function'
-  const hasTop = (pill !== null && pill !== undefined) || Boolean(compact && compactBadge)
+  const handleClose = () => {
+    setOverflowOpen(false)
+    onClose?.()
+  }
+  const toggleOverflow = () => {
+    if (showOverflowPanel) {
+      setOverflowOpen(false)
+      if (overflowPodOpen) onClose?.()
+      return
+    }
+    if (expanded || primaryOpen || overflowPodOpen) onClose?.()
+    setOverflowOpen(true)
+  }
+
+  const overflowChip = hasOverflow
+    ? h('button', {
+      type: 'button',
+      className: 'bt-island-chip bt-island-more',
+      'aria-expanded': showOverflowPanel,
+      'aria-label': t('Show {count} more items', { count: overflowPods.length }),
+      'data-active': showOverflowPanel || undefined,
+      onClick: toggleOverflow,
+    }, t('+{count} more', { count: overflowPods.length }))
+    : null
+
+  const canDismiss = (anyOpen || dismissible) && (typeof onClose === 'function' || showOverflowPanel)
+  const hasTop = (pill !== null && pill !== undefined) || hasTopActions || Boolean(compact && compactBadge) || hasOverflow
+  // Publish pod-level live announcements from the persistent island shell so
+  // status updates in hidden overflow pods are never swallowed by screen readers.
+  const politeAnnouncements = visiblePods
+    .filter(entry => typeof entry.announcement === 'string' && entry.announcement.length > 0 && entry.live !== 'assertive')
+    .map(entry => entry.announcement)
+    .join('. ')
+  const assertiveAnnouncements = visiblePods
+    .filter(entry => typeof entry.announcement === 'string' && entry.announcement.length > 0 && entry.live === 'assertive')
+    .map(entry => entry.announcement)
+    .join('. ')
 
   return h('div', {
     ref: island,
@@ -265,14 +342,30 @@ export function DynamicIsland({
     onMouseLeave: onLeave,
     ...dataAttrs,
   },
-  canDismiss ? h(IslandDismiss, { island, close: onClose }) : null,
-  hasTop ? h('div', { className: 'bt-island-top' }, pill, compact ? compactBadge : null) : null,
+  canDismiss ? h(IslandDismiss, { island, close: handleClose }) : null,
+  h('span', { className: 'bt-sr', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, politeAnnouncements),
+  h('span', { className: 'bt-sr', role: 'alert', 'aria-live': 'assertive', 'aria-atomic': 'true' }, assertiveAnnouncements),
+  hasTop ? h('div', { className: 'bt-island-top' }, pill, topActions, compact ? compactBadge : null, overflowChip) : null,
   compact || !hasPods
     ? null
-    : h('div', { className: 'bt-goal-pod' },
-        visiblePods.map((entry, idx) => h(Fragment, { key: entry.id ?? idx },
-          idx > 0 ? h('span', { className: 'bt-island-sep', 'aria-hidden': true }) : null,
-          entry.node))))
+    : h('div', {
+      className: 'bt-goal-pod',
+      'data-overflow-open': showOverflowPanel || undefined,
+      role: showOverflowPanel ? 'region' : undefined,
+      'aria-label': showOverflowPanel ? t('More status items') : undefined,
+    },
+    visiblePods.map((entry, idx) => {
+      const isOverflow = idx >= cap
+      const isHidden = isOverflow && !showOverflowPanel
+      return h('div', {
+        key: entry.id ?? idx,
+        className: 'bt-island-pod-item',
+        'data-pod-id': entry.id,
+        'data-overflow': isOverflow ? '' : undefined,
+        hidden: isHidden || undefined,
+        'aria-hidden': isHidden || undefined,
+      }, entry.node)
+    })))
 }
 
 export const ISLAND_CSS = `
@@ -301,6 +394,13 @@ export const ISLAND_CSS = `
 :where(.bt-island-slot[data-closing]:not(:last-child)){display:none}
 :where(.bt-island-slot[data-closing])>*{position:absolute;left:0;top:0;width:var(--bt-slot-w)}
 :where(.bt-island-panel-body){display:flex;flex-direction:column;gap:8px;padding:10px 12px 12px;max-height:min(60vh,520px);overflow:auto}
+:where(.bt-island-pod-item){display:flex;flex-direction:column;min-width:0}
+:where(.bt-island-pod-item[hidden]){display:none}
+:where(.bt-island-pod-item:not([hidden])~.bt-island-pod-item:not([hidden]))::before{content:"";flex:none;height:.5px;margin:0 12px;background:var(--bt-line)}
+:where(.bt-goal-pod[data-overflow-open]){max-height:min(60vh,520px);overflow-y:auto;overflow-x:hidden}
+:where(.bt-island-more){margin-left:auto}
+:where(.bt-island-more[data-active]){background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
+:where(.bt-island-more:focus-visible){outline:2px solid var(--bt-accent);outline-offset:1px}
 :where(.bt-island-panel-foot){display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:40px;padding:6px 12px;border-top:.5px solid var(--bt-line);box-sizing:border-box}
 :where(.bt-island-pager){display:inline-flex;align-items:center;gap:4px;flex:none}
 :where(.bt-island-page-btn){display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:999px;background:none;color:var(--bt-ink-2);cursor:pointer;transition:background-color .12s ease,color .12s ease,${spring(SPRING_TAP, 'scale')}}

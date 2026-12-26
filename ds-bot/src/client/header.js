@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { interactionApprovalOf, isApprovalDrawnInAny } from './approval-match.js'
 import { ComputerIslandPod, computerLeasesOf } from './computer.js'
 import { currentPart, latestMemoryChange } from './text.js'
-import { ArrowUpIcon, CloseIcon, ArrowDownIcon, GoalIcon, MemoryIcon, SearchIcon } from './icons.js'
+import { ArrowUpIcon, CloseIcon, ArrowDownIcon, MemoryIcon, SearchIcon } from './icons.js'
 import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, useBotPreparing, BotAvatar, RoomAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { ActivityIndicator } from './activity-row.js'
@@ -45,9 +45,15 @@ function useMemoryNotice(ids, useMemoryNews) {
   return shown
 }
 
-// The notice the pill stretches to show via the canonical `IslandNotice` carrier.
-function MemoryNotice({ shown }) {
-  return h(IslandNotice, { shown, icon: h(MemoryIcon), label: t('Memory updated') })
+// Independent memory action chip rendered beside the primary conversation button.
+function MemoryNotice({ shown, targetName, onOpen }) {
+  return h(IslandNotice, {
+    shown,
+    icon: h(MemoryIcon),
+    label: t('Memory updated'),
+    ariaLabel: t('Memory updated. Open {name}\'s memory', { name: targetName }),
+    onClick: onOpen,
+  })
 }
 
 export function ConnectionIslandPod({ status, onReconnect }) {
@@ -370,7 +376,6 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     return []
   }, [room, bot, sessionId, roomApprovalsRaw, roomComputerAsksRaw, workApprovalsKey, drawnApprovalKeys, pendingApprovalKey, roster])
   const view = goal ? goalView(goal, { roster, roomWork }) : null
-  const goalShown = room !== undefined && !away && goal !== undefined
   const subjectId = bot?.id ?? room?.id ?? sessionId
   const detailsOpen = useUi(state => Boolean(state.details) && (state.details === sessionId || (roster.byId[state.details]?.id ?? roster.roomsById[state.details]?.id ?? state.details) === subjectId))
   const name = bot?.name ?? room?.name ?? ''
@@ -533,7 +538,6 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     } : null,
     showMemberWork ? {
       id: 'member-work',
-      placement: 'after',
       node: h(MemberWorkIslandPod, {
         sessionId,
         roster,
@@ -557,33 +561,121 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   useEffect(() => {
     if (approvalOpen && !showApprovals) actions.closeApproval?.()
   }, [approvalOpen, showApprovals])
-  const podRows = (showGoal ? 1 : 0) + (showApprovals ? 1 : 0) + extraPods.length
-  // The island pads the transcript so its pod does not cover the first message.
+  const podRows = Math.min(2, (showGoal ? 1 : 0) + (showApprovals ? 1 : 0) + extraPods.length)
+  // Fallback body attribute before ResizeObserver publishes --bt-island-height.
   useEffect(() => {
     if (podRows <= 0) return undefined
     document.body.dataset.btGoal = podRows > 1 ? '2' : ''
     return () => { delete document.body.dataset.btGoal }
   }, [podRows])
+  const headRef = useRef(null)
+  const measuredPodRowsRef = useRef(0)
+  const islandExpanded = goalOpen || goalCompose || approvalOpen || extraOpen
+  // Observe the collapsed .bt-island height and publish --bt-island-height so transcript
+  // padding and top fade track the real island height without jumping when panels open.
+  // Never stamp plain .bt-pill's 40px into inline CSS so body[data-bt-goal] fallbacks stay
+  // active whenever the island first mounts expanded or while its lazy chunk is loading.
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof ResizeObserver !== 'function') return undefined
+    const head = headRef.current
+    const body = document.body
+    if (!head || !body?.style) return undefined
+    const clearMeasured = () => {
+      measuredPodRowsRef.current = 0
+      body.style.removeProperty('--bt-island-height')
+      if (body.dataset) delete body.dataset.btIslandMeasured
+    }
+    const targetOf = () => head.querySelector?.('.bt-island') ?? head
+    const measure = () => {
+      if (!showIsland) {
+        clearMeasured()
+        return
+      }
+      const island = head.querySelector?.('.bt-island')
+      if (!island) {
+        clearMeasured()
+        return
+      }
+      if (island.hasAttribute('data-open') || island.hasAttribute('data-morph') || island.querySelector?.('.bt-island-slot[data-closing]')) {
+        if (measuredPodRowsRef.current !== podRows) clearMeasured()
+        return
+      }
+      const targetHeight = island.getBoundingClientRect?.().height ?? 0
+      const measured = targetHeight > 0 ? targetHeight : (head.getBoundingClientRect?.().height ?? 0)
+      const height = Math.ceil(measured)
+      if (height <= 0) return
+      measuredPodRowsRef.current = podRows
+      const next = `${height}px`
+      if (body.style.getPropertyValue?.('--bt-island-height') !== next) {
+        body.style.setProperty('--bt-island-height', next)
+      }
+      if (body.dataset.btIslandMeasured !== '') {
+        body.dataset.btIslandMeasured = ''
+      }
+    }
+    const ro = new ResizeObserver(measure)
+    ro.observe(head)
+    let observedTarget = targetOf()
+    if (observedTarget && observedTarget !== head) ro.observe(observedTarget)
+    const syncTarget = () => {
+      const nextTarget = targetOf()
+      if (nextTarget !== observedTarget) {
+        if (observedTarget && observedTarget !== head) ro.unobserve(observedTarget)
+        observedTarget = nextTarget
+        if (observedTarget && observedTarget !== head) ro.observe(observedTarget)
+      }
+    }
+    // Re-measure once data-open, data-morph, or height:0 closing slots clear after
+    // exit animations, since unmounting a 0px closing slot does not trigger ResizeObserver.
+    const mo = typeof MutationObserver === 'function'
+      ? new MutationObserver(() => {
+        syncTarget()
+        measure()
+      })
+      : null
+    mo?.observe(head, {
+      attributes: true,
+      attributeFilter: ['data-open', 'data-morph', 'data-closing'],
+      childList: true,
+      subtree: true,
+    })
+    measure()
+    return () => {
+      ro.disconnect()
+      mo?.disconnect()
+    }
+  }, [showIsland, podRows, islandExpanded, memoryNotice])
+  useEffect(() => () => {
+    measuredPodRowsRef.current = 0
+    if (typeof document === 'undefined') return
+    document.body?.style?.removeProperty?.('--bt-island-height')
+    if (document.body?.dataset) delete document.body.dataset.btIslandMeasured
+  }, [])
   const pill = h('button', {
-    type: 'button', className: 'bt-pill', 'data-panel-opener': '', 'aria-expanded': away ? undefined : detailsOpen, 'data-memory': memoryNotice ? 'updated' : undefined,
-    'aria-label': away ? t('Back to chat') : memoryNotice ? t('Memory updated. Open {name}\'s memory', { name: roster.byId[changed]?.name ?? name }) : t('View conversation details'),
+    type: 'button', className: 'bt-pill', 'data-panel-opener': '', 'aria-expanded': away ? undefined : detailsOpen,
+    'aria-label': away ? t('Back to chat') : t('View conversation details'),
     title: away ? name : undefined,
-    onClick: () => (away ? selectView('chat') : memoryNotice ? actions.openMemory(changed) : actions.toggleDetails(sessionId)),
+    onClick: () => (away ? selectView('chat') : actions.toggleDetails(sessionId)),
   },
     bot ? h(BotAvatar, { bot, size: 24, state: botMarkState, badge: false })
       : room ? h(RoomAvatar, { room, roster, size: 24 }) : null,
-    goalShown
-      ? h('span', { className: 'bt-pill-swap' },
-        h('span', { className: 'bt-pill-goal' }, h('span', { className: 'bt-pill-ico', 'aria-hidden': true }, h(GoalIcon)), h('span', { className: 'bt-pill-title' }, view.title)),
-        h('span', { className: 'bt-pill-name' }, name))
-      : h('span', { className: 'bt-pill-name' }, away ? t('Back to chat') : bot?.name ?? room?.name ?? (title || t('New chat')), !away && bot?.engine ? h(AgentBadge, { engine: bot.engine }) : null),
-    goalShown && view?.number !== undefined ? h('span', { className: 'bt-pill-count' }, `${view.number}/${view.count}`) : null,
-    h(MemoryNotice, { shown: memoryNotice }),
+    h('span', { className: 'bt-pill-name' }, away ? t('Back to chat') : bot?.name ?? room?.name ?? (title || t('New chat')), !away && bot?.engine ? h(AgentBadge, { engine: bot.engine }) : null),
     h('span', { className: 'bt-pill-go', 'aria-hidden': true }, h(GoArrow)))
+  const memoryAction = memoryNotice
+    ? h(MemoryNotice, {
+      shown: true,
+      targetName: roster.byId[changed]?.name ?? name,
+      onOpen: () => actions.openMemory(changed),
+    })
+    : null
   const approvalPod = showApprovals ? h(ApprovalIslandPod, { approvals, open: approvalOpen, room, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null
-  const headRef = useRef(null)
+  const primaryHeader = showIsland
+    ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill, topActions: memoryAction })
+    : memoryAction
+      ? h('div', { className: 'bt-pill-shell' }, pill, memoryAction)
+      : pill
   return h('div', { ref: headRef, className: 'bt-head' },
-    showIsland ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill }) : pill,
+    primaryHeader,
     cleanHistory ? h(InlineCleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
     h('span', { className: 'bt-sr', role: 'status' }, memoryNotice ? t('Memory updated') : ''),
     room !== undefined && !away
