@@ -5782,6 +5782,48 @@ test('PR #4632 R5 P2-1: expandedShellTexts respects non-POSIX posixEscape=false 
   assert.equal(resCrlf.ran, false, 'R5 P2-1 must not erase trailing backslash before newline in non-POSIX shell')
 })
 
+test('PR #4632 R5b: Bash brace_gobbler pairing skips comma-less closing } so {a},..} variants never bypass guards', async (t) => {
+  const { run, home, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  mkdirSync(join(workspace, 'sub1'), { recursive: true })
+  mkdirSync(join(workspace, 'sub2'), { recursive: true })
+  mkdirSync(diary, { recursive: true })
+  writeFileSync(join(home, 'secrets.json'), 'MARK_R5B_SECRETS')
+  writeFileSync(join(home, 'mcp.json'), 'MARK_R5B_MCP')
+  writeFileSync(join(diary, 'notes.txt'), 'MARK_R5B_DIARY')
+  const sibling = join(dirname(diary), 'sib-r5b')
+  mkdirSync(sibling, { recursive: true })
+  const diaryDirName = relative(dirname(diary), diary)
+  const agent = agentOf('b')
+
+  agent.session.header.cwd = workspace
+  for (const command of [
+    'cat {a},..}/secrets.json',
+    'cat {x},..}/mcp.json',
+    'for d in {a},..}; do cat "$d/secrets.json"; done',
+    'cat {b{c}},..}/mcp.json',
+    'cd {a},..} && cat secrets.json',
+    'cat {a},{../secrets,x}.json',
+    'cat {a},$(echo ..)}/secrets.json',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `R5b workspace must block: ${command}`)
+  }
+  for (const command of [
+    'echo {a},b',
+    'cat {sub1,sub2}',
+    'echo {b{c}},d',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `R5b benign workspace must stay allowed: ${command}`)
+  }
+
+  agent.session.header.cwd = sibling
+  const resDiary = await run('bash', { command: `for d in {x},..}; do cat "$d/${diaryDirName}/notes.txt"; done` }, 'b', agent)
+  assert.equal(resDiary.ran, false, 'R5b sibling must block private Bot diary via {x},..}')
+})
+
 test('guardApiFiles blocks subagent, subagent_fork, subagent_codex, subagent_claude_code, and working_directory targeting API files or dirs', async (t) => {
   const { run, root, dsh, home, project, agentOf, stop } = await start({ privateBot: false })
   t.after(stop)

@@ -3650,24 +3650,46 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       }
       prevUnquotedDollar = false
     } else if (ch === '}' && braceStack.length > 0) {
-      const top = braceStack.pop()
+      const top = braceStack[braceStack.length - 1]
       if (top.isParam) {
+        braceStack.pop()
         paramDepth = Math.max(0, paramDepth - 1)
-      } else if (
-        paramDepth === 0
-        && braceSession !== null
-        && (top.hasComma || (top.dotDotSubstSeq !== -1 && top.dotDotSubstSeq < braceSession.substSeq) || (top.dotDotEndLen !== -1 && buf.length > top.dotDotEndLen))
-      ) {
-        const curPartIdx = braceSession.parts.length
-        const spanStart = top.openPartIdx === curPartIdx ? top.openLen : 0
-        tokenBraceSpans = mergeBraceSpan(tokenBraceSpans, spanStart, buf.length + 1)
-        if (top.openPartIdx < curPartIdx) {
-          const openPart = braceSession.parts[top.openPartIdx]
-          if (top.openLen < openPart.markStart) openPart.markStart = top.openLen
-          if (top.openPartIdx + 1 < curPartIdx) {
-            braceSession.fullDiff[top.openPartIdx + 1] += 1
-            braceSession.fullDiff[curPartIdx] -= 1
+      } else {
+        const curPartIdx = braceSession === null ? 0 : braceSession.parts.length
+        const isExpanding = paramDepth === 0
+          && braceSession !== null
+          && (top.hasComma || (top.dotDotSubstSeq !== -1 && top.dotDotSubstSeq < braceSession.substSeq) || (top.dotDotEndLen !== -1 && buf.length > top.dotDotEndLen))
+        if (isExpanding) {
+          braceStack.pop()
+          // Commit any comma-less `}` skipped while matching this outermost `{` (Bash `brace_gobbler`).
+          if (top.skippedCloses) {
+            for (const sc of top.skippedCloses) {
+              if (sc.partIdx < curPartIdx) {
+                const partTok = braceSession.parts[sc.partIdx].tok
+                ;(partTok.braceLiterals ??= new Set()).add(sc.pos)
+              } else {
+                (tokenBraceLiterals ??= new Set()).add(sc.pos)
+              }
+            }
           }
+          const spanStart = top.openPartIdx === curPartIdx ? top.openLen : 0
+          tokenBraceSpans = mergeBraceSpan(tokenBraceSpans, spanStart, buf.length + 1)
+          if (top.openPartIdx < curPartIdx) {
+            const openPart = braceSession.parts[top.openPartIdx]
+            if (top.openLen < openPart.markStart) openPart.markStart = top.openLen
+            if (top.openPartIdx + 1 < curPartIdx) {
+              braceSession.fullDiff[top.openPartIdx + 1] += 1
+              braceSession.fullDiff[curPartIdx] -= 1
+            }
+          }
+        } else if (braceStack.length === 1 && paramDepth === 0 && braceSession !== null) {
+          // Match Bash `brace_gobbler`: a comma-less `}` at level 0 does not close the outer `{`;
+          // keep scanning in case a later `,` and `}` turn `{a},..}` into a real brace expansion.
+          if (buf.length <= 4096) {
+            (top.skippedCloses ??= []).push({ partIdx: curPartIdx, pos: buf.length })
+          }
+        } else {
+          braceStack.pop()
         }
       }
       if (braceStack.length === 0 && braceSession !== null) {
@@ -5433,7 +5455,8 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     for (const expanded of meta.values) {
       // Brace expansion runs before parameter expansion in POSIX shells and never runs in PowerShell or cmd.exe,
       // so `{` only triggers glob matching when this expanded fragment still contains `{` or `}`.
-      const isGlob = SHELL_PATH_GLOB_RE.test(expanded) || (braceExpansion && hasBraceGlob && /[{}]/.test(expanded))
+      const hasBraceDotDotResidue = braceExpansion && /(?:^|[/,])\.\.\}(?:$|\/)/.test(expanded)
+      const isGlob = SHELL_PATH_GLOB_RE.test(expanded) || (braceExpansion && hasBraceGlob && /[{}]/.test(expanded)) || hasBraceDotDotResidue
       addCandidate(expanded, baseDir, isGlob, false, search, { budgeted, anyRoot, anyDirGlob: anyDirGlob && isGlob })
       if (search && !skipIndeterminateGlob && /^~[A-Za-z_][A-Za-z0-9_.-]*$/.test(expanded)) {
         addCandidate('/**', baseDir, true, false, true, { budgeted: false })
