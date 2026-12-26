@@ -1225,7 +1225,7 @@ export function install(rt) {
       return false
     }
     if (archived) {
-      return handle.agent?.status === 'idle'
+      return handle.agent?.status === 'idle' && rt.isSessionReleaseDeferred?.(sessionId) !== true
     }
     if (isSessionBusySync(sessionId, handle.agent)) return false
     // Actively viewed UI sessions stay warm even under `forceIds` unless explicitly
@@ -1356,6 +1356,7 @@ export function install(rt) {
     // Explicitly yield out of `workspaceRegistry`'s `workspace/session-archived`
     // parallel callback so disposal teardown never runs inside the registry lock.
     void (async () => {
+      let disposedOk = false
       try {
         await Promise.resolve()
         if (stopped) return
@@ -1373,12 +1374,24 @@ export function install(rt) {
         }
         if (stopped || !isArchivedSession(sessionId)) return
         const latest = owned.get(sessionId)
-        if (latest !== undefined) await disposeOwned(sessionId, latest, { archived: true, allowFollowed: true })
+        if (latest !== undefined) disposedOk = await disposeOwned(sessionId, latest, { archived: true, allowFollowed: true })
       } finally {
         archivedDisposing.delete(sessionId)
+        if (!disposedOk && !stopped && owned.has(sessionId) && isArchivedSession(sessionId)) {
+          const latestAfter = owned.get(sessionId)
+          if (latestAfter !== undefined && canDisposeSync(sessionId, latestAfter, { archived: true, allowFollowed: true })) {
+            scheduleArchivedDispose(sessionId)
+          }
+        }
       }
     })().catch(error => rt.warn?.('ds-bot: unloading archived Session %s failed: %s', sessionId, error))
   }
+
+  const offSessionReleased = rt.onSessionReleased?.((id, { reason } = {}) => {
+    if (reason !== 'idle-unload' && owned.has(id) && isArchivedSession(id)) {
+      scheduleArchivedDispose(id)
+    }
+  }, { includeActiveOwnerOnArchive: true })
 
   ctx.on?.('session/event', (session) => {
     const id = session?.id
@@ -1530,6 +1543,7 @@ export function install(rt) {
       : undefined
     return () => {
       stopped = true
+      offSessionReleased?.()
       if (timer !== undefined) clearInterval(timer)
       for (const restore of restores.reverse()) restore()
       // Keep live AgentHandles and active follow counts in the shared host-keyed

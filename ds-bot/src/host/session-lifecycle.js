@@ -169,6 +169,7 @@ export function install(rt) {
     const effectiveReason = resolveFlushReason(deferred.reason, reason)
     if (deferMicrotask) {
       const entry = deferred
+      entry.reason = effectiveReason
       const scheduled = Promise.resolve().then(() => {
         if (disposed || deferredSiblingReleases.get(sessionId) !== entry) return
         if (rt.isSessionReleaseDeferred?.(sessionId) === true) return
@@ -242,13 +243,17 @@ export function install(rt) {
       return true
     }
     if (skipNonDeferredSiblings) return false
+    const existingDeferred = deferredSiblingReleases.get(sessionId)
+    const effectiveReason = existingDeferred !== undefined
+      ? resolveFlushReason(existingDeferred.reason, reason)
+      : reason
     deferredSiblingReleases.delete(sessionId)
     if (listeners.size > 0) {
       const remaining = flushedDuringPre !== undefined && flushedDuringPre.size > 0
         ? Array.from(listeners.keys()).filter(fn => !flushedDuringPre.has(fn))
         : Array.from(listeners.keys())
       if (remaining.length > 0) {
-        dispatchListeners(remaining, sessionId, { agent, reason })
+        dispatchListeners(remaining, sessionId, { agent, reason: effectiveReason })
       }
     }
     return true
