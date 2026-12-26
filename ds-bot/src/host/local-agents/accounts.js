@@ -14,7 +14,7 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, win32 } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { cleanEnv, findExecutable, launchOf, probeSignIn, processGroupAlive, runProbeCommand, signalProcessGroup, spawnAgent, terminateChild } from './discover.js'
-import { ENGINES, antigravityUnifiedLoginAvailable, ensureSecureSocketDir, grokSocketIsolationAvailable, MIN_GROK_SOCKET_VERSION, signedInFor, splitProfileRoute, supportsProfiles } from './engines.js'
+import { ENGINES, antigravityUnifiedLoginAvailable, ensureSecureSocketDir, grokSocketIsolationAvailable, legacyAntigravityVersion, MIN_GROK_SOCKET_VERSION, signedInFor, splitProfileRoute, supportsProfiles } from './engines.js'
 
 const LOGIN_TIMEOUT_MS = 10 * 60_000
 // Terminal states linger so the polling UI sees how the login ended; after this
@@ -34,6 +34,9 @@ const keyringMetaInFlight = new Map()
 // `acp_token.json` is retained as a legacy fallback filename.
 const ANTIGRAVITY_APP_DATA_DIR = 'antigravity-acp'
 const ANTIGRAVITY_TOKEN_FILES = ['antigravity-oauth-token', 'acp_token.json']
+const ANTIGRAVITY_KEYRING_ACCOUNTS = ['antigravity-unified', 'antigravity']
+const ANTIGRAVITY_WIN_TARGETS = ['gemini:antigravity-unified', 'gemini:antigravity']
+const ANTIGRAVITY_WIN_CONSTANT_USERS = new Set(['antigravity', 'antigravity-unified'])
 const TERMINAL_STATES = new Set(['completed', 'failed', 'cancelled', 'expired'])
 // A login child that floods output is not a login flow: parsing stops rather
 // than buffering unbounded memory, and the run fails with a fixed message.
@@ -413,12 +416,12 @@ function winCmdkeyEntryTarget(rawLine) {
   return sep !== -1 ? trimmed.slice(sep + 1).trim().toLowerCase() : ''
 }
 
-// Detects whether cmdkey /list reports the `gemini:antigravity` entry even when
+// Detects whether cmdkey /list reports the target Antigravity entry even when
 // Windows OEM prefixes decode with U+FFFD or `User:` holds go-keyring's constant
-// `antigravity` label.
-export function hasAntigravityKeyringEntry(platform, stdout) {
+// `antigravity` / `antigravity-unified` label.
+export function hasAntigravityKeyringEntry(platform, stdout, { target = 'gemini:antigravity' } = {}) {
   if (platform !== 'win32') return false
-  const wanted = 'gemini:antigravity'
+  const wanted = String(target).trim().toLowerCase()
   const lines = String(stdout ?? '').split(/\r?\n/u)
   let prevIndented = false
   for (const rawLine of lines) {
@@ -440,10 +443,10 @@ export function hasAntigravityKeyringEntry(platform, stdout) {
 // email/sub claim. On macOS, `mdat` is intentionally excluded because OAuth
 // token refreshes update it for the same account; `acct` + `cdat` tracks
 // credential creation/replacement without false switches on refresh.
-// On Windows, `zalando/go-keyring` writes a constant `User: antigravity`, so
-// constant `antigravity` returns null (and localized non-User lines are never
-// guessed by block index).
-export function parseAntigravityKeyringMeta(platform, stdout) {
+// On Windows, `zalando/go-keyring` writes a constant `User: antigravity` (or
+// `antigravity-unified`), so constant labels return null (and localized
+// non-User lines are never guessed by block index).
+export function parseAntigravityKeyringMeta(platform, stdout, { target = 'gemini:antigravity' } = {}) {
   const text = String(stdout ?? '')
   if (platform === 'darwin') {
     const attr = (name) => {
@@ -458,7 +461,7 @@ export function parseAntigravityKeyringMeta(platform, stdout) {
     return `keyring|darwin|acct=${acct}|cdat=${cdat}`
   }
   if (platform === 'win32') {
-    const wanted = 'gemini:antigravity'
+    const wanted = String(target).trim().toLowerCase()
     const lines = text.split(/\r?\n/u)
     let inMatch = false
     let prevIndented = false
@@ -481,7 +484,7 @@ export function parseAntigravityKeyringMeta(platform, stdout) {
       if (userMatch === null) continue
       const user = userMatch[1].trim()
       if (user !== '') {
-        if (user.toLowerCase() === 'antigravity') return null
+        if (ANTIGRAVITY_WIN_CONSTANT_USERS.has(user.toLowerCase())) return null
         return `keyring|win32|target=${wanted}|user=${user}`
       }
     }
@@ -490,16 +493,25 @@ export function parseAntigravityKeyringMeta(platform, stdout) {
   return null
 }
 
-function keyringCacheKey(platform, env) {
-  if (platform === 'win32') {
-    return `win32:${envString(env, 'SystemRoot', 'win32').toLowerCase()}`
+function isMacKeychainNotFound(res) {
+  if (!res || res.ok || res.timedOut || res.aborted || res.overflowed || res.signal != null) return false
+  if (res.code === 44) return true
+  if (res.code !== null && res.code !== undefined && res.code !== 0) {
+    return /could not be found in the keychain/i.test(String(res.stderr ?? ''))
   }
-  return platform
+  return false
 }
 
-export function peekAntigravityKeyringMeta({ platform = process.platform, env = process.env, now = Date.now } = {}) {
+function keyringCacheKey(platform, env, { version } = {}) {
+  const base = platform === 'win32'
+    ? `win32:${envString(env, 'SystemRoot', 'win32').toLowerCase()}`
+    : platform
+  return legacyAntigravityVersion(version) ? `${base}:legacy` : base
+}
+
+export function peekAntigravityKeyringMeta({ platform = process.platform, env = process.env, version, now = Date.now } = {}) {
   if (platform !== process.platform || (platform !== 'darwin' && platform !== 'win32')) return null
-  const entry = keyringMetaCache.get(keyringCacheKey(platform, env))
+  const entry = keyringMetaCache.get(keyringCacheKey(platform, env, { version }))
   if (entry === undefined) return null
   const nowMs = typeof now === 'function' ? now() : (Number.isFinite(now) ? now : Date.now())
   return { ...entry, stale: nowMs >= entry.expiresAt }
@@ -515,6 +527,7 @@ export function invalidateAntigravityKeyringMeta() {
 export async function probeAntigravityKeyringMeta({
   platform = process.platform,
   env = process.env,
+  version,
   force = false,
   runCommand = runProbeCommand,
   now = Date.now,
@@ -524,7 +537,8 @@ export async function probeAntigravityKeyringMeta({
   if (platform !== process.platform || (platform !== 'darwin' && platform !== 'win32')) {
     return { present: false, meta: null, checkedAt: nowMs(), expiresAt: nowMs() + KEYRING_META_TTL_MS }
   }
-  const key = keyringCacheKey(platform, env)
+  const legacy = legacyAntigravityVersion(version)
+  const key = keyringCacheKey(platform, env, { version })
   const cached = keyringMetaCache.get(key)
   if (!force && cached !== undefined && nowMs() < cached.expiresAt) return { ...cached }
   const inFlight = keyringMetaInFlight.get(key)
@@ -539,16 +553,21 @@ export async function probeAntigravityKeyringMeta({
 
   const probePromise = (async () => {
     if (platform === 'darwin') {
-      // Metadata only — never pass -w or -g.
-      const res = await runCommand('/usr/bin/security', ['find-generic-password', '-s', 'gemini', '-a', 'antigravity'], {
-        env,
-        timeoutMs: 1500,
-        signal,
-      })
-      if (res?.ok) {
-        return storeResult(true, parseAntigravityKeyringMeta('darwin', res.stdout))
-      }
-      if (res?.timedOut || res?.aborted || (res?.error && res.error.code !== 'ENOENT')) {
+      // Metadata only — never pass -w or -g. Match engines.js priority:
+      // agy 1.5.30+ unified entry first, legacy `antigravity` only when the
+      // unified item is explicitly absent (or version < 1.5.30).
+      const accounts = legacy ? ['antigravity'] : ANTIGRAVITY_KEYRING_ACCOUNTS
+      for (const account of accounts) {
+        const res = await runCommand('/usr/bin/security', ['find-generic-password', '-s', 'gemini', '-a', account], {
+          env,
+          timeoutMs: 1500,
+          signal,
+        })
+        if (res?.ok) {
+          return storeResult(true, parseAntigravityKeyringMeta('darwin', res.stdout))
+        }
+        if (isMacKeychainNotFound(res)) continue
+        if (res?.error?.code === 'ENOENT') return storeResult(false, null)
         return storeResult(cached?.present ?? true, cached?.meta ?? null, KEYRING_META_RETRY_TTL_MS)
       }
       return storeResult(false, null)
@@ -556,6 +575,7 @@ export async function probeAntigravityKeyringMeta({
     const root = envString(env, 'SystemRoot', 'win32')
     const primary = root !== '' && win32.isAbsolute(root) ? win32.join(root, 'System32', 'cmdkey.exe') : 'cmdkey.exe'
     const candidates = primary === 'cmdkey.exe' ? [primary] : [primary, 'cmdkey.exe']
+    const targets = legacy ? ['gemini:antigravity'] : ANTIGRAVITY_WIN_TARGETS
     for (const file of candidates) {
       const res = await runCommand(file, ['/list'], {
         env,
@@ -564,9 +584,12 @@ export async function probeAntigravityKeyringMeta({
       })
       if (res?.error?.code === 'ENOENT' && file !== 'cmdkey.exe') continue
       if (res?.ok) {
-        const present = hasAntigravityKeyringEntry('win32', res.stdout)
-        const meta = present ? parseAntigravityKeyringMeta('win32', res.stdout) : null
-        return storeResult(present, meta)
+        for (const target of targets) {
+          if (hasAntigravityKeyringEntry('win32', res.stdout, { target })) {
+            return storeResult(true, parseAntigravityKeyringMeta('win32', res.stdout, { target }))
+          }
+        }
+        return storeResult(false, null)
       }
       if (res?.timedOut || res?.aborted || (res?.error && res.error.code !== 'ENOENT')) {
         return storeResult(cached?.present ?? true, cached?.meta ?? null, KEYRING_META_RETRY_TTL_MS)
@@ -591,6 +614,7 @@ export function readRouteAccountFingerprint(spec, {
   readOnly = false,
   assertWriteLease,
   now = Date.now,
+  version,
   readKeyringMeta,
 } = {}) {
   if (!spec) return null
@@ -742,7 +766,7 @@ export function readRouteAccountFingerprint(spec, {
         return hashFingerprint('agy', result.trim())
       }
     } else if (platform === process.platform && (platform === 'darwin' || platform === 'win32')) {
-      const cached = peekAntigravityKeyringMeta({ platform, env, now: nowMs })
+      const cached = peekAntigravityKeyringMeta({ platform, env, version, now: nowMs })
       if (cached === null) return null
       if (cached.present === true) {
         return typeof cached.meta === 'string' && cached.meta.trim() !== ''

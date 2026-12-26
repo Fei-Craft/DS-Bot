@@ -506,9 +506,10 @@ export function install(rt, {
   const warmKeyringForRoute = (route, { force = false } = {}) => {
     if (disposed || typeof customReadKeyringMeta === 'function') return undefined
     if (route !== 'local-antigravity' || platform !== process.platform || (platform !== 'darwin' && platform !== 'win32')) return undefined
-    const prev = peekAntigravityKeyringMeta({ platform, env: hostEnv, now })
+    const version = found.get('local-antigravity')?.version
+    const prev = peekAntigravityKeyringMeta({ platform, env: hostEnv, version, now })
     if (!force && prev !== null && !prev.stale) return undefined
-    return probeAntigravityKeyringMeta({ platform, env: hostEnv, force, now })
+    return probeAntigravityKeyringMeta({ platform, env: hostEnv, version, force, now })
       .then((res) => {
         if (!disposed && res !== null && (prev === null || prev.present !== res.present || prev.meta !== res.meta)) {
           reconcileRouteQuotaAccount(route)
@@ -521,6 +522,7 @@ export function install(rt, {
     if (typeof route !== 'string' || route === '') return null
     const spec = engineSpecOf(route, customAgents(), store().profiles, { home: rt.home })
     if (typeof customReadFingerprint === 'function') return customReadFingerprint(route, spec) ?? null
+    const version = spec?.id === 'antigravity' && spec.profile !== true ? found.get('local-antigravity')?.version : undefined
     if (spec?.id === 'antigravity' && spec.profile !== true && typeof customReadKeyringMeta !== 'function') {
       void warmKeyringForRoute(route)
     }
@@ -536,6 +538,7 @@ export function install(rt, {
       readOnly: readOnlyNow(),
       assertWriteLease,
       now,
+      ...(version !== undefined ? { version } : {}),
       ...(typeof customReadKeyringMeta === 'function' ? { readKeyringMeta: customReadKeyringMeta } : {}),
     })
   }
@@ -689,6 +692,7 @@ export function install(rt, {
   }
   const hydrateQuotaCooldowns = ({ adopted = false } = {}) => {
     if (disposed) return
+    const prevCurrentAccounts = adopted ? new Map(quotaFailover.currentAccounts) : null
     const saved = store().quotaCooldowns
     quotaFailover.importState(
       saved !== undefined && saved !== null && typeof saved === 'object' && !Array.isArray(saved) ? saved : {},
@@ -706,6 +710,20 @@ export function install(rt, {
     }
     for (const route of savedRecycles) {
       if (!pendingRouteRecycle.has(route)) pendingRouteRecycle.set(route, null)
+    }
+    if (adopted && prevCurrentAccounts !== null) {
+      // Adopted state may advance currentAccounts from A -> B while keeping B's
+      // durable session records. Close any local in-memory warm workers from A
+      // without touching pendingRouteRecycle or clearing adopted B sessions.
+      for (const [route, prevFp] of prevCurrentAccounts) {
+        if (savedRecycles.has(route) || pendingRouteRecycle.has(route)) continue
+        const adoptedFp = quotaFailover.currentAccounts.get(route)
+        if (adoptedFp === undefined || adoptedFp === prevFp) continue
+        quotaProbes.invalidate(route, { dropLastGood: true })
+        manager.clearIdentityCache(route)
+        void adapter.closeRoute(route, 'the account on this route changed', { code: 'LOCAL_AGENT_EXIT' })
+          .catch(() => rt.warn?.('ds-bot: could not close local agent route %s after adoption', route))
+      }
     }
     reconcileLocalAgentQuota()
   }
@@ -831,6 +849,7 @@ export function install(rt, {
     versionForBase: baseRoute => found.get(baseRoute)?.version,
     primeVersionForBase: primeAntigravityVersion,
     recycleQuotaRoute,
+    warmQuotaAccount: route => warmKeyringForRoute(route),
     reconcileQuotaRoute: async (route) => {
       if (typeof route !== 'string' || route === '') return true
       await warmKeyringForRoute(route)
@@ -1668,8 +1687,10 @@ export function install(rt, {
           env: entry.env,
           hadEnv: Object.hasOwn(entry, 'env'),
           sessions: Object.fromEntries(Object.entries(store().sessions).filter(([, record]) => record?.route === route)),
+          quotaRoute: quotaFailover.snapshotRoute(route),
         }
         let healed = false
+        let clearedQuota = false
         try {
           await manager.cancelLogin(route)
           try {
@@ -1692,6 +1713,7 @@ export function install(rt, {
             rt.contextRuntime?.clearWindowCache?.()
             await adapter.closeRoute(route, 'the local agent configuration changed', { code: 'LOCAL_AGENT_EXIT' })
             if (dirChanged) clearRouteSessions(route)
+            clearedQuota = true
             clearProfileProbe(route)
             manager.clearIdentityCache(route)
             await probeProfileSignIn(entry, { force: true })
@@ -1704,6 +1726,10 @@ export function install(rt, {
           else delete entry.configDir
           if (snapshot.hadEnv) entry.env = snapshot.env
           else delete entry.env
+          if (clearedQuota) {
+            quotaFailover.restoreRoute(route, snapshot.quotaRoute)
+            writeQuotaCooldownsToStore()
+          }
           if (!healed) {
             const sessions = store().sessions
             for (const sessionId of Object.keys(sessions)) {

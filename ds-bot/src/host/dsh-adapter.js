@@ -8005,7 +8005,7 @@ export function install(rt) {
     adoptQueuedDelivery: (work, sessionId) => adoptActiveDelivery(work, sessionId, { status: 'queued' }),
     onWorkSettled,
     emitWorkSettled,
-    settleUnadmittedDelivery(sessionId, turn, info, failure, { toolCount } = {}) {
+    settleUnadmittedDelivery(sessionId, turn, info, failure, { toolCount, suppressedQuota } = {}) {
       const active = activeClaims.get(sessionId)
       if (active !== undefined && !infoMatchesClaim(info, active)) return false
       notifyTurnLifecycle({
@@ -8014,6 +8014,7 @@ export function install(rt) {
         isUserTurn: false, hadUserMessage: false,
         ...(Number.isFinite(toolCount) ? { toolCount } : {}),
         ...(failure === undefined ? {} : { failure }),
+        ...(suppressedQuota === true ? { suppressedQuota: true } : {}),
       })
       return true
     },

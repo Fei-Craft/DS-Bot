@@ -5776,7 +5776,7 @@ export function install(rt) {
               releaseDisposedCoordClaim(item.info)
               continue
             }
-            if (!suppressed && unrecoverableFailure && settleBlockedCoordDelivery(item.info, failure, { toolCount: 0 })) {
+            if (!suppressed && !suppressedQuota && unrecoverableFailure && settleBlockedCoordDelivery(item.info, failure, { toolCount: 0 })) {
               continue
             }
           }
@@ -5875,7 +5875,7 @@ export function install(rt) {
               // through coordDb so blocked/paused sessions are never auto-woken or stranded.
               // If the item cannot be settled through coordDb (e.g. room_work or claimless wait),
               // fall back to legacy `answer()` rather than silently dropping it.
-              if (unrecoverableFailure) {
+              if (!suppressedQuota && unrecoverableFailure) {
                 if (!settleBlockedCoordDelivery(request.info, failure, { toolCount: 0 })) {
                   answer(request.info, '')
                 }

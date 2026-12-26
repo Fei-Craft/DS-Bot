@@ -2314,4 +2314,28 @@ describe('dsh-adapter cross-module production regressions', () => {
       }
     }
   })
+
+  it('settleUnadmittedDelivery threads suppressedQuota through turn/failed without batch-failing queued works', async () => {
+    const { agent, ctx, rt } = makeHarness()
+    try {
+      const active = createDelegatedWork(rt, { text: 'Active unadmitted stale-account work' })
+      const queued = createDelegatedWork(rt, { text: 'Queued healthy-account work' })
+      await rt.kickScheduler({ workId: active.workId })
+      assert.equal(agent.followups.length, 1)
+
+      const sent = agent.followups[0]
+      assert.equal(rt.settleUnadmittedDelivery(
+        'sess-child',
+        1,
+        sent.msg.source,
+        { code: 'LOCAL_AGENT_QUOTA', message: 'stale account quota' },
+        { toolCount: 0, suppressedQuota: true },
+      ), true)
+      assert.equal(rt.coordDb.getWork(active.workId).status, 'failed')
+      assert.equal(rt.coordDb.getWork(queued.workId).status, 'queued')
+      await waitUntil(() => agent.followups.length === 2)
+    } finally {
+      ctx.dispose()
+    }
+  })
 })

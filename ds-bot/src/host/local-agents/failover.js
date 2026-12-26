@@ -479,6 +479,8 @@ export class QuotaFailoverPool {
         source: 'runtime',
       }
     }
+    const prevCooldowns = new Map(this.cooldowns)
+    const prevCurrentAccounts = new Map(this.currentAccounts)
     this.cooldowns.clear()
     this.accountCooldowns.clear()
     this.history.clear()
@@ -511,6 +513,29 @@ export class QuotaFailoverPool {
         if (typeof route === 'string' && route !== '' && fp !== null && (replaceCurrentAccounts || !this.currentAccounts.has(route))) {
           this.currentAccounts.set(route, fp)
         }
+      }
+    }
+    // Advance generations for any route whose active cooldown or tracked account
+    // changed during import/adoption so in-flight turns started earlier cannot
+    // clear freshly adopted cooldown state on completion.
+    const touchedRoutes = new Set([
+      ...prevCooldowns.keys(),
+      ...this.cooldowns.keys(),
+      ...prevCurrentAccounts.keys(),
+      ...this.currentAccounts.keys(),
+    ])
+    for (const route of touchedRoutes) {
+      const prev = prevCooldowns.get(route)
+      const next = this.cooldowns.get(route)
+      const cooldownChanged = (prev === undefined) !== (next === undefined)
+        || (prev !== undefined && next !== undefined && (
+          prev.exhaustedAt !== next.exhaustedAt
+          || prev.cooldownUntil !== next.cooldownUntil
+          || prev.accountFingerprint !== next.accountFingerprint
+        ))
+      const accountChanged = prevCurrentAccounts.get(route) !== this.currentAccounts.get(route)
+      if (cooldownChanged || accountChanged) {
+        this.generations.set(route, this.generationOf(route) + 1)
       }
     }
   }
@@ -554,6 +579,58 @@ export class QuotaFailoverPool {
       return this.markHealthy(route, { accountFingerprint: existing.accountFingerprint })
     }
     return false
+  }
+
+  snapshotRoute(route) {
+    if (typeof route !== 'string' || route === '') return null
+    const prefix = `${route}::`
+    const accountCooldowns = []
+    for (const [key, entry] of this.accountCooldowns) {
+      if (key.startsWith(prefix)) accountCooldowns.push([key, { ...entry }])
+    }
+    const sessionRoutes = []
+    for (const [sessionId, info] of this.sessionRoutes) {
+      if (info.activeRoute === route || info.requestedRoute === route) {
+        sessionRoutes.push([sessionId, { ...info }])
+      }
+    }
+    return {
+      hasCooldown: this.cooldowns.has(route),
+      cooldown: this.cooldowns.has(route) ? { ...this.cooldowns.get(route) } : undefined,
+      hasHistory: this.history.has(route),
+      history: this.history.has(route) ? { ...this.history.get(route) } : undefined,
+      hasCurrentAccount: this.currentAccounts.has(route),
+      currentAccount: this.currentAccounts.get(route),
+      hasGeneration: this.generations.has(route),
+      generation: this.generations.get(route),
+      accountCooldowns,
+      sessionRoutes,
+    }
+  }
+
+  restoreRoute(route, snapshot) {
+    if (typeof route !== 'string' || route === '' || !snapshot) return
+    if (snapshot.hasCooldown) this.cooldowns.set(route, { ...snapshot.cooldown })
+    else this.cooldowns.delete(route)
+    if (snapshot.hasHistory) this.history.set(route, { ...snapshot.history })
+    else this.history.delete(route)
+    if (snapshot.hasCurrentAccount) this.currentAccounts.set(route, snapshot.currentAccount)
+    else this.currentAccounts.delete(route)
+    if (snapshot.hasGeneration) this.generations.set(route, snapshot.generation)
+    else this.generations.delete(route)
+    const prefix = `${route}::`
+    for (const key of this.accountCooldowns.keys()) {
+      if (key.startsWith(prefix)) this.accountCooldowns.delete(key)
+    }
+    for (const [key, entry] of snapshot.accountCooldowns) {
+      this.accountCooldowns.set(key, { ...entry })
+    }
+    for (const [sessionId, info] of this.sessionRoutes) {
+      if (info.activeRoute === route || info.requestedRoute === route) this.sessionRoutes.delete(sessionId)
+    }
+    for (const [sessionId, info] of snapshot.sessionRoutes) {
+      this.sessionRoutes.set(sessionId, { ...info })
+    }
   }
 
   clear(route, { dropAccountHistory = true } = {}) {

@@ -2288,6 +2288,13 @@ export class LocalAgentAdapter extends LlmAdapter {
     const requestedRoute = options.provider
     const triedRoutes = options[FAILOVER_TRIED] ?? new Set()
     let effectiveRoute = options[FAILOVER_ROUTE] ?? requestedRoute
+    if (options[FAILOVER_ROUTE] === undefined && typeof this.deps.warmQuotaAccount === 'function') {
+      const warming = this.deps.warmQuotaAccount(requestedRoute)
+      if (warming !== undefined) {
+        await warming
+        options.signal?.throwIfAborted()
+      }
+    }
     let resolution
     if (options[FAILOVER_ROUTE] === undefined && typeof this.deps.resolveQuotaRoute === 'function') {
       const existingLive = this.live.get(String(sessionId))
@@ -2322,16 +2329,21 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (resolution?.route == null && resolution?.allExhausted === true) {
       throw new LlmError(this.allExhaustedMessage(requestedRoute, resolution, triedRoutes), 'LOCAL_AGENT_QUOTA')
     }
+    if (effectiveRoute !== requestedRoute && typeof this.deps.warmQuotaAccount === 'function') {
+      const warming = this.deps.warmQuotaAccount(effectiveRoute)
+      if (warming !== undefined) {
+        await warming
+        options.signal?.throwIfAborted()
+      }
+    }
     if (resolution?.recycleRoute === true) {
       await this.recycleQuotaRoute(effectiveRoute)
     }
     const effectiveOptions = effectiveRoute === options.provider ? options : { ...options, provider: effectiveRoute }
-    // The cooldown generation of the route this attempt runs on, noted before any CLI
-    // traffic starts. When the turn ends successfully much later, the healthy report
-    // may only clear the cooldown if no fresher exhaustion evidence landed meanwhile —
-    // otherwise a slow healthy turn finishing after a concurrent failure would erase
-    // the very cooldown that proves the account is rate-limited.
-    const quotaAttempt = this.quotaAttempt(effectiveRoute, sessionId)
+    // Snapshot cooldown generation & account fingerprint AFTER liveFor waits past
+    // any route closing, identity gate, or session barrier — otherwise a switch
+    // that finishes while waiting leaves this attempt attributed to the old account.
+    let quotaAttempt
     let claimedLive
     let live
     let yieldedFromDrain = false
@@ -2358,6 +2370,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         claimedLive = target
       },
     })
+    quotaAttempt = this.quotaAttempt(effectiveRoute, sessionId)
     const hadWarmEngineSession = live.engineSession !== undefined
 
     // What the request carries past the last handed message. When the marker is
@@ -2775,7 +2788,8 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (llmError?.code === 'LOCAL_AGENT_QUOTA') {
         if (llmError[QUOTA_REPORTED] !== true) {
           llmError[QUOTA_REPORTED] = true
-          this.deps.onQuotaExhausted?.(effectiveRoute, { ...quotaAttempt, error: llmError })
+          const attempt = quotaAttempt ?? this.quotaAttempt(effectiveRoute, sessionId)
+          this.deps.onQuotaExhausted?.(effectiveRoute, { ...attempt, error: llmError })
         }
         if (
           !yieldedFromDrain
@@ -3933,6 +3947,13 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (live.preDispatchAbort === preDispatch) live.preDispatchAbort = undefined
         live.dispatched = true
       }
+      if (typeof this.deps.warmQuotaAccount === 'function') {
+        const warming = this.deps.warmQuotaAccount(live.route)
+        if (warming !== undefined) {
+          await warming
+          effectiveSignal?.throwIfAborted()
+        }
+      }
       const quotaAttempt = this.quotaAttempt(live.route)
       try {
         const sent = live.engine.compact?.(live.engineSession, {
@@ -3972,6 +3993,13 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       return await this.maintain(sessionId, signal, async (live, effectiveSignal) => {
         effectiveSignal?.throwIfAborted()
+        if (typeof this.deps.warmQuotaAccount === 'function') {
+          const warming = this.deps.warmQuotaAccount(live.route)
+          if (warming !== undefined) {
+            await warming
+            effectiveSignal?.throwIfAborted()
+          }
+        }
         const quotaAttempt = this.quotaAttempt(live.route)
         await this.sendInput(live, text, effectiveSignal, undefined, undefined, undefined, {
           onDispatch: () => { promptDispatched = true },
@@ -4947,19 +4975,6 @@ export class LocalAgentAdapter extends LlmAdapter {
     const initialOriginGated = originGated || (requestedRoute !== undefined && (this.hasRouteGate(requestedRoute) || this.closingRoutes.has(requestedRoute)))
     const tried = triedRoutes ?? new Set()
     let route = pinnedRoute ?? requestedRoute
-    let resolution
-    if (pinnedRoute === undefined && route !== undefined && typeof this.deps.resolveQuotaRoute === 'function') {
-      resolution = this.deps.resolveQuotaRoute(requestedRoute, { sessionId: String(sessionId), exclude: tried })
-      if (resolution?.route) route = resolution.route
-    }
-    if (resolution?.route == null && resolution?.allExhausted === true) {
-      throw new LlmError(this.allExhaustedMessage(requestedRoute, resolution, tried), 'LOCAL_AGENT_QUOTA')
-    }
-    if (resolution?.recycleRoute === true && route !== undefined) {
-      await this.recycleQuotaRoute(route)
-    }
-    const hadGateOrClosing = route !== undefined && (this.hasRouteGate(route) || this.closingRoutes.has(route))
-    const identityEpochBefore = route === undefined ? 0 : (this.routeIdentityEpochs.get(route) ?? 0)
     const awaitBarrier = (promise) => {
       if (signal === undefined) return promise
       if (signal.aborted) return Promise.reject(signal.reason ?? new DOMException('The operation was aborted.', 'AbortError'))
@@ -4972,6 +4987,27 @@ export class LocalAgentAdapter extends LlmAdapter {
         )
       })
     }
+    if (route !== undefined && typeof this.deps.warmQuotaAccount === 'function') {
+      const warming = this.deps.warmQuotaAccount(route)
+      if (warming !== undefined) await awaitBarrier(warming)
+    }
+    let resolution
+    if (pinnedRoute === undefined && route !== undefined && typeof this.deps.resolveQuotaRoute === 'function') {
+      resolution = this.deps.resolveQuotaRoute(requestedRoute, { sessionId: String(sessionId), exclude: tried })
+      if (resolution?.route) route = resolution.route
+    }
+    if (route !== requestedRoute && route !== undefined && typeof this.deps.warmQuotaAccount === 'function') {
+      const warming = this.deps.warmQuotaAccount(route)
+      if (warming !== undefined) await awaitBarrier(warming)
+    }
+    if (resolution?.route == null && resolution?.allExhausted === true) {
+      throw new LlmError(this.allExhaustedMessage(requestedRoute, resolution, tried), 'LOCAL_AGENT_QUOTA')
+    }
+    if (resolution?.recycleRoute === true && route !== undefined) {
+      await this.recycleQuotaRoute(route)
+    }
+    const hadGateOrClosing = route !== undefined && (this.hasRouteGate(route) || this.closingRoutes.has(route))
+    const identityEpochBefore = route === undefined ? 0 : (this.routeIdentityEpochs.get(route) ?? 0)
     // An identity change in progress bars even an auxiliary one-shot: it would
     // spawn a CLI against the account being replaced. Waiting is safe here —
     // unlike askModels, a side-ask never runs inside the invalidation chain —

@@ -283,7 +283,7 @@ function parseAgySemver(version) {
   return match === null ? null : parseSemver(match[1])
 }
 
-function legacyAntigravityVersion(version) {
+export function legacyAntigravityVersion(version) {
   const parsed = parseAgySemver(version)
   return parsed !== null && compareSemver(parsed.clean, MIN_ANTIGRAVITY_UNIFIED_VERSION) < 0
 }

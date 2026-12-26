@@ -2321,3 +2321,395 @@ test('R5 [16] maintain and forkSession reconcile accounts before reusing session
   assert.equal(reported[0], fpD, 'note quota error must attribute to pre-dispatch account D, not post-swap E')
   adapter.deps.onQuotaExhausted = origExhausted
 })
+
+test('R6 [1][2] antigravity-unified keyring priority, legacy fallback, and macOS exit 44 not-found handling', async (t) => {
+  const winStdout = [
+    '',
+    'Currently stored credentials:',
+    '',
+    '    Target: LegacyGeneric:target=gemini:antigravity-unified',
+    '    Type: Generic',
+    '    User: unified@example.com',
+    '',
+    '    Target: LegacyGeneric:target=gemini:antigravity',
+    '    Type: Generic',
+    '    User: legacy@example.com',
+    '',
+  ].join('\n')
+  assert.equal(hasAntigravityKeyringEntry('win32', winStdout, { target: 'gemini:antigravity-unified' }), true)
+  assert.equal(
+    parseAntigravityKeyringMeta('win32', winStdout, { target: 'gemini:antigravity-unified' }),
+    'keyring|win32|target=gemini:antigravity-unified|user=unified@example.com',
+  )
+  const winConstUnified = '\nCurrently stored credentials:\n\n    Target: LegacyGeneric:target=gemini:antigravity-unified\n    Type: Generic\n    User: antigravity-unified\n'
+  assert.equal(parseAntigravityKeyringMeta('win32', winConstUnified, { target: 'gemini:antigravity-unified' }), null)
+
+  if (process.platform === 'darwin') {
+    const root = mkdtempSync(join(tmpdir(), 'dsb-r6-keyring-'))
+    const userHome = join(root, 'user')
+    const home = join(root, 'home')
+    mkdirSync(home, { recursive: true })
+    mkdirSync(join(userHome, '.gemini', 'antigravity-cli'), { recursive: true })
+    writeFileSync(join(userHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), JSON.stringify({ sub: 'disk-fallback-sub' }))
+    t.after(() => {
+      invalidateAntigravityKeyringMeta()
+      rmSync(root, { recursive: true, force: true })
+    })
+
+    // Unified entry wins over legacy when both exist.
+    invalidateAntigravityKeyringMeta()
+    const seen = []
+    const unifiedRes = await probeAntigravityKeyringMeta({
+      platform: 'darwin',
+      force: true,
+      runCommand: async (_cmd, args) => {
+        const acct = args[args.indexOf('-a') + 1]
+        seen.push(acct)
+        return {
+          ok: true,
+          code: 0,
+          stdout: `"acct"<blob>="${acct}"\n"cdat"<timedate>=0x32303237  "2027"\n`,
+          stderr: '',
+          error: null,
+        }
+      },
+    })
+    assert.deepEqual(seen, ['antigravity-unified'])
+    assert.equal(unifiedRes.present, true)
+    assert.equal(unifiedRes.meta, 'keyring|darwin|acct=antigravity-unified|cdat=32303237')
+
+    // Legacy version (< 1.5.30) queries only `antigravity`.
+    const legacySeen = []
+    const legacyRes = await probeAntigravityKeyringMeta({
+      platform: 'darwin',
+      version: '1.5.20',
+      force: true,
+      runCommand: async (_cmd, args) => {
+        const acct = args[args.indexOf('-a') + 1]
+        legacySeen.push(acct)
+        return {
+          ok: true,
+          code: 0,
+          stdout: `"acct"<blob>="${acct}"\n"cdat"<timedate>=0x32303235  "2025"\n`,
+          stderr: '',
+          error: null,
+        }
+      },
+    })
+    assert.deepEqual(legacySeen, ['antigravity'])
+    assert.equal(legacyRes.meta, 'keyring|darwin|acct=antigravity|cdat=32303235')
+
+    // Unified exit 44 (not found) falls back to legacy; both 44 -> present: false -> disk token fallback.
+    const fallbackSeen = []
+    const fallbackRes = await probeAntigravityKeyringMeta({
+      platform: 'darwin',
+      force: true,
+      runCommand: async (_cmd, args) => {
+        const acct = args[args.indexOf('-a') + 1]
+        fallbackSeen.push(acct)
+        if (acct === 'antigravity-unified') {
+          return { ok: false, code: 44, stdout: '', stderr: 'The specified item could not be found in the keychain.', error: new Error('probe exited with code 44') }
+        }
+        return { ok: true, code: 0, stdout: '"acct"<blob>="antigravity"\n"cdat"<timedate>=0x32303236  "2026"\n', stderr: '', error: null }
+      },
+    })
+    assert.deepEqual(fallbackSeen, ['antigravity-unified', 'antigravity'])
+    assert.equal(fallbackRes.present, true)
+    assert.equal(fallbackRes.meta, 'keyring|darwin|acct=antigravity|cdat=32303236')
+
+    // Both missing (exit 44) caches present: false and unlocks disk token fallback.
+    const missingRes = await probeAntigravityKeyringMeta({
+      platform: 'darwin',
+      force: true,
+      runCommand: async () => ({
+        ok: false,
+        code: 44,
+        stdout: '',
+        stderr: 'security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.',
+        error: new Error('probe exited with code 44'),
+      }),
+    })
+    assert.deepEqual({ present: missingRes.present, meta: missingRes.meta }, { present: false, meta: null })
+    const fpDisk = readRouteAccountFingerprint({ id: 'antigravity' }, { home: userHome, stateDir: home, env: {} })
+    assert.ok(fpDisk, 'exit 44 not-found must allow disk token fallback')
+
+    // Unified present without parseable cdat fails closed without falling back to legacy.
+    const unparseableSeen = []
+    const unparseableRes = await probeAntigravityKeyringMeta({
+      platform: 'darwin',
+      force: true,
+      runCommand: async (_cmd, args) => {
+        const acct = args[args.indexOf('-a') + 1]
+        unparseableSeen.push(acct)
+        return { ok: true, code: 0, stdout: '"acct"<blob>="antigravity-unified"\n', stderr: '', error: null }
+      },
+    })
+    assert.deepEqual(unparseableSeen, ['antigravity-unified'])
+    assert.deepEqual({ present: unparseableRes.present, meta: unparseableRes.meta }, { present: true, meta: null })
+
+    // Transient error (e.g. exit 36 keychain locked) keeps cached metadata instead of switching to present: false.
+    await probeAntigravityKeyringMeta({
+      platform: 'darwin',
+      force: true,
+      runCommand: async () => ({ ok: true, code: 0, stdout: '"acct"<blob>="antigravity-unified"\n"cdat"<timedate>=0x32303238  "2028"\n', stderr: '', error: null }),
+    })
+    const lockedRes = await probeAntigravityKeyringMeta({
+      platform: 'darwin',
+      force: true,
+      runCommand: async () => ({ ok: false, code: 36, stdout: '', stderr: 'User interaction is not allowed.', error: new Error('probe exited with code 36') }),
+    })
+    assert.equal(lockedRes.present, true)
+    assert.equal(lockedRes.meta, 'keyring|darwin|acct=antigravity-unified|cdat=32303238')
+  }
+})
+
+test('R6 [3] stream() snapshots quotaAttempt after liveFor finishes waiting across A->B account switch', async (t) => {
+  const host = await quotaHost(t)
+  const { rt, adapter, change } = host
+  const fpA = rt.localAgentQuotaBlockMeta(primary).accountFingerprint
+  assert.equal(await host.runTurn('s', primary), 'ok-from-' + primary)
+
+  const reported = []
+  const origExhausted = adapter.deps.onQuotaExhausted
+  adapter.deps.onQuotaExhausted = (route, opts) => {
+    reported.push({ route, fp: opts?.accountFingerprint })
+    origExhausted(route, opts)
+  }
+  const origLiveFor = adapter.liveFor.bind(adapter)
+  let switchedDuringWait = false
+  adapter.liveFor = async (options, cwd, extra) => {
+    if (!switchedDuringWait) {
+      switchedDuringWait = true
+      change('second')
+      await rt.reconcileLocalAgentQuota(primary)
+    }
+    const live = await origLiveFor(options, cwd, extra)
+    live.engine.prompt = async (session) => {
+      session.push({ type: 'error', error: { message: 'Usage limit reached. Resets in 20m.' } })
+    }
+    return live
+  }
+
+  await assert.rejects(() => host.runTurn('s', primary), { code: 'LOCAL_AGENT_QUOTA' })
+  const fpB = rt.localAgentQuotaBlockMeta(primary).accountFingerprint
+  assert.notEqual(fpB, fpA)
+  assert.equal(reported.length, 1)
+  assert.equal(reported[0].fp, fpB, 'quota error after liveFor wait must attribute to account B, not stale A')
+})
+
+test('R6 [4] importState advances route generation when cooldown or account changes so pre-adoption turns cannot clear it', () => {
+  const pool = new QuotaFailoverPool({ now: () => fixtureTime })
+  const genBefore = pool.generationOf(primary)
+  const saved = {
+    byRoute: {
+      [primary]: {
+        route: primary,
+        accountFingerprint: 'k1:aaa',
+        exhaustedAt: fixtureTime - 1000,
+        cooldownUntil: fixtureTime + 60_000,
+        resetsAtKnown: true,
+        consecutiveExhaustions: 1,
+      },
+    },
+    byAccount: {},
+    currentAccounts: { [primary]: 'k1:aaa' },
+  }
+  pool.importState(saved, { replaceCurrentAccounts: true })
+  const genAfter = pool.generationOf(primary)
+  assert.ok(genAfter > genBefore, 'importState must advance generation when cooldown is imported')
+  assert.equal(pool.markHealthy(primary, { generation: genBefore, accountFingerprint: 'k1:aaa' }), false)
+  assert.equal(pool.isCoolingDown(primary), true)
+
+  // Re-importing identical state must not bump generation again.
+  pool.importState(saved, { replaceCurrentAccounts: true })
+  assert.equal(pool.generationOf(primary), genAfter)
+})
+
+test('R6 [5] stream() and ask() await warmQuotaAccount before snapshotting quotaAttempt', async (t) => {
+  const host = await quotaHost(t)
+  const { adapter } = host
+  let warmed = false
+  let warmCalls = 0
+  const events = []
+  const origWarm = adapter.deps.warmQuotaAccount
+  const origFp = adapter.deps.quotaFingerprintOf
+  adapter.deps.warmQuotaAccount = async () => {
+    warmCalls += 1
+    events.push('warm-start')
+    await new Promise(resolve => setTimeout(resolve, 10))
+    warmed = true
+    events.push('warm-done')
+  }
+  adapter.deps.quotaFingerprintOf = (route, sessionId) => {
+    events.push(`fp:${warmed}`)
+    return warmed ? origFp(route, sessionId) : null
+  }
+  try {
+    await host.runTurn('s', primary)
+    assert.ok(warmCalls >= 1)
+    assert.deepEqual(events.slice(0, 3), ['warm-start', 'warm-done', 'fp:true'])
+
+    warmed = false
+    events.length = 0
+    const origSpawn = adapter.deps.spawnEngine
+    adapter.deps.spawnEngine = (...args) => {
+      const eng = origSpawn(...args)
+      return {
+        ...eng,
+        prompt: async (session) => {
+          session.push({ type: 'text', text: 'side-ok' })
+          session.push({ type: 'done' })
+        },
+      }
+    }
+    const text = await adapter.ask('s-ask', { route: primary, prompt: 'ping', system: 'sys' })
+    assert.equal(text, 'side-ok')
+    assert.deepEqual(events.slice(0, 3), ['warm-start', 'warm-done', 'fp:true'])
+  } finally {
+    adapter.deps.warmQuotaAccount = origWarm
+    adapter.deps.quotaFingerprintOf = origFp
+  }
+})
+
+test('R6 [6] onAdopted closes local warm live worker from A when currentAccounts switches A->B without dropping adopted B sessions', async (t) => {
+  const host = await quotaHost(t)
+  const { rt, adapter, state, change } = host
+  assert.equal(await host.runTurn('s', primary), 'ok-from-' + primary)
+  assert.equal(adapter.live.has('s'), true, 'host should hold a warm live worker on account A')
+
+  change('second')
+  const fpB = readRouteAccountFingerprint({ id: 'codex-cli' }, { home: host.userHome, env: { CODEX_HOME: host.codexHome }, stateDir: host.home })
+  const closedRoutes = []
+  const origCloseRoute = adapter.closeRoute.bind(adapter)
+  adapter.closeRoute = (route, reason, opts) => {
+    closedRoutes.push(route)
+    return origCloseRoute(route, reason, opts)
+  }
+
+  state.sessions.sB = { route: primary, cliSessionId: 'thread-B' }
+  state.quotaCooldowns = {
+    byRoute: {},
+    byAccount: {},
+    currentAccounts: { [primary]: fpB },
+  }
+  host.triggerAdopted()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(closedRoutes.includes(primary), 'onAdopted must close warm local live route from account A')
+  assert.equal(adapter.live.has('s'), false, 'warm worker from account A must be detached')
+  assert.equal(state.sessions.sB?.cliSessionId, 'thread-B', 'adopted B session record must survive')
+})
+
+test('R6 [7] local-agent-profile-update restores route cooldowns and store.quotaCooldowns when rt.save() fails', async (t) => {
+  const host = await quotaHost(t, { profile: true })
+  const { rt, adapter, state } = host
+  adapter.deps.onQuotaExhausted(backup, { error: quotaError })
+  const savedBefore = structuredClone(state.quotaCooldowns)
+  const metaBefore = rt.localAgentQuotaBlockMeta(backup)
+  assert.ok(savedBefore?.byRoute?.[backup])
+  assert.ok(Number.isFinite(metaBefore?.cooldownUntil))
+
+  const altDir = mkdtempSync(join(tmpdir(), 'dsb-r6-prof-rollback-'))
+  t.after(() => rmSync(altDir, { recursive: true, force: true }))
+  writeCodexAuth(altDir, { accountId: 'alt-acct', sub: 'alt-acct' })
+
+  const origSave = rt.save
+  rt.save = async () => { throw new Error('disk full') }
+  try {
+    await assert.rejects(
+      () => rt.localAgentsEndpoint('local-agent-profile-update', { route: backup, configDir: altDir }),
+      /disk full/,
+    )
+  } finally {
+    rt.save = origSave
+  }
+  assert.deepEqual(state.quotaCooldowns?.byRoute?.[backup], savedBefore.byRoute[backup])
+  assert.equal(
+    Object.keys(state.quotaCooldowns?.byAccount ?? {}).some(k => k.startsWith(`${backup}::`)),
+    true,
+    'archived account cooldowns must be restored after failed profile save',
+  )
+  assert.equal(rt.localAgentQuotaBlockMeta(backup)?.cooldownUntil, metaBefore.cooldownUntil)
+})
+
+test('R6 [8] suppressed LOCAL_AGENT_QUOTA hands back later/joined coord deliveries instead of settling them via unrecoverableFailure', async (t) => {
+  const host = await quotaHost(t)
+  const { rt } = host
+  const delivered = []
+  const settled = []
+  rt.deliver = async (payload) => { delivered.push(payload) }
+  rt.settleUnadmittedDelivery = (...args) => { settled.push(args); return true }
+  rt.hasActiveWorkClaim = () => true
+  rt.workOf = info => info?.coordWorkId
+  rt.coordDb = {
+    getWork: id => ({
+      workId: id,
+      kind: 'delegated',
+      sessionId: 's',
+      status: 'running',
+      claimToken: id === 'W-later' ? 'tok-later' : id === 'W-joined' ? 'tok-joined' : 'tok-open',
+    }),
+  }
+  const origMeta = rt.localAgentQuotaBlockMeta
+  rt.localAgentQuotaBlockMeta = () => null
+  try {
+    host.emitTurnEvent('s', primary, { type: 'turn/start', data: { turn: 1 } })
+    host.emitTurnEvent('s', primary, {
+      type: 'user/message',
+      data: {
+        content: [{ type: 'text', text: 'initial request' }],
+        source: {
+          kind: 'bot',
+          role: 'request',
+          senderSessionId: 'caller-0',
+          senderName: 'Caller0',
+          exchangeId: 'ex-open',
+          coordWorkId: 'W-open',
+          coordClaimToken: 'tok-open',
+        },
+      },
+    })
+    rt.liveOf('s').quotaAttempt = { route: primary, accountFingerprint: 'stale-fp' }
+    // Steer a later coord reply and a joined coord request into turn 1 before suppressed quota error ends it.
+    host.emitTurnEvent('s', primary, {
+      type: 'user/message',
+      data: {
+        content: [{ type: 'text', text: 'later reply' }],
+        source: {
+          kind: 'bot',
+          role: 'reply',
+          work: 'W-later',
+          senderSessionId: 'caller-1',
+          senderName: 'Caller',
+          exchangeId: 'ex-later',
+          coordWorkId: 'W-later',
+          coordClaimToken: 'tok-later',
+        },
+      },
+    })
+    host.emitTurnEvent('s', primary, {
+      type: 'user/message',
+      data: {
+        content: [{ type: 'text', text: 'joined request' }],
+        source: {
+          kind: 'bot',
+          role: 'request',
+          senderSessionId: 'caller-2',
+          senderName: 'Caller',
+          exchangeId: 'ex-joined',
+          coordWorkId: 'W-joined',
+          coordClaimToken: 'tok-joined',
+        },
+      },
+    })
+    host.emitTurnEvent('s', primary, {
+      type: 'turn/end',
+      data: { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_QUOTA', message: 'stale account quota' } } },
+    })
+    await new Promise(resolve => setTimeout(resolve, 10))
+  } finally {
+    rt.localAgentQuotaBlockMeta = origMeta
+  }
+  assert.equal(settled.length, 0, 'suppressed stale-account quota must not settle later/joined coord deliveries as unrecoverable failures')
+  assert.equal(delivered.some(d => d.coordWorkId === 'W-later' && d.deferred === true), true)
+  assert.equal(delivered.some(d => d.coordWorkId === 'W-joined' && d.deferred === true), true)
+})
