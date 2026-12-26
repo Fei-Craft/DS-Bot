@@ -123124,12 +123124,365 @@ var OFFLINE_REPAIR_PACKAGES = Object.freeze([
   `@deepseek-ai/cordis@${OFFLINE_REPAIR_CORDIS_VERSION}`,
   ...DSH_REPAIR_PACKAGES.map((name) => `${name}@${OFFLINE_REPAIR_DSH_VERSION}`)
 ]);
-var CORRUPT_MESSAGE_RE = /\bis corrupt\b|\bcorrupt session log\b|\bcorrupt Zstandard session log\b|\bSessionFormatError\b|\btool\/result is outside an open turn\b|\btool\/result does not match an open turn and step\b|\bleaves unresolved tool call\b|\bhas seq gap\b/i;
+var CORRUPT_MESSAGE_RE = /\b(?:stored|session)\s+log\s+is\s+corrupt\b|\b(?:stored\s+)?session(?:\s+"[^"]+"|\s+log(?:\s+[^.\n]{0,60})?)?\s+is\s+corrupt\b|\bcorrupt session log\b|\bcorrupt Zstandard session log\b|\bSessionFormatError\b|\btool\/result is outside an open turn\b|\btool\/result does not match an open turn and step\b|\bleaves unresolved tool call\b|\bhas seq gap\b/i;
 var CONTROL_CHAR_RE = /[\p{Cc}\p{Cf}]/u;
+var SESSION_ID_RE = /^[\w-]{1,128}$/;
+var PERSISTENCE_FAILED_CODE = "SESSION_QUERY_PERSISTENCE_FAILED";
+var ABORT_OR_TIMEOUT_CODES = /* @__PURE__ */ new Set([
+  "ABORT_ERR",
+  "SESSION_QUERY_ABORTED",
+  "gateway/cancelled",
+  "ETIMEDOUT"
+]);
+var EXPLICIT_CORRUPT_ERROR_NAMES = /* @__PURE__ */ new Set([
+  "SessionPersistenceCorruptionError",
+  "SessionFormatError"
+]);
+var GATEWAY_WRAPPED_ERROR_CODES = /* @__PURE__ */ new Set([
+  "gateway/internal",
+  "INTERNAL_ERROR",
+  "UNKNOWN",
+  "ERR_INTERNAL"
+]);
+var MESSAGE_MATCHABLE_ERROR_CODES = /* @__PURE__ */ new Set([
+  ...GATEWAY_WRAPPED_ERROR_CODES,
+  "SESSION_QUERY_CORRUPT_SESSION"
+]);
+var PERSISTENCE_CORRUPT_ERROR_CODES = /* @__PURE__ */ new Set([
+  "session/log_unreadable",
+  "SESSION_DATA_CORRUPT",
+  "bot/session-corrupt"
+]);
+var EXPLICIT_CORRUPT_ERROR_CODES = /* @__PURE__ */ new Set([
+  "SESSION_QUERY_CORRUPT_SESSION",
+  ...PERSISTENCE_CORRUPT_ERROR_CODES
+]);
+var SERIALIZED_QUERY_PREFIX_SRC = '(?:failed to (?:observe|read stored) session "[^"\\r\\n]+": |session persistence listing failed: )';
+var SERIALIZED_QUERY_PREFIX_RE = new RegExp(`^${SERIALIZED_QUERY_PREFIX_SRC}`, "i");
+var PERSISTENCE_LISTING_PREFIX_RE = /^session persistence listing failed:\s*/i;
+var PERMANENT_PERSISTENCE_CAUSE_RE = /^(?:corrupt session log\b|corrupt Zstandard session log\b|session generation filename identifies v\d+, but its header identifies v\d+|session header uses retired policy baseline fields\b)/i;
+var DUPLICATE_SESSION_ID_RE = /^duplicate JSONL session id "([\s\S]+)" appears in multiple project directories$/i;
+var WRAPPED_DUPLICATE_SESSION_ID_RE = new RegExp(
+  `^${SERIALIZED_QUERY_PREFIX_SRC}?duplicate JSONL session id "([\\s\\S]+)" appears in multiple project directories$`,
+  "i"
+);
+var SERIALIZED_PERSISTENCE_CORRUPT_RE = new RegExp(
+  `^${SERIALIZED_QUERY_PREFIX_SRC}(?:corrupt session log\\b|corrupt Zstandard session log\\b|session generation filename identifies v\\d+, but its header identifies v\\d+|session header uses retired policy baseline fields\\b|duplicate JSONL session id "[\\s\\S]+" appears in multiple project directories$)`,
+  "i"
+);
+var LEGACY_FLAT_LAYOUT_RE = /^session artifact "(?:\\.|[^"\\])+" uses the unsupported flat-file layout\b/;
+var ENCODING_MISMATCH_RE = /^session artifact "(?:\\.|[^"\\])+" uses \.jsonl(?:\.zstd)?, but this backend is configured for compression\b/;
+var RETIRED_POLICY_BASELINE_RE = /^session header uses retired policy baseline fields\b/i;
+var GENERATION_VERSION_MISMATCH_RE = /^session generation filename identifies v\d+, but its header identifies v\d+/i;
+var UNSUPPORTED_MIGRATION_RE = /(?:;\s*source v\d+ artifact remains unchanged\b|conflicts with its parent catalog\b)/i;
+var CORRUPT_LOG_PATH_RE = /^corrupt (?:Zstandard )?session log "([\s\S]+?)": /i;
+var WRAPPED_CORRUPT_LOG_PATH_RE = new RegExp(
+  `^(?:${SERIALIZED_QUERY_PREFIX_SRC}|(?:stored session "[^"\\r\\n]+" is corrupt: )?(?:session "[^"\\r\\n]+": stored log is corrupt: )?(?:Error: )?)corrupt (?:Zstandard )?session log "([\\s\\S]+?)": `,
+  "i"
+);
+var REQUESTED_ID_AFTER_LOG_PATH_RE = /^requested id "([^"\r\n]+)" does not match header id "/i;
+var RAW_LOG_ANNOTATION_RE = /\(raw log:\s*([^)\r\n]+)\)/;
+var QUOTED_SESSION_ID_GLOBAL_RE = /\bsession\s+"([^"]+)"/gi;
+var RAW_LOG_CAPTURE_RE = /\(raw log: ([\s\S]+?\.jsonl(?:\.zstd)?)\)$/;
+var GEN_VERSION_SUFFIX_RE = /\.v(\d+)\.jsonl(?:\.zstd)?$/;
+var SQLITE_TRANSIENT_OR_IO_CODE_RE = /^SQLITE_(?:BUSY|LOCKED|IOERR|NOMEM|FULL|PROTOCOL|INTERRUPT|ABORT|CANTOPEN|READONLY|PERM|NOLFS|AUTH)/;
+function isHistoricalRawLog(rawPath) {
+  const match = GEN_VERSION_SUFFIX_RE.exec(rawPath);
+  if (match === null) return /\.jsonl(?:\.zstd)?$/.test(rawPath);
+  return Number(match[1]) < 4;
+}
+function collectErrorChain(error) {
+  const nodes = [];
+  const seen = /* @__PURE__ */ new Set();
+  const stack = [error];
+  while (stack.length > 0) {
+    const current2 = stack.pop();
+    if (current2 === void 0 || current2 === null || typeof current2 !== "object") continue;
+    if (seen.has(current2)) continue;
+    seen.add(current2);
+    nodes.push(current2);
+    if (Array.isArray(current2.errors)) {
+      for (let i = current2.errors.length - 1; i >= 0; i -= 1) stack.push(current2.errors[i]);
+    }
+    if (current2.cause !== void 0 && current2.cause !== null) stack.push(current2.cause);
+  }
+  return nodes;
+}
+function hasLiveCause(node) {
+  return node?.cause !== void 0 && node.cause !== null || Array.isArray(node?.errors) && node.errors.length > 0;
+}
+function isCompressionDecodeError(node) {
+  return typeof node?.code === "string" && (node.code.startsWith("ZSTD_") || node.code.startsWith("ERR_ZSTD") || node.code.startsWith("Z_"));
+}
+function isAbortOrTimeoutNode(node) {
+  if (node?.name === "AbortError" || node?.name === "TimeoutError") return true;
+  return typeof node?.code === "string" && ABORT_OR_TIMEOUT_CODES.has(node.code);
+}
+function isSystemOrSqliteError(node) {
+  if (node === void 0 || node === null || typeof node !== "object") return false;
+  if (isCompressionDecodeError(node)) return false;
+  if (typeof node.syscall === "string") return true;
+  if (typeof node.errcode === "number") return true;
+  if (typeof node.code === "string") {
+    if (node.code === "ERR_SQLITE_ERROR" || SQLITE_TRANSIENT_OR_IO_CODE_RE.test(node.code)) return true;
+    if (/^E(?!RR_)[A-Z0-9_]+$/.test(node.code)) return true;
+  }
+  return typeof node.errno === "number";
+}
+function hasExcludedCause(chain) {
+  for (const node of chain) {
+    if (isAbortOrTimeoutNode(node) || isSystemOrSqliteError(node)) return true;
+  }
+  let historicalRawLogPath;
+  let historicalIndex = -1;
+  for (let i = 0; i < chain.length; i += 1) {
+    const node = chain[i];
+    const msg = String(node.message ?? "");
+    const rawMatch = RAW_LOG_CAPTURE_RE.exec(msg);
+    if (ENCODING_MISMATCH_RE.test(msg) || LEGACY_FLAT_LAYOUT_RE.test(msg)) return true;
+    if (node.name === "SessionFormatUnsupportedError" || node.name === "SessionFormatUnsupportedMigrationError") {
+      const msgWithoutRawLog = rawMatch !== null ? msg.slice(0, rawMatch.index).trimEnd() : msg;
+      if (UNSUPPORTED_MIGRATION_RE.test(msgWithoutRawLog)) return true;
+      if (rawMatch !== null && isHistoricalRawLog(rawMatch[1])) return true;
+    }
+    if (historicalRawLogPath === void 0 && node.name === "SessionPersistenceCorruptionError" && rawMatch !== null && isHistoricalRawLog(rawMatch[1])) {
+      historicalRawLogPath = rawMatch[1];
+      historicalIndex = i;
+    }
+  }
+  if (historicalRawLogPath !== void 0) {
+    for (let i = historicalIndex + 1; i < chain.length; i += 1) {
+      const msg = String(chain[i].message ?? "");
+      if (RETIRED_POLICY_BASELINE_RE.test(msg) || GENERATION_VERSION_MISMATCH_RE.test(msg)) {
+        return true;
+      }
+      const pathMatch = CORRUPT_LOG_PATH_RE.exec(msg);
+      if (pathMatch !== null && pathMatch[1] !== historicalRawLogPath) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+function isUnwrappedPersistenceCorruptNode(node) {
+  if (node.code !== void 0 && node.code !== null && node.code !== "") return false;
+  const msg = String(node.message ?? "");
+  return PERMANENT_PERSISTENCE_CAUSE_RE.test(msg) || DUPLICATE_SESSION_ID_RE.test(msg);
+}
+function hasPersistenceCorruptCause(chain) {
+  for (let i = 1; i < chain.length; i += 1) {
+    const node = chain[i];
+    if (typeof node.name === "string" && EXPLICIT_CORRUPT_ERROR_NAMES.has(node.name)) return true;
+    if (typeof node.code === "string" && PERSISTENCE_CORRUPT_ERROR_CODES.has(node.code)) return true;
+    if (node.code === "SESSION_QUERY_CORRUPT_SESSION" && CORRUPT_MESSAGE_RE.test(String(node.message ?? ""))) {
+      return true;
+    }
+    if (node.code === PERSISTENCE_FAILED_CODE) {
+      if (!hasLiveCause(node) && SERIALIZED_PERSISTENCE_CORRUPT_RE.test(String(node.message ?? ""))) {
+        return true;
+      }
+      continue;
+    }
+    if (isUnwrappedPersistenceCorruptNode(node)) return true;
+  }
+  return false;
+}
+function errorMessages(error) {
+  if (error === void 0 || error === null) return [];
+  if (typeof error !== "object") return [String(error)];
+  return collectErrorChain(error).map((node) => String(node?.message ?? node));
+}
+function collectRawLogPaths(error) {
+  const paths = [];
+  for (const message of errorMessages(error)) {
+    const match = RAW_LOG_ANNOTATION_RE.exec(message);
+    const path2 = match?.[1]?.trim();
+    if (path2 && path2.length > 0 && !paths.includes(path2)) paths.push(path2);
+  }
+  return paths;
+}
+function collectCorruptLogPaths(error) {
+  const paths = [];
+  for (const message of errorMessages(error)) {
+    const match = WRAPPED_CORRUPT_LOG_PATH_RE.exec(message);
+    const path2 = match?.[1];
+    if (path2 && path2.length > 0 && !paths.includes(path2)) paths.push(path2);
+  }
+  return paths;
+}
+function collectErrorSessionIds(error) {
+  if (error === void 0 || error === null || typeof error !== "object") return [];
+  const ids = [];
+  for (const node of collectErrorChain(error)) {
+    if (typeof node.sessionId === "string" && node.sessionId !== "") ids.push(node.sessionId);
+    if (typeof node.details?.sessionId === "string" && node.details.sessionId !== "") ids.push(node.details.sessionId);
+  }
+  return ids;
+}
+function collectQuotedSessionIds(error) {
+  const ids = [];
+  for (const message of errorMessages(error)) {
+    for (const match of message.matchAll(QUOTED_SESSION_ID_GLOBAL_RE)) {
+      ids.push(match[1]);
+    }
+  }
+  return ids;
+}
+function collectDuplicateSessionIds(error) {
+  const ids = [];
+  for (const message of errorMessages(error)) {
+    const match = WRAPPED_DUPLICATE_SESSION_ID_RE.exec(message);
+    if (match !== null) ids.push(match[1]);
+  }
+  return ids;
+}
+function collectRequestedSessionIds(error) {
+  const ids = [];
+  for (const message of errorMessages(error)) {
+    const match = WRAPPED_CORRUPT_LOG_PATH_RE.exec(message);
+    if (match === null) continue;
+    const detail = message.slice(match.index + match[0].length);
+    const req = REQUESTED_ID_AFTER_LOG_PATH_RE.exec(detail);
+    if (req !== null) ids.push(req[1]);
+  }
+  return ids;
+}
+function collectDirectQuotedSessionIds(error) {
+  const ids = [];
+  for (const message of errorMessages(error)) {
+    const body = message.replace(SERIALIZED_QUERY_PREFIX_RE, "");
+    for (const match of body.matchAll(QUOTED_SESSION_ID_GLOBAL_RE)) {
+      ids.push(match[1]);
+    }
+  }
+  return ids;
+}
+function isPersistenceListingError(error) {
+  return errorMessages(error).some((message) => PERSISTENCE_LISTING_PREFIX_RE.test(message));
+}
+function parseLogPathParts(rawPath) {
+  const normalized2 = rawPath.replaceAll("\\", "/");
+  const parts = normalized2.split("/").filter(Boolean);
+  const file = parts.at(-1) ?? "";
+  const parent = parts.at(-2) ?? "";
+  const stem = file.replace(/\.v\d+\.jsonl(?:\.zstd)?$|\.jsonl(?:\.zstd)?$/i, "");
+  return { file, parent, stem };
+}
+function isMatchingLogPath(sessionId, rawPath) {
+  if (typeof rawPath !== "string" || rawPath === "") return false;
+  const { file, parent, stem } = parseLogPathParts(rawPath);
+  return file === sessionId || stem === sessionId || stem === "session" && parent === sessionId;
+}
+function extractRawLogPath(error) {
+  return collectRawLogPaths(error)[0];
+}
+function corruptLogPathFromError(error) {
+  return collectCorruptLogPaths(error)[0];
+}
+function errorSessionId(error) {
+  return collectErrorSessionIds(error)[0];
+}
+function quotedSessionIdFromError(error) {
+  return collectQuotedSessionIds(error)[0];
+}
+function duplicateSessionIdFromError(error) {
+  return collectDuplicateSessionIds(error)[0];
+}
+function isForeignRawLogPath(sessionId, rawPath) {
+  if (typeof rawPath !== "string" || rawPath === "") return false;
+  const { file, parent, stem } = parseLogPathParts(rawPath);
+  if (file === sessionId || stem === sessionId || stem === "session" && parent === sessionId) {
+    return false;
+  }
+  if (stem === "session") return parent !== "" && parent !== "." && parent !== "..";
+  return stem !== "" && SESSION_ID_RE.test(stem);
+}
+function analyzeSessionErrorOwnership(error, sessionId) {
+  if (error === void 0 || error === null || typeof sessionId !== "string" || sessionId === "") {
+    return { foreignId: false, unattributedListing: false, suspiciousPaths: [] };
+  }
+  const structuredIds = collectErrorSessionIds(error);
+  if (structuredIds.some((id) => id !== sessionId)) {
+    return { foreignId: true, unattributedListing: false, suspiciousPaths: [] };
+  }
+  const duplicateIds = collectDuplicateSessionIds(error);
+  if (duplicateIds.some((id) => id !== sessionId)) {
+    return { foreignId: true, unattributedListing: false, suspiciousPaths: [] };
+  }
+  const quotedIds = collectQuotedSessionIds(error);
+  if (quotedIds.some((id) => id !== sessionId)) {
+    return { foreignId: true, unattributedListing: false, suspiciousPaths: [] };
+  }
+  const requestedIds = collectRequestedSessionIds(error);
+  if (requestedIds.some((id) => id !== sessionId)) {
+    return { foreignId: true, unattributedListing: false, suspiciousPaths: [] };
+  }
+  const directQuotedMatchesSession = collectDirectQuotedSessionIds(error).includes(sessionId);
+  const hasDirectIdMatch = structuredIds.includes(sessionId) || duplicateIds.includes(sessionId) || quotedIds.includes(sessionId) || requestedIds.includes(sessionId);
+  const listing = isPersistenceListingError(error);
+  const corruptPaths = collectCorruptLogPaths(error);
+  const rawPaths = directQuotedMatchesSession ? [] : collectRawLogPaths(error);
+  const paths = [.../* @__PURE__ */ new Set([...corruptPaths, ...rawPaths])];
+  if (listing && !hasDirectIdMatch && paths.length === 0) {
+    return { foreignId: false, unattributedListing: true, suspiciousPaths: [] };
+  }
+  const suspiciousPaths = paths.filter((path2) => isForeignRawLogPath(sessionId, path2) || listing && !hasDirectIdMatch && !isMatchingLogPath(sessionId, path2));
+  return { foreignId: false, unattributedListing: false, suspiciousPaths };
+}
+function isForeignSessionError(error, sessionId) {
+  const ownership = analyzeSessionErrorOwnership(error, sessionId);
+  return ownership.foreignId || ownership.unattributedListing || ownership.suspiciousPaths.length > 0;
+}
+function isPersistenceWrappedCorruptSessionError(error) {
+  if (error === void 0 || error === null || typeof error !== "object") return false;
+  if (error.code !== PERSISTENCE_FAILED_CODE) return false;
+  const chain = collectErrorChain(error);
+  if (hasExcludedCause(chain)) return false;
+  if (hasPersistenceCorruptCause(chain)) return true;
+  if (!hasLiveCause(error)) {
+    return SERIALIZED_PERSISTENCE_CORRUPT_RE.test(String(error.message ?? ""));
+  }
+  return false;
+}
+function isDirectPersistenceCorruptError(error) {
+  if (error === void 0 || error === null || typeof error !== "object") return false;
+  if (!isUnwrappedPersistenceCorruptNode(error)) return false;
+  return !hasExcludedCause(collectErrorChain(error));
+}
+function isGatewayWrappedCorruptSessionError(error) {
+  if (error === void 0 || error === null || typeof error !== "object") return false;
+  return typeof error.code === "string" && GATEWAY_WRAPPED_ERROR_CODES.has(error.code) && isCorruptSessionError(error);
+}
+function hasExplicitCorruptSessionCode(error) {
+  if (error === void 0 || error === null || typeof error !== "object") return false;
+  if (typeof error.code !== "string" || !EXPLICIT_CORRUPT_ERROR_CODES.has(error.code)) return false;
+  return !hasExcludedCause(collectErrorChain(error));
+}
+function isExplicitCorruptSessionError(error) {
+  if (error === void 0 || error === null || typeof error !== "object") return false;
+  if (hasExplicitCorruptSessionCode(error)) return true;
+  if (typeof error.name === "string" && EXPLICIT_CORRUPT_ERROR_NAMES.has(error.name)) {
+    return !hasExcludedCause(collectErrorChain(error));
+  }
+  return false;
+}
 function isCorruptSessionError(error) {
   if (error === void 0 || error === null) return false;
-  if (error.name === "SessionPersistenceCorruptionError" || error.name === "SessionFormatError") return true;
-  if (error.code === "session/log_unreadable" || error.code === "SESSION_DATA_CORRUPT" || error.code === "bot/session-corrupt") return true;
+  if (typeof error === "object") {
+    const chain = collectErrorChain(error);
+    if (hasExcludedCause(chain)) return false;
+    if (typeof error.name === "string" && EXPLICIT_CORRUPT_ERROR_NAMES.has(error.name)) return true;
+    if (typeof error.code === "string" && PERSISTENCE_CORRUPT_ERROR_CODES.has(error.code)) return true;
+    if (error.code === PERSISTENCE_FAILED_CODE) {
+      if (hasPersistenceCorruptCause(chain)) return true;
+      return !hasLiveCause(error) && SERIALIZED_PERSISTENCE_CORRUPT_RE.test(String(error.message ?? ""));
+    }
+    if (error.code !== void 0 && error.code !== null && error.code !== "") {
+      const code = String(error.code);
+      if (!MESSAGE_MATCHABLE_ERROR_CODES.has(code)) return false;
+      if (GATEWAY_WRAPPED_ERROR_CODES.has(code) && hasPersistenceCorruptCause(chain)) return true;
+    }
+  }
   const message = String(error?.message ?? error);
   return CORRUPT_MESSAGE_RE.test(message);
 }
@@ -123269,50 +123622,84 @@ function SessionRecoveryCard({
 }) {
   const [expanded, setExpanded] = (0, import_react131.useState)(false);
   const [starting, setStarting] = (0, import_react131.useState)(false);
-  const [copied, setCopied] = (0, import_react131.useState)("");
+  const [copied, setCopied] = (0, import_react131.useState)(null);
   const timerRef = (0, import_react131.useRef)(null);
+  const copySeqRef = (0, import_react131.useRef)(0);
+  const timerTokenRef = (0, import_react131.useRef)(0);
   const activeSessionRef = (0, import_react131.useRef)(record?.sessionId ?? null);
+  const copiedRef = (0, import_react131.useRef)(null);
   const mountedRef = (0, import_react131.useRef)(true);
-  (0, import_react131.useEffect)(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (timerRef.current !== null) clearTimeout(timerRef.current);
-    };
-  }, []);
-  (0, import_react131.useEffect)(() => {
-    activeSessionRef.current = record?.sessionId ?? null;
-    setExpanded(false);
-    setStarting(false);
-    setCopied("");
+  const clearCopiedTimer = () => {
     if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-  }, [record?.sessionId]);
-  if (!record) return null;
-  const status = record.status || "unknown";
-  const repairable = record.repairable === true;
+    timerTokenRef.current += 1;
+  };
+  const status = record?.status || "unknown";
+  const repairable = record?.repairable === true;
   const canStartNewChat = typeof onStartNewChat === "function";
-  const shell = record.shell === "powershell" ? "powershell" : "posix";
+  const shell = record?.shell === "powershell" ? "powershell" : "posix";
   const shellLabel = shellDisplayName(shell);
-  const checkCommand = record.checkCommand || buildSessionRecoveryCommands(record.logPath, { platform: shell === "powershell" ? "win32" : "posix" }).checkCommand;
-  const repairCommand = record.repairCommand || record.recoveryCommand || checkCommand;
+  const checkCommand = record ? record.checkCommand || buildSessionRecoveryCommands(record.logPath, { platform: shell === "powershell" ? "win32" : "posix" }).checkCommand : "";
+  const repairCommand = record ? record.repairCommand || record.recoveryCommand || checkCommand : "";
   const primaryCommand = repairable ? repairCommand : checkCommand;
+  const logPath = record?.logPath ?? "";
+  const copyTargetsRef = (0, import_react131.useRef)({ path: logPath, check: checkCommand, primary: primaryCommand });
+  copyTargetsRef.current = { path: logPath, check: checkCommand, primary: primaryCommand };
+  copiedRef.current = copied;
+  (0, import_react131.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearCopiedTimer();
+    };
+  }, []);
+  (0, import_react131.useEffect)(() => {
+    activeSessionRef.current = record?.sessionId ?? null;
+    copySeqRef.current += 1;
+    setExpanded(false);
+    setStarting(false);
+    setCopied(null);
+    clearCopiedTimer();
+  }, [record?.sessionId]);
+  (0, import_react131.useEffect)(() => {
+    const prev = copiedRef.current;
+    if (!prev) return;
+    if (copyTargetsRef.current[prev.key] === prev.text) return;
+    clearCopiedTimer();
+    setCopied(null);
+  }, [primaryCommand, checkCommand, logPath]);
+  if (!record) return null;
   const docsUrl = typeof record.docsUrl === "string" && /^https:\/\//i.test(record.docsUrl) ? record.docsUrl : OFFLINE_REPAIR_DOCS_URL;
   const hasViolations = typeof record.violationSummary === "string" && record.violationSummary !== "" && record.violationSummary !== "none";
+  const runCopyText = (text) => Promise.resolve().then(() => copyText(text)).catch(() => false);
   const copy2 = (key, text) => {
     if (!text) return;
-    void Promise.resolve(copyText(text)).then((ok) => {
-      if (ok === false || !mountedRef.current) return;
-      setCopied(key);
-      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    const targetSessionId = record.sessionId ?? null;
+    const seq = ++copySeqRef.current;
+    void runCopyText(text).then((ok) => {
+      if (!mountedRef.current || activeSessionRef.current !== targetSessionId || copySeqRef.current !== seq || copyTargetsRef.current[key] !== text) {
+        return;
+      }
+      clearCopiedTimer();
+      if (ok === false) {
+        setCopied(null);
+        return;
+      }
+      setCopied({ key, text });
+      const timerToken = timerTokenRef.current;
       timerRef.current = setTimeout(() => {
         timerRef.current = null;
-        if (mountedRef.current) setCopied("");
+        if (mountedRef.current && activeSessionRef.current === targetSessionId && timerTokenRef.current === timerToken) {
+          setCopied(null);
+        }
       }, 1500);
     });
   };
+  const pathCopied = copied?.key === "path" && copied.text === logPath;
+  const checkCopied = copied?.key === "check" && copied.text === checkCommand;
+  const primaryCopied = copied?.key === "primary" && copied.text === primaryCommand;
   const handleStartNewChat = () => {
     if (!canStartNewChat || starting) return;
     const targetSessionId = record.sessionId ?? null;
@@ -123382,11 +123769,12 @@ function SessionRecoveryCard({
         { className: "bt-sr-drawer", "data-sr-drawer": "" },
         (0, import_react131.createElement)("p", { className: "bt-sr-note" }, repairable ? t("Quit DS Bot first, then run this command in {shell}. A verified .bak backup is saved before replacing the log.", { shell: shellLabel }) : t("Quit DS Bot first, then run this check command in {shell} to inspect format errors.", { shell: shellLabel })),
         (0, import_react131.createElement)(DeepViewCode, {
+          key: primaryCommand,
           label: repairable ? t("Repair command ({shell})", { shell: shellLabel }) : t("Check command ({shell})", { shell: shellLabel }),
           text: primaryCommand,
           foldLines: 4,
           foldChars: 1400,
-          onCopy: (text) => copyText(text)
+          onCopy: runCopyText
         }),
         record.logPath ? (0, import_react131.createElement)(
           "div",
@@ -123396,10 +123784,10 @@ function SessionRecoveryCard({
           (0, import_react131.createElement)("button", {
             type: "button",
             className: "bt-mini dsb-tool-copy",
-            "aria-label": copied === "path" ? t("Copied") : t("Copy log path"),
-            title: copied === "path" ? t("Copied") : t("Copy log path"),
+            "aria-label": pathCopied ? t("Copied") : t("Copy log path"),
+            title: pathCopied ? t("Copied") : t("Copy log path"),
             onClick: () => copy2("path", record.logPath)
-          }, copied === "path" ? (0, import_react131.createElement)(CheckIcon) : (0, import_react131.createElement)(CopyIcon))
+          }, pathCopied ? (0, import_react131.createElement)(CheckIcon) : (0, import_react131.createElement)(CopyIcon))
         ) : null,
         hasViolations ? (0, import_react131.createElement)("p", { className: "bt-sr-meta" }, t("Detected: {summary}", { summary: record.violationSummary })) : !repairable && record.reason ? (0, import_react131.createElement)("p", { className: "bt-sr-meta" }, record.reason) : null,
         (0, import_react131.createElement)(
@@ -123418,12 +123806,12 @@ function SessionRecoveryCard({
               type: "button",
               className: "bt-q-btn bt-sr-btn",
               onClick: () => copy2("check", checkCommand)
-            }, copied === "check" ? t("Copied") : t("Copy check command")) : null,
+            }, checkCopied ? t("Copied") : t("Copy check command")) : null,
             (0, import_react131.createElement)("button", {
               type: "button",
               className: "bt-q-btn bt-sr-btn",
               onClick: () => copy2("primary", primaryCommand)
-            }, copied === "primary" ? t("Copied") : repairable ? t("Copy repair command") : t("Copy check command"))
+            }, primaryCopied ? t("Copied") : repairable ? t("Copy repair command") : t("Copy check command"))
           )
         )
       ) : null
@@ -123441,7 +123829,7 @@ function SessionRecoveryTail({ ctx }) {
     return current2 === sessionId ? bot.id : null;
   });
   const openError = ctx.use.session?.((s) => s?.openState === "error" ? s.openError ?? null : null) ?? null;
-  const openCorrupt = isCorruptSessionError(openError);
+  const openCorrupt = isExplicitCorruptSessionError(openError) || isCorruptSessionError(openError);
   const openErrorKey = openCorrupt ? `${openError?.code ?? ""}\0${openError?.message ?? String(openError ?? "")}` : "";
   const probeKey = sessionId && openCorrupt ? `${sessionId}\0${openErrorKey}` : null;
   const [probe, setProbe] = (0, import_react131.useState)({ key: null, status: "idle", record: null });
@@ -123466,6 +123854,7 @@ function SessionRecoveryTail({ ctx }) {
   if (record === null) return null;
   const onStartNewChat = recoverableBotId && typeof ctx.actions?.recoverOpening === "function" ? () => ctx.actions.recoverOpening(recoverableBotId) : null;
   return (0, import_react131.createElement)(SessionRecoveryCard, {
+    key: record.sessionId ?? sessionId ?? "session-recovery",
     record,
     loading: rosterRecord === null && activeProbe?.status === "loading",
     onStartNewChat
