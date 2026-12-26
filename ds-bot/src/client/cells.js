@@ -1497,9 +1497,19 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
     }
     case 'event-group': {
       const items = Array.isArray(row.items) ? row.items : []
+      const partSessionId = row.sessionId ?? items[0]?.sessionId ?? sessionId
       const innerProps = { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale }
-      return h(EventGroup, { key, groupKey: `${sessionId}:${key}`, items, roster, sessionId, actions, align: roster?.roomsById?.[sessionId] ? 'center' : 'start' },
-        items.map((item, idx) => chatRow(item, `${key}:${idx}:${stableChatRowBaseKey(item)}`, innerProps)))
+      return h(EventGroup, {
+        key,
+        groupKey: `${sessionId}:${key}`,
+        items,
+        roster,
+        sessionId,
+        actions,
+        align: roster?.roomsById?.[sessionId] ? 'center' : 'start',
+        dataAttrs: partSessionId ? { 'data-bt-row-session': partSessionId } : null,
+      },
+      items.map((item, idx) => chatRow(item, `${key}:${idx}:${stableChatRowBaseKey(item)}`, innerProps)))
     }
     case 'event': {
       if (row.role === 'report') return h(MemoGroupEvent, { key, prefix: t('Replies from'), room: roster?.roomsById?.[row.roomId], name: t('a group chat'), roster, actions, locale })

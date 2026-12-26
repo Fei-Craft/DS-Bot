@@ -265,3 +265,277 @@ test('pending tabs derive preview and plugin labels for a subject-less Classic p
   assert.equal(workspace.tabs[1].label, 'Notes')
   assert.equal(workspace.active, 'plugin:notes')
 })
+
+test('P2-21: after 3 chunk failures with rightPluginEntries keeping needsRightPanelTabs true, toggling panel or switching tab retries with fresh cache-busted attempts', async () => {
+  const calls = []
+  let failUntil = 3
+  const mod = {
+    buildWorkspaceTabs: panel => (panel?.tab ? [{ id: panel.tab, label: `REAL:${panel.tab}`, closable: true }] : []),
+    buildWorkspacePluginMenuItems: entries => entries.map(e => ({ id: `plugin:${e.id}`, label: e.meta.label })),
+  }
+  const loadTabs = (attempt) => {
+    calls.push(attempt)
+    if (calls.length <= failUntil) return Promise.reject(new Error(`chunk 404 #${attempt}`))
+    return Promise.resolve(mod)
+  }
+  const ui = { details: null, view: 'details', rightPanel: null }
+  const roster = { ready: true, readOnly: false, browser: false, bots: [{ id: 'b1', sessionId: 'b1' }], rooms: [], agents: [], byId: { b1: { id: 'b1', sessionId: 'b1' } }, roomsById: {} }
+  const slotEntries = [{ id: 'notes', meta: { label: 'Notes' } }]
+  const app = mountApp(loadTabs, { ui, roster, slotEntries })
+
+  // Wave 1: 3 initial failures exhaust automatic retries cleanly without looping forever.
+  for (let i = 0; i < 6; i += 1) {
+    app.render()
+    await flush()
+  }
+  assert.deepEqual(calls, [0, 1, 2], 'initial wave must attempt 0, 1, 2 then stop automatically')
+  assert.deepEqual([...app.workspaceOf(app.render()).menuItems], [], 'plugin menu stays empty while chunk failed')
+
+  // Opening the right panel (details: null -> 'b1') triggers a fresh retry wave with attempt=3 (> 2).
+  ui.details = 'b1'
+  let tree = app.render()
+  await flush()
+  tree = app.render()
+  assert.deepEqual(calls, [0, 1, 2, 3], 'opening right panel must trigger a cache-busted retry at attempt=3')
+  const workspace = app.workspaceOf(tree)
+  assert.deepEqual(
+    [...workspace.menuItems.map(item => ({ id: item.id, label: item.label }))],
+    [{ id: 'plugin:notes', label: 'Notes' }],
+    'resolved chunk populates right-panel plugin menu',
+  )
+
+  // Second scenario: panel already open, 2 failed waves (0..2 then 3..5), switching rightPanel.tab retries at 6.
+  const calls2 = []
+  const loadTabs2 = (attempt) => {
+    calls2.push(attempt)
+    if (attempt < 6) return Promise.reject(new Error(`chunk 404 #${attempt}`))
+    return Promise.resolve(mod)
+  }
+  const ui2 = { details: 'b1', view: 'workspace', rightPanel: { tab: 'files', tabs: ['files', 'terminal'] } }
+  const app2 = mountApp(loadTabs2, { ui: ui2, roster, slotEntries })
+  for (let i = 0; i < 6; i += 1) {
+    app2.render()
+    await flush()
+  }
+  assert.deepEqual(calls2, [0, 1, 2])
+
+  // Switch tab -> Wave 2 tries 3, 4, 5 and stops cleanly.
+  ui2.rightPanel = { tab: 'terminal', tabs: ['files', 'terminal'] }
+  for (let i = 0; i < 6; i += 1) {
+    app2.render()
+    await flush()
+  }
+  assert.deepEqual(calls2, [0, 1, 2, 3, 4, 5], 'tab switch triggers one bounded retry wave (3, 4, 5)')
+
+  // Switch tab back -> Wave 3 tries attempt 6 and recovers.
+  ui2.rightPanel = { tab: 'files', tabs: ['files', 'terminal'] }
+  let tree2 = app2.render()
+  await flush()
+  tree2 = app2.render()
+  assert.deepEqual(calls2, [0, 1, 2, 3, 4, 5, 6])
+  assert.equal(app2.workspaceOf(tree2).tabs[0].label, 'REAL:files')
+})
+
+test('PR #4710 review: opening the right panel while Wave 1 is still in flight queues one bounded retry wave instead of swallowing the trigger', async () => {
+  const calls = []
+  const pending = []
+  const mod = {
+    buildWorkspaceTabs: panel => (panel?.tab ? [{ id: panel.tab, label: `REAL:${panel.tab}`, closable: true }] : []),
+    buildWorkspacePluginMenuItems: entries => entries.map(e => ({ id: `plugin:${e.id}`, label: e.meta.label })),
+  }
+  const loadTabs = (attempt) => {
+    calls.push(attempt)
+    if (attempt === 0) {
+      return new Promise((_, reject) => { pending.push(() => reject(new Error('slow chunk fail #0'))) })
+    }
+    if (attempt < 3) return Promise.reject(new Error(`chunk 404 #${attempt}`))
+    return Promise.resolve(mod)
+  }
+  const ui = { details: null, view: 'details', rightPanel: null }
+  const roster = { ready: true, readOnly: false, browser: false, bots: [{ id: 'b1', sessionId: 'b1' }], rooms: [], agents: [], byId: { b1: { id: 'b1', sessionId: 'b1' } }, roomsById: {} }
+  const slotEntries = [{ id: 'notes', meta: { label: 'Notes' } }]
+  const app = mountApp(loadTabs, { ui, roster, slotEntries })
+
+  // Wave 1 starts attempt 0 in background while panel is still closed.
+  app.render()
+  assert.deepEqual(calls, [0])
+
+  // User opens the right panel WHILE attempt 0 is still in flight (not yet exhausted).
+  ui.details = 'b1'
+  app.render()
+  assert.deepEqual(calls, [0], 'must not spawn concurrent overlapping import while attempt 0 is in flight')
+
+  // Wave 1 fails through attempts 0 -> 1 -> 2, then automatically runs the queued Wave 2 at attempt 3.
+  pending.shift()()
+  for (let i = 0; i < 6; i += 1) {
+    await flush()
+    app.render()
+  }
+  assert.deepEqual(calls, [0, 1, 2, 3], 'queued open trigger must run a fresh wave at attempt=3 once Wave 1 exhausts')
+  const workspace = app.workspaceOf(app.render())
+  assert.deepEqual(
+    Array.from(workspace.menuItems, item => ({ id: item.id, label: item.label })),
+    [{ id: 'plugin:notes', label: 'Notes' }],
+  )
+
+  // Verify boundedness: if Wave 2 also fails completely, it stops cleanly at attempt 5 (no loop).
+  const uiBounded = { details: null, view: 'details', rightPanel: null }
+  const callsBounded = []
+  const pendingBounded = []
+  const appBounded = mountApp((attempt) => {
+    callsBounded.push(attempt)
+    if (attempt === 0) return new Promise((_, reject) => { pendingBounded.push(() => reject(new Error('fail #0'))) })
+    return Promise.reject(new Error(`fail #${attempt}`))
+  }, { ui: uiBounded, roster, slotEntries })
+  appBounded.render()
+  uiBounded.details = 'b1'
+  appBounded.render()
+  pendingBounded.shift()()
+  for (let i = 0; i < 10; i += 1) {
+    await flush()
+    appBounded.render()
+  }
+  assert.deepEqual(callsBounded, [0, 1, 2, 3, 4, 5], 'queued Wave 2 must stop cleanly after attempts 3, 4, 5')
+
+  // Verify a first-time open (prev.needs: false -> true) runs only 0, 1, 2 without doubling.
+  const uiFirstOpen = { details: null, view: 'details', rightPanel: null }
+  const callsFirstOpen = []
+  const appFirstOpen = mountApp((attempt) => {
+    callsFirstOpen.push(attempt)
+    return Promise.reject(new Error(`fail #${attempt}`))
+  }, { ui: uiFirstOpen, roster, slotEntries: [] })
+  appFirstOpen.render()
+  assert.deepEqual(callsFirstOpen, [])
+  uiFirstOpen.details = 'b1'
+  uiFirstOpen.rightPanel = { tab: 'files', tabs: ['files'] }
+  for (let i = 0; i < 8; i += 1) {
+    appFirstOpen.render()
+    await flush()
+  }
+  assert.deepEqual(callsFirstOpen, [0, 1, 2], 'initial first-time open must run a single 3-attempt wave (0, 1, 2)')
+
+  // Background plugin registration while Wave 1 is in flight must NOT queue an extra wave,
+  // whereas new plugins registering AFTER Wave 1 exhausted DO start a fresh wave.
+  const uiBg = { details: null, view: 'details', rightPanel: null }
+  const callsBg = []
+  const pendingBg = []
+  const bgSlots = [{ id: 'p1', meta: { label: 'P1' } }]
+  const appBg = mountApp((attempt) => {
+    callsBg.push(attempt)
+    if (attempt === 0) return new Promise((_, reject) => { pendingBg.push(() => reject(new Error('fail #0'))) })
+    return Promise.reject(new Error(`fail #${attempt}`))
+  }, { ui: uiBg, roster, slotEntries: bgSlots })
+  appBg.render()
+  assert.deepEqual(callsBg, [0])
+  // Second plugin registers in background while attempt 0 is still in flight -> must NOT set retryQueued!
+  bgSlots.push({ id: 'p2', meta: { label: 'P2' } })
+  appBg.render()
+  pendingBg.shift()()
+  for (let i = 0; i < 8; i += 1) {
+    await flush()
+    appBg.render()
+  }
+  assert.deepEqual(callsBg, [0, 1, 2], 'mid-flight background plugin registration must not double retry attempts')
+  // Third plugin registers AFTER Wave 1 exhausted -> triggers one fresh bounded wave (3, 4, 5).
+  bgSlots.push({ id: 'p3', meta: { label: 'P3' } })
+  for (let i = 0; i < 8; i += 1) {
+    appBg.render()
+    await flush()
+  }
+  assert.deepEqual(callsBg, [0, 1, 2, 3, 4, 5], 'post-exhaustion plugin registration starts one fresh bounded wave')
+
+  // Closing the right panel (even while tabs remain open) cancels a queued mid-flight retry wave.
+  const uiClose = { details: null, view: 'workspace', rightPanel: { tab: 'files', tabs: ['files'] } }
+  const callsClose = []
+  const pendingClose = []
+  const appClose = mountApp((attempt) => {
+    callsClose.push(attempt)
+    if (attempt === 0) return new Promise((_, reject) => { pendingClose.push(() => reject(new Error('fail #0'))) })
+    return Promise.reject(new Error(`fail #${attempt}`))
+  }, { ui: uiClose, roster, slotEntries: [{ id: 'p1', meta: { label: 'P1' } }] })
+  appClose.render()
+  assert.deepEqual(callsClose, [0])
+  // Open panel mid-flight (queues retryQueued=true), then close panel before Wave 1 settles -> cancels queued wave.
+  uiClose.details = 'b1'
+  appClose.render()
+  uiClose.details = null
+  appClose.render()
+  pendingClose.shift()()
+  for (let i = 0; i < 8; i += 1) {
+    await flush()
+    appClose.render()
+  }
+  assert.deepEqual(callsClose, [0, 1, 2], 'closing panel cancels queued retry wave even when tabs remain open')
+
+  // Closing an inactive tab (tabsCount decreases while active tab stays unchanged) must NOT launch a fresh retry wave,
+  // whereas adding a new tab (tabsCount increases) DOES.
+  const uiTabClose = { details: 'b1', view: 'workspace', rightPanel: { tab: 'files', tabs: ['files', 'terminal'] } }
+  const callsTabClose = []
+  const appTabClose = mountApp((attempt) => {
+    callsTabClose.push(attempt)
+    return Promise.reject(new Error(`fail #${attempt}`))
+  }, { ui: uiTabClose, roster, slotEntries: [] })
+  for (let i = 0; i < 6; i += 1) {
+    appTabClose.render()
+    await flush()
+  }
+  assert.deepEqual(callsTabClose, [0, 1, 2])
+  // Close inactive tab ('terminal') -> tabsCount 2 -> 1 -> must NOT retry.
+  uiTabClose.rightPanel = { tab: 'files', tabs: ['files'] }
+  for (let i = 0; i < 6; i += 1) {
+    appTabClose.render()
+    await flush()
+  }
+  assert.deepEqual(callsTabClose, [0, 1, 2], 'closing an inactive tab must not launch a fresh retry wave')
+  // Open a new tab -> tabsCount 1 -> 2 -> launches Wave 2 (3, 4, 5).
+  uiTabClose.rightPanel = { tab: 'files', tabs: ['files', 'terminal'] }
+  for (let i = 0; i < 6; i += 1) {
+    appTabClose.render()
+    await flush()
+  }
+  assert.deepEqual(callsTabClose, [0, 1, 2, 3, 4, 5], 'adding a new tab launches one fresh bounded retry wave')
+
+  // Unregistering a plugin (pluginCount decreases 2 -> 1) after Wave 1 exhausted must NOT launch a fresh retry wave.
+  const uiUnreg = { details: null, view: 'details', rightPanel: null }
+  const callsUnreg = []
+  const unregSlots = [{ id: 'p1', meta: { label: 'P1' } }, { id: 'p2', meta: { label: 'P2' } }]
+  const appUnreg = mountApp((attempt) => {
+    callsUnreg.push(attempt)
+    return Promise.reject(new Error(`fail #${attempt}`))
+  }, { ui: uiUnreg, roster, slotEntries: unregSlots })
+  for (let i = 0; i < 6; i += 1) {
+    appUnreg.render()
+    await flush()
+  }
+  assert.deepEqual(callsUnreg, [0, 1, 2])
+  unregSlots.pop()
+  for (let i = 0; i < 6; i += 1) {
+    appUnreg.render()
+    await flush()
+  }
+  assert.deepEqual(callsUnreg, [0, 1, 2], 'unregistering a plugin must not launch a fresh retry wave')
+
+  // Closing the panel in the same render as a plugin/tab update must still cancel retryQueued.
+  const uiCloseRace = { details: null, view: 'workspace', rightPanel: { tab: 'files', tabs: ['files'] } }
+  const callsCloseRace = []
+  const pendingCloseRace = []
+  const raceSlots = [{ id: 'p1', meta: { label: 'P1' } }]
+  const appCloseRace = mountApp((attempt) => {
+    callsCloseRace.push(attempt)
+    if (attempt === 0) return new Promise((_, reject) => { pendingCloseRace.push(() => reject(new Error('fail #0'))) })
+    return Promise.reject(new Error(`fail #${attempt}`))
+  }, { ui: uiCloseRace, roster, slotEntries: raceSlots })
+  appCloseRace.render()
+  uiCloseRace.details = 'b1'
+  appCloseRace.render()
+  // Close panel AND register a plugin in the same commit -> closedPanel must still cancel retryQueued.
+  uiCloseRace.details = null
+  raceSlots.push({ id: 'p2', meta: { label: 'P2' } })
+  appCloseRace.render()
+  pendingCloseRace.shift()()
+  for (let i = 0; i < 8; i += 1) {
+    await flush()
+    appCloseRace.render()
+  }
+  assert.deepEqual(callsCloseRace, [0, 1, 2], 'closing panel cancels retryQueued even if pluginsChanged in the same render')
+})

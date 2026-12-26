@@ -247,7 +247,7 @@ function groupFailureOwner(roster, sessionId) {
   return undefined
 }
 
-export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
+export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions, dataAttrs = null }) {
   const roster = useRosterPick(useRoster, FAILURE_ROSTER_FIELDS)
   const failRow = node?.data ?? {}
   const chatBot = roster.byId?.[sessionId]
@@ -301,7 +301,7 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
   }, [joining, signedIn, listed])
   const mergedRepeat = Number.isInteger(data.repeatCount) && data.repeatCount > 1 ? data.repeatCount : 1
   const repeatBadge = renderRepeatBadge(mergedRepeat)
-  const settled = () => h('div', { className: 'bt-fail', 'data-settled': '', role: 'status' },
+  const settled = () => h('div', { className: 'bt-fail', 'data-settled': '', role: 'status', ...dataAttrs },
     h('div', { className: 'bt-fail-head' }, h('span', { className: 'bt-fail-dot', 'aria-hidden': true }), h('span', { className: 'bt-fail-text' }, text), repeatBadge),
     reason ? h('div', { className: 'bt-fail-reason', 'data-provider-reason': '' }, reason) : null,
     h(TechnicalDetails, { facts }))
@@ -377,7 +377,7 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
     : [...fixes.map((fix, index) => button(fix, index === 0)), retrying ? retryButton(false) : null, cleanPartButton]
   // With nothing to do here the card reads as one a later turn moved past.
   if (!row.some(Boolean)) return settled()
-  return h('div', { className: 'bt-fail', role: 'status' },
+  return h('div', { className: 'bt-fail', role: 'status', ...dataAttrs },
     h('div', { className: 'bt-fail-head' }, h('span', { className: 'bt-fail-dot', 'aria-hidden': true }), h('span', { className: 'bt-fail-text' }, text), repeatBadge),
     reason ? h('div', { className: 'bt-fail-reason', 'data-provider-reason': '' }, reason) : null,
     repeatedCleanPart ? h('div', { className: 'bt-fail-hint' }, t('Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.', { count: repeatedCount })) : null,

@@ -15,6 +15,7 @@ export function DeepViewFileRows({
   variant = 'list',
   ariaLabel = undefined,
   className = '',
+  dataAttrs = null,
   moreCount = 0,
   onMore = null,
 }) {
@@ -50,6 +51,7 @@ export function DeepViewFileRows({
     className: ['dsb-deliverables', className].filter(Boolean).join(' '),
     role: ariaLabel ? 'region' : undefined,
     'aria-label': ariaLabel,
+    ...dataAttrs,
   },
   visibleFiles.map((file, index) => {
     const name = file.name || baseNameOf(file.path)

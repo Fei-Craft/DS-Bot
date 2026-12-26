@@ -3,8 +3,10 @@
 //   1. Collapse consecutive identical failures into one entry carrying `repeatCount`.
 //   2. Group runs of >= 2 consecutive quiet system/collaboration events into one `event-group`.
 //   3. Attach a same-turn DM `changes` row to its owning assistant reply as one changes group.
+import { failedLearningProposalsForBot, mergeLearningProposals } from '../shared/learning-answer.js'
+import { owningTurn, turnClosed } from './btw-model.js'
 import { extractProviderReason, shouldShowProviderReason } from './diagnostics.js'
-import { contentText, isHiddenTurn, isScheduleChangeText, toolArgs, toolName } from './text.js'
+import { contentText, currentPart, isHiddenTurn, isScheduleChangeText, toolArgs, toolName } from './text.js'
 
 const GAP_MS = 18e5
 export const EVENT_TOOLS = new Set('message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script,tool_search'.split(','))
@@ -79,8 +81,131 @@ const isFoldSessionEv = (r, roster, sid) => Boolean(r && typeof r === 'object' &
     : r.kind === 'tool' && isEventOnlyTool(r.block, roster, sid, r.turn)
 ))
 
-function isInvisible(r, classic, showThinking) {
-  if (!r || r.kind === 'turn-tail') return true
+function learningProposalTurn(proposal, turns) {
+  const settled = proposal?.outcome !== undefined
+  if (!Number.isFinite(proposal?.at) || typeof turns?.values !== 'function') return undefined
+  const lastBy = (time) => {
+    let found
+    for (const location of turns.values()) {
+      const end = location?.end?.time
+      if (location?.status !== 'closed' || !Number.isFinite(end) || end > time) continue
+      if (found === undefined || end > found.end.time || (end === found.end.time && location.turn > found.turn)) found = location
+    }
+    return found
+  }
+  return (lastBy(proposal.at) ?? lastBy(settled ? proposal.settledAt ?? proposal.at : Infinity))?.turn
+}
+
+function deriveTurnsFromRows(rows) {
+  const turns = new Map()
+  const bounds = new Map()
+  for (const r of rows) {
+    if (!r || typeof r !== 'object') continue
+    if (r.kind === 'turn-tail' && r.turnInfo && Number.isInteger(r.turnInfo.turn)) {
+      turns.set(r.turnInfo.turn, r.turnInfo)
+      continue
+    }
+    if (!Number.isInteger(r.turn)) continue
+    let entry = bounds.get(r.turn)
+    if (!entry) {
+      entry = { turn: r.turn, minSeq: undefined, maxSeq: undefined, minTime: undefined, maxTime: undefined, closed: false }
+      bounds.set(r.turn, entry)
+    }
+    if (Number.isFinite(r.seq)) {
+      if (entry.minSeq === undefined || r.seq < entry.minSeq) entry.minSeq = r.seq
+      if (entry.maxSeq === undefined || r.seq > entry.maxSeq) entry.maxSeq = r.seq
+    }
+    if (Array.isArray(r.seqs)) {
+      for (const s of r.seqs) {
+        if (!Number.isFinite(s)) continue
+        if (entry.minSeq === undefined || s < entry.minSeq) entry.minSeq = s
+        if (entry.maxSeq === undefined || s > entry.maxSeq) entry.maxSeq = s
+      }
+    }
+    const ts = rowTime(r)
+    if (Number.isFinite(ts)) {
+      if (entry.minTime === undefined || ts < entry.minTime) entry.minTime = ts
+      if (entry.maxTime === undefined || ts > entry.maxTime) entry.maxTime = ts
+    }
+    if (r.kind === 'turn-tail') entry.closed = true
+  }
+  for (const entry of bounds.values()) {
+    if (turns.has(entry.turn)) continue
+    if (entry.minSeq === undefined && entry.maxSeq === undefined && entry.maxTime === undefined) continue
+    const startSeq = entry.minSeq ?? entry.maxSeq
+    const endSeq = entry.maxSeq ?? entry.minSeq
+    if (entry.closed) {
+      turns.set(entry.turn, {
+        turn: entry.turn,
+        status: 'closed',
+        ...(startSeq !== undefined ? { start: { seq: startSeq, ...(entry.minTime !== undefined ? { time: entry.minTime } : {}) } } : {}),
+        end: {
+          ...(endSeq !== undefined ? { seq: endSeq } : {}),
+          ...(entry.maxTime !== undefined ? { time: entry.maxTime } : {}),
+        },
+      })
+    } else if (startSeq !== undefined) {
+      turns.set(entry.turn, {
+        turn: entry.turn,
+        status: 'open',
+        start: { seq: startSeq, ...(entry.minTime !== undefined ? { time: entry.minTime } : {}) },
+      })
+    }
+  }
+  return turns
+}
+
+// Identifies closed turn numbers whose `turn-tail` row currently owns a visible
+// BTW or Learning card (including client-retained failed Learning answers) so
+// compaction never collapses/reorders rows across them and virtual scroll preserves
+// non-zero heights for them.
+export function visibleTurnTailSet(rows, roster, sessionId, knownTurns = null) {
+  if (!Array.isArray(rows) || !roster || !sessionId || roster.roomsById?.[sessionId]) return null
+  const bot = roster.byId?.[sessionId]
+  if (!bot) return null
+  const rawBtw = !roster?.ready ? null : roster.btwCards?.[bot.id]
+  const btwCards = Array.isArray(rawBtw) ? rawBtw.filter(card => card && card.partId === sessionId) : []
+  const onCurrentPart = currentPart(bot) === sessionId
+  const rawLearning = onCurrentPart && Array.isArray(roster.learning?.[bot.id]) ? roster.learning[bot.id] : []
+  const rawSettled = onCurrentPart && Array.isArray(roster.learningSettled?.[bot.id]) ? roster.learningSettled[bot.id] : []
+  const rawFailed = onCurrentPart ? failedLearningProposalsForBot(bot.id) : []
+  const learningCards = (rawLearning.length > 0 || rawSettled.length > 0 || rawFailed.length > 0)
+    ? mergeLearningProposals(rawLearning, rawSettled, rawFailed)
+    : []
+  if (btwCards.length === 0 && learningCards.length === 0) return null
+
+  const turns = (knownTurns && typeof knownTurns.values === 'function' && knownTurns.size > 0)
+    ? knownTurns
+    : deriveTurnsFromRows(rows)
+  const visible = new Set()
+  for (const card of btwCards) {
+    if (turns.size > 0) {
+      const owner = owningTurn(card, turns)
+      if (owner && turnClosed(owner) && Number.isInteger(owner.turn)) visible.add(owner.turn)
+      continue
+    }
+    const explicitTurn = Number.isInteger(card.turn) ? card.turn : (Number.isInteger(card.atTurn) ? card.atTurn : undefined)
+    if (explicitTurn !== undefined) visible.add(explicitTurn)
+    else return 'all'
+  }
+  for (const proposal of learningCards) {
+    if (turns.size > 0) {
+      const targetTurn = learningProposalTurn(proposal, turns)
+      if (targetTurn !== undefined) visible.add(targetTurn)
+      continue
+    }
+    if (Number.isInteger(proposal?.turn)) visible.add(proposal.turn)
+    else return 'all'
+  }
+  return visible.size > 0 ? visible : null
+}
+
+function isInvisible(r, classic, showThinking, visibleTurnTails = null) {
+  if (!r) return true
+  if (r.kind === 'turn-tail') {
+    if (visibleTurnTails === 'all') return false
+    return !(visibleTurnTails !== null && Number.isInteger(r.turn) && visibleTurnTails.has(r.turn))
+  }
   if (!classic && (r.kind === 'compaction' || r.kind === 'context')) return true
   if (!classic && r.kind === 'tool' && !walkCalls(r.block).some(c => { const n = toolName(c); return EVENT_TOOLS.has(n) || CARD_TOOLS.has(n) || isCua(n) })) return r.block?.kind === 'tool-result'
   return r.kind === 'assistant' && (r.texts?.length ?? 0) === 0 && (r.images?.length ?? 0) === 0 && !(showThinking && ((r.activity?.length ?? 0) > 0 || r.reasoning !== ''))
@@ -124,9 +249,10 @@ function collectRun(list, start, { gap = GAP_MS, skip, keep, match }) {
   return { run, bridged, lastTs, end: cur - 1 }
 }
 
-export function compactSessionRows(rows, { classic = false, roster = null, sessionId = '', showThinking = false, firstUnreadKey = null, separatorGapMs = GAP_MS } = {}) {
+export function compactSessionRows(rows, { classic = false, roster = null, sessionId = '', showThinking = false, firstUnreadKey = null, separatorGapMs = GAP_MS, turns = null } = {}) {
   if (!Array.isArray(rows) || rows.length === 0) return rows
-  const inv = r => isInvisible(r, classic, showThinking)
+  const visibleTurnTails = visibleTurnTailSet(rows, roster, sessionId, turns)
+  const inv = r => isInvisible(r, classic, showThinking, visibleTurnTails)
   const isUnread = r => firstUnreadKey !== null && r?.key === firstUnreadKey
   const hostFailure = sessionId ? roster?.byId?.[sessionId]?.failures?.[sessionId] : undefined
   const errOf = r => (hostFailure !== undefined && hostFailure.turn === r?.turn ? { ...r.error, ...hostFailure } : r?.error)
