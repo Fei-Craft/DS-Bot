@@ -630,12 +630,23 @@ test('P1-20: adapter steer race when Codex process just exited never silently co
   assert.deepEqual(live.flushedContext, stagedContext, 'flushedContext must stay intact for rollback')
   assert.equal(live.handedBefore, 'msg-prev', 'handedBefore must not be cleared on failed steer')
   assert.equal(live.events.some(ev => ev.type === 'error' && ev.error?.code === 'LOCAL_AGENT_EXIT'), true, 'adapter must receive LOCAL_AGENT_EXIT error')
+  assert.equal(engine.child, undefined, 'steer after exit must not respawn codex app-server')
+  assert.equal(engine.peer, undefined, 'steer after exit must keep peer undefined')
+
+  // Direct CodexEngine.prompt() on a dead or peerless thread must fail closed without respawning.
+  await assert.rejects(
+    () => engine.prompt(thread, [{ type: 'text', text: 'after exit' }]),
+    error => error?.code === 'LOCAL_AGENT_EXIT',
+  )
+  assert.equal(engine.child, undefined, 'prompt() on dead thread must not respawn codex app-server')
+  assert.equal(engine.peer, undefined)
 
   // Also simulate the exact race where canSteer() returned true just before gone() fired
-  // (peer disappeared right before steer() executes).
+  // (peer disappeared right before steer() executes, even before thread.dead flips).
   live.events.length = 0
   const origCanSteer = engine.canSteer.bind(engine)
   engine.canSteer = () => true
+  thread.dead = false
   thread.turnId = 'stale-turn-id'
   try {
     const raceResult = await adapter.sendInput(live, [{ type: 'text', text: 'mid-race steer' }], undefined, undefined, undefined, stagedContext, {
@@ -647,7 +658,10 @@ test('P1-20: adapter steer race when Codex process just exited never silently co
     assert.deepEqual(live.flushedContext, stagedContext)
     assert.equal(live.handedBefore, 'msg-prev')
     assert.equal(live.events.some(ev => ev.type === 'error' && ev.error?.code === 'LOCAL_AGENT_EXIT'), true)
+    assert.equal(engine.child, undefined, 'mid-race peerless steer must not respawn codex app-server')
+    assert.equal(engine.peer, undefined)
   } finally {
+    thread.dead = true
     engine.canSteer = origCanSteer
   }
 })
@@ -1053,5 +1067,47 @@ test('P2-15 review: warm forkSession tracks sideRequests for closeRoute/closeLiv
     cwdGate.resolve()
     assert.equal(await claudeP, undefined, 'Claude fork invalidated during cwdFor() must return undefined')
     assert.equal(records.has('child-cwd-claude'), false, 'Claude fork invalidated during cwdFor() must not saveRecord')
+
+    // 5a. Concurrent unsupported marking during cwdFor() skips spawning a cold Codex engine.
+    cwdGate = Promise.withResolvers()
+    cwdStarted = Promise.withResolvers()
+    const skipP = adapter.forkSession('parent-cwd-codex', 'child-cwd-skip')
+    await cwdStarted.promise
+    adapter.forkUnsupportedRoutes.add(codexRoute)
+    cwdGate.resolve()
+    assert.equal(await skipP, undefined)
+    assert.equal(spawnCount, 0, 'cold Codex fork must re-check isForkUnsupported after cwdFor() before spawning')
+
+    // 5b. closeRoute() clears forkUnsupportedRoutes and an aborted/invalidated in-flight fork cannot re-poison it.
+    await adapter.closeRoute(codexRoute, 'profile switched')
+    assert.equal(adapter.isForkUnsupported(codexRoute), false, 'closeRoute must clear forkUnsupportedRoutes')
+    let forkStarted = Promise.withResolvers()
+    let forkGate = Promise.withResolvers()
+    const adapter2 = new LocalAgentAdapter({
+      customAgents: () => [],
+      findExecutable: () => '/bin/cli',
+      spawnEngine: () => ({
+        forkSupported: undefined,
+        async fork() {
+          forkStarted.resolve()
+          await forkGate.promise
+          this.forkSupported = false
+          return undefined
+        },
+        async close() { forkGate.resolve() },
+      }),
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => cwd,
+      probeCwd: () => cwd,
+      toolsFor: () => [],
+    })
+    t.after(() => adapter2.dispose())
+    const staleForkP = adapter2.forkSession('parent-cwd-codex', 'child-stale-poison', { cwd })
+    await forkStarted.promise
+    await adapter2.closeRoute(codexRoute, 'switched to newer codex profile')
+    assert.equal(await staleForkP, undefined)
+    assert.equal(adapter2.isForkUnsupported(codexRoute), false, 'invalidated in-flight fork must not re-poison forkUnsupportedRoutes')
   }
 })

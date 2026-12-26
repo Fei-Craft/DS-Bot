@@ -887,6 +887,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       cancelRouteMaintains()
       this.dropModelCache(route)
       this.dropWindows(route)
+      this.forkUnsupportedRoutes.delete(route)
       const matching = [...this.live.values()].filter(live => live.route === route)
       // Synchronously revoke dispatch eligibility and detach every matching live
       // before any closeLive runs engineInUse() or awaits worker exit, so a slow
@@ -2215,6 +2216,10 @@ export class LocalAgentAdapter extends LlmAdapter {
       const routeReady = liveReady?.route ?? recordReady?.route
       const cliIdReady = liveReady?.cliSessionId ?? recordReady?.cliSessionId
       if (routeReady !== route || cliIdReady !== sourceCliId || specReady === undefined) return undefined
+      if (this.isForkUnsupported(route) || liveReady?.engine?.forkSupported === false) {
+        this.forkUnsupportedRoutes.add(route)
+        return undefined
+      }
     }
     const resolvedModel = model ?? liveReady?.model ?? recordReady?.model
     if (specReady.kind === 'codex') {
@@ -2244,8 +2249,9 @@ export class LocalAgentAdapter extends LlmAdapter {
           model: resolvedModel,
           review: this.deps.reviewFor?.(toId) === true,
         })
+        if (request.controller.signal.aborted || isRouteInvalidated()) return undefined
         if (engine.forkSupported === false) this.forkUnsupportedRoutes.add(route)
-        if (!forked?.cliSessionId || request.controller.signal.aborted || isRouteInvalidated()) return undefined
+        if (!forked?.cliSessionId) return undefined
         this.deps.saveRecord(toId, {
           route,
           cliSessionId: forked.cliSessionId,
@@ -4252,6 +4258,13 @@ export class LocalAgentAdapter extends LlmAdapter {
         return enqueue(blocks)
       }
       if (flushedContext !== undefined && flushedContext.length > 0) live.flushedContext = flushedContext
+      if (live.engineSession?.dead === true) {
+        live.turnConfirmed = false
+        live.dispatched = false
+        const exitError = live.closeFailure?.error ?? new LlmError(`${live.spec.name} session closed`, 'LOCAL_AGENT_EXIT')
+        live.push({ type: 'error', error: exitError })
+        return Promise.resolve({ started: false, queued: false })
+      }
       // Steering lands on a turn that is still running. When the CLI finished the
       // turn behind a card — the usual case for an answer that arrives late — the
       // steer has nothing to land on, and dropping it leaves the user's answer
@@ -4312,6 +4325,13 @@ export class LocalAgentAdapter extends LlmAdapter {
           return enqueue(recoveryBlocks ?? blocks)
         }
         if (live.dead || signal?.aborted || this.disposed || this.closingRoutes.has(live.route)) {
+          return Promise.resolve({ started: false, queued: false })
+        }
+        if (error?.code === 'LOCAL_AGENT_EXIT' || live.engineSession?.dead === true) {
+          const exitError = error instanceof LlmError
+            ? error
+            : toLlmError(error ?? live.closeFailure?.error ?? new LlmError(`${live.spec.name} session closed`, 'LOCAL_AGENT_EXIT'), live)
+          live.push({ type: 'error', error: exitError })
           return Promise.resolve({ started: false, queued: false })
         }
         return recover()

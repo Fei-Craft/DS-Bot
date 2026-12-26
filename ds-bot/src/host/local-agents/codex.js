@@ -519,6 +519,7 @@ export class CodexEngine {
         // thread/resume takes the same params, plus the thread id. The instructions it
         // was started with stay: they are not sent again here.
         await peer.request('thread/resume', { threadId: thread.threadId, ...params }, { timeout: 30_000 })
+        thread.peer = peer
         thread.cwd = cwd
         thread.resumed = true
         return thread
@@ -536,6 +537,7 @@ export class CodexEngine {
     const resolvedInstructions = typeof instructions === 'function' ? instructions() : instructions
     const reply = await peer.request('thread/start', { ...params, ...(resolvedInstructions ? { developerInstructions: resolvedInstructions } : {}), ...(ephemeral ? { ephemeral: true } : {}) }, { timeout: 120_000 })
     thread.threadId = reply?.thread?.id ?? reply?.threadId
+    thread.peer = peer
     thread.cwd = cwd
     thread.resumed = false
     thread.awaitingFirstPrompt = false
@@ -637,13 +639,26 @@ export class CodexEngine {
     }
   }
 
+  threadDetached(thread) {
+    return thread?.dead === true
+      || thread?.forgotten === true
+      || (thread?.peer !== undefined && this.peer !== thread.peer)
+  }
+
   async prompt(thread, blocks, { signal, effort, onBeforeSend, onDispatch, beforeDispatch } = {}) {
     signal?.throwIfAborted()
+    if (this.threadDetached(thread)) {
+      throw Object.assign(new Error(`${this.engine.name} session closed`), { code: 'LOCAL_AGENT_EXIT' })
+    }
     beforeDispatch?.()
     await this.waitForInterrupt(thread, signal)
+    signal?.throwIfAborted()
+    if (this.threadDetached(thread)) {
+      throw Object.assign(new Error(`${this.engine.name} session closed`), { code: 'LOCAL_AGENT_EXIT' })
+    }
     const peer = await this.ensure()
     signal?.throwIfAborted()
-    if (thread.dead === true || thread.forgotten === true) {
+    if (this.threadDetached(thread) || (thread.peer !== undefined && peer !== thread.peer)) {
       throw Object.assign(new Error(`${this.engine.name} session closed`), { code: 'LOCAL_AGENT_EXIT' })
     }
     beforeDispatch?.(true)
@@ -715,7 +730,7 @@ export class CodexEngine {
   // a refused steer must reach the adapter: it starts a turn of its own instead of
   // dropping the user's answer. A thread with no live turn cannot be steered at all.
   canSteer(thread) {
-    return thread?.turnId !== undefined && thread.dead !== true && this.peer !== undefined
+    return thread?.turnId !== undefined && !this.threadDetached(thread) && this.peer !== undefined
   }
 
   activateTurn(thread, turnId) {
@@ -793,7 +808,7 @@ export class CodexEngine {
   async steer(thread, input, { signal, beforeDispatch } = {}) {
     signal?.throwIfAborted()
     beforeDispatch?.()
-    if (this.peer === undefined || thread?.dead === true) {
+    if (this.peer === undefined || this.threadDetached(thread)) {
       throw Object.assign(new Error(`${this.engine.name} exited`), { code: 'LOCAL_AGENT_EXIT' })
     }
     const expectedTurnId = thread?.turnId
@@ -802,7 +817,7 @@ export class CodexEngine {
     signal?.throwIfAborted()
     beforeDispatch?.(true)
     const peer = this.peer
-    if (peer === undefined || thread?.dead === true) {
+    if (peer === undefined || this.threadDetached(thread)) {
       throw Object.assign(new Error(`${this.engine.name} exited`), { code: 'LOCAL_AGENT_EXIT' })
     }
     await peer.request('turn/steer', { threadId: thread.threadId, expectedTurnId, input: codexInput(blocks) }, { timeout: 15_000 })
