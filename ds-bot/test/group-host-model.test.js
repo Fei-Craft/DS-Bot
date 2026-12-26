@@ -537,3 +537,117 @@ test('fresh group-member part whose selectSessionModel transiently fails records
   assert.equal(woken.id, freshId)
   assert.equal(applied.includes(`${freshId}:deepseek/v4-pro`), true, 'next wake must heal failed fresh-part selectModel via sessionRetry')
 })
+
+test('session-scoped retryModel waits for an overlapping applyModel pass to update the group session instead of returning early on stale model', async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-group-retry-apply-barrier-')))
+  const home = join(root, 'bot')
+  mkdirSync(home, { recursive: true })
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  const ctx = fakeContext()
+  let sessions = 0
+  let groupMemberSid
+  let failGroupProOnce = true
+  let holdRetryResolveInfo = false
+  let releaseRetryResolveInfo
+  let holdDmSelect = false
+  let dmSelectEntered
+  let releaseDmSelect
+  const selected = []
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'deepseek' }],
+      listModels: async () => [
+        { id: 'v4-flash', name: 'v4-flash' },
+        { id: 'v4-pro', name: 'v4-pro' },
+        { id: 'v4-max', name: 'v4-max' },
+      ],
+      resolveModelInfo: async (_provider, model) => {
+        if (holdRetryResolveInfo && model === 'v4-pro') {
+          holdRetryResolveInfo = false
+          await new Promise(resolve => { releaseRetryResolveInfo = resolve })
+        }
+        return {}
+      },
+    },
+    workspaceRegistry: {
+      get: id => (id === 'w1' ? { id: 'w1', path: home } : undefined),
+      resolveByPath: async () => undefined,
+      create: async path => ({ id: 'w1', path }),
+      archiveSession: async () => {},
+    },
+    sessionController: {
+      create: async () => ({ sessionId: `s${++sessions}` }),
+      resolveAgent: async sessionId => ({ agent: { id: sessionId, session: { id: sessionId }, followup() {} } }),
+      selectModel: async ({ sessionId, provider, model }) => {
+        if (failGroupProOnce && sessionId === groupMemberSid && model === 'v4-pro') {
+          failGroupProOnce = false
+          throw new Error('transient group lock on v4-pro')
+        }
+        if (holdDmSelect && sessionId === 'b') {
+          holdDmSelect = false
+          dmSelectEntered?.()
+          await new Promise(resolve => { releaseDmSelect = resolve })
+        }
+        selected.push(`${sessionId}:${provider}/${model}`)
+      },
+    },
+    sessionTitle: { rename: async () => {} },
+    sessions: { flush: async () => {} },
+  })
+  const rt = createRuntime(ctx, { home })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await rt.load()
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  groupMemberSid = (await rt.ensureGroupMemberSession(room, rt.botOf('b'))).id
+
+  // (a) Group session fails transiently on v4-pro so sessionRetry holds a pending retry.
+  await rt.updateBot('b', { model: 'deepseek/v4-pro', effort: undefined })
+  assert.equal(selected.filter(s => s.startsWith(`${groupMemberSid}:`)).at(-1), `${groupMemberSid}:deepseek/v4-flash`)
+
+  // Start session-scoped retryModel('b', groupMemberSid) and pause it mid-flight on resolveModelInfo
+  // (after capturing expectedWriteGen, before selectSessionModel).
+  rt.botOf('b').effort = 'high'
+  holdRetryResolveInfo = true
+  let retryResolved = false
+  const retryP = rt.retryModel('b', groupMemberSid).then(() => { retryResolved = true })
+  while (releaseRetryResolveInfo === undefined) await new Promise(resolve => setImmediate(resolve))
+
+  // Concurrently run Bot-wide applyModel (e.g. from updateBot or turn/start retryModel('b'))
+  // which advances writeGeneration(groupMemberSid) up front and blocks on slow DM session 'b'.
+  holdDmSelect = true
+  const dmEnteredP = new Promise(resolve => { dmSelectEntered = resolve })
+  const applyP = rt.applyModel(rt.botOf('b'), { force: true })
+  await dmEnteredP
+
+  // Resume retryModel while applyModel is still stuck on slow DM 'b' (groupMemberSid still on v4-flash!).
+  releaseRetryResolveInfo()
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(selected.filter(s => s.startsWith(`${groupMemberSid}:`)).at(-1), `${groupMemberSid}:deepseek/v4-flash`)
+  assert.equal(retryResolved, false, 'retryModel barrier must NOT resolve early while applyModel has not yet switched groupMemberSid')
+
+  // Release slow DM 'b' -> applyModel updates groupMemberSid to v4-pro -> retryModel resolves after!
+  releaseDmSelect()
+  await Promise.all([applyP, retryP])
+  assert.equal(selected.filter(s => s.startsWith(`${groupMemberSid}:`)).at(-1), `${groupMemberSid}:deepseek/v4-pro`)
+
+  // (b) Even when sessionRetry is empty, a concurrent updateBot/applyModel pass stuck on slow DM 'b'
+  //     must still make retryModel('b', groupMemberSid) wait until groupMemberSid switches to v4-max.
+  holdDmSelect = true
+  releaseDmSelect = undefined
+  const dmEntered2P = new Promise(resolve => { dmSelectEntered = resolve })
+  const updateP = rt.updateBot('b', { model: 'deepseek/v4-max' })
+  await dmEntered2P
+
+  let barrier2Resolved = false
+  const barrier2P = rt.retryModel('b', groupMemberSid).then(() => { barrier2Resolved = true })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(selected.filter(s => s.startsWith(`${groupMemberSid}:`)).at(-1), `${groupMemberSid}:deepseek/v4-pro`)
+  assert.equal(barrier2Resolved, false, 'retryModel barrier must wait for in-flight updateBot/applyModel to update groupMemberSid')
+
+  releaseDmSelect()
+  await Promise.all([updateP, barrier2P])
+  assert.equal(selected.filter(s => s.startsWith(`${groupMemberSid}:`)).at(-1), `${groupMemberSid}:deepseek/v4-max`)
+})

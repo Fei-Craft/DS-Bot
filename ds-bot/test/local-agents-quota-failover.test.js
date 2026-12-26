@@ -7355,3 +7355,376 @@ test('concurrent idle switches, ended suspended non-ACP live, pinned retry failo
     }
   }
 })
+
+test('drain case error prioritizes same-stream post-switch self-retry ahead of foreign queued handoffs in strict FIFO order', async () => {
+  // Cover both:
+  // (a) same-model cross-account switch hitting LOCAL_AGENT_QUOTA on old account, and
+  // (b) model switch hitting a non-quota error after partial Turn 1 output.
+  for (const mode of ['quota-account-switch', 'non-quota-partial-model-switch']) {
+    const home = mkdtempSync(join(tmpdir(), `dsb-p1-1-error-fifo-${mode}-`))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const executionOrder = []
+    let oldSession
+    const oldTurnResumed = Promise.withResolvers()
+    const releaseOldTurnError = Promise.withResolvers()
+    const sid = `p1-1-error-fifo-${mode}-sess`
+    const targetRoute = mode === 'quota-account-switch' ? 'local-claude-code@work' : 'local-claude-code'
+    const targetModel = mode === 'quota-account-switch' ? 'claude-sonnet-4-6' : 'claude-opus-4-6'
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      callBatchWindowMs: 0,
+      idleCloseMs: 60_000,
+      idleSessionCloseMs: 60_000,
+      profiles: () => [{ id: 'work', name: 'Work', baseRoute: 'local-claude-code' }],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/claude',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session, blocks) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          const text = Array.isArray(blocks) ? blocks.map(b => b.text ?? '').join('\n') : String(blocks ?? '')
+          if (route === 'local-claude-code' && model === 'claude-sonnet-4-6') {
+            oldSession = session
+            session.push({ type: 'call', name: 'approve_agent_action', args: { step: 1 }, dshCallId: 'ef_call_1' })
+            return
+          }
+          const tag = /prompt2-second/.test(text) ? 'prompt2' : /prompt1-first/.test(text) ? 'prompt1' : text
+          executionOrder.push(`${route}:${model}:${tag}`)
+          session.push({ type: 'text', text: `ok:${route}:${model}:${tag}` })
+          session.push({ type: 'done' })
+        })
+        eng.canSteer = () => true
+        eng.steer = async () => {}
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-claude-code', 'local-claude-code@work'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: id => records.get(id),
+      saveRecord: (id, rec) => records.set(id, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const m1 = { id: 'ef1', role: 'user', content: [{ type: 'text', text: 'start on old' }] }
+      const s0Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-sonnet-4-6',
+        messages: [m1],
+      }))
+      await waitUntil(() => adapter.live.get(sid) !== undefined && oldSession !== undefined, 'live1 ready')
+      const live1 = adapter.live.get(sid)
+      live1.pending.set('ef_call_1', {
+        name: 'approve_agent_action',
+        resolve: () => {
+          oldTurnResumed.resolve()
+          void releaseOldTurnError.promise.then(() => {
+            if (mode === 'quota-account-switch') {
+              oldSession.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
+            } else {
+              oldSession.push({ type: 'text', text: 'partial-old-' })
+              oldSession.push({ type: 'error', error: new Error('old CLI transient crash') })
+            }
+          })
+        },
+      })
+      await s0Promise
+      assert.equal(live1.state, 'suspended')
+
+      // Stream 1 resolves ef_call_1 AND brings prompt1 targeting the new route/model.
+      const t1 = { id: 'eft1', role: 'tool', toolCallId: 'ef_call_1', content: [{ type: 'text', text: '{"decision":"allow"}' }] }
+      const p1Msg = { id: 'efp1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'prompt1-first' }] }
+      const s1Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: targetRoute,
+        model: targetModel,
+        messages: [m1, t1, p1Msg],
+      }))
+      await oldTurnResumed.promise
+      await waitUntil(() => live1.queue.length === 1 && live1.drainOwner !== undefined, 'Stream 1 owns drain with entry0 queued')
+      assert.equal(live1.queue[0].handoff, undefined, 'Stream 1 own post-switch prompt1 must be head without handoff')
+
+      // Stream 2 arrives behind Stream 1 with prompt2 (foreign handoff entry1).
+      const p2Msg = { id: 'efp2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'prompt2-second' }] }
+      const s2Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: targetRoute,
+        model: targetModel,
+        messages: [m1, t1, p1Msg, p2Msg],
+      }))
+      await waitUntil(() => live1.queue.length === 2 && live1.queue[1].handoff !== undefined, 'Stream 2 foreign handoff queued behind entry0')
+
+      // Trigger the old turn's error -> Stream 1 must self-retry prompt1 FIRST and forward prompt2 SECOND!
+      releaseOldTurnError.resolve()
+      const [chunks1, chunks2] = await Promise.race([
+        Promise.all([s1Promise, s2Promise]),
+        sleep(2_000).then(() => { throw new Error(`FIFO error handoff hung (${mode})`) }),
+      ])
+      const text1 = chunks1.filter(c => c.type === 'text-delta').map(c => c.text).join('')
+      const text2 = chunks2.filter(c => c.type === 'text-delta').map(c => c.text).join('')
+      assert.match(text1, new RegExp(`ok:${targetRoute}:${targetModel}:prompt1`))
+      assert.equal(text2, `ok:${targetRoute}:${targetModel}:prompt2`)
+      assert.deepEqual(
+        executionOrder,
+        [`${targetRoute}:${targetModel}:prompt1`, `${targetRoute}:${targetModel}:prompt2`],
+        `prompt1 must execute before prompt2 in strict FIFO order (${mode})`,
+      )
+      if (mode === 'quota-account-switch') {
+        assert.equal(pool.isCoolingDown('local-claude-code', { model: 'claude-sonnet-4-6' }), true, 'old route must stay cooled down')
+        assert.equal(pool.isCoolingDown('local-claude-code@work', { model: 'claude-sonnet-4-6' }), false, 'target route must remain healthy')
+      }
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+})
+
+test('isReplacingAcpTurn does not close suspended ACP live while a concurrent sibling stream holds a claim', async () => {
+  // (a) Stream B (tool continuation on M1) is paused inside openLiveSession while Stream A
+  //     arrives with a human steer on M2: Stream A must NOT kill live1 with activeStreams === 2;
+  //     Stream B finishes without LOCAL_AGENT_EXIT and wakes Stream A onto M2.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-p2-1-acp-steer-sibling-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    let m1Session
+    const sid = 'p2-1-acp-steer-sibling-sess'
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      callBatchWindowMs: 0,
+      idleCloseMs: 60_000,
+      idleSessionCloseMs: 60_000,
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session, blocks) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          const text = Array.isArray(blocks) ? blocks.map(b => b.text ?? '').join('\n') : String(blocks ?? '')
+          if (model === 'gemini-4-neon') {
+            m1Session = session
+            session.push({ type: 'call', name: 'approve_agent_action', args: { act: 'run' }, dshCallId: 'acp_sib_1' })
+            return
+          }
+          session.push({ type: 'text', text: `m2-ok:${model}:${text.includes('human steer') ? 'steered' : 'other'}` })
+          session.push({ type: 'done' })
+        })
+        eng.canSteer = () => true
+        eng.cancel = () => {}
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-antigravity'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: id => records.get(id),
+      saveRecord: (id, rec) => records.set(id, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const m1 = { id: 'as1', role: 'user', content: [{ type: 'text', text: 'start acp' }] }
+      const s0Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [m1],
+      }))
+      await waitUntil(() => adapter.live.get(sid) !== undefined && m1Session !== undefined, 'live1 ready')
+      const live1 = adapter.live.get(sid)
+      live1.pending.set('acp_sib_1', {
+        name: 'approve_agent_action',
+        resolve: () => {
+          m1Session.push({ type: 'text', text: 'sibling-b-m1-done' })
+          m1Session.push({ type: 'done' })
+        },
+      })
+      await s0Promise
+      assert.equal(live1.state, 'suspended')
+
+      // Pause Stream B inside openLiveSession while holding live1.activeStreams === 1.
+      const streamBInOpen = Promise.withResolvers()
+      const releaseStreamBOpen = Promise.withResolvers()
+      const origOpen = adapter.openLiveSession.bind(adapter)
+      let pausedB = false
+      adapter.openLiveSession = async (targetLive, s, opts, extra) => {
+        if (!pausedB && targetLive === live1 && opts.model === 'gemini-4-neon') {
+          pausedB = true
+          streamBInOpen.resolve()
+          await releaseStreamBOpen.promise
+        }
+        return origOpen(targetLive, s, opts, extra)
+      }
+
+      const t1 = { id: 'ast1', role: 'tool', toolCallId: 'acp_sib_1', content: [{ type: 'text', text: '{"decision":"allow"}' }] }
+      const streamBPromise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [m1, t1],
+      }))
+      await streamBInOpen.promise
+
+      // Stream A arrives concurrently with a human steer on M2 -> must park instead of killing live1!
+      const streamAPromise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [m1, { id: 'as2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'human steer on m2' }] }],
+      }))
+      await waitUntil(() => live1.queue.length === 1, 'Stream A parked as handoff while Stream B holds live1')
+      await sleep(15)
+      assert.equal(live1.dead, false, 'isReplacingAcpTurn must NOT close live1 while Stream B holds an active claim')
+
+      // Release Stream B -> must finish without LOCAL_AGENT_EXIT and wake Stream A onto M2!
+      releaseStreamBOpen.resolve()
+      const [chunksB, chunksA] = await Promise.race([
+        Promise.all([streamBPromise, streamAPromise]),
+        sleep(2_000).then(() => { throw new Error('concurrent ACP steer + sibling continuation hung') }),
+      ])
+      assert.equal(chunksB.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'sibling-b-m1-done')
+      assert.equal(chunksA.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'm2-ok:claude-opus-4-6-thinking:steered')
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+
+  // (b) Stream B (non-steer post-switch stream NOT resolving pending) is paused in openLiveSession while
+  //     Stream A (human steer on M2) arrives and parks with interruptAcpSwitch: true. When Stream B
+  //     resumes and also parks (dropping activeStreams to 0), Stream A must wake immediately, cancel
+  //     live1, run on M2, and wake Stream B with zero deadlock or LOCAL_AGENT_EXIT.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-p2-1-acp-steer-both-park-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    let m1Session
+    const sid = 'p2-1-acp-steer-both-park-sess'
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      callBatchWindowMs: 0,
+      idleCloseMs: 60_000,
+      idleSessionCloseMs: 60_000,
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session, blocks) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          const text = Array.isArray(blocks) ? blocks.map(b => b.text ?? '').join('\n') : String(blocks ?? '')
+          if (model === 'gemini-4-neon') {
+            m1Session = session
+            session.push({ type: 'call', name: 'approve_agent_action', args: {}, dshCallId: 'acp_bp_1' })
+            return
+          }
+          session.push({ type: 'text', text: `bp:${model}:${text.includes('steer-A') ? 'A' : 'B'}` })
+          session.push({ type: 'done' })
+        })
+        eng.canSteer = () => true
+        eng.cancel = () => {}
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-antigravity'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: id => records.get(id),
+      saveRecord: (id, rec) => records.set(id, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const m1 = { id: 'bp1', role: 'user', content: [{ type: 'text', text: 'start' }] }
+      const s0Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [m1],
+      }))
+      await waitUntil(() => adapter.live.get(sid) !== undefined && m1Session !== undefined, 'live1 ready')
+      const live1 = adapter.live.get(sid)
+      live1.pending.set('acp_bp_1', { name: 'approve_agent_action', resolve: () => {} })
+      await s0Promise
+
+      const streamBInOpen = Promise.withResolvers()
+      const releaseStreamBOpen = Promise.withResolvers()
+      const origOpen = adapter.openLiveSession.bind(adapter)
+      let pausedB = false
+      adapter.openLiveSession = async (targetLive, s, opts, extra) => {
+        if (!pausedB && targetLive === live1 && opts.model === 'claude-sonnet-4-6') {
+          pausedB = true
+          streamBInOpen.resolve()
+          await releaseStreamBOpen.promise
+        }
+        return origOpen(targetLive, s, opts, extra)
+      }
+
+      // Stream B (non-steer message targeting claude-sonnet-4-6) pauses in openLiveSession.
+      const streamBPromise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'claude-sonnet-4-6',
+        messages: [m1, { id: 'bp2', role: 'user', content: [{ type: 'text', text: 'bot-note-B' }] }],
+      }))
+      await streamBInOpen.promise
+
+      // Stream A (human steer targeting claude-opus-4-6-thinking) parks instead of closing live1 while B is opening.
+      const streamAPromise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [m1, { id: 'bp3', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'steer-A' }] }],
+      }))
+      await waitUntil(() => live1.queue.length === 1 && live1.queue[0].interruptAcpSwitch === true, 'Stream A parked with interruptAcpSwitch')
+      assert.equal(live1.dead, false)
+
+      // Release Stream B -> B also parks (activeStreams -> 0) -> wakes Stream A -> both succeed!
+      releaseStreamBOpen.resolve()
+      const [chunksA, chunksB] = await Promise.race([
+        Promise.all([streamAPromise, streamBPromise]),
+        sleep(2_000).then(() => { throw new Error('concurrent ACP steer + non-steer switch deadlocked') }),
+      ])
+      assert.equal(chunksA.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'bp:claude-opus-4-6-thinking:A')
+      assert.equal(chunksB.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'bp:claude-sonnet-4-6:B')
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+})

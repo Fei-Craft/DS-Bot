@@ -1661,14 +1661,50 @@ export function install(rt) {
     }
   }
 
+  // Tracks in-flight applyModel passes per bot until their own + group session
+  // selection loops complete so concurrent session-scoped retryModel(botId, sessionId)
+  // barriers never return early while a group session still points at the old model.
+  // botId -> Set<{ promise: Promise<void>, covers: (sessionId: string) => boolean }>
+  const inFlightApplyModels = new Map()
+  const waitForInFlightApplyModels = async (botId, sessionId) => {
+    const active = inFlightApplyModels.get(botId)
+    if (active === undefined || active.size === 0) return false
+    const matching = []
+    for (const entry of active) {
+      if (sessionId === undefined || entry.covers(sessionId)) matching.push(entry.promise)
+    }
+    if (matching.length === 0) return false
+    await Promise.allSettled(matching)
+    return true
+  }
+
   // `force` re-selects even when the record says it is applied: the composer's own
   // model picker can move the Session without telling this plugin. `forceSessions` does
   // the same for the named Sessions only, which is how a retry touches nothing else
   // (#2002 review).
   async function applyModel(bot, { force = false, forceSessions, syncGroups = true, modelScope = { cwd: bot.workDir }, movingFolder = false } = {}) {
     if (llm() === undefined || readOnly()) return undefined
+    let coveredSessions = null
+    const applyDone = Promise.withResolvers()
+    const inFlightEntry = {
+      promise: applyDone.promise,
+      covers: sid => coveredSessions === null || coveredSessions.has(sid),
+    }
+    let botSet = inFlightApplyModels.get(bot.id)
+    if (botSet === undefined) inFlightApplyModels.set(bot.id, botSet = new Set())
+    botSet.add(inFlightEntry)
+    let applySettled = false
+    const settleInFlightApply = () => {
+      if (applySettled) return
+      applySettled = true
+      botSet.delete(inFlightEntry)
+      if (botSet.size === 0) inFlightApplyModels.delete(bot.id)
+      applyDone.resolve()
+    }
+    try {
     const ref = await desiredModel(bot)
     if (ref === undefined) {
+      settleInFlightApply()
       if (syncGroups) await syncBotRooms(bot.id)
       return ref
     }
@@ -1682,6 +1718,12 @@ export function install(rt) {
     const groups = rt.groupSessionsOf(bot.id)
     // A Session of a group this Bot left, or a part moved on to a fresh one, owes nothing.
     pruneSessionRetries(bot.id, new Set([...own, ...groups]))
+    if (!ownChanged && !force && forceSessions !== undefined) {
+      coveredSessions = new Set(forceSessions)
+      for (const [sid, rec] of sessionRetry) {
+        if (rec.botId === bot.id) coveredSessions.add(sid)
+      }
+    }
     // Invalidate any in-flight session-scoped retryModel pass before awaiting new routes.
     if (ownChanged || force || forceSessions !== undefined) {
       for (const sessionId of [...own, ...groups]) {
@@ -1800,6 +1842,9 @@ export function install(rt) {
         rt.warn('ds-bot: model for %s in a group not applied: %s', bot.name, error)
       }
     }
+    // All own + group session selection writes for this pass have settled;
+    // release waiting retryModel barriers before post-write hooks (releaseKickoff / syncBotRooms).
+    settleInFlightApply()
     if (failure !== undefined) throw failure
     if (llm() === undefined || readOnly()) return ref
     if (ownChanged && !currentMissed) {
@@ -1815,6 +1860,9 @@ export function install(rt) {
     }
     if (ownChanged && syncGroups) await syncBotRooms(bot.id)
     return ref
+    } finally {
+      settleInFlightApply()
+    }
   }
 
   async function isSessionOnProvider(sessionId, provider) {
@@ -2239,78 +2287,117 @@ export function install(rt) {
   async function retryModel(botId, sessionId) {
     if (readOnly() || botId === undefined) return
     if (sessionId !== undefined) {
-      const record = sessionRetry.get(sessionId)
-      if (record === undefined) return
-      const bot = state.bots?.[botId]
-      if (bot === undefined) {
-        clearBotRetries(botId)
-        return
-      }
-      if (record.botId !== botId || llm() === undefined) return
-      let expectedWriteGen = writeGenerationOf(sessionId)
-      const startModel = bot.model
-      const startEffort = bot.effort
-      const stillCurrent = () => llm() !== undefined
-        && !readOnly()
-        && state.bots?.[botId] === bot
-        && sessionRetry.get(sessionId) === record
-        && writeGenerationOf(sessionId) === expectedWriteGen
-        && bot.model === startModel
-        && bot.effort === startEffort
-      const ref = await desiredModel(bot).catch(() => undefined)
-      if (ref === undefined || !stillCurrent()) return
-      const owner = rt.groupOwners?.get(sessionId)
-      const task = owner === undefined ? taskOfSession(bot, sessionId) : undefined
-      const taskRoomId = owner === undefined ? (rt.taskOwners?.get(sessionId)?.roomId ?? task?.roomId) : undefined
-      const fallback = owner !== undefined
-        ? { cwd: rt.workDirOf?.(owner) }
-        : task?.workDir !== undefined
-          ? { cwd: task.workDir ?? undefined }
-          : taskRoomId !== undefined
-            ? { cwd: rt.workDirOf?.({ botId: bot.id, roomId: taskRoomId }) }
-            : { cwd: bot.workDir }
-      let sessionForced = record.force === true
-      try {
-        const picked = await botSessionRoute(bot, ref, sessionId, fallback)
-        if (picked === undefined || !stillCurrent()) return
-        sessionForced ||= await needsEffortReset(sessionId, ref, picked.modelScope)
-        if (!stillCurrent()) return
-        const applied = sessionSelections.get(sessionId)
-        if (!sessionForced && applied !== undefined && sameSelection(applied, picked.route)) {
-          settleSessionRetry(sessionId, false)
+      const MAX_RETRY_MODEL_PASSES = 8
+      for (let attempt = 0; attempt < MAX_RETRY_MODEL_PASSES; attempt += 1) {
+        if (readOnly() || llm() === undefined) return
+        const bot = state.bots?.[botId]
+        if (bot === undefined) {
+          clearBotRetries(botId)
           return
         }
-        let admitted = false
-        await selectSessionModel(sessionId, picked.route, {
-          force: sessionForced,
-          modelScope: picked.modelScope,
-          guard: () => {
-            if (!stillCurrent()) return false
-            admitted = true
-            return true
-          },
-          onWriteGeneration: (prevGen, nextGen) => {
-            if (expectedWriteGen === prevGen) expectedWriteGen = nextGen
-          },
-        })
-        if (!admitted || llm() === undefined || readOnly()) return
-        if (stillCurrent()) settleSessionRetry(sessionId, sessionForced)
-      } catch (error) {
-        if (!stillCurrent()) return
-        if (isMissingSessionError(error)) {
-          sessionRetry.delete(sessionId)
-          if (sessionId === rt.chatOf?.(bot.id)) {
-            bot.sessionMissing = sessionId
-            rt.warn('ds-bot: the Session of %s is gone; a new session can replace it: %s', bot.name, sessionId)
-            if (!readOnly()) await rt.save().catch(() => {})
-          } else {
-            goneParts.add(sessionId)
-            rt.warn('ds-bot: Session %s for %s no longer exists; stopped retrying model selection: %s', sessionId, bot.name, error)
+        const record = sessionRetry.get(sessionId)
+        if (record === undefined) {
+          const waited = await waitForInFlightApplyModels(botId, sessionId)
+          if (waited) continue
+          return
+        }
+        if (record.botId !== botId) return
+        let expectedWriteGen = writeGenerationOf(sessionId)
+        const startModel = bot.model
+        const startEffort = bot.effort
+        const stillCurrent = () => llm() !== undefined
+          && !readOnly()
+          && state.bots?.[botId] === bot
+          && sessionRetry.get(sessionId) === record
+          && writeGenerationOf(sessionId) === expectedWriteGen
+          && bot.model === startModel
+          && bot.effort === startEffort
+        const handleSuperseded = async () => {
+          if (readOnly() || llm() === undefined || state.bots?.[botId] !== bot) return false
+          const waited = await waitForInFlightApplyModels(botId, sessionId)
+          if (waited) return true
+          return sessionRetry.get(sessionId) !== undefined
+            && (writeGenerationOf(sessionId) !== expectedWriteGen || bot.model !== startModel || bot.effort !== startEffort)
+        }
+        const ref = await desiredModel(bot).catch(() => undefined)
+        if (!stillCurrent()) {
+          if (await handleSuperseded()) continue
+          return
+        }
+        if (ref === undefined) return
+        const owner = rt.groupOwners?.get(sessionId)
+        const task = owner === undefined ? taskOfSession(bot, sessionId) : undefined
+        const taskRoomId = owner === undefined ? (rt.taskOwners?.get(sessionId)?.roomId ?? task?.roomId) : undefined
+        const fallback = owner !== undefined
+          ? { cwd: rt.workDirOf?.(owner) }
+          : task?.workDir !== undefined
+            ? { cwd: task.workDir ?? undefined }
+            : taskRoomId !== undefined
+              ? { cwd: rt.workDirOf?.({ botId: bot.id, roomId: taskRoomId }) }
+              : { cwd: bot.workDir }
+        let sessionForced = record.force === true
+        try {
+          const picked = await botSessionRoute(bot, ref, sessionId, fallback)
+          if (!stillCurrent()) {
+            if (await handleSuperseded()) continue
+            return
           }
+          if (picked === undefined) return
+          sessionForced ||= await needsEffortReset(sessionId, ref, picked.modelScope)
+          if (!stillCurrent()) {
+            if (await handleSuperseded()) continue
+            return
+          }
+          const applied = sessionSelections.get(sessionId)
+          if (!sessionForced && applied !== undefined && sameSelection(applied, picked.route)) {
+            settleSessionRetry(sessionId, false)
+            return
+          }
+          let admitted = false
+          await selectSessionModel(sessionId, picked.route, {
+            force: sessionForced,
+            modelScope: picked.modelScope,
+            guard: () => {
+              if (!stillCurrent()) return false
+              admitted = true
+              return true
+            },
+            onWriteGeneration: (prevGen, nextGen) => {
+              if (expectedWriteGen === prevGen) expectedWriteGen = nextGen
+            },
+          })
+          if (llm() === undefined || readOnly()) return
+          if (!admitted) {
+            if (await handleSuperseded()) continue
+            return
+          }
+          if (stillCurrent()) {
+            settleSessionRetry(sessionId, sessionForced)
+            return
+          }
+          if (await handleSuperseded()) continue
+          return
+        } catch (error) {
+          if (!stillCurrent()) {
+            if (await handleSuperseded()) continue
+            return
+          }
+          if (isMissingSessionError(error)) {
+            sessionRetry.delete(sessionId)
+            if (sessionId === rt.chatOf?.(bot.id)) {
+              bot.sessionMissing = sessionId
+              rt.warn('ds-bot: the Session of %s is gone; a new session can replace it: %s', bot.name, sessionId)
+              if (!readOnly()) await rt.save().catch(() => {})
+            } else {
+              goneParts.add(sessionId)
+              rt.warn('ds-bot: Session %s for %s no longer exists; stopped retrying model selection: %s', sessionId, bot.name, error)
+            }
+            return
+          }
+          noteSessionRetry(bot.id, sessionId, sessionForced)
+          rt.warn('ds-bot: model for %s in a group not applied: %s', bot.name, error)
           return
         }
-        noteSessionRetry(bot.id, sessionId, sessionForced)
-        rt.warn('ds-bot: model for %s in a group not applied: %s', bot.name, error)
       }
       return
     }
