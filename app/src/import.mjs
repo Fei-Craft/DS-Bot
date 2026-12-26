@@ -446,50 +446,77 @@ export async function importTeam({ from, to, workspace, profile, dsh, currentVer
   }
 }
 
+const LEGACY_PORTABLE_BROWSER_ACTIVE = new Set(['refs', 'script', 'task', 'bot-browser', 'readonly'])
+
 // DSH npm bundles live in the old DSH home's profile and are not copied into the desktop app's
 // isolated profile. Drop bundle-specific slot selections, caches and provenance so an imported
 // team does not wake up broken on a bundle that is not installed here, while preserving built-in
 // choices (including an explicit `builtin:readonly` opt-out), MCP plugins, custom entries and
 // registry sources.
 function stripProfilePlugins(team) {
-  const plugins = team?.plugins
-  if (!plugins || typeof plugins !== 'object' || Array.isArray(plugins)) return
-  const custom = plugins.custom && typeof plugins.custom === 'object' && !Array.isArray(plugins.custom) ? plugins.custom : {}
-  const snapshots = plugins.snapshots && typeof plugins.snapshots === 'object' && !Array.isArray(plugins.snapshots) ? plugins.snapshots : {}
+  const plugins = team?.plugins && typeof team.plugins === 'object' && !Array.isArray(team.plugins)
+    ? team.plugins
+    : null
+  const custom = plugins?.custom && typeof plugins.custom === 'object' && !Array.isArray(plugins.custom) ? plugins.custom : {}
+  const snapshots = plugins?.snapshots && typeof plugins.snapshots === 'object' && !Array.isArray(plugins.snapshots) ? plugins.snapshots : {}
   const mcpSnapshotIds = new Set(
     Object.entries(snapshots).filter(([, snap]) => snap?.kind === 'mcp').map(([id]) => id),
   )
   const isPortableMcpId = (id) => {
     if (typeof id !== 'string') return false
-    const customKind = Object.hasOwn(custom, id) ? custom[id]?.kind : undefined
+    const trimmed = id.trim()
+    if (!trimmed) return false
+    const customKind = Object.hasOwn(custom, trimmed) ? custom[trimmed]?.kind : undefined
     if (customKind === 'dsh') return false
-    return id.startsWith('mcp:') || customKind === 'mcp' || mcpSnapshotIds.has(id)
+    return trimmed.startsWith('mcp:') || customKind === 'mcp' || mcpSnapshotIds.has(trimmed)
   }
-  const isPortableSlotTarget = id => typeof id === 'string' && (id.startsWith('builtin:') || isPortableMcpId(id))
+  const isPortableSlotTarget = (id) => {
+    if (typeof id !== 'string') return false
+    const trimmed = id.trim()
+    return trimmed.startsWith('builtin:') || isPortableMcpId(trimmed)
+  }
 
-  if (plugins.slots && typeof plugins.slots === 'object' && !Array.isArray(plugins.slots)) {
-    for (const [slot, target] of Object.entries(plugins.slots)) {
-      if (!isPortableSlotTarget(target)) delete plugins.slots[slot]
+  let strippedBrowserSlot = false
+  if (plugins) {
+    if (plugins.slots && typeof plugins.slots === 'object' && !Array.isArray(plugins.slots)) {
+      for (const [slot, target] of Object.entries(plugins.slots)) {
+        if (!isPortableSlotTarget(target)) {
+          if (slot === 'browser' && typeof target === 'string' && target.trim() !== '') strippedBrowserSlot = true
+          delete plugins.slots[slot]
+        }
+      }
+    }
+    if (Object.hasOwn(plugins, 'slotPackages')) plugins.slotPackages = {}
+    if (plugins.snapshots && typeof plugins.snapshots === 'object' && !Array.isArray(plugins.snapshots)) {
+      for (const [id, snap] of Object.entries(plugins.snapshots)) {
+        if (snap?.kind !== 'mcp') delete plugins.snapshots[id]
+      }
+    }
+    if (plugins.enabled && typeof plugins.enabled === 'object' && !Array.isArray(plugins.enabled)) {
+      for (const id of Object.keys(plugins.enabled)) {
+        if (!isPortableMcpId(id)) delete plugins.enabled[id]
+      }
+    }
+    if (plugins.consent && typeof plugins.consent === 'object' && !Array.isArray(plugins.consent)) {
+      for (const id of Object.keys(plugins.consent)) {
+        if (!isPortableMcpId(id)) delete plugins.consent[id]
+      }
+    }
+    for (const key of ['managedBundles', 'trustedOfficialBundles', 'customRegistries', 'knownPrefixes', 'knownTools', 'bundleTools']) {
+      if (Object.hasOwn(plugins, key)) plugins[key] = {}
     }
   }
-  if (Object.hasOwn(plugins, 'slotPackages')) plugins.slotPackages = {}
-  if (plugins.snapshots && typeof plugins.snapshots === 'object' && !Array.isArray(plugins.snapshots)) {
-    for (const [id, snap] of Object.entries(plugins.snapshots)) {
-      if (snap?.kind !== 'mcp') delete plugins.snapshots[id]
+
+  // `ds-bot/src/host/store.js` backfills an absent `plugins.slots.browser` from legacy
+  // `state.browser.active` without deleting `state.browser`. Clear legacy `browser.active`
+  // whenever we stripped a non-portable `plugins.slots.browser` (so neither an uninstalled
+  // bundle nor an abandoned `readonly` can resurrect) or whenever `browser.active` itself
+  // names a non-portable bundle.
+  if (team?.browser && typeof team.browser === 'object' && !Array.isArray(team.browser) && typeof team.browser.active === 'string') {
+    const legacyActive = team.browser.active.trim()
+    if (strippedBrowserSlot || (legacyActive !== '' && !LEGACY_PORTABLE_BROWSER_ACTIVE.has(legacyActive) && !isPortableSlotTarget(legacyActive))) {
+      delete team.browser.active
     }
-  }
-  if (plugins.enabled && typeof plugins.enabled === 'object' && !Array.isArray(plugins.enabled)) {
-    for (const id of Object.keys(plugins.enabled)) {
-      if (!isPortableMcpId(id)) delete plugins.enabled[id]
-    }
-  }
-  if (plugins.consent && typeof plugins.consent === 'object' && !Array.isArray(plugins.consent)) {
-    for (const id of Object.keys(plugins.consent)) {
-      if (!isPortableMcpId(id)) delete plugins.consent[id]
-    }
-  }
-  for (const key of ['managedBundles', 'trustedOfficialBundles', 'customRegistries', 'knownPrefixes', 'knownTools', 'bundleTools']) {
-    if (Object.hasOwn(plugins, key)) plugins[key] = {}
   }
 }
 

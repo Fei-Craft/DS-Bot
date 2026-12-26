@@ -619,6 +619,43 @@ describe('importTeam', () => {
       const dest2 = newHome(join(pluginRoot, 'readonly'))
       await importTeam({ from: srcRo, to: dest2.to, workspace: dest2.workspace })
       assert.equal(readJson(join(dest2.to, 'bot', 'state.json')).plugins.slots.browser, 'builtin:readonly')
+
+      // Legacy `state.browser.active` pointing to an uninstalled DSH bundle is cleared even when
+      // `state.plugins` is absent, so `store.js` migration cannot resurrect it on first launch.
+      const srcLegacyBundle = oldHome(join(pluginRoot, 'legacy-bundle'))
+      write(join(srcLegacyBundle, 'bot', 'state.json'), JSON.stringify({
+        ...TEAM,
+        browser: { active: 'dsh:dsh-ego-browser', keepMe: true },
+      }))
+      const dest3 = newHome(join(pluginRoot, 'legacy-bundle'))
+      await importTeam({ from: srcLegacyBundle, to: dest3.to, workspace: dest3.workspace })
+      const imported3 = readJson(join(dest3.to, 'bot', 'state.json'))
+      assert.equal(imported3.browser.active, undefined)
+      assert.equal(imported3.browser.keepMe, true)
+
+      // Stale legacy `browser.active: 'readonly'` alongside a stripped `plugins.slots.browser`
+      // is cleared so it cannot silently downgrade an interactive browser user to read-only.
+      const srcStaleRo = oldHome(join(pluginRoot, 'stale-legacy-ro'))
+      write(join(srcStaleRo, 'bot', 'state.json'), JSON.stringify({
+        ...TEAM,
+        browser: { active: 'readonly' },
+        plugins: { slots: { browser: 'dsh:dsh-ego-browser' } },
+      }))
+      const dest4 = newHome(join(pluginRoot, 'stale-legacy-ro'))
+      await importTeam({ from: srcStaleRo, to: dest4.to, workspace: dest4.workspace })
+      const imported4 = readJson(join(dest4.to, 'bot', 'state.json'))
+      assert.equal(imported4.plugins.slots.browser, undefined)
+      assert.equal(imported4.browser.active, undefined)
+
+      // Genuine legacy `browser.active: 'readonly'` with no `plugins.slots.browser` is preserved.
+      const srcLegacyRo = oldHome(join(pluginRoot, 'legacy-ro'))
+      write(join(srcLegacyRo, 'bot', 'state.json'), JSON.stringify({
+        ...TEAM,
+        browser: { active: 'readonly' },
+      }))
+      const dest5 = newHome(join(pluginRoot, 'legacy-ro'))
+      await importTeam({ from: srcLegacyRo, to: dest5.to, workspace: dest5.workspace })
+      assert.equal(readJson(join(dest5.to, 'bot', 'state.json')).browser.active, 'readonly')
     } finally {
       rmSync(pluginRoot, { recursive: true, force: true })
     }
