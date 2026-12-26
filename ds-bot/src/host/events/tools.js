@@ -52,6 +52,7 @@ export function registerWatchTools(rt, { saveWatch, deleteWatch, router, eventLe
         once: { type: 'boolean', description: 'Trigger once then auto-complete (status: completed).' },
         intervalSec: { type: 'number', description: 'Optional polling interval in seconds for polling/watchdog kinds.' },
         config: { type: 'object', additionalProperties: true, description: 'Kind-specific config: session{botId,events}, work{workRef,events}, room{roomId,events}, watchdog{botId?,workRef?,staleAfterSec}, github{repo,watch,prNumbers}, http{url,mode}, folder{path,extensions}, mail{folder,from}, push{match}.' },
+        only: { type: 'array', items: { type: 'string' }, description: 'Wake only for what has one of these words in its title, text, author or labels. For a place where much comes in that is not your business, such as the issues of a busy repository or a mailbox: give every word people use for yours, in each language they write there. The rest wakes nobody and is not lost: you get its titles with the next thing that wakes you.' },
         target: {
           type: 'object',
           description: 'Optional delivery target (defaults to your own chat, or current group when in a group).',
@@ -91,6 +92,7 @@ export function registerWatchTools(rt, { saveWatch, deleteWatch, router, eventLe
           once: args.once,
           intervalSec: args.intervalSec,
           config,
+          only: args.only,
           target,
           duty,
         }, {

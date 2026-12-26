@@ -355,7 +355,8 @@ export function install(rt) {
       const deliveryPlan = input.dryRun === true
         ? undefined
         : router.planEventDeliveries(eventPreview, {
-            watch,
+            // Set aside, it wakes nobody through this watch. Others can still be meant.
+            watch: watch !== undefined && !router.letThrough(watch, eventPreview, { token }) ? undefined : watch,
             directTarget,
             canAccessTarget: t => canPrincipalAccessTarget(principal, t, canAccessTarget),
             privateBotId,
@@ -1298,17 +1299,19 @@ export function install(rt) {
     if (state === 'on') void rt.save().catch(() => {})
   }
 
-  // What is set to wake a Bot in its chat, by name. `fails`: why it cannot at the moment. One
-  // that was switched off, or only tells the user or waits for the next turn, is left out.
+  // What is set to wake a Bot in its chat, by name. `fails`: why it cannot at the moment. `aside`:
+  // what came in without waking it (only.js). One that was switched off, or only tells the user or
+  // waits for the next turn, is left out.
   const watchesFor = botId => router.listWatches({ targetKey: `bot:${botId}` }).filter(watch => watch.mode === 'wake' && watch.status !== 'disabled' && watch.status !== 'completed').map((watch) => {
     const fails = watch.status === 'active' ? (watch.kind === 'mail' ? probes.mailBlocked(watch) : undefined) : headOf(watch.lastError || watch.pauseReason || watch.status, 140)
-    return { name: `${watch.name} (${watch.kind})`, ...(fails === undefined ? {} : { fails }) }
+    return { id: watch.id, name: `${watch.name} (${watch.kind}${watch.only === undefined ? '' : `, only ${watch.only.join(' / ')}`})`, ...(fails === undefined ? {} : { fails }), ...(watch.aside === undefined ? {} : { aside: watch.aside }) }
   })
 
   Object.assign(rt, {
     eventsIngest,
     dutyWatches,
     watchesFor,
+    watchesTold: list => list.forEach(watch => router.asideTold(watch.id, watch.aside)),
     eventsOnSessionSignal: signal => internal.onSessionSignal(signal),
     eventsOnRoomSignal: signal => internal.onRoomSignal(signal),
     events: {

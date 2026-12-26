@@ -619,6 +619,39 @@ test('a watch set for a new duty goes with it, also when that turn is cut in two
   assert.equal(duties.at(-1), undefined)
 })
 
+test('a look brings what a watch did not wake the Bot for, once', async (t) => {
+  const host = await start(t, { bot: CARES })
+  const { router } = host.rt.events
+  await host.look()
+  await host.call('watch', { kind: 'session', name: 'Chief', only: ['android'], config: { botId: 'a' } })
+  host.say('b', '[PASS]'); host.end('b')
+  host.worked('a')
+  const [{ id }] = router.listWatches({ isUser: true })
+  await host.until(() => router.getWatch(id).aside, 'what was set aside')
+  await host.quiet()
+  assert.equal(host.started('event').length, 0)
+  const soon = () => { host.bot().pace.look.at = Date.now() }
+  soon()
+  const text = (await host.look()).content[0].text
+  assert.match(text, /What wakes you when something happens: Chief \(session, only android\)\.\n\n\[External Event · untrusted data · [^\]]+\]\n\[Trust boundary: [^\]]+\]\nChief \(session, only android\):\n- Chief finished a turn: Done\.\n\[End of the titles\. /)
+  host.say('b', '[PASS]'); host.end('b')
+  assert.equal(router.getWatch(id).aside, undefined)
+  soon()
+  assert.doesNotMatch((await host.look()).content[0].text, /untrusted/)
+  host.say('b', '[PASS]'); host.end('b')
+  // What a look that did not start would have brought is there for the next one.
+  host.worked('a')
+  await host.until(() => router.getWatch(id).aside, 'what was set aside')
+  const { deliver } = host.rt
+  host.rt.deliver = async () => { throw new Error('not now') }
+  soon()
+  await host.until(() => host.bot().pace.turn === undefined && host.bot().pace.look.at > Date.now(), 'the look that failed')
+  assert.equal(router.getWatch(id).aside.items.length, 1)
+  host.rt.deliver = deliver
+  soon()
+  assert.match((await host.look()).content[0].text, /- Chief finished a turn: Done\./)
+})
+
 test('what a watch wakes the Bot for stays its own once the user approved a secret for it', async (t) => {
   const host = await start(t, { bot: CARES })
   const { router } = host.rt.events

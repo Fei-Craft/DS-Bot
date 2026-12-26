@@ -26,6 +26,7 @@ import {
 } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { within } from '../folders.js'
+import { getsThrough } from './only.js'
 import { foldHostPath, pathsOverlap, realOrResolve, sameHostPath, writeJsonAtomic } from './router.js'
 import { assertSafeProbeUrl, fetchSafeProbe, readBoundedText } from './ssrf.js'
 
@@ -50,6 +51,9 @@ const MAX_ALLOWED_BODY_BYTES = 2 * 1024 * 1024
 const DEFAULT_FETCH_TIMEOUT_MS = 15_000
 const MAX_CONSECUTIVE_ERRORS = 5
 const SEEN_CAP = 2_000
+const ISSUES_PAGE = 30
+// How often issues set aside are asked for again. Without a token GitHub answers 60 times an hour.
+const ISSUES_AGAIN_MS = 10 * 60_000
 const TRACKED_PRS_CAP = 200
 const DEFAULT_FOLDER_MAX_DEPTH = 6
 const MAX_FOLDER_DEPTH = 12
@@ -1052,6 +1056,8 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     const prCi = { ...(rtState.prCi && typeof rtState.prCi === 'object' ? rtState.prCi : {}) }
     const seenReviews = new Set(Array.isArray(rtState.seenReviewIds) ? rtState.seenReviewIds : [])
     const seenIssues = new Set(Array.isArray(rtState.seenIssueIds) ? rtState.seenIssueIds : [])
+    // Issues without a word of `only` so far.
+    const issuesAside = new Set(Array.isArray(rtState.issuesAside) ? rtState.issuesAside : [])
     const seenEvents = new Set(Array.isArray(rtState.seenEventIds) ? rtState.seenEventIds : [])
     const ignoreActors = new Set(cfg.ignoreActors ?? [])
 
@@ -1337,9 +1343,49 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     }
 
     // 4. New Issues
+    const issueId = issue => (issue && issue.pull_request === undefined ? String(issue.id ?? issue.number ?? '') : '')
+    const issueEvent = (issue, dedupe = '') => {
+      const actor = String(issue.user?.login ?? '')
+      return {
+        watchId: watchObj.id,
+        source: { kind: 'github', id: watchObj.id, name: watchObj.name, actor, actorTrusted: false },
+        trust: 'external_untrusted',
+        threadKey: `github:${cfg.repo}#${issue.number}`,
+        entityKey: `github:${cfg.repo}#${issue.number}`,
+        eventType: 'github.issue.opened',
+        dedupeKey: `github:${watchObj.id}:issue:${issueId(issue)}${dedupe}`,
+        title: `Issue #${issue.number}: ${issue.title ?? ''}`,
+        summary: `${actor || 'someone'} opened Issue #${issue.number}: ${issue.title ?? ''}`,
+        body: String(issue.body ?? ''),
+        meta: {
+          repo: cfg.repo,
+          issueNumber: issue.number,
+          labels: Array.isArray(issue.labels)
+            ? issue.labels.map(l => (typeof l === 'string' ? l : l?.name)).filter(Boolean)
+            : [],
+          url: String(issue.html_url ?? `https://github.com/${cfg.repo}/issues/${issue.number}`),
+        },
+      }
+    }
+    // One set aside can get through later: whoever sorts the issues adds a label, or it says more.
+    // Asked for by when they changed, oldest first, so what came while the app was closed is
+    // caught up on, however much it was.
+    if (signals.has('issues') && watchObj.only !== undefined && issuesAside.size > 0 && rtState.issuesTo && nowMs >= (rtState.issuesNextAt ?? 0)) {
+      const { data } = await githubGetJson(`${apiBase}/repos/${cfg.repo}/issues?state=open&sort=updated&direction=asc&since=${encodeURIComponent(rtState.issuesTo)}&per_page=${ISSUES_PAGE}`, { headers, nowMs })
+      const changed = Array.isArray(data) ? data : []
+      for (const issue of changed) {
+        if (!issuesAside.has(issueId(issue))) continue
+        const event = issueEvent(issue, ':through')
+        if (!getsThrough(watchObj.only, event)) continue
+        issuesAside.delete(issueId(issue))
+        emitted.push(event)
+      }
+      rtState.issuesTo = changed.at(-1)?.updated_at ?? rtState.issuesTo
+      rtState.issuesNextAt = changed.length < ISSUES_PAGE ? nowMs + ISSUES_AGAIN_MS : 0
+    }
     if (signals.has('issues')) {
       activeEtagKeys.add('issues')
-      const issRes = await githubGetJson(`${apiBase}/repos/${cfg.repo}/issues?state=open&sort=created&direction=desc&per_page=30`, {
+      const issRes = await githubGetJson(`${apiBase}/repos/${cfg.repo}/issues?state=open&sort=created&direction=desc&per_page=${ISSUES_PAGE}`, {
         headers,
         etag: etags.issues,
         nowMs,
@@ -1347,34 +1393,17 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       if (issRes.etag) etags.issues = issRes.etag
       if (!issRes.notModified && Array.isArray(issRes.data)) {
         for (const issue of [...issRes.data].reverse()) {
-          if (!issue || issue.pull_request !== undefined) continue
-          const issueId = String(issue.id ?? issue.number ?? '')
-          if (!issueId || seenIssues.has(issueId)) continue
-          seenIssues.add(issueId)
+          const id = issueId(issue)
+          if (id === '' || seenIssues.has(id)) continue
+          seenIssues.add(id)
           if (!isBaselined) continue
-          const actor = String(issue.user?.login ?? '')
-          if (actor && ignoreActors.has(actor.toLowerCase())) continue
-          const labels = Array.isArray(issue.labels)
-            ? issue.labels.map(l => (typeof l === 'string' ? l : l?.name)).filter(Boolean)
-            : []
-          emitted.push({
-            watchId: watchObj.id,
-            source: { kind: 'github', id: watchObj.id, name: watchObj.name, actor, actorTrusted: false },
-            trust: 'external_untrusted',
-            threadKey: `github:${cfg.repo}#${issue.number}`,
-            entityKey: `github:${cfg.repo}#${issue.number}`,
-            eventType: 'github.issue.opened',
-            dedupeKey: `github:${watchObj.id}:issue:${issueId}`,
-            title: `Issue #${issue.number}: ${issue.title ?? ''}`,
-            summary: `${actor || 'someone'} opened Issue #${issue.number}: ${issue.title ?? ''}`,
-            body: String(issue.body ?? ''),
-            meta: {
-              repo: cfg.repo,
-              issueNumber: issue.number,
-              labels,
-              url: String(issue.html_url ?? `https://github.com/${cfg.repo}/issues/${issue.number}`),
-            },
-          })
+          const event = issueEvent(issue)
+          if (event.source.actor && ignoreActors.has(event.source.actor.toLowerCase())) continue
+          if (!getsThrough(watchObj.only, event)) {
+            if (issuesAside.size === 0) rtState.issuesTo = issue.created_at
+            issuesAside.add(id)
+          }
+          emitted.push(event)
         }
       }
     }
@@ -1434,6 +1463,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     rtState.prCi = nextPrCi
     rtState.seenReviewIds = [...seenReviews].slice(-reviewCap)
     rtState.seenIssueIds = [...seenIssues].slice(-SEEN_CAP)
+    rtState.issuesAside = [...issuesAside].slice(-SEEN_CAP)
     rtState.seenEventIds = [...seenEvents].slice(-SEEN_CAP)
     rtState.baselined = true
     return { events: emitted, changed: emitted.length > 0 }

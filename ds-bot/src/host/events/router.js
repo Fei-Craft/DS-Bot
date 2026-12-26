@@ -23,6 +23,7 @@ import {
   formatEventEnvelope,
 } from './envelope.js'
 import { TERMINAL_DECISION_OUTCOMES, monthKey, prevMonthKey } from './ledger.js'
+import { ASIDE_KEPT, asideCount, asideLines, cleanAside, getsThrough, putAside, withoutEvent, withoutItems, wordsOf } from './only.js'
 
 const nativeRealpathSync = realpathSync.native ?? realpathSync
 
@@ -222,6 +223,8 @@ function normalizeWatchRecord(raw) {
   }
   if (enabled && status !== 'active') status = 'active'
   if (!enabled && status === 'active') status = raw.pauseReason ? 'paused' : 'disabled'
+  const only = wordsOf(raw.only)
+  const aside = cleanAside(raw.aside)
   return {
     id: String(raw.id || newWatchId()),
     name: String(raw.name ?? '').trim().slice(0, 100) || `${kind} watch`,
@@ -234,6 +237,8 @@ function normalizeWatchRecord(raw) {
     intervalSec: Number.isFinite(Number(raw.intervalSec)) ? Number(raw.intervalSec) : null,
     createdBy: String(raw.createdBy ?? 'user'),
     ...(typeof raw.duty === 'string' && raw.duty !== '' ? { duty: raw.duty } : {}),
+    ...(only.length > 0 ? { only } : {}),
+    ...(aside === undefined ? {} : { aside }),
     status,
     ...(status === 'claimed' && claimedDeliveryKey ? { claimedDeliveryKey } : {}),
     pauseReason: typeof raw.pauseReason === 'string' && raw.pauseReason !== '' ? raw.pauseReason : null,
@@ -447,6 +452,7 @@ export function createEventRouter(rt, eventLedger, {
   const maxCoalesceGlobal = () => clampBound(rt.config?.events?.maxCoalesceGlobal, DEFAULT_MAX_COALESCE_GLOBAL, 1, 2048)
   const maxDeferredPerWatch = () => clampBound(rt.config?.events?.maxDeferredPerWatch, DEFAULT_MAX_DEFERRED_PER_WATCH, 1, 500)
   const maxDeferredGlobal = () => clampBound(rt.config?.events?.maxDeferredGlobal, DEFAULT_MAX_DEFERRED_GLOBAL, 1, 2000)
+  const maxAsidePerWatch = () => clampBound(rt.config?.events?.maxAsidePerWatch, ASIDE_KEPT, 1, 1000)
   const maxContextPerTarget = () => clampBound(rt.config?.events?.maxContextQueuePerTarget, CONTEXT_QUEUE_MAX_PER_TARGET, 1, 500)
   const maxContextTotal = () => clampBound(rt.config?.events?.maxContextQueueTotal, CONTEXT_QUEUE_TOTAL_MAX, 1, 5000)
   const quietDrainMs = () => clampBound(rt.config?.events?.quietDrainMs, QUIET_DRAIN_MS, 10, 300_000)
@@ -1004,6 +1010,8 @@ export function createEventRouter(rt, eventLedger, {
   function sanitizeWatchForCaller(watch, { isUser = true } = {}) {
     if (isUser) return { ...watch }
     const clone = { ...watch }
+    // Titles others wrote come in the frame that says so, with what wakes the Bot.
+    if (watch.aside !== undefined) clone.aside = asideCount(watch.aside)
     if (watch.config && typeof watch.config === 'object' && !Array.isArray(watch.config)) {
       const cfg = { ...watch.config }
       if (cfg.headers && typeof cfg.headers === 'object' && !Array.isArray(cfg.headers)) {
@@ -1270,6 +1278,7 @@ export function createEventRouter(rt, eventLedger, {
       : (existing?.createdBy ?? (isUser ? 'user' : (callerBotId ?? 'system')))
 
     const name = String(input.name ?? existing?.name ?? '').trim().slice(0, 100) || `${kind} watch (${targetKey(target)})`
+    const only = wordsOf(input.only ?? existing?.only)
     const record = {
       id: existing?.id ?? (typeof input.id === 'string' && input.id.trim() !== '' ? input.id.trim() : newWatchId()),
       name,
@@ -1284,6 +1293,8 @@ export function createEventRouter(rt, eventLedger, {
       // The Bot that set it for what it takes care of by itself: it stops when that does
       // (initiative.js), also once it is the user's because they gave it a secret.
       ...(existing?.duty !== undefined ? { duty: existing.duty } : !isUser && input.duty === true && callerBotId ? { duty: callerBotId } : {}),
+      ...(only.length > 0 ? { only } : {}),
+      ...(existing?.aside === undefined ? {} : { aside: existing.aside }),
       status,
       pauseReason,
       lastCheckedAt: existing?.lastCheckedAt ?? null,
@@ -1726,6 +1737,32 @@ export function createEventRouter(rt, eventLedger, {
     watch.updatedAt = nowMs
     saveWatches(token)
     return { ...watch }
+  }
+
+  function keepAside(id, change, { token: explicitToken } = {}) {
+    const token = tryCaptureToken(explicitToken)
+    if (token === undefined || (leaseFence && !token)) return
+    const watch = watches.find(w => w.id === id)
+    if (!watch) return
+    const aside = change(watch.aside)
+    if (aside === watch.aside) return
+    if (aside === undefined) delete watch.aside
+    else watch.aside = aside
+    saveWatches(token)
+  }
+
+  // Whether an event of a watch goes on to its target. What does not is set aside (only.js).
+  function letThrough(watchObj, event, { token } = {}) {
+    const watch = watches.find(w => w.id === watchObj.id) ?? watchObj
+    const through = getsThrough(watch.only, event)
+    if (!through) keepAside(watch.id, aside => putAside(aside, event, maxAsidePerWatch()), { token })
+    else if (watch.aside !== undefined) keepAside(watch.id, aside => withoutEvent(aside, event), { token })
+    return through
+  }
+
+  // `shown`: what was set aside when the message that told of it was written.
+  function asideTold(id, shown, { token } = {}) {
+    if (shown !== undefined) keepAside(id, aside => withoutItems(aside, shown), { token })
   }
 
   function clearPendingForWatch(id, { keepDeliveryKey, keepDeliveryKeys, promoteKeptToImmediate = false, nowMs = Date.now(), token } = {}) {
@@ -2743,7 +2780,8 @@ export function createEventRouter(rt, eventLedger, {
     const idemKey = (typeof deliveryKey === 'string' && deliveryKey !== '')
       ? deliveryKey
       : deliveryKeyOf(event.id, watch.id, tKey)
-    const envelope = await formatEventEnvelope(rt, event, watch, { coalescedCount })
+    const aside = watches.find(w => w.id === watch.id)?.aside
+    const envelope = await formatEventEnvelope(rt, event, watch, { coalescedCount, ...(aside === undefined ? {} : { also: asideLines(aside) }) })
     assertLeaseCurrent(token, 'events:deliverToTarget')
     const sourceMeta = eventSourceMeta(event, watch, { causalChain, deliveryKey: idemKey })
     const mode = watch.mode === 'drive' ? 'wake' : (watch.mode ?? 'wake')
@@ -2760,6 +2798,7 @@ export function createEventRouter(rt, eventLedger, {
         deliveryKey: idemKey,
         token,
       })
+      if (!enq.overflow && !enq.deduplicated) asideTold(watch.id, aside, { token })
       if (enq.overflow) {
         return {
           outcome: 'paused_context_queue_full',
@@ -2798,6 +2837,7 @@ export function createEventRouter(rt, eventLedger, {
       // can never invoke `agent.followup` after losing ownership during async awaits.
       assertLeaseCurrent(token, 'events:room-followup')
       agent.followup(message, { idempotencyKey: idemKey })
+      asideTold(watch.id, aside, { token })
       await rt.ctx.sessions.flush(agent.session)
       return { outcome: 'delivered', sessionId, deduplicated: false }
     }
@@ -2835,6 +2875,7 @@ export function createEventRouter(rt, eventLedger, {
     if (leaseAbortedBeforeEnqueue) {
       throw Object.assign(new Error('ds-bot lost the state lock (events:bot-enqueue)'), { code: 'ELOCKLOST' })
     }
+    asideTold(watch.id, aside, { token })
     return { outcome: 'delivered', sessionId, deduplicated: false }
   }
 
@@ -5207,6 +5248,8 @@ export function createEventRouter(rt, eventLedger, {
     completeWatch,
     recordWatchCheck,
     recordWatchHit,
+    letThrough,
+    asideTold,
     deleteWatch,
     handleTargetRemoved,
     listSubscriptions,

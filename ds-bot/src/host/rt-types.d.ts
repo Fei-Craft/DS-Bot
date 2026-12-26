@@ -2074,6 +2074,8 @@ export interface HostRuntime {
   watchesFor: any
   /** @owner src/host/initiative.js */
   watchesForDuty: any
+  /** @owner src/host/events/index.js */
+  watchesTold: any
   /** @owner src/host/local-agents/index.js */
   withLocalAgentWorkspaceModels: any
   /** @owner src/host/turns.js */
