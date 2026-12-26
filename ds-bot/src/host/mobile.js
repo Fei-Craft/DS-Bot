@@ -643,9 +643,19 @@ export function install(rt) {
     else if (room !== undefined) addNotice({ name: room.name, ...entry })
   })
 
+  // What a Bot said last in a turn it started by itself. One that comes to nothing is hidden as a
+  // whole when it ends (turns.js), so it is no news before that.
+  const heldNotices = new Map()
   ctx.on('session/event', (session, event) => {
     const id = session?.id
     if (id === undefined) return
+    if (event.type === 'turn/end') {
+      const held = heldNotices.get(id)
+      heldNotices.delete(id)
+      const { turn, reason } = event.data ?? {}
+      if (held !== undefined && !['error', 'aborted'].includes(reason?.kind) && !(state.exchangeTurns[id] ?? []).includes(turn)) botNotice(...held)
+      return
+    }
     const room = rt.roomOf(id)
     if (room !== undefined) {
       // A round starts or ends, or a user message enters/leaves the room's pending inbox.
@@ -675,7 +685,13 @@ export function install(rt) {
       .join('\n')
       .trim()
     // The fixed reply that opens a fresh part is not the Bot speaking.
-    if (text !== '' && text !== HANDOFF_ACK) botNotice(botId, { kind: 'message', sessionId: id, text })
+    if (text === '' || text === HANDOFF_ACK) return
+    const notice = [botId, { kind: 'message', sessionId: id, text }]
+    if (botTriggered && (info.role === 'own-time' || info.role === 'come-back')) heldNotices.set(id, notice)
+    else {
+      heldNotices.delete(id)
+      botNotice(...notice)
+    }
   })
 
   let liveTimer

@@ -23,7 +23,7 @@ export function cleanPace(value) {
     ? { at: entry.at, for: entry.for, setAt: time(entry.setAt) ? entry.setAt : entry.at, ...(word(entry.by) ? { by: entry.by } : {}), ...(entry.forDuty === true ? { forDuty: true } : {}), ...(word(entry.onBehalf) ? { onBehalf: entry.onBehalf } : {}), ...(entry.imOrigin ? { imOrigin: entry.imOrigin } : {}) }
     : undefined)
   const lookOf = entry => (record(entry)
-    ? { ...(time(entry.at) ? { at: entry.at } : {}), ...(word(entry.for) ? { for: entry.for } : {}), ...(entry.soon === true ? { soon: true } : {}), ...(entry.held === true ? { held: true } : {}), ...(count(entry.idle) ? { idle: entry.idle } : {}) }
+    ? { ...(time(entry.at) ? { at: entry.at } : {}), ...(word(entry.for) ? { for: entry.for } : {}), ...(entry.soon === true && time(entry.at) ? { soon: true } : {}), ...(entry.held === true ? { held: true } : {}), ...(count(entry.idle) ? { idle: entry.idle } : {}) }
     : undefined)
   const turnOf = (entry) => {
     if (!record(entry) || ![OWN_TIME, COME_BACK].includes(entry.kind) || !word(entry.exchangeId) || !time(entry.at)) return undefined

@@ -783,7 +783,7 @@ test('in a turn of its own a Bot sets no scheduled task and changes none', async
   const host = await start(t, { bot: CARES })
   const refused = (name, args = {}) => host.ctx.guards.map(check => check({ name, arguments: args, agent: { id: 'b' } })).find(reason => reason !== undefined)
   await host.look()
-  assert.match(refused('schedule_create'), /come_back/)
+  for (const name of ['schedule_create', 'schedule_delete']) assert.match(refused(name), /come_back/)
   for (const action of ['update', 'delete']) assert.match(refused('schedule_edit', { action, id: 't1' }), /come_back/)
   for (const action of ['create', 'edit', 'delete']) assert.match(refused('schedule_script', { action }), /come_back/)
   assert.equal(refused('schedule_script', { action: 'list' }), undefined)
@@ -932,6 +932,44 @@ test('a round for a Bot in its own time stays that until it is over, and the nex
   const { sessionId: member, message: event } = await host.until(() => turns()[before], 'the turn for the event')
   host.open(member, event)
   assert.equal(refused(member), false)
+})
+
+test('when a teammate or a group reports back, the Bot can set what wakes it next', async (t) => {
+  const host = await start(t, { bot: CARES, times: { minWaitMs: 60_000 } })
+  await host.look()
+  const { asks, answers } = await host.gives()
+  const report = await host.posts()
+  host.end('b')
+  for (const back of [asks, answers, report]) {
+    host.open('b', back)
+    assert.deepEqual([host.rt.startedItself('b'), host.rt.askedByOwn('b')], [true, false], back.source.role)
+    assert.equal((await host.call('watch', { kind: 'session', name: 'The checks', config: { botId: 'a' } })).watch.duty, 'b')
+    host.end('b')
+  }
+})
+
+test('a phone hears of what a Bot did by itself when it is done, and nothing of a look that came to nothing', async (t) => {
+  const host = await start(t, { bot: CARES })
+  const { boot } = await host.api('hello')
+  const heard = async () => (await host.api('notices', { boot, since: 0 })).notices.map(({ text }) => text)
+  await host.look()
+  host.say('b', 'Let me see what is open.', 'read')
+  host.say('b', 'Nothing new.\n[PASS]')
+  host.end('b')
+  host.bot().pace.look.at = Date.now()
+  await host.look()
+  host.say('b', 'Let me see what is open.', 'bash')
+  assert.deepEqual(await heard(), [])
+  host.say('b', 'The links are fixed.')
+  host.end('b')
+  assert.deepEqual(await heard(), ['The links are fixed.'])
+  // A try that failed is made again, and says it then. Where the user writes, they hear it at once.
+  await host.look()
+  host.say('b', 'Let me see.', 'bash')
+  host.end('b', { kind: 'error', error: { message: 'x' } })
+  assert.equal((await heard()).length, 1)
+  host.open('b', host.userWrites('b')); host.say('b', 'On it.')
+  assert.deepEqual((await heard()).slice(1), ['On it.'])
 })
 
 test('a watch set in a Bot\'s own time wakes only itself', async (t) => {
@@ -2037,6 +2075,7 @@ test('what is saved is read back, and what cannot be read is dropped', () => {
   assert.deepEqual(cleanPace(structuredClone(pace)), pace)
   const turn = { kind: 'come-back', exchangeId: 'x', at: 3, back: { at: 9, for: 'x', setAt: 2 } }
   assert.deepEqual(cleanPace({ turn }), { turn })
+  assert.deepEqual(cleanPace({ look: { soon: true } }), { look: {} }, 'soon says nothing without a time')
   for (const broken of [{ exchangeId: 1 }, { at: 'x' }, { back: { at: 9, for: '' } }, { back: null }]) assert.deepEqual(cleanPace({ turn: { ...turn, ...broken } }), {}, JSON.stringify(broken))
 })
 

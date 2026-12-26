@@ -177,11 +177,11 @@ export function install(rt) {
     return info.role === OWN_TIME || info.duty === true || (RETURNS.has(info.role) && sentByOwn(info.askWork ?? info.replyTo))
   }
 
-  // Whether this turn does what a Bot asked for in its own time, however many Bots and groups it
-  // went through.
+  // Whether this turn does what another Bot asked for in its own time, however many Bots and
+  // groups it went through. What comes back to the one who asked is that one's own again.
   function askedByOwn(id) {
     const entry = rt.live?.get(id)
-    if (entry?.turn === undefined || rt.userInTurn?.(id) === true) return false
+    if (entry?.turn === undefined || rt.userInTurn?.(id) === true || startedItself(id)) return false
     const { info } = entry
     // In a group, whoever the round is for decides (`noteAskers` in groups.js).
     const roomId = rt.groupOwners?.get(id)?.roomId
@@ -273,7 +273,7 @@ export function install(rt) {
 
   // Whether the Bot has worked in its chat since then. What changed meanwhile in a folder it
   // looks after is taken for its own doing.
-  const workedSince = (botId, at) => rt.live?.get(rt.chatOf(botId))?.turn !== undefined || (endedAt.get(botId) ?? 0) >= at
+  const workedSince = (botId, at) => rt.live?.get(rt.chatOf(botId))?.turn !== undefined || (endedAt.get(botId) ?? -1) >= at
 
   // A watch set here goes with the duty: it stops when that does.
   const watchesForDuty = (id) => {
