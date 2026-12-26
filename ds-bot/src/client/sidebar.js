@@ -769,7 +769,15 @@ function useListGlide(listRef, layout, key) {
 // over, the drawer floats above it. Its right edge drags the open width, and
 // down to the rail.
 function LeftColumn({ columnRef, mode, width, onGrip, leaving, children }) {
-  return createPortal(h('div', { ref: columnRef, className: 'bt-leftcol', 'data-left': mode, 'data-leaving': leaving || undefined, 'aria-hidden': leaving || undefined, style: { width: `${width}px` } },
+  return createPortal(h('nav', {
+    ref: columnRef,
+    className: 'bt-leftcol',
+    'aria-label': t('Sidebar navigation'),
+    'data-left': mode,
+    'data-leaving': leaving || undefined,
+    'aria-hidden': leaving || undefined,
+    style: { width: `${width}px` },
+  },
     children,
     h('div', { className: 'bt-leftcol-grip', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': t('Resize sidebar'), title: t('Resize sidebar'), onPointerDown: onGrip })), document.body)
 }

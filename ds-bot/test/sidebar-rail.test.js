@@ -155,3 +155,29 @@ test('a rename asked for from the rail opens the full sidebar, and one left behi
   render({ ...options, pref: 'rail', renameSection: 'sec-1' })
   assert.deepEqual(calls, ['pref:open', 'end', 'pref:open'])
 })
+
+test('LeftColumn renders a labeled nav landmark and rail section toggles are native buttons', () => {
+  const tree = renderRail({
+    bots: [{ id: 'alpha', name: 'Alpha', sectionId: 'sec-open', createdAt: 1 }, { id: 'beta', name: 'Beta', sectionId: 'sec-closed', createdAt: 2 }],
+    sections: [
+      { id: 'sec-open', name: 'Work', collapsed: false },
+      { id: 'sec-closed', name: 'Archive', collapsed: true },
+    ],
+    saveSection: () => {},
+  })
+  const navs = walk(tree, node => node.type === 'nav' && node.props?.className === 'bt-leftcol')
+  assert.equal(navs.length, 1, 'LeftColumn renders as a <nav> landmark')
+  assert.ok(navs[0].props['aria-label'], 'LeftColumn nav has an accessible label')
+
+  const foldBtn = walk(tree, node => node.type === 'button' && node.props?.className === 'bt-rail-sec-fold')
+  assert.equal(foldBtn.length, 1)
+  assert.equal(foldBtn[0].props.type, 'button')
+  assert.equal(foldBtn[0].props['aria-label'], 'Work')
+  assert.equal(foldBtn[0].props['aria-expanded'], true)
+
+  const folderBtn = walk(tree, node => node.type === 'button' && node.props?.className === 'bt-rail-folder')
+  assert.equal(folderBtn.length, 1)
+  assert.equal(folderBtn[0].props.type, 'button')
+  assert.equal(folderBtn[0].props['aria-label'], 'Archive')
+  assert.equal(folderBtn[0].props['aria-expanded'], false)
+})

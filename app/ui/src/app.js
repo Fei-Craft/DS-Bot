@@ -393,6 +393,56 @@ export function StandaloneIsland({ useConnection, onReconnect, sessionId = null,
     }))
 }
 
+const COVERING_DOM_SELECTOR = '[aria-modal="true"], .bt-opening, .bt-panel[data-overlay]'
+
+function hasActiveDomCover(doc = typeof document === 'undefined' ? null : document) {
+  if (!doc) return false
+  if (typeof doc.querySelectorAll === 'function') {
+    for (const cover of doc.querySelectorAll(COVERING_DOM_SELECTOR)) {
+      if (typeof cover.closest === 'function' && cover.closest('[data-leaving]')) continue
+      if (typeof cover.getAttribute === 'function' && cover.getAttribute('aria-hidden') === 'true') continue
+      return true
+    }
+    return false
+  }
+  return Boolean(typeof doc.querySelector === 'function' && doc.querySelector(COVERING_DOM_SELECTOR))
+}
+
+function useDomCoverOpen() {
+  const [open, setOpen] = useState(() => hasActiveDomCover())
+  useEffect(() => {
+    if (typeof document === 'undefined' || !document.body) return undefined
+    const sync = () => setOpen(hasActiveDomCover(document))
+    sync()
+    if (typeof MutationObserver !== 'function') return undefined
+    const observer = new MutationObserver(sync)
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['aria-modal', 'data-overlay', 'data-leaving', 'aria-hidden', 'class'],
+    })
+    return () => observer.disconnect()
+  }, [])
+  return open
+}
+
+function hasCoveringUiOverlay(state, overlaysChunkFailed) {
+  if (!state) return false
+  if (state.shortcuts === true || Boolean(state.signIn)) return true
+  if (overlaysChunkFailed) return false
+  return Boolean(
+    coversConversation(state)
+    || state.settings
+    || state.palette
+    || state.groupSearch
+    || state.exchange
+    || state.groupActivity
+    || state.memory
+    || state.releaseNotes,
+  )
+}
+
 export function App({ initialTeam } = {}) {
   const team = useMemo(() => initialTeam?.team ?? createTeam(), [initialTeam])
   useEffect(() => {
@@ -412,6 +462,9 @@ export function App({ initialTeam } = {}) {
   const panelOpen = hooks.useUi(state => Boolean(state.details))
   const overlaysChunkFailed = useOverlaysChunkFailed()
   const conversationCovered = hooks.useUi(coversConversation) && !overlaysChunkFailed
+  const domCoverOpen = useDomCoverOpen()
+  const uiOverlayCovered = hooks.useUi(state => hasCoveringUiOverlay(state, overlaysChunkFailed))
+  const skipLinkCovered = conversationCovered || uiOverlayCovered || domCoverOpen
   const mainRef = useRef(null)
   useInert(mainRef, conversationCovered)
   const rightPanel = hooks.useUi(state => state.rightPanel)
@@ -1171,13 +1224,24 @@ export function App({ initialTeam } = {}) {
     'data-drawer-open': drawerOpen ? '' : undefined,
     'data-surface': surfaceMode,
   },
+  h('a', {
+    className: 'dsb-skip-link',
+    href: '#main-content',
+    tabIndex: skipLinkCovered ? -1 : undefined,
+    'aria-hidden': skipLinkCovered || undefined,
+    onClick: (event) => {
+      event.preventDefault()
+      if (skipLinkCovered || hasActiveDomCover() || mainRef.current?.inert || mainRef.current?.getAttribute?.('aria-hidden') === 'true') return
+      mainRef.current?.focus?.()
+    },
+  }, t('Skip to main content')),
   drawerOpen ? h('div', { className: 'dsb-drawer-scrim', 'aria-hidden': true, onClick: () => closeDrawer({ restoreFocus: true }) }) : null,
   inClassicMode
     ? h(Fragment, null,
       isNarrow ? null : h(ClassicTitleToggle, { hidden: classicHidden, onToggle: () => actions.toggleLeftHidden() }),
       classicHidden
         ? null
-        : h('aside', { className: 'dsb-side' },
+        : h('aside', { className: 'dsb-side', 'aria-label': t('Sidebar') },
           h('div', { className: 'dsb-band' }),
           h('div', { className: 'dsb-side-list' },
             h(ClassicSidebar, { ...views, actions: classicSidebarActions, wide: true, pluginRows: renderPluginRows(true) })),
@@ -1201,7 +1265,7 @@ export function App({ initialTeam } = {}) {
       renderFooterActions: wide => h(SidebarFooterActions, { wide }),
     }),
   // The unified right panel makes room by giving `[data-bt-center]` a right margin.
-  h('main', { ref: mainRef, className: 'dsb-main', 'data-bt-center': '', 'data-classic': shownAgent ? '' : undefined, 'aria-hidden': conversationCovered || undefined },
+  h('main', { ref: mainRef, id: 'main-content', tabIndex: -1, className: 'dsb-main', 'data-bt-center': '', 'data-classic': shownAgent ? '' : undefined, 'aria-hidden': conversationCovered || undefined },
     h('div', { className: 'dsb-band' }),
     (!shown || shownAgent) ? h(StandaloneIsland, {
       useConnection: hooks.useConnection,

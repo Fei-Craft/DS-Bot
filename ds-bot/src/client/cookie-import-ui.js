@@ -506,6 +506,7 @@ function PasteCard({ flow, busy, inline = false, onSubmitPaste, onBack, onCancel
       className: 'bt-import-textarea',
       rows: 5,
       spellCheck: false,
+      'aria-label': t('Paste cookies or cURL'),
       placeholder: t('Paste Cookie-Editor JSON, Netscape cookies.txt, Copy as cURL, or a Cookie header…'),
       value: text,
       onChange: (event) => setText(event.target.value),
@@ -514,6 +515,7 @@ function PasteCard({ flow, busy, inline = false, onSubmitPaste, onBack, onCancel
       type: 'text',
       className: 'bt-import-input',
       spellCheck: false,
+      'aria-label': t('Site URL (only needed for plain Cookie headers)'),
       placeholder: t('Site URL (only needed for plain Cookie headers)'),
       value: siteUrl,
       onChange: (event) => setSiteUrl(event.target.value),
@@ -599,6 +601,7 @@ export function PreviewCard({ flow, page = { url: '' }, busy, canApply = true, i
       h('span', { className: 'bt-import-search-ico', 'aria-hidden': true }, h(SearchIcon)),
       h('input', {
         type: 'text', className: 'bt-import-search-in', spellCheck: false,
+        'aria-label': t('Filter sites…'),
         placeholder: t('Filter sites…'),
         value: query,
         onChange: (event) => setQuery(event.target.value),
