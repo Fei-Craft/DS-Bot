@@ -1533,7 +1533,7 @@ test('Overview lists a Bot the model stopped once, and the Bots list shows engin
     assert.equal(findAll(coder, n => n.props?.className === 'bt-agent-badge').length, 1)
     assert.deepEqual(tagsOf(coder), ['Private', 'Needs fix'])
     assert.equal(findAll(coder, n => n.props?.['data-tone'] === 'warn').length, 1)
-    assert.equal(textOf(findAll(coder, n => n.props?.className === 'bt-set-hint bt-set-bot-model')[0]), 'DeepSeek Chat')
+    assert.equal(textOf(findAll(coder, n => n.props?.className === 'bt-set-hint bt-set-bot-model')[0]), 'DeepSeek Chat · DeepSeek')
     const chief = rowOf('Chief')
     assert.equal(findAll(chief, n => n.props?.className === 'bt-agent-badge').length, 0)
     assert.deepEqual(tagsOf(chief), ['Main Bot'])

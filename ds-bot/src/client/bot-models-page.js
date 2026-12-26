@@ -14,7 +14,10 @@ import { t } from './i18n.js'
 export const modelLine = (bot, roster) => {
   const shown = modelOf(bot, roster)
   if (shown === undefined) return t('No model picked yet')
-  return shown.served ? shown.name : t('{model} (not available)', { model: shown.name })
+  // A local-agent row already names the agent with its badge and tag, so the provider would repeat it.
+  const provider = isLocalRoute(shown.ref) ? undefined : shown.provider
+  const base = provider ? `${shown.name} · ${provider}` : shown.name
+  return shown.served ? base : t('{model} (not available)', { model: base })
 }
 
 // A model's name, with its provider when another usable model shares the name.

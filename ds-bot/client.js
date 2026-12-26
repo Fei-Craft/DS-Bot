@@ -91727,7 +91727,9 @@ init_i18n();
 var modelLine = (bot, roster) => {
   const shown = modelOf(bot, roster);
   if (shown === void 0) return t("No model picked yet");
-  return shown.served ? shown.name : t("{model} (not available)", { model: shown.name });
+  const provider = isLocalRoute(shown.ref) ? void 0 : shown.provider;
+  const base = provider ? `${shown.name} · ${provider}` : shown.name;
+  return shown.served ? base : t("{model} (not available)", { model: base });
 };
 var modelName = (entry, catalog) => {
   const name = entry.name ?? entry.ref;

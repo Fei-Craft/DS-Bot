@@ -70,6 +70,7 @@ test('the page unifies batch toolbar and Bot list in one Section, hiding local-a
   assert.equal(boxOf('Claude').props.disabled, true)
   assert.equal(boxOf('Chief').props.disabled, false)
   assert.equal(boxOf('Claude').props.checked, false)
+  assert.ok(hasText(rowOf('Chief'), 'Pro · DeepSeek'), 'a Bot row shows its model with its provider')
   assert.equal(hasText(rowOf('Claude'), "Change it in the Bot's settings."), false, 'omits repeated per-row local-agent boilerplate')
 
   const cloudOnly = { ...roster, bots: [chiefs[0], chiefs[2]] }
@@ -79,8 +80,19 @@ test('the page unifies batch toolbar and Bot list in one Section, hiding local-a
 
 test('a Bot with no model shows the team default, one whose model is gone says so', () => {
   assert.equal(modelLine({ id: 'n', name: 'N' }, roster), 'No model picked yet')
-  assert.equal(modelLine({ id: 'g', name: 'G', model: 'official/gone' }, roster), 'gone (not available)')
-  assert.equal(modelLine({ id: 'c', name: 'C', model: 'official/pro' }, roster), 'Pro')
+  assert.equal(modelLine({ id: 'g', name: 'G', model: 'official/gone' }, roster), 'gone · official (not available)')
+  assert.equal(modelLine({ id: 'c', name: 'C', model: 'official/pro' }, roster), 'Pro · DeepSeek')
+})
+
+test('the model line names its provider so same-name models stay apart, while a local-agent row keeps only its model', () => {
+  const twins = { models: [
+    { ref: 'acme/sonnet', provider: 'acme', providerName: 'Acme Gateway', name: 'Sonnet' },
+    { ref: 'beta/sonnet', provider: 'beta', providerName: 'Beta Proxy', name: 'Sonnet' },
+    { ref: 'local-claude-code/default', provider: 'local-claude-code', providerName: 'Claude Code', name: 'CLI default' },
+  ] }
+  assert.equal(modelLine({ id: 'a', model: 'acme/sonnet' }, twins), 'Sonnet · Acme Gateway')
+  assert.equal(modelLine({ id: 'b', model: 'beta/sonnet' }, twins), 'Sonnet · Beta Proxy')
+  assert.equal(modelLine({ id: 'l', model: 'local-claude-code/default' }, twins), 'CLI default')
 })
 
 test('each result names its outcome, and a failure keeps the reason', () => {
