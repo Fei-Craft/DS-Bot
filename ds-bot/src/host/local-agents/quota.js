@@ -452,16 +452,17 @@ export function createWinSystemDirectoryProbe(koffi) {
   }
 }
 
-// Loads `koffi` from ds-bot's own declared optionalDependencies first, falling
-// back only to the trusted host entrypoint (`process.argv[1]` when absolute,
-// e.g. DS Bot Desktop / DSH CLI when ds-bot is loaded via a dev symlink or
-// `--omit=optional`). Never consults `process.cwd()`, which can be untrusted.
+// Loads the `koffi` that DS Bot Desktop and DSH ship: from ds-bot's own node_modules
+// tree, else from the trusted host entrypoint (`process.argv[1]` when absolute, with
+// the bin symlink resolved). ds-bot must not depend on koffi itself: it has an install
+// script, and pnpm fails `dsh plugin add` for a package that brings one in.
+// Never consults `process.cwd()`, which can be untrusted.
 export function loadKoffiModule(options) {
   const isDefault = options === undefined
   if (isDefault && cachedKoffi !== undefined) return cachedKoffi
   const requirePrimary = options?.requirePrimary ?? (() => createRequire(import.meta.url)('koffi'))
   const hostEntry = options !== undefined && Object.hasOwn(options, 'hostEntry') ? options.hostEntry : process.argv[1]
-  const requireFromHost = options?.requireFromHost ?? ((entry) => createRequire(entry)('koffi'))
+  const requireFromHost = options?.requireFromHost ?? ((entry) => createRequire(realpathSync(entry))('koffi'))
   try {
     const mod = requirePrimary()
     if (isDefault) cachedKoffi = mod
@@ -1916,10 +1917,15 @@ export async function probeAntigravityQuota(path, {
       // of those variables is gone: POSIX children can carry `home` and `HOME`
       // side by side (Node copies the env object verbatim), and Windows'
       // case-insensitive block merges duplicates unpredictably. Strip every
-      // case variant first, then write exactly one canonical key.
+      // case variant first, then write exactly one canonical key. On Windows libuv
+      // copies HOMEDRIVE and HOMEPATH from the host whenever they are missing, so
+      // they must point at the staged HOME instead of being left out.
       if (platform === 'win32') {
-        dropEnvCaseInsensitive(agyEnv, 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH')
+        dropEnvCaseInsensitive(agyEnv, 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH')
+        const drive = win32.parse(tmpHome).root.replace(/[\\/]+$/, '')
         agyEnv.USERPROFILE = tmpHome
+        agyEnv.HOMEDRIVE = drive
+        agyEnv.HOMEPATH = tmpHome.slice(drive.length)
       } else {
         dropEnvCaseInsensitive(agyEnv, 'HOME')
         agyEnv.HOME = tmpHome
