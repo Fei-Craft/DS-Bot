@@ -1357,6 +1357,8 @@ export function install(rt) {
     // parallel callback so disposal teardown never runs inside the registry lock.
     void (async () => {
       let disposedOk = false
+      let latest
+      let wasEligible = false
       try {
         await Promise.resolve()
         if (stopped) return
@@ -1373,13 +1375,16 @@ export function install(rt) {
           ]).finally(() => clearTimeout(timer))
         }
         if (stopped || !isArchivedSession(sessionId)) return
-        const latest = owned.get(sessionId)
+        latest = owned.get(sessionId)
+        wasEligible = latest !== undefined && canDisposeSync(sessionId, latest, { archived: true, allowFollowed: true })
         if (latest !== undefined) disposedOk = await disposeOwned(sessionId, latest, { archived: true, allowFollowed: true })
       } finally {
         archivedDisposing.delete(sessionId)
         if (!disposedOk && !stopped && owned.has(sessionId) && isArchivedSession(sessionId)) {
           const latestAfter = owned.get(sessionId)
-          if (latestAfter !== undefined && canDisposeSync(sessionId, latestAfter, { archived: true, allowFollowed: true })) {
+          if (latestAfter !== undefined
+            && (!wasEligible || latestAfter !== latest)
+            && canDisposeSync(sessionId, latestAfter, { archived: true, allowFollowed: true })) {
             scheduleArchivedDispose(sessionId)
           }
         }

@@ -952,7 +952,15 @@ export function install(rt) {
     const hits = []
     for (const bucket of [agent.inbox.nextStep, agent.inbox.nextTurn]) {
       for (const msg of Array.isArray(bucket) ? bucket : []) {
-        if (matchesIdempotency(msg?.source, deliveryKey) || (claim !== undefined && matchesActiveRetryDelivery(msg?.source, claim))) {
+        const src = msg?.source
+        const matchesClaimRetry = claim !== undefined && (
+          matchesActiveRetryDelivery(src, claim)
+          || (claim.claimToken == null
+            && typeof src?.coordDeliveryKey === 'string' && src.coordDeliveryKey !== ''
+            && src.coordDeliveryKey === deliveryKey
+            && src.coordWorkId === claim.workId)
+        )
+        if (matchesIdempotency(src, deliveryKey) || matchesClaimRetry) {
           hits.push(msg)
         }
       }
@@ -2860,7 +2868,12 @@ export function install(rt) {
         return 'terminal'
       }
 
+      const claimForSweep = claimFromWork({
+        ...currentRow,
+        activeDeliveryKey: currentRow.activeDeliveryKey ?? deliveryKey,
+      })
       const inboxRes = await removeAndFlushParkedInboxDelivery(sessionId, agent, deliveryKey, {
+        claim: claimForSweep,
         isStillValid: () => sessionGuard.isValid(),
         logContext: `flushing removed parked inbox entry on unarchived ${sessionId} for ${workId}`,
         flushPendingIfMissing: currentRow.pauseDetail?.flushFailed === true,
@@ -2916,7 +2929,8 @@ export function install(rt) {
                   resetProgress: false,
                   reason: 'session_unarchived_reconcile',
                 })
-                return { ok: true, work: latest }
+                const resumedRow = db.getWork(workId)
+                return { ok: true, work: resumedRow ?? latest, rollbackOnNonConverging: true }
               },
             })
           } catch (error) {
@@ -2928,7 +2942,11 @@ export function install(rt) {
             throw error
           }
           const reconciled = recRes?.reconciled
-          if (!reconciled || reconciled.action === 'stale_snapshot' || recRes?.aborted !== undefined) {
+          if (!reconciled
+            || reconciled.action === 'stale_snapshot'
+            || reconciled.action === 'excluded'
+            || reconciled.action === 'keep_paused'
+            || recRes?.aborted !== undefined) {
             return 'skipped'
           }
           clearUnarchivedHeldRetry(workId)
@@ -3212,6 +3230,7 @@ export function install(rt) {
   const offInboxClaimed = ctx.on?.('agent/inbox/claimed', ({ agent, message, turn } = {}) => {
     const sid = agent?.id ?? agent?.session?.id
     if (typeof sid !== 'string' || sid === '') return
+    if (isNoteMessageSource(message?.source)) return
     if (typeof rt.isTeamSession === 'function'
       && !rt.isTeamSession(sid)
       && !activeClaims.has(sid)
@@ -3249,6 +3268,22 @@ export function install(rt) {
     if (set === undefined) byTurn.set(turnKey, set = new Set())
     for (const key of keys) set.add(key)
     if (byTurn.size > 80) byTurn.delete(byTurn.keys().next().value)
+  })
+  const offAgentStatus = ctx.on?.('agent/status', ({ agent } = {}) => {
+    const sid = agent?.id ?? agent?.session?.id
+    if (typeof sid !== 'string' || sid === '') return
+    if (agent?.status !== 'idle') return
+    const currentAgent = serviceOf(ctx, 'agents')?.get?.(sid)
+    if (currentAgent !== undefined && agent !== undefined && currentAgent !== agent) return
+    if (rt.live?.get?.(sid)?.turn !== undefined) return
+    const byTurn = claimedInboxEvidence.get(sid)
+    if (byTurn !== undefined) {
+      byTurn.delete(-1)
+      if (byTurn.size === 0) claimedInboxEvidence.delete(sid)
+    }
+    if (deferredReleaseSessions.has(sid)) {
+      maybeFinalizeDeferredSessionRelease(sid)
+    }
   })
   const offAgentDisposed = ctx.on?.('agent/disposed', ({ agent } = {}) => {
     const sid = agent?.id ?? agent?.session?.id
@@ -7095,6 +7130,7 @@ export function install(rt) {
     let reconciledNeedsResultFile = false
     let reconciledFullText
     let txWork
+    const nonConvergingRollback = {}
     try {
       reconciled = coordDb.transaction(() => {
         const guard = validateInTransaction(coordDb)
@@ -7189,6 +7225,13 @@ export function install(rt) {
           ...(reconcileResultRef !== undefined ? { resultRef: reconcileResultRef } : {}),
           ...(reconcileResultMeta !== undefined ? { resultMeta: reconcileResultMeta } : {}),
         })
+        if (guard.rollbackOnNonConverging === true
+          && (result === undefined
+            || result.action === 'stale_snapshot'
+            || result.action === 'excluded'
+            || result.action === 'keep_paused')) {
+          throw Object.assign(nonConvergingRollback, { result: result ?? { action: 'stale_snapshot' } })
+        }
         if (result?.settled) {
           reconciledUsedStagedRef = reconcileResultRef !== undefined
           reconciledNeedsResultFile = reconcileNeedsResultFile
@@ -7215,6 +7258,9 @@ export function install(rt) {
       })
     } catch (error) {
       if (preStagedResultRef !== undefined) void rt.discardStagedResultFile?.(workId, preStagedResultRef)
+      if (error === nonConvergingRollback) {
+        return { reconciled: error.result, work: txWork }
+      }
       if (isStopped(coordDb) || isWriteLeaseLossError(error)) return { aborted: 'stopped' }
       throw error
     }
@@ -9265,6 +9311,10 @@ export function install(rt) {
           let byWork = deferredEvictedHeldAdoptions.get(sessionId)
           if (byWork === undefined) deferredEvictedHeldAdoptions.set(sessionId, byWork = new Map())
           byWork.set(pendingReconcile.work.workId, { ...pendingReconcile, parkedInLiveInbox: parkedWillNotRedrive })
+        } else if (!exact && !openedForWork && !deferredReleaseSessions.has(sessionId)
+          && active.reconcileOnUnrelatedTurnEnd !== undefined) {
+          delete active.reconcileOnUnrelatedTurnEnd
+          queueMicrotask(() => kickSchedulerSafe())
         }
         releaseClaimRecord(sessionId, active, { deferFinalize: true })
       }
@@ -9529,6 +9579,18 @@ export function install(rt) {
             }
             releaseClaimRecord(sessionId, active, { deferFinalize: true })
             handedOffDeferredReconcile = true
+          } else if (!deferredReleaseSessions.has(sessionId)
+            && !deliveryStillRunning
+            && !deliveryStillParked
+            && active.verifyingSend !== true
+            && active.reconcileOnUnrelatedTurnEnd !== undefined) {
+            const abandonedWorkId = active.workId
+            delete active.reconcileOnUnrelatedTurnEnd
+            releaseClaimRecord(sessionId, active, { deferFinalize: true })
+            handedOffDeferredReconcile = true
+            queueMicrotask(() => {
+              if (!disposed) void recoverStrandedRunningWorkAsync(abandonedWorkId, { kick: true }).catch(() => {})
+            })
           } else if (!turnCommittedAny && !deliveryStillParked && !deliveryStillRunning) {
             // This turn never committed any user/message, carries zero exact delivery evidence,
             // and the active delivery is neither queued in the live inbox nor open on another
@@ -10972,8 +11034,7 @@ export function install(rt) {
         claimRecord.preWakeAdoption = false
         maybeFinalizeDeferredSessionRelease(sessionId)
         const archivedAfterRecheck = isSessionKnownArchived(sessionId)
-        const pendingFlushRemoval = agent.session !== undefined && agent.session !== null
-          && unflushedRemovedInboxKeys.get(agent.session)?.has(key) === true
+        const pendingFlushRemoval = hasUnflushedRemovedInboxKey(agent, key)
         const paused = coordDb.transaction(() => {
           if (!sessionGuard.isValid() || !snapshotStillMatches() || pendingAttachWorks.has(work.workId)) return undefined
           return coordDb.pauseWork(work.workId, {
@@ -11626,6 +11687,7 @@ export function install(rt) {
     offSessionReleased?.()
     offSessionUnarchiving?.()
     offInboxClaimed?.()
+    offAgentStatus?.()
     offAgentDisposed?.()
     offNoteCacheArchived?.()
     sessionNoteCacheById.clear()

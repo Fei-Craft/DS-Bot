@@ -68,6 +68,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect ds-bot: ledger',
     'on session/event',
     'on agent/inbox/claimed',
+    'on agent/status',
     'on agent/disposed',
     'on workspace/session-archived',
     'on agent/pre-step',

@@ -8890,4 +8890,381 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     await new Promise(resolve => setTimeout(resolve, 100))
     assert.notEqual(rt.coordDb.getWork(wP25.workId).status, 'needs_verification', 'scheduled unarchived held retry must flush and resume work')
   })
+
+  it('Round 11 P1-1: silent note agent/inbox/claimed is ignored, and orphaned -1 bucket clears on agent/status idle to finalize deferred release and archived pool disposal', async () => {
+    const agents = new Map()
+    const { home, ctx, rt } = makeHarness({ agents })
+    const archivedSet = new Set()
+    ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+    const siblingCalls = []
+    rt.onSessionReleased((sid, info) => { siblingCalls.push({ sid, reason: info.reason }) })
+
+    // Subcase A: silent note claimed during an active turn on an archived session must NOT poison claimedInboxEvidence.
+    const sidNote = 'sess-r11-p11-note'
+    const agNote = makeFakeAgent(sidNote, { status: 'running', queueInInbox: true })
+    agents.set(sidNote, agNote)
+    const { work: wNote } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r11-1a', sessionId: sidNote, deliveryKey: 'dk-r11-1a', withUnreadFollowUp: false })
+    assert.equal((await rt.adoptActiveDelivery(wNote, sidNote, { status: 'running', consumed: true, turn: 1 })).adopted, true)
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: sidNote, turn: 1 })
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: sidNote, turn: 1, source: { idempotencyKey: 'dk-r11-1a' } })
+    archivedSet.add(sidNote)
+    ctx.emit('workspace/session-archived', { sessionId: sidNote })
+    assert.equal(rt.isSessionReleaseDeferred(sidNote), true)
+
+    // Emit silent note claim without turn -> must be ignored by offInboxClaimed.
+    ctx.emit('agent/inbox/claimed', {
+      agent: agNote,
+      message: { id: 'm-note', source: { kind: SOURCE_KIND, role: 'note', silent: true, coordNoteSeq: 1, idempotencyKey: 'dk-r11-note' } },
+    })
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sidNote, turn: 1, reasonKind: 'completed', text: 'done' })
+    await new Promise(resolve => setTimeout(resolve, 40))
+    assert.equal(rt.isSessionReleaseDeferred(sidNote), false, 'silent note claim must NOT block deferred release finalization')
+    assert.deepEqual(siblingCalls.filter(c => c.sid === sidNote), [{ sid: sidNote, reason: 'archived' }])
+
+    // Subcase B: non-note unnumbered claimed message K2 lands in -1 during turn 1; turn/ended fires while
+    // agent.status === 'running' (preserving -1), then agent/status transitions to 'idle' -> clears -1,
+    // finalizes deferred release, and allows SessionPool archived disposal.
+    let disposeCalls = 0
+    const agentsSvc = {
+      get: id => agents.get(id),
+      list: () => [...agents.values()],
+      async create({ sessionId }) {
+        const ag = makeFakeAgent(sessionId, { status: 'running', queueInInbox: true })
+        agents.set(sessionId, ag)
+        return {
+          agent: ag,
+          async dispose() {
+            disposeCalls += 1
+            agents.delete(sessionId)
+            ctx.emit('agent/disposed', { agent: ag })
+          },
+        }
+      },
+      async resume() { throw new Error('unexpected resume') },
+    }
+    const origGet = ctx.get.bind(ctx)
+    ctx.get = (name) => {
+      if (name === 'agents') return agentsSvc
+      if (name === 'sessions') return ctx.sessions
+      if (name === 'sessionQuery') return { async observeSession(id) { return { header: { id, cwd: home }, events: [], projections: { values: {} } } } }
+      if (name === 'agentDefaultModel') return { currentSelection: () => undefined }
+      return origGet(name)
+    }
+    installSessionPool(rt)
+    const { sessionId: sidIdle } = await rt.createManagedSession({ cwd: home })
+    const agIdle = agents.get(sidIdle)
+    const { work: wIdle } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r11-1b', sessionId: sidIdle, deliveryKey: 'dk-r11-1b', withUnreadFollowUp: false })
+    assert.equal((await rt.adoptActiveDelivery(wIdle, sidIdle, { status: 'running', consumed: true, turn: 1 })).adopted, true)
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: sidIdle, turn: 1 })
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: sidIdle, turn: 1, source: { idempotencyKey: 'dk-r11-1b' } })
+    archivedSet.add(sidIdle)
+    ctx.emit('workspace/session-archived', { sessionId: sidIdle })
+
+    // Steered/uncommitted unnumbered K2 lands in -1 while turn 1 already committed K1.
+    ctx.emit('agent/inbox/claimed', {
+      agent: agIdle,
+      message: { id: 'm-r11-k2', source: { idempotencyKey: 'dk-r11-1b-k2' } },
+    })
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sidIdle, turn: 1, reasonKind: 'completed', text: 'k1 done' })
+    await new Promise(resolve => setTimeout(resolve, 40))
+    assert.equal(rt.isSessionReleaseDeferred(sidIdle), true, '-1 bucket stays open while agent.status is still running')
+    assert.equal(disposeCalls, 0)
+
+    // DSH now transitions agent to idle and emits agent/status -> -1 clears, deferred release finalizes, pool disposes!
+    agIdle.status = 'idle'
+    ctx.emit('agent/status', { agent: agIdle })
+    await new Promise(resolve => setTimeout(resolve, 50))
+    assert.equal(rt.isSessionReleaseDeferred(sidIdle), false, 'agent/status idle must clear orphaned -1 bucket and finalize deferred release')
+    const idleSiblingCalls = siblingCalls.filter(c => c.sid === sidIdle)
+    assert.ok(idleSiblingCalls.length >= 1 && idleSiblingCalls.every(c => c.reason === 'archived'))
+    assert.equal(disposeCalls, 1, 'SessionPool must dispose archived handle once agent/status idle finalizes deferred release')
+  })
+
+  it('Round 11 P1-2: adoptActiveDeliveryInner detects unflushedRemovedInboxKeys through a Cordis-style Proxy wrapping agent.session', async () => {
+    const CORDIS_ORIGINAL = Symbol.for('cordis.original')
+    const wrapProxy = target => new Proxy(target, {
+      get(t, prop, recv) {
+        if (prop === CORDIS_ORIGINAL) return t
+        return Reflect.get(t, prop, recv)
+      },
+    })
+
+    const agents = new Map()
+    const { ctx, rt } = makeHarness({ agents })
+    const archivedSet = new Set()
+    ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+    ctx.sessionController.deliveryStatus = async () => ({ status: 'queued', consumed: false })
+    ctx.sessions = {
+      async flush() {
+        throw new Error('flush failed on proxy session')
+      },
+    }
+
+    const sid = 'sess-r11-p12-proxy'
+    const ag = makeFakeAgent(sid, { status: 'idle', queueInInbox: true })
+    const rawSession = ag.session
+    ag.session = wrapProxy(rawSession)
+    agents.set(sid, ag)
+    const { work } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r11-2', sessionId: sid, deliveryKey: 'dk-r11-proxy', withUnreadFollowUp: false })
+    ag.inbox.nextTurn.push({
+      id: 'm-r11-proxy',
+      content: 'proxy inbox item',
+      source: { idempotencyKey: 'dk-r11-proxy', coordWorkId: work.workId, coordClaimToken: work.claimToken, coordDeliveryKey: 'dk-r11-proxy' },
+    })
+
+    // First remove from inbox under archive with failing flush -> stores unwrapped rawSession in unflushedRemovedInboxKeys.
+    let ensureResolve
+    const ensureEntered = new Promise(r => { ensureResolve = r })
+    let releaseEnsure
+    const ensureGate = new Promise(r => { releaseEnsure = r })
+    const origEnsure = rt.ensureCapabilities
+    rt.ensureCapabilities = async (id) => {
+      if (id === sid) {
+        ensureResolve()
+        await ensureGate
+      }
+    }
+    const origPause = rt.coordDb.pauseWork.bind(rt.coordDb)
+    let blockPause = true
+    rt.coordDb.pauseWork = (wid, opts) => {
+      if (wid === work.workId && blockPause) {
+        throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' })
+      }
+      return origPause(wid, opts)
+    }
+
+    const p1 = rt.adoptActiveDelivery(work, sid, { status: 'queued' })
+    await ensureEntered
+    archivedSet.add(sid)
+    ctx.emit('workspace/session-archived', { sessionId: sid })
+    releaseEnsure()
+    await p1
+    rt.ensureCapabilities = origEnsure
+
+    // Now swap agent.session to a DIFFERENT Cordis proxy wrapping the same rawSession, unarchive,
+    // allow pauseWork, and run adoptActiveDeliveryInner directly while inbox is empty & D2 still says queued.
+    archivedSet.delete(sid)
+    ag.session = wrapProxy(rawSession)
+    blockPause = false
+    rt.coordDb.pauseWork = origPause
+    await rt.adoptActiveDelivery(rt.coordDb.getWork(work.workId), sid, { status: 'queued' })
+
+    const after = rt.coordDb.getWork(work.workId)
+    assert.equal(after.status, 'needs_verification')
+    assert.equal(after.pauseReason, 'session_released_while_held', 'must unwrap Cordis proxy via hasUnflushedRemovedInboxKey instead of marking parked_delivery_missing_from_inbox')
+    assert.equal(after.pauseDetail?.flushFailed, true)
+  })
+
+  it('Round 11 P1-3: unarchiving while speculatively retained reconcileOnUnrelatedTurnEnd claim is active releases phantom activeClaims and recovers stranded work', async () => {
+    const agents = new Map()
+    const { ctx, rt } = makeHarness({ agents })
+    const archivedSet = new Set()
+    ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+    let d2State = 'queued'
+    ctx.sessionController.deliveryStatus = async () => (
+      d2State === 'queued'
+        ? { status: 'queued', consumed: false }
+        : { status: 'not_found', consumed: false }
+    )
+
+    const sid = 'sess-r11-p13-unarchive-speculative'
+    const ag = makeFakeAgent(sid, { status: 'running', queueInInbox: true })
+    agents.set(sid, ag)
+    const { work } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r11-3', sessionId: sid, deliveryKey: 'dk-r11-3', withUnreadFollowUp: false })
+    ag.inbox.nextTurn.push({
+      id: 'm-r11-3',
+      content: 'speculatively retained',
+      source: { idempotencyKey: 'dk-r11-3', coordWorkId: work.workId, coordClaimToken: work.claimToken, coordDeliveryKey: 'dk-r11-3' },
+    })
+
+    // Start pre-wake adoption while an unrelated turn is running, archive mid-ensure, then simulate
+    // liveAgent popping the message (inbox empty, no committed evidence yet) -> handlePreWakeSessionRelease
+    // retains activeClaims with reconcileOnUnrelatedTurnEnd.
+    let ensureResolve
+    const ensureEntered = new Promise(r => { ensureResolve = r })
+    let releaseEnsure
+    const ensureGate = new Promise(r => { releaseEnsure = r })
+    const origEnsure = rt.ensureCapabilities
+    rt.ensureCapabilities = async (id) => {
+      if (id === sid) {
+        ensureResolve()
+        await ensureGate
+      }
+    }
+    const adoptP = rt.adoptActiveDelivery(work, sid, { status: 'queued' })
+    await ensureEntered
+    archivedSet.add(sid)
+    ctx.emit('workspace/session-archived', { sessionId: sid })
+    ag.inbox.nextTurn.length = 0
+    releaseEnsure()
+    await adoptP
+    rt.ensureCapabilities = origEnsure
+
+    assert.equal(rt.hasActiveWorkClaim(work.workId), true, 'work must be speculatively retained with reconcileOnUnrelatedTurnEnd')
+    assert.equal(rt.isSessionReleaseDeferred(sid), true)
+
+    // Session unarchives BEFORE the unrelated turn ends -> clears deferredReleaseSessions while activeClaims still holds work.
+    archivedSet.delete(sid)
+    await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sid })
+    assert.equal(rt.isSessionReleaseDeferred(sid), false)
+    assert.equal(rt.hasActiveWorkClaim(work.workId), true)
+
+    // Unrelated user turn commits its own user message and finishes; D2 reports work unconsumed -> must release phantom claim and recover!
+    d2State = 'not_found'
+    ag.status = 'idle'
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: sid, turn: 4 })
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: sid, turn: 4, source: { idempotencyKey: 'unrelated-user-turn-4' } })
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sid, turn: 4, hadUserMessage: true, reasonKind: 'completed', text: 'user reply' })
+    await new Promise(resolve => setTimeout(resolve, 60))
+
+    assert.equal(rt.hasActiveWorkClaim(work.workId, work.claimToken), false, 'old phantom reconcileOnUnrelatedTurnEnd claim must be released after unarchive')
+    const after = rt.coordDb.getWork(work.workId)
+    assert.ok(after.claimToken !== work.claimToken, 'stranded work must be requeued/recovered rather than stuck under stale claim')
+  })
+
+  it('Round 11 P1-4 + Devin Review: SessionPool scheduleArchivedDispose does not loop when handle.dispose() throws, while deferred-to-ready transition still disposes', async () => {
+    const home = makeHome()
+    const archivedSet = new Set()
+    const liveAgents = new Map()
+    let throwDispose = true
+    let deferRelease = false
+    let disposeCalls = 0
+
+    const ctx = fakeContext()
+    ctx.sessionController = { capabilities: {} }
+    ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+    const agentsSvc = {
+      get: id => liveAgents.get(id),
+      list: () => [...liveAgents.values()],
+      async create({ sessionId }) {
+        const ag = makeFakeAgent(sessionId, { status: 'idle', queueInInbox: true })
+        liveAgents.set(sessionId, ag)
+        return {
+          agent: ag,
+          async dispose() {
+            disposeCalls += 1
+            if (throwDispose) throw new Error('persistent dispose failure')
+            liveAgents.delete(sessionId)
+            ctx.emit('agent/disposed', { agent: ag })
+          },
+        }
+      },
+      async resume() { throw new Error('unexpected resume') },
+    }
+    ctx.sessions = {
+      get: id => liveAgents.get(id)?.session,
+      list: () => [...liveAgents.values()].map(a => a.session),
+      async load(id) { return liveAgents.get(id)?.session },
+      async flush() { return true },
+    }
+    const origGet = ctx.get.bind(ctx)
+    ctx.get = (name) => {
+      if (name === 'agents') return agentsSvc
+      if (name === 'sessions') return ctx.sessions
+      if (name === 'sessionQuery') return { async observeSession(id) { return { header: { id, cwd: home }, events: [], projections: { values: {} } } } }
+      if (name === 'agentDefaultModel') return { currentSelection: () => undefined }
+      return origGet(name)
+    }
+    let deferChecksRemaining = 0
+    const rt = {
+      ctx,
+      home,
+      isBotSession: () => true,
+      isSessionReleaseDeferred: () => {
+        if (deferChecksRemaining > 0) {
+          deferChecksRemaining -= 1
+          return true
+        }
+        return deferRelease
+      },
+      warn: () => {},
+    }
+    installSessionLifecycle(rt)
+    installSessionPool(rt)
+
+    // Subcase A: failing handle.dispose() must NOT trigger an unbounded microtask retry loop.
+    const { sessionId: sidFail } = await rt.createManagedSession({ cwd: home })
+    archivedSet.add(sidFail)
+    ctx.emit('workspace/session-archived', { sessionId: sidFail })
+    await new Promise(resolve => setTimeout(resolve, 60))
+    assert.equal(disposeCalls, 1, 'failing handle.dispose() must be invoked once and NOT loop on microtasks')
+    assert.equal(liveAgents.has(sidFail), true)
+
+    // Subcase B: transient deferral flipping to eligible during scheduleArchivedDispose still re-schedules and disposes once.
+    throwDispose = false
+    disposeCalls = 0
+    const { sessionId: sidFlip } = await rt.createManagedSession({ cwd: home })
+    // 1: releaseSession check, 2: scheduleArchivedDispose wasEligible check, 3: disposeOwned canDisposeSync check -> then 0 (eligible in finally!).
+    deferChecksRemaining = 3
+    archivedSet.add(sidFlip)
+    ctx.emit('workspace/session-archived', { sessionId: sidFlip })
+    await new Promise(resolve => setTimeout(resolve, 60))
+    assert.equal(disposeCalls, 1, 'transient ineligibility flipping to eligible must still dispose cleanly')
+    assert.equal(liveAgents.has(sidFlip), false)
+    await ctx.dispose()
+  })
+
+  it('Round 11 P2-1 & P2-2: recoverUnarchivedHeldWork rolls back resumeWork on non-converging reconcileDeliveryStatus and passes claim for retry-key inbox removal', async () => {
+    const agents = new Map()
+    const { ctx, rt } = makeHarness({ agents })
+    ctx.sessions = { async flush() { return true } }
+
+    // Subcase A (P2-1): reconcileDeliveryStatus returns non-converging keep_paused -> resumeWork must roll back atomically!
+    const sidA = 'sess-r11-p21-rollback'
+    agents.set(sidA, makeFakeAgent(sidA, { status: 'idle', queueInInbox: true }))
+    ctx.sessionController.deliveryStatus = async () => ({ status: 'completed', consumed: true, turn: 1, assistantText: 'finished' })
+    const { work: wA } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r11-p21', sessionId: sidA, deliveryKey: 'dk-r11-p21', withUnreadFollowUp: false })
+    rt.coordDb.pauseWork(wA.workId, {
+      status: 'needs_verification',
+      reason: 'session_released_while_held',
+      detail: { sessionId: sidA, deliveryKey: 'dk-r11-p21', releaseReason: 'archived', deliveryStatus: 'queued' },
+    })
+
+    const origReconcile = rt.coordDb.reconcileDeliveryStatus.bind(rt.coordDb)
+    let statusInsideReconcile
+    rt.coordDb.reconcileDeliveryStatus = (args) => {
+      if (args?.workId === wA.workId) {
+        statusInsideReconcile = rt.coordDb.getWork(wA.workId)?.status
+        return { action: 'keep_paused', settled: false, work: rt.coordDb.getWork(wA.workId) }
+      }
+      return origReconcile(args)
+    }
+
+    await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sidA })
+    await new Promise(resolve => setTimeout(resolve, 60))
+    rt.coordDb.reconcileDeliveryStatus = origReconcile
+
+    assert.equal(statusInsideReconcile, 'queued', 'validateInTransaction must resume work before calling reconcileDeliveryStatus')
+    const wAAfter = rt.coordDb.getWork(wA.workId)
+    assert.equal(wAAfter.status, 'needs_verification', 'non-converging reconcileDeliveryStatus must roll back resumeWork atomically')
+    assert.equal(wAAfter.pauseReason, 'session_released_while_held')
+
+    // Subcase B (P2-2): removeAndFlushParkedInboxDelivery receives claim and removes retry-delivery inbox item matched via coordDeliveryKey.
+    const sidB = 'sess-r11-p22-claim'
+    const agB = makeFakeAgent(sidB, { status: 'idle', queueInInbox: true })
+    agents.set(sidB, agB)
+    const { work: wB } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r11-p22', sessionId: sidB, deliveryKey: 'dk-r11-p22', withUnreadFollowUp: false })
+    rt.coordDb.pauseWork(wB.workId, {
+      status: 'needs_verification',
+      reason: 'session_released_while_held',
+      detail: { sessionId: sidB, deliveryKey: 'dk-r11-p22', releaseReason: 'archived', deliveryStatus: 'queued' },
+    })
+    // Outer idempotencyKey differs (retry attempt), matched ONLY through claim (coordWorkId + coordDeliveryKey even after pauseWork cleared claimToken).
+    agB.inbox.nextTurn.push({
+      id: 'm-r11-p22-retry',
+      content: 'retry delivery',
+      source: {
+        idempotencyKey: 'dk-r11-p22-retry-outer',
+        coordWorkId: wB.workId,
+        coordClaimToken: wB.claimToken,
+        coordDeliveryKey: 'dk-r11-p22',
+      },
+    })
+
+    await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sidB })
+    await new Promise(resolve => setTimeout(resolve, 60))
+    assert.equal(agB.inbox.nextTurn.some(m => m.id === 'm-r11-p22-retry'), false, 'passing claim to removeAndFlushParkedInboxDelivery must match and remove retry delivery entry')
+    assert.equal(agB.followups.length, 1, 'work must resume and dispatch fresh turn once retry delivery entry is removed and flushed')
+    assert.notEqual(rt.coordDb.getWork(wB.workId).status, 'needs_verification', 'work must resume once retry delivery entry is removed and flushed')
+  })
 })
