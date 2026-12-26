@@ -752,6 +752,17 @@ test('P2-20: compactSessionRows keeps turn-tail visible when it owns a BTW or Le
     null,
     'when turns.size > 0, unplaced BTW/Learning cards must not fall back to explicit turn metadata',
   )
+
+  // 9. Alignment with btw-model.js turnClosed: a turn whose `end` lacks a finite `seq` is NOT closed,
+  // so BTW cards matching it stay on the dock and must not mark turn-tail visible.
+  const unclosedEndTurns = new Map([
+    [1, { turn: 1, status: 'open', start: { seq: 1, time: 1000 }, end: { time: 1020 } }],
+  ])
+  assert.equal(
+    visibleTurnTailSet(makeTurnRows(), btwRoster, 'self', unclosedEndTurns),
+    null,
+    'turn without finite end.seq is not closed per turnClosed and must not mark turn-tail visible',
+  )
 })
 
 test('unified disclosure polish: eager Collapse CSS, Escape collapse on EventGroup, DeepViewRow Collapse, and non-redundant clockTitle', () => {

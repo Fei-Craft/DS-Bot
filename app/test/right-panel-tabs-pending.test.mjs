@@ -443,4 +443,55 @@ test('PR #4710 review: opening the right panel while Wave 1 is still in flight q
     await flush()
   }
   assert.deepEqual(callsBg, [0, 1, 2, 3, 4, 5], 'post-exhaustion plugin registration starts one fresh bounded wave')
+
+  // Closing the right panel (even while tabs remain open) cancels a queued mid-flight retry wave.
+  const uiClose = { details: null, view: 'workspace', rightPanel: { tab: 'files', tabs: ['files'] } }
+  const callsClose = []
+  const pendingClose = []
+  const appClose = mountApp((attempt) => {
+    callsClose.push(attempt)
+    if (attempt === 0) return new Promise((_, reject) => { pendingClose.push(() => reject(new Error('fail #0'))) })
+    return Promise.reject(new Error(`fail #${attempt}`))
+  }, { ui: uiClose, roster, slotEntries: [{ id: 'p1', meta: { label: 'P1' } }] })
+  appClose.render()
+  assert.deepEqual(callsClose, [0])
+  // Open panel mid-flight (queues retryQueued=true), then close panel before Wave 1 settles -> cancels queued wave.
+  uiClose.details = 'b1'
+  appClose.render()
+  uiClose.details = null
+  appClose.render()
+  pendingClose.shift()()
+  for (let i = 0; i < 8; i += 1) {
+    await flush()
+    appClose.render()
+  }
+  assert.deepEqual(callsClose, [0, 1, 2], 'closing panel cancels queued retry wave even when tabs remain open')
+
+  // Closing an inactive tab (tabsCount decreases while active tab stays unchanged) must NOT launch a fresh retry wave,
+  // whereas adding a new tab (tabsCount increases) DOES.
+  const uiTabClose = { details: 'b1', view: 'workspace', rightPanel: { tab: 'files', tabs: ['files', 'terminal'] } }
+  const callsTabClose = []
+  const appTabClose = mountApp((attempt) => {
+    callsTabClose.push(attempt)
+    return Promise.reject(new Error(`fail #${attempt}`))
+  }, { ui: uiTabClose, roster, slotEntries: [] })
+  for (let i = 0; i < 6; i += 1) {
+    appTabClose.render()
+    await flush()
+  }
+  assert.deepEqual(callsTabClose, [0, 1, 2])
+  // Close inactive tab ('terminal') -> tabsCount 2 -> 1 -> must NOT retry.
+  uiTabClose.rightPanel = { tab: 'files', tabs: ['files'] }
+  for (let i = 0; i < 6; i += 1) {
+    appTabClose.render()
+    await flush()
+  }
+  assert.deepEqual(callsTabClose, [0, 1, 2], 'closing an inactive tab must not launch a fresh retry wave')
+  // Open a new tab -> tabsCount 1 -> 2 -> launches Wave 2 (3, 4, 5).
+  uiTabClose.rightPanel = { tab: 'files', tabs: ['files', 'terminal'] }
+  for (let i = 0; i < 6; i += 1) {
+    appTabClose.render()
+    await flush()
+  }
+  assert.deepEqual(callsTabClose, [0, 1, 2, 3, 4, 5], 'adding a new tab launches one fresh bounded retry wave')
 })

@@ -2570,7 +2570,7 @@ export function SessionTranscript({
       const hadPrependShift = pendingPrependShiftRef.current.sessionId === sessionId
         && pendingPrependShiftRef.current.deltaPx !== 0
       if (hadPrependShift) pendingPrependShiftRef.current = emptyShift(sessionId)
-      if (!followingNow) anchorRef.current = captureViewportAnchor(scroller, flow)
+      if (!followingNow && !holdPendingRestoreTop) anchorRef.current = captureViewportAnchor(scroller, flow)
       if (!holdPendingRestoreTop) {
         syncViewportMetrics(nextTop, nextHeight, nextFlowTop, nextSynced, hadPrependShift, VIRTUAL_SYNC_TOP_TOL_PX, VIRTUAL_SYNC_SIZE_TOL_PX)
       }
@@ -2727,9 +2727,10 @@ export function SessionTranscript({
     scroller.setAttribute('data-bt-virtual', '')
     return () => { scroller.removeAttribute('data-bt-virtual') }
   }, [scrollerRef, virtualActive])
+  const hasTurnTailCards = typeof actions?.turnFacts === 'function' && typeof actions?.watchTurns === 'function'
   const visibleTurnTails = useMemo(
-    () => (virtualActive ? visibleTurnTailSet(displayCommitted, roster, sessionId, turnFacts.turns) : null),
-    [virtualActive, displayCommitted, roster, sessionId, turnFacts.turns, failedLearningVersion],
+    () => (virtualActive && hasTurnTailCards ? visibleTurnTailSet(displayCommitted, roster, sessionId, turnFacts.turns) : null),
+    [virtualActive, hasTurnTailCards, displayCommitted, roster, sessionId, turnFacts.turns, failedLearningVersion],
   )
   const visibleTurnTailsRef = useRef(visibleTurnTails)
   visibleTurnTailsRef.current = visibleTurnTails
@@ -2906,10 +2907,10 @@ export function SessionTranscript({
   }
   resolveRestoreAnchor.syncViewport = () => {
     restorePendingRef.current = false
-    if (!virtualActive) return
+    if (!virtualActive) return false
     const scroller = scrollerRef?.current
     const flow = scroller?.querySelector?.('[data-bt-flow]')
-    if (!scroller || !flow || scroller.clientHeight === 0 || scroller.clientWidth === 0) return
+    if (!scroller || !flow || scroller.clientHeight === 0 || scroller.clientWidth === 0) return false
     const curTop = scroller.scrollTop || 0
     const curHeight = scroller.clientHeight || 0
     const curOrigin = computeVirtualOriginTop(scroller, flow)
@@ -2934,6 +2935,7 @@ export function SessionTranscript({
       1,
       1,
     )
+    return willUpdate
   }
   if (resolveAnchorRef) resolveAnchorRef.current = resolveRestoreAnchor
 
@@ -3073,6 +3075,7 @@ export function SessionTranscript({
           anchored = true
         }
       }
+      let syncedPrependMetrics = false
       if (virtualLayout.livePrependDelta > 0 && scroller) {
         if (hidden) {
           setHeightTick(tick => tick + 1)
@@ -3083,6 +3086,7 @@ export function SessionTranscript({
           // Always re-render once after prevHeadRef updates so livePrependDelta clears back to 0
           // even when anchor restore keeps scrollTop within 1px of viewportMetrics.scrollTop.
           setViewportMetrics({ sessionId, visit: sessionVisitRef.current, scrollTop: curTop, height: curH, flowTop: curFlowTop, scrollTopSynced: !followingNow })
+          syncedPrependMetrics = true
         }
       }
       prevTopRef.current = { sessionId, start: virtualLayout.start, topPx: virtualLayout.topPx, firstKey: virtualLayout.firstKey }
@@ -3092,7 +3096,11 @@ export function SessionTranscript({
         && pendingPrependShiftRef.current.deltaPx !== 0
         && (anchored || (scroller && Math.abs(scroller.scrollTop - scrollTopBefore) > 0.5))
       ) {
-        pendingPrependShiftRef.current = { ...pendingPrependShiftRef.current, applied: true }
+        // When `setViewportMetrics` already incorporated the post-drift `curTop`, clear the
+        // pending shift immediately so the synchronous follow-up render never double-adds `deltaPx`.
+        pendingPrependShiftRef.current = syncedPrependMetrics
+          ? emptyShift(sessionId)
+          : { ...pendingPrependShiftRef.current, applied: true }
       }
       if (!hidden) {
         if (!followingNow && scroller && flow) {

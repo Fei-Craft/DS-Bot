@@ -1047,10 +1047,10 @@ export function App({ initialTeam } = {}) {
       return
     }
     const openedPanel = next.panelOpen && !prev.panelOpen
-    const closedIdlePanel = !next.panelOpen && prev.panelOpen && next.tab === null && next.tabsCount === 0
+    const closedPanel = !next.panelOpen && prev.panelOpen
     const becameNeeded = next.needs && !prev.needs
     const tabChanged = next.tab !== prev.tab && next.tab !== null
-    const tabsChanged = next.tabsCount !== prev.tabsCount && next.tabsCount > 0
+    const tabsChanged = next.tabsCount > prev.tabsCount
     const refreshed = next.refreshNonce !== prev.refreshNonce
     const pluginsChanged = next.pluginCount !== prev.pluginCount && next.pluginCount > 0
     const userTrigger = openedPanel || tabChanged || tabsChanged || refreshed
@@ -1068,7 +1068,7 @@ export function App({ initialTeam } = {}) {
         }
         return wave
       })
-    } else if (closedIdlePanel) {
+    } else if (closedPanel) {
       setRightPanelTabsWave(wave => (wave.retryQueued ? { ...wave, retryQueued: false } : wave))
     }
   }, [needsRightPanelTabs, rightPanelTabsMod, panelOpen, rightPanelTab, rightPanelTabsCount, rightPanelRefreshNonce, rightPluginEntries.length])

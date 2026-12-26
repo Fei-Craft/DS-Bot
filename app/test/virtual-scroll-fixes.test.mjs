@@ -1659,6 +1659,7 @@ test('PR #4710 R3 review: visible turn-tail ignores stale/transient 0px measurem
     ...rosterEmpty,
     btwCards: { 's-r3': [{ id: 'btw-r3', partId: 's-r3', anchorSeq: 2, status: 'done', question: 'Later?', answer: 'Attached' }] },
   }
+  const r3Actions = { openSession() {}, noteTurnTime() {}, turnFacts: () => ({ turns: new Map() }), watchTurns: () => () => {} }
   try {
     flushSync(() => {
       root.render(h(SessionTranscript, {
@@ -1666,7 +1667,7 @@ test('PR #4710 R3 review: visible turn-tail ignores stale/transient 0px measurem
         sessionId: 's-r3',
         bot,
         roster: rosterEmpty,
-        actions: { openSession() {}, noteTurnTime() {} },
+        actions: r3Actions,
         scrollerRef: { current: dom.scroller },
         following: false,
         followRef: { current: false },
@@ -1691,7 +1692,7 @@ test('PR #4710 R3 review: visible turn-tail ignores stale/transient 0px measurem
         sessionId: 's-r3',
         bot,
         roster: rosterWithBtw,
-        actions: { openSession() {}, noteTurnTime() {} },
+        actions: r3Actions,
         scrollerRef: { current: dom.scroller },
         following: false,
         followRef: { current: false },
@@ -1729,7 +1730,7 @@ test('PR #4710 R3 review: visible turn-tail ignores stale/transient 0px measurem
         sessionId: 's-r3-suspense',
         bot: botS,
         roster: rosterS,
-        actions: { openSession() {}, noteTurnTime() {} },
+        actions: r3Actions,
         scrollerRef: { current: domS.scroller },
         following: false,
         followRef: { current: false },
@@ -2650,5 +2651,188 @@ test('PR #4710 R5 review: downward jump across bottomSpacer refreshes negative-o
   } finally {
     flushSync(() => { rootTall.unmount() })
     domTall.cleanup()
+  }
+})
+
+test('PR #4710 R7 review: prepend with cached heights never double-applies prependShift before paint, external bot/stale removes LearningTurnTail without split-brain, syncViewport returns willUpdate, and missing turnFacts gates visibleTurnTails', async () => {
+  // Part A [P1 — Neon XHigh]: When prepending older rows into a virtualized DM whose mounted rows
+  // already have cached heights (`heightsDirtyRef === false`), Render 2 (synchronously triggered by
+  // `setViewportMetrics({ scrollTop: oldTop + D })`) must NOT double-add `pendingPrependShiftRef`
+  // (`oldTop + 2*D`) and unmount the anchored visible rows before paint / rAF.
+  const dom = setupVirtualDom({ clientHeight: 600, defaultRowHeight: 120 })
+  const root = createRoot(dom.flow)
+  const buildLogRange = (startTurn, endTurn, sessionId) => {
+    const records = []
+    for (let turn = startTurn; turn <= endTurn; turn += 1) {
+      const baseSeq = (turn - 1) * 4 + 1
+      const t0 = 1700000000000 + turn * 10000
+      records.push({ type: 'event', event: { type: 'turn/start', seq: baseSeq, time: t0, data: { turn } } })
+      records.push({ type: 'event', event: { type: 'user/message', seq: baseSeq + 1, time: t0 + 10, data: { turn, source: { kind: 'user' }, content: [{ type: 'text', text: `Prompt ${turn}` }] } } })
+      records.push({ type: 'event', event: { type: 'assistant/message', seq: baseSeq + 2, time: t0 + 20, data: { turn, step: 1, message: { content: [{ type: 'text', text: `Reply ${turn}` }] } } } })
+      records.push({ type: 'event', event: { type: 'turn/end', seq: baseSeq + 3, time: t0 + 30, data: { turn, reason: { kind: 'completed' } } } })
+    }
+    return applyFrame(emptyLog(), { type: 'snapshot', header: { id: sessionId, cwd: '/repo' }, records, cursor: records.at(-1).event.seq, hasMore: false }).log
+  }
+  const tailLog = buildLogRange(41, 80, 's-r7-prepend')
+  const fullLog = buildLogRange(1, 80, 's-r7-prepend')
+  const bot = { id: 's-r7-prepend', name: 'Bot', sessionId: 's-r7-prepend', parts: [] }
+  const roster = { ready: true, bots: [bot], byId: { 's-r7-prepend': bot }, rooms: [], roomsById: {}, prefs: {} }
+  const renderLog = curLog => flushSync(() => {
+    root.render(h(SessionTranscript, {
+      log: curLog,
+      sessionId: 's-r7-prepend',
+      bot,
+      roster,
+      actions: { openSession() {}, noteTurnTime() {} },
+      scrollerRef: { current: dom.scroller },
+      following: false,
+      followRef: { current: false },
+    }))
+  })
+  try {
+    // 1. Mount tail window (turns 41..80), scroll to mid-tail (~2000px), and settle ALL measurements
+    // so `heightsDirtyRef.current === false` before the prepend arrives.
+    renderLog(tailLog)
+    dom.runRafs()
+    await flushPassive()
+    dom.scroller.scrollTop = 2000
+    dom.scroller.dispatchEvent({ type: 'scroll', bubbles: false })
+    dom.runRafs()
+    await flushPassive()
+    dom.runRafs()
+    await flushPassive()
+
+    const visibleBefore = [...dom.flow.querySelectorAll('[data-bt-vrow]')].find((el) => {
+      const r = el.getBoundingClientRect()
+      return r.height > 0 && r.bottom > 0 && r.top < 600
+    })
+    assert.ok(visibleBefore, 'anchored visible row must be mounted before prepend')
+    const anchorKey = visibleBefore.getAttribute('data-bt-vrow')
+    const anchorTopBefore = visibleBefore.getBoundingClientRect().top
+    const scrollTopBefore = dom.scroller.scrollTop
+
+    // 2. Prepend turns 1..40 (80 visible rows!) synchronously WITHOUT running rAF yet.
+    // Render 1 + synchronous Render 2 (from setViewportMetrics in useLayoutEffect) both run inside flushSync.
+    renderLog(fullLog)
+    const afterPrependEl = dom.flow.querySelector(`[data-bt-vrow="${anchorKey}"]`)
+    assert.ok(
+      afterPrependEl,
+      `P1: anchored row ${anchorKey} must stay mounted immediately after synchronous Render 2 (before rAF); scrollTop moved ${scrollTopBefore} -> ${dom.scroller.scrollTop}`,
+    )
+    const anchorTopAfter = afterPrependEl.getBoundingClientRect().top
+    assert.ok(
+      Math.abs(anchorTopAfter - anchorTopBefore) <= 2,
+      `P1: anchored row ${anchorKey} must remain at the same viewport offset before paint (before=${anchorTopBefore}, after=${anchorTopAfter})`,
+    )
+    assert.ok(
+      dom.scroller.scrollTop > scrollTopBefore + 1000,
+      `P1: scrollTop must shift by +D after prepend (before=${scrollTopBefore}, after=${dom.scroller.scrollTop})`,
+    )
+  } finally {
+    flushSync(() => { root.unmount() })
+    dom.cleanup()
+  }
+
+  // Part B [P2 — Neon XHigh]: LearningProposals derives failures solely from shared `failedAnswers`
+  // (no split-brain local state), so an external `bot/stale` failure on another surface immediately
+  // removes the card from LearningTurnTail in sync with visibleTurnTailSet.
+  const hostL = document.createElement('div')
+  document.body.appendChild(hostL)
+  const rootL = createRoot(hostL)
+  const botL = { id: 's-r7-stale', name: 'Bot', sessionId: 's-r7-stale', parts: [] }
+  const turnInfo = { turn: 1, status: 'closed', start: { seq: 1, time: 1000 }, end: { seq: 3, time: 1020 } }
+  const facts = { turns: new Map([[1, turnInfo]]), openTurn: undefined }
+  const proposal = { id: 'lp-r7-stale', botId: 's-r7-stale', at: 1500, name: 'stale-sync-skill', kind: 'skill', action: 'create', content: 'Sync failure state' }
+  const rosterWithProp = { ready: true, bots: [botL], byId: { 's-r7-stale': botL }, rooms: [], roomsById: {}, learning: { 's-r7-stale': [proposal] }, learningSettled: {} }
+  const rosterEmptyProp = { ...rosterWithProp, learning: {} }
+  const renderLearning = curRoster => flushSync(() => {
+    rootL.render(h(LearningTurnTail, {
+      turn: turnInfo,
+      sessionId: 's-r7-stale',
+      rowKey: 'turn-tail:1',
+      useRoster: sel => sel(curRoster),
+      actions: {
+        turnFacts: () => facts,
+        watchTurns: () => () => {},
+        learningAnswer: async () => { throw Object.assign(new Error('temporary outage'), { code: 'NETWORK' }) },
+      },
+    }))
+  })
+  try {
+    renderLearning(rosterWithProp)
+    const approveBtn = hostL.querySelector('.bt-learning-approve')
+    assert.ok(approveBtn, 'Approve button rendered for pending proposal')
+    flushSync(() => { approveBtn.dispatchEvent({ type: 'click', bubbles: true }) })
+    await flushPassive()
+    assert.equal(failedAnswers.has(proposal.id), true, 'network failure recorded in shared failedAnswers')
+
+    // Host drops proposal from roster.learning; card stays visible from shared failedAnswers.
+    renderLearning(rosterEmptyProp)
+    assert.ok(hostL.querySelector('.bt-learning-stack'), 'card retained via shared failedAnswers after roster drops it')
+
+    // Another surface (e.g. PendingLearning / LearningIslandPod) gets bot/stale -> drops from shared store ->
+    // LearningTurnTail must unmount immediately with ZERO stale component-local copy left behind!
+    flushSync(() => {
+      recordFailedAnswer(proposal, Object.assign(new Error('proposal gone'), { code: 'bot/stale' }))
+    })
+    assert.equal(failedAnswers.has(proposal.id), false)
+    assert.equal(Boolean(hostL.querySelector('.bt-learning-stack')), false, 'P2: external bot/stale must immediately remove card from LearningTurnTail')
+  } finally {
+    clearFailedAnswer(proposal.id)
+    flushSync(() => { rootL.unmount() })
+    hostL.remove()
+  }
+
+  // Part C [P2 — Neon XHigh & Helium XHigh]:
+  // 1) resolveRestoreAnchor.syncViewport() returns `true` when scheduling a metric update and `false` once synced.
+  // 2) SessionTranscript without actions.turnFacts/watchTurns gates visibleTurnTailSet to null (matching TurnTailRow).
+  const domG = setupVirtualDom({ clientHeight: 600, defaultRowHeight: 120 })
+  const rootG = createRoot(domG.flow)
+  const resolveG = { current: null }
+  const logG = makeTurnLog(35, { sessionId: 's-r7-gate' })
+  const botG = { id: 's-r7-gate', name: 'Bot', sessionId: 's-r7-gate', parts: [] }
+  const rosterG = {
+    ready: true,
+    bots: [botG],
+    byId: { 's-r7-gate': botG },
+    rooms: [],
+    roomsById: {},
+    prefs: {},
+    btwCards: { 's-r7-gate': [{ id: 'btw-g', partId: 's-r7-gate', anchorSeq: 2, status: 'done', question: 'Q', answer: 'A' }] },
+  }
+  try {
+    flushSync(() => {
+      rootG.render(h(SessionTranscript, {
+        log: logG,
+        sessionId: 's-r7-gate',
+        bot: botG,
+        roster: rosterG,
+        actions: { openSession() {}, noteTurnTime() {} },
+        scrollerRef: { current: domG.scroller },
+        following: false,
+        followRef: { current: false },
+        initialScrollTop: 4000,
+        resolveAnchorRef: resolveG,
+        onDeferState: () => {},
+        onTailHydrated: () => 'pending',
+      }))
+    })
+    domG.runRafs()
+    await flushPassive()
+    // Without turnFacts/watchTurns, TurnTailRow renders null so visibleTurnTails must stay null (turn-tail:1 collapsed).
+    assert.equal(
+      resolveG.current?.({ kind: 'vrow', key: 'turn-tail:1', rowSession: 's-r7-gate', offset: 0 })?.collapsed,
+      true,
+      'P2: SessionTranscript without turnFacts/watchTurns must keep turn-tail collapsed',
+    )
+    // Calling syncViewport() while activeMetrics.scrollTop=4000 vs scroller.scrollTop=0 schedules an update -> true.
+    let firstSync = false
+    flushSync(() => { firstSync = resolveG.current.syncViewport() })
+    assert.equal(firstSync, true, 'P2: syncViewport() returns true when metrics differ')
+    // Calling syncViewport() again after synced commit -> no metric change -> false.
+    assert.equal(resolveG.current.syncViewport(), false, 'P2: syncViewport() returns false when already synced')
+  } finally {
+    flushSync(() => { rootG.unmount() })
+    domG.cleanup()
   }
 })

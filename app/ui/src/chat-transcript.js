@@ -1096,22 +1096,27 @@ export const Transcript = memo(function Transcript({
     const prev = pendingRestoreRef.current
     if (!prev) {
       resolveAnchorRef.current?.clearRestorePending?.()
-      return false
+      return { cleared: false, synced: false }
     }
     pendingRestoreRef.current = null
-    if (syncViewport) resolveAnchorRef.current?.syncViewport?.()
+    let synced = false
+    if (syncViewport) synced = Boolean(resolveAnchorRef.current?.syncViewport?.())
     else resolveAnchorRef.current?.clearRestorePending?.()
     const s = anchorSessionOf(prev.anchor)
     if (s && s !== dmDisplaySessionIdRef.current) setRestoreCleared(n => n + 1)
-    return true
+    return { cleared: true, synced }
   }
   const breakFollow = useCallback((target) => {
     const node = scrollerRef.current
     if (!node || (target && isInsideNestedScrollable(target, node))) return
     // A wheel gesture can precede the first snapshot, while the scroller is still empty.
     let cancelledRestore = false
-    if (pendingRestoreRef.current) cancelledRestore = clearPendingRestore()
-    else if ((node.scrollHeight ?? 0) <= (node.clientHeight ?? 0) + 1) return
+    let syncedRestore = false
+    if (pendingRestoreRef.current) {
+      const res = clearPendingRestore()
+      cancelledRestore = res.cleared
+      syncedRestore = res.synced
+    } else if ((node.scrollHeight ?? 0) <= (node.clientHeight ?? 0) + 1) return
     wasHiddenRef.current = false
     smoothScrollRef.current = null
     compactRevealRef.current = null
@@ -1131,10 +1136,12 @@ export const Transcript = memo(function Transcript({
       && node.clientHeight > 0
       && node.clientWidth > 0
     ) {
-      // When cancelling an active pending restore while still at scrollTop <= 1, the pre-sync
-      // blank `topSpacer` remains in DOM until `syncViewport()` commits; omit the pre-sync
-      // anchor so the snapshot is never poisoned by a row sitting below the stale spacer.
-      const anchor = cancelledRestore && (node.scrollTop ?? 0) <= 1 ? null : captureScrollAnchor(node)
+      // When cancelling an active pending restore while `syncViewport()` is still waiting to commit
+      // (or while at scrollTop <= 1 with a pre-sync `topSpacer`), omit the pre-sync anchor so the
+      // snapshot is never poisoned by a row sitting outside the target slice.
+      const anchor = syncedRestore || (cancelledRestore && (node.scrollTop ?? 0) <= 1)
+        ? null
+        : captureScrollAnchor(node)
       saveSnap(false, node.scrollTop ?? 0, anchor)
     }
     setFollowing(prev => (prev ? false : prev))
@@ -1393,9 +1400,12 @@ export const Transcript = memo(function Transcript({
     // head deferral before applying or clearing `pendingRestoreRef`.
     if (!(node.clientHeight > 0) || deferHeadRef.current || !contentMatches) return 'pending'
     const end = scrollEnd(node)
-    const finishPending = (fallbackAnchor = null) => {
+    const finishPending = (fallbackAnchor = null, synced = false) => {
       clearPendingRestore({ syncViewport: false })
-      if (!follow.current) saveSnap(false, node.scrollTop ?? 0, captureScrollAnchor(node) ?? fallbackAnchor)
+      if (!follow.current) {
+        const anchor = synced ? fallbackAnchor : (captureScrollAnchor(node) ?? fallbackAnchor)
+        saveSnap(false, node.scrollTop ?? 0, anchor)
+      }
     }
     if (target.anchor) {
       const found = locateAnchorInLoaded(target.anchor)
@@ -1411,13 +1421,14 @@ export const Transcript = memo(function Transcript({
           const prevTop = node.scrollTop ?? 0
           const clamped = Math.max(0, Math.min(nextTop, end))
           const moved = Math.abs(clamped - prevTop) > 0.5
+          let synced = false
           if (moved) {
             writeScrollTop(node, clamped)
             resolveAnchorRef.current?.clearRestorePending?.()
           } else {
             // Even when `clamped === prevTop` (typically `0`), notify the virtual window so a stale
             // `activeMetrics.scrollTop > 0` syncs immediately instead of deadlocking on a blank `topSpacer`.
-            resolveAnchorRef.current?.syncViewport?.()
+            synced = Boolean(resolveAnchorRef.current?.syncViewport?.())
           }
           keep.current = null
           if (found.el) {
@@ -1439,10 +1450,10 @@ export const Transcript = memo(function Transcript({
                 return 'positioned'
               }
             }
-            finishPending(target.anchor)
+            finishPending(target.anchor, synced)
           } else {
             target.positionAttempts = (target.positionAttempts ?? 0) + 1
-            if (target.positionAttempts >= MAX_ANCHOR_POSITION_ATTEMPTS) finishPending(target.anchor)
+            if (target.positionAttempts >= MAX_ANCHOR_POSITION_ATTEMPTS) finishPending(target.anchor, synced)
           }
           return 'positioned'
         }
@@ -1453,13 +1464,14 @@ export const Transcript = memo(function Transcript({
       if (found.collapsed) target.exhausted = true
       if (target.exhausted) {
         const fallback = target.partialTail ? 0 : Math.max(0, Math.min(target.scrollTop, end))
+        let synced = false
         if (Math.abs(fallback - (node.scrollTop ?? 0)) > 0.5) {
           writeScrollTop(node, fallback)
         } else {
-          resolveAnchorRef.current?.syncViewport?.()
+          synced = Boolean(resolveAnchorRef.current?.syncViewport?.())
         }
         keep.current = null
-        finishPending()
+        finishPending(null, synced)
         return 'positioned'
       }
       return 'pending'
@@ -1468,8 +1480,8 @@ export const Transcript = memo(function Transcript({
       const nextTop = Math.max(0, Math.min(target.scrollTop, end))
       const moved = Math.abs(nextTop - (node.scrollTop ?? 0)) > 0.5
       writeScrollTop(node, nextTop)
-      if (!moved) resolveAnchorRef.current?.syncViewport?.()
-      finishPending()
+      const synced = !moved && Boolean(resolveAnchorRef.current?.syncViewport?.())
+      finishPending(null, synced)
       return 'positioned'
     }
     return 'pending'
@@ -1689,12 +1701,15 @@ export const Transcript = memo(function Transcript({
       pinTail(node, end)
       return
     }
+    let syncedPending = false
     // Upward user scrolling via scrollbar drag or non-wheel gestures (when scrollEnd did
     // not shrink-clamp scrollTop) breaks tail following so async image loads never yank back.
     if (delta < -0.5 && end >= prevEnd - 1 && dist > 1) {
       smoothScrollRef.current = null
       userBrokeFollowRef.current = true
-      if (visible && pendingRestoreRef.current?.sessionId === activeSessionId) clearPendingRestore()
+      if (visible && pendingRestoreRef.current?.sessionId === activeSessionId) {
+        syncedPending = clearPendingRestore().synced || syncedPending
+      }
     }
     if (dist <= 1) suppressColumnPinRef.current = false
     // With a scroll range, a reader who scrolled away must travel back down to rejoin the tail.
@@ -1706,7 +1721,7 @@ export const Transcript = memo(function Transcript({
     // so they never cancel an active cross-part anchor restore before the row mounts.
     const isPrependShift = grew && Math.abs(delta - (end - prevEnd)) <= 2
     if (visible && pendingForActive && delta > 0.5 && end > 0 && !isPrependShift) {
-      clearPendingRestore()
+      syncedPending = clearPendingRestore().synced || syncedPending
     }
     if (atBottom) {
       smoothScrollRef.current = null
@@ -1724,7 +1739,7 @@ export const Transcript = memo(function Transcript({
     follow.current = atBottom
     setFollowing(prev => (prev === atBottom ? prev : atBottom))
     if (visible && !viewingSubagent && activeSessionId && pendingRestoreRef.current?.sessionId !== activeSessionId) {
-      const anchor = atBottom ? null : captureScrollAnchor(node)
+      const anchor = atBottom || syncedPending ? null : captureScrollAnchor(node)
       saveSnap(atBottom, top, anchor)
       rememberScrollPosition(activeSessionId, { atBottom, scrollTop: top, ...(anchor ? { anchor } : {}) })
     }

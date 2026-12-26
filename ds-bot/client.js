@@ -81834,7 +81834,7 @@ function visibleTurnTailSet(rows2, roster, sessionId, knownTurns = null) {
   for (const card of btwCards) {
     if (turns2.size > 0) {
       const owner = owningTurn(card, turns2);
-      if (owner && owner.end !== void 0 && Number.isInteger(owner.turn)) visible.add(owner.turn);
+      if (owner && turnClosed(owner) && Number.isInteger(owner.turn)) visible.add(owner.turn);
       continue;
     }
     const explicitTurn = Number.isInteger(card.turn) ? card.turn : Number.isInteger(card.atTurn) ? card.atTurn : void 0;
@@ -117740,32 +117740,23 @@ function LearningProposals({ turn, dock, sessionId, useRoster, actions, rowKey }
   const roster = useRoster((value) => value);
   const facts2 = useTurnFacts(sessionId, actions);
   useFailedAnswersVersion();
-  const [failed, setFailed] = (0, import_react124.useState)({});
   const bot = roster.byId?.[sessionId];
   const settledIds = (bot === void 0 ? [] : roster.learningSettled?.[bot.id] ?? []).map((entry) => entry.id);
   (0, import_react124.useEffect)(() => {
     if (settledIds.length === 0) return;
     for (const id of settledIds) clearFailedAnswer(id);
-    setFailed((current2) => settledIds.reduce((next, id) => withoutEntry(next, id), current2));
   }, [settledIds.join("|")]);
   if (!bot || currentPart(bot) !== sessionId) return null;
   const proposals = roster.learning?.[bot.id] ?? [];
   const settled = roster.learningSettled?.[bot.id] ?? [];
-  const remembered = Object.fromEntries([...failedAnswers.values(), ...Object.values(failed)].filter((entry) => entry.proposal.botId === bot.id).map((entry) => [entry.proposal.id, entry]));
+  const settledIdSet = settledIds.length > 0 ? new Set(settledIds) : null;
+  const remembered = Object.fromEntries(Array.from(failedAnswers.values()).filter((entry) => entry.proposal.botId === bot.id && !settledIdSet?.has(entry.proposal.id)).map((entry) => [entry.proposal.id, entry]));
   const visible = proposalCards({ proposals, settled, failures: remembered });
   const cards = visible.filter((proposal) => {
     const placement = proposalPlacement(proposal, facts2?.turns);
     return dock ? placement.kind === "dock" : placement.kind === "turn" && placement.turn === turn?.turn;
   });
   if (cards.length === 0) return null;
-  const onFailure = (proposal, failure) => {
-    recordFailedAnswer(proposal, failure);
-    setFailed((current2) => answerFailure(current2, proposal, failure));
-  };
-  const onResolved = (id) => {
-    clearFailedAnswer(id);
-    setFailed((current2) => withoutEntry(current2, id));
-  };
   return (0, import_react124.createElement)("div", {
     className: "bt-learning-stack",
     "data-bt-row-key": !dock && rowKey ? rowKey : void 0,
@@ -117775,9 +117766,9 @@ function LearningProposals({ turn, dock, sessionId, useRoster, actions, rowKey }
     { className: "bt-q-inline", key: proposal.id },
     (0, import_react124.createElement)(ProposalCard, {
       proposal,
-      initialError: failed[proposal.id]?.error ?? failedAnswerError(proposal.id),
-      onFailure,
-      onResolved,
+      initialError: failedAnswerError(proposal.id),
+      onFailure: recordFailedAnswer,
+      onResolved: clearFailedAnswer,
       actions
     })
   )));

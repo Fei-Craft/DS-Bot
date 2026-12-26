@@ -4,7 +4,7 @@
 //   2. Group runs of >= 2 consecutive quiet system/collaboration events into one `event-group`.
 //   3. Attach a same-turn DM `changes` row to its owning assistant reply as one changes group.
 import { failedLearningProposalsForBot, mergeLearningProposals } from '../shared/learning-answer.js'
-import { owningTurn } from './btw-model.js'
+import { owningTurn, turnClosed } from './btw-model.js'
 import { extractProviderReason, shouldShowProviderReason } from './diagnostics.js'
 import { contentText, currentPart, isHiddenTurn, isScheduleChangeText, toolArgs, toolName } from './text.js'
 
@@ -181,7 +181,7 @@ export function visibleTurnTailSet(rows, roster, sessionId, knownTurns = null) {
   for (const card of btwCards) {
     if (turns.size > 0) {
       const owner = owningTurn(card, turns)
-      if (owner && owner.end !== undefined && Number.isInteger(owner.turn)) visible.add(owner.turn)
+      if (owner && turnClosed(owner) && Number.isInteger(owner.turn)) visible.add(owner.turn)
       continue
     }
     const explicitTurn = Number.isInteger(card.turn) ? card.turn : (Number.isInteger(card.atTurn) ? card.atTurn : undefined)
