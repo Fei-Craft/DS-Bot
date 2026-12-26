@@ -29161,7 +29161,7 @@ var init_i18n = __esm({
     fill = (text, params) => params ? text.replace(/\{(\w+)\}/g, (match, name) => name in params ? String(params[name]) : match) : text;
     service = null;
     bound = null;
-    inReaderScript = (text) => resolveLangKey(language()) === "zh-TW" && zhTwTools?.toTraditional ? zhTwTools.toTraditional(text) : text;
+    inReaderScript = (text, active = language()) => resolveLangKey(active) === "zh-TW" && zhTwTools?.toTraditional ? zhTwTools.toTraditional(text) : text;
     dateLocale = () => DATE_LOCALES[resolveLangKey(language())] ?? "en-US";
     labels = null;
   }
@@ -31737,6 +31737,7 @@ var SHARED_ROSTER_FIELDS = [
   "botTails",
   "releaseNotes",
   "closedCards",
+  "closedCardSeqs",
   "resolvedViews",
   "imageLimits"
 ];
@@ -54601,6 +54602,40 @@ function CellEmpty({ className }) {
   return (0, import_react25.createElement)("span", { ref, className, hidden: true, "data-bt-empty": true });
 }
 
+// src/shared/closed-cards.js
+var timeKey = (callId, callTime) => `${callId}@t${callTime}`;
+function closedCardKeys({ callId, callSeq, callTime }) {
+  return [
+    ...Number.isInteger(callSeq) ? [`${callId}@${callSeq}`] : [],
+    ...Number.isFinite(callTime) ? [timeKey(callId, callTime)] : []
+  ];
+}
+function closedOutcome(roster, sessionId, { callId, modelCallId = callId, callSeq, callTime }) {
+  if (typeof modelCallId !== "string" || modelCallId === "") return void 0;
+  const exact = roster?.closedCardSeqs?.[sessionId] ?? {};
+  const keys = closedCardKeys({ callId: modelCallId, callSeq, callTime });
+  const key = keys.find((item) => Object.hasOwn(exact, item));
+  if (key !== void 0) return exact[key];
+  const noted2 = Object.keys(exact).filter((item) => item.startsWith(`${modelCallId}@`));
+  const isUntimed = !Number.isInteger(callSeq) && Number.isFinite(callTime) && noted2.length === 1 && !noted2[0].startsWith(`${modelCallId}@t`);
+  if (noted2.length > 0 && !isUntimed) return void 0;
+  if (modelCallId !== callId) return void 0;
+  const byId = roster?.closedCards?.[sessionId];
+  return byId !== void 0 && byId !== null && Object.hasOwn(byId, modelCallId) ? byId[modelCallId] : void 0;
+}
+function untimedCards(exact) {
+  return Object.keys(exact ?? {}).flatMap((key) => {
+    const [, callId, seq] = /^(.+)@(\d+)$/.exec(key) ?? [];
+    return callId === void 0 ? [] : [{ callId, seq: Number(seq), outcome: exact[key] }];
+  }).filter(({ callId }, _, cards) => cards.filter((card) => card.callId === callId).length > Object.keys(exact).filter((key) => key.startsWith(`${callId}@t`)).length);
+}
+function isWaitingCall(record, { callId, modelCallId = callId, callSeq, callTime }) {
+  if (record.callId !== modelCallId) return false;
+  if (Number.isInteger(record.callSeq) && Number.isInteger(callSeq)) return record.callSeq === callSeq;
+  if (Number.isFinite(record.callTime) && Number.isFinite(callTime)) return record.callTime === callTime;
+  return record.callId === callId && !Number.isInteger(record.callSeq) && !Number.isFinite(record.callTime);
+}
+
 // src/shared/im-platforms.js
 var IM_PLATFORMS = [
   {
@@ -55132,11 +55167,11 @@ function PendingQuestion({ sessionId, question, actions, inline, enterToSend = t
     })
   );
 }
-function AskUserCell({ sessionId, callId, arg, argValue, roster, actions, heldCards }) {
+function AskUserCell({ sessionId, callId, modelCallId, callSeq, callTime, closed: closedAs, arg, argValue, roster, actions, heldCards }) {
   const question = roster.questions?.[sessionId];
-  const isPending = Boolean(question) && (question.callSessionId ?? sessionId) === sessionId && question.callId === callId;
+  const isPending = Boolean(question) && (question.callSessionId ?? sessionId) === sessionId && isWaitingCall(question, { callId, modelCallId, callSeq, callTime });
   const held = isPending && heldCards?.[heldCardKey("question", question.id)] > 0;
-  const closed = !isPending && callId !== void 0 ? roster.closedCards?.[sessionId]?.[callId] : void 0;
+  const closed = isPending ? void 0 : closedAs;
   const cellRef = (0, import_react27.useRef)(null);
   const phase = held ? "held" : isPending ? `pending:${question.id}` : closed !== void 0 ? `closed:${closed}` : "gone";
   useMorph(cellRef, phase);
@@ -55157,7 +55192,7 @@ function QuestionTail({ ctx, inlineCards = true }) {
   const { sessionId, actions, use } = ctx;
   const question = use.roster((value) => value.questions?.[sessionId]);
   const enterToSend = use.roster((value) => sendsOnEnter(value.prefs));
-  const drawn = ctx.useDrawn(question?.callId);
+  const drawn = ctx.useDrawn(question?.id);
   const held = ctx.useHeld("question", question?.id);
   const inPart = (question?.callSessionId ?? sessionId) === sessionId;
   const handedOff = inlineCards && inPart && Boolean(question?.callId) && drawn && !held;
@@ -55211,6 +55246,74 @@ function AnsweredCell({ node }) {
     question,
     answer: answers.find((answer) => answer.id === question.id) ?? { selected: [] }
   })));
+}
+
+// src/shared/view-in-place.js
+var placedViewKey = (turn, viewId) => `@${turn}:${viewId}`;
+var isPlacedKey = (key) => key.startsWith("@");
+var savedCallKey = ({ turn, step, callId }) => Number.isInteger(turn) && Number.isInteger(step) ? `${callId}@${turn}.${step}` : callId;
+var placeOf = (value) => Number.isInteger(value) ? value : 0;
+var ownOf = (saved, key) => saved !== void 0 && Object.hasOwn(saved, key) ? saved[key] : void 0;
+var KNOWN_BY = ["step", "callTime", "revision"];
+var markOf = (call2) => ({
+  callId: call2.callId,
+  base: placeOf(call2.baseRevision),
+  ...Object.fromEntries(KNOWN_BY.filter((key) => Number.isFinite(call2[key])).map((key) => [key, call2[key]]))
+});
+var isCall = (mark2, call2) => {
+  if (mark2.callId !== call2.callId) return false;
+  const known = KNOWN_BY.find((key) => Number.isFinite(mark2[key]) && Number.isFinite(call2[key]));
+  return known === void 0 ? mark2.base === placeOf(call2.baseRevision) : mark2[known] === call2[known];
+};
+var drewIt = (mark2, call2) => isCall(mark2, call2) && (KNOWN_BY.some((key) => Number.isFinite(call2[key])) || !Number.isInteger(mark2.revision));
+var viewRevisionNote = (viewId, revision) => ` (view_id: ${viewId}, revision: ${revision})`;
+function viewRevisionOf(text) {
+  const found = /, revision: (\d+)\)\s*$/.exec(typeof text === "string" ? text : "");
+  return found === null ? void 0 : Number(found[1]);
+}
+var staleViewNote = (viewId, revision, baseRevision) => `View "${viewId}" is at revision ${revision}, not ${baseRevision}.`;
+var unknownViewNote = (viewId, baseRevision) => `Unknown view_id "${viewId}" for base_revision ${baseRevision}.`;
+var isViewRefusal = (text) => typeof text === "string" && (/^View "[^]*" is at revision \d+, not \S+\.$/.test(text) || /^Unknown view_id "[^]*" for base_revision \S+\.$/.test(text));
+var savedCallView = (call2, content) => ({ ...content, viewId: call2.viewId, ...markOf(call2) });
+function savedCall(saved, call2, viewId) {
+  const { turn, step, callId } = call2;
+  if (call2.baseRevision === void 0) return void 0;
+  const isOwn = (entry) => entry.viewId === viewId && entry.base === placeOf(call2.baseRevision) && isCall(entry, call2);
+  const keys = Number.isInteger(turn) && !Number.isInteger(step) ? Object.keys(saved).filter((item) => item.startsWith(`${callId}@${turn}.`)).reverse() : [savedCallKey(call2)];
+  const own = [...keys, callId].map((key) => ownOf(saved, key)).find((entry) => entry?.viewId !== void 0 && isOwn(entry));
+  if (own !== void 0) return own;
+  const bare3 = ownOf(saved, callId);
+  return bare3?.viewId === void 0 ? bare3 : void 0;
+}
+function savedView(saved, call2) {
+  if (call2.refused) return null;
+  if (saved === void 0 || saved === null || typeof saved !== "object") return void 0;
+  const id = typeof call2.viewId === "string" ? call2.viewId.trim() : "";
+  const placed = id !== "" && Number.isInteger(call2.turn) ? ownOf(saved, placedViewKey(call2.turn, id)) : void 0;
+  if (placed === void 0) return savedCall(saved, call2, id);
+  if (drewIt(placed, call2)) return placed.view === void 0 ? void 0 : placed;
+  return placed.apart?.some((mark2) => isCall(mark2, call2)) ? savedCall(saved, call2, id) : null;
+}
+function placeView(saved, { turn, viewId, title, view, hidden = false, ...call2 }) {
+  const key = placedViewKey(turn, viewId);
+  const placed = ownOf(saved, key);
+  const drawn = isDrawn(placed) && (hidden || placed.hidden !== true);
+  const complete = !drawn && call2.baseRevision === void 0;
+  const kept = drawn ? placed : placed?.apart === void 0 ? {} : { apart: placed.apart };
+  return { ...saved, [key]: { ...kept, ...drawn ? {} : { ...markOf(call2), ...hidden ? { hidden: true } : {} }, ...complete ? {} : { title, view, interactive: false } } };
+}
+var isDrawn = (placed) => placed?.callId !== void 0;
+function keepViewApart(saved, { turn, viewId, ...call2 }) {
+  const key = placedViewKey(turn, viewId);
+  const placed = ownOf(saved, key);
+  return { ...saved, [key]: { ...placed, apart: [...placed?.apart ?? [], markOf(call2)] } };
+}
+function trimSavedCalls(saved, max) {
+  const calls = Object.keys(saved).filter((key) => !isPlacedKey(key));
+  if (calls.length <= max) return saved;
+  const kept = { ...saved };
+  for (const key of calls.slice(0, calls.length - max)) delete kept[key];
+  return kept;
 }
 
 // src/client/handoff-card.js
@@ -67886,6 +67989,7 @@ function InlineHtmlCard(props) {
       const resized = canvasResizeReportOf(event.data, nonce);
       if (resized !== void 0) {
         setInlineHeight(resized.height);
+        props.onHeight?.(resized.height);
         setInlineOverflow(resized.overflow === true);
       }
     };
@@ -68026,10 +68130,10 @@ function frameDocument(html, vars = {}, nonce = "") {
   const report = `(()=>{try{window.open=()=>null}catch{}document.addEventListener('click',e=>{let t=e&&e.target;while(t&&t!==document){const tag=t.nodeName&&t.nodeName.toUpperCase();if(tag==='A'||tag==='AREA'){const href=(t.getAttribute('href')||t.getAttribute('xlink:href')||'').trim();if(href&&!href.startsWith('#'))e.preventDefault();return}t=t.parentNode}},true);` + CARD_LINKS + `document.addEventListener('submit',e=>{e.preventDefault()},true);const send=()=>parent.postMessage({type:${JSON.stringify(HEIGHT)},nonce:${JSON.stringify(nonce)},height:Math.ceil(document.documentElement.getBoundingClientRect().height)},'*');new ResizeObserver(send).observe(document.documentElement);addEventListener('load',send);addEventListener('message',e=>{if(e.source!==parent||!e.data||e.data.type!==${JSON.stringify(THEME)})return;for(const[k,v]of Object.entries(e.data.vars||{}))document.documentElement.style.setProperty(k,String(v));send()})})()`;
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${FRAME_POLICY}"><style>:root{${root}}html,body{margin:0;padding:0;background:transparent;color:var(--view-ink,var(--bt-ink));font:14px/22px -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}*{box-sizing:border-box}</style><script>${report}<\/script></head><body>${safeHtml}</body></html>`;
 }
-function SrcDocHtmlFrame({ node, tr: tr3 }) {
+function SrcDocHtmlFrame({ node, tr: tr3, initialHeight, onHeight }) {
   const frame3 = (0, import_react38.useRef)(null);
   const loads = (0, import_react38.useRef)(0);
-  const [height, setHeight] = (0, import_react38.useState)(() => clampFrameHeight(node.height));
+  const [height, setHeight] = (0, import_react38.useState)(initialHeight);
   const [stopped, setStopped] = (0, import_react38.useState)(false);
   const frameNonce = (0, import_react38.useMemo)(() => `dvf-${Math.random().toString(36).slice(2)}`, []);
   const doc = (0, import_react38.useMemo)(() => {
@@ -68051,7 +68155,9 @@ function SrcDocHtmlFrame({ node, tr: tr3 }) {
       if (event.data.type !== HEIGHT) return;
       clearTimeout(leaving);
       const next = Number(event.data.height);
-      if (Number.isFinite(next)) setHeight(clampFrameHeight(next));
+      if (!Number.isFinite(next)) return;
+      setHeight(clampFrameHeight(next));
+      onHeight(clampFrameHeight(next));
     };
     window.addEventListener("message", onMessage);
     const observer2 = typeof MutationObserver === "function" && typeof document !== "undefined" ? new MutationObserver(retheme) : null;
@@ -68089,19 +68195,29 @@ function SrcDocHtmlFrame({ node, tr: tr3 }) {
 function HtmlFrame({ node, t: t2 }) {
   const ui = useViewUi();
   const tr3 = t2 ?? ui.t;
+  const html = String(node.html ?? "");
+  const page = (0, import_react38.useRef)({ html, count: 0, height: void 0 });
+  if (page.current.html !== html) page.current = { ...page.current, html, count: page.current.count + 1 };
+  const size = {
+    initialHeight: page.current.height ?? clampFrameHeight(node.height),
+    onHeight: (height) => {
+      page.current.height = height;
+    }
+  };
   if (canUseHostHtmlFrame2()) {
     return /* @__PURE__ */ import_react38.default.createElement(
       InlineHtmlCard,
       {
-        html: String(node.html ?? ""),
+        key: page.current.count,
+        html,
         streaming: false,
-        initialHeight: clampFrameHeight(node.height),
+        ...size,
         title: String(node.summary ?? ""),
         t: tr3
       }
     );
   }
-  return /* @__PURE__ */ import_react38.default.createElement(SrcDocHtmlFrame, { node, tr: tr3 });
+  return /* @__PURE__ */ import_react38.default.createElement(SrcDocHtmlFrame, { key: page.current.count, node, tr: tr3, ...size });
 }
 var HTML_CSS = `
 .dv-view-frame{display:block;width:100%;border:0;background:transparent}
@@ -70994,7 +71110,7 @@ var engineT = (key, params) => {
   }
   const active = language() || globalThis.document?.documentElement?.lang;
   const zh = /^zh\b/i.test(active) ? uiZh[key] : void 0;
-  return english(zh === void 0 ? en2 ?? key : inReaderScript(zh), params);
+  return english(zh === void 0 ? en2 ?? key : inReaderScript(zh, active), params);
 };
 var engineViewT = createViewT(engineT);
 var viewT = (key, params) => {
@@ -71500,18 +71616,19 @@ function PendingView({ sessionId, view, actions, inline, bare: bare3 = false }) 
     (0, import_react47.createElement)(BlueprintCard, { key: view.id, title: view.title ?? "", view: view.view, onSubmit, onDismiss, busy, sessionId })
   );
 }
-function WidgetCell({ sessionId, callId, args, done, isError, roster, actions, heldCards }) {
+function WidgetCell({ sessionId, turn, step, callSeq, callTime, revision, refused, callId, modelCallId = callId, closedAs, args, done, isError, roster, actions, heldCards }) {
   const record = roster.views?.[sessionId];
-  const isPending = record !== void 0 && (record.callSessionId ?? sessionId) === sessionId && record.callId === callId;
+  const isPending = record !== void 0 && (record.callSessionId ?? sessionId) === sessionId && isWaitingCall(record, { callId, modelCallId, callSeq, callTime });
   const held = isPending && heldCards?.[heldCardKey("view", record.id)] > 0;
   const skipShown = isPending || done && isError;
-  const savedResolved = !skipShown && callId !== void 0 ? roster.resolvedViews?.[sessionId]?.[callId] : void 0;
+  const saved = !skipShown && callId !== void 0 ? roster.resolvedViews?.[sessionId] : void 0;
+  const savedResolved = savedView(saved, { turn, step, callTime, revision, refused, viewId: args?.text?.("view_id"), baseRevision: args?.value?.("base_revision"), callId: modelCallId });
   const rawView = skipShown || savedResolved !== void 0 ? null : args?.value?.("view") ?? args?.text?.("view");
-  const resolved = skipShown ? null : savedResolved !== void 0 ? { shown: savedResolved } : resolveViewInput(args?.text?.("title"), rawView);
+  const resolved = skipShown || savedResolved === null ? null : savedResolved !== void 0 ? { shown: savedResolved } : resolveViewInput(args?.text?.("title"), rawView);
   const shown = resolved === null ? null : resolved.error === void 0 ? resolved.shown : { error: resolved.error };
-  const interactive = !skipShown && shown.error === void 0 && (shown.interactive || args?.value?.("await_reply") === true);
-  const closed = interactive && callId !== void 0 ? roster.closedCards?.[sessionId]?.[callId] : void 0;
-  const phase = held ? "held" : isPending ? `pending:${record.id}` : done && isError || shown?.error !== void 0 ? "error" : interactive ? closed !== void 0 ? `closed:${closed}` : "gone" : "display";
+  const interactive = shown !== null && shown.error === void 0 && (shown.interactive || args?.value?.("await_reply") === true);
+  const closed = interactive ? closedAs : void 0;
+  const phase = held ? "held" : isPending ? `pending:${record.id}` : done && isError || shown?.error !== void 0 ? "error" : shown === null ? "gone" : interactive ? closed !== void 0 ? `closed:${closed}` : "gone" : "display";
   const cellRef = (0, import_react47.useRef)(null);
   useMorph(cellRef, phase);
   if (held) return (0, import_react47.createElement)(CellEmpty);
@@ -71522,8 +71639,7 @@ function WidgetCell({ sessionId, callId, args, done, isError, roster, actions, h
       (0, import_react47.createElement)(PendingView, { key: JSON.stringify([sessionId, record.id]), sessionId, view: record, actions, inline: true, bare: true })
     );
   }
-  if (done && isError) return (0, import_react47.createElement)(CellEmpty, { className: "bt-q-gone" });
-  if (shown.error !== void 0) return (0, import_react47.createElement)(CellEmpty, { className: "bt-q-gone" });
+  if (shown === null || shown.error !== void 0) return (0, import_react47.createElement)(CellEmpty, { className: "bt-q-gone" });
   if (interactive) {
     if (closed === void 0) return (0, import_react47.createElement)(CellEmpty, { className: "bt-q-gone" });
     return (0, import_react47.createElement)(
@@ -71544,7 +71660,7 @@ function ClosedView({ title, view, closed, sessionId }) {
 function ViewTail({ ctx }) {
   const { sessionId, actions, use } = ctx;
   const view = use.roster((value) => value.views?.[sessionId]);
-  const drawn = ctx.useDrawn(view?.callId);
+  const drawn = ctx.useDrawn(view?.id);
   const held = ctx.useHeld("view", view?.id);
   const inPart = (view?.callSessionId ?? sessionId) === sessionId;
   const handedOff = inPart && Boolean(view?.callId) && drawn && !held;
@@ -71646,6 +71762,7 @@ body[data-bt-layout=flat] .bt-q-inline .bt-q{max-width:calc(var(--bt-flat-w,1) *
 .bt-view-card{position:relative}
 .bt-view-card>.bt-q-head:has(>.bt-q-text:empty):not(:has(>.bt-q-x)){margin-bottom:-6px}
 .bt-view-card>.bt-q-head:has(>.bt-q-text:empty):not(:has(>.bt-q-x)):has(+.dv-view-body>.dvui-chart:not([data-dvui-table]):first-child,+.dv-view-body>.dvui-stack:first-child>.dvui-chart:not([data-dvui-table]):first-child){position:absolute;z-index:7;top:var(--bt-q-py);right:var(--bt-q-px);margin:0}
+.bt-view-card>.bt-q-head:has(>.bt-q-text:empty):not(:has(>.bt-q-x))+.dv-view-body>.dvui-chart:first-child .dvui-chart-donut-beside,.bt-view-card>.bt-q-head:has(>.bt-q-text:empty):not(:has(>.bt-q-x))+.dv-view-body>.dvui-stack:first-child>.dvui-chart:first-child .dvui-chart-donut-beside{padding-right:32px}
 .dvui-root :is(.bt-md,.md-compact)>:first-child{margin-top:0}
 .dvui-root :is(.bt-md,.md-compact)>:last-child{margin-bottom:0}
 .bt-view-card:not(.bt-view-settled):has(>.dv-view-body>.dvui-stack){gap:14px}
@@ -84953,8 +85070,8 @@ init_i18n();
 var useNullUi = () => null;
 var EMPTY_PICKED = [];
 var ASSISTANT_ROSTER_FIELDS = ["bots", "byId", "roomsById", "exchangeTurns", "prefs"];
-var TRIGGER_ROSTER_FIELDS = ["bots", "byId", "roomsById", "exchangeTurns", "prefs", "closedCards"];
-var TOOL_ROSTER_FIELDS = ["bots", "byId", "rooms", "roomsById", "exchangeTurns", "prefs", "readOnly", "closedCards", "resolvedViews", "questions", "views", "secrets", "secretRequests", "connectors", "connectorRequests", "mailRequests", "browser", "computer"];
+var TRIGGER_ROSTER_FIELDS = ["bots", "byId", "roomsById", "exchangeTurns", "prefs", "closedCards", "closedCardSeqs"];
+var TOOL_ROSTER_FIELDS = ["bots", "byId", "rooms", "roomsById", "exchangeTurns", "prefs", "readOnly", "closedCards", "closedCardSeqs", "resolvedViews", "questions", "views", "secrets", "secretRequests", "connectors", "connectorRequests", "mailRequests", "browser", "computer"];
 var sameStringList = (a, b2) => a === b2 || Array.isArray(a) && Array.isArray(b2) && a.length === b2.length && a.every((item, i) => item === b2[i]);
 var sameLegacyEntry = (a, b2) => {
   if (a === b2) return true;
@@ -85784,10 +85901,10 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
     row.via !== void 0 ? (0, import_react72.createElement)("div", { className: "bt-utime" }, (0, import_react72.createElement)(ViaTag, { via: row.via })) : null
   );
 }
-function earlierClosedKey(botParts, sessionId, closedCards) {
+function earlierClosedKey(botParts, sessionId, closedCards, closedCardSeqs) {
   const parts = Array.isArray(botParts) ? botParts : [];
   const earlierParts = parts.includes(sessionId) ? parts.slice(0, parts.indexOf(sessionId)) : parts;
-  return JSON.stringify(earlierParts.map((part) => [part, closedCards?.[part] ?? null]).filter(([, value]) => value !== null));
+  return JSON.stringify(earlierParts.map((part) => [part, closedCards?.[part] ?? null, closedCardSeqs?.[part] ?? null]).filter(([, byId, exact]) => byId !== null || exact !== null));
 }
 function mergeEarlierPage(pages, page, fallbackPartIndex) {
   const incoming = Array.isArray(page.items) ? page.items : [];
@@ -85849,7 +85966,7 @@ function earlierCursorKey(cursor) {
   }
 }
 function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot = null, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, restoreRef = null, onRestoreState = null, onProgrammaticScroll = null }) {
-  const closedEarlier = earlierClosedKey(roster.byId[sessionId]?.parts, sessionId, roster.closedCards);
+  const closedEarlier = earlierClosedKey(roster.byId[sessionId]?.parts, sessionId, roster.closedCards, roster.closedCardSeqs);
   const ownerId = roster.byId[sessionId]?.id ?? roster.roomsById[sessionId]?.id ?? null;
   const partIndexFor = (cursor) => {
     const room2 = roster.roomsById[sessionId];
@@ -86944,8 +87061,9 @@ var DRAWN = /* @__PURE__ */ new Set([...EVENT_TOOLS, ...CARD_TOOLS]);
 var CARDS = /* @__PURE__ */ new Set(["ask_user", "request_secret", "request_connector", "mail_send", "show_view", "browser_handoff", "computer_handoff"]);
 var isBotTool = (name) => DRAWN.has(name) || isCua(name);
 var callTree = walkCalls;
-function useShownCards(actions, sessionId, callIds) {
-  const key = JSON.stringify(callIds);
+var callTimeOf = (call2) => (call2.kind === "tool-result" || call2.phase === "result" ? call2.callTime : call2.phase === "start" ? call2.time : void 0) ?? void 0;
+function useShownCards(actions, sessionId, shownIds) {
+  const key = JSON.stringify(shownIds);
   (0, import_react72.useLayoutEffect)(() => {
     const ids = JSON.parse(key);
     if (ids.length === 0 || !actions.noteCards) return void 0;
@@ -86953,7 +87071,7 @@ function useShownCards(actions, sessionId, callIds) {
     return () => actions.noteCards(sessionId, ids, -1);
   }, [sessionId, key]);
 }
-function renderCall(call2, { sessionId, roster, actions, useRoster, useUi, useWork, findBot: findBot2, heldCards, hooks, openFile }) {
+function renderCall(call2, { sessionId, turn, roster, actions, useRoster, useUi, useWork, findBot: findBot2, heldCards, hooks, openFile }) {
   const tool = toolName(call2);
   const done = call2.kind === "tool-result";
   const { text: arg, value: argValue } = toolArgs(call2);
@@ -87038,9 +87156,9 @@ function renderCall(call2, { sessionId, roster, actions, useRoster, useUi, useWo
       return (0, import_react72.createElement)(GroupEvent, { prefix: t(verbs[0]), room: tool === "delete_group" ? void 0 : room2, name, roster, actions });
     }
     case "ask_user":
-      return (0, import_react72.createElement)(AskUserCell, { sessionId, callId: call2.callId, arg, argValue, roster, actions, heldCards });
+      return (0, import_react72.createElement)(AskUserCell, { sessionId, callId: call2.callId, modelCallId: call2.modelCallId, callSeq: call2.callSeq, callTime: callTimeOf(call2), closed: closedOutcome(roster, sessionId, { ...call2, callTime: callTimeOf(call2) }), arg, argValue, roster, actions, heldCards });
     case "show_view":
-      return (0, import_react72.createElement)(WidgetCell, { sessionId, callId: call2.callId, args: { text: arg, value: argValue }, done, isError: call2.isError, roster, actions, heldCards });
+      return (0, import_react72.createElement)(WidgetCell, { sessionId, turn, step: call2.step, callSeq: call2.callSeq, callTime: callTimeOf(call2), revision: done ? viewRevisionOf(contentText(call2.content)) ?? null : void 0, refused: done && isViewRefusal(contentText(call2.content)), callId: call2.callId, modelCallId: call2.modelCallId, closedAs: closedOutcome(roster, sessionId, { ...call2, callTime: callTimeOf(call2) }), args: { text: arg, value: argValue }, done, isError: call2.isError, roster, actions, heldCards });
     case "request_secret":
       return (0, import_react72.createElement)(SecretToolCell, { sessionId, callId: call2.callId, name: arg("name"), done, content: call2.content, roster, actions, heldCards });
     case "request_connector":
@@ -87093,8 +87211,7 @@ function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHel
   const turn = node?.location?.turn?.turn ?? safeRoot?.turn;
   const hidden = isHiddenTurn(roster, sessionId, turn);
   const findBot2 = (nameOrId) => roster?.byId?.[nameOrId] ?? (Array.isArray(roster?.bots) ? roster.bots.find((bot2) => typeof bot2?.name === "string" && bot2.name.toLowerCase() === String(nameOrId ?? "").toLowerCase()) : void 0);
-  const closed = roster?.closedCards?.[sessionId];
-  const calls = !safeRoot ? [] : hidden ? callTree(safeRoot).filter((call2) => (toolName(call2) === "ask_user" || toolName(call2) === "show_view") && call2.callId && closed?.[call2.callId] !== void 0) : callTree(safeRoot);
+  const calls = !safeRoot ? [] : hidden ? callTree(safeRoot).filter((call2) => (toolName(call2) === "ask_user" || toolName(call2) === "show_view") && closedOutcome(roster, sessionId, { ...call2, callTime: callTimeOf(call2) }) !== void 0) : callTree(safeRoot);
   const drawn = calls.filter((call2) => DRAWN.has(toolName(call2)) || isCua(toolName(call2)));
   const bot = roster?.byId?.[sessionId];
   const readOnly = Boolean(roster?.readOnly);
@@ -87115,10 +87232,14 @@ function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHel
   const running = !safeRoot || safeRoot.kind === "tool-result" && !Array.isArray(safeRoot.computerGroup) ? void 0 : calls.findLast((call2) => !isSettledCall(call2));
   const note = running ? toolActivity(toolName(running), toolArgs(running).text, findBot2, bot) : null;
   useLiveNote(actions, sessionId, `tool:${safeRoot?.callId ?? node?.key ?? ""}`, note);
-  useShownCards(actions, sessionId, drawn.filter((call2) => (CARDS.has(toolName(call2)) || isCua(toolName(call2))) && call2.callId).map((call2) => call2.callId));
+  const waitingHere = (call2) => {
+    const record = toolName(call2) === "ask_user" ? roster?.questions?.[sessionId] : toolName(call2) === "show_view" ? roster?.views?.[sessionId] : void 0;
+    return record && isWaitingCall(record, { ...call2, callTime: callTimeOf(call2) }) ? [record.id] : [];
+  };
+  useShownCards(actions, sessionId, drawn.filter((call2) => CARDS.has(toolName(call2)) || isCua(toolName(call2))).flatMap((call2) => [call2.callId, ...waitingHere(call2)]).filter(Boolean));
   const visibleCalls = inlineApprovals.length === 0 ? drawn : calls.filter((call2) => DRAWN.has(toolName(call2)) || isCua(toolName(call2)) || !isSettledCall(call2) && matchCallApprovals(inlineApprovals, { sessionId, botId: bot?.id, callId: call2.callId, turn }).length > 0);
   if (visibleCalls.length === 0) return (0, import_react72.createElement)(CellEmpty);
-  const env = { sessionId, roster, actions, useRoster, useUi, useWork, findBot: findBot2, heldCards, openFile, hooks: { useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer } };
+  const env = { sessionId, turn, roster, actions, useRoster, useUi, useWork, findBot: findBot2, heldCards, openFile, hooks: { useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer } };
   const isDroppedWrapper = (call2) => toolName(call2) === "cua_run_code" && call2?.isError !== true && Array.isArray(call2.subCalls) && call2.subCalls.some((child) => isCua(toolName(child)));
   const runningParentChildren = /* @__PURE__ */ new Set();
   for (const call2 of visibleCalls) {
@@ -87151,10 +87272,10 @@ function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHel
   });
   flushRun();
   return (0, import_react72.createElement)(import_react72.Fragment, null, visibleCalls.map((call2, index) => {
-    const key = call2.callId ?? index;
+    const key = call2.modelCallId ?? call2.callId ?? index;
     const name = toolName(call2) || "tool";
     const isComp = isCua(name);
-    const isDrawn = DRAWN.has(name) || isComp;
+    const isDrawn2 = DRAWN.has(name) || isComp;
     const groupRun = runAtStart.get(index);
     const callApprovals = inlineApprovals.length > 0 && !isSettledCall(call2) ? matchCallApprovals(inlineApprovals, { sessionId, botId: bot?.id, callId: call2.callId, turn }) : [];
     return safeRenderCard(
@@ -87162,7 +87283,7 @@ function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHel
         import_react72.Fragment,
         { key },
         groupRun ? (0, import_react72.createElement)(ComputerCallRow, { sessionId, calls: groupRun.calls, forceRunning: groupRun.forceRunning, roster, actions, hooks: env.hooks }) : null,
-        isDrawn ? renderCall(call2, env) : null,
+        isDrawn2 ? renderCall(call2, env) : null,
         callApprovals.length > 0 ? (0, import_react72.createElement)(InlineToolApprovals, {
           approvals: callApprovals,
           sessionId,
@@ -123686,7 +123807,7 @@ function makeTailContext({
     }
   }
   const use = Object.freeze(useBag);
-  const isDrawn = (cardsState, callKey, targetSessionId = sessionId) => Boolean(
+  const isDrawn2 = (cardsState, callKey, targetSessionId = sessionId) => Boolean(
     callKey && targetSessionId && cardsState?.[targetSessionId]?.[callKey] > 0
   );
   const isHeld = (heldState, kind, id, targetSessionId = sessionId) => Boolean(
@@ -123702,9 +123823,9 @@ function makeTailContext({
     actions: actions ?? EMPTY_OBJ2,
     use,
     pendingInteraction,
-    isDrawn,
+    isDrawn: isDrawn2,
     isHeld,
-    useDrawn: (callKey, targetSessionId = sessionId) => use.cards((state) => isDrawn(state, callKey, targetSessionId)),
+    useDrawn: (callKey, targetSessionId = sessionId) => use.cards((state) => isDrawn2(state, callKey, targetSessionId)),
     useHeld: (kind, id, targetSessionId = sessionId) => use.heldCards((state) => isHeld(state, kind, id, targetSessionId))
   });
 }
@@ -128359,7 +128480,7 @@ function MemberPile({ room: room2, roster }) {
     more > 0 ? (0, import_react146.createElement)("span", { key: "more", className: "bt-pile-face bt-pile-more", style: { animationDelay: `${shown.length * 40}ms` } }, `+${more}`) : null
   );
 }
-var markOf = (entry) => entry?.state === "ask" ? "alert" : entry?.state === "work" ? workState(entry.doing) : "idle";
+var markOf2 = (entry) => entry?.state === "ask" ? "alert" : entry?.state === "work" ? workState(entry.doing) : "idle";
 function MemberRow({ member, entry, room: room2, roster, actions }) {
   const activeHere = entry?.here === true || entry?.approvals.some((item) => item.roomId === room2.id) || entry?.computerAsks.length > 0;
   const activity = activeHere && actions.openGroupActivity;
@@ -128376,7 +128497,7 @@ function MemberRow({ member, entry, room: room2, roster, actions }) {
           if (activity) activity(room2.id, member.id, entry.doing?.since, entry.doing?.switching === true);
           else actions.openSession(member.id);
         } },
-        (0, import_react146.createElement)(BotMark, { bot: member, size: 32, state: markOf(entry) }),
+        (0, import_react146.createElement)(BotMark, { bot: member, size: 32, state: markOf2(entry) }),
         (0, import_react146.createElement)(
           "span",
           { className: "bt-member-text" },
