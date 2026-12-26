@@ -2276,7 +2276,7 @@ export function install(rt) {
       if (placeable || (baseRevision !== undefined && exec.callId)) {
         const saved = rt.own(state.resolvedViews, id)
         let next = saved
-        if (inPlace) next = placeView(saved, { ...call, title, view })
+        if (inPlace) next = placeView(saved, { ...call, title, view, hidden: rt.isHiddenNow?.(id) === true })
         else {
           if (placeable) next = keepViewApart(saved, call)
           if (baseRevision !== undefined) next = { ...next, [savedCallKey(call)]: savedCallView(call, { title, view, interactive: checked.interactive }) }

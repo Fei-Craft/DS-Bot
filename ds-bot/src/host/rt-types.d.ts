@@ -942,6 +942,8 @@ export interface HostRuntime {
   isHandingOff: any
   /** @owner src/host/turns.js */
   isHiddenBotWorkTurn: any
+  /** @owner src/host/parts.js */
+  isHiddenNow: any
   /** @owner src/host/session-pool.js */
   isIdleUnloading: any
   /** @owner src/host/mcp-lazy.js */

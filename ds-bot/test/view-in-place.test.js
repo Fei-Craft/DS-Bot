@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { SOURCE_KIND } from '../src/host/constants.js'
 import { closedOutcome } from '../src/shared/closed-cards.js'
 import { isViewRefusal, viewRevisionOf } from '../src/shared/view-in-place.js'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -44,19 +45,20 @@ async function bot(t) {
   const feed = []
   rt.publishFeed = (event, data) => feed.push([event, data])
   // Every call runs in a step of its own, as it does when the model waits for the result.
-  const show = async (turn, callId, args, { liveTurn = turn } = {}) => {
+  const show = async (turn, callId, args, { liveTurn = turn, live = {} } = {}) => {
     const step = calls.length + 1
-    rt.live.set('s1', { texts: [], shown: 0, turn: liveTurn, calls: new Map([[callId, { name: 'show_view', ...(liveTurn === turn ? {} : { turn }), step, seq: step, since: 1000 + step }]]) })
+    rt.live.set('s1', { ...live, texts: [], shown: 0, turn: liveTurn, calls: new Map([[callId, { name: 'show_view', ...(liveTurn === turn ? {} : { turn }), step, seq: step, since: 1000 + step }]]) })
     calls.push({ turn, step, callId, args })
     const result = await tool.execute(args, { agent: { id: 's1' }, callId })
     calls.at(-1).result = result
     return result
   }
   // What the phone lists, and what each call draws in the web and desktop chat.
-  const items = (list = calls) => rt.displayItems('s1', list.flatMap(({ turn, step, callId, args, result }) => [
+  const events = (list = calls) => list.flatMap(({ turn, step, callId, args, result }) => [
     { type: 'tool/call', seq: step, time: 1000 + step, data: { name: 'show_view', turn, step, callId, arguments: args } },
     { type: 'tool/result', seq: step + 0.5, time: 1000.5 + step, data: { turn, step, message: { source: { callId }, content: [{ type: 'text', text: result }] } } },
-  ])).filter(item => item.kind === 'view')
+  ])
+  const items = list => rt.displayItems('s1', events(list)).filter(item => item.kind === 'view')
   const phone = list => items(list).map(item => item.view.value)
   // `steps: false` is DSH's own page, whose settled calls do not tell their step; `times: false`
   // leaves only the revision in the result.
@@ -71,7 +73,7 @@ async function bot(t) {
     }))
     return /metric-value[^>]*>(?:<[^>]+>)*([^<]+)/.exec(html)?.[1] ?? null
   })
-  return { rt, show, items, phone, web, calls, feed }
+  return { rt, show, events, items, phone, web, calls, feed }
 }
 
 test('updates of a view in one turn stay on the card that drew it first', async (t) => {
@@ -176,6 +178,33 @@ test('a card replaced by one with the same call id is closed as any other', asyn
   assert.equal(rt.state.questions.s1.question, 'Question 6')
   assert.equal(closedOutcome(rt.state, 's1', { callId: 'call_0', callSeq: 5 }), 'dismissed')
   assert.equal(closedOutcome(rt.state, 's1', { callId: 'call_0', callSeq: 6 }), undefined)
+})
+
+test('a card drawn before the user joined a hidden turn does not swallow its update', async (t) => {
+  const { show, web } = await bot(t)
+  const hidden = { live: { info: { kind: SOURCE_KIND, role: 'request' } } }
+  await show(1, 'a', { view_id: 'report', view: metric(1) }, hidden)
+  await show(1, 'b', { view_id: 'report', base_revision: 1, view: metric(2) }, hidden)
+  await show(1, 'c', { view_id: 'report', base_revision: 2, view: metric(3) }, { live: { ...hidden.live, userInput: true } })
+  await show(1, 'd', { view_id: 'report', base_revision: 3, view: metric(4) }, { live: { ...hidden.live, userInput: true } })
+  assert.deepEqual(web(), [null, null, '4', null])
+})
+
+test('an earlier update that asks is drawn again from the view as it was then', async (t) => {
+  const { rt, show, events } = await bot(t)
+  const update = (value, args) => ({ view_id: 'report', title: 'Report', view: `m = Metric("Done", ${value})\n`, await_reply: false, ...args })
+  const first = update(1)
+  await show(1, 'a', { ...first, view: `${first.view}root = Stack(m)\n` })
+  await show(1, 'b', update(2, { base_revision: 1 }))
+  await show(1, 'c', { view_id: 'report', title: 'Go?', base_revision: 2, view: 'n = Confirm("go")\nroot = Stack([m, n])\n', await_reply: true })
+  await show(1, 'd', update(4, { base_revision: 3 }))
+  rt.closeCard('s1', rt.state.views.s1, 'dismissed')
+  delete rt.state.views.s1
+  const closed = () => JSON.stringify(rt.displayItems('s1', events()).find(item => item.kind === 'closed')?.view)
+  const before = closed()
+  assert.match(before, /"value":2/)
+  delete rt.state.resolvedViews.s1['c@1.3']
+  assert.equal(closed(), before, 'its own content is no longer saved')
 })
 
 test('a view sent again draws no second card while the call is still being written', async (t) => {
@@ -386,6 +415,24 @@ test('cards closed before their time was saved get it from the log when the chat
   reads = 0
   await open()
   assert.equal(reads, 0, 'nothing left to look up')
+})
+
+test('a card that waits without telling its call gets it from the log when the chat opens', async (t) => {
+  const { rt } = await bot(t)
+  rt.observeSession = async (id, read) => read({ events: [
+    { type: 'tool/call', seq: 5, time: 1005, data: { callId: 'call_0', name: 'ask_user' } },
+    { type: 'tool/call', seq: 15, time: 1015, data: { callId: 'call_0', name: 'ask_user' } },
+    { type: 'tool/call', seq: 17, time: 1017, data: { callId: 'call_0', name: 'show_view' } },
+    { type: 'tool/ptc-dispatch-start', seq: 21, time: 1021, data: { subCallId: 'call_1:ptc:1', name: 'show_view' } },
+    { type: 'tool/call', seq: 25, time: 1025, data: { callId: 'call_0', name: 'ask_user' } },
+  ] })
+  rt.state.questions.s1 = { id: 'q', callId: 'call_0', question: 'Now?', options: [], askedAt: 1016 }
+  rt.state.views.s1 = { id: 'v', callId: 'call_1:ptc:1', view: {}, askedAt: 1022 }
+  await Promise.all(rt.ctx.listeners.get('agent/created').filter(listener => listener.length < 2).map(listener => listener({ agent: rt.ctx.scopeAgent('s1') })))
+  await new Promise(resolve => setImmediate(resolve))
+  const placeOf = ({ callSeq, callTime }) => ({ callSeq, callTime })
+  assert.deepEqual(placeOf(rt.state.questions.s1), { callSeq: 15, callTime: 1015 })
+  assert.deepEqual(placeOf(rt.state.views.s1), { callSeq: undefined, callTime: 1021 })
 })
 
 test('a closed card is found by its number or its time, never by another record of its id', () => {

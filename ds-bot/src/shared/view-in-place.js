@@ -80,13 +80,16 @@ export function savedView(saved, call) {
   return placed.apart?.some(mark => isCall(mark, call)) ? savedCall(saved, call, id) : null
 }
 
-// The saved views after a display-only call: its content goes to the card of this turn.
-export function placeView(saved, { turn, viewId, title, view, ...call }) {
+// The saved views after a display-only call: its content goes to the card of this turn. A card
+// drawn while the turn was hidden from the user is not in the chat, so the first call after the
+// user joined the turn draws one of its own.
+export function placeView(saved, { turn, viewId, title, view, hidden = false, ...call }) {
   const key = placedViewKey(turn, viewId)
   const placed = ownOf(saved, key)
-  const drawn = isDrawn(placed)
+  const drawn = isDrawn(placed) && (hidden || placed.hidden !== true)
   const complete = !drawn && call.baseRevision === undefined
-  return { ...saved, [key]: { ...placed, ...(drawn ? {} : markOf(call)), ...(complete ? {} : { title, view, interactive: false }) } }
+  const kept = drawn ? placed : placed?.apart === undefined ? {} : { apart: placed.apart }
+  return { ...saved, [key]: { ...kept, ...(drawn ? {} : { ...markOf(call), ...(hidden ? { hidden: true } : {}) }), ...(complete ? {} : { title, view, interactive: false }) } }
 }
 
 // Whether a call of this turn drew the card; before that, calls kept apart can already be noted.

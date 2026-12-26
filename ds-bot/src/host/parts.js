@@ -1064,25 +1064,40 @@ export function install(rt) {
   const timedSessions = new Set()
   async function timeCards(sessionId) {
     if (timedSessions.has(sessionId) || rt.readOnly?.() !== undefined) return
-    const waiting = () => [rt.own(state.questions, sessionId), rt.own(state.views, sessionId)]
-      .filter(card => Number.isInteger(card?.callSeq) && card.callTime === undefined && (card.callSessionId ?? sessionId) === sessionId)
-    const untimed = [...untimedCards(rt.own(state.closedCardSeqs, sessionId)), ...waiting().map(card => ({ callId: card.callId, seq: card.callSeq }))]
-    if (untimed.length === 0) return
-    const calls = await rt.observeSession?.(sessionId, ({ events }) => {
+    const waiting = () => [['ask_user', rt.own(state.questions, sessionId)], ['show_view', rt.own(state.views, sessionId)]]
+      .filter(([, card]) => typeof card?.callId === 'string' && card.callTime === undefined && (card.callSessionId ?? sessionId) === sessionId)
+    const untimed = untimedCards(rt.own(state.closedCardSeqs, sessionId))
+    if (untimed.length === 0 && waiting().length === 0) return
+    const found = await rt.observeSession?.(sessionId, ({ events }) => {
+      const list = Array.isArray(events) ? events : []
       const wanted = new Map(untimed.map(card => [card.seq, card.callId]))
-      return (Array.isArray(events) ? events : []).filter(event => event.type === 'tool/call' && wanted.has(event.seq) && wanted.get(event.seq) === event.data?.callId)
+      return {
+        calls: list.filter(event => event.type === 'tool/call' && wanted.get(event.seq) === event.data?.callId),
+        // A card that does not even tell its number was asked by the last call with its id before it.
+        asked: new Map(waiting().map(([name, card]) => [card.id, list.findLast(event => (
+          event.type === 'tool/call' ? event.data?.callId === card.callId : event.type === 'tool/ptc-dispatch-start' && event.data?.subCallId === card.callId
+        ) && event.data.name === name && (Number.isInteger(card.callSeq) ? event.seq === card.callSeq : event.time <= card.askedAt))])),
+      }
     }, { projectionMode: 'none' })
-    if (calls === undefined) return
+    if (found === undefined) return
     // A card whose call is not in the log is not looked up again.
     timedSessions.add(sessionId)
-    if (calls.length === 0) return
+    const { calls, asked } = found
+    let changed = false
+    for (const [, card] of waiting()) {
+      const event = asked.get(card.id)
+      if (event === undefined) continue
+      card.callTime = event.time
+      // Calls made by a program are known by their time alone.
+      if (event.type === 'tool/call') card.callSeq = event.seq
+      changed = true
+    }
     const timeOf = new Map(calls.map(event => [event.seq, event.time]))
-    for (const card of waiting()) if (timeOf.has(card.callSeq)) card.callTime = timeOf.get(card.callSeq)
     const saved = rt.own(state.closedCardSeqs, sessionId)
     const timed = untimedCards(saved).filter(({ seq }) => timeOf.has(seq))
       .flatMap(({ callId, seq, outcome }) => closedCardKeys({ callId, callTime: timeOf.get(seq) }).map(key => [key, outcome]))
     if (timed.length > 0) state.closedCardSeqs[sessionId] = { ...Object.fromEntries(timed), ...saved }
-    await rt.save()
+    if (changed || timed.length > 0) await rt.save()
   }
   let offSessionForgotten
   ctx.effect(() => () => {
@@ -8005,21 +8020,25 @@ export function install(rt) {
             if (!isWaiting && closed !== undefined) items.push({ kind: 'closed', closed, question: { question: String(args?.question ?? ''), ...(args?.detail ? { detail: String(args.detail) } : {}), options: Array.isArray(args?.options) ? args.options : [], multiSelect: args?.multiSelect === true }, callId, time: event.time })
             continue
           }
+          const refused = args?.base_revision !== undefined && isRefusedView(events, eventIndex)
           const savedResolved = callId === null ? undefined : savedView(rt.own(state.resolvedViews, partId), {
             turn: event.data?.turn ?? turn, step: event.data?.step, callTime: event.time, viewId: args?.view_id, baseRevision: args?.base_revision, callId,
-            refused: args?.base_revision !== undefined && isRefusedView(events, eventIndex),
+            refused,
           })
+          // The view as this call left it is what a later update builds on, also when the call
+          // draws nothing itself or its card already shows a later update.
+          const vid = typeof args?.view_id === 'string' ? args.view_id.trim() : ''
+          const own = !refused && (savedResolved === undefined || vid !== '')
+            ? resolveViewInput(args?.title, args?.view, vid !== '' && args?.base_revision !== undefined ? viewSnapshots.get(vid) : undefined)
+            : undefined
+          const left = own !== undefined && own.error === undefined ? own : savedResolved ? { shown: savedResolved } : undefined
+          if (vid !== '' && left !== undefined) {
+            viewSnapshots.set(vid, { ...left.shown, revision: (viewSnapshots.get(vid)?.revision ?? 0) + 1, ...(left.source !== undefined ? { source: left.source } : {}) })
+          }
           if (savedResolved === null) continue
-          const resolved = savedResolved !== undefined
-            ? { shown: savedResolved }
-            : resolveViewInput(args?.title, args?.view, typeof args?.view_id === 'string' && args?.base_revision !== undefined ? viewSnapshots.get(args.view_id.trim()) : undefined)
+          const resolved = savedResolved !== undefined ? { shown: savedResolved } : own
           const shown = resolved.error === undefined ? resolved.shown : { error: resolved.error }
           const view = resolved.error === undefined ? resolved.shown.view : normalizeView(args?.view)
-          if (resolved.error === undefined && typeof args?.view_id === 'string' && args.view_id.trim() !== '') {
-            const vid = args.view_id.trim()
-            const prevSnap = viewSnapshots.get(vid)
-            viewSnapshots.set(vid, { ...resolved.shown, revision: (prevSnap?.revision ?? 0) + 1, ...(resolved.source !== undefined ? { source: resolved.source } : {}) })
-          }
           const pendingView = callId === null ? undefined : rt.own(state.views, partId)
           const pendingHasSeq = typeof pendingView?.callSeq === 'number' && Number.isInteger(pendingView.callSeq)
           // Match by exact tool/call event seq + callId so providers that reuse short
@@ -10826,7 +10845,13 @@ export function install(rt) {
     }
   }
 
-  Object.assign(rt, { clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, hasHeldPartSwitchingSource, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, removeInboxMessageForMove: removeMessageForMove, cancelIdleCompaction, isSwitchingPart: id => switches.has(id), isSamePartStalledSwitch, hasPendingPartSwitch, isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearPartSwitchBackoff, retryStalledPartSwitches, clearToolHistoryRecovery })
+  // Whether what the Session's running turn draws is kept from the user: a turn another Bot
+  // started, until the user joins it.
+  const isHiddenNow = (sessionId) => {
+    const live = rt.live?.get(sessionId)
+    return live !== undefined && live.userInput !== true && isHiddenBotInputSource(live.info)
+  }
+  Object.assign(rt, { isHiddenNow, clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, hasHeldPartSwitchingSource, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, removeInboxMessageForMove: removeMessageForMove, cancelIdleCompaction, isSwitchingPart: id => switches.has(id), isSamePartStalledSwitch, hasPendingPartSwitch, isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearPartSwitchBackoff, retryStalledPartSwitches, clearToolHistoryRecovery })
 }
 
 export function partsRoutes(rt) {

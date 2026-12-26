@@ -54733,12 +54733,13 @@ function savedView(saved, call2) {
   if (drewIt(placed, call2)) return placed.view === void 0 ? void 0 : placed;
   return placed.apart?.some((mark2) => isCall(mark2, call2)) ? savedCall(saved, call2, id) : null;
 }
-function placeView(saved, { turn, viewId, title, view, ...call2 }) {
+function placeView(saved, { turn, viewId, title, view, hidden = false, ...call2 }) {
   const key = placedViewKey(turn, viewId);
   const placed = ownOf(saved, key);
-  const drawn = isDrawn(placed);
+  const drawn = isDrawn(placed) && (hidden || placed.hidden !== true);
   const complete = !drawn && call2.baseRevision === void 0;
-  return { ...saved, [key]: { ...placed, ...drawn ? {} : markOf(call2), ...complete ? {} : { title, view, interactive: false } } };
+  const kept = drawn ? placed : placed?.apart === void 0 ? {} : { apart: placed.apart };
+  return { ...saved, [key]: { ...kept, ...drawn ? {} : { ...markOf(call2), ...hidden ? { hidden: true } : {} }, ...complete ? {} : { title, view, interactive: false } } };
 }
 var isDrawn = (placed) => placed?.callId !== void 0;
 function keepViewApart(saved, { turn, viewId, ...call2 }) {
