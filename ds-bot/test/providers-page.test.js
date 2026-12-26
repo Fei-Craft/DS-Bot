@@ -1659,6 +1659,33 @@ test('#4057: the Off level can be cancelled through the real pointer path and th
   assert.deepEqual(pressed().filter(label => label !== 'Off').length > 0, true)
 })
 
+test('#3876: a declared adapter can test a draft key without exposing an endpoint field', async () => {
+  const calls = await open('provider:relay', {
+    detail: relayDetail({
+      family: null, declared: true, writable: false, fields: [],
+      baseURL: { value: '', placeholder: '' },
+      api: { value: '', choices: [] },
+      models: { ...relayDetail().models, listable: false },
+    }),
+  })
+  assert.equal(input('Endpoint'), undefined)
+  type(input('API key'), 'draft-key')
+  click('Test')
+  await settle()
+  assert.deepEqual(calls.test, [{ provider: 'relay', key: 'draft-key' }])
+  assert.match(textOf(byClass('bt-pv-conn-status')[0]), /Connected · 2 models/)
+  assert.equal(calls.save.length, 0)
+})
+
+test('a declared route with a visible endpoint rejects a blank URL before testing', async () => {
+  const calls = await open('provider:relay')
+  type(input('Endpoint'), '')
+  click('Test')
+  await settle()
+  assert.equal(calls.test.length, 0)
+  assert.match(textOf(byClass('bt-pv-conn-status')[0]), /Enter the endpoint first/)
+})
+
 test('#3876: custom-namespace provider keeps API key input editable, savable, and testable while non-writable keys stay visually disabled', async () => {
   const customAdapterDetail = (extra = {}) => ({
     id: 'modelgo',
