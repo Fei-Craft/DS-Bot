@@ -588,11 +588,33 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           const reason = client!.closeReason
           const reasonAuth = isAccountAuthError(reason)
           const reasonCapacity = isCapacityError(reason)
+          const reasonRejected = rejected(reason)
+          const reasonConfigBlocked = nonRetryableConfigError(reason)
           activeClient = undefined
           detach(client!)
           setOnline(false)
           setLinked(false)
           setSupportsBinary(false)
+          if (reasonRejected) {
+            setError(errorText(reason))
+            setAuthError(null)
+            pendingReconnect = false
+            reconnectAfterConnect = false
+            clearTimeout(timer)
+            setTeam(null)
+            hooksRef.current?.onDisconnected?.()
+            return
+          }
+          if (reasonConfigBlocked) {
+            setError(errorText(reason))
+            setAuthError(null)
+            configBlocked = true
+            pendingReconnect = false
+            reconnectAfterConnect = false
+            clearTimeout(timer)
+            hooksRef.current?.onDisconnected?.()
+            return
+          }
           if (reasonAuth || reasonCapacity) {
             setError(errorText(reason))
             const code = (reason as { code?: unknown } | undefined)?.code
@@ -743,12 +765,12 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           if (notifiedConnected) hooksRef.current?.onDisconnected?.()
           void client.close()
         }
-        const intentionalBgClose = bgDisconnected && closedAlready && !rejected(failure)
         const failureCode = (failure as { code?: unknown })?.code
         const handledByOnClose = closedAlready && failureCode === 'TRANSPORT_CLOSED'
         const effectiveFailure = handledByOnClose && client?.closeReason !== undefined
           ? client.closeReason
           : failure
+        const intentionalBgClose = bgDisconnected && closedAlready && !rejected(effectiveFailure)
         const authFailed = isAccountAuthError(effectiveFailure)
         const capacityFailed = isCapacityError(effectiveFailure)
         if (!intentionalBgClose && !(handledByOnClose && client?.closeReason === undefined)) {
@@ -756,7 +778,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           setError(code === 'bot/not-found' ? t('Update DS Bot on the computer to use this phone.') : errorText(effectiveFailure))
           setAuthError(authFailed && typeof code === 'string' ? code : null)
         }
-        if (rejected(failure)) {
+        if (rejected(effectiveFailure)) {
           // Terminal pairing errors are final: unpairing must stop every form of automatic
           // reconnect, including one armed while this dial was still in flight (cloud account
           // state change) or already waiting on a timer. Otherwise the finally block below
@@ -765,7 +787,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           reconnectAfterConnect = false
           clearTimeout(timer)
           setTeam(null)
-        } else if (nonRetryableConfigError(failure)) {
+        } else if (nonRetryableConfigError(effectiveFailure)) {
           // Deterministic config errors (e.g. nonlocal ws:// on Android) cannot succeed until
           // the user re-pairs; stop retrying without wiping saved team state.
           configBlocked = true

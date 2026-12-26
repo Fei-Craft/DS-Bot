@@ -1020,4 +1020,22 @@ test('HTTP feed correlates attemptId onto settled bot messages across steer user
   })
   const lateCommitted = await next()
   assert.equal(lateCommitted.data.item.attemptId, 'att-pre-user-committed')
+
+  // 6. Active `writing` entry marked `afterUserMessage: true` by a steer/user message BEFORE
+  //    stream end MUST NOT claim a subsequent turnless or same-turn assistant/message (fail closed).
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-active-pre-user', turn: 26, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitSessionEvent(ctx, { id: 'm1c' }, { ...userMessage('steer while still active', 260), seq: 260 })
+  assert.equal((await next()).data.item.kind, 'user')
+  emitSessionEvent(ctx, { id: 'm1c' }, {
+    type: 'assistant/message',
+    seq: 261,
+    time: 261,
+    data: { message: { content: [{ type: 'text', text: 'Turnless post-steer reply while old stream is still open' }] } },
+  })
+  const postSteerActive = await next()
+  assert.equal(postSteerActive.data.item.kind, 'bot')
+  assert.equal(postSteerActive.data.item.attemptId, undefined, 'active writing entry after user/message must not claim subsequent bot message')
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-active-pre-user', outcome: { kind: 'abandoned' } } })
+  assert.equal((await next()).data.phase, 'end')
 })

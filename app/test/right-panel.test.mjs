@@ -6051,6 +6051,35 @@ test('R4 P1: string-form openFile stamps active Bot sessionId/botId and Workspac
     assert.ok(ownedPane, 'owned preview pane rendered')
     assert.equal(ownedPane.props['data-bt-session'], 'bot-pub')
     assert.equal(ownedPane.props['data-bt-bot'], 'bot-pub')
+
+    // Relative openFile stores resolvedRoot (while keeping root: null for primary host resolution),
+    // and switching to bot-pub + opening a same-path preview scopes matchedExisting by (sessionId, botId)
+    // and never carries over bot-priv's botId, root, or fallback onto bot-pub's entry.
+    baseTeam.actions.openSession('bot-priv')
+    const privFallback = () => {}
+    baseTeam.actions.openFile({ path: 'notes.md', onUnavailable: privFallback })
+    const rpPrivRel = uiProbe.render().props
+    const privRelEntry = rpPrivRel.previews[rpPrivRel.tab]
+    assert.equal(privRelEntry.root, null, 'relative openFile keeps root null for primary workspace resolution')
+    assert.equal(privRelEntry.resolvedRoot, '/work/private', 'relative openFile records effectiveRoot in resolvedRoot')
+    assert.equal(privRelEntry.sessionId, 'bot-priv')
+    assert.equal(privRelEntry.botId, 'bot-priv')
+    assert.equal(privRelEntry.fallback, privFallback)
+
+    baseTeam.actions.openFile({ path: '/shared/common.md', root: '/work/private', onUnavailable: privFallback })
+    const rpPrivAbs = uiProbe.render().props
+    const sharedTabId = rpPrivAbs.tab
+    assert.equal(rpPrivAbs.previews[sharedTabId].sessionId, 'bot-priv')
+    assert.equal(rpPrivAbs.previews[sharedTabId].root, '/work/private')
+
+    baseTeam.actions.openSession('bot-pub')
+    baseTeam.actions.openFile('/shared/common.md')
+    const rpPubAbs = uiProbe.render().props
+    const pubAbsEntry = rpPubAbs.previews[rpPubAbs.tab]
+    assert.equal(pubAbsEntry.sessionId, 'bot-pub')
+    assert.equal(pubAbsEntry.botId, 'bot-pub')
+    assert.equal(pubAbsEntry.root, null, 'must not inherit bot-priv root across session owners')
+    assert.equal(pubAbsEntry.fallback, null, 'must not inherit bot-priv fallback across session owners')
   } finally {
     body?.unmount()
     uiProbe.unmount()

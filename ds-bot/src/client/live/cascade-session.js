@@ -368,7 +368,10 @@ export function createCascadeLiveSession({
         }
         if (data.phase === undefined && data.text) {
           const covered = plainSpeakableText(String(data.text))
-          if (covered) retireAttempt(incomingId, covered)
+          if (covered) {
+            retireAttempt(incomingId, covered)
+            if (silencedAttemptId === incomingId) silencedCoverText = covered
+          }
         } else if (data.phase === 'end') {
           let covered = retiredAttempts.get(incomingId)?.cover || ''
           if (activeAttemptId === incomingId) {
@@ -379,6 +382,7 @@ export function createCascadeLiveSession({
               retireAttempt(incomingId, rawCovered)
             }
           }
+          if (covered && silencedAttemptId === incomingId) silencedCoverText = covered
           if (awaitingNewAttempt && silencedAttemptId === incomingId) {
             if (covered) {
               awaitingNewAttempt = false
@@ -1190,11 +1194,15 @@ export function createCascadeLiveSession({
         if (replySilenced) {
           streamInFlight = false
           activeReplyTurn = false
-          // Only clear replySilenced when silencedCoverText can still identify the
-          // interrupted turn's trailing settled message; zero-text interrupted turns
-          // must stay silenced across running=false until their settled message, a
-          // new user message, or a fresh attemptId arrives.
-          if (silencedCoverText) {
+          // Only clear replySilenced when silencedCoverText (or the retired attempt's cover)
+          // can still identify the interrupted turn's trailing settled message; zero-text
+          // interrupted turns must stay silenced across running=false until their settled
+          // message, a new user message, or a fresh attemptId arrives.
+          const hasSilencedCover = Boolean(
+            silencedCoverText
+            || (silencedAttemptId !== null && retiredAttempts.get(silencedAttemptId)?.cover),
+          )
+          if (hasSilencedCover) {
             replySilenced = false
             clearZeroTextSilence()
           }

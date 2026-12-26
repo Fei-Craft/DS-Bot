@@ -2955,6 +2955,95 @@ test('P1-07: collectWorkspaceContext enforces Bot and Private Bot isolation acro
     panelVisible: true,
   })
   assert.equal(crossPrivate, null)
+
+  // 6. Relative preview & fileTab paths with root:null resolve against owning Bot workDir
+  //    and fail closed when no base root can be resolved while any other Private Bot exists.
+  const nestedRoster = {
+    bots: [
+      { id: 'bot-pub', sessionId: 'bot-pub', name: 'Pub', workDir: '/work' },
+      { id: 'bot-noroot', sessionId: 'bot-noroot', name: 'NoRoot' },
+      { id: 'bot-priv', sessionId: 'bot-priv', name: 'Priv', private: true, workDir: '/work/private' },
+    ],
+    byId: {
+      'bot-pub': { id: 'bot-pub', sessionId: 'bot-pub', name: 'Pub', workDir: '/work' },
+      'bot-noroot': { id: 'bot-noroot', sessionId: 'bot-noroot', name: 'NoRoot' },
+      'bot-priv': { id: 'bot-priv', sessionId: 'bot-priv', name: 'Priv', private: true, workDir: '/work/private' },
+    },
+  }
+  const relNestedBlocked = collectWorkspaceContext({
+    sessionId: 'bot-pub',
+    roster: nestedRoster,
+    ui: {
+      details: 'bot-pub',
+      view: 'workspace',
+      rightPanel: {
+        tab: 'preview:rel1',
+        previews: { 'preview:rel1': { path: 'private/secret.md', root: null, botId: 'bot-pub', sessionId: 'bot-pub' } },
+      },
+    },
+    panelVisible: true,
+  })
+  assert.equal(relNestedBlocked, null, 'relative path under parent workDir pointing into nested Private Bot workDir must be blocked')
+
+  const relTraversalBlocked = collectWorkspaceContext({
+    sessionId: 'bot-a:part2',
+    roster,
+    ui: {
+      details: 'bot-a',
+      view: 'workspace',
+      rightPanel: {
+        tab: 'preview:rel2',
+        previews: { 'preview:rel2': { path: '../private/secret.md', root: null, botId: 'bot-a', sessionId: 'bot-a' } },
+      },
+    },
+    panelVisible: true,
+  })
+  assert.equal(relTraversalBlocked, null, 'relative ../ traversal into Private Bot workDir with root:null must be blocked')
+
+  const relFileTabBlocked = collectWorkspaceContext({
+    sessionId: 'bot-a:part2',
+    roster,
+    ui: {
+      details: 'bot-a',
+      view: 'files',
+      fileTab: 'k-rel',
+      fileTabs: {
+        'bot-a': [{ key: 'k-rel', app: 'files', path: '../private/secret.md', root: null }],
+      },
+    },
+    panelVisible: true,
+  })
+  assert.equal(relFileTabBlocked, null, 'fileTabs relative traversal into Private Bot workDir with root:null must be blocked')
+
+  const relSafeAllowed = collectWorkspaceContext({
+    sessionId: 'bot-a:part2',
+    roster,
+    ui: {
+      details: 'bot-a',
+      view: 'workspace',
+      rightPanel: {
+        tab: 'preview:rel-ok',
+        previews: { 'preview:rel-ok': { path: 'src/app.js', root: null, botId: 'bot-a', sessionId: 'bot-a' } },
+      },
+    },
+    panelVisible: true,
+  })
+  assert.equal(relSafeAllowed?.filePath, 'src/app.js', 'safe relative path inside target workDir stays allowed')
+
+  const relNoRootFailClosed = collectWorkspaceContext({
+    sessionId: 'bot-noroot',
+    roster: nestedRoster,
+    ui: {
+      details: 'bot-noroot',
+      view: 'workspace',
+      rightPanel: {
+        tab: 'preview:rel-unknown',
+        previews: { 'preview:rel-unknown': { path: 'notes.md', root: null, botId: 'bot-noroot', sessionId: 'bot-noroot' } },
+      },
+    },
+    panelVisible: true,
+  })
+  assert.equal(relNoRootFailClosed, null, 'relative path with unresolvable null root must fail closed when a Private Bot exists')
 })
 
 test('P1-23: shared stripLiveVoiceHeader strips Live voice headers across host displayItems, previewText, roomItems, and omits shifted mentionRefs', async (t) => {
@@ -6036,6 +6125,67 @@ test('klarkxy fixes: decoupled activeAttemptId on leftover cover, Gemini toolCal
     if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
     globalThis.AudioContext = prevAudioCtx
     globalThis.WebSocket = prevWs
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})
+
+test('Cascade syncRunning(false) clears replySilenced when a retired silenced attempt received cover chunks before aborting without settlement', async () => {
+  setupAudioEnv()
+  const prevWin = globalThis.window
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+
+  const recognizers = []
+  class FakeRecognition { constructor() { recognizers.push(this) } start() {} stop() {} abort() {} }
+  globalThis.window = { SpeechRecognition: FakeRecognition }
+  Object.defineProperty(globalThis, 'navigator', { value: { language: 'en-US' }, configurable: true })
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  try {
+    const streamListeners = new Set()
+    const spoken = []
+    let running = true
+    const session = createCascadeLiveSession({
+      sessionId: 'b-cov',
+      actions: {
+        send: async () => {},
+        synthesizeSpeech: async ({ text }) => { spoken.push(text); return clip() },
+        watchStream: (_sid, fn) => { streamListeners.add(fn); return () => streamListeners.delete(fn) },
+      },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella' } }),
+      getRunning: () => running,
+    })
+    const emit = (ev, data) => { for (const fn of streamListeners) fn(ev, data) }
+    await session.start()
+    session.syncRunning(true)
+
+    // Attempt starts with zero text -> user interrupts (Stop speaking) -> late retired chunk
+    // arrives with cover text -> stream aborts cleanly without a settled bot message.
+    emit('stream', { sessionId: 'b-cov', attemptId: 'att-int-cov', phase: 'start', turn: 1 })
+    session.interrupt()
+    emit('stream', { sessionId: 'b-cov', attemptId: 'att-int-cov', text: 'Interrupted draft text that never settled.' })
+    emit('stream', { sessionId: 'b-cov', attemptId: 'att-int-cov', phase: 'end', turn: 1 })
+    running = false
+    session.syncRunning(false)
+    await tick()
+
+    // Because silencedCoverText / retired cover was populated, syncRunning(false) released
+    // replySilenced: a fresh non-streamed reply speaks cleanly, while a late settled copy of
+    // att-int-cov itself would still be caught by retiredAttempts.
+    emit('message', { sessionId: 'b-cov', item: { kind: 'bot', seq: 50, text: 'Fresh non-streamed follow-up.' } })
+    await tick()
+    assert.deepEqual(spoken, ['Fresh non-streamed follow-up.'])
+
+    session.stop()
+  } finally {
+    globalThis.window = prevWin
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
     globalThis.requestAnimationFrame = prevRaf
     globalThis.cancelAnimationFrame = prevCaf
     if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp

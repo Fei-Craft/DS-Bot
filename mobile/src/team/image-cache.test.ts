@@ -307,3 +307,70 @@ test('fetchMarkdownImage does not overwrite or revoke a full-res cache entry whe
     clearAllImageCaches()
   }
 })
+
+test('clearAllImageCaches invalidates in-flight markdown and chat image fetches without poisoning caches or leaking Blob URLs', async () => {
+  clearAllImageCaches()
+  const revoked: string[] = []
+  const origRevoke = URL.revokeObjectURL
+  URL.revokeObjectURL = (url: string) => { revoked.push(url) }
+  try {
+    let releaseMd!: () => void
+    let releaseChat!: () => void
+    let mdCalls = 0
+    let chatCalls = 0
+
+    const mdPending = fetchMarkdownImage(
+      async () => {
+        mdCalls += 1
+        if (mdCalls === 1) await new Promise<void>(resolve => { releaseMd = resolve })
+        return { mime: 'image/png', rev: `rev-${mdCalls}`, bytes: Buffer.from([1, 2, 3]).toString('base64') }
+      },
+      undefined,
+      { sessionId: 's-gen', path: './shot.png', preview: false },
+      's-gen::./shot.png',
+    )
+    const chatPending = fetchChatImage(
+      async () => {
+        chatCalls += 1
+        if (chatCalls === 1) await new Promise<void>(resolve => { releaseChat = resolve })
+        return { mime: 'image/png', data: Buffer.from([4, 5, 6]).toString('base64') }
+      },
+      undefined,
+      's-gen',
+      'att-gen',
+      true,
+    )
+
+    // Allow both RPCs to start, then clear all caches (e.g. host switch / unpair).
+    await new Promise(resolve => setTimeout(resolve, 5))
+    assert.equal(mdCalls, 1)
+    assert.equal(chatCalls, 1)
+    clearAllImageCaches()
+
+    // A fresh request after clear must NOT coalesce onto the stale pre-clear in-flight promise.
+    const freshMd = await fetchMarkdownImage(
+      async () => {
+        mdCalls += 1
+        return { mime: 'image/png', rev: 'rev-fresh', bytes: Buffer.from([9, 9]).toString('base64') }
+      },
+      undefined,
+      { sessionId: 's-gen', path: './shot.png', preview: false },
+      's-gen::./shot.png',
+    )
+    assert.equal(mdCalls, 2)
+    assert.equal(freshMd?.rev, 'rev-fresh')
+
+    // Now resolve the stale pre-clear RPCs: neither may overwrite caches or leak entries.
+    releaseMd()
+    releaseChat()
+    const staleMd = await mdPending
+    await chatPending
+    assert.equal(staleMd, null, 'stale pre-clear markdown fetch must return null')
+    assert.equal(markdownImageCache.get('s-gen::./shot.png')?.rev, 'rev-fresh', 'stale markdown fetch must not overwrite fresh cache entry')
+    assert.equal(previewImageCache.get('s-gen:att-gen'), undefined, 'stale chat fetch must not repopulate cleared cache')
+    assert.deepEqual(revoked, [])
+  } finally {
+    URL.revokeObjectURL = origRevoke
+    clearAllImageCaches()
+  }
+})

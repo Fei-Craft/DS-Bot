@@ -140,13 +140,41 @@ const normalizePathForCompare = (raw) => {
   return prefix + parts.join('/')
 }
 
+const isAbsoluteNormPath = norm => norm.startsWith('/') || /^[a-z]:\//.test(norm)
+
 const resolveEntryPath = (filePath, root) => {
   const norm = normalizePathForCompare(filePath)
   if (!norm) return ''
-  if (norm.startsWith('/') || /^[a-z]:\//.test(norm)) return norm
+  if (isAbsoluteNormPath(norm)) return norm
   const normRoot = normalizePathForCompare(root)
   if (!normRoot) return norm
   return normalizePathForCompare(`${normRoot}/${filePath}`)
+}
+
+const resolveWorkDirFor = (roster, candidateSessionId, candidateBotId) => {
+  if (!roster || typeof roster !== 'object') return null
+  if (candidateSessionId) {
+    const room = roster.roomsById?.[candidateSessionId]
+      ?? (Array.isArray(roster.rooms)
+        ? roster.rooms.find(r => r && (
+          r.id === candidateSessionId
+          || r.sessionId === candidateSessionId
+          || (Array.isArray(r.parts) && r.parts.includes(candidateSessionId))
+          || (Array.isArray(r.ownParts) && r.ownParts.includes(candidateSessionId))
+        ))
+        : null)
+    if (room) {
+      if (typeof room.workDir === 'string' && room.workDir.trim() !== '') return room.workDir.trim()
+      if (candidateBotId) {
+        const member = resolveRosterBot(roster, candidateBotId)
+        if (typeof member?.workDir === 'string' && member.workDir.trim() !== '') return member.workDir.trim()
+      }
+      return null
+    }
+  }
+  const ownerBot = (candidateBotId ? resolveRosterBot(roster, candidateBotId) : null)
+    ?? (candidateSessionId ? resolveRosterBot(roster, candidateSessionId) : null)
+  return typeof ownerBot?.workDir === 'string' && ownerBot.workDir.trim() !== '' ? ownerBot.workDir.trim() : null
 }
 
 const isPathWithinDir = (filePath, dirPath, root = null) => {
@@ -177,9 +205,15 @@ const allRosterBots = (roster) => {
 
 const isOtherPrivatePath = (filePath, root, roster, targetBotId) => {
   if (!filePath) return false
+  const resolved = resolveEntryPath(filePath, root)
+  if (!resolved) return false
+  const isRelativeUnresolved = !isAbsoluteNormPath(resolved)
   const matchesProtectedEntry = (entry) => {
     if (!entry || typeof entry !== 'object') return false
     if (targetBotId && entry.id && entry.id === targetBotId) return false
+    // Fail closed when a relative path cannot be resolved to an absolute location
+    // while another Private Bot or privateArchive exists in the roster.
+    if (isRelativeUnresolved) return true
     if (entry.workDir && isPathWithinDir(filePath, entry.workDir, root)) return true
     if (Array.isArray(entry.extraDirs)) {
       for (const dir of entry.extraDirs) {
@@ -243,7 +277,11 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
       && (!entryBotId || matchesLiveTarget(roster, sessionId, entryBotId))
       && (!entrySessionId || matchesLiveTarget(roster, sessionId, entrySessionId))
     )
-    const privateLeak = isOtherPrivatePath(entryPath, entry.root ?? null, roster, targetBotId)
+    const entryRoot = (typeof entry.root === 'string' && entry.root.trim() !== '' ? entry.root.trim() : null)
+      ?? (typeof entry.resolvedRoot === 'string' && entry.resolvedRoot.trim() !== '' ? entry.resolvedRoot.trim() : null)
+      ?? resolveWorkDirFor(roster, entrySessionId ?? sessionId, entryBotId ?? targetBotId)
+      ?? (typeof bot?.workDir === 'string' && bot.workDir.trim() !== '' ? bot.workDir.trim() : null)
+    const privateLeak = isOtherPrivatePath(entryPath, entryRoot, roster, targetBotId)
     return ownerAllowed && !privateLeak
   }
 
@@ -315,8 +353,16 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
           (!tabBotId || matchesLiveTarget(roster, sessionId, tabBotId))
           && (!tabSessionId || matchesLiveTarget(roster, sessionId, tabSessionId))
         )
-        const tabPrivateLeak = isOtherPrivatePath(rawPath || filePath, activeFile.root ?? null, roster, targetBotId)
-          || isOtherPrivatePath(displayPath, activeFile.root ?? null, roster, targetBotId)
+        const tabRoot = (typeof activeFile.root === 'string' && activeFile.root.trim() !== '' ? activeFile.root.trim() : null)
+          ?? (typeof activeFile.resolvedRoot === 'string' && activeFile.resolvedRoot.trim() !== '' ? activeFile.resolvedRoot.trim() : null)
+          ?? resolveWorkDirFor(roster, tabSessionId ?? ownerId ?? sessionId, tabBotId ?? targetBotId)
+          ?? (typeof bot?.workDir === 'string' && bot.workDir.trim() !== '' ? bot.workDir.trim() : null)
+        const rawNorm = normalizePathForCompare(rawPath)
+        const displayNorm = normalizePathForCompare(displayPath)
+        const tabPrivateLeak = isOtherPrivatePath(rawPath || filePath, tabRoot, roster, targetBotId)
+          || (displayPath && (!rawPath || !isAbsoluteNormPath(rawNorm) || isAbsoluteNormPath(displayNorm))
+            ? isOtherPrivatePath(displayPath, tabRoot, roster, targetBotId)
+            : false)
         if (tabOwnerAllowed && !tabPrivateLeak) {
           if (filePath) context.filePath = filePath
           if (typeof activeFile.app === 'string' && activeFile.app) context.tab = activeFile.app

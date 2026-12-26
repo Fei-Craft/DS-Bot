@@ -2270,3 +2270,57 @@ test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wip
   assert.equal(h.openArgs.length, 1, 'foreground wake must not retry ANDROID_RELAY_TLS_REQUIRED')
   assert.equal(scheduledMs.length, timersAfterBg, 'foreground wake must not schedule reconnect timers')
 })
+
+test('useTeamLink treats NOT_PAIRED closeReason as terminal both mid-session and during initial hello RPC', async (t) => {
+  const origSetTimeout = globalThis.setTimeout
+  const scheduledMs: number[] = []
+  ;(globalThis as any).setTimeout = (fn: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+    if (typeof ms === 'number' && ms >= 500) scheduledMs.push(ms)
+    return origSetTimeout(fn, ms, ...args)
+  }
+  t.after(() => { globalThis.setTimeout = origSetTimeout })
+
+  // 1. Mid-session unpair via onClose(NOT_PAIRED): wipes team, sets error copy, and stops all reconnects.
+  const mid = mountUseTeamLink({
+    async onStateCall() {
+      return { revision: 1, liveKey: 'ok', bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }] } as TeamState
+    },
+  })
+  t.after(mid.cleanup)
+  mid.render()
+  await new Promise(resolve => origSetTimeout(resolve, 25))
+  assert.equal(mid.render().online, true)
+  assert.ok(mid.render().team !== null)
+  scheduledMs.length = 0
+
+  mid.dropLink(Object.assign(new Error('NOT_PAIRED'), { code: 'NOT_PAIRED' }))
+  await new Promise(resolve => origSetTimeout(resolve, 25))
+  assert.equal(mid.render().online, false)
+  assert.equal(mid.render().team, null, 'mid-session NOT_PAIRED closeReason must clear team state')
+  assert.ok(mid.render().error !== null, 'mid-session NOT_PAIRED closeReason must surface pairing error copy')
+  assert.deepEqual(scheduledMs, [], 'mid-session NOT_PAIRED closeReason must not schedule reconnects')
+
+  // 2. Unpair during initial hello RPC (hello rejects with TRANSPORT_CLOSED, closeReason is NOT_PAIRED):
+  //    catch(failure) uses effectiveFailure so it also stays terminal and wipes team state cleanly.
+  let rejectHello!: (error: Error) => void
+  const duringHello = mountUseTeamLink({
+    async onHelloCall() {
+      return await new Promise((_resolve, reject) => { rejectHello = reject })
+    },
+    async onStateCall() {
+      return { revision: 1, liveKey: 'ok', bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }] } as TeamState
+    },
+  })
+  t.after(duringHello.cleanup)
+  duringHello.render()
+  await new Promise(resolve => origSetTimeout(resolve, 20))
+  scheduledMs.length = 0
+
+  rejectHello(Object.assign(new Error('RPC hello ended because the link closed'), { code: 'TRANSPORT_CLOSED' }))
+  duringHello.dropLink(Object.assign(new Error('NOT_PAIRED'), { code: 'NOT_PAIRED' }))
+  await new Promise(resolve => origSetTimeout(resolve, 25))
+  assert.equal(duringHello.render().online, false)
+  assert.equal(duringHello.render().team, null, 'NOT_PAIRED closeReason during hello must clear team state')
+  assert.ok(duringHello.render().error !== null, 'NOT_PAIRED closeReason during hello must surface error copy')
+  assert.deepEqual(scheduledMs, [], 'NOT_PAIRED closeReason during hello must not schedule reconnects')
+})

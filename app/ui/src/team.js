@@ -936,18 +936,24 @@ export function createTeam({ onPluginsChange } = {}) {
         const targetCanon = canonicalPreviewPath(target, effectiveRoot)
         const matchedExisting = existingEntries.find((entry) => {
           if (!entry) return false
+          if ((entry.sessionId ?? null) !== fileSessionId) return false
+          if ((entry.botId ?? null) !== fileBotId) return false
           const entryNorm = normalizePreviewPosix(entry.path)
           const entryIsAbs = entryNorm.startsWith('/') || /^[a-z]:\//.test(entryNorm)
           const entryPrimaryRoot = resolvePrimaryRootFor(entry.sessionId ?? activeSid, entry.botId ?? null)
           const entryRoot = entry.root ?? (entryIsAbs ? null : entryPrimaryRoot)
           if (!targetIsAbs && effectiveRoot === null && entryRoot !== null) return false
-          if (!targetIsAbs && effectiveRoot === null && entryRoot === null && (entry.botId ?? null) !== fileBotId) return false
           const entryCanon = canonicalPreviewPath(entry.path, entryRoot)
           return entryCanon !== '' && entryCanon === targetCanon
         })
         const tabId = matchedExisting?.id ?? previewTabIdFor(target, explicitBotId ? `${explicitSessionId ?? activeSid ?? ''}:${explicitBotId}` : explicitSessionId, effectiveRoot)
         openWorkspaceTab(tabId, (prev) => {
-          const prevEntry = prev.previews?.[tabId] ?? null
+          const rawPrev = prev.previews?.[tabId] ?? null
+          const prevEntry = rawPrev !== null
+            && (rawPrev.sessionId ?? null) === fileSessionId
+            && (rawPrev.botId ?? null) === fileBotId
+            ? rawPrev
+            : null
           const nextLineNonce = fileLine !== null ? ((prevEntry?.lineNonce ?? 0) + 1) : (prevEntry?.lineNonce ?? 0)
           const nextPreviews = {
             ...prev.previews,
@@ -960,6 +966,7 @@ export function createTeam({ onPluginsChange } = {}) {
               sessionId: fileSessionId ?? prevEntry?.sessionId ?? null,
               botId: fileBotId ?? prevEntry?.botId ?? null,
               root: fileRoot ?? (matchedExisting ? (prevEntry?.root ?? null) : null),
+              resolvedRoot: effectiveRoot ?? (matchedExisting ? (prevEntry?.resolvedRoot ?? null) : null),
               fallback: fileFallback ?? prevEntry?.fallback ?? null,
             },
           }

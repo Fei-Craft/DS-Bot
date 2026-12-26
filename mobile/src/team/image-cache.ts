@@ -195,6 +195,7 @@ export const previewImageCache = new BoundedImageLru(PREVIEW_BUDGET_BYTES, PREVI
 export const originalImageCache = new BoundedImageLru(ORIGINAL_BUDGET_BYTES, ORIGINAL_MAX_ENTRIES)
 export const markdownImageCache = new BoundedImageLru(MD_BUDGET_BYTES, MD_MAX_ENTRIES)
 
+let cacheGen = 0
 const inFlightImages = new Map<string, Promise<CachedImage>>()
 const inFlightMarkdown = new Map<string, Promise<CachedImage | null>>()
 
@@ -297,6 +298,7 @@ export function fetchChatImageEntry(
   const existing = inFlightImages.get(flightKey)
   if (existing !== undefined) return existing
 
+  const ownGen = cacheGen
   const promise = runBounded(async () => {
     const basePayload: Record<string, unknown> = {
       sessionId,
@@ -314,10 +316,19 @@ export function fetchChatImageEntry(
     } else {
       meta = ((await call('image', basePayload)) as ChunkedImageMeta) ?? {}
     }
+    if (ownGen !== cacheGen) {
+      return { bytes: 0, objectUrl: false, isPreview: preview, at: Date.now() }
+    }
     const mime = meta.mime ?? 'image/png'
-    let encoded: { uri: string; objectUrl: boolean; bytes: number; blob?: Blob } | undefined
+    let fullBytes: Uint8Array | undefined
     if (meta.done === false && typeof meta.nextOffset === 'number') {
-      const fullBytes = await readRemainingImageChunks('image', 'data', basePayload, meta, rawBinary, call, callBinary)
+      fullBytes = await readRemainingImageChunks('image', 'data', basePayload, meta, rawBinary, call, callBinary)
+      if (ownGen !== cacheGen) {
+        return { bytes: 0, objectUrl: false, isPreview: preview, at: Date.now() }
+      }
+    }
+    let encoded: { uri: string; objectUrl: boolean; bytes: number; blob?: Blob } | undefined
+    if (fullBytes !== undefined) {
       if (fullBytes.byteLength > 0) encoded = bytesToImageUri(fullBytes, mime)
     } else if (rawBinary instanceof Uint8Array && rawBinary.byteLength > 0) {
       encoded = bytesToImageUri(rawBinary, mime)
@@ -333,6 +344,10 @@ export function fetchChatImageEntry(
       objectUrl: encoded.objectUrl,
       isPreview: preview,
       at: Date.now(),
+    }
+    if (ownGen !== cacheGen) {
+      revokeNow(entry)
+      return entry
     }
     cache.set(cacheKey, entry)
     return entry
@@ -386,13 +401,16 @@ export function fetchMarkdownImage(
     return { meta: ((await call('markdown-image', payload)) as ChunkedImageMeta) ?? {} }
   }
 
+  const ownGen = cacheGen
   const promise = runBounded(async () => {
     let { meta, rawBinary } = await runOnce(params.knownRev)
+    if (ownGen !== cacheGen) return null
     let cached = markdownImageCache.get(cacheKey)
     // If the cached entry was LRU-evicted while our conditional request was in flight,
     // re-fetch once without knownRev so we never turn an unchanged response into a broken image.
     if (meta.unchanged === true && cached === undefined && params.knownRev !== undefined) {
       const retried = await runOnce(undefined)
+      if (ownGen !== cacheGen) return null
       meta = retried.meta
       rawBinary = retried.rawBinary
       cached = markdownImageCache.get(cacheKey)
@@ -424,12 +442,13 @@ export function fetchMarkdownImage(
     }
     // If a full-res copy is already cached and this was only a preview request with same rev,
     // reuse it without leaking a Blob URL or reading remaining chunks unnecessarily.
-    const fullResBefore = reusableFullRes(cached)
+    const fullResBefore = reusableFullRes(markdownImageCache.get(cacheKey))
     if (fullResBefore !== undefined) return fullResBefore
 
     let fullBytes: Uint8Array | undefined
     if (meta.done === false && typeof meta.nextOffset === 'number') {
       fullBytes = await readRemainingImageChunks('markdown-image', 'bytes', basePayload, meta, rawBinary, call, callBinary)
+      if (ownGen !== cacheGen) return null
       // A concurrent full-res fetch may have completed while remaining chunks were streaming;
       // re-check before decoding or allocating/overwriting a Blob URL in the cache.
       const fullResAfter = reusableFullRes(markdownImageCache.get(cacheKey))
@@ -446,6 +465,7 @@ export function fetchMarkdownImage(
       if (svgBytes === undefined) return null
       const svg = new TextDecoder().decode(svgBytes)
       const entry: CachedImage = { svg, mime, rev: meta.rev, isPreview: false, bytes: svg.length, objectUrl: false, at: Date.now() }
+      if (ownGen !== cacheGen) return null
       markdownImageCache.set(cacheKey, entry)
       return entry
     }
@@ -470,6 +490,10 @@ export function fetchMarkdownImage(
       objectUrl: encoded.objectUrl,
       at: Date.now(),
     }
+    if (ownGen !== cacheGen) {
+      revokeNow(entry)
+      return null
+    }
     markdownImageCache.set(cacheKey, entry)
     return entry
   }).finally(() => {
@@ -481,6 +505,9 @@ export function fetchMarkdownImage(
 }
 
 export function clearAllImageCaches(): void {
+  cacheGen += 1
+  inFlightImages.clear()
+  inFlightMarkdown.clear()
   previewImageCache.clear()
   originalImageCache.clear()
   markdownImageCache.clear()
