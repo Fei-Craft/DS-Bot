@@ -557,3 +557,62 @@ for (const receipt of ['delivered', 'legacy', 'reservation', 'incomplete', 'othe
     }
   })
 }
+
+test('a positive receipt after unpair preserves only the original private question route (#4337)', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await s.addAndPair()
+  await s.dm('u1', 'ask me')
+  s.imTurn()
+  const started = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  s.fake.beforeSend = () => { started.resolve(); return gate.promise }
+  const asking = s.ask('a', 'Deliver once?')
+  await started.promise
+  const { id, imOrigin } = s.rt.state.questions.a
+  try {
+    await s.rt.imEndpoint('im-unpair', { id: conn.id, senderId: 'u1' })
+  } finally {
+    gate.resolve()
+  }
+  await asking
+  await s.flush()
+  assert.equal(s.fake.sent.length, 1)
+  assert.deepEqual(s.rt.state.questions.a.imOrigin, imOrigin)
+  assert.deepEqual(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a.imOrigin, imOrigin)
+  await s.dm('u1', 'pair again')
+  await s.rt.imEndpoint('im-pair', { id: conn.id, senderId: 'u1', allow: true })
+  await s.flush()
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct' }, sender: { id: 'u1' }, data: `q:${id}:1` })
+  assert.equal((await s.questions()).a, undefined)
+})
+
+test('a failed question-route save is reported and retried on the next card diff (#4337)', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await s.addAndPair()
+  await s.dm('u1', 'ask me')
+  s.imTurn()
+  await s.ask('a', 'Original?')
+  await s.flush()
+  const question = s.rt.state.questions.a
+  question.id += '-unsent'
+  conn.paired = []
+  const save = s.rt.save
+  const warnings = []
+  s.rt.warn = (...args) => warnings.push(args.join(' '))
+  let tries = 0
+  s.rt.save = async (...args) => {
+    tries++
+    if (tries === 1) throw new Error('test route write failed')
+    return save(...args)
+  }
+  await save()
+  await s.flush()
+  assert.equal(question.imOrigin, null)
+  assert.ok(warnings.some(line => line.includes('test route write failed')))
+  await save()
+  await s.flush()
+  assert.ok(tries >= 2)
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a.imOrigin, null)
+})
