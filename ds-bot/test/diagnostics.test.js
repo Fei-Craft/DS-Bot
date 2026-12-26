@@ -1377,3 +1377,51 @@ test('cleanText closes nested encoded query, encoded userinfo, query whitespace,
   const elapsed = performance.now() - started
   assert.ok(elapsed < 1000, `JWT cleanText must not backtrack quadratically (<1000ms), took ${elapsed.toFixed(1)}ms`)
 })
+
+test('cleanText redacts %XX/+ prefixed encoded userinfo, non-Bearer Authorization headers, and bracketed credentials while preserving placeholders', () => {
+  const input = [
+    'https://proxy.example/err?msg=dial%20wss%3A%2F%2Falice%3Asupersecret1%40relay.example%2Fv1%2Flink',
+    'https://proxy.example/err?detail=target%3Dwss%3A%2F%2Falice%3Asupersecret2%40relay.example',
+    'cannot_connect+wss%3A%2F%2Falice%3Asupersecret3%40relay.example',
+    'Authorization: Token my_secret_token_12345 (HTTP 401)',
+    'Authorization: ApiKey my_secret_98765',
+    'Proxy-Authorization: Negotiate YIIFsecretblob==',
+    'Proxy-Authorization: NTLM TlRMTVNTUAABAAAAB4IIog==',
+    'Authorization: Digest username="alice", realm="corp", nonce="dcd98b71", response="deadbeef1234"',
+    'Authorization: AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261225/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=fe5f80f77d5fa3beca038a248ff027d0',
+    'Authorization: OAuth oauth_consumer_key="ck123", oauth_token="tok456", oauth_signature="sig789"',
+    'Authorization: CustomScheme custom_secret_xyz (HTTP 403)',
+    'connection failed [token=supersecret4] [password=hunter2] [x-api-key: mysecret5] ["token": "supersecret6"] ["password=hunter3"] [secret=rawsec7] [secret: spacedsec8]',
+    'file://[secret:DEMO]/path;token=fileurisek9',
+    'saved [secret:DEMO] [secret:name] [redacted:x] [hidden] [custom-relay]',
+  ].join('\n')
+
+  const out = cleanText(input, { home: '' })
+  for (const leaked of [
+    'supersecret1', 'supersecret2', 'supersecret3', 'supersecret4', 'supersecret6',
+    'my_secret_token_12345', 'my_secret_98765', 'YIIFsecretblob', 'TlRMTVNTUAABAAAAB4IIog',
+    'dcd98b71', 'deadbeef1234', 'AKIAIOSFODNN7EXAMPLE', 'fe5f80f77d5fa3beca038a248ff027d0',
+    'ck123', 'tok456', 'sig789', 'custom_secret_xyz',
+    'hunter2', 'mysecret5', 'hunter3', 'rawsec7', 'spacedsec8', 'fileurisek9',
+  ]) {
+    assert.equal(out.includes(leaked), false, `cleanText leaked ${leaked}:\n${out}`)
+  }
+
+  assert.match(out, /dial%20wss%3A%2F%2F\[hidden\]%40relay\.example/)
+  assert.match(out, /target%3Dwss%3A%2F%2F\[hidden\]%40relay\.example/)
+  assert.match(out, /cannot_connect\+wss%3A%2F%2F\[hidden\]%40relay\.example/)
+  assert.match(out, /Authorization: Token \[hidden\] \(HTTP 401\)/)
+  assert.match(out, /Authorization: ApiKey \[hidden\]/)
+  assert.match(out, /Proxy-Authorization: Negotiate \[hidden\]/)
+  assert.match(out, /Proxy-Authorization: NTLM \[hidden\]/)
+  assert.match(out, /Authorization: Digest \[hidden\]/)
+  assert.match(out, /Authorization: AWS4-HMAC-SHA256 \[hidden\]/)
+  assert.match(out, /Authorization: OAuth \[hidden\]/)
+  assert.match(out, /Authorization: \[hidden\] \(HTTP 403\)/)
+  assert.match(out, /\[token=\[hidden\]\] \[password=\[hidden\]\] \[x-api-key: \[hidden\]\] \["token": "\[hidden\]"\] \["password=\[hidden\]"\] \[secret=\[hidden\]\] \[secret: \[hidden\]\]/)
+  assert.match(out, /file:\/\/\[secret:DEMO\]\/path;token=\[hidden\]/)
+  assert.match(out, /saved \[secret:DEMO\] \[secret:name\] \[redacted:x\] \[hidden\] \[custom-relay\]/)
+
+  // Re-running cleanText (as report() does on stored entries) must be idempotent.
+  assert.equal(cleanText(out, { home: '' }), out)
+})

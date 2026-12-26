@@ -731,10 +731,14 @@ export class HostLink {
           end()
           return
         }
-        if (closing || attemptReported) return
-        closing = true
+        if (ended || attemptReported || (closing && !pendingEmptyError)) return
         const info = extractSocketErrorDetails(event)
         const httpCode = extractHttpCapacityCode(event)
+        if (pendingEmptyError) {
+          if (httpCode === undefined && info.detail === undefined && info.code === undefined) return
+          clearPendingEmptyError()
+        }
+        closing = true
         if (httpCode !== undefined) {
           const pubInfo = reportOptions !== undefined ? extractSocketErrorDetails(event, reportOptions) : info
           attemptReported = true

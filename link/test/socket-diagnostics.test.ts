@@ -1125,3 +1125,163 @@ test('HostLink applies redactDiagnosticText before 320-char truncation for onErr
   assert.equal(diagnostics[0]!.detail?.includes('relay.ac') ?? false, false, diagnostics[0]!.detail)
   assert.ok(host.error?.includes('relay.acme.in'), 'local host.error remains available for local UI')
 })
+
+test('sanitizeSocketDiagnosticText redacts encoded userinfo after %XX/+ delimiters, non-Bearer Authorization schemes, and bracketed credentials', () => {
+  // 1. Percent-encoded URL userinfo preceded by %XX delimiters (%20, %3D, %22, %3A, %2F) or `+`.
+  const encDelimInputs = [
+    'https://proxy.example/err?msg=dial%20wss%3A%2F%2Falice%3Asupersecret1%40relay.example%2Fv1%2Flink',
+    'https://proxy.example/err?detail=target%3Dwss%3A%2F%2Falice%3Asupersecret2%40relay.example',
+    'https://proxy.example/err?q=cannot_connect+wss%3A%2F%2Falice%3Asupersecret3%40relay.example',
+    'err%22https%3A%2F%2Fbob%3Asupersecret4%40relay.example%22',
+    'git+https%3A%2F%2Fcarol%3Asupersecret5%40relay.example%2Frepo',
+    '%20ws%3A%2F%2Fdave%3Asupersecret6%40relay.example',
+  ]
+  for (let i = 0; i < encDelimInputs.length; i += 1) {
+    const out = sanitizeSocketDiagnosticText(encDelimInputs[i]!, 512)
+    assert.equal(out.includes(`supersecret${i + 1}`), false, `leaked case ${i + 1}: ${out}`)
+    assert.ok(out.includes('%3A%2F%2F[hidden]%40relay.example'), `missing [hidden] for case ${i + 1}: ${out}`)
+  }
+
+  // 2. Non-Bearer/Basic HTTP Authorization & Proxy-Authorization schemes (single token, auth-params, quoted, unknown scheme).
+  const authCases: Array<[string, string[], string]> = [
+    ['Authorization: Token my_secret_token_12345 (HTTP 401)', ['my_secret_token_12345'], 'Authorization: Token [hidden] (HTTP 401)'],
+    ['Authorization: ApiKey my_secret_98765', ['my_secret_98765'], 'Authorization: ApiKey [hidden]'],
+    ['Proxy-Authorization: Negotiate YIIFsecretblob==', ['YIIFsecretblob'], 'Proxy-Authorization: Negotiate [hidden]'],
+    ['Proxy-Authorization: NTLM TlRMTVNTUAABAAAAB4IIog==', ['TlRMTVNTUAABAAAAB4IIog'], 'Proxy-Authorization: NTLM [hidden]'],
+    [
+      'Proxy-Authorization: Digest username="alice", realm="corp", nonce="dcd98b71", uri="/v1/link", response="deadbeef1234" (HTTP 407)',
+      ['alice', 'dcd98b71', 'deadbeef1234'],
+      'Proxy-Authorization: Digest [hidden] (HTTP 407)',
+    ],
+    [
+      'Authorization: AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261225/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=fe5f80f77d5fa3beca038a248ff027d0',
+      ['AKIAIOSFODNN7EXAMPLE', 'fe5f80f77d5fa3beca038a248ff027d0', 'aws4_request'],
+      'Authorization: AWS4-HMAC-SHA256 [hidden]',
+    ],
+    [
+      'Authorization: OAuth oauth_consumer_key="ck123", oauth_token="tok456", oauth_signature="sig789"',
+      ['ck123', 'tok456', 'sig789'],
+      'Authorization: OAuth [hidden]',
+    ],
+    [
+      'Authorization: SCRAM-SHA-256 sid=01234567, data=biwsbj11c2VyLHI9cmFuZG9t',
+      ['01234567', 'biwsbj11c2Vy'],
+      'Authorization: SCRAM-SHA-256 [hidden]',
+    ],
+    [
+      'Authorization: Hawk id="dh37fgj492je", ts="1353832234", nonce="j4h3g2", mac="6R4rV5iE="',
+      ['dh37fgj492je', '6R4rV5iE'],
+      'Authorization: Hawk [hidden]',
+    ],
+    [
+      'Authorization: CustomRelayScheme supersecret_custom_999 (HTTP 403)',
+      ['supersecret_custom_999'],
+      'Authorization: [hidden] (HTTP 403)',
+    ],
+    [
+      '{"Authorization": "Token my_quoted_secret_123", "Proxy-Authorization": "Digest username=\\"alice\\", response=\\"deadbeef\\""}',
+      ['my_quoted_secret_123', 'deadbeef'],
+      '{"Authorization": "Token [hidden]", "Proxy-Authorization": "Digest [hidden]"}',
+    ],
+  ]
+  for (const [input, forbidden, expected] of authCases) {
+    const out = sanitizeSocketDiagnosticText(input, 512)
+    for (const secret of forbidden) {
+      assert.equal(out.includes(secret), false, `leaked ${secret} in ${out}`)
+    }
+    assert.equal(out, expected)
+    // Idempotency on second pass.
+    assert.equal(sanitizeSocketDiagnosticText(out, 512), expected)
+  }
+
+  // 3. Bracketed key=value / header / JSON array credentials are redacted while atomic placeholders stay intact.
+  const bracketInput = [
+    'connection failed [token=supersecret123]',
+    '[password=hunter2]',
+    '[x-api-key: mysecret123]',
+    '["token": "supersecret456"]',
+    '["password=hunter3"]',
+    '[api_key: secret_val_789]',
+    '[secret=raw_secret_val]',
+    '[secret: my_spaced_secret]',
+    '[Authorization: Token bracket_tok_123]',
+    'saved [secret:DEMO] [secret:name] [redacted:x] [hidden] [custom-relay]',
+  ].join(' ')
+  const bracketOut = sanitizeSocketDiagnosticText(bracketInput, 1024)
+  for (const leaked of [
+    'supersecret123', 'hunter2', 'mysecret123', 'supersecret456',
+    'hunter3', 'secret_val_789', 'raw_secret_val', 'my_spaced_secret', 'bracket_tok_123',
+  ]) {
+    assert.equal(bracketOut.includes(leaked), false, `bracketed secret leaked ${leaked}: ${bracketOut}`)
+  }
+  assert.ok(bracketOut.includes('[token=[hidden]]'), bracketOut)
+  assert.ok(bracketOut.includes('[password=[hidden]]'), bracketOut)
+  assert.ok(bracketOut.includes('[x-api-key: [hidden]]'), bracketOut)
+  assert.ok(bracketOut.includes('["token": "[hidden]"]'), bracketOut)
+  assert.ok(bracketOut.includes('["password=[hidden]"]'), bracketOut)
+  assert.ok(bracketOut.includes('[api_key: [hidden]]'), bracketOut)
+  assert.ok(bracketOut.includes('[secret=[hidden]]'), bracketOut)
+  assert.ok(bracketOut.includes('[secret: [hidden]]'), bracketOut)
+  assert.ok(bracketOut.includes('[Authorization: Token [hidden]]'), bracketOut)
+  assert.ok(bracketOut.includes('saved [secret:DEMO] [secret:name] [redacted:x] [hidden] [custom-relay]'), bracketOut)
+  assert.equal(sanitizeSocketDiagnosticText(bracketOut, 1024), bracketOut, 'bracketed redaction must be idempotent')
+})
+
+test('HostLink upgrades pending empty onerror when a detailed or HTTP capacity second onerror arrives during grace window', async (t) => {
+  const sockets: MockSocket[] = []
+  const diagnostics: HostLinkDiagnostic[] = []
+  const host = new HostLink({
+    url: 'wss://relay.example.test/v1/link',
+    identity: identity(),
+    accessToken: randomToken(),
+    admits: () => false,
+    authorize: () => false,
+    handle: async () => null,
+    retryMs: [20, 40],
+    probeCapacity: false,
+    onError: diag => diagnostics.push(diag),
+    createSocket: () => {
+      const s = new MockSocket()
+      sockets.push(s)
+      return s as unknown as WebSocket
+    },
+  })
+  t.after(() => host.stop())
+
+  host.start()
+  await waitFor(() => sockets.length === 1)
+
+  // 1. Empty onerror, followed by another empty onerror (no-op), followed within 50ms by a detailed ECONNREFUSED onerror.
+  const s1 = sockets[0]!
+  s1.onerror?.({ message: '', error: new TypeError('') })
+  s1.onerror?.({ message: '', error: new TypeError('') })
+  assert.equal(diagnostics.length, 0)
+
+  const detailed = Object.assign(new Error('connect ECONNREFUSED 198.51.100.10:443'), { code: 'ECONNREFUSED' })
+  s1.onerror?.({ error: detailed })
+  // Late close after detailed error must be ignored.
+  s1.onclose?.({ code: 1006, reason: '', wasClean: false })
+
+  assert.equal(diagnostics.length, 1)
+  assert.equal(diagnostics[0]!.kind, 'error')
+  assert.equal(diagnostics[0]!.code, 'ECONNREFUSED')
+  assert.ok(diagnostics[0]!.detail?.includes('ECONNREFUSED'), diagnostics[0]!.detail)
+  assert.ok(host.error?.includes('ECONNREFUSED'), host.error)
+  assert.equal(s1.readyState, 3)
+
+  // 2. Empty onerror followed within 50ms by an HTTP 503 capacity onerror -> reports SERVER_FULL and clears grace timer.
+  await waitFor(() => sockets.length === 2)
+  const s2 = sockets[1]!
+  s2.onerror?.({ message: '', error: new TypeError('') })
+  s2.onerror?.({ error: new Error('Unexpected server response: 503') })
+  s2.onclose?.({ code: 1006, reason: '', wasClean: false })
+
+  assert.equal(diagnostics.length, 2)
+  assert.equal(diagnostics[1]!.kind, 'error')
+  assert.equal(diagnostics[1]!.code, 'SERVER_FULL')
+  assert.equal(host.errorCode, 'SERVER_FULL')
+
+  // Wait past EMPTY_ERROR_CLOSE_GRACE_MS to ensure no stale grace timer fires a duplicate diagnostic.
+  await new Promise(resolve => setTimeout(resolve, 90))
+  assert.equal(diagnostics.length, 2)
+})

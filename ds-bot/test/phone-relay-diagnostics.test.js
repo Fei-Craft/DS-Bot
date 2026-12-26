@@ -445,3 +445,61 @@ test('expected ACCOUNT_AUTH_* states are not logged as public host errors and br
   assert.equal(entries.length, 1, 'repeated brief-online abnormal 1006 flaps must stay deduplicated within cooldown')
   assert.equal(entries[0].code, 'WS_CLOSE_1006')
 })
+
+test('custom relay hostnames and paths inside percent-encoded URLs are redacted in public host diagnostics', async (t) => {
+  const { rt, sockets } = makeHarness(t, { relayDiagCooldownMs: 60_000 })
+
+  // 1. Multi-label FQDN + port + custom path in percent-encoded proxy error.
+  await rt.phoneEndpoint('phone-set', { server: 'wss://internal-relay.corp.local:8443/secret-org/v1/link', on: true })
+  await waitFor(() => sockets.length === 1)
+  sockets[0].onerror?.({
+    error: Object.assign(
+      new Error(
+        'upstream refused target=wss%3A%2F%2Finternal-relay.corp.local%3A8443%2Fsecret-org%2Fv1%2Flink '
+        + 'alt=dial%20wss%3A%2F%2Falice%3Asupersecret%40internal-relay.corp.local%3A8443%2Fsecret-org%2Fv1%2Flink%3Ftoken%3Dtok123 '
+        + 'host%3Dinternal-relay.corp.local path%3D%2Fsecret-org%2Fv1%2Fauth-info',
+      ),
+      { code: 'ECONNREFUSED' },
+    ),
+  })
+
+  // Local phoneView preserves host/path while still redacting credentials.
+  const localView = rt.phoneView()
+  assert.ok(localView.error?.includes('internal-relay.corp.local'), localView.error)
+  assert.equal(localView.error?.includes('supersecret'), false, localView.error)
+  assert.equal(localView.error?.includes('tok123'), false, localView.error)
+
+  // Public report must redact every percent-encoded occurrence of custom host and path.
+  const report1 = await rt.diagnostics.report()
+  assert.equal(report1.markdown.includes('internal-relay.corp.local'), false, report1.markdown)
+  assert.equal(report1.markdown.includes('secret-org'), false, report1.markdown)
+  assert.equal(report1.markdown.includes('supersecret'), false, report1.markdown)
+  assert.equal(report1.markdown.includes('tok123'), false, report1.markdown)
+  assert.ok(report1.markdown.includes('[custom-relay]'), report1.markdown)
+
+  // 2. Percent-encoded IPv6 custom relay URL and standalone encoded IPv6 host.
+  await rt.phoneEndpoint('phone-set', { server: 'wss://[fd00:1234::5]:8443/secret-ipv6/v1/link', on: true })
+  await waitFor(() => sockets.length === 2)
+  sockets[1].onerror?.({
+    error: Object.assign(
+      new Error('proxy target=wss%3A%2F%2F%5Bfd00%3A1234%3A%3A5%5D%3A8443%2Fsecret-ipv6%2Fv1%2Flink host%3Dfd00%3A1234%3A%3A5'),
+      { code: 'EHOSTUNREACH' },
+    ),
+  })
+  const report2 = await rt.diagnostics.report()
+  assert.equal(report2.markdown.includes('fd00'), false, report2.markdown)
+  assert.equal(report2.markdown.includes('secret-ipv6'), false, report2.markdown)
+
+  // 3. Percent-encoded loopback custom relay redacts private path prefix while preserving loopback host.
+  await rt.phoneEndpoint('phone-set', { server: 'ws://127.0.0.1:8787/private-loop/v1/link', on: true })
+  await waitFor(() => sockets.length === 3)
+  sockets[2].onerror?.({
+    error: Object.assign(
+      new Error('redirect=ws%3A%2F%2F127.0.0.1%3A8787%2Fprivate-loop%2Fv1%2Flink ref=GET%20%2Fprivate-loop%2Fv1%2Fauth-info'),
+      { code: 'ECONNRESET' },
+    ),
+  })
+  const report3 = await rt.diagnostics.report()
+  assert.equal(report3.markdown.includes('private-loop'), false, report3.markdown)
+  assert.ok(report3.markdown.includes('ws%3A%2F%2F127.0.0.1%3A8787%2F[custom-relay]'), report3.markdown)
+})
