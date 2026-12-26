@@ -1072,3 +1072,284 @@ test('W2-7: repeated overviewOwnChat across >260 completed parts with external n
     restoreUpgradeSync()
   }
 })
+
+test('W2-7: >4 MiB preloadSegmentNotes (full & recentOnly) keeps hottest recent notes at MRU tail and stops once byte budget is reached', async (t) => {
+  // 1) Full preload over >4 MiB payload (<= 256 entries): 2 Bots * 5 notes * 700 KiB = 7 MiB > 4 MiB.
+  //    Latest 2 notes per Bot (4 * 700 KiB = 2.8 MiB) must survive at MRU tail and never be
+  //    evicted by older historical notes; lower-priority waves past the 4 MiB cap are not read.
+  const home = mkdtempSync(join(tmpdir(), 'dsb-cw-preload-4mb-'))
+  mkdirSync(join(home, 'segment-notes'), { recursive: true })
+
+  const noteBytes = 700 * 1024 // 700 KiB
+  const expected = new Map()
+  const makeLargeSegs = (prefix, count) => Array.from({ length: count }, (_, i) => {
+    const sid = `${prefix}-seg-${i}`
+    const header = `LARGE:${sid}:`
+    const body = header + 'a'.repeat(noteBytes - header.length)
+    expected.set(sid, body)
+    writeFileSync(join(home, 'segment-notes', segmentNoteFile(sid)), body)
+    return { sessionId: sid, endedAt: i + 1, hasNote: true }
+  })
+
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    revision: 1,
+    mainBotIds: ['b0'],
+    bots: {
+      b0: { id: 'b0', sessionId: 'b0-cur', name: 'B0', segments: makeLargeSegs('b0', 5) },
+      b1: { id: 'b1', sessionId: 'b1-cur', name: 'B1', segments: makeLargeSegs('b1', 5) },
+    },
+    rooms: {},
+    agents: {},
+    sections: [],
+    capabilities: { items: {} },
+    exchanges: [],
+    exchangeTurns: {},
+    prefs: {},
+  }))
+
+  const disposers = []
+  const rt = {
+    ctx: {
+      effect: (fn) => {
+        const d = fn()
+        if (typeof d === 'function') disposers.push(d)
+      },
+    },
+    home,
+    statePath: join(home, 'state.json'),
+    warn: () => {},
+  }
+  installStore(rt)
+  t.after(async () => {
+    await Promise.allSettled(disposers.map(fn => fn()))
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  await rt.load()
+  await rt.preloadSegmentNotes({ recentOnly: true })
+  await rt.preloadSegmentNotes()
+
+  const syncReads = []
+  const restoreSync = patchFsSync(['readFileSync'], (_method, target) => {
+    const p = String(target ?? '')
+    if (p.startsWith(join(home, 'segment-notes'))) syncReads.push(p)
+  })
+  try {
+    // All 4 hot recent notes (depth-0 and depth-1 for b0 & b1 = 2.8 MiB) must stay cached!
+    for (const hotSid of ['b0-seg-4', 'b1-seg-4', 'b0-seg-3', 'b1-seg-3']) {
+      assert.equal(rt.readSegmentNote(hotSid), expected.get(hotSid))
+    }
+    assert.deepEqual(syncReads, [], 'hot recent notes must remain cached after >4 MiB full preload')
+
+    // Cold read of an evicted historical note (700 KiB) must evict an older preloaded note first,
+    // keeping hottest depth-0 notes (`b0-seg-4`, `b1-seg-4`) resident!
+    const coldSid = 'b0-seg-0'
+    assert.equal(rt.readSegmentNote(coldSid), expected.get(coldSid))
+    const readsAfterCold = syncReads.length
+    assert.equal(rt.readSegmentNote('b0-seg-4'), expected.get('b0-seg-4'))
+    assert.equal(rt.readSegmentNote('b1-seg-4'), expected.get('b1-seg-4'))
+    assert.equal(syncReads.length, readsAfterCold, 'hottest depth-0 notes sit at MRU tail and survive next cold eviction')
+  } finally {
+    restoreSync()
+  }
+
+  // 2) recentOnly preload where depth-0 (4 * 800 KiB = 3.2 MiB) + depth-1 (3.2 MiB) > 4 MiB:
+  //    depth-1 notes must NEVER evict depth-0 hottest notes!
+  const homeRecent = mkdtempSync(join(tmpdir(), 'dsb-cw-preload-recent-4mb-'))
+  mkdirSync(join(homeRecent, 'segment-notes'), { recursive: true })
+  const recentBytes = 800 * 1024
+  const recentExpected = new Map()
+  const recentBots = {}
+  for (let b = 0; b < 4; b += 1) {
+    const id = `b${b}`
+    const segs = [0, 1].map((i) => {
+      const sid = `${id}-r-${i}`
+      const header = `RECENT:${sid}:`
+      const body = header + 'z'.repeat(recentBytes - header.length)
+      recentExpected.set(sid, body)
+      writeFileSync(join(homeRecent, 'segment-notes', segmentNoteFile(sid)), body)
+      return { sessionId: sid, endedAt: i + 1, hasNote: true }
+    })
+    recentBots[id] = { id, sessionId: `${id}-cur`, name: id, segments: segs }
+  }
+  writeFileSync(join(homeRecent, 'state.json'), JSON.stringify({
+    version: 1,
+    revision: 1,
+    mainBotIds: ['b0'],
+    bots: recentBots,
+    rooms: {},
+    agents: {},
+    sections: [],
+    capabilities: { items: {} },
+    exchanges: [],
+    exchangeTurns: {},
+    prefs: {},
+  }))
+  const recentDisposers = []
+  const rtRecent = {
+    ctx: {
+      effect: (fn) => {
+        const d = fn()
+        if (typeof d === 'function') recentDisposers.push(d)
+      },
+    },
+    home: homeRecent,
+    statePath: join(homeRecent, 'state.json'),
+    warn: () => {},
+  }
+  installStore(rtRecent)
+  t.after(async () => {
+    await Promise.allSettled(recentDisposers.map(fn => fn()))
+    rmSync(homeRecent, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await rtRecent.load()
+  await rtRecent.preloadSegmentNotes({ recentOnly: true })
+
+  const recentSyncReads = []
+  const restoreRecentSync = patchFsSync(['readFileSync'], (_method, target) => {
+    const p = String(target ?? '')
+    if (p.startsWith(join(homeRecent, 'segment-notes'))) recentSyncReads.push(p)
+  })
+  try {
+    for (let b = 0; b < 4; b += 1) {
+      const hottest = `b${b}-r-1`
+      assert.equal(rtRecent.readSegmentNote(hottest), recentExpected.get(hottest))
+    }
+    assert.deepEqual(recentSyncReads, [], 'depth-0 hottest notes must never be evicted by depth-1 notes during >4 MiB recentOnly preload')
+  } finally {
+    restoreRecentSync()
+  }
+})
+
+test('W2-7: readSegmentNoteAsync closes microtask upgrade window between { populateCache: false } and { populateCache: true }', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-cw-microtask-upgrade-'))
+  mkdirSync(join(home, 'segment-notes'), { recursive: true })
+  const sid = 'micro-upgrade-seg'
+  const expectedBody = 'Handover note across settlement microtask boundary'
+  const notePath = join(home, 'segment-notes', segmentNoteFile(sid))
+  writeFileSync(notePath, expectedBody)
+
+  const disposers = []
+  const rt = {
+    ctx: {
+      effect: (fn) => {
+        const d = fn()
+        if (typeof d === 'function') disposers.push(d)
+      },
+    },
+    home,
+    statePath: join(home, 'state.json'),
+    warn: () => {},
+  }
+  installStore(rt)
+  t.after(async () => {
+    await Promise.allSettled(disposers.map(fn => fn()))
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const deferred = Promise.withResolvers()
+  let intercepted = false
+  const restoreAsync = patchFsp('readFile', original => (path, ...args) => {
+    if (String(path) === notePath && !intercepted) {
+      intercepted = true
+      return deferred.promise
+    }
+    return original(path, ...args)
+  })
+  const syncReads = []
+  const restoreSync = patchFsSync(['readFileSync'], (_method, target) => {
+    if (String(target) === notePath) syncReads.push(target)
+  })
+  try {
+    // Caller A starts a non-caching read; Caller B is queued directly on the underlying
+    // readFile promise so it runs on the exact microtask right after the inner async IIFE
+    // settles (where an outer `.finally()` would not yet have deleted `noteReads`).
+    const pA = rt.readSegmentNoteAsync(sid, { populateCache: false })
+    let pB
+    const queued = deferred.promise.then(() => {
+      pB = rt.readSegmentNoteAsync(sid, { populateCache: true })
+    })
+    deferred.resolve(expectedBody)
+    await queued
+    const [resA, resB] = await Promise.all([pA, pB])
+    assert.equal(resA, expectedBody)
+    assert.equal(resB, expectedBody)
+    assert.equal(rt.readSegmentNote(sid), expectedBody)
+    assert.deepEqual(syncReads, [], 'Caller B must populate noteCache even across the settlement microtask boundary')
+  } finally {
+    deferred.resolve(expectedBody)
+    restoreAsync()
+    restoreSync()
+  }
+})
+
+test('W2-7: transient tool enumeration failure sets prefixMaskIncomplete so next rt.save() retries prefix masking, and Set-based plugin rules invalidate identically to Array rules', async (t) => {
+  const host = createPerfHost(t, { botCount: 3 })
+  const { rt } = host
+  await rt.load()
+  await rt.onPluginsStoreSync?.()
+  await rt.adoptLiveWork?.({ lazy: true })
+
+  for (let i = 0; i < 3; i += 1) host.ensureAgent(`b${i}`)
+
+  // 1) Transient enumeration failure (`rawServed === undefined`) with active connector & plugin prefixes.
+  let enumAvailable = false
+  const origGetAll = host.ctx.tools.getAll
+  host.ctx.tools.getAll = (agent) => {
+    if (!enumAvailable) return undefined
+    return origGetAll(agent)
+  }
+  host.ctx.tools.definitions = agent => host.ctx.tools.getAll(agent)
+
+  let pluginRulesForB2 = { prefixes: new Set(['acme_']), exact: new Set(), scopedDenied: new Set(), protectedTools: new Set() }
+  rt.connectorOffFor = botId => (botId === 'b1' ? ['mcp__notion__'] : [])
+  rt.pluginDeniedRules = botId => (botId === 'b2'
+    ? pluginRulesForB2
+    : { prefixes: new Set(), exact: new Set(), scopedDenied: new Set(), protectedTools: new Set() })
+
+  const codeModeCalls = []
+  rt.codeModeFor = () => 'off'
+  rt.scopeCodeMode = (agent) => { codeModeCalls.push(agent?.session?.id) }
+
+  rt.syncScopedTools({ force: true })
+  assert.equal(host.restrictedTools.get('b1').has('mcp__notion__search'), false, 'connector prefix could not expand while enumeration was unavailable')
+  assert.equal(host.restrictedTools.get('b2').has('acme_ping'), false, 'plugin prefix could not expand while enumeration was unavailable')
+
+  // Enumeration recovers WITHOUT emitting `tools/change`; next unrelated `rt.save()` MUST retry b1 & b2 (not b0)!
+  enumAvailable = true
+  codeModeCalls.length = 0
+  rt.state.prefs.sidebarCollapsed = true
+  await rt.save()
+  assert.equal(host.restrictedTools.get('b1').has('mcp__notion__search'), true, 'rt.save() retries connector prefix mask once enumeration recovers')
+  assert.equal(host.restrictedTools.get('b2').has('acme_ping'), true, 'rt.save() retries plugin prefix mask once enumeration recovers')
+  assert.equal(codeModeCalls.includes('b0'), false, 'clean bot b0 with no incomplete prefix mask stays fast-pathed')
+
+  // Once prefix masking succeeded, subsequent unrelated rt.save() hits fast path cleanly for ALL bots!
+  codeModeCalls.length = 0
+  host.resetCounters()
+  rt.state.prefs.sidebarCollapsed = false
+  await rt.save()
+  assert.deepEqual(codeModeCalls, [], 'all bots return to fast path after prefix masking completes')
+  assert.deepEqual(host.getCounts(), { schemaReads: 0, registerCalls: 0, restrictCalls: 0 })
+
+  // 2) Set-based plugin rules (`prefixes` and `exact` as Sets) invalidate fingerprint identically to Arrays.
+  pluginRulesForB2 = { prefixes: new Set(['acme_']), exact: new Set(['mcp__notion__search']), scopedDenied: new Set(), protectedTools: new Set() }
+  await rt.save()
+  assert.equal(host.restrictedTools.get('b2').has('acme_ping'), true)
+  assert.equal(host.restrictedTools.get('b2').has('mcp__notion__search'), true, 'Set-based exact plugin deny rule invalidates fingerprint and masks tool')
+
+  // Switching to an equivalent Array representation produces the exact same fingerprint (0 re-sync).
+  codeModeCalls.length = 0
+  host.resetCounters()
+  pluginRulesForB2 = { prefixes: ['acme_'], exact: ['mcp__notion__search'], scopedDenied: new Set(), protectedTools: new Set() }
+  await rt.save()
+  assert.deepEqual(codeModeCalls, [], 'equivalent Array and Set plugin rules share identical fingerprint')
+  assert.deepEqual(host.getCounts(), { schemaReads: 0, registerCalls: 0, restrictCalls: 0 })
+
+  // Clearing Set rules immediately invalidates fingerprint and lifts denials.
+  pluginRulesForB2 = { prefixes: new Set(), exact: new Set(), scopedDenied: new Set(), protectedTools: new Set() }
+  await rt.save()
+  assert.equal(host.restrictedTools.get('b2').has('acme_ping'), false, 'clearing Set-based prefix rule lifts mask')
+  assert.equal(host.restrictedTools.get('b2').has('mcp__notion__search'), false, 'clearing Set-based exact rule lifts mask')
+})

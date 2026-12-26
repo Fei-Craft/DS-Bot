@@ -2557,9 +2557,8 @@ export function install(rt) {
           }
           if (!burstPluginRules.has(botId)) {
             const rules = rt.pluginDeniedRules?.(botId)
-            const rawPrefixes = rules?.prefixes ?? []
-            const pluginPrefixes = rawPrefixes.length === 0 ? rawPrefixes : rawPrefixes.filter(Boolean)
-            const exact = new Set(rules?.exact ?? [])
+            const pluginPrefixes = listIterable(rules?.prefixes).filter(Boolean)
+            const exact = new Set(listIterable(rules?.exact).filter(Boolean))
             const protectedTools = rules?.protectedTools ?? new Set()
             burstPluginRules.set(botId, { prefixes: pluginPrefixes, exact, protectedTools })
           }
@@ -2761,11 +2760,26 @@ export function install(rt) {
     }
     return key
   }
+  const listIterable = (value) => {
+    if (value === undefined || value === null || typeof value === 'string') return []
+    if (Array.isArray(value)) return value
+    return typeof value[Symbol.iterator] === 'function' ? [...value] : []
+  }
+  const canonicalListKey = (value) => {
+    const list = listIterable(value)
+    if (list.length === 0) return ''
+    const clean = []
+    for (const item of list) {
+      if (item) clean.push(String(item))
+    }
+    if (clean.length === 0) return ''
+    if (clean.length === 1) return clean[0]
+    return [...new Set(clean)].sort().join('\x1f')
+  }
   const connectorKeyOf = (botId, passCache) => {
     if (!botId) return ''
     if (passCache !== undefined && passCache.connectorKeys.has(botId)) return passCache.connectorKeys.get(botId)
-    const raw = rt.connectorOffFor?.(botId) ?? []
-    const key = raw.length === 0 ? '' : raw.filter(Boolean).sort().join('\x1f')
+    const key = canonicalListKey(rt.connectorOffFor?.(botId))
     passCache?.connectorKeys.set(botId, key)
     return key
   }
@@ -2775,10 +2789,10 @@ export function install(rt) {
     const rules = rt.pluginDeniedRules?.(botId)
     let key = ''
     if (rules !== undefined && rules !== null) {
-      const prefixes = Array.isArray(rules.prefixes) && rules.prefixes.length > 0 ? rules.prefixes.filter(Boolean).sort().join('\x1f') : ''
-      const exact = Array.isArray(rules.exact) && rules.exact.length > 0 ? rules.exact.filter(Boolean).sort().join('\x1f') : ''
-      const scopedDenied = rules.scopedDenied && rules.scopedDenied.size > 0 ? [...rules.scopedDenied].sort().join('\x1f') : ''
-      const protectedTools = rules.protectedTools && rules.protectedTools.size > 0 ? [...rules.protectedTools].sort().join('\x1f') : ''
+      const prefixes = canonicalListKey(rules.prefixes)
+      const exact = canonicalListKey(rules.exact)
+      const scopedDenied = canonicalListKey(rules.scopedDenied)
+      const protectedTools = canonicalListKey(rules.protectedTools)
       key = `${prefixes}\x1e${exact}\x1e${scopedDenied}\x1e${protectedTools}`
     }
     passCache?.pluginKeys.set(botId, key)
@@ -2874,6 +2888,7 @@ export function install(rt) {
       if (held.retryTimer !== undefined || (held.retries ?? 0) > 0 || held.retryExhaustedWarned === true) return false
       if ((held.missed?.size ?? 0) > 0 || (held.foreign?.size ?? 0) > 0) return false
       if (kind === 'bot') {
+        if (held.prefixMaskIncomplete === true) return false
         const agentTools = agentToolsOf(agent)
         if (typeof agentTools?.restrict === 'function') {
           if (held.hiddenChecked !== true || (held.hiddenPending?.size ?? 0) > 0) return false
@@ -3328,10 +3343,16 @@ export function install(rt) {
       }
 
       // 2. Mask inherited global connector tools via `agent.ctx.tools.restrict()`.
-      if (typeof agent.ctx?.tools?.restrict !== 'function') return false
+      if (typeof agent.ctx?.tools?.restrict !== 'function') {
+        held.connectorPrefixMaskIncomplete = false
+        held.prefixMaskIncomplete = held.pluginPrefixMaskIncomplete === true
+        return false
+      }
       // Fast path when no connector is off: lift any stale restrictions without
       // enumerating served tool names (#3000).
       if (prefixes.length === 0) {
+        held.connectorPrefixMaskIncomplete = false
+        held.prefixMaskIncomplete = held.pluginPrefixMaskIncomplete === true
         if ((held.connectorLifts?.length ?? 0) === 0 && (held.connectorDenied?.size ?? 0) === 0) return false
         const prevLifts = held.connectorLifts ?? []
         const hadDenied = (held.connectorDenied?.size ?? 0) > 0
@@ -3345,6 +3366,8 @@ export function install(rt) {
       // offers no enumeration (DSH 0.2.3 renamed schemas() to getAll(), and a PTC-rooted
       // host may refuse the read) cannot be prefix-masked, but must never crash (#2553).
       const rawServed = servedReader ? servedReader.read() : toolNamesOf(ctx, agent)
+      held.connectorPrefixMaskIncomplete = rawServed === undefined
+      held.prefixMaskIncomplete = held.connectorPrefixMaskIncomplete || held.pluginPrefixMaskIncomplete === true
       // The enumeration omits tools our current mask already hid. Keep those names
       // while computing the next mask, or the next tools/change would lift it.
       let served = rawServed
@@ -3421,9 +3444,8 @@ export function install(rt) {
     try {
       const botId = rt.selfOf(agent.session?.id)
       const rules = rt.pluginDeniedRules?.(botId)
-      const rawPrefixes = rules?.prefixes ?? []
-      const prefixes = rawPrefixes.length === 0 ? rawPrefixes : rawPrefixes.filter(Boolean)
-      const exact = rules?.exact ?? []
+      const prefixes = listIterable(rules?.prefixes).filter(Boolean)
+      const exact = listIterable(rules?.exact).filter(Boolean)
       const scopedDenied = rules?.scopedDenied ?? new Set()
       const protectedTools = rules?.protectedTools ?? new Set()
 
@@ -3468,8 +3490,14 @@ export function install(rt) {
         }
       }
 
-      if (typeof agent.ctx?.tools?.restrict !== 'function') return false
+      if (typeof agent.ctx?.tools?.restrict !== 'function') {
+        held.pluginPrefixMaskIncomplete = false
+        held.prefixMaskIncomplete = held.connectorPrefixMaskIncomplete === true
+        return false
+      }
       if (prefixes.length === 0 && exact.length === 0) {
+        held.pluginPrefixMaskIncomplete = false
+        held.prefixMaskIncomplete = held.connectorPrefixMaskIncomplete === true
         held.pluginExactChecked = undefined
         if ((held.pluginLifts?.length ?? 0) === 0 && (held.pluginDenied?.size ?? 0) === 0) return false
         const prevLifts = held.pluginLifts ?? []
@@ -3481,6 +3509,10 @@ export function install(rt) {
         return prevLifts.length > 0 || hadDenied
       }
       const exactKey = prefixes.length === 0 ? [...exact].sort().join('\0') : undefined
+      if (exactKey !== undefined) {
+        held.pluginPrefixMaskIncomplete = false
+        held.prefixMaskIncomplete = held.connectorPrefixMaskIncomplete === true
+      }
       if (exactKey !== undefined
         && held.pluginExactChecked?.key === exactKey
         && held.pluginExactChecked.epoch === externalToolsEpoch) {
@@ -3488,6 +3520,10 @@ export function install(rt) {
       }
       if (exactKey === undefined) held.pluginExactChecked = undefined
       const rawServed = servedReader ? servedReader.read() : toolNamesOf(ctx, agent)
+      if (prefixes.length > 0) {
+        held.pluginPrefixMaskIncomplete = rawServed === undefined
+        held.prefixMaskIncomplete = held.pluginPrefixMaskIncomplete || held.connectorPrefixMaskIncomplete === true
+      }
       // Exact-name denials fail closed when the host cannot enumerate (#2553):
       // they are applied blind (a name nothing serves fails without effect),
       // and old restrictions are lifted when the rules clear, whether

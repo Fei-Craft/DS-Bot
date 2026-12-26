@@ -63,19 +63,6 @@ export function segmentNoteFile(sessionId) {
   return `h.${digest}.md`
 }
 
-async function eachLimited(items, limit, work) {
-  if (items.length === 0) return
-  let next = 0
-  const lane = async () => {
-    while (next < items.length) {
-      const item = items[next]
-      next += 1
-      await work(item)
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane))
-}
-
 export function install(rt) {
   const { ctx, home, statePath } = rt
 
@@ -156,6 +143,8 @@ export function install(rt) {
   const noteReadUpgrades = new WeakMap()
   /** @type {Set<Promise<unknown>>} */
   const activePreloads = new Set()
+  /** @type {Set<Set<string>>} */
+  const preloadMutationTrackers = new Set()
   let noteWarming
   let noteWarmingEpoch = -1
   let recentNoteWarming
@@ -245,7 +234,11 @@ export function install(rt) {
     const epoch = lockEpoch
     const seq = noteSeq.get(sid) ?? 0
     let shouldPopulate = populateCache
-    const job = (async () => {
+    let settled = false
+    let resolvedText
+    let canCacheResolved = false
+    let job
+    job = (async () => {
       try {
         const text = await readFile(join(notesDir, segmentNoteFile(sid)), 'utf8')
         if ((noteSeq.get(sid) ?? 0) !== seq) {
@@ -255,8 +248,18 @@ export function install(rt) {
           if (cached !== undefined) return cached
           if (isNoteMissing(sid)) return undefined
           if (stopped || lockEpoch !== epoch) return undefined
+          const retrySeq = noteSeq.get(sid) ?? 0
           try {
-            return await readFile(join(notesDir, segmentNoteFile(sid)), 'utf8')
+            const latest = await readFile(join(notesDir, segmentNoteFile(sid)), 'utf8')
+            if (stopped || lockEpoch !== epoch || isNoteMissing(sid)) return undefined
+            if ((noteSeq.get(sid) ?? 0) !== retrySeq) {
+              const lateOp = noteOps.get(sid)
+              if (lateOp !== undefined) await lateOp
+              const lateCached = shouldPopulate ? getCachedNote(sid) : noteCache.get(sid)?.text
+              if (lateCached !== undefined) return lateCached
+              return undefined
+            }
+            return latest
           } catch {
             return undefined
           }
@@ -265,6 +268,8 @@ export function install(rt) {
         if (lockEpoch !== epoch) return noteCache.get(sid)?.text ?? text
         if (!stopped && !noteOps.has(sid)) {
           noteMissing.delete(sid)
+          resolvedText = text
+          canCacheResolved = true
           if (shouldPopulate) setCachedNote(sid, text)
         }
         return text
@@ -277,15 +282,33 @@ export function install(rt) {
         }
         if (!stopped) warn('ds-bot: segment note for %s could not be read: %s', sid, error)
         return undefined
+      } finally {
+        // Remove from `noteReads` synchronously BEFORE `job` resolves so no later
+        // microtask can join an already-settled `{ populateCache: false }` read.
+        settled = true
+        if (job !== undefined && noteReads.get(sid) === job) {
+          noteReads.delete(sid)
+          cleanupNoteSeq(sid)
+        }
       }
-    })().finally(() => {
-      if (noteReads.get(sid) === job) {
-        noteReads.delete(sid)
-        cleanupNoteSeq(sid)
-      }
-    })
-    noteReadUpgrades.set(job, () => { shouldPopulate = true })
-    noteReads.set(sid, job)
+    })()
+    if (!settled) {
+      noteReadUpgrades.set(job, () => {
+        shouldPopulate = true
+        if (
+          canCacheResolved
+          && resolvedText !== undefined
+          && !stopped
+          && lockEpoch === epoch
+          && (noteSeq.get(sid) ?? 0) === seq
+          && !isNoteMissing(sid)
+          && !noteOps.has(sid)
+        ) {
+          setCachedNote(sid, resolvedText)
+        }
+      })
+      noteReads.set(sid, job)
+    }
     return job
   }
   const externalSegmentNoteId = (segment) => {
@@ -349,58 +372,179 @@ export function install(rt) {
     const isFull = targets === undefined
     if (isFull && noteWarming !== undefined && noteWarmingEpoch === lockEpoch) return noteWarming
     if (isRecentOnly && recentNoteWarming !== undefined && recentNoteWarmingEpoch === lockEpoch) return recentNoteWarming
-    const raw = isRecentOnly
-      ? recentStateSegmentIds()
-      : isFull
-        ? allStateSegments()
-        : (Array.isArray(targets) ? targets : [targets])
+
+    // Build candidates in strict highest-to-lowest priority order (depth-0 recent notes
+    // first, then depth-1, then newest-to-oldest historical notes for full preloads).
+    // Retaining already-cached entries in `priorityIds` lets us account for their byte
+    // budget and keep hotter recent notes at the MRU tail without lower-priority notes
+    // evicting them under the 4 MiB cache cap.
+    const priorityIds = []
     const seenIds = new Set()
-    let ids = []
-    for (const item of raw) {
-      if (item === undefined || item === null) continue
-      const sid = typeof item === 'object' ? externalSegmentNoteId(item) : sessionIdOf(item)
-      if (sid === undefined || seenIds.has(sid) || noteCache.has(sid) || isNoteMissing(sid)) continue
+    const pushCandidate = (sid) => {
+      if (sid === undefined || seenIds.has(sid) || isNoteMissing(sid)) return
       seenIds.add(sid)
-      ids.push(sid)
+      priorityIds.push(sid)
     }
-    if (isFull && ids.length > 0) {
-      const recentIds = recentStateSegmentIds()
-      let reserved = 0
-      const prioritized = []
-      const picked = new Set()
-      for (const sid of recentIds) {
-        if (picked.has(sid) || isNoteMissing(sid)) continue
-        picked.add(sid)
-        if (noteCache.has(sid)) {
-          // Keep already-cached recent notes hot in MRU and reserve their slots so
-          // loading older historical notes never evicts them.
-          getCachedNote(sid)
-          reserved += 1
-        } else {
-          prioritized.push(sid)
-        }
-        if (reserved + prioritized.length >= MAX_NOTE_CACHE_ENTRIES) break
+
+    if (isRecentOnly) {
+      for (const sid of recentStateSegmentIds()) {
+        pushCandidate(sid)
+        if (priorityIds.length >= MAX_NOTE_CACHE_ENTRIES) break
       }
-      const budget = Math.max(0, MAX_NOTE_CACHE_ENTRIES - reserved)
-      if (ids.length > budget) {
-        for (let i = ids.length - 1; i >= 0 && prioritized.length < budget; i -= 1) {
-          const sid = ids[i]
-          if (picked.has(sid)) continue
-          picked.add(sid)
-          prioritized.push(sid)
+    } else if (isFull) {
+      for (const sid of recentStateSegmentIds()) {
+        pushCandidate(sid)
+        if (priorityIds.length >= MAX_NOTE_CACHE_ENTRIES) break
+      }
+      if (priorityIds.length < MAX_NOTE_CACHE_ENTRIES) {
+        const all = allStateSegments()
+        for (let i = all.length - 1; i >= 0 && priorityIds.length < MAX_NOTE_CACHE_ENTRIES; i -= 1) {
+          pushCandidate(externalSegmentNoteId(all[i]))
         }
-        ids = prioritized
+      }
+    } else {
+      const raw = Array.isArray(targets) ? targets : [targets]
+      for (const item of raw) {
+        if (item === undefined || item === null) continue
+        const sid = typeof item === 'object' ? externalSegmentNoteId(item) : sessionIdOf(item)
+        pushCandidate(sid)
       }
     }
-    if (ids.length === 0) return Promise.resolve(0)
+
+    let hasUncached = false
+    for (const sid of priorityIds) {
+      if (!noteCache.has(sid)) {
+        hasUncached = true
+        break
+      }
+    }
+    if (!hasUncached) {
+      for (let i = priorityIds.length - 1; i >= 0; i -= 1) {
+        getCachedNote(priorityIds[i])
+      }
+      return Promise.resolve(0)
+    }
+
     const epoch = lockEpoch
     const job = (async () => {
       let count = 0
-      await eachLimited(ids, SEGMENT_NOTE_CONCURRENCY, async (sid) => {
-        if (stopped || lockEpoch !== epoch) return
-        const text = await readSegmentNoteAsync(sid)
-        if (text !== undefined) count += 1
-      })
+      let usedEntries = 0
+      let usedBytes = 0
+      let budgetExhausted = false
+      /** @type {string[]} */
+      const keptIds = []
+      let cursor = 0
+
+      const touchKeptInPriorityOrder = () => {
+        for (let i = keptIds.length - 1; i >= 0; i -= 1) {
+          getCachedNote(keptIds[i])
+        }
+      }
+
+      while (cursor < priorityIds.length && !budgetExhausted && !stopped && lockEpoch === epoch) {
+        /** @type {Array<{ sid: string, cached: boolean }>} */
+        const batch = []
+        let readsInBatch = 0
+        while (cursor < priorityIds.length && readsInBatch < SEGMENT_NOTE_CONCURRENCY) {
+          const sid = priorityIds[cursor]
+          cursor += 1
+          if (isNoteMissing(sid)) continue
+          if (noteCache.has(sid)) {
+            batch.push({ sid, cached: true })
+          } else {
+            batch.push({ sid, cached: false })
+            readsInBatch += 1
+          }
+        }
+        if (batch.length === 0) break
+
+        let results
+        let mutated
+        if (readsInBatch > 0) {
+          mutated = new Set()
+          preloadMutationTrackers.add(mutated)
+          try {
+            results = await Promise.all(
+              batch.map(async (item) => {
+                if (item.cached) return { sid: item.sid, cached: true, text: undefined }
+                if (stopped || lockEpoch !== epoch) return { sid: item.sid, cached: false, text: undefined }
+                const text = await readSegmentNoteAsync(item.sid, { populateCache: false })
+                return { sid: item.sid, cached: false, text }
+              }),
+            )
+          } finally {
+            preloadMutationTrackers.delete(mutated)
+          }
+        } else {
+          results = batch.map(item => ({ sid: item.sid, cached: true, text: undefined }))
+        }
+        if (stopped || lockEpoch !== epoch) break
+
+        /** @type {Array<{ sid: string, cached: boolean, text?: string }>} */
+        const accepted = []
+        for (const item of results) {
+          const { sid } = item
+          if (item.cached) {
+            const entry = noteCache.get(sid)
+            if (entry === undefined) continue
+            if (usedEntries + 1 > MAX_NOTE_CACHE_ENTRIES || usedBytes + entry.bytes > MAX_NOTE_CACHE_BYTES) {
+              budgetExhausted = true
+              break
+            }
+            usedEntries += 1
+            usedBytes += entry.bytes
+            accepted.push({ sid, cached: true })
+            continue
+          }
+          const { text } = item
+          if (text === undefined) continue
+          if (mutated?.has(sid) || isNoteMissing(sid) || noteOps.has(sid)) {
+            const liveEntry = noteCache.get(sid)
+            if (liveEntry !== undefined && usedEntries + 1 <= MAX_NOTE_CACHE_ENTRIES && usedBytes + liveEntry.bytes <= MAX_NOTE_CACHE_BYTES) {
+              usedEntries += 1
+              usedBytes += liveEntry.bytes
+              accepted.push({ sid, cached: true })
+            }
+            continue
+          }
+          const bytes = Buffer.byteLength(text, 'utf8')
+          if (bytes > MAX_NOTE_CACHE_BYTES) {
+            count += 1
+            continue
+          }
+          if (usedEntries + 1 > MAX_NOTE_CACHE_ENTRIES || usedBytes + bytes > MAX_NOTE_CACHE_BYTES) {
+            budgetExhausted = true
+            break
+          }
+          usedEntries += 1
+          usedBytes += bytes
+          count += 1
+          accepted.push({ sid, cached: false, text })
+        }
+
+        if (accepted.length > 0) {
+          // 1. Protect already-cached accepted notes and previously-kept higher-priority
+          //    notes at MRU before inserting new notes so unrelated older cache entries
+          //    sit at the LRU head and are evicted first.
+          for (let i = accepted.length - 1; i >= 0; i -= 1) {
+            if (accepted[i].cached) getCachedNote(accepted[i].sid)
+          }
+          touchKeptInPriorityOrder()
+          // 2. Insert/touch this batch from coldest to hottest so hotter notes land
+          //    closer to the MRU tail.
+          for (let i = accepted.length - 1; i >= 0; i -= 1) {
+            const item = accepted[i]
+            if (item.cached) getCachedNote(item.sid)
+            else setCachedNote(item.sid, item.text)
+          }
+          // 3. Re-promote previously-kept higher-priority notes above this batch so
+          //    Map iteration order strictly reflects priority (hottest at MRU tail).
+          touchKeptInPriorityOrder()
+          for (const item of accepted) keptIds.push(item.sid)
+        } else if (keptIds.length > 0) {
+          touchKeptInPriorityOrder()
+        }
+      }
       return count
     })().finally(() => {
       activePreloads.delete(job)
@@ -429,6 +573,7 @@ export function install(rt) {
     const epoch = lockEpoch
     const seq = (noteSeq.get(sid) ?? 0) + 1
     noteSeq.set(sid, seq)
+    for (const mutated of preloadMutationTrackers) mutated.add(sid)
     return queueNoteOp(sid, async () => {
       if (readOnly() !== undefined || lockEpoch !== epoch) return false
       const target = join(notesDir, segmentNoteFile(sid))
@@ -462,6 +607,7 @@ export function install(rt) {
     if (ids.length === 0) return Promise.resolve()
     for (const sid of ids) {
       deleteCachedNote(sid)
+      for (const mutated of preloadMutationTrackers) mutated.add(sid)
     }
     if (stopped || readOnly() !== undefined) return Promise.resolve()
     const epoch = lockEpoch
