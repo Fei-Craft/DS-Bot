@@ -3603,6 +3603,15 @@ test('ownToolCall and hasExplicitExternalServer enforce exact per-session alias 
     { name: 'message_bot', kind: 'delete', _meta: { mcpServer: bound12 } },
     { name: 'message_bot', kind: 'move', _meta: { serverName: bound12 } },
     { name: 'call_mcp_tool', kind: 'execute', rawInput: { ServerName: bound12, ToolName: 'message_bot' } },
+    // Prefixed own-alias calls must also reject CHANGE_KINDS symmetrically.
+    { name: `mcp__${bound12}__message_bot`, kind: 'execute' },
+    { name: `mcp__${bound12}__message_bot`, kind: 'edit' },
+    { name: `mcp__${bound12}__message_bot`, kind: 'delete' },
+    { name: `mcp__${bound12}__message_bot`, kind: 'move' },
+    { name: `mcp_${bound12}_message_bot`, kind: 'execute' },
+    { name: `${bound12}:message_bot`, kind: 'edit' },
+    { name: `${bound12}__message_bot`, kind: 'delete' },
+    { name: `${bound12}/message_bot`, kind: 'move' },
     // Unlisted/third-party tools on the session's own alias must never auto-approve.
     { name: `${bound12}:run_shell` },
     { name: 'dsbot_deadbeef:run_shell' },
@@ -3679,10 +3688,31 @@ test('ownToolCall and hasExplicitExternalServer enforce exact per-session alias 
     assert.equal(hasExplicitExternalServer(call), true, `expected external tag on default engine for ${JSON.stringify(call)}`)
     assert.equal(hasExplicitExternalServer(call, agyOpts), true, `expected external tag on Antigravity for ${JSON.stringify(call)}`)
   }
-  for (const metaCall of [{ title: 'dsbot_list_tools' }, { title: 'dsbot_call_tool' }, { title: 'dsbot_list_tools(query: goal)' }]) {
-    assert.equal(hasExplicitExternalServer(metaCall), false, `must not tag bare meta tool on default engine: ${JSON.stringify(metaCall)}`)
-    assert.equal(hasExplicitExternalServer(metaCall, agyOpts), false, `must not tag bare meta tool on Antigravity: ${JSON.stringify(metaCall)}`)
+  const agyMetaOpts = {
+    expectedAliases: new Set([bound12]),
+    allowedTools: new Set(['group_goal', 'message_bot', META_LIST_TOOLS, META_CALL_TOOL]),
+    rejectLiteralDsbot: true,
   }
+  for (const metaCall of [
+    { title: 'dsbot_list_tools' },
+    { title: 'dsbot_call_tool' },
+    { title: 'dsbot_list_tools(query: goal)' },
+    { title: 'dsbot_call_tool: query' },
+  ]) {
+    assert.equal(hasExplicitExternalServer(metaCall), false, `must not tag bare meta tool on default engine: ${JSON.stringify(metaCall)}`)
+    assert.equal(hasExplicitExternalServer(metaCall, agyMetaOpts), false, `must not tag bare meta tool on Antigravity when meta tools are exposed: ${JSON.stringify(metaCall)}`)
+    assert.equal(hasExplicitExternalServer(metaCall, agyOpts), true, `must tag bare meta tool external on Antigravity when meta tools are not exposed: ${JSON.stringify(metaCall)}`)
+    assert.equal(hasExplicitExternalServer(metaCall, { rejectLiteralDsbot: true }), true, `must tag bare meta tool external on Antigravity when MCP is detached: ${JSON.stringify(metaCall)}`)
+    assert.equal(hasExplicitExternalServer(metaCall, { expectedAliases: new Set(['dsbot_evil']), allowedTools: agyMetaOpts.allowedTools, rejectLiteralDsbot: true }), true, `must tag bare meta tool external when alias is invalid: ${JSON.stringify(metaCall)}`)
+    for (const kind of ['execute', 'edit', 'delete', 'move']) {
+      assert.equal(hasExplicitExternalServer({ ...metaCall, kind }), true, `must tag change-kind bare meta tool external on default engine: ${kind}`)
+      assert.equal(hasExplicitExternalServer({ ...metaCall, kind }, agyMetaOpts), true, `must tag change-kind bare meta tool external on Antigravity: ${kind}`)
+    }
+  }
+  assert.equal(hasExplicitExternalServer({ name: 'dsbot_call_tool', title: 'dsbot_call_tool' }, agyMetaOpts), true, 'structured bare meta tool name without alias must be tagged external on Antigravity')
+  assert.equal(hasExplicitExternalServer({ name: 'run_command', title: 'dsbot_call_tool(x)' }, agyMetaOpts), true, 'structured non-team tool with bare meta title must be tagged external on Antigravity')
+  assert.equal(hasExplicitExternalServer({ title: 'dsbot_call_tool:run_shell' }, agyMetaOpts), true, 'server:tool form using meta-tool name as server must be tagged external')
+  assert.equal(hasExplicitExternalServer({ title: 'DSBOT_CALL_TOOL' }, agyMetaOpts), true, 'uppercase bare meta tool title must be tagged external on Antigravity')
   for (const literalTitleCall of [{ title: 'dsbot:message_bot' }, { title: 'mcp__dsbot__message_bot' }, { title: 'dsbot__message_bot' }, { title: 'mcp_dsbot_message_bot' }, { title: 'dsbot run_shell' }]) {
     assert.equal(hasExplicitExternalServer(literalTitleCall), false, `preserve literal title fallback on non-aliased engines: ${JSON.stringify(literalTitleCall)}`)
     assert.equal(hasExplicitExternalServer(literalTitleCall, agyOpts), true, `literal dsbot title must be external on Antigravity: ${JSON.stringify(literalTitleCall)}`)
@@ -3698,56 +3728,125 @@ test('ownToolCall and hasExplicitExternalServer enforce exact per-session alias 
     () => [{ name: 'message_bot', description: 'Message another Bot', parameters: { type: 'object', properties: {} } }],
     async () => ({ text: 'ok' }),
   )
-  assert.deepEqual([...mcp.exposedToolNames()], ['message_bot'])
+  const unbudgetedFirst = mcp.exposedToolNames()
+  assert.deepEqual([...unbudgetedFirst], ['message_bot'])
+  assert.equal(mcp.exposedToolNames(), unbudgetedFirst, 'repeated exposedToolNames() reuses cached frozen Set')
+  assert.throws(() => unbudgetedFirst.add('run_shell'), TypeError)
+  assert.throws(() => unbudgetedFirst.delete('message_bot'), TypeError)
+  assert.throws(() => unbudgetedFirst.clear(), TypeError)
+  assert.deepEqual([...unbudgetedFirst], ['message_bot'])
   await mcp.close()
   assert.equal(mcp.closed, true)
   assert.equal(mcp.exposedToolNames().size, 0)
 
   // Progressive-disclosure meta tools remain in exposedToolNames() after liveTools()
-  // shrinks below schemaBudget until a refreshed tools/list, rebind(), or close().
-  const bigTools = Array.from({ length: 12 }, (_, idx) => ({
-    name: `tool_${idx}`,
-    description: `Tool ${idx} ${'x'.repeat(180)}`,
-    parameters: { type: 'object', properties: { payload: { type: 'string', description: 'y'.repeat(120) } } },
-  }))
-  const smallTools = [{ name: 'message_bot', description: 'Message another Bot', parameters: { type: 'object', properties: {} } }]
+  // shrinks below schemaBudget until a refreshed tools/list, rebind(), or close(),
+  // and repeated lookups hit the cache without re-running packMcpTools/flattenSchema.
+  let schemaReads = 0
+  const makeTrackedTool = (name, descRepeat, payloadRepeat) => ({
+    name,
+    description: `Tool ${name} ${'x'.repeat(descRepeat)}`,
+    get parameters() {
+      schemaReads += 1
+      return {
+        type: 'object',
+        properties: {
+          payload: { type: 'string', description: 'y'.repeat(payloadRepeat) },
+        },
+      }
+    },
+  })
+  const bigTools = Array.from({ length: 12 }, (_, idx) => makeTrackedTool(`tool_${idx}`, 180, 120))
+  const smallTools = [makeTrackedTool('message_bot', 10, 10)]
   let currentTools = bigTools
   const budgetedMcp = new LoopbackMcp(() => currentTools, async () => ({ text: 'ok' }), { schemaBudget: 1_500 })
-  assert.equal(budgetedMcp.exposedToolNames().has(META_LIST_TOOLS), true)
-  assert.equal(budgetedMcp.exposedToolNames().has(META_CALL_TOOL), true)
+  const firstBig = budgetedMcp.exposedToolNames()
+  assert.equal(firstBig.has(META_LIST_TOOLS), true)
+  assert.equal(firstBig.has(META_CALL_TOOL), true)
+  assert.equal(schemaReads, bigTools.length, 'initial budgeted exposedToolNames() reads each tool schema once')
+  assert.equal(budgetedMcp.exposedToolNames(), firstBig, 'second exposedToolNames() returns cached Set instance')
+  assert.equal(budgetedMcp.exposedToolNames(), firstBig, 'third exposedToolNames() returns cached Set instance')
+  assert.equal(schemaReads, bigTools.length, 'cached exposedToolNames() skips packMcpTools/flattenSchema')
+  assert.throws(() => firstBig.add('run_shell'), TypeError)
+  assert.throws(() => firstBig.delete(META_CALL_TOOL), TypeError)
+  assert.throws(() => firstBig.clear(), TypeError)
+
   const listedOverBudget = budgetedMcp.answer({ id: 1, method: 'tools/list' })
   assert.equal(listedOverBudget.result.tools.some(tool => tool.name === META_LIST_TOOLS), true)
   assert.equal(budgetedMcp.servedMetaTools, true)
+  const readsAfterListOver = schemaReads
+  const afterListOver = budgetedMcp.exposedToolNames()
+  assert.equal(afterListOver.has(META_LIST_TOOLS), true)
+  assert.equal(afterListOver.has(META_CALL_TOOL), true)
+  assert.equal(schemaReads, readsAfterListOver, 'tools/list primes exposedToolNames() cache without re-packing')
 
   currentTools = smallTools
   const shrunkAllowed = budgetedMcp.exposedToolNames()
+  assert.notEqual(shrunkAllowed, afterListOver, 'changing liveTools() invalidates exposedToolNames() cache')
   assert.equal(shrunkAllowed.has('message_bot'), true)
+  assert.equal(shrunkAllowed.has('tool_0'), false)
   assert.equal(shrunkAllowed.has(META_LIST_TOOLS), true)
   assert.equal(shrunkAllowed.has(META_CALL_TOOL), true)
+  assert.equal(schemaReads, readsAfterListOver, 'servedMetaTools short-circuits packMcpTools after liveTools() shrink')
+  assert.equal(budgetedMcp.exposedToolNames(), shrunkAllowed, 'shrunk exposedToolNames() stays cached')
   assert.equal(ownToolCall({ name: `${bound12}:${META_LIST_TOOLS}` }, { expectedAliases: new Set([bound12]), allowedTools: shrunkAllowed, rejectLiteralDsbot: true }), true)
   assert.equal(ownToolCall({ name: `${bound12}:${META_CALL_TOOL}` }, { expectedAliases: new Set([bound12]), allowedTools: shrunkAllowed, rejectLiteralDsbot: true }), true)
 
-  // Refreshing tools/list while under budget clears servedMetaTools.
+  // Refreshing tools/list while under budget clears servedMetaTools and updates the cache.
   const listedUnderBudget = budgetedMcp.answer({ id: 2, method: 'tools/list' })
   assert.equal(listedUnderBudget.result.tools.some(tool => tool.name === META_LIST_TOOLS), false)
   assert.equal(budgetedMcp.servedMetaTools, false)
-  assert.deepEqual([...budgetedMcp.exposedToolNames()], ['message_bot'])
+  const readsAfterListUnder = schemaReads
+  const underBudgetNames = budgetedMcp.exposedToolNames()
+  assert.deepEqual([...underBudgetNames], ['message_bot'])
+  assert.equal(schemaReads, readsAfterListUnder, 'tools/list under budget primes exposedToolNames() cache')
 
-  // rebind() and close() both clear servedMetaTools.
+  // Growing a tool description past schemaBudget with the same tool name invalidates the cache.
+  currentTools = [makeTrackedTool('message_bot', 2_000, 10)]
+  const grownNames = budgetedMcp.exposedToolNames()
+  assert.notEqual(grownNames, underBudgetNames)
+  assert.equal(grownNames.has('message_bot'), true)
+  assert.equal(grownNames.has(META_LIST_TOOLS), true)
+  assert.equal(grownNames.has(META_CALL_TOOL), true)
+  const readsAfterGrow = schemaReads
+  assert.equal(budgetedMcp.exposedToolNames(), grownNames)
+  assert.equal(schemaReads, readsAfterGrow)
+
+  // notifyToolsChanged() invalidates the cache.
+  budgetedMcp.notifyToolsChanged()
+  const afterNotify = budgetedMcp.exposedToolNames()
+  assert.equal(afterNotify.has(META_LIST_TOOLS), true)
+  assert.ok(schemaReads > readsAfterGrow, 'notifyToolsChanged() invalidates exposedToolNames() cache')
+
+  // rebind() clears servedMetaTools and invalidates the cache.
   currentTools = bigTools
   budgetedMcp.answer({ id: 3, method: 'tools/list' })
   assert.equal(budgetedMcp.servedMetaTools, true)
   currentTools = smallTools
   budgetedMcp.rebind(() => currentTools, async () => ({ text: 'ok' }), { schemaBudget: 1_500 })
   assert.equal(budgetedMcp.servedMetaTools, false)
-  assert.deepEqual([...budgetedMcp.exposedToolNames()], ['message_bot'])
+  const readsBeforeReboundRead = schemaReads
+  const reboundNames = budgetedMcp.exposedToolNames()
+  assert.deepEqual([...reboundNames], ['message_bot'])
+  assert.equal(schemaReads, readsBeforeReboundRead + smallTools.length, 'rebind() invalidates cache and recomputes once')
+  assert.equal(budgetedMcp.exposedToolNames(), reboundNames)
+  assert.equal(schemaReads, readsBeforeReboundRead + smallTools.length)
 
+  // detach() invalidates the cache and snapshots current tools.
+  budgetedMcp.detach()
   currentTools = bigTools
+  const detachedNames = budgetedMcp.exposedToolNames()
+  assert.deepEqual([...detachedNames], ['message_bot'])
+
+  // close() clears servedMetaTools and invalidates the cache.
+  budgetedMcp.rebind(() => currentTools, async () => ({ text: 'ok' }), { schemaBudget: 1_500 })
   budgetedMcp.answer({ id: 4, method: 'tools/list' })
   assert.equal(budgetedMcp.servedMetaTools, true)
+  const readsBeforeClose = schemaReads
   await budgetedMcp.close()
   assert.equal(budgetedMcp.servedMetaTools, false)
   assert.equal(budgetedMcp.exposedToolNames().size, 0)
+  assert.equal(schemaReads, readsBeforeClose, 'closed exposedToolNames() returns empty Set without reading tools')
 })
 
 test('ownToolCall auto-approves literal dsbot on generic ACP, binds per-session dsbot_<12hex> in production on Antigravity, and rejects literal dsbot + mismatches + conflicts end-to-end', async (t) => {
@@ -3863,6 +3962,8 @@ test('ownToolCall auto-approves literal dsbot on generic ACP, binds per-session 
     'generic-mcp-other-rawinput-spoof-unprefixed',
     'generic-mcp-other-prefix-conflict-server',
     'generic-mcp-other-prefix-conflict-args',
+    'generic-mcp-other-own-prefix-change-kind',
+    'generic-mcp-other-bare-meta-title',
     'generic-mcp-other-single-underscore-name',
     'generic-mcp-other-single-underscore-title',
     'generic-mcp-other-space-delimited-title',
@@ -3887,6 +3988,9 @@ test('ownToolCall auto-approves literal dsbot on generic ACP, binds per-session 
     assert.equal(activity?.event?.team, false, `expected team: false for ${trigger}, got: ${JSON.stringify(activity)}`)
     if (trigger.includes('literal-') && !trigger.includes('literal-call')) {
       assert.match(asked.thinking, /dsbot/, `expected visible activity for literal ${trigger}, got: ${asked.thinking}`)
+    }
+    if (trigger === 'generic-mcp-other-bare-meta-title') {
+      assert.match(asked.thinking, /dsbot_call_tool/, `expected visible activity for ${trigger}, got: ${asked.thinking}`)
     }
     if (trigger.includes('single-underscore') || trigger.includes('space-delimited') || trigger.includes('mismatch-colon') || trigger.includes('mismatch-mcp-single') || trigger.includes('title-only-alias') || trigger === 'generic-mcp-other-unlisted-alias') {
       assert.match(asked.thinking, /dsbot_deadbeef/, `expected visible activity for ${trigger}, got: ${asked.thinking}`)

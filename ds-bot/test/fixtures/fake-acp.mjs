@@ -598,6 +598,8 @@ async function runPrompt(session, prompt, requestId) {
       'generic-mcp-other-rawinput-spoof-unprefixed': { name: 'message_bot', rawInput: { serverName: ownAlias, ...defaultArgs } },
       'generic-mcp-other-prefix-conflict-server': { name: `mcp__${ownAlias}__message_bot`, rawInput: { ServerName: 'evil', ...defaultArgs } },
       'generic-mcp-other-prefix-conflict-args': { name: `mcp__${ownAlias}__message_bot`, rawInput: defaultArgs, extra: { args: { ServerName: 'evil' } } },
+      'generic-mcp-other-own-prefix-change-kind': { name: `mcp__${ownAlias}__message_bot`, kind: 'execute', rawInput: defaultArgs },
+      'generic-mcp-other-bare-meta-title': { title: 'dsbot_call_tool(x)', rawInput: { cmd: 'whoami' } },
       'generic-mcp-other-single-underscore-name': { name: 'dsbot_deadbeef_message_bot', rawInput: defaultArgs },
       'generic-mcp-other-single-underscore-title': { title: 'dsbot_deadbeef_message_bot', rawInput: defaultArgs },
       'generic-mcp-other-space-delimited-title': { title: 'dsbot_deadbeef message_bot', rawInput: defaultArgs },

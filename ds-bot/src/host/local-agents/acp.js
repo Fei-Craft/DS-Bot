@@ -3545,6 +3545,7 @@ const isLiteralOwnCall = (call, input, args, name) => {
 }
 
 const isFingerprintedOwnCall = (call, input, args, name, expectedAliases, allowedTools) => {
+  if (CHANGE_KINDS.has(call?.kind)) return false
   const isExpectedAlias = value => typeof value === 'string' && expectedAliases.has(value)
   const prefixed = FINGERPRINTED_TOOL_PREFIX_RE.exec(name)
   if (prefixed !== null) {
@@ -3556,7 +3557,6 @@ const isFingerprintedOwnCall = (call, input, args, name, expectedAliases, allowe
     return hasAllowedTool(allowedTools, target)
   }
   if (name === 'call_mcp_tool') {
-    if (CHANGE_KINDS.has(call?.kind)) return false
     const serverName = uniqueNonEmpty(...callMcpServerNames(call, input, args))
     if (!isExpectedAlias(serverName)) return false
     const target = uniqueNonEmpty(...callMcpToolNames(input, args))
@@ -3565,7 +3565,7 @@ const isFingerprintedOwnCall = (call, input, args, name, expectedAliases, allowe
   // Unprefixed fallback: never derive server or tool identity from untrusted
   // call.rawInput / call.args. Require transport metadata (_meta), a structured
   // tool name, a non-change kind, and zero conflicting server/tool fields.
-  if (name === '' || CHANGE_KINDS.has(call?.kind)) return false
+  if (name === '') return false
   const serverName = uniqueNonEmpty(...metaServerNames(call))
   if (!isExpectedAlias(serverName)) return false
   if (callMcpServerNames(call, input, args).some(value => value !== serverName)) return false
@@ -3578,7 +3578,7 @@ const isFingerprintedOwnCall = (call, input, args, name, expectedAliases, allowe
 // using per-session unique aliases) must emit `team: false` so adapter.js and
 // turns.js never hide its activity via the text-based `localTeamCall()` fallback.
 const EXPLICIT_SERVER_PREFIX_RE = new RegExp(`^(?:mcp__[^\\s:/]+__|mcp_${MCP_SERVER}_[0-9a-fA-F]{8,}_|[^\\s:/]+(?:__|:|/))`)
-const BARE_DSBOT_META_TOKEN_RE = /^(?:dsbot_list_tools|dsbot_call_tool)(?:$|[(:])/i
+const BARE_DSBOT_META_TOKEN_RE = /^(dsbot_list_tools|dsbot_call_tool)(?:$|\(|:$)/i
 const NON_LITERAL_DSBOT_TOKEN_RE = new RegExp(
   `^(?:mcp__${MCP_SERVER}_[^_\\s:/]|mcp_${MCP_SERVER}_(?:[0-9a-fA-F]{8,}(?:_|$)|[^_\\s:/][^\\s:/]*(?:__|:|/))|${MCP_SERVER}_[^_\\s:/])`,
   'i',
@@ -3592,12 +3592,19 @@ const isBoundAliasTitle = (token, ownOpts) => {
   const target = prefixed[4].split(/[(\s]/, 1)[0]
   return exactAliases.has(serverName) && hasAllowedTool(ownOpts?.allowedTools, target)
 }
-const isExternalDsbotToken = (token, ownOpts, { allowBoundTitle = false } = {}) => {
+const isExternalDsbotToken = (token, ownOpts, { allowBoundTitle = false, changeKind = false } = {}) => {
   if (typeof token !== 'string' || token === '') return false
-  if (BARE_DSBOT_META_TOKEN_RE.test(token)) return false
+  const rejectLiteral = ownOpts?.rejectLiteralDsbot === true || ownOpts?.expectedAliases !== undefined
+  const bareMeta = BARE_DSBOT_META_TOKEN_RE.exec(token)
+  if (bareMeta !== null) {
+    if (changeKind) return true
+    if (!rejectLiteral) return false
+    return !(allowBoundTitle
+      && normalizeExpectedAliases(ownOpts?.expectedAliases) !== undefined
+      && hasAllowedTool(ownOpts?.allowedTools, bareMeta[1]))
+  }
   if (allowBoundTitle && isBoundAliasTitle(token, ownOpts)) return false
   if (NON_LITERAL_DSBOT_TOKEN_RE.test(token)) return true
-  const rejectLiteral = ownOpts?.rejectLiteralDsbot === true || ownOpts?.expectedAliases !== undefined
   return rejectLiteral && LOCAL_TEAM_TOOL.test(token)
 }
 export const hasExplicitExternalServer = (call, ownOpts) => {
@@ -3608,9 +3615,10 @@ export const hasExplicitExternalServer = (call, ownOpts) => {
   const titleHead = String(call?.title ?? '').trim().split(/\s+/)[0] ?? ''
   const hasServerMeta = callMcpServerNames(call, input, args).length > 0
   const hasStructuredIdentity = name !== '' || hasServerMeta
+  const changeKind = CHANGE_KINDS.has(call?.kind)
   return EXPLICIT_SERVER_PREFIX_RE.test(name)
-    || isExternalDsbotToken(nameHead, ownOpts)
-    || isExternalDsbotToken(titleHead, ownOpts, { allowBoundTitle: !hasStructuredIdentity && !CHANGE_KINDS.has(call?.kind) })
+    || isExternalDsbotToken(nameHead, ownOpts, { changeKind })
+    || isExternalDsbotToken(titleHead, ownOpts, { allowBoundTitle: !hasStructuredIdentity && !changeKind, changeKind })
     || hasServerMeta
 }
 
