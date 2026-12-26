@@ -63,6 +63,27 @@ async function start(existingHome) {
 
 const text = value => [{ type: 'text', text: value }]
 
+test('an earlier queued user message cannot answer a later decision, even when its text matches (#4747)', async t => {
+  const { emit, ask, questions, call, followups, stop } = await start()
+  t.after(stop)
+  const queued = { content: text('Scout'), source: { kind: 'user', rpcId: 'queued-before-card' } }
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'agent/inbox/spliced', { inserted: [queued] })
+  await ask('writer', 'decision')
+  const card = (await questions()).writer
+  assert.ok(card?.id)
+  emit('writer', 'turn/end', { reason: { kind: 'completed' } })
+  emit('writer', 'turn/start', { turn: 2 })
+  emit('writer', 'user/message', queued)
+  assert.equal((await questions()).writer?.id, card.id)
+  assert.equal(followups.length, 0)
+  const result = await call('answer-question', { sessionId: 'writer', questionId: card.id, answer: { selected: ['Lookout'] } })
+  assert.equal(result.ok, true)
+  assert.equal((await questions()).writer, undefined)
+  assert.equal(followups.length, 1)
+  assert.deepEqual(JSON.parse(followups[0].content[0].text).answers[0], { id: card.id, selected: ['Lookout'] })
+})
+
 test('a card asked in a hidden Bot-to-Bot turn keeps its call id, and closing it records at that call', async (t) => {
   const { emit, ask, call, questions, stop } = await start()
   t.after(stop)

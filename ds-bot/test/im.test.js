@@ -5309,7 +5309,7 @@ test('IM-origin delegate_work dispatch returns the summary reply to the originat
   const reqId = s.prompts.at(-1).requestId
   s.emitEvent('a', 'turn/start', { turn: 1 })
   s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: reqId }, content: [{ type: 'text', text: '让 Writer 查一下构建状态' }] })
-  await tool('delegate_work', { to: 'Writer', goal: '查一下构建状态' }, 'a')
+  await tool('delegate_work', { to: 'Writer', goal: '查一下构建状态', deliver_to: 'me' }, 'a')
   const sentToB = s.agentOf('b').lastFollowup
   const dispatchId = sentToB.source.exchangeId
   assert.deepEqual(s.rt.workImOrigin(dispatchId), { connId: one.id, chatKey: 'dm-u1', senderId: 'u1', binding: 'bot:a' })
@@ -5341,7 +5341,7 @@ test('IM-origin delegate_work dispatch returns the summary reply to the originat
   s.fake.sent.length = 0
   s.emitEvent('a', 'turn/start', { turn: 3 })
   s.emitEvent('a', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'web dispatch' }] })
-  await tool('delegate_work', { to: 'Writer', goal: 'web check' }, 'a')
+  await tool('delegate_work', { to: 'Writer', goal: 'web check', deliver_to: 'me' }, 'a')
   const webDispatch = s.agentOf('b').lastFollowup
   assert.equal(s.rt.workImOrigin(webDispatch.source.exchangeId), undefined)
   s.emitEvent('a', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
@@ -5544,7 +5544,7 @@ test('merged Web + IM delegate_work work stores mixed marker and drops IM origin
   const req1 = s.prompts.at(-1).requestId
   s.emitEvent('a', 'turn/start', { turn: 1 })
   s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: req1 }, content: [{ type: 'text', text: '让 Writer 查状态' }] })
-  await tool('delegate_work', { to: 'Writer', goal: 'IM 查状态' }, 'a')
+  await tool('delegate_work', { to: 'Writer', goal: 'IM 查状态', deliver_to: 'me' }, 'a')
   const firstSent = s.agentOf('b').lastFollowup
   const dispatchId = firstSent.source.exchangeId
   s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
@@ -5555,7 +5555,7 @@ test('merged Web + IM delegate_work work stores mixed marker and drops IM origin
   // coalescing into the IM work's inbox turn.
   s.emitEvent('a', 'turn/start', { turn: 2 })
   s.emitEvent('a', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Web private check' }] })
-  await tool('delegate_work', { to: 'Writer', goal: 'Web 私密内容' }, 'a')
+  await tool('delegate_work', { to: 'Writer', goal: 'Web 私密内容', deliver_to: 'me' }, 'a')
   assert.ok(s.rt.workImOrigin(dispatchId)?.connId)
   const webWork = s.rt.coordDb.listWorks({ botId: 'b', activeOnly: true, limit: 10 })
     .find(w => w.workId !== dispatchId && w.kind !== 'foreground')
@@ -5613,7 +5613,7 @@ test('Web-initiated dispatch return coalesced into an active IM DM turn drops or
   // 1) Web turn dispatches delegate_work to Writer ('b') — no IM origin.
   s.emitEvent('a', 'turn/start', { turn: 1 })
   s.emitEvent('a', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'web secret lookup' }] })
-  await tool('delegate_work', { to: 'Writer', goal: '查私密报表' }, 'a')
+  await tool('delegate_work', { to: 'Writer', goal: '查私密报表', deliver_to: 'me' }, 'a')
   const webSent = s.agentOf('b').lastFollowup
   const dispatchId = webSent.source.exchangeId
   s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })

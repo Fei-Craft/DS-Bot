@@ -534,8 +534,8 @@ export function install(rt) {
             if (work && (work.status === 'waiting' || work.status === 'idle')) {
               const unreadWaking = db.listInbox(w.workId, { unreadOnly: true, includeNotes: false, limit: 1 })
               if (unreadWaking.length > 0) {
-                db.requeueInterruptedWork(w.workId, { reason: 'pending_inbox_after_user_question' })
-                realWokenWorkIds.push(w.workId)
+                const requeued = db.requeueInterruptedWork(w.workId, { reason: 'pending_inbox_after_user_question' })
+                if (requeued?.requeued === true) realWokenWorkIds.push(w.workId)
               }
             }
           }
@@ -827,7 +827,7 @@ export function install(rt) {
   const liveVoiceLifetime = new AbortController()
   registerChannelRoutes('live-voice', liveVoiceRoutes(rt, { signal: liveVoiceLifetime.signal }))
 
-  const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
+  const modelRequests = { approvalModel: 0, auxiliaryModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
 
   // A change is all or nothing: one field the host refuses leaves every other field of it
   // unsaved too, so a refused change never shows up later with the next save.
@@ -848,6 +848,12 @@ export function install(rt) {
       if (!splitRef(reviewRef)?.model || rt.isLocalAgentRef?.(reviewRef)) throw invalid('Choose a model API for automatic memory review')
       memoryReviewModel = await rt.resolveModel(reviewRef)
     }
+    const auxRef = body.auxiliaryModel
+    let auxiliaryModel
+    if (auxRef !== undefined && auxRef !== null) {
+      if (!splitRef(auxRef)?.model || rt.isLocalAgentRef?.(auxRef)) throw invalid('Choose a model API for auxiliary tasks')
+      auxiliaryModel = await rt.resolveModel(auxRef)
+    }
     let approvalModel
     if (body.approvalModel !== undefined) {
       const ref = body.approvalModel
@@ -858,7 +864,7 @@ export function install(rt) {
     const before = structuredClone(state.prefs)
     let secretChanges
     try {
-      secretChanges = applyPrefs(body, model, approvalModel, memoryReviewModel, defaultBotPreset, requests)
+      secretChanges = applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests)
     } catch (error) {
       for (const key of Object.keys(state.prefs)) delete state.prefs[key]
       Object.assign(state.prefs, before)
@@ -899,7 +905,7 @@ export function install(rt) {
   }
   modelRequests.defaultBotPreset = 0
 
-  function applyPrefs(body, model, approvalModel, memoryReviewModel, defaultBotPreset, requests) {
+  function applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests) {
     if (body.theme !== undefined) {
       if (typeof body.theme !== 'string' || !/^[a-z][\w-]{0,31}$/.test(body.theme)) throw invalid('Unknown theme')
       state.prefs.theme = body.theme
@@ -962,6 +968,10 @@ export function install(rt) {
       if (body.runningEnter === 'steer') state.prefs.runningEnter = 'steer'
       else if (body.runningEnter === 'queue' || body.runningEnter === null) delete state.prefs.runningEnter
     }
+    if (body.settingsExpanded !== undefined) {
+      if (body.settingsExpanded === true) state.prefs.settingsExpanded = true
+      else if (body.settingsExpanded === false || body.settingsExpanded === null) delete state.prefs.settingsExpanded
+    }
     if (body.backgroundAfterSec !== undefined) {
       const seconds = body.backgroundAfterSec
       if (seconds === null) delete state.prefs.backgroundAfterSec
@@ -985,6 +995,10 @@ export function install(rt) {
     if (body.memoryReviewModel !== undefined && requests.memoryReviewModel === modelRequests.memoryReviewModel) {
       if (memoryReviewModel === undefined) delete state.prefs.memoryReviewModel
       else state.prefs.memoryReviewModel = memoryReviewModel
+    }
+    if (body.auxiliaryModel !== undefined && requests.auxiliaryModel === modelRequests.auxiliaryModel) {
+      if (auxiliaryModel === undefined) delete state.prefs.auxiliaryModel
+      else state.prefs.auxiliaryModel = auxiliaryModel
     }
     if (body.memoryLimits !== undefined) {
       const sizes = Object.entries(body.memoryLimits ?? {}).filter(([scope, size]) => MEMORY_LIMIT_SCOPES.has(scope) && Number.isInteger(size) && size >= MEMORY_LIMIT_MIN && size <= MEMORY_LIMIT_MAX)
@@ -1191,10 +1205,22 @@ export function install(rt) {
         }
         // A long Bot post's file (attachLong), for the group chat's "Show all".
         case 'file-text': {
-          if (typeof body.file?.attachmentId !== 'string') return fail('No file named', 'bot/invalid')
+          if (typeof body.file?.attachmentId !== 'string' || body.file.attachmentId.trim() === '') return fail('No file named', 'bot/invalid')
           await rt.load()
           await rt.loadSecrets()
-          const read = await rt.fileText(body.file, undefined, rt.roomFileTextMask())
+          // Remote callers must never pass an unverified attachmentId (or spoof a team
+          // sessionId) to read attachments belonging to isolated Classic Agents or
+          // unadopted standalone DSH sessions. Resolve the server-owned attachment record
+          // strictly within the caller's authorized sessions before reading bytes.
+          const resolvedFile = remote
+            ? (typeof rt.mobileEndpoint === 'function'
+                ? await rt.mobileEndpoint('file-text-resolve', body, {
+                    allowAgents: meta?.browser === true ? meta?.allowBrowserAgents === true : true,
+                  })
+                : undefined)
+            : body.file
+          if (resolvedFile === undefined) return fail('This file cannot be read here', 'bot/unavailable')
+          const read = await rt.fileText(resolvedFile, undefined, rt.roomFileTextMask())
           return read === undefined ? fail('This file cannot be read here', 'bot/unavailable') : ok(read)
         }
         case 'earlier':
@@ -1559,6 +1585,7 @@ export function install(rt) {
           ))
         case 'dismiss-question':
         case 'dismiss-view': {
+          if (typeof body.sessionId !== 'string') return fail('Nothing to dismiss', 'bot/invalid')
           await rt.load()
           const kind = endpoint === 'dismiss-question' ? 'question' : 'view'
           const id = kind === 'question' ? body.questionId : body.viewId
@@ -3061,7 +3088,7 @@ export function install(rt) {
     }
   }
 
-  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, callerSupplied = providedRequestId !== undefined, freshAttempt = false, mode = 'queue', ownerComposer = false, timeZone: providedTimeZone, checkFileDispatch, beforePrompt, dispatchSignal, fileReceipts }) {
+  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, callerSupplied = providedRequestId !== undefined, freshAttempt = false, mode = 'queue', canSteer, ownerComposer = false, timeZone: providedTimeZone, checkFileDispatch, beforePrompt, dispatchSignal, fileReceipts }) {
     const requestId = providedRequestId ?? randomUUID()
     const beforeGroupPrompt = rt.prepareApiGroupPrompt?.(requestId)
     const resolveTarget = () => resolveSendTarget(ref)
@@ -3138,12 +3165,13 @@ export function install(rt) {
       }
     }
     const isHiddenPeerTurnNow = () => isHiddenPeerTurnFor(rt, sessionId)
+    const canSteerNow = () => mode === 'steer' && !isHiddenPeerTurnNow() && (typeof canSteer !== 'function' || canSteer(sessionId) === true)
     const capabilitiesReadyNow = rt.capabilitiesReady?.(sessionId) === true
     // When steering an already-running session (not downgraded to 'queue' by a
-    // hidden peer turn) AND capabilities are already prepared/healthy, do not
-    // stall mid-turn user input behind a background reconciliation pass.
-    const liveRunningSteer = mode === 'steer'
-      && !isHiddenPeerTurnNow()
+    // hidden peer turn or caller steer guard) AND capabilities are already
+    // prepared/healthy, do not stall mid-turn user input behind a background
+    // reconciliation pass.
+    const liveRunningSteer = canSteerNow()
       && ctx.get?.('agents')?.get?.(sessionId)?.status === 'running'
       && capabilitiesReadyNow
     if (liveRunningSteer) {
@@ -3179,9 +3207,10 @@ export function install(rt) {
       ? await rt.inspectBurnedPrompt?.(sessionId, requestId, { checkCold: true, freshAttempt, ref })
       : undefined
     const promptRequestId = burnedBefore?.burned === true ? randomUUID() : requestId
-    // Never inject user `mode: 'steer'` into a running hidden peer delegation turn:
-    // degrade cleanly to `'queue'` so foreground user input stays in the user's turn.
-    const promptMode = mode === 'steer' && !isHiddenPeerTurnNow() ? 'steer' : 'queue'
+    // Never inject user `mode: 'steer'` into a running hidden peer delegation turn
+    // or a turn that failed the caller's live steer guard: degrade cleanly to
+    // `'queue'` so foreground user input stays in the user's turn.
+    const promptMode = canSteerNow() ? 'steer' : 'queue'
     let ensuredVisible = !liveRunningSteer
     const ensureVisibleIfNeeded = async () => {
       if (ensuredVisible) return
@@ -3219,12 +3248,17 @@ export function install(rt) {
               ...(promptRequestId !== requestId ? { promptRequestId } : {}),
             })
           }
+          let effectiveMode = modeToUse
+          if (effectiveMode === 'steer' && !canSteerNow()) {
+            await ensureVisibleIfNeeded()
+            effectiveMode = 'queue'
+          }
           beforePrompt?.()
           const timeZone = validPromptTimeZone(providedTimeZone)
           await ctx.sessionController.prompt({
             requestId: promptRequestId,
             sessionId,
-            mode: modeToUse,
+            mode: effectiveMode,
             ...(timeZone !== undefined ? { timeZone } : {}),
             content: blocks,
           }, AbortSignal.timeout(30_000))
@@ -3589,6 +3623,15 @@ export function install(rt) {
     }
   }
 
+  const offCardClosed = rt.onCardClosed?.(({ sessionId, card, outcome }) => {
+    resolveUserQuestionWait({
+      sessionId,
+      kind: card?.view !== undefined ? 'view' : 'question',
+      cardId: card?.id,
+      status: outcome === 'replied' ? 'resolved' : 'cancelled',
+      resolution: { outcome },
+    })
+  })
   // An exact Fetch route on the shared /api channel; the browser authenticates with its session cookie.
   ctx.effect(() => {
     const timer = setInterval(() => stagedUploads.sweep(Date.now()), STAGED_SWEEP_MS)
@@ -3625,6 +3668,7 @@ export function install(rt) {
       },
     })
     return () => {
+      offCardClosed?.()
       clearInterval(timer)
       void stagedUploads.dispose()
       staged.clear()
