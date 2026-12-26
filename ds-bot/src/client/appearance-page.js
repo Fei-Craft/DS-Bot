@@ -738,7 +738,7 @@ body[data-bt-color-morph]:not([data-bt-effects=off]) :is(.bt-settings,.bt-liquid
 .bt-look-derive{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
 .bt-look-cin .bt-look-warn{flex-basis:auto;padding:0}
 .bt-look-hex{width:92px;height:28px;padding:0 8px;font-family:var(--bt-mono,ui-monospace,Menlo,Consolas,monospace);font-size:12px;text-transform:uppercase}
-.bt-look-more{justify-content:space-between;min-height:44px;color:var(--bt-ink-2);font-size:12.5px;font-weight:500}
+.bt-look-more{justify-content:space-between;min-height:44px;color:var(--bt-ink-2);font-size:12px;font-weight:500}
 .bt-look-more:hover{color:var(--bt-ink)}
 .bt-look-more-copy{display:inline-flex;align-items:center;gap:8px;min-width:0}
 .bt-look-more .bt-look-warn{flex-basis:auto;padding-left:0}
