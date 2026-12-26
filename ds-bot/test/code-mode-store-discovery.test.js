@@ -531,6 +531,9 @@ describe('variant-pi', () => {
     assert.ok(built.directTools.some(t => t.name === 'ask_user'))
     assert.ok(built.directTools.some(t => t.name === 'run_code'))
     assert.ok(!built.directTools.some(t => t.name === 'mcp__github__list_issues'))
+    // Sent with every request, so they count even when the measured tools do not include them.
+    const sent = variant.buildPromptAndSchemas(SAMPLE_TOOLS.filter(t => t.name !== 'run_code')).toolSchemas.map(t => t.name)
+    assert.deepEqual(sent.filter(name => name === 'run_code' || name === 'wait_for_script'), ['run_code', 'wait_for_script'])
   })
 
   test('prepareCode supports // @options: and // @input: heredocs', () => {
@@ -572,7 +575,12 @@ describe('variant-pi', () => {
     assert.match(diff.deltaPrompt, /browser_click\(/)
     assert.match(diff.deltaPrompt, /Removed tools: mcp__slack__post_message/)
 
-    assert.match(variant.describeDirectCall('run_code'), /ALL_TOOLS/)
-    assert.match(variant.describeDirectCall('mcp__linear__list_teams'), /mcp\.linear\.list_teams/)
+    assert.match(variant.describeDirectCall('run_code').description, /ALL_TOOLS/)
+    assert.match(variant.describeDirectCall('mcp__linear__list_teams').description, /mcp\.linear\.list_teams/)
+    // The benchmark asks all variants alike: which tools answer at top level, and what tools.search() finds.
+    assert.equal(variant.describeDirectCall('ask_user').topLevel, true)
+    assert.equal(variant.describeDirectCall('mcp__linear__list_teams').topLevel, false)
+    assert.deepEqual(variant.searchTools('linear teams').matches.map(tool => tool.name), ['mcp__linear__list_teams'])
+    assert.match(variant.describeTools('mcp.linear'), /list_teams\(/)
   })
 })
