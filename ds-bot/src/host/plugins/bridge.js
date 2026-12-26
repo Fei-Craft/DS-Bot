@@ -679,12 +679,16 @@ export function installPluginManagerBridge(rt, api) {
             (targetLabel && api.isSystemPackage?.(targetLabel))
             || (specPkg && api.isSystemPackage?.(specPkg)),
           )
+          const viewItem = item ?? (specPkg ? view.plugins.find(p => p.packageName === specPkg) : null)
+          const canToggle = Boolean(viewItem?.installed === true && !systemPkg)
           const detail = error?.message && error.message !== 'already-installed'
             ? ` (${error.message})`
             : ''
           const hint = systemPkg
             ? `"${targetLabel}" is already installed as a host-managed bundle${detail} and cannot be reinstalled here. Manage it in Engine Settings or run "npx ds-bot doctor" to check for stale profile pins.`
-            : `"${targetLabel}" is already installed${detail}. Call set_bundle to enable/disable it (or manage it in Engine Settings), or run "npx ds-bot doctor" to check for stale profile pins.`
+            : canToggle
+              ? `"${targetLabel}" is already installed${detail}. Call set_bundle to enable/disable it (or manage it in Engine Settings), or run "npx ds-bot doctor" to check for stale profile pins.`
+              : `"${targetLabel}" is already installed${detail}. Manage it in Engine Settings or run "npx ds-bot doctor" to check for stale profile pins.`
           return failResult('already-installed', hint)
         }
         return failResult('operation-error', error?.message || 'Plugin installation failed.')

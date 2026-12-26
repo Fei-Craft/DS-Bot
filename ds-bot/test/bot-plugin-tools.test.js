@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { reviewApproval } from '../src/host/approval-review.js'
+import { installPluginManagerBridge } from '../src/host/plugins/bridge.js'
 import { fakeContext } from './fake-ctx.js'
 
 function fakeCatalogFetch(entries = [], killEntries = []) {
@@ -1423,9 +1424,68 @@ test('install_bundle preserves upstream already-installed error code instead of 
     const res = await env.invokePluginManager({ action: 'install_bundle', target: `${VOICE_BUNDLE}@0.3.0-rc.4` })
     assert.equal(res.parsed.application, 'failed')
     assert.equal(res.parsed.error.code, 'already-installed', `ownWindow=${ownWindow} must propagate already-installed`)
+    assert.doesNotMatch(res.parsed.error.diagnostic, /set_bundle/, `ownWindow=${ownWindow} must not suggest set_bundle when item.installed is false`)
     assert.match(res.parsed.error.diagnostic, /Engine Settings/)
     assert.match(res.parsed.error.diagnostic, /npx ds-bot doctor/)
+
+    if (!ownWindow) {
+      const toggleRes = await env.invokePluginManager({ action: 'set_bundle', target: VOICE_BUNDLE, enabled: true })
+      assert.equal(toggleRes.parsed.application, 'failed')
+      assert.equal(toggleRes.parsed.error.code, 'unknown-plugin')
+    }
   }
+
+  // When the view entry is actually installed (switchable) despite isBundleInstalled returning false,
+  // already-installed guidance still points callers to set_bundle.
+  let toolsExecute
+  const bridgeRt = {
+    ctx: {
+      get: name => (name === 'approval' ? {} : undefined),
+      on(event, fn) {
+        if (event === 'tools/execute') toolsExecute = fn
+      },
+    },
+    isBotSession: id => id === 'bot-1',
+    taskOwners: new Set(),
+    load: async () => {},
+    selfOf: () => 'bot-1',
+    botOf: () => ({ id: 'bot-1', name: 'Helper' }),
+    readOnly: () => undefined,
+    requestActionApproval: async () => 'allowed-once',
+  }
+  installPluginManagerBridge(bridgeRt, {
+    buildPluginsView: async () => ({
+      plugins: [{
+        id: `dsh:${VOICE_BUNDLE}`,
+        kind: 'dsh',
+        name: 'Voice Input',
+        packageName: VOICE_BUNDLE,
+        installed: true,
+        removable: false,
+        active: false,
+      }],
+      slots: {},
+    }),
+    isBundleInstalled: () => false,
+    packageNameForSpec: spec => spec.replace(/@[^/]+$/, ''),
+    isSystemPackage: () => false,
+    canInstallBundles: () => true,
+    assertInstallAllowed: async () => {},
+    installPlugin: async () => {
+      throw Object.assign(new Error('already-installed'), { upstreamCode: 'already-installed' })
+    },
+  })
+  const switchableRes = await toolsExecute({
+    name: 'plugin_manager',
+    agent: { id: 'bot-1', session: {} },
+    arguments: { action: 'install_bundle', target: `${VOICE_BUNDLE}@0.3.0-rc.4` },
+  }, () => { throw new Error('should not fall through') })
+  const switchableParsed = JSON.parse(switchableRes.value)
+  assert.equal(switchableParsed.application, 'failed')
+  assert.equal(switchableParsed.error.code, 'already-installed')
+  assert.match(switchableParsed.error.diagnostic, /Call set_bundle to enable\/disable it/)
+  assert.match(switchableParsed.error.diagnostic, /Engine Settings/)
+  assert.match(switchableParsed.error.diagnostic, /npx ds-bot doctor/)
 
   // Unrelated upstream install errors stay operation-error.
   const otherEnv = startEnv({
