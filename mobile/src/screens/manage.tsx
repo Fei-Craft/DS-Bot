@@ -3,7 +3,7 @@
 // "new" sheet. Every write goes through the same endpoints the desktop calls.
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { useIsFocused } from '@react-navigation/native'
-import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
+import { Alert, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { confirmDanger, Sheet, SheetHeader } from '../nav/sheet.tsx'
 import { openChat } from '../nav/open-chat.ts'
@@ -56,21 +56,27 @@ function useWrite(navigation: any) {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const inflight = useRef(false)
-  const run = async (name: string, body: Record<string, unknown>, done?: (value: unknown) => void) => {
-    try { const value = await call(name, body); setError(null); done?.(value) }
+  const here = useRef(true)
+  useEffect(() => { here.current = true; return () => { here.current = false } }, [])
+  // Answers whether it landed. A page that is gone has nowhere to say why it did not.
+  const run = async (name: string, body: Record<string, unknown>, done?: (value: unknown) => void): Promise<boolean> => {
+    try { const value = await call(name, body); setError(null); done?.(value); return true }
     catch (failure) {
       const code = (failure as { code?: string })?.code
-      if (code === 'unlock/canceled') return
-      setError(t((failure as Error)?.message ?? String(failure)))
+      if (code === 'unlock/canceled') return false
+      const reason = t((failure as Error)?.message ?? String(failure))
+      if (here.current) setError(reason)
+      else Alert.alert(t('Not saved'), reason)
+      return false
     }
   }
   // For a write that leaves the screen when it lands: a second tap while the first is
   // in flight would write twice and go back twice. A failure frees it to be tried again.
   const once: typeof run = async (...args) => {
-    if (inflight.current) return
+    if (inflight.current) return false
     inflight.current = true
     setBusy(true)
-    try { await run(...args) } finally { inflight.current = false; setBusy(false) }
+    try { return await run(...args) } finally { inflight.current = false; setBusy(false) }
   }
   return { run, once, error, busy }
 }
@@ -265,7 +271,7 @@ function ScheduleRow({ bot, onOpen }: { bot: Bot; onOpen: () => void }) {
 
 // The desktop's BotCapabilitiesCard: packs first, then by name; a switch per
 // library item, with its status for this Bot while attached.
-function BotCapabilities({ bot, team, run }: { bot: Bot; team: TeamState | null; run: (endpoint: string, body: Record<string, unknown>) => Promise<void> }) {
+function BotCapabilities({ bot, team, run }: { bot: Bot; team: TeamState | null; run: (endpoint: string, body: Record<string, unknown>) => Promise<boolean> }) {
   const library = (team as { capabilities?: { name: string; kind?: string }[] } | null)?.capabilities ?? []
   if (library.length === 0) return null
   const items = [...library].sort((a, b) => Number(b.kind === 'pack') - Number(a.kind === 'pack') || a.name.localeCompare(b.name))
@@ -289,9 +295,15 @@ export function BotEdit({ route, navigation }: any) {
   const { run, error } = useWrite(navigation)
   const [photoError, setPhotoError] = useState('')
   const open = useOpenWhenListed(navigation)
+  // What is still being typed goes with the Bot, not after it.
+  const deleting = useRef(false)
   const bot = botOf(team, route.params?.botId ?? '')
   if (bot === undefined) return <Page><TopBar title="" onBack={() => navigation.goBack()} /></Page>
-  const save = (patch: Record<string, unknown>) => void run('update-bot', { id: bot.id, ...patch })
+  const save = async (patch: Record<string, unknown>) => !deleting.current && await run('update-bot', { id: bot.id, ...patch })
+  const remove = () => {
+    deleting.current = true
+    void run('delete-bot', { id: bot.id }, () => openChat(navigation)).then(done => { deleting.current = done })
+  }
   const upload = async () => {
     setPhotoError('')
     try {
@@ -306,13 +318,13 @@ export function BotEdit({ route, navigation }: any) {
   return (
     <Page>
       <TopBar title={t('Edit Bot')} onBack={() => navigation.goBack()} />
-      <ScrollView contentContainerStyle={{ paddingBottom: 48 }} keyboardShouldPersistTaps="handled">
+      <ScrollView key={bot.id} contentContainerStyle={{ paddingBottom: 48 }} keyboardShouldPersistTaps="handled">
         <View style={{ alignItems: 'center', paddingTop: 4 }}>
           <Avatar bot={bot} dark={dark} size={72} ring={dark ? p.main : p.sidebar} live />
         </View>
         <ErrorNote text={error || photoError} />
         <Section label={t('Profile')}>
-          <Field label={t('Name')} value={bot.name} placeholder="Bob" onSave={name => { if (name) save({ name }) }} />
+          <Field label={t('Name')} value={bot.name} placeholder="Bob" onSave={async name => name === '' || await save({ name })} />
           <Field label={t('Label')} value={bot.role} placeholder={t('Research, admin…')} onSave={role => save({ role })} />
           <Field label={t('What this Bot does')} value={bot.instructions} multiline placeholder={t('What this Bot is responsible for…')} onSave={instructions => save({ instructions })} />
         </Section>
@@ -342,7 +354,7 @@ export function BotEdit({ route, navigation }: any) {
         <BotCapabilities bot={bot} team={team} run={run} />
         <Section>
           {bot.private === true ? null : <Row action label={t('Duplicate')} hint={t('A copy with the same job and model, and fresh memory.')} onPress={() => void run('duplicate-bot', { id: bot.id }, value => open({ kind: 'bot', id: (value as Bot).id }))} />}
-          <Row danger label={t('Delete Bot')} onPress={() => confirmDanger(t('Delete {name}?', { name: bot.name }), t('Delete Bot'), () => void run('delete-bot', { id: bot.id }, () => openChat(navigation)))} />
+          <Row danger label={t('Delete Bot')} onPress={() => confirmDanger(t('Delete {name}?', { name: bot.name }), t('Delete Bot'), remove)} />
         </Section>
       </ScrollView>
     </Page>
@@ -487,6 +499,7 @@ export function GroupSettings({ route, navigation }: any) {
   // those check the latest state when they finish, not the one they opened with.
   const readOnlyNow = useRef(false)
   readOnlyNow.current = Boolean(team?.readOnly)
+  const deleting = useRef(false)
   const room = roomOf(team, route.params?.roomId ?? '')
   if (room === undefined) return <Page><TopBar title="" onBack={() => navigation.goBack()} /></Page>
   const bots = team?.bots ?? []
@@ -501,7 +514,12 @@ export function GroupSettings({ route, navigation }: any) {
   // group cannot keep ('auto'); fall back to the first choice the group may take.
   const defaultPreset = permissionOptions?.some(option => option.value === permissions?.defaultPreset) ? permissions?.defaultPreset : undefined
   // A read-only host keeps every edit off, as the desktop group settings do.
-  const update = (patch: Record<string, unknown>) => { if (!readOnlyNow.current) void run('update-room', { id: room.id, ...patch }) }
+  const update = async (patch: Record<string, unknown>) => !readOnlyNow.current && !deleting.current && await run('update-room', { id: room.id, ...patch })
+  const remove = () => {
+    if (readOnlyNow.current) return
+    deleting.current = true
+    void run('delete-room', { id: room.id }, () => openChat(navigation)).then(done => { deleting.current = done })
+  }
   const setPermission = (permission: string | null) => {
     if (!readOnlyNow.current) pickPreset(permission, () => update({ permission }))
   }
@@ -520,7 +538,7 @@ export function GroupSettings({ route, navigation }: any) {
   return (
     <Page>
       <TopBar title={t('Group settings')} onBack={() => navigation.goBack()} />
-      <ScrollView contentContainerStyle={{ paddingBottom: 48 }}>
+      <ScrollView key={room.id} contentContainerStyle={{ paddingBottom: 48 }}>
         <ErrorNote text={error || photoError} />
         <View style={{ alignItems: 'center', paddingVertical: 16 }}>
           <Pressable accessibilityRole="button" accessibilityLabel={t('Edit group avatar')} disabled={!canSetAvatar || readOnly} accessibilityState={{ disabled: !canSetAvatar || readOnly }} onPress={() => { void upload() }}>
@@ -594,7 +612,7 @@ export function GroupSettings({ route, navigation }: any) {
           })}
         </Section>
         <Section>
-          <Row danger label={t('Delete group')} disabled={readOnly} onPress={() => confirmDanger(t('Delete {name}?', { name: title }), t('Delete group'), () => { if (!readOnlyNow.current) void run('delete-room', { id: room.id }, () => openChat(navigation)) })} />
+          <Row danger label={t('Delete group')} disabled={readOnly} onPress={() => confirmDanger(t('Delete {name}?', { name: title }), t('Delete group'), remove)} />
         </Section>
       </ScrollView>
     </Page>
@@ -718,8 +736,10 @@ export function Memory({ route, navigation }: any) {
         </Section>
       </ScrollView>
       <BottomSheet visible={editor !== null} title={editor?.index === null ? t('Add to memory') : t('Edit memory')} onClose={() => setEditor(null)}>
-        <InputRow label={t('Topic')} value={editor?.topic ?? ''} onChangeText={topic => setEditor(prev => prev === null ? null : { ...prev, topic })} />
-        <InputRow label={t('Text')} value={editor?.text ?? ''} onChangeText={text => setEditor(prev => prev === null ? null : { ...prev, text })} multiline autoFocus style={{ maxHeight: 180 }} />
+        <ScrollView style={styles.sheetForm} bounces={false} keyboardShouldPersistTaps="handled">
+          <InputRow label={t('Topic')} value={editor?.topic ?? ''} onChangeText={topic => setEditor(prev => prev === null ? null : { ...prev, topic })} />
+          <InputRow label={t('Text')} value={editor?.text ?? ''} onChangeText={text => setEditor(prev => prev === null ? null : { ...prev, text })} multiline autoFocus style={{ maxHeight: 180 }} />
+        </ScrollView>
         <View style={styles.sheetCta}><Button wide variant="primary" label={t('Save')} disabled={!editor?.text.trim()} onPress={saveEditor} /></View>
       </BottomSheet>
     </Page>
@@ -1091,7 +1111,8 @@ const styles = StyleSheet.create({
   adminTag: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: radius.item, overflow: 'hidden', flexShrink: 0 },
   dayBtn: { flex: 1, maxWidth: 44, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   cta: { marginHorizontal: PAGE_INSET, marginTop: 24 },
-  sheetCta: { paddingHorizontal: 16, paddingTop: 8 },
+  sheetForm: { flexGrow: 0, flexShrink: 1, marginHorizontal: 4 },
+  sheetCta: { paddingHorizontal: 20, paddingTop: 8 },
   footBar: { paddingHorizontal: PAGE_INSET, paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth },
 })
 

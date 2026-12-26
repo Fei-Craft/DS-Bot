@@ -81,7 +81,7 @@ test('what was typed is saved once when the page is left, and never into a disab
     const saved: string[] = []
     leaving = []
     typed = ' New name '
-    const input = form.Field({ label: 'Name', value: 'Old name', onSave: (next: string) => saved.push(next), ...props })
+    const input = form.Field({ label: 'Name', value: 'Old name', onSave: async (next: string) => { saved.push(next); return true }, ...props })
     typed = null
     return { saved, input, leave: () => leaving.forEach(run => run()) }
   }
@@ -95,6 +95,30 @@ test('what was typed is saved once when the page is left, and never into a disab
   const locked = field({ disabled: true })
   locked.leave()
   assert.deepEqual(locked.saved, [])
+})
+
+test('what was typed stays until it is saved, and is sent again after a failure', async () => {
+  typed = 'Taken name'
+  const drafts: unknown[] = []
+  const answers = [false, true]
+  let sent = 0
+  const own = load({
+    Fragment: 'fragment', isValidElement: isNode, Children: { toArray }, useCallback: (run: unknown) => run, useRef: (value: unknown) => ({ current: value }), useEffect: () => {},
+    useState: () => [typed, (next: (now: unknown) => unknown) => drafts.push(next(typed))],
+  })
+  const input = own.Field({ label: 'Name', value: 'Old name', onSave: async () => { sent += 1; return answers.shift() } })
+  typed = null
+  input.props.onBlur()
+  input.props.onBlur()
+  assert.equal(sent, 1, 'one send at a time')
+  await new Promise(resolve => setImmediate(resolve))
+  typed = 'Taken name'
+  assert.deepEqual(drafts, [])
+  input.props.onBlur()
+  await new Promise(resolve => setImmediate(resolve))
+  typed = null
+  assert.equal(sent, 2)
+  assert.deepEqual(drafts, [null])
 })
 
 test('a row that comes or goes leaves the keys of its neighbours alone', () => {

@@ -121,8 +121,8 @@ function DrawerContent() {
         <TeamList onOpen={open} query={searching ? query : ''} current={current} />
       </View>
       <BottomSheet visible={newOpen} locked={adding} onClose={closeNew}>
-        <SheetRow icon={<PlusIcon size={22} color={p.ink} />} label={t('Create new Bot')} onPress={() => create('NewBot')} />
-        <SheetRow icon={<PeopleIcon size={22} color={p.ink} />} label={t('Create group chat')} onPress={() => create('NewGroup')} />
+        <SheetRow icon={<PlusIcon size={22} color={p.ink} />} label={t('Create new Bot')} disabled={adding} onPress={() => create('NewBot')} />
+        <SheetRow icon={<PeopleIcon size={22} color={p.ink} />} label={t('Create group chat')} disabled={adding} onPress={() => create('NewGroup')} />
         {canAddAgent ? <SheetRow icon={<FishLogo size={22} />} label={t('Add DSH Agent')} disabled={adding} end={adding ? <ActivityIndicator size="small" color={p.ink3} /> : undefined} onPress={() => void addAgent()} /> : null}
         <ErrorNote text={addError} />
       </BottomSheet>

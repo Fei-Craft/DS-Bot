@@ -157,6 +157,9 @@ export function Providers({ navigation }: any) {
               <>
                 <InputRow label={t('Provider name')} value={draft.name} onChangeText={v => setDraft(d => ({ ...d, name: v }))} autoCapitalize="none" />
                 <InputRow label={t('API base URL')} value={draft.baseURL} onChangeText={v => setDraft(d => ({ ...d, baseURL: v }))} placeholder="https://" autoCapitalize="none" autoCorrect={false} keyboardType="url" />
+                {(view?.protocols ?? []).length > 1 ? (
+                  <ChoiceRow label={t('Protocol')} value={draft.api || view!.protocols![0]} options={view!.protocols!.map(id => ({ id, label: id }))} onPick={api => setDraft(d => ({ ...d, api }))} />
+                ) : null}
                 <InputRow label={t('Provider id')} value={draft.provider} onChangeText={v => setDraft(d => ({ ...d, provider: v }))} autoCapitalize="none" autoCorrect={false} />
                 <InputRow label={t('API key')} value={draft.key} onChangeText={v => setDraft(d => ({ ...d, key: v }))} autoCapitalize="none" autoCorrect={false} secureTextEntry
                   end={<Button label={t('Find models')} disabled={draft.baseURL.trim() === ''} onPress={discover} />} />

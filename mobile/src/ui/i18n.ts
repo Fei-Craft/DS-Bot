@@ -165,6 +165,7 @@ const MOBILE_ZH: Record<string, string> = {
   'This file is too large to preview': '文件太大，无法预览',
   'Save {name}': '保存 {name}',
   'Saving to the device is not available on this phone': '这台手机还不能保存到本机',
+  'Not saved': '没有保存',
   'Could not save this file': '保存这个文件失败',
   'Share': '分享', 'Sharing…': '正在分享…', 'Could not share this photo': '分享这张图片失败',
   'Save to gallery': '保存到相册', 'Saving…': '正在保存…', 'Saved to the gallery': '已保存到相册',

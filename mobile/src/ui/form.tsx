@@ -186,17 +186,24 @@ export function InputRow({ label, error, end, multiline, disabled, style, ...inp
 }
 
 // A saved value edited in place: written when the field, or the page under it, is left.
-export function Field({ label, value, placeholder, multiline, disabled, onSave }: { label: string; value?: string; placeholder?: string; multiline?: boolean; disabled?: boolean; onSave: (next: string) => void }) {
+// `onSave` answers whether it landed; until it has, the field keeps what was typed.
+export function Field({ label, value, placeholder, multiline, disabled, onSave }: { label: string; value?: string; placeholder?: string; multiline?: boolean; disabled?: boolean; onSave: (next: string) => Promise<boolean> }) {
   const [draft, setDraft] = useState<string | null>(null)
   const latest = useRef({ draft, value, disabled, onSave })
   latest.current = { draft, value, disabled, onSave }
+  const sending = useRef<string | null>(null)
   const commit = useCallback(() => {
-    const held = latest.current
-    if (held.draft === null) return
-    latest.current = { ...held, draft: null }
-    setDraft(null)
-    const next = held.draft.trim()
-    if (held.disabled !== true && next !== (held.value ?? '')) held.onSave(next)
+    const { draft: typed, value: saved, disabled: off, onSave: save } = latest.current
+    if (typed === null || typed === sending.current) return
+    const next = typed.trim()
+    // What was typed on top of it while it was on its way stays.
+    const settle = () => setDraft(now => now === typed ? null : now)
+    if (off === true || next === (saved ?? '')) { settle(); return }
+    sending.current = typed
+    void save(next).then(landed => {
+      if (sending.current === typed) sending.current = null
+      if (landed) settle()
+    })
   }, [])
   useEffect(() => commit, [commit])
   return (

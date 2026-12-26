@@ -45,6 +45,8 @@ export function BottomSheet({ visible, onClose, title, locked = false, children 
     return () => clearTimeout(late)
   }, [mounted, gone])
   useEffect(() => gone, [gone])
+  const windowed = useRef(mounted)
+  windowed.current = mounted
   useEffect(() => {
     if (visible) {
       setMounted(true)
@@ -73,7 +75,7 @@ export function BottomSheet({ visible, onClose, title, locked = false, children 
     .activeOffsetY(6)
     .onUpdate(e => { y.value = Math.max(0, e.translationY) })
     .onEnd(e => {
-      if (e.translationY > height.value / 3 || e.velocityY > 700) runOnJS(onClose)()
+      if ((height.value > 0 && e.translationY > height.value / 3) || e.velocityY > 700) runOnJS(onClose)()
       else y.value = withSpring(0, GLIDE)
     })
     // A second finger or a system gesture can cut the drag short of an end.
@@ -85,7 +87,7 @@ export function BottomSheet({ visible, onClose, title, locked = false, children 
   const view = shown.current
   // On its way out it takes no more touches: a second tap must not repeat what the first did.
   return (
-    <Modal visible={mounted} onDismiss={gone} transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={() => { if (visible && !locked) onClose() }}>
+    <Modal visible={mounted} onDismiss={() => { if (!windowed.current) gone() }} transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={() => { if (visible && !locked) onClose() }}>
       <GestureHandlerRootView style={{ flex: 1 }} pointerEvents={visible ? 'auto' : 'none'}>
         <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: dark ? 'rgba(0,0,0,0.56)' : 'rgba(0,0,0,0.36)' }, scrim]} />
         <KeyboardAvoidingView behavior="padding" style={styles.fill} pointerEvents="box-none">
