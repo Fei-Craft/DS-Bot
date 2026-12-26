@@ -302,3 +302,91 @@ test('UsagePage keeps displayed range paired with loaded view during range reloa
   assert.equal(findAll(tree, n => n.props?.className === 'bt-error').length, 1)
   assert.equal(findAll(tree, n => n.props?.className === 'bt-us-col').length, 7)
 })
+
+test('UsagePage pairs loaded view with focusId during focus switch/error and preserves overview heatmap on unknown focus', async (t) => {
+  const { harness, UsagePage } = await load()
+  t.after(() => harness.unmount())
+  const roster = { byId: {}, roomsById: {} }
+  const resolvers = []
+  const overview = {
+    owners: [{ kind: 'bot', id: 'b1', key: 'b1', name: 'Helper' }],
+    models: [{ key: 'deepseek/v4', provider: 'deepseek', model: 'v4', name: 'DeepSeek-V4' }],
+    kinds: ['chat'],
+    rows: [['2026-12-20 11', 0, 0, 0, 1000, 0, 0, 500, 2]],
+    now: '2026-12-20 12',
+    scanning: false,
+    firstHour: '2026-06-01 00',
+    modelTotals: { 'deepseek/v4': 2500 },
+    dailyTotals: { '2026-06-01': 1000, '2026-12-20': 1500 },
+    activeDays: ['2026-06-01', '2026-12-20'],
+    metaFocus: null,
+  }
+  const focusedB2 = {
+    owners: [
+      { kind: 'bot', id: 'b1', key: 'b1', name: 'Helper' },
+      { kind: 'bot', id: 'b2', key: 'b2', name: 'Writer' },
+    ],
+    models: [{ key: 'deepseek/v4', provider: 'deepseek', model: 'v4', name: 'DeepSeek-V4' }],
+    kinds: ['chat'],
+    rows: [['2026-12-20 11', 0, 0, 0, 1000, 0, 0, 500, 2]],
+    now: '2026-12-20 12',
+    scanning: false,
+    firstHour: '2026-06-01 00',
+    modelTotals: { 'deepseek/v4': 2500 },
+    dailyTotals: { '2026-06-01': 1000 },
+    activeDays: ['2026-06-01'],
+    metaFocus: 'owner:b2',
+  }
+  const actions = {
+    usage: () => new Promise((resolve, reject) => resolvers.push({ resolve, reject })),
+  }
+  const activeHeatCells = tree => findAll(tree, n => n.props?.className === 'bt-us-cell' && n.props?.['data-heat-i'] !== undefined && (n.children?.length ?? 0) > 0).length
+
+  harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true, focusId: null }))
+  resolvers[0].resolve(overview)
+  await Promise.resolve()
+  await Promise.resolve()
+
+  let tree = harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true, focusId: null }))
+  assert.equal(tree.props?.['aria-busy'], undefined)
+  assert.equal(activeHeatCells(tree), 2)
+
+  // Switch to owner:b2 (not present in overview.owners): while RPC is pending, aria-busy is set and heatmap stays on overview's 2 active days (not truncated to 1 bounded row).
+  tree = harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true, focusId: 'owner:b2' }))
+  assert.equal(resolvers.length, 2)
+  assert.equal(tree.props?.['aria-busy'], true)
+  assert.equal(activeHeatCells(tree), 2)
+
+  // If the focused RPC fails, aria-busy remains set and heatmap still stays paired with loaded overview (not truncated).
+  resolvers[1].reject(new Error('rpc failed'))
+  await Promise.resolve()
+  await Promise.resolve()
+  tree = harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true, focusId: 'owner:b2' }))
+  assert.equal(findAll(tree, n => n.props?.className === 'bt-error').length, 1)
+  assert.equal(tree.props?.['aria-busy'], true)
+  assert.equal(activeHeatCells(tree), 2)
+
+  // Retry succeeds (switching back to null then owner:b2 or resolving new request): focused Writer profile + 1-day heatmap render.
+  tree = harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true, focusId: 'owner:b1' }))
+  assert.equal(resolvers.length, 3)
+  resolvers[2].resolve({ ...focusedB2, owners: [{ kind: 'bot', id: 'b1', key: 'b1', name: 'Helper' }], metaFocus: 'owner:b1' })
+  await Promise.resolve()
+  await Promise.resolve()
+  tree = harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true, focusId: 'owner:b1' }))
+  assert.equal(tree.props?.['aria-busy'], undefined)
+  assert.equal(findAll(tree, n => n.props?.className === 'bt-us-profile').length, 1)
+  assert.equal(activeHeatCells(tree), 1)
+
+  // Switch to unknown owner:missing; host falls back to metaFocus: null with full overview dailyTotals.
+  tree = harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true, focusId: 'owner:missing' }))
+  assert.equal(resolvers.length, 4)
+  assert.equal(tree.props?.['aria-busy'], true)
+  resolvers[3].resolve(overview)
+  await Promise.resolve()
+  await Promise.resolve()
+  tree = harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true, focusId: 'owner:missing' }))
+  assert.equal(tree.props?.['aria-busy'], undefined)
+  assert.equal(findAll(tree, n => n.props?.className === 'bt-us-profile').length, 0)
+  assert.equal(activeHeatCells(tree), 2)
+})
+

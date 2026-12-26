@@ -2086,3 +2086,19 @@ test('deleted-parent child session resolves inherited owner via single-row looku
     verifyDb.close()
   }
 })
+
+test('usageView falls back to overview metadata with metaFocus null for unknown or zero-token focusKey', async (t) => {
+  const { call, stop } = start()
+  t.after(stop)
+  const overview = (await call('usage', { timeZone: 'UTC', includeMeta: true })).value
+  assert.equal(overview.metaFocus, null)
+  assert.ok(overview.activeDays.length > 0)
+
+  for (const focusKey of ['owner:nonexistent', 'model:unknown/model', 'malformed']) {
+    const fallback = (await call('usage', { timeZone: 'UTC', includeMeta: true, focusKey })).value
+    assert.equal(fallback.metaFocus, null, `expected metaFocus null for ${focusKey}`)
+    assert.deepEqual(fallback.dailyTotals, overview.dailyTotals, `expected overview dailyTotals for ${focusKey}`)
+    assert.deepEqual(fallback.activeDays, overview.activeDays, `expected overview activeDays for ${focusKey}`)
+  }
+})
+

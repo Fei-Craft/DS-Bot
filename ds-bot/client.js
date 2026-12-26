@@ -109312,7 +109312,7 @@ function UsagePage({ roster, actions, focusId, active = true }) {
   const actionsRef = (0, import_react110.useRef)(actions);
   actionsRef.current = actions;
   const tabs = (0, import_react110.useRef)(null);
-  const focus = focusOf(focusId);
+  const normalizedFocusId = typeof focusId === "string" && focusId !== "" ? focusId : null;
   const readOnly = Boolean(roster?.readOnly);
   const canEditColors = !readOnly && typeof actions?.setPrefs === "function";
   const showColorEditor = editingColors && canEditColors;
@@ -109416,11 +109416,12 @@ function UsagePage({ roster, actions, focusId, active = true }) {
     };
     const queryRangeId = rangeId;
     const querySpan = span ? { from: span.from, to: span.to } : null;
+    const queryFocusId = normalizedFocusId;
     const load = async () => {
       try {
-        const value = await actionsRef.current.usage(usageQuery(queryRangeId, querySpan, focusId));
+        const value = await actionsRef.current.usage(usageQuery(queryRangeId, querySpan, queryFocusId));
         if (stopped) return;
-        (0, import_react110.startTransition)(() => setLoaded({ view: value, rangeId: queryRangeId, span: querySpan }));
+        (0, import_react110.startTransition)(() => setLoaded({ view: value, rangeId: queryRangeId, span: querySpan, focusId: queryFocusId }));
         setError("");
         schedule(value.scanning ? 3e3 : 2e4);
       } catch (failure) {
@@ -109440,10 +109441,12 @@ function UsagePage({ roster, actions, focusId, active = true }) {
       clearTimeout(timer3);
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility3);
     };
-  }, [active, rangeId, span?.from, span?.to, focusId]);
+  }, [active, rangeId, span?.from, span?.to, normalizedFocusId]);
   const loadedRangeId = loaded?.rangeId ?? rangeId;
   const loadedSpan = loaded?.span ?? span;
-  const rangePending = loaded !== null && (loaded.rangeId !== rangeId || loaded.span?.from !== span?.from || loaded.span?.to !== span?.to);
+  const loadedFocusId = loaded ? loaded.focusId : normalizedFocusId;
+  const focus = focusOf(loadedFocusId);
+  const rangePending = loaded !== null && (loaded.rangeId !== rangeId || loaded.span?.from !== span?.from || loaded.span?.to !== span?.to || loaded.focusId !== normalizedFocusId);
   const today = view?.now.slice(0, 10);
   const range = loadedRangeId === "custom" && loadedSpan ? { ...spanRange(loadedSpan.from, loadedSpan.to), ends: loadedSpan.to >= today } : RANGES.find((item) => item.id === loadedRangeId);
   const shaped = (0, import_react110.useMemo)(() => {
@@ -109487,7 +109490,8 @@ function UsagePage({ roster, actions, focusId, active = true }) {
     const part2 = face3 ? summarize(view, range, keep) : all2;
     let activeDays2;
     let first = view.now;
-    if (Array.isArray(view.activeDays) && (view.metaFocus === void 0 || view.metaFocus === (focusId ?? null))) {
+    const effectiveFocusId = face3 ? loadedFocusId : null;
+    if (Array.isArray(view.activeDays) && (view.metaFocus === void 0 || view.metaFocus === effectiveFocusId)) {
       activeDays2 = new Set(view.activeDays);
       if (typeof view.firstHour === "string" && view.firstHour < first) first = view.firstHour;
     } else {
@@ -109530,7 +109534,7 @@ function UsagePage({ roster, actions, focusId, active = true }) {
       return { key: bucket.key, tick: tickOf(range, bucket), title: titleOf2(range, bucket), total: bucket.sum.total, parts, tip };
     });
     return { faces: faces2, models: models3, ownerAt: ownerAt2, modelAt: modelAt2, face: face3, keep, all: all2, part: part2, series: series2, tipSeries: tipSeries2, fillOf: fillOf2, columns: columns3, ranked: ranked2, isBot: isBot2, activeDays: activeDays2, oldest: oldest2 };
-  }, [view, loadedRangeId, loadedSpan, by, focusId, roster, modelColors]);
+  }, [view, loadedRangeId, loadedSpan, by, loadedFocusId, roster, modelColors]);
   const root = (0, import_react110.useRef)(null);
   (0, import_react110.useEffect)(() => {
     root.current?.closest(".bt-settings-scroll")?.scrollTo?.({ top: 0 });
@@ -109640,7 +109644,7 @@ function UsagePage({ roster, actions, focusId, active = true }) {
             kinds.length > 0 ? kinds.map(([at3, sum], index) => (0, import_react110.createElement)(Row3, { key: at3, name: kindLabel(view.kinds[at3], ownerAt >= 0 && isBot(ownerAt)), sum, whole: whole2, index, fill: soften(face2.paint, 0.8) })) : nothing
           )
         ),
-        (0, import_react110.createElement)(Heat, { key: "heat", view, ownerAt, modelAt, focusId, paint: face2.paint, index: 4 })
+        (0, import_react110.createElement)(Heat, { key: "heat", view, ownerAt, modelAt, focusId: loadedFocusId, paint: face2.paint, index: 4 })
       )
     ];
   } else {
@@ -109674,7 +109678,7 @@ function UsagePage({ roster, actions, focusId, active = true }) {
   }
   return (0, import_react110.createElement)(
     "div",
-    { ref: root, className: "bt-us", key: focusId ?? "all", "aria-busy": rangePending || void 0 },
+    { ref: root, className: "bt-us", key: loadedFocusId ?? "all", "aria-busy": rangePending || void 0 },
     (0, import_react110.createElement)(
       "div",
       { className: "bt-us-top", "data-tour": "usage-tabs" },

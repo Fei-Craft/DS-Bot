@@ -355,7 +355,7 @@ export function sqliteLedger(DatabaseSync, path) {
     db.exec(`PRAGMA journal_size_limit = ${WAL_JOURNAL_SIZE_LIMIT}`)
     const version = db.prepare('PRAGMA user_version').get().user_version
     const hasRevisionColumn = () => db.prepare('PRAGMA table_info(marks)').all().some(col => col.name === 'revision')
-    const hasSlotIndex = () => db.prepare('PRAGMA index_list(call_slots)').all().some(idx => idx.name === 'call_slots_slot')
+    const hasSlotIndex = () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND tbl_name = 'call_slots' AND name = 'call_slots_slot'").get() !== undefined
     if (version !== LEDGER_VERSION || !hasRevisionColumn() || !hasSlotIndex()) {
       db.exec('BEGIN IMMEDIATE')
       try {
@@ -1489,10 +1489,13 @@ export function install(rt) {
         modelTotals[`${entry.provider}/${entry.model}`] = entry.total
       }
       view.modelTotals = modelTotals
+      const baseMetaFilter = ownerFilter !== undefined
+        ? (ownerFilter.sessions !== undefined ? { sessions: ownerFilter.sessions } : { excludeSessions: ownerFilter.excludeSessions })
+        : undefined
       const metaFocus = typeof focusKey === 'string' && focusKey !== '' ? focusKey : null
-      let metaFilter
       let focusOwner
       let focusModel
+      let metaFilter = baseMetaFilter
       if (metaFocus !== null && metaFocus.startsWith('owner:')) {
         const key = metaFocus.slice('owner:'.length)
         focusOwner = { key, ...resolveOwnerFilter(key) }
@@ -1502,31 +1505,49 @@ export function install(rt) {
         const slash = key.indexOf('/')
         focusModel = { key, provider: slash >= 0 ? key.slice(0, slash) : '', model: slash >= 0 ? key.slice(slash + 1) : key }
         metaFilter = { provider: focusModel.provider, model: focusModel.model }
-      } else if (ownerFilter !== undefined) {
-        metaFilter = ownerFilter.sessions !== undefined ? { sessions: ownerFilter.sessions } : { excludeSessions: ownerFilter.excludeSessions }
       }
       const todayMs = Date.UTC(Number(now.slice(0, 4)), Number(now.slice(5, 7)) - 1, Number(now.slice(8, 10)))
       const mondayMs = todayMs - ((new Date(todayMs).getUTCDay() + 6) % 7) * 86_400_000
       const heatStartMs = mondayMs - 52 * 7 * 86_400_000
       const heatFromDay = new Date(heatStartMs).toISOString().slice(0, 10)
       const heatStartSlot = Math.floor((heatStartMs - TZ_MARGIN_MS) / SLOT_MS)
-      const dailyTotals = Object.create(null)
-      const activeDays = new Set()
-      for (const { slot, total } of book.slotTotals(heatStartSlot, metaFilter)) {
-        if (!(total > 0)) continue
-        const day = hourOf(slot * SLOT_MS).slice(0, 10)
-        activeDays.add(day)
-        if (day >= heatFromDay) dailyTotals[day] = (dailyTotals[day] ?? 0) + total
+      const collectMeta = (filter) => {
+        const dailyTotals = Object.create(null)
+        const activeDays = new Set()
+        for (const { slot, total } of book.slotTotals(heatStartSlot, filter)) {
+          if (!(total > 0)) continue
+          const day = hourOf(slot * SLOT_MS).slice(0, 10)
+          activeDays.add(day)
+          if (day >= heatFromDay) dailyTotals[day] = (dailyTotals[day] ?? 0) + total
+        }
+        for (const slot of book.activeSlotsBefore(heatStartSlot, filter)) {
+          activeDays.add(hourOf(slot * SLOT_MS).slice(0, 10))
+        }
+        return { dailyTotals, activeDays }
       }
-      for (const slot of book.activeSlotsBefore(heatStartSlot, metaFilter)) {
-        activeDays.add(hourOf(slot * SLOT_MS).slice(0, 10))
+      let effectiveMetaFocus = null
+      let meta
+      if (focusOwner !== undefined) {
+        meta = collectMeta(metaFilter)
+        // Keep a focused owner addressable in the view even when it has zero rows in the selected range.
+        if (meta.activeDays.size > 0) ensureOwner(focusOwner.key, focusOwner.name)
+        if (ownerIndex.has(focusOwner.key)) effectiveMetaFocus = metaFocus
+        else meta = collectMeta(baseMetaFilter)
+      } else if (focusModel !== undefined) {
+        // Keep a focused model addressable in the view even when it has zero rows in the selected range.
+        if ((modelTotals[focusModel.key] ?? 0) > 0) modelOf(focusModel.provider, focusModel.model)
+        if (modelIndex.has(focusModel.key)) {
+          meta = collectMeta(metaFilter)
+          effectiveMetaFocus = metaFocus
+        } else {
+          meta = collectMeta(baseMetaFilter)
+        }
+      } else {
+        meta = collectMeta(baseMetaFilter)
       }
-      // Keep a focused owner or model addressable in the view even when it has zero rows in the selected range.
-      if (focusOwner !== undefined && activeDays.size > 0) ensureOwner(focusOwner.key, focusOwner.name)
-      if (focusModel !== undefined && (modelTotals[focusModel.key] ?? 0) > 0) modelOf(focusModel.provider, focusModel.model)
-      view.dailyTotals = dailyTotals
-      view.activeDays = [...activeDays].sort()
-      view.metaFocus = metaFocus
+      view.dailyTotals = meta.dailyTotals
+      view.activeDays = [...meta.activeDays].sort()
+      view.metaFocus = effectiveMetaFocus
     }
     return view
   }

@@ -624,7 +624,7 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
   const actionsRef = useRef(actions)
   actionsRef.current = actions
   const tabs = useRef(null)
-  const focus = focusOf(focusId)
+  const normalizedFocusId = typeof focusId === 'string' && focusId !== '' ? focusId : null
   const readOnly = Boolean(roster?.readOnly)
   const canEditColors = !readOnly && typeof actions?.setPrefs === 'function'
   const showColorEditor = editingColors && canEditColors
@@ -728,12 +728,13 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
     }
     const queryRangeId = rangeId
     const querySpan = span ? { from: span.from, to: span.to } : null
+    const queryFocusId = normalizedFocusId
     const load = async () => {
       try {
-        const value = await actionsRef.current.usage(usageQuery(queryRangeId, querySpan, focusId))
+        const value = await actionsRef.current.usage(usageQuery(queryRangeId, querySpan, queryFocusId))
         if (stopped) return
         // A large render: as a transition it yields to the browser while it runs.
-        startTransition(() => setLoaded({ view: value, rangeId: queryRangeId, span: querySpan }))
+        startTransition(() => setLoaded({ view: value, rangeId: queryRangeId, span: querySpan, focusId: queryFocusId }))
         setError('')
         // While older chats are still being read, totals catch up quickly.
         schedule(value.scanning ? 3000 : 20000)
@@ -754,14 +755,17 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
       clearTimeout(timer)
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [active, rangeId, span?.from, span?.to, focusId])
+  }, [active, rangeId, span?.from, span?.to, normalizedFocusId])
 
   const loadedRangeId = loaded?.rangeId ?? rangeId
   const loadedSpan = loaded?.span ?? span
+  const loadedFocusId = loaded ? loaded.focusId : normalizedFocusId
+  const focus = focusOf(loadedFocusId)
   const rangePending = loaded !== null && (
     loaded.rangeId !== rangeId
     || loaded.span?.from !== span?.from
     || loaded.span?.to !== span?.to
+    || loaded.focusId !== normalizedFocusId
   )
   const today = view?.now.slice(0, 10)
   const range = loadedRangeId === 'custom' && loadedSpan
@@ -816,7 +820,8 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
     // The calendar dots the days with usage and opens back to the first of them, or a year.
     let activeDays
     let first = view.now
-    if (Array.isArray(view.activeDays) && (view.metaFocus === undefined || view.metaFocus === (focusId ?? null))) {
+    const effectiveFocusId = face ? loadedFocusId : null
+    if (Array.isArray(view.activeDays) && (view.metaFocus === undefined || view.metaFocus === effectiveFocusId)) {
       activeDays = new Set(view.activeDays)
       if (typeof view.firstHour === 'string' && view.firstHour < first) first = view.firstHour
     } else {
@@ -865,7 +870,7 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
       return { key: bucket.key, tick: tickOf(range, bucket), title: titleOf(range, bucket), total: bucket.sum.total, parts, tip }
     })
     return { faces, models, ownerAt, modelAt, face, keep, all, part, series, tipSeries, fillOf, columns, ranked, isBot, activeDays, oldest }
-  }, [view, loadedRangeId, loadedSpan, by, focusId, roster, modelColors])
+  }, [view, loadedRangeId, loadedSpan, by, loadedFocusId, roster, modelColors])
   // A Bot or model opens at the top of its page, and so does the way back.
   const root = useRef(null)
   useEffect(() => { root.current?.closest('.bt-settings-scroll')?.scrollTo?.({ top: 0 }) }, [focusId])
@@ -952,7 +957,7 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
             kinds.length > 0
               ? kinds.map(([at, sum], index) => h(Row, { key: at, name: kindLabel(view.kinds[at], ownerAt >= 0 && isBot(ownerAt)), sum, whole, index, fill: soften(face.paint, 0.8) }))
               : nothing)),
-        h(Heat, { key: 'heat', view, ownerAt, modelAt, focusId, paint: face.paint, index: 4 })),
+        h(Heat, { key: 'heat', view, ownerAt, modelAt, focusId: loadedFocusId, paint: face.paint, index: 4 })),
     ]
   } else {
     const owners = ranked(all.owners)
@@ -975,7 +980,7 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
     ]
   }
 
-  return h('div', { ref: root, className: 'bt-us', key: focusId ?? 'all', 'aria-busy': rangePending || undefined },
+  return h('div', { ref: root, className: 'bt-us', key: loadedFocusId ?? 'all', 'aria-busy': rangePending || undefined },
     h('div', { className: 'bt-us-top', 'data-tour': 'usage-tabs' },
       h(Tabs, { label: t('Time range'), value: rangeId, onChange: chooseRange, options: rangeOptions, boxRef: tabs }),
       view.scanning ? h('span', { className: 'bt-us-note', role: 'status' }, t('Still reading older chats; totals may grow.')) : null,
