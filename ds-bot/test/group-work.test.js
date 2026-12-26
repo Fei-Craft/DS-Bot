@@ -9,7 +9,7 @@ import { createRuntime } from '../index.js'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
 import { HANDOFF_ACK, LONG_HEAD, MESSAGE_INLINE_MAX, ROOM_STEP_GAP_MS, ROOM_WORK_GRACE_MS, SOURCE_KIND } from '../src/host/constants.js'
 import { lineWriteKeyOf } from '../src/host/groups.js'
-import { NEEDS_RECEIPT, targetOf, unguarded } from '../src/host/tool-guard.js'
+import { NEEDS_RECEIPT, RECEIPT_MAX, guardTool, receiptCountOf, targetOf, unguarded } from '../src/host/tool-guard.js'
 import { plainToolSchema } from '../src/host/tool-schema.js'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import { promisesWork } from '../src/host/turns.js'
@@ -11683,4 +11683,42 @@ test('a real guarded success still counts as work progress', async (t) => {
   host.finish('gb', '[PASS]')
   await waitRound(round)
   assert.ok(unblocks >= 1, 'a real guarded success still counts as work')
+})
+
+
+// The receipt store must be hard-bounded per runtime: every first call with no confirm
+// issues one, so an unbounded Map lets a burst grow without limit while every call
+// scans the whole table.
+test('the receipt store is bounded and evicts the oldest, keeping the newest usable', async (t) => {
+  await start(t)
+  const realPre = rt.guardPrecheck
+  rt.guardPrecheck = () => ({ matches: [] })
+  t.after(() => { rt.guardPrecheck = realPre })
+  const def = guardTool(rt, { name: 'cancel_work', parameters: { properties: {} }, execute: async () => 'EXECUTED' })
+  const receipts = []
+  for (let i = 0; i < RECEIPT_MAX + 10; i += 1) {
+    const shown = await def.execute({}, { agent: { id: 'ga' } })
+    const receipt = String(shown).match(/confirm: "([^"]+)"/)?.[1]
+    assert.ok(receipt, 'each first call issues a receipt')
+    receipts.push(receipt)
+  }
+  assert.equal(receiptCountOf(rt) <= RECEIPT_MAX, true, 'the receipt store stays within its cap')
+  const oldest = await def.execute({ confirm: receipts[0] }, { agent: { id: 'ga' } })
+  assert.match(String(oldest), /not valid for this call/, 'an evicted receipt is invalid')
+  const newest = await def.execute({ confirm: receipts.at(-1) }, { agent: { id: 'ga' } })
+  assert.equal(newest, 'EXECUTED', 'the newest receipt is still valid')
+})
+
+test('an empty or blank confirm is treated as no confirmation and yields a receipt', async (t) => {
+  await start(t)
+  const realPre = rt.guardPrecheck
+  rt.guardPrecheck = () => ({ matches: [] })
+  t.after(() => { rt.guardPrecheck = realPre })
+  const def = guardTool(rt, { name: 'cancel_work', parameters: { properties: {} }, execute: async () => 'EXECUTED' })
+  for (const confirm of ['', '   ']) {
+    const shown = await def.execute({ confirm }, { agent: { id: 'ga' } })
+    assert.match(String(shown), /This will do more than it looks like it does/, 'a blank confirm is no confirmation')
+    const receipt = String(shown).match(/confirm: "([^"]+)"/)?.[1]
+    assert.ok(receipt, 'a blank confirm still yields a receipt')
+  }
 })

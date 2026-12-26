@@ -74,10 +74,16 @@ const receiptsOf = (rt) => {
 // short enough that a stale view cannot be reused much later. Expiring a receipt is
 // never a refusal of the action itself: it only asks for a fresh look.
 const RECEIPT_TTL_MS = 5 * 60 * 1000
+export const RECEIPT_MAX = 256
+export const receiptCountOf = (rt) => receiptsOf(rt).size
 
+// Entries are inserted in time order, so only the expired head has to be removed:
+// a full-table scan on every guarded call is O(open receipts) and turns a burst of
+// first calls into quadratic work.
 const pruneExpired = (receipts, now) => {
   for (const [id, entry] of receipts) {
-    if (now - entry.at > RECEIPT_TTL_MS) receipts.delete(id)
+    if (now - entry.at <= RECEIPT_TTL_MS) break
+    receipts.delete(id)
   }
 }
 
@@ -548,8 +554,15 @@ export const guardTool = (rt, def) => {
       const now = Date.now()
       const receipts = receiptsOf(rt)
       pruneExpired(receipts, now)
-      const given = typeof args?.confirm === 'string' ? args.confirm : undefined
-      const presented = given === undefined ? undefined : receipts.get(given)
+      // An empty or whitespace-only confirmation is no confirmation: a client that
+      // fills the optional field with "" must still get the first-call receipt.
+      const rawConfirm = typeof args?.confirm === 'string' ? args.confirm.trim() : undefined
+      const given = rawConfirm === undefined || rawConfirm === '' ? undefined : rawConfirm
+      let presented = given === undefined ? undefined : receipts.get(given)
+      if (presented !== undefined && now - presented.at > RECEIPT_TTL_MS) {
+        receipts.delete(given)
+        presented = undefined
+      }
       // A receipt belongs to the tool that issued it. Presenting it to another tool is
       // invalid rather than stale, and leaves it usable for its own tool.
       if (presented !== undefined && presented.tool !== def.name) {
@@ -582,6 +595,9 @@ export const guardTool = (rt, def) => {
         // A receipt has to be unguessable: the impact list is public to anyone who can
         // call the tool, so a derived id could be computed instead of read.
         const receipt = `receipt-${randomBytes(16).toString('hex')}`
+        // Bound the store per runtime: evict the oldest receipt before inserting so a
+        // burst of unconfirmed calls cannot grow it without limit.
+        if (receipts.size >= RECEIPT_MAX) receipts.delete(receipts.keys().next().value)
         receipts.set(receipt, { snapshot, at: now, tool: def.name })
         return receiptLine(receipt, lines)
       }
