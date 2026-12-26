@@ -38,6 +38,7 @@ import { ClassicSessionFeedbackDialog } from './classic-feedback.js'
 import { ComposerMenu, activeComposerTrigger, applyTriggerText, loadComposerMenus, resolveClassicCommand, useComposerMenusModule } from './composer-menus.js'
 import { AgentComposerPlus, ComposerAttachments, ComposerQuotes } from './composer-rails.js'
 import { ImageLightbox } from './image-lightbox.js'
+import { useSessionControlsPoll, useSessionControlsSlice, useSessionControlsStore } from './session-controls-store.js'
 import {
   FailedSendBar,
   beginFailedSendRetry,
@@ -630,13 +631,13 @@ export const Composer = memo(function Composer({
   const [attachments, setAttachments] = useState([])
   const [zoomedAttachment, setZoomedAttachment] = useState(null)
   const [failedSends, setFailedSends] = useState(() => getFailedSends(chatKey))
-  const [localControls, setLocalControls] = useState(null)
   const hasExternalControls = typeof onExternalControlsChange === 'function'
+  const needsControls = !hasExternalControls && (isAgentChat || isBotDm)
+  const localControlsStore = useSessionControlsStore()
+  const updateLocalControls = useSessionControlsPoll(localControlsStore, needsControls ? sessionId : null, actions, feed)
+  const localControls = useSessionControlsSlice(hasExternalControls ? null : localControlsStore, needsControls ? sessionId : null)
   const classicControls = hasExternalControls ? (externalControls ?? null) : localControls
-  const setClassicControls = useCallback((value) => {
-    if (hasExternalControls) onExternalControlsChange(value)
-    else setLocalControls(value)
-  }, [hasExternalControls, onExternalControlsChange])
+  const setClassicControls = hasExternalControls ? onExternalControlsChange : updateLocalControls
   const [classicCommands, setClassicCommands] = useState(EMPTY_LIST)
   const [classicSkills, setClassicSkills] = useState(EMPTY_LIST)
   const [classicFiles, setClassicFiles] = useState(EMPTY_LIST)
@@ -869,19 +870,8 @@ export const Composer = memo(function Composer({
     }
   }), [])
 
-  // Load session controls (model, effort, permissions, plan, todos, goal, context meter).
   // Slash commands & skills load lazily when `/` opens or is submitted so browsing cold
   // Classic sessions never wakes their Agent on Host.
-  const needsControls = !hasExternalControls && (isAgentChat || isBotDm)
-  const refreshClassicControls = useCallback(() => {
-    if (!needsControls || !sessionId || typeof actions?.sessionControls !== 'function') return
-    void Promise.resolve(actions.sessionControls(sessionId))
-      .then((value) => {
-        if (mountedRef.current && chatKeyRef.current === chatKey && value) setClassicControls(value)
-      })
-      .catch(() => {})
-  }, [needsControls, sessionId, chatKey, actions, setClassicControls])
-
   const ensureClassicCommands = useCallback(async () => {
     if (!isAgentChat || !sessionId || typeof actions?.sessionCommands !== 'function') return EMPTY_LIST
     if (commandsLoadedForRef.current === sessionId) return classicCommandsRef.current
@@ -927,8 +917,6 @@ export const Composer = memo(function Composer({
     return promise
   }, [sessionId, actions])
 
-  const refreshClassicControlsRef = useRef(refreshClassicControls)
-  refreshClassicControlsRef.current = refreshClassicControls
   const ensureClassicCommandsRef = useRef(ensureClassicCommands)
   ensureClassicCommandsRef.current = ensureClassicCommands
   const ensureClassicSkillsRef = useRef(ensureClassicSkills)
@@ -944,16 +932,7 @@ export const Composer = memo(function Composer({
     setClassicCommands(EMPTY_LIST)
     setClassicSkills(EMPTY_LIST)
     setClassicFiles(EMPTY_LIST)
-    if (!needsControls || !sessionId) {
-      if (!hasExternalControls) setClassicControls(null)
-      return undefined
-    }
-    refreshClassicControlsRef.current()
-    const offFeed = feed?.on?.((event, data) => {
-      if (event === 'live' || event === 'revision' || (event === 'hello' && data?.resumed !== true)) refreshClassicControlsRef.current()
-    })
-    return () => { offFeed?.() }
-  }, [needsControls, hasExternalControls, sessionId, feed, setClassicControls])
+  }, [sessionId])
 
   useLayoutEffect(() => {
     const node = field.current
@@ -3197,6 +3176,7 @@ export const ComposerArea = memo(function ComposerArea({
   actions,
   hooks,
   feed,
+  sessionControlsStore,
   externalSessionControls,
   onExternalSessionControlsChange,
 }) {
@@ -3210,35 +3190,19 @@ export const ComposerArea = memo(function ComposerArea({
   const running = sessionRunning || (!isRoom && dmWriting)
   if (runningRef) runningRef.current = running
 
-  const hasSharedSessionControls = typeof onExternalSessionControlsChange === 'function'
-  const [localSessionControls, setLocalSessionControls] = useState(null)
-  const sessionControls = hasSharedSessionControls ? externalSessionControls : localSessionControls
-  const setSessionControls = hasSharedSessionControls ? onExternalSessionControlsChange : setLocalSessionControls
+  const hasSharedSessionControls = Boolean(sessionControlsStore) || typeof onExternalSessionControlsChange === 'function'
+  const fallbackStore = useSessionControlsStore()
+  const activeStore = sessionControlsStore ?? (typeof onExternalSessionControlsChange === 'function' ? null : fallbackStore)
+  const updateFallbackControls = useSessionControlsPoll(fallbackStore, hasSharedSessionControls || isRoom ? null : activeSessionId, actions, feed)
+  const storeSessionControls = useSessionControlsSlice(activeStore, activeSessionId)
+  const sessionControls = activeStore ? storeSessionControls : externalSessionControls
   const activeSessionRef = useRef(activeSessionId)
   activeSessionRef.current = activeSessionId
-  const fetchSessionControls = useCallback(() => {
-    if (hasSharedSessionControls || isRoom || !activeSessionId || typeof actions?.sessionControls !== 'function') return
-    const targetId = activeSessionId
-    void Promise.resolve(actions.sessionControls(targetId))
-      .then((value) => {
-        if (activeSessionRef.current === targetId && value) setLocalSessionControls(value)
-      })
-      .catch(() => {})
-  }, [hasSharedSessionControls, isRoom, activeSessionId, actions])
-  const fetchSessionControlsRef = useRef(fetchSessionControls)
-  fetchSessionControlsRef.current = fetchSessionControls
-  useEffect(() => {
-    if (hasSharedSessionControls) return undefined
-    setLocalSessionControls(null)
-    if (isRoom || !activeSessionId) return undefined
-    fetchSessionControlsRef.current()
-    const offFeed = feed?.on?.((event, data) => {
-      if (event === 'live' || event === 'revision' || (event === 'hello' && data?.resumed !== true)) {
-        fetchSessionControlsRef.current()
-      }
-    })
-    return () => { offFeed?.() }
-  }, [hasSharedSessionControls, isRoom, activeSessionId, feed])
+  const setSessionControls = useCallback((next) => {
+    if (typeof onExternalSessionControlsChange === 'function') onExternalSessionControlsChange(next)
+    else if (sessionControlsStore) { if (activeSessionRef.current) sessionControlsStore.update(activeSessionRef.current, next) }
+    else updateFallbackControls(next)
+  }, [onExternalSessionControlsChange, sessionControlsStore, updateFallbackControls])
 
   const subagentLabel = viewingSubagent?.label || viewingSubagent?.name || ''
   const placeholder = subagentContinuable
