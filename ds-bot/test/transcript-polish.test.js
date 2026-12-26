@@ -717,6 +717,31 @@ test('P2-20: compactSessionRows keeps turn-tail visible when it owns a BTW or Le
   const outLegacyOpen = compactSessionRows(openTurnRows, { classic: false, roster: legacyOpenBtwRoster, sessionId: 'self' })
   assert.equal(outLegacyOpen[0].kind, 'event-group', 'empty turn-tail:1 stays foldable when legacy BTW belongs to open turn 2')
   assert.equal(outLegacyOpen[0].items.length, 3)
+
+  // 8. Strict turns.size > 0 parity with tailCards / proposalPlacement:
+  // when turns are known, cards that do not resolve to a closed turn via owningTurn / learningProposalTurn
+  // must NOT fall back to explicit card.turn / card.atTurn / proposal.turn.
+  const dockOnlyRoster = {
+    ...roster,
+    ready: true,
+    btwCards: {
+      // anchorSeq: 999 does not fall inside closed turn 1 (seq 1..3), so tailCards renders nothing on turn 1.
+      self: [{ id: 'btw-dock', partId: 'self', anchorSeq: 999, turn: 1, atTurn: 1, status: 'done', question: 'Q', answer: 'A' }],
+    },
+    learning: {
+      // Non-finite `at` places the proposal on the dock in proposalPlacement, never on turn 1.
+      self: [{ id: 'learn-dock', botId: 'self', at: null, turn: 1, name: 'dock-tip' }],
+    },
+    learningSettled: {
+      // Settled proposal before turn 1 ended (`end.time: 1020`) renders nowhere (`kind: 'none'`).
+      self: [{ id: 'learn-none', botId: 'self', at: 500, settledAt: 600, outcome: 'declined', turn: 1, name: 'old-tip' }],
+    },
+  }
+  assert.equal(
+    visibleTurnTailSet(makeTurnRows(), dockOnlyRoster, 'self'),
+    null,
+    'when turns.size > 0, unplaced BTW/Learning cards must not fall back to explicit turn metadata',
+  )
 })
 
 test('unified disclosure polish: eager Collapse CSS, Escape collapse on EventGroup, DeepViewRow Collapse, and non-redundant clockTitle', () => {

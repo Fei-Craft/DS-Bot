@@ -81457,25 +81457,21 @@ function visibleTurnTailSet(rows2, roster, sessionId, knownTurns = null) {
   for (const card of btwCards) {
     if (turns2.size > 0) {
       const owner = owningTurn(card, turns2);
-      if (owner !== void 0) {
-        if (owner.end !== void 0 && Number.isInteger(owner.turn)) visible.add(owner.turn);
-        continue;
-      }
+      if (owner && owner.end !== void 0 && Number.isInteger(owner.turn)) visible.add(owner.turn);
+      continue;
     }
     const explicitTurn = Number.isInteger(card.turn) ? card.turn : Number.isInteger(card.atTurn) ? card.atTurn : void 0;
     if (explicitTurn !== void 0) visible.add(explicitTurn);
-    else if (turns2.size === 0) return "all";
+    else return "all";
   }
   for (const proposal of learningCards) {
     if (turns2.size > 0) {
       const targetTurn = learningProposalTurn(proposal, turns2);
-      if (targetTurn !== void 0) {
-        visible.add(targetTurn);
-        continue;
-      }
+      if (targetTurn !== void 0) visible.add(targetTurn);
+      continue;
     }
     if (Number.isInteger(proposal?.turn)) visible.add(proposal.turn);
-    else if (turns2.size === 0) return "all";
+    else return "all";
   }
   return visible.size > 0 ? visible : null;
 }

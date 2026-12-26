@@ -1609,11 +1609,17 @@ function turnFactsSignature(facts) {
   return parts.join('|')
 }
 
+const baseTurnTailKey = key => (
+  typeof key === 'string' && key.startsWith('turn-tail:')
+    ? key.replace(/:(?:btw|learning)$/, '')
+    : key
+)
+
 const TurnTailRow = memo(function TurnTailRow({ row, sessionId, useRoster, actions, rowKey }) {
   if (typeof actions?.turnFacts !== 'function' || typeof actions?.watchTurns !== 'function') return null
   return h(Fragment, null,
-    h(BtwTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions, rowKey }),
-    h(LearningTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions, rowKey }))
+    h(BtwTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions, rowKey: rowKey ? `${rowKey}:btw` : undefined }),
+    h(LearningTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions, rowKey: rowKey ? `${rowKey}:learning` : undefined }))
 })
 
 const EMPTY_SPEAKERS = new Set()
@@ -2086,7 +2092,6 @@ function anchorIdentityOf(el) {
   const rowKey = el.getAttribute?.('data-bt-vrow') || el.getAttribute?.('data-bt-row-key') || undefined
   const rowSession = el.getAttribute?.('data-bt-row-session')
     || el.closest?.('[data-bt-row-session]')?.getAttribute?.('data-bt-row-session')
-    || el.closest?.('[data-bt-part-session]')?.getAttribute?.('data-bt-part-session')
     || undefined
   const msgEl = el.hasAttribute?.('data-bt-message-id') ? el : el.querySelector?.('[data-bt-message-id]')
   const msgKey = msgEl?.getAttribute?.('data-bt-message-id') || undefined
@@ -2132,7 +2137,8 @@ function resolveAnchorTarget(anchor, scroller) {
     el = findMatchingAnchorNode(root, 'data-bt-row-key', anchor.rowKey, 'data-bt-row-session', anchor.rowSession)
   }
   if (!el && anchor.rowKey) {
-    el = findMatchingAnchorNode(root, 'data-bt-vrow', anchor.rowKey, 'data-bt-row-session', anchor.rowSession)
+    const baseKey = baseTurnTailKey(anchor.rowKey)
+    el = findMatchingAnchorNode(root, 'data-bt-vrow', baseKey, 'data-bt-row-session', anchor.rowSession)
       ?? findMatchingAnchorNode(root, 'data-bt-row-key', anchor.rowKey, 'data-bt-row-session', anchor.rowSession)
   }
   if (!el && anchor.msgKey) {
@@ -2145,7 +2151,8 @@ function resolveAnchorTarget(anchor, scroller) {
 function findCommittedIndexByAnchor(rows, anchor, sessionId) {
   if (!anchor || !Array.isArray(rows)) return -1
   if (anchor.rowKey && (!anchor.rowSession || anchor.rowSession === sessionId)) {
-    const idx = rows.findIndex(row => row.key === anchor.rowKey)
+    const baseKey = baseTurnTailKey(anchor.rowKey)
+    const idx = rows.findIndex(row => row.key === anchor.rowKey || row.key === baseKey)
     if (idx >= 0) return idx
   }
   if (anchor.msgKey && (!anchor.msgSession || anchor.msgSession === sessionId)) {
@@ -2859,7 +2866,8 @@ export function SessionTranscript({
     if (anchor.kind === 'vrow') {
       const expectedSession = anchor.rowSession || anchor.msgSession
       if (expectedSession && expectedSession !== sessionId) return null
-      index = displayCommitted.findIndex(row => row.key === anchor.key)
+      const baseKey = baseTurnTailKey(anchor.key)
+      index = displayCommitted.findIndex(row => row.key === anchor.key || row.key === baseKey)
     } else if (anchor.kind === 'msg') {
       if (anchor.session && anchor.session !== sessionId) return null
       index = displayCommitted.findIndex(row => (
@@ -2886,11 +2894,11 @@ export function SessionTranscript({
     restorePendingRef.current = false
   }
   resolveRestoreAnchor.syncViewport = () => {
+    restorePendingRef.current = false
     if (!virtualActive) return
     const scroller = scrollerRef?.current
     const flow = scroller?.querySelector?.('[data-bt-flow]')
     if (!scroller || !flow || scroller.clientHeight === 0 || scroller.clientWidth === 0) return
-    restorePendingRef.current = false
     const curTop = scroller.scrollTop || 0
     lastVisibleTopRef.current = { sessionId, top: curTop }
     syncViewportMetrics(

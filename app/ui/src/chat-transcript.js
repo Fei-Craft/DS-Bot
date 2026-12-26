@@ -77,14 +77,18 @@ const anchorSessionOf = anchor => (
   anchor?.kind === 'msg' ? anchor.session : (anchor?.rowSession ?? anchor?.msgSession)
 )
 
+const baseTurnTailKey = key => (
+  typeof key === 'string' && key.startsWith('turn-tail:')
+    ? key.replace(/:(?:btw|learning)$/, '')
+    : key
+)
+
 function rowSessionOf(el) {
   if (!el) return undefined
   const own = el.getAttribute?.('data-bt-row-session')
   if (own) return own
   const fromRowAncestor = el.closest?.('[data-bt-row-session]')?.getAttribute?.('data-bt-row-session')
   if (fromRowAncestor) return fromRowAncestor
-  const fromPartAncestor = el.closest?.('[data-bt-part-session]')?.getAttribute?.('data-bt-part-session')
-  if (fromPartAncestor) return fromPartAncestor
   return el.querySelector?.('[data-bt-row-session]')?.getAttribute?.('data-bt-row-session') || undefined
 }
 
@@ -183,10 +187,12 @@ export function findAnchorElement(root, anchor) {
     return true
   }
   const attr = anchor.kind === 'vrow' ? 'data-bt-vrow' : 'data-bt-message-id'
+  const baseKey = anchor.kind === 'vrow' ? baseTurnTailKey(anchor.key) : anchor.key
   const elements = root.querySelectorAll(`[${attr}]`)
   for (let i = 0; i < elements.length; i += 1) {
     const el = elements[i]
-    if (el.getAttribute(attr) !== anchor.key) continue
+    const elKey = el.getAttribute(attr)
+    if (elKey !== anchor.key && !(anchor.kind === 'vrow' && elKey === baseKey)) continue
     if (anchor.kind === 'msg' && anchor.session && el.getAttribute('data-bt-message-session') !== anchor.session) continue
     if (anchor.kind === 'vrow' && !matchesRowSession(el)) continue
     if (typeof el.getBoundingClientRect !== 'function' || el.getBoundingClientRect().height > 0) return el
@@ -201,7 +207,8 @@ export function findAnchorElement(root, anchor) {
     const rowElements = root.querySelectorAll('[data-bt-row-key]')
     for (let i = 0; i < rowElements.length; i += 1) {
       const el = rowElements[i]
-      if (el.getAttribute('data-bt-row-key') !== anchor.key) continue
+      const elKey = el.getAttribute('data-bt-row-key')
+      if (elKey !== anchor.key && baseTurnTailKey(elKey) !== anchor.key) continue
       if (elements.length > 0) {
         const parentVrow = el.closest?.('[data-bt-vrow]')
         if (parentVrow && !parentVrow.querySelector?.('.bt-earlier')) continue
@@ -1070,20 +1077,26 @@ export const Transcript = memo(function Transcript({
       restoreSettleRafRef.current = 0
     }
   }
-  const clearPendingRestore = () => {
+  const clearPendingRestore = ({ syncViewport = true } = {}) => {
     cancelRestoreSettle()
-    resolveAnchorRef.current?.clearRestorePending?.()
     const prev = pendingRestoreRef.current
-    if (!prev) return
+    if (!prev) {
+      resolveAnchorRef.current?.clearRestorePending?.()
+      return false
+    }
     pendingRestoreRef.current = null
+    if (syncViewport) resolveAnchorRef.current?.syncViewport?.()
+    else resolveAnchorRef.current?.clearRestorePending?.()
     const s = anchorSessionOf(prev.anchor)
     if (s && s !== dmDisplaySessionIdRef.current) setRestoreCleared(n => n + 1)
+    return true
   }
   const breakFollow = useCallback((target) => {
     const node = scrollerRef.current
     if (!node || (target && isInsideNestedScrollable(target, node))) return
     // A wheel gesture can precede the first snapshot, while the scroller is still empty.
-    if (pendingRestoreRef.current) clearPendingRestore()
+    let cancelledRestore = false
+    if (pendingRestoreRef.current) cancelledRestore = clearPendingRestore()
     else if ((node.scrollHeight ?? 0) <= (node.clientHeight ?? 0) + 1) return
     wasHiddenRef.current = false
     smoothScrollRef.current = null
@@ -1104,7 +1117,11 @@ export const Transcript = memo(function Transcript({
       && node.clientHeight > 0
       && node.clientWidth > 0
     ) {
-      saveSnap(false, node.scrollTop ?? 0, captureScrollAnchor(node))
+      // When cancelling an active pending restore while still at scrollTop <= 1, the pre-sync
+      // blank `topSpacer` remains in DOM until `syncViewport()` commits; omit the pre-sync
+      // anchor so the snapshot is never poisoned by a row sitting below the stale spacer.
+      const anchor = cancelledRestore && (node.scrollTop ?? 0) <= 1 ? null : captureScrollAnchor(node)
+      saveSnap(false, node.scrollTop ?? 0, anchor)
     }
     setFollowing(prev => (prev ? false : prev))
   }, [scrollerRef])
@@ -1227,7 +1244,7 @@ export const Transcript = memo(function Transcript({
     transcriptRef.current = {
       followBottom() {
         stopJumpCentering.current?.()
-        clearPendingRestore()
+        clearPendingRestore({ syncViewport: false })
         localInteractUntilRef.current = 0
         localDisclosureUntilRef.current = 0
         compactRevealRef.current = null
@@ -1242,7 +1259,7 @@ export const Transcript = memo(function Transcript({
       },
       resetFollow({ preserveCache = false } = {}) {
         stopJumpCentering.current?.()
-        clearPendingRestore()
+        clearPendingRestore({ syncViewport: false })
         localInteractUntilRef.current = 0
         localDisclosureUntilRef.current = 0
         compactRevealRef.current = null
@@ -1363,7 +1380,7 @@ export const Transcript = memo(function Transcript({
     if (!(node.clientHeight > 0) || deferHeadRef.current || !contentMatches) return 'pending'
     const end = scrollEnd(node)
     const finishPending = (fallbackAnchor = null) => {
-      clearPendingRestore()
+      clearPendingRestore({ syncViewport: false })
       if (!follow.current) saveSnap(false, node.scrollTop ?? 0, captureScrollAnchor(node) ?? fallbackAnchor)
     }
     if (target.anchor) {
@@ -1452,7 +1469,7 @@ export const Transcript = memo(function Transcript({
       || prev.viewedSessionId !== viewedSessionId
       || (prev.pending !== pending && (pending?.length ?? 0) > 0)
     )
-    if (prev !== null && prev.pending !== pending && (pending?.length ?? 0) > 0) clearPendingRestore()
+    if (prev !== null && prev.pending !== pending && (pending?.length ?? 0) > 0) clearPendingRestore({ syncViewport: false })
     const disclosureActive = Date.now() < localDisclosureUntilRef.current
     const tailActivityChanged = sessionOrSendChanged || (prev !== null && !disclosureActive && (
       prev.contentRevision !== contentRevision
@@ -1782,7 +1799,7 @@ export const Transcript = memo(function Transcript({
 
   const scrollToBottom = () => {
     stopJumpCentering.current?.()
-    clearPendingRestore()
+    clearPendingRestore({ syncViewport: false })
     localInteractUntilRef.current = 0
     localDisclosureUntilRef.current = 0
     compactRevealRef.current = null
@@ -2147,9 +2164,38 @@ export const Transcript = memo(function Transcript({
         pinTail(node)
       }
       if (!deferHeadRef.current) maybeAutoFillRef.current?.()
+    } else if (
+      alreadyAnchored
+      && contentMatches
+      && !wasHiddenRef.current
+      && !viewingSubagentRef.current
+      && pendingRestoreRef.current === null
+      && activeSessionId
+      && activeSessionId === activeSessionIdRef.current
+      && node.clientHeight > 0
+      && node.clientWidth > 0
+    ) {
+      // After a virtualized slice slides across a blank spacer (large jump or post-cancel
+      // `syncViewport()`), replace any missing or below-viewport fallback anchor with the
+      // newly mounted visible row.
+      const curTop = node.scrollTop ?? 0
+      const snap = lastVisibleSnapshotRef.current?.sessionId === activeSessionId ? lastVisibleSnapshotRef.current : null
+      const existing = scrollPositionCache.get(activeSessionId)
+      const needsRefresh = entry => entry?.atBottom === false
+        && Math.abs(entry.scrollTop - curTop) <= 1
+        && (!entry.anchor || entry.anchor.offset >= node.clientHeight)
+      if (needsRefresh(snap) || needsRefresh(existing)) {
+        const anchor = captureScrollAnchor(node)
+        if (anchor && anchor.offset < node.clientHeight) {
+          saveSnap(false, curTop, anchor)
+          if (needsRefresh(existing)) {
+            rememberScrollPosition(activeSessionId, { atBottom: false, scrollTop: curTop, anchor })
+          }
+        }
+      }
     }
     return false
-  }, [scrollerRef, messageJump, pinTail, restorePosition, isRoom])
+  }, [scrollerRef, messageJump, pinTail, restorePosition, isRoom, activeSessionId, contentMatches])
   const onProgrammaticScroll = useCallback((delta) => {
     const node = scrollerRef.current
     if (!node || !Number.isFinite(delta) || delta === 0) return

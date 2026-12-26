@@ -181,25 +181,21 @@ export function visibleTurnTailSet(rows, roster, sessionId, knownTurns = null) {
   for (const card of btwCards) {
     if (turns.size > 0) {
       const owner = owningTurn(card, turns)
-      if (owner !== undefined) {
-        if (owner.end !== undefined && Number.isInteger(owner.turn)) visible.add(owner.turn)
-        continue
-      }
+      if (owner && owner.end !== undefined && Number.isInteger(owner.turn)) visible.add(owner.turn)
+      continue
     }
     const explicitTurn = Number.isInteger(card.turn) ? card.turn : (Number.isInteger(card.atTurn) ? card.atTurn : undefined)
     if (explicitTurn !== undefined) visible.add(explicitTurn)
-    else if (turns.size === 0) return 'all'
+    else return 'all'
   }
   for (const proposal of learningCards) {
     if (turns.size > 0) {
       const targetTurn = learningProposalTurn(proposal, turns)
-      if (targetTurn !== undefined) {
-        visible.add(targetTurn)
-        continue
-      }
+      if (targetTurn !== undefined) visible.add(targetTurn)
+      continue
     }
     if (Number.isInteger(proposal?.turn)) visible.add(proposal.turn)
-    else if (turns.size === 0) return 'all'
+    else return 'all'
   }
   return visible.size > 0 ? visible : null
 }
