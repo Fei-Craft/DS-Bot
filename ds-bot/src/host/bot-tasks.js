@@ -2347,6 +2347,8 @@ export function install(rt) {
     return { retiredStateTasks, retiredCoordWorks }
   }
 
+  rt.onBeforeLockRelease?.(() => stopRetiringTasks())
+
   Object.assign(rt, {
     startTask: async () => { throw retiredError() },
     canMoveForeground: () => false,
@@ -2403,7 +2405,6 @@ export function install(rt) {
       }
     },
     retireTasks,
-    stopRetiringTasks,
     retireSettledTasksAfterIdle: () => {},
     onTaskEvent: () => () => {},
   })
