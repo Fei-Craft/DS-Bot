@@ -5342,3 +5342,76 @@ test('onPluginsStoreSync handles in-flight A->B->A reverts, mid-pass B->C edits,
   await recoverSync
   assert.ok(host2.rt.plugins.getActiveMount('plugin:mcp:startup-general-guard'), 'general plugin remounts after write access returns')
 })
+
+test('uninstalled retired dsh:dsh-ego-browser snapshot is removable while desired and disappears after switching to Bot Browser', async (t) => {
+  const legacySnapshot = {
+    id: 'dsh:dsh-ego-browser',
+    name: 'Ego Lite Browser',
+    description: 'Legacy retired browser snapshot',
+    category: 'browser',
+    slot: 'browser',
+    kind: 'dsh',
+    toolPrefixes: ['ego_'],
+    install: { packageName: 'dsh-ego-browser', spec: 'dsh-ego-browser' },
+  }
+  const makeState = () => ({
+    version: 1,
+    mainBotIds: ['bot-1'],
+    bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+    rooms: {},
+    plugins: {
+      slots: { browser: 'dsh:dsh-ego-browser' },
+      enabled: {},
+      offFor: {},
+      custom: {},
+      snapshots: { 'dsh:dsh-ego-browser': { ...legacySnapshot } },
+      sources: [],
+      knownPrefixes: {},
+      consent: {},
+    },
+  })
+
+  // Case 1: Switching away to Bot Browser clears the unavailable error and hides the retired ghost snapshot.
+  const s1 = startRuntime({
+    state: makeState(),
+    config: { browserPaneEnv: { DS_BOT_APP: '1' }, browserPaneIpc: { send() {} } },
+    services: { pluginManager: { async listBundles() { return [] } } },
+  })
+  t.after(s1.stop)
+  await s1.rt.load()
+  await s1.rt.reconcilePlugins()
+  const before = await s1.call('plugins-list', {})
+  assert.equal(before.ok, true)
+  assert.equal(before.value.slots.browser.status, 'unavailable')
+  assert.match(before.value.slots.browser.error, /Plugin "dsh-ego-browser" is not installed in this profile\./)
+  const ghostBefore = before.value.plugins.find(p => p.id === 'dsh:dsh-ego-browser')
+  assert.ok(ghostBefore, 'still visible while selected as desired slot so the user can inspect or remove it')
+  assert.equal(ghostBefore.installed, false)
+  assert.equal(ghostBefore.removable, true, 'orphaned non-catalog snapshot must be removable when uninstalled')
+
+  const switched = await s1.call('plugins-slot-set', { slot: 'browser', id: 'builtin:bot-browser' })
+  assert.equal(switched.ok, true)
+  assert.equal(switched.value.slots.browser.active, 'builtin:bot-browser')
+  assert.equal(switched.value.slots.browser.status, 'ready')
+  assert.equal(
+    switched.value.plugins.some(p => p.id === 'dsh:dsh-ego-browser'),
+    false,
+    'uninstalled retired snapshot must not linger as an unremovable ghost after switching away',
+  )
+
+  // Case 2: Removing the orphaned snapshot directly resets browser slot to built-in Bot Browser and deletes snapshot.
+  const s2 = startRuntime({
+    state: makeState(),
+    config: { browserPaneEnv: { DS_BOT_APP: '1' }, browserPaneIpc: { send() {} } },
+    services: { pluginManager: { async listBundles() { return [] } } },
+  })
+  t.after(s2.stop)
+  await s2.rt.load()
+  await s2.rt.reconcilePlugins()
+  const removed = await s2.call('plugins-remove', { id: 'dsh:dsh-ego-browser' })
+  assert.equal(removed.ok, true)
+  assert.equal(removed.value.slots.browser.active, 'builtin:bot-browser')
+  assert.equal(removed.value.slots.browser.status, 'ready')
+  assert.equal(s2.rt.state.plugins.snapshots['dsh:dsh-ego-browser'], undefined)
+  assert.equal(removed.value.plugins.some(p => p.id === 'dsh:dsh-ego-browser'), false)
+})

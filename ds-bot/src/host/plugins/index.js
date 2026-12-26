@@ -5706,6 +5706,10 @@ function oversizedConsentMessage(hashError) {
         ? (activeSlotTarget(slot) === entry.id || (nativeBacking && activeSlotTarget(slot) === nativeBacking.id))
         : (installed && (bundle?.enabled || (nativeBacking && activeMounts.has(`plugin:${nativeStateKey(nativeBacking)}`)))))
       const desired = slot ? slotDesired(slot) === entry.id : Boolean(bundle?.enabled)
+      const fromCatalog = catalogById.has(entry.id)
+      // A retired/removed catalog snapshot whose DSH bundle is no longer installed, active,
+      // desired, or pending restart must not linger in Discover as an unremovable ghost.
+      if (!entry.custom && !fromCatalog && !installed && !active && !desired && !pending) continue
       const desiredFailed = desired && (stat?.status === 'error' || stat?.status === 'unavailable')
       const status = pending
         ? 'restart-required'
@@ -5735,7 +5739,7 @@ function oversizedConsentMessage(hashError) {
         official: Boolean(bundle?.official),
         verified: !entry.custom && (entry.sourceId === 'official' || entry.sourceId === 'bundled') && entry.verified === true,
         featured: !entry.custom && (entry.sourceId === 'official' || entry.sourceId === 'bundled') && entry.featured === true,
-        removable: Boolean(bundle?.removable || entry.custom),
+        removable: Boolean(bundle?.removable || entry.custom || (!installed && !fromCatalog && own(store.snapshots, entry.id))),
         updatable: pkgName === RESERVED_CUA_BUNDLE ? false : Boolean(bundle?.updatable),
         supportsPerBot: slot === null && (
           cleanPrefixes(entry.toolPrefixes).length > 0

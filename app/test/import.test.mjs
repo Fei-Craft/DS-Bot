@@ -558,6 +558,71 @@ describe('importTeam', () => {
   test('does not replace a team that is there', async () => {
     await assert.rejects(importTeam({ from, to, workspace }), /already has a Bot team/u)
   })
+
+  test('strips profile-bound DSH bundle plugin state while preserving built-in and MCP plugin settings', async () => {
+    const pluginRoot = mkdtempSync(join(tmpdir(), 'ds-bot-app-import-plugins-'))
+    try {
+      const src = oldHome(join(pluginRoot, 'dsh-bundle'))
+      const teamWithDsh = {
+        ...TEAM,
+        plugins: {
+          slots: { browser: 'dsh:dsh-ego-browser', custom: 'mcp:custom-slot' },
+          slotPackages: { browser: { id: 'dsh:dsh-ego-browser', packageName: 'dsh-ego-browser' } },
+          enabled: { 'mcp:notes': true, 'dsh:ds-headbot': true },
+          offFor: { 'mcp:notes': ['session-b'] },
+          custom: {
+            'mcp:notes': { id: 'mcp:notes', kind: 'mcp', name: 'Notes' },
+            'dsh:custom-pkg': { id: 'dsh:custom-pkg', kind: 'dsh', name: 'Custom Pkg' },
+          },
+          snapshots: {
+            'dsh:dsh-ego-browser': { id: 'dsh:dsh-ego-browser', kind: 'dsh', slot: 'browser' },
+            'mcp:notes': { id: 'mcp:notes', kind: 'mcp', name: 'Notes' },
+          },
+          sources: [{ id: 'src-1', url: 'https://example.com/registry.json' }],
+          knownPrefixes: { 'dsh-ego-browser': ['ego_'] },
+          knownTools: { 'dsh-ego-browser': ['ego_open'] },
+          bundleTools: { 'dsh-ego-browser': ['ego_open'] },
+          consent: {
+            'dsh:dsh-ego-browser': { fingerprint: 'dsh-fp' },
+            'mcp:notes': { fingerprint: 'mcp-fp' },
+          },
+          managedBundles: { 'dsh-ego-browser': true },
+          customRegistries: { 'dsh-ego-browser': true },
+          trustedOfficialBundles: { 'dsh-ego-browser': { version: '1.0.0' } },
+        },
+      }
+      write(join(src, 'bot', 'state.json'), JSON.stringify(teamWithDsh))
+      const dest1 = newHome(join(pluginRoot, 'dsh-bundle'))
+      await importTeam({ from: src, to: dest1.to, workspace: dest1.workspace })
+      const imported1 = readJson(join(dest1.to, 'bot', 'state.json'))
+      assert.deepEqual(imported1.plugins.slots, { custom: 'mcp:custom-slot' })
+      assert.deepEqual(imported1.plugins.slotPackages, {})
+      assert.deepEqual(imported1.plugins.enabled, { 'mcp:notes': true })
+      assert.deepEqual(imported1.plugins.offFor, { 'mcp:notes': ['session-b'] })
+      assert.deepEqual(Object.keys(imported1.plugins.custom), ['mcp:notes', 'dsh:custom-pkg'])
+      assert.deepEqual(Object.keys(imported1.plugins.snapshots), ['mcp:notes'])
+      assert.deepEqual(imported1.plugins.sources, [{ id: 'src-1', url: 'https://example.com/registry.json' }])
+      assert.deepEqual(imported1.plugins.consent, { 'mcp:notes': { fingerprint: 'mcp-fp' } })
+      assert.deepEqual(imported1.plugins.managedBundles, {})
+      assert.deepEqual(imported1.plugins.customRegistries, {})
+      assert.deepEqual(imported1.plugins.trustedOfficialBundles, {})
+      assert.deepEqual(imported1.plugins.knownPrefixes, {})
+      assert.deepEqual(imported1.plugins.knownTools, {})
+      assert.deepEqual(imported1.plugins.bundleTools, {})
+
+      // Explicit `builtin:readonly` browser choice is preserved (never silently escalated).
+      const srcRo = oldHome(join(pluginRoot, 'readonly'))
+      write(join(srcRo, 'bot', 'state.json'), JSON.stringify({
+        ...TEAM,
+        plugins: { slots: { browser: 'builtin:readonly' } },
+      }))
+      const dest2 = newHome(join(pluginRoot, 'readonly'))
+      await importTeam({ from: srcRo, to: dest2.to, workspace: dest2.workspace })
+      assert.equal(readJson(join(dest2.to, 'bot', 'state.json')).plugins.slots.browser, 'builtin:readonly')
+    } finally {
+      rmSync(pluginRoot, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('a copy that stopped', () => {

@@ -1343,3 +1343,46 @@ test('raceWith clears its timeout cleanly on fast settlement and abort', async (
     globalThis.clearTimeout = origClearTimeout
   }
 })
+
+test('searching "fei" in Settings intent matches Theme, DS Headbot, and Feishu without leaking an unrelated browser slot error', async () => {
+  const brokenPluginsView = {
+    managerAvailable: true,
+    catalog: { fetchedAt: Date.now(), offline: false, errors: [{ sourceId: 'team', message: 'HTTP 502' }] },
+    sources: [],
+    slots: {
+      browser: {
+        active: 'builtin:readonly',
+        desired: 'dsh:dsh-ego-browser',
+        status: 'unavailable',
+        error: 'Plugin "dsh-ego-browser" is not installed in this profile.',
+        restartReason: null,
+      },
+    },
+    plugins: [
+      {
+        id: 'builtin:readonly', name: 'Read-only Browser', category: 'browser', slot: 'browser',
+        kind: 'builtin', installed: true, enabled: true, active: true, desired: false, status: 'ready', builtin: true,
+      },
+      {
+        id: 'builtin:bot-browser', name: 'Bot Browser', category: 'browser', slot: 'browser',
+        kind: 'builtin', installed: true, enabled: false, active: false, desired: false, status: 'inactive', builtin: true,
+      },
+      {
+        id: 'dsh:ds-headbot', name: 'DS Headbot', description: 'Multi-team manager with Feishu support',
+        category: 'productivity', slot: null, kind: 'dsh', installed: false, enabled: false, active: false,
+        status: 'unavailable', builtin: false, packageName: 'ds-headbot', installSpec: 'ds-headbot', tags: ['feishu'],
+      },
+    ],
+  }
+  const ui = await open({
+    roster: makeRoster({ im: { platforms: ['feishu'], connections: [] } }),
+    more: { pluginsList: async () => brokenPluginsView },
+  })
+  await ui.type('fei')
+  await ui.wait(220)
+  const items = ui.text('.bt-intent-item').join('\n')
+  assert.match(items, /DS Headbot/)
+  assert.match(items, /Feishu|Lark/)
+  assert.doesNotMatch(items, /dsh-ego-browser/, 'browser slot error must never leak into unrelated Settings intent plugin rows')
+  assert.doesNotMatch(items, /HTTP 502/, 'catalog sync warning must not leak into Settings intent plugin rows')
+})

@@ -1862,6 +1862,7 @@ var init_zh = __esm({
       "Search or enter address": "搜索或输入网址",
       "This page didn’t load": "页面没有加载出来",
       "Try again": "重试",
+      "Use Bot Browser": "使用 Bot Browser",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "在这里打开网页，{name} 就能和你一起读。登录状态和 cookie 只属于 {name}，其他 Bot 看不到。",
       "Only http and https addresses open here.": "这里只能打开 http 和 https 地址。",
       "The page crashed.": "页面崩溃了。",
@@ -3661,7 +3662,11 @@ var init_zh = __esm({
       [/^A theme needs a name and its light and dark colors$/, "这个主题缺少名称或浅色、深色的颜色"],
       [/^A theme needs a name$/, "主题需要一个名称"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "主题 $1.$2 必须是 #rrggbb 颜色"],
-      [/^You can keep at most (\d+) themes of your own$/, "自己的主题最多 $1 套"]
+      [/^You can keep at most (\d+) themes of your own$/, "自己的主题最多 $1 套"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "插件「$1」未安装在当前配置中。"],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "插件「$1」已在引擎插件中停用。"],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "插件「$1」尚未加载。"]
     ];
     LOCAL_AGENT_HOST_ERRORS = [
       [/^(.+?) did not switch to the model (.+?): ([\s\S]+?)(?:\.\s*Pick another model in the Bot's settings\.?)?$/, "$1 无法切换模型 $2：$3。请在 Bot 设置中更换模型"],
@@ -6105,6 +6110,7 @@ var init_ja = __esm({
       "Search or enter address": "検索またはアドレスを入力",
       "This page didn’t load": "このページを読み込めませんでした",
       "Try again": "再試行",
+      "Use Bot Browser": "Bot Browser を使用",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "ここでページを開くと、{name} と一緒に閲覧できます。ログイン状態や Cookie は {name} 専用で、他の Bot からは見えません。",
       "Only http and https addresses open here.": "ここでは http と https のアドレスのみ開けます。",
       "The page crashed.": "ページがクラッシュしました。",
@@ -8475,7 +8481,11 @@ var init_ja = __esm({
       [/^A theme needs a name and its light and dark colors$/, "テーマには名前とライト・ダークの色が必要です"],
       [/^A theme needs a name$/, "テーマには名前が必要です"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "テーマ $1.$2 は #rrggbb 形式の色にしてください"],
-      [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"]
+      [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "プラグイン「$1」はこのプロファイルにインストールされていません。"],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "プラグイン「$1」はエンジンプラグインで無効になっています。"],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "プラグイン「$1」はまだ読み込まれていません。"]
     ];
     DSH_JA = {
       "common": {
@@ -10881,6 +10891,7 @@ var init_ko = __esm({
       "Search or enter address": "검색 또는 주소 입력",
       "This page didn’t load": "페이지를 불러오지 못했습니다",
       "Try again": "재시도",
+      "Use Bot Browser": "Bot Browser 사용",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "여기서 웹페이지를 열면 {name}이(가) 함께 읽을 수 있습니다. 로그인 상태와 쿠키는 {name}에게만 유지되며 다른 Bot은 볼 수 없습니다.",
       "Only http and https addresses open here.": "여기서는 http 및 https 주소만 열 수 있습니다.",
       "The page crashed.": "페이지에 오류가 발생했습니다.",
@@ -13261,7 +13272,11 @@ var init_ko = __esm({
       [/^A theme needs a name and its light and dark colors$/, "테마에는 이름과 라이트·다크 색상이 필요합니다"],
       [/^A theme needs a name$/, "테마에는 이름이 필요합니다"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "테마 $1.$2 은(는) #rrggbb 색상이어야 합니다"],
-      [/^You can keep at most (\d+) themes of your own$/, "내 테마는 최대 $1개까지입니다"]
+      [/^You can keep at most (\d+) themes of your own$/, "내 테마는 최대 $1개까지입니다"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, '플러그인 "$1"이(가) 이 프로필에 설치되어 있지 않습니다.'],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, '플러그인 "$1"이(가) 엔진 플러그인에서 비활성화되어 있습니다.'],
+      [/^Plugin "(.+)" is not loaded yet\.$/, '플러그인 "$1"이(가) 아직 로드되지 않았습니다.']
     ];
     DSH_KO = {
       common: {
@@ -15667,6 +15682,7 @@ var init_es = __esm({
       "Search or enter address": "Buscar o introducir dirección",
       "This page didn’t load": "Esta página no se cargó",
       "Try again": "Intentar de nuevo",
+      "Use Bot Browser": "Usar Bot Browser",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "Abre una página aquí y {name} podrá leerla contigo. Los inicios de sesión y las cookies se quedan en {name}; otros Bots nunca los ven.",
       "Only http and https addresses open here.": "Aquí solo se abren direcciones http y https.",
       "The page crashed.": "La página falló.",
@@ -18047,7 +18063,11 @@ var init_es = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Un tema necesita un nombre y sus colores claros y oscuros"],
       [/^A theme needs a name$/, "Un tema necesita un nombre"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "El color $1.$2 del tema debe ser #rrggbb"],
-      [/^You can keep at most (\d+) themes of your own$/, "Puedes tener como máximo $1 temas propios"]
+      [/^You can keep at most (\d+) themes of your own$/, "Puedes tener como máximo $1 temas propios"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "El plugin «$1» no está instalado en este perfil."],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "El plugin «$1» está desactivado en Plugins del motor."],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "El plugin «$1» aún no se ha cargado."]
     ];
     DSH_ES = {
       common: {
@@ -20418,6 +20438,7 @@ var init_fr = __esm({
       "Search or enter address": "Rechercher ou saisir une adresse",
       "This page didn’t load": "Cette page ne s’est pas chargée",
       "Try again": "Réessayer",
+      "Use Bot Browser": "Utiliser Bot Browser",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "Ouvrez une page ici pour que {name} puisse la lire avec vous. Les identifiants et les cookies restent propres à {name} ; les autres Bots n’y ont jamais accès.",
       "Only http and https addresses open here.": "Seules les adresses http et https s’ouvrent ici.",
       "The page crashed.": "La page a planté.",
@@ -22788,7 +22809,11 @@ var init_fr = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Un thème a besoin d'un nom et de ses couleurs claires et sombres"],
       [/^A theme needs a name$/, "Un thème a besoin d'un nom"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "La couleur $1.$2 du thème doit être au format #rrggbb"],
-      [/^You can keep at most (\d+) themes of your own$/, "Vous pouvez garder au plus $1 thèmes à vous"]
+      [/^You can keep at most (\d+) themes of your own$/, "Vous pouvez garder au plus $1 thèmes à vous"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "L’extension « $1 » n’est pas installée dans ce profil."],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "L’extension « $1 » est désactivée dans Extensions du moteur."],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "L’extension « $1 » n’est pas encore chargée."]
     ];
     DSH_FR = {
       "common": {
@@ -25194,6 +25219,7 @@ var init_de = __esm({
       "Search or enter address": "Suchen oder Adresse eingeben",
       "This page didn’t load": "Diese Seite konnte nicht geladen werden",
       "Try again": "Erneut versuchen",
+      "Use Bot Browser": "Bot Browser verwenden",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "Öffne hier eine Webseite, damit {name} sie gemeinsam mit dir lesen kann. Anmeldungen und Cookies gehören nur {name}; andere Bots sehen sie nie.",
       "Only http and https addresses open here.": "Hier können nur http- und https-Adressen geöffnet werden.",
       "The page crashed.": "Die Seite ist abgestürzt.",
@@ -27574,7 +27600,11 @@ var init_de = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Ein Design braucht einen Namen und seine hellen und dunklen Farben"],
       [/^A theme needs a name$/, "Ein Design braucht einen Namen"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "Die Designfarbe $1.$2 muss eine #rrggbb-Farbe sein"],
-      [/^You can keep at most (\d+) themes of your own$/, "Du kannst höchstens $1 eigene Designs behalten"]
+      [/^You can keep at most (\d+) themes of your own$/, "Du kannst höchstens $1 eigene Designs behalten"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "Das Plugin „$1“ ist in diesem Profil nicht installiert."],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "Das Plugin „$1“ ist in den Engine-Plugins deaktiviert."],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "Das Plugin „$1“ wurde noch nicht geladen."]
     ];
     DSH_DE = {
       common: {
@@ -99689,7 +99719,7 @@ function PluginIcon({ plugin, size = 36 }) {
     "aria-hidden": true
   }, (0, import_react98.createElement)(PluginMark, { plugin }));
 }
-function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, toggleDisabled = false, onRetry = null, retryDisabled = false, onOpen }) {
+function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, toggleDisabled = false, onRetry = null, onUseBotBrowser = null, retryDisabled = false, onOpen }) {
   const fresh = useJustSwitched(isOff ? "off" : plugin?.id ?? "");
   if (!plugin) return null;
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
@@ -99749,12 +99779,22 @@ function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onT
       "div",
       { className: "bt-plg-stage-alert", role: "alert" },
       (0, import_react98.createElement)("span", { className: "bt-plg-stage-alert-text" }, slotError),
-      onRetry ? (0, import_react98.createElement)("button", {
-        type: "button",
-        className: "bt-soft bt-soft-sm",
-        disabled: retryDisabled,
-        onClick: onRetry
-      }, t("Try again")) : null
+      onUseBotBrowser || onRetry ? (0, import_react98.createElement)(
+        "div",
+        { className: "bt-plg-banner-actions" },
+        onUseBotBrowser ? (0, import_react98.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: retryDisabled,
+          onClick: onUseBotBrowser
+        }, t("Use Bot Browser")) : null,
+        onRetry ? (0, import_react98.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: retryDisabled,
+          onClick: onRetry
+        }, t("Try again")) : null
+      ) : null
     ) : null
   );
 }
@@ -100592,13 +100632,30 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     () => generalDiscover.filter((p) => !isRecommendedPlugin(p)),
     [generalDiscover]
   );
+  const onlyPlugin = only !== null ? plugins.find((entry) => entry.id === only) ?? null : null;
   const detailPlugin = subview?.plugin ? plugins.find((p) => p.id === subview.plugin) : null;
+  const focusedPlugin = detailPlugin ?? onlyPlugin;
   const inMainView = only === null && !detailPlugin && subview !== "add" && subview !== "installed";
   const showBrowserSection = (category === "all" || category === "browser") && browserList.length > 0;
   const stageShownInMain = inMainView && showBrowserSection && Boolean(stagePlugin) && !normalizedQuery && sourceFilter === "all";
   const browserSlotError = browserSlot?.status === "error" || browserSlot?.status === "unavailable" ? pluginErrorText(browserSlot.error || t("Active browser plugin failed to load.")) : null;
+  const canFallbackToBotBrowser = Boolean(
+    browserSlotError && botBrowserPlugin && !botBrowserPlugin.killed && botBrowserPlugin.status !== "unverifiable" && browserSlot?.desired && browserSlot.desired !== "builtin:bot-browser" && browserSlot.desired !== "builtin:readonly"
+  );
+  const handleUseBotBrowser = canFallbackToBotBrowser ? () => handleActivateSlot("browser", "builtin:bot-browser") : null;
+  const focusedMatchesBrowserSlot = Boolean(
+    focusedPlugin?.slot === "browser" && (focusedPlugin.id === browserSlot?.desired || !desiredBrowserPlugin && focusedPlugin.id === stagePlugin?.id)
+  );
+  const showSlotErrorBanner = Boolean(
+    browserSlotError && !stageShownInMain && (focusedPlugin ? focusedMatchesBrowserSlot : only === null && subview !== "add" && (subview === "installed" || category === "all" || category === "browser"))
+  );
+  const showRestartBanner = Boolean(
+    only === null ? hasPendingRestart : focusedPlugin?.status === "restart-required" || focusedPlugin?.slot === "browser" && browserSlot?.status === "restart-required" && browserSlot?.desired === focusedPlugin.id
+  );
+  const showReadOnlyBanner = Boolean(readOnly && only === null);
+  const showCatalogErrorsBanner = Boolean(catalogErrors.length > 0 && only === null && !detailPlugin);
   const banners = [
-    readOnly ? (0, import_react98.createElement)(
+    showReadOnlyBanner ? (0, import_react98.createElement)(
       "div",
       { key: "ro", className: "bt-plg-banner", "data-tone": "warn", role: "status" },
       (0, import_react98.createElement)("span", null, hostText(roster.readOnly))
@@ -100620,18 +100677,23 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         (0, import_react98.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleApproveBuilds }, t("Approve & install"))
       )
     ) : null,
-    browserSlotError && !stageShownInMain ? (0, import_react98.createElement)(
+    showSlotErrorBanner ? (0, import_react98.createElement)(
       "div",
-      { key: "slot-err", className: "bt-plg-banner", "data-tone": "error" },
+      { key: "slot-err", className: "bt-plg-banner", "data-tone": "error", role: "alert" },
       (0, import_react98.createElement)("span", null, browserSlotError),
-      (0, import_react98.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleRetry }, t("Try again"))
+      (0, import_react98.createElement)(
+        "div",
+        { className: "bt-plg-banner-actions" },
+        handleUseBotBrowser ? (0, import_react98.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleUseBotBrowser }, t("Use Bot Browser")) : null,
+        (0, import_react98.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleRetry }, t("Try again"))
+      )
     ) : null,
-    hasPendingRestart ? (0, import_react98.createElement)(
+    showRestartBanner ? (0, import_react98.createElement)(
       "div",
       { key: "restart", className: "bt-plg-banner", "data-tone": "warn" },
-      (0, import_react98.createElement)("span", null, browserSlot?.status === "restart-required" ? t("Restart DS Bot to finish loading the selected browser plugin.") : t("Restart DS Bot to finish applying plugin changes."))
+      (0, import_react98.createElement)("span", null, browserSlot?.status === "restart-required" && (only === null || focusedPlugin?.slot === "browser") ? t("Restart DS Bot to finish loading the selected browser plugin.") : t("Restart DS Bot to finish applying plugin changes."))
     ) : null,
-    catalogErrors.length > 0 ? (0, import_react98.createElement)(
+    showCatalogErrorsBanner ? (0, import_react98.createElement)(
       "div",
       { key: "cat-err", className: "bt-plg-banner", "data-tone": "warn" },
       (0, import_react98.createElement)("span", null, t("Catalog sync failed: {details}", { details: catalogErrors.map((e) => `${e.sourceId}: ${e.message}`).join("; ") }))
@@ -100870,6 +100932,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           onToggle: !stagePlugin.killed && stagePlugin.status !== "unverifiable" && !stagePlugin.consentRequired && (stagePlugin.id === "builtin:bot-browser" || !stageIsOff) ? handleToggle : null,
           toggleDisabled: readOnly || busyId !== null,
           onRetry: handleRetry,
+          onUseBotBrowser: handleUseBotBrowser,
           retryDisabled: readOnly || busyId !== null,
           onOpen: (id) => setSubview({ plugin: id })
         }) : null,

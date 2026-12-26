@@ -446,6 +446,53 @@ export async function importTeam({ from, to, workspace, profile, dsh, currentVer
   }
 }
 
+// DSH npm bundles live in the old DSH home's profile and are not copied into the desktop app's
+// isolated profile. Drop bundle-specific slot selections, caches and provenance so an imported
+// team does not wake up broken on a bundle that is not installed here, while preserving built-in
+// choices (including an explicit `builtin:readonly` opt-out), MCP plugins, custom entries and
+// registry sources.
+function stripProfilePlugins(team) {
+  const plugins = team?.plugins
+  if (!plugins || typeof plugins !== 'object' || Array.isArray(plugins)) return
+  const custom = plugins.custom && typeof plugins.custom === 'object' && !Array.isArray(plugins.custom) ? plugins.custom : {}
+  const snapshots = plugins.snapshots && typeof plugins.snapshots === 'object' && !Array.isArray(plugins.snapshots) ? plugins.snapshots : {}
+  const mcpSnapshotIds = new Set(
+    Object.entries(snapshots).filter(([, snap]) => snap?.kind === 'mcp').map(([id]) => id),
+  )
+  const isPortableMcpId = (id) => {
+    if (typeof id !== 'string') return false
+    const customKind = Object.hasOwn(custom, id) ? custom[id]?.kind : undefined
+    if (customKind === 'dsh') return false
+    return id.startsWith('mcp:') || customKind === 'mcp' || mcpSnapshotIds.has(id)
+  }
+  const isPortableSlotTarget = id => typeof id === 'string' && (id.startsWith('builtin:') || isPortableMcpId(id))
+
+  if (plugins.slots && typeof plugins.slots === 'object' && !Array.isArray(plugins.slots)) {
+    for (const [slot, target] of Object.entries(plugins.slots)) {
+      if (!isPortableSlotTarget(target)) delete plugins.slots[slot]
+    }
+  }
+  if (Object.hasOwn(plugins, 'slotPackages')) plugins.slotPackages = {}
+  if (plugins.snapshots && typeof plugins.snapshots === 'object' && !Array.isArray(plugins.snapshots)) {
+    for (const [id, snap] of Object.entries(plugins.snapshots)) {
+      if (snap?.kind !== 'mcp') delete plugins.snapshots[id]
+    }
+  }
+  if (plugins.enabled && typeof plugins.enabled === 'object' && !Array.isArray(plugins.enabled)) {
+    for (const id of Object.keys(plugins.enabled)) {
+      if (!isPortableMcpId(id)) delete plugins.enabled[id]
+    }
+  }
+  if (plugins.consent && typeof plugins.consent === 'object' && !Array.isArray(plugins.consent)) {
+    for (const id of Object.keys(plugins.consent)) {
+      if (!isPortableMcpId(id)) delete plugins.consent[id]
+    }
+  }
+  for (const key of ['managedBundles', 'trustedOfficialBundles', 'customRegistries', 'knownPrefixes', 'knownTools', 'bundleTools']) {
+    if (Object.hasOwn(plugins, key)) plugins[key] = {}
+  }
+}
+
 async function copyThroughStage({ found, from, to, workspace, profile, dsh, currentVersion, signal, stage, leaveRegenerable, skipWork, seen }) {
   const oldBot = join(from, 'bot')
   signal?.throwIfAborted()
@@ -455,6 +502,7 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
   // to a fresh part, so they would go on working in the old team folder in the user's DSH home.
   delete team.workspaceId
   team.agents = {}
+  stripProfilePlugins(team)
   // First-time import into the desktop app is not an in-place upgrade; seed the current app
   // version on the staged copy so the first launch does not pop an unexpected "What's new" dialog.
   if (typeof currentVersion === 'string' && currentVersion.trim() !== '') {

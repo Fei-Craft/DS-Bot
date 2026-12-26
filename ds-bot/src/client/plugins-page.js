@@ -187,7 +187,7 @@ function PluginIcon({ plugin, size = 36 }) {
   }, h(PluginMark, { plugin }))
 }
 
-function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, toggleDisabled = false, onRetry = null, retryDisabled = false, onOpen }) {
+function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, toggleDisabled = false, onRetry = null, onUseBotBrowser = null, retryDisabled = false, onOpen }) {
   const fresh = useJustSwitched(isOff ? 'off' : (plugin?.id ?? ''))
   if (!plugin) return null
   const name = localizedField(plugin, 'name') || plugin.name || plugin.id
@@ -238,12 +238,19 @@ function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onT
       })) : null),
   slotError ? h('div', { className: 'bt-plg-stage-alert', role: 'alert' },
     h('span', { className: 'bt-plg-stage-alert-text' }, slotError),
-    onRetry ? h('button', {
-      type: 'button',
-      className: 'bt-soft bt-soft-sm',
-      disabled: retryDisabled,
-      onClick: onRetry,
-    }, t('Try again')) : null) : null)
+    (onUseBotBrowser || onRetry) ? h('div', { className: 'bt-plg-banner-actions' },
+      onUseBotBrowser ? h('button', {
+        type: 'button',
+        className: 'bt-soft bt-soft-sm',
+        disabled: retryDisabled,
+        onClick: onUseBotBrowser,
+      }, t('Use Bot Browser')) : null,
+      onRetry ? h('button', {
+        type: 'button',
+        className: 'bt-soft bt-soft-sm',
+        disabled: retryDisabled,
+        onClick: onRetry,
+      }, t('Try again')) : null) : null) : null)
 }
 
 function RefreshGlyph({ spinning }) {
@@ -1035,16 +1042,49 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
     [generalDiscover],
   )
 
+  const onlyPlugin = only !== null ? plugins.find(entry => entry.id === only) ?? null : null
   const detailPlugin = subview?.plugin ? plugins.find(p => p.id === subview.plugin) : null
+  const focusedPlugin = detailPlugin ?? onlyPlugin
   const inMainView = only === null && !detailPlugin && subview !== 'add' && subview !== 'installed'
   const showBrowserSection = (category === 'all' || category === 'browser') && browserList.length > 0
   const stageShownInMain = inMainView && showBrowserSection && Boolean(stagePlugin) && !normalizedQuery && sourceFilter === 'all'
   const browserSlotError = browserSlot?.status === 'error' || browserSlot?.status === 'unavailable'
     ? pluginErrorText(browserSlot.error || t('Active browser plugin failed to load.'))
     : null
+  const canFallbackToBotBrowser = Boolean(
+    browserSlotError
+    && botBrowserPlugin
+    && !botBrowserPlugin.killed
+    && botBrowserPlugin.status !== 'unverifiable'
+    && browserSlot?.desired
+    && browserSlot.desired !== 'builtin:bot-browser'
+    && browserSlot.desired !== 'builtin:readonly',
+  )
+  const handleUseBotBrowser = canFallbackToBotBrowser
+    ? () => handleActivateSlot('browser', 'builtin:bot-browser')
+    : null
+  const focusedMatchesBrowserSlot = Boolean(
+    focusedPlugin?.slot === 'browser'
+    && (focusedPlugin.id === browserSlot?.desired || (!desiredBrowserPlugin && focusedPlugin.id === stagePlugin?.id)),
+  )
+  const showSlotErrorBanner = Boolean(
+    browserSlotError
+    && !stageShownInMain
+    && (focusedPlugin
+      ? focusedMatchesBrowserSlot
+      : (only === null && subview !== 'add' && (subview === 'installed' || category === 'all' || category === 'browser'))),
+  )
+  const showRestartBanner = Boolean(
+    only === null
+      ? hasPendingRestart
+      : (focusedPlugin?.status === 'restart-required'
+        || (focusedPlugin?.slot === 'browser' && browserSlot?.status === 'restart-required' && browserSlot?.desired === focusedPlugin.id)),
+  )
+  const showReadOnlyBanner = Boolean(readOnly && only === null)
+  const showCatalogErrorsBanner = Boolean(catalogErrors.length > 0 && only === null && !detailPlugin)
 
   const banners = [
-    readOnly ? h('div', { key: 'ro', className: 'bt-plg-banner', 'data-tone': 'warn', role: 'status' },
+    showReadOnlyBanner ? h('div', { key: 'ro', className: 'bt-plg-banner', 'data-tone': 'warn', role: 'status' },
       h('span', null, hostText(roster.readOnly))) : null,
     error ? h('div', { key: 'err', className: 'bt-plg-banner', 'data-tone': 'error', role: 'alert' },
       h('span', null, pluginErrorText(error)),
@@ -1054,14 +1094,16 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
       h('div', { className: 'bt-plg-banner-actions' },
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busyId !== null, onClick: () => setPendingApproval(null) }, t('Cancel')),
         h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: readOnly || busyId !== null, onClick: handleApproveBuilds }, t('Approve & install')))) : null,
-    browserSlotError && !stageShownInMain ? h('div', { key: 'slot-err', className: 'bt-plg-banner', 'data-tone': 'error' },
+    showSlotErrorBanner ? h('div', { key: 'slot-err', className: 'bt-plg-banner', 'data-tone': 'error', role: 'alert' },
       h('span', null, browserSlotError),
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly || busyId !== null, onClick: handleRetry }, t('Try again'))) : null,
-    hasPendingRestart ? h('div', { key: 'restart', className: 'bt-plg-banner', 'data-tone': 'warn' },
-      h('span', null, browserSlot?.status === 'restart-required'
+      h('div', { className: 'bt-plg-banner-actions' },
+        handleUseBotBrowser ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly || busyId !== null, onClick: handleUseBotBrowser }, t('Use Bot Browser')) : null,
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly || busyId !== null, onClick: handleRetry }, t('Try again')))) : null,
+    showRestartBanner ? h('div', { key: 'restart', className: 'bt-plg-banner', 'data-tone': 'warn' },
+      h('span', null, browserSlot?.status === 'restart-required' && (only === null || focusedPlugin?.slot === 'browser')
         ? t('Restart DS Bot to finish loading the selected browser plugin.')
         : t('Restart DS Bot to finish applying plugin changes.'))) : null,
-    catalogErrors.length > 0 ? h('div', { key: 'cat-err', className: 'bt-plg-banner', 'data-tone': 'warn' },
+    showCatalogErrorsBanner ? h('div', { key: 'cat-err', className: 'bt-plg-banner', 'data-tone': 'warn' },
       h('span', null, t('Catalog sync failed: {details}', { details: catalogErrors.map(e => `${e.sourceId}: ${e.message}`).join('; ') }))) : null,
   ].filter(Boolean)
 
@@ -1234,6 +1276,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
             onToggle: !stagePlugin.killed && stagePlugin.status !== 'unverifiable' && !stagePlugin.consentRequired && (stagePlugin.id === 'builtin:bot-browser' || !stageIsOff) ? handleToggle : null,
             toggleDisabled: readOnly || busyId !== null,
             onRetry: handleRetry,
+            onUseBotBrowser: handleUseBotBrowser,
             retryDisabled: readOnly || busyId !== null,
             onOpen: id => setSubview({ plugin: id }),
           }) : null,
