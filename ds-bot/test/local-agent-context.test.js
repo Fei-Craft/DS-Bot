@@ -1097,6 +1097,7 @@ for (const scenario of ['pre-wire', 'note', 'queued']) {
         const result = send(...args)
         if (live.queue.length) {
           drop()
+          live.pendingContext.push({ kind: 'ds-bot-own-memory', text: 'NEW_MEMORY' })
           live.push({ type: 'done', reason: 'stop' })
         }
         return result
@@ -1124,6 +1125,8 @@ for (const scenario of ['pre-wire', 'note', 'queued']) {
     if (scenario === 'queued') {
       assert.match(prompts[1], /KEEP_CONTEXT[\s\S]*followup/)
       assert.doesNotMatch(prompts[1], /OLD_MEMORY/)
+      assert.equal(prompts[1].split('NEW_MEMORY').length, 2)
+      assert.doesNotMatch(prompts[2], /NEW_MEMORY/)
     }
     assert.deepEqual(prompts.map(text => text.split('TEAM_MARKER').length - 1), scenario === 'note' ? [1, 0, 1] : [1, 1, 0])
     assert.equal(after, scenario === 'note' ? undefined : hash)

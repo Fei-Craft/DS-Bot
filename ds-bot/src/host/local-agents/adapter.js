@@ -1307,7 +1307,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             // increments session.promptSeq after beforeDispatch(true).
             live.lastContextSample.inferredPromptSeq = live.engineSession?.promptSeq ?? deferred.promptSeq ?? 0
           }
-          this.recordCompletedCompaction(live, deferred.sentPromptHash)
+          this.recordCompletedCompaction(live, { inferred: deferred.trough !== undefined, sentPromptHash: deferred.sentPromptHash })
         } else if (hadFlushed) {
           live.contextDirty = false
           this.deps.saveRecord(live.sessionId, this.recordOf(live))
@@ -1724,7 +1724,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             live.lastContextSample.inferredTrough = used
             live.lastContextSample.inferredPromptSeq = promptSeq
           }
-          return this.recordCompletedCompaction(live)
+          return this.recordCompletedCompaction(live, { inferred: true })
         }
       }
       const rollback = live.deferredInferredCompaction ?? live.compacting?.rollback
@@ -1791,13 +1791,15 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
   }
 
-  recordCompletedCompaction(live, sentPromptHash) {
+  recordCompletedCompaction(live, { inferred = false, sentPromptHash } = {}) {
     live.compactions += 1
     // An ACP agent read the team instructions as a prompt, which a compaction may
     // have condensed away. Keep the hash only if we already refreshed them on the wire.
     if (live.spec.kind === 'acp') {
       live.promptHash = sentPromptHash
-      refreshQueuedAcpPrompts(live)
+      // Explicit completion after approval keeps the queued follow-up as
+      // authored. Its missing hash still requests a refresh on the next turn.
+      if (inferred) refreshQueuedAcpPrompts(live)
     }
     // Drop pre-compaction memory updates/snapshots from pendingContext; the next
     // step in the new epoch injects fresh full own+group memory snapshots.
@@ -5507,6 +5509,16 @@ export class LocalAgentAdapter extends LlmAdapter {
                 live.forkFallbackContext = undefined
               }
             }
+            if (next.acpPrompt?.refreshed) {
+              // The new epoch may have staged memory since the drop. Transfer
+              // it with the prompt so an unread rollback restores it as well.
+              const fresh = live.pendingContext.filter(isMemoryContext)
+              if (fresh.length) {
+                live.pendingContext = live.pendingContext.filter(item => !isMemoryContext(item))
+                next.flushedContext = [...(next.flushedContext ?? []), ...fresh]
+                renderQueuedAcpPrompt(next)
+              }
+            }
             const nextPromptHash = next.delivery?.promptHash ?? next.promptHash
             void this.sendInput(live, next.blocks, options.signal, options.reasoningEffort, undefined, next.flushedContext, {
               fromDrain: true,
@@ -7186,6 +7198,18 @@ const updatedInstructions = instructions => ({
   type: 'text', text: `Updated team instructions (replace earlier ones):\n\n${instructions}`,
 })
 
+const isMemoryContext = item => MEMORY_CONTEXT_KINDS.has(item.kind ?? item.key)
+
+function renderQueuedAcpPrompt(entry) {
+  const { instructions, included, delta, forkFallback } = entry.acpPrompt
+  const context = entry.flushedContext?.map(item => item.text).join('\n')
+  const blocks = []
+  if (included) blocks.push(updatedInstructions(instructions))
+  if (forkFallback) blocks.push({ type: 'text', text: forkFallback })
+  if (context) blocks.push({ type: 'text', text: context })
+  entry.blocks = mergeTextBlocks([...blocks, ...delta])
+}
+
 // Rebuild only same-session prompts. A route handoff renders its own history.
 // Keep user blocks intact even if they contain the same text as a memory.
 function refreshQueuedAcpPrompts(live) {
@@ -7193,19 +7217,12 @@ function refreshQueuedAcpPrompts(live) {
   for (const entry of live.queue) {
     const prompt = entry.acpPrompt
     if (!prompt) continue
-    const { instructions, promptHash, delta, forkFallback } = prompt
-    entry.flushedContext = entry.flushedContext?.filter(item => !MEMORY_CONTEXT_KINDS.has(item.kind ?? item.key))
-    const context = entry.flushedContext?.map(item => item.text).join('\n')
-    const blocks = []
-    prompt.included = instructions !== undefined && expectedHash !== promptHash
-    if (prompt.included) {
-      blocks.push(updatedInstructions(instructions))
-      expectedHash = promptHash
-    }
-    if (forkFallback) blocks.push({ type: 'text', text: forkFallback })
-    if (context) blocks.push({ type: 'text', text: context })
-    entry.blocks = mergeTextBlocks([...blocks, ...delta])
-    if (entry.delivery) entry.delivery.promptHash = prompt.included ? promptHash : undefined
+    entry.flushedContext = entry.flushedContext?.filter(item => !isMemoryContext(item))
+    prompt.refreshed = true
+    prompt.included = prompt.instructions !== undefined && expectedHash !== prompt.promptHash
+    if (prompt.included) expectedHash = prompt.promptHash
+    if (entry.delivery) entry.delivery.promptHash = prompt.included ? prompt.promptHash : undefined
+    renderQueuedAcpPrompt(entry)
   }
 }
 
