@@ -58,6 +58,42 @@ test('installFocusModality sets data-bt-kbd on Tab/nav keys and clears on pointe
   assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
 })
 
+test('installFocusModality handles command shortcuts, type-to-search, and combobox navigation', () => {
+  const doc = createMockDoc()
+  const off = installFocusModality(doc)
+  const textarea = { tagName: 'TEXTAREA' }
+  const combobox = { tagName: 'INPUT', type: 'text', getAttribute: name => (name === 'role' ? 'combobox' : null) }
+  const sidebar = { tagName: 'ASIDE' }
+
+  // Bare modifier keys and standard text-editing shortcuts inside a clicked textarea do not activate keyboard modality.
+  doc.dispatch('keydown', { key: 'Meta', metaKey: true, target: textarea })
+  doc.dispatch('keydown', { key: 'c', metaKey: true, target: textarea })
+  doc.dispatch('keydown', { key: 'v', ctrlKey: true, target: textarea })
+  doc.dispatch('keydown', { key: 'Enter', metaKey: true, target: textarea })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
+
+  // Command/navigation shortcuts (e.g. Mod+K palette, Mod+I inbox, Mod+[ switch) activate keyboard modality.
+  doc.dispatch('keydown', { key: 'k', ctrlKey: true, target: textarea })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
+  doc.dispatch('pointerdown', { target: textarea })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
+
+  // Type-to-search in a non-editable area activates keyboard modality.
+  doc.dispatch('keydown', { key: 'm', target: sidebar })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
+  doc.dispatch('pointerdown', { target: combobox })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
+
+  // List navigation keys inside a role="combobox" input activate keyboard modality, while typing does not.
+  doc.dispatch('keydown', { key: 'a', target: combobox })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
+  doc.dispatch('keydown', { key: 'ArrowDown', target: combobox })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
+
+  off()
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
+})
+
 test('installDeferredTrackers installs focus modality and isolates tracker errors', () => {
   const prevDoc = globalThis.document
   const prevErr = console.error

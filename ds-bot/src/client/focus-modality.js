@@ -3,19 +3,32 @@
 // mouse click; gating 2px accent rings on `html[data-bt-kbd]` preserves
 // DS Bot's restrained hairline/glass surfaces on pointer clicks while keeping
 // WCAG 2.2 AA focus rings on keyboard navigation and in `forced-colors: active`.
-const NAV_KEYS = new Set([
-  'Tab',
-  'F6',
+const MODIFIER_KEYS = new Set([
+  'Shift',
+  'Control',
+  'Alt',
+  'Meta',
+  'AltGraph',
+  'CapsLock',
+  'NumLock',
+  'ScrollLock',
+  'Dead',
+  'Process',
+  'Unidentified',
+])
+
+const COMBOBOX_NAV_KEYS = new Set([
   'ArrowUp',
   'ArrowDown',
-  'ArrowLeft',
-  'ArrowRight',
   'Home',
   'End',
   'PageUp',
   'PageDown',
-  'Escape',
 ])
+
+// Standard clipboard/undo/select-all/send shortcuts inside an already-focused
+// editable field should not trigger keyboard focus rings after a mouse click.
+const EDIT_SHORTCUT_KEYS = new Set(['a', 'c', 'v', 'x', 'z', 'y', 'enter'])
 
 const NON_TEXT_INPUT_TYPES = new Set([
   'button',
@@ -40,6 +53,12 @@ function isEditable(el) {
   return Boolean(el.isContentEditable)
 }
 
+function isCombobox(el) {
+  if (!el || typeof el !== 'object') return false
+  const role = typeof el.getAttribute === 'function' ? el.getAttribute('role') : el.role
+  return String(role || '').toLowerCase() === 'combobox'
+}
+
 const activeByDoc = new WeakMap()
 
 export function installFocusModality(doc = typeof document === 'undefined' ? null : document) {
@@ -48,9 +67,23 @@ export function installFocusModality(doc = typeof document === 'undefined' ? nul
   let state = activeByDoc.get(doc)
   if (!state) {
     const onKeyDown = (event) => {
-      if (!event || event.metaKey || event.ctrlKey || event.altKey) return
+      if (!event) return
       const key = event.key
-      if (key === 'Tab' || key === 'F6' || (NAV_KEYS.has(key) && !isEditable(event.target))) {
+      if (!key || MODIFIER_KEYS.has(key)) return
+      const editable = isEditable(event.target)
+      if (event.metaKey || event.ctrlKey || event.altKey) {
+        // Command/navigation shortcuts (e.g. Mod+K palette, Mod+I inbox, Mod+[/] switch)
+        // engage keyboard modality, except standard text-editing shortcuts in editable fields.
+        if (editable && !event.altKey && EDIT_SHORTCUT_KEYS.has(key.toLowerCase())) return
+        root.setAttribute('data-bt-kbd', '')
+        return
+      }
+      if (
+        key === 'Tab'
+        || key === 'F6'
+        || !editable
+        || (isCombobox(event.target) && COMBOBOX_NAV_KEYS.has(key))
+      ) {
         root.setAttribute('data-bt-kbd', '')
       }
     }

@@ -115,4 +115,21 @@ test('focus outline guard catches unreplaced resets, invisible values, and scope
   assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo input{outline:none}html[data-bt-kbd] .bt-foo:has(input:focus-visible){outline:2px solid var(--bt-accent)}'), [])
   assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{/* outline:none */}'), [])
   assert.deepEqual(findUnreplacedFocusOutlines('.bt-dialog{outline:none}'), [])
+  // JS/JSX regex literals containing quotes or backticks must not swallow subsequent CSS template literals.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('const re = /"/g; const re2 = /[*_`~]+/g;\nconst CSS = `.bt-foo-input{outline:none}`', { isJs: true }),
+    ['.bt-foo-input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('const re = /"/g; const re2 = /`([^`]+)`/g; const El = () => <div />;\nconst CSS = `.bt-foo-input{outline:none}`', { isJs: true }),
+    ['.bt-foo-input'],
+  )
+  // Interactive `-field` inputs and `.bt-sel-menu` listboxes must be checked.
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-annotation-field:focus{outline:none}'), ['.bt-annotation-field:focus'])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-annotation{border:1px solid var(--bt-line)}.bt-annotation:focus-within{border-color:var(--bt-accent)}.bt-annotation-field:focus{outline:none}'), [])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-sel-menu:focus,.bt-sel-menu:focus-visible{outline:none}'), ['.bt-sel-menu:focus', '.bt-sel-menu:focus-visible'])
+  // A focus ring on a descendant must not count as a replacement for the input itself.
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus .icon{outline:2px solid var(--bt-accent)}'), ['.bt-foo-input'])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input .icon:focus{outline:2px solid var(--bt-accent)}'), ['.bt-foo-input'])
+  assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo input{outline:none}.bt-foo:has(input:focus-visible) .icon{outline:2px solid var(--bt-accent)}'), ['.bt-foo input'])
 })

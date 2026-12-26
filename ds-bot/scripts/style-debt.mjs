@@ -11,6 +11,7 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseModule, walkAst } from './lib/acorn.mjs'
 
 const PLUGIN = resolve(import.meta.dirname, '..')
 const REPO = resolve(PLUGIN, '..')
@@ -214,12 +215,18 @@ function stripCssComments(text) {
   return out
 }
 
-// Extracts template-literal CSS chunks from JS modules so JS syntax never confuses CSS parsing.
-function extractCssFromJs(source) {
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'return', 'case', 'throw', 'typeof', 'void', 'delete',
+  'in', 'instanceof', 'new', 'of', 'yield', 'await', 'else', 'do',
+])
+
+function extractCssFromJsFallback(source) {
   const chunks = []
   let i = 0
+  let canStartRegex = true
   while (i < source.length) {
     const ch = source[i]
+    if (/\s/.test(ch)) { i += 1; continue }
     if (ch === '/' && source[i + 1] === '/') {
       while (i < source.length && source[i] !== '\n') i += 1
       continue
@@ -230,6 +237,21 @@ function extractCssFromJs(source) {
       i += 2
       continue
     }
+    if (ch === '/' && canStartRegex) {
+      i += 1
+      let inClass = false
+      while (i < source.length) {
+        if (source[i] === '\\') { i += 2; continue }
+        if (source[i] === '[') { inClass = true; i += 1; continue }
+        if (source[i] === ']' && inClass) { inClass = false; i += 1; continue }
+        if (source[i] === '/' && !inClass) { i += 1; break }
+        if (source[i] === '\n') break
+        i += 1
+      }
+      while (i < source.length && /[a-z]/i.test(source[i])) i += 1
+      canStartRegex = false
+      continue
+    }
     if (ch === '\'' || ch === '"') {
       const q = ch
       i += 1
@@ -238,6 +260,7 @@ function extractCssFromJs(source) {
         if (source[i] === q) { i += 1; break }
         i += 1
       }
+      canStartRegex = false
       continue
     }
     if (ch === '`') {
@@ -265,11 +288,43 @@ function extractCssFromJs(source) {
         i += 1
       }
       if (buf.includes('{') && buf.includes(':')) chunks.push(buf)
+      canStartRegex = false
       continue
     }
+    if (/[a-zA-Z_$]/.test(ch)) {
+      const start = i
+      i += 1
+      while (i < source.length && /[\w$]/.test(source[i])) i += 1
+      canStartRegex = REGEX_PREFIX_KEYWORDS.has(source.slice(start, i))
+      continue
+    }
+    if (/[0-9]/.test(ch)) {
+      i += 1
+      while (i < source.length && /[\w.]/.test(source[i])) i += 1
+      canStartRegex = false
+      continue
+    }
+    canStartRegex = '([{,;: =!&|?~+-*%^<>'.includes(ch)
     i += 1
   }
   return chunks.join('\n')
+}
+
+// Extracts template-literal CSS chunks from JS/JSX modules using acorn AST (falling
+// back to a regex-literal-aware scanner for JSX) so JS syntax never confuses CSS parsing.
+function extractCssFromJs(source) {
+  try {
+    const ast = parseModule(source)
+    const chunks = []
+    walkAst(ast, (node) => {
+      if (node.type !== 'TemplateLiteral') return
+      const buf = node.quasis.map(q => q.value.raw).join('0')
+      if (buf.includes('{') && buf.includes(':')) chunks.push(buf)
+    })
+    return chunks.join('\n')
+  } catch {
+    return extractCssFromJsFallback(source)
+  }
 }
 
 function splitTopLevel(str, delimiter) {
@@ -551,17 +606,101 @@ function stripModalityPrefix(sel) {
   return sel.replace(/^html\[data-bt-kbd\]\s+/i, '').trim()
 }
 
+function splitCombinators(sel) {
+  const out = []
+  let parenDepth = 0
+  let bracketDepth = 0
+  let quote = ''
+  let cur = ''
+  for (let i = 0; i < sel.length; i += 1) {
+    const ch = sel[i]
+    if (quote) {
+      cur += ch
+      if (ch === '\\' && i + 1 < sel.length) { cur += sel[i + 1]; i += 1; continue }
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '\'' || ch === '"') { quote = ch; cur += ch; continue }
+    if (ch === '(') { parenDepth += 1; cur += ch; continue }
+    if (ch === ')') { if (parenDepth > 0) parenDepth -= 1; cur += ch; continue }
+    if (ch === '[') { bracketDepth += 1; cur += ch; continue }
+    if (ch === ']') { if (bracketDepth > 0) bracketDepth -= 1; cur += ch; continue }
+    if (parenDepth === 0 && bracketDepth === 0 && /[\s>+~]/.test(ch)) {
+      const part = cur.trim()
+      if (part) out.push(part)
+      cur = ''
+      continue
+    }
+    cur += ch
+  }
+  const tail = cur.trim()
+  if (tail) out.push(tail)
+  return out
+}
+
+function subjectCompound(sel) {
+  return splitCombinators(sel).pop() ?? ''
+}
+
+function stripNegationAndHas(compound) {
+  let out = ''
+  let i = 0
+  while (i < compound.length) {
+    if (compound[i] === ':' && /^:(?:has|not)\(/i.test(compound.slice(i))) {
+      const open = compound.indexOf('(', i)
+      let depth = 1
+      i = open + 1
+      while (i < compound.length && depth > 0) {
+        if (compound[i] === '(') depth += 1
+        else if (compound[i] === ')') depth -= 1
+        i += 1
+      }
+      continue
+    }
+    out += compound[i]
+    i += 1
+  }
+  return out.replace(/:(?:focus-visible|focus-within|focus|hover|active|disabled)\b/g, '')
+}
+
+function compoundClasses(compound) {
+  const cleaned = stripNegationAndHas(compound)
+  const classes = []
+  let rest = ''
+  let i = 0
+  while (i < cleaned.length) {
+    if (cleaned[i] === ':' && /^:(?:is|where)\(/i.test(cleaned.slice(i))) {
+      const open = cleaned.indexOf('(', i)
+      let depth = 1
+      let j = open + 1
+      while (j < cleaned.length && depth > 0) {
+        if (cleaned[j] === '(') depth += 1
+        else if (cleaned[j] === ')') depth -= 1
+        j += 1
+      }
+      const inner = cleaned.slice(open + 1, j - 1)
+      for (const branch of splitTopLevel(inner, ',')) {
+        classes.push(...compoundClasses(subjectCompound(branch)))
+      }
+      i = j
+      continue
+    }
+    rest += cleaned[i]
+    i += 1
+  }
+  classes.push(...(rest.match(/\.[\w-]+/g) ?? []))
+  return classes
+}
+
 function isInteractiveSelector(sel) {
-  const clean = stripModalityPrefix(unwrapPseudo(sel))
-    .replace(/:(?:focus-visible|focus-within|focus|hover|active|disabled|not\([^)]*\)|has\([^)]*\))/g, '')
-    .trim()
+  const clean = stripModalityPrefix(unwrapPseudo(sel)).trim()
   if (!clean) return false
-  const subject = clean.split(/[\s>+~]+/).pop() ?? ''
+  const subject = stripNegationAndHas(subjectCompound(clean)).trim()
   if (!subject) return false
   if (/^(?:input|textarea|select|button)(?:[.#[:]|$)/i.test(subject)) return true
-  if (/\[(?:contenteditable|role=["']?(?:textbox|searchbox|combobox|button)["']?)/i.test(subject)) return true
-  if (/\.(?:bt|dsb|dv)-(?:input|select|sel)(?=$|[.#[:\s])/.test(subject)) return true
-  if (/-(?:input|textarea|edit|select|search(?:-in)?|trigger|jump|btn)\b/.test(subject)) return true
+  if (/\[(?:contenteditable|role=["']?(?:textbox|searchbox|combobox|button|listbox)["']?)/i.test(subject)) return true
+  if (/\.(?:bt|dsb|dv)-(?:input|select|sel(?:-menu)?)(?=$|[.#[:\s])/.test(subject)) return true
+  if (/-(?:input|textarea|edit|select|search(?:-in)?|trigger|jump|btn|field)\b/.test(subject)) return true
   return false
 }
 
@@ -592,20 +731,21 @@ export function findUnreplacedFocusOutlines(text, { isJs = false } = {}) {
     const base = clean.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
     const ruleRestricted = isRestrictedScope(rule.atScopes, sel)
     const zeroBorder = baseHasZeroBorder(base)
+    const compounds = splitCombinators(base)
+    const subject = compounds.at(-1) ?? ''
+    const subjectClasses = compoundClasses(subject)
+    const lastSubjectClass = subjectClasses.at(-1) ?? ''
     const ancestors = []
-    const parts = base.split(/\s+/)
-    if (parts.length > 1) {
-      const parent = parts[0]
-      if (parent.startsWith('.')) {
-        ancestors.push(parent)
-        const parentStem = parent.replace(/-(?:input|in|wrap|inner)$/, '')
-        if (parentStem !== parent) ancestors.push(parentStem)
+    for (const part of compounds.slice(0, -1)) {
+      for (const cls of compoundClasses(part)) {
+        ancestors.push(cls)
+        const parentStem = cls.replace(/-(?:input|in|wrap|inner)$/, '')
+        if (parentStem !== cls) ancestors.push(parentStem)
       }
     }
-    const lastClass = (base.match(/\.[\w-]+/g) ?? []).pop() ?? ''
-    if (lastClass) {
-      const stem = lastClass.replace(/-(?:input|in)$/, '')
-      if (stem !== lastClass) ancestors.push(stem, `${stem}-ask`, `${stem}-field`)
+    if (lastSubjectClass) {
+      const stem = lastSubjectClass.replace(/-(?:input|in|field)$/, '')
+      if (stem !== lastSubjectClass) ancestors.push(stem, `${stem}-ask`, `${stem}-field`)
     }
 
     for (const fr of focusRules) {
@@ -615,12 +755,14 @@ export function findUnreplacedFocusOutlines(text, { isJs = false } = {}) {
         if (!ruleRestricted && isRestrictedScope(fr.atScopes, fs)) continue
         const fClean = stripModalityPrefix(unwrapPseudo(fs))
         const fBase = fClean.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
+        const fSubjectClasses = compoundClasses(subjectCompound(fBase))
         const directMatch = fBase === base
-          || (lastClass && new RegExp(`(?:^|[,(\\s])${lastClass.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=$|[,)\\s:[.])`).test(fBase))
+          || (lastSubjectClass !== '' && fSubjectClasses.includes(lastSubjectClass))
         if (directMatch && hasVisibleFocusStyle(fr.decls, zeroBorder)) return true
         if (/:focus-within\b|:has\([^)]*:focus/.test(fClean)) {
+          const fAncSubjectClasses = compoundClasses(subjectCompound(fClean))
           for (const anc of ancestors) {
-            if (new RegExp(`(?:^|[,(\\s])${anc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=$|[,)\\s:[.])`).test(fClean)) {
+            if (fAncSubjectClasses.includes(anc)) {
               const ancZeroBorder = baseHasZeroBorder(anc)
               if (hasVisibleFocusStyle(fr.decls, ancZeroBorder)) return true
             }

@@ -37163,19 +37163,28 @@ var PAGE_LOADING = "data-page-loading";
 var REST_MS = 3e4;
 
 // src/client/focus-modality.js
-var NAV_KEYS = /* @__PURE__ */ new Set([
-  "Tab",
-  "F6",
+var MODIFIER_KEYS = /* @__PURE__ */ new Set([
+  "Shift",
+  "Control",
+  "Alt",
+  "Meta",
+  "AltGraph",
+  "CapsLock",
+  "NumLock",
+  "ScrollLock",
+  "Dead",
+  "Process",
+  "Unidentified"
+]);
+var COMBOBOX_NAV_KEYS = /* @__PURE__ */ new Set([
   "ArrowUp",
   "ArrowDown",
-  "ArrowLeft",
-  "ArrowRight",
   "Home",
   "End",
   "PageUp",
-  "PageDown",
-  "Escape"
+  "PageDown"
 ]);
+var EDIT_SHORTCUT_KEYS = /* @__PURE__ */ new Set(["a", "c", "v", "x", "z", "y", "enter"]);
 var NON_TEXT_INPUT_TYPES = /* @__PURE__ */ new Set([
   "button",
   "checkbox",
@@ -37197,6 +37206,11 @@ function isEditable(el) {
   }
   return Boolean(el.isContentEditable);
 }
+function isCombobox(el) {
+  if (!el || typeof el !== "object") return false;
+  const role = typeof el.getAttribute === "function" ? el.getAttribute("role") : el.role;
+  return String(role || "").toLowerCase() === "combobox";
+}
 var activeByDoc = /* @__PURE__ */ new WeakMap();
 function installFocusModality(doc = typeof document === "undefined" ? null : document) {
   const root = doc?.documentElement;
@@ -37205,9 +37219,16 @@ function installFocusModality(doc = typeof document === "undefined" ? null : doc
   let state = activeByDoc.get(doc);
   if (!state) {
     const onKeyDown = (event) => {
-      if (!event || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (!event) return;
       const key = event.key;
-      if (key === "Tab" || key === "F6" || NAV_KEYS.has(key) && !isEditable(event.target)) {
+      if (!key || MODIFIER_KEYS.has(key)) return;
+      const editable = isEditable(event.target);
+      if (event.metaKey || event.ctrlKey || event.altKey) {
+        if (editable && !event.altKey && EDIT_SHORTCUT_KEYS.has(key.toLowerCase())) return;
+        root.setAttribute("data-bt-kbd", "");
+        return;
+      }
+      if (key === "Tab" || key === "F6" || !editable || isCombobox(event.target) && COMBOBOX_NAV_KEYS.has(key)) {
         root.setAttribute("data-bt-kbd", "");
       }
     };
@@ -46825,6 +46846,8 @@ html[data-bt-kbd] .bt-palette-head:has(input:focus-visible){outline:2px solid va
 body[data-ds-dark-theme] .bt-menu.bt-sel-menu{background:color-mix(in srgb,var(--bt-card) 96%,var(--bt-ink) 4%)}
 .bt-menu.bt-sel-menu[data-compact]{min-width:112px}
 .bt-sel-menu:focus,.bt-sel-menu:focus-visible{outline:none}
+html[data-bt-kbd] .bt-sel-menu:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+@media (forced-colors:active){.bt-sel-menu:focus-visible{outline:2px solid Highlight;outline-offset:-2px}}
 .bt-sel-list{position:relative;display:flex;flex-direction:column;gap:2px;flex:1 1 auto;min-height:0;overflow-y:auto;scrollbar-width:thin;overscroll-behavior:contain}
 .bt-sel-group-box{display:flex;flex-direction:column;gap:2px}
 .bt-sel-group-box+.bt-sel-group-box{margin-top:4px;padding-top:4px;border-top:.5px solid var(--bt-line)}
@@ -133676,6 +133699,9 @@ var ANNOTATION_CSS = `
 .bt-selection-action:focus-visible,.bt-selection-action:hover{background:var(--dsw-alias-button-floating-hover,var(--bt-hover))}
 .bt-annotation{display:flex;flex-direction:column;width:min(352px,calc(100vw - 32px));box-sizing:border-box;padding:0;overflow:hidden;background:var(--bt-card);border:.5px solid var(--bt-line-2);border-radius:12px;box-shadow:var(--bt-dialog-shadow,var(--bt-glass-shadow));color:var(--bt-ink);font:13px/18px var(--bt-font);transition:border-color .14s ease,box-shadow .14s ease;animation:bt-annotation-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-annotation-veil .14s ease-out}
 .bt-annotation:focus-within{border-color:color-mix(in srgb,var(--bt-accent) 44%,var(--bt-line-2))}
+html[data-bt-kbd] .bt-annotation:has(.bt-annotation-field:focus-visible){outline:2px solid var(--bt-accent);outline-offset:2px}
+@supports not selector(:has(*)){html[data-bt-kbd] .bt-annotation:focus-within{outline:2px solid var(--bt-accent);outline-offset:2px}}
+@media (forced-colors:active){.bt-annotation:has(.bt-annotation-field:focus-visible){outline:2px solid Highlight;outline-offset:2px}@supports not selector(:has(*)){.bt-annotation:focus-within{outline:2px solid Highlight;outline-offset:2px}}}
 .bt-annotation[data-leaving]{animation:bt-annotation-out .16s cubic-bezier(.22,1,.36,1) forwards;pointer-events:none}
 .bt-annotation-quote{position:relative;margin:0;padding:9px 14px 9px 22px;display:flex;align-items:flex-start;background:color-mix(in srgb,var(--bt-ink) 2.5%,transparent);border-bottom:.5px solid var(--bt-line);color:var(--bt-ink-2);font:12px/17px var(--bt-font);max-height:68px;overflow:auto;overscroll-behavior:contain}
 .bt-annotation-quote::before{content:"";position:absolute;left:13px;top:10px;bottom:10px;width:2px;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 62%,transparent)}
@@ -135483,6 +135509,7 @@ ${rules.join("\n")}` : rules.join("\n");
   ctx.effect(() => {
     const offPluginSurface = watchPluginSurface(surface, call, (error) => actions.reportError(error, "surface"));
     let offClassicCards;
+    let offAgentFocusModality;
     const groups = surfaceGroups({ shell: installShell, conversation: installConversation }, {
       onError: (_group, error) => actions.reportError(new Error(t("Bot mode could not be set up here: {error}", { error: error?.message ?? String(error) })), "surface")
     });
@@ -135518,9 +135545,12 @@ ${rules.join("\n")}` : rules.join("\n");
       groups.reconcile(groupsFor(snapshot));
       if (snapshot.mode === "agent") {
         offClassicCards ??= installCompiledStyles(BOT_BASE_TOKENS + DEEP_VIEW_CSS + DEEP_VIEW_BLOCKS_CSS, "classic-cards");
+        offAgentFocusModality ??= installFocusModality();
       } else {
         offClassicCards?.();
         offClassicCards = void 0;
+        offAgentFocusModality?.();
+        offAgentFocusModality = void 0;
       }
       clearTimeout(verifyTimer);
       verifyAttempts = 0;
@@ -135535,6 +135565,7 @@ ${rules.join("\n")}` : rules.join("\n");
       clearTimeout(verifyTimer);
       groups.dispose();
       offClassicCards?.();
+      offAgentFocusModality?.();
     };
   }, "ds-bot: surface");
 }

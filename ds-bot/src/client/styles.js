@@ -1424,6 +1424,8 @@ html[data-bt-kbd] .bt-palette-head:has(input:focus-visible){outline:2px solid va
 body[data-ds-dark-theme] .bt-menu.bt-sel-menu{background:color-mix(in srgb,var(--bt-card) 96%,var(--bt-ink) 4%)}
 .bt-menu.bt-sel-menu[data-compact]{min-width:112px}
 .bt-sel-menu:focus,.bt-sel-menu:focus-visible{outline:none}
+html[data-bt-kbd] .bt-sel-menu:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+@media (forced-colors:active){.bt-sel-menu:focus-visible{outline:2px solid Highlight;outline-offset:-2px}}
 .bt-sel-list{position:relative;display:flex;flex-direction:column;gap:2px;flex:1 1 auto;min-height:0;overflow-y:auto;scrollbar-width:thin;overscroll-behavior:contain}
 .bt-sel-group-box{display:flex;flex-direction:column;gap:2px}
 .bt-sel-group-box+.bt-sel-group-box{margin-top:4px;padding-top:4px;border-top:.5px solid var(--bt-line)}

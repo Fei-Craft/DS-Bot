@@ -1763,6 +1763,7 @@ export function apply(ctx) {
   ctx.effect(() => {
     const offPluginSurface = watchPluginSurface(surface, call, error => actions.reportError(error, 'surface'))
     let offClassicCards
+    let offAgentFocusModality
     const groups = surfaceGroups({ shell: installShell, conversation: installConversation }, {
       onError: (_group, error) => actions.reportError(new Error(t('Bot mode could not be set up here: {error}', { error: error?.message ?? String(error) })), 'surface'),
     })
@@ -1808,9 +1809,12 @@ export function apply(ctx) {
       groups.reconcile(groupsFor(snapshot))
       if (snapshot.mode === 'agent') {
         offClassicCards ??= installCompiledStyles(BOT_BASE_TOKENS + DEEP_VIEW_CSS + DEEP_VIEW_BLOCKS_CSS, 'classic-cards')
+        offAgentFocusModality ??= installFocusModality()
       } else {
         offClassicCards?.()
         offClassicCards = undefined
+        offAgentFocusModality?.()
+        offAgentFocusModality = undefined
       }
       clearTimeout(verifyTimer)
       verifyAttempts = 0
@@ -1825,6 +1829,7 @@ export function apply(ctx) {
       clearTimeout(verifyTimer)
       groups.dispose()
       offClassicCards?.()
+      offAgentFocusModality?.()
     }
   }, 'ds-bot: surface')
 }
