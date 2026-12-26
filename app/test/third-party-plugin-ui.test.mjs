@@ -48,6 +48,9 @@ const entryCode = `
     createDshConnectionRpc,
     createDshRemote,
   } from './ui/src/dsh-client-bridge.js'
+  export { leaveSafeAppearance, watchSafeAppearance } from '../ds-bot/src/client/appearance.js'
+  export { registerTheme } from '../ds-bot/src/client/themes.js'
+  export { BUILT_IN_THEMES } from '../ds-bot/src/shared/theme-palette.js'
   export { createDshSessionServices } from './ui/src/dsh-session-services.js'
   export { createSource } from '../ds-bot/src/client/sources.js'
   export {
@@ -138,7 +141,10 @@ const { outputFiles } = await build({
 
 function makeFakeDocument() {
   const styles = []
-  const bodyAttrs = new Map()
+  const observerListeners = new Set()
+  const notifyAttr = (target, attr) => {
+    for (const observer of observerListeners) observer._record(target, attr)
+  }
   const makeEl = (tag) => {
     const attrs = new Map()
     const el = {
@@ -164,15 +170,80 @@ function makeFakeDocument() {
       return null
     },
   }
+  const bodyAttrs = new Map()
   const body = {
     hasAttribute: k => bodyAttrs.has(k),
-    setAttribute: (k, v) => bodyAttrs.set(k, String(v)),
-    removeAttribute: k => bodyAttrs.delete(k),
+    getAttribute: k => (bodyAttrs.has(k) ? bodyAttrs.get(k) : null),
+    setAttribute: (k, v) => {
+      bodyAttrs.set(k, String(v))
+      notifyAttr(body, k)
+    },
+    removeAttribute: (k) => {
+      if (!bodyAttrs.delete(k)) return
+      notifyAttr(body, k)
+    },
+  }
+  const docElAttrs = new Map()
+  const documentElement = {
+    hasAttribute: k => docElAttrs.has(k),
+    getAttribute: k => (docElAttrs.has(k) ? docElAttrs.get(k) : null),
+    setAttribute: (k, v) => {
+      docElAttrs.set(k, String(v))
+      notifyAttr(documentElement, k)
+    },
+    removeAttribute: (k) => {
+      if (!docElAttrs.delete(k)) return
+      notifyAttr(documentElement, k)
+    },
+    dataset: {
+      get dsThemeSource() { return docElAttrs.get('data-ds-theme-source') },
+      set dsThemeSource(v) {
+        if (v === undefined) documentElement.removeAttribute('data-ds-theme-source')
+        else documentElement.setAttribute('data-ds-theme-source', String(v))
+      },
+    },
+  }
+  class FakeMutationObserver {
+    constructor(callback) {
+      this._callback = callback
+      this._targets = new Map()
+      this._pending = []
+      this.disconnected = false
+    }
+    observe(target, options = {}) {
+      this.disconnected = false
+      const filter = Array.isArray(options.attributeFilter) ? new Set(options.attributeFilter) : null
+      this._targets.set(target, filter)
+      observerListeners.add(this)
+    }
+    disconnect() {
+      this.disconnected = true
+      this._targets.clear()
+      this._pending = []
+      observerListeners.delete(this)
+    }
+    _record(target, attr) {
+      if (!this._targets.has(target)) return
+      const filter = this._targets.get(target)
+      if (filter && !filter.has(attr)) return
+      this._pending.push({ type: 'attributes', target, attributeName: attr })
+    }
+    _flush() {
+      if (this._pending.length === 0) return
+      const records = this._pending.splice(0)
+      this._callback(records, this)
+    }
   }
   return {
     head,
     body,
+    documentElement,
     styles,
+    FakeMutationObserver,
+    activeObservers: observerListeners,
+    flushMutations: () => {
+      for (const observer of Array.from(observerListeners)) observer._flush()
+    },
     createElement: makeEl,
     querySelectorAll: (selector) => {
       if (selector === 'style:not([data-plugin])') {
@@ -186,7 +257,7 @@ function makeFakeDocument() {
   }
 }
 
-function loadBundleModule() {
+function loadBundleModule({ withMutationObserver = false } = {}) {
   const fakeDoc = makeFakeDocument()
   const mod = { exports: {} }
   const sandbox = {
@@ -213,6 +284,7 @@ function loadBundleModule() {
     document: fakeDoc,
     window: null,
     navigator: {},
+    ...(withMutationObserver ? { MutationObserver: fakeDoc.FakeMutationObserver } : {}),
     localStorage: {
       _map: new Map(),
       getItem(k) { return this._map.has(k) ? this._map.get(k) : null },
@@ -932,6 +1004,430 @@ test('dsh-client-bridge RPC & remote facade speaks DSH client-request / server-r
   )
 })
 
+test('dsh-client-bridge exposes stable ctx.theme.getTheme() snapshot and emits theme/change on DOM theme switches', async () => {
+  const { mod, sandbox, fakeDoc } = loadBundleModule({ withMutationObserver: true })
+  const h = mod.React.createElement
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+
+  let capturedCtx = null
+  const themeEvents = []
+  const modeEvents = []
+
+  const dshLoader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({
+        id: 'dshmarket',
+        factory: (req) => {
+          const React = req('react')
+          return {
+            apply(ctx) {
+              capturedCtx = ctx
+              ctx.on('theme/change', snap => themeEvents.push(snap))
+              ctx.theme.subscribe(() => modeEvents.push(ctx.theme.getSnapshot()))
+              ctx.slots.register({
+                name: 'main',
+                key: 'dshmarket',
+                inject: () => ({
+                  hooks: {
+                    theme: {
+                      getSnapshot: () => ctx.theme.getTheme(),
+                      subscribe: listener => ctx.on('theme/change', listener),
+                    },
+                  },
+                }),
+                component: ({ useTheme }) => {
+                  const full = useTheme()
+                  const scheme = useTheme(s => s.active.colorScheme)
+                  return React.createElement('div', {
+                    'data-market-scheme': scheme,
+                    'data-market-pref': full.preference,
+                    'data-market-rev': String(full.revision),
+                  }, `${full.active.id}:${full.preference}`)
+                },
+              })
+            },
+          }
+        },
+      })
+    },
+  })
+
+  await mod.syncExternalUiPlugins(runtime, {
+    dshLoader,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        plugins: [{
+          id: 'dsh:dshmarket',
+          name: 'Plugin Market',
+          source: 'dsh-bundle',
+          kind: 'dsh-client',
+          packageName: 'dshmarket',
+          url: '/api/ui-plugins/files/dsh%3Adshmarket/client.js',
+          assetsBase: '/api/ui-plugins/files/dsh%3Adshmarket/',
+        }],
+      }),
+    }),
+  })
+  await new Promise(resolve => setTimeout(resolve, 25))
+
+  assert.ok(capturedCtx, 'dshmarket plugin mounted')
+  assert.equal(capturedCtx.get('theme'), capturedCtx.theme, 'ctx.get("theme") returns the same theme service')
+  const { getTheme } = capturedCtx.theme
+  const initial = getTheme()
+  assert.equal(Object.is(initial, capturedCtx.theme.getTheme()), true, 'getTheme() must keep a stable reference between mutations')
+  assert.equal(Object.isFrozen(initial), true)
+  assert.equal(Object.isFrozen(initial.active), true)
+  assert.equal(Object.isFrozen(initial.active.tokens), true)
+  assert.equal(Object.isFrozen(initial.themes), true)
+  assert.equal(Object.isFrozen(initial.fontSizes), true)
+  assert.equal(Object.isFrozen(initial.fontFamilies), true)
+  assert.deepEqual(structuredClone(initial), {
+    preference: 'light',
+    fontSizes: { text: 14, code: 11, terminal: 13 },
+    fontFamilies: { text: '', code: '', terminal: '' },
+    active: { id: 'light', colorScheme: 'light', tokens: {} },
+    themes: [
+      { id: 'light', colorScheme: 'light', tokens: {} },
+      { id: 'dark', colorScheme: 'dark', tokens: {} },
+    ],
+    revision: 0,
+  })
+  assert.equal(capturedCtx.theme.mode.getSnapshot(), 'light')
+
+  const panelEntry = slots.list(mod.MAIN_PANEL_SLOT).find(e => e.key === 'dshmarket')
+  assert.ok(panelEntry)
+  const renderPanel = () => mod.renderToStaticMarkup(h(mod.SidebarMainPanel, {
+    entry: panelEntry,
+    onClose: () => {},
+    registry: slots,
+  }))
+  assert.match(renderPanel(), /data-market-scheme="light"/)
+  assert.match(renderPanel(), /data-market-pref="light"/)
+  assert.match(renderPanel(), /data-market-rev="0"/)
+
+  // Batched DOM switch (mirrors app/ui/src/mode.js paintMode('dark')): single revision & single event.
+  fakeDoc.body.setAttribute('data-ds-dark-theme', '')
+  fakeDoc.documentElement.dataset.dsThemeSource = 'dark'
+  fakeDoc.flushMutations()
+
+  assert.equal(themeEvents.length, 1)
+  assert.equal(modeEvents.length, 1)
+  assert.equal(modeEvents[0], 'dark')
+  assert.equal(capturedCtx.theme.mode.getSnapshot(), 'dark')
+  const darkSnap = capturedCtx.theme.getTheme()
+  assert.equal(Object.is(darkSnap, themeEvents[0]), true)
+  assert.equal(darkSnap.revision, 1)
+  assert.equal(darkSnap.preference, 'dark')
+  assert.equal(darkSnap.active.id, 'dark')
+  assert.equal(darkSnap.active.colorScheme, 'dark')
+  assert.match(renderPanel(), /data-market-scheme="dark"/)
+  assert.match(renderPanel(), /data-market-pref="dark"/)
+  assert.match(renderPanel(), /data-market-rev="1"/)
+
+  // Preference change without effective colorScheme change ('dark' -> 'system' while OS stays dark).
+  fakeDoc.documentElement.dataset.dsThemeSource = 'system'
+  fakeDoc.flushMutations()
+
+  assert.equal(themeEvents.length, 2)
+  assert.equal(modeEvents.length, 1, 'mode observable does not fire when effective scheme is unchanged')
+  const systemDark = capturedCtx.theme.getTheme()
+  assert.equal(systemDark.revision, 2)
+  assert.equal(systemDark.preference, 'system')
+  assert.equal(systemDark.active.colorScheme, 'dark')
+
+  // Reading getTheme() before MutationObserver fires must return fresh state WITHOUT swallowing the pending notification.
+  fakeDoc.body.removeAttribute('data-ds-dark-theme')
+  const eagerSystemLight = capturedCtx.theme.getTheme()
+  assert.equal(eagerSystemLight.revision, 3)
+  assert.equal(eagerSystemLight.preference, 'system')
+  assert.equal(eagerSystemLight.active.colorScheme, 'light')
+  assert.equal(Object.is(eagerSystemLight, capturedCtx.theme.getTheme()), true)
+  assert.equal(themeEvents.length, 2, 'getTheme() itself does not emit synchronously')
+
+  fakeDoc.flushMutations()
+  assert.equal(themeEvents.length, 3, 'pending MutationObserver still delivers theme/change once')
+  assert.equal(Object.is(themeEvents[2], eagerSystemLight), true)
+  assert.deepEqual(modeEvents, ['dark', 'light'])
+  assert.match(renderPanel(), /data-market-scheme="light"/)
+  assert.match(renderPanel(), /data-market-pref="system"/)
+  assert.match(renderPanel(), /data-market-rev="3"/)
+
+  // Unloading the plugin disconnects the observer and stops further notifications.
+  assert.equal(fakeDoc.activeObservers.size, 1)
+  await mod.syncExternalUiPlugins(runtime, {
+    dshLoader,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ plugins: [] }),
+    }),
+  })
+  assert.equal(fakeDoc.activeObservers.size, 0, 'theme MutationObserver disconnected on plugin unload')
+  fakeDoc.body.setAttribute('data-ds-dark-theme', '')
+  fakeDoc.documentElement.dataset.dsThemeSource = 'dark'
+  fakeDoc.flushMutations()
+  assert.equal(themeEvents.length, 3, 'no theme/change emitted after dispose')
+  assert.equal(capturedCtx.theme.getTheme().revision, 3, 'disposed theme bridge freezes at last snapshot')
+
+  mod.resetExternalUiPluginsForTest()
+})
+
+test('ctx.theme getters stay consistent and referentially stable without MutationObserver', async () => {
+  const { mod, sandbox, fakeDoc } = loadBundleModule({ withMutationObserver: false })
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+
+  let capturedCtx = null
+  const modeEvents = []
+  const themeEvents = []
+  const dshLoader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({
+        id: 'dsh-theme-probe',
+        factory: () => ({
+          apply(ctx) {
+            capturedCtx = ctx
+            ctx.theme.subscribe(() => modeEvents.push(ctx.theme.getSnapshot()))
+            ctx.theme.mode.subscribe(() => modeEvents.push(ctx.theme.mode.getSnapshot()))
+            ctx.on('theme/change', snap => themeEvents.push(snap))
+          },
+        }),
+      })
+    },
+  })
+
+  await mod.syncExternalUiPlugins(runtime, {
+    dshLoader,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        plugins: [{
+          id: 'dsh:dsh-theme-probe',
+          name: 'Theme Probe',
+          source: 'dsh-bundle',
+          kind: 'dsh-client',
+          packageName: 'dsh-theme-probe',
+          url: '/api/ui-plugins/files/dsh%3Adsh-theme-probe/client.js',
+          assetsBase: '/api/ui-plugins/files/dsh%3Adsh-theme-probe/',
+        }],
+      }),
+    }),
+  })
+  await new Promise(resolve => setTimeout(resolve, 25))
+
+  const capturedTheme = capturedCtx.theme
+  const snap0 = capturedTheme.getTheme()
+  assert.equal(snap0.active.colorScheme, 'light')
+  assert.equal(snap0.preference, 'light')
+  assert.equal(capturedTheme.getSnapshot(), 'light')
+  assert.equal(capturedTheme.mode.getSnapshot(), 'light')
+  assert.equal(Object.is(snap0, capturedTheme.getTheme()), true)
+
+  // Reading getSnapshot()/mode.getSnapshot() before getTheme() reflects the DOM update
+  // without invoking push listeners, and invalid data-ds-theme-source falls back to colorScheme.
+  fakeDoc.documentElement.setAttribute('data-ds-theme-source', 'bogus')
+  fakeDoc.body.setAttribute('data-ds-dark-theme', '')
+  assert.equal(capturedTheme.getSnapshot(), 'dark')
+  assert.equal(capturedTheme.mode.getSnapshot(), 'dark')
+  const snap1 = capturedTheme.getTheme()
+  assert.equal(snap1.active.colorScheme, 'dark')
+  assert.equal(snap1.preference, 'dark')
+  assert.equal(snap1.revision, 1)
+  assert.equal(Object.is(snap1, capturedTheme.getTheme()), true)
+  assert.deepEqual(modeEvents, [], 'subscribe callbacks require MutationObserver and do not fire during getters')
+  assert.deepEqual(themeEvents, [], 'theme/change requires MutationObserver and does not fire during getters')
+
+  // Reading getTheme() before mode getters keeps all polling getters in sync.
+  fakeDoc.body.removeAttribute('data-ds-dark-theme')
+  fakeDoc.documentElement.setAttribute('data-ds-theme-source', 'system')
+  const snap2 = capturedTheme.getTheme()
+  assert.equal(snap2.active.colorScheme, 'light')
+  assert.equal(snap2.preference, 'system')
+  assert.equal(snap2.revision, 2)
+  assert.equal(capturedTheme.getSnapshot(), 'light')
+  assert.equal(capturedTheme.mode.getSnapshot(), 'light')
+  assert.deepEqual(modeEvents, [])
+  assert.deepEqual(themeEvents, [])
+
+  // Disposal freezes getTheme(), getSnapshot(), and mode.getSnapshot() together.
+  runtime.dispose()
+  fakeDoc.body.setAttribute('data-ds-dark-theme', '')
+  fakeDoc.documentElement.setAttribute('data-ds-theme-source', 'dark')
+  assert.equal(Object.is(capturedTheme.getTheme(), snap2), true)
+  assert.equal(capturedTheme.getSnapshot(), 'light')
+  assert.equal(capturedTheme.mode.getSnapshot(), 'light')
+  assert.deepEqual(modeEvents, [])
+  assert.deepEqual(themeEvents, [])
+
+  mod.resetExternalUiPluginsForTest()
+})
+
+test('re-entrant mode listener DOM switch + eager getTheme() preserves batch order and mid-dispatch disposal cancels remaining listeners', async () => {
+  const runTwoFlushScenario = async (readEagerly) => {
+    const { mod, sandbox, fakeDoc } = loadBundleModule({ withMutationObserver: true })
+    const slots = mod.createSlotRegistry()
+    const runtime = mod.createPluginRuntime({ slots })
+    let capturedCtx = null
+    const log = []
+
+    const paint = (mode) => {
+      if (mode === 'dark') fakeDoc.body.setAttribute('data-ds-dark-theme', '')
+      else fakeDoc.body.removeAttribute('data-ds-dark-theme')
+      fakeDoc.documentElement.dataset.dsThemeSource = mode
+    }
+
+    const dshLoader = mod.createDshClientLoader({
+      targetGlobal: sandbox,
+      scriptLoader: async () => {
+        sandbox.__ModuleLoader__.load({
+          id: 'dsh-reentrant-probe',
+          factory: () => ({
+            apply(ctx) {
+              capturedCtx = ctx
+            },
+          }),
+        })
+      },
+    })
+
+    await mod.syncExternalUiPlugins(runtime, {
+      dshLoader,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          plugins: [{
+            id: 'dsh:dsh-reentrant-probe',
+            name: 'Reentrant Probe',
+            source: 'dsh-bundle',
+            kind: 'dsh-client',
+            packageName: 'dsh-reentrant-probe',
+            url: '/api/ui-plugins/files/dsh%3Adsh-reentrant-probe/client.js',
+            assetsBase: '/api/ui-plugins/files/dsh%3Adsh-reentrant-probe/',
+          }],
+        }),
+      }),
+    })
+    await new Promise(resolve => setTimeout(resolve, 25))
+
+    capturedCtx.theme.mode.subscribe(() => {
+      const mode = capturedCtx.theme.getSnapshot()
+      log.push(`mode:${mode}`)
+      if (mode === 'dark') {
+        paint('light')
+        if (readEagerly) capturedCtx.theme.getTheme()
+      }
+    })
+    capturedCtx.on('theme/change', (snap) => {
+      log.push(`theme:${snap.revision}:${snap.active.id}:${capturedCtx.theme.getSnapshot()}`)
+    })
+
+    paint('dark')
+    fakeDoc.flushMutations()
+    fakeDoc.flushMutations()
+    mod.resetExternalUiPluginsForTest()
+    return log
+  }
+
+  const withoutEagerRead = await runTwoFlushScenario(false)
+  const withEagerRead = await runTwoFlushScenario(true)
+  assert.deepEqual(withoutEagerRead, [
+    'mode:dark',
+    'theme:1:dark:dark',
+    'mode:light',
+    'theme:2:light:light',
+  ])
+  assert.deepEqual(withEagerRead, withoutEagerRead)
+
+  // Mid-dispatch disposal cancels remaining listeners on both mode and theme/change,
+  // and post-dispose ctx.on() registrations never attach to the retired event bus.
+  for (const disposeFrom of ['mode', 'theme']) {
+    const { mod, sandbox, fakeDoc } = loadBundleModule({ withMutationObserver: true })
+    const slots = mod.createSlotRegistry()
+    const runtime = mod.createPluginRuntime({ slots })
+    let capturedCtx = null
+    const calls = []
+
+    const dshLoader = mod.createDshClientLoader({
+      targetGlobal: sandbox,
+      scriptLoader: async () => {
+        sandbox.__ModuleLoader__.load({
+          id: 'dsh-dispose-probe',
+          factory: () => ({
+            apply(ctx) {
+              capturedCtx = ctx
+            },
+          }),
+        })
+      },
+    })
+
+    await mod.syncExternalUiPlugins(runtime, {
+      dshLoader,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          plugins: [{
+            id: 'dsh:dsh-dispose-probe',
+            name: 'Dispose Probe',
+            source: 'dsh-bundle',
+            kind: 'dsh-client',
+            packageName: 'dsh-dispose-probe',
+            url: '/api/ui-plugins/files/dsh%3Adsh-dispose-probe/client.js',
+            assetsBase: '/api/ui-plugins/files/dsh%3Adsh-dispose-probe/',
+          }],
+        }),
+      }),
+    })
+    await new Promise(resolve => setTimeout(resolve, 25))
+
+    capturedCtx.theme.subscribe(() => {
+      calls.push('mode-1')
+      if (disposeFrom === 'mode') runtime.dispose()
+    })
+    capturedCtx.theme.subscribe(() => {
+      calls.push('mode-2')
+    })
+    capturedCtx.on('theme/change', () => {
+      calls.push('theme-1')
+      if (disposeFrom === 'theme') runtime.dispose()
+    })
+    capturedCtx.on('theme/change', () => {
+      calls.push('theme-2')
+    })
+
+    fakeDoc.body.setAttribute('data-ds-dark-theme', '')
+    fakeDoc.documentElement.dataset.dsThemeSource = 'dark'
+    fakeDoc.flushMutations()
+
+    if (disposeFrom === 'mode') {
+      assert.deepEqual(calls, ['mode-1'], 'disposing from mode listener 1 cancels mode listener 2 and theme/change')
+    } else {
+      assert.deepEqual(calls, ['mode-1', 'mode-2', 'theme-1'], 'disposing from theme listener 1 cancels theme listener 2')
+    }
+
+    let staleCalled = 0
+    const off = capturedCtx.on('theme/change', () => { staleCalled += 1 })
+    off()
+    capturedCtx.emit('theme/change', capturedCtx.theme.getTheme())
+    assert.equal(staleCalled, 0, 'ctx.on() after dispose does not retain listeners')
+
+    let staleStillNotCalled = 0
+    capturedCtx.on('theme/change', () => { staleStillNotCalled += 1 })
+    capturedCtx.emit('theme/change', capturedCtx.theme.getTheme())
+    assert.equal(staleStillNotCalled, 0, 'ctx.on() on disposed context ignores registration even without calling disposer')
+
+    mod.resetExternalUiPluginsForTest()
+  }
+})
+
 test('external UI plugin sync awaits and retries setExternalServicePreparer before activating dsh-client plugins', async () => {
   const { mod } = loadBundleModule()
   mod.resetExternalUiPluginsForTest()
@@ -985,5 +1481,353 @@ test('external UI plugin sync awaits and retries setExternalServicePreparer befo
     sessions: 'svc-sessions',
     workspaces: 'svc-workspaces',
   }])
+  mod.resetExternalUiPluginsForTest()
+})
+
+test('hostPrefs from dsh-session-services drives ThemeSnapshot fonts, themes, accents, backgrounds, safe mode, token CSS, and disposal', async () => {
+  const { mod, sandbox, fakeDoc } = loadBundleModule({ withMutationObserver: true })
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+
+  const shown = mod.createSource('s1')
+  const sessions = mod.createSource({ ids: [], byId: {} })
+  const status = mod.createSource(new Map())
+  const baseRoster = { ready: true, bots: [], rooms: [], agents: [], byId: {}, roomsById: {} }
+  const roster = mod.createSource({ ...baseRoster, prefs: {} })
+  const services = mod.createDshSessionServices({ shown, sessions, status, roster })
+  runtime.provide('hostPrefs', services.hostPrefs)
+
+  let capturedCtx = null
+  const themeEvents = []
+  const modeEvents = []
+
+  const dshLoader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({
+        id: 'dsh-terminal-theme-probe',
+        factory: () => ({
+          apply(ctx) {
+            capturedCtx = ctx
+            ctx.on('theme/change', snap => themeEvents.push(snap))
+            ctx.theme.subscribe(() => modeEvents.push(ctx.theme.getSnapshot()))
+          },
+        }),
+      })
+    },
+  })
+
+  await mod.syncExternalUiPlugins(runtime, {
+    dshLoader,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        plugins: [{
+          id: 'dsh:dsh-terminal-theme-probe',
+          name: 'Terminal Theme Probe',
+          source: 'dsh-bundle',
+          kind: 'dsh-client',
+          packageName: 'dsh-terminal-theme-probe',
+          url: '/api/ui-plugins/files/dsh%3Adsh-terminal-theme-probe/client.js',
+          assetsBase: '/api/ui-plugins/files/dsh%3Adsh-terminal-theme-probe/',
+        }],
+      }),
+    }),
+  })
+  await new Promise(resolve => setTimeout(resolve, 25))
+
+  // DSH_TOKEN_BRIDGE_CSS scales typography tokens dynamically from --bt-content-fs / --bt-fs.
+  const bridgeStyle = fakeDoc.styles.find(el => el.hasAttribute('data-dsb-dsh-tokens'))
+  assert.ok(bridgeStyle)
+  assert.match(bridgeStyle.textContent, /--dsw-font-markdown-base:\s*var\(--bt-content-fs,\s*14px\)/)
+  assert.match(bridgeStyle.textContent, /--dsw-font-markdown-code:\s*calc\(13px \* var\(--bt-fs,\s*1\)\)/)
+  assert.match(bridgeStyle.textContent, /--dsw-font-markdown-code-block:\s*calc\(13px \* var\(--bt-fs,\s*1\)\)/)
+  assert.match(bridgeStyle.textContent, /--dsw-font-xs-13:\s*calc\(13px \* var\(--bt-fs,\s*1\)\)/)
+
+  const setPrefs = (prefs) => {
+    roster.set(prev => ({ ...prev, prefs }))
+  }
+
+  // Initial hostPrefs hydrates active theme id, resolved tokens, and defaults.
+  const initialSnap = capturedCtx.theme.getTheme()
+  assert.equal(initialSnap.revision, 0)
+  assert.equal(initialSnap.active.id, 'deepseek')
+  assert.equal(initialSnap.active.colorScheme, 'light')
+  assert.equal(initialSnap.active.tokens['--dsw-alias-bg-base'], mod.BUILT_IN_THEMES.deepseek.light.bg)
+  assert.equal(initialSnap.active.tokens['--dsw-specific-sidebar-fill'], mod.BUILT_IN_THEMES.deepseek.light.sidebar)
+  assert.deepEqual(structuredClone(initialSnap.fontSizes), { text: 14, code: 11, terminal: 13 })
+  assert.deepEqual(structuredClone(initialSnap.fontFamilies), { text: '', code: '', terminal: '' })
+  assert.equal(initialSnap.themes.some(t => t.id === 'paper'), true)
+
+  // Unrelated roster update with structurally shared prefs keeps exact snapshot identity and emits 0 events.
+  roster.set(prev => ({ ...prev, bots: [] }))
+  assert.equal(Object.is(capturedCtx.theme.getTheme(), initialSnap), true)
+  assert.equal(themeEvents.length, 0)
+
+  // Equivalent fresh prefs object (plus prototype-key theme guard) keeps exact identity and emits 0 events.
+  setPrefs({ theme: 'toString', appearance: { density: 'compact' } })
+  const snapEq = capturedCtx.theme.getTheme()
+  assert.equal(Object.is(snapEq, initialSnap), true)
+  assert.equal(Object.is(snapEq.fontSizes, initialSnap.fontSizes), true)
+  assert.equal(Object.is(snapEq.fontFamilies, initialSnap.fontFamilies), true)
+  assert.equal(Object.is(snapEq.active, initialSnap.active), true)
+  assert.equal(Object.is(snapEq.active.tokens, initialSnap.active.tokens), true)
+  assert.equal(Object.is(snapEq.themes, initialSnap.themes), true)
+  assert.equal(themeEvents.length, 0)
+
+  // Changing fontSize updates text/code/terminal without triggering mode listeners.
+  setPrefs({ appearance: { fontSize: 18 } })
+  const snap1 = capturedCtx.theme.getTheme()
+  assert.equal(snap1.revision, 1)
+  assert.deepEqual(structuredClone(snap1.fontSizes), { text: 18, code: 14, terminal: 17 })
+  assert.equal(themeEvents.length, 1)
+  assert.equal(modeEvents.length, 0)
+
+  // Changing uiFont and codeFont normalizes CSS font stacks; clearing restores ''.
+  setPrefs({ appearance: { fontSize: 18, uiFont: 'Inter, sans-serif', codeFont: 'JetBrains Mono, Menlo, monospace' } })
+  const snap2 = capturedCtx.theme.getTheme()
+  assert.equal(snap2.revision, 2)
+  assert.deepEqual(structuredClone(snap2.fontFamilies), {
+    text: '"Inter",sans-serif',
+    code: '"JetBrains Mono","Menlo",monospace',
+    terminal: '"JetBrains Mono","Menlo",monospace',
+  })
+  assert.equal(modeEvents.length, 0)
+
+  setPrefs({ appearance: { fontSize: 14, uiFont: '', codeFont: '' } })
+  const snap3 = capturedCtx.theme.getTheme()
+  assert.equal(snap3.revision, 3)
+  assert.deepEqual(structuredClone(snap3.fontSizes), { text: 14, code: 11, terminal: 13 })
+  assert.deepEqual(structuredClone(snap3.fontFamilies), { text: '', code: '', terminal: '' })
+  assert.equal(modeEvents.length, 0)
+
+  // Switching DS Bot themes (deepseek -> paper -> my-solar) and accent updates active + tokens.
+  setPrefs({ theme: 'paper', accent: '#e05a2b' })
+  const snap4 = capturedCtx.theme.getTheme()
+  assert.equal(snap4.revision, 4)
+  assert.equal(snap4.active.id, 'paper')
+  assert.equal(snap4.active.tokens['--dsw-alias-bg-base'], mod.BUILT_IN_THEMES.paper.light.bg)
+  assert.equal(snap4.active.tokens['--dsw-specific-sidebar-fill'], mod.BUILT_IN_THEMES.paper.light.sidebar)
+  assert.equal(snap4.active.tokens['--dsw-alias-brand-primary'], '#e05a2b')
+  assert.equal(modeEvents.length, 0)
+
+  const mySolar = {
+    label: 'Solar',
+    light: { bg: '#fdf6e3', sidebar: '#eee8d5', bubble: '#e4ddc8', card: '#fffdf5', text: '#2a2a24', user: '#268bd2', userText: '#ffffff', accent: '#cb4b16' },
+    dark: { bg: '#002b36', sidebar: '#073642', bubble: '#0c4352', card: '#06313c', text: '#eee8d5', user: '#268bd2', userText: '#ffffff', accent: '#cb4b16' },
+  }
+  setPrefs({ theme: 'my-solar', themes: { 'my-solar': mySolar }, accent: '#EC2F6B' })
+  const snap5 = capturedCtx.theme.getTheme()
+  assert.equal(snap5.revision, 5)
+  assert.equal(snap5.active.id, 'my-solar')
+  assert.equal(snap5.active.tokens['--dsw-alias-bg-base'], '#fdf6e3')
+  assert.equal(snap5.active.tokens['--dsw-specific-sidebar-fill'], '#eee8d5')
+  assert.equal(snap5.active.tokens['--dsw-alias-brand-primary'], '#EC2F6B')
+  assert.equal(snap5.themes.some(t => t.id === 'my-solar'), true)
+  assert.equal(modeEvents.length, 0)
+
+  // Plugin-registered custom themes via registerTheme() push immediately into ThemeSnapshot.
+  const unregisterOcean = mod.registerTheme('ocean', {
+    label: 'Ocean',
+    light: { bg: '#eef6fa', sidebar: '#ddebf2', bubble: '#d0e3ed', card: '#f8fcfe', text: '#102430', user: '#0e7490', userText: '#ffffff', accent: '#0284c7' },
+    dark: { bg: '#081b26', sidebar: '#0d2635', bubble: '#14364a', card: '#102c3d', text: '#e2f1f8', user: '#0e7490', userText: '#ffffff', accent: '#38bdf8' },
+  })
+  const snap6 = capturedCtx.theme.getTheme()
+  assert.equal(snap6.revision, 6)
+  assert.equal(snap6.themes.some(t => t.id === 'ocean'), true)
+  unregisterOcean()
+  const snap7 = capturedCtx.theme.getTheme()
+  assert.equal(snap7.revision, 7)
+  assert.equal(snap7.themes.some(t => t.id === 'ocean'), false)
+
+  // Flipping DOM to dark mode re-resolves active tokens and applies darkAccent() for preset rose (#EC2F6B -> #FF5A7A).
+  fakeDoc.body.setAttribute('data-ds-dark-theme', '')
+  fakeDoc.documentElement.dataset.dsThemeSource = 'dark'
+  fakeDoc.flushMutations()
+  const snap8 = capturedCtx.theme.getTheme()
+  assert.equal(snap8.revision, 8)
+  assert.equal(snap8.active.id, 'my-solar')
+  assert.equal(snap8.active.colorScheme, 'dark')
+  assert.equal(snap8.active.tokens['--dsw-alias-bg-base'], '#002b36')
+  assert.equal(snap8.active.tokens['--dsw-specific-sidebar-fill'], '#073642')
+  assert.equal(snap8.active.tokens['--dsw-alias-brand-primary'], '#FF5A7A')
+  assert.deepEqual(modeEvents, ['dark'])
+
+  // Active background produces translucent surfaceVars tokens; safe appearance restores solid hexes.
+  fakeDoc.body.removeAttribute('data-ds-dark-theme')
+  fakeDoc.documentElement.dataset.dsThemeSource = 'light'
+  fakeDoc.flushMutations()
+  setPrefs({ appearance: { background: { kind: 'color', color: '#112233' } } })
+  const bgSnap = capturedCtx.theme.getTheme()
+  assert.equal(bgSnap.active.tokens['--dsw-alias-bg-base'], 'rgba(252,252,252,0.94)')
+  assert.equal(bgSnap.active.tokens['--dsw-alias-bg-layer-1'], 'rgba(247,247,247,0.4)')
+  assert.equal(bgSnap.active.tokens['--dsw-specific-sidebar-fill'], 'rgba(247,247,247,0.4)')
+  assert.equal(bgSnap.active.tokens['--dsw-alias-bg-layer-2'], 'rgba(255,255,255,0.94)')
+
+  const listeners = new Map()
+  const fakeWin = {
+    addEventListener: (type, fn) => listeners.set(type, fn),
+    removeEventListener: (type) => listeners.delete(type),
+  }
+  // Fire only the 600ms Shift-hold timer immediately; firing the 3600ms expiry timer would detach listeners first.
+  const stopSafeWatch = mod.watchSafeAppearance(fakeWin, () => 0, (fn, ms) => (ms === 600 ? (fn(), 1) : 2), () => {})
+  listeners.get('keydown')?.({ type: 'keydown', key: 'Shift', metaKey: false, ctrlKey: false, altKey: false })
+  stopSafeWatch()
+  const safeSnap = capturedCtx.theme.getTheme()
+  assert.equal(safeSnap.active.tokens['--dsw-alias-bg-base'], mod.BUILT_IN_THEMES.deepseek.light.bg)
+  assert.equal(safeSnap.active.tokens['--dsw-specific-sidebar-fill'], mod.BUILT_IN_THEMES.deepseek.light.sidebar)
+  mod.leaveSafeAppearance()
+
+  // Disposal unsubscribes from hostPrefs, registry, and safeAppearance and freezes the snapshot.
+  const snapBeforeDispose = capturedCtx.theme.getTheme()
+  const eventsBeforeDispose = themeEvents.length
+  runtime.dispose()
+  setPrefs({ theme: 'paper', accent: '#112233', appearance: { fontSize: 20 } })
+  const unregisterAfter = mod.registerTheme('late', {
+    label: 'Late',
+    light: mySolar.light,
+    dark: mySolar.dark,
+  })
+  unregisterAfter()
+  assert.equal(themeEvents.length, eventsBeforeDispose)
+  assert.equal(Object.is(capturedCtx.theme.getTheme(), snapBeforeDispose), true)
+
+  mod.resetExternalUiPluginsForTest()
+})
+
+test('re-entrant hostPrefs publish delivers monotonic revisions and eager getTheme() + dispose() freezes all getters together', async () => {
+  const { mod, sandbox, fakeDoc } = loadBundleModule({ withMutationObserver: true })
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+  const hostPrefs = mod.createSource({ theme: 'deepseek', accent: '#4D6BFE' })
+  runtime.provide('hostPrefs', hostPrefs)
+
+  let capturedCtx = null
+  const seenT1 = []
+  const seenT2 = []
+
+  const dshLoader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({
+        id: 'dsh-reentrant-hostprefs-probe',
+        factory: () => ({
+          apply(ctx) {
+            capturedCtx = ctx
+            ctx.on('theme/change', (snap) => {
+              seenT1.push(snap.revision)
+              if (snap.revision === 1) {
+                hostPrefs.set({ theme: 'paper', accent: '#e05a2b' })
+              }
+            })
+            ctx.on('theme/change', (snap) => {
+              seenT2.push(snap.revision)
+            })
+          },
+        }),
+      })
+    },
+  })
+
+  await mod.syncExternalUiPlugins(runtime, {
+    dshLoader,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        plugins: [{
+          id: 'dsh:dsh-reentrant-hostprefs-probe',
+          name: 'Reentrant HostPrefs Probe',
+          source: 'dsh-bundle',
+          kind: 'dsh-client',
+          packageName: 'dsh-reentrant-hostprefs-probe',
+          url: '/api/ui-plugins/files/dsh%3Adsh-reentrant-hostprefs-probe/client.js',
+          assetsBase: '/api/ui-plugins/files/dsh%3Adsh-reentrant-hostprefs-probe/',
+        }],
+      }),
+    }),
+  })
+  await new Promise(resolve => setTimeout(resolve, 25))
+
+  hostPrefs.set({ theme: 'mono', accent: '#0d0d0d' })
+  assert.deepEqual(seenT1, [1, 2], 'T1 receives strictly monotonic revisions')
+  assert.deepEqual(seenT2, [1, 2], 'T2 receives strictly monotonic revisions (never [2, 1])')
+  assert.equal(capturedCtx.theme.getTheme().active.id, 'paper')
+
+  // DOM flip -> eager getTheme() before MO flush -> immediate dispose() aligns all frozen getters.
+  let modeCallbacks = 0
+  capturedCtx.theme.subscribe(() => { modeCallbacks += 1 })
+  fakeDoc.body.setAttribute('data-ds-dark-theme', '')
+  fakeDoc.documentElement.dataset.dsThemeSource = 'dark'
+  assert.equal(capturedCtx.theme.getTheme().active.colorScheme, 'dark')
+  runtime.dispose()
+  assert.equal(modeCallbacks, 0, 'silent mode sync on dispose must not fire listeners')
+  assert.equal(capturedCtx.theme.getTheme().active.colorScheme, 'dark')
+  assert.equal(capturedCtx.theme.getSnapshot(), 'dark')
+  assert.equal(capturedCtx.theme.mode.getSnapshot(), 'dark')
+
+  mod.resetExternalUiPluginsForTest()
+})
+
+test('hostPrefs still pushes theme/change updates when MutationObserver is unavailable', async () => {
+  const { mod, sandbox } = loadBundleModule({ withMutationObserver: false })
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+  const hostPrefs = mod.createSource({})
+  runtime.provide('hostPrefs', hostPrefs)
+
+  let capturedCtx = null
+  const themeEvents = []
+  const dshLoader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({
+        id: 'dsh-bus-no-mo-probe',
+        factory: () => ({
+          apply(ctx) {
+            capturedCtx = ctx
+            ctx.on('theme/change', snap => themeEvents.push(snap))
+          },
+        }),
+      })
+    },
+  })
+
+  await mod.syncExternalUiPlugins(runtime, {
+    dshLoader,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        plugins: [{
+          id: 'dsh:dsh-bus-no-mo-probe',
+          name: 'Bus No MO Probe',
+          source: 'dsh-bundle',
+          kind: 'dsh-client',
+          packageName: 'dsh-bus-no-mo-probe',
+          url: '/api/ui-plugins/files/dsh%3Adsh-bus-no-mo-probe/client.js',
+          assetsBase: '/api/ui-plugins/files/dsh%3Adsh-bus-no-mo-probe/',
+        }],
+      }),
+    }),
+  })
+  await new Promise(resolve => setTimeout(resolve, 25))
+
+  hostPrefs.set({
+    theme: 'paper',
+    accent: '#d97757',
+    appearance: { fontSize: 16, codeFont: 'Fira Code, monospace' },
+  })
+  assert.equal(themeEvents.length, 1)
+  assert.equal(capturedCtx.theme.getTheme().active.id, 'paper')
+  assert.equal(capturedCtx.theme.getTheme().fontSizes.text, 16)
+  assert.equal(capturedCtx.theme.getTheme().fontFamilies.terminal, '"Fira Code",monospace')
+
+  runtime.dispose()
+  hostPrefs.set({ theme: 'mono', appearance: { fontSize: 20 } })
+  assert.equal(themeEvents.length, 1)
+  assert.equal(capturedCtx.theme.getTheme().active.id, 'paper')
+
   mod.resetExternalUiPluginsForTest()
 })
