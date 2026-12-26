@@ -1930,3 +1930,168 @@ test('cleanText redacts quoted cookies, prevents empty-header bleed, and redacts
   const elapsed = performance.now() - started
   assert.ok(elapsed < 150, `quoted cookie cleanText must finish in linear time (<150ms), took ${elapsed.toFixed(1)}ms`)
 })
+
+test('cleanText redacts nested quoted assignments without swallowing trailing fields', () => {
+  const jsonEscaped = JSON.stringify({ msg: 'password: token="SECRET"' })
+  const doubleEscaped = JSON.stringify({ msg: 'Authorization: key="alpha \\"beta\\" gamma"' })
+  const cases = [
+    ['password: token="SUPER_SECRET"', ['SUPER_SECRET'], 'password: [hidden]'],
+    ["password: token='SUPER_SECRET'", ['SUPER_SECRET'], 'password: [hidden]'],
+    ['Authorization: key="a \\"b\\" c"', ['"b"'], 'Authorization: [hidden]'],
+    ['Authorization: key="alpha \\"beta\\" gamma"', ['alpha', 'beta', 'gamma'], 'Authorization: [hidden]'],
+    ['password: a=1 token="SECRET"', ['SECRET'], 'password: [hidden] token="[hidden]"'],
+    ['secret: foo="bar" baz="qux"', ['bar'], 'secret: [hidden] baz="qux"'],
+    ['password: token="unclosed', ['unclosed'], 'password: [hidden]'],
+    ['password: token="SECRET", status=500', ['SECRET'], 'password: [hidden], status=500'],
+    ['password: token="SECRET" code=4000', ['SECRET'], 'password: [hidden] code=4000'],
+    ['password: token="SECRET" status=500', ['SECRET'], 'password: [hidden] status=500'],
+    ['password: token = "SECRET"', ['SECRET'], 'password: [hidden]'],
+    ['password: foo:"bar"', ['bar'], 'password: [hidden]'],
+    [jsonEscaped, ['SECRET'], '{"msg":"password: [hidden]"}'],
+    [doubleEscaped, ['alpha', 'beta', 'gamma'], '{"msg":"Authorization: [hidden]"}'],
+    ['{"msg":"password: token=","api_key":"SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg":"password: [hidden]","api_key":"[hidden]"}'],
+    ['{"header":"Cookie: a=","api_key":"COOKIE_SECRET"}', ['COOKIE_SECRET'], '{"header":"Cookie: [hidden]","api_key":"[hidden]"}'],
+    [
+      JSON.stringify({ outer: JSON.stringify({ msg: 'password: token=', api_key: 'SUPER_SECRET' }) }),
+      ['SUPER_SECRET'],
+      JSON.stringify({ outer: JSON.stringify({ msg: 'password: [hidden]', api_key: '[hidden]' }) }),
+    ],
+    ['error="password: token=" secret="MY_RAW_SECRET"', ['MY_RAW_SECRET'], 'error="password: [hidden]" secret="[hidden]"'],
+    ['password: env: token="SECRET"', ['SECRET'], 'password: [hidden]'],
+    ['password: bearer token="SECRET"', ['SECRET'], 'password: bearer [hidden]'],
+    ['password: env: foo="SECRET"', ['SECRET'], 'password: [hidden]'],
+    ['password: auth.token="SECRET"', ['SECRET'], 'password: [hidden]'],
+    ['password: env: token="SECRET", status=500', ['SECRET'], 'password: [hidden], status=500'],
+    ['password: bearer token="SECRET" code=4000', ['SECRET'], 'password: bearer [hidden] code=4000'],
+    ['Authorization: bearer token="SECRET"', ['SECRET'], 'Authorization: bearer [hidden]'],
+    ['bearer token="SECRET"', ['SECRET'], 'bearer [hidden]'],
+    ['{"error":"Upstream rejected Basic Ym9iOnNlY3JldDE="}', ['Ym9iOnNlY3JldDE='], '{"error":"Upstream rejected Basic [hidden]"}'],
+    ["detail='Bearer AbCdEfGh1234567='", ['AbCdEfGh1234567='], "detail='Bearer [hidden]'"],
+    ['["Basic Ym9iOnNlY3JldDE=",502,"Bad Gateway"]', ['Ym9iOnNlY3JldDE='], '["Basic [hidden]",502,"Bad Gateway"]'],
+    ['["Bearer AbCdEfGh1234567=",502,"Bad Gateway"]', ['AbCdEfGh1234567='], '["Bearer [hidden]",502,"Bad Gateway"]'],
+    ['["Basic Ym9iOnNlY3JldA==",502,"Bad Gateway"]', ['Ym9iOnNlY3JldA=='], '["Basic [hidden]",502,"Bad Gateway"]'],
+    ['["Bearer AbCdEfGh123456==",502,"Bad Gateway"]', ['AbCdEfGh123456=='], '["Bearer [hidden]",502,"Bad Gateway"]'],
+    ['["Basic Ym9iOnNlY3JldDE=",502,true,null,"Bad Gateway"]', ['Ym9iOnNlY3JldDE='], '["Basic [hidden]",502,true,null,"Bad Gateway"]'],
+    [
+      '["Basic Ym9iOnNlY3JldDE=", 502, "Bearer token=\\"SUPER_SECRET\\"", "Basic Ym9iOnNlY3JldA==", "Bad Gateway"]',
+      ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET', 'Ym9iOnNlY3JldA=='],
+      '["Basic [hidden]", 502, "Bearer [hidden]", "Basic [hidden]", "Bad Gateway"]',
+    ],
+    ['{"auth":"Basic Ym9iOnNlY3JldDE=","status":502,"ok":false,"detail":"Bad Gateway"}', ['Ym9iOnNlY3JldDE='], '{"auth":"Basic [hidden]","status":502,"ok":false,"detail":"Bad Gateway"}'],
+    ['{"Basic Ym9iOnNlY3JldDE=":502,"msg":"Bad Gateway"}', ['Ym9iOnNlY3JldDE='], '{"Basic [hidden]":502,"msg":"Bad Gateway"}'],
+    ["['Basic Ym9iOnNlY3JldDE=', 502, 'Bad Gateway']", ['Ym9iOnNlY3JldDE='], "['Basic [hidden]', 502, 'Bad Gateway']"],
+    ["[b'Basic Ym9iOnNlY3JldDE=', 502, b'Bad Gateway']", ['Ym9iOnNlY3JldDE='], "[b'Basic [hidden]', 502, b'Bad Gateway']"],
+    ["[rb'Basic Ym9iOnNlY3JldDE=', 502, rb'Bad Gateway']", ['Ym9iOnNlY3JldDE='], "[rb'Basic [hidden]', 502, rb'Bad Gateway']"],
+    ["[br'Basic Ym9iOnNlY3JldDE=', 502, fr'Bad Gateway']", ['Ym9iOnNlY3JldDE='], "[br'Basic [hidden]', 502, fr'Bad Gateway']"],
+    ["[RF'Bearer AbCdEfGh1234567=', 502, RB'Bad Gateway']", ['AbCdEfGh1234567='], "[RF'Bearer [hidden]', 502, RB'Bad Gateway']"],
+    ["herb's error: password: token=' SECRET'", ['SECRET'], "herb's error: password: [hidden]"],
+    ['Authorization: Bearer id="k1", sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer id="123", signature="secret_sig"', ['123', 'secret_sig'], 'Authorization: Bearer [hidden]'],
+    ['Proxy-Authorization: Basic u="alice", response="deadbeef"', ['alice', 'deadbeef'], 'Proxy-Authorization: Basic [hidden]'],
+    ['Authorization: Bearer token="k1", sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer id="k1", sig=MY_SECRET', ['k1', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['https://example.com/ws?authorization=Bearer+id="k1",+sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'https://example.com/ws?authorization=[hidden]'],
+    ['https://example.com/ws?authorization=Bearer+id="k1",+sig="MY_SECRET"&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/ws?authorization=[hidden]&ok=1'],
+    ['https://example.test/?Authorization=Bearer%20id="123",key="secret_key"', ['123', 'secret_key'], 'https://example.test/?Authorization=[hidden]'],
+    ['next=https%3A%2F%2Fexample.test%2F%3FAuthorization%3DBearer%20id%3D%22123%22%2Ckey%3D%22secret_key%22%26ok%3D1', ['123', 'secret_key'], 'next=https%3A%2F%2Fexample.test%2F%3FAuthorization%3D[hidden]%26ok%3D1'],
+    ['Bearer id="k1", sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Bearer [hidden]'],
+    ['password: bearer token="SECRET", status=500', ['SECRET'], 'password: bearer [hidden], status=500'],
+    ['Bearer foo="bar", status=500', ['bar'], 'Bearer [hidden], status=500'],
+    [
+      JSON.stringify({ outer: JSON.stringify({ inner: JSON.stringify({ url: 'https://x/?token=SECRET' }), header: 'Cookie: a=', api_key: 'COOKIE_SECRET' }) }),
+      ['SECRET', 'COOKIE_SECRET'],
+      JSON.stringify({ outer: JSON.stringify({ inner: JSON.stringify({ url: 'https://x/?token=[hidden]' }), header: 'Cookie: [hidden]', api_key: '[hidden]' }) }),
+    ],
+    [
+      JSON.stringify({ outer: JSON.stringify({ inner: JSON.stringify({ url: 'https://x/?token=' }), header: 'Cookie: a=', api_key: 'COOKIE_SECRET' }) }),
+      ['COOKIE_SECRET'],
+      JSON.stringify({ outer: JSON.stringify({ inner: JSON.stringify({ url: 'https://x/?token=' }), header: 'Cookie: [hidden]', api_key: '[hidden]' }) }),
+    ],
+    [
+      JSON.stringify({ outer: JSON.stringify({ inner: JSON.stringify({ msg: 'password=SECRET' }), header: 'Cookie: a=', api_key: 'COOKIE_SECRET' }) }),
+      ['SECRET', 'COOKIE_SECRET'],
+      JSON.stringify({ outer: JSON.stringify({ inner: JSON.stringify({ msg: 'password=[hidden]' }), header: 'Cookie: [hidden]', api_key: '[hidden]' }) }),
+    ],
+    ['...https://x/?token=\\",\\"api_key\\":\\"SUPER_SECRET\\"}', ['SUPER_SECRET'], '...https://x/?token=\\",\\"api_key\\":\\"[hidden]\\"}'],
+    ['...Cookie: a=\\",\\"api_key\\":\\"COOKIE_SECRET\\"}', ['COOKIE_SECRET'], '...Cookie: [hidden]\\",\\"api_key\\":\\"[hidden]\\"}'],
+    ['...https://x/?token=\\\\\\",\\\\\\"api_key\\\\\\":\\\\\\"SUPER_SECRET\\\\\\"}', ['SUPER_SECRET'], '...https://x/?token=\\\\\\",\\\\\\"api_key\\\\\\":\\\\\\"[hidden]\\\\\\"}'],
+    ['...Cookie: a=\\\\\\",\\\\\\"api_key\\\\\\":\\\\\\"COOKIE_SECRET\\\\\\"}', ['COOKIE_SECRET'], '...Cookie: [hidden]\\\\\\",\\\\\\"api_key\\\\\\":\\\\\\"[hidden]\\\\\\"}'],
+    ['%3Fauthorization%3DDigest%20realm%3D%22,%20%22status%22:%20502', [], '%3Fauthorization%3D[hidden]%22,%20%22status%22:%20502'],
+    ['%3Fauthorization%3DDigest%20realm%3D%22%2C502%2C%22Bad%20Gateway%22', [], '%3Fauthorization%3D[hidden]%22%2C502%2C%22Bad%20Gateway%22'],
+    ['...%3Fauthorization%3DDigest%20username%3D%22alice%22%2C%20realm%3D%22,%20%22status%22:%20502', ['alice'], '...%3Fauthorization%3D[hidden]%22,%20%22status%22:%20502'],
+    ['next=https%3A%2F%2Fx%2F%3Fauthorization%3DDigest%20realm%3D%22%20corp%22%2C%20response%3D%22deadbeef%22%26ok%3D1', ['corp', 'deadbeef'], 'next=https%3A%2F%2Fx%2F%3Fauthorization%3D[hidden]%26ok%3D1'],
+    ['...%3Ftoken%3D%22%2C%20api_key="SUPER_SECRET"', ['SUPER_SECRET'], '...%3Ftoken%3D%22%2C%20api_key="[hidden]"'],
+    [
+      JSON.stringify({ outer: JSON.stringify(['Basic Ym9iOnNlY3JldDE=', 502, 'Bad Gateway']) }),
+      ['Ym9iOnNlY3JldDE='],
+      JSON.stringify({ outer: JSON.stringify(['Basic [hidden]', 502, 'Bad Gateway']) }),
+    ],
+    [
+      JSON.stringify({ outer: JSON.stringify(['Basic Ym9iOnNlY3JldA==', 502, 'Bad Gateway']) }),
+      ['Ym9iOnNlY3JldA=='],
+      JSON.stringify({ outer: JSON.stringify(['Basic [hidden]', 502, 'Bad Gateway']) }),
+    ],
+    [
+      JSON.stringify({ outer: JSON.stringify({ body: JSON.stringify(['Basic Ym9iOnNlY3JldDE=', 502, 'Bad Gateway']) }) }),
+      ['Ym9iOnNlY3JldDE='],
+      JSON.stringify({ outer: JSON.stringify({ body: JSON.stringify(['Basic [hidden]', 502, 'Bad Gateway']) }) }),
+    ],
+    [
+      JSON.stringify({ outer: JSON.stringify({ header: 'Cookie: a=', api_key: 'COOKIE_SECRET' }) }),
+      ['COOKIE_SECRET'],
+      JSON.stringify({ outer: JSON.stringify({ header: 'Cookie: [hidden]', api_key: '[hidden]' }) }),
+    ],
+    [
+      JSON.stringify({ outer: JSON.stringify({ url: 'https://x/?token=', api_key: 'SUPER_SECRET' }) }),
+      ['SUPER_SECRET'],
+      JSON.stringify({ outer: JSON.stringify({ url: 'https://x/?token=', api_key: '[hidden]' }) }),
+    ],
+    ['["Upstream couldn\'t auth", "Basic Ym9iOnNlY3JldDE=", 502, "Bad Gateway"]', ['Ym9iOnNlY3JldDE='], '["Upstream couldn\'t auth", "Basic [hidden]", 502, "Bad Gateway"]'],
+    ['["path\\\\", "Basic Ym9iOnNlY3JldDE=", 502, "Bad Gateway"]', ['Ym9iOnNlY3JldDE='], '["path\\\\", "Basic [hidden]", 502, "Bad Gateway"]'],
+    ["can't connect: password: token=' SECRET'", ['SECRET'], "can't connect: password: [hidden]"],
+    ['password: token="Ym9iOnNlY3I="', ['Ym9iOnNlY3I='], 'password: [hidden]'],
+    ['Bearer key="Ym9iOnNlY3I="', ['Ym9iOnNlY3I='], 'Bearer [hidden]'],
+    ['Authorization: Bearer token="Ym9iOnNlY3I="', ['Ym9iOnNlY3I='], 'Authorization: Bearer [hidden]'],
+    [JSON.stringify({ msg: 'password: token="Ym9iOnNlY3I="' }), ['Ym9iOnNlY3I='], JSON.stringify({ msg: 'password: [hidden]' })],
+    ['["password: token=", 502, "Bad Gateway"]', [], '["password: [hidden]", 502, "Bad Gateway"]'],
+    ['["Authorization: Token Ym9iOnNlY3JldDE=", 502, "Bad Gateway"]', ['Ym9iOnNlY3JldDE='], '["Authorization: Token [hidden]", 502, "Bad Gateway"]'],
+    ['{"msg": "Authorization: Token Ym9iOnNlY3JldDE=", "api_key": "SUPER_SECRET"}', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], '{"msg": "Authorization: Token [hidden]", "api_key": "[hidden]"}'],
+    ['{"msg": "Authorization: Bearer ", "api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg": "Authorization: [hidden] ", "api_key": "[hidden]"}'],
+    ['{"msg": "password: Bearer ", "api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg": "password: [hidden] ", "api_key": "[hidden]"}'],
+    ['{"msg": "password: env: ", "api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg": "password: [hidden] ", "api_key": "[hidden]"}'],
+    ['["https://relay.example.com/v1/link?authorization=Token Ym9iOnNlY3JldDE=", 502, "Bad Gateway"]', ['Ym9iOnNlY3JldDE='], '["https://relay.example.com/v1/link?authorization=[hidden]", 502, "Bad Gateway"]'],
+    ['{"url":"https://relay.example.com/v1/link?authorization=Token Ym9iOnNlY3JldDE=","api_key":"SUPER_SECRET"}', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], '{"url":"https://relay.example.com/v1/link?authorization=[hidden]","api_key":"[hidden]"}'],
+    ['...Basic Ym9iOnNlY3JldDE=",502,"Bad Gateway"]', ['Ym9iOnNlY3JldDE='], '...Basic [hidden]",502,"Bad Gateway"]'],
+    ['password: token="unclosed secret="MY_SECRET"', ['unclosed', 'MY_SECRET'], 'password: [hidden] secret="[hidden]"'],
+    [JSON.stringify({ msg: 'Authorization: bearer token="SECRET"' }), ['SECRET'], JSON.stringify({ msg: 'Authorization: bearer [hidden]' })],
+    [JSON.stringify({ msg: 'password: bearer token="SECRET"' }), ['SECRET'], JSON.stringify({ msg: 'password: bearer [hidden]' })],
+    [JSON.stringify({ msg: 'bearer token="SECRET"' }), ['SECRET'], JSON.stringify({ msg: 'bearer [hidden]' })],
+    ['Authorization: Bearer token:"SECRET"', ['SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Token key:"SECRET"', ['SECRET'], 'Authorization: Token [hidden]'],
+    ['Authorization: CustomScheme key:"SECRET"', ['SECRET'], 'Authorization: [hidden]'],
+    [JSON.stringify({ msg: 'password: token=" SECRET"' }), ['SECRET'], JSON.stringify({ msg: 'password: [hidden]' })],
+    ['password: Bearer foo=" SECRET"', ['SECRET'], 'password: Bearer [hidden]'],
+    [JSON.stringify({ msg: 'password: token=",SECRET"' }), ['SECRET'], JSON.stringify({ msg: 'password: [hidden]' })],
+    ['Bearer foo="bar" secret', ['bar'], 'Bearer [hidden] secret'],
+    ['Bearer key="SUPER_SECRET"', ['SUPER_SECRET'], 'Bearer [hidden]'],
+    ['Basic user="alice:SUPER_SECRET"', ['alice:SUPER_SECRET'], 'Basic [hidden]'],
+    ['{\n  "msg": "password: token=",\n  "api_key": "SUPER_SECRET"\n}', ['SUPER_SECRET'], '{\n  "msg": "password: [hidden]",\n  "api_key": "[hidden]"\n}'],
+    ['non-credential detail="foo" and status=500', [], 'non-credential detail="foo" and status=500'],
+  ]
+  for (const [input, forbidden, expected] of cases) {
+    const out = cleanText(input, { home: '' })
+    for (const secret of forbidden) {
+      assert.equal(out.includes(secret), false, `nested quoted assignment leaked ${secret}: ${out}`)
+    }
+    assert.equal(out, expected)
+    assert.equal(cleanText(out, { home: '' }), expected)
+  }
+
+  const started = performance.now()
+  cleanText(`password: a="`.repeat(5_000), { home: '' })
+  cleanText(`Authorization: key="${'x\\" '.repeat(5_000)}`, { home: '' })
+  cleanText(`["Basic a=",502,"`.repeat(5_000), { home: '' })
+  cleanText(`Authorization: Bearer ${'a="1", '.repeat(5_000)}`, { home: '' })
+  const elapsed = performance.now() - started
+  assert.ok(elapsed < 500, `nested quoted assignment cleanText must run in linear time (<500ms), took ${elapsed.toFixed(1)}ms`)
+})
