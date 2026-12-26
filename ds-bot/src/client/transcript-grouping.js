@@ -11,7 +11,7 @@ import { BotMark, toolState } from './mark.js'
 import { lruGet, lruSet } from './memo.js'
 import { SPRING_SLIDE, reducedMotion, useLinger, useMorph } from './motion.js'
 import { postReactionIdentity } from './reaction-key.js'
-import { contentText, isScheduleChangeText, toolArgs, toolName } from './text.js'
+import { contentText, isPreparingPart, isScheduleChangeText, toolArgs, toolName } from './text.js'
 import { GroupFailureEvent } from './turn-error.js'
 import { useScrollFade } from './ui/scroll-fade.js'
 import { compressedRelayPreview, parseReplies, relayRange, stackReplies } from '../shared/group-replies.js'
@@ -770,7 +770,7 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
   const pending = range !== undefined ? (view?.open ? view.speaking ?? [] : []) : done ? [] : live.speaking
   const doing = JSON.parse(useWork?.(work => JSON.stringify(pending.map((id) => {
     const entry = work.rooms?.[roster.roomsById[sessionId]?.id]?.find(item => item.botId === id)
-    return entry ? [entry.tool, entry.tool ? workPhrase(entry) : '', entry.since, entry.switching === true] : []
+    return entry ? [entry.tool, entry.tool ? workPhrase(entry) : '', entry.since, isPreparingPart(entry)] : []
   }))) ?? '[]')
   if (replies.length === 0 && pending.length === 0) {
     return broken ? h('div', { className: 'bt-group-replies' }, h('div', { className: 'bt-event' }, t('The group replies could not be shown'))) : h(CellEmpty)

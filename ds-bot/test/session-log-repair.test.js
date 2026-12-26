@@ -783,6 +783,8 @@ test('host prevention: parts.js pre-step skips mid-turn pruning when signal is a
     deriveMessages: () => [],
   }
   const aborted = AbortSignal.abort(new Error('cancelled'))
+  let flushCalls = 0
+  ctx.sessions = { flush: async () => { flushCalls += 1 } }
   await preStep({
     agent: {
       id: 'm1',
@@ -795,6 +797,7 @@ test('host prevention: parts.js pre-step skips mid-turn pruning when signal is a
     signal: aborted,
   }, async () => ({ kind: 'continue' }))
   assert.equal(pruneCalls, 0, 'aborted/closed pre-step must never invoke pruneSession')
+  assert.equal(flushCalls, 0, 'an aborted step with no claimed input has nothing to flush')
 })
 
 test('malformed image/offload targets never crash repair planner or host noteCorruptSession, and checkSessionLog preserves manual-title and native DSH errors', async (t) => {
