@@ -24,7 +24,7 @@ import { messageAnchor, sessionEventMessageId } from '../../../ds-bot/src/client
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
 import { clockLabel, contentText, normalizeFileLinks, toolArgs, toolName } from '../../../ds-bot/src/client/text.js'
 import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
-import { ViaTag, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
+import { ViaTag, contentParts, mentionableBots, userMessageBody } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
 import { openSessionFollow } from './api.js'
 import { claimPrefetchedSessionFollow } from './boot-prefetch.js'
@@ -1044,7 +1044,7 @@ export function UserAttachments({ attachments, sessionId, parent, mode, ancestor
 // the history behind it. Roster, actions, bot, hooks and thinkingAt keep their object
 // identity across stream chunks, which is what the memo relies on.
 const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors, roster, mentionBots, actions, classic = false, onOpenFile, onRevealFolder }) {
-  const { shown, folded, control, shownMentionRefs } = useFold(row.text ?? '', { markdown: false, mentionRefs: row.mentionRefs })
+  const { shown, folded, control, shownMentionRefs } = useFold(row.text ?? '', { markdown: false, mentionRefs: row.mentionRefs, compactQuotes: 'column0' })
   const container = useRef(null)
   const [toolsOpen, setToolsOpen] = useState(false)
   const [revealedSecrets, setRevealedSecrets] = useState(() => new Set())
@@ -1120,7 +1120,7 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
     onClick: tapTools,
   },
   row.text !== '' ? (control ? h('div', { className: 'bt-fold-body' }, body) : body) : null,
-  row.text !== '' ? control : null,
+  classic && row.text !== '' ? control : null,
   restBlocks) : null
   const anchor = (pendingSteering || pendingClaimed) ? {} : messageAnchor(sessionId, row.turn, 'prompt', sessionEventMessageId(row.seq))
   if (classic) {
@@ -1144,6 +1144,8 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
     row.text !== '' ? h('div', { className: 'dsb-dsh-user-actions' },
       h(CopyTextButton, { text: copyText, className: 'dsb-dsh-act-btn' })) : null)
   }
+  const tools = row.text === '' ? null : h('div', { className: 'bt-utools', 'data-open': toolsOpen || undefined }, h(CopyTextButton, { text: copyText }))
+  const bubbleLine = userMessageBody(bubbleNode, tools)
   return h('div', {
     ref: container,
     className: 'bt-umsg',
@@ -1152,7 +1154,7 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
   },
   h('div', { className: 'bt-ustack', title: timeTitle },
     attachNode,
-    bubbleNode,
+    row.text !== '' && control ? h('div', { className: 'bt-uhost' }, bubbleLine, control) : bubbleLine,
     refLine,
     (metaText || row.via) ? h('div', {
       className: 'bt-utime',
@@ -1160,8 +1162,7 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
       'data-pending-steering-label': pendingSteering ? '' : undefined,
     },
     row.via ? h(ViaTag, { via: row.via }) : null,
-    metaText) : null),
-  row.text === '' ? null : h('div', { className: 'bt-utools', 'data-open': toolsOpen || undefined }, h(CopyTextButton, { text: copyText })))
+    metaText) : null))
 })
 
 function SpeakerHead({ bot, time }) {
@@ -1510,7 +1511,7 @@ const SessionToolRow = memo(function SessionToolRow({
     return h('div', {
       className: 'dsb-tool-wrap',
       'data-bt-slot': '',
-      'data-bt-anchor-key': callId ? `call:${callId}` : undefined,
+      'data-bt-anchor-key': callId ? row.key : undefined,
       'data-bt-call-id': callId || undefined,
     }, h(ToolCell, {
       node: {
