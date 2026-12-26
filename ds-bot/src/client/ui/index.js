@@ -8,7 +8,7 @@
 // - LiquidSurface (`liquid.js`): the ONE pane of glass that changes size with its content (the Settings input)
 // - Dialog (`dialog.js`): the ONE centered modal dialog (with automatic frameless top drag band & Escape stack)
 // - PopoverMenu / useAnchoredMenu / useInlineMenu / Collapse / HoverTip / useScrollFade (`popover.js`): the ONE anchored popover, hover-intent & menu layer
-// - Controls (`controls.js`): Switch, SwitchRow, SettingSection, SettingCard, SettingRow, Choice, SelectMenu, Segmented, InlineText, StatusAlert, EmptyState, SearchInput, MiddleEllipsis, useStableBusyWidth
+// - Controls (`controls.js`): Switch, SwitchRow, SettingSection, SettingCard, SettingRow, Choice, SelectMenu, Segmented, InlineText, StatusAlert, StatusIndicator, EmptyState, SearchInput, MiddleEllipsis, useStableBusyWidth
 // - Motion (`../motion.js`): SPRING_*, spring, liveSprings, useGlide, useMorph, useFlip, useLinger, stepMenuFocus
 import { DEEP_VIEW_CSS } from './deep-view.js'
 import { DEEP_VIEW_BLOCKS_CSS } from './deep-view-blocks.js'
@@ -72,6 +72,7 @@ export {
   splitMiddleEllipsis,
   useStableBusyWidth,
 } from './controls.js'
+export { StatusIndicator, STATUS_INDICATOR_CSS } from './status-indicator.js'
 export {
   QUICK_EDGES,
   SPRING_GLIDE,

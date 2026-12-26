@@ -4,7 +4,25 @@ import { createElement as h, useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronRightIcon } from '../icons.js'
 import { t } from '../i18n.js'
+import { StatusIndicator } from './status-indicator.js'
 import { Collapse } from './collapse.js'
+
+const BADGE_TONE_RANK = Object.assign(Object.create(null), { danger: 3, error: 3, warn: 2, muted: 1 })
+
+// Derive the highest-severity status tone from badge elements so tool rows that
+// convey failure, warning, or truncation only via `data-tone` pills do not fall
+// back to a green `ok` checkmark.
+function badgeToneOf(node, best = undefined) {
+  if (!node || typeof node !== 'object') return best
+  if (Array.isArray(node)) {
+    let acc = best
+    for (const child of node) acc = badgeToneOf(child, acc)
+    return acc
+  }
+  const badgeTone = node.props?.['data-tone']
+  const acc = (BADGE_TONE_RANK[badgeTone] ?? 0) > (BADGE_TONE_RANK[best] ?? 0) ? badgeTone : best
+  return node.props?.children ? badgeToneOf(node.props.children, acc) : acc
+}
 
 // Unified collapsible row for tool calls, status events, change summaries, and plan records.
 // Freezes `.dsb-tool*` DOM and data attributes so all tool views share one row primitive.
@@ -32,9 +50,21 @@ export function DeepViewRow({
   children = null,
 }) {
   const running = phase === 'preparing' || phase === 'start'
+  const effectiveTone = tone ?? badgeToneOf(badges)
+  const statusState = running ? 'working'
+    : isError || effectiveTone === 'error' || effectiveTone === 'danger' ? 'error'
+      : effectiveTone === 'warn' ? 'alert'
+        : effectiveTone === 'muted' ? 'muted'
+          : 'ok'
   const interactive = hasBody || typeof onToggle === 'function'
   const headContent = [
-    h('span', { key: 'dot', className: 'dsb-tool-dot', 'aria-hidden': true }),
+    h(StatusIndicator, {
+      key: 'dot',
+      state: statusState,
+      size: 'sm',
+      className: 'dsb-tool-dot',
+      decorative: true,
+    }),
     icon ? h('span', { key: 'ico', className: 'dsb-tool-icon', 'aria-hidden': true }, typeof icon === 'function' ? h(icon) : icon) : null,
     h('span', { key: 'name', className: 'dsb-tool-name' }, label),
     summary ? h('span', { key: 'sum', className: 'dsb-tool-summary', title: summaryTitle ?? (typeof summary === 'string' ? summary : undefined) }, summary) : null,

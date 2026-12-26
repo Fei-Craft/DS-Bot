@@ -131,6 +131,7 @@ body[data-bt-bg] .dsb-head::before{background:none}
 .dsb-steer-unread{margin-top:-4px;line-height:14px;font-variant-numeric:tabular-nums}
 .dsb-pending-meta[data-reconnecting]{color:var(--bt-warn)}
 .dsb-pending-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:currentColor;animation:dsb-tool-pulse 1.3s ease-in-out infinite}
+@keyframes dsb-tool-pulse{0%,100%{opacity:1}50%{opacity:.35}}
 @media (prefers-reduced-motion:reduce){.dsb-pending .bt-umsg,.dsb-pending .dsb-dsh-user,.dsb-pending .dsb-pending-meta:not([data-reconnecting]),.dsb-initial-loading{animation:none}}
 body[data-bt-effects=off] .dsb-pending :is(.bt-umsg,.dsb-dsh-user,.dsb-pending-meta:not([data-reconnecting])),body[data-bt-effects=off] .dsb-initial-loading{animation:none}
 
@@ -271,8 +272,8 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-motion=quiet]) 
 .md_markdown :where(h1,h2,h3,h4,h5,h6) strong{font-weight:inherit}
 .md_markdown strong{font-weight:650;color:var(--bt-ink)}
 .md_markdown del{color:var(--bt-ink-3);text-decoration-thickness:1px}
-.md_markdown a{color:var(--bt-accent);font-weight:500;text-decoration:none;text-underline-offset:3px;text-decoration-thickness:1px}
-.md_markdown a:hover{text-decoration:underline}
+.md_markdown a{color:var(--bt-accent);font-weight:500;text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:1px}
+.md_markdown a:is([role=button],[class*="btn"],[class*="card"],[href^="https://bots.local/"]){text-decoration:none}
 .md_markdown blockquote{margin:0;padding:8px 12px;border-left:3px solid var(--bt-line-2);border-radius:0 8px 8px 0;background:color-mix(in srgb,var(--bt-ink) 3.5%,transparent);color:var(--bt-ink-2)}
 .md_markdown blockquote>p{margin:0}
 .md_markdown blockquote>*+*{margin-top:6px}
@@ -307,8 +308,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-motion=quiet]) 
 .md_markdown code{font-family:var(--bt-mono);font-size:.875em}
 .md_markdown :not(pre)>code{padding:1px 5px;border-radius:6px;background:color-mix(in srgb,var(--bt-ink) 7%,transparent);box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-ink) 12%,transparent);color:var(--bt-ink)}
 .md_markdown a>code{color:inherit}
-.md_markdown a.dsb-code-url{color:var(--bt-accent);text-decoration:none}
-.md_markdown a.dsb-code-url:hover{text-decoration:underline}
+.md_markdown a.dsb-code-url{color:var(--bt-accent);text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:1px}
 .md-table-wrap{max-width:100%;overflow-x:auto;border-radius:10px;border:1px solid var(--bt-line);outline:none}
 .md-table-wrap:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .md_markdown table{border-collapse:collapse;width:100%;font-size:.93em;line-height:1.5;font-variant-numeric:tabular-nums}
@@ -1516,7 +1516,8 @@ body[data-bt-effects=off] .bt-ui-dialog-mask[data-leaving]>.dsb-signin-dialog{an
 .dsb-signin-foot{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
 .dsb-signin-actions{display:inline-flex;align-items:center;gap:8px;margin-left:auto}
 
-body[data-bt-effects=off] :is(.dsb-tool-dot,.dsb-agent-hero-fish,.dsb-pending-dot,.dsb-send-spin){animation:none}
+body[data-bt-effects=off] :is(.dsb-tool-dot,.dsb-agent-hero-fish,.dsb-pending-dot,.dsb-retry-row[data-active] .dsb-retry-dot,.dsb-send-spin){animation:none}
+body[data-bt-effects=reduced] :is(.dsb-pending-dot,.dsb-retry-row[data-active] .dsb-retry-dot){animation:none}
 body[data-bt-effects=off] :is(.dsb-tool-head,.dsb-classic-chat .dsb-tool-head,.dsb-tool-action,.dsb-job-stop,.dsb-sub-back,.dsb-timg-btn,.dsb-tool-chev,.dsb-compaction-chev,.dsb-json-chev,.dsb-trigger-chev,.dsb-inv-group-chev,.dsb-send,.dsb-stop,.dsb-attach-x,.dsb-cmenu-row,.dsb-ft-chev,.dsb-ft-row,.dsb-ft-more,.dsb-term-tab-x,.dsb-term-act-btn,.dsb-term-act-ico,.dsb-classic-row,.dsb-classic-new,.dsb-classic-acts,.dsb-classic-time,.dsb-classic-bar-more,.dsb-classic-session-bar [role=tab],.dsb-classic-stat-pill,details.dsb-ctx-row>summary.dsb-ctx-head,.dsb-ctx-ico,.dsb-ctx-lead .dsb-trigger-chev,.dsb-turn-proc-head,.dsb-turn-proc-chev,.dsb-dsh-user-actions,.dsb-dsh-act-btn,.dsb-agent-hero-folder,.dsb-agent-hero-folder-ico,.dsb-preset-card,.dsb-preset-state-btn,.dsb-preset-creator,button.dsb-plug-row,.dsb-plug-back,.dsb-plug-more-btn),body[data-bt-effects=off] .dsb-preset-card::after{transition:none}
 @supports selector(::details-content){body[data-bt-effects=off] :is(.dsb-trigger-row,.dsb-ctx-row,.dsb-retry-row)::details-content{transition:none}}
 
@@ -1561,5 +1562,5 @@ body[data-bt-classic-island="2"] .dsb-main[data-classic] .dsb-scroll{padding-top
   .dsb-composer-input textarea{font-size:16px}
   .dsb-mobile-menu,.dsb-send,.dsb-stop{min-width:40px;min-height:40px}
 }
-@media (prefers-reduced-motion:reduce){.dsb-side,.dsb-tool-head,.dsb-classic-chat .dsb-tool-head,.dsb-tool-action,.dsb-job-stop,.dsb-sub-back,.dsb-timg-btn,.dsb-tool-chev,.dsb-compaction-chev,.dsb-json-chev,.dsb-trigger-chev,.dsb-inv-group-chev,.dsb-send,.dsb-stop,.dsb-attach-x,.dsb-cmenu-row,.dsb-ft-chev,.dsb-ft-row,.dsb-ft-more,.dsb-term-tab-x,.dsb-term-act-btn,.dsb-term-act-ico,.dsb-classic-row,.dsb-classic-new,.dsb-classic-acts,.dsb-classic-time,.dsb-classic-bar-more,.dsb-classic-session-bar [role=tab],.dsb-classic-stat-pill,details.dsb-ctx-row>summary.dsb-ctx-head,.dsb-ctx-ico,.dsb-ctx-lead .dsb-trigger-chev,.dsb-turn-proc-head,.dsb-turn-proc-chev,.dsb-dsh-user-actions,.dsb-dsh-act-btn,.dsb-agent-hero-folder,.dsb-agent-hero-folder-ico,.dsb-preset-card,.dsb-preset-card::after,.dsb-preset-state-btn,.dsb-preset-creator,button.dsb-plug-row,.dsb-plug-back,.dsb-plug-more-btn{transition:none}.dsb-tool-dot,.dsb-turn-proc-dot,.dsb-agent-hero-fish,.dsb-pending-dot,.dsb-send-spin{animation:none}}
+@media (prefers-reduced-motion:reduce){.dsb-side,.dsb-tool-head,.dsb-classic-chat .dsb-tool-head,.dsb-tool-action,.dsb-job-stop,.dsb-sub-back,.dsb-timg-btn,.dsb-tool-chev,.dsb-compaction-chev,.dsb-json-chev,.dsb-trigger-chev,.dsb-inv-group-chev,.dsb-send,.dsb-stop,.dsb-attach-x,.dsb-cmenu-row,.dsb-ft-chev,.dsb-ft-row,.dsb-ft-more,.dsb-term-tab-x,.dsb-term-act-btn,.dsb-term-act-ico,.dsb-classic-row,.dsb-classic-new,.dsb-classic-acts,.dsb-classic-time,.dsb-classic-bar-more,.dsb-classic-session-bar [role=tab],.dsb-classic-stat-pill,details.dsb-ctx-row>summary.dsb-ctx-head,.dsb-ctx-ico,.dsb-ctx-lead .dsb-trigger-chev,.dsb-turn-proc-head,.dsb-turn-proc-chev,.dsb-dsh-user-actions,.dsb-dsh-act-btn,.dsb-agent-hero-folder,.dsb-agent-hero-folder-ico,.dsb-preset-card,.dsb-preset-card::after,.dsb-preset-state-btn,.dsb-preset-creator,button.dsb-plug-row,.dsb-plug-back,.dsb-plug-more-btn{transition:none}.dsb-tool-dot,.dsb-turn-proc-dot,.dsb-agent-hero-fish,.dsb-pending-dot,.dsb-retry-row[data-active] .dsb-retry-dot,.dsb-send-spin{animation:none}}
 @supports selector(::details-content){@media (prefers-reduced-motion:reduce){:is(.dsb-trigger-row,.dsb-ctx-row,.dsb-retry-row)::details-content{transition:none}}}

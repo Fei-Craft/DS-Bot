@@ -2,6 +2,7 @@ import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, 
 import { ApiIcon, BlocksIcon, ChatsIcon, ChevronLeftIcon, ClockIcon, CompassIcon, ConnectorIcon, GaugeIcon, GearIcon, GlobeIcon, InfoIcon, KeyboardIcon, LayersIcon, MonitorIcon, OverviewIcon, PaletteIcon, PeopleIcon, PersonIcon, PhoneIcon, PuzzleIcon, SearchIcon, SendIcon, ShieldIcon, SlidersIcon, TerminalIcon, WaveIcon } from './icons.js'
 import { IconAgentPresetOutlineMedium, IconArchiveOutlineMedium, IconSettingsOutlineMedium, IconUserOutlineMedium } from './dsh-primitives.js'
 export { settingsOwnsKeyboard } from './overlay-hooks.js'
+import { StatusIndicator } from './ui/controls.js'
 import { useScrollFade } from './ui/scroll-fade.js'
 import { useGlide } from './motion.js'
 import { pageMove, pageTransition } from './page-transition.js'
@@ -715,10 +716,10 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     : null
 
   const groupStatus = (groupId) => {
-    if (groupId === 'models' && (needsModel || keyMissing)) return h('span', { className: 'bt-settings-dot', 'data-tone': 'warn', role: 'img', 'aria-label': t('Needs your attention') })
-    if (groupId === 'connect' && phoneConnected) return h('span', { className: 'bt-settings-dot', 'data-tone': 'ok', role: 'img', 'aria-label': t('Phone online') })
+    if (groupId === 'models' && (needsModel || keyMissing)) return h(StatusIndicator, { state: 'alert', size: 'md', label: t('Needs your attention'), className: 'bt-settings-dot' })
+    if (groupId === 'connect' && phoneConnected) return h(StatusIndicator, { state: 'ok', size: 'md', label: t('Phone online'), className: 'bt-settings-dot' })
     if (groupId === 'team' && (roster.bots?.length ?? 0) > 0) return h('span', { className: 'bt-settings-count' }, roster.bots.length)
-    if (groupId === 'plugins' && roster.plugins?.pendingRestart) return h('span', { className: 'bt-settings-dot', 'data-tone': 'warn', role: 'img', 'aria-label': t('Restart required') })
+    if (groupId === 'plugins' && roster.plugins?.pendingRestart) return h(StatusIndicator, { state: 'alert', size: 'md', label: t('Restart required'), className: 'bt-settings-dot' })
     if (groupId === 'about' && update.available) return h('span', { className: 'bt-settings-chip' }, t('Update'))
     return null
   }

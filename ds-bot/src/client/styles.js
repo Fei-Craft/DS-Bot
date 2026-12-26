@@ -107,8 +107,8 @@ body[data-bt-motion=lively] :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-badge-alert
 .bt-row-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-row-time{flex:none;margin-left:4px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;font-weight:400}
 .bt-row-preview-wait{color:var(--bt-warn);font-weight:500}
-.bt-unread{width:8px;height:8px;border-radius:50%;background:var(--bt-accent);flex:none;margin-right:2px;animation:bt-fade .13s cubic-bezier(.22,1,.36,1)}
-.bt-unread-wait{background:var(--bt-star)}
+.bt-unread{flex:none;margin-right:2px;animation:bt-fade .13s cubic-bezier(.22,1,.36,1)}
+.bt-unread-wait{color:var(--bt-warn)}
 /* Our own left column, portalled over the shell's collapsed sidebar. It reaches
    the window's top edge so the title band and the column share one fill (under
    Mica the app styles DSH's sidebar the same way, via --bt-leftcol-fill there);
@@ -158,8 +158,9 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-leftcol[data-folding]{overflow:hidden;transition:width ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 .bt-leftcol[data-folding]>.bt-side{flex:none;width:calc(var(--bt-lc-w) - 24px)}
 .bt-leftcol[data-left=rail][data-folding]>.bt-side{width:var(--bt-lc-w);margin-inline:auto}
-.bt-dot{position:absolute;top:4px;right:8px;width:8px;height:8px;border-radius:50%;background:var(--bt-accent);box-shadow:0 0 0 1.5px var(--bt-sidebar)}
-.bt-dot-wait{background:var(--bt-star)}
+.bt-dot{position:absolute;top:4px;right:6px;border-radius:50%;background:var(--bt-dot-bg,var(--bt-sidebar));box-shadow:0 0 0 1.5px var(--bt-dot-bg,var(--bt-sidebar))}
+:is(.bt-row,.bt-tile,.bt-rail-folder):hover>.bt-dot{--bt-dot-bg:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-sidebar))}
+.bt-dot-wait{color:var(--bt-warn)}
 
 .bt-head{position:relative;display:flex;justify-content:center;align-items:center;height:40px;flex:none;pointer-events:none}
 .bt-pill{pointer-events:auto;display:inline-flex;align-items:center;gap:8px;min-width:0;height:40px;padding:7.5px 13.5px 7.5px 7.5px;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);font-family:inherit;font-size:14px;line-height:20px;cursor:pointer;max-width:70%;box-sizing:border-box;transition:background-color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
@@ -209,8 +210,8 @@ body[data-ds-dark-theme] .bt-bubble .bt-md{color:color-mix(in srgb,var(--bt-ink)
 /* line-height:1 keeps the monospace line box from making an inline code line taller. */
 .bt-bubble .bt-md :not(pre)>code{line-height:1;-webkit-box-decoration-break:clone;box-decoration-break:clone}
 .bt-bubble :is(img,video),.bt-ububble :is(img,video){max-width:100%;height:auto}
-.bt-bubble a[href^="${MENTION_ORIGIN}"]{text-decoration:none;font-weight:400;cursor:pointer;white-space:nowrap}
-.bt-bubble a[href^="${MENTION_ORIGIN}"]::before{content:"";display:inline-block;width:16px;height:16px;margin-right:3px;vertical-align:-3px;background:currentColor;-webkit-mask:${DEFAULT_MASK} center/contain no-repeat;mask:${DEFAULT_MASK} center/contain no-repeat}
+:is(.bt-bubble,.bt-ububble) a[href^="${MENTION_ORIGIN}"]{text-decoration:none;font-weight:400;cursor:pointer;white-space:nowrap}
+:is(.bt-bubble,.bt-ububble) a[href^="${MENTION_ORIGIN}"]::before{content:"";display:inline-block;width:16px;height:16px;margin-right:3px;vertical-align:-3px;background:currentColor;-webkit-mask:${DEFAULT_MASK} center/contain no-repeat;mask:${DEFAULT_MASK} center/contain no-repeat}
 .bt-group-msg{display:flex;flex-direction:column;gap:4px;margin:16px 0 0}
 .bt-group-msg:first-child{margin-top:0}
 .bt-group-msg[data-chain-prev]{margin-top:4px}
@@ -500,9 +501,7 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 .bt-settings-item[aria-current=page]{background:var(--bt-nav-thumb-bg);box-shadow:var(--bt-nav-thumb-shadow);color:var(--bt-ink);font-weight:600}
 .bt-settings-item[aria-current=page] .bt-settings-icon,.bt-settings-item[aria-current=page]>svg{color:var(--bt-accent)}
 .bt-settings-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-settings-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
-.bt-settings-dot[data-tone=warn]{background:var(--bt-warn)}
-.bt-settings-dot[data-tone=ok]{background:var(--bt-green)}
+.bt-settings-dot{flex:none}
 .bt-settings-nav>.bt-thumb{left:12px;right:12px;border-radius:10px;background:var(--bt-nav-thumb-bg);box-shadow:var(--bt-nav-thumb-shadow)}
 .bt-settings-nav[data-glide] .bt-settings-item[aria-current=page]{background:transparent;box-shadow:none}
 .bt-settings-nav{overflow-y:auto;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--bt-ink) 16%,transparent) transparent}
@@ -1295,7 +1294,7 @@ body[data-bt-layout=flat] .bt-tools{top:100%;bottom:auto;right:0;left:auto;margi
 .bt-react:hover{background:var(--bt-hover)}
 .bt-react:active{scale:.92}
 @keyframes bt-react-pop{from{transform:scale(.6);opacity:0}}
-.bt-bubble a[href^="${MENTION_ORIGIN}"] svg{display:none}
+:is(.bt-bubble,.bt-ububble) a[href^="${MENTION_ORIGIN}"] svg{display:none}
 .bt-you{width:36px;height:36px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-sidebar));color:var(--bt-ink-2);box-shadow:inset 0 0 0 1px var(--bt-line);transition:background-color .12s ease}
 button:hover .bt-you{background:color-mix(in srgb,var(--bt-ink) 9%,var(--bt-sidebar))}
 .bt-you-wrap{display:inline-flex;padding:0}
@@ -2114,11 +2113,12 @@ body[data-bt-effects=off] :is([data-bt-enter="new"],[data-bt-enter="after-collap
 // -------------------------------------------------------------------------
 
 // The part of a style sheet that only reaches DS Bot's own elements: selectors on a
-// `.bt-` class, the `--bt-*` variables on the page root, and the keyframes they run.
-// Rules that re-skin the shell's own elements (the `[class*=…]` overrides) drop out, so
-// Settings can show in Agent mode without dressing DSH's page in Bot mode.
+// `.bt-` class or `[data-status-ind]`, the `--bt-*` variables on the page root, and the
+// keyframes they run. Rules that re-skin the shell's own elements (the `[class*=…]`
+// overrides) drop out, so Settings can show in Agent mode without dressing DSH's page
+// in Bot mode.
 const ROOT_SELECTOR = /^(?:html\s+)?(?:body|:root)(?:\[[^\]]*\])*$/
-const ownSelector = selector => selector.includes('.bt-') && !/\[class[*^$]?=/.test(selector)
+const ownSelector = selector => (selector.includes('.bt-') || selector.includes('[data-status-ind]')) && !/\[class[*^$]?=/.test(selector)
 function splitTopLevel(text, separator) {
   const parts = []
   let depth = 0

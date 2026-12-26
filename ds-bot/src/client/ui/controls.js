@@ -1,14 +1,15 @@
 // Canonical form & settings controls (`Switch`, `SwitchRow`, `InlineText`,
-// `SettingSection`, `SettingCard`, `SettingRow`, `Choice`, `StatusAlert`, `EmptyState`,
-// `SearchInput`, `MiddleEllipsis`, `useStableBusyWidth`). Re-exports `SelectMenu` and
+// `SettingSection`, `SettingCard`, `SettingRow`, `Choice`, `StatusAlert`, `StatusIndicator`,
+// `EmptyState`, `SearchInput`, `MiddleEllipsis`, `useStableBusyWidth`). Re-exports `SelectMenu` and
 // `Segmented` so business pages import all standard controls from one place.
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { CloseIcon, SearchIcon } from '../icons.js'
 import { t } from '../i18n.js'
 import { SPRING_SLIDE, Segmented, spring } from '../motion.js'
 import { SelectMenu } from '../select-menu.js'
+import { StatusIndicator, STATUS_INDICATOR_CSS } from './status-indicator.js'
 
-export { Segmented, SelectMenu }
+export { Segmented, SelectMenu, StatusIndicator }
 
 // Splits a path, identifier, or long label into `{ head, tail }` so CSS truncates the
 // redundant middle while keeping the distinguishing suffix visible. Copy, find-in-page,
@@ -275,4 +276,4 @@ export const CONTROLS_CSS = `
 .bt-collapse[data-settled]>.bt-collapse-in{min-width:0;overflow:visible}
 body[data-bt-effects=off] .bt-collapse{transition:none}
 @media (prefers-reduced-motion:reduce){.bt-collapse{transition:none}}
-`
+` + STATUS_INDICATOR_CSS

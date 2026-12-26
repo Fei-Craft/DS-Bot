@@ -260,7 +260,7 @@ function useMentions(bots, registryVersion) {
     const rules = []
     for (const bot of list) {
       if (!bot?.id) continue
-      const anchor = `.bt-bubble a[href="${MENTION_ORIGIN}${bot.id}"]`
+      const anchor = `:is(.bt-bubble,.bt-ububble) a[href="${MENTION_ORIGIN}${bot.id}"]`
       const look = lookOf(bot)
       let mark
       if (look.image) {
