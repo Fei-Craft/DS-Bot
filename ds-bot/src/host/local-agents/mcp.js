@@ -64,6 +64,32 @@ const MAX_BODY_LIMIT_BYTES = Math.min(bufferConstants.MAX_STRING_LENGTH, 256 * 1
 export const META_LIST_TOOLS = 'dsbot_list_tools'
 export const META_CALL_TOOL = 'dsbot_call_tool'
 export const toolSignature = tools => (Array.isArray(tools) ? tools : []).map(tool => tool?.name).filter(Boolean).sort().join('\0')
+const readOnlyToolNameSetError = () => {
+  throw new TypeError('exposedToolNames() returns a read-only Set')
+}
+const freezeToolNameSet = (names) => {
+  Object.defineProperties(names, {
+    add: { value: readOnlyToolNameSetError, enumerable: false, configurable: false, writable: false },
+    delete: { value: readOnlyToolNameSetError, enumerable: false, configurable: false, writable: false },
+    clear: { value: readOnlyToolNameSetError, enumerable: false, configurable: false, writable: false },
+  })
+  return Object.freeze(names)
+}
+const EMPTY_TOOL_NAMES = freezeToolNameSet(new Set())
+// Key on tool names and description lengths (not `parameters` identity, which
+// `toolSchemasOf()` clones per call) so repeated streaming lookups avoid
+// per-delta schema flattening/JSON serialization while still catching catalog
+// changes; `tools/list`, `notifyToolsChanged`, `detach`, `rebind`, and `close`
+// explicitly refresh or clear the cache.
+const exposedToolsKey = (listed) => {
+  const parts = []
+  for (const tool of listed) {
+    if (typeof tool?.name !== 'string' || tool.name === '') continue
+    const descLen = typeof tool.description === 'string' ? tool.description.length : 0
+    parts.push(`${tool.name.length}:${tool.name}:${descLen}`)
+  }
+  return parts.sort().join('\0')
+}
 const INLINE_DEFERRED_NAMES_MAX_BYTES = 600
 const LIST_SUMMARY_MAX_CHARS = 180
 const LIST_QUERY_FULL_SCHEMA_LIMIT = 5
@@ -239,6 +265,8 @@ export class LoopbackMcp {
     this.admissionClosedReason = undefined
     this.lastAdmissionCloseReason = undefined
     this.lastServedToolSig = undefined
+    this.servedMetaTools = false
+    this.exposedToolsCache = undefined
     this.server = createServer((request, response) => void this.serve(request, response).catch(() => {
       try {
         if (!response.headersSent && !response.destroyed) response.writeHead(500)
@@ -273,6 +301,7 @@ export class LoopbackMcp {
   // Bot's scoped team tool list changed so they refresh tools/list without restart.
   // Returns the number of open SSE streams that received the notification.
   notifyToolsChanged() {
+    this.exposedToolsCache = undefined
     const payload = `data: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })}\n\n`
     let notified = 0
     for (const stream of [...this.streams]) {
@@ -326,6 +355,7 @@ export class LoopbackMcp {
     this.admissionClosedReason = undefined
     this.lastAdmissionCloseReason = undefined
     this.detached = true
+    this.exposedToolsCache = undefined
     this.onToolsListed = undefined
     this.onStreamsEmpty = undefined
     this.onCallClosed = undefined
@@ -342,6 +372,8 @@ export class LoopbackMcp {
     this.admissionClosedReason = undefined
     this.lastAdmissionCloseReason = undefined
     this.detached = false
+    this.servedMetaTools = false
+    this.exposedToolsCache = undefined
     this.tools = tools
     this.onCall = onCall
     this.onToolsListed = onToolsListed
@@ -355,6 +387,8 @@ export class LoopbackMcp {
     if (this.closed) return
     this.closed = true
     this.detached = false
+    this.servedMetaTools = false
+    this.exposedToolsCache = undefined
     this.bindingEpoch += 1
     this.admissionEpoch += 1
     this.admissionClosedReason = undefined
@@ -504,6 +538,52 @@ export class LoopbackMcp {
     return Array.isArray(listed) ? listed : []
   }
 
+  cacheExposedToolNames(listed, key, includeMetaTools) {
+    const names = new Set()
+    for (const tool of listed) {
+      if (typeof tool?.name === 'string' && tool.name !== '') names.add(tool.name)
+    }
+    if (includeMetaTools) {
+      names.add(META_LIST_TOOLS)
+      names.add(META_CALL_TOOL)
+    }
+    const frozen = names.size === 0 ? EMPTY_TOOL_NAMES : freezeToolNameSet(names)
+    this.exposedToolsCache = {
+      key,
+      servedMetaTools: this.servedMetaTools,
+      schemaBudget: this.schemaBudget,
+      coreTools: this.coreTools,
+      names: frozen,
+    }
+    return frozen
+  }
+
+  // Tool names currently exposed by this loopback server (live team tools plus
+  // progressive-disclosure meta tools when the schema budget defers entries or
+  // tools/list previously advertised them).
+  exposedToolNames() {
+    if (this.closed) return EMPTY_TOOL_NAMES
+    const listed = this.liveTools()
+    const key = exposedToolsKey(listed)
+    const cached = this.exposedToolsCache
+    if (cached !== undefined
+      && cached.key === key
+      && cached.servedMetaTools === this.servedMetaTools
+      && cached.schemaBudget === this.schemaBudget
+      && cached.coreTools === this.coreTools) {
+      return cached.names
+    }
+    let includeMetaTools = false
+    if (this.schemaBudget !== undefined) {
+      if (this.servedMetaTools) {
+        includeMetaTools = true
+      } else if (key !== '') {
+        includeMetaTools = packMcpTools(listed, { schemaBudget: this.schemaBudget, coreTools: this.coreTools }).deferred.length > 0
+      }
+    }
+    return this.cacheExposedToolNames(listed, key, includeMetaTools)
+  }
+
   handleListTools(rawArgs) {
     const listed = this.liveTools()
     const { deferred } = packMcpTools(listed, { schemaBudget: this.schemaBudget, coreTools: this.coreTools })
@@ -612,10 +692,17 @@ export class LoopbackMcp {
       case 'ping':
         return { jsonrpc: '2.0', id, result: {} }
       case 'tools/list': {
+        const epoch = this.bindingEpoch
         const listed = this.liveTools()
         this.lastServedToolSig = toolSignature(listed)
         this.onToolsListed?.(listed)
-        const { tools } = packMcpTools(listed, { schemaBudget: this.schemaBudget, coreTools: this.coreTools })
+        const { tools, deferred } = packMcpTools(listed, { schemaBudget: this.schemaBudget, coreTools: this.coreTools })
+        if (this.closed || this.bindingEpoch !== epoch) {
+          this.exposedToolsCache = undefined
+        } else {
+          this.servedMetaTools = deferred.length > 0
+          this.cacheExposedToolNames(listed, exposedToolsKey(listed), this.schemaBudget !== undefined && this.servedMetaTools)
+        }
         return { jsonrpc: '2.0', id, result: { tools } }
       }
       default:

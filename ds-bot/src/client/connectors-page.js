@@ -25,7 +25,7 @@ function peekRouteState(routeStateRef, route) {
 }
 
 const CATEGORIES = [['dev', 'Developer'], ['docs', 'Docs & files'], ['work', 'Work'], ['design', 'Design'], ['data', 'Data'], ['commerce', 'Commerce'], ['search', 'Search']]
-const FEATURED = ['github', 'mail', 'notion', 'linear', 'slack', 'context7']
+const FEATURED = ['github', 'mail', 'notion', 'linear', 'feishu', 'context7']
 const PREVIEW = 6
 
 // The row that just turned ready plays one sweep; rows that load already
