@@ -34,6 +34,8 @@ import { splitRef, unquote } from './text.js'
 import { activeTasksOf, foregroundAddress, ownChatSessions } from './threads.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
+import { isWaitingCall } from '../shared/closed-cards.js'
+import { isDrawn, keepViewApart, placeView, placedViewKey, savedCallKey, savedCallView, staleViewNote, trimSavedCalls, unknownViewNote, viewRevisionNote } from '../shared/view-in-place.js'
 import { compactToolSchema, inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
 import { orderToolsByStability } from './tool-bucket-order.js'
 import { deepViewErrorHint, resolveViewInput, showViewDescription, showViewParameters, viewCardText } from '../deep-view/core.js'
@@ -2152,13 +2154,17 @@ export function install(rt) {
         .slice(0, 6)
       if (options.length === 0) return 'Give at least one option.'
       const prevQuestion = rt.own(state.questions, id)
-      if (prevQuestion !== undefined && ((prevQuestion.callSessionId ?? id) !== id || prevQuestion.callId !== exec.callId)) {
+      const callSeq = exec.callId ? rt.callSeq?.(id, exec.callId) : undefined
+      const callTime = exec.callId ? rt.callTime?.(id, exec.callId) : undefined
+      if (prevQuestion !== undefined && ((prevQuestion.callSessionId ?? id) !== id || !isWaitingCall(prevQuestion, { callId: exec.callId, callSeq, callTime }))) {
         rt.closeCard(id, prevQuestion, 'dismissed')
       }
       const card = {
         id: randomUUID(),
         ...(exec.callId ? { callId: exec.callId } : {}),
         ...(typeof exec.rootCallId === 'string' && exec.rootCallId !== '' && exec.rootCallId !== exec.callId ? { rootCallId: exec.rootCallId } : {}),
+        ...(typeof callSeq === 'number' && Number.isInteger(callSeq) ? { callSeq } : {}),
+        ...(Number.isFinite(callTime) ? { callTime } : {}),
         question: String(args.question ?? '').trim(),
         ...(args.detail ? { detail: String(args.detail).trim() } : {}),
         options,
@@ -2236,8 +2242,8 @@ export function install(rt) {
       }
       const existing = viewId === undefined ? undefined : latestViews.get(`${id}\0${viewId}`)
       if (baseRevision !== undefined) {
-        if (existing === undefined) return `Unknown view_id "${viewId}" for base_revision ${baseRevision}.`
-        if (baseRevision !== existing.revision) return `View "${viewId}" is at revision ${existing.revision}, not ${baseRevision}.`
+        if (existing === undefined) return unknownViewNote(viewId, baseRevision)
+        if (baseRevision !== existing.revision) return staleViewNote(viewId, existing.revision, baseRevision)
       }
       const resolved = resolveViewInput(args.title, args.view, baseRevision !== undefined ? existing : undefined)
       if (resolved.error !== undefined) return deepViewErrorHint(resolved.error, args.view, baseRevision !== undefined ? existing?.view : undefined)
@@ -2260,16 +2266,29 @@ export function install(rt) {
           ...(resolved.source !== undefined ? { source: resolved.source } : {}),
         })
       }
-      let recordedPatch = false
-      if (baseRevision !== undefined && exec.callId) {
-        if (state.resolvedViews === undefined) state.resolvedViews = {}
-        const nextBucket = { ...rt.own(state.resolvedViews, id), [exec.callId]: { title, view, interactive: checked.interactive } }
-        const keys = Object.keys(nextBucket)
-        while (keys.length > 64) delete nextBucket[keys.shift()]
-        state.resolvedViews[id] = nextBucket
-        recordedPatch = true
+      // A turn taken over after a reload can be without its number; the call has it from the log.
+      const liveTurn = rt.callTurn?.(id, exec.callId) ?? rt.live?.get(id)?.turn
+      const turn = Number.isInteger(liveTurn) && liveTurn >= 0 ? liveTurn : undefined
+      const call = { turn, step: rt.callStep?.(id, exec.callId), callTime: rt.callTime?.(id, exec.callId), revision, viewId, baseRevision, callId: exec.callId }
+      const placeable = viewId !== undefined && Boolean(exec.callId) && Number.isInteger(turn)
+      const inPlace = placeable && !checked.interactive
+      const redrawn = inPlace && isDrawn(rt.own(rt.own(state.resolvedViews, id), placedViewKey(turn, viewId)))
+      let recordedView = false
+      if (placeable || (baseRevision !== undefined && exec.callId)) {
+        const saved = rt.own(state.resolvedViews, id)
+        let next = saved
+        if (inPlace) next = placeView(saved, { ...call, title, view, hidden: rt.isHiddenNow?.(id) === true })
+        else {
+          if (placeable) next = keepViewApart(saved, call)
+          if (baseRevision !== undefined) next = { ...next, [savedCallKey(call)]: savedCallView(call, { title, view, interactive: checked.interactive }) }
+        }
+        if (next !== saved) {
+          state.resolvedViews ??= {}
+          state.resolvedViews[id] = trimSavedCalls(next, 64)
+          recordedView = true
+        }
       }
-      const revisionNote = viewId !== undefined ? ` (view_id: ${viewId}, revision: ${revision})` : ''
+      const revisionNote = viewId !== undefined ? viewRevisionNote(viewId, revision) : ''
       const awaitReply = args.await_reply ?? checked.interactive
       if (!awaitReply) {
         if (owner !== undefined) {
@@ -2278,22 +2297,29 @@ export function install(rt) {
           if (typeof rt.withRoomImText === 'function') rt.withRoomImText(owner.roomId, owner.botId, imText, log)
           else log()
           await rt.save()
-        } else if (recordedPatch) {
+        } else if (recordedView) {
           await rt.save()
+        }
+        // A phone drew the call when it started; the card it updated is further up.
+        if (redrawn || (inPlace && baseRevision !== undefined)) {
+          const botId = rt.chatOwners.get(id)
+          if (botId !== undefined) rt.publishFeed?.('message', { botId, sessionId: id })
         }
         return `The view is on screen.${revisionNote}`
       }
       const imOrigin = rt.captureImOrigin?.(owner === undefined ? id : rt.roomOf(owner.roomId)?.sessionId ?? owner.roomId)
       const prevView = rt.own(state.views, id)
-      if (prevView !== undefined && ((prevView.callSessionId ?? id) !== id || prevView.callId !== exec.callId)) {
+      const callSeq = exec.callId ? rt.callSeq?.(id, exec.callId) : undefined
+      const callTime = exec.callId ? rt.callTime?.(id, exec.callId) : undefined
+      if (prevView !== undefined && ((prevView.callSessionId ?? id) !== id || !isWaitingCall(prevView, { callId: exec.callId, callSeq, callTime }))) {
         rt.closeCard(id, prevView, 'dismissed')
       }
-      const callSeq = exec.callId ? rt.callSeq?.(id, exec.callId) : undefined
       const card = {
         id: randomUUID(),
         ...(exec.callId ? { callId: exec.callId } : {}),
         ...(typeof exec.rootCallId === 'string' && exec.rootCallId !== '' && exec.rootCallId !== exec.callId ? { rootCallId: exec.rootCallId } : {}),
         ...(typeof callSeq === 'number' && Number.isInteger(callSeq) ? { callSeq } : {}),
+        ...(Number.isFinite(callTime) ? { callTime } : {}),
         title,
         view,
         ...(issueDraft === undefined ? {} : { issueDraft }),
@@ -2329,7 +2355,7 @@ export function install(rt) {
       }
       await rt.save()
       yieldTurn(exec, 'waiting_user_view')
-      return 'The view is on screen; the user\'s answer arrives as their next message.'
+      return `The view is on screen; the user's answer arrives as their next message.${revisionNote}`
     },
   }))
 

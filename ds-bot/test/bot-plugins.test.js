@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
 import { createServer as createHttpServer } from 'node:http'
+import { createServer as createHttpsServer } from 'node:https'
+import { connect as connectTcp } from 'node:net'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { createRuntime, defineBotPlugin, defineBrowserProvider } from '../index.js'
+import { selfSigned } from './fixtures/self-signed.mjs'
 import {
   createCatalogManager,
   parsePluginRegistry,
@@ -4333,6 +4336,118 @@ test('resolveProxyForUrl respects HTTPS_PROXY, NO_PROXY, and routes registry fet
   assert.equal(seenConnects.length, 1, 'private-IP DNS target must never reach proxy CONNECT')
   assert.ok(privateSnap.errors.some(e => /private IP/i.test(e.message)))
 
+  // RFC 2544 (198.18.0.0/15) & IPv6 transition-address & Desktop public-bridge alignment:
+  // literal URL and direct DNS reject 198.18.0.0/15, Azure metadata 168.63.129.16, multi-dot
+  // local/private hosts, and IPv6 NAT64/SIIT/6to4 encodings, while explicit HTTPS_PROXY
+  // tolerates TUN fake-IP local DNS and routes via CONNECT (upgrading to DS_BOT_PUBLIC_HTTPS_PROXY).
+  assert.throws(() => validateRegistryUrl('https://198.18.0.1/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://168.63.129.16/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://192.0.0.1/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://192.0.2.1/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://198.51.100.1/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://203.0.113.1/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://localhost../registry.json'), /local or private/i)
+  assert.throws(() => validateRegistryUrl('https://10.0.0.1../registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://[64:ff9b::198.18.0.1]/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://[64:ff9b::168.63.129.16]/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://[::ffff:0:198.18.0.1]/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://[2002:c612:0001::1]/registry.json'), /private IP/i)
+
+  // Shared proxy env resolver parity with resolveProbeProxyUrl & im/platforms/socket.js:
+  // scheme-less host:port, whitespace + *. NO_PROXY rules, standalone DS_BOT_PUBLIC_HTTPS_PROXY
+  // precedence over HTTP_PROXY, and ALL_PROXY ignored.
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      HTTPS_PROXY: '127.0.0.1:7890',
+    })?.href,
+    'http://127.0.0.1:7890/',
+  )
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+      NO_PROXY: '*.githubusercontent.com   example.org',
+    }),
+    null,
+  )
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      HTTP_PROXY: 'http://127.0.0.1:7890',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pub@127.0.0.1:43210',
+    })?.href,
+    'http://dsbot-public:pub@127.0.0.1:43210/',
+  )
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      ALL_PROXY: 'http://127.0.0.1:7890',
+    }),
+    null,
+  )
+
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      HTTPS_PROXY: 'http://dsbot:main@127.0.0.1:43210',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pub@127.0.0.1:43210',
+    })?.href,
+    'http://dsbot-public:pub@127.0.0.1:43210/',
+  )
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      https_proxy: '',
+      HTTPS_PROXY: 'http://dsbot:main@127.0.0.1:43210',
+      HTTP_PROXY: 'http://dsbot:main@127.0.0.1:43210',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pub@127.0.0.1:43210',
+    })?.href,
+    'http://dsbot-public:pub@127.0.0.1:43210/',
+  )
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      https_proxy: '',
+      HTTPS_PROXY: 'http://dsbot:main@127.0.0.1:43210',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pub@127.0.0.1:43210',
+    }),
+    null,
+    'blank lowercase https_proxy shadows uppercase HTTPS_PROXY (undici/ssrf parity)',
+  )
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      https_proxy: 'http://corp-proxy.example:3128',
+      HTTPS_PROXY: 'http://dsbot:main@127.0.0.1:43210',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pub@127.0.0.1:43210',
+    })?.href,
+    'http://corp-proxy.example:3128/',
+  )
+
+  const directFakeIpMgr = createCatalogManager({
+    cachePath: join(home, 'cache-direct-fakeip.json'),
+    dnsLookup: async () => [{ address: '198.18.7.6', family: 4 }],
+    env: { DS_BOT_PLUGIN_REGISTRY: 'https://fakeip-direct.example.com/registry.json' },
+  })
+  const directFakeIpSnap = await directFakeIpMgr.load({ force: true })
+  assert.ok(directFakeIpSnap.errors.some(e => /private IP/i.test(e.message)), 'direct catalog DNS via httpsGetPinned must reject RFC 2544 198.18.0.0/15')
+
+  const servfailProxyMgr = createCatalogManager({
+    cachePath: join(home, 'cache-proxy-servfail.json'),
+    dnsLookup: async () => { throw Object.assign(new Error('SERVFAIL'), { code: 'SERVFAIL' }) },
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: 'https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json',
+      HTTPS_PROXY: `http://127.0.0.1:${port}`,
+    },
+  })
+  const servfailSnap = await servfailProxyMgr.load({ force: true })
+  assert.equal(seenConnects.length, 1, 'non-fallback DNS error (SERVFAIL) must fail closed before proxy CONNECT')
+  assert.ok(servfailSnap.errors.some(e => /SERVFAIL/.test(e.message)))
+
+  const proxiedFakeIpMgr = createCatalogManager({
+    cachePath: join(home, 'cache-proxy-fakeip.json'),
+    dnsLookup: async () => [{ address: '198.18.7.6', family: 4 }],
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: 'https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json',
+      HTTPS_PROXY: `http://127.0.0.1:${port}`,
+    },
+  })
+  await proxiedFakeIpMgr.load({ force: true })
+  assert.equal(seenConnects.length, 2, 'explicit HTTPS_PROXY tolerates TUN fake-IP DNS and proceeds to CONNECT')
+
   // End-to-end CONNECT tunnel proof: when proxy replies 200 Connection Established for an
   // unresolvable host, TLS ClientHello MUST flow over the established tunnel socket (not bypass).
   const tunneledChunks = []
@@ -4608,6 +4723,203 @@ test('catalog enforces official-only featured/verified trust boundary, case-inse
     'dsh:dsh-enhance',
     'dsh:dsh-reflex',
   ])
+})
+
+test('catalog httpsGetViaProxy completes end-to-end TLS secureConnect, redirects, hanging DNS timeout, and HTTPS proxy cert verification', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-catalog-e2e-proxy-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+
+  const regCert = selfSigned('registry.example')
+  const wrongCert = selfSigned('other-host.example')
+  const registryPayload = JSON.stringify({
+    schemaVersion: 1,
+    plugins: [{
+      id: 'dsh:proxied-e2e-plugin',
+      name: 'Proxied E2E Plugin',
+      description: 'Fetched over real TLS CONNECT tunnel',
+      category: 'tools',
+      kind: 'dsh',
+      install: { packageName: 'proxied-e2e-plugin', spec: 'proxied-e2e-plugin@1.0.0' },
+    }],
+  })
+
+  const regServer = createHttpsServer({ key: regCert.key, cert: regCert.cert }, (req, res) => {
+    if (req.url === '/redirect.json') {
+      res.writeHead(302, { Location: '/registry.json' })
+      res.end()
+      return
+    }
+    if (req.url === '/oversized.json') {
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': String(9 * 1024 * 1024) })
+      res.end('{}')
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(registryPayload)
+  })
+  const regPort = await new Promise((resolve, reject) => {
+    regServer.once('error', reject)
+    regServer.listen(0, '127.0.0.1', () => resolve(regServer.address().port))
+  })
+  t.after(() => { regServer.closeAllConnections?.(); return new Promise(done => regServer.close(() => done())) })
+
+  let wrongServerReqs = 0
+  const wrongServer = createHttpsServer({ key: wrongCert.key, cert: wrongCert.cert }, (_req, res) => {
+    wrongServerReqs += 1
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(registryPayload)
+  })
+  const wrongPort = await new Promise((resolve, reject) => {
+    wrongServer.once('error', reject)
+    wrongServer.listen(0, '127.0.0.1', () => resolve(wrongServer.address().port))
+  })
+  t.after(() => { wrongServer.closeAllConnections?.(); return new Promise(done => wrongServer.close(() => done())) })
+
+  const routes = new Map([
+    [`registry.example:${regPort}`, regPort],
+    [`registry.example:${wrongPort}`, wrongPort],
+  ])
+  const openSockets = new Set()
+  const attachTunnel = (server) => {
+    const seen = []
+    server.on('connect', (req, clientSocket, head) => {
+      seen.push(req.url)
+      openSockets.add(clientSocket)
+      clientSocket.once('close', () => openSockets.delete(clientSocket))
+      clientSocket.on('error', () => clientSocket.destroy())
+      const targetPort = routes.get(req.url)
+      if (!targetPort) {
+        clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n')
+        return
+      }
+      const upstream = connectTcp({ host: '127.0.0.1', port: targetPort }, () => {
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+        if (head?.length) upstream.write(head)
+        clientSocket.pipe(upstream)
+        upstream.pipe(clientSocket)
+      })
+      openSockets.add(upstream)
+      upstream.once('close', () => openSockets.delete(upstream))
+      upstream.on('error', () => clientSocket.destroy())
+      upstream.on('close', () => clientSocket.destroy())
+      clientSocket.on('close', () => upstream.destroy())
+    })
+    return seen
+  }
+
+  const httpProxy = createHttpServer((_req, res) => { res.writeHead(405); res.end() })
+  const httpProxySeen = attachTunnel(httpProxy)
+  const httpProxyPort = await new Promise((resolve, reject) => {
+    httpProxy.once('error', reject)
+    httpProxy.listen(0, '127.0.0.1', () => resolve(httpProxy.address().port))
+  })
+  t.after(() => {
+    for (const sock of openSockets) sock.destroy()
+    httpProxy.closeAllConnections?.()
+    return new Promise(done => httpProxy.close(() => done()))
+  })
+
+  const ipProxyCert = selfSigned('127.0.0.1')
+  const httpsProxy = createHttpsServer({ key: ipProxyCert.key, cert: ipProxyCert.cert }, (_req, res) => { res.writeHead(405); res.end() })
+  const httpsProxySeen = attachTunnel(httpsProxy)
+  const httpsProxyPort = await new Promise((resolve, reject) => {
+    httpsProxy.once('error', reject)
+    httpsProxy.listen(0, '127.0.0.1', () => resolve(httpsProxy.address().port))
+  })
+  t.after(() => {
+    httpsProxy.closeAllConnections?.()
+    return new Promise(done => httpsProxy.close(() => done()))
+  })
+
+  const fakeIpLookup = async () => [{ address: '198.18.7.6', family: 4 }]
+
+  // 1) Real 200 JSON fetch + 302 redirect over HTTP CONNECT proxy completing secureConnect & socket teardown
+  const okMgr = createCatalogManager({
+    cachePath: join(home, 'cache-ok.json'),
+    dnsLookup: fakeIpLookup,
+    tlsOptions: { ca: [regCert.cert] },
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: `https://registry.example:${regPort}/redirect.json`,
+      HTTPS_PROXY: `http://127.0.0.1:${httpProxyPort}`,
+    },
+  })
+  const okSnap = await okMgr.load({ force: true })
+  assert.deepEqual(okSnap.errors, [])
+  assert.ok(okSnap.entries.some(e => e.id === 'dsh:proxied-e2e-plugin'))
+  assert.deepEqual(httpProxySeen, [`registry.example:${regPort}`, `registry.example:${regPort}`])
+  for (let i = 0; i < 20 && openSockets.size > 0; i += 1) await delay(25)
+  assert.equal(openSockets.size, 0, 'completed proxied catalog fetch must tear down tunnel sockets')
+
+  // 2) Oversized proxied response (> 8 MB Content-Length) fails closed
+  const bigMgr = createCatalogManager({
+    cachePath: join(home, 'cache-big.json'),
+    dnsLookup: fakeIpLookup,
+    tlsOptions: { ca: [regCert.cert] },
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: `https://registry.example:${regPort}/oversized.json`,
+      HTTPS_PROXY: `http://127.0.0.1:${httpProxyPort}`,
+    },
+  })
+  const bigSnap = await bigMgr.load({ force: true })
+  assert.ok(bigSnap.errors.some(e => /exceeds 8 MB/i.test(e.message)))
+
+  // 3) Target TLS hostname mismatch over proxy rejects BEFORE sending inner HTTP GET
+  const badHostMgr = createCatalogManager({
+    cachePath: join(home, 'cache-badhost.json'),
+    dnsLookup: fakeIpLookup,
+    tlsOptions: { ca: [wrongCert.cert] },
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: `https://registry.example:${wrongPort}/registry.json`,
+      HTTPS_PROXY: `http://127.0.0.1:${httpProxyPort}`,
+    },
+  })
+  const badHostSnap = await badHostMgr.load({ force: true })
+  assert.ok(badHostSnap.errors.length > 0)
+  assert.equal(wrongServerReqs, 0, 'TLS hostname mismatch must reject before HTTP GET reaches target')
+
+  // 4) Hanging local DNS (>1s) bounds at ~1s and succeeds over proxy
+  const t0 = Date.now()
+  const hangDnsMgr = createCatalogManager({
+    cachePath: join(home, 'cache-hangdns.json'),
+    dnsLookup: () => new Promise(() => {}),
+    tlsOptions: { ca: [regCert.cert] },
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: `https://registry.example:${regPort}/registry.json`,
+      HTTPS_PROXY: `http://127.0.0.1:${httpProxyPort}`,
+    },
+  })
+  const hangSnap = await hangDnsMgr.load({ force: true })
+  assert.deepEqual(hangSnap.errors, [])
+  assert.ok(hangSnap.entries.some(e => e.id === 'dsh:proxied-e2e-plugin'))
+  assert.ok(Date.now() - t0 < 4_000, 'bounded local DNS pre-check must not starve proxied catalog fetch')
+
+  // 5) IP-literal HTTPS proxy succeeds with trusted CA and fails closed before CONNECT when untrusted
+  const untrustedHttpsProxyMgr = createCatalogManager({
+    cachePath: join(home, 'cache-untrusted-proxy.json'),
+    dnsLookup: fakeIpLookup,
+    tlsOptions: { ca: [regCert.cert] },
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: `https://registry.example:${regPort}/registry.json`,
+      HTTPS_PROXY: `https://127.0.0.1:${httpsProxyPort}`,
+    },
+  })
+  const untrustedSnap = await untrustedHttpsProxyMgr.load({ force: true })
+  assert.ok(untrustedSnap.errors.length > 0)
+  assert.deepEqual(httpsProxySeen, [], 'untrusted HTTPS proxy must fail TLS handshake before CONNECT')
+
+  const trustedHttpsProxyMgr = createCatalogManager({
+    cachePath: join(home, 'cache-trusted-proxy.json'),
+    dnsLookup: fakeIpLookup,
+    tlsOptions: { ca: [regCert.cert, ipProxyCert.cert] },
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: `https://registry.example:${regPort}/registry.json`,
+      HTTPS_PROXY: `https://127.0.0.1:${httpsProxyPort}`,
+    },
+  })
+  const trustedSnap = await trustedHttpsProxyMgr.load({ force: true })
+  assert.deepEqual(trustedSnap.errors, [])
+  assert.ok(trustedSnap.entries.some(e => e.id === 'dsh:proxied-e2e-plugin'))
+  assert.deepEqual(httpsProxySeen, [`registry.example:${regPort}`])
 })
 
 test('saved MCP browser slot reconciles automatically across cold startup and in-place HMR reload (#2730)', async (t) => {

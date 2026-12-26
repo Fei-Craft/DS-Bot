@@ -1722,11 +1722,12 @@ export function install(rt) {
     const id = agent?.session?.id ?? agent?.id
     forgetMountedComputer(id, agent)
   })
-  const offReleased = rt.onSessionReleased?.((id, { agent } = {}) => {
+  const offReleased = rt.onSessionReleased?.((id, { agent, reason } = {}) => {
     const targetAgent = agent ?? applied.get(id)?.agent ?? service('agents')?.get?.(id)
     if (targetAgent !== undefined && targetAgent !== null) releasedAgents.add(targetAgent)
     forgetMountedComputer(id, targetAgent)
-  })
+    if (reason !== 'idle-unload') forgetSessionComputer(id)
+  }, { includeActiveOwnerOnArchive: true })
   const offUnarchiving = rt.onSessionUnarchiving?.((id, { agent } = {}) => {
     const targetAgent = agent ?? service('agents')?.get?.(id)
     if (targetAgent !== undefined && targetAgent !== null) {
@@ -4103,6 +4104,7 @@ export function install(rt) {
   }
   rt.forgetSessionComputer = forgetSessionComputer
   const offArchived = ctx.on?.('workspace/session-archived', ({ sessionId }) => {
+    if (rt.isSessionReleaseDeferred?.(sessionId) === true) return
     forgetSessionComputer(sessionId)
   })
   const offBotDelete = typeof rt.onBotDelete === 'function'
