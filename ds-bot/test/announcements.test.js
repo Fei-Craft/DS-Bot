@@ -587,19 +587,70 @@ test('AnnouncementDialog renders severity badge, multi-notice queue, and manual 
   assert.equal(closedBatch, 1)
   assert.deepEqual(batchDismissed.flat(), ['2026-12-25-critical', '2026-12-25-maintenance'])
 
-  // Manual mode empty state when disabled by env.
+  // Manual mode empty state when disabled by env or user switch (even if stale items were passed).
   stateSlots = []
   refSlots = []
   cursor = 0
   refCursor = 0
   tree = AnnouncementDialog({
     mode: 'manual',
-    announcements: [],
+    announcements: ordered,
     enabled: true,
     disabledByEnv: 'DS_BOT_ANNOUNCEMENTS_DISABLED',
     onClose: () => {},
   })
   assert.ok(textOf(tree).includes('DS_BOT_ANNOUNCEMENTS_DISABLED'))
+
+  stateSlots = []
+  refSlots = []
+  cursor = 0
+  refCursor = 0
+  tree = AnnouncementDialog({
+    mode: 'manual',
+    announcements: ordered,
+    enabled: false,
+    onClose: () => {},
+  })
+  assert.ok(textOf(tree).includes('Official notices are turned off.'))
+
+  // Peeking ahead to item 2, returning to item 1, and clicking Next dismisses ONLY item 1 (not item 2).
+  stateSlots = []
+  refSlots = []
+  cursor = 0
+  refCursor = 0
+  const peekDismissed = []
+  let peekClosed = 0
+  tree = AnnouncementDialog({
+    mode: 'auto',
+    announcements: ordered,
+    onDismiss: id => peekDismissed.push(id),
+    onClose: () => { peekClosed += 1 },
+  })
+  const [peekNext] = walk(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Next announcement')
+  peekNext.props.onClick()
+  cursor = 0
+  refCursor = 0
+  tree = AnnouncementDialog({
+    mode: 'auto',
+    announcements: ordered,
+    onDismiss: id => peekDismissed.push(id),
+    onClose: () => { peekClosed += 1 },
+  })
+  const [peekPrev] = walk(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Previous announcement')
+  peekPrev.props.onClick()
+  cursor = 0
+  refCursor = 0
+  tree = AnnouncementDialog({
+    mode: 'auto',
+    announcements: ordered,
+    onDismiss: id => peekDismissed.push(id),
+    onClose: () => { peekClosed += 1 },
+  })
+  const [peekPrimary] = walk(tree, n => n.type === 'button' && String(n.props?.className ?? '').includes('bt-an-ok'))
+  assert.equal(textOf(peekPrimary), 'Next')
+  peekPrimary.props.onClick()
+  assert.deepEqual(peekDismissed, ['2026-12-25-critical'])
+  assert.equal(peekClosed, 0)
 })
 
 test('host announcements classifies bare DS_BOT_APP without ownWindow as plugin and starts fresh fetch after toggle OFF->ON', async (t) => {
@@ -798,4 +849,26 @@ test('host announcements publishes local live feed on changes and clears ETag af
   feedEvents.length = 0
   await rt.announcements.setEnabled(false)
   assert.equal(feedEvents.some(e => e.event === 'live'), true)
+  assert.deepEqual(rt.announcements.view().active, [])
+})
+
+test('shared timestamp validation enforces canonical RFC 3339 timezone and rejects calendar rollover', () => {
+  for (const bad of ['2026-12-25 10:00:00Z', '2026-12-25T10:00:00+0800', '2026-12-25T10:00:00', '2026-02-31', '2026-02-29T00:00:00Z']) {
+    assert.throws(() => parseAnnouncementsDocument({
+      schemaVersion: 1,
+      announcements: [{ id: 'bad-ts', startsAt: bad, locales: { en: { title: 'T', body: 'B' } } }],
+    }, { strict: true }), `expected ${bad} to be rejected`)
+  }
+  const ok = parseAnnouncementsDocument({
+    schemaVersion: 1,
+    announcements: [{
+      id: 'good-ts',
+      publishedAt: '2024-02-29',
+      startsAt: '2026-12-25T10:00:00+08:00',
+      expiresAt: '2026-12-31T23:59:59.500Z',
+      locales: { en: { title: 'OK', body: 'Valid timestamps' } },
+    }],
+  }, { strict: true })
+  assert.equal(ok.announcements.length, 1)
+  assert.equal(ok.announcements[0].publishedAt, '2024-02-29')
 })

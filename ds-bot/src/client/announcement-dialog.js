@@ -110,7 +110,8 @@ export function AnnouncementDialog({
   const bodyRef = useRef(null)
   const locale = language()
 
-  const list = Array.isArray(announcements) ? announcements : []
+  const manualDisabled = mode === 'manual' && (Boolean(disabledByEnv) || enabled === false)
+  const list = !manualDisabled && Array.isArray(announcements) ? announcements : []
   const [currentId, setCurrentId] = useState(null)
   const lastIndexRef = useRef(0)
   const [checking, setChecking] = useState(false)
@@ -161,6 +162,13 @@ export function AnnouncementDialog({
     syncKey: `${entry?.id ?? ''}:${clampedIndex}:${list.length}:${locale}`,
   })
 
+  const dismissSingle = (id) => {
+    if (mode !== 'auto' || !id || dismissedIdsRef.current.has(id)) return
+    visitedIdsRef.current.add(id)
+    dismissedIdsRef.current.add(id)
+    void onDismiss?.(id)
+  }
+
   const flushDismissed = (extraId = null) => {
     if (mode !== 'auto') return
     if (extraId) visitedIdsRef.current.add(extraId)
@@ -179,11 +187,12 @@ export function AnnouncementDialog({
   const handlePrimary = () => {
     if (leaving) return
     if (mode === 'auto' && entry) {
-      flushDismissed(entry.id)
       if (hasMore) {
+        dismissSingle(entry.id)
         selectIndex(clampedIndex + 1)
         return
       }
+      flushDismissed(entry.id)
       onClose?.()
       return
     }

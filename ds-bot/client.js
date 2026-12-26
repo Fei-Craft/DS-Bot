@@ -115798,8 +115798,8 @@ var ANNOUNCEMENT_CHANNELS = Object.freeze(["stable", "alpha"]);
 var SEVERITY_RANK = Object.freeze({ critical: 3, warning: 2, info: 1 });
 var ID_RE = /^[a-z0-9][a-z0-9._-]{1,80}$/i;
 var LOCALE_KEY_RE = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$/i;
-var ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-var ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
+var ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+var ISO_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?(Z|([+-])(\d{2}):(\d{2})))?$/;
 function hasDisallowedControl(text, { allowNewlines = false } = {}) {
   for (let i = 0; i < text.length; i += 1) {
     const code = text.charCodeAt(i);
@@ -115820,20 +115820,44 @@ function cleanMultiline(value, maxChars) {
   if (normalized2 === "" || hasDisallowedControl(normalized2, { allowNewlines: true })) return "";
   return normalized2.slice(0, maxChars);
 }
+function isValidCalendarDate(year, month, day) {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  return probe.getUTCFullYear() === year && probe.getUTCMonth() === month - 1 && probe.getUTCDate() === day;
+}
 function parseTimestampMs(raw) {
   if (typeof raw !== "string") return null;
   const text = raw.trim();
-  if (text === "" || !ISO_TIMESTAMP_RE.test(text)) return null;
-  const canonical = ISO_DATE_RE.test(text) ? `${text}T00:00:00Z` : text;
-  const ms = Date.parse(canonical);
+  if (text === "") return null;
+  const match = ISO_TIMESTAMP_RE.exec(text);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!isValidCalendarDate(year, month, day)) return null;
+  if (match[4] === void 0) {
+    return Date.UTC(year, month - 1, day);
+  }
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] === void 0 ? 0 : Number(match[6]);
+  if (hour > 23 || minute > 59 || second > 59) return null;
+  if (match[9] !== void 0) {
+    const offH = Number(match[10]);
+    const offM = Number(match[11]);
+    if (offH > 23 || offM > 59) return null;
+  }
+  const ms = Date.parse(text);
   return Number.isFinite(ms) ? ms : null;
 }
 function cleanDateLabel(raw) {
   if (typeof raw !== "string") return void 0;
   const text = raw.trim();
   if (text === "") return void 0;
-  if (ISO_DATE_RE.test(text)) {
-    return Number.isFinite(Date.parse(`${text}T00:00:00Z`)) ? text : void 0;
+  const dateOnly = ISO_DATE_RE.exec(text);
+  if (dateOnly) {
+    return isValidCalendarDate(Number(dateOnly[1]), Number(dateOnly[2]), Number(dateOnly[3])) ? text : void 0;
   }
   const ms = parseTimestampMs(text);
   if (ms === null) return void 0;
@@ -116313,7 +116337,8 @@ function AnnouncementDialog({
   const dialogRef = (0, import_react119.useRef)(null);
   const bodyRef = (0, import_react119.useRef)(null);
   const locale = language();
-  const list = Array.isArray(announcements) ? announcements : [];
+  const manualDisabled = mode === "manual" && (Boolean(disabledByEnv) || enabled === false);
+  const list = !manualDisabled && Array.isArray(announcements) ? announcements : [];
   const [currentId, setCurrentId] = (0, import_react119.useState)(null);
   const lastIndexRef = (0, import_react119.useRef)(0);
   const [checking, setChecking] = (0, import_react119.useState)(false);
@@ -116358,6 +116383,12 @@ function AnnouncementDialog({
     active: !leaving,
     syncKey: `${entry?.id ?? ""}:${clampedIndex}:${list.length}:${locale}`
   });
+  const dismissSingle = (id) => {
+    if (mode !== "auto" || !id || dismissedIdsRef.current.has(id)) return;
+    visitedIdsRef.current.add(id);
+    dismissedIdsRef.current.add(id);
+    void onDismiss?.(id);
+  };
   const flushDismissed = (extraId = null) => {
     if (mode !== "auto") return;
     if (extraId) visitedIdsRef.current.add(extraId);
@@ -116374,11 +116405,12 @@ function AnnouncementDialog({
   const handlePrimary = () => {
     if (leaving) return;
     if (mode === "auto" && entry) {
-      flushDismissed(entry.id);
       if (hasMore) {
+        dismissSingle(entry.id);
         selectIndex(clampedIndex + 1);
         return;
       }
+      flushDismissed(entry.id);
       onClose?.();
       return;
     }

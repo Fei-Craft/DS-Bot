@@ -30,15 +30,35 @@ const store = createMobileAnnouncementStore({
   },
 })
 
+let manualHostCount = 0
+let manualOpenSeq = 0
+
+export function registerManualAnnouncementHost(): () => void {
+  manualHostCount += 1
+  return () => {
+    manualHostCount = Math.max(0, manualHostCount - 1)
+    if (manualHostCount === 0) {
+      manualOpenSeq += 1
+      store.closeModal('manual')
+    }
+  }
+}
+
 export function useMobileAnnouncements(): MobileAnnouncementSnapshot {
   return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
 }
 
 export function openMobileAnnouncements(): void {
-  void store.load().then(() => { store.openManual() })
+  const seq = ++manualOpenSeq
+  void store.load().then(() => {
+    if (seq === manualOpenSeq && manualHostCount > 0) {
+      store.openManual()
+    }
+  })
 }
 
 export function closeMobileAnnouncements(mode?: 'auto' | 'manual'): void {
+  if (!mode || mode === 'manual') manualOpenSeq += 1
   store.closeModal(mode)
 }
 

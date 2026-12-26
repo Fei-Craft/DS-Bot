@@ -573,7 +573,9 @@ export function install(rt) {
     }
   }
 
-  const activeItems = () => filterEligibleAnnouncements(data.cached.items, { ...filterContext(), includeDismissed: true })
+  const activeItems = () => (isEffectivelyEnabled()
+    ? filterEligibleAnnouncements(data.cached.items, { ...filterContext(), includeDismissed: true })
+    : [])
   const pendingItems = () => (isEffectivelyEnabled()
     ? filterEligibleAnnouncements(data.cached.items, { ...filterContext(), includeDismissed: false })
     : [])

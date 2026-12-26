@@ -299,7 +299,9 @@ export function createMobileAnnouncementStore({
       now: now(),
       dismissedIds: persisted.dismissedIds,
     }
-    const active = filterEligibleAnnouncements(persisted.cached.items, { ...base, includeDismissed: true }) as AnnouncementEntry[]
+    const active = effectiveEnabled()
+      ? (filterEligibleAnnouncements(persisted.cached.items, { ...base, includeDismissed: true }) as AnnouncementEntry[])
+      : []
     const pending = effectiveEnabled()
       ? (filterEligibleAnnouncements(persisted.cached.items, { ...base, includeDismissed: false }) as AnnouncementEntry[])
       : []
@@ -431,6 +433,9 @@ export function createMobileAnnouncementStore({
             },
           }
           await savePersisted()
+        }
+        if (controller.signal.aborted || inFlightController !== controller || !effectiveEnabled()) {
+          return snapshot
         }
         // Reconcile any open auto modal against withdrawn or expired notices (active set),
         // without dropping items merely dismissed mid-session via Next, and close if no pending items remain.

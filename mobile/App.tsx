@@ -76,6 +76,12 @@ function ThemeProvider({ children }: { children: React.ReactNode }) {
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
 }
 
+function isOnRootChat(state: NavigationState | undefined): boolean {
+  if (!state || !Array.isArray(state.routes) || state.routes.length === 0) return true
+  const active = state.routes[state.index ?? state.routes.length - 1]
+  return active?.name === 'Chat'
+}
+
 // The navigator lives inside the palette provider so its container theme can
 // follow the computer's theme instead of flashing the default white.
 function ThemedShell({ lang, openLink, onOpenLinkHandled, announcementsReady = false }: { lang?: string; openLink?: OpenChatLink | null; onOpenLinkHandled?: () => void; announcementsReady?: boolean }) {
@@ -83,6 +89,7 @@ function ThemedShell({ lang, openLink, onOpenLinkHandled, announcementsReady = f
   // A language change re-mounts the navigator so every screen reads the new
   // strings; the saved navigation state keeps the user where they were.
   const navState = useRef<NavigationState | undefined>(undefined)
+  const [onRootChat, setOnRootChat] = useState(() => isOnRootChat(navState.current))
   const { team } = useTeam()
   const prefs = team?.prefs
   const theme = prefs?.theme
@@ -110,11 +117,19 @@ function ThemedShell({ lang, openLink, onOpenLinkHandled, announcementsReady = f
   }), [dark, value])
   return (
     <ThemeContext.Provider value={value}>
-      <NavigationContainer key={lang} theme={navTheme} initialState={navState.current} onStateChange={state => { navState.current = state }}>
+      <NavigationContainer
+        key={lang}
+        theme={navTheme}
+        initialState={navState.current}
+        onStateChange={(state) => {
+          navState.current = state
+          setOnRootChat(isOnRootChat(state))
+        }}
+      >
         <ErrorBoundary>
           <ShellB openLink={openLink} onOpenLinkHandled={onOpenLinkHandled} />
           <ReleaseNotesModal host="auto" />
-          <AnnouncementModal host="auto" ready={announcementsReady} />
+          <AnnouncementModal host="auto" ready={announcementsReady && onRootChat} />
         </ErrorBoundary>
       </NavigationContainer>
     </ThemeContext.Provider>

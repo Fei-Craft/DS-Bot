@@ -9,6 +9,7 @@ import {
   closeMobileAnnouncements,
   dismissMobileAnnouncement,
   refreshMobileAnnouncements,
+  registerManualAnnouncementHost,
   useMobileAnnouncements,
 } from '../team/announcements.ts'
 import { useMobileReleaseNotes } from '../team/release-notes.ts'
@@ -42,7 +43,8 @@ export function AnnouncementModal({
   const blockedByReleaseNotes = modal.mode === 'auto' && (!ready || releaseNotesModal.open)
   const visible = modal.open && ownsModal && !blockedByReleaseNotes
 
-  const items = modal.items
+  const manualDisabled = modal.mode === 'manual' && (Boolean(state.disabledByEnv) || !state.enabled)
+  const items = manualDisabled ? [] : modal.items
   const [currentId, setCurrentId] = useState<string | null>(null)
   const lastIndexRef = useRef(0)
   const [linkError, setLinkError] = useState('')
@@ -57,9 +59,7 @@ export function AnnouncementModal({
     dismissedIdsRef.current = new Set()
   }, [visible, modal.mode])
 
-  useEffect(() => () => {
-    if (host === 'manual') closeMobileAnnouncements('manual')
-  }, [host])
+  useEffect(() => (host === 'manual' ? registerManualAnnouncementHost() : undefined), [host])
 
   const resolvedIndex = currentId !== null ? items.findIndex(item => item?.id === currentId) : -1
   const clampedIndex = items.length === 0
@@ -114,6 +114,13 @@ export function AnnouncementModal({
     }
   }
 
+  const dismissSingle = (id: string) => {
+    if (modal.mode !== 'auto' || !id || dismissedIdsRef.current.has(id)) return
+    visitedIdsRef.current.add(id)
+    dismissedIdsRef.current.add(id)
+    void dismissMobileAnnouncement(id)
+  }
+
   const flushDismissed = (extraId?: string) => {
     if (modal.mode !== 'auto') return
     if (extraId) visitedIdsRef.current.add(extraId)
@@ -130,11 +137,12 @@ export function AnnouncementModal({
 
   const handlePrimary = () => {
     if (modal.mode === 'auto' && entry) {
-      flushDismissed(entry.id)
       if (hasMore) {
+        dismissSingle(entry.id)
         selectIndex(clampedIndex + 1)
         return
       }
+      flushDismissed(entry.id)
       closeMobileAnnouncements()
       return
     }

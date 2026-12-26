@@ -463,3 +463,61 @@ test('mobile native announcementsStorage survives repeated atomic writes when Fi
     delete (globalThis as unknown as Record<string, unknown>).__announcementsFsMock
   }
 })
+
+test('mobile stale refresh finishing savePersisted does not clear checking while newer refresh is active', async () => {
+  let writeCount = 0
+  let releaseFirstSave!: () => void
+  const firstSaveGate = new Promise<void>(resolve => { releaseFirstSave = resolve })
+  let markFirstSaveStarted!: () => void
+  const firstSaveStarted = new Promise<void>(resolve => { markFirstSaveStarted = resolve })
+  let releaseSecondFetch!: () => void
+  const secondFetchGate = new Promise<void>(resolve => { releaseSecondFetch = resolve })
+  let fetchCalls = 0
+  const map = new Map<string, string>()
+  const store = createMobileAnnouncementStore({
+    storage: {
+      async getItemAsync(key: string) { return map.get(key) ?? null },
+      async setItemAsync(key: string, value: string) {
+        writeCount += 1
+        if (writeCount === 1) {
+          markFirstSaveStarted()
+          await firstSaveGate
+        }
+        map.set(key, value)
+      },
+    },
+    readEnabled: async () => true,
+    writeEnabled: async () => {},
+    getVersion: () => '0.4.15',
+    getPlatform: () => ['mobile', 'ios'],
+    env: { EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_URL: 'https://primary.example/announcements.json' },
+    fetchImpl: async () => {
+      fetchCalls += 1
+      if (fetchCalls === 2) await secondFetchGate
+      return new Response(JSON.stringify(MOBILE_FEED), { status: 200 })
+    },
+    now: () => Date.parse('2026-12-26T00:00:00Z'),
+  })
+
+  await store.load()
+  const r1 = store.refresh({ force: true, autoOpen: false })
+  await firstSaveStarted
+  // Toggle OFF->ON while r1 is blocked inside savePersisted()
+  await store.setEnabled(false)
+  assert.deepEqual(store.getSnapshot().active, [])
+  await store.setEnabled(true)
+  // r2 is now in flight; release r1's savePersisted() and ensure checking stays true.
+  for (let i = 0; i < 40 && fetchCalls < 2; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(store.getSnapshot().checking, true)
+  releaseFirstSave()
+  await r1
+  assert.equal(store.getSnapshot().checking, true)
+  releaseSecondFetch()
+  for (let i = 0; i < 40 && store.getSnapshot().checking; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(store.getSnapshot().checking, false)
+  assert.equal(store.getSnapshot().pending.length, 1)
+})

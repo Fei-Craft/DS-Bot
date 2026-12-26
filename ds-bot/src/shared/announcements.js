@@ -27,8 +27,11 @@ export const ANNOUNCEMENT_CHANNELS = Object.freeze(['stable', 'alpha'])
 const SEVERITY_RANK = Object.freeze({ critical: 3, warning: 2, info: 1 })
 const ID_RE = /^[a-z0-9][a-z0-9._-]{1,80}$/i
 const LOCALE_KEY_RE = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$/i
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
-const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
+// Canonical RFC 3339 / ECMA-262 subset consistent across V8, JavaScriptCore, and Hermes:
+// date-only (YYYY-MM-DD, interpreted as UTC midnight) or full timestamp with 'T' separator
+// and an explicit 'Z' or '±HH:MM' timezone offset.
+const ISO_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?(Z|([+-])(\d{2}):(\d{2})))?$/
 
 /**
  * @typedef {{ label: string, url: string }} AnnouncementAction
@@ -70,12 +73,38 @@ function cleanMultiline(value, maxChars) {
   return normalized.slice(0, maxChars)
 }
 
+function isValidCalendarDate(year, month, day) {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false
+  const probe = new Date(Date.UTC(year, month - 1, day))
+  return probe.getUTCFullYear() === year
+    && probe.getUTCMonth() === month - 1
+    && probe.getUTCDate() === day
+}
+
 function parseTimestampMs(raw) {
   if (typeof raw !== 'string') return null
   const text = raw.trim()
-  if (text === '' || !ISO_TIMESTAMP_RE.test(text)) return null
-  const canonical = ISO_DATE_RE.test(text) ? `${text}T00:00:00Z` : text
-  const ms = Date.parse(canonical)
+  if (text === '') return null
+  const match = ISO_TIMESTAMP_RE.exec(text)
+  if (!match) return null
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  if (!isValidCalendarDate(year, month, day)) return null
+  if (match[4] === undefined) {
+    return Date.UTC(year, month - 1, day)
+  }
+  const hour = Number(match[4])
+  const minute = Number(match[5])
+  const second = match[6] === undefined ? 0 : Number(match[6])
+  if (hour > 23 || minute > 59 || second > 59) return null
+  if (match[9] !== undefined) {
+    const offH = Number(match[10])
+    const offM = Number(match[11])
+    if (offH > 23 || offM > 59) return null
+  }
+  const ms = Date.parse(text)
   return Number.isFinite(ms) ? ms : null
 }
 
@@ -83,8 +112,9 @@ function cleanDateLabel(raw) {
   if (typeof raw !== 'string') return undefined
   const text = raw.trim()
   if (text === '') return undefined
-  if (ISO_DATE_RE.test(text)) {
-    return Number.isFinite(Date.parse(`${text}T00:00:00Z`)) ? text : undefined
+  const dateOnly = ISO_DATE_RE.exec(text)
+  if (dateOnly) {
+    return isValidCalendarDate(Number(dateOnly[1]), Number(dateOnly[2]), Number(dateOnly[3])) ? text : undefined
   }
   const ms = parseTimestampMs(text)
   if (ms === null) return undefined
