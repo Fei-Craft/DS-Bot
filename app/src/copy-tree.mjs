@@ -1,5 +1,6 @@
 // Copying a folder of the user's whole, with its links, for the first-run import and the data move.
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 
 // Electron's fs takes every path that ends in .asar for an archive: a file that is none cannot be
 // read, one that is looks like a folder and stays locked on Windows, and a name that is not there
@@ -8,6 +9,22 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 export const disk = process.getBuiltinModule('original-fs') ?? process.getBuiltinModule('node:fs')
 const { existsSync, realpathSync } = disk
 const { cp, lstat, readlink, realpath, stat, symlink } = disk.promises
+const BUSY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
+
+// Windows can refuse to remove or rename a folder while an indexer or scanner reads a file in it.
+export async function whileBusy(run, signal) {
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted()
+    try {
+      return await run()
+    } catch (error) {
+      if (process.platform !== 'win32' || !BUSY_CODES.has(error.code) || attempt >= 6) throw error
+      await delay(100 * (attempt + 1), undefined, { signal })
+    }
+  }
+}
+
+export const renameStage = (stage, to, signal) => whileBusy(() => disk.promises.rename(stage, to), signal)
 
 export const within = (inner, outer) => {
   const path = relative(resolve(outer), resolve(inner))
