@@ -1528,3 +1528,81 @@ test('R5 regressions: relative ./state.lock reclaim, stalled same-host guard wit
     assert.equal(JSON.parse(readFileSync(path, 'utf8')).token, 'new-owner-token', 'wx fallback error cleanup must never unlink a replacement inode')
   }
 })
+
+test('Windows FAT32/exFAT/SMB/WinFsp volumes with linkSync ENOSYS and ino === 0 claim, own, and reclaim cleanly without leaking guards', (t) => {
+  const zeroInoStat = (st) => {
+    if (!st) return st
+    const copy = Object.create(Object.getPrototypeOf(st))
+    Object.assign(copy, st)
+    copy.ino = typeof st.ino === 'bigint' ? 0n : 0
+    return copy
+  }
+  const origLink = fs.linkSync
+  const origStat = fs.statSync
+  const origFstat = fs.fstatSync
+  fs.linkSync = () => {
+    throw Object.assign(new Error('ENOSYS: hard links unsupported'), { code: 'ENOSYS' })
+  }
+  fs.statSync = (...args) => zeroInoStat(origStat(...args))
+  fs.fstatSync = (...args) => zeroInoStat(origFstat(...args))
+  syncBuiltinESMExports()
+  t.after(() => {
+    fs.linkSync = origLink
+    fs.statSync = origStat
+    fs.fstatSync = origFstat
+    syncBuiltinESMExports()
+  })
+
+  // 1. Fresh claim succeeds instead of falsely locking Host read-only.
+  const home = tempHome(t)
+  const lockPath = join(home, 'state.lock')
+  const first = homeLock(lockPath, { pid: 101, isAlive: pid => pid === 101 })
+  t.after(() => first.release())
+  assert.equal(first.claim(), undefined, 'claim() must succeed on ino === 0 volume after linkSync fallback')
+  assert.equal(first.owns(), true, 'owns() must report true on ino === 0 volume')
+  assert.equal(JSON.parse(readFileSync(lockPath, 'utf8')).pid, 101)
+  first.release()
+  assert.equal(existsSync(lockPath), false)
+
+  // 2. Dead-lock reclaim on ino === 0 volume succeeds and cleans up every .reclaim.* guard.
+  const reclaimHome = tempHome(t)
+  const reclaimPath = join(reclaimHome, 'state.lock')
+  writeFileSync(reclaimPath, JSON.stringify({ pid: 99999999, host: hostname(), token: 'dead-zero-ino', since: Date.now() - 120_000 }))
+  const old = new Date(Date.now() - 120_000)
+  utimesSync(reclaimPath, old, old)
+  const reclaimer = homeLock(reclaimPath, { pid: 202, isAlive: pid => pid === 202 })
+  t.after(() => reclaimer.release())
+  assert.equal(reclaimer.claim(), undefined, 'stale lock reclaim must succeed on ino === 0 volume')
+  assert.equal(reclaimer.owns(), true)
+  assert.equal(JSON.parse(readFileSync(reclaimPath, 'utf8')).pid, 202)
+  assert.deepEqual(
+    readdirSync(reclaimHome).filter(name => name.includes('.reclaim')),
+    [],
+    'no orphan .reclaim.* guard files may remain on ino === 0 volume',
+  )
+
+  // 3. Token verification on ino === 0 still rejects a file overwritten by a competing winner.
+  const raceHome = tempHome(t)
+  const racePath = join(raceHome, 'state.lock')
+  const origWrite = fs.writeSync
+  let hijacked = false
+  fs.writeSync = (fd, buf, ...rest) => {
+    const out = origWrite(fd, buf, ...rest)
+    if (!hijacked && typeof buf === 'string' && buf.includes('"pid":303')) {
+      hijacked = true
+      writeFileSync(racePath, JSON.stringify({ pid: 404, host: hostname(), token: 'mock-competing-winner', since: Date.now() }))
+    }
+    return out
+  }
+  syncBuiltinESMExports()
+  try {
+    const loser = homeLock(racePath, { pid: 303, isAlive: pid => pid === 303 || pid === 404 })
+    t.after(() => loser.release())
+    const conflict = loser.claim()
+    assert.equal(conflict?.token, 'mock-competing-winner', 'token mismatch on ino === 0 must reject ownership')
+    assert.equal(loser.owns(), false)
+  } finally {
+    fs.writeSync = origWrite
+    syncBuiltinESMExports()
+  }
+})
