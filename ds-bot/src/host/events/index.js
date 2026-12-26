@@ -20,6 +20,7 @@ import { registerWatchTools } from './tools.js'
 const LOCK_SYNC_MS = 5_000
 const RECOVERY_RETRY_BASE_MS = 2_000
 const RECOVERY_RETRY_MAX_MS = 60_000
+const STALE_RECOVERY_UNWIND_MS = 5_000
 const PAUSE_ALERTS_MAX = 40
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 const forbidden = message => Object.assign(new Error(message), { code: 'bot/refused' })
@@ -112,6 +113,7 @@ export function install(rt) {
   let recoveryInFlightGen = null
   let recoveredGeneration = null
   let recoveryRetryTimer = null
+  let cancelStaleUnwindWait = null
   let recoveryRetryAttempt = 0
   let nextRecoveryRetryAt = 0
   let effectDisposed = false
@@ -120,6 +122,11 @@ export function install(rt) {
     if (recoveryRetryTimer !== null) {
       clearTimeout(recoveryRetryTimer)
       recoveryRetryTimer = null
+    }
+    if (cancelStaleUnwindWait !== null) {
+      const cancel = cancelStaleUnwindWait
+      cancelStaleUnwindWait = null
+      cancel()
     }
   }
 
@@ -286,7 +293,46 @@ export function install(rt) {
     clearRecoveryRetryTimer()
     const prevRun = recoveryInFlight
     const gen = token.generation
-    const run = (prevRun ? prevRun.catch(() => null) : Promise.resolve()).then(async () => {
+    let waitForPrev = Promise.resolve()
+    if (prevRun) {
+      const rawUnwind = Number(rt.config?.events?.staleRecoveryUnwindMs)
+      const unwindMs = Number.isFinite(rawUnwind) && rawUnwind >= 10
+        ? Math.round(rawUnwind)
+        : STALE_RECOVERY_UNWIND_MS
+      let unwindTimer = null
+      let resolveUnwind = null
+      const unwindCap = new Promise((resolve) => {
+        resolveUnwind = resolve
+        unwindTimer = setTimeout(() => {
+          unwindTimer = null
+          if (cancelStaleUnwindWait === cancelThisWait) cancelStaleUnwindWait = null
+          if (!effectDisposed && leaseFence.isCurrent(token)) {
+            rt.warn?.('ds-bot: previous-generation recovery did not unwind within %dms; proceeding with generation %d', unwindMs, gen)
+          }
+          resolve(null)
+        }, unwindMs)
+        unwindTimer.unref?.()
+      })
+      const cancelThisWait = () => {
+        if (unwindTimer !== null) {
+          clearTimeout(unwindTimer)
+          unwindTimer = null
+        }
+        resolveUnwind?.(null)
+      }
+      cancelStaleUnwindWait = cancelThisWait
+      waitForPrev = Promise.race([
+        prevRun.catch(() => null),
+        unwindCap,
+      ]).finally(() => {
+        if (unwindTimer !== null) {
+          clearTimeout(unwindTimer)
+          unwindTimer = null
+        }
+        if (cancelStaleUnwindWait === cancelThisWait) cancelStaleUnwindWait = null
+      })
+    }
+    const run = waitForPrev.then(async () => {
       if (effectDisposed || !leaseFence.isCurrent(token)) {
         return { recovered: 0, pruned: 0, deferred: 0, remaining: 0 }
       }
@@ -1174,6 +1220,8 @@ export function install(rt) {
   ctx.on('agent/disposed', ({ agent } = {}) => {
     const sid = agent?.id ?? agent?.session?.id
     if (!sid) return
+    const live = ctx.get?.('agents')?.get?.(sid)
+    if (live !== undefined && live !== agent) return
     activeAgentSessions.delete(sid)
     clearSessionCausal(sid)
     internal.onSessionReleased(sid)

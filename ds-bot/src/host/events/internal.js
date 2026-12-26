@@ -497,7 +497,7 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
   function markSessionActivity(sessionId, { active = true, nowMs = Date.now() } = {}) {
     if (!sessionId || !writes()) return
     const botId = rt.selfOf?.(sessionId) ?? rt.chatOwners?.get(sessionId)
-    const roomId = rt.groupOwners?.get(sessionId)?.roomId ?? null
+    const roomId = rt.groupOwners?.get(sessionId)?.roomId ?? rt.roomOwners?.get?.(sessionId) ?? null
     if (!active) {
       activeSessions.delete(sessionId)
       return
@@ -564,7 +564,7 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
       knownRoomGoals.delete(id)
       knownRoomTasks.delete(id)
       for (const [sid, info] of Array.from(activeSessions.entries())) {
-        if (info?.roomId === id || sid === id) {
+        if (info?.roomId === id || sid === id || rt.groupOwners?.get(sid)?.roomId === id || rt.roomOwners?.get?.(sid) === id) {
           activeSessions.delete(sid)
           sessionStatus.delete(sid)
         }
@@ -912,16 +912,19 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
       const prev = knownChatSessions.get(bot.id)
       knownChatSessions.set(bot.id, current)
       if (prev && prev !== current) {
-        await onSessionSignal({
-          type: 'part_switch',
-          botId: bot.id,
-          sessionId: current,
-          previousSessionId: prev,
-          nowMs,
-        })
-        activeSessions.delete(prev)
-        sessionStatus.delete(prev)
-        onPartSwitch?.({ botId: bot.id, previousSessionId: prev, sessionId: current })
+        try {
+          await onSessionSignal({
+            type: 'part_switch',
+            botId: bot.id,
+            sessionId: current,
+            previousSessionId: prev,
+            nowMs,
+          })
+        } finally {
+          activeSessions.delete(prev)
+          sessionStatus.delete(prev)
+          onPartSwitch?.({ botId: bot.id, previousSessionId: prev, sessionId: current })
+        }
       }
     }
 
@@ -1145,8 +1148,9 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
     if (!cfg.workRef && !cfg.workId) {
       for (const [sessionId, info] of Array.from(activeSessions.entries())) {
         if (!isTokenValid(token) || !router.isWatchCurrent(watchObj.id, startVersion)) break
+        const resolvedRoomId = info.roomId ?? rt.groupOwners?.get(sessionId)?.roomId ?? rt.roomOwners?.get?.(sessionId) ?? null
         if ((info.botId && typeof rt.botOf === 'function' && !rt.botOf(info.botId))
-          || (info.roomId && typeof rt.roomOf === 'function' && !rt.roomOf(info.roomId))) {
+          || (resolvedRoomId && typeof rt.roomOf === 'function' && !rt.roomOf(resolvedRoomId))) {
           activeSessions.delete(sessionId)
           sessionStatus.delete(sessionId)
           continue

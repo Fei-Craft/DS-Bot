@@ -1133,18 +1133,33 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
               if (ev && !(ev.source.actor && ignoreActors.has(ev.source.actor.toLowerCase()))) emitted.push(ev)
             }
           }
-        } else {
+        } else if (res.notModified === true) {
           // On HTTP 304 Not Modified, keep page-1 open PRs intact while STILL reconciling
           // previously tracked overflow open PRs off page 1 and preserving overflow ETags.
           const pageEntries = rtState.openPageTracked === true
             ? Object.entries(prevTracked).filter(([, pr]) => pr && pr.state === 'open' && pr.onOpenPage === true)
             : Object.entries(prevTracked)
                 .filter(([, pr]) => pr && pr.state === 'open')
-                .sort(([, a], [, b]) => (b.trackedAt ?? 0) - (a.trackedAt ?? 0))
+                .sort(([, a], [, b]) => {
+                  const aOn = a?.onOpenPage === false ? 0 : 1
+                  const bOn = b?.onOpenPage === false ? 0 : 1
+                  if (aOn !== bOn) return bOn - aOn
+                  return (b.trackedAt ?? 0) - (a.trackedAt ?? 0)
+                })
                 .slice(0, cfg.maxPrs)
           for (const [numKey, pr] of pageEntries) {
             nextTracked[numKey] = pr
             openPagePrs.push(pr)
+          }
+        } else {
+          // Unexpected non-array 200 payload: keep previously tracked PRs untouched rather
+          // than treating it as a 304 or running false-closed overflow reconciliation.
+          for (const [numKey, pr] of Object.entries(prevTracked)) {
+            if (!pr) continue
+            nextTracked[numKey] = pr
+            if (pr.state === 'open' && (rtState.openPageTracked !== true || pr.onOpenPage === true)) {
+              openPagePrs.push(pr)
+            }
           }
         }
 
@@ -1248,7 +1263,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
                     url: String(detail.data.html_url ?? prevPr.url),
                     author: String(detail.data.user?.login ?? prevPr.author ?? ''),
                     actor: String(detail.data.merged_by?.login ?? detail.data.user?.login ?? ''),
-                    trackedAt: nowMs,
+                    trackedAt: Number.isFinite(Number(prevPr.trackedAt)) ? prevPr.trackedAt : 0,
                     overflowCheckedAt: nowMs,
                     onOpenPage: false,
                   }

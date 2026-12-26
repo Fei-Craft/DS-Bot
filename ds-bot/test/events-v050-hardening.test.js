@@ -3683,3 +3683,677 @@ test('PR4697-R7-3: lease loss before persistDeadLetters in preserveEventsOnCircu
   )
   assert.equal(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === kBuf), false)
 })
+
+// =============================================================================
+// PR #4697 R8-1 (P1): pauseWatch enforces watchVersion fencing on in-memory
+// coalesceMap / deferredQueue buffers so stale v1 events never enter v2 DLQ
+// =============================================================================
+test('PR4697-R8-1: pauseWatch fences stale watchVersion entries out of DLQ for edited active watches (coalesceMap & deferredQueue)', async (t) => {
+  const h = createHost(t, { eventsConfig: { quietDrainMs: 60_000 } })
+  await h.rt.load()
+
+  // --- Subcase A: coalesceMap stale v1 (target b1) vs current v2 (target b2) ---
+  const wCoal = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Edited coalesce watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r8-coal-ver' }, fastPath: { coalesceMs: 60_000, maxPerHour: 1 } },
+    },
+  })).value.watch
+  assert.equal(wCoal.version, 1)
+
+  const eCoalV1 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r8-coal-ver', name: 'R8CoalVer' },
+    eventType: 'alert',
+    entityKey: 'ent-v1',
+    summary: 'Stale v1 coalesced event targeting b1',
+    dedupeKey: 'pr4697-r8-coal-v1',
+  })
+  // Edit active watch v1 -> v2 (retaining enabled: true, changing target b1 -> b2)
+  const wCoalV2 = (await h.call('events-watch-save', {
+    watch: {
+      id: wCoal.id,
+      name: 'Edited coalesce watch',
+      kind: 'push',
+      enabled: true,
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'r8-coal-ver' }, fastPath: { coalesceMs: 60_000, maxPerHour: 1 } },
+    },
+  })).value.watch
+  assert.equal(wCoalV2.version, 2)
+
+  // Buffer a v2 event, consume the 1/hour quota with a v2 trigger, then trip rate_limit on a second v2 trigger
+  const eCoalV2Buf = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r8-coal-ver', name: 'R8CoalVer' },
+    eventType: 'alert',
+    entityKey: 'ent-v2-buf',
+    summary: 'Current v2 coalesced event targeting b2',
+    dedupeKey: 'pr4697-r8-coal-v2-buf',
+  })
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r8-coal-ver', name: 'R8CoalVer' },
+    eventType: 'alert',
+    entityKey: 'ent-v2-ok',
+    summary: 'v2 quota consumer',
+    dedupeKey: 'pr4697-r8-coal-v2-ok',
+  })
+  await h.rt.events.router.flushCoalesced(`${wCoal.id}\u0000ent-v2-ok`)
+
+  const eCoalV2Trip = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r8-coal-ver', name: 'R8CoalVer' },
+    eventType: 'alert',
+    entityKey: 'ent-v2-trip',
+    summary: 'v2 rate limit trigger',
+    dedupeKey: 'pr4697-r8-coal-v2-trip',
+  })
+  const tripRes = await h.rt.events.router.flushCoalesced(`${wCoal.id}\u0000ent-v2-trip`)
+  assert.equal(tripRes?.outcome, 'paused_rate_limit')
+
+  const coalDlq = h.rt.events.router.listDeadLetters({ limit: 50 }).filter(d => d.watchId === wCoal.id)
+  assert.equal(
+    coalDlq.some(d => d.eventId === eCoalV1.event.id),
+    false,
+    'stale v1 coalesced event targeting b1 MUST NOT be written into DLQ under edited v2 target b2',
+  )
+  const v2BufDlq = coalDlq.find(d => d.eventId === eCoalV2Buf.event.id)
+  assert.ok(v2BufDlq, 'current v2 buffered coalesced event must be preserved in DLQ')
+  assert.equal(v2BufDlq.target?.botId, 'b2')
+  assert.ok(coalDlq.some(d => d.eventId === eCoalV2Trip.event.id), 'v2 trigger event must be preserved in DLQ')
+  assert.ok(
+    h.rt.events.ledger.readEvent(eCoalV1.event.id).decisions.some(d => d.outcome === 'skipped_stale_watch'),
+    'stale v1 coalesced event must record terminal skipped_stale_watch',
+  )
+  assert.equal(h.rt.events.router.listPendingDeliveries().filter(p => p.watchId === wCoal.id).length, 0)
+
+  // --- Subcase B: deferredQueue stale v1 (target b1) vs current v2 (target b2) ---
+  const wDef = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Edited deferred watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: {
+        match: { sourceId: 'r8-def-ver' },
+        fastPath: { coalesceMs: 0, quietHours: { start: '23:00', end: '07:00', tz: 'UTC', action: 'defer' } },
+      },
+    },
+  })).value.watch
+  const quietTs = Date.UTC(2026, 11, 14, 23, 30)
+  const eDefV1 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r8-def-ver', name: 'R8DefVer' },
+    eventType: 'alert',
+    entityKey: 'def-v1',
+    summary: 'Stale v1 deferred event targeting b1',
+    dedupeKey: 'pr4697-r8-def-v1',
+  }, { nowMs: quietTs })
+  await h.call('events-watch-save', {
+    watch: {
+      id: wDef.id,
+      name: 'Edited deferred watch',
+      kind: 'push',
+      enabled: true,
+      target: { kind: 'bot', botId: 'b2' },
+      config: {
+        match: { sourceId: 'r8-def-ver' },
+        fastPath: { coalesceMs: 0, quietHours: { start: '23:00', end: '07:00', tz: 'UTC', action: 'defer' } },
+      },
+    },
+  })
+  const eDefV2 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r8-def-ver', name: 'R8DefVer' },
+    eventType: 'alert',
+    entityKey: 'def-v2',
+    summary: 'Current v2 deferred event targeting b2',
+    dedupeKey: 'pr4697-r8-def-v2',
+  }, { nowMs: quietTs + 1_000 })
+
+  h.rt.events.router.pauseWatch(wDef.id, 'rate_limit', { lastError: 'Rate limit exceeded', nowMs: quietTs + 2_000 })
+  await delay(25)
+
+  const defDlq = h.rt.events.router.listDeadLetters({ limit: 50 }).filter(d => d.watchId === wDef.id)
+  assert.equal(
+    defDlq.some(d => d.eventId === eDefV1.event.id),
+    false,
+    'stale v1 deferred event targeting b1 MUST NOT be written into DLQ under edited v2 target b2',
+  )
+  const v2DefDlq = defDlq.find(d => d.eventId === eDefV2.event.id)
+  assert.ok(v2DefDlq, 'current v2 deferred event must be preserved in DLQ')
+  assert.equal(v2DefDlq.target?.botId, 'b2')
+  assert.ok(
+    h.rt.events.ledger.readEvent(eDefV1.event.id).decisions.some(d => d.outcome === 'skipped_stale_watch'),
+    'stale v1 deferred event must record terminal skipped_stale_watch',
+  )
+  assert.equal(h.rt.events.router.bufferStats().deferredItems, 0)
+  assert.equal(h.rt.events.router.listPendingDeliveries().filter(p => p.watchId === wDef.id).length, 0)
+})
+
+// =============================================================================
+// PR #4697 R8-2 (P2): deliverNow failed_dlq & delivery.overflow bookkeeping
+// failures return bookkeepingComplete:false and retain pending without throwing
+// =============================================================================
+test('PR4697-R8-2: deliverNow failed_dlq ledger failure and delivery.overflow DLQ failure preserve pending with bookkeepingComplete:false', async (t) => {
+  const h = createHost(t, { eventsConfig: { quietDrainMs: 60_000 } })
+  await h.rt.load()
+
+  const origDeliver = h.rt.deliver
+  const origRecordDecision = h.rt.events.ledger.recordDecision
+
+  // Subcase A: failed_dlq when recordDecision fails retains pending and returns bookkeepingComplete:false
+  const wFail = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Failed DLQ ledger fail watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r8-failed-dlq' }, fastPath: { coalesceMs: 60_000 } },
+    },
+  })).value.watch
+  const eFail = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r8-failed-dlq', name: 'R8FailDlq' },
+    eventType: 'alert',
+    entityKey: 'ent-fail-dlq',
+    summary: 'Delivery error + failed_dlq ledger error',
+    dedupeKey: 'pr4697-r8-fail-dlq-1',
+  })
+  const kFail = h.rt.events.router.deliveryKeyOf(eFail.event.id, wFail.id, 'bot:b1')
+
+  h.rt.deliver = async () => { throw new Error('Simulated delivery failure') }
+  let failFailedDlqDecision = true
+  h.rt.events.ledger.recordDecision = async (rec, opts) => {
+    if (failFailedDlqDecision && rec?.deliveryKey === kFail && rec?.outcome === 'failed_dlq') {
+      throw new Error('EIO: ledger write failure on failed_dlq')
+    }
+    return await origRecordDecision(rec, opts)
+  }
+  const flushFailRes = await h.rt.events.router.flushCoalesced(`${wFail.id}\u0000ent-fail-dlq`)
+  assert.equal(flushFailRes?.outcome, 'failed_dlq')
+  assert.equal(flushFailRes?.bookkeepingComplete, false, 'failed_dlq ledger failure must return bookkeepingComplete:false')
+  assert.equal(
+    h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === kFail),
+    true,
+    'pending entry must stay on disk when failed_dlq ledger write fails',
+  )
+
+  failFailedDlqDecision = false
+  h.rt.events.ledger.recordDecision = origRecordDecision
+  h.rt.deliver = origDeliver
+  await h.rt.events.router.recoverPendingDeliveries()
+  assert.equal(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === kFail), false)
+
+  // Subcase B: delivery.overflow when dead-letters.json is blocked returns bookkeepingComplete:false
+  // without throwing out of drainDeferred and without writing phantom paused_context_queue_full decision
+  const wCtx = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Overflow deferred context watch',
+      kind: 'push',
+      mode: 'context',
+      target: { kind: 'bot', botId: 'b2' },
+      config: {
+        match: { sourceId: 'r8-ctx-overflow' },
+        fastPath: { coalesceMs: 0, quietHours: { start: '23:00', end: '07:00', tz: 'UTC', action: 'defer' } },
+      },
+    },
+  })).value.watch
+  await h.call('events-watch-save', {
+    watch: {
+      name: 'Context queue filler watch',
+      kind: 'push',
+      mode: 'context',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'r8-ctx-fill' }, fastPath: { coalesceMs: 0, maxPerHour: 100 } },
+    },
+  })
+
+  const quietTs = Date.UTC(2026, 11, 14, 23, 30)
+  const eOv = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r8-ctx-overflow', name: 'R8CtxOv' },
+    eventType: 'note',
+    entityKey: 'ov-1',
+    summary: 'Deferred context event hitting overflow',
+    dedupeKey: 'pr4697-r8-ov-1',
+  }, { nowMs: quietTs })
+  const kOv = h.rt.events.router.deliveryKeyOf(eOv.event.id, wCtx.id, 'bot:b2')
+
+  // Fill bot:b2's contextQueue to its cap (default 50)
+  for (let i = 0; i < 50; i += 1) {
+    await h.rt.events.acceptEvent({
+      source: { kind: 'api', id: 'r8-ctx-fill', name: 'R8CtxFill' },
+      eventType: 'note',
+      entityKey: `fill-${i}`,
+      summary: `Fill context #${i}`,
+      dedupeKey: `pr4697-r8-fill-${i}`,
+    }, { nowMs: quietTs + 100 + i })
+  }
+  assert.equal(h.rt.events.router.listPendingContext('bot:b2').length, 50)
+
+  const dlqPath = join(h.home, 'events', 'dead-letters.json')
+  const dlqBackup = existsSync(dlqPath) ? readFileSync(dlqPath, 'utf8') : null
+  rmSync(dlqPath, { recursive: true, force: true })
+  mkdirSync(dlqPath, { recursive: true })
+
+  const morningTs = Date.UTC(2026, 11, 15, 10, 0)
+  // Must NOT throw out of drainDeferred!
+  await h.rt.events.router.drainDeferred(morningTs)
+  assert.equal(
+    h.rt.events.ledger.readEvent(eOv.event.id).decisions.some(d => d.outcome === 'paused_context_queue_full'),
+    false,
+    'failed DLQ persistence on context overflow must NOT record phantom paused_context_queue_full decision',
+  )
+  assert.equal(
+    h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === kOv),
+    true,
+    'pending entry must stay on disk when context overflow DLQ persistence fails',
+  )
+  assert.equal(h.rt.events.router.bufferStats().deferredItems, 1, 'deferred item must remain queued for retry when overflow DLQ write fails')
+
+  rmSync(dlqPath, { recursive: true, force: true })
+  if (dlqBackup !== null) writeFileSync(dlqPath, dlqBackup)
+  await h.rt.events.router.drainDeferred(morningTs + 1_000)
+  assert.equal(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === kOv), false)
+  assert.ok(h.rt.events.router.listDeadLetters({ limit: 50 }).some(d => d.deliveryKey === kOv))
+  assert.ok(h.rt.events.ledger.readEvent(eOv.event.id).decisions.some(d => d.deliveryKey === kOv && d.outcome === 'paused_context_queue_full'))
+})
+
+// =============================================================================
+// PR #4697 R8-3 (P2): dispatchForWatch persists pending-deliveries BEFORE
+// mutating deferredQueue or coalesceMap so disk errors leave zero phantom state
+// =============================================================================
+test('PR4697-R8-3: dispatchForWatch persists pending-deliveries before committing deferredQueue or coalesceMap state', async (t) => {
+  const h = createHost(t, { eventsConfig: { quietDrainMs: 60_000 } })
+  await h.rt.load()
+
+  const wDef = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Deferred persist-first watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: {
+        match: { sourceId: 'r8-pf-def' },
+        fastPath: { coalesceMs: 0, quietHours: { start: '23:00', end: '07:00', tz: 'UTC', action: 'defer' } },
+      },
+    },
+  })).value.watch
+  const wCoal = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Coalesce persist-first watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r8-pf-coal' }, fastPath: { coalesceMs: 60_000 } },
+    },
+  })).value.watch
+
+  // Seed 1 valid coalescing window so we can ALSO verify fold-into-existing rollback safety
+  const eExist = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r8-pf-coal', name: 'R8PfCoal' },
+    eventType: 'alert',
+    entityKey: 'ent-exist',
+    summary: 'Existing valid coalescing event',
+    dedupeKey: 'pr4697-r8-pf-exist',
+  })
+  const kExist = h.rt.events.router.deliveryKeyOf(eExist.event.id, wCoal.id, 'bot:b1')
+  assert.equal(h.rt.events.router.bufferStats().coalesceSize, 1)
+
+  const pendingPath = join(h.home, 'events', 'pending-deliveries.json')
+  const pendingBackup = readFileSync(pendingPath, 'utf8')
+  rmSync(pendingPath, { recursive: true, force: true })
+  mkdirSync(pendingPath, { recursive: true })
+
+  // 1) Quiet-hours deferred upsertPending fails -> deferredQueue MUST stay empty!
+  const quietTs = Date.UTC(2026, 11, 14, 23, 30)
+  await assert.rejects(
+    () => h.rt.events.router.deliverToWatch(
+      { id: 'evt_r8_def_fail', eventType: 'alert', entityKey: 'd1', summary: 'def fail', source: { kind: 'api', id: 'r8-pf-def' }, trust: 'external_untrusted' },
+      wDef,
+      { nowMs: quietTs },
+    ),
+  )
+  assert.equal(h.rt.events.router.bufferStats().deferredItems, 0, 'failed deferred upsertPending must not leave phantom deferredQueue entry')
+
+  // 2) New coalesce window upsertPending fails -> coalesceMap MUST remain size 1 (no phantom new window or timer)!
+  await assert.rejects(
+    () => h.rt.events.router.deliverToWatch(
+      { id: 'evt_r8_coal_new_fail', eventType: 'alert', entityKey: 'ent-new', summary: 'coal new fail', source: { kind: 'api', id: 'r8-pf-coal' }, trust: 'external_untrusted' },
+      wCoal,
+    ),
+  )
+  assert.equal(h.rt.events.router.bufferStats().coalesceSize, 1, 'failed new coalescing upsertPending must not add phantom coalesceMap entry')
+
+  // 3) Folding into existing coalesce window fails -> existing window MUST keep original deliveryKey & count === 1!
+  await assert.rejects(
+    () => h.rt.events.router.deliverToWatch(
+      { id: 'evt_r8_coal_fold_fail', eventType: 'alert', entityKey: 'ent-exist', summary: 'coal fold fail', source: { kind: 'api', id: 'r8-pf-coal' }, trust: 'external_untrusted' },
+      wCoal,
+    ),
+  )
+
+  rmSync(pendingPath, { recursive: true, force: true })
+  writeFileSync(pendingPath, pendingBackup)
+  // Flushing ent-exist must deliver ONLY eExist (count === 1, NOT the failed fold event!)
+  const flushRes = await h.rt.events.router.flushCoalesced(`${wCoal.id}\u0000ent-exist`)
+  assert.equal(flushRes?.outcome, 'delivered')
+  assert.equal(h.followups.length, 1)
+  assert.ok(h.rt.events.ledger.readEvent(eExist.event.id).decisions.some(d => d.deliveryKey === kExist && d.outcome === 'delivered'))
+  assert.equal(JSON.stringify(h.followups[0].msg).includes('coal fold fail'), false, 'failed fold must not mutate existing coalesce window latestEvent')
+})
+
+// =============================================================================
+// PR #4697 R8-4 (P2): recoverPendingDeliveries Phase 2 flushes a detached
+// overdue coalescing entry directly without flushing an unrelated newer window
+// =============================================================================
+test('PR4697-R8-4: recoverPendingDeliveries flushes detached overdue coalescing entry without prematurely flushing newer window sharing coalesceKey', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const w = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Detached coalescing recovery watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r8-detached' }, fastPath: { coalesceMs: 60_000 } },
+    },
+  })).value.watch
+
+  const ev1 = await h.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'r8-detached', name: 'R8Detached' },
+    trust: 'external_untrusted',
+    eventType: 'alert',
+    entityKey: 'shared-ent',
+    summary: 'Older detached overdue event E1',
+    dedupeKey: 'pr4697-r8-det-1',
+  })
+  const ev2 = await h.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'r8-detached', name: 'R8Detached' },
+    trust: 'external_untrusted',
+    eventType: 'alert',
+    entityKey: 'shared-ent',
+    summary: 'Newer future open window event E2',
+    dedupeKey: 'pr4697-r8-det-2',
+  })
+  const k1 = h.rt.events.router.deliveryKeyOf(ev1.id, w.id, 'bot:b1')
+  const k2 = h.rt.events.router.deliveryKeyOf(ev2.id, w.id, 'bot:b1')
+  const cKey = `${w.id}\u0000shared-ent`
+  const nowMs = Date.now()
+
+  // Persist BOTH entries sharing coalesceKey: k1 is overdue, k2 is 60s in the future.
+  // reloadForLease builds coalesceMap[cKey] -> k2, leaving k1 detached!
+  writeFileSync(join(h.home, 'events', 'pending-deliveries.json'), JSON.stringify([
+    {
+      deliveryKey: k1,
+      kind: 'coalescing',
+      coalesceKey: cKey,
+      eventId: ev1.id,
+      event: ev1,
+      watchId: w.id,
+      watchVersion: w.version,
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      targetKey: 'bot:b1',
+      isVirtual: false,
+      coalescedCount: 1,
+      folded: [],
+      foldedDeliveryKeys: [],
+      dueAt: nowMs - 30_000,
+      createdAt: nowMs - 60_000,
+      updatedAt: nowMs - 60_000,
+    },
+    {
+      deliveryKey: k2,
+      kind: 'coalescing',
+      coalesceKey: cKey,
+      eventId: ev2.id,
+      event: ev2,
+      watchId: w.id,
+      watchVersion: w.version,
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      targetKey: 'bot:b1',
+      isVirtual: false,
+      coalescedCount: 1,
+      folded: [],
+      foldedDeliveryKeys: [],
+      dueAt: nowMs + 60_000,
+      createdAt: nowMs,
+      updatedAt: nowMs,
+    },
+  ], null, 2))
+  h.rt.events.router.reloadForLease(h.rt.events.leaseFence.sync())
+
+  const rec = await h.rt.events.router.recoverPendingDeliveries({ nowMs })
+  assert.equal(rec.recovered, 1)
+  assert.equal(h.followups.length, 1, 'only detached overdue E1 must deliver; newer future E2 window must NOT be flushed early')
+  assert.ok(JSON.stringify(h.followups[0].msg).includes('Older detached overdue event E1'))
+  const remaining = h.rt.events.router.listPendingDeliveries()
+  assert.equal(remaining.length, 1)
+  assert.equal(remaining[0].deliveryKey, k2, 'newer future coalescing window E2 must remain untouched in pendingDeliveries')
+  assert.equal(h.rt.events.router.bufferStats().coalesceSize, 1, 'newer future coalescing window E2 must remain armed in coalesceMap')
+})
+
+// =============================================================================
+// PR #4697 R8-5 (P2 + hardening): part_switch try/finally cleanup, roomOwners
+// watchdog pruning, GitHub non-array 200 & overflow trackedAt preservation,
+// stuck gen-N recoveryInFlight unwind cap, and agent/disposed live-agent guard
+// =============================================================================
+test('PR4697-R8-5: internal part_switch try/finally, roomOwners pruning, GitHub overflow trackedAt/non-array guard, stuck recovery unwind cap, and agent/disposed live-agent guard', async (t) => {
+  // --- 1) internal.js: part_switch try/finally cleanup + rt.roomOwners pruning ---
+  const h = createHost(t)
+  await h.rt.load()
+  const wd = (await h.call('events-watch-save', {
+    watch: {
+      name: 'R8 internal watchdog',
+      kind: 'watchdog',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { staleAfterSec: 30, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  // Seed a session watch for part_switch so onSessionSignal tries to dispatch & throws
+  await h.call('events-watch-save', {
+    watch: {
+      name: 'Part switch watcher',
+      kind: 'session',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { botId: 'b1', events: ['part_switch'], fastPath: { coalesceMs: 0 } },
+    },
+  })
+
+  const t0 = Date.now()
+  const oldChat = h.rt.chatOf('b1')
+  // Baseline knownChatSessions before switching b1's chat session
+  await h.rt.events.internal.onStateSaved({ nowMs: t0 })
+  h.rt.events.internal.onSessionEvent({ session: { id: oldChat }, event: { type: 'turn/start' }, nowMs: t0 })
+  await h.runPreStep(oldChat, [{
+    role: 'user',
+    content: [{ type: 'text', text: '[Internal Event] active turn' }],
+    source: {
+      kind: 'bot',
+      role: 'event',
+      watchId: 'w_part_err',
+      causalChain: { hopCount: 1, watchIds: ['w_part_err'], botIds: ['b2', 'b1'], roomIds: [] },
+    },
+  }])
+  assert.ok(h.rt.events.getActiveCausalChain({ sessionId: oldChat, botId: 'b1' }))
+
+  // Switch b1's chat session and force recordEvent to throw inside onSessionSignal('part_switch')
+  const newChat = `${oldChat}_p2`
+  h.rt.state.bots.b1.sessionId = newChat
+  h.rt.chatOwners.set(newChat, 'b1')
+  const origRecordEvent = h.rt.events.ledger.recordEvent
+  h.rt.events.ledger.recordEvent = async () => { throw new Error('Simulated part_switch ledger error') }
+  await assert.rejects(() => h.rt.events.internal.onStateSaved({ nowMs: t0 + 1_000 }))
+  h.rt.events.ledger.recordEvent = origRecordEvent
+
+  // Even after onSessionSignal threw, oldChat MUST be purged from causal chain AND activeSessions!
+  assert.equal(h.rt.events.getActiveCausalChain({ sessionId: oldChat, botId: 'b1' }), null, 'part_switch finally must still clear old session causal chain')
+  const wdAfterPartErr = await h.rt.events.internal.pollWatch(wd.id, { nowMs: t0 + 120_000 })
+  assert.equal(wdAfterPartErr.emitted, 0, 'part_switch finally must still delete old session from activeSessions')
+
+  // rt.roomOwners tracking + deleted-room pruning
+  h.rt.roomOwners = new Map([['room_sess_r1', 'r1']])
+  h.rt.events.internal.onSessionEvent({ session: { id: 'room_sess_r1' }, event: { type: 'turn/start' }, nowMs: t0 })
+  delete h.rt.state.rooms.r1
+  h.rt.roomOwners.delete('room_sess_r1')
+  const wdAfterRoomDel = await h.rt.events.internal.pollWatch(wd.id, { nowMs: t0 + 120_000 })
+  assert.equal(wdAfterRoomDel.emitted, 0, 'watchdog must prune activeSessions entry whose room was recorded via rt.roomOwners and later deleted')
+
+  // --- 2) agent/disposed live-agent ownership check ---
+  const liveAgentObj = { id: 'b2', tag: 'live-new' }
+  const staleAgentObj = { id: 'b2', tag: 'stale-old' }
+  const agentsMap = new Map([['b2', liveAgentObj]])
+  const origCtxGet = h.ctx.get
+  h.ctx.get = key => (key === 'agents' ? agentsMap : origCtxGet?.(key))
+  await h.runPreStep('b2', [{
+    role: 'user',
+    content: [{ type: 'text', text: '[Internal Event] new live agent turn' }],
+    source: {
+      kind: 'bot',
+      role: 'event',
+      watchId: 'w_live_agent',
+      causalChain: { hopCount: 1, watchIds: ['w_live_agent'], botIds: ['b1', 'b2'], roomIds: [] },
+    },
+  }])
+  h.ctx.emit('agent/disposed', { agent: staleAgentObj })
+  assert.ok(
+    h.rt.events.getActiveCausalChain({ sessionId: 'b2', botId: 'b2' }),
+    'agent/disposed for a stale replaced agent instance must NOT clear the new live agent causal chain',
+  )
+  h.ctx.emit('agent/disposed', { agent: liveAgentObj })
+  assert.equal(
+    h.rt.events.getActiveCausalChain({ sessionId: 'b2', botId: 'b2' }),
+    null,
+    'agent/disposed for the current live agent instance MUST clear causal chain',
+  )
+  h.ctx.get = origCtxGet
+
+  // --- 3) probes.js: GitHub non-array 200 & overflow detail check must not bump trackedAt ahead of page-1 PRs ---
+  const ghWatch = (await h.call('events-watch-save', {
+    watch: {
+      name: 'GH R8 overflow & non-array watch',
+      kind: 'github',
+      target: { kind: 'bot', botId: 'b1' },
+      config: {
+        repo: 'acme/r8-repo',
+        signals: ['pr_state'],
+        maxPrs: 2,
+        fastPath: { coalesceMs: 0 },
+      },
+    },
+  })).value.watch
+  // Seed legacy pre-openPageTracked runtime state: PR 1 & 2 on page 1 (trackedAt 2000/1900),
+  // PR 3 as overflow (trackedAt 1000, onOpenPage: false).
+  const rtStatePath = join(h.home, 'events', 'runtime', `${ghWatch.id}.json`)
+  mkdirSync(join(h.home, 'events', 'runtime'), { recursive: true })
+  writeFileSync(rtStatePath, JSON.stringify({
+    baselined: true,
+    etags: { pulls: '"etag-open-v1"' },
+    trackedPrs: {
+      '1': { number: 1, title: 'Page1 A', state: 'open', merged: false, draft: false, headSha: 'a1', url: 'https://github.com/acme/r8-repo/pull/1', author: 'alice', actor: 'alice', trackedAt: 2000 },
+      '2': { number: 2, title: 'Page1 B', state: 'open', merged: false, draft: false, headSha: 'b1', url: 'https://github.com/acme/r8-repo/pull/2', author: 'bob', actor: 'bob', trackedAt: 1900 },
+      '3': { number: 3, title: 'Overflow C', state: 'open', merged: false, draft: false, headSha: 'c1', url: 'https://github.com/acme/r8-repo/pull/3', author: 'carol', actor: 'carol', trackedAt: 1000, onOpenPage: false },
+    },
+  }, null, 2))
+  const origFetch = globalThis.fetch
+  let mode = '304-with-overflow-update'
+  globalThis.fetch = async (url) => {
+    const s = String(url)
+    if (s.includes('/pulls?state=open')) {
+      if (mode === 'non-array-200') {
+        return new Response(JSON.stringify({ message: 'unexpected object payload' }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(null, { status: 304, headers: { etag: '"etag-open-v1"' } })
+    }
+    if (s.includes('/pulls/3')) {
+      return new Response(JSON.stringify({
+        number: 3,
+        title: 'Overflow C updated title',
+        state: 'open',
+        merged: false,
+        draft: false,
+        head: { sha: 'c2' },
+        html_url: 'https://github.com/acme/r8-repo/pull/3',
+        user: { login: 'carol' },
+      }), { status: 200, headers: { 'content-type': 'application/json', etag: '"pr3-v2"' } })
+    }
+    return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  try {
+    // Poll 1: 304 on open-list + 200 on overflow PR #3 -> PR #3 trackedAt MUST stay 1000 (not bumped to nowMs!)
+    await h.rt.events.probes.pollWatch(ghWatch.id, { nowMs: 50_000 })
+    const afterPoll1 = JSON.parse(readFileSync(rtStatePath, 'utf8'))
+    assert.equal(afterPoll1.trackedPrs['3'].trackedAt, 1000, 'overflow detail check must preserve prior trackedAt instead of overtaking page-1 PRs')
+    assert.equal(afterPoll1.trackedPrs['3'].onOpenPage, false)
+
+    // Poll 2: unexpected non-array 200 payload -> MUST preserve all 3 trackedPrs without false-closing!
+    mode = 'non-array-200'
+    const resNonArr = await h.rt.events.probes.pollWatch(ghWatch.id, { nowMs: 60_000 })
+    assert.equal(resNonArr.emitted, 0, 'non-array 200 response must not emit false closed/merged events')
+    const afterPoll2 = JSON.parse(readFileSync(rtStatePath, 'utf8'))
+    assert.deepEqual(Object.keys(afterPoll2.trackedPrs).sort(), ['1', '2', '3'])
+  } finally {
+    globalThis.fetch = origFetch
+  }
+
+  // --- 4) index.js: stuck gen-N recoveryInFlight cannot permanently wedge gen N+1 takeover ---
+  const h2 = createHost(t, { eventsConfig: { staleRecoveryUnwindMs: 30 } })
+  await h2.rt.load()
+  const wStuck = (await h2.call('events-watch-save', {
+    watch: {
+      name: 'Stuck gen recovery watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r8-stuck-rec' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  const evStuck = await h2.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'r8-stuck-rec', name: 'R8Stuck' },
+    trust: 'external_untrusted',
+    eventType: 'ping',
+    summary: 'Pending event across stuck gen-N recovery',
+    dedupeKey: 'pr4697-r8-stuck-1',
+  })
+  const kStuck = h2.rt.events.router.deliveryKeyOf(evStuck.id, wStuck.id, 'bot:b1')
+  writeFileSync(join(h2.home, 'events', 'pending-deliveries.json'), JSON.stringify([{
+    deliveryKey: kStuck,
+    kind: 'immediate',
+    eventId: evStuck.id,
+    event: evStuck,
+    watchId: wStuck.id,
+    watchVersion: wStuck.version,
+    mode: 'wake',
+    target: { kind: 'bot', botId: 'b1' },
+    targetKey: 'bot:b1',
+    isVirtual: false,
+    coalescedCount: 1,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  }], null, 2))
+
+  let queryCalls = 0
+  let releaseNever = null
+  const origQuery2 = h2.rt.queryDeliveryStatus
+  h2.rt.queryDeliveryStatus = async () => {
+    queryCalls += 1
+    if (queryCalls === 1) {
+      // Simulate permanently hung gen-1 recovery query
+      return await new Promise((resolve) => { releaseNever = () => resolve({ status: 'not_found', consumed: false }) })
+    }
+    return { status: 'not_found', consumed: false }
+  }
+  t.after(() => { releaseNever?.() })
+
+  // Trigger gen-1 takeover (starts hung recovery)
+  const gen1 = h2.rt.events.leaseGeneration()
+  h2.rt.events.syncLease({ forceReload: true })
+  assert.equal(h2.rt.events.leaseGeneration(), gen1 + 1)
+  await delay(15)
+  assert.equal(queryCalls, 1, 'gen-1 recovery must have started and blocked on hung queryDeliveryStatus')
+
+  // Trigger gen-2 takeover -> bounded staleRecoveryUnwindMs (30ms) MUST allow gen-2 to proceed and deliver!
+  const tStart = Date.now()
+  h2.rt.events.syncLease({ forceReload: true })
+  assert.equal(h2.rt.events.leaseGeneration(), gen1 + 2)
+  await h2.rt.events.waitForRecovery()
+  const elapsed = Date.now() - tStart
+  h2.rt.queryDeliveryStatus = origQuery2
+  assert.ok(elapsed < 2_000, `gen-2 recovery must not hang behind stuck gen-1 (took ${elapsed}ms)`)
+  assert.equal(h2.followups.length, 1, 'gen-2 recovery must deliver pending event despite stuck gen-1')
+  assert.equal(h2.rt.events.router.listPendingDeliveries().length, 0)
+})
