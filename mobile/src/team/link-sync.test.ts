@@ -2231,20 +2231,24 @@ test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wip
   }
   t.after(() => { globalThis.setTimeout = origSetTimeout })
 
+  let tlsBlocked = true
   const h = mountUseTeamLink({
     async onOpen() {
-      throw Object.assign(new Error('TLS is required for nonlocal Android relay addresses'), { code: 'ANDROID_RELAY_TLS_REQUIRED' })
+      if (tlsBlocked) {
+        throw Object.assign(new Error('TLS is required for nonlocal Android relay addresses'), { code: 'ANDROID_RELAY_TLS_REQUIRED' })
+      }
     },
     async onStateCall() {
       return { revision: 1, bots: [] }
     },
   })
   t.after(h.cleanup)
-  h.render()
+  assert.equal(h.render().configBlocked, false)
   await new Promise(resolve => origSetTimeout(resolve, 30))
   assert.equal(h.openArgs.length, 1)
   assert.deepEqual(scheduledMs, [], 'ANDROID_RELAY_TLS_REQUIRED must not schedule reconnect timers')
   assert.match(String(h.render().error), /wss:\/\//)
+  assert.equal(h.render().configBlocked, true, 'ANDROID_RELAY_TLS_REQUIRED must expose configBlocked=true')
 
   // Foreground wake must not retry a deterministic TLS configuration error either.
   h.appState('background')
@@ -2253,4 +2257,14 @@ test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wip
   await new Promise(resolve => origSetTimeout(resolve, 30))
   assert.equal(h.openArgs.length, 1, 'foreground wake must not retry ANDROID_RELAY_TLS_REQUIRED')
   assert.equal(scheduledMs.length, timersAfterBg, 'foreground wake must not schedule reconnect timers')
+  assert.equal(h.render().configBlocked, true)
+
+  // Re-pairing the same computer with a wss:// server clears configBlocked immediately and connects.
+  tlsBlocked = false
+  const repairedComputer = { server: 'wss://relay.example.com', hostDeviceId: 'h1', hostKey: 'k1', name: 'Mac' }
+  assert.equal(h.render(repairedComputer).configBlocked, false, 'updating server to wss:// must clear configBlocked immediately')
+  await new Promise(resolve => origSetTimeout(resolve, 30))
+  assert.equal(h.openArgs.length, 2)
+  assert.equal(h.render(repairedComputer).configBlocked, false)
+  assert.equal(h.render(repairedComputer).online, true)
 })

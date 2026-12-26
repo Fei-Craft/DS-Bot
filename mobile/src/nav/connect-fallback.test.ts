@@ -49,11 +49,36 @@ test('resolveConnectFallback uses auth-expired default copy when authError is se
   assert.equal(state.message, '[i18n] Your DS Bot session expired. Sign in again.')
 })
 
+test('resolveConnectFallback hides spinner, uses danger tone, and offers Pair again on configBlocked', () => {
+  const state = resolveConnectFallback({
+    error: 'Use wss:// for the Server. On Android, ws:// is only for private, IPv4 link-local, or loopback addresses on trusted networks.',
+    authError: null,
+    pairingRejected: false,
+    configBlocked: true,
+  })
+  assert.equal(state.loading, false)
+  assert.equal(state.tone, 'danger')
+  assert.equal(state.primaryAction, 'pair')
+  assert.ok(state.message.includes('wss://'))
+})
+
+test('resolveConnectFallback falls back to default localized config copy when configBlocked is true and error is null', () => {
+  const state = resolveConnectFallback(
+    { error: null, authError: null, pairingRejected: false, configBlocked: true },
+    key => `[i18n] ${key}`,
+  )
+  assert.equal(state.loading, false)
+  assert.equal(state.tone, 'danger')
+  assert.equal(state.primaryAction, 'pair')
+  assert.ok(state.message.startsWith('[i18n] Use wss://'))
+})
+
 test('resolveConnectFallback shows spinner and muted copy during normal connect', () => {
   const state = resolveConnectFallback({
     error: null,
     authError: null,
     pairingRejected: false,
+    configBlocked: false,
   })
   assert.equal(state.loading, true)
   assert.equal(state.tone, 'muted')
@@ -61,9 +86,10 @@ test('resolveConnectFallback shows spinner and muted copy during normal connect'
   assert.equal(state.message, 'Connecting…')
 })
 
-test('ShellB and App wire RecoveryState for terminal pairing rejection and boot failures', () => {
+test('ShellB and App wire RecoveryState for terminal pairing rejection, configBlocked, and boot failures', () => {
   const shellSource = readFileSync(fileURLToPath(new URL('./ShellB.tsx', import.meta.url)), 'utf8')
   assert.ok(shellSource.includes('resolveConnectFallback'), 'ShellB must use resolveConnectFallback')
+  assert.ok(shellSource.includes('configBlocked'), 'ShellB must pass configBlocked to resolveConnectFallback')
   assert.ok(shellSource.includes('<RecoveryState'), 'ShellB must render shared RecoveryState')
   assert.ok(shellSource.includes("t('Pair again')"), 'ShellB must offer Pair again button')
   assert.ok(shellSource.includes('computers.add()'), 'Pair again must open pairing via ComputersCtx.add()')

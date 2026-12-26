@@ -301,7 +301,7 @@ function Header({ title, bot, room, agent, bots = [], onMenu, onPill, onSide, on
 }
 
 function ChatScreenB({ route, navigation }: any) {
-  const { team, error, authError, pairingRejected, linked, call, computer } = useTeam()
+  const { team, error, authError, pairingRejected, configBlocked, linked, call, computer } = useTeam()
   const computers = useContext(ComputersCtx)
   const { p, dark } = useTheme()
   const drawer = useDrawer()
@@ -328,7 +328,7 @@ function ChatScreenB({ route, navigation }: any) {
   const openAccount = () => navigation.navigate('Settings', { screen: 'Account', initial: false })
   const header = <Header title={bot?.name ?? (room && roomTitle(room)) ?? agent?.name ?? ''} bot={bot} room={room} agent={agent} bots={team?.bots ?? []} onMenu={() => drawer.open()} onPill={agent !== undefined ? undefined : () => { if (bot) navigation.navigate('BotDetails', { botId: bot.id }); else if (room) navigation.navigate('GroupDetails', { roomId: room.id }) }} onSide={bot !== undefined && bot.sessionId !== undefined ? () => navigation.navigate('Side', { bot, sessionId: bot.sessionId }) : undefined} onSignIn={openAccount} />
   if (team === null) {
-    const fallbackState = resolveConnectFallback({ error, authError, pairingRejected }, t)
+    const fallbackState = resolveConnectFallback({ error, authError, pairingRejected, configBlocked }, t)
     const actionLabel = fallbackState.primaryAction === 'pair'
       ? t('Pair again')
       : fallbackState.primaryAction === 'signin'

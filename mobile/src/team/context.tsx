@@ -28,6 +28,7 @@ export interface TeamCtx {
   error: string | null
   authError?: string | null
   pairingRejected?: boolean
+  configBlocked?: boolean
   call: (endpoint: string, payload?: unknown) => Promise<unknown>
   callBinary?: BinaryCall
   supportsBinary?: boolean
@@ -95,6 +96,7 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
     error: link.error,
     authError: link.authError,
     pairingRejected: link.pairingRejected,
+    configBlocked: link.configBlocked,
     call: link.call,
     callBinary: link.supportsBinary ? link.callBinary : undefined,
     supportsBinary: link.supportsBinary,
@@ -103,7 +105,7 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
     computer,
     hello: link.hello,
     onFeed: link.onFeed,
-  }), [link.team, link.online, link.linked, link.error, link.authError, link.pairingRejected, link.call, link.callBinary, link.supportsBinary, link.refresh, link.reconnect, link.hello, link.onFeed, computer])
+  }), [link.team, link.online, link.linked, link.error, link.authError, link.pairingRejected, link.configBlocked, link.call, link.callBinary, link.supportsBinary, link.refresh, link.reconnect, link.hello, link.onFeed, computer])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
 

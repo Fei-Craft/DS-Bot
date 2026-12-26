@@ -569,6 +569,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const adopt = (next, keepDraft) => {
     const start = initialDraft(next, kind)
     const remembered = lruGet(drafts, memoryKey)
+    setLoadError('')
     setDetail(next)
     setBase(start)
     if (keepDraft && remembered && remembered.base === JSON.stringify(start)) setDraftState({ ...remembered.draft, key: '' })
@@ -722,6 +723,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
     drafts.delete(memoryKey)
     setDraftState(base)
     setEpoch(value => value + 1)
+    setLoadError('')
     setSaveError('')
     setConfirmImpact(false)
     clearTests()

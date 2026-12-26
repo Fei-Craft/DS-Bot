@@ -115,6 +115,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const [error, setError] = useState<string | null>(null)
   const [authError, setAuthError] = useState<string | null>(null)
   const [pairingRejected, setPairingRejected] = useState(false)
+  const [configBlocked, setConfigBlocked] = useState(false)
   const [hello, setHello] = useState<Hello | null>(null)
   const clientRef = useRef<RpcClient | undefined>(undefined)
   // The newest revision the phone has taken. It only goes up for one computer.
@@ -145,11 +146,13 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const feedHandlers = useRef(new Set<FeedHandler>())
   const hostRef = useRef(computer.hostDeviceId)
   const hostKeyRef = useRef(computer.hostKey)
+  const serverRef = useRef(computer.server)
   const switched = hostRef.current !== computer.hostDeviceId
-  const rekeyed = !switched && hostKeyRef.current !== computer.hostKey
+  const rekeyed = !switched && (hostKeyRef.current !== computer.hostKey || serverRef.current !== computer.server)
   if (switched) {
     hostRef.current = computer.hostDeviceId
     hostKeyRef.current = computer.hostKey
+    serverRef.current = computer.server
     void clientRef.current?.close()
     clientRef.current = undefined
     revision.current = -1
@@ -170,12 +173,15 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     setError(null)
     setAuthError(null)
     setPairingRejected(false)
+    setConfigBlocked(false)
     setHello(null)
   } else if (rekeyed) {
     hostKeyRef.current = computer.hostKey
+    serverRef.current = computer.server
     setError(null)
     setAuthError(null)
     setPairingRejected(false)
+    setConfigBlocked(false)
   }
   const onFeed = useCallback((handler: FeedHandler) => {
     feedHandlers.current.add(handler)
@@ -370,7 +376,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
 
   useEffect(() => {
     let stopped = false
-    let configBlocked = false
+    let blockedConfig = false
     let connecting = false
     let connectAttempt = 0
     let dialAbort: AbortController | undefined
@@ -532,7 +538,9 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         activeClient = client
         clientRef.current = client
         rejectedPairing = false
+        blockedConfig = false
         setPairingRejected(false)
+        setConfigBlocked(false)
         setLinked(true)
         setSupportsBinary(typeof client.supportsBinary === 'function' ? client.supportsBinary() : false)
 
@@ -656,7 +664,9 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         setError(null)
         setAuthError(null)
         rejectedPairing = false
+        blockedConfig = false
         setPairingRejected(false)
+        setConfigBlocked(false)
         notifiedConnected = true
         hooksRef.current?.onConnected?.(helloResult, (endpoint, payload) => callBot(client!, endpoint, payload))
         // Seed memory cursor from persisted cursor so notices already delivered via offline
@@ -761,10 +771,11 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         } else if (nonRetryableConfigError(failure)) {
           // Deterministic config errors (e.g. nonlocal ws:// on Android) cannot succeed until
           // the user re-pairs; stop retrying without wiping saved team state.
-          configBlocked = true
+          blockedConfig = true
           pendingReconnect = false
           reconnectAfterConnect = false
           clearTimeout(timer)
+          setConfigBlocked(true)
         } else if (!closedAlready && (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true)) {
           connecting = false
           pendingReconnect = false
@@ -816,17 +827,18 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     reconnectRef.current = () => {
       if (stopped || connecting) return
       rejectedPairing = false
-      configBlocked = false
+      blockedConfig = false
       failStreak = 0
       clearTimeout(timer)
       setError(null)
       setAuthError(null)
       setPairingRejected(false)
+      setConfigBlocked(false)
       if (clientRef.current !== undefined) return
       void connect()
     }
     const offCloudAuth = hooksRef.current?.subscribeCloudAuth?.(() => {
-      if (stopped || rejectedPairing || configBlocked) return
+      if (stopped || rejectedPairing || blockedConfig) return
       setAuthError(null)
       failStreak = 0
       clearTimeout(timer)
@@ -869,7 +881,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         clearTimeout(bgTimer)
         bgTimer = undefined
       }
-      if (configBlocked) return
+      if (blockedConfig) return
       failStreak = 0
       const client = clientRef.current
       if (client === undefined) {
@@ -939,6 +951,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     error: switched || rekeyed ? null : error,
     authError: switched || rekeyed ? null : authError,
     pairingRejected: switched || rekeyed ? false : pairingRejected,
+    configBlocked: switched || rekeyed ? false : configBlocked,
     call,
     callBinary,
     supportsBinary: switched ? false : supportsBinary,

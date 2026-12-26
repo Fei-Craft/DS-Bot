@@ -437,35 +437,45 @@ test('ProvidersPage, AddChooser, and ProviderEditor recover from fetch failures 
   assert.equal(findAlerts(tree).length, 0)
   assert.equal(detailCalls, 2)
 
-  // 4. ProviderEditor keeps existing draft visible with a compact inline banner if a later reload fails
+  // 4. ProviderEditor keeps existing draft visible with a compact inline banner if a later reload fails,
+  //    and clears that inline loadError when saving or discarding edits.
   let chatgptReloadCalls = 0
-  let signInCallback
+  let savedDetail = {
+    id: 'openai-chatgpt',
+    name: 'ChatGPT Plan',
+    auth: 'chatgpt',
+    revision: 1,
+    writable: true,
+    fields: ['displayName', 'baseURL'],
+    displayName: { value: 'ChatGPT Plan' },
+    baseURL: { value: 'https://chatgpt.com/backend-api' },
+    models: { served: [], user: [] },
+  }
   const draftActions = {
     providerDetail: async () => {
       chatgptReloadCalls += 1
-      if (chatgptReloadCalls === 2) throw new Error('Refresh failed')
-      return {
-        id: 'openai-chatgpt',
-        name: 'ChatGPT Plan',
-        auth: 'chatgpt',
-        writable: true,
-        fields: ['displayName', 'baseURL'],
-        displayName: { value: 'ChatGPT Plan' },
-        baseURL: { value: 'https://chatgpt.com/backend-api' },
-        models: { served: [], user: [] },
-      }
+      if (chatgptReloadCalls === 2 || chatgptReloadCalls === 3) throw new Error('Refresh failed')
+      return savedDetail
     },
-    chatgpt: {
-      status: async () => ({ signedIn: false }),
-      signIn: async () => { signInCallback = true; return {} },
+    providers: async () => ({ available: true, providers: [], addable: [], protocols: [] }),
+    chatgpt: async () => ({ state: 'signed-out' }),
+    chatgptSignIn: async () => ({ state: 'signed-out' }),
+    saveProvider: async ({ patch }) => {
+      savedDetail = {
+        ...savedDetail,
+        revision: savedDetail.revision + 1,
+        displayName: { value: patch.displayName ?? savedDetail.displayName.value },
+      }
+      return savedDetail
     },
     openSettings() {},
   }
   const elDraft = () => rt.react.createElement(ProviderPage, { route: 'provider:openai-chatgpt', actions: draftActions, roster: { bots: [] } })
   rt.render(elDraft())
   await tick()
+  rt.render(elDraft())
+  await tick()
   tree = rt.render(elDraft())
-  // Edit the Name input to create an unsaved draft.
   const findInput = (node, label) => {
     let found = null
     walk(node, (n) => {
@@ -478,20 +488,41 @@ test('ProvidersPage, AddChooser, and ProviderEditor recover from fetch failures 
   nameInput.props.onChange({ target: { value: 'My Unsaved Draft' } })
   tree = rt.render(elDraft())
   assert.equal(findInput(tree, 'Name')?.props.value, 'My Unsaved Draft')
-  // Trigger a reload failure via ChatGPTSettings apply -> load(false) (simulated by clicking a button if present or directly verifying compact RecoverableError).
-  void signInCallback
-  // Also verify RecoverableError compact prop renders bt-rec-err-inline without bt-set-card.
-  const { RecoverableError } = await loadModules(rt.react)
-  const compactTree = rt.render(rt.react.createElement(RecoverableError, {
-    title: 'Could not load provider',
-    message: 'Refresh failed',
-    onRetry: () => {},
-    compact: true,
-  }))
-  const compactAlert = findAlerts(compactTree)[0]
-  assert.ok(compactAlert)
-  assert.ok(String(compactAlert.props.className).includes('bt-rec-err-inline'))
-  assert.ok(!String(compactAlert.props.className).includes('bt-set-card'))
+
+  // Trigger a background reload failure via ChatGPTSettings sign-in -> apply -> load(false).
+  const signInBtn = findButtons(tree, 'Sign in with ChatGPT')[0]
+  assert.ok(signInBtn, 'expected Sign in with ChatGPT button')
+  signInBtn.props.onClick()
+  await tick()
+  await tick()
+  tree = rt.render(elDraft())
+  const inlineAlert = findAlerts(tree)[0]
+  assert.ok(inlineAlert, 'ProviderEditor should show compact inline alert when background reload fails')
+  assert.ok(String(inlineAlert.props.className).includes('bt-rec-err-inline'))
+  assert.ok(!String(inlineAlert.props.className).includes('bt-set-card'))
+  assert.equal(findInput(tree, 'Name')?.props.value, 'My Unsaved Draft', 'unsaved draft must stay visible')
+
+  // Saving the edited draft adopts the fresh detail and clears loadError.
+  const saveBtn = findButtons(tree, 'Save')[0]
+  assert.ok(saveBtn, 'expected Save button')
+  saveBtn.props.onClick()
+  await tick()
+  tree = rt.render(elDraft())
+  assert.equal(findAlerts(tree).length, 0, 'saving successfully must clear compact loadError')
+
+  // Trigger another background reload failure, edit Name, then Discard -> clears loadError too.
+  findButtons(tree, 'Sign in with ChatGPT')[0].props.onClick()
+  await tick()
+  await tick()
+  tree = rt.render(elDraft())
+  assert.equal(findAlerts(tree).length, 1)
+  findInput(tree, 'Name').props.onChange({ target: { value: 'Temporary Edit' } })
+  tree = rt.render(elDraft())
+  const discardBtn = findButtons(tree, 'Discard')[0]
+  assert.ok(discardBtn, 'expected Discard button')
+  discardBtn.props.onClick()
+  tree = rt.render(elDraft())
+  assert.equal(findAlerts(tree).length, 0, 'discarding edits must clear compact loadError')
   rt.cleanup()
 })
 
@@ -602,5 +633,66 @@ test('History, MemoryDialog, and UsagePage render RecoverableError with working 
   tree = rt.render(elUsage())
   assert.equal(findAlerts(tree).length, 0)
   assert.equal(usageCalls, 3)
+  rt.cleanup()
+})
+
+test('History coalesces a second undo reload while the first reload is still in flight', async () => {
+  const rt = createRuntime()
+  const { History } = await loadModules(rt.react)
+  const now = Date.parse('2026-12-26T00:00:00Z')
+  const rowA = { id: 'a', time: '2026-12-25T23:59:00Z', by: 'user', kind: 'add', text: 'Fact A', restored: false }
+  const rowB = { id: 'b', time: '2026-12-25T23:58:00Z', by: 'user', kind: 'add', text: 'Fact B', restored: false }
+
+  let historyCalls = 0
+  let resolveReload1
+  let resolveReload2
+  const undone = []
+  const actions = {
+    memoryHistory: () => {
+      historyCalls += 1
+      if (historyCalls === 1) return Promise.resolve({ rows: [rowA, rowB], more: null })
+      if (historyCalls === 2) return new Promise(resolve => { resolveReload1 = resolve })
+      return new Promise(resolve => { resolveReload2 = resolve })
+    },
+  }
+  const el = () => rt.react.createElement(History, {
+    owner: { id: 'b1', name: 'Bot' },
+    actions,
+    undo: async (row) => { undone.push(row.id); return true },
+    now,
+  })
+  rt.render(el())
+  await tick()
+  let tree = rt.render(el())
+  assert.equal(findButtons(tree, 'Undo').length, 2)
+
+  // Confirm undo on row A (two clicks) -> starts reload #1 (slow).
+  findButtons(tree, 'Undo')[0].props.onClick()
+  tree = rt.render(el())
+  findButtons(tree, 'Undo')[0].props.onClick()
+  await tick()
+  assert.deepEqual(undone, ['a'])
+  assert.equal(historyCalls, 2)
+
+  // While reload #1 is still in flight, confirm undo on row B (two clicks).
+  tree = rt.render(el())
+  findButtons(tree, 'Undo')[1].props.onClick()
+  tree = rt.render(el())
+  findButtons(tree, 'Undo')[1].props.onClick()
+  await tick()
+  assert.deepEqual(undone, ['a', 'b'])
+  assert.equal(historyCalls, 2, 'second reload waits for first reload to finish instead of running in parallel')
+
+  // First reload returns a stale snapshot where row B is still undoable -> queued reload #2 runs immediately.
+  resolveReload1({ rows: [{ ...rowA, restored: true }, rowB], more: null })
+  await tick()
+  assert.equal(historyCalls, 3, 'queued reload must run after in-flight reload finishes')
+
+  // Second reload returns the fresh snapshot with both rows undone.
+  resolveReload2({ rows: [{ ...rowA, restored: true }, { ...rowB, restored: true }], more: null })
+  await tick()
+  tree = rt.render(el())
+  assert.equal(findButtons(tree, 'Undo').length, 0, 'both rows must now be marked Undone')
+  assert.ok(collectText(tree).includes('Undone'))
   rt.cleanup()
 })

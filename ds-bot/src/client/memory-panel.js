@@ -251,7 +251,8 @@ export function History({ owner, actions, undo, now }) {
   const [more, setMore] = useState(null)
   const [paging, setPaging] = useState(false)
   const [loadError, setLoadError] = useState('')
-  const reloading = useRef(false)
+  const reloadInFlight = useRef(null)
+  const reloadQueued = useRef(false)
   const latest = useRef(0)
   const alive = useRef(true)
   const load = useCallback(async (before) => {
@@ -276,20 +277,38 @@ export function History({ owner, actions, undo, now }) {
     setMore(null)
     setPaging(false)
     void load()
-    return () => { alive.current = false; latest.current += 1 }
-  }, [owner.id])
-  const reload = async () => {
-    if (!alive.current || reloading.current) return
-    reloading.current = true
-    latest.current += 1
-    setPaging(false)
-    try {
-      await load()
-    } finally {
-      reloading.current = false
+    return () => {
+      alive.current = false
+      latest.current += 1
+      reloadQueued.current = false
+      reloadInFlight.current = null
     }
+  }, [owner.id])
+  const reload = ({ again = false } = {}) => {
+    if (!alive.current) return Promise.resolve()
+    if (reloadInFlight.current) {
+      if (again) reloadQueued.current = true
+      return reloadInFlight.current
+    }
+    const run = (async () => {
+      try {
+        do {
+          reloadQueued.current = false
+          latest.current += 1
+          setPaging(false)
+          await load()
+        } while (reloadQueued.current && alive.current && reloadInFlight.current === run)
+      } finally {
+        if (reloadInFlight.current === run) {
+          reloadQueued.current = false
+          reloadInFlight.current = null
+        }
+      }
+    })()
+    reloadInFlight.current = run
+    return run
   }
-  const undoRow = async row => (await undo(row) ? reload() : false)
+  const undoRow = async row => (await undo(row) ? reload({ again: true }) : false)
   const moreClick = async () => {
     setPaging(true)
     let ticket
@@ -303,7 +322,7 @@ export function History({ owner, actions, undo, now }) {
   if (loadError) {
     return h(RecoverableError, {
       message: hostText(loadError),
-      onRetry: reload,
+      onRetry: () => reload(),
     })
   }
   if (rows.length === 0) return h('div', { className: 'bt-mem-none' }, t('No changes yet'))

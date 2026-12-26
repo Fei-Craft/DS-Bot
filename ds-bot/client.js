@@ -76333,7 +76333,8 @@ function History({ owner, actions, undo, now: now3 }) {
   const [more, setMore] = (0, import_react56.useState)(null);
   const [paging, setPaging] = (0, import_react56.useState)(false);
   const [loadError, setLoadError] = (0, import_react56.useState)("");
-  const reloading = (0, import_react56.useRef)(false);
+  const reloadInFlight = (0, import_react56.useRef)(null);
+  const reloadQueued = (0, import_react56.useRef)(false);
   const latest = (0, import_react56.useRef)(0);
   const alive = (0, import_react56.useRef)(true);
   const load = (0, import_react56.useCallback)(async (before) => {
@@ -76361,20 +76362,35 @@ function History({ owner, actions, undo, now: now3 }) {
     return () => {
       alive.current = false;
       latest.current += 1;
+      reloadQueued.current = false;
+      reloadInFlight.current = null;
     };
   }, [owner.id]);
-  const reload = async () => {
-    if (!alive.current || reloading.current) return;
-    reloading.current = true;
-    latest.current += 1;
-    setPaging(false);
-    try {
-      await load();
-    } finally {
-      reloading.current = false;
+  const reload = ({ again = false } = {}) => {
+    if (!alive.current) return Promise.resolve();
+    if (reloadInFlight.current) {
+      if (again) reloadQueued.current = true;
+      return reloadInFlight.current;
     }
+    const run2 = (async () => {
+      try {
+        do {
+          reloadQueued.current = false;
+          latest.current += 1;
+          setPaging(false);
+          await load();
+        } while (reloadQueued.current && alive.current && reloadInFlight.current === run2);
+      } finally {
+        if (reloadInFlight.current === run2) {
+          reloadQueued.current = false;
+          reloadInFlight.current = null;
+        }
+      }
+    })();
+    reloadInFlight.current = run2;
+    return run2;
   };
-  const undoRow = async (row) => await undo(row) ? reload() : false;
+  const undoRow = async (row) => await undo(row) ? reload({ again: true }) : false;
   const moreClick = async () => {
     setPaging(true);
     let ticket;
@@ -76388,7 +76404,7 @@ function History({ owner, actions, undo, now: now3 }) {
   if (loadError) {
     return (0, import_react56.createElement)(RecoverableError, {
       message: hostText(loadError),
-      onRetry: reload
+      onRetry: () => reload()
     });
   }
   if (rows2.length === 0) return (0, import_react56.createElement)("div", { className: "bt-mem-none" }, t("No changes yet"));
@@ -105777,6 +105793,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const adopt2 = (next, keepDraft2) => {
     const start = initialDraft(next, kind);
     const remembered = lruGet(drafts, memoryKey);
+    setLoadError("");
     setDetail(next);
     setBase(start);
     if (keepDraft2 && remembered && remembered.base === JSON.stringify(start)) setDraftState({ ...remembered.draft, key: "" });
@@ -105942,6 +105959,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
     drafts.delete(memoryKey);
     setDraftState(base);
     setEpoch((value) => value + 1);
+    setLoadError("");
     setSaveError("");
     setConfirmImpact(false);
     clearTests();
