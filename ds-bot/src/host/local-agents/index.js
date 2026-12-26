@@ -1889,7 +1889,7 @@ export function install(rt, {
   // longer live and cannot be restored from Archived Sessions (retired Bot parts, settled
   // tasks, private deleted Bots, or physically deleted sessions). Active Classic chats and
   // restorable archived sessions keep their CLI thread bindings so restore keeps continuity.
-  function pruneLocalAgentSessions(liveIds) {
+  function pruneLocalAgentSessions(liveIds, inventory) {
     if (!(liveIds instanceof Set)) return 0
     const sessions = store().sessions
     const isTeamSession = id => (typeof rt.isTeamSession === 'function'
@@ -1924,6 +1924,9 @@ export function install(rt, {
     for (const sid of Object.keys(sessions)) {
       if (
         liveIds.has(sid)
+        // Do not prune bindings created or replaced while the listing was pending.
+        || (inventory && inventory.bindings.get(sid) !== sessions[sid])
+        || (inventory?.workspaceIds.has(sid) && !privateArchiveIds.has(sid) && !isTeamSession(sid))
         || classicAgentIds.has(sid)
         || rt.agentOf?.(sid) !== undefined
         || restorableArchived.has(sid)

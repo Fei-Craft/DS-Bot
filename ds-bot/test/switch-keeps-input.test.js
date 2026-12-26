@@ -1103,7 +1103,8 @@ test('archiving a Classic chat closes its live CLI handle without deleting the s
 test('CLI thread bindings survive archive, deleteBot, deleteRoom, and background pruneLocalAgentSessions until restored', async (t) => {
   const archivedIds = []
   const host = await start({
-    services: cutOffServices,
+    // A successful empty inventory establishes that orphan-gone is absent.
+    services: { ...cutOffServices, sessionQuery: { listSessions: async () => [] } },
     state: {
       ...TEAM,
       bots: {

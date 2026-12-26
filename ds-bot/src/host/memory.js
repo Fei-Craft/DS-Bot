@@ -32,6 +32,7 @@ import { setImmediate as yieldToLoop } from 'node:timers/promises'
 import { HarnessError, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { REPLY_KIND } from './constants.js'
+import { serviceOf } from './services.js'
 import { warnPersistenceError } from './errors.js'
 import { isActiveTask, openSessions } from './threads.js'
 import { replaceFile, replaceFileSync, syncDir, syncFile, writeFileFlushed, writeFileFlushedSync } from './files.js'
@@ -2334,9 +2335,31 @@ export function install(rt) {
         })
       }
       if (!canPruneSnapshots()) return removed
+      // Workspace chats may have no Bot owner or live runtime. Only a complete
+      // inventory can distinguish a cold thread from a physically deleted one.
+      const bindings = new Map(Object.entries(state.localAgents?.sessions ?? {}))
+      const workspaceIds = new Set()
+      if (rt.pruneLocalAgentSessions && [...bindings.keys()].some(id => !rt.isTeamSession?.(id))) {
+        const query = serviceOf(ctx, 'sessionQuery')
+        let records
+        try {
+          records = query?.listSessions
+            ? await query.listSessions()
+            : await serviceOf(ctx, 'sessionPersistence')?.list?.()
+        } catch { /* defer orphan cleanup until a successful inventory */ }
+        // A missing service during startup or reload is not an empty inventory.
+        if (Array.isArray(records)) {
+          for (const record of records) {
+            if (bindings.has(record.header.id)) workspaceIds.add(record.header.id)
+          }
+        } else {
+          for (const id of bindings.keys()) workspaceIds.add(id)
+        }
+      }
+      if (!canPruneSnapshots()) return removed
       const finalActive = collectLiveSnapshotIds()
       contextRuntime.prune(finalActive.liveRaw)
-      rt.pruneLocalAgentSessions?.(finalActive.liveRaw)
+      rt.pruneLocalAgentSessions?.(finalActive.liveRaw, { bindings, workspaceIds })
       pruneSnapshotMaps(finalActive.live)
       return removed
     })().finally(() => {
