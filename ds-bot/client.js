@@ -37264,8 +37264,8 @@ function installMotionRest({ doc = document, win = window, restMs = REST_MS, now
     const scrims = doc.querySelectorAll(".bt-scrim");
     if (scrims.length === 0) return { node: null, modal: false };
     const scrim = scrims[scrims.length - 1];
-    const parent = scrim.parentElement;
-    return { node: parent && parent !== doc.body && parent !== doc.documentElement ? parent : scrim, modal: false };
+    const parent2 = scrim.parentElement;
+    return { node: parent2 && parent2 !== doc.body && parent2 !== doc.documentElement ? parent2 : scrim, modal: false };
   };
   const isCoverNode = (node) => {
     if (!node || node.nodeType !== 1) return false;
@@ -45034,15 +45034,15 @@ function Segmented({ label, value, className, children }) {
     const cs = typeof getComputedStyle === "function" ? getComputedStyle(buttons[0] ?? node) : null;
     const font = cs ? `${cs.fontWeight}\0${cs.fontSize}\0${cs.fontFamily}` : "";
     const sig = `${font}\0${buttons.map((button) => button.textContent).join("\0")}`;
-    const parent = node.parentElement;
+    const parent2 = node.parentElement;
     const row = typeof node.closest === "function" ? node.closest(".bt-set-row") : null;
-    const parentW = parent?.clientWidth ?? -1;
+    const parentW = parent2?.clientWidth ?? -1;
     const rowW = row?.clientWidth ?? -1;
     const nodeW = node.clientWidth;
     if (!force && sig === state.sig && parentW === state.parentW && rowW === state.rowW && nodeW === state.nodeW) return;
     fitSegmented(node);
     state.sig = sig;
-    state.parentW = parent?.clientWidth ?? -1;
+    state.parentW = parent2?.clientWidth ?? -1;
     state.rowW = row?.clientWidth ?? -1;
     state.nodeW = node.clientWidth;
     syncThumb.current?.();
@@ -49974,15 +49974,15 @@ function MaskedInput({ value, onChange, onEnter, label, placeholder, autoFocus =
     const el = ref.current;
     if (!multiline || !el || typeof el.scrollHeight !== "number") return;
     const scrollTop = el.scrollTop;
-    const parent = el.parentElement?.style && typeof el.parentElement.offsetHeight === "number" ? el.parentElement : null;
-    const prevMinHeight = parent ? parent.style.minHeight : "";
-    if (parent && parent.offsetHeight > 0) parent.style.minHeight = `${parent.offsetHeight}px`;
+    const parent2 = el.parentElement?.style && typeof el.parentElement.offsetHeight === "number" ? el.parentElement : null;
+    const prevMinHeight = parent2 ? parent2.style.minHeight : "";
+    if (parent2 && parent2.offsetHeight > 0) parent2.style.minHeight = `${parent2.offsetHeight}px`;
     el.style.overflowY = "hidden";
     el.style.height = "0px";
     const next = Math.min(Math.max(el.scrollHeight, MIN_MULTI_HEIGHT), MAX_MULTI_HEIGHT);
     el.style.height = `${next}px`;
     el.style.overflowY = el.scrollHeight > MAX_MULTI_HEIGHT ? "auto" : "hidden";
-    if (parent) parent.style.minHeight = prevMinHeight;
+    if (parent2) parent2.style.minHeight = prevMinHeight;
     el.scrollTop = scrollTop;
   };
   (0, import_react14.useLayoutEffect)(fit3, [value, multiline]);
@@ -65381,56 +65381,9 @@ function WidgetChart({ node, lookup, selected: selectedProp, setInput, editable 
   return /* @__PURE__ */ import_react34.default.createElement("figure", { ref: box, className: "dvui-chart", "data-kind": kind }, /* @__PURE__ */ import_react34.default.createElement("span", { id: labelId, hidden: true }, label), asTable ? /* @__PURE__ */ import_react34.default.createElement(ChartTable, { data, t: t2, ask }) : isDonut ? /* @__PURE__ */ import_react34.default.createElement("div", { className: legendBeside ? "dvui-chart-donut dvui-chart-donut-beside" : "dvui-chart-donut", onPointerLeave: () => setActive(null) }, plot, legend) : /* @__PURE__ */ import_react34.default.createElement(import_react34.Fragment, null, legend, plot), asTable ? /* @__PURE__ */ import_react34.default.createElement("div", { hidden: true }, plot) : null, scatterStatus ? /* @__PURE__ */ import_react34.default.createElement("p", { className: "dvui-chart-status", role: "status" }, scatterStatus) : null, copied ? /* @__PURE__ */ import_react34.default.createElement("span", { className: "dvui-chart-copied", role: "status" }, t2("Copied")) : null, typeof node.caption === "string" && node.caption !== "" ? /* @__PURE__ */ import_react34.default.createElement("figcaption", { className: "dvui-caption" }, node.caption) : null);
 }
 
-// src/deep-view/draft.js
-function fillComposerDraft(input, actions, text, replace) {
-  if (!actions || !input || input.phase !== "plain") return false;
-  const draft = typeof input.draft === "string" ? input.draft : "";
-  if (replace || draft.trim() === "") {
-    if (typeof actions.setDraft !== "function") return false;
-    actions.setDraft(text);
-  } else {
-    if (typeof actions.captureInsertion !== "function" || typeof actions.insertText !== "function") return false;
-    const captured = actions.captureInsertion();
-    const span = captured !== null && typeof captured === "object" ? { ...captured, start: draft.length, end: draft.length } : captured;
-    if (!actions.insertText(`
-
-${text}`, span)) return false;
-  }
-  if (typeof actions.persistDraft === "function") actions.persistDraft();
-  return true;
-}
-
-// src/deep-view/react/draft-fill.jsx
-var import_react35 = __toESM(require("react"), 1);
-function useComposerDraftFill(input, inputActions) {
-  const [pending, setPending] = (0, import_react35.useState)(void 0);
-  const inputRef = (0, import_react35.useRef)(input);
-  inputRef.current = input;
-  const actionsRef = (0, import_react35.useRef)(inputActions);
-  actionsRef.current = inputActions;
-  const request2 = (0, import_react35.useCallback)((text) => {
-    if (actionsRef.current === void 0) return "rejected";
-    if (inputRef.current.draft.trim() !== "") {
-      setPending(text);
-      return "pending";
-    }
-    return fillComposerDraft(inputRef.current, actionsRef.current, text, false) ? "filled" : "rejected";
-  }, []);
-  const resolve2 = (0, import_react35.useCallback)((replace) => {
-    const text = pending;
-    setPending(void 0);
-    if (text === void 0) return false;
-    return fillComposerDraft(inputRef.current, actionsRef.current, text, replace);
-  }, [pending]);
-  const cancel = (0, import_react35.useCallback)(() => {
-    setPending(void 0);
-  }, []);
-  return { pending, request: request2, resolve: resolve2, cancel };
-}
-function ComposerDraftChoice(props) {
-  const { t: t2, onReplace, onAppend, onCancel } = props;
-  return /* @__PURE__ */ import_react35.default.createElement("div", { className: "dvui-draft-choice", role: "group", "aria-label": t2("draftConflict") }, /* @__PURE__ */ import_react35.default.createElement("p", null, t2("draftConflict")), /* @__PURE__ */ import_react35.default.createElement("div", { className: "dvui-actions" }, /* @__PURE__ */ import_react35.default.createElement("button", { type: "button", className: "dvui-submit dv-q-submit", onClick: onReplace }, t2("replaceDraft")), /* @__PURE__ */ import_react35.default.createElement("button", { type: "button", className: "dvui-button dv-q-btn", onClick: onAppend }, t2("appendDraft")), /* @__PURE__ */ import_react35.default.createElement("button", { type: "button", className: "dvui-button dv-q-btn", onClick: onCancel }, t2("cancel"))));
-}
+// src/deep-view/react/canvas/bootstrap.js
+var INLINE_SELF_CONTAINED_CSP_POLICY = "default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'";
+var INLINE_SELF_CONTAINED_CSP = `<meta http-equiv="Content-Security-Policy" content="${INLINE_SELF_CONTAINED_CSP_POLICY}">`;
 
 // src/deep-view/react/canvas/design-system.js
 var SANDBOX_SANS_FONT_STACK = 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
@@ -65670,6 +65623,7 @@ var CANVAS_THEME_EVENT = "dvui-canvas-theme";
 var CANVAS_HTML_EVENT = "dvui-canvas-html";
 var CANVAS_HTML_READY_EVENT = "dvui-canvas-html-ready";
 var CANVAS_HTML_PING_EVENT = "dvui-canvas-html-ping";
+var CANVAS_FRAME_LOAD_EVENT = "dvui-canvas-frame-load";
 var CANVAS_ERROR_MESSAGE_LIMIT = 1e3;
 var CANVAS_ERROR_LIMIT = 20;
 var CANVAS_INLINE_MIN_HEIGHT = 80;
@@ -65982,6 +65936,121 @@ function formatCanvasError(error) {
   return `${error.message} (${location2})`;
 }
 
+// src/deep-view/react/canvas/card-shell.js
+var HTML_SHELL_PATH = "/api/bot/deep-view-html-frame.html";
+var STYLE = "html,body{margin:0;height:100%;overflow:hidden;background:transparent}iframe{display:block;width:100%;height:100%;border:0}";
+var THEME_EVENTS = [CANVAS_THEME_EVENT, "dv-view-theme"];
+function followCardLinks() {
+  const stay = (event) => {
+    if (event.defaultPrevented) return;
+    const link = event.composedPath().find((node) => node.matches?.("a,area"));
+    const name = link?.hasAttribute("href") ? "href" : "xlink:href";
+    const written = link?.getAttribute(name);
+    if (!written?.trim().startsWith("#")) return;
+    const own = "about:srcdoc" + written.trim();
+    link.setAttribute(name, own);
+    link.getAttribute = (key) => key === name ? written : Element.prototype.getAttribute.call(link, key);
+    setTimeout(() => {
+      delete link.getAttribute;
+      if (link.getAttribute(name) === own) link.setAttribute(name, written);
+    });
+  };
+  addEventListener("click", (event) => {
+    for (const name of ["stopPropagation", "stopImmediatePropagation"]) {
+      event[name] = () => {
+        Event.prototype[name].call(event);
+        stay(event);
+      };
+    }
+  }, true);
+  addEventListener("click", stay);
+}
+var CARD_LINKS = `(${followCardLinks})();`;
+var HASH_SLOT = "__dvui_hash__";
+function runShell({ html, nonce, colorScheme, hashSlot, loadEvent, themeEvents }) {
+  if (parent === window) return;
+  const root = document.documentElement;
+  const follow = (scheme) => {
+    if (scheme) root.style.colorScheme = scheme;
+  };
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const frame3 = document.createElement("iframe");
+  let loads = 0;
+  addEventListener("message", (event) => {
+    const { data, source } = event;
+    if (source === parent) {
+      if (themeEvents.includes(data?.type)) {
+        follow(typeof data.declarations === "string" ? /(?:^|;)\s*color-scheme:([^;]+)/.exec(data.declarations)?.[1] : data.vars?.["color-scheme"]);
+      }
+      frame3.contentWindow?.postMessage(data, "*");
+    } else if (source !== null && source === frame3.contentWindow && data?.type !== loadEvent) parent.postMessage(data, "*");
+  });
+  frame3.addEventListener("load", () => {
+    loads += 1;
+    if (loads > 1) parent.postMessage({ type: loadEvent, nonce: nonce ?? hash.get("nonce") }, "*");
+  });
+  follow(colorScheme);
+  frame3.setAttribute("sandbox", "allow-scripts");
+  frame3.referrerPolicy = "no-referrer";
+  frame3.srcdoc = hashSlot === void 0 ? html : html.replace(hashSlot, () => hash.toString());
+  document.body.append(frame3);
+}
+function createShellDocument(html, { nonce, colorScheme, hashSlot } = {}) {
+  const input = { html, nonce, colorScheme, hashSlot, loadEvent: CANVAS_FRAME_LOAD_EVENT, themeEvents: THEME_EVENTS };
+  return `<!doctype html><html><head><meta charset="utf-8">${INLINE_SELF_CONTAINED_CSP}<style>${STYLE}</style></head><body><script>(${runShell})(${JSON.stringify(input).replace(/</g, "\\u003c")})<\/script></body></html>`;
+}
+
+// src/deep-view/draft.js
+function fillComposerDraft(input, actions, text, replace) {
+  if (!actions || !input || input.phase !== "plain") return false;
+  const draft = typeof input.draft === "string" ? input.draft : "";
+  if (replace || draft.trim() === "") {
+    if (typeof actions.setDraft !== "function") return false;
+    actions.setDraft(text);
+  } else {
+    if (typeof actions.captureInsertion !== "function" || typeof actions.insertText !== "function") return false;
+    const captured = actions.captureInsertion();
+    const span = captured !== null && typeof captured === "object" ? { ...captured, start: draft.length, end: draft.length } : captured;
+    if (!actions.insertText(`
+
+${text}`, span)) return false;
+  }
+  if (typeof actions.persistDraft === "function") actions.persistDraft();
+  return true;
+}
+
+// src/deep-view/react/draft-fill.jsx
+var import_react35 = __toESM(require("react"), 1);
+function useComposerDraftFill(input, inputActions) {
+  const [pending, setPending] = (0, import_react35.useState)(void 0);
+  const inputRef = (0, import_react35.useRef)(input);
+  inputRef.current = input;
+  const actionsRef = (0, import_react35.useRef)(inputActions);
+  actionsRef.current = inputActions;
+  const request2 = (0, import_react35.useCallback)((text) => {
+    if (actionsRef.current === void 0) return "rejected";
+    if (inputRef.current.draft.trim() !== "") {
+      setPending(text);
+      return "pending";
+    }
+    return fillComposerDraft(inputRef.current, actionsRef.current, text, false) ? "filled" : "rejected";
+  }, []);
+  const resolve2 = (0, import_react35.useCallback)((replace) => {
+    const text = pending;
+    setPending(void 0);
+    if (text === void 0) return false;
+    return fillComposerDraft(inputRef.current, actionsRef.current, text, replace);
+  }, [pending]);
+  const cancel = (0, import_react35.useCallback)(() => {
+    setPending(void 0);
+  }, []);
+  return { pending, request: request2, resolve: resolve2, cancel };
+}
+function ComposerDraftChoice(props) {
+  const { t: t2, onReplace, onAppend, onCancel } = props;
+  return /* @__PURE__ */ import_react35.default.createElement("div", { className: "dvui-draft-choice", role: "group", "aria-label": t2("draftConflict") }, /* @__PURE__ */ import_react35.default.createElement("p", null, t2("draftConflict")), /* @__PURE__ */ import_react35.default.createElement("div", { className: "dvui-actions" }, /* @__PURE__ */ import_react35.default.createElement("button", { type: "button", className: "dvui-submit dv-q-submit", onClick: onReplace }, t2("replaceDraft")), /* @__PURE__ */ import_react35.default.createElement("button", { type: "button", className: "dvui-button dv-q-btn", onClick: onAppend }, t2("appendDraft")), /* @__PURE__ */ import_react35.default.createElement("button", { type: "button", className: "dvui-button dv-q-btn", onClick: onCancel }, t2("cancel"))));
+}
+
 // src/deep-view/react/canvas/dv-bridge.jsx
 var import_react36 = __toESM(require("react"), 1);
 var refuse2 = (code, message) => ({ ok: false, error: { code, message } });
@@ -66063,10 +66132,6 @@ function useDvBridge(options) {
   }, []);
   return { status, draft, resolveDraft, cancelDraft };
 }
-
-// src/deep-view/react/canvas/bootstrap.js
-var INLINE_SELF_CONTAINED_CSP_POLICY = "default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'";
-var INLINE_SELF_CONTAINED_CSP = `<meta http-equiv="Content-Security-Policy" content="${INLINE_SELF_CONTAINED_CSP_POLICY}">`;
 
 // src/deep-view/react/canvas/vendor-morphdom.js
 var MORPHDOM_SOURCE = `/*! morphdom 2.7.8 | MIT License | Copyright (c) Patrick Steele-Idem <[redacted-email]> (psteeleidem.com) | https://github.com/patrick-steele-idem/morphdom */
@@ -66886,7 +66951,7 @@ function createStreamingHtmlDocument(options) {
     "<\/script>"
   ].join("");
 }
-function createStaticStreamingHtmlDocument() {
+function createStaticStreamingHtmlDocument(hashExpr = "location.hash") {
   const captureCode = createCaptureCode("__dvNonce", {
     sizing: "content",
     hostNonce: "__dvHostNonce",
@@ -66902,7 +66967,7 @@ function createStaticStreamingHtmlDocument() {
     INLINE_HTML_ROOT_ID,
     '"></div><script>(function(){',
     "try{window.open=function(){return null}}catch(e){}",
-    'var __p=new URLSearchParams(String(location.hash||"").replace(/^#/,""));',
+    `var __p=new URLSearchParams(String(${hashExpr}||"").replace(/^#/,""));`,
     'var __dvNonce=__p.get("nonce")||"";',
     'var __dvHostNonce=__p.get("hostNonce")||__dvNonce;',
     "if(!__dvNonce||!__dvHostNonce)return;",
@@ -67087,6 +67152,7 @@ function streamRuntime(nonce, hostNonce, rawNonceExpr = false) {
     'if(d.type!==htmlEvent||typeof d.html!=="string")return;',
     "schedule(d.html,d.final===true);",
     "});",
+    CARD_LINKS,
     "root.addEventListener('submit',function(ev){if(ev&&ev.preventDefault)ev.preventDefault();},true);",
     "try{window.open=function(){return null}}catch(e){}",
     "try{parent.postMessage({type:readyEvent,nonce:nonce},'*')}catch(e){}",
@@ -67109,7 +67175,6 @@ function streamRuntime(nonce, hostNonce, rawNonceExpr = false) {
 // src/deep-view/react/canvas/InlineHtmlCard.jsx
 var import_react37 = __toESM(require("react"), 1);
 var DEFAULT_INLINE_HEIGHT = 220;
-var HOST_HTML_FRAME_PATH = "/api/bot/deep-view-html-frame.html";
 var INLINE_HTML_RESTORE_GRACE_MS = 400;
 var INLINE_HTML_MAX_RESTORES = 2;
 function canUseHostHtmlFrame() {
@@ -67213,24 +67278,55 @@ function InlineHtmlCard(props) {
     const hostNonce = makeNonce();
     if (canUseHostHtmlFrame()) {
       const hash = new URLSearchParams({ nonce, hostNonce }).toString();
-      const url2 = `${HOST_HTML_FRAME_PATH}#${hash}`;
+      const url2 = `${HTML_SHELL_PATH}#${hash}`;
       setFrame({ url: url2, nonce, hostNonce });
       return void 0;
     }
     if (typeof URL === "undefined" || typeof Blob === "undefined") return void 0;
     const themeDeclarations = typeof document === "undefined" ? "" : serializeHostThemeDeclarations(document, rootRef.current);
-    const url = URL.createObjectURL(new Blob([createStreamingHtmlDocument({ nonce, hostNonce, themeDeclarations })], { type: "text/html" }));
+    const shell = createShellDocument(createStreamingHtmlDocument({ nonce, hostNonce, themeDeclarations }), {
+      nonce,
+      colorScheme: typeof document === "undefined" ? void 0 : readDocumentColorScheme(document)
+    });
+    const url = URL.createObjectURL(new Blob([shell], { type: "text/html" }));
     setFrame({ url, nonce, hostNonce });
     return () => {
       if (url.startsWith("blob:")) URL.revokeObjectURL(url);
     };
   }, []);
+  const onFrameLoad = (0, import_react37.useCallback)(() => {
+    if (frame3 === void 0) return;
+    const seen = readyCountRef.current;
+    if (restoreTimerRef.current !== void 0) clearTimeout(restoreTimerRef.current);
+    const pingId = makeNonce();
+    expectedPingRef.current = pingId;
+    try {
+      iframeRef.current?.contentWindow?.postMessage({ type: CANVAS_HTML_PING_EVENT, nonce: frame3.hostNonce, pingId }, "*");
+    } catch {
+    }
+    restoreTimerRef.current = setTimeout(() => {
+      restoreTimerRef.current = void 0;
+      if (readyCountRef.current !== seen) return;
+      setReady(false);
+      if (restoreSeqRef.current >= INLINE_HTML_MAX_RESTORES) {
+        const next = recordCanvasError(errorsRef.current, { kind: "error", message: "Inline card frame stopped responding after navigation." });
+        errorsRef.current = next;
+        setErrors(next);
+        return;
+      }
+      setRestoreSeq((value) => value + 1);
+    }, INLINE_HTML_RESTORE_GRACE_MS);
+  }, [frame3]);
   (0, import_react37.useEffect)(() => {
     if (frame3 === void 0 || typeof window === "undefined") return void 0;
     const nonce = frame3.nonce;
     const listener = (event) => {
       const sourceWindow = iframeRef.current?.contentWindow;
       if (!sourceWindow || event.source !== sourceWindow) return;
+      if (event.data?.type === CANVAS_FRAME_LOAD_EVENT && event.data.nonce === nonce) {
+        onFrameLoad();
+        return;
+      }
       if (canvasHtmlReadyReportOf(event.data, nonce, expectedPingRef.current)) {
         expectedPingRef.current = void 0;
         readyCountRef.current += 1;
@@ -67257,30 +67353,7 @@ function InlineHtmlCard(props) {
     };
     window.addEventListener("message", listener);
     return () => window.removeEventListener("message", listener);
-  }, [frame3]);
-  const onFrameLoad = (0, import_react37.useCallback)(() => {
-    if (frame3 === void 0) return;
-    const seen = readyCountRef.current;
-    if (restoreTimerRef.current !== void 0) clearTimeout(restoreTimerRef.current);
-    const pingId = makeNonce();
-    expectedPingRef.current = pingId;
-    try {
-      iframeRef.current?.contentWindow?.postMessage({ type: CANVAS_HTML_PING_EVENT, nonce: frame3.hostNonce, pingId }, "*");
-    } catch {
-    }
-    restoreTimerRef.current = setTimeout(() => {
-      restoreTimerRef.current = void 0;
-      if (readyCountRef.current !== seen) return;
-      setReady(false);
-      if (restoreSeqRef.current >= INLINE_HTML_MAX_RESTORES) {
-        const next = recordCanvasError(errorsRef.current, { kind: "error", message: "Inline card frame stopped responding after navigation." });
-        errorsRef.current = next;
-        setErrors(next);
-        return;
-      }
-      setRestoreSeq((value) => value + 1);
-    }, INLINE_HTML_RESTORE_GRACE_MS);
-  }, [frame3]);
+  }, [frame3, onFrameLoad]);
   (0, import_react37.useEffect)(() => () => {
     if (restoreTimerRef.current !== void 0) clearTimeout(restoreTimerRef.current);
   }, []);
@@ -67427,7 +67500,7 @@ var cssValue = (value) => String(value).replace(/[<>{};]/g, "");
 function frameDocument(html, vars = {}, nonce = "") {
   const root = Object.entries(vars).map(([name, value]) => `${name}:${cssValue(value)}`).join(";");
   const safeHtml = scrubNavigationTags(html);
-  const report = `(()=>{try{window.open=()=>null}catch{}document.addEventListener('click',e=>{let t=e&&e.target;while(t&&t!==document){const tag=t.nodeName&&t.nodeName.toUpperCase();if(tag==='A'||tag==='AREA'){const href=(t.getAttribute('href')||t.getAttribute('xlink:href')||'').trim();if(href&&!href.startsWith('#'))e.preventDefault();return}t=t.parentNode}},true);document.addEventListener('submit',e=>{e.preventDefault()},true);const send=()=>parent.postMessage({type:${JSON.stringify(HEIGHT)},nonce:${JSON.stringify(nonce)},height:Math.ceil(document.documentElement.getBoundingClientRect().height)},'*');new ResizeObserver(send).observe(document.documentElement);addEventListener('load',send);addEventListener('message',e=>{if(e.source!==parent||!e.data||e.data.type!==${JSON.stringify(THEME)})return;for(const[k,v]of Object.entries(e.data.vars||{}))document.documentElement.style.setProperty(k,String(v))})})()`;
+  const report = `(()=>{try{window.open=()=>null}catch{}document.addEventListener('click',e=>{let t=e&&e.target;while(t&&t!==document){const tag=t.nodeName&&t.nodeName.toUpperCase();if(tag==='A'||tag==='AREA'){const href=(t.getAttribute('href')||t.getAttribute('xlink:href')||'').trim();if(href&&!href.startsWith('#'))e.preventDefault();return}t=t.parentNode}},true);` + CARD_LINKS + `document.addEventListener('submit',e=>{e.preventDefault()},true);const send=()=>parent.postMessage({type:${JSON.stringify(HEIGHT)},nonce:${JSON.stringify(nonce)},height:Math.ceil(document.documentElement.getBoundingClientRect().height)},'*');new ResizeObserver(send).observe(document.documentElement);addEventListener('load',send);addEventListener('message',e=>{if(e.source!==parent||!e.data||e.data.type!==${JSON.stringify(THEME)})return;for(const[k,v]of Object.entries(e.data.vars||{}))document.documentElement.style.setProperty(k,String(v));send()})})()`;
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${FRAME_POLICY}"><style>:root{${root}}html,body{margin:0;padding:0;background:transparent;color:var(--view-ink,var(--bt-ink));font:14px/22px -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}*{box-sizing:border-box}</style><script>${report}<\/script></head><body>${safeHtml}</body></html>`;
 }
 function SrcDocHtmlFrame({ node, tr: tr3 }) {
@@ -67436,17 +67509,28 @@ function SrcDocHtmlFrame({ node, tr: tr3 }) {
   const [height, setHeight] = (0, import_react38.useState)(() => clampFrameHeight(node.height));
   const [stopped, setStopped] = (0, import_react38.useState)(false);
   const frameNonce = (0, import_react38.useMemo)(() => `dvf-${Math.random().toString(36).slice(2)}`, []);
-  const doc = (0, import_react38.useMemo)(() => frameDocument(String(node.html ?? ""), themeVars2(), frameNonce), [node.html, frameNonce]);
+  const doc = (0, import_react38.useMemo)(() => {
+    const vars = themeVars2();
+    return createShellDocument(frameDocument(String(node.html ?? ""), vars, frameNonce), { nonce: frameNonce, colorScheme: vars["color-scheme"] });
+  }, [node.html, frameNonce]);
   (0, import_react38.useEffect)(() => {
     if (typeof window === "undefined" || typeof window.addEventListener !== "function") return void 0;
+    let leaving;
+    const retheme = () => frame3.current?.contentWindow?.postMessage({ type: THEME, vars: themeVars2() }, "*");
     const onMessage = (event) => {
-      if (event.source !== frame3.current?.contentWindow || event.data?.type !== HEIGHT) return;
-      if (event.data?.nonce !== frameNonce) return;
+      if (event.source !== frame3.current?.contentWindow || event.data?.nonce !== frameNonce) return;
+      if (event.data.type === CANVAS_FRAME_LOAD_EVENT) {
+        clearTimeout(leaving);
+        leaving = setTimeout(() => setStopped(true), INLINE_HTML_RESTORE_GRACE_MS);
+        retheme();
+        return;
+      }
+      if (event.data.type !== HEIGHT) return;
+      clearTimeout(leaving);
       const next = Number(event.data.height);
       if (Number.isFinite(next)) setHeight(clampFrameHeight(next));
     };
     window.addEventListener("message", onMessage);
-    const retheme = () => frame3.current?.contentWindow?.postMessage({ type: THEME, vars: themeVars2() }, "*");
     const observer2 = typeof MutationObserver === "function" && typeof document !== "undefined" ? new MutationObserver(retheme) : null;
     const attrFilter = ["data-ds-dark-theme", "data-theme", "data-color-scheme", "style", "class"];
     if (document.body) observer2?.observe(document.body, { attributes: true, attributeFilter: attrFilter });
@@ -67454,6 +67538,7 @@ function SrcDocHtmlFrame({ node, tr: tr3 }) {
     const media = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
     media?.addEventListener?.("change", retheme);
     return () => {
+      clearTimeout(leaving);
       window.removeEventListener("message", onMessage);
       observer2?.disconnect();
       media?.removeEventListener?.("change", retheme);
@@ -74231,7 +74316,7 @@ function FolderMenu({
       onClick: typed
     }, multi ? parsedDraft.length > 1 ? t("Add {count} folders", { count: parsedDraft.length }) : t("Add folder") : t("Use this folder"))
   );
-  const parent = listing?.crumbs?.length > 1 ? listing.crumbs.at(-2) : void 0;
+  const parent2 = listing?.crumbs?.length > 1 ? listing.crumbs.at(-2) : void 0;
   const inside = showHidden ? listing?.entries ?? [] : listing?.entries?.filter((entry) => !entry.hidden) ?? [];
   const currentIsPicked = Boolean(listing?.path && isPathChecked(listing.path));
   const currentBlockedByLimit = !currentIsPicked && atLimit;
@@ -74329,7 +74414,7 @@ function FolderMenu({
         onClick: createFolder
       }, t("Create"))
     ) : null,
-    parent ? (0, import_react52.createElement)("button", { type: "button", role: "menuitem", title: parent.path, onClick: () => browse(parent.path) }, (0, import_react52.createElement)(FolderIcon), (0, import_react52.createElement)("span", { className: "bt-menu-label" }, t("Up one level"))) : null,
+    parent2 ? (0, import_react52.createElement)("button", { type: "button", role: "menuitem", title: parent2.path, onClick: () => browse(parent2.path) }, (0, import_react52.createElement)(FolderIcon), (0, import_react52.createElement)("span", { className: "bt-menu-label" }, t("Up one level"))) : null,
     inside.map((entry) => {
       if (!multi) {
         return (0, import_react52.createElement)(
@@ -120849,11 +120934,11 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
         report(false);
         return;
       }
-      const { parent, before } = target;
-      if (before !== host && (host.parentElement !== parent || host.nextSibling !== before)) {
-        parent.insertBefore(host, before);
+      const { parent: parent2, before } = target;
+      if (before !== host && (host.parentElement !== parent2 || host.nextSibling !== before)) {
+        parent2.insertBefore(host, before);
       }
-      const scroller = scope.querySelector("[data-bt-scroll]") ?? parent;
+      const scroller = scope.querySelector("[data-bt-scroll]") ?? parent2;
       setPortal((prev) => prev?.host === host && prev?.scroller === scroller ? prev : { host, scroller });
       report(true);
     };
@@ -123403,14 +123488,14 @@ function parseLogPathParts(rawPath) {
   const normalized2 = rawPath.replaceAll("\\", "/");
   const parts = normalized2.split("/").filter(Boolean);
   const file = parts.at(-1) ?? "";
-  const parent = parts.at(-2) ?? "";
+  const parent2 = parts.at(-2) ?? "";
   const stem = file.replace(/\.v\d+\.jsonl(?:\.zstd)?$|\.jsonl(?:\.zstd)?$/i, "");
-  return { file, parent, stem };
+  return { file, parent: parent2, stem };
 }
 function isMatchingLogPath(sessionId, rawPath) {
   if (typeof rawPath !== "string" || rawPath === "") return false;
-  const { file, parent, stem } = parseLogPathParts(rawPath);
-  return file === sessionId || stem === sessionId || stem === "session" && parent === sessionId;
+  const { file, parent: parent2, stem } = parseLogPathParts(rawPath);
+  return file === sessionId || stem === sessionId || stem === "session" && parent2 === sessionId;
 }
 function extractRawLogPath(error) {
   return collectRawLogPaths(error)[0];
@@ -123429,11 +123514,11 @@ function duplicateSessionIdFromError(error) {
 }
 function isForeignRawLogPath(sessionId, rawPath) {
   if (typeof rawPath !== "string" || rawPath === "") return false;
-  const { file, parent, stem } = parseLogPathParts(rawPath);
-  if (file === sessionId || stem === sessionId || stem === "session" && parent === sessionId) {
+  const { file, parent: parent2, stem } = parseLogPathParts(rawPath);
+  if (file === sessionId || stem === sessionId || stem === "session" && parent2 === sessionId) {
     return false;
   }
-  if (stem === "session") return parent !== "" && parent !== "." && parent !== "..";
+  if (stem === "session") return parent2 !== "" && parent2 !== "." && parent2 !== "..";
   return stem !== "" && SESSION_ID_RE.test(stem);
 }
 function analyzeSessionErrorOwnership(error, sessionId) {
@@ -133405,10 +133490,10 @@ function isPrivateQueue(roster, sessionId) {
 }
 function SessionQueueDock(props) {
   const { sessionId, useRoster, useSessionQueues, useSession, updateQueue, loadImage: loadImage2, renderFactorySlot, actions } = props;
-  const parent = useSession((s) => s.subagent?.address?.parentSessionId);
-  const privateQueue = useRoster((roster) => isPrivateQueue(roster, parent ?? sessionId));
+  const parent2 = useSession((s) => s.subagent?.address?.parentSessionId);
+  const privateQueue = useRoster((roster) => isPrivateQueue(roster, parent2 ?? sessionId));
   const canSendIdle = useRoster((roster) => {
-    if (parent != null || !roster.ready || !sessionId) return false;
+    if (parent2 != null || !roster.ready || !sessionId) return false;
     if (roster.agentOf?.[sessionId] !== void 0) return true;
     const bot = roster.byId?.[sessionId];
     if (bot === void 0 || isTaskSession(bot, sessionId)) return false;
