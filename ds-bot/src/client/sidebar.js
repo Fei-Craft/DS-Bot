@@ -9,6 +9,7 @@ import { activityTime, reorderIdList } from '../shared/conversation-order.js'
 import { orderedTeamEntries, teamActivityStampsJson } from './sidebar-order.js'
 import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, ChevronDownIcon, DotsIcon, FolderIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from '../shared/characters.js'
+import { brandLook, shownName } from './branding.js'
 import { botState, dmPreparingOf, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
 export { botPendingOf } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
@@ -1611,7 +1612,7 @@ export function TeamSidebar(props) {
   const top = wideContent
     ? h('div', { className: 'bt-side-top' },
         h('button', { type: 'button', className: 'bt-round bt-side-collapse', 'aria-label': t('Collapse sidebar'), title: t('Collapse sidebar'), onClick: onToggle }, h(SidebarIcon)),
-        h('span', { className: 'bt-brand' }, h(BrandName)),
+        h('span', { className: 'bt-brand' }, h(BrandName, { useRoster })),
         h(UpdateButton, { useUpdate: props.useUpdate, actions }),
         h('button', { type: 'button', className: 'bt-round', 'aria-label': t('Search'), title: t('Search'), onClick: () => actions.openPalette() }, h(SearchIcon)),
         h(InboxEntry, { roster, open: inboxOpen, actions: rowActions }),
@@ -2158,12 +2159,14 @@ export function FooterAccount(props) {
 export function BotReturn({ wide, useSurface, useRoster, actions }) {
   const mode = useSurface(value => value.mode)
   const ready = useRoster(value => value.ready)
+  const brand = useRoster(value => value.brand)
+  const name = useRoster(value => shownName(value))
   // Agent mode draws no team sidebar; there this button is the team interface.
   useReportReady(mode === 'agent' && ready)
   if (mode !== 'agent') return null
-  const label = t('Back to DS Bot')
+  const label = t('Back to {name}', { name })
   return h('button', { type: 'button', className: 'bt-return', 'aria-label': label, title: label, onClick: () => actions.setSurface('bot') },
-    h(BotMark, { look: MAIN_LOOK, size: 20 }),
+    h(BotMark, { look: brandLook(MAIN_LOOK, brand), size: 20 }),
     wide ? h('span', { className: 'bt-return-name' }, label) : null,
     wide ? h('span', { className: 'bt-return-swap', 'aria-hidden': true }, h(SwitchIcon)) : null)
 }
@@ -2175,16 +2178,21 @@ export const RETURN_CSS = `
 .bt-return:active{transform:scale(.96)}
 .bt-return .bt-mark{display:inline-flex;flex:none;line-height:0}
 .bt-return .bt-mark svg{width:100%;height:100%;overflow:visible}
+/* Agent mode drops the shell styles, so a custom icon needs its fit here too. */
+.bt-return .bt-mark{overflow:hidden;border-radius:50%}
+.bt-return .bt-mark-img{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block}
 .bt-return-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-return-swap{display:inline-flex;flex:none;line-height:0;opacity:.55}
 .bt-return-swap svg{width:16px;height:16px}
 `
 
-export function BrandMark({ size = 24 }) {
-  return h('span', { className: 'bt-brand-whale' }, h(BotMark, { look: MAIN_LOOK, size }))
+export function BrandMark({ size = 24, useRoster }) {
+  const brand = useRoster?.(value => value.brand)
+  return h('span', { className: 'bt-brand-whale' }, h(BotMark, { look: brandLook(MAIN_LOOK, brand), size }))
 }
-export function BrandName() {
-  return h('span', { style: { fontWeight: 600, fontSize: 14 } }, 'DS Bot')
+export function BrandName({ useRoster }) {
+  const name = useRoster?.(value => shownName(value)) ?? shownName(undefined)
+  return h('span', { className: 'bt-brand-name', title: name, style: { fontWeight: 600, fontSize: 14 } }, name)
 }
 
 // With the whale holding the settings seat, the Bot row is just the account menu;

@@ -534,7 +534,7 @@ var init_zh = __esm({
       "Switch to classic Agent mode": "切换到经典 Agent 模式",
       "Bot mode": "Bot 模式",
       "Switch": "切换",
-      "Back to DS Bot": "返回 DS Bot",
+      "Back to {name}": "返回 {name}",
       "{model} is not available anymore. Pick another model for me.": "{model} 已经不可用了。给我换一个模型吧。",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "你好，我是 {name}。我还没有可用的模型。你想怎么配置？",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "你好，我是 {name}。先给我选一个模型吧，以后可以在我的详情里换。",
@@ -5013,7 +5013,7 @@ var init_ja = __esm({
       "Switch to classic Agent mode": "クラシック Agent モードに切り替え",
       "Bot mode": "Bot モード",
       "Switch": "切り替え",
-      "Back to DS Bot": "DS Bot に戻る",
+      "Back to {name}": "{name} に戻る",
       "{model} is not available anymore. Pick another model for me.": "{model} は現在利用できません。別のモデルを選んでください。",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "こんにちは、{name} です。まだモデルが設定されていません。どのように設定しますか？",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "こんにちは、{name} です。まずは使用するモデルを選んでください。後から詳細画面で変更できます。",
@@ -9756,7 +9756,7 @@ var init_ko = __esm({
       "Switch to classic Agent mode": "클래식 Agent 모드로 전환",
       "Bot mode": "Bot 모드",
       "Switch": "전환",
-      "Back to DS Bot": "DS Bot로 돌아가기",
+      "Back to {name}": "{name}로 돌아가기",
       "{model} is not available anymore. Pick another model for me.": "{model} 모델을 더 이상 사용할 수 없습니다. 다른 모델을 선택해 주세요.",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "안녕하세요, {name}입니다. 아직 사용할 모델이 없습니다. 어떻게 설정할까요?",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "안녕하세요, {name}입니다. 먼저 사용할 모델을 선택해 주세요. 나중에 상세 정보에서 변경할 수 있습니다.",
@@ -14542,7 +14542,7 @@ var init_es = __esm({
       "Switch to classic Agent mode": "Cambiar al modo Agente clásico",
       "Bot mode": "Modo Bot",
       "Switch": "Cambiar",
-      "Back to DS Bot": "Volver a DS Bot",
+      "Back to {name}": "Volver a {name}",
       "{model} is not available anymore. Pick another model for me.": "{model} ya no está disponible. Elige otro modelo para mí.",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "Hola, soy {name}. Aún no tengo un modelo. ¿Cómo quieres configurarlo?",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "Hola, soy {name}. Elige primero un modelo para mí. Podrás cambiarlo después en mis detalles.",
@@ -19326,7 +19326,7 @@ var init_fr = __esm({
       "Switch to classic Agent mode": "Passer au mode Agent classique",
       "Bot mode": "Mode Bot",
       "Switch": "Basculer",
-      "Back to DS Bot": "Retour à DS Bot",
+      "Back to {name}": "Retour à {name}",
       "{model} is not available anymore. Pick another model for me.": "{model} n’est plus disponible. Choisissez-moi un autre modèle.",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "Bonjour, je suis {name}. Je n’ai pas encore de modèle. Comment souhaitez-vous en configurer un ?",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "Bonjour, je suis {name}. Choisissez-moi d’abord un modèle. Vous pourrez le modifier plus tard dans mes détails.",
@@ -24069,7 +24069,7 @@ var init_de = __esm({
       "Switch to classic Agent mode": "Zum klassischen Agent-Modus wechseln",
       "Bot mode": "Bot-Modus",
       "Switch": "Wechseln",
-      "Back to DS Bot": "Zurück zu DS Bot",
+      "Back to {name}": "Zurück zu {name}",
       "{model} is not available anymore. Pick another model for me.": "{model} ist nicht mehr verfügbar. Wähle bitte ein anderes Modell für mich aus.",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "Hallo, ich bin {name}. Ich habe noch kein Modell. Wie möchtest du eines einrichten?",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "Hallo, ich bin {name}. Wähle zuerst ein Modell für mich aus. Du kannst es später in meinen Details ändern.",
@@ -31064,7 +31064,7 @@ function createSource(initial) {
     }
   };
 }
-var EMPTY_ROSTER = { revision: -1, mainBotId: null, mainBotIds: [], bots: [], rooms: [], agents: [], sections: [], exchangeTurns: {}, questions: {}, views: {}, btwCards: {}, sideChats: {}, learning: {}, secrets: [], capabilities: [], capabilityStatuses: {}, phone: null, secretRequests: {}, connectorRequests: {}, mailRequests: {}, models: [], defaultModel: null, modelsKey: null, prefs: {}, byId: {}, roomsById: {}, agentsById: {}, agentOf: {}, ready: false };
+var EMPTY_ROSTER = { revision: -1, mainBotId: null, mainBotIds: [], bots: [], rooms: [], agents: [], sections: [], exchangeTurns: {}, questions: {}, views: {}, btwCards: {}, sideChats: {}, learning: {}, secrets: [], capabilities: [], capabilityStatuses: {}, phone: null, secretRequests: {}, connectorRequests: {}, mailRequests: {}, models: [], defaultModel: null, modelsKey: null, prefs: {}, brand: null, byId: {}, roomsById: {}, agentsById: {}, agentOf: {}, ready: false };
 var isMainOf = (roster, id) => id !== void 0 && (roster.mainBotIds ?? []).includes(id);
 var sectionCollapsed = (section, sectionFolds) => sectionFolds?.[section.id] ?? section.collapsed;
 function deepEqual(a, b2) {
@@ -31177,7 +31177,8 @@ var SHARED_ROSTER_FIELDS = [
   "releaseNotes",
   "closedCards",
   "resolvedViews",
-  "imageLimits"
+  "imageLimits",
+  "brand"
 ];
 function indexRoster(value, prev = null) {
   const bots = shareByIdList(value.bots ?? [], prev?.bots, prev?.byId);
@@ -34402,6 +34403,7 @@ function hasNonTailRosterDiff(changed, prevTails) {
 }
 var LIVE_ROSTER_FIELDS = [
   { key: "readOnly", mode: "nullable", fallback: null },
+  { key: "brand", mode: "json", fallback: null },
   { key: "secretStore", mode: "json", fallback: {} },
   { key: "secrets", mode: "json", fallback: [] },
   { key: "connectors", mode: "json", fallback: [] },
@@ -45458,7 +45460,8 @@ body[data-bt-motion=lively] :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-badge-alert
 .bt-side{display:flex;flex-direction:column;min-height:0;flex:1 1 auto;gap:2px;padding:0 12px 8px 0;color:var(--bt-ink);font-family:var(--bt-font);user-select:none;-webkit-user-select:none}
 .bt-side :is(input,textarea){user-select:text;-webkit-user-select:text}
 .bt-side-top{display:flex;flex-wrap:nowrap;justify-content:flex-start;align-items:center;gap:2px;height:52px;box-sizing:border-box;flex:none;margin-right:-12px;padding:0 2px 0 4px}
-.bt-brand{display:inline-flex;align-items:center;gap:6px;margin-right:auto;padding:4px 8px 4px 4px;border:0;border-radius:8px;background:none;cursor:pointer;font-family:inherit;font-size:15px;line-height:20px;font-weight:600;letter-spacing:-.01em;color:var(--bt-ink);white-space:nowrap}
+.bt-brand{display:inline-flex;align-items:center;gap:6px;margin-right:auto;padding:4px 8px 4px 4px;border:0;border-radius:8px;background:none;cursor:pointer;font-family:inherit;font-size:15px;line-height:20px;font-weight:600;letter-spacing:-.01em;color:var(--bt-ink);white-space:nowrap;min-width:0;overflow:hidden}
+.bt-brand-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-brand-whale{display:inline-flex;color:var(--bt-accent)}
 .bt-round{flex:none;width:36px;height:36px;border-radius:50%;border:1px solid var(--bt-line);background:var(--bt-main);color:var(--bt-ink);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;transition:background-color .12s ease,transform .12s ease}
 .bt-round:hover{background:var(--bt-hover)}
@@ -52618,6 +52621,36 @@ function orderedTeamEntries(roster, updatedAtOf) {
     const ids = Array.isArray(item.sessions) ? item.sessions : [];
     return ids.reduce((latest, id) => Math.max(latest, activityTime(updatedAtOf(id))), 0);
   }, { sections: roster.sections });
+}
+
+// src/client/branding.js
+var DEFAULT_NAME = "DS Bot";
+var brandNameOf = (brand) => typeof brand?.name === "string" && brand.name !== "" ? brand.name : DEFAULT_NAME;
+function brandLook(look, brand, base = globalThis.document?.baseURI) {
+  if (typeof brand?.icon !== "string" || !/^[0-9a-f]{12}$/.test(brand.icon) || !base) return look;
+  return { ...look, image: new URL(`./ds-bot/brand-${brand.icon}.png`, base).href };
+}
+var servedName = (document2 = globalThis.document) => {
+  const meta = document2?.head?.querySelector?.('meta[name="ds-bot-brand"]');
+  const name = typeof meta?.getAttribute === "function" ? meta.getAttribute("content") : null;
+  return typeof name === "string" && name !== "" ? name : DEFAULT_NAME;
+};
+var shownName = (roster, document2 = globalThis.document) => roster?.ready === false ? servedName(document2) : brandNameOf(roster?.brand);
+function installTitle(document2, Observer = globalThis.MutationObserver, source = null) {
+  const update = () => {
+    const snapshot = source?.getSnapshot();
+    const name = shownName(snapshot, document2);
+    if (document2.title !== name) document2.title = name;
+  };
+  update();
+  const title = document2.head?.querySelector("title") ?? null;
+  const observer2 = new Observer(update);
+  if (title !== null) observer2.observe(title, { childList: true, characterData: true, subtree: true });
+  const unsubscribe = source?.subscribe(update);
+  return () => {
+    observer2.disconnect();
+    unsubscribe?.();
+  };
 }
 
 // src/shared/agent-logos.js
@@ -88616,7 +88649,7 @@ function TeamSidebar(props) {
     "div",
     { className: "bt-side-top" },
     (0, import_react76.createElement)("button", { type: "button", className: "bt-round bt-side-collapse", "aria-label": t("Collapse sidebar"), title: t("Collapse sidebar"), onClick: onToggle }, (0, import_react76.createElement)(SidebarIcon)),
-    (0, import_react76.createElement)("span", { className: "bt-brand" }, (0, import_react76.createElement)(BrandName)),
+    (0, import_react76.createElement)("span", { className: "bt-brand" }, (0, import_react76.createElement)(BrandName, { useRoster })),
     (0, import_react76.createElement)(UpdateButton, { useUpdate: props.useUpdate, actions }),
     (0, import_react76.createElement)("button", { type: "button", className: "bt-round", "aria-label": t("Search"), title: t("Search"), onClick: () => actions.openPalette() }, (0, import_react76.createElement)(SearchIcon)),
     (0, import_react76.createElement)(InboxEntry, { roster, open: inboxOpen, actions: rowActions }),
@@ -89177,13 +89210,15 @@ function FooterAccount(props) {
 function BotReturn({ wide, useSurface, useRoster, actions }) {
   const mode = useSurface((value) => value.mode);
   const ready = useRoster((value) => value.ready);
+  const brand = useRoster((value) => value.brand);
+  const name = useRoster((value) => shownName(value));
   useReportReady(mode === "agent" && ready);
   if (mode !== "agent") return null;
-  const label = t("Back to DS Bot");
+  const label = t("Back to {name}", { name });
   return (0, import_react76.createElement)(
     "button",
     { type: "button", className: "bt-return", "aria-label": label, title: label, onClick: () => actions.setSurface("bot") },
-    (0, import_react76.createElement)(BotMark, { look: MAIN_LOOK, size: 20 }),
+    (0, import_react76.createElement)(BotMark, { look: brandLook(MAIN_LOOK, brand), size: 20 }),
     wide ? (0, import_react76.createElement)("span", { className: "bt-return-name" }, label) : null,
     wide ? (0, import_react76.createElement)("span", { className: "bt-return-swap", "aria-hidden": true }, (0, import_react76.createElement)(SwitchIcon)) : null
   );
@@ -89194,15 +89229,20 @@ var RETURN_CSS = `
 .bt-return:active{transform:scale(.96)}
 .bt-return .bt-mark{display:inline-flex;flex:none;line-height:0}
 .bt-return .bt-mark svg{width:100%;height:100%;overflow:visible}
+/* Agent mode drops the shell styles, so a custom icon needs its fit here too. */
+.bt-return .bt-mark{overflow:hidden;border-radius:50%}
+.bt-return .bt-mark-img{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block}
 .bt-return-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-return-swap{display:inline-flex;flex:none;line-height:0;opacity:.55}
 .bt-return-swap svg{width:16px;height:16px}
 `;
-function BrandMark({ size = 24 }) {
-  return (0, import_react76.createElement)("span", { className: "bt-brand-whale" }, (0, import_react76.createElement)(BotMark, { look: MAIN_LOOK, size }));
+function BrandMark({ size = 24, useRoster }) {
+  const brand = useRoster?.((value) => value.brand);
+  return (0, import_react76.createElement)("span", { className: "bt-brand-whale" }, (0, import_react76.createElement)(BotMark, { look: brandLook(MAIN_LOOK, brand), size }));
 }
-function BrandName() {
-  return (0, import_react76.createElement)("span", { style: { fontWeight: 600, fontSize: 14 } }, "DS Bot");
+function BrandName({ useRoster }) {
+  const name = useRoster?.((value) => shownName(value)) ?? shownName(void 0);
+  return (0, import_react76.createElement)("span", { className: "bt-brand-name", title: name, style: { fontWeight: 600, fontSize: 14 } }, name);
 }
 var SIDEBAR_CSS = `
 .bt-confirm{width:100%;max-width:260px;box-sizing:border-box;padding:10px 12px 12px;display:flex;flex-direction:column;gap:10px}
@@ -111734,10 +111774,10 @@ function notifyKind({ before, after, viewing, focused, enabled, muted, group }) 
   if (after?.completionUnread === true && before?.completionUnread !== true) return "reply";
   return void 0;
 }
-function noticeText({ title, kind }) {
+function noticeText({ title, kind, product = "DS Bot" }) {
   const name = String(title ?? "").trim().slice(0, 60);
   const body = t(kind === "question" ? "Waiting for you" : "A new reply is waiting");
-  return { title: name === "" ? "DS Bot" : name, body };
+  return { title: name === "" ? product : name, body };
 }
 function readNotifyPrefs(raw) {
   try {
@@ -112209,7 +112249,7 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
         group
       });
       if (kind === void 0) continue;
-      void shellNotify({ sessionId: id, ...noticeText({ title: name, kind }) });
+      void shellNotify({ sessionId: id, ...noticeText({ title: name, kind, product: brandNameOf(roster.brand) }) });
     }
     if (roster.ready !== false) seeded.current = true;
     previous.current = next;
@@ -133827,18 +133867,6 @@ function listedOpener({ list, open, refresh, current: current2, begin, done, fai
   };
 }
 
-// src/client/branding.js
-function installTitle(document2, Observer = globalThis.MutationObserver) {
-  const update = () => {
-    if (document2.title !== "DS Bot") document2.title = "DS Bot";
-  };
-  update();
-  const title = document2.head?.querySelector("title") ?? null;
-  const observer2 = new Observer(update);
-  if (title !== null) observer2.observe(title, { childList: true, characterData: true, subtree: true });
-  return () => observer2.disconnect();
-}
-
 // src/client/agent-new.js
 function agentSessionToReuse(list, latest, pending) {
   if (pending !== void 0 && list.byId[pending] === void 0) return pending;
@@ -134423,7 +134451,6 @@ var inject = ["sessions", "uiWorkspace", "uiConversation", "uiSession", "slots",
 var WINDOWS = globalThis.navigator?.userAgentData?.platform === "Windows" || String(globalThis.navigator?.platform ?? "").startsWith("Win");
 var SuppressTakeover = () => (0, import_react158.createElement)("span", { "data-bt-suppress-takeover": "", hidden: true });
 function apply(ctx) {
-  ctx.effect(() => installTitle(document), "ds-bot: window title");
   ctx.effect(() => {
     const initialLocale = ctx.get("locale");
     let offInitial = initialLocale ? installLocale(initialLocale) : null;
@@ -134465,6 +134492,7 @@ function apply(ctx) {
     frame: frame3,
     questionDrafts
   } = store;
+  ctx.effect(() => installTitle(document, void 0, roster), "ds-bot: window title");
   const settingsShellHeld = createSource(false);
   let settingsShell = null;
   let agentSessionCache = /* @__PURE__ */ new Set();
@@ -135659,8 +135687,8 @@ ${rules.join("\n")}` : rules.join("\n");
     () => installFrameSync(),
     () => installTheme(),
     () => shadow("sidebar.workspaces", { priority: BOT_PRIORITY, inject: sidebarInject }, SidebarSeat),
-    () => shadow("sidebar.brand.mark", { priority: BOT_PRIORITY }, BrandMark),
-    () => shadow("sidebar.brand.name", { priority: BOT_PRIORITY }, BrandName),
+    () => shadow("sidebar.brand.mark", { priority: BOT_PRIORITY, inject: face2 }, BrandMark),
+    () => shadow("sidebar.brand.name", { priority: BOT_PRIORITY, inject: face2 }, BrandName),
     () => shadow("sidebar.footer.action", { id: "bot-account", order: -200, inject: face2 }, FooterAccount),
     () => shadow("settings.trigger", { priority: BOT_PRIORITY }, YouAvatar),
     // The whale wins the seat over a shell account plugin's own launcher (the

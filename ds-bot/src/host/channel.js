@@ -706,6 +706,9 @@ export function install(rt) {
       api: rt.apiView?.() ?? null,
       imStatus: rt.imStatusView?.() ?? {},
       imVia: rt.imViaView?.() ?? {},
+      // The profile's own product name and icon (branding.js), or null for DS Bot's. It is fixed
+      // while the host runs, but a window that outlives a restart must pick up a changed one.
+      brand: rt.brandView?.() ?? null,
       apiVia: rt.apiViaView?.() ?? {},
       // Why this host cannot write the team, or null. It changes without a save — the
       // other dsh can quit while this window stays open and this host takes the lock

@@ -75,7 +75,7 @@ export function createSource(initial) {
   }
 }
 
-export const EMPTY_ROSTER = { revision: -1, mainBotId: null, mainBotIds: [], bots: [], rooms: [], agents: [], sections: [], exchangeTurns: {}, questions: {}, views: {}, btwCards: {}, sideChats: {}, learning: {}, secrets: [], capabilities: [], capabilityStatuses: {}, phone: null, secretRequests: {}, connectorRequests: {}, mailRequests: {}, models: [], defaultModel: null, modelsKey: null, prefs: {}, byId: {}, roomsById: {}, agentsById: {}, agentOf: {}, ready: false }
+export const EMPTY_ROSTER = { revision: -1, mainBotId: null, mainBotIds: [], bots: [], rooms: [], agents: [], sections: [], exchangeTurns: {}, questions: {}, views: {}, btwCards: {}, sideChats: {}, learning: {}, secrets: [], capabilities: [], capabilityStatuses: {}, phone: null, secretRequests: {}, connectorRequests: {}, mailRequests: {}, models: [], defaultModel: null, modelsKey: null, prefs: {}, brand: null, byId: {}, roomsById: {}, agentsById: {}, agentOf: {}, ready: false }
 // Any Main Bot holds the Main Bot powers; `mainBotId`, the first one, is the sidebar tile.
 export const isMainOf = (roster, id) => id !== undefined && (roster.mainBotIds ?? []).includes(id)
 export const sectionCollapsed = (section, sectionFolds) => sectionFolds?.[section.id] ?? section.collapsed
@@ -175,7 +175,7 @@ const SHARED_ROSTER_FIELDS = [
   'btwCards', 'sideChats', 'learning', 'learningSettled', 'secrets', 'secretStore',
   'connectors', 'capabilities', 'capabilityStatuses', 'phone', 'api', 'secretRequests',
   'connectorRequests', 'mailRequests', 'imStatus', 'imVia', 'apiVia', 'memoryReviews',
-  'plugins', 'inbox', 'botTails', 'releaseNotes', 'closedCards', 'resolvedViews', 'imageLimits',
+  'plugins', 'inbox', 'botTails', 'releaseNotes', 'closedCards', 'resolvedViews', 'imageLimits', 'brand',
 ]
 
 // A Bot's chat is a chain of Sessions ("parts"): the Bot id is its first part's id
