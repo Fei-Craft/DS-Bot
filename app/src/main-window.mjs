@@ -428,15 +428,19 @@ function attachWindowLifecycle(win, contents, { electron, config, windowState, s
     contents.on('did-finish-load', sendFullscreen)
   }
 
+  const injectCss = (css) => {
+    if (contents.isDestroyed()) return
+    void contents.insertCSS(css)?.catch?.(() => {})
+  }
   for (const [on, file] of [[material !== undefined, 'material.css'], [process.platform === 'darwin', 'macos.css'], [process.platform === 'win32', 'windows.css']]) {
     if (!on) continue
     const css = readFileSync(join(here, file), 'utf8')
-    contents.on('dom-ready', () => { void contents.insertCSS(css) })
+    contents.on('dom-ready', () => { injectCss(css) })
   }
   const fonts = readFileSync(join(here, 'fonts.css'), 'utf8')
-  contents.on('dom-ready', () => { void contents.insertCSS(fonts) })
+  contents.on('dom-ready', () => { injectCss(fonts) })
   const card = readFileSync(join(here, 'page-card.css'), 'utf8')
-  contents.on('dom-ready', () => { void contents.insertCSS(card) })
+  contents.on('dom-ready', () => { injectCss(card) })
 
   if (process.platform !== 'darwin') {
     contents.on('before-input-event', (event, input) => {

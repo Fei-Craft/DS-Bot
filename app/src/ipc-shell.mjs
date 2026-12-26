@@ -109,7 +109,7 @@ export function registerShellIpc({ electron, config, window, appShell, storage }
   powerMonitor.on('lock-screen', onLockScreen)
   powerMonitor.on('resume', onResume)
   powerMonitor.on('unlock-screen', onUnlockScreen)
-  app.on('before-quit', () => {
+  app.once('will-quit', () => {
     clearPendingMainAction()
     powerMonitor.off?.('suspend', onSuspend)
     powerMonitor.off?.('lock-screen', onLockScreen)

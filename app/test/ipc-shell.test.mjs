@@ -162,7 +162,7 @@ test('registerShellIpc IPC.caption guards missing or destroyed mainWindow and fo
   assert.deepEqual(overlayCalls, [{ color: '#ffffff', symbolColor: '#000000' }])
 })
 
-test('registerShellIpc removes powerMonitor listeners and clears pending actions on before-quit', () => {
+test('registerShellIpc keeps powerMonitor listeners on before-quit and cleans up on will-quit', () => {
   const { app, powerMonitor, getPendingCleared } = createHarness({ platform: 'linux' })
   assert.equal(powerMonitor.listenerCount('suspend'), 1)
   assert.equal(powerMonitor.listenerCount('lock-screen'), 1)
@@ -170,6 +170,13 @@ test('registerShellIpc removes powerMonitor listeners and clears pending actions
   assert.equal(powerMonitor.listenerCount('unlock-screen'), 1)
 
   app.emit('before-quit')
+  assert.equal(getPendingCleared(), 0)
+  assert.equal(powerMonitor.listenerCount('suspend'), 1)
+  assert.equal(powerMonitor.listenerCount('lock-screen'), 1)
+  assert.equal(powerMonitor.listenerCount('resume'), 1)
+  assert.equal(powerMonitor.listenerCount('unlock-screen'), 1)
+
+  app.emit('will-quit')
   assert.equal(getPendingCleared(), 1)
   assert.equal(powerMonitor.listenerCount('suspend'), 0)
   assert.equal(powerMonitor.listenerCount('lock-screen'), 0)

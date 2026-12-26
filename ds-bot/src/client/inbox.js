@@ -95,7 +95,8 @@ function resolvePayload(item, bot, roster, hooks) {
       return hold && hold.callId !== undefined && String(hold.callId) === String(item.ref) ? hold : null
     }
     case 'room-paused':
-    case 'blocked': return true
+    case 'blocked':
+    case 'event-alert': return true
     case 'learning': return (roster.learning?.[item.botId] ?? NONE).find(entry => entry.id === item.ref) ?? null
     default: return null
   }
@@ -230,6 +231,18 @@ function ItemBody({ item, bot, payload, locked, summary, roster, actions, hooks,
             : null,
         },
       )
+    case 'event-alert':
+      return typeof actions.dismissEventAlert === 'function'
+        ? compact(
+            'Dismiss',
+            () => { if (!readOnly) void run(() => actions.dismissEventAlert(item.ref, item.at), { outcome: DEFAULT_OUTCOME }) },
+            {
+              disabled: busy || readOnly,
+              primary: false,
+              dotTone: item.group === 'fix' ? 'warn' : null,
+            },
+          )
+        : openFallback()
     case 'learning':
       return payload ? h(ProposalCard, { proposal: payload, actions, onFailure: () => {}, onResolved: () => {} }) : openFallback()
     default:
@@ -269,7 +282,11 @@ function TriageCard({ item, bot, room, livePayload, generation, leavePhase, outc
   const scrub = locked && SCRUB_ON_LOCK.has(item.kind)
   const frozenMinHeight = scrub && heightRef.current > 0 ? `${heightRef.current}px` : undefined
   const shownOutcome = outcome ?? DEFAULT_OUTCOME
-  const showOpenLink = !locked && !isInboxOnlySecret(roster, item) && livePayload !== null
+  const hasChatTarget = item.botId !== undefined || item.roomId !== undefined
+  const showOpenLink = !locked
+    && !isInboxOnlySecret(roster, item)
+    && livePayload !== null
+    && (item.kind !== 'event-alert' || (hasChatTarget && typeof actions.dismissEventAlert === 'function'))
   return h('div', {
     className: 'bt-ib-slot',
     'data-exiting': exiting || undefined,
@@ -674,13 +691,26 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
   }
 
   const count = items.length
-  const dismissAllBlocked = (targets) => {
-    if (readOnly || dismissingAllRef.current || targets.length === 0 || typeof actions.dismissBlocked !== 'function') return
+  const dismissAllItems = (targets) => {
+    if (readOnly || dismissingAllRef.current || targets.length === 0) return
+    const blockedTargets = targets.filter(item => item.kind === 'blocked')
+    const alertTargets = targets.filter(item => item.kind === 'event-alert')
+    const calls = []
+    if (blockedTargets.length > 0 && typeof actions.dismissBlocked === 'function') {
+      calls.push(() => actions.dismissBlocked(blockedTargets.map(item => ({ botId: item.botId, at: item.at }))))
+    }
+    if (alertTargets.length > 0 && typeof actions.dismissEventAlert === 'function') {
+      calls.push(() => actions.dismissEventAlert(alertTargets.map(item => ({ ref: item.ref, at: item.at }))))
+    }
+    if (calls.length === 0) return
     dismissingAllRef.current = true
     setDismissingAll(true)
-    void Promise.resolve()
-      .then(() => actions.dismissBlocked(targets.map(item => ({ botId: item.botId, at: item.at }))))
-      .catch(error => actions.reportError?.(error, 'inbox'))
+    void Promise.allSettled(calls.map(fn => Promise.resolve().then(fn)))
+      .then((results) => {
+        for (const result of results) {
+          if (result.status === 'rejected') actions.reportError?.(result.reason, 'inbox')
+        }
+      })
       .finally(() => { dismissingAllRef.current = false; setDismissingAll(false) })
   }
   const showPills = tab === 'wait' && sources.length > 1
@@ -743,8 +773,12 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
                 : h('div', { className: 'bt-ib-sections' }, sections.map(({ group, title, rows }) => {
                     const left = rows.filter(item => !gone.has(item.id)).length
                     const sectionExiting = rows.length > 0 && rows.every(item => gone.get(item.id)?.phase === 'exiting')
-                    const dismissible = group === 'fix' ? rows.filter(item => !gone.has(item.id) && item.kind === 'blocked') : NONE
-                    const showDismissAll = dismissible.length >= 2 && typeof actions.dismissBlocked === 'function'
+                    const canDismissItem = item => (item.kind === 'blocked' && typeof actions.dismissBlocked === 'function')
+                      || (item.kind === 'event-alert' && typeof actions.dismissEventAlert === 'function')
+                    const dismissible = (group === 'fix' || group === 'suggest')
+                      ? rows.filter(item => !gone.has(item.id) && canDismissItem(item))
+                      : NONE
+                    const showDismissAll = dismissible.length >= 2
                     return h('div', { key: group, className: 'bt-ib-sec-slot', 'data-exiting': sectionExiting || undefined },
                       h('section', { className: 'bt-ib-sec', 'data-exiting': sectionExiting || undefined },
                         h('div', { className: 'bt-ib-sec-head-slot', 'data-exiting': sectionExiting || undefined },
@@ -759,7 +793,7 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
                                     type: 'button',
                                     className: 'bt-ib-sec-act',
                                     disabled: dismissingAll || readOnly,
-                                    onClick: () => dismissAllBlocked(dismissible),
+                                    onClick: () => dismissAllItems(dismissible),
                                   }, t('Dismiss all'))
                                 : null))),
                         h('div', { className: 'bt-ib-list' }, rows.map((item) => {
