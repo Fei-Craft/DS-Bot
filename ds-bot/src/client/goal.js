@@ -225,7 +225,7 @@ export function GoalIsland({ room, goal, view, open, composing, approvalPod = nu
     ...extraPods,
     hasApprovals ? { id: 'approvals', node: approvalPod, open: apvExpanded } : null,
     hasTasks ? { id: 'tasks', node: taskPod, open: taskExpanded } : null,
-    hasGoalRow ? { id: 'goal', node: h(GoalIslandPod, { room, goal, view, open: goalExpanded, composing, roomWork, roster, actions }), open: goalExpanded || composing, pinVisible: composing } : null,
+    hasGoalRow ? { id: 'goal', node: h(GoalIslandPod, { room, goal, view, open: goalExpanded, composing, roomWork, roster, actions }), open: goalExpanded || composing } : null,
   ])
   const extraKey = extraPods.map(p => `${p.id}:${p.open ? `1:${p.count ?? ''}` : '0'}`).join(',')
   const morphKey = apvExpanded ? `apv:${approvalsCount}` : taskExpanded ? `task:${taskCount}` : extraOpen ? `extra:${extraKey}` : goalExpanded ? 'goal' : composing ? 'compose' : `closed:${extraKey}`

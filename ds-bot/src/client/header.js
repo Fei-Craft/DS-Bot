@@ -502,7 +502,6 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         useSidebarPref,
       }),
       open: liveVoiceOpen,
-      pinVisible: true,
     } : null,
     showComputer ? {
       id: 'computer',

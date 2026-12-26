@@ -231,10 +231,11 @@ function IslandDismiss({ island, close }) {
 // The single canonical morphing top surface of DS Bot.
 // Accepts the primary `pill`, optional `topActions` (e.g. independent MemoryNotice button),
 // plus an ordered list of active `pods`:
-//   { id: string, node: ReactNode, open?: boolean, pinVisible?: boolean, hoverOnly?: boolean }
-// When `maxVisiblePods > 0`, caps visible collapsed pod rows to `maxVisiblePods` (keeping
-// open/pinned pods visible first) and reveals remaining pods in-place without unmounting
-// or reparenting them when the `+N more` chip is toggled.
+//   { id: string, node: ReactNode, open?: boolean, hoverOnly?: boolean }
+// When `maxVisiblePods > 0`, caps visible collapsed pod rows strictly to the first
+// `maxVisiblePods` pods in priority order and reveals remaining pods in-place without
+// unmounting or reparenting them when the `+N more` chip is toggled (or when an
+// overflow pod is open).
 export function DynamicIsland({
   pill,
   topActions = null,
@@ -255,21 +256,8 @@ export function DynamicIsland({
   const [overflowOpen, setOverflowOpen] = useState(false)
   const visiblePods = pods.filter(entry => entry && entry.node !== null && entry.node !== undefined)
   const cap = Number.isInteger(maxVisiblePods) && maxVisiblePods > 0 ? maxVisiblePods : visiblePods.length
-  const primarySet = new Set()
-  if (cap >= visiblePods.length) {
-    for (const entry of visiblePods) primarySet.add(entry)
-  } else {
-    for (const entry of visiblePods) {
-      if (primarySet.size >= cap) break
-      if (entry.open === true || entry.pinVisible === true) primarySet.add(entry)
-    }
-    for (const entry of visiblePods) {
-      if (primarySet.size >= cap) break
-      if (!primarySet.has(entry)) primarySet.add(entry)
-    }
-  }
-  const primaryPods = visiblePods.filter(entry => primarySet.has(entry))
-  const overflowPods = visiblePods.filter(entry => !primarySet.has(entry))
+  const primaryPods = visiblePods.slice(0, cap)
+  const overflowPods = visiblePods.slice(cap)
   const hasPods = primaryPods.length > 0
   const hasOverflow = overflowPods.length > 0
   const primaryOpen = primaryPods.some(entry => entry.open === true)
@@ -367,7 +355,7 @@ export function DynamicIsland({
       'aria-label': showOverflowPanel ? t('More status items') : undefined,
     },
     visiblePods.map((entry, idx) => {
-      const isOverflow = !primarySet.has(entry)
+      const isOverflow = idx >= cap
       const isHidden = isOverflow && !showOverflowPanel
       return h('div', {
         key: entry.id ?? idx,

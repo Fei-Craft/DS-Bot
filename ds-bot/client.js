@@ -50949,21 +50949,8 @@ function DynamicIsland({
   const [overflowOpen, setOverflowOpen] = (0, import_react16.useState)(false);
   const visiblePods = pods.filter((entry) => entry && entry.node !== null && entry.node !== void 0);
   const cap = Number.isInteger(maxVisiblePods) && maxVisiblePods > 0 ? maxVisiblePods : visiblePods.length;
-  const primarySet = /* @__PURE__ */ new Set();
-  if (cap >= visiblePods.length) {
-    for (const entry of visiblePods) primarySet.add(entry);
-  } else {
-    for (const entry of visiblePods) {
-      if (primarySet.size >= cap) break;
-      if (entry.open === true || entry.pinVisible === true) primarySet.add(entry);
-    }
-    for (const entry of visiblePods) {
-      if (primarySet.size >= cap) break;
-      if (!primarySet.has(entry)) primarySet.add(entry);
-    }
-  }
-  const primaryPods = visiblePods.filter((entry) => primarySet.has(entry));
-  const overflowPods = visiblePods.filter((entry) => !primarySet.has(entry));
+  const primaryPods = visiblePods.slice(0, cap);
+  const overflowPods = visiblePods.slice(cap);
   const hasPods = primaryPods.length > 0;
   const hasOverflow = overflowPods.length > 0;
   const primaryOpen = primaryPods.some((entry) => entry.open === true);
@@ -51053,7 +51040,7 @@ function DynamicIsland({
         "aria-label": showOverflowPanel ? t("More status items") : void 0
       },
       visiblePods.map((entry, idx) => {
-        const isOverflow = !primarySet.has(entry);
+        const isOverflow = idx >= cap;
         const isHidden = isOverflow && !showOverflowPanel;
         return (0, import_react16.createElement)("div", {
           key: entry.id ?? idx,
@@ -117259,7 +117246,7 @@ function GoalIsland({ room: room2, goal, view, open, composing, approvalPod = nu
     ...extraPods,
     hasApprovals ? { id: "approvals", node: approvalPod, open: apvExpanded } : null,
     hasTasks ? { id: "tasks", node: taskPod, open: taskExpanded } : null,
-    hasGoalRow ? { id: "goal", node: (0, import_react122.createElement)(GoalIslandPod, { room: room2, goal, view, open: goalExpanded, composing, roomWork, roster, actions }), open: goalExpanded || composing, pinVisible: composing } : null
+    hasGoalRow ? { id: "goal", node: (0, import_react122.createElement)(GoalIslandPod, { room: room2, goal, view, open: goalExpanded, composing, roomWork, roster, actions }), open: goalExpanded || composing } : null
   ]);
   const extraKey = extraPods.map((p) => `${p.id}:${p.open ? `1:${p.count ?? ""}` : "0"}`).join(",");
   const morphKey = apvExpanded ? `apv:${approvalsCount}` : taskExpanded ? `task:${taskCount}` : extraOpen ? `extra:${extraKey}` : goalExpanded ? "goal" : composing ? "compose" : `closed:${extraKey}`;
@@ -121419,8 +121406,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
         useFrame,
         useSidebarPref
       }),
-      open: liveVoiceOpen,
-      pinVisible: true
+      open: liveVoiceOpen
     } : null,
     showComputer ? {
       id: "computer",
