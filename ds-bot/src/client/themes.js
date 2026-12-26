@@ -3,9 +3,9 @@ import { SHAPES, markupCache, maskCache, bumpShapeRevision } from '../shared/cha
 import { createSource } from './sources.js'
 import { BASE_KEYS, contrast, READABLE, THEME_KEYS } from '../shared/appearance.js'
 import { FONT_RANGES, FONT_ROUTE, REPLY_FACES, REPLY_FAMILY } from '../shared/reply-fonts.js'
-import { accentIn, accentInk, BUILT_IN_THEMES, darkAccent, derivePaletteTokens, rgba, resolveThemes } from '../shared/theme-palette.js'
+import { accentIn, accentInk, BUILT_IN_THEMES, DANGER_DARK, darkAccent, derivePaletteTokens, rgba, resolveThemes } from '../shared/theme-palette.js'
 
-export { accentIn, darkAccent }
+export { accentIn, BUILT_IN_THEMES, DANGER_DARK, darkAccent, derivePaletteTokens, rgba }
 
 // -------------------------------------------------------------------------
 // Themes. A theme names eight colors per mode; every `--bt-*` variable and the shell

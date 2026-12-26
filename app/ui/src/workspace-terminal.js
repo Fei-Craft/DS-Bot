@@ -87,10 +87,18 @@ export function readXtermTheme() {
   try {
     if (typeof document !== 'undefined' && document.body && typeof document.createElement === 'function' && typeof getComputedStyle === 'function') {
       const bodyStyle = getComputedStyle(document.body)
-      const mono = bodyStyle.getPropertyValue('--bt-mono').trim()
+      const dswTerminalFamily = bodyStyle.getPropertyValue('--dsw-font-terminal-family').trim()
+      const mono = dswTerminalFamily || bodyStyle.getPropertyValue('--bt-mono').trim()
       if (mono) fontFamily = mono
-      const explicitPx = parsePxVar(bodyStyle.getPropertyValue('--bt-terminal-font-size'))
-        || parsePxVar(bodyStyle.getPropertyValue('--bt-code-font-size'))
+      const inlineDswTerminalPx = parsePxVar(document.body.style?.getPropertyValue?.('--dsw-font-terminal-size') ?? '')
+      const computedDswTerminalPx = parsePxVar(bodyStyle.getPropertyValue('--dsw-font-terminal-size'))
+      const dswTerminalPx = Number.isFinite(inlineDswTerminalPx)
+        ? inlineDswTerminalPx
+        : (Number.isFinite(computedDswTerminalPx) && computedDswTerminalPx !== DEFAULT_TERMINAL_FONT_SIZE ? computedDswTerminalPx : Number.NaN)
+      const explicitPx = Number.isFinite(dswTerminalPx)
+        ? dswTerminalPx
+        : (parsePxVar(bodyStyle.getPropertyValue('--bt-terminal-font-size'))
+          || parsePxVar(bodyStyle.getPropertyValue('--bt-code-font-size')))
       if (Number.isFinite(explicitPx)) {
         fontSize = clampTerminalFontSize(explicitPx)
       } else {

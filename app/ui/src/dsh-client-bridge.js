@@ -10,20 +10,30 @@ import * as DshClientStore from './dsh-client-store-compat.js'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
 import { getAppLocale } from './locale.js'
 import * as OwnPrimitives from './primitives.js'
+import { INKS } from '../../../ds-bot/src/shared/inks.js'
+import { BUILT_IN_THEMES, DANGER_DARK, derivePaletteTokens, rgba } from '../../../ds-bot/src/client/themes.js'
 
 const CLIENT_CHUNK_RE = /^client\.[A-Za-z0-9][A-Za-z0-9._-]*\.js$/
 const CHANNEL_RE = /^\/[A-Za-z0-9._~-]+$/
 const ENDPOINT_SEGMENT_RE = /^[A-Za-z0-9_$.-]+$/
+
+// Official theme font ranges and defaults from @deepseek-ai/dsh-client-ui-theme theme-settings.ts.
+// Declared before DSH_TOKEN_BRIDGE_CSS so the stylesheet defaults and runtime snapshot share one source.
+const THEME_FONT_SPECS = Object.freeze({
+  text: Object.freeze({ min: 10, max: 22, default: 14, sizeVars: Object.freeze(['--dsw-font-markdown-base']), familyVar: '--dsw-font-family' }),
+  code: Object.freeze({ min: 10, max: 16, default: 11, sizeVars: Object.freeze(['--dsw-font-markdown-code', '--dsw-font-markdown-code-block']), familyVar: '--dsw-font-markdown-code-font-family' }),
+  terminal: Object.freeze({ min: 10, max: 20, default: 13, sizeVars: Object.freeze(['--dsw-font-terminal-size']), familyVar: '--dsw-font-terminal-family' }),
+})
 
 const DSH_TOKEN_BRIDGE_CSS = `
 html body {
   --dsw-font-family: var(--bt-font, system-ui, -apple-system, sans-serif);
   --dsw-font-markdown-code-font-family: var(--bt-mono, ui-monospace, SFMono-Regular, monospace);
   --dsw-font-xs-13: 13px;
-  --dsw-font-markdown-base: 14px;
+  --dsw-font-markdown-base: ${THEME_FONT_SPECS.text.default}px;
   --dsw-font-markdown-base-strong: 600;
-  --dsw-font-markdown-code: 13px;
-  --dsw-font-markdown-code-block: 13px;
+  --dsw-font-markdown-code: ${THEME_FONT_SPECS.code.default}px;
+  --dsw-font-markdown-code-block: ${THEME_FONT_SPECS.code.default}px;
   --dsw-font-markdown-h1: 20px;
   --dsw-font-markdown-h2: 17px;
   --dsw-font-markdown-h3: 15px;
@@ -130,6 +140,9 @@ html body[data-ds-dark-theme] {
   --dsw-alias-bg-mask-1: rgba(0, 0, 0, .56);
   --dsw-elevation-soft: 0 2px 10px rgba(0, 0, 0, .32);
 }
+html body .dsb-dsh-plugin-surface {
+  --dsw-font-terminal-size: ${THEME_FONT_SPECS.terminal.default}px;
+}
 `
 
 export function stripClientSuffix(spec) {
@@ -153,7 +166,7 @@ function untaggedStyles(doc = typeof document !== 'undefined' ? document : null)
 function claimStyles(ownerId, before, doc = typeof document !== 'undefined' ? document : null) {
   if (!doc) return
   for (const el of untaggedStyles(doc)) {
-    if (!before.has(el) && !el.hasAttribute('data-dsb-dsh-tokens')) {
+    if (!before.has(el) && !el.hasAttribute('data-dsb-dsh-tokens') && !el.hasAttribute('data-dsb-dsh-theme-overrides')) {
       el.setAttribute('data-plugin', ownerId)
     }
   }
@@ -336,23 +349,751 @@ export function createDshRemote(rpc) {
   })
 }
 
-function createThemeBridge(doc = typeof document !== 'undefined' ? document : null) {
-  const readMode = () => (doc?.body?.hasAttribute?.('data-ds-dark-theme') ? 'dark' : 'light')
-  const mode = createStaticObservable(readMode())
-  let observer = null
-  if (doc?.body && typeof globalThis.MutationObserver === 'function') {
-    observer = new globalThis.MutationObserver(() => { mode.set(readMode()) })
-    observer.observe(doc.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
-  }
+// Strictly restrict writable theme tokens to the public --dsw-* namespace so plugins
+// can never overwrite or remove host inline variables (--bt-*, --dsb-*, etc.).
+const DSW_TOKEN_NAME = /^--dsw-[A-Za-z0-9_-]+$/
+const THEME_COLOR_SCHEMES = ['light', 'dark']
+const EMPTY_TOKENS = Object.freeze({})
+
+// Official built-in inspectable color tokens from @deepseek-ai/dsh-client-ui-theme.
+const BUILTIN_INSPECT_TOKENS = Object.freeze([
+  Object.freeze({ name: '--dsw-alias-bg-base', description: 'Application base background.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-bg-base' }),
+  Object.freeze({ name: '--dsw-alias-bg-layer-1', description: 'Primary raised surface background.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-bg-layer-1' }),
+  Object.freeze({ name: '--dsw-alias-bg-layer-2', description: 'Secondary nested surface background.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-bg-layer-2' }),
+  Object.freeze({ name: '--dsw-alias-bg-overlay', description: 'Overlay and popover background.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-bg-overlay' }),
+  Object.freeze({ name: '--dsw-alias-border-l1', description: 'Primary subtle border.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-border-l1' }),
+  Object.freeze({ name: '--dsw-alias-border-l2', description: 'Secondary stronger border.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-border-l2' }),
+  Object.freeze({ name: '--dsw-alias-brand-primary', description: 'Primary brand accent.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-brand-primary' }),
+  Object.freeze({ name: '--dsw-alias-label-primary', description: 'Primary text color.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-label-primary' }),
+  Object.freeze({ name: '--dsw-alias-label-secondary', description: 'Secondary text color.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-label-secondary' }),
+  Object.freeze({ name: '--dsw-alias-state-error-primary', description: 'Primary error state color.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-state-error-primary' }),
+  Object.freeze({ name: '--dsw-alias-state-idle-primary', description: 'Primary inactive state color.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-state-idle-primary' }),
+  Object.freeze({ name: '--dsw-alias-state-success-primary', description: 'Primary success state color.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-state-success-primary' }),
+  Object.freeze({ name: '--dsw-alias-state-warn-primary', description: 'Primary warning state color.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-state-warn-primary' }),
+  Object.freeze({ name: '--dsw-specific-sidebar-fill', description: 'Sidebar column and title-row background.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-specific-sidebar-fill' }),
+])
+const EXTRA_INSPECT_TOKENS = Object.freeze([
+  '--dsw-alias-button-floating-fill',
+  '--dsw-alias-button-floating-hover',
+  '--dsw-elevation-stroke',
+])
+
+// The alias tokens the bridge stylesheet defines: the default catalogue a fresh bridge
+// can report before any plugin registers or overrides anything.
+const BRIDGE_TOKEN_NAMES = Object.freeze([...new Set([
+  ...[...DSH_TOKEN_BRIDGE_CSS.matchAll(/(--dsw-[A-Za-z0-9_-]+)\s*:/g)].map(match => match[1]),
+  ...EXTRA_INSPECT_TOKENS,
+])].sort())
+
+function inferBridgeTokenValueType(name) {
+  if (/^--dsw-radius-/.test(name) || name === '--dsw-focus-ring-width') return 'CSS length'
+  if (name === '--dsw-font-family' || /^--dsw-font-.*-family$/.test(name)) return 'CSS font-family'
+  if (/^--dsw-font-.*-strong$/.test(name)) return 'CSS font-weight'
+  if (/^--dsw-font-/.test(name)) return 'CSS length'
+  if (/(?:blur|backdrop-filter)$/.test(name)) return 'CSS filter'
+  if (/^--dsw-shadow-/.test(name) || /^--dsw-elevation-(?!stroke-color$)/.test(name)) return 'CSS shadow'
+  return 'CSS color'
+}
+
+function dynamicInspectToken(name) {
   return {
-    service: {
-      mode,
+    name,
+    description: 'Theme token registered by the current Client composition.',
+    valueType: 'CSS value',
+    requiresLightAndDark: true,
+    cssVariable: name,
+  }
+}
+
+function validateTokenName(name, label) {
+  if (typeof name !== 'string' || !name.startsWith('--')) {
+    throw new TypeError(`${label}: ${JSON.stringify(name)} is not a CSS custom property name`)
+  }
+  if (!DSW_TOKEN_NAME.test(name)) {
+    throw new TypeError(`${label}: "${name}" is a host inline token or outside the --dsw-* namespace; override a --dsw-* alias instead`)
+  }
+}
+
+// Complete opposite-scheme alias bases derived from DS Bot's DeepSeek palette so switching
+// a plugin to the opposite scheme never mixes light and dark text/border/surface/status tokens.
+function buildSchemeBaseTokens(scheme) {
+  const dark = scheme === 'dark'
+  const tokens = derivePaletteTokens(BUILT_IN_THEMES.deepseek[scheme], dark)
+  const danger = dark ? DANGER_DARK : INKS.red[1]
+  const dangerSoft = rgba(danger, dark ? 0.16 : 0.12)
+  const ok = dark ? '#22c55e' : '#16a34a'
+  const dialogShadow = dark ? '0 12px 32px rgba(0, 0, 0, .48)' : '0 12px 32px rgba(0, 0, 0, .14)'
+  const softShadow = dark ? '0 2px 10px rgba(0, 0, 0, .32)' : `0 2px 8px ${rgba(tokens.ink, 0.08)}`
+  const panelShadow = dark ? '0 8px 24px rgba(0, 0, 0, .42)' : '0 8px 24px rgba(0, 0, 0, .14)'
+  const strokeShadow = `0 0 0 0.5px ${tokens.line2}`
+  const codeBlockBg = dark ? '#1a1b1f' : '#f4f4f6'
+  const codeBlockBanner = dark ? '#222328' : '#ebebef'
+  return Object.freeze({
+    '--dsw-focus-ring-color': tokens.accent,
+    '--dsw-alias-bg-base': tokens.main,
+    '--dsw-alias-bg-layer-1': tokens.sidebar,
+    '--dsw-alias-bg-layer-2': tokens.card,
+    '--dsw-alias-bg-layer-3': tokens.hover,
+    '--dsw-alias-bg-layer-4': tokens.active,
+    '--dsw-alias-bg-mask-1': dark ? 'rgba(0, 0, 0, .56)' : rgba(tokens.ink, 0.32),
+    '--dsw-alias-bg-module-platform': tokens.card,
+    '--dsw-alias-bg-overlay': tokens.card,
+    '--dsw-alias-bg-skeleton': tokens.hover,
+    '--dsw-alias-border-l1': tokens.line,
+    '--dsw-alias-border-l2': tokens.line2,
+    '--dsw-alias-border-l2-darkmode-thin': tokens.line,
+    '--dsw-alias-border-l3': tokens.line2,
+    '--dsw-alias-border-l4': tokens.line2,
+    '--dsw-alias-brand-primary': tokens.accent,
+    '--dsw-alias-link': tokens.accent,
+    '--dsw-alias-label-primary': tokens.ink,
+    '--dsw-alias-label-primary-foreground': tokens.accentInk,
+    '--dsw-alias-label-primary-inverted': tokens.main,
+    '--dsw-alias-label-secondary': tokens.ink2,
+    '--dsw-alias-label-tertiary': tokens.ink3,
+    '--dsw-alias-label-caption': tokens.ink3,
+    '--dsw-alias-label-dimmed': tokens.ink3,
+    '--dsw-alias-label-error': danger,
+    '--dsw-alias-label-shimmer': tokens.ink2,
+    '--dsw-alias-button-primary-fill': tokens.accent,
+    '--dsw-alias-button-primary-hover': `color-mix(in srgb, ${tokens.accent} 88%, ${tokens.ink})`,
+    '--dsw-alias-button-ghost-active-fill': tokens.active,
+    '--dsw-alias-button-ghost-active-border': tokens.line2,
+    '--dsw-alias-button-tool-bar-fill': tokens.hover,
+    '--dsw-alias-button-tool-bar-hover': tokens.active,
+    '--dsw-alias-button-floating-fill': tokens.card,
+    '--dsw-alias-button-floating-hover': tokens.hover,
+    '--dsw-alias-interactive-bg-hover': tokens.hover,
+    '--dsw-alias-interactive-bg-active': tokens.active,
+    '--dsw-alias-interactive-bg-hover-danger': dangerSoft,
+    '--dsw-alias-state-business-primary': tokens.accent,
+    '--dsw-alias-state-error-primary': danger,
+    '--dsw-alias-state-idle-primary': tokens.ink3,
+    '--dsw-alias-state-success-primary': ok,
+    '--dsw-alias-state-success-tertiary': rgba(ok, 0.14),
+    '--dsw-alias-state-warn-primary': tokens.warn,
+    '--dsw-alias-state-warn-label': tokens.warn,
+    '--dsw-alias-state-warn-tertiary': dark ? 'rgba(240,184,74,0.14)' : 'rgba(138,90,0,0.14)',
+    '--dsw-alias-hovercard-bg': tokens.card,
+    '--dsw-alias-hovercard-label-primary': tokens.ink,
+    '--dsw-alias-tooltip-bg': tokens.ink,
+    '--dsw-alias-tooltip-label': tokens.main,
+    '--dsw-alias-tooltip-key-bg': rgba(tokens.main, 0.18),
+    '--dsw-alias-toast-bg': tokens.card,
+    '--dsw-alias-toast-label': tokens.ink,
+    '--dsw-alias-toast-action': tokens.accent,
+    '--dsw-alias-switch-thumb': '#fff',
+    '--dsw-alias-menu-group-header-fill': tokens.sidebar,
+    '--dsw-alias-menu-icon': tokens.ink2,
+    '--dsw-alias-menu-surface-fill': tokens.card,
+    '--dsw-alias-markdown-code-block': codeBlockBg,
+    '--dsw-alias-markdown-code-block-banner': codeBlockBanner,
+    '--dsw-alias-markdown-inline-code': tokens.hover,
+    '--dsw-alias-code-diff-added': rgba(ok, 0.16),
+    '--dsw-alias-code-diff-deleted': rgba(danger, 0.16),
+    '--dsw-alias-file-diff-added-bg': rgba(ok, 0.14),
+    '--dsw-alias-file-diff-added-marker': ok,
+    '--dsw-alias-file-diff-deleted-bg': rgba(danger, 0.14),
+    '--dsw-alias-file-diff-deleted-marker': danger,
+    '--dsw-alias-json-tree-hover': tokens.hover,
+    '--dsw-alias-json-tree-icon': tokens.ink3,
+    '--dsw-alias-json-tree-keyword': tokens.accent,
+    '--dsw-alias-json-tree-number': tokens.warn,
+    '--dsw-alias-json-tree-property': tokens.ink,
+    '--dsw-alias-json-tree-punctuation': tokens.ink3,
+    '--dsw-alias-json-tree-string': ok,
+    '--dsw-alias-scrollbar-bg-l2': tokens.line2,
+    '--dsw-alias-scrollbar-hover-l2': tokens.ink3,
+    '--dsw-specific-bubble': tokens.card,
+    '--dsw-specific-code-block-bg': codeBlockBg,
+    '--dsw-specific-input-major': tokens.card,
+    '--dsw-specific-menu': tokens.card,
+    '--dsw-specific-sidebar-fill': tokens.sidebar,
+    '--dsw-menu-surface-fill': tokens.card,
+    '--dsw-elevation-stroke-color': tokens.line,
+    '--dsw-elevation-stroke': strokeShadow,
+    '--dsw-elevation-soft': softShadow,
+    '--dsw-elevation-panel': panelShadow,
+    '--dsw-elevation-prominent': dialogShadow,
+    '--dsw-shadow-lv3': dialogShadow,
+  })
+}
+
+const SCHEME_BASE_TOKENS = Object.freeze({
+  light: buildSchemeBaseTokens('light'),
+  dark: buildSchemeBaseTokens('dark'),
+})
+
+// Validate an override layer the way the official runtime does: a bare string goes
+// illegible in the other palette, so every token needs both values.
+function validateThemeOverrides(source, tokens) {
+  if (tokens === null || typeof tokens !== 'object' || Array.isArray(tokens)) {
+    throw new TypeError(`theme.overrideTokens("${source}", tokens) needs an object of { light, dark } values`)
+  }
+  const validated = {}
+  for (const [name, value] of Object.entries(tokens)) {
+    validateTokenName(name, `theme.overrideTokens("${source}")`)
+    if (typeof value === 'string') {
+      throw new TypeError(`theme override "${name}" from "${source}" is a bare string — pass { light: ${JSON.stringify(value)}, dark: ${JSON.stringify(value)} } so it stays legible in both palettes`)
+    }
+    if (value === null || typeof value !== 'object' || typeof value.light !== 'string' || typeof value.dark !== 'string') {
+      throw new TypeError(`theme override "${name}" from "${source}" must map to a { light, dark } pair of strings`)
+    }
+    validated[name] = Object.freeze({ light: value.light, dark: value.dark })
+  }
+  return Object.freeze(validated)
+}
+
+function sameFlatObject(left, right) {
+  if (left === right) return true
+  if (!left || !right) return false
+  const leftKeys = Object.keys(left)
+  const rightKeys = Object.keys(right)
+  if (leftKeys.length !== rightKeys.length) return false
+  for (const key of leftKeys) {
+    if (!Object.hasOwn(right, key) || left[key] !== right[key]) return false
+  }
+  return true
+}
+
+function sameArrayItems(left, right) {
+  if (left === right) return true
+  if (!left || !right || left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false
+  }
+  return true
+}
+
+/**
+ * The `ctx.theme` a third-party DSH Web plugin expects: the `ThemeRuntime` contract of
+ * `@deepseek-ai/dsh-client-ui-theme` over DS Bot's `body[data-ds-dark-theme]` palette
+ * switch. One bridge serves every plugin of a loader, so their themes and override
+ * layers stack; each plugin instance owns a revocable facade handle whose registrations,
+ * stacked preference/font/override layers, and subscriptions release with its context.
+ */
+function createThemeBridge(doc = typeof document !== 'undefined' ? document : null) {
+  const readDark = () => Boolean(doc?.body?.hasAttribute?.('data-ds-dark-theme'))
+  const domScheme = () => (readDark() ? 'dark' : 'light')
+  const mode = createStaticObservable(domScheme())
+  const builtIns = Object.freeze([
+    Object.freeze({ id: 'light', colorScheme: 'light', tokens: EMPTY_TOKENS }),
+    Object.freeze({ id: 'dark', colorScheme: 'dark', tokens: EMPTY_TOKENS }),
+  ])
+  const fonts = {
+    sizes: { text: THEME_FONT_SPECS.text.default, code: THEME_FONT_SPECS.code.default, terminal: THEME_FONT_SPECS.terminal.default },
+    families: { text: '', code: '', terminal: '' },
+  }
+  /** @type {{definition: object, owner: object}[]} */
+  const registered = []
+  /** @type {Map<string, {seq: number, tokens: object, owner: object}>} */
+  const overrides = new Map()
+  /** @type {Set<object>} */
+  const owners = new Set()
+  /** @type {Map<string, object>} */
+  const latestOwnerById = new Map()
+  /** @type {{owner: object, id: string}[]} */
+  const preferenceLayers = []
+  /** @type {Map<string, {owner: object, value: number}[]>} */
+  const fontSizeLayers = new Map(Object.keys(THEME_FONT_SPECS).map(role => [role, []]))
+  /** @type {Map<string, {owner: object, value: string}[]>} */
+  const fontFamilyLayers = new Map(Object.keys(THEME_FONT_SPECS).map(role => [role, []]))
+  const managedDomVars = new Set()
+  const managedSurfaceVars = new Set()
+  let overrideStyleEl = null
+  let lastSurfaceCss = ''
+  let overrideSeq = 0
+  let revision = 0
+  let snapshot = null
+  let disposed = false
+  let lastDomScheme = domScheme()
+
+  const themeById = id => registered.find(entry => entry.definition.id === id)?.definition
+  const declaredPreference = () => {
+    const raw = doc?.documentElement?.dataset?.dsThemeSource
+    if (typeof raw !== 'string' || raw === '' || raw === 'system') return 'system'
+    if (THEME_COLOR_SCHEMES.includes(raw)) return raw
+    return themeById(raw) === undefined ? 'system' : raw
+  }
+  let preference = declaredPreference()
+
+  const activeDefinition = () => {
+    const theme = themeById(preference)
+    if (theme !== undefined) return theme
+    const scheme = preference === 'light' || preference === 'dark' ? preference : domScheme()
+    return builtIns.find(entry => entry.id === scheme) ?? builtIns[0]
+  }
+  const activeScheme = () => (preference === 'system' ? domScheme() : activeDefinition().colorScheme)
+  const foldedTokens = (definition, scheme) => {
+    // The host's --bt-* base only matches the host's own scheme: when a plugin chose the
+    // other one, the surface needs that palette's aliases underneath its own tokens.
+    const tokens = scheme === domScheme() ? {} : { ...(SCHEME_BASE_TOKENS[scheme] ?? {}) }
+    Object.assign(tokens, definition?.tokens ?? {})
+    for (const layer of [...overrides.values()].sort((left, right) => left.seq - right.seq)) {
+      for (const [name, value] of Object.entries(layer.tokens)) tokens[name] = value[scheme]
+    }
+    return Object.freeze(tokens)
+  }
+  // Scope theme tokens and non-terminal fonts to `.dsb-dsh-plugin-surface` via a managed
+  // stylesheet so opposite-scheme palettes and text font families never leak into Deep View
+  // cards or desktop `--bt-font`. Only non-default terminal font overrides write to `body.style`
+  // so `readXtermTheme()` can consume them without locking appearance font sizes to 13px.
+  const clearSurfaceOverrides = () => {
+    const el = overrideStyleEl ?? doc?.head?.querySelector?.('style[data-dsb-dsh-theme-overrides]') ?? null
+    el?.remove?.()
+    overrideStyleEl = null
+    managedSurfaceVars.clear()
+    lastSurfaceCss = ''
+  }
+  const applySurfaceOverrides = (desiredSurface) => {
+    if (!doc?.head) return
+    if (desiredSurface.size === 0) {
+      clearSurfaceOverrides()
+      return
+    }
+    const declarations = []
+    for (const [name, value] of desiredSurface) {
+      if (!DSW_TOKEN_NAME.test(name) || /[;{}\r\n]/.test(value)) continue
+      declarations.push(`  ${name}: ${value};`)
+    }
+    if (declarations.length === 0) {
+      clearSurfaceOverrides()
+      return
+    }
+    if (desiredSurface.has('--dsw-alias-label-primary')) {
+      declarations.push('  color: var(--dsw-alias-label-primary, var(--bt-ink));')
+    }
+    if (desiredSurface.has('--dsw-font-family')) {
+      declarations.push('  font-family: var(--dsw-font-family);')
+    }
+    const css = `html body .dsb-dsh-plugin-surface {\n${declarations.join('\n')}\n}\n`
+    if (css === lastSurfaceCss && overrideStyleEl) return
+    let el = overrideStyleEl ?? doc.head.querySelector?.('style[data-dsb-dsh-theme-overrides]') ?? null
+    if (!el) {
+      el = doc.createElement('style')
+      el.setAttribute('data-dsb-dsh-theme-overrides', '1')
+      doc.head.append(el)
+    }
+    el.textContent = css
+    overrideStyleEl = el
+    lastSurfaceCss = css
+    managedSurfaceVars.clear()
+    for (const name of desiredSurface.keys()) managedSurfaceVars.add(name)
+  }
+  const applyDomVars = (tokens) => {
+    const desiredSurface = new Map()
+    const desiredBody = new Map()
+    for (const [name, value] of Object.entries(tokens)) {
+      desiredSurface.set(name, String(value))
+    }
+    for (const [role, spec] of Object.entries(THEME_FONT_SPECS)) {
+      const size = fonts.sizes[role]
+      if (size !== spec.default) {
+        const px = `${size}px`
+        for (const name of spec.sizeVars) {
+          desiredSurface.set(name, px)
+          if (role === 'terminal') desiredBody.set(name, px)
+        }
+      }
+      const family = fonts.families[role]
+      if (family !== '') {
+        desiredSurface.set(spec.familyVar, family)
+        if (role === 'terminal') desiredBody.set(spec.familyVar, family)
+      }
+    }
+    applySurfaceOverrides(desiredSurface)
+    const style = doc?.body?.style
+    if (style === undefined || style === null || typeof style.setProperty !== 'function') return
+    for (const name of [...managedDomVars]) {
+      if (desiredBody.has(name)) continue
+      style.removeProperty?.(name)
+      managedDomVars.delete(name)
+    }
+    for (const [name, value] of desiredBody) {
+      // Writing the same value again would wake every observer of body[style] for nothing.
+      if (typeof style.getPropertyValue === 'function' && style.getPropertyValue(name) === value) continue
+      style.setProperty(name, value)
+      managedDomVars.add(name)
+    }
+  }
+  const composeActive = (definition, scheme) => {
+    const tokens = foldedTokens(definition, scheme)
+    if (overrides.size === 0 && scheme === domScheme() && definition.colorScheme === scheme) {
+      return definition
+    }
+    return Object.freeze({ ...definition, colorScheme: scheme, tokens })
+  }
+  const buildSnapshot = (nextRevision) => {
+    const scheme = activeScheme()
+    const definition = activeDefinition()
+    return Object.freeze({
+      preference,
+      fontSizes: Object.freeze({ ...fonts.sizes }),
+      fontFamilies: Object.freeze({ ...fonts.families }),
+      active: composeActive(definition, scheme),
+      themes: Object.freeze([...builtIns, ...registered.map(entry => entry.definition)]),
+      revision: nextRevision,
+    })
+  }
+  const snapshotsEquivalent = (prev, next) => Boolean(
+    prev
+    && prev.preference === next.preference
+    && prev.active.id === next.active.id
+    && prev.active.colorScheme === next.active.colorScheme
+    && prev.active.icons === next.active.icons
+    && sameFlatObject(prev.active.tokens, next.active.tokens)
+    && sameFlatObject(prev.fontSizes, next.fontSizes)
+    && sameFlatObject(prev.fontFamilies, next.fontFamilies)
+    && sameArrayItems(prev.themes, next.themes),
+  )
+  const publish = (force = false) => {
+    if (disposed) return
+    const next = buildSnapshot(revision + 1)
+    if (!force && snapshotsEquivalent(snapshot, next)) {
+      applyDomVars(next.active.tokens)
+      return
+    }
+    revision = next.revision
+    snapshot = next
+    mode.set(snapshot.active.colorScheme)
+    applyDomVars(snapshot.active.tokens)
+    for (const owner of [...owners]) {
+      for (const listener of [...owner.watchers]) {
+        try { listener(snapshot) } catch { /* a plugin listener cannot break the others */ }
+      }
+    }
+  }
+
+  const ensureAlive = (owner) => {
+    if (disposed) throw new Error('dsh-bridge: the theme bridge was disposed')
+    if (owner !== undefined && !owner.active) {
+      throw new Error(`dsh-bridge: theme context for "${owner.ownerId}" was released`)
+    }
+  }
+  const syncPreferenceFromLayers = () => {
+    preference = preferenceLayers.length > 0 ? preferenceLayers.at(-1).id : declaredPreference()
+  }
+  const removeThemeEntry = (entry) => {
+    const at = registered.indexOf(entry)
+    if (at < 0) return false
+    registered.splice(at, 1)
+    for (let i = preferenceLayers.length - 1; i >= 0; i -= 1) {
+      if (preferenceLayers[i].id === entry.definition.id) preferenceLayers.splice(i, 1)
+    }
+    if (preference === entry.definition.id) syncPreferenceFromLayers()
+    return true
+  }
+  const register = (definition, owner) => {
+    ensureAlive(owner)
+    if (definition === null || typeof definition !== 'object' || Array.isArray(definition)) {
+      throw new TypeError('theme.register(definition) needs an object with an id and a colorScheme')
+    }
+    const id = typeof definition.id === 'string' ? definition.id.trim() : ''
+    if (id === '') throw new TypeError('theme.register(definition.id) must be a non-empty string')
+    if (id === 'system') throw new Error('theme.register: "system" is a preference, not a theme id')
+    if (builtIns.some(theme => theme.id === id) || themeById(id) !== undefined) {
+      throw new Error(`theme.register: "${id}" is already registered`)
+    }
+    if (!THEME_COLOR_SCHEMES.includes(definition.colorScheme)) {
+      throw new TypeError(`theme.register("${id}"): colorScheme must be light or dark`)
+    }
+    const tokens = {}
+    for (const [name, value] of Object.entries(definition.tokens ?? {})) {
+      validateTokenName(name, `theme.register("${id}")`)
+      if (typeof value !== 'string') throw new TypeError(`theme.register("${id}"): token "${name}" must be a string value`)
+      tokens[name] = value
+    }
+    const entry = {
+      definition: Object.freeze({
+        ...definition,
+        id,
+        tokens: Object.freeze(tokens),
+        ...(definition.icons === undefined ? {} : { icons: Object.freeze({ ...definition.icons }) }),
+      }),
+      owner,
+    }
+    registered.push(entry)
+    publish()
+    let live = true
+    return () => {
+      if (!live) return
+      live = false
+      if (removeThemeEntry(entry)) publish()
+    }
+  }
+  const setTheme = (id, owner) => {
+    ensureAlive(owner)
+    if (typeof id !== 'string' || id === '') throw new TypeError('theme.setTheme(id) needs a theme id')
+    if (id !== 'system' && !THEME_COLOR_SCHEMES.includes(id) && themeById(id) === undefined) {
+      throw new Error(`theme.setTheme: "${id}" is not a registered theme`)
+    }
+    // Record the caller's layer even when the value already matches so unloading the prior
+    // owner preserves this still-active plugin's setting without emitting a duplicate publish.
+    if (owner !== undefined) {
+      const idx = preferenceLayers.findIndex(layer => layer.owner === owner)
+      if (idx >= 0) preferenceLayers.splice(idx, 1)
+      preferenceLayers.push({ owner, id })
+    }
+    if (preference === id) return
+    preference = id
+    publish()
+  }
+  const overrideTokens = (source, tokens, owner) => {
+    ensureAlive(owner)
+    const name = typeof source === 'string' ? source.trim() : ''
+    if (name === '') throw new TypeError('theme.overrideTokens(source, tokens) needs a source name')
+    const entry = { seq: ++overrideSeq, tokens: validateThemeOverrides(name, tokens), owner }
+    // A later call for the same source replaces the layer and moves it to the top.
+    overrides.set(name, entry)
+    publish()
+    let live = true
+    return () => {
+      if (!live) return
+      live = false
+      // A replaced layer's disposer is a no-op: the newer layer owns the source now.
+      if (overrides.get(name) !== entry) return
+      overrides.delete(name)
+      publish()
+    }
+  }
+  // `Object.hasOwn`, not a truthiness test: `'toString'` is a member of Object.prototype
+  // and would otherwise pass the role check.
+  const hasFontRole = role => typeof role === 'string' && Object.hasOwn(THEME_FONT_SPECS, role)
+  const setFontLayer = (layersByRole, role, value, owner, target) => {
+    if (owner !== undefined) {
+      const stack = layersByRole.get(role)
+      const idx = stack.findIndex(layer => layer.owner === owner)
+      if (idx >= 0) stack.splice(idx, 1)
+      stack.push({ owner, value })
+    }
+    if (target[role] === value) return false
+    target[role] = value
+    return true
+  }
+  const setFontSize = (role, px, owner) => {
+    ensureAlive(owner)
+    if (!hasFontRole(role)) throw new TypeError(`theme.setFontSize: role must be one of ${Object.keys(THEME_FONT_SPECS).join(', ')}`)
+    const spec = THEME_FONT_SPECS[role]
+    if (!Number.isInteger(px) || px < spec.min || px > spec.max) {
+      throw new RangeError(`theme.setFontSize("${role}"): ${px} px is outside ${spec.min}..${spec.max}`)
+    }
+    if (setFontLayer(fontSizeLayers, role, px, owner, fonts.sizes)) publish()
+  }
+  const setFontFamily = (role, value, owner) => {
+    ensureAlive(owner)
+    if (!hasFontRole(role)) throw new TypeError(`theme.setFontFamily: role must be one of ${Object.keys(THEME_FONT_SPECS).join(', ')}`)
+    if (typeof value !== 'string') throw new TypeError('theme.setFontFamily(role, value) needs a comma-separated string')
+    if (setFontLayer(fontFamilyLayers, role, value.trim(), owner, fonts.families)) publish()
+  }
+  const exportInspectTokens = () => {
+    const tokens = new Map(BUILTIN_INSPECT_TOKENS.map(token => [token.name, { ...token }]))
+    for (const name of BRIDGE_TOKEN_NAMES) {
+      if (tokens.has(name)) continue
+      const valueType = inferBridgeTokenValueType(name)
+      tokens.set(name, {
+        name,
+        description: `DSH bridge token ${name} overridable with { light, dark } values.`,
+        valueType,
+        requiresLightAndDark: true,
+        cssVariable: name,
+      })
+    }
+    for (const definition of [...builtIns, ...registered.map(entry => entry.definition)]) {
+      for (const name of Object.keys(definition.tokens ?? {})) {
+        if (!tokens.has(name)) tokens.set(name, dynamicInspectToken(name))
+      }
+    }
+    for (const layer of overrides.values()) {
+      for (const name of Object.keys(layer.tokens)) {
+        if (!tokens.has(name)) tokens.set(name, dynamicInspectToken(name))
+      }
+    }
+    return [...tokens.values()].sort((left, right) => left.name.localeCompare(right.name))
+  }
+  const cleanupOwnerSubs = (owner) => {
+    owner.watchers.clear()
+    for (const unsub of [...owner.unsubs]) {
+      try { unsub() } catch { /* ignore */ }
+    }
+    owner.unsubs.clear()
+  }
+  const watchOwner = (owner, listener) => {
+    if (disposed || !owner.active || typeof listener !== 'function') return () => {}
+    owner.watchers.add(listener)
+    return () => { owner.watchers.delete(listener) }
+  }
+  // Everything one plugin instance created goes away with its context, and nothing else does.
+  const releaseOwnerHandle = (owner) => {
+    if (!owner || !owner.active) return
+    owner.active = false
+    owners.delete(owner)
+    if (latestOwnerById.get(owner.ownerId) === owner) latestOwnerById.delete(owner.ownerId)
+    cleanupOwnerSubs(owner)
+    if (disposed) return
+    let changed = false
+    for (let i = preferenceLayers.length - 1; i >= 0; i -= 1) {
+      if (preferenceLayers[i].owner === owner) preferenceLayers.splice(i, 1)
+    }
+    const nextPreference = preferenceLayers.length > 0 ? preferenceLayers.at(-1).id : declaredPreference()
+    if (nextPreference !== preference) {
+      preference = nextPreference
+      changed = true
+    }
+    for (const [role, stack] of fontSizeLayers) {
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        if (stack[i].owner === owner) stack.splice(i, 1)
+      }
+      const nextSize = stack.length > 0 ? stack.at(-1).value : THEME_FONT_SPECS[role].default
+      if (nextSize !== fonts.sizes[role]) {
+        fonts.sizes[role] = nextSize
+        changed = true
+      }
+    }
+    for (const [role, stack] of fontFamilyLayers) {
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        if (stack[i].owner === owner) stack.splice(i, 1)
+      }
+      const nextFamily = stack.length > 0 ? stack.at(-1).value : ''
+      if (nextFamily !== fonts.families[role]) {
+        fonts.families[role] = nextFamily
+        changed = true
+      }
+    }
+    for (const entry of [...registered]) {
+      if (entry.owner !== owner) continue
+      if (removeThemeEntry(entry)) changed = true
+    }
+    for (const [source, layer] of [...overrides]) {
+      if (layer.owner !== owner) continue
+      overrides.delete(source)
+      changed = true
+    }
+    if (changed) publish()
+  }
+  const createOwner = (ownerId) => {
+    const owner = {
+      ownerId,
+      active: !disposed,
+      watchers: new Set(),
+      unsubs: new Set(),
+    }
+    const wrappedSubscribe = (listener) => {
+      if (disposed || !owner.active || typeof listener !== 'function') return () => {}
+      const unsub = mode.subscribe(listener)
+      let live = true
+      const dispose = () => {
+        if (!live) return
+        live = false
+        owner.unsubs.delete(dispose)
+        unsub()
+      }
+      owner.unsubs.add(dispose)
+      return dispose
+    }
+    const ownerMode = Object.freeze({
       getSnapshot: mode.getSnapshot,
-      subscribe: mode.subscribe,
-    },
+      subscribe: wrappedSubscribe,
+    })
+    const service = {
+      mode: ownerMode,
+      getSnapshot: mode.getSnapshot,
+      subscribe: wrappedSubscribe,
+      getTheme: () => snapshot,
+      register: definition => register(definition, owner),
+      setTheme: id => setTheme(id, owner),
+      overrideTokens: (source, tokens) => overrideTokens(source, tokens, owner),
+      setFontSize: (role, px) => setFontSize(role, px, owner),
+      setFontFamily: (role, value) => setFontFamily(role, value, owner),
+      exportInspectTokens,
+    }
+    owner.service = service
+    if (!disposed) {
+      owners.add(owner)
+      latestOwnerById.set(ownerId, owner)
+    }
+    return {
+      service,
+      watch: listener => watchOwner(owner, listener),
+      release: () => releaseOwnerHandle(owner),
+    }
+  }
+  const forOwner = (ownerId) => {
+    const existing = latestOwnerById.get(ownerId)
+    if (existing?.active) return existing.service
+    return createOwner(ownerId).service
+  }
+  const watch = (ownerId, listener) => {
+    const owner = latestOwnerById.get(ownerId)
+    return owner ? watchOwner(owner, listener) : () => {}
+  }
+  const releaseOwner = (ownerId) => {
+    releaseOwnerHandle(latestOwnerById.get(ownerId))
+  }
+
+  snapshot = buildSnapshot(revision)
+
+  let observer = null
+  if ((doc?.body || doc?.documentElement) && typeof globalThis.MutationObserver === 'function') {
+    observer = new globalThis.MutationObserver(() => {
+      if (disposed) return
+      const nextDeclared = declaredPreference()
+      const nextDomScheme = domScheme()
+      const domSchemeChanged = nextDomScheme !== lastDomScheme
+      lastDomScheme = nextDomScheme
+      if (preferenceLayers.length === 0) {
+        if (nextDeclared !== preference) {
+          preference = nextDeclared
+          publish()
+          return
+        }
+        if (preference === 'system' && snapshot?.active.colorScheme !== nextDomScheme) {
+          publish()
+          return
+        }
+        if (domSchemeChanged) publish()
+        return
+      }
+      // An active plugin holds a preference: host DOM attribute mutations must never
+      // overwrite an explicit light/dark/custom choice.
+      if (preference === 'system') {
+        if (snapshot?.active.colorScheme !== nextDomScheme) publish()
+        return
+      }
+      if (domSchemeChanged) publish()
+    })
+    if (doc?.body) observer.observe(doc.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
+    if (doc?.documentElement) observer.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-ds-theme-source'] })
+  }
+
+  return {
+    createOwner,
+    forOwner,
+    watch,
+    releaseOwner,
     dispose() {
+      if (disposed) return
+      disposed = true
       observer?.disconnect()
       observer = null
+      for (const owner of [...owners]) {
+        owner.active = false
+        cleanupOwnerSubs(owner)
+      }
+      owners.clear()
+      latestOwnerById.clear()
+      const style = doc?.body?.style
+      if (style !== undefined && style !== null && typeof style.removeProperty === 'function') {
+        // Everything this bridge wrote goes back, the font aliases included: after a
+        // dispose nothing here can remember to remove them.
+        for (const name of [...managedDomVars]) style.removeProperty(name)
+      }
+      managedDomVars.clear()
+      clearSurfaceOverrides()
+      preferenceLayers.length = 0
+      for (const stack of fontSizeLayers.values()) stack.length = 0
+      for (const stack of fontFamilyLayers.values()) stack.length = 0
+      registered.length = 0
+      overrides.clear()
     },
   }
 }
@@ -816,6 +1557,11 @@ export function createDshClientLoader({
     clearPluginStyles(normalized)
   }
 
+  // One theme registry per loader: every plugin context shares the same themes and
+  // override layers, while each releases only what it registered when its context goes.
+  let sharedThemeBridge = null
+  const themeBridgeOf = () => (sharedThemeBridge ??= createThemeBridge())
+
   const createDshContext = (ctx, runtime, ownerId) => {
     const rpc = createDshConnectionRpc(fetchImpl)
     const connectionState = createStaticObservable('connected')
@@ -825,8 +1571,9 @@ export function createDshClientLoader({
       on: () => () => {},
     }
     const remote = createDshRemote(rpc)
-    const themeBridge = createThemeBridge()
-    ctx.effect(() => () => themeBridge.dispose())
+    const themeBridge = themeBridgeOf()
+    const themeOwner = themeBridge.createOwner(ownerId)
+    ctx.effect(() => () => themeOwner.release())
 
     const locale = getAppLocale()
     const uiResponsive = {
@@ -857,7 +1604,7 @@ export function createDshClientLoader({
       ['locale', locale],
       ['connection', connection],
       ['remote', remote],
-      ['theme', themeBridge.service],
+      ['theme', themeOwner.service],
       ['uiResponsive', uiResponsive],
       ['resources', resources],
     ])
@@ -917,7 +1664,7 @@ export function createDshClientLoader({
       locale,
       connection,
       remote,
-      theme: themeBridge.service,
+      theme: themeBridge.forOwner(ownerId),
       uiResponsive,
       resources,
       get layout() { return resolveLayout() },
@@ -1003,6 +1750,10 @@ export function createDshClientLoader({
       },
     }
 
+    // A palette switch reaches this plugin only while its context lives.
+    const unwatchTheme = themeOwner.watch(next => dshCtx.emit('theme/change', next))
+    ctx.effect(() => () => unwatchTheme())
+
     return dshCtx
   }
 
@@ -1044,6 +1795,10 @@ export function createDshClientLoader({
     loadDshClientPlugin,
     invalidate,
     installGlobalLoader,
+    dispose() {
+      sharedThemeBridge?.dispose()
+      sharedThemeBridge = null
+    },
   }
 }
 
