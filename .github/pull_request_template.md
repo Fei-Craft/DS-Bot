@@ -42,6 +42,7 @@ Agent: <Agent> (<Model>)
 ## Checklist / 检查
 
 - [ ] One issue, one subject. / 只做一件事。
+- [ ] UI changes are minimal, focused, and consistent with DS Bot's style (`docs/design/ui-standard.md`), or N/A. / 前端改动尽量小且与 DS Bot 风格统一（遵循 `docs/design/ui-standard.md`），或不适用。
 - [ ] Generated bundles rebuilt and committed (`npm run build` in `ds-bot/` when `src/client/`, `src/deep-view/`, `src/office/`, `src/shared/`, or `link/` changed). / 改动涉及生成产物时已重新 `npm run build` 并提交。
 - [ ] New `t('...')` UI copy translated across all locale packs (`ds-bot/test/i18n.test.js`). / 新增 `t('...')` 界面文案已补齐多语言翻译。
 - [ ] No keys, tokens or personal data, also in screenshots. / 没有密钥、token 或个人信息，截图里也没有。

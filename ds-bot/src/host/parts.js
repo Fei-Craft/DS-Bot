@@ -51,11 +51,14 @@ import { isRelayToolCall } from './room-message.js'
 import { onAgentRequestFailure, serviceOf } from './services.js'
 import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, stripReasoning, textOf } from './text.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
+import { isViewRefusal, savedView } from '../shared/view-in-place.js'
+import { closedCardKeys, closedOutcome, untimedCards } from '../shared/closed-cards.js'
 import { pageThinkingMs } from './thinking.js'
 import { viaOf } from '../shared/im-platforms.js'
 import { foregroundAddress, isMissingSessionError, ownChatSessions, pushThreadPart, roomMemberAddress, successorOfMovedPart, taskAddress, threadCurrent, threadCurrentOfPart, threadOf, threadOfPart } from './threads.js'
 import { isScheduleChangeNotice } from './schedules.js'
 import { findMalformedToolHistory, isCorruptSessionError } from './session-log-repair.js'
+import { hasExplicitCorruptSessionCode, isForeignSessionError, isPersistenceWrappedCorruptSessionError } from '../shared/session-corruption.js'
 import { normalizeView, readViewReply, resolveViewInput, viewCardText, viewReply, viewReplyText } from '../deep-view/core.js'
 import { viewCardImText } from '../deep-view/im-format.js'
 
@@ -460,6 +463,18 @@ export function resolveHeldBackStartupDelayMs(raw) {
     return Math.min(raw, MAX_SET_TIMEOUT_MS) || 0
   }
   return RESUME_DELAY_MS
+}
+
+// Whether the result that follows a show_view call in the log is a refusal.
+function isRefusedView(events, index) {
+  const { callId } = events[index].data
+  for (const event of events.slice(index + 1)) {
+    if (event.type === 'tool/call' && event.data?.callId === callId) return false
+    if (event.type !== 'tool/result') continue
+    const message = event.data?.message
+    if ((message?.source?.callId ?? message?.toolCallId ?? event.data?.callId) === callId) return isViewRefusal(textOf(message?.content))
+  }
+  return false
 }
 
 export function install(rt) {
@@ -1044,6 +1059,46 @@ export function install(rt) {
     }
     adoptedEngines.add(engine)
   }
+  // Cards that were closed, or already waited, before their time was saved get it from the log
+  // when their chat opens: it is what DSH's own page knows a call by.
+  const timedSessions = new Set()
+  async function timeCards(sessionId) {
+    if (timedSessions.has(sessionId) || rt.readOnly?.() !== undefined) return
+    const waiting = () => [['ask_user', rt.own(state.questions, sessionId)], ['show_view', rt.own(state.views, sessionId)]]
+      .filter(([, card]) => typeof card?.callId === 'string' && card.callTime === undefined && (card.callSessionId ?? sessionId) === sessionId)
+    const untimed = untimedCards(rt.own(state.closedCardSeqs, sessionId))
+    if (untimed.length === 0 && waiting().length === 0) return
+    const found = await rt.observeSession?.(sessionId, ({ events }) => {
+      const list = Array.isArray(events) ? events : []
+      const wanted = new Map(untimed.map(card => [card.seq, card.callId]))
+      return {
+        calls: list.filter(event => event.type === 'tool/call' && wanted.get(event.seq) === event.data?.callId),
+        // A card that does not even tell its number was asked by the last call with its id before it.
+        asked: new Map(waiting().map(([name, card]) => [card.id, list.findLast(event => (
+          event.type === 'tool/call' ? event.data?.callId === card.callId : event.type === 'tool/ptc-dispatch-start' && event.data?.subCallId === card.callId
+        ) && event.data.name === name && (Number.isInteger(card.callSeq) ? event.seq === card.callSeq : event.time <= card.askedAt))])),
+      }
+    }, { projectionMode: 'none' })
+    if (found === undefined) return
+    // A card whose call is not in the log is not looked up again.
+    timedSessions.add(sessionId)
+    const { calls, asked } = found
+    let changed = false
+    for (const [, card] of waiting()) {
+      const event = asked.get(card.id)
+      if (event === undefined) continue
+      card.callTime = event.time
+      // Calls made by a program are known by their time alone.
+      if (event.type === 'tool/call') card.callSeq = event.seq
+      changed = true
+    }
+    const timeOf = new Map(calls.map(event => [event.seq, event.time]))
+    const saved = rt.own(state.closedCardSeqs, sessionId)
+    const timed = untimedCards(saved).filter(({ seq }) => timeOf.has(seq))
+      .flatMap(({ callId, seq, outcome }) => closedCardKeys({ callId, callTime: timeOf.get(seq) }).map(key => [key, outcome]))
+    if (timed.length > 0) state.closedCardSeqs[sessionId] = { ...Object.fromEntries(timed), ...saved }
+    if (changed || timed.length > 0) await rt.save()
+  }
   let offSessionForgotten
   ctx.effect(() => () => {
     offSessionForgotten?.()
@@ -1056,7 +1111,10 @@ export function install(rt) {
     }
     adoptedEngines.clear()
   }, 'ds-bot: Bot compaction')
-  ctx.on('agent/created', ({ agent }) => { adoptCompaction(agent) })
+  ctx.on('agent/created', ({ agent }) => {
+    adoptCompaction(agent)
+    void timeCards(agent?.session?.id).catch(() => {})
+  })
   // Every written answer feeds the per-route prefix-retention evidence that decides
   // when a wakeup counts as cold (see isSessionPrefixWarm).
   ctx.on('session/event', (session, event) => {
@@ -3545,13 +3603,14 @@ export function install(rt) {
   })
 
   function followupPartInput(agent, message, heldSessionId) {
-    const restoreClaim = rt.movePartDeliveryClaim?.(message, agent.id, heldSessionId)
+    const restoreClaim = rt.movePartDeliveryClaim?.(message, agent.id, heldSessionId, { explicitCommit: true })
     try {
       agent.followup(message)
     } catch (error) {
       restoreClaim?.()
       throw error
     }
+    restoreClaim?.commit?.()
   }
 
   // Input for an earlier part goes on in the current one: a browser may still show the
@@ -5953,8 +6012,11 @@ export function install(rt) {
     // The group's own Session never asks the model, so selectRoomSession picks an
     // image-capable route when available; the earlier part's route may no longer be served (#1310).
     if (bot === undefined) await rt.selectRoomSession(freshId, room)
+    const modelAtFreshSelect = bot?.model
+    const effortAtFreshSelect = bot?.effort
     const picked = bot === undefined ? undefined : await freshRoute(bot, session, freshId, intended)
-    if (picked !== undefined && !await selectRoute({ name }, freshId, picked) && job.engine) engineRetry.set(freshId, Date.now() + FOLDER_RETRY_MS)
+    const freshModelApplied = picked === undefined ? true : await selectRoute({ name }, freshId, picked)
+    if (!freshModelApplied && job.engine) engineRetry.set(freshId, Date.now() + FOLDER_RETRY_MS)
     if (bot !== undefined) await rt.applyPermission(bot, freshId, effectiveRoom)
       .catch(error => rt.warn('ds-bot: permission for the fresh part of %s not applied: %s', name, error))
     // The fresh part took several awaits: a Bot or group deleted meanwhile, a member that
@@ -6321,6 +6383,15 @@ export function install(rt) {
           rt.peekImOrigin?.(freshId, job.resumeOrigin)
         } catch (error) {
           rt.warn('ds-bot: IM origin for %s was not carried: %s', name, error)
+        }
+      }
+    }
+    if (bot !== undefined) {
+      const modelDriftedDuringMove = bot.model !== modelAtFreshSelect || bot.effort !== effortAtFreshSelect
+      if (!freshModelApplied || modelDriftedDuringMove) {
+        rt.noteSessionModelRetry?.(bot.id, freshId, true)
+        if (modelDriftedDuringMove) {
+          await rt.retryModel?.(bot.id, freshId).catch(() => {})
         }
       }
     }
@@ -7940,22 +8011,34 @@ export function install(rt) {
           if (typeof args === 'string') { try { args = JSON.parse(args) } catch { args = undefined } }
           args = rt.redactGroupVault?.(partId, args) ?? args
           const callId = event.data?.callId ?? null
-          const closed = callId === null ? undefined : rt.own(rt.own(state.closedCards, partId), callId)
+          const closed = callId === null ? undefined : closedOutcome(state, partId, { callId, callSeq: event.seq, callTime: event.time })
           if (named === 'ask_user') {
-            if (closed !== undefined) items.push({ kind: 'closed', closed, question: { question: String(args?.question ?? ''), ...(args?.detail ? { detail: String(args.detail) } : {}), options: Array.isArray(args?.options) ? args.options : [], multiSelect: args?.multiSelect === true }, callId, time: event.time })
+            const waiting = rt.own(state.questions, partId)
+            // One kept from before its place was saved can be any call with this id that is not closed.
+            const isWaiting = waiting !== undefined && (waiting.callSessionId ?? partId) === partId && waiting.callId === callId
+              && (Number.isInteger(waiting.callSeq) ? waiting.callSeq === event.seq : rt.own(rt.own(state.closedCardSeqs, partId), `${callId}@${event.seq}`) === undefined)
+            if (!isWaiting && closed !== undefined) items.push({ kind: 'closed', closed, question: { question: String(args?.question ?? ''), ...(args?.detail ? { detail: String(args.detail) } : {}), options: Array.isArray(args?.options) ? args.options : [], multiSelect: args?.multiSelect === true }, callId, time: event.time })
             continue
           }
-          const savedResolved = callId === null ? undefined : rt.own(rt.own(state.resolvedViews, partId), callId)
-          const resolved = savedResolved !== undefined
-            ? { shown: savedResolved }
-            : resolveViewInput(args?.title, args?.view, typeof args?.view_id === 'string' && args?.base_revision !== undefined ? viewSnapshots.get(args.view_id.trim()) : undefined)
+          const refused = args?.base_revision !== undefined && isRefusedView(events, eventIndex)
+          const savedResolved = callId === null ? undefined : savedView(rt.own(state.resolvedViews, partId), {
+            turn: event.data?.turn ?? turn, step: event.data?.step, callTime: event.time, viewId: args?.view_id, baseRevision: args?.base_revision, callId,
+            refused,
+          })
+          // The view as this call left it is what a later update builds on, also when the call
+          // draws nothing itself or its card already shows a later update.
+          const vid = typeof args?.view_id === 'string' ? args.view_id.trim() : ''
+          const own = !refused && (savedResolved === undefined || vid !== '')
+            ? resolveViewInput(args?.title, args?.view, vid !== '' && args?.base_revision !== undefined ? viewSnapshots.get(vid) : undefined)
+            : undefined
+          const left = own !== undefined && own.error === undefined ? own : savedResolved ? { shown: savedResolved } : undefined
+          if (vid !== '' && left !== undefined) {
+            viewSnapshots.set(vid, { ...left.shown, revision: (viewSnapshots.get(vid)?.revision ?? 0) + 1, ...(left.source !== undefined ? { source: left.source } : {}) })
+          }
+          if (refused || savedResolved === null) continue
+          const resolved = savedResolved !== undefined ? { shown: savedResolved } : own
           const shown = resolved.error === undefined ? resolved.shown : { error: resolved.error }
           const view = resolved.error === undefined ? resolved.shown.view : normalizeView(args?.view)
-          if (resolved.error === undefined && typeof args?.view_id === 'string' && args.view_id.trim() !== '') {
-            const vid = args.view_id.trim()
-            const prevSnap = viewSnapshots.get(vid)
-            viewSnapshots.set(vid, { ...resolved.shown, revision: (prevSnap?.revision ?? 0) + 1, ...(resolved.source !== undefined ? { source: resolved.source } : {}) })
-          }
           const pendingView = callId === null ? undefined : rt.own(state.views, partId)
           const pendingHasSeq = typeof pendingView?.callSeq === 'number' && Number.isInteger(pendingView.callSeq)
           // Match by exact tool/call event seq + callId so providers that reuse short
@@ -7966,18 +8049,12 @@ export function install(rt) {
             && pendingView.callId === callId
             && pendingHasSeq
             && event.seq === pendingView.callSeq
-          const seqMap = callId === null ? undefined : rt.own(state.closedCardSeqs, partId)
-          const exactClosed = seqMap !== undefined && typeof event.seq === 'number' && Number.isInteger(event.seq)
-            ? rt.own(seqMap, `${callId}@${event.seq}`)
-            : undefined
-          const hasSeqClosedForCall = seqMap !== undefined && Object.keys(seqMap).some(key => key.startsWith(`${callId}@`))
           const legacyPendingSameCall = pendingView !== undefined
             && (pendingView.callSessionId ?? partId) === partId
             && pendingView.callId === callId
             && !pendingHasSeq
-          const closedView = exactClosed !== undefined
-            ? exactClosed
-            : (hasSeqClosedForCall || legacyPendingSameCall ? undefined : closed)
+          const exactClosed = rt.own(rt.own(state.closedCardSeqs, partId), `${callId}@${event.seq}`)
+          const closedView = legacyPendingSameCall ? exactClosed : closed
           if (isPendingView) {
             if (!isHidden(event.data?.turn ?? turn, eventIndex)) {
               stamp(event, { kind: 'view', id: pendingView.id, title: pendingView.title, view: pendingView.view, callId, pending: true, time: event.time })
@@ -10080,10 +10157,127 @@ export function install(rt) {
       await groupNewPartLocks.get(lockKey)
     }
   }
+  const isExplicitMissingCode = error => error?.code === 'session/not-found'
+    || error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND'
+  const isExplicitMissingError = error => isExplicitMissingCode(error)
+    || error?.name === 'SessionPersistenceNotFoundError'
+  const isArchivedInWorkspace = (sessionId) => {
+    try {
+      const archived = serviceOf(ctx, 'workspaceRegistry')?.archivedSessionIds
+      if (typeof archived?.has === 'function') return archived.has(sessionId)
+      if (Array.isArray(archived)) return archived.includes(sessionId)
+      if (typeof archived?.[Symbol.iterator] === 'function') {
+        for (const item of archived) if (item === sessionId) return true
+      }
+      return false
+    } catch {
+      return false
+    }
+  }
+  const isInspectionFailure = rec => rec.status === 'unrepairable'
+    && Array.isArray(rec.violations)
+    && rec.violations.length > 0
+    && rec.violations.every(v => v?.code === 'inspection-error')
+  const isStructuralCorrupt = rec => rec !== undefined
+    && (rec.status === 'repairable' || rec.status === 'unrepairable' || rec.status === 'parse-error')
+    && !isInspectionFailure(rec)
   const isLostGroupSessionError = error => isMissingSessionError(error)
-    || error?.code === 'SESSION_QUERY_CORRUPT_SESSION'
+    || hasExplicitCorruptSessionCode(error)
     || isCorruptSessionError(error)
     || rt.isCorruptSessionError?.(error) === true
+
+  const closeProbeQuietly = (resource) => {
+    try {
+      const result = typeof resource?.dispose === 'function'
+        ? resource.dispose()
+        : (typeof resource?.[Symbol.asyncDispose] === 'function'
+            ? resource[Symbol.asyncDispose]()
+            : resource?.[Symbol.dispose]?.())
+      if (typeof result?.then === 'function') result.catch(() => {})
+    } catch {}
+  }
+
+  // Verify that `sessionId` itself is actually missing or corrupt via live passive
+  // read-only inspection before retiring or replacing it. Never short-circuit on cached
+  // quarantine records, workspace archive membership (which refuses activation while
+  // startup `restoreCurrent()` is still unarchiving a readable session), bare `error.name`,
+  // loose message matches, synthetic `inspection-error` records, or errors thrown for a
+  // different session during startup.
+  async function verifyLostOrCorruptSession(sessionId, resolveError) {
+    const controller = serviceOf(ctx, 'sessionController')
+    const persistence = serviceOf(ctx, 'sessionPersistence')
+    const query = serviceOf(ctx, 'sessionQuery')
+    const hasExistenceVerifier = typeof controller?.events === 'function'
+      || typeof persistence?.stat === 'function'
+      || typeof query?.observeSession === 'function'
+    const hasCorruptionVerifier = typeof controller?.events === 'function'
+      || typeof persistence?.open === 'function'
+      || typeof query?.observeSession === 'function'
+
+    let missing = false
+    if (isMissingSessionError(resolveError)) {
+      if (typeof controller?.events === 'function') {
+        try {
+          await controller.events({ address: { kind: 'session', sessionId }, maxMessages: 1 }, AbortSignal.timeout(4_000))
+          missing = false
+          rt.clearCorruptSession?.(sessionId)
+        } catch (probeError) {
+          missing = !isForeignSessionError(probeError, sessionId)
+            && probeError?.archived !== true
+            && (isExplicitMissingError(probeError)
+              || String(probeError?.message ?? '') === `session "${sessionId}" not found`)
+        }
+      } else if (typeof persistence?.stat === 'function') {
+        try {
+          const stat = await persistence.stat(sessionId)
+          missing = stat === undefined
+        } catch (statError) {
+          missing = !isForeignSessionError(statError, sessionId)
+            && statError?.archived !== true
+            && (statError?.code === 'ENOENT' || isExplicitMissingError(statError))
+        }
+      } else if (typeof query?.observeSession === 'function') {
+        let obs
+        try {
+          obs = await query.observeSession(sessionId, { projectionMode: 'none', signal: AbortSignal.timeout(4_000) })
+          missing = false
+          rt.clearCorruptSession?.(sessionId)
+        } catch (probeError) {
+          missing = !isForeignSessionError(probeError, sessionId)
+            && probeError?.archived !== true
+            && (isExplicitMissingError(probeError)
+              || String(probeError?.message ?? '') === `session "${sessionId}" not found`)
+        } finally {
+          closeProbeQuietly(obs)
+        }
+      } else if (!hasExistenceVerifier
+        && isExplicitMissingCode(resolveError)
+        && resolveError?.archived !== true
+        && !isArchivedInWorkspace(sessionId)
+        && !isForeignSessionError(resolveError, sessionId)) {
+        missing = true
+      }
+    }
+    if (missing) return { missing: true, corrupt: false }
+
+    let corrupt = false
+    const hasExplicitCode = hasExplicitCorruptSessionCode(resolveError)
+    const isPersistenceCorrupt = isPersistenceWrappedCorruptSessionError(resolveError)
+    if (hasExplicitCode
+      || isPersistenceCorrupt
+      || isCorruptSessionError(resolveError)
+      || rt.isCorruptSessionError?.(resolveError) === true) {
+      const confirmed = await rt.inspectCorruptSession?.(sessionId, { bypassCache: true })
+      corrupt = confirmed !== undefined && (confirmed.confirmedByDsh === true || isStructuralCorrupt(confirmed))
+      // Only fall back to trusting an explicit DSH corruption error when the host provides
+      // no parse-capable verifier (`events`, `persistence.open`, or `query.observeSession`)
+      // and the error does not identify a different sessionId, quoted session, or foreign log path.
+      if (!corrupt && !hasCorruptionVerifier && (hasExplicitCode || isPersistenceCorrupt) && !isForeignSessionError(resolveError, sessionId)) {
+        corrupt = true
+      }
+    }
+    return { missing: false, corrupt }
+  }
 
   async function persistGroupNewPartMutation({ isStale, snapshot, apply }) {
     if (isStale()) return { committed: false, stale: true }
@@ -10277,6 +10471,8 @@ export function install(rt) {
           agent = await rt.resolveAgent(targetSid)
         } catch (error) {
           if (!isLostGroupSessionError(error)) throw error
+          const verified = await verifyLostOrCorruptSession(targetSid, error)
+          if (!verified.missing && !verified.corrupt) throw error
           if (memberGone(botId) || room.sessions?.[botId] !== targetSid) {
             skipped.push({ botId, name: bot.name, reason: 'failed' })
             continue
@@ -10291,14 +10487,11 @@ export function install(rt) {
           }
           rt.ensureRoomLog?.(room)
           const anchorSeq = Number.isSafeInteger(room.seq) ? room.seq : 0
-          const isCorrupt = error?.code === 'SESSION_QUERY_CORRUPT_SESSION'
-            || isCorruptSessionError(error)
-            || rt.isCorruptSessionError?.(error) === true
           const retiredSegment = {
             sessionId: targetSid,
             endedAt: Date.now(),
             cleanPart: true,
-            ...(isCorrupt ? { corrupt: true } : { missing: true }),
+            ...(verified.corrupt ? { corrupt: true } : { missing: true }),
           }
           const outcome = await persistGroupNewPartMutation({
             isStale: () => readOnly() || memberGone(botId) || room.sessions?.[botId] !== targetSid || switches.has(targetSid) || rt.isRoomMemberActive?.(room.id, botId) === true,
@@ -10411,7 +10604,7 @@ export function install(rt) {
                 roomId: room.id,
                 archiveOnly: true,
                 since: Date.now(),
-                ...(isCorrupt ? { sourceCorrupt: true } : { missing: true }),
+                ...(verified.corrupt ? { sourceCorrupt: true } : { missing: true }),
               }
             },
           })
@@ -10526,9 +10719,15 @@ export function install(rt) {
     const run = (async () => {
       const lostId = rt.chatOf(bot.id)
       if (switches.has(lostId)) throw Object.assign(new Error('This conversation is already moving to a new part'), { code: 'bot/busy' })
-      let sourceCorrupt = false
+      let resolveFailed = false
+      let resolveError
       try {
         await rt.resolveAgent(lostId)
+      } catch (error) {
+        resolveFailed = true
+        resolveError = error
+      }
+      if (!resolveFailed) {
         if (rt.botOf(bot.id) !== bot || rt.chatOf(bot.id) !== lostId) {
           return { sessionId: rt.chatOf(bot.id), recovered: false }
         }
@@ -10542,12 +10741,9 @@ export function install(rt) {
           }
         }
         return { sessionId: lostId, recovered: false }
-      } catch (error) {
-        sourceCorrupt = error?.code === 'SESSION_QUERY_CORRUPT_SESSION'
-          || isCorruptSessionError(error)
-          || rt.isCorruptSessionError?.(error) === true
-        if (!isMissingSessionError(error) && !sourceCorrupt) throw error
       }
+      const verified = await verifyLostOrCorruptSession(lostId, resolveError)
+      if (!verified.missing && !verified.corrupt) throw resolveError
       if (readOnly()) throw Object.assign(new Error('DS Bot is read-only in this window'), { code: 'bot/read-only' })
       if (rt.botOf(bot.id) !== bot || rt.chatOf(bot.id) !== lostId) {
         return { sessionId: rt.chatOf(bot.id), recovered: false }
@@ -10588,7 +10784,7 @@ export function install(rt) {
       state.switching[lostId] = {
         botId: bot.id,
         missing: true,
-        ...(sourceCorrupt ? { sourceCorrupt: true } : {}),
+        ...(verified.corrupt ? { sourceCorrupt: true } : {}),
         since: Date.now(),
       }
       rt.chatOwners.set(freshId, bot.id)
@@ -10649,7 +10845,13 @@ export function install(rt) {
     }
   }
 
-  Object.assign(rt, { clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, hasHeldPartSwitchingSource, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, removeInboxMessageForMove: removeMessageForMove, cancelIdleCompaction, isSwitchingPart: id => switches.has(id), isSamePartStalledSwitch, hasPendingPartSwitch, isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearPartSwitchBackoff, retryStalledPartSwitches, clearToolHistoryRecovery })
+  // Whether what the Session's running turn draws is kept from the user: a turn another Bot
+  // started, until the user joins it.
+  const isHiddenNow = (sessionId) => {
+    const live = rt.live?.get(sessionId)
+    return live !== undefined && live.userInput !== true && isHiddenBotInputSource(live.info)
+  }
+  Object.assign(rt, { isHiddenNow, clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, hasHeldPartSwitchingSource, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, removeInboxMessageForMove: removeMessageForMove, cancelIdleCompaction, isSwitchingPart: id => switches.has(id), isSamePartStalledSwitch, hasPendingPartSwitch, isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearPartSwitchBackoff, retryStalledPartSwitches, clearToolHistoryRecovery })
 }
 
 export function partsRoutes(rt) {

@@ -415,9 +415,12 @@ export function skillProblem(proposal, { skills, learned, editable, packInherite
   const { action } = proposal
   if (action === 'none') return undefined
   if (action !== 'create' && action !== 'update' && action !== 'retire') return `unknown action ${String(action)}`
+  if (typeof proposal.name !== 'string') return 'the skill name must be a string'
   let name
+  const rawName = proposal.name.trim()
+  const existingSkill = Object.hasOwn(skills, rawName) ? skills[rawName] : undefined
   try {
-    name = validateCapabilityName(proposal.name)
+    name = validateCapabilityName(rawName, undefined, { allowExisting: (action === 'update' || action === 'retire') && existingSkill?.kind === 'skill' })
   } catch (error) {
     return error.message
   }
@@ -1741,14 +1744,16 @@ export function install(rt) {
   }
   ctx.on?.('workspace/session-archived', ({ sessionId }) => {
     if (typeof sessionId !== 'string') return
+    if (rt.isSessionReleaseDeferred?.(sessionId) === true) return
     started.delete(sessionId)
     noted.delete(sessionId)
     forgetSessionCursors(sessionId)
   })
-  rt.onSessionReleased?.((id) => {
+  rt.onSessionReleased?.((id, { reason } = {}) => {
     started.delete(id)
     noted.delete(id)
-  })
+    if (reason !== 'idle-unload') forgetSessionCursors(id)
+  }, { includeActiveOwnerOnArchive: true })
 
   // The user's answer to a card. Serialized per proposal id so double-clicks or
   // concurrent windows cannot run applySkill / applyAgents twice for the same proposal.
