@@ -908,6 +908,7 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
   return h('div', {
     ref: chatRef,
     className: isClassic ? 'dsb-chat dsb-classic-chat' : 'dsb-chat',
+    'data-bt-session': activeSessionId || undefined,
     'data-classic': isClassic ? '' : undefined,
     'data-bt-room': isRoom ? '' : undefined,
     'data-dragging': dragging || undefined,

@@ -337,3 +337,177 @@ test('resolveCredential uses atomic resolved.source and never lets a concurrent 
     assert.equal(raced.fetchCalls.length, 0)
   }
 })
+
+test('GOOGLE_GEMINI_BASE_URL in any launchEnvironment layer blocks env/project-env/user-env Gemini credentials while allowing file credentials', async () => {
+  for (const [source, layers] of [
+    ['env', { process: { GOOGLE_GEMINI_BASE_URL: GATEWAY_BASE } }],
+    ['project-env', { project: { GOOGLE_GEMINI_BASE_URL: GATEWAY_BASE } }],
+    ['user-env', { user: { GOOGLE_GEMINI_BASE_URL: GATEWAY_BASE } }],
+  ]) {
+    const blocked = makeRoutes('gemini', { source, layers })
+    const status = await blocked.routes['live-realtime-status'].handler({})
+    assert.equal(status.providers.gemini.configured, false, `GOOGLE_GEMINI_BASE_URL must block ${source}`)
+    await assert.rejects(
+      blocked.routes['live-realtime-session'].handler({ body: { provider: 'gemini' } }),
+      error => error?.code === 'bot/unavailable',
+    )
+    assert.equal(blocked.fetchCalls.length, 0)
+
+    const stored = makeRoutes('gemini', { source: 'file', layers })
+    assert.equal((await stored.routes['live-realtime-status'].handler({})).providers.gemini.configured, true)
+  }
+})
+
+test('cross-provider isolation respects effective endpoint precedence and keeps official stored file credentials usable when only fallback env refs overlap', async () => {
+  const makeMultiProviderRoutes = ({ providers, settingsValue = {}, source = 'file', layers = {} }) => {
+    const launchEnvironment = createLaunchEnvironmentSnapshot([
+      { source: 'process', values: layers.process ?? {} },
+      { source: 'project-env', values: layers.project ?? {} },
+      { source: 'user-env', values: layers.user ?? {} },
+    ])
+    const fetchCalls = []
+    const rt = {
+      ctx: {
+        llm: { listConfigurableProviders: () => providers },
+        get: (name) => {
+          if (name === 'credentials') {
+            return {
+              describe: async ref => (ref === 'OPENAI_API_KEY' ? { configured: true, source } : { configured: false }),
+              resolve: async ref => (ref === 'OPENAI_API_KEY' ? { value: 'sk-official-openai', source } : undefined),
+            }
+          }
+          if (name === 'settings') return { describe: () => [{ ns: 'llm', value: settingsValue }] }
+          if (name === 'launchEnvironment') return launchEnvironment
+          return undefined
+        },
+      },
+      botOf: () => ({ id: 'b1', name: 'Coder' }),
+      selfOf: id => id,
+      load: async () => {},
+    }
+    const routes = liveVoiceRoutes(rt, {
+      fetchImpl: async (url, init) => {
+        fetchCalls.push({ url, init })
+        return { ok: true, status: 200, json: async () => ({ client_secret: { value: 'eph-openai' } }) }
+      },
+    })
+    return { routes, fetchCalls }
+  }
+
+  const baseProviders = [
+    { provider: 'openai', settingsNs: 'llm', settingsPath: ['openai'] },
+    {
+      provider: 'third-party-proxy',
+      settingsNs: 'llm',
+      settingsPath: ['thirdParty'],
+      nativeAuth: { env: ['OPENAI_API_KEY'] },
+      defaultApiKeyEnv: 'OPENAI_API_KEY',
+      defaultBaseURL: 'https://third-party.example/v1',
+    },
+  ]
+
+  // 1. Official openai profile + stored 'file' credential stays USABLE even when a third-party
+  //    adapter declares fallback nativeAuth.env/defaultApiKeyEnv with a non-official defaultBaseURL.
+  const fileAllowed = makeMultiProviderRoutes({
+    providers: baseProviders,
+    settingsValue: { openai: { baseURL: 'https://api.openai.com/v1' } },
+    source: 'file',
+  })
+  assert.equal((await fileAllowed.routes['live-realtime-status'].handler({})).providers.openai.configured, true)
+  await fileAllowed.routes['live-realtime-session'].handler({ body: { provider: 'openai' } })
+  assert.equal(fileAllowed.fetchCalls.length, 1)
+
+  //    Meanwhile env-sourced OPENAI_API_KEY IS still blocked under the same configuration.
+  for (const envSource of ['env', 'project-env', 'user-env']) {
+    const envBlocked = makeMultiProviderRoutes({
+      providers: baseProviders,
+      settingsValue: { openai: { baseURL: 'https://api.openai.com/v1' } },
+      source: envSource,
+    })
+    assert.equal((await envBlocked.routes['live-realtime-status'].handler({})).providers.openai.configured, false, `${envSource} must stay blocked`)
+  }
+
+  // 2. When profile.baseURL overrides defaultBaseURL to the official origin (or profile.apiKeyEnv
+  //    overrides fallback env ref), neither file nor env credentials are blocked.
+  const overriddenBase = makeMultiProviderRoutes({
+    providers: baseProviders,
+    settingsValue: {
+      openai: { baseURL: 'https://api.openai.com/v1' },
+      thirdParty: { baseURL: 'https://api.openai.com/v1' },
+    },
+    source: 'env',
+  })
+  assert.equal((await overriddenBase.routes['live-realtime-status'].handler({})).providers.openai.configured, true)
+
+  const overriddenRef = makeMultiProviderRoutes({
+    providers: baseProviders,
+    settingsValue: {
+      openai: { baseURL: 'https://api.openai.com/v1' },
+      thirdParty: { apiKeyEnv: 'DEDICATED_PROXY_KEY' },
+    },
+    source: 'env',
+  })
+  assert.equal((await overriddenRef.routes['live-realtime-status'].handler({})).providers.openai.configured, true)
+
+  // 3. Explicit profile.apiKeyEnv pointing a third-party gateway at OPENAI_API_KEY STILL blocks
+  //    even persistent 'file' credentials.
+  const explicitBlocked = makeMultiProviderRoutes({
+    providers: baseProviders,
+    settingsValue: {
+      openai: { baseURL: 'https://api.openai.com/v1' },
+      thirdParty: { apiKeyEnv: 'OPENAI_API_KEY', baseURL: 'https://third-party.example/v1' },
+    },
+    source: 'file',
+  })
+  assert.equal((await explicitBlocked.routes['live-realtime-status'].handler({})).providers.openai.configured, false)
+  await assert.rejects(
+    explicitBlocked.routes['live-realtime-session'].handler({ body: { provider: 'openai' } }),
+    error => error?.code === 'bot/unavailable',
+  )
+  assert.equal(explicitBlocked.fetchCalls.length, 0)
+
+  // 4. Bare default 'openai' catalog entry with NO configured Settings profile (`profile === undefined`)
+  //    must NOT claim official ownership: a non-official provider sharing defaultApiKeyEnv/nativeAuth.env
+  //    MUST fail closed across ALL credential sources (including persistent 'file').
+  const bareDefaultBlocked = makeMultiProviderRoutes({
+    providers: baseProviders,
+    settingsValue: {},
+    source: 'file',
+  })
+  assert.equal((await bareDefaultBlocked.routes['live-realtime-status'].handler({})).providers.openai.configured, false)
+  await assert.rejects(
+    bareDefaultBlocked.routes['live-realtime-session'].handler({ body: { provider: 'openai' } }),
+    error => error?.code === 'bot/unavailable',
+  )
+  assert.equal(bareDefaultBlocked.fetchCalls.length, 0)
+
+  //    Whereas an explicitly configured official 'openai' profile (even with default official baseURL)
+  //    still keeps persistent 'file' credentials usable while blocking env-sourced ones.
+  const configuredDefaultProfile = makeMultiProviderRoutes({
+    providers: baseProviders,
+    settingsValue: { openai: {} },
+    source: 'file',
+  })
+  assert.equal((await configuredDefaultProfile.routes['live-realtime-status'].handler({})).providers.openai.configured, true)
+  await configuredDefaultProfile.routes['live-realtime-session'].handler({ body: { provider: 'openai' } })
+  assert.equal(configuredDefaultProfile.fetchCalls.length, 1)
+})
+
+test('liveVoiceRoutes accepts canonical models/ Gemini Live custom model overrides and normalizes bare names', async () => {
+  const { routes } = makeRoutes('gemini', { source: 'file', layers: {} })
+
+  const withPrefix = await routes['live-realtime-session'].handler({
+    body: { provider: 'gemini', model: 'models/gemini-2.5-flash-native-audio-preview-09-2025' },
+  })
+  assert.equal(withPrefix.model, 'models/gemini-2.5-flash-native-audio-preview-09-2025')
+
+  const bareName = await routes['live-realtime-session'].handler({
+    body: { provider: 'gemini', model: 'gemini-2.5-flash-native-audio-preview-09-2025' },
+  })
+  assert.equal(bareName.model, 'models/gemini-2.5-flash-native-audio-preview-09-2025')
+
+  const invalidTraversal = await routes['live-realtime-session'].handler({
+    body: { provider: 'gemini', model: 'models/../secret' },
+  })
+  assert.equal(invalidTraversal.model, 'models/gemini-2.5-flash-native-audio-preview-12-2025')
+})

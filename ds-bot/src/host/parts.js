@@ -51,6 +51,7 @@ import { isRelayToolCall } from './room-message.js'
 import { onAgentRequestFailure, serviceOf } from './services.js'
 import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, stripReasoning, textOf } from './text.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
+import { stripLiveVoiceHeader } from '../shared/live-voice-header.js'
 import { isViewRefusal, savedView } from '../shared/view-in-place.js'
 import { closedCardKeys, closedOutcome, untimedCards } from '../shared/closed-cards.js'
 import { pageThinkingMs } from './thinking.js'
@@ -8086,7 +8087,11 @@ export function install(rt) {
           // the result event's seq, which the chat keys a post's anchor by.
           const item = { time: time ?? reply.time ?? event.time }
           if (turn !== undefined) item.turn = turn
-          if (reply.kind === 'user') items.push({ kind: 'user', text: safeText(reply.text), ...(reply.mentionRefs === undefined ? {} : { mentionRefs: reply.mentionRefs }), ...(reply.via ? { via: reply.via } : {}), ...item })
+          if (reply.kind === 'user') {
+            const raw = String(reply.text ?? '')
+            const text = safeText(stripLiveVoiceHeader(raw))
+            items.push({ kind: 'user', text, ...(reply.mentionRefs === undefined || text !== raw ? {} : { mentionRefs: reply.mentionRefs }), ...(reply.via ? { via: reply.via } : {}), ...item })
+          }
           else if (reply.kind === undefined) {
             const messageId = Number.isInteger(reply.roomSeq) ? `line:${reply.roomSeq}` : undefined
             const messageIds = roomSeqs.length > 1 ? roomSeqs.map(seq => `line:${seq}`) : undefined
@@ -8132,7 +8137,7 @@ export function install(rt) {
         const requestId = typeof source.rpcId === 'string' ? source.rpcId.trim() : ''
         const mentionRefs = rt.sessionMentionRefs?.(partId, event.seq)
         const raw = textOf(content)
-        const text = safeText(raw)
+        const text = safeText(stripLiveVoiceHeader(raw))
         stamp(event, { kind: 'user', text, ...(mentionRefs === undefined || text !== raw ? {} : { mentionRefs }), ...(images > 0 ? { images } : {}), ...(imageRefs.length > 0 ? { imageRefs } : {}), ...(fileRefs.length > 0 ? { fileRefs } : {}), ...(via ? { via } : requestId !== '' ? { requestId } : {}), time: event.time })
       } else if (source?.kind === REPLY_KIND) {
         const text = textOf(event.data.content)
@@ -8697,7 +8702,7 @@ export function install(rt) {
     if (botId === undefined) return undefined
     return rt.chatOf?.(botId) === sessionId ? botId : undefined
   }
-  const previewText = item => String(item.text || item.title || item.texts?.join(' ') || (Array.isArray(item.presented) ? item.presented.map(file => presentedFileName(file.path)).join(', ') : '') || (Array.isArray(item.files) ? item.files.map(file => file.name).filter(Boolean).join(', ') : '')).replace(/\s+/g, ' ').trim()
+  const previewText = item => String(stripLiveVoiceHeader(item.text || '') || item.title || item.texts?.join(' ') || (Array.isArray(item.presented) ? item.presented.map(file => presentedFileName(file.path)).join(', ') : '') || (Array.isArray(item.files) ? item.files.map(file => file.name).filter(Boolean).join(', ') : '')).replace(/\s+/g, ' ').trim()
   const isBotReplyItem = item => item.kind === 'bot' || (item.kind === 'view' && item.pending !== true)
   const positiveTurn = value => (typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : undefined)
   const nonNegativeNumber = value => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined)

@@ -1418,6 +1418,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
   const openFile = (path) => actions.openSideApp(pane.id, { v: 1, app: 'reader', workspaceTag: fileTab.workspaceTag, displayPath: path, sessionId: fileTab.sessionId })
   return h('aside', {
     ref: root, className: 'bt-panel', 'data-view': view,
+    'data-bt-subject': pane.id || undefined,
     'aria-label': viewLabel,
     'data-leaving': leaving || undefined, 'aria-hidden': leaving || covered || undefined, 'data-settling': settling || undefined,
     'data-instant': instant || undefined, 'data-dragging': dragging || undefined, 'data-overlay': overlay || undefined, style: { '--bt-panel-w': `${panelWidth}px` },

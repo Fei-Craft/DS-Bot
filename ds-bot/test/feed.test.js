@@ -165,7 +165,7 @@ for (const scenario of ['chunk', 'start', 'end']) {
     assert.equal((await next()).event, 'hello')
     if (scenario !== 'end') {
       const target = { botId: 'm1', sessionId: 'm1c', attemptId: 'gap' }
-      assert.deepEqual(await next(), { event: 'stream', data: { ...target, phase: 'start' } })
+      assert.deepEqual(await next(), { event: 'stream', data: { ...target, phase: 'start', turn: 8 } })
       assert.deepEqual(await next(), { event: 'stream', data: { ...target, text: scenario === 'chunk' ? 'BeforeGap' : 'Gap' } })
     }
     t.mock.timers.tick(6_000)
@@ -185,19 +185,19 @@ for (const outcome of [{ kind: 'committed', eventType: 'assistant/message', seq:
     const first = await connect()
     assert.equal((await first()).event, 'hello')
     emit({ type: 'start', turn: 8 })
-    assert.deepEqual(await first(), { event: 'stream', data: { ...target, phase: 'start' } })
+    assert.deepEqual(await first(), { event: 'stream', data: { ...target, phase: 'start', turn: 8 } })
     emit({ type: 'chunk', chunk: { type: 'text-delta', text: 'Before' } })
     assert.deepEqual(await first(), { event: 'stream', data: { ...target, text: 'Before' } })
     t.mock.timers.tick(6_000)
     assert.equal(await first(), undefined)
     const second = await connect()
     assert.equal((await second()).event, 'hello')
-    assert.deepEqual(await second(), { event: 'stream', data: { ...target, phase: 'start' } })
+    assert.deepEqual(await second(), { event: 'stream', data: { ...target, phase: 'start', turn: 8 } })
     assert.deepEqual(await second(), { event: 'stream', data: { ...target, text: 'Before' } })
     emit({ type: 'chunk', chunk: { type: 'text-delta', text: 'After' } })
     assert.deepEqual(await second(), { event: 'stream', data: { ...target, text: 'After' } })
     emit({ type: 'end', outcome })
-    assert.deepEqual(await second(), { event: 'stream', data: { ...target, phase: 'end' } })
+    assert.deepEqual(await second(), { event: 'stream', data: { ...target, phase: 'end', turn: 8 } })
     emit({ type: 'chunk', chunk: { type: 'text-delta', text: 'Late' } })
     emit({ type: 'end', outcome })
     // A terminal frame without any connected client must also release its attempt.
@@ -233,14 +233,14 @@ for (const [dropped, event] of [
     assert.equal((await next()).event, 'hello')
     emit({ type: 'start', turn: 8 })
     emit({ type: 'chunk', chunk: { type: 'text-delta', text: 'Half a reply' } })
-    assert.deepEqual(await next(), { event: 'stream', data: { ...target, phase: 'start' } })
+    assert.deepEqual(await next(), { event: 'stream', data: { ...target, phase: 'start', turn: 8 } })
     assert.deepEqual(await next(), { event: 'stream', data: { ...target, text: 'Half a reply' } })
     // The turn ends without its own `end` frame, so the attempt goes away with the agent.
     // Every module that listens to the event hears it, as a real emit does.
     for (const listener of ctx.listeners.get(event.name) ?? []) {
       try { listener({ agent, ...event.payload }) } catch { /* another module needs services this bench lacks */ }
     }
-    assert.deepEqual(await next(), { event: 'stream', data: { ...target, phase: 'end' } })
+    assert.deepEqual(await next(), { event: 'stream', data: { ...target, phase: 'end', turn: 8 } })
     // Nothing is left of it: a late frame is not streamed, and a new connection replays nothing.
     emit({ type: 'chunk', chunk: { type: 'text-delta', text: 'Late' } })
     emit({ type: 'end', outcome: { kind: 'abandoned' } })
@@ -264,13 +264,13 @@ test('a stalled attempt evicted by its deadline tells the feed it ended', async 
   const target = { botId: 'm1', sessionId: 'm1c', attemptId: 'stalled' }
   onStream({ agent, frame: { type: 'start', attemptId: 'stalled', turn: 8 } })
   onStream({ agent, frame: { type: 'chunk', attemptId: 'stalled', chunk: { type: 'text-delta', text: 'Half' } } })
-  assert.deepEqual(await next(), { event: 'stream', data: { ...target, phase: 'start' } })
+  assert.deepEqual(await next(), { event: 'stream', data: { ...target, phase: 'start', turn: 8 } })
   assert.deepEqual(await next(), { event: 'stream', data: { ...target, text: 'Half' } })
   // Its `end` frame never comes; the next attempt's start evicts it once its deadline passes.
   t.mock.timers.tick(5 * 60_000 + 1)
   onStream({ agent, frame: { type: 'start', attemptId: 'fresh', turn: 9 } })
-  assert.deepEqual(await next(), { event: 'stream', data: { ...target, phase: 'end' } })
-  assert.deepEqual(await next(), { event: 'stream', data: { botId: 'm1', sessionId: 'm1c', attemptId: 'fresh', phase: 'start' } })
+  assert.deepEqual(await next(), { event: 'stream', data: { ...target, phase: 'end', turn: 8 } })
+  assert.deepEqual(await next(), { event: 'stream', data: { botId: 'm1', sessionId: 'm1c', attemptId: 'fresh', phase: 'start', turn: 9 } })
 })
 
 test('a fresh connection takes its cursor after the eviction it triggered, so a resume replays no stale end', async (t) => {
@@ -298,7 +298,7 @@ test('a fresh connection takes its cursor after the eviction it triggered, so a 
   assert.equal(hello.data.resumed, false)
   const told = await watcher()
   assert.equal(told.event, 'stream')
-  assert.deepEqual(told.data, { botId: 'm1', sessionId: 'm1c', attemptId: 'stale', phase: 'end' })
+  assert.deepEqual(told.data, { botId: 'm1', sessionId: 'm1c', attemptId: 'stale', phase: 'end', turn: 8 })
   // Resuming from that hello must not replay the `end` frame the eviction published.
   const resumed = await connect({ 'last-event-id': hello.id })
   const again = await resumed()
@@ -375,10 +375,10 @@ test('the live feed tells a window about saves, new chat entries and the reply b
   onStream({ agent, frame: { type: 'end', attemptId: 'a1' } })
   onStream({ agent, frame: { type: 'end', attemptId: 'a7' } })
   const target = { botId: 'm1', sessionId: 'm1c', attemptId: 'a1' }
-  assert.deepEqual(await next(), { event: 'stream', data: { ...target, phase: 'start' } })
+  assert.deepEqual(await next(), { event: 'stream', data: { ...target, phase: 'start', turn: 8 } })
   assert.deepEqual(await next(), { event: 'stream', data: { ...target, text: 'Hi ' } })
   assert.deepEqual(await next(), { event: 'stream', data: { ...target, text: 'there' } })
-  assert.deepEqual(await next(), { event: 'stream', data: { ...target, phase: 'end' } })
+  assert.deepEqual(await next(), { event: 'stream', data: { ...target, phase: 'end', turn: 8 } })
 
   // Status changes in a burst come as one notice.
   for (const id of ['b2', 'm1c', 'b2']) emitAgentEvent(ctx, 'agent/status', { agent: { id }, status: 'running' })
@@ -803,4 +803,239 @@ test('HTTP feed stamps per-seq block ordinal on multi-block messages including i
       ['message', 'bot', 42, 2, 'Ready'],
     ],
   )
+})
+
+test('HTTP feed correlates attemptId onto settled bot messages across steer user/message races without mis-tagging later non-streamed replies', async (t) => {
+  const { ctx, call, stop, routes } = start()
+  t.after(stop)
+  await call('state')
+  const abort = new AbortController()
+  t.after(() => abort.abort())
+  const response = await routes['/api/bot/feed'].fetch(new Request('http://localhost/api/bot/feed', { signal: abort.signal }))
+  const next = reader(response)
+  assert.equal((await next()).event, 'hello')
+
+  const agent = { id: 'm1c' }
+  // 1. Attempt A starts & ends with committed outcome.seq BEFORE steer user/message commits,
+  //    then Attempt A's settled assistant/message arrives AFTER the steer user/message.
+  //    Also verify `turn` and `step` are forwarded on stream start/end events and snapshot replays.
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-a', turn: 10, step: 1 } })
+  const startA = await next()
+  assert.deepEqual(startA, { event: 'stream', data: { botId: 'm1', sessionId: 'm1c', attemptId: 'att-a', phase: 'start', turn: 10, step: 1 } })
+  // Reconnecting mid-attempt replays `turn` and `step` on snapshot start frame.
+  const snapAbort = new AbortController()
+  const snapReader = reader(await routes['/api/bot/feed'].fetch(new Request('http://localhost/api/bot/feed', { signal: snapAbort.signal })))
+  assert.equal((await snapReader()).event, 'hello')
+  assert.deepEqual(await snapReader(), { event: 'stream', data: { botId: 'm1', sessionId: 'm1c', attemptId: 'att-a', phase: 'start', turn: 10, step: 1 } })
+  snapAbort.abort()
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-a', outcome: { kind: 'committed', eventType: 'assistant/message', seq: 99 } } })
+  const endA = await next()
+  assert.deepEqual(endA, { event: 'stream', data: { botId: 'm1', sessionId: 'm1c', attemptId: 'att-a', phase: 'end', turn: 10, step: 1 } })
+  emitSessionEvent(ctx, { id: 'm1c' }, { ...userMessage('steer to B', 100), seq: 100 })
+  const steerUser = await next()
+  assert.equal(steerUser.event, 'message')
+  assert.equal(steerUser.data.item.kind, 'user')
+  assert.equal(steerUser.data.item.attemptId, undefined)
+
+  emitSessionEvent(ctx, { id: 'm1c' }, {
+    type: 'assistant/message',
+    seq: 99,
+    time: 101,
+    data: { turn: 10, step: 1, message: { content: [{ type: 'text', text: 'Stale reply A' }] } },
+  })
+  const staleA = await next()
+  assert.equal(staleA.event, 'message')
+  assert.equal(staleA.data.item.kind, 'bot')
+  assert.equal(staleA.data.item.attemptId, 'att-a')
+
+  // 2. Uncommitted stream ends (failed / cancelled / aborted outcomes AND agent/status: 'idle'
+  //    dropWriting without outcome) followed by a same-turn user/message + non-streamed same-turn
+  //    assistant/message MUST NOT misattribute the retired prior attemptId.
+  for (const [idx, kind] of ['failed', 'cancelled', 'aborted'].entries()) {
+    const attemptId = `att-${kind}`
+    const turn = 11 + idx
+    const baseSeq = 110 + idx * 10
+    emitStream(ctx, { agent, frame: { type: 'start', attemptId, turn, step: 1 } })
+    assert.equal((await next()).data.phase, 'start')
+    emitStream(ctx, { agent, frame: { type: 'end', attemptId, outcome: { kind } } })
+    assert.equal((await next()).data.phase, 'end')
+    emitSessionEvent(ctx, { id: 'm1c' }, { ...userMessage(`steer-${kind}`, baseSeq), seq: baseSeq })
+    assert.equal((await next()).data.item.kind, 'user')
+    emitSessionEvent(ctx, { id: 'm1c' }, {
+      type: 'assistant/message',
+      seq: baseSeq + 1,
+      time: baseSeq + 1,
+      data: { turn, step: 1, message: { content: [{ type: 'text', text: `Post-steer reply after ${kind}` }] } },
+    })
+    const postSteer = await next()
+    assert.equal(postSteer.data.item.kind, 'bot')
+    assert.equal(postSteer.data.item.attemptId, undefined, `outcome ${kind} must not tag post-steer same-turn reply`)
+  }
+
+  // Same-turn dropWriting (agent/status: 'idle' without end outcome) followed by same-turn user/message
+  // + same-turn assistant/message also must NOT inherit the retired attemptId (afterUserMessage blocks fallback).
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-drop', turn: 15, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitAgentEvent(ctx, 'agent/status', { agent, status: 'idle' })
+  assert.deepEqual(await next(), { event: 'stream', data: { botId: 'm1', sessionId: 'm1c', attemptId: 'att-drop', phase: 'end', turn: 15, step: 1 } })
+  emitSessionEvent(ctx, { id: 'm1c' }, { ...userMessage('steer-after-drop', 150), seq: 150 })
+  assert.equal((await next()).data.item.kind, 'user')
+  emitSessionEvent(ctx, { id: 'm1c' }, {
+    type: 'assistant/message',
+    seq: 151,
+    time: 151,
+    data: { turn: 15, step: 1, message: { content: [{ type: 'text', text: 'Same-turn reply after drop' }] } },
+  })
+  const afterDrop = await next()
+  assert.equal(afterDrop.data.item.kind, 'bot')
+  assert.equal(afterDrop.data.item.attemptId, undefined, 'ended attempt without committedSeq must not claim post-user message in same turn')
+
+  // 3. Abandoned attempt followed by steer user/message + non-streamed reply MUST NOT inherit abandoned attemptId.
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-abandoned', turn: 16, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-abandoned', outcome: { kind: 'abandoned' } } })
+  assert.equal((await next()).data.phase, 'end')
+  emitSessionEvent(ctx, { id: 'm1c' }, { ...userMessage('fresh question', 160), seq: 160 })
+  assert.equal((await next()).data.item.kind, 'user')
+  emitSessionEvent(ctx, { id: 'm1c' }, {
+    type: 'assistant/message',
+    seq: 161,
+    time: 161,
+    data: { turn: 17, step: 1, message: { content: [{ type: 'text', text: 'Non-streamed answer' }] } },
+  })
+  const freshReply = await next()
+  assert.equal(freshReply.data.item.kind, 'bot')
+  assert.equal(freshReply.data.item.attemptId, undefined)
+
+  // 4. R6 P1-1: Overlapping active attempts in `writing` MUST fail closed (attemptId: undefined)
+  //    when compatible/ambiguous instead of misattributing A's settled message to newest B,
+  //    while distinct (turn, step) or exact committedSeq still resolves unambiguously.
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-ov-a', turn: 20, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-ov-b', turn: 20, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitSessionEvent(ctx, { id: 'm1c' }, {
+    type: 'assistant/message',
+    seq: 201,
+    time: 201,
+    data: { turn: 20, step: 1, message: { content: [{ type: 'text', text: 'Ambiguous overlap A' }] } },
+  })
+  const ambigOverlap = await next()
+  assert.equal(ambigOverlap.data.item.kind, 'bot')
+  assert.equal(ambigOverlap.data.item.attemptId, undefined, 'overlapping compatible active attempts must not guess newest attempt B')
+  assert.equal(ambigOverlap.data.item.turn, 20)
+  assert.equal(ambigOverlap.data.item.step, 1)
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-ov-a', outcome: { kind: 'abandoned' } } })
+  assert.equal((await next()).data.phase, 'end')
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-ov-b', outcome: { kind: 'abandoned' } } })
+  assert.equal((await next()).data.phase, 'end')
+
+  // Distinct (turn, step) across overlapping active attempts resolves unambiguously to A.
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-step-a', turn: 21, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-step-b', turn: 21, step: 2 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitSessionEvent(ctx, { id: 'm1c' }, {
+    type: 'assistant/message',
+    seq: 211,
+    time: 211,
+    data: { turn: 21, step: 1, message: { content: [{ type: 'text', text: 'Distinct step A' }] } },
+  })
+  const distinctA = await next()
+  assert.equal(distinctA.data.item.attemptId, 'att-step-a')
+  assert.equal(distinctA.data.item.step, 1)
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-step-a', outcome: { kind: 'committed', eventType: 'assistant/message', seq: 211 } } })
+  assert.equal((await next()).data.phase, 'end')
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-step-b', outcome: { kind: 'abandoned' } } })
+  assert.equal((await next()).data.phase, 'end')
+
+  // Uncommitted ended attempt A + overlapping active attempt B (same turn/step, no user/message between) -> ambiguous!
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-end-a', turn: 22, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-end-a' } })
+  assert.equal((await next()).data.phase, 'end')
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-act-b', turn: 22, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitSessionEvent(ctx, { id: 'm1c' }, {
+    type: 'assistant/message',
+    seq: 221,
+    time: 221,
+    data: { turn: 22, step: 1, message: { content: [{ type: 'text', text: 'Ambiguous ended+active' }] } },
+  })
+  const ambigEndedActive = await next()
+  assert.equal(ambigEndedActive.data.item.attemptId, undefined, 'ended uncommitted A + active B must fail closed instead of guessing B')
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-act-b', outcome: { kind: 'abandoned' } } })
+  assert.equal((await next()).data.phase, 'end')
+
+  // Exact committedSeq on ended attempt A STILL resolves to A even while B is active in writing.
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-cseq-a', turn: 23, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-cseq-a', outcome: { kind: 'committed', eventType: 'assistant/message', seq: 231 } } })
+  assert.equal((await next()).data.phase, 'end')
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-cseq-b', turn: 23, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitSessionEvent(ctx, { id: 'm1c' }, {
+    type: 'assistant/message',
+    seq: 231,
+    time: 231,
+    data: { turn: 23, step: 1, message: { content: [{ type: 'text', text: 'Exact committedSeq A' }] } },
+  })
+  const exactSeqA = await next()
+  assert.equal(exactSeqA.data.item.attemptId, 'att-cseq-a')
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-cseq-b', outcome: { kind: 'abandoned' } } })
+  assert.equal((await next()).data.phase, 'end')
+
+  // 5. Steer user/message arriving BEFORE an in-flight stream ends via dropWriting/end without
+  //    committedSeq MUST mark the recorded ended attempt as afterUserMessage=true so a subsequent
+  //    same-(turn, step) non-streamed reply is NOT mis-tagged with the stale attemptId, while an
+  //    explicit committedSeq match still resolves cleanly.
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-pre-user', turn: 24, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitSessionEvent(ctx, { id: 'm1c' }, { ...userMessage('steer while writing', 240), seq: 240 })
+  assert.equal((await next()).data.item.kind, 'user')
+  emitAgentEvent(ctx, 'agent/status', { agent, status: 'idle' })
+  assert.deepEqual(await next(), { event: 'stream', data: { botId: 'm1', sessionId: 'm1c', attemptId: 'att-pre-user', phase: 'end', turn: 24, step: 1 } })
+  emitSessionEvent(ctx, { id: 'm1c' }, {
+    type: 'assistant/message',
+    seq: 241,
+    time: 241,
+    data: { turn: 24, step: 1, message: { content: [{ type: 'text', text: 'Post-steer reply after pre-end user message' }] } },
+  })
+  const postPreUser = await next()
+  assert.equal(postPreUser.data.item.kind, 'bot')
+  assert.equal(postPreUser.data.item.attemptId, undefined, 'attempt ended after user/message must not tag subsequent non-streamed reply')
+
+  // Committed outcome.seq STILL matches even when user/message arrived before stream end.
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-pre-user-committed', turn: 25, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitSessionEvent(ctx, { id: 'm1c' }, { ...userMessage('steer before committed end', 250), seq: 250 })
+  assert.equal((await next()).data.item.kind, 'user')
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-pre-user-committed', outcome: { kind: 'committed', eventType: 'assistant/message', seq: 249 } } })
+  assert.equal((await next()).data.phase, 'end')
+  emitSessionEvent(ctx, { id: 'm1c' }, {
+    type: 'assistant/message',
+    seq: 249,
+    time: 251,
+    data: { turn: 25, step: 1, message: { content: [{ type: 'text', text: 'Late committed pre-steer reply' }] } },
+  })
+  const lateCommitted = await next()
+  assert.equal(lateCommitted.data.item.attemptId, 'att-pre-user-committed')
+
+  // 6. Active `writing` entry marked `afterUserMessage: true` by a steer/user message BEFORE
+  //    stream end MUST NOT claim a subsequent turnless or same-turn assistant/message (fail closed).
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-active-pre-user', turn: 26, step: 1 } })
+  assert.equal((await next()).data.phase, 'start')
+  emitSessionEvent(ctx, { id: 'm1c' }, { ...userMessage('steer while still active', 260), seq: 260 })
+  assert.equal((await next()).data.item.kind, 'user')
+  emitSessionEvent(ctx, { id: 'm1c' }, {
+    type: 'assistant/message',
+    seq: 261,
+    time: 261,
+    data: { message: { content: [{ type: 'text', text: 'Turnless post-steer reply while old stream is still open' }] } },
+  })
+  const postSteerActive = await next()
+  assert.equal(postSteerActive.data.item.kind, 'bot')
+  assert.equal(postSteerActive.data.item.attemptId, undefined, 'active writing entry after user/message must not claim subsequent bot message')
+  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-active-pre-user', outcome: { kind: 'abandoned' } } })
+  assert.equal((await next()).data.phase, 'end')
 })

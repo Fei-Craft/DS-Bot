@@ -16,7 +16,7 @@ import { fetchChatImageEntry, originalImageCache, photoFromCachedImage, previewI
 import { formatBytes } from '../../team/upload.ts'
 import { ViewBlueprintBody, ViewCard } from './view.tsx'
 import { viewHasControls } from './inline-views.ts'
-import { handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, settledViewReplies, stripLongNote, type RelayReplyData, type SettledQuestionData } from './settled.ts'
+import { cleanItemText, handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, settledViewReplies, type RelayReplyData, type SettledQuestionData } from './settled.ts'
 import type { FileRef } from '../../team/file-preview.ts'
 import { PhotoActions } from './photo-actions.tsx'
 
@@ -118,9 +118,10 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
       <Text style={[type.small, { color: p.accent, fontWeight: '500' }]}>{t('Read full message')}</Text>
     </Pressable>
   ) : null
+  const itemText = cleanItemText(item.kind, item.text, wholeFile !== undefined)
   const bodyTexts = item.texts !== undefined && item.texts.length > 0
     ? item.texts.filter(entry => entry.trim() !== '')
-    : (item.text ?? '') !== '' ? [wholeFile !== undefined ? stripLongNote(item.text ?? '') : (item.text ?? '')] : []
+    : itemText !== '' ? [itemText] : []
   const bodyJoined = bodyTexts.join('\n\n')
   const source = item.answers !== undefined
     ? item.answers.map(answer => [...(answer.selected ?? []), ...(answer.custom ? [answer.custom] : [])].join(', ')).join('\n')
@@ -256,15 +257,16 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
     )
   }
   if (item.kind === 'user') {
+    const userText = itemText
     // File chips and horizontally scrolling blocks need a width to lay out their contents.
-    const wide = chips.length > 0 || hasBlockContent(item.text ?? '')
+    const wide = chips.length > 0 || hasBlockContent(userText)
     // Photos with no text show as photos, without a bubble around them.
-    const photosOnly = (item.text ?? '') === '' && chips.length === 0 && ((item.imageRefs?.length ?? 0) > 0 || (item.localImages?.length ?? 0) > 0)
+    const photosOnly = userText === '' && chips.length === 0 && ((item.imageRefs?.length ?? 0) > 0 || (item.localImages?.length ?? 0) > 0)
     const bubble = (
       <Pressable onLongPress={longPress} onPress={item.local === 'failed' && item.localId !== undefined ? () => onRetry?.(item.localId!) : undefined}
         style={[styles.bubble, styles.userBubble, { backgroundColor: p.user, maxWidth, width: wide ? maxWidth : undefined, opacity: item.local === 'sending' ? 0.7 : 1 },
           photosOnly ? { backgroundColor: 'transparent', paddingHorizontal: 0, paddingVertical: 0 } : null]}>
-        {item.text ? <Markdown text={item.text} p={p} textColor={p.userInk} bg={p.user} sessionId={rowSessionId} botId={authorBotId} /> : null}
+        {userText ? <Markdown text={userText} p={p} textColor={p.userInk} bg={p.user} sessionId={rowSessionId} botId={authorBotId} /> : null}
         {chips}
         {item.localImages !== undefined && item.localImages.length > 0
           ? <LocalImages uris={item.localImages} />

@@ -2017,20 +2017,20 @@ test('feed.js refreshes updatedAt on non-text chunks, protects active rt.live tu
   onStream({ agent: { id: 'a' }, frame: { type: 'start', attemptId: 'att-1', turn: 1 } })
   onStream({ agent: { id: 'a' }, frame: { type: 'chunk', attemptId: 'att-1', chunk: { type: 'text-delta', text: 'hi' } } })
   onStatus({ agent: { id: 'a' }, status: 'idle' })
-  assert.deepEqual(endsOf('att-1'), [{ botId: 'a', sessionId: 'a', attemptId: 'att-1', phase: 'end' }])
+  assert.deepEqual(endsOf('att-1'), [{ botId: 'a', sessionId: 'a', attemptId: 'att-1', phase: 'end', turn: 1 }])
   assert.deepEqual(replayedStreams(), [])
 
   // 2. Evict on agent/disposed.
   onStream({ agent: { id: 'b' }, frame: { type: 'start', attemptId: 'att-2', turn: 1 } })
   onDisposed({ agent: { id: 'b' } })
-  assert.deepEqual(endsOf('att-2'), [{ botId: 'b', sessionId: 'b', attemptId: 'att-2', phase: 'end' }])
+  assert.deepEqual(endsOf('att-2'), [{ botId: 'b', sessionId: 'b', attemptId: 'att-2', phase: 'end', turn: 1 }])
   assert.deepEqual(replayedStreams(), [])
 
   // 3. Evict when the Session is released.
   assert.equal(released.length, 1)
   onStream({ agent: { id: 'b' }, frame: { type: 'start', attemptId: 'att-3', turn: 2 } })
   released[0]('b')
-  assert.deepEqual(endsOf('att-3'), [{ botId: 'b', sessionId: 'b', attemptId: 'att-3', phase: 'end' }])
+  assert.deepEqual(endsOf('att-3'), [{ botId: 'b', sessionId: 'b', attemptId: 'att-3', phase: 'end', turn: 2 }])
   assert.deepEqual(replayedStreams(), [])
 
   // 4. thinking-delta refreshes updatedAt so entry survives past original 5-min window.
@@ -2051,7 +2051,7 @@ test('feed.js refreshes updatedAt on non-text chunks, protects active rt.live tu
   // that had it is told, and a new one has nothing to replay.
   rt.live.delete('a')
   assert.deepEqual(replayedStreams(), [])
-  assert.deepEqual(endsOf('att-think'), [{ botId: 'a', sessionId: 'a', attemptId: 'att-think', phase: 'end' }])
+  assert.deepEqual(endsOf('att-think'), [{ botId: 'a', sessionId: 'a', attemptId: 'att-think', phase: 'end', turn: 2 }])
 
   // 7. Taps cleared on dispose.
   const tapEvents = []
@@ -2085,7 +2085,7 @@ test('feed.js opens a subscriber at hello, with no eviction frame before it', as
   const off = rt.subscribeFeed((event, data) => { seen.push([event, data]) })
   off()
   // The eviction still reaches the subscriber that had the attempt; this one starts at hello.
-  assert.deepEqual(told, [{ botId: 'a', sessionId: 'a', attemptId: 'stale', phase: 'end' }])
+  assert.deepEqual(told, [{ botId: 'a', sessionId: 'a', attemptId: 'stale', phase: 'end', turn: 1 }])
   assert.equal(seen[0][0], 'hello')
   assert.equal(seen.some(([event]) => event === 'stream'), false)
 })
@@ -2114,7 +2114,7 @@ test('feed.js holds live events that arrive while it replays a snapshot, so none
   })
   off()
   assert.deepEqual(seen.map(([event]) => event), ['hello', 'stream', 'stream', 'live'])
-  assert.deepEqual(seen[1][1], { botId: 'a', sessionId: 'a', attemptId: 'writing', phase: 'start' })
+  assert.deepEqual(seen[1][1], { botId: 'a', sessionId: 'a', attemptId: 'writing', phase: 'start', turn: 1 })
   assert.deepEqual(seen[2][1], { botId: 'a', sessionId: 'a', attemptId: 'writing', text: 'half' })
 })
 
@@ -2200,7 +2200,7 @@ test('feed.js replayFeed prunes stale attempts and replays live writing attempts
   rt.replayFeed((event, data) => replayed.push([event, data]))
   assert.equal(replayed[0][0], 'hello')
   assert.deepEqual(replayed.slice(1), [
-    ['stream', { botId: 'a', sessionId: 'a', attemptId: 'fresh', phase: 'start' }],
+    ['stream', { botId: 'a', sessionId: 'a', attemptId: 'fresh', phase: 'start', turn: 2 }],
     ['stream', { botId: 'a', sessionId: 'a', attemptId: 'fresh', text: 'live' }],
   ])
 })

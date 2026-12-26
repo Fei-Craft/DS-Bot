@@ -636,6 +636,67 @@ function remoteFolders(value) {
   return copy
 }
 
+export function sanitizeUsageForBrowser(view) {
+  if (!isPlainObject(view) || !Array.isArray(view.owners) || !Array.isArray(view.rows)) return view
+  const ownerMap = new Map()
+  const owners = []
+  for (let i = 0; i < view.owners.length; i += 1) {
+    const entry = view.owners[i]
+    if (entry?.kind === 'agent' || (typeof entry?.key === 'string' && entry.key.startsWith('agent:'))) continue
+    ownerMap.set(i, owners.length)
+    owners.push(entry)
+  }
+  if (owners.length === view.owners.length) return view
+  const rows = []
+  const usedModels = new Set()
+  const usedKinds = new Set()
+  for (const row of view.rows) {
+    if (!Array.isArray(row)) continue
+    const nextOwner = ownerMap.get(row[1])
+    if (nextOwner === undefined) continue
+    const nextRow = row.slice()
+    nextRow[1] = nextOwner
+    rows.push(nextRow)
+    if (Number.isInteger(nextRow[2])) usedModels.add(nextRow[2])
+    if (Number.isInteger(nextRow[3])) usedKinds.add(nextRow[3])
+  }
+  let models = view.models
+  if (Array.isArray(view.models)) {
+    const modelMap = new Map()
+    const nextModels = []
+    for (let i = 0; i < view.models.length; i += 1) {
+      if (!usedModels.has(i)) continue
+      modelMap.set(i, nextModels.length)
+      nextModels.push(view.models[i])
+    }
+    models = nextModels
+    for (const row of rows) {
+      if (modelMap.has(row[2])) row[2] = modelMap.get(row[2])
+    }
+  }
+  let kinds = view.kinds
+  if (Array.isArray(view.kinds)) {
+    const kindMap = new Map()
+    const nextKinds = []
+    for (let i = 0; i < view.kinds.length; i += 1) {
+      if (!usedKinds.has(i)) continue
+      kindMap.set(i, nextKinds.length)
+      nextKinds.push(view.kinds[i])
+    }
+    kinds = nextKinds
+    for (const row of rows) {
+      if (kindMap.has(row[3])) row[3] = kindMap.get(row[3])
+    }
+  }
+  return {
+    ...view,
+    owners,
+    models,
+    kinds,
+    rows,
+  }
+}
+
 export function phoneRoutes(rt) {
   const forward = (endpoint) => ({
     readOnly: endpoint === 'phone-probe' || endpoint === 'phone-test',
@@ -1503,11 +1564,12 @@ export function install(rt, {
     }
     const wanted = params?.state !== null && typeof params?.state === 'object' && !Array.isArray(params.state) ? params.state : undefined
     const before = rt.state.revision
+    const browserAgentsAllowed = allowBrowserAgents()
     const answer = await serve(endpoint, params?.payload ?? null, signal, {
       deviceId: device.deviceId,
       ...(binary !== undefined ? { binary } : {}),
       supportsBinary,
-      ...(browser ? { browser: true, allowBrowserAgents: allowBrowserAgents() } : {}),
+      ...(browser ? { browser: true, allowBrowserAgents: browserAgentsAllowed } : {}),
     })
     const result = STATE_VIEW_ENDPOINTS.has(endpoint) && answer?.ok === true && isPlainObject(answer.value)
       ? { ...answer, value: remoteState(answer.value, remoteStateOpts(browser)) }
@@ -1515,15 +1577,17 @@ export function install(rt, {
         ? { ...answer, value: remoteFolders(answer.value) }
         : browser && endpoint === 'hello' && answer?.ok === true && isPlainObject(answer.value)
           ? { ...answer, value: sanitizeHelloForBrowser(answer.value) }
-          : browser && endpoint === 'notices' && answer?.ok === true && isPlainObject(answer.value) && Array.isArray(answer.value.notices)
-            ? {
-                ...answer,
-                value: {
-                  ...answer.value,
-                  notices: answer.value.notices.filter(entry => browserFeedPayload('notice', entry) !== undefined),
-                },
-              }
-            : answer
+          : browser && !browserAgentsAllowed && endpoint === 'usage' && answer?.ok === true && isPlainObject(answer.value)
+            ? { ...answer, value: sanitizeUsageForBrowser(answer.value) }
+            : browser && endpoint === 'notices' && answer?.ok === true && isPlainObject(answer.value) && Array.isArray(answer.value.notices)
+              ? {
+                  ...answer,
+                  value: {
+                    ...answer.value,
+                    notices: answer.value.notices.filter(entry => browserFeedPayload('notice', entry) !== undefined),
+                  },
+                }
+              : answer
     const rawBytes = supportsBinary && result?.ok === true && result.value?.[RAW_BYTES] instanceof Uint8Array
       ? result.value[RAW_BYTES]
       : undefined

@@ -19,6 +19,8 @@ const unavailable = message => Object.assign(new Error(message), { code: 'bot/un
 const refused = message => Object.assign(new Error(message), { code: 'bot/refused' })
 
 const isRef = value => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(value)
+const toStringList = value => (Array.isArray(value) ? value : (typeof value === 'string' ? [value] : []))
+  .filter(item => typeof item === 'string' && item !== '')
 const clipLine = (value, max = MAX_FIELD) => {
   const s = typeof value === 'string' ? value.replace(/[\r\n]+/g, ' ').trim() : ''
   if (!s) return ''
@@ -94,6 +96,7 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
     return typeof value === 'string' && value.trim() !== '' ? [value] : []
   }
 
+  const baseUrlEnvList = toStringList(baseUrlEnv)
   const matched = entries.filter(item => item && providerIds.includes(item.provider))
   const blockedRefs = new Set()
   const explicitOfficialRefs = []
@@ -105,9 +108,10 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
     const profile = sections && Array.isArray(entry.settingsPath)
       ? entry.settingsPath.reduce((val, k) => val?.[k], sections.get(entry.settingsNs)?.value)
       : undefined
+    const hasConfiguredProfile = profile !== undefined && profile !== null && typeof profile === 'object'
     const explicitKeyRef = isRef(profile?.apiKeyEnv) ? profile.apiKeyEnv : null
 
-    const envUrlNames = [...(Array.isArray(entry.baseURLEnv) ? entry.baseURLEnv : []), ...(baseUrlEnv ? [baseUrlEnv] : [])]
+    const envUrlNames = [...toStringList(entry.baseURLEnv), ...baseUrlEnvList]
     const envBase = envUrlNames
       .map(name => envGet(name))
       .find(val => typeof val === 'string' && val.trim() !== '')
@@ -143,38 +147,71 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
       if (profileBase === undefined && !explicitEnvBaseRefs.includes(explicitKeyRef)) {
         explicitEnvBaseRefs.push(explicitKeyRef)
       }
-    } else {
+    } else if (hasConfiguredProfile) {
       sawDefaultOfficialProfile = true
     }
   }
 
+  const blockedEnvRefs = new Set()
+  const explicitUsesDefault = explicitOfficialRefs.some(ref => defaultRefs.includes(ref))
+  const hasOfficialClaim = ref => explicitOfficialRefs.includes(ref) || (sawDefaultOfficialProfile && defaultRefs.includes(ref))
+
   // Cross-provider credential isolation: scan ALL configurable provider entries
-  // (not only `providerIds`) so a custom OpenAI/Gemini-compatible gateway provider
-  // (e.g. `openrouter` with `apiKeyEnv: 'OPENAI_API_KEY'`) also blocks that shared ref
-  // from ever being sent to official OpenAI/Google Realtime endpoints.
+  // (not only `providerIds`) using effective endpoint precedence
+  // (`profile.baseURL` > `entry.baseURLEnv` > `entry.defaultBaseURL`).
   for (const entry of entries) {
     if (!entry || providerIds.includes(entry.provider)) continue
     const profile = sections && Array.isArray(entry.settingsPath)
       ? entry.settingsPath.reduce((val, k) => val?.[k], sections.get(entry.settingsNs)?.value)
       : undefined
-    const explicitKeyRef = isRef(profile?.apiKeyEnv) ? profile.apiKeyEnv : ''
-    const defaultKeyRef = isRef(entry.defaultApiKeyEnv) ? entry.defaultApiKeyEnv : ''
-    const entryRefs = [explicitKeyRef, defaultKeyRef].filter(Boolean)
-    if (entryRefs.length === 0) continue
-    const urlCandidates = [
-      profile?.baseURL,
-      profile?.baseUrl,
-      ...(Array.isArray(entry.baseURLEnv) ? entry.baseURLEnv.flatMap(name => envGetLayers(name)) : []),
-      entry.defaultBaseURL,
-      entry.defaultBaseUrl,
-    ]
-    const nonOfficial = urlCandidates.some((raw) => {
-      const origin = originOf(raw)
-      return origin !== undefined && origin !== officialOrigin
-    })
-    if (nonOfficial) {
-      for (const ref of entryRefs) {
-        blockedRefs.add(ref)
+    const explicitKeyRef = isRef(profile?.apiKeyEnv) ? profile.apiKeyEnv : null
+    const fallbackRefs = explicitKeyRef === null
+      ? [...new Set([...toStringList(entry.nativeAuth?.env), ...toStringList(entry.defaultApiKeyEnv)].filter(isRef))]
+      : []
+    if (!explicitKeyRef && fallbackRefs.length === 0) continue
+
+    const entryEnvUrlNames = toStringList(entry.baseURLEnv)
+    const envBase = entryEnvUrlNames
+      .map(name => envGet(name))
+      .find(val => typeof val === 'string' && val.trim() !== '')
+    const profileBase = typeof profile?.baseURL === 'string' && profile.baseURL.trim() !== ''
+      ? profile.baseURL.trim()
+      : (typeof profile?.baseUrl === 'string' && profile.baseUrl.trim() !== '' ? profile.baseUrl.trim() : undefined)
+    const entryDefaultBase = typeof entry.defaultBaseURL === 'string' && entry.defaultBaseURL.trim() !== ''
+      ? entry.defaultBaseURL.trim()
+      : (typeof entry.defaultBaseUrl === 'string' && entry.defaultBaseUrl.trim() !== '' ? entry.defaultBaseUrl.trim() : undefined)
+    const effectiveBase = profileBase ?? (envBase !== undefined ? envBase.trim() : entryDefaultBase)
+    const effectiveOrigin = originOf(effectiveBase)
+    const envLayerGateway = entryEnvUrlNames.some(name =>
+      envGetLayers(name).some((value) => {
+        const origin = originOf(value)
+        return origin !== undefined && origin !== officialOrigin
+      }))
+    const effectiveNonOfficial = effectiveOrigin !== undefined && effectiveOrigin !== officialOrigin
+
+    if (explicitKeyRef) {
+      if (effectiveNonOfficial) {
+        blockedRefs.add(explicitKeyRef)
+        if (!blockReason && defaultRefs.includes(explicitKeyRef)) {
+          blockReason = `Provider "${entry.provider}" shares ${explicitKeyRef} with a custom gateway; official Realtime requires a dedicated official API key.`
+        }
+      } else if (profileBase === undefined && envLayerGateway) {
+        blockedEnvRefs.add(explicitKeyRef)
+      }
+      continue
+    }
+
+    if (effectiveNonOfficial || envLayerGateway) {
+      for (const ref of fallbackRefs) {
+        // Fallback env declarations (`nativeAuth.env` / `defaultApiKeyEnv`) scope to
+        // env-sourced credentials when an official provider profile claims `ref`,
+        // preserving official persistent `file` credentials. Without an official
+        // profile claim, fail closed across all sources.
+        if (effectiveNonOfficial && !hasOfficialClaim(ref)) {
+          blockedRefs.add(ref)
+        } else {
+          blockedEnvRefs.add(ref)
+        }
         if (!blockReason && defaultRefs.includes(ref)) {
           blockReason = `Provider "${entry.provider}" shares ${ref} with a custom gateway; official Realtime requires a dedicated official API key.`
         }
@@ -187,20 +224,22 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
   // in launchEnvironment belong to that gateway and must NEVER be read as official
   // credentials even when a Settings profile overrides baseURL to the official origin.
   const allEnvUrlNames = [...new Set([
-    ...(baseUrlEnv ? [baseUrlEnv] : []),
-    ...matched.flatMap(entry => (Array.isArray(entry.baseURLEnv) ? entry.baseURLEnv : [])),
+    ...baseUrlEnvList,
+    ...matched.flatMap(entry => toStringList(entry.baseURLEnv)),
   ])]
-  const envGatewayActive = allEnvUrlNames.some((name) =>
+  const gatewayEnvName = allEnvUrlNames.find((name) =>
     envGetLayers(name).some((value) => {
       const origin = originOf(value)
       return origin !== undefined && origin !== officialOrigin
     }))
-  const blockedEnvRefs = new Set(envGatewayActive ? [...defaultRefs, ...explicitEnvBaseRefs] : [])
-  const explicitUsesDefault = explicitOfficialRefs.some(ref => defaultRefs.includes(ref))
+  const envGatewayActive = gatewayEnvName !== undefined
+  if (envGatewayActive) {
+    for (const ref of [...defaultRefs, ...explicitEnvBaseRefs]) blockedEnvRefs.add(ref)
+  }
   if (envGatewayActive && !sawDefaultOfficialProfile && !explicitUsesDefault) {
     for (const ref of defaultRefs) blockedRefs.add(ref)
     if (!blockReason) {
-      blockReason = `${baseUrlEnv} points to a custom gateway; official Realtime requires an official API key.`
+      blockReason = `${gatewayEnvName} points to a custom gateway; official Realtime requires an official API key.`
     }
   }
 
@@ -305,7 +344,7 @@ async function describeRealtimeProvider(ctx, kind, { resolveSecret = false } = {
         providerIds: ['google', 'gemini', 'google-gemini'],
         defaultRefs: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
         officialOrigin: GEMINI_ORIGIN,
-        baseUrlEnv: 'GEMINI_BASE_URL',
+        baseUrlEnv: ['GEMINI_BASE_URL', 'GOOGLE_GEMINI_BASE_URL'],
       })
 
   const model = kind === 'openai' ? DEFAULT_OPENAI_MODEL : DEFAULT_GEMINI_MODEL
@@ -495,7 +534,8 @@ export function liveVoiceRoutes(rt, { fetchImpl = globalThis.fetch, signal: host
         // Note: `@google/genai`'s `createAuthTokenConfigToMldev` hoists `uses`/`expireTime`
         // to top-level REST JSON fields and deletes `body.config` before POSTing.
         const rawModel = typeof body?.model === 'string' ? body.model.trim() : ''
-        const model = rawModel && /^[a-z0-9][a-z0-9._-]{1,95}$/i.test(rawModel) ? rawModel : DEFAULT_GEMINI_MODEL
+        const geminiModelMatch = /^(?:models\/)?([a-z0-9][a-z0-9._-]{1,95})$/i.exec(rawModel)
+        const model = geminiModelMatch ? `models/${geminiModelMatch[1]}` : DEFAULT_GEMINI_MODEL
         const expireTime = new Date(Date.now() + 10 * 60_000).toISOString()
         const response = await fetchImpl(`${GEMINI_ORIGIN}/v1alpha/auth_tokens`, {
           method: 'POST',

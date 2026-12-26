@@ -98,11 +98,21 @@ test('retainImageEntry defers Blob URL revocation until the last mounted consume
     releaseA()
     assert.deepEqual(revoked, [])
 
-    // Final release triggers revocation once.
+    // Final release triggers revocation once and clears entry.uri so revoked blob URLs are never reused.
     releaseB()
     assert.deepEqual(revoked, ['blob:test-1'])
+    assert.equal(entry.uri, undefined)
+    assert.equal(entry.objectUrl, false)
     releaseB()
     assert.deepEqual(revoked, ['blob:test-1'])
+
+    // Immediate revocation on cache clear (when refCount === 0) also clears entry.uri before any async retain.
+    const unheld = { uri: 'blob:test-2', bytes: 1024, objectUrl: true, at: Date.now() }
+    markdownImageCache.set('k2', unheld)
+    clearAllImageCaches()
+    assert.deepEqual(revoked, ['blob:test-1', 'blob:test-2'])
+    assert.equal(unheld.uri, undefined)
+    assert.equal(unheld.objectUrl, false)
   } finally {
     URL.revokeObjectURL = origRevoke
   }
@@ -163,4 +173,204 @@ test('fetchMarkdownImage decodes base64 UTF-8 image/svg+xml payloads with multi-
   assert.equal(entry?.bytes, expectedSvg.length)
   assert.equal(entry?.objectUrl, false)
   clearAllImageCaches()
+})
+
+test('P2-16: fetchMarkdownImage reassembles multi-chunk image/svg+xml before UTF-8 decoding (binary & base64 JSON)', async () => {
+  clearAllImageCaches()
+  const expectedSvg = `<svg xmlns="http://www.w3.org/2000/svg"><text>架构图 · café 🚀 ${'x'.repeat(200)}</text></svg>`
+  const fullBytes = new TextEncoder().encode(expectedSvg)
+  // Cut deliberately inside the multi-byte UTF-8 sequence for "架构图" so decoding chunk 0 alone would corrupt it.
+  const cut1 = expectedSvg.indexOf('构') + 2
+  const cut2 = cut1 + 50
+  const chunks = [
+    fullBytes.slice(0, cut1),
+    fullBytes.slice(cut1, cut2),
+    fullBytes.slice(cut2),
+  ]
+
+  // 1. Binary chunked SVG
+  const binaryOffsets: (number | undefined)[] = []
+  const callBinary = async (_endpoint: string, payload: unknown) => {
+    const p = payload as { offset?: number }
+    binaryOffsets.push(p.offset)
+    if (p.offset === undefined) {
+      return { value: { mime: 'image/svg+xml', rev: 'big-svg-1', size: fullBytes.byteLength, nextOffset: cut1, done: false } as never, binary: chunks[0] }
+    }
+    if (p.offset === cut1) {
+      return { value: { mime: 'image/svg+xml', rev: 'big-svg-1', size: fullBytes.byteLength, nextOffset: cut2, done: false } as never, binary: chunks[1] }
+    }
+    assert.equal(p.offset, cut2)
+    return { value: { mime: 'image/svg+xml', rev: 'big-svg-1', size: fullBytes.byteLength, nextOffset: fullBytes.byteLength, done: true } as never, binary: chunks[2] }
+  }
+  const binEntry = await fetchMarkdownImage(
+    async () => { throw new Error('expected binary') },
+    callBinary,
+    { sessionId: 's-svg-bin', path: './big.svg', preview: false },
+    's-svg-bin::./big.svg',
+  )
+  assert.deepEqual(binaryOffsets, [undefined, cut1, cut2])
+  assert.equal(binEntry?.mime, 'image/svg+xml')
+  assert.equal(binEntry?.svg, expectedSvg)
+  assert.equal(binEntry?.rev, 'big-svg-1')
+
+  // 2. Base64 JSON chunked SVG
+  const jsonOffsets: (number | undefined)[] = []
+  const callJson = async (_endpoint: string, payload: unknown) => {
+    const p = payload as { offset?: number }
+    jsonOffsets.push(p.offset)
+    if (p.offset === undefined) {
+      return { mime: 'image/svg+xml', rev: 'big-svg-2', bytes: Buffer.from(chunks[0]).toString('base64'), size: fullBytes.byteLength, nextOffset: cut1, done: false }
+    }
+    if (p.offset === cut1) {
+      return { mime: 'image/svg+xml', rev: 'big-svg-2', bytes: Buffer.from(chunks[1]).toString('base64'), size: fullBytes.byteLength, nextOffset: cut2, done: false }
+    }
+    return { mime: 'image/svg+xml', rev: 'big-svg-2', bytes: Buffer.from(chunks[2]).toString('base64'), size: fullBytes.byteLength, nextOffset: fullBytes.byteLength, done: true }
+  }
+  const jsonEntry = await fetchMarkdownImage(
+    callJson,
+    undefined,
+    { sessionId: 's-svg-json', path: './big-json.svg', preview: false },
+    's-svg-json::./big-json.svg',
+  )
+  assert.deepEqual(jsonOffsets, [undefined, cut1, cut2])
+  assert.equal(jsonEntry?.mime, 'image/svg+xml')
+  assert.equal(jsonEntry?.svg, expectedSvg)
+  clearAllImageCaches()
+})
+
+test('fetchMarkdownImage does not overwrite or revoke a full-res cache entry when a slower chunked preview finishes later', async () => {
+  clearAllImageCaches()
+  const revoked: string[] = []
+  const origRevoke = URL.revokeObjectURL
+  URL.revokeObjectURL = (url: string) => { revoked.push(url) }
+  try {
+    let releasePreviewChunk1!: () => void
+    const chunk0Done = new Promise<void>(resolve => {
+      // resolved once preview chunk 0 has been returned and chunk 1 is paused
+      setTimeout(resolve, 0)
+    })
+    let signalChunk0!: () => void
+    const waitChunk0 = new Promise<void>(resolve => { signalChunk0 = resolve })
+    const waitChunk1 = new Promise<void>(resolve => { releasePreviewChunk1 = resolve })
+
+    const callBinary = async (_endpoint: string, payload: unknown) => {
+      const p = payload as { preview?: boolean; offset?: number }
+      if (p.preview === true) {
+        if (p.offset === undefined) {
+          signalChunk0()
+          return {
+            value: { mime: 'image/jpeg', preview: true, rev: '500:samehash:p', size: 6, nextOffset: 3, done: false } as never,
+            binary: new Uint8Array([1, 2, 3]),
+          }
+        }
+        await waitChunk1
+        return {
+          value: { mime: 'image/jpeg', preview: true, rev: '500:samehash:p', size: 6, nextOffset: 6, done: true } as never,
+          binary: new Uint8Array([4, 5, 6]),
+        }
+      }
+      return {
+        value: { mime: 'image/png', preview: false, rev: '500:samehash', size: 8, done: true } as never,
+        binary: new Uint8Array([10, 20, 30, 40, 50, 60, 70, 80]),
+      }
+    }
+
+    const cacheKey = 's-race::./diagram.png'
+    const previewPromise = fetchMarkdownImage(
+      async () => { throw new Error('expected binary') },
+      callBinary,
+      { sessionId: 's-race', path: './diagram.png', preview: true },
+      cacheKey,
+    )
+    await waitChunk0
+    await chunk0Done
+
+    // Full-res image arrives while the preview is still waiting on chunk 1.
+    const fullEntry = await fetchMarkdownImage(
+      async () => { throw new Error('expected binary') },
+      callBinary,
+      { sessionId: 's-race', path: './diagram.png', preview: false },
+      cacheKey,
+    )
+    assert.equal(fullEntry?.isPreview, false)
+    assert.equal(fullEntry?.rev, '500:samehash')
+
+    // Now let the slower chunked preview finish — it must reuse the cached full-res entry untouched.
+    releasePreviewChunk1()
+    const previewResult = await previewPromise
+    assert.equal(previewResult, fullEntry, 'late chunked preview must return existing full-res entry')
+    assert.equal(markdownImageCache.get(cacheKey), fullEntry, 'cache must retain the full-res entry')
+    assert.equal(markdownImageCache.get(cacheKey)?.isPreview, false)
+    assert.deepEqual(revoked, [], 'full-res entry must never be revoked by a late preview')
+  } finally {
+    URL.revokeObjectURL = origRevoke
+    clearAllImageCaches()
+  }
+})
+
+test('clearAllImageCaches invalidates in-flight markdown and chat image fetches without poisoning caches or leaking Blob URLs', async () => {
+  clearAllImageCaches()
+  const revoked: string[] = []
+  const origRevoke = URL.revokeObjectURL
+  URL.revokeObjectURL = (url: string) => { revoked.push(url) }
+  try {
+    let releaseMd!: () => void
+    let releaseChat!: () => void
+    let mdCalls = 0
+    let chatCalls = 0
+
+    const mdPending = fetchMarkdownImage(
+      async () => {
+        mdCalls += 1
+        if (mdCalls === 1) await new Promise<void>(resolve => { releaseMd = resolve })
+        return { mime: 'image/png', rev: `rev-${mdCalls}`, bytes: Buffer.from([1, 2, 3]).toString('base64') }
+      },
+      undefined,
+      { sessionId: 's-gen', path: './shot.png', preview: false },
+      's-gen::./shot.png',
+    )
+    const chatPending = fetchChatImage(
+      async () => {
+        chatCalls += 1
+        if (chatCalls === 1) await new Promise<void>(resolve => { releaseChat = resolve })
+        return { mime: 'image/png', data: Buffer.from([4, 5, 6]).toString('base64') }
+      },
+      undefined,
+      's-gen',
+      'att-gen',
+      true,
+    )
+
+    // Allow both RPCs to start, then clear all caches (e.g. host switch / unpair).
+    await new Promise(resolve => setTimeout(resolve, 5))
+    assert.equal(mdCalls, 1)
+    assert.equal(chatCalls, 1)
+    clearAllImageCaches()
+
+    // A fresh request after clear must NOT coalesce onto the stale pre-clear in-flight promise.
+    const freshMd = await fetchMarkdownImage(
+      async () => {
+        mdCalls += 1
+        return { mime: 'image/png', rev: 'rev-fresh', bytes: Buffer.from([9, 9]).toString('base64') }
+      },
+      undefined,
+      { sessionId: 's-gen', path: './shot.png', preview: false },
+      's-gen::./shot.png',
+    )
+    assert.equal(mdCalls, 2)
+    assert.equal(freshMd?.rev, 'rev-fresh')
+
+    // Now resolve the stale pre-clear RPCs: neither may overwrite caches or leak entries.
+    releaseMd()
+    releaseChat()
+    const staleMd = await mdPending
+    await chatPending
+    assert.equal(staleMd, null, 'stale pre-clear markdown fetch must return null')
+    assert.equal(markdownImageCache.get('s-gen::./shot.png')?.rev, 'rev-fresh', 'stale markdown fetch must not overwrite fresh cache entry')
+    assert.equal(previewImageCache.get('s-gen:att-gen'), undefined, 'stale chat fetch must not repopulate cleared cache')
+    assert.deepEqual(revoked, [])
+  } finally {
+    URL.revokeObjectURL = origRevoke
+    clearAllImageCaches()
+  }
 })
