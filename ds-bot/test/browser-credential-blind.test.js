@@ -70,7 +70,10 @@ function mockCredentialPage({
   onRecoveryEval,
   onScanTotp,
   onScanRecovery,
+  onWindowOrigin,
+  onFrameOriginEval,
   nonceStore = { value: null, allowStamp: true },
+  captureNonceStore = { value: null, allowStamp: true },
 } = {}) {
   let currentUrl = url
   let currentYaml = yaml
@@ -84,6 +87,8 @@ function mockCredentialPage({
     setDomInfo(next) { domInfo = next },
     setOwnerFrame(next) { ownerFrame = next },
     setPageMeta(next) { pageMeta = next },
+    setOnWindowOrigin(next) { onWindowOrigin = next },
+    setOnFrameOriginEval(next) { onFrameOriginEval = next },
     setDefaultTimeout() {},
     setDefaultNavigationTimeout() {},
     isClosed: () => closed,
@@ -106,6 +111,10 @@ function mockCredentialPage({
         ariaMaskEvents.push(src.includes('data-dsbot-aria-orig-type') && src.includes("el.type = 'password'") ? 'mask' : 'unmask')
         return null
       }
+      if (src.includes('window.origin')) {
+        if (onWindowOrigin) return onWindowOrigin()
+        return parseHttpOrigin(currentUrl) ?? 'null'
+      }
       if (fn.name === 'scanPageForTotp') return onScanTotp ? onScanTotp() : null
       if (fn.name === 'scanPageForRecovery') return onScanRecovery ? onScanRecovery() : null
       if (src.includes('data-dsbot-qr-idx')) return null
@@ -124,6 +133,7 @@ function mockCredentialPage({
         if (fn.name === 'inspectPaymentElement') return payment
         if (fn.name === 'inspectCredentialTarget') return typeof domInfo === 'function' ? domInfo(arg) : domInfo
         if (fn.name === 'inspectElementFrameOrigin') {
+          if (onFrameOriginEval) return onFrameOriginEval(selector)
           const info = typeof domInfo === 'function' ? domInfo({ field: 'username' }) : domInfo
           return { docOrigin: info?.docOrigin ?? '', docUrl: info?.docUrl ?? '' }
         }
@@ -139,6 +149,18 @@ function mockCredentialPage({
         }
         if (src.includes('data-dsbot-blind-secret')) {
           if (nonceStore.value === arg?.nonce) nonceStore.value = null
+          return null
+        }
+        if (src.includes("el.setAttribute('data-dsbot-capture-nonce'")) {
+          if (!captureNonceStore.allowStamp) return false
+          captureNonceStore.value = arg
+          return true
+        }
+        if (src.includes("getAttribute?.('data-dsbot-capture-nonce') ?? null")) {
+          return captureNonceStore.value
+        }
+        if (src.includes("removeAttribute('data-dsbot-capture-nonce')")) {
+          if (captureNonceStore.value === arg) captureNonceStore.value = null
           return null
         }
         return null
@@ -310,7 +332,25 @@ test('Layer 1 + Layer 2 + Layer 5: origin, frame chain, DOM semantics, payment, 
   assert.equal(inspectCredentialTarget(fakeEl('textarea', { autocomplete: 'current-password' }), { field: 'password' }).ok, false)
   assert.equal(inspectCredentialTarget(fakeEl('div', { contenteditable: 'true' }, { contentEditable: true }), { field: 'password' }).ok, false)
   assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'hidden' }), { field: 'username' }).ok, false)
-  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text' }), { field: 'totp' }).ok, true)
+
+  // totp semantics: reject bare/search/email/url/comment/non-OTP inputs; allow OTP/2FA/one-time-code/short numeric OTP inputs.
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text' }), { field: 'totp' }).ok, false)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', autocomplete: 'one-time-code' }), { field: 'totp' }).ok, true)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', name: 'totp' }), { field: 'totp' }).ok, true)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', 'aria-label': '2FA verification code' }), { field: 'totp' }).ok, true)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', placeholder: '6-digit authenticator code' }), { field: 'totp' }).ok, true)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'tel', maxlength: '6' }), { field: 'totp' }).ok, true)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'number', maxlength: '6' }), { field: 'totp' }).ok, true)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', inputmode: 'numeric', maxlength: '6' }), { field: 'totp' }).ok, true)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'password', id: 'mfaCode' }), { field: 'totp' }).ok, true)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text' }, { closestLabel: '动态验证码' }), { field: 'totp' }).ok, true)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text' }, { formHeading: 'Two-factor authentication' }), { field: 'totp' }).ok, true)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'search', name: 'totp' }), { field: 'totp' }).ok, false)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'email', name: 'otp' }), { field: 'totp' }).ok, false)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'url', name: 'code' }), { field: 'totp' }).ok, false)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', name: 'comment', placeholder: 'Leave a comment' }), { field: 'totp' }).ok, false)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'tel', name: 'postal_code', maxlength: '6' }), { field: 'totp' }).ok, false)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'tel', name: 'phone', maxlength: '8' }), { field: 'totp' }).ok, false)
 
   // recovery_code semantics: reject non-auth types and arbitrary text inputs; allow recovery/backup/2FA/OTP inputs.
   assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', name: 'recovery_code' }), { field: 'recovery_code' }).ok, true)
@@ -683,6 +723,244 @@ test('Layer 1 on captureTotp & captureRecovery: blocks cross-origin iframes, A->
   await session.close()
 })
 
+test('Two-phase finalizeCredential commits on fill success and rolls back on TOCTOU or fill failure', async () => {
+  const finalized = []
+  const nonceStore = { value: null, allowStamp: true }
+  let failFill = false
+  const { page, context } = mockCredentialPage({
+    url: 'https://app.example.test/2fa/recovery',
+    domInfo: { ok: true, tag: 'input', effectiveType: 'text', docOrigin: 'https://app.example.test', docUrl: 'https://app.example.test/2fa/recovery' },
+    nonceStore,
+    onFill: () => {
+      if (failFill) throw new Error('input detached')
+    },
+  })
+  let nextResId = 0
+  let mutateOnResolve = false
+  const session = createSession({
+    context,
+    page,
+    botId: 'b1',
+    downloadGraceMs: 10,
+    resolveCredential: async req => {
+      const reservationId = `res-${++nextResId}`
+      if (mutateOnResolve) nonceStore.value = null
+      return { ok: true, value: 'rc01-abcd', accountId: req.accountId, field: req.field, reservationId }
+    },
+    finalizeCredential: async req => {
+      finalized.push(req)
+      return { ok: true }
+    },
+  })
+
+  // 1. TOCTOU failure before locator.fill -> committed: false.
+  mutateOnResolve = true
+  await assert.rejects(
+    session.fillCredential('e1', { accountId: 'acct_1', field: 'recovery_code' }),
+    /target field changed/i,
+  )
+  assert.deepEqual(finalized, [{ reservationId: 'res-1', committed: false }])
+
+  // 2. locator.fill() throws -> committed: false.
+  mutateOnResolve = false
+  failFill = true
+  await assert.rejects(
+    session.fillCredential('e1', { accountId: 'acct_1', field: 'recovery_code' }),
+    /input detached/i,
+  )
+  assert.deepEqual(finalized, [
+    { reservationId: 'res-1', committed: false },
+    { reservationId: 'res-2', committed: false },
+  ])
+
+  // 3. locator.fill() succeeds -> committed: true.
+  failFill = false
+  await session.fillCredential('e1', { accountId: 'acct_1', field: 'recovery_code' })
+  assert.deepEqual(finalized, [
+    { reservationId: 'res-1', committed: false },
+    { reservationId: 'res-2', committed: false },
+    { reservationId: 'res-3', committed: true },
+  ])
+
+  await session.close()
+})
+
+test('Post-capture TOCTOU guard in captureTotp & captureRecovery rejects mid-capture origin/nonce mutation', async () => {
+  const sampleUri = `otpauth://totp/Bank:alice?secret=${TEST_B32_SEED}&issuer=Bank`
+  const captureNonceStore = { value: null, allowStamp: true }
+  let mode = 'origin-swap'
+  const { page, context } = mockCredentialPage({
+    url: 'https://bank.example.test/2fa',
+    domInfo: { ok: true, tag: 'div', effectiveType: '', docOrigin: 'https://bank.example.test', docUrl: 'https://bank.example.test/2fa' },
+    captureNonceStore,
+    onTotpEval: () => {
+      if (mode === 'origin-swap') page.setUrl('https://evil.example.test/spoof')
+      if (mode === 'nonce-drop') captureNonceStore.value = null
+      return { uris: [sampleUri], texts: [], barcodeText: null, imageDataUrl: null, isVisualCandidate: false }
+    },
+    onRecoveryEval: () => {
+      if (mode === 'origin-swap') page.setUrl('https://evil.example.test/spoof')
+      if (mode === 'nonce-drop') captureNonceStore.value = null
+      return 'aa11-bb22\ncc33-dd44'
+    },
+    onScanTotp: () => {
+      if (mode === 'origin-swap') page.setUrl('https://evil.example.test/spoof')
+      return { uris: [sampleUri], qrCandidates: [], secretTexts: [] }
+    },
+    onScanRecovery: () => {
+      if (mode === 'origin-swap') page.setUrl('https://evil.example.test/spoof')
+      return [{ text: 'aa11-bb22\ncc33-dd44', priority: 3 }]
+    },
+  })
+  const session = createSession({ context, page, botId: 'b1', downloadGraceMs: 10 })
+
+  // 1. Targeted ref mid-capture page origin change -> rejected.
+  mode = 'origin-swap'
+  page.setUrl('https://bank.example.test/2fa')
+  assert.equal((await session.captureTotp({ ref: 'e1' })).ok, false)
+  page.setUrl('https://bank.example.test/2fa')
+  assert.equal((await session.captureRecovery({ ref: 'e1' })).ok, false)
+
+  // 2. Targeted ref mid-capture DOM replacement (nonce dropped) -> rejected.
+  mode = 'nonce-drop'
+  page.setUrl('https://bank.example.test/2fa')
+  assert.equal((await session.captureTotp({ ref: 'e1' })).ok, false)
+  page.setUrl('https://bank.example.test/2fa')
+  assert.equal((await session.captureRecovery({ ref: 'e1' })).ok, false)
+
+  // 3. Auto-scan mid-capture page origin change -> rejected.
+  mode = 'origin-swap'
+  page.setUrl('https://bank.example.test/2fa')
+  assert.equal((await session.captureTotp()).ok, false)
+  page.setUrl('https://bank.example.test/2fa')
+  assert.equal((await session.captureRecovery()).ok, false)
+
+  // 4. Clean capture without mutation still succeeds and cleans up nonce.
+  mode = 'clean'
+  page.setUrl('https://bank.example.test/2fa')
+  const okTotp = await session.captureTotp({ ref: 'e1' })
+  assert.equal(okTotp.ok, true)
+  assert.equal(captureNonceStore.value, null, 'capture nonce must be removed after capture')
+  const okAutoTotp = await session.captureTotp()
+  assert.equal(okAutoTotp.ok, true)
+  const okAutoRec = await session.captureRecovery()
+  assert.equal(okAutoRec.ok, true)
+
+  await session.close()
+})
+
+test('Fail-closed origin/TOCTOU guards reject evaluate failures, unverifiable docOrigin, and failed nonce stamping', async () => {
+  const sampleUri = `otpauth://totp/Bank:alice?secret=${TEST_B32_SEED}&issuer=Bank`
+  const nonceStore = { value: null, allowStamp: true }
+  const captureNonceStore = { value: null, allowStamp: true }
+  let totpEvalCount = 0
+  let recEvalCount = 0
+  let resolveCount = 0
+  const { page, context } = mockCredentialPage({
+    url: 'https://bank.example.test/2fa',
+    domInfo: { ok: true, tag: 'input', effectiveType: 'password', docOrigin: 'https://bank.example.test', docUrl: 'https://bank.example.test/2fa' },
+    nonceStore,
+    captureNonceStore,
+    onTotpEval: () => {
+      totpEvalCount += 1
+      return { uris: [sampleUri], texts: [], barcodeText: null, imageDataUrl: null, isVisualCandidate: false }
+    },
+    onRecoveryEval: () => {
+      recEvalCount += 1
+      return 'aa11-bb22\ncc33-dd44'
+    },
+    onScanTotp: () => ({ uris: [sampleUri], qrCandidates: [], secretTexts: [] }),
+    onScanRecovery: () => [{ text: 'aa11-bb22\ncc33-dd44', priority: 3 }],
+  })
+  const session = createSession({
+    context,
+    page,
+    botId: 'b1',
+    downloadGraceMs: 10,
+    resolveCredential: async req => {
+      resolveCount += 1
+      return { ok: true, value: 'NeverFill!99', accountId: req.accountId, field: req.field }
+    },
+  })
+
+  // 1. Auto-scan: frame.evaluate rejects during sameOriginCaptureFrames -> fail closed.
+  page.setOnWindowOrigin(() => { throw new Error('Execution context was destroyed') })
+  assert.equal((await session.captureTotp()).ok, false)
+  assert.equal((await session.captureRecovery()).ok, false)
+
+  // 2. Auto-scan: frame.evaluate succeeds in sameOriginCaptureFrames, then rejects in post-capture verifySameOriginAutoScanFrame -> fail closed.
+  let windowOriginCalls = 0
+  page.setOnWindowOrigin(() => {
+    windowOriginCalls += 1
+    if (windowOriginCalls % 2 === 1) return 'https://bank.example.test'
+    throw new Error('Execution context was destroyed')
+  })
+  assert.equal((await session.captureTotp()).ok, false)
+  assert.equal((await session.captureRecovery()).ok, false)
+
+  // 3. Auto-scan: frame.evaluate returns empty string '' or opaque 'null' -> fail closed.
+  page.setOnWindowOrigin(() => '')
+  assert.equal((await session.captureTotp()).ok, false)
+  assert.equal((await session.captureRecovery()).ok, false)
+  page.setOnWindowOrigin(() => 'null')
+  assert.equal((await session.captureTotp()).ok, false)
+  assert.equal((await session.captureRecovery()).ok, false)
+  page.setOnWindowOrigin(null)
+
+  // 4. Targeted ref: inspectElementFrameOrigin rejects (pre-capture and post-capture) or returns empty docOrigin -> fail closed.
+  page.setOnFrameOriginEval(() => { throw new Error('Execution context was destroyed') })
+  assert.equal((await session.captureTotp({ ref: 'e1' })).ok, false)
+  assert.equal((await session.captureRecovery({ ref: 'e1' })).ok, false)
+  assert.equal(totpEvalCount, 0)
+  assert.equal(recEvalCount, 0)
+
+  let frameEvalCalls = 0
+  page.setOnFrameOriginEval(() => {
+    frameEvalCalls += 1
+    if (frameEvalCalls % 2 === 1) return { docOrigin: 'https://bank.example.test', docUrl: 'https://bank.example.test/2fa' }
+    throw new Error('Execution context was destroyed')
+  })
+  assert.equal((await session.captureTotp({ ref: 'e1' })).ok, false)
+  assert.equal((await session.captureRecovery({ ref: 'e1' })).ok, false)
+
+  page.setOnFrameOriginEval(() => ({ docOrigin: '', docUrl: 'https://bank.example.test/2fa' }))
+  assert.equal((await session.captureTotp({ ref: 'e1' })).ok, false)
+  assert.equal((await session.captureRecovery({ ref: 'e1' })).ok, false)
+  page.setOnFrameOriginEval(null)
+
+  // 5. Targeted ref: capture nonce stamping fails (allowStamp: false) -> fail closed BEFORE reading DOM.
+  totpEvalCount = 0
+  recEvalCount = 0
+  captureNonceStore.allowStamp = false
+  const noStampTotp = await session.captureTotp({ ref: 'e1' })
+  assert.equal(noStampTotp.ok, false)
+  assert.match(noStampTotp.message, /lock target element/i)
+  const noStampRec = await session.captureRecovery({ ref: 'e1' })
+  assert.equal(noStampRec.ok, false)
+  assert.match(noStampRec.message, /lock target element/i)
+  assert.equal(totpEvalCount, 0)
+  assert.equal(recEvalCount, 0)
+  captureNonceStore.allowStamp = true
+
+  // 6. fillCredential: unverifiable docOrigin or failed nonce stamping fails closed BEFORE Host resolveCredential.
+  page.setDomInfo({ ok: true, tag: 'input', effectiveType: 'password', docOrigin: '', docUrl: 'https://bank.example.test/2fa' })
+  await assert.rejects(
+    session.fillCredential('e1', { accountId: 'acct_1', field: 'password' }),
+    /origin could not be verified/i,
+  )
+  assert.equal(resolveCount, 0)
+
+  page.setDomInfo({ ok: true, tag: 'input', effectiveType: 'password', docOrigin: 'https://bank.example.test', docUrl: 'https://bank.example.test/2fa' })
+  nonceStore.allowStamp = false
+  await assert.rejects(
+    session.fillCredential('e1', { accountId: 'acct_1', field: 'password' }),
+    /lock target field/i,
+  )
+  assert.equal(resolveCount, 0)
+
+  await session.close()
+})
+
 test('Layer 4: isolated worker process runs blind fill, browser_exec blind fill, abort propagation, and 2FA/recovery capture via Host IPC', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-worker-blind-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -701,6 +979,7 @@ export const chromium = {
     let currentUrl = 'https://vault-demo.test/login'
     let filledValues = []
     let nonce = null
+    let captureNonce = null
     let shotStyles = 0
     const page = Object.assign(new EventEmitter(), {
       url: () => currentUrl,
@@ -714,6 +993,7 @@ export const chromium = {
       evaluate: async (fn, arg) => {
         const src = String(fn)
         if (src.includes('data-dsbot-shot-mask')) { shotStyles += 1; return null }
+        if (src.includes('window.origin')) return new URL(currentUrl).origin
         if (src.includes('hasPasswordField')) return { y: 0, maxY: 0, hasPasswordField: true, hasOtpField: true }
         if (fn.name === 'scanPageForTotp') return { uris: [], qrCandidates: [{ index: 0, barcodeText: null, imageDataUrl: QR_DATA_URL }], secretTexts: [] }
         if (fn.name === 'scanPageForRecovery') return [{ text: 'a1b2c-d3e4f\\n56789-abcde\\n11223-44556', priority: 3 }]
@@ -729,6 +1009,9 @@ export const chromium = {
         evaluate: async (fn, arg) => {
           const src = String(fn)
           if (fn.name === 'inspectPaymentElement') return false
+          if (fn.name === 'inspectElementFrameOrigin') {
+            return { docOrigin: new URL(currentUrl).origin, docUrl: currentUrl }
+          }
           if (fn.name === 'inspectCredentialTarget') {
             if (String(selector).includes('e1')) {
               return { ok: true, tag: 'input', effectiveType: 'password', docOrigin: 'https://vault-demo.test', docUrl: currentUrl }
@@ -744,6 +1027,12 @@ export const chromium = {
           if (src.includes("el.setAttribute('data-dsbot-cred-nonce'")) { nonce = arg; return true }
           if (src.includes("getAttribute?.('data-dsbot-cred-nonce') ?? null")) return nonce
           if (src.includes('data-dsbot-blind-secret')) { nonce = null; return null }
+          if (src.includes("el.setAttribute('data-dsbot-capture-nonce'")) { captureNonce = arg; return true }
+          if (src.includes("getAttribute?.('data-dsbot-capture-nonce') ?? null")) return captureNonce
+          if (src.includes("removeAttribute('data-dsbot-capture-nonce')")) {
+            if (captureNonce === arg) captureNonce = null
+            return null
+          }
           return null
         },
         fill: async val => { filledValues.push(val) },
@@ -770,6 +1059,7 @@ export const chromium = {
 `)
   const pwUrl = pathToFileURL(stubFile).href
   const resolvedReqs = []
+  const finalizedReqs = []
   let abortObserved = false
   let delayNextResolve = false
 
@@ -808,7 +1098,12 @@ export const chromium = {
       }
       if (req.field === 'password') return { ok: true, value: 'WorkerSecret#9001', accountId: req.accountId, field: req.field }
       if (req.field === 'totp') return { ok: true, value: '482910', accountId: req.accountId, field: req.field }
+      if (req.field === 'recovery_code') return { ok: true, value: 'rc01-worker', accountId: req.accountId, field: req.field, reservationId: 'worker-res-1' }
       return { ok: false, code: 'unknown', message: 'Unknown field' }
+    },
+    finalizeCredential: async (botId, reservationId, opts) => {
+      finalizedReqs.push({ botId, reservationId, committed: opts?.committed === true })
+      return { ok: true }
     },
     isGroupSession: exec => exec?.isGroup === true,
     vaultHintForOrigin: async (botId, origin, callCtx) => {
@@ -866,6 +1161,14 @@ export const chromium = {
   assert.equal(parsedExec.hasSecret, false)
   assert.equal(parsedExec.filledTotp, true)
   assert.equal(resolvedReqs.length, 3)
+
+  // 2b. Two-phase recovery_code fill via Worker IPC binds Host botId and commits reservation on success.
+  const recFillRes = await tools.get('browser_type').execute({
+    ref: 'e2',
+    credential: { accountId: 'acct_demo', field: 'recovery_code' },
+  }, {})
+  assert.doesNotMatch(recFillRes, /rc01-worker/)
+  assert.deepEqual(finalizedReqs, [{ botId: 'bot-isolated', reservationId: 'worker-res-1', committed: true }])
 
   // 3. Abort propagation cancels in-flight resolveCredential callback in Host over IPC.
   delayNextResolve = true

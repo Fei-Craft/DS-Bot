@@ -708,8 +708,8 @@ test('memory-tidy retires expired until entries to retired.jsonl and normalizes 
   assert.equal(afterUndo.entries['identity.city'].value, '杭州')
 })
 
-test('read-only host allows reads and rejects writes without modifying profile.json', async (t) => {
-  const { callRoute, tool, home, stop } = start({
+test('read-only host allows reads and rejects writes without modifying profile.json or prompting Private Bot approval', async (t) => {
+  const { callRoute, tool, home, actionApprovals, stop } = start({
     lockHolder: { pid: process.ppid, host: hostname(), token: 'other-host', since: Date.now() },
   })
   t.after(() => stop())
@@ -717,7 +717,11 @@ test('read-only host allows reads and rejects writes without modifying profile.j
   const list = await callRoute('user-profile-list', {})
   assert.deepEqual(list.entries, [])
   await assert.rejects(() => callRoute('user-profile-set', { key: 'identity.name', value: 'Blocked' }), { code: 'bot/read-only' })
-  await assert.rejects(() => tool({ action: 'set', key: 'identity.name', value: 'Blocked' }, 'b2'), /cannot change now/i)
+  await assert.rejects(() => tool({ action: 'set', key: 'identity.name', value: 'Blocked' }, 'b2'), err => err.code === 'bot/read-only' && /cannot change now/i.test(err.message))
+  // Private Bot on a read-only host must reject with bot/read-only BEFORE requesting user approval
+  await assert.rejects(() => tool({ action: 'set', key: 'identity.name', value: 'PrivateBlocked' }, 'p1'), err => err.code === 'bot/read-only')
+  await assert.rejects(() => tool({ action: 'delete', key: 'identity.name' }, 'p1'), err => err.code === 'bot/read-only')
+  assert.equal(actionApprovals.length, 0)
   assert.equal(existsSync(join(home, 'user-profile', 'profile.json')), false)
 })
 
@@ -879,4 +883,37 @@ test('autoRecall excludes always:true profile entries so they never starve non-a
   assert.ok(recallMsg, 'non-always matching profile entry must not be starved by 5 always:true entries')
   assert.match(textOf(recallMsg), /\(user-profile · facts\.k8s\.cluster_region\) kubernetes production cluster runs in Tokyo/)
   assert.doesNotMatch(textOf(recallMsg), /facts\.k8s\.rule_1/)
+})
+
+test('userProfileTidy enforces ALWAYS_MAX_CHARS (300) on both alias-move and alias-merge branches', async (t) => {
+  // 1. Alias-move branch: shorter alias `prefs.tone` (always:true) fits 300 chars,
+  //    but normalizing to longer canonical `prefs.communication.style` (+15 chars) exceeds 300.
+  const moveCase = start()
+  t.after(() => moveCase.stop())
+  // "- prefs.tone: " (14) + 280 chars = 294 chars (fits <= 300);
+  // "- prefs.communication.style: " (29) + 280 chars = 309 chars (> 300) -> always falls back to false.
+  await moveCase.callRoute('user-profile-set', { key: 'prefs.tone', value: 'a'.repeat(280), always: true })
+  const moveRes = await moveCase.rt.tidyMemoryNow('user-profile')
+  assert.deepEqual(moveRes, { expired: 0, merged: 1 })
+  const movedEntry = moveCase.readJson('profile.json').entries['prefs.communication.style']
+  assert.equal(movedEntry.value, 'a'.repeat(280))
+  assert.equal(movedEntry.always, false)
+  const moveList = await moveCase.callRoute('user-profile-list', {})
+  assert.ok(moveList.alwaysStats.chars <= ALWAYS_MAX_CHARS)
+
+  // 2. Alias-merge branch: canonical `work.primary_stack` already has always:true near 300 chars;
+  //    merging `work.tech_stack` list items pushes it past 300 chars -> always falls back to false.
+  const mergeCase = start()
+  t.after(() => mergeCase.stop())
+  const baseItems = ['AlphaStackItem01', 'AlphaStackItem02', 'AlphaStackItem03', 'AlphaStackItem04', 'AlphaStackItem05', 'AlphaStackItem06', 'AlphaStackItem07', 'AlphaStackItem08', 'AlphaStackItem09', 'AlphaStackItem10', 'AlphaStackItem11', 'AlphaStackItem12', 'AlphaStackItem13', 'AlphaStackItem14', 'AlphaStackItem15']
+  const extraItems = ['ExtraStackItem16', 'ExtraStackItem17', 'ExtraStackItem18']
+  await mergeCase.callRoute('user-profile-set', { key: 'work.primary_stack', value: baseItems, kind: 'list', always: true })
+  await mergeCase.callRoute('user-profile-set', { key: 'work.tech_stack', value: extraItems, kind: 'list', always: false })
+  const mergeRes = await mergeCase.rt.tidyMemoryNow('user-profile')
+  assert.deepEqual(mergeRes, { expired: 0, merged: 1 })
+  const mergedEntry = mergeCase.readJson('profile.json').entries['work.primary_stack']
+  assert.equal(mergedEntry.value.length, baseItems.length + extraItems.length)
+  assert.equal(mergedEntry.always, false)
+  const mergeList = await mergeCase.callRoute('user-profile-list', {})
+  assert.ok(mergeList.alwaysStats.chars <= ALWAYS_MAX_CHARS)
 })

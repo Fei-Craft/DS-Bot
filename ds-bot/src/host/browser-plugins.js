@@ -316,6 +316,11 @@ export function install(rt) {
           ? rt.vaultResolveCredential(req)
           : Promise.resolve({ ok: false, code: 'unavailable', message: 'Account vault is unavailable.' })
       ),
+      finalizeCredential: (botId, reservationId, opts) => (
+        typeof rt.vaultFinalizeCredential === 'function'
+          ? rt.vaultFinalizeCredential(botId, reservationId, { committed: opts?.committed === true })
+          : Promise.resolve({ ok: true })
+      ),
       vaultHintForOrigin: async (botId, origin, callCtx) => {
         if (typeof rt.vaultAccountsForOrigin !== 'function') return null
         const accounts = await rt.vaultAccountsForOrigin(botId, origin)

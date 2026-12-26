@@ -307,6 +307,9 @@ async function handleOpen(message) {
     resolveCredential: options.hasResolveCredential
       ? (req, cbSignal) => invokeHostCallback('resolveCredential', [req], callIdScope.getStore() ?? null, cbSignal)
       : undefined,
+    finalizeCredential: options.hasFinalizeCredential
+      ? (req) => invokeHostCallback('finalizeCredential', [req], callIdScope.getStore() ?? null)
+      : undefined,
     vaultHintForOrigin: options.hasVaultHintForOrigin
       ? (origin) => invokeHostCallback('vaultHintForOrigin', [origin], callIdScope.getStore() ?? null)
       : undefined,

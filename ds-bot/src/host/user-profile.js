@@ -1188,6 +1188,13 @@ export function install(rt) {
             updatedBy: { kind: 'tidy', source: `normalized from ${key}` },
             revision: (aliasSnap.revision ?? 0) + 1,
           }
+          if (moved.always === true) {
+            try {
+              assertAlwaysCap(draft, moved)
+            } catch {
+              moved.always = false
+            }
+          }
           draft.set(canonical, moved)
           effectiveUpdatedAt.set(canonical, aliasTime)
           journalRows.push({
@@ -1240,8 +1247,8 @@ export function install(rt) {
             updatedBy: { kind: 'tidy', source: `merged ${key}` },
             revision: (targetBefore.revision ?? 0) + 1,
           }
-          // Preserve always cap if alias tried to enable always over cap.
-          if (combined.always && !targetBefore.always) {
+          // Enforce always entry/char cap even if target was already always and grew via merge.
+          if (combined.always === true) {
             try {
               assertAlwaysCap(draft, combined)
             } catch {
@@ -1431,8 +1438,14 @@ export function install(rt) {
         return projectForRoom(roomId, entries.slice(0, 20).map(formatEntryLine).join('\n'))
       }
 
-      if ((action === 'set' || action === 'delete') && rt.inScheduledCheck?.() === true) {
-        throw invalid(`Scheduled check scripts are read-only and cannot run user_profile(${action}).`, 'user-profile/denied')
+      if (action === 'set' || action === 'delete') {
+        if (rt.inScheduledCheck?.() === true) {
+          throw invalid(`Scheduled check scripts are read-only and cannot run user_profile(${action}).`, 'user-profile/denied')
+        }
+        const readOnly = rt.readOnly?.()
+        if (readOnly !== undefined) {
+          throw invalid(`User Profile cannot change now: ${readOnly}`, 'bot/read-only')
+        }
       }
 
       if (action === 'set') {

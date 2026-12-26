@@ -129,6 +129,7 @@ export async function openIsolatedBotBrowser({
   onActivity,
   uploadRoots,
   resolveCredential,
+  finalizeCredential,
   vaultHintForOrigin,
   logger,
   workerEntry = WORKER_ENTRY,
@@ -165,6 +166,7 @@ export async function openIsolatedBotBrowser({
   const activeGates = new Map()
   const activeCallContexts = new Map()
   const pendingCbAborts = new Map()
+  const inFlightReservations = new Set()
   const childExited = new Promise(resolve => {
     if (child.exitCode !== null || child.signalCode !== null) {
       resolve()
@@ -320,6 +322,13 @@ export async function openIsolatedBotBrowser({
     }
     activeGates.clear()
     activeCallContexts.clear()
+    if (inFlightReservations.size > 0 && typeof finalizeCredential === 'function') {
+      const orphaned = [...inFlightReservations]
+      inFlightReservations.clear()
+      for (const reservationId of orphaned) {
+        void Promise.resolve(finalizeCredential({ reservationId, committed: false })).catch(() => {})
+      }
+    }
   }
 
   let postExitTimer = null
@@ -422,6 +431,7 @@ export async function openIsolatedBotBrowser({
         let cbAbort = null
         try {
           let value
+          let trackedReservationId = null
           if (name === 'gate') {
             const callEntry = pending.get(callId)
             if (callEntry?.abortError) throw callEntry.abortError
@@ -451,7 +461,17 @@ export async function openIsolatedBotBrowser({
               cbAbort = new AbortController()
               pendingCbAborts.set(cbId, { callId, controller: cbAbort })
               value = await resolveCredential(args[0], cbAbort.signal)
+              if (value?.ok === true && typeof value.reservationId === 'string' && value.reservationId !== '') {
+                trackedReservationId = value.reservationId
+                inFlightReservations.add(trackedReservationId)
+              }
             }
+          } else if (name === 'finalizeCredential') {
+            const reservationId = typeof args[0]?.reservationId === 'string' ? args[0].reservationId : ''
+            if (reservationId) inFlightReservations.delete(reservationId)
+            value = typeof finalizeCredential === 'function'
+              ? await finalizeCredential({ reservationId, committed: args[0]?.committed === true })
+              : { ok: true }
           } else if (name === 'vaultHintForOrigin') {
             value = typeof vaultHintForOrigin === 'function'
               ? await vaultHintForOrigin(args[0], activeCallContexts.get(callId))
@@ -460,6 +480,9 @@ export async function openIsolatedBotBrowser({
             throw new Error(`Unknown browser worker callback: ${String(name)}`)
           }
           if (!send({ type: 'cb-reply', cbId, ok: true, value })) {
+            if (trackedReservationId && inFlightReservations.delete(trackedReservationId) && typeof finalizeCredential === 'function') {
+              void Promise.resolve(finalizeCredential({ reservationId: trackedReservationId, committed: false })).catch(() => {})
+            }
             send({ type: 'cb-reply', cbId, ok: false, error: serializeError(new TypeError(`Host callback "${name}" returned a non-serializable value.`)) })
           }
         } catch (error) {
@@ -510,6 +533,7 @@ export async function openIsolatedBotBrowser({
           staticDownloadDir: typeof downloadDir === 'string' ? downloadDir : undefined,
           hasUploadRootsFn: typeof uploadRoots === 'function',
           hasResolveCredential: typeof resolveCredential === 'function',
+          hasFinalizeCredential: typeof finalizeCredential === 'function',
           hasVaultHintForOrigin: typeof vaultHintForOrigin === 'function',
           hasGetHold: typeof getHold === 'function',
           initialHold: getHold?.() ?? null,

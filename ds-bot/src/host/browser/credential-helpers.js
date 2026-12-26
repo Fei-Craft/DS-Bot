@@ -191,18 +191,7 @@ export function inspectCredentialTarget(el, { field }) {
         docUrl,
       }
     }
-    if (field === 'recovery_code') {
-      const nonAuthTypes = new Set(['search', 'url', 'email', 'tel'])
-      if (nonAuthTypes.has(effectiveType)) {
-        return {
-          ok: false,
-          code: 'invalid-target',
-          reason: `Refused to fill recovery_code into <input type="${effectiveType}">. Use a recovery/2FA code input or call browser_handoff.`,
-          docOrigin,
-          docUrl,
-        }
-      }
-      const recoveryRe = /(?:recovery|backup|scratch|emergency|2fa|mfa|totp|otp|one.?time|passcode|verif(?:y|ication)|auth(?:enticat|code)|security.?code|\bcode\b|恢复码|备用码|备用|验证码|动态码|安全码|两步|双因素)/i
+    if (field === 'recovery_code' || field === 'totp') {
       const attrsText = [
         el.getAttribute('autocomplete') ?? '',
         el.getAttribute('name') ?? '',
@@ -234,17 +223,69 @@ export function inspectCredentialTarget(el, { field }) {
           .join(' ')
           .slice(0, 300)
       }
-      const hasRecoverySemantics = acTokens.includes('one-time-code')
-        || recoveryRe.test(attrsText)
-        || recoveryRe.test(labelText)
-        || recoveryRe.test(formText)
-      if (!hasRecoverySemantics) {
-        return {
-          ok: false,
-          code: 'invalid-target',
-          reason: 'Refused to fill recovery_code into an input without recovery/backup/2FA code semantics. Use a recovery code field or call browser_handoff.',
-          docOrigin,
-          docUrl,
+
+      if (field === 'recovery_code') {
+        const nonAuthTypes = new Set(['search', 'url', 'email', 'tel'])
+        if (nonAuthTypes.has(effectiveType)) {
+          return {
+            ok: false,
+            code: 'invalid-target',
+            reason: `Refused to fill recovery_code into <input type="${effectiveType}">. Use a recovery/2FA code input or call browser_handoff.`,
+            docOrigin,
+            docUrl,
+          }
+        }
+        const recoveryRe = /(?:recovery|backup|scratch|emergency|2fa|mfa|totp|otp|one.?time|passcode|verif(?:y|ication)|auth(?:enticat|code)|security.?code|\bcode\b|恢复码|备用码|备用|验证码|动态码|安全码|两步|双因素)/i
+        const hasRecoverySemantics = acTokens.includes('one-time-code')
+          || recoveryRe.test(attrsText)
+          || recoveryRe.test(labelText)
+          || recoveryRe.test(formText)
+        if (!hasRecoverySemantics) {
+          return {
+            ok: false,
+            code: 'invalid-target',
+            reason: 'Refused to fill recovery_code into an input without recovery/backup/2FA code semantics. Use a recovery code field or call browser_handoff.',
+            docOrigin,
+            docUrl,
+          }
+        }
+      } else {
+        const allowedOtpTypes = new Set(['text', 'number', 'tel', 'password'])
+        if (!allowedOtpTypes.has(effectiveType)) {
+          return {
+            ok: false,
+            code: 'invalid-target',
+            reason: `Refused to fill totp into <input type="${effectiveType}">. Use a 2FA/OTP code input or call browser_handoff.`,
+            docOrigin,
+            docUrl,
+          }
+        }
+        const otpRe = /(?:one.?time|totp|2fa|mfa|otp|authenticator|passcode|verif(?:y|ication)|security.?code|auth(?:enticat|code)|two.?factor|multi.?factor|\bcode\b|\btoken\b|动态码|验证码|验证器|安全码|两步|双因素|一次性)/i
+        const rawMaxLen = el.getAttribute('maxlength') ?? el.maxLength
+        const maxLen = rawMaxLen !== null && rawMaxLen !== undefined && rawMaxLen !== '' ? Number(rawMaxLen) : -1
+        const inputMode = String(el.getAttribute('inputmode') ?? '').trim().toLowerCase()
+        const pattern = String(el.getAttribute('pattern') ?? '')
+        const isNumericHint = effectiveType === 'number'
+          || effectiveType === 'tel'
+          || inputMode === 'numeric'
+          || inputMode === 'decimal'
+          || /\[0-9\]|\\d/.test(pattern)
+        const nonOtpShortRe = /zip|postal|postcode|phone|mobile|card|cvv|cvc|cc-|expir|year|birth|dob|ssn|邮编|电话|手机|卡号|有效期/i
+        const hasShortNumericOtp = maxLen >= 6 && maxLen <= 8 && isNumericHint
+          && !nonOtpShortRe.test(`${attrsText} ${labelText}`)
+        const hasOtpSemantics = acTokens.includes('one-time-code')
+          || otpRe.test(attrsText)
+          || otpRe.test(labelText)
+          || otpRe.test(formText)
+          || hasShortNumericOtp
+        if (!hasOtpSemantics) {
+          return {
+            ok: false,
+            code: 'invalid-target',
+            reason: 'Refused to fill totp into an input without 2FA/OTP code semantics. Use a 2FA/OTP input or call browser_handoff.',
+            docOrigin,
+            docUrl,
+          }
         }
       }
     }

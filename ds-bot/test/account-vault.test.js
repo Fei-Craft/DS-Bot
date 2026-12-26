@@ -216,18 +216,37 @@ test('origin normalization and Layer-1 matching strictly enforce host/scheme bou
   assert.equal(originMatchesAccount('null', ['github.com']), false)
   assert.equal(originMatchesAccount('http://127.0.0.1:4321', ['http://127.0.0.1:4321']), true)
   assert.equal(originMatchesAccount('http://127.0.0.1:9999', ['http://127.0.0.1:4321']), false)
-  // Bare loopback bindings require default port; non-default ports must be explicitly bound.
-  assert.equal(originMatchesAccount('http://localhost', ['localhost']), true)
+  // Bare host bindings ALWAYS require https: uniformly (including loopback) and default port;
+  // plaintext http:// (including loopback dev servers) always requires an explicit http:// binding.
+  assert.equal(originMatchesAccount('https://localhost', ['localhost']), true)
+  assert.equal(originMatchesAccount('http://localhost', ['localhost']), false)
+  assert.equal(originMatchesAccount('https://localhost:3000', ['localhost']), false)
   assert.equal(originMatchesAccount('http://localhost:3000', ['localhost']), false)
-  assert.equal(originMatchesAccount('http://localhost:3000', ['localhost:3000']), true)
+  assert.equal(originMatchesAccount('https://localhost:3000', ['localhost:3000']), true)
+  assert.equal(originMatchesAccount('http://localhost:3000', ['localhost:3000']), false)
   assert.equal(originMatchesAccount('http://localhost:3000', ['http://localhost:3000']), true)
+  assert.equal(originMatchesAccount('https://localhost:3000', ['http://localhost:3000']), false)
+  assert.equal(originMatchesAccount('http://localhost', ['http://localhost']), true)
+  assert.equal(originMatchesAccount('http://localhost:3000', ['http://localhost']), false)
+  assert.equal(originMatchesAccount('https://127.0.0.1', ['127.0.0.1']), true)
+  assert.equal(originMatchesAccount('http://127.0.0.1', ['127.0.0.1']), false)
+  assert.equal(originMatchesAccount('https://[::1]:3000', ['[::1]:3000']), true)
+  assert.equal(originMatchesAccount('http://[::1]:3000', ['[::1]:3000']), false)
+  assert.equal(originMatchesAccount('http://[::1]:3000', ['http://[::1]:3000']), true)
 
-  // siteKeyOfOrigin preserves explicit http:// scheme so HTTPS rules never auto-approve HTTP.
+  // siteKeyOfOrigin preserves explicit http:// scheme so HTTPS rules never auto-approve HTTP (including loopback).
   assert.equal(siteKeyOfOrigin('https://example.com'), 'example.com')
   assert.equal(siteKeyOfOrigin('https://example.com:8443'), 'example.com:8443')
   assert.equal(siteKeyOfOrigin('http://example.com'), 'http://example.com')
   assert.equal(siteKeyOfOrigin('http://example.com:8080'), 'http://example.com:8080')
+  assert.equal(siteKeyOfOrigin('https://localhost'), 'localhost')
+  assert.equal(siteKeyOfOrigin('https://localhost:3000'), 'localhost:3000')
+  assert.equal(siteKeyOfOrigin('localhost:3000'), 'localhost:3000')
+  assert.equal(siteKeyOfOrigin('http://localhost'), 'http://localhost')
+  assert.equal(siteKeyOfOrigin('http://localhost:3000'), 'http://localhost:3000')
   assert.notEqual(siteKeyOfOrigin('http://example.com'), siteKeyOfOrigin('https://example.com'))
+  assert.notEqual(siteKeyOfOrigin('http://localhost:3000'), siteKeyOfOrigin('https://localhost:3000'))
+  assert.notEqual(siteKeyOfOrigin('http://localhost:3000'), siteKeyOfOrigin('localhost:3000'))
 })
 
 test('install registers 0 new systemPrompt sections and unified account CRUD + derivation tree works', async (t) => {
@@ -546,6 +565,54 @@ test('4-state signup approval policy works for allow-once, always-allow, deny-on
   }, 'b2')
   assert.match(sneaked, /Cannot add new origins/i)
 
+  // Loopback HTTPS/HTTP strict bijection:
+  // (a) `always-deny` on `http://localhost:3000` cannot be bypassed via bare `localhost:3000`:
+  //     bare `localhost:3000` is HTTPS-only and NEVER matches `http://localhost:3000`.
+  const denyLoopbackHttp = bench.tool({ action: 'prepare', origins: ['http://localhost:3000'] }, 'b2')
+  const denyLoopbackAsk = await waitForSignupAsk(bench.rt)
+  assert.equal(denyLoopbackAsk.site, 'http://localhost:3000')
+  assert.equal((await bench.callVault('vault-signup-answer', { id: denyLoopbackAsk.id, choice: 'always-deny' })).ok, true)
+  assert.match(await denyLoopbackHttp, /permanently denied/i)
+
+  const bareLoopbackPrep = bench.tool({ action: 'prepare', origins: ['localhost:3000'] }, 'b2')
+  const bareLoopbackAsk = await waitForSignupAsk(bench.rt)
+  assert.equal(bareLoopbackAsk.site, 'localhost:3000')
+  assert.equal((await bench.callVault('vault-signup-answer', { id: bareLoopbackAsk.id, choice: 'always-allow' })).ok, true)
+  const bareLoopbackRes = await bareLoopbackPrep
+  const bareLoopbackId = bareLoopbackRes.match(/(acct_[0-9a-f]+)/)[1]
+  // The bare `localhost:3000` account matches `https://localhost:3000` ONLY — never plaintext `http://localhost:3000`!
+  assert.equal((await bench.rt.vaultAccountsForOrigin('b2', 'https://localhost:3000')).some(a => a.id === bareLoopbackId), true)
+  assert.equal((await bench.rt.vaultAccountsForOrigin('b2', 'http://localhost:3000')).some(a => a.id === bareLoopbackId), false)
+  assert.equal((await bench.rt.vaultResolveCredential({
+    botId: 'b2',
+    accountId: bareLoopbackId,
+    field: 'password',
+    pageOrigin: 'http://localhost:3000',
+    frameOrigin: 'http://localhost:3000',
+  })).code, 'origin_mismatch')
+  // And `http://localhost:3000` remains permanently denied.
+  assert.match(await bench.tool({ action: 'prepare', origins: ['http://localhost:3000'] }, 'b2'), /permanently denied/i)
+
+  // (b) `always-allow` on `https://localhost:4000` MUST NOT auto-allow plaintext `http://localhost:4000`
+  //     nor resolve credentials on `http://localhost:4000` (no HTTPS->HTTP loopback downgrade).
+  const httpsLoopbackPrep = bench.tool({ action: 'prepare', origins: ['https://localhost:4000'] }, 'b2')
+  const httpsLoopbackAsk = await waitForSignupAsk(bench.rt)
+  assert.equal(httpsLoopbackAsk.site, 'localhost:4000')
+  assert.equal((await bench.callVault('vault-signup-answer', { id: httpsLoopbackAsk.id, choice: 'always-allow' })).ok, true)
+  const httpsLoopbackId = (await httpsLoopbackPrep).match(/(acct_[0-9a-f]+)/)[1]
+  const httpDowngradePrep = bench.tool({ action: 'prepare', origins: ['http://localhost:4000'] }, 'b2')
+  const httpDowngradeAsk = await waitForSignupAsk(bench.rt)
+  assert.equal(httpDowngradeAsk.site, 'http://localhost:4000')
+  assert.equal((await bench.callVault('vault-signup-answer', { id: httpDowngradeAsk.id, choice: 'deny-once' })).ok, true)
+  assert.match(await httpDowngradePrep, /denied/i)
+  assert.equal((await bench.rt.vaultResolveCredential({
+    botId: 'b2',
+    accountId: httpsLoopbackId,
+    field: 'password',
+    pageOrigin: 'http://localhost:4000',
+    frameOrigin: 'http://localhost:4000',
+  })).code, 'origin_mismatch')
+
   // Revoking the deny rule removes it from signupRules.
   const rulesNow = (await bench.callVault('vault-accounts-list')).value.signupRules
   const denyRule = rulesNow.find(r => r.botId === 'b2' && r.site === 'blocked.example.com' && r.decision === 'deny')
@@ -617,8 +684,67 @@ test('capture_totp and capture_recovery bridge Worker -> Host storage without ev
   assert.equal(resolvedTotp.ok, true)
   assert.match(resolvedTotp.value, /^\d{6}$/)
 
-  // Sequential recovery_code fills consume code 0, then code 1, then report exhausted —
+  // Two-phase recovery_code fill: reserve -> rollback preserves code untouched;
+  // reserve -> commit moves code into usedRecoveryCodes; sequential commits exhaust the list
   // while spent codes remain permanently redacted and flagged by containsVaultPlaintext.
+  const reserved1 = await bench.rt.vaultResolveCredential({
+    botId: 'b2',
+    accountId,
+    field: 'recovery_code',
+    pageOrigin: 'https://work.example.com',
+    frameOrigin: 'https://work.example.com',
+  })
+  assert.equal(reserved1.ok, true)
+  assert.equal(reserved1.value, rec1)
+  assert.equal(typeof reserved1.reservationId, 'string')
+  // Not removed from storage before commit.
+  assert.deepEqual(
+    (await bench.callVault('vault-account-reveal', { id: accountId, field: 'recoveryCodes' })).value,
+    { recoveryCodes: [rec1, rec2], usedRecoveryCodes: [] },
+  )
+  // Another Bot cannot finalize or cancel b2's reservation.
+  const wrongBotFin = await bench.rt.vaultFinalizeCredential('m1', reserved1.reservationId, { committed: true })
+  assert.equal(wrongBotFin.ok, false)
+  assert.equal(wrongBotFin.code, 'forbidden')
+
+  // Concurrent reservation skips the already-reserved code and reserves the next one.
+  const reservedConcurrent = await bench.rt.vaultResolveCredential({
+    botId: 'b2',
+    accountId,
+    field: 'recovery_code',
+    pageOrigin: 'https://work.example.com',
+    frameOrigin: 'https://work.example.com',
+  })
+  assert.equal(reservedConcurrent.ok, true)
+  assert.equal(reservedConcurrent.value, rec2)
+  // All codes currently reserved -> busy error.
+  const busyRes = await bench.rt.vaultResolveCredential({
+    botId: 'b2',
+    accountId,
+    field: 'recovery_code',
+    pageOrigin: 'https://work.example.com',
+    frameOrigin: 'https://work.example.com',
+  })
+  assert.equal(busyRes.ok, false)
+  assert.equal(busyRes.code, 'recovery_codes_busy')
+
+  // Roll back both reservations -> both codes remain untouched in storage.
+  assert.deepEqual(
+    await bench.rt.vaultFinalizeCredential('b2', reservedConcurrent.reservationId, { committed: false }),
+    { ok: true, committed: false, accountId },
+  )
+  assert.deepEqual(
+    await bench.rt.vaultFinalizeCredential('b2', reserved1.reservationId, { committed: false }),
+    { ok: true, committed: false, accountId },
+  )
+  assert.deepEqual(
+    (await bench.callVault('vault-account-reveal', { id: accountId, field: 'recoveryCodes' })).value,
+    { recoveryCodes: [rec1, rec2], usedRecoveryCodes: [] },
+  )
+
+  // Now commit code 0 while a vault mutation blocker holds persistence in flight:
+  // - double-finalize while finalizing returns not_found
+  // - a concurrent vaultResolveCredential MUST skip the committing rec1 and receive rec2!
   const resolvedRec1 = await bench.rt.vaultResolveCredential({
     botId: 'b2',
     accountId,
@@ -629,6 +755,19 @@ test('capture_totp and capture_recovery bridge Worker -> Host storage without ev
   assert.equal(resolvedRec1.ok, true)
   assert.equal(resolvedRec1.value, rec1)
 
+  const releaseCommitBlocker = Promise.withResolvers()
+  const commitBlockerStarted = Promise.withResolvers()
+  const commitBlocker = bench.rt.vaultStorage.mutate(async () => {
+    commitBlockerStarted.resolve()
+    await releaseCommitBlocker.promise
+  })
+  await commitBlockerStarted.promise
+
+  const commit1Promise = bench.rt.vaultFinalizeCredential('b2', resolvedRec1.reservationId, { committed: true })
+  // Double-finalize while commit is queued/in-flight is rejected cleanly.
+  assert.equal((await bench.rt.vaultFinalizeCredential('b2', resolvedRec1.reservationId, { committed: true })).code, 'not_found')
+
+  // Parallel resolve during commit MUST get rec2, never the committing rec1.
   const resolvedRec2 = await bench.rt.vaultResolveCredential({
     botId: 'b2',
     accountId,
@@ -638,6 +777,25 @@ test('capture_totp and capture_recovery bridge Worker -> Host storage without ev
   })
   assert.equal(resolvedRec2.ok, true)
   assert.equal(resolvedRec2.value, rec2)
+  assert.notEqual(resolvedRec2.value, rec1)
+
+  releaseCommitBlocker.resolve()
+  await commitBlocker
+  const commit1 = await commit1Promise
+  assert.equal(commit1.ok, true)
+  assert.equal(commit1.committed, true)
+  assert.equal(commit1.remainingCount, 1)
+  // Post-commit double-finalize is also rejected cleanly.
+  assert.equal((await bench.rt.vaultFinalizeCredential('b2', resolvedRec1.reservationId, { committed: true })).code, 'not_found')
+  assert.deepEqual(
+    (await bench.callVault('vault-account-reveal', { id: accountId, field: 'recoveryCodes' })).value,
+    { recoveryCodes: [rec2], usedRecoveryCodes: [rec1] },
+  )
+
+  const commit2 = await bench.rt.vaultFinalizeCredential('b2', resolvedRec2.reservationId, { committed: true })
+  assert.equal(commit2.ok, true)
+  assert.equal(commit2.committed, true)
+  assert.equal(commit2.remainingCount, 0)
 
   const resolvedRec3 = await bench.rt.vaultResolveCredential({
     botId: 'b2',
@@ -650,7 +808,11 @@ test('capture_totp and capture_recovery bridge Worker -> Host storage without ev
   assert.equal(resolvedRec3.code, 'recovery_codes_exhausted')
   assert.match(resolvedRec3.message, /already been used/i)
 
-  // Spent recovery codes stay redacted and detected by containsVaultPlaintext.
+  // Local-only reveal reports both remaining and used recovery codes; spent codes stay permanently redacted.
+  assert.deepEqual(
+    (await bench.callVault('vault-account-reveal', { id: accountId, field: 'recoveryCodes' })).value,
+    { recoveryCodes: [], usedRecoveryCodes: [rec1, rec2] },
+  )
   assert.equal(bench.rt.redactSecrets(`spent ${rec1} and ${rec2}`), 'spent [secret:VAULT_RECOVERY] and [secret:VAULT_RECOVERY]')
   assert.equal(bench.rt.containsVaultPlaintext(`spent ${rec1}`), true)
   assert.equal(bench.rt.containsVaultPlaintext(`spent ${rec2}`), true)
@@ -830,6 +992,66 @@ test('Private Bot isolation and group session masking are strictly enforced', as
   assert.equal(groupList.includes(b2Acc.value.account.id), true)
   assert.equal(groupList.includes('alice-private@example.com'), false)
   assert.equal(groupList.includes('Sensitive Label'), false)
+
+  // Group session derivation also inspects exec.agent.session.header.id & exec.agent.session.id
+  // when exec.agent.id differs (e.g. inner/private agent handle).
+  const headerGroupList = await bench.tool({ action: 'list' }, 'b2', {
+    agent: { id: 'b2', session: { id: 'b2', header: { id: 'g-b2' } } },
+  })
+  assert.equal(headerGroupList.includes(b2Acc.value.account.id), true)
+  assert.equal(headerGroupList.includes('alice-private@example.com'), false)
+  assert.equal(headerGroupList.includes('Sensitive Label'), false)
+
+  const sessionGroupPrep = bench.tool({
+    action: 'prepare',
+    origins: ['group-app.example.com'],
+    identifier: 'secret-group-user@example.com',
+    label: 'Secret Group App',
+  }, 'b2', {
+    agent: { id: 'b2', session: { id: 'g-b2', header: { id: 'inner-id' } } },
+  })
+  const groupAsk = await waitForSignupAsk(bench.rt)
+  assert.equal(groupAsk.sessionId, 'g-b2')
+  assert.equal(groupAsk.roomId, 'r1')
+  assert.equal(groupAsk.identifier, undefined)
+  assert.equal(groupAsk.label, undefined)
+  assert.equal((await bench.callVault('vault-signup-answer', { id: groupAsk.id, choice: 'allow-once' })).ok, true)
+  const groupPrepOut = await sessionGroupPrep
+  assert.equal(groupPrepOut.includes('secret-group-user@example.com'), false)
+  assert.equal(groupPrepOut.includes('group-app.example.com'), false)
+
+  // capture_totp omits TOTP issuer in group sessions (both direct and header-derived),
+  // while keeping it in private chat.
+  const b32Group = ['JBSWY3DP', 'EHPK3PXP'].join('')
+  const groupAcctId = groupPrepOut.match(/(acct_[0-9a-f]+)/)[1]
+  bench.rt.browserCaptureTotp = async () => ({
+    ok: true,
+    otpauthUri: `otpauth://totp/SecretCorpIssuer:user?secret=${b32Group}&issuer=SecretCorpIssuer`,
+    pageOrigin: 'https://group-app.example.com',
+    frameOrigin: 'https://group-app.example.com',
+    source: 'qr',
+  })
+  const groupTotpOut = await bench.tool({ action: 'capture_totp', accountId: groupAcctId }, 'b2', {
+    agent: { id: 'b2', session: { id: 'b2', header: { id: 'g-b2' } } },
+  })
+  assert.match(groupTotpOut, /Saved TOTP authenticator/)
+  assert.equal(groupTotpOut.includes('SecretCorpIssuer'), false, 'group capture_totp must omit TOTP issuer')
+  assert.equal(groupTotpOut.includes('issuer:'), false)
+
+  const privateTotpOut = await bench.tool({ action: 'capture_totp', accountId: groupAcctId }, 'b2')
+  assert.match(privateTotpOut, /issuer: SecretCorpIssuer/)
+
+  // Background task detection checks exec.agent.session.header.id / session.id too.
+  bench.rt.taskOwners.set('task-b2-1', { botId: 'b2', taskId: 't1' })
+  try {
+    const taskPrepOut = await bench.tool({ action: 'prepare', origins: ['task-only.example.com'] }, 'b2', {
+      agent: { id: 'b2', session: { id: 'b2', header: { id: 'task-b2-1' } } },
+    })
+    assert.match(taskPrepOut, /Background tasks cannot show signup approval cards/i)
+    assert.deepEqual(bench.rt.vaultSignupAsksView(), {})
+  } finally {
+    bench.rt.taskOwners.delete('task-b2-1')
+  }
 })
 
 test('accounts and signup rules persist cleanly inside encrypted v2 secrets.json across restarts and bot deletion', async (t) => {

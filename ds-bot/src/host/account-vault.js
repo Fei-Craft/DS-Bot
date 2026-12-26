@@ -31,6 +31,7 @@ const DEFAULT_PASSWORD_LENGTH = 20
 const MIN_GENERATED_PASSWORD_LENGTH = 8
 const MAX_GENERATED_PASSWORD_LENGTH = 128
 const USED_SAVE_MS = 5000
+const RECOVERY_RESERVATION_TTL_MS = 2 * 60 * 1000
 
 const VAULT_LOCKED_MESSAGE = 'The secrets store is locked. Unlock it in Settings → Secrets, or start DS Bot with DS_BOT_SECRETS_PASSPHRASE_FILE set to a file that holds the passphrase.'
 
@@ -200,10 +201,11 @@ function parseCandidateOrigin(raw) {
  * Strict Layer-1 origin verification: matches a live browser `pageOrigin` or
  * `frameOrigin` against an account's `origins[]`.
  * - Rejects `data:`, `javascript:`, `file:`, `blob:`, `about:`, `null`, and invalid URLs.
- * - Bare host bindings require `https:` (except loopback `localhost`/`127.0.0.1`/`[::1]`),
- *   exact hostname match (no implicit wildcard subdomains), and default port (`port === ''`).
- * - Non-default ports require an explicit port binding (`localhost:3000`, `http://localhost:3000`,
- *   or `https://example.com:8443`).
+ * - Bare host bindings (`example.com`, `localhost`, `localhost:3000`) ALWAYS require `https:`,
+ *   exact hostname match (no implicit wildcard subdomains), and exact port (default port 443
+ *   when no port is specified).
+ * - Plaintext `http://` (including loopback dev servers) ALWAYS requires an explicit
+ *   `http://...` origin binding (`http://localhost`, `http://localhost:3000`, `http://127.0.0.1:4321`).
  */
 export function originMatchesAccount(candidateOrigin, accountOrigins) {
   const candidate = parseCandidateOrigin(candidateOrigin)
@@ -216,8 +218,7 @@ export function originMatchesAccount(candidateOrigin, accountOrigins) {
       if (boundParsed !== null && candidate.origin === boundParsed.origin) return true
       continue
     }
-    const loopback = isLoopbackHost(candidate.hostname)
-    if (candidate.protocol !== 'https:' && !(candidate.protocol === 'http:' && loopback)) {
+    if (candidate.protocol !== 'https:') {
       continue
     }
     const hasExplicitPort = bound.startsWith('[')
@@ -433,18 +434,68 @@ export function install(rt) {
 
   /** @type {Map<string, { id: string, botId: string, sessionId: string, roomId?: string, callId?: string, activityTurn?: number, site: string, sites: string[], origins: string[], identifier?: string, label?: string, parentAccountId?: string | null, authMethod: string, at: number, answering?: boolean, resolve: (res: { choice: string }) => void }>} */
   const pendingSignupAsks = new Map()
+  /** @type {Map<string, { id: string, botId: string, accountId: string, code: string, createdAt: number, finalizing?: boolean }>} */
+  const pendingRecoveryReservations = new Map()
   /** @type {Map<string, number>} */
   const pendingLastUsed = new Map()
   let lastUsedTimer = null
   let disposed = false
 
-  const resolveBotId = (exec) => {
+  const pruneExpiredRecoveryReservations = (now = Date.now()) => {
+    for (const [id, reservation] of pendingRecoveryReservations) {
+      if (reservation.finalizing === true) continue
+      if (now - reservation.createdAt > RECOVERY_RESERVATION_TTL_MS) {
+        pendingRecoveryReservations.delete(id)
+      }
+    }
+  }
+
+  const executionIds = (exec) => {
+    const ids = []
     for (const id of [exec?.agent?.session?.header?.id, exec?.agent?.session?.id, exec?.agent?.id]) {
-      if (typeof id !== 'string' || id === '') continue
+      if (typeof id === 'string' && id !== '' && !ids.includes(id)) ids.push(id)
+    }
+    return ids
+  }
+
+  const resolveBotId = (exec) => {
+    for (const id of executionIds(exec)) {
       const botId = rt.selfOf?.(id)
       if (botId !== undefined) return botId
     }
     return undefined
+  }
+
+  const resolveExecutionContext = (exec) => {
+    const ids = executionIds(exec)
+    const groupId = ids.find(id => rt.isGroupSession?.(id) === true
+      || rt.groupOwners?.has(id) === true
+      || rt.roomOwners?.has(id) === true
+      || rt.taskOwners?.get(id)?.roomId !== undefined
+      || rt.pastOwners?.get(id)?.roomId !== undefined)
+    const taskId = ids.find(id => rt.taskOwners?.has(id) === true)
+    const liveId = ids.find(id => rt.live?.has(id) === true)
+    const ownerId = ids.find(id => rt.selfOf?.(id) !== undefined)
+    const sessionId = groupId ?? taskId ?? liveId ?? ownerId ?? ids[0]
+    let roomId
+    for (const id of ids) {
+      const candidate = rt.groupOwners?.get(id)?.roomId
+        ?? rt.roomOwners?.get(id)
+        ?? rt.taskOwners?.get(id)?.roomId
+        ?? rt.pastOwners?.get(id)?.roomId
+      if (typeof candidate === 'string' && candidate !== '') {
+        roomId = candidate
+        break
+      }
+    }
+    const activityTurn = liveId !== undefined ? rt.live?.get(liveId)?.turn : undefined
+    return {
+      sessionId,
+      inGroup: groupId !== undefined || roomId !== undefined,
+      isTask: taskId !== undefined,
+      roomId,
+      activityTurn,
+    }
   }
 
   const isPrivateBotAccount = (account) => (
@@ -637,7 +688,7 @@ export function install(rt) {
    * - If every site has `always-allow` -> proceed without showing a card.
    * - Otherwise -> display a 4-state approval card and await the user's choice.
    */
-  async function authorizeSites({ botId, sessionId, roomId, callId, activityTurn, origins, identifier, label, parentAccountId, authMethod, signal }) {
+  async function authorizeSites({ botId, sessionId, isTask = false, roomId, callId, activityTurn, origins, identifier, label, parentAccountId, authMethod, signal }) {
     const sites = [...new Set(origins.map(siteKeyOfOrigin))]
     const rules = storage().getSignupRules()
     const deniedSites = sites.filter(site => rules.some(rule => rule.botId === botId && rule.site === site && rule.decision === 'deny'))
@@ -651,7 +702,7 @@ export function install(rt) {
     if (unapprovedSites.length === 0) {
       return { allowed: true }
     }
-    if (rt.taskOwners?.has(sessionId)) {
+    if (isTask || rt.taskOwners?.has(sessionId)) {
       return {
         allowed: false,
         reason: `Background tasks cannot show signup approval cards directly. Report back to your own chat so the user can approve signup on ${unapprovedSites.join(', ')}.`,
@@ -806,66 +857,113 @@ export function install(rt) {
         return { ok: false, code: 'totp_error', message: 'Could not compute a TOTP code for this account.' }
       }
     } else if (field === 'recovery_code') {
-      // Consume one single-use recovery code atomically inside the serialized vault
-      // mutation and move it to `usedRecoveryCodes` so spent codes stay redacted forever.
-      try {
-        return await mutateVault(({ accounts, setAccounts }) => {
-          const idx = accounts.findIndex(acc => acc.id === accountId)
-          if (idx === -1) return { ok: false, code: 'not_found', message: 'Account not found.' }
-          const current = accounts[idx]
-          if (!canAccessAccount(current, botId)) {
-            return { ok: false, code: 'forbidden', message: 'This Bot is not authorized to use this account.' }
-          }
-          if (current.status === 'disabled') {
-            return { ok: false, code: 'account_disabled', message: 'This account is disabled.' }
-          }
-          if (!originMatchesAccount(pageOrigin, current.origins) || !originMatchesAccount(frameOrigin, current.origins)) {
-            return {
-              ok: false,
-              code: 'origin_mismatch',
-              message: 'Current page origin or frame origin does not match the domains bound to this account.',
-            }
-          }
-          const currentCreds = current.credentials ?? {}
-          const remaining = Array.isArray(currentCreds.recoveryCodes) ? currentCreds.recoveryCodes : []
-          const used = Array.isArray(currentCreds.usedRecoveryCodes) ? [...currentCreds.usedRecoveryCodes] : []
-          if (remaining.length === 0) {
-            if (used.length > 0) {
-              return {
-                ok: false,
-                code: 'recovery_codes_exhausted',
-                message: 'All recovery codes for this account have already been used. Add fresh recovery codes in Settings → Secrets.',
-              }
-            }
-            return { ok: false, code: 'missing_credential', message: 'No recovery codes are saved on this account.' }
-          }
-          const [consumed, ...rest] = remaining
-          if (!used.includes(consumed)) used.push(consumed)
-          const now = Date.now()
-          const nextAccount = {
-            ...current,
-            updatedAt: now,
-            lastUsedAt: now,
-            credentials: {
-              ...currentCreds,
-              recoveryCodes: rest,
-              usedRecoveryCodes: used,
-            },
-          }
-          const nextAccounts = [...accounts]
-          nextAccounts[idx] = nextAccount
-          setAccounts(nextAccounts)
-          return { ok: true, value: consumed, accountId: current.id, field }
-        })
-      } catch (error) {
-        if (error?.code === 'bot/read-only') {
-          return { ok: false, code: 'vault_read_only', message: error.message }
-        }
-        return { ok: false, code: 'vault_unavailable', message: error?.message ?? 'Could not consume recovery code.' }
+      // Phase 1 of two-phase recovery code fill: reserve the first non-reserved code in
+      // memory without mutating disk yet. The caller commits or rolls back via
+      // `rt.vaultFinalizeCredential(botId, reservationId, { committed })` after `locator.fill()`.
+      const readOnly = rt.readOnly?.()
+      if (readOnly !== undefined) {
+        return { ok: false, code: 'vault_read_only', message: readOnly }
       }
+      pruneExpiredRecoveryReservations()
+      const remaining = Array.isArray(creds.recoveryCodes) ? creds.recoveryCodes : []
+      const used = Array.isArray(creds.usedRecoveryCodes) ? creds.usedRecoveryCodes : []
+      if (remaining.length === 0) {
+        if (used.length > 0) {
+          return {
+            ok: false,
+            code: 'recovery_codes_exhausted',
+            message: 'All recovery codes for this account have already been used. Add fresh recovery codes in Settings → Secrets.',
+          }
+        }
+        return { ok: false, code: 'missing_credential', message: 'No recovery codes are saved on this account.' }
+      }
+      const reservedForAccount = new Set()
+      for (const entry of pendingRecoveryReservations.values()) {
+        if (entry.accountId === account.id) reservedForAccount.add(entry.code)
+      }
+      const chosen = remaining.find(code => !reservedForAccount.has(code))
+      if (chosen === undefined) {
+        return {
+          ok: false,
+          code: 'recovery_codes_busy',
+          message: 'All remaining recovery codes for this account are reserved by an in-flight fill.',
+        }
+      }
+      const reservationId = `rres_${randomBytes(8).toString('hex')}`
+      pendingRecoveryReservations.set(reservationId, {
+        id: reservationId,
+        botId,
+        accountId: account.id,
+        code: chosen,
+        createdAt: Date.now(),
+      })
+      return { ok: true, value: chosen, accountId: account.id, field, reservationId }
     }
     noteAccountUsed(account.id)
     return { ok: true, value, accountId: account.id, field }
+  }
+
+  /**
+   * Phase 2 of two-phase recovery code fill (Host-only; `botId` is bound strictly on
+   * the Host side and never accepted from Worker IPC):
+   * - `committed === false`: release the in-memory reservation without modifying storage.
+   * - `committed === true`: atomically move the reserved code from `credentials.recoveryCodes`
+   *   to `credentials.usedRecoveryCodes` via `mutateVault()` so spent codes stay redacted forever.
+   */
+  async function vaultFinalizeCredential(botId, reservationId, { committed = false } = {}) {
+    pruneExpiredRecoveryReservations()
+    if (typeof reservationId !== 'string' || reservationId === '') {
+      return { ok: false, code: 'not_found', message: 'Recovery code reservation not found.' }
+    }
+    const reservation = pendingRecoveryReservations.get(reservationId)
+    if (reservation === undefined || reservation.finalizing === true) {
+      return { ok: false, code: 'not_found', message: 'Recovery code reservation not found or expired.' }
+    }
+    if (typeof botId !== 'string' || botId !== reservation.botId) {
+      return { ok: false, code: 'forbidden', message: 'This Bot is not authorized to finalize this credential reservation.' }
+    }
+    if (committed !== true) {
+      pendingRecoveryReservations.delete(reservationId)
+      return { ok: true, committed: false, accountId: reservation.accountId }
+    }
+    // Keep the entry reserved while `mutateVault()` is queued/flushing so a concurrent
+    // `vaultResolveCredential(field: 'recovery_code')` cannot re-issue the committing code.
+    reservation.finalizing = true
+    try {
+      return await mutateVault(({ accounts, setAccounts }) => {
+        const idx = accounts.findIndex(acc => acc.id === reservation.accountId)
+        if (idx === -1) return { ok: false, code: 'not_found', message: 'Account not found.' }
+        const current = accounts[idx]
+        const currentCreds = current.credentials ?? {}
+        const remaining = Array.isArray(currentCreds.recoveryCodes) ? [...currentCreds.recoveryCodes] : []
+        const used = Array.isArray(currentCreds.usedRecoveryCodes) ? [...currentCreds.usedRecoveryCodes] : []
+        const codeIdx = remaining.indexOf(reservation.code)
+        if (codeIdx !== -1) remaining.splice(codeIdx, 1)
+        if (!used.includes(reservation.code)) used.push(reservation.code)
+        const now = Date.now()
+        const nextAccount = {
+          ...current,
+          updatedAt: now,
+          lastUsedAt: now,
+          credentials: {
+            ...currentCreds,
+            recoveryCodes: remaining,
+            usedRecoveryCodes: used,
+          },
+        }
+        const nextAccounts = [...accounts]
+        nextAccounts[idx] = nextAccount
+        setAccounts(nextAccounts)
+        return { ok: true, committed: true, accountId: current.id, remainingCount: remaining.length }
+      })
+    } catch (error) {
+      if (error?.code === 'bot/read-only') {
+        return { ok: false, code: 'vault_read_only', message: error.message }
+      }
+      return { ok: false, code: 'vault_unavailable', message: error?.message ?? 'Could not finalize recovery code.' }
+    } finally {
+      pendingRecoveryReservations.delete(reservationId)
+    }
   }
 
   // --- Multi-action Bot tool: `vault_account` (0 new systemPrompt sections) ---
@@ -898,7 +996,6 @@ export function install(rt) {
     },
     output,
     async execute(args, exec) {
-      const sessionId = exec.agent?.id
       await rt.load?.()
       const st = storage()
       if (!st) return 'Account vault is unavailable.'
@@ -910,9 +1007,7 @@ export function install(rt) {
       if (bot === undefined) return 'Only Bots on the team can use vault_account.'
 
       const action = String(args?.action ?? '').trim()
-      const inGroup = rt.isGroupSession?.(sessionId) === true
-      const roomId = rt.groupOwners?.get(sessionId)?.roomId
-      const activityTurn = rt.live?.get(sessionId)?.turn
+      const { sessionId, inGroup, isTask, roomId, activityTurn } = resolveExecutionContext(exec)
 
       if (action === 'list') {
         let filterOrigins = null
@@ -999,6 +1094,7 @@ export function install(rt) {
         const auth = await authorizeSites({
           botId,
           sessionId,
+          isTask,
           roomId,
           callId: exec.callId,
           activityTurn,
@@ -1239,8 +1335,9 @@ export function install(rt) {
         } catch (error) {
           return error?.message ?? 'Could not save captured TOTP configuration.'
         }
-        // Never return the raw Base32 seed or otpauth:// URI to the LLM.
-        return `Saved TOTP authenticator for ${accountId} (issuer: ${totp.issuer || 'unspecified'}, algorithm: ${totp.algorithm}, digits: ${totp.digits}, period: ${totp.period}s, source: ${captured.source ?? 'browser'}). Use browser_type(ref, credential: { accountId: "${accountId}", field: "totp" }) to blind-fill the live code.`
+        // Never return the raw Base32 seed or otpauth:// URI to the LLM; also omit issuer in groups.
+        const issuerPart = inGroup ? '' : `issuer: ${totp.issuer || 'unspecified'}, `
+        return `Saved TOTP authenticator for ${accountId} (${issuerPart}algorithm: ${totp.algorithm}, digits: ${totp.digits}, period: ${totp.period}s, source: ${captured.source ?? 'browser'}). Use browser_type(ref, credential: { accountId: "${accountId}", field: "totp" }) to blind-fill the live code.`
       }
 
       if (action === 'capture_recovery') {
@@ -1361,6 +1458,11 @@ export function install(rt) {
       for (const ask of Array.from(pendingSignupAsks.values())) {
         if (ask.botId === botId) cancelPendingAsk(ask)
       }
+      for (const [reservationId, reservation] of pendingRecoveryReservations) {
+        if (reservation.botId === botId && reservation.finalizing !== true) {
+          pendingRecoveryReservations.delete(reservationId)
+        }
+      }
     })
     : undefined
 
@@ -1371,6 +1473,7 @@ export function install(rt) {
       lastUsedTimer = null
     }
     pendingLastUsed.clear()
+    pendingRecoveryReservations.clear()
     offApprovalSource?.()
     offInboxSource?.()
     offBotDelete?.()
@@ -1550,6 +1653,9 @@ export function install(rt) {
         setAccounts(remaining)
       })
       pendingLastUsed.delete(id)
+      for (const [reservationId, reservation] of pendingRecoveryReservations) {
+        if (reservation.accountId === id) pendingRecoveryReservations.delete(reservationId)
+      }
       return { deleted: true }
     },
 
@@ -1574,7 +1680,8 @@ export function install(rt) {
       }
       if (field === 'recoveryCodes') {
         const codes = Array.isArray(creds.recoveryCodes) ? [...creds.recoveryCodes] : []
-        return { recoveryCodes: codes }
+        const usedRecoveryCodes = Array.isArray(creds.usedRecoveryCodes) ? [...creds.usedRecoveryCodes] : []
+        return { recoveryCodes: codes, usedRecoveryCodes }
       }
       if (field === 'totp') {
         if (typeof creds.totp?.secret !== 'string' || creds.totp.secret.length === 0) {
@@ -1621,6 +1728,7 @@ export function install(rt) {
   Object.assign(rt, {
     vaultAccountsForOrigin,
     vaultResolveCredential,
+    vaultFinalizeCredential,
     vaultSignupAsksView,
     answerVaultSignupAsk,
   })

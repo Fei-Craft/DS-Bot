@@ -21,7 +21,7 @@
 - **存储兼容与加密**：在 `secrets.json` 载荷中新增可选字段 `accounts: []` 与 `accountSignupRules: []`，旧版缺省时平滑默认空数组。启用静态加密（`secrets-crypto.js` scrypt + AES-256-GCM 信封）后，API 密钥、账号凭据与注册规则同在一个密文信封中，同一口令解锁，锁定状态拒绝一切写入与读取。
 - **密码生成与先落盘状态机**：Host 使用 `crypto.randomInt` 按 `passwordPolicy`（`length`、`symbols`、`requireClasses`）生成随机密码，并在填表之前先以 `pending_signup` 落盘，防止提交后因超时或重启丢失凭据；注册验证通过后经 `confirm` 转正为 `active`。
 - **零依赖 RFC 6238 TOTP**：基于 `node:crypto` 的 `createHmac` 实现，支持 `SHA1`/`SHA256`/`SHA512`、6/8 位与自定义周期，并支持 `otpauth://` URI 解析；盲填时若当前窗口剩余不足 2 秒自动顺延取下一窗口码。
-- **全量脱敏与不误伤数字**：`password`、全部 `passwordHistory[].password`、`totp.secret` 与 `recoveryCodes[]` 全部自动注册进 `secrets.js` 的 `redactor()`；实时 6 位 TOTP 码不进全局 `redactor()`（避免误伤页面正文数字），而由 Host 实时计算并经盲填通道直接填入。
+- **全量脱敏与不误伤数字**：`password`、全部 `passwordHistory[].password`、`totp.secret`（含 4 字符空格/连字符分组形式）、`recoveryCodes[]` 与已消耗的 `usedRecoveryCodes[]` 全部自动注册进 `secrets.js` 的 `redactor()`；恢复码盲填采用两阶段预留与提交（成功填入后移入 `usedRecoveryCodes[]`，失败则回滚保留）；实时 6 位 TOTP 码不进全局 `redactor()`（避免误伤页面正文数字），而由 Host 实时计算并经盲填通道直接填入。
 
 ### 2. 注册审批四态策略（已拍板决策 #1）
 
@@ -44,9 +44,9 @@
 
 ### 4. 五层浏览器纵深安全防线
 
-1. **Origin + Frame 强校验**：盲填与捕获前同时核验顶层页面与目标元素所在 Frame 及其祖先链的 `origin` 均命中 `account.origins`，拒绝 `data:`、非 HTTP(S)、沙箱 opaque origin 与跨域钓鱼 `iframe`，校验通过后 Host 才解析单次值；裸环回主机绑定（`localhost` / `127.0.0.1` / `[::1]`）仅匹配默认端口，匹配非默认端口须显式绑定端口（如 `localhost:3000` 或 `http://localhost:3000`）。
-2. **DOM 语义校验**：`field === "password"` 仅允许原生 `<input type="password">` 或显式 `autocomplete="current-password" | "new-password"` 的 `<input>`，硬拒绝普通文本框、`<textarea>` 与 `contenteditable`。
-3. **文本 + 视觉双脱敏**：文本经 `redactor()` 脱敏；一旦页面发生过密码盲填，`browser_screenshot` 在截屏前对密码框施加临时 CSS 遮罩/模糊，防止“点显示密码眼睛再截屏”的侧信道窃取。
+1. **Origin + Frame 强校验**：盲填与捕获前后同时核验顶层页面与目标元素所在 Frame 及其祖先链的 `origin` 均命中 `account.origins`（并对目标元素加临时 nonce 防 TOCTOU），拒绝 `data:`、非 HTTP(S)、沙箱 opaque origin 与跨域钓鱼 `iframe`，校验通过后 Host 才解析单次值；所有裸主机绑定（含 `example.com`、`localhost`、`localhost:3000`）统一仅匹配 `https:`，明文 `http://`（包括本地环回开发服务）必须显式绑定 `http://...`（如 `http://localhost:3000`）；Agent 不得通过 `vault_account(update)` 为既有账号扩展新域名，仅允许用户在设置页扩展。
+2. **DOM 语义校验**：`field === "password"` 仅允许原生 `<input type="password">` 或显式 `autocomplete="current-password" | "new-password"` 的 `<input>`，`field === "totp"` 与 `field === "recovery_code"` 同样要求对应一次性码/恢复码语义输入并拒绝普通搜索/邮箱/URL 等非认证字段。
+3. **文本 + 视觉双脱敏**：文本经 `redactor()` 与 RFC 3986 编码脱敏；一旦页面发生过密码盲填，`browser_snapshot`（ARIA 快照）与 `browser_screenshot` 均会递归穿透开放 Shadow DOM 对密码输入施加临时值脱敏与 CSS 遮罩/模糊，防止“点显示密码眼睛再截屏或读快照”的侧信道窃取。
 4. **Worker 与脚本隔离**：不向 Browser Worker 全量同步保管箱；单次 IPC 瞬时下发、零缓存、零日志；`browser_exec` QuickJS 沙箱无法读取密码框 `.value`。
 5. **人类主权与群聊边界**：用户保留所有账号（含 Agent 自建）的最高查看、编辑、停用与删除权；遇 CAPTCHA、短信验证或付款走既有 `browser_handoff`；群聊延续 `secrets.js` 规则禁止在群转录暴露账号凭据元信息。
 

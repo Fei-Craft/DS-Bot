@@ -2033,6 +2033,8 @@ export interface HostRuntime {
   /** @owner src/host/account-vault.js */
   vaultAccountsForOrigin: any
   /** @owner src/host/account-vault.js */
+  vaultFinalizeCredential: any
+  /** @owner src/host/account-vault.js */
   vaultResolveCredential: any
   /** @owner src/host/account-vault.js */
   vaultSignupAsksView: any
