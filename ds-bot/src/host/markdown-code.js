@@ -91,10 +91,17 @@ function* codeRanges(text) {
     }
 
     // Items whose content this line's indent reaches stay open around it.
-    const at = column(/^[ \t]*/.exec(body)[0])
+    const leading = /^[ \t]*/.exec(body)[0]
+    const at = column(leading)
     const inside = items.filter(content => content <= at)
     const base = inside.at(-1) ?? 0
     const item = listItem(body)
+    // A block marker sits at the content column of the item that holds it, or up
+    // to three columns past it; four past it is indented code. Measuring from the
+    // source line instead misses a heading nested at `100. `, whose content starts
+    // at column five, so the paragraphs on either side would be scanned as one.
+    const rest = body.slice(leading.length)
+    const atContent = at - base < 4
 
     // A fence may interrupt prose. Four spaces at a block start make
     // an indented code block, even when the line contains fence markers.
@@ -109,8 +116,8 @@ function* codeRanges(text) {
     } else if (atBlockStart && at - base >= 4) {
       indent = { start: index, end: index + body.length }
       items = inside
-    } else if (/^ {0,3}(?:#{1,6}(?:[ \t]|$)|([-*_])(?:[ \t]*\1){2,}[ \t]*$)/.test(body)
-      || (!atBlockStart && inside.length === items.length && /^ {0,3}(?:=+|-+)[ \t]*$/.test(body))) {
+    } else if (atContent && (/^#{1,6}(?:[ \t]|$)/.test(rest) || /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(rest))
+      || (!atBlockStart && inside.length === items.length && atContent && /^(?:=+|-+)[ \t]*$/.test(rest))) {
       // A heading, thematic break or setext underline is a whole block,
       // so a stray backtick on either side cannot pair across it.
       yield* inlineCodeRanges(text, paragraph, index)
