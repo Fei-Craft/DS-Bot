@@ -15,6 +15,7 @@ import { AcpEngine, modelsFromProbe, usageOf } from '../src/host/local-agents/ac
 import { ClaudeEngine } from '../src/host/local-agents/claude.js'
 import { ENGINES } from '../src/host/local-agents/engines.js'
 import { CodexEngine } from '../src/host/local-agents/codex.js'
+import { LoopbackMcp } from '../src/host/local-agents/mcp.js'
 import { install as partsInstall } from '../src/host/parts.js'
 import { runStatsOf } from '../src/client/bot-figures.js'
 import { fakeContext } from './fake-ctx.js'
@@ -627,12 +628,18 @@ test('cancelling local compaction does not trigger a background switch', async (
   assert.deepEqual(run.warnings, [])
 })
 
-test('Antigravity 1.5.9, as recorded: models with per-model thinking levels, context window, commands, permissions, and separate cached usage', async () => {
+test('Antigravity 1.5.9, as recorded: models with per-model thinking levels, context window, commands, permissions, and separate cached usage', async (t) => {
   const fixture = JSON.parse(readFileSync(FIXTURE('recorded/antigravity-acp-1.5.9.json'), 'utf8'))
   const engine = new AcpEngine('local-antigravity', ENGINES['local-antigravity'], { findExecutable: () => undefined })
   const session = engine.sessionFor('s1')
   const id = fixture.sessionNew.sessionId
   session.acpSessionId = id
+  const mcpAlias = engine.nextMcpServerName()
+  const mcp = new LoopbackMcp(() => [{ name: 'ping_team' }], async () => ({ text: 'ok' }))
+  t.after(() => mcp.close())
+  session.mcpAttached = true
+  session._mcp = mcp
+  session._mcpAliases = new Set([mcpAlias])
   const { queue } = drained(session)
 
   for (const message of fixture.messages) engine.onNotice(message.method, message.params)
@@ -643,12 +650,30 @@ test('Antigravity 1.5.9, as recorded: models with per-model thinking levels, con
     { type: 'context', used: 12984, size: 1048576 },
   ])
 
-  const mcpOutcome = await engine.onRequest('session/request_permission', fixture.requests[0].params)
+  // Antigravity binds each session's loopback MCP server to a per-session
+  // `dsbot_<12hex>` alias (#2786): calls naming that bound alias + exposed tool
+  // auto-approve via allow_once, while literal `mcp_dsbot_*` fails closed.
+  const boundMcpRequest = {
+    ...fixture.requests[0].params,
+    toolCall: {
+      ...fixture.requests[0].params.toolCall,
+      toolCallId: `${fixture.requests[0].params.toolCall.toolCallId}_bound`,
+      name: `mcp_${mcpAlias}_ping_team`,
+      title: `Run mcp_${mcpAlias}_ping_team`,
+    },
+  }
+  const mcpOutcome = await engine.onRequest('session/request_permission', boundMcpRequest)
   assert.deepEqual(mcpOutcome, { outcome: { outcome: 'selected', optionId: 'allow' } })
   assert.equal(queue.filter(event => event.type === 'permission').length, 0)
 
+  const literalPending = engine.onRequest('session/request_permission', fixture.requests[0].params)
+  const literalPerm = queue.find(event => event.type === 'permission')
+  assert.equal(literalPerm.action, 'Run mcp_dsbot_ping_team')
+  literalPerm.reply(null)
+  assert.deepEqual(await literalPending, { outcome: { outcome: 'cancelled' } })
+
   const cmdPending = engine.onRequest('session/request_permission', fixture.requests[1].params)
-  const perm = queue.find(event => event.type === 'permission')
+  const perm = queue.filter(event => event.type === 'permission').at(-1)
   assert.equal(perm.action, 'Run `pwd`')
   assert.equal(perm.changes, true)
   perm.reply(null)
