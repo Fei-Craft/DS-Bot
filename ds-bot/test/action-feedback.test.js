@@ -27,7 +27,7 @@ const slots = new Map()
 let scope = ''
 let cursor = 0
 const effects = []
-const cleanups = []
+const activeCleanups = new Set()
 const timers = []
 
 const hook = (make) => {
@@ -51,9 +51,13 @@ const react = {
     if (deps === undefined || cell.deps === null || deps.some((d, i) => !Object.is(d, cell.deps[i]))) {
       cell.deps = deps ?? null
       effects.push(() => {
-        cell.stop?.()
+        if (cell.stop) {
+          activeCleanups.delete(cell.stop)
+          cell.stop()
+          cell.stop = null
+        }
         cell.stop = fn() ?? null
-        if (typeof cell.stop === 'function') cleanups.push(cell.stop)
+        if (typeof cell.stop === 'function') activeCleanups.add(cell.stop)
       })
     }
   },
@@ -105,22 +109,27 @@ const {
 } = mod.exports
 
 const flushEffects = () => { for (const run of effects.splice(0)) run() }
+const unmountRender = () => {
+  const stops = Array.from(activeCleanups)
+  activeCleanups.clear()
+  for (const stop of stops) stop()
+}
 const resetRender = () => {
-  for (const stop of cleanups.splice(0)) stop()
+  unmountRender()
   slots.clear()
   effects.length = 0
   timers.length = 0
 }
 
-const expand = (node) => {
-  if (Array.isArray(node)) return node.map(expand)
+const expand = (node, index = 0) => {
+  if (Array.isArray(node)) return node.map((child, i) => expand(child, i))
   if (!node || typeof node !== 'object') return node
   if (typeof node.type !== 'function') return { ...node, props: { ...node.props, children: expand(node.props?.children) } }
   const outer = [scope, cursor]
-  scope = `${scope}/${node.type.name || 'anon'}:${node.props?.key ?? ''}`
+  scope = `${scope}/${node.type.name || 'anon'}:${node.props?.key ?? index}`
   cursor = 0
   try {
-    return { ...node, props: { ...node.props, children: [expand(node.type(node.props))] } }
+    return { ...node, props: { ...node.props, children: [expand(node.type(node.props), 0)] } }
   } finally {
     [scope, cursor] = outer
   }
@@ -407,7 +416,7 @@ test('TechnicalDetails copy deduplicates in-flight clicks, prevents Copied + err
   await tick()
   const activeTimer = timers[timers.length - 1]
   assert.equal(activeTimer.cleared, false)
-  for (const stop of cleanups.splice(0)) stop()
+  unmountRender()
   assert.equal(activeTimer.cleared, true, 'unmounting TechnicalDetails must clear the Copied timer')
 })
 
@@ -462,7 +471,7 @@ test('GroupFailureEvent copy prevents Copied + error coexistence, cancels stale 
   await tick()
   const timer2 = timers[timers.length - 1]
   assert.equal(timer2.cleared, false)
-  for (const stop of cleanups.splice(0)) stop()
+  unmountRender()
   assert.equal(timer2.cleared, true, 'unmounting GroupFailureEvent must clear the Copied timer')
 })
 
