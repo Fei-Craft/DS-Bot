@@ -17,6 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { expandHome, within } from './folders.js'
 import { createWorkspaceSearcher } from './workspace-search.js'
 import { isInjectedGitConfigEnvKey } from './git-config-env.js'
+import { loadKoffiModule } from './koffi.js'
 import {
   MAX_TAR_DECOMPRESSED_BYTES,
   buildArchiveListing,
@@ -882,7 +883,9 @@ export function createWinNoReparseOpener(koffi, handleWrap = wrapWin32KernelHand
 let cachedKoffi
 function loadKoffi() {
   if (cachedKoffi !== undefined) return cachedKoffi
-  const candidates = [import.meta.url]
+  cachedKoffi = loadKoffiModule()
+  if (cachedKoffi !== null) return cachedKoffi
+  const candidates = []
   const harness = process.env.DSH_HARNESS?.trim()
   if (harness) candidates.push(join(harness, 'package.json'))
   candidates.push(resolve(dirname(fileURLToPath(import.meta.url)), '../../dev/harness/package.json'))
