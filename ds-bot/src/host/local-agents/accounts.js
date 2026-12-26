@@ -723,9 +723,11 @@ export class AccountManager {
       }
       const adapter = this.adapterFor(spec)
       const baseRoute = splitProfileRoute(clean)?.baseRoute ?? clean
-      const needsVersion = spec.id === 'antigravity' || (spec.id === 'grok-cli' && spec.profile === true)
       let version
-      if (needsVersion) {
+      if ((spec.id === 'antigravity' && spec.profile !== true)
+        || (spec.id === 'grok-cli' && spec.profile === true)) {
+        // Version-gated logins require a live version answer so a failed or
+        // inconclusive probe never bypasses fail-closed isolation or login flags.
         version = typeof this.deps.ensureVersionForBase === 'function'
           ? await this.deps.ensureVersionForBase(baseRoute, { fresh: true }).catch(() => undefined)
           : this.deps.versionForBase?.(baseRoute)
@@ -1127,7 +1129,10 @@ export class AccountManager {
         // route, and the next login or logout is what retries the cleanup.
         let cleanupError = null
         try {
-          await this.invalidateIdentity(run.route, { signedIn: sameConfig && !run.cancelled && !run.done && probe !== false ? true : undefined })
+          await this.invalidateIdentity(run.route, {
+            signedIn: sameConfig && !run.cancelled && !run.done && probe !== false ? true : undefined,
+            ...(run.spec.id === 'antigravity' && run.spec.profile !== true ? { version: run.version } : {}),
+          })
         } catch (error) {
           cleanupError = error
         }
@@ -1181,7 +1186,9 @@ export class AccountManager {
     const baseRoute = typeof run.route === 'string'
       ? splitProfileRoute(run.route)?.baseRoute ?? run.route
       : run.spec?.baseRoute ?? (run.spec?.id === undefined ? undefined : `local-${run.spec.id}`)
-    const version = run.version ?? (baseRoute === undefined ? undefined : this.deps.versionForBase?.(baseRoute))
+    const version = Object.hasOwn(run, 'version')
+      ? run.version
+      : (baseRoute === undefined ? undefined : this.deps.versionForBase?.(baseRoute))
     const check = signedInFor(run.spec, run.executable, { platform, version })
     if (check === undefined) return Promise.resolve(null)
     const probe = this.deps.probeSignIn ?? probeSignIn
@@ -1533,13 +1540,20 @@ export class AccountManager {
     if (executable === undefined) {
       return { ...base, state: 'unavailable', error: `${spec.name} is not installed` }
     }
+    const isGlobalAntigravity = spec.id === 'antigravity' && spec.profile !== true
     let version
-    if (spec.id === 'antigravity' && typeof this.deps.ensureVersionForBase === 'function') {
+    if (isGlobalAntigravity) {
       const baseRoute = splitProfileRoute(clean)?.baseRoute ?? clean
-      version = await this.deps.ensureVersionForBase(baseRoute, { fresh: Boolean(force) }).catch(() => undefined)
+      version = typeof this.deps.ensureVersionForBase === 'function'
+        ? await this.deps.ensureVersionForBase(baseRoute, { fresh: Boolean(force) }).catch(() => undefined)
+        : this.deps.versionForBase?.(baseRoute)
       if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
     }
-    const probe = await this.probeSignIn({ spec, executable, version }).catch(() => null)
+    const probe = await this.probeSignIn({
+      spec,
+      executable,
+      ...(isGlobalAntigravity ? { version } : {}),
+    }).catch(() => null)
     const view = {
       ...base,
       state: probe === true ? 'signed-in' : probe === false ? 'signed-out' : 'unknown',

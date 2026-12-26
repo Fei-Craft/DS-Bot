@@ -47,6 +47,80 @@ function assistantPreview(content, redact) {
   return preview(redact(separated))
 }
 
+function selectTurnEvents(events, turn) {
+  const turnCallIds = new Set()
+  const otherTurnCallIds = new Set()
+  let initialActiveTurn = null
+  for (const event of events) {
+    const data = event?.data
+    if (initialActiveTurn === null && typeof data?.turn === 'number') {
+      initialActiveTurn = event.type === 'turn/start' ? undefined : data.turn
+    }
+    if (event?.type === 'tool/call' && typeof data?.callId === 'string' && typeof data?.turn === 'number') {
+      if (data.turn === turn) turnCallIds.add(data.callId)
+      else otherTurnCallIds.add(data.callId)
+    } else if (event?.type === 'tool/result' && typeof data?.turn === 'number') {
+      const id = data.message?.toolCallId ?? data.message?.source?.callId ?? data.callId
+      if (typeof id === 'string' && id !== '') {
+        if (data.turn === turn) turnCallIds.add(id)
+        else otherTurnCallIds.add(id)
+      }
+    }
+  }
+  const out = []
+  let activeTurn = typeof initialActiveTurn === 'number' ? initialActiveTurn : null
+  for (const event of events) {
+    if (!event) continue
+    const { type, data } = event
+    if (type === 'turn/start') {
+      activeTurn = typeof data?.turn === 'number' ? data.turn : null
+      if (data?.turn === turn) out.push(event)
+      continue
+    }
+    if (type === 'turn/end') {
+      if (data?.turn === turn) out.push(event)
+      activeTurn = null
+      continue
+    }
+    if (typeof data?.turn === 'number') {
+      if (activeTurn === null) activeTurn = data.turn
+      if (data.turn === turn) {
+        out.push(event)
+        if ((type === 'tool/ptc-dispatch-start' || type === 'tool/ptc-dispatch')
+          && typeof data.subCallId === 'string' && data.subCallId !== '') {
+          turnCallIds.add(data.subCallId)
+        }
+      } else if ((type === 'tool/ptc-dispatch-start' || type === 'tool/ptc-dispatch')
+        && typeof data.subCallId === 'string' && data.subCallId !== '') {
+        otherTurnCallIds.add(data.subCallId)
+      }
+      continue
+    }
+    if (type === 'tool/ptc-dispatch-start' || type === 'tool/ptc-dispatch') {
+      const rootId = typeof data?.rootCallId === 'string' && data.rootCallId !== '' ? data.rootCallId : undefined
+      const parentId = typeof data?.parentCallId === 'string' && data.parentCallId !== '' ? data.parentCallId : undefined
+      const subId = typeof data?.subCallId === 'string' && data.subCallId !== '' ? data.subCallId : undefined
+      const belongsOther = (rootId !== undefined && otherTurnCallIds.has(rootId))
+        || (parentId !== undefined && otherTurnCallIds.has(parentId))
+        || (subId !== undefined && otherTurnCallIds.has(subId))
+      if (belongsOther) {
+        if (subId !== undefined) otherTurnCallIds.add(subId)
+        continue
+      }
+      const belongsTurn = (rootId !== undefined && turnCallIds.has(rootId))
+        || (parentId !== undefined && turnCallIds.has(parentId))
+        || (subId !== undefined && turnCallIds.has(subId))
+      if (belongsTurn || activeTurn === turn) {
+        if (subId !== undefined) turnCallIds.add(subId)
+        out.push(event)
+      } else if (activeTurn !== null && subId !== undefined) {
+        otherTurnCallIds.add(subId)
+      }
+    }
+  }
+  return out
+}
+
 function activityTrace(events, turn, redact) {
   const rows = []
   const calls = new Map()
@@ -55,8 +129,8 @@ function activityTrace(events, turn, redact) {
   let reason
   let step
   let recentError
-  for (const { type, data, time, seq } of events) {
-    if (data?.turn !== turn) continue
+  for (const event of selectTurnEvents(events, turn)) {
+    const { type, data, time, seq } = event
     if (type === 'turn/start') startedAt = time
     else if (type === 'turn/end') {
       finishedAt = time
@@ -68,6 +142,7 @@ function activityTrace(events, turn, redact) {
       rows.push(row)
       calls.set(data.subCallId ?? data.callId, row)
     } else if (type === 'tool/result' || type === 'tool/ptc-dispatch') {
+      if (type === 'tool/result' && (event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace')) continue
       const message = data.message ?? data.result ?? data
       const id = data.subCallId ?? message.toolCallId ?? message.source?.callId ?? data.callId
       const row = calls.get(id) ?? { seq, kind: 'tool', name: preview(data.name ?? data.toolName), step: data.step ?? step }
@@ -597,7 +672,7 @@ export function install(rt) {
     }
     if (room.sessions?.[botId] !== sessionId || !room.members.includes(botId)) throw missing('Group member session not found')
     const redact = value => rt.redactGroupVault(sessionId, value)
-    const relevant = records.filter(event => event.data?.turn === turn)
+    const relevant = selectTurnEvents(records, turn)
     const backgroundRunning = backgroundOnTurn(sessionId, turn)
     if (relevant.length === 0 && live?.turn !== turn && !backgroundRunning && pinnedTurn === undefined) {
       throw missing('Group work details are no longer available')
