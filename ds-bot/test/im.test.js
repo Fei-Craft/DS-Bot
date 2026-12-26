@@ -94,7 +94,7 @@ const TEAM = () => ({
   revision: 0,
 })
 
-async function start({ platform = 'telegram', adapter, seed, home, services = {} } = {}) {
+async function start({ platform = 'telegram', adapter, seed, home, services = {}, config = {} } = {}) {
   if (home === undefined) {
     home = mkdtempSync(join(tmpdir(), 'dsb-im-'))
     seed ??= TEAM()
@@ -156,7 +156,7 @@ async function start({ platform = 'telegram', adapter, seed, home, services = {}
   const fake = adapter ?? fakeAdapter()
   const real = adapters[platform]
   adapters[platform] = fake
-  const rt = createRuntime(ctx, { home })
+  const rt = createRuntime(ctx, { home, ...config })
   const emitEvent = (sessionId, type, data) => {
     for (const listener of ctx.listeners.get('session/event') ?? []) {
       if (listener.length >= 2) listener({ id: sessionId }, { type, data, time: Date.now() })
@@ -2685,6 +2685,31 @@ test('QQ keeps silent-looking text when the Bot reply is addressed to the user (
   })
   await s.rt.imWhenIdle()
   assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1', 'Pass\n\n(done)']])
+})
+
+test('what a Bot closes with [PASS] in its own time goes to no messaging app', async (t) => {
+  for (const platform of ['telegram', 'qq']) {
+    const s = await start({ platform })
+    t.after(s.stop)
+    await pairedConn(s)
+    for (const [turn, role] of [[1, 'own-time'], [2, 'come-back']]) {
+      await dm(s, 'u1', 'status')
+      s.emitEvent('a', 'turn/start', { turn })
+      s.emitEvent('a', 'user/message', { source: { kind: 'bot', role, audience: 'user', rpcId: s.prompts.at(-1).requestId }, content: [{ type: 'text', text: 'go on' }] })
+      s.emitEvent('a', 'assistant/message', { turn, message: { content: [{ type: 'text', text: `All green after ${role}.\n\n[PASS]` }] } })
+      s.emitEvent('a', 'turn/end', { turn, reason: { kind: 'completed' } })
+      // Where a gateway puts the reasoning into the text.
+      await dm(s, 'u1', 'and now?')
+      s.emitEvent('a', 'turn/start', { turn: turn + 10 })
+      s.emitEvent('a', 'user/message', { source: { kind: 'bot', role, audience: 'user', rpcId: s.prompts.at(-1).requestId }, content: [{ type: 'text', text: 'go on' }] })
+      s.emitEvent('a', 'assistant/message', { turn: turn + 10, message: { content: [{ type: 'text', text: '<think>All green.</think>[PASS]' }] } })
+      s.emitEvent('a', 'turn/end', { turn: turn + 10, reason: { kind: 'completed' } })
+    }
+    await s.rt.imWhenIdle()
+    // What the user waits for is an answer, whatever stands below it.
+    assert.deepEqual(s.fake.sent.map(({ text }) => text.split('\n')[0]), ['All green after come-back.'], platform)
+    await s.close()
+  }
 })
 
 test('non-QQ platforms keep filtering bot-triggered silent text regardless of the audience hint (#2488)', async (t) => {
@@ -5291,6 +5316,86 @@ test('P0-B: after restart, group task-report restores IM origin even while sibli
   s.emitEvent(roomSid, 'turn/end', { turn: 9, reason: { kind: 'completed' } })
   await s.flush()
   assert.deepEqual(s.fake.sent, [], 'g1 task report must not leak into a different IM group chat g2')
+})
+
+test('what a Bot does by itself goes to the chat the user worked with it from, until the user joins elsewhere', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  await dm(s, 'u1', '把发布说明整理好')
+  s.fake.sent.length = 0
+  const source = { kind: 'bot', form: 'relay', role: 'own-time', exchangeId: 'x1', imOrigin: { connId: one.id, chatKey: 'dm-u1', senderId: 'u1', binding: 'bot:a' } }
+  const say = text => s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text }] } })
+  s.emitEvent('a', 'turn/start', { turn: 1 })
+  s.emitEvent('a', 'user/message', { source, content: [{ type: 'text', text: '[Your own time · what you take care of]' }] })
+  say('链接都核对过了。')
+  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await waitFor(() => s.fake.sent.length === 1)
+  assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1', '链接都核对过了。']])
+
+  // An event of a watch it set for that, too.
+  s.fake.sent.length = 0
+  s.emitEvent('a', 'turn/start', { turn: 20 })
+  s.emitEvent('a', 'user/message', { source: { ...source, role: 'event', audience: 'user', duty: true, watchId: 'w', exchangeId: 'e1' }, content: [{ type: 'text', text: '检查失败了' }] })
+  say('检查修好了。')
+  s.emitEvent('a', 'turn/end', { turn: 20, reason: { kind: 'completed' } })
+  await waitFor(() => s.fake.sent.length === 1)
+  assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1', '检查修好了。']])
+
+  s.fake.sent.length = 0
+  for (const [turn, joined] of [[2, { kind: 'user' }], [3, { kind: 'user-question-reply', callId: 'c' }]]) {
+    s.emitEvent('a', 'turn/start', { turn })
+    s.emitEvent('a', 'user/message', { source: { ...source, exchangeId: `x${turn}` }, content: [{ type: 'text', text: '[Your own time · what you take care of]' }] })
+    s.emitEvent('a', 'user/message', { source: joined, content: [{ type: 'text', text: '桌面上说的' }] })
+    say('只回桌面。')
+    assert.equal(s.rt.captureImOrigin('a'), undefined)
+    s.emitEvent('a', 'turn/end', { turn, reason: { kind: 'completed' } })
+    await s.flush()
+    assert.deepEqual(s.fake.sent, [], `what is said on the desktop (${joined.kind}) must not reach the messaging chat`)
+  }
+
+  // The same when the turn has moved to a new part of the chat before the user joins it.
+  for (const [turn, joined] of [[4, false], [6, true]]) {
+    s.emitEvent('a', 'turn/start', { turn })
+    s.emitEvent('a', 'user/message', { source: { ...source, exchangeId: `x${turn}` }, content: [{ type: 'text', text: '[Your own time · what you take care of]' }] })
+    const token = s.rt.holdImOrigin('a')
+    s.emitEvent('a', 'turn/end', { turn, reason: { kind: 'aborted' } })
+    s.emitEvent('a', 'turn/start', { turn: turn + 1 })
+    s.emitEvent('a', 'user/message', { source: { ...source, exchangeId: `x${turn}`, handoff: true, imOrigin: token }, content: [{ type: 'text', text: '[Your own time · what you take care of]' }] })
+    if (joined) s.emitEvent('a', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: '桌面上说的' }] })
+    say('接着做完了。')
+    s.emitEvent('a', 'turn/end', { turn: turn + 1, reason: { kind: 'completed' } })
+    if (!joined) await waitFor(() => s.fake.sent.length === 1)
+    await s.flush()
+    assert.deepEqual(s.fake.sent.map(entry => entry.text), joined ? [] : ['接着做完了。'])
+    s.fake.sent.length = 0
+  }
+})
+
+test('what a Bot was to come back to a messaging chat with still goes there after a restart', async (t) => {
+  let s = await start()
+  t.after(() => s.stop())
+  await pairedConn(s)
+  await dm(s, 'u1', '盯一下构建')
+  s.imTurn('a')
+  await s.rt.teamTools.find(tool => tool.name === 'come_back').execute({ in_minutes: 60, for: '看构建结果' }, { agent: s.agentOf('a') })
+  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  const { next, imOrigin } = s.rt.botOf('a').pace
+  assert.equal(imOrigin.chatKey, 'dm-u1')
+  assert.deepEqual(next.imOrigin, imOrigin)
+  next.at = Date.now() - 1
+  await s.rt.save()
+  await s.close()
+  s = await start({ home: s.home, config: { initiativeTimes: { tickMs: 5 } } })
+  assert.equal(s.rt.captureImOrigin('a'), undefined, 'nothing of it is in memory')
+  await waitFor(() => s.agentOf('a').lastFollowup?.source.role === 'come-back')
+  const { source, content } = s.agentOf('a').lastFollowup
+  s.emitEvent('a', 'turn/start', { turn: 2 })
+  s.emitEvent('a', 'user/message', { source, content })
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: '构建过了。' }] } })
+  s.emitEvent('a', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await waitFor(() => s.fake.sent.length === 1)
+  assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1', '构建过了。']])
 })
 
 test('IM-origin delegate_work dispatch returns the summary reply to the originating IM chat and respects unpair/mix guards (#1836)', async (t) => {

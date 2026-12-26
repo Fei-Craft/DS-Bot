@@ -10,9 +10,10 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { replaceFile, syncDirRequired } from '../files.js'
 import { viewCardImText } from '../parts.js'
 import { isScheduleChangeNotice } from '../schedules.js'
+import { stripReasoning } from '../text.js'
 import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.js'
 import { inlineUntrusted } from '../../shared/quoted-text-fence.js'
-import { isSilentTurnText, REPLY_KIND, shouldHideSilentText, SOURCE_KIND } from '../constants.js'
+import { isSilentTurnText, isTakenBack, REPLY_KIND, shouldHideSilentText, SOURCE_KIND } from '../constants.js'
 import { IM_CHANNEL_SOURCE_KIND, isContextOnlySource } from '../context-messages.js'
 import { normalizeImOrigin, sameImChat, sameImOrigin } from './origin.js'
 import { extractLocalMarkdownFiles, extractLocalMarkdownImages, MAX_OUTBOUND_FILE_BYTES, MAX_OUTBOUND_FILES, prepareOutboundReply } from './outbound-images.js'
@@ -1390,6 +1391,9 @@ export function install(rt) {
   // A live chat keeps answering the IM chat that opened the turn, but a switching or
   // archived part's approval is no longer that chat's alone.
   const nonImInput = new Set()
+  // Sessions whose current turn the Bot started by itself: nobody in the messaging chat asked
+  // for it, so what the user writes into it elsewhere takes it out of that chat.
+  const selfStarted = new Set()
   // Group member Session → the IM group origin of the pure IM round its current turn took
   // (`{ mixed: true }` once any other input joined). The origin stays on the group relay,
   // so a member whose part starts switching mid-round reads it from here.
@@ -1760,7 +1764,7 @@ export function install(rt) {
     const entry = origins.get(sessionId)
     if (entry === undefined) return undefined
     const token = randomUUID()
-    resumedOrigins.set(token, { ...entry, activeOn: sessionId })
+    resumedOrigins.set(token, { ...entry, activeOn: sessionId, ...(selfStarted.has(sessionId) ? { selfStarted: true } : {}) })
     while (resumedOrigins.size > RESUMED_ORIGINS_MAX) resumedOrigins.delete(resumedOrigins.keys().next().value)
     return token
   }
@@ -1843,6 +1847,7 @@ export function install(rt) {
     mixed.delete(sessionId)
     nonImTurn.delete(sessionId)
     nonImInput.delete(sessionId)
+    selfStarted.delete(sessionId)
     memberRoundOrigins.delete(sessionId)
     withheldOrigins.delete(sessionId)
     proactiveTurns.delete(sessionId)
@@ -6355,6 +6360,7 @@ export function install(rt) {
       turnWork.set(session.id, { turn: event.data?.turn, jobs: new Map(), children: new Map() })
       nonImTurn.delete(session.id)
       nonImInput.delete(session.id)
+      selfStarted.delete(session.id)
       memberRoundOrigins.delete(session.id)
       const room = rt.roomOf(session.id)
       if (room === undefined) {
@@ -6410,6 +6416,9 @@ export function install(rt) {
         // previous turn's origin.
         const isTaskReport = source?.kind === SOURCE_KIND && source.role === 'task-report'
           && typeof source.taskId === 'string'
+        // What a Bot does on its own goes to the chat the user last worked with it from.
+        const isSelfStart = source?.kind === SOURCE_KIND && (source.role === 'own-time' || source.role === 'come-back' || source.duty === true)
+          && imOrigin !== null && typeof imOrigin === 'object'
         const isDispatchReturn = source?.kind === SOURCE_KIND && (source.role === 'reply' || source.role === 'report')
           && (typeof source.replyTo === 'string' || typeof source.coordCallId === 'string' || (imOrigin !== null && typeof imOrigin === 'object'))
         const isOpeningPost = source?.kind === SOURCE_KIND && source.role === 'post' && source.openingPost === true
@@ -6437,6 +6446,8 @@ export function install(rt) {
         } else if (typeof imOrigin === 'string') {
           const resumed = resumedOrigins.get(imOrigin)
           resumedOrigins.delete(imOrigin)
+          // Still what the Bot started itself: the user may yet join it from elsewhere.
+          if (resumed?.selfStarted === true) selfStarted.add(session.id)
           if (resumed === undefined) dropOrigin(session.id)
           else claimOrigin(session.id, resumed.connId, resumed.chatKey, resumed.senderId, resumed.binding)
         } else if (isTaskReport) {
@@ -6447,6 +6458,9 @@ export function install(rt) {
           const saved = taskReportImOrigin(source.taskId, imOrigin)
           const roomId = typeof source.roomId === 'string' && source.roomId !== '' ? source.roomId : undefined
           restoreSavedOrigin(session.id, saved, { roomId, requireBinding: false, dropWhenUnsaved: false })
+        } else if (isSelfStart) {
+          selfStarted.add(session.id)
+          restoreSavedOrigin(session.id, normalizeCoordImOrigin(imOrigin), { requireBinding: true, dropWhenUnsaved: true })
         } else if (isDispatchReturn) {
           // Restore the originating IM chat when a Bot reply or group report returns for
           // work dispatched from an IM turn (#1836, #1894), consulting `rt.coordDb`
@@ -6538,6 +6552,7 @@ export function install(rt) {
                 }
               }
             } else {
+              if ((source?.kind === 'user' || source?.kind === REPLY_KIND) && selfStarted.delete(session.id)) dropOrigin(session.id)
               if (!origins.has(session.id)) nonImTurn.add(session.id)
               nonImInput.add(session.id)
               proactiveTurns.delete(session.id)
@@ -6633,6 +6648,7 @@ export function install(rt) {
       turnWork.delete(session.id)
       nonImTurn.delete(session.id)
       nonImInput.delete(session.id)
+      selfStarted.delete(session.id)
       memberRoundOrigins.delete(session.id)
       // A group's own Session ends its relay turn at once while its members keep
       // working and post later; only a Bot's turn ending ends the chat's claim. A
@@ -6738,7 +6754,8 @@ export function install(rt) {
         warnWithheldOrigin(session.id, event.data?.turn ?? turnWork.get(session.id)?.turn)
         continue
       }
-      if (item.kind === 'bot' && shouldHideSilentText(body, silentBotTurn)) continue
+      const said = stripReasoning(body)
+      if (item.kind === 'bot' && (shouldHideSilentText(said, silentBotTurn) || (liveEntry?.userInput !== true && isTakenBack(said, liveInfo?.role)))) continue
       sendReply(origin, body, { sessionId: session.id, botId })
     }
   })

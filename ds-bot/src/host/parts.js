@@ -198,6 +198,8 @@ export function historyEntry(event, group) {
   if (event.type !== 'user/message' || (source?.kind !== 'user' && source?.kind !== SOURCE_KIND)) return undefined
   const text = textOf(event.data.content)
   const ours = source.kind === SOURCE_KIND
+  // What wakes a Bot on its own time is DS Bot's text, not a line of the chat; what it answers is.
+  if (ours && (source.role === 'own-time' || source.role === 'come-back')) return { answer: false, who: 'bot', text: source.role === 'come-back' && typeof source.note === 'string' ? `[Came back] ${source.note}` : '', keepAnswers: true }
   const skipped = (ours && (source.handoff === true || source.role === 'kickoff' || source.role === 'goal' || source.role === 'task-handoff')) || (!group && text.startsWith('[Group chat'))
   // A turn that went on after a handoff did real work, so its answers stay.
   const via = ours ? undefined : imChannelNameOfSource(source)
@@ -3269,6 +3271,7 @@ export function install(rt) {
       handoff: true,
       handoffFrom: from,
       ...(resume ? { resume: true } : {}),
+      ...job.whose,
       ...(resume && job.joined?.length ? { joined: job.joined } : {}),
     }
     if (omitOrigin) {
@@ -4247,6 +4250,7 @@ export function install(rt) {
       ...(meta.info !== undefined ? { info: meta.info } : {}),
       ...(Array.isArray(meta.joined) && meta.joined.length > 0 ? { joined: meta.joined } : {}),
       ...(meta.resumeOrigin !== undefined ? { resumeOrigin: meta.resumeOrigin } : {}),
+      ...(meta.whose !== undefined ? { whose: meta.whose } : {}),
     }
     followupPartInput(fresh, createUserMessage({
       content: [{ type: 'text', text }],
@@ -4300,6 +4304,7 @@ export function install(rt) {
       let preset = newestMeta.preset === true
       let bare = newestMeta.bare === true
       let failed = newestMeta.failed
+      let whose
       let primaryInfo
       let resumeOrigin
       const joined = []
@@ -4317,6 +4322,7 @@ export function install(rt) {
         if (meta.folder === true) folder = true
         if (meta.engine === true) engine = true
         if (meta.preset === true) preset = true
+        if (meta.whose !== undefined) whose = meta.whose
         if (meta.failed !== undefined) failed = meta.failed
         if (meta.info !== undefined) primaryInfo = meta.info
         if (meta.resumeOrigin !== undefined) resumeOrigin = meta.resumeOrigin
@@ -4343,6 +4349,7 @@ export function install(rt) {
         engine,
         preset,
         bare,
+        ...(whose !== undefined ? { whose } : {}),
         ...(failed !== undefined ? { failed } : {}),
         ...(primaryInfo !== undefined ? { info: primaryInfo } : {}),
         ...(joined.length > 0 ? { joined } : {}),
@@ -5414,7 +5421,9 @@ export function install(rt) {
     if (contentBlocked && place.roomId !== undefined) {
       blockedRoomSeq = Number.isSafeInteger(recoveryRoomSeq) ? recoveryRoomSeq : rt.roomOf(place.roomId)?.seq
     }
-    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, manualClean, allowStalled, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
+    // Whose turn goes on in the new part: the Bot's own (initiative.js), or one the user wrote in.
+    const whose = !resume ? undefined : rt.userSaidIn?.(agent.id) === true ? { byUser: true } : rt.givenBy?.(agent.id)
+    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, whose, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, manualClean, allowStalled, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
     switches.set(agent.id, job)
     const done = runSwitch(agent, job)
       .catch(error => {
@@ -6107,6 +6116,7 @@ export function install(rt) {
         folder: job.folder === true,
         engine: job.engine === true,
         preset: job.preset === true,
+        ...(job.whose !== undefined ? { whose: job.whose } : {}),
         ...(sanitizedInfo !== undefined ? { info: sanitizedInfo } : {}),
         ...(resume && job.joined?.length ? { joined: job.joined } : {}),
         ...(job.resumeOrigin !== undefined ? { resumeOrigin: job.resumeOrigin } : {}),
@@ -7930,7 +7940,7 @@ export function install(rt) {
       ? { humanBoundary: new Map(), hiddenBotInputTurns: new Set() }
       : scanTurnBoundaries(events, turn)
     const isBotRelayTrigger = (src) => src?.kind === SOURCE_KIND && src.audience !== 'user' && src.silent !== true && src.handoff !== true
-      && ['reply', 'report', 'task-report', 'ask_back', 'request', 'answer'].includes(src.role)
+      && ['reply', 'report', 'task-report', 'ask_back', 'request', 'answer', 'own-time', 'come-back'].includes(src.role)
     const isClassicSession = options.classic === true
       || (Array.isArray(state.agents) && state.agents.some(a => Array.isArray(a?.sessions) && a.sessions.includes(partId)))
     const filterSilent = options.taskView !== true && !isClassicSession
@@ -8239,8 +8249,10 @@ export function install(rt) {
           ...(projectedEnvelope !== undefined ? { envelope: projectedEnvelope } : {}),
           time: event.time,
         })
-      } else if (source?.kind === SOURCE_KIND && source.handoff !== true && source.deferred !== true && source.silent !== true && ['request', 'reply', 'report', 'stopped', 'ask_back', 'answer'].includes(source.role)) {
-        stamp(event, { kind: 'event', role: source.role, botId: source.senderSessionId ?? null, name: source.senderName ?? null, roomId: source.roomId ?? null, time: event.time })
+      } else if (source?.kind === SOURCE_KIND && source.handoff !== true && source.deferred !== true && source.silent !== true && ['request', 'reply', 'report', 'stopped', 'ask_back', 'answer', 'own-time', 'come-back'].includes(source.role)) {
+        // What the Bot did not find worth a word leaves no line either.
+        if ((source.role === 'own-time' || source.role === 'come-back') && hidden.has(event.data?.turn ?? turn)) continue
+        stamp(event, { kind: 'event', role: source.role, ...(typeof source.note === 'string' ? { text: safeText(source.note) } : {}), botId: source.senderSessionId ?? null, name: source.senderName ?? null, roomId: source.roomId ?? null, time: event.time })
       } else if (source?.kind === 'schedule') {
         // An administrative [SCHEDULE CHANGE] sync declares itself "not a delivery of
         // the task": it never earns a transcript row — the fake "Routine started" line
@@ -8392,7 +8404,7 @@ export function install(rt) {
     list_secrets: 'Checking the keys', ask_user_question: 'Waiting for your answer',
     message_bot: 'Asking another Bot', delegate_work: 'Delegating to another Bot',
     ask_back: 'Asking a teammate', answer_work: 'Answering a teammate',
-    cancel_work: 'Cancelling delegated work', note_bot: 'Leaving a note',
+    cancel_work: 'Cancelling delegated work', note_bot: 'Leaving a note', come_back: 'Setting when to come back',
     stop_bot: 'Stopping another Bot',
     create_bot: 'Creating a Bot', update_bot: 'Updating a Bot',
     create_group: 'Creating a group', update_group: 'Updating the group',

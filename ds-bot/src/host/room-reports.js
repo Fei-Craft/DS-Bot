@@ -15,7 +15,7 @@ const STOPPED_RELAYS_KEPT = 200
 const REPORT_WORK_PREFIX = 'room-report:'
 const REPORT_CALL_PREFIX = 'call:report:'
 
-const reportWorkId = id => (String(id).startsWith(REPORT_WORK_PREFIX) ? String(id) : `${REPORT_WORK_PREFIX}${id}`)
+export const reportWorkId = id => (String(id).startsWith(REPORT_WORK_PREFIX) ? String(id) : `${REPORT_WORK_PREFIX}${id}`)
 const reportCallId = id => `${REPORT_CALL_PREFIX}${id}`
 const isPrivateBot = bot => bot?.private === true || bot?.privacy === true
 
@@ -252,6 +252,7 @@ export function createRoomReports(rt, deps) {
     fromPart,
     imOrigin,
     imOriginMixed = false,
+    given,
   }) => {
     const handle = writableDb()
     if (handle === null) return undefined
@@ -300,6 +301,7 @@ export function createRoomReports(rt, deps) {
         returnAddress: lockedReturn,
         ...(effectiveOrigin ? { imOrigin: effectiveOrigin } : {}),
         ...(imOriginMixed ? { imOriginMixed: true } : {}),
+        ...given,
       }
       const created = handle.createWork({
         workId: wId,
@@ -463,6 +465,7 @@ export function createRoomReports(rt, deps) {
   const noteRoomUserOrigin = (room, incomingOrigin) => {
     if (room === undefined) return
     applyIncomingOrigin(room, incomingOrigin)
+    delete room.forDuty
   }
 
   const snapshotOriginState = (roomId) => {
@@ -513,6 +516,10 @@ export function createRoomReports(rt, deps) {
       fromPart: postExtra.fromPart,
       imOrigin,
       imOriginMixed: tainted,
+      // Whether the turn it is asked for in was started by a Bot itself (`givenBy`).
+      given: postExtra.fromTaskId === undefined
+        ? rt.givenBy?.(postExtra.fromRoomId === undefined ? rt.chatOf(sender.id) : rt.roomOf(postExtra.fromRoomId)?.sessions?.[sender.id])
+        : undefined,
     })
     return reportId
   }

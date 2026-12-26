@@ -9,7 +9,7 @@ import { open, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { extname, isAbsolute, resolve } from 'node:path'
 import { openTurnAt } from './btw.js'
-import { HANDOFF_ACK, HISTORY_TIMEOUT_MS, shouldHideSilentText, SOURCE_KIND } from './constants.js'
+import { HANDOFF_ACK, HISTORY_TIMEOUT_MS, isPassSentinelText, isTakenBack, shouldHideSilentText, SOURCE_KIND } from './constants.js'
 import { within } from './folders.js'
 import { cleanLocalTarget } from './local-targets.js'
 import { approvedRealDirectory, readFileWithinRoot, rootedAccessPath } from './safe-file.js'
@@ -19,7 +19,7 @@ import { isRelayToolCall } from './room-message.js'
 import { addressOf } from './session-follow.js'
 import { serviceOf } from './services.js'
 import { presentedFileName, presentedFiles, relayRange, stripRelayPrefix } from '../shared/group-replies.js'
-import { textOf } from './text.js'
+import { stripReasoning, textOf } from './text.js'
 import { hourKeys } from './usage.js'
 
 const PKG = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
@@ -643,9 +643,19 @@ export function install(rt) {
     else if (room !== undefined) addNotice({ name: room.name, ...entry })
   })
 
+  // What a Bot said last in a turn it started by itself. One that comes to nothing is hidden as a
+  // whole when it ends (turns.js), and one that is tried again says it then, so it is no news before.
+  const heldNotices = new Map()
   ctx.on('session/event', (session, event) => {
     const id = session?.id
     if (id === undefined) return
+    if (event.type === 'turn/end') {
+      const held = heldNotices.get(id)
+      heldNotices.delete(id)
+      const { turn, reason } = event.data ?? {}
+      if (held !== undefined && !['error', 'aborted'].includes(reason?.kind) && rt.live?.get(id)?.retrying !== true && !(state.exchangeTurns[id] ?? []).includes(turn)) botNotice(...held)
+      return
+    }
     const room = rt.roomOf(id)
     if (room !== undefined) {
       // A round starts or ends, or a user message enters/leaves the room's pending inbox.
@@ -666,8 +676,11 @@ export function install(rt) {
     const liveEntry = rt.live?.get(id)
     const info = liveEntry?.info
     const botTriggered = info?.kind === SOURCE_KIND && info.audience !== 'user' && liveEntry?.userInput !== true
-      && ['reply', 'report', 'task-report', 'ask_back', 'answer', 'request', 'kickoff'].includes(info.role)
+      && ['reply', 'report', 'task-report', 'ask_back', 'answer', 'request', 'kickoff', 'own-time', 'come-back'].includes(info.role)
     const content = Array.isArray(event.data?.message?.content) ? event.data.message.content : []
+    const said = stripReasoning(textOf(content))
+    // Nothing for the user after all, also not what it said on the way.
+    if (botTriggered && info.role === 'own-time' && (isPassSentinelText(said) || isTakenBack(said, info.role))) return void heldNotices.delete(id)
     const text = content
       .filter(block => block?.type === 'text' && typeof block.text === 'string')
       .map(block => block.text)
@@ -675,7 +688,13 @@ export function install(rt) {
       .join('\n')
       .trim()
     // The fixed reply that opens a fresh part is not the Bot speaking.
-    if (text !== '' && text !== HANDOFF_ACK) botNotice(botId, { kind: 'message', sessionId: id, text })
+    if (text === '' || text === HANDOFF_ACK) return
+    const notice = [botId, { kind: 'message', sessionId: id, text }]
+    if (botTriggered && (info.role === 'own-time' || info.role === 'come-back')) heldNotices.set(id, notice)
+    else {
+      heldNotices.delete(id)
+      botNotice(...notice)
+    }
   })
 
   let liveTimer

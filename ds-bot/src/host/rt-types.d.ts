@@ -130,6 +130,8 @@ export interface HostRuntime {
   aroundOwnChat: any
   /** @owner src/host/handoffs.js */
   askBackWork: any
+  /** @owner src/host/initiative.js */
+  askedByOwn: any
   /** @owner src/host/models.js */
   assembleLlm: any
   /** @owner src/host/store.js */
@@ -548,6 +550,8 @@ export interface HostRuntime {
   dropOrphanCapabilities: any
   /** @owner src/host/capabilities.js */
   dropPack: any
+  /** @owner src/host/initiative.js */
+  dropReturn: any
   /** @owner src/host/room-reports.js */
   dropRoomReport: any
   /** @owner src/host/groups.js */
@@ -566,6 +570,14 @@ export interface HostRuntime {
   dshUpdateView: any
   /** @owner src/host/roster.js */
   duplicateBot: any
+  /** @owner src/host/initiative.js */
+  dutyChanged: any
+  /** @owner src/host/initiative.js */
+  dutyEnded: any
+  /** @owner src/host/initiative.js */
+  dutyOver: any
+  /** @owner src/host/events/index.js */
+  dutyWatches: any
   /** @owner src/host/parts.js */
   earlierPage: any
   /** @owner src/host/models.js */
@@ -664,6 +676,8 @@ export interface HostRuntime {
   followEngine: any
   /** @owner src/host/parts.js */
   followFolder: any
+  /** @owner src/host/initiative.js */
+  forDuty: any
   /** @owner src/host/threads.js */
   foregroundAddress: any
   /** @owner src/host/permissions.js */
@@ -712,6 +726,8 @@ export interface HostRuntime {
   forkManagedSession: any
   /** @owner src/host/memory.js */
   freshMemoryView: any
+  /** @owner src/host/initiative.js */
+  givenBy: any
   /** @owner src/host/goals.js */
   goalAdminCleared: any
   /** @owner src/host/goals.js */
@@ -886,6 +902,18 @@ export interface HostRuntime {
   inData: any
   /** @owner src/host/agents.js */
   indexAgents: any
+  /** @owner src/host/initiative.js */
+  initiativeSpent: any
+  /** @owner src/host/initiative.js */
+  initiativeTurnEnded: any
+  /** @owner src/host/initiative.js */
+  initiativeTurnRetried: any
+  /** @owner src/host/initiative.js */
+  initiativeUserQueued: any
+  /** @owner src/host/initiative.js */
+  initiativeUserWrote: any
+  /** @owner src/host/initiative.js */
+  initiativeView: any
   /** @owner src/host/schedules.js */
   inScheduledCheck: any
   /** @owner src/host/bot-tasks.js */
@@ -1640,6 +1668,8 @@ export interface HostRuntime {
   retryStalledPartSwitches: any
   /** @owner src/host/threads.js */
   returnAddress: any
+  /** @owner src/host/initiative.js */
+  returnOf: any
   /** @owner src/host/events/index.js */
   rollbackEventsPreStep: any
   /** @owner src/host/groups.js */
@@ -1856,6 +1886,8 @@ export interface HostRuntime {
   slimAvatars: any
   /** @owner src/host/bot-tasks.js */
   spawnBotHandoffTask: any
+  /** @owner src/host/initiative.js */
+  startedItself: any
   /** @owner src/host/bot-tasks.js */
   startTask: any
   /** @owner src/host/resume.js */
@@ -2026,8 +2058,12 @@ export interface HostRuntime {
   usePack: any
   /** @owner src/host/roster.js */
   userAnswered: any
+  /** @owner src/host/turns.js */
+  userInTurn: any
   /** @owner src/host/session-controls.js */
   userQuestionsView: any
+  /** @owner src/host/turns.js */
+  userSaidIn: any
   /** @owner src/host/roster.js */
   userWrote: any
   /** @owner src/host/parts.js */
@@ -2056,6 +2092,12 @@ export interface HostRuntime {
   wasFallbackYielded: any
   /** @owner src/host/delivery.js */
   wasReplyDelivered: any
+  /** @owner src/host/events/index.js */
+  watchesFor: any
+  /** @owner src/host/initiative.js */
+  watchesForDuty: any
+  /** @owner src/host/events/index.js */
+  watchesTold: any
   /** @owner src/host/local-agents/index.js */
   withLocalAgentWorkspaceModels: any
   /** @owner src/host/turns.js */
@@ -2074,6 +2116,8 @@ export interface HostRuntime {
   workAsker: any
   /** @owner src/host/folders.js */
   workDirOf: any
+  /** @owner src/host/initiative.js */
+  workedSince: any
   /** @owner src/host/folders.js */
   workFolder: any
   /** @owner src/host/handoffs.js */

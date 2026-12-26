@@ -137,7 +137,8 @@ describe('orderToolsByStability (cross-Bot prefix cache sharing)', () => {
     assert.equal(stabilityBucketOf('document_render', { teamToolNames, mainToolNames }), 4)
 
     // Conditional team tools (pack tools, OCR, lazy MCP) land in Bucket 3 AFTER unconditional shared team tools (Bucket 2).
-    const teamWithConditionals = new Set([...teamToolNames, 'use_pack', 'drop_pack', 'read_document', 'mcp_search', 'mcp_call', 'mcp_invoke'])
+    const teamWithConditionals = new Set([...teamToolNames, 'use_pack', 'drop_pack', 'read_document', 'mcp_search', 'mcp_call', 'mcp_invoke', 'come_back'])
+    assert.equal(stabilityBucketOf('come_back', { teamToolNames: teamWithConditionals, mainToolNames }), 3, 'only in the chat with the user')
     assert.equal(stabilityBucketOf('drop_pack', { teamToolNames: teamWithConditionals, mainToolNames }), 3)
     assert.equal(stabilityBucketOf('use_pack', { teamToolNames: teamWithConditionals, mainToolNames }), 3)
     assert.equal(stabilityBucketOf('read_document', { teamToolNames: teamWithConditionals, mainToolNames }), 3)

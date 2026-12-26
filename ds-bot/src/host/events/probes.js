@@ -26,6 +26,7 @@ import {
 } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { within } from '../folders.js'
+import { getsThrough } from './only.js'
 import { foldHostPath, pathsOverlap, realOrResolve, sameHostPath, writeJsonAtomic } from './router.js'
 import { assertSafeProbeUrl, fetchSafeProbe, readBoundedText } from './ssrf.js'
 
@@ -50,6 +51,9 @@ const MAX_ALLOWED_BODY_BYTES = 2 * 1024 * 1024
 const DEFAULT_FETCH_TIMEOUT_MS = 15_000
 const MAX_CONSECUTIVE_ERRORS = 5
 const SEEN_CAP = 2_000
+const ISSUES_PAGE = 30
+// How often issues set aside are asked for again. Without a token GitHub answers 60 times an hour.
+const ISSUES_AGAIN_MS = 10 * 60_000
 const TRACKED_PRS_CAP = 200
 const DEFAULT_FOLDER_MAX_DEPTH = 6
 const MAX_FOLDER_DEPTH = 12
@@ -104,6 +108,7 @@ function defaultRuntimeState() {
     lastHash: null,
     seenRssIds: [],
     folderSnapshot: null,
+    folderAt: 0,
     seenMailUids: [],
     selfActor: null,
   }
@@ -501,6 +506,14 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       }
     }
     return { allowed: true }
+  }
+
+  // Why a Mail Watch that is on sees no mail. A poll skips it then and calls that no error.
+  function mailBlocked({ target, createdBy }) {
+    const access = checkMailOffForAccess({ target, createdBy })
+    if (!access.allowed) return access.reason
+    if (typeof eventsCfg().mailSearch === 'function' || rt.mailView === undefined) return undefined
+    return rt.mailView().accounts.length === 0 ? 'no mailbox is connected' : undefined
   }
 
   function verifyWatchEnable(watchObj, { isUser = true, callerBotId } = {}) {
@@ -911,6 +924,10 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       if (!mailAccess.allowed) {
         throw forbidden(mailAccess.reason)
       }
+      // A Bot would count on it. The user may set one up before they connect the mailbox.
+      if (ctx.isUser === false && !ctx.existing && mailBlocked({ target: ctx.target, createdBy: creator }) !== undefined) {
+        throw invalid('No mailbox is connected, so this would never wake you. When you cannot do without mail, ask the user for it with request_connector (id "mail"); otherwise watch where else it shows, or come_back.')
+      }
       const folder = String(cfg.folder ?? 'INBOX').trim().slice(0, 80) || 'INBOX'
       const account = typeof cfg.account === 'string' && cfg.account.trim() !== '' ? cfg.account.trim().slice(0, 120) : ''
       const from = typeof cfg.from === 'string' && cfg.from.trim() !== '' ? cfg.from.trim().slice(0, 120) : ''
@@ -1061,6 +1078,8 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     const prCi = { ...(rtState.prCi && typeof rtState.prCi === 'object' ? rtState.prCi : {}) }
     const seenReviews = new Set(Array.isArray(rtState.seenReviewIds) ? rtState.seenReviewIds : [])
     const seenIssues = new Set(Array.isArray(rtState.seenIssueIds) ? rtState.seenIssueIds : [])
+    // Issues without a word of `only` so far.
+    const issuesAside = new Set(Array.isArray(rtState.issuesAside) ? rtState.issuesAside : [])
     const seenEvents = new Set(Array.isArray(rtState.seenEventIds) ? rtState.seenEventIds : [])
     const ignoreActors = new Set(cfg.ignoreActors ?? [])
 
@@ -1346,9 +1365,53 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     }
 
     // 4. New Issues
+    const issueId = issue => (issue && issue.pull_request === undefined ? String(issue.id ?? issue.number ?? '') : '')
+    const issueEvent = (issue, dedupe = '') => {
+      const actor = String(issue.user?.login ?? '')
+      return {
+        watchId: watchObj.id,
+        source: { kind: 'github', id: watchObj.id, name: watchObj.name, actor, actorTrusted: false },
+        trust: 'external_untrusted',
+        threadKey: `github:${cfg.repo}#${issue.number}`,
+        entityKey: `github:${cfg.repo}#${issue.number}`,
+        eventType: 'github.issue.opened',
+        dedupeKey: `github:${watchObj.id}:issue:${issueId(issue)}${dedupe}`,
+        title: `Issue #${issue.number}: ${issue.title ?? ''}`,
+        summary: `${actor || 'someone'} opened Issue #${issue.number}: ${issue.title ?? ''}`,
+        body: String(issue.body ?? ''),
+        meta: {
+          repo: cfg.repo,
+          issueNumber: issue.number,
+          labels: Array.isArray(issue.labels)
+            ? issue.labels.map(l => (typeof l === 'string' ? l : l?.name)).filter(Boolean)
+            : [],
+          url: String(issue.html_url ?? `https://github.com/${cfg.repo}/issues/${issue.number}`),
+        },
+      }
+    }
+    // One set aside can get through later: whoever sorts the issues adds a label, or it says more.
+    // Asked for by when they changed, oldest first, so what came while the app was closed is
+    // caught up on, however much it was. A page can hold a single second, when many were labelled
+    // at once: then the next page of it follows. Closed ones come too, and are no longer waited for.
+    if (signals.has('issues') && watchObj.only !== undefined && issuesAside.size > 0 && rtState.issuesTo && nowMs >= (rtState.issuesNextAt ?? 0)) {
+      const { data } = await githubGetJson(`${apiBase}/repos/${cfg.repo}/issues?state=all&sort=updated&direction=asc&since=${encodeURIComponent(rtState.issuesTo)}&per_page=${ISSUES_PAGE}&page=${rtState.issuesPage ?? 1}`, { headers, nowMs })
+      const changed = Array.isArray(data) ? data : []
+      for (const issue of changed) {
+        if (!issuesAside.has(issueId(issue))) continue
+        const event = issueEvent(issue, ':through')
+        const through = issue.state !== 'closed' && getsThrough(watchObj.only, event)
+        if (through || issue.state === 'closed') issuesAside.delete(issueId(issue))
+        if (through) emitted.push(event)
+      }
+      const full = changed.length >= ISSUES_PAGE
+      const to = changed.at(-1)?.updated_at ?? rtState.issuesTo
+      rtState.issuesPage = full && to === rtState.issuesTo ? (rtState.issuesPage ?? 1) + 1 : 1
+      rtState.issuesTo = to
+      rtState.issuesNextAt = full ? 0 : nowMs + ISSUES_AGAIN_MS
+    }
     if (signals.has('issues')) {
       activeEtagKeys.add('issues')
-      const issRes = await githubGetJson(`${apiBase}/repos/${cfg.repo}/issues?state=open&sort=created&direction=desc&per_page=30`, {
+      const issRes = await githubGetJson(`${apiBase}/repos/${cfg.repo}/issues?state=open&sort=created&direction=desc&per_page=${ISSUES_PAGE}`, {
         headers,
         etag: etags.issues,
         nowMs,
@@ -1356,34 +1419,17 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       if (issRes.etag) etags.issues = issRes.etag
       if (!issRes.notModified && Array.isArray(issRes.data)) {
         for (const issue of [...issRes.data].reverse()) {
-          if (!issue || issue.pull_request !== undefined) continue
-          const issueId = String(issue.id ?? issue.number ?? '')
-          if (!issueId || seenIssues.has(issueId)) continue
-          seenIssues.add(issueId)
+          const id = issueId(issue)
+          if (id === '' || seenIssues.has(id)) continue
+          seenIssues.add(id)
           if (!isBaselined) continue
-          const actor = String(issue.user?.login ?? '')
-          if (actor && ignoreActors.has(actor.toLowerCase())) continue
-          const labels = Array.isArray(issue.labels)
-            ? issue.labels.map(l => (typeof l === 'string' ? l : l?.name)).filter(Boolean)
-            : []
-          emitted.push({
-            watchId: watchObj.id,
-            source: { kind: 'github', id: watchObj.id, name: watchObj.name, actor, actorTrusted: false },
-            trust: 'external_untrusted',
-            threadKey: `github:${cfg.repo}#${issue.number}`,
-            entityKey: `github:${cfg.repo}#${issue.number}`,
-            eventType: 'github.issue.opened',
-            dedupeKey: `github:${watchObj.id}:issue:${issueId}`,
-            title: `Issue #${issue.number}: ${issue.title ?? ''}`,
-            summary: `${actor || 'someone'} opened Issue #${issue.number}: ${issue.title ?? ''}`,
-            body: String(issue.body ?? ''),
-            meta: {
-              repo: cfg.repo,
-              issueNumber: issue.number,
-              labels,
-              url: String(issue.html_url ?? `https://github.com/${cfg.repo}/issues/${issue.number}`),
-            },
-          })
+          const event = issueEvent(issue)
+          if (event.source.actor && ignoreActors.has(event.source.actor.toLowerCase())) continue
+          if (!getsThrough(watchObj.only, event)) {
+            if (issuesAside.size === 0) Object.assign(rtState, { issuesTo: issue.created_at, issuesPage: 1 })
+            issuesAside.add(id)
+          }
+          emitted.push(event)
         }
       }
     }
@@ -1443,6 +1489,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     rtState.prCi = nextPrCi
     rtState.seenReviewIds = [...seenReviews].slice(-reviewCap)
     rtState.seenIssueIds = [...seenIssues].slice(-SEEN_CAP)
+    rtState.issuesAside = [...issuesAside].slice(-SEEN_CAP)
     rtState.seenEventIds = [...seenEvents].slice(-SEEN_CAP)
     rtState.baselined = true
     return { events: emitted, changed: emitted.length > 0 }
@@ -2072,6 +2119,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     const approvedRoot = await resolveSafeFolderRoot(cfg.path, { isUser, callerBotId, target: watchObj.target })
     const realRoot = approvedRoot.realPath
     const privateOwnerBotId = findPrivateOwnerBotIdForFolder(realRoot)
+    const walkedAt = Date.now()
     const walk = await walkFolderSafe(realRoot, { ...cfg, strictRootReal: true, expectedRootIdentity: approvedRoot.rootIdentity })
     // A permission/IO failure on the root directory is NOT a transient swap: the watch path
     // is broken and must surface through consecutive-error circuit breaking instead of a
@@ -2100,6 +2148,11 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     }
     const current = walk.snapshot
     const prev = rtState.folderSnapshot
+    // A Bot that looks after a folder also works in it. Its own changes must not wake it: what
+    // it runs may write there each time, and it would never come to rest. What somebody else
+    // changed in the meantime it sees in that turn, or in its next look.
+    const own = watchObj.duty !== undefined && rt.workedSince?.(watchObj.duty, rtState.folderAt ?? 0) === true
+    rtState.folderAt = walkedAt
 
     rtState.folderSnapshot = walk.truncated && prev && typeof prev === 'object'
       ? { ...prev, ...current }
@@ -2110,7 +2163,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       truncated: walk.truncated,
       truncatedReason: walk.truncatedReason,
     }
-    if (!rtState.baselined || !prev || typeof prev !== 'object') {
+    if (!rtState.baselined || !prev || typeof prev !== 'object' || own) {
       rtState.baselined = true
       return { events: [], changed: false }
     }
@@ -2766,6 +2819,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
 
   return {
     validateConfig,
+    mailBlocked,
     verifyWatchEnable,
     verifyWatchSecretAtRuntime,
     assertSafeFolderPath,

@@ -94,7 +94,7 @@ export const TEAM_TOOLS = [
   'list_capabilities', 'save_capability', 'delete_capability',
   'attach_capability', 'detach_capability', 'use_pack', 'drop_pack', 'group_goal', 'group_task', 'list_connectors', 'request_connector', 'retry_connector',
   'mcp_search', 'mcp_call',
-  'open_canvas', 'open_reader',
+  'open_canvas', 'open_reader', 'come_back',
   'watch', 'unwatch', 'list_watches', 'read_event',
 ]
 // Team-meta, memory, and status-inspection tools do not count as external work progress
@@ -103,7 +103,7 @@ export const NON_WORK_TOOLS = new Set([
   'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'message_bot', 'stop_bot',
   'list_bots', 'list_bot_models', 'post_to_group', 'group_relay',
   'bot_remember', 'bot_forget', 'bot_recall', 'remember', 'forget', 'recall',
-  'read_own_chat', 'read_group_chat',
+  'read_own_chat', 'read_group_chat', 'come_back', 'watch', 'unwatch', 'list_watches', 'read_event',
   'list_secrets', 'list_capabilities', 'list_connectors', 'mcp_search',
 ])
 export const isWorkTool = name => typeof name === 'string' && name !== '' && !NON_WORK_TOOLS.has(name)
@@ -136,6 +136,11 @@ export const isSilentTurnText = text => {
 // "测试过了吗？" may legitimately be answered "pass".
 const PASS_SENTINEL_TEXT = /^\s*[[【]\s*pass\s*[\]】]\s*$/i
 export const isPassSentinelText = text => PASS_SENTINEL_TEXT.test(String(text ?? '').trim())
+
+// What a Bot found in its own time and closed with `[PASS]` is not for the user: the word takes
+// back what stands above it. Elsewhere that text can be an answer somebody waits for.
+const PASS_LAST = /\n\s*[[【]\s*pass\s*[\]】]\s*$/i
+export const isTakenBack = (text, role) => role === 'own-time' && PASS_LAST.test(String(text ?? ''))
 
 // Hide the bracket sentinel on every own-chat Bot turn, and the wider silent vocabulary
 // only on Bot-triggered turns. `botTriggered` must already exclude human turns.
@@ -197,7 +202,7 @@ export const LAZY_MCP_TOOLS = ['mcp_search', 'mcp_call']
 export const TASK_HIDDEN_TEAM_TOOLS = [
   'browser_handoff',
   'ask_user', 'show_view', 'request_secret', 'prepare_ds_bot_issue',
-  'open_canvas', 'open_reader',
+  'open_canvas', 'open_reader', 'come_back',
 ]
 // A member still at work this long after its first tool call lets the round go on; it
 // posts its reply when the work is done.

@@ -16,6 +16,7 @@ import { createEventLedger, MAX_EVENT_PAYLOAD_BYTES, normalizeEventPayload, slic
 import { createProbeRunner, EXTERNAL_WATCH_KINDS } from './probes.js'
 import { createEventRouter, normalizeMode, WATCH_KIND_SET } from './router.js'
 import { registerWatchTools } from './tools.js'
+import { headOf } from '../text.js'
 
 const LOCK_SYNC_MS = 5_000
 const PAUSE_ALERTS_MAX = 40
@@ -280,6 +281,7 @@ export function install(rt) {
           privateBotId,
           expectedVersion,
           mode,
+          token,
         })
     return await router.executeDeliveryPlan(record, plan, {
       nowMs,
@@ -360,6 +362,7 @@ export function install(rt) {
             privateBotId,
             expectedVersion,
             mode: input.mode,
+            token,
           })
 
       const record = await eventLedger.recordEvent({
@@ -587,7 +590,7 @@ export function install(rt) {
     },
   })
 
-  async function saveWatch(input, { isUser = true, callerBotId } = {}) {
+  async function saveWatch(input, { isUser = true, callerBotId, beforeSave } = {}) {
     const token = leaseFence.capture()
     if (!input || typeof input !== 'object') throw invalid('Watch payload must be an object')
     const existing = input.id ? router.getWatch(input.id) : null
@@ -630,6 +633,7 @@ export function install(rt) {
       validatedInterval = v.intervalSec
     }
 
+    beforeSave?.()
     const saved = router.saveWatch({
       ...input,
       kind,
@@ -1011,6 +1015,18 @@ export function install(rt) {
     }
   }
 
+  // One that rests with its duty and that the user switches themselves is theirs from then on.
+  const userToggles = (id, enabled) => {
+    const pace = rt.botOf(router.getWatch(id)?.duty)?.pace
+    const rests = pace?.resting?.includes(id) === true
+    const watch = router.toggleWatch(id, enabled, { isUser: true, release: rests })
+    if (rests) {
+      if (pace.resting.length > 1) pace.resting = pace.resting.filter(other => other !== id)
+      else delete pace.resting
+      void rt.save().catch(() => {})
+    }
+    return watch
+  }
   const loadSecretsForWatch = async (id) => {
     const existing = router.getWatch?.(id)
     if (existing && (existing.kind === 'github' || existing.kind === 'http')) {
@@ -1063,7 +1079,7 @@ export function install(rt) {
         const id = String(body?.id ?? '')
         const enabled = Boolean(body?.enabled)
         if (enabled) await loadSecretsForWatch(id)
-        const watch = router.toggleWatch(id, enabled, { isUser: true })
+        const watch = userToggles(id, enabled)
         return { watch }
       },
     },
@@ -1172,7 +1188,7 @@ export function install(rt) {
         const id = String(body?.id ?? '')
         const enabled = Boolean(body?.enabled)
         if (enabled) await loadSecretsForWatch(id)
-        const watch = router.toggleWatch(id, enabled, { isUser: true })
+        const watch = userToggles(id, enabled)
         return { ...watch, runtime: probes.readRuntime(watch.id) }
       },
     },
@@ -1253,8 +1269,51 @@ export function install(rt) {
     }
   }, 'ds-bot: events')
 
+  // The watches a Bot set for what it takes care of by itself go on, rest, or end with that.
+  // `pace.resting` names those that rest for it: one the user switched off themselves stays off.
+  async function dutyWatches(bot, state) {
+    if (rt.readOnly?.() !== undefined) return
+    const pace = bot.pace ??= {}
+    const own = router.listWatches({ isUser: true }).filter(watch => watch.duty === bot.id)
+    // Read again each time: the user can switch once more while a secret is loaded.
+    const rests = id => pace.resting?.includes(id) === true
+    const keep = (ids) => { if (ids.length > 0) pace.resting = ids; else delete pace.resting }
+    keep((pace.resting ?? []).filter(id => own.some(watch => watch.id === id)))
+    for (const { id, enabled } of own) {
+      try {
+        if (state === 'drop') deleteWatch(id, { isUser: true })
+        else if (state === 'off' && enabled) {
+          router.toggleWatch(id, false, { isUser: true })
+          if (!rests(id)) keep([...pace.resting ?? [], id])
+        } else if (state === 'on' && rests(id)) {
+          await loadSecretsForWatch(id)
+          // Stopped, switched off again or deleted meanwhile.
+          if (rt.botOf(bot.id) !== bot || bot.duty?.on !== true || bot.duty.text === '' || pace.look?.held === true) return
+          if (!rests(id)) continue
+          router.toggleWatch(id, true, { isUser: true })
+          keep(pace.resting.filter(other => other !== id))
+        }
+      } catch (error) {
+        rt.warn('ds-bot: the watch %s of %s was not switched: %s', id, bot.id, error?.message ?? error)
+      }
+    }
+    if (state === 'drop') delete pace.resting
+    if (state === 'on') void rt.save().catch(() => {})
+  }
+
+  // What is set to wake a Bot in its chat, by name. `fails`: why it cannot at the moment. `aside`:
+  // what came in without waking it (only.js). One that was switched off, has done its one time, or
+  // only tells the user or waits for the next turn, is left out.
+  const watchesFor = botId => router.listWatches({ targetKey: `bot:${botId}` }).filter(watch => watch.mode === 'wake' && !['disabled', 'completed', 'claimed'].includes(watch.status)).map((watch) => {
+    const fails = watch.status === 'active' ? (watch.kind === 'mail' ? probes.mailBlocked(watch) : undefined) : headOf(watch.lastError || watch.pauseReason || watch.status, 140)
+    return { id: watch.id, name: `${watch.name} (${watch.kind}${watch.only === undefined ? '' : `, only ${watch.only.join(' / ')}`})`, ...(fails === undefined ? {} : { fails }), ...(watch.aside === undefined ? {} : { aside: watch.aside }) }
+  })
+
   Object.assign(rt, {
     eventsIngest,
+    dutyWatches,
+    watchesFor,
+    watchesTold: list => list.forEach(watch => router.asideTold(watch.id, watch.aside)),
     eventsOnSessionSignal: signal => internal.onSessionSignal(signal),
     eventsOnRoomSignal: signal => internal.onRoomSignal(signal),
     events: {
