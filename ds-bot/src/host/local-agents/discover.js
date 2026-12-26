@@ -480,12 +480,14 @@ export function createSearchDirCache() {
     found: { at: 0, dirs: [], bundled: {} },
     looking: undefined,
     lookingForced: false,
+    gen: 0,
   }
 }
 
 const defaultSearchDirCache = createSearchDirCache()
 
 export function resetSearchDirCache(cache = defaultSearchDirCache) {
+  cache.gen = (cache.gen ?? 0) + 1
   cache.found = { at: 0, dirs: [], bundled: {} }
   cache.looking = undefined
   cache.lookingForced = false
@@ -498,9 +500,15 @@ export function isBundledExecutable(command, path, { cache = defaultSearchDirCac
 export function refreshSearchDirs({ force = false, platform = process.platform, scanBundled = windowsBundledClis, cache = defaultSearchDirCache } = {}) {
   const windows = platform === 'win32'
   if (!(windows && force) && Date.now() - cache.found.at < 60_000) return Promise.resolve()
+  const gen = cache.gen ?? 0
   if (cache.looking) {
     // A normal scan may already have read the old package location before an update.
-    if (windows && force && !cache.lookingForced) return cache.looking.then(() => refreshSearchDirs({ force, platform, scanBundled, cache }))
+    if (windows && force && !cache.lookingForced) {
+      return cache.looking.then(() => {
+        if ((cache.gen ?? 0) !== gen) return
+        return refreshSearchDirs({ force, platform, scanBundled, cache })
+      })
+    }
     return cache.looking
   }
   cache.lookingForced = windows && force
@@ -511,11 +519,15 @@ export function refreshSearchDirs({ force = false, platform = process.platform, 
     windows ? undefined : outputOf('npm', ['prefix', '-g']),
     windows ? scanBundled() : {},
   ]).then(([loginPath, prefix, bundled]) => {
+    if ((cache.gen ?? 0) !== gen) return
     const npmBin = windows ? (process.env.APPDATA ? join(process.env.APPDATA, 'npm') : undefined)
       : prefix?.trim() ? join(prefix.trim(), 'bin') : undefined
     cache.found = { at: Date.now(), dirs: [...(loginPath ?? '').split(delimiter).filter(Boolean), ...(npmBin ? [npmBin] : [])], bundled }
   }).finally(() => {
-    if (cache.looking === job) cache.looking = undefined
+    if (cache.looking === job) {
+      cache.looking = undefined
+      cache.lookingForced = false
+    }
   })
   cache.looking = job
   return job

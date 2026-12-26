@@ -272,6 +272,7 @@ function toolErr(error) {
 }
 
 export function createMcpHandler({ auth, service, bodyBudget }) {
+  const resolvedBodyBudget = bodyBudget ?? service?.bodyBudget
   const legacySends = new Map()
   let legacyAfter = 0
   function allowedTools(principal) {
@@ -581,7 +582,7 @@ export function createMcpHandler({ auth, service, bodyBudget }) {
       throw httpError(405, 'api/method-not-allowed', 'Use POST for MCP Streamable HTTP')
     }
     const maxBody = principal.hasScope('message') ? MULTIMODAL_JSON_BODY_LIMIT : JSON_BODY_LIMIT
-    const raw = await readJsonBody(req, maxBody, bodyBudget !== undefined ? { budget: bodyBudget } : undefined)
+    const raw = await readJsonBody(req, maxBody, resolvedBodyBudget !== undefined ? { budget: resolvedBodyBudget } : undefined)
     await auth?.reloadTokensAsync?.()
     assertPrincipalCurrent(principal)
     const abort = createRequestAbortSignal(req, res)

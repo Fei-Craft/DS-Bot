@@ -1396,14 +1396,14 @@ export function classifyOfficeError(error) {
   return 'unavailable'
 }
 
-export async function convertOfficeToPdf(inputRealPath, ext, signal, stagedInputBytes = null, officeConversionState = { active: 0 }) {
+export async function convertOfficeToPdf(inputRealPath, ext, signal, stagedInputBytes = null, officeConversionState = { active: 0 }, { loadKit } = {}) {
   if (signal?.aborted) throw Object.assign(new Error('Conversion cancelled'), { code: 'bot/aborted' })
   if (officeConversionState.active >= MAX_OFFICE_CONVERSIONS) {
     return { status: 'unavailable', reason: 'busy', error: 'Office preview is busy' }
   }
   let kit
   try {
-    kit = await import('@deepseek-ai/libreoffice-kit')
+    kit = typeof loadKit === 'function' ? await loadKit() : await import('@deepseek-ai/libreoffice-kit')
   } catch {
     return { status: 'unavailable', reason: 'unavailable' }
   }

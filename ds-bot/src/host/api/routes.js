@@ -2334,5 +2334,11 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases, bodyBud
     return [...uploads.values()].map(entry => ({ id: entry.id, inFlight: entry.inFlight ?? 0 }))
   }
 
+  Object.defineProperty(service, 'bodyBudget', {
+    value: budget,
+    enumerable: false,
+    configurable: true,
+  })
+
   return { service, handleV1, dispose, uploadsSnapshot, bodyBudget: budget, inFlightBodyBytesNow: () => budget.bytes }
 }

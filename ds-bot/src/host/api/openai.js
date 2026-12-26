@@ -59,6 +59,7 @@ function waitingNotice(run) {
 
 export function createOpenAiHandler({ auth, service, runs, sseClients, sseLeases, onStateChange, bodyBudget } = {}) {
   sseLeases ??= createSseLeaseManager()
+  const resolvedBodyBudget = bodyBudget ?? service?.bodyBudget
   async function handleOpenAi(req, res, url, principal, audit) {
     if (!url.pathname.startsWith('/compat/openai/v1/')) return false
     if (auth.getConfig().openaiCompat !== true) {
@@ -94,7 +95,7 @@ export function createOpenAiHandler({ auth, service, runs, sseClients, sseLeases
       if (!principal.hasScope('message')) {
         throw httpError(403, 'api/scope-required', 'This endpoint requires the "message" scope')
       }
-      const body = await readJsonBody(req, MULTIMODAL_JSON_BODY_LIMIT, bodyBudget !== undefined ? { budget: bodyBudget } : undefined)
+      const body = await readJsonBody(req, MULTIMODAL_JSON_BODY_LIMIT, resolvedBodyBudget !== undefined ? { budget: resolvedBodyBudget } : undefined)
       const target = parseModelTarget(body.model)
       if (target === null) {
         throw httpError(400, 'api/invalid-model', 'model must be "dsbot/bot/<id>" or "dsbot/group/<id>"')

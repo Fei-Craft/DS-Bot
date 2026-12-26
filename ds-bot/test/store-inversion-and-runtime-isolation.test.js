@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -8,6 +9,8 @@ import { createRuntime } from '../index.js'
 import { fakeContext as bootFakeContext } from './fake-ctx.js'
 import * as mcpLazy from '../src/host/mcp-lazy.js'
 import { createPrefixTracker, isSessionPrefixWarm } from '../src/host/cache-prefix.js'
+import { createMcpHandler } from '../src/host/api/mcp.js'
+import { createOpenAiHandler } from '../src/host/api/openai.js'
 import { createApiRoutes, createBodyBudget, inFlightBodyBytesNow, readBodyBuffer } from '../src/host/api/routes.js'
 import weixin from '../src/host/im/platforms/weixin.js'
 import {
@@ -91,13 +94,24 @@ test('cache-prefix createPrefixTracker isolates concurrent runtimes and clears s
     eventAt: seq => events[seq],
   })
 
+  // Also keep an unconsumed tombstone send and an unconsumed real send so pendingStone and pendingReal are both non-zero before dispose().
+  const bytesBeforePending = trackerA.stats().bytes
+  const manyMsgs = Array.from({ length: 40 }, (_, i) => ({ role: i % 2 === 0 ? 'user' : 'assistant', content: `m${i}` }))
+  trackerA.noteSentRequest('sess-pending-stone', { provider: 'openai', model: 'gpt-4o-dispose-test', messages: manyMsgs }, { now, maxBytes: bytesBeforePending + 600 })
+  trackerA.noteSentRequest('sess-pending-real', { provider: 'openai', model: 'gpt-4o-dispose-test', messages: msgs1 }, { now })
+
   const statsABefore = trackerA.stats()
   const statsBBefore = trackerB.stats()
-  assert.equal(statsABefore.sessions, 1)
+  assert.ok(statsABefore.sessions >= 2)
+  assert.ok(statsABefore.pendingReal > 0, 'pendingReal must be non-zero before dispose()')
+  assert.ok(statsABefore.pendingStone > 0, 'pendingStone must be non-zero before dispose()')
   assert.equal(statsABefore.retentionRoutes, 1)
   assert.equal(statsABefore.cacheReadRoutes, 1)
   assert.ok(statsABefore.sendSeq > 0)
+  assert.ok(statsABefore.bytes > 0)
   assert.equal(statsBBefore.sessions, 0)
+  assert.equal(statsBBefore.pendingReal, 0)
+  assert.equal(statsBBefore.pendingStone, 0)
   assert.equal(statsBBefore.retentionRoutes, 0)
   assert.equal(statsBBefore.cacheReadRoutes, 0)
 
@@ -151,12 +165,64 @@ test('api/routes.js body budget is scoped per runtime instance without cross-run
   assert.equal(inFlightBodyBytesNow(budgetA), 0)
   assert.equal(inFlightBodyBytesNow(), baselineGlobal)
 
-  // createApiRoutes exposes distinct budgets per runtime instance.
+  // createApiRoutes exposes distinct budgets per runtime instance and attaches a
+  // non-enumerable bodyBudget on service so OpenAI/MCP handlers share the route
+  // budget automatically even when callers omit bodyBudget.
   const routes1 = createApiRoutes({ home: tmpdir(), state: { bots: {}, rooms: {} } })
   const routes2 = createApiRoutes({ home: tmpdir(), state: { bots: {}, rooms: {} } })
   assert.notEqual(routes1.bodyBudget, routes2.bodyBudget)
+  assert.equal(routes1.service.bodyBudget, routes1.bodyBudget)
+  assert.equal(routes2.service.bodyBudget, routes2.bodyBudget)
+  assert.equal(Object.keys(routes1.service).includes('bodyBudget'), false)
   assert.equal(routes1.inFlightBodyBytesNow(), 0)
   assert.equal(routes2.inFlightBodyBytesNow(), 0)
+
+  const authStub = { getConfig: () => ({ openaiCompat: true }) }
+  const principalStub = { hasScope: () => true }
+  const openai1 = createOpenAiHandler({ auth: authStub, service: routes1.service })
+  const mcp1 = createMcpHandler({ auth: authStub, service: routes1.service })
+  const openai2 = createOpenAiHandler({ auth: authStub, service: routes2.service })
+
+  const oaiReq1 = new Readable({ read() {} })
+  oaiReq1.method = 'POST'
+  oaiReq1.headers = { 'content-length': '64' }
+  const oaiDone1 = openai1.handleOpenAi(
+    oaiReq1,
+    {},
+    new URL('http://localhost/compat/openai/v1/chat/completions'),
+    principalStub,
+  ).catch(() => {})
+
+  const mcpReq1 = new Readable({ read() {} })
+  mcpReq1.method = 'POST'
+  mcpReq1.headers = { 'content-length': '48' }
+  const mcpDone1 = mcp1.handleMcp(
+    mcpReq1,
+    {},
+    new URL('http://localhost/mcp'),
+    principalStub,
+  ).catch(() => {})
+
+  const oaiReq2 = new Readable({ read() {} })
+  oaiReq2.method = 'POST'
+  oaiReq2.headers = { 'content-length': '32' }
+  const oaiDone2 = openai2.handleOpenAi(
+    oaiReq2,
+    {},
+    new URL('http://localhost/compat/openai/v1/chat/completions'),
+    principalStub,
+  ).catch(() => {})
+
+  assert.equal(routes1.inFlightBodyBytesNow(), 64 + 48, 'OpenAI and MCP raw bodies must share routes1.bodyBudget when bodyBudget is omitted')
+  assert.equal(routes2.inFlightBodyBytesNow(), 32, 'runtime 2 OpenAI raw body must account strictly against routes2.bodyBudget')
+
+  oaiReq1.push(null)
+  mcpReq1.push(null)
+  oaiReq2.push(null)
+  await Promise.all([oaiDone1, mcpDone1, oaiDone2])
+  assert.equal(routes1.inFlightBodyBytesNow(), 0)
+  assert.equal(routes2.inFlightBodyBytesNow(), 0)
+
   await routes1.dispose()
   await routes2.dispose()
 })
@@ -210,29 +276,100 @@ test('workspace-panel.js scopes office conversion concurrency state per runtime 
     `workspace-panel.js must not declare module-level mutable runtime state (found: ${topLevelMutables.join(', ')})`,
   )
 
-  // Behavioral isolation: saturating runtime A's officeConversionState returns 'busy',
-  // while runtime B's independent officeConversionState is not blocked as 'busy'
-  // (it proceeds past the concurrency gate and either fails on the missing file or
-  // reports 'unavailable' if libreoffice-kit is absent, always settling active back to 0).
-  const stateA = { active: 2 }
+  // Behavioral isolation with a controllable converter stub: exercises the real
+  // active++ increment, MAX_OFFICE_CONVERSIONS (2) gate, and finally decrement.
+  const deferred = () => {
+    let resolve
+    const promise = new Promise((r) => { resolve = r })
+    return { promise, resolve }
+  }
+  const stateA = { active: 0 }
   const stateB = { active: 0 }
-  const resA = await convertOfficeToPdf('/nonexistent/file.doc', '.doc', undefined, null, stateA)
-  assert.equal(resA.status, 'unavailable')
-  assert.equal(resA.reason, 'busy')
+  const enteredA1 = deferred()
+  const enteredA2 = deferred()
+  const releaseA1 = deferred()
+  const releaseA2 = deferred()
+  const makeStubKit = (onRender) => async () => ({
+    createConverter: async () => ({
+      render: onRender,
+      dispose: async () => {},
+    }),
+  })
 
-  let resB
-  let errB
-  try {
-    resB = await convertOfficeToPdf('/nonexistent/file.doc', '.doc', undefined, null, stateB)
-  } catch (err) {
-    errB = err
-  }
-  if (errB) {
-    assert.equal(errB.code, 'ENOENT', 'runtime B proceeded past concurrency gate to open the input file')
-  } else {
-    assert.notEqual(resB.reason, 'busy', 'runtime B must not be blocked by runtime A office conversion concurrency')
-  }
-  assert.equal(stateB.active, 0, 'runtime B active conversion count must settle back to 0')
+  const convA1 = convertOfficeToPdf(
+    '/virtual/a1.doc',
+    '.doc',
+    undefined,
+    Buffer.from('doc-a1'),
+    stateA,
+    {
+      loadKit: makeStubKit(async ({ outputPath }) => {
+        enteredA1.resolve()
+        await releaseA1.promise
+        await writeFile(outputPath, Buffer.from('%PDF-1.4\na1'))
+      }),
+    },
+  )
+  const convA2 = convertOfficeToPdf(
+    '/virtual/a2.doc',
+    '.doc',
+    undefined,
+    Buffer.from('doc-a2'),
+    stateA,
+    {
+      loadKit: makeStubKit(async ({ outputPath }) => {
+        enteredA2.resolve()
+        await releaseA2.promise
+        await writeFile(outputPath, Buffer.from('%PDF-1.4\na2'))
+      }),
+    },
+  )
+  await Promise.all([enteredA1.promise, enteredA2.promise])
+  assert.equal(stateA.active, 2, 'runtime A must track 2 active conversions')
+
+  // A 3rd conversion on runtime A must be rejected immediately as busy.
+  const resA3 = await convertOfficeToPdf('/virtual/a3.doc', '.doc', undefined, Buffer.from('doc-a3'), stateA)
+  assert.equal(resA3.status, 'unavailable')
+  assert.equal(resA3.reason, 'busy')
+
+  // Meanwhile runtime B is unblocked, increments active to 1, succeeds, and decrements back to 0 in finally.
+  let observedActiveB = 0
+  const resB = await convertOfficeToPdf(
+    '/virtual/b1.doc',
+    '.doc',
+    undefined,
+    Buffer.from('doc-b1'),
+    stateB,
+    {
+      loadKit: makeStubKit(async ({ outputPath }) => {
+        observedActiveB = stateB.active
+        await writeFile(outputPath, Buffer.from('%PDF-1.4\nb1'))
+      }),
+    },
+  )
+  assert.equal(observedActiveB, 1, 'runtime B must increment its own active counter during conversion')
+  assert.equal(resB.status, 'ok')
+  assert.equal(stateB.active, 0, 'runtime B active conversion count must settle back to 0 in finally')
+
+  // Verify finally cleanup on conversion failure as well.
+  await assert.rejects(
+    convertOfficeToPdf('/virtual/b2.doc', '.doc', undefined, Buffer.from('doc-b2'), stateB, {
+      loadKit: makeStubKit(async () => {
+        assert.equal(stateB.active, 1)
+        throw new Error('simulated render error')
+      }),
+    }),
+    /simulated render error/,
+  )
+  assert.equal(stateB.active, 0, 'runtime B active count must return to 0 after failure')
+
+  // Release runtime A conversions and verify stateA settles back to 0.
+  releaseA1.resolve()
+  releaseA2.resolve()
+  const [resA1, resA2] = await Promise.all([convA1, convA2])
+  assert.equal(resA1.status, 'ok')
+  assert.equal(resA2.status, 'ok')
+  assert.equal(stateA.active, 0, 'runtime A active conversion count must settle back to 0')
 })
 
 test('local-agents/discover.js createSearchDirCache isolates search directory caches', async () => {
@@ -269,6 +406,68 @@ test('local-agents/discover.js createSearchDirCache isolates search directory ca
 
   resetSearchDirCache(cacheA)
   assert.equal(isBundledExecutable('codex', 'C:\\Apps\\Codex\\codex.exe', { cache: cacheA }), false)
+
+  // Stale writeback race: resetting while a refresh is in-flight must prevent
+  // the stale refresh from overwriting a newer refresh or renewing cache.found.at.
+  let resolveOld
+  const oldGate = new Promise((r) => { resolveOld = r })
+  const staleRefresh = refreshSearchDirs({
+    platform: 'win32',
+    cache: cacheA,
+    scanBundled: () => oldGate,
+  })
+  resetSearchDirCache(cacheA)
+  await refreshSearchDirs({
+    platform: 'win32',
+    cache: cacheA,
+    scanBundled: async () => ({ codex: 'C:\\New\\codex.exe' }),
+  })
+  resolveOld({ codex: 'C:\\Old\\codex.exe' })
+  await staleRefresh
+  assert.equal(isBundledExecutable('codex', 'C:\\New\\codex.exe', { cache: cacheA }), true)
+  assert.equal(isBundledExecutable('codex', 'C:\\Old\\codex.exe', { cache: cacheA }), false)
+
+  // Deferred Windows forced refresh must be cancelled if resetSearchDirCache()
+  // runs while the initial scan is still in flight, and must not populate cache.found.
+  resetSearchDirCache(cacheA)
+  let resolveInitial
+  const initialGate = new Promise((r) => { resolveInitial = r })
+  const initialRefresh = refreshSearchDirs({
+    platform: 'win32',
+    cache: cacheA,
+    scanBundled: () => initialGate,
+  })
+  let forcedScanCalls = 0
+  const queuedForced = refreshSearchDirs({
+    force: true,
+    platform: 'win32',
+    cache: cacheA,
+    scanBundled: async () => {
+      forcedScanCalls += 1
+      return { codex: 'C:\\Forced\\codex.exe' }
+    },
+  })
+  resetSearchDirCache(cacheA)
+  resolveInitial({ codex: 'C:\\Stale\\codex.exe' })
+  await Promise.all([initialRefresh, queuedForced])
+  assert.equal(forcedScanCalls, 0, 'queued forced refresh must not run after resetSearchDirCache')
+  assert.equal(cacheA.found.at, 0, 'stale refresh must not renew cache.found.at after reset')
+  assert.equal(cacheA.looking, undefined)
+  assert.equal(cacheA.lookingForced, false)
+  assert.equal(isBundledExecutable('codex', 'C:\\Stale\\codex.exe', { cache: cacheA }), false)
+
+  // A subsequent non-forced refresh must still scan (not skip due to stale TTL).
+  let postResetScanCalls = 0
+  await refreshSearchDirs({
+    platform: 'win32',
+    cache: cacheA,
+    scanBundled: async () => {
+      postResetScanCalls += 1
+      return { codex: 'C:\\Fresh\\codex.exe' }
+    },
+  })
+  assert.equal(postResetScanCalls, 1)
+  assert.equal(isBundledExecutable('codex', 'C:\\Fresh\\codex.exe', { cache: cacheA }), true)
 })
 
 test('concurrent createRuntime() instances have isolated prefixTracker and clean teardown', async (t) => {
