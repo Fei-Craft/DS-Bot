@@ -14,24 +14,34 @@ const STYLE = 'html,body{margin:0;height:100%;overflow:hidden;background:transpa
 const THEME_EVENTS = [CANVAS_THEME_EVENT, 'dv-view-theme']
 
 // Runs in the card. `#name` in a srcdoc document means the page around it, so a link within the
-// card would leave the card. This goes there instead, unless the page handles the click itself.
+// card would leave the card. Once the page is done with a click, the link gets the card's own
+// address for as long as the browser takes to follow it, or not to if the page cancelled it.
 function followCardLinks() {
-  addEventListener('click', (event) => {
+  const stay = (event) => {
     if (event.defaultPrevented) return
-    const link = event.target.closest?.('a,area')
-    const hash = (link?.getAttribute('href') ?? link?.getAttribute('xlink:href') ?? '').trim()
-    if (!hash.startsWith('#')) return
-    event.preventDefault()
-    const before = location.hash
-    location.hash = hash
-    if (location.hash !== before) return
-    // The same place again: setting an unchanged hash does not scroll.
-    let name = hash.slice(1)
-    try { name = decodeURIComponent(name) } catch { /* a name with a bare % is used as written */ }
-    const target = document.getElementById(name) ?? document.getElementsByName(name)[0]
-    if (target) target.scrollIntoView()
-    else if (name === '' || name.toLowerCase() === 'top') scrollTo(0, 0)
-  })
+    const link = event.composedPath().find(node => node.matches?.('a,area'))
+    const name = link?.hasAttribute('href') ? 'href' : 'xlink:href'
+    const written = link?.getAttribute(name)
+    if (!written?.trim().startsWith('#')) return
+    const own = 'about:srcdoc' + written.trim()
+    link.setAttribute(name, own)
+    // The page can still read what it wrote.
+    link.getAttribute = key => key === name ? written : Element.prototype.getAttribute.call(link, key)
+    setTimeout(() => {
+      delete link.getAttribute
+      if (link.getAttribute(name) === own) link.setAttribute(name, written)
+    })
+  }
+  addEventListener('click', (event) => {
+    // A click the page stops does not reach the listener below.
+    for (const name of ['stopPropagation', 'stopImmediatePropagation']) {
+      event[name] = () => {
+        Event.prototype[name].call(event)
+        stay(event)
+      }
+    }
+  }, true)
+  addEventListener('click', stay)
 }
 export const CARD_LINKS = `(${followCardLinks})();`
 
@@ -57,7 +67,7 @@ function runShell({ html, nonce, colorScheme, hashSlot, loadEvent, themeEvents }
           : data.vars?.['color-scheme'])
       }
       frame.contentWindow?.postMessage(data, '*')
-    } else if (source !== null && source === frame.contentWindow) parent.postMessage(data, '*')
+    } else if (source !== null && source === frame.contentWindow && data?.type !== loadEvent) parent.postMessage(data, '*')
   })
   // Any load after the first is the card leaving its document; the page decides what to do.
   frame.addEventListener('load', () => {

@@ -426,6 +426,8 @@ test('HtmlFrame enforces strict frame nonce and clamps reported height to 1600px
       removeEventListener: (ev) => listeners.delete(ev),
     },
     document: { body: null, documentElement: null },
+    setTimeout,
+    clearTimeout,
     Math,
     Object,
     Array,

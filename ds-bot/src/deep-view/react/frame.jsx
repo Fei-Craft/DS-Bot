@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { CARD_LINKS, createShellDocument } from './canvas/card-shell.js'
 import { CANVAS_FRAME_LOAD_EVENT } from './canvas/capture.js'
-import { InlineHtmlCard } from './canvas/InlineHtmlCard.jsx'
+import { INLINE_HTML_RESTORE_GRACE_MS, InlineHtmlCard } from './canvas/InlineHtmlCard.jsx'
 import { VIEW_THEME_VARS } from './canvas/theme-bridge.js'
 import { useViewUi } from './ui.jsx'
 
@@ -57,7 +57,7 @@ export function frameDocument(html, vars = {}, nonce = '') {
     + 'document.addEventListener(\'submit\',e=>{e.preventDefault()},true);'
     + `const send=()=>parent.postMessage({type:${JSON.stringify(HEIGHT)},nonce:${JSON.stringify(nonce)},height:Math.ceil(document.documentElement.getBoundingClientRect().height)},'*');`
     + 'new ResizeObserver(send).observe(document.documentElement);addEventListener(\'load\',send);'
-    + `addEventListener('message',e=>{if(e.source!==parent||!e.data||e.data.type!==${JSON.stringify(THEME)})return;for(const[k,v]of Object.entries(e.data.vars||{}))document.documentElement.style.setProperty(k,String(v))})})()`
+    + `addEventListener('message',e=>{if(e.source!==parent||!e.data||e.data.type!==${JSON.stringify(THEME)})return;for(const[k,v]of Object.entries(e.data.vars||{}))document.documentElement.style.setProperty(k,String(v));send()})})()`
   return '<!doctype html><html><head><meta charset="utf-8">'
     + `<meta http-equiv="Content-Security-Policy" content="${FRAME_POLICY}">`
     + `<style>:root{${root}}html,body{margin:0;padding:0;background:transparent;color:var(--view-ink,var(--bt-ink));font:14px/22px -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}*{box-sizing:border-box}</style>`
@@ -76,15 +76,23 @@ function SrcDocHtmlFrame({ node, tr }) {
   }, [node.html, frameNonce])
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined
+    let leaving
+    const retheme = () => frame.current?.contentWindow?.postMessage({ type: THEME, vars: themeVars() }, '*')
     const onMessage = (event) => {
       if (event.source !== frame.current?.contentWindow || event.data?.nonce !== frameNonce) return
-      if (event.data.type === CANVAS_FRAME_LOAD_EVENT) setStopped(true)
+      if (event.data.type === CANVAS_FRAME_LOAD_EVENT) {
+        // Safari reports a load for a link within the card as well: a card that still answers stayed.
+        clearTimeout(leaving)
+        leaving = setTimeout(() => setStopped(true), INLINE_HTML_RESTORE_GRACE_MS)
+        retheme()
+        return
+      }
       if (event.data.type !== HEIGHT) return
+      clearTimeout(leaving)
       const next = Number(event.data.height)
       if (Number.isFinite(next)) setHeight(clampFrameHeight(next))
     }
     window.addEventListener('message', onMessage)
-    const retheme = () => frame.current?.contentWindow?.postMessage({ type: THEME, vars: themeVars() }, '*')
     const observer = typeof MutationObserver === 'function' && typeof document !== 'undefined'
       ? new MutationObserver(retheme)
       : null
@@ -94,6 +102,7 @@ function SrcDocHtmlFrame({ node, tr }) {
     const media = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null
     media?.addEventListener?.('change', retheme)
     return () => {
+      clearTimeout(leaving)
       window.removeEventListener('message', onMessage)
       observer?.disconnect()
       media?.removeEventListener?.('change', retheme)
