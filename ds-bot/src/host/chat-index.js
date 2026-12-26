@@ -676,6 +676,7 @@ export function install(rt) {
   // or persist degraded tool rows / stale tool marks.
   const sessionOps = new Map()
   const forgetGen = new Map()
+  const purgedSessions = new Set()
   function withSessionLock(sessionId, run) {
     const prev = sessionOps.get(sessionId) ?? Promise.resolve()
     const next = prev.then(run, run)
@@ -695,7 +696,7 @@ export function install(rt) {
     const running = catchingUp.get(part.sessionId)
     if (running) return running
     const job = withSessionLock(part.sessionId, async () => {
-      if (disposed || index !== chatIndex) return
+      if (disposed || index !== chatIndex || purgedSessions.has(part.sessionId)) return
       const mark = index.mark.get(part.sessionId)
       if (mark?.sealed) return
       const gen = forgetGen.get(part.sessionId) ?? 0
@@ -744,6 +745,10 @@ export function install(rt) {
           const via = entry.who === 'user' ? entry.via ?? imChannelNameOfSource(event.data?.source) ?? '' : ''
           if (entry.text !== '') index.insert(entry.text, part.sessionId, event.seq, event.time ?? 0, entry.who, via)
         }
+        if ((forgetGen.get(part.sessionId) ?? 0) !== gen || purgedSessions.has(part.sessionId)) {
+          index.db.exec('ROLLBACK')
+          return
+        }
         index.setMark.run(part.sessionId, last, keep ? 1 : 0, seal ? 1 : 0, turn)
         if (syncTools) index.setToolMark.run(part.sessionId, last, seal ? 1 : 0)
         index.db.exec('COMMIT')
@@ -766,7 +771,7 @@ export function install(rt) {
     const running = catchingUpTools.get(part.sessionId)
     if (running) return running
     const job = withSessionLock(part.sessionId, async () => {
-      if (disposed || index !== chatIndex) return
+      if (disposed || index !== chatIndex || purgedSessions.has(part.sessionId)) return
       const mark = index.toolMark.get(part.sessionId)
       if (mark?.sealed) return
       const gen = forgetGen.get(part.sessionId) ?? 0
@@ -1893,6 +1898,40 @@ export function install(rt) {
     }
   }
 
+  async function purgeChatIndexSessions(sessionIds) {
+    const ids = [...new Set((Array.isArray(sessionIds) ? sessionIds : [sessionIds]).filter(id => typeof id === 'string' && id !== ''))]
+    if (ids.length === 0) return
+    for (const id of ids) {
+      purgedSessions.add(id)
+      forgetGen.set(id, (forgetGen.get(id) ?? 0) + 1)
+    }
+    const index = await openIndex()
+    if (disposed || index === null || index !== chatIndex) return
+    for (const id of ids) {
+      await withSessionLock(id, async () => {
+        if (disposed || index !== chatIndex) return
+        try {
+          index.db.exec('BEGIN IMMEDIATE')
+          index.db.prepare('DELETE FROM messages WHERE session = ?').run(id)
+          index.db.prepare('DELETE FROM tool_outputs WHERE session = ?').run(id)
+          index.db.prepare('DELETE FROM tool_calls WHERE session = ?').run(id)
+          index.db.prepare('DELETE FROM marks WHERE session = ?').run(id)
+          index.db.prepare('DELETE FROM tool_marks WHERE session = ?').run(id)
+          index.db.exec("INSERT INTO lines(lines) VALUES('rebuild')")
+          index.db.exec("INSERT INTO tool_lines(tool_lines) VALUES('rebuild')")
+          index.db.exec("INSERT INTO lines(lines) VALUES('optimize')")
+          index.db.exec("INSERT INTO tool_lines(tool_lines) VALUES('optimize')")
+          index.db.exec('COMMIT')
+          commitsSinceCheckpoint += 1
+          maybeCheckpoint(index)
+        } catch (error) {
+          try { index.db.exec('ROLLBACK') } catch {}
+          rt.warn('ds-bot: clearing chat index rows for %s failed: %s', id, error)
+        }
+      })
+    }
+  }
+
   const checkpointChatIndex = opts => (disposed || !chatIndex ? undefined : checkpointWal(chatIndex.db, { walPath: `${indexPath}-wal`, ...opts }))
 
   Object.assign(rt, {
@@ -1905,6 +1944,7 @@ export function install(rt) {
     aroundOwnChat,
     recallToolOutput,
     forgetChatIndexSession,
+    purgeChatIndexSessions,
     checkpointChatIndex,
     partIndex,
     ownChatBrief,

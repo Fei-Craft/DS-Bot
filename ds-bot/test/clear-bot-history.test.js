@@ -1,0 +1,280 @@
+import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { test } from 'node:test'
+import { CANARY, CANARY_TOOL, baseTeam, dmEvents, openHost, readJson, seedArtifacts } from './clear-bot-history-helpers.js'
+
+const ids = ['dm-1', 'dm-2']
+
+function openClearingHost(t, options = {}) {
+  return openHost(t, {
+    team: baseTeam(),
+    events: { 'dm-1': dmEvents('dm1', 100), 'dm-2': dmEvents('dm2', 200), 'dm-b2': dmEvents('b2', 300) },
+    beforeApply: seedArtifacts,
+    ...options,
+  })
+}
+
+function openDb(home) {
+  return new DatabaseSync(join(home, 'chat-index.sqlite'))
+}
+
+test('clearing a Bot chat replaces its parts with an empty session and keeps everything else', async (t) => {
+  const h = openClearingHost(t)
+  const { rt, home, archived, agents, lifecycle, created, warnings } = h
+  await rt.load()
+  const before = await rt.channelCall('memory-add', { botId: 'b1', scope: 'own', text: 'CANARY_MEM_OWN Keep me' })
+  assert.equal(before.ok, true, JSON.stringify(before))
+  assert.ok((await rt.searchOwnChat('b1', CANARY)).lines.length >= 4, 'old parts are indexed and searchable')
+  assert.ok((await rt.searchToolsOwnChat('b1', { query: CANARY_TOOL })).lines.length >= 2, 'old tool outputs are searchable')
+  assert.ok((await rt.searchOwnChat('b2', CANARY)).lines.length > 0, 'other Bot is indexed too')
+  const cards = []
+  rt.resolveUserQuestionWait = (entry) => cards.push(entry)
+
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(reply.value.memoryCleared, false)
+  assert.equal(reply.value.clearedParts, 2)
+  const freshId = reply.value.sessionId
+  assert.equal(typeof freshId, 'string')
+  assert.notEqual(freshId, 'dm-2')
+  assert.deepEqual(created.map(entry => entry.sessionId), [freshId])
+
+  assert.equal(rt.chatOf('b1'), freshId)
+  assert.deepEqual(rt.partsOf('b1').map(part => part.sessionId), [freshId])
+  assert.deepEqual(rt.partsOfThread('b1', 'dm-1').map(part => part.sessionId), [freshId])
+  const bot = rt.state.bots.b1
+  assert.equal(bot.sessionId, freshId)
+  assert.deepEqual(bot.segments, [])
+  assert.deepEqual(bot.retiredChatSessions, ['dm-2', 'dm-1'])
+  assert.equal(bot.cacheAffinitySessionId, undefined)
+  assert.equal(bot.cacheAffinityId, undefined)
+  assert.equal(bot.foregroundNoteGeneration, freshId)
+  assert.equal(bot.agentPresetDefaultPending, undefined, 'old parts leave the default-preset pending list; the fresh part already runs the default')
+  assert.equal(bot.agentPresetDefault, true)
+  assert.deepEqual(bot.failures, { 'g-b1-1': { code: 'KEEP', consecutive: 1 } })
+  assert.equal(bot.blocked, undefined)
+  assert.equal(bot.sessionMissing, undefined)
+  assert.equal(bot.name, 'Chief')
+  assert.equal(bot.role, 'Lead')
+  assert.equal(bot.instructions, 'Stay sharp')
+  assert.equal(bot.model, 'deepseek/deepseek-chat')
+  assert.equal(bot.effort, 'high')
+  assert.equal(bot.workDir, '/tmp/work')
+  assert.equal(bot.permission, 'ask')
+  assert.equal(bot.pinned, true)
+  assert.deepEqual(bot.schedules, [{ id: 'sch-1', text: 'daily ping' }])
+  assert.deepEqual(bot.tasks.map(task => task.id), ['t1', 't2'])
+  assert.deepEqual(bot.tasks[0].inheritedSegments, [{ sessionId: 'other-part', throughSeq: 2 }])
+  assert.equal(bot.tasks[1].inheritedSegments, undefined)
+  assert.equal(bot.tasks[0].sessionId, 'task-1')
+
+  assert.equal(rt.pastOwners.get('dm-1')?.botId, 'b1')
+  assert.equal(rt.pastOwners.get('dm-2')?.botId, 'b1')
+  assert.equal(rt.selfOf('dm-1'), 'b1')
+  assert.equal(rt.isTeamSession('dm-1'), true)
+  assert.equal(rt.isBotSession('dm-1'), false)
+  assert.equal(rt.isBotSession(freshId), true)
+
+  assert.deepEqual(cards.map(entry => [entry.sessionId, entry.kind, entry.cardId, entry.status, entry.resolution]), [
+    ['dm-2', 'question', 'q-2', 'cancelled', { dismissed: true }],
+    ['dm-1', 'view', 'v-1', 'cancelled', { dismissed: true }],
+  ])
+  assert.equal(rt.state.questions['dm-2'], undefined)
+  assert.equal(rt.state.questions['dm-1'], undefined)
+  assert.deepEqual(rt.state.questions['dm-b2'], { id: 'q-b2', question: 'Other?', options: [{ label: 'Yes' }], askedAt: 1 })
+  assert.equal(rt.state.views['dm-1'], undefined)
+  assert.equal(rt.state.views['dm-2'], undefined)
+  assert.deepEqual(Object.keys(rt.state.views), ['dm-b2'])
+  assert.deepEqual(Object.keys(rt.state.resolvedViews), ['dm-b2'])
+  assert.deepEqual(Object.keys(rt.state.closedCards), ['dm-b2'])
+  assert.deepEqual(Object.keys(rt.state.closedCardSeqs), ['dm-b2'])
+  assert.deepEqual(Object.keys(rt.state.exchangeTurns), ['dm-b2'])
+  assert.deepEqual(rt.state.switching, {})
+
+  assert.ok(archived.includes('dm-1'))
+  assert.ok(archived.includes('dm-2'))
+  assert.equal(archived.includes(freshId), false)
+  assert.equal(archived.includes('g-b1-1'), false)
+  assert.equal(archived.includes('dm-b2'), false)
+  for (const sid of ids) {
+    assert.ok(lifecycle.some(([step, id]) => step === 'close' && id === sid), `close ${sid}`)
+    assert.ok(lifecycle.some(([step, id]) => step === 'forget' && id === sid), `forget ${sid}`)
+  }
+  assert.equal(lifecycle.some(([, id]) => id === freshId || id === 'g-b1-1' || id === 'dm-b2'), false)
+
+  const b2 = rt.state.bots.b2
+  assert.equal(b2.sessionId, 'dm-b2')
+  assert.deepEqual(b2.segments, [])
+  assert.deepEqual(b2.failures, { 'dm-b2': { code: 'KEEP', consecutive: 1 } })
+  assert.deepEqual(b2.schedules, [{ id: 'sch-b2', text: 'keep' }])
+  assert.equal(rt.state.rooms.r1.sessions.b1, 'g-b1-1')
+  assert.equal(rt.state.rooms.r1.log.length, 1)
+  assert.equal(rt.state.rooms.r1.members.includes('b1'), true)
+
+  const disk = readJson(join(home, 'state.json'))
+  assert.equal(disk.bots.b1.sessionId, freshId)
+  assert.deepEqual(disk.bots.b1.retiredChatSessions, ['dm-2', 'dm-1'])
+  assert.deepEqual(disk.switching, {})
+  assert.equal(disk.bots.b2.sessionId, 'dm-b2')
+  assert.equal(disk.rooms.r1.sessions.b1, 'g-b1-1')
+
+  assert.equal(existsSync(join(home, 'btw', 'b1')), false)
+  assert.equal(existsSync(join(home, 'btw', 'b2', 'dm-b2.json')), true)
+  assert.equal(existsSync(join(home, 'side', 'b1.json')), false)
+  assert.equal(existsSync(join(home, 'side', 'b2.json')), true)
+  assert.equal(existsSync(join(home, 'chat-tails', 'b1.json')), false)
+  assert.equal(existsSync(join(home, 'chat-tails', 'b2.json')), true)
+  for (const sid of ids) {
+    assert.equal(existsSync(join(home, 'segment-notes', `${sid}.md`)), false)
+    assert.equal(existsSync(join(home, 'memory', 'snapshots', `${sid}.md`)), false)
+  }
+  assert.equal(existsSync(join(home, 'segment-notes', 'dm-b2.md')), true)
+  assert.equal(existsSync(join(home, 'memory', 'snapshots', 'dm-b2.md')), true)
+  assert.equal(existsSync(join(home, 'memory', 'bots', 'b1')), true, 'memory stays unless asked')
+  assert.equal(rt.btwView().b1, undefined)
+  assert.ok(rt.btwView().b2?.length > 0)
+  assert.deepEqual(await rt.btwPartCards('b1', 'dm-1'), [])
+  assert.equal(rt.sideView().b1, undefined)
+  assert.ok(rt.sideView().b2?.length > 0)
+
+  assert.deepEqual((await rt.searchOwnChat('b1', CANARY)).lines, [])
+  assert.deepEqual((await rt.searchToolsOwnChat('b1', { query: CANARY_TOOL })).lines, [])
+  assert.deepEqual((await rt.searchOwnChat('b1', CANARY, { askingId: 'dm-2' })).lines, [])
+  const b2Search = await rt.searchOwnChat('b2', CANARY)
+  assert.ok(b2Search.lines.length > 0)
+  assert.ok(b2Search.lines.every(line => !line.includes('dm1') && !line.includes('dm2')))
+
+  const db = openDb(home)
+  t.after(() => db.close())
+  for (const table of ['messages', 'tool_outputs', 'tool_calls', 'marks', 'tool_marks']) {
+    assert.equal(db.prepare(`SELECT count(*) AS n FROM ${table} WHERE session = ?`).get('dm-1').n, 0, table)
+    assert.equal(db.prepare(`SELECT count(*) AS n FROM ${table} WHERE session = ?`).get('dm-2').n, 0, table)
+  }
+  assert.ok(db.prepare('SELECT count(*) AS n FROM messages WHERE session = ?').get('dm-b2').n > 0)
+  assert.deepEqual(db.prepare("SELECT DISTINCT session FROM lines WHERE lines MATCH 'CANARY'").all().map(row => row.session), ['dm-b2'])
+  assert.deepEqual(db.prepare("SELECT DISTINCT session FROM tool_lines WHERE tool_lines MATCH 'CANARY_TOOL_OUTPUT_4715'").all().map(row => row.session), ['dm-b2'])
+  assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok')
+
+  const read = rt.teamTools.find(tool => tool.name === 'read_own_chat')
+  const freshQuery = await read.execute({ query: CANARY }, { agent: { id: freshId } })
+  assert.match(freshQuery, /Nothing in your own chat mentions/)
+  assert.doesNotMatch(freshQuery, /dm1 user said|dm2 user said|dm1 reply|dm2 reply/)
+  const freshTools = await read.execute({ view: 'tools', query: CANARY_TOOL }, { agent: { id: freshId } })
+  assert.match(freshTools, /No tool calls in your own chat matched/)
+  assert.doesNotMatch(freshTools, /tool output/)
+  const freshAll = await read.execute({ scope: 'all', query: CANARY }, { agent: { id: freshId } })
+  assert.doesNotMatch(freshAll, /dm1 user said|dm2 user said|dm1 reply|dm2 reply|tool output/)
+  const freshBrowse = await read.execute({ view: 'browse', after_seq: -1 }, { agent: { id: freshId } })
+  assert.match(freshBrowse, /No messages in your own chat part 1/)
+  const freshOverview = await read.execute({ view: 'overview' }, { agent: { id: freshId } })
+  assert.match(freshOverview, /Your own chat overview \(1 part\)/)
+  assert.match(freshOverview, /0 msg, 0 tools/)
+  assert.doesNotMatch(freshOverview, /CANARY/)
+  const oldQuery = await read.execute({ query: CANARY }, { agent: { id: 'dm-2' } })
+  assert.equal(oldQuery, 'Only Bots on the team can use read_own_chat.')
+  const oldTool = await read.execute({ view: 'tools', query: CANARY_TOOL }, { agent: { id: 'dm-1' } })
+  assert.equal(oldTool, 'Only Bots on the team can use read_own_chat.')
+  const b2Read = await read.execute({ query: CANARY }, { agent: { id: 'dm-b2' } })
+  assert.match(b2Read, /Nothing in your own chat mentions/)
+
+  const overview = await rt.overviewOwnChat('b1')
+  assert.deepEqual(overview.parts.map(part => [part.number, part.sessionId, part.messages, part.tools]), [[1, freshId, 0, 0]])
+  const page = await rt.chatPage('b1')
+  assert.equal(page.sessionId, freshId)
+  assert.deepEqual(page.items, [])
+  const earlier = await rt.channelCall('earlier', { sessionId: 'dm-1' })
+  assert.equal(earlier.ok, true, JSON.stringify(earlier))
+  assert.deepEqual(earlier.value.items, [])
+  assert.equal(earlier.value.cursor, null)
+
+  const memory = await rt.channelCall('memory-view', { botId: 'b1' })
+  assert.equal(memory.ok, true)
+  assert.ok(memory.value.entries.some(entry => entry.text.includes('CANARY_MEM_OWN')), 'long-term memory is kept by default')
+
+  const state = await rt.channelCall('state', {})
+  assert.equal(state.ok, true, JSON.stringify(state).slice(0, 300))
+  const viewBot = state.value.bots.find(entry => entry.id === 'b1')
+  assert.equal(viewBot.sessionId, freshId)
+  assert.deepEqual(viewBot.parts, [])
+  assert.equal('retiredChatSessions' in viewBot, false)
+  assert.equal(viewBot.preview ?? '', '')
+  assert.doesNotMatch(JSON.stringify(state.value.bots), /CANARY_TAIL_PREVIEW/)
+  assert.equal(state.value.btwCards.b1, undefined)
+  assert.ok(state.value.btwCards.b2?.length > 0)
+  assert.equal(state.value.sideChats.b1, undefined)
+  assert.ok(state.value.sideChats.b2?.length > 0)
+  assert.equal(state.value.questions['dm-2'], undefined)
+  assert.equal(state.value.questions['dm-1'], undefined)
+  assert.ok(state.value.questions['dm-b2'] !== undefined)
+  assert.equal(state.value.views['dm-1'], undefined)
+  assert.ok(state.value.views['dm-b2'] !== undefined)
+  assert.equal(state.value.exchangeTurns['dm-1'], undefined)
+  assert.equal(state.value.exchangeTurns['dm-2'], undefined)
+  assert.equal(state.value.exchangeTurns['dm-b2'], 1)
+
+  const tailPath = join(home, 'chat-tails', 'b1.json')
+  if (existsSync(tailPath)) {
+    const tailFile = readJson(tailPath)
+    assert.equal(tailFile.session, freshId)
+    assert.equal(tailFile.preview, '')
+  }
+  assert.equal(readJson(join(home, 'chat-tails', 'b2.json')).preview, 'CANARY_TAIL_B2')
+
+  const noise = warnings.filter(line => !/needs the team tools|working folder/.test(line))
+  assert.deepEqual(noise, [])
+  assert.equal(agents.get('dm-2').status, 'idle')
+})
+
+test('a cleared Bot stays empty and unsearchable after the host restarts', async (t) => {
+  const h = openClearingHost(t, { keep: true })
+  const { rt, home } = h
+  await rt.load()
+  const added = await rt.channelCall('memory-add', { botId: 'b1', scope: 'own', text: 'CANARY_MEM_OWN Keep me' })
+  assert.equal(added.ok, true, JSON.stringify(added))
+  assert.ok((await rt.searchOwnChat('b1', CANARY)).lines.length > 0)
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  const freshId = reply.value.sessionId
+  const saved = readJson(join(home, 'state.json'))
+  assert.equal(saved.bots.b1.sessionId, freshId)
+  await h.dispose()
+
+  const second = openHost(t, { home, agents: h.agents, keep: false })
+  const rt2 = second.rt
+  await rt2.load()
+  assert.equal(rt2.chatOf('b1'), freshId)
+  assert.deepEqual(rt2.partsOf('b1').map(part => part.sessionId), [freshId])
+  assert.deepEqual(rt2.state.bots.b1.retiredChatSessions, ['dm-2', 'dm-1'])
+  assert.equal(rt2.pastOwners.get('dm-1')?.botId, 'b1')
+  assert.equal(rt2.pastOwners.get('dm-2')?.botId, 'b1')
+  assert.equal(rt2.isBotSession('dm-1'), false)
+  assert.deepEqual((await rt2.searchOwnChat('b1', CANARY)).lines, [])
+  assert.deepEqual((await rt2.searchToolsOwnChat('b1', { query: CANARY_TOOL })).lines, [])
+  assert.ok((await rt2.searchOwnChat('b2', CANARY)).lines.length > 0)
+  const read = rt2.teamTools.find(tool => tool.name === 'read_own_chat')
+  const freshQuery = await read.execute({ query: CANARY }, { agent: { id: freshId } })
+  assert.match(freshQuery, /Nothing in your own chat mentions/)
+  assert.doesNotMatch(freshQuery, /dm1 user said|dm2 user said|dm1 reply|dm2 reply/)
+  assert.equal(await read.execute({ query: CANARY }, { agent: { id: 'dm-2' } }), 'Only Bots on the team can use read_own_chat.')
+  const overview = await read.execute({ view: 'overview' }, { agent: { id: freshId } })
+  assert.match(overview, /Your own chat overview \(1 part\)/)
+  assert.match(overview, /0 msg, 0 tools/)
+  assert.equal(rt2.btwView().b1, undefined)
+  assert.equal(rt2.sideView().b1, undefined)
+  const state = await rt2.channelCall('state', {})
+  assert.equal(state.ok, true)
+  const viewBot = state.value.bots.find(entry => entry.id === 'b1')
+  assert.equal(viewBot.sessionId, freshId)
+  assert.deepEqual(viewBot.parts, [])
+  assert.equal(viewBot.preview ?? '', '')
+  assert.doesNotMatch(JSON.stringify(state.value.bots), /CANARY_TAIL_PREVIEW/)
+  assert.equal(state.value.btwCards.b1, undefined)
+  assert.equal(state.value.sideChats.b1, undefined)
+  assert.ok(state.value.btwCards.b2?.length > 0)
+  assert.ok(state.value.sideChats.b2?.length > 0)
+  const memory = await rt2.channelCall('memory-view', { botId: 'b1' })
+  assert.ok(memory.value.entries.some(entry => entry.text.includes('CANARY_MEM_OWN')))
+  assert.deepEqual(second.warnings.filter(line => !/needs the team tools|working folder/.test(line)), [])
+})

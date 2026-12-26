@@ -392,10 +392,25 @@ export function install(rt) {
     if (sideDir !== undefined && writes()) await rm(botFile(botId), { force: true }).catch(error => rt.warn('ds-bot: side chats of %s not removed: %s', botId, error))
   }
 
+  // Stops the Bot's side chats and removes their saved answers when its chat history is cleared.
+  async function clearBotSideChats(botId) {
+    const ids = [...(byBot.get(botId) ?? [])]
+    for (const id of ids) flights.get(id)?.controller.abort()
+    await drain(ids)
+    const pendingRead = reading.get(botId)
+    if (pendingRead !== undefined) await pendingRead.catch(() => {})
+    chats.delete(botId)
+    await writing.catch(() => {})
+    if (sideDir !== undefined && writes()) {
+      await rm(botFile(botId), { force: true })
+        .catch(error => rt.warn('ds-bot: side chats of %s not removed: %s', botId, error))
+    }
+  }
+
   // Channel can be installed without the roster (the thinking route test).
   const offBotDelete = rt.onBotDelete?.(dropBot)
 
   const sideJoin = id => flights.get(id)?.done ?? Promise.resolve()
 
-  Object.assign(rt, { sideNew, sideAsk, sideCancel, sideClose, sideJoin, sideDispose, sideView })
+  Object.assign(rt, { sideNew, sideAsk, sideCancel, sideClose, sideJoin, sideDispose, sideView, clearBotSideChats })
 }

@@ -20,7 +20,7 @@ import { AvatarLibraryPanel, avatarImage } from './avatar-library.js'
 import { useMemoryCount } from './memory-panel.js'
 import { SPRING_SHAPE, SPRING_TAP, spring, useGlide, useLinger } from './motion.js'
 import { ChatBackgroundSection } from './appearance-page.js'
-import { t } from './i18n.js'
+import { hostText, t } from './i18n.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
 import { ApprovalSettings } from './approval-settings.js'
@@ -209,6 +209,56 @@ export function deleteConsequences(bot, roster) {
   return [t('{names} will have no admin.', { names: orphaned.map(room => room.name).join(', ') })]
 }
 
+export function ClearHistoryDialog({ open, bot, actions, onClose }) {
+  const [busy, setBusy] = useState(false)
+  const [clearMemory, setClearMemory] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (!open) return
+    setBusy(false)
+    setClearMemory(false)
+    setError('')
+  }, [open])
+  const close = () => { if (!busy) onClose?.() }
+  const confirm = async () => {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const result = await actions.clearBotHistory(bot.id, { clearMemory })
+      setBusy(false)
+      onClose?.()
+      actions.closeSettings?.()
+      actions.openSession?.(result?.sessionId ?? bot.id)
+    } catch (failure) {
+      setBusy(false)
+      setError(hostText(failure?.message ?? String(failure)))
+    }
+  }
+  return h(Dialog, {
+    open,
+    variant: 'confirm',
+    portal: true,
+    title: t('Clear chat history?'),
+    onClose: close,
+    busy,
+    footer: [
+      h('button', { key: 'cancel', type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: close }, t('Cancel')),
+      h('button', { key: 'confirm', type: 'button', className: 'bt-soft bt-soft-sm bt-danger-btn', disabled: busy, onClick: () => { void confirm() } }, busy ? t('Clearing…') : t('Clear chat history')),
+    ],
+  },
+  h('div', { style: { padding: '10px 16px 0', display: 'flex', flexDirection: 'column', gap: 12 } },
+    h('p', { style: { margin: 0 } }, t('This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.')),
+    h(SwitchRow, {
+      label: t('Also clear long-term memory'),
+      hint: t("Also delete this Bot's saved notes and long-term memory."),
+      on: clearMemory,
+      disabled: busy,
+      onChange: setClearMemory,
+    }),
+    error !== '' ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null))
+}
+
 // A Bot's settings as grouped cards: who it is (avatar, name, label), what it runs on
 // (model), what it does (instructions), its memory and tasks, its Main Bot role, its
 // sidebar place, and copies.
@@ -220,6 +270,7 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions)
   const [savingPreset, setSavingPreset] = useState(false)
   const [savingCodeMode, setSavingCodeMode] = useState(false)
+  const [clearOpen, setClearOpen] = useState(false)
   const closeEditor = useCallback(() => setEditing(false), [])
   useEffect(() => {
     if (!confirming) return undefined
@@ -339,11 +390,15 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
       bot.private === true ? null : h('button', { type: 'button', className: 'bt-set-row bt-bs-row', disabled: readOnly, onClick: duplicate },
         h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Duplicate')), h('span', { className: 'bt-set-hint' }, t('A copy with the same job and model, and fresh memory.'))),
         h('span', { className: 'bt-chevron' }, h(ChevronRightIcon))),
+      h('button', { type: 'button', className: 'bt-set-row bt-bs-row bt-bs-danger', disabled: readOnly, onClick: () => { if (!readOnly) setClearOpen(true) } },
+        h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Clear chat history'))),
+        h('span', { className: 'bt-chevron' }, h(ChevronRightIcon))),
       isMainBot ? null : h('button', { type: 'button', className: 'bt-set-row bt-bs-row bt-bs-danger', disabled: readOnly, 'data-confirm': confirming || undefined, onClick: remove },
         h('span', { className: 'bt-set-copy' },
           h('span', { className: 'bt-bs-label' }, confirming ? t('Delete {name}?', { name: bot.name }) : t('Delete Bot')),
           confirming ? h('span', { className: 'bt-set-hint' }, [t('Click again to delete. Its chats are archived.'), ...deleteConsequences(bot, roster)].join(' ')) : null),
-        h('span', { className: 'bt-chevron' }, h(ChevronRightIcon)))))
+        h('span', { className: 'bt-chevron' }, h(ChevronRightIcon)))),
+    h(ClearHistoryDialog, { open: clearOpen, bot, actions, onClose: () => setClearOpen(false) }))
 }
 
 export const BOT_SETTINGS_CSS = `

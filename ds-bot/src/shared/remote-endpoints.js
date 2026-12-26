@@ -15,7 +15,7 @@ export const TEAM_ENDPOINTS = new Set([
   'bot-task-send', 'browser-frame', 'browser-give-back', 'browser-stop',
   'browser-takeover', 'btw-delete', 'cancel-work', 'capability-approve',
   'capability-delete', 'capability-save', 'changes-check', 'chat',
-  'chatgpt', 'chatgpt-cancel', 'chatgpt-models', 'chatgpt-sign-out',
+  'chatgpt', 'chatgpt-cancel', 'chatgpt-models', 'chatgpt-sign-out', 'clear-bot-history',
   'computer-app-answer', 'computer-stop', 'connector-add', 'connector-cancel', 'connector-client',
   'connector-connect', 'connector-disconnect',
   'connector-remove', 'connector-request-cancel', 'connector-retry', 'connector-set',

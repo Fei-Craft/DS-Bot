@@ -449,6 +449,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     },
     setTeamWorkspace: path => after(call('team-workspace', { path })),
     deleteBot: id => after(call('delete-bot', { id })),
+    clearBotHistory: (botId, options) => after(call('clear-bot-history', { botId, ...(options?.clearMemory === true ? { clearMemory: true } : {}) })),
     releasePrivate: id => after(call('private-release', { id })),
     duplicateBot: id => after(call('duplicate-bot', { id })),
     setPrefs: prefs => after(call('set-prefs', prefs)),
