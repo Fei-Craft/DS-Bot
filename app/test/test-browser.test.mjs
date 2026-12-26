@@ -1,27 +1,32 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { chromium } from 'playwright-core'
 import { launchTestBrowser } from './helpers/test-browser.mjs'
 
-const missing = () => { throw new Error("browserType.launch: Executable doesn't exist at /none/chrome-headless-shell") }
-const noSystemBrowser = () => null
+const none = () => false
+const launch = async options => options
 
 test('a missing browser skips locally and fails in CI', async () => {
-  const options = { launch: missing, findSystemBrowser: noSystemBrowser }
-  assert.equal(await launchTestBrowser({ ...options, env: {} }), null)
-  await assert.rejects(launchTestBrowser({ ...options, env: { CI: 'true' } }), /playwright-core install/)
-  await assert.rejects(launchTestBrowser({ ...options, env: { DSB_REQUIRE_BROWSER: '1' } }), /playwright-core install/)
+  assert.equal(await launchTestBrowser({ env: {}, exists: none, launch }), null)
+  await assert.rejects(launchTestBrowser({ env: { CI: 'true' }, exists: none, launch }), /playwright-core install/)
+  await assert.rejects(launchTestBrowser({ env: { DSB_REQUIRE_BROWSER: '1' }, exists: none, launch }), /playwright-core install/)
+  await assert.rejects(launchTestBrowser({ env: { BROWSER_EXECUTABLE_PATH: '/none' }, exists: none, launch }), /does not exist: \/none/)
 })
 
 test('a browser that is present but cannot start fails everywhere', async () => {
-  const crash = () => { throw new Error('browserType.launch: Target page, context or browser has been closed') }
-  await assert.rejects(launchTestBrowser({ env: {}, launch: crash, findSystemBrowser: noSystemBrowser }), /has been closed/)
-  await assert.rejects(launchTestBrowser({ env: { BROWSER_EXECUTABLE_PATH: '/none' }, launch: missing }), /doesn't exist/)
+  const crash = async () => { throw new Error('Target page, context or browser has been closed') }
+  await assert.rejects(launchTestBrowser({ env: {}, exists: () => true, launch: crash }), /has been closed/)
 })
 
-test('an installed browser stands in when Playwright has none', async () => {
-  const launch = async options => { if (!options.executablePath) missing(); return options.executablePath }
-  assert.equal(await launchTestBrowser({ env: { CI: 'true' }, launch, findSystemBrowser: () => '/usr/bin/google-chrome' }), '/usr/bin/google-chrome')
+test('the headless shell comes first, then full Playwright Chromium, then an installed browser', async () => {
+  const full = chromium.executablePath()
+  const shell = path => path.includes('chromium_headless_shell-')
+  const pick = async exists => (await launchTestBrowser({ env: { CI: 'true' }, exists, launch })).executablePath
+  assert.equal(await pick(path => shell(path) || path === full), undefined)
+  assert.equal(await pick(path => path === full), full)
+  const installed = await pick(path => path !== full && !shell(path))
+  assert.ok(installed && installed !== full)
 })
 
 test('every desktop browser test launches through the shared helper, so none can skip in CI', () => {

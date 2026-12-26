@@ -617,7 +617,8 @@ jobs:
         run: node ../scripts/check-desktop-selectors.mjs
       - name: Build desktop UI bundle
         run: npm run build
-      # The install is a no-op when the restored cache already holds this Playwright's Chromium.
+      # Reuses the cache the Browser tests job saves. The install always runs: it is a no-op when
+      # that cache holds app's Playwright build, and fetches the right one if the lockfiles differ.
       - name: Restore Playwright Chromium
         uses: actions/cache/restore@v4
         with:
