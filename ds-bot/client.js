@@ -116314,16 +116314,30 @@ function AnnouncementDialog({
   const bodyRef = (0, import_react119.useRef)(null);
   const locale = language();
   const list = Array.isArray(announcements) ? announcements : [];
-  const [index, setIndex] = (0, import_react119.useState)(0);
+  const [currentId, setCurrentId] = (0, import_react119.useState)(null);
+  const lastIndexRef = (0, import_react119.useRef)(0);
   const [checking, setChecking] = (0, import_react119.useState)(false);
   const checkBtnStable = useStableBusyWidth(checking);
   const visitedIdsRef = (0, import_react119.useRef)(/* @__PURE__ */ new Set());
   const dismissedIdsRef = (0, import_react119.useRef)(/* @__PURE__ */ new Set());
-  const clampedIndex = list.length === 0 ? 0 : Math.min(index, list.length - 1);
+  const prevModeRef = (0, import_react119.useRef)(mode);
   (0, import_react119.useEffect)(() => {
-    if (index !== clampedIndex) setIndex(clampedIndex);
-  }, [index, clampedIndex]);
+    if (prevModeRef.current !== mode) {
+      prevModeRef.current = mode;
+      setCurrentId(null);
+      lastIndexRef.current = 0;
+      visitedIdsRef.current = /* @__PURE__ */ new Set();
+      dismissedIdsRef.current = /* @__PURE__ */ new Set();
+    }
+  }, [mode]);
+  const resolvedIndex = currentId !== null ? list.findIndex((item) => item?.id === currentId) : -1;
+  const clampedIndex = list.length === 0 ? 0 : resolvedIndex >= 0 ? resolvedIndex : Math.min(lastIndexRef.current, list.length - 1);
   const entry = list[clampedIndex] ?? null;
+  const selectIndex = (nextIndex) => {
+    const safe2 = list.length === 0 ? 0 : Math.max(0, Math.min(nextIndex, list.length - 1));
+    lastIndexRef.current = safe2;
+    setCurrentId(list[safe2]?.id ?? null);
+  };
   (0, import_react119.useEffect)(() => {
     if (mode === "auto" && !leaving && entry?.id) {
       visitedIdsRef.current.add(entry.id);
@@ -116362,7 +116376,7 @@ function AnnouncementDialog({
     if (mode === "auto" && entry) {
       flushDismissed(entry.id);
       if (hasMore) {
-        setIndex(clampedIndex + 1);
+        selectIndex(clampedIndex + 1);
         return;
       }
       onClose?.();
@@ -116457,7 +116471,7 @@ function AnnouncementDialog({
             "aria-label": t("Previous announcement"),
             onClick: () => {
               if (mode === "auto" && !leaving && entry?.id) visitedIdsRef.current.add(entry.id);
-              setIndex(Math.max(0, clampedIndex - 1));
+              selectIndex(clampedIndex - 1);
             }
           }, (0, import_react119.createElement)(ChevronLeftIcon)),
           (0, import_react119.createElement)("span", { className: "bt-an-pager-count" }, `${clampedIndex + 1} / ${list.length}`),
@@ -116468,7 +116482,7 @@ function AnnouncementDialog({
             "aria-label": t("Next announcement"),
             onClick: () => {
               if (mode === "auto" && !leaving && entry?.id) visitedIdsRef.current.add(entry.id);
-              setIndex(Math.min(list.length - 1, clampedIndex + 1));
+              selectIndex(clampedIndex + 1);
             }
           }, (0, import_react119.createElement)(ChevronRightIcon))
         ) : null,
@@ -117026,6 +117040,7 @@ function SettingsShell(props) {
       onDismiss: () => actions.closeAnnouncements?.(),
       actions
     }, (0, import_react_dom21.createPortal)((0, import_react122.createElement)(AnnouncementDialog, {
+      key: `${anKept.mode ?? "manual"}:${anKept.token ?? ""}`,
       mode: "manual",
       announcements: Array.isArray(roster.announcements?.active) ? roster.announcements.active : [],
       enabled: roster.announcements?.enabled !== false,
@@ -133059,12 +133074,19 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
       setAutoAnnouncements(null);
       return;
     }
+    const activeById = new Map(anActive.map((item) => [item?.id, item]).filter(([id]) => Boolean(id)));
     const pendingIds = new Set(anPending.map((item) => item?.id).filter(Boolean));
-    const remaining = Array.isArray(autoAnnouncements.items) ? autoAnnouncements.items.filter((item) => item?.id && pendingIds.has(item.id)) : [];
-    if (remaining.length === 0) {
+    const currentItems = Array.isArray(autoAnnouncements.items) ? autoAnnouncements.items : [];
+    const nextItems = currentItems.map((item) => item?.id ? activeById.get(item.id) : void 0).filter(Boolean);
+    if (nextItems.length === 0 || !nextItems.some((item) => pendingIds.has(item.id))) {
       setAutoAnnouncements(null);
+      return;
     }
-  }, [shellHeld, ui.announcements, autoAnnouncements, anState?.effectiveEnabled, anState?.disabledByEnv, anPending]);
+    const changed = nextItems.length !== currentItems.length || nextItems.some((item, idx) => JSON.stringify(item) !== JSON.stringify(currentItems[idx]));
+    if (changed) {
+      setAutoAnnouncements((prev) => prev ? { ...prev, items: nextItems } : null);
+    }
+  }, [shellHeld, ui.announcements, autoAnnouncements, anState?.effectiveEnabled, anState?.disabledByEnv, anActive, anPending]);
   const closeAnnouncements = () => {
     if (manualAnnouncements) {
       actions.closeAnnouncements?.();
@@ -133150,7 +133172,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
   }, [canAutoRelease, rnCurrent, actions]);
   const unseenAnnouncements = anPending.filter((item) => item?.id && !snoozedAnnouncementIdsRef.current.has(item.id));
   const unseenAnnouncementKey = unseenAnnouncements.map((item) => item.id).join(",");
-  const canAutoAnnouncements = roster.ready === true && !roster.readOnly && pageVisible && unseenAnnouncements.length > 0 && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.inbox && !ui.palette && !ui.groupSearch && !ui.exchange && !ui.groupActivity && !ui.shortcuts && !opening && !noticeOpen && !showNotice && !ui.releaseNotes && !releaseNotesOpen && !releaseNotesTarget && !releaseNotesPendingHere && !ui.announcements && autoAnnouncements === null;
+  const canAutoAnnouncements = roster.ready === true && !roster.readOnly && pageVisible && unseenAnnouncements.length > 0 && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.inbox && !ui.palette && !ui.groupSearch && !ui.exchange && !ui.groupActivity && !ui.shortcuts && !opening && !noticeOpen && !showNotice && !ui.releaseNotes && !releaseNotesOpen && !releaseNotesTarget && !releaseNotesPendingHere && !ui.announcements && !announcementsOpen && autoAnnouncements === null;
   (0, import_react155.useEffect)(() => {
     if (!canAutoAnnouncements) return void 0;
     const queue2 = unseenAnnouncements;
@@ -133193,7 +133215,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
         return;
       }
       stopWait();
-      setAutoAnnouncements({ mode: "auto", items: queue2 });
+      setAutoAnnouncements({ mode: "auto", token: Date.now(), items: queue2 });
     };
     if (delayMs === 0) run2();
     else timer3 = setTimeout(() => {
@@ -133324,6 +133346,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
       onDismiss: closeAnnouncements,
       actions
     }, (0, import_react_dom26.createPortal)((0, import_react155.createElement)(AnnouncementDialog, {
+      key: `${announcementsOpen.mode ?? "manual"}:${announcementsOpen.token ?? announcementsOpen.items?.[0]?.id ?? ""}`,
       mode: announcementsOpen.mode ?? "manual",
       announcements: announcementsOpen.mode === "auto" ? announcementsOpen.items ?? [] : anActive,
       enabled: anState?.enabled !== false,

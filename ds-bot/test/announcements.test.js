@@ -760,3 +760,42 @@ test('proxyConnectOptions sets proxy TLS servername for https:// proxies and omi
   assert.equal(httpOpts.servername, undefined)
   assert.equal(httpOpts.checkServerIdentity, undefined)
 })
+
+test('host announcements publishes local live feed on changes and clears ETag after cross-origin redirect', async (t) => {
+  const feedEvents = []
+  const { rt, home } = startHost(t, {
+    ownWindow: true,
+    appVersion: '0.4.15',
+    announcementsUrl: 'https://primary.example/announcements.json',
+    announcementsFetch: async (url) => {
+      if (url === 'https://primary.example/announcements.json') {
+        return new Response('', { status: 302, headers: { location: 'https://cdn.other.example/announcements.json' } })
+      }
+      return new Response(JSON.stringify(SAMPLE_FEED), {
+        status: 200,
+        headers: { etag: '"cdn-etag-1"' },
+      })
+    },
+    announcementsEnv: { DS_BOT_APP: '1' },
+  })
+  const origPublish = rt.publishLocalFeed
+  rt.publishLocalFeed = (event, data) => {
+    feedEvents.push({ event, data })
+    origPublish?.(event, data)
+  }
+
+  await rt.announcements.refresh({ force: true })
+  assert.equal(feedEvents.some(e => e.event === 'live'), true)
+  // Cross-origin redirect must NOT persist target origin's ETag under primary.example.
+  const disk = JSON.parse(readFileSync(join(home, 'announcements.json'), 'utf8'))
+  assert.equal(disk.cached.sourceUrl, 'https://primary.example/announcements.json')
+  assert.equal(disk.cached.etag, null)
+
+  feedEvents.length = 0
+  await rt.announcements.dismiss('2026-12-25-critical')
+  assert.equal(feedEvents.some(e => e.event === 'live'), true)
+
+  feedEvents.length = 0
+  await rt.announcements.setEnabled(false)
+  assert.equal(feedEvents.some(e => e.event === 'live'), true)
+})

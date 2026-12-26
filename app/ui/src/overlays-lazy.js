@@ -292,14 +292,22 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       setAutoAnnouncements(null)
       return
     }
+    const activeById = new Map(anActive.map(item => [item?.id, item]).filter(([id]) => Boolean(id)))
     const pendingIds = new Set(anPending.map(item => item?.id).filter(Boolean))
-    const remaining = Array.isArray(autoAnnouncements.items)
-      ? autoAnnouncements.items.filter(item => item?.id && pendingIds.has(item.id))
-      : []
-    if (remaining.length === 0) {
+    const currentItems = Array.isArray(autoAnnouncements.items) ? autoAnnouncements.items : []
+    const nextItems = currentItems
+      .map(item => (item?.id ? activeById.get(item.id) : undefined))
+      .filter(Boolean)
+    if (nextItems.length === 0 || !nextItems.some(item => pendingIds.has(item.id))) {
       setAutoAnnouncements(null)
+      return
     }
-  }, [shellHeld, ui.announcements, autoAnnouncements, anState?.effectiveEnabled, anState?.disabledByEnv, anPending])
+    const changed = nextItems.length !== currentItems.length
+      || nextItems.some((item, idx) => JSON.stringify(item) !== JSON.stringify(currentItems[idx]))
+    if (changed) {
+      setAutoAnnouncements(prev => (prev ? { ...prev, items: nextItems } : null))
+    }
+  }, [shellHeld, ui.announcements, autoAnnouncements, anState?.effectiveEnabled, anState?.disabledByEnv, anActive, anPending])
   const closeAnnouncements = () => {
     if (manualAnnouncements) {
       actions.closeAnnouncements?.()
@@ -429,6 +437,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     && !releaseNotesTarget
     && !releaseNotesPendingHere
     && !ui.announcements
+    && !announcementsOpen
     && autoAnnouncements === null
   useEffect(() => {
     if (!canAutoAnnouncements) return undefined
@@ -463,7 +472,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
         return
       }
       stopWait()
-      setAutoAnnouncements({ mode: 'auto', items: queue })
+      setAutoAnnouncements({ mode: 'auto', token: Date.now(), items: queue })
     }
     if (delayMs === 0) run()
     else timer = setTimeout(() => { timer = null; run() }, delayMs)
@@ -554,6 +563,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       reset: `${announcementsOpen.mode ?? 'manual'}:${announcementsOpen.token ?? announcementsOpen.items?.[0]?.id ?? ''}`,
       onDismiss: closeAnnouncements, actions,
     }, createPortal(wrap(h(LazyAnnouncementDialog, {
+      key: `${announcementsOpen.mode ?? 'manual'}:${announcementsOpen.token ?? announcementsOpen.items?.[0]?.id ?? ''}`,
       mode: announcementsOpen.mode ?? 'manual',
       announcements: announcementsOpen.mode === 'auto' ? (announcementsOpen.items ?? []) : anActive,
       enabled: anState?.enabled !== false,

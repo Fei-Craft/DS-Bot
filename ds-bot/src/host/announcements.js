@@ -224,25 +224,14 @@ export function proxyConnectOptions(proxyUrl, targetAuthority, proxyAuth = null)
   }
 }
 
-async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, etag, signal, maxBytes = MAX_ANNOUNCEMENTS_BYTES } = {}) {
+async function httpsGetViaProxy(urlText, proxyUrl, { etag, signal, maxBytes = MAX_ANNOUNCEMENTS_BYTES } = {}) {
   const parsed = new URL(urlText)
   const targetPort = Number(parsed.port) || 443
   const bareHost = parsed.hostname.replace(/^\[|\]$/g, '')
   const targetAuthority = `${parsed.hostname}:${targetPort}`
-  if (!isIP(bareHost)) {
-    try {
-      const records = await dnsLookup(bareHost, { all: true })
-      if (Array.isArray(records)) {
-        for (const rec of records) {
-          if (isPrivateIpAddress(rec.address)) {
-            throw new Error(`Announcements host "${bareHost}" resolved to a private IP address.`)
-          }
-        }
-      }
-    } catch (err) {
-      if (err?.message?.includes('private IP')) throw err
-    }
-  }
+  // In explicit proxy mode, let the proxy resolve upstream domain names so Fake-IP
+  // proxies (198.18.0.0/15, e.g. Clash/Surge/Mihomo) work and local DNS is not leaked.
+  // Literal private IPs and localhost/.local hosts are already rejected by validateFeedUrl.
   const servername = isIP(bareHost) ? undefined : bareHost
   const proxyAuth = (proxyUrl.username || proxyUrl.password)
     ? `Basic ${Buffer.from(`${safeDecodeUriComponent(proxyUrl.username)}:${safeDecodeUriComponent(proxyUrl.password)}`).toString('base64')}`
@@ -680,18 +669,31 @@ export function install(rt) {
             })
             if (stopped || controller.signal.aborted || !isEffectivelyEnabled()) return view()
             const fetchedAt = nowFn()
+            const sameOrigin = (() => {
+              try {
+                return new URL(result.sourceUrl ?? url).origin === new URL(url).origin
+              } catch {
+                return false
+              }
+            })()
             if (result.status === 'not-modified') {
-              data.cached = { ...data.cached, fetchedAt, etag: result.etag ?? data.cached.etag }
+              data.cached = {
+                ...data.cached,
+                fetchedAt,
+                etag: sameOrigin ? (result.etag ?? data.cached.etag) : null,
+              }
               await persist()
+              rt.publishLocalFeed?.('live', {})
               return view()
             }
             data.cached = {
               fetchedAt,
               sourceUrl: url,
-              etag: result.etag ?? null,
+              etag: sameOrigin ? (result.etag ?? null) : null,
               items: result.items,
             }
             await persist()
+            rt.publishLocalFeed?.('live', {})
             return view()
           } catch {
             // Try the next mirror on network, HTTP, timeout, or malformed JSON errors.
@@ -719,6 +721,7 @@ export function install(rt) {
     if (changed) {
       data.dismissedIds = next
       await persist()
+      rt.publishLocalFeed?.('live', {})
     }
     return view()
   }
@@ -734,6 +737,7 @@ export function install(rt) {
       stopTimers()
     }
     await persist()
+    rt.publishLocalFeed?.('live', {})
     if (enabled && !isDisabledByEnv()) {
       startPeriodicTimer()
       void refresh({ force: false })

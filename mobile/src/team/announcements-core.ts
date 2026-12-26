@@ -43,11 +43,12 @@ function isValidMobileFeedUrl(urlText: string, allowHttp = false): boolean {
   if (parsed.username || parsed.password) return false
   if (parsed.protocol !== 'https:' && !(allowHttp && parsed.protocol === 'http:')) return false
   if (allowHttp) return true
-  const bareHost = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  const bareHost = parsed.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/u, '').toLowerCase()
   if (!bareHost || bareHost === 'localhost' || bareHost.endsWith('.localhost') || bareHost.endsWith('.local')) {
     return false
   }
-  const looksLikeIpLiteral = bareHost.includes(':') || /^\d+(?:\.\d+){3}$/u.test(bareHost)
+  if (/^(?:0x[0-9a-f]+|\d+)$/iu.test(bareHost)) return false
+  const looksLikeIpLiteral = bareHost.includes(':') || /^\d+(?:\.\d+){3}$/u.test(bareHost) || /^[0-9a-fx]+(?:\.[0-9a-fx]+){1,3}$/iu.test(bareHost)
   if (looksLikeIpLiteral && !isPublicIpAddress(bareHost)) return false
   return true
 }
@@ -170,12 +171,20 @@ export async function fetchAnnouncementsFromSources(
           await response.body?.cancel?.().catch(() => {})
           break
         }
+        const finalUrl = typeof response.url === 'string' && response.url !== '' ? response.url : currentUrl
+        const sameOrigin = (() => {
+          try {
+            return new URL(finalUrl).origin === new URL(url).origin
+          } catch {
+            return false
+          }
+        })()
         if (response.status === 304) {
           await response.body?.cancel?.().catch(() => {})
           return {
             status: 'not-modified',
             sourceUrl: url,
-            etag: response.headers?.get?.('etag') ?? currentEtag,
+            etag: sameOrigin ? (response.headers?.get?.('etag') ?? currentEtag) : null,
           }
         }
         if (!response.ok) {
@@ -189,7 +198,7 @@ export async function fetchAnnouncementsFromSources(
         return {
           status: 'ok',
           sourceUrl: url,
-          etag: response.headers?.get?.('etag') ?? null,
+          etag: sameOrigin ? (response.headers?.get?.('etag') ?? null) : null,
           items: doc.announcements as AnnouncementEntry[],
         }
       }
@@ -423,14 +432,16 @@ export function createMobileAnnouncementStore({
           }
           await savePersisted()
         }
-        // Reconcile any open auto modal immediately against withdrawn or expired notices.
+        // Reconcile any open auto modal against withdrawn or expired notices (active set),
+        // without dropping items merely dismissed mid-session via Next, and close if no pending items remain.
         if (modal.open && modal.mode === 'auto') {
-          const { pending } = computeLists()
-          const pendingById = new Map(pending.map(item => [item.id, item]))
+          const { active, pending } = computeLists()
+          const activeById = new Map(active.map(item => [item.id, item]))
+          const pendingIds = new Set(pending.map(item => item.id))
           const nextItems = modal.items
-            .map(item => pendingById.get(item.id))
+            .map(item => activeById.get(item.id))
             .filter((item): item is AnnouncementEntry => item !== undefined)
-          if (nextItems.length === 0) {
+          if (!effectiveEnabled() || nextItems.length === 0 || !nextItems.some(item => pendingIds.has(item.id))) {
             modal = { open: false, mode: 'manual', items: [] }
           } else {
             modal = { ...modal, items: nextItems }

@@ -47,39 +47,42 @@ export const announcementsStorage: AnnouncementsStorage = {
   },
   async setItemAsync(_key: string, value: string): Promise<void> {
     const bytes = new TextEncoder().encode(value)
-    const target = fileAt(FILE_NAME)
+    // Never reuse a File handle after calling .move() on it because expo-file-system
+    // mutates the receiver's .uri in place to the moved destination.
     const tmp = fileAt(TEMP_FILE_NAME)
-    const bak = fileAt(BACKUP_FILE_NAME)
     await writeUtf8(tmp, bytes)
     if (typeof tmp.move === 'function') {
       try {
-        if (target.exists) {
-          if (bak.exists) {
-            try { bak.delete() } catch { /* ignore stale backup */ }
+        if (fileAt(FILE_NAME).exists) {
+          const staleBak = fileAt(BACKUP_FILE_NAME)
+          if (staleBak.exists) {
+            try { staleBak.delete() } catch { /* ignore stale backup */ }
           }
-          target.move(bak)
+          fileAt(FILE_NAME).move(fileAt(BACKUP_FILE_NAME))
           try {
-            tmp.move(target)
+            fileAt(TEMP_FILE_NAME).move(fileAt(FILE_NAME))
           } catch (error) {
-            if (!target.exists && bak.exists) {
-              try { bak.move(target) } catch { /* best-effort rollback */ }
+            if (!fileAt(FILE_NAME).exists && fileAt(BACKUP_FILE_NAME).exists) {
+              try { fileAt(BACKUP_FILE_NAME).move(fileAt(FILE_NAME)) } catch { /* best-effort rollback */ }
             }
             throw error
           }
-          if (bak.exists) {
-            try { bak.delete() } catch { /* best-effort cleanup */ }
+          const oldBak = fileAt(BACKUP_FILE_NAME)
+          if (oldBak.exists) {
+            try { oldBak.delete() } catch { /* best-effort cleanup */ }
           }
         } else {
-          tmp.move(target)
+          fileAt(TEMP_FILE_NAME).move(fileAt(FILE_NAME))
         }
         return
       } catch {
         // Fall through to direct write if the platform move API rejected the rename.
-        if (tmp.exists) {
-          try { tmp.delete() } catch { /* ignore */ }
+        const leftoverTmp = fileAt(TEMP_FILE_NAME)
+        if (leftoverTmp.exists) {
+          try { leftoverTmp.delete() } catch { /* ignore */ }
         }
       }
     }
-    await writeUtf8(target, bytes)
+    await writeUtf8(fileAt(FILE_NAME), bytes)
   },
 }

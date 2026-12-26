@@ -111,18 +111,34 @@ export function AnnouncementDialog({
   const locale = language()
 
   const list = Array.isArray(announcements) ? announcements : []
-  const [index, setIndex] = useState(0)
+  const [currentId, setCurrentId] = useState(null)
+  const lastIndexRef = useRef(0)
   const [checking, setChecking] = useState(false)
   const checkBtnStable = useStableBusyWidth(checking)
   const visitedIdsRef = useRef(new Set())
   const dismissedIdsRef = useRef(new Set())
-
-  const clampedIndex = list.length === 0 ? 0 : Math.min(index, list.length - 1)
+  const prevModeRef = useRef(mode)
   useEffect(() => {
-    if (index !== clampedIndex) setIndex(clampedIndex)
-  }, [index, clampedIndex])
+    if (prevModeRef.current !== mode) {
+      prevModeRef.current = mode
+      setCurrentId(null)
+      lastIndexRef.current = 0
+      visitedIdsRef.current = new Set()
+      dismissedIdsRef.current = new Set()
+    }
+  }, [mode])
+
+  const resolvedIndex = currentId !== null ? list.findIndex(item => item?.id === currentId) : -1
+  const clampedIndex = list.length === 0
+    ? 0
+    : (resolvedIndex >= 0 ? resolvedIndex : Math.min(lastIndexRef.current, list.length - 1))
 
   const entry = list[clampedIndex] ?? null
+  const selectIndex = (nextIndex) => {
+    const safe = list.length === 0 ? 0 : Math.max(0, Math.min(nextIndex, list.length - 1))
+    lastIndexRef.current = safe
+    setCurrentId(list[safe]?.id ?? null)
+  }
   useEffect(() => {
     if (mode === 'auto' && !leaving && entry?.id) {
       visitedIdsRef.current.add(entry.id)
@@ -165,7 +181,7 @@ export function AnnouncementDialog({
     if (mode === 'auto' && entry) {
       flushDismissed(entry.id)
       if (hasMore) {
-        setIndex(clampedIndex + 1)
+        selectIndex(clampedIndex + 1)
         return
       }
       onClose?.()
@@ -248,7 +264,7 @@ export function AnnouncementDialog({
               'aria-label': t('Previous announcement'),
               onClick: () => {
                 if (mode === 'auto' && !leaving && entry?.id) visitedIdsRef.current.add(entry.id)
-                setIndex(Math.max(0, clampedIndex - 1))
+                selectIndex(clampedIndex - 1)
               },
             }, h(ChevronLeftIcon)),
             h('span', { className: 'bt-an-pager-count' }, `${clampedIndex + 1} / ${list.length}`),
@@ -259,7 +275,7 @@ export function AnnouncementDialog({
               'aria-label': t('Next announcement'),
               onClick: () => {
                 if (mode === 'auto' && !leaving && entry?.id) visitedIdsRef.current.add(entry.id)
-                setIndex(Math.min(list.length - 1, clampedIndex + 1))
+                selectIndex(clampedIndex + 1)
               },
             }, h(ChevronRightIcon)))
         : null,

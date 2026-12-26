@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
 import { test } from 'node:test'
 import {
   ANNOUNCEMENTS_STATE_KEY,
@@ -285,7 +286,14 @@ test('mobile setEnabled cancels synchronously and serializes rapid OFF->ON toggl
 test('mobile fetch validates redirects, strips If-None-Match cross-origin, and auto modal closes on withdrawal/expiry', async () => {
   const seenHeaders: Array<{ url: string; etag: string | null }> = []
   const res = await fetchAnnouncementsFromSources(
-    ['https://bad-http.example/a.json', 'https://bad-ip.example/a.json', 'https://primary.example/a.json'],
+    [
+      'https://localhost./a.json',
+      'https://foo.local./a.json',
+      'https://2130706433/a.json',
+      'https://bad-http.example/a.json',
+      'https://bad-ip.example/a.json',
+      'https://primary.example/a.json',
+    ],
     {
       etag: '"etag-1"',
       cachedSourceUrl: 'https://primary.example/a.json',
@@ -303,13 +311,15 @@ test('mobile fetch validates redirects, strips If-None-Match cross-origin, and a
           return new Response('', { status: 302, headers: { location: 'https://cdn.example/a.json' } })
         }
         if (url === 'https://cdn.example/a.json') {
-          return new Response(JSON.stringify(MOBILE_FEED), { status: 200 })
+          return new Response(JSON.stringify(MOBILE_FEED), { status: 200, headers: { etag: '"cdn-etag"' } })
         }
         throw new Error(`unexpected url ${url}`)
       },
     },
   )
   assert.equal(res.status, 'ok')
+  // Cross-origin redirect must NOT bind cdn.example's ETag to primary.example.
+  if (res.status === 'ok') assert.equal(res.etag, null)
   assert.deepEqual(seenHeaders, [
     { url: 'https://bad-http.example/a.json', etag: null },
     { url: 'https://bad-ip.example/a.json', etag: null },
@@ -317,10 +327,19 @@ test('mobile fetch validates redirects, strips If-None-Match cross-origin, and a
     { url: 'https://cdn.example/a.json', etag: null },
   ])
 
-  // Open auto modal closes immediately when a background refresh withdraws notices.
+  // 3-item auto modal: dismissing item A mid-session + background 304 does NOT drop A from modal.items,
+  // while withdrawing A remotely prunes A cleanly, and withdrawing all closes the modal.
+  const THREE_FEED = {
+    schemaVersion: 1,
+    announcements: [
+      { id: 'n-a', severity: 'critical', platforms: ['mobile'], locales: { en: { title: 'A', body: 'Body A' } } },
+      { id: 'n-b', severity: 'warning', platforms: ['mobile'], locales: { en: { title: 'B', body: 'Body B' } } },
+      { id: 'n-c', severity: 'info', platforms: ['mobile'], locales: { en: { title: 'C', body: 'Body C' } } },
+    ],
+  }
   const { storage } = makeMemoryStorage()
   let clock = Date.parse('2026-12-26T00:00:00Z')
-  let withdrawn = false
+  let mode: 'all' | '304' | 'drop-a' | 'empty' = 'all'
   const store = createMobileAnnouncementStore({
     storage,
     readEnabled: async () => true,
@@ -328,19 +347,119 @@ test('mobile fetch validates redirects, strips If-None-Match cross-origin, and a
     getVersion: () => '0.4.15',
     getPlatform: () => ['mobile', 'ios'],
     env: { EXPO_PUBLIC_DS_BOT_ANNOUNCEMENTS_URL: 'https://primary.example/announcements.json' },
-    fetchImpl: async () => new Response(
-      JSON.stringify(withdrawn ? { schemaVersion: 1, announcements: [] } : MOBILE_FEED),
-      { status: 200 },
-    ),
+    fetchImpl: async () => {
+      if (mode === '304') return new Response(null, { status: 304 })
+      if (mode === 'drop-a') {
+        return new Response(JSON.stringify({ schemaVersion: 1, announcements: THREE_FEED.announcements.slice(1) }), { status: 200 })
+      }
+      if (mode === 'empty') {
+        return new Response(JSON.stringify({ schemaVersion: 1, announcements: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify(THREE_FEED), { status: 200, headers: { etag: '"v1"' } })
+    },
     now: () => clock,
   })
   await store.refresh({ force: true, autoOpen: true })
-  assert.equal(store.getSnapshot().modal.open, true)
-  assert.equal(store.getSnapshot().modal.mode, 'auto')
+  assert.deepEqual(store.getSnapshot().modal.items.map(i => i.id), ['n-a', 'n-b', 'n-c'])
 
-  withdrawn = true
+  // User clicks Next on A -> A is dismissed, then 304 refresh fires while reading B: queue stays [A, B, C].
+  await store.dismiss('n-a')
+  mode = '304'
+  clock += 31 * 60_000
+  await store.refresh({ force: false, autoOpen: true, respectPollCooldown: false })
+  assert.equal(store.getSnapshot().modal.open, true)
+  assert.deepEqual(store.getSnapshot().modal.items.map(i => i.id), ['n-a', 'n-b', 'n-c'])
+
+  // Maintainer withdraws A remotely -> A is pruned cleanly while B & C stay open.
+  mode = 'drop-a'
+  clock += 31 * 60_000
+  await store.refresh({ force: false, autoOpen: true, respectPollCooldown: false })
+  assert.equal(store.getSnapshot().modal.open, true)
+  assert.deepEqual(store.getSnapshot().modal.items.map(i => i.id), ['n-b', 'n-c'])
+
+  // Maintainer withdraws all -> auto modal closes immediately.
+  mode = 'empty'
   clock += 31 * 60_000
   await store.refresh({ force: false, autoOpen: true, respectPollCooldown: false })
   assert.equal(store.getSnapshot().modal.open, false)
   assert.deepEqual(store.getSnapshot().pending, [])
+})
+
+test('mobile native announcementsStorage survives repeated atomic writes when File.move mutates receiver uri', async () => {
+  const files = new Map<string, Uint8Array>()
+  ;(globalThis as unknown as Record<string, unknown>).__announcementsFsMock = files
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === 'expo-file-system') return { url: 'mock:expo-file-system-announcements', shortCircuit: true }
+      return nextResolve(specifier, context)
+    },
+    load(url, context, nextLoad) {
+      if (url === 'mock:expo-file-system-announcements') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            const store = () => globalThis.__announcementsFsMock
+            export const Paths = { document: '/mock-doc' }
+            export const FileMode = { ReadOnly: 'read', Truncate: 'truncate' }
+            export class File {
+              constructor(base, name) {
+                const prefix = typeof base === 'string' ? base : base.uri
+                this.uri = prefix + '/' + name
+                this.name = name
+              }
+              get exists() { return store().has(this.uri) }
+              get size() { return store().get(this.uri)?.byteLength ?? 0 }
+              create() { if (!store().has(this.uri)) store().set(this.uri, new Uint8Array(0)) }
+              delete() { store().delete(this.uri) }
+              move(dest) {
+                const data = store().get(this.uri)
+                if (!data) throw new Error('missing source ' + this.uri)
+                if (store().has(dest.uri)) throw new Error('destination exists ' + dest.uri)
+                store().delete(this.uri)
+                store().set(dest.uri, data)
+                // Mirror expo-file-system contract: File.move mutates receiver uri in place.
+                this.uri = dest.uri
+              }
+              open() {
+                const uri = this.uri
+                return {
+                  async readBytes() { return store().get(uri) ?? new Uint8Array(0) },
+                  async writeBytes(bytes) { store().set(uri, new Uint8Array(bytes)) },
+                  close() {},
+                }
+              }
+            }
+          `,
+        }
+      }
+      return nextLoad(url, context)
+    },
+  })
+  try {
+    const { announcementsStorage } = await import('./announcements-storage.ts')
+    assert.equal(await announcementsStorage.getItemAsync(ANNOUNCEMENTS_STATE_KEY), null)
+
+    // 1st write (initial creation)
+    await announcementsStorage.setItemAsync(ANNOUNCEMENTS_STATE_KEY, '{"v":1,"d":[]}')
+    assert.equal(await announcementsStorage.getItemAsync(ANNOUNCEMENTS_STATE_KEY), '{"v":1,"d":[]}')
+    assert.deepEqual([...files.keys()], ['/mock-doc/dsbot-announcements.json'])
+
+    // 2nd & 3rd writes (atomic swap over existing file — must keep primary intact and clean up .tmp/.bak)
+    await announcementsStorage.setItemAsync(ANNOUNCEMENTS_STATE_KEY, '{"v":1,"d":["a"]}')
+    assert.equal(await announcementsStorage.getItemAsync(ANNOUNCEMENTS_STATE_KEY), '{"v":1,"d":["a"]}')
+    assert.deepEqual([...files.keys()], ['/mock-doc/dsbot-announcements.json'])
+
+    await announcementsStorage.setItemAsync(ANNOUNCEMENTS_STATE_KEY, '{"v":1,"d":["a","b"]}')
+    assert.equal(await announcementsStorage.getItemAsync(ANNOUNCEMENTS_STATE_KEY), '{"v":1,"d":["a","b"]}')
+    assert.deepEqual([...files.keys()], ['/mock-doc/dsbot-announcements.json'])
+
+    // Recovery from .bak if primary is missing after an interrupted swap
+    files.set('/mock-doc/dsbot-announcements.json.bak', new TextEncoder().encode('{"v":1,"d":["bak"]}'))
+    files.delete('/mock-doc/dsbot-announcements.json')
+    assert.equal(await announcementsStorage.getItemAsync(ANNOUNCEMENTS_STATE_KEY), '{"v":1,"d":["bak"]}')
+  } finally {
+    hooks.deregister()
+    delete (globalThis as unknown as Record<string, unknown>).__announcementsFsMock
+  }
 })

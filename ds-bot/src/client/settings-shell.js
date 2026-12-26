@@ -312,6 +312,7 @@ export function SettingsShell(props) {
       reset: `${anKept.mode ?? 'manual'}:${anKept.token ?? ''}`,
       onDismiss: () => actions.closeAnnouncements?.(), actions,
     }, createPortal(h(AnnouncementDialog, {
+      key: `${anKept.mode ?? 'manual'}:${anKept.token ?? ''}`,
       mode: 'manual',
       announcements: Array.isArray(roster.announcements?.active) ? roster.announcements.active : [],
       enabled: roster.announcements?.enabled !== false,

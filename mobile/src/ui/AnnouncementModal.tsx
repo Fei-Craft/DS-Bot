@@ -43,13 +43,15 @@ export function AnnouncementModal({
   const visible = modal.open && ownsModal && !blockedByReleaseNotes
 
   const items = modal.items
-  const [index, setIndex] = useState(0)
+  const [currentId, setCurrentId] = useState<string | null>(null)
+  const lastIndexRef = useRef(0)
   const [linkError, setLinkError] = useState('')
   const visitedIdsRef = useRef<Set<string>>(new Set())
   const dismissedIdsRef = useRef<Set<string>>(new Set())
 
   useEffect(() => {
-    setIndex(0)
+    setCurrentId(null)
+    lastIndexRef.current = 0
     setLinkError('')
     visitedIdsRef.current = new Set()
     dismissedIdsRef.current = new Set()
@@ -59,8 +61,17 @@ export function AnnouncementModal({
     if (host === 'manual') closeMobileAnnouncements('manual')
   }, [host])
 
-  const clampedIndex = items.length === 0 ? 0 : Math.min(index, items.length - 1)
+  const resolvedIndex = currentId !== null ? items.findIndex(item => item?.id === currentId) : -1
+  const clampedIndex = items.length === 0
+    ? 0
+    : (resolvedIndex >= 0 ? resolvedIndex : Math.min(lastIndexRef.current, items.length - 1))
   const entry = items[clampedIndex] ?? null
+
+  const selectIndex = (nextIndex: number) => {
+    const safe = items.length === 0 ? 0 : Math.max(0, Math.min(nextIndex, items.length - 1))
+    lastIndexRef.current = safe
+    setCurrentId(items[safe]?.id ?? null)
+  }
 
   useEffect(() => {
     if (visible && modal.mode === 'auto' && entry?.id) {
@@ -121,7 +132,7 @@ export function AnnouncementModal({
     if (modal.mode === 'auto' && entry) {
       flushDismissed(entry.id)
       if (hasMore) {
-        setIndex(clampedIndex + 1)
+        selectIndex(clampedIndex + 1)
         return
       }
       closeMobileAnnouncements()
@@ -199,7 +210,7 @@ export function AnnouncementModal({
                     disabled={clampedIndex === 0}
                     onPress={() => {
                       if (modal.mode === 'auto' && entry?.id) visitedIdsRef.current.add(entry.id)
-                      setIndex(Math.max(0, clampedIndex - 1))
+                      selectIndex(clampedIndex - 1)
                     }}
                     style={({ pressed }) => [styles.pagerBtn, pressed && { backgroundColor: p.hover }, clampedIndex === 0 && { opacity: 0.35 }]}
                   >
@@ -212,7 +223,7 @@ export function AnnouncementModal({
                     disabled={clampedIndex >= items.length - 1}
                     onPress={() => {
                       if (modal.mode === 'auto' && entry?.id) visitedIdsRef.current.add(entry.id)
-                      setIndex(Math.min(items.length - 1, clampedIndex + 1))
+                      selectIndex(clampedIndex + 1)
                     }}
                     style={({ pressed }) => [styles.pagerBtn, pressed && { backgroundColor: p.hover }, clampedIndex >= items.length - 1 && { opacity: 0.35 }]}
                   >
