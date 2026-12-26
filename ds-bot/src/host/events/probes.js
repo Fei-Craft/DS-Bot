@@ -265,6 +265,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
   const fetchImpl = () => eventsCfg().fetch
   const requestImpl = () => eventsCfg().request
   const lookupImpl = () => eventsCfg().lookup
+  const proxyEnv = () => (requestImpl() !== undefined ? null : eventsCfg().env)
   const allowLoopbackHttp = () => eventsCfg().allowLoopbackHttp === true
   const fetchTimeoutMs = () => {
     const raw = Number(eventsCfg().fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS)
@@ -762,13 +763,23 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       const maxPrs = Math.max(1, Math.min(MAX_PRS_CAP, Number.isFinite(rawMaxPrs) ? Math.round(rawMaxPrs) : DEFAULT_MAX_PRS))
       const parsedBase = parseGithubApiBase(cfg.apiBase)
       const rawBase = parsedBase.normalized
+      // Save-time DNS validation is bounded so offline or slow resolvers never stall watch
+      // creation; only definitive SSRF rejections (`bot/invalid`) fail saving while poll-time
+      // `fetchSafeProbe` enforces full SSRF validation on every live connection.
+      const githubValidateCtrl = new AbortController()
+      const githubValidateTimer = setTimeout(() => githubValidateCtrl.abort(new Error('Validation DNS lookup timed out')), 5_000)
+      githubValidateTimer.unref?.()
       try {
         await assertSafeProbeUrl(rawBase, {
           lookup: lookupImpl(),
           allowLoopbackHttp: allowLoopbackHttp(),
+          env: proxyEnv(),
+          signal: githubValidateCtrl.signal,
         })
       } catch (error) {
         if (error?.code === 'bot/invalid') throw error
+      } finally {
+        clearTimeout(githubValidateTimer)
       }
       // Never default tokenSecret to 'GITHUB_TOKEN': public repos poll unauthenticated
       // unless a secret is explicitly requested and authorized for the caller + origin.
@@ -811,13 +822,23 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     if (kind === 'http') {
       const url = String(cfg.url ?? '').trim()
       if (url === '') throw invalid('HTTP watch requires a url')
+      // Save-time DNS validation is bounded so offline or slow resolvers never stall watch
+      // creation; only definitive SSRF rejections (`bot/invalid`) fail saving while poll-time
+      // `fetchSafeProbe` enforces full SSRF validation on every live connection.
+      const httpValidateCtrl = new AbortController()
+      const httpValidateTimer = setTimeout(() => httpValidateCtrl.abort(new Error('Validation DNS lookup timed out')), 5_000)
+      httpValidateTimer.unref?.()
       try {
         await assertSafeProbeUrl(url, {
           lookup: lookupImpl(),
           allowLoopbackHttp: allowLoopbackHttp(),
+          env: proxyEnv(),
+          signal: httpValidateCtrl.signal,
         })
       } catch (error) {
         if (error?.code === 'bot/invalid') throw error
+      } finally {
+        clearTimeout(httpValidateTimer)
       }
       const method = String(cfg.method ?? 'GET').trim().toUpperCase()
       if (!HTTP_METHODS.has(method)) throw invalid(`Unsupported HTTP watch method: ${method}`)
@@ -951,6 +972,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       lookup: lookupImpl(),
       allowLoopbackHttp: allowLoopbackHttp(),
       timeoutMs: fetchTimeoutMs(),
+      env: proxyEnv(),
     })
     if (res.status === 304) {
       await res.body?.cancel?.().catch(() => {})
@@ -1510,6 +1532,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         lookup: lookupImpl(),
         allowLoopbackHttp: allowLoopbackHttp(),
         timeoutMs: fetchTimeoutMs(),
+        env: proxyEnv(),
       })
       res = fetched.response
     } catch (error) {

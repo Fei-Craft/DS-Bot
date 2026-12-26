@@ -244,6 +244,9 @@ export function install(rt) {
       if (givenIn.has(id) && givenIn.get(id) !== data?.turn) givenIn.delete(id)
     } else if (type === 'job/registered') {
       if (data?.owner === id) launches(id, `job:${data.jobId}`)
+    } else if (type === 'job/settled') {
+      // Torn down with its chat, it never reports back.
+      if (data?.cause === 'teardown') launched.delete(`job:${data.jobId}`)
     } else if (type === 'user/message') {
       const { source } = data ?? {}
       // The next thing the user writes is another matter.
