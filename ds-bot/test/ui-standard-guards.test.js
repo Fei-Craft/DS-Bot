@@ -407,3 +407,18 @@ test('Dialog callers use named ESCAPE_PRIORITY constants and layer modal alertdi
   assert.equal(findUnlayeredAlertDialogs('x.js', "h(Dialog, { variant: 'inline', role: 'alertdialog' })").length, 0)
   assert.equal(findUnlayeredAlertDialogs('x.js', 'const x = <Dialog role="alertdialog" layer="ALERT" />').length, 0)
 })
+
+// Text is set in whole pixels (docs/design/ui-standard.md). Sizes under 10px are count badges.
+test('font sizes are whole pixels', () => {
+  const hits = []
+  for (const { prefix, dir, exts } of UI_SCAN_ROOTS) {
+    for (const name of readdirSync(dir, { recursive: true })) {
+      if (!exts.some(ext => name.endsWith(ext))) continue
+      const lines = readFileSync(join(dir, name), 'utf8').split(/\r?\n/)
+      lines.forEach((line, i) => {
+        if (/\bfont(?:-size)?\s*:\s*(?:\d{3}\s+)?[1-9]\d\.\d+px/.test(line)) hits.push(`${prefix}/${name}:${i + 1}`)
+      })
+    }
+  }
+  assert.deepEqual(hits, [])
+})
