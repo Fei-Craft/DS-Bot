@@ -235,7 +235,7 @@ export function install(rt) {
           deferredSiblingReleases.set(sessionId, entry)
         } else {
           for (const [listener, meta] of listeners.entries()) entry.listeners.set(listener, meta)
-          entry.reason = reason
+          entry.reason = resolveFlushReason(entry.reason, reason)
           if (forced) entry.force = true
         }
       }
