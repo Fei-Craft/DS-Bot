@@ -162,6 +162,38 @@ test('DeepViewRow maps running, isError, tone, and completed states to StatusInd
   assert.equal(okInd.props['aria-hidden'], true)
   assert.equal(okInd.props.role, undefined)
   assert.equal(okInd.props['aria-label'], undefined)
+
+  // Domain status badges (`data-tone`) must drive StatusIndicator when `tone` is omitted.
+  const dangerBadgeTree = expand(react.createElement(DeepViewRow, {
+    label: 'Job output',
+    phase: 'result',
+    badges: [
+      react.createElement('span', { key: 'st', className: 'dsb-tool-pill', 'data-tone': 'danger' }, 'Failed'),
+      react.createElement('span', { key: 'tr', className: 'dsb-tool-pill', 'data-tone': 'warn' }, 'Truncated'),
+    ],
+  }))
+  const [dangerBadgeInd] = walk(dangerBadgeTree, node => node.props?.['data-status-ind'] !== undefined)
+  assert.equal(dangerBadgeInd.props['data-state'], 'error')
+
+  const warnBadgeTree = expand(react.createElement(DeepViewRow, {
+    label: 'Web fetch',
+    phase: 'result',
+    badges: [
+      react.createElement('span', { key: 'code', className: 'dsb-tool-pill', 'data-tone': 'ok' }, '200'),
+      react.createElement('span', { key: 'tr', className: 'dsb-tool-pill', 'data-tone': 'warn' }, 'Truncated'),
+    ],
+  }))
+  const [warnBadgeInd] = walk(warnBadgeTree, node => node.props?.['data-status-ind'] !== undefined)
+  assert.equal(warnBadgeInd.props['data-state'], 'alert')
+
+  const explicitToneWinsTree = expand(react.createElement(DeepViewRow, {
+    label: 'Explicit',
+    phase: 'result',
+    tone: 'ok',
+    badges: [react.createElement('span', { key: 'tr', className: 'dsb-tool-pill', 'data-tone': 'warn' }, 'Note')],
+  }))
+  const [explicitToneInd] = walk(explicitToneWinsTree, node => node.props?.['data-status-ind'] !== undefined)
+  assert.equal(explicitToneInd.props['data-state'], 'ok')
 })
 
 test('collapsed rail folder button announces active statusKind in aria-label and renders StatusIndicator', () => {

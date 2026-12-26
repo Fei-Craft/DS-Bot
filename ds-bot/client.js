@@ -47821,6 +47821,18 @@ var STATUS_INDICATOR_CSS = `
 var import_react8 = require("react");
 var import_react_dom = require("react-dom");
 init_i18n();
+var BADGE_TONE_RANK = Object.assign(/* @__PURE__ */ Object.create(null), { danger: 3, error: 3, warn: 2, muted: 1 });
+function badgeToneOf(node, best = void 0) {
+  if (!node || typeof node !== "object") return best;
+  if (Array.isArray(node)) {
+    let acc2 = best;
+    for (const child of node) acc2 = badgeToneOf(child, acc2);
+    return acc2;
+  }
+  const badgeTone = node.props?.["data-tone"];
+  const acc = (BADGE_TONE_RANK[badgeTone] ?? 0) > (BADGE_TONE_RANK[best] ?? 0) ? badgeTone : best;
+  return node.props?.children ? badgeToneOf(node.props.children, acc) : acc;
+}
 function DeepViewRow({
   icon: icon4 = null,
   label,
@@ -47845,7 +47857,8 @@ function DeepViewRow({
   children = null
 }) {
   const running = phase === "preparing" || phase === "start";
-  const statusState = running ? "working" : isError || tone === "error" || tone === "danger" ? "error" : tone === "warn" ? "alert" : tone === "muted" ? "muted" : "ok";
+  const effectiveTone = tone ?? badgeToneOf(badges);
+  const statusState = running ? "working" : isError || effectiveTone === "error" || effectiveTone === "danger" ? "error" : effectiveTone === "warn" ? "alert" : effectiveTone === "muted" ? "muted" : "ok";
   const interactive = hasBody || typeof onToggle === "function";
   const headContent = [
     (0, import_react8.createElement)(StatusIndicator, {
