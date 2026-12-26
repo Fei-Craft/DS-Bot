@@ -213,7 +213,8 @@ const botBubbleCss = ({ light, dark }) => {
   if (!bubbleFollows(light) && !bubbleFollows(dark)) return ''
   const rule = (mode, scope, pale, deep) => {
     const { user, userOnDark, userFollows } = derivePaletteTokens(mode, scope !== '')
-    return `html body${scope}[data-bt-bot-tint],html body${scope} [data-bt-bot-tint]{--bt-user:${userFollows ? (userOnDark ? deep : pale) : user}}\n`
+    // The settings preview shows the team's look, not the open chat's Bot.
+    return `html body${scope}[data-bt-bot-tint],html body${scope} [data-bt-bot-tint]{--bt-user:${userFollows ? (userOnDark ? deep : pale) : user}}\nhtml body${scope} .bt-look{--bt-user:${user}}\n`
   }
   return rule(light, '', 'var(--bt-bot-light-pale)', 'var(--bt-bot-light-deep)')
     + rule(dark, '[data-ds-dark-theme]', 'var(--bt-bot-dark-pale)', 'var(--bt-bot-dark-deep)')

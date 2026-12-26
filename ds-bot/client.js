@@ -43376,6 +43376,7 @@ var botBubbleCss = ({ light, dark }) => {
   const rule = (mode, scope, pale, deep) => {
     const { user, userOnDark, userFollows } = derivePaletteTokens(mode, scope !== "");
     return `html body${scope}[data-bt-bot-tint],html body${scope} [data-bt-bot-tint]{--bt-user:${userFollows ? userOnDark ? deep : pale : user}}
+html body${scope} .bt-look{--bt-user:${user}}
 `;
   };
   return rule(light, "", "var(--bt-bot-light-pale)", "var(--bt-bot-light-deep)") + rule(dark, "[data-ds-dark-theme]", "var(--bt-bot-dark-pale)", "var(--bt-bot-dark-deep)");
@@ -52113,7 +52114,7 @@ html.dsh-native-mobile-active [class*="_scroll"]:has(> [class*="_column"]),body:
 [data-composer-card]:has(button[class*="_primary"]:disabled) .bt-voice{display:inline-grid}
 div:has(> nav [class*="_marks"]){display:none!important}
 .bt-uhost [class*="_userStack"]{max-width:100%}
-[class*="_userRow"] [class*="_bubble"],.bt-uhost [class*="_bubble"],[data-chat-flow-kind=question-reply] [class*="_bubble"],[data-chat-flow-kind=command-input] [class*="_bubble"]{box-sizing:border-box;background:var(--bt-user)!important;background-image:linear-gradient(var(--bt-user),var(--bt-user))!important;color:var(--bt-user-ink)!important;border-radius:12px!important;padding:7px 12px!important;font-size:var(--dsh-content-font-size,14px)!important;line-height:calc(var(--dsh-content-font-size,14px) + 8px)!important}
+[class*="_userRow"] [class*="_bubble"],.bt-uhost [class*="_bubble"],[data-chat-flow-kind=question-reply] [class*="_bubble"],[data-chat-flow-kind=command-input] [class*="_bubble"]{box-sizing:border-box;background:var(--bt-user)!important;background-image:linear-gradient(var(--bt-user),var(--bt-user))!important;color:var(--bt-user-ink)!important;border-radius:16px!important;padding:8px 14px!important;font-size:var(--dsh-content-font-size,14px)!important;line-height:calc(var(--dsh-content-font-size,14px) + 8px)!important}
 /* DSH's QuotePreview uses max-width:min(80%,300px) with white-space:nowrap text. Inside a
    shrink-to-fit user bubble, a percentage inside min() is unresolved during intrinsic sizing
    (stretching the bubble wide) and then clamps standalone quotes to 80% of the bubble. Cap the
@@ -112406,7 +112407,11 @@ function acceptValue(spec, value, models2 = []) {
     }
     case "color":
       if (typeof value !== "string") return void 0;
-      if (HEX6.test(value)) return { value: value.toLowerCase() };
+      if (HEX6.test(value)) {
+        const color = value.toLowerCase();
+        const preset = accentPreset(color);
+        return { value: spec.presets?.includes(preset) ? preset : color };
+      }
       return spec.presets?.includes(value) ? { value } : void 0;
     case "text": {
       if (typeof value !== "string" || value.length > TEXT_VALUE_MAX) return void 0;

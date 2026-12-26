@@ -112,6 +112,8 @@ test('accentIn resolves preset identities and legacy preset values without touch
   assert.deepEqual(acceptValue(accentSpec, 'deepseek'), { value: 'deepseek' })
   // A hex a plan names is the color itself, also when it spells an old saved preset value.
   assert.deepEqual(acceptValue(accentSpec, '#FF6900'), { value: '#ff6900' })
+  // Digits have no case: this one is still how the old charcoal preset was saved.
+  assert.deepEqual(acceptValue(accentSpec, '#141416'), { value: 'charcoal' })
   assert.deepEqual(acceptValue(accentSpec, '#AABBCC'), { value: '#aabbcc' })
   // Only preset ids and #rrggbb colors pass the accent validation used by set-prefs.
   for (const valid of ['charcoal', 'graphite', '#202225', '#586478', '#4D6BFE']) assert.equal(isAccent(valid), true, valid)
