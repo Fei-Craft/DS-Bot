@@ -7,6 +7,7 @@
 // group fan-out, restart-resumed turns, and background auxiliary calls. Cold
 // restart-resumed turns also pace one at a time per provider so startup recovery
 // never reproduces a multi-Bot thundering herd.
+import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
 import { SOURCE_KIND } from './constants.js'
 import { isContextOnlySource } from './context-messages.js'
 import { isOverloadFailure, normalizeFailureCode } from './overload.js'
@@ -16,10 +17,21 @@ const DEFAULT_RECOVERY_WINDOW_MS = 60_000
 const CONGESTION_CODES = new Set(['TIMEOUT', 'RATE_LIMIT', 'SERVER', 'TRANSPORT'])
 // Interactive and turn-blocking auxiliary purposes with tight user/turn timeouts
 // that must never be starved behind pure background chores (`auxPaced`).
-const BLOCKING_AUX_PURPOSES = new Set(['aside', 'compaction', 'handoff', 'steward'])
+const BLOCKING_AUX_PURPOSES = new Set([
+  'aside',
+  'auto-review',
+  'browser-task',
+  'compaction',
+  'handoff',
+  'memory-ask',
+  'provider-test',
+  'steward',
+])
 // DSH synchronous subagent delegation tools (`turns.js` SUBAGENT_TOOLS).
 const SUBAGENT_DELEGATION_TOOLS = new Set(['subagent', 'subagent_fork'])
 const STICKY_AUX_SUBAGENTS_MAX = 512
+const FOREGROUND_SUBAGENTS_MAX = 512
+const ENDED_SUBAGENTS_MAX = 512
 // Preserve active entries, queued waiters, and learned congestion windows across
 // in-place plugin reloads without mutating DSH services.
 const GATE_STORES_KEY = Symbol.for('ds-bot:provider-gate-stores')
@@ -40,14 +52,25 @@ function storeKeyOf(ctx) {
 
 function storeOf(ctx) {
   const key = storeKeyOf(ctx)
-  if (key === undefined) return { providers: new Map(), auxSubagents: new Set(), nextSeq: 0, activeRt: undefined, lastRecoveryWindowMs: DEFAULT_RECOVERY_WINDOW_MS }
+  const makeStore = () => ({
+    providers: new Map(),
+    auxSubagents: new Set(),
+    foregroundSubagents: new Map(),
+    endedSubagents: new Set(),
+    nextSeq: 0,
+    activeRt: undefined,
+    lastRecoveryWindowMs: DEFAULT_RECOVERY_WINDOW_MS,
+  })
+  if (key === undefined) return makeStore()
   const stores = gateStores()
   let store = stores.get(key)
   if (store === undefined) {
-    store = { providers: new Map(), auxSubagents: new Set(), nextSeq: 0, activeRt: undefined, lastRecoveryWindowMs: DEFAULT_RECOVERY_WINDOW_MS }
+    store = makeStore()
     stores.set(key, store)
-  } else if (!(store.auxSubagents instanceof Set)) {
-    store.auxSubagents = new Set()
+  } else {
+    if (!(store.auxSubagents instanceof Set)) store.auxSubagents = new Set()
+    if (!(store.foregroundSubagents instanceof Map)) store.foregroundSubagents = new Map()
+    if (!(store.endedSubagents instanceof Set)) store.endedSubagents = new Set()
   }
   return store
 }
@@ -101,7 +124,12 @@ function isResumeOpeningRequest(rt, options, logicalSessionId) {
 function hasActiveSession(state, sessionId) {
   if (typeof sessionId !== 'string' || sessionId === '' || !(state?.active instanceof Set)) return false
   for (const entry of state.active) {
-    if (entry?.isAux !== true && entry?.logicalSessionId === sessionId) return true
+    if (entry?.isAux === true) continue
+    // Legacy entries inherited across cross-version hot reloads lack `logicalSessionId`
+    // as an own property; treat them conservatively as matching so same-session blocking
+    // aux never self-deadlocks against an unknown in-flight stream.
+    if (!entry || typeof entry !== 'object' || !Object.hasOwn(entry, 'logicalSessionId')) return true
+    if (entry.logicalSessionId === sessionId) return true
   }
   return false
 }
@@ -124,6 +152,29 @@ function markStickyAuxSubagent(store, sessionId) {
   store.auxSubagents.add(sessionId)
   while (store.auxSubagents.size > STICKY_AUX_SUBAGENTS_MAX) {
     store.auxSubagents.delete(store.auxSubagents.values().next().value)
+  }
+}
+
+function rememberForegroundSubagent(store, childId, parentId) {
+  if (typeof childId !== 'string' || childId === '' || typeof parentId !== 'string' || parentId === '') return
+  if (store === undefined || store === null || typeof store !== 'object') return
+  if (store.auxSubagents instanceof Set && store.auxSubagents.has(childId)) return
+  if (!(store.foregroundSubagents instanceof Map)) store.foregroundSubagents = new Map()
+  store.foregroundSubagents.delete(childId)
+  store.foregroundSubagents.set(childId, parentId)
+  while (store.foregroundSubagents.size > FOREGROUND_SUBAGENTS_MAX) {
+    store.foregroundSubagents.delete(store.foregroundSubagents.keys().next().value)
+  }
+}
+
+function markEndedSubagent(store, childId) {
+  if (typeof childId !== 'string' || childId === '') return
+  if (store === undefined || store === null || typeof store !== 'object') return
+  if (!(store.endedSubagents instanceof Set)) store.endedSubagents = new Set()
+  store.endedSubagents.delete(childId)
+  store.endedSubagents.add(childId)
+  while (store.endedSubagents.size > ENDED_SUBAGENTS_MAX) {
+    store.endedSubagents.delete(store.endedSubagents.values().next().value)
   }
 }
 
@@ -259,6 +310,37 @@ function isSubagentObject(session) {
 
 function syncForegroundAncestorOfSubagent(rt, store, state, sessionId) {
   const sessions = serviceOf(rt.ctx, 'sessions')
+  const registeredParent = store?.foregroundSubagents instanceof Map
+    ? store.foregroundSubagents.get(sessionId)
+    : undefined
+  if (registeredParent !== undefined) {
+    // DSH async activation (`tool/call` -> `subagent/start` -> `tools/result`
+    // `{ kind: 'activation', subagentId }` -> `tool/result` -> parent `turn/end`):
+    // stay foreground until `subagent/end` while the ancestor chain reaches a
+    // foreground root (and the child itself has not transitioned non-running).
+    const childAgent = serviceOf(rt.ctx, 'agents')?.get?.(sessionId)
+    if (typeof childAgent?.status === 'string' && childAgent.status !== 'running') return undefined
+    const seen = new Set([sessionId])
+    let parentId = registeredParent
+    for (let depth = 0; depth < 8; depth += 1) {
+      if (typeof parentId !== 'string' || parentId === '' || seen.has(parentId)) return undefined
+      seen.add(parentId)
+      const nextRegistered = store.foregroundSubagents.get(parentId)
+      if (nextRegistered !== undefined) {
+        parentId = nextRegistered
+        continue
+      }
+      const parent = sessions?.get?.(parentId)
+      if (!isSubagentObject(parent)) {
+        return isForegroundRootSession(rt, parentId) ? parentId : undefined
+      }
+      if (hasActiveForegroundSession(store, state, parentId) || !hasPendingDelegationInOpenTurn(rt, parentId)) {
+        return undefined
+      }
+      parentId = parent?.header?.parentSession ?? parent?.parentSession
+    }
+    return undefined
+  }
   if (sessions === undefined || typeof sessions.get !== 'function') return undefined
   const seen = new Set([sessionId])
   let current = sessions.get(sessionId)
@@ -361,14 +443,36 @@ export function install(rt) {
     if (state.active instanceof Set) {
       let fg = 0
       let aux = 0
+      let blockingAux = 0
       let resume = 0
       for (const entry of state.active) {
-        if (entry?.isAux === true) aux += 1
-        else fg += 1
-        if (entry?.isResume === true) resume += 1
+        if (!entry || typeof entry !== 'object') continue
+        // Backfill missing flags on legacy entries inherited across hot reloads.
+        if (typeof entry.isAux !== 'boolean') entry.isAux = false
+        if (typeof entry.isBlockingAux !== 'boolean') entry.isBlockingAux = false
+        if (typeof entry.isResume !== 'boolean') entry.isResume = false
+        if (!Number.isFinite(entry.peakConcurrency) || entry.peakConcurrency < 1) {
+          entry.peakConcurrency = Math.max(1, state.active.size)
+        }
+        if (entry.isAux === true) {
+          aux += 1
+          if (entry.isBlockingAux === true) blockingAux += 1
+        } else {
+          fg += 1
+        }
+        if (entry.isResume === true) resume += 1
+      }
+      for (const entry of state.active) {
+        if (!entry || typeof entry !== 'object') continue
+        if (!Number.isFinite(entry.peakForegroundConcurrency)) {
+          entry.peakForegroundConcurrency = entry.isAux === true
+            ? 0
+            : Math.max(1, fg, entry.peakConcurrency)
+        }
       }
       state.foregroundInFlight = fg
       state.auxInFlight = aux
+      state.blockingAuxInFlight = blockingAux
       state.resumeInFlight = resume
       state.inFlight = state.active.size
       return
@@ -377,6 +481,7 @@ export function install(rt) {
       state.inFlight = 0
       state.foregroundInFlight = 0
       state.auxInFlight = 0
+      state.blockingAuxInFlight = 0
       state.resumeInFlight = 0
     }
   }
@@ -390,12 +495,14 @@ export function install(rt) {
         inFlight: 0,
         foregroundInFlight: 0,
         auxInFlight: 0,
+        blockingAuxInFlight: 0,
         resumeInFlight: 0,
         cleanStreak: 0,
         lastCongestedAt: 0,
         lastRecoveryStepAt: 0,
         congestedEpoch: 0,
         auxPaced: false,
+        blockingAuxPaced: false,
         auxLastCongestedAt: 0,
         auxLimit: Infinity,
         auxRecoveryStepAt: 0,
@@ -408,6 +515,8 @@ export function install(rt) {
     } else {
       state.lastRecoveryStepAt ??= 0
       state.auxPaced ??= false
+      state.blockingAuxPaced ??= false
+      state.blockingAuxInFlight ??= 0
       state.auxLastCongestedAt ??= 0
       state.auxLimit ??= Infinity
       state.auxRecoveryStepAt ??= 0
@@ -426,19 +535,25 @@ export function install(rt) {
   }
 
   const isBgAux = item => item?.isAux === true && item?.isBlockingAux !== true
+  const isNonReentrantBlockingAux = (state, item) => (
+    item?.isBlockingAux === true && !hasActiveSession(state, item.logicalSessionId)
+  )
 
   const isWaiterBlockedByLimit = (state, waiter) => {
     if (!Number.isFinite(state.limit)) return false
     if (waiter.isAux) {
       if (waiter.isBlockingAux) {
-        return !hasActiveSession(state, waiter.logicalSessionId) && state.inFlight >= state.limit
+        if (hasActiveSession(state, waiter.logicalSessionId)) return false
+        if (state.blockingAuxPaced && state.inFlight > 0) return false
+        if ((state.auxPaced || Number.isFinite(state.auxLimit)) && state.blockingAuxInFlight >= 1) return false
+        return state.inFlight >= state.limit
       }
       if (state.auxPaced) return false
       if (Number.isFinite(state.auxLimit) && state.auxInFlight >= state.auxLimit) return false
       return state.auxInFlight < 1 && state.inFlight >= state.limit
     }
     if (waiter.isResume && state.resumeInFlight >= 1) return false
-    return state.foregroundInFlight >= state.limit
+    return state.inFlight >= state.limit
   }
 
   const hasLimitBlockedWaiter = (state, extraReq) => (
@@ -453,7 +568,10 @@ export function install(rt) {
     if (Number.isFinite(state.limit) && state.lastCongestedAt > 0 && hasLimitBlockedWaiter(state)) {
       dueAt = Math.max(state.lastCongestedAt, state.lastRecoveryStepAt) + windowMs
     }
-    if (state.auxPaced && state.auxLastCongestedAt > 0 && state.queue.some(isBgAux)) {
+    if (state.auxLastCongestedAt > 0 && (
+      (state.auxPaced && state.queue.some(isBgAux))
+      || (state.blockingAuxPaced && state.queue.some(waiter => isNonReentrantBlockingAux(state, waiter)))
+    )) {
       const auxDue = state.auxLastCongestedAt + windowMs
       dueAt = dueAt === undefined ? auxDue : Math.min(dueAt, auxDue)
     } else if (!state.auxPaced
@@ -493,23 +611,30 @@ export function install(rt) {
     if (state.auxRecoveryStepAt > now) state.auxRecoveryStepAt = now
     let changed = false
 
-    // 1) Background aux pacing recovery: step background concurrency back up from 1
-    // instead of releasing an entire queued background backlog onto an active foreground stream.
-    if (state.auxPaced && state.auxLastCongestedAt > 0 && now - state.auxLastCongestedAt >= windowMs) {
+    // 1) Background and blocking-aux pacing recovery: step aux concurrency back up from 1
+    // instead of releasing an entire backlog onto an active stream, and keep `auxPaced`
+    // lifting separated from foreground `state.limit` expansion by one recovery window.
+    if ((state.auxPaced || state.blockingAuxPaced) && state.auxLastCongestedAt > 0 && now - state.auxLastCongestedAt >= windowMs) {
       state.auxPaced = false
+      state.blockingAuxPaced = false
       state.auxLastCongestedAt = 0
       const queuedBgAux = state.queue.filter(isBgAux).length + (isBgAux(extraReq) ? 1 : 0)
-      if (state.inFlight > 0 || queuedBgAux > 1) {
+      const queuedBlockingAux = state.queue.filter(w => w?.isBlockingAux === true).length + (extraReq?.isBlockingAux === true ? 1 : 0)
+      if (state.inFlight > 0 || queuedBgAux > 1 || queuedBlockingAux > 1) {
         state.auxLimit = 1
         state.auxRecoveryStepAt = now
       } else {
         state.auxLimit = Infinity
         state.auxRecoveryStepAt = 0
       }
-      changed = true
+      if (Number.isFinite(state.limit) && state.lastCongestedAt > 0 && state.inFlight > 0) {
+        state.lastRecoveryStepAt = Math.max(state.lastRecoveryStepAt, now)
+      }
+      return true
     } else if (!state.auxPaced && Number.isFinite(state.auxLimit)) {
       const hasQueuedBg = state.queue.some(isBgAux)
-      if (state.inFlight === 0 && !hasQueuedBg) {
+      const hasQueuedBlocking = state.queue.some(w => w?.isBlockingAux === true)
+      if (state.inFlight === 0 && !hasQueuedBg && !hasQueuedBlocking) {
         if (now - state.auxRecoveryStepAt >= windowMs) {
           state.auxLimit = Infinity
           state.auxRecoveryStepAt = 0
@@ -553,7 +678,9 @@ export function install(rt) {
     if (isAux) {
       if (isBlockingAux) {
         if (hasActiveSession(state, logicalSessionId)) return true
+        if (state.blockingAuxPaced && state.inFlight > 0) return false
         if (Number.isFinite(state.limit) && state.inFlight >= state.limit) return false
+        if ((state.auxPaced || Number.isFinite(state.auxLimit)) && state.blockingAuxInFlight >= 1) return false
         return true
       }
       if (state.auxPaced) {
@@ -565,20 +692,27 @@ export function install(rt) {
       }
       return true
     }
-    if (state.foregroundInFlight >= state.limit) return false
+    if (Number.isFinite(state.limit) && state.inFlight >= state.limit) return false
     if (isResume && state.resumeInFlight >= 1) return false
     return true
   }
 
   const admitEntry = (state, { isResume, isAux, isBlockingAux, logicalSessionId }) => {
+    const blockingAux = Boolean(isBlockingAux)
+    const hadBlockingAux = state.blockingAuxInFlight > 0
     state.inFlight += 1
-    if (isAux) state.auxInFlight += 1
-    else state.foregroundInFlight += 1
+    if (isAux) {
+      state.auxInFlight += 1
+      if (blockingAux) state.blockingAuxInFlight += 1
+    } else {
+      state.foregroundInFlight += 1
+    }
     if (isResume) state.resumeInFlight += 1
     const entry = {
       isResume,
       isAux,
-      isBlockingAux: Boolean(isBlockingAux),
+      isBlockingAux: blockingAux,
+      sawBlockingAuxOverlap: hadBlockingAux,
       logicalSessionId,
       epoch: state.congestedEpoch,
       peakConcurrency: state.inFlight,
@@ -586,15 +720,18 @@ export function install(rt) {
     }
     state.active.add(entry)
     for (const active of state.active) {
-      if (state.inFlight > active.peakConcurrency) active.peakConcurrency = state.inFlight
-      if (state.foregroundInFlight > active.peakForegroundConcurrency) active.peakForegroundConcurrency = state.foregroundInFlight
+      const peakC = Number.isFinite(active.peakConcurrency) ? active.peakConcurrency : 0
+      const peakFg = Number.isFinite(active.peakForegroundConcurrency) ? active.peakForegroundConcurrency : 0
+      if (state.inFlight > peakC) active.peakConcurrency = state.inFlight
+      if (state.foregroundInFlight > peakFg) active.peakForegroundConcurrency = state.foregroundInFlight
+      if (blockingAux && active !== entry) active.sawBlockingAuxOverlap = true
     }
     return entry
   }
 
-  const drain = (state) => {
+  const drain = (state, { skipRecover = false } = {}) => {
     syncInFlightCounts(state)
-    maybeRecover(state)
+    if (!skipRecover) maybeRecover(state)
     while (state.queue.length > 0) {
       let pickedIndex = -1
       for (let i = 0; i < state.queue.length; i += 1) {
@@ -626,11 +763,14 @@ export function install(rt) {
   const acquire = (state, classification, signal, slot) => {
     syncInFlightCounts(state)
     if (signal?.aborted) {
-      maybeRecover(state)
-      syncRecoveryTimer(state)
+      if (maybeRecover(state)) drain(state, { skipRecover: true })
+      else syncRecoveryTimer(state)
       return Promise.resolve(undefined)
     }
-    maybeRecover(state, Date.now(), classification)
+    const recovered = maybeRecover(state, Date.now(), classification)
+    if (recovered && state.queue.length > 0) {
+      drain(state, { skipRecover: true })
+    }
     if (canAdmit(state, classification)) {
       const entry = admitEntry(state, classification)
       slot.entry = entry
@@ -675,21 +815,28 @@ export function install(rt) {
 
   const recordFailure = (state, entry, failure) => {
     const kind = congestionKind(failure)
-    if (kind === undefined || entry.peakConcurrency < 2) return
+    const peakConcurrency = Number.isFinite(entry?.peakConcurrency) ? entry.peakConcurrency : state.inFlight
+    if (kind === undefined || peakConcurrency < 2) return
+    const peakForeground = Number.isFinite(entry?.peakForegroundConcurrency)
+      ? entry.peakForegroundConcurrency
+      : (entry?.isAux === true ? 0 : Math.max(1, state.foregroundInFlight, peakConcurrency))
     const now = Date.now()
-    if (entry.isAux || entry.peakForegroundConcurrency < 2) {
+    if (entry?.isAux === true || peakForeground < 2) {
       const wasAuxPaced = state.auxPaced
+      const wasBlockingAuxPaced = state.blockingAuxPaced
+      const touchesBlockingAux = entry?.isBlockingAux === true || entry?.sawBlockingAuxOverlap === true
       state.auxPaced = true
+      if (touchesBlockingAux) state.blockingAuxPaced = true
       state.auxLastCongestedAt = now
       state.auxLimit = Infinity
       state.auxRecoveryStepAt = 0
       syncRecoveryTimer(state, now)
-      if (!wasAuxPaced) {
+      if (!wasAuxPaced || (touchesBlockingAux && !wasBlockingAuxPaced)) {
         store.activeRt?.warn?.(
           'ds-bot: provider %s showed %s under background overlap (concurrency %d); yielding auxiliary streams until healthy',
           state.provider,
           kind,
-          entry.peakConcurrency,
+          peakConcurrency,
         )
       }
       return
@@ -702,10 +849,12 @@ export function install(rt) {
       return
     }
     const previous = state.limit
-    const base = Number.isFinite(state.limit)
-      ? Math.min(state.limit, entry.peakForegroundConcurrency)
-      : entry.peakForegroundConcurrency
+    const rawBase = Number.isFinite(state.limit)
+      ? Math.min(state.limit, peakForeground)
+      : peakForeground
+    const base = Number.isFinite(rawBase) && rawBase >= 1 ? rawBase : 1
     const nextLimit = kind === 'timeout' ? 1 : Math.max(1, Math.floor(base / 2))
+    if (!Number.isFinite(nextLimit)) return
     state.congestedEpoch += 1
     state.limit = Number.isFinite(state.limit) ? Math.min(state.limit, nextLimit) : nextLimit
     syncRecoveryTimer(state, now)
@@ -714,7 +863,7 @@ export function install(rt) {
         'ds-bot: provider %s showed %s under concurrency %d; pacing concurrent streams to %d until healthy',
         state.provider,
         kind,
-        entry.peakForegroundConcurrency,
+        peakForeground,
         state.limit,
       )
     }
@@ -740,6 +889,37 @@ export function install(rt) {
       )
     })
   }
+
+  ctx.on?.('subagent/start', function (info) {
+    const childId = info?.id
+    if (typeof childId !== 'string' || childId === '') return
+    store.endedSubagents.delete(childId)
+    const parentId = carrierKeyOf(this)?.session?.id
+      ?? serviceOf(ctx, 'sessions')?.get?.(childId)?.header?.parentSession
+    if (typeof parentId !== 'string' || parentId === '') return
+    if (!isForegroundRootSession(rt, parentId) && !store.foregroundSubagents.has(parentId)) return
+    if (!hasPendingDelegationInOpenTurn(rt, parentId)) return
+    rememberForegroundSubagent(store, childId, parentId)
+  })
+  ctx.on?.('tools/result', (exec, result) => {
+    if (!SUBAGENT_DELEGATION_TOOLS.has(exec?.name) || result?.isError === true) return
+    const value = result?.value
+    if (value?.kind !== undefined && value.kind !== 'activation') return
+    const childId = value?.subagentId
+    if (typeof childId !== 'string' || childId === '' || store.endedSubagents.has(childId)) return
+    const parentId = exec?.agent?.id
+      ?? exec?.agent?.session?.id
+      ?? serviceOf(ctx, 'sessions')?.get?.(childId)?.header?.parentSession
+    if (typeof parentId !== 'string' || parentId === '') return
+    if (!isForegroundRootSession(rt, parentId) && !store.foregroundSubagents.has(parentId)) return
+    rememberForegroundSubagent(store, childId, parentId)
+  })
+  ctx.on?.('subagent/end', (info) => {
+    const childId = info?.id
+    if (typeof childId !== 'string' || childId === '') return
+    store.foregroundSubagents.delete(childId)
+    markEndedSubagent(store, childId)
+  })
 
   ctx.on?.('llm/stream', function gateSharedProvider(options, next) {
     const provider = typeof options?.provider === 'string' ? options.provider.trim() : ''
@@ -824,7 +1004,7 @@ export function install(rt) {
     const out = {}
     for (const [provider, state] of providers) {
       syncInFlightCounts(state)
-      if (maybeRecover(state) && state.queue.length > 0) drain(state)
+      if (maybeRecover(state) && state.queue.length > 0) drain(state, { skipRecover: true })
       else syncRecoveryTimer(state)
       out[provider] = {
         limit: state.limit,

@@ -3452,6 +3452,7 @@ test('a memory panel question names a dedicated memory cache session', async (t)
   assert.equal(answer.ok, true)
   assert.equal(answer.value.reply, 'You have no entries yet.')
   assert.equal(requests[0].sessionId, stableCacheKey('mem-panel:b2'))
+  assert.equal(requests[0].purpose, 'memory-ask')
 })
 
 test('a memory review of a Bot chat names a dedicated memory cache session and saves its changes', async (t) => {
@@ -3548,6 +3549,7 @@ test('a memory call isolates its cache session across chat parts while billing u
   const answer = await call('memory-ask', { botId: 'b2', text: 'Which part?' })
   assert.equal(answer.ok, true)
   assert.equal(requests[0].sessionId, stableCacheKey('mem-panel:b2'))
+  assert.equal(requests[0].purpose, 'memory-ask')
   const meter = ctx.listeners.get('llm/stream').find(listener => /tags\.get/.test(String(listener)))
   for await (const chunk of meter(requests[0], async function* () { yield { type: 'usage', usage: { inputTokens: 30, outputTokens: 5 } } })) assert.equal(chunk.type, 'usage')
   const usage = (await call('usage', { timeZone: 'UTC' })).value
