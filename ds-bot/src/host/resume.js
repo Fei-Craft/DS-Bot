@@ -197,6 +197,8 @@ export function install(rt) {
   let startupRecovery = null
   let migratedLegacy = false
   let disposed = false
+  /** @type {Set<AbortController>} */
+  const activeStartupControllers = new Set()
   const offLockTakeover = rt.onLockTakeover?.(({ ready }) => {
     if (ready && !disposed) {
       void adoptLiveWork({ lazy: true }).catch(error => rt.warn('ds-bot: adopting work after lock takeover failed: %s', error))
@@ -205,6 +207,11 @@ export function install(rt) {
   rt.ctx?.effect?.(() => () => {
     disposed = true
     offLockTakeover?.()
+    const error = Object.assign(new Error('Host disposed during startup recovery'), { code: 'HOST_DISPOSED' })
+    for (const controller of activeStartupControllers) {
+      try { controller.abort(error) } catch {}
+    }
+    activeStartupControllers.clear()
   }, 'ds-bot: resume lifecycle')
 
   // DSH 0.3.0 ships an optional `@deepseek-ai/dsh-session-auto-resume` bundle that
@@ -902,12 +909,26 @@ export function install(rt) {
 
       const deliveryStatusTimeoutMs = () => Math.max(1, Number(rt.dispatchActivationTimeoutMs) || 30_000)
       const queryStartupDeliveryStatus = async (sessionId, query) => {
+        if (disposed) {
+          throw Object.assign(new Error('Host disposed during startup recovery'), { code: 'HOST_DISPOSED', sessionId })
+        }
         const timeoutMs = deliveryStatusTimeoutMs()
         const controller = new AbortController()
+        activeStartupControllers.add(controller)
         let timer
+        let onAbort
+        const queryPromise = Promise.resolve().then(() => rt.queryDeliveryStatus(sessionId, query, { signal: controller.signal }))
+        queryPromise.catch(() => {})
         return Promise.race([
-          rt.queryDeliveryStatus(sessionId, query, { signal: controller.signal }),
+          queryPromise,
           new Promise((_, reject) => {
+            onAbort = () => {
+              reject(controller.signal.reason ?? Object.assign(
+                new Error(`Delivery status check for ${sessionId} aborted`),
+                { code: 'HOST_DISPOSED', sessionId },
+              ))
+            }
+            controller.signal.addEventListener('abort', onAbort, { once: true })
             timer = setTimeout(() => {
               const error = Object.assign(
                 new Error(`Delivery status check for ${sessionId} did not finish within ${timeoutMs}ms`),
@@ -916,8 +937,13 @@ export function install(rt) {
               controller.abort(error)
               reject(error)
             }, timeoutMs)
+            timer.unref?.()
           }),
-        ]).finally(() => clearTimeout(timer))
+        ]).finally(() => {
+          clearTimeout(timer)
+          if (onAbort !== undefined) controller.signal.removeEventListener('abort', onAbort)
+          activeStartupControllers.delete(controller)
+        })
       }
       const reconcileInterruptedDelivery = async (work, sessionId, query) => {
         let deliveryStatus

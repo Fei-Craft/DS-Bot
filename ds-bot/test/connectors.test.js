@@ -234,3 +234,171 @@ test('a GitHub address without https refuses to send the token', async (t) => {
   assert.equal(asked, false)
   assert.equal(mounts.length, 0)
 })
+
+test('connectors startup load failure warns without unhandledRejection and registers teardown drain', async (t) => {
+  const { install: installConnectors } = await import('../src/host/connectors/index.js')
+  const leaks = []
+  const onRejection = (error) => { leaks.push(error) }
+  process.on('unhandledRejection', onRejection)
+  t.after(() => process.off('unhandledRejection', onRejection))
+
+  const home = teamHome()
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+
+  const warnings = []
+  const drains = []
+  const ctx = fakeContext()
+  const rt = {
+    ctx,
+    config: {},
+    home,
+    state: { bots: {}, rooms: {}, connectors: {}, connectorRequests: {} },
+    load: async () => { throw new Error('disk load failed') },
+    loadSecrets: async () => {},
+    secretValue: () => undefined,
+    redactSecrets: value => value,
+    readOnly: () => undefined,
+    warn: (...args) => warnings.push(args.join(' ')),
+    teamTools: [],
+    registerShutdownDrain: (fn) => {
+      drains.push(fn)
+      return () => {
+        const idx = drains.indexOf(fn)
+        if (idx !== -1) drains.splice(idx, 1)
+      }
+    },
+  }
+  installConnectors(rt)
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  assert.deepEqual(leaks, [], 'startup load failure must not leak unhandledRejection')
+  assert.ok(warnings.some(line => line.includes('connectors startup failed') && line.includes('disk load failed')), JSON.stringify(warnings))
+  assert.equal(drains.length, 1, 'connectors registers its shutdown drain with store')
+
+  await ctx.dispose()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(drains.length, 0, 'connectors unregisters its shutdown drain after teardown settles')
+})
+
+test('connectors shutdown during in-flight startup load or reconcile never leaks a live HTTP gateway listener', async (t) => {
+  const { install: installConnectors } = await import('../src/host/connectors/index.js')
+  const home = teamHome()
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+
+  // 1) Dispose while startup rt.load() is still pending, then let rt.load() resolve:
+  //    sync()/reconcile()/gateway() must NOT bind a gateway or mount after stop.
+  const loadGate = Promise.withResolvers()
+  const mounts1 = []
+  const plugin = { name: 'mcp-client', apply() {} }
+  const loader1 = {
+    import: async () => ({ default: plugin }),
+    unwrapExports: exports => exports.default,
+  }
+  const ctx1 = fakeContext({ services: { loader: loader1 } })
+  ctx1.plugin = (_given, config) => {
+    const mount = { config, disposed: false }
+    mounts1.push(mount)
+    return { await: async () => {}, dispose: () => { mount.disposed = true } }
+  }
+  const rt1 = {
+    ctx: ctx1,
+    config: {},
+    home,
+    state: { bots: {}, rooms: {}, connectors: { github: { account: 'octo', connectedAt: 1 } }, connectorRequests: {} },
+    load: () => loadGate.promise,
+    loadSecrets: async () => {},
+    secretValue: name => (name === 'GITHUB_TOKEN' ? fresh() : undefined),
+    redactSecrets: value => value,
+    readOnly: () => undefined,
+    warn: () => {},
+    teamTools: [],
+  }
+  installConnectors(rt1)
+  await ctx1.dispose()
+  loadGate.resolve()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(rt1.connectorsInternals.gateways.gw, null, 'stopped connectors must not create/bind a gateway when delayed rt.load resolves')
+  assert.equal(mounts1.length, 0, 'stopped connectors must not mount MCP plugins after dispose')
+  await rt1.connectorsInternals.sync(true)
+  assert.equal(rt1.connectorsInternals.gateways.gw, null, 'post-shutdown sync() must remain a no-op')
+
+  // 2) Dispose while reconcile() is mid-flight (inside resolveExternalForBot, right before mountOne -> gateway()):
+  //    stopConnectors() must await queue unwind and leave zero bound gateways or live mounts.
+  const secretGate = Promise.withResolvers()
+  const enteredResolve = Promise.withResolvers()
+  const mounts2 = []
+  const ctx2 = fakeContext({ services: { loader: loader1 } })
+  ctx2.plugin = (_given, config) => {
+    const mount = { config, disposed: false }
+    mounts2.push(mount)
+    return { await: async () => {}, dispose: () => { mount.disposed = true } }
+  }
+  const rt2 = {
+    ctx: ctx2,
+    config: {},
+    home,
+    state: { bots: {}, rooms: {}, connectors: { github: { account: 'octo', connectedAt: 1 } }, connectorRequests: {} },
+    load: async () => {},
+    loadSecrets: async () => {},
+    resolveExternalForBot: async () => {
+      enteredResolve.resolve()
+      await secretGate.promise
+    },
+    secretValue: name => (name === 'GITHUB_TOKEN' ? fresh() : undefined),
+    redactSecrets: value => value,
+    readOnly: () => undefined,
+    warn: () => {},
+    teamTools: [],
+  }
+  installConnectors(rt2)
+  await enteredResolve.promise
+  const disposing = ctx2.dispose()
+  secretGate.resolve()
+  await disposing
+  assert.equal(rt2.connectorsInternals.gateways.gw, null, 'no HTTP gateway remains bound after shutdown during mid-flight reconcile')
+  assert.equal(rt2.connectorsInternals.mounts.size, 0, 'no mounts remain after shutdown during mid-flight reconcile')
+  assert.equal(mounts2.filter(m => !m.disposed).length, 0, 'every started mount is disposed')
+
+  // 3) Dispose right after gateway().listen() bound a real loopback HTTP port while loadMcpPlugin()
+  //    is still awaiting: verify the real TCP socket is closed and refuses connections after dispose.
+  const importGate = Promise.withResolvers()
+  const enteredImport = Promise.withResolvers()
+  const mounts3 = []
+  const loader3 = {
+    import: async () => {
+      enteredImport.resolve()
+      await importGate.promise
+      return { default: plugin }
+    },
+    unwrapExports: exports => exports.default,
+  }
+  const ctx3 = fakeContext({ services: { loader: loader3 } })
+  ctx3.plugin = (_given, config) => {
+    const mount = { config, disposed: false }
+    mounts3.push(mount)
+    return { await: async () => {}, dispose: () => { mount.disposed = true } }
+  }
+  const rt3 = {
+    ctx: ctx3,
+    config: {},
+    home,
+    state: { bots: {}, rooms: {}, connectors: { github: { account: 'octo', connectedAt: 1 } }, connectorRequests: {} },
+    load: async () => {},
+    loadSecrets: async () => {},
+    secretValue: name => (name === 'GITHUB_TOKEN' ? fresh() : undefined),
+    redactSecrets: value => value,
+    readOnly: () => undefined,
+    warn: () => {},
+    teamTools: [],
+  }
+  installConnectors(rt3)
+  await enteredImport.promise
+  assert.ok(rt3.connectorsInternals.gateways.gw, 'gateway bound before loadMcpPlugin settled')
+  const boundUrl = rt3.connectorsInternals.gateways.gw.urlFor('github')
+  const disposing3 = ctx3.dispose()
+  importGate.resolve()
+  await disposing3
+  assert.equal(rt3.connectorsInternals.gateways.gw, null, 'gateway reference cleared after dispose')
+  assert.equal(mounts3.length, 0, 'late loadMcpPlugin resolution after stop does not mount plugin')
+  await assert.rejects(fetch(boundUrl), 'bound gateway HTTP listener must be closed and refuse connections')
+})

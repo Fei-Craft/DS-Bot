@@ -1905,12 +1905,16 @@ test('WorkspaceImage onError drops its own cache ref immediately so deferred doe
     const defKeepGen = previewImageCache.getGen(deferredKeepKey)
     previewImageCache.delete(deferredKeepKey)
     const tombKeepGen = previewImageCache.invalidate(tombKeepKey)
+    const baselineFloorGen = previewImageCache.getGen('md-img:s-ws-unseen-baseline')
+    let flood0Gen = 0
     for (let i = 0; i < 2060; i += 1) {
       const k = `md-img:s-ws-flood::${i}.png`
       previewImageCache.set(k, { url: `blob:http://localhost/flood-${i}`, bytes: 1, isBlob: false, rev: `f${i}` })
+      if (i === 0) flood0Gen = previewImageCache.getGen(k)
       previewImageCache.delete(k)
     }
-    assert.equal(previewImageCache.getGen('md-img:s-ws-flood::0.png'), 0, 'oldest unpinned non-tombstone entry was actually pruned')
+    assert.ok(flood0Gen > baselineFloorGen, 'flood-0 initially got a distinct generation above the monotonic floor')
+    assert.equal(previewImageCache.getGen('md-img:s-ws-flood::0.png'), baselineFloorGen, 'oldest unpinned non-tombstone entry was actually pruned')
     assert.equal(previewImageCache.getGen(liveKeepKey), liveKeepGen, 'live key generation survives real pruning')
     assert.equal(previewImageCache.getGen(deferredKeepKey), defKeepGen, 'deferred key generation survives real pruning')
     assert.equal(previewImageCache.getGen(tombKeepKey), tombKeepGen, 'invalidation tombstone survives real pruning')
@@ -2380,4 +2384,262 @@ test('WorkspaceImage onError drops its own cache ref immediately so deferred doe
     previewImageCache.clear()
     imageSizeCache.clear()
   }
+})
+
+test('createImageCache bounds invalidationWatermarks and tombstones while preserving monotonic floor correctness', () => {
+  const cache = createImageCache({ maxBytes: 4096 })
+
+  // 1) Pre-existing live key must keep its exact gen and lastInvalidatedGen=0 even after thousands of other invalidations.
+  cache.set('live-key', { url: 'blob:live-1', bytes: 16, isBlob: false, rev: 'r1' })
+  const liveGen = cache.getGen('live-key')
+  assert.equal(cache.getInvalidatedGen('live-key'), 0)
+
+  // 2) Mounted key subscribed via subscribeInvalidation retains its exact tombstone until unmount.
+  const unsubMounted = cache.subscribeInvalidation('mounted-tombstone', () => {})
+  const mountedGen = cache.invalidate('mounted-tombstone')
+
+  // 3) Early tombstoned key that will be evicted once >2048 newer invalidations arrive.
+  const earlyGen = cache.invalidate('evicted-0')
+
+  // 4) Reloaded-then-deleted watermarked key whose watermark will also be evicted.
+  const reloadedInvGen = cache.invalidate('reloaded-wm')
+  cache.set('reloaded-wm', { url: 'blob:reloaded', bytes: 16, isBlob: false, rev: 'r2' })
+  cache.delete('reloaded-wm')
+
+  // Flood 2600 distinct invalidations to trigger bounded eviction.
+  const totalFlood = 2600
+  for (let i = 0; i < totalFlood; i += 1) {
+    cache.invalidate(`flood-${i}`)
+  }
+
+  // Tombstone map entries must stay bounded (<= 2048 unmounted + 1 mounted subscriber).
+  let activeTombstones = 0
+  for (let i = 0; i < totalFlood; i += 1) {
+    if (cache.isInvalidated(`flood-${i}`)) activeTombstones += 1
+  }
+  assert.ok(activeTombstones <= 2048, `expected <= 2048 retained flood tombstones, got ${activeTombstones}`)
+  assert.equal(cache.isInvalidated('evicted-0'), false, 'oldest unmounted tombstone was evicted from keyGenerations')
+  assert.equal(cache.isInvalidated(`flood-${totalFlood - 1}`), true, 'newest tombstone stays tracked')
+
+  // Monotonic floor guarantees evicted tombstones and watermarks never regress to 0.
+  assert.ok(cache.getGen('evicted-0') >= earlyGen, 'evicted tombstone getGen stays >= its invalidation gen (blocks late reqGen=0)')
+  assert.ok(cache.getInvalidatedGen('evicted-0') >= earlyGen, 'evicted tombstone getInvalidatedGen stays >= its invalidation gen')
+  assert.ok(cache.getGen('reloaded-wm') >= reloadedInvGen, 'evicted watermarked key getGen stays >= its invalidation gen')
+  assert.ok(cache.getInvalidatedGen('reloaded-wm') >= reloadedInvGen, 'evicted watermarked key getInvalidatedGen stays >= its invalidation gen')
+
+  // Live key loaded before the flood is completely unaffected by the raised floor.
+  assert.equal(cache.getGen('live-key'), liveGen, 'pre-existing live key keeps exact gen')
+  assert.equal(cache.getInvalidatedGen('live-key'), 0, 'pre-existing live key still allows 403/404 invalidation (0 <= liveGen)')
+
+  // Mounted subscribed key retains its exact tombstone until unsubscribed.
+  assert.equal(cache.isInvalidated('mounted-tombstone'), true)
+  assert.equal(cache.getInvalidatedGen('mounted-tombstone'), mountedGen)
+  unsubMounted()
+  cache.invalidate('post-unsub-trigger')
+  assert.equal(cache.isInvalidated('mounted-tombstone'), false, 'after unmount, old tombstone is evicted cleanly')
+  assert.ok(cache.getInvalidatedGen('mounted-tombstone') >= mountedGen)
+
+  // Brand-new unseen key captures reqGen = floor; a subsequent 403/404 sees getInvalidatedGen <= reqGen and fails closed.
+  const freshReqGen = cache.getGen('brand-new-key')
+  assert.ok(freshReqGen >= earlyGen)
+  assert.ok(cache.getInvalidatedGen('brand-new-key') <= freshReqGen, 'brand-new key cold 403/404 check passes and invalidates')
+  const freshInvGen = cache.invalidate('brand-new-key')
+  assert.ok(freshInvGen > freshReqGen)
+
+  // clear() keeps the monotonic floor strictly advancing (never resetting to 0) and
+  // notifies active invalidation listeners so in-flight loads before clear() cannot
+  // repopulate the cleared cache.
+  const preClearPinnedUnpin = cache.pinKey('inflight-before-clear')
+  const preClearReqGen = cache.getGen('inflight-before-clear')
+  let listenerNotified = 0
+  const unsubPreClear = cache.subscribeInvalidation('inflight-before-clear', () => { listenerNotified += 1 })
+  cache.clear()
+  assert.equal(listenerNotified, 1, 'clear() notifies subscribed invalidation listeners')
+  assert.ok(cache.getGen('evicted-0') > freshInvGen, 'clear() advances monotonic floor beyond previous generations')
+  assert.ok(cache.getInvalidatedGen('evicted-0') > freshInvGen, 'clear() advances invalidation floor monotonically')
+  assert.ok(
+    cache.getInvalidatedGen('inflight-before-clear') > preClearReqGen,
+    'in-flight load started before clear() sees getInvalidatedGen > reqGen and drops stale data',
+  )
+  // Brand-new load started AFTER clear() sees getInvalidatedGen <= newReqGen and works normally.
+  const postClearReqGen = cache.getGen('inflight-before-clear')
+  assert.ok(postClearReqGen > preClearReqGen)
+  assert.ok(cache.getInvalidatedGen('inflight-before-clear') <= postClearReqGen)
+  unsubPreClear()
+  preClearPinnedUnpin()
+})
+
+test('steady-state 2048 invalidation cap keeps pinned cold loads stable and 403/404 revocations fail-closed', async () => {
+  // 1) Unit-level createImageCache pinKey invariants at steady-state cap.
+  const cache = createImageCache({ maxBytes: 4096 })
+  for (let i = 0; i < 2060; i += 1) cache.invalidate(`seed-${i}`)
+
+  const unpinCold = cache.pinKey('cold-unseen')
+  const coldReqGen = cache.getGen('cold-unseen')
+  assert.equal(cache.isInvalidated('cold-unseen'), false, 'baseline pin is not a tombstone')
+
+  // Unrelated invalidations bump the global floor past coldReqGen.
+  for (let i = 0; i < 5; i += 1) cache.invalidate(`unrelated-${i}`)
+  assert.equal(cache.getGen('cold-unseen'), coldReqGen, 'pinned cold key keeps stable getGen across unrelated floor bumps')
+  assert.ok(cache.getInvalidatedGen('cold-unseen') <= coldReqGen, 'pinned cold key keeps getInvalidatedGen <= reqGen')
+
+  // Sibling populates cold-unseen AFTER unrelated floor bump -> must inherit pinned baseline lastInvalidatedGen <= coldReqGen.
+  cache.set('cold-unseen', { url: 'blob:sib-1', bytes: 16, isBlob: false, rev: 'r1' })
+  assert.ok(
+    cache.getInvalidatedGen('cold-unseen') <= coldReqGen,
+    'sibling set inherits pinned baseline so original 403/404 cohort still fails closed',
+  )
+  unpinCold()
+
+  // Synthetic baseline-only pins are dropped on unpin so aborted loads never consume generation slots.
+  const unpinAborted = cache.pinKey('aborted-cold')
+  const abortedBaseline = cache.getGen('aborted-cold')
+  cache.invalidate('unrelated-after-abort')
+  assert.equal(cache.getGen('aborted-cold'), abortedBaseline)
+  unpinAborted()
+  assert.ok(cache.getGen('aborted-cold') > abortedBaseline, 'after unpin, unpopulated key falls back to raised global floor')
+
+  // 2) Real WorkspaceImage, DeliveredImage, and loadAttachmentImage at 2048 steady-state cap.
+  const prevCall = globalThis.__imgScrollCall
+  const prevCreateUrl = URL.createObjectURL
+  const prevRevoke = URL.revokeObjectURL
+  let blobCounter = 0
+  previewImageCache.clear()
+  imageSizeCache.clear()
+  URL.createObjectURL = () => `blob:http://localhost/cap-pin-${++blobCounter}`
+  URL.revokeObjectURL = () => {}
+
+  try {
+    // Fill global previewImageCache to the 2048 steady-state invalidation cap.
+    for (let i = 0; i < 2060; i += 1) previewImageCache.invalidate(`global-cap-${i}`)
+
+    // (a) MarkdownImage (WorkspaceImage) cold load survives unrelated invalidation at cap.
+    const mdKey = 'md-img:s-cap-md::img/cap.png'
+    let resolveMd
+    globalThis.__imgScrollCall = () => new Promise((resolve) => { resolveMd = resolve })
+    const mMd = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-cap-md' } },
+      h(MarkdownImage, { src: 'img/cap.png', alt: 'cap' })))
+    await flush()
+    previewImageCache.invalidate('global-unrelated-md')
+    resolveMd({ mime: 'image/png', bytes: PNG_B64, rev: 'cap-1' })
+    await flush()
+    assert.equal(previewImageCache.has(mdKey), true, 'WorkspaceImage cold load succeeds despite unrelated invalidation at cap')
+    assert.equal(mMd.host.querySelector('img')?.getAttribute('src'), `data:image/png;base64,${PNG_B64}`)
+    mMd.unmount()
+
+    // (b) Sibling WorkspaceImage positive load + 403 revocation at cap MUST fail closed (never fail open).
+    const revKey = 'md-img:s-cap-rev::img/rev.png'
+    const revHandlers = []
+    globalThis.__imgScrollCall = () => new Promise((resolve, reject) => { revHandlers.push({ resolve, reject }) })
+    const mRev1 = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-cap-rev' } },
+      h(MarkdownImage, { src: 'img/rev.png', alt: 'rev-1' })))
+    const mRev2 = mount(h(MarkdownImageSession.Provider, { value: { sessionId: 's-cap-rev' } },
+      h(MarkdownImage, { src: 'img/rev.png', alt: 'rev-2' })))
+    await flush()
+    // Unrelated invalidation bumps global invalidationFloorGen while both siblings are in flight.
+    previewImageCache.invalidate('global-unrelated-rev')
+    // Sibling 1 resolves positively first, then sibling 2 gets 403 forbidden.
+    revHandlers[0].resolve({ mime: 'image/png', bytes: PNG_B64, rev: 'rev-1' })
+    await flush()
+    assert.ok(mRev1.host.querySelector('img'), 'sibling 1 renders initially before 403 arrives')
+    revHandlers[1].reject(Object.assign(new Error('forbidden'), { code: 'bot/forbidden' }))
+    await flush()
+    assert.equal(previewImageCache.has(revKey), false, '403 revocation must invalidate sibling-cached image at steady-state cap')
+    assert.equal(mRev1.host.querySelector('img'), null, 'sibling 1 must hide revoked image immediately (fail closed)')
+    assert.equal(mRev2.host.querySelector('img'), null, 'sibling 2 must not sync to revoked image')
+    mRev1.unmount()
+    mRev2.unmount()
+
+    // (c) DeliveredImage cold load survives unrelated invalidation at cap.
+    const delKey = 'delivered:s-cap-del:10:0'
+    let resolveDel
+    globalThis.__imgScrollCall = () => new Promise((resolve) => { resolveDel = resolve })
+    const mDel = mount(h(DeliveredImage, {
+      card: h('div', null, 'cap.png'),
+      actionUrl: 'present://file?sessionId=s-cap-del&seq=10&index=0',
+      name: 'cap.png',
+      description: '',
+    }))
+    await flush()
+    previewImageCache.invalidate('global-unrelated-del')
+    const pngSize = Buffer.from(PNG_B64, 'base64').byteLength
+    resolveDel({ name: 'cap.png', mime: 'image/png', bytes: PNG_B64, size: pngSize, offset: 0, nextOffset: pngSize, done: true, version: 'v1' })
+    await flush()
+    assert.equal(previewImageCache.has(delKey), true, 'DeliveredImage cold load succeeds despite unrelated invalidation at cap')
+    assert.ok(mDel.host.querySelector('img'), 'DeliveredImage renders image instead of settling blank')
+    mDel.unmount()
+
+    // (d) loadAttachmentImage cold load survives unrelated invalidation at cap and releases pin afterward.
+    const attKey = 's-cap-att::::a-cap:p'
+    let resolveAtt
+    globalThis.__imgScrollCall = () => new Promise((resolve) => { resolveAtt = resolve })
+    const attPromise = loadAttachmentImage('s-cap-att', 'a-cap')
+    previewImageCache.invalidate('global-unrelated-att')
+    resolveAtt({ mime: 'image/png', data: PNG_B64 })
+    const attUrl = await attPromise
+    assert.equal(attUrl, `data:image/png;base64,${PNG_B64}`, 'loadAttachmentImage succeeds despite unrelated invalidation at cap')
+    assert.equal(previewImageCache.has(attKey), true)
+
+    // (e) After all mounts/in-flight loads finish and unpin, total retained tombstones stay strictly <= 2048.
+    let retainedTombstones = 0
+    for (let i = 0; i < 2060; i += 1) {
+      if (previewImageCache.isInvalidated(`global-cap-${i}`)) retainedTombstones += 1
+    }
+    for (const extra of ['global-unrelated-md', 'global-unrelated-rev', 'global-unrelated-del', 'global-unrelated-att', revKey]) {
+      if (previewImageCache.isInvalidated(extra)) retainedTombstones += 1
+    }
+    assert.ok(retainedTombstones <= 2048, `expected <= 2048 retained tombstones after unpin, got ${retainedTombstones}`)
+  } finally {
+    URL.createObjectURL = prevCreateUrl
+    URL.revokeObjectURL = prevRevoke
+    globalThis.__imgScrollCall = prevCall
+    previewImageCache.clear()
+    imageSizeCache.clear()
+  }
+})
+
+test('releasing final deferred image refs prunes invalidation tombstones without requiring a subsequent invalidation', () => {
+  const revoked = []
+  const cache = createImageCache({
+    maxBytes: 64 * 1024 * 1024,
+    revokeObjectURL: url => revoked.push(url),
+  })
+  const total = 2120
+  const releases = []
+  let firstInvalidatedGen = 0
+
+  for (let i = 0; i < total; i += 1) {
+    const key = `deferred-key-${i}`
+    const url = `blob:deferred-${i}`
+    cache.set(key, { url, bytes: 16, isBlob: true, rev: 'r1' })
+    const release = cache.acquire(key, url)
+    assert.equal(typeof release, 'function')
+    releases.push(release)
+    // Invalidate while the entry is acquired -> retires into `deferred` / `deferredKeyCounts`
+    // so the tombstone is protected during active mount.
+    const gen = cache.invalidate(key)
+    if (i === 0) firstInvalidatedGen = gen
+  }
+
+  // While all 2120 deferred entries remain mounted, all 2120 tombstones are protected.
+  let mountedTombstones = 0
+  for (let i = 0; i < total; i += 1) {
+    if (cache.isInvalidated(`deferred-key-${i}`)) mountedTombstones += 1
+  }
+  assert.equal(mountedTombstones, total, 'all acquired deferred keys remain protected while mounted')
+  assert.equal(revoked.length, 0, 'deferred blob URLs stay alive until released')
+
+  // Release every deferred ref WITHOUT issuing any further `invalidate()` call.
+  for (const release of releases) release()
+  assert.equal(revoked.length, total, 'all deferred blob URLs are revoked upon final release')
+
+  // Tombstones must be pruned immediately down to <= 2048 with monotonic floor preserved.
+  let retainedAfterRelease = 0
+  for (let i = 0; i < total; i += 1) {
+    if (cache.isInvalidated(`deferred-key-${i}`)) retainedAfterRelease += 1
+  }
+  assert.ok(retainedAfterRelease <= 2048, `expected <= 2048 retained tombstones after final deferred release, got ${retainedAfterRelease}`)
+  assert.equal(cache.isInvalidated('deferred-key-0'), false, 'oldest released deferred tombstone was pruned immediately')
+  assert.equal(cache.isInvalidated(`deferred-key-${total - 1}`), true, 'newest tombstone stays tracked')
+  assert.ok(cache.getInvalidatedGen('deferred-key-0') >= firstInvalidatedGen, 'pruned tombstone keeps monotonic invalidation floor')
 })

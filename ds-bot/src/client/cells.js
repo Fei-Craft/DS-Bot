@@ -1807,6 +1807,14 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
       return eventText(prompts.length > 0 ? t('Scheduled task: {text}', { text: prompts.join(' · ').slice(0, 80) }) : t('Routine started'))
     }
     if (source.kind === 'user-question-reply' || source.kind === 'goal') return null
+    if (source.kind === 'code-mode') {
+      // Only hide internal soft direct-call reminders (`[code-mode] ...`); keep
+      // background script completion (`[Background script ...]`) and progress
+      // (`[Script notify ...]`) trigger summaries visible in the chat stream.
+      if (source.reminder === true || source.form === 'soft-reminder' || /^\[code-mode\]\s/.test(contentText(data.content).trimStart())) {
+        return null
+      }
+    }
     return eventText(contentText(data.content).slice(0, 80) || t('Update'))
   }
 }

@@ -168,7 +168,14 @@ export function installReview(rt, memory) {
   // token any program on the machine can hold. A missing or foreign rpcId is the
   // composer's own: card answers and phone-link sends go through the same
   // api/bot channel as the composer's typing.
+  const isUntrustedEventSource = (source) => source?.trust === 'external'
+    || source?.trust === 'external_untrusted'
+    || (source?.role === 'event' && source?.trust !== 'internal')
+    || (source?.silent === true && (source?.contextId !== undefined || source?.contextClaimId !== undefined) && source?.trust !== 'internal')
+  const isInternalEventSource = source => source?.role === 'event' && source?.trust === 'internal'
+
   const trustOf = (who, source) => {
+    if (isUntrustedEventSource(source)) return 'external'
     if (who !== 'user') return 'bot'
     const rpcId = typeof source?.rpcId === 'string' ? source.rpcId : ''
     return rpcId.startsWith('im:') || rpcId.startsWith('api:') ? 'external' : 'owner'
@@ -184,23 +191,45 @@ export function installReview(rt, memory) {
     let answers = []
     let pendingTail = []
     let pendingUsers = []
+    // Intra-turn steps (newest first) buffered while scanning backwards inside an explicit
+    // turn (`turn/end` seen, `turn/start` not yet crossed) so a mid-turn owner steer or
+    // internal event never flushes a Step-2 assistant reply as clean before we reach the
+    // Watch/external trigger that opened that same turn.
+    let turnSteps = []
+    let inExplicitTurn = false
     const markExternal = items => items.map(item => ({ ...item, trust: 'external' }))
     // Flush a turn cluster: consecutive user prompts together with both their direct
-    // assistant replies AND any follow-up `who: 'bot'` relay/task-report turns and
-    // summaries that ran before the next user turn. If ANY prompt in the cluster came
-    // from an external channel (including interleaved `user(external) -> user(owner)`
-    // or `user(external) -> assistant -> bot-relay -> final-assistant`), or if a bounded
-    // scan truncated before proving no older external prompt opened the same cluster,
-    // tag every reply and relay in that turn external while keeping verified owner lines.
+    // assistant replies, any intra-turn multi-step steer/reply pairs, AND any follow-up
+    // `who: 'bot'` relay/task-report turns and summaries that ran before the next user turn.
+    // Taint propagates strictly forward in time (from earlier prompts/steps to later replies
+    // and relays) while preserving verified owner `User:` lines.
     function* flushCluster(forceExternal = false) {
-      if (pendingUsers.length === 0) return
-      const tainted = forceExternal || pendingUsers.some(item => item.trust === 'external')
-      const keep = pendingUsers[0].keepAnswers
+      if (pendingUsers.length === 0 && turnSteps.length === 0) return
+      let tainted = forceExternal || pendingUsers.some(item => item.trust === 'external')
+      const baseTainted = tainted
+      const stepTaints = Array.from({ length: turnSteps.length })
+      for (let i = turnSteps.length - 1; i >= 0; i -= 1) {
+        if (turnSteps[i].external) tainted = true
+        stepTaints[i] = tainted
+      }
       if (pendingTail.length > 0) {
         yield* (tainted ? markExternal(pendingTail) : pendingTail)
       }
+      for (let i = 0; i < turnSteps.length; i += 1) {
+        const step = turnSteps[i]
+        const stepTainted = stepTaints[i]
+        if (step.keepAnswers && step.answers.length > 0) {
+          yield* (stepTainted ? markExternal(step.answers) : step.answers)
+        }
+        for (const item of step.users) {
+          if (item.line !== undefined) {
+            yield (stepTainted && item.botLine ? { ...item.line, trust: 'external' } : item.line)
+          }
+        }
+      }
+      const keep = pendingUsers.length > 0 ? pendingUsers[0].keepAnswers : true
       if (keep && answers.length > 0) {
-        yield* (tainted ? markExternal(answers) : answers)
+        yield* (baseTainted ? markExternal(answers) : answers)
       }
       for (const item of pendingUsers) {
         if (item.line !== undefined) yield item.line
@@ -208,32 +237,99 @@ export function installReview(rt, memory) {
       answers = []
       pendingTail = []
       pendingUsers = []
+      turnSteps = []
     }
     for await (const event of rt.eventsBackwards(sessionId, signal, maxPages, scan, maxSeq)) {
       if (Number.isInteger(event?.seq)) {
         if (scan.newestSeq === undefined || event.seq > scan.newestSeq) scan.newestSeq = event.seq
         if (scan.oldestSeq === undefined || event.seq < scan.oldestSeq) scan.oldestSeq = event.seq
       }
-      if (event.type === 'turn/end' && event.data?.reason?.kind === 'error'
-        && normalizeFailureCode(event.data.reason.error ?? event.data.reason.failure) === INPUT_CONTENT_BLOCKED) {
-        yield BLOCKED_TRANSCRIPT
-        return
+      if (event.type === 'turn/end') {
+        if (event.data?.reason?.kind === 'error'
+          && normalizeFailureCode(event.data.reason.error ?? event.data.reason.failure) === INPUT_CONTENT_BLOCKED) {
+          yield BLOCKED_TRANSCRIPT
+          return
+        }
+        // A completed turn boundary separates a newer owner or internal-Watch turn
+        // from an earlier Watch turn that ended with no transcript answer.
+        if (pendingUsers.length > 0 || turnSteps.length > 0) yield* flushCluster()
+        inExplicitTurn = true
+        continue
+      }
+      if (event.type === 'turn/start') {
+        // Exited the turn body into the pre-turn inbox window: keep buffered steps intact
+        // until the turn's initiating pre-turn `user/message` or previous `turn/end` is seen.
+        inExplicitTurn = false
+        continue
       }
       const entry = rt.historyEntry(event, false)
       if (entry === undefined) continue
       if (entry.answer) {
-        if (pendingUsers.length > 0) yield* flushCluster()
+        if (pendingUsers.length > 0) {
+          if (inExplicitTurn) {
+            turnSteps.push({
+              answers,
+              users: pendingUsers,
+              keepAnswers: pendingUsers[0].keepAnswers,
+              external: pendingUsers.some(item => item.trust === 'external'),
+            })
+            answers = []
+            pendingUsers = []
+          } else {
+            yield* flushCluster()
+          }
+        } else if (turnSteps.length > 0 && !inExplicitTurn) {
+          yield* flushCluster()
+        }
         answers.push({ text: `You: ${entry.text}`, time: event.time, seq: event.seq, who: 'you', trust: 'bot' })
         continue
       }
       const trust = trustOf(entry.who, event.data?.source)
-      if (entry.who === 'user' && entry.keepAnswers) {
-        const line = entry.text !== '' ? { text: `User: ${entry.text}`, time: event.time, seq: event.seq, who: 'user', trust } : undefined
-        pendingUsers.push({ trust, keepAnswers: true, line })
+      const internalEvent = entry.who === 'bot' && entry.keepAnswers && isInternalEventSource(event.data?.source)
+      if ((entry.who === 'user' && entry.keepAnswers) || internalEvent) {
+        const line = entry.text !== ''
+          ? { text: entry.who === 'user' ? `User: ${entry.text}` : entry.text, time: event.time, seq: event.seq, who: entry.who, trust }
+          : undefined
+        pendingUsers.push({ trust, keepAnswers: true, line, botLine: internalEvent })
         continue
       }
-      if (pendingUsers.length > 0) yield* flushCluster()
+      if (entry.who === 'bot' && entry.keepAnswers && trust !== 'external' && (inExplicitTurn || turnSteps.length > 0)) {
+        // Mid-turn non-external bot relay inside an explicit turn: keep it attached to the
+        // intra-turn step chain so an earlier external Watch opening the same turn taints it.
+        const line = entry.text !== '' ? { text: entry.text, time: event.time, seq: event.seq, who: entry.who, trust } : undefined
+        turnSteps.push({
+          answers,
+          users: [...pendingUsers, ...(line !== undefined ? [{ trust, keepAnswers: true, line, botLine: true }] : [])],
+          keepAnswers: true,
+          external: pendingUsers.some(item => item.trust === 'external'),
+        })
+        answers = []
+        pendingUsers = []
+        continue
+      }
+      if (entry.who === 'bot' && !entry.keepAnswers && trust !== 'external' && (inExplicitTurn || turnSteps.length > 0)) {
+        // Skipped non-external bot message inside an explicit turn: drop only its own answers
+        // without flushing later steps of this turn as clean.
+        answers = []
+        continue
+      }
+      if (pendingUsers.length > 0 || turnSteps.length > 0) yield* flushCluster(trust === 'external')
       if (entry.who === 'bot' && entry.keepAnswers) {
+        if (trust === 'external') {
+          // An external Watch event (or other untrusted bot-role trigger) opens its own
+          // untrusted turn: mark it and every subsequent reply/relay external immediately
+          // instead of stashing them in `pendingTail` under an earlier owner `User:` turn.
+          if (pendingTail.length > 0) {
+            yield* markExternal(pendingTail)
+            pendingTail = []
+          }
+          if (answers.length > 0) {
+            yield* markExternal(answers)
+            answers = []
+          }
+          if (entry.text !== '') yield { text: entry.text, time: event.time, seq: event.seq, who: entry.who, trust: 'external' }
+          continue
+        }
         // Hold cross-Bot relays / task reports and their trailing assistant summaries
         // until the initiating `who: 'user'` event is seen so an external turn's relay
         // chain is tagged external as a whole.
@@ -242,11 +338,23 @@ export function installReview(rt, memory) {
         if (entry.text !== '') pendingTail.push({ text: entry.text, time: event.time, seq: event.seq, who: entry.who, trust })
         continue
       }
+      if (entry.who === 'bot' && !entry.keepAnswers) {
+        // Skipped non-external bot messages (`role: 'goal'`, `handoff: true`, `[Group chat...`)
+        // must NOT flush `pendingTail` as clean before we reach the real initiating user/external
+        // boundary behind them.
+        if (trust === 'external' && pendingTail.length > 0) {
+          yield* markExternal(pendingTail)
+          pendingTail = []
+        }
+        answers = []
+        if (entry.text !== '') yield { text: entry.text, time: event.time, seq: event.seq, who: entry.who, trust }
+        continue
+      }
       if (pendingTail.length > 0) {
-        yield* pendingTail
+        yield* (trust === 'external' ? markExternal(pendingTail) : pendingTail)
         pendingTail = []
       }
-      const kept = entry.keepAnswers ? answers : []
+      const kept = entry.keepAnswers ? (trust === 'external' ? markExternal(answers) : answers) : []
       answers = []
       yield* kept
       if (entry.text !== '') yield { text: entry.who === 'user' ? `User: ${entry.text}` : entry.text, time: event.time, seq: event.seq, who: entry.who, trust }
@@ -255,7 +363,7 @@ export function installReview(rt, memory) {
     // bot relays, or an assistant answer, fail closed on trust so untrusted content
     // cannot enter an LLM review prompt while still exposing newest seq for cursor advance.
     const truncated = scan.capped === true && scan.complete !== true
-    if (pendingUsers.length > 0) yield* flushCluster(truncated)
+    if (pendingUsers.length > 0 || turnSteps.length > 0) yield* flushCluster(truncated)
     if (pendingTail.length > 0) yield* (truncated ? markExternal(pendingTail) : pendingTail)
     if (answers.length > 0 && truncated) {
       for (const item of answers) {
@@ -405,11 +513,19 @@ export function installReview(rt, memory) {
     // is the last line the review reached, kept or dropped. Drop both the external
     // user post and any Bot replies before the next direct owner post so an
     // external sender cannot launder instructions through a Bot's reply either.
+    const isEventEntry = item => item.eventSource === true || item.event === true
     let externalTurn = false
     const log = []
     for (const entry of reached) {
       const line = rt.projectRoomLine?.(rt.roomOf(room.id) ?? room, entry) ?? entry
-      if (entry.botId === undefined && entry.who === 'User') {
+      if (isEventEntry(entry) || entry.trust === 'external' || entry.trust === 'external_untrusted') {
+        if (entry.trust === 'internal' && entry.botId === undefined) {
+          externalTurn = false
+          log.push(line)
+        } else {
+          externalTurn = true
+        }
+      } else if (entry.botId === undefined && entry.who === 'User') {
         externalTurn = entry.via !== undefined
         if (!externalTurn) log.push(line)
       } else if (!externalTurn) {
@@ -418,11 +534,11 @@ export function installReview(rt, memory) {
     }
     // A first review reads back at least to the user's latest line, which a round of
     // replies from many members can push out of the last few.
-    const lastUser = log.findLastIndex(line => line.who === 'User' && line.botId === undefined)
+    const lastUser = log.findLastIndex(line => !isEventEntry(line) && line.who === 'User' && line.botId === undefined)
     let start = since === undefined ? Math.max(0, Math.min(log.length - REVIEW_FIRST_LINES, lastUser === -1 ? log.length : lastUser)) : log.findIndex(line => line.seq > since)
     if (start === -1) start = log.length
     const line = (entry) => {
-      const who = entry.botId === undefined && entry.who === 'User' ? 'user' : 'bot'
+      const who = !isEventEntry(entry) && entry.botId === undefined && entry.who === 'User' ? 'user' : 'bot'
       return { who, text: `${who === 'user' ? 'User' : inlineUntrusted(speakerOf(entry))}: ${entry.text}`, seq: entry.seq }
     }
     const name = inlineUntrusted(room.name)

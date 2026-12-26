@@ -4866,6 +4866,8 @@ export function install(rt) {
             ...(source.wakeSnapshot !== undefined ? { wakeSnapshot: source.wakeSnapshot } : {}),
             ...(Number.isInteger(source.throughSeq) ? { throughSeq: source.throughSeq } : {}),
             ...(source.via !== undefined ? { via: source.via } : {}),
+            ...(source.trust ? { trust: source.trust } : {}),
+            ...(source.trustResolved === true ? { trustResolved: true } : {}),
             ...(source.resultOnly ? { resultOnly: true } : {}),
             ...(source.again ? { again: true } : {}),
             ...(source.stopped ? { stopped: true } : {}),
@@ -4897,6 +4899,8 @@ export function install(rt) {
             ...(source.goal !== undefined ? { goal: source.goal } : {}),
             ...(source.goalId !== undefined ? { goalId: source.goalId } : {}),
             ...(source.via !== undefined ? { via: source.via } : {}),
+            ...(source.trust ? { trust: source.trust } : {}),
+            ...(source.trustResolved === true ? { trustResolved: true } : {}),
           })
           rt.roomRelayTaken?.(roomId, source.exchangeId)
         } else if (source?.kind === SOURCE_KIND && source.role === 'event' && source.silent !== true && source.deferred !== true && rt.roomOf(id)) {

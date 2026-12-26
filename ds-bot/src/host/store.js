@@ -73,7 +73,7 @@ async function eachLimited(items, limit, work) {
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane))
 }
 
-export function install(rt) {
+export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } = {}) {
   const { ctx, home, statePath } = rt
 
   /** @type {{version:1, lastSeenVersion?:string, workspaceId?:string, mainBotIds:string[], bots:Record<string,any>, privateArchives:any[], rooms:Record<string,any>, agents:Record<string,any>, sections:any[], capabilities:{items:Record<string,any>}, exchanges:any[], exchangeTurns:Record<string,number[]>, contextParts:Record<string,any>, revision:number}} */
@@ -267,19 +267,19 @@ export function install(rt) {
   }
   const writeSegmentNote = (sessionId, text) => {
     const sid = sessionIdOf(sessionId)
-    if (sid === undefined || typeof text !== 'string' || stopped || readOnly() !== undefined) return Promise.resolve(false)
+    if (sid === undefined || typeof text !== 'string' || stopped || writesClosed || readOnly() !== undefined) return Promise.resolve(false)
     const epoch = lockEpoch
     const seq = (noteSeq.get(sid) ?? 0) + 1
     noteSeq.set(sid, seq)
     return queueNoteOp(sid, async () => {
-      if (readOnly() !== undefined || lockEpoch !== epoch) return false
+      if (lockReleased || readOnly() !== undefined || lockEpoch !== epoch) return false
       const target = join(notesDir, segmentNoteFile(sid))
       const temp = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
       try {
         await mkdir(notesDir, { recursive: true })
-        if (readOnly() !== undefined || lockEpoch !== epoch) return false
+        if (lockReleased || readOnly() !== undefined || lockEpoch !== epoch) return false
         await writeFile(temp, text, 'utf8')
-        if (readOnly() !== undefined || lockEpoch !== epoch) {
+        if (lockReleased || readOnly() !== undefined || lockEpoch !== epoch) {
           await unlink(temp).catch(() => {})
           return false
         }
@@ -305,7 +305,7 @@ export function install(rt) {
     for (const sid of ids) {
       noteCache.delete(sid)
     }
-    if (stopped || readOnly() !== undefined) return Promise.resolve()
+    if (stopped || writesClosed || readOnly() !== undefined) return Promise.resolve()
     const epoch = lockEpoch
     return Promise.all(ids.map((sid) => {
       // Set the privacy-safe Infinity tombstone immediately on enqueue so synchronous reads
@@ -314,7 +314,7 @@ export function install(rt) {
       const seq = (noteSeq.get(sid) ?? 0) + 1
       noteSeq.set(sid, seq)
       return queueNoteOp(sid, async () => {
-        if (readOnly() !== undefined || lockEpoch !== epoch) return
+        if (lockReleased || readOnly() !== undefined || lockEpoch !== epoch) return
         let deleteFailed = false
         await unlink(join(notesDir, segmentNoteFile(sid))).catch((error) => {
           if (error?.code !== 'ENOENT') {
@@ -1458,7 +1458,7 @@ export function install(rt) {
 
   let queued
   const save = ({ required = false, stage, commit, lease, beforeCommit, syncRename = false, requireDurable = false } = {}) => {
-    if (stopped) return required || lease !== undefined ? Promise.reject(new Error('The Bot team cannot be saved after this host stopped.')) : writing
+    if (stopped || writesClosed) return required || lease !== undefined ? Promise.reject(new Error('The Bot team cannot be saved after this host stopped.')) : writing
     if (lease !== undefined) {
       try { assertTeamWriteLease(lease) } catch (error) { return Promise.reject(error) }
     }
@@ -1511,7 +1511,7 @@ export function install(rt) {
     // caller's change, and writing it must not settle a required save.
     const replaced = () => adopting !== undefined || lockEpoch !== epoch
     return queued.then(settle, error => {
-      if (!joined || error?.code === 'ELOCKLOST' || stopped || replaced() || !writable() || replaced()) throw error
+      if (!joined || error?.code === 'ELOCKLOST' || stopped || writesClosed || replaced() || !writable() || replaced()) throw error
       queued ??= queueWrite()
       return queued.then(settle)
     })
@@ -1560,6 +1560,11 @@ export function install(rt) {
       try {
         await mkdir(home, { recursive: true })
         const ensureLock = () => {
+          if (lockReleased) {
+            const error = new Error('ds-bot lost the state lock during shutdown')
+            error.code = 'ELOCKLOST'
+            throw error
+          }
           if (lease !== undefined) assertTeamWriteLease(lease)
           if (lockEpoch !== epoch) throw adoptedSaveError()
           if (expectedSerial !== undefined && !lockBroken && lockLeaseSerial !== expectedSerial) {
@@ -1687,6 +1692,7 @@ export function install(rt) {
   }
 
   let lockReleased = false
+  let writesClosed = false
   const teamWriteAccess = ({ allowDisposing = false } = {}) => {
     if (lockReleased || (!allowDisposing && stopped) || readOnly() !== undefined) return undefined
     if (lockBroken) return 'unlocked'
@@ -1742,6 +1748,44 @@ export function install(rt) {
     }
   }
 
+  // Cover `local-agents` account manager's 8_000ms child/settlement cleanup budget with margin.
+  const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS = 10_000
+  const shutdownDrainTimeoutMs = Number.isFinite(explicitDrainTimeoutMs) && explicitDrainTimeoutMs > 0
+    ? explicitDrainTimeoutMs
+    : DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS
+  /** @type {Set<() => unknown>} */
+  const shutdownDrains = new Set()
+  /** @type {Set<() => unknown>} */
+  const postDrainClosers = new Set()
+  let shutdownPromise
+
+  // Registers a shutdown drain hook awaited by `store.js` (up to a bounded safety
+  // timeout) before closing storage/coordination DB handles and releasing `state.lock`.
+  // Pass `{ phase: 'storage' }` for handles such as `coordination.sqlite` that must
+  // close after business drains finish and before `state.lock` is released.
+  const registerShutdownDrain = (fn, options) => {
+    if (typeof fn !== 'function') return () => {}
+    const target = options?.phase === 'storage' ? postDrainClosers : shutdownDrains
+    target.add(fn)
+    const unregister = () => { target.delete(fn) }
+    unregister.shutdownPromise = () => shutdownPromise
+    return unregister
+  }
+
+  const settleShutdownPhase = (promises, timeoutMs, label) => {
+    if (promises.length === 0) return Promise.resolve()
+    let timer
+    const all = Promise.allSettled(promises)
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        rt.warn?.('ds-bot: %s timed out after %dms during shutdown', label, timeoutMs)
+        resolve('timeout')
+      }, timeoutMs)
+      timer.unref?.()
+    })
+    return Promise.race([all, timeout]).finally(() => clearTimeout(timer))
+  }
+
   ctx.effect(() => () => {
     stopped = true
     loadHooks.clear()
@@ -1760,20 +1804,56 @@ export function install(rt) {
     storageMigrations.clear()
     partRetirementHooks.clear()
     clearTimeout(waitingForSchedules)
-    const pendingLockHooks = [...beforeLockReleaseHooks].map((hook) => {
+    const drains = [...shutdownDrains]
+    shutdownDrains.clear()
+    const closers = [...postDrainClosers]
+    postDrainClosers.clear()
+    const lockHooks = [...beforeLockReleaseHooks]
+    beforeLockReleaseHooks.clear()
+    const invoke = (fn) => {
       try {
-        return hook()
+        return Promise.resolve(fn())
+      } catch (error) {
+        return Promise.reject(error)
+      }
+    }
+    const invokeLockHook = (hook) => {
+      try {
+        return Promise.resolve(hook())
       } catch (error) {
         warn('ds-bot: before-lock-release hook failed: %s', error)
         return undefined
       }
-    })
-    beforeLockReleaseHooks.clear()
-    return Promise.allSettled([writing, retiring, sweeping, ...pendingLockHooks, ...noteOps.values(), ...activePreloads, ...noteReads.values()]).finally(() => {
-      lockReleased = true
-      lockOwned = false
-      lock.release()
-    })
+    }
+    const businessDrains = [
+      ...lockHooks.map(invokeLockHook),
+      ...activePreloads,
+      ...noteReads.values(),
+      ...drains.map(invoke),
+    ]
+    // Close new write submissions right before draining, then loop until every
+    // already-submitted state/note filesystem publish, retirement, or sweep has
+    // settled: `state.lock` must NEVER be released while an async `replaceFile`/rename
+    // or note mutation is still in flight, or an old rename could overwrite a new host's save.
+    const settleSubmittedWrites = async () => {
+      writesClosed = true
+      while (true) {
+        const snapshot = [writing, retiring, sweeping, ...noteOps.values()].filter(Boolean)
+        if (snapshot.length === 0) break
+        await Promise.allSettled(snapshot)
+        const next = [writing, retiring, sweeping, ...noteOps.values()].filter(Boolean)
+        if (next.length === snapshot.length && next.every((promise, idx) => promise === snapshot[idx])) break
+      }
+    }
+    shutdownPromise = settleShutdownPhase(businessDrains, shutdownDrainTimeoutMs, 'shutdown drains')
+      .then(() => settleShutdownPhase(closers.map(invoke), shutdownDrainTimeoutMs, 'storage close'))
+      .then(settleSubmittedWrites)
+      .finally(() => {
+        lockReleased = true
+        lockOwned = false
+        lock.release()
+      })
+    return shutdownPromise
   }, 'ds-bot: state lock')
 
   const botOf = id => (id === undefined ? undefined : own(state.bots, id))
@@ -2101,7 +2181,7 @@ export function install(rt) {
   Object.assign(rt, {
     state, load, save, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, waitForRestore, own,
     onLoad, onRefresh, onSaved, onAdopted, onStoreSync, onStoreLoaded, onSessionsIndexed, onSessionForgotten, onRoomMemberDropped, onCardClosed, onBeforeLockRelease, onLockTakeover,
-    registerAdoptMigration, registerStorageMigration, registerPartRetirementHook,
+    registerAdoptMigration, registerStorageMigration, registerPartRetirementHook, registerShutdownDrain,
     closeCard,
     readSegmentNote, readSegmentNoteAsync, preloadSegmentNotes, writeSegmentNote, deleteSegmentNotes,
     teamWriteAccess, teamWriteLease, assertTeamWriteLease,

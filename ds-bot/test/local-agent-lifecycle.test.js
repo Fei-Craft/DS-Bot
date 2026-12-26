@@ -20,3 +20,33 @@ test('disposing during initial CLI discovery drains the scan without touching an
   await refreshSearchDirs()
   assert.equal(live, 0)
 })
+
+test('local-agents registers its teardown with rt.registerShutdownDrain and unregisters once settled', async () => {
+  const root = new Context()
+  const drains = []
+  root.provide('llm', {
+    listProviders: () => [],
+    registerAdapter() {
+      return Object.assign(() => {}, { replace() {} })
+    },
+  })
+  await root.plugin(Object.assign(ctx => {
+    install({
+      ctx,
+      state: {},
+      teamTools: [],
+      load: async () => {},
+      registerShutdownDrain: (fn) => {
+        drains.push(fn)
+        return () => {
+          const idx = drains.indexOf(fn)
+          if (idx !== -1) drains.splice(idx, 1)
+        }
+      },
+    })
+  }, { inject: ['llm'] }))
+  assert.equal(drains.length, 1, 'local-agents registers its shutdown drain')
+  await root.fiber.dispose()
+  await Promise.resolve()
+  assert.equal(drains.length, 0, 'local-agents unregisters its shutdown drain after teardown settles')
+})

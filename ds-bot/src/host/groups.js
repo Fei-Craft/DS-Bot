@@ -336,7 +336,23 @@ export function extractGroupSessionLines(events, botNameOf = () => undefined) {
         lines.push({ who: 'User', schedule: true, text, ...time, ...(Number.isInteger(event.seq) ? { eventSeq: event.seq } : {}), ...(typeof event.data?.id === 'string' ? { messageId: event.data.id } : {}) })
       } else if (source?.kind === SOURCE_KIND && source.role === 'event' && source.silent !== true && source.deferred !== true) {
         const text = [textOf(content), ...files.map(fileLine)].filter(Boolean).join('\n')
-        lines.push({ who: source.sourceName ?? 'Event', event: true, text, ...(files.length > 0 ? { files } : {}), ...time, ...(Number.isInteger(event.seq) ? { eventSeq: event.seq } : {}), ...(typeof event.data?.id === 'string' ? { messageId: event.data.id } : {}) })
+        lines.push({
+          who: source.sourceName ?? 'Event',
+          eventSource: true,
+          ...(source.eventId ? { eventId: source.eventId } : {}),
+          ...(source.watchId ? { watchId: source.watchId } : {}),
+          ...(source.sourceKind ? { sourceKind: source.sourceKind } : {}),
+          ...(source.sourceName ? { sourceName: source.sourceName } : {}),
+          ...(source.trust ? { trust: source.trust } : {}),
+          ...(source.eventType ? { eventType: source.eventType } : {}),
+          ...(source.title ? { title: source.title } : {}),
+          ...(source.summary ? { summary: source.summary } : {}),
+          text,
+          ...(files.length > 0 ? { files } : {}),
+          ...time,
+          ...(Number.isInteger(event.seq) ? { eventSeq: event.seq } : {}),
+          ...(typeof event.data?.id === 'string' ? { messageId: event.data.id } : {}),
+        })
       } else if (source?.kind === SOURCE_KIND && source.role === 'post') {
         if (source.logged !== undefined || source.failed !== undefined || source.resumed === true || source.stopped === true || source.done === true || source.resumedPause === true) continue
         const raw = textOf(content).replace(POST_HEADER, '')
@@ -344,7 +360,7 @@ export function extractGroupSessionLines(events, botNameOf = () => undefined) {
         const presented = presentedFiles(source.presented)
         const botId = source.senderSessionId
         const who = source.senderName ?? botNameOf(botId) ?? 'Bot'
-        lines.push({ who, ...(botId ? { botId } : {}), text, ...(files.length > 0 ? { files } : {}), ...(source.externalPost === true && Number.isInteger(source.length) ? { overflow: true } : {}), ...(presented.length > 0 ? { presented } : {}), ...(source.duration === undefined ? {} : { duration: source.duration }), ...time })
+        lines.push({ who, ...(botId ? { botId } : {}), ...(source.trust ? { trust: source.trust } : {}), text, ...(files.length > 0 ? { files } : {}), ...(source.externalPost === true && Number.isInteger(source.length) ? { overflow: true } : {}), ...(presented.length > 0 ? { presented } : {}), ...(source.duration === undefined ? {} : { duration: source.duration }), ...time })
       }
       continue
     }
@@ -396,8 +412,8 @@ function sameSessionLine(a, b) {
     if (a.kind === 'notice' && a.reason !== b.reason) return false
     return a.botId === undefined || b.botId === undefined || a.botId === b.botId
   }
-  const userA = a.botId === undefined && a.who === 'User'
-  const userB = b.botId === undefined && b.who === 'User'
+  const userA = a.botId === undefined && a.eventSource !== true && a.event !== true && a.who === 'User'
+  const userB = b.botId === undefined && b.eventSource !== true && b.event !== true && b.who === 'User'
   if (userA !== userB) return false
   if (!userA && a.botId !== undefined && b.botId !== undefined && a.botId !== b.botId) return false
   if (!userA && (a.botId === undefined || b.botId === undefined) && a.who !== b.who) return false
@@ -616,10 +632,11 @@ export function install(rt) {
     const textOfLine = memberText(room)
     const sessionId = rt.sessionOfRoom(room)
     return lines.map(line => {
-      const user = line.botId === undefined && line.kind === undefined
+      const user = line.botId === undefined && line.kind === undefined && line.eventSource !== true && line.event !== true
+      const eventOrUntrusted = line.eventSource === true || line.event === true || line.trust === 'external' || line.trust === 'external_untrusted'
       const body = lineText(projectRoomLine(room, line), textOfLine(line)).replace(
         /(\r\n?|[\n\u0085\u2028\u2029])([^\S\r\n\u0085\u2028\u2029]*)(\[IM metadata\b|User:)/g,
-        (match, newline, space, prefix) => user || prefix !== 'User:' ? `${newline}  ${space}${prefix}` : match,
+        (match, newline, space, prefix) => (user || eventOrUntrusted || prefix !== 'User:') ? `${newline}  ${space}${prefix}` : match,
       )
       const attribution = user ? rt.imPromptAttribution?.(line.rpcId) : undefined
       if (attribution === undefined) return body
@@ -804,11 +821,391 @@ export function install(rt) {
     return maskRoomLine(line, value => rt.redactGroupVault?.(id, value, options) ?? value, file =>
       rt.projectGroupFile?.(id, file, options) ?? file)
   }
+  // Tracks turns and active untrusted Watch contexts on Bot sessions so silent `context`-mode
+  // external Watch events propagate `trust: 'external_untrusted'` onto resulting Bot lines in
+  // `room.log`/ledger. `memory-review.js:groupBatch` honors `trust` durably across restarts,
+  // while group chat UI rendering (`rowOf`) ignores `trust` on Bot lines (zero UI regression).
+  const TAINTED_TURNS_PER_SESSION_MAX = 16
+  const TAINTED_SESSIONS_MAX = 512
+  const SNAPSHOT_TAINT_SCAN_MAX = 4_096
+  const SNAPSHOT_SEEK_SCAN_MAX = 65_536
+  const PAUSE_NOTE = 'DS Bot paused your turn for a context check. Go on with it now from where you stopped.'
+  const sessionOpenTurn = new Map()
+  const taintedSessionTurns = new Map()
+  const sessionCleanObservedTurns = new Map()
+  const sessionUntrustedContext = new Map()
+  const sessionWatchResetFloor = new Map()
+  const setBoundedSessionMap = (map, key, value) => {
+    map.delete(key)
+    map.set(key, value)
+    while (map.size > TAINTED_SESSIONS_MAX) {
+      map.delete(map.keys().next().value)
+    }
+  }
+  const sessionEventLength = (session) => {
+    if (!session || typeof session !== 'object') return undefined
+    if (Number.isInteger(session.seq) && session.seq >= 0
+      && typeof session.eventAt === 'function'
+      && (typeof session.snapshotEvents !== 'function' || !Object.hasOwn(session, 'snapshotEvents'))) {
+      return session.seq
+    }
+    if (typeof session.snapshotEvents === 'function') {
+      const events = session.snapshotEvents()
+      return Array.isArray(events) ? events.length : undefined
+    }
+    return undefined
+  }
+  const recordWatchResetFloor = (sessionId, pending) => {
+    if (typeof sessionId !== 'string' || sessionId === '' || !pending) return
+    const prev = sessionWatchResetFloor.get(sessionId)
+    const seq = Number.isInteger(pending.watchEventSeq)
+      ? (Number.isInteger(prev?.seq) ? Math.max(prev.seq, pending.watchEventSeq) : pending.watchEventSeq)
+      : prev?.seq
+    const tailLen = Number.isInteger(pending.watchTailLen)
+      ? (Number.isInteger(prev?.tailLen) ? Math.max(prev.tailLen, pending.watchTailLen) : pending.watchTailLen)
+      : prev?.tailLen
+    if (seq !== undefined || tailLen !== undefined) {
+      setBoundedSessionMap(sessionWatchResetFloor, sessionId, { seq, tailLen })
+    }
+  }
+  const isUntrustedEventSource = (source) => {
+    if (!source || typeof source !== 'object') return false
+    if (source.trust === 'external' || source.trust === 'external_untrusted') return true
+    if (source.kind === SOURCE_KIND && source.role === 'event' && source.trust !== 'internal') return true
+    if (source.silent === true && (source.contextId !== undefined || source.contextClaimId !== undefined) && source.trust !== 'internal') return true
+    return false
+  }
+  const isUntrustedRoomPost = (post) => {
+    if (!post || typeof post !== 'object') return false
+    if (post.trust === 'external' || post.trust === 'external_untrusted') return true
+    if ((post.eventSource === true || post.event === true) && post.trust !== 'internal') return true
+    return false
+  }
+  const roomPostTrust = post => (isUntrustedRoomPost(post) ? 'external_untrusted' : undefined)
+  const isUntrustedRoomSeq = (room, seq) => {
+    if (!room || !Number.isInteger(seq)) return false
+    const line = (room.log ?? []).find(entry => entry.seq === seq)
+      ?? rt.ledger?.record?.(bookOf(room.id), seq)
+    return isUntrustedRoomPost(line)
+  }
+  const wakeResultTrust = (room, wake, post) => {
+    if (isUntrustedRoomPost(post)) return 'external_untrusted'
+    if (Array.isArray(wake?.results) && wake.results.some(item => isUntrustedRoomSeq(room, item?.seq))) {
+      return 'external_untrusted'
+    }
+    if (Number.isInteger(post?.logged) && isUntrustedRoomSeq(room, post.logged)) {
+      return 'external_untrusted'
+    }
+    return undefined
+  }
+  // Replay/recovery room messages carry inherited `userOriginated: true` from earlier
+  // prompts (aligned with `parts.js:isFreshUserOriginatedRoomMessage`) and must never
+  // clear active Watch taint or establish a clean turn boundary.
+  const isReplayOrRecoveryRoomSource = source => source.handoff === true
+    || source.resume === true
+    || source.deferred === true
+    || source.retried === true
+    || source.resumed === true
+    || source.resumedUpstream === true
+  const isTrustedOwnerSessionMessage = (source, content) => {
+    if (!source || typeof source !== 'object') return false
+    if (isUntrustedEventSource(source)) return false
+    if (source.via !== undefined || source.imOrigin !== undefined) return false
+    if (source.kind === 'user') return viaOf(source) === undefined
+    if (source.kind === SOURCE_KIND && source.role === 'room' && source.userOriginated === true) {
+      if (isReplayOrRecoveryRoomSource(source)) return false
+      if (content !== undefined && textOf(content) === PAUSE_NOTE) return false
+      return true
+    }
+    return false
+  }
+  // A clean turn trigger for snapshot boundary checks: either a verified owner message OR a
+  // fresh clean `role: 'room'` delegation/invite/result delivery (because untrusted Watch
+  // wakes, tainted peer delegations/results, and IM/API user posts always carry `trust`/`via`/`imOrigin`).
+  const isCleanTurnTrigger = (source, content) => {
+    if (isTrustedOwnerSessionMessage(source, content)) return true
+    if (!source || typeof source !== 'object') return false
+    if (isUntrustedEventSource(source)) return false
+    if (source.via !== undefined || source.imOrigin !== undefined) return false
+    if (isReplayOrRecoveryRoomSource(source)) return false
+    if (content !== undefined && textOf(content) === PAUSE_NOTE) return false
+    return source.kind === SOURCE_KIND && source.role === 'room'
+  }
+  const recordTaintedSessionTurn = (sessionId, turn) => {
+    if (typeof sessionId !== 'string' || sessionId === '' || !Number.isInteger(turn)) return
+    sessionCleanObservedTurns.get(sessionId)?.delete(turn)
+    let turns = taintedSessionTurns.get(sessionId)
+    if (turns === undefined) turns = new Set()
+    setBoundedSessionMap(taintedSessionTurns, sessionId, turns)
+    turns.delete(turn)
+    turns.add(turn)
+    while (turns.size > TAINTED_TURNS_PER_SESSION_MAX) {
+      turns.delete(turns.values().next().value)
+    }
+  }
+  const recordCleanObservedTurn = (sessionId, turn) => {
+    if (typeof sessionId !== 'string' || sessionId === '' || !Number.isInteger(turn)) return
+    if (taintedSessionTurns.get(sessionId)?.has(turn) === true) return
+    let turns = sessionCleanObservedTurns.get(sessionId)
+    if (turns === undefined) turns = new Set()
+    setBoundedSessionMap(sessionCleanObservedTurns, sessionId, turns)
+    turns.delete(turn)
+    turns.add(turn)
+    while (turns.size > TAINTED_TURNS_PER_SESSION_MAX) {
+      turns.delete(turns.values().next().value)
+    }
+  }
+  // Three-state pending Watch status:
+  // - `'tainted'`: an unconsumed, active-turn, or un-reset Watch still taints this session.
+  // - `'reset'`: a direct owner message in `room.log` (`seq > pending.roomSeq`) explicitly
+  //   reset this Watch — callers must NOT fall back to `sessionSnapshotHasUntrustedEvent`
+  //   and revive taint from earlier turns.
+  // - `'none'`: no in-memory pending Watch record.
+  const pendingUntrustedWatchState = (sessionId, room) => {
+    const pending = sessionUntrustedContext.get(sessionId)
+    if (pending === undefined) return 'none'
+    // An unconsumed idle Watch injection, or one currently being consumed by an open turn,
+    // must never be cleared by the triggering owner post in `room.log` before that consuming
+    // turn completes (`turn/end`).
+    if (pending.consumed !== true || pending.consumingTurn !== undefined) return 'tainted'
+    const ownerRoom = pending.roomId ? rt.roomOf?.(pending.roomId) : undefined
+    const targetRoom = ownerRoom ?? (room && pending.roomId === room.id ? room : undefined)
+    if (targetRoom && pending.roomId === targetRoom.id) {
+      const resetByOwner = (targetRoom.log ?? []).some(line => (
+        Number.isInteger(line.seq)
+        && line.seq > pending.roomSeq
+        && line.kind === undefined
+        && line.botId === undefined
+        && line.eventSource !== true
+        && line.event !== true
+        && line.who === 'User'
+        && line.via === undefined
+        && line.trust !== 'external'
+        && line.trust !== 'external_untrusted'
+      ))
+      if (resetByOwner) {
+        recordWatchResetFloor(sessionId, pending)
+        sessionUntrustedContext.delete(sessionId)
+        return 'reset'
+      }
+    }
+    return 'tainted'
+  }
+  const sessionSnapshotHasUntrustedEvent = (sessionId, turn) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return false
+    const session = liveSessionOf(sessionId)
+    if (!session || typeof session !== 'object') return false
+    const useSeqCursor = Number.isInteger(session.seq) && session.seq > 0
+      && typeof session.eventAt === 'function'
+      && (typeof session.snapshotEvents !== 'function' || !Object.hasOwn(session, 'snapshotEvents'))
+    const events = useSeqCursor ? null : (typeof session.snapshotEvents === 'function' ? session.snapshotEvents() : null)
+    const len = useSeqCursor ? session.seq : (Array.isArray(events) ? events.length : 0)
+    const baseSeq = useSeqCursor && Number.isInteger(session.baseSeq) && session.baseSeq >= 0
+      ? session.baseSeq
+      : 0
+    if (len <= baseSeq) return false
+    const explicitTurn = Number.isInteger(turn)
+    const resetFloor = sessionWatchResetFloor.get(sessionId)
+    // Phases while scanning backwards from the session tail:
+    // - `seeking` (`explicitTurn` only): skipping events from turns > `turn`.
+    // - `in-turn`: inside the target turn `turn` (or the latest turn when `!explicitTurn`).
+    // - `pre-turn`: inter-turn window between the preceding `turn/end` and `turn/start`;
+    //   an unconsumed idle Watch `user/message` here enters the turn's LLM prompt even when
+    //   the turn was woken by a clean owner or delegated `role: 'room'` message.
+    // - `earlier`: inside earlier turns (< `turn`) when the target turn had no clean trigger.
+    // A clean trigger (`sawCleanTrigger`, including clean delegated `role: 'room'` messages on
+    // specialist Bots) terminates cleanly once we cross a preceding turn boundary (`turn/end`,
+    // an earlier `turn/start`, an `assistant/message` from an unclosed prior turn, or an event
+    // tagged with `data.turn < turn`), ensuring we always inspect both the full turn body and
+    // its pre-turn unconsumed inbox. Truncation at `SNAPSHOT_TAINT_SCAN_MAX` fails closed ONLY
+    // while `!clearedTargetTurn` (and seeking past later turns uses a separate seek budget).
+    let phase = explicitTurn ? 'seeking' : 'in-turn'
+    let clearedTargetTurn = false
+    let sawAnyTurnEnd = false
+    let sawCleanTrigger = false
+    let seenUntrustedInUnclosedTail = false
+    let seenCleanInUnclosedTail = false
+    let seekScanned = 0
+    let scanned = 0
+    let truncated = false
+    for (let i = len - 1; i >= baseSeq; i -= 1) {
+      if (phase === 'seeking') {
+        if (seekScanned >= SNAPSHOT_SEEK_SCAN_MAX) {
+          if (!clearedTargetTurn) truncated = true
+          break
+        }
+      } else if (scanned >= SNAPSHOT_TAINT_SCAN_MAX) {
+        // Fail closed ONLY if the scan cap is exhausted before clearing the target turn and
+        // its immediate pre-turn inbox: an untrusted silent Watch could sit earlier in the
+        // same long cold turn. Once `clearedTargetTurn` is true, ancient history must not fail closed.
+        if (!clearedTargetTurn) truncated = true
+        break
+      }
+      let ev
+      if (useSeqCursor) {
+        try {
+          ev = session.eventAt(i)
+        } catch {
+          // Cold-trimmed window advanced past `i`: stop scanning safely without throwing.
+          break
+        }
+      } else {
+        ev = events[i]
+      }
+      if (!ev) continue
+      if (phase === 'seeking') seekScanned += 1
+      else scanned += 1
+      if (phase === 'earlier' && resetFloor !== undefined) {
+        if ((Number.isInteger(resetFloor.seq) && Number.isInteger(ev.seq) && ev.seq <= resetFloor.seq)
+          || (Number.isInteger(resetFloor.tailLen) && i < resetFloor.tailLen)) {
+          break
+        }
+      }
+      if (ev.type === 'turn/end' && Number.isInteger(ev.data?.turn)) {
+        sawAnyTurnEnd = true
+        seenUntrustedInUnclosedTail = false
+        seenCleanInUnclosedTail = false
+        if (phase === 'seeking') {
+          if (ev.data.turn === turn) {
+            phase = 'in-turn'
+          } else if (ev.data.turn < turn) {
+            if (sawCleanTrigger) break
+            clearedTargetTurn = true
+            phase = 'earlier'
+          }
+          continue
+        }
+        if (sawCleanTrigger) break
+        clearedTargetTurn = true
+        phase = 'earlier'
+        continue
+      }
+      if (ev.type === 'turn/start' && Number.isInteger(ev.data?.turn)) {
+        if (phase === 'seeking') {
+          if (ev.data.turn === turn) {
+            if (!sawAnyTurnEnd) {
+              if (seenUntrustedInUnclosedTail) return true
+              if (seenCleanInUnclosedTail) sawCleanTrigger = true
+            }
+            // Always enter `pre-turn` at `turn/start(turn)` even when a later turn already
+            // wrote `turn/end(T+1)` after an unclosed target turn `T`, so turnless pre-turn
+            // silent Watch messages immediately before `turn/start(T)` are never skipped.
+            phase = 'pre-turn'
+          } else if (ev.data.turn < turn) {
+            if (sawCleanTrigger) break
+            clearedTargetTurn = true
+            phase = 'earlier'
+          } else {
+            // Crossing `turn/start(T' > turn)` exits a later completed turn `T'`: reset
+            // `sawAnyTurnEnd` so turnless events inside an earlier unclosed turn `T`
+            // (between `turn/start(T)` and `turn/start(T')`) are evaluated independently
+            // of `T'`'s `turn/end(T')`.
+            sawAnyTurnEnd = false
+          }
+          seenUntrustedInUnclosedTail = false
+          seenCleanInUnclosedTail = false
+          continue
+        }
+        if (phase === 'in-turn' || phase === 'earlier') {
+          // Do not stop at `turn/start`: continue into `pre-turn` to inspect any unconsumed
+          // silent Watch event appended while the session was idle before this turn opened.
+          phase = 'pre-turn'
+          continue
+        }
+        // Already in `pre-turn` and hit an older `turn/start` with no intervening `turn/end`.
+        if (sawCleanTrigger) break
+        clearedTargetTurn = true
+        phase = 'earlier'
+        continue
+      }
+      // Inside `pre-turn`, an event belonging to an earlier unclosed turn (explicit smaller
+      // `data.turn < turn`, or an `assistant/message` which can only occur inside a turn body
+      // and never in an idle pre-turn inbox) marks the boundary out of `pre-turn`.
+      if (phase === 'pre-turn' && (
+        (explicitTurn && Number.isInteger(ev.data?.turn) && ev.data.turn < turn)
+        || ev.type === 'assistant/message'
+      )) {
+        if (sawCleanTrigger) break
+        clearedTargetTurn = true
+        phase = 'earlier'
+        if (resetFloor !== undefined
+          && ((Number.isInteger(resetFloor.seq) && Number.isInteger(ev.seq) && ev.seq <= resetFloor.seq)
+            || (Number.isInteger(resetFloor.tailLen) && i < resetFloor.tailLen))) {
+          break
+        }
+      }
+      // While seeking backwards across an unclosed gap below a later `turn/start(T' > turn)`,
+      // crossing an `assistant/message` means we entered the body of an earlier unclosed turn,
+      // so any clean trigger seen AFTER that `assistant/message` belonged to `T'`'s pre-turn
+      // inbox and must not count as a clean trigger for the earlier unclosed turn.
+      if (phase === 'seeking' && !sawAnyTurnEnd && ev.type === 'assistant/message') {
+        seenCleanInUnclosedTail = false
+      }
+      if (ev.type === 'user/message') {
+        const src = ev.data?.source
+        if (isUntrustedEventSource(src)) {
+          if (phase !== 'seeking' || ev.data?.turn === turn) return true
+          if (!sawAnyTurnEnd) seenUntrustedInUnclosedTail = true
+        } else if (isCleanTurnTrigger(src, ev.data?.content)) {
+          if (phase !== 'seeking' || ev.data?.turn === turn) {
+            sawCleanTrigger = true
+          } else if (!sawAnyTurnEnd) {
+            seenCleanInUnclosedTail = true
+          }
+        }
+      }
+    }
+    return truncated
+  }
+  const isSessionTurnTainted = (sessionId, turn, room) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return false
+    const resolvedTurn = Number.isInteger(turn)
+      ? turn
+      : (sessionOpenTurn.get(sessionId) ?? rt.live?.get?.(sessionId)?.turn)
+    if (Number.isInteger(resolvedTurn) && taintedSessionTurns.get(sessionId)?.has(resolvedTurn) === true) {
+      return true
+    }
+    const pendingState = pendingUntrustedWatchState(sessionId, room)
+    if (pendingState === 'tainted') return true
+    if (pendingState === 'reset') return false
+    if (Number.isInteger(resolvedTurn) && sessionCleanObservedTurns.get(sessionId)?.has(resolvedTurn) === true) {
+      return false
+    }
+    return sessionSnapshotHasUntrustedEvent(sessionId, resolvedTurn)
+  }
+  const isSessionActiveTurnTainted = (sessionId, room) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return false
+    const openTurn = sessionOpenTurn.get(sessionId)
+    const liveTurn = rt.live?.get?.(sessionId)?.turn
+    const activeTurn = Number.isInteger(openTurn)
+      ? openTurn
+      : (Number.isInteger(liveTurn) && liveTurn >= 0 ? liveTurn : undefined)
+    if (activeTurn !== undefined && taintedSessionTurns.get(sessionId)?.has(activeTurn) === true) {
+      return true
+    }
+    const pendingState = pendingUntrustedWatchState(sessionId, room)
+    if (pendingState === 'tainted') return true
+    if (pendingState === 'reset') return false
+    if (activeTurn === undefined) return false
+    if (sessionCleanObservedTurns.get(sessionId)?.has(activeTurn) === true) return false
+    return sessionSnapshotHasUntrustedEvent(sessionId, activeTurn)
+  }
+
   // Read-only observation point for tests: it only reads the keys already in the table, never
   // takes part in a write, and scopes itself to one room through the `bookOf` prefix above.
   rt.lineWriteKeysOf = roomId => [...lineWrites.keys()].filter(key => String(key).startsWith(`${bookOf(roomId)}:`))
   const appendLine = (room, line, references, options) => {
     ensureRoomLog(room)
+    if (Object.hasOwn(line, 'trustResolved')) {
+      const { trustResolved: _ignored, ...rest } = line
+      line = rest
+    }
+    if (options?.trustResolved !== true && line.kind === undefined && line.botId !== undefined && line.trust === undefined) {
+      const memberSid = room.sessions?.[line.botId]
+      if (isSessionActiveTurnTainted(memberSid, room)) {
+        line = { ...line, trust: 'external_untrusted' }
+      }
+    }
     if (lineOverflow(line) !== undefined) line = { ...line, overflow: true }
     const projected = projectRoomLine(room, line, { storage: true })
     if (projected !== line) line = { ...projected, eventSeq: undefined }
@@ -823,7 +1220,7 @@ export function install(rt) {
         hintUnwokenMentions(room, sender, line.text, { route: line.route, externalPost: options?.externalPost }, { called: options?.called })
       }
     }
-    if (line.kind === undefined && typeof line.text === 'string') {
+    if (line.kind === undefined && line.eventSource !== true && line.event !== true && typeof line.text === 'string') {
       const stored = rt.sessionMentionRefs?.(line.eventSession ?? rt.sessionOfRoom(room), line.eventSeq)
       const bots = line.botId === undefined ? room.members.map(rt.botOf).filter(Boolean) : Object.values(rt.state.bots)
       const text = line.botId === undefined ? line.text : stripToolCallTags(line.text)
@@ -924,7 +1321,7 @@ export function install(rt) {
     const time = record.time
     if (record.kind === undefined) {
       const mentions = record.mentionRefs === undefined ? {} : { mentionRefs: record.mentionRefs }
-      if (record.eventSource === true) {
+      if (record.eventSource === true || record.event === true) {
         return {
           kind: 'event',
           role: 'event',
@@ -1431,6 +1828,11 @@ export function install(rt) {
           for (const key of record.userIdentities) idx.modernIdentityKeys.add(key)
         } else if (typeof record.anchor === 'string' && record.anchor !== '') {
           idx.modernAnchors.add(record.anchor)
+          if (Array.isArray(record.anchors)) {
+            for (const a of record.anchors) {
+              if (typeof a === 'string' && a !== '') idx.modernAnchors.add(a)
+            }
+          }
         } else if (record.to >= record.from) {
           state.rawLegacyIntervals.push([record.from, record.to])
           state.legacyIntervalsDirty = true
@@ -5496,7 +5898,7 @@ export function install(rt) {
       if ((post.dedupDuplicateIds ?? []).includes(botId)) return false
       const members = membersOf(room)
       let opened
-      if (post.botId === undefined) {
+      if (post.botId === undefined && post.eventSource !== true) {
         const invite = resolveUserInvite({ members, adminId: room.admin, mode: room.mode, mentions: mentionsIn(String(post.text ?? ''), members) })
         opened = { speakers: addressedMembers(invite, members), kind: 'invite' }
       } else {
@@ -5946,6 +6348,7 @@ export function install(rt) {
       ? round
       : runningRound(room.id)
     const carrier = rt.botOf(wake.results.at(-1)?.botId ?? unreadResults.at(-1)?.senderBotId) ?? member
+    const resTrust = wakeResultTrust(room, wake, { logged: wake.results.at(-1)?.seq })
     const pendingPost = {
       botId: carrier.id,
       name: carrier.name,
@@ -5961,11 +6364,13 @@ export function install(rt) {
       throughSeq: maxSeq,
       resumeWorkId: latest.workId,
       resumeBy: latest.meta?.callerBotId,
+      ...(resTrust ? { trust: resTrust } : {}),
     }
     if (activeRound !== undefined && !activeRound.closed && !activeRound.abort?.signal.aborted) {
       callIn(activeRound, [member], finishedNote(wake.names), undefined, {
         resumeWorkId: latest.workId,
         resumeBy: latest.meta?.callerBotId,
+        ...(resTrust ? { trust: resTrust } : {}),
       })
       giveResults(activeRound, member.id, wake, latest.workId, maxSeq)
       const attached = attachResultWake(activeRound, member.id, {
@@ -5985,6 +6390,7 @@ export function install(rt) {
       throughSeq: maxSeq,
       resumeWorkId: latest.workId,
       resumeBy: latest.meta?.callerBotId,
+      ...(resTrust ? { trust: resTrust } : {}),
     }).catch((err) => {
       if (!err?.delivered) releaseSynthesisWake(latest.workId, maxSeq)
       rt.warn('ds-bot: waking group parent %s with unread child results failed: %s', latest.workId, err)
@@ -6370,10 +6776,11 @@ export function install(rt) {
             return { wokenCount: 0, usedFirstPost: false }
           }
         }
+        const resTrust = wakeResultTrust(room, wake, { logged: Number.isInteger(seq) ? seq : undefined })
         expandScopedReports(room.id, member?.id ?? work.botId, [caller])
         callIn(round, [caller], finishedNote(wake.names), undefined, isNestedUpstream
-          ? { resumeWorkId: parentWorkId, resumeBy: parentWork.meta?.callerBotId }
-          : { resultOnly: true })
+          ? { resumeWorkId: parentWorkId, resumeBy: parentWork.meta?.callerBotId, ...(resTrust ? { trust: resTrust } : {}) }
+          : { resultOnly: true, ...(resTrust ? { trust: resTrust } : {}) })
         giveResults(round, caller.id, wake, isNestedUpstream ? parentWorkId : undefined, wakeSeq)
         attachResultWake(round, caller.id, {
           resultWorkId: !isNestedUpstream ? parentWorkId : undefined,
@@ -6390,6 +6797,7 @@ export function install(rt) {
             route: roomResult(caller.id, parentWorkId),
             parentWorkId,
             wakeSnapshot: wake,
+            ...(resTrust ? { trust: resTrust } : {}),
             ...(isNestedUpstream && wakeSeq > 0 ? { throughSeq: wakeSeq } : {}),
             ...(isNestedUpstream ? { resumeWorkId: parentWorkId, resumeBy: parentWork.meta?.callerBotId } : { resultOnly: true }),
           },
@@ -6434,11 +6842,12 @@ export function install(rt) {
       }
     }
 
+    const resTrust = wakeResultTrust(room, wake, { logged: Number.isInteger(seq) ? seq : undefined })
     if (inRound) {
       expandScopedReports(room.id, member?.id ?? work.botId, [caller])
       callIn(round, [caller], finishedNote(wake.names), undefined, isNestedUpstream
-        ? { resumeWorkId: parentWorkId, resumeBy: parentWork.meta?.callerBotId }
-        : { resultOnly: true })
+        ? { resumeWorkId: parentWorkId, resumeBy: parentWork.meta?.callerBotId, ...(resTrust ? { trust: resTrust } : {}) }
+        : { resultOnly: true, ...(resTrust ? { trust: resTrust } : {}) })
       giveResults(round, caller.id, wake, isNestedUpstream ? parentWorkId : undefined, wakeSeq)
       attachResultWake(round, caller.id, {
         resultWorkId: !isNestedUpstream ? parentWorkId : undefined,
@@ -6455,6 +6864,7 @@ export function install(rt) {
           route: roomResult(caller.id, parentWorkId),
           parentWorkId,
           wakeSnapshot: wake,
+          ...(resTrust ? { trust: resTrust } : {}),
           ...(isNestedUpstream && wakeSeq > 0 ? { throughSeq: wakeSeq } : {}),
           ...(isNestedUpstream ? { resumeWorkId: parentWorkId, resumeBy: parentWork.meta?.callerBotId } : { resultOnly: true }),
         },
@@ -6478,6 +6888,7 @@ export function install(rt) {
       route: roomResult(caller.id, parentWorkId),
       parentWorkId,
       wakeSnapshot: wake,
+      ...(resTrust ? { trust: resTrust } : {}),
       ...(isNestedUpstream && wakeSeq > 0 ? { throughSeq: wakeSeq } : {}),
       ...(isNestedUpstream ? { resumeWorkId: parentWorkId, resumeBy: parentWork.meta?.callerBotId } : { resultOnly: true }),
     }
@@ -6625,6 +7036,9 @@ export function install(rt) {
     const status = deliveryStatus?.status
     // Adopt queued or running work first. Only a non-live turn can be replaced by its saved answer.
     if (status === 'queued' || status === 'running') return false
+    const recoveredTurn = Number.isInteger(deliveryStatus?.turn) ? deliveryStatus.turn : work?.activeTurn
+    const recoveredTrust = isSessionTurnTainted(sessionId, recoveredTurn, room) ? 'external_untrusted' : undefined
+    const recoveredTrustExtra = recoveredTrust ? { trust: recoveredTrust } : {}
     const canResume = status === undefined || status === 'not_found' || status === 'completed'
       || status === 'yielded' || (status === 'aborted' && deliveryStatus.consumed === true)
     if (canResume) {
@@ -6634,7 +7048,7 @@ export function install(rt) {
       if (consumedAnswer) handle.ackInboxSeq(work.workId, answer.seq)
       if (asking || (answer !== undefined && !consumedAnswer)) {
         const progress = stripOwnName(member.name, stripReasoning(String(deliveryStatus?.assistantText ?? '').trim()))
-        if (progress && !isPass(progress)) say(room, { who: member.name, botId: member.id, text: progress, route: roomVisible() })
+        if (progress && !isPass(progress)) say(room, { who: member.name, botId: member.id, text: progress, route: roomVisible(), ...recoveredTrustExtra }, undefined, { trustResolved: true })
         if (asking) handle.parkWaiting(work.workId)
         else {
           wokenThisPass?.add(work.workId)
@@ -6663,7 +7077,7 @@ export function install(rt) {
     if (deliveryStatus?.status === 'completed' && unreadResults.length > 0) {
       const recoveredText = stripOwnName(member.name, stripReasoning(String(deliveryStatus.assistantText ?? '').trim()))
       if (recoveredText && !isPass(recoveredText)) {
-        say(room, { who: member.name, botId: member.id, text: recoveredText, route: roomVisible() })
+        say(room, { who: member.name, botId: member.id, text: recoveredText, route: roomVisible(), ...recoveredTrustExtra }, undefined, { trustResolved: true })
       }
       wokenThisPass?.add(work.workId)
       await resumeParentWithUnreadResults(room, member, work, { unreadResults })
@@ -6672,7 +7086,7 @@ export function install(rt) {
     if (deliveryStatus?.status === 'completed') {
       const recoveredText = stripOwnName(member.name, stripReasoning(String(deliveryStatus.assistantText ?? '').trim()))
       const record = recoveredText && !isPass(recoveredText)
-        ? say(room, { who: member.name, botId: member.id, text: recoveredText })
+        ? say(room, { who: member.name, botId: member.id, text: recoveredText, ...recoveredTrustExtra }, undefined, { trustResolved: true })
         : undefined
       const res = await settleRoomCallWork(room, work.workId, 'done', {
         member,
@@ -6811,13 +7225,14 @@ export function install(rt) {
           return
         }
         const recoveredText = stripOwnName(member.name, lastText)
+        const adoptedTrust = isSessionTurnTainted(sessionId, matchedTurn, room) ? 'external_untrusted' : undefined
         const hasPendingChild = hasPendingChildWork(work.workId)
           || handle.listWaits({ workId: work.workId, status: 'open' }).length > 0
         if (hasPendingChild) {
           // Adopted member delegated nested child work or opened a wait during this turn:
           // record any visible progress text, park the work in `waiting`, and NEVER settle `done` early.
           if (recoveredText && !isPass(recoveredText)) {
-            say(room, { who: member.name, botId: member.id, text: recoveredText, route: roomVisible() })
+            say(room, { who: member.name, botId: member.id, text: recoveredText, route: roomVisible(), ...(adoptedTrust ? { trust: adoptedTrust } : {}) }, undefined, { trustResolved: true })
           }
           handle.parkWaiting?.(work.workId)
           return
@@ -6827,14 +7242,14 @@ export function install(rt) {
           // Fast child(ren) already settled while this adopted turn was still running:
           // record visible progress and wake this parent for its synthesis turn instead of settling `done`!
           if (recoveredText && !isPass(recoveredText)) {
-            say(room, { who: member.name, botId: member.id, text: recoveredText, route: roomVisible() })
+            say(room, { who: member.name, botId: member.id, text: recoveredText, route: roomVisible(), ...(adoptedTrust ? { trust: adoptedTrust } : {}) }, undefined, { trustResolved: true })
           }
           void resumeParentWithUnreadResults(room, member, work, { unreadResults })
             .catch(err => rt.warn?.('ds-bot: resuming adopted room work %s with fast child results failed: %s', work.workId, err))
           return
         }
         const record = recoveredText && !isPass(recoveredText)
-          ? say(room, { who: member.name, botId: member.id, text: recoveredText })
+          ? say(room, { who: member.name, botId: member.id, text: recoveredText, ...(adoptedTrust ? { trust: adoptedTrust } : {}) }, undefined, { trustResolved: true })
           : undefined
         void settleRoomCallWork(room, work.workId, 'done', {
           member,
@@ -7319,8 +7734,8 @@ export function install(rt) {
   // read `postedSeq` straight away), because this is the member-prompt path: the line must be
   // in `room.log` for the next member's prompt even if the book later refuses it. Only the
   // three gated paths below wait for the write before drawing.
-  const postInRound = (room, member, text, duration, claims, changes, route = roomVisible(), files = [], called) => {
-    say(room, { who: member.name, botId: member.id, text, route, ...(duration === undefined ? {} : { duration }), ...(claims === undefined ? {} : { claims }), ...(changes === undefined ? {} : { changes }), ...(files.length > 0 ? { presented: files } : {}) }, undefined, { called })
+  const postInRound = (room, member, text, duration, claims, changes, route = roomVisible(), files = [], called, extra) => {
+    say(room, { who: member.name, botId: member.id, text, route, ...(duration === undefined ? {} : { duration }), ...(claims === undefined ? {} : { claims }), ...(changes === undefined ? {} : { changes }), ...(files.length > 0 ? { presented: files } : {}), ...(extra?.trust ? { trust: extra.trust } : {}) }, undefined, { called, ...(extra?.trustResolved === true ? { trustResolved: true } : {}) })
     saveSoon()
     return room.seq
   }
@@ -7581,6 +7996,8 @@ export function install(rt) {
           ...(slot.workId ? { work: slot.workId, batchKey: slot.workId } : {}),
           ...(slot.resumedUpstream ? { resumedUpstream: true } : {}),
           ...(slot.userOriginated ? { userOriginated: true } : {}),
+          ...(slot.via !== undefined ? { via: slot.via } : {}),
+          ...(slot.trust ? { trust: slot.trust } : {}),
           ...(ledgerDispatchSeqs.length > 0 ? { ledgerDispatchSeqs } : {}),
           ...(roomMessageIdentities.length > 0 ? { roomMessageIdentities } : {}),
           onFlushSettled: ({ ok }) => {
@@ -7892,6 +8309,8 @@ export function install(rt) {
     externalInvite = false,
     dedupExcludeExchangeId,
     userOriginated = false,
+    via,
+    trust,
     ledgerDispatchSeq,
   } = {}) {
     if (Number.isInteger(ledgerDispatchSeq)) {
@@ -7974,7 +8393,14 @@ export function install(rt) {
         }
       }
       slot.batch = round.batches
+      // Untrusted posts are isolated into their own rounds by `splitRoundBatch` and
+      // `joinRound`; when two calls genuinely coalesce into one unstarted `waiting` slot
+      // inside the same round, the member will read both posts together in one prompt, so
+      // `slot.via` and `slot.trust` remain monotonic (never stripping taint while the
+      // earlier untrusted post is still unread in the same turn).
       if (userOriginated === true) slot.userOriginated = true
+      if (via !== undefined) slot.via = via
+      if (trust) slot.trust = trust
       if (Number.isInteger(ledgerDispatchSeq)) {
         slot.ledgerDispatchSeqs ??= new Set()
         slot.ledgerDispatchSeqs.add(ledgerDispatchSeq)
@@ -8167,10 +8593,10 @@ export function install(rt) {
 
   const postHasReferences = post => (post?.references?.length ?? 0) > 0
   const postHasImages = post => (post?.images?.length ?? 0) > 0 || (post?.record?.images?.length ?? 0) > 0
-  const postRequiresIsolatedRound = post => postHasReferences(post) || postHasImages(post)
+  const postRequiresIsolatedRound = post => postHasReferences(post) || postHasImages(post) || post?.eventSource === true || isUntrustedRoomPost(post)
   const roundHasReferences = round => (round?.references?.length ?? 0) > 0 || round?.hasReferences === true
   const roundHasImages = round => round?.hasImages === true
-  const canRoundAdmitNewUserLine = round => !round?.kickoff && !roundHasReferences(round) && !roundHasImages(round)
+  const canRoundAdmitNewUserLine = round => !round?.kickoff && !round?.eventSource && !round?.untrusted && !roundHasReferences(round) && !roundHasImages(round)
   const splitRoundBatch = (queued) => {
     const list = Array.isArray(queued) ? queued : []
     if (list.length <= 1 || !list.some(postRequiresIsolatedRound)) return { batch: list, rest: [] }
@@ -8353,6 +8779,8 @@ export function install(rt) {
             ordered: invite.ordered === true,
             inviteText: line.text ?? '',
             userOriginated: true,
+            ...(line.via !== undefined ? { via: line.via } : {}),
+            ...(roomPostTrust(line) ? { trust: 'external_untrusted' } : {}),
             ...(Number.isInteger(activeRecord?.seq) ? { ledgerDispatchSeq: activeRecord.seq } : {}),
           })
         } finally {
@@ -8503,7 +8931,9 @@ export function install(rt) {
           ? roomVisible()
           : classifyBotGroupSpeech({ resultRef: slot.resultRef, activeCallId: slot.workId, askedBy: slot.by })
         const claims = body !== '' && completedSession ? claimsOf(completedSession, body, worked, (slot.explicitCalls?.size ?? 0) > 0) : undefined
-        const seq = postInRound(room, member, body, Date.now() - startedAt, claims, changes, route, presented, slot.explicitCalls)
+        const sid = completedSession?.id ?? room.sessions?.[member.id] ?? session.id
+        const turnTrust = isSessionTurnTainted(sid, finishedTurn, room) ? 'external_untrusted' : undefined
+        const seq = postInRound(room, member, body, Date.now() - startedAt, claims, changes, route, presented, slot.explicitCalls, { ...(turnTrust ? { trust: turnTrust } : {}), trustResolved: true })
         posted.push(seq)
         if (!interim) externalResultSeq = seq
       }
@@ -8608,7 +9038,8 @@ export function install(rt) {
     } else if (reply?.answer) {
       const answerText = typeof reply.text === 'string' && !isPass(reply.text) ? reply.text : ''
       if (answerText !== '' || files.length > 0) {
-        posted.push(postInRound(room, member, answerText, Date.now() - startedAt, undefined, changes, roomVisible(), files, slot.explicitCalls))
+        const turnTrust = isSessionTurnTainted(activeSid, finishedTurn, room) ? 'external_untrusted' : undefined
+        posted.push(postInRound(room, member, answerText, Date.now() - startedAt, undefined, changes, roomVisible(), files, slot.explicitCalls, { ...(turnTrust ? { trust: turnTrust } : {}), trustResolved: true }))
       }
       slot.status = 'waiting-answer'
     } else if (reply?.approval) {
@@ -9003,6 +9434,7 @@ export function install(rt) {
       if (kind === 'call') clearPendingChildRelay(extra.parentWorkId ?? extra.parentBatchKey, extra.exchangeId)
       return admissionDuplicateIds !== undefined && admissionDuplicateIds.size > 0 ? 'duplicate' : false
     }
+    const postTrust = roomPostTrust(post)
     if (kind === 'result') {
       const resultWorkId = extra.parentWorkId ?? extra.batch ?? extra.route?.callId ?? extra.route?.batch
       const resultWork = resultWorkId ? db()?.getWork(resultWorkId) : undefined
@@ -9014,17 +9446,19 @@ export function install(rt) {
       const resumeBy = extra.resumeBy ?? (isNested ? resultWork?.meta?.callerBotId : undefined)
       const wake = extra.wakeSnapshot ?? wakeSnapshotOfParent(resultWorkId)
       const note = wake ? finishedNote(wake.names) : (extra.done ? `${sender.name} finished the work you asked for` : undefined)
+      const resTrust = wakeResultTrust(room, wake, post)
       let scheduled = false
       for (const peer of speakers) {
         callIn(round, [peer], note, undefined, resumeWorkId !== undefined
-          ? { ordered, resumeWorkId, resumeBy, activitySeq: extra.logged }
-          : { ordered, resultOnly: true, activitySeq: extra.logged })
+          ? { ordered, resumeWorkId, resumeBy, activitySeq: extra.logged, ...(resTrust ? { trust: resTrust } : {}) }
+          : { ordered, resultOnly: true, activitySeq: extra.logged, ...(resTrust ? { trust: resTrust } : {}) })
         if (wake !== undefined) giveResults(round, peer.id, wake, resumeWorkId, extra.throughSeq)
         if (attachResultWake(round, peer.id, {
           resultWorkId: !isNested ? resultWorkId : undefined,
           workId: resumeWorkId,
           pendingPost: {
             ...post,
+            ...(resTrust ? { trust: resTrust } : {}),
             askedBy: peer.id,
             route: roomResult(peer.id, resultWorkId),
             ...(typeof extra.logged === 'number' ? { logged: extra.logged } : {}),
@@ -9050,6 +9484,7 @@ export function install(rt) {
         goalText: text,
         activitySeq: extra.logged,
         dedupExcludeExchangeId: extra.exchangeId,
+        ...(postTrust ? { trust: postTrust } : {}),
       })
       // The relay resolved — after `callIn`'s transaction committed any real children, so
       // the orphan re-check can never beat child creation. Idempotent with the cold path.
@@ -9082,7 +9517,7 @@ export function install(rt) {
     // `by` is undefined for an invite even though a Bot posted it: no `openRoomCall` work
     // opens, so the invite registers its input for reverse-direction dedup instead — with
     // the poster's identity, so a private Bot's invite matches only for the poster.
-    callIn(round, admittedSpeakers, `${sender.name} invited you to reply`, undefined, { ordered, inviteText: extra.fullText ?? text, invitePosterId: sender.id, activitySeq: extra.logged, externalInvite: namedExternalPost(extra) })
+    callIn(round, admittedSpeakers, `${sender.name} invited you to reply`, undefined, { ordered, inviteText: extra.fullText ?? text, invitePosterId: sender.id, activitySeq: extra.logged, externalInvite: namedExternalPost(extra), ...(postTrust ? { trust: postTrust } : {}) })
     if (rt.isAdminOf(room, sender.id)) for (const peer of admittedSpeakers) rt.goalTaskWorking?.(room.id, peer.id)
     expandScopedReports(room.id, sender.id, admittedSpeakers)
     if (extra.reportBack) trackScopedReport(room, sender, extra, admittedSpeakers.map(peer => peer.id))
@@ -9171,7 +9606,14 @@ export function install(rt) {
         }
         continue
       }
-      const own = !canRoundAdmitNewUserLine(round) || post.kickoff || post.goal !== undefined || post.images !== undefined || postHasReferences(post) || hasBlockingPendingLedgerHead(room, [post])
+      const own = !canRoundAdmitNewUserLine(round)
+        || post.kickoff
+        || post.goal !== undefined
+        || post.eventSource === true
+        || isUntrustedRoomPost(post)
+        || post.images !== undefined
+        || postHasReferences(post)
+        || hasBlockingPendingLedgerHead(room, [post])
       if (own) {
         // Back into a scanned queue: leave the in-flight lane before the transfer, so the
         // post is never double-counted (or invisible) while it moves.
@@ -9188,7 +9630,7 @@ export function install(rt) {
           loggedSeq = say(room, { who: sender.name, botId: sender.id, kind: post.done ? 'done' : post.stopped ? 'stopped' : post.again ? 'cut' : 'resumed', text: '', ...(post.changes === undefined ? {} : { changes: post.changes }) })?.seq
         } else {
           const presented = presentedFiles(post.presented)
-          loggedSeq = say(room, { who: sender.name, botId: sender.id, text, exchangeId: post.exchangeId, ...(post.route ? { route: post.route } : {}), ...(post.files === undefined ? {} : { files: post.files }), ...(post.externalPost === true && post.fullText !== undefined ? { overflow: true } : {}), ...(presented.length > 0 ? { presented } : {}), ...(post.claims === undefined ? {} : { claims: post.claims }), ...(post.changes === undefined ? {} : { changes: post.changes }), ...(post.duration === undefined ? {} : { duration: post.duration }), session: true, ...(post.late !== true && post.progress !== true ? { openingPost: true } : {}) }, undefined, { externalPost: post.externalPost === true })?.seq
+          loggedSeq = say(room, { who: sender.name, botId: sender.id, text, exchangeId: post.exchangeId, ...(post.route ? { route: post.route } : {}), ...(post.trust ? { trust: post.trust } : {}), ...(post.files === undefined ? {} : { files: post.files }), ...(post.externalPost === true && post.fullText !== undefined ? { overflow: true } : {}), ...(presented.length > 0 ? { presented } : {}), ...(post.claims === undefined ? {} : { claims: post.claims }), ...(post.changes === undefined ? {} : { changes: post.changes }), ...(post.duration === undefined ? {} : { duration: post.duration }), session: true, ...(post.late !== true && post.progress !== true ? { openingPost: true } : {}) }, undefined, { externalPost: post.externalPost === true, ...(post.trustResolved === true ? { trustResolved: true } : {}) })?.seq
         }
         const postWithSeq = typeof loggedSeq === 'number' ? { ...post, logged: loggedSeq } : post
         if (namedExternalPost(postWithSeq) && Number.isInteger(loggedSeq)) {
@@ -9231,6 +9673,8 @@ export function install(rt) {
         ordered: invite.ordered === true,
         inviteText: post.text ?? '',
         userOriginated: true,
+        ...(post.via !== undefined ? { via: post.via } : {}),
+        ...(roomPostTrust(post) ? { trust: 'external_untrusted' } : {}),
         ...(pendingNativeLedger !== undefined ? { ledgerDispatchSeq: pendingNativeLedger.seq } : {}),
         activitySeq: record?.seq,
       })
@@ -9331,6 +9775,108 @@ export function install(rt) {
   const presented = new Map()
   const presentedKey = (roomId, botId) => `${roomId}/${botId}`
   ctx.on('session/event', (session, event) => {
+    const sid = session?.id
+    if (typeof sid === 'string' && sid !== '') {
+      if (event?.type === 'turn/start' && Number.isInteger(event.data?.turn)) {
+        const startedTurn = event.data.turn
+        setBoundedSessionMap(sessionOpenTurn, sid, startedTurn)
+        const pending = sessionUntrustedContext.get(sid)
+        if (pending !== undefined) {
+          if (pending.consumed !== true) {
+            // Carry any unconsumed idle silent Watch injection onto the turn that now opens to
+            // consume it — even when that turn is triggered by a trusted owner message.
+            recordTaintedSessionTurn(sid, startedTurn)
+            pending.consumed = true
+            pending.consumingTurn = startedTurn
+            pending.bumpRoomSeqOnEnd = true
+          } else if (pending.consumingTurn !== undefined && pending.consumingTurn !== startedTurn) {
+            // A previous consuming turn ended abnormally without `turn/end`; unlock owner reset
+            // for this new turn without bumping `roomSeq` past this turn's own owner trigger.
+            pending.consumingTurn = undefined
+            pending.bumpRoomSeqOnEnd = false
+          }
+        }
+        const owner = rt.groupOwners.get(sid)
+        const ownerRoom = owner ? rt.roomOf?.(owner.roomId) : undefined
+        const pendingState = pendingUntrustedWatchState(sid, ownerRoom)
+        if (pendingState === 'tainted' && ownerRoom !== undefined) {
+          // A non-initial turn started on this group session while Watch taint was still
+          // unreset (e.g., background subagent/job/retry wake before any owner reset in
+          // `room.log`): pin taint onto this turn until its own `turn/end` so a concurrent
+          // owner message arriving mid-turn cannot strip taint from this in-flight turn.
+          recordTaintedSessionTurn(sid, startedTurn)
+          const activePending = sessionUntrustedContext.get(sid)
+          if (activePending !== undefined) {
+            activePending.consumed = true
+            activePending.consumingTurn = startedTurn
+          }
+        } else if (pendingState !== 'tainted' && taintedSessionTurns.get(sid)?.has(startedTurn) !== true) {
+          if (pendingState === 'reset') {
+            recordCleanObservedTurn(sid, startedTurn)
+          } else if (sessionSnapshotHasUntrustedEvent(sid, startedTurn)) {
+            recordTaintedSessionTurn(sid, startedTurn)
+          } else {
+            recordCleanObservedTurn(sid, startedTurn)
+          }
+        }
+      } else if (event?.type === 'turn/end' && Number.isInteger(event.data?.turn)) {
+        const endedTurn = event.data.turn
+        if (sessionOpenTurn.get(sid) === endedTurn) sessionOpenTurn.delete(sid)
+        const pending = sessionUntrustedContext.get(sid)
+        if (pending !== undefined && pending.consumingTurn === endedTurn) {
+          pending.consumingTurn = undefined
+          if (pending.bumpRoomSeqOnEnd === true) {
+            pending.bumpRoomSeqOnEnd = false
+            const owner = rt.groupOwners.get(sid)
+            const ownerRoom = owner ? rt.roomOf?.(owner.roomId) : undefined
+            if (ownerRoom && Number.isInteger(ownerRoom.seq)) {
+              pending.roomSeq = Math.max(pending.roomSeq, ownerRoom.seq)
+            }
+          }
+        }
+      } else if (event?.type === 'user/message') {
+        if (isUntrustedEventSource(event.data?.source)) {
+          const openTurn = Number.isInteger(event.data?.turn)
+            ? event.data.turn
+            : sessionOpenTurn.get(sid)
+          if (Number.isInteger(openTurn)) recordTaintedSessionTurn(sid, openTurn)
+          const owner = rt.groupOwners.get(sid)
+          const ownerRoom = owner ? rt.roomOf?.(owner.roomId) : undefined
+          setBoundedSessionMap(sessionUntrustedContext, sid, {
+            consumed: Number.isInteger(openTurn),
+            consumingTurn: Number.isInteger(openTurn) ? openTurn : undefined,
+            bumpRoomSeqOnEnd: true,
+            roomId: owner?.roomId,
+            roomSeq: ownerRoom?.seq ?? 0,
+            watchEventSeq: Number.isInteger(event?.seq) ? event.seq : undefined,
+            watchTailLen: sessionEventLength(session ?? liveSessionOf(sid)),
+          })
+        } else if (isTrustedOwnerSessionMessage(event.data?.source, event.data?.content)) {
+          const pending = sessionUntrustedContext.get(sid)
+          if (pending !== undefined) {
+            const msgTurn = Number.isInteger(event.data?.turn)
+              ? event.data.turn
+              : sessionOpenTurn.get(sid)
+            if (pending.consumed !== true) {
+              // Owner message arrived after an unconsumed idle Watch injection: if this event
+              // already carries a turn number, bind taint to that turn immediately; otherwise
+              // keep `pending` intact until `turn/start` binds it.
+              if (Number.isInteger(msgTurn)) {
+                recordTaintedSessionTurn(sid, msgTurn)
+                pending.consumed = true
+                pending.consumingTurn = msgTurn
+                pending.bumpRoomSeqOnEnd = true
+              }
+            } else if (pending.consumingTurn === undefined
+              && !(Number.isInteger(msgTurn) && taintedSessionTurns.get(sid)?.has(msgTurn) === true)) {
+              // The tainted turn has already completed; this fresh trusted owner turn is clean.
+              recordWatchResetFloor(sid, pending)
+              sessionUntrustedContext.delete(sid)
+            }
+          }
+        }
+      }
+    }
     if (event?.type !== 'deliverables/presented') return
     const owner = rt.groupOwners.get(session?.id)
     if (owner === undefined) return
@@ -9384,9 +9930,27 @@ export function install(rt) {
 
   function startRound(room, queued, agent, key = randomUUID(), anchor) {
     const { batch, rest } = splitRoundBatch(queued)
-    if (rest.length > 0) {
-      laterPosts.set(room.id, [...rest, ...(laterPosts.get(room.id) ?? [])])
+    // When `splitRoundBatch` defers posts from a shared async relay anchor into `laterPosts`,
+    // carry `anchor` onto the final deferred post instead of marking the anchor completed by
+    // this partial round — otherwise a crash between rounds strands the deferred user message.
+    const deferredRest = rest.length > 0 && typeof anchor === 'string' && anchor !== ''
+      ? [...rest.slice(0, -1), { ...rest[rest.length - 1], _relayAnchor: anchor }]
+      : rest
+    if (deferredRest.length > 0) {
+      laterPosts.set(room.id, [...deferredRest, ...(laterPosts.get(room.id) ?? [])])
     }
+    const completedAnchors = new Set()
+    for (const post of batch) {
+      if (typeof post?._relayAnchor === 'string' && post._relayAnchor !== '') {
+        completedAnchors.add(post._relayAnchor)
+        delete post._relayAnchor
+      }
+    }
+    if (deferredRest.length === 0 && typeof anchor === 'string' && anchor !== '') {
+      completedAnchors.add(anchor)
+    }
+    const anchorList = [...completedAnchors]
+    const roundAnchor = anchorList[0]
     const controller = new AbortController()
     const holder = {
       roomId: room.id,
@@ -9395,13 +9959,16 @@ export function install(rt) {
       startedAt: Date.now(),
       hasReferences: batch.some(postHasReferences),
       hasImages: batch.some(postHasImages),
+      eventSource: batch.some(post => post?.eventSource === true),
+      untrusted: batch.some(isUntrustedRoomPost),
       abort: controller,
       userIdentities: new Set(
         batch
           .filter(post => post?.botId === undefined && post?.kickoff !== true)
           .flatMap(post => roomIdentityKeysOf({ inboxId: post?.messageId, rpcId: post?.rpcId })),
       ),
-      ...(anchor !== undefined ? { anchor } : {}),
+      ...(roundAnchor !== undefined ? { anchor: roundAnchor } : {}),
+      ...(anchorList.length > 1 ? { anchors: anchorList } : {}),
     }
     holder.ready = new Promise((resolve) => { holder.settle = resolve })
     trackRoomSessionOwner(room)
@@ -9591,7 +10158,7 @@ export function install(rt) {
         ...(post.duration === undefined ? {} : { duration: post.duration }),
         ...(post.goal === 'draft' ? {} : { session: true }),
         ...(post.botId !== undefined && post.late !== true && post.progress !== true ? { openingPost: true } : {}),
-      }, post.references, { externalPost: post.externalPost === true })
+      }, post.references, { externalPost: post.externalPost === true, ...(post.trustResolved === true ? { trustResolved: true } : {}) })
       post._afterSeq = room.seq + 1
     }
     const escapeRegExp = str => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -9708,6 +10275,8 @@ export function install(rt) {
       goalRevision: room.goal?.revision,
       ...(hasUserPost ? { userMessage: true } : {}),
       ...(kickoff ? { kickoff: true } : {}),
+      ...(posts.some(post => post.eventSource === true) ? { eventSource: true } : {}),
+      ...(posts.some(isUntrustedRoomPost) ? { untrusted: true } : {}),
       ...(goalNudge ? { goalNudge: true } : {}),
       ...(goalResume ? { goalResume: true } : {}),
       ...(stoppedOnly ? { stoppedOnly: true } : {}),
@@ -9814,6 +10383,7 @@ export function install(rt) {
           : post.goal === 'resume' ? 'the user resumed the goal'
           : post.done ? `${post.name ?? 'a member'} finished the work you asked for`
           : undefined
+        const postTrust = roomPostTrust(post)
         if (kind === 'result') {
           const resultWorkId = post.parentWorkId ?? post.batch ?? post.route?.callId ?? post.route?.batch
           const resultWork = resultWorkId ? db()?.getWork(resultWorkId) : undefined
@@ -9825,16 +10395,18 @@ export function install(rt) {
           const resumeBy = post.resumeBy ?? (isNested ? resultWork?.meta?.callerBotId : undefined)
           const wake = post.wakeSnapshot ?? wakeSnapshotOfParent(resultWorkId)
           const note = wake ? finishedNote(wake.names) : postNote
+          const resTrust = wakeResultTrust(room, wake, post)
           for (const member of speakers) {
             callIn(round, [member], note, undefined, resumeWorkId !== undefined
-              ? { ordered, resumeWorkId, resumeBy }
-              : { ordered, resultOnly: true })
+              ? { ordered, resumeWorkId, resumeBy, ...(resTrust ? { trust: resTrust } : {}) }
+              : { ordered, resultOnly: true, ...(resTrust ? { trust: resTrust } : {}) })
             if (wake !== undefined) giveResults(round, member.id, wake, resumeWorkId, post.throughSeq)
             attachResultWake(round, member.id, {
               resultWorkId: !isNested ? resultWorkId : undefined,
               workId: resumeWorkId,
               pendingPost: {
                 ...post,
+                ...(resTrust ? { trust: resTrust } : {}),
                 askedBy: member.id,
                 route: roomResult(member.id, resultWorkId),
                 ...(typeof post.logged === 'number'
@@ -9856,6 +10428,7 @@ export function install(rt) {
             goalText: post.text,
             activitySeq: afterSeq - 1,
             dedupExcludeExchangeId: post.exchangeId,
+            ...(postTrust ? { trust: postTrust } : {}),
           })
           if (relayParentId !== undefined) clearPendingChildRelay(relayParentId, post.exchangeId)
           // Only actually-admitted peers count for goal accounting and scoped reports:
@@ -9873,7 +10446,7 @@ export function install(rt) {
           // own: register the invite's input (text + poster) so private-DM admission dedup
           // sees the execution while it runs — Bot-authored cold-round posts dequeue exactly
           // here, and without registration a repeat private delegation re-ran the task.
-          callIn(round, deduped.speakers, postNote ?? 'new message in the group', undefined, { ordered, inviteText: post.fullText ?? post.text ?? '', invitePosterId: poster.id, activitySeq: afterSeq - 1, externalInvite })
+          callIn(round, deduped.speakers, postNote ?? 'new message in the group', undefined, { ordered, inviteText: post.fullText ?? post.text ?? '', invitePosterId: poster.id, activitySeq: afterSeq - 1, externalInvite, ...(postTrust ? { trust: postTrust } : {}) })
           if (rt.isAdminOf(room, poster.id)) {
             for (const member of deduped.speakers) rt.goalTaskWorking?.(room.id, member.id)
           }
@@ -9901,6 +10474,8 @@ export function install(rt) {
             externalInvite,
             ...(poster !== undefined ? { invitePosterId: poster.id } : {}),
             ...(userPost(post) || post.goal === 'draft' || post.goal === 'resume' ? { userOriginated: true } : {}),
+            ...(post.via !== undefined ? { via: post.via } : {}),
+            ...(postTrust ? { trust: postTrust } : {}),
             ...(Number.isInteger(effectiveLedgerSeq) ? { ledgerDispatchSeq: effectiveLedgerSeq } : {}),
           })
           if (poster !== undefined && rt.isAdminOf(room, poster.id)) {
@@ -10007,6 +10582,7 @@ export function install(rt) {
             from: round.from,
             to: round.to,
             ...(typeof holder?.anchor === 'string' && holder.anchor !== '' ? { anchor: holder.anchor } : {}),
+            ...(Array.isArray(holder?.anchors) && holder.anchors.length > 1 ? { anchors: holder.anchors } : {}),
             userIdentities: roundUserIdentities,
             passed: round.passed,
             failed: round.failed,
@@ -10625,7 +11201,11 @@ export function install(rt) {
     if (entryError !== undefined) throw entryError
     room = liveRoom
     text = rt.redactGroupVault?.(rt.sessionOfRoom(room), text, { storage: true }) ?? text
-    const { imOrigin, callerOrigin, called, externalInviteReply, ...postExtra } = extra
+    const { imOrigin, callerOrigin, called, externalInviteReply, callerSessionId, trustResolved, ...postExtra } = extra
+    if (trustResolved !== true && postExtra.trust === undefined && isSessionActiveTurnTainted(callerSessionId ?? room.sessions?.[sender.id], room)) {
+      postExtra.trust = 'external_untrusted'
+    }
+    postExtra.trustResolved = true
     const stopGen = roomStopGen.get(room.id) ?? 0
     const presented = presentedFiles(postExtra.presented)
     if (presented.length > 0) postExtra.presented = presented
@@ -10671,7 +11251,7 @@ export function install(rt) {
           // The round must not go on as if the book had the line: draw only once it landed.
           // `record.seq` is the number this line took; it is the seq the caller reports, and it
           // is known even when the write later fails (which throws and reports nothing).
-          const record = appendLine(room, { who: sender.name, botId: sender.id, text: line, route: postExtra.route, ...(files.length > 0 ? { files } : {}), ...(postExtra.externalPost === true && Number.isInteger(postExtra.length) ? { overflow: true } : {}), ...(presented.length > 0 ? { presented } : {}), ...(postExtra.claims === undefined ? {} : { claims: postExtra.claims }), ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }), ...(postExtra.duration === undefined ? {} : { duration: postExtra.duration }), ...(postExtra.late !== true && postExtra.progress !== true ? { openingPost: true } : {}) }, undefined, { externalPost: postExtra.externalPost === true, called })
+          const record = appendLine(room, { who: sender.name, botId: sender.id, text: line, route: postExtra.route, ...(postExtra.trust ? { trust: postExtra.trust } : {}), ...(files.length > 0 ? { files } : {}), ...(postExtra.externalPost === true && Number.isInteger(postExtra.length) ? { overflow: true } : {}), ...(presented.length > 0 ? { presented } : {}), ...(postExtra.claims === undefined ? {} : { claims: postExtra.claims }), ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }), ...(postExtra.duration === undefined ? {} : { duration: postExtra.duration }), ...(postExtra.late !== true && postExtra.progress !== true ? { openingPost: true } : {}) }, undefined, { externalPost: postExtra.externalPost === true, called, trustResolved: true })
           const write = lineWrites.get(lineWriteKey(room, record.seq)) ?? rt.ledger.written?.(bookOf(room.id))
           try {
             await write
@@ -10797,11 +11377,12 @@ export function install(rt) {
         botId: sender.id,
         text: line,
         route: roomVisible(),
+        ...(postExtra.trust ? { trust: postExtra.trust } : {}),
         ...(files.length > 0 ? { files } : {}),
         ...(presented.length > 0 ? { presented } : {}),
         ...(postExtra.claims === undefined ? {} : { claims: postExtra.claims }),
         ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }),
-      }, undefined, { externalPost: postExtra.externalPost === true, called })
+      }, undefined, { externalPost: postExtra.externalPost === true, called, trustResolved: true })
       try {
         // `written` is part of the ledger contract; only a partial test facade can lack it.
         await rt.ledger.written?.(bookOf(room.id))
@@ -10870,12 +11451,13 @@ export function install(rt) {
           exchangeId,
           text: [text, ...files.map(fileLine)].filter(Boolean).join('\n'),
           route: postExtra.route,
+          ...(postExtra.trust ? { trust: postExtra.trust } : {}),
           ...(files.length > 0 ? { files } : {}),
           ...(presented.length > 0 ? { presented } : {}),
           ...(postExtra.claims === undefined ? {} : { claims: postExtra.claims }),
           ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }),
           ...(postExtra.duration === undefined ? {} : { duration: postExtra.duration }),
-        }, undefined, { called })
+        }, undefined, { called, trustResolved: true })
         try {
           await lineWrites.get(lineWriteKey(room, record.seq))
         } catch (error) {
@@ -10945,6 +11527,9 @@ export function install(rt) {
     enterLate(room.id)
     let keepExplicit = false
     const externalInviteReply = externalInviteByExchange(info?.exchangeId) !== undefined
+    const turnTrust = isSessionTurnTainted(sessionId, turn, room) ? 'external_untrusted' : undefined
+    const trustExtra = turnTrust ? { trust: turnTrust } : {}
+    const postTrustExtra = { callerSessionId: sessionId, trustResolved: true, ...trustExtra }
     try {
       // Held step narration publishes strictly BEFORE the final reply (#2731): the flush
       // is awaited here, so a ledger-gated step line is drawn (and relayed to IM/mobile)
@@ -10953,7 +11538,7 @@ export function install(rt) {
       // reply, so a failure is told and the turn goes on.
       if (steps !== '') {
         try {
-          await postStep(sessionId, info, steps)
+          await postStep(sessionId, info, steps, { turn })
         } catch (error) {
           rt.warn('ds-bot: step lines of %s not posted before the reply: %s', member.name, error?.message ?? error)
         }
@@ -10966,7 +11551,7 @@ export function install(rt) {
       if (rt.state.questions[sessionId] !== undefined || rt.state.views[sessionId] !== undefined) {
         keepExplicit = true
         if (!isPass(text) || hasFiles) {
-          await postToRoom(room, member, isPass(text) ? '' : text, { progress: true, quiet: true, route: roomVisible(), called: explicitCalls, ...delivered })
+          await postToRoom(room, member, isPass(text) ? '' : text, { progress: true, quiet: true, route: roomVisible(), called: explicitCalls, ...delivered, ...postTrustExtra })
             .catch(error => rt.warn('ds-bot: question lead-in from %s failed: %s', member.name, error))
         }
         return
@@ -10979,7 +11564,7 @@ export function install(rt) {
       if (hasBg || hasChildrenAtEntry) {
         let progressSeq
         if (!isPass(text) || hasFiles) {
-          const postedProgress = await postToRoom(room, member, isPass(text) ? '' : text, { progress: true, quiet: true, route: roomVisible(), called: explicitCalls, ...delivered })
+          const postedProgress = await postToRoom(room, member, isPass(text) ? '' : text, { progress: true, quiet: true, route: roomVisible(), called: explicitCalls, ...delivered, ...postTrustExtra })
             .catch(error => { rt.warn('ds-bot: background progress from %s failed: %s', member.name, error); return undefined })
           progressSeq = typeof postedProgress?.seq === 'number' ? postedProgress.seq : undefined
         }
@@ -11043,10 +11628,11 @@ export function install(rt) {
             botId: member.id,
             text: isPass(text) ? '' : text,
             route: roomVisible(),
+            ...trustExtra,
             ...(hasFiles ? { presented: files } : {}),
             ...(claims === undefined ? {} : { claims }),
             ...(changes === undefined ? {} : { changes }),
-          }, undefined, { called: explicitCalls })
+          }, undefined, { called: explicitCalls, trustResolved: true })
           try {
             await rt.ledger.written?.(bookOf(room.id))
           } catch (error) {
@@ -11124,11 +11710,12 @@ export function install(rt) {
             botId: member.id,
             text: isPass(text) ? '' : text,
             route: classifyBotGroupSpeech({ resultRef: info.resultRef, activeCallId: workId, askedBy }),
+            ...trustExtra,
             ...(hasFiles ? { presented: files } : {}),
             ...(claims === undefined ? {} : { claims }),
             ...(changes === undefined ? {} : { changes }),
             ...(duration === undefined ? {} : { duration }),
-          }, undefined, { called: explicitCalls })
+          }, undefined, { called: explicitCalls, trustResolved: true })
           postedSeq = line.seq
         } else if (changes !== undefined) {
           const line = say(room, { who: member.name, botId: member.id, kind: 'done', text: '', changes })
@@ -11166,6 +11753,7 @@ export function install(rt) {
           route: askedBy ? roomResult(askedBy) : roomVisible(),
           ...(askedBy ? { askedBy } : {}),
           ...delivered,
+          ...postTrustExtra,
           ...(claims === undefined ? {} : { claims }),
           ...(changes === undefined ? {} : { changes }),
           ...(duration === undefined ? {} : { duration }),
@@ -11205,7 +11793,7 @@ export function install(rt) {
   // Under the 3-way protocol, body `@Name` text in a Bot's speech never creates calls.
   rt.callsRoomMember = () => false
 
-  async function postStep(sessionId, info, text) {
+  async function postStep(sessionId, info, text, { turn } = {}) {
     const waiter = info?.role === 'room' ? rt.roomWaiters.get(info.exchangeId) : undefined
     if (waiter !== undefined) return waiter.say(text)
     const { room, member } = memberIn(sessionId, info) ?? {}
@@ -11213,12 +11801,15 @@ export function install(rt) {
     if (!(await ensureRoomLogAsync(room))) return
     if (disposed || rt.ledger?.isDisposed?.() === true || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) return
     const called = explicitCallsOf(info?.exchangeId)
+    const stepTrust = (Number.isInteger(turn) ? isSessionTurnTainted(sessionId, turn, room) : isSessionActiveTurnTainted(sessionId, room))
+      ? 'external_untrusted'
+      : undefined
     const running = [...rt.roomProgress.values()].find(round => round.roomId === room.id)
     if (running !== undefined) {
-      postInRound(room, member, text, undefined, undefined, undefined, roomVisible(), [], called)
+      postInRound(room, member, text, undefined, undefined, undefined, roomVisible(), [], called, { ...(stepTrust ? { trust: stepTrust } : {}), trustResolved: true })
       return
     }
-    await postToRoom(room, member, text, { progress: true, quiet: true, route: roomVisible(), called })
+    await postToRoom(room, member, text, { progress: true, quiet: true, route: roomVisible(), called, callerSessionId: sessionId, trustResolved: true, ...(stepTrust ? { trust: stepTrust } : {}) })
   }
 
   const held = new Map()
@@ -13781,6 +14372,8 @@ export function install(rt) {
         logged: record.seq,
         text: record.text ?? '',
         ...(record.via ? { via: record.via } : {}),
+        ...(record.eventSource === true ? { eventSource: true } : {}),
+        ...(record.trust ? { trust: record.trust } : {}),
         ...(record.images !== undefined ? { images: record.images } : {}),
         ...(record.files !== undefined ? { files: record.files } : {}),
         ...(references !== undefined ? { references } : {}),
@@ -13797,6 +14390,8 @@ export function install(rt) {
             ordered: item.invite.ordered === true,
             inviteText: item.record.text ?? '',
             userOriginated: true,
+            ...(item.record.via !== undefined ? { via: item.record.via } : {}),
+            ...(roomPostTrust(item.record) ? { trust: 'external_untrusted' } : {}),
             ledgerDispatchSeq: item.record.seq,
           })
         }
@@ -13922,6 +14517,11 @@ export function install(rt) {
     if (typeof sessionId !== 'string' || sessionId === '') return
     rewakeAfterStrippedPreStep.delete(sessionId)
     strippedPreStepByTurn.delete(sessionId)
+    sessionOpenTurn.delete(sessionId)
+    const pendingUntrusted = sessionUntrustedContext.get(sessionId)
+    if (pendingUntrusted !== undefined && pendingUntrusted.consumingTurn !== undefined) {
+      pendingUntrusted.consumingTurn = undefined
+    }
     const session = agent?.session ?? liveSessionOf(sessionId)
     if (session !== null && typeof session === 'object') {
       unhandledTurnScanCache.delete(session)
@@ -13937,6 +14537,10 @@ export function install(rt) {
     if (typeof sessionId !== 'string' || sessionId === '') return
     const roomId = roomIdForSession(sessionId, agent)
     releaseVolatileGroupSession(sessionId, agent)
+    taintedSessionTurns.delete(sessionId)
+    sessionCleanObservedTurns.delete(sessionId)
+    sessionUntrustedContext.delete(sessionId)
+    sessionWatchResetFloor.delete(sessionId)
     sessionTurnSeq.delete(sessionId)
     forgetHeldSteps(sessionId)
     roomSessionOwners.delete(sessionId)
@@ -13975,6 +14579,11 @@ export function install(rt) {
     return () => {
       try { offDisposed?.() } catch { /* already disposed */ }
       try { offReleased?.() } catch { /* already disposed */ }
+      sessionOpenTurn.clear()
+      taintedSessionTurns.clear()
+      sessionCleanObservedTurns.clear()
+      sessionUntrustedContext.clear()
+      sessionWatchResetFloor.clear()
     }
   }, 'ds-bot: clean group session state on release or dispose')
 

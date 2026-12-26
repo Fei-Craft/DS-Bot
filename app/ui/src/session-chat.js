@@ -229,8 +229,15 @@ export function loadAttachmentImage(sessionId, attachmentId, { parent, mode, anc
     ...(mode ? { mode } : {}),
     ...(Array.isArray(ancestors) && ancestors.length > 0 ? { ancestors } : {}),
   }
+  const unpin = preview ? imageCache.pinKey(key) : null
   const reqGen = preview ? imageCache.getGen(key) : 0
-  const promise = Promise.resolve(call('image', params))
+  let rawCall
+  try {
+    rawCall = Promise.resolve(call('image', params))
+  } catch (error) {
+    rawCall = Promise.reject(error)
+  }
+  const promise = rawCall
     .then((res) => {
       if (!res?.mime || !res?.data) return null
       // Full-size images (`preview: false`) use a dedicated blob URL owned and revoked by
@@ -242,7 +249,10 @@ export function loadAttachmentImage(sessionId, attachmentId, { parent, mode, anc
       return imageCache.set(key, built)
     })
     .catch(() => null)
-    .finally(() => { if (preview && imageInflight.get(key)?.promise === promise) imageInflight.delete(key) })
+    .finally(() => {
+      unpin?.()
+      if (preview && imageInflight.get(key)?.promise === promise) imageInflight.delete(key)
+    })
   if (preview) imageInflight.set(key, { promise, reqGen })
   return promise
 }

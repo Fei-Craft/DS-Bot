@@ -1734,3 +1734,51 @@ test('#3204: only a profile update gets a visible event in the passive context c
   assert.ok(emptied(render('note')))
   assert.ok(emptied(expand(ProfileUpdateCell({ node: {} }))))
 })
+
+test('TriggerCell hides internal code-mode soft reminders while keeping background script notices visible', () => {
+  const renderCodeMode = (key, content, source = { kind: 'code-mode', internal: true }) => {
+    const out = expand(TriggerCell({
+      node: {
+        key,
+        kind: 'turn-trigger',
+        location: { turn: { turn: 2 } },
+        data: { seq: 12, content: text$(content), source },
+      },
+      sessionId: 'writer',
+      actions: {},
+      useRoster: select => select(team()),
+      useSessions: select => select({ byId: {} }),
+      useTurnClock: select => select({}),
+      useUi: select => select({ visits: {}, reactions: {} }),
+    }))
+    effects = []
+    return out
+  }
+
+  const scriptReminder = renderCodeMode(
+    'cm-reminder-script',
+    '[code-mode] Note: "bot_search" is bound inside run_code as tools.bot.search(args). Next time, call it inside run_code to batch related steps in one turn.',
+  )
+  assert.ok(emptied(scriptReminder), 'script-mode [code-mode] Note reminder must render CellEmpty')
+  assert.equal(text(scriptReminder), '', 'raw [code-mode] Note reminder text must not leak into chat stream')
+
+  const layeredReminder = renderCodeMode(
+    'cm-reminder-layered',
+    '[code-mode] "bot_search" is available inside run_code as tools.bot.search(args). Next time batch it in run_code to save turns.',
+  )
+  assert.ok(emptied(layeredReminder), 'layered-mode [code-mode] soft reminder must render CellEmpty')
+
+  const bgComplete = renderCodeMode(
+    'cm-bg-complete',
+    '[Background script rc-bg-1 completed]\nall green\n[Script completed · 1.0 s · 1 call]',
+  )
+  assert.ok(!emptied(bgComplete), 'background script completion trigger must remain visible')
+  assert.match(text(bgComplete), /\[Background script rc-bg-1 completed\]/, 'background script completion summary stays visible')
+
+  const scriptNotify = renderCodeMode(
+    'cm-script-notify',
+    '[Script notify (rc-bg-1)]\nBuild 50% complete',
+  )
+  assert.ok(!emptied(scriptNotify), 'background script notify trigger must remain visible')
+  assert.match(text(scriptNotify), /\[Script notify \(rc-bg-1\)\]/, 'script notify summary stays visible')
+})

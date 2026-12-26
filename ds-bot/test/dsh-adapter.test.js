@@ -6229,4 +6229,89 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     ctx.dispose()
   })
 
+  it('cleans up per-session turn tracking Maps on permanent release while preserving idle-unload, active archive, and stale-agent dispose evidence', async () => {
+    const home = makeHome()
+    const releaseListeners = new Set()
+    const agent1 = makeFakeAgent('sess-release-1', { status: 'idle' })
+    const agent2 = makeFakeAgent('sess-live-2', { status: 'running' })
+    const oldAgent2 = makeFakeAgent('sess-live-2', { status: 'running' })
+    const agentsMap = new Map([['sess-release-1', agent1], ['sess-live-2', agent2]])
+    const ctx = makeFakeCtx({ agentsMap })
+    const rt = {
+      ctx,
+      home,
+      state: { bots: {}, rooms: {}, works: {} },
+      load: async () => {},
+      readOnly: () => undefined,
+      warn: () => {},
+      resolveAgent: async id => ctx.get('agents').get(id),
+      onSessionReleased: (listener) => {
+        releaseListeners.add(listener)
+        return () => releaseListeners.delete(listener)
+      },
+    }
+    installCoordDb(rt)
+    installAdapter(rt)
+    assert.ok(rt.coordDb)
+
+    const populateSession = (sessionId, agent) => {
+      rt.notifyTurnLifecycle({ type: 'turn/started', sessionId, turn: 5 })
+      rt.notifyTurnLifecycle({
+        type: 'turn/user-message',
+        sessionId,
+        turn: 5,
+        source: { idempotencyKey: `dk-${sessionId}`, coordWorkId: `w-${sessionId}` },
+      })
+      rt.yieldToolTurn({ sessionId }, 'wait')
+      rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId, turn: 5, reasonKind: 'completed', hadUserMessage: true })
+      rt.notifyTurnLifecycle({ type: 'turn/started', sessionId, turn: 6 })
+      rt.notifyTurnLifecycle({
+        type: 'turn/user-message',
+        sessionId,
+        turn: 6,
+        source: { idempotencyKey: `dk-${sessionId}-6`, coordWorkId: `w-${sessionId}` },
+      })
+      assert.equal(rt.wasFallbackYielded(sessionId, 5), true, `${sessionId}: recentFallbackYieldTurns populated before release`)
+      assert.equal(agent.id, sessionId)
+    }
+
+    populateSession('sess-release-1', agent1)
+    populateSession('sess-live-2', agent2)
+
+    // 1) Recoverable idle-unload, raw workspace/session-archived, and delayed disposal of a
+    //    replaced old agent instance must ALL preserve active turn state on sess-live-2.
+    for (const listener of releaseListeners) listener('sess-live-2', { reason: 'idle-unload', agent: agent2 })
+    assert.equal(rt.wasFallbackYielded('sess-live-2', 5), true, 'idle-unload must preserve recentFallbackYieldTurns')
+    await ctx.runHook('workspace/session-archived', { sessionId: 'sess-live-2' }, async () => {})
+    assert.equal(rt.wasFallbackYielded('sess-live-2', 5), true, 'raw workspace/session-archived must not wipe active turn state')
+    await ctx.runHook('agent/disposed', { agent: oldAgent2 }, async () => {})
+    assert.equal(rt.wasFallbackYielded('sess-live-2', 5), true, 'stale old-agent agent/disposed must not wipe new live agent state')
+
+    // 2) Permanent release of idle sess-release-1 cleans up recentFallbackYieldTurns & latestObservedTurn.
+    for (const listener of releaseListeners) listener('sess-release-1', { reason: 'archived' })
+    assert.equal(rt.wasFallbackYielded('sess-release-1', 5), false, 'permanent onSessionReleased clears recentFallbackYieldTurns')
+    assert.equal(rt.wasFallbackYielded('sess-live-2', 5), true, 'other sessions remain untouched')
+
+    rt.coordDb.createWork({ workId: 'w-release-check', botId: 'botA', kind: 'task', sessionId: 'sess-release-1' })
+    rt.coordDb.receiveMessage({ workId: 'w-release-check', kind: 'request', bodyPreview: 'go', payload: { role: 'request', text: 'go' }, wake: true })
+    const claim1 = rt.coordDb.claimReady({ workId: 'w-release-check' })
+    rt.coordDb.beginDeliveryAttempt({ workId: 'w-release-check', claimToken: claim1.claimToken, throughSeq: 1, sessionId: 'sess-release-1', idempotencyKey: 'dk-fresh-3' })
+    await rt.adoptActiveDelivery(rt.coordDb.getWork('w-release-check'), 'sess-release-1', { status: 'running', consumed: true, turn: 3 })
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-release-1', turn: 3, reasonKind: 'completed', text: 'done', hadUserMessage: true })
+    assert.equal(rt.coordDb.getWork('w-release-check').status, 'done', 'clearing latestObservedTurn lets fresh adopted turn 3 seed evidence and settle cleanly')
+
+    // 3) Permanent release while a committed work turn is live defers cleanup until live agent disposes.
+    rt.coordDb.createWork({ workId: 'w-sess-live-2', botId: 'botB', kind: 'task', sessionId: 'sess-live-2' })
+    rt.coordDb.receiveMessage({ workId: 'w-sess-live-2', kind: 'request', bodyPreview: 'run', payload: { role: 'request', text: 'run' }, wake: true })
+    const claimLive = rt.coordDb.claimReady({ workId: 'w-sess-live-2' })
+    rt.coordDb.beginDeliveryAttempt({ workId: 'w-sess-live-2', claimToken: claimLive.claimToken, throughSeq: 1, sessionId: 'sess-live-2', idempotencyKey: 'dk-sess-live-2-6' })
+    for (const listener of releaseListeners) listener('sess-live-2', { reason: 'archived', agent: agent2 })
+    assert.equal(rt.wasFallbackYielded('sess-live-2', 5), true, 'permanent release with active committed turn defers cleanup')
+    agentsMap.delete('sess-live-2')
+    await ctx.runHook('agent/disposed', { agent: agent2 }, async () => {})
+    assert.equal(rt.wasFallbackYielded('sess-live-2', 5), false, 'disposing the live agent finalizes deferred release cleanup')
+
+    ctx.dispose()
+  })
+
 })
