@@ -439,13 +439,15 @@ describe('CI workflow separation and path classification', () => {
           } else if (uses.startsWith('actions/setup-node@')) {
             assert.equal(step.with?.cache, undefined, `${name} ${jobId} setup-node must not use built-in cache (pollutes PR refs/pull/* quota)`)
           } else if (uses.startsWith('gradle/actions/setup-gradle@')) {
-            const ro = String(step.with?.['cache-read-only'] || '')
+            const ro = String(step.with?.['cache-read-only'] ?? '')
+            assert.match(ro, /github\.ref != 'refs\/heads\/main'/, `${name} ${jobId} setup-gradle must be read-only off main`)
             assert.match(ro, /github\.event_name == 'schedule'/, `${name} ${jobId} setup-gradle must be read-only on schedule`)
             assert.match(ro, /github\.event\.inputs\.ref != ''/, `${name} ${jobId} setup-gradle must be read-only on explicit-ref dispatch`)
           } else if (uses.startsWith('docker/build-push-action@') && step.with?.['cache-to'] !== undefined) {
             const cacheTo = String(step.with['cache-to'])
             assert.doesNotMatch(cacheTo, /schedule/, `${name} ${jobId} docker cache-to must not write to main cache scope on schedule`)
             assert.match(cacheTo, /github\.event_name == 'push'/, `${name} ${jobId} docker cache-to must only save on push`)
+            assert.match(cacheTo, /github\.ref == 'refs\/heads\/main'/, `${name} ${jobId} docker cache-to must only save on refs/heads/main`)
           }
         }
       }
@@ -2485,5 +2487,86 @@ describe('CI cache quota hygiene, dev -> main key isolation, and reachable cache
         assert.ok(!dispatchMain.saveKey.startsWith('dev-'))
       }
     }
+
+    // 6. gradle/actions/setup-gradle across ALL 4 workflows must explicitly set cache-read-only
+    //    and NEVER be writable on pull_request, refs/heads/dev, schedule, or feature branches;
+    //    alpha-release.yml must be unconditionally read-only (true) so dev builds never poison
+    //    signed release.yml Gradle caches in refs/heads/main; release.yml must gate on refs/heads/main.
+    const evalBoolInput = (raw, scenario) => {
+      if (typeof raw === 'boolean') return raw
+      const str = String(raw ?? '').trim()
+      if (str === 'true') return true
+      if (str === 'false') return false
+      const m = /^\$\{\{([\s\S]*?)\}\}$/u.exec(str)
+      assert.ok(m, `expected boolean or \${{ ... }} expression for cache-read-only, got ${JSON.stringify(raw)}`)
+      return Boolean(evalGhaExpr(m[1].trim(), makeCtx(scenario)))
+    }
+
+    const gradleSteps = []
+    for (const [name, wf] of [['test.yml', testWf], ['package.yml', pkgWf], ['alpha-release.yml', alphaWf], ['release.yml', releaseWf]]) {
+      for (const [jobId, job] of Object.entries(wf.jobs)) {
+        for (const step of job.steps || []) {
+          if (!String(step.uses || '').startsWith('gradle/actions/setup-gradle@')) continue
+          gradleSteps.push({ name, jobId, step })
+          const rawRo = step.with?.['cache-read-only']
+          assert.notEqual(rawRo, undefined, `${name} ${jobId} setup-gradle must explicitly set cache-read-only`)
+
+          const readOnlyEvents = name === 'release.yml'
+            ? ['pr', 'pushDev', 'dispatchDev', 'dispatchFeatureBranch', 'releaseTag']
+            : ['pr', 'pushDev', 'schedule', 'dispatchDev', 'dispatchExplicitRef', 'dispatchFeatureBranch', 'releaseTag']
+          if (name === 'release.yml') {
+            assert.equal(wf.on.schedule, undefined, 'release.yml must not run on schedule')
+            assert.equal(wf.on.pull_request, undefined, 'release.yml must not run on pull_request')
+          }
+          for (const readOnlyEvent of readOnlyEvents) {
+            assert.equal(
+              evalBoolInput(rawRo, scenarios[readOnlyEvent]),
+              true,
+              `${name} ${jobId} setup-gradle must be cache-read-only: true on ${readOnlyEvent}`,
+            )
+          }
+
+          if (name === 'alpha-release.yml') {
+            assert.equal(rawRo, true, `alpha-release.yml ${jobId} setup-gradle must be unconditionally cache-read-only: true`)
+            for (const ev of Object.keys(scenarios)) {
+              assert.equal(evalBoolInput(rawRo, scenarios[ev]), true, `alpha-release.yml ${jobId} setup-gradle must stay read-only on ${ev}`)
+            }
+          } else if (name === 'release.yml') {
+            assert.match(String(rawRo), /github\.ref != 'refs\/heads\/main'/u, `release.yml ${jobId} setup-gradle must gate writes on refs/heads/main`)
+            assert.equal(evalBoolInput(rawRo, scenarios.dispatchMain), false, `release.yml ${jobId} setup-gradle may warm refs/heads/main on main dispatch`)
+          } else if (name === 'package.yml') {
+            assert.equal(evalBoolInput(rawRo, scenarios.pushMain), false, `package.yml ${jobId} setup-gradle may warm refs/heads/main on push:main`)
+            assert.equal(evalBoolInput(rawRo, scenarios.dispatchMain), false, `package.yml ${jobId} setup-gradle may warm refs/heads/main on main dispatch`)
+          }
+        }
+      }
+    }
+    assert.ok(gradleSteps.length >= 3, `expected setup-gradle steps in package.yml, alpha-release.yml, and release.yml, got ${gradleSteps.length}`)
+
+    // 7. Docker BuildKit cache-to in test.yml must be strictly gated on push to refs/heads/main
+    //    so push:dev (including full-matrix workflow edits) and schedule never write multi-GB
+    //    mode=max caches into refs/heads/dev or main scopes.
+    const dockerCacheToSteps = []
+    for (const [jobId, job] of Object.entries(testWf.jobs)) {
+      for (const step of job.steps || []) {
+        if (!String(step.uses || '').startsWith('docker/build-push-action@')) continue
+        if (step.with?.['cache-to'] === undefined) continue
+        dockerCacheToSteps.push({ jobId, step })
+        const rawCacheTo = String(step.with['cache-to'])
+        assert.match(rawCacheTo, /github\.event_name == 'push'/u, `test.yml ${jobId} "${step.name}" cache-to must check push event`)
+        assert.match(rawCacheTo, /github\.ref == 'refs\/heads\/main'/u, `test.yml ${jobId} "${step.name}" cache-to must restrict writes to refs/heads/main`)
+
+        for (const blocked of ['pr', 'pushDev', 'schedule', 'dispatchMain', 'dispatchDev', 'dispatchExplicitRef', 'dispatchFeatureBranch', 'releaseTag']) {
+          assert.equal(
+            evalGhaTemplate(rawCacheTo, makeCtx(scenarios[blocked])),
+            '',
+            `test.yml ${jobId} "${step.name}" docker cache-to must evaluate to empty string on ${blocked}`,
+          )
+        }
+        const mainCacheTo = evalGhaTemplate(rawCacheTo, makeCtx(scenarios.pushMain))
+        assert.match(mainCacheTo, /^type=gha,mode=max,scope=docker-/u, `test.yml ${jobId} "${step.name}" docker cache-to must write on push:main`)
+      }
+    }
+    assert.equal(dockerCacheToSteps.length, 2, 'expected both production and dev Docker BuildKit steps in test.yml to be verified')
   })
 })

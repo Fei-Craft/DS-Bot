@@ -763,7 +763,7 @@ jobs:
           restore-keys: android-ccache-v2-${{ runner.os }}-${{ runner.arch }}-
       - uses: gradle/actions/setup-gradle@v4
         with:
-          cache-read-only: ${{ github.event_name == 'release' }}
+          cache-read-only: ${{ github.event_name == 'release' || github.ref != 'refs/heads/main' }}
       - name: Build the APK
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

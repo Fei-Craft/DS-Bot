@@ -398,7 +398,7 @@ jobs:
             android-ccache-v2-${{ runner.os }}-${{ runner.arch }}-
       - uses: gradle/actions/setup-gradle@v4
         with:
-          cache-read-only: ${{ github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '') }}
+          cache-read-only: ${{ github.ref != 'refs/heads/main' || github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '') }}
       - name: Build release APK (debug-signed)
         env:
           CCACHE_BASEDIR: ${{ github.workspace }}

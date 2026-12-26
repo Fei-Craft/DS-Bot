@@ -989,7 +989,7 @@ jobs:
           load: true
           push: false
           cache-from: type=gha,scope=docker-prod
-          cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,scope=docker-prod' || '' }}
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=docker-prod' || '' }}
       - run: node docker/test.mjs ds-bot:test
       - name: Build dev image
         uses: docker/build-push-action@v6
@@ -1000,7 +1000,7 @@ jobs:
           load: true
           push: false
           cache-from: type=gha,scope=docker-dev
-          cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,scope=docker-dev' || '' }}
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=docker-dev' || '' }}
       - run: node docker/test-dev.mjs ds-bot:dev-test ds-bot:test
       - name: Save the tested image
         if: ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule') && github.repository == 'Fei-Craft/DS-Bot'
