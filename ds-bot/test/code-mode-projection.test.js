@@ -152,6 +152,7 @@ test('installBotCodeMode delivers background notices via followup/inject, ignore
         isBotSession: id => id === 'bot-notice-1',
         onSaved: () => () => {},
         warn: () => {},
+        redactSecrets: text => text.replaceAll('s3cret-value', '[masked]'),
       }
       installBotCodeMode(rt, { ctx: child, plugin: fakePlugin, config: { mode: 'script' } })
     },
@@ -167,10 +168,11 @@ test('installBotCodeMode delivers background notices via followup/inject, ignore
     sessionId: 'bot-notice-1',
     toolCallId: 'rc-bg-1',
     status: 'completed',
-    blocks: [{ type: 'text', text: 'all green' }],
+    blocks: [{ type: 'text', text: 'all green' }, { type: 'image', attachment: { attachmentId: 'sha256:a' } }],
     closingLine: '[Script completed · 1.0 s · 1 call]',
   })
   assert.equal(followups.length, 1)
+  assert.deepEqual(followups[0].content.slice(1), [{ type: 'image', attachment: { attachmentId: 'sha256:a' } }])
   assert.equal(injects.length, 0)
   assert.equal(followups[0].role, 'user')
   assert.deepEqual(followups[0].source, { kind: 'code-mode', internal: true })
@@ -188,6 +190,8 @@ test('installBotCodeMode delivers background notices via followup/inject, ignore
   assert.equal(followups.length, 1)
   assert.deepEqual(injects[0].source, { kind: 'code-mode', internal: true })
   assert.equal(injects[0].content[0].text, '[Script notify (rc-bg-1)]: 50% done')
+  capturedOptions.onNotify({ sessionId: 'bot-notice-1', toolCallId: 'rc-bg-1', message: 'token s3cret-value' })
+  assert.equal(injects.pop().content[0].text, '[Script notify (rc-bg-1)]: token [masked]')
 
   // Disposed agent receives no further notices and does not throw.
   ctx.emit('agent/disposed', { agent })
@@ -216,7 +220,7 @@ test('multi-tool run_code projects cleanly into 3 direct tool-call blocks and 3 
     { type: 'text', text: 'Let me inspect and update the file.' },
     { type: 'tool-call', id: 'rc-1', name: 'run_code', arguments: JSON.stringify({ code: '/* multi-tool */' }) },
   ])
-  const runResult = makeToolResult('rc-1', 'Updated 1 line\n[Script completed · 0.4 s · 3 calls]')
+  const runResult = makeToolResult('rc-1', `Updated 1 line\n\n${'row\n'.repeat(400)}last row\n[Script completed · 0.4 s · 3 calls]`)
   const finalAssistant = makeAssistant([{ type: 'text', text: 'Done updating src/app.js.' }])
 
   // Note: grep completes before read in the event log; projection must keep start order (read, grep, edit).
@@ -251,6 +255,8 @@ test('multi-tool run_code projects cleanly into 3 direct tool-call blocks and 3 
       { type: 'tool-call', id: 'rc-1:ptc:2', name: 'grep', arguments: '{"pattern":"TODO"}' },
       { type: 'tool-call', id: 'rc-1:ptc:3', name: 'edit', arguments: '{"path":"src/app.js","old":"false","next":"true"}' },
     ])
+    // What the script made of the results stays, whole.
+    assert.equal(rewrittenAssistant.content.at(-1).text, `[Script output] Updated 1 line\n\n${'row\n'.repeat(400)}last row`)
 
     assert.equal(projected[2].role, 'tool')
     assert.equal(projected[2].toolCallId, 'rc-1:ptc:1')
@@ -302,6 +308,79 @@ test('mixed batch keeps direct message_bot intact and expands run_code inline wi
   assert.equal(projected[4].toolCallId, 'rc-2:ptc:2')
   assert.deepEqual(projected[4].content, [{ type: 'text', text: 'beta' }])
   assert.equal(projected[5], finalAssistant)
+
+  // A script that failed after its calls still reads as failed.
+  const failed = makeToolResult('rc-2', 'Error: 3 rows\n\n[Script failed · 0.2 s · after call 2 (read beta) · log: /tmp/c1.log]\n\nError: no such row', true)
+  const [, rewritten] = projectMessagesFromScriptRuns([userMsg, assistantMixed, failed, directResult, finalAssistant], events)
+  assert.equal(rewritten.content.at(-1).text, '[Script error] 3 rows\n\nError: no such row\n[after call 2 (read beta) · log: /tmp/c1.log]')
+})
+
+test('images a script showed stay, once, in a message of their own', () => {
+  const user = makeUser('Show me the chart')
+  const image = id => ({ type: 'image', attachment: { attachmentId: `sha256:${id}`, mediaType: 'image/png', bytes: 1, width: 1, height: 1 } })
+  const run = makeAssistant([{ type: 'tool-call', id: 'rc-img', name: 'run_code', arguments: '{"code":"/* */"}' }])
+  const result = (content) => createToolResultMessage({ callId: 'rc-img', content: [...content, { type: 'text', text: '[Script completed · 0.1 s · 1 call · no log]' }], isError: false })
+  const project = (content, events = []) => projectMessagesFromScriptRuns([user, run, result(content), makeUser('And?')], events)
+  const read = [{ seq: 1, type: 'tool/ptc-dispatch', data: { rootCallId: 'rc-img', parentCallId: 'rc-img', subCallId: 'rc-img:ptc:1', name: 'read_image', arguments: { file_path: 'a.png' }, isError: false, content: [image('a')] } }]
+
+  // Only an image and no calls: nothing else is left of the turn.
+  const alone = project([image('a')])
+  assertValidLlmHistory(alone)
+  assert.deepEqual(alone.map(message => message.role), ['user', 'user', 'user'])
+  assert.deepEqual(alone[1].content, [{ type: 'text', text: '[Shown by your script]' }, image('a')])
+  assert.deepEqual(alone[1].source, { kind: 'code-mode', internal: true })
+
+  // Text and two images, one of which the result of read_image has already.
+  const mixed = project([{ type: 'text', text: 'two charts' }, image('a'), image('b')], read)
+  assertValidLlmHistory(mixed)
+  assert.deepEqual(mixed.map(message => message.role), ['user', 'assistant', 'tool', 'user', 'user'])
+  assert.equal(mixed[1].content.at(-1).text, '[Script output] two charts')
+  assert.deepEqual(mixed[3].content.slice(1), [image('b')])
+  assert.deepEqual(project([image('a')], read).map(message => message.role), ['user', 'assistant', 'tool', 'user'])
+
+  const again = image('b')
+  assert.deepEqual(project([again, again, image('b')])[1].content.slice(1), [image('b')])
+
+  // Of two copies, the one that has not been offloaded stays: the other is only text for the model.
+  const offloaded = { ...image('a'), offloaded: true }
+  assert.deepEqual(project([offloaded, image('a')])[1].content.slice(1), [image('a')])
+  assert.deepEqual(project([offloaded], read).map(message => message.role), ['user', 'assistant', 'tool', 'user'])
+
+  // The script went on in the background, and a later turn took over what it showed.
+  for (const id of ['rc-img', 'rc-i']) {
+    const wait = makeAssistant([{ type: 'tool-call', id: 'w-img', name: 'wait_for_script', arguments: JSON.stringify({ toolCallId: id }) }])
+    const waited = createToolResultMessage({ callId: 'w-img', content: [image('a'), image('b')], isError: false })
+    const later = projectMessagesFromScriptRuns([user, run, result([]), makeUser('And?'), wait, waited, makeUser('Well?')], read)
+    assertValidLlmHistory(later)
+    assert.deepEqual(later.at(-2).content.slice(1), [image('b')])
+  }
+
+  // One that names no stored image cannot be sent. The Bot is told, also if a tool result has such an image.
+  const raw = { type: 'image', source: { type: 'base64', mediaType: 'image/png', data: 'AAAA' } }
+  const note = { type: 'text', text: '[Image not available: it was not saved]' }
+  const rawRead = [{ ...read[0], data: { ...read[0].data, content: [raw] } }]
+  assert.deepEqual(project([raw, { type: 'image', attachment: null }])[1].content.slice(1), [note, note])
+  assert.deepEqual(project([raw, image('b')], rawRead)[3].content.slice(1), [note, image('b')])
+})
+
+test('only what Code Mode adds after the output is left out, not lines of the script that look like it', () => {
+  const call = (id, name) => makeAssistant([{ type: 'tool-call', id, name, arguments: '{}' }])
+  const noteOf = (name, text) => projectMessagesFromScriptRuns([makeUser('go'), call('c1', name), makeToolResult('c1', text)], [])[1]?.content[0].text
+  const status = '{"toolCallId":"abc","status":"running"}'
+  const steered = `[Script running (c1) · 2.0 s · 0/1 calls]\nYielded foreground wait so you can read the user’s new message right away; the script continues in the background and will notify you when it finishes.\n{"toolCallId":"c1","status":"running","yieldedBy":"user_steer"}`
+  for (const name of ['run_code', 'wait_for_script']) {
+    const label = name === 'run_code' ? '[Script output]' : '[Script result]'
+    assert.equal(noteOf(name, `${status}\n[Script completed · 0.1 s · 0 calls · no log]`), `${label} ${status}`)
+    assert.equal(noteOf(name, `[Script completed early]\nrow\n${steered}`), `${label} [Script completed early]\nrow`)
+    assert.equal(noteOf(name, steered), undefined)
+    // The log has what did not fit.
+    assert.equal(noteOf(name, '{"rows":[]}\n[Script completed · 0.1 s · 0 calls · structured output compacted (/rows) · log: /tmp/a [1]/c1.log]'), `${label} {"rows":[]}\n[structured output compacted (/rows) · log: /tmp/a [1]/c1.log]`)
+    assert.equal(noteOf(name, 'ok\n[Script completed · 0.1 s · 1 call · failed after the script returned: see · log: x · log: /tmp/c1.log]'), `${label} ok\n[failed after the script returned: see · log: x · log: /tmp/c1.log]`)
+    // Also without output, but the place of a log alone says nothing.
+    assert.equal(noteOf(name, '(script completed with no output)\n[Script completed · 0.1 s · 1 call · 9.0 KiB passed through unfiltered · store commit failed (rolled back): full · no log]'), `${label}\n[store commit failed (rolled back): full]`)
+    assert.equal(noteOf(name, '[Script completed · 0.1 s · 1 call · log: /tmp/c1.log]'), undefined)
+    assert.equal(noteOf(name, 'row 1\n[Script cancelled · 2.0 s · after call 1 (read a) · 1 call in flight · no log]'), `${label} row 1\n[Script cancelled · 2.0 s · after call 1 (read a) · 1 call in flight]`)
+  }
 })
 
 test('wait_for_script calls and results are cleanly elided without empty turns or dangling callIds', () => {
@@ -311,7 +390,7 @@ test('wait_for_script calls and results are cleanly elided without empty turns o
   ])
   const bgStartResult = makeToolResult('rc-bg', '[Script running (rc-bg) · 0.1 s · 0/1 calls]\n{"toolCallId":"rc-bg","status":"running"}')
 
-  // First wait: still running (should be completely dropped, leaving no empty assistant turn).
+  // First wait: still running, with nothing new (dropped, leaving no empty assistant turn).
   const statusAssistant = makeAssistant([
     { type: 'tool-call', id: 'wait-1', name: 'wait_for_script', arguments: '{"toolCallId":"rc-bg","action":"status"}' },
   ])
@@ -364,6 +443,11 @@ test('wait_for_script calls and results are cleanly elided without empty turns o
   assert.equal(projected[3].content[0].type, 'text')
   assert.match(projected[3].content[0].text, /42 tests passed/)
   assert.equal(projected[4], finalAssistant)
+
+  // Output of a script that is still running is handed over once, so it stays.
+  const partial = makeToolResult('wait-1', '12 of 42 passed\n[Script running (rc-bg) · 2.0 s · 0/1 calls]\n{"toolCallId":"rc-bg","status":"running"}')
+  const [, note] = projectMessagesFromScriptRuns([userMsg, statusAssistant, partial], events)
+  assert.deepEqual(note.content, [{ type: 'text', text: '[Script result] 12 of 42 passed' }])
 })
 
 test('pure-JS run_code with 0 nested dispatches (output, preflight error, empty) leaves zero dangling pairs', () => {

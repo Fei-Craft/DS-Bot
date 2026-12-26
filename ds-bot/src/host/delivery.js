@@ -47,8 +47,10 @@ export function install(rt) {
   const flushTimeoutMs = () => positiveTimeoutMs(rt.dispatchFlushTimeoutMs, DISPATCH_FLUSH_TIMEOUT_MS)
   const slowLogMs = () => positiveTimeoutMs(rt.deliverySlowLogMs, DELIVERY_SLOW_LOG_MS)
   let disposed = false
+  let offLegacyExchangeMigration
   ctx.effect?.(() => () => {
     disposed = true
+    offLegacyExchangeMigration?.()
   }, 'ds-bot: delivery')
 
   const headerFor = (role, fromName, roomName, audience, note, deferred = false, { resumed = false, retried = false, resent = false, abandoned = false, abandonedReason, asker, workRef } = {}) => {
@@ -87,6 +89,7 @@ export function install(rt) {
     if (role === 'task') return `[Background task · ${label}]`
     if (role === 'task-followup') return `[Follow-up from your own chat · ${label}]`
     if (role === 'task-report') return `[Background task report · ${label}${goesOn}]`
+    if (role === 'event') return note ?? ''
     if (audience === 'user') return `[Work from ${fromName} · the user sees your reply here]`
     return `[Work${tag} from ${fromName} · reply closes work; call ask_back if blocked]`
   }
@@ -105,7 +108,7 @@ export function install(rt) {
 
   const markLedgerDelivered = (ledger, overrideSessionId, { shouldWrite } = {}) => {
     if (ledger?.book === undefined) return Promise.resolve()
-    if (disposed || rt.readOnly?.() !== undefined) return Promise.resolve()
+    if (disposed || rt.ledger?.isDisposed?.() === true || rt.readOnly?.() !== undefined) return Promise.resolve()
     if (typeof shouldWrite === 'function' && !shouldWrite()) return Promise.resolve()
     if (typeof rt.ledger?.openAsync !== 'function' || rt.ledger.isCached?.(ledger.book) === true) {
       try {
@@ -118,7 +121,7 @@ export function install(rt) {
     return (async () => {
       try {
         await rt.ledger.openAsync(ledger.book)
-        if (disposed || rt.readOnly?.() !== undefined) return
+        if (disposed || rt.ledger?.isDisposed?.() === true || rt.readOnly?.() !== undefined) return
         if (typeof shouldWrite === 'function' && !shouldWrite()) return
         await appendLedgerDelivered(ledger, overrideSessionId)
       } catch (error) {
@@ -291,6 +294,7 @@ export function install(rt) {
   // bookkeeping consistency — otherwise every later boot would replay the same reply again
   // and `deliveredReplyOf`/`undeliveredReplyOf` would disagree with reality forever.
   async function markReplyDelivered(fromId, toId, replyTo, { sessionId } = {}) {
+    if (disposed || rt.ledger?.isDisposed?.() === true || rt.readOnly?.() !== undefined) return false
     if (typeof rt.ledger?.openAsync === 'function' && typeof fromId === 'string' && fromId !== '' && rt.botOf(fromId) !== undefined) {
       if (typeof toId === 'string' && toId !== '' && rt.botOf(toId) !== undefined) {
         await rt.ledger.openAsync(pairBook(fromId, toId))
@@ -304,15 +308,22 @@ export function install(rt) {
         }
       }
     }
+    if (disposed || rt.ledger?.isDisposed?.() === true || rt.readOnly?.() !== undefined) return false
     const record = undeliveredReplyOf(fromId, toId, replyTo)
     if (record === undefined) return false
+    if (rt.botOf(record.from) === undefined || rt.botOf(record.to) === undefined) return false
     const book = pairBook(record.from, record.to)
-    rt.ledger.append(book, {
-      event: 'delivered',
-      id: record.id,
-      sessionId: sessionId ?? record.sessionId,
-      time: Date.now(),
-    })
+    try {
+      rt.ledger.append(book, {
+        event: 'delivered',
+        id: record.id,
+        sessionId: sessionId ?? record.sessionId,
+        time: Date.now(),
+      })
+    } catch (error) {
+      if (error?.code === 'ledger/disposed') return false
+      throw error
+    }
     await rt.ledger.written(book).catch(() => {})
     return true
   }
@@ -415,6 +426,7 @@ export function install(rt) {
     abandoned = false,
     abandonedReason,
     recordExchange = true,
+    allowDeletedSender = false,
     askedBy,
     resultRef,
     follows,
@@ -441,6 +453,7 @@ export function install(rt) {
     ledgerDispatchSeqs,
     roomMessageIdentities,
     shouldEnqueue,
+    eventMeta,
     onFlushSettled,
   }) {
     const from = rt.botOf(fromId)
@@ -536,6 +549,26 @@ export function install(rt) {
       ...(typeof coordDeliveryKey === 'string' && coordDeliveryKey !== '' ? { coordDeliveryKey } : {}),
       ...(validLedgerDispatchSeqs.length > 0 ? { ledgerDispatchSeqs: validLedgerDispatchSeqs } : {}),
       ...(validRoomMessageIdentities.length > 0 ? { roomMessageIdentities: validRoomMessageIdentities } : {}),
+      ...(role === 'event' && eventMeta && typeof eventMeta === 'object' ? {
+        ...(typeof eventMeta.eventId === 'string' ? { eventId: eventMeta.eventId } : {}),
+        ...(typeof eventMeta.watchId === 'string' ? { watchId: eventMeta.watchId } : {}),
+        ...(typeof eventMeta.sourceKind === 'string' ? { sourceKind: eventMeta.sourceKind } : {}),
+        ...(typeof eventMeta.sourceId === 'string' ? { sourceId: eventMeta.sourceId } : {}),
+        ...(typeof eventMeta.sourceName === 'string' ? { sourceName: eventMeta.sourceName } : {}),
+        ...(typeof eventMeta.actor === 'string' && eventMeta.actor !== '' ? { actor: eventMeta.actor } : {}),
+        ...(typeof eventMeta.actorTrusted === 'boolean' ? { actorTrusted: eventMeta.actorTrusted } : {}),
+        ...(typeof eventMeta.threadKey === 'string' ? { threadKey: eventMeta.threadKey } : {}),
+        ...(typeof eventMeta.entityKey === 'string' ? { entityKey: eventMeta.entityKey } : {}),
+        ...(typeof eventMeta.eventType === 'string' ? { eventType: eventMeta.eventType } : {}),
+        ...(typeof eventMeta.trust === 'string' ? { trust: eventMeta.trust } : {}),
+        ...(typeof eventMeta.title === 'string' && eventMeta.title !== '' ? { title: eventMeta.title } : {}),
+        ...(typeof eventMeta.summary === 'string' ? { summary: eventMeta.summary } : {}),
+        ...(typeof eventMeta.subId === 'string' ? { subId: eventMeta.subId } : {}),
+        ...(typeof eventMeta.mandate === 'string' ? { mandate: eventMeta.mandate } : {}),
+        ...(eventMeta.speculative === true ? { speculative: true } : {}),
+        ...(typeof eventMeta.deliveryKey === 'string' && eventMeta.deliveryKey !== '' ? { deliveryKey: eventMeta.deliveryKey } : {}),
+        ...(eventMeta.causalChain && typeof eventMeta.causalChain === 'object' ? { causalChain: eventMeta.causalChain } : {}),
+      } : {}),
     }
     const bookPeer = fromId !== undefined && from !== undefined
       ? fromId
@@ -550,7 +583,8 @@ export function install(rt) {
           ...(typeof work === 'string' && work !== '' ? { work } : {}),
         }
       : undefined
-    const renderedText = `${headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, resent, abandoned, abandonedReason, asker, workRef: resolvedWorkRef })}\n${text}`
+    const header = headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, resent, abandoned, abandonedReason, asker, workRef: resolvedWorkRef })
+    const renderedText = header === '' ? text : `${header}\n${text}`
     const message = createUserMessage({
       content: [
         { type: 'text', text: renderedText },
@@ -571,28 +605,57 @@ export function install(rt) {
       flushMs: undefined,
     }
     const timedOutStages = []
+    const canWritePairBook = () => (
+      !disposed
+      && rt.ledger?.isDisposed?.() !== true
+      && rt.readOnly?.() === undefined
+      && rt.botOf?.(toId) !== undefined
+      && (from === undefined || rt.botOf?.(fromId) !== undefined)
+      && (bookPeer === undefined || rt.botOf?.(bookPeer) !== undefined)
+    )
+    const isSenderDeleted = () => !allowDeletedSender && (
+      (from !== undefined && rt.botOf?.(fromId) === undefined)
+      || (bookPeer !== undefined && rt.botOf?.(bookPeer) === undefined)
+    )
+    const checkDeliveryLive = () => {
+      if (disposed || rt.ledger?.isDisposed?.() === true) return false
+      if (isSenderDeleted()) {
+        throw Object.assign(new Error(`Sender Bot ${fromId ?? bookPeer} was deleted`), { code: 'bot/sender-deleted', delivered: false })
+      }
+      if (rt.botOf?.(toId) === undefined) throw Object.assign(new Error(`Unknown Bot ${toId}`), { delivered: false })
+      return true
+    }
+    let aborted = false
     let dispatchStartedAt
     try {
+      if (!checkDeliveryLive()) return undefined
       if (book !== undefined && typeof rt.ledger?.openAsync === 'function') {
         await rt.ledger.openAsync(book)
       }
-      if (book !== undefined && (merged || !pairRecords(bookPeer, toId).written.has(exchangeId))) {
-        rt.ledger.append(book, {
-          id: exchangeId,
-          from: fromId ?? 'user',
-          to: toId,
-          role,
-          text,
-          time: Date.now(),
-          ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}),
-          ...(follows ? { follows } : {}),
-          ...(length !== undefined ? { length, files, ...(Number.isFinite(displayLength) ? { displayLength } : {}) } : {}),
-          ...(replyTo ? { replyTo } : {}),
-          ...(audience === 'user' ? { audience } : {}),
-          ...(roomId ? { roomId } : {}),
-        })
+      if (!checkDeliveryLive()) return undefined
+      if (book !== undefined && canWritePairBook() && (merged || !pairRecords(bookPeer, toId).written.has(exchangeId))) {
+        try {
+          rt.ledger.append(book, {
+            id: exchangeId,
+            from: fromId ?? 'user',
+            to: toId,
+            role,
+            text,
+            time: Date.now(),
+            ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}),
+            ...(follows ? { follows } : {}),
+            ...(length !== undefined ? { length, files, ...(Number.isFinite(displayLength) ? { displayLength } : {}) } : {}),
+            ...(replyTo ? { replyTo } : {}),
+            ...(audience === 'user' ? { audience } : {}),
+            ...(roomId ? { roomId } : {}),
+          })
+        } catch (error) {
+          if (error?.code === 'ledger/disposed') return undefined
+          throw error
+        }
         await rt.ledger.written(book)
       }
+      if (!checkDeliveryLive()) return undefined
 
       dispatchStartedAt = performance.now()
       if (wake === false && typeof rt.dispatchNote === 'function') {
@@ -657,6 +720,14 @@ export function install(rt) {
         try {
           await (rt.withSessionLease ?? ((_id, fn) => fn()))(targetSessionId, async () => {
             timings.leaseMs = elapsedSince(leaseStartedAt)
+            if (!checkDeliveryLive()) {
+              aborted = true
+              timings.resolveAgentMs = 0
+              timings.capabilitiesMs = 0
+              timings.injectMs = 0
+              timings.flushMs = 0
+              return undefined
+            }
             // Activate/resolve the target Agent BEFORE ensuring capabilities so cold
             // session activation uses its own `activationTimeoutMs` budget and timing
             // attribution. Register visibility before activation so cold `agent/created`
@@ -710,6 +781,13 @@ export function install(rt) {
               endVisible?.()
             }
 
+            if (!checkDeliveryLive()) {
+              aborted = true
+              timings.injectMs = 0
+              timings.flushMs = 0
+              return undefined
+            }
+
             const injectStartedAt = performance.now()
             if (shouldEnqueue?.(agent) === false) {
               timings.injectMs = elapsedSince(injectStartedAt)
@@ -755,6 +833,7 @@ export function install(rt) {
                     const ok = !rejected && value !== false
                     const canMarkLedger = () => (
                       !disposed
+                      && rt.ledger?.isDisposed?.() !== true
                       && rt.readOnly?.() === undefined
                       && rt.botOf?.(toId) !== undefined
                       && (from === undefined || rt.botOf?.(fromId) !== undefined)
@@ -812,10 +891,12 @@ export function install(rt) {
       }
     }
 
+    if (aborted) return undefined
     if (enqueued && ledgerMeta !== undefined) {
       await markLedgerDelivered(ledgerMeta, targetSessionId, {
         shouldWrite: () => (
           !disposed
+          && rt.ledger?.isDisposed?.() !== true
           && rt.readOnly?.() === undefined
           && rt.botOf?.(toId) !== undefined
           && (from === undefined || rt.botOf?.(fromId) !== undefined)
@@ -941,10 +1022,13 @@ export function install(rt) {
     return (state.exchanges ?? []).find(item => item?.id === id)
   }
 
+  offLegacyExchangeMigration = rt.registerStorageMigration?.('legacy-exchanges', migrateLegacyExchanges, {
+    preservesLegacyExchanges: true,
+  })
+
   Object.assign(rt, {
     deliver,
     dropBotLedgers,
-    migrateLegacyExchanges,
     exchangeText,
     attachLong,
     projectRoomOverflow,
