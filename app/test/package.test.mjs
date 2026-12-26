@@ -49,6 +49,31 @@ test('sharp native modules and versioned libvips libraries are unpacked together
   assert.equal(filter(join(root, 'node_modules/yaml/dist/index.js'), stat), false)
 })
 
+// QuickJS WASM sandbox children (`browser_exec` and `run_code`) run under Node `--permission`.
+// Node 24 refuses ESM package resolution inside `app.asar` under `--permission`, so the worker
+// entrypoints, ds-bot's ESM `package.json`, and all QuickJS runtime packages (including
+// `@jitl/quickjs-ffi-types`) must be unpacked into `app.asar.unpacked`.
+test('QuickJS --permission sandbox workers, ds-bot package.json, and QuickJS packages are unpacked', () => {
+  const config = parse(readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8'))
+  const root = resolve('app-fixture')
+  const filter = new FileMatcher(root, root, value => value, config.asarUnpack).createFilter()
+  const stat = { isDirectory: () => false }
+  for (const file of [
+    'ds-bot/package.json',
+    'ds-bot/src/host/sandbox-permission.js',
+    'ds-bot/src/host/browser/script-child.js',
+    'ds-bot/src/host/code-mode/sandbox-worker.mjs',
+    'ds-bot/src/host/code-mode/protocol.js',
+    'ds-bot/src/host/code-mode/quickjs-memory.js',
+    'quickjs-emscripten-core/package.json',
+    'quickjs-emscripten-core/dist/index.mjs',
+    '@jitl/quickjs-ng-wasmfile-release-sync/package.json',
+    '@jitl/quickjs-ng-wasmfile-release-sync/dist/emscripten-module.wasm',
+    '@jitl/quickjs-ffi-types/package.json',
+    '@jitl/quickjs-ffi-types/dist/index.mjs',
+  ]) assert.equal(filter(join(root, 'node_modules', file), stat), true, file)
+})
+
 // The kit resolves its engine package and starts the program in it. Electron cannot start a
 // program by a path inside the asar, so every file preview failed (#679).
 test('the LibreOffice engine ships as plain files beside the asar, the kit inside it', () => {
