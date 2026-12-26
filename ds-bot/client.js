@@ -8446,6 +8446,15 @@ var init_ja = __esm({
       [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 はプライベート Bot「$2」のフォルダ内またはその上位にあるため、$3 はそこで作業できません"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 はプライベート Bot「$2」のフォルダ内またはその上位にあるため、グループチャットはそこで作業できません"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 はプライベート Bot「$2」のフォルダ内またはその上位にあるため、チームワークスペースには設定できません"],
+      [/^A Bot or a group can have at most (\d+) extra folders$/, "Bot またはグループチャットに追加できる追加フォルダは最大 $1 個までです"],
+      [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1 は独自のファイル権限を管理するローカルエージェント上で動作しているため、追加フォルダは設定できません"],
+      [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1 には追加フォルダが設定されていますが、プライベート Bot は専用フォルダ内でのみ作業できます。先に追加フォルダを外してください"],
+      // DeepSeek services: host status reasons, shown where the capability is not ready.
+      [/^The DeepSeek API key \((.+)\) is not set$/, "DeepSeek API キー（$1）が設定されていません"],
+      [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "この DSH には音声認識サービスがありません（音声入力プラグインが読み込まれていません）"],
+      [/^The speech provider is registering$/, "音声プロバイダーを登録しています"],
+      [/^This DSH has no credential store\.$/, "この DSH には認証情報ストアがありません。"],
+      [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot は DeepSeek キーと他のサーバーのキーを区別できないため、これらのサービスはオフのままになっています。"],
       [/^This looks like a key, token, or password[\s\S]*$/, "シークレット、トークン、またはパスワードのように見えるため、メモリには保存されません"],
       [/^An entry holds at most (\d+) characters; this one has (\d+)\.[\s\S]*$/, "1 つのメモリ項目は最大 $1 文字までですが、$2 文字あります"],
       [/^[\s\S]*'s MEMORY\.md would have (\d+) of its (\d+) characters\.[\s\S]*$/, "メインメモリが上限の $2 文字を超えてしまいます（$1 文字）。先に不要な項目を削除してください"],
@@ -13231,6 +13240,15 @@ var init_ko = __esm({
       [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 $3이(가) 여기서 작업할 수 없습니다'],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 그룹 채팅에서 이 폴더를 사용할 수 없습니다'],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 팀 작업 공간으로 설정할 수 없습니다'],
+      [/^A Bot or a group can have at most (\d+) extra folders$/, "Bot 또는 그룹 채팅에는 최대 $1개의 추가 폴더만 지정할 수 있습니다"],
+      [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1은(는) 자체 파일 권한을 관리하는 로컬 에이전트에서 실행되므로 추가 폴더를 사용할 수 없습니다"],
+      [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1에 추가 폴더가 설정되어 있지만, 비공개 Bot은 전용 폴더에서만 작업할 수 있습니다. 먼저 추가 폴더를 제거하세요"],
+      // DeepSeek services: host status reasons, shown where the capability is not ready.
+      [/^The DeepSeek API key \((.+)\) is not set$/, "DeepSeek API 키($1)가 설정되어 있지 않습니다"],
+      [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "이 DSH에는 음성 인식 서비스가 없습니다(음성 입력 플러그인이 마운트되지 않음)"],
+      [/^The speech provider is registering$/, "음성 제공자를 등록하는 중입니다"],
+      [/^This DSH has no credential store\.$/, "이 DSH에는 자격 증명 저장소가 없습니다."],
+      [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot이 DeepSeek 키와 다른 서버의 키를 구분할 수 없어 이 서비스들은 꺼진 상태로 유지됩니다."],
       // Memory changes the memory panel asked for; the whole message is matched.
       [/^This looks like a key, token, or password[\s\S]*$/, "키, 토큰 또는 비밀번호로 보이는 내용은 메모리에 저장하지 않습니다"],
       [/^An entry holds at most (\d+) characters; this one has (\d+)\.[\s\S]*$/, "메모리 항목 하나는 최대 $1자까지 저장할 수 있으며 현재 $2자입니다"],
@@ -18017,6 +18035,15 @@ var init_es = __esm({
       [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 está dentro o alrededor de la carpeta de $2, un Bot privado, por lo que $3 no puede trabajar ahí"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 está dentro o alrededor de la carpeta de $2, un Bot privado, por lo que un grupo no puede trabajar ahí"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 está dentro o alrededor de la carpeta de $2, un Bot privado, por lo que no puede ser el espacio de trabajo del equipo"],
+      [/^A Bot or a group can have at most (\d+) extra folders$/, "Un Bot o un grupo puede tener como máximo $1 carpetas adicionales"],
+      [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1 se ejecuta en un agente local que gestiona sus propios permisos de archivos, por lo que no tiene carpetas adicionales"],
+      [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1 trabaja en carpetas adicionales, pero un Bot privado solo trabaja en su propia carpeta. Quita primero sus carpetas adicionales"],
+      // DeepSeek services: host status reasons, shown where the capability is not ready.
+      [/^The DeepSeek API key \((.+)\) is not set$/, "La clave API de DeepSeek ($1) no está configurada"],
+      [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "Este DSH no tiene servicio de voz a texto (la entrada de voz no está montada)"],
+      [/^The speech provider is registering$/, "El proveedor de voz se está registrando"],
+      [/^This DSH has no credential store\.$/, "Este DSH no tiene almacén de credenciales."],
+      [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot no puede distinguir la clave de DeepSeek de la de otro servidor, por lo que estos servicios permanecen desactivados."],
       // Memory changes the memory panel asked for; the whole message is matched.
       [/^This looks like a key, token, or password[\s\S]*$/, "Esto parece una clave, token o contraseña; la memoria no guarda este tipo de contenido"],
       [/^An entry holds at most (\d+) characters; this one has (\d+)\.[\s\S]*$/, "Una entrada admite como máximo $1 caracteres; esta tiene $2."],
@@ -22759,6 +22786,15 @@ var init_fr = __esm({
       [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 se trouve dans ou englobe le dossier du Bot privé « $2 » ; $3 ne peut pas y travailler"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 se trouve dans ou englobe le dossier du Bot privé « $2 » ; un groupe ne peut pas y travailler"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 se trouve dans ou englobe le dossier du Bot privé « $2 » et ne peut donc pas servir d’espace de travail de l’équipe"],
+      [/^A Bot or a group can have at most (\d+) extra folders$/, "Un Bot ou un groupe peut avoir au maximum $1 dossiers supplémentaires"],
+      [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1 s’exécute sur un agent local qui gère ses propres permissions de fichiers et n’a donc pas de dossiers supplémentaires"],
+      [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1 travaille dans des dossiers supplémentaires, alors qu’un Bot privé ne travaille que dans son propre dossier. Retirez d’abord ses dossiers supplémentaires"],
+      // DeepSeek services: host status reasons, shown where the capability is not ready.
+      [/^The DeepSeek API key \((.+)\) is not set$/, "La clé API DeepSeek ($1) n’est pas définie"],
+      [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "Ce DSH ne dispose d’aucun service de transcription vocale (l’entrée vocale n’est pas montée)"],
+      [/^The speech provider is registering$/, "Le fournisseur vocal est en cours d’enregistrement"],
+      [/^This DSH has no credential store\.$/, "Ce DSH ne dispose d’aucun stockage d’identifiants."],
+      [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot ne peut pas distinguer la clé DeepSeek de celle d’un autre serveur ; ces services restent désactivés."],
       [/^This looks like a key, token, or password[\s\S]*$/, "Cela ressemble à une clé, un jeton ou un mot de passe ; la mémoire n’enregistre pas ce type d’information"],
       [/^An entry holds at most (\d+) characters; this one has (\d+)\.[\s\S]*$/, "Une entrée peut contenir au maximum $1 caractères ; celle-ci en compte $2."],
       [/^[\s\S]*'s MEMORY\.md would have (\d+) of its (\d+) characters\.[\s\S]*$/, "MEMORY.md atteindrait $1 caractères sur la limite de $2. Supprimez d’abord certaines entrées."],
@@ -27544,6 +27580,15 @@ var init_de = __esm({
       [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“, daher kann $3 dort nicht arbeiten"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“, daher kann ein Gruppenchat dort nicht arbeiten"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“ und kann nicht als Team-Arbeitsbereich genutzt werden"],
+      [/^A Bot or a group can have at most (\d+) extra folders$/, "Ein Bot oder ein Gruppenchat kann höchstens $1 zusätzliche Ordner haben"],
+      [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1 läuft auf einem lokalen Agenten, der seine eigenen Dateiberechtigungen verwaltet, und hat daher keine zusätzlichen Ordner"],
+      [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1 arbeitet in zusätzlichen Ordnern, aber ein privater Bot arbeitet nur in seinem eigenen Ordner. Entferne zuerst die zusätzlichen Ordner"],
+      // DeepSeek services: host status reasons, shown where the capability is not ready.
+      [/^The DeepSeek API key \((.+)\) is not set$/, "Der DeepSeek-API-Schlüssel ($1) ist nicht festgelegt"],
+      [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "Dieses DSH verfügt über keinen Sprache-zu-Text-Dienst (Spracheingabe ist nicht eingebunden)"],
+      [/^The speech provider is registering$/, "Der Sprachanbieter wird gerade registriert"],
+      [/^This DSH has no credential store\.$/, "Dieses DSH verfügt über keinen Anmeldedatenspeicher."],
+      [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot kann den DeepSeek-Schlüssel nicht von dem eines anderen Servers unterscheiden; diese Dienste bleiben daher deaktiviert."],
       // Memory changes the memory panel asked for; the whole message is matched.
       [/^This looks like a key, token, or password[\s\S]*$/, "Dies sieht wie ein Schlüssel, Token oder Passwort aus; solche Daten werden nicht im Gedächtnis gespeichert"],
       [/^An entry holds at most (\d+) characters; this one has (\d+)\.[\s\S]*$/, "Ein Eintrag darf höchstens $1 Zeichen lang sein; dieser hat $2 Zeichen"],
@@ -37537,6 +37582,19 @@ function aim() {
     mark2.dirty = true;
   }
 }
+function clearRestTimer() {
+  if (restTimer) {
+    clearTimeout(restTimer);
+    restTimer = 0;
+  }
+}
+function scheduleRest() {
+  clearRestTimer();
+  if (!watching || document.hidden === true || resting && dozing) return;
+  const idle = now() - lastInput;
+  const nextAt = !resting ? REST_MS : DOZE_MS;
+  restTimer = setTimeout(checkRest, Math.max(1, Math.ceil(nextAt - idle)));
+}
 function onInput() {
   lastInput = now();
   if (resting || dozing) {
@@ -37548,9 +37606,13 @@ function onInput() {
       mark2.dirty = true;
     }
     kick();
+    scheduleRest();
+    return;
   }
+  if (!restTimer) scheduleRest();
 }
 function checkRest() {
+  clearRestTimer();
   const idle = now() - lastInput;
   if (!resting && idle >= REST_MS) {
     resting = true;
@@ -37580,12 +37642,15 @@ function checkRest() {
     }
     if (woke) kick();
   }
+  scheduleRest();
 }
 function onVisibility() {
   if (document.hidden === true) {
     pauseLoop();
+    clearRestTimer();
     return;
   }
+  checkRest();
   for (const mark2 of marks) mark2.sync();
   kick();
 }
@@ -37619,7 +37684,7 @@ function watch() {
   for (const type of INPUTS2) window.addEventListener(type, onInput, { passive: true, capture: true });
   document.documentElement.addEventListener("pointerleave", onPointerLeave);
   document.addEventListener("visibilitychange", onVisibility);
-  restTimer = setInterval(checkRest, 5e3);
+  scheduleRest();
   if (typeof IntersectionObserver === "function") {
     observer = new IntersectionObserver((records) => {
       let becameVisible = false;
@@ -37654,7 +37719,7 @@ function unwatch() {
   document.documentElement.removeEventListener("pointerleave", onPointerLeave);
   document.removeEventListener("visibilitychange", onVisibility);
   pointer = null;
-  clearInterval(restTimer);
+  clearRestTimer();
   observer?.disconnect();
   observer = null;
   settingsObserver?.disconnect();
@@ -41531,6 +41596,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     // Dismiss one blocked-Bot failure notice (`botId`, optional `at`) or a batch (`[{ botId, at }]`).
     dismissBlocked: (botIdOrItems, at3) => after(call2("dismiss-blocked", Array.isArray(botIdOrItems) ? { items: botIdOrItems } : { botId: botIdOrItems, ...typeof at3 === "number" && Number.isFinite(at3) ? { at: at3 } : {} })),
+    // Dismiss one event-alert inbox notice (`ref`, optional `at`) or a batch (`[{ ref, at }]`).
+    dismissEventAlert: (refOrItems, at3) => after(call2("dismiss-event-alert", Array.isArray(refOrItems) ? { items: refOrItems } : { ref: refOrItems, ...typeof at3 === "number" && Number.isFinite(at3) ? { at: at3 } : {} })),
     // Escape hatch when continuous context overflow prevents auto-switching, or manual `/new-part`.
     newPart: (botId, sessionId, options) => after(call2("new-part", {
       botId,
@@ -42622,30 +42689,45 @@ function startComputerBridge({
   }
   if (typeof appComputer.idleSeconds === "function") {
     let idleTimer = 0;
-    const pushIdle = () => {
-      if (stopped) return;
+    let idleSeq = 0;
+    const shouldSampleIdle = () => {
+      if (stopped) return false;
       const current2 = roster.getSnapshot();
-      if (current2.computer?.enabled !== true) return;
-      if (!needsIdleSample(computer.getSnapshot(), current2.computer)) return;
+      return current2.computer?.enabled === true && needsIdleSample(computer.getSnapshot(), current2.computer);
+    };
+    const pushIdle = () => {
+      if (!shouldSampleIdle()) return;
+      const seq = ++idleSeq;
       void Promise.resolve(appComputer.idleSeconds()).then((idle) => {
-        if (!stopped && Number.isFinite(idle)) call2("computer-user-active", { idleSeconds: idle }).catch(() => {
+        if (seq !== idleSeq || !shouldSampleIdle() || !Number.isFinite(idle)) return;
+        call2("computer-user-active", { idleSeconds: idle }).catch(() => {
         });
       }).catch(() => {
       });
     };
     const syncIdle = () => {
-      const enabled = roster.getSnapshot().computer?.enabled === true;
-      if (enabled && !idleTimer) idleTimer = setInterval(pushIdle, 2e3);
-      else if (!enabled && idleTimer) {
+      if (stopped) return;
+      const shouldSample = shouldSampleIdle();
+      if (shouldSample && !idleTimer) {
+        idleTimer = setInterval(pushIdle, 2e3);
+        pushIdle();
+      } else if (!shouldSample && idleTimer) {
+        idleSeq += 1;
         clearInterval(idleTimer);
         idleTimer = 0;
       }
     };
     syncIdle();
     const offIdleRoster = roster.subscribe(syncIdle);
+    const offIdleComputer = computer.subscribe(syncIdle);
     cleanups.push(() => {
       offIdleRoster();
-      if (idleTimer) clearInterval(idleTimer);
+      offIdleComputer();
+      idleSeq += 1;
+      if (idleTimer) {
+        clearInterval(idleTimer);
+        idleTimer = 0;
+      }
     });
   }
   if (typeof appComputer.onComputerAction === "function") {
@@ -44321,7 +44403,7 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
     stopContinuation();
     if (isCurrent()) onFinished?.(outcome);
   };
-  const tick = () => {
+  const tick2 = () => {
     if (cancelled || finished) return;
     if (!isCurrent()) {
       finish();
@@ -44339,12 +44421,12 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
     if (cancelled || finished) return;
     const now3 = Date.now();
     if (now3 - started < settleMs) {
-      timer3 = setTimeout(tick, 50);
+      timer3 = setTimeout(tick2, 50);
       return;
     }
     if (paging == null) {
       if (now3 - started >= settleMs) finish("unavailable");
-      else timer3 = setTimeout(tick, 50);
+      else timer3 = setTimeout(tick2, 50);
       return;
     }
     if (now3 - started >= maxDurationMs) {
@@ -44353,7 +44435,7 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
     }
     if (paging.loading?.() === true) {
       awaitingPage = true;
-      timer3 = setTimeout(tick, 50);
+      timer3 = setTimeout(tick2, 50);
       return;
     }
     if (awaitingPage) {
@@ -44374,7 +44456,7 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
         finish("unavailable");
         return;
       }
-      timer3 = setTimeout(tick, 100);
+      timer3 = setTimeout(tick2, 100);
       return;
     }
     notReadySince = null;
@@ -44404,7 +44486,7 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
           finish("unavailable");
           return;
         }
-        timer3 = setTimeout(tick, 100);
+        timer3 = setTimeout(tick2, 100);
         return;
       }
       finish("exhausted");
@@ -44415,7 +44497,7 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
       return;
     }
     if (now3 - lastPageAt < PAGE_GAP_MS) {
-      timer3 = setTimeout(tick, lastPageAt + PAGE_GAP_MS - now3 + 10);
+      timer3 = setTimeout(tick2, lastPageAt + PAGE_GAP_MS - now3 + 10);
       return;
     }
     pages += 1;
@@ -44427,10 +44509,10 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
       finish("unavailable");
       return;
     }
-    timer3 = setTimeout(tick, 50);
+    timer3 = setTimeout(tick2, 50);
   };
   if (root !== null && typeof root === "object") jumps.set(root, cancel);
-  timer3 = setTimeout(tick, 0);
+  timer3 = setTimeout(tick2, 0);
   return cancel;
 }
 function messageJumpStep({ row, waiting, failed, cursor }, triedCursors) {
@@ -45076,7 +45158,7 @@ var import_react3 = require("react");
 var noHover = () => window.matchMedia?.("(hover: none)").matches === true;
 var viewBottom = () => window.visualViewport ? window.visualViewport.height + window.visualViewport.offsetTop : window.innerHeight;
 function useViewport(enabled = true) {
-  const [tick, setTick] = (0, import_react3.useState)(0);
+  const [tick2, setTick] = (0, import_react3.useState)(0);
   (0, import_react3.useEffect)(() => {
     const viewport2 = window.visualViewport;
     if (!enabled || !viewport2) return void 0;
@@ -45088,7 +45170,7 @@ function useViewport(enabled = true) {
       viewport2.removeEventListener("scroll", bump);
     };
   }, [enabled]);
-  return tick;
+  return tick2;
 }
 var VERTICAL_SCROLL_OVERFLOW = /* @__PURE__ */ new Set(["auto", "scroll", "overlay"]);
 var scrollTrackers = /* @__PURE__ */ new WeakMap();
@@ -45914,7 +45996,7 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 @keyframes bt-vt-to{to{translate:var(--bt-vt-to,0 0)}}
 .bt-settings-form{display:flex;flex-direction:column;gap:20px}
 .bt-set-section{display:flex;flex-direction:column;gap:8px}
-.bt-set-section>h3,.bt-la-sec-head>h3{font-size:12.5px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2);margin:0;padding:0 4px}
+.bt-set-section>h3,.bt-la-sec-head>h3{font-size:13px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2);margin:0;padding:0 4px}
 .bt-set-collapse{cursor:pointer}
 .bt-set-collapse-title{font-weight:500}
 /* Rail extras: a gap under Overview, the Engine heading over DSH's pages, About at the foot. */
@@ -46334,7 +46416,7 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-la-q-pop[data-paths-only]{width:max-content;max-width:min(340px,calc(100vw - 24px));pointer-events:none}
 .bt-la-q-pop[data-paths-only]>.bt-la-q-body{padding:8px 11px}
 .bt-la-q-pop[data-paths-only][data-pinned]{pointer-events:auto}
-.bt-la-pop-paths{display:flex;flex-direction:column;gap:2px;font-family:var(--bt-mono);font-size:11.5px;line-height:16px;color:var(--bt-ink-2);word-break:break-all;user-select:text}
+.bt-la-pop-paths{display:flex;flex-direction:column;gap:2px;font-family:var(--bt-mono);font-size:12px;line-height:16px;color:var(--bt-ink-2);word-break:break-all;user-select:text}
 .bt-la-pop-paths-sep{margin-top:8px;padding-top:8px;border-top:.5px solid var(--bt-line)}
 .bt-la-pop-path:first-child{color:var(--bt-ink)}
 .bt-la-quota{padding:10px 16px 12px 60px;border-top:.5px solid var(--bt-line)}
@@ -46925,7 +47007,7 @@ body[data-ds-dark-theme] .bt-select{color-scheme:dark}
 .bt-veil{animation:bt-veil-in .22s ease-out}
 .bt-with-icon{display:inline-flex;align-items:center;gap:4px}
 .bt-with-icon svg{width:14px;height:14px}
-.bt-soft-sm.bt-with-icon:not(.bt-tour-trigger){height:28px;border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-card);box-shadow:var(--bt-btn-shadow);padding:0 10px 0 8px;gap:5px;font-size:12.5px;line-height:16px;font-weight:500;color:var(--bt-ink);box-sizing:border-box}
+.bt-soft-sm.bt-with-icon:not(.bt-tour-trigger){height:28px;border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-card);box-shadow:var(--bt-btn-shadow);padding:0 10px 0 8px;gap:5px;font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink);box-sizing:border-box}
 .bt-soft-sm.bt-with-icon:not(.bt-tour-trigger):hover:not(:disabled){background:var(--bt-hover);border-color:color-mix(in srgb,var(--bt-ink) 22%,transparent)}
 body[data-ds-dark-theme] .bt-soft-sm.bt-with-icon:not(.bt-tour-trigger){background:color-mix(in srgb,var(--bt-ink) 6%,var(--bt-card))}
 body[data-ds-dark-theme] .bt-soft-sm.bt-with-icon:not(.bt-tour-trigger):hover:not(:disabled){background:color-mix(in srgb,var(--bt-ink) 11%,var(--bt-card))}
@@ -47078,7 +47160,7 @@ body[data-ds-dark-theme] .bt-rn-sponsor-logo .bt-pv-only-dark{display:block}
 body[data-ds-dark-theme] .bt-rn-sponsor-logo .bt-pv-invert-dark{filter:invert(1)}
 .bt-rn-sponsor-title{font-size:13px;line-height:18px;font-weight:600;color:var(--bt-ink)}
 .bt-rn-sponsor-tag{flex:none;font-size:11px;font-weight:500;line-height:16px;padding:1px 6px;border-radius:4px}
-.bt-rn-sponsor-body{margin:0;font-size:12.5px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
+.bt-rn-sponsor-body{margin:0;font-size:12px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 .bt-rn-sponsor-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:4px}
 .bt-rn-sponsor-setup{border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-card);box-shadow:var(--bt-btn-shadow);padding:0 11px}
 .bt-rn-sponsor-setup:hover:not(:disabled){background:var(--bt-hover);border-color:color-mix(in srgb,var(--bt-ink) 22%,transparent)}
@@ -47329,7 +47411,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 @media (prefers-reduced-motion:reduce){.bt-rec-dot{animation:none}}
 .bt-rec-wave{display:inline-flex;align-items:center;gap:2px;height:14px}
 .bt-rec-wave i{display:block;width:2px;height:14px;border-radius:999px;background:var(--bt-danger);transform:scaleY(var(--rec-lvl,.3));transition:transform .08s linear}
-.bt-rec-time{font-size:11.5px;line-height:16px;font-variant-numeric:tabular-nums;color:var(--bt-ink-2);min-width:28px;text-align:center}
+.bt-rec-time{font-size:12px;line-height:16px;font-variant-numeric:tabular-nums;color:var(--bt-ink-2);min-width:28px;text-align:center}
 .bt-rec-cancel,.bt-rec-done{width:24px;height:24px;padding:0;border:0;border-radius:50%;display:inline-grid;place-items:center;cursor:pointer;flex:none;transition:background-color .12s ease,color .12s ease}
 .bt-rec-cancel{background:none;color:var(--bt-ink-2)}
 .bt-rec-cancel:hover{background:var(--bt-hover);color:var(--bt-ink)}
@@ -47424,7 +47506,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-earlier .bt-event{margin:4px 0}
 .bt-agent-activity{display:flex;flex-direction:column;gap:2px;margin:4px 0 6px;max-width:100%}
 .bt-agent-acts .bt-agent-activity{margin:6px 0 0;white-space:normal;max-height:140px}
-.bt-agent-act{display:flex;align-items:center;gap:8px;min-height:22px;font-size:12.5px;line-height:18px;color:var(--bt-ink-2);min-width:0}
+.bt-agent-act{display:flex;align-items:center;gap:8px;min-height:22px;font-size:12px;line-height:18px;color:var(--bt-ink-2);min-width:0}
 .bt-agent-act-mark{flex:0 0 6px;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3);opacity:.55}
 .bt-agent-act-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .bt-agent-act code{font-family:var(--bt-mono);font-size:12px;background:var(--bt-hover);border-radius:4px;padding:1px 5px;color:var(--bt-ink)}
@@ -48464,7 +48546,7 @@ body[data-bt-layout=flat] .dsb-tool{max-width:calc(var(--bt-flat-w,1) * 100%)}
 .dsb-tool-head-row{display:flex;align-items:center;gap:4px;min-width:0}
 .dsb-tool-head-row>.dsb-tool-head{flex:1 1 auto;min-width:0;width:auto}
 .dsb-tool-head-action{flex:none;display:inline-flex;align-items:center;padding-right:8px}
-.dsb-tool-action{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:28px;min-width:28px;padding:0 10px;border:0;border-radius:6px;background:var(--bt-hover);box-shadow:inset 0 0 0 1px var(--bt-line);color:var(--bt-ink);font:inherit;font-size:11.5px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.dsb-tool-action{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:28px;min-width:28px;padding:0 10px;border:0;border-radius:6px;background:var(--bt-hover);box-shadow:inset 0 0 0 1px var(--bt-line);color:var(--bt-ink);font:inherit;font-size:12px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .dsb-tool-action:hover:not(:disabled){background:var(--bt-active);color:var(--bt-accent)}
 .dsb-tool-action:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
 .dsb-tool-head{display:flex;align-items:center;gap:8px;width:100%;min-height:34px;padding:6px 10px;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease}
@@ -48636,6 +48718,31 @@ function activeModalsIn(doc) {
   if (!doc || typeof doc.querySelectorAll !== "function") return [];
   return [...doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')].filter((modal) => !(typeof modal.closest === "function" && modal.closest("[data-leaving]")));
 }
+var STREAM_MUTATION_CONTAINERS = "[data-bt-flow], [data-bt-scroll], [data-bt-composer]";
+var MODAL_OR_POPUP_SELECTOR = '[aria-modal], [role="alertdialog"], [role="dialog"]';
+function nodeTouchesModal(node) {
+  if (!node || node.nodeType !== 1) return false;
+  if (typeof node.matches === "function" && node.matches(MODAL_OR_POPUP_SELECTOR)) return true;
+  return node.firstElementChild !== null && typeof node.querySelector === "function" && node.querySelector(MODAL_OR_POPUP_SELECTOR) !== null;
+}
+function hasRelevantModalMutation(records, doc) {
+  if (!Array.isArray(records) || records.length === 0) return true;
+  for (const record of records) {
+    if (record.type === "attributes") return true;
+    if (record.type !== "childList") continue;
+    const target = record.target;
+    if (target === doc?.body) return true;
+    const insideStream = target?.nodeType === 1 && typeof target.closest === "function" && target.closest(STREAM_MUTATION_CONTAINERS) !== null;
+    if (!insideStream) return true;
+    for (const node of record.addedNodes ?? []) {
+      if (nodeTouchesModal(node)) return true;
+    }
+    for (const node of record.removedNodes ?? []) {
+      if (nodeTouchesModal(node)) return true;
+    }
+  }
+  return false;
+}
 function hasHigherModalThan(container, doc) {
   const modals = activeModalsIn(doc);
   if (modals.length === 0) return false;
@@ -48752,10 +48859,17 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       isolateBody(isolationRoots);
       if (!isAllowed(doc.activeElement)) focusInside();
     };
-    const onFocusIn = () => {
+    let syncQueued = false;
+    const scheduleSync = () => {
+      if (disposed || syncQueued) return;
+      syncQueued = true;
       queueMicrotask(() => {
+        syncQueued = false;
         if (!disposed) sync2();
       });
+    };
+    const onFocusIn = () => {
+      scheduleSync();
     };
     const onKeyDown = (event) => {
       if (event.key !== "Tab") return;
@@ -48773,9 +48887,13 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       controls2[nextIndex]?.focus?.({ preventScroll: true });
     };
     sync2();
+    const onMutate = (records) => {
+      if (disposed || !hasRelevantModalMutation(records, doc)) return;
+      scheduleSync();
+    };
     let observer2 = null;
     if (typeof MutationObserver === "function") {
-      observer2 = new MutationObserver(sync2);
+      observer2 = new MutationObserver(onMutate);
       observer2.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-leaving", "aria-modal", "role"] });
     }
     const win = doc.defaultView && doc.defaultView !== doc && typeof doc.defaultView.addEventListener === "function" ? doc.defaultView : null;
@@ -48944,10 +49062,39 @@ function useScrollFade(ref, { axis = "y", active = true, threshold = 2, syncKey 
     const el = ref?.current;
     if (!el) return void 0;
     const attr = axis === "x" ? "data-fade-x" : "data-fade";
+    let disposed = false;
+    let raf = null;
+    let pending = false;
+    let lastAttr = null;
     const sync2 = () => {
+      if (disposed) return;
       const next = measureScrollFade(el, axis, threshold);
-      if (next) el.setAttribute?.(attr, next);
-      else el.removeAttribute?.(attr);
+      if (next === lastAttr) return;
+      lastAttr = next;
+      if (next) {
+        if (typeof el.getAttribute !== "function" || el.getAttribute(attr) !== next) {
+          el.setAttribute?.(attr, next);
+        }
+      } else if (typeof el.hasAttribute !== "function" || el.hasAttribute(attr)) {
+        el.removeAttribute?.(attr);
+      }
+    };
+    const schedule = () => {
+      if (disposed || pending) return;
+      pending = true;
+      if (typeof requestAnimationFrame === "function") {
+        const id = requestAnimationFrame(() => {
+          pending = false;
+          raf = null;
+          sync2();
+        });
+        if (pending) raf = id;
+      } else {
+        queueMicrotask(() => {
+          pending = false;
+          sync2();
+        });
+      }
     };
     const observed = /* @__PURE__ */ new WeakSet();
     let resizeObserver = null;
@@ -48960,22 +49107,28 @@ function useScrollFade(ref, { axis = "y", active = true, threshold = 2, syncKey 
       }
     };
     if (typeof ResizeObserver === "function") {
-      resizeObserver = new ResizeObserver(sync2);
+      resizeObserver = new ResizeObserver(schedule);
       resizeObserver.observe(el);
       observeChildren();
     }
     let mutationObserver = null;
     if (typeof MutationObserver === "function") {
-      mutationObserver = new MutationObserver(() => {
-        observeChildren();
-        sync2();
+      mutationObserver = new MutationObserver((records) => {
+        if (!Array.isArray(records) || records.some((record) => record?.type === "childList" && record.target === el)) {
+          observeChildren();
+        }
+        schedule();
       });
       mutationObserver.observe(el, { childList: true, subtree: true, characterData: true });
     }
     sync2();
-    el.addEventListener?.("scroll", sync2, { passive: true });
+    el.addEventListener?.("scroll", schedule, { passive: true });
     return () => {
-      el.removeEventListener?.("scroll", sync2);
+      disposed = true;
+      pending = false;
+      if (raf !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+      raf = null;
+      el.removeEventListener?.("scroll", schedule);
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
     };
@@ -49183,7 +49336,7 @@ function SelectMenu({
   const [shownPlace, leaving] = useLinger(place, MENU_EXIT_MS);
   const isOpen = place !== null;
   useScrollFade(list, { axis: "y", active: isOpen });
-  const tick = useViewport(isOpen);
+  const tick2 = useViewport(isOpen);
   const [resizeTick, setResizeTick] = (0, import_react12.useState)(0);
   const flat = (0, import_react12.useMemo)(() => flattenOptions(options), [options]);
   const selected = flat.find((option) => Object.is(option.value, value));
@@ -49315,7 +49468,7 @@ function SelectMenu({
         focusTarget.focus?.({ preventScroll: true });
       }
     }
-  }, [isOpen, place, tick, resizeTick, variant, minMenuWidth, flat.length]);
+  }, [isOpen, place, tick2, resizeTick, variant, minMenuWidth, flat.length]);
   const choose = (option) => {
     if (option.disabled) return;
     close();
@@ -50219,7 +50372,7 @@ var DEEP_VIEW_BLOCKS_CSS = `
 .bt-q.bt-q-settled>.bt-q-head:not(.bt-q-fold):has(+.bt-q-list){padding-bottom:0;border-bottom:0}
 .bt-q-group{display:flex;flex-direction:column;gap:2px;min-width:0}
 .bt-q-group+.bt-q-group{margin-top:6px}
-.bt-q-group-label{padding:4px 8px 2px;font-size:11.5px;line-height:16px;font-weight:600;color:var(--bt-ink-3);overflow-wrap:anywhere}
+.bt-q-group-label{padding:4px 8px 2px;font-size:12px;line-height:16px;font-weight:600;color:var(--bt-ink-3);overflow-wrap:anywhere}
 .bt-q-opt{position:relative;display:flex;align-items:flex-start;gap:12px;width:100%;min-width:0;box-sizing:border-box;margin:0;border:0;border-radius:12px;background:transparent;padding:9px 8px;font:inherit;color:var(--bt-ink);text-align:start;cursor:pointer;transition:background-color .12s ease}
 .bt-q-opt+.bt-q-opt::before{content:"";position:absolute;left:8px;right:8px;top:-1px;height:1px;background:var(--bt-q-rule-2);transition:opacity .12s ease;pointer-events:none}
 .bt-q-opt:has(.bt-key)+.bt-q-opt::before{left:calc(var(--bt-key,24px) + 20px)}
@@ -50270,9 +50423,9 @@ button.bt-q-opt:disabled:not([aria-busy]){opacity:.5}
 .bt-q-field-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
 .bt-q-field-label{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
 .bt-q-field-inline{display:flex;align-items:center;gap:8px;min-width:0}
-.bt-q-field-inline-label{flex:none;min-width:44px;font-size:12.5px;line-height:18px;color:var(--bt-ink-2)}
+.bt-q-field-inline-label{flex:none;min-width:44px;font-size:13px;line-height:18px;color:var(--bt-ink-2)}
 .bt-q-field-inline>*:last-child{flex:1 1 auto;min-width:0}
-.bt-q-field-textarea{width:100%;min-height:66px;max-height:240px;padding:8px 10px;border:.5px solid var(--bt-line-2);border-radius:8px;background:var(--bt-main);color:var(--bt-ink);font:inherit;font-size:13.5px;line-height:20px;resize:vertical;box-sizing:border-box;outline:none}
+.bt-q-field-textarea{width:100%;min-height:66px;max-height:240px;padding:8px 10px;border:.5px solid var(--bt-line-2);border-radius:8px;background:var(--bt-main);color:var(--bt-ink);font:inherit;font-size:14px;line-height:20px;resize:vertical;box-sizing:border-box;outline:none}
 .bt-q-field-textarea:focus{border-color:var(--bt-accent)}
 .bt-q-field-err{font-size:12px;line-height:16px;color:var(--bt-danger)}
 .bt-q-foot-split{justify-content:space-between}
@@ -51617,7 +51770,7 @@ function HoverTip({
   const [place, setPlace] = (0, import_react19.useState)(null);
   const [shownPlace, leaving] = useLinger(place, TIP_EXIT_MS);
   const active = Boolean(label) && !disabled;
-  const tick = useViewport(place !== null);
+  const tick2 = useViewport(place !== null);
   const measure = () => measureTipPlace(
     wrap3.current?.getBoundingClientRect?.(),
     side2,
@@ -51648,7 +51801,7 @@ function HoverTip({
     if (next && (next.left !== place.left || next.top !== place.top || next.bottom !== place.bottom || next.side !== place.side)) {
       setPlace(next);
     }
-  }, [place, tick, label, side2]);
+  }, [place, tick2, label, side2]);
   useEscape(() => hover.closeNow("escape", { cool: false }), place !== null, { priority: ESCAPE_PRIORITY.LIGHTBOX + 1 });
   (0, import_react19.useEffect)(() => {
     if (place === null || typeof window === "undefined") return void 0;
@@ -51703,7 +51856,7 @@ function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
   const dismissRef = (0, import_react20.useRef)(onDismiss);
   dismissRef.current = onDismiss;
   (0, import_react20.useLayoutEffect)(() => registerPopupOwner(button, menu), [button, menu]);
-  const tick = useViewport(anchor !== null || Boolean(shownPlace));
+  const tick2 = useViewport(anchor !== null || Boolean(shownPlace));
   const close = () => {
     setAnchor(null);
     setPlace(null);
@@ -51749,7 +51902,7 @@ function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
     const below = viewBottom() - rect.bottom;
     const originX = align === "left" ? "left" : "right";
     setPlace(below >= 260 || below >= rect.top ? { left, width, top: rect.bottom + 4, maxHeight: below - 16, "--bt-origin": `top ${originX}` } : { left, width, bottom: viewBottom() - rect.top + 4, maxHeight: rect.top - 16, "--bt-origin": `bottom ${originX}` });
-  }, [anchor, tick, minWidth, align]);
+  }, [anchor, tick2, minWidth, align]);
   return { isOpen: place !== null, shownPlace, leaving, button, menu, open, close };
 }
 function useInlineMenu() {
@@ -53891,7 +54044,7 @@ body:not([data-bt-layout=flat]) .bt-group-msg>.bt-changes-row{margin:4px 0 0 30p
 .bt-changes-add{color:var(--bt-green);font-variant-numeric:tabular-nums;font-size:12px}
 .bt-changes-del{color:var(--bt-danger);font-variant-numeric:tabular-nums;font-size:12px}
 .bt-changes-files{display:flex;flex-wrap:wrap;align-items:center;gap:5px 6px;min-width:0;color:var(--bt-ink-2)}
-.bt-changes-file{font-family:var(--bt-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:11.5px;line-height:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:min(320px,100%)}
+.bt-changes-file{font-family:var(--bt-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:12px;line-height:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:min(320px,100%)}
 .bt-changes-file-btn{display:inline-flex;align-items:baseline;min-width:0;padding:2px 8px;margin:0;border:0;border-radius:6px;background:color-mix(in srgb,var(--bt-ink) 5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);color:var(--bt-ink);text-align:left;cursor:pointer;transition:background-color .12s ease,color .12s ease,box-shadow .12s ease}
 .bt-changes-file-btn:hover{background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line-2);color:var(--bt-accent)}
 .bt-changes-file-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
@@ -56123,7 +56276,7 @@ var COMPUTER_CSS = `
 .bt-cview-shot{max-width:100%;border-radius:8px;border:1px solid var(--bt-line)}
 .bt-cview-actions{display:flex;gap:8px}
 .bt-cview-steps{display:flex;flex-direction:column;gap:4px}
-.bt-cview-step{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--bt-ink-2)}
+.bt-cview-step{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--bt-ink-2)}
 .bt-cview-step[data-ok=no]{color:var(--bt-danger)}
 .bt-cview-step-err{font-size:11px}
 .bt-cuse-ava{flex:none;width:18px;height:18px;border-radius:50%;corner-shape:round;object-fit:cover}
@@ -56190,7 +56343,7 @@ body[data-bt-layout=flat] .bt-crun{max-width:min(520px,calc(var(--bt-flat-w) * 1
 .bt-cstep-shot-open{width:auto;height:auto;max-width:min(420px,100%);cursor:zoom-out}
 .bt-cstep-shot-open img{width:auto;height:auto;max-width:100%;max-height:260px;object-fit:contain}
 .bt-crun-foot{margin-top:8px;padding-top:6px;border-top:.5px solid var(--bt-line);display:flex;justify-content:flex-end}
-.bt-crun-open{border:0;background:none;padding:2px 6px;border-radius:6px;color:var(--bt-ink-2);font:inherit;font-size:11.5px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-crun-open{border:0;background:none;padding:2px 6px;border-radius:6px;color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-crun-open:hover{background:var(--bt-hover);color:var(--bt-ink)}
 @container (max-width:440px){.bt-sel.bt-level-pick{width:100%;min-width:0;max-width:100%}}
 @media (max-width:768px){.bt-sel.bt-level-pick{width:100%;min-width:0;max-width:100%}}
@@ -56607,20 +56760,21 @@ var richStyles = `
 .dvui-root .dvui-flow-canvas .react-flow__attribution { font-size: 10px; opacity: .55; color: var(--dsw-alias-label-tertiary); }
 .dvui-root .dvui-map { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .dvui-root .dvui-map-frame { position: relative; height: 280px; min-height: 180px; overflow: hidden; border: .5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-base); }
-.dvui-root .dvui-map-host { position: absolute; inset: 0; }
+.dvui-root .dvui-map .dvui-map-host { position: absolute; inset: 0; }
 .dvui-root .dvui-map .maplibregl-map { font-family: inherit; }
 .dvui-root .dvui-map .maplibregl-cooperative-gesture-screen { display: none; }
 .dvui-root .dvui-map .maplibregl-ctrl-group { background: var(--dsw-alias-bg-layer-1); box-shadow: var(--dsw-elevation-stroke); }
 .dvui-root .dvui-map .maplibregl-ctrl-group button { color: var(--dsw-alias-label-primary); }
 .dvui-root .dvui-map .maplibregl-ctrl-group button + button { border-top-color: var(--dsw-alias-border-l2); }
 .dvui-root[data-dvui-scheme=dark] .dvui-map .maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: invert(1); }
-.dvui-root .dvui-map .maplibregl-ctrl-attrib { background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-tertiary); }
 .dvui-root .dvui-map-pin { display: block; width: 16px; height: 16px; padding: 0; border: 2px solid var(--dsw-alias-bg-base); border-radius: 50%; background: var(--dvui-accent-fg); box-shadow:var(--dsw-elevation-soft); cursor: pointer; }
 .dvui-root .dvui-map-pin[aria-pressed=true] { background: var(--dvui-good-fg);  transform: scale(1.18); }
 .dvui-root .dvui-map-pin:focus-visible,.dvui-root .dvui-map-location:focus-visible { outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+.dvui-root .dvui-map-pin { min-height: 0; }
+@media (pointer: coarse) { .dvui-root .dvui-map-pin::after { content: ""; position: absolute; inset: -16px; } }
 .dvui-root .dvui-map-notice { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 16px; text-align: center; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-secondary); pointer-events: none; }
 .dvui-root .dvui-map-notice small { color: var(--dsw-alias-label-tertiary); }
-.dvui-root .dvui-map-attribution { font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary); }
+.dvui-root .dvui-map-attribution { display: flex; flex-wrap: wrap; gap: 0 8px; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary); }
 .dvui-root .dvui-map-attribution a { color: inherit; }
 .dvui-root .dvui-map-detail { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; min-width: 0; padding: 8px 12px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-2); font-size: 13px; line-height: 20px; }
 .dvui-root .dvui-map-detail > [role=status] { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -64824,7 +64978,7 @@ function waterfall(data, width, active) {
   const ticks = niceTicks(Math.min(...levels), Math.max(...levels));
   const lo = ticks[0];
   const hi = ticks.at(-1);
-  const left = Math.ceil(Math.max(...ticks.map((tick) => textWidth(withUnit(tick, unit), TICK)), 0)) + 12;
+  const left = Math.ceil(Math.max(...ticks.map((tick2) => textWidth(withUnit(tick2, unit), TICK)), 0)) + 12;
   const top = 12;
   const height = 216;
   const bottom = 28;
@@ -64833,9 +64987,9 @@ function waterfall(data, width, active) {
   const band = plot.w / Math.max(1, categories.length);
   const barW = Math.max(2, Math.min(band * 0.6, 56));
   const parts = [];
-  for (const tick of ticks) {
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `g${tick}`, className: "dvui-chart-grid", x1: plot.x, x2: plot.x + plot.w, y1: y(tick), y2: y(tick) }));
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `t${tick}`, className: "dvui-chart-tick", x: plot.x - 8, y: y(tick) + 4, textAnchor: "end" }, withUnit(tick, unit)));
+  for (const tick2 of ticks) {
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `g${tick2}`, className: "dvui-chart-grid", x1: plot.x, x2: plot.x + plot.w, y1: y(tick2), y2: y(tick2) }));
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `t${tick2}`, className: "dvui-chart-tick", x: plot.x - 8, y: y(tick2) + 4, textAnchor: "end" }, withUnit(tick2, unit)));
   }
   const points = [];
   const hits = [];
@@ -64894,7 +65048,7 @@ function columns(data, width, active, shown, gradientId = "dvui-area") {
   const ticks = valueAxis(extents, kind !== "line");
   const lo = ticks[0];
   const hi = ticks.at(-1);
-  const left = Math.ceil(Math.max(...ticks.map((tick) => textWidth(withUnit(tick, unit), TICK)))) + 12;
+  const left = Math.ceil(Math.max(...ticks.map((tick2) => textWidth(withUnit(tick2, unit), TICK)))) + 12;
   const top = 12;
   const height = 216;
   const bottom = 28;
@@ -64903,9 +65057,9 @@ function columns(data, width, active, shown, gradientId = "dvui-area") {
   const band = plot.w / Math.max(1, categories.length);
   const xs = categories.map((_, at3) => plot.x + band * at3 + band / 2);
   const parts = [];
-  for (const tick of ticks) {
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `g${tick}`, className: "dvui-chart-grid", x1: plot.x, x2: plot.x + plot.w, y1: y(tick), y2: y(tick) }));
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `t${tick}`, className: "dvui-chart-tick", x: plot.x - 8, y: y(tick) + 4, textAnchor: "end" }, withUnit(tick, unit)));
+  for (const tick2 of ticks) {
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `g${tick2}`, className: "dvui-chart-grid", x1: plot.x, x2: plot.x + plot.w, y1: y(tick2), y2: y(tick2) }));
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `t${tick2}`, className: "dvui-chart-tick", x: plot.x - 8, y: y(tick2) + 4, textAnchor: "end" }, withUnit(tick2, unit)));
   }
   const points = [];
   categories.forEach((label, at3) => {
@@ -65029,9 +65183,9 @@ function rows(data, width, active, shown) {
   const plot = { x: labelW, y: top, w: Math.max(40, width - labelW - valueW), h: rowH * categories.length };
   const x = (value) => plot.x + (value - lo) / (hi - lo) * plot.w;
   const parts = [];
-  for (const tick of ticks) {
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `g${tick}`, className: "dvui-chart-grid", x1: x(tick), x2: x(tick), y1: plot.y, y2: plot.y + plot.h }));
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `t${tick}`, className: "dvui-chart-tick", x: x(tick), y: height - 6, textAnchor: "middle" }, withUnit(tick, unit)));
+  for (const tick2 of ticks) {
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `g${tick2}`, className: "dvui-chart-grid", x1: x(tick2), x2: x(tick2), y1: plot.y, y2: plot.y + plot.h }));
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `t${tick2}`, className: "dvui-chart-tick", x: x(tick2), y: height - 6, textAnchor: "middle" }, withUnit(tick2, unit)));
   }
   const points = [];
   const zero = x(Math.max(lo, Math.min(0, hi)));
@@ -65144,7 +65298,7 @@ function scatterPlot(scatter, width, active, selected, editable, hover, onPick) 
   const xHi = xTicks.at(-1);
   const yLo = yTicks[0];
   const yHi = yTicks.at(-1);
-  const left = Math.ceil(Math.max(...yTicks.map((tick) => textWidth(formatNumber(tick), TICK)), 0)) + 14;
+  const left = Math.ceil(Math.max(...yTicks.map((tick2) => textWidth(formatNumber(tick2), TICK)), 0)) + 14;
   const top = 22;
   const height = 236;
   const bottom = 36;
@@ -65153,13 +65307,13 @@ function scatterPlot(scatter, width, active, selected, editable, hover, onPick) 
   const px = (value) => plot.x + (value - xLo) / (xHi - xLo || 1) * plot.w;
   const py = (value) => plot.y + plot.h - (value - yLo) / (yHi - yLo || 1) * plot.h;
   const parts = [];
-  for (const tick of yTicks) {
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `gy${tick}`, className: "dvui-chart-grid", x1: plot.x, x2: plot.x + plot.w, y1: py(tick), y2: py(tick) }));
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `ty${tick}`, className: "dvui-chart-tick", x: plot.x - 8, y: py(tick) + 4, textAnchor: "end" }, formatNumber(tick)));
+  for (const tick2 of yTicks) {
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `gy${tick2}`, className: "dvui-chart-grid", x1: plot.x, x2: plot.x + plot.w, y1: py(tick2), y2: py(tick2) }));
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `ty${tick2}`, className: "dvui-chart-tick", x: plot.x - 8, y: py(tick2) + 4, textAnchor: "end" }, formatNumber(tick2)));
   }
-  for (const tick of xTicks) {
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `gx${tick}`, className: "dvui-chart-grid", x1: px(tick), x2: px(tick), y1: plot.y, y2: plot.y + plot.h }));
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `tx${tick}`, className: "dvui-chart-tick", x: px(tick), y: plot.y + plot.h + 15, textAnchor: "middle" }, formatNumber(tick)));
+  for (const tick2 of xTicks) {
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `gx${tick2}`, className: "dvui-chart-grid", x1: px(tick2), x2: px(tick2), y1: plot.y, y2: plot.y + plot.h }));
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `tx${tick2}`, className: "dvui-chart-tick", x: px(tick2), y: plot.y + plot.h + 15, textAnchor: "middle" }, formatNumber(tick2)));
   }
   parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: "ylabel", className: "dvui-chart-tick", x: plot.x, y: 12, textAnchor: "start" }, fit2(scatter.yKey, plot.w, TICK)));
   parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: "xlabel", className: "dvui-chart-tick", x: plot.x + plot.w / 2, y: height - 4, textAnchor: "middle" }, fit2(scatter.xKey, plot.w, TICK)));
@@ -68204,7 +68358,7 @@ function useMetricCountUp(value, enabled) {
     const factor = decimals === 0 ? 1 : 10 ** decimals;
     const started = performance.now();
     let frame3 = 0;
-    const tick = (now3) => {
+    const tick2 = (now3) => {
       const ratio = Math.min(1, (now3 - started) / 600);
       if (ratio >= 1) {
         if (renderedValue.current !== value) {
@@ -68221,9 +68375,9 @@ function useMetricCountUp(value, enabled) {
         renderedValue.current = next;
         setShown(next);
       }
-      frame3 = requestAnimationFrame(tick);
+      frame3 = requestAnimationFrame(tick2);
     };
-    frame3 = requestAnimationFrame(tick);
+    frame3 = requestAnimationFrame(tick2);
     return () => cancelAnimationFrame(frame3);
   }, [value, canAnimate]);
   return shown;
@@ -68501,7 +68655,7 @@ function CardImage({ src, alt, caption, t: t2, resolveImage }) {
   const [url, setUrl] = (0, import_react40.useState)(remote ? src : void 0);
   const [failed, setFailed] = (0, import_react40.useState)(false);
   const [readerTick, setReaderTick] = (0, import_react40.useState)(0);
-  (0, import_react40.useEffect)(() => subscribeWorkspaceImageReader(() => setReaderTick((tick) => tick + 1)), []);
+  (0, import_react40.useEffect)(() => subscribeWorkspaceImageReader(() => setReaderTick((tick2) => tick2 + 1)), []);
   (0, import_react40.useEffect)(() => {
     setFailed(false);
     if (remote) {
@@ -73333,7 +73487,7 @@ var MODEL_CSS = `
 .bt-model-trigger[data-wide][data-empty] .bt-model-name{color:var(--bt-ink-3)}
 .bt-model-trigger[data-wide] .bt-model-caret{background:var(--bt-select-arrow) center/12px 12px no-repeat}
 .bt-model-trigger[data-wide] .bt-model-caret path{display:none}
-.bt-model-default,.bt-model-menu[data-wide] .bt-menu-hint{flex:none;background:var(--bt-tag-bg);color:var(--bt-tag-ink);font-size:10.5px;line-height:14px;border-radius:4px;padding:1px 5px}
+.bt-model-default,.bt-model-menu[data-wide] .bt-menu-hint{flex:none;background:var(--bt-tag-bg);color:var(--bt-tag-ink);font-size:11px;line-height:14px;border-radius:4px;padding:1px 5px}
 .bt-model-menu[data-wide] .bt-model-search-input:focus-visible{outline:none;border-color:transparent;box-shadow:0 0 0 1px color-mix(in srgb,var(--bt-accent) 40%,transparent)}
 .bt-model-copy{display:flex;flex:1 1 auto;flex-direction:column;min-width:0}
 .bt-model-name{font-size:13px;line-height:18px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -74787,17 +74941,17 @@ function useSchedulesState(actions) {
       });
     };
     loadRef.current = load;
-    const onVisibility2 = () => {
+    const onVisibility3 = () => {
       if (document.hidden) clearTimeout(timer3);
       else if (!stopped) load();
     };
-    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility2);
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility3);
     load();
     return () => {
       stopped = true;
       loadRef.current = null;
       clearTimeout(timer3);
-      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility2);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility3);
       listeners3.delete(setView);
       rescheduleListeners.delete(onPublish);
     };
@@ -75425,7 +75579,7 @@ var SCHEDULE_CSS = `
 .bt-task-badge svg{width:11px;height:11px;flex:none}
 .bt-task-code{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12px;line-height:17px}
 .bt-task-script-detail{flex-direction:column;align-items:stretch;gap:6px;padding-top:6px;padding-bottom:10px}
-.bt-task-code-preview{margin:0;padding:8px 10px;border-radius:8px;border:.5px solid var(--bt-line);background:var(--bt-hover);color:var(--bt-ink);font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:11.5px;line-height:16px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto;user-select:text}
+.bt-task-code-preview{margin:0;padding:8px 10px;border-radius:8px;border:.5px solid var(--bt-line);background:var(--bt-hover);color:var(--bt-ink);font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12px;line-height:16px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto;user-select:text}
 .bt-task-outcome{padding-top:6px;padding-bottom:8px}
 .bt-task-outcome[data-kind=triggered] .bt-set-hint{color:var(--bt-ink)}
 .bt-task-prompt{font-size:12px;line-height:16px;color:var(--bt-ink-2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
@@ -77788,7 +77942,7 @@ body[data-bt-color-morph]:not([data-bt-effects=off]) :is(.bt-settings,.bt-liquid
 .bt-look-derive{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
 .bt-look-cin .bt-look-warn{flex-basis:auto;padding:0}
 .bt-look-hex{width:92px;height:28px;padding:0 8px;font-family:var(--bt-mono,ui-monospace,Menlo,Consolas,monospace);font-size:12px;text-transform:uppercase}
-.bt-look-more{justify-content:space-between;min-height:44px;color:var(--bt-ink-2);font-size:12.5px;font-weight:500}
+.bt-look-more{justify-content:space-between;min-height:44px;color:var(--bt-ink-2);font-size:12px;font-weight:500}
 .bt-look-more:hover{color:var(--bt-ink)}
 .bt-look-more-copy{display:inline-flex;align-items:center;gap:8px;min-width:0}
 .bt-look-more .bt-look-warn{flex-basis:auto;padding-left:0}
@@ -78228,7 +78382,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
         })
       )
     ) : null,
-    !botEngineOf(bot) ? (0, import_react62.createElement)(
+    !botEngineOf(bot) && roster?.codeModeAvailable !== false ? (0, import_react62.createElement)(
       SettingCard,
       { title: t("Code mode") },
       (0, import_react62.createElement)(
@@ -81336,7 +81490,11 @@ function ReplyGuide({ box, active }) {
   (0, import_react67.useEffect)(() => {
     const node = box.current;
     if (!long || !scroller || !activePill || !node || typeof MutationObserver !== "function") return void 0;
+    let disposed = false;
+    let raf = null;
+    let pending = false;
     const syncOutline = () => {
+      if (disposed) return;
       const headings = headingsIn(node);
       headingsRef.current = headings;
       const nextOutline = outlineOf(headings);
@@ -81344,9 +81502,33 @@ function ReplyGuide({ box, active }) {
       const nextCurrent = sectionAt(headings.map((heading) => heading.getBoundingClientRect().top), top + PILL + SLACK);
       setView((prev) => prev && (prev.current !== nextCurrent || !sameOutline(prev.outline, nextOutline)) ? { current: nextCurrent, outline: nextOutline } : prev);
     };
-    const observer2 = new MutationObserver(syncOutline);
+    const scheduleOutline = () => {
+      if (disposed || pending) return;
+      pending = true;
+      if (typeof requestAnimationFrame === "function") {
+        const id = requestAnimationFrame(() => {
+          pending = false;
+          raf = null;
+          syncOutline();
+        });
+        if (pending) raf = id;
+      } else {
+        queueMicrotask(() => {
+          pending = false;
+          syncOutline();
+        });
+      }
+    };
+    syncOutline();
+    const observer2 = new MutationObserver(scheduleOutline);
     observer2.observe(node, { childList: true, subtree: true, characterData: true });
-    return () => observer2.disconnect();
+    return () => {
+      disposed = true;
+      pending = false;
+      if (raf !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+      raf = null;
+      observer2.disconnect();
+    };
   }, [long, scroller, activePill]);
   (0, import_react67.useEffect)(() => {
     if (view === null) setMenu(false);
@@ -82326,8 +82508,8 @@ var TURN_ERROR_CSS = `
 .bt-fail-count{flex:none;display:inline-flex;align-items:center;justify-content:center;height:18px;padding:0 6px;margin-top:1px;border-radius:999px;background:var(--bt-danger-soft);color:var(--bt-danger);font-size:11px;line-height:16px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
 .bt-fail[data-settled] .bt-fail-count{margin-top:0}
 .bt-fail-reason{margin-left:15px;padding:6px 10px;border-radius:8px;background:var(--bt-hover);color:var(--bt-ink-2);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:17px;overflow-wrap:anywhere;user-select:text}
-.bt-fail[data-settled] .bt-fail-reason{background:none;padding:0;font-size:11.5px;line-height:16px;color:var(--bt-ink-3)}
-.bt-fail-hint{margin-left:15px;font-size:12.5px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
+.bt-fail[data-settled] .bt-fail-reason{background:none;padding:0;font-size:12px;line-height:16px;color:var(--bt-ink-3)}
+.bt-fail-hint{margin-left:15px;font-size:12px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 .bt-fail-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:15px}
 .bt-fail-actions .bt-fail-go{height:28px;padding:0 12px;font:inherit;font-size:12px}
 .bt-fail-link{display:inline-flex;align-items:center;box-sizing:border-box;text-decoration:none}
@@ -82347,15 +82529,15 @@ var TURN_ERROR_CSS = `
 body[data-bt-effects=off] .bt-fail-tech-chev{transition:none}
 .bt-fail-tech dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;margin:6px 0}
 .bt-fail-tech dt{color:var(--bt-ink-3)}
-.bt-fail-tech dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
+.bt-fail-tech dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
 .bt-fail-copy{display:inline-flex;align-items:center;gap:4px}
 .bt-fail-copy svg{width:13px;height:13px}
 .bt-event.bt-fail-row{margin:6px auto;max-width:min(580px,92%);text-align:left;box-sizing:border-box}
-.bt-event.bt-fail-row .bt-fail-row-details{font-size:11.5px;line-height:16px;color:var(--bt-ink-2)}
+.bt-event.bt-fail-row .bt-fail-row-details{font-size:12px;line-height:16px;color:var(--bt-ink-2)}
 .bt-event.bt-fail-row .bt-fail-row-details dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;margin:0 0 6px}
 .bt-event.bt-fail-row .bt-fail-row-details dt{color:var(--bt-ink-3)}
 .bt-event.bt-fail-row .bt-fail-row-details dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
-.bt-event.bt-fail-row .bt-fail-copy{height:24px;padding:0 8px;border:0;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-2);font:inherit;font-size:11.5px;cursor:pointer}
+.bt-event.bt-fail-row .bt-fail-copy{height:24px;padding:0 8px;border:0;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer}
 .bt-event.bt-fail-row .bt-fail-copy:hover{background:var(--bt-active);color:var(--bt-ink)}
 `;
 
@@ -83092,7 +83274,7 @@ var settledRows = /* @__PURE__ */ new Map();
 var roomProgressPolls = /* @__PURE__ */ new WeakMap();
 function startRoomProgressPoll(actions, sessionId, poll) {
   poll.started = true;
-  const tick = async () => {
+  const tick2 = async () => {
     poll.timer = void 0;
     if (poll.stopped) return;
     let result;
@@ -83120,9 +83302,9 @@ function startRoomProgressPoll(actions, sessionId, poll) {
     }
     if (poll.stopped) return;
     const hidden = typeof document !== "undefined" && document.hidden === true;
-    poll.timer = setTimeout(tick, hidden ? Math.max(5e3, poll.delay) : poll.delay);
+    poll.timer = setTimeout(tick2, hidden ? Math.max(5e3, poll.delay) : poll.delay);
   };
-  void tick();
+  void tick2();
 }
 function subscribeRoomProgress(actions, sessionId, listener) {
   if (typeof actions?.roomProgress !== "function") return () => {
@@ -83241,7 +83423,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     let delay = 1e3;
     const pendingRows = /* @__PURE__ */ new Set();
     const scopeKey = quietKey === void 0 ? "" : `quiet:${quietKey}`;
-    const tick = async () => {
+    const tick2 = async () => {
       const req = groupRowsOnce(actions, sessionId, range, scopeKey);
       pendingRows.add(req);
       try {
@@ -83266,9 +83448,9 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
         pendingRows.delete(req);
         req.release();
       }
-      timer3 = setTimeout(tick, document.hidden ? Math.max(5e3, delay) : delay);
+      timer3 = setTimeout(tick2, document.hidden ? Math.max(5e3, delay) : delay);
     };
-    void tick();
+    void tick2();
     return () => {
       stop = true;
       clearTimeout(timer3);
@@ -84675,7 +84857,7 @@ function MessageTools({ text, fullText = text, msgKey, name, sessionId, roster, 
   const pop = (0, import_react72.useRef)(null);
   const popupRoot = panel === null ? null : messagePopupRoot(panel.node);
   const scoped2 = panel !== null && popupRoot !== panel.node.ownerDocument.body;
-  const tick = useViewport(panel !== null);
+  const tick2 = useViewport(panel !== null);
   const close = (restoreFocus = false) => {
     if (restoreFocus && scoped2) panel.node.focus({ preventScroll: true });
     setPanel(null);
@@ -84710,7 +84892,7 @@ function MessageTools({ text, fullText = text, msgKey, name, sessionId, roster, 
     const rect = panel.node.getBoundingClientRect();
     const below = rect.bottom + 220 < viewBottom();
     return panel.kind === "react" ? { left: Math.min(Math.max(rect.left + rect.width / 2, STRIP_HALF), window.innerWidth - STRIP_HALF), top: rect.top - 6, "--bt-origin": "bottom center" } : { left: Math.min(rect.left, window.innerWidth - 208), ...below ? { top: rect.bottom + 4 } : { bottom: viewBottom() - rect.top + 4, "--bt-origin": "bottom left" } };
-  }, [panel, tick]);
+  }, [panel, tick2]);
   const copy2 = async () => {
     try {
       if (!await (0, import_dsh_client_ui_primitives.writeClipboard)(text)) throw new Error(t("Could not copy the message"));
@@ -86276,13 +86458,34 @@ function Elapsed({ at: at3, className, dot: dot2 = true }) {
   const [now3, setNow] = (0, import_react72.useState)(Date.now);
   (0, import_react72.useEffect)(() => {
     let timer3 = 0;
-    const tick = () => {
+    const doc = typeof document === "undefined" ? null : document;
+    const stop = () => {
+      if (timer3) {
+        clearTimeout(timer3);
+        timer3 = 0;
+      }
+    };
+    const tick2 = () => {
+      timer3 = 0;
       const time = Date.now();
       setNow(time);
-      timer3 = setTimeout(tick, 1e3 - ((time - at3) % 1e3 + 1e3) % 1e3);
+      if (doc?.hidden === true) return;
+      timer3 = setTimeout(tick2, 1e3 - ((time - at3) % 1e3 + 1e3) % 1e3);
     };
-    tick();
-    return () => clearTimeout(timer3);
+    const onVisibility3 = () => {
+      if (doc?.hidden === true) {
+        stop();
+      } else {
+        stop();
+        tick2();
+      }
+    };
+    if (doc?.hidden !== true) tick2();
+    doc?.addEventListener?.("visibilitychange", onVisibility3);
+    return () => {
+      doc?.removeEventListener?.("visibilitychange", onVisibility3);
+      stop();
+    };
   }, [at3]);
   const label = elapsedLabel(Math.max(1e3, now3 - at3));
   return (0, import_react72.createElement)("span", { className }, dot2 ? `· ${label}` : label);
@@ -87066,20 +87269,50 @@ var MINUTE = 6e4;
 var listeners4 = /* @__PURE__ */ new Set();
 var now2 = Date.now();
 var timer2 = null;
+var visibilityDoc = null;
+var tick = () => {
+  now2 = Date.now();
+  for (const fn2 of listeners4) fn2();
+};
+var stopTimer = () => {
+  if (timer2 !== null) {
+    clearInterval(timer2);
+    timer2 = null;
+  }
+};
+var startTimer = () => {
+  if (timer2 !== null || listeners4.size === 0) return;
+  if (typeof document !== "undefined" && document.hidden === true) return;
+  timer2 = setInterval(tick, MINUTE);
+};
+var onVisibility2 = () => {
+  if (listeners4.size === 0) return;
+  if (typeof document !== "undefined" && document.hidden === true) {
+    stopTimer();
+  } else {
+    tick();
+    startTimer();
+  }
+};
 var subscribe = (listener) => {
+  const wasEmpty = listeners4.size === 0;
   listeners4.add(listener);
-  if (timer2 === null) {
+  if (wasEmpty) {
     now2 = Date.now();
-    timer2 = setInterval(() => {
-      now2 = Date.now();
-      for (const fn2 of listeners4) fn2();
-    }, MINUTE);
+    if (visibilityDoc === null && typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      visibilityDoc = document;
+      visibilityDoc.addEventListener("visibilitychange", onVisibility2);
+    }
+    startTimer();
   }
   return () => {
     listeners4.delete(listener);
-    if (listeners4.size === 0 && timer2 !== null) {
-      clearInterval(timer2);
-      timer2 = null;
+    if (listeners4.size === 0) {
+      stopTimer();
+      if (visibilityDoc !== null) {
+        visibilityDoc.removeEventListener?.("visibilitychange", onVisibility2);
+        visibilityDoc = null;
+      }
     }
   };
 };
@@ -88786,12 +89019,12 @@ function UpdateButton({ useUpdate, actions }) {
   const dsh = update?.dsh;
   const dshPhase = dsh?.phase ?? "idle";
   const dshRow = showsDshRow(dsh, update?.app);
-  const tick = useViewport(open);
+  const tick2 = useViewport(open);
   (0, import_react76.useLayoutEffect)(() => {
     if (!open) return;
     const rect = button.current?.getBoundingClientRect();
     if (rect) setBox({ left: Math.max(8, Math.min(rect.left, window.innerWidth - 288)), top: rect.bottom + 6 });
-  }, [open, tick]);
+  }, [open, tick2]);
   if (!update?.available && !dshRow && phase === "idle" && dshPhase === "idle") return null;
   const cloudPhase = phase === "installing" || dshPhase === "installing" ? "installing" : phase !== "idle" ? phase : dshPhase;
   const toggle = () => setOpen((value) => !value);
@@ -88977,14 +89210,14 @@ function AccountLauncher({ seat = true, settingsOpen, openSettings: seatOpenSett
       setBusy(false);
     }
   };
-  const tick = useViewport(open);
+  const tick2 = useViewport(open);
   const anchor = () => {
     const rect = button.current?.getBoundingClientRect();
     if (rect) setBox({ left: rect.left, bottom: viewBottom() - rect.top + 5 });
   };
   (0, import_react76.useLayoutEffect)(() => {
     if (open) anchor();
-  }, [open, tick]);
+  }, [open, tick2]);
   const toggle = () => {
     if (!open) anchor();
     setOpen((value) => !value);
@@ -89984,6 +90217,7 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
     const externalModalOpen = () => !settingsOwnsKeyboard(dialog, doc);
     const allowed2 = (element) => interactive.some((root) => root.contains(element));
     const sync2 = () => {
+      if (disposed) return;
       if (externalModalOpen()) {
         restore();
         interactive = [card];
@@ -90017,10 +90251,17 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
       }
       if (!allowed2(doc.activeElement)) card.focus({ preventScroll: true });
     };
-    const onFocus = () => {
+    let syncQueued = false;
+    const scheduleSync = () => {
+      if (disposed || syncQueued) return;
+      syncQueued = true;
       queueMicrotask(() => {
+        syncQueued = false;
         if (!disposed) sync2();
       });
+    };
+    const onFocus = () => {
+      scheduleSync();
     };
     const onTab = (event) => {
       if (event.key !== "Tab") return;
@@ -90035,13 +90276,20 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
       (controls2[nextIndex] ?? card).focus({ preventScroll: true });
     };
     sync2();
-    const observer2 = new MutationObserver(sync2);
-    observer2.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-leaving"] });
+    const onMutate = (records) => {
+      if (disposed || !hasRelevantModalMutation(records, doc)) return;
+      scheduleSync();
+    };
+    let observer2 = null;
+    if (typeof MutationObserver === "function") {
+      observer2 = new MutationObserver(onMutate);
+      observer2.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-leaving"] });
+    }
     doc.addEventListener("focusin", onFocus, true);
     doc.addEventListener("keydown", onTab, true);
     return () => {
       disposed = true;
-      observer2.disconnect();
+      observer2?.disconnect();
       doc.removeEventListener("focusin", onFocus, true);
       doc.removeEventListener("keydown", onTab, true);
       restore();
@@ -90414,19 +90662,19 @@ function useAutoQuotas(routes, initialByRoute = {}) {
       if (!mounted2.current || !isVisiblePage()) return;
       void fetchRoutes(routesRef.current, { refresh: false });
     }, AUTO_REFRESH_MS) : null;
-    const onVisibility2 = () => {
+    const onVisibility3 = () => {
       if (!mounted2.current || !isVisiblePage()) return;
       if (Date.now() - lastFetchedAt.current >= RETURN_REFETCH_MS) {
         void fetchRoutes(routesRef.current, { refresh: false });
       }
     };
     if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-      document.addEventListener("visibilitychange", onVisibility2);
+      document.addEventListener("visibilitychange", onVisibility3);
     }
     return () => {
       if (timer3 !== null) clearInterval(timer3);
       if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
-        document.removeEventListener("visibilitychange", onVisibility2);
+        document.removeEventListener("visibilitychange", onVisibility3);
       }
     };
   }, [routeKey, fetchRoutes]);
@@ -97792,10 +98040,10 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
         if (mine === live2.current.attempt) live2.current.polling = false;
       });
     }, 2e3);
-    const tick = setInterval(() => setNow(Date.now()), 1e3);
+    const tick2 = setInterval(() => setNow(Date.now()), 1e3);
     return () => {
       clearInterval(poll);
-      clearInterval(tick);
+      clearInterval(tick2);
     };
   }, [waiting]);
   (0, import_react94.useEffect)(() => {
@@ -98618,7 +98866,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   const copyTimer = (0, import_react96.useRef)(null);
   const probedOnce = (0, import_react96.useRef)(false);
   const prevState = (0, import_react96.useRef)({ on: phone.on, status: phone.status, error: phone.error });
-  const [, tick] = (0, import_react96.useState)(0);
+  const [, tick2] = (0, import_react96.useState)(0);
   (0, import_react96.useEffect)(() => {
     setServer(savedCustomServer);
   }, [savedCustomServer]);
@@ -98640,7 +98888,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
     setCopiedKey(null);
     clearTimeout(copyTimer.current);
     if (!phone.pairing) return void 0;
-    const timer3 = setInterval(() => tick((count) => count + 1), 15e3);
+    const timer3 = setInterval(() => tick2((count) => count + 1), 15e3);
     return () => clearInterval(timer3);
   }, [phone.pairing]);
   const triggerProbe = () => {
@@ -100122,7 +100370,33 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
   const [sourceName, setSourceName] = (0, import_react99.useState)("");
   const [sourceUrl, setSourceUrl] = (0, import_react99.useState)("");
   const [localError, setLocalError] = (0, import_react99.useState)("");
+  const mountedRef = (0, import_react99.useRef)(true);
+  const specRef = (0, import_react99.useRef)(spec);
+  specRef.current = spec;
+  (0, import_react99.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const disabled = readOnly || busy || !view;
+  const clearLocalError = () => {
+    if (mountedRef.current) setLocalError("");
+  };
+  const resetCustomForm = (expectedSpec = null) => {
+    if (!mountedRef.current) return;
+    setLocalError("");
+    if (expectedSpec !== null && specRef.current.trim() !== expectedSpec) return;
+    specRef.current = "";
+    setName("");
+    setSpec("");
+    setPrefixes("");
+    setCommand("");
+    setArgs("");
+    setEnvText("");
+    setUrl("");
+    setHeadersText("");
+  };
   const submitCustom = async (event) => {
     event.preventDefault();
     if (disabled) return;
@@ -100139,7 +100413,7 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
         const visiblePrefixes = showAdvanced ? prefixes : "";
         const hasMeta = Boolean(visibleName || visibleSlot || visiblePrefixes.trim());
         if (view?.managerAvailable) {
-          await onInstallDirect({
+          const result = await onInstallDirect({
             spec: cleanSpec2,
             ...hasMeta ? {
               customMeta: {
@@ -100148,7 +100422,8 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
                 toolPrefixes: visiblePrefixes
               }
             } : {}
-          });
+          }, { onApprovedSuccess: () => resetCustomForm(cleanSpec2), onClearError: clearLocalError });
+          if (result?.pendingApproval) return;
         } else {
           await onSaveCustom({
             kind: "dsh",
@@ -100170,14 +100445,7 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
         };
         await onSaveCustom(body);
       }
-      setName("");
-      setSpec("");
-      setPrefixes("");
-      setCommand("");
-      setArgs("");
-      setEnvText("");
-      setUrl("");
-      setHeadersText("");
+      resetCustomForm();
     } catch (error) {
       setLocalError(hostText(error?.message ?? String(error)));
     }
@@ -100219,7 +100487,10 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
             disabled,
             value: spec,
             placeholder: "npm-package / github:owner/repo",
-            onChange: (e) => setSpec(e.target.value)
+            onChange: (e) => {
+              specRef.current = e.target.value;
+              setSpec(e.target.value);
+            }
           }),
           (0, import_react99.createElement)(
             "button",
@@ -100483,19 +100754,28 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       if (aliveRef.current && busySeq === busySeqRef.current) setBusyId(null);
     });
   };
-  const runInstall = (body, busyKey) => exec(busyKey, actions.pluginsInstall(body), {
-    onError(failure) {
-      const pending = failure?.details?.pendingBuilds;
-      if (Array.isArray(pending) && pending.length > 0) {
-        setPendingApproval({ body, busyKey, packages: pending });
-        return true;
+  const runInstall = (body, busyKey, { suppressError = false, onApprovedSuccess = null, onClearError = null } = {}) => {
+    if (!body?.approvedBuilds) setPendingApproval(null);
+    let pendingTriggered = false;
+    return exec(busyKey, actions.pluginsInstall(body), {
+      onError(failure) {
+        const pending = failure?.details?.pendingBuilds;
+        if (Array.isArray(pending) && pending.length > 0) {
+          pendingTriggered = true;
+          setPendingApproval({ body, busyKey, packages: pending, onApprovedSuccess, onClearError });
+          return true;
+        }
+        setPendingApproval(null);
+        return suppressError;
       }
-      return false;
-    }
-  }).then((res) => {
-    if (aliveRef.current) setPendingApproval(null);
-    return res;
-  });
+    }).then((res) => {
+      if (aliveRef.current) setPendingApproval(null);
+      return res;
+    }, (failure) => {
+      if (pendingTriggered) return { pendingApproval: true };
+      throw failure;
+    });
+  };
   const handleActivateSlot = (slot, id) => {
     void exec(id, actions.pluginsSlotSet(slot, id)).catch(() => {
       void load(false, { keepError: true });
@@ -100511,8 +100791,11 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   };
   const handleApproveBuilds = () => {
     if (!pendingApproval) return;
-    const { body, busyKey, packages } = pendingApproval;
-    void runInstall({ ...body, approvedBuilds: packages }, busyKey).catch(() => {
+    const { body, busyKey, packages, onApprovedSuccess, onClearError } = pendingApproval;
+    onClearError?.();
+    void runInstall({ ...body, approvedBuilds: packages }, busyKey, { onApprovedSuccess, onClearError }).then((res) => {
+      if (aliveRef.current && !res?.pendingApproval) onApprovedSuccess?.();
+    }, () => {
     });
   };
   const handleToggle = (id, enabled) => {
@@ -100731,7 +101014,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         readOnly,
         onBack: () => setSubview(null),
         onSaveCustom: (body) => exec("custom", actions.pluginsCustomSave(body), { onError: () => true }),
-        onInstallDirect: (body) => runInstall(body, "custom"),
+        onInstallDirect: (body, hooks) => runInstall(body, "custom", { suppressError: true, ...hooks }),
         onSaveSource: (body) => exec("source", actions.pluginsSourceSave(body), { onError: () => true }),
         onRemoveSource: (id) => exec("source", actions.pluginsSourceRemove(id)).catch(() => {
         }),
@@ -109012,16 +109295,16 @@ function UsagePage({ roster, actions, focusId }) {
         schedule(1e4);
       }
     };
-    const onVisibility2 = () => {
+    const onVisibility3 = () => {
       if (document.visibilityState === "hidden") clearTimeout(timer3);
       else if (!stopped) void load();
     };
-    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility2);
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility3);
     void load();
     return () => {
       stopped = true;
       clearTimeout(timer3);
-      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility2);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility3);
     };
   }, []);
   const today = view?.now.slice(0, 10);
@@ -110682,7 +110965,11 @@ function settingsRoutePage(route, env) {
   if (route.connector) return (0, import_react112.createElement)(ConnectorsPage, { key: route.connector, route: route.connector, routeStateRef: env.connectorStateRef, actions, roster });
   if (bot) return (0, import_react112.createElement)("div", { className: "bt-settings-form" }, (0, import_react112.createElement)(BotSettingsForm, { key: bot.id, bot, roster, actions, run: run2 }));
   if (room2) return (0, import_react112.createElement)("div", { className: "bt-settings-form" }, (0, import_react112.createElement)(GroupSettingsForm, { key: room2.id, room: room2, roster, actions, run: run2 }));
-  return settingsPage(route.shown, route.shown === "groups" || route.shown === "bots" ? null : route.id, { ...env, diagnostics: route.diagnostics });
+  return settingsPage(route.shown, route.shown === "groups" || route.shown === "bots" ? null : route.id, {
+    ...env,
+    diagnostics: route.diagnostics,
+    ...route.diagnostics !== null ? { diagnosticsToken: env.diagnosticsToken || env.jump || 1 } : {}
+  });
 }
 
 // src/client/settings-live.js
@@ -110942,7 +111229,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     highlightedRef.current = { el: null, pageKey: null, fadeTimer: 0, clearTimer: 0, stopTrack: null };
     setSearchSpot(null);
   }, []);
-  const [tour, setTour] = (0, import_react114.useState)(() => !leaving && !arrival?.page && (!page || page === "overview" || page === "general" || page === "guide") && !id && canAutoStartTour() ? { mode: "full", nonce: 1 } : null);
+  const [tour, setTour] = (0, import_react114.useState)(() => !leaving && !covered && !arrival?.page && (!page || page === "overview" || page === "general" || page === "guide") && !id && canAutoStartTour() ? { mode: "full", nonce: 1 } : null);
   const scrollRef = (0, import_react114.useRef)(null);
   const pluginsView = (0, import_react114.useRef)(null);
   const connectorStateRef = (0, import_react114.useRef)({ nav: null, scrollTop: null });
@@ -111011,7 +111298,8 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     if (!covered) return;
     closeActiveQuotaPopover();
     clearSearchHighlight();
-  }, [covered, clearSearchHighlight]);
+    if (tourRef.current) dismissTour();
+  }, [covered, clearSearchHighlight, dismissTour]);
   const go = (0, import_react114.useCallback)((nextPage, nextId) => navigate(nextId === void 0 ? [nextPage] : [nextPage, nextId], true), [navigate]);
   const [narrowNav, setNarrowNav] = (0, import_react114.useState)(() => typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 768px)").matches : false);
   (0, import_react114.useEffect)(() => {
@@ -112418,7 +112706,7 @@ var SETTINGS_LOOK_CSS = `
 .bt-intent ${CARD}>*+*,.bt-intent .bt-dsh-item>.bt-set-row+*,.bt-intent-item+.bt-intent-item{border-image:${LINE}}
 .bt-intent .bt-set-row,.bt-intent ${CARD}>.bt-set-row:is(:first-child,:last-child),.bt-intent ${CARD}>:is(:first-child,:last-child)>.bt-set-row{border-radius:10px}
 /* Three sizes of heading and no more: the page, a part of it, a group of rows. */
-.bt-intent ${GROUP}{margin:0;padding:0;font-size:12.5px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2)}
+.bt-intent ${GROUP}{margin:0;padding:0;font-size:13px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2)}
 .bt-intent :is(.bt-part-head,.bt-ov-head,.bt-about-ask){margin:0;padding-inline:0}
 .bt-intent :is(.bt-set-section,.bt-app-section,.bt-plg-section){gap:4px;margin-top:0}
 .bt-intent .bt-settings-scroll{gap:28px}
@@ -113109,7 +113397,7 @@ var PLACE_NAMES = {
 };
 function intentSpecs({ controls: controls2, places }) {
   return [
-    ...[...controls2.values()].map(({ id, kind, label, source, group, value, options, min, max, step, nullable }) => ({
+    ...[...controls2.values()].filter((control) => control.bot?.private !== true).map(({ id, kind, label, source, group, value, options, min, max, step, nullable }) => ({
       id,
       kind,
       name: `${group}: ${both2(source, label)}`,
@@ -113118,7 +113406,7 @@ function intentSpecs({ controls: controls2, places }) {
       ...kind === "number" ? { min, max, step } : {},
       ...nullable ? { nullable } : {}
     })),
-    ...[...places].filter(([, hit]) => !hit.isShortcut).map(([id, hit]) => ({ id, kind: "open", name: PLACE_NAMES[hit.kind]?.(hit.title) ?? both2(hit.label, hit.title) }))
+    ...[...places].filter(([, hit]) => !hit.isShortcut && hit.bot?.private !== true).map(([id, hit]) => ({ id, kind: "open", name: PLACE_NAMES[hit.kind]?.(hit.title) ?? both2(hit.label, hit.title) }))
   ];
 }
 function impliedChange({ control, value }, catalog) {
@@ -114022,7 +114310,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const drop = !paged && (phase === "thinking" || phase === "done" || phase === "saving" && !filled);
   const full2 = Math.min(NARROW, screen.width - 24);
   const blocks2 = liveBlocks(rows2, catalog);
-  const isOpen = (block) => block.hit?.page !== "overview" && (folds[block.key] ?? blocks2.length === 1);
+  const isOpen = (block) => block.hit?.page !== "overview" && (folds[block.key] ?? (blocks2.length === 1 && blocks2[0]?.key === block.key));
   const roomy = blocks2.some((block) => block.kind === "page" && isOpen(block));
   const dropRef = (0, import_react116.useRef)(null);
   const [dropWidth, setDropWidth] = (0, import_react116.useState)(220);
@@ -116532,6 +116820,30 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
   };
   const BoundSettingsShell = (props) => (0, import_react121.createElement)(SettingsShell, { ...props, actions: resolveActions(props.actions) });
   BoundSettingsShell.displayName = "DsBot(SettingsShell)";
+  let dshOwnsShell = false;
+  const companionCleanups = /* @__PURE__ */ new Set();
+  const trackCompanion = (off) => {
+    if (typeof off !== "function") return () => {
+    };
+    let done = false;
+    const cleanup = () => {
+      if (done) return;
+      done = true;
+      companionCleanups.delete(cleanup);
+      off();
+    };
+    companionCleanups.add(cleanup);
+    return cleanup;
+  };
+  const registerSlotIfFree = (options, component, label) => {
+    try {
+      return slots.register(options, component);
+    } catch (error) {
+      console.warn(`[ds-bot] ${label} is already registered; keeping existing entry`, error);
+      return () => {
+      };
+    }
+  };
   const disposers = [
     () => update.dispose(),
     // A profile that turned DSH's shell back on keeps it: the seat's child slots are then
@@ -116549,10 +116861,13 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         }, BoundSettingsShell);
       } catch (error) {
         mirror2.dispose();
+        dshOwnsShell = true;
+        for (const cleanup of [...companionCleanups]) cleanup();
         console.warn("[ds-bot] DSH settings shell is on; DS Bot settings show its own pages only", error);
         return () => {
         };
       }
+      dshOwnsShell = false;
       let trigger;
       try {
         trigger = slots.inject("settings.trigger", () => slots.register({ name: "settings.trigger" }, TriggerContent));
@@ -116591,37 +116906,51 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
   }
   const fibers = [
     ctx.inject(["shortcuts"], (scope) => {
-      scope.effect(() => scope.shortcuts.register({
-        id: "settings.open",
-        label: () => t("Open settings"),
-        aliases: ["settings", "preferences"],
-        defaults: {
-          "desktop:macos": { code: "Comma", modifiers: ["primary"] },
-          "desktop:windows": { code: "Comma", modifiers: ["primary"] },
-          "desktop:linux": { code: "Comma", modifiers: ["primary"] },
-          "web:macos": { code: "Comma", modifiers: ["primary", "alt"] },
-          "web:windows": { code: "Comma", modifiers: ["primary", "alt"] }
-        },
-        regions: ["page", "editable", "terminal"],
-        modals: ["settings"],
-        resolve: ({ modal }) => {
-          if (ui.getSnapshot().releaseNotes) return { status: "blocked", reason: "modal" };
-          if (ui.getSnapshot().settings) return { status: "handled", run: () => actions.closeSettings() };
-          if (modal !== null && modal !== "settings") return { status: "blocked", reason: "modal" };
-          return { status: "handled", run: () => actions.openSettings("overview") };
+      scope.effect(() => {
+        if (dshOwnsShell) return () => {
+        };
+        try {
+          return trackCompanion(scope.shortcuts.register({
+            id: "settings.open",
+            label: () => t("Open settings"),
+            aliases: ["settings", "preferences"],
+            defaults: {
+              "desktop:macos": { code: "Comma", modifiers: ["primary"] },
+              "desktop:windows": { code: "Comma", modifiers: ["primary"] },
+              "desktop:linux": { code: "Comma", modifiers: ["primary"] },
+              "web:macos": { code: "Comma", modifiers: ["primary", "alt"] },
+              "web:windows": { code: "Comma", modifiers: ["primary", "alt"] }
+            },
+            regions: ["page", "editable", "terminal"],
+            modals: ["settings"],
+            resolve: ({ modal }) => {
+              if (ui.getSnapshot().releaseNotes) return { status: "blocked", reason: "modal" };
+              if (ui.getSnapshot().settings) return { status: "handled", run: () => actions.closeSettings() };
+              if (modal !== null && modal !== "settings") return { status: "blocked", reason: "modal" };
+              return { status: "handled", run: () => actions.openSettings("overview") };
+            }
+          }));
+        } catch (error) {
+          console.warn("[ds-bot] settings.open shortcut is already registered; keeping existing command", error);
+          return () => {
+          };
         }
-      }), "ds-bot: settings command");
+      }, "ds-bot: settings command");
     }),
     ctx.inject(["modules"], (scope) => {
-      scope.effect(() => slots.inject("shell.overlay", () => slots.register({
-        name: "shell.overlay",
-        id: "host-release-change",
-        inject: () => ({
-          dismissRelease: () => scope.modules.entries.dismissRelease(),
-          reloadPage: () => globalThis.location.reload(),
-          hooks: { releaseChange: scope.modules.entries.releaseChange }
-        })
-      }, HostReleasePrompt)), "ds-bot: host release prompt");
+      scope.effect(() => slots.inject("shell.overlay", () => {
+        if (dshOwnsShell) return () => {
+        };
+        return trackCompanion(registerSlotIfFree({
+          name: "shell.overlay",
+          id: "host-release-change",
+          inject: () => ({
+            dismissRelease: () => scope.modules.entries.dismissRelease(),
+            reloadPage: () => globalThis.location.reload(),
+            hooks: { releaseChange: scope.modules.entries.releaseChange }
+          })
+        }, HostReleasePrompt, "shell.overlay/host-release-change"));
+      }), "ds-bot: host release prompt");
     }),
     // Notifications are this window's own switches, so the row registers without a form.
     // Register reactively on both legacy `settings.general.item` (DSH 0.2.2) and the 0.3.0
@@ -116632,11 +116961,11 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
       const offs = [];
       try {
         for (const name of ["settings.general.item", "settings.general.group.notifications.item"]) {
-          offs.push(slots.inject(name, () => slots.register({
+          offs.push(slots.inject(name, () => registerSlotIfFree({
             name,
             id: "notifications",
             order: 5
-          }, NotificationsRow)));
+          }, NotificationsRow, `${name}/notifications`)));
         }
       } catch (error) {
         for (const off of offs.reverse()) off();
@@ -116663,12 +116992,16 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         const offs = [];
         try {
           for (const name of ["settings.general.item", "settings.general.group.display.item"]) {
-            offs.push(slots.inject(name, () => slots.register({
-              name,
-              id: "developer-tools",
-              order: 15,
-              inject: injectDev
-            }, DeveloperToolsRow)));
+            offs.push(slots.inject(name, () => {
+              if (dshOwnsShell) return () => {
+              };
+              return trackCompanion(registerSlotIfFree({
+                name,
+                id: "developer-tools",
+                order: 15,
+                inject: injectDev
+              }, DeveloperToolsRow, `${name}/developer-tools`));
+            }));
           }
         } catch (error) {
           for (const off of offs.reverse()) off();
@@ -116691,7 +117024,7 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         off?.();
       };
       const rebind = () => {
-        if (disposed) return;
+        if (disposed || dshOwnsShell) return;
         const nextBinding = bindings.get("remote:settings") ?? bindings.get("remote.settings") ?? null;
         if (nextBinding?.settings === activeBinding?.settings && nextBinding?.configForms === activeBinding?.configForms) return;
         releaseAction();
@@ -116699,16 +117032,20 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         activeBinding = nextBinding;
         const { configForms, settings } = nextBinding;
         const doc = documentSource(configForms.describe(), () => settings.openSettingsDocument());
-        const off = slots.inject("settings.action", () => slots.register({
-          name: "settings.action",
-          id: "open-document",
-          order: 0,
-          inject: () => ({ hooks: { document: doc.store }, openDocument: () => {
-            void doc.open();
-          }, loadDocument: () => {
-            void doc.load();
-          } })
-        }, OpenDocumentAction));
+        const off = slots.inject("settings.action", () => {
+          if (dshOwnsShell) return () => {
+          };
+          return trackCompanion(registerSlotIfFree({
+            name: "settings.action",
+            id: "open-document",
+            order: 0,
+            inject: () => ({ hooks: { document: doc.store }, openDocument: () => {
+              void doc.open();
+            }, loadDocument: () => {
+              void doc.load();
+            } })
+          }, OpenDocumentAction, "settings.action/open-document"));
+        });
         cleanupAction = () => {
           off();
           doc.dispose();
@@ -119561,13 +119898,13 @@ function createCascadeLiveSession({
   };
   const startLevelMeter = () => {
     let smooth = 0;
-    const tick = () => {
+    const tick2 = () => {
       if (!active || !capture) return;
       smooth = smooth * 0.78 + capture.level() * 0.22;
       onLevel?.(Math.round(smooth * 100) / 100);
-      frame3 = requestAnimationFrame(tick);
+      frame3 = requestAnimationFrame(tick2);
     };
-    frame3 = requestAnimationFrame(tick);
+    frame3 = requestAnimationFrame(tick2);
   };
   const bindStream = () => {
     streamOff?.();
@@ -120028,13 +120365,13 @@ function createRealtimeLiveSession({
   };
   const startLevelMeter = () => {
     let smooth = 0;
-    const tick = () => {
+    const tick2 = () => {
       if (!active || !capture) return;
       smooth = smooth * 0.78 + capture.level() * 0.22;
       onLevel?.(Math.round(smooth * 100) / 100);
-      levelFrame = requestAnimationFrame(tick);
+      levelFrame = requestAnimationFrame(tick2);
     };
-    levelFrame = requestAnimationFrame(tick);
+    levelFrame = requestAnimationFrame(tick2);
   };
   const startOpenAiWebRtc = async (ownStart) => {
     const opened = await openLiveAudioCapture({ preRollMs: 0 });
@@ -120675,7 +121012,7 @@ function LiveVoicePod({
     if (!speech) return void 0;
     let stopped = false;
     let timer3;
-    const tick = async () => {
+    const tick2 = async () => {
       try {
         const { catalog: next } = await speechCatalog(speech, { allowDeepseekAsr });
         if (stopped) return;
@@ -120700,9 +121037,9 @@ function LiveVoicePod({
           return;
         }
       }
-      timer3 = setTimeout(tick, 1500);
+      timer3 = setTimeout(tick2, 1500);
     };
-    timer3 = setTimeout(tick, 800);
+    timer3 = setTimeout(tick2, 800);
     return () => {
       stopped = true;
       clearTimeout(timer3);
@@ -122093,7 +122430,7 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
   const [shown, leaving] = useLinger(open, 120);
   const button = (0, import_react130.useRef)(null);
   const menu = (0, import_react130.useRef)(null);
-  const tick = useViewport(Boolean(shown));
+  const tick2 = useViewport(Boolean(shown));
   const inputNow = (0, import_react130.useRef)(void 0);
   const ready = useInput?.((state) => {
     inputNow.current = state;
@@ -122163,7 +122500,7 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
     const rect = button.current.getBoundingClientRect();
     const cardTop = button.current.closest?.("[data-bt-composer]")?.getBoundingClientRect?.().top ?? rect.top;
     setPlace({ left: rect.left, bottom: viewBottom() - Math.min(rect.top, cardTop) + 8 });
-  }, [shown, open, tick]);
+  }, [shown, open, tick2]);
   if (sessionId === void 0 || target === void 0) return null;
   const fileInput = () => button.current?.closest("[data-bt-composer]")?.querySelector("input[type=file]");
   const toggle = () => {
@@ -122308,7 +122645,7 @@ function DraftKeeper({
   }, [current2, frozen, key, lastUserSeq, pendingSubmissions, queue2, nextStep]);
   (0, import_react130.useEffect)(() => {
     const flush = () => flushDrafts();
-    const onVisibility2 = () => {
+    const onVisibility3 = () => {
       if (document.hidden === true) flush();
     };
     const hasWin = typeof window !== "undefined" && typeof window.addEventListener === "function";
@@ -122317,13 +122654,13 @@ function DraftKeeper({
       window.addEventListener("pagehide", flush);
       window.addEventListener("beforeunload", flush);
     }
-    if (hasDoc) document.addEventListener("visibilitychange", onVisibility2);
+    if (hasDoc) document.addEventListener("visibilitychange", onVisibility3);
     return () => {
       if (hasWin) {
         window.removeEventListener("pagehide", flush);
         window.removeEventListener("beforeunload", flush);
       }
-      if (hasDoc) document.removeEventListener("visibilitychange", onVisibility2);
+      if (hasDoc) document.removeEventListener("visibilitychange", onVisibility3);
       flush();
     };
   }, [chatId, sessionId]);
@@ -123012,7 +123349,7 @@ var SIDE_APP_CSS = `
 .bt-sapp-outline-item[data-depth="2"]{padding-left:28px}
 .bt-sapp-outline-item[aria-current]{color:var(--bt-accent);font-weight:500}
 .bt-sapp-scroll{flex:1;min-width:0;overflow:auto;padding:20px 22px 48px;outline:none}
-.bt-sapp-article{max-width:680px;margin:0 auto;font-size:14.5px;line-height:1.7;color:var(--bt-ink);overflow-wrap:anywhere}
+.bt-sapp-article{max-width:680px;margin:0 auto;font-size:15px;line-height:1.7;color:var(--bt-ink);overflow-wrap:anywhere}
 .bt-sapp-article :is(h1,h2,h3,h4){line-height:1.35;margin:1.5em 0 .5em}
 .bt-sapp-article :is(p,ul,ol,blockquote,pre,table){margin:0 0 1em}
 .bt-sapp-article img{max-width:100%;height:auto;display:block;margin:0 auto;border-radius:6px}
@@ -123736,11 +124073,11 @@ var SESSION_RECOVERY_CSS = `
 .bt-sr-toggle svg{width:14px;height:14px;flex:none;opacity:.75}
 .bt-sr-drawer{display:flex;flex-direction:column;gap:8px;padding-top:10px;border-top:1px solid var(--bt-q-rule,var(--bt-line))}
 .bt-sr-card .dsb-tool-sec{margin:0}
-.bt-sr-note{margin:0;font-size:12.5px;line-height:1.45;color:var(--bt-ink-2)}
+.bt-sr-note{margin:0;font-size:12px;line-height:1.45;color:var(--bt-ink-2)}
 .bt-sr-meta{margin:0;font-size:12px;line-height:1.4;color:var(--bt-ink-3);word-break:break-word}
 .bt-sr-path{display:flex;align-items:center;gap:8px;font-size:12px;line-height:1.4;color:var(--bt-ink-2)}
 .bt-sr-path-label{flex:none;font-weight:500;color:var(--bt-ink-3)}
-.bt-sr-path-val{flex:1;min-width:0;font-family:var(--bt-mono);font-size:11.5px;word-break:break-all;user-select:all;color:var(--bt-ink)}
+.bt-sr-path-val{flex:1;min-width:0;font-family:var(--bt-mono);font-size:12px;word-break:break-all;user-select:all;color:var(--bt-ink)}
 .bt-sr-drawer-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding-top:2px}
 .bt-sr-drawer-btns{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;margin-left:auto}
 .bt-sr-btn{height:28px;padding:0 11px;font-size:12px}
@@ -125558,7 +125895,8 @@ var TAGS = {
   model: "No model",
   paused: "Paused",
   "room-paused": "Paused",
-  learning: "Proposal"
+  learning: "Proposal",
+  "event-alert": "Alert"
 };
 var inboxTag = (item) => TAGS[item?.kind] ?? "Alert";
 function inboxSummary(item, t2, nameOf2 = () => void 0) {
@@ -125590,6 +125928,8 @@ function inboxSummary(item, t2, nameOf2 = () => void 0) {
     }
     case "room-paused":
       return t2("Paused after {count} relays", { count: item.count ?? item.limit ?? 0 });
+    case "event-alert":
+      return text || t2("Alert");
     default:
       return text;
   }
@@ -125657,6 +125997,7 @@ function resolvePayload(item, bot, roster, hooks) {
     }
     case "room-paused":
     case "blocked":
+    case "event-alert":
       return true;
     case "learning":
       return (roster.learning?.[item.botId] ?? NONE4).find((entry) => entry.id === item.ref) ?? null;
@@ -125786,6 +126127,18 @@ function ItemBody({ item, bot, payload, locked, summary, roster, actions, hooks,
           } : null
         }
       );
+    case "event-alert":
+      return typeof actions.dismissEventAlert === "function" ? compact2(
+        "Dismiss",
+        () => {
+          if (!readOnly) void run2(() => actions.dismissEventAlert(item.ref, item.at), { outcome: DEFAULT_OUTCOME });
+        },
+        {
+          disabled: busy || readOnly,
+          primary: false,
+          dotTone: item.group === "fix" ? "warn" : null
+        }
+      ) : openFallback();
     case "learning":
       return payload ? (0, import_react141.createElement)(ProposalCard, { proposal: payload, actions, onFailure: () => {
       }, onResolved: () => {
@@ -125826,7 +126179,8 @@ function TriageCard({ item, bot, room: room2, livePayload, generation, leavePhas
   const scrub = locked && SCRUB_ON_LOCK.has(item.kind);
   const frozenMinHeight = scrub && heightRef.current > 0 ? `${heightRef.current}px` : void 0;
   const shownOutcome = outcome ?? DEFAULT_OUTCOME;
-  const showOpenLink = !locked && !isInboxOnlySecret(roster, item) && livePayload !== null;
+  const hasChatTarget = item.botId !== void 0 || item.roomId !== void 0;
+  const showOpenLink = !locked && !isInboxOnlySecret(roster, item) && livePayload !== null && (item.kind !== "event-alert" || hasChatTarget && typeof actions.dismissEventAlert === "function");
   return (0, import_react141.createElement)(
     "div",
     {
@@ -126221,11 +126575,25 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
     target?.scrollIntoView?.({ block: "nearest" });
   };
   const count = items.length;
-  const dismissAllBlocked = (targets) => {
-    if (readOnly || dismissingAllRef.current || targets.length === 0 || typeof actions.dismissBlocked !== "function") return;
+  const dismissAllItems = (targets) => {
+    if (readOnly || dismissingAllRef.current || targets.length === 0) return;
+    const blockedTargets = targets.filter((item) => item.kind === "blocked");
+    const alertTargets = targets.filter((item) => item.kind === "event-alert");
+    const calls = [];
+    if (blockedTargets.length > 0 && typeof actions.dismissBlocked === "function") {
+      calls.push(() => actions.dismissBlocked(blockedTargets.map((item) => ({ botId: item.botId, at: item.at }))));
+    }
+    if (alertTargets.length > 0 && typeof actions.dismissEventAlert === "function") {
+      calls.push(() => actions.dismissEventAlert(alertTargets.map((item) => ({ ref: item.ref, at: item.at }))));
+    }
+    if (calls.length === 0) return;
     dismissingAllRef.current = true;
     setDismissingAll(true);
-    void Promise.resolve().then(() => actions.dismissBlocked(targets.map((item) => ({ botId: item.botId, at: item.at })))).catch((error) => actions.reportError?.(error, "inbox")).finally(() => {
+    void Promise.allSettled(calls.map((fn2) => Promise.resolve().then(fn2))).then((results) => {
+      for (const result of results) {
+        if (result.status === "rejected") actions.reportError?.(result.reason, "inbox");
+      }
+    }).finally(() => {
       dismissingAllRef.current = false;
       setDismissingAll(false);
     });
@@ -126333,8 +126701,9 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
           tab === "wait" ? shown.length === 0 ? (0, import_react141.createElement)(Empty, { text: t("Nothing waits for you"), soft: softEmpty }) : (0, import_react141.createElement)("div", { className: "bt-ib-sections" }, sections.map(({ group, title, rows: rows2 }) => {
             const left = rows2.filter((item) => !gone.has(item.id)).length;
             const sectionExiting = rows2.length > 0 && rows2.every((item) => gone.get(item.id)?.phase === "exiting");
-            const dismissible = group === "fix" ? rows2.filter((item) => !gone.has(item.id) && item.kind === "blocked") : NONE4;
-            const showDismissAll = dismissible.length >= 2 && typeof actions.dismissBlocked === "function";
+            const canDismissItem = (item) => item.kind === "blocked" && typeof actions.dismissBlocked === "function" || item.kind === "event-alert" && typeof actions.dismissEventAlert === "function";
+            const dismissible = group === "fix" || group === "suggest" ? rows2.filter((item) => !gone.has(item.id) && canDismissItem(item)) : NONE4;
+            const showDismissAll = dismissible.length >= 2;
             return (0, import_react141.createElement)(
               "div",
               { key: group, className: "bt-ib-sec-slot", "data-exiting": sectionExiting || void 0 },
@@ -126361,7 +126730,7 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
                         type: "button",
                         className: "bt-ib-sec-act",
                         disabled: dismissingAll || readOnly,
-                        onClick: () => dismissAllBlocked(dismissible)
+                        onClick: () => dismissAllItems(dismissible)
                       }, t("Dismiss all")) : null
                     )
                   )
@@ -126693,7 +127062,7 @@ function newSectionAction(entryId, actions) {
     if (sec?.id) actions.beginSectionRename(sec.id);
   };
 }
-function useSectionSubmenu({ menu, menuRef, enabled, leaving, tick }) {
+function useSectionSubmenu({ menu, menuRef, enabled, leaving, tick: tick2 }) {
   const [open, setOpen] = (0, import_react143.useState)(false);
   const [place, setPlace] = (0, import_react143.useState)(null);
   const triggerRef = (0, import_react143.useRef)(null);
@@ -126789,7 +127158,7 @@ function useSectionSubmenu({ menu, menuRef, enabled, leaving, tick }) {
     if (!mainEl?.addEventListener) return void 0;
     mainEl.addEventListener("scroll", position, { passive: true });
     return () => mainEl.removeEventListener("scroll", position);
-  }, [enabled, open, menuKey, tick]);
+  }, [enabled, open, menuKey, tick2]);
   const hasPlace = place !== null;
   (0, import_react143.useLayoutEffect)(() => {
     if (!enabled || !open || !hasPlace || !focusOnOpenRef.current) return;
@@ -126903,9 +127272,9 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
   const trigger = (0, import_react143.useRef)(typeof document === "undefined" ? null : document.activeElement);
   const [armedDelete, setArmedDelete] = (0, import_react143.useState)(false);
   const [place, setPlace] = (0, import_react143.useState)({ left: menu.x, top: menu.y });
-  const tick = useViewport();
+  const tick2 = useViewport();
   const isSpecial = menu.kind === "agent" || menu.kind === "agent-session" || menu.kind === "section" || menu.kind === "section-add";
-  const sub2 = useSectionSubmenu({ menu, menuRef: ref, enabled: !isSpecial, leaving, tick });
+  const sub2 = useSectionSubmenu({ menu, menuRef: ref, enabled: !isSpecial, leaving, tick: tick2 });
   (0, import_react143.useEffect)(() => {
     const onDown = (event) => {
       if (!(event.target instanceof Element) || !event.target.closest(".bt-menu")) actions.closeMenu();
@@ -126927,7 +127296,7 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
     const box = ref.current?.getBoundingClientRect();
     if (!box) return;
     setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) });
-  }, [menu.x, menu.y, tick]);
+  }, [menu.x, menu.y, tick2]);
   const bot = isSpecial ? void 0 : roster.byId[menu.id];
   const room2 = isSpecial ? void 0 : roster.roomsById[menu.id];
   const useReadWork = useWork ?? useNullWork;
@@ -127039,12 +127408,12 @@ function SectionMenu({ menu, roster, actions, leaving }) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
   const [place, setPlace] = (0, import_react143.useState)({ left: menu.x, top: menu.y });
-  const tick = useViewport();
+  const tick2 = useViewport();
   (0, import_react143.useLayoutEffect)(() => {
     const box = ref.current?.getBoundingClientRect();
     if (!box) return;
     setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) });
-  }, [menu.x, menu.y, tick]);
+  }, [menu.x, menu.y, tick2]);
   const sections = roster.sections ?? [];
   const index = sections.findIndex((sec2) => sec2.id === menu.id);
   const sec = sections[index];
@@ -127186,8 +127555,8 @@ function AgentMenu({ menu, roster, actions, leaving }) {
   const ref = (0, import_react143.useRef)(null);
   const trigger = (0, import_react143.useRef)(typeof document === "undefined" ? null : document.activeElement);
   const [place, setPlace] = (0, import_react143.useState)({ left: menu.x, top: menu.y });
-  const tick = useViewport();
-  const sub2 = useSectionSubmenu({ menu, menuRef: ref, enabled: menu.kind === "agent", leaving, tick });
+  const tick2 = useViewport();
+  const sub2 = useSectionSubmenu({ menu, menuRef: ref, enabled: menu.kind === "agent", leaving, tick: tick2 });
   (0, import_react143.useEffect)(() => {
     const onKey = (event) => {
       if (sub2.handleKey(event)) return;
@@ -127202,7 +127571,7 @@ function AgentMenu({ menu, roster, actions, leaving }) {
     const box = ref.current?.getBoundingClientRect();
     if (!box) return;
     setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) });
-  }, [menu.x, menu.y, tick]);
+  }, [menu.x, menu.y, tick2]);
   const agent = roster.agentsById[menu.kind === "agent" ? menu.id : menu.agentId];
   if (agent === void 0) return null;
   const moveEntry = menu.kind === "agent" ? sectionMoveEntry(agent, roster, actions) : null;
@@ -128233,7 +128602,7 @@ function sessionFor(tab, readFile2 = (file, subject, known) => call("side-app-re
   }
   return session;
 }
-function startPolling({ tick, delay, active, doc = typeof document === "undefined" ? void 0 : document, timers = { set: (fn2, ms) => setTimeout(fn2, ms), clear: (id) => clearTimeout(id) } }) {
+function startPolling({ tick: tick2, delay, active, doc = typeof document === "undefined" ? void 0 : document, timers = { set: (fn2, ms) => setTimeout(fn2, ms), clear: (id) => clearTimeout(id) } }) {
   let timer3 = null;
   let stopped = false;
   const schedule = () => {
@@ -128248,7 +128617,7 @@ function startPolling({ tick, delay, active, doc = typeof document === "undefine
       return;
     }
     try {
-      await tick();
+      await tick2();
     } catch {
     }
     schedule();
@@ -134164,7 +134533,7 @@ function TextSelectionAction({
 }
 var ANNOTATION_CSS = `
 .bt-selection-actions{display:inline-flex;align-items:stretch;overflow:hidden;border-radius:10px;background:var(--dsw-alias-button-floating-fill,var(--bt-card));border:.5px solid var(--bt-line-2);box-shadow:var(--dsw-elevation-panel,var(--bt-glass-shadow));animation:bt-annotation-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-annotation-veil .12s ease-out}
-.bt-selection-action{display:inline-flex;align-items:center;gap:5px;height:30px;border:0;border-radius:0;margin:0;padding:0 10px;background:transparent;color:var(--dsw-alias-label-primary,var(--bt-ink));font:500 12.5px/18px var(--bt-font);cursor:pointer;white-space:nowrap;touch-action:manipulation;transition:background-color .12s ease,color .12s ease}
+.bt-selection-action{display:inline-flex;align-items:center;gap:5px;height:30px;border:0;border-radius:0;margin:0;padding:0 10px;background:transparent;color:var(--dsw-alias-label-primary,var(--bt-ink));font:500 12px/18px var(--bt-font);cursor:pointer;white-space:nowrap;touch-action:manipulation;transition:background-color .12s ease,color .12s ease}
 .bt-selection-action svg{width:13px;height:13px;flex:none;color:var(--bt-ink-2);transition:color .12s ease}
 .bt-selection-action:hover svg,.bt-selection-action:focus-visible svg{color:var(--bt-ink)}
 .bt-selection-action.bt-selection-quote svg{color:var(--bt-accent)}
@@ -134183,10 +134552,10 @@ body[data-ds-dark-theme] .bt-annotation-quote::before{background:color-mix(in sr
 .bt-annotation-quote-text{min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
 .bt-annotation-field{box-sizing:border-box;resize:none;field-sizing:content;overflow-y:auto;overscroll-behavior:contain;color:var(--bt-ink)}
 .bt-annotation-field:focus{outline:none}
-.bt-annotation textarea{display:block;width:100%;min-height:54px;max-height:160px;padding:11px 14px 8px;border:0;border-radius:0;background:transparent;font:13.5px/20px var(--bt-font)}
+.bt-annotation textarea{display:block;width:100%;min-height:54px;max-height:160px;padding:11px 14px 8px;border:0;border-radius:0;background:transparent;font:14px/20px var(--bt-font)}
 .bt-annotation-field::placeholder{color:var(--bt-ink-3)}
 .bt-annotation-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;padding:4px 10px 10px 14px}
-.bt-annotation-actions button{height:28px;border:.5px solid var(--bt-line-2);border-radius:8px;padding:0 11px;background:transparent;color:var(--bt-ink-2);font:500 12.5px/16px var(--bt-font);cursor:pointer;touch-action:manipulation;transition:background-color .12s ease,color .12s ease,border-color .12s ease,filter .12s ease,var(--bt-tap-scale-transition,scale .15s ease)}
+.bt-annotation-actions button{height:28px;border:.5px solid var(--bt-line-2);border-radius:8px;padding:0 11px;background:transparent;color:var(--bt-ink-2);font:500 12px/16px var(--bt-font);cursor:pointer;touch-action:manipulation;transition:background-color .12s ease,color .12s ease,border-color .12s ease,filter .12s ease,var(--bt-tap-scale-transition,scale .15s ease)}
 .bt-annotation-actions button:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
 .bt-annotation-actions button:active:not(:disabled){scale:.96}
 .bt-annotation-actions button:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}

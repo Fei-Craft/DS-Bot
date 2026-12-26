@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
-import { probePermissionFlag as probePermissionWithEnv, workerReadAllowArgs } from '../sandbox-permission.js'
+import { probePermissionFlag as probePermissionWithEnv, unpackedAsarPath, workerReadAllowArgs } from '../sandbox-permission.js'
 import {
   DEFAULT_HEAP_BYTES,
   MAX_HEADER_BYTES,
@@ -11,7 +11,11 @@ import {
   liftStringSlots,
 } from './protocol.js'
 
-const WORKER_SCRIPT = join(import.meta.dirname, 'sandbox-worker.mjs')
+const WORKER_MODULE_PATH = join(import.meta.dirname, 'sandbox-worker.mjs')
+
+export function resolveWorkerScriptPath(basePath = WORKER_MODULE_PATH, options) {
+  return unpackedAsarPath(basePath, options)
+}
 
 export const DEFAULT_GLOBAL_HELD_BYTES = 512 * 1024 * 1024
 const DEFAULT_DRY_RUN_TIMEOUT_MS = 500
@@ -26,7 +30,6 @@ const ALLOWED_ENV_EXACT = new Set([
   'TMP',
   'TMPDIR',
   'SYSTEMROOT',
-  'SystemRoot',
   'WINDIR',
 ])
 
@@ -34,7 +37,8 @@ export function minimalWorkerEnv(sourceEnv = process.env, versions = process.ver
   const out = {}
   if (sourceEnv && typeof sourceEnv === 'object') {
     for (const key of Object.keys(sourceEnv)) {
-      if (!ALLOWED_ENV_EXACT.has(key) && !key.startsWith('LC_')) continue
+      const upper = key.toUpperCase()
+      if (!ALLOWED_ENV_EXACT.has(upper) && !upper.startsWith('LC_')) continue
       const val = sourceEnv[key]
       if (typeof val === 'string') out[key] = val
     }
@@ -43,6 +47,14 @@ export function minimalWorkerEnv(sourceEnv = process.env, versions = process.ver
   // mirror browser/script-runner.js so worker spawns never open a second app instance.
   if (versions?.electron) out.ELECTRON_RUN_AS_NODE = '1'
   return out
+}
+
+export function workerSpawnOptions(sourceEnv = process.env, versions = process.versions) {
+  return {
+    env: minimalWorkerEnv(sourceEnv, versions),
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+  }
 }
 
 export function probePermissionFlag() {
@@ -234,14 +246,12 @@ class WorkerHandle {
 }
 
 function spawnWorker(readyTimeoutMs = 15_000, spawning = null) {
+  const workerScript = resolveWorkerScriptPath()
   const args = probePermissionFlag()
-    ? ['--permission', ...workerReadAllowArgs(), WORKER_SCRIPT]
-    : [WORKER_SCRIPT]
+    ? ['--permission', ...workerReadAllowArgs(), workerScript]
+    : [workerScript]
 
-  const child = spawn(process.execPath, args, {
-    env: minimalWorkerEnv(),
-    stdio: ['pipe', 'pipe', 'pipe'],
-  })
+  const child = spawn(process.execPath, args, workerSpawnOptions())
   const worker = new WorkerHandle(child)
 
   return new Promise((resolvePromise, rejectPromise) => {
