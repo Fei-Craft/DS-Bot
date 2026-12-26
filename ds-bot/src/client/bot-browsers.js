@@ -7,8 +7,11 @@
 // it, and the others stay at the same size (their layout, and so what a read sees,
 // stays the same) but hidden.
 
+import { blockedAddress, browserAddress } from './bot-browsers-model.js'
 import { setEntry, sharedMap } from './shared-map.js'
 import { STORAGE } from './storage.js'
+
+export { blockedAddress, browserAddress, METADATA_HOST, SEARCH_URL } from './bot-browsers-model.js'
 
 let readPageScriptPromise
 const loadReadPageScript = () => (readPageScriptPromise ??= import('./read-page.js').then(
@@ -24,7 +27,6 @@ const MAX_LIVE = 6
 const READ_TIMEOUT_MS = 10_000
 const PREVIEW_TIMEOUT_MS = 3000
 const RESIZE_LATER_MS = 200
-const SEARCH_URL = 'https://www.bing.com/search?q='
 // The drawer cards preview a page by its own words: its description, else its first
 // real paragraph. Webview capturePage() is not used: on Windows a failed capture
 // (UnknownVizError) takes the whole app renderer down.
@@ -118,28 +120,7 @@ export function createAppViewProxy(bridge, botId, tabId) {
     },
   }
 }
-// Local and LAN pages open; cloud metadata services do not, since on a cloud machine they
-// hand out account credentials. The Desktop shell already refuses its own host port.
-const METADATA_HOST = /^(169\.254\.\d+\.\d+|\[fd00:ec2::254\]|metadata\.google\.internal)$/i
 const BLOCKED = 'Cloud metadata addresses do not open here.'
-export const blockedAddress = url => URL.canParse(url) && METADATA_HOST.test(new URL(url).hostname)
-
-/**
- * An address-bar entry as a URL: an explicit http(s) URL, a host (local and private
- * addresses over http), or else a web search.
- * @returns {string|null} null for a refused scheme.
- */
-export function browserAddress(input) {
-  const text = String(input ?? '').trim()
-  if (text === '') return null
-  if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) return /^https?:\/\//i.test(text) && URL.canParse(text) ? new URL(text).href : null
-  if (/^(about|javascript|data|file|blob|chrome|devtools|view-source):/i.test(text)) return null
-  const host = text.split(/[/?#]/)[0]
-  const local = /^(localhost|127(\.\d+){3}|10(\.\d+){3}|192\.168(\.\d+){2}|172\.(1[6-9]|2\d|3[01])(\.\d+){2}|\[[\da-f:]+\])(:\d+)?$/i.test(host)
-  const looksLikeHost = !/\s/.test(text) && (local || /^[^\s.]+(\.[^\s.]+)+(:\d+)?$/.test(host))
-  if (looksLikeHost && URL.canParse(`http://${text}`)) return new URL(`${local ? 'http' : 'https'}://${text}`).href
-  return `${SEARCH_URL}${encodeURIComponent(text)}`
-}
 
 /**
  * @param {{ bridge: any, createSource: (initial:any) => any, storage?: Storage, document?: Document }} options

@@ -447,6 +447,20 @@ export function createOwnPrimitivesPlugin(paths = {}) {
 
 const ownPrimitives = createOwnPrimitivesPlugin()
 
+// `turn-error-text.js` contains only a pure `failureText` function declaration (guarded by
+// `app/test/lazy-wrapper-drift-guard.test.mjs`). Marking it side-effect-free lets Rolldown
+// keep the ~5 KiB failure copy switch out of the eager cold-start bundle while `turn-error-lazy.js`
+// still re-exports the real `failureText` via `turn-error-model.js`.
+const PURE_TURN_ERROR_TEXT_RE = /ds-bot[\\/]src[\\/]client[\\/]turn-error-text\.js$/
+
+const pureTurnErrorText = {
+  name: 'ds-bot-pure-turn-error-text',
+  transform(code, id) {
+    if (!PURE_TURN_ERROR_TEXT_RE.test(id)) return null
+    return { code, moduleSideEffects: false }
+  },
+}
+
 // Shared client code that no first screen uses. A module goes into a chunk whole, so these
 // parts are files of their own, and `icons.js`, `motion.js` and `ui/deep-view.js` re-export
 // them. A re-export counts as an import of the start code, so without a chunk of their own
@@ -457,7 +471,7 @@ const ON_DEMAND_CLIENT = /ds-bot[\\/]src[\\/]client[\\/](?:icons-more|motion-con
 export default defineConfig({
   root: toVitePath(fileURLToPath(new URL('./ui', import.meta.url))),
   base: './',
-  plugins: [ownPrimitives, dsBotEagerCss, scaleAppCss, markdownParseOnly],
+  plugins: [ownPrimitives, dsBotEagerCss, scaleAppCss, markdownParseOnly, pureTurnErrorText],
   // The Bot views come from the plugin's interface code in ../ds-bot, which has no React
   // of its own.
   resolve: { dedupe: ['react', 'react-dom'] },
@@ -484,7 +498,7 @@ export default defineConfig({
             {
               name: 'ds-bot-core',
               tags: ['$initial'],
-              test: /ds-bot[\\/]src[\\/](?:client[\\/](?:api|rpc-error|sources|storage|enter-key|draft-keep|diagnostics|i18n|text|icons|line-icon|inks|motion|springs|effects|overlay-hooks|popup-ownership|shortcuts-model|sidebar-order|style-install|css-scale|frame-layout|chat-room|cell-empty|memo|lru|reaction-key|message-jump|fold|turn-reasoning|session-mentions|characters|mark-states|mark|reload-action|image-cache|request-registry|transcript-tail|approval-match|ui[\\/](?:file-rows|dialog|layers|hover|scroll-fade|index))|shared[\\/](?:mentions|assistant-text|conversation-order|appearance|secret-mask|presented-files|meta-tools|inks|lru|characters|mark-states))\.js$/,
+              test: /ds-bot[\\/]src[\\/](?:client[\\/](?:api|rpc-error|sources|storage|enter-key|draft-keep|diagnostics|i18n|text|icons|line-icon|inks|motion|springs|effects|overlay-hooks|popup-ownership|shortcuts-model|goal-model|bot-browsers-model|themes|theme-css|question-draft|sidebar-order|style-install|css-scale|frame-layout|chat-room|cell-empty|memo|lru|reaction-key|message-jump|fold|turn-reasoning|session-mentions|characters|mark-states|mark|reload-action|image-cache|request-registry|transcript-tail|approval-match|ui[\\/](?:file-rows|dialog|layers|hover|scroll-fade|index))|shared[\\/](?:mentions|assistant-text|conversation-order|appearance|secret-mask|presented-files|meta-tools|inks|lru|characters|mark-states))\.js$/,
               priority: 15,
             },
             {

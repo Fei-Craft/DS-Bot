@@ -1,0 +1,706 @@
+// Regression guard preventing helper duplication and behavioral drift across the
+// six refactored desktop lazy wrappers under `app/ui/src/lazy-client/`.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname, posix, resolve } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
+import * as acorn from 'acorn'
+import { build } from 'esbuild'
+
+const appDir = fileURLToPath(new URL('..', import.meta.url))
+const repoDir = fileURLToPath(new URL('../..', import.meta.url))
+
+function parseSource(code) {
+  return acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'module' })
+}
+
+function resolveImportPath(fromRepoRelPath, specifier) {
+  if (!specifier || !specifier.startsWith('.')) return specifier
+  const fromDir = dirname(fromRepoRelPath).replaceAll('\\', '/')
+  return posix.normalize(posix.join(fromDir, specifier))
+}
+
+function collectPatternNames(pattern, out) {
+  if (!pattern) return
+  if (pattern.type === 'Identifier') {
+    out.add(pattern.name)
+  } else if (pattern.type === 'ObjectPattern') {
+    for (const prop of pattern.properties) {
+      if (prop.type === 'RestElement') collectPatternNames(prop.argument, out)
+      else collectPatternNames(prop.value, out)
+    }
+  } else if (pattern.type === 'ArrayPattern') {
+    for (const elem of pattern.elements) collectPatternNames(elem, out)
+  } else if (pattern.type === 'RestElement') {
+    collectPatternNames(pattern.argument, out)
+  } else if (pattern.type === 'AssignmentPattern') {
+    collectPatternNames(pattern.left, out)
+  }
+}
+
+function collectDeclarationNames(decl, out) {
+  if (!decl) return
+  if ((decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') && decl.id) {
+    out.add(decl.id.name)
+  } else if (decl.type === 'VariableDeclaration') {
+    for (const item of decl.declarations) {
+      collectPatternNames(item.id, out)
+    }
+  }
+}
+
+function addReexport(reexports, exportedName, entry) {
+  if (!reexports.has(exportedName)) reexports.set(exportedName, [])
+  reexports.get(exportedName).push(entry)
+}
+
+function analyzeSource(code, repoRelPath) {
+  const ast = parseSource(code)
+  const localDecls = new Set()
+  const imports = new Map() // resolvedSource -> Set<importedName>
+  const localImportBindings = new Map() // localName -> { source, imported }
+  const reexports = new Map() // exportedName -> Array<{ source, imported }>
+  const exportAll = new Set() // resolvedSource from `export * from '...'`
+  const explicitExports = new Set() // exportedName explicitly exported by this module
+  const directExports = new Set() // exportedName backed by a local declaration
+
+  // Pass 1: collect all import bindings and local declarations regardless of statement order.
+  for (const node of ast.body) {
+    if (node.type === 'ImportDeclaration') {
+      const target = resolveImportPath(repoRelPath, node.source.value)
+      if (!imports.has(target)) imports.set(target, new Set())
+      for (const spec of node.specifiers) {
+        if (spec.type === 'ImportSpecifier') {
+          imports.get(target).add(spec.imported.name)
+          localImportBindings.set(spec.local.name, { source: target, imported: spec.imported.name })
+        } else if (spec.type === 'ImportDefaultSpecifier') {
+          imports.get(target).add('default')
+          localImportBindings.set(spec.local.name, { source: target, imported: 'default' })
+        } else if (spec.type === 'ImportNamespaceSpecifier') {
+          imports.get(target).add('*')
+          localImportBindings.set(spec.local.name, { source: target, imported: '*' })
+        }
+      }
+    } else if (
+      node.type === 'FunctionDeclaration'
+      || node.type === 'ClassDeclaration'
+      || node.type === 'VariableDeclaration'
+    ) {
+      collectDeclarationNames(node, localDecls)
+    } else if (node.type === 'ExportNamedDeclaration' && node.declaration) {
+      const names = new Set()
+      collectDeclarationNames(node.declaration, names)
+      for (const name of names) {
+        localDecls.add(name)
+        explicitExports.add(name)
+        directExports.add(name)
+      }
+    }
+  }
+
+  // Pass 2: resolve export declarations now that all imports and local bindings are known.
+  for (const node of ast.body) {
+    if (node.type === 'ExportAllDeclaration') {
+      const target = resolveImportPath(repoRelPath, node.source.value)
+      if (node.exported) {
+        explicitExports.add(node.exported.name)
+        addReexport(reexports, node.exported.name, { source: target, imported: '*' })
+      } else {
+        exportAll.add(target)
+      }
+    } else if (node.type === 'ExportNamedDeclaration') {
+      if (node.source) {
+        const target = resolveImportPath(repoRelPath, node.source.value)
+        for (const spec of node.specifiers) {
+          explicitExports.add(spec.exported.name)
+          addReexport(reexports, spec.exported.name, { source: target, imported: spec.local.name })
+        }
+      } else if (!node.declaration) {
+        for (const spec of node.specifiers) {
+          explicitExports.add(spec.exported.name)
+          const binding = localImportBindings.get(spec.local.name)
+          if (binding && !localDecls.has(spec.local.name)) {
+            addReexport(reexports, spec.exported.name, { source: binding.source, imported: binding.imported })
+          } else {
+            directExports.add(spec.exported.name)
+          }
+        }
+      }
+    }
+  }
+
+  return { ast, localDecls, imports, reexports, exportAll, explicitExports, directExports }
+}
+
+function analyzeModule(repoRelPath) {
+  const absPath = resolve(repoDir, repoRelPath)
+  return analyzeSource(readFileSync(absPath, 'utf8'), repoRelPath)
+}
+
+function resolveModuleExports(repoRelPath, stack, cache, analyze) {
+  if (cache.has(repoRelPath)) return { exported: cache.get(repoRelPath), truncated: false }
+  if (stack.has(repoRelPath)) return { exported: new Set(), truncated: true }
+  stack.add(repoRelPath)
+  const info = analyze(repoRelPath)
+  const exported = new Set(info.directExports)
+  let truncated = false
+  for (const [exportedName, entries] of info.reexports) {
+    if (entries.length !== 1) continue
+    const { source, imported } = entries[0]
+    if (imported === '*') {
+      exported.add(exportedName)
+      continue
+    }
+    const child = resolveModuleExports(source, stack, cache, analyze)
+    if (child.truncated) truncated = true
+    if (child.exported.has(imported)) exported.add(exportedName)
+  }
+  for (const target of info.exportAll) {
+    const child = resolveModuleExports(target, stack, cache, analyze)
+    if (child.truncated) truncated = true
+    for (const name of child.exported) {
+      if (name !== 'default' && !info.explicitExports.has(name)) exported.add(name)
+    }
+  }
+  stack.delete(repoRelPath)
+  if (!truncated) cache.set(repoRelPath, exported)
+  return { exported, truncated }
+}
+
+function getModuleExports(repoRelPath, stack = new Set(), cache = new Map(), analyze = analyzeModule) {
+  return resolveModuleExports(repoRelPath, stack, cache, analyze).exported
+}
+
+function reexportsFrom(info, symbol, targetModel, modelExports) {
+  if (modelExports && !modelExports.has(symbol)) return false
+  const entries = info.reexports.get(symbol)
+  if (entries) {
+    return entries.length === 1
+      && entries[0].source === targetModel
+      && entries[0].imported === symbol
+  }
+  if (info.explicitExports.has(symbol)) return false
+  if (info.exportAll.has(targetModel) && !info.localDecls.has(symbol)) return true
+  return false
+}
+
+const EXTRACTED_WRAPPERS = [
+  {
+    wrapper: 'app/ui/src/lazy-client/bot-browsers-lazy.js',
+    model: 'ds-bot/src/client/bot-browsers-model.js',
+    backing: 'ds-bot/src/client/bot-browsers.js',
+    reexported: ['SEARCH_URL', 'METADATA_HOST', 'blockedAddress', 'browserAddress'],
+  },
+  {
+    wrapper: 'app/ui/src/lazy-client/turn-error-lazy.js',
+    model: 'ds-bot/src/client/turn-error-model.js',
+    backing: 'ds-bot/src/client/turn-error.js',
+    reexported: [
+      'SIGNED_OUT',
+      'KEY_CODES',
+      'CREDENTIAL_CODES',
+      'INPUT_CONTENT_BLOCKED',
+      'retryShown',
+      'blockedForFailure',
+      'retryShownForFailure',
+      'failureFacts',
+      'failureText',
+    ],
+  },
+  {
+    wrapper: 'app/ui/src/lazy-client/text-annotation-lazy.js',
+    model: 'ds-bot/src/client/text-annotation-model.js',
+    backing: 'ds-bot/src/client/text-annotation.js',
+    reexported: ['quoteMarkdown', 'annotatedMessage', 'composeQuotedMessage', 'quotePreviewText'],
+  },
+  {
+    wrapper: 'app/ui/src/lazy-client/todo-island-lazy.js',
+    model: 'ds-bot/src/client/todo-island-model.js',
+    backing: 'ds-bot/src/client/todo-island.js',
+    reexported: ['normalizeTodoItems', 'hasActiveTodos'],
+  },
+  {
+    wrapper: 'app/ui/src/lazy-client/image-lightbox-lazy.js',
+    model: 'app/ui/src/image-lightbox-model.js',
+    backing: 'app/ui/src/image-lightbox.js',
+    reexported: ['MIME_TO_EXT', 'IMAGE_NAME_RE', 'defaultImageFilename'],
+  },
+]
+
+test('five non-classic lazy wrappers and backing modules re-export shared helpers without local copies', () => {
+  for (const spec of EXTRACTED_WRAPPERS) {
+    const modelExports = getModuleExports(spec.model)
+    const wrapperInfo = analyzeModule(spec.wrapper)
+    const backingInfo = analyzeModule(spec.backing)
+
+    for (const symbol of spec.reexported) {
+      assert.ok(
+        modelExports.has(symbol),
+        `${spec.model} must export ${symbol}`,
+      )
+      assert.ok(
+        reexportsFrom(wrapperInfo, symbol, spec.model, modelExports),
+        `${spec.wrapper} must re-export ${symbol} from ${spec.model}`,
+      )
+      assert.equal(
+        wrapperInfo.localDecls.has(symbol),
+        false,
+        `${spec.wrapper} must not redefine local helper ${symbol}`,
+      )
+      assert.ok(
+        reexportsFrom(backingInfo, symbol, spec.model, modelExports),
+        `${spec.backing} must re-export ${symbol} from ${spec.model}`,
+      )
+      assert.equal(
+        backingInfo.localDecls.has(symbol),
+        false,
+        `${spec.backing} must not redefine local helper ${symbol}`,
+      )
+    }
+  }
+})
+
+test('classic-lazy.js and its backing modules share classic-model.js and classic-feedback-hook.js without local duplicates', () => {
+  const lazyInfo = analyzeModule('app/ui/src/lazy-client/classic-lazy.js')
+  const classicModel = 'app/ui/src/classic-model.js'
+  const classicModelExports = getModuleExports(classicModel)
+  const feedbackHook = 'app/ui/src/classic-feedback-hook.js'
+
+  for (const symbol of ['isComputerToolName', 'resolveSubagentCatalog', 'useClassicTab']) {
+    assert.ok(
+      classicModelExports.has(symbol),
+      `${classicModel} must export ${symbol}`,
+    )
+    assert.ok(
+      reexportsFrom(lazyInfo, symbol, classicModel, classicModelExports),
+      `classic-lazy.js must re-export ${symbol} from ${classicModel}`,
+    )
+    assert.equal(
+      lazyInfo.localDecls.has(symbol),
+      false,
+      `classic-lazy.js must not redefine ${symbol}`,
+    )
+  }
+
+  assert.ok(
+    lazyInfo.imports.get(classicModel)?.has('shouldShowContextMeter'),
+    'classic-lazy.js must import shouldShowContextMeter from classic-model.js',
+  )
+  assert.ok(
+    lazyInfo.imports.get(feedbackHook)?.has('useSessionFeedbackState'),
+    'classic-lazy.js must import useSessionFeedbackState from classic-feedback-hook.js',
+  )
+  const lazyReactImports = lazyInfo.imports.get('react') ?? new Set()
+  for (const hookName of ['useState', 'useEffect', 'useCallback', 'useMemo', 'useRef', 'useId']) {
+    assert.equal(
+      lazyReactImports.has(hookName),
+      false,
+      `classic-lazy.js must not import ${hookName} directly after extracting shared hooks`,
+    )
+  }
+
+  // Verify each Classic backing module delegates to classic-model.js / classic-feedback-hook.js.
+  const computerViews = analyzeModule('app/ui/src/browser-computer-tool-views.js')
+  assert.ok(reexportsFrom(computerViews, 'isComputerToolName', classicModel, classicModelExports))
+  assert.equal(computerViews.localDecls.has('isComputerToolName'), false)
+
+  const subagentViews = analyzeModule('app/ui/src/subagent-job-tool-views.js')
+  assert.ok(reexportsFrom(subagentViews, 'resolveSubagentCatalog', classicModel, classicModelExports))
+  assert.equal(subagentViews.localDecls.has('resolveSubagentCatalog'), false)
+
+  const classicControls = analyzeModule('app/ui/src/classic-controls.js')
+  assert.ok(classicControls.imports.get(classicModel)?.has('computeContextMeterState'))
+
+  const classicSessionUi = analyzeModule('app/ui/src/classic-session-ui.js')
+  assert.ok(reexportsFrom(classicSessionUi, 'useClassicTab', classicModel, classicModelExports))
+  assert.equal(classicSessionUi.localDecls.has('useClassicTab'), false)
+
+  const feedbackState = analyzeModule('app/ui/src/classic-feedback-state.js')
+  assert.ok(feedbackState.imports.get(feedbackHook)?.has('useSessionFeedbackState'))
+  const feedbackStateReactImports = feedbackState.imports.get('react') ?? new Set()
+  assert.equal(feedbackStateReactImports.size, 0, 'classic-feedback-state.js should delegate React state to classic-feedback-hook.js')
+})
+
+test('extracted model and hook modules stay zero-UI (no icons, stylesheets, or react-dom)', () => {
+  const modelModules = [
+    'ds-bot/src/client/bot-browsers-model.js',
+    'ds-bot/src/client/turn-error-model.js',
+    'ds-bot/src/client/turn-error-text.js',
+    'ds-bot/src/client/text-annotation-model.js',
+    'ds-bot/src/client/todo-island-model.js',
+    'app/ui/src/image-lightbox-model.js',
+    'app/ui/src/classic-model.js',
+    'app/ui/src/classic-feedback-hook.js',
+  ]
+  const forbiddenImportRe = /(?:^react-dom$|\/icons\.js$|\/ui\/|\/styles\.js$|\.css$)/
+
+  for (const modPath of modelModules) {
+    const info = analyzeModule(modPath)
+    for (const target of info.imports.keys()) {
+      assert.doesNotMatch(
+        target,
+        forbiddenImportRe,
+        `${modPath} must not import UI/icon/stylesheet module ${target}`,
+      )
+    }
+  }
+})
+
+test('turn-error-text.js has zero top-level side effects and only imports eager-safe helpers (validating vite moduleSideEffects: false)', () => {
+  const relPath = 'ds-bot/src/client/turn-error-text.js'
+  const allowedImports = new Set([
+    'ds-bot/src/client/diagnostics.js',
+    'ds-bot/src/client/i18n.js',
+  ])
+  const { ast } = analyzeModule(relPath)
+  for (const node of ast.body) {
+    if (node.type === 'ImportDeclaration') {
+      const target = resolveImportPath(relPath, node.source.value)
+      assert.ok(
+        node.specifiers.length > 0,
+        `turn-error-text.js must not contain bare side-effect import ${target}`,
+      )
+      assert.ok(
+        allowedImports.has(target),
+        `turn-error-text.js imported unexpected dependency ${target}; re-verify moduleSideEffects: false safety`,
+      )
+      continue
+    }
+    assert.equal(
+      node.type,
+      'ExportNamedDeclaration',
+      `turn-error-text.js must only contain imports and exported function declarations, found ${node.type}`,
+    )
+    assert.equal(
+      node.declaration?.type,
+      'FunctionDeclaration',
+      `turn-error-text.js exported declaration must be a pure FunctionDeclaration, found ${node.declaration?.type}`,
+    )
+  }
+})
+
+test('drift guard AST analyzer recognizes export *, import-then-export, mismatched aliases, shadowing, missing model exports, classes, and destructuring', () => {
+  const rel = 'app/ui/src/lazy-client/sample-lazy.js'
+  const model = 'ds-bot/src/client/sample-model.js'
+  const modelExports = new Set(['helper', 'other'])
+
+  const star = analyzeSource("export * from '../../../../ds-bot/src/client/sample-model.js'\n", rel)
+  assert.equal(reexportsFrom(star, 'helper', model, modelExports), true)
+  assert.equal(reexportsFrom(star, 'missingSymbol', model, modelExports), false)
+
+  const importThenExport = analyzeSource(
+    "import { helper as h } from '../../../../ds-bot/src/client/sample-model.js'\nexport { h as helper }\n",
+    rel,
+  )
+  assert.equal(reexportsFrom(importThenExport, 'helper', model, modelExports), true)
+
+  // Export before import must still be recognized as a re-export (declaration-order independent).
+  const exportBeforeImport = analyzeSource(
+    "export { h as helper }\nimport { helper as h } from '../../../../ds-bot/src/client/sample-model.js'\n",
+    rel,
+  )
+  assert.equal(reexportsFrom(exportBeforeImport, 'helper', model, modelExports), true)
+  assert.equal(exportBeforeImport.directExports.has('helper'), false)
+
+  // Cyclic `export *` must not poison the shared cache with truncated export sets.
+  const virtualModules = new Map([
+    ['virtual/a.js', "export const a = 1\nexport * from './b.js'\n"],
+    ['virtual/b.js', "export const b = 2\nexport * from './a.js'\n"],
+  ])
+  const analyzeVirtual = p => analyzeSource(virtualModules.get(p), p)
+  const sharedCache = new Map()
+  const aExports = getModuleExports('virtual/a.js', new Set(), sharedCache, analyzeVirtual)
+  assert.deepEqual([...aExports].sort(), ['a', 'b'])
+  assert.equal(sharedCache.has('virtual/b.js'), false)
+  const bExports = getModuleExports('virtual/b.js', new Set(), sharedCache, analyzeVirtual)
+  assert.deepEqual([...bExports].sort(), ['a', 'b'])
+
+  // Mismatched alias (exporting a different symbol under the expected name) must be rejected.
+  const wrongDirectAlias = analyzeSource(
+    "export { other as helper } from '../../../../ds-bot/src/client/sample-model.js'\n",
+    rel,
+  )
+  assert.equal(reexportsFrom(wrongDirectAlias, 'helper', model, modelExports), false)
+
+  const wrongIndirectAlias = analyzeSource(
+    "import { other as h } from '../../../../ds-bot/src/client/sample-model.js'\nexport { h as helper }\n",
+    rel,
+  )
+  assert.equal(reexportsFrom(wrongIndirectAlias, 'helper', model, modelExports), false)
+
+  // Explicit re-export from another module or local alias must shadow `export * from model`.
+  const starShadowedByOther = analyzeSource(
+    "export * from '../../../../ds-bot/src/client/sample-model.js'\nexport { helper } from '../../../../ds-bot/src/client/other-model.js'\n",
+    rel,
+  )
+  assert.equal(reexportsFrom(starShadowedByOther, 'helper', model, modelExports), false)
+
+  const starShadowedByLocalAlias = analyzeSource(
+    "export * from '../../../../ds-bot/src/client/sample-model.js'\nconst localFn = () => {}\nexport { localFn as helper }\n",
+    rel,
+  )
+  assert.equal(reexportsFrom(starShadowedByLocalAlias, 'helper', model, modelExports), false)
+
+  const importOnly = analyzeSource(
+    "import { helper } from '../../../../ds-bot/src/client/sample-model.js'\nexport const other = () => helper()\n",
+    rel,
+  )
+  assert.equal(reexportsFrom(importOnly, 'helper', model, modelExports), false)
+
+  const localShadow = analyzeSource(
+    "export class MyClass {}\nexport const { a, b: renamed, ...rest } = obj\nconst [first, second = 1] = arr\n",
+    rel,
+  )
+  for (const name of ['MyClass', 'a', 'renamed', 'rest', 'first', 'second']) {
+    assert.equal(localShadow.localDecls.has(name), true, `expected localDecls to include ${name}`)
+  }
+})
+
+test('lazy wrappers export identical helper references and full turn-error failureText parity', async () => {
+  const { outputFiles } = await build({
+    stdin: {
+      contents: `
+        export * as botBrowsersModel from './ds-bot/src/client/bot-browsers-model.js'
+        export * as botBrowsersLazy from './app/ui/src/lazy-client/bot-browsers-lazy.js'
+        export * as turnErrorModel from './ds-bot/src/client/turn-error-model.js'
+        export * as turnErrorLazy from './app/ui/src/lazy-client/turn-error-lazy.js'
+        export * as textAnnotationModel from './ds-bot/src/client/text-annotation-model.js'
+        export * as textAnnotationLazy from './app/ui/src/lazy-client/text-annotation-lazy.js'
+        export * as todoIslandModel from './ds-bot/src/client/todo-island-model.js'
+        export * as todoIslandLazy from './app/ui/src/lazy-client/todo-island-lazy.js'
+        export * as imageLightboxModel from './app/ui/src/image-lightbox-model.js'
+        export * as imageLightboxLazy from './app/ui/src/lazy-client/image-lightbox-lazy.js'
+        export * as classicModel from './app/ui/src/classic-model.js'
+        export * as classicLazy from './app/ui/src/lazy-client/classic-lazy.js'
+      `,
+      resolveDir: repoDir,
+      loader: 'js',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    nodePaths: [`${appDir}/node_modules`],
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'stub-lazy-targets',
+      setup(bundler) {
+        const lazyChunkRe = /(?:^|\/)(?:bot-browsers|turn-error|text-annotation|todo-island|image-lightbox|classic-feedback-state|classic-sidebar|classic-controls|classic-questions|classic-session-ui|classic-feedback|classic-goal-island|subagent-viewer|browser-computer-tool-views|dsh-primitives)\.js$/
+        bundler.onResolve({ filter: lazyChunkRe }, args => ({ path: args.path, namespace: 'lazy-stub' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'lazy-stub' }, () => ({ contents: 'export const MarkdownText = () => null; export default {}', loader: 'js' }))
+      },
+    }],
+  })
+
+  const React = await import('react')
+  const ReactDOM = await import('react-dom')
+  const mod = { exports: {} }
+  const sandbox = {
+    module: mod,
+    exports: mod.exports,
+    URL,
+    console,
+    setTimeout,
+    clearTimeout,
+    require: name => (name === 'react' ? React : name === 'react-dom' ? ReactDOM : {}),
+  }
+  sandbox.globalThis = sandbox
+  runInNewContext(outputFiles[0].text, sandbox)
+
+  const {
+    botBrowsersModel,
+    botBrowsersLazy,
+    turnErrorModel,
+    turnErrorLazy,
+    textAnnotationModel,
+    textAnnotationLazy,
+    todoIslandModel,
+    todoIslandLazy,
+    imageLightboxModel,
+    imageLightboxLazy,
+    classicModel,
+    classicLazy,
+  } = mod.exports
+
+  function assertSameDefinedExport(lazyMod, modelMod, name, label) {
+    assert.notEqual(modelMod[name], undefined, `${label}.${name} must be defined on model`)
+    assert.equal(lazyMod[name], modelMod[name], `${label}.${name} must match model export`)
+  }
+
+  for (const name of ['blockedAddress', 'browserAddress', 'METADATA_HOST', 'SEARCH_URL']) {
+    assertSameDefinedExport(botBrowsersLazy, botBrowsersModel, name, 'botBrowsers')
+  }
+
+  for (const name of [
+    'SIGNED_OUT',
+    'KEY_CODES',
+    'CREDENTIAL_CODES',
+    'INPUT_CONTENT_BLOCKED',
+    'failureText',
+    'failureFacts',
+    'retryShown',
+    'blockedForFailure',
+    'retryShownForFailure',
+  ]) {
+    assertSameDefinedExport(turnErrorLazy, turnErrorModel, name, 'turnError')
+  }
+
+  // Verify full context & failure-code branches work through turn-error-lazy.js.
+  assert.equal(
+    turnErrorLazy.failureText('QUOTA', { provider: 'DeepSeek', status: 429 }),
+    'DeepSeek is out of balance or quota (429).',
+  )
+  assert.equal(
+    turnErrorLazy.failureText('TURN_PAUSED_LOOP', { name: 'Chief', provider: 'DeepSeek' }),
+    'Chief paused because tool calls kept failing or repeating. Reply with guidance or click Continue.',
+  )
+  assert.equal(
+    turnErrorLazy.failureText('INPUT_CONTENT_BLOCKED'),
+    'The model service blocked this input.',
+  )
+  assert.equal(
+    turnErrorLazy.failureText('UNKNOWN_FAILURE_CODE_XYZ'),
+    'This turn failed.',
+  )
+
+  for (const name of ['quoteMarkdown', 'annotatedMessage', 'composeQuotedMessage', 'quotePreviewText']) {
+    assertSameDefinedExport(textAnnotationLazy, textAnnotationModel, name, 'textAnnotation')
+  }
+
+  for (const name of ['normalizeTodoItems', 'hasActiveTodos']) {
+    assertSameDefinedExport(todoIslandLazy, todoIslandModel, name, 'todoIsland')
+  }
+
+  for (const name of ['defaultImageFilename', 'IMAGE_NAME_RE', 'MIME_TO_EXT']) {
+    assertSameDefinedExport(imageLightboxLazy, imageLightboxModel, name, 'imageLightbox')
+  }
+
+  for (const name of ['isComputerToolName', 'resolveSubagentCatalog', 'useClassicTab']) {
+    assertSameDefinedExport(classicLazy, classicModel, name, 'classic')
+  }
+
+  // Verify ContextMeter subtle threshold helper matches 70% boundary.
+  assert.equal(classicModel.shouldShowContextMeter({ contextWindow: 1000, projectedTokens: 690 }, null, true), false)
+  assert.equal(classicModel.shouldShowContextMeter({ contextWindow: 1000, projectedTokens: 700 }, null, true), true)
+  assert.equal(classicModel.shouldShowContextMeter({ contextWindow: 1000, projectedTokens: 100 }, null, false), true)
+  assert.equal(classicModel.shouldShowContextMeter({ contextWindow: 0, projectedTokens: 100 }, null, false), false)
+})
+
+test('useSessionFeedbackState handles loader and RPC rejections cleanly with unified catch behavior', async () => {
+  const { useSessionFeedbackState } = await import('../ui/src/classic-feedback-hook.js')
+  const React = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { installMiniDom } = await import('./mini-dom.mjs')
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  let latest = null
+  function Harness({ sessionId, enabled, loadRpc }) {
+    latest = useSessionFeedbackState(sessionId, enabled, loadRpc)
+    return null
+  }
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    // 1. Failing loader (e.g. chunk load failure) settles cleanly with available=false.
+    const failingLoader = () => Promise.reject(new Error('chunk failed'))
+    await React.act(async () => {
+      root.render(React.createElement(Harness, { sessionId: 's1', enabled: true, loadRpc: failingLoader }))
+    })
+    await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    assert.equal(latest.available, false)
+    assert.equal(latest.items.size, 0)
+
+    // 2. Succeeding loader populates available and items.
+    const okLoader = () => Promise.resolve({
+      listSessionFeedbackRpc: async () => ({
+        available: true,
+        items: new Map([['m1', { messageId: 'm1', rating: 'up', version: 1 }]]),
+      }),
+      submitSessionFeedbackRpc: async () => ({ ok: true, item: { messageId: 'm1', rating: 'down', version: 2 } }),
+      retractSessionFeedbackRpc: async () => ({ ok: true, absent: true }),
+    })
+    await React.act(async () => {
+      root.render(React.createElement(Harness, { sessionId: 's2', enabled: true, loadRpc: okLoader }))
+    })
+    await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    assert.equal(latest.available, true)
+    assert.equal(latest.items.get('m1')?.rating, 'up')
+
+    // 3. Rejecting listSessionFeedbackRpc (direct RPC path) also settles cleanly with available=false.
+    const rejectingRpcLoader = () => Promise.resolve({
+      listSessionFeedbackRpc: () => Promise.reject(new Error('rpc crashed')),
+      submitSessionFeedbackRpc: async () => ({ ok: false }),
+      retractSessionFeedbackRpc: async () => ({ ok: false }),
+    })
+    await React.act(async () => {
+      root.render(React.createElement(Harness, { sessionId: 's3', enabled: true, loadRpc: rejectingRpcLoader }))
+    })
+    await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    assert.equal(latest.available, false)
+
+    // 4. Consecutive queued submit/retract/conflict mutations on the same messageId must
+    // observe the synchronously updated CAS version even before React re-renders.
+    const seenSubmitVersions = []
+    const seenRetractVersions = []
+    let nextVersion = 1
+    let conflictOnce = true
+    const casLoader = () => Promise.resolve({
+      listSessionFeedbackRpc: async () => ({ available: true, items: new Map() }),
+      submitSessionFeedbackRpc: async (_sid, messageId, payload, current) => {
+        seenSubmitVersions.push(current?.version ?? null)
+        if (payload.triggerConflict && conflictOnce) {
+          conflictOnce = false
+          return {
+            ok: false,
+            conflict: true,
+            code: 'version-conflict',
+            current: { messageId, rating: 'up', version: 9 },
+          }
+        }
+        const version = nextVersion++
+        return { ok: true, item: { messageId, rating: payload.rating, version } }
+      },
+      retractSessionFeedbackRpc: async (_sid, _messageId, current) => {
+        seenRetractVersions.push(current?.version ?? null)
+        return { ok: true, absent: true }
+      },
+    })
+    await React.act(async () => {
+      root.render(React.createElement(Harness, { sessionId: 's4', enabled: true, loadRpc: casLoader }))
+    })
+    await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
+
+    // Queue two submits back-to-back without waiting for a React render in between.
+    const p1 = latest.submit('m-cas', { rating: 'up' })
+    const p2 = latest.submit('m-cas', { rating: 'down' })
+    const [r1, r2] = await Promise.all([p1, p2])
+    assert.equal(r1.ok, true)
+    assert.equal(r2.ok, true)
+    assert.deepEqual(seenSubmitVersions, [null, 1])
+
+    // Queue two retracts back-to-back without waiting for a React render in between.
+    const d1 = latest.retract('m-cas')
+    const d2 = latest.retract('m-cas')
+    const [dr1, dr2] = await Promise.all([d1, d2])
+    assert.equal(dr1.ok, true)
+    assert.equal(dr2.ok, true)
+    assert.deepEqual(seenRetractVersions, [2, null])
+
+    // Queue a conflicting submit followed immediately by a retry; retry must see reconciled version 9.
+    const c1 = latest.submit('m-conflict', { rating: 'down', triggerConflict: true })
+    const c2 = latest.submit('m-conflict', { rating: 'down' })
+    const [cr1, cr2] = await Promise.all([c1, c2])
+    assert.equal(cr1.code, 'version-conflict')
+    assert.equal(cr2.ok, true)
+    assert.deepEqual(seenSubmitVersions.slice(-2), [null, 9])
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})

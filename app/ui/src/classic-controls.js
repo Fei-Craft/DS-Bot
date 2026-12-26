@@ -10,6 +10,7 @@ import { Caret, ModelMenu, useAnchoredMenu } from '../../../ds-bot/src/client/mo
 import { useLinger } from '../../../ds-bot/src/client/motion.js'
 import { ESCAPE_PRIORITY } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
+import { CONTEXT_METER_SUBTLE_MIN_PCT, computeContextMeterState } from './classic-model.js'
 
 const PRESET_LABELS = {
   'read-only': 'Read only',
@@ -301,20 +302,11 @@ export function ContextMeter({ pressure, breakdown, subtle = false, disabled = f
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(256, subtle ? 'right' : 'left')
   const [compacting, setCompacting] = useState(false)
 
-  const contextWindow = Number.isFinite(pressure?.contextWindow) && pressure.contextWindow > 0 ? pressure.contextWindow : 0
-  const rawUsed = Number.isFinite(pressure?.projectedTokens)
-    ? pressure.projectedTokens
-    : (Number.isFinite(pressure?.pressureTokens) ? pressure.pressureTokens : null)
-  const breakdownSum = breakdown
-    ? (breakdown.systemTokens ?? 0) + (breakdown.toolsTokens ?? 0) + (breakdown.messageTokens ?? 0)
-    : 0
-  const usedTokens = rawUsed ?? (breakdownSum > 0 ? breakdownSum : 0)
-
-  if (contextWindow <= 0) return null
-  const ratio = Math.max(0, Math.min(1, usedTokens / contextWindow))
-  const pct = Math.min(100, Math.round(ratio * 100))
+  const meter = computeContextMeterState(pressure, breakdown)
+  if (!meter) return null
+  const { contextWindow, usedTokens, ratio, pct } = meter
   // In subtle Bot mode, only surface when context pressure is noticeably elevated.
-  if (subtle && pct < 70) return null
+  if (subtle && pct < CONTEXT_METER_SUBTLE_MIN_PCT) return null
 
   const tone = pct >= 90 ? 'danger' : pct >= 75 ? 'warn' : 'normal'
   const radius = 6

@@ -10,6 +10,7 @@ import { CodeSection, formatArgs, formatResult, formatToolDuration } from './too
 import { ToolCardShell, compact, errorLineOf, readArgText } from './tool-view-shared.js'
 
 export { BackgroundJobPanel, JobStopButton, jobStatusTone }
+export { resolveSubagentCatalog } from './classic-model.js'
 
 export const SUBAGENT_TOOL_NAMES = [
   'subagent',
@@ -45,42 +46,6 @@ const TERMINAL_JOB_STATUSES = new Set(['completed', 'failed', 'killed'])
 
 // ---------------------------------------------------------------------------
 // Subagent catalog resolution & parsers
-
-/**
- * Extracts a deduplicated catalog of child subagent sessions from a SessionLog's
- * snapshot projection (`log.projections.values.subagentCatalog`) and live `subagent/catalog` events.
- */
-export function resolveSubagentCatalog(log) {
-  const byId = new Map()
-  const add = (raw) => {
-    if (!raw || typeof raw !== 'object') return
-    const childSessionId = typeof raw.id === 'string' && raw.id !== '' ? raw.id
-      : (typeof raw.childId === 'string' && raw.childId !== '' ? raw.childId
-        : (typeof raw.childSessionId === 'string' && raw.childSessionId !== '' ? raw.childSessionId
-          : (typeof raw.sessionId === 'string' && raw.sessionId !== '' ? raw.sessionId : '')))
-    if (!childSessionId) return
-    const prev = byId.get(childSessionId) ?? {}
-    const createdAt = Number.isFinite(raw.createdAt) ? raw.createdAt
-      : (Number.isFinite(raw.childCreatedAt) ? raw.childCreatedAt : prev.createdAt)
-    byId.set(childSessionId, {
-      childSessionId,
-      name: typeof raw.name === 'string' && raw.name !== '' ? raw.name : (prev.name ?? ''),
-      mode: typeof raw.mode === 'string' && raw.mode !== '' ? raw.mode : (prev.mode ?? 'unknown'),
-      label: typeof raw.label === 'string' && raw.label !== '' ? raw.label : (prev.label ?? ''),
-      createdAt,
-    })
-  }
-  const proj = log?.projections?.values?.subagentCatalog
-  if (Array.isArray(proj)) {
-    for (const item of proj) add(item)
-  } else if (proj && typeof proj === 'object') {
-    for (const item of Object.values(proj)) add(item)
-  }
-  for (const event of Array.isArray(log?.events) ? log.events : []) {
-    if (event?.type === 'subagent/catalog') add(event.data)
-  }
-  return [...byId.values()]
-}
 
 function subagentModeLabel(mode) {
   if (mode === 'continuable') return t('Continuable')
