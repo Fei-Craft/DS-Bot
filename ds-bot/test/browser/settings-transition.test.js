@@ -19,13 +19,16 @@ runInNewContext(await bundle("export { SHELL_CSS, botOwnCss } from './src/client
 const { SHELL_CSS, botOwnCss } = styles.exports
 const moduleScript = await bundle("import { pageTransition } from './src/client/page-transition.js'; window.pageTransition = pageTransition", 'iife')
 
+const browserExecutablePath = process.env.BROWSER_EXECUTABLE_PATH?.trim() || ''
+const linuxRootLaunchArgs = process.platform === 'linux' && process.getuid?.() === 0 ? { args: ['--no-sandbox'] } : {}
+
 async function launchBrowser() {
-  const options = { headless: true, ...(process.env.BROWSER_EXECUTABLE_PATH ? { executablePath: process.env.BROWSER_EXECUTABLE_PATH } : {}) }
+  const options = { headless: true, ...linuxRootLaunchArgs, ...(browserExecutablePath ? { executablePath: browserExecutablePath } : {}) }
   try {
     return await chromium.launch(options)
   } catch (error) {
-    if (process.env.BROWSER_EXECUTABLE_PATH) throw error
-    return chromium.launch({ channel: 'chrome', headless: true }).catch(() => { throw error })
+    if (browserExecutablePath) throw error
+    return chromium.launch({ channel: 'chrome', headless: true, ...linuxRootLaunchArgs }).catch(() => { throw error })
   }
 }
 
@@ -39,12 +42,19 @@ const dialog = `<div class="bt-settings-layer"><div class="bt-settings">
   </div>
 </div></div>`
 
+const isCi = (() => {
+  const raw = process.env.CI
+  if (typeof raw !== 'string') return Boolean(raw)
+  const trimmed = raw.trim()
+  return trimmed !== '' && !/^(?:0|false)$/iu.test(trimmed)
+})()
+
 test('a Settings page change keeps the old page up until the new one lands (#2618)', async (t) => {
   let browser
   try {
     browser = await launchBrowser()
   } catch (error) {
-    if (!process.env.CI && /not found|doesn't exist|not installed/i.test(error.message)) {
+    if (!isCi && !browserExecutablePath && /not found|doesn't exist|not installed/i.test(error.message)) {
       t.skip('Chromium or Chrome is required for the settings transition check')
       return
     }
@@ -58,7 +68,11 @@ test('a Settings page change keeps the old page up until the new one lands (#261
         await page.setContent(`<style>${css}</style>${dialog}`)
         await page.addScriptTag({ content: moduleScript })
         const supported = await page.evaluate(() => typeof document.startViewTransition === 'function')
-        if (!supported) { t.skip('this Chromium has no view transitions'); return }
+        if (!supported) {
+          assert.ok(!isCi, 'the CI Chromium must support view transitions')
+          t.skip('this Chromium has no view transitions')
+          return
+        }
         const held = await page.evaluate(async () => {
           window.moves = window.pageTransition(document)
           const main = document.querySelector('.bt-settings-main')

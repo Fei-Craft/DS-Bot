@@ -1961,6 +1961,23 @@ describe('draft pull request light mode and manual draft full runs', () => {
     assert.match(String(steps.find((s) => s.name === 'Save Playwright Chromium').if), /playwright-cache\.outputs\.cache-hit != 'true'/)
   })
 
+  it('installs Chromium before every desktop unit test run, so its browser tests cannot be skipped', () => {
+    const runs = []
+    for (const file of readdirSync(WORKFLOWS_DIR).filter((f) => /\.ya?ml$/u.test(f))) {
+      for (const [jobId, job] of Object.entries(loadWorkflow(file).jobs)) {
+        const jobDir = job.defaults?.run?.['working-directory']
+        const steps = (job.steps ?? []).filter((s) => (s['working-directory'] ?? jobDir) === 'app')
+        const testAt = steps.findIndex((s) => /^npm (?:run )?test\b/mu.test(String(s.run)))
+        if (testAt < 0) continue
+        runs.push(`${file}:${jobId}`)
+        const install = steps.slice(0, testAt).find((s) => /npx playwright-core install --only-shell chromium/u.test(String(s.run)))
+        assert.ok(install, `${file} job ${jobId} must install Chromium before npm test`)
+        assert.equal(install.if, steps[testAt].if, `${file} job ${jobId} must install Chromium whenever it runs npm test`)
+      }
+    }
+    assert.deepEqual(runs.sort(), ['package.yml:app-package', 'package.yml:app-package-macos', 'test.yml:app', 'test.yml:app-windows'])
+  })
+
   it('classifies draft, ready, workflow-change, and forced-full pull request events', () => {
     const draft = runClassifier('test.yml', ['ds-bot/src/host/turns.js'], { PR_DRAFT: 'true' })
     assert.equal(draft.draft_light, 'true')
