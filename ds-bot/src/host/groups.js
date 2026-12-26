@@ -8715,12 +8715,27 @@ export function install(rt) {
   rt.roomRounds = roomId => [...(roundRuns.get(roomId) ?? [])]
   const runningRound = roomId => [...rt.roomProgress.values()].find(round => round.roomId === roomId)
   const pendingIdleOriginClear = new Map()
+  const hasPendingNonImRoomLedgerWork = (room) => {
+    if (room === undefined) return false
+    if (hasUnpersistedRoomSupersedes(room.id) || failedRoomLedgerHandovers.has(room.id)) return true
+    return pendingRoomLedgerDispatches(room).some((item) => {
+      const rec = item?.record
+      if (rec === undefined) return true
+      if (rec.botId !== undefined) return true
+      return !viaIsIm(rec.via) && !(typeof rec.rpcId === 'string' && rec.rpcId.startsWith('im:'))
+    })
+  }
   const isRoomTrulyIdle = (room, { ignoreRoomTurn = false, ignoreRoomInbox = false, ignoreIncomingTurn = false } = {}) => {
     if (room === undefined || disposed || rt.roomOf(room.id) !== room) return false
     if (rt.roomActive?.(room.id) === true || runningRound(room.id) !== undefined || finalizing.has(room.id)) return false
-    if (!ignoreIncomingTurn && (pendingRoomPosts.get(room.id) ?? 0) > 0) return false
-    if ((!ignoreRoomInbox && (rt.roomInbox.get(room.id)?.length ?? 0) > 0) || (laterPosts.get(room.id)?.length ?? 0) > 0) return false
-    if ((!ignoreIncomingTurn && hasPendingRoomLedgerWork(room)) || inFlightRecoveredDispatches.has(room.id)) return false
+    if ((pendingRoomPosts.get(room.id) ?? 0) > 0) return false
+    if (ignoreIncomingTurn) {
+      if ((rt.roomInbox.get(room.id) ?? []).some(isBotPendingPost) || (laterPosts.get(room.id)?.length ?? 0) > 0) return false
+      if (hasPendingNonImRoomLedgerWork(room) || inFlightRecoveredDispatches.has(room.id)) return false
+    } else {
+      if ((!ignoreRoomInbox && (rt.roomInbox.get(room.id)?.length ?? 0) > 0) || (laterPosts.get(room.id)?.length ?? 0) > 0) return false
+      if (hasPendingRoomLedgerWork(room) || inFlightRecoveredDispatches.has(room.id)) return false
+    }
     for (const byRoom of inflightDequeuedPosts.values()) {
       if ((byRoom.get(room.id)?.length ?? 0) > 0) return false
     }
@@ -8728,10 +8743,7 @@ export function install(rt) {
       if (waiter.roomId === room.id) return false
     }
     if (hasActiveRoomCalls(room.id)) return false
-    if (ignoreIncomingTurn) {
-      if (roomReports.isRoomWorking(room, { ignoreRoomInbox: true, ignoreQueuedRelays: true })
-        || roomReports.listActiveReports(room.id).some(report => report.status === 'tracking')) return false
-    } else if (roomReports.isRoomWorking(room, { ignoreRoomInbox }) || roomReports.listActiveReports(room.id).length > 0) {
+    if (roomReports.isRoomWorking(room, { ignoreRoomInbox: ignoreRoomInbox || ignoreIncomingTurn }) || roomReports.listActiveReports(room.id).length > 0) {
       return false
     }
     const roomSid = rt.sessionOfRoom(room)
@@ -8747,10 +8759,8 @@ export function install(rt) {
         if (rt.hasSubagents?.(roomSid) === true) return false
         if (rt.state?.questions?.[roomSid] !== undefined || rt.state?.views?.[roomSid] !== undefined) return false
       }
-      if (!ignoreIncomingTurn) {
-        const roomAgent = ctx.get?.('agents')?.get?.(roomSid)
-        if ((roomAgent?.inbox?.nextStep?.length ?? 0) > 0 || (roomAgent?.inbox?.nextTurn?.length ?? 0) > 0) return false
-      }
+      const roomAgent = ctx.get?.('agents')?.get?.(roomSid)
+      if ((roomAgent?.inbox?.nextStep?.length ?? 0) > 0 || (roomAgent?.inbox?.nextTurn?.length ?? 0) > 0) return false
     }
     for (const botId of room.members) {
       if ((activeGroupDeliveries.get(`${room.id}:${botId}`) ?? 0) > 0) return false
@@ -14303,6 +14313,8 @@ export function install(rt) {
     }
     if (event?.type === 'turn/start') {
       sessionTurnSeq.set(sid, (sessionTurnSeq.get(sid) ?? 0) + 1)
+      const startedRoom = rt.roomOf(sid)
+      if (startedRoom !== undefined) pendingIdleOriginClear.delete(startedRoom.id)
       return
     }
     if (event?.type === 'turn/end') {
@@ -14331,10 +14343,9 @@ export function install(rt) {
         }
         handoffOrphanedRoomInboxLedgerPosts(room, { ownerSessionId: sid, agent: ctx.get?.('agents')?.get?.(sid) })
         const abortedOrFailed = event.data?.reason?.kind === 'error' || event.data?.reason?.kind === 'aborted'
-        const pendingIgnoreInbox = pendingIdleOriginClear.get(room.id)
         const hadPending = pendingIdleOriginClear.delete(room.id)
         if (hadPending || !rt.roomActive(room.id)) {
-          queueMicrotask(() => clearRoomImOriginIfIdle(rt.roomOf(room.id), { ignoreRoomInbox: abortedOrFailed || pendingIgnoreInbox === true }))
+          queueMicrotask(() => clearRoomImOriginIfIdle(rt.roomOf(room.id), { ignoreRoomInbox: abortedOrFailed }))
         }
       }
       wakeSessionTurnWaiters(sid)

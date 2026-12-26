@@ -411,7 +411,7 @@ export function createRoomReports(rt, deps) {
     return false
   }
 
-  const hasRoomPendingWork = (room, { includeAllInbox = false, ignoreRoomInbox = false, ignoreQueuedRelays = false } = {}) =>
+  const hasRoomPendingWork = (room, { includeAllInbox = false, ignoreRoomInbox = false } = {}) =>
     runningRound(room.id) !== undefined
     || isFinalizing(room.id)
     || (inFlightLate.get(room.id) ?? 0) > 0
@@ -419,10 +419,10 @@ export function createRoomReports(rt, deps) {
     || (!ignoreRoomInbox && (includeAllInbox
       ? (rt.roomInbox.get(room.id)?.length ?? 0) > 0
       : (rt.roomInbox.get(room.id) ?? []).some(isBotPendingPost)))
-    || (!ignoreQueuedRelays && (queuedRelays.get(room.id)?.size ?? 0) > 0)
+    || (queuedRelays.get(room.id)?.size ?? 0) > 0
 
-  const isRoomWorking = (room, { ignoreRoomInbox = false, ignoreQueuedRelays = false } = {}) =>
-    hasRoomPendingWork(room, { includeAllInbox: !ignoreRoomInbox, ignoreRoomInbox, ignoreQueuedRelays })
+  const isRoomWorking = (room, { ignoreRoomInbox = false } = {}) =>
+    hasRoomPendingWork(room, { includeAllInbox: !ignoreRoomInbox, ignoreRoomInbox })
     || room.members.some(id => memberBusyForReport(room, id))
     || hasActiveRoomCalls(room.id)
 
@@ -1084,9 +1084,6 @@ export function createRoomReports(rt, deps) {
   function stopRoomReports(roomId) {
     for (const exchangeId of queuedRelays.get(roomId)?.keys() ?? []) rememberStoppedRelay(exchangeId)
     queuedRelays.delete(roomId)
-    roomOrigins.delete(roomId)
-    bumpOriginVersion(roomId)
-    rt.clearRoomWebRound?.(roomId)
     for (const report of listActiveReports(roomId)) {
       if (report.status === 'queued') {
         rememberStoppedRelay(report.id)
@@ -1094,6 +1091,17 @@ export function createRoomReports(rt, deps) {
       } else if (report.stopped !== true) {
         patchReport(report.id, { stopped: true })
       }
+    }
+    const room = rt.roomOf(roomId)
+    const roomIdle = room === undefined
+      || (typeof isRoomIdle === 'function' ? isRoomIdle(room) : (!isRoomWorking(room) && rt.roomHasLiveWork?.(roomId) !== true))
+    if (roomIdle) {
+      clearRoomOriginState(roomId)
+    } else {
+      // Preserve `roomWebRounds` and mark `roomOrigins` mixed while live/stopping room work
+      // or settling reports are still winding down so stale IM claims cannot hijack the room.
+      roomOrigins.set(roomId, { origin: undefined, mixed: true })
+      bumpOriginVersion(roomId)
     }
   }
 

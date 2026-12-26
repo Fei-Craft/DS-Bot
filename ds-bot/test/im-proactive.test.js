@@ -909,7 +909,8 @@ test('P1-05: group proactive delivery blocks cross-channel leaks across zero-wak
   await delay(40)
   assert.equal(s.fake.sent.length, 0, 'room-bound g2 task-report during pre-round proactive turn must not leak to g2 or g1')
 
-  // 3) Room-bound g2 IM card answer during pre-round proactive window (restoreCardRoomOrigin, NO roomActive monkey-patch):
+  // 3) Room-bound g2 IM card answer queued before a pre-round proactive turn starts, admitted during
+  //    the pre-round proactive window (restoreCardRoomOrigin, NO roomActive monkey-patch):
   s.rt.clearImOrigin(roomSid)
   s.rt.roomInbox.delete('r1')
   s.rt.state.questions.g_a = {
@@ -920,6 +921,9 @@ test('P1-05: group proactive delivery blocks cross-channel leaks across zero-wak
   }
   await s.rt.save()
   await delay(25)
+  await s.fake.handlers.onAction({ chat: { key: 'g2', kind: 'group', title: 'Other Ops IM' }, sender: { id: 'u1', name: 'Alice' }, data: 'q:q-g2-preround-proactive:0', messageId: 1 })
+  const g2CardMsg = (await s.ctx.sessionController.resolveAgent('g_a')).agent.lastFollowup
+  assert.match(String(g2CardMsg?.source?.rpcId ?? ''), /^im:/)
   s.fake.sent.length = 0
   s.emitEvent(roomSid, 'turn/start', { turn: 12 })
   s.emitEvent(roomSid, 'user/message', {
@@ -927,9 +931,6 @@ test('P1-05: group proactive delivery blocks cross-channel leaks across zero-wak
     content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nPre-round proactive vs g2 card' }],
   })
   s.rt.roomInbox.delete('r1')
-  await s.fake.handlers.onAction({ chat: { key: 'g2', kind: 'group', title: 'Other Ops IM' }, sender: { id: 'u1', name: 'Alice' }, data: 'q:q-g2-preround-proactive:0', messageId: 1 })
-  const g2CardMsg = (await s.ctx.sessionController.resolveAgent('g_a')).agent.lastFollowup
-  assert.match(String(g2CardMsg?.source?.rpcId ?? ''), /^im:/)
   s.emitEvent('g_a', 'turn/start', { turn: 6 })
   s.emitEvent('g_a', 'user/message', { source: g2CardMsg.source, content: g2CardMsg.content })
   assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'g2 card answer during pre-round proactive turn must not hijack roomSid')
@@ -1200,16 +1201,16 @@ test('P1-05 R2: pre-round Web turn and pre-round tainted proactive turn block ro
   await s.rt.save()
   await delay(25)
   gaAgent.lastFollowup = undefined
+  await s.fake.handlers.onAction({ chat: { key: 'g2', kind: 'group', title: 'Other Ops IM' }, sender: { id: 'u1', name: 'Alice' }, data: 'q:q-g2-r2-tainted-proactive:0', messageId: 3 })
+  const taintedCardMsg = gaAgent.lastFollowup
+  assert.match(String(taintedCardMsg?.source?.rpcId ?? ''), /^im:/)
+  s.fake.sent.length = 0
   s.emitEvent(roomSid, 'turn/start', { turn: 5 })
   s.emitEvent(roomSid, 'user/message', {
     source: { kind: 'schedule', id: 'sch-r2-tainted-card' },
     content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nPre-round proactive tainted before card admission' }],
   })
   s.rt.roomInbox.delete('r1')
-  await s.fake.handlers.onAction({ chat: { key: 'g2', kind: 'group', title: 'Other Ops IM' }, sender: { id: 'u1', name: 'Alice' }, data: 'q:q-g2-r2-tainted-proactive:0', messageId: 3 })
-  const taintedCardMsg = gaAgent.lastFollowup
-  assert.match(String(taintedCardMsg?.source?.rpcId ?? ''), /^im:/)
-  s.fake.sent.length = 0
   // Taint the proactive turn AFTER the card was queued and BEFORE `g_a` admits it via `restoreCardRoomOrigin`.
   s.rt.taintRoomImOrigin('r1', undefined)
   s.emitEvent('g_a', 'turn/start', { turn: 7 })
@@ -1367,5 +1368,89 @@ test('P1-05 R3: IM message joining active proactive or Desktop/Web group round d
   s.emitEvent(roomSid, 'turn/end', { turn: 9, reason: { kind: 'completed' } })
   await waitFor(() => s.fake.sent.find(m => m.chat.key === 'g1' && m.text.includes('Clean g1 reply after idle.')), {
     label: 'subsequent clean g1 message on idle room delivers normally',
+  })
+})
+
+test('P1-05 R5 (P1-1): proactive trigger joining active/recovered Web or non-IM room work drops origin instead of arming proactiveTurns', async (t) => {
+  const s = await start(t)
+  await s.call('im-proactive-set', { connId: s.conn.id, chatKey: 'g1', schedules: true, events: true })
+
+  const room = s.rt.roomOf('r1')
+  const roomSid = s.rt.sessionOfRoom(room)
+
+  // 1) In-memory `roomWebRounds` + live Web member: schedule firing while Web member g_b runs must NOT arm proactiveTurns!
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  s.fake.sent.length = 0
+  s.emitEvent(roomSid, 'turn/start', { turn: 1 })
+  s.emitEvent(roomSid, 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Private Web round' }] })
+  s.emitEvent('g_b', 'turn/start', { turn: 1 })
+  s.emitEvent(roomSid, 'turn/end', { turn: 1, reason: { kind: 'yielded' } })
+  // Schedule trigger arrives while Web member g_b is still active (`roomWebRounds` is set).
+  s.emitEvent(roomSid, 'turn/start', { turn: 2 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'schedule', id: 'sch-r5-web-active' },
+    content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nMid-web schedule check' }],
+  })
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Private Web member line must not push proactively to g1.' })
+  s.emitEvent(roomSid, 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  s.emitEvent('g_b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await delay(40)
+  assert.equal(s.fake.sent.length, 0, 'schedule arriving over active roomWebRounds must taint instead of arming proactiveTurns')
+
+  // 2) Post-restart recovered non-IM `coordDb` room_work (`roomWebRounds` empty!):
+  //    event/schedule trigger firing over recovered Web work must NOT arm proactiveTurns!
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  s.fake.sent.length = 0
+  s.rt.coordDb.createWork({
+    workId: 'r5-recovered-web-work',
+    botId: 'b',
+    roomId: 'r1',
+    kind: 'room_work',
+    logicalAddress: 'room-work:r1:r5-recovered-web-work',
+    status: 'running',
+    title: 'Recovered Desktop group task',
+    originKind: 'group',
+    sessionId: 'g_b',
+    meta: { kind: 'room_work', roomId: 'r1' },
+  })
+  s.emitEvent(roomSid, 'turn/start', { turn: 3 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: SOURCE_KIND, role: 'event', eventId: 'ev-r5-recovered-web' },
+    content: [{ type: 'text', text: '[External Event] CI alert during recovered Web work' }],
+  })
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Recovered Desktop work output must never push proactively.' })
+  s.emitEvent(roomSid, 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  await delay(40)
+  assert.equal(s.fake.sent.length, 0, 'proactive trigger over recovered non-IM coordDb work must drop instead of arming proactiveTurns')
+  s.rt.coordDb.stopWork('r5-recovered-web-work')
+
+  // 3) Queued Web `late` post in `roomInbox` (`roomHasLiveWork === true`):
+  //    proactive schedule firing while a Web Bot post is queued must NOT arm proactiveTurns!
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.set('r1', [{ botId: 'b', name: 'Writer', text: 'Private Web late output', late: true }])
+  s.fake.sent.length = 0
+  s.emitEvent(roomSid, 'turn/start', { turn: 4 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'schedule', id: 'sch-r5-queued-late' },
+    content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nSchedule while Web late post queued' }],
+  })
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Queued Web late reply must not leak to g1.' })
+  s.emitEvent(roomSid, 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  await delay(40)
+  assert.equal(s.fake.sent.length, 0, 'proactive trigger over queued Bot post must drop instead of arming proactiveTurns')
+
+  // 4) Once all prior work is gone and the room is truly idle, a clean proactive schedule delivers to g1!
+  s.rt.roomInbox.delete('r1')
+  s.emitEvent(roomSid, 'turn/start', { turn: 5 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'schedule', id: 'sch-r5-clean-idle' },
+    content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nClean idle standup' }],
+  })
+  s.emitEvent(roomSid, 'turn/end', { turn: 5, reason: { kind: 'completed' } })
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Clean idle standup delivered.' })
+  await waitFor(() => s.fake.sent.find(m => m.chat.key === 'g1' && m.text.includes('Clean idle standup delivered.')), {
+    label: 'clean proactive schedule on truly idle room still delivers to g1',
   })
 })
