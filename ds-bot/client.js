@@ -34028,6 +34028,37 @@ function writeFileTabs(all, storage) {
   } catch {
   }
 }
+function migrateMemberFileTabs(fileTabs, snap) {
+  if (!fileTabs || typeof fileTabs !== "object" || !snap) return fileTabs;
+  const entries3 = Object.entries(fileTabs);
+  if (entries3.length === 0) return fileTabs;
+  let changed = false;
+  for (const [subject] of entries3) {
+    const target = snap.byId?.[subject]?.id ?? snap.roomsById?.[subject]?.id ?? roomOfMemberSession(snap, subject)?.id ?? subject;
+    if (target !== subject) {
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) return fileTabs;
+  const next = {};
+  const legacy = [];
+  for (const [subject, tabs] of entries3) {
+    if (!Array.isArray(tabs) || tabs.length === 0) continue;
+    const target = snap.byId?.[subject]?.id ?? snap.roomsById?.[subject]?.id ?? roomOfMemberSession(snap, subject)?.id ?? subject;
+    if (target === subject) next[subject] = tabs;
+    else legacy.push([target, tabs]);
+  }
+  for (const [target, tabs] of legacy) {
+    const base = next[target] ? [...next[target]] : [];
+    for (const tab of tabs) {
+      if (base.length >= FILE_TABS_MAX) break;
+      if (!base.some((known) => known.key === tab.key)) base.push(tab);
+    }
+    if (base.length > 0) next[target] = base;
+  }
+  return next;
+}
 function createTeamStore({
   storage = globalThis.localStorage,
   extraUi = null,
@@ -34090,6 +34121,14 @@ function createTeamStore({
       writeFileTabs(next, storage);
     });
   }
+  roster.subscribe(() => {
+    const snap = roster.getSnapshot();
+    if (!snap || (snap.rooms?.length ?? 0) === 0 && (snap.bots?.length ?? 0) === 0) return;
+    ui.set((state) => {
+      const migrated = migrateMemberFileTabs(state.fileTabs, snap);
+      return migrated === state.fileTabs ? state : { ...state, fileTabs: migrated };
+    });
+  });
   let sidebarSaved = readSidebar(storage);
   const sidebarPref = createSource(sidebarSaved.pref);
   const layout = createSource({ ...sidebarSaved, wide: sidebarSaved.pref === "open" });
@@ -42315,7 +42354,7 @@ function createBrowserController({
           return;
         }
         const state = ui.getSnapshot();
-        const sameOwner = target.isClassic ? !snap.byId?.[state.details] && !snap.roomsById?.[state.details] : (snap.byId?.[state.details]?.id ?? state.details) === target.ownerId;
+        const sameOwner = target.isClassic ? !snap.byId?.[state.details] && !snap.roomsById?.[state.details] && !roomOfMemberSession(snap, state.details) : (snap.byId?.[state.details]?.id ?? state.details) === target.ownerId;
         if (state.details && state.view === "browser" && sameOwner) {
           clearPendingOpen();
           onClosePanel?.();

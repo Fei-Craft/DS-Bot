@@ -1170,7 +1170,7 @@ export function createBrowserController({
         }
         const state = ui.getSnapshot()
         const sameOwner = target.isClassic
-          ? (!snap.byId?.[state.details] && !snap.roomsById?.[state.details])
+          ? (!snap.byId?.[state.details] && !snap.roomsById?.[state.details] && !roomOfMemberSession(snap, state.details))
           : ((snap.byId?.[state.details]?.id ?? state.details) === target.ownerId)
         if (state.details && state.view === 'browser' && sameOwner) {
           clearPendingOpen()

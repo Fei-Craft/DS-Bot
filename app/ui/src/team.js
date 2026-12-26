@@ -37,7 +37,7 @@ import {
   startComputerBridge,
 } from '../../../ds-bot/src/client/team-core/index.js'
 import { currentPart } from '../../../ds-bot/src/client/text.js'
-import { deepEqual } from '../../../ds-bot/src/client/sources.js'
+import { deepEqual, roomOfMemberSession } from '../../../ds-bot/src/client/sources.js'
 import { registry } from '../../../ds-bot/src/client/themes.js'
 import { openFeed } from './api.js'
 import { consumeInitialStatePrefetch } from './boot-prefetch.js'
@@ -173,7 +173,7 @@ export function createTeam({ onPluginsChange } = {}) {
         if (hasWorkspace) return { ...state, view: 'workspace', renaming: false, tab: null }
         const hasSide = Boolean(subjectBot && state.side && (snap.sideChats?.[subjectBot.id] ?? []).some(entry => entry?.id === state.side))
         if (hasSide) return { ...state, view: 'side', renaming: false, tab: null }
-        if (subjectBot || snap.roomsById?.[state.details]) return { ...state, view: 'details', renaming: false, tab: null }
+        if (subjectBot || snap.roomsById?.[state.details] || roomOfMemberSession(snap, state.details)) return { ...state, view: 'details', renaming: false, tab: null }
         return { ...state, details: null, view: 'details', renaming: false, tab: null, side: null, task: null, panelYield: false, rightPanel: null }
       })
     },
@@ -183,7 +183,7 @@ export function createTeam({ onPluginsChange } = {}) {
       ui.set((state) => {
         if (!state.details) return state
         const hasBot = Boolean(snapshot.byId[state.details])
-        const hasRoom = Boolean(snapshot.roomsById?.[state.details])
+        const hasRoom = Boolean(snapshot.roomsById?.[state.details] || roomOfMemberSession(snapshot, state.details))
         const hasWorkspace = (state.rightPanel?.tabs?.length ?? 0) > 0
         const isClassicBrowser = !hasBot && !hasRoom && surface.getSnapshot().mode === 'agent'
         if (state.view === 'browser') {
@@ -474,7 +474,7 @@ export function createTeam({ onPluginsChange } = {}) {
   const workspaceScopeKey = (sid) => {
     if (!sid || typeof sid !== 'string') return ''
     const snap = roster.getSnapshot?.()
-    return snap?.byId?.[sid]?.id ?? snap?.roomsById?.[sid]?.id ?? sid
+    return snap?.byId?.[sid]?.id ?? snap?.roomsById?.[sid]?.id ?? roomOfMemberSession(snap, sid)?.id ?? sid
   }
   const saveSessionWorkspace = (sid, panel) => {
     const key = workspaceScopeKey(sid)
@@ -888,6 +888,7 @@ export function createTeam({ onPluginsChange } = {}) {
         const resolvePrimaryRootFor = (sid, botId) => {
           if (!sid || !rosterSnap) return null
           const room = rosterSnap.roomsById?.[sid]
+            ?? roomOfMemberSession(rosterSnap, sid)
             ?? (rosterSnap.rooms ?? []).find(item => item.id === sid || item.sessionId === sid || (item.parts ?? []).includes(sid))
             ?? null
           if (room) {
@@ -1010,7 +1011,7 @@ export function createTeam({ onPluginsChange } = {}) {
           if (state.view !== 'workspace') return { ...state, rightPanel: null }
           const subjectId = state.details
           const bot = subjectId ? snap.byId?.[subjectId] : undefined
-          const room = subjectId ? snap.roomsById?.[subjectId] : undefined
+          const room = subjectId ? (snap.roomsById?.[subjectId] ?? roomOfMemberSession(snap, subjectId)) : undefined
           if (!restoreCollapsed && (bot || room)) {
             const hasSide = Boolean(bot && state.side && (snap.sideChats?.[bot.id] ?? []).some(entry => entry?.id === state.side))
             const hasBotBrowser = Boolean(
