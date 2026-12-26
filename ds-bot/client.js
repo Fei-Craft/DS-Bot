@@ -46579,6 +46579,7 @@ html[data-windows-titlebar] body:has(>.bt-pane)>.bt-title-toggle[data-left=hidde
 /* Elsewhere the switch shows only while the column is hidden, where the column's
    own top row had it. */
 html:not([data-windows-titlebar]) .bt-title-toggle{position:fixed;left:12px;top:calc(var(--bt-top-clearance,0px) + 8px);z-index:30}
+html:not([data-windows-titlebar]) body:has(>.bt-pane):not(:has(>.bt-pane:not([data-leaving]) :is([aria-modal="true"],[role="alertdialog"]):not(.bt-ib-page):not([data-leaving])))>.bt-title-toggle[data-left=hidden]{z-index:calc(var(--bt-z-pane) + 1)}
 /* Over Inbox in non-titlebar views, shed the circular border so the expand toggle
    matches the flat 30px sidebar top-row button and aligns to Inbox's header centerline
    (relative to .bt-ib-pane's own --bt-chrome-top origin) without shifting the Inbox heading. */
@@ -86946,6 +86947,913 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
   ), host);
 }
 
+// src/client/shortcuts-model.js
+init_text();
+var STORAGE_KEY = STORAGE.shortcuts;
+function isMacPlatform() {
+  if (typeof navigator === "undefined") return false;
+  return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
+}
+var MOUSE_BACK_CODE = "MouseBack";
+var MOUSE_FORWARD_CODE = "MouseForward";
+var MOUSE_CODES = /* @__PURE__ */ new Set([MOUSE_BACK_CODE, MOUSE_FORWARD_CODE]);
+var isMouseBindingCode = (code) => MOUSE_CODES.has(code);
+var isMouseBinding = (binding) => Boolean(binding && MOUSE_CODES.has(binding.code));
+var SHORTCUT_GROUPS = [
+  { id: "navigation", label: "Navigation" },
+  { id: "panels", label: "Panels" },
+  { id: "conversation", label: "Conversation" },
+  { id: "application", label: "Application" },
+  { id: "chats", label: "Quick switch" }
+];
+var b = (code, { mod = false, ctrl = false, alt = false, shift = false } = {}) => ({
+  code,
+  mod: Boolean(mod),
+  ctrl: Boolean(ctrl),
+  alt: Boolean(alt),
+  shift: Boolean(shift)
+});
+var DESKTOP_ONLY = Object.freeze(["desktop"]);
+var BOTH_HOSTS = Object.freeze(["desktop", "plugin"]);
+var SHORTCUT_DEFS = [
+  // Navigation
+  { id: "palette", group: "navigation", hosts: DESKTOP_ONLY, label: "Search", defaultBinding: b("KeyK", { mod: true }), allowInModal: ["palette"] },
+  {
+    id: "switch-surface",
+    group: "navigation",
+    hosts: BOTH_HOSTS,
+    label: "Switch Bot / Classic Agent mode",
+    defaultBinding: b("KeyM", { mod: true, shift: true }),
+    requiresSurface: true,
+    plugin: { id: "ds-bot.switch-surface", aliases: ["classic", "agent", "bot", "mode"], webModifiers: ["primary", "shift"] }
+  },
+  {
+    id: "inbox",
+    group: "navigation",
+    hosts: BOTH_HOSTS,
+    label: "Open Inbox",
+    defaultBinding: b("KeyI", { mod: true }),
+    requiresInbox: true,
+    allowInModal: ["inbox"],
+    plugin: { id: "ds-bot.open-inbox", aliases: ["inbox", "notifications"], webModifiers: ["primary", "alt"] }
+  },
+  { id: "prev-chat", group: "navigation", hosts: DESKTOP_ONLY, label: "Previous conversation", defaultBinding: b("BracketLeft", { mod: true }) },
+  { id: "next-chat", group: "navigation", hosts: DESKTOP_ONLY, label: "Next conversation", defaultBinding: b("BracketRight", { mod: true }) },
+  { id: "history-back", group: "navigation", hosts: DESKTOP_ONLY, label: "Back in history", defaultBinding: b(MOUSE_BACK_CODE), allowInModal: ["inbox"] },
+  { id: "history-forward", group: "navigation", hosts: DESKTOP_ONLY, label: "Forward in history", defaultBinding: b(MOUSE_FORWARD_CODE), allowInModal: ["inbox"] },
+  // Panels
+  { id: "sidebar", group: "panels", hosts: DESKTOP_ONLY, label: "Toggle sidebar", defaultBinding: b("Backslash", { mod: true }) },
+  { id: "right-panel", group: "panels", hosts: DESKTOP_ONLY, label: "Toggle right panel", defaultBinding: b("Backslash", { mod: true, shift: true }) },
+  {
+    id: "browser",
+    group: "panels",
+    hosts: BOTH_HOSTS,
+    label: "Toggle Bot browser",
+    classicLabel: "Toggle browser",
+    defaultBinding: b("KeyB", { mod: true, shift: true }),
+    requiresBrowser: true,
+    // In DSH Desktop plugin mode, DSH reserves Mod+Shift+B for its built-in
+    // `botharness.panel.<browser>` panel shortcut (#2876); align desktop plugin
+    // defaults with web's Mod+Alt+Shift+B while keeping standalone DS Bot on Mod+Shift+B.
+    plugin: {
+      id: "ds-bot.open-browser",
+      aliases: ["browser", "web"],
+      desktopModifiers: ["primary", "alt", "shift"],
+      webModifiers: ["primary", "alt", "shift"]
+    }
+  },
+  { id: "terminal", group: "panels", hosts: DESKTOP_ONLY, label: "Open terminal", defaultBinding: b("Backquote", { ctrl: true }), allowInTerminal: true },
+  { id: "details", group: "panels", hosts: DESKTOP_ONLY, label: "Toggle details", defaultBinding: b("KeyD", { mod: true, shift: true }), requiresDetails: true },
+  { id: "memory", group: "panels", hosts: DESKTOP_ONLY, label: "Open memory", defaultBinding: b("KeyE", { mod: true, shift: true }), requiresMemory: true, allowInModal: ["memory"] },
+  // Conversation
+  { id: "new-chat", group: "conversation", hosts: DESKTOP_ONLY, label: "New chat", defaultBinding: b("KeyN", { mod: true }), allowInModal: ["settings"] },
+  { id: "focus-composer", group: "conversation", hosts: DESKTOP_ONLY, label: "Focus message input", defaultBinding: b("KeyL", { mod: true }) },
+  {
+    id: "group-search",
+    group: "conversation",
+    hosts: BOTH_HOSTS,
+    label: "Search in group",
+    defaultBinding: b("KeyF", { mod: true, shift: true }),
+    requiresGroupSearch: true,
+    allowInModal: ["groupSearch"],
+    plugin: { id: "ds-bot.group-search", aliases: ["search", "group"], webModifiers: ["primary", "alt"] }
+  },
+  { id: "stop-turn", group: "conversation", hosts: DESKTOP_ONLY, label: "Stop generating", defaultBinding: b("Period", { mod: true }) },
+  // Application
+  { id: "settings", group: "application", hosts: DESKTOP_ONLY, label: "Settings", defaultBinding: b("Comma", { mod: true }), allowInModal: ["settings", "shortcuts", "palette"] },
+  { id: "shortcuts", group: "application", hosts: DESKTOP_ONLY, label: "Keyboard shortcuts", defaultBinding: b("Slash", { mod: true }), allowInModal: ["shortcuts", "settings", "palette"] },
+  // Quick switch 1..9 (#1694)
+  ...Array.from({ length: 9 }, (_, index) => ({
+    id: `switch-bot-${index + 1}`,
+    group: "chats",
+    hosts: BOTH_HOSTS,
+    label: "Switch to conversation {n}",
+    labelVars: { n: index + 1 },
+    slot: index,
+    defaultBinding: b(`Digit${index + 1}`, { mod: true }),
+    plugin: { id: `ds-bot.switch-bot-${index + 1}`, aliases: ["bot", "switch", String(index + 1)], webModifiers: ["primary", "alt"] }
+  }))
+];
+var SHORTCUT_BY_ID = Object.fromEntries(SHORTCUT_DEFS.map((def) => [def.id, def]));
+function shortcutsForHost(host = "desktop") {
+  return SHORTCUT_DEFS.filter((def) => Array.isArray(def.hosts) && def.hosts.includes(host));
+}
+function bindingToDshModifiers(binding) {
+  if (!binding) return [];
+  const mods = [];
+  if (binding.mod) mods.push("primary");
+  if (binding.ctrl) mods.push("control");
+  if (binding.alt) mods.push("alt");
+  if (binding.shift) mods.push("shift");
+  return mods;
+}
+function pluginShortcutDefaults(def) {
+  const code = def?.defaultBinding?.code;
+  if (!code || isMouseBindingCode(code)) return {};
+  const desktopModifiers = def?.plugin?.desktopModifiers ?? bindingToDshModifiers(def.defaultBinding);
+  const webModifiers = def?.plugin?.webModifiers;
+  return {
+    "desktop:macos": { code, modifiers: desktopModifiers },
+    "desktop:windows": { code, modifiers: desktopModifiers },
+    "desktop:linux": { code, modifiers: desktopModifiers },
+    ...webModifiers ? {
+      "web:macos": { code, modifiers: webModifiers },
+      "web:windows": { code, modifiers: webModifiers }
+    } : {}
+  };
+}
+var MODIFIER_CODES = /* @__PURE__ */ new Set([
+  "ShiftLeft",
+  "ShiftRight",
+  "ControlLeft",
+  "ControlRight",
+  "AltLeft",
+  "AltRight",
+  "MetaLeft",
+  "MetaRight",
+  "OSLeft",
+  "OSRight",
+  "CapsLock"
+]);
+var RESERVED_MOD_CODES = /* @__PURE__ */ new Set([
+  "KeyC",
+  "KeyV",
+  "KeyX",
+  "KeyA",
+  "KeyZ",
+  "KeyQ",
+  "KeyW",
+  "KeyH",
+  "Digit0",
+  "Numpad0",
+  "NumpadAdd",
+  "NumpadSubtract"
+]);
+var RESERVED_MAC_MOD_CODES = /* @__PURE__ */ new Set(["KeyM", "KeyR", "Minus", "Equal"]);
+var FUNCTION_CODE = /^F(?:[1-9]|1[0-2])$/;
+var CODE_LABELS = {
+  Backquote: "`",
+  Minus: "-",
+  Equal: "=",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Backslash: "\\",
+  Semicolon: ";",
+  Quote: "'",
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+  Space: "Space",
+  Enter: "Enter",
+  Tab: "Tab",
+  Backspace: "Backspace",
+  Delete: "Delete",
+  Escape: "Esc",
+  ArrowUp: "↑",
+  ArrowDown: "↓",
+  ArrowLeft: "←",
+  ArrowRight: "→",
+  Home: "Home",
+  End: "End",
+  PageUp: "PgUp",
+  PageDown: "PgDn",
+  MouseBack: "Mouse Back",
+  MouseForward: "Mouse Forward"
+};
+var KEY_TO_CODE = {
+  "`": "Backquote",
+  "~": "Backquote",
+  "-": "Minus",
+  "_": "Minus",
+  "=": "Equal",
+  "+": "Equal",
+  "[": "BracketLeft",
+  "{": "BracketLeft",
+  "]": "BracketRight",
+  "}": "BracketRight",
+  "\\": "Backslash",
+  "|": "Backslash",
+  ";": "Semicolon",
+  ":": "Semicolon",
+  "'": "Quote",
+  '"': "Quote",
+  ",": "Comma",
+  "<": "Comma",
+  ".": "Period",
+  ">": "Period",
+  "/": "Slash",
+  "?": "Slash",
+  " ": "Space"
+};
+function codeOfEvent(event) {
+  if (!event) return "";
+  if (typeof event.code === "string" && event.code !== "") return event.code;
+  const key = String(event.key ?? "");
+  if (key.length === 1) {
+    if (/^[a-z]$/i.test(key)) return `Key${key.toUpperCase()}`;
+    if (/^[0-9]$/.test(key)) return `Digit${key}`;
+    if (KEY_TO_CODE[key]) return KEY_TO_CODE[key];
+  }
+  if (FUNCTION_CODE.test(key)) return key;
+  if (key in CODE_LABELS) return key;
+  return "";
+}
+function resolveModifiers(binding, mac = isMacPlatform()) {
+  if (!binding) return null;
+  const meta = mac ? Boolean(binding.mod) : false;
+  const ctrl = mac ? Boolean(binding.ctrl) : Boolean(binding.mod || binding.ctrl);
+  return {
+    meta,
+    ctrl,
+    alt: Boolean(binding.alt),
+    shift: Boolean(binding.shift)
+  };
+}
+function normalizeBinding(raw) {
+  if (raw === null) return null;
+  if (!raw || typeof raw !== "object" || typeof raw.code !== "string" || raw.code === "") return void 0;
+  if (MODIFIER_CODES.has(raw.code)) return void 0;
+  return {
+    code: raw.code,
+    mod: Boolean(raw.mod),
+    ctrl: Boolean(raw.ctrl),
+    alt: Boolean(raw.alt),
+    shift: Boolean(raw.shift)
+  };
+}
+function bindingKey(binding, mac = isMacPlatform()) {
+  if (!binding || !binding.code) return "";
+  const mods = resolveModifiers(binding, mac);
+  return [
+    mods.ctrl ? "C" : "",
+    mods.alt ? "A" : "",
+    mods.shift ? "S" : "",
+    mods.meta ? "M" : "",
+    binding.code
+  ].filter(Boolean).join("+");
+}
+function bindingsEqual(a, b2, mac = isMacPlatform()) {
+  if (a === b2) return true;
+  if (!a || !b2) return false;
+  return bindingKey(a, mac) === bindingKey(b2, mac);
+}
+function codeLabel(code) {
+  if (!code) return "";
+  if (code.startsWith("Key") && code.length === 4) return code.slice(3);
+  if (code.startsWith("Digit") && code.length === 6) return code.slice(5);
+  if (code.startsWith("Numpad")) return `Num${code.slice(6)}`;
+  return CODE_LABELS[code] ?? code;
+}
+function formatBindingCaps(binding, mac = isMacPlatform()) {
+  if (!binding || !binding.code) return [];
+  const mods = resolveModifiers(binding, mac);
+  const caps = [];
+  if (mac) {
+    if (mods.ctrl) caps.push("⌃");
+    if (mods.alt) caps.push("⌥");
+    if (mods.shift) caps.push("⇧");
+    if (mods.meta) caps.push("⌘");
+  } else {
+    if (mods.ctrl) caps.push("Ctrl");
+    if (mods.alt) caps.push("Alt");
+    if (mods.shift) caps.push("Shift");
+    if (mods.meta) caps.push("Meta");
+  }
+  caps.push(codeLabel(binding.code));
+  return caps;
+}
+function formatBindingAria(binding, mac = isMacPlatform()) {
+  if (!binding || !binding.code || isMouseBindingCode(binding.code)) return void 0;
+  const mods = resolveModifiers(binding, mac);
+  const parts = [];
+  if (mods.ctrl) parts.push("Control");
+  if (mods.alt) parts.push("Alt");
+  if (mods.shift) parts.push("Shift");
+  if (mods.meta) parts.push("Meta");
+  parts.push(codeLabel(binding.code));
+  return parts.join("+");
+}
+function isCommandAvailable(def, {
+  hasSurface = true,
+  hasBrowser = true,
+  hasInbox = true,
+  hasDetails = true,
+  hasMemory = true,
+  hasGroupSearch = true
+} = {}) {
+  if (!def) return false;
+  if (def.requiresSurface && !hasSurface) return false;
+  if (def.requiresBrowser && !hasBrowser) return false;
+  if (def.requiresInbox && !hasInbox) return false;
+  if (def.requiresDetails && !hasDetails) return false;
+  if (def.requiresMemory && !hasMemory) return false;
+  if (def.requiresGroupSearch && !hasGroupSearch) return false;
+  return true;
+}
+function isAltGraph(event) {
+  if (!event) return false;
+  return Boolean(event.getModifierState?.("AltGraph")) || event.key === "AltGraph";
+}
+function isReservedZoomKeyEvent(event, mac = isMacPlatform()) {
+  if (mac || !event) return false;
+  const ctrlKey = Boolean(event.ctrlKey ?? event.control);
+  const altKey = Boolean(event.altKey ?? event.alt);
+  const metaKey = Boolean(event.metaKey ?? event.meta);
+  const shiftKey = Boolean(event.shiftKey ?? event.shift);
+  if (!ctrlKey || altKey || metaKey) return false;
+  if (event.key === "=" || event.key === "+") return true;
+  if (event.key === "-" && !shiftKey) return true;
+  if (event.key === "0" && (!shiftKey || event.code === "Digit0")) return true;
+  return false;
+}
+function eventToBinding(event, mac = isMacPlatform()) {
+  if (!event || isImeComposing(event) || isAltGraph(event)) return null;
+  const code = codeOfEvent(event);
+  if (!code || MODIFIER_CODES.has(code)) return null;
+  const metaKey = Boolean(event.metaKey ?? event.meta);
+  const ctrlKey = Boolean(event.ctrlKey ?? event.control);
+  const altKey = Boolean(event.altKey ?? event.alt);
+  const shiftKey = Boolean(event.shiftKey ?? event.shift);
+  if (!mac && metaKey) return null;
+  return {
+    code,
+    mod: mac ? metaKey : ctrlKey,
+    ctrl: mac ? ctrlKey : false,
+    alt: altKey,
+    shift: shiftKey
+  };
+}
+function mouseButtonCodeOfEvent(event) {
+  if (!event) return "";
+  if (typeof event.code === "string" && isMouseBindingCode(event.code)) return event.code;
+  if (event.button === 3) return MOUSE_BACK_CODE;
+  if (event.button === 4) return MOUSE_FORWARD_CODE;
+  return "";
+}
+function mouseEventToBinding(event, mac = isMacPlatform()) {
+  if (!event) return null;
+  if (typeof event.target?.closest === "function" && event.target.closest("webview")) return null;
+  const code = mouseButtonCodeOfEvent(event);
+  if (!code) return null;
+  const metaKey = Boolean(event.metaKey ?? event.meta);
+  const ctrlKey = Boolean(event.ctrlKey ?? event.control);
+  const altKey = Boolean(event.altKey ?? event.alt);
+  const shiftKey = Boolean(event.shiftKey ?? event.shift);
+  if (!mac && metaKey) return null;
+  return {
+    code,
+    mod: mac ? metaKey : ctrlKey,
+    ctrl: mac ? ctrlKey : false,
+    alt: altKey,
+    shift: shiftKey
+  };
+}
+function validateBinding(binding, mac = isMacPlatform()) {
+  if (!binding || !binding.code || MODIFIER_CODES.has(binding.code)) {
+    return { ok: false, reason: "modifier-only" };
+  }
+  const mods = resolveModifiers(binding, mac);
+  const hasPrimary = mods.meta || mods.ctrl;
+  const hasAnyMod = hasPrimary || mods.alt || mods.shift;
+  if (isMouseBindingCode(binding.code)) {
+    if (!mac && mods.meta) return { ok: false, reason: "reserved" };
+    return { ok: true };
+  }
+  if (binding.code === "Escape" && !hasAnyMod) {
+    return { ok: false, reason: "reserved" };
+  }
+  if (binding.code === "Enter" || binding.code === "NumpadEnter") {
+    return { ok: false, reason: "reserved" };
+  }
+  if (!mac && mods.ctrl && mods.alt && !FUNCTION_CODE.test(binding.code)) {
+    return { ok: false, reason: "reserved" };
+  }
+  const onlyShift = mods.shift && !hasPrimary && !mods.alt;
+  if ((!hasAnyMod || onlyShift) && !FUNCTION_CODE.test(binding.code)) {
+    return { ok: false, reason: "need-modifier" };
+  }
+  if (hasPrimary && !mods.alt && !mods.shift) {
+    if (RESERVED_MOD_CODES.has(binding.code) && (!mac || mods.meta && !mods.ctrl)) {
+      return { ok: false, reason: "reserved" };
+    }
+    if (mac && mods.meta && !mods.ctrl && RESERVED_MAC_MOD_CODES.has(binding.code)) {
+      return { ok: false, reason: "reserved" };
+    }
+  }
+  return { ok: true };
+}
+function effectiveBinding(id, overrides = {}) {
+  const def = SHORTCUT_BY_ID[id];
+  if (!def) return null;
+  if (Object.hasOwn(overrides, id)) {
+    return overrides[id] ?? null;
+  }
+  return def.defaultBinding ?? null;
+}
+function findConflict(targetId, binding, overrides = {}, mac = isMacPlatform(), host = "desktop") {
+  const key = bindingKey(binding, mac);
+  if (!key) return null;
+  for (const def of shortcutsForHost(host)) {
+    if (def.id === targetId) continue;
+    const current2 = effectiveBinding(def.id, overrides);
+    if (current2 && bindingKey(current2, mac) === key) return def;
+  }
+  return null;
+}
+function platformBucket(mac = isMacPlatform()) {
+  return mac ? "mac" : "other";
+}
+function isDesktopDef(def) {
+  return Boolean(def && Array.isArray(def.hosts) && def.hosts.includes("desktop"));
+}
+function resolveEffectiveOverrides(explicit = {}, mac = isMacPlatform(), host = "desktop") {
+  const effective = { ...explicit };
+  const usedByExplicit = /* @__PURE__ */ new Set();
+  for (const [id, binding] of Object.entries(explicit)) {
+    if (!binding) continue;
+    const def = SHORTCUT_BY_ID[id];
+    if (!def || !Array.isArray(def.hosts) || !def.hosts.includes(host)) continue;
+    const key = bindingKey(binding, mac);
+    if (key) usedByExplicit.add(key);
+  }
+  for (const def of shortcutsForHost(host)) {
+    if (Object.hasOwn(explicit, def.id)) continue;
+    if (!def.defaultBinding) continue;
+    const key = bindingKey(def.defaultBinding, mac);
+    if (key && usedByExplicit.has(key)) effective[def.id] = null;
+  }
+  return effective;
+}
+function loadShortcutOverrides(storage = typeof localStorage === "undefined" ? null : localStorage, mac = isMacPlatform()) {
+  if (!storage) return {};
+  try {
+    const raw = storage.getItem(STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return {};
+    const bucket = parsed[platformBucket(mac)];
+    if (!bucket || typeof bucket !== "object") return {};
+    const clean = {};
+    for (const [id, value] of Object.entries(bucket)) {
+      const def = SHORTCUT_BY_ID[id];
+      if (!isDesktopDef(def)) continue;
+      if (value === null) {
+        if (def.defaultBinding !== null) clean[id] = null;
+      } else {
+        const normalized2 = normalizeBinding(value);
+        if (normalized2 && validateBinding(normalized2, mac).ok && !bindingsEqual(normalized2, def.defaultBinding, mac)) {
+          clean[id] = normalized2;
+        }
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+function saveShortcutOverrides(overrides, storage = typeof localStorage === "undefined" ? null : localStorage, mac = isMacPlatform()) {
+  if (!storage) return;
+  try {
+    let parsed = {};
+    const raw = storage.getItem(STORAGE_KEY);
+    if (raw) {
+      const existing = JSON.parse(raw);
+      if (existing && typeof existing === "object") parsed = existing;
+    }
+    const clean = {};
+    for (const [id, value] of Object.entries(overrides ?? {})) {
+      const def = SHORTCUT_BY_ID[id];
+      if (!isDesktopDef(def)) continue;
+      if (value === null) {
+        if (def.defaultBinding !== null) clean[id] = null;
+      } else {
+        const normalized2 = normalizeBinding(value);
+        if (normalized2 && validateBinding(normalized2, mac).ok && !bindingsEqual(normalized2, def.defaultBinding, mac)) {
+          clean[id] = normalized2;
+        }
+      }
+    }
+    parsed[platformBucket(mac)] = clean;
+    storage.setItem(STORAGE_KEY, JSON.stringify(parsed));
+  } catch {
+  }
+}
+var recordingCount = 0;
+var activeMouseRecorder = null;
+function setShortcutRecording(active) {
+  recordingCount = Math.max(0, recordingCount + (active ? 1 : -1));
+}
+function isShortcutRecording() {
+  return recordingCount > 0;
+}
+function setShortcutMouseRecorder(handler) {
+  activeMouseRecorder = typeof handler === "function" ? handler : null;
+  return () => {
+    if (activeMouseRecorder === handler) activeMouseRecorder = null;
+  };
+}
+function dispatchShortcutMouseRecord(binding) {
+  if (typeof activeMouseRecorder !== "function" || !binding) return false;
+  return activeMouseRecorder(binding) === true;
+}
+function createShortcutStore({ storage, mac = isMacPlatform() } = {}) {
+  const resolveStorage = () => storage !== void 0 ? storage : typeof localStorage === "undefined" ? null : localStorage;
+  let explicit = loadShortcutOverrides(resolveStorage(), mac);
+  let effective = resolveEffectiveOverrides(explicit, mac, "desktop");
+  const listeners6 = /* @__PURE__ */ new Set();
+  const notify2 = () => {
+    for (const fn2 of listeners6) fn2();
+  };
+  const commit = (nextExplicit) => {
+    explicit = nextExplicit;
+    effective = resolveEffectiveOverrides(explicit, mac, "desktop");
+    saveShortcutOverrides(explicit, resolveStorage(), mac);
+    notify2();
+  };
+  return {
+    getSnapshot: () => effective,
+    subscribe(listener) {
+      listeners6.add(listener);
+      return () => listeners6.delete(listener);
+    },
+    bindingOf: (id) => effectiveBinding(id, effective),
+    isCustomized: (id) => Object.hasOwn(explicit, id),
+    hasCustomizations: () => Object.keys(explicit).length > 0,
+    setBinding(id, binding, { replaceConflict = false } = {}) {
+      const def = SHORTCUT_BY_ID[id];
+      if (!isDesktopDef(def)) return { ok: false, reason: "unknown" };
+      const nextExplicit = { ...explicit };
+      if (binding === null) {
+        if (def.defaultBinding === null) delete nextExplicit[id];
+        else nextExplicit[id] = null;
+        commit(nextExplicit);
+        return { ok: true };
+      }
+      const normalized2 = normalizeBinding(binding);
+      const check = validateBinding(normalized2, mac);
+      if (!check.ok) return check;
+      const conflict = findConflict(id, normalized2, effective, mac);
+      if (conflict) {
+        if (!replaceConflict) return { ok: false, reason: "conflict", conflict };
+        nextExplicit[conflict.id] = null;
+      }
+      if (bindingsEqual(normalized2, def.defaultBinding, mac)) {
+        delete nextExplicit[id];
+      } else {
+        nextExplicit[id] = normalized2;
+      }
+      commit(nextExplicit);
+      return { ok: true };
+    },
+    resetBinding(id, { replaceConflict = false } = {}) {
+      const def = SHORTCUT_BY_ID[id];
+      if (!isDesktopDef(def)) return { ok: true };
+      if (!Object.hasOwn(effective, id) && !Object.hasOwn(explicit, id)) {
+        return { ok: true };
+      }
+      const nextExplicit = { ...explicit };
+      const conflict = def.defaultBinding ? findConflict(id, def.defaultBinding, effective, mac) : null;
+      if (conflict) {
+        if (!replaceConflict) return { ok: false, reason: "conflict", conflict, binding: def.defaultBinding };
+        nextExplicit[conflict.id] = null;
+      }
+      delete nextExplicit[id];
+      commit(nextExplicit);
+      return { ok: true };
+    },
+    resetAll() {
+      if (Object.keys(explicit).length === 0) return;
+      commit({});
+    },
+    /**
+     * Active bindings serialized for Electron main-process forwarding from Bot WebContentsViews.
+     */
+    activeBindings(capabilities = {}) {
+      const list = [];
+      for (const def of shortcutsForHost("desktop")) {
+        if (!isCommandAvailable(def, capabilities)) continue;
+        const binding = effectiveBinding(def.id, effective);
+        if (!binding || isMouseBinding(binding)) continue;
+        list.push({ id: def.id, ...binding });
+      }
+      return list;
+    }
+  };
+}
+var shortcutsStore = createShortcutStore();
+function matchShortcutEvent(event, {
+  mac = isMacPlatform(),
+  settingsOpen = false,
+  modal = null,
+  overrides = shortcutsStore.getSnapshot(),
+  capabilities = {},
+  ignoreRecording = false,
+  inTerminal: forceInTerminal
+} = {}) {
+  if (!event || event.defaultPrevented || event.repeat || isImeComposing(event) || isAltGraph(event)) return null;
+  if (isReservedZoomKeyEvent(event, mac)) return null;
+  if (!ignoreRecording && isShortcutRecording()) return null;
+  const code = codeOfEvent(event);
+  if (!code || MODIFIER_CODES.has(code)) return null;
+  const metaKey = Boolean(event.metaKey ?? event.meta);
+  const ctrlKey = Boolean(event.ctrlKey ?? event.control);
+  const altKey = Boolean(event.altKey ?? event.alt);
+  const shiftKey = Boolean(event.shiftKey ?? event.shift);
+  if (!mac && ctrlKey && altKey && !metaKey && !FUNCTION_CODE.test(code)) return null;
+  const isSettingsSearchChord = code === "KeyK" && !altKey && !shiftKey && (mac ? metaKey && !ctrlKey : ctrlKey && !metaKey);
+  if (settingsOpen && isSettingsSearchChord) return null;
+  const inTerminal = forceInTerminal !== void 0 ? Boolean(forceInTerminal) : Boolean(
+    event.target?.closest?.(".xterm") || !event.target?.closest && typeof document !== "undefined" && document.activeElement?.closest?.(".xterm")
+  );
+  const activeModal = modal ?? (settingsOpen ? "settings" : null);
+  for (const def of shortcutsForHost("desktop")) {
+    if (!isCommandAvailable(def, capabilities)) continue;
+    const binding = effectiveBinding(def.id, overrides);
+    if (!binding || binding.code !== code) continue;
+    const expected2 = resolveModifiers(binding, mac);
+    if (expected2.meta !== metaKey || expected2.ctrl !== ctrlKey || expected2.alt !== altKey || expected2.shift !== shiftKey) {
+      continue;
+    }
+    if (!mac && inTerminal && !def.allowInTerminal && ctrlKey && !altKey && !shiftKey) {
+      return null;
+    }
+    if (activeModal && !(def.allowInModal && def.allowInModal.includes(activeModal))) {
+      return null;
+    }
+    return def.id;
+  }
+  return null;
+}
+function resolveMouseShortcutEvent(event, {
+  mac = isMacPlatform(),
+  settingsOpen = false,
+  modal = null,
+  overrides = shortcutsStore.getSnapshot(),
+  capabilities = {},
+  ignoreRecording = false
+} = {}) {
+  const binding = mouseEventToBinding(event, mac);
+  if (!binding) return { id: null, matchedId: null, bound: false, binding: null };
+  const wantedKey = bindingKey(binding, mac);
+  const activeModal = modal ?? (settingsOpen ? "settings" : null);
+  for (const def of shortcutsForHost("desktop")) {
+    if (!isCommandAvailable(def, capabilities)) continue;
+    const current2 = effectiveBinding(def.id, overrides);
+    if (!current2 || !isMouseBinding(current2)) continue;
+    if (bindingKey(current2, mac) !== wantedKey) continue;
+    if (!ignoreRecording && isShortcutRecording()) return { id: null, matchedId: def.id, bound: true, binding };
+    if (activeModal && !(def.allowInModal && def.allowInModal.includes(activeModal))) {
+      return { id: null, matchedId: def.id, bound: true, binding };
+    }
+    return { id: def.id, matchedId: def.id, bound: true, binding };
+  }
+  return { id: null, matchedId: null, bound: false, binding };
+}
+function matchMouseShortcutEvent(event, options = {}) {
+  return resolveMouseShortcutEvent(event, options).id;
+}
+function visibleSidebarTargets(roster, sessionsById = {}, activeId = null, sectionFolds) {
+  if (!roster) return [];
+  const isVisible = (item, kind) => {
+    if (kind === "agent") return true;
+    if (!item.hidden) return true;
+    if (kind === "bot" && (roster.mainBotId === item.id || (roster.mainBotIds ?? []).includes(item.id))) return true;
+    return activeId === item.id || activeId === currentPart(item);
+  };
+  const ordered = orderedTeamEntries(roster, (id) => sessionsById?.[id]?.updatedAt).filter((entry) => isVisible(entry.item, entry.kind));
+  const sections = roster.sections ?? [];
+  const sectionSet = new Set(sections.map((sec) => sec.id));
+  const targets = [];
+  const main = roster.mainBotId ? roster.byId?.[roster.mainBotId] : null;
+  if (main && isVisible(main, "bot")) {
+    targets.push({ kind: "bot", id: main.id, name: main.name });
+  }
+  for (const entry of ordered) {
+    if (!entry.item.sectionId || !sectionSet.has(entry.item.sectionId)) {
+      targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? "DSH Agent" });
+    }
+  }
+  for (const section of sections) {
+    if (sectionCollapsed(section, sectionFolds)) continue;
+    for (const entry of ordered) {
+      if (entry.item.sectionId === section.id) {
+        targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? "DSH Agent" });
+      }
+    }
+  }
+  return targets;
+}
+function visibleClassicSessions(roster, sessionsById = {}) {
+  const agent = (roster?.agents ?? [])[0];
+  if (!agent) return [];
+  return (agent.sessions ?? []).map((sid, order) => ({
+    id: sid,
+    agentId: agent.id,
+    order,
+    updatedAt: activityTime(sessionsById?.[sid]?.updatedAt)
+  })).sort((a, b2) => b2.updatedAt - a.updatedAt || b2.order - a.order);
+}
+
+// src/client/session-history.js
+var DEFAULT_MAX_HISTORY = 100;
+function sameNavigationTarget(a, b2) {
+  if (a === b2) return true;
+  if (!a || !b2 || a.kind !== b2.kind) return false;
+  if (a.kind === "inbox") return true;
+  return a.kind === "session" && a.id === b2.id && a.surface === b2.surface;
+}
+function canonicalNavigationTarget({
+  shownId = null,
+  roster = null,
+  ui = null,
+  surfaceMode = "bot",
+  isAgentSession: isAgentSession2 = null
+} = {}) {
+  if (!roster?.ready) return null;
+  const mode = surfaceMode === "agent" ? "agent" : "bot";
+  if (mode === "bot" && ui?.inbox === true) {
+    return { kind: "inbox", surface: "bot" };
+  }
+  if (typeof shownId !== "string" || shownId === "") return null;
+  const bot = roster.byId?.[shownId];
+  if (bot) return { kind: "session", id: bot.id, surface: "bot" };
+  const room2 = roster.roomsById?.[shownId];
+  if (room2) return { kind: "session", id: room2.id, surface: "bot" };
+  const agentOwned = roster.agentOf?.[shownId] !== void 0 || Boolean(isAgentSession2?.(shownId));
+  if (agentOwned) {
+    return { kind: "session", id: shownId, surface: mode };
+  }
+  return null;
+}
+function isNavigationTargetReachable(entry, {
+  roster = null,
+  isAgentSession: isAgentSession2 = null,
+  canOpenInbox = true
+} = {}) {
+  if (!entry || !roster?.ready) return false;
+  if (entry.kind === "inbox") return Boolean(canOpenInbox);
+  if (entry.kind !== "session" || typeof entry.id !== "string" || entry.id === "") return false;
+  if (entry.surface === "agent") {
+    return roster.agentOf?.[entry.id] !== void 0 || Boolean(isAgentSession2?.(entry.id));
+  }
+  return Boolean(
+    roster.byId?.[entry.id] || roster.roomsById?.[entry.id] || roster.agentOf?.[entry.id] !== void 0 || isAgentSession2?.(entry.id)
+  );
+}
+function hasBlockingModal(doc) {
+  if (!doc || typeof doc.querySelectorAll !== "function") return false;
+  for (const modal of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')) {
+    if (typeof modal.closest === "function" && modal.closest("[data-leaving]")) continue;
+    if (modal.classList?.contains("bt-ib-page")) continue;
+    return true;
+  }
+  return false;
+}
+function isSessionNavigationBlocked({
+  ui = null,
+  doc = typeof document === "undefined" ? null : document,
+  isRecording = isShortcutRecording
+} = {}) {
+  if (isRecording?.() === true) return true;
+  if (ui && (ui.shortcuts || ui.palette || ui.groupSearch || ui.releaseNotes || ui.memory || ui.settings || ui.newChat || ui.exchange || ui.groupActivity || ui.signIn)) {
+    return true;
+  }
+  return hasBlockingModal(doc);
+}
+function createSessionHistory({
+  maxEntries = DEFAULT_MAX_HISTORY
+} = {}) {
+  const limit = Number.isInteger(maxEntries) && maxEntries > 0 ? maxEntries : DEFAULT_MAX_HISTORY;
+  let entries3 = [];
+  let index = -1;
+  let observed = null;
+  let pending = null;
+  const cloneEntry = (entry) => entry.kind === "inbox" ? { kind: "inbox", surface: "bot" } : { kind: "session", id: entry.id, surface: entry.surface === "agent" ? "agent" : "bot" };
+  const compact2 = (isReachable, pinnedIndex) => {
+    const kept = [];
+    let nextIndex = -1;
+    for (let i = 0; i < entries3.length; i += 1) {
+      const item = entries3[i];
+      const keep = i === pinnedIndex || Boolean(isReachable(item));
+      if (!keep) continue;
+      const prev = kept.at(-1);
+      if (prev && sameNavigationTarget(prev, item)) {
+        if (i === pinnedIndex) nextIndex = kept.length - 1;
+        continue;
+      }
+      kept.push(item);
+      if (i === pinnedIndex) nextIndex = kept.length - 1;
+    }
+    entries3 = kept;
+    if (nextIndex >= 0) index = nextIndex;
+    else if (entries3.length === 0) index = -1;
+    else index = Math.min(Math.max(0, index), entries3.length - 1);
+  };
+  const record = (raw) => {
+    if (!raw || typeof raw !== "object") return false;
+    const entry = cloneEntry(raw);
+    observed = entry;
+    pending = null;
+    if (index >= 0 && sameNavigationTarget(entries3[index], entry)) return false;
+    if (index < entries3.length - 1) {
+      entries3 = entries3.slice(0, index + 1);
+    }
+    entries3.push(entry);
+    index = entries3.length - 1;
+    if (entries3.length > limit) {
+      const excess = entries3.length - limit;
+      entries3 = entries3.slice(excess);
+      index = Math.max(0, index - excess);
+    }
+    return true;
+  };
+  const sync2 = (raw) => {
+    if (!raw || typeof raw !== "object") return false;
+    const entry = cloneEntry(raw);
+    if (observed !== null && sameNavigationTarget(entry, observed)) return false;
+    observed = entry;
+    if (pending !== null) {
+      if (sameNavigationTarget(entry, pending.to)) {
+        pending = null;
+        return false;
+      }
+      if (pending.ignored.some((item) => sameNavigationTarget(entry, item))) {
+        return false;
+      }
+      pending = null;
+    }
+    return record(entry);
+  };
+  const findTargetIndex = (direction, isReachable) => {
+    const delta = direction === "back" ? -1 : direction === "forward" ? 1 : 0;
+    if (delta === 0 || index < 0 || entries3.length === 0) return -1;
+    const current2 = entries3[index];
+    for (let i = index + delta; i >= 0 && i < entries3.length; i += delta) {
+      const candidate = entries3[i];
+      if (!isReachable(candidate)) continue;
+      if (sameNavigationTarget(candidate, current2)) continue;
+      return i;
+    }
+    return -1;
+  };
+  const step = (direction, isReachable = () => true) => {
+    if (index < 0 || entries3.length === 0) return null;
+    const current2 = entries3[index];
+    const targetIdx = findTargetIndex(direction, isReachable);
+    if (targetIdx < 0) {
+      const currentReachable = Boolean(isReachable(current2));
+      compact2(isReachable, currentReachable ? index : -1);
+      return null;
+    }
+    const target = cloneEntry(entries3[targetIdx]);
+    compact2(isReachable, targetIdx);
+    if (observed !== null && sameNavigationTarget(observed, target)) {
+      pending = null;
+    } else {
+      const prevIgnored = pending !== null ? pending.ignored : [];
+      const ignored = prevIgnored.some((item) => sameNavigationTarget(item, current2)) ? prevIgnored : [...prevIgnored, current2];
+      pending = { ignored, to: target };
+    }
+    return target;
+  };
+  return {
+    record,
+    sync: sync2,
+    step,
+    canGo: (direction, isReachable = () => true) => findTargetIndex(direction, isReachable) >= 0,
+    clearPending: () => {
+      pending = null;
+    },
+    reset: () => {
+      entries3 = [];
+      index = -1;
+      observed = null;
+      pending = null;
+    },
+    snapshot: () => ({ entries: entries3.map(cloneEntry), index })
+  };
+}
+
 // src/client/inbox-summary.js
 var import_react73 = require("react");
 init_i18n();
@@ -88593,7 +89501,7 @@ function TeamSidebar(props) {
     const onKey = (event) => {
       if (event.defaultPrevented || event.isComposing || !pressesShellShortcut(event, "sidebar.left.toggle")) return;
       if (event.target instanceof Element && event.target.closest(".xterm")) return;
-      if (document.querySelector('[aria-modal="true"]')) return;
+      if (hasBlockingModal(document)) return;
       event.preventDefault();
       event.stopPropagation();
       toggleRef.current();
@@ -107070,733 +107978,6 @@ function OverviewPage({ roster, actions, run: run2, icons, hasProviders, needsMo
     (0, import_react107.createElement)(Tiles, { key: "tiles", roster, actions, icons, view, hasProviders, narrow, onNavigate }),
     (0, import_react107.createElement)(HomeList, { key: "home", groups: homeGroups, icons, status: homeStatus, onOpen: onHomeOpen })
   ];
-}
-
-// src/client/shortcuts-model.js
-init_text();
-var STORAGE_KEY = STORAGE.shortcuts;
-function isMacPlatform() {
-  if (typeof navigator === "undefined") return false;
-  return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
-}
-var MOUSE_BACK_CODE = "MouseBack";
-var MOUSE_FORWARD_CODE = "MouseForward";
-var MOUSE_CODES = /* @__PURE__ */ new Set([MOUSE_BACK_CODE, MOUSE_FORWARD_CODE]);
-var isMouseBindingCode = (code) => MOUSE_CODES.has(code);
-var isMouseBinding = (binding) => Boolean(binding && MOUSE_CODES.has(binding.code));
-var SHORTCUT_GROUPS = [
-  { id: "navigation", label: "Navigation" },
-  { id: "panels", label: "Panels" },
-  { id: "conversation", label: "Conversation" },
-  { id: "application", label: "Application" },
-  { id: "chats", label: "Quick switch" }
-];
-var b = (code, { mod = false, ctrl = false, alt = false, shift = false } = {}) => ({
-  code,
-  mod: Boolean(mod),
-  ctrl: Boolean(ctrl),
-  alt: Boolean(alt),
-  shift: Boolean(shift)
-});
-var DESKTOP_ONLY = Object.freeze(["desktop"]);
-var BOTH_HOSTS = Object.freeze(["desktop", "plugin"]);
-var SHORTCUT_DEFS = [
-  // Navigation
-  { id: "palette", group: "navigation", hosts: DESKTOP_ONLY, label: "Search", defaultBinding: b("KeyK", { mod: true }), allowInModal: ["palette"] },
-  {
-    id: "switch-surface",
-    group: "navigation",
-    hosts: BOTH_HOSTS,
-    label: "Switch Bot / Classic Agent mode",
-    defaultBinding: b("KeyM", { mod: true, shift: true }),
-    requiresSurface: true,
-    plugin: { id: "ds-bot.switch-surface", aliases: ["classic", "agent", "bot", "mode"], webModifiers: ["primary", "shift"] }
-  },
-  {
-    id: "inbox",
-    group: "navigation",
-    hosts: BOTH_HOSTS,
-    label: "Open Inbox",
-    defaultBinding: b("KeyI", { mod: true }),
-    requiresInbox: true,
-    allowInModal: ["inbox"],
-    plugin: { id: "ds-bot.open-inbox", aliases: ["inbox", "notifications"], webModifiers: ["primary", "alt"] }
-  },
-  { id: "prev-chat", group: "navigation", hosts: DESKTOP_ONLY, label: "Previous conversation", defaultBinding: b("BracketLeft", { mod: true }) },
-  { id: "next-chat", group: "navigation", hosts: DESKTOP_ONLY, label: "Next conversation", defaultBinding: b("BracketRight", { mod: true }) },
-  { id: "history-back", group: "navigation", hosts: DESKTOP_ONLY, label: "Back in history", defaultBinding: b(MOUSE_BACK_CODE), allowInModal: ["inbox"] },
-  { id: "history-forward", group: "navigation", hosts: DESKTOP_ONLY, label: "Forward in history", defaultBinding: b(MOUSE_FORWARD_CODE), allowInModal: ["inbox"] },
-  // Panels
-  { id: "sidebar", group: "panels", hosts: DESKTOP_ONLY, label: "Toggle sidebar", defaultBinding: b("Backslash", { mod: true }) },
-  { id: "right-panel", group: "panels", hosts: DESKTOP_ONLY, label: "Toggle right panel", defaultBinding: b("Backslash", { mod: true, shift: true }) },
-  {
-    id: "browser",
-    group: "panels",
-    hosts: BOTH_HOSTS,
-    label: "Toggle Bot browser",
-    classicLabel: "Toggle browser",
-    defaultBinding: b("KeyB", { mod: true, shift: true }),
-    requiresBrowser: true,
-    // In DSH Desktop plugin mode, DSH reserves Mod+Shift+B for its built-in
-    // `botharness.panel.<browser>` panel shortcut (#2876); align desktop plugin
-    // defaults with web's Mod+Alt+Shift+B while keeping standalone DS Bot on Mod+Shift+B.
-    plugin: {
-      id: "ds-bot.open-browser",
-      aliases: ["browser", "web"],
-      desktopModifiers: ["primary", "alt", "shift"],
-      webModifiers: ["primary", "alt", "shift"]
-    }
-  },
-  { id: "terminal", group: "panels", hosts: DESKTOP_ONLY, label: "Open terminal", defaultBinding: b("Backquote", { ctrl: true }), allowInTerminal: true },
-  { id: "details", group: "panels", hosts: DESKTOP_ONLY, label: "Toggle details", defaultBinding: b("KeyD", { mod: true, shift: true }), requiresDetails: true },
-  { id: "memory", group: "panels", hosts: DESKTOP_ONLY, label: "Open memory", defaultBinding: b("KeyE", { mod: true, shift: true }), requiresMemory: true, allowInModal: ["memory"] },
-  // Conversation
-  { id: "new-chat", group: "conversation", hosts: DESKTOP_ONLY, label: "New chat", defaultBinding: b("KeyN", { mod: true }), allowInModal: ["settings"] },
-  { id: "focus-composer", group: "conversation", hosts: DESKTOP_ONLY, label: "Focus message input", defaultBinding: b("KeyL", { mod: true }) },
-  {
-    id: "group-search",
-    group: "conversation",
-    hosts: BOTH_HOSTS,
-    label: "Search in group",
-    defaultBinding: b("KeyF", { mod: true, shift: true }),
-    requiresGroupSearch: true,
-    allowInModal: ["groupSearch"],
-    plugin: { id: "ds-bot.group-search", aliases: ["search", "group"], webModifiers: ["primary", "alt"] }
-  },
-  { id: "stop-turn", group: "conversation", hosts: DESKTOP_ONLY, label: "Stop generating", defaultBinding: b("Period", { mod: true }) },
-  // Application
-  { id: "settings", group: "application", hosts: DESKTOP_ONLY, label: "Settings", defaultBinding: b("Comma", { mod: true }), allowInModal: ["settings", "shortcuts", "palette"] },
-  { id: "shortcuts", group: "application", hosts: DESKTOP_ONLY, label: "Keyboard shortcuts", defaultBinding: b("Slash", { mod: true }), allowInModal: ["shortcuts", "settings", "palette"] },
-  // Quick switch 1..9 (#1694)
-  ...Array.from({ length: 9 }, (_, index) => ({
-    id: `switch-bot-${index + 1}`,
-    group: "chats",
-    hosts: BOTH_HOSTS,
-    label: "Switch to conversation {n}",
-    labelVars: { n: index + 1 },
-    slot: index,
-    defaultBinding: b(`Digit${index + 1}`, { mod: true }),
-    plugin: { id: `ds-bot.switch-bot-${index + 1}`, aliases: ["bot", "switch", String(index + 1)], webModifiers: ["primary", "alt"] }
-  }))
-];
-var SHORTCUT_BY_ID = Object.fromEntries(SHORTCUT_DEFS.map((def) => [def.id, def]));
-function shortcutsForHost(host = "desktop") {
-  return SHORTCUT_DEFS.filter((def) => Array.isArray(def.hosts) && def.hosts.includes(host));
-}
-function bindingToDshModifiers(binding) {
-  if (!binding) return [];
-  const mods = [];
-  if (binding.mod) mods.push("primary");
-  if (binding.ctrl) mods.push("control");
-  if (binding.alt) mods.push("alt");
-  if (binding.shift) mods.push("shift");
-  return mods;
-}
-function pluginShortcutDefaults(def) {
-  const code = def?.defaultBinding?.code;
-  if (!code || isMouseBindingCode(code)) return {};
-  const desktopModifiers = def?.plugin?.desktopModifiers ?? bindingToDshModifiers(def.defaultBinding);
-  const webModifiers = def?.plugin?.webModifiers;
-  return {
-    "desktop:macos": { code, modifiers: desktopModifiers },
-    "desktop:windows": { code, modifiers: desktopModifiers },
-    "desktop:linux": { code, modifiers: desktopModifiers },
-    ...webModifiers ? {
-      "web:macos": { code, modifiers: webModifiers },
-      "web:windows": { code, modifiers: webModifiers }
-    } : {}
-  };
-}
-var MODIFIER_CODES = /* @__PURE__ */ new Set([
-  "ShiftLeft",
-  "ShiftRight",
-  "ControlLeft",
-  "ControlRight",
-  "AltLeft",
-  "AltRight",
-  "MetaLeft",
-  "MetaRight",
-  "OSLeft",
-  "OSRight",
-  "CapsLock"
-]);
-var RESERVED_MOD_CODES = /* @__PURE__ */ new Set([
-  "KeyC",
-  "KeyV",
-  "KeyX",
-  "KeyA",
-  "KeyZ",
-  "KeyQ",
-  "KeyW",
-  "KeyH",
-  "Digit0",
-  "Numpad0",
-  "NumpadAdd",
-  "NumpadSubtract"
-]);
-var RESERVED_MAC_MOD_CODES = /* @__PURE__ */ new Set(["KeyM", "KeyR", "Minus", "Equal"]);
-var FUNCTION_CODE = /^F(?:[1-9]|1[0-2])$/;
-var CODE_LABELS = {
-  Backquote: "`",
-  Minus: "-",
-  Equal: "=",
-  BracketLeft: "[",
-  BracketRight: "]",
-  Backslash: "\\",
-  Semicolon: ";",
-  Quote: "'",
-  Comma: ",",
-  Period: ".",
-  Slash: "/",
-  Space: "Space",
-  Enter: "Enter",
-  Tab: "Tab",
-  Backspace: "Backspace",
-  Delete: "Delete",
-  Escape: "Esc",
-  ArrowUp: "↑",
-  ArrowDown: "↓",
-  ArrowLeft: "←",
-  ArrowRight: "→",
-  Home: "Home",
-  End: "End",
-  PageUp: "PgUp",
-  PageDown: "PgDn",
-  MouseBack: "Mouse Back",
-  MouseForward: "Mouse Forward"
-};
-var KEY_TO_CODE = {
-  "`": "Backquote",
-  "~": "Backquote",
-  "-": "Minus",
-  "_": "Minus",
-  "=": "Equal",
-  "+": "Equal",
-  "[": "BracketLeft",
-  "{": "BracketLeft",
-  "]": "BracketRight",
-  "}": "BracketRight",
-  "\\": "Backslash",
-  "|": "Backslash",
-  ";": "Semicolon",
-  ":": "Semicolon",
-  "'": "Quote",
-  '"': "Quote",
-  ",": "Comma",
-  "<": "Comma",
-  ".": "Period",
-  ">": "Period",
-  "/": "Slash",
-  "?": "Slash",
-  " ": "Space"
-};
-function codeOfEvent(event) {
-  if (!event) return "";
-  if (typeof event.code === "string" && event.code !== "") return event.code;
-  const key = String(event.key ?? "");
-  if (key.length === 1) {
-    if (/^[a-z]$/i.test(key)) return `Key${key.toUpperCase()}`;
-    if (/^[0-9]$/.test(key)) return `Digit${key}`;
-    if (KEY_TO_CODE[key]) return KEY_TO_CODE[key];
-  }
-  if (FUNCTION_CODE.test(key)) return key;
-  if (key in CODE_LABELS) return key;
-  return "";
-}
-function resolveModifiers(binding, mac = isMacPlatform()) {
-  if (!binding) return null;
-  const meta = mac ? Boolean(binding.mod) : false;
-  const ctrl = mac ? Boolean(binding.ctrl) : Boolean(binding.mod || binding.ctrl);
-  return {
-    meta,
-    ctrl,
-    alt: Boolean(binding.alt),
-    shift: Boolean(binding.shift)
-  };
-}
-function normalizeBinding(raw) {
-  if (raw === null) return null;
-  if (!raw || typeof raw !== "object" || typeof raw.code !== "string" || raw.code === "") return void 0;
-  if (MODIFIER_CODES.has(raw.code)) return void 0;
-  return {
-    code: raw.code,
-    mod: Boolean(raw.mod),
-    ctrl: Boolean(raw.ctrl),
-    alt: Boolean(raw.alt),
-    shift: Boolean(raw.shift)
-  };
-}
-function bindingKey(binding, mac = isMacPlatform()) {
-  if (!binding || !binding.code) return "";
-  const mods = resolveModifiers(binding, mac);
-  return [
-    mods.ctrl ? "C" : "",
-    mods.alt ? "A" : "",
-    mods.shift ? "S" : "",
-    mods.meta ? "M" : "",
-    binding.code
-  ].filter(Boolean).join("+");
-}
-function bindingsEqual(a, b2, mac = isMacPlatform()) {
-  if (a === b2) return true;
-  if (!a || !b2) return false;
-  return bindingKey(a, mac) === bindingKey(b2, mac);
-}
-function codeLabel(code) {
-  if (!code) return "";
-  if (code.startsWith("Key") && code.length === 4) return code.slice(3);
-  if (code.startsWith("Digit") && code.length === 6) return code.slice(5);
-  if (code.startsWith("Numpad")) return `Num${code.slice(6)}`;
-  return CODE_LABELS[code] ?? code;
-}
-function formatBindingCaps(binding, mac = isMacPlatform()) {
-  if (!binding || !binding.code) return [];
-  const mods = resolveModifiers(binding, mac);
-  const caps = [];
-  if (mac) {
-    if (mods.ctrl) caps.push("⌃");
-    if (mods.alt) caps.push("⌥");
-    if (mods.shift) caps.push("⇧");
-    if (mods.meta) caps.push("⌘");
-  } else {
-    if (mods.ctrl) caps.push("Ctrl");
-    if (mods.alt) caps.push("Alt");
-    if (mods.shift) caps.push("Shift");
-    if (mods.meta) caps.push("Meta");
-  }
-  caps.push(codeLabel(binding.code));
-  return caps;
-}
-function formatBindingAria(binding, mac = isMacPlatform()) {
-  if (!binding || !binding.code || isMouseBindingCode(binding.code)) return void 0;
-  const mods = resolveModifiers(binding, mac);
-  const parts = [];
-  if (mods.ctrl) parts.push("Control");
-  if (mods.alt) parts.push("Alt");
-  if (mods.shift) parts.push("Shift");
-  if (mods.meta) parts.push("Meta");
-  parts.push(codeLabel(binding.code));
-  return parts.join("+");
-}
-function isCommandAvailable(def, {
-  hasSurface = true,
-  hasBrowser = true,
-  hasInbox = true,
-  hasDetails = true,
-  hasMemory = true,
-  hasGroupSearch = true
-} = {}) {
-  if (!def) return false;
-  if (def.requiresSurface && !hasSurface) return false;
-  if (def.requiresBrowser && !hasBrowser) return false;
-  if (def.requiresInbox && !hasInbox) return false;
-  if (def.requiresDetails && !hasDetails) return false;
-  if (def.requiresMemory && !hasMemory) return false;
-  if (def.requiresGroupSearch && !hasGroupSearch) return false;
-  return true;
-}
-function isAltGraph(event) {
-  if (!event) return false;
-  return Boolean(event.getModifierState?.("AltGraph")) || event.key === "AltGraph";
-}
-function isReservedZoomKeyEvent(event, mac = isMacPlatform()) {
-  if (mac || !event) return false;
-  const ctrlKey = Boolean(event.ctrlKey ?? event.control);
-  const altKey = Boolean(event.altKey ?? event.alt);
-  const metaKey = Boolean(event.metaKey ?? event.meta);
-  const shiftKey = Boolean(event.shiftKey ?? event.shift);
-  if (!ctrlKey || altKey || metaKey) return false;
-  if (event.key === "=" || event.key === "+") return true;
-  if (event.key === "-" && !shiftKey) return true;
-  if (event.key === "0" && (!shiftKey || event.code === "Digit0")) return true;
-  return false;
-}
-function eventToBinding(event, mac = isMacPlatform()) {
-  if (!event || isImeComposing(event) || isAltGraph(event)) return null;
-  const code = codeOfEvent(event);
-  if (!code || MODIFIER_CODES.has(code)) return null;
-  const metaKey = Boolean(event.metaKey ?? event.meta);
-  const ctrlKey = Boolean(event.ctrlKey ?? event.control);
-  const altKey = Boolean(event.altKey ?? event.alt);
-  const shiftKey = Boolean(event.shiftKey ?? event.shift);
-  if (!mac && metaKey) return null;
-  return {
-    code,
-    mod: mac ? metaKey : ctrlKey,
-    ctrl: mac ? ctrlKey : false,
-    alt: altKey,
-    shift: shiftKey
-  };
-}
-function mouseButtonCodeOfEvent(event) {
-  if (!event) return "";
-  if (typeof event.code === "string" && isMouseBindingCode(event.code)) return event.code;
-  if (event.button === 3) return MOUSE_BACK_CODE;
-  if (event.button === 4) return MOUSE_FORWARD_CODE;
-  return "";
-}
-function mouseEventToBinding(event, mac = isMacPlatform()) {
-  if (!event) return null;
-  if (typeof event.target?.closest === "function" && event.target.closest("webview")) return null;
-  const code = mouseButtonCodeOfEvent(event);
-  if (!code) return null;
-  const metaKey = Boolean(event.metaKey ?? event.meta);
-  const ctrlKey = Boolean(event.ctrlKey ?? event.control);
-  const altKey = Boolean(event.altKey ?? event.alt);
-  const shiftKey = Boolean(event.shiftKey ?? event.shift);
-  if (!mac && metaKey) return null;
-  return {
-    code,
-    mod: mac ? metaKey : ctrlKey,
-    ctrl: mac ? ctrlKey : false,
-    alt: altKey,
-    shift: shiftKey
-  };
-}
-function validateBinding(binding, mac = isMacPlatform()) {
-  if (!binding || !binding.code || MODIFIER_CODES.has(binding.code)) {
-    return { ok: false, reason: "modifier-only" };
-  }
-  const mods = resolveModifiers(binding, mac);
-  const hasPrimary = mods.meta || mods.ctrl;
-  const hasAnyMod = hasPrimary || mods.alt || mods.shift;
-  if (isMouseBindingCode(binding.code)) {
-    if (!mac && mods.meta) return { ok: false, reason: "reserved" };
-    return { ok: true };
-  }
-  if (binding.code === "Escape" && !hasAnyMod) {
-    return { ok: false, reason: "reserved" };
-  }
-  if (binding.code === "Enter" || binding.code === "NumpadEnter") {
-    return { ok: false, reason: "reserved" };
-  }
-  if (!mac && mods.ctrl && mods.alt && !FUNCTION_CODE.test(binding.code)) {
-    return { ok: false, reason: "reserved" };
-  }
-  const onlyShift = mods.shift && !hasPrimary && !mods.alt;
-  if ((!hasAnyMod || onlyShift) && !FUNCTION_CODE.test(binding.code)) {
-    return { ok: false, reason: "need-modifier" };
-  }
-  if (hasPrimary && !mods.alt && !mods.shift) {
-    if (RESERVED_MOD_CODES.has(binding.code) && (!mac || mods.meta && !mods.ctrl)) {
-      return { ok: false, reason: "reserved" };
-    }
-    if (mac && mods.meta && !mods.ctrl && RESERVED_MAC_MOD_CODES.has(binding.code)) {
-      return { ok: false, reason: "reserved" };
-    }
-  }
-  return { ok: true };
-}
-function effectiveBinding(id, overrides = {}) {
-  const def = SHORTCUT_BY_ID[id];
-  if (!def) return null;
-  if (Object.hasOwn(overrides, id)) {
-    return overrides[id] ?? null;
-  }
-  return def.defaultBinding ?? null;
-}
-function findConflict(targetId, binding, overrides = {}, mac = isMacPlatform(), host = "desktop") {
-  const key = bindingKey(binding, mac);
-  if (!key) return null;
-  for (const def of shortcutsForHost(host)) {
-    if (def.id === targetId) continue;
-    const current2 = effectiveBinding(def.id, overrides);
-    if (current2 && bindingKey(current2, mac) === key) return def;
-  }
-  return null;
-}
-function platformBucket(mac = isMacPlatform()) {
-  return mac ? "mac" : "other";
-}
-function isDesktopDef(def) {
-  return Boolean(def && Array.isArray(def.hosts) && def.hosts.includes("desktop"));
-}
-function resolveEffectiveOverrides(explicit = {}, mac = isMacPlatform(), host = "desktop") {
-  const effective = { ...explicit };
-  const usedByExplicit = /* @__PURE__ */ new Set();
-  for (const [id, binding] of Object.entries(explicit)) {
-    if (!binding) continue;
-    const def = SHORTCUT_BY_ID[id];
-    if (!def || !Array.isArray(def.hosts) || !def.hosts.includes(host)) continue;
-    const key = bindingKey(binding, mac);
-    if (key) usedByExplicit.add(key);
-  }
-  for (const def of shortcutsForHost(host)) {
-    if (Object.hasOwn(explicit, def.id)) continue;
-    if (!def.defaultBinding) continue;
-    const key = bindingKey(def.defaultBinding, mac);
-    if (key && usedByExplicit.has(key)) effective[def.id] = null;
-  }
-  return effective;
-}
-function loadShortcutOverrides(storage = typeof localStorage === "undefined" ? null : localStorage, mac = isMacPlatform()) {
-  if (!storage) return {};
-  try {
-    const raw = storage.getItem(STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object") return {};
-    const bucket = parsed[platformBucket(mac)];
-    if (!bucket || typeof bucket !== "object") return {};
-    const clean = {};
-    for (const [id, value] of Object.entries(bucket)) {
-      const def = SHORTCUT_BY_ID[id];
-      if (!isDesktopDef(def)) continue;
-      if (value === null) {
-        if (def.defaultBinding !== null) clean[id] = null;
-      } else {
-        const normalized2 = normalizeBinding(value);
-        if (normalized2 && validateBinding(normalized2, mac).ok && !bindingsEqual(normalized2, def.defaultBinding, mac)) {
-          clean[id] = normalized2;
-        }
-      }
-    }
-    return clean;
-  } catch {
-    return {};
-  }
-}
-function saveShortcutOverrides(overrides, storage = typeof localStorage === "undefined" ? null : localStorage, mac = isMacPlatform()) {
-  if (!storage) return;
-  try {
-    let parsed = {};
-    const raw = storage.getItem(STORAGE_KEY);
-    if (raw) {
-      const existing = JSON.parse(raw);
-      if (existing && typeof existing === "object") parsed = existing;
-    }
-    const clean = {};
-    for (const [id, value] of Object.entries(overrides ?? {})) {
-      const def = SHORTCUT_BY_ID[id];
-      if (!isDesktopDef(def)) continue;
-      if (value === null) {
-        if (def.defaultBinding !== null) clean[id] = null;
-      } else {
-        const normalized2 = normalizeBinding(value);
-        if (normalized2 && validateBinding(normalized2, mac).ok && !bindingsEqual(normalized2, def.defaultBinding, mac)) {
-          clean[id] = normalized2;
-        }
-      }
-    }
-    parsed[platformBucket(mac)] = clean;
-    storage.setItem(STORAGE_KEY, JSON.stringify(parsed));
-  } catch {
-  }
-}
-var recordingCount = 0;
-var activeMouseRecorder = null;
-function setShortcutRecording(active) {
-  recordingCount = Math.max(0, recordingCount + (active ? 1 : -1));
-}
-function isShortcutRecording() {
-  return recordingCount > 0;
-}
-function setShortcutMouseRecorder(handler) {
-  activeMouseRecorder = typeof handler === "function" ? handler : null;
-  return () => {
-    if (activeMouseRecorder === handler) activeMouseRecorder = null;
-  };
-}
-function dispatchShortcutMouseRecord(binding) {
-  if (typeof activeMouseRecorder !== "function" || !binding) return false;
-  return activeMouseRecorder(binding) === true;
-}
-function createShortcutStore({ storage, mac = isMacPlatform() } = {}) {
-  const resolveStorage = () => storage !== void 0 ? storage : typeof localStorage === "undefined" ? null : localStorage;
-  let explicit = loadShortcutOverrides(resolveStorage(), mac);
-  let effective = resolveEffectiveOverrides(explicit, mac, "desktop");
-  const listeners6 = /* @__PURE__ */ new Set();
-  const notify2 = () => {
-    for (const fn2 of listeners6) fn2();
-  };
-  const commit = (nextExplicit) => {
-    explicit = nextExplicit;
-    effective = resolveEffectiveOverrides(explicit, mac, "desktop");
-    saveShortcutOverrides(explicit, resolveStorage(), mac);
-    notify2();
-  };
-  return {
-    getSnapshot: () => effective,
-    subscribe(listener) {
-      listeners6.add(listener);
-      return () => listeners6.delete(listener);
-    },
-    bindingOf: (id) => effectiveBinding(id, effective),
-    isCustomized: (id) => Object.hasOwn(explicit, id),
-    hasCustomizations: () => Object.keys(explicit).length > 0,
-    setBinding(id, binding, { replaceConflict = false } = {}) {
-      const def = SHORTCUT_BY_ID[id];
-      if (!isDesktopDef(def)) return { ok: false, reason: "unknown" };
-      const nextExplicit = { ...explicit };
-      if (binding === null) {
-        if (def.defaultBinding === null) delete nextExplicit[id];
-        else nextExplicit[id] = null;
-        commit(nextExplicit);
-        return { ok: true };
-      }
-      const normalized2 = normalizeBinding(binding);
-      const check = validateBinding(normalized2, mac);
-      if (!check.ok) return check;
-      const conflict = findConflict(id, normalized2, effective, mac);
-      if (conflict) {
-        if (!replaceConflict) return { ok: false, reason: "conflict", conflict };
-        nextExplicit[conflict.id] = null;
-      }
-      if (bindingsEqual(normalized2, def.defaultBinding, mac)) {
-        delete nextExplicit[id];
-      } else {
-        nextExplicit[id] = normalized2;
-      }
-      commit(nextExplicit);
-      return { ok: true };
-    },
-    resetBinding(id, { replaceConflict = false } = {}) {
-      const def = SHORTCUT_BY_ID[id];
-      if (!isDesktopDef(def)) return { ok: true };
-      if (!Object.hasOwn(effective, id) && !Object.hasOwn(explicit, id)) {
-        return { ok: true };
-      }
-      const nextExplicit = { ...explicit };
-      const conflict = def.defaultBinding ? findConflict(id, def.defaultBinding, effective, mac) : null;
-      if (conflict) {
-        if (!replaceConflict) return { ok: false, reason: "conflict", conflict, binding: def.defaultBinding };
-        nextExplicit[conflict.id] = null;
-      }
-      delete nextExplicit[id];
-      commit(nextExplicit);
-      return { ok: true };
-    },
-    resetAll() {
-      if (Object.keys(explicit).length === 0) return;
-      commit({});
-    },
-    /**
-     * Active bindings serialized for Electron main-process forwarding from Bot WebContentsViews.
-     */
-    activeBindings(capabilities = {}) {
-      const list = [];
-      for (const def of shortcutsForHost("desktop")) {
-        if (!isCommandAvailable(def, capabilities)) continue;
-        const binding = effectiveBinding(def.id, effective);
-        if (!binding || isMouseBinding(binding)) continue;
-        list.push({ id: def.id, ...binding });
-      }
-      return list;
-    }
-  };
-}
-var shortcutsStore = createShortcutStore();
-function matchShortcutEvent(event, {
-  mac = isMacPlatform(),
-  settingsOpen = false,
-  modal = null,
-  overrides = shortcutsStore.getSnapshot(),
-  capabilities = {},
-  ignoreRecording = false,
-  inTerminal: forceInTerminal
-} = {}) {
-  if (!event || event.defaultPrevented || event.repeat || isImeComposing(event) || isAltGraph(event)) return null;
-  if (isReservedZoomKeyEvent(event, mac)) return null;
-  if (!ignoreRecording && isShortcutRecording()) return null;
-  const code = codeOfEvent(event);
-  if (!code || MODIFIER_CODES.has(code)) return null;
-  const metaKey = Boolean(event.metaKey ?? event.meta);
-  const ctrlKey = Boolean(event.ctrlKey ?? event.control);
-  const altKey = Boolean(event.altKey ?? event.alt);
-  const shiftKey = Boolean(event.shiftKey ?? event.shift);
-  if (!mac && ctrlKey && altKey && !metaKey && !FUNCTION_CODE.test(code)) return null;
-  const isSettingsSearchChord = code === "KeyK" && !altKey && !shiftKey && (mac ? metaKey && !ctrlKey : ctrlKey && !metaKey);
-  if (settingsOpen && isSettingsSearchChord) return null;
-  const inTerminal = forceInTerminal !== void 0 ? Boolean(forceInTerminal) : Boolean(
-    event.target?.closest?.(".xterm") || !event.target?.closest && typeof document !== "undefined" && document.activeElement?.closest?.(".xterm")
-  );
-  const activeModal = modal ?? (settingsOpen ? "settings" : null);
-  for (const def of shortcutsForHost("desktop")) {
-    if (!isCommandAvailable(def, capabilities)) continue;
-    const binding = effectiveBinding(def.id, overrides);
-    if (!binding || binding.code !== code) continue;
-    const expected2 = resolveModifiers(binding, mac);
-    if (expected2.meta !== metaKey || expected2.ctrl !== ctrlKey || expected2.alt !== altKey || expected2.shift !== shiftKey) {
-      continue;
-    }
-    if (!mac && inTerminal && !def.allowInTerminal && ctrlKey && !altKey && !shiftKey) {
-      return null;
-    }
-    if (activeModal && !(def.allowInModal && def.allowInModal.includes(activeModal))) {
-      return null;
-    }
-    return def.id;
-  }
-  return null;
-}
-function resolveMouseShortcutEvent(event, {
-  mac = isMacPlatform(),
-  settingsOpen = false,
-  modal = null,
-  overrides = shortcutsStore.getSnapshot(),
-  capabilities = {},
-  ignoreRecording = false
-} = {}) {
-  const binding = mouseEventToBinding(event, mac);
-  if (!binding) return { id: null, matchedId: null, bound: false, binding: null };
-  const wantedKey = bindingKey(binding, mac);
-  const activeModal = modal ?? (settingsOpen ? "settings" : null);
-  for (const def of shortcutsForHost("desktop")) {
-    if (!isCommandAvailable(def, capabilities)) continue;
-    const current2 = effectiveBinding(def.id, overrides);
-    if (!current2 || !isMouseBinding(current2)) continue;
-    if (bindingKey(current2, mac) !== wantedKey) continue;
-    if (!ignoreRecording && isShortcutRecording()) return { id: null, matchedId: def.id, bound: true, binding };
-    if (activeModal && !(def.allowInModal && def.allowInModal.includes(activeModal))) {
-      return { id: null, matchedId: def.id, bound: true, binding };
-    }
-    return { id: def.id, matchedId: def.id, bound: true, binding };
-  }
-  return { id: null, matchedId: null, bound: false, binding };
-}
-function matchMouseShortcutEvent(event, options = {}) {
-  return resolveMouseShortcutEvent(event, options).id;
-}
-function visibleSidebarTargets(roster, sessionsById = {}, activeId = null, sectionFolds) {
-  if (!roster) return [];
-  const isVisible = (item, kind) => {
-    if (kind === "agent") return true;
-    if (!item.hidden) return true;
-    if (kind === "bot" && (roster.mainBotId === item.id || (roster.mainBotIds ?? []).includes(item.id))) return true;
-    return activeId === item.id || activeId === currentPart(item);
-  };
-  const ordered = orderedTeamEntries(roster, (id) => sessionsById?.[id]?.updatedAt).filter((entry) => isVisible(entry.item, entry.kind));
-  const sections = roster.sections ?? [];
-  const sectionSet = new Set(sections.map((sec) => sec.id));
-  const targets = [];
-  const main = roster.mainBotId ? roster.byId?.[roster.mainBotId] : null;
-  if (main && isVisible(main, "bot")) {
-    targets.push({ kind: "bot", id: main.id, name: main.name });
-  }
-  for (const entry of ordered) {
-    if (!entry.item.sectionId || !sectionSet.has(entry.item.sectionId)) {
-      targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? "DSH Agent" });
-    }
-  }
-  for (const section of sections) {
-    if (sectionCollapsed(section, sectionFolds)) continue;
-    for (const entry of ordered) {
-      if (entry.item.sectionId === section.id) {
-        targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? "DSH Agent" });
-      }
-    }
-  }
-  return targets;
-}
-function visibleClassicSessions(roster, sessionsById = {}) {
-  const agent = (roster?.agents ?? [])[0];
-  if (!agent) return [];
-  return (agent.sessions ?? []).map((sid, order) => ({
-    id: sid,
-    agentId: agent.id,
-    order,
-    updatedAt: activityTime(sessionsById?.[sid]?.updatedAt)
-  })).sort((a, b2) => b2.updatedAt - a.updatedAt || b2.order - a.order);
 }
 
 // src/client/shortcuts-page.js
@@ -132655,186 +132836,6 @@ function attachMouseNavigation({
       target.removeEventListener("blur", onBlur);
     }
     if (typeof offBridge === "function") offBridge();
-  };
-}
-
-// src/client/session-history.js
-var DEFAULT_MAX_HISTORY = 100;
-function sameNavigationTarget(a, b2) {
-  if (a === b2) return true;
-  if (!a || !b2 || a.kind !== b2.kind) return false;
-  if (a.kind === "inbox") return true;
-  return a.kind === "session" && a.id === b2.id && a.surface === b2.surface;
-}
-function canonicalNavigationTarget({
-  shownId = null,
-  roster = null,
-  ui = null,
-  surfaceMode = "bot",
-  isAgentSession: isAgentSession2 = null
-} = {}) {
-  if (!roster?.ready) return null;
-  const mode = surfaceMode === "agent" ? "agent" : "bot";
-  if (mode === "bot" && ui?.inbox === true) {
-    return { kind: "inbox", surface: "bot" };
-  }
-  if (typeof shownId !== "string" || shownId === "") return null;
-  const bot = roster.byId?.[shownId];
-  if (bot) return { kind: "session", id: bot.id, surface: "bot" };
-  const room2 = roster.roomsById?.[shownId];
-  if (room2) return { kind: "session", id: room2.id, surface: "bot" };
-  const agentOwned = roster.agentOf?.[shownId] !== void 0 || Boolean(isAgentSession2?.(shownId));
-  if (agentOwned) {
-    return { kind: "session", id: shownId, surface: mode };
-  }
-  return null;
-}
-function isNavigationTargetReachable(entry, {
-  roster = null,
-  isAgentSession: isAgentSession2 = null,
-  canOpenInbox = true
-} = {}) {
-  if (!entry || !roster?.ready) return false;
-  if (entry.kind === "inbox") return Boolean(canOpenInbox);
-  if (entry.kind !== "session" || typeof entry.id !== "string" || entry.id === "") return false;
-  if (entry.surface === "agent") {
-    return roster.agentOf?.[entry.id] !== void 0 || Boolean(isAgentSession2?.(entry.id));
-  }
-  return Boolean(
-    roster.byId?.[entry.id] || roster.roomsById?.[entry.id] || roster.agentOf?.[entry.id] !== void 0 || isAgentSession2?.(entry.id)
-  );
-}
-function isSessionNavigationBlocked({
-  ui = null,
-  doc = typeof document === "undefined" ? null : document,
-  isRecording = isShortcutRecording
-} = {}) {
-  if (isRecording?.() === true) return true;
-  if (ui && (ui.shortcuts || ui.palette || ui.groupSearch || ui.releaseNotes || ui.memory || ui.settings || ui.newChat || ui.exchange || ui.groupActivity || ui.signIn)) {
-    return true;
-  }
-  if (doc && typeof doc.querySelectorAll === "function") {
-    for (const modal of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')) {
-      if (typeof modal.closest === "function" && modal.closest("[data-leaving]")) continue;
-      if (modal.classList?.contains("bt-ib-page") || typeof modal.closest === "function" && modal.closest(".bt-ib-pane")) {
-        continue;
-      }
-      return true;
-    }
-  }
-  return false;
-}
-function createSessionHistory({
-  maxEntries = DEFAULT_MAX_HISTORY
-} = {}) {
-  const limit = Number.isInteger(maxEntries) && maxEntries > 0 ? maxEntries : DEFAULT_MAX_HISTORY;
-  let entries3 = [];
-  let index = -1;
-  let observed = null;
-  let pending = null;
-  const cloneEntry = (entry) => entry.kind === "inbox" ? { kind: "inbox", surface: "bot" } : { kind: "session", id: entry.id, surface: entry.surface === "agent" ? "agent" : "bot" };
-  const compact2 = (isReachable, pinnedIndex) => {
-    const kept = [];
-    let nextIndex = -1;
-    for (let i = 0; i < entries3.length; i += 1) {
-      const item = entries3[i];
-      const keep = i === pinnedIndex || Boolean(isReachable(item));
-      if (!keep) continue;
-      const prev = kept.at(-1);
-      if (prev && sameNavigationTarget(prev, item)) {
-        if (i === pinnedIndex) nextIndex = kept.length - 1;
-        continue;
-      }
-      kept.push(item);
-      if (i === pinnedIndex) nextIndex = kept.length - 1;
-    }
-    entries3 = kept;
-    if (nextIndex >= 0) index = nextIndex;
-    else if (entries3.length === 0) index = -1;
-    else index = Math.min(Math.max(0, index), entries3.length - 1);
-  };
-  const record = (raw) => {
-    if (!raw || typeof raw !== "object") return false;
-    const entry = cloneEntry(raw);
-    observed = entry;
-    pending = null;
-    if (index >= 0 && sameNavigationTarget(entries3[index], entry)) return false;
-    if (index < entries3.length - 1) {
-      entries3 = entries3.slice(0, index + 1);
-    }
-    entries3.push(entry);
-    index = entries3.length - 1;
-    if (entries3.length > limit) {
-      const excess = entries3.length - limit;
-      entries3 = entries3.slice(excess);
-      index = Math.max(0, index - excess);
-    }
-    return true;
-  };
-  const sync2 = (raw) => {
-    if (!raw || typeof raw !== "object") return false;
-    const entry = cloneEntry(raw);
-    if (observed !== null && sameNavigationTarget(entry, observed)) return false;
-    observed = entry;
-    if (pending !== null) {
-      if (sameNavigationTarget(entry, pending.to)) {
-        pending = null;
-        return false;
-      }
-      if (pending.ignored.some((item) => sameNavigationTarget(entry, item))) {
-        return false;
-      }
-      pending = null;
-    }
-    return record(entry);
-  };
-  const findTargetIndex = (direction, isReachable) => {
-    const delta = direction === "back" ? -1 : direction === "forward" ? 1 : 0;
-    if (delta === 0 || index < 0 || entries3.length === 0) return -1;
-    const current2 = entries3[index];
-    for (let i = index + delta; i >= 0 && i < entries3.length; i += delta) {
-      const candidate = entries3[i];
-      if (!isReachable(candidate)) continue;
-      if (sameNavigationTarget(candidate, current2)) continue;
-      return i;
-    }
-    return -1;
-  };
-  const step = (direction, isReachable = () => true) => {
-    if (index < 0 || entries3.length === 0) return null;
-    const current2 = entries3[index];
-    const targetIdx = findTargetIndex(direction, isReachable);
-    if (targetIdx < 0) {
-      const currentReachable = Boolean(isReachable(current2));
-      compact2(isReachable, currentReachable ? index : -1);
-      return null;
-    }
-    const target = cloneEntry(entries3[targetIdx]);
-    compact2(isReachable, targetIdx);
-    if (observed !== null && sameNavigationTarget(observed, target)) {
-      pending = null;
-    } else {
-      const prevIgnored = pending !== null ? pending.ignored : [];
-      const ignored = prevIgnored.some((item) => sameNavigationTarget(item, current2)) ? prevIgnored : [...prevIgnored, current2];
-      pending = { ignored, to: target };
-    }
-    return target;
-  };
-  return {
-    record,
-    sync: sync2,
-    step,
-    canGo: (direction, isReachable = () => true) => findTargetIndex(direction, isReachable) >= 0,
-    clearPending: () => {
-      pending = null;
-    },
-    reset: () => {
-      entries3 = [];
-      index = -1;
-      observed = null;
-      pending = null;
-    },
-    snapshot: () => ({ entries: entries3.map(cloneEntry), index })
   };
 }
 

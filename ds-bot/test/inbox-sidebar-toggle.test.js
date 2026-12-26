@@ -10,7 +10,7 @@ const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, '..
 
 async function loadBundle() {
   const code = await loadClientBundle(
-    "export { SHELL_CSS } from './src/client/styles.js'\nexport { INBOX_CSS } from './src/client/inbox.js'\nexport { TeamSidebar } from './src/client/sidebar.js'",
+    "export { SHELL_CSS } from './src/client/styles.js'\nexport { INBOX_CSS } from './src/client/inbox.js'\nexport { TeamSidebar, holdShellShortcuts } from './src/client/sidebar.js'\nexport { hasBlockingModal } from './src/client/session-history.js'",
   )
   const harness = makeStatefulReact()
   const mod = { exports: {} }
@@ -98,6 +98,134 @@ test('TeamSidebar places the collapse button at the far left of .bt-side-top bef
   visibleChildren[0].props.onClick()
   assert.equal(toggled, 1)
   harness.unmount()
+})
+
+test('non-titlebar expand toggle lifts z-index only over non-modal .bt-pane overlays and shortcut respects nested/blocking modals', async (t) => {
+  const dom = new JSDOM('<!doctype html><html><head></head><body><div class="bt-pane bt-ib-pane"><div class="bt-ib-page" aria-modal="true"></div></div></body></html>', { url: 'http://127.0.0.1/' })
+  const noop = () => {}
+  const listens = { addEventListener: noop, removeEventListener: noop }
+  dom.window.matchMedia = () => ({ matches: false, ...listens })
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    Element: globalThis.Element,
+    localStorage: globalThis.localStorage,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame,
+    CSS: globalThis.CSS,
+  }
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  globalThis.Element = dom.window.Element
+  globalThis.localStorage = dom.window.localStorage
+  globalThis.requestAnimationFrame = () => 0
+  globalThis.cancelAnimationFrame = noop
+  globalThis.CSS = { escape: v => v }
+  t.after(() => {
+    Object.assign(globalThis, prev)
+    dom.window.close()
+  })
+
+  const { harness, SHELL_CSS, TeamSidebar, holdShellShortcuts, hasBlockingModal } = await loadBundle()
+  assert.match(
+    SHELL_CSS,
+    /html:not\(\[data-windows-titlebar\]\) body:has\(>\.bt-pane\):not\(:has\(>\.bt-pane:not\(\[data-leaving\]\) :is\(\[aria-modal="true"\],\[role="alertdialog"\]\):not\(\.bt-ib-page\):not\(\[data-leaving\]\)\)\)>\.bt-title-toggle\[data-left=hidden\]\{z-index:calc\(var\(--bt-z-pane\) \+ 1\)\}/,
+    'non-titlebar mode must raise expand toggle above non-modal .bt-pane overlays without covering blocking modal panes',
+  )
+
+  const doc = dom.window.document
+  const ibPane = doc.querySelector('.bt-ib-pane')
+  assert.equal(hasBlockingModal(doc), false, 'Inbox-only .bt-ib-page aria-modal must not block sidebar shortcut')
+
+  // Unportaled modal nested inside .bt-ib-pane MUST still block.
+  const nestedModal = doc.createElement('div')
+  nestedModal.setAttribute('aria-modal', 'true')
+  ibPane.appendChild(nestedModal)
+  assert.equal(hasBlockingModal(doc), true, 'unportaled aria-modal nested inside .bt-ib-pane must block')
+  nestedModal.setAttribute('data-leaving', 'true')
+  assert.equal(hasBlockingModal(doc), false, 'leaving modal must not block')
+  nestedModal.remove()
+
+  // Unportaled alertdialog nested inside .bt-ib-pane MUST still block.
+  const nestedAlert = doc.createElement('div')
+  nestedAlert.setAttribute('role', 'alertdialog')
+  ibPane.appendChild(nestedAlert)
+  assert.equal(hasBlockingModal(doc), true, 'unportaled role=alertdialog nested inside .bt-ib-pane must block')
+  nestedAlert.remove()
+
+  // Exercise TeamSidebar's actual capture keydown handler via holdShellShortcuts.
+  const releaseShortcuts = holdShellShortcuts({
+    catalog: {
+      getSnapshot: () => [{ id: 'sidebar.left.toggle', binding: { code: 'KeyB', modifiers: ['control'] } }],
+    },
+  })
+  t.after(releaseShortcuts)
+
+  let toggled = 0
+  const empty = sel => sel({})
+  harness.render(harness.React.createElement(TeamSidebar, {
+    wide: true,
+    useRoster: sel => sel({ ready: true, bots: [], byId: {}, rooms: [], roomsById: {}, sections: [], prefs: {} }),
+    useUi: sel => sel({ unread: {}, leftDrawer: false, details: null, view: 'details', panelYield: false, inbox: true }),
+    useSessions: sel => sel({ ids: [], byId: {} }),
+    useSidebarPref: sel => sel('hidden'),
+    useSidebarWidth: sel => sel(280),
+    useLayout: sel => sel({ width: 0, viewport: 1440 }),
+    useActivity: empty,
+    useWork: empty,
+    useComputer: empty,
+    useSessionStatus: sel => sel(new Map()),
+    useBotCompletions: empty,
+    useBrowserHolds: empty,
+    useRegistry: empty,
+    useUpdate: sel => sel(null),
+    actions: {
+      toggleLeftHidden: () => { toggled += 1 },
+      openPalette: noop,
+      openNewChat: noop,
+      openInbox: noop,
+      closeInbox: noop,
+      openSession: noop,
+    },
+  }))
+
+  try {
+    const pressToggle = () => {
+      const ev = new dom.window.KeyboardEvent('keydown', { code: 'KeyB', ctrlKey: true, bubbles: true, cancelable: true })
+      doc.body.dispatchEvent(ev)
+      return ev
+    }
+
+    // Over Inbox alone, shortcut toggles the sidebar.
+    const evInbox = pressToggle()
+    assert.equal(evInbox.defaultPrevented, true)
+    assert.equal(toggled, 1)
+
+    // With an unportaled dialog inside .bt-ib-pane, shortcut is blocked.
+    const nestedConfirm = doc.createElement('div')
+    nestedConfirm.setAttribute('aria-modal', 'true')
+    ibPane.appendChild(nestedConfirm)
+    const evNested = pressToggle()
+    assert.equal(evNested.defaultPrevented, false)
+    assert.equal(toggled, 1)
+    nestedConfirm.remove()
+
+    // With a standalone blocking modal, shortcut is blocked.
+    const otherModal = doc.createElement('div')
+    otherModal.setAttribute('aria-modal', 'true')
+    doc.body.appendChild(otherModal)
+    assert.equal(hasBlockingModal(doc), true, 'other active modal dialogs must still block sidebar shortcut')
+    const evOther = pressToggle()
+    assert.equal(evOther.defaultPrevented, false)
+    assert.equal(toggled, 1)
+    otherModal.setAttribute('data-leaving', 'true')
+    const evLeaving = pressToggle()
+    assert.equal(evLeaving.defaultPrevented, true)
+    assert.equal(toggled, 2)
+    otherModal.remove()
+  } finally {
+    harness.unmount()
+  }
 })
 
 test('SHELL_CSS keeps collapsed sidebar toggle clickable over Inbox aligned strictly to --bt-chrome-top', async () => {

@@ -67,6 +67,16 @@ export function isNavigationTargetReachable(entry, {
  * recorder owns interaction, so mouse side buttons must not switch chats behind it.
  * Inbox is a top-level full-pane view rather than a blocking modal, so it stays navigable.
  */
+export function hasBlockingModal(doc) {
+  if (!doc || typeof doc.querySelectorAll !== 'function') return false
+  for (const modal of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')) {
+    if (typeof modal.closest === 'function' && modal.closest('[data-leaving]')) continue
+    if (modal.classList?.contains('bt-ib-page')) continue
+    return true
+  }
+  return false
+}
+
 export function isSessionNavigationBlocked({
   ui = null,
   doc = typeof document === 'undefined' ? null : document,
@@ -87,16 +97,7 @@ export function isSessionNavigationBlocked({
   )) {
     return true
   }
-  if (doc && typeof doc.querySelectorAll === 'function') {
-    for (const modal of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')) {
-      if (typeof modal.closest === 'function' && modal.closest('[data-leaving]')) continue
-      if (modal.classList?.contains('bt-ib-page') || (typeof modal.closest === 'function' && modal.closest('.bt-ib-pane'))) {
-        continue
-      }
-      return true
-    }
-  }
-  return false
+  return hasBlockingModal(doc)
 }
 
 /**

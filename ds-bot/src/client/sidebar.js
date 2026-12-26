@@ -23,6 +23,7 @@ import { frameLayout, dragColumn, RAIL_WIDTH, FALLBACK_SIDEBAR_WIDTH, userSideba
 import { chatRoom, dshCollapsed, hasHostCollapsedReader } from './chat-room.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
+import { hasBlockingModal } from './session-history.js'
 import { LAYER } from './ui/layers.js'
 import { InboxEntry, waitLineOf, waitsOf } from './inbox-summary.js'
 import { awayText, minutesLabel, statusFacts, useMinuteNow, waitText } from './bot-status.js'
@@ -1600,7 +1601,7 @@ export function TeamSidebar(props) {
     const onKey = (event) => {
       if (event.defaultPrevented || event.isComposing || !pressesShellShortcut(event, 'sidebar.left.toggle')) return
       if (event.target instanceof Element && event.target.closest('.xterm')) return
-      if (document.querySelector('[aria-modal="true"]')) return
+      if (hasBlockingModal(document)) return
       event.preventDefault()
       event.stopPropagation()
       toggleRef.current()
