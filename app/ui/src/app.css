@@ -1278,7 +1278,7 @@ body[data-ds-dark-theme] .dsb-dsh-asst .md_markdown{color:color-mix(in srgb,var(
 
 /* Official DSH composer card inside Classic Agent sessions. */
 .dsb-classic-chat .dsb-composer-root{padding:0 calc(16px + env(safe-area-inset-right,0px)) 4px calc(16px + env(safe-area-inset-left,0px));--dsb-composer-w:min(780px,100%)}
-.dsb-classic-chat [data-bt-composer]{min-height:48px;padding:8px 10px;background:var(--dsb-dsh-composer);-webkit-backdrop-filter:none;backdrop-filter:none;border:.5px solid var(--dsb-dsh-composer-border);box-shadow:var(--dsb-dsh-composer-shadow)}
+.dsb-classic-chat [data-bt-composer]{min-height:48px;padding:8px 10px;border-radius:22px;background:var(--dsb-dsh-composer);-webkit-backdrop-filter:none;backdrop-filter:none;border:.5px solid var(--dsb-dsh-composer-border);box-shadow:var(--dsb-dsh-composer-shadow)}
 .dsb-classic-chat [data-bt-composer]:hover,.dsb-classic-chat [data-bt-composer]:focus-within{border-color:var(--bt-line-2)}
 .dsb-classic-chat .bt-plus{width:32px;height:32px}
 .dsb-classic-chat .dsb-composer-input textarea{padding:4px 0;box-sizing:border-box}
