@@ -2757,6 +2757,8 @@ var init_zh = __esm({
       "Your own themes stay.": "你自己的主题会保留。",
       // Own frontend conversation (app/ui)
       "Tool call": "工具调用",
+      "The outcome is unknown. Check the external service before retrying any write.": "调用结果未知。重试写入前，请先到外部服务确认。",
+      "Still waiting for a result. Check the external service before retrying any write.": "仍在等待结果。重试写入前，请先到外部服务确认。",
       "Result": "结果",
       "Conversation compacted": "对话已压缩",
       "{count} earlier messages compacted": "已压缩 {count} 条较早消息",
@@ -7323,6 +7325,8 @@ var init_ja = __esm({
       "Your own themes stay.": "自分のテーマは残ります。",
       // Own frontend conversation (app/ui)
       "Tool call": "ツール呼び出し",
+      "The outcome is unknown. Check the external service before retrying any write.": "結果は不明です。書き込みを再試行する前に、外部サービスで結果を確認してください。",
+      "Still waiting for a result. Check the external service before retrying any write.": "結果を待っています。書き込みを再試行する前に、外部サービスで結果を確認してください。",
       "Result": "結果",
       "Conversation compacted": "会話を圧縮しました",
       "{count} earlier messages compacted": "以前のメッセージ {count} 件を圧縮しました",
@@ -12108,6 +12112,8 @@ var init_ko = __esm({
       "Your own themes stay.": "내 테마는 남습니다.",
       // Own frontend conversation (app/ui)
       "Tool call": "도구 호출",
+      "The outcome is unknown. Check the external service before retrying any write.": "결과를 알 수 없습니다. 쓰기 작업을 다시 시도하기 전에 외부 서비스에서 확인하세요.",
+      "Still waiting for a result. Check the external service before retrying any write.": "아직 결과를 기다리고 있습니다. 쓰기 작업을 다시 시도하기 전에 외부 서비스에서 확인하세요.",
       "Result": "결과",
       "Conversation compacted": "대화가 압축되었습니다",
       "{count} earlier messages compacted": "이전 메시지 {count}개가 압축되었습니다",
@@ -16894,6 +16900,8 @@ var init_es = __esm({
       "Your own themes stay.": "Tus temas propios se conservan.",
       // Own frontend conversation (app/ui)
       "Tool call": "Llamada de herramienta",
+      "The outcome is unknown. Check the external service before retrying any write.": "Se desconoce el resultado. Comprueba el servicio externo antes de repetir una operación de escritura.",
+      "Still waiting for a result. Check the external service before retrying any write.": "Todavía se espera un resultado. Comprueba el servicio externo antes de repetir una operación de escritura.",
       "Result": "Resultado",
       "Conversation compacted": "Conversación compactada",
       "{count} earlier messages compacted": "{count} mensajes anteriores compactados",
@@ -21636,6 +21644,8 @@ var init_fr = __esm({
       "Your own themes stay.": "Vos thèmes à vous sont conservés.",
       // Own frontend conversation (app/ui)
       "Tool call": "Appel d'outil",
+      "The outcome is unknown. Check the external service before retrying any write.": "Le résultat est inconnu. Vérifiez le service externe avant de réessayer une opération d’écriture.",
+      "Still waiting for a result. Check the external service before retrying any write.": "Le résultat est toujours en attente. Vérifiez le service externe avant de réessayer une opération d’écriture.",
       "Result": "Résultat",
       "Conversation compacted": "Conversation compactée",
       "{count} earlier messages compacted": "{count} messages précédents compactés",
@@ -26421,6 +26431,8 @@ var init_de = __esm({
       "Your own themes stay.": "Deine eigenen Designs bleiben erhalten.",
       // Own frontend conversation (app/ui)
       "Tool call": "Werkzeugaufruf",
+      "The outcome is unknown. Check the external service before retrying any write.": "Das Ergebnis ist unbekannt. Prüfe den externen Dienst, bevor du einen Schreibvorgang wiederholst.",
+      "Still waiting for a result. Check the external service before retrying any write.": "Das Ergebnis steht noch aus. Prüfe den externen Dienst, bevor du einen Schreibvorgang wiederholst.",
       "Result": "Ergebnis",
       "Conversation compacted": "Unterhaltung komprimiert",
       "{count} earlier messages compacted": "{count} frühere Nachrichten komprimiert",
@@ -81424,6 +81436,8 @@ var GRP_OK = /^(?:Created group|Updated|Nothing changed in|Deleted|Posted in) "(
 var REQ_ID_TAIL = /\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i;
 var isCua = (n) => n === "cua" || n === "cua_run_code" || n?.startsWith("cua_driver_native__") === true;
 var isDone = (c) => c?.kind === "tool-result" || c?.phase === "result";
+var isMcpToolCall = (block) => toolName(block)?.startsWith("mcp__") === true;
+var isInterruptedMcpCall = (block) => isDone(block) && isMcpToolCall(block) && ["interrupted", "ABORTED", "TOOL_OUTCOME_UNKNOWN"].includes(block.error?.code);
 var hasGap = (a, b2, g) => Number.isFinite(a) && Number.isFinite(b2) && b2 - a >= g;
 var unseenAt = (v, ts) => typeof v?.seen === "number" && Number.isFinite(ts) && ts > v.seen && ts <= v.entered;
 var rowTime = (r) => Number.isFinite(r?.time) ? r.time : r?.reply?.time;
@@ -81458,7 +81472,7 @@ function isEventOnlyTool(block, roster, sid, turn) {
   let vis = 0;
   for (const c of walkCalls(block)) {
     const n = toolName(c);
-    if (CARD_TOOLS.has(n) || isCua(n)) return false;
+    if (CARD_TOOLS.has(n) || isCua(n) || isInterruptedMcpCall(c)) return false;
     if (!EVENT_TOOLS.has(n)) {
       if (!isDone(c)) return false;
       continue;
@@ -81489,7 +81503,7 @@ function isInvisible(r, classic, showThinking) {
   if (!classic && (r.kind === "compaction" || r.kind === "context")) return true;
   if (!classic && r.kind === "tool" && !walkCalls(r.block).some((c) => {
     const n = toolName(c);
-    return EVENT_TOOLS.has(n) || CARD_TOOLS.has(n) || isCua(n);
+    return EVENT_TOOLS.has(n) || CARD_TOOLS.has(n) || isCua(n) || isInterruptedMcpCall(c);
   })) return r.block?.kind === "tool-result";
   return r.kind === "assistant" && (r.texts?.length ?? 0) === 0 && (r.images?.length ?? 0) === 0 && !(showThinking && ((r.activity?.length ?? 0) > 0 || r.reasoning !== ""));
 }

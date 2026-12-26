@@ -19,7 +19,7 @@ import { BotMark } from '../../../ds-bot/src/client/mark.js'
 import { noHover, noteScrollTop } from '../../../ds-bot/src/client/motion.js'
 import { botReactionIdentity } from '../../../ds-bot/src/client/reaction-key.js'
 import { ReplyGuide } from '../../../ds-bot/src/client/reading.js'
-import { addPage, applyFrame, emptyLog, pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
+import { addPage, applyFrame, emptyLog, isInterruptedMcpCall, isMcpToolCall, pageBefore, walkCalls, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { messageAnchor, sessionEventMessageId } from '../../../ds-bot/src/client/message-jump.js'
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
 import { clockLabel, contentText, normalizeFileLinks, toolArgs, toolName } from '../../../ds-bot/src/client/text.js'
@@ -58,6 +58,7 @@ function useUiLanguage() {
 }
 import { buildImageUrl, computeImageCacheBudgetBytes, createImageCache, decodeBase64ToBytes, previewImageCache } from './image-cache.js'
 import { GenericToolCard, ToolCallCard } from './tool-card.js'
+import { McpToolWait } from './mcp-tool-wait.js'
 
 export { TurnProcessBar, computeImageCacheBudgetBytes, createImageCache, decodeBase64ToBytes }
 
@@ -1360,27 +1361,12 @@ const AssistantRow = memo(function AssistantRow({
 // Bot-level tools whose `ToolCell` draws `CellEmpty` until their `tool-result` settles.
 const SETTLED_ONLY_BOT_TOOLS = new Set('create_bot update_bot create_group update_group delete_group post_to_group ask_user_question read_group_chat bot_remember remember bot_forget forget'.split(' '))
 
-// Returns true if the tool call tree (root or any nested PTC sub-call) contains a
-// Bot-level tool rendered by DS Bot's `ToolCell`.
-const walkCallTree = (root) => {
-  if (!root || typeof root !== 'object') return []
-  const out = []
-  const seen = new Set()
-  const stack = Array.isArray(root.computerGroup) ? [...root.computerGroup].reverse() : [root]
-  while (stack.length > 0) {
-    const cur = stack.pop()
-    if (!cur || typeof cur !== 'object' || seen.has(cur.callId ?? cur)) continue
-    seen.add(cur.callId ?? cur)
-    out.push(cur)
-    if (Array.isArray(cur.subCalls)) for (let i = cur.subCalls.length - 1; i >= 0; i -= 1) stack.push(cur.subCalls[i])
-  }
-  return out
-}
-// 0 = no Bot tool, 1 = computer-use calls only, 2 = includes another Bot-drawn tool.
+// 0 = silent, 1 = computer-use calls only, 2 = includes another visible tool or notice.
 function classifyToolTree(block) {
   if (!block || typeof isBotTool !== 'function') return 0
   let kind = 0
-  for (const cur of walkCallTree(block)) {
+  for (const cur of walkCalls(block)) {
+    if (isInterruptedMcpCall(cur)) return 2
     const name = toolName(cur)
     if (name !== '' && isBotTool(name)) {
       if (name === 'cua' || name === 'cua_run_code' || name.startsWith('cua_driver_native__')) kind = 1
@@ -1453,7 +1439,8 @@ function isSettledToolVisible(cur, name, ctx) {
 function hasBotToolInTree(block, visibleOnly = false, ctx = null) {
   if (!visibleOnly) return classifyToolTree(block) > 0
   if (!block || typeof isBotTool !== 'function') return false
-  for (const cur of walkCallTree(block)) {
+  for (const cur of walkCalls(block)) {
+    if (isInterruptedMcpCall(cur)) return true
     const name = toolName(cur)
     if (name !== '' && isBotTool(name)) {
       if (!SETTLED_ONLY_BOT_TOOLS.has(name)) return true
@@ -1503,9 +1490,8 @@ const SessionToolRow = memo(function SessionToolRow({
     () => ({ useWork, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer }),
     [useWork, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer],
   )
-  // Bot DM mode delegates the full call tree (including PTC sub-calls) to DS Bot's
-  // `ToolCell`, matching plugin mode: only Bot-level cards/events draw while non-Bot
-  // and MCP tools stay quiet in the transcript and report running phrases via live notes.
+  // ToolCell keeps ordinary tools in the activity line. Slow or interrupted MCP
+  // calls also need a notice in the transcript, including inside run_code.
   if (!classic) {
     const callId = row.block?.callId || row.callId || ''
     return h('div', {
@@ -1529,7 +1515,9 @@ const SessionToolRow = memo(function SessionToolRow({
       useBrowserPages,
       useComputer,
       actions,
-    }))
+    }), walkCalls(row.block).filter(isMcpToolCall).map(block => h(McpToolWait, {
+      key: block.callId, block, sessionId, botId: bot?.id, turn: block.turn ?? row.turn, useWork,
+    })))
   }
 
   const renderToolFallback = (ownerProps) => {
@@ -1574,6 +1562,7 @@ const SessionToolRow = memo(function SessionToolRow({
     feed,
     readOnly,
     hooks: toolHooks,
+    useWork,
     subagentCatalog,
     onOpenSubagent,
     registry,
@@ -1671,8 +1660,7 @@ function renderTranscriptRows(props) {
     if (row.kind === 'compaction' && !classic) return []
     if (row.kind === 'context' && !classic) return []
 
-    // Bot DM mode hides settled non-Bot/MCP tools completely and keeps running ones silent
-    // (mounted only so `ToolCell` can report live activity phrases via `useLiveNote`).
+    // Keep running tools mounted for live activity and the MCP wait timer.
     let silentTool = false
     if (row.kind === 'tool' && !classic) {
       if (!hasBotToolInTree(row.block)) {
