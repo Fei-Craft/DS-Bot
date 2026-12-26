@@ -794,15 +794,33 @@ test('all reachable sidebar body motions stay inside tile and row highlights acr
     }
   }
   const verticalHopClips = new Set(['hop', 'hopHappy', 'attention', 'call'])
+  const bodyChannels = ['x', 'y', 'yaw', 'pitch', 'roll', 'sq', 'scale']
+  const pickerRigs = PICKER_SHAPES.map(id => ({ id, rig: rigFor(id, SHAPES[id]), scratch: {} }))
   for (const clip of stateClips) {
-    for (const id of PICKER_SHAPES) {
-      const rig = rigFor(id, SHAPES[id])
-      const baseState = (clip === 'attention' || clip === 'call') ? 'alert' : 'idle'
-      const actor = new Avatar({ seed: 7, size: 60, live: true, tier: 'lively', state: baseState })
-      actor.play(clip)
-      for (let step = 0; step < 90; step += 1) {
-        actor.tick(1 / 30)
-        const shapes = shapesOf(rig, actor.frame)
+    const baseState = (clip === 'attention' || clip === 'call') ? 'alert' : 'idle'
+    const actor = new Avatar({ seed: 7, size: 60, live: true, tier: 'lively', state: baseState })
+    const played = actor.play(clip)
+    const frames = []
+    const seenPoses = new Set()
+    for (let step = 0; step < 90; step += 1) {
+      actor.tick(1 / 30)
+      const f = actor.frame
+      const poseKey = `${f.x},${f.y},${f.yaw},${f.pitch},${f.roll},${f.sq},${f.scale}`
+      if (!seenPoses.has(poseKey)) {
+        seenPoses.add(poseKey)
+        frames.push({ ...f, closed: [...f.closed] })
+      }
+      // Once the clip has finished and body springs are cleanly back at rest,
+      // remaining steps only repeat settled frames (or trigger other clips already in stateClips).
+      const settled = !actor.clips.includes(played)
+        && !actor.clips.some(play => !play.blink)
+        && bodyChannels.every(ch => Math.abs(actor.springs[ch].x - actor.springs[ch].target) <= 1e-3 && Math.abs(actor.springs[ch].v) <= 1e-3)
+      if (settled) break
+    }
+    assert.ok(frames.length > 0, `${clip} produced frames`)
+    for (const { id, rig, scratch } of pickerRigs) {
+      for (const frame of frames) {
+        const shapes = shapesOf(rig, frame, scratch)
         for (const pts of shapes.body) {
           for (let i = 0; i < pts.length; i += 2) {
             const x = pts[i], y = pts[i + 1]

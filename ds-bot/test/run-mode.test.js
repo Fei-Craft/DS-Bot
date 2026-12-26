@@ -637,6 +637,7 @@ const message = (id, text, source = { kind: 'user' }) => ({ id, role: 'user', co
 
 function adapterFor(t, records = {}) {
   const engines = []
+  const ownedCwds = []
   const adapter = new LocalAgentAdapter({
     rt: { warn: () => {} },
     customAgents: () => [{ id: 'fake', name: 'Fake', command: 'x', args: [] }],
@@ -650,11 +651,23 @@ function adapterFor(t, records = {}) {
     record: sessionId => records[sessionId],
     saveRecord: (sessionId, record) => { records[sessionId] = record },
     presetFor: () => 'workspace-write',
-    cwdFor: async () => mkdtempSync(join(tmpdir(), 'dsb-cwd-')),
+    cwdFor: async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'dsb-cwd-'))
+      ownedCwds.push(dir)
+      return dir
+    },
     probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
     toolsFor: () => [],
   })
-  t.after(() => adapter.dispose())
+  t.after(async () => {
+    try {
+      await adapter.dispose()
+    } finally {
+      for (const dir of ownedCwds.splice(0)) {
+        try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }) } catch {}
+      }
+    }
+  })
   return { adapter, engines, records }
 }
 const send = async (adapter, sessionId, messages, extra = {}) => {

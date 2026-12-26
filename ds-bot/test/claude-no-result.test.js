@@ -1,4 +1,4 @@
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -10,7 +10,17 @@ import { ClaudeEngine } from '../src/host/local-agents/claude.js'
 
 const user = (id, text) => ({ id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } })
 
+const trackedCwdDirs = new Set()
+const rmTempDir = (dir) => {
+  try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }) } catch {}
+  trackedCwdDirs.delete(dir)
+}
+after(() => {
+  for (const dir of trackedCwdDirs) rmTempDir(dir)
+})
+
 function makeClaudeAdapter({ records = {}, claude, claudeArgs = [], claudeOpts = {} } = {}) {
+  const ownedCwds = []
   const adapter = new LocalAgentAdapter({
     rt: { warn: () => {} },
     customAgents: () => [],
@@ -24,10 +34,23 @@ function makeClaudeAdapter({ records = {}, claude, claudeArgs = [], claudeOpts =
     saveRecord: (sessionId, record) => { records[sessionId] = record },
     presetFor: () => 'workspace-write',
     reviewFor: () => false,
-    cwdFor: async () => mkdtempSync(join(tmpdir(), 'dsb-cwd-')),
+    cwdFor: async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'dsb-cwd-'))
+      trackedCwdDirs.add(dir)
+      ownedCwds.push(dir)
+      return dir
+    },
     probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
     toolsFor: () => [],
   })
+  const origDispose = adapter.dispose.bind(adapter)
+  adapter.dispose = async (...disposeArgs) => {
+    try {
+      return await origDispose(...disposeArgs)
+    } finally {
+      for (const dir of ownedCwds.splice(0)) rmTempDir(dir)
+    }
+  }
   return adapter
 }
 

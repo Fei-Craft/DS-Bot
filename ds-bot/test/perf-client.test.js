@@ -37,16 +37,30 @@ function makeStorage() {
   }
 }
 
+const clientBundleCache = new Map()
+
+// Cache only the immutable esbuild JS string by entry; every call to loadClientModule()
+// evaluates it in a fresh vm context with isolated module/exports/React state.
+function getClientBundle(entry) {
+  let pending = clientBundleCache.get(entry)
+  if (!pending) {
+    pending = build({
+      entryPoints: [fileURLToPath(new URL(`../src/client/${entry}`, import.meta.url))],
+      bundle: true,
+      format: 'cjs',
+      platform: 'node',
+      write: false,
+      logLevel: 'silent',
+      external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+    }).then(({ outputFiles }) => outputFiles[0].text)
+    pending.catch(() => { clientBundleCache.delete(entry) })
+    clientBundleCache.set(entry, pending)
+  }
+  return pending
+}
+
 async function loadClientModule(entry, extraGlobals = {}, reactOverrides = {}) {
-  const bundled = await build({
-    entryPoints: [fileURLToPath(new URL(`../src/client/${entry}`, import.meta.url))],
-    bundle: true,
-    format: 'cjs',
-    platform: 'node',
-    write: false,
-    logLevel: 'silent',
-    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
-  })
+  const code = await getClientBundle(entry)
   const mod = { exports: {} }
   const states = []
   const refs = []
@@ -138,7 +152,7 @@ async function loadClientModule(entry, extraGlobals = {}, reactOverrides = {}) {
     },
   }
   Object.defineProperties(vmSandbox, Object.getOwnPropertyDescriptors(extraGlobals))
-  runInNewContext(bundled.outputFiles[0].text, vmSandbox)
+  runInNewContext(code, vmSandbox)
   return {
     exports: mod.exports,
     states,
