@@ -5230,6 +5230,7 @@ export function install(rt) {
   // and its groups. A deleted Bot's archive lists them itself.
   const sessionsOf = bot => [...new Set([bot.id, ...(bot.sessionIds ?? [
     rt.chatOf(bot.id), ...(bot.segments ?? []).map(segment => segment.sessionId),
+    ...(bot.retiredChatSessions ?? []),
     ...openSessions(bot), ...retiredTaskSessionIds(bot), ...rt.groupSessionsOf(bot.id),
     ...coordSessionsOf(bot.id),
   ])])]

@@ -1003,6 +1003,16 @@ var init_zh = __esm({
       "A copy with the same job and model, and fresh memory.": "复制分工和模型，记忆从零开始。",
       "Delete {name}?": "删除 {name}？",
       "Delete Bot": "删除 Bot",
+      "Clear chat history": "清空聊天记录",
+      "Clear chat history?": "清空聊天记录？",
+      "This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.": "这会永久删除此聊天中的所有消息，包括更早的段落、工具调用和附件。此操作无法撤销。",
+      "Also clear long-term memory": "同时清空长期记忆",
+      "Also delete this Bot's saved notes and long-term memory.": "同时删除该 Bot 保存的笔记和长期记忆。",
+      "Clearing…": "正在清空…",
+      "This chat is already being cleared": "这个聊天正在清空",
+      "This chat changed while it was being cleared. Try again.": "清空时聊天发生了变化，请重试。",
+      "This conversation is already moving to a new part": "这个对话正在换到新的一段",
+      "DS Bot is read-only in this window": "当前窗口为只读",
       "Click again to delete. Its chats are archived.": "再点一次删除，它的对话会归档。",
       "{names} will have no admin.": "{names} 将没有管理员。",
       "Pick a model and {name} can start.": "选好模型，{name} 就能开始工作。",
@@ -5446,6 +5456,16 @@ var init_ja = __esm({
       "A copy with the same job and model, and fresh memory.": "役割とモデルを引き継ぎ、メモリを初期化したコピーを作成します。",
       "Delete {name}?": "{name} を削除しますか？",
       "Delete Bot": "Bot を削除",
+      "Clear chat history": "チャット履歴を消去",
+      "Clear chat history?": "チャット履歴を消去しますか？",
+      "This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.": "このチャットのすべてのメッセージ（以前のパート、ツール呼び出し、添付ファイルを含む）が完全に削除されます。元に戻すことはできません。",
+      "Also clear long-term memory": "長期記憶も消去",
+      "Also delete this Bot's saved notes and long-term memory.": "この Bot の保存済みメモと長期記憶も削除します。",
+      "Clearing…": "消去中…",
+      "This chat is already being cleared": "このチャットはすでに消去中です",
+      "This chat changed while it was being cleared. Try again.": "消去中にチャットが変更されました。もう一度お試しください。",
+      "This conversation is already moving to a new part": "この会話はすでに新しいパートへ移動中です",
+      "DS Bot is read-only in this window": "このウィンドウは読み取り専用です",
       "Click again to delete. Its chats are archived.": "もう一度クリックすると削除します。チャット履歴はアーカイブされます。",
       "{names} will have no admin.": "{names} の管理者がいなくなります。",
       "Pick a model and {name} can start.": "モデルを選択すると {name} が稼働できるようになります。",
@@ -10198,6 +10218,16 @@ var init_ko = __esm({
       "A copy with the same job and model, and fresh memory.": "동일한 역할과 모델을 가지며 메모리는 초기화된 사본을 만듭니다.",
       "Delete {name}?": "{name}을(를) 삭제하시겠습니까?",
       "Delete Bot": "Bot 삭제",
+      "Clear chat history": "채팅 기록 지우기",
+      "Clear chat history?": "채팅 기록을 지울까요?",
+      "This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.": "이 채팅의 모든 메시지(이전 단계, 도구 호출, 첨부 파일 포함)가 영구적으로 삭제됩니다. 되돌릴 수 없습니다.",
+      "Also clear long-term memory": "장기 기억도 지우기",
+      "Also delete this Bot's saved notes and long-term memory.": "이 Bot이 저장한 메모와 장기 기억도 삭제합니다.",
+      "Clearing…": "지우는 중…",
+      "This chat is already being cleared": "이 채팅은 이미 지우는 중입니다",
+      "This chat changed while it was being cleared. Try again.": "지우는 중에 채팅이 변경되었습니다. 다시 시도하세요.",
+      "This conversation is already moving to a new part": "이 대화는 이미 새 단계로 이동 중입니다",
+      "DS Bot is read-only in this window": "이 창은 읽기 전용입니다",
       "Click again to delete. Its chats are archived.": "삭제하려면 한 번 더 클릭하세요. 대화 내역은 보관됩니다.",
       "{names} will have no admin.": "{names}에 관리자가 없어집니다.",
       "Pick a model and {name} can start.": "모델을 선택하면 {name}이(가) 작업을 시작할 수 있습니다.",
@@ -14984,6 +15014,16 @@ var init_es = __esm({
       "A copy with the same job and model, and fresh memory.": "Una copia con la misma función y modelo, y la memoria limpia.",
       "Delete {name}?": "¿Eliminar a {name}?",
       "Delete Bot": "Eliminar Bot",
+      "Clear chat history": "Borrar historial del chat",
+      "Clear chat history?": "¿Borrar el historial del chat?",
+      "This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.": "Esto borra permanentemente todos los mensajes de este chat, incluidas las partes anteriores, llamadas a herramientas y adjuntos. No se puede deshacer.",
+      "Also clear long-term memory": "Borrar también la memoria a largo plazo",
+      "Also delete this Bot's saved notes and long-term memory.": "También elimina las notas guardadas y la memoria a largo plazo de este Bot.",
+      "Clearing…": "Borrando…",
+      "This chat is already being cleared": "Este chat ya se está borrando",
+      "This chat changed while it was being cleared. Try again.": "El chat cambió mientras se borraba. Inténtalo de nuevo.",
+      "This conversation is already moving to a new part": "Esta conversación ya se está moviendo a una nueva parte",
+      "DS Bot is read-only in this window": "Esta ventana es de solo lectura",
       "Click again to delete. Its chats are archived.": "Haz clic de nuevo para eliminar. Sus chats se archivarán.",
       "{names} will have no admin.": "Sin administrador: {names}.",
       "Pick a model and {name} can start.": "Elige un modelo y {name} podrá empezar.",
@@ -19759,6 +19799,16 @@ var init_fr = __esm({
       "A copy with the same job and model, and fresh memory.": "Crée une copie avec le même rôle et le même modèle, mais une mémoire vierge.",
       "Delete {name}?": "Supprimer {name} ?",
       "Delete Bot": "Supprimer le Bot",
+      "Clear chat history": "Effacer l’historique du chat",
+      "Clear chat history?": "Effacer l’historique du chat ?",
+      "This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.": "Cela supprime définitivement tous les messages de ce chat, y compris les parties précédentes, les appels d’outils et les pièces jointes. Action irréversible.",
+      "Also clear long-term memory": "Effacer aussi la mémoire à long terme",
+      "Also delete this Bot's saved notes and long-term memory.": "Supprime aussi les notes enregistrées et la mémoire à long terme de ce Bot.",
+      "Clearing…": "Effacement…",
+      "This chat is already being cleared": "Ce chat est déjà en cours d’effacement",
+      "This chat changed while it was being cleared. Try again.": "Le chat a changé pendant l’effacement. Réessayez.",
+      "This conversation is already moving to a new part": "Cette conversation est déjà en cours de déplacement vers une nouvelle partie",
+      "DS Bot is read-only in this window": "Cette fenêtre est en lecture seule",
       "Click again to delete. Its chats are archived.": "Cliquez à nouveau pour supprimer. Ses discussions seront archivées.",
       "{names} will have no admin.": "Sans admin ensuite : {names}.",
       "Pick a model and {name} can start.": "Choisissez un modèle pour que {name} puisse commencer.",
@@ -24511,6 +24561,16 @@ var init_de = __esm({
       "A copy with the same job and model, and fresh memory.": "Eine Kopie mit derselben Aufgabe und demselben Modell, aber leerem Gedächtnis.",
       "Delete {name}?": "{name} löschen?",
       "Delete Bot": "Bot löschen",
+      "Clear chat history": "Chatverlauf löschen",
+      "Clear chat history?": "Chatverlauf löschen?",
+      "This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.": "Dadurch werden alle Nachrichten in diesem Chat dauerhaft gelöscht, einschließlich früherer Teile, Tool-Aufrufe und Anhänge. Dies kann nicht rückgängig gemacht werden.",
+      "Also clear long-term memory": "Auch Langzeitgedächtnis löschen",
+      "Also delete this Bot's saved notes and long-term memory.": "Löscht auch die gespeicherten Notizen und das Langzeitgedächtnis dieses Bots.",
+      "Clearing…": "Wird gelöscht…",
+      "This chat is already being cleared": "Dieser Chat wird bereits gelöscht",
+      "This chat changed while it was being cleared. Try again.": "Der Chat hat sich beim Löschen geändert. Versuche es erneut.",
+      "This conversation is already moving to a new part": "Dieses Gespräch wechselt bereits zu einem neuen Teil",
+      "DS Bot is read-only in this window": "Dieses Fenster ist schreibgeschützt",
       "Click again to delete. Its chats are archived.": "Zum Löschen erneut klicken. Seine Chats werden archiviert.",
       "{names} will have no admin.": "Danach ohne Admin: {names}.",
       "Pick a model and {name} can start.": "Wähle ein Modell, damit {name} starten kann.",
@@ -41582,6 +41642,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     setTeamWorkspace: (path2) => after(call2("team-workspace", { path: path2 })),
     deleteBot: (id) => after(call2("delete-bot", { id })),
+    clearBotHistory: (botId, options) => after(call2("clear-bot-history", { botId, ...options?.clearMemory === true ? { clearMemory: true } : {} })),
     releasePrivate: (id) => after(call2("private-release", { id })),
     duplicateBot: (id) => after(call2("duplicate-bot", { id })),
     setPrefs: (prefs) => after(call2("set-prefs", prefs)),
@@ -77979,6 +78040,65 @@ function deleteConsequences(bot, roster) {
   if (orphaned.length === 0) return [];
   return [t("{names} will have no admin.", { names: orphaned.map((room2) => room2.name).join(", ") })];
 }
+function ClearHistoryDialog({ open, bot, actions, onClose }) {
+  const [busy, setBusy] = (0, import_react61.useState)(false);
+  const [clearMemory, setClearMemory] = (0, import_react61.useState)(false);
+  const [error, setError] = (0, import_react61.useState)("");
+  (0, import_react61.useEffect)(() => {
+    if (!open) return;
+    setBusy(false);
+    setClearMemory(false);
+    setError("");
+  }, [open]);
+  const close = () => {
+    if (!busy) onClose?.();
+  };
+  const confirm = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await actions.clearBotHistory(bot.id, { clearMemory });
+      setBusy(false);
+      onClose?.();
+      actions.closeSettings?.();
+      actions.openSession?.(result?.sessionId ?? bot.id);
+    } catch (failure) {
+      setBusy(false);
+      setError(hostText(failure?.message ?? String(failure)));
+    }
+  };
+  return (0, import_react61.createElement)(
+    Dialog,
+    {
+      open,
+      variant: "confirm",
+      portal: true,
+      title: t("Clear chat history?"),
+      onClose: close,
+      busy,
+      footer: [
+        (0, import_react61.createElement)("button", { key: "cancel", type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: close }, t("Cancel")),
+        (0, import_react61.createElement)("button", { key: "confirm", type: "button", className: "bt-soft bt-soft-sm bt-danger-btn", disabled: busy, onClick: () => {
+          void confirm();
+        } }, busy ? t("Clearing…") : t("Clear chat history"))
+      ]
+    },
+    (0, import_react61.createElement)(
+      "div",
+      { style: { padding: "10px 16px 0", display: "flex", flexDirection: "column", gap: 12 } },
+      (0, import_react61.createElement)("p", { style: { margin: 0 } }, t("This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.")),
+      (0, import_react61.createElement)(SwitchRow, {
+        label: t("Also clear long-term memory"),
+        hint: t("Also delete this Bot's saved notes and long-term memory."),
+        on: clearMemory,
+        disabled: busy,
+        onChange: setClearMemory
+      }),
+      error !== "" ? (0, import_react61.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, error) : null
+    )
+  );
+}
 function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
   const readOnly = Boolean(roster?.readOnly);
   const [editing, setEditing] = (0, import_react61.useState)(false);
@@ -77987,6 +78107,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions);
   const [savingPreset, setSavingPreset] = (0, import_react61.useState)(false);
   const [savingCodeMode, setSavingCodeMode] = (0, import_react61.useState)(false);
+  const [clearOpen, setClearOpen] = (0, import_react61.useState)(false);
   const closeEditor = (0, import_react61.useCallback)(() => setEditing(false), []);
   (0, import_react61.useEffect)(() => {
     if (!confirming) return void 0;
@@ -78178,6 +78299,14 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
         (0, import_react61.createElement)("span", { className: "bt-set-copy" }, (0, import_react61.createElement)("span", { className: "bt-bs-label" }, t("Duplicate")), (0, import_react61.createElement)("span", { className: "bt-set-hint" }, t("A copy with the same job and model, and fresh memory."))),
         (0, import_react61.createElement)("span", { className: "bt-chevron" }, (0, import_react61.createElement)(ChevronRightIcon))
       ),
+      (0, import_react61.createElement)(
+        "button",
+        { type: "button", className: "bt-set-row bt-bs-row bt-bs-danger", disabled: readOnly, onClick: () => {
+          if (!readOnly) setClearOpen(true);
+        } },
+        (0, import_react61.createElement)("span", { className: "bt-set-copy" }, (0, import_react61.createElement)("span", { className: "bt-bs-label" }, t("Clear chat history"))),
+        (0, import_react61.createElement)("span", { className: "bt-chevron" }, (0, import_react61.createElement)(ChevronRightIcon))
+      ),
       isMainBot2 ? null : (0, import_react61.createElement)(
         "button",
         { type: "button", className: "bt-set-row bt-bs-row bt-bs-danger", disabled: readOnly, "data-confirm": confirming || void 0, onClick: remove },
@@ -78189,7 +78318,8 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
         ),
         (0, import_react61.createElement)("span", { className: "bt-chevron" }, (0, import_react61.createElement)(ChevronRightIcon))
       )
-    )
+    ),
+    (0, import_react61.createElement)(ClearHistoryDialog, { open: clearOpen, bot, actions, onClose: () => setClearOpen(false) })
   );
 }
 var BOT_SETTINGS_CSS = `

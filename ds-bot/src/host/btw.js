@@ -517,8 +517,25 @@ export function install(rt) {
     if (cardsDir !== undefined && writes()) await rm(join(cardsDir, botId), { recursive: true, force: true }).catch(error => rt.warn('ds-bot: btw cards of %s not removed: %s', botId, error))
   }
 
+  // Clears the cards kept for every part of a Bot whose chat history is being cleared.
+  async function clearBotChatCards(botId) {
+    await deleting.catch(() => {})
+    const prefix = `${botId}/`
+    const pending = []
+    for (const [key, job] of reading) if (key.startsWith(prefix)) pending.push(job)
+    await Promise.allSettled(pending)
+    cards.delete(botId)
+    const histPrefix = `${botId}\0`
+    for (const key of historicalParts) if (key.startsWith(histPrefix)) historicalParts.delete(key)
+    await writing.catch(() => {})
+    if (cardsDir !== undefined && writes()) {
+      await rm(join(cardsDir, botId), { recursive: true, force: true })
+        .catch(error => rt.warn('ds-bot: btw cards of %s not removed: %s', botId, error))
+    }
+  }
+
   // Channel can be installed without the roster (the thinking route test).
   const offBotDelete = rt.onBotDelete?.(dropBot)
 
-  Object.assign(rt, { btwDelete, btwDispose, btwView, btwPartCards: readPart, btwCachedParts: () => [...cards.values()].reduce((sum, map) => sum + map.size, 0) })
+  Object.assign(rt, { btwDelete, btwDispose, btwView, btwPartCards: readPart, btwCachedParts: () => [...cards.values()].reduce((sum, map) => sum + map.size, 0), clearBotChatCards })
 }

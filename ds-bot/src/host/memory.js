@@ -1706,9 +1706,9 @@ export function install(rt) {
   }
 
   // A deleted Bot's memory moves to the archive, whole.
-  function archiveBotMemory(botId) {
+  function archiveBotMemory(botId, { sessions: extraSessions = [] } = {}) {
     const bot = rt.botOf(botId)
-    const sessions = [botId, rt.chatOf(botId), ...(bot?.segments ?? []).map(segment => segment.sessionId), ...(bot?.tasks ?? []).map(task => task.sessionId), ...openSessions(bot), ...rt.groupSessionsOf(botId)].filter(Boolean)
+    const sessions = [botId, rt.chatOf(botId), ...(bot?.segments ?? []).map(segment => segment.sessionId), ...(bot?.tasks ?? []).map(task => task.sessionId), ...openSessions(bot), ...rt.groupSessionsOf(botId), ...extraSessions].filter(Boolean)
     for (const sessionId of sessions) renewMemory(sessionId)
     forgetBotReview?.(sessions)
     forgetTidyScope?.(scopeKey(ownScope(botId)))
@@ -4036,6 +4036,7 @@ export function install(rt) {
     const { page, hasMore, undone } = await settled(async () => {
       const keys = new Set(Object.values(panel.scopes).map(scopeKey))
       const seenUndone = new Set()
+      const archivedAt = new Map()
       const collected = []
       let order = 0
       const streams = (await journalPathsOfAsync(panel)).map(path => ({ iter: reverseJournalChunksAsync(path), done: false, minTime: undefined }))
@@ -4078,8 +4079,15 @@ export function install(rt) {
             const time = String(row.time ?? '')
             if (time !== '' && (chunkMin === undefined || time < chunkMin)) chunkMin = time
             if (!keys.has(row.scope)) continue
+            if (row.op === 'archive') {
+              const prior = archivedAt.get(row.scope)
+              if (prior === undefined || cmpTime(time, prior) > 0) archivedAt.set(row.scope, time)
+              continue
+            }
             if (typeof row.restored === 'string') seenUndone.add(row.restored)
             if (row.op === 'add' || row.op === 'remove' || row.op === 'replace') {
+              const cutoff = archivedAt.get(row.scope)
+              if (cutoff !== undefined && cmpTime(time, cutoff) <= 0) continue
               collected.push({ row, order: order++ })
               dirty = true
             }
@@ -4136,11 +4144,12 @@ export function install(rt) {
       const row = rows.find(record => record.id === id)
       if (row === undefined) throw new Error('That change is not in the change log of this memory.')
       if (rows.some(record => record.restored === id)) throw new Error('That change is already restored.')
+      const archived = rows.find(record => record.op === 'archive' && record.scope === row.scope && cmpTime(String(record.time ?? ''), String(row.time ?? '')) >= 0)
+      if (archived !== undefined) throw new Error('An archived memory cannot be restored from the change log.')
       const scope = journalScope(row.scope)
       if (scope === undefined || !flatFile(row.file)) {
         throw new Error('That change is not a change that can be restored.')
       }
-      if (row.op === 'archive') throw new Error('An archived memory cannot be restored from the change log.')
       if (row.op !== 'add' && row.op !== 'remove' && row.op !== 'replace') {
         throw new Error('That change is not a change that can be restored.')
       }
