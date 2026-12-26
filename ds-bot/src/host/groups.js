@@ -4690,6 +4690,7 @@ export function install(rt) {
       room.sessions ??= {}
       const known = room.sessions[member.id]
       if (known !== undefined) {
+        await rt.retryModel?.(member.id, known)
         await rt.ensureCapabilities(known)
         return isGone() ? undefined : { id: known, brief: undefined }
       }
@@ -4717,17 +4718,24 @@ export function install(rt) {
       if (room.sessions?.[member.id] !== undefined) {
         await archiveUnused()
         const existing = room.sessions[member.id]
+        await rt.retryModel?.(member.id, existing)
         await rt.ensureCapabilities(existing)
         return isGone() ? undefined : { id: existing, brief: undefined }
       }
       const hadAnchoredSeen = Number.isInteger(room.seen?.[member.id]) || Number.isInteger(room.cleanFloor?.[member.id])
+      const initialModel = member.model
+      const initialEffort = member.effort
+      let initialModelFailed = false
       try {
         const ref = await rt.desiredModel(member)
         if (ref !== undefined) {
           const modelScope = await rt.sessionModelScope?.(id, { cwd: dir }, ref) ?? { cwd: dir }
           const effort = await rt.desiredEffort(member, ref, modelScope)
           await rt.selectSessionModel(id, { ...splitRef(ref), ...(effort === undefined ? {} : { reasoningEffort: effort }) }, { modelScope })
-            .catch(error => rt.warn('ds-bot: model for %s in %s not applied: %s', member.name, room.name, error))
+            .catch(error => {
+              initialModelFailed = true
+              rt.warn('ds-bot: model for %s in %s not applied: %s', member.name, room.name, error)
+            })
         }
         await rt.applyPermission(member, id, room)
           .catch(error => rt.warn('ds-bot: permission for %s in %s not applied: %s', member.name, room.name, error))
@@ -4742,6 +4750,7 @@ export function install(rt) {
       if (room.sessions?.[member.id] !== undefined) {
         await archiveUnused()
         const existing = room.sessions[member.id]
+        await rt.retryModel?.(member.id, existing)
         await rt.ensureCapabilities(existing)
         return isGone() ? undefined : { id: existing, brief: undefined }
       }
@@ -4775,6 +4784,14 @@ export function install(rt) {
         throw saveError
       }
       createdNewSession = true
+      const modelDrifted = member.model !== initialModel || member.effort !== initialEffort
+      if (initialModelFailed || modelDrifted) {
+        rt.noteSessionModelRetry?.(member.id, id, true)
+      }
+      if (modelDrifted) {
+        await rt.retryModel?.(member.id, id)
+        if (isGone()) return undefined
+      }
       await rt.resolveAgent(id)
         .catch(error => rt.warn('ds-bot: scoped tools for %s in %s not applied: %s', member.name, room.name, error))
       await rt.ensureCapabilities(id)
@@ -6398,6 +6415,8 @@ export function install(rt) {
     if (retryingRoomSessions.has(sessionId) || !canRetry()) return
     retryingRoomSessions.add(sessionId)
     try {
+      await rt.retryModel?.(member.id, sessionId)
+      if (!canRetry()) return
       const blockedCode = member.blocked?.roomId === room.id && member.blocked?.sessionId === sessionId
         ? member.blocked.code
         : member.failures?.[sessionId]?.code

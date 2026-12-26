@@ -73,6 +73,10 @@ function fixture(t, {
   onConstruct,
   noHello,
 } = {}) {
+  // The connector's timers are unref'd and nothing here opens a real socket, so without this
+  // Node 22 ends the run while a send still waits for its rate-limit window.
+  const alive = setInterval(() => {}, 1000)
+  t.after(() => clearInterval(alive))
   const sockets = []
   const attempts = []
   const restLog = []
