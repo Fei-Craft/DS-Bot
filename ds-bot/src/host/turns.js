@@ -15,6 +15,7 @@ import { localTeamCall } from './local-agents/engines.js'
 import { reminderText } from './schedules.js'
 import { usageChunk } from './usage.js'
 import { httpStatusOfError, INPUT_CONTENT_BLOCKED, isOverloadFailure, normalizeFailureCode, providerRetryAfterMsOf, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
+import { dotPathForToolName } from './code-mode/sdk-gen.js'
 import { ensureSessionInboxFlushed, markSessionInboxDirty, serviceOf } from './services.js'
 
 // Failures only the user can fix: a key, a sign-in, a balance. They block the Bot
@@ -518,7 +519,7 @@ export function install(rt) {
     if (cur?.turn === undefined) return false
     if (cur.turn !== captured.turn) return false
     if (captured.since !== undefined && cur.since !== undefined && cur.since !== captured.since) return false
-    if ((sessionTurnGen.get(id) ?? 0) > captured.turnGen) return false
+    if ((sessionTurnGen.get(id) ?? 0) !== captured.turnGen) return false
     return true
   }
   const recordTurn = (id, turn) => {
@@ -1384,7 +1385,7 @@ export function install(rt) {
     return false
   }
 
-  const recordCreateSessionResult = (parentSessionId, parentEntry, { callId, name, args, rawResultValue, content, isError, parentCallId, rootCallId }) => {
+  const recordCreateSessionResult = (parentSessionId, parentEntry, { callId, name, args, rawResultValue, content, isError, parentCallId, rootCallId, allowActiveFallback = true }) => {
     if (!isCreateSessionTool(name)) return
     const pendingMap = pendingCreateSessionCalls.get(parentSessionId)
     const pending = callId !== undefined ? pendingMap?.get(callId) : undefined
@@ -1434,7 +1435,7 @@ export function install(rt) {
       : lookupPtcCallWorkOwner(parentSessionId, parentCallId, rootCallId)
     const workId = ptcOwner !== undefined
       ? ptcOwner.workId
-      : (pending?.workId ?? existingSynthetic?.workId ?? resolveActiveWorkId(parentSessionId, parentEntry))
+      : (pending?.workId ?? existingSynthetic?.workId ?? (allowActiveFallback ? resolveActiveWorkId(parentSessionId, parentEntry) : undefined))
     if (typeof workId === 'string' && workId !== '' && !workId.startsWith('fg:') && isTerminalTrackedWork(workId)) {
       if (typeof childSessionId === 'string' && childSessionId !== '') {
         suppressDispatchedChild(parentSessionId, childSessionId)
@@ -3679,17 +3680,31 @@ export function install(rt) {
     const childMessage = typeof childEntry === 'string' ? childEntry : (childEntry?.message ?? '')
     const childTool = typeof childEntry === 'string' ? '' : (childEntry?.tool ?? '')
     const raw = rawContentText(content).trim().replace(/^error:\s*/i, '')
-    // `@deepseek-ai/dsh-tool-executor-ptc` formats program failures as:
-    // `code run failed (<kind>): <failureText>[\nCaptured output:...][\nFile sandbox:...]`
+    // Support both legacy `@deepseek-ai/dsh-tool-executor-ptc`:
+    //   `code run failed (<kind>): <failureText>[\nCaptured output:...][\nFile sandbox:...]`
+    // and v0.5.0 `CodeModeExecutor`:
+    //   `[<printed blocks>\n\n][Script failed · ...]\n\nError: <failureText>`
+    let failure
+    let isCodeModeV3 = false
     const match = /^code run failed \(([^)]+)\):\s*([\s\S]*)$/i.exec(raw)
-    if (!match) return false
-    const kind = match[1].toLowerCase()
-    if (kind !== 'exception' && kind !== 'error') return false
+    if (match) {
+      const kind = match[1].toLowerCase()
+      if (kind !== 'exception' && kind !== 'error') return false
+      failure = match[2]
+    } else {
+      // Match the LAST `[Script failed · ...]\n\nError: ` footer so printed output
+      // before the real closing line cannot disguise an independent script error.
+      const v3Re = /(?:^|\n)\[Script failed · [^\n]*\]\n+Error:\s*/g
+      let lastMatch = null
+      for (let m; (m = v3Re.exec(raw)) !== null;) lastMatch = m
+      if (!lastMatch) return false
+      isCodeModeV3 = true
+      failure = raw.slice(lastMatch.index + lastMatch[0].length)
+    }
     // Strip captured logs, sandbox footers, and code-mode middle truncation markers
     // (`\n[code-mode: <N> characters omitted...]`) so a caught refusal printed to stdout
     // cannot disguise an independent error, while genuine `maxResultChars` head prefixes
     // remain recognizable.
-    let failure = match[2]
     const codeModeCapIdx = failure.indexOf('\n[code-mode: ')
     const cappedByCodeMode = codeModeCapIdx !== -1 && /characters omitted/.test(failure.slice(codeModeCapIdx))
     if (cappedByCodeMode) failure = failure.slice(0, codeModeCapIdx)
@@ -3700,33 +3715,34 @@ export function install(rt) {
     failure = failure.trim()
     if (failure === '') return false
     // Extract the error headline: terminal line for Python tracebacks, or everything
-    // before the first JS stack frame (`\n    at ...`).
+    // before the first JS stack frame (`\n    at ...`) or Code Mode statement context (`\n  at: ...`).
     let headline
     if (/^Traceback \(most recent call last\):/i.test(failure)) {
       const lines = failure.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
       headline = lines.at(-1) ?? ''
     } else {
-      const stackIdx = failure.search(/\r?\n\s+at\s+/)
+      const stackIdx = failure.search(/\r?\n\s+(?:at(?::|\s+)|after\s+)/)
       headline = (stackIdx === -1 ? failure : failure.slice(0, stackIdx)).replace(/\s+/g, ' ').trim()
     }
     if (headline === '') return false
     const probe = childMessage.slice(0, 80)
     const matchesToolCallBody = (body) => {
-      if (body === '') return false
-      if (probe === '' || body.startsWith(probe) || body.includes(probe)) return true
+      const cleaned = body.replace(/^error:\s*/i, '').trim()
+      if (cleaned === '') return false
+      if (probe === '' || cleaned.startsWith(probe) || cleaned.includes(probe)) return true
       if (!cappedByCodeMode) return false
-      if (childMessage.startsWith(body)) return true
-      const colonIdx = body.indexOf(':')
+      if (childMessage.startsWith(cleaned)) return true
+      const colonIdx = cleaned.indexOf(':')
       if (colonIdx !== -1) {
-        const prefix = body.slice(0, colonIdx).trim()
-        const afterColon = body.slice(colonIdx + 1).trim()
+        const prefix = cleaned.slice(0, colonIdx).trim()
+        const afterColon = cleaned.slice(colonIdx + 1).trim().replace(/^error:\s*/i, '').trim()
         if (afterColon !== '') return childMessage.startsWith(afterColon)
         return childTool !== '' && (prefix === childTool || prefix.endsWith(`"${childTool}" failed`) || prefix.endsWith(childTool))
       }
       // Cut off before the colon inside a very long tool name.
       if (childTool !== '') {
-        if (`${childTool}: ${childMessage}`.startsWith(body)) return true
-        if (`tool "${childTool}" failed: ${childMessage}`.startsWith(body)) return true
+        if (`${childTool}: ${childMessage}`.startsWith(cleaned)) return true
+        if (`tool "${childTool}" failed: ${childMessage}`.startsWith(cleaned)) return true
       }
       return false
     }
@@ -3734,10 +3750,27 @@ export function install(rt) {
     if (toolCallErr) {
       return matchesToolCallBody(toolCallErr[1].trim())
     }
-    // Without a `ToolCallError:` wrapper, only accept a bare echo whose headline starts
-    // with the child refusal message itself (rejecting ReferenceError/TypeError/etc.).
-    if (probe !== '' && headline.startsWith(probe)) return true
-    if (cappedByCodeMode && probe !== '' && childMessage.startsWith(headline)) return true
+    if (isCodeModeV3) {
+      // v0.5.0 QuickJS sandbox wraps nested tool errors as `tools.<dotPath>: <errText>`.
+      const v3ToolErr = /^tools\.[-A-Za-z0-9_.$]+:\s*([\s\S]*)$/.exec(headline)
+      if (v3ToolErr) {
+        const body = v3ToolErr[1].trim().replace(/^error:\s*/i, '').trim()
+        if (body !== '' && (probe === '' || body.startsWith(probe) || (cappedByCodeMode && childMessage.startsWith(body)))) {
+          return true
+        }
+        return false
+      }
+      // Cut off before the colon inside a very long `tools.<dotPath>` name.
+      if (cappedByCodeMode && /^tools\.[-A-Za-z0-9_.$]+$/.test(headline) && childTool !== '') {
+        const expectedPrefix = `tools.${dotPathForToolName(childTool)}`
+        if (expectedPrefix.startsWith(headline)) return true
+      }
+    }
+    // Without a `ToolCallError:` / `tools.<path>:` wrapper, only accept a bare echo whose headline
+    // starts with the child refusal message itself (rejecting ReferenceError/TypeError/etc.).
+    const bareHeadline = headline.replace(/^error:\s*/i, '').trim()
+    if (probe !== '' && bareHeadline.startsWith(probe)) return true
+    if (cappedByCodeMode && probe !== '' && childMessage.startsWith(bareHeadline)) return true
     return false
   }
   // One concise line describing why a tool call errored: the durable error info's
@@ -4154,6 +4187,65 @@ export function install(rt) {
     rt.touchRoomTurn?.(id)
   })
 
+  const trackPtcDispatchStartWork = (id, entry, data, time, { allowActiveFallback = true, originTurn } = {}) => {
+    const subCallId = data?.subCallId
+    if (subCallId === undefined) return
+    const name = String(data?.name ?? '')
+    const parentCallId = data?.parentCallId
+    const rootCallId = data?.rootCallId
+    const ptcOwner = lookupPtcCallWorkOwner(id, parentCallId, rootCallId)
+    if (PROGRAM_TOOLS.has(name)) {
+      rememberPtcCallWorkOwner(id, subCallId, ptcOwner ?? (allowActiveFallback
+        ? { workId: resolveActiveWorkId(id, entry), parentTurn: entry?.turn ?? originTurn }
+        : { workId: undefined, parentTurn: originTurn }))
+    } else if (isCreateSessionTool(name)) {
+      let map = pendingCreateSessionCalls.get(id)
+      if (map === undefined) pendingCreateSessionCalls.set(id, map = new Map())
+      map.set(subCallId, {
+        name,
+        args: safeParseJsonObject(data?.arguments ?? '{}'),
+        workId: ptcOwner !== undefined ? ptcOwner.workId : (allowActiveFallback ? resolveActiveWorkId(id, entry) : undefined),
+        ownerKnown: ptcOwner !== undefined || !allowActiveFallback,
+        parentTurn: ptcOwner?.parentTurn ?? (allowActiveFallback ? entry?.turn : originTurn),
+        since: time ?? Date.now(),
+      })
+    } else if (isCloseSessionTool(name)) {
+      let map = pendingCloseSessionCalls.get(id)
+      if (map === undefined) pendingCloseSessionCalls.set(id, map = new Map())
+      map.set(subCallId, { name, args: safeParseJsonObject(data?.arguments ?? '{}') })
+    }
+  }
+
+  const trackPtcDispatchEndWork = (id, entry, data, metaName, { allowActiveFallback = true } = {}) => {
+    const subCallId = data?.subCallId
+    const ptcToolName = metaName
+      ?? (typeof data?.name === 'string' ? data.name : undefined)
+      ?? pendingCreateSessionCalls.get(id)?.get(subCallId)?.name
+      ?? pendingCloseSessionCalls.get(id)?.get(subCallId)?.name
+    if (ptcToolName === undefined) return
+    const ptcIsError = data?.isError === true || data?.ok === false || data?.error !== undefined
+    if (isCreateSessionTool(ptcToolName)) {
+      recordCreateSessionResult(id, entry, {
+        callId: subCallId,
+        name: ptcToolName,
+        args: data?.arguments === undefined ? undefined : safeParseJsonObject(data.arguments),
+        content: data?.content,
+        isError: ptcIsError,
+        parentCallId: data?.parentCallId,
+        rootCallId: data?.rootCallId,
+        allowActiveFallback,
+      })
+    } else if (isCloseSessionTool(ptcToolName)) {
+      recordCloseSessionResult(id, {
+        callId: subCallId,
+        name: ptcToolName,
+        args: data?.arguments === undefined ? undefined : safeParseJsonObject(data.arguments),
+        content: data?.content,
+        isError: ptcIsError,
+      })
+    }
+  }
+
   ctx.on('session/event', (session, event) => {
     const id = session?.id
     if (id === undefined) return
@@ -4258,28 +4350,7 @@ export function install(rt) {
         if (USER_UI_TOOLS.has(name)) entry.uiToolCount = (entry.uiToolCount ?? 0) + 1
         if (subCallId !== undefined) {
           guardOf(id).pendingArgs.set(subCallId, { name, sig: callSignatureOf(name, rawArgs) })
-          const ptcOwner = lookupPtcCallWorkOwner(id, parentCallId, rootCallId)
-          if (PROGRAM_TOOLS.has(name)) {
-            rememberPtcCallWorkOwner(id, subCallId, ptcOwner ?? {
-              workId: resolveActiveWorkId(id, entry),
-              parentTurn: entry.turn,
-            })
-          } else if (isCreateSessionTool(name)) {
-            let map = pendingCreateSessionCalls.get(id)
-            if (map === undefined) pendingCreateSessionCalls.set(id, map = new Map())
-            map.set(subCallId, {
-              name,
-              args: safeParseJsonObject(event.data?.arguments ?? rawArgs),
-              workId: ptcOwner !== undefined ? ptcOwner.workId : resolveActiveWorkId(id, entry),
-              ownerKnown: ptcOwner !== undefined,
-              parentTurn: ptcOwner?.parentTurn ?? entry.turn,
-              since: event.time ?? Date.now(),
-            })
-          } else if (isCloseSessionTool(name)) {
-            let map = pendingCloseSessionCalls.get(id)
-            if (map === undefined) pendingCloseSessionCalls.set(id, map = new Map())
-            map.set(subCallId, { name, args: safeParseJsonObject(event.data?.arguments ?? rawArgs) })
-          }
+          trackPtcDispatchStartWork(id, entry, event.data, event.time)
         }
         if (isWorkTool(name) && rt.groupOwners.has(id)) rt.touchRoomWorkGrace?.(id, name)
         break
@@ -4333,30 +4404,7 @@ export function install(rt) {
             if (taskOwner?.roomId !== undefined) rt.markRoomReportsWorked?.(taskOwner.roomId, taskOwner.botId)
           }
         }
-        const ptcToolName = meta?.name
-          ?? (typeof event.data?.name === 'string' ? event.data.name : undefined)
-          ?? pendingCreateSessionCalls.get(id)?.get(subCallId)?.name
-          ?? pendingCloseSessionCalls.get(id)?.get(subCallId)?.name
-        if (ptcToolName !== undefined) {
-          const ptcIsError = event.data?.isError === true || event.data?.ok === false || event.data?.error !== undefined
-          if (isCreateSessionTool(ptcToolName)) {
-            recordCreateSessionResult(id, entry, {
-              callId: subCallId,
-              name: ptcToolName,
-              content: event.data?.content,
-              isError: ptcIsError,
-              parentCallId: event.data?.parentCallId,
-              rootCallId: event.data?.rootCallId,
-            })
-          } else if (isCloseSessionTool(ptcToolName)) {
-            recordCloseSessionResult(id, {
-              callId: subCallId,
-              name: ptcToolName,
-              content: event.data?.content,
-              isError: ptcIsError,
-            })
-          }
-        }
+        trackPtcDispatchEndWork(id, entry, event.data, meta?.name)
         break
       }
       case 'tool/result': {
@@ -5899,6 +5947,38 @@ export function install(rt) {
     }
   })
 
+  // Observe non-persisted in-process PTC dispatches from background `run_code` scripts
+  // whose originating turn/step already closed, so `#W` work ownership of `create_session`
+  // and `close_session` is preserved without writing out-of-turn events to the v4 log.
+  ctx.on('ds-bot/ptc-dispatch', (payload) => {
+    if (!payload || typeof payload !== 'object') return
+    const id = payload.sessionId
+    if (typeof id !== 'string' || id === '' || (!rt.isBotSession(id) && !rt.roomOf(id))) return
+    const data = payload.data
+    if (!data || typeof data !== 'object') return
+    const entry = live.get(id)
+    const originTurn = payload.originTurn
+    const turnMismatch = originTurn !== undefined && entry?.turn !== originTurn
+    const effectiveEntry = turnMismatch ? undefined : entry
+    if (payload.type === 'tool/ptc-dispatch-start') {
+      trackPtcDispatchStartWork(id, effectiveEntry, data, payload.time, {
+        allowActiveFallback: !turnMismatch,
+        originTurn,
+      })
+      return
+    }
+    if (payload.type === 'tool/ptc-dispatch') {
+      const subCallId = data.subCallId
+      if (!turnMismatch && entry !== undefined && subCallId !== undefined) endCall(id, entry, subCallId)
+      const guard = runawayGuards.get(id)
+      const meta = subCallId !== undefined ? guard?.pendingArgs.get(subCallId) : undefined
+      if (meta !== undefined) guard.pendingArgs.delete(subCallId)
+      trackPtcDispatchEndWork(id, effectiveEntry, data, meta?.name, {
+        allowActiveFallback: !turnMismatch,
+      })
+    }
+  })
+
   ctx.on('subagent/start', function (info) {
     const id = carrierKeyOf(this)?.session?.id
     const entry = id === undefined ? undefined : live.get(id)
@@ -5921,6 +6001,8 @@ export function install(rt) {
         rawResultValue: result?.value,
         content: result?.content,
         isError: result?.isError === true,
+        parentCallId: exec?.parent,
+        rootCallId: exec?.rootCallId,
       })
       return
     }
@@ -5992,6 +6074,7 @@ export function install(rt) {
     if (entry !== undefined) entry.pendingSuppressedDispatchedReceipt = false
     if (entry !== undefined && entry.turn === undefined && entry.carry === undefined && entry.pending === undefined && entry.pendingUserInput !== true) live.delete(sessionId)
     latestTurns.delete(sessionId)
+    sessionTurnGen.delete(sessionId)
     dropLostUserPrompt(sessionId)
     lastRoomStreamTouch.delete(sessionId)
     stoppedSubagentParents.delete(sessionId)
