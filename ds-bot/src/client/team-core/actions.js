@@ -1506,23 +1506,45 @@ export function startComputerBridge({
 
   if (typeof appComputer.idleSeconds === 'function') {
     let idleTimer = 0
-    const pushIdle = () => {
-      if (stopped) return
+    let idleSeq = 0
+    const shouldSampleIdle = () => {
+      if (stopped) return false
       const current = roster.getSnapshot()
-      if (current.computer?.enabled !== true) return
-      if (!needsIdleSample(computer.getSnapshot(), current.computer)) return
+      return current.computer?.enabled === true
+        && needsIdleSample(computer.getSnapshot(), current.computer)
+    }
+    const pushIdle = () => {
+      if (!shouldSampleIdle()) return
+      const seq = ++idleSeq
       void Promise.resolve(appComputer.idleSeconds()).then((idle) => {
-        if (!stopped && Number.isFinite(idle)) call('computer-user-active', { idleSeconds: idle }).catch(() => {})
+        if (seq !== idleSeq || !shouldSampleIdle() || !Number.isFinite(idle)) return
+        call('computer-user-active', { idleSeconds: idle }).catch(() => {})
       }).catch(() => {})
     }
     const syncIdle = () => {
-      const enabled = roster.getSnapshot().computer?.enabled === true
-      if (enabled && !idleTimer) idleTimer = setInterval(pushIdle, 2000)
-      else if (!enabled && idleTimer) { clearInterval(idleTimer); idleTimer = 0 }
+      if (stopped) return
+      const shouldSample = shouldSampleIdle()
+      if (shouldSample && !idleTimer) {
+        idleTimer = setInterval(pushIdle, 2000)
+        pushIdle()
+      } else if (!shouldSample && idleTimer) {
+        idleSeq += 1
+        clearInterval(idleTimer)
+        idleTimer = 0
+      }
     }
     syncIdle()
     const offIdleRoster = roster.subscribe(syncIdle)
-    cleanups.push(() => { offIdleRoster(); if (idleTimer) clearInterval(idleTimer) })
+    const offIdleComputer = computer.subscribe(syncIdle)
+    cleanups.push(() => {
+      offIdleRoster()
+      offIdleComputer()
+      idleSeq += 1
+      if (idleTimer) {
+        clearInterval(idleTimer)
+        idleTimer = 0
+      }
+    })
   }
 
   if (typeof appComputer.onComputerAction === 'function') {
