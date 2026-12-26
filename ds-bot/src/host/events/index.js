@@ -1288,8 +1288,8 @@ export function install(rt) {
   }
 
   // What is set to wake a Bot in its chat, by name. `fails`: why it cannot at the moment. One
-  // that was switched off is left out.
-  const watchesFor = botId => router.listWatches({ targetKey: `bot:${botId}` }).filter(watch => watch.status !== 'disabled' && watch.status !== 'completed').map((watch) => {
+  // that was switched off, or only tells the user or waits for the next turn, is left out.
+  const watchesFor = botId => router.listWatches({ targetKey: `bot:${botId}` }).filter(watch => watch.mode === 'wake' && watch.status !== 'disabled' && watch.status !== 'completed').map((watch) => {
     const fails = watch.status === 'active' ? (watch.kind === 'mail' ? probes.mailBlocked(watch) : undefined) : headOf(watch.lastError || watch.pauseReason || watch.status, 140)
     return { name: `${watch.name} (${watch.kind})`, ...(fails === undefined ? {} : { fails }) }
   })

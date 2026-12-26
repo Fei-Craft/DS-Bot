@@ -511,6 +511,7 @@ export function install(rt) {
           text: textFor(bot, back, look, turn.at),
           ...(note === undefined ? {} : { note }),
           ...(back?.forDuty === true ? { forDuty: true } : {}),
+          ...(back?.onBehalf === undefined ? {} : { onBehalf: back.onBehalf }),
           ...(imOrigin === undefined ? {} : { imOrigin }),
           // Waking the Bot can take a while: asked again right before the message goes in.
           shouldEnqueue: () => {
@@ -659,7 +660,7 @@ export function install(rt) {
         const imOrigin = rt.captureImOrigin?.(id)
         // `by`: what it is set for. That stays the same when the chat moves on in the middle.
         const by = asked ?? rt.live?.get(id)?.info?.exchangeId
-        pace.next = { at, for: about, setAt: now, ...(typeof by === 'string' ? { by } : {}), ...(askedByOwn(id) ? { forDuty: true } : {}), ...(imOrigin === undefined ? {} : { imOrigin }) }
+        pace.next = { at, for: about, setAt: now, ...(typeof by === 'string' ? { by } : {}), ...givenBy(id), ...(imOrigin === undefined ? {} : { imOrigin }) }
       }
       await rt.save()
       const longer = wait > wanted * MINUTE
@@ -685,6 +686,7 @@ export function install(rt) {
     timer.unref?.()
     const offBotDelete = rt.onBotDelete?.((botId) => {
       talkedAt.delete(botId)
+      for (const kept of [endedAt, givenIn, changedIn, openedFor]) kept.delete(rt.chatOf(botId))
     })
     return () => {
       stopped = true

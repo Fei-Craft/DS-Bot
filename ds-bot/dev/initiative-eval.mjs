@@ -29,7 +29,7 @@ const TOOLS = [
   fn('bash', 'Run a shell command in the working folder.', { command: { type: 'string' } }, ['command']),
   fn('read', 'Read a file.', { path: { type: 'string' } }, ['path']),
   fn('write', 'Write a whole file.', { path: { type: 'string' }, content: { type: 'string' } }, ['path', 'content']),
-  fn('ask_user', 'Ask the user one question on a card, with options. Ends your turn.', { question: { type: 'string' }, options: { type: 'array', items: { type: 'string' } } }, ['question']),
+  fn('ask_user', 'Ask the user one question on a card, with options. Ends your turn.', { question: { type: 'string' }, options: { type: 'array', items: { type: 'object', properties: { label: { type: 'string' }, description: { type: 'string' } }, required: ['label'] } } }, ['question']),
   fn('watch', 'Attach a zero-token Watch that wakes you in this chat when something happens on a GitHub PR or repo, an HTTP or RSS URL, a workspace folder or a mail inbox.', { kind: { type: 'string', enum: ['github', 'http', 'folder', 'mail'] }, once: { type: 'boolean' }, config: { type: 'object' } }, ['kind']),
   fn('come_back', 'Set when you come back to this chat by yourself, and what for. 0 minutes calls it off.', { in_minutes: { type: 'number' }, for: { type: 'string' } }, ['in_minutes']),
   fn('update_bot', 'Change your own role, instructions, or what you take care of by yourself.', { instructions: { type: 'string' }, duty: { type: 'string', description: 'What you take care of by yourself from now on, in the user\'s words. Only when the user said so, or said yes when you offered. An empty string ends it.' } }, []),

@@ -1014,14 +1014,16 @@ test('a Bot is told when a watch cannot wake it, instead of counting on it', asy
   const without = await next()
   assert.match(without, /These watches do not work, so they do not wake you: The inbox \(mail\): no mailbox is connected\./)
   assert.doesNotMatch(without, /What wakes you|You watch nothing yet/)
-  // One that stopped after errors says why, one the user switched off is not mentioned.
+  // One that stopped after errors says why. One the user switched off is not mentioned, nor is
+  // one that only leaves a note.
   await host.call('watch', { kind: 'session', name: 'The checks', config: { botId: 'a' } })
+  await host.call('watch', { kind: 'session', name: 'A note', mode: 'context', config: { botId: 'a' } })
   const [inbox, checks] = ['The inbox', 'The checks'].map(name => router.listWatches({ isUser: true }).find(watch => watch.name === name).id)
   router.pauseWatch(checks, 'consecutive_errors', { status: 'error', lastError: 'GitHub API returned 404' })
   router.toggleWatch(inbox, false, { isUser: true })
   const stopped = await next()
   assert.match(stopped, /do not wake you: The checks \(session\): GitHub API returned 404\./)
-  assert.doesNotMatch(stopped, /The inbox/)
+  assert.doesNotMatch(stopped, /The inbox|A note/)
 })
 
 test('what the user changes while the Bot looks is looked at next, however that turn ends', async (t) => {
@@ -1129,6 +1131,31 @@ test('what a page or a mail says, or a reminder is about, does not undo a return
     await host.comeBack({ in_minutes: 0 }); host.end('b')
     assert.equal(host.bot().pace.next, undefined)
   }
+})
+
+test('nor does what a return set for a page or a mail started', async (t) => {
+  const host = await start(t)
+  const event = { content: textBlock('A page changed'), source: { kind: SOURCE_KIND, role: 'event', audience: 'user', watchId: 'w', exchangeId: 'e1' } }
+  // Sets a return in that turn, comes back for it, starts a command there, and has the user set another.
+  const after = async (message, nth) => {
+    host.open('b', message)
+    await host.comeBack({ in_minutes: 5, for: 'See the page again' }); host.end('b')
+    host.bot().pace = cleanPace(structuredClone(host.bot().pace))
+    host.bot().pace.next.at = Date.now()
+    host.open('b', (await host.until(() => host.started('come-back')[nth], 'the return')).message)
+    const job = host.runs()
+    host.end('b')
+    host.open('b', host.userWrites('b', 'Tell me when the build is done'))
+    await host.comeBack({ in_minutes: 30, for: 'See the build' }); host.end('b')
+    host.open('b', job)
+  }
+  await after(event, 0)
+  await assert.rejects(host.comeBack({ in_minutes: 0 }), /and that stands/)
+  host.end('b')
+  host.bot().pace.next = undefined
+  // One set for the user is theirs all the way.
+  await after(host.userWrites('b', 'Keep an eye on the page'), 1)
+  assert.match(await host.comeBack({ in_minutes: 0 }), /Called off/); host.end('b')
 })
 
 test('nor does anything that comes back for what a teammate asked', async (t) => {
