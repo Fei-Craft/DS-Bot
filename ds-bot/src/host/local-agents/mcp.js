@@ -239,6 +239,7 @@ export class LoopbackMcp {
     this.admissionClosedReason = undefined
     this.lastAdmissionCloseReason = undefined
     this.lastServedToolSig = undefined
+    this.servedMetaTools = false
     this.server = createServer((request, response) => void this.serve(request, response).catch(() => {
       try {
         if (!response.headersSent && !response.destroyed) response.writeHead(500)
@@ -342,6 +343,7 @@ export class LoopbackMcp {
     this.admissionClosedReason = undefined
     this.lastAdmissionCloseReason = undefined
     this.detached = false
+    this.servedMetaTools = false
     this.tools = tools
     this.onCall = onCall
     this.onToolsListed = onToolsListed
@@ -355,6 +357,7 @@ export class LoopbackMcp {
     if (this.closed) return
     this.closed = true
     this.detached = false
+    this.servedMetaTools = false
     this.bindingEpoch += 1
     this.admissionEpoch += 1
     this.admissionClosedReason = undefined
@@ -505,7 +508,8 @@ export class LoopbackMcp {
   }
 
   // Tool names currently exposed by this loopback server (live team tools plus
-  // progressive-disclosure meta tools when the schema budget defers entries).
+  // progressive-disclosure meta tools when the schema budget defers entries or
+  // tools/list previously advertised them).
   exposedToolNames() {
     if (this.closed) return new Set()
     const listed = this.liveTools()
@@ -513,9 +517,11 @@ export class LoopbackMcp {
     for (const tool of listed) {
       if (typeof tool?.name === 'string' && tool.name !== '') names.add(tool.name)
     }
-    if (this.schemaBudget !== undefined && names.size > 0) {
-      const { deferred } = packMcpTools(listed, { schemaBudget: this.schemaBudget, coreTools: this.coreTools })
-      if (deferred.length > 0) {
+    if (this.schemaBudget !== undefined) {
+      const deferred = names.size > 0
+        ? packMcpTools(listed, { schemaBudget: this.schemaBudget, coreTools: this.coreTools }).deferred
+        : []
+      if (deferred.length > 0 || this.servedMetaTools) {
         names.add(META_LIST_TOOLS)
         names.add(META_CALL_TOOL)
       }
@@ -634,7 +640,8 @@ export class LoopbackMcp {
         const listed = this.liveTools()
         this.lastServedToolSig = toolSignature(listed)
         this.onToolsListed?.(listed)
-        const { tools } = packMcpTools(listed, { schemaBudget: this.schemaBudget, coreTools: this.coreTools })
+        const { tools, deferred } = packMcpTools(listed, { schemaBudget: this.schemaBudget, coreTools: this.coreTools })
+        this.servedMetaTools = deferred.length > 0
         return { jsonrpc: '2.0', id, result: { tools } }
       }
       default:

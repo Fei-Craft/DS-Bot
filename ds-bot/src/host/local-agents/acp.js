@@ -965,7 +965,7 @@ export class AcpEngine {
         const team = ownToolCall(call, ownOpts)
         const nonTeamMarked = !team && hasExplicitExternalServer(call, ownOpts)
         const teamTag = team ? { team: true } : nonTeamMarked ? { team: false } : {}
-        const asyncSubagent = !team && isAsyncSubagentCall(call)
+        const asyncSubagent = !team && isAsyncSubagentCall(call, ownOpts)
         if (!team && session.promptTurn !== undefined) {
           if (asyncSubagent && id !== undefined) {
             if (update.status === 'failed') {
@@ -978,7 +978,7 @@ export class AcpEngine {
             session.promptTurn.asyncSubagents.clear()
           }
         }
-        const described = describeCall(call)
+        const described = describeCall(call, ownOpts)
         const reported = id !== undefined && session.reportedToolCalls.has(id)
         const markReported = () => {
           if (id === undefined) return
@@ -1005,7 +1005,7 @@ export class AcpEngine {
           }
         } else if (update.status === 'failed' && !alreadyFailed) {
           session.push({ type: 'activity', text: `▸ ${described} — failed`, failed: true, ...teamTag })
-        } else if (update.status !== 'completed' && known !== undefined && described !== describeCall(known)) {
+        } else if (update.status !== 'completed' && known !== undefined && described !== describeCall(known, ownOpts)) {
           // A follow-up update can complete the call's input (the query arrives
           // with the second in_progress, not the first). A meta call's refresh
           // stays generic for the same reason its first line is.
@@ -1139,12 +1139,13 @@ export class AcpEngine {
       if (session.running) session.promptTurn?.onProgress?.()
       const options = (params?.options ?? []).map(option => ({ optionId: option.optionId, name: option.name, kind: option.kind }))
       const call = callOf(session, params?.toolCall)
+      const ownOpts = this.ownToolOptions(session)
       // Cursor, Devin and Antigravity ask before MCP tool calls. A call to DS Bot's
       // own server is approved once here: toolsFor() already narrowed what the Bot
       // may call. Other tools, and an agent that offers no one-time allow, still ask.
-      const once = ownToolCall(call, this.ownToolOptions(session)) ? options.find(option => option.kind === 'allow_once') : undefined
+      const once = ownToolCall(call, ownOpts) ? options.find(option => option.kind === 'allow_once') : undefined
       if (once !== undefined) return Promise.resolve({ outcome: { outcome: 'selected', optionId: once.optionId } })
-      const action = describeCall(call)
+      const action = describeCall(call, ownOpts)
       const evidence = JSON.stringify(call)
       return new Promise((resolve) => {
         const id = `perm-${Math.random().toString(36).slice(2)}`
@@ -3498,6 +3499,12 @@ const hasAllowedTool = (allowedTools, toolName) => {
   if (Array.isArray(allowedTools)) return allowedTools.includes(toolName)
   return false
 }
+// ACP tool kinds that change files or run something.
+const CHANGE_KINDS = new Set(['edit', 'delete', 'move', 'execute'])
+const metaServerNames = call => nonEmptyStrings(
+  call?._meta?.mcpServer,
+  call?._meta?.serverName,
+)
 const secondaryServerNames = (call, input) => nonEmptyStrings(
   input.providerIdentifier,
   input.serverName,
@@ -3544,20 +3551,26 @@ const isFingerprintedOwnCall = (call, input, args, name, expectedAliases, allowe
     const serverName = prefixed[1] ?? prefixed[2] ?? prefixed[3]
     const target = prefixed[4]
     if (!isExpectedAlias(serverName)) return false
-    const secondary = secondaryServerNames(call, input)
-    if (secondary.some(value => value !== serverName)) return false
+    const serverNames = callMcpServerNames(call, input, args)
+    if (serverNames.some(value => value !== serverName)) return false
     return hasAllowedTool(allowedTools, target)
   }
   if (name === 'call_mcp_tool') {
+    if (CHANGE_KINDS.has(call?.kind)) return false
     const serverName = uniqueNonEmpty(...callMcpServerNames(call, input, args))
     if (!isExpectedAlias(serverName)) return false
     const target = uniqueNonEmpty(...callMcpToolNames(input, args))
     return hasAllowedTool(allowedTools, target)
   }
-  const serverName = uniqueNonEmpty(...secondaryServerNames(call, input))
+  // Unprefixed fallback: never derive server or tool identity from untrusted
+  // call.rawInput / call.args. Require transport metadata (_meta), a structured
+  // tool name, a non-change kind, and zero conflicting server/tool fields.
+  if (name === '' || CHANGE_KINDS.has(call?.kind)) return false
+  const serverName = uniqueNonEmpty(...metaServerNames(call))
   if (!isExpectedAlias(serverName)) return false
-  const target = uniqueNonEmpty(name, input.toolName, input.ToolName)
-  return hasAllowedTool(allowedTools, target)
+  if (callMcpServerNames(call, input, args).some(value => value !== serverName)) return false
+  if (callMcpToolNames(input, args).some(value => value !== name)) return false
+  return hasAllowedTool(allowedTools, name)
 }
 
 // A non-team call carrying an explicit server identity (e.g. a third-party MCP
@@ -3593,12 +3606,11 @@ export const hasExplicitExternalServer = (call, ownOpts) => {
   const name = String(call?.name ?? call?.toolName ?? '')
   const nameHead = name.trim().split(/\s+/)[0] ?? ''
   const titleHead = String(call?.title ?? '').trim().split(/\s+/)[0] ?? ''
-  const hasServerMeta = secondaryServerNames(call, input).length > 0
-    || (name === 'call_mcp_tool' && callMcpServerNames(call, input, args).length > 0)
+  const hasServerMeta = callMcpServerNames(call, input, args).length > 0
   const hasStructuredIdentity = name !== '' || hasServerMeta
   return EXPLICIT_SERVER_PREFIX_RE.test(name)
     || isExternalDsbotToken(nameHead, ownOpts)
-    || isExternalDsbotToken(titleHead, ownOpts, { allowBoundTitle: !hasStructuredIdentity })
+    || isExternalDsbotToken(titleHead, ownOpts, { allowBoundTitle: !hasStructuredIdentity && !CHANGE_KINDS.has(call?.kind) })
     || hasServerMeta
 }
 
@@ -3808,8 +3820,6 @@ const mergeCall = (known, update) => ({
     : {}),
 })
 const callOf = (session, toolCall) => mergeCall(toolCall?.toolCallId === undefined ? undefined : session.toolCalls.get(toolCall.toolCallId), toolCall ?? {})
-// ACP tool kinds that change files or run something.
-const CHANGE_KINDS = new Set(['edit', 'delete', 'move', 'execute'])
 const VERBS = { read: 'Read', edit: 'Edit', delete: 'Delete', move: 'Move', search: 'Search', execute: 'Run', think: 'Think', fetch: 'Fetch' }
 const inputOf = call => (call?.rawInput !== null && typeof call?.rawInput === 'object' ? call.rawInput : {})
 const callInputOf = (call) => {
@@ -3828,8 +3838,8 @@ const GENERIC_SUBAGENT_TOOL = /^(?:agent|task)$/i
 const ASYNC_SUBAGENT_TOOL = /^invoke_subagent$/i
 const isSwarmSpawn = (name, input) => /^swarm$/i.test(name) && String(input.action ?? '').toLowerCase() === 'add'
 const hasSubagentInput = (input) => firstText(input.Role, input.role, input.TypeName, input.type_name, input.subagent_type, input.subagentType, input.Prompt, input.prompt) !== undefined
-const isSubagentCall = (call) => {
-  if (ownToolCall(call)) return false
+const isSubagentCall = (call, ownOpts) => {
+  if (ownToolCall(call, ownOpts)) return false
   const name = toolNameOf(call)
   const input = callInputOf(call)
   if (EXPLICIT_SUBAGENT_TOOL.test(name)) return true
@@ -3837,8 +3847,8 @@ const isSubagentCall = (call) => {
   if (/^run_workflow$/i.test(name)) return firstText(input.Description, input.description, input.ScriptPath, input.Script) !== undefined
   return isSwarmSpawn(name, input)
 }
-const isAsyncSubagentCall = (call) => {
-  if (ownToolCall(call)) return false
+const isAsyncSubagentCall = (call, ownOpts) => {
+  if (ownToolCall(call, ownOpts)) return false
   const name = toolNameOf(call)
   if (ASYNC_SUBAGENT_TOOL.test(name)) return true
   return isSwarmSpawn(name, callInputOf(call))
@@ -3884,8 +3894,8 @@ const waitingSubagentStatus = (turn) => {
   return label ? `Waiting on subagent · ${label}` : 'Waiting on subagent'
 }
 // One line a person can act on: what kind of action, on what.
-export const describeCall = (call) => {
-  if (isSubagentCall(call)) return describeSubagentCall(call)
+export const describeCall = (call, ownOpts) => {
+  if (isSubagentCall(call, ownOpts)) return describeSubagentCall(call)
   const input = inputOf(call)
   const command = input.command ?? input.cmd ?? input.CommandLine
   const target = typeof command === 'string' ? `\`${command.length > 160 ? `${command.slice(0, 157)}…` : command}\``
