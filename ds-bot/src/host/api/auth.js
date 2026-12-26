@@ -32,6 +32,7 @@ const AUTH_WINDOW_MS = 60_000
 const AUTH_FAILURE_LIMIT = 10
 const VERIFICATION_TTL_MS = 30_000
 const WATCHER_FALLBACK_SYNC_MS = 5_000
+const WATCHER_RETRY_MS = 5_000
 const AUTH_CACHE_LIMIT = 1024
 const positiveLimit = (value, fallback) => Number.isInteger(value) && value > 0 ? value : fallback
 
@@ -211,6 +212,7 @@ export function createApiAuth(rt) {
   let appliedReloadGen = 0
   let lastTokensStat = null
   let lastTokenSyncAt = 0
+  let lastWatcherAttemptAt = 0
   let syncingTokens = false
   const tokensByKeyId = new Map()
   const tokenChangeListeners = new Set()
@@ -299,6 +301,7 @@ export function createApiAuth(rt) {
       return
     }
     if (tokenWatcher !== null) return
+    lastWatcherAttemptAt = Date.now()
     try {
       const watcher = fs.watch(rt.home, { persistent: false }, (_eventType, filename) => {
         if (filename && String(filename) !== TOKENS_FILE) return
@@ -307,10 +310,16 @@ export function createApiAuth(rt) {
       tokenWatcher = watcher
       watcher.unref?.()
       watcher.on('error', () => {
-        if (tokenWatcher === watcher) stopTokenWatcher()
+        if (tokenWatcher === watcher) {
+          lastWatcherAttemptAt = Date.now()
+          stopTokenWatcher()
+        }
       })
       watcher.on('close', () => {
-        if (tokenWatcher === watcher) tokenWatcher = null
+        if (tokenWatcher === watcher) {
+          lastWatcherAttemptAt = Date.now()
+          tokenWatcher = null
+        }
       })
     } catch {
       tokenWatcher = null
@@ -321,12 +330,12 @@ export function createApiAuth(rt) {
     if (typeof listener !== 'function') return () => {}
     const wasEmpty = tokenChangeListeners.size === 0
     // Catch up synchronously before registering so a cross-process edit made
-    // while no watcher was active (including coarse-timestamp same-size in-place
-    // edits when starting from idle) is immediately visible without invoking
+    // while no watcher was active (or right before a new stream/waiter joined
+    // an already-watched home) is immediately visible without invoking
     // `listener` before the returned unsubscribe handle is assigned, and without
     // leaving an overlapping async read handle open against an immediate sync write.
     if (wasEmpty) reloadTokens()
-    else syncTokensIfChangedSync()
+    else syncTokensIfChangedSync({ force: true })
     tokenChangeListeners.add(listener)
     syncTokenWatcher()
     let active = true
@@ -521,8 +530,13 @@ export function createApiAuth(rt) {
       }
       return
     }
+    const now = Date.now()
+    if (tokenWatcher === null && !disposed && tokenChangeListeners.size > 0
+      && (now - lastWatcherAttemptAt >= WATCHER_RETRY_MS || now < lastWatcherAttemptAt)) {
+      syncTokenWatcher()
+    }
     const currentStat = statTokensSync()
-    lastTokenSyncAt = Date.now()
+    lastTokenSyncAt = now
     if (currentStat === null || sameTokensStat(currentStat, lastTokensStat)) return
     syncingTokens = true
     try {
@@ -772,12 +786,13 @@ export function createApiAuth(rt) {
     reloadTokens()
     const entry = tokens.find(item => item.keyId === String(keyId ?? '') && item.revoked !== true)
     if (entry === undefined) throw Object.assign(new Error('Unknown token'), { code: 'bot/not-found' })
+    const updates = {}
     if (patch.name !== undefined) {
       const name = String(patch.name ?? '').trim().slice(0, TOKEN_NAME_MAX)
       if (name === '') throw invalid('Give the token a name')
-      entry.name = name
+      updates.name = name
     }
-    if (patch.paused !== undefined) entry.paused = patch.paused === true
+    if (patch.paused !== undefined) updates.paused = patch.paused === true
     if (patch.scopes !== undefined) {
       const scopes = normalizeTokenScopes(patch.scopes)
       if (scopes.length === 0) throw invalid('Select at least one scope')
@@ -785,7 +800,7 @@ export function createApiAuth(rt) {
       if (addedHighRisk && patch.confirmHighRisk !== true) {
         throw invalid('High-risk scopes (approval, team:manage) require explicit confirmation')
       }
-      entry.scopes = scopes
+      updates.scopes = scopes
     }
     if (patch.targetScope !== undefined || patch.botIds !== undefined || patch.roomIds !== undefined || patch.privateBotIds !== undefined) {
       const existingPrivate = new Set(entry.privateBotIds ?? [])
@@ -798,18 +813,24 @@ export function createApiAuth(rt) {
         privateBotIds: requestedPrivate,
         confirmPrivate: patch.confirmPrivate === true || !addedPrivate,
       })
-      entry.targetScope = targets.targetScope
-      entry.botIds = targets.botIds
-      entry.roomIds = targets.roomIds
-      entry.privateBotIds = targets.privateBotIds
+      updates.targetScope = targets.targetScope
+      updates.botIds = targets.botIds
+      updates.roomIds = targets.roomIds
+      updates.privateBotIds = targets.privateBotIds
     }
     if (patch.maxConcurrentRuns !== undefined) {
-      entry.maxConcurrentRuns = sanitizeLimit(patch.maxConcurrentRuns, { name: 'Max concurrent runs', min: 1, max: 500 })
+      updates.maxConcurrentRuns = sanitizeLimit(patch.maxConcurrentRuns, { name: 'Max concurrent runs', min: 1, max: 500 })
     }
     if (patch.rateLimitPerMin !== undefined) {
-      entry.rateLimitPerMin = sanitizeLimit(patch.rateLimitPerMin, { name: 'Rate limit per minute', min: 1, max: 10_000 })
+      updates.rateLimitPerMin = sanitizeLimit(patch.rateLimitPerMin, { name: 'Rate limit per minute', min: 1, max: 10_000 })
     }
-    saveTokens()
+    Object.assign(entry, updates)
+    try {
+      saveTokens()
+    } catch (error) {
+      reloadTokens()
+      throw error
+    }
     indexTokenEntry(entry)
     const nextVersion = computeTokenVersion(tokens)
     if (nextVersion !== tokenVersion) {

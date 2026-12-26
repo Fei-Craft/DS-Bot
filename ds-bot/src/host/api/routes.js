@@ -231,11 +231,11 @@ async function avatarMutation(change) {
 export function assertPrincipalCurrent(principal) {
   if (!principal) return
   if (typeof principal.currentError === 'function') {
-    const tokenErr = principal.currentError()
+    const tokenErr = principal.currentError({ force: true })
     if (tokenErr) throw httpError(tokenErr.status, tokenErr.code, tokenErr.message)
     return
   }
-  if (principal.isCurrent?.() === false) {
+  if (principal.isCurrent?.({ force: true }) === false) {
     throw httpError(403, 'api/token-changed', 'Token authorization changed')
   }
 }

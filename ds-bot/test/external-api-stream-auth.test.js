@@ -1132,3 +1132,132 @@ test('assertPrincipalCurrent and assertRunAuthorized invoke currentError once wh
   )
   assert.equal(runFallbackCalls, 1, 'assertRunAuthorized falls back to isCurrent when currentError is absent')
 })
+
+test('one-shot auth boundaries force sync check even when another SSE stream holds an active tokenWatcher', async t => {
+  const { home, rt, auth, runs, clients, sseLeases } = streamHarness(t)
+  t.after(() => auth.dispose())
+  // Silent watcher so fs.watch never delivers cross-process edits.
+  const fakeWatcher = Object.assign(new EventEmitter(), {
+    close() { this.emit('close') },
+    unref() {},
+  })
+  t.mock.method(fs, 'watch', () => fakeWatcher)
+
+  const tokA = auth.createToken({ name: 'StreamA', scopes: ['read', 'message'], targetScope: 'all_public' })
+  const tokB = auth.createToken({ name: 'StreamB', scopes: ['read', 'message'], targetScope: 'all_public' })
+  const principalA = (await auth.authenticate({
+    headers: { host: 'localhost', authorization: `Bearer ${tokA.token}` },
+    socket: { remoteAddress: 'local' },
+  })).token
+  const principalB = (await auth.authenticate({
+    headers: { host: 'localhost', authorization: `Bearer ${tokB.token}` },
+    socket: { remoteAddress: 'local' },
+  })).token
+
+  // Client A keeps an active SSE stream so tokenWatcher is non-null.
+  const streamA = await openStream(t, 'events', { rt, auth, runs, clients, sseLeases, principal: principalA })
+  assert.equal(streamA.res.writableEnded, false)
+
+  // Another process revokes token B on disk right after principalB authenticated.
+  const tokensPath = join(home, 'api-tokens.json')
+  const entries = JSON.parse(readFileSync(tokensPath, 'utf8'))
+  const entryB = entries.find(e => e.keyId === tokB.meta.keyId)
+  entryB.revoked = true
+  writeFileSync(tokensPath, JSON.stringify(entries, null, 2))
+
+  // 1. assertPrincipalCurrent immediately rejects token B despite active watcher.
+  assert.throws(
+    () => assertPrincipalCurrent(principalB),
+    error => error.status === 401 && error.code === 'api/unauthorized',
+  )
+
+  // 2. Opening a second SSE stream with a freshly revoked token closes before hello.
+  const tokC = auth.createToken({ name: 'StreamC', scopes: ['read', 'message'], targetScope: 'all_public' })
+  const principalC = (await auth.authenticate({
+    headers: { host: 'localhost', authorization: `Bearer ${tokC.token}` },
+    socket: { remoteAddress: 'local' },
+  })).token
+  const entries2 = JSON.parse(readFileSync(tokensPath, 'utf8'))
+  const entryC = entries2.find(e => e.keyId === tokC.meta.keyId)
+  entryC.revoked = true
+  writeFileSync(tokensPath, JSON.stringify(entries2, null, 2))
+
+  const streamC = await openStream(t, 'events', { rt, auth, runs, clients, sseLeases, principal: principalC })
+  assert.equal(streamC.res.writableEnded, true, 'revoked token stream closes immediately before emitting hello')
+  assert.equal(streamC.chunks.join(''), '', 'revoked token stream emits zero frames')
+})
+
+test('failed or closed tokenWatcher retries creation after WATCHER_RETRY_MS while streams remain open', async t => {
+  const { auth } = streamHarness(t)
+  t.after(() => auth.dispose())
+
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+
+  let attempts = 0
+  const recoveredWatcher = Object.assign(new EventEmitter(), {
+    close() { this.emit('close') },
+    unref() {},
+  })
+  const watchMock = t.mock.method(fs, 'watch', () => {
+    attempts += 1
+    if (attempts === 1) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
+    return recoveredWatcher
+  })
+
+  const created = auth.createToken({ name: 'WatcherRetry', scopes: ['read', 'message'], targetScope: 'all_public' })
+  const principal = (await auth.authenticate({
+    headers: { host: 'localhost', authorization: `Bearer ${created.token}` },
+    socket: { remoteAddress: 'local' },
+  })).token
+  const off = auth.onTokenChange(() => {})
+  t.after(off)
+  assert.equal(watchMock.mock.callCount(), 1)
+
+  // Before retry interval elapses, falls back to statSync without recreating watcher.
+  const statSpy = t.mock.method(fs, 'statSync')
+  now += 4_999
+  assert.equal(principal.isCurrent(), true)
+  assert.equal(watchMock.mock.callCount(), 1)
+  assert.equal(statSpy.mock.callCount(), 1)
+
+  // Once WATCHER_RETRY_MS elapses, next sync recreates watcher and subsequent checks use zero statSync.
+  now += 1
+  assert.equal(principal.isCurrent(), true)
+  assert.equal(watchMock.mock.callCount(), 2)
+  const statsAfterRecover = statSpy.mock.callCount()
+  for (let i = 0; i < 10; i += 1) {
+    assert.equal(principal.isCurrent(), true)
+  }
+  assert.equal(statSpy.mock.callCount(), statsAfterRecover, 'recovered watcher restores zero-statSync hot path')
+})
+
+test('rejected updateToken does not partially mutate in-memory entry or desync cached fingerprint', async t => {
+  const { auth } = streamHarness(t)
+  t.after(() => auth.dispose())
+  const created = auth.createToken({ name: 'Atomic', scopes: ['read', 'message'], targetScope: 'all_public' })
+  const principal = (await auth.authenticate({
+    headers: { host: 'localhost', authorization: `Bearer ${created.token}` },
+    socket: { remoteAddress: 'local' },
+  })).token
+
+  // Patch modifies name + scopes before failing validation on maxConcurrentRuns = 0.
+  assert.throws(
+    () => auth.updateToken(created.meta.keyId, { name: 'Mutated', scopes: ['read'], maxConcurrentRuns: 0 }),
+    error => error.code === 'bot/invalid',
+  )
+
+  // In-memory entry and indexed fingerprint must remain unchanged.
+  const listed = auth.listTokens().find(item => item.keyId === created.meta.keyId)
+  assert.equal(listed.name, 'Atomic')
+  assert.deepEqual(listed.scopes, ['read', 'message'])
+  assert.equal(principal.currentError(), null)
+
+  // A subsequent valid scope narrowing must immediately invalidate existing principal.
+  auth.updateToken(created.meta.keyId, { scopes: ['read'] })
+  assert.deepEqual(principal.currentError(), {
+    status: 403,
+    code: 'api/token-changed',
+    message: 'Token authorization changed',
+  })
+})
