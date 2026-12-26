@@ -718,6 +718,20 @@ function decideCalls(body) {
   if (/^\s*视图表单/.test(userText) && tools.has('show_view')) {
     return [tool('show_view', { title: 'A few details', view: { type: 'form', id: 'ask', submitLabel: 'Send', fields: [{ id: 'name', label: 'Name', placeholder: 'Ada' }, { id: 'note', label: 'Note' }] } })]
   }
+  // 地图路线: a map with two places and a route; needs the network for its basemap.
+  if (/^\s*地图路线/.test(userText) && tools.has('show_view')) {
+    return [tool('show_view', {
+      title: 'Lake walk', await_reply: false,
+      view: {
+        type: 'map', id: 'walk', center: [120.145, 30.246], zoom: 12,
+        locations: [
+          { id: 'bridge', label: 'Broken Bridge', detail: 'Start', coordinates: [120.1515, 30.2606] },
+          { id: 'pagoda', label: 'Leifeng Pagoda', detail: 'End', coordinates: [120.1487, 30.2317] },
+        ],
+        routes: [{ label: 'Walk', coordinates: [[120.1515, 30.2606], [120.142, 30.256], [120.137, 30.247], [120.139, 30.236], [120.1487, 30.2317]] }],
+      },
+    })]
+  }
   if (/^\s*视图展示/.test(userText) && tools.has('show_view')) {
     return [tool('show_view', {
       title: 'Status board', await_reply: false,
