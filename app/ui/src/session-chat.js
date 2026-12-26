@@ -1511,7 +1511,7 @@ const SessionToolRow = memo(function SessionToolRow({
     return h('div', {
       className: 'dsb-tool-wrap',
       'data-bt-slot': '',
-      'data-bt-anchor-key': callId ? `call:${callId}` : undefined,
+      'data-bt-anchor-key': callId ? row.key : undefined,
       'data-bt-call-id': callId || undefined,
     }, h(ToolCell, {
       node: {
