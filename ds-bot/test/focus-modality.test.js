@@ -70,6 +70,19 @@ test('installFocusModality handles command shortcuts, type-to-search, and combob
   doc.dispatch('keydown', { key: 'c', metaKey: true, target: textarea })
   doc.dispatch('keydown', { key: 'v', ctrlKey: true, target: textarea })
   doc.dispatch('keydown', { key: 'Enter', metaKey: true, target: textarea })
+  // macOS Option and Windows/Linux AltGr (ctrlKey + altKey) printable character input also stays in pointer modality.
+  doc.dispatch('keydown', { key: '#', altKey: true, target: textarea })
+  doc.dispatch('keydown', { key: '€', altKey: true, shiftKey: true, target: textarea })
+  doc.dispatch('keydown', { key: '@', ctrlKey: true, altKey: true, target: textarea })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
+
+  // Non-printable Alt navigation keys and Meta+Alt command shortcuts still activate keyboard modality.
+  doc.dispatch('keydown', { key: 'F6', altKey: true, target: textarea })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
+  doc.dispatch('pointerdown', { target: textarea })
+  doc.dispatch('keydown', { key: 'i', metaKey: true, altKey: true, target: textarea })
+  assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
+  doc.dispatch('pointerdown', { target: textarea })
   assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
 
   // Command/navigation shortcuts (e.g. Mod+K palette, Mod+I inbox, Mod+[ switch) activate keyboard modality.

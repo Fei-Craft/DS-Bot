@@ -59,6 +59,10 @@ function isCombobox(el) {
   return String(role || '').toLowerCase() === 'combobox'
 }
 
+function isPrintableKey(key) {
+  return typeof key === 'string' && [...key].length === 1
+}
+
 const activeByDoc = new WeakMap()
 
 export function installFocusModality(doc = typeof document === 'undefined' ? null : document) {
@@ -72,9 +76,15 @@ export function installFocusModality(doc = typeof document === 'undefined' ? nul
       if (!key || MODIFIER_KEYS.has(key)) return
       const editable = isEditable(event.target)
       if (event.metaKey || event.ctrlKey || event.altKey) {
+        if (editable) {
+          // Allow macOS Option and Windows/Linux AltGr (ctrlKey + altKey) printable
+          // character input without activating keyboard focus rings during mouse-clicked typing.
+          if (event.altKey && !event.metaKey && isPrintableKey(key)) return
+          // Standard text-editing shortcuts inside an already-focused editable field.
+          if (!event.altKey && EDIT_SHORTCUT_KEYS.has(key.toLowerCase())) return
+        }
         // Command/navigation shortcuts (e.g. Mod+K palette, Mod+I inbox, Mod+[/] switch)
-        // engage keyboard modality, except standard text-editing shortcuts in editable fields.
-        if (editable && !event.altKey && EDIT_SHORTCUT_KEYS.has(key.toLowerCase())) return
+        // engage keyboard modality.
         root.setAttribute('data-bt-kbd', '')
         return
       }

@@ -37211,6 +37211,9 @@ function isCombobox(el) {
   const role = typeof el.getAttribute === "function" ? el.getAttribute("role") : el.role;
   return String(role || "").toLowerCase() === "combobox";
 }
+function isPrintableKey(key) {
+  return typeof key === "string" && [...key].length === 1;
+}
 var activeByDoc = /* @__PURE__ */ new WeakMap();
 function installFocusModality(doc = typeof document === "undefined" ? null : document) {
   const root = doc?.documentElement;
@@ -37224,7 +37227,10 @@ function installFocusModality(doc = typeof document === "undefined" ? null : doc
       if (!key || MODIFIER_KEYS.has(key)) return;
       const editable = isEditable(event.target);
       if (event.metaKey || event.ctrlKey || event.altKey) {
-        if (editable && !event.altKey && EDIT_SHORTCUT_KEYS.has(key.toLowerCase())) return;
+        if (editable) {
+          if (event.altKey && !event.metaKey && isPrintableKey(key)) return;
+          if (!event.altKey && EDIT_SHORTCUT_KEYS.has(key.toLowerCase())) return;
+        }
         root.setAttribute("data-bt-kbd", "");
         return;
       }
