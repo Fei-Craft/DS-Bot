@@ -1,0 +1,214 @@
+import assert from 'node:assert/strict'
+import { getEventListeners } from 'node:events'
+import { test } from 'node:test'
+import { watchBotCompletions } from '../src/client/bot-completions.js'
+import { selectTrayBots } from '../src/client/tray-status.js'
+import { badgeOf, notificationRows, notifyKind } from '../src/client/notify.js'
+import {
+  createFeedController,
+  createSessionStore,
+  createTeamStore,
+  indexRoster,
+} from '../src/client/team-core/index.js'
+
+function makeStorage() {
+  const map = new Map()
+  return {
+    getItem: k => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: k => map.delete(k),
+  }
+}
+
+function withDocument(doc, fn) {
+  const prevDesc = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  Object.defineProperty(globalThis, 'document', { value: doc, configurable: true, writable: true })
+  try {
+    return fn()
+  } finally {
+    if (prevDesc) Object.defineProperty(globalThis, 'document', prevDesc)
+    else delete globalThis.document
+  }
+}
+
+function setup({ shownId = 'b1', rooms = [] } = {}) {
+  const store = createTeamStore({ storage: makeStorage() })
+  store.roster.set(indexRoster({
+    revision: 1,
+    bots: [{ id: 'b1', name: 'Alpha', sessionId: 'b1', parts: ['b1'] }],
+    rooms,
+  }))
+  const sessionStore = createSessionStore({ store })
+  let emit
+  const feed = createFeedController({
+    store,
+    sessionStore,
+    openFeed: (cb) => { emit = cb; return () => {} },
+  })
+  const stop = feed.start()
+  if (shownId) sessionStore.show(shownId)
+  return { store, sessionStore, emit, stop }
+}
+
+test('Issue #4569: active 1:1 Bot reply marks completionUnread and notifies when window is hidden or unfocused', () => {
+  const cases = [
+    ['document.hidden=true', { hidden: true, visibilityState: 'hidden', hasFocus: () => false }],
+    ['document.hidden=true only', { hidden: true, visibilityState: 'visible', hasFocus: () => true }],
+    ['visibilityState=hidden only', { hidden: false, visibilityState: 'hidden', hasFocus: () => true }],
+    ['unfocused visible window', { hidden: false, visibilityState: 'visible', hasFocus: () => false }],
+  ]
+  for (const [label, doc] of cases) {
+    const { store, sessionStore, emit, stop } = setup({ shownId: 'b1' })
+    try {
+      const before = sessionStore.status.getSnapshot().get('b1') ?? {}
+      withDocument(doc, () => {
+        emit('message', {
+          sessionId: 'b1',
+          item: { kind: 'bot', text: `reply ${label}`, seq: 1, turn: 0, time: 100 },
+        })
+      })
+      const after = sessionStore.status.getSnapshot().get('b1')
+      assert.equal(after?.completionUnread, true, `${label}: active chat reply must set completionUnread`)
+      const rows = notificationRows({ roster: store.roster.getSnapshot(), statuses: sessionStore.status.getSnapshot() })
+      assert.equal(badgeOf(rows), 1, `${label}: badge count must reflect unread reply`)
+      assert.equal(
+        notifyKind({
+          before,
+          after,
+          viewing: true,
+          focused: false,
+          enabled: true,
+          muted: false,
+          group: false,
+        }),
+        'reply',
+        `${label}: notifyKind must return reply for unwatched active chat`,
+      )
+      // Replayed seq must never re-mark after clearing unread.
+      sessionStore.setStatus('b1', { completionUnread: false })
+      withDocument(doc, () => {
+        emit('message', {
+          sessionId: 'b1',
+          item: { kind: 'bot', text: `reply ${label}`, seq: 1, turn: 0, time: 100 },
+        })
+      })
+      assert.equal(sessionStore.status.getSnapshot().get('b1')?.completionUnread, false, `${label}: replay must stay silent`)
+    } finally {
+      stop()
+    }
+  }
+})
+
+test('Issue #4569: active group notice marks completionUnread when hidden or unfocused while ignoring replays', () => {
+  const { sessionStore, emit, stop } = setup({
+    shownId: 'r1',
+    rooms: [{ id: 'r1', name: 'Ops', sessionId: 'r1', members: ['b1'] }],
+  })
+  try {
+    withDocument({ hidden: true, visibilityState: 'hidden', hasFocus: () => false }, () => {
+      emit('notice', { kind: 'group', roomId: 'r1', botId: 'b1', text: 'ops update', seq: 5, turn: 1, time: 200 })
+    })
+    assert.equal(sessionStore.status.getSnapshot().get('r1')?.completionUnread, true)
+
+    sessionStore.setStatus('r1', { completionUnread: false })
+    withDocument({ hidden: false, visibilityState: 'visible', hasFocus: () => false }, () => {
+      // Same seq is a replay -> stays silent.
+      emit('notice', { kind: 'group', roomId: 'r1', botId: 'b1', text: 'ops update', seq: 5, turn: 1, time: 200 })
+    })
+    assert.equal(sessionStore.status.getSnapshot().get('r1')?.completionUnread, false)
+
+    withDocument({ hidden: false, visibilityState: 'visible', hasFocus: () => false }, () => {
+      // New seq while visible but unfocused -> marks unread.
+      emit('notice', { kind: 'group', roomId: 'r1', botId: 'b1', text: 'ops update 2', seq: 6, turn: 2, time: 201 })
+    })
+    assert.equal(sessionStore.status.getSnapshot().get('r1')?.completionUnread, true)
+  } finally {
+    stop()
+  }
+})
+
+test('Issue #4569: visible focused uncovered active chat stays read', () => {
+  const { sessionStore, emit, stop } = setup({
+    shownId: 'b1',
+    rooms: [{ id: 'r1', name: 'Ops', sessionId: 'r1', members: ['b1'] }],
+  })
+  try {
+    withDocument({ hidden: false, visibilityState: 'visible', hasFocus: () => true }, () => {
+      emit('message', {
+        sessionId: 'b1',
+        item: { kind: 'bot', text: 'seen live', seq: 1, turn: 0, time: 100 },
+      })
+    })
+    assert.notEqual(sessionStore.status.getSnapshot().get('b1')?.completionUnread, true)
+
+    sessionStore.show('r1')
+    withDocument({ hidden: false, visibilityState: 'visible', hasFocus: () => true }, () => {
+      emit('notice', { kind: 'group', roomId: 'r1', botId: 'b1', text: 'seen live', seq: 1, turn: 0, time: 101 })
+    })
+    assert.notEqual(sessionStore.status.getSnapshot().get('r1')?.completionUnread, true)
+  } finally {
+    stop()
+  }
+})
+
+test('Issue #4569: an unwatched main view keeps its sidebar dot and badge across a session switch', () => {
+  const doc = Object.assign(new EventTarget(), { hidden: true, hasFocus: () => true })
+  withDocument(doc, () => {
+    const { store, sessionStore, emit, stop } = setup()
+    const { roster, ui, botCompletions } = store
+    const { sessions, status, show } = sessionStore
+    const unwatch = watchBotCompletions({ roster, ui, sessions, statuses: status, unread: botCompletions })
+    const indicators = () => {
+      const data = { roster: roster.getSnapshot(), statuses: status.getSnapshot(), completions: botCompletions.getSnapshot() }
+      return [badgeOf(notificationRows(data)), selectTrayBots(data)[0].state, data.completions.b1]
+    }
+    try {
+      emit('message', { sessionId: 'b1', item: { kind: 'bot', text: 'hidden', seq: 1, turn: 0 } })
+      assert.deepEqual(indicators(), [1, 'unread', true], 'the retained view is not being watched')
+      show('other')
+      doc.hidden = false
+      doc.dispatchEvent(new Event('visibilitychange'))
+      assert.deepEqual(indicators(), [1, 'unread', true], 'switching away must not consume the reply')
+      show('b1')
+      assert.deepEqual(indicators(), [0, 'idle', undefined])
+    } finally {
+      unwatch()
+      stop()
+    }
+  })
+})
+
+test('Issue #4569: focus and visibility resync the sidebar even without another store write', (t) => {
+  const win = new EventTarget()
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  Object.defineProperty(globalThis, 'window', { value: win, configurable: true })
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'window', previous)
+    else delete globalThis.window
+  })
+  const doc = Object.assign(new EventTarget(), { hidden: false, hasFocus: () => false })
+  withDocument(doc, () => {
+    const { store, sessionStore, emit, stop } = setup()
+    const { roster, ui, botCompletions } = store
+    const { sessions, status } = sessionStore
+    const unwatch = watchBotCompletions({ roster, ui, sessions, statuses: status, unread: botCompletions })
+    try {
+      emit('message', { sessionId: 'b1', item: { kind: 'bot', text: 'unfocused', seq: 1, turn: 0 } })
+      assert.equal(botCompletions.getSnapshot().b1, true)
+      doc.hasFocus = () => true
+      win.dispatchEvent(new Event('focus'))
+      assert.equal(botCompletions.getSnapshot().b1, undefined)
+      doc.hidden = true
+      emit('message', { sessionId: 'b1', item: { kind: 'bot', text: 'again', seq: 2, turn: 1 } })
+      assert.equal(botCompletions.getSnapshot().b1, true)
+      doc.hidden = false
+      doc.dispatchEvent(new Event('visibilitychange'))
+      assert.equal(botCompletions.getSnapshot().b1, undefined)
+    } finally {
+      unwatch()
+      stop()
+    }
+  })
+  assert.equal(getEventListeners(doc, 'visibilitychange').length, 0)
+  assert.equal(getEventListeners(win, 'focus').length, 0)
+})

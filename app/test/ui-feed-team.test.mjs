@@ -301,8 +301,10 @@ test('createTeam pauses catch-up polling while hidden, caches sessionHook, prune
   let intervalCb = null
   let intervalsStarted = 0
   let intervalsCleared = 0
-  const docListeners = new Map()
+  const docListeners = new EventTarget()
+  const winListeners = new EventTarget()
   let isHidden = false
+  let isFocused = true
   let rosterValue = {
     revision: 1,
     modelsKey: 'm1',
@@ -375,12 +377,14 @@ test('createTeam pauses catch-up polling while hidden, caches sessionHook, prune
     navigator: { language: 'en' },
     document: {
       get hidden() { return isHidden },
-      addEventListener(type, fn) { docListeners.set(type, fn) },
-      removeEventListener(type) { docListeners.delete(type) },
+      get visibilityState() { return isHidden ? 'hidden' : 'visible' },
+      hasFocus() { return isFocused },
+      addEventListener: docListeners.addEventListener.bind(docListeners),
+      removeEventListener: docListeners.removeEventListener.bind(docListeners),
     },
     window: {
-      addEventListener() {},
-      removeEventListener() {},
+      addEventListener: winListeners.addEventListener.bind(winListeners),
+      removeEventListener: winListeners.removeEventListener.bind(winListeners),
       localStorage,
     },
     setInterval(fn) { intervalsStarted += 1; intervalCb = fn; return intervalsStarted },
@@ -411,12 +415,12 @@ test('createTeam pauses catch-up polling while hidden, caches sessionHook, prune
   assert.ok(intervalCb !== null)
 
   isHidden = true
-  docListeners.get('visibilitychange')()
+  docListeners.dispatchEvent(new Event('visibilitychange'))
   assert.equal(intervalsCleared, 1, 'interval paused when document becomes hidden')
   assert.equal(intervalCb, null)
 
   isHidden = false
-  docListeners.get('visibilitychange')()
+  docListeners.dispatchEvent(new Event('visibilitychange'))
   await tick()
   assert.equal(pullCount, 2, 'visibilitychange triggers catch-up pull on becoming visible')
   assert.equal(intervalsStarted, 2, 'interval resumes when visible')
@@ -471,6 +475,71 @@ test('createTeam pauses catch-up polling while hidden, caches sessionHook, prune
   assert.equal(team.hooks.useSessionStatus(map => map.get('r1')?.completionUnread), false, 'dismissing New chat reveals r1 and clears its unread flag')
   team.actions.openSession('b1')
   assert.equal(team.hooks.useSessionStatus(map => map.get('b1')?.completionUnread), false)
+
+  // 4b. Issue #4569: minimized/unfocused replies mark the active chat unread, and clearing waits until visible + focused + uncovered.
+  isHidden = true
+  isFocused = false
+  docListeners.dispatchEvent(new Event('visibilitychange'))
+  sandbox.__feedCb('message', { botId: 'b1', sessionId: 'b1', item: { kind: 'bot', text: 'while minimized', time: 113, seq: 17 } })
+  assert.equal(team.hooks.useSessionStatus(map => map.get('b1')?.completionUnread), true, 'active chat reply marks unread while hidden')
+  // Restoring behind another window (visible, still unfocused) keeps unread set.
+  isHidden = false
+  docListeners.dispatchEvent(new Event('visibilitychange'))
+  await tick()
+  assert.equal(team.hooks.useSessionStatus(map => map.get('b1')?.completionUnread), true, 'restoring without focus keeps unread set')
+  // Focusing while uncovered clears unread on the active chat.
+  isFocused = true
+  winListeners.dispatchEvent(new Event('focus'))
+  assert.equal(team.hooks.useSessionStatus(map => map.get('b1')?.completionUnread), false, 'focusing restored uncovered chat clears unread')
+  // Closing Inbox while unfocused must not clear unread before focus returns.
+  isFocused = false
+  team.actions.openInbox()
+  sandbox.__feedCb('message', { botId: 'b1', sessionId: 'b1', item: { kind: 'bot', text: 'while unfocused and covered', time: 114, seq: 18 } })
+  assert.equal(team.hooks.useSessionStatus(map => map.get('b1')?.completionUnread), true)
+  team.actions.closeInbox()
+  assert.equal(team.hooks.useSessionStatus(map => map.get('b1')?.completionUnread), true, 'uncovering while unfocused keeps unread set')
+  isFocused = true
+  winListeners.dispatchEvent(new Event('focus'))
+  assert.equal(team.hooks.useSessionStatus(map => map.get('b1')?.completionUnread), false, 'regaining focus after uncovering clears unread')
+
+  for (const [dialog, seq] of [['Settings', 19], ['Memory', 20]]) {
+    await t.test(`#4569: refocusing behind ${dialog} keeps both unread indicators until dismissal`, () => {
+      if (dialog === 'Settings') team.actions.openSettings()
+      else team.actions.openMemory('b1')
+      isFocused = false
+      sandbox.__feedCb('message', { sessionId: 'b1', item: { kind: 'bot', text: dialog, seq } })
+      isFocused = true
+      winListeners.dispatchEvent(new Event('focus'))
+      const flag = team.hooks.useSessionStatus(map => map.get('b1')?.completionUnread)
+      const dot = team.hooks.useBotCompletions(value => value.b1)
+      team.actions[`close${dialog}`]()
+      assert.equal(flag, true, 'a dialog still covers the chat')
+      assert.equal(dot, true)
+      assert.equal(team.hooks.useSessionStatus(map => map.get('b1')?.completionUnread), false)
+      assert.equal(team.hooks.useBotCompletions(value => value.b1), undefined)
+    })
+  }
+
+  await t.test('#4569: switching while unfocused preserves both chats until only the selected chat is seen', () => {
+    isFocused = false
+    team.actions.openInbox()
+    for (const sessionId of ['b1', 'b2']) {
+      sandbox.__feedCb('message', { sessionId, item: { kind: 'bot', text: 'waiting', seq: 21 } })
+    }
+    team.actions.closeInbox()
+    team.actions.openSession('b2')
+    const flags = () => team.hooks.useSessionStatus(map => ['b1', 'b2'].map(id => map.get(id)?.completionUnread))
+    const dots = () => team.hooks.useBotCompletions(value => ['b1', 'b2'].map(id => Boolean(value[id])))
+    const beforeFocus = [flags(), dots()]
+    isFocused = true
+    winListeners.dispatchEvent(new Event('focus'))
+    const afterFocus = [flags(), dots()]
+    team.actions.openSession('b1')
+    assert.deepEqual(beforeFocus, [[true, true], [true, true]])
+    assert.deepEqual(afterFocus, [[true, false], [true, false]])
+    assert.deepEqual(flags(), [false, false])
+    assert.deepEqual(dots(), [false, false])
+  })
 
   // 5. Deleting a bot in a roster update prunes its sessionId from sessions, status, sent, and sessionHooks.
   team.actions.noteSent('b2')
@@ -555,12 +624,12 @@ test('createTeam pauses catch-up polling while hidden, caches sessionHook, prune
   // Hidden window defers live-triggered pull until visible again.
   const pullsWhileHidden = pullCount
   isHidden = true
-  docListeners.get('visibilitychange')()
+  docListeners.dispatchEvent(new Event('visibilitychange'))
   sandbox.__feedCb('live', {})
   await tick()
   assert.equal(pullCount, pullsWhileHidden, 'live event while hidden does not trigger immediate state pull')
   isHidden = false
-  docListeners.get('visibilitychange')()
+  docListeners.dispatchEvent(new Event('visibilitychange'))
   await tick()
   assert.equal(pullCount, pullsWhileHidden + 1, 'becoming visible flushes deferred pull')
 
