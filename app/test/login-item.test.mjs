@@ -371,25 +371,64 @@ test('OS registration failure throws without overwriting persisted prefs and rej
   }
 })
 
-test('set() rolls back OS registration when persisting login-item-prefs.json fails', () => {
+test('set() pre-writes pendingTarget before applyOs() and rolls back OS registration when commit prefs write fails', () => {
   const dir = makeTempDir()
   try {
-    // Point prefsFile at an existing directory so renameSync(tmp, prefsFile) fails with EISDIR/EPERM.
+    // Case A: When prefsFile is unwritable from the start (e.g. an existing directory),
+    // the WAL pre-write throws before applyOs() is ever called, leaving OS state untouched.
     const badPrefsPath = join(dir, 'prefs-is-a-directory')
     mkdirSync(badPrefsPath, { recursive: true })
-    const fakeApp = makeFakeApp({ packaged: true, initialOpenAtLogin: false })
-    const manager = createLoginItemManager({
-      app: fakeApp,
+    const untouchedApp = makeFakeApp({ packaged: true, initialOpenAtLogin: false })
+    const unwritableManager = createLoginItemManager({
+      app: untouchedApp,
       prefsFile: badPrefsPath,
       platform: 'win32',
       execPath: 'C:\\Program Files\\DS Bot\\DS Bot.exe',
       env: {},
     })
 
-    assert.throws(() => manager.set(true))
-    assert.deepEqual(manager.get(), { enabled: false, supported: true, reason: null })
-    const setCalls = fakeApp.calls.filter(c => c.method === 'set').map(c => c.settings.openAtLogin)
-    assert.deepEqual(setCalls, [true, false])
+    assert.throws(() => unwritableManager.set(true))
+    assert.deepEqual(unwritableManager.get(), { enabled: false, supported: true, reason: null })
+    assert.deepEqual(untouchedApp.calls.filter(c => c.method === 'set'), [])
+
+    // Case B: When WAL pre-write succeeds (persisting pendingTarget BEFORE applyOs runs)
+    // and the final commit write fails, OS registration is rolled back to previous state.
+    const goodPrefsPath = join(dir, LOGIN_ITEM_PREFS_FILE)
+    writeLoginItemPrefs(goodPrefsPath, false)
+    let pendingSeenDuringApply = null
+    const commitFailApp = {
+      isPackaged: true,
+      osEnabled: false,
+      calls: [],
+      getLoginItemSettings() {
+        return { openAtLogin: this.osEnabled }
+      },
+      setLoginItemSettings(settings) {
+        this.calls.push(Boolean(settings.openAtLogin))
+        if (settings.openAtLogin === true) {
+          // Verify pendingTarget was already pre-written before applyOs() completed.
+          pendingSeenDuringApply = readLoginItemPrefs(goodPrefsPath).pendingTarget
+          this.osEnabled = true
+          // Simulate prefs path becoming unwritable before the final commit write.
+          rmSync(goodPrefsPath, { force: true })
+          mkdirSync(goodPrefsPath, { recursive: true })
+        } else {
+          this.osEnabled = false
+        }
+      },
+    }
+    const commitFailManager = createLoginItemManager({
+      app: commitFailApp,
+      prefsFile: goodPrefsPath,
+      platform: 'win32',
+      execPath: 'C:\\Program Files\\DS Bot\\DS Bot.exe',
+      env: {},
+    })
+
+    assert.throws(() => commitFailManager.set(true))
+    assert.equal(pendingSeenDuringApply, false, 'pendingTarget must be pre-written before applyOs()')
+    assert.deepEqual(commitFailManager.get(), { enabled: false, supported: true, reason: null })
+    assert.deepEqual(commitFailApp.calls, [true, false])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -684,6 +723,104 @@ test('parseDesktopExecArgv0 unescapes FreeDesktop Exec= values and preserves use
     assert.deepEqual(manager.get(), { enabled: true, supported: true, reason: null })
     assert.deepEqual(manager.reconcile(), { enabled: true, supported: true, reason: null })
     assert.equal(readFileSync(desktopPath, 'utf8'), customArgsEntry)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Linux set() failure after executable path migration restores the original v1 .desktop entry', () => {
+  const dir = makeTempDir()
+  try {
+    const xdgHome = join(dir, 'xdg-migrate-rollback')
+    const desktopPath = join(xdgHome, 'autostart', LINUX_DESKTOP_FILE)
+    const v1Exec = '/opt/dsbot-v1.AppImage'
+    const v2Exec = '/opt/dsbot-v2.AppImage'
+    const v1Entry = buildLinuxDesktopEntry(v1Exec)
+    mkdirSync(join(xdgHome, 'autostart'), { recursive: true })
+    writeFileSync(desktopPath, v1Entry)
+
+    // Subcase 1: Unwritable prefs fails during WAL pre-write before touching v1 .desktop.
+    const badPrefs = join(dir, 'prefs-is-dir')
+    mkdirSync(badPrefs, { recursive: true })
+    const unwritableLinux = createLoginItemManager({
+      app: makeFakeApp({ packaged: true }),
+      prefsFile: badPrefs,
+      platform: 'linux',
+      execPath: '/tmp/.mount_v2/dsbot',
+      env: { XDG_CONFIG_HOME: xdgHome, APPIMAGE: v2Exec },
+      homeDir: join(dir, 'home'),
+    })
+    assert.deepEqual(unwritableLinux.get(), { enabled: false, supported: true, reason: null })
+    assert.throws(() => unwritableLinux.set(false))
+    assert.equal(readFileSync(desktopPath, 'utf8'), v1Entry, 'set(false) with unwritable prefs must not delete v1 .desktop')
+    assert.throws(() => unwritableLinux.set(true))
+    assert.equal(readFileSync(desktopPath, 'utf8'), v1Entry, 'set(true) with unwritable prefs must not overwrite v1 .desktop')
+
+    // Subcase 2: Commit prefs write fails AFTER applyOs(false) deleted v1 .desktop -> rollback restores exact v1 .desktop.
+    for (const targetEnabled of [false, true]) {
+      writeFileSync(desktopPath, v1Entry)
+      const prefsFile = join(dir, `prefs-commit-fail-${targetEnabled}.json`)
+      writeLoginItemPrefs(prefsFile, true, v1Exec)
+      let xdgReads = 0
+      const envWithCommitFault = {
+        APPIMAGE: v2Exec,
+        get XDG_CONFIG_HOME() {
+          xdgReads++
+          // Read 1: initial snapshot, Read 2: get(), Read 3: applyOs() after WAL pre-write.
+          if (xdgReads === 3) {
+            rmSync(prefsFile, { force: true })
+            mkdirSync(prefsFile, { recursive: true })
+          }
+          return xdgHome
+        },
+      }
+      const manager = createLoginItemManager({
+        app: makeFakeApp({ packaged: true }),
+        prefsFile,
+        platform: 'linux',
+        execPath: '/tmp/.mount_v2/dsbot',
+        env: envWithCommitFault,
+        homeDir: join(dir, 'home'),
+      })
+      assert.throws(() => manager.set(targetEnabled))
+      assert.equal(
+        readFileSync(desktopPath, 'utf8'),
+        v1Entry,
+        `set(${targetEnabled}) commit failure must restore original v1 .desktop entry intact`,
+      )
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('isolated DS_BOT_SHELL_DATA runtime does not overwrite another installation enabled-stale Linux autostart entry', () => {
+  const dir = makeTempDir()
+  try {
+    const xdgHome = join(dir, 'xdg-isolated')
+    const isolatedData = join(dir, 'isolated-shell-data')
+    const prefsFile = join(isolatedData, LOGIN_ITEM_PREFS_FILE)
+    const desktopPath = join(xdgHome, 'autostart', LINUX_DESKTOP_FILE)
+    const realEntry = buildLinuxDesktopEntry('/opt/dsbot-main.AppImage')
+    mkdirSync(join(xdgHome, 'autostart'), { recursive: true })
+    writeFileSync(desktopPath, realEntry)
+
+    const manager = createLoginItemManager({
+      app: makeFakeApp({ packaged: true }),
+      prefsFile,
+      platform: 'linux',
+      execPath: '/tmp/.mount_isolated/dsbot',
+      env: {
+        XDG_CONFIG_HOME: xdgHome,
+        APPIMAGE: '/tmp/isolated-dsbot.AppImage',
+        DS_BOT_SHELL_DATA: isolatedData,
+      },
+      homeDir: join(dir, 'home'),
+    })
+
+    assert.deepEqual(manager.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.equal(readFileSync(desktopPath, 'utf8'), realEntry, 'real dsbot.desktop must remain untouched')
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

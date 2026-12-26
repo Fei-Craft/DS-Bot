@@ -438,12 +438,20 @@ test('Launch at login syncs across multiple mounted instances and registers in s
     const control = settingControls({
       roster: baseRoster,
       actions: baseActions,
-      device: { loginItem: { value: false, save: async (on) => { saved.push(on) } } },
+      device: { loginItem: { value: false, busy: false, save: async (on) => { saved.push(on) } } },
     }).get('launch-at-login')
     assert.ok(control, 'launch-at-login registered in settingControls')
     assert.equal(control.kind, 'switch')
+    assert.equal(control.busy, false)
     await saveChanges([{ control, value: true }])
     assert.deepEqual(saved, [true])
+
+    const busyControl = settingControls({
+      roster: baseRoster,
+      actions: baseActions,
+      device: { loginItem: { value: true, busy: true, save: async (on) => { saved.push(on) } } },
+    }).get('launch-at-login')
+    assert.equal(busyControl.busy, true, 'settingControls propagates shared loginItem busy state')
   } finally {
     if (prevApp === undefined) delete globalThis.dsBotApp
     else globalThis.dsBotApp = prevApp

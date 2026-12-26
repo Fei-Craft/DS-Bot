@@ -217,6 +217,46 @@ function readLinuxDesktopEntryState(file, expectedExecPath = null) {
   return { status: 'enabled-current' }
 }
 
+function readLinuxDesktopFileSnapshot(file) {
+  try {
+    return { exists: true, content: readFileSync(file, 'utf8') }
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { exists: false, content: null }
+    return { exists: null, content: null }
+  }
+}
+
+function linuxDesktopSnapshotMatches(a, b) {
+  if (a.exists === null || b.exists === null) return false
+  if (a.exists !== b.exists) return false
+  return a.exists ? a.content === b.content : true
+}
+
+function linuxSnapshotRollbackTarget(snapshot, fallback) {
+  if (snapshot.exists === true) {
+    const fields = parseLinuxDesktopEntry(snapshot.content)
+    return !hasLinuxDesktopDisableFlag(fields)
+  }
+  if (snapshot.exists === false) return false
+  return fallback === true
+}
+
+function restoreLinuxDesktopFileSnapshot(file, snapshot, applyOs, rollbackTarget) {
+  if (snapshot.exists === true) {
+    writeFileAtomic(file, snapshot.content)
+    return
+  }
+  if (snapshot.exists === false) {
+    try {
+      unlinkSync(file)
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+    return
+  }
+  applyOs(rollbackTarget)
+}
+
 /**
  * Create a cross-platform login-item manager bound to an Electron `app` instance and
  * preference file path (or getter returning the path).
@@ -288,33 +328,52 @@ export function createLoginItemManager({
     if (blocked !== null) return blocked
     const prefsPath = resolvePrefsFile()
     const previousPrefs = readLoginItemPrefs(prefsPath)
-    const previous = get()
     const currentExecPath = resolveExecutablePath({ platform, execPath, env })
     const targetPath = enabled ? currentExecPath : null
+
+    const desktopFile = platform === 'linux' ? linuxAutostartFile({ env, homeDir }) : null
+    const previousLinuxSnapshot = platform === 'linux' ? readLinuxDesktopFileSnapshot(desktopFile) : null
+    const previous = get()
+    const rollbackTarget = platform === 'linux'
+      ? linuxSnapshotRollbackTarget(previousLinuxSnapshot, previousPrefs.openAtLogin)
+      : previous.enabled
+    const rollbackLastExecPath = rollbackTarget ? (previousPrefs.lastExecPath ?? currentExecPath) : null
+
+    // Pre-write pendingTarget (WAL) before mutating OS state so an unwritable prefs disk
+    // fails before touching the OS, and an interruption between applyOs() and the final
+    // prefs commit still lets the next reconcile() restore the previous target.
+    writeLoginItemPrefs(prefsPath, rollbackTarget, rollbackLastExecPath, { pendingTarget: rollbackTarget })
+
     try {
       applyOs(enabled)
       writeLoginItemPrefs(prefsPath, enabled, targetPath)
     } catch (error) {
       let osMatchesPrevious = false
-      try {
-        osMatchesPrevious = get().enabled === previous.enabled
-      } catch { /* treat unreadable state as needing rollback */ }
-      if (!osMatchesPrevious) {
+      if (platform === 'linux') {
         try {
-          applyOs(previous.enabled)
+          osMatchesPrevious = linuxDesktopSnapshotMatches(readLinuxDesktopFileSnapshot(desktopFile), previousLinuxSnapshot)
+        } catch { /* treat unreadable state as needing rollback */ }
+        if (!osMatchesPrevious) {
+          try {
+            restoreLinuxDesktopFileSnapshot(desktopFile, previousLinuxSnapshot, applyOs, rollbackTarget)
+            osMatchesPrevious = linuxDesktopSnapshotMatches(readLinuxDesktopFileSnapshot(desktopFile), previousLinuxSnapshot)
+          } catch { /* rollback failed; pre-written pendingTarget stays on disk */ }
+        }
+      } else {
+        try {
           osMatchesPrevious = get().enabled === previous.enabled
-        } catch { /* rollback failed; record pending recovery below */ }
+        } catch { /* treat unreadable state as needing rollback */ }
+        if (!osMatchesPrevious) {
+          try {
+            applyOs(previous.enabled)
+            osMatchesPrevious = get().enabled === previous.enabled
+          } catch { /* rollback failed; pre-written pendingTarget stays on disk */ }
+        }
       }
-      if (!osMatchesPrevious) {
-        // Persist the rollback target so the next reconcile() restores OS state
-        // instead of adopting an uncommitted mutation as an external user toggle.
+      if (osMatchesPrevious) {
+        // OS is back to its previous state; clear the pre-written pendingTarget.
         try {
-          writeLoginItemPrefs(
-            prefsPath,
-            previous.enabled,
-            previous.enabled ? (previousPrefs.lastExecPath ?? currentExecPath) : null,
-            { pendingTarget: previous.enabled },
-          )
+          writeLoginItemPrefs(prefsPath, previousPrefs.openAtLogin, previousPrefs.lastExecPath ?? null)
         } catch { /* best-effort when prefs disk is unwritable */ }
       }
       throw error
@@ -328,6 +387,7 @@ export function createLoginItemManager({
     const prefsPath = resolvePrefsFile()
     const saved = readLoginItemPrefs(prefsPath)
     const currentExecPath = resolveExecutablePath({ platform, execPath, env })
+    const isolatedShellData = typeof env?.DS_BOT_SHELL_DATA === 'string' && env.DS_BOT_SHELL_DATA.trim() !== ''
 
     // Finish any interrupted rollback recorded by a failed set() before normal reconciliation.
     if (typeof saved.pendingTarget === 'boolean') {
@@ -343,6 +403,9 @@ export function createLoginItemManager({
       if (platform === 'linux') {
         const entry = readLinuxDesktopEntryState(linuxAutostartFile({ env, homeDir }), currentExecPath)
         if (entry.status === 'enabled-stale') {
+          // An isolated DS_BOT_SHELL_DATA runtime has its own empty userData prefs while sharing
+          // the user's XDG autostart directory; never overwrite another installation's entry.
+          if (isolatedShellData) return { enabled: false, supported: true, reason: null }
           applyOs(true)
           writeLoginItemPrefs(prefsPath, true, currentExecPath)
           return { enabled: true, supported: true, reason: null }
@@ -355,7 +418,7 @@ export function createLoginItemManager({
       }
       const current = get()
       if (current.enabled) {
-        applyOs(true)
+        if (!isolatedShellData) applyOs(true)
         writeLoginItemPrefs(prefsPath, true, currentExecPath)
         return { enabled: true, supported: true, reason: null }
       }

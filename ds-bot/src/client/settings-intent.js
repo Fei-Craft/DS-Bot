@@ -415,6 +415,7 @@ function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
     } } : null,
     loginItem: bridge?.loginItem && li?.loaded && li.supported !== false ? {
       value: li.enabled === true,
+      busy: li.busy === true,
       save: async (enabled) => {
         await setLoginItemEnabled(enabled)
       },
@@ -743,7 +744,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     after({ failed, undo: before.filter(({ control }) => kept.has(control.id)) })
   }
   const apply = () => {
-    if (proposals.length === 0 || readOnly || phase !== 'plan') return
+    if (proposals.length === 0 || readOnly || phase !== 'plan' || proposals.some(({ control }) => control.busy === true)) return
     setPhase('saving')
     void commit(proposals, ({ failed, undo: saved }) => {
       // A second try after a refusal is still the same round: Undo takes all of it back.
@@ -783,7 +784,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     })
   }
   const setValue = (row, control, value) => {
-    if (readOnly || value === control.value && !('proposed' in row)) return
+    if (readOnly || control.busy === true || (value === control.value && !('proposed' in row))) return
     if ('proposed' in row) { setRows(list => list.map(item => (item.id === row.id ? { ...item, proposed: value } : item))); return }
     const implied = impliedChange({ control, value }, catalog)
     void commit(implied ? [{ control, value }, implied] : [{ control, value }], () => {})
@@ -880,7 +881,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     const { key, kind, hit, row } = block
     if (kind === 'control') {
       const control = catalog.controls.get(row.id)
-      return h(ControlRow, { row, control, catalog, roster, actions, failure: failures[row.id], disabled: readOnly || phase === 'saving' || phase === 'thinking', order: row.id, set: value => setValue(row, control, value) })
+      return h(ControlRow, { row, control, catalog, roster, actions, failure: failures[row.id], disabled: readOnly || phase === 'saving' || phase === 'thinking' || control.busy === true, order: row.id, set: value => setValue(row, control, value) })
     }
     if (kind === 'settings') return h(LiveSettings, { hits: block.hits, env })
     if (kind === 'thing') return h(LiveThing, { hit, env })
@@ -928,7 +929,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
       needsModel && !rows.some(row => row.id === 'add-provider') && catalog.places.has('add-provider') ? blockRow({ key: 'add-provider', kind: 'page', hit: catalog.places.get('add-provider') }, rows.length) : null),
     proposals.length > 0 || undoable ? h('div', { className: 'bt-intent-foot' },
       undoable ? h('span', { className: 'bt-intent-said', role: 'status' }, doneLine) : null,
-      proposals.length === 0 ? null : h('button', { type: 'button', className: 'bt-send bt-intent-apply', disabled: phase === 'saving' || readOnly, onClick: apply },
+      proposals.length === 0 ? null : h('button', { type: 'button', className: 'bt-send bt-intent-apply', disabled: phase === 'saving' || readOnly || proposals.some(({ control }) => control.busy === true), onClick: apply },
         proposals.length === 1 ? t('Apply') : t('Apply {count}', { count: proposals.length }))) : null) : null
 
   return h(Dialog, {

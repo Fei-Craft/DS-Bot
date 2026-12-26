@@ -113134,7 +113134,7 @@ function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
     add("language", "Language", "General", { kind: "choice", value: dsh.language.value, options: dsh.language.options, part: (value) => value, batch: { key: "language", save: ([value]) => dsh.language.save(value) } });
   }
   if (loginItem) {
-    add("launch-at-login", "Launch at login", "General", { kind: "switch", value: loginItem.value, part: (value) => value, batch: { key: "login-item", save: async ([on2]) => loginItem.save(on2) } });
+    add("launch-at-login", "Launch at login", "General", { kind: "switch", value: loginItem.value, busy: loginItem.busy === true, part: (value) => value, batch: { key: "login-item", save: async ([on2]) => loginItem.save(on2) } });
   }
   pref("enter-send", "Enter sends message", "General", { kind: "switch", value: prefs.enterToSend !== false }, (enterToSend) => ({ enterToSend }));
   if (!(dsh?.items ?? []).some((item) => item.id === "composer-enter")) {
@@ -113720,6 +113720,7 @@ function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
     } } : null,
     loginItem: bridge3?.loginItem && li?.loaded && li.supported !== false ? {
       value: li.enabled === true,
+      busy: li.busy === true,
       save: async (enabled) => {
         await setLoginItemEnabled(enabled);
       }
@@ -114038,7 +114039,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     after({ failed, undo: before.filter(({ control }) => kept.has(control.id)) });
   };
   const apply2 = () => {
-    if (proposals.length === 0 || readOnly || phase !== "plan") return;
+    if (proposals.length === 0 || readOnly || phase !== "plan" || proposals.some(({ control }) => control.busy === true)) return;
     setPhase("saving");
     void commit(proposals, ({ failed, undo: saved }) => {
       const undo2 = [...done?.undo ?? [], ...saved];
@@ -114075,7 +114076,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     });
   };
   const setValue = (row, control, value) => {
-    if (readOnly || value === control.value && !("proposed" in row)) return;
+    if (readOnly || control.busy === true || value === control.value && !("proposed" in row)) return;
     if ("proposed" in row) {
       setRows((list2) => list2.map((item) => item.id === row.id ? { ...item, proposed: value } : item));
       return;
@@ -114192,7 +114193,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     const { key, kind, hit, row } = block;
     if (kind === "control") {
       const control = catalog.controls.get(row.id);
-      return (0, import_react115.createElement)(ControlRow, { row, control, catalog, roster, actions, failure: failures[row.id], disabled: readOnly || phase === "saving" || phase === "thinking", order: row.id, set: (value) => setValue(row, control, value) });
+      return (0, import_react115.createElement)(ControlRow, { row, control, catalog, roster, actions, failure: failures[row.id], disabled: readOnly || phase === "saving" || phase === "thinking" || control.busy === true, order: row.id, set: (value) => setValue(row, control, value) });
     }
     if (kind === "settings") return (0, import_react115.createElement)(LiveSettings, { hits: block.hits, env });
     if (kind === "thing") return (0, import_react115.createElement)(LiveThing, { hit, env });
@@ -114263,7 +114264,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       undoable ? (0, import_react115.createElement)("span", { className: "bt-intent-said", role: "status" }, doneLine) : null,
       proposals.length === 0 ? null : (0, import_react115.createElement)(
         "button",
-        { type: "button", className: "bt-send bt-intent-apply", disabled: phase === "saving" || readOnly, onClick: apply2 },
+        { type: "button", className: "bt-send bt-intent-apply", disabled: phase === "saving" || readOnly || proposals.some(({ control }) => control.busy === true), onClick: apply2 },
         proposals.length === 1 ? t("Apply") : t("Apply {count}", { count: proposals.length })
       )
     ) : null
