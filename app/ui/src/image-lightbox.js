@@ -6,6 +6,7 @@ import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, 
 import { createPortal } from 'react-dom'
 import { CheckIcon, CloseIcon, CopyIcon, DownloadIcon, ImageIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
+import { reportDesktopActionError, runDesktopAction } from '../../../ds-bot/src/client/action-feedback.js'
 import { ESCAPE_PRIORITY, useCloseLayer, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { decodeBase64ToBytes, fileSizeText, imageSizeCache, isInlineImageUrl, previewImageCache, reservedImageStyle, revokeBlobUrl } from './image-cache.js'
 import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
@@ -23,6 +24,22 @@ const MIME_TO_EXT = {
 }
 
 const IMAGE_NAME_RE = /^[^/\\:*?"<>|]+\.(?:png|jpe?g|webp|gif|bmp|avif|svg)$/i
+
+let openLightboxCount = 0
+const isLightboxOpen = () => openLightboxCount > 0
+
+const runImageAction = (fn, { where, fallback, forceNoAction = false }) => runDesktopAction(fn, {
+  where,
+  fallback,
+  silentToast: true,
+  onError: (_message, rawErr) => {
+    reportDesktopActionError(rawErr, {
+      where,
+      fallback,
+      ...(forceNoAction || isLightboxOpen() ? { action: false } : {}),
+    })
+  },
+})
 
 export function defaultImageFilename(src, alt, explicitName) {
   const direct = typeof explicitName === 'string' ? explicitName.trim() : ''
@@ -180,7 +197,9 @@ export async function saveImageSource(src, filename) {
     const resolved = await resolveImageData(src)
     if (resolved?.base64) {
       try {
-        await bridge.saveImage(resolved.base64, name)
+        const res = await bridge.saveImage(resolved.base64, name)
+        if (res?.canceled === true) return true
+        if (res && res.ok === false) return false
         return true
       } catch { /* fall through to browser download */ }
     }
@@ -200,7 +219,7 @@ export async function saveImageSource(src, filename) {
 /**
  * Portaled right-click context menu for chat images offering Copy Image and Save As.
  */
-export function ImageContextMenu({ menu, src, loadFull, filename, onClose }) {
+export function ImageContextMenu({ menu, src, loadFull, filename, inLightbox = false, onClose }) {
   const open = Boolean(menu && src)
   const menuRef = useRef(null)
   const [pos, setPos] = useState(() => ({ left: menu?.x ?? 16, top: menu?.y ?? 16 }))
@@ -250,13 +269,21 @@ export function ImageContextMenu({ menu, src, loadFull, filename, onClose }) {
   const runCopy = async () => {
     onClose?.()
     const { url, owned } = await resolveLatestSrc()
-    try { await copyImageSource(url) } finally { if (owned) revokeBlobUrl(url) }
+    try {
+      await runImageAction(() => copyImageSource(url), { where: 'image-copy', fallback: t('Copy failed'), forceNoAction: inLightbox })
+    } finally {
+      if (owned) revokeBlobUrl(url)
+    }
   }
 
   const runSave = async () => {
     onClose?.()
     const { url, owned } = await resolveLatestSrc()
-    try { await saveImageSource(url, filename) } finally { if (owned) revokeBlobUrl(url) }
+    try {
+      await runImageAction(() => saveImageSource(url, filename), { where: 'image-save', fallback: t('Could not save this file'), forceNoAction: inLightbox })
+    } finally {
+      if (owned) revokeBlobUrl(url)
+    }
   }
 
   const node = h('div', {
@@ -294,6 +321,7 @@ export function ImageContextMenu({ menu, src, loadFull, filename, onClose }) {
 export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName, onClose }) {
   const [fullSrc, setFullSrc] = useState(null)
   const [copyState, setCopyState] = useState('idle')
+  const [saving, setSaving] = useState(false)
   const [ctxMenu, setCtxMenu] = useState(null)
   const ownedFullUrlRef = useRef(null)
   const copyTimerRef = useRef(0)
@@ -310,6 +338,12 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
 
   useEscape(() => onClose?.(), open && !ctxMenu, { priority: ESCAPE_PRIORITY.LIGHTBOX })
   useCloseLayer(() => onClose?.(), open, { priority: ESCAPE_PRIORITY.LIGHTBOX })
+
+  useEffect(() => {
+    if (!open) return undefined
+    openLightboxCount += 1
+    return () => { openLightboxCount = Math.max(0, openLightboxCount - 1) }
+  }, [open])
 
   useEffect(() => {
     if (open) {
@@ -378,16 +412,22 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
       : t('Copy image')
 
   const handleCopy = async () => {
-    const ok = await copyImageSource(shown)
-    setCopyState(ok ? 'copied' : 'error')
+    const result = await runDesktopAction(() => copyImageSource(shown), { where: 'image-copy', fallback: t('Copy failed'), action: false })
+    setCopyState(result.ok ? 'copied' : 'error')
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
-    copyTimerRef.current = setTimeout(() => { copyTimerRef.current = 0; setCopyState('idle') }, ok ? 1200 : 1800)
+    copyTimerRef.current = setTimeout(() => { copyTimerRef.current = 0; setCopyState('idle') }, result.ok ? 1200 : 1800)
   }
 
-  const handleSave = (event) => {
+  const handleSave = async (event) => {
     if (typeof window !== 'undefined' && typeof window.dsBotApp?.saveImage === 'function') {
       event.preventDefault()
-      void saveImageSource(shown, saveName)
+      if (saving) return
+      setSaving(true)
+      try {
+        await runDesktopAction(() => saveImageSource(shown, saveName), { where: 'image-save', fallback: t('Could not save this file'), action: false })
+      } finally {
+        setSaving(false)
+      }
     }
   }
 
@@ -437,6 +477,7 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
     menu: ctxMenu,
     src: shown,
     filename: saveName,
+    inLightbox: true,
     onClose: () => setCtxMenu(null),
   }))
 

@@ -1,0 +1,1131 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
+import ts from 'typescript'
+import {
+  createAsyncActionController,
+  createFeedbackStore,
+  isUnlockCanceledError,
+  normalizeActionError,
+} from './async-action-core.ts'
+
+const require = createRequire(import.meta.url)
+const React = require('react')
+const ReactJsxRuntime = require('react/jsx-runtime')
+const { createRoot } = require('react-dom/client')
+const { installMiniDom } = await import('../../../app/test/mini-dom.mjs')
+
+test('normalizeActionError extracts messages, falls back, and ignores unlock/canceled', () => {
+  assert.equal(isUnlockCanceledError({ code: 'unlock/canceled' }), true)
+  assert.equal(normalizeActionError({ code: 'unlock/canceled', message: 'Canceled' }), null)
+  assert.equal(normalizeActionError(new Error('Host unreachable')), 'Host unreachable')
+  assert.equal(normalizeActionError('  Timeout  '), 'Timeout')
+  assert.equal(normalizeActionError({}, 'Could not save'), 'Could not save')
+  assert.equal(normalizeActionError(null, 'Fallback'), 'Fallback')
+})
+
+test('createAsyncActionController holds busy lock, deduplicates concurrent taps, and invalidates stale onRetry after clearError', async () => {
+  const feedback = createFeedbackStore()
+  const ctrl = createAsyncActionController({ ownerId: 'memory-save', feedback })
+
+  let resolveFirst!: (value: string) => void
+  let rejectFirst!: (reason: unknown) => void
+  let attempts = 0
+
+  const saveTask = () => {
+    attempts += 1
+    return new Promise<string>((resolve, reject) => {
+      resolveFirst = resolve
+      rejectFirst = reject
+    })
+  }
+
+  const first = ctrl.execute(saveTask)
+  assert.equal(ctrl.getState().busy, true)
+
+  // Concurrent tap while in flight is deduplicated.
+  const second = await ctrl.execute(saveTask)
+  assert.deepEqual(second, { ok: false, skipped: true })
+  assert.equal(attempts, 1)
+
+  // Reject first attempt: feedback banner shown with Retry.
+  rejectFirst(new Error('Host unreachable'))
+  const firstResult = await first
+  assert.deepEqual(firstResult, { ok: false, error: 'Host unreachable' })
+  assert.equal(ctrl.getState().busy, false)
+  assert.equal(ctrl.getState().error, 'Host unreachable')
+  assert.equal(ctrl.getState().canRetry, true)
+
+  const staleNotice = feedback.getSnapshot()
+  assert.ok(staleNotice !== null)
+  assert.equal(staleNotice.tone, 'error')
+  assert.equal(staleNotice.message, 'Host unreachable')
+  assert.equal(typeof staleNotice.onRetry, 'function')
+
+  // clearError dismisses banner and invalidates even a previously captured onRetry callback.
+  ctrl.clearError()
+  assert.equal(ctrl.getState().error, null)
+  assert.equal(ctrl.getState().canRetry, false)
+  assert.equal(feedback.getSnapshot(), null)
+  staleNotice.onRetry?.()
+  assert.equal(attempts, 1, 'invoking a stale onRetry callback after clearError must be a no-op')
+
+  // retryable: false omits onRetry and leaves canRetry false.
+  const nonRetry = await ctrl.execute(async () => { throw new Error('One-shot error') }, { retryable: false })
+  assert.deepEqual(nonRetry, { ok: false, error: 'One-shot error' })
+  assert.equal(ctrl.getState().canRetry, false)
+  assert.equal(feedback.getSnapshot()?.onRetry, undefined)
+
+  // Retry succeeds when not cleared.
+  const third = ctrl.execute(saveTask)
+  rejectFirst(new Error('Temporary outage'))
+  await third
+  feedback.getSnapshot()?.onRetry?.()
+  assert.equal(ctrl.getState().busy, true)
+  assert.equal(attempts, 3)
+  resolveFirst('saved')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(ctrl.getState().busy, false)
+  assert.equal(ctrl.getState().error, null)
+  assert.equal(feedback.getSnapshot(), null)
+})
+
+test('createAsyncActionController suppresses unlock/canceled without error or feedback', async () => {
+  const feedback = createFeedbackStore()
+  const ctrl = createAsyncActionController({ ownerId: 'secret-save', feedback })
+
+  const result = await ctrl.execute(async () => {
+    const err = new Error('User canceled') as Error & { code?: string }
+    err.code = 'unlock/canceled'
+    throw err
+  })
+
+  assert.deepEqual(result, { ok: false, canceled: true })
+  assert.equal(ctrl.getState().busy, false)
+  assert.equal(ctrl.getState().error, null)
+  assert.equal(feedback.getSnapshot(), null)
+})
+
+test('feedback store dismisses only matching id or owner', () => {
+  const feedback = createFeedbackStore()
+  const firstId = feedback.show({ tone: 'error', message: 'First', ownerId: 'a' })
+  const secondId = feedback.show({ tone: 'error', message: 'Second', ownerId: 'b' })
+  assert.equal(feedback.getSnapshot()?.id, secondId)
+
+  feedback.dismiss(firstId)
+  assert.equal(feedback.getSnapshot()?.id, secondId)
+
+  feedback.dismissByOwner('a')
+  assert.equal(feedback.getSnapshot()?.id, secondId)
+
+  feedback.dismissByOwner('b')
+  assert.equal(feedback.getSnapshot(), null)
+})
+
+function loadMobileUiHarness(callImpl: (name: string, body?: Record<string, unknown>) => Promise<unknown>) {
+  // Real React DOM primitives mimicking React Native host components.
+  // Crucially, Modal keeps children mounted even when visible={false} to catch any
+  // assumption that RN Modal unmounts its subtree on close.
+  const rnMock = {
+    AccessibilityInfo: { announceForAccessibility() {} },
+    Alert: { alert() {} },
+    Image: (props: any) => React.createElement('img', { src: props.source?.uri }),
+    KeyboardAvoidingView: (props: any) => React.createElement('div', { 'data-rn': 'KeyboardAvoidingView' }, props.children),
+    Modal: (props: any) => React.createElement('div', {
+      'data-rn': 'Modal',
+      'data-visible': props.visible ? 'true' : 'false',
+    }, props.children),
+    Platform: { OS: 'ios' },
+    Pressable: (props: any) => React.createElement('button', {
+      type: 'button',
+      disabled: Boolean(props.disabled),
+      'aria-label': props.accessibilityLabel,
+      onClick: () => { if (!props.disabled) props.onPress?.() },
+    }, props.children),
+    ScrollView: (props: any) => React.createElement('div', { 'data-rn': 'ScrollView' }, props.children),
+    StyleSheet: { create: (s: unknown) => s },
+    Switch: (props: any) => React.createElement('input', { type: 'checkbox', checked: Boolean(props.value), onChange: () => props.onValueChange?.(!props.value) }),
+    Text: (props: any) => React.createElement('span', {
+      'data-rn': 'Text',
+      'data-number-of-lines': props.numberOfLines !== undefined ? String(props.numberOfLines) : undefined,
+    }, props.children),
+    TextInput: (props: any) => React.createElement('input', {
+      type: 'text',
+      placeholder: props.placeholder,
+      value: props.value ?? '',
+      disabled: props.editable === false,
+      onInput: (e: any) => props.onChangeText?.(e.target.value),
+      onChange: (e: any) => props.onChangeText?.(e.target.value),
+    }),
+    View: (props: any) => React.createElement('div', {
+      'data-rn': 'View',
+      role: props.accessibilityRole === 'alert' ? 'alert' : undefined,
+    }, props.children),
+  }
+
+  const transpile = (rel: string) => ts.transpileModule(
+    readFileSync(new URL(rel, import.meta.url), 'utf8'),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } },
+  ).outputText
+
+  const loadMod = (rel: string, extra: Record<string, unknown>) => {
+    const mod = { exports: {} as Record<string, any> }
+    const base: Record<string, unknown> = {
+      react: React,
+      'react/jsx-runtime': ReactJsxRuntime,
+      'react-native': rnMock,
+      'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 0 }) },
+      '@react-navigation/native': { useIsFocused: () => true },
+      './async-action-core.ts': { createAsyncActionController, createFeedbackStore, isUnlockCanceledError, normalizeActionError },
+      './i18n.ts': { t: (s: string, params?: Record<string, unknown>) => params ? s.replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? '')) : s, timeLabel: () => '' },
+      '../ui/i18n.ts': { t: (s: string, params?: Record<string, unknown>) => params ? s.replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? '')) : s, timeLabel: () => '' },
+      './tokens.ts': { radius: { card: 12 }, shadow: () => ({}), type: { small: {}, caption: {}, settingsRow: {} }, useTheme: () => ({ p: { card: '#fff', danger: '#c00', green: '#0a0', accent: '#06f', accentInk: '#fff', ink: '#111', ink2: '#666', ink3: '#999', line: '#eee', hover: '#f5f5f5' }, dark: false }) },
+      '../ui/tokens.ts': { radius: { card: 12 }, shadow: () => ({}), type: { small: {}, caption: {}, settingsRow: {} }, inkColor: () => '#111', useTheme: () => ({ p: { card: '#fff', danger: '#c00', green: '#0a0', accent: '#06f', accentInk: '#fff', ink: '#111', ink2: '#666', ink3: '#999', line: '#eee', hover: '#f5f5f5', bg: '#fff' }, dark: false }) },
+      '../team/context.tsx': { useTeam: () => ({ team: { bots: [], rooms: [] }, call: callImpl }) },
+      '../nav/sheet.tsx': { confirmDanger: (_t: string, _b: string, fn: () => void) => fn(), Sheet: (p: any) => React.createElement('div', null, p.children), SheetHeader: () => null, useInSheet: () => false },
+      '../team/memory.ts': { memorySummaryText: () => null },
+      '../ui/icons.tsx': { CheckIcon: () => null, ChevronLeftIcon: () => null, ChevronRightIcon: () => null, GearIcon: () => null },
+      '../ui/phrases.ts': { roomTitle: () => '' },
+      '../../../ds-bot/src/shared/characters.js': { lookOf: () => ({}), PICKER_SHAPES: [] },
+      ...extra,
+    }
+    runInNewContext(transpile(rel), {
+      module: mod,
+      exports: mod.exports,
+      require: (name: string) => (name in base ? base[name] : {}),
+      setTimeout,
+      clearTimeout,
+    })
+    return mod.exports
+  }
+
+  const feedbackMod = loadMod('./action-feedback.tsx', {})
+  const asyncActionMod = loadMod('./async-action.ts', { './action-feedback.tsx': feedbackMod })
+  const manageMod = loadMod('../screens/manage.tsx', {
+    '../ui/action-feedback.tsx': feedbackMod,
+    '../ui/async-action.ts': asyncActionMod,
+  })
+  return { ...feedbackMod, ...asyncActionMod, ...manageMod }
+}
+
+const clickBtn = (el: any) => {
+  el.dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }))
+}
+
+const setInputValue = (el: any, value: string) => {
+  el.value = value
+  el.dispatchEvent(new window.Event('input', { bubbles: true }))
+  el.dispatchEvent(new window.Event('change', { bubbles: true }))
+}
+
+test('Memory component preserves draft on save failure, clears stale error on edit, saves latest draft, and never locks modalHostCount', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  const calls: { name: string; body?: Record<string, unknown> }[] = []
+  let failAdd = true
+  const longError = 'Disk full on remote host: unable to flush memory journal after 3 retries — please free space and try again.'
+
+  const { ActionFeedbackProvider, ActionFeedbackToast, Memory } = loadMobileUiHarness(async (name, body) => {
+    calls.push({ name, body })
+    if (name === 'memory-view') return { entries: [] }
+    if (name === 'memory-add' && failAdd) throw new Error(longError)
+    if (name === 'memory-ask') throw new Error('Ask failed outside modal')
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Memory, { route: { params: { id: 'bot-1', name: 'Chief' } }, navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // 1. Open Add modal
+    const addBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Add')
+    assert.ok(addBtn, 'Add button should render')
+    await React.act(async () => { clickBtn(addBtn) })
+
+    const modal = container.querySelector('[data-rn="Modal"]')
+    assert.equal(modal?.getAttribute('data-visible'), 'true')
+
+    // 2. Type initial draft and tap Save -> fails
+    const textInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Text')
+    assert.ok(textInput, 'Memory Text input should render')
+    await React.act(async () => { setInputValue(textInput, 'Initial draft v1') })
+
+    const saveBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Save')
+    assert.ok(saveBtn, 'Save button should render')
+    await React.act(async () => {
+      clickBtn(saveBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // Modal stays open, draft is preserved, and full error message renders inside modal without numberOfLines truncation.
+    assert.equal(modal?.getAttribute('data-visible'), 'true', 'Modal must remain open on save failure')
+    assert.equal(textInput.value, 'Initial draft v1', 'Draft must be preserved on save failure')
+    const alert = modal?.querySelector('[role="alert"]')
+    assert.ok(alert, 'Modal ActionFeedbackToast should display the save error')
+    assert.ok(alert.textContent.includes(longError), 'Full long error text should be rendered')
+    const msgSpan = alert.querySelector('[data-rn="Text"]')
+    assert.equal(msgSpan?.getAttribute('data-number-of-lines'), null, 'Toast message must not truncate with numberOfLines')
+
+    // 3. Edit the draft after failure -> stale error banner must clear immediately so stale Retry cannot overwrite edits.
+    await React.act(async () => { setInputValue(textInput, 'Updated draft v2') })
+    assert.equal(container.querySelector('[role="alert"]'), null, 'Editing draft must dismiss stale error banner')
+
+    // 4. Save updated draft -> succeeds with v2, closes modal, and releases modalHostCount.
+    failAdd = false
+    const saveBtn2 = [...container.querySelectorAll('button')].find(b => b.textContent === 'Save')
+    await React.act(async () => {
+      clickBtn(saveBtn2)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(modal?.getAttribute('data-visible'), 'false', 'Modal should close after successful save')
+    const addCalls = calls.filter(c => c.name === 'memory-add')
+    assert.equal(addCalls.length, 2)
+    assert.equal(addCalls[0].body?.text, 'Initial draft v1')
+    assert.equal(addCalls[1].body?.text, 'Updated draft v2')
+
+    // 5. Verify root ActionFeedbackToast is NOT locked out after modal closes (even though Modal stayed mounted with visible="false").
+    const askInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Ask memory')
+    assert.ok(askInput)
+    await React.act(async () => { setInputValue(askInput, 'What do you remember?') })
+    const askBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Ask')
+    assert.ok(askBtn)
+    await React.act(async () => {
+      clickBtn(askBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    const rootAlert = container.querySelector('[role="alert"]')
+    assert.ok(rootAlert, 'Root ActionFeedbackToast must render after modal closes')
+    assert.equal(rootAlert.textContent.includes('Ask failed outside modal'), true)
+    assert.equal(modal?.querySelector('[role="alert"]'), null, 'Closed modal must not render a duplicate alert')
+
+    // 6. Editing the Ask memory input clears its stale error banner immediately.
+    await React.act(async () => { setInputValue(askInput, 'Updated question') })
+    assert.equal(container.querySelector('[role="alert"]'), null, 'Editing Ask memory input must dismiss stale error banner')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('Memory post-save reload runs even while initial load is in flight and discards stale responses', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let resolveFirstView!: (value: unknown) => void
+  let viewCalls = 0
+  const { ActionFeedbackProvider, ActionFeedbackToast, Memory } = loadMobileUiHarness(async (name) => {
+    if (name === 'memory-view') {
+      viewCalls += 1
+      if (viewCalls === 1) {
+        return new Promise((resolve) => { resolveFirstView = resolve })
+      }
+      return { entries: [{ scope: 'own', topic: null, text: 'Freshly saved entry' }] }
+    }
+    if (name === 'memory-add') return { ok: true }
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Memory, { route: { params: { id: 'bot-1', name: 'Chief' } }, navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+    })
+    assert.equal(viewCalls, 1, 'initial memory-view should be in flight')
+
+    // Open Add and save while initial memory-view is still pending.
+    const addBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Add')
+    assert.ok(addBtn)
+    await React.act(async () => { clickBtn(addBtn) })
+    const textInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Text')
+    assert.ok(textInput)
+    await React.act(async () => { setInputValue(textInput, 'Freshly saved entry') })
+    const saveBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Save')
+    assert.ok(saveBtn)
+    await React.act(async () => {
+      clickBtn(saveBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    assert.equal(viewCalls, 2, 'post-save reload must not be skipped by dedupe while initial load is in flight')
+    assert.ok(container.textContent.includes('Freshly saved entry'), 'new entry should be displayed from second load')
+
+    // Now resolve the stale first memory-view response with empty entries -> must be ignored.
+    await React.act(async () => {
+      resolveFirstView({ entries: [] })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Freshly saved entry'), 'stale first response must not overwrite newer entries')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('Memory applies newer successful reload even if a subsequent overlapping reload fails', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let resolveSecondView!: (value: unknown) => void
+  let rejectThirdView!: (err: Error) => void
+  let viewCalls = 0
+  const { ActionFeedbackProvider, ActionFeedbackToast, Memory } = loadMobileUiHarness(async (name) => {
+    if (name === 'memory-view') {
+      viewCalls += 1
+      if (viewCalls === 1) {
+        return { entries: [{ scope: 'own', topic: null, text: 'Initial entry' }] }
+      }
+      if (viewCalls === 2) {
+        return new Promise((resolve) => { resolveSecondView = resolve })
+      }
+      return new Promise((_resolve, reject) => { rejectThirdView = reject })
+    }
+    if (name === 'memory-add' || name === 'memory-forget') return { ok: true }
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Memory, { route: { params: { id: 'bot-1', name: 'Chief' } }, navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Initial entry'))
+
+    // Save a new entry -> triggers reload #2 (kept pending).
+    const addBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Add')
+    assert.ok(addBtn)
+    await React.act(async () => { clickBtn(addBtn) })
+    const textInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Text')
+    assert.ok(textInput)
+    await React.act(async () => { setInputValue(textInput, 'Saved entry') })
+    const saveBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Save')
+    assert.ok(saveBtn)
+    await React.act(async () => {
+      clickBtn(saveBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 2)
+
+    // Trigger a third overlapping reload (via forget) while reload #2 is still in flight.
+    const removeBtn = [...container.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'Remove from memory')
+    assert.ok(removeBtn)
+    await React.act(async () => {
+      clickBtn(removeBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 3)
+
+    // Reload #2 succeeds with the saved entry, while reload #3 fails -> UI must still apply reload #2.
+    await React.act(async () => {
+      resolveSecondView({ entries: [{ scope: 'own', topic: null, text: 'Initial entry' }, { scope: 'own', topic: null, text: 'Saved entry' }] })
+      rejectThirdView(new Error('Reload failed'))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Saved entry'), 'successful gen 2 response must be applied when gen 3 fails')
+    assert.ok(container.querySelector('[role="alert"]')?.textContent.includes('Reload failed'), 'gen 3 error should still surface')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('Memory.ask advances appliedLoadGen so an earlier in-flight memory-view cannot overwrite its view after a failed reload', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let resolveInitialView!: (value: unknown) => void
+  let rejectSecondView!: (reason?: unknown) => void
+  let viewCalls = 0
+  const { ActionFeedbackProvider, ActionFeedbackToast, Memory } = loadMobileUiHarness(async (name) => {
+    if (name === 'memory-view') {
+      viewCalls += 1
+      if (viewCalls === 1) return await new Promise((resolve) => { resolveInitialView = resolve })
+      return await new Promise((_resolve, reject) => { rejectSecondView = reject })
+    }
+    if (name === 'memory-ask') {
+      return {
+        reply: 'Remembered it.',
+        view: { entries: [{ scope: 'own', topic: null, text: 'Entry from ask' }] },
+      }
+    }
+    if (name === 'memory-add') return { ok: true }
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Memory, { route: { params: { id: 'bot-1', name: 'Chief' } }, navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 1)
+
+    // Ask while initial memory-view is still in flight -> applies ask's newer view.
+    const askInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Ask memory')
+    assert.ok(askInput)
+    await React.act(async () => { setInputValue(askInput, 'Remember this') })
+    const askBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Ask')
+    assert.ok(askBtn)
+    await React.act(async () => {
+      clickBtn(askBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Entry from ask'), 'Memory.ask should display its updated view')
+
+    // Trigger a subsequent reload (via save) that fails.
+    const addBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Add')
+    assert.ok(addBtn)
+    await React.act(async () => { clickBtn(addBtn) })
+    const textInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Text')
+    assert.ok(textInput)
+    await React.act(async () => { setInputValue(textInput, 'Another entry') })
+    const saveBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Save')
+    assert.ok(saveBtn)
+    await React.act(async () => {
+      clickBtn(saveBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 2)
+
+    await React.act(async () => {
+      rejectSecondView(new Error('Reload failed'))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // Earlier initial memory-view finally resolves -> must NOT overwrite Memory.ask's view.
+    await React.act(async () => {
+      resolveInitialView({ entries: [{ scope: 'own', topic: null, text: 'Stale initial snapshot' }] })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Entry from ask'), 'Memory.ask view must remain visible')
+    assert.equal(container.textContent.includes('Stale initial snapshot'), false, 'earlier in-flight memory-view must not overwrite Memory.ask view')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('Memory.ask applies its view and reconciles when a concurrent save reload resolves while ask is in flight', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let resolveAsk!: (value: unknown) => void
+  let resolveReconcileView!: (value: unknown) => void
+  let viewCalls = 0
+  const { ActionFeedbackProvider, ActionFeedbackToast, Memory } = loadMobileUiHarness(async (name) => {
+    if (name === 'memory-view') {
+      viewCalls += 1
+      if (viewCalls === 1) return { entries: [{ scope: 'own', topic: null, text: 'Initial entry' }] }
+      if (viewCalls === 2) {
+        return {
+          entries: [
+            { scope: 'own', topic: null, text: 'Initial entry' },
+            { scope: 'own', topic: null, text: 'Launch note' },
+          ],
+        }
+      }
+      return await new Promise((resolve) => { resolveReconcileView = resolve })
+    }
+    if (name === 'memory-ask') {
+      return await new Promise((resolve) => { resolveAsk = resolve })
+    }
+    if (name === 'memory-add') return { ok: true }
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Memory, { route: { params: { id: 'bot-1', name: 'Chief' } }, navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 1)
+
+    // Start Memory.ask (remains in flight).
+    const askInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Ask memory')
+    assert.ok(askInput)
+    await React.act(async () => { setInputValue(askInput, 'I prefer green tea') })
+    const askBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Ask')
+    assert.ok(askBtn)
+    await React.act(async () => {
+      clickBtn(askBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // While ask is in flight, add & save another entry -> triggers memory-view #2 which resolves first.
+    const addBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Add')
+    assert.ok(addBtn)
+    await React.act(async () => { clickBtn(addBtn) })
+    const textInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Text')
+    assert.ok(textInput)
+    await React.act(async () => { setInputValue(textInput, 'Launch note') })
+    const saveBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Save')
+    assert.ok(saveBtn)
+    await React.act(async () => {
+      clickBtn(saveBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 2)
+    assert.ok(container.textContent.includes('Launch note'), 'concurrent save reload should render Launch note')
+
+    // Now memory-ask resolves with a pre-save snapshot -> must keep Launch note until the reconciling load() completes.
+    await React.act(async () => {
+      resolveAsk({
+        reply: 'Remembered green tea.',
+        view: {
+          entries: [
+            { scope: 'own', topic: null, text: 'Initial entry' },
+            { scope: 'own', topic: null, text: 'Prefers green tea' },
+          ],
+        },
+      })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Remembered green tea.'), 'ask reply should render')
+    assert.ok(container.textContent.includes('Launch note'), 'concurrent save must not disappear while reconciling load is in flight')
+    assert.equal(viewCalls, 3, 'a reconciling memory-view reload must run when a concurrent load occurred during ask')
+
+    // Reconciling reload resolves with both updates.
+    await React.act(async () => {
+      resolveReconcileView({
+        entries: [
+          { scope: 'own', topic: null, text: 'Initial entry' },
+          { scope: 'own', topic: null, text: 'Launch note' },
+          { scope: 'own', topic: null, text: 'Prefers green tea' },
+        ],
+      })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Launch note'), 'reconciled view should keep concurrent save')
+    assert.ok(container.textContent.includes('Prefers green tea'), 'reconciled view should keep ask update')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('Memory.ask preserves concurrent save reload list when reconciling memory-view fails and merges on Retry', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let resolveAsk!: (value: unknown) => void
+  let rejectReconcileView!: (reason?: unknown) => void
+  let viewCalls = 0
+  const { ActionFeedbackProvider, ActionFeedbackToast, Memory } = loadMobileUiHarness(async (name) => {
+    if (name === 'memory-view') {
+      viewCalls += 1
+      if (viewCalls === 1) return { entries: [{ scope: 'own', topic: null, text: 'Initial entry' }] }
+      if (viewCalls === 2) {
+        return {
+          entries: [
+            { scope: 'own', topic: null, text: 'Initial entry' },
+            { scope: 'own', topic: null, text: 'Launch note' },
+          ],
+        }
+      }
+      if (viewCalls === 3) {
+        return await new Promise((_resolve, reject) => { rejectReconcileView = reject })
+      }
+      return {
+        entries: [
+          { scope: 'own', topic: null, text: 'Initial entry' },
+          { scope: 'own', topic: null, text: 'Launch note' },
+          { scope: 'own', topic: null, text: 'Prefers green tea' },
+        ],
+      }
+    }
+    if (name === 'memory-ask') {
+      return await new Promise((resolve) => { resolveAsk = resolve })
+    }
+    if (name === 'memory-add') return { ok: true }
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Memory, { route: { params: { id: 'bot-1', name: 'Chief' } }, navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 1)
+
+    // Start Memory.ask (remains in flight).
+    const askInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Ask memory')
+    assert.ok(askInput)
+    await React.act(async () => { setInputValue(askInput, 'I prefer green tea') })
+    const askBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Ask')
+    assert.ok(askBtn)
+    await React.act(async () => {
+      clickBtn(askBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // While ask is in flight, add & save Launch note -> memory-view #2 resolves first.
+    const addBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Add')
+    assert.ok(addBtn)
+    await React.act(async () => { clickBtn(addBtn) })
+    const textInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Text')
+    assert.ok(textInput)
+    await React.act(async () => { setInputValue(textInput, 'Launch note') })
+    const saveBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Save')
+    assert.ok(saveBtn)
+    await React.act(async () => {
+      clickBtn(saveBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 2)
+    assert.ok(container.textContent.includes('Launch note'))
+
+    // memory-ask resolves with a pre-save snapshot (without Launch note) and triggers reconciling memory-view #3.
+    await React.act(async () => {
+      resolveAsk({
+        reply: 'Remembered green tea.',
+        view: {
+          entries: [
+            { scope: 'own', topic: null, text: 'Initial entry' },
+            { scope: 'own', topic: null, text: 'Prefers green tea' },
+          ],
+        },
+      })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 3)
+
+    // Reconciling memory-view #3 fails -> Launch note must stay visible and Retry toast must appear.
+    await React.act(async () => {
+      rejectReconcileView(new Error('Reconcile failed'))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Launch note'), 'saved entry must remain visible when reconciling memory-view fails')
+    assert.ok(container.textContent.includes('Remembered green tea.'), 'ask reply should remain visible')
+    const alertBanner = container.querySelector('[role="alert"]')
+    assert.ok(alertBanner && alertBanner.textContent.includes('Reconcile failed'), 'error banner should surface reconcile failure')
+
+    // Tapping Retry re-runs memory-view (#4) and merges both updates.
+    const retryBtn = [...alertBanner.querySelectorAll('button')].find(b => b.textContent === 'Retry')
+    assert.ok(retryBtn)
+    await React.act(async () => {
+      clickBtn(retryBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 4)
+    assert.ok(container.textContent.includes('Launch note'), 'retry should keep concurrent save')
+    assert.ok(container.textContent.includes('Prefers green tea'), 'retry should bring in ask update')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('Memory.ask defers view update while a concurrent reload is still in flight so a stale reload cannot flash and erase ask entries before Retry', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let resolveAsk!: (value: unknown) => void
+  let resolveConcurrentView!: (value: unknown) => void
+  let rejectReconcileView!: (reason?: unknown) => void
+  let viewCalls = 0
+  const { ActionFeedbackProvider, ActionFeedbackToast, Memory } = loadMobileUiHarness(async (name) => {
+    if (name === 'memory-view') {
+      viewCalls += 1
+      if (viewCalls === 1) return { entries: [{ scope: 'own', topic: null, text: 'Initial entry' }] }
+      if (viewCalls === 2) {
+        return await new Promise((resolve) => { resolveConcurrentView = resolve })
+      }
+      if (viewCalls === 3) {
+        return await new Promise((_resolve, reject) => { rejectReconcileView = reject })
+      }
+      return {
+        entries: [
+          { scope: 'own', topic: null, text: 'Initial entry' },
+          { scope: 'own', topic: null, text: 'Launch note' },
+          { scope: 'own', topic: null, text: 'Prefers green tea' },
+        ],
+      }
+    }
+    if (name === 'memory-ask') {
+      return await new Promise((resolve) => { resolveAsk = resolve })
+    }
+    if (name === 'memory-add') return { ok: true }
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Memory, { route: { params: { id: 'bot-1', name: 'Chief' } }, navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 1)
+
+    // Start Memory.ask (remains in flight).
+    const askInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Ask memory')
+    assert.ok(askInput)
+    await React.act(async () => { setInputValue(askInput, 'I prefer green tea') })
+    const askBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Ask')
+    assert.ok(askBtn)
+    await React.act(async () => {
+      clickBtn(askBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // While ask is in flight, add & save Launch note -> memory-view #2 starts and stays in flight.
+    const addBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Add')
+    assert.ok(addBtn)
+    await React.act(async () => { clickBtn(addBtn) })
+    const textInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Text')
+    assert.ok(textInput)
+    await React.act(async () => { setInputValue(textInput, 'Launch note') })
+    const saveBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Save')
+    assert.ok(saveBtn)
+    await React.act(async () => {
+      clickBtn(saveBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 2)
+
+    // memory-ask resolves while memory-view #2 is still in flight -> should defer view update to reconciling memory-view #3.
+    await React.act(async () => {
+      resolveAsk({
+        reply: 'Remembered green tea.',
+        view: {
+          entries: [
+            { scope: 'own', topic: null, text: 'Initial entry' },
+            { scope: 'own', topic: null, text: 'Launch note' },
+            { scope: 'own', topic: null, text: 'Prefers green tea' },
+          ],
+        },
+      })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 3)
+    assert.ok(container.textContent.includes('Remembered green tea.'), 'ask reply should render')
+    assert.equal(container.textContent.includes('Prefers green tea'), false, 'should not prematurely apply ask view while concurrent reload is in flight')
+
+    // Reconciling memory-view #3 fails FIRST -> Retry error banner appears.
+    await React.act(async () => {
+      rejectReconcileView(new Error('Reconcile failed'))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    let alertBanner = container.querySelector('[role="alert"]')
+    assert.ok(alertBanner && alertBanner.textContent.includes('Reconcile failed'), 'error banner should surface reconcile failure')
+
+    // Older in-flight save reload memory-view #2 then resolves with [Initial entry, Launch note].
+    // Because it is newer than the currently displayed view (#1), it should surface Launch note,
+    // while #3's Retry banner MUST remain visible so the user can still reconcile Ask's update.
+    await React.act(async () => {
+      resolveConcurrentView({
+        entries: [
+          { scope: 'own', topic: null, text: 'Initial entry' },
+          { scope: 'own', topic: null, text: 'Launch note' },
+        ],
+      })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Launch note'), 'in-flight save reload #2 newer than displayed view should surface Launch note when reconciling load #3 fails')
+    assert.equal(container.textContent.includes('Prefers green tea'), false, 'ask entry still waits for Retry after reconciling load #3 failed')
+    alertBanner = container.querySelector('[role="alert"]')
+    assert.ok(alertBanner && alertBanner.textContent.includes('Reconcile failed'), 'older memory-view #2 succeeding must not dismiss reconciling #3 Retry banner')
+
+    // Tapping Retry fetches the merged list (#4) and dismisses the banner.
+    const retryBtn = [...alertBanner.querySelectorAll('button')].find(b => b.textContent === 'Retry')
+    assert.ok(retryBtn)
+    await React.act(async () => {
+      clickBtn(retryBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 4)
+    assert.ok(container.textContent.includes('Launch note'), 'retry should preserve Launch note')
+    assert.ok(container.textContent.includes('Prefers green tea'), 'retry should include ask entry')
+    assert.equal(container.querySelector('[role="alert"]'), null, 'successful Retry should dismiss the error banner')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('createAsyncActionController preserves newer dedupe:false failure and ignores stale older failures', async () => {
+  const feedback = createFeedbackStore()
+  const controller = createAsyncActionController({ ownerId: 'load-1', feedback })
+
+  let resolveOld!: (v: string) => void
+  let rejectNew!: (e: Error) => void
+  let retryAttempts = 0
+
+  const oldRun = controller.execute(
+    () => new Promise<string>((resolve) => { resolveOld = resolve }),
+    { dedupe: false },
+  )
+  const newRun = controller.execute(
+    () => {
+      retryAttempts += 1
+      if (retryAttempts === 1) {
+        return new Promise<string>((_resolve, reject) => { rejectNew = reject })
+      }
+      return Promise.resolve('reconciled')
+    },
+    { dedupe: false },
+  )
+
+  // Newer run fails first -> error + Retry banner shown.
+  rejectNew(new Error('Reconcile failed'))
+  const newRes = await newRun
+  assert.equal(newRes.ok, false)
+  assert.equal(controller.getState().error, 'Reconcile failed')
+  assert.equal(controller.getState().canRetry, true)
+  assert.equal(feedback.getSnapshot()?.message, 'Reconcile failed')
+
+  // Older run then succeeds -> must NOT clear newer failure or dismiss Retry banner.
+  resolveOld('stale')
+  const oldRes = await oldRun
+  assert.equal(oldRes.ok, true)
+  assert.equal(controller.getState().error, 'Reconcile failed')
+  assert.equal(controller.getState().canRetry, true)
+  assert.equal(feedback.getSnapshot()?.message, 'Reconcile failed')
+
+  // Retry executes a newer run that succeeds and clears the error banner.
+  const retryRes = await controller.retry()
+  assert.equal(retryRes.ok, true)
+  assert.equal(retryRes.value, 'reconciled')
+  assert.equal(controller.getState().error, null)
+  assert.equal(controller.getState().canRetry, false)
+  assert.equal(feedback.getSnapshot(), null)
+
+  // Stale older failure after a newer success must not show a stale error banner.
+  let rejectStale!: (e: Error) => void
+  const staleRun = controller.execute(
+    () => new Promise<string>((_resolve, reject) => { rejectStale = reject }),
+    { dedupe: false },
+  )
+  const freshRes = await controller.execute(() => Promise.resolve('fresh'), { dedupe: false })
+  assert.equal(freshRes.ok, true)
+  rejectStale(new Error('Stale error'))
+  const staleRes = await staleRun
+  assert.equal(staleRes.ok, false)
+  assert.equal(controller.getState().error, null)
+  assert.equal(feedback.getSnapshot(), null)
+})
+
+test('Memory.ask ignores stale response after switching botId/roomId owner', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let resolveBot1Ask!: (value: unknown) => void
+  let viewCalls = 0
+  const { ActionFeedbackProvider, ActionFeedbackToast, Memory } = loadMobileUiHarness(async (name, body) => {
+    if (name === 'memory-view') {
+      viewCalls += 1
+      const botId = (body as { botId?: string } | undefined)?.botId
+      return { entries: [{ scope: 'own', topic: null, text: botId === 'bot-2' ? 'Bot 2 entry' : 'Bot 1 entry' }] }
+    }
+    if (name === 'memory-ask') {
+      return await new Promise((resolve) => { resolveBot1Ask = resolve })
+    }
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Memory, { route: { params: { id: 'bot-1', name: 'Bot One' } }, navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 1)
+    assert.ok(container.textContent.includes('Bot 1 entry'))
+
+    // Start ask on bot-1.
+    const askInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Ask memory')
+    assert.ok(askInput)
+    await React.act(async () => { setInputValue(askInput, 'Bot 1 question') })
+    const askBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Ask')
+    assert.ok(askBtn)
+    await React.act(async () => {
+      clickBtn(askBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // Switch to bot-2 before bot-1's ask resolves.
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Memory, { route: { params: { id: 'bot-2', name: 'Bot Two' } }, navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 2)
+    assert.ok(container.textContent.includes('Bot 2 entry'))
+
+    // Stale bot-1 ask resolves -> must not overwrite bot-2's answer, view, or trigger another load.
+    await React.act(async () => {
+      resolveBot1Ask({
+        reply: 'Bot 1 stale reply',
+        view: { entries: [{ scope: 'own', topic: null, text: 'Bot 1 stale entry' }] },
+      })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Bot 2 entry'), 'bot-2 view must remain intact')
+    assert.equal(container.textContent.includes('Bot 1 stale entry'), false, 'stale bot-1 ask view must not overwrite bot-2')
+    assert.equal(container.textContent.includes('Bot 1 stale reply'), false, 'stale bot-1 ask reply must not appear on bot-2')
+    assert.equal(viewCalls, 2, 'stale bot-1 ask must not trigger an extra reload on bot-2')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('Schedules renders inline error without duplicate feedback banner and clears error on form edit', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  const { ActionFeedbackProvider, ActionFeedbackToast, Schedules } = loadMobileUiHarness(async (name) => {
+    if (name === 'schedules') return { tasks: [], canPause: true }
+    if (name === 'schedule-create') throw new Error('Invalid schedule')
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Schedules, { route: { params: { botId: 'bot-1', sessionId: 's-1', name: 'Chief' } }, navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    const titleInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Morning briefing')
+    const promptInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder')?.includes('Sum up'))
+    assert.ok(titleInput && promptInput)
+    await React.act(async () => {
+      setInputValue(titleInput, 'Daily digest')
+      setInputValue(promptInput, 'Summarize updates')
+    })
+
+    const createBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Create task')
+    assert.ok(createBtn)
+    await React.act(async () => {
+      clickBtn(createBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    assert.ok(container.textContent.includes('Invalid schedule'), 'inline error text should render')
+    assert.equal(container.querySelector('[role="alert"]'), null, 'Schedules must not emit a duplicate bottom banner alongside inline error')
+
+    await React.act(async () => { setInputValue(titleInput, 'Evening digest') })
+    assert.equal(container.textContent.includes('Invalid schedule'), false, 'editing form input should clear stale inline error')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('modal toast mount/unmount keeps FeedbackContext stable and preserves unrelated error banners', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  const { ActionFeedbackProvider, ActionFeedbackToast, useActionFeedback, useAsyncAction } = loadMobileUiHarness(
+    async () => { throw new Error('Network failed') },
+  )
+
+  const seenContexts: unknown[] = []
+  let latestAction: any = null
+
+  function ScreenConsumer() {
+    seenContexts.push(useActionFeedback())
+    latestAction = useAsyncAction()
+    return null
+  }
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(ScreenConsumer),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+    })
+
+    await React.act(async () => {
+      await latestAction.once('memory-forget')
+    })
+    const store = (seenContexts[0] as any).store
+    assert.equal(store.getSnapshot()?.message, 'Network failed')
+    assert.ok(container.querySelector('[role="alert"]'), 'Root toast should render error banner')
+
+    // Mount modal toast (increments modalHostCount) -> FeedbackContext identity stays stable & banner persists.
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(ScreenConsumer),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+        React.createElement(ActionFeedbackToast, { inModal: true }),
+      ))
+    })
+
+    assert.equal(seenContexts[0], seenContexts[seenContexts.length - 1], 'FeedbackContext identity must remain stable when modalHostCount changes')
+    assert.equal(store.getSnapshot()?.message, 'Network failed', 'mounting a modal toast must not clear unrelated error banners')
+    assert.equal(container.querySelectorAll('[role="alert"]').length, 1, 'root toast yields to modal toast so no duplicate renders')
+
+    // Toggle modal toast inactive (active=false) -> releases modalHostCount and restores root toast.
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(ScreenConsumer),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+        React.createElement(ActionFeedbackToast, { inModal: true, active: false }),
+      ))
+    })
+    assert.equal(container.querySelectorAll('[role="alert"]').length, 1, 'root toast resumes when modal host becomes inactive')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})

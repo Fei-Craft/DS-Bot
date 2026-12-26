@@ -23,6 +23,7 @@ import { clearIosBadge, setNativeUiState } from './src/team/notifications-native
 import { loadSeen } from './src/team/seen.ts'
 import { DEMO, DemoProvider, TeamProvider, useTeam } from './src/team/context.tsx'
 import { ErrorBoundary } from './src/ui/error-boundary.tsx'
+import { ActionFeedbackProvider, ActionFeedbackToast } from './src/ui/action-feedback.tsx'
 import { avatarClock, noteInput } from './src/ui/avatar/host.ts'
 import { palette, ThemeContext, useTheme } from './src/ui/tokens.ts'
 import { Pair } from './src/screens/Pair.tsx'
@@ -108,12 +109,15 @@ function ThemedShell({ lang, openLink, onOpenLinkHandled }: { lang?: string; ope
   }), [dark, value])
   return (
     <ThemeContext.Provider value={value}>
-      <NavigationContainer key={lang} theme={navTheme} initialState={navState.current} onStateChange={state => { navState.current = state }}>
-        <ErrorBoundary>
-          <ShellB openLink={openLink} onOpenLinkHandled={onOpenLinkHandled} />
-          <ReleaseNotesModal host="auto" />
-        </ErrorBoundary>
-      </NavigationContainer>
+      <ActionFeedbackProvider>
+        <NavigationContainer key={lang} theme={navTheme} initialState={navState.current} onStateChange={state => { navState.current = state }}>
+          <ErrorBoundary>
+            <ShellB openLink={openLink} onOpenLinkHandled={onOpenLinkHandled} />
+            <ReleaseNotesModal host="auto" />
+          </ErrorBoundary>
+        </NavigationContainer>
+        <ActionFeedbackToast />
+      </ActionFeedbackProvider>
     </ThemeContext.Provider>
   )
 }
