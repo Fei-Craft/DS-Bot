@@ -515,6 +515,34 @@ function cleanField(field, value, { family, declared, protocols, contextWindowFo
 
 export function providerRoutes(rt) {
   return {
+    providers: {
+      readOnly: true,
+      handler: async () => await rt.providersView(),
+    },
+    'provider-key': {
+      handler: async ({ body }) => {
+        if (body.value === null) await rt.clearProviderKey(String(body.provider ?? ''))
+        else await rt.setProviderKey(String(body.provider ?? ''), body.value)
+        return await rt.providersView()
+      },
+    },
+    'provider-add': {
+      handler: async ({ body }) => await rt.addProvider(body),
+    },
+    'provider-models': {
+      readOnly: true,
+      handler: async ({ body }) => await rt.discoverModels(body),
+    },
+    'provider-detail': {
+      readOnly: true,
+      handler: async ({ body }) => await rt.providerDetail(String(body.provider ?? ''), { custom: body.custom === true }),
+    },
+    'provider-save': {
+      handler: async ({ body }) => await rt.saveProvider(body),
+    },
+    'provider-remove': {
+      handler: async ({ body }) => await rt.removeProvider(String(body.provider ?? '')),
+    },
     'provider-test': {
       readOnly: true,
       handler: async ({ body }) => await rt.testProvider(body),
