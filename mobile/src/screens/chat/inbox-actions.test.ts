@@ -20,6 +20,7 @@ before(async () => {
         specifier === 'react/jsx-runtime' ||
         specifier === 'react-native' ||
         specifier === 'expo-haptics' ||
+        specifier === '@react-navigation/native' ||
         specifier === 'react-native-safe-area-context' ||
         specifier === '../../ui/DeepViewCard.tsx' ||
         specifier === '../../ui/i18n.ts' ||
@@ -88,7 +89,7 @@ before(async () => {
           shortCircuit: true,
           source: `
             export const Platform = { get OS() { return globalThis.__qHooks.platform } }
-            export const AppState = { addEventListener: () => ({ remove() {} }) }
+            export const AppState = { currentState: 'active', addEventListener: () => ({ remove() {} }) }
             export const KeyboardAvoidingView = 'KeyboardAvoidingView'
             export const Pressable = 'Pressable'
             export const ScrollView = 'ScrollView'
@@ -109,6 +110,13 @@ before(async () => {
             export const notificationAsync = async (kind) => { globalThis.__qHaptics?.push(kind) }
             export const selectionAsync = async () => {}
           `,
+        }
+      }
+      if (url === 'mock-q:@react-navigation/native') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `export const useIsFocused = () => true`,
         }
       }
       if (url === 'mock-q:react-native-safe-area-context') {
