@@ -230,9 +230,12 @@ async function avatarMutation(change) {
 
 export function assertPrincipalCurrent(principal) {
   if (!principal) return
-  const tokenErr = principal.currentError?.()
-  if (tokenErr) throw httpError(tokenErr.status, tokenErr.code, tokenErr.message)
-  if (principal.isCurrent?.() === false) {
+  if (typeof principal.currentError === 'function') {
+    const tokenErr = principal.currentError({ force: true })
+    if (tokenErr) throw httpError(tokenErr.status, tokenErr.code, tokenErr.message)
+    return
+  }
+  if (principal.isCurrent?.({ force: true }) === false) {
     throw httpError(403, 'api/token-changed', 'Token authorization changed')
   }
 }
@@ -242,8 +245,8 @@ export function createRequestAbortSignal(req, res) {
   const abort = () => {
     if (!controller.signal.aborted) controller.abort()
   }
-  const socket = res?.socket ?? res?.connection ?? req?.socket ?? req?.connection ?? null
-  if (res?.destroyed || socket?.destroyed === true || req?.aborted === true
+  const socket = res?.socket ?? req?.socket ?? null
+  if (res?.destroyed || socket?.destroyed === true
     || (req?.destroyed === true && req?.readableEnded !== true && req?.complete !== true)) {
     abort()
     return { signal: controller.signal, cleanup: () => {} }
@@ -252,7 +255,6 @@ export function createRequestAbortSignal(req, res) {
     if (!res?.writableEnded) abort()
   }
   res?.on?.('close', onResClose)
-  req?.on?.('aborted', abort)
   // The shared connection socket is the one disconnect signal that exists for
   // every response shape — including pipelined responses that never emit their
   // own close on some Node versions — so dispatch aborts on real disconnects
@@ -262,7 +264,6 @@ export function createRequestAbortSignal(req, res) {
     signal: controller.signal,
     cleanup: () => {
       res?.removeListener?.('close', onResClose)
-      req?.removeListener?.('aborted', abort)
       socket?.removeListener?.('close', abort)
     },
   }
@@ -1605,7 +1606,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
     // handshake immediately: without an explicit flush the headers would only
     // ride out with the first event or the 20 s keepalive.
     res.flushHeaders?.()
-    const authorized = () => principal?.isCurrent?.() !== false && (isAuthorized ? isAuthorized() : true)
+    const authorized = (opts) => principal?.isCurrent?.(opts) !== false && (isAuthorized ? isAuthorized() : true)
     let stream
     const keepalive = setInterval(() => {
       if (!authorized()) { stream.client.close(); return }
