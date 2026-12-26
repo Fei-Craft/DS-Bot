@@ -236,11 +236,21 @@ export function install(rt) {
         }
         if (owner.archived !== true) return undefined
       }
+      // A parked delegation can be the most recently updated row on a shared DM.
+      // The active turn is authoritative, even if its work has already settled.
+      const live = owner.archived !== true && owner.sessionId === owner.ownerSessionId
+        ? rt.live?.get(owner.sessionId) : undefined
+      const liveWorkId = live?.info?.coordWorkId
+      if (typeof liveWorkId === 'string' && liveWorkId !== '') {
+        const active = db.getWork(liveWorkId)
+        return active && !TERMINAL_WORK_STATUSES.has(active.status) ? active : undefined
+      }
       if (owner.taskId !== undefined && owner.archived !== true) {
         const byTask = db.getWork(`task:${owner.taskId}`) ?? db.getWork(owner.taskId)
         if (byTask && !TERMINAL_WORK_STATUSES.has(byTask.status)) return byTask
       }
-      for (const sid of [owner.sessionId, owner.ownerSessionId, ...(owner.lineageSessionIds ?? [])]) {
+      const sessions = live?.userInput === true ? [] : [owner.sessionId, owner.ownerSessionId, ...(owner.lineageSessionIds ?? [])]
+      for (const sid of sessions) {
         if (!sid) continue
         const bySid = db.getWorkBySessionId(sid)
         if (!bySid || TERMINAL_WORK_STATUSES.has(bySid.status)) continue

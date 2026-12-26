@@ -3664,7 +3664,7 @@ export function openCoordinationDb({
         const latestWakingSeq = stmt.maxWakingInboxSeq.get(workId).max_seq
         const metaJson = recordIds
           ? toJson({ ...fromJson(work.meta_json), externalWaits, externalWaitsStale: true })
-          : work.meta_json
+          : invalidateExternalWaits(work.meta_json)
         if (hasRequeuedClaim) {
           if (recordIds) db.prepare('UPDATE works SET meta_json = ?, updated_at = ? WHERE work_id = ?').run(metaJson, ts, workId)
         } else if (releaseOnConflict) {
@@ -4425,6 +4425,13 @@ export function openCoordinationDb({
       if (!work) throw new CoordinationError('coordination/not_found', `Work ${workId} not found`)
       const stoppedChildren = []
       const executionSnapshots = []
+      // Capture before cascading: stopping each child resolves its parent's call wait.
+      const openSubagents = captureExecution ? prepareCached(`
+        SELECT DISTINCT json_extract(child.meta_json, '$.child') AS child_id
+        FROM waits AS wait JOIN works AS child ON child.work_id = wait.target_work_id
+        WHERE wait.work_id = ? AND wait.kind = 'call' AND wait.status = 'open'
+          AND json_type(child.meta_json, '$.child') = 'text'
+      `).all(workId).map(row => row.child_id) : []
       const cascadeWokenParents = []
       const cascadeWokenAskers = []
       if (cascadeChildren) {
@@ -4461,7 +4468,11 @@ export function openCoordinationDb({
         ...(deletingBotId !== undefined ? { deletingBotId } : {}),
         error: { code: 'work/stopped', message: reason, ...(by ? { by } : {}) },
       })
-      if (captureExecution && res.settled) executionSnapshots.unshift(mapWork(work))
+      if (captureExecution && res.settled) {
+        const snapshot = mapWork(work)
+        if (openSubagents.length) snapshot.openSubagentIds = openSubagents
+        executionSnapshots.unshift(snapshot)
+      }
       const mergedWokenParents = cascadeWokenParents.length > 0
         ? [...new Set([...(res.wokenParents ?? []), ...cascadeWokenParents])]
         : res.wokenParents
@@ -4503,15 +4514,12 @@ export function openCoordinationDb({
         const nextMeta = { ...meta, pauseCount: (Number.isInteger(meta.pauseCount) ? meta.pauseCount : 0) + 1 }
         delete nextMeta.requeuedClaim
         delete nextMeta.claimedPriorReadSeqs
-        if (nextMeta.externalWaits !== undefined || nextMeta.externalWaitsStale !== undefined) {
-          if (!hasRecordedExternalWaitIds(nextMeta.externalWaits)) {
-            delete nextMeta.externalWaits
-            delete nextMeta.externalWaitsStale
-          } else {
-            nextMeta.externalWaitsStale = true
-          }
-        }
-        updateStmt.run(status, toSql(reason), toJson(detail), toJson(nextMeta), ts, target.work_id)
+        // Only an already-waiting work can resume with its snapshot still authoritative.
+        const preserve = target.status === 'waiting' && meta.externalWaits !== undefined && meta.externalWaitsStale !== true
+        if (preserve) nextMeta.pausedWithFreshWaits = true
+        else delete nextMeta.pausedWithFreshWaits
+        const json = toJson(nextMeta)
+        updateStmt.run(status, toSql(reason), toJson(detail), preserve ? json : invalidateExternalWaits(json), ts, target.work_id)
         stmt.deleteReady.run(target.work_id)
         pausedWorkIds.push(target.work_id)
       }
@@ -4570,11 +4578,15 @@ export function openCoordinationDb({
             updated_at = ?
         WHERE work_id = ?
       `)
-      const markQueued = db.prepare("UPDATE works SET status = 'queued', updated_at = ? WHERE work_id = ?")
+      const markQueued = db.prepare("UPDATE works SET status = 'queued', meta_json = ?, updated_at = ? WHERE work_id = ?")
       // Pass 1: move all resumed targets out of paused/needs_verification first so
       // `blockingRequiredWaitsFor` sees concurrently resumed children as live again.
       for (const target of targets) {
-        const nextMetaJson = invalidateExternalWaits(withoutRequeuedClaimMeta(target.meta_json))
+        const json = withoutRequeuedClaimMeta(target.meta_json)
+        const meta = fromJson(json)
+        const preserve = meta?.pausedWithFreshWaits === true
+        if (preserve) delete meta.pausedWithFreshWaits
+        const nextMetaJson = preserve ? toJson(meta) : invalidateExternalWaits(json)
         clearPause.run(resetProgress ? 1 : 0, resetProgress ? 1 : 0, resetProgress ? 1 : 0, nextMetaJson, ts, target.work_id)
         resumedWorkIds.push(target.work_id)
       }
@@ -4588,7 +4600,7 @@ export function openCoordinationDb({
           || ((target.kind === 'foreground' || blockingRequiredWaitsFor(target) === 0)
             && stmt.hasUnreadWakingAfter.get(target.work_id, 0) !== undefined)
         if (shouldQueue) {
-          markQueued.run(ts, target.work_id)
+          markQueued.run(invalidateExternalWaits(stmt.getWork.get(target.work_id).meta_json), ts, target.work_id)
           const refreshed = stmt.getWork.get(target.work_id)
           enqueueReadyInternal(refreshed, refreshed.kind === 'foreground' ? 'foreground' : refreshed.priority, reason, ts)
           queuedWorkIds.push(target.work_id)
@@ -6108,34 +6120,16 @@ export function openCoordinationDb({
 
   // A native subagent session can have several runs. A closed call releases its wait
   // only when no other call for the same parent work still waits on that session.
-  // When `excludeCancelled` is true (during cancellation), waits marked `cancelled` or
-  // resolved with `outcome = 'stopped'` (cascade-stopped by `cancelWork`/`stopWork`)
-  // stay eligible so live owned subagents are still stopped while previously resolved
-  // waits stay excluded.
-  function subagentsWithClosedWaits(workId, { excludeCancelled = false } = {}) {
-    const sql = excludeCancelled
-      ? `
-        SELECT json_extract(child.meta_json, '$.child') AS child_id
-        FROM waits AS wait
-        JOIN works AS child ON child.work_id = wait.target_work_id
-        WHERE wait.work_id = ? AND wait.kind = 'call'
-          AND json_type(child.meta_json, '$.child') = 'text'
-        GROUP BY child_id
-        HAVING SUM(
-          CASE WHEN wait.status IN ('open', 'cancelled')
-            OR (wait.status = 'resolved' AND json_extract(wait.resolution_json, '$.outcome') = 'stopped')
-          THEN 1 ELSE 0 END
-        ) = 0
-      `
-      : `
-        SELECT json_extract(child.meta_json, '$.child') AS child_id
-        FROM waits AS wait
-        JOIN works AS child ON child.work_id = wait.target_work_id
-        WHERE wait.work_id = ? AND wait.kind = 'call'
-          AND json_type(child.meta_json, '$.child') = 'text'
-        GROUP BY child_id
-        HAVING SUM(wait.status = 'open') = 0
-      `
+  function subagentsWithClosedWaits(workId) {
+    const sql = `
+      SELECT json_extract(child.meta_json, '$.child') AS child_id
+      FROM waits AS wait
+      JOIN works AS child ON child.work_id = wait.target_work_id
+      WHERE wait.work_id = ? AND wait.kind = 'call'
+        AND json_type(child.meta_json, '$.child') = 'text'
+      GROUP BY child_id
+      HAVING SUM(wait.status = 'open') = 0
+    `
     const rows = prepareCached(sql).all(workId)
     return new Set(rows.map(row => row.child_id))
   }

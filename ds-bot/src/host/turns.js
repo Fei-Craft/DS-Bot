@@ -1750,14 +1750,15 @@ export function install(rt) {
     const jobs = sessionJobs.get(sessionId)
     const entry = live.get(sessionId)
     // A newer live turn owns entry.since, even while the previous turn is settling.
+    const previous = entry?.adoptedTurns?.get(turn)
     let turnSince
     if (turn !== undefined && entry?.turn === turn) turnSince = entry.since
-    else if (turn !== undefined && entry?.lastAdoptedTurn === turn) {
-      turnSince = entry.lastTurnSince ?? (entry.turn === undefined ? entry.since : undefined)
+    else if (previous) {
+      turnSince = previous.since ?? (entry.turn === undefined ? entry.since : undefined)
     }
     const unknownAdoptedSince = adopted && (
       (entry?.adopted === true && entry.adoptedUnknownSince === true && (turn === undefined || entry.turn === turn || entry.turn === RECOVERED_TURN))
-      || (turn !== undefined && entry?.lastAdoptedTurn === turn && entry?.lastAdoptedUnknownSince === true)
+      || previous?.unknownSince === true
     )
     return (rt.runningJobs?.(sessionId) ?? [])
       .filter(job => {
@@ -1784,7 +1785,7 @@ export function install(rt) {
     const entry = live.get(sessionId)
     if (entry === undefined) return false
     return (entry.adopted === true && (turn === undefined || entry.turn === turn))
-      || (turn !== undefined && entry.lastAdoptedTurn === turn)
+      || (turn !== undefined && entry.adoptedTurns?.has(turn) === true)
   }
   const pendingRoomActivityFlushes = new Map()
   const notePendingRoomActivityFlush = (key, patch) => {
@@ -2190,7 +2191,8 @@ export function install(rt) {
           }
         }
       }
-      if (typeof options.workId === 'string' && options.workId !== '' && map !== undefined) {
+      // An explicit list already excludes helpers released by earlier attempts.
+      if (options.childIds === undefined && typeof options.workId === 'string' && options.workId !== '' && map !== undefined) {
         for (const [childId, info] of map) {
           if (info?.workId === options.workId) addWithDescendants(childId)
         }
@@ -4613,9 +4615,7 @@ export function install(rt) {
         entry.turn = event.data.turn
         entry.adopted = false
         entry.adoptedUnknownSince = false
-        entry.lastAdoptedTurn = undefined
-        entry.lastTurnSince = undefined
-        entry.lastAdoptedUnknownSince = false
+        entry.adoptedTurns?.delete(entry.turn)
         bumpTurnGen(id)
         recordTurn(id, event.data?.turn)
         entry.since = event.time ?? Date.now()
@@ -5338,9 +5338,12 @@ export function install(rt) {
         entry.turn = undefined
         entry.adopted = false
         entry.adoptedUnknownSince = false
-        entry.lastAdoptedTurn = wasAdopted ? turn : undefined
-        entry.lastTurnSince = wasAdopted ? since : undefined
-        entry.lastAdoptedUnknownSince = wasAdopted && wasAdoptedUnknownSince
+        // Settlement can read this turn after another turn has started on the same session.
+        if (wasAdopted && turn !== undefined) {
+          const history = entry.adoptedTurns ??= new Map()
+          history.set(turn, { since, unknownSince: wasAdoptedUnknownSince })
+          if (history.size > 8) history.delete(history.keys().next().value)
+        }
         entry.info = undefined
         entry.dispatchedWorkId = undefined
         entry.dispatchedAdopted = undefined

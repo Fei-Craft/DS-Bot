@@ -7305,10 +7305,10 @@ export function install(rt) {
     return Boolean(sw && sw.archiveOnly !== true && sw.orphanOnly !== true && sw.stalled !== true)
   }
 
-  const closedSubagentsFor = (work, sessionId, options) => {
+  const closedSubagentsFor = (work, sessionId) => {
     if (rt.hasSubagents?.(sessionId) !== true) return undefined
     const db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
-    return db?.subagentsWithClosedWaits?.(work.workId, options)
+    return db?.subagentsWithClosedWaits?.(work.workId)
   }
 
   const workExternalActivity = (work, sessionId, turn, excludedSubagents = closedSubagentsFor(work, sessionId)) => {
@@ -7376,7 +7376,7 @@ export function install(rt) {
       warnPersistenceError(rt, 'listing waiting/idle works for busy-session scan', error, { disposed })
       // Unknown across the board: busyWorkIds undefined makes sweep/unblockedUnread fall
       // back to waitingOnExternalActivity instead of treating checks as already done.
-      return { busySessionIds, busyWorkIds: undefined }
+      return { busySessionIds, busyWorkIds: undefined, busyCount: busySessionIds.size }
     }
     for (const work of candidateWorks) {
       try {
@@ -7401,7 +7401,14 @@ export function install(rt) {
         busyWorkIds.add(work.workId)
       }
     }
-    return { busySessionIds, busyWorkIds }
+    // Count the underlying blocks before rolling them up for the session view.
+    const busyCount = busySessionIds.size + busyWorkIds.size
+    // A work-specific block covers the whole session only if every candidate is blocked.
+    const unblockedSessions = new Set(candidateWorks.filter(w => !busyWorkIds.has(w.workId)).map(w => w.sessionId))
+    for (const { sessionId } of candidateWorks) {
+      if (sessionId && !unblockedSessions.has(sessionId)) busySessionIds.add(sessionId)
+    }
+    return { busySessionIds, busyWorkIds, busyCount }
   }
 
   const isUnownedIdleOwnDeliveryInInbox = (sessionId, work) => {
@@ -8743,7 +8750,7 @@ export function install(rt) {
         }
         if (isSqliteBusyError(error)) {
           if (kick) scheduleRetryIfReady({ madeProgress: false, forceRetry: true })
-          return { swept: recoveredRunning, kicked: false, busy: true, busyCount: waitBlocks.busySessionIds.size + (waitBlocks.busyWorkIds?.size ?? 0) }
+          return { swept: recoveredRunning, kicked: false, busy: true, busyCount: waitBlocks.busyCount }
         }
         return { swept: recoveredRunning, kicked: false }
       }
@@ -8770,7 +8777,7 @@ export function install(rt) {
     if (shouldKick) {
       kickSchedulerSafe()
     }
-    return { ...healed, hasReady, kicked: shouldKick, busyCount: waitBlocks.busySessionIds.size + (waitBlocks.busyWorkIds?.size ?? 0) }
+    return { ...healed, hasReady, kicked: shouldKick, busyCount: waitBlocks.busyCount }
   }
 
   let quietReconcileTicks = 0
@@ -11963,20 +11970,11 @@ export function install(rt) {
     let claimSnapshot
     let directDeliveryKey
     let recordedWaits = externalWaitSessions(executionSnapshot?.meta?.externalWaits)
-    const historicalSubagentIds = new Set()
-    const collectCoordSubagentChildren = (targetWorkId) => {
-      if (!targetWorkId || !coordDb || coordDb.isClosed?.()) return
-      try {
-        for (const w of coordDb.listWorks?.({ limit: null }) ?? []) {
-          if (w.parentWorkId === targetWorkId && typeof w.meta?.child === 'string' && w.meta.child !== '') {
-            historicalSubagentIds.add(w.meta.child)
-          }
-        }
-        for (const wait of coordDb.listWaits?.({ workId: targetWorkId, kind: 'subagent' }) ?? []) {
-          const cid = wait.meta?.childId ?? wait.targetId
-          if (typeof cid === 'string' && cid !== '') historicalSubagentIds.add(cid)
-        }
-      } catch { /* best-effort */ }
+    let openSubagentIds = executionSnapshot?.openSubagentIds ?? []
+    const previouslyClosed = sid => {
+      const closed = workId ? closedSubagentsFor({ workId }, sid) : undefined
+      for (const id of openSubagentIds) closed?.delete(id)
+      return closed
     }
     if (workId) stoppingWorkIds.set(workId, (stoppingWorkIds.get(workId) ?? 0) + 1)
     try {
@@ -11987,7 +11985,6 @@ export function install(rt) {
           const execution = existing.status === 'stopped' ? executionSnapshot ?? existing : existing
           sessionId ??= execution.sessionId ?? rt.resolveLogicalSession?.(execution.logicalAddress)
           recordedWaits = externalWaitSessions(execution.meta?.externalWaits)
-          collectCoordSubagentChildren(workId)
           let memoryClaim = sessionId ? activeClaims.get(sessionId) : undefined
           const memoryOwnsTurn = memoryClaim?.workId === workId
             && (execution.claimToken == null || memoryClaim.claimToken === execution.claimToken)
@@ -12027,10 +12024,11 @@ export function install(rt) {
             ? memoryClaim
             : undefined
           const { executionSnapshots, ...result } = coordDb.stopWork(workId, {
-            reason, by, cascadeChildren, captureExecution: cascadeChildren,
+            reason, by, cascadeChildren, captureExecution: true,
           })
           clearUnarchivedHeldRetry(workId)
           settledResult = result
+          if (result.settled) openSubagentIds = executionSnapshots?.find(child => child.workId === workId)?.openSubagentIds ?? []
           childExecutions = executionSnapshots?.filter(child => child.workId !== workId) ?? []
           if (result.settled) emitWorkSettled({ outcome: 'stopped', ...result })
         } else {
@@ -12043,12 +12041,9 @@ export function install(rt) {
       for (const recorded of recordedWaits) {
         if (recorded.sessionId === sessionId) continue
         const baseSaved = Array.isArray(recorded.subagentIds) ? recorded.subagentIds : []
-        const savedIds = [...new Set([...baseSaved, ...historicalSubagentIds])]
+        const savedIds = [...new Set([...baseSaved, ...openSubagentIds])]
         if (!workId && savedIds.length === 0) continue
-        // Exclude only waits closed before cancellation (e.g. resolved), never waits marked
-        // `cancelled` by `cancelWork`/`stopWork` for this cancellation, so stale historical
-        // `savedIds` never stop an unrelated idle child while live owned children still stop.
-        const excludedIds = workId ? closedSubagentsFor({ workId }, recorded.sessionId, { excludeCancelled: true }) : undefined
+        const excludedIds = previouslyClosed(recorded.sessionId)
         const childIds = (rt.subagentsForWork?.(recorded.sessionId, workId, { savedIds, excludedIds }) ?? []).filter(id => !stoppedElsewhere.has(id))
         if (childIds.length === 0) continue
         for (const childId of childIds) stoppedElsewhere.add(childId)
@@ -12084,8 +12079,8 @@ export function install(rt) {
           const saved = recordedWaits
             .filter(record => record.sessionId === sessionId)
             .flatMap(record => Array.isArray(record.subagentIds) ? record.subagentIds : [])
-          const savedIds = [...new Set([...saved, ...historicalSubagentIds])]
-          const excludedIds = closedSubagentsFor({ workId }, sessionId, { excludeCancelled: true })
+          const savedIds = [...new Set([...saved, ...openSubagentIds])]
+          const excludedIds = previouslyClosed(sessionId)
           const ownsTurn = ownsLiveCommittedTurn()
           const turn = ownsTurn ? rt.live?.get?.(sessionId)?.turn : undefined
           const childIds = (rt.subagentsForWork?.(sessionId, workId, { turn, savedIds, excludedIds }) ?? []).filter(id => !stoppedElsewhere.has(id))

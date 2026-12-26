@@ -5237,7 +5237,7 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     // A subsequent non-adopted turn on the same session restores strict workId isolation.
     rig.ctx.emit('session/event', rig.callee.session, { type: 'turn/start', time: 2100, data: { turn: 2 } })
     assert.equal(rig.rt.isAdoptedTurn(rig.callee.id, 2), false)
-    assert.equal(rig.rt.isAdoptedTurn(rig.callee.id, 1), false)
+    assert.equal(rig.rt.isAdoptedTurn(rig.callee.id, 1), true, 'late settlement can still query the adopted turn')
     jobs.push({ id: 'unrelated-job', startedAt: 2200, status: 'running' })
     assert.equal(rig.rt.jobsForWork(rig.callee.id, work.workId, { turn: 2 }).includes('unrelated-job'), false)
 
@@ -5412,6 +5412,7 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     assert.ok(captured.length > 0 && captured[captured.length - 1].busyWorkIds instanceof Set)
     const lastBusy = captured[captured.length - 1].busyWorkIds
     assert.equal(lastBusy.has(workA.workId), true, 'failed work A must be in busyWorkIds')
+    assert.equal(captured.at(-1).busySessionIds.has(callee.id), false)
     assert.equal(lastBusy.has(workB.workId), false, 'healthy sibling work B must NOT be blocked from sweep by A failing')
     rt.jobsForWork = origJobsForWork
 
@@ -5737,6 +5738,127 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     await approvalPromise.catch(() => {})
   })
 
+  for (const userInput of [true, false]) {
+    it('#3532 R7: a direct approval belongs to the ' + (userInput ? 'user' : 'scheduled foreground') + ' turn', async (t) => {
+      const { rt, ctx, callee, start, begin, registerJob, end } = delegationWaitRig(t, { jobs: [{ id: 'parked-job' }] })
+      rt.chatOwners = new Map([[callee.id, 'callee']])
+      rt.selfOf = () => 'callee'
+      rt.hasLoaded = () => true
+      installApprovals(rt)
+      const db = rt.coordDb
+      const fg = db.ensureForegroundWork({ botId: 'callee', sessionId: callee.id }).work
+      const { workId } = await start()
+      begin(1)
+      registerJob('parked-job')
+      end(1, 'Waiting')
+      assert.equal(db.getWork(workId).status, 'waiting')
+      assert.equal(db.getWorkBySessionId(callee.id).workId, workId)
+      Object.assign(rt.liveOf(callee.id), { turn: 2, userInput, info: userInput ? undefined : { coordWorkId: fg.workId } })
+      const ac = new AbortController()
+      t.after(() => ac.abort())
+      const pending = ctx.listeners.get('approval/request')[0]({
+        agent: callee, callId: 'direct', toolName: 'bash', reason: 'run command', signal: ac.signal,
+      }, () => 'unavailable')
+      await new Promise(resolve => setImmediate(resolve))
+      const [entry] = rt.approvalsView()
+      const owner = db.listWaits({ kind: 'approval', status: 'open' }).find(w => w.meta.approvalId === entry.id)
+      rt.runningJobs = () => []
+      rt.answerApproval(entry.id, 'allow')
+      await pending
+      assert.deepEqual([owner?.workId, db.getWork(workId).status], [fg.workId, 'waiting'])
+      rt.live.delete(callee.id)
+      rt.reconcileScheduler({ kick: false })
+      assert.equal(db.getWork(workId).status, 'queued')
+    })
+  }
+
+  it('#3532 R7: pause and resume keep a waiting question independent of sibling jobs', async (t) => {
+    const jobs = []
+    const { rt, start, begin, end } = delegationWaitRig(t, { jobs })
+    const { workId } = await start()
+    begin(1)
+    const { wait } = rt.coordDb.addWait({ workId, kind: 'user_question', targetId: 'question:paused' })
+    end(1, 'Waiting')
+    const before = rt.coordDb.getWork(workId)
+    assert.deepEqual(before.meta.externalWaits.jobIds, [])
+    jobs.push({ id: 'sibling' })
+    rt.coordDb.pauseWork(workId)
+    rt.coordDb.resumeWork(workId)
+    assert.equal(rt.coordDb.resolveWait({ waitId: wait.waitId }).workWoken, true)
+    assert.equal(rt.coordDb.getWork(workId).status, 'queued')
+  })
+
+  for (const unknown of [false, true]) {
+    it('#3532 R7: a later turn/start preserves adopted jobs, unknown start = ' + unknown, (t) => {
+      const jobs = [{ id: 'earlier', startedAt: 500 }, { id: 'owned', startedAt: 1500 }]
+      const { rt, ctx, callee } = delegationWaitRig(t, { jobs })
+      rt.chatOwners = new Map()
+      rt.selfOf = () => 'callee'
+      rt.save = async () => {}
+      Object.assign(rt.liveOf(callee.id), { turn: 1, adopted: true, adoptedUnknownSince: unknown, since: 1000 })
+      ctx.emit('session/event', callee.session, { type: 'turn/end', data: { turn: 1, time: 2000, reason: { kind: 'completed' } } })
+      assert.equal(rt.isAdoptedTurn(callee.id, 1), true)
+      ctx.emit('session/event', callee.session, { type: 'turn/start', time: 3000, data: { turn: 2 } })
+      const adopted = rt.isAdoptedTurn(callee.id, 1)
+      assert.deepEqual(rt.jobsForWork(callee.id, 'adopter', { turn: 1, adopted }), unknown ? ['earlier', 'owned'] : ['owned'])
+      assert.equal(rt.isAdoptedTurn(callee.id, 2), false)
+    })
+  }
+
+  it('#3532 R7: a conflict without new IDs invalidates the previous snapshot', async (t) => {
+    const { rt, start, begin, callee } = delegationWaitRig(t)
+    const { workId } = await start()
+    begin(1)
+    const db = rt.coordDb
+    const { claimToken } = db.getWork(workId)
+    const externalWaits = { sessionId: callee.id, jobIds: ['previous'], subagentIds: [] }
+    db.updateWorkMeta(workId, meta => ({ ...meta, externalWaits }))
+    db.receiveMessage({ workId, kind: 'request', bodyPreview: 'Another request', wake: true })
+    const result = db.yieldWork({ workId, claimToken, externalWaits: { ...externalWaits, jobIds: [] } })
+    assert.equal(result.requeued, true)
+    assert.deepEqual(result.work.meta.externalWaits, externalWaits)
+    assert.equal(result.work.meta.externalWaitsStale, true)
+  })
+
+  for (const status of ['cancelled', 'resolved']) {
+    it('#3532 R7: cancellation ignores a previously ' + status + ' helper after catalog rebuild', async (t) => {
+      const { rt, callee, childAgent, emitScopedStart, emitCatalog } = continuableSubagentRig(t)
+      const db = rt.coordDb
+      const { workId } = db.createWork({ botId: 'callee', kind: 'task', sessionId: callee.id }).work
+      Object.assign(rt.liveOf(callee.id), { turn: 1, info: { coordWorkId: workId } })
+      emitScopedStart({ id: childAgent.id, runId: 'old-run', provider: 'spawn', local: true })
+      const [wait] = db.listWaits({ workId, kind: 'call', status: 'open' })
+      assert.equal(db.resolveWait({ waitId: wait.waitId, status, resolution: { outcome: 'stopped' } }).resolved, true)
+      rt.live.delete(callee.id)
+      emitCatalog(childAgent.id)
+      db.parkWaiting(workId)
+      childAgent.cancelled.length = 0
+      await rt.abortWorkExecution(rt.cancelWork(workId, { by: 'user' }))
+      assert.equal(childAgent.cancelled.length, 0)
+    })
+  }
+
+  it('#3532: cancellation with a mixed snapshot stops only the helper whose call is still open', async (t) => {
+    const { rt, callee, childAgent, ownChildAgent, emitScopedStart, emitCatalog } = continuableSubagentRig(t)
+    const db = rt.coordDb
+    const { workId } = db.createWork({ botId: 'callee', kind: 'task', sessionId: callee.id }).work
+    Object.assign(rt.liveOf(callee.id), { turn: 1, info: { coordWorkId: workId } })
+    emitScopedStart({ id: childAgent.id, runId: 'older-helper', provider: 'spawn', local: true })
+    db.stopWork('older-helper')
+    emitScopedStart({ id: ownChildAgent.id, runId: 'current-helper', provider: 'spawn', local: true })
+    rt.live.delete(callee.id)
+    emitCatalog(childAgent.id)
+    emitCatalog(ownChildAgent.id)
+    db.parkWaiting(workId)
+    db.updateWorkMeta(workId, meta => ({
+      ...meta, externalWaits: { sessionId: callee.id, jobIds: [], subagentIds: [childAgent.id, ownChildAgent.id] },
+    }))
+    const snapshot = rt.cancelWork(workId, { by: 'user' })
+    await rt.abortWorkExecution(snapshot)
+    assert.equal(childAgent.cancelled.length, 0)
+    assert.ok(ownChildAgent.cancelled.length > 0)
+  })
+
   it('#3532 R6 #1: aborting a live turn leaves its waiting sibling’s helper running', async (t) => {
     const { rt, callee, start, begin, end, emitCatalog, childAgent, ownChildAgent } = continuableSubagentRig(t)
     const first = await start()
@@ -5780,11 +5902,11 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
   it('#3532 R6 #3: a new turn start cannot mask the last adopted turn’s jobs', (t) => {
     const jobs = [{ id: 'older', startedAt: 500 }, { id: 'adopted', startedAt: 1500 }]
     const { rt, callee } = delegationWaitRig(t, { jobs })
-    const live = Object.assign(rt.liveOf(callee.id), { turn: 2, since: 5000, lastAdoptedTurn: 1, lastTurnSince: 1000 })
+    const live = Object.assign(rt.liveOf(callee.id), { turn: 2, since: 5000, adoptedTurns: new Map([[1, { since: 1000 }]]) })
     const owned = turn => rt.jobsForWork(callee.id, 'adopter', { turn, adopted: true })
     assert.deepEqual(owned(1), ['adopted'])
     assert.deepEqual(owned(2), [])
-    delete live.lastTurnSince
+    delete live.adoptedTurns.get(1).since
     live.since = 100
     assert.deepEqual(owned(1), [])
     live.turn = undefined
@@ -6093,7 +6215,7 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     // Subsequent non-adopted turn restores strict isolation.
     rig.ctx.emit('session/event', rig.callee.session, { type: 'turn/start', time: adoptedSince + 2000, data: { turn: 8 } })
     assert.equal(rig.rt.isAdoptedTurn(rig.callee.id, 8), false)
-    assert.equal(rig.rt.isAdoptedTurn(rig.callee.id, 7), false)
+    assert.equal(rig.rt.isAdoptedTurn(rig.callee.id, 7), true, 'late settlement can still query the adopted turn')
     jobs.push({ id: 'unrelated-turn-8', startedAt: adoptedSince + 2100, status: 'running' })
     assert.equal(rig.rt.jobsForWork(rig.callee.id, work.workId, { turn: 8 }).includes('unrelated-turn-8'), false)
   })
