@@ -65867,7 +65867,27 @@ function formatCanvasError(error) {
 var HTML_SHELL_PATH = "/api/bot/deep-view-html-frame.html";
 var STYLE = "html,body{margin:0;height:100%;overflow:hidden;background:transparent}iframe{display:block;width:100%;height:100%;border:0}";
 var THEME_EVENTS = [CANVAS_THEME_EVENT, "dv-view-theme"];
-var CARD_LINKS = "addEventListener('click',function(e){var a=!e.defaultPrevented&&e.target.closest&&e.target.closest('a,area');var h=a?(a.getAttribute('href')||a.getAttribute('xlink:href')||'').trim():'';if(h.charAt(0)!=='#')return;e.preventDefault();location.hash=h});";
+function followCardLinks() {
+  addEventListener("click", (event) => {
+    if (event.defaultPrevented) return;
+    const link = event.target.closest?.("a,area");
+    const hash = (link?.getAttribute("href") ?? link?.getAttribute("xlink:href") ?? "").trim();
+    if (!hash.startsWith("#")) return;
+    event.preventDefault();
+    const before = location.hash;
+    location.hash = hash;
+    if (location.hash !== before) return;
+    let name = hash.slice(1);
+    try {
+      name = decodeURIComponent(name);
+    } catch {
+    }
+    const target = document.getElementById(name) ?? document.getElementsByName(name)[0];
+    if (target) target.scrollIntoView();
+    else if (name === "" || name.toLowerCase() === "top") scrollTo(0, 0);
+  });
+}
+var CARD_LINKS = `(${followCardLinks})();`;
 var HASH_SLOT = "__dvui_hash__";
 function runShell({ html, nonce, colorScheme, hashSlot, loadEvent, themeEvents }) {
   if (parent === window) return;
@@ -65894,11 +65914,11 @@ function runShell({ html, nonce, colorScheme, hashSlot, loadEvent, themeEvents }
   follow(colorScheme);
   frame3.setAttribute("sandbox", "allow-scripts");
   frame3.referrerPolicy = "no-referrer";
-  frame3.srcdoc = html.replace(hashSlot, () => hash.toString());
+  frame3.srcdoc = hashSlot === void 0 ? html : html.replace(hashSlot, () => hash.toString());
   document.body.append(frame3);
 }
-function createShellDocument(html, { nonce, colorScheme } = {}) {
-  const input = { html, nonce, colorScheme, hashSlot: HASH_SLOT, loadEvent: CANVAS_FRAME_LOAD_EVENT, themeEvents: THEME_EVENTS };
+function createShellDocument(html, { nonce, colorScheme, hashSlot } = {}) {
+  const input = { html, nonce, colorScheme, hashSlot, loadEvent: CANVAS_FRAME_LOAD_EVENT, themeEvents: THEME_EVENTS };
   return `<!doctype html><html><head><meta charset="utf-8">${INLINE_SELF_CONTAINED_CSP}<style>${STYLE}</style></head><body><script>(${runShell})(${JSON.stringify(input).replace(/</g, "\\u003c")})<\/script></body></html>`;
 }
 

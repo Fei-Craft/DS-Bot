@@ -99,6 +99,9 @@ function inertAboutUrl(rawUrl) {
     && parsed.search === ''
 }
 
+// A srcdoc document, also after a link within it added a `#fragment` to its address.
+const isSrcdocUrl = rawUrl => inertAboutUrl(rawUrl) && new URL(rawUrl).pathname === 'srcdoc'
+
 // The Canvas route a same-origin http(s) URL targets, or undefined when the URL is not a
 // well-formed one. Returns { layer: 'wrapper', ticket } for `/api/bot-canvas/<ticket>/<rest>`
 // and { layer: 'doc', ticket } for `/api/bot-canvas/doc/<ticket>/<rest>`, where <rest>
@@ -203,15 +206,15 @@ export function subframeNavigationAllowed(url, origin, frame = null, details = u
 
     // Once a frame is on an untrusted srcdoc document, never allow it to navigate away
     // to any URL (including the app origin, a Canvas ticket, blob:, data:, or about:blank).
-    if (frameUrl === 'about:srcdoc') {
-      return inertAboutUrl(url) && new URL(url).pathname === 'srcdoc'
+    if (isSrcdocUrl(frameUrl)) {
+      return isSrcdocUrl(url)
     }
 
     // Anything nested inside a srcdoc preview inherits the same confinement: the preview's
     // markup is untrusted, so its descendants may reload as srcdoc but never reach the app
     // origin, a Canvas ticket, or any external URL.
-    if (chain.some(entry => entry.url === 'about:srcdoc')) {
-      return inertAboutUrl(url) && new URL(url).pathname === 'srcdoc'
+    if (chain.some(entry => isSrcdocUrl(entry.url))) {
+      return isSrcdocUrl(url)
     }
 
     // Canvas confinement: any frame with a Canvas frame anywhere in its ancestor chain —
@@ -350,7 +353,7 @@ export function subframeNavigationAllowed(url, origin, frame = null, details = u
     // Any other frame on an opaque sandboxed origin that is not one of the recognized
     // Canvas layers above keeps the old confinement: it may reload as srcdoc, nothing else.
     if (frameOrigin === 'null') {
-      return inertAboutUrl(url) && new URL(url).pathname === 'srcdoc'
+      return isSrcdocUrl(url)
     }
 
     // Initial mount of an inert or srcdoc preview iframe.
@@ -364,7 +367,7 @@ export function subframeNavigationAllowed(url, origin, frame = null, details = u
       if (
         frame != null
         && frameOrigin === origin
-        && frameUrl !== 'about:srcdoc'
+        && !isSrcdocUrl(frameUrl)
         && url.startsWith(blobPrefix)
         && url.length > blobPrefix.length
       ) {

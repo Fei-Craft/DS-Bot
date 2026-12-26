@@ -443,6 +443,7 @@ test('a page card loads once, written into the Deep View shell, and never leaves
   const byShell = { initiator: shell }
   const fresh = { url: '', origin: 'null' }
   const card = { url: 'about:srcdoc', origin: 'null' }
+  const cardAtLink = { url: 'about:srcdoc#end', origin: 'null' }
   const mounting = (chain = [shell, MAIN_FRAME], frame = fresh) => mockFrame(frame, chain)
 
   assert.equal(subframeNavigationAllowed('about:srcdoc', ORIGIN, mounting(), byShell), true)
@@ -456,7 +457,7 @@ test('a page card loads once, written into the Deep View shell, and never leaves
   assert.equal(subframeNavigationAllowed('about:srcdoc', ORIGIN, mounting(undefined, { url: '', origin: ORIGIN }), byShell), false)
 
   for (const target of ['https://leak.example/?d=secret', shell.url, `${ORIGIN}/`, 'http://127.0.0.1:8734/', 'about:blank', 'data:text/html,hi']) {
-    for (const frame of [mounting(), mounting(undefined, card), mounting([card, shell, MAIN_FRAME]), mockFrame(shell, [MAIN_FRAME])]) {
+    for (const frame of [mounting(), mounting(undefined, card), mounting([card, shell, MAIN_FRAME]), mounting(undefined, cardAtLink), mounting([cardAtLink, shell, MAIN_FRAME]), mockFrame(cardAtLink, [MAIN_FRAME]), mockFrame({ url: '', origin: ORIGIN }, [cardAtLink, MAIN_FRAME]), mockFrame(shell, [MAIN_FRAME])]) {
       assert.equal(subframeNavigationAllowed(target, ORIGIN, frame, byShell), false, target)
     }
   }

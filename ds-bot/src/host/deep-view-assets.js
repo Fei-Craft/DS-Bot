@@ -35,7 +35,7 @@ export function createDeepViewRichRoute(fileUrl = DEEP_VIEW_RICH_FILE) {
 let cachedHtmlFrame = null
 function staticHtmlFramePayload() {
   if (cachedHtmlFrame) return cachedHtmlFrame
-  const body = createShellDocument(createStaticStreamingHtmlDocument(JSON.stringify(HASH_SLOT)))
+  const body = createShellDocument(createStaticStreamingHtmlDocument(JSON.stringify(HASH_SLOT)), { hashSlot: HASH_SLOT })
   const etag = `"${createHash('sha256').update(body).digest('base64url').slice(0, 16)}"`
   cachedHtmlFrame = { body, etag }
   return cachedHtmlFrame
