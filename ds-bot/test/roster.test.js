@@ -3031,3 +3031,57 @@ test('a Session whose creation fails mid-way is archived, never orphaned', async
   assert.equal(archived.length, 2, 'the half-made relay session of a failed group create must be archived too')
   assert.equal(Object.keys(rt.state.rooms).length, 0)
 })
+
+test('group Session modelSelection stays aligned across createRoom, member model edits, membership edits, and deleteBot (#4542)', async (t) => {
+  const { stop, ctx, selected } = start(undefined, { models: ['hy4flash-free'] })
+  t.after(stop)
+  const providers = {
+    workbuddy: [{ id: 'hy4flash-free', inputModalities: ['text', 'image'] }],
+    'workbuddy-global': [{ id: 'deepseek-v4.1-flash-sg', inputModalities: ['text', 'image'] }],
+    openai: [{ id: 'gpt-5', inputModalities: ['text', 'image'] }],
+  }
+  ctx.llm.listProviders = () => Object.keys(providers).map(id => ({ id, name: id }))
+  ctx.llm.listModels = async id => providers[id]
+
+  await rt.load()
+  await rt.bootstrap()
+  rt.state.prefs.defaultBotModel = 'workbuddy/hy4flash-free'
+  await rt.save()
+  rt.dropCatalog()
+
+  const alpha = await rt.createBot({ name: 'Alpha', model: 'workbuddy-global/deepseek-v4.1-flash-sg', createdBy: null })
+  const beta = await rt.createBot({ name: 'Beta', model: 'workbuddy-global/deepseek-v4.1-flash-sg', createdBy: null })
+  const gamma = await rt.createBot({ name: 'Gamma', model: 'openai/gpt-5', createdBy: null })
+
+  // 1. Creating a group whose members all use workbuddy-global immediately projects that provider.
+  selected.length = 0
+  const room = await rt.createRoom({ name: 'SG Room', members: [alpha.id, beta.id] })
+  const roomSelections = () => selected.filter(item => item.sessionId === room.id).map(item => `${item.provider}/${item.model}`)
+  assert.deepEqual(roomSelections(), ['workbuddy-global/deepseek-v4.1-flash-sg'])
+
+  // 2. Adding a member from another provider turns it into a mixed group -> falls back to team default.
+  selected.length = 0
+  await rt.updateRoom(room.id, { add: [gamma.id] })
+  assert.deepEqual(roomSelections(), ['workbuddy/hy4flash-free'])
+
+  // 3. Removing the mixed member realigns the group back to workbuddy-global.
+  selected.length = 0
+  await rt.updateRoom(room.id, { remove: [gamma.id] })
+  assert.deepEqual(roomSelections(), ['workbuddy-global/deepseek-v4.1-flash-sg'])
+
+  // 4. Adding gamma back, then deleting gamma, also realigns the group back to workbuddy-global.
+  await rt.updateRoom(room.id, { add: [gamma.id] })
+  selected.length = 0
+  await rt.deleteBot(gamma.id)
+  assert.deepEqual(roomSelections(), ['workbuddy-global/deepseek-v4.1-flash-sg'])
+
+  // 5. Switching both remaining members to a different shared model updates the group projection.
+  selected.length = 0
+  await rt.updateBot(alpha.id, { model: 'workbuddy/hy4flash-free' })
+  // Still mixed (alpha on workbuddy, beta on workbuddy-global) -> falls back to team default.
+  assert.deepEqual(roomSelections(), ['workbuddy/hy4flash-free'])
+  selected.length = 0
+  await rt.updateBot(beta.id, { model: 'workbuddy/hy4flash-free' })
+  // Already on workbuddy/hy4flash-free -> zero redundant write.
+  assert.deepEqual(roomSelections(), [])
+})
