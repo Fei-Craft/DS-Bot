@@ -390,14 +390,6 @@ export async function saveUpdateChannel(next: UpdateChannel): Promise<{ ok: bool
   const normalized = normalizeUpdateChannel(next)
   if (normalized === null) return { ok: false }
   const gen = ++channelGen
-  checkGen += 1
-  activeCheckGen = 0
-  if (state.phase === 'downloading') {
-    downloadGen += 1
-    emit({ phase: state.release !== null ? 'available' : 'idle', bytesWritten: 0, progress: -1, error: null })
-    await cancelApkDownload().catch(() => {})
-    if (gen !== channelGen) return { ok: false }
-  }
   const write = channelWriteTail.then(async () => {
     if (gen !== channelGen) return false
     await writePrefs({ updateChannel: normalized })
@@ -406,16 +398,23 @@ export async function saveUpdateChannel(next: UpdateChannel): Promise<{ ok: bool
   channelWriteTail = write.then(() => undefined, () => undefined)
   const committed = await write
   if (!committed) return { ok: false }
-  // Invalidate any check started while awaiting cancelApkDownload or queued writePrefs,
-  // and clear activeCheckGen so the caller's post-commit check is never dropped.
+  // Commit-then-invalidate: only after writePrefs durably persists the latest channel do we
+  // invalidate in-flight checks, cancel active downloads, and reset cached update state so a
+  // storage failure can never orphan an in-flight check in 'checking' or abort an active download.
   checkGen += 1
   activeCheckGen = 0
+  const wasDownloading = state.phase === 'downloading'
+  if (wasDownloading) downloadGen += 1
   lastEtag = undefined
   persistSnapshot(null)
   if (state.phase !== 'installing') {
     emit({ channel: normalized, phase: 'idle', release: null, cached: null, error: null, checkedAt: null, bytesWritten: 0, totalBytes: 0, progress: -1 })
   } else {
     emit({ channel: normalized })
+  }
+  if (wasDownloading) {
+    await cancelApkDownload().catch(() => {})
+    if (gen !== channelGen) return { ok: false }
   }
   return { ok: true, value: normalized }
 }

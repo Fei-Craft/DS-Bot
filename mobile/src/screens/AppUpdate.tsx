@@ -32,6 +32,10 @@ export function AppUpdate({ navigation }: any) {
     })
   }, [update.currentVersion])
 
+  useEffect(() => {
+    setChannel(update.channel)
+  }, [update.channel])
+
   const toggleAutoCheck = (on: boolean) => {
     setAutoCheck(on)
     void writePrefs({ autoUpdate: on ? 'on' : 'off' })
@@ -42,7 +46,10 @@ export function AppUpdate({ navigation }: any) {
     setChannel(next)
     try {
       const res = await saveUpdateChannel(next)
-      if (!res.ok) return
+      if (!res.ok) {
+        setChannel(update.channel)
+        return
+      }
       void update.check()
     } catch {
       setChannel(update.channel)

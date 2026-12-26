@@ -353,29 +353,45 @@ test('saveUpdateChannel invalidates checks started during queued writes and allo
   assert.equal(updateStore.getAppUpdateState().release, null)
 })
 
-test('saveUpdateChannel leaves phase recoverable when download cancellation succeeds but writePrefs rejects', async () => {
+test('saveUpdateChannel preserves in-flight check and active download when writePrefs rejects', async () => {
+  // 1. Storage failure during an in-flight check must NOT orphan state.phase in 'checking'.
   resetMocks()
-  let rejectDl!: (err: Error) => void
-  mocks.downloadImpl = () => new Promise((_res, rej) => { rejectDl = rej })
-  updateStore.resetAppUpdateStoreForTest({ currentVersion: '0.4.6', channel: 'alpha' })
+  let resolveCheck!: (val: any) => void
+  mocks.checkImpl = () => new Promise(res => { resolveCheck = res })
+  updateStore.resetAppUpdateStoreForTest({ currentVersion: '0.4.6', channel: 'stable' })
 
+  const activeCheck = updateStore.checkForAppUpdate({ manual: true })
+  assert.equal(updateStore.getAppUpdateState().phase, 'checking')
+  await new Promise(resolve => setImmediate(resolve))
+
+  mocks.writePrefsImpl = async () => { throw new Error('disk full') }
+  await assert.rejects(() => updateStore.saveUpdateChannel('alpha'), /disk full/)
+
+  // The in-flight check still owns checkGen and settles cleanly out of 'checking'.
+  resolveCheck({ status: 'up-to-date', etag: '"ok1"' })
+  await activeCheck
+  assert.equal(updateStore.getAppUpdateState().phase, 'up-to-date')
+  assert.equal(updateStore.getAppUpdateState().channel, 'stable')
+
+  // Subsequent checks remain unblocked.
+  mocks.writePrefsImpl = null
+  mocks.checkImpl = async () => ({ status: 'available', release: SAMPLE_RELEASE, etag: '"ok2"' })
   await updateStore.checkForAppUpdate({ manual: true })
   assert.equal(updateStore.getAppUpdateState().phase, 'available')
 
+  // 2. Storage failure during an active APK download must NOT prematurely abort the download.
+  let resolveDl!: (val: any) => void
+  mocks.downloadImpl = () => new Promise(res => { resolveDl = res })
   const dl = updateStore.downloadAppUpdate()
   assert.equal(updateStore.getAppUpdateState().phase, 'downloading')
   await new Promise(resolve => setImmediate(resolve))
 
   mocks.writePrefsImpl = async () => { throw new Error('disk full') }
-  await assert.rejects(() => updateStore.saveUpdateChannel('stable'), /disk full/)
-  assert.equal(mocks.cancelCalls, 1)
-  assert.equal(updateStore.getAppUpdateState().phase, 'available', 'phase must exit downloading even if writePrefs fails')
+  await assert.rejects(() => updateStore.saveUpdateChannel('alpha'), /disk full/)
+  assert.equal(mocks.cancelCalls, 0, 'failed channel write must not abort an active download')
+  assert.equal(updateStore.getAppUpdateState().phase, 'downloading')
 
-  // Original download rejects later; stale downloadGen is ignored and subsequent check is unblocked.
-  rejectDl(Object.assign(new Error('Download cancelled'), { code: 'CANCELLED' }))
+  resolveDl({ path: '/cache/updates/ds-bot-0.4.0-arm64.apk', size: 40_000_000, sha256: 'a'.repeat(64) })
   await dl
-  mocks.writePrefsImpl = null
-  mocks.checkImpl = async () => ({ status: 'up-to-date', etag: '"u2"' })
-  await updateStore.checkForAppUpdate({ manual: true })
-  assert.equal(updateStore.getAppUpdateState().phase, 'up-to-date')
+  assert.equal(updateStore.getAppUpdateState().phase, 'ready')
 })
