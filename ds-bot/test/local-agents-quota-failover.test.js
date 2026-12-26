@@ -10113,3 +10113,237 @@ test('aborted post-switch stream arriving while Stream A drains live throws Abor
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('resuming a suspended live with a parked foreign handoff inserts own queued followup ahead of it without dropping either stream', async () => {
+  for (const stream3Model of ['claude-opus-4-6', 'claude-haiku-4-5']) {
+    const home = mkdtempSync(join(tmpdir(), `dsb-r12-p1-own-ahead-${stream3Model}-`))
+    const records = new Map()
+    const promptsByModel = []
+    let turn1Session
+    const sid = `r12-p1-own-ahead-${stream3Model}-sess`
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      callBatchWindowMs: 0,
+      idleCloseMs: 60_000,
+      idleSessionCloseMs: 60_000,
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/claude',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session, blocks) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          const text = Array.isArray(blocks) ? blocks.map(b => b.text ?? '').join('\n') : String(blocks ?? '')
+          promptsByModel.push({ model, text })
+          if (model === 'claude-haiku-4-5' && text.includes('seed-turn1')) {
+            turn1Session = session
+            session.push({ type: 'call', name: 'approve_agent_action', args: {}, dshCallId: 'oa_call_1' })
+            return
+          }
+          const tag = text.includes('stream3-own-followup') ? 's3' : text.includes('stream2-foreign') ? 's2' : 'other'
+          session.push({ type: 'text', text: `${model}:${tag}` })
+          session.push({ type: 'done' })
+        })
+        eng.canSteer = () => true
+        eng.steerDropsInput = () => true
+        eng.steer = async () => {}
+        return eng
+      },
+      record: id => records.get(id),
+      saveRecord: (id, rec) => records.set(id, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const m1 = { id: 'oa1', role: 'user', content: [{ type: 'text', text: 'seed-turn1' }] }
+      const s0Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-haiku-4-5',
+        messages: [m1],
+      }))
+      await waitUntil(() => adapter.live.get(sid) !== undefined && turn1Session !== undefined, 'live1 ready')
+      const live1 = adapter.live.get(sid)
+      live1.pending.set('oa_call_1', {
+        name: 'approve_agent_action',
+        resolve: () => {
+          setTimeout(() => {
+            turn1Session.push({ type: 'text', text: 't1-resumed-' })
+            turn1Session.push({ type: 'done' })
+          }, 15)
+        },
+      })
+      await s0Promise
+      assert.equal(live1.state, 'suspended')
+
+      // Stream 2 (foreign, M2) arrives first on the suspended live and parks a foreign handoff entry2.
+      const s2Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: 'claude-sonnet-4-6',
+        messages: [m1, { id: 'oa2', role: 'user', content: [{ type: 'text', text: 'stream2-foreign' }] }],
+      }))
+      await waitUntil(() => live1.queue.length === 1 && live1.queue[0].handoff !== undefined, 'entry2 parked in live1.queue')
+      const entry2 = live1.queue[0]
+
+      // Stream 3 resumes oa_call_1 AND carries its own followup prompt (stream3-own-followup) on stream3Model
+      // (both switching to M2 claude-opus-4-6 AND non-switching on M1 claude-haiku-4-5).
+      const t1 = { id: 'oat1', role: 'tool', toolCallId: 'oa_call_1', content: [{ type: 'text', text: '{"decision":"allow"}' }] }
+      const m3 = { id: 'oa3', role: 'user', content: [{ type: 'text', text: 'stream3-own-followup' }] }
+      const s3Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-claude-code',
+        model: stream3Model,
+        messages: [m1, t1, m3],
+      }))
+
+      // Stream 3's non-handoff entry3 must be inserted ahead of parked foreign handoff entry2.
+      await waitUntil(() => live1.queue.length === 2, 'entry3 queued alongside entry2')
+      assert.equal(live1.queue[0].handoff, undefined, `${stream3Model}: own non-handoff entry3 must sit at index 0`)
+      assert.equal(live1.queue[1], entry2, `${stream3Model}: foreign handoff entry2 must remain behind entry3`)
+
+      const [chunks3, chunks2] = await Promise.race([
+        Promise.all([s3Promise, s2Promise]),
+        sleep(2_000).then(() => { throw new Error(`${stream3Model}: Stream 2 or Stream 3 deadlocked`) }),
+      ])
+      assert.equal(
+        chunks3.filter(c => c.type === 'text-delta').map(c => c.text).join(''),
+        `t1-resumed-${stream3Model}:s3`,
+        `${stream3Model}: Stream 3 own followup must NOT be dropped and must run on ${stream3Model}`,
+      )
+      assert.equal(
+        chunks2.filter(c => c.type === 'text-delta').map(c => c.text).join(''),
+        'claude-sonnet-4-6:s2',
+        `${stream3Model}: foreign handoff Stream 2 must wake and complete cleanly`,
+      )
+      if (stream3Model !== 'claude-haiku-4-5') {
+        assert.equal(
+          promptsByModel.some(p => p.model === 'claude-haiku-4-5' && p.text.includes('stream3-own-followup')),
+          false,
+          'switching Stream 3 followup must never dispatch onto old model M1',
+        )
+      }
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+})
+
+test('ACP interruptAcpSwitch parking under concurrent claim cancels old ACP turn and engages loopback gate instead of waking with real tool output', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r12-p2-acp-defer-cancel-'))
+  const records = new Map()
+  const resolvedToolPayloads = []
+  let cancelCalls = 0
+  let m1Session
+  const sid = 'r12-p2-acp-defer-cancel-sess'
+
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {} },
+    callBatchWindowMs: 0,
+    idleCloseMs: 60_000,
+    idleSessionCloseMs: 60_000,
+    profiles: () => [],
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/agy',
+    spawnEngine: (_kind, route) => {
+      const eng = fakeEngine(route, async (session, blocks) => {
+        const model = eng.opens.at(-1)?.opts?.model
+        const text = Array.isArray(blocks) ? blocks.map(b => b.text ?? '').join('\n') : String(blocks ?? '')
+        if (model === 'gemini-4-neon') {
+          m1Session = session
+          session.push({ type: 'call', name: 'fetch_data', args: {}, dshCallId: 'dc_call_1' })
+          return
+        }
+        session.push({ type: 'text', text: `ran:${model}:${text.includes('steer-switch') ? 's1' : 's2'}` })
+        session.push({ type: 'done' })
+      })
+      eng.canSteer = () => true
+      eng.cancel = () => { cancelCalls += 1 }
+      return eng
+    },
+    record: id => records.get(id),
+    saveRecord: (id, rec) => records.set(id, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+
+  try {
+    const m1 = { id: 'dc1', role: 'user', content: [{ type: 'text', text: 'start' }] }
+    const s0Promise = collectStream(adapter.stream({
+      sessionId: sid,
+      provider: 'local-antigravity',
+      model: 'gemini-4-neon',
+      messages: [m1],
+    }))
+    await waitUntil(() => adapter.live.get(sid) !== undefined && m1Session !== undefined, 'live1 ready')
+    const live1 = adapter.live.get(sid)
+    live1.pending.set('dc_call_1', {
+      name: 'fetch_data',
+      resolve: (payload) => { resolvedToolPayloads.push(payload) },
+    })
+    await s0Promise
+    assert.equal(live1.state, 'suspended')
+
+    // Concurrent Stream 2 holds activeStreams=1 in openLiveSession (without owning drain).
+    const s2InOpen = Promise.withResolvers()
+    const releaseS2Open = Promise.withResolvers()
+    const origOpen = adapter.openLiveSession.bind(adapter)
+    let pausedS2 = false
+    adapter.openLiveSession = async (target, s, opts, extra) => {
+      if (!pausedS2 && target === live1 && opts.model === 'claude-sonnet-4-6') {
+        pausedS2 = true
+        s2InOpen.resolve()
+        await releaseS2Open.promise
+      }
+      return origOpen(target, s, opts, extra)
+    }
+
+    const s2Promise = collectStream(adapter.stream({
+      sessionId: sid,
+      provider: 'local-antigravity',
+      model: 'claude-sonnet-4-6',
+      messages: [m1, { id: 'dc_s2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'sibling-s2' }] }],
+    }))
+    await s2InOpen.promise
+    assert.equal(live1.drainOwner, undefined)
+
+    // Stream 1 brings tool result for dc_call_1 + human steer on M2 -> parks with interruptAcpSwitch === true.
+    const t1 = { id: 'dct1', role: 'tool', toolCallId: 'dc_call_1', content: [{ type: 'text', text: 'REAL-SECRET-TOOL-OUTPUT' }] }
+    const s1Promise = collectStream(adapter.stream({
+      sessionId: sid,
+      provider: 'local-antigravity',
+      model: 'claude-opus-4-6-thinking',
+      messages: [m1, t1, { id: 'dc_s1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'steer-switch' }] }],
+    }))
+    await waitUntil(() => live1.queue.length === 1 && live1.queue[0].interruptAcpSwitch === true, 'Stream 1 parked with interruptAcpSwitch')
+
+    // Before Stream 2 even releases, the doomed old ACP process must already be cancelled and gated,
+    // and dc_call_1 must have received { isError: true, text: 'interrupted by user' } — NEVER real tool output!
+    assert.equal(cancelCalls, 1, 'old ACP turn must receive engine.cancel() when interruptAcpSwitch parks')
+    assert.equal(live1.mcpGate?.reason, 'interrupted by user', 'loopback gate must be engaged on doomed old ACP live')
+    assert.deepEqual(
+      resolvedToolPayloads,
+      [{ text: 'interrupted by user', isError: true }],
+      'deferredInterruptPending must resolve with interrupted error rather than real tool output',
+    )
+
+    releaseS2Open.resolve()
+    const [chunks1, chunks2] = await Promise.race([
+      Promise.all([s1Promise, s2Promise]),
+      sleep(2_000).then(() => { throw new Error('ACP interruptAcpSwitch streams hung') }),
+    ])
+    assert.equal(chunks1.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'ran:claude-opus-4-6-thinking:s1')
+    assert.equal(chunks2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'ran:claude-sonnet-4-6:s2')
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})

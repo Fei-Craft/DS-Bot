@@ -3358,8 +3358,14 @@ export class LocalAgentAdapter extends LlmAdapter {
         : undefined
       if (promptBlocks.length > 0) {
         if (queueForHandoff && deferredInterruptPending.length > 0) {
-          for (const entry of deferredInterruptPending.splice(0)) {
-            entry.pending.resolve({ text: entry.text, isError: entry.isError })
+          if (!otherDrainOwnsLive && isAcpSwitchInterrupt()) {
+            this.gateLoopbackCalls(live, 'interrupted by user')
+            live.engine.cancel?.(live.engineSession)
+            settleDeferredInterruptPending('interrupted by user')
+          } else {
+            for (const entry of deferredInterruptPending.splice(0)) {
+              entry.pending.resolve({ text: entry.text, isError: entry.isError })
+            }
           }
         }
         const inputResult = await this.sendInput(live, promptBlocks, options.signal, options.reasoningEffort, settledText, flushedContext, {
@@ -4100,7 +4106,11 @@ export class LocalAgentAdapter extends LlmAdapter {
         ...(hasForkFallback === true ? { hasForkFallback: true } : {}),
         ...(handoff !== undefined ? { handoff, queueLive: live } : {}),
       }
-      live.queue.push(entry)
+      const foreignHandoffIdx = entry.handoff === undefined && ownerStream !== undefined && live.drainOwner === ownerStream
+        ? live.queue.findIndex(q => q?.handoff !== undefined && q.ownerStream !== ownerStream)
+        : -1
+      if (foreignHandoffIdx !== -1) live.queue.splice(foreignHandoffIdx, 0, entry)
+      else live.queue.push(entry)
       onQueued?.(entry)
       return Promise.resolve({ started: false, queued: true })
     }
@@ -5056,6 +5066,12 @@ export class LocalAgentAdapter extends LlmAdapter {
           if (event.usage !== undefined) yield addUsage(event.usage)
           live.state = 'idle'
           this.pruneCancelledHandoffs(live)
+          const promoteOwnQueuedHead = () => {
+            if (ownerStream !== undefined && live.queue[0]?.handoff !== undefined && live.queue[0].ownerStream !== ownerStream) {
+              const ownIdx = live.queue.findIndex(e => e.handoff === undefined && e.ownerStream === ownerStream)
+              if (ownIdx > 0) live.queue.unshift(live.queue.splice(ownIdx, 1)[0])
+            }
+          }
           this.flushContext(live)
           if (live.secretsStale) {
             if (live.pending.size > 0) {
@@ -5071,6 +5087,7 @@ export class LocalAgentAdapter extends LlmAdapter {
               yield { type: 'finish', reason: { kind: 'stop' } }
               return
             }
+            promoteOwnQueuedHead()
             const head = live.queue[0]
             const isForeignOwner = head.ownerStream !== undefined && head.ownerStream !== ownerStream
             const headTargetModel = head.targetModel ?? options.model
@@ -5138,6 +5155,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           // of this finishing stream's own MODEL_MISMATCH_RETRIED flag; only
           // gate a single-stream self-retry on MODEL_MISMATCH_RETRIED.
           if (live.queue.length > 0) {
+            promoteOwnQueuedHead()
             const head = live.queue[0]
             const isForeignOwner = head.ownerStream !== undefined && head.ownerStream !== ownerStream
             const headTargetModel = head.targetModel ?? options.model
@@ -5313,6 +5331,10 @@ export class LocalAgentAdapter extends LlmAdapter {
           // is queued and never dispatched to the old CLI, always wake its owning
           // stream (or trigger self-retry when this stream owns the queued entry).
           if (live.queue.length > 0) {
+            if (ownerStream !== undefined && live.queue[0]?.handoff !== undefined && live.queue[0].ownerStream !== ownerStream) {
+              const ownIdx = live.queue.findIndex(e => e.handoff === undefined && e.ownerStream === ownerStream)
+              if (ownIdx > 0) live.queue.unshift(live.queue.splice(ownIdx, 1)[0])
+            }
             const head = live.queue[0]
             const isForeignOwner = head.ownerStream !== undefined && head.ownerStream !== ownerStream
             const hasSwitchTarget = (entry) => {
