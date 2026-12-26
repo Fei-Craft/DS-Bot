@@ -101,7 +101,7 @@ function ClassicSessionRow({ session, agent, actions, renaming, readOnly }) {
     onContextMenu: (event) => {
       event.preventDefault()
       event.stopPropagation()
-      actions.openMenu?.({ kind: 'agent-session', id: session.id, agentId: agent.id, x: event.clientX, y: event.clientY })
+      actions.openMenu?.({ kind: 'agent-session', id: session.id, agentId: agent.id, x: event.clientX, y: event.clientY, trigger: event.currentTarget })
     },
   },
   session.running ? h('span', { className: 'dsb-classic-dot', 'aria-hidden': true }) : null,
@@ -543,7 +543,7 @@ export function ClassicHeader({
     const rect = moreRef.current?.getBoundingClientRect?.()
     const x = rect ? Math.round(rect.left) : event.clientX
     const y = rect ? Math.round(rect.bottom + 6) : event.clientY
-    actions.openMenu?.({ kind: 'agent-session', id: sessionId, agentId: agent.id, x, y })
+    actions.openMenu?.({ kind: 'agent-session', id: sessionId, agentId: agent.id, x, y, trigger: moreRef.current ?? event.currentTarget })
   }
 
   if (blank) {

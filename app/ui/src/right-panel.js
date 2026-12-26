@@ -658,7 +658,7 @@ function WorkspaceRootMenu({ open, anchorRef, roots, activeRoot, onSelect, onClo
     }
     const key = (event) => {
       if (event.key === 'Tab') { closeWithoutFocus(); return }
-      if (stepMenuFocus(menuRef.current, event)) event.preventDefault()
+      if (stepMenuFocus(menuRef.current, event, anchorRef?.current)) event.preventDefault()
     }
     document.addEventListener?.('pointerdown', down, true)
     document.addEventListener?.('keydown', key)

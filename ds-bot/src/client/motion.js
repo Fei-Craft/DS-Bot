@@ -299,16 +299,37 @@ export function Collapse({ open, className = '', innerClassName = '', children }
   }, open ? children : last.current))
 }
 
-const MENU_ITEMS = 'button[role^="menuitem"]:not(:disabled), a[role^="menuitem"]:not([aria-disabled="true"]), button[role="switch"]:not(:disabled)'
+const MENU_ITEM_ONLY_SELECTOR = 'button[role^="menuitem"]:not(:disabled), a[role^="menuitem"]:not([aria-disabled="true"])'
+const MENU_INITIAL_INPUT_SELECTOR = 'input:not(:disabled):not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea:not(:disabled)'
+export const MENU_ITEM_SELECTOR = `${MENU_ITEM_ONLY_SELECTOR}, button[role="switch"]:not(:disabled)`
+
+// Moves initial focus to an embedded search/text input or the first enabled menu item
+// unless focus is already inside the menu.
+export function focusFirstMenuItem(menu) {
+  if (!menu || typeof document === 'undefined') return false
+  const active = document.activeElement
+  if (active && menu.contains?.(active)) return false
+  const first = menu.querySelector?.(MENU_INITIAL_INPUT_SELECTOR)
+    ?? menu.querySelector?.(MENU_ITEM_ONLY_SELECTOR)
+    ?? menu.querySelector?.(MENU_ITEM_SELECTOR)
+  if (!first) return false
+  first.focus?.({ preventScroll: true })
+  return true
+}
+
+// Restores focus to a trigger element only if it is still connected in the DOM.
+export function restoreFocus(el) {
+  if (el && el.isConnected !== false) el.focus?.({ preventScroll: true })
+}
 
 // Moves keyboard focus through enabled menu items, or the rows `rows` selects, on ArrowDown, ArrowUp, Home and End.
-export function stepMenuFocus(menu, event, trigger, rows = MENU_ITEMS) {
-  if (!menu || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return false
+export function stepMenuFocus(menu, event, trigger, rows = MENU_ITEM_SELECTOR) {
+  if (!menu || event.isComposing || event.keyCode === 229 || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return false
   const items = Array.from(menu.querySelectorAll(rows))
   if (items.length === 0) return false
   const target = document.activeElement
   const current = items.indexOf(target)
-  if (current === -1 && target !== menu && target !== trigger) return false
+  if (current === -1 && target !== menu && trigger != null && target !== trigger) return false
   event.preventDefault()
   event.stopPropagation()
   const next = event.key === 'Home' ? 0
