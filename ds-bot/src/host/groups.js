@@ -8979,6 +8979,9 @@ export function install(rt) {
   // inflating I/O `reads`, which are reserved for coalescing agent/created barriers.
   const withRecoveryScan = async (recoveryState, work) => {
     if (recoveryState === undefined) return work()
+    // A live member may flush before the first cold read. Snapshot before yielding
+    // so a joining caller cannot establish its own, already changed baseline.
+    recoveryState.ensureBaseline()
     const prev = recoveryState.scanActive === true
     recoveryState.scanActive = true
     try {
@@ -13088,16 +13091,21 @@ export function install(rt) {
     return pending
   }
 
-  async function recoverPendingRoomLedgerDispatchesInner(roomId, agent, { uncheckedReentry = false, recoverySignal: inheritedSignal, recoveryState } = {}) {
+  const currentRecoveryAgent = (room, agent) => (
+    agent !== undefined && agent.status !== 'disposed' && (agent.id ?? agent.session?.id) === rt.sessionOfRoom(room)
+      ? agent : undefined
+  )
+  async function recoverPendingRoomLedgerDispatchesInner(roomId, agent, { uncheckedReentry = false, recoveryState }) {
     const room = rt.roomOf(roomId)
     if (room === undefined || disposed || rt.deletingRooms?.has(room.id) || rt.readOnly?.() !== undefined) {
       pendingColdRoomReconstructions.delete(roomId)
       clearPendingRoomLedgerRetry(roomId)
       return 0
     }
-    // One shared budget for every cold room/member read in this recovery round; nested
-    // reentries reuse the same signal instead of opening another full history budget.
-    const recoverySignal = inheritedSignal ?? evidenceReadSignal()
+    // Native, archived and member reads have independent budgets. A reentry
+    // starts another native scan, even if the previous scan's deadline passed.
+    const recoverySignal = evidenceReadSignal()
+    const nativeSid = rt.sessionOfRoom(room)
     const recoverySettled = () => (
       disposed
       || rt.deletingRooms?.has(room.id)
@@ -13106,6 +13114,7 @@ export function install(rt) {
     )
     let scannedNativeEvents = false
     const deferRecoveryOnAbort = ({ coldRoomUnreadable = false } = {}) => {
+      recoveryState.timedOut = true
       if (recoverySettled()) {
         pendingColdRoomReconstructions.delete(room.id)
         clearPendingRoomLedgerRetry(room.id)
@@ -13254,6 +13263,7 @@ export function install(rt) {
               clearPendingRoomLedgerRetry(room.id)
               return 0
             }
+            if (recoverySignal.aborted) return deferRecoveryOnAbort({ coldRoomUnreadable: true })
             if (evidence?.status === 'ok' && Array.isArray(evidence.events) && evidence.persisted === true) {
               cachedColdRoomEvidence = evidence
               scannedNativeEvents = true
@@ -13310,6 +13320,7 @@ export function install(rt) {
               clearPendingRoomLedgerRetry(room.id)
               return 0
             }
+            if (recoverySignal.aborted) return deferRecoveryOnAbort({ coldRoomUnreadable: true })
             pendingColdRoomReconstructions.add(room.id)
             schedulePendingRoomLedgerRetry(room.id)
             rt.warn?.('ds-bot: deferring cold room turn reconstruction for %s because reading room session evidence failed: %s', room.id, error?.message ?? error)
@@ -13430,6 +13441,11 @@ export function install(rt) {
     // Reconcile against native session events before re-dispatching so a crash between
     // native `user/message` flush and ledger `supersede` flush never double-dispatches.
     const currentRoomSid = rt.sessionOfRoom(room)
+    // Never record the previous part's cached or live events under the new id.
+    if (currentRoomSid !== nativeSid) {
+      recoveryState.rerun = true
+      return 0
+    }
     const liveRoomSession = agent?.session ?? liveSessionOf(currentRoomSid)
     const refsBySession = new Map()
     const eventsBySession = new Map()
@@ -13466,6 +13482,7 @@ export function install(rt) {
           const evidence = await withRecoveryRead(recoveryState, () => (
             rt.readSessionEvidence(currentRoomSid, recoverySignal, { preferPersisted: true })
           ))
+          if (recoverySignal.aborted) return deferRecoveryOnAbort({ coldRoomUnreadable: idleAgent?.status !== 'running' })
           if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
             if (hasDurableSessionReader && evidence.persisted !== true) {
               rt.warn?.('ds-bot: deferring room ledger recovery for %s because room session evidence is not persisted', room.id)
@@ -13509,6 +13526,7 @@ export function install(rt) {
             return 0
           }
         } catch (error) {
+          if (recoverySignal.aborted) return deferRecoveryOnAbort({ coldRoomUnreadable: idleAgent?.status !== 'running' })
           rt.warn?.('ds-bot: deferring room ledger recovery for %s because room session evidence failed: %s', room.id, error?.message ?? error)
           schedulePendingRoomLedgerRetry(room.id)
           return 0
@@ -13743,7 +13761,7 @@ export function install(rt) {
           recoveryState,
         }))
       : { marked: 0, claimedBySeq: new Map(), unknownBySeq: new Map(), cancelledBySeq: new Map() }
-    if (memberSignal.aborted) return deferRecoveryOnAbort()
+    const memberTimedOut = memberSignal.aborted
     if (marked > 0) {
       const book = bookOf(room.id)
       try {
@@ -13756,6 +13774,7 @@ export function install(rt) {
       clearPendingRoomLedgerRetry(room.id)
       return 0
     }
+    if (memberTimedOut) return deferRecoveryOnAbort()
     // Re-read pending dispatches synchronously right before `trackRecoveredDispatches` (zero awaits
     // between snapshot and claim) so concurrent callers can never double-dispatch the same seq.
     // Include currently in-flight recovered items so a partial head that still has unassigned
@@ -13889,7 +13908,6 @@ export function install(rt) {
     ) {
       return await recoverPendingRoomLedgerDispatchesInner(roomId, agent, {
         uncheckedReentry: true,
-        recoverySignal,
         recoveryState,
       })
     }
@@ -14182,7 +14200,7 @@ export function install(rt) {
       return { handovers: new Set(), liveSessionId: '', liveEventsLen: -1, memberKey: '', inboxLen: 0, laterLen: 0 }
     }
     const roomSid = rt.sessionOfRoom(targetRoom) ?? ''
-    const liveSession = candidateAgent?.session ?? liveSessionOf(roomSid)
+    const liveSession = currentRecoveryAgent(targetRoom, candidateAgent)?.session ?? liveSessionOf(roomSid)
     const liveEvents = includeLiveEvents && typeof liveSession?.snapshotEvents === 'function'
       ? liveSession.snapshotEvents()
       : undefined
@@ -14226,7 +14244,7 @@ export function install(rt) {
     // only coalesce it on pure cold I/O reads (never across flush/wake gaps it may be part of).
     if (existing !== undefined && (existing.reads > 0 || (agent === undefined && existing.scanActive === true))) {
       if (agent !== undefined) {
-        existing.agent = agent
+        existing.agent = currentRecoveryAgent(room, agent) ?? existing.agent
         existing.rerun = true
       } else {
         existing.ensureBaseline?.()
@@ -14241,7 +14259,6 @@ export function install(rt) {
       }
       return existing.promise
     }
-    const inheritedAgent = agent ?? (existing?.agent?.status !== 'disposed' ? existing?.agent : undefined)
     const entry = {
       promise: undefined,
       rerun: false,
@@ -14255,8 +14272,8 @@ export function install(rt) {
       inputs: undefined,
       ensureBaseline: undefined,
       reads: 0,
-      signal: undefined,
-      agent: inheritedAgent,
+      timedOut: false,
+      agent: agent ?? existing?.agent,
       nextPromise: undefined,
     }
     inFlightRoomLedgerRecoveries.set(roomId, entry)
@@ -14266,8 +14283,8 @@ export function install(rt) {
       let timedOutPasses = 0
       try {
         while (true) {
-          const passSignal = evidenceReadSignal()
-          entry.signal = passSignal
+          entry.agent = currentRecoveryAgent(room, entry.agent)
+          entry.timedOut = false
           entry.hadReads = false
           entry.baseline = undefined
           entry.selfCreatedSeqs.clear()
@@ -14281,10 +14298,7 @@ export function install(rt) {
             entry.inputs = captureRecoveryInputs(roomId, entry.agent, { includeLiveEvents: true })
           }
           entry.rerun = false
-          total += await recoverPendingRoomLedgerDispatchesInner(roomId, entry.agent, {
-            recoverySignal: passSignal,
-            recoveryState: entry,
-          })
+          total += await recoverPendingRoomLedgerDispatchesInner(roomId, entry.agent, { recoveryState: entry })
           const hasNewPending = entry.hadReads
             && !sameLedgerQuickState(entry.ledgerBefore, ledgerQuickState(roomId))
             && [...persistedPendingRoomLedgerSeqs(roomId)].some(
@@ -14300,10 +14314,10 @@ export function install(rt) {
             || disposeAbort.signal.aborted
           ) break
           if (!entry.allowRerun) {
-            if ((needMore || passSignal.aborted) && entry.nextPromise !== undefined) await entry.nextPromise
+            if ((needMore || entry.timedOut) && entry.nextPromise !== undefined) await entry.nextPromise
             break
           }
-          if (passSignal.aborted) {
+          if (entry.timedOut) {
             // A timed-out pass only gets a fresh-budget rerun for newly merged live
             // agents or new pending work, bounded so repeated timeouts never spin.
             if (needMore && timedOutPasses < MAX_TIMED_OUT_PASS_RERUNS) {

@@ -1861,3 +1861,257 @@ test('Aria R2b (permit queue abort): member read queued behind full 4-permit sem
     gateA.resolve()
   }
 })
+
+// Expire just the selected history budget at an actual stage boundary, without
+// making the result depend on how fast the test machine can read a session.
+function controlHistoryBudgets(t) {
+  const timers = []
+  const timeout = AbortSignal.timeout
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    if (ms !== HISTORY_TIMEOUT_MS) return timeout.call(AbortSignal, ms)
+    const controller = new AbortController()
+    timers.push(controller)
+    return controller.signal
+  })
+  return timers
+}
+
+async function pendingWithReceipt(t) {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { room, book } = installColdRoom(h)
+  const member = room.sessions.b1
+  const receipt = {
+    seq: 1,
+    type: 'user/message',
+    time: Date.now(),
+    data: {
+      content: [{ type: 'text', text: 'consumed' }],
+      source: { kind: 'bot', role: 'room', roomId: room.id, ledgerDispatchSeqs: [1] },
+    },
+  }
+  h.eventsBySession.set(member, [receipt])
+  await queuePendingUserMessage(h.rt, book, { text: 'consumed', rpcId: 'rpc-consumed', messageId: 'msg-consumed' })
+  return { h, room, book, member, receipt }
+}
+
+test('#3784 R3: a completed native read expiring during member lookup does not schedule a cold retry', async t => {
+  const { h, room, member } = await pendingWithReceipt(t)
+  const budgets = controlHistoryBudgets(t)
+  h.observationPlans.set(member, { wait: () => budgets[0].abort() })
+  const timers = t.mock.method(globalThis, 'setTimeout')
+  await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.equal(h.observationCounts.get(member), 1)
+  assert.equal(timers.mock.calls.filter(call => call.arguments[1] === 200).length, 0, 'no retry after a clean receipt')
+})
+
+test('#3784 R3: a new pending row during member lookup gets a fresh native read on reentry', async t => {
+  const { h, room, book, member } = await pendingWithReceipt(t)
+  const budgets = controlHistoryBudgets(t)
+  h.observationPlans.set(member, [{ wait: async () => {
+    budgets[0].abort()
+    await queuePendingUserMessage(h.rt, book, { seq: 2, text: 'next', rpcId: 'rpc-next', messageId: 'msg-next' })
+  } }, {}])
+  const opened = await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.equal(opened, 1, 'a stale native deadline must not block the second row')
+  await waitFor(() => h.delivered.length === 1, 1000, 'delivery of the new row')
+  await Promise.all(h.rt.roomRounds(room.id))
+  assert.match(h.delivered[0].text, /next/)
+})
+
+test('#3784 R3: a coalesced agent from the previous room part is discarded on rerun', async t => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { room } = installColdRoom(h)
+  const old = installLiveSession(h, h.roomSid, [])
+  h.ctx.agents.delete(h.roomSid)
+  const snapshots = t.mock.method(old.session, 'snapshotEvents')
+  const gate = deferred()
+  h.observationPlans.set(h.roomSid, { wait: () => gate.promise })
+  const first = h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  await waitFor(() => h.observationCounts.has(h.roomSid), 1000, 'native read')
+  const second = h.rt.recoverPendingRoomLedgerDispatches(room.id, old)
+  room.sessionId = 'room-3784-next'
+  h.rt.indexSessions?.()
+  const third = h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  gate.resolve()
+  await Promise.all([first, second, third])
+  assert.equal(snapshots.mock.callCount(), 0, 'old session must not supply the new part')
+  assert.equal(h.observationCounts.get(room.sessionId), 1)
+})
+
+test('#3784 R3: a live native message arriving during the first member flush is recovered before callers return', async t => {
+  const { h, room, member, receipt, book } = await pendingWithReceipt(t)
+  const events = []
+  installLiveSession(h, h.roomSid, events)
+  installLiveSession(h, member, [receipt])
+  h.persistencePlans.set(member, { events: [receipt] })
+  const gate = deferred()
+  const entered = deferred()
+  const flush = h.ctx.sessions.flush
+  h.ctx.sessions.flush = async session => {
+    if (session.id === member) {
+      entered.resolve()
+      await gate.promise
+    }
+    return flush?.(session) ?? true
+  }
+  const first = h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  await entered.promise
+  events.push({
+    seq: 1, type: 'user/message', time: Date.now(),
+    data: { id: 'msg-during-flush', content: [{ type: 'text', text: 'during flush' }], source: { kind: 'user', rpcId: 'rpc-during-flush' } },
+  })
+  h.persistencePlans.set(h.roomSid, { events })
+  const second = h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  gate.resolve()
+  await Promise.all([first, second])
+  assert.ok(h.rt.ledger.records(book).some(row => row.rpcId === 'rpc-during-flush'), 'new native turn must reach the ledger')
+  await waitFor(() => h.delivered.length === 1, 1000, 'native turn from the flush gap')
+  await Promise.all(h.rt.roomRounds(room.id))
+  assert.match(h.delivered[0].text, /during flush/)
+})
+
+test('#3784 R3: member timeout waits for the write of a confirmed receipt', async t => {
+  const { h, room, book } = await pendingWithReceipt(t)
+  const budgets = controlHistoryBudgets(t)
+  const ledger = h.rt.ledger
+  const append = ledger.append.bind(ledger)
+  const written = ledger.written.bind(ledger)
+  let marked = false
+  let flushed = false
+  ledger.append = (target, row) => {
+    const result = append(target, row)
+    if (target === book && row.event === 'dispatched' && row.targetSeq === 1) {
+      marked = true
+      for (const budget of budgets.slice(1)) budget.abort()
+    }
+    return result
+  }
+  ledger.written = async target => {
+    await written(target)
+    if (target === book && marked) flushed = true
+  }
+  await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.equal(marked, true)
+  assert.equal(flushed, true, 'a timeout cannot return ahead of the receipt write')
+})
+
+test('#3784 R3: a part switch during ledger lookup must use the new reference snapshot', async t => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { room, book } = installColdRoom(h)
+  const old = installLiveSession(h, h.roomSid, [])
+  const next = 'room-3784-new-part'
+  const text = 'referenced line'
+  const now = Date.now()
+  const source = { kind: 'user', rpcId: 'rpc-new-part' }
+  await queuePendingUserMessage(h.rt, book, {
+    text, messageId: 'msg-new-part', rpcId: source.rpcId, hasReferences: true, eventSession: next, eventSeq: 1, originTime: now,
+  })
+  h.eventsBySession.set(next, [
+    { seq: 1, type: 'user/message', time: now, data: { id: 'msg-new-part', content: [{ type: 'text', text }], source } },
+    { seq: 2, type: 'user/message', time: now + 1, data: {
+      id: 'quote', content: [{ type: 'text', text: 'context' }],
+      source: { kind: 'session-reference', references: [{ label: 'Chief' }] },
+    } },
+  ])
+  const hasBook = h.rt.ledger.hasBookAsync.bind(h.rt.ledger)
+  h.rt.ledger.hasBookAsync = async key => {
+    if (key === book && room.sessionId !== next) {
+      room.sessionId = next
+      h.rt.indexSessions?.()
+    }
+    return hasBook(key)
+  }
+  const opened = await h.rt.recoverPendingRoomLedgerDispatches(room.id, old)
+  assert.equal(room.sessionId, next)
+  assert.equal(opened, 1, 'valid references from the new part must remain dispatchable')
+  await Promise.all(h.rt.roomRounds(room.id))
+  assert.equal(h.delivered.length, 1)
+})
+
+test('#3784 R3: repeated archive timeouts with new callers stop after two immediate reruns', async t => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const archived = 'room-3784-archive'
+  const { room, book } = installColdRoom(h, { parts: [{ sessionId: archived, endedAt: Date.now() }] })
+  const agent = installLiveSession(h, h.roomSid, [])
+  await queuePendingUserMessage(h.rt, book, { text: 'pending', eventSession: archived, rpcId: 'archive', messageId: 'msg-archive' })
+  const budgets = controlHistoryBudgets(t)
+  const joined = []
+  h.observationPlans.set(archived, { wait: () => {
+    if (joined.length < 3) joined.push(h.rt.recoverPendingRoomLedgerDispatches(room.id, agent))
+    budgets.at(-1).abort()
+  } })
+  await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  await Promise.all(joined)
+  assert.equal(h.observationCounts.get(archived), 3, 'archive timeouts must count toward the rerun limit')
+})
+
+test('#3784 R3: a rejected native read cannot fall through to a newly live session on timeout', async t => {
+  const { h, room, member } = await pendingWithReceipt(t)
+  const budgets = controlHistoryBudgets(t)
+  const read = h.rt.readSessionEvidence
+  h.rt.readSessionEvidence = async (sid, signal, options) => {
+    if (sid !== h.roomSid) return read(sid, signal, options)
+    installLiveSession(h, h.roomSid, [])
+    budgets[0].abort()
+    throw signal.reason
+  }
+  await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.equal(h.observationCounts.get(member) ?? 0, 0)
+})
+
+test('#3784 R3: a native read timeout cannot fall through to a newly live session in the same pass', async t => {
+  const { h, room, member } = await pendingWithReceipt(t)
+  const budgets = controlHistoryBudgets(t)
+  h.observationPlans.set(h.roomSid, { wait: () => {
+    installLiveSession(h, h.roomSid, [])
+    budgets[0].abort()
+  } })
+  await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.equal(h.observationCounts.get(member) ?? 0, 0, 'a native timeout must defer member reads')
+})
+
+test('#3784 R3: a late agent from an archived part cannot replace a coalesced current agent', async t => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { room } = installColdRoom(h)
+  const live = installLiveSession(h, h.roomSid, [])
+  h.ctx.agents.delete(h.roomSid)
+  const stale = installLiveSession(h, 'archived', [])
+  const currentReads = t.mock.method(live.session, 'snapshotEvents')
+  const staleReads = t.mock.method(stale.session, 'snapshotEvents')
+  const gate = deferred()
+  h.observationPlans.set(h.roomSid, { wait: () => gate.promise })
+  const first = h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  await waitFor(() => h.observationCounts.has(h.roomSid), 1000, 'cold read before the handoff')
+  const current = h.rt.recoverPendingRoomLedgerDispatches(room.id, live)
+  const late = h.rt.recoverPendingRoomLedgerDispatches(room.id, stale)
+  gate.resolve()
+  await Promise.all([first, current, late])
+  assert.equal(staleReads.mock.callCount(), 0)
+  assert.ok(currentReads.mock.callCount() > 0, 'the current agent must still run')
+})
+
+for (const reject of [false, true]) {
+  test(`#3784: a running room bounds timed-out native reads that ${reject ? 'reject' : 'return an error'}`, async t => {
+    const { h, room } = await pendingWithReceipt(t)
+    const budgets = controlHistoryBudgets(t)
+    const agent = { id: h.roomSid, status: 'running' }
+    const joined = []
+    let reads = 0
+    h.rt.readSessionEvidence = async (sid, signal) => {
+      assert.equal(sid, h.roomSid)
+      reads++
+      if (reads <= 3) joined.push(h.rt.recoverPendingRoomLedgerDispatches(room.id, agent))
+      budgets.at(-1).abort()
+      if (reject) throw signal.reason
+      return { status: 'error', error: signal.reason }
+    }
+    await h.rt.recoverPendingRoomLedgerDispatches(room.id, agent)
+    await Promise.all(joined)
+    assert.equal(reads, 3, 'defer after the initial attempt and two reruns')
+  })
+}
