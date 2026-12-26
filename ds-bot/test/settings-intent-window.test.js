@@ -17,6 +17,9 @@ const { outputFiles } = await build({
   stdin: {
     contents: `
       export { SettingsDialog, isFrontPage } from './src/client/settings-home.js'
+      export { SettingsPages } from './src/client/settings.js'
+      export { settingsRoute, settingsRoutePage } from './src/client/settings-part.js'
+      export { searchHits } from './src/client/settings-palette.js'
       export { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, evalCssLength, pagesBox, raceWith, readCssLength } from './src/client/settings-intent.js'
       export { intentCatalog, intentSpecs, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls, valueText } from './src/client/settings-intent-model.js'
       export { acceptValue, cleanSpecs } from './src/shared/settings-intent.js'
@@ -50,7 +53,7 @@ after(() => window.close())
 const loaded = { exports: {} }
 new Function('module', 'exports', 'require', outputFiles[0].text)(loaded, loaded.exports, id => (
   id === 'react' ? React : id === 'react-dom' ? ReactDOM : id === '@deepseek-ai/dsh-client-ui-primitives' ? { IconSettingsOutlineMedium: () => null } : req(id)))
-const { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, SettingsDialog, TOUR_SEEN_KEY, disposeManagedStyles, drawRimMap, ensureManagedStyle, evalCssLength, installLastStyles, installStyles, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, pagesBox, planRows, previewRows, proposedChanges, raceWith, readCssLength, saveChanges, settingControls, acceptValue, cleanSpecs, valueText } = loaded.exports
+const { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, SettingsDialog, SettingsPages, TOUR_SEEN_KEY, disposeManagedStyles, drawRimMap, ensureManagedStyle, evalCssLength, installLastStyles, installStyles, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, pagesBox, planRows, previewRows, proposedChanges, raceWith, readCssLength, saveChanges, searchHits, settingControls, settingsRoute, settingsRoutePage, acceptValue, cleanSpecs, valueText } = loaded.exports
 window.localStorage.setItem(TOUR_SEEN_KEY, '1')
 const { createRoot } = await import('react-dom/client')
 
@@ -714,6 +717,130 @@ test('the rim map bends only the edge, toward the middle', () => {
   assert.deepEqual(at(50, 20), [128, 128])
   assert.ok(at(0, 20)[0] > 128 && at(99, 20)[0] < 128)
   assert.ok(at(50, 0)[1] > 128 && at(50, 39)[1] < 128)
+})
+
+test('private Bots stay out of remote intentSpecs while remaining searchable locally', async () => {
+  const vaultBot = { id: 'vault', name: 'VaultKeeper', role: 'Private Taxes', model: 'deepseek/pro', private: true }
+  const roster = makeRoster({
+    bots: [chief, vaultBot],
+    byId: { chief, vault: vaultBot },
+  })
+  const context = { roster, actions: {}, extra: [], hasSurface: true, pageAvailable: () => true }
+  const catalog = intentCatalog(context)
+  const specs = intentSpecs(catalog)
+  const serialized = JSON.stringify(specs)
+
+  // Public Bot stays in remote specs; Private Bot controls and place are omitted completely.
+  assert.ok(specs.some(spec => spec.id === 'bot:chief:name'))
+  assert.ok(specs.some(spec => spec.id === 'go:bot:chief'))
+  assert.equal(specs.some(spec => spec.id.startsWith('bot:vault:') || spec.id === 'go:bot:vault'), false)
+  assert.doesNotMatch(serialized, /VaultKeeper|Private Taxes|vault/)
+
+  // Local instant search (searchHits, previewRows, namedRows) still finds the Private Bot locally.
+  assert.ok(searchHits('VaultKeeper', context).some(hit => hit.id === 'bot:vault'))
+  assert.ok(previewRows('VaultKeeper', context, catalog).some(row => row.id === 'go:bot:vault'))
+
+  // Sending a natural-language request to the remote model omits all Private Bot metadata.
+  const ui = await open({ roster, plan: DARK_16 })
+  await ui.type('dark mode please')
+  await ui.enter()
+  assert.equal(ui.asked.length, 1)
+  assert.doesNotMatch(JSON.stringify(ui.asked[0].settings), /VaultKeeper|Private Taxes|bot:vault/)
+})
+
+test('typing in search during SettingsTour dismisses the tour so results are never trapped under inert', async (t) => {
+  window.localStorage.removeItem(TOUR_SEEN_KEY)
+  t.after(() => window.localStorage.setItem(TOUR_SEEN_KEY, '1'))
+  const ui = await open({ page: 'general', plan: DARK_16 })
+  assert.ok(ui.$('.bt-tour-layer'), 'tour auto-starts on first open of General')
+
+  await ui.type('show thinking')
+  await ui.wait(220)
+  assert.ok(ui.$('.bt-intent-cover'), 'search cover appears')
+  assert.equal(ui.$('.bt-tour-layer'), null, 'tour dismisses as soon as search results cover the page')
+  assert.equal(ui.$('.bt-intent-cover').hasAttribute('inert'), false)
+  assert.equal(ui.$('.bt-intent-cover').closest('[inert]'), null)
+  assert.equal(window.localStorage.getItem(TOUR_SEEN_KEY), '1')
+
+  // Results and controls inside `.bt-intent-cover` work immediately.
+  await ui.click('.bt-intent-cover .bt-intent-item [role=switch]')
+  assert.deepEqual(ui.saved, [{ thinking: true }])
+  await ui.close()
+
+  // Mounting SettingsPages when `covered` is already true skips auto-starting the tour.
+  window.localStorage.removeItem(TOUR_SEEN_KEY)
+  const host = window.document.createElement('div')
+  window.document.body.append(host)
+  const root = createRoot(host)
+  cleanups.push(async () => { await act(async () => root.unmount()); host.remove() })
+  await act(async () => root.render(React.createElement(SettingsPages, {
+    page: 'general', id: null, roster: makeRoster(), actions: { openSettings() {}, closeSettings() {}, folders: async () => ({ team: '/work' }) },
+    covered: true, frameRef: { current: null },
+  })))
+  assert.equal(window.document.querySelector('.bt-tour-layer'), null)
+  assert.equal(window.localStorage.getItem(TOUR_SEEN_KEY), null)
+})
+
+test('appended add-provider stays collapsed under single-result searches when needsModel is true', async () => {
+  const noModelsRoster = makeRoster({ models: [] })
+  const providersAction = async () => ({ available: true, providers: [], revision: 1 })
+
+  // Floating mode (`paged === false`): single-result search keeps add-provider collapsed.
+  const floating = await open({ roster: noModelsRoster, more: { providers: providersAction } })
+  await floating.type('font size')
+  await floating.wait(220)
+  const floatingFolds = [...window.document.querySelectorAll('.bt-intent-found .bt-live')]
+  assert.equal(floatingFolds.length, 1)
+  assert.equal(floatingFolds[0].hasAttribute('data-open'), false, 'appended add-provider stays collapsed by default')
+  assert.equal(floating.$('.bt-intent-found .bt-live-page'), null)
+  // Clicking the row still opens it on demand.
+  await floating.click('.bt-intent-found .bt-live-head')
+  assert.ok(floating.$('.bt-intent-found .bt-live[data-open] .bt-live-page'))
+  await floating.close()
+
+  // Paged mode (`paged === true`): single local search hit keeps add-provider collapsed too.
+  const paged = await open({ page: 'general', roster: noModelsRoster, more: { providers: providersAction } })
+  await paged.type('font size')
+  await paged.wait(220)
+  const pagedFolds = [...window.document.querySelectorAll('.bt-intent-cover .bt-live')]
+  assert.equal(pagedFolds.length, 1)
+  assert.equal(pagedFolds[0].hasAttribute('data-open'), false, 'paged single-result search does not force-expand add-provider')
+  await paged.close()
+
+  // Explicitly searching "add provider" still opens it directly.
+  const explicit = await open({ roster: noModelsRoster, more: { providers: providersAction } })
+  await explicit.type('add provider')
+  await explicit.wait(220)
+  assert.ok(explicit.$('.bt-intent-found .bt-live[data-open] .bt-live-page'))
+})
+
+test('settingsRoutePage passes a truthy diagnosticsToken when diagnostics opens without one from the floating window', () => {
+  const slotCalls = []
+  const dsh = {
+    ownWindow: true,
+    sections: [{ id: 'engine-diagnostics', label: 'Engine diagnostics' }],
+    items: [],
+    renderSlot: (name, props, opts) => { slotCalls.push({ name, props, opts }); return null },
+  }
+  const actions = { openSettings() {}, closeSettings() {} }
+  const roster = makeRoster()
+
+  const diagRoute = settingsRoute({ page: 'plugins', id: 'diagnostics:shell', roster, actions, dsh })
+  assert.equal(diagRoute.diagnostics, 'shell')
+  settingsRoutePage(diagRoute, { roster, actions, run: p => p, dsh, close() {}, jump: 2 })
+  const call = slotCalls.find(entry => entry.opts?.only === 'engine-diagnostics')
+  assert.equal(call.props.subTarget, 'shell')
+  assert.equal(call.props.openToken, 2)
+
+  slotCalls.length = 0
+  settingsRoutePage(diagRoute, { roster, actions, run: p => p, dsh, close() {} })
+  assert.equal(slotCalls.find(entry => entry.opts?.only === 'engine-diagnostics').props.openToken, 1)
+
+  slotCalls.length = 0
+  const plainPlugins = settingsRoute({ page: 'plugins', id: null, roster, actions, dsh })
+  assert.equal(plainPlugins.diagnostics, null)
+  settingsRoutePage(plainPlugins, { roster, actions, run: p => p, dsh, close() {}, jump: 2 })
+  assert.equal(slotCalls.find(entry => entry.opts?.only === 'engine-diagnostics').props.openToken, 0)
 })
 
 test('full settings keeps a fixed console height across pages and never uses SVG refraction', async () => {

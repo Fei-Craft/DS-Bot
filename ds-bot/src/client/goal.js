@@ -77,7 +77,7 @@ function GoalPanel({ goal, view, room, roster, actions, working }) {
     .catch(error => actions.reportError(error, 'goal'))
   const sec = (key, label, ...body) => h('div', { key, className: 'bt-goal-sec' },
     h('div', { className: 'bt-goal-sub' }, label), ...body.map((line, i) => h('div', { key: i, className: 'bt-goal-text' }, line)))
-  const hasChecks = goal.objective !== undefined || goal.acceptance !== undefined || goal.constraints?.length > 0
+  const hasChecks = Boolean(goal.objective || goal.acceptance || goal.constraints?.length > 0)
   // A reached goal opens on its result, if it has one; the stages behind it wait with the checks.
   const showStages = view.stages.length > 0 && (view.status !== 'complete' || checks || !hasChecks || !(goal.summary || goal.evidence))
   const sentBack = (stage, i) => i === at && stage.reworks > 0 && stage.feedback
@@ -129,7 +129,7 @@ function GoalPanel({ goal, view, room, roster, actions, working }) {
         view.status === 'paused' ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => control('resume') }, t('Resume')) : null,
         view.status === 'active' || view.status === 'paused' ? h('button', {
           type: 'button', className: 'bt-soft bt-soft-sm bt-goal-danger', 'data-armed': armed || undefined,
-          onClick: () => (armed ? control('stop') : setArmed(true)),
+          onClick: () => { setArmed(!armed); if (armed) control('stop') },
         }, armed ? t('Stop the goal?') : t('Stop')) : null,
         view.status === 'complete' || view.status === 'stopped'
           ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => control('clear') }, t('Clear')) : null,
