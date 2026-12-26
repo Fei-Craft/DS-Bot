@@ -1,9 +1,9 @@
 // Headless notification watcher & prefs store split out of notifications.js so cold start
 // never imports bot-settings.js (and Settings/Appearance/Model modules) just for `Switch`.
 import { useEffect, useRef, useState } from 'react'
-import { localeKey } from './i18n.js'
+import { localeKey, t } from './i18n.js'
 import { mainViewSessionOf } from './text.js'
-import { NOTIFY_KEY, badgeOf, noticeText, notificationRows, notifyKind, readNotifyPrefs, writeNotifyPrefs } from './notify.js'
+import { NOTIFY_KEY, badgeOf, budgetNoticeText, noticeText, notificationRows, notifyKind, onBudgetAlert, readNotifyPrefs, writeNotifyPrefs } from './notify.js'
 import { botRecentOrderKey, cachedTrayBotIcon, ensureTrayBotIcon, selectTrayBots, trayIconKey, trayLabels, workSummaryKey } from './tray-status.js'
 
 const EMPTY_OBJ = Object.freeze({})
@@ -16,6 +16,10 @@ const shellNotify = notice => Promise.resolve(bridge()?.notify?.(notice)).catch(
 const readSystemDark = () => (typeof window !== 'undefined' && typeof window.matchMedia === 'function'
   ? window.matchMedia('(prefers-color-scheme: dark)').matches
   : false)
+const BUDGET_SEEN_KEY = 'ds-bot:budget-alert-seen'
+const readBudgetSeen = () => {
+  try { return typeof localStorage === 'undefined' ? null : localStorage.getItem(BUDGET_SEEN_KEY) } catch { return null }
+}
 const prefsNow = () => readNotifyPrefs(typeof localStorage === 'undefined' ? null : localStorage.getItem(NOTIFY_KEY))
 const savePrefs = (next) => {
   try { localStorage.setItem(NOTIFY_KEY, JSON.stringify(next)) } catch { /* storage unavailable */ }
@@ -49,6 +53,7 @@ export function changeNotify(change) {
 }
 
 export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork, useBotCompletions, useRegistry, actions }) {
+  const notifyPrefs = useNotifyPrefs()
   const roster = useRoster(value => value)
   const statuses = useSessionStatus(map => map)
   const completions = (useBotCompletions ?? useEmptyObj)(value => value)
@@ -64,6 +69,8 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
   const lastTrayKey = useRef(null)
   const actionsRef = useRef(actions)
   actionsRef.current = actions
+  const enabledRef = useRef(notifyPrefs.enabled)
+  enabledRef.current = notifyPrefs.enabled
 
   useEffect(() => {
     const shell = bridge()
@@ -72,12 +79,41 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
       actionsRef.current?.closeMemory?.()
       actionsRef.current?.openSession?.(sessionId)
     })
-    const offSettings = shell?.onOpenSettings?.(() => { actionsRef.current?.openSettings?.('overview') })
+    const offSettings = shell?.onOpenSettings?.((page) => { actionsRef.current?.openSettings?.(typeof page === 'string' && page !== '' ? page : 'overview') })
     return () => {
       if (typeof offSession === 'function') offSession()
       if (typeof offSettings === 'function') offSettings()
     }
   }, [])
+
+  const lastBudgetKey = useRef(undefined)
+  const dispatchBudgetAlert = (alert) => {
+    if (!alert || typeof alert !== 'object') return
+    const day = typeof alert.day === 'string' && alert.day !== '' ? alert.day : null
+    if (!day) return
+    const level = alert.level === 'exceeded' ? 'exceeded' : 'warn'
+    const key = `${day}:${level}`
+    if (lastBudgetKey.current === undefined) lastBudgetKey.current = readBudgetSeen()
+    if (lastBudgetKey.current === key) return
+    if (lastBudgetKey.current === `${day}:exceeded` && level === 'warn') return
+    if (enabledRef.current !== true) return
+    lastBudgetKey.current = key
+    try { if (typeof localStorage !== 'undefined') localStorage.setItem(BUDGET_SEEN_KEY, key) } catch { /* storage unavailable */ }
+    const copy = budgetNoticeText(alert)
+    const shell = bridge()
+    if (typeof shell?.notify === 'function') {
+      void shellNotify({ settingsPage: 'usage', ...copy })
+      return
+    }
+    actionsRef.current?.notice?.(`${copy.title}: ${copy.body}`, {
+      action: { label: t('Usage'), run: () => actionsRef.current?.openSettings?.('usage') },
+    })
+  }
+
+  useEffect(() => onBudgetAlert(dispatchBudgetAlert), [])
+  useEffect(() => {
+    if (roster?.budgetAlert) dispatchBudgetAlert(roster.budgetAlert)
+  }, [roster?.budgetAlert])
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined

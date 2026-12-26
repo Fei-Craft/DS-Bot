@@ -1357,6 +1357,47 @@ body[data-ds-dark-theme] .bt-palette{background:color-mix(in srgb,var(--bt-card)
 .bt-palette-empty-hint{font-size:13px;line-height:16px;color:var(--bt-ink-3)}
 .bt-head-search{flex:none;margin-left:2px;pointer-events:auto}
 .bt-head-search svg{width:16px;height:16px}
+.bt-spend-wrap{position:relative;flex:none;margin-left:6px;pointer-events:auto}
+.bt-spend-pill{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;border-radius:999px;border:.5px solid var(--bt-glass-rim);background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer;transition:background-color .14s ease,color .14s ease,border-color .14s ease}
+.bt-spend-pill:hover,.bt-spend-pill[aria-expanded=true]{background:color-mix(in srgb,var(--bt-accent) 12%,var(--bt-card));border-color:color-mix(in srgb,var(--bt-accent) 30%,transparent);color:var(--bt-accent)}
+.bt-spend-pill:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-spend-dot{width:6px;height:6px;border-radius:50%;flex:none;background:var(--bt-accent)}
+.bt-spend-dot[data-tone=local]{background:var(--bt-green)}
+.bt-spend-dot[data-tone=warn]{background:var(--bt-warn)}
+.bt-spend-chev{display:inline-flex;align-items:center;transition:${spring(SPRING_SHAPE, 'transform')}}
+.bt-spend-pill[aria-expanded=true] .bt-spend-chev{transform:rotate(180deg)}
+.bt-spend-pop{position:absolute;top:calc(100% + 8px);right:0;width:336px;max-width:calc(100vw - 24px);border-radius:16px;border:1px solid var(--bt-line-2);background:var(--bt-card);box-shadow:var(--bt-glass-shadow);overflow:hidden;text-align:left}
+.bt-spend-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 14px;border-bottom:1px solid var(--bt-line)}
+.bt-spend-title{font-size:13px;line-height:18px;font-weight:600;color:var(--bt-ink)}
+.bt-spend-calls{font-size:12px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
+.bt-spend-summary{display:grid;grid-template-columns:1fr 1fr;border-bottom:1px solid var(--bt-line)}
+.bt-spend-tile{padding:12px 14px;min-width:0}
+.bt-spend-tile+.bt-spend-tile{border-left:1px solid var(--bt-line)}
+.bt-spend-tile-local{background:color-mix(in srgb,var(--bt-green) 8%,transparent)}
+.bt-spend-tile-local .bt-spend-val{color:var(--bt-green)}
+.bt-spend-val{font-size:20px;line-height:26px;font-weight:600;color:var(--bt-ink);font-variant-numeric:tabular-nums}
+.bt-spend-sub{margin-top:2px;font-size:11px;line-height:16px;color:var(--bt-ink-3)}
+.bt-spend-models{display:flex;flex-direction:column;padding:6px 14px;max-height:220px;overflow-y:auto}
+.bt-spend-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 0;font-size:12px;line-height:18px}
+.bt-spend-row+.bt-spend-row{border-top:1px solid var(--bt-line)}
+.bt-spend-row-who{display:inline-flex;align-items:center;gap:8px;min-width:0}
+.bt-spend-row-ico{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:6px;flex:none;background:var(--bt-hover);color:var(--bt-ink-2);font-size:10px;font-weight:600}
+.bt-spend-row-ico[data-local]{background:color-mix(in srgb,var(--bt-green) 16%,transparent);color:var(--bt-green)}
+.bt-spend-row-name{color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-spend-row-amt{flex:none;color:var(--bt-ink);font-variant-numeric:tabular-nums;font-weight:500}
+.bt-spend-row-local{flex:none;color:var(--bt-green);font-variant-numeric:tabular-nums;font-weight:500}
+.bt-spend-badge-warn{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;background:color-mix(in srgb,var(--bt-warn) 18%,transparent);color:var(--bt-warn);font-size:11px;line-height:20px;font-weight:500;white-space:nowrap}
+.bt-spend-foot{padding:10px 14px;background:var(--bt-hover);border-top:1px solid var(--bt-line);display:flex;flex-direction:column;gap:6px}
+.bt-spend-foot-line{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;line-height:16px}
+.bt-spend-budget-txt{color:var(--bt-ink-3);font-variant-numeric:tabular-nums;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-spend-link{flex:none;padding:0;border:0;background:none;color:var(--bt-accent);font:inherit;font-size:11px;font-weight:500;cursor:pointer}
+.bt-spend-link:hover{text-decoration:underline}
+.bt-spend-link:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:4px}
+.bt-spend-bar{height:5px;border-radius:999px;background:var(--bt-line-2);overflow:hidden}
+.bt-spend-bar-fill{height:100%;border-radius:999px;background:var(--bt-accent);transition:${spring(SPRING_SHAPE, 'width')}}
+.bt-spend-bar[data-tone=warn] .bt-spend-bar-fill{background:var(--bt-warn)}
+.bt-spend-bar[data-tone=danger] .bt-spend-bar-fill{background:var(--bt-danger)}
+@media (max-width:640px){.bt-spend-local-part{display:none}.bt-spend-pill{padding:0 8px}}
 .bt-gs-body{position:relative;flex:1;min-height:220px;max-height:min(420px,54vh);overflow-y:auto;padding:6px 8px;box-sizing:border-box}
 .bt-gs-row{display:flex;flex-direction:column;gap:3px;width:100%;padding:9px 10px;border:0;border-radius:10px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;box-sizing:border-box}
 .bt-gs-row:hover,.bt-gs-row:focus-visible{background:var(--bt-hover)}
@@ -1701,7 +1742,7 @@ body[data-ds-dark-theme] .bt-cli-logo{background:var(--bt-cli-tile);filter:brigh
 @media (prefers-reduced-motion:reduce){:root{--bt-fx-blur-2:none;--bt-fx-blur-3:none;--bt-fx-blur-4:none;--bt-fx-blur-5:none;--bt-fx-blur-6:none}}
 /* Windows: one backdrop-filter on the page turns all of its ClearType text to grayscale, which reads as blurry. */
 body[data-bt-effects=reduced],body[data-bt-effects=off],body[data-bt-os=windows]{--dsw-menu-backdrop-filter:none;--dsw-mask-blur:none;--dsw-specific-menu:var(--bt-main);--dsw-menu-surface-fill:var(--bt-main);--bt-glass-bg:var(--bt-card);--bt-fx-blur-2:none;--bt-fx-blur-3:none;--bt-fx-blur-4:none;--bt-fx-blur-5:none;--bt-fx-blur-6:none}
-body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) :is(.bt-pill,.bt-island,.bt-drop,.bt-avedit,.bt-scrim,.bt-react-strip,.bt-menu,.bt-palette,.bt-import-menu,.bt-pmenu-pop,.bt-update-pop,.bt-bcard-x,.bt-us-tip,.bt-reading){-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) :is(.bt-pill,.bt-spend-pill,.bt-island,.bt-drop,.bt-avedit,.bt-scrim,.bt-react-strip,.bt-menu,.bt-palette,.bt-import-menu,.bt-pmenu-pop,.bt-update-pop,.bt-bcard-x,.bt-us-tip,.bt-reading){-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
 /* Blurring the composer backdrop can make the chat flicker during button hover. */
 body :is([data-bt-composer],.bt-to-bottom){-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
 body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-bcard-x{background:var(--bt-main)}

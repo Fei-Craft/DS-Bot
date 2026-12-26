@@ -7,6 +7,13 @@
 // layout too, with the traffic lights where Windows has its caption buttons' band.
 const { contextBridge, ipcRenderer } = require('electron')
 
+const VALID_SETTINGS_PAGES = new Set([
+  'overview', 'account', 'general', 'shortcuts', 'appearance',
+  'models', 'providers', 'local-agents', 'team',
+  'plugins', 'connectors', 'connect', 'im', 'phone', 'api',
+  'tools', 'usage', 'about',
+])
+
 const argument = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3)
 const startPage = argument('ds-bot-start')
 const host = argument('ds-bot-origin')
@@ -81,6 +88,9 @@ if (startPage !== undefined) {
       if (notice === null || typeof notice !== 'object') return Promise.resolve(false)
       const clean = { title: String(notice.title ?? '').slice(0, 120), body: String(notice.body ?? '').slice(0, 200) }
       if (typeof notice.sessionId === 'string') clean.sessionId = notice.sessionId
+      if (typeof notice.settingsPage === 'string' && VALID_SETTINGS_PAGES.has(notice.settingsPage)) {
+        clean.settingsPage = notice.settingsPage
+      }
       return ipcRenderer.invoke('ds-bot:notify', clean)
     },
     notifyStatus: () => ipcRenderer.invoke('ds-bot:notify-status'),
@@ -96,7 +106,7 @@ if (startPage !== undefined) {
     onOpenSettings: (run) => {
       if (typeof run !== 'function') return () => {}
       ipcRenderer.removeAllListeners('ds-bot:open-settings')
-      const handler = () => { run() }
+      const handler = (_event, page) => { run(typeof page === 'string' && page !== '' ? page : undefined) }
       ipcRenderer.on('ds-bot:open-settings', handler)
       return () => { ipcRenderer.removeListener('ds-bot:open-settings', handler) }
     },

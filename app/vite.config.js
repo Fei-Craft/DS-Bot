@@ -160,12 +160,14 @@ const EAGER_IMPORTERS = new Set([
   'app/ui/src/team.js',
 ])
 const SCOPED_LAZY_ALIASES = new Map([
+  ['activity-row.js', lazyTarget('activity-row-lazy.js')],
   ['avatar/live.js', lazyTarget('avatar-live-lazy.js')],
   ['agent-badge.js', lazyTarget('agent-badge-lazy.js')],
   ['bot-browsers.js', lazyTarget('bot-browsers-lazy.js')],
   ['btw.js', lazyTarget('btw-lazy.js')],
   ['changes-card.js', lazyTarget('changes-card-lazy.js')],
   ['handoff-card.js', lazyTarget('handoff-card-lazy.js')],
+  ['header-spend-popover.js', lazyTarget('header-spend-popover-lazy.js')],
   ['overlays.js', toVitePath(resolve(here, 'ui/src/overlays-shell.js'))],
   ['deep-view-blueprint.js', lazyTarget('deep-view-lazy.js')],
   ['widget-cell.js', lazyTarget('widget-cell-lazy.js')],

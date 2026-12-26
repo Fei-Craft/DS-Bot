@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { NOTIFY_KEY, badgeOf, noticeText, notificationRows, notifyKind, readNotifyPrefs, writeNotifyPrefs } from '../src/client/notify.js'
+import { NOTIFY_KEY, badgeOf, budgetNoticeText, emitBudgetAlert, noticeText, notificationRows, notifyKind, onBudgetAlert, readNotifyPrefs, writeNotifyPrefs } from '../src/client/notify.js'
+import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
 
 // #1504: a window the user is not looking at says a Bot answered, or a card waits on
 // them. What may leave the app is the conversation's name and one line, never the message.
@@ -107,3 +108,68 @@ test('every kind the inbox lists makes a row wait, and a new item there notifies
   const held = notificationRows({ roster, statuses: new Map([['ops', { pendingInteraction: { id: 'i1' } }]]) })
   assert.equal(held[0].status.pendingInteraction, 'interaction:i1')
 })
+
+test('budgetNoticeText formats USD and token daily budget alerts and emitBudgetAlert delivers them', () => {
+  const usdNotice = budgetNoticeText({ day: '2026-04-18', unit: 'usd', used: 8.4, limit: 10, pct: 84 })
+  assert.equal(usdNotice.title, 'Daily budget alert')
+  assert.match(usdNotice.body, /84%/)
+  assert.match(usdNotice.body, /\$8\.40/)
+  assert.match(usdNotice.body, /\$10\.00/)
+
+  const tokNotice = budgetNoticeText({ day: '2026-04-18', unit: 'tokens', used: 850_000, limit: 1_000_000, pct: 85 })
+  assert.equal(tokNotice.title, 'Daily budget alert')
+  assert.match(tokNotice.body, /85%/)
+
+  const received = []
+  const off = onBudgetAlert(alert => received.push(alert))
+  emitBudgetAlert({ day: '2026-04-18', unit: 'usd', used: 8.4, limit: 10, pct: 84 })
+  off()
+  emitBudgetAlert({ day: '2026-04-18', unit: 'usd', used: 9.0, limit: 10, pct: 90 })
+  assert.equal(received.length, 1)
+  assert.equal(received[0].pct, 84)
+})
+
+test('NotificationWatcher respects runtime notification toggle changes for budget alerts', async (t) => {
+  const code = await loadClientBundle("export { NotificationWatcher, changeNotify } from './src/client/notification-watcher.js'; export { emitBudgetAlert } from './src/client/notify.js'")
+  const harness = makeStatefulReact()
+  const mod = { exports: {} }
+  const prevDoc = globalThis.document
+  globalThis.document = { hasFocus: () => true, visibilityState: 'visible' }
+  t.after(() => {
+    harness.unmount()
+    if (prevDoc === undefined) delete globalThis.document
+    else globalThis.document = prevDoc
+  })
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, () => harness.React)
+  const { NotificationWatcher, changeNotify, emitBudgetAlert: emitAlert } = mod.exports
+
+  const notices = []
+  const hook = value => select => select(value)
+  const props = {
+    useSessions: hook({ byId: {} }),
+    useSessionStatus: hook(new Map()),
+    useRoster: hook({ ready: true, bots: [], rooms: [], byId: {}, roomsById: {} }),
+    actions: { notice: (text, opts) => notices.push({ text, opts }), openSettings: () => {} },
+  }
+
+  // Start with notifications disabled: mounted listener ignores budget alerts.
+  changeNotify({ enabled: false })
+  const draw = () => harness.render(harness.React.createElement(NotificationWatcher, props))
+  draw()
+  emitAlert({ day: '2026-06-01', unit: 'usd', used: 8.5, limit: 10, pct: 85 })
+  assert.equal(notices.length, 0)
+
+  // Enable notifications at runtime without remounting: subsequent alert is delivered.
+  changeNotify({ enabled: true })
+  draw()
+  emitAlert({ day: '2026-06-01', unit: 'usd', used: 8.5, limit: 10, pct: 85 })
+  assert.equal(notices.length, 1)
+  assert.match(notices[0].text, /Daily budget alert/)
+
+  // Disable notifications at runtime without remounting: next day's alert is suppressed.
+  changeNotify({ enabled: false })
+  draw()
+  emitAlert({ day: '2026-06-02', unit: 'usd', used: 9.0, limit: 10, pct: 90 })
+  assert.equal(notices.length, 1)
+})
+
