@@ -198,6 +198,18 @@ function canGuardPass(rt, id) {
     && ['reply', 'report', 'task-report', 'ask_back', 'answer', 'request'].includes(info.role)
 }
 
+const PASS_HOLD_RAW_MAX = 8_192
+const PASS_HOLD_HEAD = 1_024
+
+function boundedPassText(text, probe) {
+  if (text.length <= PASS_HOLD_RAW_MAX) return text
+  const tailStart = text.length - PASS_HOLD_RAW_MAX + PASS_HOLD_HEAD
+  // Long gaps on both sides can put the sentinel itself in the discarded
+  // middle. In that case replay the whitespace-compacted prefix instead.
+  if (/\S/.test(text.slice(PASS_HOLD_HEAD, tailStart))) return probe
+  return text.slice(0, PASS_HOLD_HEAD) + text.slice(tailStart)
+}
+
 // A sentinel alone is inconclusive: ordinary prose can still follow it.
 // Hold only a possible prefix, even when the role or tag spans ACP notices.
 const initialPassPrefix = spec => spec.kind === 'acp' ? { probe: '', text: '' } : undefined
@@ -4875,7 +4887,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         const text = pending + event.text
         const boundary = canGuardPass(this.deps.rt, live.sessionId) ? passBoundary(probe + event.text) : { action: 'flush' }
         if (boundary.action === 'hold') {
-          live.passPrefix = { probe: boundary.probe, text }
+          live.passPrefix = { probe: boundary.probe, text: boundedPassText(text, boundary.probe) }
           continue
         }
         live.passPrefix = undefined

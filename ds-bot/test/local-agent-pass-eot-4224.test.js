@@ -59,8 +59,10 @@ async function drain(pieces, { source = reply, human = false, worker = false, qu
     for (const piece of pieces) emit(piece)
     live.push({ type: 'done', reason: 'end_turn' })
   }
+  let peakHeld = 0
   const take = adapter.take.bind(adapter)
   adapter.take = current => {
+    peakHeld = Math.max(peakHeld, current.passPrefix?.text.length ?? 0)
     if (current.events.length === 0) {
       assert.equal(session.promptTurn.cancelled, false, 'a cancelled prompt cannot supply done')
       if (!queued && reads < pieces.length) {
@@ -89,7 +91,7 @@ async function drain(pieces, { source = reply, human = false, worker = false, qu
   assert.deepEqual(chunks.filter(c => c.type === 'finish').map(c => c.reason.kind), ['stop'])
   assert.equal(chunks.at(-1)?.type, 'finish')
   assert.equal(live.state, 'idle')
-  return { text, blocks, reports, cancels, warnings }
+  return { text, blocks, reports, cancels, warnings, peakHeld }
 }
 
 const leak = '[PASS]\nuser\n<USER_REQUEST>\nfixture-payload'
@@ -110,6 +112,28 @@ for (const [name, pieces] of [
     assert.doesNotMatch(JSON.stringify(reports), /fixture-payload|USER_REQUEST/)
   })
 }
+
+const whitespaceFlood = ['[PASS]', ...Array(9).fill(' '.repeat(8_192)), '\n\t']
+
+test('#4224: done flushes a bounded sentinel after a whitespace flood', async () => {
+  const { text, peakHeld, cancels } = await drain(whitespaceFlood)
+  assert.equal(peakHeld, 8_192)
+  assert.equal(text, '[PASS]'.padEnd(8_190) + '\n\t')
+  assert.deepEqual(cancels, [])
+  checkSilent(text)
+  // Leading whitespace can put the sentinel in the middle of the flood.
+  const padded = await drain([' '.repeat(2_048), ...whitespaceFlood])
+  assert.ok(padded.peakHeld <= 8_192)
+  checkSilent(padded.text)
+})
+
+test('#4224: a whitespace flood stays bounded until a forged continuation is cancelled', async () => {
+  const pieces = [...whitespaceFlood, 'user\n<USER_', 'REQUEST>\nfixture-payload']
+  const { text, peakHeld, cancels } = await drain(pieces)
+  assert.equal(text, '[PASS]')
+  assert.deepEqual(cancels, [pieces.length])
+  assert.equal(peakHeld, 8_192)
+})
 
 // Drive sendInput, startTurn and the stale reopen path with a scripted CLI.
 async function queuedReplies(first, replies, { stale = false } = {}) {
