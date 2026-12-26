@@ -1,19 +1,12 @@
 // Live SSE feed event merger and connection lifecycle controller for standalone
 // frontends (desktop app and future own-UI hosts).
 import { mergeActivityTime } from '../../shared/conversation-order.js'
+import { isChatCovered, isWindowWatching } from '../chat-visibility.js'
 import { currentPart } from '../text.js'
 import { reconcileFailedSends } from './drafts.js'
 import { appendTurnOutline } from './sessions.js'
 
 const DEFAULT_RECONNECT_NOTICE_MS = 2_000
-
-// Matches NotificationWatcher's view of whether the user is actively looking at the window.
-export function isWindowWatching() {
-  if (typeof document === 'undefined') return true
-  if (document.hidden === true || document.visibilityState === 'hidden') return false
-  if (typeof document.hasFocus === 'function' && document.hasFocus() === false) return false
-  return true
-}
 
 export function createFeedController({
   store,
@@ -21,7 +14,7 @@ export function createFeedController({
   openFeed,
   read,
   onNoteLive,
-  isCovered = snap => snap.inbox === true || Boolean(snap.newChat) || snap.chatCovered === true,
+  isCovered = isChatCovered,
   reconnectNoticeMs = DEFAULT_RECONNECT_NOTICE_MS,
 } = {}) {
   const { roster, ui } = store

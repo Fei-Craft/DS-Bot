@@ -1,6 +1,7 @@
 // Headless notification watcher & prefs store split out of notifications.js so cold start
 // never imports bot-settings.js (and Settings/Appearance/Model modules) just for `Switch`.
 import { useEffect, useRef, useState } from 'react'
+import { isWindowWatching } from './chat-visibility.js'
 import { localeKey } from './i18n.js'
 import { mainViewSessionOf } from './text.js'
 import { NOTIFY_KEY, badgeOf, noticeText, notificationRows, notifyKind, readNotifyPrefs, writeNotifyPrefs } from './notify.js'
@@ -92,7 +93,7 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
 
   useEffect(() => {
     const prefs = current
-    const open = document.hasFocus?.() !== false && document.hidden !== true && document.visibilityState !== 'hidden'
+    const open = isWindowWatching()
     const rows = notificationRows({ statuses, roster })
     const next = new Map()
     for (const row of rows) {

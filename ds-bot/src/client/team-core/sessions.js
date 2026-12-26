@@ -2,6 +2,7 @@
 // that maintain session rows, status flags, pending sends, turn outlines, closing replies,
 // user questions, queues, and connection state without DSH's frontend services.
 import { collectArchivedTaskSessionIds, isTerminalTaskStatus } from '../../shared/task-status.js'
+import { isChatCovered, isWindowWatching } from '../chat-visibility.js'
 import { toolState } from '../mark.js'
 import { currentPart } from '../text.js'
 import { createSource } from './roster.js'
@@ -183,7 +184,7 @@ export function createSessionStore({
     shown.set(id)
     if (before) editRow(before, row => ({ ...row, retainedBy: { mainView: 0 } }))
     editRow(id, row => ({ ...row, replyCount: row.replyCount ?? 0, retainedBy: { mainView: 1 } }))
-    setStatus(id, { completionUnread: false })
+    if (isWindowWatching() && !isChatCovered(store.ui.getSnapshot())) setStatus(id, { completionUnread: false })
   }
 
   const mergeSessionQueues = (nextMap) => {

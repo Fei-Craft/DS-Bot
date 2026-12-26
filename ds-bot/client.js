@@ -34617,6 +34617,17 @@ function collectArchivedTaskSessionIds(task, out = null) {
   return target;
 }
 
+// src/client/chat-visibility.js
+function isWindowWatching() {
+  if (typeof document === "undefined") return true;
+  if (document.hidden === true || document.visibilityState === "hidden") return false;
+  if (typeof document.hasFocus === "function" && document.hasFocus() === false) return false;
+  return true;
+}
+function isChatCovered(snap) {
+  return snap?.inbox === true || snap?.chatCovered === true || Boolean(snap?.newChat || snap?.settings || snap?.memory);
+}
+
 // src/client/avatar/clips.js
 var TURN = 5;
 function bezier(x1, y1, x2, y2) {
@@ -38396,7 +38407,7 @@ function createSessionStore({
     shown.set(id);
     if (before) editRow(before, (row) => ({ ...row, retainedBy: { mainView: 0 } }));
     editRow(id, (row) => ({ ...row, replyCount: row.replyCount ?? 0, retainedBy: { mainView: 1 } }));
-    setStatus(id, { completionUnread: false });
+    if (isWindowWatching() && !isChatCovered(store.ui.getSnapshot())) setStatus(id, { completionUnread: false });
   };
   const mergeSessionQueues = (nextMap) => {
     if (!nextMap || typeof nextMap !== "object") return;
@@ -39988,19 +39999,13 @@ function pruneRemovedChatDrafts(gone, questionDrafts, { storage = globalThis.loc
 // src/client/team-core/feed.js
 init_text();
 var DEFAULT_RECONNECT_NOTICE_MS = 2e3;
-function isWindowWatching() {
-  if (typeof document === "undefined") return true;
-  if (document.hidden === true || document.visibilityState === "hidden") return false;
-  if (typeof document.hasFocus === "function" && document.hasFocus() === false) return false;
-  return true;
-}
 function createFeedController({
   store,
   sessionStore,
   openFeed,
   read,
   onNoteLive,
-  isCovered = (snap) => snap.inbox === true || Boolean(snap.newChat) || snap.chatCovered === true,
+  isCovered = isChatCovered,
   reconnectNoticeMs = DEFAULT_RECONNECT_NOTICE_MS
 } = {}) {
   const { roster, ui } = store;
@@ -112187,7 +112192,7 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
   }, []);
   (0, import_react114.useEffect)(() => {
     const prefs = current;
-    const open = document.hasFocus?.() !== false && document.hidden !== true && document.visibilityState !== "hidden";
+    const open = isWindowWatching();
     const rows2 = notificationRows({ statuses, roster });
     const next = /* @__PURE__ */ new Map();
     for (const row of rows2) {
@@ -134343,7 +134348,7 @@ function watchBotCompletions({ roster, sessions: sessions2, statuses, unread, ui
     const statusMap = statuses?.getSnapshot();
     const uiSnap = ui?.getSnapshot?.();
     const inboxOpen = uiSnap?.inbox === true;
-    const covered = inboxOpen || uiSnap?.chatCovered === true;
+    const watching2 = isWindowWatching() && !isChatCovered(uiSnap);
     const rawTarget = typeof uiSnap?.inboxTarget === "string" && uiSnap.inboxTarget !== "" ? uiSnap.inboxTarget : null;
     if (inboxOpen) {
       lastTarget = null;
@@ -134360,7 +134365,7 @@ function watchBotCompletions({ roster, sessions: sessions2, statuses, unread, ui
       const id = currentPart(bot);
       parts.add(id);
       const row = list.byId[id];
-      const active = (row?.retainedBy?.mainView ?? 0) > 0 && !covered && (pendingTarget === null || pendingTarget === id);
+      const active = (row?.retainedBy?.mainView ?? 0) > 0 && watching2 && (pendingTarget === null || pendingTarget === id);
       const status = statusMap?.get(id);
       const hidden = team.exchangeTurns?.[id] ?? [];
       const outline2 = turnOutlineOf(list, id);
@@ -134389,6 +134394,10 @@ function watchBotCompletions({ roster, sessions: sessions2, statuses, unread, ui
     for (const id of seen.keys()) if (!parts.has(id)) seen.delete(id);
     if (Object.keys(next).length !== Object.keys(previous).length || Object.keys(next).some((id) => previous[id] !== true)) unread.set(next);
   };
+  const doc = globalThis.document;
+  const win = globalThis.window;
+  doc?.addEventListener?.("visibilitychange", sync2);
+  win?.addEventListener?.("focus", sync2);
   const offRoster = roster.subscribe(sync2);
   const offSessions = sessions2.subscribe(sync2);
   const offStatus = statuses?.subscribe(sync2);
@@ -134402,6 +134411,8 @@ function watchBotCompletions({ roster, sessions: sessions2, statuses, unread, ui
   }) : null;
   sync2();
   return () => {
+    doc?.removeEventListener?.("visibilitychange", sync2);
+    win?.removeEventListener?.("focus", sync2);
     offRoster();
     offSessions();
     offStatus?.();

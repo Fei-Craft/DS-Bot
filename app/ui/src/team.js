@@ -23,6 +23,7 @@ import {
   createBrowserController,
   createDraftFiles,
   createFeedController,
+  isChatCovered,
   isWindowWatching,
   createNavigationActions,
   createSessionStore,
@@ -1236,15 +1237,14 @@ export function createTeam({ onPluginsChange } = {}) {
   ui.subscribe(syncHistory)
   surface.subscribe(syncHistory)
   roster.subscribe(syncHistory)
-  const isCovered = snap => snap.inbox === true || Boolean(snap.newChat) || snap.chatCovered === true
   const clearActiveUnreadIfWatching = () => {
-    if (isCovered(ui.getSnapshot()) || !isWindowWatching()) return
+    if (isChatCovered(ui.getSnapshot()) || !isWindowWatching()) return
     const active = shown.getSnapshot()
     if (active) setStatus(active, { completionUnread: false })
   }
-  let wasCovered = isCovered(ui.getSnapshot())
+  let wasCovered = isChatCovered(ui.getSnapshot())
   ui.subscribe(() => {
-    const covered = isCovered(ui.getSnapshot())
+    const covered = isChatCovered(ui.getSnapshot())
     if (wasCovered && !covered) clearActiveUnreadIfWatching()
     wasCovered = covered
   })
@@ -1274,7 +1274,6 @@ export function createTeam({ onPluginsChange } = {}) {
       openFeed,
       read,
       onNoteLive: (sid, kind, value) => actions.noteLive(sid, kind, value),
-      isCovered,
       reconnectNoticeMs: RECONNECT_NOTICE_MS,
     })
     restartFeed = () => feed.restart()
@@ -1333,10 +1332,7 @@ export function createTeam({ onPluginsChange } = {}) {
       work,
       roster,
       shownSession: () => shown.getSnapshot(),
-      chatCovered: () => {
-        const snap = ui.getSnapshot()
-        return Boolean(snap.settings || snap.memory || isCovered(snap))
-      },
+      chatCovered: () => isChatCovered(ui.getSnapshot()),
       openSession: (id) => {
         actions.closeSettings()
         actions.closeMemory()

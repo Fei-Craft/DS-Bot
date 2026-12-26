@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
+import { getEventListeners } from 'node:events'
 import { test } from 'node:test'
+import { watchBotCompletions } from '../src/client/bot-completions.js'
+import { selectTrayBots } from '../src/client/tray-status.js'
 import { badgeOf, notificationRows, notifyKind } from '../src/client/notify.js'
 import {
   createFeedController,
@@ -146,4 +149,66 @@ test('Issue #4569: visible focused uncovered active chat stays read', () => {
   } finally {
     stop()
   }
+})
+
+test('Issue #4569: an unwatched main view keeps its sidebar dot and badge across a session switch', () => {
+  const doc = Object.assign(new EventTarget(), { hidden: true, hasFocus: () => true })
+  withDocument(doc, () => {
+    const { store, sessionStore, emit, stop } = setup()
+    const { roster, ui, botCompletions } = store
+    const { sessions, status, show } = sessionStore
+    const unwatch = watchBotCompletions({ roster, ui, sessions, statuses: status, unread: botCompletions })
+    const indicators = () => {
+      const data = { roster: roster.getSnapshot(), statuses: status.getSnapshot(), completions: botCompletions.getSnapshot() }
+      return [badgeOf(notificationRows(data)), selectTrayBots(data)[0].state, data.completions.b1]
+    }
+    try {
+      emit('message', { sessionId: 'b1', item: { kind: 'bot', text: 'hidden', seq: 1, turn: 0 } })
+      assert.deepEqual(indicators(), [1, 'unread', true], 'the retained view is not being watched')
+      show('other')
+      doc.hidden = false
+      doc.dispatchEvent(new Event('visibilitychange'))
+      assert.deepEqual(indicators(), [1, 'unread', true], 'switching away must not consume the reply')
+      show('b1')
+      assert.deepEqual(indicators(), [0, 'idle', undefined])
+    } finally {
+      unwatch()
+      stop()
+    }
+  })
+})
+
+test('Issue #4569: focus and visibility resync the sidebar even without another store write', (t) => {
+  const win = new EventTarget()
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  Object.defineProperty(globalThis, 'window', { value: win, configurable: true })
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'window', previous)
+    else delete globalThis.window
+  })
+  const doc = Object.assign(new EventTarget(), { hidden: false, hasFocus: () => false })
+  withDocument(doc, () => {
+    const { store, sessionStore, emit, stop } = setup()
+    const { roster, ui, botCompletions } = store
+    const { sessions, status } = sessionStore
+    const unwatch = watchBotCompletions({ roster, ui, sessions, statuses: status, unread: botCompletions })
+    try {
+      emit('message', { sessionId: 'b1', item: { kind: 'bot', text: 'unfocused', seq: 1, turn: 0 } })
+      assert.equal(botCompletions.getSnapshot().b1, true)
+      doc.hasFocus = () => true
+      win.dispatchEvent(new Event('focus'))
+      assert.equal(botCompletions.getSnapshot().b1, undefined)
+      doc.hidden = true
+      emit('message', { sessionId: 'b1', item: { kind: 'bot', text: 'again', seq: 2, turn: 1 } })
+      assert.equal(botCompletions.getSnapshot().b1, true)
+      doc.hidden = false
+      doc.dispatchEvent(new Event('visibilitychange'))
+      assert.equal(botCompletions.getSnapshot().b1, undefined)
+    } finally {
+      unwatch()
+      stop()
+    }
+  })
+  assert.equal(getEventListeners(doc, 'visibilitychange').length, 0)
+  assert.equal(getEventListeners(win, 'focus').length, 0)
 })
