@@ -3240,6 +3240,35 @@ test('issue #3496 R2 a throwing Session setter cannot publish a partial update',
   assert.equal(modes.get('b'), 'workspace-write')
 })
 
+test('issue #3496 R2 a failed save restores a workspace model and its folder together', async t => {
+  const { rt, modes, savedBot } = await permissionEditHost(t)
+  const folder = mkdtempSync(join(tmpdir(), 'ds-bot-edit-project-'))
+  t.after(() => rmSync(folder, { recursive: true, force: true }))
+  const before = savedBot()
+  const save = rt.save
+  rt.resolveModel = async ref => ref
+  rt.resolveEffort = async (_ref, level) => level
+  let atSave
+  rt.save = async options => {
+    if (!options?.required) return save(options)
+    const { model, workDir, effort } = rt.botOf('b')
+    atSave = { model, workDir, effort }
+    throw new Error('workspace save failed')
+  }
+  const route = { model: 'deepseek/v4-pro', workDir: await rt.cleanWorkDir(folder), effort: 'high' }
+  try {
+    await assert.rejects(rt.updateBot('b', { ...route, permission: 'read-only' }), /workspace save failed/)
+  } finally {
+    rt.save = save
+  }
+  assert.deepEqual(atSave, route)
+  for (const key of Object.keys(route)) {
+    assert.equal(rt.botOf('b')[key], before[key])
+    assert.equal(savedBot()[key], before[key])
+  }
+  assert.equal(modes.get('b'), 'workspace-write')
+})
+
 test('issue #3496 an ordinary permission edit does not reload the Bot', async t => {
   const { rt: host, call, modes, savedBot } = await permissionEditHost(t)
   const before = host.botOf('b')

@@ -1117,6 +1117,13 @@ export function install(rt) {
         // re-records itself on the next failure (#4057).
         if (effortRef !== undefined) rt.noteUserEffortEdit?.(effortRef)
       }
+      // A workspace model is valid only in the folder it was picked in.
+      // A concurrent retry must see both together, including during save.
+      const setFolder = (target, dir) => {
+        if (dir === undefined) delete target.workDir
+        else target.workDir = dir
+      }
+      if (modelChanged && moved) setFolder(bot, workDir)
       // Synchronously arm session-scoped retryModel() barriers and drop stale failover
       // bindings before awaiting save/permission/notification hooks so concurrent group
       // wakes or user retries never slip past applyModel() on the old model/route.
@@ -1174,10 +1181,7 @@ export function install(rt) {
           else bot.sectionId = nextSec
           if (prevSec !== nextSec && bot.pinned === true) placePinnedInSection(bot, nextSec)
         }
-        if (moving) {
-          if (workDir === undefined) delete bot.workDir
-          else bot.workDir = workDir
-        }
+        if (!modelChanged && moved) setFolder(bot, workDir)
         // A Session keeps its folder, so new extra folders hold from the Bot's next step on.
         if (extraDirs !== undefined) {
           if (extraDirs.length === 0) delete bot.extraDirs
@@ -1190,7 +1194,7 @@ export function install(rt) {
       }
 
       let publish
-      let renamedRooms
+      const renamedRooms = []
       // The store snapshots this draft synchronously and calls revert before any I/O.
       const stage = () => {
         validate()
@@ -1229,7 +1233,6 @@ export function install(rt) {
               else delete bot[key]
             }
             if (created) (state.sections ??= []).push(created)
-            renamedRooms = []
             for (const { id, name } of renamed) {
               const room = state.rooms[id]
               if (room && !room.named) {
@@ -1256,8 +1259,9 @@ export function install(rt) {
           },
         })
       } catch (error) {
-        // Model changes alone must be visible to retryModel before save.
+        // Undo only the route this edit exposed to retryModel.
         if (!committed && modelChanged && rt.botOf(id) === bot) {
+          if (moved && bot.workDir === workDir) setFolder(bot, workDirBefore)
           if (patch.model !== undefined && bot.model === (modelRef ?? undefined)) {
             if (oldModel === undefined) delete bot.model
             else bot.model = oldModel
