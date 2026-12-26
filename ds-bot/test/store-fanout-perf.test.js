@@ -643,7 +643,7 @@ test('installTheme skips CSS rebuilds on background session ticks and rebuilds w
     await tick()
     await tick()
 
-    const appearanceEl = document.head.querySelector('style[data-dsh-bot="appearance"]')
+    const appearanceEl = [...document.head.querySelectorAll('style')].find(el => el.dataset?.dshBot === 'appearance')
     assert.ok(appearanceEl, 'appearance style tag should be mounted')
     assert.match(appearanceEl.textContent, /#112233/, 'initial chat background should be rendered')
 
