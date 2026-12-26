@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs'
+import fs from 'node:fs'
 import { join } from 'node:path'
 
 import { compactStructuredValue, safeJsonEncode } from './structured-truncate.js'
@@ -147,6 +147,8 @@ export class ScriptOutputLedger {
     this.activeLogBytes = 0
     this.activeLogCapped = false
     this.closed = false
+    this._sessionDirEnsured = false
+    this._sessionDirBytes = null
 
     this.echoIndex = new Map()
     this.resultSeq = 0
@@ -164,10 +166,67 @@ export class ScriptOutputLedger {
     this.buffered = []
   }
 
+  #appendChunk(text) {
+    try {
+      fs.appendFileSync(this.logPath, text, 'utf8')
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err
+      fs.mkdirSync(this.sessionLogDir, { recursive: true })
+      this._sessionDirEnsured = true
+      this._sessionDirBytes = 0
+      this.activeLogBytes = 0
+      fs.appendFileSync(this.logPath, text, 'utf8')
+    }
+  }
+
+  _scanSessionDirBytes() {
+    if (!this.sessionLogDir || !fs.existsSync(this.sessionLogDir)) {
+      this._sessionDirEnsured = false
+      this._sessionDirBytes = 0
+      if (!this.closed) this.activeLogBytes = 0
+      return 0
+    }
+    let names
+    try {
+      names = fs.readdirSync(this.sessionLogDir)
+    } catch {
+      this._sessionDirBytes = 0
+      return 0
+    }
+    let totalBytes = 0
+    let sawActive = false
+    for (const name of names) {
+      if (!name.endsWith('.log')) continue
+      const fullPath = join(this.sessionLogDir, name)
+      try {
+        const info = fs.statSync(fullPath)
+        if (!info.isFile()) continue
+        totalBytes += info.size
+        if (!this.closed && fullPath === this.logPath) {
+          this.activeLogBytes = info.size
+          sawActive = true
+        }
+      } catch {
+        // Ignore vanished files.
+      }
+    }
+    if (!sawActive && !this.closed) this.activeLogBytes = 0
+    this._sessionDirBytes = totalBytes
+    return totalBytes
+  }
+
   writeLogSection(header, body) {
-    if (!this.logPath || !this.sessionLogDir) return
-    if (!existsSync(this.sessionLogDir)) mkdirSync(this.sessionLogDir, { recursive: true })
-    if (this.activeLogCapped) return
+    if (!this.logPath || !this.sessionLogDir || this.activeLogCapped) return
+    if (!this._sessionDirEnsured) {
+      const created = fs.mkdirSync(this.sessionLogDir, { recursive: true })
+      this._sessionDirEnsured = true
+      if (created !== undefined && this._sessionDirBytes === null) {
+        this._sessionDirBytes = 0
+      }
+    }
+    if (this._sessionDirBytes === null) {
+      this._scanSessionDirBytes()
+    }
     const safeHeader = this.redact(header)
     const safeBody = this.redact(body)
     const chunk = `## ${safeHeader}\n${safeBody}\n\n`
@@ -178,40 +237,52 @@ export class ScriptOutputLedger {
         const notice = `## ${safeHeader}\n[... active script log capped at ${formatByteSize(this.maxSessionLogBytes)}; additional raw entries omitted ...]\n\n`
         const noticeBytes = Buffer.byteLength(notice, 'utf8')
         if (this.activeLogBytes + noticeBytes <= this.maxSessionLogBytes) {
-          appendFileSync(this.logPath, notice, 'utf8')
+          this.#appendChunk(notice)
           this.activeLogBytes += noticeBytes
+          this._sessionDirBytes += noticeBytes
           this.hasLog = true
         }
         this.activeLogCapped = true
         return
       }
     }
-    appendFileSync(this.logPath, chunk, 'utf8')
+    this.#appendChunk(chunk)
     this.activeLogBytes += chunkBytes
+    this._sessionDirBytes += chunkBytes
     this.hasLog = true
-    this.evictSessionLogs(0)
+    if (this._sessionDirBytes > this.maxSessionLogBytes) {
+      this.evictSessionLogs(0)
+    }
   }
 
   evictSessionLogs(reserveBytes = 0) {
-    if (!this.sessionLogDir || !existsSync(this.sessionLogDir)) return
+    if (!this.sessionLogDir) return
+    if (!fs.existsSync(this.sessionLogDir)) {
+      this._sessionDirEnsured = false
+      this._sessionDirBytes = 0
+      if (!this.closed) this.activeLogBytes = 0
+      return
+    }
     let names
     try {
-      names = readdirSync(this.sessionLogDir)
+      names = fs.readdirSync(this.sessionLogDir)
     } catch {
       return
     }
     const files = []
     let totalBytes = 0
+    let sawActive = false
     for (const name of names) {
       if (!name.endsWith('.log')) continue
       const fullPath = join(this.sessionLogDir, name)
       try {
-        const info = statSync(fullPath)
+        const info = fs.statSync(fullPath)
         if (!info.isFile()) continue
         totalBytes += info.size
         const isActive = !this.closed && fullPath === this.logPath
         if (isActive) {
           this.activeLogBytes = info.size
+          sawActive = true
         } else {
           files.push({ fullPath, size: info.size, mtimeMs: info.mtimeMs })
         }
@@ -219,18 +290,23 @@ export class ScriptOutputLedger {
         // Ignore vanished files.
       }
     }
+    if (!sawActive && !this.closed) this.activeLogBytes = 0
     const targetLimit = Math.max(0, this.maxSessionLogBytes - Math.max(0, reserveBytes))
-    if (totalBytes <= targetLimit) return
+    if (totalBytes <= targetLimit) {
+      this._sessionDirBytes = totalBytes
+      return
+    }
     files.sort((a, b) => a.mtimeMs - b.mtimeMs)
     for (const file of files) {
       if (totalBytes <= targetLimit) break
       try {
-        unlinkSync(file.fullPath)
+        fs.unlinkSync(file.fullPath)
         totalBytes -= file.size
       } catch {
         // Ignore deletion race.
       }
     }
+    this._sessionDirBytes = totalBytes
   }
 
   indexString(rawStr, handle) {
@@ -586,6 +662,8 @@ export class ScriptOutputLedger {
   close() {
     this.closed = true
     this.echoIndex.clear()
-    this.evictSessionLogs()
+    if (this.hasLog || (this._sessionDirBytes !== null && this._sessionDirBytes > this.maxSessionLogBytes)) {
+      this.evictSessionLogs()
+    }
   }
 }
