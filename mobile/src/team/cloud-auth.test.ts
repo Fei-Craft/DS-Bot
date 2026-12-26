@@ -210,8 +210,83 @@ async function heldSessionClient() {
     for (let i = 0; i < 200 && held.length < count; i++) await new Promise(resolve => setTimeout(resolve, 5))
     assert.equal(held.length, count)
   }
-  return { client, held, waitHeld }
+  return { client, store, held, waitHeld }
 }
+
+test('mobile session reads wait for sign-in commit and stay in their original generation', async () => {
+  const { client, store, held, waitHeld } = await heldSessionClient()
+  const startUrl = await client.beginCloudSignIn({ provider: 'github', issuer: ISSUER, isWeb: false })
+  const state = new URL(startUrl).searchParams.get('client_state')!
+  const writing = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const save = store.setItemAsync
+  store.setItemAsync = async (key, value) => {
+    writing.resolve()
+    await release.promise
+    await save(key, value)
+  }
+  const completing = client.completeCloudSignIn({ code: 'c1', state }, { isWeb: false })
+  await waitHeld(1)
+  held[0].answer(200, { access_token: 'new-access', refresh_token: 'new-refresh' })
+  await writing.promise
+  const read = store.getItemAsync
+  let reads = 0
+  store.getItemAsync = async key => { reads += 1; return read(key) }
+  const pending = client.getCloudAccessToken()
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.equal(reads, 0)
+  release.resolve()
+  assert.equal((await completing).ok, true)
+  assert.equal(await pending, undefined)
+  assert.equal(await client.getCloudAccessToken(), 'new-access')
+  assert.equal(held.length, 1)
+})
+
+for (const method of ['clearCloudSession', 'signOutCloudAuth'] as const) {
+  test(`${method} invalidates the local session before storage cleanup finishes`, async () => {
+    const { client, store, held } = await heldSessionClient()
+    const deleting = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const remove = store.deleteItemAsync
+    store.deleteItemAsync = async key => {
+      deleting.resolve()
+      await release.promise
+      await remove(key)
+    }
+    let notifications = 0
+    client.onCloudAuthChange(() => { notifications += 1 })
+    const clearing = client[method]()
+    assert.equal(await client.loadCloudSession(), null)
+    await deleting.promise
+    assert.equal(await client.getCloudAccessToken({ forceRefresh: true }), undefined)
+    assert.equal(notifications, 0)
+    release.resolve()
+    await clearing
+    assert.equal(notifications, 1)
+    assert.equal(store.bag.size, 0)
+    assert.equal(held.length, 0)
+  })
+}
+
+test('a forced mobile refresh joins a rotation still committing to storage', async () => {
+  const { client, store, held, waitHeld } = await heldSessionClient()
+  const writing = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const save = store.setItemAsync
+  store.setItemAsync = async (key, value) => {
+    writing.resolve()
+    await release.promise
+    await save(key, value)
+  }
+  const first = client.getCloudAccessToken({ forceRefresh: true })
+  await waitHeld(1)
+  held[0].answer(200, { access_token: 'fresh-access', refresh_token: 'fresh-refresh' })
+  await writing.promise
+  const joined = client.getCloudAccessToken({ issuer: ISSUER, forceRefresh: true })
+  release.resolve()
+  assert.deepEqual(await Promise.all([first, joined]), ['fresh-access', 'fresh-access'])
+  assert.equal(held.length, 1)
+})
 
 test('a refresh answered after sign-out does not restore the session', async () => {
   const { client, held, waitHeld } = await heldSessionClient()
@@ -241,6 +316,30 @@ test('a stale refresh rejected after a new sign-in does not clear the new sessio
   assert.equal(await token, undefined)
   assert.equal((await client.loadCloudSession())?.refreshToken, 'signed-in-refresh')
   assert.equal(await client.getCloudAccessToken(), 'signed-in-access')
+})
+
+test('a refresh forced after a new sign-in does not wait on the old session\'s refresh', async () => {
+  const { client, held, waitHeld } = await heldSessionClient()
+  const stale = client.getCloudAccessToken({ forceRefresh: true })
+  await waitHeld(1)
+  const startUrl = await client.beginCloudSignIn({ provider: 'github', issuer: ISSUER, isWeb: false })
+  const state = new URL(startUrl).searchParams.get('client_state')!
+  const completing = client.completeCloudSignIn({ code: 'c1', state }, { isWeb: false })
+  await waitHeld(2)
+  held[1].answer(200, { access_token: 'signed-in-access', refresh_token: 'signed-in-refresh', expires_in: 900 })
+  assert.equal((await completing).ok, true)
+
+  const fresh = client.getCloudAccessToken({ forceRefresh: true })
+  await waitHeld(3)
+  assert.equal(held[2].body.refresh_token, 'signed-in-refresh')
+  // The old refresh settling must not drop the new one, or a second caller would rotate the token twice.
+  held[0].answer(401, { error: 'invalid_grant' })
+  assert.equal(await stale, undefined)
+  const joined = client.getCloudAccessToken({ forceRefresh: true })
+  held[2].answer(200, { access_token: 'fresh-access', refresh_token: 'fresh-refresh', expires_in: 900 })
+  assert.deepEqual([await fresh, await joined], ['fresh-access', 'fresh-access'])
+  assert.equal(held.length, 3)
+  assert.equal((await client.loadCloudSession())?.refreshToken, 'fresh-refresh')
 })
 
 test('resolveRelayTokenIssuer probes /v1/auth-info, fails closed for third-party relays, and respects explicit off mode', async () => {
@@ -709,4 +808,140 @@ test('stale network rejection after cancelCloudSignIn does not clobber lastAuthE
   const res = await completing
   assert.equal(res.ok, false)
   assert.equal(client.getLastCloudAuthError(), null, 'stale rejection must not pollute UI error after cancel')
+})
+
+
+test('a newer shared session reopens a tab after its local session was cleared', async () => {
+  const store = memoryStore()
+  store.bag.set('dsbot.cloudAuth', JSON.stringify({
+    issuer: ISSUER,
+    refreshToken: 'old-refresh',
+    user: null,
+    updatedAt: 100,
+  }))
+  const client = createCloudAuthClient({ store, now: () => 200 })
+  await client.clearCloudSession()
+  assert.equal(await client.loadCloudSession(), null)
+
+  // Another same-origin tab signs in after this tab cleared its in-memory flag.
+  store.bag.set('dsbot.cloudAuth', JSON.stringify({
+    issuer: ISSUER,
+    refreshToken: 'new-refresh',
+    user: { id: 'new-user' },
+    updatedAt: 300,
+  }))
+  const restored = await client.loadCloudSession()
+  assert.equal(restored?.refreshToken, 'new-refresh')
+  assert.equal(restored?.user?.id, 'new-user')
+})
+
+test('a later caller retries after the captured refresh has already failed', async () => {
+  const base = memoryStore()
+  base.bag.set('dsbot.cloudAuth', JSON.stringify({
+    issuer: ISSUER,
+    refreshToken: 'refresh-1',
+    user: null,
+    updatedAt: 1,
+  }))
+  let reads = 0
+  let releaseSecondRead!: () => void
+  const store = {
+    bag: base.bag,
+    async getItemAsync(key: string) {
+      reads += 1
+      if (reads === 2) {
+        return await new Promise<string | null>(resolve => {
+          releaseSecondRead = () => { resolve(base.bag.get(key) ?? null) }
+        })
+      }
+      return base.getItemAsync(key)
+    },
+    setItemAsync: (key: string, value: string) => base.setItemAsync(key, value),
+    deleteItemAsync: (key: string) => base.deleteItemAsync(key),
+  }
+  let requests = 0
+  let rejectFirst!: (error: Error) => void
+  const fetchFn: typeof fetch = async () => {
+    requests += 1
+    if (requests === 1) {
+      return await new Promise<Response>((_resolve, reject) => { rejectFirst = reject })
+    }
+    return new Response(JSON.stringify({
+      access_token: 'access-2',
+      refresh_token: 'refresh-2',
+      expires_in: 900,
+    }), { status: 200 })
+  }
+  const client = createCloudAuthClient({ store, fetchFn, tokenTimeoutMs: 0 })
+  const first = client.getCloudAccessToken({ forceRefresh: true })
+  for (let i = 0; i < 100 && !rejectFirst; i += 1) await new Promise(resolve => setTimeout(resolve, 1))
+  assert.ok(rejectFirst)
+  const second = client.getCloudAccessToken({ forceRefresh: true })
+  for (let i = 0; i < 100 && !releaseSecondRead; i += 1) await new Promise(resolve => setTimeout(resolve, 1))
+  assert.ok(releaseSecondRead)
+  rejectFirst(new Error('temporary refresh failure'))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  releaseSecondRead()
+  const [firstToken, secondToken] = await Promise.all([first, second])
+  assert.equal(firstToken, undefined)
+  assert.equal(secondToken, 'access-2')
+  assert.equal(requests, 2)
+})
+
+
+test('a cleared web client notices a newer shared session after local sign-out', async () => {
+  const store = memoryStore()
+  store.bag.set('dsbot.cloudAuth', JSON.stringify({
+    issuer: ISSUER,
+    refreshToken: 'old-refresh',
+    user: { displayName: 'Old' },
+    updatedAt: 1,
+  }))
+  const client = createCloudAuthClient({
+    store,
+    fetchFn: async () => new Response('{}', { status: 404 }),
+  })
+  assert.equal((await client.loadCloudSession())?.refreshToken, 'old-refresh')
+
+  // This models another same-origin tab completing a later sign-in after this
+  // tab cleared its in-memory session.
+  await client.clearCloudSession()
+  await store.setItemAsync('dsbot.cloudAuth', JSON.stringify({
+    issuer: ISSUER,
+    refreshToken: 'new-refresh',
+    user: { displayName: 'New' },
+    updatedAt: Date.now() + 1,
+  }))
+
+  assert.equal((await client.loadCloudSession())?.refreshToken, 'new-refresh')
+})
+
+test('a caller whose captured refresh failed retries after the failed promise settled', async () => {
+  const { client, store, held, waitHeld } = await heldSessionClient()
+  const first = client.getCloudAccessToken({ forceRefresh: true })
+  await waitHeld(1)
+
+  const blocked = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const get = store.getItemAsync
+  let blockNextRead = true
+  store.getItemAsync = async key => {
+    if (blockNextRead) {
+      blockNextRead = false
+      blocked.resolve()
+      await release.promise
+    }
+    return get(key)
+  }
+
+  const second = client.getCloudAccessToken({ forceRefresh: true })
+  await blocked.promise
+  held[0].answer(500, { error: 'temporary_failure' })
+  assert.equal(await first, undefined)
+
+  release.resolve()
+  await waitHeld(2)
+  assert.equal(held[1].body.refresh_token, 'old-refresh')
+  held[1].answer(200, { access_token: 'recovered-access', refresh_token: 'recovered-refresh' })
+  assert.equal(await second, 'recovered-access')
 })

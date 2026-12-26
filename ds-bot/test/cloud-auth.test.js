@@ -344,6 +344,81 @@ function heldSessionHost() {
   return { rt, home, secrets, held }
 }
 
+test('host refresh reads wait for a sign-in commit and stay in their original generation', async () => {
+  const { rt, home, held } = heldSessionHost()
+  const writing = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const save = rt.secretEndpoint
+  rt.secretEndpoint = async (...args) => {
+    writing.resolve()
+    await release.promise
+    return save(...args)
+  }
+  try {
+    const { authorizeUrl } = await rt.cloudAuthEndpoint('cloud-auth-start', { provider: 'google' })
+    const params = new URL(authorizeUrl).searchParams
+    const completing = rt.cloudAuthEndpoint('cloud-auth-complete', {
+      callbackUrl: `${params.get('redirect_uri')}?code=c1&state=${params.get('client_state')}`,
+    })
+    await waitFor(() => held.length === 1)
+    held[0].answer(200, { access_token: 'new-access', refresh_token: 'new-refresh', user: { name: 'New' } })
+    await writing.promise
+    let reads = 0
+    rt.loadSecrets = async () => { reads += 1 }
+    const pending = rt.cloudAuthToken({ forceRefresh: true })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(reads, 0)
+    release.resolve()
+    assert.equal((await completing).signedIn, true)
+    assert.equal(await pending, undefined)
+    assert.equal(await rt.cloudAuthToken(), 'new-access')
+    assert.equal(held.length, 1)
+  } finally {
+    release.resolve()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('host secret reads and sign-out cleanup are exclusive, with immediate local invalidation', async () => {
+  const { rt, home, held } = heldSessionHost()
+  const reading = Promise.withResolvers()
+  const releaseRead = Promise.withResolvers()
+  const deleting = Promise.withResolvers()
+  const releaseDelete = Promise.withResolvers()
+  const remove = rt.secretEndpoint
+  let reads = 0
+  rt.loadSecrets = async () => {
+    reads += 1
+    reading.resolve()
+    await releaseRead.promise
+  }
+  rt.secretEndpoint = async (...args) => {
+    deleting.resolve()
+    await releaseDelete.promise
+    return remove(...args)
+  }
+  try {
+    const pending = rt.cloudAuthToken()
+    await reading.promise
+    const signingOut = rt.cloudAuthEndpoint('cloud-auth-signout')
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(reads, 1)
+    releaseRead.resolve()
+    await deleting.promise
+    const before = reads
+    assert.equal(await rt.cloudAuthToken(), undefined)
+    assert.equal(reads, before)
+    releaseDelete.resolve()
+    assert.equal((await signingOut).signedIn, false)
+    assert.equal(await pending, undefined)
+    assert.equal(held.length, 0)
+  } finally {
+    releaseRead.resolve()
+    releaseDelete.resolve()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('a refresh answered after sign-out does not sign the host back in', async () => {
   const { rt, home, secrets, held } = heldSessionHost()
   try {
@@ -381,6 +456,34 @@ test('a stale refresh rejected after a new sign-in does not expire the new sessi
     assert.equal(secrets.get('CLOUD_AUTH_REFRESH_TOKEN'), 'signed-in-refresh')
     assert.deepEqual([rt.cloudAuthView().signedIn, rt.cloudAuthView().sessionExpired], [true, false])
     assert.equal(await rt.cloudAuthToken(), 'signed-in-access')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a refresh forced after a new sign-in does not wait on the old session\'s refresh', async () => {
+  const { rt, home, secrets, held } = heldSessionHost()
+  try {
+    const stale = rt.cloudAuthToken({ forceRefresh: true })
+    await waitFor(() => held.length === 1)
+    const { authorizeUrl } = await rt.cloudAuthEndpoint('cloud-auth-start', { provider: 'google' })
+    const params = new URL(authorizeUrl).searchParams
+    const callback = fetch(`${params.get('redirect_uri')}?code=c1&state=${params.get('client_state')}`)
+    await waitFor(() => held.length === 2)
+    held[1].answer(200, { access_token: 'signed-in-access', refresh_token: 'signed-in-refresh', expires_in: 900, user: { name: 'New' } })
+    assert.equal((await callback).status, 200)
+
+    const fresh = rt.cloudAuthToken({ forceRefresh: true })
+    await waitFor(() => held.length === 3)
+    assert.equal(held[2].body.refresh_token, 'signed-in-refresh')
+    // The old refresh settling must not drop the new one, or a second caller would rotate the token twice.
+    held[0].answer(401, { error: 'invalid_grant' })
+    assert.equal(await stale, undefined)
+    const joined = rt.cloudAuthToken({ forceRefresh: true })
+    held[2].answer(200, { access_token: 'fresh-access', refresh_token: 'fresh-refresh', expires_in: 900 })
+    assert.deepEqual([await fresh, await joined], ['fresh-access', 'fresh-access'])
+    assert.equal(held.length, 3)
+    assert.equal(secrets.get('CLOUD_AUTH_REFRESH_TOKEN'), 'fresh-refresh')
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
