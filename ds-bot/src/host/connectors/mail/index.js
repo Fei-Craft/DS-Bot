@@ -554,6 +554,17 @@ export function install(rt, host) {
     }
   }
 
+  const MAIL_UID_RE = /^[A-Za-z0-9_-]{1,256}$/
+  const validateMailUid = (raw) => {
+    const uid = typeof raw === 'string' || (typeof raw === 'number' && Number.isFinite(raw))
+      ? String(raw)
+      : ''
+    if (!MAIL_UID_RE.test(uid)) {
+      throw new Error('Invalid message uid.')
+    }
+    return uid
+  }
+
   const tools = [
     defineTool({
       name: 'mail_search',
@@ -585,8 +596,9 @@ export function install(rt, host) {
       },
       output,
       async execute(args, exec) {
+        const uid = validateMailUid(args.uid)
         return toolExec(exec, args, async (session) => {
-          const { messages } = await session.read({ uid: String(args.uid), folder: args.folder, thread: args.thread === true })
+          const { messages } = await session.read({ uid, folder: args.folder, thread: args.thread === true })
           const saved = []
           if (args.save_attachments === true) {
             const dir = workDir(exec)
@@ -721,8 +733,9 @@ export function install(rt, host) {
       },
       output,
       async execute(args, exec) {
+        const uid = validateMailUid(args.uid)
         return toolExec(exec, args, async (session) => {
-          await session.update({ uid: String(args.uid), folder: args.folder, seen: args.seen, flagged: args.flagged, move: args.move })
+          await session.update({ uid, folder: args.folder, seen: args.seen, flagged: args.flagged, move: args.move })
           return 'Done.'
         })
       },

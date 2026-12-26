@@ -322,6 +322,19 @@ const compose = async (from, { to, cc, bcc, subject, text }) => {
 // Cap concurrent Gmail metadata fetches to avoid HTTP 429 burst limits while
 // eliminating serialized per-message round trips during search.
 const GMAIL_SEARCH_CONCURRENCY = 6
+const GMAIL_ID_RE = /^[A-Za-z0-9_-]{1,256}$/
+// Gmail attachment IDs are URL-safe base64 tokens and can exceed 256 characters.
+const GMAIL_ATTACHMENT_ID_RE = /^[A-Za-z0-9_-]{1,2048}$/
+
+function encodeGmailPathId(value, label, pattern = GMAIL_ID_RE) {
+  const id = typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value))
+    ? String(value)
+    : ''
+  if (!pattern.test(id)) {
+    throw new Error(`Invalid Gmail ${label}`)
+  }
+  return encodeURIComponent(id)
+}
 
 // Gmail REST API backend for accounts signed in with Google. Same interface.
 export function connectGmail(account, deps = {}) {
@@ -433,8 +446,9 @@ export function connectGmail(account, deps = {}) {
           if (index >= refs.length) return
           try {
             const signal = AbortSignal.any([searchController.signal, AbortSignal.timeout(30_000)])
+            const msgId = encodeGmailPathId(refs[index]?.id, 'message id')
             const full = await send(
-              `/messages/${refs[index].id}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Date`,
+              `/messages/${msgId}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Date`,
               { signal },
             )
             const headers = full.payload?.headers ?? []
@@ -463,20 +477,24 @@ export function connectGmail(account, deps = {}) {
       return rows
     },
     async read({ uid, thread = false }) {
-      const full = await send(`/messages/${uid}?format=full`)
+      const msgId = encodeGmailPathId(uid, 'message uid')
+      const full = await send(`/messages/${msgId}?format=full`)
       const main = toMessage(full)
       if (!thread) return { messages: [main] }
-      const all = await send(`/threads/${full.threadId}?format=full`)
+      const threadId = encodeGmailPathId(full.threadId, 'thread id')
+      const all = await send(`/threads/${threadId}?format=full`)
       const messages = (all.messages ?? []).map(toMessage)
       messages.sort((a, b) => String(a.date).localeCompare(String(b.date)))
       return { messages: messages.length > 0 ? messages : [main] }
     },
     async saveAttachment({ uid, filename, to }) {
-      const full = await send(`/messages/${uid}?format=full`)
+      const msgId = encodeGmailPathId(uid, 'message uid')
+      const full = await send(`/messages/${msgId}?format=full`)
       const { attachments } = walk(full.payload)
       const part = attachments.find(a => a.filename === filename) ?? attachments[0]
       if (part === undefined) throw new Error('No such attachment')
-      const data = await send(`/messages/${uid}/attachments/${part.attachmentId}`)
+      const attachmentId = encodeGmailPathId(part.attachmentId, 'attachment id', GMAIL_ATTACHMENT_ID_RE)
+      const data = await send(`/messages/${msgId}/attachments/${attachmentId}`)
       const { writeFile } = await import('node:fs/promises')
       await writeFile(to, Buffer.from(String(data.data ?? '').replace(/-/g, '+').replace(/_/g, '/'), 'base64'))
       return { path: to, filename: part.filename, bytes: part.size }
@@ -508,14 +526,15 @@ export function connectGmail(account, deps = {}) {
       return { messageId: sent.id }
     },
     async update({ uid, seen, flagged, move }) {
-      if (move === 'trash' || move === 'TRASH') { await send(`/messages/${uid}/trash`, { method: 'POST' }); return }
+      const msgId = encodeGmailPathId(uid, 'message uid')
+      if (move === 'trash' || move === 'TRASH') { await send(`/messages/${msgId}/trash`, { method: 'POST' }); return }
       const add = [], remove = []
       if (seen === true) remove.push('UNREAD')
       if (seen === false) add.push('UNREAD')
       if (flagged === true) add.push('STARRED')
       if (flagged === false) remove.push('STARRED')
       if (move !== undefined) { remove.push('INBOX'); add.push(String(move).toUpperCase()) }
-      await send(`/messages/${uid}/modify`, { method: 'POST', body: JSON.stringify({ addLabelIds: add, removeLabelIds: remove }) })
+      await send(`/messages/${msgId}/modify`, { method: 'POST', body: JSON.stringify({ addLabelIds: add, removeLabelIds: remove }) })
     },
   }
 }

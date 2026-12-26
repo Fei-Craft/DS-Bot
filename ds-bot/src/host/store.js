@@ -267,33 +267,43 @@ export function install(rt) {
   }
   const writeSegmentNote = (sessionId, text) => {
     const sid = sessionIdOf(sessionId)
-    if (sid === undefined || typeof text !== 'string' || stopped || readOnly() !== undefined) return Promise.resolve(false)
-    const epoch = lockEpoch
+    if (sid === undefined || typeof text !== 'string') return Promise.resolve(false)
+    const lease = teamWriteLease()
+    if (lease === undefined) return Promise.resolve(false)
+    const ensureWritable = () => {
+      assertTeamWriteLease(lease, 'segment note write')
+    }
     const seq = (noteSeq.get(sid) ?? 0) + 1
     noteSeq.set(sid, seq)
     return queueNoteOp(sid, async () => {
-      if (readOnly() !== undefined || lockEpoch !== epoch) return false
+      try {
+        ensureWritable()
+      } catch {
+        return false
+      }
       const target = join(notesDir, segmentNoteFile(sid))
       const temp = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
       try {
         await mkdir(notesDir, { recursive: true })
-        if (readOnly() !== undefined || lockEpoch !== epoch) return false
+        ensureWritable()
         await writeFile(temp, text, 'utf8')
-        if (readOnly() !== undefined || lockEpoch !== epoch) {
-          await unlink(temp).catch(() => {})
-          return false
-        }
-        await replaceFile(temp, target)
+        ensureWritable()
+        await replaceFile(temp, target, ensureWritable, { sync: true })
         // Confirmed write replacement: clear any prior tombstone/negative entry unless a
-        // newer write or delete was queued after us; only populate cache in the same epoch.
+        // newer write or delete was queued after us; only populate cache while lease holds.
         if (noteSeq.get(sid) === seq) {
           noteMissing.delete(sid)
-          if (lockEpoch === epoch) noteCache.set(sid, text)
+          try {
+            ensureWritable()
+            noteCache.set(sid, text)
+          } catch { /* lease lost after commit; avoid populating stale cache */ }
         }
         return true
       } catch (error) {
         await unlink(temp).catch(() => {})
-        warn('ds-bot: segment note for %s not written: %s', sid, error)
+        if (error?.code !== 'ELOCKLOST' && error?.code !== 'bot/read-only') {
+          warn('ds-bot: segment note for %s not written: %s', sid, error)
+        }
         return false
       }
     })
@@ -305,8 +315,8 @@ export function install(rt) {
     for (const sid of ids) {
       noteCache.delete(sid)
     }
-    if (stopped || readOnly() !== undefined) return Promise.resolve()
-    const epoch = lockEpoch
+    const lease = teamWriteLease()
+    if (lease === undefined) return Promise.resolve()
     return Promise.all(ids.map((sid) => {
       // Set the privacy-safe Infinity tombstone immediately on enqueue so synchronous reads
       // cannot resurrect the old on-disk note while the async unlink is still in flight.
@@ -314,7 +324,12 @@ export function install(rt) {
       const seq = (noteSeq.get(sid) ?? 0) + 1
       noteSeq.set(sid, seq)
       return queueNoteOp(sid, async () => {
-        if (readOnly() !== undefined || lockEpoch !== epoch) return
+        try {
+          assertTeamWriteLease(lease, 'segment note delete')
+        } catch {
+          if (noteSeq.get(sid) === seq) noteMissing.delete(sid)
+          return
+        }
         let deleteFailed = false
         await unlink(join(notesDir, segmentNoteFile(sid))).catch((error) => {
           if (error?.code !== 'ENOENT') {
@@ -359,11 +374,20 @@ export function install(rt) {
   // Fail-closed: if a disk write fails, the inline note stays intact on the segment.
   async function migrateSegmentNotes() {
     if (stopped || readOnly() !== undefined) return false
-    const epoch = lockEpoch
+    const lease = teamWriteLease()
+    if (lease === undefined) return false
+    const leaseValid = () => {
+      try {
+        assertTeamWriteLease(lease, 'segment note migration')
+        return true
+      } catch {
+        return false
+      }
+    }
     const writtenNotes = new Map()
     let changed = false
     for (const segment of allStateSegments()) {
-      if (stopped || readOnly() !== undefined || lockEpoch !== epoch) break
+      if (!leaseValid()) break
       const sid = sessionIdOf(segment.sessionId)
       if (sid === undefined || typeof segment.note !== 'string') continue
       const note = segment.note
@@ -373,7 +397,7 @@ export function install(rt) {
         if (ok) writtenNotes.set(sid, note)
       }
       if (!ok) continue
-      if (stopped || lockEpoch !== epoch) break
+      if (!leaseValid()) break
       if (segment.note === note) {
         delete segment.note
         segment.hasNote = true
@@ -1458,18 +1482,29 @@ export function install(rt) {
 
   let queued
   const save = ({ required = false, stage, commit, lease, beforeCommit, syncRename = false, requireDurable = false } = {}) => {
-    if (stopped) return required || lease !== undefined ? Promise.reject(new Error('The Bot team cannot be saved after this host stopped.')) : writing
+    if (stopped) {
+      if (lease !== undefined) {
+        try { assertTeamWriteLease(lease) } catch (error) { return Promise.reject(error) }
+      }
+      return required ? Promise.reject(new Error('The Bot team cannot be saved after this host stopped.')) : writing
+    }
     if (lease !== undefined) {
       try { assertTeamWriteLease(lease) } catch (error) { return Promise.reject(error) }
     }
     indexSessions()
     // A reading host keeps the file's revision, so its window does not skip the next change.
-    if (!writable()) return required ? Promise.reject(new Error(`This host cannot save the Bot team: ${readOnly()}`)) : writing
+    if (!writable()) {
+      if (lease !== undefined) {
+        try { assertTeamWriteLease(lease) } catch (error) { return Promise.reject(error) }
+      }
+      return required || lease !== undefined ? Promise.reject(new Error(`This host cannot save the Bot team: ${readOnly()}`)) : writing
+    }
     // If reclaiming the lock or an earlier check queued an external-state adoption,
     // a required save's pre-adopt mutation is superseded and must never report success
     // by riding the write of the adopted state (#2576).
     if ((required || lease !== undefined) && adopting !== undefined) {
       const rejectSuperseded = () => {
+        if (lease !== undefined) assertTeamWriteLease(lease)
         const ro = readOnly()
         if (ro !== undefined) throw new Error(`This host cannot save the Bot team: ${ro}`)
         throw adoptedSaveError()
@@ -1479,8 +1514,14 @@ export function install(rt) {
     const epoch = lockEpoch
     const serial = lockLeaseSerial
     const settle = result => {
-      if (result?.skipped !== undefined && required) throw new Error(`This host cannot save the Bot team: ${result.skipped}`)
-      if (required && (lockEpoch !== epoch || result?.epoch !== epoch)) throw adoptedSaveError()
+      if (result?.skipped !== undefined && (required || lease !== undefined)) {
+        if (lease !== undefined) assertTeamWriteLease(lease)
+        throw new Error(`This host cannot save the Bot team: ${result.skipped}`)
+      }
+      if ((required || lease !== undefined) && (lockEpoch !== epoch || result?.epoch !== epoch)) {
+        if (lease !== undefined) assertTeamWriteLease(lease)
+        throw adoptedSaveError()
+      }
       return result
     }
     // Transactional saves serialize on `writing` with their own dedicated write step,
@@ -1519,13 +1560,13 @@ export function install(rt) {
   const queueWrite = ({ stage, commit, beforeCommit, syncRename = false, requireDurable = false, expectedEpoch, expectedSerial, lease } = {}) => {
     const run = writing.then(async () => {
       if (queued === job) queued = undefined
+      if (lease !== undefined) assertTeamWriteLease(lease)
       // Re-check writability once the queued write runs: an adopt queued before
       // it may have made this host read-only (e.g. a file a newer DS Bot wrote).
       if (stuck !== undefined || holder !== undefined) {
         warnReadOnly()
         return { skipped: readOnly(), epoch: lockEpoch, durable: false }
       }
-      if (lease !== undefined) assertTeamWriteLease(lease)
       if (expectedEpoch !== undefined && lockEpoch !== expectedEpoch) {
         throw adoptedSaveError()
       }
