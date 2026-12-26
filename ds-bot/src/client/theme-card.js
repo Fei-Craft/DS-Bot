@@ -1,7 +1,7 @@
 // What a theme and an accent look like wherever they are picked: Settings → Appearance and
 // the Settings input (settings-intent.js) draw the same cards and swatches.
 import { createElement as h, useEffect, useRef, useState } from 'react'
-import { ACCENT_INKS, ACCENTS, accentPreset } from '../shared/inks.js'
+import { ACCENT_INKS, ACCENTS, accentPreset, isAccent } from '../shared/inks.js'
 import { t } from './i18n.js'
 import { SPRING_TAP } from './motion.js'
 
@@ -101,7 +101,9 @@ export function ThemeCard({ id, theme, current, dark, pick, disabled = false, ch
  * The accent: the theme's own, the preset inks, or any color.
  * @param {{ value: string | null, fallback: string, disabled?: boolean, pick: (accent: string | null) => unknown }} props
  */
-export function AccentSwatches({ value, fallback, disabled = false, pick, delay }) {
+export function AccentSwatches({ value: saved, fallback, disabled = false, pick, delay }) {
+  // An accent that is neither a preset nor a color shows as the theme's, as the page paints it.
+  const value = isAccent(saved) ? saved : null
   const preset = value === null ? undefined : accentPreset(value)
   const shown = value === null ? fallback : preset === undefined ? value : ACCENTS[preset][0]
   const [accent, pickAccent, dropAccent] = useResting(shown, pick, delay)

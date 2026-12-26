@@ -2,7 +2,7 @@
 // each control knows its current value, how it is drawn and how it is saved. A setting
 // without a control here is shown as its page draws it (settings-live.js).
 import { FONT_SIZE, LINE_HEIGHT, readAppearance } from '../shared/appearance.js'
-import { ACCENT_INKS, accentPreset } from '../shared/inks.js'
+import { ACCENT_INKS, accentPreset, isAccent } from '../shared/inks.js'
 import { acceptValue } from '../shared/settings-intent.js'
 import { detectSecrets } from '../shared/secret-mask.js'
 import { isLocalRoute } from '../shared/agent-routes.js'
@@ -96,7 +96,7 @@ export function settingControls({ roster, actions, dsh, dark = false, device = {
     kind: 'choice', value: themes[prefs.theme] ? prefs.theme : 'deepseek', recolors: true,
     options: Object.entries(themes).map(([id, theme]) => [id, theme.own ? theme.label : t(theme.label)]), themes,
   }, theme => ({ theme }))
-  pref('accent', 'Accent', 'Appearance', { kind: 'color', value: prefs.accent ?? null, nullable: true, recolors: true, fallback: themes[prefs.theme]?.light.accent ?? themes.deepseek.light.accent, swatches: true, presets: ACCENT_INKS }, accent => ({ accent }))
+  pref('accent', 'Accent', 'Appearance', { kind: 'color', value: accentPreset(prefs.accent) ?? (isAccent(prefs.accent) ? prefs.accent : null), nullable: true, recolors: true, fallback: themes[prefs.theme]?.light.accent ?? themes.deepseek.light.accent, swatches: true, presets: ACCENT_INKS }, accent => ({ accent }))
   for (const [key, [id, label]] of Object.entries(THEME_COLORS)) {
     const value = (themes[prefs.theme] ?? themes.deepseek)[mode][key]
     if (value) add(id, label, 'Theme colors', { kind: 'color', value, fallback: value, recolors: true, part: color => ({ themeColors: { [key]: color } }), batch: prefsBatch })

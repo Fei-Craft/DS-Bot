@@ -31,6 +31,9 @@ export interface Palette {
   danger: string; green: string; star: string
 }
 
+// The working and done green (light, dark), the desktop's --bt-green.
+export const GREEN = ['#158d57', '#57cb8d'] as const
+
 export function palette(dark: boolean, prefs?: ThemePrefs): Palette {
   const themes = resolveThemes(prefs) as Record<string, ThemeEntry>
   const theme = themes[prefs?.theme ?? ''] ?? themes.deepseek
@@ -48,7 +51,7 @@ export function palette(dark: boolean, prefs?: ThemePrefs): Palette {
     warn: tokens.warn,
     knob: '#ffffff',
     danger: dark ? DANGER_DARK : '#e02135',
-    green: dark ? '#57cb8d' : '#158d57',
+    green: GREEN[dark ? 1 : 0],
     star: dark ? '#f1b047' : '#f29d1f',
   }
 }
@@ -58,6 +61,10 @@ export function palette(dark: boolean, prefs?: ThemePrefs): Palette {
 export function botPalette(p: Palette, color: string | undefined, dark: boolean): Palette {
   return p.userFollows ? { ...p, user: bubbleTint(resolveInkColor(color, dark), p.userOnDark) } : p
 }
+
+// Inside your bubble links and marks take the text color, as on the desktop: the accent
+// does not read on every Bot's tint.
+export const inBubble = (p: Palette): Palette => ({ ...p, accent: p.userInk, accentInk: p.user })
 
 // A Bot's color, resolved the way names and marks do on the desktop (shared/inks.js
 // inkName): a named ink has a light and a dark value, a renamed legacy id (kimi,

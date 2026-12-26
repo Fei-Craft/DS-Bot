@@ -910,7 +910,7 @@ export function install(rt) {
     if (body.accent !== undefined) {
       if (body.accent === null || body.accent === '') delete state.prefs.accent
       else if (isAccent(body.accent)) state.prefs.accent = body.accent
-      else throw invalid('Accent must be a #rrggbb color')
+      else throw invalid('Accent must be a preset name or a #rrggbb color')
     }
     if (body.motion !== undefined) {
       if (body.motion === null || body.motion === 'normal') delete state.prefs.motion

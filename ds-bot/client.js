@@ -3738,7 +3738,7 @@ var init_zh = __esm({
       "Only a Main Bot can be replaced": "只能替换主 Bot",
       "A Main Bot cannot be deleted; remove its Main Bot role first": "主 Bot 不能删除，请先取消它的主 Bot 身份",
       "Unknown theme": "未知主题",
-      "Accent must be a #rrggbb color": "强调色必须是 #rrggbb 格式",
+      "Accent must be a preset name or a #rrggbb color": "强调色必须是预设名或 #rrggbb 格式",
       "Type the key first": "请先输入密钥",
       "A key cannot contain null bytes": "密钥不能包含空字符",
       "Choose every Bot or a list of Bots": "请选择所有 Bot 或指定的 Bot",
@@ -6826,7 +6826,7 @@ var init_ja = __esm({
       "Only a Main Bot can be replaced": "交代できるのはメイン Bot のみです",
       "A Main Bot cannot be deleted; remove its Main Bot role first": "メイン Bot は削除できません。先にメイン Bot の役割を解除してください",
       "Unknown theme": "不明なテーマです",
-      "Accent must be a #rrggbb color": "アクセントカラーは #rrggbb 形式で指定してください",
+      "Accent must be a preset name or a #rrggbb color": "アクセントカラーはプリセット名または #rrggbb 形式で指定してください",
       "Type the key first": "先にシークレットを入力してください",
       "A key cannot contain null bytes": "シークレットに NULL バイトを含めることはできません",
       "Choose every Bot or a list of Bots": "すべての Bot または特定の Bot を選択してください",
@@ -11610,7 +11610,7 @@ var init_ko = __esm({
       "Only a Main Bot can be replaced": "메인 Bot만 교체할 수 있습니다",
       "A Main Bot cannot be deleted; remove its Main Bot role first": "메인 Bot은 삭제할 수 없습니다. 먼저 메인 Bot 역할을 해제하세요",
       "Unknown theme": "알 수 없는 테마",
-      "Accent must be a #rrggbb color": "강조 색상은 #rrggbb 형식이어야 합니다",
+      "Accent must be a preset name or a #rrggbb color": "강조 색상은 사전 설정 이름이거나 #rrggbb 형식이어야 합니다",
       "Type the key first": "먼저 시크릿을 입력하세요",
       "A key cannot contain null bytes": "시크릿에는 널 바이트를 포함할 수 없습니다",
       "Choose every Bot or a list of Bots": "모든 Bot 또는 지정된 Bot 목록을 선택하세요",
@@ -16396,7 +16396,7 @@ var init_es = __esm({
       "Only a Main Bot can be replaced": "Solo se puede reemplazar un Bot principal",
       "A Main Bot cannot be deleted; remove its Main Bot role first": "Un Bot principal no se puede eliminar; quítale primero el rol de Bot principal",
       "Unknown theme": "Tema desconocido",
-      "Accent must be a #rrggbb color": "El color de acento debe tener formato #rrggbb",
+      "Accent must be a preset name or a #rrggbb color": "El color de acento debe ser el nombre de un ajuste predefinido o un color #rrggbb",
       "Type the key first": "Escribe primero la clave",
       "A key cannot contain null bytes": "Una clave no puede contener bytes nulos",
       "Choose every Bot or a list of Bots": "Elige todos los Bots o una lista de Bots",
@@ -21139,7 +21139,7 @@ var init_fr = __esm({
       "Only a Main Bot can be replaced": "Seul un Bot principal peut être remplacé",
       "A Main Bot cannot be deleted; remove its Main Bot role first": "Un Bot principal ne peut pas être supprimé ; retirez-lui d’abord le rôle de Bot principal",
       "Unknown theme": "Thème inconnu",
-      "Accent must be a #rrggbb color": "La couleur d’accentuation doit être au format #rrggbb",
+      "Accent must be a preset name or a #rrggbb color": "La couleur d’accentuation doit être le nom d’un préréglage ou une couleur #rrggbb",
       "Type the key first": "Saisissez d’abord la clé",
       "A key cannot contain null bytes": "Une clé ne peut pas contenir d’octets nuls",
       "Choose every Bot or a list of Bots": "Choisissez tous les Bots ou une liste de Bots",
@@ -25923,7 +25923,7 @@ var init_de = __esm({
       "Only a Main Bot can be replaced": "Nur ein Haupt-Bot kann ersetzt werden",
       "A Main Bot cannot be deleted; remove its Main Bot role first": "Ein Haupt-Bot kann nicht gelöscht werden; entferne zuerst seine Haupt-Bot-Rolle",
       "Unknown theme": "Unbekanntes Design",
-      "Accent must be a #rrggbb color": "Die Akzentfarbe muss im Format #rrggbb angegeben werden",
+      "Accent must be a preset name or a #rrggbb color": "Die Akzentfarbe muss ein Voreinstellungsname oder eine Farbe im Format #rrggbb sein",
       "Type the key first": "Gib zuerst den Schlüssel ein",
       "A key cannot contain null bytes": "Ein Schlüssel darf keine Nullbytes enthalten",
       "Choose every Bot or a list of Bots": "Wähle alle Bots oder bestimmte Bots aus",
@@ -76882,7 +76882,8 @@ function ThemeCard({ id, theme, current: current2, dark, pick: pick2, disabled =
     (0, import_react57.createElement)("div", { className: "bt-look-tfoot", onClick: (event) => event.stopPropagation() }, children)
   );
 }
-function AccentSwatches({ value, fallback, disabled = false, pick: pick2, delay }) {
+function AccentSwatches({ value: saved, fallback, disabled = false, pick: pick2, delay }) {
+  const value = isAccent(saved) ? saved : null;
   const preset = value === null ? void 0 : accentPreset(value);
   const shown = value === null ? fallback : preset === void 0 ? value : ACCENTS[preset][0];
   const [accent, pickAccent, dropAccent] = useResting(shown, pick2, delay);
@@ -112394,11 +112395,7 @@ function acceptValue(spec, value, models2 = []) {
     }
     case "color":
       if (typeof value !== "string") return void 0;
-      if (HEX6.test(value)) {
-        const preset = accentPreset(value);
-        if (preset !== void 0 && spec.presets?.includes(preset)) return { value: preset };
-        return { value: value.toLowerCase() };
-      }
+      if (HEX6.test(value)) return { value: value.toLowerCase() };
       return spec.presets?.includes(value) ? { value } : void 0;
     case "text": {
       if (typeof value !== "string" || value.length > TEXT_VALUE_MAX) return void 0;
@@ -113032,7 +113029,7 @@ function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
     options: Object.entries(themes).map(([id, theme]) => [id, theme.own ? theme.label : t(theme.label)]),
     themes
   }, (theme) => ({ theme }));
-  pref("accent", "Accent", "Appearance", { kind: "color", value: prefs.accent ?? null, nullable: true, recolors: true, fallback: themes[prefs.theme]?.light.accent ?? themes.deepseek.light.accent, swatches: true, presets: ACCENT_INKS }, (accent) => ({ accent }));
+  pref("accent", "Accent", "Appearance", { kind: "color", value: accentPreset(prefs.accent) ?? (isAccent(prefs.accent) ? prefs.accent : null), nullable: true, recolors: true, fallback: themes[prefs.theme]?.light.accent ?? themes.deepseek.light.accent, swatches: true, presets: ACCENT_INKS }, (accent) => ({ accent }));
   for (const [key, [id, label]] of Object.entries(THEME_COLORS)) {
     const value = (themes[prefs.theme] ?? themes.deepseek)[mode][key];
     if (value) add(id, label, "Theme colors", { kind: "color", value, fallback: value, recolors: true, part: (color) => ({ themeColors: { [key]: color } }), batch: prefsBatch });
@@ -117347,7 +117344,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-goal-chint{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-goal-cbtns{display:flex;justify-content:flex-end;gap:6px}
 .bt-event .bt-event-ico{display:inline-flex;width:14px;height:14px;color:var(--bt-accent)}
-@media (prefers-reduced-motion:reduce){.bt-island,.bt-pill-swap>*,.bt-goal-chev svg{transition:none!important}.bt-goal-panel,.bt-apv-panel{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-island,.bt-pill-swap>*,.bt-goal-chev svg,.bt-goal-ring-arc{transition:none!important}.bt-goal-panel,.bt-apv-panel{animation:none}}
 `;
 
 // src/shared/learning-answer.js

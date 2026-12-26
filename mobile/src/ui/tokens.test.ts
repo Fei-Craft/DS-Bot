@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { botPalette, inkColor, palette, springOf, SPRING_LIST, SPRING_POP, SPRING_SHAPE, SPRING_STRETCH, SPRING_TAP, SHARED_SPRINGS } from './tokens-core.ts'
+import { botPalette, inBubble, inkColor, palette, springOf, SPRING_LIST, SPRING_POP, SPRING_SHAPE, SPRING_STRETCH, SPRING_TAP, SHARED_SPRINGS } from './tokens-core.ts'
 import { accentIn, accentInk, botTintStyle, BUILT_IN_THEMES, DARK_INK, darkAccent, resolveThemes } from '../../../ds-bot/src/shared/theme-palette.js'
+import { contrast } from '../../../ds-bot/src/shared/appearance.js'
 import { SPRINGS } from '../../../ds-bot/src/shared/motion-springs.js'
 
 const deepseekTheme = { light: { accent: '#4d6bfe' }, dark: { accent: '#4d6bfe' } }
@@ -116,6 +117,10 @@ test('in a chat with a Bot your bubble takes its color, as on the desktop', () =
   for (const [dark, name] of [[false, '--bt-bot-light-pale'], [true, '--bt-bot-dark-deep']] as const) {
     const p = palette(dark)
     for (const color of ['rose', 'sky', undefined]) assert.equal(botPalette(p, color, dark).user, botTintStyle(color)[name])
+    for (const color of ['deepseek', 'rose', 'sky']) {
+      const row = inBubble(botPalette(p, color, dark))
+      assert.ok(contrast(row.accent, row.user) >= 4.5, `a link in the ${color} bubble`)
+    }
     // A theme that names its own bubble color keeps it.
     const mono = palette(dark, { theme: 'mono' })
     assert.equal(botPalette(mono, 'rose', dark).user, mono.user)

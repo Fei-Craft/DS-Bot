@@ -3689,7 +3689,7 @@ const HOST_ZH = {
   'Only a Main Bot can be replaced': '只能替换主 Bot',
   'A Main Bot cannot be deleted; remove its Main Bot role first': '主 Bot 不能删除，请先取消它的主 Bot 身份',
   'Unknown theme': '未知主题',
-  'Accent must be a #rrggbb color': '强调色必须是 #rrggbb 格式',
+  'Accent must be a preset name or a #rrggbb color': '强调色必须是预设名或 #rrggbb 格式',
   'Type the key first': '请先输入密钥',
   'A key cannot contain null bytes': '密钥不能包含空字符',
   'Choose every Bot or a list of Bots': '请选择所有 Bot 或指定的 Bot',

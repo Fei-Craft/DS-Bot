@@ -107,11 +107,11 @@ test('accentIn resolves preset identities and legacy preset values without touch
   }
   // Unknown, empty or future-version preset names fall back to the theme's own accent.
   for (const invalid of ['', 'kimi', 'constructor']) assert.equal(accentIn(theme, 'dark', invalid), theme.dark.accent, invalid)
-  // Settings Intent turns a legacy uppercase preset spelling into its preset identity
-  // before dark mode resolves it, while leaving custom colors lower-cased literals.
+  // Settings Intent takes a preset by its id and keeps any color as a lower-case literal.
   const accentSpec = { kind: 'color', presets: ['deepseek', 'charcoal'] }
-  assert.deepEqual(acceptValue(accentSpec, '#4D6BFE'), { value: 'deepseek' })
-  assert.equal(darkAccent(acceptValue(accentSpec, '#4D6BFE').value), '#6A84FF')
+  assert.deepEqual(acceptValue(accentSpec, 'deepseek'), { value: 'deepseek' })
+  // A hex a plan names is the color itself, also when it spells an old saved preset value.
+  assert.deepEqual(acceptValue(accentSpec, '#FF6900'), { value: '#ff6900' })
   assert.deepEqual(acceptValue(accentSpec, '#AABBCC'), { value: '#aabbcc' })
   // Only preset ids and #rrggbb colors pass the accent validation used by set-prefs.
   for (const valid of ['charcoal', 'graphite', '#202225', '#586478', '#4D6BFE']) assert.equal(isAccent(valid), true, valid)

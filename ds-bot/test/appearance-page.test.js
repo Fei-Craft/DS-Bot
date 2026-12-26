@@ -198,6 +198,11 @@ test('AccentSwatches saves all-digit custom accents literally and presets by ide
     assert.equal(custom().props['data-on'], false)
     assert.equal(byLabel(tree, label).props['aria-pressed'], true)
   }
+  // A value that is neither a preset nor a color shows as the theme's accent, not as black.
+  tree = draw('kimi')
+  tree = draw('kimi')
+  assert.equal(find(tree, node => node.type === 'input' && node.props?.type === 'color').props.value, '#4d6bfe')
+  assert.equal(find(tree, node => node.props?.className === 'bt-swatch bt-swatch-custom').props['data-on'], false)
   harness.unmount()
 })
 

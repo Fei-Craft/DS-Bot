@@ -511,6 +511,10 @@ test('Settings Intent carries accent preset identities through specs and labels'
   assert.equal(valueText(control, '#202225'), '#202225', 'a custom color still shows its hex')
   assert.deepEqual(planRows([{ id: 'accent', value: 'graphite' }], catalog), [{ id: 'accent', proposed: 'graphite' }])
   assert.deepEqual(planRows([{ id: 'accent', value: 'not-a-preset' }], catalog), [{ id: 'accent' }])
+  // A team that saved a preset's old color has that preset, so asking for it changes nothing.
+  const old = intentCatalog({ roster: makeRoster({ prefs: { theme: 'deepseek', accent: '#4D6BFE' } }), actions: {} })
+  assert.equal(old.controls.get('accent').value, 'deepseek')
+  assert.deepEqual(planRows([{ id: 'accent', value: 'deepseek' }], old), [{ id: 'accent' }])
   const spec = intentSpecs(catalog).find(item => item.id === 'accent')
   assert.deepEqual(spec.presets, control.presets)
   assert.equal(spec.value, 'charcoal')
