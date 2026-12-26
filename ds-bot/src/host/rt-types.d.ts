@@ -144,6 +144,8 @@ export interface HostRuntime {
   attachLong: any
   /** @owner src/host/store.js */
   autoRoomName: any
+  /** @owner src/host/memory.js */
+  auxiliaryShot: any
   /** @owner src/host/avatar-library.js */
   avatarLibraryDelete: any
   /** @owner src/host/avatar-library.js */

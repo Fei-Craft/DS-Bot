@@ -154,7 +154,8 @@ export function parseTidy(text) {
 
 export function installTidy(rt, memory) {
   const { ctx, config, state } = rt
-  const { TEAM, ownScope, groupScope, keeperOf, scopeKey, dirOf, today, queued, recoverPending, writable, settled, loadScope, loadScopeAsync, searchEntries, searchEntriesAsync, publish, writeStep, removeStep, appendStep, truncateStep, writeText, botShot, languageNow, allEntries, entryProblem, changedSince, changedSinceAsync, noteWindow, windowUsable, USER, readdGuarded, teamCoreLinesAsync } = memory
+  const { TEAM, ownScope, groupScope, keeperOf, scopeKey, dirOf, today, queued, recoverPending, writable, settled, loadScope, loadScopeAsync, searchEntries, searchEntriesAsync, publish, writeStep, removeStep, appendStep, truncateStep, writeText, botShot, auxiliaryShot, languageNow, allEntries, entryProblem, changedSince, changedSinceAsync, noteWindow, windowUsable, usableWindowFor, USER, readdGuarded, teamCoreLinesAsync } = memory
+  const shot = auxiliaryShot ?? botShot
   const readScope = loadScopeAsync ?? (async scope => loadScope(scope))
   const readSearchEntries = searchEntriesAsync ?? (async scope => searchEntries(scope))
   const hasChangedSince = changedSinceAsync ?? (async (key, time) => changedSince(key, time))
@@ -211,8 +212,7 @@ export function installTidy(rt, memory) {
   const scopeEntries = (job, files) => allEntries(job.scope.kind === 'team' ? files.slice(1) : files)
   const offeredOf = (job, files) => scopeEntries(job, files).filter(entry => !isPinned(entry))
   const pinnedOf = (job, files, day) => scopeEntries(job, files).filter(entry => isPinned(entry) && !isExpired(entry, day))
-  const tidyBudget = (keeper) => {
-    const usable = windowUsable?.(keeper)
+  const tidyBudgetFor = (usable) => {
     if (usable === undefined) return TIDY_CHARS_DEFAULT
     return Math.min(TIDY_CHARS_MAX, Math.max(TIDY_CHARS_MIN, Math.floor(usable * 0.25)))
   }
@@ -228,7 +228,16 @@ export function installTidy(rt, memory) {
     const day = today()
     const profileChanged = reason === 'profile'
     const minEntries = profileChanged ? 1 : entriesMinFor()
-    if (!expiredOnly) await noteWindow?.(job.keeper)?.catch?.(() => {})
+    const roomId = job.scope.kind === 'group' ? (job.scope.roomId ?? '') : undefined
+    let usable
+    if (!expiredOnly) {
+      if (typeof usableWindowFor === 'function') {
+        usable = await usableWindowFor(job.keeper, { roomId, forbidCrossProvider: profileChanged }).catch(() => windowUsable?.(job.keeper))
+      } else {
+        await noteWindow?.(job.keeper)?.catch?.(() => {})
+        usable = windowUsable?.(job.keeper)
+      }
+    }
     const files = await settled(() => readScope(job.scope))
     const offered = offeredOf(job, files)
     const pinned = pinnedOf(job, files, day)
@@ -243,7 +252,7 @@ export function installTidy(rt, memory) {
       && Array.isArray(priorForSelection?.profileAuditSkip)
       ? new Set(priorForSelection.profileAuditSkip.filter(key => typeof key === 'string' && key.includes(':')))
       : undefined
-    const { selected, omitted } = selectTidyEntries(open, tidyBudget(job.keeper), priorSkipKeys)
+    let { selected, omitted } = selectTidyEntries(open, tidyBudgetFor(usable), priorSkipKeys)
     let profileAudited = false
     let teamCoreSnapshot = ''
     let usedLlm = false
@@ -297,17 +306,30 @@ export function installTidy(rt, memory) {
       const request = tidyRequest({ ...baseTidyArgs, role, instructions })
       const crossProviderRequest = role === undefined && instructions === undefined ? undefined : tidyRequest(baseTidyArgs)
       const mask = job.scope.kind === 'group' ? memory.groupMemoryMask(job.scope.roomId) : undefined
-      const shotOptions = crossProviderRequest === undefined && !profileChanged
-        ? undefined
-        : {
-            ...(crossProviderRequest === undefined ? {} : { crossProviderText: mask?.(crossProviderRequest) ?? crossProviderRequest }),
-            forbidCrossProvider: profileChanged,
-            onCrossProvider: () => { crossProviderUsed = true },
-          }
+      const maskedRequest = mask?.(request) ?? request
+      const maskedCrossProvider = crossProviderRequest === undefined ? undefined : (mask?.(crossProviderRequest) ?? crossProviderRequest)
+      const shotOptions = {
+        ...(roomId === undefined ? {} : { roomId }),
+        validate: raw => parseTidy(raw) !== undefined,
+        taskLabel: 'memory tidy',
+        ...(maskedCrossProvider === undefined ? {} : { crossProviderText: maskedCrossProvider }),
+        forbidCrossProvider: profileChanged,
+        onCrossProvider: () => { crossProviderUsed = true },
+        onFallback: () => { crossProviderUsed = false },
+        ...(job.scope.kind === 'group' ? {
+          fallbackText: async ({ afterAuxiliary } = {}) => {
+            if (!afterAuxiliary) return maskedRequest
+            await rt.loadSecrets?.()
+            if (rt.groupVaultUnavailable?.()) throw new Error('Group secret vault locked during memory tidy.')
+            if (rt.roomOf && rt.roomOf(job.scope.roomId) === undefined) return maskedRequest
+            return memory.groupMemoryMask(job.scope.roomId)?.(maskedRequest) ?? maskedRequest
+          },
+        } : {}),
+      }
       usedLlm = true
       let reply
       try {
-        reply = await botShot(job.keeper, tidySystem({ who: job.who, max, scopeKind: job.scope.kind, profileChanged }), mask?.(request) ?? request, { sessionId: job.scope.kind === 'bot' ? rt.chatOf(job.keeper.id) : job.scope.kind === 'group' ? job.scope.roomId : rt.chatOf(job.keeper.id), kind: 'memory', cacheKey: tidyCacheKey }, shotOptions)
+        reply = await shot(job.keeper, tidySystem({ who: job.who, max, scopeKind: job.scope.kind, profileChanged }), maskedRequest, { sessionId: job.scope.kind === 'bot' ? rt.chatOf(job.keeper.id) : job.scope.kind === 'group' ? job.scope.roomId : rt.chatOf(job.keeper.id), kind: 'memory', cacheKey: tidyCacheKey }, shotOptions)
       } catch (error) {
         if (error?.code === 'MEMORY_CROSS_PROVIDER_SKIPPED') {
           skippedCrossProvider = true
@@ -322,13 +344,31 @@ export function installTidy(rt, memory) {
             const lastMs = prior?.time === undefined ? Number.NaN : Date.parse(prior.time)
             const regularDrift = prior?.day !== day && driftDays > 0 && Number.isFinite(lastMs) && Date.now() - lastMs >= driftDays * 86_400_000
             if (regularChanged || regularDrift) {
+              let safeShot = shot
+              if (typeof usableWindowFor === 'function') {
+                const safeUsable = await usableWindowFor(job.keeper, { roomId, forbidCrossProvider: false }).catch(() => usable)
+                const safeBudget = tidyBudgetFor(safeUsable)
+                if (safeBudget < tidyBudgetFor(usable)) {
+                  const reselected = selectTidyEntries(open, safeBudget, priorSkipKeys)
+                  if (reselected.selected.length >= entriesMinFor()) {
+                    selected = reselected.selected
+                    omitted = reselected.omitted
+                  } else {
+                    safeShot = botShot
+                  }
+                }
+              }
               const safeMax = maxChangesFor(selected.length + ended.length, false)
-              const safeReq = tidyRequest(baseTidyArgs)
-              reply = await botShot(
+              const safeReq = tidyRequest({ ...baseTidyArgs, entries: selected, omitted })
+              const maskedSafeReq = mask?.(safeReq) ?? safeReq
+              reply = await safeShot(
                 job.keeper,
                 tidySystem({ who: job.who, max: safeMax, scopeKind: job.scope.kind, profileChanged: false }),
-                mask?.(safeReq) ?? safeReq,
+                maskedSafeReq,
                 { sessionId: rt.chatOf(job.keeper.id), kind: 'memory', cacheKey: tidyCacheKey },
+                safeShot === shot
+                  ? { ...(roomId === undefined ? {} : { roomId }), validate: raw => parseTidy(raw) !== undefined, taskLabel: 'memory tidy' }
+                  : undefined,
               )
               skippedCrossProvider = false
             }

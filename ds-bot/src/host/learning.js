@@ -811,6 +811,12 @@ export function install(rt) {
     savedItems: state.capabilities?.items,
   }, name, botId)
 
+  const learningShot = (bot, system, text, tag, options) => (
+    typeof rt.auxiliaryShot === 'function'
+      ? rt.auxiliaryShot(bot, system, text, tag, options)
+      : rt.botShot(bot, system, text, tag, options)
+  )
+
   async function reviewSkill(bot, records, { agentsMd, pendingAgentsEdits = [], queuedAgentsLines = [], instructions, memoryLines = [], signal } = {}) {
     const skills = skillsOf()
     const learned = learnedOf(bot)
@@ -849,7 +855,27 @@ export function install(rt) {
       language: writtenIn(ownerBodies(records), rt.uiLanguage?.()),
       limit: settings.learnedMax,
     })
-    const reply = await rt.botShot(bot, skillSystem(), text, { sessionId: rt.chatOf(bot.id), kind: 'memory', cacheKey: `mem-learn-skill:${bot.id}` }, { signal })
+    const privacyRestricted = isPrivateOrArchivedPrivate(bot.id)
+      || records.some(item => item?.private === true || isPrivateOrArchivedPrivate(item?.botId))
+    const isValidSkillReply = (raw) => {
+      const parsed = parseJson(raw)
+      if (parsed === undefined) return false
+      if (['description', 'content', 'why'].some(key => {
+        const value = parsed?.[key]
+        return typeof value === 'string' && (rt.redactSecrets?.(value) ?? value) !== value
+      })) {
+        return true
+      }
+      const problem = skillProblem(parsed, { skills, learned, editable, packInherited, limit: settings.learnedMax, teamLearnedCount, teamLimit: settings.teamLearnedMax })
+      return problem === undefined || problem === 'it looks like it holds a secret'
+    }
+    const reply = await learningShot(
+      bot,
+      skillSystem(),
+      text,
+      { sessionId: rt.chatOf(bot.id), kind: 'memory', cacheKey: `mem-learn-skill:${bot.id}` },
+      { signal, validate: isValidSkillReply, privacyRestricted, taskLabel: 'learning review' },
+    )
     const proposal = parseJson(reply)
     if (['description', 'content', 'why'].some(key => {
       const value = proposal?.[key]
@@ -885,7 +911,7 @@ export function install(rt) {
     }
   }
 
-  async function reviewAgents(bot, folder, current, records, { signal, trimOnly = false, hygiene, instructions = [] } = {}) {
+  async function reviewAgents(bot, folder, current, records, { signal, trimOnly = false, hygiene, instructions = [], privacyRestricted: queuePrivacyRestricted = false } = {}) {
     await rt.loadSecrets?.()
     if (rt.groupVaultUnavailable?.() === true) return VAULT_SKIPPED
     if (typeof current === 'string' && current !== '' && scrubReference(current) !== current) {
@@ -895,7 +921,26 @@ export function install(rt) {
     const language = records.length > 0 ? writtenIn(ownerBodies(records), rt.uiLanguage?.()) : rt.uiLanguage?.()
     const enforceTrim = trimOnly || (current !== undefined && current.length >= settings.agentsTrimThreshold)
     const request = agentsRequest({ folder, current, lines: records.map(item => item.text), declined: data().declined, language, trimOnly: enforceTrim, trimThreshold: settings.agentsTrimThreshold, staleDays: settings.agentsHygieneStaleDays, hygiene, instructions })
-    const reply = await rt.botShot(bot, agentsSystem({ trimOnly: enforceTrim, hygiene: hygiene !== undefined }), request, { sessionId: rt.chatOf(bot.id), kind: 'memory', cacheKey: `mem-learn-agents:${bot.id}` }, { signal })
+    const privacyRestricted = queuePrivacyRestricted === true
+      || isPrivateOrArchivedPrivate(bot.id)
+      || records.some(item => item?.private === true || isPrivateOrArchivedPrivate(item?.botId))
+    const isValidAgentsReply = (raw) => {
+      const parsed = agentsAnswer(raw, current)
+      if (parsed === undefined || parsed === null || typeof parsed !== 'object') return false
+      if (parsed.action === 'none') return true
+      if (Array.isArray(parsed.edits) && parsed.edits.some(edit => [edit?.text, edit?.why].some(value => typeof value === 'string' && (rt.redactSecrets?.(value) ?? value) !== value))) {
+        return true
+      }
+      const problem = agentsProblem(parsed, current, { trimOnly: enforceTrim, trimThreshold: settings.agentsTrimThreshold })
+      return problem === undefined || problem === 'it looks like it holds a secret'
+    }
+    const reply = await learningShot(
+      bot,
+      agentsSystem({ trimOnly: enforceTrim, hygiene: hygiene !== undefined }),
+      request,
+      { sessionId: rt.chatOf(bot.id), kind: 'memory', cacheKey: `mem-learn-agents:${bot.id}` },
+      { signal, validate: isValidAgentsReply, privacyRestricted, taskLabel: 'learning review' },
+    )
     const answer = agentsAnswer(reply, current)
     if (answer === undefined || answer === null || typeof answer !== 'object') throw new Error('the answer is not a JSON object')
     if (Array.isArray(answer.edits) && answer.edits.some(edit => [edit?.text, edit?.why].some(value => typeof value === 'string' && rt.redactSecrets(value) !== value))) {
@@ -1055,7 +1100,7 @@ export function install(rt) {
     for (const item of records) {
       queue.records.push({
         botId: bot.id,
-        ...(botIsPrivate ? { private: true } : {}),
+        ...(botIsPrivate || item.private === true ? { private: true } : {}),
         text: item.text,
         owner: item.owner === true,
         time: item.time,
@@ -1248,9 +1293,11 @@ export function install(rt) {
             if (ownerSpoke && settings.requireSignal !== false) {
               const added = countSubstantiveOwnerTurns(records)
               if (added > 0) {
+                const botIsPrivate = rt.isPrivate?.(botId) === true
                 const taggedIncoming = read.flatMap(entry => (entry.work ?? []).map(item => ({
                   text: item.text,
                   owner: item.owner === true,
+                  ...(botIsPrivate ? { private: true } : {}),
                   time: item.time,
                   seq: item.seq,
                   sessionId: entry.sessionId,
@@ -1439,7 +1486,11 @@ export function install(rt) {
               const instructions = await ownAgentsInstructions(bot)
               if (stopped) return made
               if (!active()) break
-              const proposal = await reviewAgents(bot, folder, current, selected, { signal, instructions })
+              const proposal = await reviewAgents(bot, folder, current, selected, {
+                signal,
+                instructions,
+                privacyRestricted: queueIsPrivate || selected.some(item => item.private === true || isPrivateOrArchivedPrivate(item.botId)),
+              })
               if (stopped) return made
               if (!active()) break
               if (proposal === VAULT_SKIPPED) break
