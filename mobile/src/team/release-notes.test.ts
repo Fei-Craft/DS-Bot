@@ -430,4 +430,7 @@ test('localizeMobileReleaseBlock converts Simplified zh fallback to Traditional 
     },
   }
   assert.deepEqual(modalMod.localizeMobileReleaseBlock(explicitEntry, 'zh-TW')?.items, ['原生繁中項目'])
+  assert.deepEqual(modalMod.localizeMobileReleaseBlock(explicitEntry, 'zh-TW-u-ca-roc')?.items, ['原生繁中項目'])
+  assert.equal(modalMod.localizeMobileReleaseBlock(entry, 'zh-TW-u-ca-roc')?.intro, '本次更新優化了預設設定和網路狀態。')
+  assert.equal(modalMod.localizeMobileReleaseBlock(entry, ' zh-TW ')?.intro, '本次更新優化了預設設定和網路狀態。')
 })

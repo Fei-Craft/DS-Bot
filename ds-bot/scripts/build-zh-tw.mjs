@@ -28,13 +28,6 @@ const s2twp = OpenCC.Converter({ from: 'cn', to: 'twp' })
 const s2t = OpenCC.Converter({ from: 'cn', to: 't' })
 const t2s = OpenCC.Converter({ from: 't', to: 'cn' })
 
-const RELEASE_NOTES_SOURCE = join(PLUGIN, 'src', 'shared', 'release-notes.json')
-
-// Legacy single-character table preserved so runtime `toTraditional()` (used for
-// release notes, host messages, and third-party strings) never regresses coverage.
-const LEGACY_RUNTIME_HANS =
-  '与专业东丢两个丰临为么义书于云产仅从仓们优会传体侧俩储儿关内册写冲决况减凑几凭击则刚创删别划办务动势区协单占历压参双发变叠号叹后吗听启员响唤团围国图圆场坏块垫声处备复够头夹学宝实审宽对导将尝尽层属师带帮干并广库应开异弃张弹强归当录征径忆态总恶悬愿户执扩扫护报拦择挂挤损换据数断无旧时显暂术机杀权杠条来极构标栏树样档检横欢残气汇没泄泼洁浅测浏渐溃滚满潜灯点热状独猫环现电画盖盘着码础确离种称稳笔筛签简类粤紧红约级纯纸线组细织终经绑结绕绘给络绝统继绪续维绿缀缓编缩网联脑脚节范荐获营蓝补装见观规视览触计订认让议记许论设访证评识诉诊词译试话询该详语误说请读谁调谢负责败账贴费资赖赞赠趋跃踪车轨转轮软载较辅辑输边达迁过运还这进远连迟迹适选递邮释鉴钉钟钥钮钴铁铺链销锁错键镜长闭问闲间闻阅阈队阶际陆险随隐隶静韩页顶项顺须预频题颜额风飞饰馈马验骤鱼鲸麦黄齐志里余门畅'
-
 // Curated pre-conversion phrases for unambiguous DS Bot domain terms and Taiwan UI
 // vocabulary (shared by both build-time OpenCC conversion and runtime fallback).
 // Polysemous words (撤销/项目/后台/异常/接口/审核/队列) are intentionally omitted
@@ -289,6 +282,23 @@ const PRE_PHRASES = [
   ['视图', '檢視'],
   ['交互', '互動'],
   ['了解', '瞭解'],
+  ['合并', '合併'],
+  ['并入', '併入'],
+  ['并购', '併購'],
+  ['归并', '歸併'],
+  ['吞并', '吞併'],
+  ['兼并', '兼併'],
+  ['一并', '一併'],
+  ['头发', '頭髮'],
+  ['理发', '理髮'],
+  ['发型', '髮型'],
+  ['毛发', '毛髮'],
+  ['白发', '白髮'],
+  ['黑发', '黑髮'],
+  ['长发', '長髮'],
+  ['短发', '短髮'],
+  ['发丝', '髮絲'],
+  ['字段', '欄位'],
 ]
 
 // Terms kept verbatim across OpenCC `s2twp` (e.g. API endpoint `接口` must not collapse
@@ -500,33 +510,24 @@ export function buildZhTwHostErrors(pairs) {
 }
 
 // Runtime character map derived from OpenCC `s2twp` + Taiwan MOE standard overrides
-// for every Han character in `ZH`, host error tables, release notes, and the legacy
-// runtime character table (kept self-contained inside `ds-bot/` without reading `mobile/`).
+// across the full CJK Unified Ideographs block (U+4E00..U+9FFF) plus punctuation
+// overrides, so runtime `toTraditional()` never leaves out-of-corpus Simplified
+// characters unconverted in third-party plugins, host errors, or release notes.
 function buildRuntimeCharMap() {
-  const chars = new Set(
-    LEGACY_RUNTIME_HANS +
-      '打开关闭设置保存删除新建编辑查看复制粘贴发送取消确认搜索链接文件目录路径用户账号密码语言主题浅色深色系统默认错误警告成功失败加载请重试旧规划路线却劲荣',
-  )
-  const addHan = (str) => {
-    if (typeof str !== 'string') return
-    for (const ch of str) if (/[\u4e00-\u9fff]/.test(ch)) chars.add(ch)
-  }
-  for (const v of Object.values(ZH)) addHan(v)
-  for (const [, tmpl] of [...HOST_ERRORS, ...LOCAL_AGENT_HOST_ERRORS]) addHan(tmpl)
-  if (existsSync(RELEASE_NOTES_SOURCE)) {
-    addHan(readFileSync(RELEASE_NOTES_SOURCE, 'utf8'))
-  }
-  for (const ch of Object.keys(RUNTIME_CHAR_OVERRIDES)) chars.add(ch)
   const hans = []
   const hant = []
-  for (const ch of [...chars].sort()) {
-    if (VALID_TW_CHARS.has(ch)) continue
+  const seen = new Set()
+  const addMapping = (ch) => {
+    if (seen.has(ch) || VALID_TW_CHARS.has(ch)) return
+    seen.add(ch)
     const mapped = Object.hasOwn(RUNTIME_CHAR_OVERRIDES, ch) ? RUNTIME_CHAR_OVERRIDES[ch] : s2twp(ch)
     if (mapped !== ch && mapped.length === 1) {
       hans.push(ch)
       hant.push(mapped)
     }
   }
+  for (const ch of Object.keys(RUNTIME_CHAR_OVERRIDES).sort()) addMapping(ch)
+  for (let cp = 0x4e00; cp <= 0x9fff; cp++) addMapping(String.fromCodePoint(cp))
   return { hans: hans.join(''), hant: hant.join('') }
 }
 

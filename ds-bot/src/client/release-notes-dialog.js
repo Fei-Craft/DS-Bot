@@ -4,6 +4,7 @@
 // highlights (with a footer link to the full GitHub changelog for earlier releases).
 import { createElement as h, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { MAIN_LOOK } from '../shared/characters.js'
+import { matchSupportedLocale } from '../shared/locales.js'
 import { language, t } from './i18n.js'
 import { ArrowUpRightIcon, CloseIcon } from './icons.js'
 import { toTraditional } from './locales/zh-tw.js'
@@ -35,7 +36,7 @@ function localizeSponsor(sponsor) {
 function localizeBlock(entry, loc) {
   const picked = selectReleaseNotes(entry, loc)
   if (picked === null) return null
-  const wantsTraditional = /^zh-(tw|hk|mo|hant)/iu.test(String(loc ?? ''))
+  const wantsTraditional = matchSupportedLocale(loc) === 'zh-TW'
   if (wantsTraditional && picked.locale.toLowerCase() === 'zh') {
     return {
       ...picked,

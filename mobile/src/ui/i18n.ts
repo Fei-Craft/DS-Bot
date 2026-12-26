@@ -615,15 +615,25 @@ export interface LangLoadError {
 }
 
 let langOverride: LangPref = 'system'
+let committedPref: LangPref = 'system'
 let displayLocale: LocaleId | null = null
 let scopedLocale: LocaleId | null = null
 let langSelectionSeq = 0
+let activeSelectionSeq = 0
 let langLoadError: LangLoadError | null = null
 let foregroundLanguageActive = false
 
 export function getLangLoadError(): LangLoadError | null { return langLoadError }
 export function setForegroundLanguageActive(active: boolean): void { foregroundLanguageActive = active }
 export function isForegroundLanguageActive(): boolean { return foregroundLanguageActive }
+export function isSelectLangInFlight(): boolean {
+  return activeSelectionSeq !== 0 && activeSelectionSeq === langSelectionSeq
+}
+
+const rollbackLoadedPref = (): LangPref => {
+  const committedTarget = resolveTargetLocale(committedPref)
+  return isLangLoaded(committedTarget) ? committedPref : (displayLocale ?? 'en')
+}
 
 const extractErrorMessage = (err: unknown): string => {
   if (err instanceof Error && err.message.trim()) return err.message.trim()
@@ -663,6 +673,7 @@ export async function ensureLang(pref: LangPref = langOverride, systemLocale?: s
   if (target === 'en' || target === 'zh') {
     if (langOverride === normalized) {
       const changed = displayLocale !== target
+      committedPref = normalized
       displayLocale = target
       if (changed) notifyLangListeners()
     }
@@ -686,6 +697,7 @@ export async function ensureLang(pref: LangPref = langOverride, systemLocale?: s
   }
   if (resolveTargetLocale(langOverride, systemLocale) === target) {
     const changed = displayLocale !== target || langLoadError !== null
+    committedPref = langOverride
     displayLocale = target
     langLoadError = null
     if (changed) notifyLangListeners()
@@ -697,16 +709,22 @@ export function setLang(lang: LangPref): void {
   const normalized = normalizeMobileLangPref(lang) as LangPref
   const target = resolveTargetLocale(normalized)
   if (isLangLoaded(target)) {
-    if (normalized === langOverride && displayLocale === target && langLoadError === null) return
+    if (
+      normalized === langOverride &&
+      displayLocale === target &&
+      (langLoadError === null || langLoadError.pref !== normalized)
+    ) {
+      return
+    }
     langSelectionSeq++
     langOverride = normalized
+    committedPref = normalized
     displayLocale = target
     langLoadError = null
     notifyLangListeners()
     return
   }
   if (normalized === langOverride && pendingLoads.has(target)) return
-  const prevPref = langOverride
   const seq = ++langSelectionSeq
   langOverride = normalized
   langLoadError = null
@@ -714,12 +732,12 @@ export function setLang(lang: LangPref): void {
   void ensureLang(normalized).then(
     () => {
       if (langSelectionSeq !== seq) return
+      committedPref = normalized
       langLoadError = null
     },
     (err: unknown) => {
       if (langSelectionSeq !== seq) return
-      const prevTarget = resolveTargetLocale(prevPref)
-      langOverride = isLangLoaded(prevTarget) ? prevPref : (displayLocale ?? 'en')
+      langOverride = rollbackLoadedPref()
       langLoadError = { pref: normalized, locale: target, message: extractErrorMessage(err) }
       notifyLangListeners()
     },
@@ -735,21 +753,29 @@ export async function selectLang(lang: LangPref): Promise<boolean> {
   const target = resolveTargetLocale(normalized)
   if (isLangLoaded(target)) {
     langOverride = normalized
+    committedPref = normalized
     displayLocale = target
     langLoadError = null
     notifyLangListeners()
     return true
   }
+  activeSelectionSeq = seq
   try {
     await ensureLang(normalized)
   } catch (err) {
     if (langSelectionSeq !== seq) return false
+    if (!isLangLoaded(resolveTargetLocale(langOverride))) {
+      langOverride = rollbackLoadedPref()
+    }
     langLoadError = { pref: normalized, locale: target, message: extractErrorMessage(err) }
     notifyLangListeners()
     throw err
+  } finally {
+    if (activeSelectionSeq === seq) activeSelectionSeq = 0
   }
   if (langSelectionSeq !== seq) return false
   langOverride = normalized
+  committedPref = normalized
   displayLocale = target
   langLoadError = null
   notifyLangListeners()

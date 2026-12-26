@@ -2,7 +2,7 @@ import { AppState, Platform } from 'react-native'
 import { openPushEnvelope, parsePushEnvelope } from '../../../link/src/index.ts'
 import { callBot, openLink, type TeamState } from '../connection.ts'
 import { listComputers, loadComputer, loadIdentity, readPrefs } from '../store.ts'
-import { ensureLang, isForegroundLanguageActive, normalizeMobileLangPref, resolvedLang, setLang, t, type LangPref } from '../ui/i18n.ts'
+import { getLang, isForegroundLanguageActive, normalizeMobileLangPref, resolvedLang, selectLang, t, type LangPref } from '../ui/i18n.ts'
 import {
   emptyLiveActivitySnapshot,
   reduceLiveActivity,
@@ -42,10 +42,10 @@ async function applyStoredLanguage(): Promise<void> {
   const prefs = await readPrefs().catch(() => ({} as Record<string, string>))
   if (isForegroundLanguageActive()) return
   const lang = normalizeMobileLangPref(prefs.lang) as LangPref
-  setLang(lang)
-  await ensureLang(lang).catch(() => {})
+  const applied = await selectLang(lang).catch(() => false)
   if (Platform.OS === 'android' && !isForegroundLanguageActive()) {
-    await refreshNotificationChannels(lang === 'system' ? 'auto' : lang).catch(() => {})
+    const effectivePref = applied ? lang : getLang()
+    await refreshNotificationChannels(effectivePref === 'system' ? 'auto' : effectivePref).catch(() => {})
   }
 }
 

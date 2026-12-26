@@ -121,7 +121,6 @@ const DELTA_DICT = {
   "Undone": "已復原",
   "Undo this change": "復原這條更改",
   "Click again to undo": "再點一次復原",
-  "Tidied: {merged} merged, {moved} moved, {retired} archived": "已整理：合併 {merged} 條，移動 {moved} 條，封存 {retired} 條",
   "Review these changes": "開啟這次改動審查",
   "This window cannot open the change review": "目前視窗無法開啟改動審查",
   "Memory updated. Open {name}'s memory": "記憶已更新，開啟 {name} 的記憶",
@@ -282,7 +281,6 @@ const DELTA_DICT = {
   "Click a provider to set its API key, endpoint, and models.": "點選供應商，設定它的 API 金鑰、接口和模型。",
   "Could not open this file": "無法開啟此檔案",
   "Open externally": "用外部應用開啟",
-  "Unified": "合併",
   "Drop to reference file": "鬆手以引用檔案",
   "Context usage: {pct}%": "上下文佔用：{pct}%",
   "Context usage": "上下文佔用",
@@ -338,7 +336,6 @@ const DELTA_HOST_ERRORS = {
   "9": "外掛檔案無法驗證（$1）。目錄可安全讀取前它不能執行；請重啟 DS Bot 再試，問題依舊的話更新或重灌桌面端。",
   "10": "外掛檔案無法驗證（$1）。目錄可安全讀取前無法批准；請重啟 DS Bot 再試，問題依舊的話更新或重灌桌面端。",
   "13": "外掛檔案超過內容雜湊上限（$1），未能完成檔案校驗。如仍需執行，請在「設定 → 外掛」中明確批准，或移除後重新安裝。",
-  "33": "未知欄位 $1",
   "51": "$1 裡的 Bot 團隊已在另一個 dsh 中開啟（$2）。這個視窗只能檢視，不能修改；關掉另一個後重新整理。",
   "80": "語音識別提供方正在註冊",
   "81": "這個 DSH 沒有憑據儲存"

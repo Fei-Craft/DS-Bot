@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { matchSupportedLocale } from '../../../ds-bot/src/shared/locales.js'
 import { toTraditional } from '../../../ds-bot/src/shared/locales/zh-tw-runtime.js'
 import {
   cleanSemver,
@@ -39,7 +40,7 @@ export function localizeMobileReleaseBlock(
 ): LocalizedReleaseBlock | null {
   const picked = selectReleaseNotes(entry, locale) as LocalizedReleaseBlock | null
   if (picked === null) return null
-  const wantsTraditional = /^zh-(?:tw|hk|mo|hant)(?:-|$)/iu.test(String(locale ?? '').replaceAll('_', '-'))
+  const wantsTraditional = matchSupportedLocale(locale) === 'zh-TW'
   if (wantsTraditional && picked.locale.toLowerCase() === 'zh') {
     return {
       ...picked,

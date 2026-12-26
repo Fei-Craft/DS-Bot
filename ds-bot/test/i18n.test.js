@@ -934,6 +934,10 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan M
     ['檢視帳號與權限，透過設定檔管理伺服器', '檢視帳號與權限，透過設定檔管理伺服器'],
     ['“测试”与‘引用’', '「測試」與『引用』'],
     ['繁荣', '繁榮'],
+    ['乐购买练爱汉卖', '樂購買練愛漢賣'],
+    ['合并分支并入主线', '合併分支併入主線'],
+    ['头发与发型', '頭髮與髮型'],
+    ['字段名称', '欄位名稱'],
   ]) {
     assert.equal(toTraditional(sample), expected, `toTraditional(${sample})`)
     assert.equal(toTraditional(sample), convertZhToTw(sample), `runtime/build parity for ${sample}`)
@@ -964,13 +968,15 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan M
     `src/shared/locales/zh-tw*.js should stay compact (<60 KB combined), got ${Buffer.byteLength(zhTwRuntimeSrc, 'utf8') + Buffer.byteLength(zhTwSrc, 'utf8')} bytes`,
   )
 
-  // RUNTIME_HANT must use Taiwan MOE standard forms (為/裡/啟/鐘/帳), not HK/classical variants (爲/佔/裏/啓/鍾/賬).
+  // RUNTIME_HANT must use Taiwan MOE standard forms (為/裡/啟/鐘/帳), not HK/classical variants (爲/佔/裏/啓/賬).
+  // Note: surname `锺` (U+953A) legitimately maps to `鍾`, while `钟` (U+949F) must map to `鐘`.
   const runtimeHantMatch = zhTwRuntimeSrc.match(/const RUNTIME_HANT = ("(?:\\.|[^"\\])*")/)
   assert.ok(runtimeHantMatch, 'expected RUNTIME_HANT declaration in zh-tw-runtime.js')
   const runtimeHant = JSON.parse(runtimeHantMatch[1])
-  for (const forbidden of ['爲', '佔', '裏', '啓', '鍾', '賬']) {
+  for (const forbidden of ['爲', '佔', '裏', '啓', '賬']) {
     assert.ok(!runtimeHant.includes(forbidden), `RUNTIME_HANT must not contain non-TW variant ${forbidden}`)
   }
+  assert.equal(toTraditional('为占里启钟账优'), '為占裡啟鐘帳優', 'runtime single-char Taiwan MOE standard forms')
   for (const required of ['為', '裡', '啟', '鐘', '帳', '優']) {
     assert.ok(runtimeHant.includes(required), `RUNTIME_HANT must contain Taiwan standard ${required}`)
   }

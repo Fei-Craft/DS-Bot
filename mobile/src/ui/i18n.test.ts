@@ -9,6 +9,7 @@ import {
   hostText,
   isForegroundLanguageActive,
   isLangLoaded,
+  isSelectLangInFlight,
   localAgentHostText,
   messageClock,
   MOBILE_LANGUAGE_OPTIONS,
@@ -126,12 +127,14 @@ test('no-op setLang with unchanged active locale does not cancel in-flight selec
   ctx.after(off)
 
   const inFlight = selectLang('de')
+  assert.equal(isSelectLangInFlight(), true, 'isSelectLangInFlight must be true while selectLang awaits an unloaded pack')
   // Calling setLang with the already-active language must be a no-op so it
   // never silently cancels an in-flight selectLang.
   setLang('en')
   assert.equal(notifications, 0, 'no-op setLang must not notify listeners')
 
   const applied = await inFlight
+  assert.equal(isSelectLangInFlight(), false, 'isSelectLangInFlight must reset once selectLang settles')
   assert.equal(applied, true, 'no-op setLang must not cancel in-flight selectLang')
   assert.equal(getLang(), 'de')
   assert.equal(resolvedLang(), 'de')

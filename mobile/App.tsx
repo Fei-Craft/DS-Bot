@@ -6,7 +6,7 @@ import { takePairingFragment } from './src/team/pair-fragment.ts'
 import { completeCloudSignIn, parseMobileAuthCallbackUrl, takeWebAuthCallbackParams } from './src/team/cloud-auth.ts'
 import { GestureHandlerRootView } from 'react-native-gesture-handler'
 import { DefaultTheme, NavigationContainer, type NavigationState } from '@react-navigation/native'
-import { ensureLang, getLang, getLangLoadError, isLangLoaded, normalizeMobileLangPref, onLangChange, resolvedLang, resolveTargetLocale, setForegroundLanguageActive, setLang, type LangPref } from './src/ui/i18n.ts'
+import { getLang, getLangLoadError, isLangLoaded, isSelectLangInFlight, normalizeMobileLangPref, onLangChange, resolvedLang, resolveTargetLocale, selectLang, setForegroundLanguageActive, setLang, type LangPref } from './src/ui/i18n.ts'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { listComputers, loadComputer, loadIdentityWithMeta, onPrefsChange, readPrefs, setActiveComputer, type PhoneIdentity, type SavedComputer } from './src/store.ts'
 import { ComputersCtx, type ComputerActions } from './src/nav/computers.ts'
@@ -47,6 +47,8 @@ function useLang(): string | undefined {
   const [langKey, setLangKey] = useState<string | undefined>(undefined)
   useEffect(() => {
     let alive = true
+    let hydrated = false
+    let lastPrefsLang: LangPref | null = null
     setForegroundLanguageActive(true)
     const syncDisplay = () => {
       if (!alive) return
@@ -54,20 +56,59 @@ function useLang(): string | undefined {
       void refreshNativeLocaleChannels()
     }
     const apply = (prefs: Record<string, string>) => {
+      if (!alive) return
       const next = normalizeMobileLangPref(prefs.lang) as LangPref
-      setLang(next)
-      if (isLangLoaded(resolveTargetLocale(next))) {
-        syncDisplay()
-      } else {
-        void ensureLang(next).then(syncDisplay, syncDisplay)
+      // Never cancel a user-initiated async selectLang() in LanguageSettings.
+      if (isSelectLangInFlight()) {
+        if (!hydrated) {
+          hydrated = true
+          syncDisplay()
+        }
+        return
       }
+      if (hydrated && next === lastPrefsLang && getLang() === next && isLangLoaded(resolveTargetLocale(next))) {
+        return
+      }
+      lastPrefsLang = next
+      hydrated = true
+      if (isLangLoaded(resolveTargetLocale(next))) {
+        setLang(next)
+        syncDisplay()
+        return
+      }
+      void selectLang(next).then(
+        (applied) => { if (applied) syncDisplay() },
+        () => { syncDisplay() },
+      )
     }
     const read = () => void readPrefs().then(apply).catch(() => apply({}))
     read()
     const offPrefs = onPrefsChange(read)
     const offLang = onLangChange(syncDisplay)
     const appSub = AppState.addEventListener('change', state => {
-      if (state === 'active' && (getLang() === 'system' || getLangLoadError() !== null)) read()
+      if (state !== 'active' || isSelectLangInFlight()) return
+      const err = getLangLoadError()
+      if (err !== null) {
+        // Retry only when the failed target matches the persisted preference;
+        // preserve unpersisted manual selection errors so LanguageSettings keeps its retry banner.
+        void readPrefs().then(prefs => {
+          if (!alive || isSelectLangInFlight()) return
+          const persisted = normalizeMobileLangPref(prefs.lang) as LangPref
+          if (persisted === err.pref) {
+            void selectLang(persisted).then(
+              (applied) => { if (applied) syncDisplay() },
+              () => {},
+            )
+          }
+        }).catch(() => {})
+        return
+      }
+      if (getLang() === 'system' && resolveTargetLocale('system') !== resolvedLang()) {
+        void selectLang('system').then(
+          (applied) => { if (applied) syncDisplay() },
+          () => {},
+        )
+      }
     })
     return () => { alive = false; setForegroundLanguageActive(false); offPrefs(); offLang(); appSub.remove() }
   }, [])
