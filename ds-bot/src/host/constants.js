@@ -186,7 +186,7 @@ export const TASK_HIDDEN_TEAM_TOOLS = [
 // A member still at work this long after its first tool call lets the round go on; it
 // posts its reply when the work is done.
 export const ROOM_WORK_GRACE_MS = 15_000
-// Consecutive Bot-to-Bot relays with no work tool and only repetitive or ack text
+// Consecutive Bot-to-Bot relays with no work tool and only repetitive text
 // before the round parks the remaining calls and asks the user before continuing.
 export const ROOM_IDLE_RELAY_LIMIT = 2
 // Consecutive Bot-to-Bot relays with no work tool at all before pausing even when

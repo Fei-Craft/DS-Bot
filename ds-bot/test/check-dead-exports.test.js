@@ -386,6 +386,6 @@ test('propagateExportAll forwards only specifically imported names through inter
   assert.deepEqual([...(importedFrom.get(leaf) ?? [])].sort(), ['GearIcon', 'ResetIcon'])
 })
 
-test('findDeadExports reports zero dead exports in the repository', () => {
+test('findDeadExports reports zero dead exports in ds-bot/src', () => {
   assert.deepEqual(findDeadExports(), [])
 })
