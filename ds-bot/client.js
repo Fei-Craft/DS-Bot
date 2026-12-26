@@ -57523,6 +57523,12 @@ function parseRev(raw) {
   if (Number.isInteger(raw) && raw > 0) return { epoch: "", seq: raw };
   return { epoch: "", seq: 0 };
 }
+function clearRetryTimer(bucket) {
+  if (bucket.retryTimer !== null) {
+    clearTimeout(bucket.retryTimer);
+    bucket.retryTimer = null;
+  }
+}
 function getBucket(sessionId) {
   let bucket = sessions2.get(sessionId);
   if (bucket !== void 0) {
@@ -57537,16 +57543,26 @@ function getBucket(sessionId) {
     // previous host epochs whose late responses/polls are ignored
     rev: 0,
     // highest seq seen within current epoch
+    sawHostRev: false,
+    // true only once roster.resolvedViewsRev actually advertised this session
     entries: /* @__PURE__ */ new Map(),
     // key -> { value: object | null, rev: number }
     prefixes: /* @__PURE__ */ new Map(),
     // prefix -> { rev: number }
+    pinnedKeys: /* @__PURE__ */ new Map(),
+    // key -> mounted WidgetCell refcount (never evicted while > 0)
+    pinnedPrefixes: /* @__PURE__ */ new Map(),
+    // prefix -> mounted WidgetCell refcount (protects matched keys)
+    pinnedDoneTokens: /* @__PURE__ */ new Map(),
+    // doneToken -> mounted WidgetCell refcount (never evicted while > 0)
     failed: /* @__PURE__ */ new Map(),
     // token -> { epoch: string, rev: number, retryAfter: number }
+    retryTimer: null,
+    // coalesced timer to wake listeners once failure cooldown elapses
     inFlight: /* @__PURE__ */ new Map(),
     // token -> active batch count
     pending: null,
-    // { keys, prefixes, doneTokens, fetcher, hostEpoch, hostRev }
+    // { keys, prefixes, doneTokens, fetcher, hostEpoch, hostSeq }
     doneTokens: /* @__PURE__ */ new Set(),
     listeners: /* @__PURE__ */ new Set(),
     gen: 0
@@ -57556,6 +57572,7 @@ function getBucket(sessionId) {
     for (const [key, item] of sessions2) {
       if (sessions2.size <= MAX_SESSIONS) break;
       if (key === sessionId || item.listeners.size > 0 || item.inFlight.size > 0 || item.pending !== null) continue;
+      clearRetryTimer(item);
       sessions2.delete(key);
     }
   }
@@ -57563,21 +57580,42 @@ function getBucket(sessionId) {
 }
 function clearBucketData(bucket) {
   bucket.rev = 0;
+  bucket.sawHostRev = false;
   bucket.entries.clear();
   bucket.prefixes.clear();
   bucket.failed.clear();
   bucket.doneTokens.clear();
+  clearRetryTimer(bucket);
+}
+function isPinnedEntry(bucket, candidate) {
+  if ((bucket.pinnedKeys.get(candidate) ?? 0) > 0) return true;
+  if (bucket.pinnedPrefixes.size > 0 && !candidate.startsWith("@")) {
+    for (const prefix of bucket.pinnedPrefixes.keys()) {
+      if (candidate.startsWith(prefix)) return true;
+    }
+  }
+  return false;
+}
+function evictColdEntries(bucket, protectKey = void 0) {
+  if (bucket.entries.size <= MAX_ENTRIES_PER_SESSION) return;
+  for (const candidate of bucket.entries.keys()) {
+    if (bucket.entries.size <= MAX_ENTRIES_PER_SESSION) break;
+    if (candidate === protectKey || isPinnedEntry(bucket, candidate)) continue;
+    bucket.entries.delete(candidate);
+  }
 }
 function switchEpoch(bucket, nextEpoch, { keepVisible = false } = {}) {
   if (typeof nextEpoch !== "string" || nextEpoch === "") return true;
   if (bucket.epoch === nextEpoch) return true;
   if (bucket.retiredEpochs.has(nextEpoch)) return false;
-  if (bucket.epoch !== null) {
-    bucket.retiredEpochs.add(bucket.epoch);
-    if (bucket.retiredEpochs.size > MAX_RETIRED_EPOCHS) {
-      const oldest = bucket.retiredEpochs.values().next().value;
-      if (oldest !== void 0) bucket.retiredEpochs.delete(oldest);
-    }
+  if (bucket.epoch === null) {
+    bucket.epoch = nextEpoch;
+    return true;
+  }
+  bucket.retiredEpochs.add(bucket.epoch);
+  if (bucket.retiredEpochs.size > MAX_RETIRED_EPOCHS) {
+    const oldest = bucket.retiredEpochs.values().next().value;
+    if (oldest !== void 0) bucket.retiredEpochs.delete(oldest);
   }
   bucket.epoch = nextEpoch;
   if (keepVisible) {
@@ -57586,6 +57624,7 @@ function switchEpoch(bucket, nextEpoch, { keepVisible = false } = {}) {
     for (const prefix of bucket.prefixes.keys()) bucket.prefixes.set(prefix, { rev: -1 });
     bucket.failed.clear();
     bucket.doneTokens.clear();
+    clearRetryTimer(bucket);
   } else {
     clearBucketData(bucket);
   }
@@ -57596,22 +57635,25 @@ function setEntry2(bucket, key, value, rev) {
   if (existing !== void 0 && rev < existing.rev) return;
   bucket.entries.delete(key);
   bucket.entries.set(key, { value, rev });
-  if (bucket.entries.size > MAX_ENTRIES_PER_SESSION) {
-    const oldest = bucket.entries.keys().next().value;
-    if (oldest !== void 0 && oldest !== key) bucket.entries.delete(oldest);
-  }
+  evictColdEntries(bucket, key);
 }
 function setPrefix(bucket, prefix, rev) {
   const existing = bucket.prefixes.get(prefix);
   if (existing !== void 0 && rev < existing.rev) return;
   bucket.prefixes.set(prefix, { rev });
 }
-function noteDoneToken(bucket, token) {
-  bucket.doneTokens.add(token);
-  if (bucket.doneTokens.size > MAX_TOKENS_PER_SESSION) {
-    const oldest = bucket.doneTokens.values().next().value;
-    if (oldest !== void 0) bucket.doneTokens.delete(oldest);
+function evictColdDoneTokens(bucket, protectToken = void 0) {
+  if (bucket.doneTokens.size <= MAX_TOKENS_PER_SESSION) return;
+  for (const candidate of bucket.doneTokens) {
+    if (bucket.doneTokens.size <= MAX_TOKENS_PER_SESSION) break;
+    if (candidate === protectToken || (bucket.pinnedDoneTokens.get(candidate) ?? 0) > 0) continue;
+    bucket.doneTokens.delete(candidate);
   }
+}
+function noteDoneToken(bucket, token) {
+  bucket.doneTokens.delete(token);
+  bucket.doneTokens.add(token);
+  evictColdDoneTokens(bucket, token);
 }
 function isFailedSuppressed(bucket, token, hostEpoch, hostSeq) {
   const record = bucket?.failed.get(token);
@@ -57634,6 +57676,14 @@ function decInFlight(bucket, token) {
 function notify2(bucket) {
   bucket.gen += 1;
   for (const listener of Array.from(bucket.listeners)) listener();
+}
+function scheduleRetryNotify(sessionId, bucket, delayMs) {
+  if (bucket.retryTimer !== null || bucket.listeners.size === 0) return;
+  bucket.retryTimer = setTimeout(() => {
+    bucket.retryTimer = null;
+    if (sessions2.get(sessionId) === bucket && bucket.listeners.size > 0) notify2(bucket);
+  }, delayMs);
+  bucket.retryTimer.unref?.();
 }
 function scheduleFetch(sessionId, fetcher, { keys = [], prefixes = [], doneToken = "" }, { epoch: hostEpoch, seq: hostSeq }) {
   if (keys.length === 0 && prefixes.length === 0) return;
@@ -57667,7 +57717,8 @@ function scheduleFetch(sessionId, fetcher, { keys = [], prefixes = [], doneToken
         }
         request2.then((result) => {
           const serverEpoch = typeof result?.epoch === "string" ? result.epoch : "";
-          if (!switchEpoch(bucket, serverEpoch)) return;
+          if (!switchEpoch(bucket, serverEpoch, { keepVisible: true })) return;
+          for (const token of dispatchedDoneTokens) noteDoneToken(bucket, token);
           const serverRev = Number.isInteger(result?.rev) && result.rev >= 0 ? result.rev : 0;
           if (serverRev > bucket.rev) bucket.rev = serverRev;
           const records = result?.entries !== null && typeof result?.entries === "object" && !Array.isArray(result.entries) ? result.entries : {};
@@ -57694,6 +57745,7 @@ function scheduleFetch(sessionId, fetcher, { keys = [], prefixes = [], doneToken
             bucket.failed.set(token, { epoch: pending.hostEpoch, rev: pending.hostSeq, retryAfter });
           }
           for (const token of dispatchedDoneTokens) bucket.doneTokens.delete(token);
+          scheduleRetryNotify(sessionId, bucket, FAILED_RETRY_COOLDOWN_MS);
         }).finally(() => {
           for (const token of tokens) decInFlight(bucket, token);
           notify2(bucket);
@@ -57755,6 +57807,7 @@ function collectSavedFromBucket(bucket, query, inline) {
   return out;
 }
 function resetResolvedViewsCache() {
+  for (const bucket of sessions2.values()) clearRetryTimer(bucket);
   sessions2.clear();
 }
 function useResolvedViews({ sessionId, query, roster, actions, done, refreshKey = "" }) {
@@ -57773,12 +57826,13 @@ function useResolvedViews({ sessionId, query, roster, actions, done, refreshKey 
   const epochChanged = parsedRev.epoch !== "" && !hostRetired && bucket !== void 0 && bucket.epoch !== null && bucket.epoch !== parsedRev.epoch;
   const hostEpoch = hostRetired ? bucket?.epoch ?? "" : parsedRev.epoch;
   const hostSeq = hostRetired ? 0 : parsedRev.seq;
-  const activeSessionCleared = enabled && !archived && roster?.ready === true && parsedRev.epoch === "" && parsedRev.seq === 0 && bucket !== void 0 && bucket.rev > 0;
+  const activeSessionCleared = enabled && !archived && roster?.ready === true && parsedRev.epoch === "" && parsedRev.seq === 0 && bucket?.sawHostRev === true && bucket.rev > 0;
   const missingKeys = [];
   const missingPrefixes = [];
   let anyInFlight = false;
   let hasExisting = false;
   let anyFailedSuppressed = false;
+  let hasStaleEpochEntry = false;
   if (enabled) {
     for (const key of queryKeys) {
       if (inline !== void 0 && Object.hasOwn(inline, key)) {
@@ -57787,11 +57841,12 @@ function useResolvedViews({ sessionId, query, roster, actions, done, refreshKey 
       }
       const record = bucket?.entries.get(key);
       if (record !== void 0) hasExisting = true;
+      if (record !== void 0 && record.rev < 0) hasStaleEpochEntry = true;
       const inFlight = (bucket?.inFlight.get(key) ?? 0) > 0 || bucket?.pending?.keys.has(key) === true;
       if (inFlight) anyInFlight = true;
       const suppressed = !epochChanged && isFailedSuppressed(bucket, key, hostEpoch, hostSeq);
       if (suppressed) anyFailedSuppressed = true;
-      if (epochChanged || record === void 0 || record.rev < hostSeq) {
+      if (epochChanged || record === void 0 || record.rev < 0 || record.rev < hostSeq) {
         if (!inFlight && !suppressed) missingKeys.push(key);
       }
     }
@@ -57799,18 +57854,21 @@ function useResolvedViews({ sessionId, query, roster, actions, done, refreshKey 
       const token = `p:${prefix}`;
       const record = bucket?.prefixes.get(prefix);
       if (record !== void 0) hasExisting = true;
+      if (record !== void 0 && record.rev < 0) hasStaleEpochEntry = true;
       const inFlight = (bucket?.inFlight.get(token) ?? 0) > 0 || bucket?.pending?.prefixes.has(prefix) === true;
       if (inFlight) anyInFlight = true;
       const suppressed = !epochChanged && isFailedSuppressed(bucket, token, hostEpoch, hostSeq);
       if (suppressed) anyFailedSuppressed = true;
-      if (epochChanged || record === void 0 || record.rev < hostSeq) {
+      if (epochChanged || record === void 0 || record.rev < 0 || record.rev < hostSeq) {
         if (!inFlight && !suppressed) missingPrefixes.push(prefix);
       }
     }
   }
+  const missingKeysSig = missingKeys.join("\0");
+  const missingPrefixesSig = missingPrefixes.join("\0");
   const doneToken = enabled && done === true && refreshKey !== "" && (keysSig !== "" || prefixesSig !== "") ? `${keysSig}|${prefixesSig}::${refreshKey}` : "";
-  const needsDoneRefresh = doneToken !== "" && !anyFailedSuppressed && (epochChanged || bucket?.doneTokens.has(doneToken) !== true) && (inline === void 0 || !queryKeys.every((key) => Object.hasOwn(inline, key)));
-  const shouldFetch = enabled && ((hostSeq > 0 || archived || done === true || epochChanged) && (missingKeys.length > 0 || missingPrefixes.length > 0) || needsDoneRefresh);
+  const needsDoneRefresh = doneToken !== "" && !anyFailedSuppressed && (epochChanged || bucket?.doneTokens.has(doneToken) !== true) && (inline === void 0 || queryPrefixes.length > 0 || !queryKeys.every((key) => Object.hasOwn(inline, key)));
+  const shouldFetch = enabled && ((hostSeq > 0 || archived || done === true || epochChanged || hasStaleEpochEntry) && (missingKeys.length > 0 || missingPrefixes.length > 0) || needsDoneRefresh);
   (0, import_react31.useEffect)(() => {
     if (!enabled) return void 0;
     const target = getBucket(sessionId);
@@ -57818,20 +57876,49 @@ function useResolvedViews({ sessionId, query, roster, actions, done, refreshKey 
     target.listeners.add(onUpdate);
     return () => {
       target.listeners.delete(onUpdate);
+      if (target.listeners.size === 0) clearRetryTimer(target);
     };
   }, [enabled, sessionId]);
   (0, import_react31.useEffect)(() => {
+    if (!enabled || keysSig === "" && prefixesSig === "" && doneToken === "") return void 0;
+    const target = getBucket(sessionId);
+    const keys = keysSig === "" ? [] : keysSig.split("\0");
+    const prefixes = prefixesSig === "" ? [] : prefixesSig.split("\0");
+    for (const key of keys) target.pinnedKeys.set(key, (target.pinnedKeys.get(key) ?? 0) + 1);
+    for (const prefix of prefixes) target.pinnedPrefixes.set(prefix, (target.pinnedPrefixes.get(prefix) ?? 0) + 1);
+    if (doneToken !== "") target.pinnedDoneTokens.set(doneToken, (target.pinnedDoneTokens.get(doneToken) ?? 0) + 1);
+    return () => {
+      for (const key of keys) {
+        const next = (target.pinnedKeys.get(key) ?? 0) - 1;
+        if (next <= 0) target.pinnedKeys.delete(key);
+        else target.pinnedKeys.set(key, next);
+      }
+      for (const prefix of prefixes) {
+        const next = (target.pinnedPrefixes.get(prefix) ?? 0) - 1;
+        if (next <= 0) target.pinnedPrefixes.delete(prefix);
+        else target.pinnedPrefixes.set(prefix, next);
+      }
+      if (doneToken !== "") {
+        const next = (target.pinnedDoneTokens.get(doneToken) ?? 0) - 1;
+        if (next <= 0) target.pinnedDoneTokens.delete(doneToken);
+        else target.pinnedDoneTokens.set(doneToken, next);
+      }
+      evictColdEntries(target);
+      evictColdDoneTokens(target);
+    };
+  }, [enabled, sessionId, keysSig, prefixesSig, doneToken]);
+  (0, import_react31.useEffect)(() => {
     if (!enabled) return;
+    const target = getBucket(sessionId);
+    if (parsedRev.seq > 0 && !hostRetired) target.sawHostRev = true;
     if (activeSessionCleared) {
-      const target2 = getBucket(sessionId);
-      if (target2.rev > 0) {
-        clearBucketData(target2);
-        notify2(target2);
+      if (target.rev > 0) {
+        clearBucketData(target);
+        notify2(target);
       }
       return;
     }
     if (!shouldFetch) return;
-    const target = getBucket(sessionId);
     if (hostEpoch !== "" && !switchEpoch(target, hostEpoch, { keepVisible: true })) return;
     const keysToFetch = needsDoneRefresh ? queryKeys : missingKeys;
     const prefixesToFetch = needsDoneRefresh ? queryPrefixes : missingPrefixes;
@@ -57842,7 +57929,24 @@ function useResolvedViews({ sessionId, query, roster, actions, done, refreshKey 
       { keys: keysToFetch, prefixes: prefixesToFetch, doneToken: needsDoneRefresh ? doneToken : "" },
       { epoch: hostEpoch, seq: hostSeq }
     );
-  }, [enabled, activeSessionCleared, shouldFetch, sessionId, fetcher, keysSig, prefixesSig, hostEpoch, hostSeq, doneToken, epochChanged]);
+  }, [
+    enabled,
+    activeSessionCleared,
+    shouldFetch,
+    sessionId,
+    fetcher,
+    keysSig,
+    prefixesSig,
+    missingKeysSig,
+    missingPrefixesSig,
+    hostEpoch,
+    hostSeq,
+    hostRetired,
+    parsedRev.seq,
+    doneToken,
+    needsDoneRefresh,
+    epochChanged
+  ]);
   if (!enabled) return { saved: inline, loading: false };
   const saved = collectSavedFromBucket(bucket, { keys: queryKeys, prefixes: queryPrefixes }, inline);
   const waitingForInitial = !hasExisting && (hostSeq > 0 || archived || anyInFlight) && (anyInFlight || missingKeys.length > 0 || missingPrefixes.length > 0);

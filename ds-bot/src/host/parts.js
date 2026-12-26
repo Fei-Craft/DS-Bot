@@ -473,7 +473,7 @@ function isRefusedView(events, index) {
     if (event.type !== 'tool/result') continue
     const message = event.data?.message
     if ((message?.source?.callId ?? message?.toolCallId ?? event.data?.callId) === callId) {
-      const failed = message?.isError === true || message?.ok === false || event.data?.isError === true || event.data?.error !== undefined
+      const failed = message?.isError === true || message?.ok === false || event.data?.isError === true || (event.data?.error !== undefined && event.data?.error !== null)
       return isRefusedViewResult(textOf(message?.content), failed)
     }
   }

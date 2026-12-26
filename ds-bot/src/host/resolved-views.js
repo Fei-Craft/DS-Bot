@@ -64,6 +64,8 @@ export function install(rt) {
   const present = new Set()
   /** @type {Set<string>} Tombstones for sessions whose unlink failed, preventing disk resurrection until overwritten. */
   const failedDeletes = new Set()
+  /** @type {Set<string>} Sessions whose last disk read hit a non-ENOENT I/O error; guards against clobbering disk history. */
+  const readErrors = new Set()
   /** @type {Map<string, Promise<Record<string, any> | undefined>>} */
   const inFlightReads = new Map()
   /** @type {Map<string, Promise<unknown>>} */
@@ -138,6 +140,12 @@ export function install(rt) {
     return next
   }
 
+  const drainPendingOps = async () => {
+    while (pendingOps.size > 0) {
+      await Promise.allSettled(pendingOps.values())
+    }
+  }
+
   const bumpRev = (sid) => {
     const next = (revSeq.get(sid) ?? 0) + 1
     revSeq.set(sid, next)
@@ -197,19 +205,30 @@ export function install(rt) {
     }
   }
 
+  // Distinguishes:
+  // - 'ok': valid JSON map read from disk
+  // - 'missing': file does not exist (ENOENT)
+  // - 'corrupt': file exists but is invalid JSON (degrades to empty per storage-manifest)
+  // - 'error': transient/OS I/O error (EACCES/EBUSY/EMFILE/EIO); must NOT poison cache or allow overwriting disk history
   async function readFromDisk(sid) {
-    if (dir === undefined) return { data: null, stamp: 'missing' }
+    if (dir === undefined) return { status: 'missing', data: null, stamp: 'missing' }
     const file = join(dir, resolvedViewsFile(sid))
     let handle
     try {
       handle = await open(file, 'r')
       const info = await handle.stat()
+      const stamp = stampOf(info)
       const text = await handle.readFile('utf8')
-      return { data: sanitizeMap(JSON.parse(text)) ?? null, stamp: stampOf(info) }
+      try {
+        return { status: 'ok', data: sanitizeMap(JSON.parse(text)) ?? null, stamp }
+      } catch (parseError) {
+        warn?.('ds-bot: resolved views for %s contained corrupt JSON: %s', sid, parseError?.message ?? parseError)
+        return { status: 'corrupt', data: null, stamp }
+      }
     } catch (error) {
-      if (error?.code === 'ENOENT') return { data: null, stamp: 'missing' }
+      if (error?.code === 'ENOENT') return { status: 'missing', data: null, stamp: 'missing' }
       warn?.('ds-bot: resolved views for %s could not be read: %s', sid, error?.code ?? error)
-      return { data: null, stamp: null }
+      return { status: 'error', data: null, stamp: null }
     } finally {
       await handle?.close().catch(() => {})
     }
@@ -217,13 +236,14 @@ export function install(rt) {
 
   // Loads one session's resolved views from disk on demand (coalescing concurrent reads).
   // Awaits any queued writes/deletes for `sid` before reading disk so stale/deleted files
-  // cannot resurrect, and revalidates disk stamps when running as a read-only secondary host.
+  // cannot resurrect, preserves valid cache on transient I/O errors, and revalidates disk
+  // stamps when running as a read-only secondary host.
   async function loadResolvedViews(sessionId) {
     const sid = sessionIdOf(sessionId)
     if (sid === undefined) return undefined
     if (failedDeletes.has(sid)) return inlineOf(sid)
     const isReadOnly = rt.readOnly?.() !== undefined
-    if (!isReadOnly && cache.has(sid)) {
+    if (!isReadOnly && cache.has(sid) && !readErrors.has(sid)) {
       touchCache(sid, cache.get(sid))
       return resolvedViewsOf(sid)
     }
@@ -236,27 +256,35 @@ export function install(rt) {
       if (stopped) return resolvedViewsOf(sid)
       if (failedDeletes.has(sid)) return inlineOf(sid)
       const readOnlyNow = rt.readOnly?.() !== undefined
-      if (!readOnlyNow && cache.has(sid)) {
+      if (!readOnlyNow && cache.has(sid) && !readErrors.has(sid)) {
         touchCache(sid, cache.get(sid))
         return resolvedViewsOf(sid)
       }
       const seqAtStart = opSeq.get(sid) ?? 0
-      if (readOnlyNow && cache.has(sid)) {
+      if (readOnlyNow && cache.has(sid) && !readErrors.has(sid)) {
         const currentStamp = await statDisk(sid)
         if (currentStamp !== null && currentStamp === diskStamps.get(sid)) {
           touchCache(sid, cache.get(sid))
           return resolvedViewsOf(sid)
         }
       }
-      const { data: disk, stamp } = await readFromDisk(sid)
+      const { status, data: disk, stamp } = await readFromDisk(sid)
+      if (status === 'error') {
+        if (!stopped && (opSeq.get(sid) ?? 0) === seqAtStart) readErrors.add(sid)
+        return resolvedViewsOf(sid)
+      }
       if (!stopped && !failedDeletes.has(sid) && (opSeq.get(sid) ?? 0) === seqAtStart) {
+        const recoveringFromError = readErrors.delete(sid)
         const hadPrev = cache.has(sid)
         const prev = cache.get(sid)
         const prevNorm = isPlainObject(prev) ? prev : null
-        const changed = hadPrev && JSON.stringify(prevNorm) !== JSON.stringify(disk)
-        touchCache(sid, disk)
+        const effective = recoveringFromError && !readOnlyNow && prevNorm !== null && disk !== null
+          ? { ...disk, ...prevNorm }
+          : (recoveringFromError && !readOnlyNow && prevNorm !== null && disk === null ? prevNorm : disk)
+        const changed = hadPrev && JSON.stringify(prevNorm) !== JSON.stringify(effective)
+        touchCache(sid, effective)
         if (stamp !== null) diskStamps.set(sid, stamp)
-        if (disk !== null) {
+        if (effective !== null) {
           present.add(sid)
           if (readOnlyNow && changed) {
             bumpRev(sid)
@@ -307,8 +335,7 @@ export function install(rt) {
       await mkdir(dir, { recursive: true })
       check()
       await writeFile(temp, JSON.stringify(data), { encoding: 'utf8', flush: true })
-      check()
-      await replaceFile(temp, target)
+      await replaceFile(temp, target, check)
       return { saved: true, stamp: await statDisk(sid) }
     } catch (error) {
       await unlink(temp).catch(() => {})
@@ -318,7 +345,8 @@ export function install(rt) {
 
   // Updates one session's resolved views in memory, bumps its monotonic live revision,
   // and persists atomically to `<home>/resolved-views/<safe-session>.json` without
-  // bloating `state.json`.
+  // bloating `state.json`. If a prior disk read hit a transient I/O error, retries reading
+  // disk inside the serialized queue before persisting so historical snapshots are never clobbered.
   function setResolvedViews(sessionId, next) {
     const sid = sessionIdOf(sessionId)
     if (sid === undefined) return Promise.resolve(false)
@@ -326,6 +354,7 @@ export function install(rt) {
     const seq = (opSeq.get(sid) ?? 0) + 1
     opSeq.set(sid, seq)
     failedDeletes.delete(sid)
+    const hadReadError = readErrors.has(sid)
     touchCache(sid, clean)
     if (clean === null) present.delete(sid)
     else present.add(sid)
@@ -339,7 +368,23 @@ export function install(rt) {
     return queueOp(sid, async () => {
       if (stopped || rt.readOnly?.() !== undefined) return false
       try {
-        const result = await persistFile(sid, clean, lease)
+        let toWrite = clean
+        if (hadReadError || readErrors.has(sid)) {
+          const existing = await readFromDisk(sid)
+          if (existing.status === 'error') {
+            warn?.('ds-bot: skipped overwriting resolved views for %s because existing disk snapshot is unreadable', sid)
+            return false
+          }
+          readErrors.delete(sid)
+          if (existing.status === 'ok' && existing.data !== null) {
+            toWrite = clean === null ? existing.data : { ...existing.data, ...clean }
+            if ((opSeq.get(sid) ?? 0) === seq) {
+              touchCache(sid, toWrite)
+              present.add(sid)
+            }
+          }
+        }
+        const result = await persistFile(sid, toWrite, lease)
         if ((opSeq.get(sid) ?? 0) === seq && result.stamp !== null) diskStamps.set(sid, result.stamp)
         return result.saved
       } catch (error) {
@@ -362,6 +407,7 @@ export function install(rt) {
       opSeq.set(sid, seq)
       seqBySid.set(sid, seq)
       const had = hasStored(sid)
+      readErrors.delete(sid)
       // Keep a negative cache entry (rather than deleting the key) so concurrent reads
       // see empty state immediately while the disk unlink is pending.
       touchCache(sid, null)
@@ -417,15 +463,20 @@ export function install(rt) {
           return
         }
         const seqAtStart = opSeq.get(sid) ?? 0
-        const { data: existing } = await readFromDisk(sid)
+        const existingRes = await readFromDisk(sid)
+        if (existingRes.status === 'error') {
+          readErrors.add(sid)
+          return
+        }
         if (stopped || rt.readOnly?.() !== undefined || (opSeq.get(sid) ?? 0) !== seqAtStart
           || !isPlainObject(state.resolvedViews) || !Object.hasOwn(state.resolvedViews, sid)) return
         // Disk entries written by newer versions win over stale legacy state.json keys.
-        const merged = existing === null ? legacy : { ...legacy, ...existing }
+        const merged = existingRes.data === null ? legacy : { ...legacy, ...existingRes.data }
         try {
           const result = await persistFile(sid, merged, lease)
           if ((opSeq.get(sid) ?? 0) !== seqAtStart) return
           failedDeletes.delete(sid)
+          readErrors.delete(sid)
           touchCache(sid, merged)
           if (result.stamp !== null) diskStamps.set(sid, result.stamp)
           present.add(sid)
@@ -513,9 +564,7 @@ export function install(rt) {
   const offRefresh = rt.onRefresh?.(async () => {
     // Wait for any in-flight writes/deletes to settle before re-reading from disk so
     // an older disk image never overwrites a freshly queued in-memory update.
-    while (pendingOps.size > 0) {
-      await Promise.allSettled(pendingOps.values())
-    }
+    await drainPendingOps()
     if (stopped) return
     const prevCache = new Map(cache)
     const seqSnapshot = new Map(opSeq)
@@ -531,6 +580,8 @@ export function install(rt) {
   const offForgotten = rt.onSessionForgotten?.((sid) => {
     void deleteResolvedViews([sid])
   })
+  // Drain any in-flight file renames/unlinks before `store.js` releases `state.lock`.
+  rt.onBeforeLockRelease?.(() => drainPendingOps())
 
   ctx.effect(() => () => {
     stopped = true

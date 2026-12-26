@@ -27,6 +27,13 @@ function parseRev(raw) {
   return { epoch: '', seq: 0 }
 }
 
+function clearRetryTimer(bucket) {
+  if (bucket.retryTimer !== null) {
+    clearTimeout(bucket.retryTimer)
+    bucket.retryTimer = null
+  }
+}
+
 function getBucket(sessionId) {
   let bucket = sessions.get(sessionId)
   if (bucket !== undefined) {
@@ -38,11 +45,16 @@ function getBucket(sessionId) {
     epoch: null,                // string | null (current host boot epoch)
     retiredEpochs: new Set(),   // previous host epochs whose late responses/polls are ignored
     rev: 0,                     // highest seq seen within current epoch
+    sawHostRev: false,          // true only once roster.resolvedViewsRev actually advertised this session
     entries: new Map(),         // key -> { value: object | null, rev: number }
     prefixes: new Map(),        // prefix -> { rev: number }
+    pinnedKeys: new Map(),      // key -> mounted WidgetCell refcount (never evicted while > 0)
+    pinnedPrefixes: new Map(),  // prefix -> mounted WidgetCell refcount (protects matched keys)
+    pinnedDoneTokens: new Map(), // doneToken -> mounted WidgetCell refcount (never evicted while > 0)
     failed: new Map(),          // token -> { epoch: string, rev: number, retryAfter: number }
+    retryTimer: null,           // coalesced timer to wake listeners once failure cooldown elapses
     inFlight: new Map(),        // token -> active batch count
-    pending: null,              // { keys, prefixes, doneTokens, fetcher, hostEpoch, hostRev }
+    pending: null,              // { keys, prefixes, doneTokens, fetcher, hostEpoch, hostSeq }
     doneTokens: new Set(),
     listeners: new Set(),
     gen: 0,
@@ -52,6 +64,7 @@ function getBucket(sessionId) {
     for (const [key, item] of sessions) {
       if (sessions.size <= MAX_SESSIONS) break
       if (key === sessionId || item.listeners.size > 0 || item.inFlight.size > 0 || item.pending !== null) continue
+      clearRetryTimer(item)
       sessions.delete(key)
     }
   }
@@ -60,27 +73,50 @@ function getBucket(sessionId) {
 
 function clearBucketData(bucket) {
   bucket.rev = 0
+  bucket.sawHostRev = false
   bucket.entries.clear()
   bucket.prefixes.clear()
   bucket.failed.clear()
   bucket.doneTokens.clear()
+  clearRetryTimer(bucket)
+}
+
+function isPinnedEntry(bucket, candidate) {
+  if ((bucket.pinnedKeys.get(candidate) ?? 0) > 0) return true
+  if (bucket.pinnedPrefixes.size > 0 && !candidate.startsWith('@')) {
+    for (const prefix of bucket.pinnedPrefixes.keys()) {
+      if (candidate.startsWith(prefix)) return true
+    }
+  }
+  return false
+}
+
+function evictColdEntries(bucket, protectKey = undefined) {
+  if (bucket.entries.size <= MAX_ENTRIES_PER_SESSION) return
+  for (const candidate of bucket.entries.keys()) {
+    if (bucket.entries.size <= MAX_ENTRIES_PER_SESSION) break
+    if (candidate === protectKey || isPinnedEntry(bucket, candidate)) continue
+    bucket.entries.delete(candidate)
+  }
 }
 
 // Transitions a bucket to a new host boot epoch, retiring the old epoch so late
 // in-flight responses or not-yet-polled state frames from the old boot cannot win.
-// With `keepVisible: true` (used while refetching after a host restart), existing
-// entries stay readable at rev -1 so mounted cards do not blank out before the fresh
-// response arrives. Returns false when `nextEpoch` is already retired.
+// Initial `null -> epoch` assignment only binds the epoch without wiping entries or
+// doneTokens. With `keepVisible: true`, existing entries remain readable at rev -1
+// so mounted cards do not blank out or flash duplicates before fresh values arrive.
 function switchEpoch(bucket, nextEpoch, { keepVisible = false } = {}) {
   if (typeof nextEpoch !== 'string' || nextEpoch === '') return true
   if (bucket.epoch === nextEpoch) return true
   if (bucket.retiredEpochs.has(nextEpoch)) return false
-  if (bucket.epoch !== null) {
-    bucket.retiredEpochs.add(bucket.epoch)
-    if (bucket.retiredEpochs.size > MAX_RETIRED_EPOCHS) {
-      const oldest = bucket.retiredEpochs.values().next().value
-      if (oldest !== undefined) bucket.retiredEpochs.delete(oldest)
-    }
+  if (bucket.epoch === null) {
+    bucket.epoch = nextEpoch
+    return true
+  }
+  bucket.retiredEpochs.add(bucket.epoch)
+  if (bucket.retiredEpochs.size > MAX_RETIRED_EPOCHS) {
+    const oldest = bucket.retiredEpochs.values().next().value
+    if (oldest !== undefined) bucket.retiredEpochs.delete(oldest)
   }
   bucket.epoch = nextEpoch
   if (keepVisible) {
@@ -89,6 +125,7 @@ function switchEpoch(bucket, nextEpoch, { keepVisible = false } = {}) {
     for (const prefix of bucket.prefixes.keys()) bucket.prefixes.set(prefix, { rev: -1 })
     bucket.failed.clear()
     bucket.doneTokens.clear()
+    clearRetryTimer(bucket)
   } else {
     clearBucketData(bucket)
   }
@@ -100,10 +137,7 @@ function setEntry(bucket, key, value, rev) {
   if (existing !== undefined && rev < existing.rev) return
   bucket.entries.delete(key)
   bucket.entries.set(key, { value, rev })
-  if (bucket.entries.size > MAX_ENTRIES_PER_SESSION) {
-    const oldest = bucket.entries.keys().next().value
-    if (oldest !== undefined && oldest !== key) bucket.entries.delete(oldest)
-  }
+  evictColdEntries(bucket, key)
 }
 
 function setPrefix(bucket, prefix, rev) {
@@ -112,12 +146,19 @@ function setPrefix(bucket, prefix, rev) {
   bucket.prefixes.set(prefix, { rev })
 }
 
-function noteDoneToken(bucket, token) {
-  bucket.doneTokens.add(token)
-  if (bucket.doneTokens.size > MAX_TOKENS_PER_SESSION) {
-    const oldest = bucket.doneTokens.values().next().value
-    if (oldest !== undefined) bucket.doneTokens.delete(oldest)
+function evictColdDoneTokens(bucket, protectToken = undefined) {
+  if (bucket.doneTokens.size <= MAX_TOKENS_PER_SESSION) return
+  for (const candidate of bucket.doneTokens) {
+    if (bucket.doneTokens.size <= MAX_TOKENS_PER_SESSION) break
+    if (candidate === protectToken || (bucket.pinnedDoneTokens.get(candidate) ?? 0) > 0) continue
+    bucket.doneTokens.delete(candidate)
   }
+}
+
+function noteDoneToken(bucket, token) {
+  bucket.doneTokens.delete(token)
+  bucket.doneTokens.add(token)
+  evictColdDoneTokens(bucket, token)
 }
 
 function isFailedSuppressed(bucket, token, hostEpoch, hostSeq) {
@@ -144,6 +185,15 @@ function decInFlight(bucket, token) {
 function notify(bucket) {
   bucket.gen += 1
   for (const listener of Array.from(bucket.listeners)) listener()
+}
+
+function scheduleRetryNotify(sessionId, bucket, delayMs) {
+  if (bucket.retryTimer !== null || bucket.listeners.size === 0) return
+  bucket.retryTimer = setTimeout(() => {
+    bucket.retryTimer = null
+    if (sessions.get(sessionId) === bucket && bucket.listeners.size > 0) notify(bucket)
+  }, delayMs)
+  bucket.retryTimer.unref?.()
 }
 
 function scheduleFetch(sessionId, fetcher, { keys = [], prefixes = [], doneToken = '' }, { epoch: hostEpoch, seq: hostSeq }) {
@@ -181,7 +231,9 @@ function scheduleFetch(sessionId, fetcher, { keys = [], prefixes = [], doneToken
         request
           .then((result) => {
             const serverEpoch = typeof result?.epoch === 'string' ? result.epoch : ''
-            if (!switchEpoch(bucket, serverEpoch)) return
+            if (!switchEpoch(bucket, serverEpoch, { keepVisible: true })) return
+            // Re-record doneTokens that just succeeded under `serverEpoch` (in case switchEpoch cleared old-epoch tokens).
+            for (const token of dispatchedDoneTokens) noteDoneToken(bucket, token)
             const serverRev = Number.isInteger(result?.rev) && result.rev >= 0 ? result.rev : 0
             if (serverRev > bucket.rev) bucket.rev = serverRev
             const records = result?.entries !== null && typeof result?.entries === 'object' && !Array.isArray(result.entries)
@@ -211,8 +263,10 @@ function scheduleFetch(sessionId, fetcher, { keys = [], prefixes = [], doneToken
             for (const token of tokens) {
               bucket.failed.set(token, { epoch: pending.hostEpoch, rev: pending.hostSeq, retryAfter })
             }
-            // Allow the settled-call refresh to retry once the failure cooldown elapses.
+            // Allow the settled-call refresh to retry once the failure cooldown elapses,
+            // and schedule a coalesced timer so idle/archived views recover automatically.
             for (const token of dispatchedDoneTokens) bucket.doneTokens.delete(token)
+            scheduleRetryNotify(sessionId, bucket, FAILED_RETRY_COOLDOWN_MS)
           })
           .finally(() => {
             for (const token of tokens) decInFlight(bucket, token)
@@ -278,6 +332,7 @@ function collectSavedFromBucket(bucket, query, inline) {
 }
 
 export function resetResolvedViewsCache() {
+  for (const bucket of sessions.values()) clearRetryTimer(bucket)
   sessions.clear()
 }
 
@@ -301,13 +356,19 @@ export function useResolvedViews({ sessionId, query, roster, actions, done, refr
   const epochChanged = parsedRev.epoch !== '' && !hostRetired && bucket !== undefined && bucket.epoch !== null && bucket.epoch !== parsedRev.epoch
   const hostEpoch = hostRetired ? (bucket?.epoch ?? '') : parsedRev.epoch
   const hostSeq = hostRetired ? 0 : parsedRev.seq
-  const activeSessionCleared = enabled && !archived && roster?.ready === true && parsedRev.epoch === '' && parsedRev.seq === 0 && bucket !== undefined && bucket.rev > 0
+  // Only treat an empty resolvedViewsRev on an active session as a host-side clear if
+  // `/api/bot/state` had previously advertised a non-empty rev for this session — never
+  // when a live `needsDoneRefresh` RPC landed ahead of the first state poll.
+  const activeSessionCleared = enabled && !archived && roster?.ready === true
+    && parsedRev.epoch === '' && parsedRev.seq === 0
+    && bucket?.sawHostRev === true && bucket.rev > 0
 
   const missingKeys = []
   const missingPrefixes = []
   let anyInFlight = false
   let hasExisting = false
   let anyFailedSuppressed = false
+  let hasStaleEpochEntry = false
 
   if (enabled) {
     for (const key of queryKeys) {
@@ -317,11 +378,12 @@ export function useResolvedViews({ sessionId, query, roster, actions, done, refr
       }
       const record = bucket?.entries.get(key)
       if (record !== undefined) hasExisting = true
+      if (record !== undefined && record.rev < 0) hasStaleEpochEntry = true
       const inFlight = (bucket?.inFlight.get(key) ?? 0) > 0 || bucket?.pending?.keys.has(key) === true
       if (inFlight) anyInFlight = true
       const suppressed = !epochChanged && isFailedSuppressed(bucket, key, hostEpoch, hostSeq)
       if (suppressed) anyFailedSuppressed = true
-      if (epochChanged || record === undefined || record.rev < hostSeq) {
+      if (epochChanged || record === undefined || record.rev < 0 || record.rev < hostSeq) {
         if (!inFlight && !suppressed) missingKeys.push(key)
       }
     }
@@ -329,15 +391,19 @@ export function useResolvedViews({ sessionId, query, roster, actions, done, refr
       const token = `p:${prefix}`
       const record = bucket?.prefixes.get(prefix)
       if (record !== undefined) hasExisting = true
+      if (record !== undefined && record.rev < 0) hasStaleEpochEntry = true
       const inFlight = (bucket?.inFlight.get(token) ?? 0) > 0 || bucket?.pending?.prefixes.has(prefix) === true
       if (inFlight) anyInFlight = true
       const suppressed = !epochChanged && isFailedSuppressed(bucket, token, hostEpoch, hostSeq)
       if (suppressed) anyFailedSuppressed = true
-      if (epochChanged || record === undefined || record.rev < hostSeq) {
+      if (epochChanged || record === undefined || record.rev < 0 || record.rev < hostSeq) {
         if (!inFlight && !suppressed) missingPrefixes.push(prefix)
       }
     }
   }
+
+  const missingKeysSig = missingKeys.join('\0')
+  const missingPrefixesSig = missingPrefixes.join('\0')
 
   // A settled named/patch call may arrive over the live session stream before the next
   // `/api/bot/state` poll delivers the bumped `resolvedViewsRev`. Trigger a single refresh
@@ -347,9 +413,10 @@ export function useResolvedViews({ sessionId, query, roster, actions, done, refr
     : ''
   const needsDoneRefresh = doneToken !== '' && !anyFailedSuppressed
     && (epochChanged || bucket?.doneTokens.has(doneToken) !== true)
-    && (inline === undefined || !queryKeys.every(key => Object.hasOwn(inline, key)))
+    && (inline === undefined || queryPrefixes.length > 0 || !queryKeys.every(key => Object.hasOwn(inline, key)))
   const shouldFetch = enabled && (
-    ((hostSeq > 0 || archived || done === true || epochChanged) && (missingKeys.length > 0 || missingPrefixes.length > 0))
+    ((hostSeq > 0 || archived || done === true || epochChanged || hasStaleEpochEntry)
+      && (missingKeys.length > 0 || missingPrefixes.length > 0))
     || needsDoneRefresh
   )
 
@@ -358,13 +425,48 @@ export function useResolvedViews({ sessionId, query, roster, actions, done, refr
     const target = getBucket(sessionId)
     const onUpdate = () => setTick(value => value + 1)
     target.listeners.add(onUpdate)
-    return () => { target.listeners.delete(onUpdate) }
+    return () => {
+      target.listeners.delete(onUpdate)
+      if (target.listeners.size === 0) clearRetryTimer(target)
+    }
   }, [enabled, sessionId])
+
+  // Pin active query keys, prefixes, and doneTokens while this cell is mounted so LRU
+  // eviction only drops cold off-screen entries and never causes a fetch/eviction loop on chats with >256 cards.
+  useEffect(() => {
+    if (!enabled || (keysSig === '' && prefixesSig === '' && doneToken === '')) return undefined
+    const target = getBucket(sessionId)
+    const keys = keysSig === '' ? [] : keysSig.split('\0')
+    const prefixes = prefixesSig === '' ? [] : prefixesSig.split('\0')
+    for (const key of keys) target.pinnedKeys.set(key, (target.pinnedKeys.get(key) ?? 0) + 1)
+    for (const prefix of prefixes) target.pinnedPrefixes.set(prefix, (target.pinnedPrefixes.get(prefix) ?? 0) + 1)
+    if (doneToken !== '') target.pinnedDoneTokens.set(doneToken, (target.pinnedDoneTokens.get(doneToken) ?? 0) + 1)
+    return () => {
+      for (const key of keys) {
+        const next = (target.pinnedKeys.get(key) ?? 0) - 1
+        if (next <= 0) target.pinnedKeys.delete(key)
+        else target.pinnedKeys.set(key, next)
+      }
+      for (const prefix of prefixes) {
+        const next = (target.pinnedPrefixes.get(prefix) ?? 0) - 1
+        if (next <= 0) target.pinnedPrefixes.delete(prefix)
+        else target.pinnedPrefixes.set(prefix, next)
+      }
+      if (doneToken !== '') {
+        const next = (target.pinnedDoneTokens.get(doneToken) ?? 0) - 1
+        if (next <= 0) target.pinnedDoneTokens.delete(doneToken)
+        else target.pinnedDoneTokens.set(doneToken, next)
+      }
+      evictColdEntries(target)
+      evictColdDoneTokens(target)
+    }
+  }, [enabled, sessionId, keysSig, prefixesSig, doneToken])
 
   useEffect(() => {
     if (!enabled) return
+    const target = getBucket(sessionId)
+    if (parsedRev.seq > 0 && !hostRetired) target.sawHostRev = true
     if (activeSessionCleared) {
-      const target = getBucket(sessionId)
       if (target.rev > 0) {
         clearBucketData(target)
         notify(target)
@@ -372,7 +474,6 @@ export function useResolvedViews({ sessionId, query, roster, actions, done, refr
       return
     }
     if (!shouldFetch) return
-    const target = getBucket(sessionId)
     if (hostEpoch !== '' && !switchEpoch(target, hostEpoch, { keepVisible: true })) return
     const keysToFetch = needsDoneRefresh ? queryKeys : missingKeys
     const prefixesToFetch = needsDoneRefresh ? queryPrefixes : missingPrefixes
@@ -383,7 +484,11 @@ export function useResolvedViews({ sessionId, query, roster, actions, done, refr
       { keys: keysToFetch, prefixes: prefixesToFetch, doneToken: needsDoneRefresh ? doneToken : '' },
       { epoch: hostEpoch, seq: hostSeq },
     )
-  }, [enabled, activeSessionCleared, shouldFetch, sessionId, fetcher, keysSig, prefixesSig, hostEpoch, hostSeq, doneToken, epochChanged])
+  }, [
+    enabled, activeSessionCleared, shouldFetch, sessionId, fetcher,
+    keysSig, prefixesSig, missingKeysSig, missingPrefixesSig,
+    hostEpoch, hostSeq, hostRetired, parsedRev.seq, doneToken, needsDoneRefresh, epochChanged,
+  ])
 
   if (!enabled) return { saved: inline, loading: false }
 

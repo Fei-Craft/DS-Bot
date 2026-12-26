@@ -721,6 +721,41 @@ test('read-only secondary host revalidates resolved-views disk stamps and concur
   const [, loadedDuringDelete] = await Promise.all([delPromise, concurrentLoad])
   assert.equal(loadedDuringDelete, undefined, 'loadResolvedViews during deleteResolvedViews never resurrects deleted data')
   assert.equal(existsSync(rvFile), false, 'deleted resolved-views file is removed from disk')
+
+  // Part C: Transient non-ENOENT read error (e.g. EISDIR) must neither poison cache as null nor overwrite disk history.
+  await writer.ctx.dispose()
+  const errHome = mkdtempSync(join(tmpdir(), 'dsb-resolved-views-ioerr-'))
+  t.after(() => rmSync(errHome, { recursive: true, force: true }))
+  writeFileSync(join(errHome, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['b1'],
+    revision: 1,
+    bots: { b1: { id: 'b1', name: 'Chief', sessionId: 's1', createdAt: 1 } },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+  const errRvDir = join(errHome, 'resolved-views')
+  const errRvFile = join(errRvDir, resolvedViewsFile('s1'))
+  // Put a directory at the target file path so open/readFile fails with EISDIR (even as root).
+  mkdirSync(errRvFile, { recursive: true })
+  const errCtx = fakeContext()
+  errCtx.workspaceRegistry = { get: () => undefined, list: () => [], archiveSession: async () => {} }
+  const errRt = createRuntime(errCtx, { home: errHome, github: false })
+  t.after(async () => { await errCtx.dispose() })
+  await errRt.load()
+  // loadResolvedViews hit EISDIR -> must refuse to clobber disk while unreadable.
+  const writeDuringErr = await errRt.setResolvedViews('s1', { '@2:new': { callId: 'n1', base: 0, step: 1, revision: 1, title: '', view: metric(22), interactive: false } })
+  assert.equal(writeDuringErr, false, 'setResolvedViews refuses to overwrite disk while prior read error persists')
+  // Once the transient I/O obstacle clears and real history is readable, next write merges rather than wiping history.
+  rmSync(errRvFile, { recursive: true, force: true })
+  writeFileSync(errRvFile, JSON.stringify({ '@1:old': { callId: 'o1', base: 0, step: 1, revision: 1, title: '', view: metric(11), interactive: false } }))
+  const writeAfterRecover = await errRt.setResolvedViews('s1', { '@2:new': { callId: 'n1', base: 0, step: 1, revision: 1, title: '', view: metric(22), interactive: false } })
+  assert.equal(writeAfterRecover, true, 'setResolvedViews recovers and persists once disk is readable again')
+  const mergedDisk = JSON.parse(readFileSync(errRvFile, 'utf8'))
+  assert.equal(mergedDisk['@1:old']?.view?.value, 11, 'prior disk snapshot is preserved after transient read error recovery')
+  assert.equal(mergedDisk['@2:new']?.view?.value, 22, 'new snapshot is merged alongside recovered disk snapshot')
 })
 
 test('WidgetCell coalesces on-demand resolved-views fetches, refreshes in place without blanking, rejects stale out-of-order replies, and falls back on error', async () => {
@@ -967,4 +1002,108 @@ test('WidgetCell coalesces on-demand resolved-views fetches, refreshes in place 
     Date.now = origNow
     unmount()
   }
+
+  // 6. Fresh active chat (roster.ready === true, resolvedViewsRev empty) settling its first named show_view
+  //    before /api/bot/state polls must NOT loop in activeSessionCleared or wipe doneTokens on null->epoch.
+  resetResolvedViewsCache()
+  requests.length = 0
+  resolvers.length = 0
+  const freshReadyRoster = { ready: true, bots: [], byId: {}, roomsById: {}, views: {}, resolvedViewsRev: {} }
+  const freshCalls = [{ turn: 1, step: 1, callTime: 1001, revision: 1, callId: 'f1', done: true, args: { view_id: 'first', view: metric('v1') } }]
+  draw({ roster: freshReadyRoster, calls: freshCalls })
+  await Promise.resolve()
+  assert.equal(requests.length, 1, 'fresh chat dispatches one done refresh before state poll')
+  resolvers.shift().resolve({
+    epoch: 'freshE1',
+    rev: 1,
+    entries: { '@1:first': { callId: 'f1', base: 0, step: 1, callTime: 1001, revision: 1, title: '', view: metric('v10'), interactive: false } },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  tree = draw({ roster: freshReadyRoster, calls: freshCalls })
+  await Promise.resolve()
+  tree = draw({ roster: freshReadyRoster, calls: freshCalls })
+  await Promise.resolve()
+  assert.equal(requests.length, 1, 'no activeSessionCleared loop or duplicate done refresh before state poll arrives')
+  assert.deepEqual(metricValues(tree), ['v10'])
+
+  // 7. RPC .then() cross-epoch switch (E1 -> E2 before state poll) keeps sibling cards visible (including done: false)
+  //    and triggers automatic refetch of downgraded siblings without redundant fetch of the card that discovered E2.
+  const polledE1Roster = { ready: true, bots: [], byId: {}, roomsById: {}, views: {}, resolvedViewsRev: { s1: 'freshE1:1' } }
+  const siblingCalls = [
+    { turn: 1, step: 1, callTime: 1001, revision: 1, callId: 'f1', done: true, args: { view_id: 'first', view: metric('v1') } },
+    { turn: 2, step: 1, callTime: 2001, revision: 1, callId: 'f2', done: false, args: { view_id: 'second', view: metric('v2') } },
+  ]
+  tree = draw({ roster: polledE1Roster, calls: siblingCalls })
+  await Promise.resolve()
+  assert.equal(requests.length, 2)
+  resolvers.shift().resolve({
+    epoch: 'freshE1',
+    rev: 1,
+    entries: { '@2:second': { callId: 'f2', base: 0, step: 1, callTime: 2001, revision: 1, title: '', view: metric('v20'), interactive: false } },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  tree = draw({ roster: polledE1Roster, calls: siblingCalls })
+  assert.deepEqual(metricValues(tree), ['v10', 'v20'])
+
+  // Third card settles after host restarted into freshE2 while roster poll still advertises freshE1:1.
+  const withThirdE2 = [
+    ...siblingCalls,
+    { turn: 3, step: 1, callTime: 3001, revision: 1, callId: 'f3', done: true, args: { view_id: 'third', view: metric('v3') } },
+  ]
+  tree = draw({ roster: polledE1Roster, calls: withThirdE2 })
+  await Promise.resolve()
+  assert.equal(requests.length, 3)
+  resolvers.shift().resolve({
+    epoch: 'freshE2',
+    rev: 1,
+    entries: { '@3:third': { callId: 'f3', base: 0, step: 1, callTime: 3001, revision: 1, title: '', view: metric('v30'), interactive: false } },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  tree = draw({ roster: polledE1Roster, calls: withThirdE2 })
+  // Sibling cards stay visible (never blanked) while auto-refetching their freshE2 entries.
+  assert.deepEqual(metricValues(tree), ['v10', 'v20', 'v30'], 'RPC epoch switch keeps sibling cards visible')
+  await Promise.resolve()
+  assert.equal(requests.length, 4, 'downgraded siblings (including done: false) refetch automatically without waiting for poll')
+  assert.deepEqual(requests[3].keys, ['@1:first', '@2:second'], 'card that discovered freshE2 is not redundantly refetched')
+  resolvers.shift().resolve({
+    epoch: 'freshE2',
+    rev: 1,
+    entries: {
+      '@1:first': { callId: 'f1', base: 0, step: 1, callTime: 1001, revision: 1, title: '', view: metric('v10e2'), interactive: false },
+      '@2:second': { callId: 'f2', base: 0, step: 1, callTime: 2001, revision: 1, title: '', view: metric('v20e2'), interactive: false },
+    },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  tree = draw({ roster: polledE1Roster, calls: withThirdE2 })
+  await Promise.resolve()
+  assert.equal(requests.length, 4)
+  assert.deepEqual(metricValues(tree), ['v10e2', 'v20e2', 'v30'])
+
+  // 8. >256 simultaneously mounted keys stay pinned and do NOT trigger an LRU eviction / RPC storm.
+  unmount()
+  resetResolvedViewsCache()
+  requests.length = 0
+  resolvers.length = 0
+  const manyCalls = Array.from({ length: 280 }, (_, idx) => ({
+    turn: idx + 1,
+    step: 1,
+    callTime: 10_000 + idx,
+    revision: 1,
+    callId: `m${idx}`,
+    done: true,
+    args: { view_id: `v${idx}`, view: metric(`m${idx}`) },
+  }))
+  const manyRoster = { ready: true, bots: [], byId: {}, roomsById: {}, views: {}, resolvedViewsRev: { s1: 'manyE1:1' } }
+  draw({ roster: manyRoster, calls: manyCalls })
+  await Promise.resolve()
+  assert.equal(requests.length, 5, '280 keys batch into ceil(280/64)=5 RPCs')
+  for (let i = 0; i < requests.length; i += 1) {
+    const entries = Object.fromEntries(requests[i].keys.map(key => [key, { callId: 'm0', base: 0, step: 1, callTime: 10_000, revision: 1, title: '', view: metric('ok'), interactive: false }]))
+    resolvers.shift().resolve({ epoch: 'manyE1', rev: 1, entries })
+  }
+  await new Promise(resolve => setImmediate(resolve))
+  draw({ roster: manyRoster, calls: manyCalls })
+  await Promise.resolve()
+  assert.equal(requests.length, 5, 'pinned mounted keys (>256) never evict each other or loop RPCs')
+  unmount()
 })
