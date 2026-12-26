@@ -34,7 +34,7 @@ const CREDENTIALS = [
   [/\bAIza[A-Za-z0-9_-]{20,}/g, '[hidden]'],
   // JSON web tokens: three base64url parts, the first always starting eyJ.
   [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g, '[hidden]'],
-  [/\b(Bearer|Basic)((?:[ \t\u00A0]|%20|\+)+)(?!\[hidden\])(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=*-]){4,}/gi, '$1$2[hidden]'],
+  [/\b(Bearer|Basic)((?:[ \t\u00A0]|%20|\+)+)(?!\[hidden\])(?![A-Za-z][A-Za-z0-9_.-]{0,40}[ \t\u00A0]*[:=][ \t\u00A0]*["'])(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=*-]){4,}/gi, '$1$2[hidden]'],
 ]
 // Normalized (lowercase, `_` and `-` stripped) credential keys shared by URL query,
 // percent-encoded query, and standalone key=value / header / JSON redaction (kept aligned
@@ -871,7 +871,7 @@ const scanNestedQuotedAssignmentEnd = (text, start) => {
   if (pos >= text.length || !/[A-Za-z]/.test(text[pos])) return -1
   const keyStart = pos
   pos += 1
-  while (pos - keyStart < 41 && pos < text.length && /[A-Za-z0-9_-]/.test(text[pos])) pos += 1
+  while (pos - keyStart < 41 && pos < text.length && /[A-Za-z0-9_.-]/.test(text[pos])) pos += 1
   while (isHorizontalSpace(text[pos])) pos += 1
   const separator = text[pos]
   if (separator !== '=' && separator !== ':') return -1
@@ -880,6 +880,8 @@ const scanNestedQuotedAssignmentEnd = (text, start) => {
   const openQuote = readQuoteDelimiter(text, pos)
   if (openQuote === '') return -1
   const innerStart = pos + openQuote.length
+  // A closing quote of an enclosing JSON string or quoted attribute is not an opening quote.
+  if (innerStart >= text.length || /[\s,})\];]/.test(text[innerStart])) return -1
   const quotedEnd = scanQuotedEnd(text, innerStart, openQuote)
   if (quotedEnd !== undefined) return quotedEnd.closeEnd
   const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false)
@@ -948,6 +950,8 @@ const redactKeyValueCredentials = (text, keySpans) => {
                 }
               } else {
                 nextEnd = scanUnquotedKeyValueEnd(text, afterSpace, false)
+                const nestedEnd = scanNestedQuotedAssignmentEnd(text, afterSpace)
+                if (nestedEnd > nextEnd) nextEnd = nestedEnd
               }
             }
             if (nextEnd > afterSpace) {
@@ -973,6 +977,8 @@ const redactKeyValueCredentials = (text, keySpans) => {
               }
             } else {
               nextEnd = scanUnquotedKeyValueEnd(text, afterSpace, false)
+              const nestedEnd = scanNestedQuotedAssignmentEnd(text, afterSpace)
+              if (nestedEnd > nextEnd) nextEnd = nestedEnd
             }
             if (nextEnd > afterSpace) {
               valueEnd = nextEnd

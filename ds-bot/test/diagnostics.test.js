@@ -1949,6 +1949,23 @@ test('cleanText redacts nested quoted assignments without swallowing trailing fi
     ['password: foo:"bar"', ['bar'], 'password: [hidden]'],
     [jsonEscaped, ['SECRET'], '{"msg":"password: [hidden]"}'],
     [doubleEscaped, ['alpha', 'beta', 'gamma'], '{"msg":"Authorization: [hidden]"}'],
+    ['{"msg":"password: token=","api_key":"SUPER_SECRET_123"}', ['SUPER_SECRET_123'], '{"msg":"password: [hidden]","api_key":"[hidden]"}'],
+    ['{"header":"Cookie: a=","api_key":"SECRET_COOKIE_NEIGHBOR"}', ['SECRET_COOKIE_NEIGHBOR'], '{"header":"Cookie: [hidden]","api_key":"[hidden]"}'],
+    [
+      JSON.stringify({ outer: JSON.stringify({ msg: 'password: token=', api_key: 'SUPER_SECRET' }) }),
+      ['SUPER_SECRET'],
+      JSON.stringify({ outer: JSON.stringify({ msg: 'password: [hidden]', api_key: '[hidden]' }) }),
+    ],
+    ['error="password: token=" secret="MY_RAW_SECRET"', ['MY_RAW_SECRET'], 'error="password: [hidden]" secret="[hidden]"'],
+    ['password: env: token="SECRET"', ['SECRET'], 'password: [hidden]'],
+    ['password: bearer token="SECRET"', ['SECRET'], 'password: bearer [hidden]'],
+    ['password: env: foo="SECRET"', ['SECRET'], 'password: [hidden]'],
+    ['password: auth.token="SECRET"', ['SECRET'], 'password: [hidden]'],
+    ['password: env: token="SECRET", status=500', ['SECRET'], 'password: [hidden], status=500'],
+    ['password: bearer token="SECRET" code=4000', ['SECRET'], 'password: bearer [hidden] code=4000'],
+    ['Authorization: bearer token="SECRET"', ['SECRET'], 'Authorization: bearer [hidden]'],
+    ['bearer token="SECRET"', ['SECRET'], 'bearer token="[hidden]"'],
+    ['{\n  "msg": "password: token=",\n  "api_key": "SUPER_SECRET"\n}', ['SUPER_SECRET'], '{\n  "msg": "password: [hidden]",\n  "api_key": "[hidden]"\n}'],
     ['non-credential detail="foo" and status=500', [], 'non-credential detail="foo" and status=500'],
   ]
   for (const [input, forbidden, expected] of cases) {
