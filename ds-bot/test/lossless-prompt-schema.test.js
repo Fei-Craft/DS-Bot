@@ -1,3 +1,6 @@
+import { Context } from '@deepseek-ai/cordis'
+import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { LlmAdapter, LlmError, createUserMessage } from '@deepseek-ai/dsh-llm'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -234,6 +237,223 @@ describe('orderToolsByStability (cross-Bot prefix cache sharing)', () => {
       secondOut.tools.map(tool => tool.name),
       ['read', 'beta_shared_tool', 'create_bot', 'custom_tail_tool', 'alpha_shared_tool'],
     )
+  })
+
+  test('real DSH SystemPrompt.assemble() + llm/stream waterfall delivers stability-bucketed tools outbound (P1-10)', async (t) => {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-tool-order-real-'))
+    writeFileSync(join(home, 'state.json'), JSON.stringify({
+      version: 1,
+      mainBotIds: ['bot-a'],
+      revision: 1,
+      bots: {
+        'bot-a': { id: 'bot-a', sessionId: 'bot-a', name: 'Chief', role: 'Chief', instructions: '', createdAt: 1 },
+        'bot-b': { id: 'bot-b', sessionId: 'bot-b', name: 'Worker', role: 'Worker', instructions: '', createdAt: 2 },
+        'bot-local': { id: 'bot-local', sessionId: 'bot-local', name: 'Codex', role: 'Codex', model: 'local-codex-cli/default', instructions: '', createdAt: 3 },
+      },
+      rooms: {},
+      exchanges: [],
+      exchangeTurns: {},
+      questions: {},
+    }))
+
+    const root = new Context()
+    t.after(async () => {
+      await root.fiber.dispose()
+      rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+    })
+    await mountAgentLoopTestDependencies(root)
+
+    // Register a realistic mix of tools on real DSH ToolsService.
+    const dummyOutput = { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] }
+    const dummyParams = { type: 'object', properties: { q: { type: 'string' } } }
+    for (const name of [
+      'mcp__airtable__list_records',
+      'browser_open',
+      'bash',
+      'read',
+      'list_bots',
+      'show_view',
+      'mcp__github__create_issue',
+    ]) {
+      root.tools.register({ name, description: name, parameters: dummyParams, output: dummyOutput, execute: async () => 'ok' })
+    }
+
+    const fake = fakeContext()
+    for (const key of ['connection', 'sessions', 'sessionController', 'sessionManager', 'agents', 'credentials', 'settings', 'approval', 'workspace', 'commands', 'skills', 'attachments', 'logger']) {
+      if (!root.get(key) && fake[key]) root.provide(key, fake[key])
+    }
+
+    const seenRequests = []
+    class CaptureAdapter extends LlmAdapter {
+      providerInfo(provider) { return { id: provider, name: provider === 'order-test' ? 'Order Test' : provider } }
+      imageRequestTarget(provider, model, image) {
+        if (provider === 'order-test' && model === '') {
+          throw new LlmError(`pi-ai provider "${provider}" has no configured model ""`, 'UNKNOWN_MODEL')
+        }
+        return super.imageRequestTarget(provider, model, image)
+      }
+      async resolveModel(provider, id) {
+        return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100_000 } }
+      }
+      async *stream(options) {
+        seenRequests.push(options)
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      }
+    }
+    root.llm.registerAdapter(['order-test', 'local-codex-cli'], new CaptureAdapter())
+    root.llm.registerConfigurableProviders([
+      { provider: 'order-test', displayName: 'Order Test', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'order-test'], declared: true },
+    ])
+
+    const rt = createRuntime(root, { home, mcpToolLoading: 'eager', browserExecutablePath: process.execPath })
+    await rt.load()
+
+    const agentA = { id: 'bot-a', session: { id: 'bot-a', header: { cwd: home }, requestHeader: () => undefined, deriveMessages: () => [] } }
+
+    // 1. Real DSH SystemPrompt.assemble() keeps `tools` provider-owned and sorts them
+    // lexicographically (ignoring waterfall edits), proving `system-prompt/assemble` alone
+    // could never reorder outbound tools in production DSH.
+    const assembledA = await root.systemPrompt.assemble({ agent: agentA, scope: agentA })
+    const assembledNamesA = assembledA.tools.map(tool => tool.name)
+    assert.deepEqual(
+      assembledNamesA,
+      [...assembledNamesA].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+      'real DSH SystemPrompt.assemble() returns lexicographically sorted tools',
+    )
+    assert.ok(
+      assembledNamesA.indexOf('browser_open') < assembledNamesA.indexOf('read'),
+      'lexicographical sort places browser_open before read',
+    )
+    assert.ok(
+      assembledNamesA.indexOf('mcp__airtable__list_records') < assembledNamesA.indexOf('read'),
+      'lexicographical sort places mcp__airtable__list_records before read',
+    )
+
+    const runStream = async (options) => {
+      seenRequests.length = 0
+      const frozen = Object.freeze({
+        provider: 'order-test',
+        model: 'test-model',
+        messages: [createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] })],
+        ...options,
+      })
+      const chunks = []
+      for await (const chunk of root.llm.stream(frozen)) chunks.push(chunk)
+      assert.equal(chunks.length > 0, true)
+      assert.equal(seenRequests.length, 1, 'adapter must receive exactly one outbound request')
+      return seenRequests[0]
+    }
+
+    // 2. Sending the real assembled tools through `root.llm.stream` reorders them by stability
+    // bucket (and preserves that order across `chatgpt.js` cache-affinity sessionId rewriting).
+    const outA = await runStream({ sessionId: 'bot-a', tools: assembledA.tools })
+    assert.notEqual(outA.sessionId, 'bot-a', 'cacheAffinitySession must still rewrite sessionId after tool ordering')
+    assert.equal(rt.isCacheAffinityRewritten(outA), true)
+    const outNamesA = outA.tools.map(tool => tool.name)
+    assert.deepEqual(
+      outNamesA.slice(0, 4),
+      ['bash', 'read', 'list_bots', 'show_view'],
+      `universal & team tools must lead outbound request, got: ${JSON.stringify(outNamesA)}`,
+    )
+    const tailNamesA = outNamesA.slice(4)
+    assert.ok(tailNamesA.includes('browser_open'))
+    assert.ok(tailNamesA.includes('mcp__airtable__list_records'))
+    assert.ok(tailNamesA.includes('mcp__github__create_issue'))
+    assert.deepEqual(
+      tailNamesA,
+      assembledNamesA.filter(name => !['bash', 'read', 'list_bots', 'show_view'].includes(name)),
+      'tail bucket 4 tools must appear after shared buckets in preserved relative order',
+    )
+
+    // 3. Sibling Bot B with different MCP and role tools shares an identical 4-tool prefix with Bot A.
+    const outB = await runStream({
+      sessionId: 'bot-b',
+      tools: [
+        { name: 'mcp__notion__search', parameters: dummyParams },
+        { name: 'show_view', parameters: dummyParams },
+        { name: 'read', parameters: dummyParams },
+        { name: 'list_bots', parameters: dummyParams },
+        { name: 'bash', parameters: dummyParams },
+      ],
+    })
+    const outNamesB = outB.tools.map(tool => tool.name)
+    assert.deepEqual(outNamesB, ['bash', 'read', 'list_bots', 'show_view', 'mcp__notion__search'])
+    assert.deepEqual(outNamesA.slice(0, 4), outNamesB.slice(0, 4))
+
+    // 4. Code Mode tools (`run_code` first, static core tools, conditional `tool_search`, tail `browser_exec`).
+    const outCodeMode = await runStream({
+      sessionId: 'bot-a',
+      tools: [
+        { name: 'browser_exec', parameters: dummyParams },
+        { name: 'read', parameters: dummyParams },
+        { name: 'run_code', parameters: dummyParams },
+        { name: 'tool_search', parameters: dummyParams },
+        { name: 'wait_for_script', parameters: dummyParams },
+      ],
+    })
+    assert.deepEqual(
+      outCodeMode.tools.map(tool => tool.name),
+      ['run_code', 'read', 'wait_for_script', 'tool_search', 'browser_exec'],
+    )
+
+    // 5. Append-only Bucket 4 reveal order (e.g. lazy MCP revealing mcp__z before mcp__a) is preserved.
+    const outAppendOnly = await runStream({
+      sessionId: 'bot-a',
+      tools: [
+        { name: 'mcp__z__last', parameters: dummyParams },
+        { name: 'read', parameters: dummyParams },
+        { name: 'mcp__a__first', parameters: dummyParams },
+      ],
+    })
+    assert.deepEqual(
+      outAppendOnly.tools.map(tool => tool.name),
+      ['read', 'mcp__z__last', 'mcp__a__first'],
+    )
+
+    // 6. Equal-count removeTeamTool + addTeamTool swap invalidates cachedTeamToolNames on llm/stream.
+    rt.addTeamTool({ name: 'alpha_stream_tool', description: 'alpha', parameters: dummyParams, execute: async () => 'ok' })
+    const countAfterAdd = rt.teamTools.length
+    const beforeSwap = await runStream({
+      sessionId: 'bot-a',
+      tools: [
+        { name: 'custom_tail_tool', parameters: dummyParams },
+        { name: 'create_bot', parameters: dummyParams },
+        { name: 'alpha_stream_tool', parameters: dummyParams },
+        { name: 'read', parameters: dummyParams },
+      ],
+    })
+    assert.deepEqual(
+      beforeSwap.tools.map(tool => tool.name),
+      ['read', 'alpha_stream_tool', 'create_bot', 'custom_tail_tool'],
+    )
+    rt.removeTeamTool('alpha_stream_tool')
+    rt.addTeamTool({ name: 'beta_stream_tool', description: 'beta', parameters: dummyParams, execute: async () => 'ok' })
+    assert.equal(rt.teamTools.length, countAfterAdd)
+    const afterSwap = await runStream({
+      sessionId: 'bot-a',
+      tools: [
+        { name: 'custom_tail_tool', parameters: dummyParams },
+        { name: 'create_bot', parameters: dummyParams },
+        { name: 'beta_stream_tool', parameters: dummyParams },
+        { name: 'alpha_stream_tool', parameters: dummyParams },
+        { name: 'read', parameters: dummyParams },
+      ],
+    })
+    assert.deepEqual(
+      afterSwap.tools.map(tool => tool.name),
+      ['read', 'beta_stream_tool', 'create_bot', 'custom_tail_tool', 'alpha_stream_tool'],
+    )
+
+    // 7. Non-Bot (Classic DSH Agent) and Local Agent Bot sessions are NOT reordered.
+    const rawUnordered = [
+      { name: 'mcp__airtable__list_records', parameters: dummyParams },
+      { name: 'read', parameters: dummyParams },
+    ]
+    const outClassic = await runStream({ sessionId: 'plain-classic-session', tools: rawUnordered })
+    assert.deepEqual(outClassic.tools.map(tool => tool.name), ['mcp__airtable__list_records', 'read'])
+
+    const outLocal = await runStream({ sessionId: 'bot-local', provider: 'local-codex-cli', tools: rawUnordered })
+    assert.deepEqual(outLocal.tools.map(tool => tool.name), ['mcp__airtable__list_records', 'read'])
   })
 })
 

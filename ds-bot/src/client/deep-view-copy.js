@@ -11,7 +11,7 @@ export const engineT = (key, params) => {
   }
   const active = language() || globalThis.document?.documentElement?.lang
   const zh = /^zh\b/i.test(active) ? uiZh[key] : undefined
-  return english(zh === undefined ? en ?? key : inReaderScript(zh), params)
+  return english(zh === undefined ? en ?? key : inReaderScript(zh, active), params)
 }
 
 const engineViewT = createViewT(engineT)
