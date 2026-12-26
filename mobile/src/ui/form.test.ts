@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
@@ -10,19 +11,29 @@ const jsx = (type: unknown, props: Node['props']) => ({ type, props })
 const isNode = (value: unknown): value is Node => typeof value === 'object' && value !== null && 'props' in value
 const toArray = (children: unknown): unknown[] => [children].flat(Infinity).filter(child => child !== null && child !== undefined && typeof child !== 'boolean')
 
-const form: Record<string, any> = {}
-runInNewContext(ts.transpileModule(readFileSync(new URL('./form.tsx', import.meta.url), 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
-}).outputText, {
-  exports: form,
-  require: (name: string) => ({
-    'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
-    react: { Fragment: 'fragment', isValidElement: isNode, Children: { toArray }, useState: (value: unknown) => [value, () => {}], useEffect: () => {}, useRef: (value: unknown) => ({ current: value }) },
-    'react-native': { StyleSheet: { create: (styles: unknown) => styles }, Platform: { OS: 'android' }, View: 'view', Text: 'text', Pressable: 'pressable' },
-    'react-native-reanimated': { default: { View: 'animated-view' }, __esModule: true, useSharedValue: (value: unknown) => ({ value }), useAnimatedStyle: () => ({}), useReducedMotion: () => true, withSpring: (value: unknown) => value },
-    './press.tsx': { Press: 'press' },
-    './tokens.ts': { useTheme: () => ({ p: {}, dark: false }), type: {}, radius: {}, shadow: () => ({}) },
-  } as Record<string, unknown>)[name] ?? {},
+let typed: string | null = null
+let leaving: (() => void)[] = []
+const load = (react: Record<string, unknown>) => {
+  const form: Record<string, any> = {}
+  runInNewContext(ts.transpileModule(readFileSync(new URL('./form.tsx', import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText, {
+    exports: form,
+    require: (name: string) => ({
+      'react/jsx-runtime': react.jsx === undefined ? { jsx, jsxs: jsx, Fragment: 'fragment' } : react,
+      react,
+      'react-native': { StyleSheet: { create: (styles: unknown) => styles }, Platform: { OS: 'android' }, View: 'view', Text: 'text', Pressable: 'pressable' },
+      'react-native-reanimated': { default: { View: 'animated-view' }, __esModule: true, useSharedValue: (value: unknown) => ({ value }), useAnimatedStyle: () => ({}), useReducedMotion: () => true, withSpring: (value: unknown) => value },
+      './press.tsx': { Press: 'press' },
+      './tokens.ts': { useTheme: () => ({ p: {}, dark: false }), type: {}, radius: {}, shadow: () => ({}) },
+    } as Record<string, unknown>)[name] ?? {},
+  })
+  return form
+}
+const form = load({
+  Fragment: 'fragment', isValidElement: isNode, Children: { toArray }, useCallback: (run: unknown) => run, useRef: (value: unknown) => ({ current: value }),
+  useState: (value: unknown) => [value === null ? typed : value, () => {}],
+  useEffect: (run: () => unknown) => { const leave = run(); if (typeof leave === 'function') leaving.push(leave as () => void) },
 })
 
 function nodes(value: unknown): Node[] {
@@ -63,4 +74,44 @@ test('screens build their forms from this file, not from copies of it', () => {
       assert.doesNotMatch(source, new RegExp(`function ${name}\\(`), `${file} defines its own ${name}`)
     }
   }
+})
+
+test('what was typed is saved once when the page is left, and never into a disabled field', () => {
+  const field = (props: object) => {
+    const saved: string[] = []
+    leaving = []
+    typed = ' New name '
+    const input = form.Field({ label: 'Name', value: 'Old name', onSave: (next: string) => saved.push(next), ...props })
+    typed = null
+    return { saved, input, leave: () => leaving.forEach(run => run()) }
+  }
+  const left = field({})
+  left.leave()
+  assert.deepEqual(left.saved, ['New name'], 'the back button does not blur the field first')
+  const blurred = field({})
+  blurred.input.props.onBlur()
+  blurred.leave()
+  assert.deepEqual(blurred.saved, ['New name'])
+  const locked = field({ disabled: true })
+  locked.leave()
+  assert.deepEqual(locked.saved, [])
+})
+
+test('a row that comes or goes leaves the keys of its neighbours alone', () => {
+  const require = createRequire(import.meta.url)
+  const React = require('react')
+  const real = load({ ...React, ...require('react/jsx-runtime') })
+  const keys = (photo: boolean) => {
+    const section = real.Section({ children: [
+      React.createElement('name', { key: 'name' }),
+      photo ? React.createElement('photo', { key: 'photo' }) : null,
+      React.createElement(React.Fragment, { key: 'more' }, React.createElement('a'), photo ? React.createElement('b') : null, React.createElement('notice')),
+    ] })
+    const card = section.props.children[1]
+    return Object.fromEntries(card.props.children.map((row: any) => [row.props.children[1].type, row.key]))
+  }
+  const before = keys(false)
+  const after = keys(true)
+  assert.equal(new Set(Object.values(after)).size, 5)
+  for (const row of Object.keys(before)) assert.equal(after[row], before[row], row)
 })

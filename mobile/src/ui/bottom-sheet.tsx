@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { t } from './i18n.ts'
 import { CheckIcon } from './icons.tsx'
 import { Press } from './press.tsx'
+import { sheetUp } from './sheet-exit.ts'
 import { SPRING_SHAPE, radius, type as typeScale, useTheme } from './tokens.ts'
 
 const GLIDE = { ...SPRING_SHAPE, overshootClamping: true }
@@ -29,7 +30,21 @@ export function BottomSheet({ visible, onClose, title, locked = false, children 
   const y = useSharedValue(screen)
   const settled = useRef(false)
 
-  const away = useCallback(() => { settled.current = false; setMounted(false) }, [])
+  const wanted = useRef(visible)
+  wanted.current = visible
+
+  // Asked for again while it was leaving: it stays.
+  const away = useCallback(() => { if (wanted.current) return; settled.current = false; setMounted(false) }, [])
+  // iOS tells when the window has really gone; elsewhere it goes with the render.
+  const release = useRef<(() => void) | null>(null)
+  const gone = useCallback(() => { release.current?.(); release.current = null }, [])
+  useEffect(() => {
+    if (mounted) { release.current ??= sheetUp(); return }
+    if (Platform.OS !== 'ios') { gone(); return }
+    const late = setTimeout(gone, 600)
+    return () => clearTimeout(late)
+  }, [mounted, gone])
+  useEffect(() => gone, [gone])
   useEffect(() => {
     if (visible) {
       setMounted(true)
@@ -38,9 +53,9 @@ export function BottomSheet({ visible, onClose, title, locked = false, children 
     }
     if (!settled.current) { away(); return }
     const to = height.value > 0 ? height.value : screen
-    y.value = withTiming(to, { duration: reduced ? 0 : 180 }, finished => {
+    y.value = withTiming(to, { duration: reduced ? 0 : 180 }, () => {
       'worklet'
-      if (finished) runOnJS(away)()
+      runOnJS(away)()
     })
   }, [visible])
 
@@ -54,21 +69,24 @@ export function BottomSheet({ visible, onClose, title, locked = false, children 
   }
 
   const drag = Gesture.Pan()
-    .enabled(!locked)
+    .enabled(visible && !locked)
     .activeOffsetY(6)
     .onUpdate(e => { y.value = Math.max(0, e.translationY) })
     .onEnd(e => {
       if (e.translationY > height.value / 3 || e.velocityY > 700) runOnJS(onClose)()
       else y.value = withSpring(0, GLIDE)
     })
+    // A second finger or a system gesture can cut the drag short of an end.
+    .onFinalize((_e, finished) => { if (!finished && y.value > 0) y.value = withSpring(0, GLIDE) })
 
   const scrim = useAnimatedStyle(() => ({ opacity: height.value > 0 ? interpolate(y.value, [0, height.value], [1, 0], 'clamp') : 0 }))
   const panel = useAnimatedStyle(() => ({ transform: [{ translateY: y.value }] }))
-  if (!mounted) return null
+  if (!mounted && Platform.OS !== 'ios') return null
   const view = shown.current
+  // On its way out it takes no more touches: a second tap must not repeat what the first did.
   return (
-    <Modal visible transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={() => { if (!locked) onClose() }}>
-      <GestureHandlerRootView style={{ flex: 1 }}>
+    <Modal visible={mounted} onDismiss={gone} transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={() => { if (visible && !locked) onClose() }}>
+      <GestureHandlerRootView style={{ flex: 1 }} pointerEvents={visible ? 'auto' : 'none'}>
         <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: dark ? 'rgba(0,0,0,0.56)' : 'rgba(0,0,0,0.36)' }, scrim]} />
         <KeyboardAvoidingView behavior="padding" style={styles.fill} pointerEvents="box-none">
           <Pressable style={StyleSheet.absoluteFill} disabled={locked} onPress={onClose} accessibilityRole="button" accessibilityLabel={t('Close')} />
@@ -109,15 +127,16 @@ export function SheetRow({ icon, label, hint, checked, danger, disabled, end, on
 export interface SheetOption<T extends string> { id: T; label: string; hint?: string; danger?: boolean }
 
 // A choice among a few values: the sheet closes on a pick, and says which one holds.
-export function OptionSheet<T extends string>({ visible, title, options, value, onPick, onClose }: {
-  visible: boolean; title: string; options: SheetOption<T>[]; value?: T; onPick: (id: T) => void; onClose: () => void
+// `repick` also reports a pick of the value that holds, where that tries it again.
+export function OptionSheet<T extends string>({ visible, title, options, value, repick = false, onPick, onClose }: {
+  visible: boolean; title: string; options: SheetOption<T>[]; value?: T; repick?: boolean; onPick: (id: T) => void; onClose: () => void
 }) {
   return (
     <BottomSheet visible={visible} title={title} onClose={onClose}>
       <ScrollView accessibilityRole="radiogroup" style={styles.shrink} bounces={false}>
         {options.map(option => (
           <SheetRow key={option.id} role="radio" label={option.label} hint={option.hint} danger={option.danger} checked={option.id === value}
-            onPress={() => { onClose(); if (option.id !== value) onPick(option.id) }} />
+            onPress={() => { onClose(); if (repick || option.id !== value) onPick(option.id) }} />
         ))}
       </ScrollView>
     </BottomSheet>

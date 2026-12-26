@@ -795,7 +795,7 @@ export function Schedules({ route, navigation }: any) {
   }
   return (
     <Page>
-      <TopBar title={t('Schedules')} onBack={() => navigation.goBack()} />
+      <TopBar title={t('Scheduled tasks')} onBack={() => navigation.goBack()} />
       <ScrollView contentContainerStyle={{ paddingBottom: 48 }}>
         <Section>
           {tasks.map(task => (

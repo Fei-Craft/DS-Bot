@@ -18,6 +18,7 @@ import { computerAsksForChat, questionsForChat, viewsForChat } from '../nav/pend
 import { markSeen } from '../team/seen.ts'
 import { t } from '../ui/i18n.ts'
 import { ErrorBoundary } from '../ui/error-boundary.tsx'
+import { afterSheets } from '../ui/sheet-exit.ts'
 import { shadow, useTheme } from '../ui/tokens.ts'
 import { TopBar } from '../ui/top-bar.tsx'
 import { Avatar, RoomAvatar } from '../ui/marks.tsx'
@@ -1210,7 +1211,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       />
       <Actions visible={menuText !== null} text={menuText ?? ''} p={p}
         onClose={() => setMenuText(null)}
-        onSelect={() => { setReaderTitle(null); setReaderText(menuText); setMenuText(null) }} />
+        onSelect={() => { const text = menuText; setMenuText(null); afterSheets(() => { setReaderTitle(null); setReaderText(text) }) }} />
       <Modal visible={readerText !== null} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setReaderText(null)}>
         <View style={[styles.reader, { backgroundColor: p.main, paddingTop: Platform.OS === 'ios' ? 8 : insets.top }]}>
           <TopBar title={readerTitle ?? t('Select text')} leave="close" onBack={() => setReaderText(null)} />

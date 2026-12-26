@@ -365,7 +365,7 @@ export function NotificationsSettings({ navigation }: any) {
           </Section>
         ) : null}
       </ScrollView>
-      <OptionSheet visible={pickingDistributor} title={t('Offline push (UnifiedPush)')} value={bgStatus?.unifiedPushDistributor ?? undefined} onClose={() => setPickingDistributor(false)}
+      <OptionSheet repick visible={pickingDistributor} title={t('Offline push (UnifiedPush)')} value={bgStatus?.unifiedPushDistributor ?? undefined} onClose={() => setPickingDistributor(false)}
         options={[
           ...distributors.map(dist => ({ id: dist.packageName, label: dist.label })),
           ...(bgStatus?.unifiedPushDistributor ? [{ id: '', label: t('Turn off offline push'), danger: true }] : []),

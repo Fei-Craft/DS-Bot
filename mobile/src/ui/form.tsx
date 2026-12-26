@@ -1,4 +1,4 @@
-import { Children, Fragment, isValidElement, useEffect, useState, type ReactNode } from 'react'
+import { Children, Fragment, isValidElement, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-native'
 import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -28,10 +28,13 @@ export function Page({ children, plain = false }: { children: ReactNode; plain?:
 }
 
 // Rows given through fragments and conditions still count one by one, so every pair of
-// neighbours gets its divider.
-function rowsOf(children: ReactNode): ReactNode[] {
-  return Children.toArray(children).filter(Boolean).flatMap(child =>
-    isValidElement<{ children?: ReactNode }>(child) && child.type === Fragment ? rowsOf(child.props.children) : [child])
+// neighbours gets its divider. Each keeps its own key: a row that comes or goes must not
+// remount the ones after it, with what is being typed in them.
+function rowsOf(children: ReactNode, path = ''): { key: string; row: ReactNode }[] {
+  return Children.toArray(children).filter(Boolean).flatMap((child, i) => {
+    const key = `${path}/${isValidElement(child) && child.key !== null ? child.key : i}`
+    return isValidElement<{ children?: ReactNode }>(child) && child.type === Fragment ? rowsOf(child.props.children, key) : [{ key, row: child }]
+  })
 }
 
 export function Section({ label, footer, inset = 16, children }: {
@@ -47,10 +50,10 @@ export function Section({ label, footer, inset = 16, children }: {
     <View style={styles.section}>
       {label !== undefined && label !== '' ? <Text accessibilityRole="header" style={[typeScale.small, styles.label, { color: p.ink2 }]} numberOfLines={2}>{label}</Text> : null}
       <View style={[styles.card, { backgroundColor: p.card, borderColor: p.line }]}>
-        {items.map((child, i) => (
-          <Fragment key={i}>
+        {items.map(({ key, row }, i) => (
+          <Fragment key={key}>
             {i > 0 ? <View style={[styles.divider, { backgroundColor: p.line, marginLeft: inset }]} /> : null}
-            {child}
+            {row}
           </Fragment>
         ))}
       </View>
@@ -182,12 +185,23 @@ export function InputRow({ label, error, end, multiline, disabled, style, ...inp
   )
 }
 
-// A saved value edited in place: written when the field is left, if it changed.
+// A saved value edited in place: written when the field, or the page under it, is left.
 export function Field({ label, value, placeholder, multiline, disabled, onSave }: { label: string; value?: string; placeholder?: string; multiline?: boolean; disabled?: boolean; onSave: (next: string) => void }) {
   const [draft, setDraft] = useState<string | null>(null)
+  const latest = useRef({ draft, value, disabled, onSave })
+  latest.current = { draft, value, disabled, onSave }
+  const commit = useCallback(() => {
+    const held = latest.current
+    if (held.draft === null) return
+    latest.current = { ...held, draft: null }
+    setDraft(null)
+    const next = held.draft.trim()
+    if (held.disabled !== true && next !== (held.value ?? '')) held.onSave(next)
+  }, [])
+  useEffect(() => commit, [commit])
   return (
     <InputRow label={label} value={draft ?? value ?? ''} placeholder={placeholder} multiline={multiline} disabled={disabled} onChangeText={setDraft}
-      onBlur={() => { if (draft === null) return; const next = draft.trim(); setDraft(null); if (next !== (value ?? '')) onSave(next) }} />
+      onBlur={commit} />
   )
 }
 

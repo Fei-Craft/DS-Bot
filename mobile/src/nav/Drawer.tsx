@@ -30,6 +30,8 @@ export function Drawer({ width, edgeEnabled = true, backOpens = true, content, c
     if (!shown) x.value = -width
   }, [width, shown, x])
 
+  // Opened again just as it came to rest: it stays.
+  const rest = useCallback(() => { if (!isOpenRef.current) setShown(false) }, [])
   const snapTo = useCallback((to: number) => {
     const opening = to === 0
     isOpenRef.current = opening
@@ -41,10 +43,10 @@ export function Drawer({ width, edgeEnabled = true, backOpens = true, content, c
     } else {
       x.value = withSpring(to, opening ? SPRING_SHAPE : { ...SPRING_SHAPE, overshootClamping: true }, finished => {
         'worklet'
-        if (finished && !opening) runOnJS(setShown)(false)
+        if (finished && !opening) runOnJS(rest)()
       })
     }
-  }, [reduced, x])
+  }, [reduced, x, rest])
 
   const open = useCallback(() => snapTo(0), [snapTo])
   const close = useCallback(() => snapTo(-width), [snapTo, width])

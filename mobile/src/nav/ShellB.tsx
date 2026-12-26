@@ -19,6 +19,7 @@ import { Button, ErrorNote } from '../ui/form.tsx'
 import { isZh, t } from '../ui/i18n.ts'
 import { roomTitle } from '../ui/phrases.ts'
 import { IconButton, Press } from '../ui/press.tsx'
+import { afterSheets } from '../ui/sheet-exit.ts'
 import { radius, shadow, type as typeScale, useTheme } from '../ui/tokens.ts'
 import { Avatar, RoomAvatar } from '../ui/marks.tsx'
 import { CloseIcon, FishLogo, GearIcon, InboxIcon, MenuIcon, PeopleIcon, PlusIcon, SearchIcon, SideIcon } from '../ui/icons.tsx'
@@ -60,7 +61,7 @@ function DrawerContent() {
   const [searching, setSearching] = useState(false)
   const [query, setQuery] = useState('')
   const [newOpen, setNewOpen] = useState(false)
-  const create = (screen: 'NewBot' | 'NewGroup') => { setNewOpen(false); drawer.close(); navigation.navigate(screen) }
+  const create = (screen: 'NewBot' | 'NewGroup') => { setNewOpen(false); drawer.close(); afterSheets(() => navigation.navigate(screen)) }
   // A team holds at most one DSH Agent; the entry exists only while there is none.
   const canAddAgent = hello?.capabilities?.includes('agents') === true && (team?.agents ?? []).length === 0
   const [adding, setAdding] = useState(false)

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { StyleSheet, Text, View } from 'react-native'
+import { useEffect, useRef, useState } from 'react'
+import { ScrollView, StyleSheet, Text, View } from 'react-native'
 import { BottomSheet } from '../ui/bottom-sheet.tsx'
 import { Button } from '../ui/form.tsx'
 import { t } from '../ui/i18n.ts'
@@ -10,13 +10,20 @@ import { hostConfirm, type ConfirmRequest } from './confirm-store.ts'
 export function ConfirmHost() {
   const { p } = useTheme()
   const [request, setRequest] = useState<ConfirmRequest | null>(null)
-  useEffect(() => hostConfirm(setRequest), [])
-  const close = () => setRequest(null)
+  // One answer per question, however fast the taps come.
+  const open = useRef<ConfirmRequest | null>(null)
+  useEffect(() => hostConfirm(next => { open.current = next; setRequest(next) }), [])
+  const take = () => { const answered = open.current; open.current = null; setRequest(null); return answered }
+  const close = () => { take() }
   return (
     <BottomSheet visible={request !== null} title={request?.title} onClose={close}>
-      {request?.message ? <Text style={[typeScale.rowPreview, styles.message, { color: p.ink2 }]}>{request.message}</Text> : null}
+      {request?.message ? (
+        <ScrollView style={styles.message} bounces={false}>
+          <Text style={[typeScale.rowPreview, { color: p.ink2 }]}>{request.message}</Text>
+        </ScrollView>
+      ) : null}
       <View style={styles.actions}>
-        <Button wide variant="danger" label={request?.action ?? ''} onPress={() => { const run = request?.onConfirm; close(); run?.() }} />
+        <Button wide variant="danger" label={request?.action ?? ''} onPress={() => take()?.onConfirm()} />
         <Button wide label={t('Cancel')} onPress={close} />
       </View>
     </BottomSheet>
@@ -24,6 +31,6 @@ export function ConfirmHost() {
 }
 
 const styles = StyleSheet.create({
-  message: { paddingHorizontal: 20, paddingTop: 4 },
+  message: { flexGrow: 0, flexShrink: 1, marginHorizontal: 20, marginTop: 4 },
   actions: { paddingHorizontal: 20, paddingTop: 20, gap: 10 },
 })

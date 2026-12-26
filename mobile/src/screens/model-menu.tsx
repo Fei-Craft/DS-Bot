@@ -49,6 +49,7 @@ import { Segmented } from '../ui/form.tsx'
 import { t } from '../ui/i18n.ts'
 import { CheckIcon, ChevronRightIcon, CloseIcon, SearchIcon } from '../ui/icons.tsx'
 import { Press } from '../ui/press.tsx'
+import { afterSheets } from '../ui/sheet-exit.ts'
 import { radius, type as typeScale, useTheme } from '../ui/tokens.ts'
 
 // The desktop's unified model menu (ds-bot/src/client/model-menu.js + agent-cards.js)
@@ -456,7 +457,7 @@ function ModelSheetContent({ bot, current, fallback, onPick, onManage, onClose, 
   const openManage = () => {
     if (onManage === undefined || savingLockRef.current) return
     onClose()
-    setTimeout(onManage, 0)
+    afterSheets(onManage)
   }
 
   const showSearch = tab === 'local' ? mergedLocal.length > 0 : builtInModels.length > 0

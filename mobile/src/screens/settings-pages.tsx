@@ -310,6 +310,7 @@ export function Connectors({ navigation, route }: any) {
                     ) : null}
                     <ButtonRow>
                       <Button label={t('Cancel')} disabled={disabled} onPress={() => void run(item.id, call('connector-cancel', { id: item.id }), () => setPastingId(null))} />
+                      {pastingId === item.id && pending.url ? <Button label={t('Open again')} onPress={() => void Linking.openURL(pending.url!)} /> : null}
                       {pastingId === item.id ? (
                         <Button variant="primary" label={t('Finish sign-in')} disabled={disabled || callbackInput.trim() === ''} onPress={() => { const next = callbackInput.trim(); void run(item.id, call('connector-sign-in-code', { id: item.id, input: next }), () => { setCallbackInput(''); setPastingId(null) }) }} />
                       ) : (
