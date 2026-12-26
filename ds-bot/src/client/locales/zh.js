@@ -2194,6 +2194,7 @@ export const ZH = {
   'Every hour': '每小时',
   'Every {count} hours': '每 {count} 小时',
   'Every {count} minutes': '每 {count} 分钟',
+  'Every {count} seconds': '每 {count} 秒',
   'Once, {time}': '一次，{time}',
   'Every day at {time}': '每天 {time}',
   'Every {days} at {time}': '每{days} {time}',

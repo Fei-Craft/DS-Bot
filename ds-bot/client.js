@@ -2251,6 +2251,7 @@ var init_zh = __esm({
       "Every hour": "每小时",
       "Every {count} hours": "每 {count} 小时",
       "Every {count} minutes": "每 {count} 分钟",
+      "Every {count} seconds": "每 {count} 秒",
       "Once, {time}": "一次，{time}",
       "Every day at {time}": "每天 {time}",
       "Every {days} at {time}": "每{days} {time}",
@@ -6487,6 +6488,7 @@ var init_ja = __esm({
       "Every hour": "毎時",
       "Every {count} hours": "{count} 時間ごと",
       "Every {count} minutes": "{count} 分ごと",
+      "Every {count} seconds": "{count} 秒ごと",
       "Once, {time}": "1 回のみ、{time}",
       "Every day at {time}": "毎日 {time}",
       "Every {days} at {time}": "毎週{days} {time}",
@@ -11279,6 +11281,7 @@ var init_ko = __esm({
       "Every hour": "매시간",
       "Every {count} hours": "{count}시간마다",
       "Every {count} minutes": "{count}분마다",
+      "Every {count} seconds": "{count}초마다",
       "Once, {time}": "한 번, {time}",
       "Every day at {time}": "매일 {time}",
       "Every {days} at {time}": "매주 {days} {time}",
@@ -16074,6 +16077,7 @@ var init_es = __esm({
       "Every hour": "Cada hora",
       "Every {count} hours": "Cada {count} horas",
       "Every {count} minutes": "Cada {count} minutos",
+      "Every {count} seconds": "Cada {count} segundos",
       "Once, {time}": "Una vez, {time}",
       "Every day at {time}": "Cada día a las {time}",
       "Every {days} at {time}": "Cada {days} a las {time}",
@@ -20827,6 +20831,7 @@ var init_fr = __esm({
       "Every hour": "Toutes les heures",
       "Every {count} hours": "Toutes les {count} heures",
       "Every {count} minutes": "Toutes les {count} minutes",
+      "Every {count} seconds": "Toutes les {count} secondes",
       "Once, {time}": "Une fois, {time}",
       "Every day at {time}": "Tous les jours à {time}",
       "Every {days} at {time}": "Chaque {days} à {time}",
@@ -25619,6 +25624,7 @@ var init_de = __esm({
       "Every hour": "Jede Stunde",
       "Every {count} hours": "Alle {count} Stunden",
       "Every {count} minutes": "Alle {count} Minuten",
+      "Every {count} seconds": "Alle {count} Sekunden",
       "Once, {time}": "Einmalig, {time}",
       "Every day at {time}": "Täglich um {time}",
       "Every {days} at {time}": "Jeden {days} um {time}",
@@ -74825,7 +74831,8 @@ function weekdayNames(days) {
 function everyText(seconds) {
   if (seconds % 86400 === 0) return seconds === 86400 ? t("Every day") : t("Every {count} days", { count: seconds / 86400 });
   if (seconds % 3600 === 0) return seconds === 3600 ? t("Every hour") : t("Every {count} hours", { count: seconds / 3600 });
-  return t("Every {count} minutes", { count: Math.round(seconds / 60) });
+  if (seconds % 60 !== 0) return t("Every {count} seconds", { count: seconds });
+  return t("Every {count} minutes", { count: seconds / 60 });
 }
 function timingText(task) {
   const zone = task.timeZone && task.timeZone !== localZone() ? ` (${task.timeZone})` : "";
@@ -75114,7 +75121,8 @@ function initialTiming(task, scriptOnly = false) {
   let kind = task?.kind === "after" ? "at" : task?.kind ?? (scriptOnly ? "every" : "daily");
   const scheduled = kind === "at" ? new Date(task.scheduledAt) : null;
   const interval = task?.everySeconds >= 60 ? UNITS.findLast(([, minutes]) => task.everySeconds % (minutes * 60) === 0) : void 0;
-  if (!KINDS.some(([id]) => id === kind) || task !== void 0 && kind === "every" && interval === void 0 || scheduled !== null && !Number.isFinite(scheduled.getTime()) || (kind === "daily" || kind === "weekly") && /\.\d*[1-9]/.test(task?.time ?? "")) kind = null;
+  if (!KINDS.some(([id]) => id === kind) || scheduled !== null && !Number.isFinite(scheduled.getTime()) || (kind === "daily" || kind === "weekly") && /\.\d*[1-9]/.test(task?.time ?? "")) kind = null;
+  if (task !== void 0 && kind === "every" && interval === void 0) kind = "keep";
   return {
     kind,
     at: kind === "at" ? localDateTime(scheduled) : inAnHour(),
@@ -75174,7 +75182,7 @@ function TaskForm({ roster, actions, start, canPrompt = true, canScript = false,
   const titleChanged = editing && title.trim() !== (task.title ?? "").trim();
   const promptChanged = editing && prompt.trim() !== (task.prompt ?? "").trim();
   const validDays = kind !== "weekly" || weekdays.length > 0;
-  const validEvery = kind !== "every" || Number.isFinite(minutes) && Number(count) >= 1;
+  const validEvery = kind !== "every" || editing && !whenChanged || Number.isInteger(minutes) && Number(count) >= 1 && minutes <= 7 * 24 * 60;
   const hasChanges = editing ? titleChanged || promptChanged || whenChanged : Boolean(target);
   const valid = hasChanges && (editing && !titleChanged || title.trim() !== "") && (editing && !promptChanged || (mode === "script" ? script.trim() !== "" : prompt.trim() !== "")) && validAt && validDays && validEvery && (!clockTime2 || time !== "");
   const timing = () => {
@@ -75295,10 +75303,15 @@ function TaskForm({ roster, actions, start, canPrompt = true, canScript = false,
       kind === null ? (0, import_react53.createElement)("span", { className: "bt-set-hint" }, timingText(task)) : (0, import_react53.createElement)(
         import_react53.Fragment,
         null,
-        (0, import_react53.createElement)(Segmented, { label: t("When"), value: kind }, KINDS.map(([id, label]) => (0, import_react53.createElement)("button", { key: id, type: "button", disabled: locked, "aria-pressed": kind === id, onClick: () => {
-          setKindTouched(true);
-          setKind(id);
-        } }, t(label)))),
+        (0, import_react53.createElement)(
+          Segmented,
+          { label: t("When"), value: kind },
+          initial.kind === "keep" ? (0, import_react53.createElement)("button", { type: "button", disabled: locked, "aria-pressed": kind === "keep", onClick: () => setKind("keep") }, timingText(task)) : null,
+          KINDS.map(([id, label]) => (0, import_react53.createElement)("button", { key: id, type: "button", disabled: locked, "aria-pressed": kind === id, onClick: () => {
+            setKindTouched(true);
+            setKind(id);
+          } }, t(label)))
+        ),
         (0, import_react53.createElement)(
           "div",
           { key: kind, className: "bt-task-when bt-veil" },

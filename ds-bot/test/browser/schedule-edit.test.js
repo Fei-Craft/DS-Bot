@@ -35,6 +35,11 @@ const { outputFiles } = await build({
         available: true, canPause: true, canEdit: !root.hasAttribute('data-no-edit'),
         tasks: [schedule, once, absolute, legacy, { ...legacy, id: 'masked', title: 'Masked reminder', canEdit: false }],
       }
+      if (root.hasAttribute('data-intervals')) {
+        view.tasks = [schedule, ...[90, 691200].map(everySeconds => ({
+          ...schedule, kind: 'every', id: String(everySeconds), title: 'Interval ' + everySeconds, everySeconds,
+        }))]
+      }
       if (root.hasAttribute('data-script-only')) {
         view = {
           ...view, available: false, scriptAvailable: true,
@@ -128,6 +133,34 @@ test('scheduled tasks can be edited without changing their target or deleting a 
     return page
   }
   const row = (page, text) => page.locator('.bt-task').filter({ has: page.getByText(text, { exact: true }) })
+
+  await t.test('keep exact intervals on rename and only submit supported replacements', async () => {
+    const page = await open('data-intervals')
+    try {
+      const edit = title => row(page, title).getByRole('button', { name: 'Edit task' }).click()
+      const save = page.getByRole('button', { name: 'Save changes' })
+      await edit('Interval 90')
+      await page.getByText('Every 90 seconds', { exact: true }).first().waitFor()
+      await page.getByLabel('Name', { exact: true }).fill('Short interval')
+      await save.click()
+      await edit('Short interval')
+      await page.getByRole('button', { name: 'Every day', exact: true }).click()
+      await save.click()
+      await edit('Interval 691200')
+      const count = page.getByLabel('How many')
+      await count.fill('9')
+      assert.equal(await save.isDisabled(), true)
+      await count.fill('7')
+      await save.click()
+      await page.waitForFunction(() => window.scheduleEdits.length === 3)
+      const edits = await page.evaluate(() => window.scheduleEdits)
+      assert.equal(Object.hasOwn(edits[0], 'when'), false)
+      assert.equal(edits[1].when.kind, 'daily')
+      assert.deepEqual(edits[2].when, { kind: 'every', minutes: 10080 })
+    } finally {
+      await page.close()
+    }
+  })
 
   await t.test('prefill weekly fields, retain the draft on failure, and render the refreshed next run', async () => {
     const page = await open()

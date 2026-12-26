@@ -2088,6 +2088,7 @@ export const JA = {
   "Every hour": "毎時",
   "Every {count} hours": "{count} 時間ごと",
   "Every {count} minutes": "{count} 分ごと",
+  "Every {count} seconds": "{count} 秒ごと",
   "Once, {time}": "1 回のみ、{time}",
   "Every day at {time}": "毎日 {time}",
   "Every {days} at {time}": "毎週{days} {time}",

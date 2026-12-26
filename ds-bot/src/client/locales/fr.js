@@ -2088,6 +2088,7 @@ export const FR = {
   "Every hour": "Toutes les heures",
   "Every {count} hours": "Toutes les {count} heures",
   "Every {count} minutes": "Toutes les {count} minutes",
+  "Every {count} seconds": "Toutes les {count} secondes",
   "Once, {time}": "Une fois, {time}",
   "Every day at {time}": "Tous les jours à {time}",
   "Every {days} at {time}": "Chaque {days} à {time}",

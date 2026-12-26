@@ -108,7 +108,8 @@ function weekdayNames(days) {
 function everyText(seconds) {
   if (seconds % 86400 === 0) return seconds === 86400 ? t('Every day') : t('Every {count} days', { count: seconds / 86400 })
   if (seconds % 3600 === 0) return seconds === 3600 ? t('Every hour') : t('Every {count} hours', { count: seconds / 3600 })
-  return t('Every {count} minutes', { count: Math.round(seconds / 60) })
+  if (seconds % 60 !== 0) return t('Every {count} seconds', { count: seconds })
+  return t('Every {count} minutes', { count: seconds / 60 })
 }
 
 // How often a task runs, in the user's words.
@@ -364,9 +365,11 @@ function initialTiming(task, scriptOnly = false) {
   const scheduled = kind === 'at' ? new Date(task.scheduledAt) : null
   const interval = task?.everySeconds >= 60
     ? UNITS.findLast(([, minutes]) => task.everySeconds % (minutes * 60) === 0) : undefined
-  if (!KINDS.some(([id]) => id === kind) || (task !== undefined && kind === 'every' && interval === undefined)
+  if (!KINDS.some(([id]) => id === kind)
     || (scheduled !== null && !Number.isFinite(scheduled.getTime()))
     || ((kind === 'daily' || kind === 'weekly') && /\.\d*[1-9]/.test(task?.time ?? ''))) kind = null
+  // Preserve existing second-based intervals until the user picks a replacement.
+  if (task !== undefined && kind === 'every' && interval === undefined) kind = 'keep'
   return {
     kind,
     at: kind === 'at' ? localDateTime(scheduled) : inAnHour(),
@@ -432,7 +435,8 @@ function TaskForm({ roster, actions, start, canPrompt = true, canScript = false,
   const titleChanged = editing && title.trim() !== (task.title ?? '').trim()
   const promptChanged = editing && prompt.trim() !== (task.prompt ?? '').trim()
   const validDays = kind !== 'weekly' || weekdays.length > 0
-  const validEvery = kind !== 'every' || (Number.isFinite(minutes) && Number(count) >= 1)
+  const validEvery = kind !== 'every' || (editing && !whenChanged)
+    || (Number.isInteger(minutes) && Number(count) >= 1 && minutes <= 7 * 24 * 60)
   const hasChanges = editing ? titleChanged || promptChanged || whenChanged : Boolean(target)
   const valid = hasChanges && (editing && !titleChanged || title.trim() !== '')
     && (editing && !promptChanged || (mode === 'script' ? script.trim() !== '' : prompt.trim() !== ''))
@@ -529,7 +533,9 @@ function TaskForm({ roster, actions, start, canPrompt = true, canScript = false,
     h('div', { className: 'bt-set-row bt-bs-row bt-bs-stack' },
       h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('When'))),
       kind === null ? h('span', { className: 'bt-set-hint' }, timingText(task)) : h(Fragment, null,
-        h(Segmented, { label: t('When'), value: kind }, KINDS.map(([id, label]) => h('button', { key: id, type: 'button', disabled: locked, 'aria-pressed': kind === id, onClick: () => { setKindTouched(true); setKind(id) } }, t(label)))),
+        h(Segmented, { label: t('When'), value: kind },
+          initial.kind === 'keep' ? h('button', { type: 'button', disabled: locked, 'aria-pressed': kind === 'keep', onClick: () => setKind('keep') }, timingText(task)) : null,
+          KINDS.map(([id, label]) => h('button', { key: id, type: 'button', disabled: locked, 'aria-pressed': kind === id, onClick: () => { setKindTouched(true); setKind(id) } }, t(label)))),
         h('div', { key: kind, className: 'bt-task-when bt-veil' },
           kind === 'at' ? h('input', { className: 'bt-input', type: 'datetime-local', value: at, step: editing ? 1 : undefined, readOnly: locked, 'aria-label': t('Date and time'), 'aria-invalid': invalidTime || undefined, onChange: event => setAt(event.target.value) }) : null,
           invalidTime ? h('span', { className: 'bt-danger bt-set-hint', role: 'alert' }, t('This time does not exist in your time zone.')) : null,

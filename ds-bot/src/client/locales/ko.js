@@ -2119,6 +2119,7 @@ export const KO = {
   'Every hour': '매시간',
   'Every {count} hours': '{count}시간마다',
   'Every {count} minutes': '{count}분마다',
+  'Every {count} seconds': '{count}초마다',
   'Once, {time}': '한 번, {time}',
   'Every day at {time}': '매일 {time}',
   'Every {days} at {time}': '매주 {days} {time}',

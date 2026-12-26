@@ -2119,6 +2119,7 @@ export const ES = {
   'Every hour': 'Cada hora',
   'Every {count} hours': 'Cada {count} horas',
   'Every {count} minutes': 'Cada {count} minutos',
+  'Every {count} seconds': 'Cada {count} segundos',
   'Once, {time}': 'Una vez, {time}',
   'Every day at {time}': 'Cada día a las {time}',
   'Every {days} at {time}': 'Cada {days} a las {time}',
