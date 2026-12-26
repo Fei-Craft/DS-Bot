@@ -2874,7 +2874,7 @@ test('offline replace preserves backupOldDir and surfaces rollbackBackupDir if r
           writeFileSync(join(dstHome, 'state.lock'), JSON.stringify({
             pid: process.pid + 999,
             host: 'other-host',
-            token: 'concurrent-token',
+            token: 'test-concurrent-token',
             since: Date.now(),
           }))
         },
@@ -2895,7 +2895,7 @@ test('offline replace preserves backupOldDir and surfaces rollbackBackupDir if r
     const concurrentState = JSON.parse(readFileSync(join(dstHome, 'state.json'), 'utf8'))
     assert.ok(concurrentState.bots['bot-concurrent'], 'concurrently created home must not be overwritten')
     const concurrentLock = JSON.parse(readFileSync(join(dstHome, 'state.lock'), 'utf8'))
-    assert.equal(concurrentLock.token, 'concurrent-token', 'concurrent host lock must not be deleted by offlineLock.release()')
+    assert.equal(concurrentLock.token, 'test-concurrent-token', 'concurrent host lock must not be deleted by offlineLock.release()')
   } finally {
     rmSync(srcRoot, { recursive: true, force: true })
     rmSync(dstRoot, { recursive: true, force: true })
