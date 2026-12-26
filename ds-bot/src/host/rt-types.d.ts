@@ -142,7 +142,7 @@ export interface HostRuntime {
   attachFoldedMcpToToolStep: any
   /** @owner src/host/delivery.js */
   attachLong: any
-  /** @owner src/host/roster.js */
+  /** @owner src/host/store.js */
   autoRoomName: any
   /** @owner src/host/avatar-library.js */
   avatarLibraryDelete: any
@@ -260,8 +260,6 @@ export interface HostRuntime {
   canUseSecret: any
   /** @owner src/host/capabilities.js */
   capabilitiesReady: any
-  /** @owner src/host/capabilities.js */
-  capabilitiesStateSaved: any
   /** @owner src/host/capabilities.js */
   capabilityDelete: any
   /** @owner src/host/capabilities.js */
@@ -492,7 +490,7 @@ export interface HostRuntime {
   deleteSegmentNotes: any
   /** @owner src/host/roster.js */
   deletingBots: any
-  /** @owner src/host/roster.js */
+  /** @owner src/host/store.js */
   deletingRooms: any
   /** @owner src/host/delivery.js */
   deliver: any
@@ -1000,8 +998,6 @@ export interface HostRuntime {
   isUserMessageDurable: any
   /** @owner src/host/jobs.js */
   jobEndpoint: any
-  /** @owner src/host/groups.js */
-  keepGroupLine: any
   /** @owner src/host/handoffs.js */
   keepResultAsync: any
   /** @owner src/host/handoffs.js */
@@ -1138,8 +1134,6 @@ export interface HostRuntime {
   mergeDuplicateRevision: any
   /** @owner src/host/handoffs.js */
   mergeWorkImOrigin: any
-  /** @owner src/host/delivery.js */
-  migrateLegacyExchanges: any
   /** @owner src/host/resume.js */
   migrateLegacyToCoordDb: any
   /** @owner src/host/providers.js */
@@ -1216,18 +1210,18 @@ export interface HostRuntime {
   offRefusalOf: any
   /** @owner src/host/store.js */
   onAdopted: any
-  /** @owner src/host/api/runs.js */
-  onApiCardClosed: any
-  /** @owner src/host/api/index.js */
-  onApiStoreSync: any
   /** @owner src/host/approvals.js */
   onApproval: any
+  /** @owner src/host/store.js */
+  onBeforeLockRelease: any
   /** @owner src/host/roster.js */
   onBotDelete: any
   /** @owner src/host/roster.js */
   onBotUpdate: any
   /** @owner src/host/capabilities.js */
   onCapabilityDelete: any
+  /** @owner src/host/store.js */
+  onCardClosed: any
   /** @owner src/host/dsh-adapter.js */
   onDispatchedSessionEnded: any
   /** @owner src/host/inbox.js */
@@ -1248,6 +1242,8 @@ export interface HostRuntime {
   onLocalFeedLost: any
   /** @owner src/host/feed.js */
   onLocalFeedReconnected: any
+  /** @owner src/host/store.js */
+  onLockTakeover: any
   /** @owner src/host/plugins/index.js */
   onPluginsStoreSync: any
   /** @owner src/host/store.js */
@@ -1257,16 +1253,24 @@ export interface HostRuntime {
   /** @owner src/host/groups.js */
   onRoomLine: any
   /** @owner src/host/store.js */
+  onRoomMemberDropped: any
+  /** @owner src/host/store.js */
   onSaved: any
   /** @owner src/host/secrets.js */
   onSecretPrefsChanged: any
   /** @owner src/host/secrets.js */
   onSecretsChanged: any
+  /** @owner src/host/store.js */
+  onSessionForgotten: any
   /** @owner src/host/session-lifecycle.js */
   onSessionReleased: any
+  /** @owner src/host/store.js */
+  onSessionsIndexed: any
   /** @owner src/host/session-lifecycle.js */
   onSessionUnarchiving: any
-  /** @owner src/host/secrets.js */
+  /** @owner src/host/store.js */
+  onStoreLoaded: any
+  /** @owner src/host/store.js */
   onStoreSync: any
   /** @owner src/host/bot-tasks.js */
   onTaskEvent: any
@@ -1500,12 +1504,18 @@ export interface HostRuntime {
   refreshShellShadows: any
   /** @owner src/host/builtin-packs.js */
   refreshToolScopeForSession: any
+  /** @owner src/host/store.js */
+  registerAdoptMigration: any
   /** @owner src/host/approvals.js */
   registerApprovalSource: any
   /** @owner src/host/channel.js */
   registerChannelRoutes: any
+  /** @owner src/host/store.js */
+  registerPartRetirementHook: any
   /** @owner src/host/dsh-adapter.js */
   registerPromptGate: any
+  /** @owner src/host/store.js */
+  registerStorageMigration: any
   /** @owner src/host/dsh-adapter.js */
   releaseAdoptedDispatchedContinuation: any
   /** @owner src/host/privacy.js */
@@ -1854,8 +1864,6 @@ export interface HostRuntime {
   stopChat: any
   /** @owner src/host/turns.js */
   stopDispatchedSessions: any
-  /** @owner src/host/im/index.js */
-  stopIm: any
   /** @owner src/host/bot-tasks.js */
   stopMemberRoomTasks: any
   /** @owner src/host/groups.js */
@@ -1864,8 +1872,6 @@ export interface HostRuntime {
   stopOtherRoomWork: any
   /** @owner src/host/turns.js */
   stoppedRoomBackgroundAt: any
-  /** @owner src/host/bot-tasks.js */
-  stopRetiringTasks: any
   /** @owner src/host/turns.js */
   stopRoomActivity: any
   /** @owner src/host/groups.js */
@@ -1896,8 +1902,6 @@ export interface HostRuntime {
   suppressToolJobs: any
   /** @owner src/host/parts.js */
   switchJobs: any
-  /** @owner src/host/deepseek-services.js */
-  syncDeepseekTools: any
   /** @owner src/host/models.js */
   syncModels: any
   /** @owner src/host/store.js */
