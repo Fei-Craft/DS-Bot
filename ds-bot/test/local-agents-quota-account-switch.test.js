@@ -2573,7 +2573,7 @@ test('R6 [5] stream() and ask() await warmQuotaAccount before snapshotting quota
 
 test('R6 [6] onAdopted closes local warm live worker from A when currentAccounts switches A->B without dropping adopted B sessions', async (t) => {
   const host = await quotaHost(t)
-  const { rt, adapter, state, change } = host
+  const { adapter, state, change } = host
   assert.equal(await host.runTurn('s', primary), 'ok-from-' + primary)
   assert.equal(adapter.live.has('s'), true, 'host should hold a warm live worker on account A')
 
