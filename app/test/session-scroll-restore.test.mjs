@@ -1569,6 +1569,43 @@ test('PR #3859 R11b: toggling showThinking keeps measured heights for unaffected
     `showThinking toggle must not bounce the window: before=${JSON.stringify(before)} after=${JSON.stringify(after)}`)
 })
 
+// Uniform short rows, and rows of different heights that are often taller than the window.
+for (const kind of ['text', 'code']) test(`one far jump saves the row on screen, and returning at another width restores it (${kind})`, async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const records = historyOf(120, kind)
+  const short = historyOf(4)
+  await openChat(page, 'A')
+  await deliver(page, records)
+  for (const part of [0, 0.8, 0.05, 0.5]) {
+    await page.waitForSelector('[data-bt-virtual]', { timeout: 10000 })
+    await position(page)
+    // Only one scroll event each time: a second one would hide an anchor saved before its rows mounted.
+    await page.locator('.dsb-scroll').evaluate((node, ratio) => { node.scrollTop = Math.round((node.scrollHeight - node.clientHeight) * ratio) }, part)
+    await position(page)
+    const anchor = (await page.evaluate(() => window.cached('A')))?.anchor
+    assert.ok(anchor, `an anchor must be saved at ${part}`)
+    const place = () => page.evaluate(key => {
+      const view = document.querySelector('.dsb-scroll').getBoundingClientRect()
+      const row = document.querySelector(`[data-bt-vrow="${key}"]`)?.getBoundingClientRect()
+      return row ? { y: row.top - view.top, onScreen: row.bottom > view.top && row.top < view.bottom } : null
+    }, anchor.key)
+    const saved = await place()
+    assert.ok(saved?.onScreen, `the row saved at ${part} must be on screen: ${JSON.stringify({ anchor, saved })}`)
+    await openChat(page, 'B')
+    await deliver(page, short)
+    await page.setViewportSize({ width: 520, height: 600 })
+    await openChat(page, 'A', true)
+    await deliver(page, records)
+    await page.waitForSelector(`[data-bt-vrow="${anchor.key}"]`, { timeout: 10000 })
+    await position(page)
+    const back = await place()
+    assert.ok(back && Math.abs(back.y - anchor.offset) <= 4, `the row saved at ${part} must come back in place: ${JSON.stringify({ anchor, back })}`)
+    await page.setViewportSize({ width: 900, height: 600 })
+    await position(page)
+  }
+})
+
 test('PR #3859 R11b: a synchronous programmatic scroll event does not cancel the pending restore', async t => {
   const page = await fixture(t)
   if (!page) return

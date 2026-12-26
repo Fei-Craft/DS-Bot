@@ -91,7 +91,8 @@ function normalizeScrollAnchor(value) {
 // Capture the first readable row/element at the viewport top as a compact, pageable
 // anchor. Virtual rows use their stable row key; non-virtual rows fall back to the
 // message anchor (with its session id to prevent cross-part event:N collisions).
-function captureScrollAnchor(node) {
+// `seen.onScreen` tells the caller whether that row is on screen or only the nearest mounted one.
+function captureScrollAnchor(node, seen = null) {
   if (!node || typeof node.getBoundingClientRect !== 'function') return null
   const flow = node.querySelector?.('[data-bt-flow]')
   if (!flow || typeof flow.querySelectorAll !== 'function') return null
@@ -120,6 +121,7 @@ function captureScrollAnchor(node) {
     }
     if (firstBelow === null && rect.top >= top) firstBelow = entry
   }
+  if (seen) seen.onScreen = firstVisible !== null
   const picked = firstVisible ?? firstBelow ?? last
   if (!picked) return null
   const virtual = picked.el.hasAttribute('data-bt-vrow')
@@ -953,6 +955,7 @@ export const Transcript = memo(function Transcript({
   const messageJumpRef = useRef(messageJump)
   messageJumpRef.current = messageJump
   const programmaticScrollRef = useRef(false)
+  const anchorRecaptureRafRef = useRef(0)
 
   // Programmatic positioning must never read back as user scrolling: sync the tracked
   // offsets first, and ignore any scroll event a synchronous setter fires before the
@@ -1128,6 +1131,7 @@ export const Transcript = memo(function Transcript({
     }
     return () => {
       cancelRestoreSettle()
+      cancelAnchorRecapture()
       clearEarlierObserver()
       const node = scrollerRef.current
       if (!activeSessionId || !node || viewingSubagentRef.current) return
@@ -1562,6 +1566,31 @@ export const Transcript = memo(function Transcript({
     }
   }, [messageJump, scrollerRef, pinTail])
 
+  // A jump past the mounted rows (scrollbar track, Home, Page Up) fires its scroll event before the
+  // rows there mount, so the anchor it saves is a far-off row. Save again once a row is on screen.
+  const recaptureAnchor = (top, frames = 10) => {
+    if (typeof requestAnimationFrame !== 'function') return
+    const sessionId = activeSessionId
+    anchorRecaptureRafRef.current = requestAnimationFrame(() => {
+      anchorRecaptureRafRef.current = 0
+      const node = scrollerRef.current
+      if (!node || node.scrollTop !== top || activeSessionIdRef.current !== sessionId) return
+      if (follow.current || viewingSubagentRef.current || pendingRestoreRef.current !== null || messageJumpRef.current) return
+      // A hidden chat has no rows to measure.
+      if (!(node.clientHeight > 0 && node.clientWidth > 0)) return
+      const seen = { onScreen: false }
+      const anchor = captureScrollAnchor(node, seen)
+      if (anchor && seen.onScreen) {
+        saveSnap(false, top, anchor)
+        rememberScrollPosition(sessionId, { atBottom: false, scrollTop: top, anchor })
+      } else if (frames > 1) recaptureAnchor(top, frames - 1)
+    })
+  }
+  const cancelAnchorRecapture = () => {
+    if (anchorRecaptureRafRef.current && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(anchorRecaptureRafRef.current)
+    anchorRecaptureRafRef.current = 0
+  }
+
   const onScroll = () => {
     const node = scrollerRef.current
     if (!node || messageJump || stopJumpCentering.current) return
@@ -1624,9 +1653,12 @@ export const Transcript = memo(function Transcript({
     follow.current = atBottom
     setFollowing(prev => (prev === atBottom ? prev : atBottom))
     if (visible && !viewingSubagent && activeSessionId && pendingRestoreRef.current?.sessionId !== activeSessionId) {
-      const anchor = atBottom ? null : captureScrollAnchor(node)
+      cancelAnchorRecapture()
+      const seen = { onScreen: false }
+      const anchor = atBottom ? null : captureScrollAnchor(node, seen)
       saveSnap(atBottom, top, anchor)
       rememberScrollPosition(activeSessionId, { atBottom, scrollTop: top, ...(anchor ? { anchor } : {}) })
+      if (!atBottom && !seen.onScreen) recaptureAnchor(top)
     }
   }
 
