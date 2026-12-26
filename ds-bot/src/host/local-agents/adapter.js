@@ -331,6 +331,10 @@ const nonNegativeMs = value => (typeof value === 'number' && Number.isFinite(val
 
 const LATE_COMPACTION_JITTER_MIN = 25_000
 
+// A stopped or unsupported turn can leave turnConfirmed false for unread
+// recovery. Idle notifications belong to the session, not to that turn.
+const deferAcpCompaction = live => live.spec.kind === 'acp' && live.state !== 'idle' && !live.turnConfirmed
+
 const withinLateCompactionWindow = (sample, used = sample?.used) => (
   sample?.inferredTrough !== undefined
   && used !== undefined
@@ -1287,10 +1291,12 @@ export class LocalAgentAdapter extends LlmAdapter {
         delete live.handedBefore
         delete live.promptHashBefore
         live.flushedContext = undefined
+        if (live.compacting) live.compacting.rollback = undefined
         const deferred = live.deferredInferredCompaction
         live.deferredInferredCompaction = undefined
         if (deferred !== undefined) {
-          if (deferred.staleContext === true) live.context = { ...live.context, stale: true }
+          // An explicit start may straddle the confirmation of this same drop.
+          if (live.compacting !== undefined) live.compacting.recorded = true
           if (live.lastContextSample !== undefined && withinLateCompactionWindow({
             inferredTrough: deferred.trough,
             inferredPeak: deferred.peak,
@@ -1301,7 +1307,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             // increments session.promptSeq after beforeDispatch(true).
             live.lastContextSample.inferredPromptSeq = live.engineSession?.promptSeq ?? deferred.promptSeq ?? 0
           }
-          this.recordCompletedCompaction(live)
+          this.recordCompletedCompaction(live, deferred.sentPromptHash)
         } else if (hadFlushed) {
           live.contextDirty = false
           this.deps.saveRecord(live.sessionId, this.recordOf(live))
@@ -1709,21 +1715,9 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       if (inferredFrom !== undefined) {
         const promptSeq = live.engineSession?.promptSeq ?? 0
-        if (live.turnConfirmed !== true) {
-          // Defer recording until a turn-confirming event arrives so an unread rollback
-          // never leaves compactions, epoch, or memory out of sync with promptHash.
-          const existing = live.deferredInferredCompaction
-          live.deferredInferredCompaction = {
-            prevSample: existing?.prevSample ?? inferredFrom,
-            hasPrevContext: existing?.hasPrevContext ?? true,
-            prevContext: existing?.hasPrevContext ? existing.prevContext : prevContext,
-            prevContextDirty: existing?.hasPrevContext ? existing.prevContextDirty : prevContextDirty,
-            patchedContext: true,
-            trough: used,
-            peak: inferredFrom.used,
-            promptSeq,
-            ...(existing?.staleContext === true ? { staleContext: true } : {}),
-          }
+        if (deferAcpCompaction(live)) {
+          live.deferredInferredCompaction ??= { prevSample: inferredFrom, prevContext, prevContextDirty }
+          Object.assign(live.deferredInferredCompaction, { trough: used, peak: inferredFrom.used, promptSeq })
         } else {
           if (live.lastContextSample !== undefined) {
             live.lastContextSample.inferredPeak = inferredFrom.used
@@ -1733,6 +1727,8 @@ export class LocalAgentAdapter extends LlmAdapter {
           return this.recordCompletedCompaction(live)
         }
       }
+      const rollback = live.deferredInferredCompaction ?? live.compacting?.rollback
+      if (rollback) rollback.patchedContext = true
       live.contextDirty = true
       this.deps.patchRecord?.(live.sessionId, { context: live.context })
       return
@@ -1742,12 +1738,13 @@ export class LocalAgentAdapter extends LlmAdapter {
     const hasLateDedup = sample?.inferredPromptSeq === (live.engineSession?.promptSeq ?? 0)
       && withinLateCompactionWindow(sample)
     if (event.status === 'started') {
-      live.lastContextSample = undefined
-      if (live.spec.kind !== 'acp' || live.turnConfirmed === true) {
-        live.deferredInferredCompaction = undefined
-      }
       live.compacting = { before: live.context }
-      live.context = { ...live.context, stale: true }
+      if (deferAcpCompaction(live)) {
+        live.compacting.rollback = { prevSample: sample, prevContext: live.context, prevContextDirty: live.contextDirty }
+      }
+      live.lastContextSample = undefined
+      // A drop already supplied the fresh usage for this explicit notice.
+      if (live.deferredInferredCompaction?.trough === undefined) live.context = { ...live.context, stale: true }
       return
     }
     const during = live.compacting
@@ -1757,29 +1754,22 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (during !== undefined && live.context?.stale === true) live.context = during.before
       return
     }
-    if (live.spec.kind === 'acp' && live.turnConfirmed !== true) {
-      if (during === undefined && hasLateDedup) {
-        clearLateCompactionWindow(live)
-        return
-      }
-      // Any explicit completion during an unconfirmed ACP turn (with or without
-      // `started`) defers into the same slot so confirmation commits once and
-      // rollbackUnread discards both together.
-      if (live.deferredInferredCompaction === undefined) {
-        live.deferredInferredCompaction = {
-          prevSample: live.lastContextSample,
-          hasPrevContext: true,
-          prevContext: during !== undefined ? during.before : live.context,
-          prevContextDirty: live.contextDirty === true,
-          patchedContext: false,
-        }
-      }
-      live.deferredInferredCompaction.staleContext = true
-      return
-    }
+    if (during?.recorded) return
     if (during === undefined && hasLateDedup) {
       // Clear only the dedup window so a subsequent real usage drop keeps its baseline.
       clearLateCompactionWindow(live)
+      return
+    }
+    if (deferAcpCompaction(live)) {
+      // Keep the original rollback point across started, usage and completed.
+      // Mark stale now so a subsequent usage report wins before confirmation.
+      live.deferredInferredCompaction ??= during?.rollback ?? {
+        prevSample: sample, prevContext: live.context, prevContextDirty: live.contextDirty,
+      }
+      if (!during && live.deferredInferredCompaction.trough === undefined) {
+        live.context = { ...live.context, stale: true }
+        live.lastContextSample = undefined
+      }
       return
     }
     live.deferredInferredCompaction = undefined
@@ -1789,24 +1779,26 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   discardDeferredCompaction(live, { persist = true } = {}) {
-    const deferred = live?.deferredInferredCompaction
+    const deferred = live?.deferredInferredCompaction ?? live?.compacting?.rollback
     if (deferred === undefined) return
     live.deferredInferredCompaction = undefined
     live.lastContextSample = deferred.prevSample
-    if (deferred.hasPrevContext === true) {
-      live.context = deferred.prevContext
-      live.contextDirty = deferred.prevContextDirty === true
-      if (persist && deferred.patchedContext === true) {
-        this.deps.patchRecord?.(live.sessionId, { context: live.context })
-      }
+    live.compacting = undefined
+    live.context = deferred.prevContext
+    live.contextDirty = deferred.prevContextDirty === true
+    if (persist && deferred.patchedContext === true) {
+      this.deps.patchRecord?.(live.sessionId, { context: live.context })
     }
   }
 
-  recordCompletedCompaction(live) {
+  recordCompletedCompaction(live, sentPromptHash) {
     live.compactions += 1
     // An ACP agent read the team instructions as a prompt, which a compaction may
-    // have condensed away: the next prompt carries them again.
-    if (live.spec.kind === 'acp') live.promptHash = undefined
+    // have condensed away. Keep the hash only if we already refreshed them on the wire.
+    if (live.spec.kind === 'acp') {
+      live.promptHash = sentPromptHash
+      refreshQueuedAcpPrompts(live)
+    }
     // Drop pre-compaction memory updates/snapshots from pendingContext; the next
     // step in the new epoch injects fresh full own+group memory snapshots.
     if (Array.isArray(live.pendingContext) && live.pendingContext.length > 0) {
@@ -2537,7 +2529,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     } else if (live.turnConfirmed === false && Array.isArray(live.flushedContext) && live.flushedContext.length > 0) {
       restoreContext()
       discardDeferredCompaction()
-    } else if (live.turnConfirmed === false && live.deferredInferredCompaction !== undefined) {
+    } else if (live.turnConfirmed === false) {
       discardDeferredCompaction()
     }
   }
@@ -3406,6 +3398,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         flushedContext = live.pendingContext.splice(0)
         contextText = flushedContext.map(entry => entry.text).join('\n')
       }
+      const delta = needsReplay ? undefined : await renderDelta(remaining, resolveImage)
       let promptBlocks = needsReplay
         ? await renderReplay(messages.filter(keepCliMessage), system, resolveImage, {
             preserve: remaining,
@@ -3416,7 +3409,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             // the replay prompt itself.
             includeSystem: live.spec.kind === 'acp',
           })
-        : await renderDelta(contextText, remaining, resolveImage)
+        : contextText === '' ? delta : mergeTextBlocks([{ type: 'text', text: contextText }, ...delta])
       let pendingForkFallback
       if (forkFallback !== undefined && !shouldQueueForHandoff()) {
         promptBlocks = mergeTextBlocks([{ type: 'text', text: forkFallback }, ...promptBlocks])
@@ -3488,8 +3481,9 @@ export class LocalAgentAdapter extends LlmAdapter {
         delete live.handedBefore
         delete live.promptHashBefore
       }
-      live.lastInstructions = live.spec.kind === 'acp' ? instructions : undefined
-      live.lastInstructionsSent = live.spec.kind === 'acp' && (startedFreshCli || sentInstructions)
+      const acpPrompt = live.spec.kind === 'acp' && !shouldQueueForHandoff()
+        ? { instructions, promptHash, included: startedFreshCli || sentInstructions }
+        : undefined
       let sentFreshPrompt = false
       const last = messages.at(-1)
       // Recycle a reused CLI before dispatch instead of starting a brand-new turn on the
@@ -3596,7 +3590,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           live.flushedContext = flushedContext
           handedFlushedContext = true
         }
-        const startResult = await this.startTurn(live, blocks, options.signal, options.reasoningEffort, { preserveReadOnlyRetry: live.readOnlyContinued === true })
+        const startResult = await this.startTurn(live, blocks, options.signal, options.reasoningEffort, { acpPrompt, preserveReadOnlyRetry: live.readOnlyContinued === true })
         if (startResult?.started !== false) {
           attemptDispatchedToCli = true
           consumeForkFallback()
@@ -3628,6 +3622,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           }
         }
         const inputResult = await this.sendInput(live, promptBlocks, options.signal, options.reasoningEffort, settledText, flushedContext, {
+          acpPrompt,
           interruptAcp: hasUserSteer && !otherDrainOwnsLive,
           interruptAcpSwitch: queueForHandoff && isAcpSwitchInterrupt(),
           hasForkFallback: pendingForkFallback !== undefined && !queueForHandoff,
@@ -3638,7 +3633,12 @@ export class LocalAgentAdapter extends LlmAdapter {
           ownerStream: streamOwner,
           needsSwitch: needsSwitchNow(),
           queueForHandoff,
-          onQueued: (entry) => { queuedFromSendInput = entry },
+          onQueued: (entry) => {
+            queuedFromSendInput = entry
+            if (acpPrompt && delta && !entry.handoff && !entry.needsSwitch) {
+              entry.acpPrompt = { ...acpPrompt, delta, forkFallback: pendingForkFallback }
+            }
+          },
         })
         if (queuedFromSendInput !== undefined && deferredInterruptPending.length > 0) {
           for (const entry of deferredInterruptPending.splice(0)) {
@@ -4346,7 +4346,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   // started, or the prompt is away. The caller waits for it before reading the CLI,
   // so a steer that fails after the finished turn's `done` arrived still gets a turn
   // of its own instead of being read as this turn's end (#1513).
-  sendInput(live, input, signal, effort, settled, flushedContext, { onDispatch, onQueued, interruptAcp = false, interruptAcpSwitch = false, hasForkFallback = false, onInterruptPending, fromDrain = false, delivery, queuedPromptHash, recoveryBlocks, targetModel, requestedRoute, ownerStream, needsSwitch = false, queueForHandoff = false } = {}) {
+  sendInput(live, input, signal, effort, settled, flushedContext, { acpPrompt, onDispatch, onQueued, interruptAcp = false, interruptAcpSwitch = false, hasForkFallback = false, onInterruptPending, fromDrain = false, delivery, queuedPromptHash, recoveryBlocks, targetModel, requestedRoute, ownerStream, needsSwitch = false, queueForHandoff = false } = {}) {
     if (live.dead || signal?.aborted) return Promise.resolve({ started: false, queued: false })
     const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
     const steerInput = typeof input === 'string' ? input : blocks
@@ -4418,7 +4418,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           }
           onInterruptPending?.('interrupted by user')
           if (combinedContext.length > 0) live.flushedContext = combinedContext
-          return this.startTurn(live, combinedBlocks, signal, effort, { onDispatch, fromDrain, delivery, recoveryBlocks, targetModel, requestedRoute })
+          return this.startTurn(live, combinedBlocks, signal, effort, { acpPrompt, onDispatch, fromDrain, delivery, recoveryBlocks, targetModel, requestedRoute })
         }
         return enqueue(blocks)
       }
@@ -4544,7 +4544,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       this.clearCancelledEvents(live)
     }
     if (flushedContext !== undefined && flushedContext.length > 0) live.flushedContext = flushedContext
-    return this.startTurn(live, hadDeferred ? body : blocks, signal, effort, { onDispatch, fromDrain, delivery, recoveryBlocks, targetModel, requestedRoute })
+    return this.startTurn(live, hadDeferred ? body : blocks, signal, effort, { acpPrompt, onDispatch, fromDrain, delivery, recoveryBlocks, targetModel, requestedRoute })
   }
 
   discardTurnOutput(live) {
@@ -4553,7 +4553,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   // Codex resolves on acceptance; ACP resolves only when the entire turn ends.
-  startTurn(live, input, signal, effort, { preserveReadOnlyRetry = false, onDispatch, fromDrain = false, delivery, recoveryBlocks, targetModel, requestedRoute } = {}) {
+  startTurn(live, input, signal, effort, { acpPrompt, preserveReadOnlyRetry = false, onDispatch, fromDrain = false, delivery, recoveryBlocks, targetModel, requestedRoute } = {}) {
     if (live.dead || signal?.aborted) return Promise.resolve({ started: false, queued: false })
     const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
     const attemptBlocks = recoveryBlocks ?? blocks
@@ -4590,10 +4590,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     this.discardDeferredCompaction(live)
     clearLateCompactionWindow(live)
-    const instructionsAlreadySent = live.lastInstructionsSent === true
-    live.lastInstructionsSent = false
     const outgoingBlocks = [...blocks]
-    let injectedUpdatedInstructions = false
     live.state = 'running'
     live.turnConfirmed = false
     live.dispatched = false
@@ -4646,15 +4643,10 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (commit) {
         if (live.preDispatchAbort === preDispatch) live.preDispatchAbort = undefined
         if (live.pendingAttempt === attempt) live.pendingAttempt = undefined
-        if (
-          live.spec.kind === 'acp'
-          && live.deferredInferredCompaction !== undefined
-          && !injectedUpdatedInstructions
-          && !instructionsAlreadySent
-          && typeof live.lastInstructions === 'string'
-        ) {
-          outgoingBlocks.unshift({ type: 'text', text: `Updated team instructions (replace earlier ones):\n\n${live.lastInstructions}` })
-          injectedUpdatedInstructions = true
+        const deferred = live.deferredInferredCompaction
+        if (deferred && acpPrompt?.instructions !== undefined && deferred.sentPromptHash === undefined) {
+          if (!acpPrompt.included) outgoingBlocks.unshift(updatedInstructions(acpPrompt.instructions))
+          deferred.sentPromptHash = acpPrompt.promptHash
         }
       }
     }
@@ -5518,6 +5510,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             const nextPromptHash = next.delivery?.promptHash ?? next.promptHash
             void this.sendInput(live, next.blocks, options.signal, options.reasoningEffort, undefined, next.flushedContext, {
               fromDrain: true,
+              acpPrompt: next.acpPrompt,
               delivery: next.delivery,
               targetModel: next.targetModel,
               requestedRoute: next.requestedRoute,
@@ -6183,6 +6176,8 @@ export class LocalAgentAdapter extends LlmAdapter {
       return result
     } finally {
       effectiveSignal.removeEventListener('abort', onAbort)
+      this.discardDeferredCompaction(live)
+      clearLateCompactionWindow(live)
       this.flushContext(live)
       live.dead = true
       const clearClockTimeout = this.deps.clearTimeout ?? clearTimeout
@@ -7187,9 +7182,35 @@ function stagePendingContext(live, messages) {
   }
 }
 
-async function renderDelta(contextText, remaining, resolveImage) {
+const updatedInstructions = instructions => ({
+  type: 'text', text: `Updated team instructions (replace earlier ones):\n\n${instructions}`,
+})
+
+// Rebuild only same-session prompts. A route handoff renders its own history.
+// Keep user blocks intact even if they contain the same text as a memory.
+function refreshQueuedAcpPrompts(live) {
+  let expectedHash = live.promptHash
+  for (const entry of live.queue) {
+    const prompt = entry.acpPrompt
+    if (!prompt) continue
+    const { instructions, promptHash, delta, forkFallback } = prompt
+    entry.flushedContext = entry.flushedContext?.filter(item => !MEMORY_CONTEXT_KINDS.has(item.kind ?? item.key))
+    const context = entry.flushedContext?.map(item => item.text).join('\n')
+    const blocks = []
+    prompt.included = instructions !== undefined && expectedHash !== promptHash
+    if (prompt.included) {
+      blocks.push(updatedInstructions(instructions))
+      expectedHash = promptHash
+    }
+    if (forkFallback) blocks.push({ type: 'text', text: forkFallback })
+    if (context) blocks.push({ type: 'text', text: context })
+    entry.blocks = mergeTextBlocks([...blocks, ...delta])
+    if (entry.delivery) entry.delivery.promptHash = prompt.included ? promptHash : undefined
+  }
+}
+
+async function renderDelta(remaining, resolveImage) {
   const parts = []
-  if (contextText !== '') parts.push({ type: 'text', text: contextText })
   for (const message of remaining) {
     parts.push(...await blocksOfMessage(message, { resolveImage }))
   }
