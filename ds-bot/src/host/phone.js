@@ -1587,13 +1587,15 @@ export function install(rt, {
     if (typeof text !== 'string' || text === '' || isOfficialRelayUrl(rawUrl)) return text
     try {
       const parsed = new URL(rawUrl)
-      const hostBare = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+      const rawHostBare = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+      const hostBare = rawHostBare.replace(/\.+$/, '')
       if (hostBare === '') return text
       const isLoopback = hostBare === 'localhost' || hostBare === '127.0.0.1' || hostBare === '::1'
       const isIpv6 = hostBare.includes(':')
       const isMultiLabel = isIpv6 || hostBare.includes('.')
 
       const hostForms = new Set([parsed.hostname])
+      if (rawHostBare !== parsed.hostname.toLowerCase()) hostForms.add(rawHostBare)
       if (hostBare !== parsed.hostname.toLowerCase()) hostForms.add(hostBare)
       const orderedHosts = [...hostForms].filter(Boolean).sort((a, b) => b.length - a.length)
       const hostAlt = orderedHosts.map(escapeRegExp).join('|')
@@ -1698,6 +1700,7 @@ export function install(rt, {
       const hostPortTargets = new Set()
       if (parsed.port) {
         hostPortTargets.add(parsed.host)
+        if (rawHostBare !== parsed.hostname.toLowerCase()) hostPortTargets.add(`${rawHostBare}:${parsed.port}`)
         if (hostBare !== parsed.hostname.toLowerCase()) hostPortTargets.add(`${hostBare}:${parsed.port}`)
       }
       for (const target of [...hostPortTargets].sort((a, b) => b.length - a.length)) {
@@ -1743,7 +1746,7 @@ export function install(rt, {
         }
       } else {
         const contextualRe = new RegExp(
-          `(?<=\\b(?:ENOTFOUND|EAI_AGAIN|EAI_NONAME|EAI_NODATA|EAI_FAIL|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|host|hostname|servername|address)(?:[:=][ \\t]*|[ \\t]+|%20|%3A|%3D))${escapeRegExp(hostBare)}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-])`,
+          `(?<=\\b(?:ENOTFOUND|EAI_AGAIN|EAI_NONAME|EAI_NODATA|EAI_FAIL|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|host|hostname|servername|address)(?:[:=][ \\t]*|[ \\t]+|%20|%3A|%3D))(?:${hostAlt})(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-])`,
           'gi',
         )
         out = out.replace(contextualRe, '[custom-relay]')

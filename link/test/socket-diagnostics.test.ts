@@ -1808,6 +1808,37 @@ test('sanitizeSocketDiagnosticText redacts quoted cookies, prevents empty-header
       ['supersecret123'],
       'Authorization: Token: [hidden]',
     ],
+    [
+      'Authorization: Host: example.com',
+      [],
+      'Authorization: Host: example.com',
+    ],
+    // Non-header words containing `: ` or trailing `:` must NOT trigger the next-header skip guard.
+    [
+      'password: foo: bar',
+      ['foo', 'bar'],
+      'password: [hidden]',
+    ],
+    [
+      'token: env: abcdef123456',
+      ['env', 'abcdef123456'],
+      'token: [hidden]',
+    ],
+    [
+      'x-api-key: prod: secret98765',
+      ['prod', 'secret98765'],
+      'x-api-key: [hidden]',
+    ],
+    [
+      'secret: myval:',
+      ['myval'],
+      'secret: [hidden]',
+    ],
+    [
+      'secret: myval: (HTTP 401)',
+      ['myval'],
+      'secret: [hidden] (HTTP 401)',
+    ],
     // 3. P2-1: Quoted URL query/fragment credential values without swallowing outer JSON quotes.
     [
       'https://example.com/ws?token="supersecret123"',
@@ -1970,4 +2001,35 @@ test('HostLink defers pre-open generic onerror without code until capacity probe
   assert.equal(probeCalls, 0, 'explicit closeReason / wasClean=true must not trigger or be overwritten by capacity probe')
   assert.equal(explicitDiagnostics.length, 1)
   assert.equal(explicitHost.errorCode, undefined)
+
+  // 4. Aborting a 50ms pendingEmptyError grace window via reconnectNow() clears the provisional lastError.
+  const reconSockets: MockSocket[] = []
+  const reconDiagnostics: HostLinkDiagnostic[] = []
+  const reconHost = new HostLink({
+    url: 'wss://relay-empty-recon.example.test/v1/link',
+    identity: identity(),
+    accessToken: randomToken(),
+    admits: () => false,
+    authorize: () => false,
+    handle: async () => null,
+    retryMs: [500, 1_000],
+    probeCapacity: false,
+    onError: diag => reconDiagnostics.push(diag),
+    createSocket: () => {
+      const s = new MockSocket()
+      reconSockets.push(s)
+      return s as unknown as WebSocket
+    },
+  })
+  t.after(() => reconHost.stop())
+  reconHost.start()
+  await waitFor(() => reconSockets.length === 1)
+  sendHelloAck(reconSockets[0]!)
+  assert.equal(reconHost.status, 'online')
+  reconSockets[0]!.onerror?.({ message: '', error: new TypeError('') })
+  reconHost.reconnectNow()
+  assert.equal(reconHost.error, undefined, 'reconnectNow during pendingEmptyError must clear provisional lastError')
+  assert.equal(reconHost.diagnostic, undefined)
+  await new Promise(resolve => setTimeout(resolve, 70))
+  assert.equal(reconDiagnostics.length, 0)
 })

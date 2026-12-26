@@ -717,4 +717,19 @@ test('phone relay skips capacity probe on coded pre-open socket errors and dedup
   assert.equal(dedupeEntries.length, 2, 'diagnostics with different wasClean values must not collide in cooldown dedupe')
   assert.equal(dedupeEntries[0].wasClean, true)
   assert.equal(dedupeEntries[1].wasClean, false)
+
+  // 3. Custom relay URL with a trailing DNS dot also redacts dotless hostnames in OS/DNS errors.
+  const { rt: rt3, sockets: sockets3 } = makeHarness(t, { relayDiagCooldownMs: 60_000 })
+  await rt3.phoneEndpoint('phone-set', { server: 'wss://relay.internal.:8443/v1/link', on: true })
+  await waitFor(() => sockets3.length === 1)
+  sockets3[0].onerror?.({
+    error: Object.assign(
+      new Error('getaddrinfo ENOTFOUND relay.internal (connect relay.internal:8443)'),
+      { code: 'ENOTFOUND' },
+    ),
+  })
+  assert.ok(rt3.phoneView().error?.includes('relay.internal'), rt3.phoneView().error)
+  const dotReport = await rt3.diagnostics.report()
+  assert.equal(dotReport.markdown.includes('relay.internal'), false, dotReport.markdown)
+  assert.ok(dotReport.markdown.includes('[custom-relay]'), dotReport.markdown)
 })

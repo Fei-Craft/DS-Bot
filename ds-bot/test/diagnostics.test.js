@@ -1849,6 +1849,36 @@ test('cleanText redacts quoted cookies, prevents empty-header bleed, and redacts
       'Authorization: Token: [hidden]',
     ],
     [
+      'Authorization: Host: example.com',
+      [],
+      'Authorization: Host: example.com',
+    ],
+    [
+      'password: foo: bar',
+      ['foo', 'bar'],
+      'password: [hidden]',
+    ],
+    [
+      'token: env: abcdef123456',
+      ['env', 'abcdef123456'],
+      'token: [hidden]',
+    ],
+    [
+      'x-api-key: prod: secret98765',
+      ['prod', 'secret98765'],
+      'x-api-key: [hidden]',
+    ],
+    [
+      'secret: myval:',
+      ['myval'],
+      'secret: [hidden]',
+    ],
+    [
+      'secret: myval: (HTTP 401)',
+      ['myval'],
+      'secret: [hidden] (HTTP 401)',
+    ],
+    [
       'https://example.com/ws?token="supersecret123"',
       ['supersecret123'],
       'https://example.com/ws?token=[hidden]',

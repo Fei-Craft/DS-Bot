@@ -172,11 +172,48 @@ const AUTH_SCHEME_TOKEN_RE = /^[A-Za-z][A-Za-z0-9._-]{1,31}$/
 const QUOTED_AUTH_SCHEME_RE = /^([A-Za-z][A-Za-z0-9._-]{1,31})[ \t\u00A0]+/
 const AUTH_PARAM_NAME_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,40}/
 const AUTH_PARAM_KEY_RE = /^([A-Za-z][A-Za-z0-9_.-]{0,40})[ \t\u00A0]*=[ \t\u00A0]*/
-const HEADER_NAME_START_RE = /^[A-Za-z][A-Za-z0-9_-]{0,40}:(?:[ \t\u00A0]|$)/
+const HEADER_NAME_START_RE = /^([A-Za-z][A-Za-z0-9_-]{0,40}):[ \t\u00A0]/
+const COLON_PREFIX_TOKEN_RE = /^[A-Za-z][A-Za-z0-9_-]{0,40}:$/
+const KNOWN_HTTP_HEADER_NAMES = new Set([
+  'authorization',
+  'proxy-authorization',
+  'proxy-authenticate',
+  'www-authenticate',
+  'cookie',
+  'set-cookie',
+  'host',
+  'user-agent',
+  'content-type',
+  'content-length',
+  'origin',
+  'accept',
+  'upgrade',
+  'connection',
+  'referer',
+  'server',
+  'via',
+  'forwarded',
+  'date',
+  'location',
+  'cache-control',
+  'pragma',
+  'transfer-encoding',
+])
 const ALREADY_REDACTED_VALUE_RE = /^(?:\[hidden\]|(?:Bearer|Basic)(?:[ \t\u00A0]|%20|\+)+\[hidden\])$/i
 // Exclude `[` from dynamic `secret:`/`redacted:` labels so nested unclosed brackets
 // (e.g. `[secret:[secret:...`) scan disjoint spans in strictly O(n) linear time.
 const ATOMIC_PLACEHOLDER_RE = /\[(?:private Bot|private group|bot workspace|group workspace|extra folder|private archive|dsh-home|bot-home|dsh-profile|workspace|plugin|cwd|path|hidden|custom-relay|secret:[^\s\[\]"'=\r\n]+|redacted:[^\s\[\]"'=\r\n]+)\]/g
+
+function startsWithNextHeader(slice: string): boolean {
+  const match = HEADER_NAME_START_RE.exec(slice)
+  if (match === null) return false
+  const lower = match[1]!.toLowerCase()
+  return KNOWN_HTTP_HEADER_NAMES.has(lower)
+    || lower.startsWith('x-')
+    || lower.startsWith('sec-websocket-')
+    || lower.startsWith('accept-')
+    || SHARED_SENSITIVE_KEYS.has(normalizeSensitiveKey(lower))
+}
 
 function isHexCharCode(code: number): boolean {
   return (code >= 0x30 && code <= 0x39)
@@ -959,7 +996,7 @@ function redactKeyValueCredentials(text: string, keySpans: ReadonlyArray<readonl
     const normalizedKey = normalizeSensitiveKey(rawKey)
     const isAuthHeader = normalizedKey === 'authorization' || normalizedKey === 'proxyauthorization'
     const valueStart = match.index + match[0].length
-    if (openQuote === '' && HEADER_NAME_START_RE.test(text.slice(valueStart, valueStart + 48))) {
+    if (openQuote === '' && startsWithNextHeader(text.slice(valueStart, valueStart + 48))) {
       KEY_VALUE_CANDIDATE_RE.lastIndex = valueStart
       continue
     }
@@ -987,7 +1024,7 @@ function redactKeyValueCredentials(text: string, keySpans: ReadonlyArray<readonl
       if (hasSpaceAfter && firstWord !== '[hidden]') {
         let afterSpace = valueEnd
         while (isHorizontalSpace(text[afterSpace])) afterSpace += 1
-        const isNextHeader = HEADER_NAME_START_RE.test(text.slice(afterSpace, afterSpace + 48))
+        const isNextHeader = startsWithNextHeader(text.slice(afterSpace, afterSpace + 48))
         if (!isNextHeader) {
           if (firstWord === 'bearer' || firstWord === 'basic' || (isAuthHeader && KNOWN_AUTH_SCHEMES.has(firstWord))) {
             let nextEnd: number
@@ -1014,6 +1051,24 @@ function redactKeyValueCredentials(text: string, keySpans: ReadonlyArray<readonl
             }
           } else if (isAuthHeader && AUTH_SCHEME_TOKEN_RE.test(firstWordRaw) && text[afterSpace] !== '(') {
             const nextEnd = scanAuthPayloadEnd(text, afterSpace)
+            if (nextEnd > afterSpace) {
+              valueEnd = nextEnd
+            }
+          } else if (COLON_PREFIX_TOKEN_RE.test(firstWordRaw) && text[afterSpace] !== '(') {
+            const afterQuote = readQuoteDelimiter(text, afterSpace)
+            let nextEnd: number
+            if (afterQuote !== '') {
+              const innerStart = afterSpace + afterQuote.length
+              const quotedEnd = scanQuotedEnd(text, innerStart, afterQuote)
+              if (quotedEnd !== undefined) {
+                nextEnd = quotedEnd.closeEnd
+              } else {
+                const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false)
+                nextEnd = unquotedEnd > innerStart ? unquotedEnd : afterSpace
+              }
+            } else {
+              nextEnd = scanUnquotedKeyValueEnd(text, afterSpace, false)
+            }
             if (nextEnd > afterSpace) {
               valueEnd = nextEnd
             }

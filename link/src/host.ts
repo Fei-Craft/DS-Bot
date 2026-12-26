@@ -431,8 +431,10 @@ export class HostLink {
       let watchdog: ReturnType<typeof setInterval> | undefined
       let errorCloseTimer: ReturnType<typeof setTimeout> | undefined
       let pendingEmptyError = false
+      let provisionalEmptyError = false
       const clearPendingEmptyError = (): void => {
         pendingEmptyError = false
+        provisionalEmptyError = false
         if (errorCloseTimer !== undefined) {
           clearTimeout(errorCloseTimer)
           errorCloseTimer = undefined
@@ -442,6 +444,9 @@ export class HostLink {
         if (ended) return
         ended = true
         if (watchdog !== undefined) clearInterval(watchdog)
+        if (provisionalEmptyError && !attemptReported && this.lastDiagnostic === undefined) {
+          this.lastError = undefined
+        }
         clearPendingEmptyError()
         socket.onopen = null
         socket.onmessage = null
@@ -797,6 +802,7 @@ export class HostLink {
         if (info.detail === undefined && info.code === undefined) {
           if (opened || this.options.probeCapacity === false) {
             this.lastError = formatSocketErrorMessage(info)
+            provisionalEmptyError = true
           }
           pendingEmptyError = true
           errorCloseTimer = setTimeout(() => finishEmptyError(), EMPTY_ERROR_CLOSE_GRACE_MS)

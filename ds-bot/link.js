@@ -12221,9 +12221,41 @@ var AUTH_SCHEME_TOKEN_RE = /^[A-Za-z][A-Za-z0-9._-]{1,31}$/;
 var QUOTED_AUTH_SCHEME_RE = /^([A-Za-z][A-Za-z0-9._-]{1,31})[ \t\u00A0]+/;
 var AUTH_PARAM_NAME_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,40}/;
 var AUTH_PARAM_KEY_RE = /^([A-Za-z][A-Za-z0-9_.-]{0,40})[ \t\u00A0]*=[ \t\u00A0]*/;
-var HEADER_NAME_START_RE = /^[A-Za-z][A-Za-z0-9_-]{0,40}:(?:[ \t\u00A0]|$)/;
+var HEADER_NAME_START_RE = /^([A-Za-z][A-Za-z0-9_-]{0,40}):[ \t\u00A0]/;
+var COLON_PREFIX_TOKEN_RE = /^[A-Za-z][A-Za-z0-9_-]{0,40}:$/;
+var KNOWN_HTTP_HEADER_NAMES = /* @__PURE__ */ new Set([
+  "authorization",
+  "proxy-authorization",
+  "proxy-authenticate",
+  "www-authenticate",
+  "cookie",
+  "set-cookie",
+  "host",
+  "user-agent",
+  "content-type",
+  "content-length",
+  "origin",
+  "accept",
+  "upgrade",
+  "connection",
+  "referer",
+  "server",
+  "via",
+  "forwarded",
+  "date",
+  "location",
+  "cache-control",
+  "pragma",
+  "transfer-encoding"
+]);
 var ALREADY_REDACTED_VALUE_RE = /^(?:\[hidden\]|(?:Bearer|Basic)(?:[ \t\u00A0]|%20|\+)+\[hidden\])$/i;
 var ATOMIC_PLACEHOLDER_RE = /\[(?:private Bot|private group|bot workspace|group workspace|extra folder|private archive|dsh-home|bot-home|dsh-profile|workspace|plugin|cwd|path|hidden|custom-relay|secret:[^\s\[\]"'=\r\n]+|redacted:[^\s\[\]"'=\r\n]+)\]/g;
+function startsWithNextHeader(slice) {
+  const match = HEADER_NAME_START_RE.exec(slice);
+  if (match === null) return false;
+  const lower = match[1].toLowerCase();
+  return KNOWN_HTTP_HEADER_NAMES.has(lower) || lower.startsWith("x-") || lower.startsWith("sec-websocket-") || lower.startsWith("accept-") || SHARED_SENSITIVE_KEYS.has(normalizeSensitiveKey(lower));
+}
 function isHexCharCode(code) {
   return code >= 48 && code <= 57 || code >= 65 && code <= 70 || code >= 97 && code <= 102;
 }
@@ -12940,7 +12972,7 @@ function redactKeyValueCredentials(text, keySpans) {
     const normalizedKey = normalizeSensitiveKey(rawKey);
     const isAuthHeader = normalizedKey === "authorization" || normalizedKey === "proxyauthorization";
     const valueStart = match.index + match[0].length;
-    if (openQuote === "" && HEADER_NAME_START_RE.test(text.slice(valueStart, valueStart + 48))) {
+    if (openQuote === "" && startsWithNextHeader(text.slice(valueStart, valueStart + 48))) {
       KEY_VALUE_CANDIDATE_RE.lastIndex = valueStart;
       continue;
     }
@@ -12968,7 +13000,7 @@ function redactKeyValueCredentials(text, keySpans) {
       if (hasSpaceAfter && firstWord !== "[hidden]") {
         let afterSpace = valueEnd;
         while (isHorizontalSpace(text[afterSpace])) afterSpace += 1;
-        const isNextHeader = HEADER_NAME_START_RE.test(text.slice(afterSpace, afterSpace + 48));
+        const isNextHeader = startsWithNextHeader(text.slice(afterSpace, afterSpace + 48));
         if (!isNextHeader) {
           if (firstWord === "bearer" || firstWord === "basic" || isAuthHeader && KNOWN_AUTH_SCHEMES.has(firstWord)) {
             let nextEnd;
@@ -12995,6 +13027,24 @@ function redactKeyValueCredentials(text, keySpans) {
             }
           } else if (isAuthHeader && AUTH_SCHEME_TOKEN_RE.test(firstWordRaw) && text[afterSpace] !== "(") {
             const nextEnd = scanAuthPayloadEnd(text, afterSpace);
+            if (nextEnd > afterSpace) {
+              valueEnd = nextEnd;
+            }
+          } else if (COLON_PREFIX_TOKEN_RE.test(firstWordRaw) && text[afterSpace] !== "(") {
+            const afterQuote = readQuoteDelimiter(text, afterSpace);
+            let nextEnd;
+            if (afterQuote !== "") {
+              const innerStart = afterSpace + afterQuote.length;
+              const quotedEnd = scanQuotedEnd(text, innerStart, afterQuote);
+              if (quotedEnd !== void 0) {
+                nextEnd = quotedEnd.closeEnd;
+              } else {
+                const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false);
+                nextEnd = unquotedEnd > innerStart ? unquotedEnd : afterSpace;
+              }
+            } else {
+              nextEnd = scanUnquotedKeyValueEnd(text, afterSpace, false);
+            }
             if (nextEnd > afterSpace) {
               valueEnd = nextEnd;
             }
@@ -13557,8 +13607,10 @@ var HostLink = class {
       let watchdog;
       let errorCloseTimer;
       let pendingEmptyError = false;
+      let provisionalEmptyError = false;
       const clearPendingEmptyError = () => {
         pendingEmptyError = false;
+        provisionalEmptyError = false;
         if (errorCloseTimer !== void 0) {
           clearTimeout(errorCloseTimer);
           errorCloseTimer = void 0;
@@ -13568,6 +13620,9 @@ var HostLink = class {
         if (ended) return;
         ended = true;
         if (watchdog !== void 0) clearInterval(watchdog);
+        if (provisionalEmptyError && !attemptReported && this.lastDiagnostic === void 0) {
+          this.lastError = void 0;
+        }
         clearPendingEmptyError();
         socket.onopen = null;
         socket.onmessage = null;
@@ -13902,6 +13957,7 @@ var HostLink = class {
         if (info.detail === void 0 && info.code === void 0) {
           if (opened || this.options.probeCapacity === false) {
             this.lastError = formatSocketErrorMessage(info);
+            provisionalEmptyError = true;
           }
           pendingEmptyError = true;
           errorCloseTimer = setTimeout(() => finishEmptyError(), EMPTY_ERROR_CLOSE_GRACE_MS);
