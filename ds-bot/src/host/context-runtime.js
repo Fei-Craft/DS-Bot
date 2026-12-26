@@ -903,13 +903,14 @@ export function install(rt) {
   // learned overflow ceilings, explicit config overrides, and unknown windows
   // (source: 'default'), without ever letting a stale local CLI context
   // override a served API model route.
-  async function resolveWindow(target, { route: explicitRoute, info: explicitInfo, cacheMs = DEFAULT_CACHE_MS } = {}) {
+  async function resolveWindow(target, { route: explicitRoute, info: explicitInfo, cacheMs = DEFAULT_CACHE_MS, maxOutputTokens } = {}) {
     const sid = sessionIdOf(target)
     const route = await resolveRoute(target, explicitRoute)
     if (!route?.provider || !route?.model) return undefined
     const key = modelRouteKey(route.provider, route.model)
+    const outputCap = Number.isInteger(maxOutputTokens) && maxOutputTokens > 0 ? maxOutputTokens : undefined
     const explicitRouteMaxTokens = Number.isInteger(route?.maxTokens) && route.maxTokens > 0 ? route.maxTokens : undefined
-    const applyLearned = (resolved, observedDeclared, observedDeclaredMaxTokens) => {
+    const applyLearned = (resolved, observedDeclared, observedDeclaredMaxTokens, effectiveMaxTokens = explicitRouteMaxTokens) => {
       if (key !== undefined && observedDeclared !== undefined) lastDeclared.set(key, observedDeclared)
       if (key !== undefined && observedDeclaredMaxTokens !== undefined) lastDeclaredMaxTokens.set(key, observedDeclaredMaxTokens)
       const entry = learnedEntryOf(route.provider, route.model, {
@@ -947,7 +948,7 @@ export function install(rt) {
       //    when its exact paired `defaultReserveWindow === nextWindow` (preventing
       //    double-subtraction against a smaller window); otherwise `defaultInputCeiling`
       //    below enforces the exact combined input cliff cleanly.
-      const tightenReserve = explicitRouteMaxTokens === undefined
+      const tightenReserve = effectiveMaxTokens === undefined
         && !useInputEstimateAsWindow
         && entry.defaultReserve !== undefined
         && entry.defaultReserveWindow === nextWindow
@@ -965,9 +966,9 @@ export function install(rt) {
       const baseUsable = nextWindow - nextReserve >= MIN_LEARNED_WINDOW
         ? nextWindow - nextReserve
         : Math.floor(nextWindow / 2)
-      const scopedCeiling = explicitRouteMaxTokens === undefined
+      const scopedCeiling = effectiveMaxTokens === undefined
         ? entry.defaultInputCeiling
-        : entry.explicitInputCeilings?.get(explicitRouteMaxTokens)
+        : entry.explicitInputCeilings?.get(effectiveMaxTokens)
       const estimateCeiling = !useInputEstimateAsWindow ? inputEstimate : undefined
       const candidateCeiling = scopedCeiling !== undefined && estimateCeiling !== undefined
         ? Math.min(scopedCeiling, estimateCeiling)
@@ -1017,14 +1018,20 @@ export function install(rt) {
     const declaredMaxTokens = rawDeclaredMaxTokens !== null && await isSyntheticPiAiDefaultMaxTokens(route.provider, route.model, rawDeclaredMaxTokens)
       ? null
       : rawDeclaredMaxTokens
-    const reserve = route.maxTokens ?? declaredMaxTokens
+    const uncappedReserve = route.maxTokens ?? declaredMaxTokens
+    const knownWindow = validDeclared ?? configuredWindow ?? null
+    const reserve = outputCap !== undefined
+      ? (Number.isInteger(uncappedReserve) && uncappedReserve > 0
+          ? Math.min(uncappedReserve, outputCap)
+          : (knownWindow !== null && knownWindow - outputCap >= MIN_LEARNED_WINDOW ? outputCap : 0))
+      : uncappedReserve
     const validReserve = Number.isInteger(reserve) && reserve > 0 ? reserve : 0
     const baseResolved = validDeclared !== null
       ? { window: validDeclared, reserve: validReserve, source: 'model-declared', reported: false }
       : configuredWindow !== undefined
         ? { window: configuredWindow, reserve: validReserve, source: 'config', reported: false }
         : { window: DEFAULT_WINDOW, reserve: validReserve, source: 'default', reported: false }
-    if (baseResolved.source !== 'default' && validReserve > 0 && baseResolved.window - validReserve < MIN_LEARNED_WINDOW) {
+    if (outputCap === undefined && baseResolved.source !== 'default' && validReserve > 0 && baseResolved.window - validReserve < MIN_LEARNED_WINDOW) {
       const warnKey = `${route.provider}/${route.model}:${baseResolved.window}:${validReserve}`
       if (!reserveWarned.has(warnKey)) {
         reserveWarned.add(warnKey)
@@ -1037,7 +1044,10 @@ export function install(rt) {
         )
       }
     }
-    return applyLearned(baseResolved, validDeclared, declaredMaxTokens)
+    const effectiveMaxTokens = outputCap !== undefined
+      ? (validReserve > 0 ? validReserve : outputCap)
+      : explicitRouteMaxTokens
+    return applyLearned(baseResolved, validDeclared, declaredMaxTokens, effectiveMaxTokens)
   }
 
   async function linesForSession(session, { route, info, checkRatio = config.checkRatio, checkTokens = config.checkTokens, cacheMs = DEFAULT_CACHE_MS } = {}) {

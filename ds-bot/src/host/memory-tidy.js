@@ -279,7 +279,7 @@ export function installTidy(rt, memory) {
     if (!expiredOnly) {
       if (typeof usableWindowFor === 'function') {
         usable = await usableWindowFor(job.keeper, { roomId, forbidCrossProvider: profileChanged }).catch(() => windowUsable?.(job.keeper))
-        keeperUsable = windowUsable?.(job.keeper)
+        keeperUsable = await usableWindowFor(job.keeper, { includeAuxiliary: false }).catch(() => windowUsable?.(job.keeper))
       } else {
         await noteWindow?.(job.keeper)?.catch?.(() => {})
         usable = windowUsable?.(job.keeper)

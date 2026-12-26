@@ -74,7 +74,7 @@ const MODEL_TIMEOUT_MS = 120_000
 // 13k-token context one spent a 2,048-token budget on reasoning alone and wrote nothing;
 // given 16,384 it wrote the answer. The first try gets that room, the retry gets more,
 // unless the adapter's default starts lower.
-const SUMMARY_MAX_TOKENS = 16_384
+export const SUMMARY_MAX_TOKENS = 16_384
 const SUMMARY_RETRY_MAX_TOKENS = 32_768
 function providerFailure(failure) {
   const label = [failure?.code, failure?.status].filter(part => part !== undefined && part !== '').join(' ')
@@ -3553,15 +3553,34 @@ export function install(rt) {
   const formatSummaryLine = entry => `- ${entry.file.topic ? `[[${entry.file.topic}]] ` : ''}${entry.text}`
   const activeLinesFor = (files, day) => allEntries(files).filter(entry => !isExpired(entry, day)).map(formatSummaryLine)
 
-  async function usableWindowFor(keeper, { includeAuxiliary = true, roomId, forbidCrossProvider = false, privacyRestricted = false } = {}) {
-    if (keeper !== undefined) await noteWindow(keeper).catch(() => {})
-    let usable = keeper === undefined ? undefined : windowUsable(keeper)
+  async function usableWindowFor(keeper, { includeAuxiliary = true, roomId, forbidCrossProvider = false, privacyRestricted = false, maxOutputTokens = SUMMARY_MAX_TOKENS } = {}) {
+    const outputCap = Number.isInteger(maxOutputTokens) && maxOutputTokens > 0 ? maxOutputTokens : undefined
+    let usable
+    if (keeper !== undefined) {
+      if (outputCap === undefined) {
+        await noteWindow(keeper).catch(() => {})
+        usable = windowUsable(keeper)
+      } else {
+        const route = await modelFor(keeper).catch(() => undefined)
+        if (route !== undefined) {
+          const sid = rt.chatOf?.(keeper.id) ?? keeper.id
+          const resolved = await contextRuntime.resolveWindow(sid, { route, cacheMs: WINDOW_ASK_MS, maxOutputTokens: outputCap }).catch(() => undefined)
+          if (resolved !== undefined && resolved.source !== 'default' && resolved.window > 0) {
+            usable = linesFor({ window: resolved.window, reserve: resolved.reserve, inputCeiling: resolved.inputCeiling }).usable
+          }
+        }
+      }
+    }
     const auxRoute = includeAuxiliary && keeper !== undefined
       ? await resolveAuxiliaryRoute(keeper, { roomId, forbidCrossProvider, privacyRestricted })
       : undefined
     if (auxRoute !== undefined) {
       const sid = rt.chatOf?.(keeper.id) ?? keeper.id
-      const resolved = await contextRuntime.resolveWindow(sid, { route: auxRoute, cacheMs: WINDOW_ASK_MS }).catch(() => undefined)
+      const resolved = await contextRuntime.resolveWindow(sid, {
+        route: auxRoute,
+        cacheMs: WINDOW_ASK_MS,
+        ...(outputCap === undefined ? {} : { maxOutputTokens: outputCap }),
+      }).catch(() => undefined)
       if (resolved !== undefined && resolved.source !== 'default' && resolved.window > 0) {
         const auxUsable = linesFor({ window: resolved.window, reserve: resolved.reserve, inputCeiling: resolved.inputCeiling }).usable
         usable = usable === undefined ? auxUsable : Math.min(usable, auxUsable)

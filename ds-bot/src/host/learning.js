@@ -10,7 +10,7 @@ import { access, mkdir, unlink } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 import { replaceFile, writeFileFlushed } from './files.js'
 import { within } from './folders.js'
-import { looksLikeKey, looksSecret, writtenIn } from './memory.js'
+import { SUMMARY_MAX_TOKENS, looksLikeKey, looksSecret, writtenIn } from './memory.js'
 import { estimateTokens, splitRef } from './text.js'
 import { isLocalAgentRoute } from './local-agents/engines.js'
 import { canBotEditCapability, validateCapabilityName } from './capabilities.js'
@@ -824,9 +824,9 @@ export function install(rt) {
   const fitsAuxiliaryWindow = async (bot, system, text, { privacyRestricted = false } = {}) => {
     if (!splitRef(state.prefs?.auxiliaryModel)?.model) return true
     if (typeof rt.usableWindowFor !== 'function') return true
-    const withAux = await rt.usableWindowFor(bot, { includeAuxiliary: true, privacyRestricted }).catch(() => undefined)
+    const withAux = await rt.usableWindowFor(bot, { includeAuxiliary: true, privacyRestricted, maxOutputTokens: SUMMARY_MAX_TOKENS }).catch(() => undefined)
     if (withAux === undefined) return true
-    const ownOnly = await rt.usableWindowFor(bot, { includeAuxiliary: false }).catch(() => undefined)
+    const ownOnly = await rt.usableWindowFor(bot, { includeAuxiliary: false, maxOutputTokens: SUMMARY_MAX_TOKENS }).catch(() => undefined)
     // Only bypass the auxiliary model when it actually narrows the usable window below
     // the Bot's own window (or below the default when own window is undeclared).
     if (ownOnly !== undefined && withAux >= ownOnly) return true

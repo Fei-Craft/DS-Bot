@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { format } from 'node:util'
 import { createRuntime } from '../index.js'
+import { estimateTokens } from '../src/host/text.js'
 import { fakeContext } from './fake-ctx.js'
 
 // Use long unique IDs for Private Bots so temp directory paths never collide with them (#4448).
@@ -1104,4 +1105,78 @@ test('learning bypasses small-window auxiliaryModel directly to primary botShot 
     'openai/gpt-mini',
   ], 'oversized reviewAgents and reviewSkill prompts must bypass small auxiliary directly to primary while small prompts still use auxiliary')
   assert.equal(env.warnings.some(line => /auxiliary model/.test(line)), false, 'pre-flight window bypass must produce zero auxiliary failure warnings')
+})
+
+test('learning fitsAuxiliaryWindow respects oneShot 16,384 output cap so high-defaultMaxTokens auxiliary models are not falsely bypassed', async (t) => {
+  // Auxiliary model: 64k context window with 48k defaultMaxTokens.
+  // - Without oneShot's 16,384 output cap, usable looks like only 16,000 (85% = 13,600) -> ~25k review falsely bypassed!
+  // - With oneShot's 16,384 output cap, usable is 64,000 - 16,384 = 47,616 (85% = 40,473) -> ~25k review routes to auxiliary,
+  //   while a truly oversized >40,473-token review still bypasses cleanly to primary!
+  const makeCjkAgents = (lineCount, lineLen) => [
+    '# 项目规则',
+    ...Array.from({ length: lineCount }, (_, idx) => `- 规则${idx + 1}：${'验'.repeat(lineLen)}`),
+  ].join('\n')
+
+  // b2: ~23,000 CJK chars AGENTS.md -> reviewAgents ~24.5k tokens (> 13,600 uncapped limit, <= 40,473 capped limit)
+  //     and reviewSkill ~17.5k tokens (> 13,600 uncapped limit, <= 40,473 capped limit).
+  const mediumFolder = makeProjectDir(t, makeCjkAgents(230, 92))
+  // b3: ~29,000 CJK chars AGENTS.md + ~22,400 CJK chat transcript ->
+  //     reviewAgents ~52k tokens (> 40,473) and reviewSkill ~41k+ tokens (> 40,473) -> MUST bypass to primary!
+  const oversizedFolder = makeProjectDir(t, makeCjkAgents(290, 92))
+  const oversizedChat = Array.from({ length: 16 }, (_, idx) => ([
+    { event: { seq: 10 + idx * 2, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: `请务必遵守规范第${idx + 1}条：${'核'.repeat(1380)}` }] } } },
+    { event: { seq: 11 + idx * 2, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: `已确认第${idx + 1}条。` }] } } } },
+  ])).flat()
+
+  const seed = makeTeam()
+  seed.bots.b2.workDir = mediumFolder
+  seed.bots.b3.workDir = oversizedFolder
+  seed.bots.b3.instructions = `必须遵守：${'检'.repeat(1980)}`
+
+  const replies = [
+    JSON.stringify({ action: 'none', reason: 'b2 agents ok on aux' }),
+    JSON.stringify({ action: 'none', reason: 'b3 agents oversized -> primary' }),
+    JSON.stringify({ action: 'none', reason: 'b2 skill ok on aux' }),
+    JSON.stringify({ action: 'none', reason: 'b3 skill oversized -> primary' }),
+  ]
+  const env = start({
+    seed,
+    replies,
+    history: { b2: [...DEFAULT_CHAT], b3: oversizedChat },
+    modelInfo: (provider, model) => (
+      provider === 'openai' && model === 'gpt-mini'
+        ? { context: { contextWindow: 64_000 }, defaultMaxTokens: 48_000 }
+        : { context: { contextWindow: 128_000 }, defaultMaxTokens: 64_000 }
+    ),
+  })
+  t.after(() => env.stop())
+  await env.call('state')
+  assert.equal((await env.call('set-prefs', { auxiliaryModel: 'openai/gpt-mini' })).ok, true)
+
+  // Verify usableWindowFor reflects the 16,384 oneShot output cap (47,616) vs uncapped (16,000).
+  const b2 = env.rt.botOf('b2')
+  assert.equal(await env.rt.usableWindowFor(b2, { includeAuxiliary: true }), 47_616)
+  assert.equal(await env.rt.usableWindowFor(b2, { includeAuxiliary: false }), 111_616)
+  assert.equal(await env.rt.usableWindowFor(b2, { includeAuxiliary: true, maxOutputTokens: null }), 16_000)
+
+  await finishTurn(env.ctx, 'b2')
+  await finishTurn(env.ctx, 'b3')
+  await env.rt.learningRun()
+
+  assert.equal(env.requests.length, 4)
+  const reqTokens = env.requests.map(req => estimateTokens(req.system) + estimateTokens(promptOf(req)))
+  // b2 reviewAgents (~24-26k tokens) and reviewSkill (~17-19k tokens): above old uncapped 13,600 cutoff, inside 40,473 capped cutoff -> auxiliary!
+  assert.ok(reqTokens[0] > Math.floor(16_000 * 0.85) && reqTokens[0] <= Math.floor(47_616 * 0.85), `expected b2 reviewAgents tokens in (13600, 40473], got ${reqTokens[0]}`)
+  assert.ok(reqTokens[2] > Math.floor(16_000 * 0.85) && reqTokens[2] <= Math.floor(47_616 * 0.85), `expected b2 reviewSkill tokens in (13600, 40473], got ${reqTokens[2]}`)
+  // b3 reviewAgents & reviewSkill: genuinely above 85% of 47,616 (40,473) -> primary!
+  assert.ok(reqTokens[1] > Math.floor(47_616 * 0.85), `expected b3 reviewAgents tokens > 40473, got ${reqTokens[1]}`)
+  assert.ok(reqTokens[3] > Math.floor(47_616 * 0.85), `expected b3 reviewSkill tokens > 40473, got ${reqTokens[3]}`)
+
+  assert.deepEqual(env.requests.map(routeOf), [
+    'openai/gpt-mini',
+    'deepseek/v4',
+    'openai/gpt-mini',
+    'deepseek/v4',
+  ], 'reviews fitting inside oneShot-capped 47,616 auxiliary window must route to auxiliary, while truly >85% oversized reviews still bypass to primary')
+  assert.equal(env.warnings.some(line => /auxiliary model/.test(line)), false)
 })
