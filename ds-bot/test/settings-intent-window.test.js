@@ -1470,3 +1470,51 @@ test('raceWith clears its timeout cleanly on fast settlement and abort', async (
     globalThis.clearTimeout = origClearTimeout
   }
 })
+
+test('SettingsIntent ControlRow disables launch-at-login switch while loginItem save is in flight', async () => {
+  const prevApp = globalThis.dsBotApp
+  let setCalls = 0
+  let resolveSet
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', movable: false }),
+    loginItem: {
+      get: async () => ({ enabled: false, supported: true, reason: null }),
+      set: (next) => new Promise((resolve) => {
+        setCalls++
+        resolveSet = () => resolve({ enabled: next, supported: true, reason: null })
+      }),
+    },
+  }
+  try {
+    const ui = await open()
+    await ui.wait(10)
+    await ui.type('Launch at login')
+    await ui.enter()
+    await ui.wait(10)
+
+    const sw = ui.$('[data-setting="intent:launch-at-login"] [role="switch"]')
+    assert.ok(sw, 'launch-at-login ControlRow switch is rendered')
+    assert.equal(sw.disabled, false)
+    assert.equal(sw.getAttribute('aria-checked'), 'false')
+
+    // Click once: ControlRow switch immediately becomes disabled via shared store busy state.
+    await ui.click('[data-setting="intent:launch-at-login"] [role="switch"]')
+    assert.equal(setCalls, 1)
+    assert.equal(ui.$('[data-setting="intent:launch-at-login"] [role="switch"]').disabled, true)
+    assert.equal(ui.$('[data-setting="intent:launch-at-login"] [role="switch"]').getAttribute('aria-checked'), 'true')
+
+    // A second click while in-flight is ignored.
+    await ui.click('[data-setting="intent:launch-at-login"] [role="switch"]')
+    assert.equal(setCalls, 1)
+
+    // Once resolved, the ControlRow switch re-enables with the updated value.
+    await act(async () => { resolveSet(); await Promise.resolve() })
+    await ui.wait(10)
+    assert.equal(ui.$('[data-setting="intent:launch-at-login"] [role="switch"]').disabled, false)
+    assert.equal(ui.$('[data-setting="intent:launch-at-login"] [role="switch"]').getAttribute('aria-checked'), 'true')
+  } finally {
+    if (prevApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevApp
+  }
+})
+

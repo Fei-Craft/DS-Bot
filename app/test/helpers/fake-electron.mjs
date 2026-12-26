@@ -40,6 +40,11 @@ export const paths = {
   appPath: join(root, 'app'),
 }
 for (const folder of [paths.userData, paths.downloads]) mkdirSync(folder, { recursive: true })
+// Isolate Linux XDG autostart writes from the developer's real ~/.config/autostart
+// whenever the Electron test double is loaded.
+if (process.platform === 'linux' && !process.env.XDG_CONFIG_HOME?.startsWith(root)) {
+  process.env.XDG_CONFIG_HOME = join(root, 'xdg-config')
+}
 
 export const state = {
   windows: [],
@@ -70,6 +75,8 @@ export const state = {
   // The same proxy configurations, by partition ('default' for the default session).
   partitionProxies: new Map(),
   resolvedProxy: 'DIRECT',
+  loginItemSettings: { openAtLogin: false },
+  loginItemCalls: [],
   dock: { setIcon: () => {} },
 }
 
@@ -417,6 +424,15 @@ class FakeApp extends EventEmitter {
     this.focus = () => {}
     this.setAboutPanelOptions = () => {}
     this.setAsDefaultProtocolClient = () => {}
+    this.getLoginItemSettings = (options) => {
+      state.loginItemCalls.push({ method: 'get', options })
+      return { ...state.loginItemSettings }
+    }
+    this.setLoginItemSettings = (settings) => {
+      state.loginItemCalls.push({ method: 'set', settings })
+      if (typeof state.loginItemSetError === 'string') throw new Error(state.loginItemSetError)
+      state.loginItemSettings = { ...state.loginItemSettings, ...settings }
+    }
   }
 
   get isPackaged() { return state.packaged === true }

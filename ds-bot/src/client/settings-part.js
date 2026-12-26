@@ -119,6 +119,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
       ...newBotDsh.map(id => dshItem(dsh, id))),
     h(SetSection, { key: 'basics', title: t('Basics') },
       basicDsh.includes('language') ? dshItem(dsh, 'language') : null,
+      h(LaunchAtLoginRow, { key: 'launch-at-login', readOnly }),
       h(SetRow, { label: t('Enter sends message'), settingId: 'enter-send' },
         h(Switch, { label: t('Enter sends message'), on: prefs.enterToSend !== false, disabled: readOnly, onChange: enterToSend => run(actions.setPrefs({ enterToSend })) })),
       !basicDsh.includes('composer-enter')
@@ -193,6 +194,161 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
         ...more.map(id => dshItem(dsh, id)),
       ] : null)),
   ]
+}
+
+// Single shared store for desktop launch-at-login state so GeneralPage, LiveSettings,
+// and SettingsIntent read and mutate one source of truth without remounting or race bugs.
+const INITIAL_LOGIN_ITEM_STATE = {
+  api: null,
+  loaded: false,
+  enabled: false,
+  supported: true,
+  reason: null,
+  busy: false,
+  error: '',
+  seq: 0,
+}
+let loginItemState = { ...INITIAL_LOGIN_ITEM_STATE }
+let loginItemRefresh = null
+const loginItemSubscribers = new Set()
+
+function notifyLoginItem() {
+  for (const run of loginItemSubscribers) run()
+}
+
+function syncLoginItemApi(api) {
+  if (loginItemState.api === api) return
+  loginItemState = { ...INITIAL_LOGIN_ITEM_STATE, api }
+  loginItemRefresh = null
+}
+
+function applyLoginItemInfo(info) {
+  if (info && typeof info === 'object') {
+    loginItemState = {
+      ...loginItemState,
+      enabled: info.enabled === true,
+      supported: info.supported !== false,
+      reason: typeof info.reason === 'string' ? info.reason : null,
+      loaded: true,
+      error: '',
+    }
+  } else {
+    loginItemState = { ...loginItemState, loaded: true, error: '' }
+  }
+}
+
+export function readLoginItemState() {
+  const api = globalThis.dsBotApp?.loginItem ?? null
+  syncLoginItemApi(api)
+  return loginItemState
+}
+
+export function refreshLoginItem() {
+  const api = globalThis.dsBotApp?.loginItem ?? null
+  syncLoginItemApi(api)
+  if (!api || typeof api.get !== 'function') return Promise.resolve(loginItemState)
+  const startSeq = loginItemState.seq
+  if (loginItemRefresh && loginItemRefresh.api === api && loginItemRefresh.seq === startSeq) {
+    return loginItemRefresh.promise
+  }
+  let entry = null
+  const promise = Promise.resolve(api.get()).then((info) => {
+    if (loginItemRefresh === entry) loginItemRefresh = null
+    if (loginItemState.api !== api || loginItemState.busy || loginItemState.seq !== startSeq) return loginItemState
+    applyLoginItemInfo(info)
+    notifyLoginItem()
+    return loginItemState
+  }, () => {
+    if (loginItemRefresh === entry) loginItemRefresh = null
+    if (loginItemState.api !== api || loginItemState.busy || loginItemState.seq !== startSeq) return loginItemState
+    loginItemState = { ...loginItemState, loaded: true }
+    notifyLoginItem()
+    return loginItemState
+  })
+  entry = { api, seq: startSeq, promise }
+  loginItemRefresh = entry
+  return promise
+}
+
+export function setLoginItemEnabled(next) {
+  const api = globalThis.dsBotApp?.loginItem ?? null
+  syncLoginItemApi(api)
+  if (!api || typeof api.set !== 'function') return Promise.resolve(loginItemState)
+  const prev = loginItemState.enabled
+  const seq = loginItemState.seq + 1
+  loginItemRefresh = null
+  loginItemState = { ...loginItemState, seq, enabled: next, busy: true, error: '' }
+  notifyLoginItem()
+  return Promise.resolve(api.set(next)).then((result) => {
+    if (loginItemState.api !== api || loginItemState.seq !== seq) return result
+    applyLoginItemInfo(result)
+    loginItemState = { ...loginItemState, busy: false, error: '' }
+    notifyLoginItem()
+    return result
+  }, (error) => {
+    if (loginItemState.api === api && loginItemState.seq === seq) {
+      loginItemState = {
+        ...loginItemState,
+        enabled: prev,
+        busy: false,
+        error: t('Could not update launch at login. Try again.'),
+      }
+      notifyLoginItem()
+    }
+    throw error
+  })
+}
+
+export function useLoginItem() {
+  const api = globalThis.dsBotApp?.loginItem ?? null
+  syncLoginItemApi(api)
+  const [, bump] = useState(0)
+  useEffect(() => {
+    const run = () => bump(value => value + 1)
+    loginItemSubscribers.add(run)
+    return () => { loginItemSubscribers.delete(run) }
+  }, [])
+  useEffect(() => {
+    if (!api) return
+    if (!loginItemState.busy) {
+      void refreshLoginItem()
+    }
+  }, [api])
+  return loginItemState
+}
+
+// Desktop-only launch-at-login toggle in General → Basics; hidden in browser or standalone DSH sessions.
+function LaunchAtLoginRow({ readOnly = false }) {
+  const { api, enabled, loaded, supported, reason, busy, error } = useLoginItem()
+
+  if (!api) return null
+
+  const toggle = (next) => {
+    if (busy || readOnly || !loaded || !supported) return
+    void setLoginItemEnabled(next).catch(() => {})
+  }
+
+  const unsupportedHint = !supported
+    ? (reason === 'unpackaged'
+      ? t('Available in the installed desktop app.')
+      : t('Launch at login is not supported on this platform.'))
+    : undefined
+
+  const hint = error
+    ? h('span', { className: 'bt-set-hint bt-danger', role: 'alert' }, error)
+    : unsupportedHint
+
+  return h(SetRow, {
+    label: t('Launch at login'),
+    hint,
+    settingId: 'launch-at-login',
+  },
+  h(Switch, {
+    label: t('Launch at login'),
+    on: enabled,
+    disabled: readOnly || busy || !loaded || !supported,
+    onChange: toggle,
+  }))
 }
 
 // The desktop app's preload hands its window `dsBotApp` so data can be moved; in browser

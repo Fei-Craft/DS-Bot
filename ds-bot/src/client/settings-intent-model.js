@@ -73,7 +73,7 @@ function prefsSaver({ prefs, themes, mode, actions }) {
  * @returns {Map<string, any>}
  */
 export function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
-  const { proxy = null, notify = null, telemetry = null, updates = null } = device
+  const { proxy = null, loginItem = null, notify = null, telemetry = null, updates = null } = device
   const ownWindow = dsh?.ownWindow ?? (dsh === undefined)
   const prefs = roster.prefs ?? {}
   const look = readAppearance(prefs.appearance)
@@ -114,6 +114,9 @@ export function settingControls({ roster, actions, dsh, dark = false, device = {
 
   if (dsh?.language) {
     add('language', 'Language', 'General', { kind: 'choice', value: dsh.language.value, options: dsh.language.options, part: value => value, batch: { key: 'language', save: ([value]) => dsh.language.save(value) } })
+  }
+  if (loginItem) {
+    add('launch-at-login', 'Launch at login', 'General', { kind: 'switch', value: loginItem.value, busy: loginItem.busy === true, part: value => value, batch: { key: 'login-item', save: async ([on]) => loginItem.save(on) } })
   }
   pref('enter-send', 'Enter sends message', 'General', { kind: 'switch', value: prefs.enterToSend !== false }, enterToSend => ({ enterToSend }))
   if (!(dsh?.items ?? []).some(item => item.id === 'composer-enter')) {
