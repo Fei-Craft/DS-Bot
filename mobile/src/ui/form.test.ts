@@ -140,8 +140,8 @@ test('leaving gives up what was refused, and saves what was never sent', async (
   assert.equal(await leave(false), 1)
 })
 
-test('edits made while one is being saved go after it, a change back included', async () => {
-  const open = (host: string) => {
+test('edits go out in the order they were made, a change back included', async () => {
+  const open = (host: string, props: object = {}) => {
     const refs: { current: unknown }[] = []
     let at = 0
     let draft: string | null = null
@@ -157,7 +157,7 @@ test('edits made while one is being saved go after it, a change back included', 
     })
     const render = () => {
       at = 0
-      return own.Field({ label: 'Name', value, onSave: (next: string) => { sent.push(next); return new Promise<boolean>(resolve => waiting.push(resolve)) } }).props
+      return own.Field({ label: 'Name', value, ...props, onSave: (next: string) => { sent.push(next); return new Promise<boolean>(resolve => waiting.push(resolve)) } }).props
     }
     return {
       sent,
@@ -169,48 +169,45 @@ test('edits made while one is being saved go after it, a change back included', 
       draft: () => draft,
     }
   }
+  // The link shows a write at once, so the reported value moves with it.
   const back = open('A')
-  back.type('B'); back.blur()
+  back.type('B'); back.blur(); back.reports('B')
   back.type('A'); back.leave()
-  assert.deepEqual(back.sent, ['B'], 'one at a time')
-  await back.answer(true)
   assert.deepEqual(back.sent, ['B', 'A'])
-  await back.answer(true)
-  assert.equal(back.draft(), null)
 
-  const last = open('A')
-  last.type('B'); last.blur()
-  last.type('C'); last.blur()
-  last.type('D '); last.blur()
-  await last.answer(true)
-  assert.deepEqual(last.sent, ['B', 'D'], 'only the latest follows')
-  assert.equal(last.draft(), 'D ')
-  await last.answer(true)
-  assert.equal(last.draft(), null)
+  const early = open('A')
+  early.type('B'); early.blur()
+  early.type('A'); early.blur()
+  assert.deepEqual(early.sent, ['B', 'A'], 'before the value has moved too')
+  await early.answer(true)
+  assert.equal(early.draft(), 'A', 'the earlier answer settles nothing')
+  await early.answer(true)
+  assert.equal(early.draft(), null)
 
   const same = open('A')
   same.type('B '); same.blur()
   same.type('B'); same.blur()
   await same.answer(true)
   assert.deepEqual(same.sent, ['B'])
+  assert.equal(same.draft(), null)
 
-  // Saved, but the host has not reported it yet.
-  const early = open('A')
-  early.type('B'); early.blur()
-  await early.answer(true)
-  early.type('A'); early.blur()
-  assert.deepEqual(early.sent, ['B', 'A'])
-  await early.answer(true)
-  early.reports('B'); early.reports('A')
-  early.type('B'); early.blur()
-  assert.deepEqual(early.sent, ['B', 'A', 'B'])
+  const typing = open('A')
+  typing.type('B'); typing.blur(); typing.reports('B')
+  typing.type('Bo')
+  await typing.answer(true)
+  assert.equal(typing.draft(), 'Bo', 'what was typed since stays')
 
   const failed = open('A')
   failed.type('B'); failed.blur()
-  failed.type('A'); failed.blur()
   await failed.answer(false)
-  assert.deepEqual(failed.sent, ['B'], 'nothing to change back')
-  assert.equal(failed.draft(), null)
+  assert.equal(failed.draft(), 'B')
+  failed.leave()
+  assert.deepEqual(failed.sent, ['B'], 'leaving gives it up')
+
+  const needed = open('A', { required: true })
+  needed.type(' '); needed.blur()
+  assert.deepEqual(needed.sent, [])
+  assert.equal(needed.draft(), null, 'the saved text comes back')
 })
 
 test('a row that comes or goes leaves the keys of its neighbours alone', () => {

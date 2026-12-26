@@ -74,7 +74,7 @@ function DrawerContent() {
       setNewOpen(false)
       drawer.close()
       refresh?.()
-      openChat(navigation, { kind: 'agent', id: agent.id })
+      afterSheets(() => openChat(navigation, { kind: 'agent', id: agent.id }))
     } catch (failure) {
       setAddError(failure instanceof Error ? failure.message : String(failure))
     } finally {

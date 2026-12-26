@@ -39,7 +39,7 @@ export function BottomSheet({ visible, onClose, title, locked = false, children 
 
   // Asked for again while it was leaving: it stays, and only its latest exit takes it down.
   const exit = useRef(0)
-  const away = useCallback((turn: number) => { if (wanted.current || turn !== exit.current) return; settled.current = false; setMounted(false) }, [])
+  const away = useCallback((turn: number) => { if (wanted.current || turn !== exit.current) return; settled.current = false; y.value = screen; height.value = 0; setMounted(false) }, [screen])
   // iOS tells when the window has really gone; elsewhere it goes with the render.
   const release = useRef<(() => void) | null>(null)
   const gone = useCallback(() => { release.current?.(); release.current = null }, [])

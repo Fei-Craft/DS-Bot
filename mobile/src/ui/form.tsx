@@ -187,46 +187,35 @@ export function InputRow({ label, error, end, multiline, disabled, style, ...inp
 
 // A saved value edited in place: written when the field, or the page under it, is left.
 // `onSave` answers whether it landed; until it has, the field keeps what was typed.
-// Writes go one at a time and in order, so the last thing asked for is what stays.
-export function Field({ label, value, placeholder, multiline, disabled, onSave }: { label: string; value?: string; placeholder?: string; multiline?: boolean; disabled?: boolean; onSave: (next: string) => Promise<boolean> }) {
+// Edits go out as they are made: the team link shows a write at once and sends those to
+// one Bot or group in order, so the last thing typed is what stays.
+export function Field({ label, value, placeholder, multiline, disabled, required = false, onSave }: { label: string; value?: string; placeholder?: string; multiline?: boolean; disabled?: boolean; required?: boolean; onSave: (next: string) => Promise<boolean> }) {
   const [draft, setDraft] = useState<string | null>(null)
-  const latest = useRef({ draft, value, disabled, onSave })
-  latest.current = { draft, value, disabled, onSave }
-  const sending = useRef<string | null>(null)
-  const queued = useRef<string | null>(null)
+  const latest = useRef({ draft, value, disabled, required, onSave })
+  latest.current = { draft, value, disabled, required, onSave }
+  const sending = useRef<{ text: string } | null>(null)
   const refused = useRef<string | null>(null)
-  // What the host took last, until the value it reports moves.
-  const landed = useRef<{ text: string; over?: string } | null>(null)
-  if (landed.current !== null && landed.current.over !== value) landed.current = null
-  const write = useCallback((next: string) => {
-    const saved = landed.current?.text ?? latest.current.value ?? ''
-    // What was typed since stays.
-    const settle = () => setDraft(now => now !== null && now.trim() === next ? null : now)
-    if (next === saved) { settle(); return }
-    sending.current = next
-    const over = latest.current.value
-    void latest.current.onSave(next).catch(() => false).then(ok => {
-      sending.current = null
-      refused.current = ok ? null : next
-      if (ok) {
-        if (latest.current.value === over) landed.current = { text: next, over }
-        settle()
-      }
-      const then = queued.current
-      queued.current = null
-      if (then !== null) write(then)
-    })
-  }, [])
   const commit = useCallback((leaving: boolean) => {
-    const { draft: typed, disabled: off } = latest.current
+    const { draft: typed, value: saved, disabled: off, required: needed, onSave: save } = latest.current
     if (typed === null) return
-    if (off === true) { setDraft(null); return }
     const next = typed.trim()
-    if (sending.current !== null) { queued.current = next === sending.current ? null : next; return }
+    if (off === true || (needed && next === '')) { setDraft(null); return }
+    if (next === sending.current?.text) return
+    if (sending.current === null && next === (saved ?? '')) { setDraft(null); return }
     // Its failure was shown on the page: leaving gives it up.
     if (leaving && next === refused.current) return
-    write(next)
-  }, [write])
+    const write = { text: next }
+    sending.current = write
+    refused.current = null
+    void save(next).catch(() => false).then(landed => {
+      // A later edit is on its way, and has the last word.
+      if (sending.current !== write) return
+      sending.current = null
+      if (!landed) { refused.current = next; return }
+      // What was typed since stays.
+      setDraft(now => now !== null && now.trim() === next ? null : now)
+    })
+  }, [])
   useEffect(() => () => commit(true), [commit])
   return (
     <InputRow label={label} value={draft ?? value ?? ''} placeholder={placeholder} multiline={multiline} disabled={disabled} onChangeText={setDraft}

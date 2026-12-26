@@ -324,7 +324,7 @@ export function BotEdit({ route, navigation }: any) {
         </View>
         <ErrorNote text={error || photoError} />
         <Section label={t('Profile')}>
-          <Field label={t('Name')} value={bot.name} placeholder="Bob" onSave={async name => name === '' || await save({ name })} />
+          <Field label={t('Name')} value={bot.name} placeholder="Bob" required onSave={name => save({ name })} />
           <Field label={t('Label')} value={bot.role} placeholder={t('Research, admin…')} onSave={role => save({ role })} />
           <Field label={t('What this Bot does')} value={bot.instructions} multiline placeholder={t('What this Bot is responsible for…')} onSave={instructions => save({ instructions })} />
         </Section>
