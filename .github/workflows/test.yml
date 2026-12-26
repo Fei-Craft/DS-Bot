@@ -617,7 +617,18 @@ jobs:
         run: node ../scripts/check-desktop-selectors.mjs
       - name: Build desktop UI bundle
         run: npm run build
+      - name: Install Bubblewrap for Linux sandbox integration tests
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
+          if ! bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent -- true 2>/dev/null; then
+            if sudo test -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
+              sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            fi
+          fi
+          bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent -- true
       - run: npm test
+        env:
+          DS_BOT_REQUIRE_BWRAP_TEST: '1'
       - name: Install ds-bot deps for cross-package guards
         if: needs.changes.outputs.ds_bot != 'true' && (github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('ds-bot/test/ui-standard-guards.test.js') != '')
         working-directory: ds-bot
