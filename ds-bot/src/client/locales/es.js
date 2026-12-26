@@ -4014,6 +4014,9 @@ export const ES = {
   "Preparing card…": "Preparando tarjeta…",
   "Loading card…": "Cargando tarjeta…",
   "Search plugins": "Buscar plugins",
+  "Check quotas automatically": "Comprobar cuotas automáticamente",
+  "Refresh quotas while Local agents or Usage is open. When off, quotas refresh only when you click Refresh.": "Actualiza las cuotas mientras Agentes locales o Uso están abiertos. Si está desactivado, solo al pulsar Actualizar.",
+  "Not checked yet": "Aún no comprobado",
 }
 
 export const HOST_ERRORS_ES = [

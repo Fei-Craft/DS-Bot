@@ -3489,6 +3489,9 @@ export const ZH = {
   "Preparing card…": "正在准备卡片…",
   "Loading card…": "正在加载卡片…",
   "Search plugins": "搜索插件",
+  "Check quotas automatically": "自动查询额度",
+  "Refresh quotas while Local agents or Usage is open. When off, quotas refresh only when you click Refresh.": "打开本地 Agent 或用量页时自动刷新额度。关闭后，仅在点击刷新时查询。",
+  "Not checked yet": "尚未查询",
 }
 
 // Host errors stay English, since Bots read them too; they are translated where the

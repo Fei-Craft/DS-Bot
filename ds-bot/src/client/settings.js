@@ -10,7 +10,7 @@ import { FeedbackIcon } from './feedback.js'
 import { SettingsTour, canAutoStartTour, hasSectionTour, markTourSeen, measureSpotlightElement } from './settings-tour.js'
 import { isLocalRoute } from '../shared/agent-routes.js'
 import { t } from './i18n.js'
-import { closeActiveQuotaPopover, warmClientQuotas } from './quota-strip.js'
+import { closeActiveQuotaPopover } from './quota-strip.js'
 import { OverviewPage, UsagePage } from './settings-pages.js'
 import { settingSelector } from './settings-live.js'
 import { dshPages, hasSection, PageBoundary, settingsPage, settingsPageAvailable, settingsRoute, settingsRoutePage } from './settings-part.js'
@@ -87,16 +87,12 @@ const OWN_HEAD_PARTS = new Set(['groups', 'schedules', 'capabilities', 'feedback
  * @param {() => void} [props.onMove] - every trip to a page, so the input lets go of its words
  */
 export function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh, arrival = null, covered = false, deviceSaves = 0, frameRef: dialogRef, handleRef, onMove, close: closeWindow = hostActions.closeSettings }) {
-  // Warm host and client local-agent quota caches as soon as Settings opens so Models →
-  // Local agents and Usage show readings with zero wait. The proxy below passes
-  // `providers` through unchanged, so the host's own reference keys the effect.
+  // Opening Settings never probes local agents for quotas: automatic checks are opt-in on
+  // the Local agents page, and manual refresh on the pages that show them. Just make sure
+  // no quota popover outlives the view while it leaves.
   useEffect(() => {
-    if (leaving) {
-      closeActiveQuotaPopover()
-      return
-    }
-    if (hostActions.providers !== undefined) warmClientQuotas()
-  }, [leaving, hostActions.providers])
+    if (leaving) closeActiveQuotaPopover()
+  }, [leaving])
   const [error, setError] = useState('')
   const [advancedToken, setAdvancedToken] = useState(0)
   const [moreColorsToken, setMoreColorsToken] = useState(0)

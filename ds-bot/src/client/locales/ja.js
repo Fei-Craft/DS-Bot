@@ -3981,6 +3981,9 @@ export const JA = {
   "Preparing card…": "カードを準備中…",
   "Loading card…": "カードを読み込み中…",
   "Search plugins": "プラグインを検索",
+  "Check quotas automatically": "利用枠を自動確認",
+  "Refresh quotas while Local agents or Usage is open. When off, quotas refresh only when you click Refresh.": "ローカルエージェントや利用状況ページを開いている間、利用枠を自動更新します。オフ時は手動更新のみ行います。",
+  "Not checked yet": "未確認",
 }
 
 export const HOST_ERRORS_JA = [

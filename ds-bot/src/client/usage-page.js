@@ -592,6 +592,7 @@ export function UsagePage({ roster, actions, focusId }) {
   const tabs = useRef(null)
   const focus = focusOf(focusId)
   const readOnly = Boolean(roster?.readOnly)
+  const autoQuota = roster?.prefs?.localAgentAutoQuota === true
   const canEditColors = !readOnly && typeof actions?.setPrefs === 'function'
   const showColorEditor = editingColors && canEditColors
   useEscape(() => setEditingColors(false), showColorEditor, { priority: ESCAPE_PRIORITY.MENU })
@@ -815,7 +816,7 @@ export function UsagePage({ roster, actions, focusId }) {
         h(BotMark, { look: MAIN_LOOK, size: 56, live: true }),
         h('b', null, view.scanning ? t('Reading your chats…') : t('No usage yet.')),
         h('span', null, t('Token usage shows up here after a model is called.'))),
-      h(UsageQuotasCard, { key: 'quotas' }))
+      h(UsageQuotasCard, { key: 'quotas', autoQuota }))
   }
   const { faces, models, ownerAt, modelAt, face, all, part, series, tipSeries, fillOf, columns, ranked, isBot, activeDays, oldest } = shaped
   const pick = next => actions.openSettings('usage', `${next.kind}:${next.key}`)
@@ -905,7 +906,7 @@ export function UsagePage({ roster, actions, focusId }) {
             rest.map((entry, index) => ownerRow(entry, bots.length + index))),
           h(ListCard, { title: t('Models'), count: usedModels.length, aside: modelCardAside(usedModels.length), index: 3 }, usedModels.length > 0 ? usedModels.map(modelRow) : nothing)),
         h(Heat, { key: 'heat', view, ownerAt: -1, modelAt: -1, paint: 'var(--bt-accent)', index: 4 }),
-        h(UsageQuotasCard, { key: 'quotas' })),
+        h(UsageQuotasCard, { key: 'quotas', autoQuota })),
     ]
   }
 

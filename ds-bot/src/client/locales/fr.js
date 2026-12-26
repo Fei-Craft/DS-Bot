@@ -3981,6 +3981,9 @@ export const FR = {
   "Preparing card…": "Préparation de la carte…",
   "Loading card…": "Chargement de la carte…",
   "Search plugins": "Rechercher des extensions",
+  "Check quotas automatically": "Vérifier les quotas automatiquement",
+  "Refresh quotas while Local agents or Usage is open. When off, quotas refresh only when you click Refresh.": "Actualise les quotas lorsque Agents locaux ou Utilisation est ouvert. Désactivé, actualisation manuelle uniquement.",
+  "Not checked yet": "Pas encore vérifié",
 }
 
 export const HOST_ERRORS_FR = [
