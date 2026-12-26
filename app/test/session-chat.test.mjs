@@ -2264,6 +2264,20 @@ test('calls that share a short call id keep a row each, in the order they ran', 
   assert.deepEqual(plain(tools.map(row => row.block.callSeq)), events.filter(({ event }) => event.type === 'tool/call').map(({ event }) => event.seq))
 })
 
+test('a call cut off with its turn keeps its row when a later turn uses its id', () => {
+  const events = []
+  const add = (type, data) => events.push({ type: 'event', event: { type, seq: events.length + 1, time: 1000 + events.length, data } })
+  for (const turn of [1, 2]) {
+    add('turn/start', { turn })
+    add('step/start', { turn, step: 1 })
+    add('tool/call', { turn, step: 1, callId: 'call_0', name: 'show_view', arguments: { title: `View ${turn}` } })
+    if (turn === 1) add('turn/end', { turn, reason: { kind: 'interrupted' } })
+  }
+  const { log } = applyFrame(emptyLog(), { type: 'snapshot', header: { id: 'writer', cwd: '/repo' }, cursor: events.length, hasMore: false, records: events })
+  const tools = buildSessionRows(log, { sessionId: 'writer' }).filter(row => row.kind === 'tool')
+  assert.deepEqual(plain(tools.map(row => [row.turn, row.block.callId, JSON.parse(row.block.argsRaw).title])), [[1, 'call_0@1.1', 'View 1'], [2, 'call_0', 'View 2']])
+})
+
 test('a call in a hidden turn takes its id from the card drawn earlier', () => {
   const events = []
   const add = (type, data) => events.push({ type: 'event', event: { type, seq: events.length + 1, time: 1000 + events.length, data } })

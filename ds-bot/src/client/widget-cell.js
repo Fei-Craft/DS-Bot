@@ -8,6 +8,7 @@ import { SettledHandoff } from './handoff-card.js'
 import { SettledComputerHandoff } from './computer.js'
 import { heldCardKey } from './sources.js'
 import { DEEP_VIEW_CSS } from '../deep-view/styles.js'
+import { isWaitingCall } from '../shared/closed-cards.js'
 import { savedView } from '../shared/view-in-place.js'
 import { asText, choiceValue, groupedText, inputDefault, resolve, resolveViewInput, viewInputs, viewScope } from '../deep-view/core.js'
 import { BlueprintCard, SettledViewBody, ViewMenuList, WidgetView } from './deep-view-blueprint.js'
@@ -220,15 +221,15 @@ export function PendingView({ sessionId, view, actions, inline, bare = false }) 
 }
 
 // The show_view call in the transcript.
-export function WidgetCell({ sessionId, turn, step, revision, callId, modelCallId = callId, closedAs, args, done, isError, roster, actions, heldCards }) {
+export function WidgetCell({ sessionId, turn, step, callSeq, callTime, revision, refused, callId, modelCallId = callId, closedAs, args, done, isError, roster, actions, heldCards }) {
   const record = roster.views?.[sessionId]
-  const isPending = record !== undefined && (record.callSessionId ?? sessionId) === sessionId && record.callId === callId
+  const isPending = record !== undefined && (record.callSessionId ?? sessionId) === sessionId && isWaitingCall(record, { callId, callSeq, callTime })
   const held = isPending && heldCards?.[heldCardKey('view', record.id)] > 0
   const skipShown = isPending || (done && isError)
   // Display-only and closed interactive cards draw from the recorded call arguments,
   // or the persisted resolved snapshot when the call drew or updated a view with a `view_id`.
   const saved = !skipShown && callId !== undefined ? roster.resolvedViews?.[sessionId] : undefined
-  const savedResolved = savedView(saved, { turn, step, revision, viewId: args?.text?.('view_id'), baseRevision: args?.value?.('base_revision'), callId: modelCallId })
+  const savedResolved = savedView(saved, { turn, step, callTime, revision, refused, viewId: args?.text?.('view_id'), baseRevision: args?.value?.('base_revision'), callId: modelCallId })
   const rawView = skipShown || savedResolved !== undefined ? null : (args?.value?.('view') ?? args?.text?.('view'))
   const resolved = skipShown || savedResolved === null ? null : (savedResolved !== undefined ? { shown: savedResolved } : resolveViewInput(args?.text?.('title'), rawView))
   const shown = resolved === null ? null : (resolved.error === undefined ? resolved.shown : { error: resolved.error })
@@ -366,6 +367,7 @@ body[data-bt-layout=flat] .bt-q-inline .bt-q{max-width:calc(var(--bt-flat-w,1) *
 .bt-view-card{position:relative}
 .bt-view-card>.bt-q-head:has(>.bt-q-text:empty):not(:has(>.bt-q-x)){margin-bottom:-6px}
 .bt-view-card>.bt-q-head:has(>.bt-q-text:empty):not(:has(>.bt-q-x)):has(+.dv-view-body>.dvui-chart:not([data-dvui-table]):first-child,+.dv-view-body>.dvui-stack:first-child>.dvui-chart:not([data-dvui-table]):first-child){position:absolute;z-index:7;top:var(--bt-q-py);right:var(--bt-q-px);margin:0}
+.bt-view-card>.bt-q-head:has(>.bt-q-text:empty):not(:has(>.bt-q-x))+.dv-view-body>.dvui-chart:first-child .dvui-chart-donut-beside,.bt-view-card>.bt-q-head:has(>.bt-q-text:empty):not(:has(>.bt-q-x))+.dv-view-body>.dvui-stack:first-child>.dvui-chart:first-child .dvui-chart-donut-beside{padding-right:32px}
 .dvui-root :is(.bt-md,.md-compact)>:first-child{margin-top:0}
 .dvui-root :is(.bt-md,.md-compact)>:last-child{margin-bottom:0}
 .bt-view-card:not(.bt-view-settled):has(>.dv-view-body>.dvui-stack){gap:14px}

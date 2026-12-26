@@ -6,9 +6,11 @@
 // The card is saved in `state.resolvedViews[sessionId]` under the turn and the view id, and
 // stays as long as the chat does. Its content is saved once an update needs it; until then the
 // call that drew it has everything.
-// Call ids do not name a call: some models use the same short ones again and again. The id with
-// the turn and the step it ran in does. DSH's own page does not tell the step of a settled call;
-// there the revision in its result stands in for it, or the one it updates if the result has none.
+//
+// Call ids do not name a call: some models use the same short ones again and again. The step it
+// ran in does, within its turn, and so does the time the log has for it, which is what DSH's own
+// page knows of a settled call. Where neither is known the revision in its result stands in, or
+// the one it updates if the result has none.
 export const placedViewKey = (turn, viewId) => `@${turn}:${viewId}`
 const isPlacedKey = key => key.startsWith('@')
 export const savedCallKey = ({ turn, step, callId }) => (
@@ -18,19 +20,21 @@ export const savedCallKey = ({ turn, step, callId }) => (
 const placeOf = value => (Number.isInteger(value) ? value : 0)
 const ownOf = (saved, key) => (saved !== undefined && Object.hasOwn(saved, key) ? saved[key] : undefined)
 
-const markOf = ({ step, revision, baseRevision, callId }) => ({
-  callId, base: placeOf(baseRevision), ...(Number.isInteger(step) ? { step } : {}), ...(Number.isInteger(revision) ? { revision } : {}),
+const KNOWN_BY = ['step', 'callTime', 'revision']
+const markOf = call => ({
+  callId: call.callId, base: placeOf(call.baseRevision),
+  ...Object.fromEntries(KNOWN_BY.filter(key => Number.isFinite(call[key])).map(key => [key, call[key]])),
 })
 const isCall = (mark, call) => {
   if (mark.callId !== call.callId) return false
-  const known = ['step', 'revision'].find(key => Number.isInteger(mark[key]) && Number.isInteger(call[key]))
+  const known = KNOWN_BY.find(key => Number.isFinite(mark[key]) && Number.isFinite(call[key]))
   return known === undefined ? mark.base === placeOf(call.baseRevision) : mark[known] === call[known]
 }
 
 // The call that drew a card has its revision in the result, so one that settled without any
 // (`revision: null`) is another call, a refused one.
 const drewIt = (mark, call) => isCall(mark, call)
-  && !(call.revision === null && !Number.isInteger(call.step) && Number.isInteger(mark.revision))
+  && !(call.revision === null && !Number.isFinite(call.callTime) && !Number.isInteger(call.step) && Number.isInteger(mark.revision))
 
 // What a call tells the Bot about the view it drew, and the revision read back from it.
 export const viewRevisionNote = (viewId, revision) => ` (view_id: ${viewId}, revision: ${revision})`
@@ -39,26 +43,41 @@ export function viewRevisionOf(text) {
   return found === null ? undefined : Number(found[1])
 }
 
+// An update that names a revision the view is not at is refused, with one of these.
+export const staleViewNote = (viewId, revision, baseRevision) => `View "${viewId}" is at revision ${revision}, not ${baseRevision}.`
+export const unknownViewNote = (viewId, baseRevision) => `Unknown view_id "${viewId}" for base_revision ${baseRevision}.`
+export const isViewRefusal = text => typeof text === 'string'
+  && (/^View "[^]*" is at revision \d+, not \S+\.$/.test(text) || /^Unknown view_id "[^]*" for base_revision \S+\.$/.test(text))
+
+// The content saved for one call, with the call and the view it belongs to.
+export const savedCallView = (call, content) => ({ ...content, viewId: call.viewId, ...markOf(call) })
+
 // Only a call that updates a view is saved by itself; any other one has the whole view in its
 // arguments, and what is saved under its id is about another call.
-function savedCall(saved, call) {
+function savedCall(saved, call, viewId) {
   const { turn, step, callId } = call
   if (call.baseRevision === undefined) return undefined
-  const key = Number.isInteger(turn) && !Number.isInteger(step)
-    ? Object.keys(saved).findLast(item => item.startsWith(`${callId}@${turn}.`)) ?? callId
-    : savedCallKey(call)
-  return ownOf(saved, key) ?? ownOf(saved, callId)
+  const isOwn = entry => entry.viewId === viewId && entry.base === placeOf(call.baseRevision) && isCall(entry, call)
+  const keys = Number.isInteger(turn) && !Number.isInteger(step)
+    ? Object.keys(saved).filter(item => item.startsWith(`${callId}@${turn}.`)).reverse()
+    : [savedCallKey(call)]
+  const own = [...keys, callId].map(key => ownOf(saved, key)).find(entry => entry?.viewId !== undefined && isOwn(entry))
+  if (own !== undefined) return own
+  // Saved before the call was noted with it.
+  const bare = ownOf(saved, callId)
+  return bare?.viewId === undefined ? bare : undefined
 }
 
 // What a show_view call draws: the saved view, null when it draws nothing, undefined when its
 // own arguments count.
 export function savedView(saved, call) {
+  if (call.refused) return null
   if (saved === undefined || saved === null || typeof saved !== 'object') return undefined
   const id = typeof call.viewId === 'string' ? call.viewId.trim() : ''
   const placed = id !== '' && Number.isInteger(call.turn) ? ownOf(saved, placedViewKey(call.turn, id)) : undefined
-  if (placed === undefined) return savedCall(saved, call)
+  if (placed === undefined) return savedCall(saved, call, id)
   if (drewIt(placed, call)) return placed.view === undefined ? undefined : placed
-  return placed.apart?.some(mark => isCall(mark, call)) ? savedCall(saved, call) : null
+  return placed.apart?.some(mark => isCall(mark, call)) ? savedCall(saved, call, id) : null
 }
 
 // The saved views after a display-only call: its content goes to the card of this turn.

@@ -51,7 +51,7 @@ import { isRelayToolCall } from './room-message.js'
 import { onAgentRequestFailure, serviceOf } from './services.js'
 import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, stripReasoning, textOf } from './text.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
-import { savedView } from '../shared/view-in-place.js'
+import { isViewRefusal, savedView } from '../shared/view-in-place.js'
 import { closedOutcome } from '../shared/closed-cards.js'
 import { pageThinkingMs } from './thinking.js'
 import { viaOf } from '../shared/im-platforms.js'
@@ -463,6 +463,18 @@ export function resolveHeldBackStartupDelayMs(raw) {
     return Math.min(raw, MAX_SET_TIMEOUT_MS) || 0
   }
   return RESUME_DELAY_MS
+}
+
+// Whether the result that follows a show_view call in the log is a refusal.
+function isRefusedView(events, index) {
+  const { callId } = events[index].data
+  for (const event of events.slice(index + 1)) {
+    if (event.type === 'tool/call' && event.data?.callId === callId) return false
+    if (event.type !== 'tool/result') continue
+    const message = event.data?.message
+    if ((message?.source?.callId ?? message?.toolCallId ?? event.data?.callId) === callId) return isViewRefusal(textOf(message?.content))
+  }
+  return false
 }
 
 export function install(rt) {
@@ -7946,13 +7958,15 @@ export function install(rt) {
           const closed = callId === null ? undefined : closedOutcome(state, partId, { callId, callSeq: event.seq })
           if (named === 'ask_user') {
             const waiting = rt.own(state.questions, partId)
-            const isWaiting = waiting !== undefined && (waiting.callSessionId ?? partId) === partId
-              && waiting.callId === callId && (waiting.callSeq ?? event.seq) === event.seq
+            // One kept from before its place was saved can be any call with this id that is not closed.
+            const isWaiting = waiting !== undefined && (waiting.callSessionId ?? partId) === partId && waiting.callId === callId
+              && (Number.isInteger(waiting.callSeq) ? waiting.callSeq === event.seq : rt.own(rt.own(state.closedCardSeqs, partId), `${callId}@${event.seq}`) === undefined)
             if (!isWaiting && closed !== undefined) items.push({ kind: 'closed', closed, question: { question: String(args?.question ?? ''), ...(args?.detail ? { detail: String(args.detail) } : {}), options: Array.isArray(args?.options) ? args.options : [], multiSelect: args?.multiSelect === true }, callId, time: event.time })
             continue
           }
           const savedResolved = callId === null ? undefined : savedView(rt.own(state.resolvedViews, partId), {
-            turn: event.data?.turn ?? turn, step: event.data?.step, viewId: args?.view_id, baseRevision: args?.base_revision, callId,
+            turn: event.data?.turn ?? turn, step: event.data?.step, callTime: event.time, viewId: args?.view_id, baseRevision: args?.base_revision, callId,
+            refused: args?.base_revision !== undefined && isRefusedView(events, eventIndex),
           })
           if (savedResolved === null) continue
           const resolved = savedResolved !== undefined

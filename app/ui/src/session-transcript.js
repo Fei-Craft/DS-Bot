@@ -340,13 +340,13 @@ function turnEndFailure(reason) {
   return undefined
 }
 
-// Some models use the same short call ids again and again. A settled call from another step is
-// an earlier one, so a new call with its id gets a row of its own. The id goes to the new call:
+// Some models use the same short call ids again and again. A call from another turn, or a settled
+// one from another step, is an earlier one, so a new call with its id gets a row of its own. The id goes to the new call:
 // a form that waits, a request or an approval is looked up by it. The earlier one takes an id
 // with its turn and step, and keeps what the model sent as `modelCallId`.
 const isEarlierCall = (handle, { turn, step }) => (
-  handle.phase === 'result' && Number.isInteger(turn) && Number.isInteger(step)
-    && (handle.turn !== turn || handle.step !== step)
+  Number.isInteger(turn) && Number.isInteger(step) && Number.isInteger(handle.turn)
+    && (handle.turn !== turn || (handle.phase === 'result' && handle.step !== step))
 )
 const repeatedCallKey = ({ callId, turn, step }) => `call:${callId}@${turn}.${step}`
 
@@ -834,8 +834,8 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
   // Hidden Bot-to-Bot turns keep their own calls out of the chat, except a question or
   // view card closed into `closedCards` (dismissed, answered by message, or superseded),
   // matching plugin-mode `ToolCell` and earlier-part pagination (#2242).
-  const isClosedCard = (name, callId, callSeq) => (name === 'ask_user' || name === 'show_view')
-    && closedOutcome(roster, sessionId, { callId, callSeq }) !== undefined
+  const isClosedCard = (name, callId, { callSeq, callTime }) => (name === 'ask_user' || name === 'show_view')
+    && closedOutcome(roster, sessionId, { callId, callSeq, callTime }) !== undefined
 
   for (const item of items) {
     if (item.kind === 'compaction') {
@@ -1209,7 +1209,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       const earlier = known !== undefined && isEarlierCall(known, { turn, step })
       if (earlier) releaseCallId(known)
       const existing = earlier ? undefined : known
-      if (hidden(turn, item) && !isClosedCard(name, callId, item.seq)) continue
+      if (hidden(turn, item) && !isClosedCard(name, callId, { callSeq: item.seq })) continue
       const argsRaw = stringifyArgs(item.data?.arguments)
       const block = {
         phase: 'start',
@@ -1285,7 +1285,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       const parentHandle = parentCallId ? callsById.get(parentCallId) : undefined
       const effectiveTurn = parentHandle?.turn ?? turn
       const effectiveStep = parentHandle?.step ?? step
-      if (hidden(effectiveTurn, item) && !isClosedCard(name, subCallId)) continue
+      if (hidden(effectiveTurn, item) && !isClosedCard(name, subCallId, { callTime: item.time })) continue
       const block = {
         phase: 'start',
         seq: item.seq,
@@ -1317,7 +1317,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       const effectiveTurn = existing?.turn ?? parentHandle?.turn ?? currentTurn
       const effectiveStep = existing?.step ?? parentHandle?.step ?? currentStep
       const name = typeof data.name === 'string' ? data.name : (existing?.block?.name ?? '')
-      if (hidden(effectiveTurn, item) && existing === undefined && !isClosedCard(name, subCallId)) continue
+      if (hidden(effectiveTurn, item) && existing === undefined && !isClosedCard(name, subCallId, {})) continue
       const argsRaw = data.arguments !== undefined ? stringifyArgs(data.arguments) : (existing?.block?.argsRaw ?? '')
       const content = Array.isArray(data.content) ? data.content : []
       const isError = data.isError === true

@@ -1,4 +1,5 @@
 import { createElement as h, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { isWaitingCall } from '../shared/closed-cards.js'
 import { imPlatform } from '../shared/im-platforms.js'
 import { CheckIcon } from './icons.js'
 import { CellEmpty } from './cell-empty.js'
@@ -450,9 +451,9 @@ export function PendingQuestion({ sessionId, question, actions, inline, enterToS
 
 // Inline ask_user call in the transcript: keeps a single wrapper across pending and
 // message/dismissed states so settling folds smoothly on SPRING_SLIDE.
-export function AskUserCell({ sessionId, callId, closed: closedAs, arg, argValue, roster, actions, heldCards }) {
+export function AskUserCell({ sessionId, callId, callSeq, callTime, closed: closedAs, arg, argValue, roster, actions, heldCards }) {
   const question = roster.questions?.[sessionId]
-  const isPending = Boolean(question) && (question.callSessionId ?? sessionId) === sessionId && question.callId === callId
+  const isPending = Boolean(question) && (question.callSessionId ?? sessionId) === sessionId && isWaitingCall(question, { callId, callSeq, callTime })
   const held = isPending && heldCards?.[heldCardKey('question', question.id)] > 0
   const closed = isPending ? undefined : closedAs
   const cellRef = useRef(null)

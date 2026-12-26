@@ -228,6 +228,8 @@ export interface HostRuntime {
   callsRoomMember: any
   /** @owner src/host/turns.js */
   callStep: any
+  /** @owner src/host/turns.js */
+  callTime: any
   /** @owner src/host/bot-tasks.js */
   canBackgroundView: any
   /** @owner src/host/approvals.js */

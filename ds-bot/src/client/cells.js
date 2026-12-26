@@ -14,7 +14,7 @@ import { CellEmpty } from './cell-empty.js'
 import { syncHostAncestors } from './chat-room.js'
 import { AskUserCell, SettledQuestion } from './questions.js'
 import { closedOutcome } from '../shared/closed-cards.js'
-import { viewRevisionOf } from '../shared/view-in-place.js'
+import { isViewRefusal, viewRevisionOf } from '../shared/view-in-place.js'
 import { AnsweredReply, ClosedView, TranscriptView, WidgetCell } from './widget-cell.js'
 import { SecretToolCell } from './secret-card.js'
 import { ConnectorToolCell, MailToolCell } from './connectors.js'
@@ -934,7 +934,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
 export function earlierClosedKey(botParts, sessionId, closedCards, closedCardSeqs) {
   const parts = Array.isArray(botParts) ? botParts : []
   const earlierParts = parts.includes(sessionId) ? parts.slice(0, parts.indexOf(sessionId)) : parts
-  return JSON.stringify(earlierParts.map(part => [part, closedCards?.[part] ?? null, closedCardSeqs?.[part] ?? null]).filter(([, byId]) => byId !== null))
+  return JSON.stringify(earlierParts.map(part => [part, closedCards?.[part] ?? null, closedCardSeqs?.[part] ?? null]).filter(([, byId, exact]) => byId !== null || exact !== null))
 }
 
 export function mergeEarlierPage(pages, page, fallbackPartIndex) {
@@ -2241,6 +2241,9 @@ export const isBotTool = name => DRAWN.has(name) || isComputerCall(name)
 // The root and its sub-calls in dispatch order, each call once.
 export const callTree = walkCalls
 
+// When the log has the call. A call still being written has no entry yet.
+const callTimeOf = call => (call.kind === 'tool-result' || call.phase === 'result' ? call.callTime : call.phase === 'start' ? call.time : undefined) ?? undefined
+
 // Tells the docks which card calls the transcript draws, so a card shows in one place.
 // A layout effect: an untouched dock drops its copy before the first paint.
 function useShownCards(actions, sessionId, callIds) {
@@ -2343,9 +2346,9 @@ function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, 
       return h(GroupEvent, { prefix: t(verbs[0]), room: tool === 'delete_group' ? undefined : room, name, roster, actions })
     }
     case 'ask_user':
-      return h(AskUserCell, { sessionId, callId: call.callId, closed: closedOutcome(roster, sessionId, call), arg, argValue, roster, actions, heldCards })
+      return h(AskUserCell, { sessionId, callId: call.callId, callSeq: call.callSeq, callTime: callTimeOf(call), closed: closedOutcome(roster, sessionId, { ...call, callTime: callTimeOf(call) }), arg, argValue, roster, actions, heldCards })
     case 'show_view':
-      return h(WidgetCell, { sessionId, turn, step: call.step, revision: done ? viewRevisionOf(contentText(call.content)) ?? null : undefined, callId: call.callId, modelCallId: call.modelCallId, closedAs: closedOutcome(roster, sessionId, call), args: { text: arg, value: argValue }, done, isError: call.isError, roster, actions, heldCards })
+      return h(WidgetCell, { sessionId, turn, step: call.step, callSeq: call.callSeq, callTime: callTimeOf(call), revision: done ? viewRevisionOf(contentText(call.content)) ?? null : undefined, refused: done && isViewRefusal(contentText(call.content)), callId: call.callId, modelCallId: call.modelCallId, closedAs: closedOutcome(roster, sessionId, { ...call, callTime: callTimeOf(call) }), args: { text: arg, value: argValue }, done, isError: call.isError, roster, actions, heldCards })
     case 'request_secret':
       return h(SecretToolCell, { sessionId, callId: call.callId, name: arg('name'), done, content: call.content, roster, actions, heldCards })
     case 'request_connector':
@@ -2402,7 +2405,7 @@ export function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork,
   const calls = !safeRoot
     ? []
     : hidden
-      ? callTree(safeRoot).filter(call => (toolName(call) === 'ask_user' || toolName(call) === 'show_view') && closedOutcome(roster, sessionId, call) !== undefined)
+      ? callTree(safeRoot).filter(call => (toolName(call) === 'ask_user' || toolName(call) === 'show_view') && closedOutcome(roster, sessionId, { ...call, callTime: callTimeOf(call) }) !== undefined)
       : callTree(safeRoot)
   const drawn = calls.filter(call => DRAWN.has(toolName(call)) || isComputerCall(toolName(call)))
   const bot = roster?.byId?.[sessionId]

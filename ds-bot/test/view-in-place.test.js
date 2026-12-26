@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { viewRevisionOf } from '../src/shared/view-in-place.js'
+import { closedOutcome } from '../src/shared/closed-cards.js'
+import { isViewRefusal, viewRevisionOf } from '../src/shared/view-in-place.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,7 +16,7 @@ import { fakeContext } from './fake-ctx.js'
 // The cell draws JSX components, so it is bundled the way the client is; the parts DSH
 // supplies at run time are stand-ins here.
 const { outputFiles } = await build({
-  stdin: { contents: "export { WidgetCell } from './src/client/widget-cell.js'", resolveDir: fileURLToPath(new URL('..', import.meta.url)) },
+  stdin: { contents: "export { WidgetCell } from './src/client/widget-cell.js'; export { AskUserCell } from './src/client/questions.js'; export { earlierClosedKey } from './src/client/cells.js'", resolveDir: fileURLToPath(new URL('..', import.meta.url)) },
   bundle: true, write: false, format: 'cjs', platform: 'browser', jsx: 'automatic', logLevel: 'silent',
   external: ['react', 'react-dom', 'react/jsx-runtime', '@deepseek-ai/*'],
 })
@@ -23,7 +24,7 @@ const load = createRequire(import.meta.url)
 const host = new Proxy({}, { get: (_, name) => (name === '__esModule' ? true : () => null) })
 const cell = { exports: {} }
 new Function('require', 'module', 'exports', outputFiles[0].text)(id => (id.startsWith('@deepseek-ai/') ? host : load(id)), cell, cell.exports)
-const { WidgetCell } = cell.exports
+const { AskUserCell, WidgetCell, earlierClosedKey } = cell.exports
 
 const metric = value => ({ type: 'metric', label: 'Done', value })
 
@@ -45,23 +46,27 @@ async function bot(t) {
   // Every call runs in a step of its own, as it does when the model waits for the result.
   const show = async (turn, callId, args) => {
     const step = calls.length + 1
-    rt.live.set('s1', { texts: [], shown: 0, turn, calls: new Map([[callId, { name: 'show_view', step, seq: step }]]) })
+    rt.live.set('s1', { texts: [], shown: 0, turn, calls: new Map([[callId, { name: 'show_view', step, seq: step, since: 1000 + step }]]) })
     calls.push({ turn, step, callId, args })
     const result = await tool.execute(args, { agent: { id: 's1' }, callId })
     calls.at(-1).result = result
     return result
   }
   // What the phone lists, and what each call draws in the web and desktop chat.
-  const items = (list = calls) => rt.displayItems('s1', list.map(({ turn, step, callId, args }, index) => (
-    { type: 'tool/call', seq: step ?? index + 1, time: 1000 + index, data: { name: 'show_view', turn, step, callId, arguments: args } }
-  ))).filter(item => item.kind === 'view')
+  const items = (list = calls) => rt.displayItems('s1', list.flatMap(({ turn, step, callId, args, result }) => [
+    { type: 'tool/call', seq: step, time: 1000 + step, data: { name: 'show_view', turn, step, callId, arguments: args } },
+    { type: 'tool/result', seq: step + 0.5, time: 1000.5 + step, data: { turn, step, message: { source: { callId }, content: [{ type: 'text', text: result }] } } },
+  ])).filter(item => item.kind === 'view')
   const phone = list => items(list).map(item => item.view.value)
-  // `steps: false` is DSH's own page, whose settled calls do not tell their step.
-  const web = ({ steps = true } = {}) => calls.map(({ turn, step: ran, callId, args, result }) => {
+  // `steps: false` is DSH's own page, whose settled calls do not tell their step; `times: false`
+  // leaves only the revision in the result.
+  const web = ({ steps = true, times = true } = {}) => calls.map(({ turn, step: ran, callId, args, result }) => {
     const step = steps ? ran : undefined
     const revision = steps ? undefined : viewRevisionOf(result) ?? null
+    const callTime = times ? 1000 + ran : undefined
     const html = renderToStaticMarkup(h(WidgetCell, {
-      sessionId: 's1', turn, step, revision, callId, done: true, isError: false, actions: {}, heldCards: {}, roster: rt.state,
+      sessionId: 's1', turn, step, callSeq: steps ? ran : undefined, callTime, revision, refused: isViewRefusal(result), callId, done: true,
+      closedAs: closedOutcome(rt.state, 's1', { callId, callSeq: steps ? ran : undefined, callTime }), isError: false, actions: {}, heldCards: {}, roster: rt.state,
       args: { text: key => (typeof args[key] === 'string' ? args[key] : undefined), value: key => args[key] },
     }))
     return /metric-value[^>]*>(?:<[^>]+>)*([^<]+)/.exec(html)?.[1] ?? null
@@ -117,7 +122,7 @@ test('an update that asks for an answer is a card of its own', async (t) => {
   await show(1, 'b', { view_id: 'report', base_revision: 1, view: { type: 'confirm', id: 'go' } })
   assert.equal(rt.state.views.s1.callId, 'b')
   assert.equal(rt.state.resolvedViews.s1['@1:report'].view, undefined, 'the call that drew the card has its content')
-  assert.deepEqual(rt.state.resolvedViews.s1['@1:report'].apart, [{ callId: 'b', base: 1, step: 2, revision: 2 }])
+  assert.deepEqual(rt.state.resolvedViews.s1['@1:report'].apart, [{ callId: 'b', base: 1, step: 2, callTime: 1002, revision: 2 }])
   assert.deepEqual(phone().slice(0, 1), [1])
 })
 
@@ -236,4 +241,75 @@ test('a refused call without a step does not draw the card again', async (t) => 
   await show(1, 'call_0', { view_id: 'report', view: { type: 'nothing-like-this' } })
   assert.deepEqual(web({ steps: false }), ['2', null, null])
   assert.deepEqual(web(), ['2', null, null])
+})
+
+test('a refused update draws nothing, whatever is saved under its call id', async (t) => {
+  for (const legacy of [false, true]) {
+    const { rt, show, phone, web } = await bot(t)
+    await show(-1, 'a', { view_id: 'report', view: metric(1) })
+    await show(-1, 'call_0', { view_id: 'report', base_revision: 1, view: metric(2) })
+    if (legacy) rt.state.resolvedViews.s1.call_0 = { title: '', view: metric(2), interactive: false }
+    assert.match(await show(2, 'call_0', { view_id: 'report', base_revision: 99, view: metric(3) }), /is at revision 2, not 99/)
+    assert.match(await show(3, 'call_0', { view_id: 'nowhere', base_revision: 1, view: metric(4) }), /Unknown view_id/)
+    assert.deepEqual(web().slice(2), [null, null])
+    assert.deepEqual(web({ steps: false }).slice(2), [null, null])
+    assert.deepEqual(phone(), [1, 2])
+  }
+})
+
+test("two updates that ask, in one turn and under one call id, each keep their view on DSH's own page", async (t) => {
+  const { rt, show } = await bot(t)
+  const ask = id => ({ type: 'confirm', id })
+  await show(1, 'a', { view_id: 'report', view: metric(1) })
+  await show(1, 'call_0', { view_id: 'report', base_revision: 1, view: ask('first') })
+  await show(1, 'call_0', { view_id: 'report', base_revision: 2, view: ask('second') })
+  const { savedView } = await import('../src/shared/view-in-place.js')
+  const idOf = known => savedView(rt.state.resolvedViews.s1, { turn: 1, viewId: 'report', callId: 'call_0', ...known }).view.id
+  assert.equal(idOf({ callTime: 1002, baseRevision: 1 }), 'first')
+  assert.equal(idOf({ callTime: 1003, baseRevision: 2 }), 'second')
+  assert.equal(idOf({ revision: 2, baseRevision: 1 }), 'first')
+})
+
+test("on DSH's own page a waiting or closed card is only at the call that asked", async (t) => {
+  const { rt } = await bot(t)
+  const cell = (callTime, known = {}) => renderToStaticMarkup(h(WidgetCell, {
+    sessionId: 's1', turn: 1, callId: 'call_0', callTime, done: true, isError: false, actions: {}, heldCards: {}, roster: rt.state, ...known,
+    closedAs: closedOutcome(rt.state, 's1', { callId: 'call_0', callTime }),
+    args: { text: () => undefined, value: key => (key === 'view' ? { type: 'confirm', id: 'go' } : undefined) },
+  }))
+  const question = callTime => renderToStaticMarkup(h(AskUserCell, {
+    sessionId: 's1', callId: 'call_0', callTime, roster: { ...rt.state, prefs: {} }, actions: {}, heldCards: {},
+    closed: closedOutcome(rt.state, 's1', { callId: 'call_0', callTime }),
+    arg: key => (key === 'question' ? `Question ${callTime}` : undefined), argValue: () => ['Yes'],
+  }))
+  const gone = html => /bt-q-gone/.test(html)
+  const card = { id: 'v2', callId: 'call_0', callSeq: 20, callTime: 2000, title: '', view: { type: 'confirm', id: 'go' }, askedAt: 2001 }
+  rt.state.views.s1 = card
+  assert.deepEqual([1000, 2000].map(time => gone(cell(time))), [true, false])
+  rt.closeCard('s1', card, 'dismissed')
+  delete rt.state.views.s1
+  assert.deepEqual([1000, 2000].map(time => gone(cell(time))), [true, false])
+
+  delete rt.state.closedCards.s1
+  delete rt.state.closedCardSeqs.s1
+  const asked = { id: 'q2', callId: 'call_0', callSeq: 40, callTime: 4000, question: 'Now?', options: [{ label: 'Yes' }], askedAt: 4001 }
+  rt.state.questions.s1 = asked
+  assert.deepEqual([3000, 4000].map(time => gone(question(time))), [true, false])
+  rt.closeCard('s1', asked, 'replied')
+  delete rt.state.questions.s1
+  assert.deepEqual([3000, 4000].map(time => gone(question(time))), [true, false])
+  // Closed before the time was saved: the id tells about it, as it did.
+  rt.state.closedCardSeqs.s1 = { 'call_0@40': 'replied' }
+  assert.equal(gone(question(4000)), false)
+})
+
+test('an earlier question closed exactly stays while one without its place waits', async (t) => {
+  const { rt } = await bot(t)
+  rt.state.closedCardSeqs.s1 = { 'call_0@5': 'dismissed' }
+  rt.state.questions.s1 = { id: 'q2', callId: 'call_0', question: 'Question 15' }
+  const closed = rt.displayItems('s1', [5, 15].map(seq => (
+    { type: 'tool/call', seq, time: 1000 + seq, data: { name: 'ask_user', turn: seq, step: 1, callId: 'call_0', arguments: { question: `Question ${seq}`, options: ['Yes'] } } }
+  ))).filter(item => item.kind === 'closed').map(item => item.question.question)
+  assert.deepEqual(closed, ['Question 5'])
+  assert.notEqual(earlierClosedKey(['p1', 's1'], 's1', {}, { p1: { 'call_0@5': 'dismissed' } }), earlierClosedKey(['p1', 's1'], 's1', {}, {}))
 })
