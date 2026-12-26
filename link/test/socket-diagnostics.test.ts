@@ -2198,7 +2198,7 @@ test('sanitizeSocketDiagnosticText redacts nested quoted assignments without swa
     ['error="line1\npassword: token=" failed with {"api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], 'error="line1 password: [hidden]" failed with {"api_key": "[hidden]"}'],
     ['...Basic Ym9iOnNlY3JldDE=" failed with {"api_key": "SUPER_SECRET"}', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], '...Basic [hidden]" failed with {"api_key": "[hidden]"}'],
     ['...Basic Ym9iOnNlY3JldDE=". Details: "Bad Gateway"', ['Ym9iOnNlY3JldDE='], '...Basic [hidden]". Details: "Bad Gateway"'],
-    ['...Basic Ym9iOnNlY3JldDE=" failed with "Bad Gateway"', ['Ym9iOnNlY3JldDE='], '...Basic [hidden]" failed with "Bad Gateway"'],
+    ['{"msg": "line1\nBasic Ym9iOnNlY3JldDE="} failed with "Bad Gateway"', ['Ym9iOnNlY3JldDE='], '{"msg": "line1 Basic [hidden]"} failed with "Bad Gateway"'],
     // P1-3: Cookie leading-space quoted values continue scanning semicolon-separated cookie lists idempotently.
     ['Cookie: a=" SECRET"; b=OTHER_SECRET', ['SECRET', 'OTHER_SECRET'], 'Cookie: [hidden]'],
     ['Cookie: a=" SECRET"; b=" OTHER_SECRET"; c=THIRD_SECRET', ['SECRET', 'OTHER_SECRET', 'THIRD_SECRET'], 'Cookie: [hidden]'],
@@ -2317,6 +2317,34 @@ test('sanitizeSocketDiagnosticText redacts nested quoted assignments without swa
     ['https://example.com/?x=Bearer+id="k1",+code=401,+sig="MY_SECRET"&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
     ['Bearer a="1", detail="Bad Gateway"', ['"1"'], 'Bearer [hidden], detail="Bad Gateway"'],
     ['Bearer id="k1", code=401, status=500', ['k1'], 'Bearer [hidden], code=401, status=500'],
+    ['Bearer id="k1", code=401, code=401, code=401, code=401, code=401, sig="SECRET"', ['k1', 'SECRET'], 'Bearer [hidden]'],
+    // Round-4 P1-1: Fail-closed quoted secrets with leading whitespace or `, msg=` / `, status=` / `, error=`.
+    ['password=" my secret pass "x"', ['my secret pass'], 'password="[hidden]"'],
+    ['password=" SECRET_VALUE, msg="foo"', ['SECRET_VALUE'], 'password="[hidden], msg="foo"'],
+    ['password=" SECRET_VALUE, status=500"', ['SECRET_VALUE'], 'password="[hidden]"'],
+    ['password=" SECRET_VALUE, error="bad"', ['SECRET_VALUE'], 'password="[hidden], error="bad"'],
+    ['password=" SECRET_VALUE, api_key="API_SECRET"', ['SECRET_VALUE', 'API_SECRET'], 'password="[hidden], api_key="[hidden]"'],
+    ['password=" SECRET_VALUE secret2, msg="foo"', ['SECRET_VALUE', 'secret2'], 'password="[hidden], msg="foo"'],
+    ['password: token=" SECRET_VALUE, msg="foo"', ['SECRET_VALUE'], 'password: [hidden], msg="foo"'],
+    // Round-4 P1-3: `+`-joined Bearer/Basic credentials outside sensitive query keys still redact full token while stopping before `+api_key=`.
+    ['{"detail":"Basic+YWJj+ZGVm+MTIz","ok":1}', ['YWJj', 'ZGVm', 'MTIz'], '{"detail":"Basic+[hidden]","ok":1}'],
+    ['{"detail":"Bearer+abc+SUPER_SECRET_123"}', ['SUPER_SECRET_123'], '{"detail":"Bearer+[hidden]"}'],
+    ['https://x/?detail=Bearer+abc+def+ghi&ok=1', ['abc', 'def', 'ghi'], 'https://x/?detail=Bearer+[hidden]&ok=1'],
+    ['error: Bearer+tok1+tok2+tok3', ['tok1', 'tok2', 'tok3'], 'error: Bearer+[hidden]'],
+    ['Bearer+ab+SUPER_SECRET_123', ['SUPER_SECRET_123'], 'Bearer+[hidden]'],
+    ['https://x/?x=Basic+foo+bar', ['foo', 'bar'], 'https://x/?x=Basic+[hidden]'],
+    ['Basic+YWxpY2U6c2Vj+cmV0', ['YWxpY2U6c2Vj', 'cmV0'], 'Basic+[hidden]'],
+    ['Bearer+eyJabc+defghijkl', ['eyJabc', 'defghijkl'], 'Bearer+[hidden]'],
+    ['https://example.com/?err=Basic+ab+dXNlcjpwYXNz', ['dXNlcjpwYXNz'], 'https://example.com/?err=Basic+[hidden]'],
+    ['https://example.com/?err=Basic+dXNlcjpw+YXNz', ['dXNlcjpw', 'YXNz'], 'https://example.com/?err=Basic+[hidden]'],
+    ['{"detail":"Basic+YWJj+ZGVm="}', ['YWJj', 'ZGVm='], '{"detail":"Basic+[hidden]"}'],
+    ['Basic+YWJj+ZGVm==', ['YWJj', 'ZGVm=='], 'Basic+[hidden]'],
+    // Round-4 P2-1, P2-3, P2-4: Encoded query %26 boundary, adjacent "" tail, and %22%2D/%22%2F inside encoded query values.
+    ['next=https%3A%2F%2Fexample.com%2F%3Ftoken%3Da="hello%26safe%3D1%26msg%3D"world"', ['hello'], 'next=https%3A%2F%2Fexample.com%2F%3Ftoken%3D[hidden]%26safe%3D1%26msg%3D"world"'],
+    ['password="abc=""def" status=500', ['abc', 'def'], 'password="[hidden]" status=500'],
+    ['password="a""b" status=500', ['"a""b"'], 'password="[hidden]" status=500'],
+    ['next=https%3A%2F%2Fx%2F%3Ftoken%3Dabc%22%2DSECRET%26ok%3D1', ['SECRET'], 'next=https%3A%2F%2Fx%2F%3Ftoken%3D[hidden]%26ok%3D1'],
+    ['next=https%3A%2F%2Fx%2F%3Ftoken%3Dabc%22%2FSECRET%26ok%3D1', ['SECRET'], 'next=https%3A%2F%2Fx%2F%3Ftoken%3D[hidden]%26ok%3D1'],
     ['non-credential detail="foo" and status=500', [], 'non-credential detail="foo" and status=500'],
   ]
   for (const [input, forbidden, expected] of cases) {
@@ -2349,6 +2377,9 @@ test('sanitizeSocketDiagnosticText redacts nested quoted assignments without swa
   sanitizeSocketDiagnosticText(`password: a=\\" password: b=\\\\\\" `.repeat(3_000), 1024)
   sanitizeSocketDiagnosticText(`https://x/?token=" a ""`.repeat(5_000), 1024)
   sanitizeSocketDiagnosticText(`Bearer id="k1", ${'code=401, '.repeat(5_000)}`, 1024)
+  sanitizeSocketDiagnosticText(`%3Ftoken%3Da${'=" , x="'.repeat(2_000)}`, 1024)
+  sanitizeSocketDiagnosticText(`%3Ftoken%3Da${'=" a b "'.repeat(2_000)}`, 1024)
+  sanitizeSocketDiagnosticText(`Bearer+${'a+'.repeat(5_000)}`, 1024)
   const elapsed = performance.now() - started
   assert.ok(elapsed < 500, `nested quoted assignment redaction must run in linear time (<500ms), took ${elapsed.toFixed(1)}ms`)
 })
