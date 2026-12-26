@@ -113,7 +113,8 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     highlightedRef.current = { el: null, pageKey: null, fadeTimer: 0, clearTimer: 0, stopTrack: null }
     setSearchSpot(null)
   }, [])
-  const [tour, setTour] = useState(() => (!leaving && !arrival?.page && (!page || page === 'overview' || page === 'general' || page === 'guide') && !id && canAutoStartTour() ? { mode: 'full', nonce: 1 } : null))
+  const [tour, setTour] = useState(null)
+  const [tourSeen, setTourSeen] = useState(() => !canAutoStartTour())
   const scrollRef = useRef(null)
   const pluginsView = useRef(null)
   const connectorStateRef = useRef({ nav: null, scrollTop: null })
@@ -161,16 +162,21 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   )
   useLayoutEffect(() => { if (leaving) transition.cancel() }, [leaving, transition])
   const update = useUpdate?.(value => value) ?? {}
+  const markFullTourSeen = useCallback(() => {
+    markTourSeen()
+    setTourSeen(true)
+  }, [])
   const startTour = useCallback((mode) => {
     closeActiveQuotaPopover()
     clearSearchHighlight()
+    if (mode === 'full') markFullTourSeen()
     tourNonceRef.current += 1
     setTour({ mode, nonce: tourNonceRef.current })
-  }, [clearSearchHighlight])
+  }, [clearSearchHighlight, markFullTourSeen])
   const dismissTour = useCallback(() => {
-    if (tourRef.current?.mode === 'full') markTourSeen()
+    if (tourRef.current?.mode === 'full') markFullTourSeen()
     setTour(null)
-  }, [])
+  }, [markFullTourSeen])
   // Closing Settings under a first walkthrough counts as having seen it.
   const close = useCallback(() => {
     connectorStateRef.current.nav = null
@@ -746,8 +752,8 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     only: row.id, fallback: h(DSH_ICONS[row.id] ?? IconSettingsOutlineMedium, { size }),
   })
 
-  const guideKey = activePart ?? shown
-  const showSectionGuide = !section && depth === 0 && !usageFocus && hasSectionTour(guideKey)
+  const guideKey = atHome ? 'full' : (activePart ?? shown)
+  const showSectionGuide = !section && depth === 0 && !usageFocus && (atHome || hasSectionTour(guideKey))
 
   // Phone width: Overview's list of pages, in the rail's order.
   const homeGroups = railGroups.slice(1).map(items => ({
@@ -817,6 +823,9 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
           homeStatus: key => groupStatus(key),
           onHomeOpen: item => (item.page === 'dsh' ? goUser('dsh', item.id) : goUser(item.page)),
           onNavigate: goUser,
+          onStartTour: () => startTour('full'),
+          tourSeen,
+          onDismissTourBanner: markFullTourSeen,
           narrow: narrowNav,
           keyMissing,
         }) : null,

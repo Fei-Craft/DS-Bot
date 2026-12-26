@@ -1208,6 +1208,9 @@ var init_zh = __esm({
       // Settings navigation & walkthrough
       Guide: "引导",
       "Settings guide": "设置引导",
+      "New to Settings?": "初次使用设置？",
+      "Take a quick 5-step tour of search, models, bots, and appearance anytime.": "随时花几秒钟了解搜索、模型、Bot 和外观等 5 项核心设置。",
+      "Take a quick tour": "快速导览",
       Next: "下一步",
       Team: "团队",
       Tools: "工具",
@@ -7010,6 +7013,9 @@ var init_ja = __esm({
       "DeepSeek services": "DeepSeek サービス",
       "Guide": "ガイド",
       "Settings guide": "設定ガイド",
+      "New to Settings?": "設定は初めてですか？",
+      "Take a quick 5-step tour of search, models, bots, and appearance anytime.": "検索・モデル・Bot・外観を 5 ステップでいつでも確認できます。",
+      "Take a quick tour": "クイックツアーを見る",
       "Next": "次へ",
       "Team": "チーム",
       "Tools": "ツール",
@@ -11795,6 +11801,9 @@ var init_ko = __esm({
       "DeepSeek services": "DeepSeek 서비스",
       Guide: "가이드",
       "Settings guide": "설정 가이드",
+      "New to Settings?": "설정이 처음이신가요?",
+      "Take a quick 5-step tour of search, models, bots, and appearance anytime.": "검색, 모델, 봇, 화면 구성을 언제든 5단계로 빠르게 둘러보세요.",
+      "Take a quick tour": "빠른 둘러보기",
       Next: "다음",
       Team: "팀",
       Tools: "도구",
@@ -16581,6 +16590,9 @@ var init_es = __esm({
       "DeepSeek services": "Servicios de DeepSeek",
       Guide: "Guía",
       "Settings guide": "Guía de ajustes",
+      "New to Settings?": "¿Primera vez en Ajustes?",
+      "Take a quick 5-step tour of search, models, bots, and appearance anytime.": "Recorre en 5 pasos la búsqueda, los modelos, los bots y la apariencia cuando quieras.",
+      "Take a quick tour": "Ver recorrido rápido",
       Next: "Siguiente",
       Team: "Equipo",
       Tools: "Herramientas",
@@ -21323,6 +21335,9 @@ var init_fr = __esm({
       "DeepSeek services": "Services DeepSeek",
       "Guide": "Guide",
       "Settings guide": "Guide des paramètres",
+      "New to Settings?": "Première visite dans les paramètres ?",
+      "Take a quick 5-step tour of search, models, bots, and appearance anytime.": "Découvrez la recherche, les modèles, les bots et l’apparence en 5 étapes à tout moment.",
+      "Take a quick tour": "Faire la visite rapide",
       "Next": "Suivant",
       "Team": "Équipe",
       "Tools": "Outils",
@@ -26108,6 +26123,9 @@ var init_de = __esm({
       "DeepSeek services": "DeepSeek-Dienste",
       Guide: "Anleitung",
       "Settings guide": "Einstellungs-Anleitung",
+      "New to Settings?": "Neu in den Einstellungen?",
+      "Take a quick 5-step tour of search, models, bots, and appearance anytime.": "Mache jederzeit eine kurze 5-Schritte-Tour zu Suche, Modellen, Bots und Darstellung.",
+      "Take a quick tour": "Kurze Tour starten",
       Next: "Weiter",
       Team: "Team",
       Tools: "Werkzeuge",
@@ -46008,6 +46026,15 @@ body[data-ds-dark-theme] .bt-main-pill[aria-pressed=true]{background:color-mix(i
 .bt-ov-alert-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .bt-ov-alert-title{font-size:13px;line-height:18px;font-weight:600}
 .bt-ov-alert-meta{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;line-height:16px;color:var(--bt-warn);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-ov-tour{display:flex;align-items:center;gap:14px;padding:12px 12px 12px 14px;border-radius:12px;border:.5px solid color-mix(in srgb,var(--bt-accent) 28%,transparent);background:color-mix(in srgb,var(--bt-accent) 7%,var(--bt-card))}
+.bt-ov-tour-icon{flex:none;width:32px;height:32px;border-radius:8px;display:flex;align-items:center;justify-content:center;background:var(--bt-card);color:var(--bt-accent);box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 28%,transparent)}
+.bt-ov-tour-icon svg{width:16px;height:16px}
+.bt-ov-tour-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.bt-ov-tour-title{font-size:13px;line-height:18px;font-weight:600;color:var(--bt-ink)}
+.bt-ov-tour-desc{font-size:12px;line-height:16px;color:var(--bt-ink-2)}
+.bt-ov-tour-actions{flex:none;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.bt-ov-tour-dismiss{background:none;color:var(--bt-ink-2)}
+.bt-ov-tour-dismiss:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-key-compact{flex:none;display:flex;align-items:center;gap:8px}
 .bt-key-compact .bt-secret-field{width:220px}
 .bt-key-compact .bt-send{height:32px}
@@ -47039,6 +47066,8 @@ body[data-ds-dark-theme] .bt-cli-logo{background:var(--bt-cli-tile);filter:brigh
   .bt-ov-list{display:flex}
   .bt-ov-tiles{display:none}
   .bt-ov-alert{flex-wrap:wrap}
+  .bt-ov-tour{flex-wrap:wrap}
+  .bt-ov-tour-actions{flex:1 1 100%;justify-content:flex-end}
   .bt-key-compact{flex:1 1 100%}
   .bt-key-compact .bt-secret-field{flex:1;width:auto}
   .bt-ov-team{display:flex;overflow-x:auto;scrollbar-width:none;padding:2px}
@@ -107074,10 +107103,51 @@ function HomeList({ groups, icons, status, onOpen }) {
     ))
   );
 }
-function OverviewPage({ roster, actions, run: run2, icons, hasProviders, needsModel, keyMissing = false, narrow = false, homeGroups, homeStatus, onHomeOpen, onNavigate }) {
+function TourBanner({ onStart, onDismiss }) {
+  return (0, import_react107.createElement)(
+    "section",
+    { className: "bt-ov-tour", "aria-label": t("New to Settings?") },
+    (0, import_react107.createElement)("span", { className: "bt-ov-tour-icon", "aria-hidden": true }, (0, import_react107.createElement)(CompassIcon)),
+    (0, import_react107.createElement)(
+      "span",
+      { className: "bt-ov-tour-copy" },
+      (0, import_react107.createElement)("span", { className: "bt-ov-tour-title" }, t("New to Settings?")),
+      (0, import_react107.createElement)("span", { className: "bt-ov-tour-desc" }, t("Take a quick 5-step tour of search, models, bots, and appearance anytime."))
+    ),
+    (0, import_react107.createElement)(
+      "span",
+      { className: "bt-ov-tour-actions" },
+      (0, import_react107.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", onClick: onStart }, t("Take a quick tour")),
+      (0, import_react107.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-ov-tour-dismiss", onClick: onDismiss }, t("Dismiss"))
+    )
+  );
+}
+function OverviewPage({ roster, actions, run: run2, icons, hasProviders, needsModel, keyMissing = false, narrow = false, homeGroups, homeStatus, onHomeOpen, onNavigate, onStartTour, tourSeen, onDismissTourBanner }) {
   const [view, setView, loaded] = useProviders(actions);
+  const [localTourSeen, setLocalTourSeen] = (0, import_react107.useState)(() => tourSeen === void 0 ? !canAutoStartTour() : false);
+  const tourBannerVisible = typeof onStartTour === "function" && (tourSeen !== void 0 ? !tourSeen : !localTourSeen);
+  const startQuickTour = () => {
+    if (tourSeen === void 0) {
+      markTourSeen();
+      setLocalTourSeen(true);
+    }
+    onStartTour();
+  };
+  const dismissTourBanner = (event) => {
+    const banner = event?.currentTarget?.closest?.(".bt-ov-tour");
+    if (typeof document !== "undefined" && banner?.contains?.(document.activeElement)) {
+      const nextFocus = banner.nextElementSibling?.querySelector?.('button:not(:disabled), [href], input:not(:disabled), [tabindex]:not([tabindex="-1"])') ?? banner.closest?.(".bt-settings-main")?.querySelector?.(".bt-tour-trigger, button:not(:disabled)");
+      nextFocus?.focus?.({ preventScroll: true });
+    }
+    if (typeof onDismissTourBanner === "function") onDismissTourBanner();
+    else {
+      markTourSeen();
+      setLocalTourSeen(true);
+    }
+  };
   return [
     (0, import_react107.createElement)(Attention, { key: "attention", roster, actions, run: run2, view, setView, loaded, needsModel, keyMissing, onNavigate }),
+    tourBannerVisible ? (0, import_react107.createElement)(TourBanner, { key: "tour-banner", onStart: startQuickTour, onDismiss: dismissTourBanner }) : null,
     (0, import_react107.createElement)(Team, { key: "team", roster, actions, onNavigate }),
     (0, import_react107.createElement)(Tiles, { key: "tiles", roster, actions, icons, view, hasProviders, narrow, onNavigate }),
     (0, import_react107.createElement)(HomeList, { key: "home", groups: homeGroups, icons, status: homeStatus, onOpen: onHomeOpen })
@@ -110901,7 +110971,8 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     highlightedRef.current = { el: null, pageKey: null, fadeTimer: 0, clearTimer: 0, stopTrack: null };
     setSearchSpot(null);
   }, []);
-  const [tour, setTour] = (0, import_react113.useState)(() => !leaving && !arrival?.page && (!page || page === "overview" || page === "general" || page === "guide") && !id && canAutoStartTour() ? { mode: "full", nonce: 1 } : null);
+  const [tour, setTour] = (0, import_react113.useState)(null);
+  const [tourSeen, setTourSeen] = (0, import_react113.useState)(() => !canAutoStartTour());
   const scrollRef = (0, import_react113.useRef)(null);
   const pluginsView = (0, import_react113.useRef)(null);
   const connectorStateRef = (0, import_react113.useRef)({ nav: null, scrollTop: null });
@@ -110943,16 +111014,21 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     if (leaving) transition.cancel();
   }, [leaving, transition]);
   const update = useUpdate?.((value) => value) ?? {};
+  const markFullTourSeen = (0, import_react113.useCallback)(() => {
+    markTourSeen();
+    setTourSeen(true);
+  }, []);
   const startTour = (0, import_react113.useCallback)((mode) => {
     closeActiveQuotaPopover();
     clearSearchHighlight();
+    if (mode === "full") markFullTourSeen();
     tourNonceRef.current += 1;
     setTour({ mode, nonce: tourNonceRef.current });
-  }, [clearSearchHighlight]);
+  }, [clearSearchHighlight, markFullTourSeen]);
   const dismissTour = (0, import_react113.useCallback)(() => {
-    if (tourRef.current?.mode === "full") markTourSeen();
+    if (tourRef.current?.mode === "full") markFullTourSeen();
     setTour(null);
-  }, []);
+  }, [markFullTourSeen]);
   const close = (0, import_react113.useCallback)(() => {
     connectorStateRef.current.nav = null;
     connectorStateRef.current.scrollTop = null;
@@ -111509,8 +111585,8 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     only: row.id,
     fallback: (0, import_react113.createElement)(DSH_ICONS[row.id] ?? import_dsh_client_ui_primitives.IconSettingsOutlineMedium, { size })
   });
-  const guideKey = activePart ?? shown;
-  const showSectionGuide = !section && depth === 0 && !usageFocus && hasSectionTour(guideKey);
+  const guideKey = atHome ? "full" : activePart ?? shown;
+  const showSectionGuide = !section && depth === 0 && !usageFocus && (atHome || hasSectionTour(guideKey));
   const homeGroups = railGroups.slice(1).map((items) => ({
     key: items[0].key,
     items: items.map(({ key, group, row }) => row ? { key, label: row.label, icon: (0, import_react113.createElement)("span", { className: "bt-settings-icon" }, dshIcon(row, 16, false)), page: "dsh", id: row.id } : { key, label: t(group.label), iconKey: group.icon, page: group.pages[0][0] })
@@ -111606,6 +111682,9 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
           homeStatus: (key) => groupStatus(key),
           onHomeOpen: (item) => item.page === "dsh" ? goUser("dsh", item.id) : goUser(item.page),
           onNavigate: goUser,
+          onStartTour: () => startTour("full"),
+          tourSeen,
+          onDismissTourBanner: markFullTourSeen,
           narrow: narrowNav,
           keyMissing
         }) : null,

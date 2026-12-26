@@ -315,7 +315,7 @@ test('Two-phase Escape preserves plugin-mode DSH Modal layering and SettingsTour
   const { createRoot } = await import('react-dom/client')
   const { SettingsDialog, ESCAPE_PRIORITY, useEscape } = loadSettingsModule()
   const container = dom.window.document.getElementById('root')
-  const root = createRoot(container)
+  let root = createRoot(container)
 
   try {
     // 1. Plugin-mode Escape layering against DSH's real `useModalLayer` (bubble listener on `document`).
@@ -393,12 +393,20 @@ test('Two-phase Escape preserves plugin-mode DSH Modal layering and SettingsTour
       ))
     })
 
-    // Going on to the pages for the first time starts SettingsTour; the input alone does not.
+    // Going on to the pages without TOUR_SEEN_KEY must NOT auto-start SettingsTour or inert background siblings.
     renderTour(false)
     assert.equal(dom.window.document.querySelector('.bt-tour-card'), null)
     act(() => { dom.window.document.querySelector('.bt-intent-go').click() })
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
-    assert.ok(dom.window.document.querySelector('.bt-tour-card'), 'SettingsTour auto-starts on first open')
+    assert.equal(dom.window.document.querySelector('.bt-tour-card'), null, 'SettingsTour must not auto-start on first open')
+    assert.equal(Boolean(sibling.inert), false, 'background siblings remain interactive when Settings opens')
+
+    // Explicitly starting the tour from the Overview banner activates SettingsTour and inerts background siblings.
+    const startBannerBtn = dom.window.document.querySelector('.bt-ov-tour .bt-send')
+    assert.ok(startBannerBtn, 'Overview first-visit banner renders Take a quick tour button')
+    act(() => { startBannerBtn.click() })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+    assert.ok(dom.window.document.querySelector('.bt-tour-card'), 'Take a quick tour starts SettingsTour')
     assert.equal(Boolean(sibling.inert), true, 'SettingsTour marks non-settings body siblings inert')
 
     // Mount ShortcutsDialog over Settings + SettingsTour -> tour yields inertness!
@@ -416,6 +424,23 @@ test('Two-phase Escape preserves plugin-mode DSH Modal layering and SettingsTour
     renderTour(false)
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
     assert.equal(Boolean(sibling.inert), true, 'SettingsTour restores isolation after foreground modal closes')
+
+    // Dismissing the Overview tour banner while focused hands focus off to the next section control (not document.body).
+    dom.window.localStorage.clear()
+    act(() => { root.unmount() })
+    root = createRoot(container)
+    renderTour(false)
+    act(() => { dom.window.document.querySelector('.bt-intent-go').click() })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+    const dismissBannerBtn = dom.window.document.querySelector('.bt-ov-tour-dismiss')
+    assert.ok(dismissBannerBtn, 'Overview tour banner renders Dismiss button when TOUR_SEEN_KEY is unset')
+    act(() => { dismissBannerBtn.focus() })
+    assert.equal(dom.window.document.activeElement, dismissBannerBtn)
+    act(() => { dismissBannerBtn.click() })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+    assert.equal(dom.window.document.querySelector('.bt-ov-tour'), null, 'Dismiss unmounts the tour banner')
+    assert.notEqual(dom.window.document.activeElement, dom.window.document.body, 'Dismiss must not drop keyboard focus to document.body')
+    assert.ok(dom.window.document.querySelector('.bt-ov-section')?.contains(dom.window.document.activeElement), 'Dismiss hands focus to the next Overview section control')
     sibling.remove()
   } finally {
     act(() => { root.unmount() })
@@ -518,9 +543,15 @@ test('ShortcutsDialog traps Tab/Shift+Tab, blocks SettingsTour ArrowRight/ArrowL
   })
 
   try {
-    // 1. Open the settings pages -> SettingsTour auto-starts at step 1 and marks background inert.
+    // 1. Open the settings pages -> no auto-start tour and background stays interactive until user clicks Guide.
     renderAll()
     act(() => { dom.window.document.querySelector('.bt-intent-go').click() })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+    assert.equal(dom.window.document.querySelector('.bt-tour-card'), null, 'SettingsTour does not auto-start on open')
+    assert.equal(Boolean(bgShell.inert), false, 'main shell stays interactive on first open')
+    const guideBtn = dom.window.document.querySelector('.bt-tour-trigger')
+    assert.ok(guideBtn, 'Overview header renders Guide button')
+    act(() => { guideBtn.click() })
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
     const initialStep = dom.window.document.querySelector('.bt-tour-count')?.textContent?.trim()
     assert.ok(initialStep && initialStep.startsWith('1 /'), `tour starts at step 1 (got ${initialStep})`)
