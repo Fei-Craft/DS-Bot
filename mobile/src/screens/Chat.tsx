@@ -833,8 +833,8 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   // Render a new echo in the same frame that removes its local bubble.
   const visiblePending = useMemo(() => {
     if (pending.length === 0 || page === null) return pending
-    return reconcileOutbox(pending, page.items, pageWindow(kind, page))
-  }, [pending, page, kind])
+    return reconcileOutbox(pending, page.items, pageWindow(kind, page), false, older)
+  }, [pending, page, kind, older])
   useEffect(() => {
     if (visiblePending !== pending) {
       setOutbox(chatKey, list => {
