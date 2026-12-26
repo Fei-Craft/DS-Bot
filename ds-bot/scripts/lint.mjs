@@ -22,19 +22,22 @@ if (!bin) {
 }
 const rawArgs = process.argv.slice(2)
 const appOnly = rawArgs.includes('--app-only')
-const extraArgs = rawArgs.filter(arg => arg !== '--app-only')
+const mobileOnly = rawArgs.includes('--mobile-only')
+const extraArgs = rawArgs.filter(arg => arg !== '--app-only' && arg !== '--mobile-only')
 
 const VALUE_FLAGS = new Set([
   '-c', '--config', '-f', '--format', '--max-warnings', '--tsconfig',
   '--ignore-path', '--ignore-pattern', '--threads',
   '-A', '--allow', '-W', '--warn', '-D', '--deny',
 ])
-let hasPositionalTarget = false
+const positionalTargets = []
 const appForwardArgs = []
 for (let i = 0; i < extraArgs.length; i += 1) {
   const arg = extraArgs[i]
   if (arg === '--') {
-    if (i + 1 < extraArgs.length) hasPositionalTarget = true
+    for (let j = i + 1; j < extraArgs.length; j += 1) {
+      positionalTargets.push(resolve(extraArgs[j]))
+    }
     break
   }
   if (arg.startsWith('-')) {
@@ -47,11 +50,12 @@ for (let i = 0; i < extraArgs.length; i += 1) {
     }
     if (takesValue) i += 1
   } else {
-    hasPositionalTarget = true
+    positionalTargets.push(resolve(arg))
   }
 }
+const hasPositionalTarget = positionalTargets.length > 0
 
-if (!appOnly) {
+if (!appOnly && !mobileOnly) {
   const result = spawnSync(
     process.execPath,
     [bin, '-c', '.oxlintrc.json', ...extraArgs, 'plugin.js', 'index.js', 'web-search.js', 'web-fetch.js', 'code-mode.js', 'bin', 'src', 'dev', 'scripts', 'test'],
@@ -63,13 +67,36 @@ if (!appOnly) {
 
 // Enforce react/rules-of-hooks on desktop React components (`app/ui/src/`) as well as `ds-bot/src/client/`.
 const appUiSrc = join(plugin, '..', 'app', 'ui', 'src')
-if (existsSync(appUiSrc) && (appOnly || !hasPositionalTarget)) {
+if (existsSync(appUiSrc) && (appOnly || (!mobileOnly && !hasPositionalTarget))) {
+  const appTargets = hasPositionalTarget ? positionalTargets : [appUiSrc]
   const appHooks = spawnSync(
     process.execPath,
-    [bin, '-A', 'all', '--react-plugin', '-D', 'react/rules-of-hooks', ...appForwardArgs, appUiSrc],
+    [bin, '-A', 'all', '--react-plugin', '-D', 'react/rules-of-hooks', ...appForwardArgs, ...appTargets],
     { cwd: plugin, stdio: 'inherit' },
   )
   if (appHooks.error) console.error(`lint(app/ui): ${appHooks.error.message}`)
   if ((appHooks.status ?? 1) !== 0) process.exit(appHooks.status ?? 1)
+}
+
+// Enforce react/rules-of-hooks on mobile React components (`mobile/src/` and `mobile/App.tsx`).
+const mobileRoot = join(plugin, '..', 'mobile')
+const mobileSrc = join(mobileRoot, 'src')
+const mobileApp = join(mobileRoot, 'App.tsx')
+if (existsSync(mobileSrc) && (mobileOnly || (!appOnly && !hasPositionalTarget))) {
+  const mobileTargets = hasPositionalTarget
+    ? positionalTargets
+    : (existsSync(mobileApp) ? [mobileSrc, mobileApp] : [mobileSrc])
+  const mobileHooks = spawnSync(
+    process.execPath,
+    [
+      bin, '-A', 'all', '--react-plugin', '-D', 'react/rules-of-hooks',
+      '--ignore-pattern', '**/*.test.ts', '--ignore-pattern', '**/*.test.tsx',
+      ...appForwardArgs,
+      ...mobileTargets,
+    ],
+    { cwd: plugin, stdio: 'inherit' },
+  )
+  if (mobileHooks.error) console.error(`lint(mobile): ${mobileHooks.error.message}`)
+  if ((mobileHooks.status ?? 1) !== 0) process.exit(mobileHooks.status ?? 1)
 }
 process.exit(0)
