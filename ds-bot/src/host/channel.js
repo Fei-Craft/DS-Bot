@@ -22,6 +22,7 @@ import { diagnosticsRoutes } from './diagnostics.js'
 import { phoneRoutes } from './phone.js'
 import { providerRoutes } from './providers.js'
 import { telemetryRoutes } from './telemetry.js'
+import { announcementRoutes } from './announcements.js'
 import { mcpCallsRoutes } from './mcp-calls.js'
 import { isHiddenPeerTurnFor } from './steer.js'
 import { sideAppRoutes } from './side-app.js'
@@ -747,6 +748,9 @@ export function install(rt) {
       telemetryPrompt: rt.telemetry?.shouldPromptNotice?.() === true,
       // Release notes state for local windows (excluded from remote/relay payloads).
       releaseNotes: rt.releaseNotesView?.() ?? null,
+      // Official remote announcements for local windows (excluded from remote/relay payloads;
+      // mobile fetches and tracks its own platform/version notices directly).
+      announcements: rt.announcements?.view?.() ?? null,
       // Side App opens no window has claimed yet. An open appears when a tool call ends,
       // with no revision bump, so it rides on the live fields.
       sideAppOpens: rt.sideAppOpensView?.() ?? {},
@@ -793,6 +797,7 @@ export function install(rt) {
   }
   registerChannelRoutes('diagnostics', diagnosticsRoutes(rt))
   registerChannelRoutes('telemetry', telemetryRoutes(rt))
+  registerChannelRoutes('announcements', announcementRoutes(rt))
   registerChannelRoutes('mcp-calls', mcpCallsRoutes(rt))
   registerChannelRoutes('sidebar', {
     'pin-order': {
@@ -1111,7 +1116,7 @@ export function install(rt) {
           await rt.prepareStateCatalog()
           await rt.loadSecrets()
           const answer = liveAnswer()
-          const { api: _, telemetryPrompt: _tp, releaseNotes: _rn, userQuestions: _uq, sessionQueues: _sq, sideAppOpens: _sao, corruptSessions: _cs, ...remoteLive } = answer.value
+          const { api: _, telemetryPrompt: _tp, releaseNotes: _rn, announcements: _an, userQuestions: _uq, sessionQueues: _sq, sideAppOpens: _sao, corruptSessions: _cs, ...remoteLive } = answer.value
           const liveValue = remote
             ? {
               ...remoteLive,

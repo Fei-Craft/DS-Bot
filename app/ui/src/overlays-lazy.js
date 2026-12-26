@@ -97,6 +97,11 @@ const LazyReleaseNotesDialog = lazyOverlay(
   'ReleaseNotesDialog',
   /\/release-notes-dialog(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
+const LazyAnnouncementDialog = lazyOverlay(
+  () => import('../../../ds-bot/src/client/announcement-dialog.js'),
+  'AnnouncementDialog',
+  /\/announcement-dialog(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+)
 const LazyOpeningCover = lazyOverlay(
   () => import('../../../ds-bot/src/client/opening.js'),
   'OpeningCover',
@@ -253,6 +258,8 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const [autoReleaseNotes, setAutoReleaseNotes] = useState(null)
   const [settledClaimVersion, setSettledClaimVersion] = useState(null)
   const claimedVersionRef = useRef(null)
+  const [autoAnnouncements, setAutoAnnouncements] = useState(null)
+  const snoozedAnnouncementIdsRef = useRef(new Set())
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
@@ -261,12 +268,57 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const rnState = roster.releaseNotes
   const rnCurrent = typeof rnState?.current === 'string' ? rnState.current : null
   const rnPending = Array.isArray(rnState?.pending) ? rnState.pending : []
+  const anState = roster.announcements
+  const anPending = Array.isArray(anState?.pending) ? anState.pending : []
+  const anActive = Array.isArray(anState?.active) ? anState.active : []
   const manualReleaseNotes = shellHeld ? null : ui.releaseNotes
   const releaseNotesTarget = manualReleaseNotes ?? autoReleaseNotes
   const [releaseNotesOpen, releaseNotesLeaving] = useLinger(releaseNotesTarget, DIALOG_EXIT_MS)
   const closeReleaseNotes = () => {
     if (manualReleaseNotes) actions.closeReleaseNotes?.()
     else setAutoReleaseNotes(null)
+  }
+
+  const manualAnnouncements = shellHeld ? null : ui.announcements
+  const announcementsTarget = manualAnnouncements ?? autoAnnouncements
+  const [announcementsOpen, announcementsLeaving] = useLinger(announcementsTarget, DIALOG_EXIT_MS)
+  useEffect(() => {
+    if (autoAnnouncements === null) return
+    if (shellHeld && ui.announcements) {
+      setAutoAnnouncements(null)
+      return
+    }
+    if (anState?.effectiveEnabled === false || Boolean(anState?.disabledByEnv)) {
+      setAutoAnnouncements(null)
+      return
+    }
+    const activeById = new Map(anActive.map(item => [item?.id, item]).filter(([id]) => Boolean(id)))
+    const pendingIds = new Set(anPending.map(item => item?.id).filter(Boolean))
+    const currentItems = Array.isArray(autoAnnouncements.items) ? autoAnnouncements.items : []
+    const nextItems = currentItems
+      .map(item => (item?.id ? activeById.get(item.id) : undefined))
+      .filter(Boolean)
+    if (nextItems.length === 0 || !nextItems.some(item => pendingIds.has(item.id))) {
+      setAutoAnnouncements(null)
+      return
+    }
+    const changed = nextItems.length !== currentItems.length
+      || nextItems.some((item, idx) => JSON.stringify(item) !== JSON.stringify(currentItems[idx]))
+    if (changed) {
+      setAutoAnnouncements(prev => (prev ? { ...prev, items: nextItems } : null))
+    }
+  }, [shellHeld, ui.announcements, autoAnnouncements, anState?.effectiveEnabled, anState?.disabledByEnv, anActive, anPending])
+  const closeAnnouncements = () => {
+    if (manualAnnouncements) {
+      actions.closeAnnouncements?.()
+      return
+    }
+    if (Array.isArray(autoAnnouncements?.items)) {
+      for (const item of autoAnnouncements.items) {
+        if (item?.id) snoozedAnnouncementIdsRef.current.add(item.id)
+      }
+    }
+    setAutoAnnouncements(null)
   }
 
   const [noticeDismissed, setNoticeDismissed] = useState(false)
@@ -279,6 +331,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const showNotice = roster.ready === true && roster.telemetryPrompt === true && !noticeDismissed
     && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.palette && !ui.inbox && !ui.exchange && !ui.groupSearch && !ui.shortcuts && !opening
     && !ui.groupActivity && !ui.releaseNotes && !releaseNotesOpen && !releaseNotesTarget && !releaseNotesPendingHere
+    && !ui.announcements && !announcementsOpen && !announcementsTarget
   const [noticeOpen, noticeLeaving] = useLinger(showNotice ? 'notice' : null, DIALOG_EXIT_MS)
 
   const canAutoRelease = roster.ready === true
@@ -300,6 +353,8 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     && !opening
     && !noticeOpen
     && !ui.releaseNotes
+    && !ui.announcements
+    && !announcementsOpen
     && autoReleaseNotes === null
     && claimedVersionRef.current !== rnCurrent
     && typeof actions.claimReleaseNotes === 'function'
@@ -356,6 +411,76 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       stopWait()
     }
   }, [canAutoRelease, rnCurrent, actions])
+
+  const unseenAnnouncements = anPending.filter(item => item?.id && !snoozedAnnouncementIdsRef.current.has(item.id))
+  const unseenAnnouncementKey = unseenAnnouncements.map(item => item.id).join(',')
+  const canAutoAnnouncements = roster.ready === true
+    && !roster.readOnly
+    && pageVisible
+    && unseenAnnouncements.length > 0
+    && !settings
+    && !ui.settings
+    && !ui.signIn
+    && !owner
+    && !ui.newChat
+    && !ui.inbox
+    && !ui.palette
+    && !ui.groupSearch
+    && !ui.exchange
+    && !ui.groupActivity
+    && !ui.shortcuts
+    && !opening
+    && !noticeOpen
+    && !showNotice
+    && !ui.releaseNotes
+    && !releaseNotesOpen
+    && !releaseNotesTarget
+    && !releaseNotesPendingHere
+    && !ui.announcements
+    && !announcementsOpen
+    && autoAnnouncements === null
+  useEffect(() => {
+    if (!canAutoAnnouncements) return undefined
+    const queue = unseenAnnouncements
+    const delayMs = globalThis.dsBotApp ? 650 : 0
+    let cancelled = false
+    let timer = null
+    let observer = null
+    const stopWait = () => {
+      if (timer !== null) { clearTimeout(timer); timer = null }
+      if (observer !== null) { observer.disconnect(); observer = null }
+    }
+    const run = () => {
+      if (cancelled || !mountedRef.current) return
+      if (!settingsOwnsKeyboard(null)) {
+        if (observer === null && typeof MutationObserver === 'function' && typeof document !== 'undefined' && document.body) {
+          observer = new MutationObserver(() => {
+            if (!cancelled && settingsOwnsKeyboard(null)) {
+              stopWait()
+              run()
+            }
+          })
+          observer.observe(document.body, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['aria-modal', 'role', 'data-leaving'],
+          })
+        } else if (observer === null && timer === null) {
+          timer = setTimeout(() => { timer = null; run() }, 250)
+        }
+        return
+      }
+      stopWait()
+      setAutoAnnouncements({ mode: 'auto', token: Date.now(), items: queue })
+    }
+    if (delayMs === 0) run()
+    else timer = setTimeout(() => { timer = null; run() }, delayMs)
+    return () => {
+      cancelled = true
+      stopWait()
+    }
+  }, [canAutoAnnouncements, unseenAnnouncementKey])
 
   const paletteToken = ui.palette?.token
   const groupSearchToken = ui.groupSearch?.token
@@ -432,5 +557,20 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       readOnly: Boolean(roster.readOnly),
       actions,
       onClose: closeReleaseNotes,
+    })), document.body)) : null,
+    announcementsOpen ? h(OverlayBoundary, {
+      name: 'announcements', active: !announcementsLeaving, notify: !announcementsLeaving,
+      reset: `${announcementsOpen.mode ?? 'manual'}:${announcementsOpen.token ?? announcementsOpen.items?.[0]?.id ?? ''}`,
+      onDismiss: closeAnnouncements, actions,
+    }, createPortal(wrap(h(LazyAnnouncementDialog, {
+      key: `${announcementsOpen.mode ?? 'manual'}:${announcementsOpen.token ?? announcementsOpen.items?.[0]?.id ?? ''}`,
+      mode: announcementsOpen.mode ?? 'manual',
+      announcements: announcementsOpen.mode === 'auto' ? (announcementsOpen.items ?? []) : anActive,
+      enabled: anState?.enabled !== false,
+      disabledByEnv: anState?.disabledByEnv ?? null,
+      leaving: announcementsLeaving,
+      onDismiss: id => actions.dismissAnnouncement?.(id),
+      onRefresh: () => actions.refreshAnnouncements?.(true),
+      onClose: closeAnnouncements,
     })), document.body)) : null)
 }
