@@ -12,7 +12,6 @@ import { readZipDirectory } from './preview-archive.js'
 export const MAX_PREVIEW_SHEETS = 20
 export const MAX_PREVIEW_ROWS = 500
 export const MAX_PREVIEW_COLS = 40
-export const MAX_ZIP_ENTRIES = 2_000
 export const MAX_ENTRY_BYTES = 24 * 1024 * 1024
 export const MAX_TOTAL_DECOMPRESSED_BYTES = 48 * 1024 * 1024
 export const MAX_STREAM_SCAN_BYTES = 2 * 1024 * 1024
@@ -457,17 +456,6 @@ export function colLettersToIndex(letters) {
     idx = idx * 26 + (code - 64)
   }
   return idx - 1
-}
-
-export function colIndexToLetters(index) {
-  let n = index + 1
-  let out = ''
-  while (n > 0) {
-    const rem = (n - 1) % 26
-    out = String.fromCharCode(65 + rem) + out
-    n = Math.floor((n - 1) / 26)
-  }
-  return out
 }
 
 function parseCellRef(ref) {

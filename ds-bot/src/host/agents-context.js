@@ -187,12 +187,6 @@ export async function readAgentsContext(folder, { maxChars = 12_000, maxReadByte
   return clipped === '' ? undefined : clipped
 }
 
-export async function hashAgentsFile(folder, { maxReadBytes = DEFAULT_MAX_READ_BYTES, maxFileBytes = DSH_AGENTS_FILE_MAX_BYTES, rt, botId } = {}) {
-  const raw = await readAgentsFileBounded(folder, { maxReadBytes, maxFileBytes, rt, botId })
-  if (raw === undefined || raw.trim() === '') return ''
-  return createHash('sha256').update(raw).digest('hex').slice(0, 16)
-}
-
 const MAX_ANCESTOR_DEPTH = 16
 
 async function ancestorChainToProjectRoot(startFolder) {

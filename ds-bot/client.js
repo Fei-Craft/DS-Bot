@@ -29459,9 +29459,6 @@ function commRunFromIndex(index, turn) {
   if (previous?.peer !== void 0 && previous.hidden) return "folded";
   return { count: index.countFrom[at3], peerIds: index.peerIdsFrom[at3] };
 }
-function commRunOf(order, peers, turn, hiddenTurns = []) {
-  return commRunFromIndex(commRunIndex(order, peers, hiddenTurns), turn);
-}
 function turnOutlineOf(list, id) {
   return list.projectionsBySession?.[id]?.values?.turnOutline ?? list.byId[id]?.projectionValues?.turnOutline;
 }
@@ -30311,17 +30308,6 @@ __export(index_exports, {
 module.exports = __toCommonJS(index_exports);
 
 // src/shared/failure-reason.js
-var LOCAL_AGENT_FAILURE_CODES = /* @__PURE__ */ new Set([
-  "LOCAL_AGENT_MISSING",
-  "LOCAL_AGENT_SIGNIN",
-  "LOCAL_AGENT_QUOTA",
-  "LOCAL_AGENT_BUSY",
-  "LOCAL_AGENT_EXIT",
-  "LOCAL_AGENT_ERROR",
-  "LOCAL_AGENT_MODEL",
-  "LOCAL_AGENT_MODE",
-  "LOCAL_AGENT_SESSION_LOST"
-]);
 var LOCAL_AGENT_HOST_REASON_CODES = /* @__PURE__ */ new Set([
   "LOCAL_AGENT_MISSING",
   "LOCAL_AGENT_EXIT",
@@ -30880,7 +30866,6 @@ var SHAPE_ALIASES = Object.freeze({
   seahorse: "whale"
 });
 var PICKER_SHAPES = Object.keys(CHARACTERS).filter((id) => !LEGACY_SHAPES.has(id));
-var PICKER_COLUMNS = 5;
 var DEFAULT_SHAPES = ["star", "moon", "cloud", "octopus", "spark", "bear", "puppy", "sprout", "bloom", "squircle", "gumdrop", "peanut", "bunny", "kitty", "acorn"];
 var FALLBACK_SHAPE = "gumdrop";
 var MAIN_LOOK = Object.freeze({ shape: "whale", color: "deepseek" });
@@ -36373,13 +36358,6 @@ var EDGES = [
   [3, 7]
   // along z
 ];
-function meshDistance(sdf, options) {
-  const steps = meshSteps(sdf, options);
-  for (; ; ) {
-    const { done, value } = steps.next();
-    if (done) return value;
-  }
-}
 function* meshSteps(sdf, { bounds = [[-1.7, -1.7, -1.7], [1.7, 1.7, 1.7]], cell = 0.05 } = {}) {
   const [lo, hi] = bounds;
   const nx = Math.ceil((hi[0] - lo[0]) / cell) + 1;
@@ -39010,9 +38988,6 @@ function getUnsentReloadRisk() {
     }
   }
   return { hasRisk: attachments || unpersistedText, attachments, unpersistedText };
-}
-function hasUnsentReloadRisk() {
-  return getUnsentReloadRisk().hasRisk;
 }
 function reloadRiskWarning(risk = getUnsentReloadRisk()) {
   if (risk.attachments && risk.unpersistedText) {
@@ -44256,38 +44231,6 @@ var jumps = /* @__PURE__ */ new WeakMap();
 function cancelJumpToMountedMessage(root) {
   jumps.get(root)?.();
 }
-function jumpToMountedMessage(root, target, currentSession, isCurrent) {
-  if (root !== null && typeof root === "object") cancelJumpToMountedMessage(root);
-  const started = Date.now();
-  let timer3 = 0;
-  let cancelled = false;
-  const cancel = () => {
-    if (cancelled) return;
-    cancelled = true;
-    clearTimeout(timer3);
-    if (root !== null && typeof root === "object" && jumps.get(root) === cancel) jumps.delete(root);
-  };
-  const finish = () => {
-    if (root !== null && typeof root === "object" && jumps.get(root) === cancel) jumps.delete(root);
-  };
-  const find = () => {
-    if (cancelled) return;
-    if (!isCurrent() || Date.now() - started >= 2e3) {
-      finish();
-      return;
-    }
-    const row = currentSession() === target.sessionId ? findMessageRow(root, target) : void 0;
-    if (row) {
-      highlightMessage(row);
-      finish();
-      return;
-    }
-    if (!cancelled) timer3 = setTimeout(find, 50);
-  };
-  if (root !== null && typeof root === "object") jumps.set(root, cancel);
-  timer3 = setTimeout(find, 0);
-  return cancel;
-}
 var PAGE_GAP_MS = 150;
 var earlierContinuationSeq = 0;
 var sessionSnapshot = (session) => typeof session?.getSnapshot === "function" ? session.getSnapshot() : session;
@@ -44393,6 +44336,7 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
         return;
       }
     }
+    if (cancelled || finished) return;
     const now3 = Date.now();
     if (now3 - started < settleMs) {
       timer3 = setTimeout(tick, 50);
@@ -47586,13 +47530,6 @@ function PeopleIcon() {
     (0, import_react5.createElement)("path", { d: "M13 4.3a3 3 0 0 1 0 5.4M15 12.4c1.6.6 2.6 2 3 4.1" })
   );
 }
-function ShareIcon() {
-  return (0, import_react5.createElement)(
-    "svg",
-    { width: 16, height: 16, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
-    (0, import_react5.createElement)("path", { d: "M10 12.5V3M6.5 6.5L10 3l3.5 3.5M4 11v4.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V11" })
-  );
-}
 var ChevronLeftIcon = () => (0, import_react5.createElement)("svg", { width: 16, height: 16, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true }, (0, import_react5.createElement)("path", { d: "M12.5 4.5L7 10l5.5 5.5" }));
 var GlobeIcon = lineIcon(["M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14z", "M3 10h14", "M10 3c2 2.2 2.9 4.5 2.9 7S12 14.8 10 17c-2-2.2-2.9-4.5-2.9-7S8 5.2 10 3z"]);
 function GripIcon() {
@@ -47662,7 +47599,6 @@ function ComputerUseIcon() {
 }
 var SideIcon = lineIcon(["M4.5 4h11A1.5 1.5 0 0 1 17 5.5v6a1.5 1.5 0 0 1-1.5 1.5H9L5.5 16v-3h-1A1.5 1.5 0 0 1 3 11.5v-6A1.5 1.5 0 0 1 4.5 4z", "M6.5 7h7", "M6.5 10h4.5"]);
 var ApiIcon = lineIcon(["M7 6.5L3.5 10 7 13.5", "M13 6.5L16.5 10 13 13.5", "M11 4.5L9 15.5"]);
-var ImIcon = lineIcon(["M6.5 3.5h7A1.5 1.5 0 0 1 15 5v10a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 5 15V5a1.5 1.5 0 0 1 1.5-1.5z", "M8 15.8h4", "M8 6.5h4A1 1 0 0 1 13 7.5v2a1 1 0 0 1-1 1h-2.5L8 12v-5.5A1 1 0 0 1 8 6.5z"]);
 var QueueIcon = lineIcon(["M4 6h12", "M4 10h12", "M4 14h8", "M14 12.5l2 1.5-2 1.5"]);
 var LayersIcon = lineIcon(["M10 3.5L3 7.25 10 11l7-3.75z", "M3 10.5L10 14.25l7-3.75", "M3 13.75L10 17.5l7-3.75"]);
 var BlocksIcon = lineIcon(["M3.5 3.5h5v5h-5z", "M3.5 11.5h5v5h-5z", "M11.5 11.5h5v5h-5z", "M14 3.5l2.5 2.5L14 8.5 11.5 6z"]);
@@ -53728,9 +53664,6 @@ function maskSpan(raw, kind) {
   if (kind === "private-key") return maskPrivateKeyBlock(raw);
   if (kind === "url-password") return maskAllCodePoints(raw);
   return maskPrefixedToken(raw);
-}
-function secretSpanKey(span) {
-  return `${span.start}:${span.raw}`;
 }
 function detectSecrets(text) {
   if (typeof text !== "string" || text.length < 10) return [];
@@ -83519,13 +83452,6 @@ function tailCards(cards, turn, turns2) {
   if (!turn || !turnClosed(turn) || !turns2) return [];
   return (Array.isArray(cards) ? cards : []).filter((card) => sameTurn(owningTurn(card, turns2), turn));
 }
-function sessionCards(roster, sessionId) {
-  if (!roster?.ready || roster.roomsById?.[sessionId]) return [];
-  const bot = roster.byId?.[sessionId];
-  if (!bot) return [];
-  const cards = roster.btwCards?.[bot.id];
-  return (Array.isArray(cards) ? cards : []).filter((card) => card?.partId === sessionId);
-}
 function partChain(bot) {
   return [...bot?.parts ?? [], bot?.sessionId].filter((id) => typeof id === "string" && id !== "");
 }
@@ -86750,9 +86676,6 @@ function pickActivity({ tools, localNote, localAt = 0, streaming = false, stream
   const hostTool = localNote && (!streaming || tools.length > 0 || localNote.waiting === true && streamPaused) ? { ...localNote, at: localAt, source: "local" } : void 0;
   if (hostTool && (!chatTool || hostTool.at > (chatTool.at ?? 0))) return hostTool;
   return chatTool ? { ...chatTool, source: "tool" } : void 0;
-}
-function backgroundActivity() {
-  return null;
 }
 var freshInputAt = (_submissions, steeredAt) => typeof steeredAt === "number" && Number.isFinite(steeredAt) && steeredAt > 0 ? steeredAt : 0;
 var mountMissed = false;
@@ -107511,17 +107434,6 @@ function formatBindingCaps(binding, mac = isMacPlatform()) {
   caps.push(codeLabel(binding.code));
   return caps;
 }
-function formatBindingAria(binding, mac = isMacPlatform()) {
-  if (!binding || !binding.code || isMouseBindingCode(binding.code)) return void 0;
-  const mods = resolveModifiers(binding, mac);
-  const parts = [];
-  if (mods.ctrl) parts.push("Control");
-  if (mods.alt) parts.push("Alt");
-  if (mods.shift) parts.push("Shift");
-  if (mods.meta) parts.push("Meta");
-  parts.push(codeLabel(binding.code));
-  return parts.join("+");
-}
 function isCommandAvailable(def, {
   hasSurface = true,
   hasBrowser = true,
@@ -107897,9 +107809,6 @@ function resolveMouseShortcutEvent(event, {
     return { id: def.id, matchedId: def.id, bound: true, binding };
   }
   return { id: null, matchedId: null, bound: false, binding };
-}
-function matchMouseShortcutEvent(event, options = {}) {
-  return resolveMouseShortcutEvent(event, options).id;
 }
 function visibleSidebarTargets(roster, sessionsById = {}, activeId = null, sectionFolds) {
   if (!roster) return [];
@@ -115367,9 +115276,6 @@ function compareSemver(a, b2) {
     return l > r ? 1 : -1;
   }
   return 0;
-}
-function isNewerRelease(candidate, current2) {
-  return parseSemver(candidate) !== null && parseSemver(current2) !== null && compareSemver(candidate, current2) > 0;
 }
 
 // src/shared/release-notes.js
@@ -123337,9 +123243,6 @@ function probeAppAccess(roster, computer, sessionId) {
   if (!bot) return false;
   return Object.values(computer?.asks ?? {}).some((item) => item && item.botId === bot.id && item.roomId === void 0);
 }
-function probeApproval(work, botId, sessionId, subagentSessionId = null) {
-  return foregroundApprovalsOf(work?.approvals, botId, sessionId, subagentSessionId).length > 0;
-}
 function probeClassicPlan(list, sessionId) {
   return Array.isArray(list) && list.some((q2) => q2?.sessionId === sessionId && q2?.kind === "plan-review");
 }
@@ -127635,7 +127538,6 @@ var STATUS_KEY2 = {
   failed: "Failed",
   stopped: "Stopped"
 };
-var isTerminalDelegation = (status) => TERMINAL_STATUSES.has(status);
 var delegationDurationText = (entry) => {
   if (!Number.isFinite(entry?.startedAt) || !Number.isFinite(entry?.finishedAt)) return null;
   return elapsedLabel(Math.max(1e3, entry.finishedAt - entry.startedAt));
@@ -128253,7 +128155,6 @@ function openerBeforeOpen({ panel, active }) {
 var import_react147 = require("react");
 var POLL_MS3 = 2e3;
 var BACKOFF_MAX_MS = 3e4;
-var MERGE_MS = 400;
 function createFileSession(read) {
   const listeners6 = /* @__PURE__ */ new Set();
   let state = { status: "loading", text: null, revision: null, base: null, baseRevision: null, reviewed: false, error: null, truncated: false, updatedAt: 0 };

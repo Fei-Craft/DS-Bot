@@ -14,7 +14,6 @@ export const DEFAULT_BYTES_PER_TOKEN = 3.5
 export const DEFAULT_WORK_RESERVE_RATIO = 0.25
 export const DEFAULT_MIN_WORK_RESERVE_BYTES = 16 * 1024
 export const DEFAULT_ATTACHMENT_ALLOWANCE_BYTES = 4 * 1024
-export const DEFAULT_MAX_ENTRY_BYTES = 12 * 1024
 
 const nonNegative = (value, fallback = 0) => (
   typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback

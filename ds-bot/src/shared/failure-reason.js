@@ -5,21 +5,6 @@
 // its "CUDA:") while known noise prefixes (rethrown failure codes, HTTP status
 // digits, JS error class names) are dropped.
 
-// Failure codes whose raw messages the local-agent host layer itself constructs
-// (never an external HTTP provider error body): only these may be parsed with the
-// wrapper rules and localized with the local-agent templates.
-export const LOCAL_AGENT_FAILURE_CODES = new Set([
-  'LOCAL_AGENT_MISSING',
-  'LOCAL_AGENT_SIGNIN',
-  'LOCAL_AGENT_QUOTA',
-  'LOCAL_AGENT_BUSY',
-  'LOCAL_AGENT_EXIT',
-  'LOCAL_AGENT_ERROR',
-  'LOCAL_AGENT_MODEL',
-  'LOCAL_AGENT_MODE',
-  'LOCAL_AGENT_SESSION_LOST',
-])
-
 // Codes whose raw messages run through the host wrapper/extraction path: sign-in,
 // quota and busy messages never embed JSON payloads or stderr tails.
 // LOCAL_AGENT_MISSING joins for the mid-run route stop below; its other messages

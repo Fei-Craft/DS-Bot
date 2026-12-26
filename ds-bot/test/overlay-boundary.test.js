@@ -140,7 +140,7 @@ const bundleCode = await loadBundle(`
   export { OverlayBoundary } from './src/client/overlay-boundary.js'
   export { coversConversation, Overlays } from './src/client/overlays.js'
   export { SettingsShell } from './src/client/settings-shell.js'
-  export { teamActions } from './src/client/team-actions.js'
+  export { teamActions } from './src/client/team-core/actions.js'
   export { createSource, EMPTY_ROSTER } from './src/client/sources.js'
   export { clientErrors, clearClientErrors } from './src/client/diagnostics.js'
 `)

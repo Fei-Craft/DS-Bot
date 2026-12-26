@@ -3,7 +3,6 @@
 // foreground. A call nothing recognizes counts as foreground: better refused than
 // silently let through.
 export const PROVIDERS = { cua: 'cua', driver: 'cua-driver' }
-export const KINDS = ['observe', 'background', 'foreground']
 
 // The native CUA provider's single `cua` tool dispatches on params.method. Pure reads and
 // consent-gated selection need no lease; activate, hover, and any call requesting explicit

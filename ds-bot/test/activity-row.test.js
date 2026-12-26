@@ -16,7 +16,7 @@ const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, '..
 const { outputFiles } = await build({
   stdin: {
     contents: [
-      "export { findHost, releaseHost, rowVisible, pickActivity, freshInputAt, backgroundActivity, serverTurnStart, serverSteeredAt } from './src/client/activity-row.js'",
+      "export { findHost, releaseHost, rowVisible, pickActivity, freshInputAt, serverTurnStart, serverSteeredAt } from './src/client/activity-row.js'",
       "export { clientErrors } from './src/client/diagnostics.js'",
     ].join('\n'),
     resolveDir: PLUGIN,
@@ -44,7 +44,7 @@ runInNewContext(outputFiles[0].text, {
   cancelAnimationFrame: id => clearTimeout(id),
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node } : {}),
 })
-const { findHost, releaseHost, rowVisible, pickActivity, freshInputAt, backgroundActivity, serverTurnStart, serverSteeredAt, clientErrors } = module.exports
+const { findHost, releaseHost, rowVisible, pickActivity, freshInputAt, serverTurnStart, serverSteeredAt, clientErrors } = module.exports
 
 // The shell renders its running status inside the flow, before the pending steering
 // rows, so hosting the row there puts it above an interjection's echo until the echo
@@ -282,12 +282,7 @@ test('activity-row background action stays hidden and borderless at rest, with v
   assert.equal(offTaskScaleRule.style.getPropertyValue('scale'), 'none')
 })
 
-test('ActivityIndicator omits retired background button and backgroundActivity returns null (#2808)', async () => {
-  assert.equal(backgroundActivity(undefined), null)
-  assert.equal(backgroundActivity({
-    id: 'b1',
-    tasks: [{ id: 't1', title: 'Review open PRs', status: 'running', startedAt: 5000 }],
-  }), null)
+test('ActivityIndicator omits retired background button (#2808)', async () => {
   const { outputFiles: compFiles } = await build({
     stdin: { contents: "export { ActivityIndicator } from './src/client/activity-row.js'", resolveDir: PLUGIN },
     bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',

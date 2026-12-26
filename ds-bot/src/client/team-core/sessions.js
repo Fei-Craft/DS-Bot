@@ -17,7 +17,7 @@ const addSessionId = (sid, out) => {
   return target
 }
 
-export function createBus() {
+function createBus() {
   const listeners = new Set()
   return {
     on(listener) {

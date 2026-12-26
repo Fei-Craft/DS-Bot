@@ -11,7 +11,7 @@ import {
   markSentAdmitted, maxUserSeqOf, peekSentDraft, pruneDrafts, readDraftQuotes, readDraftText, replaceDraftIfMatches, setDraftPendingSend, takeDraft, takeSentDraft,
 } from '../src/client/draft-keep.js'
 import { createSource } from '../src/client/sources.js'
-import { teamActions } from '../src/client/team-actions.js'
+import { teamActions } from '../src/client/team-core/actions.js'
 import { STORAGE } from '../src/client/storage.js'
 
 const memoryStorage = () => {

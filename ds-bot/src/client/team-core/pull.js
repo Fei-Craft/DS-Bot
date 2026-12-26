@@ -25,7 +25,7 @@ function hasNonTailRosterDiff(changed, prevTails) {
 
 // Live roster fields sent by `ds-bot/src/host/channel.js` that can change without
 // bumping `state.revision`. Each entry specifies its comparison mode and default.
-export const LIVE_ROSTER_FIELDS = [
+const LIVE_ROSTER_FIELDS = [
   { key: 'readOnly', mode: 'nullable', fallback: null },
   { key: 'secretStore', mode: 'json', fallback: {} },
   { key: 'secrets', mode: 'json', fallback: [] },
@@ -68,7 +68,7 @@ export function diffLiveRosterFields(value, base) {
   return next
 }
 
-export function collectRemovedChatIds(prevRoster, nextRoster) {
+function collectRemovedChatIds(prevRoster, nextRoster) {
   if (!prevRoster?.ready) return []
   const removed = []
   for (const [id, bot] of Object.entries(prevRoster.byId ?? {})) {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { panelHasStrip, stripMenuKeys } from '../src/client/side-model.js'
-import { teamActions } from '../src/client/team-actions.js'
+import { teamActions } from '../src/client/team-core/actions.js'
 
 function fakeSource(initial) {
   let state = initial

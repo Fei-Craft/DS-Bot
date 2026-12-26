@@ -2,7 +2,6 @@
 // header's Reconnecting indicator. Kept React-Native-free so unit tests run
 // directly under Node 24.
 
-export const ACTION_ROW_HEIGHT = 36
 // Match desktop activity-row.js PHRASE_HOLD_MS so rapid tool transitions stay readable.
 export const ACTIVITY_PHRASE_HOLD_MS = 800
 // Bridge brief true -> false -> true poll gaps (multi-turn handoffs, group speaker

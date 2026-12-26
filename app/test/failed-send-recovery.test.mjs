@@ -30,7 +30,7 @@ const { outputFiles } = await build({
       export { uploadAttachment } from './ui/src/upload.js'
       export { call } from '../ds-bot/src/client/api.js'
       export { flushDrafts, forgetKeptFiles, readDraftText, readDraftPendingSend } from '../ds-bot/src/client/draft-keep.js'
-      export { requestWindowReload, hasUnsentReloadRisk } from '../ds-bot/src/client/reload-action.js'
+      export { requestWindowReload, getUnsentReloadRisk } from '../ds-bot/src/client/reload-action.js'
       export { STORAGE } from '../ds-bot/src/client/storage.js'
     `,
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
@@ -2181,7 +2181,7 @@ test('PR #3128 R50 P1: pure-text FailedSendBar entries survive requestWindowRelo
       await tick()
       tree = instC2.render()
       assert.equal(rC2.exports.hasUnpersistedFailedSends(), true)
-      assert.equal(rC2.exports.hasUnsentReloadRisk(), true)
+      assert.equal(rC2.exports.getUnsentReloadRisk().hasRisk, true)
       let reloaded = 0
       let blockedReason = null
       const outcome = rC2.exports.requestWindowReload({
@@ -3145,7 +3145,7 @@ test('PR #3128 R52 P1-1..P1-5 + P2-1..P2-2: snapshot restore & next keystroke, i
       tree = inst.render()
       all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.onClick()
       await tick(); await tick(); await tick(); tree = inst.render()
-      assert.equal(r.exports.hasUnsentReloadRisk(), true, 'unpersisted composer text draft must arm reload guard')
+      assert.equal(r.exports.getUnsentReloadRisk().hasRisk, true, 'unpersisted composer text draft must arm reload guard')
       let reloaded = 0
       let blockedReason = null
       const outcome = r.exports.requestWindowReload({ reload: () => { reloaded += 1 }, onBlocked: reason => { blockedReason = reason } })
@@ -3454,14 +3454,14 @@ test('PR #3128 R52 P1-1..P1-5 + P2-1..P2-2: snapshot restore & next keystroke, i
       // Edit to second draft while storage STILL rejects writes.
       all(tree, n => n.type === 'textarea' && n.props?.['data-bt-composer-input'] === '')[0].props.onChange({ target: { value: 'second newer edit', selectionStart: 17 } })
       tree = inst.render()
-      assert.equal(r.exports.hasUnsentReloadRisk(), true)
+      assert.equal(r.exports.getUnsentReloadRisk().hasRisk, true)
 
       if (recoverBeforeReload) denyDraftWrites = false
       // First RPC resolves success -> must NOT cancel second edit's pending retry or reload risk!
       resolveFirst()
       await tick(); await tick(); tree = inst.render()
       assert.equal(all(tree, n => n.type === 'textarea' && n.props?.['data-bt-composer-input'] === '')[0].props.value, 'second newer edit')
-      assert.equal(r.exports.hasUnsentReloadRisk(), true, `recover=${recoverBeforeReload}: first RPC success must keep second edit flagged until persisted`)
+      assert.equal(r.exports.getUnsentReloadRisk().hasRisk, true, `recover=${recoverBeforeReload}: first RPC success must keep second edit flagged until persisted`)
 
       if (recoverBeforeReload) {
         assert.equal(r.exports.requestWindowReload({ reload: () => {} }), 'reloaded')
@@ -3545,7 +3545,7 @@ test('PR #3128 R52 P1-1..P1-5 + P2-1..P2-2: snapshot restore & next keystroke, i
       denyDraftWrites = true
       all(tree, n => n.type === 'textarea' && n.props?.['data-bt-composer-input'] === '')[0].props.onChange({ target: { value: 'second unsaved edit', selectionStart: 19 } })
       tree = inst.render()
-      assert.equal(r.exports.hasUnsentReloadRisk(), true)
+      assert.equal(r.exports.getUnsentReloadRisk().hasRisk, true)
 
       // Restore write permission and deliver durable send-confirmed for first draft -> clears first draft on disk,
       // MUST keep second edit flagged and flush it on reload!
@@ -3553,7 +3553,7 @@ test('PR #3128 R52 P1-1..P1-5 + P2-1..P2-2: snapshot restore & next keystroke, i
       team.emitFeed('send-confirmed', { sessionId: 'b1', requestId: sentIds[0], durable: true })
       await tick(); tree = inst.render()
       assert.equal(all(tree, n => n.type === 'textarea' && n.props?.['data-bt-composer-input'] === '')[0].props.value, 'second unsaved edit')
-      assert.equal(r.exports.hasUnsentReloadRisk(), true, 'confirming old persisted draft must keep newer unpersisted edit guarded')
+      assert.equal(r.exports.getUnsentReloadRisk().hasRisk, true, 'confirming old persisted draft must keep newer unpersisted edit guarded')
 
       assert.equal(r.exports.requestWindowReload({ reload: () => {} }), 'reloaded')
       assert.equal(JSON.parse(map.get('ds-bot:drafts')).b1.text, 'second unsaved edit', 'reload flush must persist second edit after migrated baseline')
@@ -3656,7 +3656,7 @@ test('PR #3128 R52 P1-1..P1-5 + P2-1..P2-2: snapshot restore & next keystroke, i
       tree = inst.render()
       all(tree, n => n.type === 'textarea' && n.props?.['data-bt-composer-input'] === '')[0].props.onChange({ target: { value: 'first same text', selectionStart: 15 } })
       tree = inst.render()
-      assert.equal(r.exports.hasUnsentReloadRisk(), true)
+      assert.equal(r.exports.getUnsentReloadRisk().hasRisk, true)
       assert.equal(r.exports.requestWindowReload({ reload: () => {} }), 'blocked', 'still-denied same-text re-edit must block silent reload')
 
       // Recover storage and deliver durable send-confirmed for original first send!
@@ -3668,7 +3668,7 @@ test('PR #3128 R52 P1-1..P1-5 + P2-1..P2-2: snapshot restore & next keystroke, i
         'first same text',
         'old send-confirmed must NEVER clear re-edited identical composer text',
       )
-      assert.equal(r.exports.hasUnsentReloadRisk(), true, 're-edited identical text must remain guarded until flushed')
+      assert.equal(r.exports.getUnsentReloadRisk().hasRisk, true, 're-edited identical text must remain guarded until flushed')
 
       assert.equal(r.exports.requestWindowReload({ reload: () => {} }), 'reloaded')
       assert.equal(JSON.parse(map.get('ds-bot:drafts')).b1.text, 'first same text', 'reload must persist latest text, NOT stale middle text or empty')
@@ -3715,12 +3715,12 @@ test('PR #3128 R52 P1-1..P1-5 + P2-1..P2-2: snapshot restore & next keystroke, i
       all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.onClick()
       await tick(); await tick(); await tick(); tree = inst.render()
       assert.ok(sentIds.length >= 1)
-      assert.equal(r.exports.hasUnsentReloadRisk(), true, 'failed pendingSend slot write must flag reload risk')
+      assert.equal(r.exports.getUnsentReloadRisk().hasRisk, true, 'failed pendingSend slot write must flag reload risk')
 
       // Storage recovers and flushDrafts attaches pendingSend (via rev-scoped sidecar).
       denySlotOnly = false
       r.exports.flushDrafts(storage)
-      assert.equal(r.exports.hasUnsentReloadRisk(), false, 'flushDrafts must attach pendingSend and clear risk')
+      assert.equal(r.exports.getUnsentReloadRisk().hasRisk, false, 'flushDrafts must attach pendingSend and clear risk')
       const midCold = makeIso(storage, unavailFetch)
       assert.equal(midCold.exports.readDraftPendingSend('b1', storage)?.pendingSend?.requestId, sentIds[0])
 
@@ -3784,7 +3784,7 @@ test('PR #3128 R52 P1-1..P1-5 + P2-1..P2-2: snapshot restore & next keystroke, i
       tree = inst.render()
       const cold = makeIso(storage, baseFetch)
       assert.equal(cold.exports.readDraftText('b1', storage), 'v1 text', 'editing v2 back to v1 after stale manifest event must persist v1 to slot')
-      assert.equal(r.exports.hasUnsentReloadRisk(), false)
+      assert.equal(r.exports.getUnsentReloadRisk().hasRisk, false)
     } finally {
       inst.unmount()
     }
@@ -3834,7 +3834,7 @@ test('PR #3128 R52 P1-1..P1-5 + P2-1..P2-2: snapshot restore & next keystroke, i
       all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.onClick()
       await tick(); await tick(); await tick(); tree = inst.render()
       assert.ok(sentIds.length >= 1)
-      assert.equal(r.exports.hasUnsentReloadRisk(), true)
+      assert.equal(r.exports.getUnsentReloadRisk().hasRisk, true)
 
       // Durable send-confirmed arrives BEFORE storage recovers / BEFORE flushDrafts()!
       team.emitFeed('send-confirmed', { sessionId: 'b1', requestId: sentIds[0], durable: true })
@@ -3844,7 +3844,7 @@ test('PR #3128 R52 P1-1..P1-5 + P2-1..P2-2: snapshot restore & next keystroke, i
       // Now storage recovers and flushDrafts() runs -> MUST NOT re-persist pendingSend or leave old draft!
       faultActive = false
       r.exports.flushDrafts(storage)
-      assert.equal(r.exports.hasUnsentReloadRisk(), false)
+      assert.equal(r.exports.getUnsentReloadRisk().hasRisk, false)
       const cold = makeIso(storage, unavailFetch)
       assert.equal(cold.exports.readDraftText('b1', storage), '', `${mode}: cold read after recovery + flushDrafts must be empty`)
       assert.equal(cold.exports.readDraftPendingSend('b1', storage), null, `${mode}: confirmed requestId must NEVER be persisted back`)

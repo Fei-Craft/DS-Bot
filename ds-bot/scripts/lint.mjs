@@ -59,6 +59,10 @@ if (!appOnly) {
   )
   if (result.error) console.error(`lint: ${result.error.message}`)
   if ((result.status ?? 1) !== 0) process.exit(result.status ?? 1)
+
+  const deadExports = spawnSync(process.execPath, [join(plugin, 'scripts', 'check-dead-exports.mjs')], { cwd: plugin, stdio: 'inherit' })
+  if (deadExports.error) console.error(`lint: ${deadExports.error.message}`)
+  if ((deadExports.status ?? 1) !== 0) process.exit(deadExports.status ?? 1)
 }
 
 // Enforce react/rules-of-hooks on desktop React components (`app/ui/src/`) as well as `ds-bot/src/client/`.

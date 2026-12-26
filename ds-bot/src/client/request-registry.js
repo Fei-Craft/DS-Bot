@@ -6,7 +6,6 @@
 // share the exact `coldProbe` predicates defined here.
 import { currentPart } from './text.js'
 import { heldCardKey } from './sources.js'
-import { foregroundApprovalsOf } from './approval-match.js'
 
 const VALID_SCOPES = new Set(['any', 'dm', 'room'])
 
@@ -268,10 +267,6 @@ export function probeAppAccess(roster, computer, sessionId) {
   const bot = roster?.byId?.[sessionId]
   if (!bot) return false
   return Object.values(computer?.asks ?? {}).some(item => item && item.botId === bot.id && item.roomId === undefined)
-}
-
-export function probeApproval(work, botId, sessionId, subagentSessionId = null) {
-  return foregroundApprovalsOf(work?.approvals, botId, sessionId, subagentSessionId).length > 0
 }
 
 export function probeClassicPlan(list, sessionId) {

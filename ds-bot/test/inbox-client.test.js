@@ -1,10 +1,10 @@
 // The inbox page drawn from a real host's answer: the host's list in three groups,
 // every waiting item directly actionable as one flat card with no nested boxes, and
-// answers going to the host through the client's real actions (team-actions.js).
+// answers going to the host through the client's real actions (team-core/actions.js).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createSource } from '../src/client/sources.js'
-import { teamActions } from '../src/client/team-actions.js'
+import { teamActions } from '../src/client/team-core/actions.js'
 import { openHost, team } from './inbox-team.js'
 import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
 

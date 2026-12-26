@@ -176,10 +176,6 @@ export function turnOf(events, exchangeId) {
   return undefined
 }
 
-export function answeredIn(events, exchangeId) {
-  return events.some(event => event.type === 'user/message' && event.data?.source?.replyTo === exchangeId)
-}
-
 const readJsonSafe = (filePath) => {
   try {
     return JSON.parse(readFileSync(filePath, 'utf8'))

@@ -11,8 +11,6 @@ export { dropSession, sessionKey }
 
 export const POLL_MS = 2000
 const BACKOFF_MAX_MS = 30_000
-// Edits that land close together read as one change.
-export const MERGE_MS = 400
 
 /**
  * @param {(known: string|undefined) => Promise<object>} read the host read for this file

@@ -81,10 +81,6 @@ export function scanSurfaceCatalogState(session) {
   }
 }
 
-export function latestVisibleCatalogEntries(session) {
-  return scanSurfaceCatalogState(session).latestEntries
-}
-
 // Matches `@deepseek-ai/dsh-tool-skill`'s canonical full skill catalog framing
 // and usage warnings so an orphan-recovered baseline preserves identical rules.
 export function buildFullSkillCatalogText(entries) {
