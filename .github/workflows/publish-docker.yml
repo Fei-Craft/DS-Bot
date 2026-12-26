@@ -5,8 +5,10 @@ on:
     branches: [main]
   schedule:
     # Daily full cross-platform verification at 19:00 UTC (03:00 +08:00) targeting dev
-    # so Windows, Node 22, browser tests and Docker (:dev) stay verified. Caches remain
-    # read-only on schedule so dev code never writes into main's release cache scope.
+    # so Windows, Node 22, browser tests and Docker (:dev) stay verified. Schedule cache
+    # writes in test.yml stay strictly isolated under the `dev-` key prefix (and Docker
+    # BuildKit cache-to remains read-only on schedule) so dev code never writes into
+    # main's unprefixed release cache keys.
     - cron: '0 19 * * *'
 
 permissions:

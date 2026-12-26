@@ -410,29 +410,44 @@ describe('CI workflow separation and path classification', () => {
     }
 
     // Cache writes must never cross the dev -> main release cache boundary on schedule or
-    // explicit-ref workflow_dispatch runs.
+    // explicit-ref workflow_dispatch runs, and setup-node must never write automatic PR caches.
     for (const [name, wf] of [['test.yml', testWf], ['package.yml', pkgWf]]) {
       for (const [jobId, job] of Object.entries(wf.jobs)) {
+        const restoreById = new Map(
+          (job.steps || [])
+            .filter((s) => String(s.uses || '').startsWith('actions/cache/restore@') && s.id)
+            .map((s) => [s.id, s]),
+        )
         for (const step of job.steps || []) {
           const uses = String(step.uses || '')
           if (uses.startsWith('actions/cache/save@')) {
             const cond = String(step.if || '')
-            assert.match(cond, /github\.event_name == 'push'/, `${name} ${jobId} cache/save must restrict saves to push/same-ref dispatch`)
+            assert.match(cond, /github\.event_name == 'push'/, `${name} ${jobId} cache/save must restrict saves to push/same-ref dispatch (or dev-isolated schedule)`)
             assert.match(cond, /github\.event\.inputs\.ref == ''/, `${name} ${jobId} cache/save must forbid explicit-ref dispatch saves`)
-            assert.doesNotMatch(cond, /github\.event_name != 'pull_request'/, `${name} ${jobId} cache/save must not save on schedule`)
-          } else if (uses.startsWith('actions/setup-node@') && step.with?.cache !== undefined) {
-            const cacheExpr = String(step.with.cache)
-            assert.match(cacheExpr, /github\.event_name != 'schedule'/, `${name} ${jobId} setup-node must disable npm cache writes on schedule`)
-            assert.match(cacheExpr, /github\.event\.inputs\.ref != ''/, `${name} ${jobId} setup-node must disable npm cache writes on explicit-ref dispatch`)
-            assert.match(cacheExpr, /&& 'npm' \|\| ''/, `${name} ${jobId} setup-node cache ternary must place 'npm' before fallback ''`)
+            assert.doesNotMatch(cond, /github\.event_name != 'pull_request'/, `${name} ${jobId} cache/save must explicitly allowlist events instead of != pull_request`)
+            if (/github\.event_name == 'schedule'/u.test(cond)) {
+              const keyRef = /^\$\{\{\s*steps\.([\w-]+)\.outputs\.cache-primary-key\s*\}\}$/u.exec(String(step.with?.key || '').trim())
+              assert.ok(keyRef, `${name} ${jobId} schedule-enabled cache/save must reference its paired restore step cache-primary-key`)
+              const restoreStep = restoreById.get(keyRef[1])
+              assert.ok(restoreStep, `${name} ${jobId} missing paired restore step "${keyRef[1]}"`)
+              assert.match(
+                String(restoreStep.with?.key || ''),
+                /&& 'dev-' \|\| ''/u,
+                `${name} ${jobId} schedule-enabled cache must isolate non-main writes under the dev- prefix`,
+              )
+            }
+          } else if (uses.startsWith('actions/setup-node@')) {
+            assert.equal(step.with?.cache, undefined, `${name} ${jobId} setup-node must not use built-in cache (pollutes PR refs/pull/* quota)`)
           } else if (uses.startsWith('gradle/actions/setup-gradle@')) {
-            const ro = String(step.with?.['cache-read-only'] || '')
+            const ro = String(step.with?.['cache-read-only'] ?? '')
+            assert.match(ro, /github\.ref != 'refs\/heads\/main'/, `${name} ${jobId} setup-gradle must be read-only off main`)
             assert.match(ro, /github\.event_name == 'schedule'/, `${name} ${jobId} setup-gradle must be read-only on schedule`)
             assert.match(ro, /github\.event\.inputs\.ref != ''/, `${name} ${jobId} setup-gradle must be read-only on explicit-ref dispatch`)
           } else if (uses.startsWith('docker/build-push-action@') && step.with?.['cache-to'] !== undefined) {
             const cacheTo = String(step.with['cache-to'])
             assert.doesNotMatch(cacheTo, /schedule/, `${name} ${jobId} docker cache-to must not write to main cache scope on schedule`)
             assert.match(cacheTo, /github\.event_name == 'push'/, `${name} ${jobId} docker cache-to must only save on push`)
+            assert.match(cacheTo, /github\.ref == 'refs\/heads\/main'/, `${name} ${jobId} docker cache-to must only save on refs/heads/main`)
           }
         }
       }
@@ -1282,16 +1297,23 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(devTestPush.node22, 'false')
     assert.equal(devTestPush.docker, 'false')
 
-    for (const ref of ['refs/heads/dev', 'refs/heads/main']) {
-      for (const file of ['ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json']) {
-        const harnessPush = runClassifier('test.yml', [file], {
-          EVENT: 'push',
-          REF: ref,
-          BASE_REF: '',
-        })
-        assert.equal(harnessPush.ds_bot_win, 'false', `${ref} push changing ${file} must keep test-windows off`)
-        assert.equal(harnessPush.win_harness_warm, 'true', `${ref} push changing ${file} must warm Windows harness cache`)
-      }
+    for (const file of ['ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json']) {
+      const mainHarnessPush = runClassifier('test.yml', [file], {
+        EVENT: 'push',
+        REF: 'refs/heads/main',
+        BASE_REF: '',
+      })
+      assert.equal(mainHarnessPush.ds_bot_win, 'false', `refs/heads/main push changing ${file} must keep test-windows off`)
+      assert.equal(mainHarnessPush.win_harness_warm, 'true', `refs/heads/main push changing ${file} must warm main-scope Windows harness cache`)
+
+      // push:dev stays restore-only; schedule owns single-scope dev-* Windows harness warming in refs/heads/main.
+      const devHarnessPush = runClassifier('test.yml', [file], {
+        EVENT: 'push',
+        REF: 'refs/heads/dev',
+        BASE_REF: '',
+      })
+      assert.equal(devHarnessPush.ds_bot_win, 'false', `refs/heads/dev push changing ${file} must keep test-windows off`)
+      assert.equal(devHarnessPush.win_harness_warm, 'false', `refs/heads/dev push changing ${file} must not warm duplicate refs/heads/dev harness cache`)
     }
 
     const harnessPr = runClassifier('test.yml', ['ds-bot/dev/harness/package-lock.json'])
@@ -1871,7 +1893,7 @@ describe('draft pull request light mode and manual draft full runs', () => {
     assert.ok(resultRun.indexOf('check "scan" "true" "$SCAN_RESULT"') < resultRun.indexOf('if [ "$DRAFT_LIGHT" = "true" ]'))
 
     const installChromium = wf.jobs['test-browser'].steps.find((s) => s.name === 'Install Chromium for the browser tests')
-    assert.equal(installChromium.if, "steps.playwright-cache.outputs.cache-hit != 'true'")
+    assert.equal(installChromium.if, "steps.playwright-cache.outputs.cache-matched-key == ''")
     assert.match(String(installChromium.run), /npx playwright-core install --only-shell chromium/u)
     const browserTests = wf.jobs['test-browser'].steps.find((s) => s.name === 'Browser tests')
     assert.equal(browserTests.if, undefined, 'browser tests must still run unconditionally')
@@ -1881,10 +1903,10 @@ describe('draft pull request light mode and manual draft full runs', () => {
     const wf = loadWorkflow('test.yml')
     const steps = wf.jobs['test-browser'].steps
     const installChromium = steps.find((s) => s.name === 'Install Chromium for the browser tests')
-    assert.equal(installChromium.if, "steps.playwright-cache.outputs.cache-hit != 'true'")
+    assert.equal(installChromium.if, "steps.playwright-cache.outputs.cache-matched-key == ''")
     assert.match(String(installChromium.run), /npx playwright-core install --only-shell chromium/u)
     assert.equal(steps.find((s) => s.name === 'Browser tests').if, undefined)
-    assert.match(String(steps.find((s) => s.name === 'Save Playwright Chromium').if), /playwright-cache\.outputs\.cache-hit != 'true'/)
+    assert.match(String(steps.find((s) => s.name === 'Save Playwright Chromium').if), /playwright-cache\.outputs\.cache-matched-key == ''/)
   })
 
   it('classifies draft, ready, workflow-change, and forced-full pull request events', () => {
@@ -2024,5 +2046,527 @@ describe('draft pull request light mode and manual draft full runs', () => {
     const missing = runResultCheck({ outputs: { ds_bot: '' } })
     assert.notEqual(missing.status, 0)
     assert.match(missing.text, /unexpected requirement flag ''/)
+  })
+})
+
+describe('CI cache quota hygiene, dev -> main key isolation, and reachable cache saves', () => {
+  /**
+   * Minimal faithful evaluator for GitHub Actions expressions used in cache keys and step `if:`
+   * gates (supports `||`, `&&`, `!`, `==`, `!=`, parentheses, string/number literals,
+   * `format(...)`, `hashFiles(...)`, and dotted context lookups without `eval`).
+   */
+  function evalGhaExpr(source, ctx) {
+    const tokens = []
+    let i = 0
+    while (i < source.length) {
+      const ch = source[i]
+      if (/\s/u.test(ch)) { i += 1; continue }
+      if (ch === "'" ) {
+        let s = ''
+        i += 1
+        while (i < source.length) {
+          if (source[i] === "'" && source[i + 1] === "'") { s += "'"; i += 2; continue }
+          if (source[i] === "'") { i += 1; break }
+          s += source[i]
+          i += 1
+        }
+        tokens.push({ type: 'str', value: s })
+        continue
+      }
+      const two = source.slice(i, i + 2)
+      if (['&&', '||', '==', '!='].includes(two)) { tokens.push({ type: 'op', value: two }); i += 2; continue }
+      if (['!', '(', ')', ','].includes(ch)) { tokens.push({ type: ch, value: ch }); i += 1; continue }
+      const numMatch = /^\d+/u.exec(source.slice(i))
+      if (numMatch) { tokens.push({ type: 'num', value: Number(numMatch[0]) }); i += numMatch[0].length; continue }
+      const idMatch = /^[A-Za-z_][\w.-]*/u.exec(source.slice(i))
+      if (idMatch) { tokens.push({ type: 'id', value: idMatch[0] }); i += idMatch[0].length; continue }
+      throw new Error(`Unexpected token in GHA expression near: ${source.slice(i, i + 30)}`)
+    }
+
+    let pos = 0
+    const peek = () => tokens[pos]
+    const next = () => tokens[pos++]
+    const truthy = (v) => Boolean(v)
+
+    function resolvePath(path) {
+      if (path === 'true') return true
+      if (path === 'false') return false
+      if (path === 'null') return null
+      let cur = ctx
+      for (const seg of path.split('.')) {
+        if (cur == null || typeof cur !== 'object') return ''
+        cur = cur[seg]
+      }
+      return cur === undefined ? '' : cur
+    }
+
+    function parseOr() {
+      let left = parseAnd()
+      while (peek()?.type === 'op' && peek().value === '||') {
+        next()
+        const right = parseAnd()
+        left = truthy(left) ? left : right
+      }
+      return left
+    }
+
+    function parseAnd() {
+      let left = parseEq()
+      while (peek()?.type === 'op' && peek().value === '&&') {
+        next()
+        const right = parseEq()
+        left = truthy(left) ? right : left
+      }
+      return left
+    }
+
+    function parseEq() {
+      let left = parseUnary()
+      while (peek()?.type === 'op' && (peek().value === '==' || peek().value === '!=')) {
+        const op = next().value
+        const right = parseUnary()
+        const eq = left === right || String(left ?? '') === String(right ?? '')
+        left = op === '==' ? eq : !eq
+      }
+      return left
+    }
+
+    function parseUnary() {
+      if (peek()?.type === '!') {
+        next()
+        return !truthy(parseUnary())
+      }
+      return parsePrimary()
+    }
+
+    function parsePrimary() {
+      const tok = next()
+      if (!tok) throw new Error(`Unexpected end of GHA expression: ${source}`)
+      if (tok.type === 'str' || tok.type === 'num') return tok.value
+      if (tok.type === '(') {
+        const val = parseOr()
+        assert.equal(next()?.type, ')', `Expected ')' in GHA expression: ${source}`)
+        return val
+      }
+      if (tok.type === 'id') {
+        if (peek()?.type === '(') {
+          next()
+          const args = []
+          if (peek()?.type !== ')') {
+            args.push(parseOr())
+            while (peek()?.type === ',') {
+              next()
+              args.push(parseOr())
+            }
+          }
+          assert.equal(next()?.type, ')', `Expected ')' closing call ${tok.value}(...) in: ${source}`)
+          if (tok.value === 'format') {
+            return String(args[0] ?? '').replace(/\{(\d+)\}/gu, (_, idx) => String(args[Number(idx) + 1] ?? ''))
+          }
+          if (tok.value === 'hashFiles') {
+            return `hash_${args.join('+').replace(/[^A-Za-z0-9]+/gu, '_')}`
+          }
+          throw new Error(`Unsupported GHA function ${tok.value} in: ${source}`)
+        }
+        return resolvePath(tok.value)
+      }
+      throw new Error(`Unexpected token ${JSON.stringify(tok)} in: ${source}`)
+    }
+
+    const result = parseOr()
+    assert.equal(pos, tokens.length, `Trailing tokens in GHA expression: ${source}`)
+    return result
+  }
+
+  function evalGhaTemplate(template, ctx) {
+    return String(template ?? '').replace(/\$\{\{([\s\S]*?)\}\}/gu, (_, expr) => String(evalGhaExpr(expr.trim(), ctx) ?? ''))
+  }
+
+  function makeCtx(overrides = {}) {
+    return {
+      github: {
+        event_name: 'pull_request',
+        ref: 'refs/pull/42/merge',
+        event: { inputs: { ref: '' } },
+        ...overrides.github,
+      },
+      matrix: { shard: 1, ...overrides.matrix },
+      needs: { changes: { outputs: { ds_bot: 'false' } }, ...overrides.needs },
+      runner: { os: 'Linux', arch: 'X64', temp: '/tmp/runner', ...overrides.runner },
+      steps: {
+        'downloads-key': {
+          outputs: {
+            prefix: 'electron-downloads-Linux-X64-electron-44.7.0-builder-26.17.0-',
+            key: 'electron-downloads-Linux-X64-electron-44.7.0-builder-26.17.0-hash_builder',
+          },
+        },
+        ...overrides.steps,
+      },
+    }
+  }
+
+  function evalCachePair(restoreStep, saveStep, scenario, { matchedKey = '', cacheHit = 'false' } = {}) {
+    const baseCtx = makeCtx(scenario)
+    const primaryKey = evalGhaTemplate(restoreStep.with.key, baseCtx)
+    const restoreKeysRaw = evalGhaTemplate(restoreStep.with['restore-keys'] ?? '', baseCtx)
+    const restoreKeys = restoreKeysRaw.split(/\r?\n/u).map((s) => s.trim()).filter(Boolean)
+    const saveCtx = makeCtx({
+      ...scenario,
+      steps: {
+        ...baseCtx.steps,
+        [restoreStep.id]: {
+          outputs: {
+            'cache-primary-key': primaryKey,
+            'cache-matched-key': matchedKey,
+            'cache-hit': cacheHit,
+          },
+        },
+      },
+    })
+    const willSave = saveStep ? Boolean(evalGhaExpr(String(saveStep.if || 'true'), saveCtx)) : false
+    const saveKey = saveStep ? evalGhaTemplate(saveStep.with.key, saveCtx) : ''
+    return { primaryKey, restoreKeys, willSave, saveKey }
+  }
+
+  it('forbids built-in setup-node cache across all workflows and wires npm_config_cache to every npm ci step', () => {
+    const workflowFiles = readdirSync(WORKFLOWS_DIR).filter((f) => /\.ya?ml$/u.test(f)).sort()
+    for (const file of workflowFiles) {
+      const wf = loadWorkflow(file)
+      for (const [jobId, job] of Object.entries(wf.jobs || {})) {
+        for (const step of job.steps || []) {
+          if (String(step.uses || '').startsWith('actions/setup-node@')) {
+            assert.equal(step.with?.cache, undefined, `${file} ${jobId} must not set setup-node cache (causes PR/tag cache eviction storms)`)
+            assert.equal(step.with?.['cache-dependency-path'], undefined, `${file} ${jobId} must not leave stale cache-dependency-path on setup-node`)
+          }
+        }
+      }
+    }
+
+    for (const file of ['test.yml', 'package.yml', 'alpha-release.yml', 'release.yml']) {
+      const wf = loadWorkflow(file)
+      for (const [jobId, job] of Object.entries(wf.jobs)) {
+        const steps = job.steps || []
+        const restoredNpmPaths = new Set()
+        let stampIdx = -1
+        let restoreNpmIdx = -1
+        for (let idx = 0; idx < steps.length; idx += 1) {
+          const step = steps[idx]
+          const uses = String(step.uses || '')
+          if (uses.startsWith('actions/cache/restore@') && String(step.with?.key || '').includes('npm-cache-')) {
+            const p = String(step.with?.path || '').trim()
+            // GitHub Actions hashes `path` into its internal cache version: every npm-cache
+            // restore/save across all workflows MUST use the exact same path so cross-job restores hit.
+            assert.equal(
+              p,
+              '${{ runner.temp }}/npm-cache',
+              `${file} ${jobId} "${step.name}" must use canonical path "\${{ runner.temp }}/npm-cache" to match upstream cache writers (got "${p}")`,
+            )
+            restoredNpmPaths.add(p)
+            if (restoreNpmIdx === -1) restoreNpmIdx = idx
+          }
+          if (uses.startsWith('actions/cache/save@') && String(step.with?.path || '').includes('npm-cache')) {
+            assert.equal(
+              String(step.with?.path || '').trim(),
+              '${{ runner.temp }}/npm-cache',
+              `${file} ${jobId} "${step.name}" save must use canonical path "\${{ runner.temp }}/npm-cache"`,
+            )
+          }
+          if (String(step.name || '').includes('Stamp Alpha version')) {
+            stampIdx = idx
+          }
+          if (typeof step.run === 'string' && /\bnpm ci\b/u.test(step.run)) {
+            const cacheEnv = String(step.env?.npm_config_cache || '').trim()
+            assert.ok(
+              restoredNpmPaths.has(cacheEnv),
+              `${file} ${jobId} step "${step.name || step.run}" must set env.npm_config_cache to a restored npm cache path (got "${cacheEnv}")`,
+            )
+          }
+        }
+        if (file === 'test.yml' && jobId === 'app') {
+          const saveAppIdx = steps.findIndex((s) => s.name === 'Save npm cache')
+          const resetIdx = steps.findIndex((s) => s.name === 'Reset npm cache dir for ds-bot cross-package guards')
+          const restoreDsBotIdx = steps.findIndex((s) => s.name === 'Restore ds-bot npm cache for cross-package guards')
+          const installDsBotIdx = steps.findIndex((s) => s.name === 'Install ds-bot deps for cross-package guards')
+          assert.ok(
+            saveAppIdx >= 0 && resetIdx > saveAppIdx && restoreDsBotIdx > resetIdx && installDsBotIdx > restoreDsBotIdx,
+            'test.yml app must save app npm cache, then reset $RUNNER_TEMP/npm-cache, then restore & install ds-bot deps',
+          )
+          assert.match(String(steps[resetIdx].run || ''), /rm -rf "\$\{RUNNER_TEMP\}\/npm-cache"/u)
+          assert.equal(steps[restoreDsBotIdx].with?.path, '${{ runner.temp }}/npm-cache')
+          assert.equal(steps[installDsBotIdx].env?.npm_config_cache, '${{ runner.temp }}/npm-cache')
+        }
+        if (file === 'alpha-release.yml' && stampIdx >= 0 && restoreNpmIdx >= 0) {
+          assert.ok(
+            restoreNpmIdx < stampIdx,
+            `alpha-release.yml ${jobId} must restore npm cache before Stamp Alpha version mutates package-lock.json`,
+          )
+        }
+      }
+    }
+  })
+
+  it('enforces the exact cache isolation truth table across pull_request, push, schedule, dispatch, alpha-release, and release', () => {
+    const testWf = loadWorkflow('test.yml')
+    const pkgWf = loadWorkflow('package.yml')
+    const alphaWf = loadWorkflow('alpha-release.yml')
+    const releaseWf = loadWorkflow('release.yml')
+
+    const scenarios = {
+      pr: { github: { event_name: 'pull_request', ref: 'refs/pull/4727/merge', event: { inputs: { ref: '' } } } },
+      pushMain: { github: { event_name: 'push', ref: 'refs/heads/main', event: { inputs: { ref: '' } } } },
+      pushDev: { github: { event_name: 'push', ref: 'refs/heads/dev', event: { inputs: { ref: '' } } } },
+      schedule: { github: { event_name: 'schedule', ref: 'refs/heads/main', event: { inputs: { ref: '' } } } },
+      dispatchMain: { github: { event_name: 'workflow_dispatch', ref: 'refs/heads/main', event: { inputs: { ref: '' } } } },
+      dispatchDev: { github: { event_name: 'workflow_dispatch', ref: 'refs/heads/dev', event: { inputs: { ref: '' } } } },
+      dispatchExplicitRef: { github: { event_name: 'workflow_dispatch', ref: 'refs/heads/main', event: { inputs: { ref: 'dev' } } } },
+      dispatchFeatureBranch: { github: { event_name: 'workflow_dispatch', ref: 'refs/heads/feat/sample', event: { inputs: { ref: '' } } } },
+      releaseTag: { github: { event_name: 'release', ref: 'refs/tags/v0.5.0', event: { inputs: { ref: '' } } } },
+    }
+
+    // 1. test.yml and package.yml: zero PR / push:dev / dispatch:dev / explicit-ref / feature-branch saves
+    //    (single writer scope = refs/heads/main only -> zero refs/heads/dev vs refs/heads/main duplication!);
+    //    schedule strictly writes dev-* in default-branch refs/heads/main scope;
+    //    push:main and dispatch:main(ref=='') strictly read/write unprefixed keys and never read dev-*;
+    //    exact main fallback hit skips saving duplicate dev-* copies.
+    for (const [name, wf] of [['test.yml', testWf], ['package.yml', pkgWf]]) {
+      for (const [jobId, job] of Object.entries(wf.jobs)) {
+        const restoreById = new Map(
+          (job.steps || [])
+            .filter((s) => String(s.uses || '').startsWith('actions/cache/restore@') && s.id)
+            .map((s) => [s.id, s]),
+        )
+        for (const step of job.steps || []) {
+          if (!String(step.uses || '').startsWith('actions/cache/save@')) continue
+          const m = /^\$\{\{\s*steps\.([\w-]+)\.outputs\.cache-primary-key\s*\}\}$/u.exec(String(step.with?.key || '').trim())
+          assert.ok(m, `${name} ${jobId} ${step.name} must use steps.<id>.outputs.cache-primary-key`)
+          const restore = restoreById.get(m[1])
+          assert.ok(restore, `${name} ${jobId} missing restore step "${m[1]}"`)
+
+          const label = `${name} ${jobId} "${step.name}"`
+          assert.doesNotMatch(
+            String(step.if || ''),
+            /refs\/heads\/dev/u,
+            `${label} must not write in refs/heads/dev scope (schedule owns single-scope dev-* writes in refs/heads/main)`,
+          )
+
+          // Blocked on PR, push:dev, dispatch:dev, explicit-ref dispatch, and arbitrary feature-branch dispatch.
+          for (const blocked of ['pr', 'pushDev', 'dispatchDev', 'dispatchExplicitRef', 'dispatchFeatureBranch']) {
+            const res = evalCachePair(restore, step, scenarios[blocked])
+            assert.equal(res.willSave, false, `${label} must NEVER save on ${blocked}`)
+          }
+
+          // Trusted main runs strictly read/write unprefixed keys and NEVER touch dev-*.
+          for (const mainEv of ['pushMain', 'dispatchMain']) {
+            const res = evalCachePair(restore, step, scenarios[mainEv])
+            assert.equal(res.willSave, true, `${label} must save on ${mainEv} miss`)
+            assert.ok(!res.primaryKey.startsWith('dev-'), `${label} must use unprefixed key on ${mainEv}, got ${res.primaryKey}`)
+            assert.ok(!res.saveKey.startsWith('dev-'), `${label} must save unprefixed key on ${mainEv}, got ${res.saveKey}`)
+            for (const rk of res.restoreKeys) {
+              assert.ok(!rk.startsWith('dev-'), `${label} must NEVER restore dev-* key on ${mainEv}, got ${rk}`)
+            }
+          }
+
+          // Schedule (runs dev code under refs/heads/main): single canonical writer of dev-* caches
+          // (readable by schedule, alpha-release, push:dev, and all PRs). Skips duplicate when exact main key hit.
+          const schedMiss = evalCachePair(restore, step, scenarios.schedule)
+          if (jobId !== 'warm-windows-harness') {
+            assert.equal(schedMiss.willSave, true, `${label} must save dev-* on schedule miss in single default-branch scope`)
+          }
+          if (schedMiss.willSave) {
+            assert.ok(schedMiss.saveKey.startsWith('dev-'), `${label} schedule save MUST be dev- prefixed, got ${schedMiss.saveKey}`)
+            const mainExact = evalCachePair(restore, step, scenarios.pushMain).primaryKey
+            const schedMainHit = evalCachePair(restore, step, scenarios.schedule, { matchedKey: mainExact, cacheHit: 'false' })
+            assert.equal(schedMainHit.willSave, false, `${label} schedule must skip saving duplicate dev-* when exact main key matched`)
+          }
+        }
+      }
+    }
+
+    // 2. Reachability: jobs in package.yml that never run on push:main MUST save (under dev-*) on schedule.
+    for (const jobId of ['mobile-ios', 'mobile-android', 'app-package', 'app-package-macos', 'app-package-linux']) {
+      const job = pkgWf.jobs[jobId]
+      const restoreById = new Map(job.steps.filter((s) => String(s.uses || '').startsWith('actions/cache/restore@') && s.id).map((s) => [s.id, s]))
+      const saves = job.steps.filter((s) => String(s.uses || '').startsWith('actions/cache/save@'))
+      assert.ok(saves.length >= 2, `package.yml ${jobId} must save npm and build caches`)
+      for (const save of saves) {
+        const id = /^\$\{\{\s*steps\.([\w-]+)\.outputs\.cache-primary-key\s*\}\}$/u.exec(String(save.with.key).trim())[1]
+        const res = evalCachePair(restoreById.get(id), save, scenarios.schedule)
+        assert.equal(res.willSave, true, `package.yml ${jobId} "${save.name}" must be reachable on schedule`)
+        assert.ok(res.saveKey.startsWith('dev-'), `package.yml ${jobId} "${save.name}" schedule save must be dev- isolated`)
+      }
+    }
+
+    // 3. Reachability & shard deduplication in test.yml:
+    //    test-windows never runs on push:main -> shard 1 MUST save dev-* on schedule; shards 2..6 MUST NOT save.
+    for (const jobId of ['test', 'test-windows']) {
+      const job = testWf.jobs[jobId]
+      const restoreById = new Map(job.steps.filter((s) => String(s.uses || '').startsWith('actions/cache/restore@') && s.id).map((s) => [s.id, s]))
+      const saves = job.steps.filter((s) => String(s.uses || '').startsWith('actions/cache/save@'))
+      assert.equal(saves.length, 2, `test.yml ${jobId} must save npm and harness caches`)
+      for (const save of saves) {
+        const id = /^\$\{\{\s*steps\.([\w-]+)\.outputs\.cache-primary-key\s*\}\}$/u.exec(String(save.with.key).trim())[1]
+        const shard1 = evalCachePair(restoreById.get(id), save, { ...scenarios.schedule, matrix: { shard: 1 } })
+        assert.equal(shard1.willSave, true, `test.yml ${jobId} shard 1 "${save.name}" must save on schedule miss`)
+        assert.ok(shard1.saveKey.startsWith('dev-'))
+        const shard2 = evalCachePair(restoreById.get(id), save, { ...scenarios.schedule, matrix: { shard: 2 } })
+        assert.equal(shard2.willSave, false, `test.yml ${jobId} shard 2 "${save.name}" must not race shard 1`)
+      }
+    }
+
+    // Every Install DSH test harness step in test.yml and alpha-release.yml must check cache-matched-key == ''
+    // so an exact downward hit from main's dsh-harness-* skips reinstalling.
+    for (const [name, wf] of [['test.yml', testWf], ['alpha-release.yml', alphaWf]]) {
+      for (const [jobId, job] of Object.entries(wf.jobs)) {
+        for (const step of job.steps || []) {
+          if (String(step.name || '').startsWith('Install DSH test harness')) {
+            assert.match(
+              String(step.if || ''),
+              /steps\.harness-cache\.outputs\.cache-matched-key == ''/u,
+              `${name} ${jobId} "${step.name}" must skip install when exact main harness key matched via restore-keys`,
+            )
+          }
+        }
+      }
+    }
+
+    // 4. alpha-release.yml (always builds dev under refs/heads/main): every restore/save strictly uses dev-*
+    //    and skips saving duplicate copies when exact main cache matched.
+    for (const jobId of ['pack-plugin', 'app-windows', 'app-macos-arm64', 'app-macos-x64', 'app-linux', 'app-android']) {
+      const job = alphaWf.jobs[jobId]
+      const restoreById = new Map(job.steps.filter((s) => String(s.uses || '').startsWith('actions/cache/restore@') && s.id).map((s) => [s.id, s]))
+      const saves = job.steps.filter((s) => String(s.uses || '').startsWith('actions/cache/save@'))
+      assert.ok(saves.length >= 2, `alpha-release.yml ${jobId} must save dev-isolated caches on miss`)
+      for (const restore of restoreById.values()) {
+        const key = evalGhaTemplate(restore.with.key, makeCtx(scenarios.schedule))
+        assert.ok(key.startsWith('dev-'), `alpha-release.yml ${jobId} restore "${restore.name}" must use dev- primary key, got ${key}`)
+      }
+      for (const save of saves) {
+        const id = /^\$\{\{\s*steps\.([\w-]+)\.outputs\.cache-primary-key\s*\}\}$/u.exec(String(save.with.key).trim())[1]
+        const restore = restoreById.get(id)
+        const schedMiss = evalCachePair(restore, save, scenarios.schedule)
+        assert.equal(schedMiss.willSave, true, `alpha-release.yml ${jobId} "${save.name}" must save on schedule miss`)
+        assert.ok(schedMiss.saveKey.startsWith('dev-'), `alpha-release.yml ${jobId} "${save.name}" must save under dev- prefix`)
+        const mainExact = schedMiss.saveKey.slice('dev-'.length)
+        const schedMainHit = evalCachePair(restore, save, scenarios.schedule, { matchedKey: mainExact, cacheHit: 'false' })
+        assert.equal(schedMainHit.willSave, false, `alpha-release.yml ${jobId} "${save.name}" must skip duplicate save when exact main key matched`)
+        for (const blocked of ['dispatchDev', 'dispatchFeatureBranch']) {
+          const blockedRes = evalCachePair(restore, save, scenarios[blocked])
+          assert.equal(blockedRes.willSave, false, `alpha-release.yml ${jobId} "${save.name}" must not save on ${blocked}`)
+        }
+        assert.doesNotMatch(String(save.if || ''), /refs\/heads\/dev/u, `alpha-release.yml ${jobId} "${save.name}" must only write in refs/heads/main scope`)
+      }
+    }
+
+    // 5. release.yml (publishes from main/tags): NEVER reads dev-*, NEVER saves on release tag events
+    //    (prevents unreadable refs/tags/* orphans) or refs/heads/dev, and allows warming refs/heads/main on workflow_dispatch.
+    for (const jobId of ['pack-plugin', 'app-windows', 'app-macos-arm64', 'app-macos-x64', 'app-linux', 'app-android']) {
+      const job = releaseWf.jobs[jobId]
+      const restoreById = new Map(job.steps.filter((s) => String(s.uses || '').startsWith('actions/cache/restore@') && s.id).map((s) => [s.id, s]))
+      for (const restore of restoreById.values()) {
+        const res = evalCachePair(restore, null, scenarios.releaseTag)
+        assert.ok(!res.primaryKey.startsWith('dev-'), `release.yml ${jobId} "${restore.name}" must NEVER read dev-* primary key`)
+        for (const rk of res.restoreKeys) {
+          assert.ok(!rk.startsWith('dev-'), `release.yml ${jobId} "${restore.name}" must NEVER read dev-* restore-key`)
+        }
+      }
+      const saves = job.steps.filter((s) => String(s.uses || '').startsWith('actions/cache/save@'))
+      assert.ok(saves.length >= 2, `release.yml ${jobId} must define cache/save steps for main dispatch warming`)
+      for (const save of saves) {
+        const id = /^\$\{\{\s*steps\.([\w-]+)\.outputs\.cache-primary-key\s*\}\}$/u.exec(String(save.with.key).trim())[1]
+        const restore = restoreById.get(id)
+        assert.doesNotMatch(String(save.if || ''), /refs\/heads\/dev/u, `release.yml ${jobId} "${save.name}" must only write in refs/heads/main scope`)
+        for (const blocked of ['releaseTag', 'dispatchDev', 'dispatchFeatureBranch']) {
+          assert.equal(
+            evalCachePair(restore, save, scenarios[blocked]).willSave,
+            false,
+            `release.yml ${jobId} "${save.name}" must NEVER save on ${blocked}`,
+          )
+        }
+        const dispatchMain = evalCachePair(restore, save, scenarios.dispatchMain)
+        assert.equal(dispatchMain.willSave, true, `release.yml ${jobId} "${save.name}" must warm refs/heads/main on main workflow_dispatch`)
+        assert.ok(!dispatchMain.saveKey.startsWith('dev-'))
+      }
+    }
+
+    // 6. gradle/actions/setup-gradle across ALL 4 workflows must explicitly set cache-read-only
+    //    and NEVER be writable on pull_request, refs/heads/dev, schedule, or feature branches;
+    //    alpha-release.yml must be unconditionally read-only (true) so dev builds never poison
+    //    signed release.yml Gradle caches in refs/heads/main; release.yml must gate on refs/heads/main.
+    const evalBoolInput = (raw, scenario) => {
+      if (typeof raw === 'boolean') return raw
+      const str = String(raw ?? '').trim()
+      if (str === 'true') return true
+      if (str === 'false') return false
+      const m = /^\$\{\{([\s\S]*?)\}\}$/u.exec(str)
+      assert.ok(m, `expected boolean or \${{ ... }} expression for cache-read-only, got ${JSON.stringify(raw)}`)
+      return Boolean(evalGhaExpr(m[1].trim(), makeCtx(scenario)))
+    }
+
+    const gradleSteps = []
+    for (const [name, wf] of [['test.yml', testWf], ['package.yml', pkgWf], ['alpha-release.yml', alphaWf], ['release.yml', releaseWf]]) {
+      for (const [jobId, job] of Object.entries(wf.jobs)) {
+        for (const step of job.steps || []) {
+          if (!String(step.uses || '').startsWith('gradle/actions/setup-gradle@')) continue
+          gradleSteps.push({ name, jobId, step })
+          const rawRo = step.with?.['cache-read-only']
+          assert.notEqual(rawRo, undefined, `${name} ${jobId} setup-gradle must explicitly set cache-read-only`)
+
+          const readOnlyEvents = name === 'release.yml'
+            ? ['pr', 'pushDev', 'dispatchDev', 'dispatchFeatureBranch', 'releaseTag']
+            : ['pr', 'pushDev', 'schedule', 'dispatchDev', 'dispatchExplicitRef', 'dispatchFeatureBranch', 'releaseTag']
+          if (name === 'release.yml') {
+            assert.equal(wf.on.schedule, undefined, 'release.yml must not run on schedule')
+            assert.equal(wf.on.pull_request, undefined, 'release.yml must not run on pull_request')
+          }
+          for (const readOnlyEvent of readOnlyEvents) {
+            assert.equal(
+              evalBoolInput(rawRo, scenarios[readOnlyEvent]),
+              true,
+              `${name} ${jobId} setup-gradle must be cache-read-only: true on ${readOnlyEvent}`,
+            )
+          }
+
+          if (name === 'alpha-release.yml') {
+            assert.equal(rawRo, true, `alpha-release.yml ${jobId} setup-gradle must be unconditionally cache-read-only: true`)
+            for (const ev of Object.keys(scenarios)) {
+              assert.equal(evalBoolInput(rawRo, scenarios[ev]), true, `alpha-release.yml ${jobId} setup-gradle must stay read-only on ${ev}`)
+            }
+          } else if (name === 'release.yml') {
+            assert.match(String(rawRo), /github\.ref != 'refs\/heads\/main'/u, `release.yml ${jobId} setup-gradle must gate writes on refs/heads/main`)
+            assert.equal(evalBoolInput(rawRo, scenarios.dispatchMain), false, `release.yml ${jobId} setup-gradle may warm refs/heads/main on main dispatch`)
+          } else if (name === 'package.yml') {
+            assert.equal(evalBoolInput(rawRo, scenarios.pushMain), false, `package.yml ${jobId} setup-gradle may warm refs/heads/main on push:main`)
+            assert.equal(evalBoolInput(rawRo, scenarios.dispatchMain), false, `package.yml ${jobId} setup-gradle may warm refs/heads/main on main dispatch`)
+          }
+        }
+      }
+    }
+    assert.ok(gradleSteps.length >= 3, `expected setup-gradle steps in package.yml, alpha-release.yml, and release.yml, got ${gradleSteps.length}`)
+
+    // 7. Docker BuildKit cache-to in test.yml must be strictly gated on push to refs/heads/main
+    //    so push:dev (including full-matrix workflow edits) and schedule never write multi-GB
+    //    mode=max caches into refs/heads/dev or main scopes.
+    const dockerCacheToSteps = []
+    for (const [jobId, job] of Object.entries(testWf.jobs)) {
+      for (const step of job.steps || []) {
+        if (!String(step.uses || '').startsWith('docker/build-push-action@')) continue
+        if (step.with?.['cache-to'] === undefined) continue
+        dockerCacheToSteps.push({ jobId, step })
+        const rawCacheTo = String(step.with['cache-to'])
+        assert.match(rawCacheTo, /github\.event_name == 'push'/u, `test.yml ${jobId} "${step.name}" cache-to must check push event`)
+        assert.match(rawCacheTo, /github\.ref == 'refs\/heads\/main'/u, `test.yml ${jobId} "${step.name}" cache-to must restrict writes to refs/heads/main`)
+
+        for (const blocked of ['pr', 'pushDev', 'schedule', 'dispatchMain', 'dispatchDev', 'dispatchExplicitRef', 'dispatchFeatureBranch', 'releaseTag']) {
+          assert.equal(
+            evalGhaTemplate(rawCacheTo, makeCtx(scenarios[blocked])),
+            '',
+            `test.yml ${jobId} "${step.name}" docker cache-to must evaluate to empty string on ${blocked}`,
+          )
+        }
+        const mainCacheTo = evalGhaTemplate(rawCacheTo, makeCtx(scenarios.pushMain))
+        assert.match(mainCacheTo, /^type=gha,mode=max,scope=docker-/u, `test.yml ${jobId} "${step.name}" docker cache-to must write on push:main`)
+      }
+    }
+    assert.equal(dockerCacheToSteps.length, 2, 'expected both production and dev Docker BuildKit steps in test.yml to be verified')
   })
 })
