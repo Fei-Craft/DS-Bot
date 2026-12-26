@@ -83,6 +83,7 @@ jobs:
       mobile: ${{ steps.filter.outputs.mobile }}
       link: ${{ steps.filter.outputs.link }}
       cloud_auth: ${{ steps.filter.outputs.cloud_auth }}
+      plugins: ${{ steps.filter.outputs.plugins }}
       telemetry: ${{ steps.filter.outputs.telemetry }}
       docker: ${{ steps.filter.outputs.docker }}
     steps:
@@ -183,6 +184,7 @@ jobs:
             mobile=true
             link=true
             cloud_auth=true
+            plugins=true
             telemetry=true
             docker=true
           elif [ "$main_push" = "true" ]; then
@@ -195,6 +197,7 @@ jobs:
             mobile=true
             link=true
             cloud_auth=true
+            plugins=true
             telemetry=true
             docker=true
           else
@@ -207,6 +210,7 @@ jobs:
             mobile=false
             link=false
             cloud_auth=false
+            plugins=false
             telemetry=false
             docker=false
             if has '^(ds-bot/|link/|cloud-auth/|start\.(ps1|cmd|sh|command)$|CHANGELOG\.md$|\.agents/skills/.*\.mjs$|scripts/(start|alpha-version|check-docs|check-pr-hygiene|check-pure-base-sync|check-release-milestone|release-auto-fixes|issue-housekeeping)\.mjs$|\.github/workflows/(package|full-package|pr-triage-labels|pr-merge-guard|release|alpha-release|cut-release|run-draft|publish-docker|release-auto-fixes|issue-housekeeping)\.yml$)'; then ds_bot=true; fi
@@ -215,6 +219,7 @@ jobs:
             if has '^(mobile/|link/|cloud-auth/|CHANGELOG\.md$|ds-bot/(package\.json|link\.js)$|ds-bot/src/shared/|ds-bot/src/deep-view/(core|lang)/|ds-bot/src/deep-view/(core-lite|answer-text|contracts|fence-languages|reply|tool-schema)\.js$|ds-bot/src/host/(files|phone(-transports)?)\.js$|ds-bot/src/client/(i18n|themes|sources|inks|characters|usage-data|lru|learning-card-model|mark-states|motion-rest|inbox-text|effects|provider-logo-data|agent-logos)\.js$|ds-bot/src/client/(avatar|locales)/)'; then mobile=true; fi
             if has '^link/'; then link=true; fi
             if has '^cloud-auth/'; then cloud_auth=true; fi
+            if has '^plugins/'; then plugins=true; fi
             if has '^(telemetry/|ds-bot/src/host/(telemetry|provider-presets)\.js$)'; then telemetry=true; fi
             if has '^(docker/|docker-compose.*\.yml$|\.dockerignore$)'; then docker=true; fi
             # Hotfix PRs targeting main still run the fast 6-shard Windows unit suites
@@ -266,6 +271,7 @@ jobs:
             echo "mobile=$mobile"
             echo "link=$link"
             echo "cloud_auth=$cloud_auth"
+            echo "plugins=$plugins"
             echo "telemetry=$telemetry"
             echo "docker=$docker"
           } | tee -a "$GITHUB_OUTPUT"
@@ -739,6 +745,43 @@ jobs:
           node-version: 24
       - run: npm test
 
+  plugins:
+    name: Plugins (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.draft_light != 'true' && needs.changes.outputs.plugins == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.changes.outputs.checkout_ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run plugin tests
+        run: |
+          set -euo pipefail
+          found=0
+          for pkg in plugins/*/package.json; do
+            [ -f "$pkg" ] || continue
+            found=1
+            dir="$(dirname "$pkg")"
+            echo "::group::$dir"
+            npm --prefix "$dir" test
+            echo "::endgroup::"
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "No plugin package.json found under plugins/*" >&2
+            exit 1
+          fi
+
   telemetry:
     name: Telemetry Worker
     needs: changes
@@ -843,7 +886,7 @@ jobs:
   # pr-merge-guard.yml via the independent "PR merge guard" commit status.
   result:
     name: ${{ inputs.force_full && 'Draft full test result' || 'Test result' }}
-    needs: [changes, test, test-browser, test-windows, warm-windows-harness, test-node22, release-milestone, scan, app, app-windows, mobile, link, cloud-auth, telemetry, docker]
+    needs: [changes, test, test-browser, test-windows, warm-windows-harness, test-node22, release-milestone, scan, app, app-windows, mobile, link, cloud-auth, plugins, telemetry, docker]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -874,6 +917,8 @@ jobs:
           LINK_RESULT: ${{ needs.link.result }}
           RUN_CLOUD_AUTH: ${{ needs.changes.outputs.cloud_auth }}
           CLOUD_AUTH_RESULT: ${{ needs.cloud-auth.result }}
+          RUN_PLUGINS: ${{ needs.changes.outputs.plugins }}
+          PLUGINS_RESULT: ${{ needs.plugins.result }}
           RUN_TELEMETRY: ${{ needs.changes.outputs.telemetry }}
           TELEMETRY_RESULT: ${{ needs.telemetry.result }}
           RUN_DOCKER: ${{ needs.changes.outputs.docker }}
@@ -915,6 +960,7 @@ jobs:
           check "mobile" "$RUN_MOBILE" "$MOBILE_RESULT"
           check "link" "$RUN_LINK" "$LINK_RESULT"
           check "cloud-auth" "$RUN_CLOUD_AUTH" "$CLOUD_AUTH_RESULT"
+          check "plugins" "$RUN_PLUGINS" "$PLUGINS_RESULT"
           check "telemetry" "$RUN_TELEMETRY" "$TELEMETRY_RESULT"
           check "docker" "$RUN_DOCKER" "$DOCKER_RESULT"
           exit "$fail"

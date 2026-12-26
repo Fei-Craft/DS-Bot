@@ -1096,6 +1096,15 @@ describe('CI workflow separation and path classification', () => {
     }
   })
 
+  it('wires plugins changes to the cross-platform plugins job without triggering unrelated suites', () => {
+    const fast = runClassifier('test.yml', ['plugins/grok-bot-bridge/server.js'])
+    assert.equal(fast.plugins, 'true')
+    assert.equal(fast.ds_bot, 'false')
+    assert.equal(fast.app_unit, 'false')
+    assert.equal(fast.mobile, 'false')
+    assert.equal(fast.docker, 'false')
+  })
+
   it('runs workflow contract tests in test.yml when workflows or milestone script change', () => {
     for (const file of [
       '.github/workflows/package.yml',
@@ -1142,6 +1151,7 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(fast.mobile, 'true')
       assert.equal(fast.link, 'true')
       assert.equal(fast.cloud_auth, 'true')
+      assert.equal(fast.plugins, 'true')
       assert.equal(fast.telemetry, 'true')
       assert.equal(fast.docker, 'true')
     }
@@ -1831,7 +1841,7 @@ describe('CI workflow separation and path classification', () => {
 })
 
 describe('draft pull request light mode and manual draft full runs', () => {
-  it('exposes the force_full workflow_call input, gates all 12 heavy jobs on draft_light, and keeps the required Test result contract', () => {
+  it('exposes the force_full workflow_call input, gates all 13 heavy jobs on draft_light, and keeps the required Test result contract', () => {
     const wf = loadWorkflow('test.yml')
 
     assert.deepEqual(wf.on.pull_request.types, ['opened', 'synchronize', 'reopened', 'ready_for_review', 'converted_to_draft'])
@@ -1851,7 +1861,7 @@ describe('draft pull request light mode and manual draft full runs', () => {
     const heavyJobs = Object.keys(wf.jobs)
       .filter((jobId) => !['changes', 'scan', 'result', 'publish-docker', 'warm-windows-harness'].includes(jobId))
       .sort()
-    assert.equal(heavyJobs.length, 12)
+    assert.equal(heavyJobs.length, 13)
     for (const jobId of heavyJobs) {
       assert.match(
         String(wf.jobs[jobId].if || ''),

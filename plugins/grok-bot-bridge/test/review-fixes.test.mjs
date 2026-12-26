@@ -1,0 +1,1530 @@
+// Regression tests for review findings:
+//   1. answer.js redacts configured secrets in invalid-attempt archive previews
+//      and enforces 0700 state directory permissions on POSIX.
+//   2. Corrupt job records neither crash submitAnswer nor spin-poll wait.
+//   3. requestId files/locks are hashed so case-distinct keys and Windows
+//      reserved device names (CON.*, NUL.*) never collide or fail.
+//   4. config.js redacts longest secrets first and rejects IPv4-compatible /
+//      SIIT IPv6 addresses.
+//   5. template.js single-quotes PowerShell and POSIX paths safely.
+//   6. mcp-stdio.js drains in-flight requests on stdin EOF and resynchronizes
+//      after oversized Content-Length or newline-delimited frames.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import fs from "node:fs";
+import path from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import os from "node:os";
+import { syncBuiltinESMExports } from "node:module";
+import { startFakeWebhook } from "./harness/fake-webhook.mjs";
+import {
+  buildServerEnv,
+  mkStateDir,
+  startServer,
+  callOk,
+  callErr,
+  delegateAndCapture,
+  runAnswerCli,
+  archiveFiles,
+  ANSWER_CLI,
+  SERVER_ENTRY,
+} from "./harness/bridge-env.mjs";
+import { runCli } from "./harness/helpers.mjs";
+import { StdioMcpClient } from "./harness/mcp-stdio-client.mjs";
+import { loadConfig, redact, validateProductionWebhookUrl } from "../lib/config.js";
+import { renderSetupTemplate } from "../lib/template.js";
+import { createLedger, sha256hex, withDirLock } from "../lib/ledger.js";
+import { createBridge } from "../lib/server-core.js";
+import { serveStdio } from "../lib/mcp-stdio.js";
+import { PassThrough } from "node:stream";
+
+test("answer.js redacts configured secrets in invalid archive bodyPreview and uses 0700 dirs on POSIX", async () => {
+  const fake = await startFakeWebhook();
+  const stateDir = mkStateDir();
+  const env = buildServerEnv({ harnessUrl: fake.url, stateDir });
+  const client = await startServer(env);
+  try {
+    if (process.platform !== "win32") {
+      const mode = fs.statSync(path.join(stateDir, "jobs")).mode & 0o777;
+      assert.equal(mode, 0o700, `expected 0700 jobs dir on POSIX, got ${mode.toString(8)}`);
+    }
+    const { view } = await delegateAndCapture(client, fake, {
+      requestId: "req-redact-ans-01",
+      target: "research",
+      prompt: "check answer redaction",
+    });
+    const secretVal = "test-key-bridgeformal01";
+    const r = await runCli(process.execPath, [ANSWER_CLI, "--state-dir", stateDir], {
+      input: `${view.jobId}\nbad\nleaked ${secretVal} and ${fake.url}`,
+      env,
+    });
+    assert.equal(r.code, 3, r.stderr);
+    const files = archiveFiles(stateDir, view.jobId, "invalid");
+    assert.equal(files.length, 1);
+    const raw = fs.readFileSync(path.join(stateDir, "archive", files[0]), "utf8");
+    assert.ok(!raw.includes(secretVal), "archive bodyPreview must redact configured key");
+    assert.ok(!raw.includes(fake.url), "archive bodyPreview must redact configured URL");
+  } finally {
+    await client.close();
+    await fake.close();
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("corrupt job record: submitAnswer exits 6 without overwriting and wait returns immediately", async () => {
+  const fake = await startFakeWebhook();
+  const stateDir = mkStateDir();
+  const env = buildServerEnv({ harnessUrl: fake.url, stateDir });
+  const client = await startServer(env);
+  try {
+    const { view } = await delegateAndCapture(client, fake, {
+      requestId: "req-corrupt-0001",
+      target: "research",
+      prompt: "will corrupt",
+    });
+    const jobFile = path.join(stateDir, "jobs", `${view.jobId}.json`);
+    const broken = "{not valid json";
+    fs.writeFileSync(jobFile, broken, "utf8");
+
+    const r = await runAnswerCli({ jobId: view.jobId, token: "bad", body: "hi", stateDir, env });
+    assert.equal(r.code, 6, `corrupt record must exit 6, got ${r.code}: ${r.stderr}`);
+    assert.equal(fs.readFileSync(jobFile, "utf8"), broken, "corrupt job file must not be overwritten");
+
+    const t0 = Date.now();
+    const w = await callOk(client, "wait", { jobId: view.jobId, timeoutMs: 5000 });
+    const elapsed = Date.now() - t0;
+    assert.equal(w.corrupt, true);
+    assert.equal(w.terminal, false);
+    assert.ok(elapsed < 2000, `wait must not spin on corrupt job (took ${elapsed}ms)`);
+  } finally {
+    await client.close();
+    await fake.close();
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("requestId hashing: case-distinct keys and Windows reserved device names stay isolated", async () => {
+  const stateDir = mkStateDir();
+  const ledger = createLedger({ stateDir });
+  await ledger.ensureDirs();
+  try {
+    for (const id of ["Req-Case-0001", "req-case-0001", "CON.12345678", "NUL.abcdef12"]) {
+      await ledger.withRequestLock(id, async (existing, saveRecord) => {
+        assert.equal(existing, null, `${id} must not collide with another requestId`);
+        await saveRecord({ requestId: id, contentDigest: `d-${id}`, jobId: null, createdAt: Date.now() });
+      });
+    }
+    for (const id of ["Req-Case-0001", "req-case-0001", "CON.12345678", "NUL.abcdef12"]) {
+      const rec = await ledger.readRequestRaw(id);
+      assert.equal(rec?.requestId, id);
+      assert.equal(rec?.contentDigest, `d-${id}`);
+    }
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("config.js: longest-first redaction and IPv4-compatible / SIIT IPv6 rejection", () => {
+  const cfg = loadConfig({
+    DSH_SECRET_GROKBOT_WEBHOOK_URL: "https://hooks.example.com/secret-token-123",
+    DSH_SECRET_GROKBOT_WEBHOOK_KEY: "secret-token-123",
+  });
+  const redacted = redact("failed posting to https://hooks.example.com/secret-token-123 with secret-token-123", cfg);
+  assert.equal(redacted, "failed posting to *** with ***");
+
+  for (const url of [
+    "https://[::127.0.0.1]/x",
+    "https://[::10.0.0.1]/x",
+    "https://[::ffff:0:127.0.0.1]/x",
+    "https://[::ffff:0:10.0.0.1]/x",
+  ]) {
+    const r = validateProductionWebhookUrl(url);
+    assert.equal(r.ok, false, `${url} must be rejected`);
+  }
+});
+
+test("template.js: PowerShell and POSIX paths use single-quoting safe against $ and quotes", () => {
+  const tricky = "/tmp/o'neil/$HOME/`id`/answer.js";
+  const tpl = renderSetupTemplate({ answerCliPath: tricky });
+  assert.ok(tpl.includes("| node '/tmp/o''neil/$HOME/`id`/answer.js'"), "PowerShell line must double single quotes");
+  assert.ok(tpl.includes("node '/tmp/o'\\''neil/$HOME/`id`/answer.js' < '<PATH-TO-PRIVATE-FRAME>'"), "POSIX line must escape single quotes");
+});
+
+test("mcp-stdio: drains in-flight delegate request on stdin EOF before exiting", async () => {
+  const fake = await startFakeWebhook();
+  fake.state.delayMs = 300;
+  const stateDir = mkStateDir();
+  const env = buildServerEnv({ harnessUrl: fake.url, stateDir });
+  try {
+    const child = spawn(process.execPath, [SERVER_ENTRY], { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    child.stdout.on("data", (d) => { stdout += d.toString("utf8"); });
+
+    const req1 = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "eof-test", version: "1" } } });
+    const req2 = JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "delegate", arguments: { requestId: "req-eof-drain-01", target: "research", prompt: "drain me" } } });
+    child.stdin.write(`${req1}\n${req2}\n`);
+    child.stdin.end();
+
+    const code = await new Promise((resolve) => child.on("close", resolve));
+    assert.equal(code, 0);
+    const msgs = stdout.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const res2 = msgs.find((m) => m.id === 2);
+    assert.ok(res2, `expected response for in-flight id=2 before exit, got ${stdout}`);
+    const parsed = JSON.parse(res2.result.content[0].text);
+    assert.equal(parsed.status, "waiting");
+  } finally {
+    await fake.close();
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("mcp-stdio: oversized Content-Length frame returns -32600 and stays synchronized", async () => {
+  const fake = await startFakeWebhook();
+  const stateDir = mkStateDir();
+  const env = buildServerEnv({ harnessUrl: fake.url, stateDir });
+  try {
+    const child = spawn(process.execPath, [SERVER_ENTRY], { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdoutBuf = Buffer.alloc(0);
+    child.stdout.on("data", (d) => { stdoutBuf = Buffer.concat([stdoutBuf, d]); });
+
+    const frame = (obj) => {
+      const text = JSON.stringify(obj);
+      return `Content-Length: ${Buffer.byteLength(text, "utf8")}\r\n\r\n${text}`;
+    };
+
+    const bigLen = 4 * 1024 * 1024 + 64;
+    const bigHeader = `Content-Length: ${bigLen}\r\n\r\n`;
+    const bigBody = Buffer.alloc(bigLen, 0x20);
+    const ping = frame({ jsonrpc: "2.0", id: 42, method: "ping" });
+
+    child.stdin.write(bigHeader);
+    child.stdin.write(bigBody);
+    child.stdin.write(ping);
+    child.stdin.end();
+
+    const code = await new Promise((resolve) => child.on("close", resolve));
+    assert.equal(code, 0);
+
+    const out = stdoutBuf.toString("utf8");
+    assert.ok(out.includes('"-32600"') || out.includes('"code":-32600'), `expected -32600 error, got ${out}`);
+    assert.ok(out.includes('"id":42'), `expected subsequent ping id=42 response after oversized frame, got ${out}`);
+  } finally {
+    await fake.close();
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("corrupt requestId idempotency record refuses to re-POST to webhook", async () => {
+  const fake = await startFakeWebhook();
+  const stateDir = mkStateDir();
+  const client = await startServer(buildServerEnv({ harnessUrl: fake.url, stateDir }));
+  try {
+    const reqId = "req_corrupt_dedupe_01";
+    await callOk(client, "delegate", { requestId: reqId, target: "t", prompt: "hello" });
+    assert.equal(fake.count(), 1);
+
+    const reqFiles = fs.readdirSync(path.join(stateDir, "requests")).filter((f) => f.endsWith(".json"));
+    assert.equal(reqFiles.length, 1);
+    fs.writeFileSync(path.join(stateDir, "requests", reqFiles[0]), "{truncated", "utf8");
+
+    const r2 = await client.callTool("delegate", { requestId: reqId, target: "t", prompt: "hello" });
+    assert.equal(r2.isError, true);
+    assert.match(JSON.stringify(r2), /ledger_corrupt/i);
+    assert.equal(fake.count(), 1, "corrupt idempotency record must never trigger a duplicate POST");
+  } finally {
+    await client.close();
+    await fake.close();
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+// Obtain a real PID that has already exited so PID-liveness checks see ESRCH
+// deterministically across macOS, Linux, and Windows.
+function getDeadPid() {
+  const res = spawnSync(process.execPath, ["-e", ""]);
+  assert.ok(typeof res.pid === "number" && res.pid > 0, "expected a numeric child pid");
+  return res.pid;
+}
+
+// ---------- P1: stale lock generation race & atomic requestId arbitration ----------
+
+test("withDirLock: stale lock reclaim cannot delete a newly-acquired live lock", async () => {
+  const stateDir = mkStateDir();
+  const lockDir = path.join(stateDir, "race.lock");
+  try {
+    // Simulate a crashed holder's stale lock dir (with an old owner file for a dead PID).
+    const deadPid = getDeadPid();
+    fs.mkdirSync(lockDir, { recursive: true });
+    const staleOwner = path.join(lockDir, "owner-crashed0001");
+    fs.writeFileSync(staleOwner, `${JSON.stringify({ pid: deadPid, host: os.hostname() })}\n`, "utf8");
+    const oldTime = new Date(Date.now() - 60_000);
+    fs.utimesSync(staleOwner, oldTime, oldTime);
+    fs.utimesSync(lockDir, oldTime, oldTime);
+
+    let active = 0;
+    let maxActive = 0;
+    const events = [];
+
+    let w1AtReclaim;
+    const w1ReachedReclaim = new Promise((resolve) => { w1AtReclaim = resolve; });
+    let resumeW1;
+    const w1Gate = new Promise((resolve) => { resumeW1 = resolve; });
+
+    let w2Entered;
+    const w2InSection = new Promise((resolve) => { w2Entered = resolve; });
+    let releaseW2;
+    const w2Hold = new Promise((resolve) => { releaseW2 = resolve; });
+
+    // Waiter 1 observes the stale lock and pauses right before stale cleanup.
+    const p1 = withDirLock(lockDir, async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      events.push("w1:enter");
+      await new Promise((r) => setTimeout(r, 20));
+      events.push("w1:exit");
+      active -= 1;
+    }, {
+      staleMs: 1000,
+      retryMs: 15,
+      waitMs: 5000,
+      onBeforeStaleReclaim: async () => {
+        w1AtReclaim();
+        await w1Gate;
+      },
+    });
+
+    await w1ReachedReclaim;
+
+    // Waiter 2 reclaims the stale lock first and holds the live lock.
+    let w2OwnerFiles = [];
+    const p2 = withDirLock(lockDir, async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      events.push("w2:enter");
+      w2OwnerFiles = fs.readdirSync(lockDir);
+      w2Entered();
+      await w2Hold;
+      // Waiter 1 has already resumed and retried; Waiter 2's live owner file must still be intact.
+      assert.deepEqual(fs.readdirSync(lockDir), w2OwnerFiles, "waiter 1 must not delete waiter 2's live lock");
+      events.push("w2:exit");
+      active -= 1;
+    }, { staleMs: 1000, retryMs: 15, waitMs: 5000 });
+
+    await w2InSection;
+    assert.equal(w2OwnerFiles.length, 1);
+    assert.match(w2OwnerFiles[0], /^owner-/);
+    assert.notEqual(w2OwnerFiles[0], "owner-crashed0001");
+
+    // Resume Waiter 1 while Waiter 2 still holds the live lock.
+    resumeW1();
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(maxActive, 1, "waiter 1 must not enter critical section while waiter 2 holds lock");
+
+    releaseW2();
+    await Promise.all([p1, p2]);
+
+    assert.equal(maxActive, 1);
+    assert.deepEqual(events, ["w2:enter", "w2:exit", "w1:enter", "w1:exit"]);
+    assert.equal(fs.existsSync(lockDir), false, "lock directory must be cleaned up after release");
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("delegate: stale requestId lock reclaim race never double-reserves or double-POSTs", async () => {
+  const stateDir = mkStateDir();
+  const cfg = loadConfig({
+    GROKBOT_BRIDGE_TEST_MODE: "1",
+    GROKBOT_BRIDGE_TEST_HARNESS_URL: "http://127.0.0.1:18080/hooks/test",
+    GROKBOT_BRIDGE_TEST_KEY: "test-key-stalerace01",
+    GROKBOT_BRIDGE_STATE_DIR: stateDir,
+  });
+
+  try {
+    const reqId = "req-stale-race-0001";
+    const reqHash = sha256hex(reqId);
+    const reqLockDir = path.join(stateDir, "requests", `${reqHash}.lock`);
+    const deadPid = getDeadPid();
+    fs.mkdirSync(reqLockDir, { recursive: true });
+    const staleOwner = path.join(reqLockDir, "owner-deadproc01");
+    fs.writeFileSync(staleOwner, `${JSON.stringify({ pid: deadPid, host: os.hostname() })}\n`, "utf8");
+    const oldTime = new Date(Date.now() - 60_000);
+    fs.utimesSync(staleOwner, oldTime, oldTime);
+    fs.utimesSync(reqLockDir, oldTime, oldTime);
+
+    let postCount = 0;
+    const postedJobIds = [];
+    const fetchImpl = async (_url, init) => {
+      postCount += 1;
+      postedJobIds.push(JSON.parse(await new Response(init.body).text()).jobId);
+      return new Response('{"success":true}', { status: 200, headers: { "content-type": "application/json" } });
+    };
+
+    let b1AtReclaim;
+    const b1Reached = new Promise((resolve) => { b1AtReclaim = resolve; });
+    let releaseB1;
+    const b1Gate = new Promise((resolve) => { releaseB1 = resolve; });
+
+    const ledger1 = createLedger({
+      stateDir,
+      redact: (t) => redact(t, cfg),
+      lockOptions: {
+        staleMs: 1000,
+        retryMs: 15,
+        onBeforeStaleReclaim: async () => {
+          b1AtReclaim();
+          await b1Gate;
+        },
+      },
+    });
+    const ledger2 = createLedger({
+      stateDir,
+      redact: (t) => redact(t, cfg),
+      lockOptions: { staleMs: 1000, retryMs: 15 },
+    });
+    await ledger1.ensureDirs();
+
+    const bridge1 = createBridge({ config: cfg, ledger: ledger1, fetchImpl });
+    const bridge2 = createBridge({ config: cfg, ledger: ledger2, fetchImpl });
+    const args = { requestId: reqId, target: "research", prompt: "exactly once across stale lock" };
+
+    const d1 = bridge1.callTool("delegate", args);
+    await b1Reached;
+
+    // Bridge 2 reclaims the stale lock first, reserves the job, and POSTs once.
+    const r2 = await bridge2.callTool("delegate", args);
+    assert.equal(r2.deduplicated, false);
+    assert.equal(postCount, 1);
+
+    // Bridge 1 resumes its stale cleanup attempt — must NOT break locks or re-POST.
+    releaseB1();
+    const r1 = await d1;
+
+    assert.equal(postCount, 1, "stale lock race must produce exactly one webhook POST");
+    assert.equal(postedJobIds.length, 1);
+    assert.equal(r1.jobId, r2.jobId, "both callers must converge on the same jobId");
+    assert.equal(r1.deduplicated, true, "second caller must deduplicate onto the winner's job");
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("delegate: atomic compare-and-create on requests/<sha>.json arbitrates even if lock is bypassed", async () => {
+  const stateDir = mkStateDir();
+  const cfg = loadConfig({
+    GROKBOT_BRIDGE_TEST_MODE: "1",
+    GROKBOT_BRIDGE_TEST_HARNESS_URL: "http://127.0.0.1:18080/hooks/test",
+    GROKBOT_BRIDGE_TEST_KEY: "test-key-wxarbitr01",
+    GROKBOT_BRIDGE_STATE_DIR: stateDir,
+  });
+
+  try {
+    const ledger = createLedger({ stateDir, redact: (t) => redact(t, cfg) });
+    await ledger.ensureDirs();
+
+    let postCount = 0;
+    const fetchImpl = async () => {
+      postCount += 1;
+      return new Response('{"success":true}', { status: 200 });
+    };
+
+    const reqId = "req-wx-arbitrate-01";
+    const args = { requestId: reqId, target: "research", prompt: "compare and create" };
+
+    // Simulate worst-case concurrent entry past the mutex: caller A and caller B
+    // both observe existing === null, then both invoke saveRecord concurrently.
+    const racingLedger = {
+      ...ledger,
+      withRequestLock: async (id, fn) => {
+        return ledger.withRequestLock(id, async (existing, saveRecord) => {
+          // Force existing=null for the second caller to exercise exclusive saveRecord arbitration directly.
+          return fn(existing, saveRecord);
+        });
+      },
+    };
+
+    const bridgeWinner = createBridge({ config: cfg, ledger: racingLedger, fetchImpl });
+    const winner = await bridgeWinner.callTool("delegate", args);
+    assert.equal(winner.deduplicated, false);
+    assert.equal(postCount, 1);
+
+    // Now simulate a caller that saw existing === null before the winner wrote
+    // requests/<sha>.json, then calls saveRecord after the winner already won.
+    const staleReaderLedger = {
+      ...ledger,
+      withRequestLock: async (id, fn) => {
+        return ledger.withRequestLock(id, async (_existing, saveRecord) => {
+          return fn(null, saveRecord);
+        });
+      },
+    };
+    const bridgeLoser = createBridge({ config: cfg, ledger: staleReaderLedger, fetchImpl });
+    const loser = await bridgeLoser.callTool("delegate", args);
+
+    assert.equal(postCount, 1, "loser of exclusive request file creation must never POST");
+    assert.equal(loser.jobId, winner.jobId);
+    assert.equal(loser.deduplicated, true);
+    const jobsOnDisk = fs.readdirSync(path.join(stateDir, "jobs")).filter((f) => f.endsWith(".json"));
+    assert.equal(jobsOnDisk.length, 1, "loser must discard its unpublished job record");
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("stale jobs lock and orphan lock reclaim safely without deleting live locks", async () => {
+  const stateDir = mkStateDir();
+  const ledger = createLedger({ stateDir, lockOptions: { staleMs: 1000, retryMs: 15 } });
+  await ledger.ensureDirs();
+  try {
+    const deadPid = getDeadPid();
+    const jobId = "job_11112222333344445555666677778888";
+    const jobLockDir = path.join(stateDir, "jobs", `${jobId}.lock`);
+    fs.mkdirSync(jobLockDir, { recursive: true });
+    const staleJobOwner = path.join(jobLockDir, "owner-stalejob1");
+    fs.writeFileSync(staleJobOwner, `${JSON.stringify({ pid: deadPid, host: os.hostname() })}\n`, "utf8");
+    const oldTime = new Date(Date.now() - 60_000);
+    fs.utimesSync(staleJobOwner, oldTime, oldTime);
+
+    await ledger.createJob({
+      jobId,
+      target: "research",
+      prompt: "stale job lock test",
+      tokenHash: sha256hex("tok-1"),
+      deadlineAt: Date.now() + 60_000,
+      requestId: "req-stale-job-0001",
+    });
+    assert.equal((await ledger.getJob(jobId))?.status, "submitted");
+
+    const orphanLockDir = path.join(stateDir, "archive", ".orphan.lock");
+    fs.mkdirSync(orphanLockDir, { recursive: true });
+    const staleOrphanOwner = path.join(orphanLockDir, "owner-staleorphan1");
+    fs.writeFileSync(staleOrphanOwner, `${JSON.stringify({ pid: deadPid, host: os.hostname() })}\n`, "utf8");
+    fs.utimesSync(staleOrphanOwner, oldTime, oldTime);
+
+    const res = await ledger.submitAnswer({
+      jobId: "job_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      providedTokenHash: sha256hex("nope"),
+      body: "orphan after stale lock",
+      mode: "success",
+    });
+    assert.equal(res.disposition, "missing");
+    assert.equal(res.orphanArchived, true);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+// ---------- P2: detectFraming() split at byte 14 / whitespace / Content-Type ----------
+
+test("mcp-stdio: detectFraming handles Content-Length split at exact byte 14, spaces before colon, and leading Content-Type", async () => {
+  const runSplitCase = async (chunks) => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let outText = "";
+    output.on("data", (d) => { outText += d.toString("utf8"); });
+    let parseErrors = 0;
+
+    const stdio = serveStdio({
+      input,
+      output,
+      onParseError: () => { parseErrors += 1; },
+      handleRequest: async (msg) => {
+        if (msg.method === "ping") return { pong: true };
+        return undefined;
+      },
+    });
+
+    for (const chunk of chunks) {
+      input.write(chunk);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    input.end();
+    await stdio.done;
+    return { outText, parseErrors };
+  };
+
+  const pingBody = JSON.stringify({ jsonrpc: "2.0", id: 7, method: "ping" });
+  const pingLen = Buffer.byteLength(pingBody, "utf8");
+
+  // Case 1: Split right after exact 14-byte "Content-Length"
+  const c1 = await runSplitCase(["Content-Length", `: ${pingLen}\r\n\r\n${pingBody}`]);
+  assert.equal(c1.parseErrors, 0, `byte-14 split caused parse error: ${c1.outText}`);
+  assert.match(c1.outText, /^Content-Length: \d+\r\n\r\n/);
+  assert.ok(c1.outText.includes('"pong":true'));
+
+  // Case 2: Split after "Content-Length   " (optional horizontal whitespace before ':')
+  const c2 = await runSplitCase(["Content-Length   ", `: ${pingLen}\r\n\r\n${pingBody}`]);
+  assert.equal(c2.parseErrors, 0, `whitespace-before-colon split caused parse error: ${c2.outText}`);
+  assert.match(c2.outText, /^Content-Length: \d+\r\n\r\n/);
+  assert.ok(c2.outText.includes('"pong":true'));
+
+  // Case 3: Leading Content-Type header split at byte 12 before Content-Length
+  const c3 = await runSplitCase([
+    "Content-Type",
+    `: application/vscode-jsonrpc; charset=utf-8\r\nContent-Length: ${pingLen}\r\n\r\n${pingBody}`,
+  ]);
+  assert.equal(c3.parseErrors, 0, `Content-Type header caused parse error: ${c3.outText}`);
+  assert.match(c3.outText, /^Content-Length: \d+\r\n\r\n/);
+  assert.ok(c3.outText.includes('"pong":true'));
+
+  // Case 4: Malformed "Content-Length\n" (no colon) still reports -32700 parse error
+  const c4 = await runSplitCase(["Content-Length\n"]);
+  assert.equal(c4.parseErrors, 1);
+  assert.ok(c4.outText.includes("-32700"));
+});
+
+// ---------- P2: in-flight wait() aborts immediately on stdin EOF & notifications/cancelled ----------
+
+test("wait: aborts immediately on stdin EOF without lingering for the full wait budget", async () => {
+  const fake = await startFakeWebhook();
+  const stateDir = mkStateDir();
+  const env = buildServerEnv({ harnessUrl: fake.url, stateDir });
+  try {
+    const child = spawn(process.execPath, [SERVER_ENTRY], { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => { stdout += d.toString("utf8"); });
+    child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+
+    const waitForLine = (pred) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`timed out waiting for stdout line; got: ${stdout}`)), 5000);
+      const check = () => {
+        for (const line of stdout.split("\n")) {
+          if (!line.trim()) continue;
+          try {
+            const msg = JSON.parse(line);
+            if (pred(msg)) {
+              clearTimeout(timer);
+              child.stdout.off("data", check);
+              resolve(msg);
+              return;
+            }
+          } catch { /* partial */ }
+        }
+      };
+      child.stdout.on("data", check);
+      check();
+    });
+
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "wait-eof", version: "1" } } })}\n`);
+    await waitForLine((m) => m.id === 1);
+
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "delegate", arguments: { requestId: "req-wait-eof-0001", target: "research", prompt: "stay pending" } } })}\n`);
+    const delRes = await waitForLine((m) => m.id === 2);
+    const { jobId } = JSON.parse(delRes.result.content[0].text);
+
+    // Start a 15-minute wait, then close stdin shortly after.
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "wait", arguments: { jobId, timeoutMs: 900000 } } })}\n`);
+    await new Promise((r) => setTimeout(r, 100));
+
+    const t0 = Date.now();
+    child.stdin.end();
+    const code = await new Promise((resolve) => child.on("close", resolve));
+    const elapsed = Date.now() - t0;
+
+    assert.equal(code, 0, `expected clean exit 0 on stdin EOF, got ${code}; stderr=${stderr}`);
+    assert.ok(elapsed < 2000, `in-flight wait must exit immediately on stdin EOF (took ${elapsed}ms)`);
+  } finally {
+    await fake.close();
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("wait: aborts immediately on notifications/cancelled while keeping session responsive", async () => {
+  const fake = await startFakeWebhook();
+  const stateDir = mkStateDir();
+  const env = buildServerEnv({ harnessUrl: fake.url, stateDir });
+  try {
+    const child = spawn(process.execPath, [SERVER_ENTRY], { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    child.stdout.on("data", (d) => { stdout += d.toString("utf8"); });
+
+    const waitForLine = (pred) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`timed out waiting for stdout line; got: ${stdout}`)), 5000);
+      const check = () => {
+        for (const line of stdout.split("\n")) {
+          if (!line.trim()) continue;
+          try {
+            const msg = JSON.parse(line);
+            if (pred(msg)) {
+              clearTimeout(timer);
+              child.stdout.off("data", check);
+              resolve(msg);
+              return;
+            }
+          } catch { /* partial */ }
+        }
+      };
+      child.stdout.on("data", check);
+      check();
+    });
+
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "wait-cancel", version: "1" } } })}\n`);
+    await waitForLine((m) => m.id === 1);
+
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "delegate", arguments: { requestId: "req-wait-cancel-01", target: "research", prompt: "cancel me" } } })}\n`);
+    const delRes = await waitForLine((m) => m.id === 2);
+    const { jobId } = JSON.parse(delRes.result.content[0].text);
+
+    // Start a 15-minute wait (id=77), then cancel it with notifications/cancelled.
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 77, method: "tools/call", params: { name: "wait", arguments: { jobId, timeoutMs: 900000 } } })}\n`);
+    await new Promise((r) => setTimeout(r, 100));
+
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 77, reason: "caller cancelled" } })}\n`);
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 78, method: "ping" })}\n`);
+
+    const pingRes = await waitForLine((m) => m.id === 78);
+    assert.deepEqual(pingRes.result, {});
+
+    const t0 = Date.now();
+    child.stdin.end();
+    const code = await new Promise((resolve) => child.on("close", resolve));
+    const elapsed = Date.now() - t0;
+
+    assert.equal(code, 0);
+    assert.ok(elapsed < 2000, `server must exit immediately after cancelled wait (took ${elapsed}ms)`);
+    const lines = stdout.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    assert.equal(lines.find((m) => m.id === 77), undefined, "cancelled request must not emit a response");
+  } finally {
+    await fake.close();
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("bridge.callTool('wait', ..., { signal }): rejects immediately with code=cancelled on AbortSignal", async () => {
+  const stateDir = mkStateDir();
+  const cfg = loadConfig({
+    GROKBOT_BRIDGE_TEST_MODE: "1",
+    GROKBOT_BRIDGE_TEST_HARNESS_URL: "http://127.0.0.1:18080/hooks/test",
+    GROKBOT_BRIDGE_TEST_KEY: "test-key-waitabort01",
+    GROKBOT_BRIDGE_STATE_DIR: stateDir,
+  });
+  try {
+    const ledger = createLedger({ stateDir, redact: (t) => redact(t, cfg) });
+    await ledger.ensureDirs();
+    const bridge = createBridge({
+      config: cfg,
+      ledger,
+      fetchImpl: async () => new Response('{"success":true}', { status: 200 }),
+    });
+    const job = await bridge.callTool("delegate", {
+      requestId: "req-wait-signal-01",
+      target: "research",
+      prompt: "abort directly",
+    });
+
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 60);
+    const t0 = Date.now();
+    await assert.rejects(
+      () => bridge.callTool("wait", { jobId: job.jobId, timeoutMs: 900000 }, { signal: ac.signal }),
+      (err) => err?.code === "cancelled",
+    );
+    assert.ok(Date.now() - t0 < 1000, "wait must abort promptly when signal fires");
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+// ---------- Round 2 P1: PID liveness + lock fencing + exclusive answers ----------
+
+test("withDirLock: never steals a stale-mtime lock owned by a still-alive PID, but reclaims a dead PID", async () => {
+  const stateDir = mkStateDir();
+  const lockDir = path.join(stateDir, "live-pid.lock");
+  try {
+    fs.mkdirSync(lockDir, { recursive: true });
+    const aliveOwner = path.join(lockDir, "owner-alive0001");
+    fs.writeFileSync(
+      aliveOwner,
+      `${JSON.stringify({ pid: process.pid, host: os.hostname(), gen: "alive0001", acquiredAt: Date.now() - 60_000 })}\n`,
+      "utf8",
+    );
+    const oldTime = new Date(Date.now() - 60_000);
+    fs.utimesSync(aliveOwner, oldTime, oldTime);
+    fs.utimesSync(lockDir, oldTime, oldTime);
+
+    // Must refuse to steal the lock while process.pid is alive.
+    await assert.rejects(
+      () => withDirLock(lockDir, async () => {}, { staleMs: 100, retryMs: 15, waitMs: 220 }),
+      (err) => err?.code === "lock_timeout",
+    );
+    assert.equal(fs.existsSync(aliveOwner), true, "alive holder's owner file must remain untouched");
+
+    // Once the owner belongs to a genuinely dead PID and mtime is stale, reclaim succeeds cleanly.
+    const deadPid = getDeadPid();
+    fs.writeFileSync(
+      aliveOwner,
+      `${JSON.stringify({ pid: deadPid, host: os.hostname(), gen: "alive0001", acquiredAt: Date.now() - 60_000 })}\n`,
+      "utf8",
+    );
+    fs.utimesSync(aliveOwner, oldTime, oldTime);
+
+    let entered = false;
+    await withDirLock(lockDir, async (lock) => {
+      entered = true;
+      assert.equal(lock.isHeld(), true);
+      // Verify fencing: if our owner file is externally removed, assertHeld() fails closed.
+      fs.unlinkSync(lock.ownerPath);
+      assert.equal(lock.isHeld(), false);
+      assert.throws(() => lock.assertHeld(), (err) => err?.code === "lock_lost");
+    }, { staleMs: 100, retryMs: 15, waitMs: 2000 });
+    assert.equal(entered, true);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("answers/<jobId>.txt is first-write-wins at OS level and cannot be overwritten even if job state is rewound", async () => {
+  const stateDir = mkStateDir();
+  const ledger = createLedger({ stateDir });
+  await ledger.ensureDirs();
+  try {
+    const jobId = "job_22223333444455556666777788889999";
+    const tokenHash = sha256hex("tok-first-wins");
+    await ledger.createJob({
+      jobId,
+      target: "research",
+      prompt: "first answer wins",
+      tokenHash,
+      deadlineAt: Date.now() + 60_000,
+      requestId: "req-first-wins-0001",
+    });
+    await ledger.settleSubmission(jobId, { outcome: "accepted", status: 200 });
+
+    const first = await ledger.submitAnswer({ jobId, providedTokenHash: tokenHash, body: "FIRST_ANSWER_CANONICAL", mode: "success" });
+    assert.equal(first.disposition, "accepted");
+
+    // Even if a stale snapshot somehow rewound jobs/<jobId>.json back to waiting,
+    // exclusive answer creation prevents overwriting answers/<jobId>.txt.
+    const jobFile = path.join(stateDir, "jobs", `${jobId}.json`);
+    const rewound = JSON.parse(fs.readFileSync(jobFile, "utf8"));
+    rewound.status = "waiting";
+    delete rewound.finishedAt;
+    fs.writeFileSync(jobFile, JSON.stringify(rewound, null, 2), "utf8");
+
+    const second = await ledger.submitAnswer({ jobId, providedTokenHash: tokenHash, body: "SECOND_OVERWRITE_ATTEMPT", mode: "success" });
+    assert.equal(second.disposition, "late");
+    assert.equal(await ledger.readAnswer(jobId), "FIRST_ANSWER_CANONICAL", "existing answer file must never be overwritten");
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+// ---------- Round 2 P2: settleSubmission folds already-expired jobs to timed_out ----------
+
+test("settleSubmission: folds an already-expired job directly to timed_out on accepted/uncertain, keeps rejected as failed", async () => {
+  const stateDir = mkStateDir();
+  const ledger = createLedger({ stateDir });
+  await ledger.ensureDirs();
+  try {
+    const pastDeadline = Date.now() - 1000;
+
+    const jobAccepted = "job_33334444555566667777888899990001";
+    await ledger.createJob({
+      jobId: jobAccepted,
+      target: "research",
+      prompt: "expired before 200",
+      tokenHash: sha256hex("t1"),
+      deadlineAt: pastDeadline,
+      requestId: "req-exp-settle-001",
+    });
+    const settled1 = await ledger.settleSubmission(jobAccepted, { outcome: "accepted", status: 200 });
+    assert.equal(settled1.status, "timed_out");
+    assert.equal(typeof settled1.finishedAt, "number");
+    assert.deepEqual(settled1.history.map((h) => h.event), ["created", "submit_accepted", "deadline_passed"]);
+
+    const jobUncertain = "job_33334444555566667777888899990002";
+    await ledger.createJob({
+      jobId: jobUncertain,
+      target: "research",
+      prompt: "expired before 500",
+      tokenHash: sha256hex("t2"),
+      deadlineAt: pastDeadline,
+      requestId: "req-exp-settle-002",
+    });
+    const settled2 = await ledger.settleSubmission(jobUncertain, { outcome: "uncertain", status: 500 });
+    assert.equal(settled2.status, "timed_out");
+    assert.equal(typeof settled2.finishedAt, "number");
+
+    const jobRejected = "job_33334444555566667777888899990003";
+    await ledger.createJob({
+      jobId: jobRejected,
+      target: "research",
+      prompt: "expired before 400",
+      tokenHash: sha256hex("t3"),
+      deadlineAt: pastDeadline,
+      requestId: "req-exp-settle-003",
+    });
+    const settled3 = await ledger.settleSubmission(jobRejected, { outcome: "rejected", status: 400 });
+    assert.equal(settled3.status, "failed");
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+// ---------- Round 2 P2: delegate() honors MCP cancellation / AbortSignal ----------
+
+test("delegate: honors AbortSignal before POST (zero side effects) and mid-POST (settles as unknown)", async () => {
+  const stateDir = mkStateDir();
+  const cfg = loadConfig({
+    GROKBOT_BRIDGE_TEST_MODE: "1",
+    GROKBOT_BRIDGE_TEST_HARNESS_URL: "http://127.0.0.1:18080/hooks/test",
+    GROKBOT_BRIDGE_TEST_KEY: "test-key-delcancel01",
+    GROKBOT_BRIDGE_STATE_DIR: stateDir,
+  });
+  try {
+    const ledger = createLedger({ stateDir, redact: (t) => redact(t, cfg) });
+    await ledger.ensureDirs();
+
+    let postCount = 0;
+    const midAbort = new AbortController();
+    let t0;
+    const bridge = createBridge({
+      config: cfg,
+      ledger,
+      fetchImpl: async (_url, init) => {
+        postCount += 1;
+        return new Promise((_resolve, reject) => {
+          init.signal.addEventListener("abort", () => {
+            const e = new Error("aborted");
+            e.name = "AbortError";
+            reject(e);
+          }, { once: true });
+          t0 = Date.now();
+          midAbort.abort();
+        });
+      },
+    });
+
+    // 1. Pre-aborted signal: must reject with code=cancelled and make zero POSTs.
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await assert.rejects(
+      () => bridge.callTool("delegate", {
+        requestId: "req-del-preabort-01",
+        target: "research",
+        prompt: "never send",
+      }, { signal: preAborted.signal }),
+      (err) => err?.code === "cancelled",
+    );
+    assert.equal(postCount, 0, "pre-cancelled delegate must never POST");
+    assert.equal(await ledger.readRequestRaw("req-del-preabort-01"), null, "pre-cancelled delegate must leave no request record");
+
+    // 2. Mid-POST abort: fetch aborts promptly and job settles to unknown on disk.
+    let caught = null;
+    try {
+      await bridge.callTool("delegate", {
+        requestId: "req-del-midabort-01",
+        target: "research",
+        prompt: "cancel mid-flight",
+      }, { signal: midAbort.signal });
+      assert.fail("expected mid-POST cancel to reject");
+    } catch (err) {
+      caught = err;
+    }
+    assert.equal(caught?.code, "cancelled");
+    assert.ok(Date.now() - t0 < 2000, "mid-POST cancellation must abort fetch promptly");
+    assert.equal(postCount, 1);
+    const rec = await ledger.readRequestRaw("req-del-midabort-01");
+    assert.ok(rec?.jobId);
+    const job = await ledger.getJob(rec.jobId);
+    assert.equal(job.status, "unknown", "mid-POST cancelled job must settle to unknown");
+    assert.match(job.submitAmbiguity ?? "", /cancelled/i);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("delegate: MCP notifications/cancelled aborts hanging POST promptly and settles job as unknown", async () => {
+  const fake = await startFakeWebhook();
+  fake.state.mode = "slow";
+  const stateDir = mkStateDir();
+  const env = buildServerEnv({ harnessUrl: fake.url, stateDir });
+  try {
+    const child = spawn(process.execPath, [SERVER_ENTRY], { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    child.stdout.on("data", (d) => { stdout += d.toString("utf8"); });
+
+    const waitForLine = (pred) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`timed out waiting for stdout line; got: ${stdout}`)), 5000);
+      const check = () => {
+        for (const line of stdout.split("\n")) {
+          if (!line.trim()) continue;
+          try {
+            const msg = JSON.parse(line);
+            if (pred(msg)) {
+              clearTimeout(timer);
+              child.stdout.off("data", check);
+              resolve(msg);
+              return;
+            }
+          } catch { /* partial */ }
+        }
+      };
+      child.stdout.on("data", check);
+      check();
+    });
+
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "del-cancel", version: "1" } } })}\n`);
+    await waitForLine((m) => m.id === 1);
+
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 88, method: "tools/call", params: { name: "delegate", arguments: { requestId: "req-mcp-delcancel-1", target: "research", prompt: "hanging post" } } })}\n`);
+    const post = await fake.waitFor((r) => r.body?.prompt === "hanging post", 5000);
+
+    const t0 = Date.now();
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 88, reason: "user aborted" } })}\n`);
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 89, method: "ping" })}\n`);
+    const pingRes = await waitForLine((m) => m.id === 89);
+    assert.deepEqual(pingRes.result, {});
+
+    child.stdin.end();
+    const code = await new Promise((resolve) => child.on("close", resolve));
+    const elapsed = Date.now() - t0;
+
+    assert.equal(code, 0);
+    assert.ok(elapsed < 3000, `cancelled delegate must abort promptly instead of waiting 20s timeout (took ${elapsed}ms)`);
+    const lines = stdout.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    assert.equal(lines.find((m) => m.id === 88), undefined, "cancelled delegate must not emit a response");
+
+    const jobOnDisk = JSON.parse(fs.readFileSync(path.join(stateDir, "jobs", `${post.body.jobId}.json`), "utf8"));
+    assert.equal(jobOnDisk.status, "unknown");
+    assert.match(jobOnDisk.submitAmbiguity ?? "", /cancelled/i);
+  } finally {
+    await fake.close();
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+// ---------- Round 3 P1: half-committed answer crash reconciliation ----------
+
+function writeHalfCommittedAnswer(stateDir, jobId, body, mode = "success") {
+  const bytes = Buffer.byteLength(body, "utf8");
+  fs.writeFileSync(
+    path.join(stateDir, "answers", `${jobId}.commit.json`),
+    `${JSON.stringify({ jobId, mode, sha256: sha256hex(body), bytes, at: Date.now() }, null, 2)}\n`,
+    "utf8",
+  );
+  fs.writeFileSync(path.join(stateDir, "answers", `${jobId}.txt`), body, "utf8");
+}
+
+test("half-committed answers/<jobId>.txt reconciles on retry and on sweepDeadline without losing the result", async () => {
+  const stateDir = mkStateDir();
+  const cfg = loadConfig({
+    GROKBOT_BRIDGE_TEST_MODE: "1",
+    GROKBOT_BRIDGE_TEST_HARNESS_URL: "http://127.0.0.1:18080/hooks/test",
+    GROKBOT_BRIDGE_TEST_KEY: "test-key-reconcile01",
+    GROKBOT_BRIDGE_STATE_DIR: stateDir,
+  });
+  const ledger = createLedger({ stateDir, redact: (t) => redact(t, cfg) });
+  await ledger.ensureDirs();
+  const bridge = createBridge({ config: cfg, ledger });
+  try {
+    // Subcase A: crash right after answers/<jobId>.commit.json + .txt are written while jobs/<jobId>.json is still waiting;
+    // retrying submitAnswer with the same body & mode reconciles to completed (not late).
+    const jobA = "job_44445555666677778888999900001111";
+    const tokenHashA = sha256hex("tok-reconcile-a");
+    const bodyA = "reconciled canonical answer A";
+    await ledger.createJob({
+      jobId: jobA,
+      target: "research",
+      prompt: "half-commit retry",
+      tokenHash: tokenHashA,
+      deadlineAt: Date.now() + 60_000,
+      requestId: "req-halfcommit-a01",
+    });
+    await ledger.settleSubmission(jobA, { outcome: "accepted", status: 200 });
+    writeHalfCommittedAnswer(stateDir, jobA, bodyA, "success");
+
+    const retryA = await ledger.submitAnswer({
+      jobId: jobA,
+      providedTokenHash: tokenHashA,
+      body: bodyA,
+      mode: "success",
+    });
+    assert.equal(retryA.disposition, "accepted", "retrying an already-committed answer must reconcile as accepted, not late");
+    assert.equal(retryA.job.status, "completed");
+    assert.equal(retryA.job.answerBytes, Buffer.byteLength(bodyA, "utf8"));
+    assert.equal(await ledger.readAnswer(jobA), bodyA);
+
+    // Subcase B: crash after answers/<jobId>.commit.json + .txt are written, then deadline passes before anyone reads;
+    // getJob()/sweepDeadline() must reconcile to completed (NOT timed_out) and result() returns the answer.
+    const jobB = "job_44445555666677778888999900002222";
+    const bodyB = "reconciled canonical answer B";
+    await ledger.createJob({
+      jobId: jobB,
+      target: "research",
+      prompt: "half-commit deadline sweep",
+      tokenHash: sha256hex("tok-reconcile-b"),
+      deadlineAt: Date.now() - 1000,
+      requestId: "req-halfcommit-b01",
+    });
+    writeHalfCommittedAnswer(stateDir, jobB, bodyB, "success");
+
+    const reconciledB = await ledger.getJob(jobB);
+    assert.equal(reconciledB.status, "completed", "sweepDeadline must reconcile an existing committed answer to completed, not timed_out");
+    assert.equal(reconciledB.answerBytes, Buffer.byteLength(bodyB, "utf8"));
+    const resultB = await bridge.callTool("result", { jobId: jobB });
+    assert.equal(resultB.status, "completed");
+    assert.equal(resultB.content, bodyB);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+// ---------- Round 4 P1: half-committed --failure answers & missing metadata ----------
+
+test("half-committed --failure answer always reconciles to failed across status/wait/result, settle, invalid-token, and conflicting retries", async () => {
+  const stateDir = mkStateDir();
+  const cfg = loadConfig({
+    GROKBOT_BRIDGE_TEST_MODE: "1",
+    GROKBOT_BRIDGE_TEST_HARNESS_URL: "http://127.0.0.1:18080/hooks/test",
+    GROKBOT_BRIDGE_TEST_KEY: "test-key-failrecon01",
+    GROKBOT_BRIDGE_STATE_DIR: stateDir,
+  });
+  const ledger = createLedger({ stateDir, redact: (t) => redact(t, cfg) });
+  await ledger.ensureDirs();
+  const bridge = createBridge({ config: cfg, ledger });
+  try {
+    const failureBody = "routine failed: upstream dependency unavailable";
+
+    // 1. status / wait / result recovery via sweepDeadline
+    const job1 = "job_66667777888899990000111122220001";
+    await ledger.createJob({
+      jobId: job1,
+      target: "research",
+      prompt: "fail sweep",
+      tokenHash: sha256hex("tok-f1"),
+      deadlineAt: Date.now() + 60_000,
+      requestId: "req-fail-recon-001",
+    });
+    await ledger.settleSubmission(job1, { outcome: "accepted", status: 200 });
+    writeHalfCommittedAnswer(stateDir, job1, failureBody, "failure");
+
+    const s1 = await bridge.callTool("status", { jobId: job1 });
+    assert.equal(s1.status, "failed", "half-committed --failure must reconcile to failed, never completed");
+    const w1 = await bridge.callTool("wait", { jobId: job1, timeoutMs: 1000 });
+    assert.equal(w1.status, "failed");
+    assert.equal(w1.terminal, true);
+    const r1 = await bridge.callTool("result", { jobId: job1 });
+    assert.equal(r1.status, "failed");
+    assert.equal(r1.content, failureBody);
+
+    // 2. settleSubmission recovery
+    const job2 = "job_66667777888899990000111122220002";
+    await ledger.createJob({
+      jobId: job2,
+      target: "research",
+      prompt: "fail settle",
+      tokenHash: sha256hex("tok-f2"),
+      deadlineAt: Date.now() + 60_000,
+      requestId: "req-fail-recon-002",
+    });
+    writeHalfCommittedAnswer(stateDir, job2, failureBody, "failure");
+    const settled2 = await ledger.settleSubmission(job2, { outcome: "accepted", status: 200 });
+    assert.equal(settled2.status, "failed", "settleSubmission must reconcile half-committed --failure to failed");
+
+    // 3. Invalid-token probe recovery
+    const job3 = "job_66667777888899990000111122220003";
+    await ledger.createJob({
+      jobId: job3,
+      target: "research",
+      prompt: "fail invalid token",
+      tokenHash: sha256hex("tok-f3"),
+      deadlineAt: Date.now() + 60_000,
+      requestId: "req-fail-recon-003",
+    });
+    await ledger.settleSubmission(job3, { outcome: "accepted", status: 200 });
+    writeHalfCommittedAnswer(stateDir, job3, failureBody, "failure");
+    const invalid3 = await ledger.submitAnswer({
+      jobId: job3,
+      providedTokenHash: sha256hex("wrong-token"),
+      body: "forged",
+      mode: "success",
+    });
+    assert.equal(invalid3.disposition, "invalid");
+    assert.equal(invalid3.job.status, "failed", "invalid-token probe must reconcile half-committed --failure to failed");
+
+    // 4. Conflicting-body retry recovery
+    const job4 = "job_66667777888899990000111122220004";
+    const tok4 = sha256hex("tok-f4");
+    await ledger.createJob({
+      jobId: job4,
+      target: "research",
+      prompt: "fail conflicting body",
+      tokenHash: tok4,
+      deadlineAt: Date.now() + 60_000,
+      requestId: "req-fail-recon-004",
+    });
+    await ledger.settleSubmission(job4, { outcome: "accepted", status: 200 });
+    writeHalfCommittedAnswer(stateDir, job4, failureBody, "failure");
+    const conflict4 = await ledger.submitAnswer({
+      jobId: job4,
+      providedTokenHash: tok4,
+      body: "different success body",
+      mode: "success",
+    });
+    assert.equal(conflict4.disposition, "late");
+    assert.equal(conflict4.job.status, "failed", "conflicting retry must reconcile half-committed --failure to failed");
+    assert.equal(await ledger.readAnswer(job4), failureBody);
+
+    // 5. Same body but conflicting mode (committed failure, retried as success)
+    const job5 = "job_66667777888899990000111122220005";
+    const tok5 = sha256hex("tok-f5");
+    await ledger.createJob({
+      jobId: job5,
+      target: "research",
+      prompt: "fail mode conflict",
+      tokenHash: tok5,
+      deadlineAt: Date.now() + 60_000,
+      requestId: "req-fail-recon-005",
+    });
+    await ledger.settleSubmission(job5, { outcome: "accepted", status: 200 });
+    writeHalfCommittedAnswer(stateDir, job5, failureBody, "failure");
+    const modeConflict5 = await ledger.submitAnswer({
+      jobId: job5,
+      providedTokenHash: tok5,
+      body: failureBody,
+      mode: "success",
+    });
+    assert.equal(modeConflict5.disposition, "late", "mode mismatch on retry must not be accepted as completed");
+    assert.equal(modeConflict5.job.status, "failed");
+
+    // 6. Exact matching --failure retry reconciles as accepted + failed
+    const job6 = "job_66667777888899990000111122220006";
+    const tok6 = sha256hex("tok-f6");
+    await ledger.createJob({
+      jobId: job6,
+      target: "research",
+      prompt: "fail matching retry",
+      tokenHash: tok6,
+      deadlineAt: Date.now() + 60_000,
+      requestId: "req-fail-recon-006",
+    });
+    await ledger.settleSubmission(job6, { outcome: "accepted", status: 200 });
+    writeHalfCommittedAnswer(stateDir, job6, failureBody, "failure");
+    const retry6 = await ledger.submitAnswer({
+      jobId: job6,
+      providedTokenHash: tok6,
+      body: failureBody,
+      mode: "failure",
+    });
+    assert.equal(retry6.disposition, "accepted");
+    assert.equal(retry6.job.status, "failed");
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("half-committed answer with missing or mismatched commit metadata fails conservatively instead of marking completed", async () => {
+  const stateDir = mkStateDir();
+  const ledger = createLedger({ stateDir });
+  await ledger.ensureDirs();
+  const bridge = createBridge({ config: loadConfig({ GROKBOT_BRIDGE_STATE_DIR: stateDir }), ledger });
+  try {
+    // Missing .commit.json (legacy/corrupt half-commit)
+    const jobMissing = "job_77778888999900001111222233330001";
+    await ledger.createJob({
+      jobId: jobMissing,
+      target: "research",
+      prompt: "missing meta",
+      tokenHash: sha256hex("tok-m1"),
+      deadlineAt: Date.now() + 60_000,
+      requestId: "req-missing-meta-01",
+    });
+    await ledger.settleSubmission(jobMissing, { outcome: "accepted", status: 200 });
+    fs.writeFileSync(path.join(stateDir, "answers", `${jobMissing}.txt`), "orphan text without commit sidecar", "utf8");
+
+    const j1 = await ledger.getJob(jobMissing);
+    assert.equal(j1.status, "failed", "missing commit metadata must fail conservatively, never default to completed");
+    assert.match(j1.error ?? "", /commit metadata/i);
+    assert.equal((await bridge.callTool("result", { jobId: jobMissing })).content, undefined);
+
+    // Mismatched sha256 in .commit.json
+    const jobMismatch = "job_77778888999900001111222233330002";
+    const tokM2 = sha256hex("tok-m2");
+    await ledger.createJob({
+      jobId: jobMismatch,
+      target: "research",
+      prompt: "mismatched meta",
+      tokenHash: tokM2,
+      deadlineAt: Date.now() + 60_000,
+      requestId: "req-mismatch-meta-2",
+    });
+    await ledger.settleSubmission(jobMismatch, { outcome: "accepted", status: 200 });
+    fs.writeFileSync(
+      path.join(stateDir, "answers", `${jobMismatch}.commit.json`),
+      `${JSON.stringify({ jobId: jobMismatch, mode: "success", sha256: "0".repeat(64), bytes: 4, at: Date.now() })}\n`,
+      "utf8",
+    );
+    fs.writeFileSync(path.join(stateDir, "answers", `${jobMismatch}.txt`), "body", "utf8");
+
+    const resM2 = await ledger.submitAnswer({
+      jobId: jobMismatch,
+      providedTokenHash: tokM2,
+      body: "body",
+      mode: "success",
+    });
+    assert.equal(resM2.disposition, "late");
+    assert.equal(resM2.job.status, "failed", "mismatched commit digest must fail conservatively, never mark completed");
+    assert.match(resM2.job.error ?? "", /commit metadata/i);
+    assert.equal((await bridge.callTool("result", { jobId: jobMismatch })).content, undefined);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+// ---------- Round 3 P2: SUBMIT_INTERRUPTED_MS uses immutable createdAt ----------
+
+test("sweepDeadline: invalid answer attempts cannot postpone submitted -> unknown transition", async () => {
+  const stateDir = mkStateDir();
+  const ledger = createLedger({ stateDir });
+  await ledger.ensureDirs();
+  try {
+    const jobId = "job_55556666777788889999000011112222";
+    await ledger.createJob({
+      jobId,
+      target: "research",
+      prompt: "interrupted submit",
+      tokenHash: sha256hex("real-tok"),
+      deadlineAt: Date.now() + 300_000,
+      requestId: "req-interrupted-01",
+    });
+
+    // Backdate createdAt > 30s ago (simulating a crashed submit), then fire an
+    // invalid answer attempt which updates job.updatedAt to Date.now().
+    const jobFile = path.join(stateDir, "jobs", `${jobId}.json`);
+    const raw = JSON.parse(fs.readFileSync(jobFile, "utf8"));
+    raw.createdAt = Date.now() - 45_000;
+    fs.writeFileSync(jobFile, JSON.stringify(raw, null, 2), "utf8");
+
+    const bad = await ledger.submitAnswer({
+      jobId,
+      providedTokenHash: sha256hex("wrong-tok"),
+      body: "forged",
+      mode: "success",
+    });
+    assert.equal(bad.disposition, "invalid");
+    assert.equal(bad.job.status, "submitted");
+
+    const swept = await ledger.getJob(jobId);
+    assert.equal(swept.status, "unknown", "immutable createdAt > 30s must transition submitted -> unknown even after fresh updatedAt");
+    assert.match(swept.submitAmbiguity ?? "", /interrupted/i);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+// ---------- Round 3 P2: non-default state-dir propagation in setup-template ----------
+
+test("setup-template: embeds quoted --state-dir when configured via option, CLI flag, or GROKBOT_BRIDGE_STATE_DIR", async () => {
+  const tpl = renderSetupTemplate({
+    answerCliPath: "/tmp/answer.js",
+    stateDir: "/tmp/o'neil/state",
+  });
+  assert.ok(tpl.includes("| node '/tmp/answer.js' --state-dir '/tmp/o''neil/state'"), "PowerShell line must include quoted --state-dir");
+  assert.ok(tpl.includes("node '/tmp/answer.js' --state-dir '/tmp/o'\\''neil/state' < '<PATH-TO-PRIVATE-FRAME>'"), "POSIX line must include quoted --state-dir");
+
+  const setupCli = path.join(path.dirname(ANSWER_CLI), "setup-template.js");
+  const customDir = "custom-grok-state-dir";
+  const absoluteDir = path.resolve(customDir);
+  const rEnv = await runCli(process.execPath, [setupCli], {
+    env: { ...process.env, GROKBOT_BRIDGE_STATE_DIR: customDir },
+  });
+  assert.equal(rEnv.code, 0, rEnv.stderr);
+  assert.ok(rEnv.stdout.includes(`--state-dir '${absoluteDir}'`), "setup-template CLI must propagate the absolute GROKBOT_BRIDGE_STATE_DIR");
+
+  const rFlag = await runCli(process.execPath, [setupCli, "--state-dir", customDir], {
+    env: { ...process.env, GROKBOT_BRIDGE_STATE_DIR: "" },
+  });
+  assert.equal(rFlag.code, 0, rFlag.stderr);
+  assert.ok(rFlag.stdout.includes(`--state-dir '${absoluteDir}'`), "setup-template CLI must resolve the --state-dir flag");
+});
+
+test("setup-template: rejects missing and blank state directories before printing a draft", async () => {
+  const setupCli = path.join(path.dirname(ANSWER_CLI), "setup-template.js");
+  for (const [args, envValue] of [[[], ""], [["--state-dir", ""], ""], [["--state-dir=  "], "configured-dir"], [[], "  "]]) {
+    const result = await runCli(process.execPath, [setupCli, ...args], {
+      env: { ...process.env, GROKBOT_BRIDGE_STATE_DIR: envValue },
+    });
+    assert.equal(result.code, 2, result.stderr);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /--state-dir.*GROKBOT_BRIDGE_STATE_DIR/);
+  }
+});
+
+test("MCP tools require a state directory explicitly assigned to the Bot", async () => {
+  const bridge = createBridge({ config: loadConfig({}), ledger: {} });
+  for (const name of ["delegate", "status", "wait", "result"]) {
+    await assert.rejects(bridge.callTool(name, {}), { code: "config_invalid", message: /GROKBOT_BRIDGE_STATE_DIR/ });
+  }
+});
+
+test("MCP initializes without a state directory when HOME cannot contain the default directory", async (t) => {
+  const dir = mkStateDir();
+  const unusableHome = path.join(dir, "not-a-directory");
+  fs.writeFileSync(unusableHome, "");
+  const env = buildServerEnv({ extra: { HOME: unusableHome, USERPROFILE: unusableHome } });
+  const client = new StdioMcpClient(process.execPath, [SERVER_ENTRY], { env });
+  t.after(async () => {
+    await client.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  });
+
+  await client.initialize();
+  assert.equal((await client.listTools()).tools.length, 4);
+  const result = await callErr(client, "status", {});
+  assert.equal(result.code, "config_invalid");
+  assert.match(result.error, /GROKBOT_BRIDGE_STATE_DIR/);
+});
+
+test("MCP reports an unusable configured state directory as a tool error", async (t) => {
+  const dir = mkStateDir();
+  const stateDir = path.join(dir, "not-a-directory");
+  fs.writeFileSync(stateDir, "");
+  const env = buildServerEnv({ stateDir });
+  const client = new StdioMcpClient(process.execPath, [SERVER_ENTRY], { env });
+  t.after(async () => {
+    await client.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  });
+
+  await client.initialize();
+  const result = await callErr(client, "status", {});
+  assert.equal(result.code, "state_dir_unavailable");
+  assert.match(result.error, /cannot initialize the state directory/);
+  assert.deepEqual(await client.request("ping"), {});
+});
+
+test("relative state paths give the answer CLI an absolute path across working directories", async () => {
+  const home = mkStateDir();
+  const stateDir = path.join(home, "bridge-state");
+  const routineDir = path.join(home, "routine");
+  fs.mkdirSync(routineDir);
+  const fake = await startFakeWebhook();
+  const relative = path.relative(process.cwd(), stateDir);
+  const env = buildServerEnv({ harnessUrl: fake.url, stateDir: relative });
+  const client = await startServer(env);
+  try {
+    const { view, post } = await delegateAndCapture(client, fake, {
+      requestId: "req-relative-state",
+      target: "research",
+      prompt: "resolve the state path",
+    });
+    assert.ok(view.answerCommand.includes(stateDir));
+    const r = await runCli(process.execPath, [ANSWER_CLI, "--state-dir", stateDir], {
+      cwd: routineDir,
+      input: `${view.jobId}\n${post.body.replyToken}\nanswer from another directory`,
+    });
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal((await callOk(client, "result", { jobId: view.jobId })).content, "answer from another directory");
+  } finally {
+    await client.close();
+    await fake.close();
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("a writer that loses its lock at answer publication cannot archive a late answer", async (t) => {
+  const stateDir = mkStateDir();
+  const ledger = createLedger({ stateDir });
+  await ledger.ensureDirs();
+  const jobId = "job_11112222333344445555666677778888";
+  const tokenHash = sha256hex("tok-publication-lock-loss");
+  await ledger.createJob({ jobId, target: "research", prompt: "race", tokenHash, deadlineAt: Date.now() + 60_000 });
+  await ledger.settleSubmission(jobId, { outcome: "accepted", status: 200 });
+
+  const answerFile = path.join(stateDir, "answers", `${jobId}.txt`);
+  const jobFile = path.join(stateDir, "jobs", `${jobId}.json`);
+  const lockDir = path.join(stateDir, "jobs", `${jobId}.lock`);
+  const archiveFile = path.join(stateDir, "archive", `${jobId}-late-1.txt`);
+  const link = fs.promises.link;
+  const race = t.mock.method(fs.promises, "link", async (from, to) => {
+    if (to === answerFile) {
+      const [owner] = fs.readdirSync(lockDir);
+      fs.unlinkSync(path.join(lockDir, owner));
+      fs.writeFileSync(answerFile, "winner");
+      const job = JSON.parse(fs.readFileSync(jobFile, "utf8"));
+      fs.writeFileSync(jobFile, JSON.stringify({ ...job, status: "completed", revision: job.revision + 1 }));
+      fs.writeFileSync(archiveFile, "existing archive");
+    }
+    return link(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(ledger.submitAnswer({ jobId, providedTokenHash: tokenHash, body: "loser" }), {
+      code: "lock_lost",
+    });
+    assert.equal(fs.readFileSync(archiveFile, "utf8"), "existing archive");
+    assert.equal(fs.readFileSync(answerFile, "utf8"), "winner");
+  } finally {
+    race.mock.restore();
+    syncBuiltinESMExports();
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("ledger refuses unsupported publication before use and leaves no partial answer", async (t) => {
+  const stateDir = mkStateDir();
+  const ledger = createLedger({ stateDir });
+  const link = fs.promises.link;
+  const rejectAnswerLinks = t.mock.method(fs.promises, "link", async (from, to) => {
+    if (path.dirname(to) === path.join(stateDir, "answers")) {
+      throw Object.assign(new Error("hard links unsupported"), { code: "ENOTSUP" });
+    }
+    return link(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(ledger.ensureDirs({ verifyPublication: true }), /atomic hard-link publication/);
+    assert.deepEqual(fs.readdirSync(path.join(stateDir, "requests")), []);
+    assert.deepEqual(fs.readdirSync(path.join(stateDir, "answers")), []);
+  } finally {
+    rejectAnswerLinks.mock.restore();
+    syncBuiltinESMExports();
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+// ---------- Round 4 P2: MCP initialize protocolVersion negotiation ----------
+
+test("mcp initialize negotiates supported protocolVersion instead of echoing arbitrary client versions", async () => {
+  const fake = await startFakeWebhook();
+  const stateDir = mkStateDir();
+  const env = buildServerEnv({ harnessUrl: fake.url, stateDir });
+  try {
+    const child = spawn(process.execPath, [SERVER_ENTRY], { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    child.stdout.on("data", (d) => { stdout += d.toString("utf8"); });
+
+    const requests = [
+      { id: 1, protocolVersion: "2024-11-05" },
+      { id: 2, protocolVersion: "2025-03-26" },
+      { id: 3, protocolVersion: "2025-06-18" },
+      { id: 4, protocolVersion: "2027-01-01" },
+      { id: 5, protocolVersion: "not-a-valid-version" },
+    ];
+    for (const r of requests) {
+      child.stdin.write(`${JSON.stringify({
+        jsonrpc: "2.0",
+        id: r.id,
+        method: "initialize",
+        params: { protocolVersion: r.protocolVersion, capabilities: {}, clientInfo: { name: "ver-test", version: "1" } },
+      })}\n`);
+    }
+    child.stdin.end();
+
+    const code = await new Promise((resolve) => child.on("close", resolve));
+    assert.equal(code, 0);
+    const msgs = stdout.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const byId = (id) => msgs.find((m) => m.id === id)?.result?.protocolVersion;
+
+    assert.equal(byId(1), "2024-11-05");
+    assert.equal(byId(2), "2025-03-26");
+    assert.equal(byId(3), "2025-06-18");
+    assert.equal(byId(4), "2025-06-18", "unsupported future protocolVersion must NOT be echoed verbatim");
+    assert.equal(byId(5), "2025-06-18", "junk protocolVersion must fall back to server's latest supported version");
+  } finally {
+    await fake.close();
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
