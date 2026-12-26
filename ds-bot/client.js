@@ -92305,6 +92305,9 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
   const MAX_BROWSER_RESTORE_BYTES = 25 * 1024 * 1024;
   const markDraft = (field, setter) => (value) => {
     draftVersionRef.current[field] = (draftVersionRef.current[field] ?? 0) + 1;
+    if (draftRef.current) {
+      draftRef.current = { ...draftRef.current, [field]: value };
+    }
     setter(value);
   };
   const applyStatus = (next, sentVersions = null, { preserveDraft = false } = {}) => {
@@ -92352,20 +92355,32 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
     ...d.s3SecretKey ? { s3SecretKey: d.s3SecretKey } : {},
     ...overrides
   });
-  const buildConfigPatch = (overrides = {}) => buildConfigPatchFrom(draftRef.current, overrides);
-  const saveConfigPatch = (patchOrOverrides) => {
+  const clearSavedCredentials = (patch, sentVersions) => {
+    if (patch.webdavPassword && (draftVersionRef.current.webdavPassword ?? 0) === (sentVersions.webdavPassword ?? 0)) {
+      if (draftRef.current) draftRef.current = { ...draftRef.current, webdavPassword: "" };
+      setWebdavPassword("");
+    }
+    if (patch.s3AccessKey && (draftVersionRef.current.s3AccessKey ?? 0) === (sentVersions.s3AccessKey ?? 0)) {
+      if (draftRef.current) draftRef.current = { ...draftRef.current, s3AccessKey: "" };
+      setS3AccessKey("");
+    }
+    if (patch.s3SecretKey && (draftVersionRef.current.s3SecretKey ?? 0) === (sentVersions.s3SecretKey ?? 0)) {
+      if (draftRef.current) draftRef.current = { ...draftRef.current, s3SecretKey: "" };
+      setS3SecretKey("");
+    }
+  };
+  const saveConfigPatch = (patchBuilder) => {
     setError("");
     setNotice("");
     const job = saveQueueRef.current.catch(() => {
     }).then(async () => {
       const sentVersions = { ...draftVersionRef.current };
-      const patch = typeof patchOrOverrides === "function" ? patchOrOverrides(draftRef.current) : patchOrOverrides;
+      const patch = typeof patchBuilder === "function" ? patchBuilder(draftRef.current) : patchBuilder;
+      if (!patch || Object.keys(patch).length === 0) return;
       try {
         const next = await call("backup-config", patch);
         applyStatus(next, sentVersions);
-        if (patch.webdavPassword && (draftVersionRef.current.webdavPassword ?? 0) === (sentVersions.webdavPassword ?? 0)) setWebdavPassword("");
-        if (patch.s3AccessKey && (draftVersionRef.current.s3AccessKey ?? 0) === (sentVersions.s3AccessKey ?? 0)) setS3AccessKey("");
-        if (patch.s3SecretKey && (draftVersionRef.current.s3SecretKey ?? 0) === (sentVersions.s3SecretKey ?? 0)) setS3SecretKey("");
+        clearSavedCredentials(patch, sentVersions);
         setNotice(t("Backup settings saved."));
       } catch (err) {
         setError(err?.message ?? String(err));
@@ -92374,9 +92389,9 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
     saveQueueRef.current = job;
     return job;
   };
-  const saveIfDirty = (draftValue, savedValue) => {
+  const saveIfDirty = (draftValue, savedValue, patchBuilder) => {
     if (String(draftValue ?? "").trim() === String(savedValue ?? "").trim()) return;
-    void saveConfigPatch((d) => buildConfigPatchFrom(d));
+    void saveConfigPatch(patchBuilder);
   };
   const onTestConnection = async () => {
     setError("");
@@ -92401,12 +92416,19 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
     try {
       await saveQueueRef.current.catch(() => {
       });
-      const latest = draftRef.current;
       const saveRun = saveQueueRef.current.catch(() => {
-      }).then(() => call("backup-config", buildConfigPatchFrom(latest)));
+      }).then(async () => {
+        const sentVersions = { ...draftVersionRef.current };
+        const latest2 = draftRef.current;
+        const patch = buildConfigPatchFrom(latest2);
+        const next = await call("backup-config", patch);
+        applyStatus(next, sentVersions);
+        clearSavedCredentials(patch, sentVersions);
+        return latest2;
+      });
       saveQueueRef.current = saveRun.catch(() => {
       });
-      await saveRun;
+      const latest = await saveRun;
       const result = await call("backup-now", {
         target: latest.target,
         ...latest.includeSecrets && latest.passphrase ? { passphrase: latest.passphrase } : {}
@@ -92560,7 +92582,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
           pick: (nextTarget) => {
             markDraft("target", setTarget)(nextTarget);
             setTestResult("");
-            void saveConfigPatch(buildConfigPatch({ target: nextTarget }));
+            void saveConfigPatch((d) => ({ target: d.target }));
           }
         })
       },
@@ -92575,7 +92597,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
           placeholder: "~/.ds-bot/bot/backups",
           "aria-label": t("Folder path"),
           onChange: (e) => markDraft("localDir", setLocalDir)(e.target.value),
-          onBlur: () => saveIfDirty(localDir, status?.config?.local?.dir)
+          onBlur: () => saveIfDirty(localDir, status?.config?.local?.dir, (d) => ({ local: { dir: d.localDir } }))
         })
       ) : null,
       target === "webdav" ? [
@@ -92590,7 +92612,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
             placeholder: "https://dav.example.com/ds-bot",
             "aria-label": t("Server URL"),
             onChange: (e) => markDraft("webdavUrl", setWebdavUrl)(e.target.value),
-            onBlur: () => saveIfDirty(webdavUrl, status?.config?.webdav?.url)
+            onBlur: () => saveIfDirty(webdavUrl, status?.config?.webdav?.url, (d) => ({ webdav: { url: d.webdavUrl } }))
           })
         ),
         (0, import_react82.createElement)(
@@ -92604,7 +92626,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
             placeholder: "ds-bot-backup",
             "aria-label": t("Username"),
             onChange: (e) => markDraft("webdavUser", setWebdavUser)(e.target.value),
-            onBlur: () => saveIfDirty(webdavUser, status?.config?.webdav?.username)
+            onBlur: () => saveIfDirty(webdavUser, status?.config?.webdav?.username, (d) => ({ webdav: { username: d.webdavUser } }))
           })
         ),
         (0, import_react82.createElement)(
@@ -92622,7 +92644,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
               "aria-label": t("Password"),
               onChange: (e) => markDraft("webdavPassword", setWebdavPassword)(e.target.value),
               onBlur: () => {
-                if (webdavPassword) void saveConfigPatch(buildConfigPatch());
+                if (webdavPassword) void saveConfigPatch((d) => d.webdavPassword ? { webdavPassword: d.webdavPassword } : null);
               }
             })
           )
@@ -92640,7 +92662,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
             placeholder: "https://s3.amazonaws.com",
             "aria-label": t("Endpoint URL"),
             onChange: (e) => markDraft("s3Endpoint", setS3Endpoint)(e.target.value),
-            onBlur: () => saveIfDirty(s3Endpoint, status?.config?.s3?.endpoint)
+            onBlur: () => saveIfDirty(s3Endpoint, status?.config?.s3?.endpoint, (d) => ({ s3: { endpoint: d.s3Endpoint } }))
           })
         ),
         (0, import_react82.createElement)(
@@ -92654,7 +92676,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
             placeholder: "my-ds-bot-backups",
             "aria-label": t("Bucket"),
             onChange: (e) => markDraft("s3Bucket", setS3Bucket)(e.target.value),
-            onBlur: () => saveIfDirty(s3Bucket, status?.config?.s3?.bucket)
+            onBlur: () => saveIfDirty(s3Bucket, status?.config?.s3?.bucket, (d) => ({ s3: { bucket: d.s3Bucket } }))
           })
         ),
         (0, import_react82.createElement)(
@@ -92668,7 +92690,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
             placeholder: "us-east-1",
             "aria-label": t("Region"),
             onChange: (e) => markDraft("s3Region", setS3Region)(e.target.value),
-            onBlur: () => saveIfDirty(s3Region, status?.config?.s3?.region)
+            onBlur: () => saveIfDirty(s3Region, status?.config?.s3?.region, (d) => ({ s3: { region: d.s3Region } }))
           })
         ),
         (0, import_react82.createElement)(
@@ -92683,7 +92705,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
             "aria-label": t("Access key ID"),
             onChange: (e) => markDraft("s3AccessKey", setS3AccessKey)(e.target.value),
             onBlur: () => {
-              if (s3AccessKey) void saveConfigPatch(buildConfigPatch());
+              if (s3AccessKey) void saveConfigPatch((d) => d.s3AccessKey ? { s3AccessKey: d.s3AccessKey } : null);
             }
           })
         ),
@@ -92699,7 +92721,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
             "aria-label": t("Secret access key"),
             onChange: (e) => markDraft("s3SecretKey", setS3SecretKey)(e.target.value),
             onBlur: () => {
-              if (s3SecretKey) void saveConfigPatch(buildConfigPatch());
+              if (s3SecretKey) void saveConfigPatch((d) => d.s3SecretKey ? { s3SecretKey: d.s3SecretKey } : null);
             }
           })
         )
@@ -92731,7 +92753,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
           disabled: readOnly,
           onChange: (next) => {
             markDraft("includeSecrets", setIncludeSecrets)(next);
-            void saveConfigPatch(buildConfigPatch({ includeSecrets: next }));
+            void saveConfigPatch((d) => ({ includeSecrets: d.includeSecrets }));
           }
         })
       ),
@@ -92765,7 +92787,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
           disabled: readOnly,
           onChange: (next) => {
             markDraft("autoEnabled", setAutoEnabled)(next);
-            void saveConfigPatch(buildConfigPatch({ schedule: { enabled: next, interval, retention: Number(retention) } }));
+            void saveConfigPatch((d) => ({ schedule: { enabled: d.autoEnabled } }));
           }
         })
       ),
@@ -92779,7 +92801,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
           options: INTERVAL_OPTIONS.map((opt) => ({ value: opt.value, label: t(opt.label) })),
           onChange: (next) => {
             markDraft("interval", setIntervalValue)(next);
-            void saveConfigPatch(buildConfigPatch({ schedule: { enabled: autoEnabled, interval: next, retention: Number(retention) } }));
+            void saveConfigPatch((d) => ({ schedule: { interval: d.interval } }));
           }
         })
       ),
@@ -92793,7 +92815,7 @@ function BackupPage({ roster, run: run2, Section: Section2 = SettingSection, Row
           options: RETENTION_OPTIONS.map((opt) => ({ value: opt.value, label: t(opt.label) })),
           onChange: (next) => {
             markDraft("retention", setRetention)(next);
-            void saveConfigPatch(buildConfigPatch({ schedule: { enabled: autoEnabled, interval, retention: Number(next) } }));
+            void saveConfigPatch((d) => ({ schedule: { retention: Number(d.retention) } }));
           }
         })
       ),
