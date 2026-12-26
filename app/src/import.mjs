@@ -432,6 +432,7 @@ async function prepareKeys(from, to, stage) {
 }
 
 async function commitKeys(stage, planned, rollback) {
+  const kept = []
   for (const { name, staged, target, replaceExisting } of planned) {
     let saved
     if (rollback !== undefined && existsSync(target)) {
@@ -447,12 +448,16 @@ async function commitKeys(stage, planned, rollback) {
       try {
         await cp(staged, target, { force: replaceExisting, errorOnExist: !replaceExisting })
       } catch (error) {
-        if (!replaceExisting && error?.code === 'ERR_FS_CP_EEXIST') continue
+        if (!replaceExisting && error?.code === 'ERR_FS_CP_EEXIST') {
+          kept.push(name)
+          continue
+        }
         throw error
       }
     }
     if (process.platform !== 'win32') await chmod(target, 0o600)
   }
+  return kept
 }
 
 async function copyNewEntries(fromDir, toDir, created, signal) {
@@ -555,10 +560,10 @@ async function writeModelPatch({ dir, file, content }) {
 
 async function restoreModelPatch({ dir, file, existed, previousContent }) {
   if (!existed) {
-    await rm(file, { force: true }).catch(() => {})
+    await rm(file, { force: true })
     return
   }
-  await writeModelPatch({ dir, file, content: previousContent }).catch((restoreError) => { console.error(restoreError) })
+  await writeModelPatch({ dir, file, content: previousContent })
 }
 
 function uniqueBackupPath(to, prefix = 'bot-backup', stamp = new Date().toISOString().replace(/[:.]/gu, '-')) {
@@ -660,7 +665,16 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
       if (skipped.length > 0) console.warn('DS Bot: the import skipped what it could not read in the old team workspace:', skipped)
     }
     signal?.throwIfAborted()
-    await commitKeys(stage, plannedKeys)
+    const newlyKept = await commitKeys(stage, plannedKeys)
+    if (newlyKept.length > 0) {
+      const keptSet = new Set(newlyKept)
+      summary.keys = summary.keys.filter(name => !keptSet.has(name))
+      for (const name of newlyKept) {
+        if (!summary.keptKeys.includes(name)) summary.keptKeys.push(name)
+      }
+      console.warn(`DS Bot: the import kept the ${newlyKept.join(' and ')} that the data location has`)
+      await writeFile(join(stage, 'bot', 'imported.json'), `${JSON.stringify(summary, null, 2)}\n`)
+    }
     let modelPatchWritten = false
     if (modelPatch !== undefined) {
       await writeModelPatch(modelPatch)
@@ -675,7 +689,13 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
       await rm(targetBot, { recursive: true, force: true })
       await rename(join(stage, 'bot'), targetBot)
     } catch (error) {
-      if (modelPatchWritten) await restoreModelPatch(modelPatch)
+      if (modelPatchWritten) {
+        try {
+          await restoreModelPatch(modelPatch)
+        } catch (restoreError) {
+          console.error(restoreError)
+        }
+      }
       throw error
     }
     return summary
@@ -732,7 +752,13 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
   } catch (error) {
     const restoreErrors = []
     if (rollback.modelPatchWritten && modelPatch !== undefined) {
-      await restoreModelPatch(modelPatch)
+      try {
+        await restoreModelPatch(modelPatch)
+      } catch (restoreError) {
+        const restoreMessage = restoreError instanceof Error ? restoreError.message : String(restoreError)
+        restoreErrors.push(`failed to restore model settings at ${modelPatch.file}: ${restoreMessage}`)
+        console.error(restoreError)
+      }
     }
     try {
       if (rollback.botSwapped) {

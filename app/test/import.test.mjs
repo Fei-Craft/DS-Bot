@@ -1784,9 +1784,14 @@ describe('finding the team', () => {
     })
     const { importTeam: importWithKeyRace } = await import('../src/import.mjs?key-eexist')
 
-    await importWithKeyRace({ from, to, workspace, replace: false })
+    const summary = await importWithKeyRace({ from, to, workspace, replace: false })
     assert.equal(readFileSync(join(to, '.env'), 'utf8'), 'CONCURRENT_USER_KEY=1\n')
     assert.equal(readJson(join(to, 'bot', 'state.json')).bots.dsh1.name, 'Imported')
+    assert.deepEqual(summary.keys, [])
+    assert.deepEqual(summary.keptKeys, ['.env'])
+    const persisted = readJson(join(to, 'bot', 'imported.json'))
+    assert.deepEqual(persisted.keys, [])
+    assert.deepEqual(persisted.keptKeys, ['.env'])
   })
 
   test('writeModelPatch preserves existing file permissions and symlink target', async (t) => {
@@ -1887,5 +1892,50 @@ describe('finding the team', () => {
     )
     assert.equal(existsSync(workspace), false, 'empty workspace directory removed')
     assert.equal(readFileSync(siblingFile, 'utf8'), 'do-not-delete', 'concurrent sibling under ancestor preserved')
+  })
+
+  test('replace: true surfaces restoreModelPatch failure in rollback error message', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-patch-restore-err-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+    const originalPatch = '- id: agent-default-model\n  config:\n    model: original-model\n'
+    const importedPatch = '- id: agent-default-model\n  config:\n    model: imported-model\n'
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported' } }, rooms: {} }))
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), importedPatch)
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing' } }, rooms: {} }))
+    write(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), originalPatch)
+
+    const controller = new AbortController()
+    const realRename = disk.promises.rename
+    let patchRenameCalls = 0
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (dst === join(to, 'profiles', 'ds-bot', 'cordis.patch.yml')) {
+        patchRenameCalls += 1
+        if (patchRenameCalls === 1) {
+          const result = await realRename(src, dst)
+          controller.abort()
+          return result
+        }
+        throw Object.assign(new Error('simulated patch restore EPERM'), { code: 'EPERM' })
+      }
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithPatchRestoreFailure } = await import('../src/import.mjs?replace-patch-restore-err')
+
+    await assert.rejects(
+      () => importWithPatchRestoreFailure({ from, to, workspace, profile: 'desktop', replace: true, signal: controller.signal }),
+      (error) => {
+        assert.match(error.message, /failed to restore model settings at .*cordis\.patch\.yml: simulated patch restore EPERM/u)
+        return true
+      },
+    )
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Existing')
   })
 })
