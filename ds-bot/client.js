@@ -57559,6 +57559,8 @@ function getBucket(sessionId) {
     // token -> { epoch: string, rev: number, retryAfter: number }
     retryTimer: null,
     // coalesced timer to wake listeners once failure cooldown elapses
+    retryGen: 0,
+    // bumped when retryTimer fires so effect always re-evaluates after cooldown
     inFlight: /* @__PURE__ */ new Map(),
     // token -> active batch count
     pending: null,
@@ -57679,10 +57681,24 @@ function notify2(bucket) {
 }
 function scheduleRetryNotify(sessionId, bucket, delayMs) {
   if (bucket.retryTimer !== null || bucket.listeners.size === 0) return;
+  const wait = Math.max(1, delayMs);
   bucket.retryTimer = setTimeout(() => {
     bucket.retryTimer = null;
-    if (sessions2.get(sessionId) === bucket && bucket.listeners.size > 0) notify2(bucket);
-  }, delayMs);
+    if (sessions2.get(sessionId) !== bucket || bucket.listeners.size === 0) return;
+    const now3 = Date.now();
+    let nextRemaining = Infinity;
+    for (const record of bucket.failed.values()) {
+      if (record.retryAfter > now3) {
+        const remaining = record.retryAfter - now3;
+        if (remaining < nextRemaining) nextRemaining = remaining;
+      }
+    }
+    bucket.retryGen += 1;
+    notify2(bucket);
+    if (nextRemaining < Infinity && bucket.failed.size > 0 && bucket.listeners.size > 0) {
+      scheduleRetryNotify(sessionId, bucket, nextRemaining);
+    }
+  }, wait);
   bucket.retryTimer.unref?.();
 }
 function scheduleFetch(sessionId, fetcher, { keys = [], prefixes = [], doneToken = "" }, { epoch: hostEpoch, seq: hostSeq }) {
@@ -57692,7 +57708,8 @@ function scheduleFetch(sessionId, fetcher, { keys = [], prefixes = [], doneToken
     bucket.pending = {
       keys: /* @__PURE__ */ new Set(),
       prefixes: /* @__PURE__ */ new Set(),
-      doneTokens: /* @__PURE__ */ new Set(),
+      doneTokens: /* @__PURE__ */ new Map(),
+      // doneToken -> { keys: Set<string>, prefixes: Set<string> }
       fetcher,
       hostEpoch,
       hostSeq
@@ -57704,9 +57721,28 @@ function scheduleFetch(sessionId, fetcher, { keys = [], prefixes = [], doneToken
       const allKeys = [...pending.keys];
       const allPrefixes = [...pending.prefixes];
       if (allKeys.length === 0 && allPrefixes.length === 0) return;
-      const dispatchedDoneTokens = [...pending.doneTokens];
-      for (const token of dispatchedDoneTokens) noteDoneToken(bucket, token);
-      const runBatch = (batchKeys, batchPrefixes) => {
+      const keyGroups = [];
+      for (let i = 0; i < allKeys.length; i += MAX_BATCH_KEYS) keyGroups.push(allKeys.slice(i, i + MAX_BATCH_KEYS));
+      const prefixGroups = [];
+      for (let i = 0; i < allPrefixes.length; i += MAX_BATCH_PREFIXES) prefixGroups.push(allPrefixes.slice(i, i + MAX_BATCH_PREFIXES));
+      const count = Math.max(keyGroups.length, prefixGroups.length);
+      const batchTokens = Array.from({ length: count }, () => []);
+      const tokenTrackers = /* @__PURE__ */ new Map();
+      for (const [token, scope] of pending.doneTokens) {
+        noteDoneToken(bucket, token);
+        const tracker = { pendingBatches: 0, failed: false };
+        for (let i = 0; i < count; i += 1) {
+          const batchKeys = keyGroups[i] ?? [];
+          const batchPrefixes = prefixGroups[i] ?? [];
+          const touches = batchKeys.some((k) => scope.keys.has(k)) || batchPrefixes.some((p) => scope.prefixes.has(p));
+          if (touches) {
+            tracker.pendingBatches += 1;
+            batchTokens[i].push(token);
+          }
+        }
+        tokenTrackers.set(token, tracker);
+      }
+      const runBatch = (batchKeys, batchPrefixes, ownedDoneTokens) => {
         const tokens = [...batchKeys, ...batchPrefixes.map((prefix) => `p:${prefix}`)];
         for (const token of tokens) incInFlight(bucket, token);
         let request2;
@@ -57718,7 +57754,12 @@ function scheduleFetch(sessionId, fetcher, { keys = [], prefixes = [], doneToken
         request2.then((result) => {
           const serverEpoch = typeof result?.epoch === "string" ? result.epoch : "";
           if (!switchEpoch(bucket, serverEpoch, { keepVisible: true })) return;
-          for (const token of dispatchedDoneTokens) noteDoneToken(bucket, token);
+          for (const token of ownedDoneTokens) {
+            const tracker = tokenTrackers.get(token);
+            if (tracker === void 0) continue;
+            tracker.pendingBatches -= 1;
+            if (!tracker.failed && tracker.pendingBatches === 0) noteDoneToken(bucket, token);
+          }
           const serverRev = Number.isInteger(result?.rev) && result.rev >= 0 ? result.rev : 0;
           if (serverRev > bucket.rev) bucket.rev = serverRev;
           const records = result?.entries !== null && typeof result?.entries === "object" && !Array.isArray(result.entries) ? result.entries : {};
@@ -57744,20 +57785,19 @@ function scheduleFetch(sessionId, fetcher, { keys = [], prefixes = [], doneToken
           for (const token of tokens) {
             bucket.failed.set(token, { epoch: pending.hostEpoch, rev: pending.hostSeq, retryAfter });
           }
-          for (const token of dispatchedDoneTokens) bucket.doneTokens.delete(token);
+          for (const token of ownedDoneTokens) {
+            const tracker = tokenTrackers.get(token);
+            if (tracker !== void 0) tracker.failed = true;
+            bucket.doneTokens.delete(token);
+          }
           scheduleRetryNotify(sessionId, bucket, FAILED_RETRY_COOLDOWN_MS);
         }).finally(() => {
           for (const token of tokens) decInFlight(bucket, token);
           notify2(bucket);
         });
       };
-      const keyGroups = [];
-      for (let i = 0; i < allKeys.length; i += MAX_BATCH_KEYS) keyGroups.push(allKeys.slice(i, i + MAX_BATCH_KEYS));
-      const prefixGroups = [];
-      for (let i = 0; i < allPrefixes.length; i += MAX_BATCH_PREFIXES) prefixGroups.push(allPrefixes.slice(i, i + MAX_BATCH_PREFIXES));
-      const count = Math.max(keyGroups.length, prefixGroups.length);
       for (let i = 0; i < count; i += 1) {
-        runBatch(keyGroups[i] ?? [], prefixGroups[i] ?? []);
+        runBatch(keyGroups[i] ?? [], prefixGroups[i] ?? [], batchTokens[i]);
       }
     });
   } else {
@@ -57771,7 +57811,15 @@ function scheduleFetch(sessionId, fetcher, { keys = [], prefixes = [], doneToken
   }
   for (const key of keys) bucket.pending.keys.add(key);
   for (const prefix of prefixes) bucket.pending.prefixes.add(prefix);
-  if (doneToken !== "") bucket.pending.doneTokens.add(doneToken);
+  if (doneToken !== "") {
+    let scope = bucket.pending.doneTokens.get(doneToken);
+    if (scope === void 0) {
+      scope = { keys: /* @__PURE__ */ new Set(), prefixes: /* @__PURE__ */ new Set() };
+      bucket.pending.doneTokens.set(doneToken, scope);
+    }
+    for (const key of keys) scope.keys.add(key);
+    for (const prefix of prefixes) scope.prefixes.add(prefix);
+  }
 }
 function isArchivedSession(roster, sessionId) {
   if (!roster || typeof roster !== "object" || !sessionId) return false;
@@ -57907,6 +57955,7 @@ function useResolvedViews({ sessionId, query, roster, actions, done, refreshKey 
       evictColdDoneTokens(target);
     };
   }, [enabled, sessionId, keysSig, prefixesSig, doneToken]);
+  const retryGen = bucket?.retryGen ?? 0;
   (0, import_react31.useEffect)(() => {
     if (!enabled) return;
     const target = getBucket(sessionId);
@@ -57945,7 +57994,8 @@ function useResolvedViews({ sessionId, query, roster, actions, done, refreshKey 
     parsedRev.seq,
     doneToken,
     needsDoneRefresh,
-    epochChanged
+    epochChanged,
+    retryGen
   ]);
   if (!enabled) return { saved: inline, loading: false };
   const saved = collectSavedFromBucket(bucket, { keys: queryKeys, prefixes: queryPrefixes }, inline);

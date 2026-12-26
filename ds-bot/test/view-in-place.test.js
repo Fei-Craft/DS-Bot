@@ -756,6 +756,27 @@ test('read-only secondary host revalidates resolved-views disk stamps and concur
   const mergedDisk = JSON.parse(readFileSync(errRvFile, 'utf8'))
   assert.equal(mergedDisk['@1:old']?.view?.value, 11, 'prior disk snapshot is preserved after transient read error recovery')
   assert.equal(mergedDisk['@2:new']?.view?.value, 22, 'new snapshot is merged alongside recovered disk snapshot')
+
+  // Part D: onRefresh encountering a transient EISDIR preserves existing valid in-memory cache;
+  //         deleteResolvedViews aborted by ELOCKLOST does not tombstone a still-living session.
+  const backupJson = readFileSync(errRvFile, 'utf8')
+  unlinkSync(errRvFile)
+  mkdirSync(errRvFile, { recursive: true })
+  await errRt.refresh()
+  assert.equal(errRt.resolvedViewsOf('s1')?.['@1:old']?.view?.value, 11, 'onRefresh preserves existing valid cache on transient I/O error')
+  rmSync(errRvFile, { recursive: true, force: true })
+  writeFileSync(errRvFile, backupJson)
+
+  // Simulate another host taking over state.lock right before deleteResolvedViews runs unlink (ELOCKLOST).
+  writeFileSync(join(errHome, 'state.lock'), JSON.stringify({ pid: process.ppid, host: hostname(), token: 'other-owner', since: Date.now() }))
+  await errRt.deleteResolvedViews(['s1'])
+  assert.equal(existsSync(errRvFile), true, 'aborted delete due to ELOCKLOST never unlinks disk file')
+  // Restore ownership and confirm the living session was NOT tombstoned and still loads + merges cleanly.
+  rmSync(join(errHome, 'state.lock'), { force: true })
+  await errRt.refresh()
+  const afterAbortedDelete = await errRt.loadResolvedViews('s1')
+  assert.equal(afterAbortedDelete?.['@1:old']?.view?.value, 11, 'ELOCKLOST in deleteResolvedViews never tombstones living session')
+  assert.equal(afterAbortedDelete?.['@2:new']?.view?.value, 22)
 })
 
 test('WidgetCell coalesces on-demand resolved-views fetches, refreshes in place without blanking, rejects stale out-of-order replies, and falls back on error', async () => {
@@ -1105,5 +1126,52 @@ test('WidgetCell coalesces on-demand resolved-views fetches, refreshes in place 
   draw({ roster: manyRoster, calls: manyCalls })
   await Promise.resolve()
   assert.equal(requests.length, 5, 'pinned mounted keys (>256) never evict each other or loop RPCs')
+
+  // 9. Split batches (>64 keys): batch 1 failing must NOT have its doneToken re-marked when batch 2 succeeds.
   unmount()
+  resetResolvedViewsCache()
+  requests.length = 0
+  resolvers.length = 0
+  const splitOrigNow = Date.now
+  let splitNow = 2_000_000
+  Date.now = () => splitNow
+  try {
+    const splitCalls = Array.from({ length: 70 }, (_, idx) => ({
+      turn: idx + 1,
+      step: 1,
+      callTime: 20_000 + idx,
+      revision: 1,
+      callId: `sp${idx}`,
+      done: true,
+      args: { view_id: `sv${idx}`, view: metric(`raw${idx}`) },
+    }))
+    const splitRoster = { ready: true, bots: [], byId: {}, roomsById: {}, views: {}, resolvedViewsRev: {} }
+    draw({ roster: splitRoster, calls: splitCalls })
+    await Promise.resolve()
+    assert.equal(requests.length, 2, '70 keys split across 2 batches (64 + 6)')
+    const batch1 = resolvers.shift()
+    const batch2 = resolvers.shift()
+    // Batch 1 fails, then batch 2 succeeds with a brand-new epoch.
+    batch1.reject(new Error('transient'))
+    await new Promise(resolve => setImmediate(resolve))
+    const batch2Entries = Object.fromEntries(requests[1].keys.map(key => [key, { callId: 'sp64', base: 0, step: 1, callTime: 20_064, revision: 1, title: '', view: metric('b2ok'), interactive: false }]))
+    batch2.resolve({ epoch: 'splitE1', rev: 1, entries: batch2Entries })
+    await new Promise(resolve => setImmediate(resolve))
+    // Re-render during cooldown (as React's setTick does on notify): batch 1 is suppressed, batch 2 is done.
+    draw({ roster: splitRoster, calls: splitCalls })
+    await Promise.resolve()
+    assert.equal(requests.length, 2, 'failed batch 1 stays suppressed during cooldown')
+    // After cooldown expires, ONLY batch 1's keys retry (batch 2's doneTokens stay satisfied).
+    splitNow += 6_000
+    draw({ roster: splitRoster, calls: splitCalls })
+    await Promise.resolve()
+    assert.equal(requests.length, 3, 'failed batch 1 keys retry after cooldown despite sibling batch 2 succeeding')
+    assert.equal(requests[2].keys.length, 64, 'only the 64 keys from failed batch 1 retry, not batch 2')
+    const batch1Entries = Object.fromEntries(requests[2].keys.map(key => [key, { callId: 'sp0', base: 0, step: 1, callTime: 20_000, revision: 1, title: '', view: metric('b1ok'), interactive: false }]))
+    resolvers.shift().resolve({ epoch: 'splitE1', rev: 1, entries: batch1Entries })
+    await new Promise(resolve => setImmediate(resolve))
+  } finally {
+    Date.now = splitOrigNow
+    unmount()
+  }
 })

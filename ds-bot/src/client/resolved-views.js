@@ -53,6 +53,7 @@ function getBucket(sessionId) {
     pinnedDoneTokens: new Map(), // doneToken -> mounted WidgetCell refcount (never evicted while > 0)
     failed: new Map(),          // token -> { epoch: string, rev: number, retryAfter: number }
     retryTimer: null,           // coalesced timer to wake listeners once failure cooldown elapses
+    retryGen: 0,                // bumped when retryTimer fires so effect always re-evaluates after cooldown
     inFlight: new Map(),        // token -> active batch count
     pending: null,              // { keys, prefixes, doneTokens, fetcher, hostEpoch, hostSeq }
     doneTokens: new Set(),
@@ -189,10 +190,26 @@ function notify(bucket) {
 
 function scheduleRetryNotify(sessionId, bucket, delayMs) {
   if (bucket.retryTimer !== null || bucket.listeners.size === 0) return
+  const wait = Math.max(1, delayMs)
   bucket.retryTimer = setTimeout(() => {
     bucket.retryTimer = null
-    if (sessions.get(sessionId) === bucket && bucket.listeners.size > 0) notify(bucket)
-  }, delayMs)
+    if (sessions.get(sessionId) !== bucket || bucket.listeners.size === 0) return
+    const now = Date.now()
+    let nextRemaining = Infinity
+    for (const record of bucket.failed.values()) {
+      if (record.retryAfter > now) {
+        const remaining = record.retryAfter - now
+        if (remaining < nextRemaining) nextRemaining = remaining
+      }
+    }
+    bucket.retryGen += 1
+    notify(bucket)
+    // If any failed record has not yet reached retryAfter (e.g. timer fired ~1ms early,
+    // wall-clock skewed, or a later batch extended retryAfter), reschedule for remaining ms.
+    if (nextRemaining < Infinity && bucket.failed.size > 0 && bucket.listeners.size > 0) {
+      scheduleRetryNotify(sessionId, bucket, nextRemaining)
+    }
+  }, wait)
   bucket.retryTimer.unref?.()
 }
 
@@ -203,7 +220,7 @@ function scheduleFetch(sessionId, fetcher, { keys = [], prefixes = [], doneToken
     bucket.pending = {
       keys: new Set(),
       prefixes: new Set(),
-      doneTokens: new Set(),
+      doneTokens: new Map(), // doneToken -> { keys: Set<string>, prefixes: Set<string> }
       fetcher,
       hostEpoch,
       hostSeq,
@@ -215,11 +232,30 @@ function scheduleFetch(sessionId, fetcher, { keys = [], prefixes = [], doneToken
       const allKeys = [...pending.keys]
       const allPrefixes = [...pending.prefixes]
       if (allKeys.length === 0 && allPrefixes.length === 0) return
-      // Record doneTokens only once the microtask actually dispatches with live listeners,
-      // so StrictMode/quick unmount-remount races never consume a refresh before firing.
-      const dispatchedDoneTokens = [...pending.doneTokens]
-      for (const token of dispatchedDoneTokens) noteDoneToken(bucket, token)
-      const runBatch = (batchKeys, batchPrefixes) => {
+      const keyGroups = []
+      for (let i = 0; i < allKeys.length; i += MAX_BATCH_KEYS) keyGroups.push(allKeys.slice(i, i + MAX_BATCH_KEYS))
+      const prefixGroups = []
+      for (let i = 0; i < allPrefixes.length; i += MAX_BATCH_PREFIXES) prefixGroups.push(allPrefixes.slice(i, i + MAX_BATCH_PREFIXES))
+      const count = Math.max(keyGroups.length, prefixGroups.length)
+      const batchTokens = Array.from({ length: count }, () => [])
+      const tokenTrackers = new Map()
+      // Associate each doneToken only with the specific split batches that carry its keys/prefixes,
+      // so a failing batch's doneToken is never prematurely re-marked by an unrelated sibling batch.
+      for (const [token, scope] of pending.doneTokens) {
+        noteDoneToken(bucket, token)
+        const tracker = { pendingBatches: 0, failed: false }
+        for (let i = 0; i < count; i += 1) {
+          const batchKeys = keyGroups[i] ?? []
+          const batchPrefixes = prefixGroups[i] ?? []
+          const touches = batchKeys.some(k => scope.keys.has(k)) || batchPrefixes.some(p => scope.prefixes.has(p))
+          if (touches) {
+            tracker.pendingBatches += 1
+            batchTokens[i].push(token)
+          }
+        }
+        tokenTrackers.set(token, tracker)
+      }
+      const runBatch = (batchKeys, batchPrefixes, ownedDoneTokens) => {
         const tokens = [...batchKeys, ...batchPrefixes.map(prefix => `p:${prefix}`)]
         for (const token of tokens) incInFlight(bucket, token)
         let request
@@ -232,8 +268,13 @@ function scheduleFetch(sessionId, fetcher, { keys = [], prefixes = [], doneToken
           .then((result) => {
             const serverEpoch = typeof result?.epoch === 'string' ? result.epoch : ''
             if (!switchEpoch(bucket, serverEpoch, { keepVisible: true })) return
-            // Re-record doneTokens that just succeeded under `serverEpoch` (in case switchEpoch cleared old-epoch tokens).
-            for (const token of dispatchedDoneTokens) noteDoneToken(bucket, token)
+            // Re-record only doneTokens whose entire split batch coverage succeeded without failure.
+            for (const token of ownedDoneTokens) {
+              const tracker = tokenTrackers.get(token)
+              if (tracker === undefined) continue
+              tracker.pendingBatches -= 1
+              if (!tracker.failed && tracker.pendingBatches === 0) noteDoneToken(bucket, token)
+            }
             const serverRev = Number.isInteger(result?.rev) && result.rev >= 0 ? result.rev : 0
             if (serverRev > bucket.rev) bucket.rev = serverRev
             const records = result?.entries !== null && typeof result?.entries === 'object' && !Array.isArray(result.entries)
@@ -263,9 +304,12 @@ function scheduleFetch(sessionId, fetcher, { keys = [], prefixes = [], doneToken
             for (const token of tokens) {
               bucket.failed.set(token, { epoch: pending.hostEpoch, rev: pending.hostSeq, retryAfter })
             }
-            // Allow the settled-call refresh to retry once the failure cooldown elapses,
-            // and schedule a coalesced timer so idle/archived views recover automatically.
-            for (const token of dispatchedDoneTokens) bucket.doneTokens.delete(token)
+            // Release only doneTokens touched by this failed batch so they retry once cooldown elapses.
+            for (const token of ownedDoneTokens) {
+              const tracker = tokenTrackers.get(token)
+              if (tracker !== undefined) tracker.failed = true
+              bucket.doneTokens.delete(token)
+            }
             scheduleRetryNotify(sessionId, bucket, FAILED_RETRY_COOLDOWN_MS)
           })
           .finally(() => {
@@ -273,13 +317,8 @@ function scheduleFetch(sessionId, fetcher, { keys = [], prefixes = [], doneToken
             notify(bucket)
           })
       }
-      const keyGroups = []
-      for (let i = 0; i < allKeys.length; i += MAX_BATCH_KEYS) keyGroups.push(allKeys.slice(i, i + MAX_BATCH_KEYS))
-      const prefixGroups = []
-      for (let i = 0; i < allPrefixes.length; i += MAX_BATCH_PREFIXES) prefixGroups.push(allPrefixes.slice(i, i + MAX_BATCH_PREFIXES))
-      const count = Math.max(keyGroups.length, prefixGroups.length)
       for (let i = 0; i < count; i += 1) {
-        runBatch(keyGroups[i] ?? [], prefixGroups[i] ?? [])
+        runBatch(keyGroups[i] ?? [], prefixGroups[i] ?? [], batchTokens[i])
       }
     })
   } else {
@@ -293,7 +332,15 @@ function scheduleFetch(sessionId, fetcher, { keys = [], prefixes = [], doneToken
   }
   for (const key of keys) bucket.pending.keys.add(key)
   for (const prefix of prefixes) bucket.pending.prefixes.add(prefix)
-  if (doneToken !== '') bucket.pending.doneTokens.add(doneToken)
+  if (doneToken !== '') {
+    let scope = bucket.pending.doneTokens.get(doneToken)
+    if (scope === undefined) {
+      scope = { keys: new Set(), prefixes: new Set() }
+      bucket.pending.doneTokens.set(doneToken, scope)
+    }
+    for (const key of keys) scope.keys.add(key)
+    for (const prefix of prefixes) scope.prefixes.add(prefix)
+  }
 }
 
 function isArchivedSession(roster, sessionId) {
@@ -462,6 +509,8 @@ export function useResolvedViews({ sessionId, query, roster, actions, done, refr
     }
   }, [enabled, sessionId, keysSig, prefixesSig, doneToken])
 
+  const retryGen = bucket?.retryGen ?? 0
+
   useEffect(() => {
     if (!enabled) return
     const target = getBucket(sessionId)
@@ -487,7 +536,7 @@ export function useResolvedViews({ sessionId, query, roster, actions, done, refr
   }, [
     enabled, activeSessionCleared, shouldFetch, sessionId, fetcher,
     keysSig, prefixesSig, missingKeysSig, missingPrefixesSig,
-    hostEpoch, hostSeq, hostRetired, parsedRev.seq, doneToken, needsDoneRefresh, epochChanged,
+    hostEpoch, hostSeq, hostRetired, parsedRev.seq, doneToken, needsDoneRefresh, epochChanged, retryGen,
   ])
 
   if (!enabled) return { saved: inline, loading: false }

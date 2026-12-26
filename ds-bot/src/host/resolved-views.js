@@ -238,17 +238,17 @@ export function install(rt) {
   // Awaits any queued writes/deletes for `sid` before reading disk so stale/deleted files
   // cannot resurrect, preserves valid cache on transient I/O errors, and revalidates disk
   // stamps when running as a read-only secondary host.
-  async function loadResolvedViews(sessionId) {
+  async function loadResolvedViews(sessionId, { forceReload = false } = {}) {
     const sid = sessionIdOf(sessionId)
     if (sid === undefined) return undefined
     if (failedDeletes.has(sid)) return inlineOf(sid)
     const isReadOnly = rt.readOnly?.() !== undefined
-    if (!isReadOnly && cache.has(sid) && !readErrors.has(sid)) {
+    if (!forceReload && !isReadOnly && cache.has(sid) && !readErrors.has(sid)) {
       touchCache(sid, cache.get(sid))
       return resolvedViewsOf(sid)
     }
     const existing = inFlightReads.get(sid)
-    if (existing !== undefined) return existing
+    if (!forceReload && existing !== undefined) return existing
     const job = (async () => {
       while (pendingOps.has(sid)) {
         await pendingOps.get(sid)
@@ -256,12 +256,12 @@ export function install(rt) {
       if (stopped) return resolvedViewsOf(sid)
       if (failedDeletes.has(sid)) return inlineOf(sid)
       const readOnlyNow = rt.readOnly?.() !== undefined
-      if (!readOnlyNow && cache.has(sid) && !readErrors.has(sid)) {
+      if (!forceReload && !readOnlyNow && cache.has(sid) && !readErrors.has(sid)) {
         touchCache(sid, cache.get(sid))
         return resolvedViewsOf(sid)
       }
       const seqAtStart = opSeq.get(sid) ?? 0
-      if (readOnlyNow && cache.has(sid) && !readErrors.has(sid)) {
+      if (!forceReload && readOnlyNow && cache.has(sid) && !readErrors.has(sid)) {
         const currentStamp = await statDisk(sid)
         if (currentStamp !== null && currentStamp === diskStamps.get(sid)) {
           touchCache(sid, cache.get(sid))
@@ -433,8 +433,18 @@ export function install(rt) {
           if (result.stamp !== null) diskStamps.set(sid, result.stamp)
         }
       } catch (error) {
-        if ((opSeq.get(sid) ?? 0) === expectedSeq) failedDeletes.add(sid)
-        if (error?.code !== 'ELOCKLOST' && error?.code !== 'bot/read-only') {
+        const isLeaseError = error?.code === 'ELOCKLOST' || error?.code === 'bot/read-only'
+        if ((opSeq.get(sid) ?? 0) === expectedSeq) {
+          if (isLeaseError) {
+            // Unlink was rejected because the write lease was lost (delete aborted);
+            // drop the uncommitted negative cache entry so the living session reloads from disk.
+            cache.delete(sid)
+            diskStamps.delete(sid)
+          } else {
+            failedDeletes.add(sid)
+          }
+        }
+        if (!isLeaseError) {
           warn?.('ds-bot: resolved views for %s could not be deleted: %s', sid, error?.code ?? error)
         }
       }
@@ -496,12 +506,12 @@ export function install(rt) {
     return changed
   }
 
-  async function warmActiveSessions({ prevCache } = {}) {
+  async function warmActiveSessions({ prevCache, forceReload = false } = {}) {
     const active = activeSessionIds()
     let changed = false
     for (const sid of active) {
       if (stopped) return false
-      const loaded = await loadResolvedViews(sid)
+      const loaded = await loadResolvedViews(sid, { forceReload })
       if (prevCache !== undefined) {
         const prev = prevCache.get(sid)
         const prevNorm = isPlainObject(prev) ? prev : undefined
@@ -568,13 +578,16 @@ export function install(rt) {
     if (stopped) return
     const prevCache = new Map(cache)
     const seqSnapshot = new Map(opSeq)
+    const active = activeSessionIds()
+    // Drop inactive cached sessions immediately; active sessions keep their existing
+    // cached snapshots across `forceReload` so a transient I/O error never wipes valid data.
     for (const sid of Array.from(cache.keys())) {
-      if ((opSeq.get(sid) ?? 0) === (seqSnapshot.get(sid) ?? 0) && !pendingOps.has(sid)) {
+      if (!active.has(sid) && (opSeq.get(sid) ?? 0) === (seqSnapshot.get(sid) ?? 0) && !pendingOps.has(sid)) {
         cache.delete(sid)
         diskStamps.delete(sid)
       }
     }
-    const changed = await warmActiveSessions({ prevCache })
+    const changed = await warmActiveSessions({ prevCache, forceReload: true })
     if (changed) rt.notifyLive?.()
   })
   const offForgotten = rt.onSessionForgotten?.((sid) => {
