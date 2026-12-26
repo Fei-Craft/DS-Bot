@@ -2930,7 +2930,18 @@ export function install(rt) {
                   reason: 'session_unarchived_reconcile',
                 })
                 const resumedRow = db.getWork(workId)
-                return { ok: true, work: resumedRow ?? latest, rollbackOnNonConverging: true }
+                const baseRow = resumedRow ?? latest
+                const mergedMeta = baseRow?.meta?.activeDelivery
+                  ? baseRow.meta
+                  : (latest?.meta?.activeDelivery
+                      ? { ...baseRow?.meta, activeDelivery: latest.meta.activeDelivery }
+                      : baseRow?.meta)
+                const effectiveWork = {
+                  ...baseRow,
+                  activeDeliveryKey: baseRow?.activeDeliveryKey ?? latest?.activeDeliveryKey ?? deliveryKey,
+                  ...(mergedMeta !== undefined ? { meta: mergedMeta } : {}),
+                }
+                return { ok: true, work: effectiveWork, rollbackOnNonConverging: true }
               },
             })
           } catch (error) {
@@ -3254,7 +3265,8 @@ export function install(rt) {
     const observed = latestObservedTurn.get(sid)
     const observedTurn = observed?.active === true && Number.isInteger(observed.turn) ? observed.turn : undefined
     const canBindObservedTurn = observedTurn !== undefined
-      && (!turnDeliveryEvidence.get(sid)?.has(observedTurn)
+      && ((!turnDeliveryEvidence.get(sid)?.has(observedTurn)
+          && !turnObservedUserMessages.get(sid)?.has(observedTurn))
         || (active !== undefined && keys.includes(active.deliveryKey)))
     const turnKey = Number.isInteger(turn)
       ? turn
@@ -3282,6 +3294,59 @@ export function install(rt) {
       if (byTurn.size === 0) claimedInboxEvidence.delete(sid)
     }
     if (deferredReleaseSessions.has(sid)) {
+      const active = activeClaims.get(sid)
+      if (active !== undefined
+        && active.admitted === true
+        && active.verifyingSend !== true
+        && active.preWakeAdoption !== true
+        && !hasOpenTurnDeliveryEvidence(sid, active.deliveryKey)
+        && !hasOpenClaimedInboxEvidence(sid, active.deliveryKey)) {
+        const parkedInLiveInbox = isDeliveryQueuedInLiveInbox(sid, active, agent)
+        let pendingReconcile = active.reconcileOnUnrelatedTurnEnd
+        if (pendingReconcile !== undefined) {
+          delete active.reconcileOnUnrelatedTurnEnd
+        } else {
+          let fallbackWork
+          let readBusy = false
+          try {
+            const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+            if (coordDb && !coordDb.isClosed?.()) fallbackWork = coordDb.getWork(active.workId)
+            else readBusy = true
+          } catch (readError) {
+            if (isSqliteBusyError(readError)) {
+              readBusy = true
+            } else if (!isWriteLeaseLossError(readError)) {
+              warnPersistenceError(rt, `reading retained claim work ${active.workId} on idle deferred ${sid}`, readError, { disposed })
+            }
+          }
+          if (readBusy
+            || (fallbackWork !== undefined
+              && fallbackWork.status === 'running'
+              && fallbackWork.claimToken === active.claimToken
+              && fallbackWork.activeDeliveryKey === active.deliveryKey)) {
+            pendingReconcile = {
+              work: fallbackWork !== undefined
+                ? { ...fallbackWork }
+                : {
+                    workId: active.workId,
+                    claimToken: active.claimToken,
+                    activeDeliveryKey: active.deliveryKey,
+                    status: 'running',
+                    sessionId: sid,
+                  },
+              deliveryStatus: { status: 'queued' },
+              releaseReason: deferredReleaseSessions.get(sid) ?? 'released',
+              parkedInLiveInbox,
+            }
+          }
+        }
+        if (pendingReconcile !== undefined) {
+          let byWork = deferredEvictedHeldAdoptions.get(sid)
+          if (byWork === undefined) deferredEvictedHeldAdoptions.set(sid, byWork = new Map())
+          byWork.set(active.workId, { ...pendingReconcile, parkedInLiveInbox })
+        }
+        releaseClaimRecord(sid, active, { deferFinalize: true })
+      }
       maybeFinalizeDeferredSessionRelease(sid)
     }
   })

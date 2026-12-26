@@ -9267,4 +9267,157 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(agB.followups.length, 1, 'work must resume and dispatch fresh turn once retry delivery entry is removed and flushed')
     assert.notEqual(rt.coordDb.getWork(wB.workId).status, 'needs_verification', 'work must resume once retry delivery entry is removed and flushed')
   })
+
+  it('Round 12 Devin Review: recoverUnarchivedHeldWork preserves activeDeliveryKey and meta.activeDelivery across resumeWork so markWorkDeliveredPairs marks only exactSeq', async () => {
+    const agents = new Map()
+    const { ctx, rt } = makeHarness({ agents })
+    const deliveredPairIds = []
+    rt.markPairExchangeDelivered = ({ id }) => { deliveredPairIds.push(id) }
+
+    const sid = 'sess-r12-devin-exactseq'
+    agents.set(sid, makeFakeAgent(sid, { status: 'idle', queueInInbox: true }))
+    ctx.sessionController.deliveryStatus = async () => ({ status: 'completed', consumed: true, turn: 2, assistantText: 'exact delivery done' })
+
+    const { work } = rt.coordDb.createWork({ botId: 'b-r12-dev', kind: 'task', sessionId: sid, priority: 'interactive' })
+    rt.coordDb.receiveMessage({
+      workId: work.workId,
+      kind: 'request',
+      bodyPreview: 'first msg',
+      payload: { text: 'first msg', pairExchange: { id: 'pe-seq1', from: 'bot-a', to: 'bot-b' } },
+      wake: true,
+    })
+    const claim1 = rt.coordDb.claimReady({ workId: work.workId })
+    rt.coordDb.beginDeliveryAttempt({
+      workId: work.workId,
+      claimToken: claim1.claimToken,
+      throughSeq: 1,
+      idempotencyKey: 'dk-r12-batch1',
+      sessionId: sid,
+    })
+    rt.coordDb.reconcileDeliveryStatus({
+      workId: work.workId,
+      deliveryStatus: { status: 'completed', consumed: true, yielded: true, idempotencyKey: 'dk-r12-batch1' },
+    })
+    rt.coordDb.receiveMessage({
+      workId: work.workId,
+      kind: 'request',
+      bodyPreview: 'second exact msg',
+      payload: { text: 'second exact msg', pairExchange: { id: 'pe-seq2', from: 'bot-a', to: 'bot-b' } },
+      wake: true,
+    })
+    const claim2 = rt.coordDb.claimReady({ workId: work.workId })
+    rt.coordDb.beginDeliveryAttempt({
+      workId: work.workId,
+      claimToken: claim2.claimToken,
+      exactSeq: 2,
+      idempotencyKey: 'dk-r12-exact',
+      sessionId: sid,
+    })
+    rt.coordDb.pauseWork(work.workId, {
+      status: 'needs_verification',
+      reason: 'session_released_while_held',
+      detail: { sessionId: sid, deliveryKey: 'dk-r12-exact', releaseReason: 'archived', deliveryStatus: 'queued' },
+    })
+
+    deliveredPairIds.length = 0
+    await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sid })
+    await new Promise(resolve => setTimeout(resolve, 60))
+    assert.equal(rt.coordDb.getWork(work.workId).status, 'done')
+    assert.deepEqual(deliveredPairIds, ['pe-seq2'], 'must mark ONLY exactSeq=2 pair exchange (never falling back to prior batch watermark seq 1)')
+  })
+
+  it('Round 12 Neon P2: offInboxClaimed keeps unnumbered claim K in -1 when an unkeyed human turn already recorded turnObservedUserMessages', async () => {
+    const agents = new Map()
+    const { ctx, rt } = makeHarness({ agents })
+    const archivedSet = new Set()
+    ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+    const siblingCalls = []
+    rt.onSessionReleased((sid, info) => { siblingCalls.push({ sid, reason: info.reason }) })
+
+    const sid = 'sess-r12-neon-human-turn'
+    const ag = makeFakeAgent(sid, { status: 'running', queueInInbox: true })
+    agents.set(sid, ag)
+    // Durable-only running work (not in activeClaims) so offInboxClaimed's canBindObservedTurn
+    // exercises `!turnObservedUserMessages.get(sid)?.has(observedTurn)` without matching active.deliveryKey.
+    const { work: w } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r12-neon', sessionId: sid, deliveryKey: 'dk-r12-neon-w', withUnreadFollowUp: false })
+
+    // Unkeyed human turn 1 starts and commits user message (populates turnObservedUserMessages, NOT turnDeliveryEvidence).
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: sid, turn: 1 })
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: sid, turn: 1, source: { kind: 'user' } })
+
+    // DSH claims w's queued delivery without integer turn while human turn 1 is still active.
+    ctx.emit('agent/inbox/claimed', {
+      agent: ag,
+      message: { id: 'm-r12-neon', source: { idempotencyKey: 'dk-r12-neon-w', coordWorkId: w.workId, coordClaimToken: w.claimToken, coordDeliveryKey: 'dk-r12-neon-w' } },
+    })
+
+    // Human turn 1 ends while agent stays running into the claimed turn -> K must stay in -1 (NOT deleted by turn 1 ending!).
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sid, turn: 1, hadUserMessage: true, reasonKind: 'completed', text: 'human done' })
+
+    // Archiving sid now must see w's surviving -1 claimedInboxEvidence and defer release instead of firing siblings prematurely.
+    archivedSet.add(sid)
+    ctx.emit('workspace/session-archived', { sessionId: sid })
+    assert.equal(rt.isSessionReleaseDeferred(sid), true, 'unnumbered claim K after unkeyed human turn must stay in -1 and defer archive release')
+    assert.equal(siblingCalls.filter(c => c.sid === sid).length, 0)
+
+    // Once agent transitions to idle, -1 evidence is cleared and deferred release finalizes cleanly.
+    ag.status = 'idle'
+    ctx.emit('agent/status', { agent: ag })
+    await new Promise(resolve => setTimeout(resolve, 40))
+    assert.equal(rt.isSessionReleaseDeferred(sid), false)
+    assert.deepEqual(siblingCalls.filter(c => c.sid === sid), [{ sid, reason: 'archived' }])
+  })
+
+  it('Round 12 Helium P2: offAgentStatus idle evicts retained parked activeClaims on deferred archived session, sweeps inbox, and finalizes deferred release', async () => {
+    const agents = new Map()
+    const { ctx, rt } = makeHarness({ agents })
+    const archivedSet = new Set()
+    ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+    ctx.sessionController.deliveryStatus = async () => ({ status: 'queued', consumed: false })
+    let flushCount = 0
+    ctx.sessions = {
+      async flush() {
+        flushCount += 1
+        return true
+      },
+    }
+    const siblingCalls = []
+    rt.onSessionReleased((sid, info) => { siblingCalls.push({ sid, reason: info.reason }) })
+
+    const sid = 'sess-r12-helium-status-idle'
+    const ag = makeFakeAgent(sid, { status: 'running', queueInInbox: true })
+    agents.set(sid, ag)
+    const { work: w } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r12-helium', sessionId: sid, deliveryKey: 'dk-r12-helium', withUnreadFollowUp: false })
+    ag.inbox.nextTurn.push({
+      id: 'm-r12-helium',
+      content: 'parked helium',
+      source: { idempotencyKey: 'dk-r12-helium', coordWorkId: w.workId, coordClaimToken: w.claimToken, coordDeliveryKey: 'dk-r12-helium' },
+    })
+    assert.equal((await rt.adoptActiveDelivery(w, sid, { status: 'queued' })).adopted, true)
+    archivedSet.add(sid)
+    ctx.emit('workspace/session-archived', { sessionId: sid })
+    assert.equal(rt.isSessionReleaseDeferred(sid), true)
+    assert.equal(rt.hasActiveWorkClaim(w.workId), true)
+
+    // Suppose an unrelated turn ended while agent.status was still 'running' (leaving parked claim retained),
+    // and then DSH exits its driver loop and emits agent/status 'idle' without running the parked item.
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sid, turn: 1, hadUserMessage: true, reasonKind: 'completed', text: 'unrelated done' })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(rt.isSessionReleaseDeferred(sid), true)
+    assert.equal(rt.hasActiveWorkClaim(w.workId), true)
+
+    ag.status = 'idle'
+    ctx.emit('agent/status', { agent: ag })
+    await new Promise(resolve => setTimeout(resolve, 60))
+
+    assert.equal(ag.inbox.nextTurn.length, 0, 'offAgentStatus idle must hand retained parked claim to eviction sweep and remove from inbox')
+    assert.ok(flushCount >= 1, 'eviction sweep must flush removed inbox item')
+    assert.equal(rt.hasActiveWorkClaim(w.workId), false)
+    const after = rt.coordDb.getWork(w.workId)
+    assert.equal(after.status, 'needs_verification')
+    assert.equal(after.pauseReason, 'session_released_while_held')
+    assert.equal(after.pauseDetail?.inboxRemoved, true)
+    assert.equal(rt.isSessionReleaseDeferred(sid), false)
+    assert.deepEqual(siblingCalls.filter(c => c.sid === sid), [{ sid, reason: 'archived' }])
+  })
 })
