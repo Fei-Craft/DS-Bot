@@ -264,7 +264,7 @@ function Subview({ title = null, backLabel = null, onBack, end = null, children 
   return h('div', { className: 'bt-plg-subview' },
     h('div', { className: 'bt-plg-sub-head' },
       backLabel
-        ? h('button', { type: 'button', className: 'bt-plg-back', 'aria-label': t('Back'), onClick: onBack }, h(ChevronLeftIcon), backLabel)
+        ? h('button', { type: 'button', className: 'bt-plg-back', onClick: onBack }, h(ChevronLeftIcon), backLabel)
         : h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back'), onClick: onBack }, h(ChevronLeftIcon)),
       title ? h('h3', null, title) : null,
       end ? h('div', { className: 'bt-plg-sub-end' }, end) : null),

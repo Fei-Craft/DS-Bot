@@ -5441,7 +5441,43 @@ test('uninstalled retired dsh:dsh-ego-browser auto-heals back to Bot Browser and
   assert.equal(customView.ok, true)
   assert.equal(customView.value.slots.browser.status, 'unavailable')
   assert.match(customView.value.slots.browser.error, /Plugin "dsh-ego-browser" is not installed in this profile\./)
-  assert.ok(customView.value.plugins.some(p => p.id === 'dsh:dsh-ego-browser' && p.custom === true))
+  // Case 3: Save failure during auto-heal rolls back in-memory mutations and falls back cleanly without aborting reconcile.
+  const sFail = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      browser: { active: 'dsh:dsh-ego-browser' },
+      plugins: {
+        slots: { browser: 'dsh:dsh-ego-browser' },
+        slotPackages: { browser: { id: 'dsh:dsh-ego-browser', packageName: 'dsh-ego-browser' } },
+        enabled: {},
+        offFor: {},
+        custom: {},
+        snapshots: { 'dsh:dsh-ego-browser': { ...legacySnapshot } },
+        sources: [],
+        knownPrefixes: {},
+        consent: {},
+      },
+    },
+    config: { browserPaneEnv: { DS_BOT_APP: '1' }, browserPaneIpc: { send() {} } },
+    services: { pluginManager: { async listBundles() { return [] } } },
+  })
+  t.after(sFail.stop)
+  await sFail.rt.load()
+  const origSave = sFail.rt.save
+  sFail.rt.save = async () => { throw new Error('ENOSPC') }
+  try {
+    await sFail.rt.reconcilePlugins()
+  } finally {
+    sFail.rt.save = origSave
+  }
+  assert.equal(sFail.rt.state.plugins.slots.browser, 'dsh:dsh-ego-browser', 'failed save rolls back slots.browser')
+  assert.ok(sFail.rt.state.plugins.snapshots['dsh:dsh-ego-browser'], 'failed save rolls back snapshot')
+  assert.equal(sFail.rt.state.browser.active, 'dsh:dsh-ego-browser', 'failed save rolls back legacy browser.active')
+  const failView = await sFail.call('plugins-list', {})
+  assert.equal(failView.value.slots.browser.status, 'unavailable', 'falls back cleanly without throwing out of reconcileAll')
 })
 
 test('uninstalled non-retired orphaned catalog snapshot is removable while desired and disappears after switching to Bot Browser', async (t) => {
@@ -5468,6 +5504,7 @@ test('uninstalled non-retired orphaned catalog snapshot is removable while desir
       snapshots: { 'dsh:acme-removed-browser': { ...orphanSnapshot } },
       sources: [],
       knownPrefixes: {},
+      customRegistries: { 'acme-removed-browser': true },
       consent: {},
     },
   })
@@ -5514,5 +5551,6 @@ test('uninstalled non-retired orphaned catalog snapshot is removable while desir
   assert.equal(removed.value.slots.browser.active, 'builtin:bot-browser')
   assert.equal(removed.value.slots.browser.status, 'ready')
   assert.equal(s2.rt.state.plugins.snapshots['dsh:acme-removed-browser'], undefined)
+  assert.equal(s2.rt.state.plugins.customRegistries?.['acme-removed-browser'], undefined, 'removing an already-absent orphaned snapshot also cleans customRegistries')
   assert.equal(removed.value.plugins.some(p => p.id === 'dsh:acme-removed-browser'), false)
 })

@@ -99829,7 +99829,7 @@ function Subview3({ title = null, backLabel = null, onBack, end = null, children
     (0, import_react99.createElement)(
       "div",
       { className: "bt-plg-sub-head" },
-      backLabel ? (0, import_react99.createElement)("button", { type: "button", className: "bt-plg-back", "aria-label": t("Back"), onClick: onBack }, (0, import_react99.createElement)(ChevronLeftIcon), backLabel) : (0, import_react99.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), onClick: onBack }, (0, import_react99.createElement)(ChevronLeftIcon)),
+      backLabel ? (0, import_react99.createElement)("button", { type: "button", className: "bt-plg-back", onClick: onBack }, (0, import_react99.createElement)(ChevronLeftIcon), backLabel) : (0, import_react99.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), onClick: onBack }, (0, import_react99.createElement)(ChevronLeftIcon)),
       title ? (0, import_react99.createElement)("h3", null, title) : null,
       end ? (0, import_react99.createElement)("div", { className: "bt-plg-sub-end" }, end) : null
     ),

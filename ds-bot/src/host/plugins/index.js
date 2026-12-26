@@ -3352,29 +3352,65 @@ function oversizedConsentMessage(hashError) {
           && builtinPlugins.has(fallbackId)
           && !isReadOnly()
         ) {
+          const hadSlot = own(store.slots, slot) !== undefined
+          const prevSlot = store.slots[slot]
+          const hadSlotPkg = own(store.slotPackages, slot) !== undefined
+          const prevSlotPkg = store.slotPackages[slot]
+          const snapKeys = [...new Set([targetId, retiredTarget.id].filter(Boolean))]
+          const prevSnapshots = snapKeys.map(k => [k, own(store.snapshots, k) !== undefined, store.snapshots[k]])
+          const retiredPkgs = [...new Set([actualPkg, pkgName, retiredTarget.install?.packageName, ...(retiredTarget.install?.aliases ?? [])].filter(Boolean))]
+          const prevManaged = retiredPkgs.map(rp => [rp, own(store.managedBundles, rp) !== undefined, store.managedBundles[rp]])
+          const prevTrusted = retiredPkgs.map(rp => [rp, own(store.trustedOfficialBundles, rp) !== undefined, store.trustedOfficialBundles[rp]])
+          const hadLegacyActive = Boolean(slot === 'browser' && rt.state?.browser && own(rt.state.browser, 'active') !== undefined)
+          const prevLegacyActive = hadLegacyActive ? rt.state.browser.active : undefined
+
           store.slots[slot] = fallbackId
           const savedSlotPkg = own(store.slotPackages, slot)
           if (savedSlotPkg?.id === targetId || savedSlotPkg?.id === retiredTarget.id) {
             delete store.slotPackages[slot]
           }
-          delete store.snapshots[targetId]
-          delete store.snapshots[retiredTarget.id]
-          const retiredPkgs = new Set([actualPkg, pkgName, retiredTarget.install?.packageName, ...(retiredTarget.install?.aliases ?? [])].filter(Boolean))
+          for (const k of snapKeys) delete store.snapshots[k]
           for (const rp of retiredPkgs) {
             delete store.managedBundles[rp]
             delete store.trustedOfficialBundles[rp]
           }
-          if (slot === 'browser' && rt.state?.browser && typeof rt.state.browser.active === 'string') {
-            const legacy = rt.state.browser.active.trim()
-            if (legacy === targetId || legacy === retiredTarget.id || retiredPkgs.has(legacy)) {
+          if (hadLegacyActive && typeof prevLegacyActive === 'string') {
+            const legacy = prevLegacyActive.trim()
+            if (legacy === targetId || legacy === retiredTarget.id || retiredPkgs.includes(legacy)) {
               delete rt.state.browser.active
             }
           }
           syncSignatureAfterStoreWrite(store)
-          await rt.save()
+          let healedSaved = true
+          try {
+            await rt.save()
+          } catch (saveError) {
+            healedSaved = false
+            if (hadSlot) store.slots[slot] = prevSlot
+            else delete store.slots[slot]
+            if (hadSlotPkg) store.slotPackages[slot] = prevSlotPkg
+            else delete store.slotPackages[slot]
+            for (const [k, existed, val] of prevSnapshots) {
+              if (existed) store.snapshots[k] = val
+              else delete store.snapshots[k]
+            }
+            for (const [rp, existed, val] of prevManaged) {
+              if (existed) store.managedBundles[rp] = val
+              else delete store.managedBundles[rp]
+            }
+            for (const [rp, existed, val] of prevTrusted) {
+              if (existed) store.trustedOfficialBundles[rp] = val
+              else delete store.trustedOfficialBundles[rp]
+            }
+            if (hadLegacyActive && rt.state?.browser) rt.state.browser.active = prevLegacyActive
+            syncSignatureAfterStoreWrite(store)
+            rt.warn?.('ds-bot: failed to persist auto-heal for retired plugin %s on slot %s: %s', targetId, slot, redactError(rt, saveError))
+          }
           if (await abortSlotIfStoppedOrReadOnly() || slotsSuspended()) return
-          rt.warn?.('ds-bot: retired uninstalled plugin %s on slot %s; restored %s', targetId, slot, fallbackId)
-          return reconcileSlotInner(slot, { allowFallback })
+          if (healedSaved) {
+            rt.warn?.('ds-bot: retired uninstalled plugin %s on slot %s; restored %s', targetId, slot, fallbackId)
+            return reconcileSlotInner(slot, { allowFallback })
+          }
         }
         await activateFallback(pending
           ? {
@@ -7397,7 +7433,8 @@ function oversizedConsentMessage(hashError) {
       if (removedPkg) {
         enforcementDisabled.delete(removedPkg)
         delete store.managedBundles[removedPkg]
-        if (actuallyRemovedFromProfile) {
+        const alreadyAbsentFromProfile = bundlesListedOk && !cachedBundles.has(removedPkg) && !pendingRestartPackages.has(removedPkg)
+        if (actuallyRemovedFromProfile || alreadyAbsentFromProfile) {
           delete store.customRegistries[removedPkg]
           delete store.trustedOfficialBundles[removedPkg]
         } else if (attemptedBundleRemoval && removalResult?.application === 'restart-required') {

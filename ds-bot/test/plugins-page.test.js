@@ -845,7 +845,7 @@ test('PluginsPage labels external browser plugins as External window and shows B
   assert.match(textOf(tree), /External window/)
 
   // Navigate back and open Bot Browser details -> Browser window: Sidebar browser
-  findAll(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back')[0].props.onClick()
+  findAll(tree, n => n.type === 'button' && (n.props?.className === 'bt-plg-back' || n.props?.['aria-label'] === 'Back'))[0].props.onClick()
   tree = draw()
   const botBrowserMain = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-plg-main' && textOf(n).includes('Bot Browser'))[0]
   botBrowserMain.props.onClick()
@@ -1425,7 +1425,7 @@ test('PluginsPage splits official Recommended plugins from Community plugins and
   tree = draw()
   assert.match(textOf(tree), /Official sidebar timer/)
   assert.match(textOf(tree), /Fei-Craft/)
-  findAll(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back')[0].props.onClick()
+  findAll(tree, n => n.type === 'button' && (n.props?.className === 'bt-plg-back' || n.props?.['aria-label'] === 'Back'))[0].props.onClick()
   tree = draw()
 
   // Filtering to the third-party source hides the empty Recommended section cleanly.
@@ -1549,7 +1549,7 @@ test('PluginsPage isolates unrelated banners in only/detail views and offers one
   findAll(headbotTile, n => n.type === 'button' && n.props?.className === 'bt-plg-main')[0].props.onClick()
   fullTree = full.draw()
   assert.doesNotMatch(textOf(fullTree), /dsh-ego-browser/, 'non-browser detail subview must not show browser slot error')
-  findAll(fullTree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back')[0].props.onClick()
+  findAll(fullTree, n => n.type === 'button' && (n.props?.className === 'bt-plg-back' || n.props?.['aria-label'] === 'Back'))[0].props.onClick()
   fullTree = full.draw()
   findAll(fullTree, n => n.type === 'button' && textOf(n) === 'Custom')[0].props.onClick()
   fullTree = full.draw()
