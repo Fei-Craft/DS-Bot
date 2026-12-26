@@ -8446,6 +8446,15 @@ var init_ja = __esm({
       [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 はプライベート Bot「$2」のフォルダ内またはその上位にあるため、$3 はそこで作業できません"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 はプライベート Bot「$2」のフォルダ内またはその上位にあるため、グループチャットはそこで作業できません"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 はプライベート Bot「$2」のフォルダ内またはその上位にあるため、チームワークスペースには設定できません"],
+      [/^A Bot or a group can have at most (\d+) extra folders$/, "Bot またはグループチャットに追加できる追加フォルダは最大 $1 個までです"],
+      [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1 は独自のファイル権限を管理するローカルエージェント上で動作しているため、追加フォルダは設定できません"],
+      [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1 には追加フォルダが設定されていますが、プライベート Bot は専用フォルダ内でのみ作業できます。先に追加フォルダを外してください"],
+      // DeepSeek services: host status reasons, shown where the capability is not ready.
+      [/^The DeepSeek API key \((.+)\) is not set$/, "DeepSeek API キー（$1）が設定されていません"],
+      [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "この DSH には音声認識サービスがありません（音声入力プラグインが読み込まれていません）"],
+      [/^The speech provider is registering$/, "音声プロバイダーを登録しています"],
+      [/^This DSH has no credential store\.$/, "この DSH には認証情報ストアがありません。"],
+      [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot は DeepSeek キーと他のサーバーのキーを区別できないため、これらのサービスはオフのままになっています。"],
       [/^This looks like a key, token, or password[\s\S]*$/, "シークレット、トークン、またはパスワードのように見えるため、メモリには保存されません"],
       [/^An entry holds at most (\d+) characters; this one has (\d+)\.[\s\S]*$/, "1 つのメモリ項目は最大 $1 文字までですが、$2 文字あります"],
       [/^[\s\S]*'s MEMORY\.md would have (\d+) of its (\d+) characters\.[\s\S]*$/, "メインメモリが上限の $2 文字を超えてしまいます（$1 文字）。先に不要な項目を削除してください"],
@@ -13231,6 +13240,15 @@ var init_ko = __esm({
       [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 $3이(가) 여기서 작업할 수 없습니다'],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 그룹 채팅에서 이 폴더를 사용할 수 없습니다'],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 팀 작업 공간으로 설정할 수 없습니다'],
+      [/^A Bot or a group can have at most (\d+) extra folders$/, "Bot 또는 그룹 채팅에는 최대 $1개의 추가 폴더만 지정할 수 있습니다"],
+      [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1은(는) 자체 파일 권한을 관리하는 로컬 에이전트에서 실행되므로 추가 폴더를 사용할 수 없습니다"],
+      [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1에 추가 폴더가 설정되어 있지만, 비공개 Bot은 전용 폴더에서만 작업할 수 있습니다. 먼저 추가 폴더를 제거하세요"],
+      // DeepSeek services: host status reasons, shown where the capability is not ready.
+      [/^The DeepSeek API key \((.+)\) is not set$/, "DeepSeek API 키($1)가 설정되어 있지 않습니다"],
+      [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "이 DSH에는 음성 인식 서비스가 없습니다(음성 입력 플러그인이 마운트되지 않음)"],
+      [/^The speech provider is registering$/, "음성 제공자를 등록하는 중입니다"],
+      [/^This DSH has no credential store\.$/, "이 DSH에는 자격 증명 저장소가 없습니다."],
+      [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot이 DeepSeek 키와 다른 서버의 키를 구분할 수 없어 이 서비스들은 꺼진 상태로 유지됩니다."],
       // Memory changes the memory panel asked for; the whole message is matched.
       [/^This looks like a key, token, or password[\s\S]*$/, "키, 토큰 또는 비밀번호로 보이는 내용은 메모리에 저장하지 않습니다"],
       [/^An entry holds at most (\d+) characters; this one has (\d+)\.[\s\S]*$/, "메모리 항목 하나는 최대 $1자까지 저장할 수 있으며 현재 $2자입니다"],
@@ -18017,6 +18035,15 @@ var init_es = __esm({
       [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 está dentro o alrededor de la carpeta de $2, un Bot privado, por lo que $3 no puede trabajar ahí"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 está dentro o alrededor de la carpeta de $2, un Bot privado, por lo que un grupo no puede trabajar ahí"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 está dentro o alrededor de la carpeta de $2, un Bot privado, por lo que no puede ser el espacio de trabajo del equipo"],
+      [/^A Bot or a group can have at most (\d+) extra folders$/, "Un Bot o un grupo puede tener como máximo $1 carpetas adicionales"],
+      [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1 se ejecuta en un agente local que gestiona sus propios permisos de archivos, por lo que no tiene carpetas adicionales"],
+      [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1 trabaja en carpetas adicionales, pero un Bot privado solo trabaja en su propia carpeta. Quita primero sus carpetas adicionales"],
+      // DeepSeek services: host status reasons, shown where the capability is not ready.
+      [/^The DeepSeek API key \((.+)\) is not set$/, "La clave API de DeepSeek ($1) no está configurada"],
+      [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "Este DSH no tiene servicio de voz a texto (la entrada de voz no está montada)"],
+      [/^The speech provider is registering$/, "El proveedor de voz se está registrando"],
+      [/^This DSH has no credential store\.$/, "Este DSH no tiene almacén de credenciales."],
+      [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot no puede distinguir la clave de DeepSeek de la de otro servidor, por lo que estos servicios permanecen desactivados."],
       // Memory changes the memory panel asked for; the whole message is matched.
       [/^This looks like a key, token, or password[\s\S]*$/, "Esto parece una clave, token o contraseña; la memoria no guarda este tipo de contenido"],
       [/^An entry holds at most (\d+) characters; this one has (\d+)\.[\s\S]*$/, "Una entrada admite como máximo $1 caracteres; esta tiene $2."],
@@ -22759,6 +22786,15 @@ var init_fr = __esm({
       [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 se trouve dans ou englobe le dossier du Bot privé « $2 » ; $3 ne peut pas y travailler"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 se trouve dans ou englobe le dossier du Bot privé « $2 » ; un groupe ne peut pas y travailler"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 se trouve dans ou englobe le dossier du Bot privé « $2 » et ne peut donc pas servir d’espace de travail de l’équipe"],
+      [/^A Bot or a group can have at most (\d+) extra folders$/, "Un Bot ou un groupe peut avoir au maximum $1 dossiers supplémentaires"],
+      [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1 s’exécute sur un agent local qui gère ses propres permissions de fichiers et n’a donc pas de dossiers supplémentaires"],
+      [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1 travaille dans des dossiers supplémentaires, alors qu’un Bot privé ne travaille que dans son propre dossier. Retirez d’abord ses dossiers supplémentaires"],
+      // DeepSeek services: host status reasons, shown where the capability is not ready.
+      [/^The DeepSeek API key \((.+)\) is not set$/, "La clé API DeepSeek ($1) n’est pas définie"],
+      [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "Ce DSH ne dispose d’aucun service de transcription vocale (l’entrée vocale n’est pas montée)"],
+      [/^The speech provider is registering$/, "Le fournisseur vocal est en cours d’enregistrement"],
+      [/^This DSH has no credential store\.$/, "Ce DSH ne dispose d’aucun stockage d’identifiants."],
+      [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot ne peut pas distinguer la clé DeepSeek de celle d’un autre serveur ; ces services restent désactivés."],
       [/^This looks like a key, token, or password[\s\S]*$/, "Cela ressemble à une clé, un jeton ou un mot de passe ; la mémoire n’enregistre pas ce type d’information"],
       [/^An entry holds at most (\d+) characters; this one has (\d+)\.[\s\S]*$/, "Une entrée peut contenir au maximum $1 caractères ; celle-ci en compte $2."],
       [/^[\s\S]*'s MEMORY\.md would have (\d+) of its (\d+) characters\.[\s\S]*$/, "MEMORY.md atteindrait $1 caractères sur la limite de $2. Supprimez d’abord certaines entrées."],
@@ -27544,6 +27580,15 @@ var init_de = __esm({
       [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“, daher kann $3 dort nicht arbeiten"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“, daher kann ein Gruppenchat dort nicht arbeiten"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“ und kann nicht als Team-Arbeitsbereich genutzt werden"],
+      [/^A Bot or a group can have at most (\d+) extra folders$/, "Ein Bot oder ein Gruppenchat kann höchstens $1 zusätzliche Ordner haben"],
+      [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1 läuft auf einem lokalen Agenten, der seine eigenen Dateiberechtigungen verwaltet, und hat daher keine zusätzlichen Ordner"],
+      [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1 arbeitet in zusätzlichen Ordnern, aber ein privater Bot arbeitet nur in seinem eigenen Ordner. Entferne zuerst die zusätzlichen Ordner"],
+      // DeepSeek services: host status reasons, shown where the capability is not ready.
+      [/^The DeepSeek API key \((.+)\) is not set$/, "Der DeepSeek-API-Schlüssel ($1) ist nicht festgelegt"],
+      [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "Dieses DSH verfügt über keinen Sprache-zu-Text-Dienst (Spracheingabe ist nicht eingebunden)"],
+      [/^The speech provider is registering$/, "Der Sprachanbieter wird gerade registriert"],
+      [/^This DSH has no credential store\.$/, "Dieses DSH verfügt über keinen Anmeldedatenspeicher."],
+      [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot kann den DeepSeek-Schlüssel nicht von dem eines anderen Servers unterscheiden; diese Dienste bleiben daher deaktiviert."],
       // Memory changes the memory panel asked for; the whole message is matched.
       [/^This looks like a key, token, or password[\s\S]*$/, "Dies sieht wie ein Schlüssel, Token oder Passwort aus; solche Daten werden nicht im Gedächtnis gespeichert"],
       [/^An entry holds at most (\d+) characters; this one has (\d+)\.[\s\S]*$/, "Ein Eintrag darf höchstens $1 Zeichen lang sein; dieser hat $2 Zeichen"],
@@ -28600,7 +28645,7 @@ var init_i18n = __esm({
     fill = (text, params) => params ? text.replace(/\{(\w+)\}/g, (match, name) => name in params ? String(params[name]) : match) : text;
     service = null;
     bound = null;
-    inReaderScript = (text) => resolveLangKey(language()) === "zh-TW" && zhTwTools?.toTraditional ? zhTwTools.toTraditional(text) : text;
+    inReaderScript = (text, active = language()) => resolveLangKey(active) === "zh-TW" && zhTwTools?.toTraditional ? zhTwTools.toTraditional(text) : text;
     dateLocale = () => DATE_LOCALES[resolveLangKey(language())] ?? "en-US";
     labels = null;
   }
@@ -31176,6 +31221,7 @@ var SHARED_ROSTER_FIELDS = [
   "botTails",
   "releaseNotes",
   "closedCards",
+  "closedCardSeqs",
   "resolvedViews",
   "imageLimits"
 ];
@@ -54044,6 +54090,40 @@ function CellEmpty({ className }) {
   return (0, import_react25.createElement)("span", { ref, className, hidden: true, "data-bt-empty": true });
 }
 
+// src/shared/closed-cards.js
+var timeKey = (callId, callTime) => `${callId}@t${callTime}`;
+function closedCardKeys({ callId, callSeq, callTime }) {
+  return [
+    ...Number.isInteger(callSeq) ? [`${callId}@${callSeq}`] : [],
+    ...Number.isFinite(callTime) ? [timeKey(callId, callTime)] : []
+  ];
+}
+function closedOutcome(roster, sessionId, { callId, modelCallId = callId, callSeq, callTime }) {
+  if (typeof modelCallId !== "string" || modelCallId === "") return void 0;
+  const exact = roster?.closedCardSeqs?.[sessionId] ?? {};
+  const keys = closedCardKeys({ callId: modelCallId, callSeq, callTime });
+  const key = keys.find((item) => Object.hasOwn(exact, item));
+  if (key !== void 0) return exact[key];
+  const noted2 = Object.keys(exact).filter((item) => item.startsWith(`${modelCallId}@`));
+  const isUntimed = !Number.isInteger(callSeq) && Number.isFinite(callTime) && noted2.length === 1 && !noted2[0].startsWith(`${modelCallId}@t`);
+  if (noted2.length > 0 && !isUntimed) return void 0;
+  if (modelCallId !== callId) return void 0;
+  const byId = roster?.closedCards?.[sessionId];
+  return byId !== void 0 && byId !== null && Object.hasOwn(byId, modelCallId) ? byId[modelCallId] : void 0;
+}
+function untimedCards(exact) {
+  return Object.keys(exact ?? {}).flatMap((key) => {
+    const [, callId, seq] = /^(.+)@(\d+)$/.exec(key) ?? [];
+    return callId === void 0 ? [] : [{ callId, seq: Number(seq), outcome: exact[key] }];
+  }).filter(({ callId }, _, cards) => cards.filter((card) => card.callId === callId).length > Object.keys(exact).filter((key) => key.startsWith(`${callId}@t`)).length);
+}
+function isWaitingCall(record, { callId, modelCallId = callId, callSeq, callTime }) {
+  if (record.callId !== modelCallId) return false;
+  if (Number.isInteger(record.callSeq) && Number.isInteger(callSeq)) return record.callSeq === callSeq;
+  if (Number.isFinite(record.callTime) && Number.isFinite(callTime)) return record.callTime === callTime;
+  return record.callId === callId && !Number.isInteger(record.callSeq) && !Number.isFinite(record.callTime);
+}
+
 // src/shared/im-platforms.js
 var IM_PLATFORMS = [
   {
@@ -54575,11 +54655,11 @@ function PendingQuestion({ sessionId, question, actions, inline, enterToSend = t
     })
   );
 }
-function AskUserCell({ sessionId, callId, arg, argValue, roster, actions, heldCards }) {
+function AskUserCell({ sessionId, callId, modelCallId, callSeq, callTime, closed: closedAs, arg, argValue, roster, actions, heldCards }) {
   const question = roster.questions?.[sessionId];
-  const isPending = Boolean(question) && (question.callSessionId ?? sessionId) === sessionId && question.callId === callId;
+  const isPending = Boolean(question) && (question.callSessionId ?? sessionId) === sessionId && isWaitingCall(question, { callId, modelCallId, callSeq, callTime });
   const held = isPending && heldCards?.[heldCardKey("question", question.id)] > 0;
-  const closed = !isPending && callId !== void 0 ? roster.closedCards?.[sessionId]?.[callId] : void 0;
+  const closed = isPending ? void 0 : closedAs;
   const cellRef = (0, import_react27.useRef)(null);
   const phase = held ? "held" : isPending ? `pending:${question.id}` : closed !== void 0 ? `closed:${closed}` : "gone";
   useMorph(cellRef, phase);
@@ -54600,7 +54680,7 @@ function QuestionTail({ ctx, inlineCards = true }) {
   const { sessionId, actions, use } = ctx;
   const question = use.roster((value) => value.questions?.[sessionId]);
   const enterToSend = use.roster((value) => sendsOnEnter(value.prefs));
-  const drawn = ctx.useDrawn(question?.callId);
+  const drawn = ctx.useDrawn(question?.id);
   const held = ctx.useHeld("question", question?.id);
   const inPart = (question?.callSessionId ?? sessionId) === sessionId;
   const handedOff = inlineCards && inPart && Boolean(question?.callId) && drawn && !held;
@@ -54654,6 +54734,74 @@ function AnsweredCell({ node }) {
     question,
     answer: answers.find((answer) => answer.id === question.id) ?? { selected: [] }
   })));
+}
+
+// src/shared/view-in-place.js
+var placedViewKey = (turn, viewId) => `@${turn}:${viewId}`;
+var isPlacedKey = (key) => key.startsWith("@");
+var savedCallKey = ({ turn, step, callId }) => Number.isInteger(turn) && Number.isInteger(step) ? `${callId}@${turn}.${step}` : callId;
+var placeOf = (value) => Number.isInteger(value) ? value : 0;
+var ownOf = (saved, key) => saved !== void 0 && Object.hasOwn(saved, key) ? saved[key] : void 0;
+var KNOWN_BY = ["step", "callTime", "revision"];
+var markOf = (call2) => ({
+  callId: call2.callId,
+  base: placeOf(call2.baseRevision),
+  ...Object.fromEntries(KNOWN_BY.filter((key) => Number.isFinite(call2[key])).map((key) => [key, call2[key]]))
+});
+var isCall = (mark2, call2) => {
+  if (mark2.callId !== call2.callId) return false;
+  const known = KNOWN_BY.find((key) => Number.isFinite(mark2[key]) && Number.isFinite(call2[key]));
+  return known === void 0 ? mark2.base === placeOf(call2.baseRevision) : mark2[known] === call2[known];
+};
+var drewIt = (mark2, call2) => isCall(mark2, call2) && (KNOWN_BY.some((key) => Number.isFinite(call2[key])) || !Number.isInteger(mark2.revision));
+var viewRevisionNote = (viewId, revision) => ` (view_id: ${viewId}, revision: ${revision})`;
+function viewRevisionOf(text) {
+  const found = /, revision: (\d+)\)\s*$/.exec(typeof text === "string" ? text : "");
+  return found === null ? void 0 : Number(found[1]);
+}
+var staleViewNote = (viewId, revision, baseRevision) => `View "${viewId}" is at revision ${revision}, not ${baseRevision}.`;
+var unknownViewNote = (viewId, baseRevision) => `Unknown view_id "${viewId}" for base_revision ${baseRevision}.`;
+var isViewRefusal = (text) => typeof text === "string" && (/^View "[^]*" is at revision \d+, not \S+\.$/.test(text) || /^Unknown view_id "[^]*" for base_revision \S+\.$/.test(text));
+var savedCallView = (call2, content) => ({ ...content, viewId: call2.viewId, ...markOf(call2) });
+function savedCall(saved, call2, viewId) {
+  const { turn, step, callId } = call2;
+  if (call2.baseRevision === void 0) return void 0;
+  const isOwn = (entry) => entry.viewId === viewId && entry.base === placeOf(call2.baseRevision) && isCall(entry, call2);
+  const keys = Number.isInteger(turn) && !Number.isInteger(step) ? Object.keys(saved).filter((item) => item.startsWith(`${callId}@${turn}.`)).reverse() : [savedCallKey(call2)];
+  const own = [...keys, callId].map((key) => ownOf(saved, key)).find((entry) => entry?.viewId !== void 0 && isOwn(entry));
+  if (own !== void 0) return own;
+  const bare3 = ownOf(saved, callId);
+  return bare3?.viewId === void 0 ? bare3 : void 0;
+}
+function savedView(saved, call2) {
+  if (call2.refused) return null;
+  if (saved === void 0 || saved === null || typeof saved !== "object") return void 0;
+  const id = typeof call2.viewId === "string" ? call2.viewId.trim() : "";
+  const placed = id !== "" && Number.isInteger(call2.turn) ? ownOf(saved, placedViewKey(call2.turn, id)) : void 0;
+  if (placed === void 0) return savedCall(saved, call2, id);
+  if (drewIt(placed, call2)) return placed.view === void 0 ? void 0 : placed;
+  return placed.apart?.some((mark2) => isCall(mark2, call2)) ? savedCall(saved, call2, id) : null;
+}
+function placeView(saved, { turn, viewId, title, view, hidden = false, ...call2 }) {
+  const key = placedViewKey(turn, viewId);
+  const placed = ownOf(saved, key);
+  const drawn = isDrawn(placed) && (hidden || placed.hidden !== true);
+  const complete = !drawn && call2.baseRevision === void 0;
+  const kept = drawn ? placed : placed?.apart === void 0 ? {} : { apart: placed.apart };
+  return { ...saved, [key]: { ...kept, ...drawn ? {} : { ...markOf(call2), ...hidden ? { hidden: true } : {} }, ...complete ? {} : { title, view, interactive: false } } };
+}
+var isDrawn = (placed) => placed?.callId !== void 0;
+function keepViewApart(saved, { turn, viewId, ...call2 }) {
+  const key = placedViewKey(turn, viewId);
+  const placed = ownOf(saved, key);
+  return { ...saved, [key]: { ...placed, apart: [...placed?.apart ?? [], markOf(call2)] } };
+}
+function trimSavedCalls(saved, max) {
+  const calls = Object.keys(saved).filter((key) => !isPlacedKey(key));
+  if (calls.length <= max) return saved;
+  const kept = { ...saved };
+  for (const key of calls.slice(0, calls.length - max)) delete kept[key];
+  return kept;
 }
 
 // src/client/handoff-card.js
@@ -67329,6 +67477,7 @@ function InlineHtmlCard(props) {
       const resized = canvasResizeReportOf(event.data, nonce);
       if (resized !== void 0) {
         setInlineHeight(resized.height);
+        props.onHeight?.(resized.height);
         setInlineOverflow(resized.overflow === true);
       }
     };
@@ -67469,10 +67618,10 @@ function frameDocument(html, vars = {}, nonce = "") {
   const report = `(()=>{try{window.open=()=>null}catch{}document.addEventListener('click',e=>{let t=e&&e.target;while(t&&t!==document){const tag=t.nodeName&&t.nodeName.toUpperCase();if(tag==='A'||tag==='AREA'){const href=(t.getAttribute('href')||t.getAttribute('xlink:href')||'').trim();if(href&&!href.startsWith('#'))e.preventDefault();return}t=t.parentNode}},true);` + CARD_LINKS + `document.addEventListener('submit',e=>{e.preventDefault()},true);const send=()=>parent.postMessage({type:${JSON.stringify(HEIGHT)},nonce:${JSON.stringify(nonce)},height:Math.ceil(document.documentElement.getBoundingClientRect().height)},'*');new ResizeObserver(send).observe(document.documentElement);addEventListener('load',send);addEventListener('message',e=>{if(e.source!==parent||!e.data||e.data.type!==${JSON.stringify(THEME)})return;for(const[k,v]of Object.entries(e.data.vars||{}))document.documentElement.style.setProperty(k,String(v));send()})})()`;
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${FRAME_POLICY}"><style>:root{${root}}html,body{margin:0;padding:0;background:transparent;color:var(--view-ink,var(--bt-ink));font:14px/22px -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}*{box-sizing:border-box}</style><script>${report}<\/script></head><body>${safeHtml}</body></html>`;
 }
-function SrcDocHtmlFrame({ node, tr: tr3 }) {
+function SrcDocHtmlFrame({ node, tr: tr3, initialHeight, onHeight }) {
   const frame3 = (0, import_react38.useRef)(null);
   const loads = (0, import_react38.useRef)(0);
-  const [height, setHeight] = (0, import_react38.useState)(() => clampFrameHeight(node.height));
+  const [height, setHeight] = (0, import_react38.useState)(initialHeight);
   const [stopped, setStopped] = (0, import_react38.useState)(false);
   const frameNonce = (0, import_react38.useMemo)(() => `dvf-${Math.random().toString(36).slice(2)}`, []);
   const doc = (0, import_react38.useMemo)(() => {
@@ -67494,7 +67643,9 @@ function SrcDocHtmlFrame({ node, tr: tr3 }) {
       if (event.data.type !== HEIGHT) return;
       clearTimeout(leaving);
       const next = Number(event.data.height);
-      if (Number.isFinite(next)) setHeight(clampFrameHeight(next));
+      if (!Number.isFinite(next)) return;
+      setHeight(clampFrameHeight(next));
+      onHeight(clampFrameHeight(next));
     };
     window.addEventListener("message", onMessage);
     const observer2 = typeof MutationObserver === "function" && typeof document !== "undefined" ? new MutationObserver(retheme) : null;
@@ -67532,19 +67683,29 @@ function SrcDocHtmlFrame({ node, tr: tr3 }) {
 function HtmlFrame({ node, t: t2 }) {
   const ui = useViewUi();
   const tr3 = t2 ?? ui.t;
+  const html = String(node.html ?? "");
+  const page = (0, import_react38.useRef)({ html, count: 0, height: void 0 });
+  if (page.current.html !== html) page.current = { ...page.current, html, count: page.current.count + 1 };
+  const size = {
+    initialHeight: page.current.height ?? clampFrameHeight(node.height),
+    onHeight: (height) => {
+      page.current.height = height;
+    }
+  };
   if (canUseHostHtmlFrame2()) {
     return /* @__PURE__ */ import_react38.default.createElement(
       InlineHtmlCard,
       {
-        html: String(node.html ?? ""),
+        key: page.current.count,
+        html,
         streaming: false,
-        initialHeight: clampFrameHeight(node.height),
+        ...size,
         title: String(node.summary ?? ""),
         t: tr3
       }
     );
   }
-  return /* @__PURE__ */ import_react38.default.createElement(SrcDocHtmlFrame, { node, tr: tr3 });
+  return /* @__PURE__ */ import_react38.default.createElement(SrcDocHtmlFrame, { key: page.current.count, node, tr: tr3, ...size });
 }
 var HTML_CSS = `
 .dv-view-frame{display:block;width:100%;border:0;background:transparent}
@@ -70437,7 +70598,7 @@ var engineT = (key, params) => {
   }
   const active = language() || globalThis.document?.documentElement?.lang;
   const zh = /^zh\b/i.test(active) ? uiZh[key] : void 0;
-  return english(zh === void 0 ? en2 ?? key : inReaderScript(zh), params);
+  return english(zh === void 0 ? en2 ?? key : inReaderScript(zh, active), params);
 };
 var engineViewT = createViewT(engineT);
 var viewT = (key, params) => {
@@ -70943,18 +71104,19 @@ function PendingView({ sessionId, view, actions, inline, bare: bare3 = false }) 
     (0, import_react47.createElement)(BlueprintCard, { key: view.id, title: view.title ?? "", view: view.view, onSubmit, onDismiss, busy, sessionId })
   );
 }
-function WidgetCell({ sessionId, callId, args, done, isError, roster, actions, heldCards }) {
+function WidgetCell({ sessionId, turn, step, callSeq, callTime, revision, refused, callId, modelCallId = callId, closedAs, args, done, isError, roster, actions, heldCards }) {
   const record = roster.views?.[sessionId];
-  const isPending = record !== void 0 && (record.callSessionId ?? sessionId) === sessionId && record.callId === callId;
+  const isPending = record !== void 0 && (record.callSessionId ?? sessionId) === sessionId && isWaitingCall(record, { callId, modelCallId, callSeq, callTime });
   const held = isPending && heldCards?.[heldCardKey("view", record.id)] > 0;
   const skipShown = isPending || done && isError;
-  const savedResolved = !skipShown && callId !== void 0 ? roster.resolvedViews?.[sessionId]?.[callId] : void 0;
+  const saved = !skipShown && callId !== void 0 ? roster.resolvedViews?.[sessionId] : void 0;
+  const savedResolved = savedView(saved, { turn, step, callTime, revision, refused, viewId: args?.text?.("view_id"), baseRevision: args?.value?.("base_revision"), callId: modelCallId });
   const rawView = skipShown || savedResolved !== void 0 ? null : args?.value?.("view") ?? args?.text?.("view");
-  const resolved = skipShown ? null : savedResolved !== void 0 ? { shown: savedResolved } : resolveViewInput(args?.text?.("title"), rawView);
+  const resolved = skipShown || savedResolved === null ? null : savedResolved !== void 0 ? { shown: savedResolved } : resolveViewInput(args?.text?.("title"), rawView);
   const shown = resolved === null ? null : resolved.error === void 0 ? resolved.shown : { error: resolved.error };
-  const interactive = !skipShown && shown.error === void 0 && (shown.interactive || args?.value?.("await_reply") === true);
-  const closed = interactive && callId !== void 0 ? roster.closedCards?.[sessionId]?.[callId] : void 0;
-  const phase = held ? "held" : isPending ? `pending:${record.id}` : done && isError || shown?.error !== void 0 ? "error" : interactive ? closed !== void 0 ? `closed:${closed}` : "gone" : "display";
+  const interactive = shown !== null && shown.error === void 0 && (shown.interactive || args?.value?.("await_reply") === true);
+  const closed = interactive ? closedAs : void 0;
+  const phase = held ? "held" : isPending ? `pending:${record.id}` : done && isError || shown?.error !== void 0 ? "error" : shown === null ? "gone" : interactive ? closed !== void 0 ? `closed:${closed}` : "gone" : "display";
   const cellRef = (0, import_react47.useRef)(null);
   useMorph(cellRef, phase);
   if (held) return (0, import_react47.createElement)(CellEmpty);
@@ -70965,8 +71127,7 @@ function WidgetCell({ sessionId, callId, args, done, isError, roster, actions, h
       (0, import_react47.createElement)(PendingView, { key: JSON.stringify([sessionId, record.id]), sessionId, view: record, actions, inline: true, bare: true })
     );
   }
-  if (done && isError) return (0, import_react47.createElement)(CellEmpty, { className: "bt-q-gone" });
-  if (shown.error !== void 0) return (0, import_react47.createElement)(CellEmpty, { className: "bt-q-gone" });
+  if (shown === null || shown.error !== void 0) return (0, import_react47.createElement)(CellEmpty, { className: "bt-q-gone" });
   if (interactive) {
     if (closed === void 0) return (0, import_react47.createElement)(CellEmpty, { className: "bt-q-gone" });
     return (0, import_react47.createElement)(
@@ -70987,7 +71148,7 @@ function ClosedView({ title, view, closed, sessionId }) {
 function ViewTail({ ctx }) {
   const { sessionId, actions, use } = ctx;
   const view = use.roster((value) => value.views?.[sessionId]);
-  const drawn = ctx.useDrawn(view?.callId);
+  const drawn = ctx.useDrawn(view?.id);
   const held = ctx.useHeld("view", view?.id);
   const inPart = (view?.callSessionId ?? sessionId) === sessionId;
   const handedOff = inPart && Boolean(view?.callId) && drawn && !held;
@@ -71089,6 +71250,7 @@ body[data-bt-layout=flat] .bt-q-inline .bt-q{max-width:calc(var(--bt-flat-w,1) *
 .bt-view-card{position:relative}
 .bt-view-card>.bt-q-head:has(>.bt-q-text:empty):not(:has(>.bt-q-x)){margin-bottom:-6px}
 .bt-view-card>.bt-q-head:has(>.bt-q-text:empty):not(:has(>.bt-q-x)):has(+.dv-view-body>.dvui-chart:not([data-dvui-table]):first-child,+.dv-view-body>.dvui-stack:first-child>.dvui-chart:not([data-dvui-table]):first-child){position:absolute;z-index:7;top:var(--bt-q-py);right:var(--bt-q-px);margin:0}
+.bt-view-card>.bt-q-head:has(>.bt-q-text:empty):not(:has(>.bt-q-x))+.dv-view-body>.dvui-chart:first-child .dvui-chart-donut-beside,.bt-view-card>.bt-q-head:has(>.bt-q-text:empty):not(:has(>.bt-q-x))+.dv-view-body>.dvui-stack:first-child>.dvui-chart:first-child .dvui-chart-donut-beside{padding-right:32px}
 .dvui-root :is(.bt-md,.md-compact)>:first-child{margin-top:0}
 .dvui-root :is(.bt-md,.md-compact)>:last-child{margin-bottom:0}
 .bt-view-card:not(.bt-view-settled):has(>.dv-view-body>.dvui-stack){gap:14px}
@@ -78182,7 +78344,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
         })
       )
     ) : null,
-    !botEngineOf(bot) ? (0, import_react62.createElement)(
+    !botEngineOf(bot) && roster?.codeModeAvailable !== false ? (0, import_react62.createElement)(
       SettingCard,
       { title: t("Code mode") },
       (0, import_react62.createElement)(
@@ -84396,8 +84558,8 @@ init_i18n();
 var useNullUi = () => null;
 var EMPTY_PICKED = [];
 var ASSISTANT_ROSTER_FIELDS = ["bots", "byId", "roomsById", "exchangeTurns", "prefs"];
-var TRIGGER_ROSTER_FIELDS = ["bots", "byId", "roomsById", "exchangeTurns", "prefs", "closedCards"];
-var TOOL_ROSTER_FIELDS = ["bots", "byId", "rooms", "roomsById", "exchangeTurns", "prefs", "readOnly", "closedCards", "resolvedViews", "questions", "views", "secrets", "secretRequests", "connectors", "connectorRequests", "mailRequests", "browser", "computer"];
+var TRIGGER_ROSTER_FIELDS = ["bots", "byId", "roomsById", "exchangeTurns", "prefs", "closedCards", "closedCardSeqs"];
+var TOOL_ROSTER_FIELDS = ["bots", "byId", "rooms", "roomsById", "exchangeTurns", "prefs", "readOnly", "closedCards", "closedCardSeqs", "resolvedViews", "questions", "views", "secrets", "secretRequests", "connectors", "connectorRequests", "mailRequests", "browser", "computer"];
 var sameStringList = (a, b2) => a === b2 || Array.isArray(a) && Array.isArray(b2) && a.length === b2.length && a.every((item, i) => item === b2[i]);
 var sameLegacyEntry = (a, b2) => {
   if (a === b2) return true;
@@ -85227,10 +85389,10 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
     row.via !== void 0 ? (0, import_react72.createElement)("div", { className: "bt-utime" }, (0, import_react72.createElement)(ViaTag, { via: row.via })) : null
   );
 }
-function earlierClosedKey(botParts, sessionId, closedCards) {
+function earlierClosedKey(botParts, sessionId, closedCards, closedCardSeqs) {
   const parts = Array.isArray(botParts) ? botParts : [];
   const earlierParts = parts.includes(sessionId) ? parts.slice(0, parts.indexOf(sessionId)) : parts;
-  return JSON.stringify(earlierParts.map((part) => [part, closedCards?.[part] ?? null]).filter(([, value]) => value !== null));
+  return JSON.stringify(earlierParts.map((part) => [part, closedCards?.[part] ?? null, closedCardSeqs?.[part] ?? null]).filter(([, byId, exact]) => byId !== null || exact !== null));
 }
 function mergeEarlierPage(pages, page, fallbackPartIndex) {
   const incoming = Array.isArray(page.items) ? page.items : [];
@@ -85292,7 +85454,7 @@ function earlierCursorKey(cursor) {
   }
 }
 function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot = null, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, restoreRef = null, onRestoreState = null, onProgrammaticScroll = null }) {
-  const closedEarlier = earlierClosedKey(roster.byId[sessionId]?.parts, sessionId, roster.closedCards);
+  const closedEarlier = earlierClosedKey(roster.byId[sessionId]?.parts, sessionId, roster.closedCards, roster.closedCardSeqs);
   const ownerId = roster.byId[sessionId]?.id ?? roster.roomsById[sessionId]?.id ?? null;
   const partIndexFor = (cursor) => {
     const room2 = roster.roomsById[sessionId];
@@ -86387,8 +86549,9 @@ var DRAWN = /* @__PURE__ */ new Set([...EVENT_TOOLS, ...CARD_TOOLS]);
 var CARDS = /* @__PURE__ */ new Set(["ask_user", "request_secret", "request_connector", "mail_send", "show_view", "browser_handoff", "computer_handoff"]);
 var isBotTool = (name) => DRAWN.has(name) || isCua(name);
 var callTree = walkCalls;
-function useShownCards(actions, sessionId, callIds) {
-  const key = JSON.stringify(callIds);
+var callTimeOf = (call2) => (call2.kind === "tool-result" || call2.phase === "result" ? call2.callTime : call2.phase === "start" ? call2.time : void 0) ?? void 0;
+function useShownCards(actions, sessionId, shownIds) {
+  const key = JSON.stringify(shownIds);
   (0, import_react72.useLayoutEffect)(() => {
     const ids = JSON.parse(key);
     if (ids.length === 0 || !actions.noteCards) return void 0;
@@ -86396,7 +86559,7 @@ function useShownCards(actions, sessionId, callIds) {
     return () => actions.noteCards(sessionId, ids, -1);
   }, [sessionId, key]);
 }
-function renderCall(call2, { sessionId, roster, actions, useRoster, useUi, useWork, findBot: findBot2, heldCards, hooks, openFile }) {
+function renderCall(call2, { sessionId, turn, roster, actions, useRoster, useUi, useWork, findBot: findBot2, heldCards, hooks, openFile }) {
   const tool = toolName(call2);
   const done = call2.kind === "tool-result";
   const { text: arg, value: argValue } = toolArgs(call2);
@@ -86481,9 +86644,9 @@ function renderCall(call2, { sessionId, roster, actions, useRoster, useUi, useWo
       return (0, import_react72.createElement)(GroupEvent, { prefix: t(verbs[0]), room: tool === "delete_group" ? void 0 : room2, name, roster, actions });
     }
     case "ask_user":
-      return (0, import_react72.createElement)(AskUserCell, { sessionId, callId: call2.callId, arg, argValue, roster, actions, heldCards });
+      return (0, import_react72.createElement)(AskUserCell, { sessionId, callId: call2.callId, modelCallId: call2.modelCallId, callSeq: call2.callSeq, callTime: callTimeOf(call2), closed: closedOutcome(roster, sessionId, { ...call2, callTime: callTimeOf(call2) }), arg, argValue, roster, actions, heldCards });
     case "show_view":
-      return (0, import_react72.createElement)(WidgetCell, { sessionId, callId: call2.callId, args: { text: arg, value: argValue }, done, isError: call2.isError, roster, actions, heldCards });
+      return (0, import_react72.createElement)(WidgetCell, { sessionId, turn, step: call2.step, callSeq: call2.callSeq, callTime: callTimeOf(call2), revision: done ? viewRevisionOf(contentText(call2.content)) ?? null : void 0, refused: done && isViewRefusal(contentText(call2.content)), callId: call2.callId, modelCallId: call2.modelCallId, closedAs: closedOutcome(roster, sessionId, { ...call2, callTime: callTimeOf(call2) }), args: { text: arg, value: argValue }, done, isError: call2.isError, roster, actions, heldCards });
     case "request_secret":
       return (0, import_react72.createElement)(SecretToolCell, { sessionId, callId: call2.callId, name: arg("name"), done, content: call2.content, roster, actions, heldCards });
     case "request_connector":
@@ -86536,8 +86699,7 @@ function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHel
   const turn = node?.location?.turn?.turn ?? safeRoot?.turn;
   const hidden = isHiddenTurn(roster, sessionId, turn);
   const findBot2 = (nameOrId) => roster?.byId?.[nameOrId] ?? (Array.isArray(roster?.bots) ? roster.bots.find((bot2) => typeof bot2?.name === "string" && bot2.name.toLowerCase() === String(nameOrId ?? "").toLowerCase()) : void 0);
-  const closed = roster?.closedCards?.[sessionId];
-  const calls = !safeRoot ? [] : hidden ? callTree(safeRoot).filter((call2) => (toolName(call2) === "ask_user" || toolName(call2) === "show_view") && call2.callId && closed?.[call2.callId] !== void 0) : callTree(safeRoot);
+  const calls = !safeRoot ? [] : hidden ? callTree(safeRoot).filter((call2) => (toolName(call2) === "ask_user" || toolName(call2) === "show_view") && closedOutcome(roster, sessionId, { ...call2, callTime: callTimeOf(call2) }) !== void 0) : callTree(safeRoot);
   const drawn = calls.filter((call2) => DRAWN.has(toolName(call2)) || isCua(toolName(call2)));
   const bot = roster?.byId?.[sessionId];
   const readOnly = Boolean(roster?.readOnly);
@@ -86558,10 +86720,14 @@ function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHel
   const running = !safeRoot || safeRoot.kind === "tool-result" && !Array.isArray(safeRoot.computerGroup) ? void 0 : calls.findLast((call2) => !isSettledCall(call2));
   const note = running ? toolActivity(toolName(running), toolArgs(running).text, findBot2, bot) : null;
   useLiveNote(actions, sessionId, `tool:${safeRoot?.callId ?? node?.key ?? ""}`, note);
-  useShownCards(actions, sessionId, drawn.filter((call2) => (CARDS.has(toolName(call2)) || isCua(toolName(call2))) && call2.callId).map((call2) => call2.callId));
+  const waitingHere = (call2) => {
+    const record = toolName(call2) === "ask_user" ? roster?.questions?.[sessionId] : toolName(call2) === "show_view" ? roster?.views?.[sessionId] : void 0;
+    return record && isWaitingCall(record, { ...call2, callTime: callTimeOf(call2) }) ? [record.id] : [];
+  };
+  useShownCards(actions, sessionId, drawn.filter((call2) => CARDS.has(toolName(call2)) || isCua(toolName(call2))).flatMap((call2) => [call2.callId, ...waitingHere(call2)]).filter(Boolean));
   const visibleCalls = inlineApprovals.length === 0 ? drawn : calls.filter((call2) => DRAWN.has(toolName(call2)) || isCua(toolName(call2)) || !isSettledCall(call2) && matchCallApprovals(inlineApprovals, { sessionId, botId: bot?.id, callId: call2.callId, turn }).length > 0);
   if (visibleCalls.length === 0) return (0, import_react72.createElement)(CellEmpty);
-  const env = { sessionId, roster, actions, useRoster, useUi, useWork, findBot: findBot2, heldCards, openFile, hooks: { useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer } };
+  const env = { sessionId, turn, roster, actions, useRoster, useUi, useWork, findBot: findBot2, heldCards, openFile, hooks: { useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer } };
   const isDroppedWrapper = (call2) => toolName(call2) === "cua_run_code" && call2?.isError !== true && Array.isArray(call2.subCalls) && call2.subCalls.some((child) => isCua(toolName(child)));
   const runningParentChildren = /* @__PURE__ */ new Set();
   for (const call2 of visibleCalls) {
@@ -86594,10 +86760,10 @@ function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHel
   });
   flushRun();
   return (0, import_react72.createElement)(import_react72.Fragment, null, visibleCalls.map((call2, index) => {
-    const key = call2.callId ?? index;
+    const key = call2.modelCallId ?? call2.callId ?? index;
     const name = toolName(call2) || "tool";
     const isComp = isCua(name);
-    const isDrawn = DRAWN.has(name) || isComp;
+    const isDrawn2 = DRAWN.has(name) || isComp;
     const groupRun = runAtStart.get(index);
     const callApprovals = inlineApprovals.length > 0 && !isSettledCall(call2) ? matchCallApprovals(inlineApprovals, { sessionId, botId: bot?.id, callId: call2.callId, turn }) : [];
     return safeRenderCard(
@@ -86605,7 +86771,7 @@ function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHel
         import_react72.Fragment,
         { key },
         groupRun ? (0, import_react72.createElement)(ComputerCallRow, { sessionId, calls: groupRun.calls, forceRunning: groupRun.forceRunning, roster, actions, hooks: env.hooks }) : null,
-        isDrawn ? renderCall(call2, env) : null,
+        isDrawn2 ? renderCall(call2, env) : null,
         callApprovals.length > 0 ? (0, import_react72.createElement)(InlineToolApprovals, {
           approvals: callApprovals,
           sessionId,
@@ -100084,7 +100250,33 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
   const [sourceName, setSourceName] = (0, import_react99.useState)("");
   const [sourceUrl, setSourceUrl] = (0, import_react99.useState)("");
   const [localError, setLocalError] = (0, import_react99.useState)("");
+  const mountedRef = (0, import_react99.useRef)(true);
+  const specRef = (0, import_react99.useRef)(spec);
+  specRef.current = spec;
+  (0, import_react99.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const disabled = readOnly || busy || !view;
+  const clearLocalError = () => {
+    if (mountedRef.current) setLocalError("");
+  };
+  const resetCustomForm = (expectedSpec = null) => {
+    if (!mountedRef.current) return;
+    setLocalError("");
+    if (expectedSpec !== null && specRef.current.trim() !== expectedSpec) return;
+    specRef.current = "";
+    setName("");
+    setSpec("");
+    setPrefixes("");
+    setCommand("");
+    setArgs("");
+    setEnvText("");
+    setUrl("");
+    setHeadersText("");
+  };
   const submitCustom = async (event) => {
     event.preventDefault();
     if (disabled) return;
@@ -100101,7 +100293,7 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
         const visiblePrefixes = showAdvanced ? prefixes : "";
         const hasMeta = Boolean(visibleName || visibleSlot || visiblePrefixes.trim());
         if (view?.managerAvailable) {
-          await onInstallDirect({
+          const result = await onInstallDirect({
             spec: cleanSpec2,
             ...hasMeta ? {
               customMeta: {
@@ -100110,7 +100302,8 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
                 toolPrefixes: visiblePrefixes
               }
             } : {}
-          });
+          }, { onApprovedSuccess: () => resetCustomForm(cleanSpec2), onClearError: clearLocalError });
+          if (result?.pendingApproval) return;
         } else {
           await onSaveCustom({
             kind: "dsh",
@@ -100132,14 +100325,7 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
         };
         await onSaveCustom(body);
       }
-      setName("");
-      setSpec("");
-      setPrefixes("");
-      setCommand("");
-      setArgs("");
-      setEnvText("");
-      setUrl("");
-      setHeadersText("");
+      resetCustomForm();
     } catch (error) {
       setLocalError(hostText(error?.message ?? String(error)));
     }
@@ -100181,7 +100367,10 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
             disabled,
             value: spec,
             placeholder: "npm-package / github:owner/repo",
-            onChange: (e) => setSpec(e.target.value)
+            onChange: (e) => {
+              specRef.current = e.target.value;
+              setSpec(e.target.value);
+            }
           }),
           (0, import_react99.createElement)(
             "button",
@@ -100445,19 +100634,28 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       if (aliveRef.current && busySeq === busySeqRef.current) setBusyId(null);
     });
   };
-  const runInstall = (body, busyKey) => exec(busyKey, actions.pluginsInstall(body), {
-    onError(failure) {
-      const pending = failure?.details?.pendingBuilds;
-      if (Array.isArray(pending) && pending.length > 0) {
-        setPendingApproval({ body, busyKey, packages: pending });
-        return true;
+  const runInstall = (body, busyKey, { suppressError = false, onApprovedSuccess = null, onClearError = null } = {}) => {
+    if (!body?.approvedBuilds) setPendingApproval(null);
+    let pendingTriggered = false;
+    return exec(busyKey, actions.pluginsInstall(body), {
+      onError(failure) {
+        const pending = failure?.details?.pendingBuilds;
+        if (Array.isArray(pending) && pending.length > 0) {
+          pendingTriggered = true;
+          setPendingApproval({ body, busyKey, packages: pending, onApprovedSuccess, onClearError });
+          return true;
+        }
+        setPendingApproval(null);
+        return suppressError;
       }
-      return false;
-    }
-  }).then((res) => {
-    if (aliveRef.current) setPendingApproval(null);
-    return res;
-  });
+    }).then((res) => {
+      if (aliveRef.current) setPendingApproval(null);
+      return res;
+    }, (failure) => {
+      if (pendingTriggered) return { pendingApproval: true };
+      throw failure;
+    });
+  };
   const handleActivateSlot = (slot, id) => {
     void exec(id, actions.pluginsSlotSet(slot, id)).catch(() => {
       void load(false, { keepError: true });
@@ -100473,8 +100671,11 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   };
   const handleApproveBuilds = () => {
     if (!pendingApproval) return;
-    const { body, busyKey, packages } = pendingApproval;
-    void runInstall({ ...body, approvedBuilds: packages }, busyKey).catch(() => {
+    const { body, busyKey, packages, onApprovedSuccess, onClearError } = pendingApproval;
+    onClearError?.();
+    void runInstall({ ...body, approvedBuilds: packages }, busyKey, { onApprovedSuccess, onClearError }).then((res) => {
+      if (aliveRef.current && !res?.pendingApproval) onApprovedSuccess?.();
+    }, () => {
     });
   };
   const handleToggle = (id, enabled) => {
@@ -100693,7 +100894,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         readOnly,
         onBack: () => setSubview(null),
         onSaveCustom: (body) => exec("custom", actions.pluginsCustomSave(body), { onError: () => true }),
-        onInstallDirect: (body) => runInstall(body, "custom"),
+        onInstallDirect: (body, hooks) => runInstall(body, "custom", { suppressError: true, ...hooks }),
         onSaveSource: (body) => exec("source", actions.pluginsSourceSave(body), { onError: () => true }),
         onRemoveSource: (id) => exec("source", actions.pluginsSourceRemove(id)).catch(() => {
         }),
@@ -110658,7 +110859,11 @@ function settingsRoutePage(route, env) {
   if (route.connector) return (0, import_react112.createElement)(ConnectorsPage, { key: route.connector, route: route.connector, routeStateRef: env.connectorStateRef, actions, roster });
   if (bot) return (0, import_react112.createElement)("div", { className: "bt-settings-form" }, (0, import_react112.createElement)(BotSettingsForm, { key: bot.id, bot, roster, actions, run: run2 }));
   if (room2) return (0, import_react112.createElement)("div", { className: "bt-settings-form" }, (0, import_react112.createElement)(GroupSettingsForm, { key: room2.id, room: room2, roster, actions, run: run2 }));
-  return settingsPage(route.shown, route.shown === "groups" || route.shown === "bots" ? null : route.id, { ...env, diagnostics: route.diagnostics });
+  return settingsPage(route.shown, route.shown === "groups" || route.shown === "bots" ? null : route.id, {
+    ...env,
+    diagnostics: route.diagnostics,
+    ...route.diagnostics !== null ? { diagnosticsToken: env.diagnosticsToken || env.jump || 1 } : {}
+  });
 }
 
 // src/client/settings-live.js
@@ -110918,7 +111123,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     highlightedRef.current = { el: null, pageKey: null, fadeTimer: 0, clearTimer: 0, stopTrack: null };
     setSearchSpot(null);
   }, []);
-  const [tour, setTour] = (0, import_react114.useState)(() => !leaving && !arrival?.page && (!page || page === "overview" || page === "general" || page === "guide") && !id && canAutoStartTour() ? { mode: "full", nonce: 1 } : null);
+  const [tour, setTour] = (0, import_react114.useState)(() => !leaving && !covered && !arrival?.page && (!page || page === "overview" || page === "general" || page === "guide") && !id && canAutoStartTour() ? { mode: "full", nonce: 1 } : null);
   const scrollRef = (0, import_react114.useRef)(null);
   const pluginsView = (0, import_react114.useRef)(null);
   const connectorStateRef = (0, import_react114.useRef)({ nav: null, scrollTop: null });
@@ -110987,7 +111192,8 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     if (!covered) return;
     closeActiveQuotaPopover();
     clearSearchHighlight();
-  }, [covered, clearSearchHighlight]);
+    if (tourRef.current) dismissTour();
+  }, [covered, clearSearchHighlight, dismissTour]);
   const go = (0, import_react114.useCallback)((nextPage, nextId) => navigate(nextId === void 0 ? [nextPage] : [nextPage, nextId], true), [navigate]);
   const [narrowNav, setNarrowNav] = (0, import_react114.useState)(() => typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 768px)").matches : false);
   (0, import_react114.useEffect)(() => {
@@ -113085,7 +113291,7 @@ var PLACE_NAMES = {
 };
 function intentSpecs({ controls: controls2, places }) {
   return [
-    ...[...controls2.values()].map(({ id, kind, label, source, group, value, options, min, max, step, nullable }) => ({
+    ...[...controls2.values()].filter((control) => control.bot?.private !== true).map(({ id, kind, label, source, group, value, options, min, max, step, nullable }) => ({
       id,
       kind,
       name: `${group}: ${both2(source, label)}`,
@@ -113094,7 +113300,7 @@ function intentSpecs({ controls: controls2, places }) {
       ...kind === "number" ? { min, max, step } : {},
       ...nullable ? { nullable } : {}
     })),
-    ...[...places].filter(([, hit]) => !hit.isShortcut).map(([id, hit]) => ({ id, kind: "open", name: PLACE_NAMES[hit.kind]?.(hit.title) ?? both2(hit.label, hit.title) }))
+    ...[...places].filter(([, hit]) => !hit.isShortcut && hit.bot?.private !== true).map(([id, hit]) => ({ id, kind: "open", name: PLACE_NAMES[hit.kind]?.(hit.title) ?? both2(hit.label, hit.title) }))
   ];
 }
 function impliedChange({ control, value }, catalog) {
@@ -113998,7 +114204,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const drop = !paged && (phase === "thinking" || phase === "done" || phase === "saving" && !filled);
   const full2 = Math.min(NARROW, screen.width - 24);
   const blocks2 = liveBlocks(rows2, catalog);
-  const isOpen = (block) => block.hit?.page !== "overview" && (folds[block.key] ?? blocks2.length === 1);
+  const isOpen = (block) => block.hit?.page !== "overview" && (folds[block.key] ?? (blocks2.length === 1 && blocks2[0]?.key === block.key));
   const roomy = blocks2.some((block) => block.kind === "page" && isOpen(block));
   const dropRef = (0, import_react116.useRef)(null);
   const [dropWidth, setDropWidth] = (0, import_react116.useState)(220);
@@ -116511,6 +116717,30 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
   };
   const BoundSettingsShell = (props) => (0, import_react121.createElement)(SettingsShell, { ...props, actions: resolveActions(props.actions) });
   BoundSettingsShell.displayName = "DsBot(SettingsShell)";
+  let dshOwnsShell = false;
+  const companionCleanups = /* @__PURE__ */ new Set();
+  const trackCompanion = (off) => {
+    if (typeof off !== "function") return () => {
+    };
+    let done = false;
+    const cleanup = () => {
+      if (done) return;
+      done = true;
+      companionCleanups.delete(cleanup);
+      off();
+    };
+    companionCleanups.add(cleanup);
+    return cleanup;
+  };
+  const registerSlotIfFree = (options, component, label) => {
+    try {
+      return slots.register(options, component);
+    } catch (error) {
+      console.warn(`[ds-bot] ${label} is already registered; keeping existing entry`, error);
+      return () => {
+      };
+    }
+  };
   const disposers = [
     () => update.dispose(),
     // A profile that turned DSH's shell back on keeps it: the seat's child slots are then
@@ -116528,10 +116758,13 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         }, BoundSettingsShell);
       } catch (error) {
         mirror2.dispose();
+        dshOwnsShell = true;
+        for (const cleanup of [...companionCleanups]) cleanup();
         console.warn("[ds-bot] DSH settings shell is on; DS Bot settings show its own pages only", error);
         return () => {
         };
       }
+      dshOwnsShell = false;
       let trigger;
       try {
         trigger = slots.inject("settings.trigger", () => slots.register({ name: "settings.trigger" }, TriggerContent));
@@ -116570,37 +116803,51 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
   }
   const fibers = [
     ctx.inject(["shortcuts"], (scope) => {
-      scope.effect(() => scope.shortcuts.register({
-        id: "settings.open",
-        label: () => t("Open settings"),
-        aliases: ["settings", "preferences"],
-        defaults: {
-          "desktop:macos": { code: "Comma", modifiers: ["primary"] },
-          "desktop:windows": { code: "Comma", modifiers: ["primary"] },
-          "desktop:linux": { code: "Comma", modifiers: ["primary"] },
-          "web:macos": { code: "Comma", modifiers: ["primary", "alt"] },
-          "web:windows": { code: "Comma", modifiers: ["primary", "alt"] }
-        },
-        regions: ["page", "editable", "terminal"],
-        modals: ["settings"],
-        resolve: ({ modal }) => {
-          if (ui.getSnapshot().releaseNotes) return { status: "blocked", reason: "modal" };
-          if (ui.getSnapshot().settings) return { status: "handled", run: () => actions.closeSettings() };
-          if (modal !== null && modal !== "settings") return { status: "blocked", reason: "modal" };
-          return { status: "handled", run: () => actions.openSettings("overview") };
+      scope.effect(() => {
+        if (dshOwnsShell) return () => {
+        };
+        try {
+          return trackCompanion(scope.shortcuts.register({
+            id: "settings.open",
+            label: () => t("Open settings"),
+            aliases: ["settings", "preferences"],
+            defaults: {
+              "desktop:macos": { code: "Comma", modifiers: ["primary"] },
+              "desktop:windows": { code: "Comma", modifiers: ["primary"] },
+              "desktop:linux": { code: "Comma", modifiers: ["primary"] },
+              "web:macos": { code: "Comma", modifiers: ["primary", "alt"] },
+              "web:windows": { code: "Comma", modifiers: ["primary", "alt"] }
+            },
+            regions: ["page", "editable", "terminal"],
+            modals: ["settings"],
+            resolve: ({ modal }) => {
+              if (ui.getSnapshot().releaseNotes) return { status: "blocked", reason: "modal" };
+              if (ui.getSnapshot().settings) return { status: "handled", run: () => actions.closeSettings() };
+              if (modal !== null && modal !== "settings") return { status: "blocked", reason: "modal" };
+              return { status: "handled", run: () => actions.openSettings("overview") };
+            }
+          }));
+        } catch (error) {
+          console.warn("[ds-bot] settings.open shortcut is already registered; keeping existing command", error);
+          return () => {
+          };
         }
-      }), "ds-bot: settings command");
+      }, "ds-bot: settings command");
     }),
     ctx.inject(["modules"], (scope) => {
-      scope.effect(() => slots.inject("shell.overlay", () => slots.register({
-        name: "shell.overlay",
-        id: "host-release-change",
-        inject: () => ({
-          dismissRelease: () => scope.modules.entries.dismissRelease(),
-          reloadPage: () => globalThis.location.reload(),
-          hooks: { releaseChange: scope.modules.entries.releaseChange }
-        })
-      }, HostReleasePrompt)), "ds-bot: host release prompt");
+      scope.effect(() => slots.inject("shell.overlay", () => {
+        if (dshOwnsShell) return () => {
+        };
+        return trackCompanion(registerSlotIfFree({
+          name: "shell.overlay",
+          id: "host-release-change",
+          inject: () => ({
+            dismissRelease: () => scope.modules.entries.dismissRelease(),
+            reloadPage: () => globalThis.location.reload(),
+            hooks: { releaseChange: scope.modules.entries.releaseChange }
+          })
+        }, HostReleasePrompt, "shell.overlay/host-release-change"));
+      }), "ds-bot: host release prompt");
     }),
     // Notifications are this window's own switches, so the row registers without a form.
     // Register reactively on both legacy `settings.general.item` (DSH 0.2.2) and the 0.3.0
@@ -116611,11 +116858,11 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
       const offs = [];
       try {
         for (const name of ["settings.general.item", "settings.general.group.notifications.item"]) {
-          offs.push(slots.inject(name, () => slots.register({
+          offs.push(slots.inject(name, () => registerSlotIfFree({
             name,
             id: "notifications",
             order: 5
-          }, NotificationsRow)));
+          }, NotificationsRow, `${name}/notifications`)));
         }
       } catch (error) {
         for (const off of offs.reverse()) off();
@@ -116642,12 +116889,16 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         const offs = [];
         try {
           for (const name of ["settings.general.item", "settings.general.group.display.item"]) {
-            offs.push(slots.inject(name, () => slots.register({
-              name,
-              id: "developer-tools",
-              order: 15,
-              inject: injectDev
-            }, DeveloperToolsRow)));
+            offs.push(slots.inject(name, () => {
+              if (dshOwnsShell) return () => {
+              };
+              return trackCompanion(registerSlotIfFree({
+                name,
+                id: "developer-tools",
+                order: 15,
+                inject: injectDev
+              }, DeveloperToolsRow, `${name}/developer-tools`));
+            }));
           }
         } catch (error) {
           for (const off of offs.reverse()) off();
@@ -116670,7 +116921,7 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         off?.();
       };
       const rebind = () => {
-        if (disposed) return;
+        if (disposed || dshOwnsShell) return;
         const nextBinding = bindings.get("remote:settings") ?? bindings.get("remote.settings") ?? null;
         if (nextBinding?.settings === activeBinding?.settings && nextBinding?.configForms === activeBinding?.configForms) return;
         releaseAction();
@@ -116678,16 +116929,20 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         activeBinding = nextBinding;
         const { configForms, settings } = nextBinding;
         const doc = documentSource(configForms.describe(), () => settings.openSettingsDocument());
-        const off = slots.inject("settings.action", () => slots.register({
-          name: "settings.action",
-          id: "open-document",
-          order: 0,
-          inject: () => ({ hooks: { document: doc.store }, openDocument: () => {
-            void doc.open();
-          }, loadDocument: () => {
-            void doc.load();
-          } })
-        }, OpenDocumentAction));
+        const off = slots.inject("settings.action", () => {
+          if (dshOwnsShell) return () => {
+          };
+          return trackCompanion(registerSlotIfFree({
+            name: "settings.action",
+            id: "open-document",
+            order: 0,
+            inject: () => ({ hooks: { document: doc.store }, openDocument: () => {
+              void doc.open();
+            }, loadDocument: () => {
+              void doc.load();
+            } })
+          }, OpenDocumentAction, "settings.action/open-document"));
+        });
         cleanupAction = () => {
           off();
           doc.dispose();
@@ -123131,7 +123386,7 @@ function makeTailContext({
     }
   }
   const use = Object.freeze(useBag);
-  const isDrawn = (cardsState, callKey, targetSessionId = sessionId) => Boolean(
+  const isDrawn2 = (cardsState, callKey, targetSessionId = sessionId) => Boolean(
     callKey && targetSessionId && cardsState?.[targetSessionId]?.[callKey] > 0
   );
   const isHeld = (heldState, kind, id, targetSessionId = sessionId) => Boolean(
@@ -123147,9 +123402,9 @@ function makeTailContext({
     actions: actions ?? EMPTY_OBJ2,
     use,
     pendingInteraction,
-    isDrawn,
+    isDrawn: isDrawn2,
     isHeld,
-    useDrawn: (callKey, targetSessionId = sessionId) => use.cards((state) => isDrawn(state, callKey, targetSessionId)),
+    useDrawn: (callKey, targetSessionId = sessionId) => use.cards((state) => isDrawn2(state, callKey, targetSessionId)),
     useHeld: (kind, id, targetSessionId = sessionId) => use.heldCards((state) => isHeld(state, kind, id, targetSessionId))
   });
 }
@@ -127804,7 +128059,7 @@ function MemberPile({ room: room2, roster }) {
     more > 0 ? (0, import_react146.createElement)("span", { key: "more", className: "bt-pile-face bt-pile-more", style: { animationDelay: `${shown.length * 40}ms` } }, `+${more}`) : null
   );
 }
-var markOf = (entry) => entry?.state === "ask" ? "alert" : entry?.state === "work" ? workState(entry.doing) : "idle";
+var markOf2 = (entry) => entry?.state === "ask" ? "alert" : entry?.state === "work" ? workState(entry.doing) : "idle";
 function MemberRow({ member, entry, room: room2, roster, actions }) {
   const activeHere = entry?.here === true || entry?.approvals.some((item) => item.roomId === room2.id) || entry?.computerAsks.length > 0;
   const activity = activeHere && actions.openGroupActivity;
@@ -127821,7 +128076,7 @@ function MemberRow({ member, entry, room: room2, roster, actions }) {
           if (activity) activity(room2.id, member.id, entry.doing?.since, entry.doing?.switching === true);
           else actions.openSession(member.id);
         } },
-        (0, import_react146.createElement)(BotMark, { bot: member, size: 32, state: markOf(entry) }),
+        (0, import_react146.createElement)(BotMark, { bot: member, size: 32, state: markOf2(entry) }),
         (0, import_react146.createElement)(
           "span",
           { className: "bt-member-text" },
