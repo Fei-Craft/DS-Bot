@@ -9448,6 +9448,19 @@ function aim() {
     mark2.dirty = true;
   }
 }
+function clearRestTimer() {
+  if (restTimer) {
+    clearTimeout(restTimer);
+    restTimer = 0;
+  }
+}
+function scheduleRest() {
+  clearRestTimer();
+  if (!watching || document.hidden === true || resting && dozing) return;
+  const idle = now() - lastInput;
+  const nextAt = !resting ? REST_MS : DOZE_MS;
+  restTimer = setTimeout(checkRest, Math.max(1, Math.ceil(nextAt - idle)));
+}
 function onInput() {
   lastInput = now();
   if (resting || dozing) {
@@ -9459,9 +9472,13 @@ function onInput() {
       mark2.dirty = true;
     }
     kick();
+    scheduleRest();
+    return;
   }
+  if (!restTimer) scheduleRest();
 }
 function checkRest() {
+  clearRestTimer();
   const idle = now() - lastInput;
   if (!resting && idle >= REST_MS) {
     resting = true;
@@ -9491,12 +9508,15 @@ function checkRest() {
     }
     if (woke) kick();
   }
+  scheduleRest();
 }
 function onVisibility() {
   if (document.hidden === true) {
     pauseLoop();
+    clearRestTimer();
     return;
   }
+  checkRest();
   for (const mark2 of marks) mark2.sync();
   kick();
 }
@@ -9530,7 +9550,7 @@ function watch() {
   for (const type of INPUTS2) window.addEventListener(type, onInput, { passive: true, capture: true });
   document.documentElement.addEventListener("pointerleave", onPointerLeave);
   document.addEventListener("visibilitychange", onVisibility);
-  restTimer = setInterval(checkRest, 5e3);
+  scheduleRest();
   if (typeof IntersectionObserver === "function") {
     observer = new IntersectionObserver((records) => {
       let becameVisible = false;
@@ -9565,7 +9585,7 @@ function unwatch() {
   document.documentElement.removeEventListener("pointerleave", onPointerLeave);
   document.removeEventListener("visibilitychange", onVisibility);
   pointer = null;
-  clearInterval(restTimer);
+  clearRestTimer();
   observer?.disconnect();
   observer = null;
   settingsObserver?.disconnect();
@@ -13445,6 +13465,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     // Dismiss one blocked-Bot failure notice (`botId`, optional `at`) or a batch (`[{ botId, at }]`).
     dismissBlocked: (botIdOrItems, at3) => after(call2("dismiss-blocked", Array.isArray(botIdOrItems) ? { items: botIdOrItems } : { botId: botIdOrItems, ...typeof at3 === "number" && Number.isFinite(at3) ? { at: at3 } : {} })),
+    // Dismiss one event-alert inbox notice (`ref`, optional `at`) or a batch (`[{ ref, at }]`).
+    dismissEventAlert: (refOrItems, at3) => after(call2("dismiss-event-alert", Array.isArray(refOrItems) ? { items: refOrItems } : { ref: refOrItems, ...typeof at3 === "number" && Number.isFinite(at3) ? { at: at3 } : {} })),
     // Escape hatch when continuous context overflow prevents auto-switching, or manual `/new-part`.
     newPart: (botId, sessionId, options) => after(call2("new-part", {
       botId,
@@ -14538,30 +14560,45 @@ function startComputerBridge({
   }
   if (typeof appComputer.idleSeconds === "function") {
     let idleTimer = 0;
-    const pushIdle = () => {
-      if (stopped) return;
+    let idleSeq = 0;
+    const shouldSampleIdle = () => {
+      if (stopped) return false;
       const current2 = roster.getSnapshot();
-      if (current2.computer?.enabled !== true) return;
-      if (!needsIdleSample(computer.getSnapshot(), current2.computer)) return;
+      return current2.computer?.enabled === true && needsIdleSample(computer.getSnapshot(), current2.computer);
+    };
+    const pushIdle = () => {
+      if (!shouldSampleIdle()) return;
+      const seq = ++idleSeq;
       void Promise.resolve(appComputer.idleSeconds()).then((idle) => {
-        if (!stopped && Number.isFinite(idle)) call2("computer-user-active", { idleSeconds: idle }).catch(() => {
+        if (seq !== idleSeq || !shouldSampleIdle() || !Number.isFinite(idle)) return;
+        call2("computer-user-active", { idleSeconds: idle }).catch(() => {
         });
       }).catch(() => {
       });
     };
     const syncIdle = () => {
-      const enabled = roster.getSnapshot().computer?.enabled === true;
-      if (enabled && !idleTimer) idleTimer = setInterval(pushIdle, 2e3);
-      else if (!enabled && idleTimer) {
+      if (stopped) return;
+      const shouldSample = shouldSampleIdle();
+      if (shouldSample && !idleTimer) {
+        idleTimer = setInterval(pushIdle, 2e3);
+        pushIdle();
+      } else if (!shouldSample && idleTimer) {
+        idleSeq += 1;
         clearInterval(idleTimer);
         idleTimer = 0;
       }
     };
     syncIdle();
     const offIdleRoster = roster.subscribe(syncIdle);
+    const offIdleComputer = computer.subscribe(syncIdle);
     cleanups.push(() => {
       offIdleRoster();
-      if (idleTimer) clearInterval(idleTimer);
+      offIdleComputer();
+      idleSeq += 1;
+      if (idleTimer) {
+        clearInterval(idleTimer);
+        idleTimer = 0;
+      }
     });
   }
   if (typeof appComputer.onComputerAction === "function") {
@@ -16269,7 +16306,7 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
     stopContinuation();
     if (isCurrent()) onFinished?.(outcome);
   };
-  const tick = () => {
+  const tick2 = () => {
     if (cancelled || finished) return;
     if (!isCurrent()) {
       finish();
@@ -16286,12 +16323,12 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
     }
     const now3 = Date.now();
     if (now3 - started < settleMs) {
-      timer3 = setTimeout(tick, 50);
+      timer3 = setTimeout(tick2, 50);
       return;
     }
     if (paging == null) {
       if (now3 - started >= settleMs) finish("unavailable");
-      else timer3 = setTimeout(tick, 50);
+      else timer3 = setTimeout(tick2, 50);
       return;
     }
     if (now3 - started >= maxDurationMs) {
@@ -16300,7 +16337,7 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
     }
     if (paging.loading?.() === true) {
       awaitingPage = true;
-      timer3 = setTimeout(tick, 50);
+      timer3 = setTimeout(tick2, 50);
       return;
     }
     if (awaitingPage) {
@@ -16321,7 +16358,7 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
         finish("unavailable");
         return;
       }
-      timer3 = setTimeout(tick, 100);
+      timer3 = setTimeout(tick2, 100);
       return;
     }
     notReadySince = null;
@@ -16351,7 +16388,7 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
           finish("unavailable");
           return;
         }
-        timer3 = setTimeout(tick, 100);
+        timer3 = setTimeout(tick2, 100);
         return;
       }
       finish("exhausted");
@@ -16362,7 +16399,7 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
       return;
     }
     if (now3 - lastPageAt < PAGE_GAP_MS) {
-      timer3 = setTimeout(tick, lastPageAt + PAGE_GAP_MS - now3 + 10);
+      timer3 = setTimeout(tick2, lastPageAt + PAGE_GAP_MS - now3 + 10);
       return;
     }
     pages += 1;
@@ -16374,10 +16411,10 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
       finish("unavailable");
       return;
     }
-    timer3 = setTimeout(tick, 50);
+    timer3 = setTimeout(tick2, 50);
   };
   if (root !== null && typeof root === "object") jumps.set(root, cancel);
-  timer3 = setTimeout(tick, 0);
+  timer3 = setTimeout(tick2, 0);
   return cancel;
 }
 function messageJumpStep({ row, waiting, failed, cursor }, triedCursors) {
@@ -17023,7 +17060,7 @@ var import_react3 = require("react");
 var noHover = () => window.matchMedia?.("(hover: none)").matches === true;
 var viewBottom = () => window.visualViewport ? window.visualViewport.height + window.visualViewport.offsetTop : window.innerHeight;
 function useViewport(enabled = true) {
-  const [tick, setTick] = (0, import_react3.useState)(0);
+  const [tick2, setTick] = (0, import_react3.useState)(0);
   (0, import_react3.useEffect)(() => {
     const viewport2 = window.visualViewport;
     if (!enabled || !viewport2) return void 0;
@@ -17035,7 +17072,7 @@ function useViewport(enabled = true) {
       viewport2.removeEventListener("scroll", bump);
     };
   }, [enabled]);
-  return tick;
+  return tick2;
 }
 var VERTICAL_SCROLL_OVERFLOW = /* @__PURE__ */ new Set(["auto", "scroll", "overlay"]);
 var scrollTrackers = /* @__PURE__ */ new WeakMap();
@@ -20591,6 +20628,31 @@ function activeModalsIn(doc) {
   if (!doc || typeof doc.querySelectorAll !== "function") return [];
   return [...doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')].filter((modal) => !(typeof modal.closest === "function" && modal.closest("[data-leaving]")));
 }
+var STREAM_MUTATION_CONTAINERS = "[data-bt-flow], [data-bt-scroll], [data-bt-composer]";
+var MODAL_OR_POPUP_SELECTOR = '[aria-modal], [role="alertdialog"], [role="dialog"]';
+function nodeTouchesModal(node) {
+  if (!node || node.nodeType !== 1) return false;
+  if (typeof node.matches === "function" && node.matches(MODAL_OR_POPUP_SELECTOR)) return true;
+  return node.firstElementChild !== null && typeof node.querySelector === "function" && node.querySelector(MODAL_OR_POPUP_SELECTOR) !== null;
+}
+function hasRelevantModalMutation(records, doc) {
+  if (!Array.isArray(records) || records.length === 0) return true;
+  for (const record of records) {
+    if (record.type === "attributes") return true;
+    if (record.type !== "childList") continue;
+    const target = record.target;
+    if (target === doc?.body) return true;
+    const insideStream = target?.nodeType === 1 && typeof target.closest === "function" && target.closest(STREAM_MUTATION_CONTAINERS) !== null;
+    if (!insideStream) return true;
+    for (const node of record.addedNodes ?? []) {
+      if (nodeTouchesModal(node)) return true;
+    }
+    for (const node of record.removedNodes ?? []) {
+      if (nodeTouchesModal(node)) return true;
+    }
+  }
+  return false;
+}
 function hasHigherModalThan(container, doc) {
   const modals = activeModalsIn(doc);
   if (modals.length === 0) return false;
@@ -20707,10 +20769,17 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       isolateBody(isolationRoots);
       if (!isAllowed(doc.activeElement)) focusInside();
     };
-    const onFocusIn = () => {
+    let syncQueued = false;
+    const scheduleSync = () => {
+      if (disposed || syncQueued) return;
+      syncQueued = true;
       queueMicrotask(() => {
+        syncQueued = false;
         if (!disposed) sync2();
       });
+    };
+    const onFocusIn = () => {
+      scheduleSync();
     };
     const onKeyDown = (event) => {
       if (event.key !== "Tab") return;
@@ -20728,9 +20797,13 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       controls2[nextIndex]?.focus?.({ preventScroll: true });
     };
     sync2();
+    const onMutate = (records) => {
+      if (disposed || !hasRelevantModalMutation(records, doc)) return;
+      scheduleSync();
+    };
     let observer2 = null;
     if (typeof MutationObserver === "function") {
-      observer2 = new MutationObserver(sync2);
+      observer2 = new MutationObserver(onMutate);
       observer2.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-leaving", "aria-modal", "role"] });
     }
     const win = doc.defaultView && doc.defaultView !== doc && typeof doc.defaultView.addEventListener === "function" ? doc.defaultView : null;
@@ -20899,10 +20972,39 @@ function useScrollFade(ref, { axis = "y", active = true, threshold = 2, syncKey 
     const el = ref?.current;
     if (!el) return void 0;
     const attr = axis === "x" ? "data-fade-x" : "data-fade";
+    let disposed = false;
+    let raf = null;
+    let pending = false;
+    let lastAttr = null;
     const sync2 = () => {
+      if (disposed) return;
       const next = measureScrollFade(el, axis, threshold);
-      if (next) el.setAttribute?.(attr, next);
-      else el.removeAttribute?.(attr);
+      if (next === lastAttr) return;
+      lastAttr = next;
+      if (next) {
+        if (typeof el.getAttribute !== "function" || el.getAttribute(attr) !== next) {
+          el.setAttribute?.(attr, next);
+        }
+      } else if (typeof el.hasAttribute !== "function" || el.hasAttribute(attr)) {
+        el.removeAttribute?.(attr);
+      }
+    };
+    const schedule = () => {
+      if (disposed || pending) return;
+      pending = true;
+      if (typeof requestAnimationFrame === "function") {
+        const id = requestAnimationFrame(() => {
+          pending = false;
+          raf = null;
+          sync2();
+        });
+        if (pending) raf = id;
+      } else {
+        queueMicrotask(() => {
+          pending = false;
+          sync2();
+        });
+      }
     };
     const observed = /* @__PURE__ */ new WeakSet();
     let resizeObserver = null;
@@ -20915,22 +21017,28 @@ function useScrollFade(ref, { axis = "y", active = true, threshold = 2, syncKey 
       }
     };
     if (typeof ResizeObserver === "function") {
-      resizeObserver = new ResizeObserver(sync2);
+      resizeObserver = new ResizeObserver(schedule);
       resizeObserver.observe(el);
       observeChildren();
     }
     let mutationObserver = null;
     if (typeof MutationObserver === "function") {
-      mutationObserver = new MutationObserver(() => {
-        observeChildren();
-        sync2();
+      mutationObserver = new MutationObserver((records) => {
+        if (!Array.isArray(records) || records.some((record) => record?.type === "childList" && record.target === el)) {
+          observeChildren();
+        }
+        schedule();
       });
       mutationObserver.observe(el, { childList: true, subtree: true, characterData: true });
     }
     sync2();
-    el.addEventListener?.("scroll", sync2, { passive: true });
+    el.addEventListener?.("scroll", schedule, { passive: true });
     return () => {
-      el.removeEventListener?.("scroll", sync2);
+      disposed = true;
+      pending = false;
+      if (raf !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+      raf = null;
+      el.removeEventListener?.("scroll", schedule);
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
     };
@@ -21138,7 +21246,7 @@ function SelectMenu({
   const [shownPlace, leaving] = useLinger(place, MENU_EXIT_MS);
   const isOpen = place !== null;
   useScrollFade(list, { axis: "y", active: isOpen });
-  const tick = useViewport(isOpen);
+  const tick2 = useViewport(isOpen);
   const [resizeTick, setResizeTick] = (0, import_react12.useState)(0);
   const flat = (0, import_react12.useMemo)(() => flattenOptions(options), [options]);
   const selected = flat.find((option) => Object.is(option.value, value));
@@ -21270,7 +21378,7 @@ function SelectMenu({
         focusTarget.focus?.({ preventScroll: true });
       }
     }
-  }, [isOpen, place, tick, resizeTick, variant, minMenuWidth, flat.length]);
+  }, [isOpen, place, tick2, resizeTick, variant, minMenuWidth, flat.length]);
   const choose = (option) => {
     if (option.disabled) return;
     close();
@@ -23572,7 +23680,7 @@ function HoverTip({
   const [place, setPlace] = (0, import_react19.useState)(null);
   const [shownPlace, leaving] = useLinger(place, TIP_EXIT_MS);
   const active = Boolean(label) && !disabled;
-  const tick = useViewport(place !== null);
+  const tick2 = useViewport(place !== null);
   const measure = () => measureTipPlace(
     wrap3.current?.getBoundingClientRect?.(),
     side2,
@@ -23603,7 +23711,7 @@ function HoverTip({
     if (next && (next.left !== place.left || next.top !== place.top || next.bottom !== place.bottom || next.side !== place.side)) {
       setPlace(next);
     }
-  }, [place, tick, label, side2]);
+  }, [place, tick2, label, side2]);
   useEscape(() => hover.closeNow("escape", { cool: false }), place !== null, { priority: ESCAPE_PRIORITY.LIGHTBOX + 1 });
   (0, import_react19.useEffect)(() => {
     if (place === null || typeof window === "undefined") return void 0;
@@ -23658,7 +23766,7 @@ function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
   const dismissRef = (0, import_react20.useRef)(onDismiss);
   dismissRef.current = onDismiss;
   (0, import_react20.useLayoutEffect)(() => registerPopupOwner(button, menu), [button, menu]);
-  const tick = useViewport(anchor !== null || Boolean(shownPlace));
+  const tick2 = useViewport(anchor !== null || Boolean(shownPlace));
   const close = () => {
     setAnchor(null);
     setPlace(null);
@@ -23704,7 +23812,7 @@ function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
     const below = viewBottom() - rect.bottom;
     const originX = align === "left" ? "left" : "right";
     setPlace(below >= 260 || below >= rect.top ? { left, width, top: rect.bottom + 4, maxHeight: below - 16, "--bt-origin": `top ${originX}` } : { left, width, bottom: viewBottom() - rect.top + 4, maxHeight: rect.top - 16, "--bt-origin": `bottom ${originX}` });
-  }, [anchor, tick, minWidth, align]);
+  }, [anchor, tick2, minWidth, align]);
   return { isOpen: place !== null, shownPlace, leaving, button, menu, open, close };
 }
 function useInlineMenu() {
@@ -36907,7 +37015,7 @@ function waterfall(data, width, active) {
   const ticks = niceTicks(Math.min(...levels), Math.max(...levels));
   const lo = ticks[0];
   const hi = ticks.at(-1);
-  const left = Math.ceil(Math.max(...ticks.map((tick) => textWidth(withUnit(tick, unit), TICK)), 0)) + 12;
+  const left = Math.ceil(Math.max(...ticks.map((tick2) => textWidth(withUnit(tick2, unit), TICK)), 0)) + 12;
   const top = 12;
   const height = 216;
   const bottom = 28;
@@ -36916,9 +37024,9 @@ function waterfall(data, width, active) {
   const band = plot.w / Math.max(1, categories.length);
   const barW = Math.max(2, Math.min(band * 0.6, 56));
   const parts = [];
-  for (const tick of ticks) {
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `g${tick}`, className: "dvui-chart-grid", x1: plot.x, x2: plot.x + plot.w, y1: y(tick), y2: y(tick) }));
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `t${tick}`, className: "dvui-chart-tick", x: plot.x - 8, y: y(tick) + 4, textAnchor: "end" }, withUnit(tick, unit)));
+  for (const tick2 of ticks) {
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `g${tick2}`, className: "dvui-chart-grid", x1: plot.x, x2: plot.x + plot.w, y1: y(tick2), y2: y(tick2) }));
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `t${tick2}`, className: "dvui-chart-tick", x: plot.x - 8, y: y(tick2) + 4, textAnchor: "end" }, withUnit(tick2, unit)));
   }
   const points = [];
   const hits = [];
@@ -36977,7 +37085,7 @@ function columns(data, width, active, shown, gradientId = "dvui-area") {
   const ticks = valueAxis(extents, kind !== "line");
   const lo = ticks[0];
   const hi = ticks.at(-1);
-  const left = Math.ceil(Math.max(...ticks.map((tick) => textWidth(withUnit(tick, unit), TICK)))) + 12;
+  const left = Math.ceil(Math.max(...ticks.map((tick2) => textWidth(withUnit(tick2, unit), TICK)))) + 12;
   const top = 12;
   const height = 216;
   const bottom = 28;
@@ -36986,9 +37094,9 @@ function columns(data, width, active, shown, gradientId = "dvui-area") {
   const band = plot.w / Math.max(1, categories.length);
   const xs = categories.map((_, at3) => plot.x + band * at3 + band / 2);
   const parts = [];
-  for (const tick of ticks) {
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `g${tick}`, className: "dvui-chart-grid", x1: plot.x, x2: plot.x + plot.w, y1: y(tick), y2: y(tick) }));
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `t${tick}`, className: "dvui-chart-tick", x: plot.x - 8, y: y(tick) + 4, textAnchor: "end" }, withUnit(tick, unit)));
+  for (const tick2 of ticks) {
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `g${tick2}`, className: "dvui-chart-grid", x1: plot.x, x2: plot.x + plot.w, y1: y(tick2), y2: y(tick2) }));
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `t${tick2}`, className: "dvui-chart-tick", x: plot.x - 8, y: y(tick2) + 4, textAnchor: "end" }, withUnit(tick2, unit)));
   }
   const points = [];
   categories.forEach((label, at3) => {
@@ -37112,9 +37220,9 @@ function rows(data, width, active, shown) {
   const plot = { x: labelW, y: top, w: Math.max(40, width - labelW - valueW), h: rowH * categories.length };
   const x = (value) => plot.x + (value - lo) / (hi - lo) * plot.w;
   const parts = [];
-  for (const tick of ticks) {
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `g${tick}`, className: "dvui-chart-grid", x1: x(tick), x2: x(tick), y1: plot.y, y2: plot.y + plot.h }));
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `t${tick}`, className: "dvui-chart-tick", x: x(tick), y: height - 6, textAnchor: "middle" }, withUnit(tick, unit)));
+  for (const tick2 of ticks) {
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `g${tick2}`, className: "dvui-chart-grid", x1: x(tick2), x2: x(tick2), y1: plot.y, y2: plot.y + plot.h }));
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `t${tick2}`, className: "dvui-chart-tick", x: x(tick2), y: height - 6, textAnchor: "middle" }, withUnit(tick2, unit)));
   }
   const points = [];
   const zero = x(Math.max(lo, Math.min(0, hi)));
@@ -37227,7 +37335,7 @@ function scatterPlot(scatter, width, active, selected, editable, hover, onPick) 
   const xHi = xTicks.at(-1);
   const yLo = yTicks[0];
   const yHi = yTicks.at(-1);
-  const left = Math.ceil(Math.max(...yTicks.map((tick) => textWidth(formatNumber(tick), TICK)), 0)) + 14;
+  const left = Math.ceil(Math.max(...yTicks.map((tick2) => textWidth(formatNumber(tick2), TICK)), 0)) + 14;
   const top = 22;
   const height = 236;
   const bottom = 36;
@@ -37236,13 +37344,13 @@ function scatterPlot(scatter, width, active, selected, editable, hover, onPick) 
   const px = (value) => plot.x + (value - xLo) / (xHi - xLo || 1) * plot.w;
   const py = (value) => plot.y + plot.h - (value - yLo) / (yHi - yLo || 1) * plot.h;
   const parts = [];
-  for (const tick of yTicks) {
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `gy${tick}`, className: "dvui-chart-grid", x1: plot.x, x2: plot.x + plot.w, y1: py(tick), y2: py(tick) }));
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `ty${tick}`, className: "dvui-chart-tick", x: plot.x - 8, y: py(tick) + 4, textAnchor: "end" }, formatNumber(tick)));
+  for (const tick2 of yTicks) {
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `gy${tick2}`, className: "dvui-chart-grid", x1: plot.x, x2: plot.x + plot.w, y1: py(tick2), y2: py(tick2) }));
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `ty${tick2}`, className: "dvui-chart-tick", x: plot.x - 8, y: py(tick2) + 4, textAnchor: "end" }, formatNumber(tick2)));
   }
-  for (const tick of xTicks) {
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `gx${tick}`, className: "dvui-chart-grid", x1: px(tick), x2: px(tick), y1: plot.y, y2: plot.y + plot.h }));
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `tx${tick}`, className: "dvui-chart-tick", x: px(tick), y: plot.y + plot.h + 15, textAnchor: "middle" }, formatNumber(tick)));
+  for (const tick2 of xTicks) {
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `gx${tick2}`, className: "dvui-chart-grid", x1: px(tick2), x2: px(tick2), y1: plot.y, y2: plot.y + plot.h }));
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `tx${tick2}`, className: "dvui-chart-tick", x: px(tick2), y: plot.y + plot.h + 15, textAnchor: "middle" }, formatNumber(tick2)));
   }
   parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: "ylabel", className: "dvui-chart-tick", x: plot.x, y: 12, textAnchor: "start" }, fit2(scatter.yKey, plot.w, TICK)));
   parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: "xlabel", className: "dvui-chart-tick", x: plot.x + plot.w / 2, y: height - 4, textAnchor: "middle" }, fit2(scatter.xKey, plot.w, TICK)));
@@ -40287,7 +40395,7 @@ function useMetricCountUp(value, enabled) {
     const factor = decimals === 0 ? 1 : 10 ** decimals;
     const started = performance.now();
     let frame3 = 0;
-    const tick = (now3) => {
+    const tick2 = (now3) => {
       const ratio = Math.min(1, (now3 - started) / 600);
       if (ratio >= 1) {
         if (renderedValue.current !== value) {
@@ -40304,9 +40412,9 @@ function useMetricCountUp(value, enabled) {
         renderedValue.current = next;
         setShown(next);
       }
-      frame3 = requestAnimationFrame(tick);
+      frame3 = requestAnimationFrame(tick2);
     };
-    frame3 = requestAnimationFrame(tick);
+    frame3 = requestAnimationFrame(tick2);
     return () => cancelAnimationFrame(frame3);
   }, [value, canAnimate]);
   return shown;
@@ -40584,7 +40692,7 @@ function CardImage({ src, alt, caption, t: t2, resolveImage }) {
   const [url, setUrl] = (0, import_react40.useState)(remote ? src : void 0);
   const [failed, setFailed] = (0, import_react40.useState)(false);
   const [readerTick, setReaderTick] = (0, import_react40.useState)(0);
-  (0, import_react40.useEffect)(() => subscribeWorkspaceImageReader(() => setReaderTick((tick) => tick + 1)), []);
+  (0, import_react40.useEffect)(() => subscribeWorkspaceImageReader(() => setReaderTick((tick2) => tick2 + 1)), []);
   (0, import_react40.useEffect)(() => {
     setFailed(false);
     if (remote) {
@@ -46870,17 +46978,17 @@ function useSchedulesState(actions) {
       });
     };
     loadRef.current = load;
-    const onVisibility2 = () => {
+    const onVisibility3 = () => {
       if (document.hidden) clearTimeout(timer3);
       else if (!stopped) load();
     };
-    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility2);
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility3);
     load();
     return () => {
       stopped = true;
       loadRef.current = null;
       clearTimeout(timer3);
-      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility2);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility3);
       listeners3.delete(setView);
       rescheduleListeners.delete(onPublish);
     };
@@ -53419,7 +53527,11 @@ function ReplyGuide({ box, active }) {
   (0, import_react67.useEffect)(() => {
     const node = box.current;
     if (!long || !scroller || !activePill || !node || typeof MutationObserver !== "function") return void 0;
+    let disposed = false;
+    let raf = null;
+    let pending = false;
     const syncOutline = () => {
+      if (disposed) return;
       const headings = headingsIn(node);
       headingsRef.current = headings;
       const nextOutline = outlineOf(headings);
@@ -53427,9 +53539,33 @@ function ReplyGuide({ box, active }) {
       const nextCurrent = sectionAt(headings.map((heading) => heading.getBoundingClientRect().top), top + PILL + SLACK);
       setView((prev) => prev && (prev.current !== nextCurrent || !sameOutline(prev.outline, nextOutline)) ? { current: nextCurrent, outline: nextOutline } : prev);
     };
-    const observer2 = new MutationObserver(syncOutline);
+    const scheduleOutline = () => {
+      if (disposed || pending) return;
+      pending = true;
+      if (typeof requestAnimationFrame === "function") {
+        const id = requestAnimationFrame(() => {
+          pending = false;
+          raf = null;
+          syncOutline();
+        });
+        if (pending) raf = id;
+      } else {
+        queueMicrotask(() => {
+          pending = false;
+          syncOutline();
+        });
+      }
+    };
+    syncOutline();
+    const observer2 = new MutationObserver(scheduleOutline);
     observer2.observe(node, { childList: true, subtree: true, characterData: true });
-    return () => observer2.disconnect();
+    return () => {
+      disposed = true;
+      pending = false;
+      if (raf !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+      raf = null;
+      observer2.disconnect();
+    };
   }, [long, scroller, activePill]);
   (0, import_react67.useEffect)(() => {
     if (view === null) setMenu(false);
@@ -55175,7 +55311,7 @@ var settledRows = /* @__PURE__ */ new Map();
 var roomProgressPolls = /* @__PURE__ */ new WeakMap();
 function startRoomProgressPoll(actions, sessionId, poll) {
   poll.started = true;
-  const tick = async () => {
+  const tick2 = async () => {
     poll.timer = void 0;
     if (poll.stopped) return;
     let result;
@@ -55203,9 +55339,9 @@ function startRoomProgressPoll(actions, sessionId, poll) {
     }
     if (poll.stopped) return;
     const hidden = typeof document !== "undefined" && document.hidden === true;
-    poll.timer = setTimeout(tick, hidden ? Math.max(5e3, poll.delay) : poll.delay);
+    poll.timer = setTimeout(tick2, hidden ? Math.max(5e3, poll.delay) : poll.delay);
   };
-  void tick();
+  void tick2();
 }
 function subscribeRoomProgress(actions, sessionId, listener) {
   if (typeof actions?.roomProgress !== "function") return () => {
@@ -55324,7 +55460,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     let delay = 1e3;
     const pendingRows = /* @__PURE__ */ new Set();
     const scopeKey = quietKey === void 0 ? "" : `quiet:${quietKey}`;
-    const tick = async () => {
+    const tick2 = async () => {
       const req = groupRowsOnce(actions, sessionId, range, scopeKey);
       pendingRows.add(req);
       try {
@@ -55349,9 +55485,9 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
         pendingRows.delete(req);
         req.release();
       }
-      timer3 = setTimeout(tick, document.hidden ? Math.max(5e3, delay) : delay);
+      timer3 = setTimeout(tick2, document.hidden ? Math.max(5e3, delay) : delay);
     };
-    void tick();
+    void tick2();
     return () => {
       stop = true;
       clearTimeout(timer3);
@@ -56765,7 +56901,7 @@ function MessageTools({ text, fullText = text, msgKey, name, sessionId, roster, 
   const pop = (0, import_react72.useRef)(null);
   const popupRoot = panel === null ? null : messagePopupRoot(panel.node);
   const scoped2 = panel !== null && popupRoot !== panel.node.ownerDocument.body;
-  const tick = useViewport(panel !== null);
+  const tick2 = useViewport(panel !== null);
   const close = (restoreFocus = false) => {
     if (restoreFocus && scoped2) panel.node.focus({ preventScroll: true });
     setPanel(null);
@@ -56800,7 +56936,7 @@ function MessageTools({ text, fullText = text, msgKey, name, sessionId, roster, 
     const rect = panel.node.getBoundingClientRect();
     const below = rect.bottom + 220 < viewBottom();
     return panel.kind === "react" ? { left: Math.min(Math.max(rect.left + rect.width / 2, STRIP_HALF), window.innerWidth - STRIP_HALF), top: rect.top - 6, "--bt-origin": "bottom center" } : { left: Math.min(rect.left, window.innerWidth - 208), ...below ? { top: rect.bottom + 4 } : { bottom: viewBottom() - rect.top + 4, "--bt-origin": "bottom left" } };
-  }, [panel, tick]);
+  }, [panel, tick2]);
   const copy2 = async () => {
     try {
       if (!await (0, import_dsh_client_ui_primitives.writeClipboard)(text)) throw new Error(t("Could not copy the message"));
@@ -58366,13 +58502,34 @@ function Elapsed({ at: at3, className, dot: dot2 = true }) {
   const [now3, setNow] = (0, import_react72.useState)(Date.now);
   (0, import_react72.useEffect)(() => {
     let timer3 = 0;
-    const tick = () => {
+    const doc = typeof document === "undefined" ? null : document;
+    const stop = () => {
+      if (timer3) {
+        clearTimeout(timer3);
+        timer3 = 0;
+      }
+    };
+    const tick2 = () => {
+      timer3 = 0;
       const time = Date.now();
       setNow(time);
-      timer3 = setTimeout(tick, 1e3 - ((time - at3) % 1e3 + 1e3) % 1e3);
+      if (doc?.hidden === true) return;
+      timer3 = setTimeout(tick2, 1e3 - ((time - at3) % 1e3 + 1e3) % 1e3);
     };
-    tick();
-    return () => clearTimeout(timer3);
+    const onVisibility3 = () => {
+      if (doc?.hidden === true) {
+        stop();
+      } else {
+        stop();
+        tick2();
+      }
+    };
+    if (doc?.hidden !== true) tick2();
+    doc?.addEventListener?.("visibilitychange", onVisibility3);
+    return () => {
+      doc?.removeEventListener?.("visibilitychange", onVisibility3);
+      stop();
+    };
   }, [at3]);
   const label = elapsedLabel(Math.max(1e3, now3 - at3));
   return (0, import_react72.createElement)("span", { className }, dot2 ? `· ${label}` : label);
@@ -59159,20 +59316,50 @@ var MINUTE = 6e4;
 var listeners4 = /* @__PURE__ */ new Set();
 var now2 = Date.now();
 var timer2 = null;
+var visibilityDoc = null;
+var tick = () => {
+  now2 = Date.now();
+  for (const fn2 of listeners4) fn2();
+};
+var stopTimer = () => {
+  if (timer2 !== null) {
+    clearInterval(timer2);
+    timer2 = null;
+  }
+};
+var startTimer = () => {
+  if (timer2 !== null || listeners4.size === 0) return;
+  if (typeof document !== "undefined" && document.hidden === true) return;
+  timer2 = setInterval(tick, MINUTE);
+};
+var onVisibility2 = () => {
+  if (listeners4.size === 0) return;
+  if (typeof document !== "undefined" && document.hidden === true) {
+    stopTimer();
+  } else {
+    tick();
+    startTimer();
+  }
+};
 var subscribe = (listener) => {
+  const wasEmpty = listeners4.size === 0;
   listeners4.add(listener);
-  if (timer2 === null) {
+  if (wasEmpty) {
     now2 = Date.now();
-    timer2 = setInterval(() => {
-      now2 = Date.now();
-      for (const fn2 of listeners4) fn2();
-    }, MINUTE);
+    if (visibilityDoc === null && typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      visibilityDoc = document;
+      visibilityDoc.addEventListener("visibilitychange", onVisibility2);
+    }
+    startTimer();
   }
   return () => {
     listeners4.delete(listener);
-    if (listeners4.size === 0 && timer2 !== null) {
-      clearInterval(timer2);
-      timer2 = null;
+    if (listeners4.size === 0) {
+      stopTimer();
+      if (visibilityDoc !== null) {
+        visibilityDoc.removeEventListener?.("visibilitychange", onVisibility2);
+        visibilityDoc = null;
+      }
     }
   };
 };
@@ -60879,12 +61066,12 @@ function UpdateButton({ useUpdate, actions }) {
   const dsh = update?.dsh;
   const dshPhase = dsh?.phase ?? "idle";
   const dshRow = showsDshRow(dsh, update?.app);
-  const tick = useViewport(open);
+  const tick2 = useViewport(open);
   (0, import_react76.useLayoutEffect)(() => {
     if (!open) return;
     const rect = button.current?.getBoundingClientRect();
     if (rect) setBox({ left: Math.max(8, Math.min(rect.left, window.innerWidth - 288)), top: rect.bottom + 6 });
-  }, [open, tick]);
+  }, [open, tick2]);
   if (!update?.available && !dshRow && phase === "idle" && dshPhase === "idle") return null;
   const cloudPhase = phase === "installing" || dshPhase === "installing" ? "installing" : phase !== "idle" ? phase : dshPhase;
   const toggle = () => setOpen((value) => !value);
@@ -61070,14 +61257,14 @@ function AccountLauncher({ seat = true, settingsOpen, openSettings: seatOpenSett
       setBusy(false);
     }
   };
-  const tick = useViewport(open);
+  const tick2 = useViewport(open);
   const anchor = () => {
     const rect = button.current?.getBoundingClientRect();
     if (rect) setBox({ left: rect.left, bottom: viewBottom() - rect.top + 5 });
   };
   (0, import_react76.useLayoutEffect)(() => {
     if (open) anchor();
-  }, [open, tick]);
+  }, [open, tick2]);
   const toggle = () => {
     if (!open) anchor();
     setOpen((value) => !value);
@@ -62077,6 +62264,7 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
     const externalModalOpen = () => !settingsOwnsKeyboard(dialog, doc);
     const allowed2 = (element) => interactive.some((root) => root.contains(element));
     const sync2 = () => {
+      if (disposed) return;
       if (externalModalOpen()) {
         restore();
         interactive = [card];
@@ -62110,10 +62298,17 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
       }
       if (!allowed2(doc.activeElement)) card.focus({ preventScroll: true });
     };
-    const onFocus = () => {
+    let syncQueued = false;
+    const scheduleSync = () => {
+      if (disposed || syncQueued) return;
+      syncQueued = true;
       queueMicrotask(() => {
+        syncQueued = false;
         if (!disposed) sync2();
       });
+    };
+    const onFocus = () => {
+      scheduleSync();
     };
     const onTab = (event) => {
       if (event.key !== "Tab") return;
@@ -62128,13 +62323,20 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
       (controls2[nextIndex] ?? card).focus({ preventScroll: true });
     };
     sync2();
-    const observer2 = new MutationObserver(sync2);
-    observer2.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-leaving"] });
+    const onMutate = (records) => {
+      if (disposed || !hasRelevantModalMutation(records, doc)) return;
+      scheduleSync();
+    };
+    let observer2 = null;
+    if (typeof MutationObserver === "function") {
+      observer2 = new MutationObserver(onMutate);
+      observer2.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-leaving"] });
+    }
     doc.addEventListener("focusin", onFocus, true);
     doc.addEventListener("keydown", onTab, true);
     return () => {
       disposed = true;
-      observer2.disconnect();
+      observer2?.disconnect();
       doc.removeEventListener("focusin", onFocus, true);
       doc.removeEventListener("keydown", onTab, true);
       restore();
@@ -62507,19 +62709,19 @@ function useAutoQuotas(routes, initialByRoute = {}) {
       if (!mounted2.current || !isVisiblePage()) return;
       void fetchRoutes(routesRef.current, { refresh: false });
     }, AUTO_REFRESH_MS) : null;
-    const onVisibility2 = () => {
+    const onVisibility3 = () => {
       if (!mounted2.current || !isVisiblePage()) return;
       if (Date.now() - lastFetchedAt.current >= RETURN_REFETCH_MS) {
         void fetchRoutes(routesRef.current, { refresh: false });
       }
     };
     if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-      document.addEventListener("visibilitychange", onVisibility2);
+      document.addEventListener("visibilitychange", onVisibility3);
     }
     return () => {
       if (timer3 !== null) clearInterval(timer3);
       if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
-        document.removeEventListener("visibilitychange", onVisibility2);
+        document.removeEventListener("visibilitychange", onVisibility3);
       }
     };
   }, [routeKey, fetchRoutes]);
@@ -69885,10 +70087,10 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
         if (mine === live2.current.attempt) live2.current.polling = false;
       });
     }, 2e3);
-    const tick = setInterval(() => setNow(Date.now()), 1e3);
+    const tick2 = setInterval(() => setNow(Date.now()), 1e3);
     return () => {
       clearInterval(poll);
-      clearInterval(tick);
+      clearInterval(tick2);
     };
   }, [waiting]);
   (0, import_react94.useEffect)(() => {
@@ -70711,7 +70913,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   const copyTimer = (0, import_react96.useRef)(null);
   const probedOnce = (0, import_react96.useRef)(false);
   const prevState = (0, import_react96.useRef)({ on: phone.on, status: phone.status, error: phone.error });
-  const [, tick] = (0, import_react96.useState)(0);
+  const [, tick2] = (0, import_react96.useState)(0);
   (0, import_react96.useEffect)(() => {
     setServer(savedCustomServer);
   }, [savedCustomServer]);
@@ -70733,7 +70935,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
     setCopiedKey(null);
     clearTimeout(copyTimer.current);
     if (!phone.pairing) return void 0;
-    const timer3 = setInterval(() => tick((count) => count + 1), 15e3);
+    const timer3 = setInterval(() => tick2((count) => count + 1), 15e3);
     return () => clearInterval(timer3);
   }, [phone.pairing]);
   const triggerProbe = () => {
@@ -81154,16 +81356,16 @@ function UsagePage({ roster, actions, focusId }) {
         schedule(1e4);
       }
     };
-    const onVisibility2 = () => {
+    const onVisibility3 = () => {
       if (document.visibilityState === "hidden") clearTimeout(timer3);
       else if (!stopped) void load();
     };
-    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility2);
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility3);
     void load();
     return () => {
       stopped = true;
       clearTimeout(timer3);
-      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility2);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility3);
     };
   }, []);
   const today = view?.now.slice(0, 10);
@@ -91759,13 +91961,13 @@ function createCascadeLiveSession({
   };
   const startLevelMeter = () => {
     let smooth = 0;
-    const tick = () => {
+    const tick2 = () => {
       if (!active || !capture) return;
       smooth = smooth * 0.78 + capture.level() * 0.22;
       onLevel?.(Math.round(smooth * 100) / 100);
-      frame3 = requestAnimationFrame(tick);
+      frame3 = requestAnimationFrame(tick2);
     };
-    frame3 = requestAnimationFrame(tick);
+    frame3 = requestAnimationFrame(tick2);
   };
   const bindStream = () => {
     streamOff?.();
@@ -92226,13 +92428,13 @@ function createRealtimeLiveSession({
   };
   const startLevelMeter = () => {
     let smooth = 0;
-    const tick = () => {
+    const tick2 = () => {
       if (!active || !capture) return;
       smooth = smooth * 0.78 + capture.level() * 0.22;
       onLevel?.(Math.round(smooth * 100) / 100);
-      levelFrame = requestAnimationFrame(tick);
+      levelFrame = requestAnimationFrame(tick2);
     };
-    levelFrame = requestAnimationFrame(tick);
+    levelFrame = requestAnimationFrame(tick2);
   };
   const startOpenAiWebRtc = async (ownStart) => {
     const opened = await openLiveAudioCapture({ preRollMs: 0 });
@@ -92873,7 +93075,7 @@ function LiveVoicePod({
     if (!speech) return void 0;
     let stopped = false;
     let timer3;
-    const tick = async () => {
+    const tick2 = async () => {
       try {
         const { catalog: next } = await speechCatalog(speech, { allowDeepseekAsr });
         if (stopped) return;
@@ -92898,9 +93100,9 @@ function LiveVoicePod({
           return;
         }
       }
-      timer3 = setTimeout(tick, 1500);
+      timer3 = setTimeout(tick2, 1500);
     };
-    timer3 = setTimeout(tick, 800);
+    timer3 = setTimeout(tick2, 800);
     return () => {
       stopped = true;
       clearTimeout(timer3);
@@ -94291,7 +94493,7 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
   const [shown, leaving] = useLinger(open, 120);
   const button = (0, import_react130.useRef)(null);
   const menu = (0, import_react130.useRef)(null);
-  const tick = useViewport(Boolean(shown));
+  const tick2 = useViewport(Boolean(shown));
   const inputNow = (0, import_react130.useRef)(void 0);
   const ready = useInput?.((state) => {
     inputNow.current = state;
@@ -94361,7 +94563,7 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
     const rect = button.current.getBoundingClientRect();
     const cardTop = button.current.closest?.("[data-bt-composer]")?.getBoundingClientRect?.().top ?? rect.top;
     setPlace({ left: rect.left, bottom: viewBottom() - Math.min(rect.top, cardTop) + 8 });
-  }, [shown, open, tick]);
+  }, [shown, open, tick2]);
   if (sessionId === void 0 || target === void 0) return null;
   const fileInput = () => button.current?.closest("[data-bt-composer]")?.querySelector("input[type=file]");
   const toggle = () => {
@@ -94506,7 +94708,7 @@ function DraftKeeper({
   }, [current2, frozen, key, lastUserSeq, pendingSubmissions, queue2, nextStep]);
   (0, import_react130.useEffect)(() => {
     const flush = () => flushDrafts();
-    const onVisibility2 = () => {
+    const onVisibility3 = () => {
       if (document.hidden === true) flush();
     };
     const hasWin = typeof window !== "undefined" && typeof window.addEventListener === "function";
@@ -94515,13 +94717,13 @@ function DraftKeeper({
       window.addEventListener("pagehide", flush);
       window.addEventListener("beforeunload", flush);
     }
-    if (hasDoc) document.addEventListener("visibilitychange", onVisibility2);
+    if (hasDoc) document.addEventListener("visibilitychange", onVisibility3);
     return () => {
       if (hasWin) {
         window.removeEventListener("pagehide", flush);
         window.removeEventListener("beforeunload", flush);
       }
-      if (hasDoc) document.removeEventListener("visibilitychange", onVisibility2);
+      if (hasDoc) document.removeEventListener("visibilitychange", onVisibility3);
       flush();
     };
   }, [chatId, sessionId]);
@@ -97759,7 +97961,8 @@ var TAGS = {
   model: "No model",
   paused: "Paused",
   "room-paused": "Paused",
-  learning: "Proposal"
+  learning: "Proposal",
+  "event-alert": "Alert"
 };
 var inboxTag = (item) => TAGS[item?.kind] ?? "Alert";
 function inboxSummary(item, t2, nameOf2 = () => void 0) {
@@ -97791,6 +97994,8 @@ function inboxSummary(item, t2, nameOf2 = () => void 0) {
     }
     case "room-paused":
       return t2("Paused after {count} relays", { count: item.count ?? item.limit ?? 0 });
+    case "event-alert":
+      return text || t2("Alert");
     default:
       return text;
   }
@@ -97858,6 +98063,7 @@ function resolvePayload(item, bot, roster, hooks) {
     }
     case "room-paused":
     case "blocked":
+    case "event-alert":
       return true;
     case "learning":
       return (roster.learning?.[item.botId] ?? NONE4).find((entry) => entry.id === item.ref) ?? null;
@@ -97987,6 +98193,18 @@ function ItemBody({ item, bot, payload, locked, summary, roster, actions, hooks,
           } : null
         }
       );
+    case "event-alert":
+      return typeof actions.dismissEventAlert === "function" ? compact2(
+        "Dismiss",
+        () => {
+          if (!readOnly) void run2(() => actions.dismissEventAlert(item.ref, item.at), { outcome: DEFAULT_OUTCOME });
+        },
+        {
+          disabled: busy || readOnly,
+          primary: false,
+          dotTone: item.group === "fix" ? "warn" : null
+        }
+      ) : openFallback();
     case "learning":
       return payload ? (0, import_react141.createElement)(ProposalCard, { proposal: payload, actions, onFailure: () => {
       }, onResolved: () => {
@@ -98027,7 +98245,8 @@ function TriageCard({ item, bot, room: room2, livePayload, generation, leavePhas
   const scrub = locked && SCRUB_ON_LOCK.has(item.kind);
   const frozenMinHeight = scrub && heightRef.current > 0 ? `${heightRef.current}px` : void 0;
   const shownOutcome = outcome ?? DEFAULT_OUTCOME;
-  const showOpenLink = !locked && !isInboxOnlySecret(roster, item) && livePayload !== null;
+  const hasChatTarget = item.botId !== void 0 || item.roomId !== void 0;
+  const showOpenLink = !locked && !isInboxOnlySecret(roster, item) && livePayload !== null && (item.kind !== "event-alert" || hasChatTarget && typeof actions.dismissEventAlert === "function");
   return (0, import_react141.createElement)(
     "div",
     {
@@ -98422,11 +98641,25 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
     target?.scrollIntoView?.({ block: "nearest" });
   };
   const count = items.length;
-  const dismissAllBlocked = (targets) => {
-    if (readOnly || dismissingAllRef.current || targets.length === 0 || typeof actions.dismissBlocked !== "function") return;
+  const dismissAllItems = (targets) => {
+    if (readOnly || dismissingAllRef.current || targets.length === 0) return;
+    const blockedTargets = targets.filter((item) => item.kind === "blocked");
+    const alertTargets = targets.filter((item) => item.kind === "event-alert");
+    const calls = [];
+    if (blockedTargets.length > 0 && typeof actions.dismissBlocked === "function") {
+      calls.push(() => actions.dismissBlocked(blockedTargets.map((item) => ({ botId: item.botId, at: item.at }))));
+    }
+    if (alertTargets.length > 0 && typeof actions.dismissEventAlert === "function") {
+      calls.push(() => actions.dismissEventAlert(alertTargets.map((item) => ({ ref: item.ref, at: item.at }))));
+    }
+    if (calls.length === 0) return;
     dismissingAllRef.current = true;
     setDismissingAll(true);
-    void Promise.resolve().then(() => actions.dismissBlocked(targets.map((item) => ({ botId: item.botId, at: item.at })))).catch((error) => actions.reportError?.(error, "inbox")).finally(() => {
+    void Promise.allSettled(calls.map((fn2) => Promise.resolve().then(fn2))).then((results) => {
+      for (const result of results) {
+        if (result.status === "rejected") actions.reportError?.(result.reason, "inbox");
+      }
+    }).finally(() => {
       dismissingAllRef.current = false;
       setDismissingAll(false);
     });
@@ -98534,8 +98767,9 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
           tab === "wait" ? shown.length === 0 ? (0, import_react141.createElement)(Empty, { text: t("Nothing waits for you"), soft: softEmpty }) : (0, import_react141.createElement)("div", { className: "bt-ib-sections" }, sections.map(({ group, title, rows: rows2 }) => {
             const left = rows2.filter((item) => !gone.has(item.id)).length;
             const sectionExiting = rows2.length > 0 && rows2.every((item) => gone.get(item.id)?.phase === "exiting");
-            const dismissible = group === "fix" ? rows2.filter((item) => !gone.has(item.id) && item.kind === "blocked") : NONE4;
-            const showDismissAll = dismissible.length >= 2 && typeof actions.dismissBlocked === "function";
+            const canDismissItem = (item) => item.kind === "blocked" && typeof actions.dismissBlocked === "function" || item.kind === "event-alert" && typeof actions.dismissEventAlert === "function";
+            const dismissible = group === "fix" || group === "suggest" ? rows2.filter((item) => !gone.has(item.id) && canDismissItem(item)) : NONE4;
+            const showDismissAll = dismissible.length >= 2;
             return (0, import_react141.createElement)(
               "div",
               { key: group, className: "bt-ib-sec-slot", "data-exiting": sectionExiting || void 0 },
@@ -98562,7 +98796,7 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
                         type: "button",
                         className: "bt-ib-sec-act",
                         disabled: dismissingAll || readOnly,
-                        onClick: () => dismissAllBlocked(dismissible)
+                        onClick: () => dismissAllItems(dismissible)
                       }, t("Dismiss all")) : null
                     )
                   )
@@ -98894,7 +99128,7 @@ function newSectionAction(entryId, actions) {
     if (sec?.id) actions.beginSectionRename(sec.id);
   };
 }
-function useSectionSubmenu({ menu, menuRef, enabled, leaving, tick }) {
+function useSectionSubmenu({ menu, menuRef, enabled, leaving, tick: tick2 }) {
   const [open, setOpen] = (0, import_react143.useState)(false);
   const [place, setPlace] = (0, import_react143.useState)(null);
   const triggerRef = (0, import_react143.useRef)(null);
@@ -98990,7 +99224,7 @@ function useSectionSubmenu({ menu, menuRef, enabled, leaving, tick }) {
     if (!mainEl?.addEventListener) return void 0;
     mainEl.addEventListener("scroll", position, { passive: true });
     return () => mainEl.removeEventListener("scroll", position);
-  }, [enabled, open, menuKey, tick]);
+  }, [enabled, open, menuKey, tick2]);
   const hasPlace = place !== null;
   (0, import_react143.useLayoutEffect)(() => {
     if (!enabled || !open || !hasPlace || !focusOnOpenRef.current) return;
@@ -99104,9 +99338,9 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
   const trigger = (0, import_react143.useRef)(typeof document === "undefined" ? null : document.activeElement);
   const [armedDelete, setArmedDelete] = (0, import_react143.useState)(false);
   const [place, setPlace] = (0, import_react143.useState)({ left: menu.x, top: menu.y });
-  const tick = useViewport();
+  const tick2 = useViewport();
   const isSpecial = menu.kind === "agent" || menu.kind === "agent-session" || menu.kind === "section" || menu.kind === "section-add";
-  const sub2 = useSectionSubmenu({ menu, menuRef: ref, enabled: !isSpecial, leaving, tick });
+  const sub2 = useSectionSubmenu({ menu, menuRef: ref, enabled: !isSpecial, leaving, tick: tick2 });
   (0, import_react143.useEffect)(() => {
     const onDown = (event) => {
       if (!(event.target instanceof Element) || !event.target.closest(".bt-menu")) actions.closeMenu();
@@ -99128,7 +99362,7 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
     const box = ref.current?.getBoundingClientRect();
     if (!box) return;
     setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) });
-  }, [menu.x, menu.y, tick]);
+  }, [menu.x, menu.y, tick2]);
   const bot = isSpecial ? void 0 : roster.byId[menu.id];
   const room2 = isSpecial ? void 0 : roster.roomsById[menu.id];
   const useReadWork = useWork ?? useNullWork;
@@ -99240,12 +99474,12 @@ function SectionMenu({ menu, roster, actions, leaving }) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
   const [place, setPlace] = (0, import_react143.useState)({ left: menu.x, top: menu.y });
-  const tick = useViewport();
+  const tick2 = useViewport();
   (0, import_react143.useLayoutEffect)(() => {
     const box = ref.current?.getBoundingClientRect();
     if (!box) return;
     setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) });
-  }, [menu.x, menu.y, tick]);
+  }, [menu.x, menu.y, tick2]);
   const sections = roster.sections ?? [];
   const index = sections.findIndex((sec2) => sec2.id === menu.id);
   const sec = sections[index];
@@ -99387,8 +99621,8 @@ function AgentMenu({ menu, roster, actions, leaving }) {
   const ref = (0, import_react143.useRef)(null);
   const trigger = (0, import_react143.useRef)(typeof document === "undefined" ? null : document.activeElement);
   const [place, setPlace] = (0, import_react143.useState)({ left: menu.x, top: menu.y });
-  const tick = useViewport();
-  const sub2 = useSectionSubmenu({ menu, menuRef: ref, enabled: menu.kind === "agent", leaving, tick });
+  const tick2 = useViewport();
+  const sub2 = useSectionSubmenu({ menu, menuRef: ref, enabled: menu.kind === "agent", leaving, tick: tick2 });
   (0, import_react143.useEffect)(() => {
     const onKey = (event) => {
       if (sub2.handleKey(event)) return;
@@ -99403,7 +99637,7 @@ function AgentMenu({ menu, roster, actions, leaving }) {
     const box = ref.current?.getBoundingClientRect();
     if (!box) return;
     setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) });
-  }, [menu.x, menu.y, tick]);
+  }, [menu.x, menu.y, tick2]);
   const agent = roster.agentsById[menu.kind === "agent" ? menu.id : menu.agentId];
   if (agent === void 0) return null;
   const moveEntry = menu.kind === "agent" ? sectionMoveEntry(agent, roster, actions) : null;
@@ -100436,7 +100670,7 @@ function sessionFor(tab, readFile2 = (file, subject, known) => call("side-app-re
   }
   return session;
 }
-function startPolling({ tick, delay, active, doc = typeof document === "undefined" ? void 0 : document, timers = { set: (fn2, ms) => setTimeout(fn2, ms), clear: (id) => clearTimeout(id) } }) {
+function startPolling({ tick: tick2, delay, active, doc = typeof document === "undefined" ? void 0 : document, timers = { set: (fn2, ms) => setTimeout(fn2, ms), clear: (id) => clearTimeout(id) } }) {
   let timer3 = null;
   let stopped = false;
   const schedule = () => {
@@ -100451,7 +100685,7 @@ function startPolling({ tick, delay, active, doc = typeof document === "undefine
       return;
     }
     try {
-      await tick();
+      await tick2();
     } catch {
     }
     schedule();
