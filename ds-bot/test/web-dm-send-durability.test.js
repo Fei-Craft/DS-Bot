@@ -633,9 +633,10 @@ test('Issue #3035 / #3442: overlapping retries for a busy DM share one admission
   try {
     await settle(() => entered === 1)
     // The Bot id and its current part are aliases of the same logical chat.
-    retry = host.postBot('send', { sessionId: chief.sessionId, requestId, text: 'one delivery', mode: 'queue', timeZone: 'Asia/Shanghai' })
+    retry = host.postBot('send', { sessionId: chief.sessionId, requestId, text: 'one delivery', mode: 'queue', timeZone: 'Asia/Shanghai', liveContext: { active: false } })
     for (const change of [{ text: 'changed' }, { files: ['not-staged'] }, { images: ['unknown'] },
-      { mode: 'steer' }, { fresh: true }, { timeZone: 'UTC' }]) {
+      { mode: 'steer' }, { fresh: true }, { timeZone: 'UTC' },
+      { liveContext: { active: true, workspace: { filePath: 'other.txt' } } }]) {
       conflicts.push(host.postBot('send', {
         sessionId: chief.id, requestId, text: 'one delivery', mode: 'queue', timeZone: 'Asia/Shanghai', ...change,
       }))
