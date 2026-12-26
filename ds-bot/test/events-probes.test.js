@@ -1859,11 +1859,22 @@ test('fetchSafeProbe proxy path enforces TLS verification before headers, bounds
     process.off('uncaughtException', onUncaught)
   }
 
-  // 8) Proxy-bridge HTTP 403 CONNECT refusal under TUN fake-IP or dsbot-public classifies as
-  //    bot/invalid with actionable RFC 2544 diagnostics so health watches never fire false http.health_down.
+  // 8) Proxy-bridge HTTP 403 CONNECT refusal under TUN fake-IP, percent-encoded dsbot-public,
+  //    or explicit X-DS-Bot-Proxy-Block: ssrf classifies as bot/invalid so health watches never fire
+  //    false http.health_down; trailing FQDN dots stay intact for local DNS pre-checks.
+  const seenLookupHosts = []
+  await resolveAndAssertSafeProbeUrl('https://fqdn-check.example./hook', {
+    lookup: async (h) => { seenLookupHosts.push(h); return [{ address: '93.184.216.34', family: 4 }] },
+    env: { HTTPS_PROXY: `http://127.0.0.1:${proxyPort}` },
+  })
+  assert.deepEqual(seenLookupHosts, ['fqdn-check.example.'], 'local DNS pre-check must preserve trailing FQDN dot')
+
+  let sendBlockHeader = false
   const refusingProxy = createServer((_req, res) => { res.writeHead(405); res.end() })
   refusingProxy.on('connect', (_req, socket) => {
-    socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+    socket.end(sendBlockHeader
+      ? 'HTTP/1.1 403 Forbidden\r\nX-DS-Bot-Proxy-Block: ssrf\r\nConnection: close\r\n\r\n'
+      : 'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
   })
   const refusingPort = await new Promise((resolve, reject) => {
     refusingProxy.once('error', reject)
@@ -1874,14 +1885,31 @@ test('fetchSafeProbe proxy path enforces TLS verification before headers, bounds
   await assert.rejects(
     () => fetchSafeProbe('https://direct-fakeip.example/health', {
       lookup: async () => [{ address: '198.18.7.6', family: 4 }],
-      env: { DS_BOT_PUBLIC_HTTPS_PROXY: `http://dsbot-public:secret@127.0.0.1:${refusingPort}` },
+      env: { DS_BOT_PUBLIC_HTTPS_PROXY: `http://dsbot%2Dpublic:secret@127.0.0.1:${refusingPort}` },
     }),
     err => err?.code === 'bot/invalid' && /RFC 2544 198\.18\.0\.0\/15/i.test(err.message),
   )
   await assert.rejects(
     () => fetchSafeProbe('https://bridge-blocked.example/health', {
       lookup: async () => [{ address: '93.184.216.34', family: 4 }],
-      env: { DS_BOT_PUBLIC_HTTPS_PROXY: `http://dsbot-public:secret@127.0.0.1:${refusingPort}` },
+      env: { DS_BOT_PUBLIC_HTTPS_PROXY: `http://dsbot%2Dpublic:secret@127.0.0.1:${refusingPort}` },
+    }),
+    err => err?.code === 'bot/invalid' && /proxy bridge SSRF policy/i.test(err.message),
+  )
+  // Ordinary proxy (non-dsbot-public) returning plain 403 without X-DS-Bot-Proxy-Block stays a plain Error (not bot/invalid).
+  await assert.rejects(
+    () => fetchSafeProbe('https://acl-blocked.example/health', {
+      lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+      env: { HTTPS_PROXY: `http://corp-user:secret@127.0.0.1:${refusingPort}` },
+    }),
+    err => err?.code !== 'bot/invalid' && /refused CONNECT tunnel \(HTTP 403\)/i.test(err.message),
+  )
+  // Explicit X-DS-Bot-Proxy-Block: ssrf header classifies 403 as bot/invalid even without dsbot-public username.
+  sendBlockHeader = true
+  await assert.rejects(
+    () => fetchSafeProbe('https://header-blocked.example/health', {
+      lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+      env: { HTTPS_PROXY: `http://127.0.0.1:${refusingPort}` },
     }),
     err => err?.code === 'bot/invalid' && /proxy bridge SSRF policy/i.test(err.message),
   )

@@ -5329,6 +5329,7 @@ test('createProxyBridge PAC DIRECT + PROXY fallback advances past TUN fake-IP on
     dnsLookup: async (host) => {
       const bare = String(host).toLowerCase().replace(/\.+$/u, '')
       if (bare === 'fakeip.example' || bare === 'fakeip-direct-only.example' || bare === 'fakeip-dead-proxy.example') return [{ address: '198.18.7.6', family: 4 }]
+      if (bare === 'mixed-fake-public.example') return [{ address: '198.18.7.6', family: 4 }, { address: '93.184.216.34', family: 4 }]
       if (bare === 'mixed-fake-lan.example') return [{ address: '198.18.7.6', family: 4 }, { address: '10.0.0.5', family: 4 }]
       if (bare === 'lan-10.example') return [{ address: '10.0.0.5', family: 4 }]
       if (bare === '127.0.0.1') return [{ address: '127.0.0.1', family: 4 }]
@@ -5345,7 +5346,7 @@ test('createProxyBridge PAC DIRECT + PROXY fallback advances past TUN fake-IP on
   const publicUrl = new URL(hostEnv.DS_BOT_PUBLIC_HTTPS_PROXY)
   const publicAuth = `Basic ${Buffer.from(`${publicUrl.username}:${publicUrl.password}`).toString('base64')}`
 
-  const sendConnect = authority => new Promise((resolve, reject) => {
+  const sendConnectDetail = authority => new Promise((resolve, reject) => {
     const req = http.request({
       host: '127.0.0.1',
       port: bridge.port,
@@ -5355,15 +5356,16 @@ test('createProxyBridge PAC DIRECT + PROXY fallback advances past TUN fake-IP on
     })
     req.once('connect', (res, socket) => {
       socket.destroy()
-      resolve(res.statusCode)
+      resolve({ status: res.statusCode, headers: res.headers })
     })
     req.once('response', (res) => {
       res.resume()
-      resolve(res.statusCode)
+      resolve({ status: res.statusCode, headers: res.headers })
     })
     req.once('error', reject)
     req.end()
   })
+  const sendConnect = async authority => (await sendConnectDetail(authority)).status
 
   try {
     // 1. PAC "DIRECT; PROXY ..." with pure DNS fake-IP skips DIRECT (0 direct dials) and succeeds via PROXY.
@@ -5371,13 +5373,17 @@ test('createProxyBridge PAC DIRECT + PROXY fallback advances past TUN fake-IP on
     assert.deepEqual(dialedDirectHosts, [], 'DIRECT hop must never dial RFC 2544 fake-IP')
     assert.deepEqual(upstreamConnects, [`fakeip.example:${String(originPort)}`])
 
-    // 2. Literal 198.18.0.1, mixed fake-IP + LAN, and genuine private DNS remain terminal 403 and never touch PROXY.
+    // 2. Literal 198.18.0.1, mixed fake-IP + LAN, mixed fake-IP + public, and genuine private DNS remain
+    //    terminal 403 (with X-DS-Bot-Proxy-Block: ssrf) and never touch PROXY.
     for (const blocked of [
       `198.18.0.1:${String(originPort)}`,
       `mixed-fake-lan.example:${String(originPort)}`,
+      `mixed-fake-public.example:${String(originPort)}`,
       `lan-10.example:${String(originPort)}`,
     ]) {
-      assert.equal(await sendConnect(blocked), 403, `terminal blocked target ${blocked} must return 403`)
+      const reply = await sendConnectDetail(blocked)
+      assert.equal(reply.status, 403, `terminal blocked target ${blocked} must return 403`)
+      assert.equal(reply.headers['x-ds-bot-proxy-block'], 'ssrf', `SSRF 403 for ${blocked} must carry X-DS-Bot-Proxy-Block: ssrf`)
     }
     assert.equal(upstreamConnects.length, 1, 'terminal private/mixed/literal targets must never advance to PROXY')
 

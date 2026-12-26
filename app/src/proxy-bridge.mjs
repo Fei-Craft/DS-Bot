@@ -33,6 +33,8 @@ const MAX_UPSTREAM_HEADER_BYTES = 16 * 1024
 const MAX_CONNECT_EARLY_DATA_BYTES = 64 * 1024
 const LOOPBACK_NO_PROXY = 'localhost,127.0.0.1,::1,[::1],0.0.0.0'
 
+const CONNECT_SSRF_FORBIDDEN_RESPONSE = 'HTTP/1.1 403 Forbidden\r\nX-DS-Bot-Proxy-Block: ssrf\r\nConnection: close\r\n\r\n'
+
 function isMetadataIpv4(a, b, c, d) {
   return (a === 169 && b === 254)
     || (a === 168 && b === 63 && c === 129 && d === 16)
@@ -96,6 +98,35 @@ function isPrivateIp(rawIp, { allowBenchmarkIp = false } = {}) {
   if ((h[0] & 0xffc0) === 0xfe80) return true // link-local fe80::/10
   if ((h[0] & 0xffc0) === 0xfec0) return true // deprecated site-local fec0::/10
   if ((h[0] & 0xff00) === 0xff00) return true // multicast ff00::/8
+  return false
+}
+
+function isBenchmarkIp(rawIp) {
+  const raw = String(rawIp ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '')
+  if (!raw || raw.includes('%')) return false
+  const kind = isIP(raw)
+  if (kind === 4) {
+    const [a, b] = raw.split('.').map(Number)
+    return a === 198 && (b === 18 || b === 19)
+  }
+  const v6 = parseIpv6Bytes(raw)
+  if (!v6) return false
+  const h = [
+    (v6[0] << 8) | v6[1],
+    (v6[2] << 8) | v6[3],
+    (v6[4] << 8) | v6[5],
+    (v6[6] << 8) | v6[7],
+    (v6[8] << 8) | v6[9],
+    (v6[10] << 8) | v6[11],
+    (v6[12] << 8) | v6[13],
+    (v6[14] << 8) | v6[15],
+  ]
+  const isBenchV4 = (a, b) => a === 198 && (b === 18 || b === 19)
+  const allZero5 = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0
+  if (allZero5 && (h[5] === 0xffff || h[5] === 0)) return isBenchV4(v6[12], v6[13])
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) return isBenchV4(v6[12], v6[13])
+  if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) return isBenchV4(v6[12], v6[13])
+  if (h[0] === 0x2002) return isBenchV4(v6[2], v6[3])
   return false
 }
 
@@ -251,7 +282,7 @@ async function resolvePinnedDirectAddresses(host, dnsLookup, { blockLoopback = f
     // (e.g. PAC `DIRECT; PROXY host:port`). When no later proxy exists, `PRIVATE_BLOCKED`
     // terminates the request with 403; if a later proxy exists and fails, its transport error
     // surfaces (502) and invalidates any stale PAC cache.
-    if (!allowBenchmarkIp && valid.every(r => !isPrivateIp(r.address, { allowBenchmarkIp: true }))) {
+    if (!allowBenchmarkIp && valid.every(r => isBenchmarkIp(r.address))) {
       throw Object.assign(privateBlockedError(), { fakeIpDirectOnly: true })
     }
     throw privateBlockedError()
@@ -2229,15 +2260,15 @@ export async function createProxyBridge({
       : authority.host
     const allowLoopback = isPublicOnly ? false : (strictHttpProxy ? allowGuestLoopbackTargets : allowLoopbackTargets)
     if (isMetadataHost(authority.host)) {
-      endConnectWithError(clientSocket, 'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+      endConnectWithError(clientSocket, CONNECT_SSRF_FORBIDDEN_RESPONSE)
       return
     }
     if (isLoopbackHost(authority.host) && (isSelfBridgePort(authority.port) || !allowLoopback)) {
-      endConnectWithError(clientSocket, 'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+      endConnectWithError(clientSocket, CONNECT_SSRF_FORBIDDEN_RESPONSE)
       return
     }
     if (isPublicOnly && isPrivateHostOrIp(authority.host, { allowBenchmarkIp: false })) {
-      endConnectWithError(clientSocket, 'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+      endConnectWithError(clientSocket, CONNECT_SSRF_FORBIDDEN_RESPONSE)
       return
     }
     if (head && head.length > MAX_CONNECT_EARLY_DATA_BYTES) {
@@ -2386,7 +2417,7 @@ export async function createProxyBridge({
       clearEarlyChunks()
       if (earlyOverflow || isCanceledError(error) || closed || clientSocket.destroyed) return
       if (isSecurityBlockedError(error)) {
-        endConnectWithError(clientSocket, 'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+        endConnectWithError(clientSocket, CONNECT_SSRF_FORBIDDEN_RESPONSE)
         return
       }
       warnBadGateway('CONNECT', authority.host, authority.port, error)

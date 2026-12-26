@@ -154,6 +154,10 @@ export async function resolveAndAssertSafeProbeUrl(raw, { lookup = dnsLookup, al
     }
   }
 
+  // Preserve any trailing FQDN dot on non-IP hostnames so OS DNS search domains are skipped,
+  // matching `catalog.js` and `proxy-bridge.mjs` while keeping `host` normalized for TLS/validation.
+  const lookupHost = stripIpBrackets(parsed.hostname)
+
   if (proxyUrl !== null) {
     if (signal?.aborted) {
       throw signal.reason ?? new Error('Event probe timed out')
@@ -172,7 +176,7 @@ export async function resolveAndAssertSafeProbeUrl(raw, { lookup = dnsLookup, al
     localDnsTimer.unref?.()
     const precheckSignal = signal ? AbortSignal.any([signal, localDnsCtrl.signal]) : localDnsCtrl.signal
     try {
-      rawRecords = await raceWithSignal(lookup(host, { all: true, verbatim: true }), precheckSignal)
+      rawRecords = await raceWithSignal(lookup(lookupHost, { all: true, verbatim: true }), precheckSignal)
     } catch (error) {
       if (signal?.aborted) throw error
       if (localDnsCtrl.signal.aborted || PROXY_DNS_FALLBACK_CODES.has(error?.code)) {
@@ -192,7 +196,7 @@ export async function resolveAndAssertSafeProbeUrl(raw, { lookup = dnsLookup, al
 
   let rawRecords
   try {
-    rawRecords = await raceWithSignal(lookup(host, { all: true, verbatim: true }), signal)
+    rawRecords = await raceWithSignal(lookup(lookupHost, { all: true, verbatim: true }), signal)
   } catch (error) {
     if (signal?.aborted) throw error
     throw new Error(`Could not resolve host ${host}`)
@@ -392,13 +396,19 @@ function requestViaProxy(resolved, {
   cleanHeaders.Host = parsed.host
   cleanHeaders.Connection = 'close'
 
-  const proxyConnectRefusedError = (statusCode) => {
-    if (statusCode === 403 && resolved.onlyBenchmarkDns) {
+  let decodedProxyUser = proxyUrl.username
+  try { decodedProxyUser = decodeURIComponent(proxyUrl.username) } catch { /* keep raw */ }
+  const isLoopbackPublicBridge = isLoopbackHost(proxyUrl.hostname) && decodedProxyUser === 'dsbot-public'
+  const proxyConnectRefusedError = (proxyRes) => {
+    const statusCode = proxyRes?.statusCode ?? 0
+    const isBridgeSsrfHeader = String(proxyRes?.headers?.['x-ds-bot-proxy-block'] ?? '').trim().toLowerCase() === 'ssrf'
+    const isDesktopBridgeBlock = isBridgeSsrfHeader || isLoopbackPublicBridge
+    if (statusCode === 403 && isDesktopBridgeBlock && resolved.onlyBenchmarkDns) {
       return invalid(
         'Event probes cannot target loopback or private network addresses (proxy refused CONNECT with HTTP 403 after DNS resolved to RFC 2544 198.18.0.0/15; switch desktop proxy mode from Direct to System/Custom proxy or exclude this host in fake-ip-filter)',
       )
     }
-    if (statusCode === 403 && proxyUrl.username === 'dsbot-public') {
+    if (statusCode === 403 && isDesktopBridgeBlock) {
       return invalid('Event probe blocked by proxy bridge SSRF policy (HTTP 403)')
     }
     return new Error(`Event probe proxy refused CONNECT tunnel (HTTP ${statusCode})`)
@@ -470,7 +480,7 @@ function requestViaProxy(resolved, {
     connectReq.once('response', (proxyRes) => {
       proxyRes.on?.('error', () => {})
       proxyRes.resume?.()
-      finishError(proxyConnectRefusedError(proxyRes.statusCode ?? 0))
+      finishError(proxyConnectRefusedError(proxyRes))
     })
 
     connectReq.once('connect', (proxyRes, tunnelSocket, head) => {
@@ -486,7 +496,7 @@ function requestViaProxy(resolved, {
         if (!settled) finishError(new Error('Event probe proxy tunnel closed before response'))
       })
       if (proxyRes.statusCode !== 200) {
-        finishError(proxyConnectRefusedError(proxyRes.statusCode ?? 0))
+        finishError(proxyConnectRefusedError(proxyRes))
         return
       }
       if (head && head.length > 0) tunnelSocket.unshift(head)
