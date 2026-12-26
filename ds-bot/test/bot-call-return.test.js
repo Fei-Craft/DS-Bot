@@ -990,6 +990,7 @@ test('P1 #2, P1 #3, P1 #5: hard-signal stagnation pause/resume, client HEADER/RE
   assert.equal(BROWSER_ALLOWED.has('resume-work'), true)
   assert.equal(BROWSER_ALLOWED.has('cancel-work'), true)
   assert.equal(BROWSER_ALLOWED.has('resume-room-pause'), true)
+  assert.equal(BROWSER_ALLOWED.has('come-back-cancel'), true)
 
   const silentItems = rt.displayItems('b', [
     { type: 'user/message', seq: 1, time: 1, data: { content: textBlock('[Note from Chief · FYI only, no reply needed]\nhi'), source: { kind: SOURCE_KIND, role: 'note', silent: true, senderSessionId: 'a', senderName: 'Chief' } } },

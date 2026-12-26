@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
@@ -1553,6 +1553,26 @@ test('a turn tried again after the user joined is answered, not hidden, and stil
   host.open('b', again); host.say('b', 'Here it is.'); host.end('b')
   assert.equal(host.bot().pace.turn, undefined)
   assert.equal(host.bot().pace.done, undefined, 'it was the user\'s turn')
+})
+
+test('a turn that ended with another host is made up for as soon as this one takes over', async (t) => {
+  const first = await start(t, { bot: CARES })
+  await first.look()
+  await first.rt.save()
+  const { home } = first
+  const cut = JSON.stringify(first.view())
+  await first.close()
+  // The other host still runs, and this one only reads along.
+  writeFileSync(join(home, 'state.json'), cut)
+  writeFileSync(join(home, 'state.lock'), JSON.stringify({ pid: process.ppid, host: hostname(), token: 'other', since: Date.now() }))
+  const host = await start(t, { home, times: { lostMs: HOUR } })
+  assert.notEqual(host.rt.readOnly(), undefined)
+  assert.equal(host.bot().pace.turn.kind, 'own-time')
+  await host.quiet()
+  rmSync(join(home, 'state.lock'))
+  await host.rt.refresh()
+  assert.equal(host.rt.readOnly(), undefined)
+  await host.look()
 })
 
 test('what the user wrote sets a stopped Bot going again, also when a restart cuts in', async (t) => {

@@ -29,7 +29,7 @@ export const BROWSER_ALLOWED = new Set([
   'file-text', 'file-download', 'stop-chat', 'stop-room-work',
   'answer-question', 'dismiss-question', 'view-reply', 'dismiss-view', 'dismiss-blocked',
   'approval-answer', 'btw-delete', 'secret-cancel', 'connector-request-cancel',
-  'resume-work', 'cancel-work', 'resume-room-pause',
+  'resume-work', 'cancel-work', 'resume-room-pause', 'come-back-cancel',
   // Bot background tasks
   'bot-stop-task',
   // Side questions

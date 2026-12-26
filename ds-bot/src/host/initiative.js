@@ -581,14 +581,15 @@ export function install(rt) {
     }
   }
 
-  // A restart in the middle of a turn: its work is in the chat, so the Bot picks it up again.
+  // A restart in the middle of a turn, or another host that closed in one: its work is in the
+  // chat, so the Bot picks it up again.
   // Nothing else runs it: resume.js takes up what the user wrote, never one of these.
   async function restore() {
     await rt.load()
     // Not one that still runs: dsh keeps its turns when it loads this plugin again.
     await rt.adoptLiveTurnMaps?.()
     if (stopped || rt.readOnly?.() !== undefined) return
-    const cutOff = Object.values(state.bots).filter(bot => bot.pace?.turn !== undefined && rt.live?.get(rt.chatOf(bot.id))?.turn === undefined)
+    const cutOff = Object.values(state.bots).filter(bot => bot.pace?.turn !== undefined && !preparing.has(bot.pace.turn) && rt.live?.get(rt.chatOf(bot.id))?.turn === undefined)
     for (const bot of cutOff) putBack(bot, bot.pace.turn, Date.now())
     if (cutOff.length > 0) await rt.save()
   }
@@ -675,9 +676,9 @@ export function install(rt) {
 
   ctx.effect(() => {
     let restored = false
-    void restore()
-      .catch(error => rt.warn('ds-bot: restoring what Bots were due failed: %s', error?.message ?? error))
-      .finally(() => { restored = true })
+    const pickUp = () => restore().catch(error => rt.warn('ds-bot: restoring what Bots were due failed: %s', error?.message ?? error))
+    void pickUp().finally(() => { restored = true })
+    const offLockTakeover = rt.onLockTakeover?.(({ ready }) => { if (ready) void pickUp() })
     const timer = setInterval(() => {
       if (!restored) return
       try {
@@ -696,6 +697,7 @@ export function install(rt) {
       stopped = true
       clearInterval(timer)
       offBotDelete?.()
+      offLockTakeover?.()
     }
   }, 'ds-bot: initiative')
 
