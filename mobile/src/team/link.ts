@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState, Platform } from 'react-native'
 import type { RpcClient } from '../../../link/src/index.ts'
+import { isRelayCapacityError, RELAY_ERROR_MESSAGES, relayCapacityCode } from '../../../link/src/errors.ts'
 import { callBot, callBotBinary, callBotState, openLink, type TeamState } from '../connection.ts'
 import { isAccountAuthError } from './cloud-auth-core.ts'
 import { probeDocumentStaging } from './document-staging.ts'
 import { ensureUnlock } from './gate'
 import { createNoticeCursor, type NoticeCursorAnswer } from './notices.ts'
 import { OPTIMISTIC, optimistic, withWrites, type Write } from './optimistic.ts'
-import { fillTeamPhotos } from './photos.ts'
+import { createPhotoCache, fillTeamPhotos } from './photos.ts'
 import { mergeTeamState } from './mark-state.ts'
 import { acquireTransferHold, hasActiveTransferHolds, onTransferHoldsIdle } from './transfer-hold.ts'
 import { clearAllImageCaches } from './image-cache.ts'
@@ -18,6 +19,7 @@ import type { PhoneIdentity, SavedComputer } from '../store.ts'
 const POLL_MS = 15_000
 const RETRY_MS = 2_000
 export const AUTH_RETRY_MS = 30_000
+export const RATE_LIMIT_RETRY_MS = 15_000
 // Grace window before closing the foreground socket when backgrounded in non-keepalive mode,
 // long enough to survive photo/file pickers and quick app switches (e.g. replying to a message
 // or copying a code) while still releasing the relay session when left idle in background.
@@ -53,8 +55,21 @@ const PENDING_MUTATING = new Set([
 
 // Profile photos travel by reference and are fetched once per content hash
 // (`avatars: 'ref'` on `state`, then the `avatar` endpoint per new ref).
-const photoCache = new Map<string, string>()
+// Bounded LRU + cleared on host switch so switching computers or long-lived
+// sessions never leak unbounded base64 strings across hosts.
+const photoCache = createPhotoCache()
 const photoFetching = new Set<string>()
+let photoCacheHost: string | undefined
+let photoCacheEpoch = 0
+
+function syncPhotoCacheHost(hostDeviceId: string): void {
+  if (photoCacheHost !== undefined && photoCacheHost !== hostDeviceId) {
+    photoCache.clear()
+    photoFetching.clear()
+    photoCacheEpoch += 1
+  }
+  photoCacheHost = hostDeviceId
+}
 
 export interface Hello { api: number | null; capabilities: string[]; boot: string; seq: number; revision?: number }
 interface Asked { since: number; gen: number }
@@ -78,8 +93,13 @@ export function nonRetryableConfigError(error: unknown): boolean {
   return (error as { code?: unknown })?.code === 'ANDROID_RELAY_TLS_REQUIRED'
 }
 
-export function reconnectDelayMs(hadLink: boolean, failStreak: number, authError = false): number {
+export function isCapacityError(error: unknown): boolean {
+  return isRelayCapacityError(error)
+}
+
+export function reconnectDelayMs(hadLink: boolean, failStreak: number, authError = false, capacityError = false): number {
   if (authError) return AUTH_RETRY_MS
+  if (capacityError) return RATE_LIMIT_RETRY_MS
   return hadLink && failStreak === 0 ? 0 : RETRY_MS
 }
 
@@ -138,6 +158,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const switched = hostRef.current !== computer.hostDeviceId
   if (switched) {
     hostRef.current = computer.hostDeviceId
+    syncPhotoCacheHost(computer.hostDeviceId)
     void clientRef.current?.close()
     clientRef.current = undefined
     revision.current = -1
@@ -168,20 +189,37 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     if (photoFetching.has(ref)) return
     const client = clientRef.current
     if (client === undefined) return
+    const fetchHost = hostRef.current
+    const fetchEpoch = photoCacheEpoch
     photoFetching.add(ref)
     void callBot<{ ref?: string | null; image?: string | null }>(client, 'avatar', group ? { roomId: id } : { botId: id })
       .then(answer => {
-        if (typeof answer.image === 'string') photoCache.set(typeof answer.ref === 'string' ? answer.ref : ref, answer.image)
-        // Re-fill the current team now that this photo is cached.
-        setTeam(prev => (prev === null ? prev : fillPhotos(prev, prev)))
+        if (photoCacheEpoch !== fetchEpoch || hostRef.current !== fetchHost || clientRef.current !== client) return
+        if (typeof answer.image !== 'string') return
+        const resolvedRef = typeof answer.ref === 'string' ? answer.ref : ref
+        const image = answer.image
+        photoCache.set(resolvedRef, image)
+        // Read-through overlay delivers the fetched image directly into team state even
+        // when `photoCache` skipped an oversized entry or evicted `resolvedRef` in a
+        // concurrent batch, and passes a no-op fetch so hydrating one avatar can never
+        // trigger a self-sustaining refetch loop for other evicted refs.
+        const overlay = { get: (key: string) => (key === resolvedRef ? image : photoCache.get(key)) }
+        setTeam(prev => (prev === null ? prev : fillPhotos(prev, prev, overlay, () => {})))
       })
       .catch(() => {})
-      .finally(() => photoFetching.delete(ref))
+      .finally(() => {
+        if (photoCacheEpoch === fetchEpoch) photoFetching.delete(ref)
+      })
   }
 
-  function fillPhotos(team: TeamState, prev: TeamState | null): TeamState {
+  function fillPhotos(
+    team: TeamState,
+    prev: TeamState | null,
+    cache: Pick<Map<string, string>, 'get'> = photoCache,
+    fetch: (id: string, ref: string, group: boolean) => void = fetchPhoto,
+  ): TeamState {
     if (!Array.isArray(team.bots)) return team
-    return fillTeamPhotos(team, prev, photoCache, fetchPhoto)
+    return fillTeamPhotos(team, prev, cache, fetch)
   }
 
   // One place every state answer goes through. An older in-flight poll must
@@ -380,6 +418,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     readOnly.current = false
     liveKey.current = undefined
     modelsKey.current = undefined
+    syncPhotoCacheHost(computer.hostDeviceId)
     clearAllImageCaches()
     const noticeCursor = createNoticeCursor()
     setTeam(null)
@@ -407,8 +446,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         requireFull()
       }
     }
-    const scheduleReconnect = (authFailed = false) => {
-      const delay = reconnectDelayMs(hadLink, failStreak, authFailed)
+    const scheduleReconnect = (authFailed = false, capacityFailed = false) => {
+      const delay = reconnectDelayMs(hadLink, failStreak, authFailed, capacityFailed)
       failStreak += 1
       later(() => void connect(), delay)
     }
@@ -553,15 +592,23 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
 
         client.onClose(() => {
           if (stopped || clientRef.current !== client) return
+          const reason = client!.closeReason
+          const reasonAuth = isAccountAuthError(reason)
+          const reasonCapacity = isCapacityError(reason)
           activeClient = undefined
           detach(client!)
           setOnline(false)
           setLinked(false)
           setSupportsBinary(false)
+          if (reasonAuth || reasonCapacity) {
+            setError(errorText(reason))
+            const code = (reason as { code?: unknown } | undefined)?.code
+            if (reasonAuth && typeof code === 'string') setAuthError(code)
+          }
           hooksRef.current?.onDisconnected?.()
           clearTimeout(timer)
           if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
-            scheduleReconnect()
+            scheduleReconnect(reasonAuth, reasonCapacity)
           }
         })
 
@@ -703,10 +750,16 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           void client.close()
         }
         const intentionalBgClose = bgDisconnected && closedAlready && !rejected(failure)
-        const authFailed = isAccountAuthError(failure)
-        if (!intentionalBgClose) {
-          const code = (failure as { code?: unknown })?.code
-          setError(code === 'bot/not-found' ? t('Update DS Bot on the computer to use this phone.') : errorText(failure))
+        const failureCode = (failure as { code?: unknown })?.code
+        const handledByOnClose = closedAlready && failureCode === 'TRANSPORT_CLOSED'
+        const effectiveFailure = handledByOnClose && client?.closeReason !== undefined
+          ? client.closeReason
+          : failure
+        const authFailed = isAccountAuthError(effectiveFailure)
+        const capacityFailed = isCapacityError(effectiveFailure)
+        if (!intentionalBgClose && !(handledByOnClose && client?.closeReason === undefined)) {
+          const code = (effectiveFailure as { code?: unknown })?.code
+          setError(code === 'bot/not-found' ? t('Update DS Bot on the computer to use this phone.') : errorText(effectiveFailure))
           setAuthError(authFailed && typeof code === 'string' ? code : null)
         }
         if (rejected(failure)) {
@@ -730,7 +783,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           pendingReconnect = false
           // A bounded attempt that gave up early is retried at once, now with the full budget,
           // so a dial that stalled on waking costs the wait of the bound and not of the whole timeout.
-          if (reconnectAfterConnect || (budget !== undefined && !authFailed)) {
+          if (reconnectAfterConnect || (budget !== undefined && !authFailed && !capacityFailed)) {
             reconnectAfterConnect = false
             failStreak = 0
             // Never re-enter connect() from inside this dial: the outer finally would reset
@@ -738,7 +791,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
             // start a parallel dial, leaving one client unreachable and never closed.
             later(() => void connect(), 0)
           } else {
-            scheduleReconnect(authFailed)
+            scheduleReconnect(authFailed, capacityFailed)
           }
         }
       } finally {
@@ -899,6 +952,8 @@ export function errorText(error: unknown): string {
   if (code === 'ACCOUNT_AUTH_REQUIRED') return t('Sign in with your DS Bot account to use this Relay Server.')
   if (code === 'ACCOUNT_AUTH_EXPIRED') return t('Your DS Bot session expired. Sign in again.')
   if (code === 'ACCOUNT_AUTH_INVALID') return t('Your DS Bot session is no longer valid. Sign in again.')
+  const capacityCode = relayCapacityCode(error)
+  if (capacityCode !== undefined) return t(RELAY_ERROR_MESSAGES[capacityCode])
   if (code === 'HOST_OFFLINE') return t('The computer is not connected to the Server. Check that DS Bot is open and phone access is on.')
   if (code === 'ANDROID_RELAY_TLS_REQUIRED') return t('Use wss:// for the Server. On Android, ws:// is only for private, IPv4 link-local, or loopback addresses on trusted networks.')
   if (code === 'SERVER_UNREACHABLE') return t('Could not reach the Server. Check the network. If the computer\'s Server address changed, pair again under Computers.')

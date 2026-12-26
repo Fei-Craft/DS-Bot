@@ -1,6 +1,6 @@
 import { canCarryBackfilledRoomHistory, roomHeadPart } from '../team/chat-cache.ts'
 import { PreviewError, attachmentOpenMode, type FilePreview, type FileRef } from '../team/file-preview.ts'
-import { keysOf, outboxWindow, reconcileOutbox, type Outgoing } from './chat/rows.ts'
+import { keepSame, outboxWindow, reconcileOutbox, type Outgoing } from './chat/rows.ts'
 import type { ChatItem } from './chat/items.tsx'
 
 export type ChatKind = 'bot' | 'room' | 'agent'
@@ -30,26 +30,19 @@ export function pageWindow(kind: ChatKind, page: ChatPage) {
 }
 
 export function keepSameItems(prev: ChatItem[], next: ChatItem[]): ChatItem[] {
-  const prevKeys = keysOf(prev)
-  const known = new Map(prev.map((item, index) => [prevKeys[index], item]))
-  const nextKeys = keysOf(next)
-  let same = prev.length === next.length
-  const merged = next.map((item, index) => {
-    const old = known.get(nextKeys[index])
-    if (old !== undefined && JSON.stringify(old) === JSON.stringify(item)) {
-      if (prev[index] !== old) same = false
-      return old
-    }
-    same = false
-    return item
-  })
-  return same ? prev : merged
+  return keepSame(prev, next)
 }
 
 export function computeRefreshedChatPageState(
   prev: ChatPageState,
   next: ChatPage,
-  opts: { chatKey: string; carryBackfill: boolean; resetHistory: boolean; cursor: unknown },
+  opts: {
+    chatKey: string
+    carryBackfill: boolean
+    resetHistory: boolean
+    cursor: unknown
+    keepItems?: (prev: ChatItem[], next: ChatItem[]) => ChatItem[]
+  },
 ): ChatPageState {
   if (opts.carryBackfill && prev.key === opts.chatKey && prev.page !== null && canCarryBackfilledRoomHistory(prev.page, next)) {
     return {
@@ -64,7 +57,7 @@ export function computeRefreshedChatPageState(
     older: prev.key === opts.chatKey && !opts.resetHistory ? prev.older : [],
     cursor: opts.cursor,
     page: prev.key === opts.chatKey && prev.page !== null && prev.page.sessionId === next.sessionId
-      ? { ...next, items: keepSameItems(prev.page.items, next.items) }
+      ? { ...next, items: (opts.keepItems ?? keepSameItems)(prev.page.items, next.items) }
       : next,
   }
 }

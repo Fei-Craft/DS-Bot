@@ -31,10 +31,39 @@ export function useScrollFade(ref, { axis = 'y', active = true, threshold = 2, s
     const el = ref?.current
     if (!el) return undefined
     const attr = axis === 'x' ? 'data-fade-x' : 'data-fade'
+    let disposed = false
+    let raf = null
+    let pending = false
+    let lastAttr = null
     const sync = () => {
+      if (disposed) return
       const next = measureScrollFade(el, axis, threshold)
-      if (next) el.setAttribute?.(attr, next)
-      else el.removeAttribute?.(attr)
+      if (next === lastAttr) return
+      lastAttr = next
+      if (next) {
+        if (typeof el.getAttribute !== 'function' || el.getAttribute(attr) !== next) {
+          el.setAttribute?.(attr, next)
+        }
+      } else if (typeof el.hasAttribute !== 'function' || el.hasAttribute(attr)) {
+        el.removeAttribute?.(attr)
+      }
+    }
+    const schedule = () => {
+      if (disposed || pending) return
+      pending = true
+      if (typeof requestAnimationFrame === 'function') {
+        const id = requestAnimationFrame(() => {
+          pending = false
+          raf = null
+          sync()
+        })
+        if (pending) raf = id
+      } else {
+        queueMicrotask(() => {
+          pending = false
+          sync()
+        })
+      }
     }
     const observed = new WeakSet()
     let resizeObserver = null
@@ -47,22 +76,28 @@ export function useScrollFade(ref, { axis = 'y', active = true, threshold = 2, s
       }
     }
     if (typeof ResizeObserver === 'function') {
-      resizeObserver = new ResizeObserver(sync)
+      resizeObserver = new ResizeObserver(schedule)
       resizeObserver.observe(el)
       observeChildren()
     }
     let mutationObserver = null
     if (typeof MutationObserver === 'function') {
-      mutationObserver = new MutationObserver(() => {
-        observeChildren()
-        sync()
+      mutationObserver = new MutationObserver((records) => {
+        if (!Array.isArray(records) || records.some(record => record?.type === 'childList' && record.target === el)) {
+          observeChildren()
+        }
+        schedule()
       })
       mutationObserver.observe(el, { childList: true, subtree: true, characterData: true })
     }
     sync()
-    el.addEventListener?.('scroll', sync, { passive: true })
+    el.addEventListener?.('scroll', schedule, { passive: true })
     return () => {
-      el.removeEventListener?.('scroll', sync)
+      disposed = true
+      pending = false
+      if (raf !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
+      raf = null
+      el.removeEventListener?.('scroll', schedule)
       resizeObserver?.disconnect()
       mutationObserver?.disconnect()
     }

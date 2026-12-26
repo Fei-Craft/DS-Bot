@@ -7,8 +7,10 @@ import { createStreamingStore } from '../screens/chat/streaming-store.ts'
 
 let hooks: ReturnType<typeof registerHooks> | undefined
 let useTeamLinkFn: any
-let reconnectDelayMsFn: (hadLink: boolean, failStreak: number, authError?: boolean) => number
+let errorTextFn: (error: unknown) => string
+let reconnectDelayMsFn: (hadLink: boolean, failStreak: number, authError?: boolean, capacityError?: boolean) => number
 let authRetryMs = 30_000
+let rateLimitRetryMs = 15_000
 let bgDisconnectMs = 15_000
 let foregroundProbeMs = 5_000
 let resumeConnectMs = 4_000
@@ -68,8 +70,10 @@ before(async () => {
   ;(globalThis as any).__syncTestHooks = {}
   const mod = await import('./link.ts')
   useTeamLinkFn = mod.useTeamLink
+  errorTextFn = mod.errorText
   reconnectDelayMsFn = mod.reconnectDelayMs
   authRetryMs = mod.AUTH_RETRY_MS
+  rateLimitRetryMs = mod.RATE_LIMIT_RETRY_MS
   bgDisconnectMs = mod.BACKGROUND_DISCONNECT_MS
   foregroundProbeMs = mod.FOREGROUND_PROBE_MS
   resumeConnectMs = mod.RESUME_CONNECT_MS
@@ -103,6 +107,7 @@ function mountUseTeamLink(options: {
   let pendingEffects: (() => void)[] = []
   let eventListener: ((ev: { event: string; data: any }) => void) | undefined
   let closeListener: (() => void) | undefined
+  let activeClientMock: { closeReason?: Error } | undefined
   let appStateListener: ((status: string) => void) | undefined
   let opens = 0
   const openArgs: unknown[][] = []
@@ -146,12 +151,15 @@ function mountUseTeamLink(options: {
       openArgs.push(args)
       const openOpts = args[3] as { signal?: AbortSignal; handshakeTimeoutMs?: number } | undefined
       await options.onOpen?.(opens, openOpts?.signal, args)
-      return {
+      const clientMock = {
+        closeReason: undefined as Error | undefined,
         onEvent(fn: (ev: { event: string; data: any }) => void) { eventListener = fn },
         onClose(fn: () => void) { closeListener = fn },
         close: async () => { options.onClose?.() },
         probe(timeoutMs?: number) { options.onProbe?.(timeoutMs) },
       }
+      activeClientMock = clientMock
+      return clientMock
     },
     callBot: async (_client: unknown, endpoint: string, payload: unknown) => {
       if (endpoint === 'state') return options.onStateCall(payload as { since?: number; live?: string })
@@ -183,7 +191,10 @@ function mountUseTeamLink(options: {
   return {
     render,
     emit: (event: string, data: any = {}) => eventListener?.({ event, data }),
-    dropLink: () => closeListener?.(),
+    dropLink: (reason?: Error) => {
+      if (activeClientMock !== undefined) activeClientMock.closeReason = reason
+      closeListener?.()
+    },
     appState: (s: string) => appStateListener?.(s),
     openArgs,
     cleanup: () => { for (const effect of effects) effect?.cleanup?.() },
@@ -2048,6 +2059,106 @@ test('direct call("state", { since: -1 }) merges fresh sideChats into team immed
   assert.deepEqual((h.render().team as any)?.sideChats?.b1, [{ chatId: 'sc-new', entries: [] }])
 })
 
+test('errorText and useTeamLink surface friendly relay capacity copy and back off on dial failure and mid-session drops', async (t) => {
+  assert.equal(errorTextFn(Object.assign(new Error('RATE_LIMITED'), { code: 'RATE_LIMITED' })), 'The relay server is busy right now due to high traffic. Please try again later.')
+  assert.equal(errorTextFn(new Error('RATE_LIMITED')), 'The relay server is busy right now due to high traffic. Please try again later.')
+  assert.equal(errorTextFn(Object.assign(new Error('SERVER_FULL'), { code: 'SERVER_FULL' })), 'The relay server is currently at capacity. Please try again later.')
+  assert.equal(errorTextFn(Object.assign(new Error('HOST_BUSY'), { code: 'HOST_BUSY' })), 'The computer has too many remote connections right now. Please try again shortly.')
+  assert.equal(errorTextFn(Object.assign(new Error('SLOW_CONSUMER'), { code: 'SLOW_CONSUMER' })), 'The relay connection was interrupted by heavy traffic. Please try again shortly.')
+  assert.equal(errorTextFn(Object.assign(new Error('Too many calls at once.'), { code: 'RATE_LIMITED', source: 'rpc' })), 'Too many calls at once.')
+  assert.equal(reconnectDelayMsFn(true, 0, false, true), rateLimitRetryMs)
+  assert.equal(reconnectDelayMsFn(false, 0, false, true), rateLimitRetryMs)
+
+  const scheduled: { id: number; ms: number; run: () => void }[] = []
+  const origSetTimeout = globalThis.setTimeout
+  const origClearTimeout = globalThis.clearTimeout
+  let nextId = 1
+  const timers = new Map<number, { cleared: boolean }>()
+  ;(globalThis as any).setTimeout = (fn: () => void, ms?: number) => {
+    const id = nextId++
+    timers.set(id, { cleared: false })
+    scheduled.push({ id, ms: ms ?? 0, run: fn })
+    return id
+  }
+  ;(globalThis as any).clearTimeout = (id: number) => {
+    const entry = timers.get(id)
+    if (entry) entry.cleared = true
+  }
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout
+    globalThis.clearTimeout = origClearTimeout
+  })
+
+  // 1. Mid-session drop with closeReason=RATE_LIMITED surfaces error immediately and backs off.
+  let openAttempts = 0
+  const h = mountUseTeamLink({
+    async onOpen(attempt) {
+      openAttempts = attempt
+      if (attempt === 2) throw Object.assign(new Error('RATE_LIMITED'), { code: 'RATE_LIMITED' })
+    },
+    async onStateCall() {
+      return { revision: 1, liveKey: 'ok', bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }], questions: {} } as TeamState
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => origSetTimeout(resolve, 20))
+  assert.equal(h.render().online, true)
+
+  h.dropLink(Object.assign(new Error('RATE_LIMITED'), { code: 'RATE_LIMITED' }))
+  const dropped = h.render()
+  assert.equal(dropped.online, false)
+  assert.equal(dropped.error, 'The relay server is busy right now due to high traffic. Please try again later.')
+  const dropRetry = scheduled.find(entry => entry.ms === rateLimitRetryMs && !timers.get(entry.id)?.cleared)
+  assert.ok(dropRetry, 'mid-session RATE_LIMITED drop must schedule rate-limit backoff instead of 0ms reconnect')
+
+  // 2. Subsequent dial rejection with RATE_LIMITED keeps the friendly error and backoff.
+  scheduled.length = 0
+  dropRetry.run()
+  await new Promise(resolve => origSetTimeout(resolve, 20))
+  assert.equal(openAttempts, 2)
+  assert.equal(h.render().error, 'The relay server is busy right now due to high traffic. Please try again later.')
+  assert.ok(scheduled.some(entry => entry.ms === rateLimitRetryMs && !timers.get(entry.id)?.cleared), 'dial RATE_LIMITED rejection must schedule rate-limit backoff')
+})
+
+test('useTeamLink preserves capacity and auth closeReason errors when link drops while initial hello RPC is in flight', async (t) => {
+  for (const scenario of [
+    {
+      code: 'RATE_LIMITED',
+      expectedError: 'The relay server is busy right now due to high traffic. Please try again later.',
+      expectedAuthError: null,
+    },
+    {
+      code: 'ACCOUNT_AUTH_REQUIRED',
+      expectedError: 'Sign in with your DS Bot account to use this Relay Server.',
+      expectedAuthError: 'ACCOUNT_AUTH_REQUIRED',
+    },
+  ]) {
+    let rejectHello!: (error: Error) => void
+    const h = mountUseTeamLink({
+      async onHelloCall() {
+        return await new Promise((_resolve, reject) => { rejectHello = reject })
+      },
+      async onStateCall() {
+        return { revision: 1, liveKey: 'ok', bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }], questions: {} } as TeamState
+      },
+    })
+    t.after(h.cleanup)
+    h.render()
+    await new Promise(resolve => setTimeout(resolve, 15))
+
+    // Mirror RpcClient.handleTransportClose(): reject in-flight hello with TRANSPORT_CLOSED and fire onClose with closeReason.
+    rejectHello(Object.assign(new Error('RPC hello ended because the link closed'), { code: 'TRANSPORT_CLOSED' }))
+    h.dropLink(Object.assign(new Error(scenario.code), { code: scenario.code }))
+    await new Promise(resolve => setTimeout(resolve, 15))
+
+    const view = h.render()
+    assert.equal(view.online, false)
+    assert.equal(view.error, scenario.expectedError, `${scenario.code}: catch(TRANSPORT_CLOSED) must not overwrite closeReason copy`)
+    assert.equal(view.authError, scenario.expectedAuthError, `${scenario.code}: catch(TRANSPORT_CLOSED) must preserve authError`)
+  }
+})
+
 test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wiping state', async (t) => {
   const origSetTimeout = globalThis.setTimeout
   const scheduledMs: number[] = []
@@ -2079,4 +2190,173 @@ test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wip
   await new Promise(resolve => origSetTimeout(resolve, 30))
   assert.equal(h.openArgs.length, 1, 'foreground wake must not retry ANDROID_RELAY_TLS_REQUIRED')
   assert.equal(scheduledMs.length, timersAfterBg, 'foreground wake must not schedule reconnect timers')
+})
+
+test('useTeamLink clears photoCache on host switch and ignores stale avatar replies from the old host', async (t) => {
+  const hostA = { server: 's-a', hostDeviceId: 'host-a', hostKey: 'ka', name: 'Mac A' }
+  const hostB = { server: 's-b', hostDeviceId: 'host-b', hostKey: 'kb', name: 'Mac B' }
+  let currentHost = 'host-a'
+  const avatarFetches: string[] = []
+  let resolveStaleHostAAvatar: ((val: { ref: string; image: string }) => void) | undefined
+
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      return {
+        revision: 1,
+        bots: [
+          { id: 'b1', name: 'Chief', avatar: { imageRef: 'shared-ref' } },
+          ...(currentHost === 'host-a' ? [{ id: 'b2', name: 'Slow', avatar: { imageRef: 'slow-ref' } }] : []),
+        ],
+      } as TeamState
+    },
+    async onRawCallBot(endpoint, payload) {
+      if (endpoint !== 'avatar') return {}
+      const botId = (payload as { botId?: string }).botId ?? ''
+      avatarFetches.push(`${currentHost}:${botId}`)
+      if (botId === 'b2') {
+        return await new Promise(resolve => { resolveStaleHostAAvatar = resolve })
+      }
+      return { ref: 'shared-ref', image: `img-from-${currentHost}` }
+    },
+  })
+  t.after(h.cleanup)
+
+  h.render(hostA)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const teamA = h.render(hostA).team as TeamState
+  assert.equal(teamA.bots[0].avatar?.image, 'img-from-host-a')
+  assert.deepEqual(avatarFetches, ['host-a:b1', 'host-a:b2'])
+
+  // Switch to host B: photoCache clears, so `shared-ref` fetches host B's image rather than reusing host A's.
+  currentHost = 'host-b'
+  h.render(hostB)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const teamB = h.render(hostB).team as TeamState
+  assert.equal(teamB.bots[0].avatar?.image, 'img-from-host-b')
+  assert.deepEqual(avatarFetches, ['host-a:b1', 'host-a:b2', 'host-b:b1'])
+
+  // Late avatar response from host A must be ignored and must not overwrite host B's state or cache.
+  resolveStaleHostAAvatar?.({ ref: 'shared-ref', image: 'poison-from-host-a' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const teamBAfterStale = h.render(hostB).team as TeamState
+  assert.equal(teamBAfterStale.bots[0].avatar?.image, 'img-from-host-b')
+})
+
+test('useTeamLink fetches each avatar at most once when active team photos exceed MAX_PHOTO_CACHE_CHARS', async (t) => {
+  const host = { server: 's-big', hostDeviceId: 'host-big-avatars', hostKey: 'kbig', name: 'Mac Big' }
+  // 3 active bots × 1.8 MiB = 5.4 MiB (> 4 MiB MAX_PHOTO_CACHE_CHARS) plus 1 oversized 4.2 MiB bot.
+  const payloadByBot: Record<string, { ref: string; image: string }> = {
+    b0: { ref: 'big-ref-0', image: '0'.repeat(1_800_000) },
+    b1: { ref: 'big-ref-1', image: '1'.repeat(1_800_000) },
+    b2: { ref: 'big-ref-2', image: '2'.repeat(1_800_000) },
+    bHuge: { ref: 'huge-ref', image: 'H'.repeat(4_300_000) },
+  }
+  const fetchCounts = new Map<string, number>()
+  let revision = 1
+
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      return {
+        revision,
+        bots: Object.entries(payloadByBot).map(([id, { ref }]) => ({
+          id,
+          name: id,
+          avatar: { imageRef: ref },
+        })),
+      } as TeamState
+    },
+    async onRawCallBot(endpoint, payload) {
+      if (endpoint !== 'avatar') return {}
+      const botId = (payload as { botId?: string }).botId ?? ''
+      fetchCounts.set(botId, (fetchCounts.get(botId) ?? 0) + 1)
+      // Stagger resolutions slightly so evictions happen across separate setTeam flushes.
+      await new Promise(resolve => setTimeout(resolve, botId === 'bHuge' ? 10 : 2))
+      return payloadByBot[botId] ?? {}
+    },
+  })
+  t.after(h.cleanup)
+
+  h.render(host)
+  await new Promise(resolve => setTimeout(resolve, 60))
+  const teamAfterLoad = h.render(host).team as TeamState
+  for (const [id, { image }] of Object.entries(payloadByBot)) {
+    const bot = teamAfterLoad.bots.find(entry => entry.id === id)
+    assert.equal(bot?.avatar?.image?.length, image.length, `expected ${id} avatar hydrated`)
+    assert.equal(fetchCounts.get(id), 1, `expected ${id} fetched exactly once`)
+  }
+
+  // Trigger a fresh state poll at a higher revision (carrying only imageRef): zero refetches.
+  revision = 2
+  h.render(host).refresh()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  const teamAfterPoll = h.render(host).team as TeamState
+  assert.equal(teamAfterPoll.revision, 2)
+  for (const [id, { image }] of Object.entries(payloadByBot)) {
+    const bot = teamAfterPoll.bots.find(entry => entry.id === id)
+    assert.equal(bot?.avatar?.image?.length, image.length, `expected ${id} avatar retained after poll`)
+    assert.equal(fetchCounts.get(id), 1, `expected ${id} not refetched after cache eviction`)
+  }
+})
+
+test('rapid Host A -> Host B -> Host A switch does not let stale Host A finally() clear active photoFetching entry', async (t) => {
+  const hostA = { server: 's-a', hostDeviceId: 'host-aba-a', hostKey: 'ka', name: 'Mac A' }
+  const hostB = { server: 's-b', hostDeviceId: 'host-aba-b', hostKey: 'kb', name: 'Mac B' }
+  let currentHost = 'host-aba-a'
+  let revision = 1
+  const pendingHostAFetches: ((val: { ref: string; image: string }) => void)[] = []
+  const avatarCalls: string[] = []
+
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      return {
+        revision,
+        bots: [{ id: 'b1', name: 'Chief', avatar: { imageRef: currentHost === 'host-aba-a' ? 'ref-aba' : 'ref-b' } }],
+      } as TeamState
+    },
+    async onRawCallBot(endpoint) {
+      if (endpoint !== 'avatar') return {}
+      avatarCalls.push(currentHost)
+      if (currentHost === 'host-aba-a') {
+        return await new Promise(resolve => { pendingHostAFetches.push(resolve) })
+      }
+      return { ref: 'ref-b', image: 'img-b' }
+    },
+  })
+  t.after(h.cleanup)
+
+  // 1. Mount on Host A: starts fetch #1 for `ref-aba` and leaves it pending.
+  h.render(hostA)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(pendingHostAFetches.length, 1, 'initial Host A avatar fetch should be in flight')
+
+  // 2. Switch to Host B (clears photoCache + photoFetching and advances epoch).
+  currentHost = 'host-aba-b'
+  h.render(hostB)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal((h.render(hostB).team as TeamState).bots[0].avatar?.image, 'img-b')
+
+  // 3. Switch back to Host A before fetch #1 settles: starts fetch #2 for `ref-aba`.
+  currentHost = 'host-aba-a'
+  revision = 2
+  h.render(hostA)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(pendingHostAFetches.length, 2, 'returning to Host A starts a fresh in-flight fetch for ref-aba')
+
+  // 4. Stale fetch #1 settles while fetch #2 is still pending: its .then() must be ignored AND
+  //    its .finally() must NOT delete `ref-aba` from photoFetching for the new epoch.
+  pendingHostAFetches[0]({ ref: 'ref-aba', image: 'stale-img-from-first-visit' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal((h.render(hostA).team as TeamState).bots[0].avatar?.image, undefined)
+
+  // 5. Trigger a fresh state poll on Host A while fetch #2 is still pending: must NOT launch a 3rd duplicate fetch!
+  revision = 3
+  h.render(hostA).refresh()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(pendingHostAFetches.length, 2, 'photoFetching entry must still deduplicate while fetch #2 is pending')
+  assert.deepEqual(avatarCalls, ['host-aba-a', 'host-aba-b', 'host-aba-a'])
+
+  // 6. Resolving fetch #2 hydrates Host A cleanly.
+  pendingHostAFetches[1]({ ref: 'ref-aba', image: 'fresh-img-from-second-visit' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal((h.render(hostA).team as TeamState).bots[0].avatar?.image, 'fresh-img-from-second-visit')
 })
