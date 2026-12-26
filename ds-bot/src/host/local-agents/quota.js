@@ -32,13 +32,13 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { lstat, readlink, realpath } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve, win32 } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { promisify } from 'node:util'
 import { satisfies } from 'semver'
 import { createWinProcessTimeProbe, procStatStart, psLstart } from '../home-lock.js'
+import { loadKoffiModule } from '../koffi.js'
 import { readFileWithinRoot } from '../safe-file.js'
 import {
   PROBE_FORCE_KILL_AFTER_MS,
@@ -78,7 +78,6 @@ export function resetQuotaLatches() {
   latchedUnsupportedAgy.clear()
   latchedUnsupportedGrok.clear()
   cachedWindowsPrincipal = undefined
-  cachedKoffi = undefined
   cachedWinSystemDirProbe = undefined
   cachedWinSystemDir = undefined
   cachedWinProcessTimeProbe = undefined
@@ -251,7 +250,6 @@ const privateFallbackStagingRoots = new Map()
 const lastOrphanSweepAt = new Map()
 let exitCleanupRegistered = false
 let cachedWindowsPrincipal
-let cachedKoffi
 let cachedWinSystemDirProbe
 let cachedWinSystemDir
 let cachedWinProcessTimeProbe
@@ -450,33 +448,6 @@ export function createWinSystemDirectoryProbe(koffi) {
     const dir = Buffer.from(buf.buffer, buf.byteOffset, len * 2).toString('utf16le')
     return isValidWindowsSystemDir(dir) ? dir.replace(/[\\/]+$/, '') : null
   }
-}
-
-// Loads the `koffi` that DS Bot Desktop and DSH ship: from ds-bot's own node_modules
-// tree, else from the trusted host entrypoint (`process.argv[1]` when absolute, with
-// the bin symlink resolved). ds-bot must not depend on koffi itself: it has an install
-// script, and pnpm fails `dsh plugin add` for a package that brings one in.
-// Never consults `process.cwd()`, which can be untrusted.
-export function loadKoffiModule(options) {
-  const isDefault = options === undefined
-  if (isDefault && cachedKoffi !== undefined) return cachedKoffi
-  const requirePrimary = options?.requirePrimary ?? (() => createRequire(import.meta.url)('koffi'))
-  const hostEntry = options !== undefined && Object.hasOwn(options, 'hostEntry') ? options.hostEntry : process.argv[1]
-  const requireFromHost = options?.requireFromHost ?? ((entry) => createRequire(realpathSync(entry))('koffi'))
-  try {
-    const mod = requirePrimary()
-    if (isDefault) cachedKoffi = mod
-    return mod
-  } catch {}
-  if (typeof hostEntry === 'string' && isAbsolute(hostEntry)) {
-    try {
-      const mod = requireFromHost(hostEntry)
-      if (isDefault) cachedKoffi = mod
-      return mod
-    } catch {}
-  }
-  if (isDefault) cachedKoffi = null
-  return null
 }
 
 function nativeWinSystemDir({ loadKoffi } = {}) {

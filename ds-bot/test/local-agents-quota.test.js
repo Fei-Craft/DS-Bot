@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
+import { pathToFileURL } from 'node:url'
+import { loadKoffiModule } from '../src/host/koffi.js'
 import {
   ANTIGRAVITY_STAGED_MARKER,
   QuotaProbes,
   createWinSystemDirectoryProbe,
   defaultAntigravityStagingRoot,
   flushStagedHomesOnExit,
-  loadKoffiModule,
   parseClaudeRateLimitEvent,
   parseClaudeUsageResponse,
   parseCodexRateLimits,
@@ -1713,18 +1714,31 @@ test('koffi comes from the host, never as an installed dependency, and fails clo
     assert.equal(loadKoffiModule({ requirePrimary: missingPrimary, hostEntry: join(hostDir, 'dsh-link') })?.fromHost, true)
   }
 
-  // Verify real module resolution in a fresh child Node process WITHOUT --import harness-resolve.mjs.
-  const quotaModuleUrl = new URL('../src/host/local-agents/quota.js', import.meta.url).href
-  const resolvedCheck = execFileSync(process.execPath, [
-    '--input-type=module',
-    '-e',
-    `import assert from 'node:assert/strict'
-     import { loadKoffiModule } from ${JSON.stringify(quotaModuleUrl)}
-     const koffi = loadKoffiModule()
-     assert.ok(koffi !== null && typeof koffi.load === 'function', 'koffi must resolve directly from ds-bot without test hooks')
-     console.log('ok')`,
-  ], { encoding: 'utf8', timeout: 15_000 })
-  assert.equal(resolvedCheck.trim(), 'ok')
+  // The lock's process probe, installed as a plugin with no koffi of its own, finds the host's.
+  // Development keeps koffi in ds-bot/node_modules, so only a copy elsewhere can show this.
+  const pluginDir = join(hostDir, 'plugin')
+  mkdirSync(pluginDir)
+  writeFileSync(join(pluginDir, 'package.json'), '{"type":"module"}')
+  for (const name of ['koffi.js', 'process-identity.js']) {
+    copyFileSync(new URL(`../src/host/${name}`, import.meta.url), join(pluginDir, name))
+  }
+  writeFileSync(join(hostDir, 'dsh/node_modules/koffi/index.js'), `
+    const calls = {
+      OpenProcess: () => 1,
+      WaitForSingleObject: () => 258,
+      GetProcessTimes: (_handle, creation) => { creation[0] = 7; return 1 },
+      CloseHandle: () => 1,
+      GetLastError: () => 0,
+    }
+    exports.load = () => ({ func: signature => calls[Object.keys(calls).find(name => signature.includes(name))] ?? (() => 0) })
+  `)
+  writeFileSync(hostBin, `
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    import(${JSON.stringify(pathToFileURL(join(pluginDir, 'process-identity.js')).href)})
+      .then(({ processStartDefault }) => console.log(processStartDefault('win32', 101)))
+  `)
+  const env = { ...process.env, NODE_OPTIONS: '', NODE_PATH: '' }
+  assert.equal(execFileSync(process.execPath, [hostBin], { env, encoding: 'utf8', timeout: 15_000 }).trim(), 'win:7')
 
   // Secondary trusted host-entry fallback works when primary throws MODULE_NOT_FOUND,
   // while relative/untrusted hostEntry values are ignored (never consulting process.cwd()).
