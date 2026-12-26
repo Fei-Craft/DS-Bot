@@ -79,6 +79,43 @@ function activeModalsIn(doc) {
     .filter(modal => !(typeof modal.closest === 'function' && modal.closest('[data-leaving]')))
 }
 
+// Desktop-loaded shared modules use DS Bot's explicit `data-bt-*` contract; in DSH plugin
+// mode `adapter-dsh.js` mirrors DSH's chat flow, scroll, and composer containers onto them.
+const STREAM_MUTATION_CONTAINERS = '[data-bt-flow], [data-bt-scroll], [data-bt-composer]'
+const MODAL_OR_POPUP_SELECTOR = '[aria-modal], [role="alertdialog"], [role="dialog"], [data-bt-popup-owner]'
+
+function nodeTouchesModalOrPopup(node) {
+  if (!node || node.nodeType !== 1) return false
+  if (typeof node.matches === 'function' && node.matches(MODAL_OR_POPUP_SELECTOR)) return true
+  return node.firstElementChild !== null
+    && typeof node.querySelector === 'function'
+    && node.querySelector(MODAL_OR_POPUP_SELECTOR) !== null
+}
+
+// Skip high-frequency chat transcript / composer childList mutations unless an added or
+// removed element carries a modal, alertdialog, or popup owner, preventing full-document
+// querySelectorAll('[aria-modal="true"], [role="alertdialog"]') scans on every streamed token.
+export function hasRelevantModalMutation(records, doc) {
+  if (!Array.isArray(records) || records.length === 0) return true
+  for (const record of records) {
+    if (record.type === 'attributes') return true
+    if (record.type !== 'childList') continue
+    const target = record.target
+    if (target === doc?.body) return true
+    const insideStream = target?.nodeType === 1
+      && typeof target.closest === 'function'
+      && target.closest(STREAM_MUTATION_CONTAINERS) !== null
+    if (!insideStream) return true
+    for (const node of record.addedNodes ?? []) {
+      if (nodeTouchesModalOrPopup(node)) return true
+    }
+    for (const node of record.removedNodes ?? []) {
+      if (nodeTouchesModalOrPopup(node)) return true
+    }
+  }
+  return false
+}
+
 function hasHigherModalThan(container, doc) {
   const modals = activeModalsIn(doc)
   if (modals.length === 0) return false
@@ -214,8 +251,18 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
       if (!isAllowed(doc.activeElement)) focusInside()
     }
 
+    let syncQueued = false
+    const scheduleSync = () => {
+      if (disposed || syncQueued) return
+      syncQueued = true
+      queueMicrotask(() => {
+        syncQueued = false
+        if (!disposed) sync()
+      })
+    }
+
     const onFocusIn = () => {
-      queueMicrotask(() => { if (!disposed) sync() })
+      scheduleSync()
     }
 
     const onKeyDown = (event) => {
@@ -237,9 +284,13 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
     }
 
     sync()
+    const onMutate = (records) => {
+      if (disposed || !hasRelevantModalMutation(records, doc)) return
+      scheduleSync()
+    }
     let observer = null
     if (typeof MutationObserver === 'function') {
-      observer = new MutationObserver(sync)
+      observer = new MutationObserver(onMutate)
       observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-leaving', 'aria-modal', 'role'] })
     }
     const win = doc.defaultView && doc.defaultView !== doc && typeof doc.defaultView.addEventListener === 'function' ? doc.defaultView : null

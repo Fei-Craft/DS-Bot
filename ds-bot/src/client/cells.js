@@ -2088,13 +2088,34 @@ export function Elapsed({ at, className, dot = true }) {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     let timer = 0
+    const doc = typeof document === 'undefined' ? null : document
+    const stop = () => {
+      if (timer) {
+        clearTimeout(timer)
+        timer = 0
+      }
+    }
     const tick = () => {
+      timer = 0
       const time = Date.now()
       setNow(time)
+      if (doc?.hidden === true) return
       timer = setTimeout(tick, 1000 - (((time - at) % 1000) + 1000) % 1000)
     }
-    tick()
-    return () => clearTimeout(timer)
+    const onVisibility = () => {
+      if (doc?.hidden === true) {
+        stop()
+      } else {
+        stop()
+        tick()
+      }
+    }
+    if (doc?.hidden !== true) tick()
+    doc?.addEventListener?.('visibilitychange', onVisibility)
+    return () => {
+      doc?.removeEventListener?.('visibilitychange', onVisibility)
+      stop()
+    }
   }, [at])
   const label = elapsedLabel(Math.max(1000, now - at))
   return h('span', { className }, dot ? `· ${label}` : label)

@@ -1797,3 +1797,94 @@ test('followWork and pruneSessions clear running/tool on terminal task leaves wi
     stopWork()
   }
 })
+
+test('startComputerBridge syncIdle arms 2s idleTimer only while enabled and needsIdleSample is true', async () => {
+  const storage = makeStorage()
+  const store = createTeamStore({ storage })
+  store.roster.set({
+    ...indexRoster({
+      revision: 1,
+      computer: { enabled: true, bots: { 'bot-a': { level: 'observe' } } },
+      bots: [{ id: 'bot-a', name: 'Alpha', sessionId: 'bot-a', parts: ['bot-a'] }],
+      rooms: [],
+    }),
+    ready: true,
+  })
+  store.computer.set({ leases: [], bots: {} })
+
+  const activeIntervals = new Map()
+  let intervalSeq = 0
+  const origSetInterval = globalThis.setInterval
+  const origClearInterval = globalThis.clearInterval
+  globalThis.setInterval = (fn, ms) => {
+    const id = ++intervalSeq
+    activeIntervals.set(id, { fn, ms })
+    return id
+  }
+  globalThis.clearInterval = (id) => {
+    activeIntervals.delete(id)
+  }
+
+  const rpcCalls = []
+  let idleReads = 0
+  const stopComputer = startComputerBridge({
+    call: async (name, body) => {
+      rpcCalls.push([name, body])
+      return {}
+    },
+    store,
+    appComputer: {
+      idleSeconds: async () => { idleReads += 1; return 7 },
+    },
+  })
+
+  try {
+    // Computer enabled, but no bot has foreground/full control or user-idle wait -> 0 intervals!
+    assert.equal(activeIntervals.size, 0, 'no 2s idleTimer when needsIdleSample is false')
+
+    // Computer store transitions bot-a into waitingFor: 'user-idle' -> arms 2s timer.
+    store.computer.set({ leases: [], bots: { 'bot-a': { waitingFor: 'user-idle' } } })
+    assert.equal(activeIntervals.size, 1, 'computer waitingFor user-idle arms 2s idleTimer')
+    const [entry] = activeIntervals.values()
+    assert.equal(entry.ms, 2000)
+
+    // Tick the interval and verify idle sample is read and posted.
+    entry.fn()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(idleReads, 1)
+    assert.deepEqual(rpcCalls, [['computer-user-active', { idleSeconds: 7 }]])
+
+    // Clearing waitingFor disarms the 2s timer immediately.
+    store.computer.set({ leases: [], bots: {} })
+    assert.equal(activeIntervals.size, 0, 'clearing waitingFor disarms idleTimer')
+
+    // Roster granting foreground control arms the 2s timer even with empty computer.bots.
+    store.roster.set({
+      ...indexRoster({
+        revision: 2,
+        computer: { enabled: true, bots: { 'bot-a': { level: 'foreground' } } },
+        bots: [{ id: 'bot-a', name: 'Alpha', sessionId: 'bot-a', parts: ['bot-a'] }],
+        rooms: [],
+      }),
+      ready: true,
+    })
+    assert.equal(activeIntervals.size, 1, 'foreground level in roster arms idleTimer')
+
+    // Disabling computer in roster disarms the timer.
+    store.roster.set({
+      ...indexRoster({
+        revision: 3,
+        computer: { enabled: false, bots: { 'bot-a': { level: 'foreground' } } },
+        bots: [{ id: 'bot-a', name: 'Alpha', sessionId: 'bot-a', parts: ['bot-a'] }],
+        rooms: [],
+      }),
+      ready: true,
+    })
+    assert.equal(activeIntervals.size, 0, 'disabling computer disarms idleTimer')
+  } finally {
+    stopComputer()
+    globalThis.setInterval = origSetInterval
+    globalThis.clearInterval = origClearInterval
+  }
+  assert.equal(activeIntervals.size, 0)
+})

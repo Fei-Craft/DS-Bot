@@ -1503,13 +1503,24 @@ export function startComputerBridge({
       }).catch(() => {})
     }
     const syncIdle = () => {
-      const enabled = roster.getSnapshot().computer?.enabled === true
-      if (enabled && !idleTimer) idleTimer = setInterval(pushIdle, 2000)
-      else if (!enabled && idleTimer) { clearInterval(idleTimer); idleTimer = 0 }
+      if (stopped) return
+      const current = roster.getSnapshot()
+      const shouldSample = current.computer?.enabled === true
+        && needsIdleSample(computer.getSnapshot(), current.computer)
+      if (shouldSample && !idleTimer) idleTimer = setInterval(pushIdle, 2000)
+      else if (!shouldSample && idleTimer) { clearInterval(idleTimer); idleTimer = 0 }
     }
     syncIdle()
     const offIdleRoster = roster.subscribe(syncIdle)
-    cleanups.push(() => { offIdleRoster(); if (idleTimer) clearInterval(idleTimer) })
+    const offIdleComputer = computer.subscribe(syncIdle)
+    cleanups.push(() => {
+      offIdleRoster()
+      offIdleComputer()
+      if (idleTimer) {
+        clearInterval(idleTimer)
+        idleTimer = 0
+      }
+    })
   }
 
   if (typeof appComputer.onComputerAction === 'function') {
