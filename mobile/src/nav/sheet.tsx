@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Platform, StyleSheet, Text, View } from 'react-native'
+import { KeyboardAvoidingView, Platform, StyleSheet, Text, View } from 'react-native'
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Press } from '../ui/press.tsx'
 import { TopBar } from '../ui/top-bar.tsx'
@@ -17,7 +17,10 @@ export function Sheet({ children }: { children: ReactNode }) {
 function SheetBody({ children }: { children: ReactNode }) {
   const { p, dark } = useTheme()
   const insets = useSafeAreaInsets()
-  return <View style={{ flex: 1, backgroundColor: dark ? p.main : p.sidebar, paddingTop: Platform.OS === 'ios' ? 0 : insets.top }}>{children}</View>
+  const style = { flex: 1, backgroundColor: dark ? p.main : p.sidebar, paddingTop: Platform.OS === 'ios' ? 0 : insets.top }
+  return Platform.OS === 'android'
+    ? <KeyboardAvoidingView behavior="padding" style={style}>{children}</KeyboardAvoidingView>
+    : <View style={style}>{children}</View>
 }
 
 // The sheet's bar: what it is, a close button to leave and, for a form, the action that

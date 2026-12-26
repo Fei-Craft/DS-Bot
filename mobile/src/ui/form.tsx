@@ -1,5 +1,5 @@
 import { Children, Fragment, isValidElement, useEffect, useState, type ReactNode } from 'react'
-import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-native'
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-native'
 import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useInSheet } from '../nav/in-sheet.ts'
@@ -18,7 +18,13 @@ export function Page({ children, plain = false }: { children: ReactNode; plain?:
   const { p, dark } = useTheme()
   const insets = useSafeAreaInsets()
   const inSheet = useInSheet()
-  return <View style={{ flex: 1, backgroundColor: plain || dark ? p.main : p.sidebar, paddingTop: inSheet ? 0 : insets.top }}>{children}</View>
+  const style = { flex: 1, backgroundColor: plain || dark ? p.main : p.sidebar, paddingTop: inSheet ? 0 : insets.top }
+  // Drawn edge to edge, an Android window keeps its size under the keyboard: the page makes
+  // room itself, or a field near the bottom would be typed into unseen. In a sheet, the
+  // sheet does it for every page it holds.
+  return Platform.OS === 'android' && !inSheet
+    ? <KeyboardAvoidingView behavior="padding" style={style}>{children}</KeyboardAvoidingView>
+    : <View style={style}>{children}</View>
 }
 
 // Rows given through fragments and conditions still count one by one, so every pair of
