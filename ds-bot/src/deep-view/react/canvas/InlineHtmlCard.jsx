@@ -239,6 +239,7 @@ export function InlineHtmlCard(props) {
       const resized = canvasResizeReportOf(event.data, nonce)
       if (resized !== undefined) {
         setInlineHeight(resized.height)
+        props.onHeight?.(resized.height)
         setInlineOverflow(resized.overflow === true)
       }
     }
@@ -321,7 +322,7 @@ export function InlineHtmlCard(props) {
               src={frame.url}
               sandbox="allow-scripts"
               referrerPolicy="no-referrer"
-              title={t('canvasFrame')}
+              title={props.title || t('canvasFrame')}
               data-deep-view-inline-html-frame=""
               data-card-sizing="content"
             />

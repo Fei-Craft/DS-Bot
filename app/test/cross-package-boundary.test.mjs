@@ -168,6 +168,7 @@ const ALLOWED_CROSS_PACKAGE_TARGETS = [
   'ds-bot/src/host/computer/catalog.js',
   'ds-bot/src/shared/appearance.js',
   'ds-bot/src/shared/characters.js',
+  'ds-bot/src/shared/closed-cards.js',
   'ds-bot/src/shared/conversation-order.js',
   'ds-bot/src/shared/engine-bundles.js',
   'ds-bot/src/shared/file-chunks.js',
