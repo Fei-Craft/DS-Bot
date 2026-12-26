@@ -100659,7 +100659,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   const stageShownInMain = inMainView && showBrowserSection && Boolean(stagePlugin) && !normalizedQuery && sourceFilter === "all";
   const browserSlotError = browserSlot?.status === "error" || browserSlot?.status === "unavailable" ? pluginErrorText(browserSlot.error || t("Active browser plugin failed to load.")) : null;
   const canFallbackToBotBrowser = Boolean(
-    browserSlotError && botBrowserPlugin && !botBrowserPlugin.killed && botBrowserPlugin.status !== "unverifiable" && browserSlot?.desired && browserSlot.desired !== "builtin:bot-browser" && browserSlot.desired !== "builtin:readonly"
+    browserSlotError && botBrowserPlugin && botBrowserPlugin.available !== false && !botBrowserPlugin.killed && botBrowserPlugin.status !== "unverifiable" && browserSlot?.desired && browserSlot.desired !== "builtin:bot-browser" && browserSlot.desired !== "builtin:readonly"
   );
   const handleUseBotBrowser = canFallbackToBotBrowser ? () => handleActivateSlot("browser", "builtin:bot-browser") : null;
   const focusedMatchesBrowserSlot = Boolean(

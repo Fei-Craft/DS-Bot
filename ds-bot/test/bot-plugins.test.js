@@ -5554,3 +5554,173 @@ test('uninstalled non-retired orphaned catalog snapshot is removable while desir
   assert.equal(s2.rt.state.plugins.customRegistries?.['acme-removed-browser'], undefined, 'removing an already-absent orphaned snapshot also cleans customRegistries')
   assert.equal(removed.value.plugins.some(p => p.id === 'dsh:acme-removed-browser'), false)
 })
+
+test('retired auto-heal preserves still-installed sibling package records, survives concurrent browser switch, and reports Bot Browser availability', async (t) => {
+  // 1. Co-installed sibling protection on shared DSH host:
+  // When `dsh-ego-browser` is uninstalled while `@dshworks/dsh-ego-browser` remains installed,
+  // auto-heal cleans only the missing package's ownership/provenance and keeps the sibling's records intact.
+  const siblingBundle = {
+    name: '@dshworks/dsh-ego-browser',
+    official: false,
+    availability: 'profile',
+    version: '0.1.0',
+    enabled: false,
+    installed: true,
+    optional: false,
+    removable: true,
+    updatable: false,
+    rows: [],
+    overrides: [],
+  }
+  const sSibling = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: {
+        slots: { browser: 'dsh:dsh-ego-browser' },
+        slotPackages: { browser: { id: 'dsh:dsh-ego-browser', packageName: 'dsh-ego-browser' } },
+        enabled: {},
+        offFor: {},
+        custom: {},
+        snapshots: {},
+        managedBundles: {
+          'dsh-ego-browser': true,
+          '@dshworks/dsh-ego-browser': true,
+        },
+        trustedOfficialBundles: {
+          'dsh-ego-browser': { spec: 'dsh-ego-browser', trustedAt: '2026-12-01T00:00:00.000Z' },
+          '@dshworks/dsh-ego-browser': { spec: '@dshworks/dsh-ego-browser', trustedAt: '2026-12-01T00:00:00.000Z' },
+        },
+        sources: [],
+        knownPrefixes: {},
+        consent: {},
+      },
+    },
+    config: { ownWindow: false, browserPaneEnv: { DS_BOT_APP: '1' }, browserPaneIpc: { send() {} } },
+    services: { pluginManager: { async listBundles() { return [{ ...siblingBundle }] } } },
+  })
+  t.after(sSibling.stop)
+  await sSibling.rt.load()
+  await sSibling.rt.reconcilePlugins()
+  assert.equal(sSibling.rt.state.plugins.slots.browser, 'builtin:bot-browser')
+  assert.equal(sSibling.rt.state.plugins.slotPackages?.browser, undefined)
+  assert.equal(sSibling.rt.state.plugins.managedBundles['dsh-ego-browser'], undefined, 'missing package ownership is pruned')
+  assert.equal(sSibling.rt.state.plugins.trustedOfficialBundles['dsh-ego-browser'], undefined, 'missing package provenance is pruned')
+  assert.equal(sSibling.rt.state.plugins.managedBundles['@dshworks/dsh-ego-browser'], true, 'still-installed sibling ownership must be preserved')
+  assert.ok(sSibling.rt.state.plugins.trustedOfficialBundles['@dshworks/dsh-ego-browser'], 'still-installed sibling provenance must be preserved')
+
+  // 2. Concurrent browser switch during a failing or delayed auto-heal save never loses the user's new selection.
+  for (const mode of ['fail', 'succeed']) {
+    const altBundle = {
+      name: 'alt-browser',
+      official: false,
+      availability: 'profile',
+      version: '1.0.0',
+      enabled: true,
+      installed: true,
+      optional: false,
+      removable: true,
+      updatable: false,
+      rows: [],
+      overrides: [],
+    }
+    const sRace = startRuntime({
+      state: {
+        version: 1,
+        mainBotIds: ['bot-1'],
+        bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+        rooms: {},
+        plugins: {
+          slots: { browser: 'dsh:dsh-ego-browser' },
+          slotPackages: { browser: { id: 'dsh:dsh-ego-browser', packageName: 'dsh-ego-browser' } },
+          enabled: {},
+          offFor: {},
+          custom: {},
+          snapshots: {},
+          sources: [],
+          knownPrefixes: {},
+          consent: {},
+        },
+      },
+      config: { browserPaneEnv: { DS_BOT_APP: '1' }, browserPaneIpc: { send() {} } },
+      services: {
+        pluginManager: {
+          async listBundles() { return [{ ...altBundle }] },
+          async setBundleEnabled(name, enabled) {
+            if (name === altBundle.name) altBundle.enabled = enabled
+            return { changed: true, application: 'applied', target: name, enabled }
+          },
+        },
+      },
+    })
+    t.after(sRace.stop)
+    await sRace.rt.load()
+    const origSave = sRace.rt.save
+    let releaseHealSave
+    let healSaveStarted
+    const healStartedPromise = new Promise(resolve => { healSaveStarted = resolve })
+    let intercepted = false
+    sRace.rt.save = (opts) => {
+      if (!intercepted && typeof opts?.stage === 'function') {
+        intercepted = true
+        healSaveStarted()
+        return new Promise((resolve, reject) => {
+          releaseHealSave = () => {
+            if (mode === 'fail') reject(new Error('ENOSPC'))
+            else origSave(opts).then(resolve, reject)
+          }
+        })
+      }
+      return origSave(opts)
+    }
+
+    const reconcilePromise = sRace.rt.reconcilePlugins()
+    await healStartedPromise
+    // Switch browser to `builtin:readonly` (or `dsh:alt-browser` via native provider) while auto-heal save is in flight.
+    const switchPromise = sRace.call('plugins-slot-set', { slot: 'browser', id: 'builtin:readonly' })
+    // Wait until setSlotInternal updates in-memory slot and persists before releasing the pending auto-heal save.
+    for (let i = 0; i < 50 && sRace.rt.state.plugins.slots.browser !== 'builtin:readonly'; i += 1) {
+      await delay(5)
+    }
+    assert.equal(sRace.rt.state.plugins.slots.browser, 'builtin:readonly')
+    releaseHealSave()
+    const [switchRes] = await Promise.all([switchPromise, reconcilePromise])
+    sRace.rt.save = origSave
+
+    assert.equal(switchRes.ok, true, `concurrent switch must succeed when auto-heal save ends in ${mode}`)
+    assert.equal(sRace.rt.state.plugins.slots.browser, 'builtin:readonly', `slot must retain user selection (${mode})`)
+    assert.equal(switchRes.value.slots.browser.active, 'builtin:readonly', `active mount must match user selection (${mode})`)
+    const persisted = JSON.parse(readFileSync(join(sRace.home, 'state.json'), 'utf8'))
+    assert.equal(persisted.plugins.slots.browser, 'builtin:readonly', `state.json must preserve user selection (${mode})`)
+  }
+
+  // 3. Built-in Bot Browser exposes real backend availability in `plugins-list`
+  // so the UI only offers `Use Bot Browser` recovery when Bot Browser can actually mount.
+  const sHeadless = startRuntime({
+    config: {
+      browserPaneEnv: {},
+      browserPaneIpc: null,
+      browserExecutablePath: join(tmpdir(), `ds-bot-missing-browser-${Date.now()}`),
+    },
+    services: { pluginManager: { async listBundles() { return [] } } },
+  })
+  t.after(sHeadless.stop)
+  await sHeadless.rt.load()
+  const headlessView = await sHeadless.call('plugins-list', {})
+  assert.equal(headlessView.ok, true)
+  const headlessBotBrowser = headlessView.value.plugins.find(p => p.id === 'builtin:bot-browser')
+  assert.equal(headlessBotBrowser?.available, false, 'Bot Browser reports available=false when no relay, playwrightUrl, or executable exists')
+
+  const sDesktop = startRuntime({
+    config: { browserPaneEnv: { DS_BOT_APP: '1' }, browserPaneIpc: { send() {} } },
+    services: { pluginManager: { async listBundles() { return [] } } },
+  })
+  t.after(sDesktop.stop)
+  await sDesktop.rt.load()
+  const desktopView = await sDesktop.call('plugins-list', {})
+  assert.equal(desktopView.ok, true)
+  const desktopBotBrowser = desktopView.value.plugins.find(p => p.id === 'builtin:bot-browser')
+  assert.equal(desktopBotBrowser?.available, true, 'Bot Browser reports available=true when desktop relay is available')
+})

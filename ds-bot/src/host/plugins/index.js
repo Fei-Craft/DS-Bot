@@ -583,6 +583,8 @@ export function install(rt) {
 
   /** @type {Map<string, any>} */
   const builtinPlugins = new Map()
+  /** @type {Map<string, () => { ok: boolean, reason?: string }>} */
+  const builtinAvailabilityChecks = new Map()
   /** @type {Map<string, any>} */
   const nativePlugins = new Map()
   // Retain the backing DSH package name of registered native providers even after
@@ -3352,65 +3354,125 @@ function oversizedConsentMessage(hashError) {
           && builtinPlugins.has(fallbackId)
           && !isReadOnly()
         ) {
-          const hadSlot = own(store.slots, slot) !== undefined
-          const prevSlot = store.slots[slot]
-          const hadSlotPkg = own(store.slotPackages, slot) !== undefined
-          const prevSlotPkg = store.slotPackages[slot]
           const snapKeys = [...new Set([targetId, retiredTarget.id].filter(Boolean))]
-          const prevSnapshots = snapKeys.map(k => [k, own(store.snapshots, k) !== undefined, store.snapshots[k]])
           const retiredPkgs = [...new Set([actualPkg, pkgName, retiredTarget.install?.packageName, ...(retiredTarget.install?.aliases ?? [])].filter(Boolean))]
-          const prevManaged = retiredPkgs.map(rp => [rp, own(store.managedBundles, rp) !== undefined, store.managedBundles[rp]])
-          const prevTrusted = retiredPkgs.map(rp => [rp, own(store.trustedOfficialBundles, rp) !== undefined, store.trustedOfficialBundles[rp]])
-          const hadLegacyActive = Boolean(slot === 'browser' && rt.state?.browser && own(rt.state.browser, 'active') !== undefined)
-          const prevLegacyActive = hadLegacyActive ? rt.state.browser.active : undefined
-
-          store.slots[slot] = fallbackId
-          const savedSlotPkg = own(store.slotPackages, slot)
-          if (savedSlotPkg?.id === targetId || savedSlotPkg?.id === retiredTarget.id) {
-            delete store.slotPackages[slot]
-          }
-          for (const k of snapKeys) delete store.snapshots[k]
-          for (const rp of retiredPkgs) {
-            delete store.managedBundles[rp]
-            delete store.trustedOfficialBundles[rp]
-          }
-          if (hadLegacyActive && typeof prevLegacyActive === 'string') {
-            const legacy = prevLegacyActive.trim()
-            if (legacy === targetId || legacy === retiredTarget.id || retiredPkgs.includes(legacy)) {
-              delete rt.state.browser.active
+          const computePrunablePkgs = () => retiredPkgs.filter((rp) => {
+            const b = cachedBundles.get(rp)
+            return (!b || !isBundleResolvable(b)) && !pendingRestartPackages.has(rp)
+          })
+          let stagedPrunableKey = null
+          const assertAutoHealCurrent = ({ checkPrunable = false } = {}) => {
+            if (stopped || isReadOnly() || slotsSuspended()) {
+              throw Object.assign(new Error('Auto-heal superseded by host state.'), { code: 'bot/auto-heal-superseded' })
+            }
+            if (desiredSlotTarget(slot) !== targetId) {
+              throw Object.assign(new Error('Auto-heal superseded by newer slot selection.'), { code: 'bot/auto-heal-superseded' })
+            }
+            const curStore = pluginStore()
+            if (own(curStore.custom, targetId)) {
+              throw Object.assign(new Error('Auto-heal superseded by custom plugin.'), { code: 'bot/auto-heal-superseded' })
+            }
+            const curSlotPkg = own(curStore.slotPackages, slot)
+            const curBoundPkg = curSlotPkg?.id === targetId && typeof curSlotPkg.packageName === 'string' && curSlotPkg.packageName
+              ? curSlotPkg.packageName
+              : null
+            if (curBoundPkg && curBoundPkg !== actualPkg) {
+              throw Object.assign(new Error('Auto-heal superseded by different package binding.'), { code: 'bot/auto-heal-superseded' })
+            }
+            if (isBundleResolvable(cachedBundles.get(actualPkg)) || pendingRestartPackages.has(actualPkg)) {
+              throw Object.assign(new Error('Auto-heal superseded by installed package.'), { code: 'bot/auto-heal-superseded' })
+            }
+            if (checkPrunable && stagedPrunableKey !== null && computePrunablePkgs().join('\0') !== stagedPrunableKey) {
+              throw Object.assign(new Error('Auto-heal superseded by bundle set change.'), { code: 'bot/auto-heal-superseded' })
             }
           }
-          syncSignatureAfterStoreWrite(store)
+          const applyAutoHeal = ({ syncSignature = false } = {}) => {
+            const curStore = pluginStore()
+            const prunablePkgs = computePrunablePkgs()
+            stagedPrunableKey = prunablePkgs.join('\0')
+            const hasLiveSibling = retiredPkgs.some(rp => !prunablePkgs.includes(rp))
+            const hadSlot = own(curStore.slots, slot) !== undefined
+            const prevSlot = curStore.slots[slot]
+            const hadSlotPkg = own(curStore.slotPackages, slot) !== undefined
+            const prevSlotPkg = curStore.slotPackages[slot]
+            const prevSnapshots = snapKeys.map(k => [k, own(curStore.snapshots, k) !== undefined, curStore.snapshots[k]])
+            const prevManaged = prunablePkgs.map(rp => [rp, own(curStore.managedBundles, rp) !== undefined, curStore.managedBundles[rp]])
+            const prevTrusted = prunablePkgs.map(rp => [rp, own(curStore.trustedOfficialBundles, rp) !== undefined, curStore.trustedOfficialBundles[rp]])
+            const hadLegacyActive = Boolean(slot === 'browser' && rt.state?.browser && own(rt.state.browser, 'active') !== undefined)
+            const prevLegacyActive = hadLegacyActive ? rt.state.browser.active : undefined
+
+            curStore.slots[slot] = fallbackId
+            const savedSlotPkg = own(curStore.slotPackages, slot)
+            if (savedSlotPkg?.id === targetId || savedSlotPkg?.id === retiredTarget.id) {
+              delete curStore.slotPackages[slot]
+            }
+            for (const k of snapKeys) {
+              const snap = own(curStore.snapshots, k)
+              if (!snap) continue
+              if (!hasLiveSibling || (typeof snap.installedPackageName === 'string' && prunablePkgs.includes(snap.installedPackageName))) {
+                delete curStore.snapshots[k]
+              }
+            }
+            for (const rp of prunablePkgs) {
+              delete curStore.managedBundles[rp]
+              delete curStore.trustedOfficialBundles[rp]
+            }
+            if (hadLegacyActive && typeof prevLegacyActive === 'string') {
+              const legacy = prevLegacyActive.trim()
+              if (legacy === targetId || legacy === retiredTarget.id || prunablePkgs.includes(legacy)) {
+                delete rt.state.browser.active
+              }
+            }
+            if (syncSignature) syncSignatureAfterStoreWrite(curStore)
+            return () => {
+              if (hadSlot) curStore.slots[slot] = prevSlot
+              else delete curStore.slots[slot]
+              if (hadSlotPkg) curStore.slotPackages[slot] = prevSlotPkg
+              else delete curStore.slotPackages[slot]
+              for (const [k, existed, val] of prevSnapshots) {
+                if (existed) curStore.snapshots[k] = val
+                else delete curStore.snapshots[k]
+              }
+              for (const [rp, existed, val] of prevManaged) {
+                if (existed) curStore.managedBundles[rp] = val
+                else delete curStore.managedBundles[rp]
+              }
+              for (const [rp, existed, val] of prevTrusted) {
+                if (existed) curStore.trustedOfficialBundles[rp] = val
+                else delete curStore.trustedOfficialBundles[rp]
+              }
+              if (hadLegacyActive && rt.state?.browser) rt.state.browser.active = prevLegacyActive
+            }
+          }
           let healedSaved = true
           try {
-            await rt.save()
+            await rt.save({
+              required: true,
+              syncRename: true,
+              stage: () => {
+                assertAutoHealCurrent()
+                return applyAutoHeal()
+              },
+              beforeCommit: () => assertAutoHealCurrent({ checkPrunable: true }),
+              commit: () => {
+                applyAutoHeal({ syncSignature: true })
+              },
+            })
           } catch (saveError) {
             healedSaved = false
-            if (hadSlot) store.slots[slot] = prevSlot
-            else delete store.slots[slot]
-            if (hadSlotPkg) store.slotPackages[slot] = prevSlotPkg
-            else delete store.slotPackages[slot]
-            for (const [k, existed, val] of prevSnapshots) {
-              if (existed) store.snapshots[k] = val
-              else delete store.snapshots[k]
+            if (saveError?.code === 'bot/auto-heal-superseded') {
+              if (await abortSlotIfStoppedOrReadOnly() || slotsSuspended()) return
+              if (desiredSlotTarget(slot) !== targetId) return
+            } else {
+              rt.warn?.('ds-bot: failed to persist auto-heal for retired plugin %s on slot %s: %s', targetId, slot, redactError(rt, saveError))
             }
-            for (const [rp, existed, val] of prevManaged) {
-              if (existed) store.managedBundles[rp] = val
-              else delete store.managedBundles[rp]
-            }
-            for (const [rp, existed, val] of prevTrusted) {
-              if (existed) store.trustedOfficialBundles[rp] = val
-              else delete store.trustedOfficialBundles[rp]
-            }
-            if (hadLegacyActive && rt.state?.browser) rt.state.browser.active = prevLegacyActive
-            syncSignatureAfterStoreWrite(store)
-            rt.warn?.('ds-bot: failed to persist auto-heal for retired plugin %s on slot %s: %s', targetId, slot, redactError(rt, saveError))
           }
           if (await abortSlotIfStoppedOrReadOnly() || slotsSuspended()) return
           if (healedSaved) {
             rt.warn?.('ds-bot: retired uninstalled plugin %s on slot %s; restored %s', targetId, slot, fallbackId)
             return reconcileSlotInner(slot, { allowFallback })
           }
+          if (desiredSlotTarget(slot) !== targetId) return
         }
         await activateFallback(pending
           ? {
@@ -5656,6 +5718,16 @@ function oversizedConsentMessage(hashError) {
       const active = slot ? activeSlotTarget(slot) === desc.id : true
       const desired = slot ? slotDesired(slot) === desc.id : true
       const stat = slot ? slotStatForEntry(slot, desc.id) : null
+      let available = true
+      const checkAvailable = builtinAvailabilityChecks.get(desc.id)
+      if (typeof checkAvailable === 'function') {
+        try {
+          const check = checkAvailable()
+          if (check && check.ok === false) available = false
+        } catch {
+          available = false
+        }
+      }
       items.push({
         id: desc.id,
         name: desc.name,
@@ -5666,6 +5738,7 @@ function oversizedConsentMessage(hashError) {
         slot,
         kind: 'builtin',
         installed: true,
+        available,
         enabled: active,
         active,
         desired,
@@ -8252,8 +8325,13 @@ function oversizedConsentMessage(hashError) {
   function registerBuiltinPlugin(spec) {
     const desc = defineBotPlugin(spec)
     builtinPlugins.set(desc.id, desc)
+    if (typeof spec.checkAvailable === 'function') builtinAvailabilityChecks.set(desc.id, spec.checkAvailable)
+    else builtinAvailabilityChecks.delete(desc.id)
     return () => {
-      if (builtinPlugins.get(desc.id) === desc) builtinPlugins.delete(desc.id)
+      if (builtinPlugins.get(desc.id) === desc) {
+        builtinPlugins.delete(desc.id)
+        builtinAvailabilityChecks.delete(desc.id)
+      }
     }
   }
 

@@ -1061,6 +1061,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   const canFallbackToBotBrowser = Boolean(
     browserSlotError
     && botBrowserPlugin
+    && botBrowserPlugin.available !== false
     && !botBrowserPlugin.killed
     && botBrowserPlugin.status !== 'unverifiable'
     && browserSlot?.desired

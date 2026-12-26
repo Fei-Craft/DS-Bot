@@ -1595,4 +1595,23 @@ test('PluginsPage isolates unrelated banners in only/detail views and offers one
   await flush()
   dTree = recoverDetail.draw()
   assert.equal(findAll(dTree, n => n.props?.className === 'bt-plg-subview').length, 0, 'stale detail subview resets after plugin disappears')
+
+  // 5. On a host where Bot Browser has no usable backend (`available: false`),
+  // `Use Bot Browser` recovery must not be offered so clicking it cannot clobber the user's saved slot.
+  const noBackendView = {
+    ...withGhost,
+    plugins: withGhost.plugins.map(p => (p.id === 'builtin:bot-browser' ? { ...p, available: false } : p)),
+  }
+  const headlessFull = mountPluginsPage({ view: noBackendView })
+  headlessFull.draw()
+  await flush()
+  let headlessTree = headlessFull.draw()
+  assert.equal(findAll(headlessTree, n => n.type === 'button' && textOf(n) === 'Use Bot Browser').length, 0, 'BrowserStage hides Use Bot Browser when Bot Browser backend is unavailable')
+  assert.equal(findAll(headlessTree, n => n.type === 'button' && textOf(n) === 'Try again').length, 1, 'Try again remains available')
+
+  const headlessOnlyBrowser = mountPluginsPage({ view: noBackendView, only: 'builtin:bot-browser' })
+  headlessOnlyBrowser.draw()
+  await flush()
+  headlessTree = headlessOnlyBrowser.draw()
+  assert.equal(findAll(headlessTree, n => n.type === 'button' && textOf(n) === 'Use Bot Browser').length, 0, 'slot-err banner hides Use Bot Browser when Bot Browser backend is unavailable')
 })
