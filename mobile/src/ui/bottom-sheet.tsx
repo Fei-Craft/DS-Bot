@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } fr
 import { AppState, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native'
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler'
 import Animated, { interpolate, runOnJS, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming } from 'react-native-reanimated'
-import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { t } from './i18n.ts'
 import { CheckIcon } from './icons.tsx'
 import { Press } from './press.tsx'
@@ -21,6 +21,8 @@ export function BottomSheet({ visible, onClose, onWindow, title, locked = false,
 }) {
   const { p, dark } = useTheme()
   const insets = useSafeAreaInsets()
+  // Its window covers the screen, also over an iOS page sheet, where the insets around it start lower.
+  const top = Math.max(insets.top, initialWindowMetrics?.insets.top ?? 0)
   const { height: screen } = useWindowDimensions()
   const reduced = useReducedMotion()
   // Stays mounted until the panel has left the screen, still showing what it showed.
@@ -50,7 +52,14 @@ export function BottomSheet({ visible, onClose, onWindow, title, locked = false,
     const late = setTimeout(gone, 600)
     return () => clearTimeout(late)
   }, [mounted, gone])
-  useEffect(() => gone, [gone])
+  // Taken off the page while open: on iOS its window is still on its way out then.
+  useEffect(() => () => {
+    const up = release.current
+    release.current = null
+    if (up === null) return
+    if (Platform.OS === 'ios') setTimeout(up, 600)
+    else up()
+  }, [])
   // Over a keyboard the panel no longer reaches the home indicator, and keeps no room for it.
   const [typing, setTyping] = useState(false)
   useEffect(() => {
@@ -77,7 +86,11 @@ export function BottomSheet({ visible, onClose, onWindow, title, locked = false,
     open.value = visible
     if (visible) {
       setMounted(true)
-      if (settled.current) y.value = reduced ? 0 : withSpring(0, GLIDE)
+      if (settled.current) {
+        y.value = reduced ? 0 : withSpring(0, GLIDE)
+        // Caught on its way out, its window has the focus already.
+        if (Platform.OS === 'android') entered.current?.()
+      }
       return
     }
     exit.current += 1
@@ -103,7 +116,8 @@ export function BottomSheet({ visible, onClose, onWindow, title, locked = false,
     .enabled(visible && !locked)
     .activeOffsetY(6)
     .onUpdate(e => { y.value = Math.max(0, e.translationY) })
-    .onEnd(e => {
+    .onEnd((e, success) => {
+      if (!success) return
       if ((height.value > 0 && e.translationY > height.value / 3) || e.velocityY > 700) runOnJS(onClose)()
       else y.value = withSpring(0, GLIDE)
     })
@@ -119,7 +133,7 @@ export function BottomSheet({ visible, onClose, onWindow, title, locked = false,
     <Modal visible={mounted} onDismiss={() => { if (!windowed.current) gone() }} transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={() => { if (visible && !locked) onClose() }}>
       <GestureHandlerRootView style={{ flex: 1 }} pointerEvents={visible ? 'auto' : 'none'}>
         <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: dark ? 'rgba(0,0,0,0.56)' : 'rgba(0,0,0,0.36)' }, scrim]} />
-        <KeyboardAvoidingView behavior="padding" style={[styles.fill, { paddingTop: insets.top + 8 }]} pointerEvents="box-none">
+        <KeyboardAvoidingView behavior="padding" style={[styles.fill, { paddingTop: top + 8 }]} pointerEvents="box-none">
           <Pressable style={StyleSheet.absoluteFill} disabled={locked} onPress={onClose} accessibilityRole="button" accessibilityLabel={t('Close')} />
           <Animated.View accessibilityViewIsModal onLayout={event => onLayout(event.nativeEvent.layout.height)} style={[styles.hold, { maxHeight: screen * 0.86 }, panel]}>
             {/* Runs on behind the keyboard, whose glass and round corners show what is under them. */}

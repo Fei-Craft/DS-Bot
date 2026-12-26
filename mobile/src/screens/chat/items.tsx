@@ -17,7 +17,7 @@ import { fetchChatImageEntry, originalImageCache, photoFromCachedImage, previewI
 import { formatBytes } from '../../team/upload.ts'
 import { ViewBlueprintBody, ViewCard } from './view.tsx'
 import { viewHasControls } from './inline-views.ts'
-import { handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, settledViewReplies, stripLongNote, type RelayReplyData, type SettledQuestionData } from './settled.ts'
+import { handoffTitleOf, relayReplyText, roundEventText, settledAnswerText, settledQuestionPicks, settledViewReplies, stripLongNote, type RelayReplyData, type SettledQuestionData } from './settled.ts'
 import type { FileRef } from '../../team/file-preview.ts'
 import { PhotoActions } from './photo-actions.tsx'
 
@@ -124,7 +124,7 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
     : (item.text ?? '') !== '' ? [wholeFile !== undefined ? stripLongNote(item.text ?? '') : (item.text ?? '')] : []
   const bodyJoined = bodyTexts.join('\n\n')
   const source = item.answers !== undefined
-    ? item.answers.map(answer => [...(answer.selected ?? []), ...(answer.custom ? [answer.custom] : [])].join(', ')).join('\n')
+    ? settledAnswerText(item)
     : bodyJoined
   const longPress = () => { void Haptics.selectionAsync(); onLongPress?.(source) }
   if (item.kind === 'steps') return <Steps item={item} p={p} open={open === true} onToggle={onToggle ?? (() => {})} />
