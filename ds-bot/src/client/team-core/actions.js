@@ -11,8 +11,27 @@ import { DELIVERY_PHASE, deliveryPhaseOf } from '../rpc-error.js'
 import { newSendRequestId, updateSendRequest } from '../send-request.js'
 import { FILE_TABS_MAX, closeFileTab, getSideApp, isFileApp, isSideApp, openFileTab, parseDescriptor, reopenBody, setTabMode, tabFromDescriptor } from '../side-apps.js'
 import { dropSession } from '../side-file-registry.js'
-import { countCards, createSource, heldCardKey } from '../sources.js'
+import { countCards, createSource, deepEqual, heldCardKey } from '../sources.js'
 import { currentPart } from '../text.js'
+
+// Compare two live activity entries while ignoring the `at` timestamp and undefined fields.
+export function sameLiveEntry(prev, entry) {
+  if (prev === entry) return true
+  if (prev === null || entry === null || typeof prev !== 'object' || typeof entry !== 'object') return false
+  for (const key in prev) {
+    if (key === 'at' || !Object.hasOwn(prev, key)) continue
+    const pv = prev[key]
+    if (pv === undefined) continue
+    if (!Object.hasOwn(entry, key) || !deepEqual(pv, entry[key])) return false
+  }
+  for (const key in entry) {
+    if (key === 'at' || !Object.hasOwn(entry, key)) continue
+    const ev = entry[key]
+    if (ev === undefined) continue
+    if (!Object.hasOwn(prev, key) || prev[key] === undefined) return false
+  }
+  return true
+}
 
 export function sectionFoldWrites() {
   const saved = new Map()
@@ -739,7 +758,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       live.set((state) => {
         const own = state[sessionId] ?? {}
         const prev = own[id]
-        if (entry === null ? prev === undefined : prev !== undefined && JSON.stringify({ ...prev, at: 0 }) === JSON.stringify({ ...entry, at: 0 })) return state
+        if (entry === null ? prev === undefined : prev !== undefined && sameLiveEntry(prev, entry)) return state
         const next = { ...own }
         if (entry === null) delete next[id]
         else next[id] = { ...entry, at: prev?.at ?? Date.now() }

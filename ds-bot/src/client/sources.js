@@ -187,3 +187,53 @@ export function countCards(state, sessionId, callIds, delta) {
   }
   return { ...state, [sessionId]: own }
 }
+
+const mainViewIdCache = new WeakMap()
+
+// First session id currently retained by the main view, memoized per `list.byId` reference.
+export function mainViewIdOf(list) {
+  const byId = list?.byId
+  if (!byId || typeof byId !== 'object') return null
+  if (mainViewIdCache.has(byId)) return mainViewIdCache.get(byId)
+  let found = null
+  for (const id in byId) {
+    if (!Object.hasOwn(byId, id)) continue
+    const session = byId[id]
+    if ((session?.retainedBy?.mainView ?? 0) > 0) {
+      found = session.id ?? id
+      break
+    }
+  }
+  mainViewIdCache.set(byId, found)
+  return found
+}
+
+const EMPTY_ROOMS_BY_BOT = new Map()
+const roomsByBotCache = new WeakMap()
+
+// Group work entries indexed by `botId`, memoized per `work.rooms` reference.
+export function roomsByBotOf(work) {
+  const rooms = work?.rooms
+  if (!rooms || typeof rooms !== 'object') return EMPTY_ROOMS_BY_BOT
+  const cached = roomsByBotCache.get(rooms)
+  if (cached !== undefined) return cached
+  const byBot = new Map()
+  for (const roomId in rooms) {
+    if (!Object.hasOwn(rooms, roomId)) continue
+    const entries = rooms[roomId]
+    if (!Array.isArray(entries)) continue
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i]
+      const botId = entry?.botId
+      if (botId === undefined) continue
+      let list = byBot.get(botId)
+      if (list === undefined) {
+        list = []
+        byBot.set(botId, list)
+      }
+      list.push({ roomId, ...entry })
+    }
+  }
+  roomsByBotCache.set(rooms, byBot)
+  return byBot
+}

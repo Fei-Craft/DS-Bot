@@ -30270,169 +30270,6 @@ var inkFill = (color) => isHex(color) ? color : `var(--bt-ink-${inkName(color)})
 var inkText = (color) => color === "black" ? "var(--bt-ink-gray)" : inkFill(color);
 var paintCss = (color) => GRADIENTS[color] ? `linear-gradient(135deg,${GRADIENTS[color].map(([offset, value]) => `${value} ${offset * 100}%`).join(",")})` : inkFill(color);
 
-// src/shared/lru.js
-function lruGet(map, key) {
-  if (!map.has(key)) return void 0;
-  const value = map.get(key);
-  map.delete(key);
-  map.set(key, value);
-  return value;
-}
-function lruSet(map, key, value, max) {
-  if (map.has(key)) map.delete(key);
-  map.set(key, value);
-  while (map.size > max) map.delete(map.keys().next().value);
-}
-
-// src/shared/characters.js
-var CHARACTERS = {
-  whale: { label: "Whale", body: "M65.3 20.9l5.1 .1 4.8 .9 4.8 1.7 4.3 2.3 3.8 3.1 3 3.4 2.3 3.8 1.6 4.3 .9 4.3 0 4.8-.8 4.8-1.4 4.3-2.3 4.3-3.2 4.3-3.4 3.3-4.3 3.1-7.2 3.5-7.6 1.7-7.2 .1-9.6-1.6-3.3-1-2.9-1.7-8.8-8.9-6-4.7-3.3-.5-7.7 1.1-4.8-.1-4.7-1.2-1.9-1.2-1-1-.5-1.5 .4-1.4 1.1-1.3 1.9-1.3 4.7-1.5 7.7-.6 1.1-.5 .7-1 0-1.4-2.8-7.2-1.2-5.3-.1-4.3 .4-1.4 .9-1.2 1.9-.2 2 1 2.2 2.3 2.2 3.4 3.2 7.6 1.9 9.7 .5-.1 1.1-7.2 1.8-4.8 3.2-5.2 3.9-4.3 4.9-3.9 5.6-2.9 5.8-1.9z", paints: [["M93.3 55.8l1-.3 .1 1.2-2.4 5.3-3.4 4.8-3.8 3.8-4.8 3.4-5.7 2.8-4.8 1.5-4.8 .4 20.1-17.4 5.2-3.7z", "#fff", 1]], shade: "M88.6 29.5l2.4 2.9 1.9 2.8 2.4 6.3 .5 3.3 .1 5.3-1.5 6.6-1.9 4.3-2 3.3-4.8 5.4-5.7 4.3-7.2 3.3-6.2 1.5-6.7 .1-3.3-.2-9.6-1.8-3.3-1.5-2.4-1.9-8.6-8.9-5.3-3.9-3.3-.1-2.9 .2-3.3 .8-5.8 0-4.3-1-2.9-1.9 .6-.6 3.8-1.3 10.5-2.5 4.3 .9 1.4-.1 2.2-1.7 .5-1.4-.3-1.5-1.2-1.4-2.2-1.4-1.2-1.9-.6-12 .4-3.3 .5-.5 2.9 3.8 2.4 4.8 1.9 5.7 .7 5.8 .7 2.8 2.1 2.4 2.7 5.5 3.8 4.3 2.9 2.2 3.3 1 3.4-.4 6.2-3 7.1-4.5 7.3-5.6 6.6-5.9 5.9-6.5 3.7-5.3 1.7-4.2 .1-2.9z", light: "M55.6 22.8l1.9-.3 1.5 .3 .6 1 .1 .9-2 4.3-3.8 5.3-5.8 6.2-5.4 4.4-4.8 2.3-1.4 0-1.2-.5-.8-1.9 .5-3.3 2.5-4.8 3.3-4.3 2.4-2.4 5.3-3.9zM19.3 28.1l-1.4 2 .3-1.1zM21.7 49.1l.6 .5-.3 .5-.8 0zM35.8 52l1.2-.4 .9 .7 .7 1.6-.4 .9-1.2 .1-2.6-.5zM7.2 52.9l-2.9 2.9 1.2-1.6z", eyes: [[72.5, 48.4, 9.3, 23, -15.8], [85.6, 43.4, 7, 22.9, -21.2]] },
-  star: { label: "Star", body: "M40.1 4.4l1.5-.4 1.9 .1 5.2 1.1 1.9 .9 13.2 14.9 17.1-.8 5.2 1.1 1.8 .9 1.7 1.6 .7 2.4-.4 1.9-9.7 23.6 5.6 23.7 .1 1.9-.6 1.4-2.1 1.8-2.3 .5-19.9-1.8-16.6 15.5-1.9 1-1.9 .3-7-1.5-2.6-2.1-.9-2.4-2.8-24.1-16-13.6-1.1-1.5-.5-1.9 .4-1.9 1.2-1.5 18.9-13.6 7.1-24.6 1-1.7z", eyes: [[53.9, 53.4, 7.2, 18.8, -10], [65.1, 49.2, 7.2, 18.8, -10]] },
-  moon: { label: "Moon", body: "M44.4 4.3l8-.1 11.7 2.5 6.6 2.6 5.6 3.8 5.6 5.7 4.4 7.1 3.1 7.9 1.5 8.5 .1 9.4-1.6 9.4-3.2 8.9-4.9 8.4-5.9 6.8-7 5.4-7.5 3.6-8 1.7-7.5-.2-10.7-2.3-5.8-2.1-5-3-5.3-4.7-4.7-6.1-3.4-7.1-1.6-6.1 .3-4.2 .5-.9 .9-.4 7.5 1.7 6.1 5.3 1.5 0 2.8-1.1 2.5-1.8 2.3-2.3 2.2-3.1 2.7-6.3 .9-7-.9-6.6-1.3-3.1-1.6-2.5-1.8-1.9-1.3-.7-2.8 .9-6.1 3.1-1.9 .4-7-1.6-.7-1.2 .1-1.9 1.1-3.7 2.2-3.8 3.9-4.8 4.3-4.1 4.6-3.2 4.7-2.5 4.7-1.7z", eyes: [[61.3, 54.8, 6.9, 18.1, -10], [72.4, 50.7, 6.9, 18.1, -10]] },
-  cloud: { label: "Cloud", body: "M43.6 11.6l6.7 .1 6.6 1.9 5.3 3.4 7.7 7.9 11.3 2.5 3.6 1.6 3.6 2.5 4.1 4.7 2.6 5.7 .9 6.6-1.1 6.5-1.5 3.6-1.9 2.9-4.9 5.3-17 11.4-6.8 3.5-8.9 2.8-9.5 1.3-13.1 2.5-6.5 .2-5.9-1.1-4.2-1.8-3.6-2.6-2.7-3-2.2-3.6-1.5-4.2-.7-4.1 .2-4.2 1-4.1 1.5-3.6 2.4-3.6 8.6-8.8 1.8-2.5 1.3-2.9 2.5-10.7 1.7-3.6 2.2-3.2 3.5-3.6 3.9-2.7 4.5-1.9z", eyes: [[55.7, 62.2, 8.5, 20.1, -10.7], [74.4, 55.5, 6.8, 20, -11.5]] },
-  spark: { label: "Spark", body: "M32.9 4.3l2.9-.2 2.3 1 21.5 19.1 1.5-.7 2.4-2.3 1.9-1.1 2.3-.1 2.1 1.2 1.2 1.7 3.1 7.6 8.4 13.9 2.6 6.5 1.2 6.2-.2 7-1.6 7-3.1 6.4-4.4 5.8-5.3 4.8-6.3 3.9-6.4 2.4-7 1.4-7 .1-6.9-1.2-6.4-2.4-5.8-3.7-5-4.8-3.7-5.5-2.4-6.1-.9-4-.3-4.1 .3-4.6 .8-4.1 2.5-7 6-11 1.8-4.1 .9-3.4 3.4-21.5 1.2-2.5z", eyes: [[60.7, 67.1, 8.3, 19.7, -11.2], [76.9, 61, 6.2, 19.6, -12.1]] },
-  bear: { label: "Bear", body: "M63.8 4.5l5.2-.4 4.9 1.4 3.9 2.8 2.9 4.4 1 3.2 .1 3.9-.5 2.7-1.7 4.4-.2 2.1 .9 2.2 3.8 4.4 2.6 3.8 1.9 3.9 1.3 3.8 1 4.4 .3 4.9-.3 4.9-1.1 4.9-2.8 7.1-4.3 6.7-5.7 5.9-6.9 4.7-7.6 3.3-7.7 1.8-8.2 .2-7.6-1.3-7.1-2.7-6.6-4.3-5.4-5.5-3.6-6.1-2.5-7.1-.8-7.1 .6-7.1 2.1-7.1-3.5-3.3-2.3-3.8-1.1-4.3 .5-5 1.3-3.2 2.5-3.3 2.9-2.2 3.8-1.5 4.4-.4 3.9 .8 3.8 2 3.2 3.3 7.1-2.9 8.2-2 1.1-.7 .9-1.3 1.3-6.1 2.2-4 3.3-3.1z", eyes: [[62.1, 63.9, 9, 21.4, -11.5], [80.4, 57, 6.7, 21.3, -13.3]] },
-  puppy: { label: "Puppy", body: "M48.2 13.7l4.1 0 4.3 .5 7.7 2.3 3.8-2.2 3.9-.5 3.2 .8 2.8 1.7 2.2 2.7 15 26.4 .8 4.4-.3 2.2-.9 2.2-2.6 3.1-3.8 1.9-3.8 .2-3.9-1.3-3.8 6.5-4.9 5.5-5.5 4.2-6.6 3.2-4.4 1.3-4.3 .8-5 .2-4.3-.4-4.4-1-4.4-1.6-3.8-2-3.9-2.8-.4 .8-1.4 7.1-1.2 2.2-1.9 2-2.7 1.6-2.8 .6-2.7-.1-2.7-.9-2.3-1.5-1.8-2.2-1.2-2.8-.3-2.7 5.5-34.5 1.1-3.2 1.3-1.7 1.8-1.7 4.1-1.6 5.4-7.7 3.4-3.3 3.8-2.8 4.3-2.4 4.4-1.8 4.4-1.1z", eyes: [[58, 51.9, 8.8, 20.6, -11.1], [74.8, 45.6, 6.3, 20.5, -12.6]] },
-  kitty: { body: "M62.4 4.2l1.6-.1 1.5 1.2 7.4 21.3 3.7 6.4 6.2 7.4 3.1 5.9 1.5 4.8 .7 5.3-.2 5.4-1.1 5.3-3 7.4-4.4 6.4-5.3 5.4-6.9 4.6-7.5 3.1-8 1.7-8 .2-7.4-1.4-4.3-1.5-3.7-1.8-3.8-2.5-3.1-2.7-2.7-3-2.5-3.7-1.9-3.7-1.4-4.3-.9-5.3 .1-5.8 1.4-7 1.6-4.2 2-3.8 .8-3.2 .2-20.2 1.1-1.4 1.1-.3 1.1 .3 12.2 9.7 5.9-2.5 8-2.1 3.2-1.8 2.3-2.4 8.3-16z", eyes: [[59.6, 65.1, 9.4, 22.6, -11.9], [77.5, 58.4, 7, 22.5, -14]] },
-  bunny: { body: "M49.3 4.4l1.5-.4 2 1.2 1.6 2.7 1.2 3.4 1.6 8.9 .2 6-.2 6.4 .6 3 2.4 2.5 5.4 3 3.4 2.4 5.1 5.5 2.4 3.9 1.7 4 1.1 4.4 .4 4.5-.5 5.9-1.6 5.5-2.8 5.4-3.6 4.5-4.6 3.8-4.9 2.7-5.5 1.7-5.9 .7-6-.5-5.4-1.7-4.9-2.5-4.7-3.7-3.8-4.5-2.7-4.9-1.8-5.5-.7-5.9 .6-6.5 1.9-5.9 3.1-5.4 4.6-5.5-.4-2-3.4-8.4-1.8-6.9-.6-6.9 .3-3 .6-2 1.3-1.4 2-.1 2.5 1.5 2.1 2.5 4 6.9 2.1 5.5 1.7 5.9 1.5 2.1 1.8-1.6 .7-2-.4-12.4 1-8.9 1.6-4.9z", eyes: [[59.2, 69.2, 8.2, 19.3, -12], [72.9, 64, 5.6, 19.1, -15.4]] },
-  octopus: { label: "Octopus", body: "M41.9 4.2l4.4-.2 4.5 .3 8 2 4 1.7 3.5 2.1 3.4 2.7 2.8 3 2.4 3.3 1.9 3.4 1.5 4 .8 4 .3 4-.3 4.5-.9 4-1.4 4 1.4 1.5 9.8 5.7 1.7 1.5 1.2 1.6 .9 2.3 .4 2.3-.2 2.3-.8 2.3-1.6 2.2-2.2 1.8-2.9 1.1-2.3 .1-2.2-.3-6.6-3.2 2.7 6.2 .2 4-.6 2.3-1.4 2.3-1.8 1.7-1.7 1-4 .8-4-.9-2.8-2-2.3-3.6-.3 .7 .2 5.7-1.6 3.8-1.7 1.8-2 1.3-2.6 .8-2.3 .1-3.4-.9-3-2.3-1.7-2.8-1.3-5.2-.3-.6-.6 .1-3.1 7.9-2 2.9-1.7 1.3-2.3 1-2.3 .4-2.3-.2-2.4-.8-2.4-1.7-1.7-2.3-.9-2.3-.3-2.3 .3-2.2 4.8-13.8 .4-3.4-1.2-3.4-6.9-7.9-3.4-6.4-1.2-4-.6-4 0-4 .5-4.5 1.6-5.2 2.5-5.1 3.2-4.6 4.3-4.3 5-3.7 5.3-2.7 5.7-1.9z", eyes: [[53.6, 44.1, 8.6, 19.9, -10], [71.1, 37.5, 6.1, 19.9, -10]] },
-  sprout: { label: "Sprout", body: "M63.2 4.1l3 .2 1.2 .8 .7 1.1 .3 1.6-.2 2.1-1.6 4.2-3.6 5-4.7 4.4-4.8 3-5.4 1.7-.3 1.1 .4 2.6 .6 .5 4.7-.1 4.3 .5 6.3 1.7 6.3 3.2 5.7 4.9 4.4 6.1 2.6 6.8 .8 7.4-1.1 7.4-2.4 6.3-3.7 5.7-4.8 5-5.7 4-6.3 2.8-6.9 1.6-6.8 .2-6.8-1-4.8-1.6-4.7-2.5-4.1-3.2-3.5-3.7-2.7-4.2-2-4.7-1.1-4.7-.4-5.3 .6-4.7 1.2-4.8 2.1-4.7 2.8-4.2 3.4-3.9 4.2-3.5 4.8-2.9 5.4-2.3 0-1.6-.2-.4-3.1 1.6-3.7 .7-3.7-.2-3.7-.9-3.1-1.5-2.6-2.1-1.4-2.4 0-2.1 .9-1.6 1.5-1.2 2.6-1 2.7-.4 5.7 .5 6.3 2.6 .3-3.1 1.3-1.9 2.1-.7 2.6 .9 4-5.7 4.4-4.5 5.1-3.3z", eyes: [[59.4, 69.3, 8.7, 20.6, -11.1], [75.5, 63.2, 6.3, 20.6, -12.6]] },
-  bloom: { label: "Blossom", body: "M45 4.1l3-.1 2.9 .4 2.9 .9 2.8 1.5 2.4 1.9 2.1 2.3 3 5.3 4-1.3 4.6-.4 4.6 .9 4 2 3.7 3.3 2.7 4 1.5 4.6 .4 4.6-.7 4.6-1.9 4.6-2.2 3.3-4.1 3.6-.5 1.1 3.1 4.1 1.6 2.8 1.2 3.5 .6 3.4-.1 4.1-.8 3.4-1.4 3.5-1.9 2.9-2.3 2.5-2.8 2-3 1.5-2.8 .9-3.5 .3-2.8-.2-6.4-2-2.8 4.9-4.1 3.9-5.1 2.5-5.8 .8-4-.6-4-1.7-3.5-2.6-2.5-3.1-2.3-4.6-.9-4.6 .3-5.1 1.4-4.6-6.3-2.6-2.7-2-2.2-2.3-1.8-2.9-1.2-2.9-.8-3.4-.2-3.5 .4-3.4 1.1-3.5 1.8-3.4 2.2-2.9 2.8-2.4 2.9-1.7 3.4-1.2 4.1-.5 .3-.5-.9-5.2 .3-4.6 1.3-4.6 2.4-4.1 2.6-2.8 3.1-2.3 3.5-1.5z", eyes: [[54.2, 55.2, 8, 18.1, -10], [69.4, 49.5, 5.1, 18.1, -10]] },
-  acorn: { body: "M47.6 4l2.1 .6 1.3 1.5 .4 1.5-.4 5.2 .3 .3 8.8-.1 7.7 1 7.3 2.1 5.7 2.9 3.6 2.9 2.6 3 1.8 3.4 .9 3.7 0 4.1-1 3.6-1.7 2.2-3.9 3 2.9 8.3 .9 8.3-.9 8.3-2.7 7.7-4.2 6.8-2.9 3.1-3.2 2.6-6.7 3.8-3.7 1.2-4.1 .8-7.2 0-7.3-1.7-7-3.6-5.9-5.1-4.8-6.3-3.3-7.3-1.8-7.7-.1-8.3-4.5-1.5-2.6-1.7-2.6-4.1-1.1-4.1 0-4.2 1.2-4.1 2.2-4.1 2.8-3.7 5.2-4.6 6.3-3.8 7.2-3.2 8.3-2.3 .9-8.3 1.2-1.4z", eyes: [[63.6, 63.3, 9.6, 22.7, -11.9], [79.5, 57.3, 6.5, 22.5, -15.5]] },
-  squircle: { label: "Squircle", body: "M54.5 4.2l3.9-.2 3.7 .3 11.6 2.7 3.1 1.6 2.8 1.9 2.6 2.7 2.2 3.1 2.4 4.8 1.9 5.8 3.7 19.4 .8 11.1-.4 4.7-1 4.7-1.3 3.5-1.8 3.4-4.8 5.8-6.4 4.7-8 4-14.2 5.3-9.5 2.2-7.4 .1-10.5-2.2-5.3-2.5-4.3-3.7-3.3-4.8-2.7-6.3-2.4-9.5-2.8-17.9-.2-7.8 1.3-7.9 2.2-5.3 2.8-4.2 4.1-4.2 4.3-3.1 6.3-3.4 11.6-4.6 7.9-2.7z", eyes: [[52.6, 52.4, 8.4, 22.1, -10], [67.3, 46.9, 8.4, 22.1, -10]] },
-  gumdrop: { body: "M38.7 4.5l4.4-.5 4.6 .8 4.1 1.9 3.7 3.2 23.2 36.6 2.3 5 1.4 5.1 .7 6.4-.7 6.4-1.8 6.1-3.1 5.7-4.1 5.1-5.2 4.2-5.8 3.1-6 1.8-6.4 .6-6.4-.6-6-1.8-5.9-3.1-5.1-4.2-4.1-5.1-3-5.4-1.9-6.4-.7-6 .5-5.9 9-41.6 2-4.1 2.6-3.2 3.4-2.5z", eyes: [[52.1, 40.3, 9.7, 22.9, -15.2], [64.8, 35.6, 6.3, 23, -27]] },
-  peanut: { body: "M43.5 4l6.6 .7 5.8 2.2 5.4 3.8 4.1 4.7 2 3.8 1.4 4.3 1.3 11.9 1 4.3 1.6 3.8 5.8 10.5 1.4 3.8 .8 4.3 .1 6.2-1 5.7-2.1 5.5-3.2 4.9-4.1 4.3-4.8 3.4-5.6 2.4-5.7 1.3-6.1 .1-5.8-1.1-5.7-2.2-4.7-3.1-4.3-4.1-3.3-4.8-2.5-5.7-1.2-5.7-.1-6.7 1.7-9 .4-4.3-.5-4.7-2.5-9.6-.6-3.8 .2-5.2 1.2-5.2 1.5-3.4 2.2-3.3 2.5-2.9 2.8-2.3 3.4-2.1 3.4-1.4 3.8-.9z", eyes: [[50.9, 31.5, 8.7, 20.5, -11.9], [64.2, 26.5, 5.7, 20.3, -16.3]] },
-  saucer: { body: "M45 22.7l6.7 .1 6.7 1.9 4.3 2.5 3.5 3.1 2.8 3.5 2.5 4.5 6.8 .9 5.6 1.2 4.5 1.6 3.5 2.1 2.8 2.8 1.3 3.5-.5 3.5-2 3.5-2.6 2.8-3.5 2.8-4.5 2.8-5.1 2.6-12 4.4-13.6 3.1-13.6 1.5-12.6-.3-5.5-.7-5-1.2-4.1-1.6-3.5-2-2.8-3.1-1.1-3 .5-3.5 2-3.6 2.7-3 3.7-2.9 10.3-5.6 .7-5.1 1.5-4.5 2.6-4.5 3.1-3.5 3-2.4 3.5-2 3.5-1.4z", eyes: [[53.6, 45, 7.8, 18.4, -14.5], [66.2, 40.3, 5, 18.3, -25.1]] },
-  beacon: { body: "M40 4.1l2.7 0 2.5 .9 2 1.7 1.1 2.1 .5 2-.2 2.1-2.1 4.1-.4 1.6 1.5 7.7 9-3.1 4.1-.2 18.5 4 3.1 1.6 2.4 2.3 1.3 2.1 .9 2.6 5.8 33.4-.4 3.1-1.3 3.1-2 2.5-2.6 1.9-41.7 15.7-4.1 .7-19.6-4-3.5-1.9-2.5-2.5-1.2-2.1-.8-2.6-5.7-32.9 .4-3.1 1-2.7 1.7-2.5 2.4-1.9 28.4-10.9-1.5-9.3-.7-1-3.5-3.3-.9-1.9-.4-2 .5-2.6 1.1-2.1 1.7-1.5z", eyes: [[55.5, 65.3, 8.4, 22.1, -10], [74.2, 58.3, 8.4, 22.1, -10]] },
-  pebbles: { body: "M47.3 4.5l2.7-.4 2.7 .1 13.7 3 4.3 2.1 3.3 3.4 1.3 2.2 1 2.8 2 12-.5 4.3-3.1 7.7 .2 .5 8.4 1.9 2.7 1 3.3 2.1 2.7 2.8 2.4 4.3 1.4 6.5 .1 4.4-.8 3.8-1.3 2.7-2 2.8-2.4 2.2-2.7 1.6-45.5 17-3.3 .6-3.2-.2-19.2-4.2-4.9-2.8-3.4-3.8-1.9-4.4-1.3-7.7 .2-3.2 .8-2.8 1.3-2.7 2-2.7 3.2-2.8 7.9-3.8 2.5-2.2-.4-1.6-5.4-6.1-1.8-3.8-2.3-12.5 .2-3.3 .7-2.7 2.6-4.4 2.2-2 2.2-1.4z", eyes: [[51.2, 34.1, 6.9, 18.1, -10], [66.4, 28.4, 6.9, 18.1, -10]] },
-  plus: { body: "M44.6 4.3l3.3-.1 11.9 2.5 2.5 1.3 1.3 1.4 .7 1.6 2.1 11.4 4.1-1.2 2.1 0 12.3 2.6 2.8 1.6 1.2 1.5 .7 1.5 3.8 21.6-.5 3.1-1 1.5-1.3 1.3-17 6.6 3.4 20.4-.4 2.5-1.2 2.1-2.3 1.6-19 6.9-2-.2-11.9-2.5-2.5-1.3-1.3-1.4-.7-1.6-2.1-11.4-4.1 1.2-2.1 0-12.3-2.6-2.8-1.6-1.2-1.5-.7-1.5-3.8-21.6 .5-3.1 1-1.5 1.3-1.3 17-6.6-3.4-20.4 .2-2 1.1-2.2 2.6-2z", eyes: [[54.5, 53.1, 6.1, 15.9, -10], [64.5, 49.4, 6.1, 15.9, -10]] },
-  magnet: { body: "M71.9 4.2l1.2-.2 12.1 2.6 .5 .3 .6 1 6.2 35.6 .6 5.8-.1 5.7-.7 5.8-1.5 5.7-2.2 5.8-4.2 7.3-5.5 6.5-6.5 5-7.1 3.4-6.3 1.3-6.3 0-15.2-3.1-5.2-1.8-5.2-3-4.6-4.1-4-5.2-2.9-5.8-2.4-7.8-6.4-36.2 25-9.5 13.1 2.9 .5 .9 6.3 35.3 1.8-3.9 .5-4.7-6.3-36.1 .4-.6z", eyes: [[59.6, 82.1, 6.1, 15.9, -10], [72, 77.5, 6.1, 15.9, -10]] },
-  ring: { body: "M48.1 4.3l8-.1 7.8 1.8 7.3 3.5 6.7 5.4 5.2 6.7 4.1 8.3 2.3 8.9 .7 9-1 9.5-2.5 8.9-4.1 8.3-5.3 7.3-6.6 6.1-7.3 4.5-7.8 2.7-8.4 .9-7.2-.8-7.3-2.5-6.7-4.1-5.6-5.3-4.5-6.5-3.5-7.8-2-8.4-.6-8.4 .9-8.9 2.2-8.4 3.5-7.8 4.9-7.2 5.8-6.1 6.3-4.5 7.1-3.3zM50.5 33.8l2.3-.3 1.7 .4 1.6 1.1 2 2.2 1.3 2.8 .8 2.7 .4 3.4-.1 3.3-1.4 6.2-3 5.6-2.2 2.4-2.2 1.6-2.3 1-2.2 .3-1.7-.4-1.6-1.1-2.8-3.7-1.5-5.2-.1-5.5 1.2-5.6 2.4-5 3.6-4z", eyes: [[56.2, 84.6, 5.3, 13.3, -6.8], [71.7, 78.8, 5.1, 13.4, -6.5]] },
-  gem: { body: "M57 9.3l2.9-.4 14.9 3.5 19.6 14.1 1 1.4 .6 1.6-.5 2.6-27.1 56.5-1.6 1.8-2.1 .7-15.9-3.4-42.9-30.7-1.3-1.6-.6-1.6 .5-2.6 12-25.2 1.1-1.5 1.5-1z", eyes: [[51.4, 42.9, 6.7, 17.7, -10], [66.1, 37.4, 6.7, 17.7, -10]] }
-};
-var LEGACY_SHAPES = /* @__PURE__ */ new Set(["magnet", "ring", "gem"]);
-var SHAPE_ALIASES = Object.freeze({
-  zed: "bear",
-  wave: "octopus",
-  hex: "bloom",
-  cushion: "squircle",
-  dolphin: "whale",
-  turtle: "acorn",
-  crab: "octopus",
-  puffer: "cloud",
-  jelly: "octopus",
-  starfish: "star",
-  seahorse: "whale"
-});
-var PICKER_SHAPES = Object.keys(CHARACTERS).filter((id) => !LEGACY_SHAPES.has(id));
-var PICKER_COLUMNS = 5;
-var DEFAULT_SHAPES = ["star", "moon", "cloud", "octopus", "spark", "bear", "puppy", "sprout", "bloom", "squircle", "gumdrop", "peanut", "bunny", "kitty", "acorn"];
-var FALLBACK_SHAPE = "gumdrop";
-var MAIN_LOOK = Object.freeze({ shape: "whale", color: "deepseek" });
-var CHARACTER_COLORS = ["black", "brown", "red", "orange", "yellow", "green", "cyan", "blue", "violet", "magenta", "gray", "aurora"];
-var DEFAULT_COLORS = CHARACTER_COLORS.filter((color) => !["black", "gray", "brown"].includes(color) && !GRADIENTS[color]);
-var isColor = (color) => isHex(color) || Object.hasOwn(INKS, color);
-var SHAPES = {};
-for (const [id, character] of Object.entries(CHARACTERS)) {
-  const layers = (character.paints ?? []).map(([d, fill2, opacity]) => `<path d="${d}" fill="${fill2}" fill-opacity="${opacity}"/>`).join("");
-  SHAPES[id] = { label: character.label ?? id[0].toUpperCase() + id.slice(1), size: 100, path: character.body, layers, eyes: character.eyes };
-}
-function fnv1a(text) {
-  let value = 2166136261;
-  for (let index = 0; index < text.length; index += 1) value = Math.imul(value ^ text.charCodeAt(index), 16777619);
-  return value >>> 0;
-}
-function defaultColor(id) {
-  const t2 = fnv1a(id) + 1831565813 | 0;
-  let n = Math.imul(t2 ^ t2 >>> 15, 1 | t2);
-  n = n + Math.imul(n ^ n >>> 7, 61 | n) ^ n;
-  return DEFAULT_COLORS[Math.floor(((n ^ n >>> 14) >>> 0) / 4294967296 * DEFAULT_COLORS.length)];
-}
-function defaultShape(id) {
-  let value = fnv1a(id) | 0;
-  value = Math.imul(value ^ value >>> 16, 73244475);
-  value = Math.imul(value ^ value >>> 13, 3266489909);
-  return DEFAULT_SHAPES[((value ^ value >>> 16) >>> 0) % DEFAULT_SHAPES.length];
-}
-var colorOf = (bot) => isColor(bot?.color) ? bot.color : bot?.id ? defaultColor(String(bot.id)) : "black";
-var resolveShape = (id) => typeof id === "string" && !Object.hasOwn(SHAPES, id) && Object.hasOwn(SHAPE_ALIASES, id) ? SHAPE_ALIASES[id] : id;
-function lookOf(bot) {
-  const avatar = bot?.avatar ?? {};
-  const stored = resolveShape(avatar.shape);
-  return {
-    shape: hasShape(stored) ? stored : bot?.id ? defaultShape(String(bot.id)) : FALLBACK_SHAPE,
-    image: avatar.image,
-    color: colorOf(bot)
-  };
-}
-var hasShape = (id) => typeof id === "string" && Object.hasOwn(SHAPES, resolveShape(id));
-var shapeId = (id) => {
-  const resolved = resolveShape(id);
-  return typeof resolved === "string" && Object.hasOwn(SHAPES, resolved) ? resolved : FALLBACK_SHAPE;
-};
-var shapeOf = (id) => SHAPES[shapeId(id)];
-function bodyOf(def, paint, flat = false) {
-  if (def.path) return `<g fill-rule="evenodd"><path d="${def.path}" fill="${paint}"/>${flat ? "" : def.layers}</g>`;
-  try {
-    return def.body(paint);
-  } catch {
-    return "";
-  }
-}
-var eyeMarkup = ([cx, cy, w, h125, tilt]) => `<g transform="translate(${cx} ${cy}) rotate(${tilt})"><rect class="bt-eye" x="${-w / 2}" y="${-h125 / 2}" width="${w}" height="${h125}" rx="${w / 2}"/></g>`;
-var maskBox = (size) => `maskUnits="userSpaceOnUse" x="${-size}" y="${-size}" width="${size * 3}" height="${size * 3}"`;
-var holes = (def, eyes) => `<rect x="${-def.size}" y="${-def.size}" width="${def.size * 3}" height="${def.size * 3}" fill="#fff"/>${eyes}`;
-var MASK_ID = "%MASK%";
-var markSerial = 0;
-var nextMarkSerial = () => markSerial += 1;
-var MAX_MARKUP_CACHE = 256;
-var MAX_MASK_CACHE = 128;
-var markupCache = /* @__PURE__ */ new Map();
-function characterMarkup(shape, color) {
-  const resolved = shapeId(shape);
-  const key = `${resolved}|${color}`;
-  let markup = lruGet(markupCache, key);
-  if (markup === void 0) {
-    const def = SHAPES[resolved];
-    const eyes = `<g class="bt-eyes" fill="#000">${def.eyes.map(eyeMarkup).join("")}</g>`;
-    const stops = GRADIENTS[color];
-    const gradient2 = stops ? `<linearGradient id="${MASK_ID}g" gradientUnits="userSpaceOnUse" x1="18" y1="10" x2="78" y2="92">${stops.map(([offset, value]) => `<stop offset="${offset}" stop-color="${value}"/>`).join("")}</linearGradient>` : "";
-    const body = `<g mask="url(#${MASK_ID})">${bodyOf(def, stops ? `url(#${MASK_ID}g)` : inkFill(color))}</g>`;
-    markup = `<defs>${gradient2}<mask id="${MASK_ID}" ${maskBox(def.size)}>${holes(def, eyes)}</mask></defs><g class="bt-b">${def.wrap ? `<g transform="${def.wrap}">${body}</g>` : body}</g>`;
-    lruSet(markupCache, key, markup, MAX_MARKUP_CACHE);
-  }
-  return markup;
-}
-var svgUrl = (inner, size) => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}">${inner}</svg>`)}")`;
-var maskCache = /* @__PURE__ */ new Map();
-function maskOf(shape) {
-  const resolved = shapeId(shape);
-  let mask2 = lruGet(maskCache, resolved);
-  if (mask2 === void 0) {
-    const def = SHAPES[resolved];
-    const body = `<g mask="url(#e)">${bodyOf(def, "#000", true)}</g>`;
-    mask2 = svgUrl(`<mask id="e" ${maskBox(def.size)}>${holes(def, def.eyes.map(eyeMarkup).join("").replaceAll('class="bt-eye"', 'fill="#000"'))}</mask>${def.wrap ? `<g transform="${def.wrap}">${body}</g>` : body}`, def.size);
-    lruSet(maskCache, resolved, mask2, MAX_MASK_CACHE);
-  }
-  return mask2;
-}
-var shapeRev = 0;
-var shapeRevision = () => shapeRev;
-var bumpShapeRevision = () => {
-  shapeRev += 1;
-};
-var DEFAULT_MASK = maskOf(FALLBACK_SHAPE);
-function characterStandaloneSvg(shape, color, { dark = false, size = 32 } = {}) {
-  const def = SHAPES[shapeId(shape)];
-  const stops = GRADIENTS[color];
-  const gradient2 = stops ? `<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="18" y1="10" x2="78" y2="92">${stops.map(([offset, value]) => `<stop offset="${offset}" stop-color="${value}"/>`).join("")}</linearGradient>` : "";
-  const fill2 = stops ? "url(#g)" : isHex(color) ? color : (INKS[inkName(color)] ?? INKS.gray)[dark ? 1 : 0];
-  const eyes = `<g fill="#000">${def.eyes.map(eyeMarkup).join("").replaceAll('class="bt-eye"', 'fill="#000"')}</g>`;
-  const body = `<g mask="url(#m)">${bodyOf(def, fill2)}</g>`;
-  const wrapped = def.wrap ? `<g transform="${def.wrap}">${body}</g>` : body;
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${def.size} ${def.size}"><defs>${gradient2}<mask id="m" ${maskBox(def.size)}>${holes(def, eyes)}</mask></defs>${wrapped}</svg>`;
-}
-
 // src/client/sources.js
 function createSource(initial) {
   let value = initial;
@@ -30621,6 +30458,213 @@ function countCards(state, sessionId, callIds, delta) {
     else delete own[callId];
   }
   return { ...state, [sessionId]: own };
+}
+var mainViewIdCache = /* @__PURE__ */ new WeakMap();
+function mainViewIdOf(list) {
+  const byId = list?.byId;
+  if (!byId || typeof byId !== "object") return null;
+  if (mainViewIdCache.has(byId)) return mainViewIdCache.get(byId);
+  let found = null;
+  for (const id in byId) {
+    if (!Object.hasOwn(byId, id)) continue;
+    const session = byId[id];
+    if ((session?.retainedBy?.mainView ?? 0) > 0) {
+      found = session.id ?? id;
+      break;
+    }
+  }
+  mainViewIdCache.set(byId, found);
+  return found;
+}
+var EMPTY_ROOMS_BY_BOT = /* @__PURE__ */ new Map();
+var roomsByBotCache = /* @__PURE__ */ new WeakMap();
+function roomsByBotOf(work) {
+  const rooms = work?.rooms;
+  if (!rooms || typeof rooms !== "object") return EMPTY_ROOMS_BY_BOT;
+  const cached = roomsByBotCache.get(rooms);
+  if (cached !== void 0) return cached;
+  const byBot = /* @__PURE__ */ new Map();
+  for (const roomId in rooms) {
+    if (!Object.hasOwn(rooms, roomId)) continue;
+    const entries3 = rooms[roomId];
+    if (!Array.isArray(entries3)) continue;
+    for (let i = 0; i < entries3.length; i += 1) {
+      const entry = entries3[i];
+      const botId = entry?.botId;
+      if (botId === void 0) continue;
+      let list = byBot.get(botId);
+      if (list === void 0) {
+        list = [];
+        byBot.set(botId, list);
+      }
+      list.push({ roomId, ...entry });
+    }
+  }
+  roomsByBotCache.set(rooms, byBot);
+  return byBot;
+}
+
+// src/shared/lru.js
+function lruGet(map, key) {
+  if (!map.has(key)) return void 0;
+  const value = map.get(key);
+  map.delete(key);
+  map.set(key, value);
+  return value;
+}
+function lruSet(map, key, value, max) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > max) map.delete(map.keys().next().value);
+}
+
+// src/shared/characters.js
+var CHARACTERS = {
+  whale: { label: "Whale", body: "M65.3 20.9l5.1 .1 4.8 .9 4.8 1.7 4.3 2.3 3.8 3.1 3 3.4 2.3 3.8 1.6 4.3 .9 4.3 0 4.8-.8 4.8-1.4 4.3-2.3 4.3-3.2 4.3-3.4 3.3-4.3 3.1-7.2 3.5-7.6 1.7-7.2 .1-9.6-1.6-3.3-1-2.9-1.7-8.8-8.9-6-4.7-3.3-.5-7.7 1.1-4.8-.1-4.7-1.2-1.9-1.2-1-1-.5-1.5 .4-1.4 1.1-1.3 1.9-1.3 4.7-1.5 7.7-.6 1.1-.5 .7-1 0-1.4-2.8-7.2-1.2-5.3-.1-4.3 .4-1.4 .9-1.2 1.9-.2 2 1 2.2 2.3 2.2 3.4 3.2 7.6 1.9 9.7 .5-.1 1.1-7.2 1.8-4.8 3.2-5.2 3.9-4.3 4.9-3.9 5.6-2.9 5.8-1.9z", paints: [["M93.3 55.8l1-.3 .1 1.2-2.4 5.3-3.4 4.8-3.8 3.8-4.8 3.4-5.7 2.8-4.8 1.5-4.8 .4 20.1-17.4 5.2-3.7z", "#fff", 1]], shade: "M88.6 29.5l2.4 2.9 1.9 2.8 2.4 6.3 .5 3.3 .1 5.3-1.5 6.6-1.9 4.3-2 3.3-4.8 5.4-5.7 4.3-7.2 3.3-6.2 1.5-6.7 .1-3.3-.2-9.6-1.8-3.3-1.5-2.4-1.9-8.6-8.9-5.3-3.9-3.3-.1-2.9 .2-3.3 .8-5.8 0-4.3-1-2.9-1.9 .6-.6 3.8-1.3 10.5-2.5 4.3 .9 1.4-.1 2.2-1.7 .5-1.4-.3-1.5-1.2-1.4-2.2-1.4-1.2-1.9-.6-12 .4-3.3 .5-.5 2.9 3.8 2.4 4.8 1.9 5.7 .7 5.8 .7 2.8 2.1 2.4 2.7 5.5 3.8 4.3 2.9 2.2 3.3 1 3.4-.4 6.2-3 7.1-4.5 7.3-5.6 6.6-5.9 5.9-6.5 3.7-5.3 1.7-4.2 .1-2.9z", light: "M55.6 22.8l1.9-.3 1.5 .3 .6 1 .1 .9-2 4.3-3.8 5.3-5.8 6.2-5.4 4.4-4.8 2.3-1.4 0-1.2-.5-.8-1.9 .5-3.3 2.5-4.8 3.3-4.3 2.4-2.4 5.3-3.9zM19.3 28.1l-1.4 2 .3-1.1zM21.7 49.1l.6 .5-.3 .5-.8 0zM35.8 52l1.2-.4 .9 .7 .7 1.6-.4 .9-1.2 .1-2.6-.5zM7.2 52.9l-2.9 2.9 1.2-1.6z", eyes: [[72.5, 48.4, 9.3, 23, -15.8], [85.6, 43.4, 7, 22.9, -21.2]] },
+  star: { label: "Star", body: "M40.1 4.4l1.5-.4 1.9 .1 5.2 1.1 1.9 .9 13.2 14.9 17.1-.8 5.2 1.1 1.8 .9 1.7 1.6 .7 2.4-.4 1.9-9.7 23.6 5.6 23.7 .1 1.9-.6 1.4-2.1 1.8-2.3 .5-19.9-1.8-16.6 15.5-1.9 1-1.9 .3-7-1.5-2.6-2.1-.9-2.4-2.8-24.1-16-13.6-1.1-1.5-.5-1.9 .4-1.9 1.2-1.5 18.9-13.6 7.1-24.6 1-1.7z", eyes: [[53.9, 53.4, 7.2, 18.8, -10], [65.1, 49.2, 7.2, 18.8, -10]] },
+  moon: { label: "Moon", body: "M44.4 4.3l8-.1 11.7 2.5 6.6 2.6 5.6 3.8 5.6 5.7 4.4 7.1 3.1 7.9 1.5 8.5 .1 9.4-1.6 9.4-3.2 8.9-4.9 8.4-5.9 6.8-7 5.4-7.5 3.6-8 1.7-7.5-.2-10.7-2.3-5.8-2.1-5-3-5.3-4.7-4.7-6.1-3.4-7.1-1.6-6.1 .3-4.2 .5-.9 .9-.4 7.5 1.7 6.1 5.3 1.5 0 2.8-1.1 2.5-1.8 2.3-2.3 2.2-3.1 2.7-6.3 .9-7-.9-6.6-1.3-3.1-1.6-2.5-1.8-1.9-1.3-.7-2.8 .9-6.1 3.1-1.9 .4-7-1.6-.7-1.2 .1-1.9 1.1-3.7 2.2-3.8 3.9-4.8 4.3-4.1 4.6-3.2 4.7-2.5 4.7-1.7z", eyes: [[61.3, 54.8, 6.9, 18.1, -10], [72.4, 50.7, 6.9, 18.1, -10]] },
+  cloud: { label: "Cloud", body: "M43.6 11.6l6.7 .1 6.6 1.9 5.3 3.4 7.7 7.9 11.3 2.5 3.6 1.6 3.6 2.5 4.1 4.7 2.6 5.7 .9 6.6-1.1 6.5-1.5 3.6-1.9 2.9-4.9 5.3-17 11.4-6.8 3.5-8.9 2.8-9.5 1.3-13.1 2.5-6.5 .2-5.9-1.1-4.2-1.8-3.6-2.6-2.7-3-2.2-3.6-1.5-4.2-.7-4.1 .2-4.2 1-4.1 1.5-3.6 2.4-3.6 8.6-8.8 1.8-2.5 1.3-2.9 2.5-10.7 1.7-3.6 2.2-3.2 3.5-3.6 3.9-2.7 4.5-1.9z", eyes: [[55.7, 62.2, 8.5, 20.1, -10.7], [74.4, 55.5, 6.8, 20, -11.5]] },
+  spark: { label: "Spark", body: "M32.9 4.3l2.9-.2 2.3 1 21.5 19.1 1.5-.7 2.4-2.3 1.9-1.1 2.3-.1 2.1 1.2 1.2 1.7 3.1 7.6 8.4 13.9 2.6 6.5 1.2 6.2-.2 7-1.6 7-3.1 6.4-4.4 5.8-5.3 4.8-6.3 3.9-6.4 2.4-7 1.4-7 .1-6.9-1.2-6.4-2.4-5.8-3.7-5-4.8-3.7-5.5-2.4-6.1-.9-4-.3-4.1 .3-4.6 .8-4.1 2.5-7 6-11 1.8-4.1 .9-3.4 3.4-21.5 1.2-2.5z", eyes: [[60.7, 67.1, 8.3, 19.7, -11.2], [76.9, 61, 6.2, 19.6, -12.1]] },
+  bear: { label: "Bear", body: "M63.8 4.5l5.2-.4 4.9 1.4 3.9 2.8 2.9 4.4 1 3.2 .1 3.9-.5 2.7-1.7 4.4-.2 2.1 .9 2.2 3.8 4.4 2.6 3.8 1.9 3.9 1.3 3.8 1 4.4 .3 4.9-.3 4.9-1.1 4.9-2.8 7.1-4.3 6.7-5.7 5.9-6.9 4.7-7.6 3.3-7.7 1.8-8.2 .2-7.6-1.3-7.1-2.7-6.6-4.3-5.4-5.5-3.6-6.1-2.5-7.1-.8-7.1 .6-7.1 2.1-7.1-3.5-3.3-2.3-3.8-1.1-4.3 .5-5 1.3-3.2 2.5-3.3 2.9-2.2 3.8-1.5 4.4-.4 3.9 .8 3.8 2 3.2 3.3 7.1-2.9 8.2-2 1.1-.7 .9-1.3 1.3-6.1 2.2-4 3.3-3.1z", eyes: [[62.1, 63.9, 9, 21.4, -11.5], [80.4, 57, 6.7, 21.3, -13.3]] },
+  puppy: { label: "Puppy", body: "M48.2 13.7l4.1 0 4.3 .5 7.7 2.3 3.8-2.2 3.9-.5 3.2 .8 2.8 1.7 2.2 2.7 15 26.4 .8 4.4-.3 2.2-.9 2.2-2.6 3.1-3.8 1.9-3.8 .2-3.9-1.3-3.8 6.5-4.9 5.5-5.5 4.2-6.6 3.2-4.4 1.3-4.3 .8-5 .2-4.3-.4-4.4-1-4.4-1.6-3.8-2-3.9-2.8-.4 .8-1.4 7.1-1.2 2.2-1.9 2-2.7 1.6-2.8 .6-2.7-.1-2.7-.9-2.3-1.5-1.8-2.2-1.2-2.8-.3-2.7 5.5-34.5 1.1-3.2 1.3-1.7 1.8-1.7 4.1-1.6 5.4-7.7 3.4-3.3 3.8-2.8 4.3-2.4 4.4-1.8 4.4-1.1z", eyes: [[58, 51.9, 8.8, 20.6, -11.1], [74.8, 45.6, 6.3, 20.5, -12.6]] },
+  kitty: { body: "M62.4 4.2l1.6-.1 1.5 1.2 7.4 21.3 3.7 6.4 6.2 7.4 3.1 5.9 1.5 4.8 .7 5.3-.2 5.4-1.1 5.3-3 7.4-4.4 6.4-5.3 5.4-6.9 4.6-7.5 3.1-8 1.7-8 .2-7.4-1.4-4.3-1.5-3.7-1.8-3.8-2.5-3.1-2.7-2.7-3-2.5-3.7-1.9-3.7-1.4-4.3-.9-5.3 .1-5.8 1.4-7 1.6-4.2 2-3.8 .8-3.2 .2-20.2 1.1-1.4 1.1-.3 1.1 .3 12.2 9.7 5.9-2.5 8-2.1 3.2-1.8 2.3-2.4 8.3-16z", eyes: [[59.6, 65.1, 9.4, 22.6, -11.9], [77.5, 58.4, 7, 22.5, -14]] },
+  bunny: { body: "M49.3 4.4l1.5-.4 2 1.2 1.6 2.7 1.2 3.4 1.6 8.9 .2 6-.2 6.4 .6 3 2.4 2.5 5.4 3 3.4 2.4 5.1 5.5 2.4 3.9 1.7 4 1.1 4.4 .4 4.5-.5 5.9-1.6 5.5-2.8 5.4-3.6 4.5-4.6 3.8-4.9 2.7-5.5 1.7-5.9 .7-6-.5-5.4-1.7-4.9-2.5-4.7-3.7-3.8-4.5-2.7-4.9-1.8-5.5-.7-5.9 .6-6.5 1.9-5.9 3.1-5.4 4.6-5.5-.4-2-3.4-8.4-1.8-6.9-.6-6.9 .3-3 .6-2 1.3-1.4 2-.1 2.5 1.5 2.1 2.5 4 6.9 2.1 5.5 1.7 5.9 1.5 2.1 1.8-1.6 .7-2-.4-12.4 1-8.9 1.6-4.9z", eyes: [[59.2, 69.2, 8.2, 19.3, -12], [72.9, 64, 5.6, 19.1, -15.4]] },
+  octopus: { label: "Octopus", body: "M41.9 4.2l4.4-.2 4.5 .3 8 2 4 1.7 3.5 2.1 3.4 2.7 2.8 3 2.4 3.3 1.9 3.4 1.5 4 .8 4 .3 4-.3 4.5-.9 4-1.4 4 1.4 1.5 9.8 5.7 1.7 1.5 1.2 1.6 .9 2.3 .4 2.3-.2 2.3-.8 2.3-1.6 2.2-2.2 1.8-2.9 1.1-2.3 .1-2.2-.3-6.6-3.2 2.7 6.2 .2 4-.6 2.3-1.4 2.3-1.8 1.7-1.7 1-4 .8-4-.9-2.8-2-2.3-3.6-.3 .7 .2 5.7-1.6 3.8-1.7 1.8-2 1.3-2.6 .8-2.3 .1-3.4-.9-3-2.3-1.7-2.8-1.3-5.2-.3-.6-.6 .1-3.1 7.9-2 2.9-1.7 1.3-2.3 1-2.3 .4-2.3-.2-2.4-.8-2.4-1.7-1.7-2.3-.9-2.3-.3-2.3 .3-2.2 4.8-13.8 .4-3.4-1.2-3.4-6.9-7.9-3.4-6.4-1.2-4-.6-4 0-4 .5-4.5 1.6-5.2 2.5-5.1 3.2-4.6 4.3-4.3 5-3.7 5.3-2.7 5.7-1.9z", eyes: [[53.6, 44.1, 8.6, 19.9, -10], [71.1, 37.5, 6.1, 19.9, -10]] },
+  sprout: { label: "Sprout", body: "M63.2 4.1l3 .2 1.2 .8 .7 1.1 .3 1.6-.2 2.1-1.6 4.2-3.6 5-4.7 4.4-4.8 3-5.4 1.7-.3 1.1 .4 2.6 .6 .5 4.7-.1 4.3 .5 6.3 1.7 6.3 3.2 5.7 4.9 4.4 6.1 2.6 6.8 .8 7.4-1.1 7.4-2.4 6.3-3.7 5.7-4.8 5-5.7 4-6.3 2.8-6.9 1.6-6.8 .2-6.8-1-4.8-1.6-4.7-2.5-4.1-3.2-3.5-3.7-2.7-4.2-2-4.7-1.1-4.7-.4-5.3 .6-4.7 1.2-4.8 2.1-4.7 2.8-4.2 3.4-3.9 4.2-3.5 4.8-2.9 5.4-2.3 0-1.6-.2-.4-3.1 1.6-3.7 .7-3.7-.2-3.7-.9-3.1-1.5-2.6-2.1-1.4-2.4 0-2.1 .9-1.6 1.5-1.2 2.6-1 2.7-.4 5.7 .5 6.3 2.6 .3-3.1 1.3-1.9 2.1-.7 2.6 .9 4-5.7 4.4-4.5 5.1-3.3z", eyes: [[59.4, 69.3, 8.7, 20.6, -11.1], [75.5, 63.2, 6.3, 20.6, -12.6]] },
+  bloom: { label: "Blossom", body: "M45 4.1l3-.1 2.9 .4 2.9 .9 2.8 1.5 2.4 1.9 2.1 2.3 3 5.3 4-1.3 4.6-.4 4.6 .9 4 2 3.7 3.3 2.7 4 1.5 4.6 .4 4.6-.7 4.6-1.9 4.6-2.2 3.3-4.1 3.6-.5 1.1 3.1 4.1 1.6 2.8 1.2 3.5 .6 3.4-.1 4.1-.8 3.4-1.4 3.5-1.9 2.9-2.3 2.5-2.8 2-3 1.5-2.8 .9-3.5 .3-2.8-.2-6.4-2-2.8 4.9-4.1 3.9-5.1 2.5-5.8 .8-4-.6-4-1.7-3.5-2.6-2.5-3.1-2.3-4.6-.9-4.6 .3-5.1 1.4-4.6-6.3-2.6-2.7-2-2.2-2.3-1.8-2.9-1.2-2.9-.8-3.4-.2-3.5 .4-3.4 1.1-3.5 1.8-3.4 2.2-2.9 2.8-2.4 2.9-1.7 3.4-1.2 4.1-.5 .3-.5-.9-5.2 .3-4.6 1.3-4.6 2.4-4.1 2.6-2.8 3.1-2.3 3.5-1.5z", eyes: [[54.2, 55.2, 8, 18.1, -10], [69.4, 49.5, 5.1, 18.1, -10]] },
+  acorn: { body: "M47.6 4l2.1 .6 1.3 1.5 .4 1.5-.4 5.2 .3 .3 8.8-.1 7.7 1 7.3 2.1 5.7 2.9 3.6 2.9 2.6 3 1.8 3.4 .9 3.7 0 4.1-1 3.6-1.7 2.2-3.9 3 2.9 8.3 .9 8.3-.9 8.3-2.7 7.7-4.2 6.8-2.9 3.1-3.2 2.6-6.7 3.8-3.7 1.2-4.1 .8-7.2 0-7.3-1.7-7-3.6-5.9-5.1-4.8-6.3-3.3-7.3-1.8-7.7-.1-8.3-4.5-1.5-2.6-1.7-2.6-4.1-1.1-4.1 0-4.2 1.2-4.1 2.2-4.1 2.8-3.7 5.2-4.6 6.3-3.8 7.2-3.2 8.3-2.3 .9-8.3 1.2-1.4z", eyes: [[63.6, 63.3, 9.6, 22.7, -11.9], [79.5, 57.3, 6.5, 22.5, -15.5]] },
+  squircle: { label: "Squircle", body: "M54.5 4.2l3.9-.2 3.7 .3 11.6 2.7 3.1 1.6 2.8 1.9 2.6 2.7 2.2 3.1 2.4 4.8 1.9 5.8 3.7 19.4 .8 11.1-.4 4.7-1 4.7-1.3 3.5-1.8 3.4-4.8 5.8-6.4 4.7-8 4-14.2 5.3-9.5 2.2-7.4 .1-10.5-2.2-5.3-2.5-4.3-3.7-3.3-4.8-2.7-6.3-2.4-9.5-2.8-17.9-.2-7.8 1.3-7.9 2.2-5.3 2.8-4.2 4.1-4.2 4.3-3.1 6.3-3.4 11.6-4.6 7.9-2.7z", eyes: [[52.6, 52.4, 8.4, 22.1, -10], [67.3, 46.9, 8.4, 22.1, -10]] },
+  gumdrop: { body: "M38.7 4.5l4.4-.5 4.6 .8 4.1 1.9 3.7 3.2 23.2 36.6 2.3 5 1.4 5.1 .7 6.4-.7 6.4-1.8 6.1-3.1 5.7-4.1 5.1-5.2 4.2-5.8 3.1-6 1.8-6.4 .6-6.4-.6-6-1.8-5.9-3.1-5.1-4.2-4.1-5.1-3-5.4-1.9-6.4-.7-6 .5-5.9 9-41.6 2-4.1 2.6-3.2 3.4-2.5z", eyes: [[52.1, 40.3, 9.7, 22.9, -15.2], [64.8, 35.6, 6.3, 23, -27]] },
+  peanut: { body: "M43.5 4l6.6 .7 5.8 2.2 5.4 3.8 4.1 4.7 2 3.8 1.4 4.3 1.3 11.9 1 4.3 1.6 3.8 5.8 10.5 1.4 3.8 .8 4.3 .1 6.2-1 5.7-2.1 5.5-3.2 4.9-4.1 4.3-4.8 3.4-5.6 2.4-5.7 1.3-6.1 .1-5.8-1.1-5.7-2.2-4.7-3.1-4.3-4.1-3.3-4.8-2.5-5.7-1.2-5.7-.1-6.7 1.7-9 .4-4.3-.5-4.7-2.5-9.6-.6-3.8 .2-5.2 1.2-5.2 1.5-3.4 2.2-3.3 2.5-2.9 2.8-2.3 3.4-2.1 3.4-1.4 3.8-.9z", eyes: [[50.9, 31.5, 8.7, 20.5, -11.9], [64.2, 26.5, 5.7, 20.3, -16.3]] },
+  saucer: { body: "M45 22.7l6.7 .1 6.7 1.9 4.3 2.5 3.5 3.1 2.8 3.5 2.5 4.5 6.8 .9 5.6 1.2 4.5 1.6 3.5 2.1 2.8 2.8 1.3 3.5-.5 3.5-2 3.5-2.6 2.8-3.5 2.8-4.5 2.8-5.1 2.6-12 4.4-13.6 3.1-13.6 1.5-12.6-.3-5.5-.7-5-1.2-4.1-1.6-3.5-2-2.8-3.1-1.1-3 .5-3.5 2-3.6 2.7-3 3.7-2.9 10.3-5.6 .7-5.1 1.5-4.5 2.6-4.5 3.1-3.5 3-2.4 3.5-2 3.5-1.4z", eyes: [[53.6, 45, 7.8, 18.4, -14.5], [66.2, 40.3, 5, 18.3, -25.1]] },
+  beacon: { body: "M40 4.1l2.7 0 2.5 .9 2 1.7 1.1 2.1 .5 2-.2 2.1-2.1 4.1-.4 1.6 1.5 7.7 9-3.1 4.1-.2 18.5 4 3.1 1.6 2.4 2.3 1.3 2.1 .9 2.6 5.8 33.4-.4 3.1-1.3 3.1-2 2.5-2.6 1.9-41.7 15.7-4.1 .7-19.6-4-3.5-1.9-2.5-2.5-1.2-2.1-.8-2.6-5.7-32.9 .4-3.1 1-2.7 1.7-2.5 2.4-1.9 28.4-10.9-1.5-9.3-.7-1-3.5-3.3-.9-1.9-.4-2 .5-2.6 1.1-2.1 1.7-1.5z", eyes: [[55.5, 65.3, 8.4, 22.1, -10], [74.2, 58.3, 8.4, 22.1, -10]] },
+  pebbles: { body: "M47.3 4.5l2.7-.4 2.7 .1 13.7 3 4.3 2.1 3.3 3.4 1.3 2.2 1 2.8 2 12-.5 4.3-3.1 7.7 .2 .5 8.4 1.9 2.7 1 3.3 2.1 2.7 2.8 2.4 4.3 1.4 6.5 .1 4.4-.8 3.8-1.3 2.7-2 2.8-2.4 2.2-2.7 1.6-45.5 17-3.3 .6-3.2-.2-19.2-4.2-4.9-2.8-3.4-3.8-1.9-4.4-1.3-7.7 .2-3.2 .8-2.8 1.3-2.7 2-2.7 3.2-2.8 7.9-3.8 2.5-2.2-.4-1.6-5.4-6.1-1.8-3.8-2.3-12.5 .2-3.3 .7-2.7 2.6-4.4 2.2-2 2.2-1.4z", eyes: [[51.2, 34.1, 6.9, 18.1, -10], [66.4, 28.4, 6.9, 18.1, -10]] },
+  plus: { body: "M44.6 4.3l3.3-.1 11.9 2.5 2.5 1.3 1.3 1.4 .7 1.6 2.1 11.4 4.1-1.2 2.1 0 12.3 2.6 2.8 1.6 1.2 1.5 .7 1.5 3.8 21.6-.5 3.1-1 1.5-1.3 1.3-17 6.6 3.4 20.4-.4 2.5-1.2 2.1-2.3 1.6-19 6.9-2-.2-11.9-2.5-2.5-1.3-1.3-1.4-.7-1.6-2.1-11.4-4.1 1.2-2.1 0-12.3-2.6-2.8-1.6-1.2-1.5-.7-1.5-3.8-21.6 .5-3.1 1-1.5 1.3-1.3 17-6.6-3.4-20.4 .2-2 1.1-2.2 2.6-2z", eyes: [[54.5, 53.1, 6.1, 15.9, -10], [64.5, 49.4, 6.1, 15.9, -10]] },
+  magnet: { body: "M71.9 4.2l1.2-.2 12.1 2.6 .5 .3 .6 1 6.2 35.6 .6 5.8-.1 5.7-.7 5.8-1.5 5.7-2.2 5.8-4.2 7.3-5.5 6.5-6.5 5-7.1 3.4-6.3 1.3-6.3 0-15.2-3.1-5.2-1.8-5.2-3-4.6-4.1-4-5.2-2.9-5.8-2.4-7.8-6.4-36.2 25-9.5 13.1 2.9 .5 .9 6.3 35.3 1.8-3.9 .5-4.7-6.3-36.1 .4-.6z", eyes: [[59.6, 82.1, 6.1, 15.9, -10], [72, 77.5, 6.1, 15.9, -10]] },
+  ring: { body: "M48.1 4.3l8-.1 7.8 1.8 7.3 3.5 6.7 5.4 5.2 6.7 4.1 8.3 2.3 8.9 .7 9-1 9.5-2.5 8.9-4.1 8.3-5.3 7.3-6.6 6.1-7.3 4.5-7.8 2.7-8.4 .9-7.2-.8-7.3-2.5-6.7-4.1-5.6-5.3-4.5-6.5-3.5-7.8-2-8.4-.6-8.4 .9-8.9 2.2-8.4 3.5-7.8 4.9-7.2 5.8-6.1 6.3-4.5 7.1-3.3zM50.5 33.8l2.3-.3 1.7 .4 1.6 1.1 2 2.2 1.3 2.8 .8 2.7 .4 3.4-.1 3.3-1.4 6.2-3 5.6-2.2 2.4-2.2 1.6-2.3 1-2.2 .3-1.7-.4-1.6-1.1-2.8-3.7-1.5-5.2-.1-5.5 1.2-5.6 2.4-5 3.6-4z", eyes: [[56.2, 84.6, 5.3, 13.3, -6.8], [71.7, 78.8, 5.1, 13.4, -6.5]] },
+  gem: { body: "M57 9.3l2.9-.4 14.9 3.5 19.6 14.1 1 1.4 .6 1.6-.5 2.6-27.1 56.5-1.6 1.8-2.1 .7-15.9-3.4-42.9-30.7-1.3-1.6-.6-1.6 .5-2.6 12-25.2 1.1-1.5 1.5-1z", eyes: [[51.4, 42.9, 6.7, 17.7, -10], [66.1, 37.4, 6.7, 17.7, -10]] }
+};
+var LEGACY_SHAPES = /* @__PURE__ */ new Set(["magnet", "ring", "gem"]);
+var SHAPE_ALIASES = Object.freeze({
+  zed: "bear",
+  wave: "octopus",
+  hex: "bloom",
+  cushion: "squircle",
+  dolphin: "whale",
+  turtle: "acorn",
+  crab: "octopus",
+  puffer: "cloud",
+  jelly: "octopus",
+  starfish: "star",
+  seahorse: "whale"
+});
+var PICKER_SHAPES = Object.keys(CHARACTERS).filter((id) => !LEGACY_SHAPES.has(id));
+var PICKER_COLUMNS = 5;
+var DEFAULT_SHAPES = ["star", "moon", "cloud", "octopus", "spark", "bear", "puppy", "sprout", "bloom", "squircle", "gumdrop", "peanut", "bunny", "kitty", "acorn"];
+var FALLBACK_SHAPE = "gumdrop";
+var MAIN_LOOK = Object.freeze({ shape: "whale", color: "deepseek" });
+var CHARACTER_COLORS = ["black", "brown", "red", "orange", "yellow", "green", "cyan", "blue", "violet", "magenta", "gray", "aurora"];
+var DEFAULT_COLORS = CHARACTER_COLORS.filter((color) => !["black", "gray", "brown"].includes(color) && !GRADIENTS[color]);
+var isColor = (color) => isHex(color) || Object.hasOwn(INKS, color);
+var SHAPES = {};
+for (const [id, character] of Object.entries(CHARACTERS)) {
+  const layers = (character.paints ?? []).map(([d, fill2, opacity]) => `<path d="${d}" fill="${fill2}" fill-opacity="${opacity}"/>`).join("");
+  SHAPES[id] = { label: character.label ?? id[0].toUpperCase() + id.slice(1), size: 100, path: character.body, layers, eyes: character.eyes };
+}
+function fnv1a(text) {
+  let value = 2166136261;
+  for (let index = 0; index < text.length; index += 1) value = Math.imul(value ^ text.charCodeAt(index), 16777619);
+  return value >>> 0;
+}
+function defaultColor(id) {
+  const t2 = fnv1a(id) + 1831565813 | 0;
+  let n = Math.imul(t2 ^ t2 >>> 15, 1 | t2);
+  n = n + Math.imul(n ^ n >>> 7, 61 | n) ^ n;
+  return DEFAULT_COLORS[Math.floor(((n ^ n >>> 14) >>> 0) / 4294967296 * DEFAULT_COLORS.length)];
+}
+function defaultShape(id) {
+  let value = fnv1a(id) | 0;
+  value = Math.imul(value ^ value >>> 16, 73244475);
+  value = Math.imul(value ^ value >>> 13, 3266489909);
+  return DEFAULT_SHAPES[((value ^ value >>> 16) >>> 0) % DEFAULT_SHAPES.length];
+}
+var colorOf = (bot) => isColor(bot?.color) ? bot.color : bot?.id ? defaultColor(String(bot.id)) : "black";
+var resolveShape = (id) => typeof id === "string" && !Object.hasOwn(SHAPES, id) && Object.hasOwn(SHAPE_ALIASES, id) ? SHAPE_ALIASES[id] : id;
+function lookOf(bot) {
+  const avatar = bot?.avatar ?? {};
+  const stored = resolveShape(avatar.shape);
+  return {
+    shape: hasShape(stored) ? stored : bot?.id ? defaultShape(String(bot.id)) : FALLBACK_SHAPE,
+    image: avatar.image,
+    color: colorOf(bot)
+  };
+}
+var hasShape = (id) => typeof id === "string" && Object.hasOwn(SHAPES, resolveShape(id));
+var shapeId = (id) => {
+  const resolved = resolveShape(id);
+  return typeof resolved === "string" && Object.hasOwn(SHAPES, resolved) ? resolved : FALLBACK_SHAPE;
+};
+var shapeOf = (id) => SHAPES[shapeId(id)];
+function bodyOf(def, paint, flat = false) {
+  if (def.path) return `<g fill-rule="evenodd"><path d="${def.path}" fill="${paint}"/>${flat ? "" : def.layers}</g>`;
+  try {
+    return def.body(paint);
+  } catch {
+    return "";
+  }
+}
+var eyeMarkup = ([cx, cy, w, h125, tilt]) => `<g transform="translate(${cx} ${cy}) rotate(${tilt})"><rect class="bt-eye" x="${-w / 2}" y="${-h125 / 2}" width="${w}" height="${h125}" rx="${w / 2}"/></g>`;
+var maskBox = (size) => `maskUnits="userSpaceOnUse" x="${-size}" y="${-size}" width="${size * 3}" height="${size * 3}"`;
+var holes = (def, eyes) => `<rect x="${-def.size}" y="${-def.size}" width="${def.size * 3}" height="${def.size * 3}" fill="#fff"/>${eyes}`;
+var MASK_ID = "%MASK%";
+var markSerial = 0;
+var nextMarkSerial = () => markSerial += 1;
+var MAX_MARKUP_CACHE = 256;
+var MAX_MASK_CACHE = 128;
+var markupCache = /* @__PURE__ */ new Map();
+function characterMarkup(shape, color) {
+  const resolved = shapeId(shape);
+  const key = `${resolved}|${color}`;
+  let markup = lruGet(markupCache, key);
+  if (markup === void 0) {
+    const def = SHAPES[resolved];
+    const eyes = `<g class="bt-eyes" fill="#000">${def.eyes.map(eyeMarkup).join("")}</g>`;
+    const stops = GRADIENTS[color];
+    const gradient2 = stops ? `<linearGradient id="${MASK_ID}g" gradientUnits="userSpaceOnUse" x1="18" y1="10" x2="78" y2="92">${stops.map(([offset, value]) => `<stop offset="${offset}" stop-color="${value}"/>`).join("")}</linearGradient>` : "";
+    const body = `<g mask="url(#${MASK_ID})">${bodyOf(def, stops ? `url(#${MASK_ID}g)` : inkFill(color))}</g>`;
+    markup = `<defs>${gradient2}<mask id="${MASK_ID}" ${maskBox(def.size)}>${holes(def, eyes)}</mask></defs><g class="bt-b">${def.wrap ? `<g transform="${def.wrap}">${body}</g>` : body}</g>`;
+    lruSet(markupCache, key, markup, MAX_MARKUP_CACHE);
+  }
+  return markup;
+}
+var svgUrl = (inner, size) => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}">${inner}</svg>`)}")`;
+var maskCache = /* @__PURE__ */ new Map();
+function maskOf(shape) {
+  const resolved = shapeId(shape);
+  let mask2 = lruGet(maskCache, resolved);
+  if (mask2 === void 0) {
+    const def = SHAPES[resolved];
+    const body = `<g mask="url(#e)">${bodyOf(def, "#000", true)}</g>`;
+    mask2 = svgUrl(`<mask id="e" ${maskBox(def.size)}>${holes(def, def.eyes.map(eyeMarkup).join("").replaceAll('class="bt-eye"', 'fill="#000"'))}</mask>${def.wrap ? `<g transform="${def.wrap}">${body}</g>` : body}`, def.size);
+    lruSet(maskCache, resolved, mask2, MAX_MASK_CACHE);
+  }
+  return mask2;
+}
+var shapeRev = 0;
+var shapeRevision = () => shapeRev;
+var bumpShapeRevision = () => {
+  shapeRev += 1;
+};
+var DEFAULT_MASK = maskOf(FALLBACK_SHAPE);
+function characterStandaloneSvg(shape, color, { dark = false, size = 32 } = {}) {
+  const def = SHAPES[shapeId(shape)];
+  const stops = GRADIENTS[color];
+  const gradient2 = stops ? `<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="18" y1="10" x2="78" y2="92">${stops.map(([offset, value]) => `<stop offset="${offset}" stop-color="${value}"/>`).join("")}</linearGradient>` : "";
+  const fill2 = stops ? "url(#g)" : isHex(color) ? color : (INKS[inkName(color)] ?? INKS.gray)[dark ? 1 : 0];
+  const eyes = `<g fill="#000">${def.eyes.map(eyeMarkup).join("").replaceAll('class="bt-eye"', 'fill="#000"')}</g>`;
+  const body = `<g mask="url(#m)">${bodyOf(def, fill2)}</g>`;
+  const wrapped = def.wrap ? `<g transform="${def.wrap}">${body}</g>` : body;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${def.size} ${def.size}"><defs>${gradient2}<mask id="m" ${maskBox(def.size)}>${holes(def, eyes)}</mask></defs>${wrapped}</svg>`;
 }
 
 // src/client/team-core/roster.js
@@ -40342,6 +40386,23 @@ function dropSession(tabKey, sessionId) {
 // src/client/team-core/actions.js
 init_i18n();
 init_text();
+function sameLiveEntry(prev, entry) {
+  if (prev === entry) return true;
+  if (prev === null || entry === null || typeof prev !== "object" || typeof entry !== "object") return false;
+  for (const key in prev) {
+    if (key === "at" || !Object.hasOwn(prev, key)) continue;
+    const pv = prev[key];
+    if (pv === void 0) continue;
+    if (!Object.hasOwn(entry, key) || !deepEqual(pv, entry[key])) return false;
+  }
+  for (const key in entry) {
+    if (key === "at" || !Object.hasOwn(entry, key)) continue;
+    const ev = entry[key];
+    if (ev === void 0) continue;
+    if (!Object.hasOwn(prev, key) || prev[key] === void 0) return false;
+  }
+  return true;
+}
 function sectionFoldWrites() {
   const saved = /* @__PURE__ */ new Map();
   return {
@@ -41089,7 +41150,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       live2.set((state) => {
         const own = state[sessionId] ?? {};
         const prev = own[id];
-        if (entry === null ? prev === void 0 : prev !== void 0 && JSON.stringify({ ...prev, at: 0 }) === JSON.stringify({ ...entry, at: 0 })) return state;
+        if (entry === null ? prev === void 0 : prev !== void 0 && sameLiveEntry(prev, entry)) return state;
         const next = { ...own };
         if (entry === null) delete next[id];
         else next[id] = { ...entry, at: prev?.at ?? Date.now() };
@@ -43127,6 +43188,10 @@ function disposePictureCache() {
   pinnedByOwner.clear();
   pinCounts.clear();
   failedPictures.clear();
+}
+function pictureRetryAt(id) {
+  const failedAt = lruGet(failedPictures, id);
+  return failedAt === void 0 ? 0 : failedAt + RETRY_MS;
 }
 function pictureUrl(id, call2, loaded) {
   const known = lruGet(pictures, id);
@@ -47055,18 +47120,21 @@ function IntoTranscript({ blank: blank3 = false, selectors = DEFAULT_COLUMN_SELE
     if (typeof MutationObserver !== "function") {
       return detach;
     }
-    const target = findColumnCenter(anchor, selectors) ?? anchor.parentElement;
+    const watchedCenter = findColumnCenter(anchor, selectors);
+    const target = watchedCenter ?? anchor.parentElement;
     if (target === null) {
       return detach;
     }
     const observer2 = new MutationObserver(() => {
+      const parent = host.parentNode;
+      if (parent?.isConnected && parent.matches?.(selectors.flow) && (watchedCenter === null || watchedCenter.contains(parent))) return;
       const center = findColumnCenter(anchor, selectors);
       const flowNow = findColumnFlow(center, selectors);
-      if (flowNow !== null && host.parentNode === flowNow) return;
-      if (flowNow === null && !blank3 && host.parentNode === null) return;
+      if (flowNow !== null && parent === flowNow) return;
+      if (flowNow === null && !blank3 && parent === null) return;
       if (flowNow === null && blank3) {
         const seat = findComposerSeat(center, anchor, selectors);
-        if (seat?.parentNode && host.parentNode === seat.parentNode && host.nextSibling === seat) return;
+        if (seat?.parentNode && parent === seat.parentNode && host.nextSibling === seat) return;
       }
       place();
     });
@@ -51131,26 +51199,38 @@ var MIRROR_ATTRS = [
   ["data-slot", "data-bt-slot"]
 ];
 var MIRROR_BY_SOURCE = new Map(MIRROR_ATTRS);
+var DIRECT_FLAG_RULES = [
+  ["data-conversation-scroll", "data-bt-scroll"],
+  ["data-chat-flow", "data-bt-flow"],
+  ["data-chat-running", "data-bt-running"],
+  ["data-composer-card", "data-bt-composer"],
+  ["data-composer-composing", "data-bt-composing"]
+];
+var DIRECT_FLAG_ATTRS = new Map(DIRECT_FLAG_RULES);
 var CENTER_SELECTORS = ['[class*="_centerCol"]', ".dshDesktopConversationSurface"];
 var COLUMN_SELECTORS = ['[data-conversation-scroll] [class*="_column"]', '[data-conversation-scroll] [class*="_scrollBody"]'];
-var FLAG_RULES = [
-  ["data-bt-center", CENTER_SELECTORS],
-  ["data-bt-scroll", ["[data-conversation-scroll]"]],
-  ["data-bt-column", COLUMN_SELECTORS],
-  ["data-bt-to-bottom", ['[class*="_toBottomSlot"] > button']],
-  ["data-bt-flow", ["[data-chat-flow]"]],
-  ["data-bt-running", ["[data-chat-running]"]],
-  ["data-bt-composer", ["[data-composer-card]"]],
-  ["data-bt-composer-input", ["[data-composer-input]", '[data-composer-card] [role="textbox"][contenteditable="true"]']],
-  ["data-bt-composing", ["[data-composer-composing]"]]
-];
+var TO_BOTTOM_SELS = ['[class*="_toBottomSlot"] > button'];
+var COMPOSER_INPUT_SELS = ["[data-composer-input]", '[data-composer-card] [role="textbox"][contenteditable="true"]'];
 var ALL_SOURCE_SELECTOR = [
-  ...FLAG_RULES.flatMap(([, sels]) => sels),
-  ...MIRROR_ATTRS.map(([from]) => `[${from}]`)
+  ...CENTER_SELECTORS,
+  ...COLUMN_SELECTORS,
+  ...TO_BOTTOM_SELS,
+  ...COMPOSER_INPUT_SELS,
+  ...DIRECT_FLAG_RULES.map(([attr]) => `[${attr}]`),
+  ...MIRROR_ATTRS.map(([from]) => `[${from}]`),
+  "[data-chat-following-tail]",
+  '[class*="_toBottomSlot"]'
 ].join(",");
-var TAIL_NODE_SELECTOR = '[data-chat-following-tail],[class*="_toBottomSlot"],[class*="_toBottomSlot"] > button';
 var TAIL_DESCENDANT_SELECTOR = '[data-chat-following-tail],[class*="_toBottomSlot"] > button';
+var MSG_BODY_SELECTOR = ".bt-bubble,.bt-md";
+var knownToBottomSlots = /* @__PURE__ */ new WeakSet();
 var isElement = (node) => node != null && node.nodeType === 1;
+var classText = (el) => el != null && typeof el.className === "string" ? el.className : "";
+var isMessageBodyRoot = (el) => {
+  const cls = classText(el);
+  if (!cls.includes("bt-")) return false;
+  return Boolean(el.classList?.contains("bt-bubble") || el.classList?.contains("bt-md"));
+};
 function setAttrIfChanged(el, name, value) {
   if (el.getAttribute(name) !== value) el.setAttribute(name, value);
 }
@@ -51177,43 +51257,98 @@ function syncFlag(el, attr, selectors) {
   if (matched) setAttrIfChanged(el, attr, "");
   else removeAttrIfPresent(el, attr);
 }
+function isTailNode(el) {
+  if (el.hasAttribute("data-chat-following-tail")) return true;
+  if (classText(el).includes("_toBottomSlot")) return true;
+  return el.tagName === "BUTTON" && (el.hasAttribute("data-bt-to-bottom") || classText(el.parentElement).includes("_toBottomSlot"));
+}
 function stampOne(el) {
-  if (!isElement(el)) return;
-  for (const [attr, selectors] of FLAG_RULES) syncFlag(el, attr, selectors);
-  for (const [from, to] of MIRROR_ATTRS) {
-    if (el.hasAttribute(from)) setAttrIfChanged(el, to, el.getAttribute(from) ?? "");
-    else removeAttrIfPresent(el, to);
+  if (!isElement(el)) return false;
+  const attrs = el.attributes;
+  let hasDataOrRole = attrs == null;
+  if (attrs) {
+    for (let i = 0; i < attrs.length; i++) {
+      const name = attrs[i].name;
+      if (name.startsWith("data-") || name === "role") {
+        hasDataOrRole = true;
+        break;
+      }
+    }
   }
-  syncTailState(el);
+  let touchedTail = false;
+  if (hasDataOrRole) {
+    for (let i = 0; i < DIRECT_FLAG_RULES.length; i++) {
+      const [from, to] = DIRECT_FLAG_RULES[i];
+      if (el.hasAttribute(from)) setAttrIfChanged(el, to, "");
+      else removeAttrIfPresent(el, to);
+    }
+    for (let i = 0; i < MIRROR_ATTRS.length; i++) {
+      const [from, to] = MIRROR_ATTRS[i];
+      if (el.hasAttribute(from)) setAttrIfChanged(el, to, el.getAttribute(from) ?? "");
+      else removeAttrIfPresent(el, to);
+    }
+    if (el.hasAttribute("data-composer-input") || el.getAttribute("role") === "textbox" || el.hasAttribute("data-bt-composer-input")) {
+      syncFlag(el, "data-bt-composer-input", COMPOSER_INPUT_SELS);
+    }
+    if (el.hasAttribute("data-chat-following-tail")) touchedTail = true;
+    syncTailState(el);
+  }
+  const cls = classText(el);
+  const hasDshClass = cls !== "" && (cls.includes("_") || cls.includes("dshDesktopConversationSurface"));
+  if (hasDshClass) {
+    if (cls.includes("_toBottomSlot")) {
+      knownToBottomSlots.add(el);
+      touchedTail = true;
+    }
+    if (cls.includes("_centerCol") || cls.includes("dshDesktopConversationSurface")) {
+      syncFlag(el, "data-bt-center", CENTER_SELECTORS);
+    } else if (hasDataOrRole) {
+      removeAttrIfPresent(el, "data-bt-center");
+    }
+    if (cls.includes("_column") || cls.includes("_scrollBody")) {
+      syncFlag(el, "data-bt-column", COLUMN_SELECTORS);
+    } else if (hasDataOrRole) {
+      removeAttrIfPresent(el, "data-bt-column");
+    }
+  } else if (hasDataOrRole) {
+    removeAttrIfPresent(el, "data-bt-center");
+    removeAttrIfPresent(el, "data-bt-column");
+  }
+  const inToBottomSlot = el.tagName === "BUTTON" && classText(el.parentElement).includes("_toBottomSlot");
+  if (inToBottomSlot) {
+    knownToBottomSlots.add(el.parentElement);
+    touchedTail = true;
+    syncFlag(el, "data-bt-to-bottom", TO_BOTTOM_SELS);
+  } else if (hasDataOrRole) {
+    removeAttrIfPresent(el, "data-bt-to-bottom");
+  }
+  return touchedTail;
 }
 function syncDshAncestors(node) {
   for (let cur = isElement(node) ? node : node?.parentElement; isElement(cur); cur = cur.parentElement) {
     stampOne(cur);
   }
 }
-function syncDshNode(root) {
-  if (!root) return;
-  if (isElement(root)) stampOne(root);
-  if (typeof root.querySelectorAll !== "function") return;
-  if (root.firstElementChild == null) return;
+function syncDshSubtree(root) {
+  if (!root) return false;
+  let touchedTail = isElement(root) ? stampOne(root) : false;
+  if (typeof root.querySelectorAll !== "function") return touchedTail;
+  if (root.firstElementChild == null) return touchedTail;
   const matched = root.querySelectorAll(ALL_SOURCE_SELECTOR);
-  for (const el of matched) stampOne(el);
+  for (const el of matched) {
+    if (stampOne(el)) touchedTail = true;
+  }
+  return touchedTail;
+}
+function syncDshNode(root) {
+  syncDshSubtree(root);
 }
 function touchesTailNode(node) {
   if (!isElement(node)) return false;
-  if (node.matches?.(TAIL_NODE_SELECTOR)) return true;
+  if (isTailNode(node)) return true;
   if (node.firstElementChild == null) return false;
   return Boolean(node.querySelector?.(TAIL_DESCENDANT_SELECTOR));
 }
-var DIRECT_FLAG_ATTRS = /* @__PURE__ */ new Map([
-  ["data-conversation-scroll", "data-bt-scroll"],
-  ["data-chat-flow", "data-bt-flow"],
-  ["data-chat-running", "data-bt-running"],
-  ["data-composer-card", "data-bt-composer"],
-  ["data-composer-composing", "data-bt-composing"]
-]);
-var COMPOSER_INPUT_SELS = FLAG_RULES.find(([attr]) => attr === "data-bt-composer-input")[1];
-var TO_BOTTOM_SELS = FLAG_RULES.find(([attr]) => attr === "data-bt-to-bottom")[1];
 function installDshAdapter(doc = document, subscribeCovered) {
   if (!doc) return () => {
   };
@@ -51256,28 +51391,53 @@ function installDshAdapter(doc = document, subscribeCovered) {
   if (typeof MutationObserver !== "function") return dispose;
   const observer2 = new MutationObserver((records) => {
     const dirtyScrollers = /* @__PURE__ */ new Set();
+    let msgBodyTargets = null;
+    let scrollerTargets = null;
+    const isInsideMessageBody = (el) => {
+      if (!el) return false;
+      if (isMessageBodyRoot(el)) return true;
+      if (msgBodyTargets?.has(el)) return msgBodyTargets.get(el);
+      const inside = Boolean(el.closest?.(MSG_BODY_SELECTOR));
+      if (!msgBodyTargets) msgBodyTargets = /* @__PURE__ */ new Map();
+      msgBodyTargets.set(el, inside);
+      return inside;
+    };
+    const scrollerOf = (el) => {
+      if (!el) return null;
+      if (scrollerTargets?.has(el)) return scrollerTargets.get(el);
+      const scroller = el.closest?.("[data-conversation-scroll]") ?? null;
+      if (!scrollerTargets) scrollerTargets = /* @__PURE__ */ new Map();
+      scrollerTargets.set(el, scroller);
+      return scroller;
+    };
     for (const record of records) {
       if (record.type === "attributes") {
         const target2 = record.target;
         if (!isElement(target2)) continue;
         const name = record.attributeName;
         if (name === "class") {
-          const cls = typeof target2.className === "string" ? target2.className : "";
-          syncFlag(target2, "data-bt-center", CENTER_SELECTORS);
-          syncFlag(target2, "data-bt-column", COLUMN_SELECTORS);
+          const cls = classText(target2);
+          if (cls.includes("_centerCol") || cls.includes("dshDesktopConversationSurface") || target2.hasAttribute("data-bt-center")) {
+            syncFlag(target2, "data-bt-center", CENTER_SELECTORS);
+          }
+          if (cls.includes("_column") || cls.includes("_scrollBody") || target2.hasAttribute("data-bt-column")) {
+            syncFlag(target2, "data-bt-column", COLUMN_SELECTORS);
+          }
           const isSlot = cls.includes("_toBottomSlot");
-          const hadSlotBtn = !isSlot && target2.querySelector?.(":scope > button[data-bt-to-bottom]") !== null;
-          if (isSlot || hadSlotBtn) {
+          const wasSlot = !isSlot && knownToBottomSlots.has(target2);
+          if (isSlot || wasSlot) {
+            if (isSlot) knownToBottomSlots.add(target2);
+            else knownToBottomSlots.delete(target2);
             for (const child of target2.children ?? []) {
               if (child.tagName === "BUTTON") syncFlag(child, "data-bt-to-bottom", TO_BOTTOM_SELS);
             }
-            const scroller = target2.closest?.("[data-conversation-scroll]");
+            const scroller = scrollerOf(target2);
             if (scroller) dirtyScrollers.add(scroller);
           }
           continue;
         }
         if (name === "data-chat-following-tail") {
-          const scroller = target2.closest?.("[data-conversation-scroll]");
+          const scroller = scrollerOf(target2);
           if (scroller) dirtyScrollers.add(scroller);
           continue;
         }
@@ -51305,25 +51465,33 @@ function installDshAdapter(doc = document, subscribeCovered) {
           continue;
         }
         if (name === "data-composer-input" || name === "role" || name === "contenteditable") {
-          syncFlag(target2, "data-bt-composer-input", COMPOSER_INPUT_SELS);
+          if (target2.hasAttribute("data-composer-input") || target2.getAttribute("role") === "textbox" || target2.hasAttribute("data-bt-composer-input")) {
+            syncFlag(target2, "data-bt-composer-input", COMPOSER_INPUT_SELS);
+          }
         }
         continue;
       }
       if (record.type !== "childList") continue;
       const target = isElement(record.target) ? record.target : null;
+      if (isInsideMessageBody(target)) continue;
       for (const added of record.addedNodes) {
-        if (!isElement(added)) continue;
-        syncDshNode(added);
-        if (touchesTailNode(added)) {
-          const scroller = added.closest?.("[data-conversation-scroll]") ?? target?.closest?.("[data-conversation-scroll]");
+        if (!isElement(added) || isMessageBodyRoot(added)) continue;
+        if (syncDshSubtree(added)) {
+          const scroller = added.hasAttribute("data-conversation-scroll") ? added : scrollerOf(target);
           if (scroller) dirtyScrollers.add(scroller);
         }
       }
-      for (const removed of record.removedNodes) {
-        if (!isElement(removed)) continue;
-        if (touchesTailNode(removed)) {
-          const scroller = target?.closest?.("[data-conversation-scroll]");
-          if (scroller) dirtyScrollers.add(scroller);
+      if (record.removedNodes.length > 0) {
+        const scroller = scrollerOf(target);
+        if (scroller && !dirtyScrollers.has(scroller)) {
+          const targetIsSlot = target != null && classText(target).includes("_toBottomSlot");
+          for (const removed of record.removedNodes) {
+            if (!isElement(removed) || isMessageBodyRoot(removed)) continue;
+            if (targetIsSlot && removed.tagName === "BUTTON" || touchesTailNode(removed)) {
+              dirtyScrollers.add(scroller);
+              break;
+            }
+          }
         }
       }
     }
@@ -82773,6 +82941,18 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
   }
 }
 var newDividers = /* @__PURE__ */ new Set();
+var newDividerListeners = /* @__PURE__ */ new Set();
+var notifyNewDividers = () => {
+  for (const listener of newDividerListeners) listener();
+};
+function subscribeNewDividers(listener) {
+  if (typeof listener !== "function") return () => {
+  };
+  newDividerListeners.add(listener);
+  return () => {
+    newDividerListeners.delete(listener);
+  };
+}
 function newDividerIn(scroller) {
   let first = null;
   for (const node of newDividers) {
@@ -82785,9 +82965,11 @@ function NewDivider() {
   const ref = (0, import_react65.useRef)(null);
   (0, import_react65.useLayoutEffect)(() => {
     const node = ref.current;
+    if (!node) return void 0;
     newDividers.add(node);
+    notifyNewDividers();
     return () => {
-      newDividers.delete(node);
+      if (newDividers.delete(node)) notifyNewDividers();
     };
   }, []);
   return (0, import_react65.createElement)("div", { ref, className: "bt-new-sep", role: "separator", "aria-label": t("New messages") }, (0, import_react65.createElement)("span", null, t("New")));
@@ -83764,10 +83946,14 @@ var useFalse2 = () => false;
 var useEmptyString = () => "";
 var useEmptyArrayJson = () => "[]";
 var useNullJson = () => "null";
+var EMPTY_LIST = Object.freeze([]);
 var useGroupWork = (useWork, pick2) => {
   const useReadWork = useWork ?? useEmptyArrayJson;
-  const raw = useReadWork((work) => JSON.stringify(pick2(work.rooms ?? {})));
-  return (0, import_react69.useMemo)(() => JSON.parse(raw), [raw]);
+  const raw = useReadWork((work) => {
+    const picked = pick2(work);
+    return picked.length === 0 ? "[]" : JSON.stringify(picked);
+  });
+  return (0, import_react69.useMemo)(() => raw === "[]" ? EMPTY_LIST : JSON.parse(raw), [raw]);
 };
 var doingOf = ({ tool, said, note, target, switching, since }) => ({ tool, said, note, target, switching, since });
 var workLine = (lead, doing, more) => (0, import_react69.createElement)(Shimmer, null, `${lead} · ${workPhrase(doing)}…${more > 0 ? ` +${more}` : ""}`);
@@ -83805,7 +83991,10 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
   });
   const preparing = dmPrepRaw !== "";
   const activeRun = running || preparing;
-  const groups = useGroupWork(useWork, (rooms) => Object.entries(rooms).flatMap(([roomId, entries3]) => entries3.filter((entry) => entry.botId === id).map((entry) => ({ roomId, ...doingOf(entry) }))));
+  const groups = useGroupWork(useWork, (work) => {
+    const entries3 = roomsByBotOf(work).get(id);
+    return entries3 === void 0 ? EMPTY_LIST : entries3.map((entry) => ({ roomId: entry.roomId, ...doingOf(entry) }));
+  });
   const away = !activeRun && groups.length > 0;
   const failed = lastTurnFailed(bot, useSessions((list) => latestTurnOf(list, part)));
   const dmDoing = asks.blocking ? "alert" : doing === "alert" ? void 0 : doing;
@@ -83907,7 +84096,11 @@ var RoomRow = memo(function RoomRow2({ room: room2, roster, actions, useSessions
   const waits = waitsOf(roster, { roomId: id });
   const approval = waits.any;
   const waitLine = waitLineOf(waits.blocking ?? waits.deferred);
-  const members = useGroupWork(useWork, (rooms) => (rooms[id] ?? []).filter((entry) => entry.botId !== void 0).map((entry) => ({ id: entry.botId, ...doingOf(entry) })));
+  const members = useGroupWork(useWork, (work) => {
+    const list = work?.rooms?.[id];
+    if (!Array.isArray(list) || list.length === 0) return EMPTY_LIST;
+    return list.filter((entry) => entry.botId !== void 0).map((entry) => ({ id: entry.botId, ...doingOf(entry) }));
+  });
   const first = roster.byId[members[0]?.id];
   const workingLine = first ? workLine(first.name, members[0], members.length - 1) : null;
   if (room2.hidden && !active) return null;
@@ -84201,11 +84394,29 @@ var SectionBlock = memo(function SectionBlock2({ section, entries: entries3, row
     map.get(id)?.running === true ? 1 : 0,
     !shownBotParts.has(id) && map.get(id)?.completionUnread === true || map.get(id)?.pendingInteraction !== void 0 ? 1 : 0
   ])));
+  const shownBotIds = (0, import_react69.useMemo)(
+    () => new Set(shownEntries.filter((entry) => entry.kind === "bot").map((entry) => entry.item.id)),
+    [shownEntries]
+  );
+  const shownRoomIds = (0, import_react69.useMemo)(
+    () => new Set(shownEntries.filter((entry) => entry.kind === "room").map((entry) => entry.item.id)),
+    [shownEntries]
+  );
   const useReadSectionWork = useWork ?? useFalse2;
   const hasRoomWork = useReadSectionWork((work) => {
-    const botIds = new Set(shownEntries.filter((e) => e.kind === "bot").map((e) => e.item.id));
-    const roomIds = new Set(shownEntries.filter((e) => e.kind === "room").map((e) => e.item.id));
-    return Object.entries(work.rooms ?? {}).some(([rId, list]) => roomIds.has(rId) && list.some((e) => e.botId !== void 0) || list.some((e) => botIds.has(e.botId)));
+    const rooms = work?.rooms;
+    if (!rooms) return false;
+    for (const rId of shownRoomIds) {
+      const list = rooms[rId];
+      if (Array.isArray(list) && list.some((entry) => entry?.botId !== void 0)) return true;
+    }
+    if (shownBotIds.size === 0) return false;
+    const byBot = roomsByBotOf(work);
+    if (byBot.size === 0) return false;
+    for (const bId of shownBotIds) {
+      if (byBot.has(bId)) return true;
+    }
+    return false;
   });
   const parsedStatuses = JSON.parse(statusBits);
   const hasAlert = shownEntries.some((entry) => (entry.kind === "bot" || entry.kind === "room") && waitsOf(roster, entry.kind === "bot" ? { botId: entry.item.id } : { roomId: entry.item.id }).any);
@@ -84529,6 +84740,38 @@ function BootFailed({ actions }) {
     typeof actions.setSurface === "function" ? (0, import_react69.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.setSurface("agent") }, t("Switch to classic Agent mode")) : null
   );
 }
+function teamOrderKey(roster, list) {
+  const byId = list?.byId;
+  const ordered = orderedTeamEntries(roster, (id) => byId?.[id]?.updatedAt);
+  let key = "";
+  for (let i = 0; i < ordered.length; i += 1) {
+    const entry = ordered[i];
+    if (i > 0) key += "\0";
+    key += `${entry.kind}:${entry.item.id}`;
+  }
+  return key;
+}
+function entriesFromOrderKey(roster, orderKey) {
+  if (!orderKey) return [];
+  const bots = /* @__PURE__ */ new Map();
+  for (const bot of roster.bots ?? []) {
+    if (bot.id !== roster.mainBotId) bots.set(bot.id, bot);
+  }
+  const rooms = /* @__PURE__ */ new Map();
+  for (const room2 of roster.rooms ?? []) rooms.set(room2.id, room2);
+  const agents = /* @__PURE__ */ new Map();
+  for (const agent of roster.agents ?? []) agents.set(agent.id, agent);
+  const out = [];
+  for (const token of orderKey.split("\0")) {
+    const sep = token.indexOf(":");
+    if (sep <= 0) continue;
+    const kind = token.slice(0, sep);
+    const id = token.slice(sep + 1);
+    const item = kind === "bot" ? bots.get(id) : kind === "room" ? rooms.get(id) : kind === "agent" ? agents.get(id) : void 0;
+    if (item !== void 0) out.push({ kind, item });
+  }
+  return out;
+}
 function TeamSidebar(props) {
   const { wide, useRoster, useUi, useSessions, actions } = props;
   const listRef = (0, import_react69.useRef)(null);
@@ -84560,18 +84803,8 @@ function TeamSidebar(props) {
   const shown = mode !== "hidden" ? mode : heldMode ?? "hidden";
   const leaving = mode === "hidden" && heldMode !== null;
   const wideContent = shown !== "rail";
-  const updated = useSessions((list) => {
-    const stamps = {};
-    for (const id of list.ids) {
-      const at3 = activityTime(list.byId[id]?.updatedAt);
-      if (at3 > 0) stamps[id] = at3;
-    }
-    return JSON.stringify(stamps);
-  });
-  const order = (0, import_react69.useMemo)(() => {
-    const stamps = JSON.parse(updated);
-    return orderedTeamEntries(roster, (id) => stamps[id]);
-  }, [roster, updated]);
+  const orderKey = useSessions((list) => teamOrderKey(roster, list));
+  const order = (0, import_react69.useMemo)(() => entriesFromOrderKey(roster, orderKey), [roster, orderKey]);
   const sections = (0, import_react69.useMemo)(() => {
     const sections2 = roster.sections ?? [];
     return sectionFolds ? sections2.map((section) => {
@@ -85805,8 +86038,9 @@ function landingPlan({ mainView, roster, isAgentSession: isAgentSession2, last }
 }
 function useLandOnMainBot(roster, useSessions, actions) {
   const mainView = useSessions((list) => {
-    const row = Object.values(list.byId).find((session) => (session?.retainedBy?.mainView ?? 0) > 0);
-    return row ? `${row.id}|${row.blank ? 1 : 0}` : "";
+    const id = mainViewIdOf(list);
+    const row = id === null ? void 0 : list?.byId?.[id];
+    return row ? `${row.id ?? id}|${row.blank ? 1 : 0}` : "";
   });
   const lastChat = (0, import_react69.useRef)(null);
   const actionsRef = (0, import_react69.useRef)(actions);
@@ -109883,7 +110117,7 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
   const statuses = useSessionStatus((map) => map);
   const completions = (useBotCompletions ?? useEmptyObj)((value) => value);
   const registryRev = (useRegistry ?? useZero)((value) => value);
-  const viewing = useSessions((list) => Object.values(list.byId).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null);
+  const viewing = useSessions(mainViewIdOf);
   const recentOrderKey = useSessions((list) => botRecentOrderKey(roster, list?.byId));
   const workKey = (useWork ?? useEmptyStr)(workSummaryKey);
   const [systemDark, setSystemDark] = (0, import_react109.useState)(readSystemDark);
@@ -112798,6 +113032,30 @@ function ConnectionIslandPod({ status, onReconnect }) {
     action: isError && typeof onReconnect === "function" ? (0, import_react118.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-island-conn-btn", onClick: onReconnect }, t("Reconnect")) : null
   });
 }
+function containsEarlier(root) {
+  if (root?.nodeType !== 1) return false;
+  if (root.classList?.contains("bt-earlier")) return true;
+  let cur = root.firstElementChild;
+  while (cur) {
+    if (cur.classList?.contains("bt-earlier")) return true;
+    if (cur.firstElementChild) {
+      cur = cur.firstElementChild;
+    } else {
+      while (cur && cur !== root && !cur.nextElementSibling) cur = cur.parentElement;
+      if (!cur || cur === root) break;
+      cur = cur.nextElementSibling;
+    }
+  }
+  return false;
+}
+function addsEarlier(record) {
+  const added = record.addedNodes;
+  if (!added || added.length === 0) return false;
+  for (let i = 0; i < added.length; i += 1) {
+    if (containsEarlier(added[i])) return true;
+  }
+  return false;
+}
 function findCleanHistoryAnchor(scope, ownHost) {
   const hasForeignEarlier = (root) => {
     for (const node of root.querySelectorAll(".bt-earlier")) {
@@ -112838,6 +113096,8 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
     let frame3 = 0;
     let scheduled = false;
     let active = true;
+    let anchoredFlow = null;
+    let anchoredParent = null;
     const scopeOf = () => {
       if (headRef) {
         const head = headRef.current;
@@ -112854,6 +113114,8 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
       const scope = scopeOf();
       const target = scope ? findCleanHistoryAnchor(scope, host) : null;
       if (!target) {
+        anchoredFlow = null;
+        anchoredParent = null;
         if (host.isConnected) host.remove();
         setPortal(null);
         report(false);
@@ -112863,6 +113125,8 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
       if (before !== host && (host.parentElement !== parent || host.nextSibling !== before)) {
         parent.insertBefore(host, before);
       }
+      anchoredParent = parent;
+      anchoredFlow = before?.hasAttribute?.("data-bt-flow") ? before : null;
       const scroller = scope.querySelector("[data-bt-scroll]") ?? parent;
       setPortal((prev) => prev?.host === host && prev?.scroller === scroller ? prev : { host, scroller });
       report(true);
@@ -112876,6 +113140,8 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
     const root = document.body ?? document.documentElement;
     const observer2 = typeof MutationObserver === "function" && root ? new MutationObserver((records) => {
       if (records.every((record) => host.contains(record.target))) return;
+      const flowAnchored = anchoredFlow !== null && host.isConnected && host.parentElement === anchoredParent && Boolean(anchoredParent?.isConnected) && anchoredFlow.isConnected && host.nextSibling === anchoredFlow && anchoredFlow.hasAttribute?.("data-bt-flow") === true;
+      if (flowAnchored && records.every((record) => host.contains(record.target) || record.type === "childList" && anchoredFlow.contains(record.target) && !addsEarlier(record))) return;
       const scope = host.isConnected ? scopeOf() : null;
       if (scope && scope.contains(host)) {
         const touchesScope = records.some((record) => record.target === scope || scope.contains(record.target) || Boolean(record.target?.contains?.(scope)));
@@ -112887,6 +113153,8 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
     sync2();
     return () => {
       active = false;
+      anchoredFlow = null;
+      anchoredParent = null;
       if (frame3) {
         if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame3);
         else clearTimeout(frame3);
@@ -113278,11 +113546,16 @@ function useTranscriptView(headRef) {
   (0, import_react118.useEffect)(() => {
     let frame3 = 0;
     let watched = null;
+    let watchedExplicitPin = null;
     const unpinned = pinWatch();
     const inComposer = (record) => {
+      if (record.type === "attributes") return false;
       const target = record.target;
       const el = target?.nodeType === 1 ? target : target?.parentElement;
       return typeof el?.closest === "function" && el.closest("[data-bt-composer]") !== null;
+    };
+    const observeScroller = (scroller, watchSubtree) => {
+      observer2.observe(scroller, watchSubtree ? { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bt-following-tail"] } : { attributes: true, attributeFilter: ["data-bt-following-tail"] });
     };
     const observer2 = new MutationObserver((records) => {
       if (records.length > 0 && records.every(inComposer)) return;
@@ -113292,23 +113565,35 @@ function useTranscriptView(headRef) {
     const measure = () => {
       frame3 = 0;
       const scroller = watched?.isConnected ? watched : document.querySelector("[data-bt-scroll]");
+      const sep = scroller ? newDividerIn(scroller) : null;
+      const explicitPin = Boolean(scroller?.hasAttribute?.("data-bt-following-tail"));
+      const watchSubtree = !explicitPin || sep !== null;
       if (scroller !== watched) {
         observer2.disconnect();
         ro?.disconnect();
         watched = scroller;
+        watchedExplicitPin = watchSubtree;
         if (scroller) {
-          observer2.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bt-following-tail"] });
+          observeScroller(scroller, watchSubtree);
           ro?.observe(scroller);
         }
+      } else if (scroller && watchSubtree !== watchedExplicitPin) {
+        observer2.disconnect();
+        watchedExplicitPin = watchSubtree;
+        observeScroller(scroller, watchSubtree);
       }
       if (!scroller) {
-        setView(null);
+        setView((prev) => prev === null ? prev : null);
+        return;
+      }
+      const isUnpinned = unpinned(scroller);
+      if (!isUnpinned && !sep) {
+        setView((prev) => prev === null ? prev : null);
         return;
       }
       const box = scroller.getBoundingClientRect();
       const headNode = headRef?.current?.isConnected ? headRef.current : null;
       const headerBottom = headNode?.getBoundingClientRect?.().bottom ?? box.top + 50;
-      const sep = newDividerIn(scroller);
       let divider = null;
       if (sep) {
         const at3 = sep.getBoundingClientRect();
@@ -113316,7 +113601,7 @@ function useTranscriptView(headRef) {
       }
       const composerInset = parseFloat(getComputedStyle(scroller).getPropertyValue("--bt-composer-inset")) || 0;
       const next = {
-        unpinned: unpinned(scroller),
+        unpinned: isUnpinned,
         divider,
         center: Math.round(box.left + box.width / 2),
         top: Math.round(headerBottom + 8),
@@ -113331,6 +113616,7 @@ function useTranscriptView(headRef) {
       if (watched?.isConnected && event.target !== watched) return;
       schedule();
     };
+    const unsubscribeDividers = subscribeNewDividers(schedule);
     document.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", schedule);
     window.visualViewport?.addEventListener("resize", schedule);
@@ -113338,6 +113624,7 @@ function useTranscriptView(headRef) {
     schedule();
     return () => {
       cancelAnimationFrame(frame3);
+      unsubscribeDividers();
       observer2.disconnect();
       ro?.disconnect();
       document.removeEventListener("scroll", onScroll, true);
@@ -115091,13 +115378,13 @@ var SIDE_APP_CSS = `
 init_text();
 var VALID_SCOPES = /* @__PURE__ */ new Set(["any", "dm", "room"]);
 var EMPTY_OBJ2 = Object.freeze({});
-var EMPTY_LIST = Object.freeze([]);
-var EMPTY_WORK = Object.freeze({ bots: EMPTY_OBJ2, rooms: EMPTY_OBJ2, approvals: EMPTY_LIST });
-var EMPTY_SESSIONS = Object.freeze({ ids: EMPTY_LIST, byId: EMPTY_OBJ2 });
+var EMPTY_LIST2 = Object.freeze([]);
+var EMPTY_WORK = Object.freeze({ bots: EMPTY_OBJ2, rooms: EMPTY_OBJ2, approvals: EMPTY_LIST2 });
+var EMPTY_SESSIONS = Object.freeze({ ids: EMPTY_LIST2, byId: EMPTY_OBJ2 });
 var EMPTY_MAP = /* @__PURE__ */ new Map();
 var CONNECTED_STATE = Object.freeze({ status: "connected" });
 var NO_OBJ_HOOK = (selector) => selector(EMPTY_OBJ2);
-var NO_LIST_HOOK = (selector) => selector(EMPTY_LIST);
+var NO_LIST_HOOK = (selector) => selector(EMPTY_LIST2);
 var NO_WORK_HOOK = (selector) => selector(EMPTY_WORK);
 var NO_SESSIONS_HOOK = (selector) => selector(EMPTY_SESSIONS);
 var NO_MAP_HOOK = (selector) => selector(EMPTY_MAP);
@@ -124151,7 +124438,7 @@ var stillInFront = ({ sessionId, current: current2, hidden }) => hidden !== true
 var WINDOW_CLAIMANT = `w-${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
 function SideAppOpens({ useRoster, useSessions, actions }) {
   const opens = useRoster((state) => state.sideAppOpens ?? null);
-  const current2 = useSessions((list) => Object.values(list.byId).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null);
+  const current2 = useSessions(mainViewIdOf);
   const [visibleTick, setVisibleTick] = (0, import_react143.useState)(0);
   const claimed = (0, import_react143.useRef)(/* @__PURE__ */ new Set());
   const retryTimers = (0, import_react143.useRef)(/* @__PURE__ */ new Map());
@@ -124236,7 +124523,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
   const frameSnap = useReadFrame((value) => value);
   const pref = useReadSidebarPref((value) => value);
   const updateNotesUrl = useReadUpdate((value) => value?.notesUrl ?? null);
-  const current2 = useSessions((list) => Object.values(list.byId).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null);
+  const current2 = useSessions(mainViewIdOf);
   const previous = (0, import_react144.useRef)(current2);
   (0, import_react144.useEffect)(() => {
     if (previous.current === current2) return;
@@ -126935,7 +127222,7 @@ ${rules.join("\n")}` : rules.join("\n");
       style.remove();
     };
   };
-  const shownSessionId = () => Object.values(ctx.sessions.list.getSnapshot().byId ?? {}).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id;
+  const shownSessionId = () => mainViewIdOf(ctx.sessions.list.getSnapshot()) ?? void 0;
   const installTheme = () => {
     const style = installStyles("", "theme");
     const look = installStyles("", "appearance");
@@ -126944,6 +127231,8 @@ ${rules.join("\n")}` : rules.join("\n");
     let releaseTokens = null;
     let activeTheme = null;
     const pictureOwner = {};
+    const EMPTY_PREFS = Object.freeze({});
+    let picRev = 0;
     let ownBackground = false;
     const skin = writeSkinSurfaceVars(document, () => activeTheme === null || ownBackground ? {} : readSkinSurfaceVars(document, activeTheme));
     let skinRaf = 0;
@@ -126975,24 +127264,51 @@ ${rules.join("\n")}` : rules.join("\n");
       observer2.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class"] });
       observer2.observe(document.head, { childList: true, subtree: true, characterData: true });
     }
+    let hasRendered = false;
+    let prevOpen;
+    let prevPrefs;
+    let prevChatBackground;
+    let prevSafe;
+    let prevReg;
+    let prevPicRev;
+    let prevImage;
+    const onPictureLoaded = () => {
+      picRev += 1;
+      render();
+    };
+    const resolvePicture = (picture) => pictureUrl(picture, call, onPictureLoaded);
     const render = () => {
       const snapshot = roster.getSnapshot();
-      const prefs = snapshot.ready ? snapshot.prefs ?? {} : savedPrefs;
-      const themes = themesOf(prefs);
-      const id = themes[prefs.theme] ? prefs.theme : "deepseek";
+      const prefs = snapshot.ready ? snapshot.prefs ?? EMPTY_PREFS : savedPrefs;
       const open = shownSessionId();
       const chat = open === void 0 ? void 0 : snapshot.byId?.[open] ?? snapshot.roomsById?.[open];
+      const chatBackground = chat?.background;
       const safe2 = safeAppearance();
-      const shownBackground = effectiveBackground(prefs.appearance, chat?.background, safe2);
-      setPinnedPicture(pictureOwner, shownBackground?.kind === "image" ? shownBackground.image : void 0);
+      const reg = registry2.getSnapshot();
+      if (hasRendered && open === prevOpen && prefs === prevPrefs && chatBackground === prevChatBackground && safe2 === prevSafe && reg === prevReg && picRev === prevPicRev) {
+        const retryAt = prevImage ? pictureRetryAt(prevImage) : 0;
+        if (retryAt === 0 || Date.now() <= retryAt) return;
+      }
+      hasRendered = true;
+      prevOpen = open;
+      prevPrefs = prefs;
+      prevChatBackground = chatBackground;
+      prevSafe = safe2;
+      prevReg = reg;
+      prevPicRev = picRev;
+      const themes = themesOf(prefs);
+      const id = themes[prefs.theme] ? prefs.theme : "deepseek";
+      const shownBackground = effectiveBackground(prefs.appearance, chatBackground, safe2);
+      prevImage = shownBackground?.kind === "image" ? shownBackground.image : void 0;
+      setPinnedPicture(pictureOwner, prevImage);
       const lookCss = [
-        appearanceCss({ appearance: prefs.appearance, theme: themes[id], background: chat?.background, pictureUrl: (picture) => pictureUrl(picture, call, render), safe: safe2, user: false }),
+        appearanceCss({ appearance: prefs.appearance, theme: themes[id], background: chatBackground, pictureUrl: resolvePicture, safe: safe2, user: false }),
         dshAppearanceCss({ appearance: prefs.appearance, fonts: false })
       ].filter(Boolean).join("\n");
       if (look.textContent !== lookCss) look.textContent = lookCss;
       const mine = userCss(prefs.appearance, safe2);
       if (userSheet.textContent !== mine) userSheet.textContent = mine;
-      const through = backgroundShown({ appearance: prefs.appearance, background: chat?.background, pictureUrl: (picture) => pictureUrl(picture, call, render), safe: safe2 });
+      const through = backgroundShown({ appearance: prefs.appearance, background: chatBackground, pictureUrl: resolvePicture, safe: safe2 });
       ownBackground = through;
       const accent = isHex(prefs.accent) ? prefs.accent : void 0;
       const motion = prefs.motion === "quiet" || prefs.motion === "lively" ? prefs.motion : "normal";
@@ -127000,7 +127316,7 @@ ${rules.join("\n")}` : rules.join("\n");
       const effects = effectsOf(prefs);
       const width = widthOf(prefs);
       const flatWidth = flatWidthOf(prefs);
-      const next = `${id}|${JSON.stringify(themes[id])}|${accent ?? ""}|${motion}|${layout}|${effects}|${width}|${flatWidth}|${through}|${registry2.getSnapshot()}`;
+      const next = `${id}|${JSON.stringify(themes[id])}|${accent ?? ""}|${motion}|${layout}|${effects}|${width}|${flatWidth}|${through}|${reg}`;
       if (next === key) return;
       key = next;
       if (document.body.dataset.btMotion !== motion) document.body.dataset.btMotion = motion;
@@ -127132,7 +127448,7 @@ ${rules.join("\n")}` : rules.join("\n");
     return ids;
   };
   const latestAgentSession = (agentId, list) => agentSessions(agentId).sort((a, b2) => (list.byId[b2]?.updatedAt ?? 0) - (list.byId[a]?.updatedAt ?? 0))[0];
-  const mainView = () => Object.values(ctx.sessions.list.getSnapshot().byId ?? {}).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id;
+  const mainView = () => mainViewIdOf(ctx.sessions.list.getSnapshot()) ?? void 0;
   const ownerOfSession2 = (sessionId) => ownerOfSession(roster.getSnapshot(), sessionId);
   const openingWait = bindOpeningWait(ui, {
     onSlow: () => {
@@ -127353,7 +127669,7 @@ ${rules.join("\n")}` : rules.join("\n");
         archiveAgentSession: async (agentId, sessionId) => {
           await after(call("agent-archive", { agentId, sessionId }));
           const list = ctx.sessions.list.getSnapshot();
-          const main = Object.values(list.byId ?? {}).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id;
+          const main = mainViewIdOf(list) ?? void 0;
           if (main !== sessionId) return;
           const rest = roster.getSnapshot().agentsById[agentId]?.sessions ?? [];
           if (rest.length > 0) actions.openAgent(agentId);
@@ -127374,7 +127690,7 @@ ${rules.join("\n")}` : rules.join("\n");
           const owned = agentSessions(agentId);
           const result = await after(call("remove-agent", { agentId }));
           const list = ctx.sessions.list.getSnapshot();
-          const main = Object.values(list.byId ?? {}).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id;
+          const main = mainViewIdOf(list) ?? void 0;
           if (main !== void 0 && owned.includes(main) && roster.getSnapshot().mainBotId) actions.openSession(roster.getSnapshot().mainBotId);
           return result;
         }
@@ -127997,7 +128313,7 @@ ${rules.join("\n")}` : rules.join("\n");
     let previous;
     const sync2 = () => {
       const list = ctx.sessions.list.getSnapshot();
-      const main = Object.values(list.byId ?? {}).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id;
+      const main = mainViewIdOf(list) ?? void 0;
       const plain = isAgentSessionId(main);
       setPlain(plain);
       if (plain) dropPanels();

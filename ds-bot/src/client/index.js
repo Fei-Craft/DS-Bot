@@ -1,6 +1,7 @@
 import { createElement as h, useLayoutEffect } from 'react'
 import { call } from './api.js'
 import { isHex, inkText, paintCss } from './inks.js'
+import { mainViewIdOf } from './sources.js'
 import { DEFAULT_MASK, SHAPES, markupCache, maskOf } from './characters.js'
 import {
   assembleTeamActions,
@@ -17,7 +18,7 @@ import {
   startComputerBridge,
 } from './team-core/index.js'
 import { themeCss, shellTokens, surfaceColors, registry, registerShape, registerTheme, allThemes, themesOf, layoutOf, effectsOf, widthOf, flatWidthOf } from './themes.js'
-import { appearanceCss, backgroundShown, disposePictureCache, effectiveBackground, onSafeAppearance, pictureUrl, safeAppearance, setPinnedPicture, userCss, watchSafeAppearance } from './appearance.js'
+import { appearanceCss, backgroundShown, disposePictureCache, effectiveBackground, onSafeAppearance, pictureRetryAt, pictureUrl, safeAppearance, setPinnedPicture, userCss, watchSafeAppearance } from './appearance.js'
 import { dshAppearanceCss } from './appearance-dsh.js'
 import { readSkinSurfaceVars, writeSkinSurfaceVars } from './skin.js'
 import { MENTION_ORIGIN, currentPart } from './text.js'
@@ -374,7 +375,7 @@ export function apply(ctx) {
   // The chosen theme lives in the team state so every device shares it; the local
   // copy only avoids a flash of the default theme before the first state pull.
   // The Session the main view holds open, if any.
-  const shownSessionId = () => Object.values(ctx.sessions.list.getSnapshot().byId ?? {}).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id
+  const shownSessionId = () => mainViewIdOf(ctx.sessions.list.getSnapshot()) ?? undefined
   const installTheme = () => {
     const style = installStyles('', 'theme')
     // The appearance, and the user's own stylesheet after every DS Bot sheet.
@@ -384,6 +385,8 @@ export function apply(ctx) {
     let releaseTokens = null
     let activeTheme = null
     const pictureOwner = {}
+    const EMPTY_PREFS = Object.freeze({})
+    let picRev = 0
     // A third-party skin's glass sliders change DSH's background tokens; the surfaces
     // follow them through --bt-skin-*, and nothing is set while the tokens are opaque.
     // DS Bot's own background sets the panes itself (appearance.js); the skin bridge then stays out.
@@ -417,25 +420,60 @@ export function apply(ctx) {
       observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] })
       observer.observe(document.head, { childList: true, subtree: true, characterData: true })
     }
+    let hasRendered = false
+    let prevOpen
+    let prevPrefs
+    let prevChatBackground
+    let prevSafe
+    let prevReg
+    let prevPicRev
+    let prevImage
+    const onPictureLoaded = () => {
+      picRev += 1
+      render()
+    }
+    const resolvePicture = picture => pictureUrl(picture, call, onPictureLoaded)
     const render = () => {
       const snapshot = roster.getSnapshot()
-      const prefs = snapshot.ready ? snapshot.prefs ?? {} : savedPrefs
-      const themes = themesOf(prefs)
-      const id = themes[prefs.theme] ? prefs.theme : 'deepseek'
+      const prefs = snapshot.ready ? snapshot.prefs ?? EMPTY_PREFS : savedPrefs
       // The open chat's own background, over the team's (docs/plans/2026-11-21-appearance.md).
       const open = shownSessionId()
       const chat = open === undefined ? undefined : snapshot.byId?.[open] ?? snapshot.roomsById?.[open]
+      const chatBackground = chat?.background
       const safe = safeAppearance()
-      const shownBackground = effectiveBackground(prefs.appearance, chat?.background, safe)
-      setPinnedPicture(pictureOwner, shownBackground?.kind === 'image' ? shownBackground.image : undefined)
+      const reg = registry.getSnapshot()
+      if (
+        hasRendered
+        && open === prevOpen
+        && prefs === prevPrefs
+        && chatBackground === prevChatBackground
+        && safe === prevSafe
+        && reg === prevReg
+        && picRev === prevPicRev
+      ) {
+        const retryAt = prevImage ? pictureRetryAt(prevImage) : 0
+        if (retryAt === 0 || Date.now() <= retryAt) return
+      }
+      hasRendered = true
+      prevOpen = open
+      prevPrefs = prefs
+      prevChatBackground = chatBackground
+      prevSafe = safe
+      prevReg = reg
+      prevPicRev = picRev
+      const themes = themesOf(prefs)
+      const id = themes[prefs.theme] ? prefs.theme : 'deepseek'
+      const shownBackground = effectiveBackground(prefs.appearance, chatBackground, safe)
+      prevImage = shownBackground?.kind === 'image' ? shownBackground.image : undefined
+      setPinnedPicture(pictureOwner, prevImage)
       const lookCss = [
-        appearanceCss({ appearance: prefs.appearance, theme: themes[id], background: chat?.background, pictureUrl: picture => pictureUrl(picture, call, render), safe, user: false }),
+        appearanceCss({ appearance: prefs.appearance, theme: themes[id], background: chatBackground, pictureUrl: resolvePicture, safe, user: false }),
         dshAppearanceCss({ appearance: prefs.appearance, fonts: false }),
       ].filter(Boolean).join('\n')
       if (look.textContent !== lookCss) look.textContent = lookCss
       const mine = userCss(prefs.appearance, safe)
       if (userSheet.textContent !== mine) userSheet.textContent = mine
-      const through = backgroundShown({ appearance: prefs.appearance, background: chat?.background, pictureUrl: picture => pictureUrl(picture, call, render), safe })
+      const through = backgroundShown({ appearance: prefs.appearance, background: chatBackground, pictureUrl: resolvePicture, safe })
       ownBackground = through
       const accent = isHex(prefs.accent) ? prefs.accent : undefined
       const motion = prefs.motion === 'quiet' || prefs.motion === 'lively' ? prefs.motion : 'normal'
@@ -443,7 +481,7 @@ export function apply(ctx) {
       const effects = effectsOf(prefs)
       const width = widthOf(prefs)
       const flatWidth = flatWidthOf(prefs)
-      const next = `${id}|${JSON.stringify(themes[id])}|${accent ?? ''}|${motion}|${layout}|${effects}|${width}|${flatWidth}|${through}|${registry.getSnapshot()}`
+      const next = `${id}|${JSON.stringify(themes[id])}|${accent ?? ''}|${motion}|${layout}|${effects}|${width}|${flatWidth}|${through}|${reg}`
       if (next === key) return
       key = next
       if (document.body.dataset.btMotion !== motion) document.body.dataset.btMotion = motion
@@ -573,7 +611,7 @@ export function apply(ctx) {
   }
   const latestAgentSession = (agentId, list) => agentSessions(agentId)
     .sort((a, b) => (list.byId[b]?.updatedAt ?? 0) - (list.byId[a]?.updatedAt ?? 0))[0]
-  const mainView = () => Object.values(ctx.sessions.list.getSnapshot().byId ?? {}).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id
+  const mainView = () => mainViewIdOf(ctx.sessions.list.getSnapshot()) ?? undefined
   // A Session the Host made a moment ago is not in the shell's list yet, so the main view
   // would keep showing the chat that was there before — for a Bot the user just opened,
   // that reads as "the new Bot loaded someone else's conversation" (#1196). The asked-for
@@ -819,7 +857,7 @@ export function apply(ctx) {
         archiveAgentSession: async (agentId, sessionId) => {
           await after(call('agent-archive', { agentId, sessionId }))
           const list = ctx.sessions.list.getSnapshot()
-          const main = Object.values(list.byId ?? {}).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id
+          const main = mainViewIdOf(list) ?? undefined
           if (main !== sessionId) return
           const rest = roster.getSnapshot().agentsById[agentId]?.sessions ?? []
           if (rest.length > 0) actions.openAgent(agentId)
@@ -840,7 +878,7 @@ export function apply(ctx) {
           const owned = agentSessions(agentId)
           const result = await after(call('remove-agent', { agentId }))
           const list = ctx.sessions.list.getSnapshot()
-          const main = Object.values(list.byId ?? {}).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id
+          const main = mainViewIdOf(list) ?? undefined
           if (main !== undefined && owned.includes(main) && roster.getSnapshot().mainBotId) actions.openSession(roster.getSnapshot().mainBotId)
           return result
         },
@@ -1485,7 +1523,7 @@ export function apply(ctx) {
     let previous
     const sync = () => {
       const list = ctx.sessions.list.getSnapshot()
-      const main = Object.values(list.byId ?? {}).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id
+      const main = mainViewIdOf(list) ?? undefined
       const plain = isAgentSessionId(main)
       setPlain(plain)
       if (plain) dropPanels()
