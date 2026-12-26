@@ -736,8 +736,8 @@ export function install(rt) {
           }
           if (foundStart && (userInput || resumeInput)) {
             const status = await rt.queryDeliveryStatus(sessionId, { turn }, { signal })
-            if (status.consumed === true && isHostInterrupted(status) && status.interruptedTools?.length === 0) {
-              recoveries.push({ botId: bot.id, sessionId, turn, repeatedRestart: !userInput })
+            if (status.consumed === true && isHostInterrupted(status) && Array.isArray(status.interruptedTools)) {
+              recoveries.push({ botId: bot.id, sessionId, turn, repeatedRestart: !userInput, uncertain: status.interruptedTools.length > 0 })
             }
             break
           }
@@ -821,6 +821,24 @@ export function install(rt) {
       // Approvals this startup cancels, by work: their continuation names what was lost.
       const orphanApprovals = new Map()
       const continuationOf = (workId, sessionId) => continuationFor(orphanApprovalFor(orphanApprovals.get(workId), sessionId))
+      // A tool/call is recorded before approval. After a crash we can't tell which
+      // calls ran. Leave context for the next turn without scheduling a retry.
+      const noteLostApproval = (work, sessionId, turn) => {
+        const records = orphanApprovals.get(work.workId)?.filter(item => item.sessionId === sessionId)
+        const approval = orphanApprovalFor(records, sessionId)
+        if (!approval) return
+        coordDb.receiveMessage({
+          workId: work.workId,
+          kind: 'note',
+          wake: false,
+          dedupKey: `restart-approval:${work.workId}:${sessionId}:${turn}`,
+          payload: {
+            targetSessionId: sessionId,
+            workOnly: true,
+            renderedText: `The pending approval to run ${approval.tool} expired when the host restarted. Tool outcomes are uncertain. Verify what happened before retrying anything and ask again if approval is still needed.`,
+          },
+        })
+      }
       // Cancel orphan open `approval` waits whose in-memory approval no longer exists after
       // a host restart; otherwise their `required=1` wait would permanently deadlock the work.
       try {
@@ -1036,6 +1054,11 @@ export function install(rt) {
             expectedDeliveryKey: work.activeDeliveryKey,
             ...(reconcileResultMeta !== undefined ? { resultMeta: reconcileResultMeta } : {}),
           })
+          if ((work.kind === 'foreground' || (work.kind === 'task' && work.originKind !== 'api'))
+            && result.action === 'needs_verification' && result.work.pauseReason === 'interrupted_tools'
+            && isHostInterrupted(deliveryStatus)) {
+            noteLostApproval(work, sessionId, deliveryStatus.turn)
+          }
           // A direct task turn can have consumed its entire inbox before shutdown.
           // Commit its continuation with the requeue so startup sees a runnable task —
           // unless that interrupted turn was already a restart continuation, in which
@@ -1216,10 +1239,16 @@ export function install(rt) {
       if (disposed || coordDb.isClosed() || rt.readOnly?.() !== undefined) return
       const foreground = await foregroundRecoveries(coordDb)
       if (disposed || coordDb.isClosed() || rt.readOnly?.() !== undefined) return
-      for (const { botId, sessionId, turn, repeatedRestart } of foreground) {
+      for (const { botId, sessionId, turn, repeatedRestart, uncertain } of foreground) {
         if (rt.chatOf(botId) !== sessionId || rt.live?.get(sessionId)?.turn !== undefined
           || (rt.latestTurnOf?.(sessionId) ?? 0) > turn || rt.isSwitchingPart?.(sessionId)) continue
         const work = coordDb.getForegroundWork(botId)
+        if (uncertain) {
+          if (work?.meta?.directTurn?.sessionId === sessionId && work.meta.directTurn.turn === turn) {
+            noteLostApproval(work, sessionId, turn)
+          }
+          continue
+        }
         if (!work || !['idle', 'queued'].includes(work.status)
           || coordDb.listInbox(work.workId, { unreadOnly: true, includeNotes: false, limit: 1 }).length > 0) continue
         if (repeatedRestart) {
