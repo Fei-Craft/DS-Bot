@@ -1518,7 +1518,7 @@ const SessionToolRow = memo(function SessionToolRow({
       'data-bt-slot': '',
       'data-bt-row-key': rowKey || undefined,
       'data-bt-row-session': rowKey && sessionId ? sessionId : undefined,
-      'data-bt-anchor-key': callId ? `call:${callId}` : undefined,
+      'data-bt-anchor-key': callId ? row.key : undefined,
       'data-bt-call-id': callId || undefined,
     }, h(ToolCell, {
       node: {
