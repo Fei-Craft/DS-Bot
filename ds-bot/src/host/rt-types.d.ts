@@ -1685,6 +1685,8 @@ export interface HostRuntime {
   /** @owner src/host/groups.js */
   roomStopGenOf: any
   /** @owner src/host/groups.js */
+  roomStopPrepare: any
+  /** @owner src/host/groups.js */
   roomStopPreview: any
   /** @owner src/host/groups.js */
   roomStopPreviewAsync: any

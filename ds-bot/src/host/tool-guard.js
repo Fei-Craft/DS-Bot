@@ -192,6 +192,16 @@ const impactOf = async (rt, tool, args, exec) => {
     // yields an empty list, which is honest — this gate cannot see what it cannot find.
     const sessionId = exec?.agent?.id
     const self = sessionId === undefined ? undefined : rt.selfOf?.(sessionId)
+    // Prefetch only a cold room Session's inbox. Every state read below happens after
+    // this await, synchronously in one tick, so the goal, what is running and the
+    // preview all describe the same moment.
+    const initial = resolveCallRoom(rt, sessionId, self, args)
+    let cold
+    if (initial.room !== undefined && initial.error === undefined && typeof rt.roomStopPrepare === 'function') {
+      const insideInitial = sessionId !== undefined
+        && (rt.groupOwners?.get?.(sessionId)?.roomId === initial.room.id || rt.taskOwners?.get?.(sessionId)?.roomId === initial.room.id)
+      cold = await rt.roomStopPrepare(initial.room.id, insideInitial ? { keepBotId: self } : {})
+    }
     const { room } = resolveCallRoom(rt, sessionId, self, args)
     // A caller inside the room survives its own stop (`stopOtherRoomWork`), so it is not
     // something the list may claim will be lost.
@@ -225,9 +235,7 @@ const impactOf = async (rt, tool, args, exec) => {
       // What stop really cancels, read from the same sources the stop paths read. A
       // queued room work, a pending post, a background job or an approval is not a
       // live turn, so the two views above do not see them.
-      const preview = rt.roomStopPreviewAsync !== undefined
-        ? await rt.roomStopPreviewAsync(room.id, insideRoom ? { keepBotId: self } : {})
-        : rt.roomStopPreview?.(room.id, insideRoom ? { keepBotId: self } : {})
+      const preview = rt.roomStopPreview?.(room.id, insideRoom ? { keepBotId: self, cold } : { cold })
       if (preview !== undefined) {
         // The cold room's Session inbox could not be read: say so and bind the status,
         // so an unreadable inbox never lets the receipt call the room empty.
@@ -244,7 +252,22 @@ const impactOf = async (rt, tool, args, exec) => {
         }
         const workRef = new Map(preview.works.map(work => [work.workId, work.workRef]))
         for (const work of preview.works) addFact(`work:${work.workId}`)
+        // A member's identity, not only its Bot id: a new turn, a new subagent or a
+        // replay turn on the same Bot changes what a stop takes away and must void the
+        // receipt, while a note advancing inside the same turn does not.
+        const addMemberIdentity = (member) => {
+          const sid = member.sessionId
+          if (typeof sid === 'string' && sid !== '') {
+            addFact(`session:${sid}`)
+            if (Number.isInteger(member.turn)) addFact(`turn:${sid}:${member.turn}`)
+            if (Number.isFinite(member.since)) addFact(`turnsince:${sid}:${member.since}`)
+            if (member.effortReplayTurn !== undefined) addFact(`replay:${sid}:${member.effortReplayTurn}`)
+          }
+          for (const childId of member.childIds ?? []) addFact(`subagent:${childId}`)
+        }
+        const previewMemberIds = new Set(preview.members.map(member => member.botId))
         for (const member of preview.members) {
+          addMemberIdentity(member)
           const name = rt.botOf?.(member.botId)?.name ?? member.botId
           const alreadyShown = shown.has(member.botId)
           let memberNamed = alreadyShown
@@ -299,6 +322,18 @@ const impactOf = async (rt, tool, args, exec) => {
           // still be named, or the stop would read as "nothing is running".
           if (!memberNamed) lines.push(`stops ${name}'s in-flight work`)
         }
+        // A Bot shown by a live view but not by a member scope (race): bind the identity
+        // the view could name, if the room record resolves its session.
+        for (const botId of shown) {
+          if (previewMemberIds.has(botId)) continue
+          const sid = room.sessions?.[botId]
+          if (typeof sid !== 'string' || sid === '') continue
+          addFact(`session:${sid}`)
+          const liveEntry = rt.live?.get?.(sid)
+          if (liveEntry !== undefined && Number.isInteger(liveEntry.turn)) addFact(`turn:${sid}:${liveEntry.turn}`)
+          if (liveEntry !== undefined && Number.isFinite(liveEntry.since)) addFact(`turnsince:${sid}:${liveEntry.since}`)
+          for (const childId of rt.descendantSubagentIds?.(sid) ?? []) addFact(`subagent:${childId}`)
+        }
         for (const relay of preview.goalRelays ?? []) addFact(`goalrelay:${relay.key}`)
         if ((preview.goalRelays ?? []).length > 0) {
           const names = [...new Set(preview.goalRelays.map(relay => rt.botOf?.(relay.botId)?.name ?? relay.botId).filter(Boolean))]
@@ -321,6 +356,10 @@ const impactOf = async (rt, tool, args, exec) => {
         for (const invite of preview.invites) addFact(`invite:${invite}`)
         if (preview.invites.length > 0) {
           lines.push(`ends ${preview.invites.length} external invite${preview.invites.length === 1 ? '' : 's'} in the group`)
+        }
+        if (preview.invitesUnknown === true) {
+          addFact('invites:unknown')
+          lines.push('could not list every external invite that may be ended')
         }
         for (const seq of preview.dispatchSeqs) addFact(`dispatch:${seq}`)
         if (preview.dispatchSeqs.length > 0) {
@@ -372,10 +411,9 @@ const impactOf = async (rt, tool, args, exec) => {
       // the goal. The delete preview reads that surface from the same sources.
       const del = rt.roomDeletePreview?.(room.id)
       if (del === undefined) {
+        addFact('deletepreview:unknown')
+        lines.push('cannot read what deleting this group would remove; the deletion may end more than shown')
         for (const id of [...(room.members ?? [])].sort()) addFact(`member:${id}`)
-        const works = rt.roomStopPreview?.(room.id)?.works ?? []
-        for (const work of works) addFact(`work:${work.workId}`)
-        if (works.length > 0) lines.push(`ends ${works.length} active room work${works.length === 1 ? '' : 's'}`)
       } else {
         addFact(del.goal === null ? 'goal:none' : `goal:${del.goal}`)
         for (const id of del.members) addFact(`member:${id}`)
@@ -392,6 +430,18 @@ const impactOf = async (rt, tool, args, exec) => {
         for (const id of del.inviteIds) addFact(`invite:${id}`)
         if (del.inviteIds.length > 0) lines.push(`ends ${del.inviteIds.length} external invite${del.inviteIds.length === 1 ? '' : 's'}`)
         if (del.goal !== null) lines.push(`ends goal "${del.goalTitle ?? ''}"`)
+        if (del.worksUnknown === true) {
+          addFact('works:unknown')
+          lines.push('may also end coordination work it could not list')
+        }
+        if (del.invitesUnknown === true) {
+          addFact('invites:unknown')
+          lines.push('may also end external invites it could not list')
+        }
+        if (del.queuedUnknown === true) {
+          addFact('posts:unknown')
+          lines.push('may also drop queued posts it could not list')
+        }
       }
     } else {
       lines.push(`deletes the group chat ${args?.group ?? ''}`.trim())
@@ -646,6 +696,16 @@ export const guardTool = (rt, def) => {
         return blocked
       }
       const { lines, facts } = await impactOf(rt, def.name, args, exec)
+      // The impact list awaited a cold Session's inbox; re-check the tool's own
+      // preconditions now, in the same tick as the measurement, before issuing or
+      // accepting a receipt. A refusal spends the receipt (already deleted above) and
+      // behaves exactly like the tool's own refusal.
+      const reblocked = precheckOf(rt, def.name, args, exec)
+      if (reblocked !== undefined) {
+        markGateSkipped(rt, exec?.callId)
+        if (typeof reblocked === 'object' && reblocked.throw !== undefined) throw new Error(reblocked.throw)
+        return reblocked
+      }
       // The snapshot hashes the stable facts, not the display lines: who would be
       // stopped, which tool would do it, and what it is aimed at. Display detail that
       // moves while the caller reads (a member's current step) is shown above and

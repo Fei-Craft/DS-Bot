@@ -1909,22 +1909,36 @@ export function install(rt) {
     let works = []
     let descendants = []
     let inviteIds = []
-    try {
-      const db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
-      if (db && !db.isClosed?.()) {
+    let worksUnknown = false
+    let invitesUnknown = false
+    let queuedUnknown = false
+    const db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+    if (db && !db.isClosed?.()) {
+      let roots = []
+      try {
         const ids = new Set()
         for (const work of db.listWorks({ roomId: room.id, activeOnly: true, limit: 1000 })) ids.add(work.workId)
         for (const call of db.listCalls({ status: 'open', limit: 1000 })) {
           if (call.roomId === room.id) ids.add(call.childWorkId)
         }
-        const roots = [...ids].filter(id => typeof id === 'string' && id !== '')
-        descendants = db.openDescendants?.(roots) ?? []
-        works = [...new Set([...roots, ...descendants.map(work => work.workId)])].sort()
+        roots = [...ids].filter(id => typeof id === 'string' && id !== '')
+      } catch { worksUnknown = true }
+      if (!worksUnknown && roots.length > 0) {
+        if (typeof db.openDescendants !== 'function') worksUnknown = true
+        else {
+          try { descendants = db.openDescendants(roots) ?? [] } catch { worksUnknown = true }
+        }
+      }
+      works = [...new Set([...roots, ...descendants.map(work => work.workId)])].sort()
+      try {
         for (const invite of db.listExternalGroupInvites?.(room.id, { active: true, limit: 1000 }) ?? []) {
           inviteIds.push(invite.workId ?? `invite:${room.id}:${invite.postSeq}:${invite.botId}`)
         }
-      }
-    } catch { /* an unreadable coordination db means the preview cannot list it */ }
+      } catch { invitesUnknown = true }
+    }
+    try {
+      for (const id of rt.roomInviteExchangeIds?.(room.id) ?? []) inviteIds.push(id)
+    } catch { invitesUnknown = true }
     const workSessionIds = new Set()
     const workTurns = new Set()
     for (const work of descendants) {
@@ -1932,7 +1946,6 @@ export function install(rt) {
       workSessionIds.add(work.sessionId)
       if (Number.isInteger(work.activeTurn)) workTurns.add(`${work.sessionId}:${work.activeTurn}`)
     }
-    for (const id of rt.roomInviteExchangeIds?.(room.id) ?? []) inviteIds.push(id)
     const secretRequestIds = []
     for (const requests of Object.values(state.secretRequests ?? {})) {
       if (!Array.isArray(requests)) continue
@@ -1942,6 +1955,10 @@ export function install(rt) {
         if (typeof request.id === 'string' && request.id !== '') secretRequestIds.push(request.id)
       }
     }
+    let queuedPostKeys = []
+    try {
+      queuedPostKeys = rt.roomQueuedPostKeys?.(room.id) ?? []
+    } catch { queuedUnknown = true }
     return {
       roomId: room.id,
       roomName: room.name,
@@ -1952,9 +1969,12 @@ export function install(rt) {
       works,
       workSessionIds: [...workSessionIds].sort(),
       workTurns: [...workTurns].sort(),
-      queuedPostKeys: rt.roomQueuedPostKeys?.(room.id) ?? [],
+      queuedPostKeys,
       inviteIds: [...new Set(inviteIds)].sort(),
       secretRequestIds: [...new Set(secretRequestIds)].sort(),
+      worksUnknown,
+      invitesUnknown,
+      queuedUnknown,
     }
   }
 
