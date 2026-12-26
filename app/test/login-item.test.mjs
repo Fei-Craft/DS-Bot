@@ -11,6 +11,7 @@ import {
   LINUX_DESKTOP_FILE,
   linuxAutostartFile,
   LOGIN_ITEM_PREFS_FILE,
+  parseDesktopExecArgv0,
   readLoginItemPrefs,
   resolveExecutablePath,
   writeLoginItemPrefs,
@@ -617,6 +618,72 @@ test('Linux .desktop formatting escapes control chars, emits TryExec, preserves 
       homeDir: join(dir, 'home'),
     })
     assert.deepEqual(manager.get(), { enabled: true, supported: true, reason: null })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('parseDesktopExecArgv0 unescapes FreeDesktop Exec= values and preserves user-added arguments', () => {
+  const dir = makeTempDir()
+  try {
+    // Round-trip every special-character case produced by formatDesktopExec().
+    const roundTripPaths = [
+      '/usr/bin/dsbot',
+      '/opt/100%/dsbot',
+      '/opt/DS Bot 100%/dsbot',
+      '/opt/a$b/dsbot',
+      '/opt/a"b/dsbot',
+      '/opt/a`b/dsbot',
+      '/opt/a\\b/dsbot',
+      '/opt/a\\\\b/DS Bot.AppImage',
+      '/opt/a\nb\rc\td/dsbot',
+      '/opt/dsbot ',
+    ]
+    for (const path of roundTripPaths) {
+      assert.equal(parseDesktopExecArgv0(formatDesktopExec(path)), path)
+    }
+
+    // Equivalent quoting, keyfile \s escapes, and trailing arguments all resolve to argv[0].
+    assert.equal(parseDesktopExecArgv0('"/opt/dsbot"'), '/opt/dsbot')
+    assert.equal(parseDesktopExecArgv0('/opt/dsbot --minimized %U'), '/opt/dsbot')
+    assert.equal(parseDesktopExecArgv0('"/opt/DS\\sBot/dsbot" --minimized'), '/opt/DS Bot/dsbot')
+
+    // Missing, empty, or malformed Exec= values return null.
+    assert.equal(parseDesktopExecArgv0(undefined), null)
+    assert.equal(parseDesktopExecArgv0(''), null)
+    assert.equal(parseDesktopExecArgv0('   '), null)
+    assert.equal(parseDesktopExecArgv0('"/opt/unterminated'), null)
+    assert.equal(parseDesktopExecArgv0('"/opt/dsbot"extra'), null)
+
+    // User-edited dsbot.desktop with equivalent quoting and extra args is recognized as enabled-current
+    // and not overwritten by reconcile().
+    const prefsFile = join(dir, LOGIN_ITEM_PREFS_FILE)
+    const xdgHome = join(dir, 'xdg-argv0')
+    const desktopPath = join(xdgHome, 'autostart', LINUX_DESKTOP_FILE)
+    const execPath = '/opt/dsbot'
+    writeLoginItemPrefs(prefsFile, true, execPath)
+    mkdirSync(join(xdgHome, 'autostart'), { recursive: true })
+    const customArgsEntry = [
+      '[Desktop Entry]',
+      'Type=Application',
+      'Name=DS Bot',
+      'Exec="/opt/dsbot" --minimized %U',
+      'X-GNOME-Autostart-enabled=true',
+      '',
+    ].join('\n')
+    writeFileSync(desktopPath, customArgsEntry)
+
+    const manager = createLoginItemManager({
+      app: makeFakeApp({ packaged: true }),
+      prefsFile,
+      platform: 'linux',
+      execPath,
+      env: { XDG_CONFIG_HOME: xdgHome },
+      homeDir: join(dir, 'home'),
+    })
+    assert.deepEqual(manager.get(), { enabled: true, supported: true, reason: null })
+    assert.deepEqual(manager.reconcile(), { enabled: true, supported: true, reason: null })
+    assert.equal(readFileSync(desktopPath, 'utf8'), customArgsEntry)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

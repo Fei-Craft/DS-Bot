@@ -136,6 +136,65 @@ function parseLinuxDesktopEntry(content) {
   return fields
 }
 
+function unescapeDesktopString(raw) {
+  let out = ''
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]
+    if (ch === '\\' && i + 1 < raw.length) {
+      const next = raw[++i]
+      if (next === 's') out += ' '
+      else if (next === 'n') out += '\n'
+      else if (next === 't') out += '\t'
+      else if (next === 'r') out += '\r'
+      else if (next === '\\') out += '\\'
+      else out += `\\${next}`
+    } else {
+      out += ch
+    }
+  }
+  return out
+}
+
+/**
+ * Extract the executable path (argv[0]) from a Linux XDG .desktop Exec= value,
+ * applying FreeDesktop keyfile string unescaping, Exec quoting, and '%%' unescaping.
+ */
+export function parseDesktopExecArgv0(rawExec) {
+  if (typeof rawExec !== 'string') return null
+  const unescaped = unescapeDesktopString(rawExec)
+  let i = 0
+  while (i < unescaped.length && (unescaped[i] === ' ' || unescaped[i] === '\t')) i++
+  if (i >= unescaped.length) return null
+
+  if (unescaped[i] === '"') {
+    i++
+    let token = ''
+    while (i < unescaped.length) {
+      const ch = unescaped[i]
+      if (ch === '"') {
+        i++
+        if (i < unescaped.length && unescaped[i] !== ' ' && unescaped[i] !== '\t') return null
+        return token.replace(/%%/gu, '%')
+      }
+      if (ch === '\\') {
+        if (i + 1 >= unescaped.length) return null
+        const next = unescaped[++i]
+        token += next === '"' || next === '`' || next === '$' || next === '\\' ? next : `\\${next}`
+      } else {
+        token += ch
+      }
+      i++
+    }
+    return null
+  }
+
+  let token = ''
+  while (i < unescaped.length && unescaped[i] !== ' ' && unescaped[i] !== '\t') {
+    token += unescaped[i++]
+  }
+  return token === '' ? null : token.replace(/%%/gu, '%')
+}
+
 function hasLinuxDesktopDisableFlag(fields) {
   return fields.Hidden === 'true' || fields['X-GNOME-Autostart-enabled'] === 'false'
 }
@@ -151,7 +210,7 @@ function readLinuxDesktopEntryState(file, expectedExecPath = null) {
   const fields = parseLinuxDesktopEntry(content)
   if (hasLinuxDesktopDisableFlag(fields)) return { status: 'disabled' }
   if (typeof expectedExecPath === 'string' && expectedExecPath !== '') {
-    if (fields.Exec !== formatDesktopExec(expectedExecPath)) {
+    if (parseDesktopExecArgv0(fields.Exec) !== expectedExecPath) {
       return { status: 'enabled-stale' }
     }
   }
