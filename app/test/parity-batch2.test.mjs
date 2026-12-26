@@ -613,6 +613,96 @@ test('projects and renders max-tokens, aborted, and llm/retry* countdown and rec
   }
 })
 
+test('treats ds-bot/steer turn/end as a handoff instead of Stopped or aborted while preserving manual stops and pending steer phase (#4623)', () => {
+  const steerMsg = {
+    id: 'm-steer',
+    source: { kind: 'user', rpcId: 'rpc-steer' },
+    content: [{ type: 'text', text: 'add this link' }],
+  }
+  const makeLog = (includeTools = false) => ({
+    header: { cwd: '/repo' },
+    events: [
+      { seq: 1, time: 1000, type: 'turn/start', data: { turn: 1 } },
+      { seq: 2, time: 1005, type: 'step/start', data: { turn: 1, step: 1 } },
+      ...(includeTools
+        ? [
+            { seq: 3, time: 1010, type: 'tool/call', data: { turn: 1, step: 1, callId: 'c1', name: 'bash', arguments: { command: 'echo hi' } } },
+            { seq: 4, time: 1015, type: 'tool/result', data: { turn: 1, step: 1, isError: false, message: { toolCallId: 'c1', toolName: 'bash', content: [{ type: 'text', text: 'hi' }] } } },
+            { seq: 5, time: 1020, type: 'agent/inbox/spliced', data: { target: 'next-step', start: 0, removedCount: 0, inserted: [steerMsg] } },
+            { seq: 6, time: 1021, type: 'agent/inbox/spliced', data: { target: 'next-step', start: 0, removedCount: 1, inserted: [], outcome: 'canceled' } },
+            { seq: 7, time: 1022, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 0, inserted: [steerMsg] } },
+            { seq: 8, time: 1030, type: 'turn/end', data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'hook', reason: 'ds-bot/steer' } } } },
+            { seq: 9, time: 2000, type: 'turn/start', data: { turn: 2 } },
+            { seq: 10, time: 2005, type: 'step/start', data: { turn: 2, step: 1 } },
+            { seq: 11, time: 2010, type: 'tool/call', data: { turn: 2, step: 1, callId: 'c2', name: 'bash', arguments: { command: 'echo stop' } } },
+            { seq: 12, time: 2015, type: 'tool/result', data: { turn: 2, step: 1, isError: false, message: { toolCallId: 'c2', toolName: 'bash', content: [{ type: 'text', text: 'stop' }] } } },
+            { seq: 13, time: 2020, type: 'turn/end', data: { turn: 2, reason: { kind: 'aborted', reason: { kind: 'user' } } } },
+            { seq: 14, time: 3000, type: 'turn/start', data: { turn: 3 } },
+            { seq: 15, time: 3020, type: 'turn/end', data: { turn: 3, reason: { kind: 'aborted', reason: { kind: 'hook', reason: 'other/hook' } } } },
+            { seq: 16, time: 4000, type: 'turn/start', data: { turn: 4 } },
+            { seq: 17, time: 4020, type: 'turn/end', data: { turn: 4, reason: { kind: 'max-tokens' } } },
+          ]
+        : [
+            { seq: 3, time: 1010, type: 'assistant/message', data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'reasoning', text: 'thinking...' }] } } },
+            { seq: 4, time: 1020, type: 'agent/inbox/spliced', data: { target: 'next-step', start: 0, removedCount: 0, inserted: [steerMsg] } },
+            { seq: 5, time: 1021, type: 'agent/inbox/spliced', data: { target: 'next-step', start: 0, removedCount: 1, inserted: [], outcome: 'canceled' } },
+            { seq: 6, time: 1022, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 0, inserted: [steerMsg] } },
+            { seq: 7, time: 1030, type: 'turn/end', data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'hook', reason: 'ds-bot/steer' } } } },
+            { seq: 8, time: 2000, type: 'turn/start', data: { turn: 2 } },
+            { seq: 9, time: 2020, type: 'turn/end', data: { turn: 2, reason: { kind: 'aborted', reason: { kind: 'user' } } } },
+            { seq: 10, time: 3000, type: 'turn/start', data: { turn: 3 } },
+            { seq: 11, time: 3020, type: 'turn/end', data: { turn: 3, reason: { kind: 'aborted', reason: { kind: 'hook', reason: 'other/hook' } } } },
+            { seq: 12, time: 4000, type: 'turn/start', data: { turn: 4 } },
+            { seq: 13, time: 4020, type: 'turn/end', data: { turn: 4, reason: { kind: 'max-tokens' } } },
+          ]),
+    ],
+    writing: null,
+  })
+
+  // 1:1 Bot mode: no Stopped status row and no turn-tail.aborted for ds-bot/steer.
+  const botLog = makeLog(false)
+  const botParts = buildSessionRowParts(botLog, { sessionId: 'dm-1', classic: false })
+  const botStatus = botParts.committed.filter(r => r.kind === 'turn-status')
+  assert.deepEqual(plain(botStatus.map(r => [r.turn, r.statusKind])), [[2, 'aborted'], [3, 'aborted'], [4, 'max-tokens']])
+  const botTail1 = botParts.committed.find(r => r.kind === 'turn-tail' && r.turn === 1)
+  const botTail2 = botParts.committed.find(r => r.kind === 'turn-tail' && r.turn === 2)
+  const botTail3 = botParts.committed.find(r => r.kind === 'turn-tail' && r.turn === 3)
+  assert.equal(botTail1?.turnInfo?.aborted, undefined, 'ds-bot/steer turn-tail must not be marked aborted')
+  assert.equal(botTail2?.turnInfo?.aborted, true, 'manual Stop must keep aborted: true')
+  assert.equal(botTail3?.turnInfo?.aborted, true, 'other hook aborts must keep aborted: true')
+
+  // Pending steerCut message stays pinned across the ds-bot/steer turn/end (phase 0 -> 1).
+  const pending = buildSessionRowParts({ ...botLog, events: botLog.events.slice(0, 7) }, { sessionId: 'dm-1', classic: false }).pendingInbox
+  assert.equal(pending.length, 1, 'pending steerCut message must survive ds-bot/steer turn/end')
+  assert.equal(pending[0].inboxId, 'm-steer')
+  assert.equal(pending[0].pendingClaimed, true)
+
+  // Classic mode DOM: turn 1 TurnProcessBar stays collapsed as Completed; turn 2 stays Stopped & errored.
+  const classicLog = makeLog(true)
+  const view = mountDom(h(SessionTranscript, {
+    log: classicLog,
+    sessionId: 'c-steer',
+    roster: { bots: [], byId: {}, rooms: [], roomsById: {}, prefs: {} },
+    actions: {},
+    classic: true,
+  }))
+  try {
+    const proc1 = view.host.querySelector('[data-turn-process="1"]')
+    const proc2 = view.host.querySelector('[data-turn-process="2"]')
+    assert.ok(proc1, 'Classic turn 1 TurnProcessBar rendered')
+    assert.equal(proc1.getAttribute('data-errored'), null, 'ds-bot/steer turn must not mark TurnProcessBar errored')
+    assert.equal(proc1.getAttribute('data-open'), null, 'ds-bot/steer turn must not auto-open TurnProcessBar')
+    assert.notEqual(proc1.querySelector('.dsb-turn-proc-label')?.textContent, 'Stopped')
+    assert.ok(proc2, 'Classic turn 2 TurnProcessBar rendered')
+    assert.equal(proc2.getAttribute('data-errored'), '', 'manual Stop turn must stay marked errored')
+    assert.equal(proc2.querySelector('.dsb-turn-proc-label')?.textContent, 'Stopped')
+    const stoppedBadges = Array.from(view.host.querySelectorAll('[data-turn-status="aborted"]'))
+    assert.equal(stoppedBadges.length, 2, 'only turns 2 and 3 render Stopped badges')
+  } finally {
+    view.unmount()
+  }
+})
+
 // ---------------------------------------------------------------------------
 // 5. Markdown footnotes / #anchor / mailto:, CodeBlock Word Wrap, Focusable Table, Inline Code URLs
 
