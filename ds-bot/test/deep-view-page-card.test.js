@@ -53,5 +53,12 @@ test('wording only the engine has follows the script the reader chose', () => {
     assert.equal(engineT('options'), '选项')
     active = 'fr'
     assert.equal(engineT('options'), uiEn.options)
-  } finally { off() }
+    // Without a language from the host, the page's own decides.
+    active = ''
+    globalThis.document = { documentElement: { lang: 'zh-CN' } }
+    assert.equal(engineT('options'), '选项')
+  } finally {
+    delete globalThis.document
+    off()
+  }
 })

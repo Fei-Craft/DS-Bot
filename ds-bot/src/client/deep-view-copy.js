@@ -9,7 +9,8 @@ export const engineT = (key, params) => {
     const translated = t(en, params)
     if (translated !== english(en, params)) return translated
   }
-  const zh = /^zh\b/i.test(language()) ? uiZh[key] : undefined
+  const active = language() || globalThis.document?.documentElement?.lang
+  const zh = /^zh\b/i.test(active) ? uiZh[key] : undefined
   return english(zh === undefined ? en ?? key : inReaderScript(zh), params)
 }
 
