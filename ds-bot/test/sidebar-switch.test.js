@@ -1085,11 +1085,13 @@ async function edgeDrag({ start, reduced = false }, run) {
   const column = document.querySelector('.bt-leftcol')
   const grip = column.querySelector('.bt-leftcol-grip')
   const center = document.querySelector('.x_centerCol')
-  const frame = { viewport: 1280, sidebarWidth: start.width, collapsedWidth: 0, collapsed: false }
+  const refs = []
+  const states = []
+  let frame = { viewport: 1280, sidebarWidth: start.width, collapsedWidth: 0, collapsed: false }
   const stored = { pref: start.pref }
   const roster = { bots: [], rooms: [], agents: [], byId: {}, ready: true }
   const actions = {
-    setPanelYield() {}, setLeftDrawer() {}, toggleSidebar() {}, toggleLeftHidden() {},
+    setPanelYield() {}, setLeftDrawer(value) { stored.drawer = value }, toggleSidebar() {}, toggleLeftHidden() {},
     setSidebarWidth: (width) => { frame.sidebarWidth = width },
     setSidebarPref: (pref) => { stored.pref = pref },
   }
@@ -1105,7 +1107,16 @@ async function edgeDrag({ start, reduced = false }, run) {
       if (!node || typeof node !== 'object') return undefined
       return node.type?.name === 'LeftColumn' ? node : find(node.props?.children)
     }
-    return find(render()).props
+    renderStates = states
+    stateIndex = 0
+    renderRefs = refs
+    refIndex = 0
+    try {
+      return find(render()).props
+    } finally {
+      renderStates = undefined
+      renderRefs = undefined
+    }
   }
   const globals = { document, performance, setTimeout, clearTimeout, requestAnimationFrame: next => setTimeout(next, 0), cancelAnimationFrame: clearTimeout, CSS: { escape: value => value } }
   Object.assign(sandbox, globals)
@@ -1114,7 +1125,17 @@ async function edgeDrag({ start, reduced = false }, run) {
   const pointer = (type, clientX) => grip.dispatchEvent(new dom.window.MouseEvent(type, { clientX }))
   try {
     return await run({
-      column, center, leftColumn,
+      column, center, leftColumn, stored,
+      resize: width => {
+        frame = { ...frame, viewport: width }
+        layoutEffects = []
+        try {
+          leftColumn().columnRef.current = column
+          layoutEffects.forEach(effect => effect())
+        } finally {
+          layoutEffects = undefined
+        }
+      },
       press: () => leftColumn().onGrip({ button: 0, pointerId: 1, currentTarget: grip, preventDefault() {} }),
       move: clientX => pointer('pointermove', clientX),
       release: clientX => pointer('pointerup', clientX),
@@ -1126,6 +1147,26 @@ async function edgeDrag({ start, reduced = false }, run) {
     delete viewport.matchMedia
   }
 }
+
+test('a drag lands in the drawer if the preview takes the docking space before release', async () => {
+  await edgeDrag({ start: { pref: 'open', width: 350 }, reduced: true }, async ({ press, move, resize, release, stored, leftColumn, center }) => {
+    press()
+    move(320)
+    resize(500)
+    assert.equal(leftColumn().mode, 'drawer')
+    assert.equal(leftColumn().width, 320)
+    assert.equal(center.style.getPropertyValue('--bt-chat-left'), '88px')
+    resize(720)
+    assert.equal(center.style.getPropertyValue('--bt-chat-left'), '300px')
+    resize(1280)
+    assert.equal(center.style.getPropertyValue('--bt-chat-left'), '320px')
+    assert.equal(leftColumn().mode, 'open')
+    assert.equal(leftColumn().width, 320)
+    resize(500)
+    release(320)
+    assert.equal(stored.drawer, true)
+  })
+})
 
 // After the drag ends the column's own width must be the one the sidebar renders for the
 // state it stored, or the edge sits at the CSS fallback (57px on the rail).
@@ -1393,6 +1434,51 @@ test('advanced Darwin applies the Bot rail margin to its conversation surface', 
       chatRoom.setLeft(null)
       stop()
     }
+  })
+})
+
+test('installFrameWatch reserves the live width of a docked preview and releases it on close', async () => {
+  await withDom('<main><aside data-rightbar-col></aside></main>', async ({ document, getComputedStyle }) => {
+    sandbox.getComputedStyle = getComputedStyle
+    viewport.innerWidth = 865
+    const right = document.querySelector('aside')
+    const shell = right.parentElement
+    let width = 389
+    right.getBoundingClientRect = () => ({ width })
+    let notify
+    const observed = new Set()
+    sandbox.ResizeObserver = class {
+      constructor(callback) { notify = callback }
+      observe(column) { observed.add(column) }
+      disconnect() {}
+    }
+    const frame = createSource({ sidebarWidth: 280 })
+    const stop = installFrameWatch(frame)
+    const settle = () => new Promise(resolve => setTimeout(resolve, 30))
+    try {
+      assert.equal(frame.getSnapshot().viewport, 476)
+      assert.ok(observed.has(right))
+      width = 409
+      notify()
+      await settle()
+      assert.equal(frame.getSnapshot().viewport, 456)
+      for (const attr of ['data-rightbar-fullscreen', 'data-rightbar-collapsed']) {
+        for (const value of ['', 'true', 'false']) {
+          shell.setAttribute(attr, value)
+          await settle()
+          assert.equal(frame.getSnapshot().viewport, value === 'false' ? 456 : 865, attr + '=' + value)
+        }
+        shell.removeAttribute(attr)
+      }
+      await settle()
+      assert.equal(frame.getSnapshot().viewport, 456)
+      for (const position of ['absolute', 'fixed', 'static']) {
+        right.style.position = position
+        notify()
+        await settle()
+        assert.equal(frame.getSnapshot().viewport, position === 'static' ? 456 : 865)
+      }
+    } finally { stop(); delete sandbox.ResizeObserver; delete sandbox.getComputedStyle }
   })
 })
 

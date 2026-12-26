@@ -87796,8 +87796,10 @@ function TeamSidebar(props) {
     drawer: leftDrawer,
     panel: details ? { view, yielded: panelYield } : null
   });
-  const [drag, setDrag] = (0, import_react75.useState)(null);
-  const mode = layout.left === "hidden" ? "hidden" : drag?.left ?? layout.left;
+  const dragX = (0, import_react75.useRef)(0);
+  const [dragSide, setDragSide] = (0, import_react75.useState)(null);
+  const drag = dragSide === null || layout.left === "hidden" ? null : dragColumn(dragX.current, frameSnap.viewport);
+  const mode = drag?.left ?? layout.left;
   const leftColRef = (0, import_react75.useRef)(null);
   const [heldMode, setHeldMode] = (0, import_react75.useState)(mode === "hidden" ? null : mode);
   const shown = mode !== "hidden" ? mode : heldMode ?? "hidden";
@@ -88026,8 +88028,8 @@ function TeamSidebar(props) {
   const activeDrag = (0, import_react75.useRef)(null);
   const roomOwner = (0, import_react75.useRef)(null);
   if (roomOwner.current === null) roomOwner.current = {};
-  const dragRef = (0, import_react75.useRef)(drag);
-  dragRef.current = drag;
+  const viewportRef = (0, import_react75.useRef)(frameSnap.viewport);
+  viewportRef.current = frameSnap.viewport;
   const collapsedWidthRef = (0, import_react75.useRef)(collapsedWidth);
   collapsedWidthRef.current = collapsedWidth;
   const modeRef = (0, import_react75.useRef)(mode);
@@ -88168,6 +88170,7 @@ function TeamSidebar(props) {
       chatRoom.setLeftInset(mode === "hidden" ? 0 : pushed, roomOwner.current);
     }
     if (activeDrag.current !== null) {
+      if (drag && !activeDrag.current.settling) activeDrag.current.reflow(drag);
       state.springs.seed({ slide: targetSlide, margin: targetMargin, pane: pushed });
       state.docked = docked;
       state.collapsedWidth = collapsedWidth;
@@ -88311,11 +88314,12 @@ function TeamSidebar(props) {
     };
     const track = (x) => {
       const prev = last;
-      last = dragColumn(x, window.innerWidth);
+      dragX.current = x;
+      last = dragColumn(x, viewportRef.current);
       if (last.left !== liveLeft) {
         liveLeft = last.left;
         if (!reducedMotion()) springOn();
-        setDrag(last);
+        setDragSide(last.left);
       } else if (springUntil > 0 && prev !== null && last.left !== "rail" && last.width !== prev.width) {
         springOff();
       }
@@ -88327,12 +88331,17 @@ function TeamSidebar(props) {
       settling: false,
       landedMode: null,
       landedPushed: null,
+      reflow(at3) {
+        last = at3;
+        liveLeft = at3.left;
+        write(at3);
+      },
       cancel(commitLanded) {
         if (!done) {
           done = true;
           grip.removeEventListener("pointermove", onMove);
           for (const name of ends) grip.removeEventListener(name, onEnd);
-          if (dragRef.current !== null) setDrag(null);
+          setDragSide(null);
         }
         if (settleTimer.current) {
           clearTimeout(settleTimer.current);
@@ -88358,13 +88367,15 @@ function TeamSidebar(props) {
       }
     };
     activeDrag.current = dragState;
+    dragX.current = ourWidth;
+    setDragSide(mode);
     const onEnd = (end) => {
       if (done) return;
       done = true;
       if (end.type === "pointerup") track(end.clientX);
       grip.removeEventListener("pointermove", onMove);
       for (const name of ends) grip.removeEventListener(name, onEnd);
-      setDrag(null);
+      setDragSide(null);
       if (last === null || !chatRoom.isLeftOwner(roomOwner.current)) {
         dragState.cancel(false);
         return;
@@ -116638,6 +116649,38 @@ var SETTINGS_SHELL_CSS = `
 .bt-release-line.bt-release-done{border-top-style:solid;color:var(--bt-green);opacity:1}
 `;
 
+// src/client/right-panel.js
+var RIGHTBAR_ATTRIBUTES = ["data-rightbar-collapsed", "data-rightbar-fullscreen"];
+var FULLSCREEN = '[data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"])';
+var COLLAPSED = '[data-rightbar-collapsed]:not([data-rightbar-collapsed="false"])';
+var RIGHTBAR_WITHOUT_TRACK = `${COLLAPSED},${FULLSCREEN}`;
+function rightColumnOpen(doc) {
+  if (doc.querySelector(FULLSCREEN)) return true;
+  if (doc.querySelector(COLLAPSED)) return false;
+  return doc.querySelector("[data-rightbar-col]") !== null;
+}
+function drawerOpened(columnOpen) {
+  return columnOpen ? "collapse-column" : null;
+}
+function columnOpened(drawerOpen, moved) {
+  if (!drawerOpen) return null;
+  return moved ? "collapse-column" : "close-drawer";
+}
+function createSwitchWindow(settle) {
+  let token = null;
+  return {
+    moved() {
+      const self = token = {};
+      settle(() => {
+        if (token === self) token = null;
+      });
+    },
+    get pending() {
+      return token !== null;
+    }
+  };
+}
+
 // src/client/frame-watch.js
 var DESKTOP_SIDEBAR_SURFACE = ".dshDesktopSidebarSurface";
 var isDshDrawerLayout = (column = typeof document === "undefined" ? null : document.querySelector('[class*="_sidebarCol"]')) => {
@@ -116651,11 +116694,14 @@ var hasOpenDshDrawer = () => {
   if (document.documentElement?.getAttribute?.("data-dsh-app-layout") === "drawer") return false;
   return Boolean(document.querySelector?.("[data-sidebar-drawer]:not([data-sidebar-collapsed])"));
 };
+function reservesTrack(track) {
+  const position = typeof getComputedStyle === "function" ? getComputedStyle(track).position : "";
+  return position !== "absolute" && position !== "fixed";
+}
 var sidebarTrackWidth = (column = typeof document === "undefined" ? null : document.querySelector('[class*="_sidebarCol"]')) => {
   if (!column) return null;
   const track = column.closest?.(DESKTOP_SIDEBAR_SURFACE) ?? column;
-  const position = typeof getComputedStyle === "function" ? getComputedStyle(track).position : "";
-  if (position === "absolute" || position === "fixed") return 0;
+  if (!reservesTrack(track)) return 0;
   return trackRoom(track.getBoundingClientRect());
 };
 var dshCollapsed2 = (column = typeof document === "undefined" ? null : document.querySelector('[class*="_sidebarCol"]')) => {
@@ -116664,13 +116710,15 @@ var dshCollapsed2 = (column = typeof document === "undefined" ? null : document.
   return Boolean(column.closest?.("[data-sidebar-collapsed]"));
 };
 var collapsedTrackWidth = () => document.documentElement.hasAttribute("data-windows-titlebar") || document.documentElement.dataset.platform === "darwin" ? 0 : 56;
-var COLUMNS = `[class*="_sidebarCol"],[class*="_centerCol"],${DESKTOP_SIDEBAR_SURFACE}`;
+var RIGHT_COLUMN = "[data-rightbar-col]";
+var COLUMNS = `[class*="_sidebarCol"],[class*="_centerCol"],${DESKTOP_SIDEBAR_SURFACE},${RIGHT_COLUMN}`;
 function installFrameWatch(frame3) {
   const offCollapsed = registerHostCollapsed(() => dshCollapsed2());
   let collapsedWidth = collapsedTrackWidth();
   let raf = 0;
   const watched = /* @__PURE__ */ new Set();
   let sidebarColumn = null;
+  let rightColumn = null;
   let scanned = false;
   let added = false;
   const observer2 = typeof ResizeObserver === "function" ? new ResizeObserver(() => schedule()) : null;
@@ -116682,10 +116730,11 @@ function installFrameWatch(frame3) {
     const width = animating ? null : hasDesktopSidebar ? sidebarTrackWidth(column) : null;
     const collapsed = hasDesktopSidebar ? Boolean(column.closest?.("[data-sidebar-collapsed]")) : null;
     collapsedWidth = nextCollapsedWidth({ measured: width, collapsed, animating, last: collapsedWidth });
+    const reserved = rightColumn?.isConnected && reservesTrack(rightColumn) && !rightColumn.closest(RIGHTBAR_WITHOUT_TRACK) ? rightColumn.getBoundingClientRect().width : 0;
     frame3.set((state) => {
       const next = {
         ...state,
-        viewport: window.innerWidth,
+        viewport: Math.max(0, window.innerWidth - reserved),
         collapsedWidth,
         collapsed,
         hasDesktopSidebar,
@@ -116702,6 +116751,7 @@ function installFrameWatch(frame3) {
         watched.delete(column);
         observer2?.unobserve(column);
         if (column === sidebarColumn) sidebarColumn = null;
+        if (column === rightColumn) rightColumn = null;
         scan = true;
       }
     }
@@ -116716,6 +116766,7 @@ function installFrameWatch(frame3) {
           column.setAttribute("data-bt-center", "");
         }
         if (!sidebarColumn?.isConnected && column.matches?.('[class*="_sidebarCol"]')) sidebarColumn = column;
+        if (column.matches?.(RIGHT_COLUMN)) rightColumn = column;
       }
     }
     read();
@@ -116745,7 +116796,7 @@ function installFrameWatch(frame3) {
   const mutations = new MutationObserver((records) => {
     if (relevant(records)) schedule();
   });
-  mutations.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-sidebar-collapsed", "data-animating", "data-sidebar-drawer", "data-dsh-app-layout"] });
+  mutations.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-sidebar-collapsed", "data-animating", "data-sidebar-drawer", "data-dsh-app-layout", ...RIGHTBAR_ATTRIBUTES] });
   window.addEventListener("resize", schedule);
   return () => {
     offCollapsed();
@@ -132970,35 +133021,6 @@ function newPartSource({ roster, actions }) {
         if (outcome === void 0 || !hasActionFor(outcome.resolved?.kind)) return void 0;
         return { claim: claimFor(session.sessionId, { line }) };
       });
-    }
-  };
-}
-
-// src/client/right-panel.js
-var RIGHTBAR_ATTRIBUTES = ["data-rightbar-collapsed", "data-rightbar-fullscreen"];
-function rightColumnOpen(doc) {
-  if (doc.querySelector("[data-rightbar-fullscreen]")) return true;
-  if (doc.querySelector("[data-rightbar-collapsed]")) return false;
-  return doc.querySelector("[data-rightbar-col]") !== null;
-}
-function drawerOpened(columnOpen) {
-  return columnOpen ? "collapse-column" : null;
-}
-function columnOpened(drawerOpen, moved) {
-  if (!drawerOpen) return null;
-  return moved ? "collapse-column" : "close-drawer";
-}
-function createSwitchWindow(settle) {
-  let token = null;
-  return {
-    moved() {
-      const self = token = {};
-      settle(() => {
-        if (token === self) token = null;
-      });
-    },
-    get pending() {
-      return token !== null;
     }
   };
 }

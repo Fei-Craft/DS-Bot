@@ -110,6 +110,8 @@ const { RunStats } = runStatsModule.exports
 test('the frame attributes read as the column state', () => {
   assert.equal(rightColumnOpen(document('')), true)
   assert.equal(rightColumnOpen(document('data-rightbar-collapsed')), false)
+  assert.equal(rightColumnOpen(document('data-rightbar-collapsed="false"')), true)
+  assert.equal(rightColumnOpen(document('data-rightbar-collapsed data-rightbar-fullscreen="false"')), false)
   assert.equal(rightColumnOpen(document('data-rightbar-fullscreen')), true)
   // A narrow window presents the panel fullscreen with no track: both marks.
   assert.equal(rightColumnOpen(document('data-rightbar-collapsed data-rightbar-fullscreen')), true)
