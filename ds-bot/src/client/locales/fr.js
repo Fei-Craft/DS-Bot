@@ -1898,7 +1898,7 @@ export const FR = {
   "Show": "Afficher",
   "Hide": "Masquer",
   "GitHub issue": "Ticket GitHub",
-  "Opens a new issue in the DS Bot repository with all of this filled in. Nothing is sent until you submit it there.": "Ouvre un nouveau ticket dans le dépôt DS Bot avec ces informations préremplies. Rien n’est envoyé tant que vous ne le soumettez pas sur GitHub.",
+  "Nothing is sent until you submit it on GitHub.": "Rien n’est envoyé tant que vous ne validez pas sur GitHub.",
   "Report on GitHub": "Signaler sur GitHub",
   "Copied the diagnostics.": "Diagnostics copiés.",
   "Could not copy. Select the text below and copy it.": "Impossible de copier. Sélectionnez le texte ci-dessous et copiez-le.",
@@ -2930,7 +2930,7 @@ export const FR = {
   "Shape and density": "Forme et densité",
   "Corners": "Coins",
   "Density": "Densité",
-  "Loaded last, after every other style. Hold Shift while the window opens to start without it.": "Chargée en dernier, après tous les autres styles. Maintenez Maj à l'ouverture de la fenêtre pour démarrer sans elle.",
+  "Hold Shift while the window opens to skip it.": "Maintenez Maj à l’ouverture de la fenêtre pour l’ignorer.",
   "Restore default appearance": "Rétablir l'apparence par défaut",
   "Your own themes stay.": "Vos thèmes à vous sont conservés.",
   // Own frontend conversation (app/ui)

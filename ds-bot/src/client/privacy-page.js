@@ -84,7 +84,6 @@ export function PrivacyPage({ actions, run, Section, Row, readOnly = false }) {
       }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly || state === null, onClick: resetId }, t('Reset'))),
       h(Row, {
         label: t('Recently sent data'),
-        hint: t('Inspect the exact JSON sent from this computer (last 20 entries).'),
       },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: state === null, 'aria-expanded': showLog, onClick: () => setShowLog(v => !v) }, showLog ? t('Hide') : t('Show')),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly || state === null || recent.length === 0, onClick: clearLog }, t('Clear'))),

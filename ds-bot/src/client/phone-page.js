@@ -67,7 +67,7 @@ function phoneErrorText(phone) {
 
 function statusText(phone, mode) {
   if (phone.error) return phoneErrorText(phone)
-  if (!phone.on) return t('Off')
+  if (!phone.on) return null
   if (phone.status === 'online') {
     return (phone.phones ?? []).some(entry => entry.connected) ? t('Phone online') : t('Ready')
   }
@@ -361,7 +361,7 @@ export function PhonePage({ roster, actions, Section, Row }) {
       : null
 
   return h('div', { className: 'bt-phone' },
-    h(Section, { title: t('Connection') },
+    h(Section, {},
       h(Row, { label: t('Phone access'), settingId: 'phone-access', hint: statusText(phone, mode), className: phone.error || phone.status === 'offline' ? 'bt-phone-warn' : '' },
         h(Switch, {
           on: phone.on,

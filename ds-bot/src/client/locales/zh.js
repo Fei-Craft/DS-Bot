@@ -1995,7 +1995,7 @@ export const ZH = {
   Show: '查看',
   Hide: '收起',
   'GitHub issue': 'GitHub issue',
-  'Opens a new issue in the DS Bot repository with all of this filled in. Nothing is sent until you submit it there.': '在 DS Bot 仓库新建一个 issue，并填好以上内容。你在 GitHub 上提交之前，什么都不会发出。',
+  "Nothing is sent until you submit it on GitHub.": "在 GitHub 上提交之前，什么都不会发出。",
   'Report on GitHub': '在 GitHub 上报告',
   'Copied the diagnostics.': '已复制诊断信息。',
   'Could not copy. Select the text below and copy it.': '无法复制。请选中下面的文字手动复制。',
@@ -2696,7 +2696,7 @@ export const ZH = {
   "Shape and density": "形状和密度",
   "Corners": "圆角",
   "Density": "密度",
-  "Loaded last, after every other style. Hold Shift while the window opens to start without it.": "最后加载，在所有样式之后。打开窗口时按住 Shift 可以不加载它。",
+  "Hold Shift while the window opens to skip it.": "打开窗口时按住 Shift 可跳过。",
   "Restore default appearance": "恢复默认外观",
   "Your own themes stay.": "你自己的主题会保留。",
   // Own frontend conversation (app/ui)

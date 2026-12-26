@@ -294,7 +294,7 @@ export function ProvidersPage({ actions, roster, Section }) {
   const addBtn = view.addable.length > 0 || view.protocols?.length > 0
     ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'provider-add', onClick: () => actions.openSettings('models', 'add') }, h(PlusIcon), t('Add a provider'))
     : null
-  return h(Section, { title: t('Model providers · {count}', { count: view.providers.length }), action: addBtn, tour: 'provider-list', className: 'bt-pv-list' },
+  return h(Section, { action: addBtn, tour: 'provider-list', className: 'bt-pv-list' },
     view.providers.map(provider => h(ProviderRow, { key: provider.id, provider, roster, onOpen: () => open(provider.id) })))
 }
 

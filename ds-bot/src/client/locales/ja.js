@@ -1898,7 +1898,7 @@ export const JA = {
   "Show": "表示",
   "Hide": "隠す",
   "GitHub issue": "GitHub Issue",
-  "Opens a new issue in the DS Bot repository with all of this filled in. Nothing is sent until you submit it there.": "これらの内容が入力された状態で DS Bot リポジトリの新規 Issue 作成ページを開きます。GitHub 上で送信するまで何も送信されません。",
+  "Nothing is sent until you submit it on GitHub.": "GitHub で送信するまで何も送られません。",
   "Report on GitHub": "GitHub で報告",
   "Copied the diagnostics.": "診断情報をコピーしました。",
   "Could not copy. Select the text below and copy it.": "コピーできませんでした。下のテキストを選択してコピーしてください。",
@@ -2930,7 +2930,7 @@ export const JA = {
   "Shape and density": "形と密度",
   "Corners": "角の丸み",
   "Density": "密度",
-  "Loaded last, after every other style. Hold Shift while the window opens to start without it.": "ほかのすべてのスタイルの後に読み込まれます。ウインドウを開くときに Shift を押していると読み込みません。",
+  "Hold Shift while the window opens to skip it.": "ウィンドウを開くときに Shift を押すと読み込みません。",
   "Restore default appearance": "外観を既定に戻す",
   "Your own themes stay.": "自分のテーマは残ります。",
   // Own frontend conversation (app/ui)

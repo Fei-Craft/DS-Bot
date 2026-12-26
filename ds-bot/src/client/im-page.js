@@ -402,7 +402,7 @@ export function ImPage({ roster, actions, only = null }) {
       only !== null ? null : h('h3', null, t('Your IM bots')),
       h('div', { className: 'bt-set-card' }, list.map(conn => h(BotRow, { key: conn.id, conn, status: statuses[conn.id], roster, onOpen: () => setView({ conn: conn.id }) })))) : null,
     h('section', { className: 'bt-app-section', 'data-tour': 'im-platforms' },
-      only !== null ? null : h('div', { className: 'bt-app-section-head' }, h('h3', null, list.length > 0 ? t('Add an IM bot') : t('Choose a platform'))),
+      only !== null || list.length === 0 ? null : h('div', { className: 'bt-app-section-head' }, h('h3', null, t('Add an IM bot'))),
       h('div', { className: 'bt-app-grid' }, platforms.map(platform => h(PlatformTile, {
         key: platform.id, platform, count: list.filter(conn => conn.platform === platform.id).length, disabled: readOnly, hint: only !== null ? t('IM') : null, onOpen: () => { if (!readOnly) setView({ add: platform.id }) },
       })))))

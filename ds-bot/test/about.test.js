@@ -138,10 +138,10 @@ test('update channel dropdown calls setOwnAppUpdateChannel and stays hidden outs
   assert.equal(webView.channelSelect, null)
 })
 
-test('without an app update state the row keeps today\'s text and no button', () => {
+test('without an app update state there is no empty DS Bot row', () => {
   for (const ownApp of [undefined, null, 'checking', {}]) {
     const view = page({ source: 'app', ownApp })
-    assert.equal(view.hint, 'Updates come with the DS Bot app.')
+    assert.equal(view.hint, undefined)
     assert.deepEqual(view.buttons, [])
   }
 })

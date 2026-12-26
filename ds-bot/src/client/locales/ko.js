@@ -1926,7 +1926,7 @@ export const KO = {
   Show: '보기',
   Hide: '숨기기',
   'GitHub issue': 'GitHub 이슈',
-  'Opens a new issue in the DS Bot repository with all of this filled in. Nothing is sent until you submit it there.': '위 내용이 채워진 상태로 DS Bot 저장소의 새 이슈 페이지를 엽니다. GitHub에서 직접 제출하기 전에는 아무것도 전송되지 않습니다.',
+  "Nothing is sent until you submit it on GitHub.": "GitHub에서 제출하기 전에는 아무것도 전송되지 않습니다.",
   'Report on GitHub': 'GitHub에 신고',
   'Copied the diagnostics.': '진단 정보를 복사했습니다.',
   'Could not copy. Select the text below and copy it.': '복사하지 못했습니다. 아래 텍스트를 선택해 직접 복사하세요.',
@@ -2963,7 +2963,7 @@ export const KO = {
   "Shape and density": "모양과 밀도",
   "Corners": "모서리",
   "Density": "밀도",
-  "Loaded last, after every other style. Hold Shift while the window opens to start without it.": "다른 모든 스타일 다음에 마지막으로 불러옵니다. 창을 열 때 Shift를 누르고 있으면 불러오지 않습니다.",
+  "Hold Shift while the window opens to skip it.": "창이 열릴 때 Shift를 누르면 건너뜁니다.",
   "Restore default appearance": "기본 모양으로 되돌리기",
   "Your own themes stay.": "내 테마는 남습니다.",
   // Own frontend conversation (app/ui)

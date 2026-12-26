@@ -2052,7 +2052,7 @@ var init_zh = __esm({
       Show: "查看",
       Hide: "收起",
       "GitHub issue": "GitHub issue",
-      "Opens a new issue in the DS Bot repository with all of this filled in. Nothing is sent until you submit it there.": "在 DS Bot 仓库新建一个 issue，并填好以上内容。你在 GitHub 上提交之前，什么都不会发出。",
+      "Nothing is sent until you submit it on GitHub.": "在 GitHub 上提交之前，什么都不会发出。",
       "Report on GitHub": "在 GitHub 上报告",
       "Copied the diagnostics.": "已复制诊断信息。",
       "Could not copy. Select the text below and copy it.": "无法复制。请选中下面的文字手动复制。",
@@ -2752,7 +2752,7 @@ var init_zh = __esm({
       "Shape and density": "形状和密度",
       "Corners": "圆角",
       "Density": "密度",
-      "Loaded last, after every other style. Hold Shift while the window opens to start without it.": "最后加载，在所有样式之后。打开窗口时按住 Shift 可以不加载它。",
+      "Hold Shift while the window opens to skip it.": "打开窗口时按住 Shift 可跳过。",
       "Restore default appearance": "恢复默认外观",
       "Your own themes stay.": "你自己的主题会保留。",
       // Own frontend conversation (app/ui)
@@ -6288,7 +6288,7 @@ var init_ja = __esm({
       "Show": "表示",
       "Hide": "隠す",
       "GitHub issue": "GitHub Issue",
-      "Opens a new issue in the DS Bot repository with all of this filled in. Nothing is sent until you submit it there.": "これらの内容が入力された状態で DS Bot リポジトリの新規 Issue 作成ページを開きます。GitHub 上で送信するまで何も送信されません。",
+      "Nothing is sent until you submit it on GitHub.": "GitHub で送信するまで何も送られません。",
       "Report on GitHub": "GitHub で報告",
       "Copied the diagnostics.": "診断情報をコピーしました。",
       "Could not copy. Select the text below and copy it.": "コピーできませんでした。下のテキストを選択してコピーしてください。",
@@ -7318,7 +7318,7 @@ var init_ja = __esm({
       "Shape and density": "形と密度",
       "Corners": "角の丸み",
       "Density": "密度",
-      "Loaded last, after every other style. Hold Shift while the window opens to start without it.": "ほかのすべてのスタイルの後に読み込まれます。ウインドウを開くときに Shift を押していると読み込みません。",
+      "Hold Shift while the window opens to skip it.": "ウィンドウを開くときに Shift を押すと読み込みません。",
       "Restore default appearance": "外観を既定に戻す",
       "Your own themes stay.": "自分のテーマは残ります。",
       // Own frontend conversation (app/ui)
@@ -11077,7 +11077,7 @@ var init_ko = __esm({
       Show: "보기",
       Hide: "숨기기",
       "GitHub issue": "GitHub 이슈",
-      "Opens a new issue in the DS Bot repository with all of this filled in. Nothing is sent until you submit it there.": "위 내용이 채워진 상태로 DS Bot 저장소의 새 이슈 페이지를 엽니다. GitHub에서 직접 제출하기 전에는 아무것도 전송되지 않습니다.",
+      "Nothing is sent until you submit it on GitHub.": "GitHub에서 제출하기 전에는 아무것도 전송되지 않습니다.",
       "Report on GitHub": "GitHub에 신고",
       "Copied the diagnostics.": "진단 정보를 복사했습니다.",
       "Could not copy. Select the text below and copy it.": "복사하지 못했습니다. 아래 텍스트를 선택해 직접 복사하세요.",
@@ -12112,7 +12112,7 @@ var init_ko = __esm({
       "Shape and density": "모양과 밀도",
       "Corners": "모서리",
       "Density": "밀도",
-      "Loaded last, after every other style. Hold Shift while the window opens to start without it.": "다른 모든 스타일 다음에 마지막으로 불러옵니다. 창을 열 때 Shift를 누르고 있으면 불러오지 않습니다.",
+      "Hold Shift while the window opens to skip it.": "창이 열릴 때 Shift를 누르면 건너뜁니다.",
       "Restore default appearance": "기본 모양으로 되돌리기",
       "Your own themes stay.": "내 테마는 남습니다.",
       // Own frontend conversation (app/ui)
@@ -15872,7 +15872,7 @@ var init_es = __esm({
       Show: "Mostrar",
       Hide: "Ocultar",
       "GitHub issue": "Issue de GitHub",
-      "Opens a new issue in the DS Bot repository with all of this filled in. Nothing is sent until you submit it there.": "Abre un nuevo issue en el repositorio de DS Bot con todo esto rellenado. No se envía nada hasta que lo publiques allí.",
+      "Nothing is sent until you submit it on GitHub.": "No se envía nada hasta que lo publiques en GitHub.",
       "Report on GitHub": "Informar en GitHub",
       "Copied the diagnostics.": "Diagnóstico copiado.",
       "Could not copy. Select the text below and copy it.": "No se pudo copiar. Selecciona el texto de abajo y cópialo.",
@@ -16907,7 +16907,7 @@ var init_es = __esm({
       "Shape and density": "Forma y densidad",
       "Corners": "Esquinas",
       "Density": "Densidad",
-      "Loaded last, after every other style. Hold Shift while the window opens to start without it.": "Se carga al final, después de todos los demás estilos. Mantén Mayús al abrir la ventana para empezar sin ella.",
+      "Hold Shift while the window opens to skip it.": "Mantén Mayús al abrir la ventana para omitirla.",
       "Restore default appearance": "Restaurar la apariencia predeterminada",
       "Your own themes stay.": "Tus temas propios se conservan.",
       // Own frontend conversation (app/ui)
@@ -20628,7 +20628,7 @@ var init_fr = __esm({
       "Show": "Afficher",
       "Hide": "Masquer",
       "GitHub issue": "Ticket GitHub",
-      "Opens a new issue in the DS Bot repository with all of this filled in. Nothing is sent until you submit it there.": "Ouvre un nouveau ticket dans le dépôt DS Bot avec ces informations préremplies. Rien n’est envoyé tant que vous ne le soumettez pas sur GitHub.",
+      "Nothing is sent until you submit it on GitHub.": "Rien n’est envoyé tant que vous ne validez pas sur GitHub.",
       "Report on GitHub": "Signaler sur GitHub",
       "Copied the diagnostics.": "Diagnostics copiés.",
       "Could not copy. Select the text below and copy it.": "Impossible de copier. Sélectionnez le texte ci-dessous et copiez-le.",
@@ -21658,7 +21658,7 @@ var init_fr = __esm({
       "Shape and density": "Forme et densité",
       "Corners": "Coins",
       "Density": "Densité",
-      "Loaded last, after every other style. Hold Shift while the window opens to start without it.": "Chargée en dernier, après tous les autres styles. Maintenez Maj à l'ouverture de la fenêtre pour démarrer sans elle.",
+      "Hold Shift while the window opens to skip it.": "Maintenez Maj à l’ouverture de la fenêtre pour l’ignorer.",
       "Restore default appearance": "Rétablir l'apparence par défaut",
       "Your own themes stay.": "Vos thèmes à vous sont conservés.",
       // Own frontend conversation (app/ui)
@@ -25417,7 +25417,7 @@ var init_de = __esm({
       Show: "Anzeigen",
       Hide: "Ausblenden",
       "GitHub issue": "GitHub-Issue",
-      "Opens a new issue in the DS Bot repository with all of this filled in. Nothing is sent until you submit it there.": "Öffnet ein neues Issue im DS Bot-Repository mit diesen vorausgefüllten Angaben. Es wird nichts gesendet, bis du es dort absendest.",
+      "Nothing is sent until you submit it on GitHub.": "Erst beim Absenden auf GitHub wird etwas gesendet.",
       "Report on GitHub": "Auf GitHub melden",
       "Copied the diagnostics.": "Diagnosedaten kopiert.",
       "Could not copy. Select the text below and copy it.": "Kopieren fehlgeschlagen. Markiere den Text unten und kopiere ihn manuell.",
@@ -26452,7 +26452,7 @@ var init_de = __esm({
       "Shape and density": "Form und Dichte",
       "Corners": "Ecken",
       "Density": "Dichte",
-      "Loaded last, after every other style. Hold Shift while the window opens to start without it.": "Wird zuletzt geladen, nach allen anderen Stilen. Halte beim Öffnen des Fensters die Umschalttaste gedrückt, um ohne es zu starten.",
+      "Hold Shift while the window opens to skip it.": "Beim Öffnen des Fensters Shift halten, um es zu überspringen.",
       "Restore default appearance": "Standard-Erscheinungsbild wiederherstellen",
       "Your own themes stay.": "Deine eigenen Designs bleiben erhalten.",
       // Own frontend conversation (app/ui)
@@ -46052,6 +46052,7 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 @keyframes bt-vt-to{to{translate:var(--bt-vt-to,0 0)}}
 .bt-settings-form{display:flex;flex-direction:column;gap:20px}
 .bt-set-section{display:flex;flex-direction:column;gap:8px}
+.bt-la-sec-head>:only-child{margin-left:auto}
 .bt-set-section>h3,.bt-la-sec-head>h3{font-size:12.5px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2);margin:0;padding:0 4px}
 .bt-set-collapse{cursor:pointer}
 .bt-set-collapse-title{font-weight:500}
@@ -49814,7 +49815,7 @@ function SettingSection({ title = null, action = null, className = "", tour = nu
       "data-setting": settingId || void 0
     },
     action ? (0, import_react13.createElement)("div", { className: "bt-la-sec-head" }, title ? (0, import_react13.createElement)("h3", null, title) : null, action) : title ? (0, import_react13.createElement)("h3", null, title) : null,
-    (0, import_react13.createElement)("div", { className: "bt-set-card" }, children)
+    [children].flat(Infinity).some((child) => child !== null && child !== void 0 && child !== false) ? (0, import_react13.createElement)("div", { className: "bt-set-card" }, children) : null
   );
 }
 function SettingCard({ title = null, children }) {
@@ -55534,7 +55535,7 @@ function ComputerPage({ roster, actions, run: run2, Section: Section2, Row: Row4
     ) : null,
     (0, import_react30.createElement)(
       Section2,
-      { key: "bots", title: t("Bots"), tour: "comp-bots" },
+      { key: "bots", tour: "comp-bots" },
       computer.enabled && !providerWorks(provider) ? (0, import_react30.createElement)("div", { className: "bt-set-row" }, (0, import_react30.createElement)("span", { className: "bt-set-hint" }, t("Bots get no computer tools until the provider is ready."))) : null,
       roster.bots.map((bot) => (0, import_react30.createElement)(Row4, {
         key: bot.id,
@@ -72129,8 +72130,7 @@ function SecretsPage({ roster, actions, run: run2, Section: Section2 }) {
     (0, import_react48.createElement)(SecretStoreCard, { key: "store", store: roster.secretStore, actions, run: run2, Section: Section2, readOnly }),
     (0, import_react48.createElement)(
       Section2,
-      { key: "list", title: t("Saved keys · {count}", { count: secrets.length }), action: addBtn },
-      secrets.length === 0 && !adding ? (0, import_react48.createElement)("div", { className: "bt-set-row" }, (0, import_react48.createElement)("span", { className: "bt-set-hint" }, t("No keys yet."))) : null,
+      { key: "list", title: secrets.length ? t("Saved keys · {count}", { count: secrets.length }) : null, action: addBtn },
       secrets.map((secret) => (0, import_react48.createElement)(SecretRow, { key: secret.name, secret, roster, actions, run: run2, readOnly, open: open === secret.name, onToggle: () => setOpen(open === secret.name ? null : secret.name) })),
       adding && !readOnly ? (0, import_react48.createElement)(AddSecret, { actions, run: run2, onDone: () => setAdding(false) }) : null
     ),
@@ -75554,8 +75554,7 @@ function SchedulesPage({ roster, actions, start }) {
     byChat.length === 0 ? !adding ? (0, import_react54.createElement)(
       "section",
       { key: "none", className: "bt-set-section" },
-      (0, import_react54.createElement)("div", { className: "bt-la-sec-head" }, (0, import_react54.createElement)("h3", null, t("Scheduled tasks · {count}", { count: 0 })), addBar),
-      (0, import_react54.createElement)("div", { className: "bt-set-card" }, (0, import_react54.createElement)("div", { className: "bt-set-row" }, (0, import_react54.createElement)("span", { className: "bt-set-hint" }, t("No scheduled tasks yet."))))
+      (0, import_react54.createElement)("div", { className: "bt-la-sec-head" }, (0, import_react54.createElement)("h3", null, t("Scheduled tasks · {count}", { count: 0 })), addBar)
     ) : null : byChat.map(([id, avatar, name, tasks], index) => (0, import_react54.createElement)(
       "section",
       { key: id, className: "bt-set-section" },
@@ -77351,7 +77350,7 @@ function ThemeSection({ prefs, actions, run: run2, Section: Section2, Row: Row4,
   };
   return (0, import_react59.createElement)(
     Section2,
-    { title: t("Theme") },
+    {},
     ownWindow ? (0, import_react59.createElement)(Row4, { label: t("Color mode"), settingId: "color-mode" }, (0, import_react59.createElement)(Choice3, { label: t("Color mode"), value: appearance.mode ?? "system", options: MODES3, disabled: readOnly, pick: (id) => {
       triggerColorMorph();
       return run2(actions.setPrefs({ appearance: { mode: id } }));
@@ -77738,7 +77737,7 @@ function TextSection({ prefs, actions, run: run2, Section: Section2, Row: Row4, 
   const set = (change) => run2(actions.setPrefs({ appearance: change }));
   return (0, import_react59.createElement)(
     Section2,
-    { title: t("Text") },
+    {},
     (0, import_react59.createElement)(Row4, { label: t("Interface font"), settingId: "ui-font" }, (0, import_react59.createElement)(FontField, { label: t("Interface font"), kind: "ui", value: appearance.uiFont, disabled: readOnly, save: (uiFont) => set({ uiFont }), fonts, load })),
     (0, import_react59.createElement)(Row4, { label: t("Code font"), settingId: "code-font" }, (0, import_react59.createElement)(FontField, { label: t("Code font"), kind: "code", value: appearance.codeFont, disabled: readOnly, save: (codeFont) => set({ codeFont }), fonts, load })),
     ownWindow ? (0, import_react59.createElement)(Row4, { label: t("Font size"), settingId: "font-size" }, (0, import_react59.createElement)(Slider2, { label: t("Font size"), value: appearance.fontSize ?? FONT_SIZE.initial, min: FONT_SIZE.min, max: FONT_SIZE.max, step: 1, disabled: readOnly, save: (fontSize) => set({ fontSize }) })) : null,
@@ -77844,7 +77843,7 @@ function StylesheetField({ value, save, disabled = false }) {
       "div",
       { className: "bt-set-copy" },
       (0, import_react59.createElement)("span", null, t("Your stylesheet")),
-      (0, import_react59.createElement)("span", { className: "bt-set-hint" }, t("Loaded last, after every other style. Hold Shift while the window opens to start without it."))
+      (0, import_react59.createElement)("span", { className: "bt-set-hint" }, t("Hold Shift while the window opens to skip it."))
     ),
     (0, import_react59.createElement)(
       "div",
@@ -77907,7 +77906,7 @@ function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Ro
     ),
     (0, import_react59.createElement)(
       Section2,
-      { key: "messages", title: t("Messages"), tour: "layout" },
+      { key: "messages", tour: "layout" },
       (0, import_react59.createElement)(Row4, { label: t("Message layout"), settingId: "message-layout" }, (0, import_react59.createElement)(Choice3, { label: t("Message layout"), value: layoutOf(prefs), disabled: readOnly, options: LAYOUTS, pick: (id) => run2(actions.setPrefs({ layout: id })) })),
       layoutOf(prefs) === "flat" ? (0, import_react59.createElement)(Row4, { label: t("Text width"), settingId: "text-width" }, (0, import_react59.createElement)(Slider2, { label: t("Text width"), value: flatWidthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: (width) => `${width}%`, save: (flatWidth) => run2(actions.setPrefs({ flatWidth })) })) : null,
       (0, import_react59.createElement)(Row4, { label: t("Bubble width"), settingId: "bubble-width" }, (0, import_react59.createElement)(Slider2, { label: t("Bubble width"), value: widthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: (width) => `${width}%`, save: (width) => run2(actions.setPrefs({ width })) })),
@@ -77915,13 +77914,13 @@ function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Ro
     ),
     (0, import_react59.createElement)(
       Section2,
-      { key: "motion", title: t("Motion"), tour: "motion", settingId: "motion-section" },
+      { key: "motion", tour: "motion", settingId: "motion-section" },
       (0, import_react59.createElement)(Row4, { label: t("Interface motion"), settingId: "interface-motion" }, (0, import_react59.createElement)(Choice3, { label: t("Interface motion"), value: effectsOf(prefs), disabled: readOnly, options: EFFECTS, pick: (id) => run2(actions.setPrefs({ effects: id })) })),
       (0, import_react59.createElement)(Row4, { label: t("Bot animation"), settingId: "bot-animation" }, (0, import_react59.createElement)(Choice3, { label: t("Bot animation"), value: motion, disabled: readOnly, options: MOTIONS, className: "bt-motion-seg", pick: (id) => run2(actions.setPrefs({ motion: id })) }))
     ),
     (0, import_react59.createElement)(
       Section2,
-      { key: "advanced", title: t("Advanced") },
+      { key: "advanced" },
       (0, import_react59.createElement)(StylesheetField, { value: appearance.css, disabled: readOnly, save: (css) => set({ css }) }),
       (0, import_react59.createElement)(Row4, { label: t("Restore default appearance"), hint: t("Your own themes stay."), settingId: "restore-appearance" }, (0, import_react59.createElement)(RestoreButton, { disabled: readOnly, restore: () => {
         triggerColorMorph();
@@ -89966,7 +89965,7 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
       preview ? (0, import_react78.createElement)("div", { className: "bt-set-row bt-fb-preview" }, (0, import_react78.createElement)("pre", { tabIndex: 0, "aria-label": t("Diagnostics") }, report?.markdown || t("Loading…"))) : null,
       (0, import_react78.createElement)(
         Row4,
-        { label: t("GitHub issue"), hint: t("Opens a new issue in the DS Bot repository with all of this filled in. Nothing is sent until you submit it there.") },
+        { label: t("GitHub issue"), hint: t("Nothing is sent until you submit it on GitHub.") },
         (0, import_react78.createElement)("button", { type: "button", className: "bt-fb-primary", onClick: openIssue }, t("Report on GitHub"))
       )
     ),
@@ -89993,7 +89992,7 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
       )),
       (0, import_react78.createElement)(
         Row4,
-        { label: t("Error log"), settingId: "feedback-error-log", hint: t("Kept on this computer across restarts, up to about 1 MB.") },
+        { label: t("Error log"), settingId: "feedback-error-log" },
         (0, import_react78.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: downloadLog }, t("Download")),
         (0, import_react78.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: clearLog, disabled: !report || total === 0 }, t("Clear"))
       )
@@ -91367,7 +91366,7 @@ function botHint(update) {
   if (update.phase === "updated") return t("DS Bot {version} is installed.", { version: update.installed ?? update.latest });
   if (update.phase === "failed") return t("The update did not finish: {reason}", { reason: hostText(update.error ?? "") });
   if (update.available) return t("DS Bot {version} is available", { version: update.latest });
-  if (update.source === "app") return t("Updates come with the DS Bot app.");
+  if (update.source === "app") return null;
   if (update.enabled === false) return t("Update checks are off.");
   if (update.source === "path") return t("Installed from a local folder; update it there.");
   if (!update.checkedAt) return null;
@@ -91495,11 +91494,10 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
         stars === null ? null : (0, import_react81.createElement)("span", { className: "bt-star-count" }, starCount(stars))
       ) : null
     ),
-    repo ? (0, import_react81.createElement)("p", { key: "ask", className: "bt-about-ask" }, t("If DS Bot helps you, a star on GitHub helps more people find it.")) : null,
     (0, import_react81.createElement)(
       Section2,
       { key: "updates", title: t("Updates"), settingId: "about-updates" },
-      (0, import_react81.createElement)(Row4, { label: "DS Bot", hint: ownRow?.hint ?? botHint(update) }, botControl, update.available && update.notesUrl ? (0, import_react81.createElement)("a", linkProps(update.notesUrl), t("What's new")) : null),
+      (ownRow?.hint ?? botHint(update)) || botControl || update.available && update.notesUrl ? (0, import_react81.createElement)(Row4, { label: "DS Bot", hint: ownRow?.hint ?? botHint(update) }, botControl, update.available && update.notesUrl ? (0, import_react81.createElement)("a", linkProps(update.notesUrl), t("What's new")) : null) : null,
       ownRow !== null && Switch2 && typeof update.ownApp?.autoUpdate === "boolean" ? (0, import_react81.createElement)(
         Row4,
         { label: t("Automatic updates"), settingId: "auto-update" },
@@ -91525,7 +91523,7 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
     ),
     (0, import_react81.createElement)(
       Section2,
-      { key: "links", title: t("Links") },
+      { key: "links" },
       onStartTour ? (0, import_react81.createElement)(Row4, { label: t("Settings guide"), settingId: "settings-guide" }, (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", onClick: onStartTour }, (0, import_react81.createElement)(CompassIcon), t("Start"))) : null,
       repo ? (0, import_react81.createElement)(Row4, { label: t("Source code"), hint: repo.replace(/^https:\/\//, "") }, (0, import_react81.createElement)("a", linkProps(repo), (0, import_react81.createElement)(GitHubMark), t("Open"))) : null,
       typeof actions.openReleaseNotes === "function" ? (0, import_react81.createElement)(Row4, { label: t("Release notes"), settingId: "release-notes" }, (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.openReleaseNotes({ current: update.current ?? null, notesUrl: update.notesUrl ?? null }) }, t("Open"))) : update.notesUrl ? (0, import_react81.createElement)(Row4, { label: t("Release notes"), settingId: "release-notes" }, (0, import_react81.createElement)("a", linkProps(update.notesUrl), t("Open"))) : null,
@@ -91539,7 +91537,6 @@ var ABOUT_CSS = `
 .bt-about-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .bt-about-name{font-size:16px;line-height:22px;font-weight:600}
 .bt-about-version{font-size:12px;line-height:16px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
-.bt-about-ask{margin:-12px 4px 0;font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-star{flex:none;display:inline-flex;align-items:stretch;height:30px;border-radius:999px;border:1px solid var(--bt-line-2,var(--bt-line));overflow:hidden;color:var(--bt-ink);text-decoration:none;font-size:12px;line-height:28px;transition:transform .12s ease,border-color .15s ease}
 .bt-star:hover{border-color:color-mix(in srgb,var(--bt-star) 55%,var(--bt-line))}
 .bt-star:active{transform:scale(.96)}
@@ -91589,7 +91586,7 @@ function statusHint(api) {
   if (api.status === "readonly") return t("Read-only window: API is served by the primary window.");
   if (api.status === "error" && api.error) return api.error;
   if (api.status === "running" && api.baseUrl) return t("Running at {url}", { url: api.baseUrl });
-  return t("Off. External apps cannot reach DS Bot.");
+  return null;
 }
 function targetSummary(token) {
   const parts = [];
@@ -91759,7 +91756,7 @@ function ApiPage({ roster, actions, Section: Section2, Row: Row4 }) {
       ),
       (0, import_react82.createElement)(
         Row4,
-        { label: t("OpenAI compatibility"), settingId: "api-openai-compat", hint: t("Expose /compat/openai/v1/* endpoints for existing OpenAI clients.") },
+        { label: t("OpenAI compatibility"), settingId: "api-openai-compat" },
         (0, import_react82.createElement)(Switch, {
           on: api.openaiCompat !== false,
           label: t("OpenAI compatibility"),
@@ -91995,7 +91992,7 @@ function ApiPage({ roster, actions, Section: Section2, Row: Row4 }) {
           }, t("Create token"))
         )
       ) : null,
-      (api.tokens ?? []).length === 0 ? (0, import_react82.createElement)(Row4, { label: t("No tokens yet") }) : api.tokens.map((token) => (0, import_react82.createElement)(
+      (api.tokens ?? []).map((token) => (0, import_react82.createElement)(
         "div",
         { key: token.keyId, className: "bt-set-row bt-api-token-row" },
         (0, import_react82.createElement)(
@@ -92045,7 +92042,7 @@ function ApiPage({ roster, actions, Section: Section2, Row: Row4 }) {
           (0, import_react82.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setAuditOpen((v) => !v) }, auditOpen ? t("Hide") : t("Show"))
         )
       },
-      !auditOpen ? (0, import_react82.createElement)(Row4, { label: t("Audit log records metadata only (never tokens or message text).") }) : audit.entries.length === 0 ? (0, import_react82.createElement)(Row4, { label: t("No API requests recorded yet") }) : audit.entries.map((entry, idx) => (0, import_react82.createElement)(
+      !auditOpen ? null : audit.entries.length === 0 ? (0, import_react82.createElement)(Row4, { label: t("No API requests recorded yet") }) : audit.entries.map((entry, idx) => (0, import_react82.createElement)(
         "div",
         { key: `${entry.time}-${idx}`, className: "bt-set-row bt-api-audit-row" },
         (0, import_react82.createElement)(
@@ -93828,7 +93825,7 @@ function BrowserPage({ roster, actions, run: run2, Section: Section2, Row: Row4 
     (0, import_react86.createElement)(
       Section2,
       { title: t("Allowed actions"), action: addBtn, settingId: "browser-grants" },
-      grants.length === 0 ? (0, import_react86.createElement)("div", { className: "bt-set-row" }, (0, import_react86.createElement)("span", { className: "bt-set-hint" }, t("Nothing allowed yet."))) : grants.map(({ bot, grant, index, expired: expired2 }) => (0, import_react86.createElement)(
+      grants.map(({ bot, grant, index, expired: expired2 }) => (0, import_react86.createElement)(
         "div",
         {
           key: `${bot.id}:${index}`,
@@ -97727,7 +97724,7 @@ function ImPage({ roster, actions, only = null }) {
     (0, import_react92.createElement)(
       "section",
       { className: "bt-app-section", "data-tour": "im-platforms" },
-      only !== null ? null : (0, import_react92.createElement)("div", { className: "bt-app-section-head" }, (0, import_react92.createElement)("h3", null, list.length > 0 ? t("Add an IM bot") : t("Choose a platform"))),
+      only !== null || list.length === 0 ? null : (0, import_react92.createElement)("div", { className: "bt-app-section-head" }, (0, import_react92.createElement)("h3", null, t("Add an IM bot"))),
       (0, import_react92.createElement)("div", { className: "bt-app-grid" }, platforms.map((platform) => (0, import_react92.createElement)(PlatformTile, {
         key: platform.id,
         platform,
@@ -98593,7 +98590,6 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
     return (0, import_react95.createElement)(
       "section",
       { className: "bt-set-section", "data-tour": "la-detected" },
-      (0, import_react95.createElement)("div", { className: "bt-la-sec-head" }, (0, import_react95.createElement)("h3", null, t("Detected agents"))),
       (0, import_react95.createElement)(
         "div",
         { className: "bt-set-card" },
@@ -98696,7 +98692,6 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
       (0, import_react95.createElement)(
         "div",
         { className: "bt-la-sec-head" },
-        (0, import_react95.createElement)("h3", null, t("Detected agents")),
         (0, import_react95.createElement)(
           "div",
           { className: "bt-la-sec-actions" },
@@ -98740,7 +98735,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
       (0, import_react95.createElement)(
         "div",
         { className: "bt-la-sec-head" },
-        (0, import_react95.createElement)("h3", null, t("Custom agents")),
+        view.custom.length > 0 ? (0, import_react95.createElement)("h3", null, t("Custom agents")) : null,
         editing === "new" ? null : (0, import_react95.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", disabled: readOnly, "aria-label": t("Add agent"), "data-tour": "la-add", onClick: () => {
           if (!readOnly) {
             setArmedRemove(null);
@@ -98748,10 +98743,9 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
           }
         } }, (0, import_react95.createElement)(PlusIcon), t("Add agent"))
       ),
-      (0, import_react95.createElement)(
+      view.custom.length === 0 && editing !== "new" ? null : (0, import_react95.createElement)(
         "div",
         { className: "bt-set-card" },
-        view.custom.length === 0 && editing !== "new" ? (0, import_react95.createElement)("div", { className: "bt-set-row" }, (0, import_react95.createElement)("span", { className: "bt-set-hint" }, t("No custom agents yet."))) : null,
         view.custom.map((agent) => editing === agent.id && !readOnly ? (0, import_react95.createElement)(AgentForm, { key: agent.id, initial: agent, close: () => setEditing(null), submit: (payload) => call("local-agent-update", { id: agent.id, ...payload }).then(() => load("local-agents")) }) : (0, import_react95.createElement)(CustomAgentRow, {
           key: agent.id,
           agent,
@@ -98851,7 +98845,7 @@ function phoneErrorText(phone) {
 }
 function statusText3(phone, mode) {
   if (phone.error) return phoneErrorText(phone);
-  if (!phone.on) return t("Off");
+  if (!phone.on) return null;
   if (phone.status === "online") {
     return (phone.phones ?? []).some((entry) => entry.connected) ? t("Phone online") : t("Ready");
   }
@@ -99122,7 +99116,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
     { className: "bt-phone" },
     (0, import_react96.createElement)(
       Section2,
-      { title: t("Connection") },
+      {},
       (0, import_react96.createElement)(
         Row4,
         { label: t("Phone access"), settingId: "phone-access", hint: statusText3(phone, mode), className: phone.error || phone.status === "offline" ? "bt-phone-warn" : "" },
@@ -101511,8 +101505,7 @@ function PrivacyPage({ actions, run: run2, Section: Section2, Row: Row4, readOnl
       (0, import_react100.createElement)(
         Row4,
         {
-          label: t("Recently sent data"),
-          hint: t("Inspect the exact JSON sent from this computer (last 20 entries).")
+          label: t("Recently sent data")
         },
         (0, import_react100.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: state === null, "aria-expanded": showLog, onClick: () => setShowLog((v) => !v) }, showLog ? t("Hide") : t("Show")),
         (0, import_react100.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || state === null || recent.length === 0, onClick: clearLog }, t("Clear"))
@@ -105756,7 +105749,7 @@ function ProvidersPage({ actions, roster, Section: Section2 }) {
   const addBtn = view.addable.length > 0 || view.protocols?.length > 0 ? (0, import_react106.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", "data-tour": "provider-add", onClick: () => actions.openSettings("models", "add") }, (0, import_react106.createElement)(PlusIcon), t("Add a provider")) : null;
   return (0, import_react106.createElement)(
     Section2,
-    { title: t("Model providers · {count}", { count: view.providers.length }), action: addBtn, tour: "provider-list", className: "bt-pv-list" },
+    { action: addBtn, tour: "provider-list", className: "bt-pv-list" },
     view.providers.map((provider) => (0, import_react106.createElement)(ProviderRow, { key: provider.id, provider, roster, onOpen: () => open(provider.id) }))
   );
 }
@@ -110411,12 +110404,11 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
   (0, import_react112.useEffect)(() => {
     if (openAdvanced) setAdvancedOpen(true);
   }, [openAdvanced]);
-  const advancedSummary = [t("Memory"), t("Background work")].join(" · ");
   return [
     // In Agent mode, keep the way back to Bot mode visible at the top.
     inAgentMode ? (0, import_react112.createElement)(
       SettingSection,
-      { key: "mode", title: t("Mode"), settingId: "surface-mode" },
+      { key: "mode", settingId: "surface-mode" },
       (0, import_react112.createElement)(SettingRow, { label: t("Bot mode") }, (0, import_react112.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", onClick: () => actions.setSurface("bot") }, t("Switch")))
     ) : null,
     (0, import_react112.createElement)(
@@ -110457,7 +110449,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
     ),
     (0, import_react112.createElement)(
       SettingSection,
-      { key: "basics", title: t("Basics") },
+      { key: "basics" },
       basicDsh.includes("language") ? dshItem(dsh, "language") : null,
       (0, import_react112.createElement)(
         SettingRow,
@@ -110483,7 +110475,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
     ),
     (0, import_react112.createElement)(
       SettingSection,
-      { key: "approvals", title: t("Approvals") },
+      { key: "approvals" },
       (0, import_react112.createElement)(
         SettingRow,
         { label: t("Approval model"), className: "bt-set-model", settingId: "approval-model" },
@@ -110504,7 +110496,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
     (0, import_react112.createElement)(NetworkSection, { key: `network:${deviceSaves}` }),
     actions.setSurface && !inAgentMode ? (0, import_react112.createElement)(
       SettingSection,
-      { key: "classic-mode", title: t("Mode"), settingId: "surface-mode" },
+      { key: "classic-mode", settingId: "surface-mode" },
       (0, import_react112.createElement)(
         SettingRow,
         { label: t("Classic Agent mode") },
@@ -110526,8 +110518,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
         (0, import_react112.createElement)(
           "span",
           { className: "bt-set-copy" },
-          (0, import_react112.createElement)("span", { className: "bt-set-collapse-title" }, t("Advanced")),
-          !advancedOpen ? (0, import_react112.createElement)("span", { className: "bt-set-hint" }, advancedSummary) : null
+          (0, import_react112.createElement)("span", { className: "bt-set-collapse-title" }, t("Advanced"))
         ),
         (0, import_react112.createElement)("span", { className: "bt-chevron bt-collapse-chevron", "data-open": advancedOpen || void 0 }, (0, import_react112.createElement)(ChevronDownIcon))
       ),
@@ -110632,7 +110623,7 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
   };
   return (0, import_react112.createElement)(
     SettingSection,
-    { title: t("Locations"), className: "bt-set-places", tour: "locations", settingId: "locations" },
+    { className: "bt-set-places", tour: "locations", settingId: "locations" },
     (0, import_react112.createElement)(
       SettingRow,
       { label: t("Team workspace"), settingId: "team-workspace" },
@@ -110854,7 +110845,7 @@ function BotsPage({ roster, actions, run: run2 }) {
     (0, import_react112.createElement)(MainBotsSection, { key: "main", roster, actions, run: run2 }),
     (0, import_react112.createElement)(
       SettingSection,
-      { key: "bots", title: t("All Bots · {count}", { count: roster.bots.length }), action: newBotBtn, tour: "bot-list" },
+      { key: "bots", action: newBotBtn, tour: "bot-list" },
       roster.bots.map((bot) => (0, import_react112.createElement)(
         "button",
         { key: bot.id, type: "button", className: "bt-set-row", onClick: () => actions.openSettings("bots", bot.id) },
@@ -110886,7 +110877,7 @@ function GroupsPage({ roster, actions, run: run2 }) {
     (0, import_react112.createElement)(
       SettingSection,
       { key: "groups", title: t("Group chats · {count}", { count: roster.rooms.length }), action: newGroupBtn, tour: "group-list" },
-      roster.rooms.length === 0 ? (0, import_react112.createElement)("div", { className: "bt-set-row" }, (0, import_react112.createElement)("span", { className: "bt-set-hint" }, t("No group chats yet."))) : roster.rooms.map((room2) => {
+      roster.rooms.map((room2) => {
         const admin = roster.byId[room2.admin];
         return (0, import_react112.createElement)(
           "button",
