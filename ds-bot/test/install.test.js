@@ -295,6 +295,8 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'route GET /api/bot/deep-view-rich.js',
     'effect ds-bot: deep-view html frame route',
     'route GET /api/bot/deep-view-html-frame.html',
+    'effect ds-bot: map route',
+    'route GET /api/bot/map',
     'effect ds-bot: locale route zh.js',
     'route GET /api/bot/locales/zh.js',
     'effect ds-bot: locale route zh-tw.js',
