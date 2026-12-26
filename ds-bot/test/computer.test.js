@@ -2947,11 +2947,13 @@ test('cua-driver keeps the title-only window record', async (t) => {
   assert.equal(await pending, 'allowed')
 })
 
-test('a group-session computer app ask tags roomId, yields the room turn, and settles in place (#1623)', async (t) => {
+for (const worker of [false, true]) test(`a group-session computer app ask tags roomId and settles in place (#1623, Worker=${worker})`, async (t) => {
   const { ctx, home, rt } = setup()
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
   const yielded = []
-  rt.groupOwners = new Map([['g1-w1', { roomId: 'r1', botId: 'w1' }]])
+  const owner = new Map([['g1-w1', { roomId: 'r1', botId: 'w1' }]])
+  if (worker) rt.workerOwners = owner
+  else rt.groupOwners = owner
   rt.selfOf = id => (id === 'g1-w1' ? 'w1' : id)
   rt.isBotSession = id => id === 'w1' || id === 'g1-w1'
   rt.yieldRoomTurn = id => yielded.push(id)

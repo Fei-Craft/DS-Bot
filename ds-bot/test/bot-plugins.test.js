@@ -2791,6 +2791,10 @@ test('resolveSessionContext maps a group\'s own Session and its archived parts t
   assert.ok(host, 'general native plugin should mount and expose its host')
 
   const resolve = id => host.resolveSessionContext(id)
+  rt.workerOwners.set('ws-a', { botId: 'bot-a', roomId: 'room-1' })
+  assert.deepEqual(resolve('ws-a'), {
+    sessionId: 'ws-a', botId: 'bot-a', botName: 'Alpha', roomId: 'room-1', roomName: 'Crew',
+  })
   const roomCtx = resolve('room-1')
   assert.deepEqual(
     { sessionId: roomCtx.sessionId, botId: roomCtx.botId, roomId: roomCtx.roomId, roomName: roomCtx.roomName },

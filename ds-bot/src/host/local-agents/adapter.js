@@ -17,6 +17,7 @@ import { buildCompactDigest, buildReplayPack } from '../context-pack.js'
 import { truncateUtf8Bytes, utf8Bytes } from '../handoff-budget.js'
 import { GROUP_MEMORY_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, OWN_HEADING, OWN_MEMORY_SOURCE } from '../memory-copy.js'
 import { textOf } from '../text.js'
+import { executionRoomId } from '../threads.js'
 import { httpStatusOfError, INPUT_CONTENT_BLOCKED, isLocalAgentInputBlockCode, isOutputConfigLimitMessage, isOverloadFailure, normalizeFailureCode } from '../overload.js'
 import { engineOf, cliMode, grokSocketIsolationAvailable, localTeamCall, MIN_GROK_SOCKET_VERSION, signInFor, sortEfforts, supportsSecretEnv } from './engines.js'
 import { baseRouteOf } from './failover.js'
@@ -381,8 +382,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     const id = String(sessionId)
     return rt.groupOwners?.has(id) === true
       || rt.roomOwners?.has(id) === true
-      || rt.taskOwners?.get(id)?.roomId !== undefined
-      || rt.pastOwners?.get(id)?.roomId !== undefined
+      || executionRoomId(rt, id, { includePast: true }) !== undefined
   }
 
   scopeSystem(live, sessionId, text) {

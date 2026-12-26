@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { WORKER_TOOLS } from '../constants.js'
 
 // Top level: tools that talk to the user, change the conversation, or that a Bot must think of
 // by itself (delegating, creating a Bot, keeping a to-do list). Management that only follows an
@@ -21,6 +22,7 @@ export const CONTROL_PLANE_TOOLS = new Set([
   'mail_send',
   'approve_agent_action',
   // Team dispatch and coordination
+  ...WORKER_TOOLS,
   'delegate_work',
   'ask_back',
   'answer_work',

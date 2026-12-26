@@ -2,6 +2,7 @@ import { Context } from '@deepseek-ai/cordis'
 import * as cuaProtocol from '@deepseek-ai/dsh-cua/protocol'
 const CuaSystemPointerRequest = cuaProtocol.SystemInputRequest ?? cuaProtocol.SystemPointerRequest
 import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import assert from 'node:assert/strict'
@@ -11,7 +12,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { z } from 'zod'
 import { createRuntime } from '../index.js'
-import { CATALOG_PACK_TOOLS, GROUP_ONLY_TOOLS, LAZY_MCP_TOOLS, TASK_HIDDEN_TEAM_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL } from '../src/host/constants.js'
+import { CATALOG_PACK_TOOLS, GROUP_ONLY_TOOLS, LAZY_MCP_TOOLS, SOURCE_KIND, TASK_HIDDEN_TEAM_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL, WORKER_TOOLS } from '../src/host/constants.js'
 import { botBrowserToolDefs as botBrowserTools } from '../src/host/browser-plugins.js'
 import { BOT_TOOLS_RETRY_MAX_ATTEMPTS, retryBotToolsDelayMs } from '../src/host/tools.js'
 import { fakeContext } from './fake-ctx.js'
@@ -417,7 +418,7 @@ test('team tools retry without a step, without registering successful tools twic
     return register(tool)
   }
   await until(() => scopedNames(host, 'a').includes('list_bots'), 5000)
-  const mainExpected = TEAM_TOOLS.filter(name => !['read_browser', 'open_browser', 'read_document', 'group_relay', 'group_schedule_create', 'schedule_script', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS].includes(name))
+  const mainExpected = TEAM_TOOLS.filter(name => !['read_browser', 'open_browser', 'read_document', 'group_relay', 'group_schedule_create', 'schedule_script', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS, ...WORKER_TOOLS].includes(name))
   for (const name of mainExpected) assert.equal(scopedNames(host, 'a').filter(n => n === name).length, 1)
 })
 
@@ -492,7 +493,7 @@ test('a Bot Session gets its eligible team tools in its own scope', async (t) =>
   t.after(host.stop)
   await host.call('state', {})
   await host.agentCreated('a')
-  const expected = [...TEAM_TOOLS.filter(name => !['read_browser', 'open_browser', 'read_document', 'group_relay', 'group_schedule_create', 'schedule_script', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS].includes(name)), ...botBrowserTools.map(tool => tool.name)].sort()
+  const expected = [...TEAM_TOOLS.filter(name => !['read_browser', 'open_browser', 'read_document', 'group_relay', 'group_schedule_create', 'schedule_script', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS, ...WORKER_TOOLS].includes(name)), ...botBrowserTools.map(tool => tool.name)].sort()
   assert.deepEqual(scopedNames(host, 'a').sort(), expected)
 })
 
@@ -568,12 +569,243 @@ test('a Session ds-bot does not own sees none of the team tools', async (t) => {
   assert.equal(host.ctx.registeredTools.get('show_view').description, 'global')
 })
 
-test("a group's own Session is scoped to group_relay alone", async (t) => {
+test('Main Router guidance matches scoped management tools without Direct execution instructions', async t => {
+  const team = structuredClone(TEAM)
+  team.bots.a.workMode = 'router'
+  team.bots.b.workMode = 'router'
+  const host = start(team)
+  t.after(host.stop)
+  await host.call('state', {})
+  await host.agentCreated('a')
+  await host.agentCreated('b')
+  const identity = id => host.ctx.sections.get('bot-identity').text({ agent: host.agentOf(id) })
+  const main = identity('a')
+  assert.match(main, /Main Bot/)
+  assert.doesNotMatch(main, /do the work yourself|small fixes directly|take over yourself/)
+  const tools = scopedNames(host, 'a')
+  for (const name of ['delete_section', 'group_goal', 'create_bot', 'delegate_work']) {
+    assert.ok(main.includes(name), name)
+    assert.ok(tools.includes(name), name)
+  }
+  assert.ok(!scopedNames(host, 'b').includes('delete_section'))
+  assert.doesNotMatch(identity('b'), /delete_section/)
+  for (const name of ['mcp_call', 'bash', 'run_code', 'read', 'write', 'browser_exec']) assert.equal(rt.workerToolAllowed('a', name), false)
+  rt.workerOwners.set('research', { id: 'w', sessionId: 'research', botId: 'a', status: 'running', model: 'test/model' })
+  await host.agentCreated('research')
+  for (const name of ['watch', 'unwatch', 'list_watches', 'read_event']) {
+    assert.ok(tools.includes(name), `Router manages ${name}`)
+    assert.equal(rt.workerToolAllowed('research', name), false)
+  }
+  for (const name of LAZY_MCP_TOOLS) {
+    assert.equal(rt.workerToolAllowed('a', name), false)
+    assert.equal(rt.workerToolAllowed('research', name), true)
+    assert.ok(scopedNames(host, 'research').includes(name), name)
+  }
+})
+
+test('a warm Router executes a peer request and restores dispatch on the same Agent', async t => {
+  const team = structuredClone(TEAM)
+  team.bots.b.workMode = 'router'
+  team.rooms.r1.sessions.b = 'gb'
+  const liveAgents = new Map()
+  const host = start(team, {}, [], { liveAgents })
+  t.after(host.stop)
+  await host.call('state', {})
+  const root = new Context()
+  t.after(() => root.fiber.dispose())
+  await mountAgentLoopTestDependencies(root)
+  const executed = []
+  root.tools.register({
+    name: 'read_fixture', description: 'Read the peer fixture', parameters: { type: 'object', properties: {} },
+    output: { schema: { type: 'string' }, render: () => [] },
+    execute(_args, exec) { executed.push(exec.agent.id); return 'fixture' },
+  })
+  host.ctx.tools.schemas = agent => root.tools.schemas?.(agent) ?? root.tools.getAll(agent)
+  const requests = []
+  class Adapter extends LlmAdapter {
+    async resolveModel(provider, id) { return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100000 } } }
+    async *stream(options) {
+      requests.push(options.tools.map(tool => tool.name))
+      if (requests.length === 2 || requests.length === 5 || requests.length === 8) {
+        yield { type: 'tool-call-delta', index: 0, id: 'peer', name: 'read_fixture', argumentsDelta: '{}' }
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'peer', name: 'read_fixture', arguments: '{}' } }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+      } else yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  root.llm.registerAdapter(['peer-test'], new Adapter())
+  await mountAgentLoopTestHarness(root)
+  root.on('session/event', (session, event) => {
+    if (event.type === 'user/message') rt.live.set(session.id, { info: event.data.source })
+    if (event.type === 'turn/end') rt.live.delete(session.id)
+  })
+  root.on('session/event', host.ctx.listeners.get('session/event').find(fn => fn.name === 'trackWorkerTurn'))
+  attachHostBuiltinFilters(root, host)
+  root.on('session/event', host.ctx.listeners.get('session/event').find(fn => fn.name === 'trackToolTurn'))
+  root.on('agent/pre-step', host.ctx.listeners.get('agent/pre-step').find(fn => fn.name === 'flushToolMasks'))
+  root.on('tools/execute', host.ctx.listeners.get('tools/execute').find(fn => fn.name === 'guardWorkerTools'))
+  rt.ownsWork = (botId, workId) => botId === 'b' && workId === 'peer-job'
+  for (const id of ['b', 'gb']) {
+    const agent = await root.agentLoop.create(SessionId(id), { provider: 'peer-test', model: 'test' })
+    liveAgents.set(id, agent)
+    await rt.hideBotUnusedTools(agent)
+    requests.length = 0
+    const roles = ['user', 'request', 'user']
+    if (id === 'b') roles.push('answer', 'user', 'reply', 'user')
+    for (const role of roles) {
+      // A trigger may already be claimed or only become known at user/message.
+      if (id === 'gb') rt.live.set(id, { info: { role } })
+      const source = role === 'user' ? { kind: 'user' } : { kind: SOURCE_KIND, role, exchangeId: 'peer-job', work: 'peer-job' }
+      agent.followup(createUserMessage({ source, content: [{ type: 'text', text: role }] }))
+      await agent.whenIdle()
+    }
+    const peerSteps = roles.flatMap(role => role === 'user' ? [false] : [true, true])
+    assert.deepEqual(requests.map(names => names.includes('read_fixture')), peerSteps, id)
+    assert.deepEqual(requests.map(names => names.includes('worker_start')), peerSteps.map(peer => !peer), id)
+    assert.equal(executed.at(-1), id)
+  }
+  assert.deepEqual(executed, ['b', 'b', 'b', 'gb'])
+})
+
+test('previewing a queued peer request cannot authorize execution or displace an earlier user request', async t => {
+  const team = structuredClone(TEAM)
+  team.bots.b.workMode = 'router'
+  const host = start(team)
+  t.after(host.stop)
+  await host.call('state', {})
+  const agent = host.agentOf('b')
+  const track = host.ctx.listeners.get('session/event').find(fn => fn.name === 'trackWorkerTurn')
+  const guard = host.ctx.listeners.get('tools/execute').find(fn => fn.name === 'guardWorkerTools')
+  const peer = { source: { kind: SOURCE_KIND, role: 'request' } }
+  const user = { source: { kind: 'user' } }
+  agent.inbox.nextTurn.push(user, peer)
+  track(agent.session, { type: 'turn/start' })
+  assert.equal(rt.workerToolAllowed('b', 'worker_start'), true)
+  agent.inbox.nextTurn[0] = { source: { kind: SOURCE_KIND, role: 'note', silent: true } }
+  track(agent.session, { type: 'turn/start' })
+  assert.equal(rt.workerToolAllowed('b', 'worker_start'), true, 'next-turn only claims its head')
+  agent.inbox.nextTurn.shift()
+  track(agent.session, { type: 'turn/start' })
+  assert.equal(rt.workerToolAllowed('b', 'worker_start'), false)
+  assert.equal(rt.workerToolAllowed('b', 'read_fixture'), true)
+  await assert.rejects(guard({ agent, name: 'read_fixture' }, assert.fail), /not available/)
+  track(agent.session, { type: 'user/message', data: user })
+  assert.equal(rt.workerToolAllowed('b', 'worker_start'), true)
+})
+
+test('Router profiles do not fragment shared rules', async t => {
+  const team = structuredClone(TEAM)
+  for (const id of ['a', 'b']) Object.assign(team.bots[id], { workMode: 'router', workerModel: `test/${id}` })
+  const host = start(team)
+  t.after(host.stop)
+  await host.call('state', {})
+  const section = (name, id) => host.ctx.sections.get(name).text({ agent: host.agentOf(id) })
+  assert.equal(section('bot-team-rules', 'a'), section('bot-team-rules', 'b'))
+  for (const id of ['a', 'b']) assert.ok(section('bot-identity', id).includes(`Default Worker: test/${id}`))
+})
+
+test('Worker execution refuses hidden global tools even for nested calls', async t => {
   const host = start()
+  t.after(host.stop)
+  await host.call('state', {})
+  rt.workerOwners.set('ws', { id: 'w', sessionId: 'ws', botId: 'a', status: 'running', model: 'test/a' })
+  await host.agentCreated('ws')
+  for (const name of ['plugin_manager', 'browser_handoff', 'browser_resume', 'computer_handoff', 'schedule_create', 'schedule_edit']) {
+    const exec = { agent: host.agentOf('ws'), name, arguments: { target: 'this_session' }, parent: 'ptc' }
+    assert.equal(rt.workerToolAllowed('ws', name), false, name)
+    assert.ok(host.ctx.guards.some(guard => guard(exec)), name)
+    assert.equal(rt.workerToolAllowed('plain', name), true, name)
+  }
+})
+
+test('a modern DSH PTC root serves a Router native Worker calls while other sessions retain PTC', async t => {
+  const root = new Context()
+  t.after(() => root.fiber.dispose())
+  class TestRuntime extends PtcRuntime {
+    language = 'typescript'
+    isolation = 'test'
+    get programFormat() { return 'function-body' }
+    resolve(request) { return { ...request, cwd: process.cwd() } }
+    async run() { assert.fail('Router should never enter the PTC sandbox') }
+  }
+  await root.plugin(TestRuntime)
+  await mountAgentLoopTestDependencies(root, { tools: { mode: 'ptc' } })
+  if (typeof root.tools.setRoot !== 'function') return t.skip('legacy PTC executor is covered in code-mode.test.js')
+  const team = structuredClone(TEAM)
+  Object.assign(team.bots.a, { workMode: 'router', agentPreset: 'ptc' })
+  const host = start(team)
+  t.after(host.stop)
+  await host.call('state', {})
+  host.ctx.tools.schemas = scope => root.tools.getAll(scope)
+  const seen = []
+  class Adapter extends LlmAdapter {
+    async resolveModel(provider, id) { return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100000 } } }
+    async *stream(options) {
+      seen.push(options.tools.map(tool => tool.name))
+      if (seen.length === 1) {
+        yield { type: 'tool-call-delta', index: 0, id: 'list', name: 'worker_list', argumentsDelta: '{}' }
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'list', name: 'worker_list', arguments: '{}' } }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+      } else yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  root.llm.registerAdapter(['ptc-router'], new Adapter())
+  await mountAgentLoopTestHarness(root)
+  attachHostBuiltinFilters(root, host)
+  const agent = await root.agentLoop.create(SessionId('a'), { provider: 'ptc-router', model: 'test' })
+  assert.deepEqual(root.tools.getAll(agent).map(tool => tool.name), ['run_code'])
+  rt.hideBotUnusedTools(agent)
+  agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'List work' }] }))
+  await agent.whenIdle()
+  assert.ok(seen[0]?.includes('worker_start'))
+  assert.ok(seen.every(names => names.includes('worker_list') && !names.includes('run_code')))
+  const result = agent.session.snapshotEvents().find(e => e.type === 'tool/result')
+  assert.ok(result && !result.data.message.isError)
+  assert.deepEqual(root.tools.getAll(undefined).map(tool => tool.name), ['run_code'])
+})
+
+for (const surface of [['run_code'], ['run_code', 'wait_for_script', 'tool_search']]) {
+  test(`a Router masks non-enumerable ${surface.join('/')} tools without changing Direct or Worker scopes`, async t => {
+    const team = structuredClone(TEAM)
+    team.bots.a.workMode = 'router'
+    const host = start(team)
+    t.after(host.stop)
+    await host.call('state', {})
+    const tools = surface.map(name => ({ name }))
+    host.ctx.tools.schemas = () => tools
+    rt.workerOwners.set('ws', { id: 'w', sessionId: 'ws', botId: 'a', status: 'running', model: 'test/model' })
+    for (const id of ['a', 'b', 'ws']) {
+      await host.agentCreated(id)
+      const blocked = () => host.restricted.filter(item => item.sessionId === id).flatMap(item => item.deny)
+      const offered = await assemble(host, host.agentOf(id), { tools, sections: surface.map(name => ({ name: `tool:${name}` })) })
+      for (const name of surface) {
+        assert.equal(blocked().includes(name), id === 'a', `${id}: ${name} in scope`)
+        assert.equal(offered.tools.some(tool => tool.name === name), id !== 'a', `${id}: ${name} in model tools`)
+        assert.equal(offered.sections.some(section => section.name === `tool:${name}`), id !== 'a')
+      }
+    }
+    assert.ok(scopedNames(host, 'a').includes('worker_start'))
+    delete rt.botOf('a').workMode
+    rt.refreshToolScopeForSession('a')
+    assert.ok(!host.restricted.some(item => item.sessionId === 'a' && item.deny.includes('run_code')))
+  })
+}
+
+test("a group's own Session is scoped to group_relay alone", async (t) => {
+  const team = structuredClone(TEAM)
+  team.bots.a.workMode = 'router'
+  team.rooms.r1.sessions.a = 'chief-r1'
+  const host = start(team)
   t.after(host.stop)
   await host.call('state', {})
   await host.agentCreated('r1')
   assert.deepEqual(scopedNames(host, 'r1'), ['group_relay'])
+  assert.equal(rt.workerToolAllowed('r1', 'group_relay'), true)
+  await host.agentCreated('chief-r1')
+  const member = scopedNames(host, 'chief-r1')
+  assert.ok(member.includes('worker_start'))
+  assert.ok(!member.includes('group_relay'))
+  assert.ok(!member.includes('worker_ask_router'))
 })
 
 test("a Bot Session receives bot_recall alongside another plugin's global recall", async (t) => {
@@ -786,7 +1018,7 @@ test("a Bot's own Session the creation path missed gets the whole scope at the a
   await host.call('state', {})
   const agent = host.agentOf('a')
   const assembled = await assemble(host, agent, { tools: [{ name: 'read' }], sections: [] })
-  const expected = [...TEAM_TOOLS.filter(name => !['read_browser', 'open_browser', 'read_document', 'group_relay', 'group_schedule_create', 'schedule_script', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS].includes(name)), ...botBrowserTools.map(tool => tool.name)].sort()
+  const expected = [...TEAM_TOOLS.filter(name => !['read_browser', 'open_browser', 'read_document', 'group_relay', 'group_schedule_create', 'schedule_script', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS, ...WORKER_TOOLS].includes(name)), ...botBrowserTools.map(tool => tool.name)].sort()
   assert.deepEqual(scopedNames(host, 'a').sort(), expected)
   // Lazy MCP tools are scoped onto Model Bots for instant toolSet admission,
   // but omitted from assembled.tools when the Bot has no visible MCP tools.

@@ -22,7 +22,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import { isSessionPrefixWarm, lastSessionUsage } from './cache-prefix.js'
 import { LAZY_MCP_TOOLS } from './constants.js'
-import { isModernToolRegistry, lookupExecutableTool, sameToolDefinition } from './dsh-tools-compat.js'
+import { hasPtcExecutorSection, isModernToolRegistry, lookupExecutableTool, sameToolDefinition } from './dsh-tools-compat.js'
 import { inlineToolSchemaRefs } from './tool-schema.js'
 import { output, projectToolSchemaEntry, toolSchemasOf } from './tools.js'
 
@@ -48,19 +48,6 @@ const MAX_TRANSIENT_ZERO_STEPS = 2
 const UNCLAIMED_SLOT_SWEEP_MS = 30_000
 
 const LAZY_MCP_TOOL_SET = new Set(LAZY_MCP_TOOLS)
-const PTC_EXECUTOR_SECTIONS = new Set(['tools:ptc-only', 'tools:sdk'])
-
-function hasPtcExecutorSection(sections) {
-  return Array.isArray(sections) && sections.some(section => PTC_EXECUTOR_SECTIONS.has(section?.name))
-}
-
-function hasActivePtcPromptSection(sections) {
-  return Array.isArray(sections) && sections.some(section => (
-    PTC_EXECUTOR_SECTIONS.has(section?.name)
-    && typeof section?.text === 'string'
-    && section.text.trim() !== ''
-  ))
-}
 
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
@@ -1054,7 +1041,7 @@ export function install(rt) {
     const resolvedScope = resolveScopeFor(sessionId, agent, assembleContext)
     const isCodeModeAssembly = snapshot?.codeMode === true
       || (Array.isArray(assembled.tools) && assembled.tools.some(tool => tool?.name === 'run_code'))
-      || hasActivePtcPromptSection(assembled.sections)
+      || hasPtcExecutorSection(assembled.sections, true)
       || isPtcExecutorActive(resolvedScope)
 
     if (isCodeModeAssembly) {

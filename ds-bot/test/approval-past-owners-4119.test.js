@@ -117,6 +117,53 @@ function makeHarness(t, { team, withBotTasks = false, extraRt = {}, services = {
 
 const agentOf = (id, header = {}) => ({ id, session: { id, header: { id, ...header } } })
 
+test('hidden DM Worker and child approvals wait for the Router card, not a downstream host answer', async t => {
+  const worker = { id: 'job', runId: 'run', botId: 'b1', sessionId: 'worker', status: 'running' }
+  const { rt, ask } = makeHarness(t, {
+    team: { mainBotIds: ['b1'], bots: { b1: { id: 'b1', name: 'Chief', sessionId: 'chat', workMode: 'router' } } },
+  })
+  await rt.load()
+  rt.workerOwners.set('worker', worker)
+  assert.equal(rt.selfOf('worker'), 'b1')
+  assert.equal(rt.isBotSession('worker'), true)
+  assert.equal(rt.isTeamSession('worker'), true)
+  for (const agent of [agentOf('worker'), agentOf('child', { origin: 'subagent', parentSession: 'worker' })]) {
+    let downstream = 0
+    const answer = ask({ agent, toolName: 'bash', callId: agent.id, reason: 'Worker command' }, async () => {
+      downstream++
+      return 'unavailable'
+    })
+    await ticks()
+    assert.equal(downstream, 0)
+    const [card] = rt.approvalsView()
+    assert.equal(card.ownerSessionId, 'chat')
+    assert.equal(card.sessionId, agent.id)
+    assert.equal(card.workerId, worker.id)
+    assert.equal(card.workerRun, worker.runId)
+    rt.answerApproval(card.id, 'allow')
+    assert.equal(await answer, 'allowed-once')
+    assert.equal(rt.approvalsView().length, 0)
+  }
+})
+
+test('a group Worker approval expires on membership loss before its running row is retired', async t => {
+  const { rt, ask } = makeHarness(t, {
+    team: { bots: { b1: { id: 'b1', name: 'Chief', sessionId: 'chat' } } },
+  })
+  await rt.load()
+  rt.state.rooms.r = { id: 'r', members: ['b1'], sessions: { b1: 'member' } }
+  rt.workerOwners.set('worker', { id: 'job', runId: 'run', botId: 'b1', roomId: 'r', status: 'running' })
+  const controller = new AbortController()
+  const answer = ask({ agent: agentOf('worker'), toolName: 'bash', callId: 'c', reason: 'Worker command', signal: controller.signal })
+  await ticks()
+  const [card] = rt.approvalsView()
+  assert.equal(card.roomId, 'r')
+  rt.state.rooms.r.members = []
+  assert.throws(() => rt.answerApproval(card.id, 'allow'), { code: 'bot/stale' })
+  controller.abort()
+  assert.equal(await answer, 'cancelled')
+})
+
 test('claims delegate_work approvals from pastOwners segments and retired tasks across restart', async (t) => {
   const { rt, ask } = makeHarness(t, {
     withBotTasks: true,

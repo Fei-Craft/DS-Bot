@@ -8,6 +8,7 @@ import { ScriptWorkerPool } from './code-mode/sandbox-host.js'
 import { ScriptSessionStore } from './code-mode/session-store.js'
 import { renderDeltaBindings } from './code-mode/sdk-gen.js'
 import { hasScriptToolCalls, projectMessagesFromScriptRuns } from './code-mode/projection.js'
+import { hasPtcExecutorSection, isPtcToolRoot } from './dsh-tools-compat.js'
 import { serviceOf } from './services.js'
 import { isHiddenPeerTurnFor } from './steer.js'
 
@@ -84,6 +85,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   const disposedAgents = new WeakSet()
   const releasedAgents = new WeakSet()
   const fallbackKeys = new Map()
+  const restoring = new WeakMap()
   const projectedMessages = new WeakSet()
   const fallbacks = fallbackMap()
   let sharedPool
@@ -93,8 +95,12 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     return sharedPool
   }
 
+  // A peer request changes which tools this turn may use, not the executor
+  // installed on the underlying DM or group member Session.
+  const routerSession = id => rt.isRouterPrimarySession?.(id, { includePeerTurns: true })
   const effectiveModeFor = id => {
     if (!rt.isBotSession(id)) return 'off'
+    if (routerSession(id) || rt.workerOwners?.has(id)) return 'off'
     const self = rt.selfOf?.(id)
     const bot = self === undefined ? undefined : rt.botOf?.(self)
     if (bot !== undefined && rt.isLocalAgentRef?.(bot.model ?? bot.appliedModel) === true) return 'off'
@@ -162,9 +168,15 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     if (typeof createFallback !== 'function' || typeof agent.ctx?.plugin !== 'function') return
     if (agent.ctx.fiber?.disposed === true) return
     try {
-      if (typeof scopeCtx.tools.selectExecutor === 'function') scopeCtx.tools.selectExecutor(key)
-      else scopeCtx.tools.getAll(key)
-      return
+      if (typeof scopeCtx.tools.selectExecutor === 'function') {
+        const selected = scopeCtx.tools.selectExecutor(key)
+        // A PTC root refuses direct tool calls and its synthesized run_code
+        // cannot be restricted. Override only the Router's own Agent scope.
+        if (!routerSession(id) || !hasPtcExecutorSection(selected?.sections)) return
+      } else {
+        const entries = scopeCtx.tools.getAll(key)
+        if (!routerSession(id) || !isPtcToolRoot(entries)) return
+      }
     } catch { /* expected: scope is currently unavailable and needs a native fallback */ }
     try {
       let fiber
@@ -197,6 +209,9 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       })
       await fiber
     } catch { /* Agent context is already disposing or replaced */ }
+    // A mask pass during teardown saw a temporarily unavailable registry.
+    // Re-enumerate inherited tools once the replacement root is installed.
+    if (routerSession(id) && fallbackKeys.get(id)?.agent === agent) rt.syncScopedSession?.(id)
   }
 
   const sanitizeStoreKey = raw => String(raw ?? 'default').replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 120) || 'default'
@@ -374,11 +389,20 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     const held = scopes.get(id)
     const mode = effectiveModeFor(id)
     if (mode === 'off') {
+      if (!held && restoring.has(agent)) return restoring.get(agent)
+      let pending
       if (held === undefined) {
         disposeSessionManager(id)
-        return undefined
+        if (!routerSession(id) || !agent.ctx || fallbackKeys.get(id)?.agent === agent) return
+        pending = restoreNative(id, agent, scopeOf(agent.ctx))
+      } else {
+        pending = releaseEntry(id, held, { restore: true, disposeManager: true })
       }
-      return releaseEntry(id, held, { restore: true, disposeManager: true })
+      const ready = pending.finally(() => {
+        if (restoring.get(agent) === ready) restoring.delete(agent)
+      })
+      restoring.set(agent, ready)
+      return ready
     }
     if (held?.agent === agent && held.mode === mode) {
       // Policy changes (Main Bot promotion/demotion, hidden tools, connector revocations)
@@ -518,7 +542,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     pruneDeletedOwnerStores()
     for (const agent of serviceOf(scopeCtx, 'agents')?.list?.() ?? []) {
       try {
-        scopeCodeMode(agent)
+        scopeCodeMode(agent)?.catch(error => rt.warn?.('ds-bot: restoring native tools for %s failed: %s', agent.session.id, error))
       } catch (error) {
         rt.warn?.('ds-bot: scoping code-mode for %s failed: %s', agent?.session?.id, error)
       }

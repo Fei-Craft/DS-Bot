@@ -21,6 +21,7 @@ import { CLASSIC_STATS_KEYS, classicStatsValue, requireClassicSession } from './
 import { HANDOFF_ACK, ROUTE, VAULT_SHELL_TOOL } from './constants.js'
 import { serviceOf } from './services.js'
 import { stripReasoning } from './text.js'
+import { executionRoomId } from './threads.js'
 
 export const SESSION_ROUTE = `${ROUTE}/session`
 const KEEPALIVE_MS = 20_000
@@ -166,7 +167,7 @@ export function install(rt) {
   const ownerSession = address => address.kind === 'session' ? address.sessionId : address.parentSessionId
   const targetSession = address => address.kind === 'session' ? address.sessionId : address.childSessionId
   const hiddenRoomMember = id => {
-    if (rt.groupOwners.has(id)) return true
+    if (rt.groupOwners.has(id) || rt.workerOwners?.get(id)?.roomId !== undefined) return true
     const owner = rt.pastOwners.get(id)
     return owner?.roomId !== undefined && owner.botId !== undefined
       && rt.roomOf(owner.roomId)?.segments?.[owner.botId]?.some(part => part.sessionId === id)
@@ -178,8 +179,7 @@ export function install(rt) {
   }
   const groupAddress = address => {
     const id = ownerSession(address)
-    return rt.groupOwners.has(id) || rt.roomOwners.has(id)
-      || rt.taskOwners.get(id)?.roomId !== undefined || rt.pastOwners.get(id)?.roomId !== undefined
+    return rt.isGroupSession?.(id) ?? (rt.groupOwners.has(id) || rt.roomOwners.has(id) || executionRoomId(rt, id, { includePast: true }) !== undefined)
   }
   const vaultTool = name => name === VAULT_SHELL_TOOL || name === 'request_secret'
   const withoutInputs = ({ arguments: _arguments, input: _input, ...rest }) => rest

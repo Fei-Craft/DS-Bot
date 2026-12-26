@@ -14,6 +14,7 @@ import { isBlockedEngineBundle } from '../../shared/engine-bundles.js'
 import { own } from '../store.js'
 import { encodeUrlComponent } from '../secrets.js'
 import { serviceOf } from '../services.js'
+import { executionRoomId } from '../threads.js'
 import { hostCanControlAppPane } from '../browser-plugins.js'
 import {
   analyzePackageSpecPin,
@@ -1463,13 +1464,8 @@ export function install(rt) {
           : (execOrSessionId?.agent?.session?.id ?? execOrSessionId?.session?.id ?? execOrSessionId?.agent?.id ?? null)
         if (!sid) return { sessionId: null, botId: null, botName: null, roomId: null, roomName: null }
         const taskOwner = rt.taskOwners?.get?.(sid)
-        const groupOwner = rt.groupOwners?.get?.(sid)
         const ownRoom = rt.roomOf?.(sid)
-        const rawRoomId = ownRoom?.id
-          ?? (typeof groupOwner === 'string' ? groupOwner : groupOwner?.roomId)
-          ?? taskOwner?.roomId
-          ?? rt.pastOwners?.get?.(sid)?.roomId
-          ?? null
+        const rawRoomId = ownRoom?.id ?? executionRoomId(rt, sid, { includePast: true }) ?? null
         const botId = rt.chatOwners?.get?.(sid) ?? rt.selfOf?.(sid) ?? taskOwner?.botId ?? null
         const bot = botId ? rt.botOf?.(botId) : null
         const room = ownRoom ?? (rawRoomId ? rt.roomOf?.(rawRoomId) : null)

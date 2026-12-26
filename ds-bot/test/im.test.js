@@ -1364,6 +1364,292 @@ const pairedConn = async (s) => {
   return { conn, one }
 }
 
+async function finishDmWorker(rt, imOrigin, summary, status = 'completed') {
+  const journal = rt.coordDb.workers
+  const { worker } = journal.accept({ botId: 'a', title: 'Check', imOrigin, model: 'test/m', input: ['Check'] }, summary)
+  journal.change(worker, ['queued'], { sessionId: worker.id, status: 'running', candidate: { status, summary } })
+  const read = rt.readSessionEvidence
+  rt.readSessionEvidence = async sid => sid === worker.id ? { status: 'ok', events: [
+    { type: 'user/message', data: { source: { idempotencyKey: worker.runId } } },
+    { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+  ] } : read(sid)
+  try {
+    await rt.recoverWorkers()
+    await rt.imWhenIdle()
+    return worker
+  } finally {
+    rt.readSessionEvidence = read
+  }
+}
+
+for (const rotate of [false, true]) test(`offline DM Worker results and questions recover only to the original account (rotate=${rotate})`, async t => {
+  let s = await start()
+  t.after(() => s.stop())
+  const { one } = await pairedConn(s)
+  one.chats['dm-u1'] = { kind: 'direct', title: 'U1', at: 1 }
+  await s.rt.imEndpoint('im-update', { id: one.id, enabled: false })
+  const origin = { connId: one.id, chatKey: 'dm-u1', senderId: 'u1', binding: 'bot:a', accountEpoch: 0 }
+  const result = await finishDmWorker(s.rt, origin, 'Done')
+  const question = await finishDmWorker(s.rt, origin, 'Which file?', 'needs_input')
+  const ids = [result.runId, question.runId]
+  assert.deepEqual(s.rt.coordDb.workers.pendingRoomIm().map(w => w.runId), ids)
+  assert.equal(s.fake.sent.length, 0)
+  await s.close()
+  s = await start({ home: s.home })
+  await s.rt.load()
+  if (rotate) s.rt.state.im.connections[one.id].accountEpoch = 1
+  await s.rt.imEndpoint('im-update', { id: one.id, enabled: true })
+  await s.rt.imWhenIdle()
+  await s.rt.recoverWorkers()
+  await s.rt.imWhenIdle()
+  assert.deepEqual(s.fake.sent.map(m => m.deliveryKey), rotate ? [] : ids)
+  if (!rotate) assert.match(s.fake.sent[1].text, /Which file/)
+  assert.deepEqual(s.rt.coordDb.workers.pendingRoomIm(), [])
+})
+
+test('DM Worker replies and retries cannot cross an account rotation with the same chat and binding', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  await dm(s, 'u1', 'start')
+  s.imTurn()
+  const saved = s.rt.captureImOrigin('a')
+  const legacy = { ...saved }
+  delete legacy.accountEpoch
+  s.fake.sent.length = 0
+  s.fake.fails.push(Object.assign(new Error('offline'), { permanent: true }))
+  await finishDmWorker(s.rt, saved, 'parked')
+  assert.equal(s.fake.sent.length, 1)
+  s.fake.sent.length = 0
+  one.accountEpoch = 1
+  await s.rt.imEndpoint('im-retry', { id: one.id })
+  await finishDmWorker(s.rt, saved, 'stale receipt')
+  await finishDmWorker(s.rt, legacy, 'legacy receipt')
+  assert.deepEqual(s.rt.coordDb.workers.pendingRoomIm(), [])
+  assert.deepEqual(s.fake.sent.map(m => m.text), [])
+  assert.equal(saved.accountEpoch, 0)
+  assert.equal(s.rt.captureImOrigin('a'), undefined, 'the old turn cannot acquire the new epoch')
+  s.emitEvent('a', 'turn/end', { turn: 1 })
+  await dm(s, 'u1', 'next task')
+  s.imTurn()
+  const fresh = s.rt.captureImOrigin('a')
+  assert.equal(fresh.accountEpoch, 1)
+  s.fake.sent.length = 0
+  const worker = await finishDmWorker(s.rt, fresh, 'fresh receipt')
+  assert.deepEqual(s.fake.sent.map(m => m.deliveryKey), [worker.runId])
+  assert.match(s.fake.sent[0].text, /fresh receipt/)
+})
+
+test('a queued request from a replaced IM account cannot claim a fresh Worker origin', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  await dm(s, 'u1', 'queued')
+  one.accountEpoch = 1
+  s.imTurn()
+  assert.equal(s.rt.captureImOrigin('a'), undefined)
+})
+
+test('approving an IM Worker does not claim an unrelated foreground turn', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  one.chats['dm-u1'] = { kind: 'direct', title: 'U1', at: 1 }
+  const worker = { id: 'w', botId: 'a', sessionId: 'worker', runId: 'run', status: 'running',
+    imOrigin: { connId: one.id, chatKey: 'dm-u1', senderId: 'u1', binding: 'bot:a' } }
+  s.rt.workerOwners.set('worker', worker)
+  const ask = s.ctx.listeners.get('approval/request')[0]
+  for (const header of [{ id: 'worker' }, { id: 'child', parentSession: 'worker', origin: 'subagent' }]) {
+    s.fake.sent.length = 0
+    const answer = ask({ agent: { session: { id: header.id, header } }, toolName: 'bash', reason: 'Worker test' }, assert.fail)
+    await waitFor(() => s.fake.sent.some(m => m.text?.includes('bash')))
+    await dm(s, 'u1', '1')
+    assert.equal(await answer, 'allowed-once')
+    assert.equal(s.rt.captureImOrigin('a'), undefined)
+  }
+})
+
+function queueGroupReceipt(rt, imOrigin, key) {
+  const journal = rt.coordDb.workers
+  const { worker } = journal.accept({ botId: 'a', roomId: 'r1', imOrigin, title: 'Check', input: ['Check'], model: 'test/m' }, key)
+  journal.settle(worker, { status: 'completed', summary: `${key} result` }, assert.fail)
+  return worker
+}
+
+test('late group Worker receipts only reach the saved and still-bound IM origin', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  const room = s.rt.roomOf('r1')
+  const bot = s.rt.botOf('a')
+  one.chats.g1 = { kind: 'group', title: 'G1', target: { roomId: room.id }, at: 1 }
+  one.chats.g2 = { kind: 'group', title: 'G2', target: { roomId: room.id }, at: 1 }
+  await s.rt.save()
+  await gm(s, 'u1', 'from current group')
+  s.imTurn('r1')
+  const active = s.rt.captureImOrigin(s.rt.sessionOfRoom(room))
+  assert.equal(active.chatKey, 'g1')
+  room.sessions = { ...room.sessions, a: 'member' }
+  s.rt.groupOwners.set('member', { roomId: room.id, botId: bot.id })
+  assert.equal(s.rt.captureImOrigin('member', room.id), undefined, 'a live relay is not a member assignment')
+  s.emitEvent('member', 'turn/start', { turn: 1 })
+  s.emitEvent('member', 'user/message', { source: { kind: 'bot', form: 'relay', role: 'room', roomId: room.id }, content: [{ type: 'text', text: 'Group request' }] })
+  assert.deepEqual(s.rt.captureImOrigin('member', room.id), active)
+  s.emitEvent('member', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(s.rt.captureImOrigin('member', room.id), undefined)
+  const saved = { ...active, chatKey: 'g2' }
+  s.fake.sent.length = 0
+  queueGroupReceipt(s.rt, undefined, 'desktop')
+  queueGroupReceipt(s.rt, saved, 'original')
+  await s.rt.recoverWorkers()
+  await s.rt.recoverWorkers()
+  await s.flush()
+  assert.deepEqual(s.fake.sent.map(m => m.chat.key), ['g2'])
+  assert.match(s.fake.sent[0].text, /original result/)
+  one.chats.g2.target = { botId: 'a' }
+  queueGroupReceipt(s.rt, saved, 'rebound')
+  await s.rt.recoverWorkers()
+  await s.flush()
+  assert.equal(s.fake.sent.length, 1)
+  assert.equal(room.log.filter(line => line.workerRun).length, 3)
+  assert.equal(s.rt.captureImOrigin(s.rt.sessionOfRoom(room)).chatKey, 'g1')
+})
+
+test('cold group recovery forwards a locally restored receipt and retains the outbox until IM success', async t => {
+  const first = await start()
+  const { one } = await pairedConn(first)
+  one.chats.g1 = { kind: 'group', title: 'G', target: { roomId: 'r1' }, at: 1 }
+  await first.rt.save()
+  const saved = { connId: one.id, chatKey: 'g1', senderId: 'u1', binding: 'room:r1' }
+  const worker = queueGroupReceipt(first.rt, saved, 'restored')
+  // Crash boundary: the ledger is durable but the IM queue hasn't run.
+  await first.rt.postWorkerReceipt(first.rt.roomOf('r1'), first.rt.botOf('a'), worker.runId, 'restored result')
+  await first.rt.save()
+  await first.close()
+
+  const adapter = fakeAdapter()
+  adapter.fails.push(Object.assign(new Error('offline'), { permanent: true }))
+  const next = await start({ home: first.home, adapter })
+  t.after(next.stop)
+  await next.rt.load()
+  // Adoption starts asynchronously; the IM queue can be idle before the
+  // cold Worker journal has even finished opening.
+  await waitFor(() => adapter.sent.length > 0, { label: 'restored receipt reached the IM adapter' })
+  await next.rt.imWhenIdle()
+  assert.equal(adapter.sent.length, 1)
+  assert.equal(adapter.sent[0].chat.key, 'g1')
+  assert.match(adapter.sent[0].text, /restored result/)
+  assert.equal(next.rt.coordDb.workers.pendingRooms().length, 1)
+  await next.rt.recoverWorkers()
+  assert.equal(adapter.sent.length, 1, 'do not enqueue the same job while parked for retry')
+  await next.rt.imEndpoint('im-retry', { id: one.id })
+  await next.rt.imWhenIdle()
+  assert.equal(adapter.sent.length, 2)
+  assert.ok(adapter.sent.every(m => m.deliveryKey === worker.runId))
+  assert.deepEqual(next.rt.coordDb.workers.pendingRooms(), [])
+  assert.equal(next.rt.roomOf('r1').log.filter(line => line.workerRun === worker.runId).length, 1)
+})
+
+test('a staged group receipt survives a disconnected restart without another local post', async t => {
+  const first = await start()
+  const { one } = await pairedConn(first)
+  one.chats.g1 = { kind: 'group', title: 'G', target: { roomId: 'r1' }, at: 1 }
+  await first.rt.imEndpoint('im-update', { id: one.id, enabled: false })
+  const worker = queueGroupReceipt(first.rt, { connId: one.id, chatKey: 'g1', senderId: 'u1', binding: 'room:r1' }, 'staged')
+  await first.rt.recoverWorkers()
+  assert.equal(first.rt.coordDb.workers.pendingRoomIm()[0].runId, worker.runId)
+  assert.equal(first.fake.sent.length, 0)
+  await first.close()
+
+  const next = await start({ home: first.home })
+  t.after(next.stop)
+  await next.rt.load()
+  await next.rt.imWhenIdle()
+  assert.equal(next.fake.sent.length, 0)
+  await next.rt.imEndpoint('im-update', { id: one.id, enabled: true })
+  await waitFor(() => next.fake.sent.length > 0)
+  await next.rt.imWhenIdle()
+  assert.deepEqual(next.fake.sent.map(m => m.deliveryKey), [worker.runId])
+  assert.equal(next.rt.roomOf('r1').log.filter(line => line.workerRun === worker.runId).length, 1)
+  assert.deepEqual(next.rt.coordDb.workers.pendingRooms(), [])
+})
+
+for (const restart of [false, true]) test(`IM retry recovers evicted Worker receipts without automatic replay (restart=${restart})`, async t => {
+  let s = await start()
+  t.after(() => s.stop())
+  const { one } = await pairedConn(s)
+  one.chats.g1 = { kind: 'group', title: 'G', target: { roomId: 'r1' }, at: 1 }
+  await s.rt.save()
+  const saved = { connId: one.id, chatKey: 'g1', senderId: 'u1', binding: 'room:r1' }
+  const keys = Array.from({ length: 12 }, (_, i) => {
+    s.fake.fails.push(Object.assign(new Error('offline'), { permanent: true }))
+    return queueGroupReceipt(s.rt, saved, `receipt-${i}`).runId
+  })
+  await s.rt.recoverWorkers()
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.length, keys.length)
+  assert.equal(s.rt.coordDb.workers.pendingRooms().length, keys.length)
+  if (restart) {
+    await s.close()
+    s = await start({ home: s.home })
+    await s.rt.load()
+    await s.rt.imWhenIdle()
+  } else s.fake.sent.length = 0
+  await s.rt.recoverWorkers()
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.length, 0, 'opening the outbox is not a manual retry')
+  assert.equal(s.rt.imStatusView()[one.id].state, 'error')
+  await s.rt.imEndpoint('im-retry', { id: one.id })
+  await s.rt.imWhenIdle()
+  assert.deepEqual(s.fake.sent.map(job => job.deliveryKey).sort(), keys.sort())
+  assert.deepEqual(s.rt.coordDb.workers.pendingRooms(), [])
+  assert.equal(s.rt.imStatusView()[one.id].state, 'ready')
+})
+
+test('an unconfirmed group Worker send stays parked across restart until explicit retry', async t => {
+  let s = await start()
+  t.after(() => s.stop())
+  const { one } = await pairedConn(s)
+  one.chats.g1 = { kind: 'group', title: 'G', target: { roomId: 'r1' }, at: 1 }
+  await s.rt.save()
+  s.fake.fails.push(Object.assign(new Error('no acknowledgement'), { unknown: true }))
+  const w = queueGroupReceipt(s.rt, { connId: one.id, chatKey: 'g1', senderId: 'u1', binding: 'room:r1' }, 'unknown')
+  await s.rt.recoverWorkers()
+  await s.rt.imWhenIdle()
+  assert.deepEqual(s.fake.sent.map(m => m.deliveryKey), [w.runId])
+  assert.deepEqual(s.rt.coordDb.workers.pendingRoomIm().map(row => row.runId), [w.runId])
+  await s.close()
+  s = await start({ home: s.home })
+  await s.rt.load()
+  await s.rt.recoverWorkers()
+  await s.rt.imWhenIdle()
+  assert.equal(s.rt.imStatusView()[one.id].state, 'error')
+  assert.deepEqual(s.fake.sent, [])
+  await s.rt.imEndpoint('im-retry', { id: one.id })
+  await s.rt.imWhenIdle()
+  assert.deepEqual(s.fake.sent.map(m => m.deliveryKey), [w.runId])
+  assert.deepEqual(s.rt.coordDb.workers.pendingRooms(), [])
+  assert.equal(s.rt.roomOf('r1').log.filter(line => line.workerRun === w.runId).length, 1)
+})
+
+test('a parked group Worker message never follows a chat rebind on manual retry', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  one.chats.g1 = { kind: 'group', title: 'G', target: { roomId: 'r1' }, at: 1 }
+  await s.rt.save()
+  s.fake.fails.push(Object.assign(new Error('offline'), { permanent: true }))
+  queueGroupReceipt(s.rt, { connId: one.id, chatKey: 'g1', senderId: 'u1', binding: 'room:r1' }, 'parked')
+  await s.rt.recoverWorkers()
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.length, 1)
+  one.chats.g1.target = { botId: 'b' }
+  await s.rt.imEndpoint('im-retry', { id: one.id })
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.length, 1)
+  assert.deepEqual(s.rt.coordDb.workers.pendingRooms(), [])
+})
+
 test('reply origin: an IM turn answers its own chat, and only that chat', async (t) => {
   const s = await start()
   t.after(s.stop)

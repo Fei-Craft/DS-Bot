@@ -356,7 +356,8 @@ export function StopMemberWork({ entry, bot, room, actions }) {
 // round, and a member the round moved on from keeps working.
 export function StopRoomWork({ room, entries, actions }) {
   const [stopping, setStopping] = useState(false)
-  if (!entries.some(entry => entry.here)) return null
+  if (!entries.some(entry => entry.here)
+    && !room.workers?.some(w => ['queued', 'starting', 'running', 'stopping', 'needs_input', 'blocked'].includes(w.status))) return null
   const stop = () => {
     setStopping(true)
     void Promise.resolve(actions.stopRoomWork(room.id))

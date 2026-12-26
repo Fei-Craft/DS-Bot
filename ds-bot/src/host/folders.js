@@ -102,6 +102,8 @@ export function install(rt) {
     }
     if (reported !== undefined) return reported
     const id = session?.id
+    const worker = rt.workerOwners?.get(id)
+    if (worker) return worker.workDir ?? workDirOf(worker) ?? teamFolder()
     const room = rt.roomOf(id)
     if (room !== undefined) return workDirOf({ roomId: room.id }) ?? teamFolder()
     const taskEntry = rt.taskBySession?.(id)?.task

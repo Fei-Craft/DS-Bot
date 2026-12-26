@@ -161,6 +161,75 @@ test('code mode starts cleanly without ctx.ptcRuntime and registers the Bot team
   assert.equal(ctx.registeredTools.has('run_code'), false)
 })
 
+test('a Router under a real PTC root can call Worker tools natively without changing the Direct root', async t => {
+  const { PtcRuntime } = await import('@deepseek-ai/dsh-ptc-runtime')
+  class TestRuntime extends PtcRuntime {
+    language = 'typescript'
+    isolation = 'test'
+    get programFormat() { return 'function-body' }
+    resolve(request) { return { ...request, cwd: process.cwd() } }
+    async run() { assert.fail('Router must never enter the PTC runtime') }
+  }
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  await ctx.plugin(TestRuntime)
+  await mountAgentLoopTestDependencies(ctx, { tools: { mode: 'ptc' } })
+  await provideWorkingDirectoryFixture(ctx)
+  const agent = { id: 'router', session: { id: 'router', header: { cwd: process.cwd() }, append() {} } }
+  const scope = createScope(ctx, agent)
+  agent.ctx = scope.ctx
+  t.after(() => scope.dispose())
+  const ptc = ctx.tools.selectExecutor(agent)
+  const names = async () => (await ctx.systemPrompt.assemble({ agent, scope: agent })).tools.map(t => t.name)
+  let peerTurn = false
+  const rt = {
+    isBotSession: () => true, onSaved: () => () => {},
+    isRouterPrimarySession: (id, options) => id === agent.id && (!peerTurn || options?.includePeerTurns),
+  }
+  await ctx.plugin({
+    inject: codeMode.inject,
+    apply(child) { installBotCodeMode(rt, { ctx: child, plugin: codeMode, config: Config({}) }) },
+  })
+  await agent.ctx.plugin({
+    inject: ['tools'],
+    apply(child) {
+      child.tools.register(defineTool({
+        name: 'worker_list', description: 'List Workers', parameters: {},
+        output: { schema: { type: 'string' }, render: (_, value) => [{ type: 'text', text: value }] },
+        execute: async () => 'listed',
+      }))
+    },
+  })
+  assert.deepEqual(await names(), ['run_code'])
+  await rt.scopeCodeMode(agent)
+  await rt.scopeCodeMode(agent)
+  assert.deepEqual(await names(), ['worker_list'])
+  assert.equal(ctx.tools.selectExecutor(undefined), ptc)
+  const result = await ctx.tools.execute({ calls: [call('worker_list')], agent, signal: new AbortController().signal })
+  assert.equal(content(result), 'listed')
+  peerTurn = true
+  await rt.scopeCodeMode(agent)
+  assert.equal(rt.codeModeFor(agent.id), 'off')
+  assert.ok(ctx.tools.selectExecutor(agent) instanceof NativeToolExecutor)
+  const replacement = { id: agent.id, session: agent.session }
+  const nextScope = createScope(ctx, replacement)
+  replacement.ctx = nextScope.ctx
+  t.after(() => nextScope.dispose())
+  await rt.scopeCodeMode(replacement)
+  assert.ok(ctx.tools.selectExecutor(replacement) instanceof NativeToolExecutor)
+  peerTurn = false
+  rt.isRouterPrimarySession = () => false
+  await rt.scopeCodeMode(replacement)
+  assert.ok(ctx.tools.selectExecutor(replacement) instanceof CodeModeExecutor)
+  const restored = await ctx.systemPrompt.assemble({ agent: replacement, scope: replacement })
+  assert.ok(restored.tools.some(tool => tool.name === 'tool_search'))
+  const resynced = []
+  rt.isRouterPrimarySession = id => id === replacement.id
+  rt.syncScopedSession = id => resynced.push([id, ctx.tools.selectExecutor(replacement) instanceof NativeToolExecutor])
+  await rt.scopeCodeMode(replacement)
+  assert.deepEqual(resynced, [[replacement.id, true]], 'reapply inherited masks after the native root is available')
+})
+
 test('the Bot switch scopes code-mode to owned Bot Agents and restores native execution on removal or unload', async t => {
   const { ctx, agent, register } = await boot(t)
   const fallback = ctx.tools.selectExecutor(agent)

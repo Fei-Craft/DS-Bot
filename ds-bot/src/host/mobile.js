@@ -20,6 +20,7 @@ import { addressOf } from './session-follow.js'
 import { serviceOf } from './services.js'
 import { presentedFileName, presentedFiles, relayRange, stripRelayPrefix } from '../shared/group-replies.js'
 import { textOf } from './text.js'
+import { executionRoomId } from './threads.js'
 import { hourKeys } from './usage.js'
 
 const PKG = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
@@ -1687,6 +1688,7 @@ export function install(rt) {
     }
     const groupOwner = rt.groupOwners?.get(sessionId)
     const pastOwner = rt.pastOwners.get(sessionId)
+    const sourceRoomId = executionRoomId(rt, sessionId, { includePast: true })
     const room = rt.roomOf(sessionId) ?? rt.roomOf(groupOwner?.roomId ?? pastOwner?.roomId)
     const botId = groupOwner?.botId ?? (pastOwner?.roomId !== undefined ? pastOwner.botId : undefined)
       ?? (room === undefined ? rt.chatOwners.get(sessionId) ?? pastOwner?.botId ?? rt.botOf(sessionId)?.id : undefined)
@@ -1764,7 +1766,7 @@ export function install(rt) {
           }
           return undefined
         }
-        const extraRoomId = roomId ?? groupOwner?.roomId ?? pastOwner?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId
+        const extraRoomId = roomId ?? sourceRoomId
         const roomGrant = await approvedImageRoot(rt.extraDirsOf({ botId: extraRoomId === undefined ? botId : undefined, roomId: extraRoomId }))
         if (roomGrant !== undefined) {
           openPath = roomGrant.rooted
@@ -1827,10 +1829,7 @@ export function install(rt) {
     // behalf of every reader, not of its author, so no Bot is `self` there — and
     // that holds for archived parts of a deleted group and for group task Sessions
     // too, whose room is already gone or never directly resolvable.
-    const isGroup = room !== undefined
-      || groupOwner?.roomId !== undefined
-      || pastOwner?.roomId !== undefined
-      || rt.taskOwners?.get(sessionId)?.roomId !== undefined
+    const isGroup = room !== undefined || sourceRoomId !== undefined
     const self = isGroup ? undefined : authorId ?? botId
     const privateOwnerOf = typeof rt.privateOwnerOf === 'function'
       ? async (target, base) => rt.privateOwnerOf(target, { self, base })

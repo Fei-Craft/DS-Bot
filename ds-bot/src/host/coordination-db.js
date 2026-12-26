@@ -12,6 +12,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { isSqliteBusyError } from './errors.js'
 import { homeLock, processStartDefault } from './home-lock.js'
 import { terminalWorkResultText } from './work-result.js'
+import { WORKER_SCHEMA, workerJournal } from './worker-journal.js'
 
 export { isSqliteBusyError }
 
@@ -1100,6 +1101,9 @@ export function openCoordinationDb({
         }
         if (!conn.prepare(HAS_EXTERNAL_GROUP_INVITES_SQL).get()) {
           schemaTransaction(() => conn.exec(EXTERNAL_GROUP_INVITES_SQL))
+        }
+        if (!conn.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='workers_history'").get()) {
+          schemaTransaction(() => conn.exec(WORKER_SCHEMA))
         }
         // Additive partial indexes for already-initialized v4 databases so periodic
         // reconciliation stays proportional to active rows without bumping SCHEMA_VERSION.
@@ -6107,6 +6111,7 @@ export function openCoordinationDb({
     assertWritable: ensureWritable,
     schemaVersion,
     transaction,
+    workers: workerJournal(db, transaction),
     close,
     onWorkSettled(listener) {
       if (typeof listener !== 'function') return () => {}
