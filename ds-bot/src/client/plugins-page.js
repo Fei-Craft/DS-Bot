@@ -582,7 +582,32 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
   const [sourceName, setSourceName] = useState('')
   const [sourceUrl, setSourceUrl] = useState('')
   const [localError, setLocalError] = useState('')
+  const mountedRef = useRef(true)
+  const specRef = useRef(spec)
+  specRef.current = spec
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const disabled = readOnly || busy || !view
+
+  const clearLocalError = () => {
+    if (mountedRef.current) setLocalError('')
+  }
+  const resetCustomForm = (expectedSpec = null) => {
+    if (!mountedRef.current) return
+    setLocalError('')
+    if (expectedSpec !== null && specRef.current.trim() !== expectedSpec) return
+    specRef.current = ''
+    setName('')
+    setSpec('')
+    setPrefixes('')
+    setCommand('')
+    setArgs('')
+    setEnvText('')
+    setUrl('')
+    setHeadersText('')
+  }
 
   const submitCustom = async (event) => {
     event.preventDefault()
@@ -597,7 +622,7 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
         const visiblePrefixes = showAdvanced ? prefixes : ''
         const hasMeta = Boolean(visibleName || visibleSlot || visiblePrefixes.trim())
         if (view?.managerAvailable) {
-          await onInstallDirect({
+          const result = await onInstallDirect({
             spec: cleanSpec,
             ...(hasMeta ? {
               customMeta: {
@@ -606,7 +631,8 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
                 toolPrefixes: visiblePrefixes,
               },
             } : {}),
-          })
+          }, { onApprovedSuccess: () => resetCustomForm(cleanSpec), onClearError: clearLocalError })
+          if (result?.pendingApproval) return
         } else {
           await onSaveCustom({
             kind: 'dsh',
@@ -630,14 +656,7 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
         }
         await onSaveCustom(body)
       }
-      setName('')
-      setSpec('')
-      setPrefixes('')
-      setCommand('')
-      setArgs('')
-      setEnvText('')
-      setUrl('')
-      setHeadersText('')
+      resetCustomForm()
     } catch (error) {
       setLocalError(hostText(error?.message ?? String(error)))
     }
@@ -672,7 +691,7 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
               disabled,
               value: spec,
               placeholder: 'npm-package / github:owner/repo',
-              onChange: e => setSpec(e.target.value),
+              onChange: e => { specRef.current = e.target.value; setSpec(e.target.value) },
             }),
             h('button', { type: 'submit', className: 'bt-send bt-soft-sm bt-with-icon', disabled },
               h(PlusIcon), view?.managerAvailable ? t('Install') : t('Add')))
@@ -870,19 +889,28 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
       })
   }
 
-  const runInstall = (body, busyKey) => exec(busyKey, actions.pluginsInstall(body), {
-    onError(failure) {
-      const pending = failure?.details?.pendingBuilds
-      if (Array.isArray(pending) && pending.length > 0) {
-        setPendingApproval({ body, busyKey, packages: pending })
-        return true
-      }
-      return false
-    },
-  }).then((res) => {
-    if (aliveRef.current) setPendingApproval(null)
-    return res
-  })
+  const runInstall = (body, busyKey, { suppressError = false, onApprovedSuccess = null, onClearError = null } = {}) => {
+    if (!body?.approvedBuilds) setPendingApproval(null)
+    let pendingTriggered = false
+    return exec(busyKey, actions.pluginsInstall(body), {
+      onError(failure) {
+        const pending = failure?.details?.pendingBuilds
+        if (Array.isArray(pending) && pending.length > 0) {
+          pendingTriggered = true
+          setPendingApproval({ body, busyKey, packages: pending, onApprovedSuccess, onClearError })
+          return true
+        }
+        setPendingApproval(null)
+        return suppressError
+      },
+    }).then((res) => {
+      if (aliveRef.current) setPendingApproval(null)
+      return res
+    }, (failure) => {
+      if (pendingTriggered) return { pendingApproval: true }
+      throw failure
+    })
+  }
 
   const handleActivateSlot = (slot, id) => {
     void exec(id, actions.pluginsSlotSet(slot, id)).catch(() => { void load(false, { keepError: true }) })
@@ -896,8 +924,11 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   }
   const handleApproveBuilds = () => {
     if (!pendingApproval) return
-    const { body, busyKey, packages } = pendingApproval
-    void runInstall({ ...body, approvedBuilds: packages }, busyKey).catch(() => {})
+    const { body, busyKey, packages, onApprovedSuccess, onClearError } = pendingApproval
+    onClearError?.()
+    void runInstall({ ...body, approvedBuilds: packages }, busyKey, { onApprovedSuccess, onClearError }).then((res) => {
+      if (aliveRef.current && !res?.pendingApproval) onApprovedSuccess?.()
+    }, () => {})
   }
   const handleToggle = (id, enabled) => {
     void exec(id, actions.pluginsToggle(id, enabled)).catch(() => { void load(false, { keepError: true }) })
@@ -1153,7 +1184,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
         readOnly,
         onBack: () => setSubview(null),
         onSaveCustom: body => exec('custom', actions.pluginsCustomSave(body), { onError: () => true }),
-        onInstallDirect: body => runInstall(body, 'custom'),
+        onInstallDirect: (body, hooks) => runInstall(body, 'custom', { suppressError: true, ...hooks }),
         onSaveSource: body => exec('source', actions.pluginsSourceSave(body), { onError: () => true }),
         onRemoveSource: id => exec('source', actions.pluginsSourceRemove(id)).catch(() => {}),
         Section,
