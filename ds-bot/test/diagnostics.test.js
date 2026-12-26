@@ -1930,3 +1930,39 @@ test('cleanText redacts quoted cookies, prevents empty-header bleed, and redacts
   const elapsed = performance.now() - started
   assert.ok(elapsed < 150, `quoted cookie cleanText must finish in linear time (<150ms), took ${elapsed.toFixed(1)}ms`)
 })
+
+test('cleanText redacts nested quoted assignments without swallowing trailing fields', () => {
+  const jsonEscaped = JSON.stringify({ msg: 'password: token="SECRET"' })
+  const doubleEscaped = JSON.stringify({ msg: 'Authorization: key="alpha \\"beta\\" gamma"' })
+  const cases = [
+    ['password: token="SUPER_SECRET"', ['SUPER_SECRET'], 'password: [hidden]'],
+    ["password: token='SUPER_SECRET'", ['SUPER_SECRET'], 'password: [hidden]'],
+    ['Authorization: key="a \\"b\\" c"', ['"b"'], 'Authorization: [hidden]'],
+    ['Authorization: key="alpha \\"beta\\" gamma"', ['alpha', 'beta', 'gamma'], 'Authorization: [hidden]'],
+    ['password: a=1 token="SECRET"', ['SECRET'], 'password: [hidden] token="[hidden]"'],
+    ['secret: foo="bar" baz="qux"', ['bar'], 'secret: [hidden] baz="qux"'],
+    ['password: token="unclosed', ['unclosed'], 'password: [hidden]'],
+    ['password: token="SECRET", status=500', ['SECRET'], 'password: [hidden], status=500'],
+    ['password: token="SECRET" code=4000', ['SECRET'], 'password: [hidden] code=4000'],
+    ['password: token="SECRET" status=500', ['SECRET'], 'password: [hidden] status=500'],
+    ['password: token = "SECRET"', ['SECRET'], 'password: [hidden]'],
+    ['password: foo:"bar"', ['bar'], 'password: [hidden]'],
+    [jsonEscaped, ['SECRET'], '{"msg":"password: [hidden]"}'],
+    [doubleEscaped, ['alpha', 'beta', 'gamma'], '{"msg":"Authorization: [hidden]"}'],
+    ['non-credential detail="foo" and status=500', [], 'non-credential detail="foo" and status=500'],
+  ]
+  for (const [input, forbidden, expected] of cases) {
+    const out = cleanText(input, { home: '' })
+    for (const secret of forbidden) {
+      assert.equal(out.includes(secret), false, `nested quoted assignment leaked ${secret}: ${out}`)
+    }
+    assert.equal(out, expected)
+    assert.equal(cleanText(out, { home: '' }), expected)
+  }
+
+  const started = performance.now()
+  cleanText(`password: a="`.repeat(5_000), { home: '' })
+  cleanText(`Authorization: key="${'x\\" '.repeat(5_000)}`, { home: '' })
+  const elapsed = performance.now() - started
+  assert.ok(elapsed < 500, `nested quoted assignment cleanText must run in linear time (<500ms), took ${elapsed.toFixed(1)}ms`)
+})

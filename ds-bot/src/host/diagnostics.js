@@ -862,6 +862,29 @@ const scanKeyValueEnd = (text, valueStart, openQuote, normalizedKey) => {
   const valueEnd = scanUnquotedKeyValueEnd(text, valueStart, isCookie)
   return { valueEnd, closeEnd: valueEnd, quoted: false }
 }
+// Absorb nested quoted assignments after a sensitive field (e.g.
+// `password: token="secret"`), including escaped/whitespace variants, while
+// leaving trailing `status=500` / `code=4000` fields intact.
+const scanNestedQuotedAssignmentEnd = (text, start) => {
+  let pos = start
+  while (isHorizontalSpace(text[pos])) pos += 1
+  if (pos >= text.length || !/[A-Za-z]/.test(text[pos])) return -1
+  const keyStart = pos
+  pos += 1
+  while (pos - keyStart < 41 && pos < text.length && /[A-Za-z0-9_-]/.test(text[pos])) pos += 1
+  while (isHorizontalSpace(text[pos])) pos += 1
+  const separator = text[pos]
+  if (separator !== '=' && separator !== ':') return -1
+  pos += 1
+  while (isHorizontalSpace(text[pos])) pos += 1
+  const openQuote = readQuoteDelimiter(text, pos)
+  if (openQuote === '') return -1
+  const innerStart = pos + openQuote.length
+  const quotedEnd = scanQuotedEnd(text, innerStart, openQuote)
+  if (quotedEnd !== undefined) return quotedEnd.closeEnd
+  const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false)
+  return unquotedEnd > innerStart ? unquotedEnd : -1
+}
 const redactKeyValueCredentials = (text, keySpans) => {
   const protectedSpans = text.includes('[') ? placeholderSpans(text, { includeFileUri: false }) : []
   KEY_VALUE_CANDIDATE_RE.lastIndex = 0
@@ -957,6 +980,10 @@ const redactKeyValueCredentials = (text, keySpans) => {
           }
         }
       }
+    }
+    if (!quoted) {
+      const extended = scanNestedQuotedAssignmentEnd(text, valueStart)
+      if (extended > valueEnd) valueEnd = extended
     }
     const rawValue = text.slice(valueStart, valueEnd)
     const nextIndex = quoted ? scanned.closeEnd : valueEnd
