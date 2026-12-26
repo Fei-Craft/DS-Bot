@@ -2019,6 +2019,153 @@ test('spring settle clears inline margin-left and col.style.transform before cor
   }
 })
 
+test('correctRoom shrinks inflated inset when host track expands, respects <0.5px deadband, clamps at 0, and syncs restoreOwnRoom', () => {
+  const dom = new JSDOM('<!doctype html><body><div class="x_centerCol" data-bt-center></div><div class="bt-leftcol"></div></body>')
+  const { document } = dom.window
+  const panel = document.querySelector('.bt-leftcol')
+  const center = document.querySelector('.x_centerCol')
+  const currentSheetMargin = () => {
+    const raw = [...document.head.querySelectorAll('style')].map(el => el.sheet?.cssRules?.[0]?.style?.marginLeft ?? '').find(Boolean) ?? '0px'
+    return Number.parseFloat(raw) || 0
+  }
+  let hostTrack = 0
+  panel.getBoundingClientRect = () => ({ left: 0, right: 280, top: 0, bottom: 800, width: 280, height: 800 })
+  center.getBoundingClientRect = () => {
+    const left = hostTrack + currentSheetMargin()
+    return { left, right: 1280, top: 0, bottom: 800, width: Math.max(0, 1280 - left), height: 800 }
+  }
+  // JSDOM caches getComputedStyle across CSSOM rule.style.setProperty updates; return
+  // the live stylesheet margin-left for `center` so repeated correctRoom calls match browsers.
+  const origGetComputedStyle = dom.window.getComputedStyle.bind(dom.window)
+  dom.window.getComputedStyle = (el, pseudo) => {
+    if (el === center) {
+      const inline = center.style.getPropertyValue('margin-left')
+      return { marginLeft: inline || `${currentSheetMargin()}px` }
+    }
+    return origGetComputedStyle(el, pseudo)
+  }
+
+  const frame = { viewport: 1280, sidebarWidth: 280, collapsedWidth: 0, collapsed: true }
+  const roster = { bots: [], rooms: [], agents: [], byId: {}, ready: true }
+  const refs = []
+  const states = []
+  const cleanups = []
+  const observerCallbacks = []
+  const prevUseEffect = react.useEffect
+  const origSetLeft = chatRoom.setLeft
+  const setLeftCalls = []
+  chatRoom.setLeft = function (width, owner) {
+    setLeftCalls.push(width)
+    return origSetLeft.call(this, width, owner)
+  }
+  react.useEffect = (effect) => {
+    const off = effect()
+    if (typeof off === 'function') cleanups.push(off)
+  }
+  const actions = {
+    setPanelYield() {}, setLeftDrawer() {}, toggleSidebar() {}, toggleLeftHidden() {},
+    setSidebarWidth() {}, setSidebarPref() {},
+  }
+  const findLeft = (node) => {
+    if (Array.isArray(node)) return node.map(findLeft).find(Boolean)
+    if (!node || typeof node !== 'object') return undefined
+    return node.type?.name === 'LeftColumn' ? node : findLeft(node.props?.children)
+  }
+  const globals = {
+    document,
+    performance,
+    ResizeObserver: class {
+      constructor(cb) { observerCallbacks.push(cb) }
+      observe() {}
+      disconnect() {}
+    },
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    CSS: { escape: value => value },
+  }
+  Object.assign(sandbox, globals)
+  viewport.innerWidth = 1280
+  viewport.addEventListener = () => {}
+  viewport.removeEventListener = () => {}
+  try {
+    renderRefs = refs
+    refIndex = 0
+    renderStates = states
+    stateIndex = 0
+    layoutEffects = []
+    const tree = TeamSidebar({
+      wide: true, actions,
+      useRoster: pick => pick(roster),
+      useUi: pick => pick({ unread: {} }),
+      useRegistry: pick => pick({}),
+      useSessions: pick => pick({ ids: [], byId: {} }),
+      useUpdate: () => ({}),
+      useFrame: pick => pick(frame),
+      useSidebarPref: pick => pick('open'),
+    })
+    const left = findLeft(tree)
+    assert.equal(left?.props.mode, 'open')
+    left.props.columnRef.current = panel
+    const effects = layoutEffects
+    layoutEffects = undefined
+    renderRefs = undefined
+    renderStates = undefined
+    effects.forEach(effect => effect())
+    assert.equal(currentSheetMargin(), 280, 'initial open inset starts at 280px with 0px host track')
+
+    // 1. Host sidebar track expands from 0px to 56px -> column sits at 336px -> shrink inset to 224px.
+    setLeftCalls.length = 0
+    hostTrack = 56
+    for (const cb of observerCallbacks) cb()
+    assert.equal(currentSheetMargin(), 224, 'correctRoom must shrink inflated inset from 280px to 224px when host track expands')
+    assert.deepEqual(setLeftCalls, [224])
+
+    // 2. Re-firing when flush or within < 0.5px deadband in either direction does not call chatRoom.setLeft.
+    setLeftCalls.length = 0
+    for (const cb of observerCallbacks) cb()
+    hostTrack = 56.4
+    for (const cb of observerCallbacks) cb()
+    hostTrack = 55.6
+    for (const cb of observerCallbacks) cb()
+    assert.deepEqual(setLeftCalls, [], 'deadband < 0.5px must not trigger chatRoom.setLeft or ResizeObserver loops')
+
+    // 3. Releasing a temporary sibling owner restores the shrunk finalMargin (224px), not stale 280px.
+    hostTrack = 56
+    const tempOwner = {}
+    chatRoom.claimLeft(tempOwner, { visible: true })
+    chatRoom.setLeft(0, tempOwner)
+    setLeftCalls.length = 0
+    chatRoom.releaseLeft(tempOwner)
+    assert.equal(currentSheetMargin(), 224, 'restoreOwnRoom must restore shrunk finalMargin (224px)')
+    assert.deepEqual(setLeftCalls, [224], 'restoreOwnRoom should already be flush after restoring 224px')
+
+    // 4. Host track expands beyond panel.right (400px > 280px) -> clamps cleanly at 0px without repeating.
+    setLeftCalls.length = 0
+    hostTrack = 400
+    for (const cb of observerCallbacks) cb()
+    assert.equal(currentSheetMargin(), 0, 'inset must clamp at 0px when host track exceeds panel right')
+    assert.deepEqual(setLeftCalls, [0])
+    setLeftCalls.length = 0
+    for (const cb of observerCallbacks) cb()
+    assert.deepEqual(setLeftCalls, [], 'clamped 0px inset must not trigger further setLeft calls')
+
+    // 5. Host track folds back down to 0px -> widens smoothly back to 280px.
+    setLeftCalls.length = 0
+    hostTrack = 0
+    for (const cb of observerCallbacks) cb()
+    assert.equal(currentSheetMargin(), 280, 'inset must expand back to 280px when host track folds back to 0px')
+    assert.deepEqual(setLeftCalls, [280])
+  } finally {
+    chatRoom.setLeft = origSetLeft
+    for (const off of cleanups.splice(0)) off()
+    react.useEffect = prevUseEffect
+    delete viewport.addEventListener
+    delete viewport.removeEventListener
+    document.head.replaceChildren()
+    for (const name of Object.keys(globals)) delete sandbox[name]
+  }
+})
+
 // #3751, #3688: mobile / drawer host layouts have no collapsible desktop sidebar
 // column; frame-watch must keep `collapsed: null` (never coerce null -> false)
 // and TeamSidebar must never call toggleSidebar() or set data-bt-collapsing.

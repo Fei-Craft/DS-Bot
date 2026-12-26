@@ -1071,9 +1071,9 @@ export function TeamSidebar(props) {
   collapsedWidthRef.current = collapsedWidth
   const modeRef = useRef(mode)
   modeRef.current = mode
-  // The host can fold its own sidebar track after this commit has painted. Follow
-  // the rendered overlap instead of the collapsed-width snapshot (#936): adding the
-  // visible overlap to the inset already applied converges without overshooting.
+  // The host can fold or expand its own sidebar track after this commit has painted.
+  // Follow the rendered edge instead of the collapsed-width snapshot (#936): adjusting
+  // the applied inset by the visible overlap or gap converges flush in both directions.
   const correctRoom = () => {
     const m = modeRef.current
     const state = slideRef.current
@@ -1082,9 +1082,13 @@ export function TeamSidebar(props) {
     if (!panel || panel.isConnected === false || panel.hasAttribute?.('data-leaving')) return
     const column = document.querySelector?.('[data-bt-center]')
     if (!column) return
+    const panelRect = panel.getBoundingClientRect()
+    if (!(panelRect.right > 0) || panelRect.width === 0) return
+    const columnRect = column.getBoundingClientRect()
+    if (columnRect.width === 0 && columnRect.height === 0 && columnRect.left === 0 && columnRect.right === 0) return
     const current = parseFloat(document.defaultView?.getComputedStyle(column).marginLeft) || 0
-    const next = measuredLeftInset(panel.getBoundingClientRect().right, column.getBoundingClientRect().left, current)
-    if (next - current < 0.5) return
+    const next = measuredLeftInset(panelRect.right, columnRect.left, current)
+    if (Math.abs(next - current) < 0.5) return
     if (state) state.finalMargin = next
     chatRoom.setLeft(next, roomOwner.current)
   }
@@ -1431,6 +1435,7 @@ export function TeamSidebar(props) {
         column.style.removeProperty('--bt-lc-w')
         delete column.dataset.folding
         chatRoom.hold(false, roomOwner.current)
+        if (commitLanded && ownsLeft) correctRoom()
       },
     }
     activeDrag.current = dragState

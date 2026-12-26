@@ -30928,7 +30928,7 @@ var SIDEBAR_MIN = 264;
 var SIDEBAR_MAX = 420;
 var FALLBACK_SIDEBAR_WIDTH = 280;
 var RAIL_SNAP = (RAIL_WIDTH + SIDEBAR_MIN) / 2;
-var measuredLeftInset = (panelRight, columnLeft, currentInset = 0) => currentInset + Math.max(0, panelRight - columnLeft);
+var measuredLeftInset = (panelRight, columnLeft, currentInset = 0) => Math.max(0, Math.min(panelRight, currentInset + (panelRight - columnLeft)));
 var nextCollapsedWidth = ({ measured, collapsed, animating = false, last }) => {
   if (animating) return last;
   if (collapsed === null) return 0;
@@ -84804,9 +84804,13 @@ function TeamSidebar(props) {
     if (!panel || panel.isConnected === false || panel.hasAttribute?.("data-leaving")) return;
     const column = document.querySelector?.("[data-bt-center]");
     if (!column) return;
+    const panelRect = panel.getBoundingClientRect();
+    if (!(panelRect.right > 0) || panelRect.width === 0) return;
+    const columnRect = column.getBoundingClientRect();
+    if (columnRect.width === 0 && columnRect.height === 0 && columnRect.left === 0 && columnRect.right === 0) return;
     const current2 = parseFloat(document.defaultView?.getComputedStyle(column).marginLeft) || 0;
-    const next = measuredLeftInset(panel.getBoundingClientRect().right, column.getBoundingClientRect().left, current2);
-    if (next - current2 < 0.5) return;
+    const next = measuredLeftInset(panelRect.right, columnRect.left, current2);
+    if (Math.abs(next - current2) < 0.5) return;
     if (state) state.finalMargin = next;
     chatRoom.setLeft(next, roomOwner.current);
   };
@@ -85119,6 +85123,7 @@ function TeamSidebar(props) {
         column.style.removeProperty("--bt-lc-w");
         delete column.dataset.folding;
         chatRoom.hold(false, roomOwner.current);
+        if (commitLanded && ownsLeft) correctRoom();
       }
     };
     activeDrag.current = dragState;
@@ -126425,18 +126430,85 @@ function installAgentForks({ sessions: sessions2, ownerOf, hasAgent, pending, ad
 
 // src/client/bot-completions.js
 init_text();
-function watchBotCompletions({ roster, sessions: sessions2, statuses, unread, ui, onReconcile }) {
+var uiStateOf = (ui) => {
+  const uiSnap = ui?.getSnapshot?.();
+  const inboxOpen = uiSnap?.inbox === true;
+  const covered = inboxOpen || uiSnap?.chatCovered === true;
+  const rawTarget = typeof uiSnap?.inboxTarget === "string" && uiSnap.inboxTarget !== "" ? uiSnap.inboxTarget : null;
+  return { inboxOpen, covered, rawTarget };
+};
+function watchBotCompletions({ roster, sessions: sessions2, statuses, unread, ui, surface, schedule, onReconcile }) {
   const seen = /* @__PURE__ */ new Map();
+  const pendingUnread = /* @__PURE__ */ new Map();
+  const isActive = () => !surface || surface.getSnapshot?.()?.mode === "bot";
   let lastTarget = null;
   let pendingTarget = null;
-  const sync2 = () => {
+  let disposed = false;
+  let wasActive = isActive();
+  let dirty = false;
+  let forced = false;
+  let scheduled = false;
+  let cancelScheduled = null;
+  let scheduleGen = 0;
+  let hasSynced = false;
+  let prevBots;
+  let prevExchangeTurns;
+  let prevList;
+  let prevStatusMap;
+  let lastCapturedStatusMap;
+  let prevInboxOpen = false;
+  let prevCovered = false;
+  let prevRawTarget = null;
+  const capturePendingUnread = () => {
+    const statusMap = statuses?.getSnapshot();
+    if (!statusMap || statusMap === lastCapturedStatusMap) return;
+    lastCapturedStatusMap = statusMap;
+    const list = sessions2.getSnapshot();
+    const exchangeTurns = roster.getSnapshot().exchangeTurns;
+    for (const [id, status] of statusMap) {
+      if (status?.completionUnread !== true || seen.has(id)) continue;
+      const existing = pendingUnread.get(id);
+      if (existing !== void 0) continue;
+      const outline2 = turnOutlineOf(list, id);
+      if (!Array.isArray(outline2)) {
+        pendingUnread.set(id, void 0);
+        continue;
+      }
+      const row = list.byId[id];
+      const latest = outline2.at(-1);
+      const running = status?.running === true || row?.running === true;
+      const end = running && !latest?.response ? outline2.length - 2 : outline2.length - 1;
+      const closed = outline2[end]?.turn ?? -1;
+      const hidden = exchangeTurns?.[id] ?? [];
+      if (end >= 0 && !hidden.includes(closed)) {
+        pendingUnread.set(id, outline2[end - 1]?.turn ?? -1);
+      }
+    }
+  };
+  const cancelPending = () => {
+    if (!scheduled) return;
+    scheduled = false;
+    scheduleGen += 1;
+    const cancel = cancelScheduled;
+    cancelScheduled = null;
+    cancel?.();
+  };
+  const sync2 = (force = false) => {
     const team = roster.getSnapshot();
     const list = sessions2.getSnapshot();
     const statusMap = statuses?.getSnapshot();
-    const uiSnap = ui?.getSnapshot?.();
-    const inboxOpen = uiSnap?.inbox === true;
-    const covered = inboxOpen || uiSnap?.chatCovered === true;
-    const rawTarget = typeof uiSnap?.inboxTarget === "string" && uiSnap.inboxTarget !== "" ? uiSnap.inboxTarget : null;
+    const { inboxOpen, covered, rawTarget } = uiStateOf(ui);
+    if (!force && hasSynced && team.bots === prevBots && team.exchangeTurns === prevExchangeTurns && list === prevList && statusMap === prevStatusMap && inboxOpen === prevInboxOpen && covered === prevCovered && rawTarget === prevRawTarget) {
+      return;
+    }
+    hasSynced = true;
+    prevBots = team.bots;
+    prevExchangeTurns = team.exchangeTurns;
+    prevList = list;
+    prevStatusMap = statusMap;
+    prevInboxOpen = inboxOpen;
+    prevCovered = covered;
+    prevRawTarget = rawTarget;
     if (inboxOpen) {
       lastTarget = null;
       pendingTarget = null;
@@ -126457,7 +126529,14 @@ function watchBotCompletions({ roster, sessions: sessions2, statuses, unread, ui
       const hidden = team.exchangeTurns?.[id] ?? [];
       const outline2 = turnOutlineOf(list, id);
       if (!Array.isArray(outline2)) {
-        if (!active && (previous[id] === true || !seen.has(id) && hidden.length === 0 && status?.completionUnread === true)) next[id] = true;
+        const liveUnread = status?.completionUnread === true;
+        const latched = pendingUnread.has(id);
+        if (active) {
+          pendingUnread.delete(id);
+        } else {
+          if (liveUnread && !seen.has(id) && !pendingUnread.has(id)) pendingUnread.set(id, void 0);
+          if (previous[id] === true || !seen.has(id) && hidden.length === 0 && (liveUnread || latched)) next[id] = true;
+        }
         continue;
       }
       const latest = outline2.at(-1);
@@ -126465,13 +126544,21 @@ function watchBotCompletions({ roster, sessions: sessions2, statuses, unread, ui
       const end = running && !latest?.response ? outline2.length - 2 : outline2.length - 1;
       const closed = outline2[end]?.turn ?? -1;
       if (active) {
+        pendingUnread.delete(id);
         seen.set(id, Math.max(seen.get(id) ?? -1, closed));
         continue;
       }
       if (!seen.has(id)) {
-        const unreadLatest = status?.completionUnread === true && end === outline2.length - 1 && !hidden.includes(closed);
-        seen.set(id, unreadLatest ? outline2[end - 1]?.turn ?? -1 : closed);
+        const latchedBoundary = pendingUnread.get(id);
+        if (latchedBoundary !== void 0) {
+          seen.set(id, latchedBoundary);
+        } else {
+          const hasLatch = pendingUnread.has(id);
+          const unreadLatest = end >= 0 && !hidden.includes(closed) && (hasLatch || status?.completionUnread === true && end === outline2.length - 1);
+          seen.set(id, unreadLatest ? outline2[end - 1]?.turn ?? -1 : closed);
+        }
       }
+      pendingUnread.delete(id);
       for (let i = end; i >= 0 && outline2[i].turn > seen.get(id); i -= 1) {
         if (hidden.includes(outline2[i].turn)) continue;
         next[id] = true;
@@ -126479,25 +126566,139 @@ function watchBotCompletions({ roster, sessions: sessions2, statuses, unread, ui
       }
     }
     for (const id of seen.keys()) if (!parts.has(id)) seen.delete(id);
+    for (const id of pendingUnread.keys()) if (!parts.has(id)) pendingUnread.delete(id);
     if (Object.keys(next).length !== Object.keys(previous).length || Object.keys(next).some((id) => previous[id] !== true)) unread.set(next);
   };
-  const offRoster = roster.subscribe(sync2);
-  const offSessions = sessions2.subscribe(sync2);
-  const offStatus = statuses?.subscribe(sync2);
-  const offUi = ui?.subscribe?.(sync2);
+  const flush = () => {
+    if (disposed) return;
+    if (!isActive()) {
+      dirty = true;
+      return;
+    }
+    const force = forced;
+    dirty = false;
+    forced = false;
+    sync2(force);
+  };
+  const requestSync = (force = false) => {
+    if (disposed) return;
+    if (force) forced = true;
+    if (!isActive()) {
+      dirty = true;
+      cancelPending();
+      return;
+    }
+    if (typeof schedule !== "function") {
+      flush();
+      return;
+    }
+    dirty = true;
+    if (scheduled) return;
+    scheduled = true;
+    const gen = ++scheduleGen;
+    let ran = false;
+    const cancel = schedule(() => {
+      ran = true;
+      if (disposed || gen !== scheduleGen) return;
+      scheduled = false;
+      cancelScheduled = null;
+      flush();
+    });
+    if (!ran && scheduled && gen === scheduleGen) {
+      cancelScheduled = typeof cancel === "function" ? cancel : null;
+    }
+  };
+  const onRoster = () => {
+    if (disposed) return;
+    if (!isActive()) {
+      dirty = true;
+      cancelPending();
+      return;
+    }
+    if (hasSynced && !dirty) {
+      const team = roster.getSnapshot();
+      if (team.bots === prevBots && team.exchangeTurns === prevExchangeTurns) return;
+    }
+    requestSync();
+  };
+  const onSessions = () => {
+    if (disposed) return;
+    if (!isActive()) {
+      dirty = true;
+      cancelPending();
+      return;
+    }
+    if (hasSynced && !dirty && sessions2.getSnapshot() === prevList) return;
+    requestSync();
+  };
+  const onStatus = () => {
+    if (disposed) return;
+    capturePendingUnread();
+    if (!isActive()) {
+      dirty = true;
+      cancelPending();
+      return;
+    }
+    if (hasSynced && !dirty && statuses?.getSnapshot() === prevStatusMap) return;
+    requestSync();
+  };
+  const onUi = () => {
+    if (disposed) return;
+    if (!isActive()) {
+      dirty = true;
+      cancelPending();
+      return;
+    }
+    const { inboxOpen, covered, rawTarget } = uiStateOf(ui);
+    if (inboxOpen && (lastTarget !== null || pendingTarget !== null)) {
+      lastTarget = null;
+      pendingTarget = null;
+      forced = true;
+    }
+    if (hasSynced && !dirty && !forced && inboxOpen === prevInboxOpen && covered === prevCovered && rawTarget === prevRawTarget) {
+      return;
+    }
+    requestSync();
+  };
+  const onSurface = () => {
+    if (disposed) return;
+    const activeNow = isActive();
+    if (activeNow === wasActive) return;
+    wasActive = activeNow;
+    if (!activeNow) {
+      cancelPending();
+      return;
+    }
+    if (dirty) {
+      cancelPending();
+      flush();
+    }
+  };
+  const offRoster = roster.subscribe(onRoster);
+  const offSessions = sessions2.subscribe(onSessions);
+  const offStatus = statuses?.subscribe(onStatus);
+  const offUi = ui?.subscribe?.(onUi);
+  const offSurface = surface?.subscribe?.(onSurface);
   const offReconcile = typeof onReconcile === "function" ? onReconcile((sessionId, maxTurn) => {
-    if (!seen.has(sessionId) || !Number.isInteger(maxTurn)) return;
+    if (disposed || !seen.has(sessionId) || !Number.isInteger(maxTurn)) return;
     if (seen.get(sessionId) > maxTurn) {
       seen.set(sessionId, maxTurn);
-      sync2();
+      requestSync(true);
     }
   }) : null;
-  sync2();
+  if (wasActive) sync2(false);
+  else {
+    capturePendingUnread();
+    dirty = true;
+  }
   return () => {
+    disposed = true;
+    cancelPending();
     offRoster();
     offSessions();
     offStatus?.();
     offUi?.();
+    offSurface?.();
     offReconcile?.();
   };
 }
@@ -127841,7 +128042,18 @@ ${rules.join("\n")}` : rules.join("\n");
     sessions: ctx.sessions.list,
     statuses: sessionStatus.source,
     unread: botCompletions,
-    ui
+    ui,
+    surface,
+    // Microtasks coalesce same-turn bursts without pausing in background windows like rAF.
+    schedule: (fn2) => {
+      let cancelled = false;
+      queueMicrotask(() => {
+        if (!cancelled) fn2();
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
   }), "ds-bot: sidebar completions");
   ctx.effect(() => {
     const history = createSessionHistory();

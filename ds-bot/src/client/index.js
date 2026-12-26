@@ -1533,7 +1533,18 @@ export function apply(ctx) {
   }, 'ds-bot: agent surface')
 
   ctx.effect(() => watchBotCompletions({
-    roster, sessions: ctx.sessions.list, statuses: sessionStatus.source, unread: botCompletions, ui,
+    roster,
+    sessions: ctx.sessions.list,
+    statuses: sessionStatus.source,
+    unread: botCompletions,
+    ui,
+    surface,
+    // Microtasks coalesce same-turn bursts without pausing in background windows like rAF.
+    schedule: (fn) => {
+      let cancelled = false
+      queueMicrotask(() => { if (!cancelled) fn() })
+      return () => { cancelled = true }
+    },
   }), 'ds-bot: sidebar completions')
 
   ctx.effect(() => {
