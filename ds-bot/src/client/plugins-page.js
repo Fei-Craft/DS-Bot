@@ -998,10 +998,17 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
     : (desiredBrowserPlugin && desiredBrowserPlugin.id !== 'builtin:readonly'
       ? desiredBrowserPlugin
       : (botBrowserPlugin ?? activeBrowserPlugin))
+  const stageIsFallbackForUnlistedDesired = Boolean(
+    !desiredBrowserPlugin
+    && browserSlot?.desired
+    && stagePlugin?.id === 'builtin:bot-browser'
+    && browserSlot.desired !== 'builtin:bot-browser'
+    && browserSlot.desired !== 'builtin:readonly',
+  )
   const stageIsOff = Boolean(
     stagePlugin?.id === 'builtin:bot-browser'
     && browserSlot?.active === 'builtin:readonly'
-    && (!browserSlot?.desired || browserSlot.desired === 'builtin:readonly'),
+    && (!browserSlot?.desired || browserSlot.desired === 'builtin:readonly' || stageIsFallbackForUnlistedDesired),
   )
   const stageSlotStatus = stageIsOff ? 'ready' : browserSlot?.status
 

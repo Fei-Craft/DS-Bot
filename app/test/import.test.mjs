@@ -656,6 +656,18 @@ describe('importTeam', () => {
       const dest5 = newHome(join(pluginRoot, 'legacy-ro'))
       await importTeam({ from: srcLegacyRo, to: dest5.to, workspace: dest5.workspace })
       assert.equal(readJson(join(dest5.to, 'bot', 'state.json')).browser.active, 'readonly')
+
+      // Bare legacy `plugins.slots.browser: 'readonly'` is also treated as portable and preserved.
+      const srcBareSlotRo = oldHome(join(pluginRoot, 'bare-slot-ro'))
+      write(join(srcBareSlotRo, 'bot', 'state.json'), JSON.stringify({
+        ...TEAM,
+        browser: { active: 'readonly' },
+        plugins: { slots: { browser: 'readonly' } },
+      }))
+      const dest6 = newHome(join(pluginRoot, 'bare-slot-ro'))
+      await importTeam({ from: srcBareSlotRo, to: dest6.to, workspace: dest6.workspace })
+      assert.equal(readJson(join(dest6.to, 'bot', 'state.json')).plugins.slots.browser, 'readonly')
+      assert.equal(readJson(join(dest6.to, 'bot', 'state.json')).browser.active, 'readonly')
     } finally {
       rmSync(pluginRoot, { recursive: true, force: true })
     }

@@ -1539,6 +1539,7 @@ test('PluginsPage isolates unrelated banners in only/detail views and offers one
   let fullTree = full.draw()
   const stage = findAll(fullTree, n => n.type === 'div' && n.props?.className === 'bt-plg-stage')[0]
   assert.ok(stage)
+  assert.equal(stage.props['data-tone'], 'off', 'healthy Bot Browser fallback header stays Off (not Unavailable) while the alert reports the unlisted missing target')
   const useBotBrowserBtn = findAll(stage, n => n.type === 'button' && textOf(n) === 'Use Bot Browser')[0]
   assert.ok(useBotBrowserBtn, 'BrowserStage offers one-click Use Bot Browser recovery for missing third-party browser plugin')
   useBotBrowserBtn.props.onClick()

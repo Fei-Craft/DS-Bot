@@ -100784,8 +100784,11 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   );
   const singleBrowserMode = allVisibleBrowsers.length <= 1;
   const stagePlugin = activeBrowserPlugin && activeBrowserPlugin.id !== "builtin:readonly" ? activeBrowserPlugin : desiredBrowserPlugin && desiredBrowserPlugin.id !== "builtin:readonly" ? desiredBrowserPlugin : botBrowserPlugin ?? activeBrowserPlugin;
+  const stageIsFallbackForUnlistedDesired = Boolean(
+    !desiredBrowserPlugin && browserSlot?.desired && stagePlugin?.id === "builtin:bot-browser" && browserSlot.desired !== "builtin:bot-browser" && browserSlot.desired !== "builtin:readonly"
+  );
   const stageIsOff = Boolean(
-    stagePlugin?.id === "builtin:bot-browser" && browserSlot?.active === "builtin:readonly" && (!browserSlot?.desired || browserSlot.desired === "builtin:readonly")
+    stagePlugin?.id === "builtin:bot-browser" && browserSlot?.active === "builtin:readonly" && (!browserSlot?.desired || browserSlot.desired === "builtin:readonly" || stageIsFallbackForUnlistedDesired)
   );
   const stageSlotStatus = stageIsOff ? "ready" : browserSlot?.status;
   const installedAll = (0, import_react99.useMemo)(

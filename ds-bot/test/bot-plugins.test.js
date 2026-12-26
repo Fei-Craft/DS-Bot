@@ -6035,4 +6035,39 @@ test('retired auto-heal preserves still-installed sibling package records, survi
   assert.equal(desktopView.ok, true)
   const desktopBotBrowser = desktopView.value.plugins.find(p => p.id === 'builtin:bot-browser')
   assert.equal(desktopBotBrowser?.available, true, 'Bot Browser reports available=true when desktop relay is available')
+
+  // 4. Scoped Ego Lite alias (`@dshworks/dsh-ego-browser`) bound in `slotPackages` without a snapshot
+  // auto-heals cleanly instead of mistaking its unchanged binding for a concurrent switch.
+  const sScopedAlias = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: {
+        slots: { browser: 'dsh:dsh-ego-browser' },
+        slotPackages: { browser: { id: 'dsh:dsh-ego-browser', packageName: '@dshworks/dsh-ego-browser' } },
+        enabled: {},
+        offFor: {},
+        custom: {},
+        snapshots: {},
+        managedBundles: { '@dshworks/dsh-ego-browser': true },
+        sources: [],
+        knownPrefixes: {},
+        consent: {},
+      },
+    },
+    config: { browserPaneEnv: { DS_BOT_APP: '1' }, browserPaneIpc: { send() {} } },
+    services: { pluginManager: { async listBundles() { return [] } } },
+  })
+  t.after(sScopedAlias.stop)
+  await sScopedAlias.rt.load()
+  await sScopedAlias.rt.reconcilePlugins()
+  const scopedView = await sScopedAlias.call('plugins-list', {})
+  assert.equal(scopedView.ok, true)
+  assert.equal(scopedView.value.slots.browser.active, 'builtin:bot-browser', 'uninstalled scoped Ego Lite alias with no snapshot must auto-heal to Bot Browser')
+  assert.equal(scopedView.value.slots.browser.status, 'ready')
+  assert.equal(sScopedAlias.rt.state.plugins.slots.browser, 'builtin:bot-browser')
+  assert.equal(sScopedAlias.rt.state.plugins.slotPackages?.browser, undefined)
+  assert.equal(sScopedAlias.rt.state.plugins.managedBundles['@dshworks/dsh-ego-browser'], undefined)
 })

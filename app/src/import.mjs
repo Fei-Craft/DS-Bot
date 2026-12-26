@@ -470,17 +470,18 @@ function stripProfilePlugins(team) {
     if (customKind === 'dsh') return false
     return trimmed.startsWith('mcp:') || customKind === 'mcp' || mcpSnapshotIds.has(trimmed)
   }
-  const isPortableSlotTarget = (id) => {
+  const isPortableSlotTarget = (slot, id) => {
     if (typeof id !== 'string') return false
     const trimmed = id.trim()
-    return trimmed.startsWith('builtin:') || isPortableMcpId(trimmed)
+    if (trimmed.startsWith('builtin:') || isPortableMcpId(trimmed)) return true
+    return slot === 'browser' && LEGACY_PORTABLE_BROWSER_ACTIVE.has(trimmed)
   }
 
   let strippedBrowserSlot = false
   if (plugins) {
     if (plugins.slots && typeof plugins.slots === 'object' && !Array.isArray(plugins.slots)) {
       for (const [slot, target] of Object.entries(plugins.slots)) {
-        if (!isPortableSlotTarget(target)) {
+        if (!isPortableSlotTarget(slot, target)) {
           if (slot === 'browser' && typeof target === 'string' && target.trim() !== '') strippedBrowserSlot = true
           delete plugins.slots[slot]
         }
@@ -514,7 +515,7 @@ function stripProfilePlugins(team) {
   // names a non-portable bundle.
   if (team?.browser && typeof team.browser === 'object' && !Array.isArray(team.browser) && typeof team.browser.active === 'string') {
     const legacyActive = team.browser.active.trim()
-    if (strippedBrowserSlot || (legacyActive !== '' && !LEGACY_PORTABLE_BROWSER_ACTIVE.has(legacyActive) && !isPortableSlotTarget(legacyActive))) {
+    if (strippedBrowserSlot || (legacyActive !== '' && !isPortableSlotTarget('browser', legacyActive))) {
       delete team.browser.active
     }
   }

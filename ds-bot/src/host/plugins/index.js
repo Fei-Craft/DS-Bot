@@ -2853,7 +2853,7 @@ function oversizedConsentMessage(hashError) {
   }
 
   // Reconcile one exclusive slot (e.g. `browser`) to match desired target.
-  async function reconcileSlotInner(slot, { allowFallback = true } = {}) {
+  async function reconcileSlotInner(slot, { allowFallback = true, allowAutoHealRetry = true } = {}) {
     const mountKey = `slot:${slot}`
     const abortSlotIfStoppedOrReadOnly = async () => {
       if (stopped) return true
@@ -3222,7 +3222,13 @@ function oversizedConsentMessage(hashError) {
 
     // 4. DSH bundle plugin (`dsh:<pkg>`, `dsh-pkg:<pkg>`, or catalog entry)
     if (targetId.startsWith('dsh:') || targetId.startsWith('dsh-pkg:') || entry?.kind === 'dsh') {
-      const boundPkg = targetId.startsWith('dsh-pkg:') ? null : boundInstalledPackageOf(targetId, entry)
+      const slotPkgEntry = own(pluginStore().slotPackages, slot)
+      const slotBoundPkg = slotPkgEntry?.id === targetId && typeof slotPkgEntry.packageName === 'string' && slotPkgEntry.packageName
+        ? slotPkgEntry.packageName
+        : null
+      const boundPkg = targetId.startsWith('dsh-pkg:')
+        ? null
+        : (slotBoundPkg ?? boundInstalledPackageOf(targetId, entry))
       const pkgName = boundPkg ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.replace(/^dsh(?:-pkg)?:/, '')
       let bundle = boundPkg
         ? (cachedBundles.get(boundPkg) ?? null)
@@ -3348,6 +3354,7 @@ function oversizedConsentMessage(hashError) {
           && bundlesListedOk
           && !entry?.custom
           && !own(store.custom, targetId)
+          && (!entry || entry.sourceId === 'official' || entry.sourceId === 'bundled' || !entry.sourceId)
           && !nativeFromBundle
           && fallbackId
           && fallbackId !== targetId
@@ -3356,6 +3363,10 @@ function oversizedConsentMessage(hashError) {
         ) {
           const snapKeys = [...new Set([targetId, retiredTarget.id].filter(Boolean))]
           const retiredPkgs = [...new Set([actualPkg, pkgName, retiredTarget.install?.packageName, ...(retiredTarget.install?.aliases ?? [])].filter(Boolean))]
+          const initialSlotPkgEntry = own(store.slotPackages, slot)
+          const initialSlotBoundPkg = initialSlotPkgEntry?.id === targetId && typeof initialSlotPkgEntry.packageName === 'string' && initialSlotPkgEntry.packageName
+            ? initialSlotPkgEntry.packageName
+            : null
           const computePrunablePkgs = () => retiredPkgs.filter((rp) => {
             const b = cachedBundles.get(rp)
             return (!b || !isBundleResolvable(b)) && !pendingRestartPackages.has(rp)
@@ -3376,7 +3387,7 @@ function oversizedConsentMessage(hashError) {
             const curBoundPkg = curSlotPkg?.id === targetId && typeof curSlotPkg.packageName === 'string' && curSlotPkg.packageName
               ? curSlotPkg.packageName
               : null
-            if (curBoundPkg && curBoundPkg !== actualPkg) {
+            if (curBoundPkg !== initialSlotBoundPkg) {
               throw Object.assign(new Error('Auto-heal superseded by different package binding.'), { code: 'bot/auto-heal-superseded' })
             }
             if (isBundleResolvable(cachedBundles.get(actualPkg)) || pendingRestartPackages.has(actualPkg)) {
@@ -3463,6 +3474,7 @@ function oversizedConsentMessage(hashError) {
             if (saveError?.code === 'bot/auto-heal-superseded') {
               if (await abortSlotIfStoppedOrReadOnly() || slotsSuspended()) return
               if (desiredSlotTarget(slot) !== targetId) return
+              if (allowAutoHealRetry) return reconcileSlotInner(slot, { allowFallback, allowAutoHealRetry: false })
             } else {
               rt.warn?.('ds-bot: failed to persist auto-heal for retired plugin %s on slot %s: %s', targetId, slot, redactError(rt, saveError))
             }
