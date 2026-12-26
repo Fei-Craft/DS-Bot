@@ -2052,8 +2052,8 @@ test('sanitizeSocketDiagnosticText redacts nested quoted assignments without swa
     ['password: foo:"bar"', ['bar'], 'password: [hidden]'],
     [jsonEscaped, ['SECRET'], '{"msg":"password: [hidden]"}'],
     [doubleEscaped, ['alpha', 'beta', 'gamma'], '{"msg":"Authorization: [hidden]"}'],
-    ['{"msg":"password: token=","api_key":"SUPER_SECRET_123"}', ['SUPER_SECRET_123'], '{"msg":"password: [hidden]","api_key":"[hidden]"}'],
-    ['{"header":"Cookie: a=","api_key":"SECRET_COOKIE_NEIGHBOR"}', ['SECRET_COOKIE_NEIGHBOR'], '{"header":"Cookie: [hidden]","api_key":"[hidden]"}'],
+    ['{"msg":"password: token=","api_key":"SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg":"password: [hidden]","api_key":"[hidden]"}'],
+    ['{"header":"Cookie: a=","api_key":"COOKIE_SECRET"}', ['COOKIE_SECRET'], '{"header":"Cookie: [hidden]","api_key":"[hidden]"}'],
     [
       JSON.stringify({ outer: JSON.stringify({ msg: 'password: token=', api_key: 'SUPER_SECRET' }) }),
       ['SUPER_SECRET'],
