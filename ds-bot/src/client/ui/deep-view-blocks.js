@@ -11,6 +11,7 @@ import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, 
 import { isImeComposing } from '../enter-key.js'
 import { hostText, t } from '../i18n.js'
 import { CheckIcon } from '../icons.js'
+import { stepMenuFocus } from '../motion.js'
 import { Segmented } from './controls.js'
 export { DeepViewActions, DeepViewCode, DeepViewFileRows, clipLongText } from './deep-view.js'
 
@@ -73,6 +74,19 @@ export function useOptionKeys(count, onPick, ownRef) {
     }
   }, [count, ownRef])
   return count > 0 && listening <= 1
+}
+
+// Arrow keys walk the options. In the own-answer row they stay with the text until the
+// caret is at its edge.
+const stepOption = (event) => {
+  const { target } = event
+  if (isImeComposing(event) || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+  if (isTypingTarget(target)) {
+    if (typeof target.value !== 'string') return
+    const atEdge = event.key === 'ArrowUp' ? target.selectionEnd === 0 : event.key === 'ArrowDown' && target.selectionStart === target.value.length
+    if (!atEdge) return
+  }
+  stepMenuFocus(event.currentTarget, event, null, 'button.bt-q-opt:not(:disabled), .bt-q-ownrow .bt-q-input:not(:disabled)')
 }
 
 // -------------------------------------------------------------------------
@@ -226,6 +240,7 @@ export function DeepViewOptions({
         className: ['bt-q-list', 'bt-q-list-block', listClassName].filter(Boolean).join(' '),
         role,
         'aria-label': ariaLabel,
+        onKeyDown: stepOption,
       },
       listContent,
       ownRowInsideList,
