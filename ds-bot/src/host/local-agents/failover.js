@@ -307,11 +307,11 @@ export class QuotaFailoverPool {
     this.sessionRoutes.clear()
   }
 
-  readActiveCooldown(key, nowMs) {
+  readActiveCooldown(key, nowMs, prune = true) {
     const entry = this.cooldowns.get(key)
     if (entry === undefined) return null
     if (nowMs >= entry.cooldownUntil) {
-      this.cooldowns.delete(key)
+      if (prune) this.cooldowns.delete(key)
       return null
     }
     return {
@@ -320,13 +320,13 @@ export class QuotaFailoverPool {
     }
   }
 
-  cooldownOf(route, { model, quotaView = null } = {}) {
+  cooldownOf(route, { model, quotaView = null, prune = true } = {}) {
     if (typeof route !== 'string' || route === '') return null
     const nowMs = this.now()
-    const routeEntry = this.readActiveCooldown(route, nowMs)
+    const routeEntry = this.readActiveCooldown(route, nowMs, prune)
     const normModel = normalizeModel(model)
     if (normModel !== null) {
-      const modelEntry = this.readActiveCooldown(cooldownKey(route, normModel), nowMs)
+      const modelEntry = this.readActiveCooldown(cooldownKey(route, normModel), nowMs, prune)
       if (routeEntry !== null && modelEntry !== null) {
         return modelEntry.cooldownUntil >= routeEntry.cooldownUntil ? modelEntry : routeEntry
       }
@@ -337,7 +337,7 @@ export class QuotaFailoverPool {
       let earliest = null
       for (const key of this.cooldowns.keys()) {
         if (routeOfKey(key) !== route) continue
-        const active = this.readActiveCooldown(key, nowMs)
+        const active = this.readActiveCooldown(key, nowMs, prune)
         if (active === null) continue
         if (earliest === null || active.cooldownUntil < earliest.cooldownUntil) earliest = active
       }
@@ -351,8 +351,8 @@ export class QuotaFailoverPool {
     return this.cooldownOf(route, options) !== null
   }
 
-  statusOf(route, { model, quotaView = null } = {}) {
-    const active = this.cooldownOf(route, { model, quotaView })
+  statusOf(route, { model, quotaView = null, prune = true } = {}) {
+    const active = this.cooldownOf(route, { model, quotaView, prune })
     if (active === null) return null
     return {
       coolingDown: true,
