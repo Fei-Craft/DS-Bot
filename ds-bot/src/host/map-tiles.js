@@ -36,11 +36,15 @@ export function createMapRoute({ fetchImpl = (...args) => fetch(...args), timeou
           return refuse(response.status, 'The map server refused the request')
         }
         const body = await response.arrayBuffer()
+        const age = response.headers.get('age')
         return new Response(body, {
           status: 200,
           headers: {
             'content-type': response.headers.get('content-type') ?? 'application/octet-stream',
             'cache-control': response.headers.get('cache-control') ?? 'no-cache',
+            // How much of that lifetime is already used up: the index of current tiles
+            // comes from a cache and goes stale.
+            ...(age === null ? {} : { age }),
             // The answer comes from another site but carries this page's origin: opened
             // as a document, it must stay inert.
             'content-security-policy': "default-src 'none'; sandbox",

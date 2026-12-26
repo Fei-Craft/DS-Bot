@@ -1,7 +1,7 @@
 import { afterEach, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { MAP_LANES, MAP_ORIGIN, MAP_ROUTE, MAP_SCHEME, loadMapResource, mapRouteUrl, mapTransformRequest } from '../src/deep-view/react/map-source.js'
+import { MAP_LANES, MAP_ORIGIN, MAP_ROUTE, MAP_SCHEME, createMapLoader, mapRouteUrl, mapTransformRequest } from '../src/deep-view/react/map-source.js'
 import { createMapRoute } from '../src/host/map-tiles.js'
 
 const ask = (path, init) => new Request(`http://127.0.0.1:3000/${MAP_ROUTE}?path=${encodeURIComponent(path)}`, init)
@@ -32,7 +32,7 @@ test('the host fetches from the map server without passing the browser on', asyn
   const route = createMapRoute({
     fetchImpl: async (url, init) => {
       calls.push({ url, init })
-      return new Response('tile', { headers: { 'content-type': 'application/x-protobuf', 'cache-control': 'max-age=60', 'set-cookie': 'a=b', 'content-encoding': 'identity' } })
+      return new Response('tile', { headers: { 'content-type': 'application/x-protobuf', 'cache-control': 'max-age=60', age: '45', 'set-cookie': 'a=b', 'content-encoding': 'identity' } })
     },
   })
   assert.equal(route.path, `/${MAP_ROUTE}`)
@@ -45,6 +45,7 @@ test('the host fetches from the map server without passing the browser on', asyn
   assert.equal(calls[0].init.headers, undefined)
   assert.equal(response.headers.get('content-type'), 'application/x-protobuf')
   assert.equal(response.headers.get('cache-control'), 'max-age=60')
+  assert.equal(response.headers.get('age'), '45', 'an answer from a cache keeps only the freshness it has left')
   assert.equal(response.headers.get('set-cookie'), null)
   assert.match(response.headers.get('content-security-policy'), /default-src 'none'; sandbox/)
   assert.equal(response.headers.get('x-content-type-options'), 'nosniff')
@@ -74,6 +75,8 @@ test('a missing tile, an unreachable server and a stalled one stay apart', async
 
 test('tiles use a few connections at a time, and one that is given up frees its place', async () => {
   globalThis.document = { baseURI: 'http://127.0.0.1:3000/' }
+  const { AJAXError } = await import('maplibre-gl')
+  const loadMapResource = createMapLoader(AJAXError)
   const open = []
   globalThis.fetch = (url, { signal }) => new Promise((resolve, reject) => {
     if (signal.aborted) { reject(signal.reason); return }
@@ -98,7 +101,8 @@ test('tiles use a few connections at a time, and one that is given up frees its 
   assert.equal(open.length, MAP_LANES + 1)
   assert.match(open.at(-1).url, new RegExp(`${encodeURIComponent(`/t/${MAP_LANES + 1}`)}$`), 'the tile that was given up is skipped')
   open[1].resolve(new Response('gone', { status: 404 }))
-  await assert.rejects(loads[1], { status: 404 })
+  // Any other error type loses `status` between MapLibre's worker and the page.
+  await assert.rejects(loads[1], error => error instanceof AJAXError && error.status === 404)
   await settle()
   for (const { resolve } of open.slice(2)) resolve(new Response('ok', { headers: { 'cache-control': 'max-age=5' } }))
   const last = await loads.at(-1)

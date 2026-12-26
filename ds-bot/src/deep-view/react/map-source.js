@@ -41,24 +41,28 @@ function mapRouteUrl(url, base = document.baseURI) {
   target.searchParams.set("path", `/${url.slice(MAP_SCHEME.length + 3)}`);
   return target.href;
 }
-async function loadMapResource({ url, type }, { signal }) {
-  await enterLane(signal);
-  try {
-    const response = await fetch(mapRouteUrl(url), { signal });
-    // MapLibre reads `status`: a missing tile (404) is an empty area, not a failure.
-    if (!response.ok) throw Object.assign(new Error(`The map server answered ${response.status}`), { status: response.status });
-    const data = type === "json" ? await response.json() : type === "string" ? await response.text() : await response.arrayBuffer();
-    return { data, cacheControl: response.headers.get("cache-control") };
-  } finally {
-    leaveLane();
-  }
+// `HttpError` is MapLibre's own AJAXError. Tiles are asked for by its worker, and only
+// that type keeps `status` on the way there: a missing tile (404) is an empty area,
+// not a failure.
+function createMapLoader(HttpError) {
+  return async ({ url, type }, { signal }) => {
+    await enterLane(signal);
+    try {
+      const response = await fetch(mapRouteUrl(url), { signal });
+      if (!response.ok) throw new HttpError(response.status, response.statusText, url, await response.blob());
+      const data = type === "json" ? await response.json() : type === "string" ? await response.text() : await response.arrayBuffer();
+      return { data, cacheControl: response.headers.get("cache-control") };
+    } finally {
+      leaveLane();
+    }
+  };
 }
 export {
   MAP_LANES,
   MAP_ORIGIN,
   MAP_ROUTE,
   MAP_SCHEME,
-  loadMapResource,
+  createMapLoader,
   mapRouteUrl,
   mapTransformRequest
 };
