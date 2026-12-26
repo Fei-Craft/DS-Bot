@@ -5,11 +5,12 @@ import { BotAvatar, BotMark, RoomAvatar } from './mark.js'
 import { FishLogo } from './dsh-primitives.js'
 import { CalendarIcon, ChatsIcon, ChevronLeftIcon, ChevronRightIcon, PaletteIcon } from './icons.js'
 import { reducedMotion, useGlide } from './motion.js'
-import { dateLocale, language, t } from './i18n.js'
+import { dateLocale, hostText, language, t } from './i18n.js'
 import { PROVIDER_LOGO_CSS, ProviderLogo, matchProviderId } from './provider-logos.js'
 import { ownedPopups } from './popup-ownership.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
+import { RecoverableError } from './ui/controls.js'
 import { useScrollFade } from './ui/scroll-fade.js'
 import { SelectMenu } from './select-menu.js'
 import { DAY_MS, HOUR, HOUR_MS, MODEL, OWNER, RANGES, compact, dayKey, hourMs, mondayOf, percent, spanRange, summarize, tokensOf } from '../shared/usage-data.js'
@@ -682,28 +683,49 @@ export function UsagePage({ roster, actions, focusId }) {
     setColorRev(n => n + 1)
     flushModelColors()
   }
+  const [retrying, setRetrying] = useState(false)
+  const retryRef = useRef(null)
   useEffect(() => {
     let stopped = false
     let timer
+    let inFlight = null
+    let hasError = false
     const schedule = (ms) => {
       clearTimeout(timer)
       if (stopped || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return
-      timer = setTimeout(load, ms)
+      timer = setTimeout(() => void load(), ms)
     }
-    const load = async () => {
-      try {
-        const value = await actions.usage()
-        if (stopped) return
-        // A large render: as a transition it yields to the browser while it runs.
-        startTransition(() => setView(value))
-        setError('')
-        // While older chats are still being read, totals catch up quickly.
-        schedule(value.scanning ? 3000 : 20000)
-      } catch (failure) {
-        if (stopped) return
-        setError(failure?.message ?? String(failure))
-        schedule(10000)
-      }
+    const load = () => {
+      if (stopped) return undefined
+      if (inFlight) return inFlight
+      clearTimeout(timer)
+      if (hasError) setRetrying(true)
+      const promise = (async () => {
+        try {
+          const value = await actions.usage()
+          if (stopped) return
+          hasError = false
+          // A large render: as a transition it yields to the browser while it runs.
+          startTransition(() => setView(value))
+          setError('')
+          // While older chats are still being read, totals catch up quickly.
+          schedule(value.scanning ? 3000 : 20000)
+        } catch (failure) {
+          if (stopped) return
+          hasError = true
+          setError(failure?.message ?? String(failure))
+          schedule(10000)
+        } finally {
+          inFlight = null
+          if (!stopped) setRetrying(false)
+        }
+      })()
+      inFlight = promise
+      return promise
+    }
+    retryRef.current = () => {
+      if (stopped) return undefined
+      return inFlight ?? load()
     }
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') clearTimeout(timer)
@@ -713,6 +735,7 @@ export function UsagePage({ roster, actions, focusId }) {
     void load()
     return () => {
       stopped = true
+      retryRef.current = null
       clearTimeout(timer)
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
     }
@@ -806,7 +829,14 @@ export function UsagePage({ roster, actions, focusId }) {
   useEffect(() => { root.current?.closest('.bt-settings-scroll')?.scrollTo?.({ top: 0 }) }, [focusId])
 
   if (!view) {
-    return error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error)
+    return error
+      ? h(RecoverableError, {
+          title: t('Could not load usage'),
+          message: hostText(error),
+          hint: t('Retrying automatically every 10 seconds.'),
+          retrying,
+          onRetry: () => retryRef.current?.(),
+        })
       : h('div', { className: 'bt-us', 'aria-busy': true }, h(Skeleton))
   }
   if (view.rows.length === 0) {

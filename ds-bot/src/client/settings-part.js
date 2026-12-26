@@ -1,19 +1,20 @@
 // What the settings pages show, page by page, apart from the window around it. The rail's
 // pages (settings.js) and the input's own rows (settings-live.js) draw from here, so a
 // setting is the same control with the same save wherever it is met.
-import { Component, createElement as h, useEffect, useRef, useState } from 'react'
+import { Component, Fragment, createElement as h, useEffect, useRef, useState } from 'react'
 import { isMainOf } from './sources.js'
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, PlusIcon } from './icons.js'
 import { AdminStar, BotAvatar, RoomAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { modelLine } from './bot-models-page.js'
 import { Collapse } from './ui/collapse.js'
-import { Choice, Segmented, SelectMenu, SettingRow as SetRow, SettingSection as SetSection, Switch } from './ui/controls.js'
+import { Choice, RecoverableError, Segmented, SelectMenu, SettingRow as SetRow, SettingSection as SetSection, Switch } from './ui/controls.js'
 import { FolderMenu } from './folder-menu.js'
 import { ModelMenu } from './model-menu.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { isLocalRoute } from '../shared/agent-routes.js'
 import { noteClientError } from './diagnostics.js'
+import { requestWindowReload } from './reload-action.js'
 import { t } from './i18n.js'
 import { runningEnterMode } from './enter-key.js'
 import { PREFERENCE_ITEMS, SettingsPreferences } from './settings-preferences.js'
@@ -456,13 +457,31 @@ function GroupsPage({ roster, actions, run }) {
 // the window reloads. The page's key resets it; Usage stays mounted, so its
 // boundary resets when the shown page changes.
 export class PageBoundary extends Component {
-  state = { failed: false, reset: this.props.reset }
+  state = { failed: false, reset: this.props.reset, retryCount: 0 }
   static getDerivedStateFromError() { return { failed: true } }
   static getDerivedStateFromProps(props, state) {
-    return props.reset === state.reset ? null : { failed: false, reset: props.reset }
+    return props.reset === state.reset ? null : { failed: false, reset: props.reset, retryCount: 0 }
   }
   componentDidCatch(error) { console.error('ds-bot: a settings page failed', error); noteClientError('settings-page', error) }
-  render() { return this.state.failed ? h('div', { className: 'bt-error', role: 'alert' }, t('This page could not be shown.')) : this.props.children }
+  retry = () => {
+    this.setState(prev => ({
+      failed: false,
+      retryCount: (prev?.retryCount ?? 0) + 1,
+    }))
+  }
+  render() {
+    if (this.state.failed) {
+      return h(RecoverableError, {
+        title: t('This page could not be shown.'),
+        onRetry: this.retry,
+        secondaryLabel: t('Reload window'),
+        onSecondary: () => requestWindowReload(),
+      })
+    }
+    return this.state.retryCount > 0
+      ? h(Fragment, { key: this.state.retryCount }, this.props.children)
+      : this.props.children
+  }
 }
 
 /**

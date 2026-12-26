@@ -59,6 +59,7 @@ export {
   EmptyState,
   InlineText,
   MiddleEllipsis,
+  RecoverableError,
   SearchInput,
   Segmented,
   SelectMenu,

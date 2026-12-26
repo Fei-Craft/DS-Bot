@@ -12,6 +12,7 @@ import { isLocalRoute } from '../shared/agent-routes.js'
 import { PROVIDER_LOGO_CSS, ProviderLogo, matchProviderId } from './provider-logos.js'
 import { SelectMenu } from './select-menu.js'
 import { Dialog } from './ui/dialog.js'
+import { RecoverableError } from './ui/controls.js'
 import { hostText, t } from './i18n.js'
 import { ChatGPTSettings } from './chatgpt-settings.js'
 import { XaiPlanSettings } from './xai-plan-settings.js'
@@ -282,12 +283,36 @@ function keyState(key) {
 export function ProvidersPage({ actions, roster, Section }) {
   const [view, setView] = useState(null)
   const [error, setError] = useState('')
+  const live = useRef(true)
+  const loads = useRef(0)
+  const inFlight = useRef(false)
+  const load = () => {
+    if (inFlight.current) return undefined
+    inFlight.current = true
+    const ticket = ++loads.current
+    return translated(actions.providers()).then((next) => {
+      if (live.current && ticket === loads.current) {
+        setError('')
+        setView(next)
+      }
+    }, (failure) => {
+      if (live.current && ticket === loads.current) setError(failure.message)
+    }).finally(() => {
+      if (ticket === loads.current) inFlight.current = false
+    })
+  }
   useEffect(() => {
-    let live = true
-    void translated(actions.providers()).then((next) => { if (live) setView(next) }, (failure) => { if (live) setError(failure.message) })
-    return () => { live = false }
+    live.current = true
+    void load()
+    return () => { live.current = false }
   }, [])
-  if (error) return h('p', { className: 'bt-set-hint', 'data-error': '' }, error)
+  if (error) {
+    return h(RecoverableError, {
+      title: t('Could not load model providers'),
+      message: error,
+      onRetry: load,
+    })
+  }
   if (view === null) return h(Skeleton, { rows: 3 })
   if (!view.available) return h('p', { className: 'bt-set-hint' }, t('This DSH cannot set up model providers.'))
   const open = id => actions.openSettings('models', `provider:${id}`)
@@ -343,12 +368,36 @@ function AddChooser({ actions }) {
   const [billingFilter, setBillingFilter] = useState('all')
   const [regionFilter, setRegionFilter] = useState('all')
   const [error, setError] = useState('')
+  const live = useRef(true)
+  const loads = useRef(0)
+  const inFlight = useRef(false)
+  const load = () => {
+    if (inFlight.current) return undefined
+    inFlight.current = true
+    const ticket = ++loads.current
+    return translated(actions.providers()).then((next) => {
+      if (live.current && ticket === loads.current) {
+        setError('')
+        setView(next)
+      }
+    }, (failure) => {
+      if (live.current && ticket === loads.current) setError(failure.message)
+    }).finally(() => {
+      if (ticket === loads.current) inFlight.current = false
+    })
+  }
   useEffect(() => {
-    let live = true
-    void translated(actions.providers()).then((next) => { if (live) setView(next) }, (failure) => { if (live) setError(failure.message) })
-    return () => { live = false }
+    live.current = true
+    void load()
+    return () => { live.current = false }
   }, [])
-  if (error) return h('p', { className: 'bt-set-hint', 'data-error': '' }, error)
+  if (error) {
+    return h(RecoverableError, {
+      title: t('Could not load model providers'),
+      message: error,
+      onRetry: load,
+    })
+  }
   if (view === null) return h(Skeleton, { rows: 4 })
   const needle = query.trim().toLowerCase()
   const tokens = needle === '' ? [] : needle.split(/\s+/).filter(Boolean)
@@ -496,6 +545,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const live = useRef(true)
   const busy = useRef(false)
   const loads = useRef(0)
+  const loadingDetail = useRef(false)
   const page = useRef(null)
   const endpointInput = useRef(null)
   const testEpoch = useRef(0)
@@ -519,6 +569,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const adopt = (next, keepDraft) => {
     const start = initialDraft(next, kind)
     const remembered = lruGet(drafts, memoryKey)
+    setLoadError('')
     setDetail(next)
     setBase(start)
     if (keepDraft && remembered && remembered.base === JSON.stringify(start)) setDraftState({ ...remembered.draft, key: '' })
@@ -527,6 +578,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   // Only the newest read lands; an older one that answers late is dropped.
   const load = (keepDraft = true) => {
     const ticket = ++loads.current
+    loadingDetail.current = true
     const current = () => live.current && ticket === loads.current
     return translated(actions.providerDetail(id, kind === 'custom' ? { custom: true } : undefined))
       .then((next) => {
@@ -538,6 +590,13 @@ function ProviderEditor({ kind, id, actions, roster }) {
         setLoadError('')
         adopt(next, keepDraft)
       }, (failure) => { if (current()) setLoadError(failure.message) })
+      .finally(() => {
+        if (ticket === loads.current) loadingDetail.current = false
+      })
+  }
+  const retryLoad = () => {
+    if (loadingDetail.current) return undefined
+    return load(true)
   }
   useEffect(() => { void load(true) }, [])
 
@@ -563,8 +622,16 @@ function ProviderEditor({ kind, id, actions, roster }) {
     })
   }
 
-  if (loadError) return h('div', { className: 'bt-pv-page' }, h('p', { className: 'bt-set-hint', 'data-error': '', role: 'alert' }, loadError))
-  if (detail === null || draft === null) return h('div', { className: 'bt-pv-page' }, h(Skeleton, { rows: 4 }))
+  if (detail === null || draft === null) {
+    if (loadError) {
+      return h('div', { className: 'bt-pv-page' }, h(RecoverableError, {
+        title: t('Could not load provider'),
+        message: loadError,
+        onRetry: retryLoad,
+      }))
+    }
+    return h('div', { className: 'bt-pv-page' }, h(Skeleton, { rows: 4 }))
+  }
 
   const writable = detail.writable !== false
   const isChatGPT = detail.auth === 'chatgpt'
@@ -656,6 +723,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
     drafts.delete(memoryKey)
     setDraftState(base)
     setEpoch(value => value + 1)
+    setLoadError('')
     setSaveError('')
     setConfirmImpact(false)
     clearTests()
@@ -810,6 +878,12 @@ function ProviderEditor({ kind, id, actions, roster }) {
     onEnter: () => { if (dirty) void save() },
   }) : null
   return h('div', { ref: page, className: 'bt-pv-page', 'data-tour': 'provider-page' },
+    loadError ? h(RecoverableError, {
+      title: t('Could not load provider'),
+      message: loadError,
+      onRetry: retryLoad,
+      compact: true,
+    }) : null,
     h(Hero, { detail, draft, kind, roster }),
     isChatGPT && actions.chatgpt && kind !== 'custom'
       ? h(ChatGPTSettings, { actions, apply, provider: !detail.isNew ? { ...detail, models: detail.models?.served ?? [] } : undefined }) : null,

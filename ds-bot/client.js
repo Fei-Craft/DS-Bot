@@ -729,6 +729,10 @@ var init_zh = __esm({
       "Top up ↗": "去充值 ↗",
       Retry: "重试",
       "Reload window": "重新加载窗口",
+      "Could not load model providers": "无法加载模型提供商",
+      "Could not load provider": "无法加载提供商",
+      "Could not load usage": "无法加载用量数据",
+      "Retrying automatically every 10 seconds.": "每 10 秒自动重试一次。",
       "Reload window?": "重新加载窗口？",
       "Unsent attachments will be removed.": "未发送的附件将会被移除。",
       "Unsent messages and attachments could not be saved and will be removed.": "未发送的消息和附件未能保存，重载后将会丢失。",
@@ -5204,6 +5208,10 @@ var init_ja = __esm({
       "Top up ↗": "チャージする ↗",
       "Retry": "再試行",
       "Reload window": "ウィンドウを再読み込み",
+      "Could not load model providers": "モデルプロバイダーを読み込めませんでした",
+      "Could not load provider": "プロバイダーを読み込めませんでした",
+      "Could not load usage": "使用量を読み込めませんでした",
+      "Retrying automatically every 10 seconds.": "10 秒ごとに自動で再試行します。",
       "Reload window?": "ウィンドウを再読み込みしますか？",
       "Unsent attachments will be removed.": "未送信の添付ファイルは削除されます。",
       "Unsent messages and attachments could not be saved and will be removed.": "未送信のメッセージと添付ファイルを保存できなかったため、再読み込みすると削除されます。",
@@ -9951,6 +9959,10 @@ var init_ko = __esm({
       "Top up ↗": "충전하기 ↗",
       Retry: "재시도",
       "Reload window": "창 새로고침",
+      "Could not load model providers": "모델 제공자를 불러올 수 없습니다",
+      "Could not load provider": "제공자를 불러올 수 없습니다",
+      "Could not load usage": "사용량을 불러올 수 없습니다",
+      "Retrying automatically every 10 seconds.": "10초마다 자동으로 다시 시도합니다.",
       "Reload window?": "창을 새로고침할까요?",
       "Unsent attachments will be removed.": "보내지 않은 첨부 파일은 제거됩니다.",
       "Unsent messages and attachments could not be saved and will be removed.": "보내지 않은 메시지와 첨부 파일을 저장하지 못해 새로고침하면 제거됩니다.",
@@ -14737,6 +14749,10 @@ var init_es = __esm({
       "Top up ↗": "Recargar ↗",
       Retry: "Reintentar",
       "Reload window": "Recargar ventana",
+      "Could not load model providers": "No se pudieron cargar los proveedores de modelos",
+      "Could not load provider": "No se pudo cargar el proveedor",
+      "Could not load usage": "No se pudo cargar el uso",
+      "Retrying automatically every 10 seconds.": "Reintentando automáticamente cada 10 segundos.",
       "Reload window?": "¿Recargar la ventana?",
       "Unsent attachments will be removed.": "Se eliminarán los archivos adjuntos sin enviar.",
       "Unsent messages and attachments could not be saved and will be removed.": "No se pudieron guardar los mensajes y archivos adjuntos sin enviar y se eliminarán.",
@@ -19517,6 +19533,10 @@ var init_fr = __esm({
       "Top up ↗": "Recharger ↗",
       "Retry": "Réessayer",
       "Reload window": "Recharger la fenêtre",
+      "Could not load model providers": "Impossible de charger les fournisseurs de modèles",
+      "Could not load provider": "Impossible de charger le fournisseur",
+      "Could not load usage": "Impossible de charger l'utilisation",
+      "Retrying automatically every 10 seconds.": "Nouvelle tentative automatique toutes les 10 secondes.",
       "Reload window?": "Recharger la fenêtre ?",
       "Unsent attachments will be removed.": "Les pièces jointes non envoyées seront supprimées.",
       "Unsent messages and attachments could not be saved and will be removed.": "Les messages et pièces jointes non envoyés n'ont pas pu être enregistrés et seront supprimés.",
@@ -24264,6 +24284,10 @@ var init_de = __esm({
       "Top up ↗": "Aufladen ↗",
       Retry: "Erneut versuchen",
       "Reload window": "Fenster neu laden",
+      "Could not load model providers": "Modellanbieter konnten nicht geladen werden",
+      "Could not load provider": "Anbieter konnte nicht geladen werden",
+      "Could not load usage": "Nutzung konnte nicht geladen werden",
+      "Retrying automatically every 10 seconds.": "Automatischer Wiederholungsversuch alle 10 Sekunden.",
       "Reload window?": "Fenster neu laden?",
       "Unsent attachments will be removed.": "Nicht gesendete Anhänge werden entfernt.",
       "Unsent messages and attachments could not be saved and will be removed.": "Nicht gesendete Nachrichten und Anhänge konnten nicht gespeichert werden und werden entfernt.",
@@ -49700,6 +49724,86 @@ function StatusAlert({ error = "", notice = "", className = "" }) {
     role: error ? "alert" : "status"
   }, error || notice);
 }
+function RecoverableError({
+  title = "",
+  message = "",
+  hint = "",
+  icon: icon4 = null,
+  retryLabel = "",
+  onRetry = null,
+  retrying = false,
+  secondaryLabel = "",
+  onSecondary = null,
+  compact: compact2 = false,
+  className = ""
+}) {
+  const [busy, setBusy] = (0, import_react13.useState)(false);
+  const inFlight = (0, import_react13.useRef)(false);
+  const alive = (0, import_react13.useRef)(true);
+  (0, import_react13.useEffect)(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  const active = Boolean(retrying) || busy;
+  const primaryWidth = useStableBusyWidth(active);
+  const handleRetry = () => {
+    if (typeof onRetry !== "function" || active || inFlight.current) return;
+    let outcome;
+    try {
+      outcome = onRetry();
+    } catch {
+      return;
+    }
+    if (outcome && typeof outcome.then === "function") {
+      primaryWidth.capture();
+      inFlight.current = true;
+      setBusy(true);
+      void outcome.finally(() => {
+        inFlight.current = false;
+        if (alive.current) setBusy(false);
+      });
+    }
+  };
+  const hasPrimary = typeof onRetry === "function";
+  const hasSecondary = typeof onSecondary === "function" && Boolean(secondaryLabel);
+  const primaryText = active ? t("Retrying…") : retryLabel || t("Retry");
+  const mark2 = (0, import_react13.createElement)("span", { className: "bt-rec-err-mark", "aria-hidden": true }, icon4 || (0, import_react13.createElement)(WarnIcon));
+  const copy2 = [
+    title ? (0, import_react13.createElement)("h3", { key: "title", className: "bt-rec-err-title" }, title) : null,
+    message ? (0, import_react13.createElement)("p", { key: "msg", className: "bt-rec-err-msg" }, message) : null,
+    hint ? (0, import_react13.createElement)("p", { key: "hint", className: "bt-rec-err-hint" }, hint) : null
+  ];
+  const actions = hasPrimary || hasSecondary ? (0, import_react13.createElement)(
+    "div",
+    { className: "bt-rec-err-actions" },
+    hasPrimary ? (0, import_react13.createElement)("button", {
+      ref: primaryWidth.ref,
+      type: "button",
+      className: "bt-rec-err-primary",
+      style: primaryWidth.style,
+      disabled: active,
+      onClick: handleRetry
+    }, primaryText) : null,
+    hasSecondary ? (0, import_react13.createElement)("button", {
+      type: "button",
+      className: "bt-rec-err-secondary",
+      onClick: onSecondary
+    }, secondaryLabel) : null
+  ) : null;
+  return (0, import_react13.createElement)(
+    "section",
+    {
+      className: ["bt-rec-err", compact2 ? "bt-rec-err-inline" : "", className].filter(Boolean).join(" "),
+      role: "alert",
+      "aria-live": "polite"
+    },
+    mark2,
+    compact2 ? (0, import_react13.createElement)("div", { className: "bt-rec-err-copy" }, copy2) : copy2,
+    actions
+  );
+}
 function EmptyState({ children, className = "" }) {
   return (0, import_react13.createElement)("div", { className: className ? `bt-empty ${className}` : "bt-empty" }, children);
 }
@@ -49738,6 +49842,22 @@ var CONTROLS_CSS = `
 :where(.bt-ui-search-clear){flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:50%;corner-shape:round;background:none;color:var(--bt-ink-3);cursor:pointer}
 :where(.bt-ui-search-clear:hover){background:var(--bt-hover);color:var(--bt-ink)}
 :where(.bt-ui-search-clear svg){width:12px;height:12px}
+:where(.bt-rec-err){display:flex;flex-direction:column;width:100%;max-width:448px;margin:24px auto;padding:28px 24px;box-sizing:border-box;align-items:center;text-align:center;gap:8px;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card)}
+:where(.bt-rec-err-inline){max-width:none;margin:0;padding:12px 16px;flex-direction:row;align-items:center;justify-content:space-between;text-align:left;gap:12px}
+:where(.bt-rec-err-copy){flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+:where(.bt-rec-err-mark){display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;margin-bottom:4px;border-radius:8px;border:1px solid var(--bt-line);background:var(--bt-hover);color:var(--bt-ink-2);flex:none}
+:where(.bt-rec-err-inline .bt-rec-err-mark){width:32px;height:32px;margin-bottom:0}
+:where(.bt-rec-err-title){margin:0;font-size:16px;line-height:22px;font-weight:600;color:var(--bt-ink)}
+:where(.bt-rec-err-inline .bt-rec-err-title){font-size:13px;line-height:18px}
+:where(.bt-rec-err-msg){margin:0;font-size:13px;line-height:20px;color:var(--bt-danger);max-width:100%;overflow-wrap:anywhere}
+:where(.bt-rec-err-hint){margin:2px 0 0;font-size:12px;line-height:17px;color:var(--bt-ink-3)}
+:where(.bt-rec-err-actions){display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px;margin-top:12px}
+:where(.bt-rec-err-inline .bt-rec-err-actions){margin-top:0;flex:none}
+:where(.bt-rec-err-primary){display:inline-flex;align-items:center;justify-content:center;height:34px;padding:0 16px;border:0;border-radius:8px;background:var(--bt-user);color:var(--bt-user-ink);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:opacity .15s ease}
+:where(.bt-rec-err-primary:hover:not(:disabled)){opacity:.88}
+:where(.bt-rec-err-primary:disabled){opacity:.55;cursor:default}
+:where(.bt-rec-err-secondary){display:inline-flex;align-items:center;justify-content:center;height:34px;padding:0 14px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:background .15s ease,color .15s ease}
+:where(.bt-rec-err-secondary:hover){background:var(--bt-hover);color:var(--bt-ink)}
 .bt-collapse{display:grid;grid-template-rows:0fr;opacity:0;grid-template-columns:minmax(0,1fr);transition:${spring(SPRING_SLIDE, "grid-template-rows")},opacity .15s ease}
 .bt-collapse[data-open]{grid-template-rows:1fr;opacity:1}
 .bt-collapse:not([data-open]){pointer-events:none}
@@ -76213,14 +76333,16 @@ function History({ owner, actions, undo, now: now3 }) {
   const [more, setMore] = (0, import_react56.useState)(null);
   const [paging, setPaging] = (0, import_react56.useState)(false);
   const [loadError, setLoadError] = (0, import_react56.useState)("");
+  const reloadInFlight = (0, import_react56.useRef)(null);
+  const reloadQueued = (0, import_react56.useRef)(false);
   const latest = (0, import_react56.useRef)(0);
   const alive = (0, import_react56.useRef)(true);
   const load = (0, import_react56.useCallback)(async (before) => {
     const ticket = ++latest.current;
     try {
-      setLoadError("");
       const page = await actions.memoryHistory(owner.id, before);
       if (!alive.current || ticket !== latest.current) return ticket;
+      setLoadError("");
       setRows((prev) => before === void 0 ? page.rows : [...prev ?? [], ...page.rows]);
       setMore(page.more);
     } catch (failure) {
@@ -76232,6 +76354,7 @@ function History({ owner, actions, undo, now: now3 }) {
   }, [owner.id]);
   (0, import_react56.useEffect)(() => {
     alive.current = true;
+    setLoadError("");
     setRows(null);
     setMore(null);
     setPaging(false);
@@ -76239,17 +76362,35 @@ function History({ owner, actions, undo, now: now3 }) {
     return () => {
       alive.current = false;
       latest.current += 1;
+      reloadQueued.current = false;
+      reloadInFlight.current = null;
     };
   }, [owner.id]);
-  const reload = async () => {
-    if (!alive.current) return;
-    latest.current += 1;
-    setPaging(false);
-    setRows(null);
-    setMore(null);
-    await load();
+  const reload = ({ again = false } = {}) => {
+    if (!alive.current) return Promise.resolve();
+    if (reloadInFlight.current) {
+      if (again) reloadQueued.current = true;
+      return reloadInFlight.current;
+    }
+    const run2 = (async () => {
+      try {
+        do {
+          reloadQueued.current = false;
+          latest.current += 1;
+          setPaging(false);
+          await load();
+        } while (reloadQueued.current && alive.current && reloadInFlight.current === run2);
+      } finally {
+        if (reloadInFlight.current === run2) {
+          reloadQueued.current = false;
+          reloadInFlight.current = null;
+        }
+      }
+    })();
+    reloadInFlight.current = run2;
+    return run2;
   };
-  const undoRow = async (row) => await undo(row) ? reload() : false;
+  const undoRow = async (row) => await undo(row) ? reload({ again: true }) : false;
   const moreClick = async () => {
     setPaging(true);
     let ticket;
@@ -76260,7 +76401,12 @@ function History({ owner, actions, undo, now: now3 }) {
     }
   };
   if (rows2 === null) return (0, import_react56.createElement)(Skeleton);
-  if (loadError) return (0, import_react56.createElement)("div", { className: "bt-error", role: "alert" }, hostText(loadError));
+  if (loadError) {
+    return (0, import_react56.createElement)(RecoverableError, {
+      message: hostText(loadError),
+      onRetry: () => reload()
+    });
+  }
   if (rows2.length === 0) return (0, import_react56.createElement)("div", { className: "bt-mem-none" }, t("No changes yet"));
   return (0, import_react56.createElement)(
     "div",
@@ -76298,6 +76444,7 @@ function useMemoryView(id, actions) {
   const timer3 = (0, import_react56.useRef)(0);
   const latest = (0, import_react56.useRef)(0);
   const alive = (0, import_react56.useRef)(true);
+  const inFlight = (0, import_react56.useRef)(false);
   const show2 = (0, import_react56.useCallback)((next) => {
     setView(next);
     setError("");
@@ -76306,6 +76453,7 @@ function useMemoryView(id, actions) {
   const load = (0, import_react56.useCallback)(async (flags = {}) => {
     clearTimeout(timer3.current);
     const ticket = ++latest.current;
+    inFlight.current = true;
     try {
       const next = await actions.memoryView(id, flags);
       if (!alive.current || ticket !== latest.current) return;
@@ -76313,8 +76461,14 @@ function useMemoryView(id, actions) {
       if (next.summarizing) timer3.current = setTimeout(() => void load({ summarize: flags.summarize || flags.regenerate }), POLL_MS2);
     } catch (failure) {
       if (alive.current && ticket === latest.current) setError(failure?.message ?? String(failure));
+    } finally {
+      if (ticket === latest.current) inFlight.current = false;
     }
   }, [id]);
+  const retry = (0, import_react56.useCallback)((flags = { summarize: true }) => {
+    if (inFlight.current) return void 0;
+    return load(flags);
+  }, [load]);
   (0, import_react56.useEffect)(() => {
     alive.current = true;
     void load({ summarize: true });
@@ -76323,7 +76477,7 @@ function useMemoryView(id, actions) {
       clearTimeout(timer3.current);
     };
   }, [id]);
-  return { view, error, load, show: show2 };
+  return { view, error, load, retry, show: show2 };
 }
 function useNow(every) {
   const [now3, setNow] = (0, import_react56.useState)(Date.now());
@@ -76334,7 +76488,7 @@ function useNow(every) {
   return now3;
 }
 function MemoryDialog({ owner, actions, leaving = false }) {
-  const { view, error, load, show: show2 } = useMemoryView(owner.id, actions);
+  const { view, error, load, retry, show: show2 } = useMemoryView(owner.id, actions);
   const [page, setPage] = (0, import_react56.useState)("summary");
   const [menu, setMenu] = (0, import_react56.useState)(false);
   const [menuShown, menuLeaving] = useLinger(menu, MENU_EXIT_MS3);
@@ -76507,7 +76661,7 @@ function MemoryDialog({ owner, actions, leaving = false }) {
       (0, import_react56.createElement)(
         "div",
         { className: "bt-mem-body" },
-        error ? (0, import_react56.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, hostText(error)) : null,
+        error ? (0, import_react56.createElement)(RecoverableError, { message: hostText(error), onRetry: () => retry({ summarize: page === "summary" }) }) : null,
         view === null ? error ? null : (0, import_react56.createElement)(Skeleton) : page === "entries" ? (0, import_react56.createElement)(Entries, { owner, view, remove, pin, layer, openMove, undoTidy }) : page === "history" ? (0, import_react56.createElement)(History, { owner, actions, undo, now: now3 }) : (0, import_react56.createElement)(Summary, { owner, view, regenerate })
       ),
       (0, import_react56.createElement)(
@@ -105324,18 +105478,38 @@ function keyState(key) {
 function ProvidersPage({ actions, roster, Section: Section2 }) {
   const [view, setView] = (0, import_react105.useState)(null);
   const [error, setError] = (0, import_react105.useState)("");
-  (0, import_react105.useEffect)(() => {
-    let live2 = true;
-    void translated(actions.providers()).then((next) => {
-      if (live2) setView(next);
+  const live2 = (0, import_react105.useRef)(true);
+  const loads = (0, import_react105.useRef)(0);
+  const inFlight = (0, import_react105.useRef)(false);
+  const load = () => {
+    if (inFlight.current) return void 0;
+    inFlight.current = true;
+    const ticket = ++loads.current;
+    return translated(actions.providers()).then((next) => {
+      if (live2.current && ticket === loads.current) {
+        setError("");
+        setView(next);
+      }
     }, (failure) => {
-      if (live2) setError(failure.message);
+      if (live2.current && ticket === loads.current) setError(failure.message);
+    }).finally(() => {
+      if (ticket === loads.current) inFlight.current = false;
     });
+  };
+  (0, import_react105.useEffect)(() => {
+    live2.current = true;
+    void load();
     return () => {
-      live2 = false;
+      live2.current = false;
     };
   }, []);
-  if (error) return (0, import_react105.createElement)("p", { className: "bt-set-hint", "data-error": "" }, error);
+  if (error) {
+    return (0, import_react105.createElement)(RecoverableError, {
+      title: t("Could not load model providers"),
+      message: error,
+      onRetry: load
+    });
+  }
   if (view === null) return (0, import_react105.createElement)(Skeleton2, { rows: 3 });
   if (!view.available) return (0, import_react105.createElement)("p", { className: "bt-set-hint" }, t("This DSH cannot set up model providers."));
   const open = (id) => actions.openSettings("models", `provider:${id}`);
@@ -105397,18 +105571,38 @@ function AddChooser({ actions }) {
   const [billingFilter, setBillingFilter] = (0, import_react105.useState)("all");
   const [regionFilter, setRegionFilter] = (0, import_react105.useState)("all");
   const [error, setError] = (0, import_react105.useState)("");
-  (0, import_react105.useEffect)(() => {
-    let live2 = true;
-    void translated(actions.providers()).then((next) => {
-      if (live2) setView(next);
+  const live2 = (0, import_react105.useRef)(true);
+  const loads = (0, import_react105.useRef)(0);
+  const inFlight = (0, import_react105.useRef)(false);
+  const load = () => {
+    if (inFlight.current) return void 0;
+    inFlight.current = true;
+    const ticket = ++loads.current;
+    return translated(actions.providers()).then((next) => {
+      if (live2.current && ticket === loads.current) {
+        setError("");
+        setView(next);
+      }
     }, (failure) => {
-      if (live2) setError(failure.message);
+      if (live2.current && ticket === loads.current) setError(failure.message);
+    }).finally(() => {
+      if (ticket === loads.current) inFlight.current = false;
     });
+  };
+  (0, import_react105.useEffect)(() => {
+    live2.current = true;
+    void load();
     return () => {
-      live2 = false;
+      live2.current = false;
     };
   }, []);
-  if (error) return (0, import_react105.createElement)("p", { className: "bt-set-hint", "data-error": "" }, error);
+  if (error) {
+    return (0, import_react105.createElement)(RecoverableError, {
+      title: t("Could not load model providers"),
+      message: error,
+      onRetry: load
+    });
+  }
   if (view === null) return (0, import_react105.createElement)(Skeleton2, { rows: 4 });
   const needle = query.trim().toLowerCase();
   const tokens = needle === "" ? [] : needle.split(/\s+/).filter(Boolean);
@@ -105584,6 +105778,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const live2 = (0, import_react105.useRef)(true);
   const busy = (0, import_react105.useRef)(false);
   const loads = (0, import_react105.useRef)(0);
+  const loadingDetail = (0, import_react105.useRef)(false);
   const page = (0, import_react105.useRef)(null);
   const endpointInput = (0, import_react105.useRef)(null);
   const testEpoch = (0, import_react105.useRef)(0);
@@ -105610,6 +105805,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const adopt2 = (next, keepDraft2) => {
     const start = initialDraft(next, kind);
     const remembered = lruGet(drafts, memoryKey);
+    setLoadError("");
     setDetail(next);
     setBase(start);
     if (keepDraft2 && remembered && remembered.base === JSON.stringify(start)) setDraftState({ ...remembered.draft, key: "" });
@@ -105620,6 +105816,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   };
   const load = (keepDraft2 = true) => {
     const ticket = ++loads.current;
+    loadingDetail.current = true;
     const current2 = () => live2.current && ticket === loads.current;
     return translated(actions.providerDetail(id, kind === "custom" ? { custom: true } : void 0)).then((next) => {
       if (!current2()) return;
@@ -105631,7 +105828,13 @@ function ProviderEditor({ kind, id, actions, roster }) {
       adopt2(next, keepDraft2);
     }, (failure) => {
       if (current2()) setLoadError(failure.message);
+    }).finally(() => {
+      if (ticket === loads.current) loadingDetail.current = false;
     });
+  };
+  const retryLoad = () => {
+    if (loadingDetail.current) return void 0;
+    return load(true);
   };
   (0, import_react105.useEffect)(() => {
     void load(true);
@@ -105657,8 +105860,16 @@ function ProviderEditor({ kind, id, actions, roster }) {
       return next;
     });
   };
-  if (loadError) return (0, import_react105.createElement)("div", { className: "bt-pv-page" }, (0, import_react105.createElement)("p", { className: "bt-set-hint", "data-error": "", role: "alert" }, loadError));
-  if (detail === null || draft === null) return (0, import_react105.createElement)("div", { className: "bt-pv-page" }, (0, import_react105.createElement)(Skeleton2, { rows: 4 }));
+  if (detail === null || draft === null) {
+    if (loadError) {
+      return (0, import_react105.createElement)("div", { className: "bt-pv-page" }, (0, import_react105.createElement)(RecoverableError, {
+        title: t("Could not load provider"),
+        message: loadError,
+        onRetry: retryLoad
+      }));
+    }
+    return (0, import_react105.createElement)("div", { className: "bt-pv-page" }, (0, import_react105.createElement)(Skeleton2, { rows: 4 }));
+  }
   const writable = detail.writable !== false;
   const isChatGPT = detail.auth === "chatgpt";
   const isXaiPlan = detail.auth === "xai-plan";
@@ -105760,6 +105971,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
     drafts.delete(memoryKey);
     setDraftState(base);
     setEpoch((value) => value + 1);
+    setLoadError("");
     setSaveError("");
     setConfirmImpact(false);
     clearTests();
@@ -105907,6 +106119,12 @@ function ProviderEditor({ kind, id, actions, roster }) {
   return (0, import_react105.createElement)(
     "div",
     { ref: page, className: "bt-pv-page", "data-tour": "provider-page" },
+    loadError ? (0, import_react105.createElement)(RecoverableError, {
+      title: t("Could not load provider"),
+      message: loadError,
+      onRetry: retryLoad,
+      compact: true
+    }) : null,
     (0, import_react105.createElement)(Hero, { detail, draft, kind, roster }),
     isChatGPT && actions.chatgpt && kind !== "custom" ? (0, import_react105.createElement)(ChatGPTSettings, { actions, apply: apply2, provider: !detail.isNew ? { ...detail, models: detail.models?.served ?? [] } : void 0 }) : null,
     isXaiPlan && actions.xaiPlan && kind !== "custom" ? (0, import_react105.createElement)(XaiPlanSettings, { actions, apply: apply2, provider: !detail.isNew ? { ...detail, models: detail.models?.served ?? [] } : void 0 }) : null,
@@ -108950,26 +109168,47 @@ function UsagePage({ roster, actions, focusId }) {
     setColorRev((n) => n + 1);
     flushModelColors();
   };
+  const [retrying, setRetrying] = (0, import_react109.useState)(false);
+  const retryRef = (0, import_react109.useRef)(null);
   (0, import_react109.useEffect)(() => {
     let stopped = false;
     let timer3;
+    let inFlight = null;
+    let hasError = false;
     const schedule = (ms) => {
       clearTimeout(timer3);
       if (stopped || typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      timer3 = setTimeout(load, ms);
+      timer3 = setTimeout(() => void load(), ms);
     };
-    const load = async () => {
-      try {
-        const value = await actions.usage();
-        if (stopped) return;
-        (0, import_react109.startTransition)(() => setView(value));
-        setError("");
-        schedule(value.scanning ? 3e3 : 2e4);
-      } catch (failure) {
-        if (stopped) return;
-        setError(failure?.message ?? String(failure));
-        schedule(1e4);
-      }
+    const load = () => {
+      if (stopped) return void 0;
+      if (inFlight) return inFlight;
+      clearTimeout(timer3);
+      if (hasError) setRetrying(true);
+      const promise = (async () => {
+        try {
+          const value = await actions.usage();
+          if (stopped) return;
+          hasError = false;
+          (0, import_react109.startTransition)(() => setView(value));
+          setError("");
+          schedule(value.scanning ? 3e3 : 2e4);
+        } catch (failure) {
+          if (stopped) return;
+          hasError = true;
+          setError(failure?.message ?? String(failure));
+          schedule(1e4);
+        } finally {
+          inFlight = null;
+          if (!stopped) setRetrying(false);
+        }
+      })();
+      inFlight = promise;
+      return promise;
+    };
+    retryRef.current = () => {
+      if (stopped) return void 0;
+      return inFlight ?? load();
     };
     const onVisibility2 = () => {
       if (document.visibilityState === "hidden") clearTimeout(timer3);
@@ -108979,6 +109218,7 @@ function UsagePage({ roster, actions, focusId }) {
     void load();
     return () => {
       stopped = true;
+      retryRef.current = null;
       clearTimeout(timer3);
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility2);
     };
@@ -109058,7 +109298,13 @@ function UsagePage({ roster, actions, focusId }) {
     root.current?.closest(".bt-settings-scroll")?.scrollTo?.({ top: 0 });
   }, [focusId]);
   if (!view) {
-    return error ? (0, import_react109.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, error) : (0, import_react109.createElement)("div", { className: "bt-us", "aria-busy": true }, (0, import_react109.createElement)(Skeleton3));
+    return error ? (0, import_react109.createElement)(RecoverableError, {
+      title: t("Could not load usage"),
+      message: hostText(error),
+      hint: t("Retrying automatically every 10 seconds."),
+      retrying,
+      onRetry: () => retryRef.current?.()
+    }) : (0, import_react109.createElement)("div", { className: "bt-us", "aria-busy": true }, (0, import_react109.createElement)(Skeleton3));
   }
   if (view.rows.length === 0) {
     return (0, import_react109.createElement)(
@@ -110493,19 +110739,33 @@ function GroupsPage({ roster, actions, run: run2 }) {
   ];
 }
 var PageBoundary = class extends import_react111.Component {
-  state = { failed: false, reset: this.props.reset };
+  state = { failed: false, reset: this.props.reset, retryCount: 0 };
   static getDerivedStateFromError() {
     return { failed: true };
   }
   static getDerivedStateFromProps(props, state) {
-    return props.reset === state.reset ? null : { failed: false, reset: props.reset };
+    return props.reset === state.reset ? null : { failed: false, reset: props.reset, retryCount: 0 };
   }
   componentDidCatch(error) {
     console.error("ds-bot: a settings page failed", error);
     noteClientError("settings-page", error);
   }
+  retry = () => {
+    this.setState((prev) => ({
+      failed: false,
+      retryCount: (prev?.retryCount ?? 0) + 1
+    }));
+  };
   render() {
-    return this.state.failed ? (0, import_react111.createElement)("div", { className: "bt-error", role: "alert" }, t("This page could not be shown.")) : this.props.children;
+    if (this.state.failed) {
+      return (0, import_react111.createElement)(RecoverableError, {
+        title: t("This page could not be shown."),
+        onRetry: this.retry,
+        secondaryLabel: t("Reload window"),
+        onSecondary: () => requestWindowReload()
+      });
+    }
+    return this.state.retryCount > 0 ? (0, import_react111.createElement)(import_react111.Fragment, { key: this.state.retryCount }, this.props.children) : this.props.children;
   }
 };
 function settingsRoute({ page, id = null, roster, actions, dsh }) {
